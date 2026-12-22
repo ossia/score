@@ -3489,6 +3489,8 @@ void RenderedRawRasterPipelineNode::update(
 
   auto sz = renderer.renderSize(edge);
   const bool firstUpdateOfFrame = m_uniforms.beginFrame(n.standardUBO, renderer, sz);
+  if(firstUpdateOfFrame)
+    forgetSlotsWrittenByShader(renderer.registry(), m_storage, m_aux);
 
   // Update all the process UBOs (blit passes have nullptr processUBO)
   for(auto& [e, pass] : m_passes)

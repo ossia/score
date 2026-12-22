@@ -70,4 +70,10 @@ void buildRawPipelineBindings(
     RawPipelineAuxBuffers& auxBuffers, RawPipelineInputTextures& tex,
     QRhiBuffer* modelUBO, QRhiShaderResourceBinding::StageFlags stages,
     RawPipelineBindingList& out);
+
+//! For every frame the shader runs in: the blocks of other producers it may
+//! write are no longer what GpuResourceRegistry::updateSlot() last uploaded.
+void forgetSlotsWrittenByShader(
+    GpuResourceRegistry& registry, const GraphicsStorageResources& storage,
+    const RawPipelineAuxBuffers& aux) noexcept;
 }

@@ -231,23 +231,36 @@ public:
    *
    * Thin wrapper around `QRhiResourceUpdateBatch::updateDynamicBuffer`
    * (for Dynamic-usage arenas) or `uploadStaticBuffer` (Static).
-   * Called by source nodes in their `update()` when their content
-   * changes — never per frame for unchanged data.
+   * Source nodes call it in every `update()`: bytes equal to those of the
+   * slot's previous upload are not uploaded again (compared by hash).
    */
   void updateSlot(
       QRhiResourceUpdateBatch& res, const Slot& slot, const void* data,
       uint32_t size) noexcept;
 
   /**
+   * @brief The slots may not hold what was last uploaded: upload them again.
+   *
+   * For whoever drops an update batch updateSlot() may have recorded into.
+   */
+  void forgetSlotUploads() noexcept;
+  /// The same for the arena @p buf is the buffer of, if it is one: a shader
+  /// wrote it in place.
+  void forgetSlotUploads(const QRhiBuffer* buf) noexcept;
+  /// The same for one slot.
+  void forgetSlotUpload(const ossia::gpu_slot_ref& ref) noexcept;
+  /// Slot uploads recorded so far. For tests and diagnostics.
+  uint64_t slotUploads() const noexcept { return m_slotUploads; }
+
+  /**
    * @brief Whether the bytes written into the slots are watched for change.
    *
    * Producers write their slot every frame, changed or not (a Light, a PBR
-   * Mesh's material), so a write says nothing. Once this is on, updateSlot
-   * compares a hash of what it is given with the hash of the previous write
-   * to that slot, and contentSerial() moves when they differ. A renderer that
+   * Mesh's material), so a write says nothing. Once this is on,
+   * contentSerial() moves when a slot is given other bytes than before. A renderer that
    * accumulates over frames (a path tracer behind the Scene Preprocessor)
-   * restarts on it. Off by default: nothing is hashed until a preprocessor
-   * with a ray tracing consumer turns it on.
+   * restarts on it. Off by default, until a preprocessor with a ray tracing
+   * consumer turns it on.
    */
   void setContentTracking(bool on) noexcept { m_contentTracking = on; }
   bool contentTracking() const noexcept { return m_contentTracking; }
@@ -912,13 +925,17 @@ private:
     // isLive().
     std::vector<uint32_t> slot_generations;
 
-    // Hash of the last write into each slot, while content tracking is on
-    // (setContentTracking). Sized on the first tracked write.
+    // Hash of the last bytes given for each slot, and the upload epoch they
+    // were uploaded in: the GPU holds them while it is the arena's. Sized on
+    // the first write.
     std::vector<uint64_t> slot_content;
+    std::vector<uint32_t> slot_uploaded;
+    uint32_t upload_epoch{1};
   };
 
   bool m_contentTracking{false};
   uint64_t m_contentSerial{0};
+  uint64_t m_slotUploads{0};
   uint64_t m_meshGpuCopies{0};
   uint64_t m_instanceGpuCopies{0};
   SceneWorkStats m_sceneWork{};

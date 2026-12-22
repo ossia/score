@@ -1,3 +1,4 @@
+#include <Gfx/Graph/GpuResourceRegistry.hpp>
 #include <Gfx/Graph/RawPipelineBindings.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -209,5 +210,17 @@ void buildRawPipelineBindings(
   if(modelUBO)
     additionalBindings.push_back(QRhiShaderResourceBinding::uniformBuffer(
         max_binding, bindingStages, modelUBO));
+}
+
+void forgetSlotsWrittenByShader(
+    GpuResourceRegistry& registry, const GraphicsStorageResources& storage,
+    const RawPipelineAuxBuffers& aux) noexcept
+{
+  for(const auto& b : storage.ssbos)
+    if(!b.owned && b.access != "read_only")
+      registry.forgetSlotUploads(b.buffer);
+  for(const auto& b : aux.buffers)
+    if(!b.owned && !b.is_uniform && b.access != "read_only")
+      registry.forgetSlotUploads(b.buffer);
 }
 }

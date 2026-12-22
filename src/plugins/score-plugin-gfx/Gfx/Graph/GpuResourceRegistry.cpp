@@ -116,6 +116,9 @@ void GpuResourceRegistry::init(QRhi& rhi, QRhiResourceUpdateBatch& batch)
     // zero pool.
     RhiClearBuffer::clearBuffer(rhi, batch, a.buffer, 0, bytes);
 
+    // Cleared: whatever a slot was given before this buffer is not in it.
+    a.upload_epoch++;
+
     a.slot_stride = cfg.slot_stride;
     a.slot_count = cfg.slot_count;
     a.usage = cfg.usage;
@@ -776,36 +779,63 @@ void GpuResourceRegistry::updateSlot(
   const uint32_t offset = slotOffset(slot);
   SCORE_ASSERT(offset + size <= a.slot_stride * a.slot_count);
 
-  if(m_contentTracking)
+  // A hash of the bytes and their count, eight bytes at a time (this runs for
+  // every producer slot in every frame).
+  uint64_t h = 0xcbf29ce484222325ull ^ size;
+  const auto* p = static_cast<const unsigned char*>(data);
+  uint32_t i = 0;
+  for(; i + 8 <= size; i += 8)
   {
-    // A hash of the bytes and their count, eight bytes at a time (this runs
-    // for every producer slot in every frame): a slot written with other
-    // bytes than last time moves the serial.
-    uint64_t h = 0xcbf29ce484222325ull ^ size;
-    const auto* p = static_cast<const unsigned char*>(data);
-    uint32_t i = 0;
-    for(; i + 8 <= size; i += 8)
-    {
-      uint64_t w;
-      std::memcpy(&w, p + i, 8);
-      h = (h ^ w) * 0x9E3779B97F4A7C15ull;
-      h ^= h >> 29;
-    }
-    for(; i < size; i++)
-      h = (h ^ p[i]) * 0x100000001b3ull;
-    if(a.slot_content.size() < a.slot_count)
-      a.slot_content.resize(a.slot_count, 0);
-    if(slot.slot_index < a.slot_content.size() && a.slot_content[slot.slot_index] != h)
-    {
-      a.slot_content[slot.slot_index] = h;
-      m_contentSerial++;
-    }
+    uint64_t w;
+    std::memcpy(&w, p + i, 8);
+    h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 29;
   }
+  for(; i < size; i++)
+    h = (h ^ p[i]) * 0x100000001b3ull;
+
+  if(a.slot_content.size() < a.slot_count)
+    a.slot_content.resize(a.slot_count, 0);
+  if(a.slot_uploaded.size() < a.slot_count)
+    a.slot_uploaded.resize(a.slot_count, 0);
+  auto& content = a.slot_content[slot.slot_index];
+  auto& uploaded = a.slot_uploaded[slot.slot_index];
+  if(content == h && uploaded == a.upload_epoch)
+    return;
+  if(content != h && m_contentTracking)
+    m_contentSerial++;
+  content = h;
+  uploaded = a.upload_epoch;
+  m_slotUploads++;
 
   if(a.type == QRhiBuffer::Dynamic)
     res.updateDynamicBuffer(a.buffer, offset, size, data);
   else
     res.uploadStaticBuffer(a.buffer, offset, size, data);
+}
+
+void GpuResourceRegistry::forgetSlotUploads() noexcept
+{
+  for(auto& a : m_arenas)
+    a.upload_epoch++;
+}
+
+void GpuResourceRegistry::forgetSlotUploads(const QRhiBuffer* buf) noexcept
+{
+  if(!buf)
+    return;
+  for(auto& a : m_arenas)
+    if(a.buffer == buf)
+      a.upload_epoch++;
+}
+
+void GpuResourceRegistry::forgetSlotUpload(const ossia::gpu_slot_ref& ref) noexcept
+{
+  if(!isLive(ref))
+    return;
+  auto& a = m_arenas[ref.arena];
+  if(ref.internal_index < a.slot_uploaded.size())
+    a.slot_uploaded[ref.internal_index] = 0;
 }
 
 // ─── Mesh arena manager ──────────────────────────────────────────
