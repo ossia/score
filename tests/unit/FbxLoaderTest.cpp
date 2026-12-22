@@ -1168,21 +1168,21 @@ void truncation_matrix(
     REQUIRE(parser->m_raw_state);
   }
 
-  for(std::size_t n = 0; n < good.size(); n++)
-  {
-    const auto cut = std::string_view(good).substr(0, n);
-    const auto path = tmp.write(filename, cut);
-    const bool ok = threedim_test::survives([&] {
-      if(must_reject)
-        reject_or_abort(path);
-      else
-        walk_or_abort(path);
-    });
-    INFO(
-        filename << " truncated to " << n << " of " << good.size()
-                 << " bytes");
-    CHECK(ok);
-  }
+  threedim_test::survives_each(
+      good.size(),
+      [&](std::size_t n) {
+        const auto path = tmp.write(filename, std::string_view(good).substr(0, n));
+        if(must_reject)
+          reject_or_abort(path);
+        else
+          walk_or_abort(path);
+      },
+      [&](std::size_t n, bool ok) {
+        INFO(
+            filename << " truncated to " << n << " of " << good.size()
+                     << " bytes");
+        CHECK(ok);
+      });
 }
 } // namespace
 

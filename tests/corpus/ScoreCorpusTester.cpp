@@ -53,6 +53,8 @@
 // the same SIGSEGV-after-grab), and that must not turn every OK into a
 // CRASH_SIG11 report line.
 
+#include <score_test/Coverage.hpp>
+
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
@@ -203,6 +205,7 @@ void emit(const std::string& file, const Verdict& v)
   emit(file, v);
   // Hard exit: everything under test already ran. See the file header for why
   // a clean teardown is not attempted (same rationale as ObjectGallery.cpp).
+  score::test::flush_coverage();
   std::_Exit(0);
 }
 

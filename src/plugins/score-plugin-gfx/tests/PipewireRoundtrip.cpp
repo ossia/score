@@ -15,6 +15,8 @@
 // converted to RGBA via swscale (or DRM-PRIME dmabuf mmap for zero-copy
 // input). Matrix report at the end; exit 1 on unexpected FAIL.
 
+#include <score_test/Coverage.hpp>
+
 #include <Gfx/Graph/Graph.hpp>
 #include <Gfx/Graph/OutputNode.hpp>
 #include <Gfx/Graph/interop/DrmFourcc.hpp>
@@ -1905,6 +1907,7 @@ int main(int argc, char** argv)
               });
         rc = anyFail ? 1 : 0;
         std::fflush(stdout);
+        score::test::flush_coverage();
         std::_Exit(rc);
       },
       Qt::QueuedConnection);

@@ -6,6 +6,8 @@
 //   - monotonically increasing luma across the gradient.
 // No AJA / libav / gstreamer needed; just a QRhi offscreen context.
 
+#include <score_test/Coverage.hpp>
+
 #include <Gfx/Graph/RenderState.hpp>
 #include <Gfx/Graph/encoders/BGRA.hpp>
 #include <Gfx/Graph/encoders/P010.hpp>
@@ -764,6 +766,7 @@ int main(int argc, char** argv)
         // sanitizer builds still report leaks (dies non-zero on findings).
         __lsan_do_leak_check();
 #endif
+        score::test::flush_coverage();
         std::_Exit(g_fail ? 1 : 0); // skip Qt/score teardown (segfaults)
       },
       Qt::QueuedConnection);

@@ -17,6 +17,8 @@
 // claims need decoding must come out as RGBA through Video::Rescale and the
 // others must come out untouched for a GPU decoder.
 
+#include <score_test/Coverage.hpp>
+
 #include <Video/GpuFormats.hpp>
 #include <Video/LibavStreamInput.hpp>
 #include <Video/Thumbnailer.hpp>
@@ -764,6 +766,7 @@ bool survives(auto&& fn)
     for(int sig : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL})
       ::signal(sig, SIG_DFL);
     fn();
+    score::test::flush_coverage();
     ::_exit(0);
   }
   int status{};

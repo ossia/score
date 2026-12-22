@@ -989,6 +989,8 @@ target_link_libraries(VideoTester PRIVATE score_plugin_gfx)
 
 # Headless-friendly variant used by tests/integration/video-decoder-sweep.sh
 add_executable(VideoDecoderTester tests/VideoDecoderTester.cpp)
+target_include_directories(VideoDecoderTester PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(VideoDecoderTester PRIVATE score_plugin_gfx)
 endif()
 
@@ -1012,6 +1014,8 @@ endif()
 option(SCORE_ENCODER_TESTER "Build the GPU encoder offscreen self-test" ON)
 if(SCORE_ENCODER_TESTER AND NOT EMSCRIPTEN)
 add_executable(EncoderTester tests/EncoderTester.cpp)
+target_include_directories(EncoderTester PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(EncoderTester PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui)
 enable_minimal_qt_plugins(EncoderTester 1)
@@ -1042,6 +1046,8 @@ option(SCORE_READBACK_TESTER "Build the host-memory readback self-test" ON)
 # the wasm job anyway.
 if(SCORE_READBACK_TESTER AND NOT EMSCRIPTEN)
 add_executable(ReadbackTester tests/ReadbackTester.cpp)
+target_include_directories(ReadbackTester PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(ReadbackTester PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui)
 enable_minimal_qt_plugins(ReadbackTester 1)
@@ -1069,6 +1075,8 @@ if(SCORE_PIPEWIRE_TESTER
    AND TARGET pipewire::pipewire
    AND PIPEWIRE_LIBRARY)
 add_executable(PipewireRoundtrip tests/PipewireRoundtrip.cpp)
+target_include_directories(PipewireRoundtrip PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(PipewireRoundtrip PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui ${QT_PREFIX}::Widgets
   pipewire::pipewire ${PIPEWIRE_LIBRARY} swscale)

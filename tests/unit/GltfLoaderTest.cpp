@@ -597,17 +597,17 @@ void glb_truncation_matrix(const char* filename, const std::string& good)
   }
 
   // Every prefix, n = 0 (empty file) .. size-1.
-  for(std::size_t n = 0; n < good.size(); n++)
-  {
-    const auto cut = std::string_view(good).substr(0, n);
-    const auto path = tmp.write(filename, cut);
-    const bool ok
-        = threedim_test::survives([&] { reject_or_abort(path); });
-    INFO(
-        filename << " truncated to " << n << " of " << good.size()
-                 << " bytes");
-    CHECK(ok);
-  }
+  threedim_test::survives_each(
+      good.size(),
+      [&](std::size_t n) {
+        reject_or_abort(tmp.write(filename, std::string_view(good).substr(0, n)));
+      },
+      [&](std::size_t n, bool ok) {
+        INFO(
+            filename << " truncated to " << n << " of " << good.size()
+                     << " bytes");
+        CHECK(ok);
+      });
 }
 } // namespace
 

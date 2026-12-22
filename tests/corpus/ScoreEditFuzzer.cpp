@@ -39,6 +39,8 @@
 // Verdicts: OK / LOADFAIL / UNKNOWN_UUID:<uuid> / UNDO_MISMATCH /
 // REDO_MISMATCH / NOT_PLAYING, plus CRASH_SIG<n> / TIMEOUT from the driver.
 
+#include <score_test/Coverage.hpp>
+
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
@@ -542,6 +544,7 @@ void note_append(std::string& note, const std::string& what)
   std::fflush(stdout);
   // Same rationale as ScoreCorpusTester: everything under test already ran,
   // including the document close; process teardown is not under test.
+  score::test::flush_coverage();
   std::_Exit(0);
 }
 
