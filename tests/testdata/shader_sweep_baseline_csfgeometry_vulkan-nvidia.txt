@@ -25,6 +25,7 @@ csf-default-producer-bare.cs	blank
 csf-default-producer-full.cs	blank
 csf-geo-aux-image-binding.cs	render
 csf-geo-aux-image-rendersize.cs	render
+csf-position-modifier.cs	blank
 csf-procgeo-producer.cs	blank
 csf-runtime-probe.cs	render
 csf-rw-copy-aux-consumer.cs	blank
