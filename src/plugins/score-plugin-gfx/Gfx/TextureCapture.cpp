@@ -6,7 +6,7 @@
 
 #include <QObject>
 
-#include <rhi/qrhi.h>
+#include <QtGui/private/qrhi_p.h>
 
 #include <cstring>
 
