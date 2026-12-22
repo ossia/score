@@ -3,12 +3,18 @@
 
 #include <Eigen/Dense>
 
+#include <locale>
+#include <utility>
+
 namespace score::gfx::led
 {
 
 std::vector<Module> parseModules(std::string_view csv, std::string* error)
 {
   std::vector<Module> out;
+  if(csv.starts_with("\xEF\xBB\xBF"))
+    csv.remove_prefix(3);
+  bool first = true;
   std::size_t pos = 0;
   int line = 0;
   while(pos <= csv.size())
@@ -19,6 +25,8 @@ std::vector<Module> parseModules(std::string_view csv, std::string* error)
     std::string l(csv.substr(pos, end - pos));
     pos = end + 1;
     line++;
+    if(l.find(';') != std::string::npos)
+      std::replace(l.begin(), l.end(), ',', '.');
     for(char& c : l)
       if(c == ',' || c == ';' || c == '\t' || c == '\r')
         c = ' ';
@@ -26,17 +34,21 @@ std::vector<Module> parseModules(std::string_view csv, std::string* error)
     if(b == std::string::npos || l[b] == '#')
       continue;
     std::istringstream s(l);
+    s.imbue(std::locale::classic());
     std::vector<double> v;
     double d;
     while(s >> d)
       v.push_back(d);
-    if(v.empty())
+    const bool complete = s.eof();
+    if(v.empty() && std::exchange(first, false))
       continue;
-    if(v.size() < 16)
+    first = false;
+    if(v.size() != 16 || !complete)
     {
       if(error)
         *error = "line " + std::to_string(line) + ": " + std::to_string(v.size())
-                 + " numbers, 16 expected (x y w h, then TL TR BL BR xyz)";
+                 + " numbers" + (complete ? "" : " then text")
+                 + ", 16 expected (x y w h, then TL TR BL BR xyz)";
       continue;
     }
     const bool inRange = std::all_of(v.begin(), v.begin() + 4, [](double d) {
@@ -77,17 +89,40 @@ Screen boundingScreen(const std::vector<Module>& modules)
   for(auto& p : pts)
     c += p;
   c /= double(pts.size());
-  Eigen::Matrix3d C = Eigen::Matrix3d::Zero();
-  for(auto& p : pts)
-    C += (p - c) * (p - c).transpose();
-  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(C);
-  const Vec3 n = es.eigenvectors().col(0);
-  const auto& m0 = modules.front();
-  Vec3 vr = (m0.tr - m0.tl) + (m0.br - m0.bl);
+  auto rows = [](const Module& m) -> Vec3 { return (m.tr - m.tl) + (m.br - m.bl); };
+  auto columns = [](const Module& m) -> Vec3 { return (m.tl - m.bl) + (m.tr - m.br); };
+  Vec3 n = Vec3::Zero();
+  double area = 0.;
+  for(const auto& m : modules)
+  {
+    const Vec3 a = rows(m).cross(columns(m));
+    n += a;
+    area += a.norm();
+  }
+  if(!(n.norm() > 1e-6 * area))
+  {
+    s.single = false;
+    n = rows(modules.front()).cross(columns(modules.front()));
+  }
+  n.normalize();
+  const Module* reference = &modules.front();
+  double facing = -2.;
+  for(const auto& m : modules)
+  {
+    const double f = rows(m).cross(columns(m)).normalized().dot(n);
+    if(f < -0.1)
+      s.single = false;
+    if(f > facing)
+    {
+      facing = f;
+      reference = &m;
+    }
+  }
+  if(const Vec3 r = rows(modules.front()); (r - r.dot(n) * n).norm() > 0.5 * r.norm())
+    reference = &modules.front();
+  Vec3 vr = rows(*reference);
   vr = (vr - vr.dot(n) * n).normalized();
-  Vec3 vu = n.cross(vr);
-  if(vu.dot(m0.tl - m0.bl) < 0.)
-    vu = -vu;
+  const Vec3 vu = n.cross(vr);
   double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
   for(auto& p : pts)
   {

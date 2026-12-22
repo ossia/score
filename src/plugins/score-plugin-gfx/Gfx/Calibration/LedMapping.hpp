@@ -40,8 +40,10 @@ struct Module
 };
 
 //! One cabinet per line: x, y, w, h, then the TL, TR, BL, BR corners
-//! (12 numbers); blank lines, lines starting with '#' and a non-numeric header
-//! are skipped.
+//! (12 numbers), separated by commas, semicolons, tabs or spaces; with
+//! semicolons, a comma is the decimal point. Blank lines, lines starting with
+//! '#' and a non-numeric header are skipped; any other line that is not 16
+//! numbers is left out, with `error` set.
 SCORE_PLUGIN_GFX_EXPORT std::vector<Module> parseModules(std::string_view csv, std::string* error = nullptr);
 
 //! The world point of each LED pixel: bilinear over the module corners at the
@@ -97,6 +99,9 @@ struct Screen
 {
   //! Kooima corners: lower-left, lower-right, upper-left.
   Vec3 pa, pb, pc;
+  //! false when no single screen stands for the modules: some face away from
+  //! it (a U with splayed sides, a cylinder).
+  bool single{true};
 };
 
 //! The screen of one module: its outer pixel edges.
@@ -105,8 +110,9 @@ inline Screen moduleScreen(const Module& m)
   return {m.bl, m.br, m.tl};
 }
 
-//! A rectangle in the least-squares plane of all corners, along the first
-//! module's rows, bounding every corner.
+//! A rectangle facing the mean of the modules' normals, by area, along the
+//! rows of the first module (or of the one that faces it best when those run
+//! into the screen), bounding every corner.
 SCORE_PLUGIN_GFX_EXPORT Screen boundingScreen(const std::vector<Module>& modules);
 
 //! Binary blink code.

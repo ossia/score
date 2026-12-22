@@ -21,6 +21,7 @@
 #include <cmath>
 #include <limits>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace ph = score::gfx::photometric;
@@ -489,4 +490,52 @@ TEST_CASE("a camera response with a low last code is not plausible", "[photometr
   low = crf;
   low.g[2][0] = kNaN;
   CHECK_FALSE(ph::plausibleResponse(low, 1.));
+}
+
+TEST_CASE("LED cabinets: byte order mark, decimal commas and bad lines", "[led][hardening]")
+{
+  namespace led = score::gfx::led;
+  std::string err;
+  const std::string row = "0 0 10 10  0 0 0  1 0 0  0 -1 0  1 -1 0";
+  CHECK(led::parseModules("\xEF\xBB\xBF" + row, &err).size() == 1);
+  CHECK(err.empty());
+  CHECK(led::parseModules("x;y;w;h\n" + row, &err).size() == 1);
+  CHECK(err.empty());
+
+  const auto comma = led::parseModules("0;0;10;10;0,5;0;0;1,5;0;0;0,5;-1;0;1,5;-1;0", &err);
+  REQUIRE(comma.size() == 1);
+  CHECK(comma[0].tl.x() == Approx(0.5));
+  CHECK(comma[0].br.x() == Approx(1.5));
+
+  for(const std::string bad : {row + " 7", row + " oops", std::string("0 0 10 10 0 0 zero"),
+                               std::string("cabinet two")})
+  {
+    err.clear();
+    INFO(bad);
+    CHECK(led::parseModules(row + "\n" + bad, &err).size() == 1);
+    CHECK_FALSE(err.empty());
+  }
+}
+
+TEST_CASE("LED screen: cabinets round a U share no single screen", "[led][hardening]")
+{
+  namespace led = score::gfx::led;
+  auto cabinet = [](double angle) {
+    led::Module m;
+    m.w = m.h = 10;
+    const Eigen::Vector3d n(std::sin(angle), 0., std::cos(angle));
+    const Eigen::Vector3d r = Eigen::Vector3d::UnitY().cross(n);
+    const Eigen::Vector3d c = -2. * n;
+    m.tl = c - 0.5 * r + Eigen::Vector3d(0., 0.5, 0.);
+    m.tr = c + 0.5 * r + Eigen::Vector3d(0., 0.5, 0.);
+    m.bl = c - 0.5 * r - Eigen::Vector3d(0., 0.5, 0.);
+    m.br = c + 0.5 * r - Eigen::Vector3d(0., 0.5, 0.);
+    return m;
+  };
+  const auto arc = led::boundingScreen({cabinet(-1.4), cabinet(0.), cabinet(1.4)});
+  CHECK(arc.single);
+  const Eigen::Vector3d n = (arc.pb - arc.pa).cross(arc.pc - arc.pa).normalized();
+  CHECK(n.z() > 0.99);
+  CHECK((arc.pb - arc.pa).normalized().x() > 0.99);
+  CHECK_FALSE(led::boundingScreen({cabinet(-2.), cabinet(0.), cabinet(2.)}).single);
 }
