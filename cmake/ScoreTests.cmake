@@ -257,6 +257,10 @@ cmake_language(DEFER DIRECTORY "${SCORE_ROOT_SOURCE_DIR}"
 # the tests labelled "gui" share one desktop: a window that one of them shows
 # takes the activation from the others, which closes their popups and denies
 # them the keyboard focus. They hold the "display" lock in the same way.
+#
+# SCORE_TESTING_GPU_LOCK=OFF is for a machine that renders on the CPU (llvmpipe,
+# lavapipe): there is no GPU to lose, and those tests run side by side.
+option(SCORE_TESTING_GPU_LOCK "Run the tests that use the GPU one at a time" ON)
 function(_score_lock_gpu_tests dir)
   get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
   get_property(_gui_tests GLOBAL PROPERTY SCORE_GUI_TESTS)
@@ -267,7 +271,12 @@ function(_score_lock_gpu_tests dir)
       list(APPEND _labels gui)
     endif()
     get_property(_locks TEST "${_t}" DIRECTORY "${dir}" PROPERTY RESOURCE_LOCK)
-    if("gpu" IN_LIST _labels AND NOT "gpu" IN_LIST _locks)
+    if(NOT SCORE_TESTING_GPU_LOCK)
+      if("gpu" IN_LIST _locks)
+        list(REMOVE_ITEM _locks gpu)
+        set_property(TEST "${_t}" DIRECTORY "${dir}" PROPERTY RESOURCE_LOCK "${_locks}")
+      endif()
+    elseif("gpu" IN_LIST _labels AND NOT "gpu" IN_LIST _locks)
       set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY RESOURCE_LOCK gpu)
     endif()
     if("gui" IN_LIST _labels AND NOT SCORE_TESTS_XVFB AND NOT "display" IN_LIST _locks)

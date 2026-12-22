@@ -1437,6 +1437,7 @@ target_include_directories(test_gfx_render_scaling
 target_compile_definitions(test_gfx_render_scaling PRIVATE
   GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
 set_tests_properties(test_gfx_render_scaling PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+set_property(TEST test_gfx_render_scaling APPEND PROPERTY LABELS timing)
 
 # -----------------------------------------------------------------------------
 # Gfx/Spout (Windows/x86_64) and Gfx/Syphon (macOS). Neither compiles on Linux,

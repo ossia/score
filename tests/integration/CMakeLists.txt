@@ -1130,7 +1130,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
   target_compile_definitions(test_integration_script_exit_code PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_script_exit_code PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 
   # Every reachable slot of JS::EditJsContext called with null, a wrong-typed
   # argument or a removed object handle, from a real --script run. Subprocess
@@ -1141,7 +1141,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
   target_compile_definitions(test_integration_js_scripting_api PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_js_scripting_api PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 
   # A published control addressed by name from a state and a script: played,
   # renamed and reloaded in a real ossia-score process.
@@ -1150,7 +1150,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
   target_compile_definitions(test_integration_scriptable_script PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_scriptable_script PROPERTIES
-    TIMEOUT 600 RUN_SERIAL TRUE)
+    TIMEOUT 600 RESOURCE_LOCK gpu)
 endif()
 
 # Score.remove() on a cable, which used to be a silent no-op. A subprocess test
@@ -1162,7 +1162,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_js_remove_cable PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 endif()
 
 # Time in the scripting API: the flicks-as-a-number representation scripts
@@ -1173,7 +1173,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
   target_compile_definitions(test_integration_js_time_api PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_js_time_api PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 endif()
 
 # Qt.vector3d() and the other QML value type constructors, which return a silent
@@ -1184,7 +1184,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
   target_compile_definitions(test_integration_js_value_types PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_js_value_types PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 endif()
 
 # PipeWire video input through the whole application, driven by the JS
@@ -1271,7 +1271,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_pipewire_video_output
     PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
   set_tests_properties(test_integration_js_texture_source_ui
-    PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+    PROPERTIES TIMEOUT 900 RESOURCE_LOCK gpu)
 
   # The gfx protocol factories and their device-settings parsers, reached the
   # way a script reaches them: Score.availableProtocols() and
@@ -1503,7 +1503,7 @@ if(SCORE_HAS_SHELL_HARNESS)
   set_tests_properties(test_integration_gfx_cycle_label PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 180
-    RUN_SERIAL TRUE
+    RESOURCE_LOCK gpu
     LABELS "gui"
     ENVIRONMENT "OSSIA_SCORE=${SCORE_ROOT_BINARY_DIR}/ossia-score")
   score_test_app_libpath(test_integration_gfx_cycle_label)
@@ -1620,7 +1620,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_frame_determinism PROPERTIES
-    TIMEOUT 1800 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 1800 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # A gfx process inside a sub-interval of the document's own Scenario.1
@@ -1639,7 +1639,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_gfx_nested_interval PROPERTIES
-    TIMEOUT 600 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 600 RUN_SERIAL TRUE LABELS "gui;timing")
 endif()
 
 # A light added or removed mid-render changes the frame, and only that.
@@ -1655,7 +1655,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND TARGET score_plugin_threedim
   target_compile_definitions(test_integration_gfx_light_live PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_gfx_light_live PROPERTIES
-    TIMEOUT 600 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 600 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # The T-A scene assembly chain renders a lit model -- closed-form
@@ -1673,7 +1673,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND TARGET score_plugin_threedim
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_threedim_lit_scene PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 900 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # A decoded video frame textures 3D geometry -- the frame index visible
@@ -1690,7 +1690,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND TARGET score_plugin_media
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_gfx_video_on_geometry PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 900 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # Manual tool (not a ctest): enumerate and live-preview every registered
@@ -1947,7 +1947,7 @@ target_compile_definitions(test_integration_threedim_render PRIVATE
   "GOLDEN_ARTIFACT_DIR=\"${CMAKE_CURRENT_BINARY_DIR}/golden-artifacts\""
   "GFX_TEST_CORPUS_DIR=\"${SCORE_ROOT_SOURCE_DIR}/tests/gfx/corpus\"")
 set_tests_properties(test_integration_threedim_render PROPERTIES
-  RUN_SERIAL TRUE
+  RESOURCE_LOCK gpu
   TIMEOUT 900
   ATTACHED_FILES_ON_FAIL
     "${CMAKE_CURRENT_BINARY_DIR}/golden-artifacts/threedim-render"
@@ -2192,7 +2192,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_js_setvalue_port_kinds PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 endif()
 
 # Stepped rendering owns TIME/TIMEDELTA even when execution ticks land between
@@ -2208,7 +2208,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_gfx_step_clock PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 900 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # An Academy Texture Loader opens a "<PROJECT>:" path.
@@ -2236,7 +2236,7 @@ if(TARGET score AND TARGET score_plugin_js AND TARGET score_plugin_gfx AND NOT E
     target_compile_definitions(test_integration_js_gpu_stepped_render PRIVATE SCORE_HAS_GPU_JS)
   endif()
   set_tests_properties(test_integration_js_gpu_stepped_render PROPERTIES
-    TIMEOUT 300 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 300 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # A GPU Javascript scene is placed the same in an on-screen output window at
@@ -2253,7 +2253,7 @@ if(TARGET score AND TARGET score_plugin_js AND TARGET score_plugin_gfx AND NOT E
     target_compile_definitions(test_integration_js_gpu_device_pixel_ratio PRIVATE SCORE_HAS_GPU_JS)
   endif()
   set_tests_properties(test_integration_js_gpu_device_pixel_ratio PROPERTIES
-    TIMEOUT 300 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 300 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # A text-mode avnd file port hands the object exactly the bytes that were read
@@ -2299,7 +2299,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_gfx_grab_slow_start PROPERTIES
-    TIMEOUT 300 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 300 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 # A Spout output whose graphics API falls back to the Null QRhi (offscreen
@@ -2329,7 +2329,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "LEGACY_LIST_SCORE=\"${CMAKE_CURRENT_SOURCE_DIR}/../threedim/legacy-list-valueinlets.score\"")
   set_tests_properties(test_integration_js_list_controls PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
 endif()
 
 # The first recorded message while playing leaves the playback running.
@@ -2489,7 +2489,7 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
     "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
   set_tests_properties(test_integration_gfx_stepped_execution PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE LABELS "gui")
+    TIMEOUT 900 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
 score_test_app_libpath(
@@ -2693,7 +2693,7 @@ if(TARGET score AND NOT EMSCRIPTEN)
   target_compile_definitions(test_integration_js_script_command_undo PRIVATE
     "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
   set_tests_properties(test_integration_js_script_command_undo PROPERTIES
-    TIMEOUT 900 RUN_SERIAL TRUE)
+    TIMEOUT 900 RESOURCE_LOCK gpu)
   score_test_app_libpath(test_integration_js_script_command_undo)
 endif()
 
@@ -2881,9 +2881,10 @@ score_add_test(test_integration_sound_file_control
   APP
   PLUGINS score_plugin_media score_plugin_scenario score_lib_process)
 
-# Recordings decide where a take lands by the time a test waits, and share the
-# Recording settings: one at a time, or a loaded machine moves their bars
+# They measure time, or place a take by the time they wait: nothing runs beside
+# them, or a loaded machine moves their bars
 foreach(_t
+    test_integration_signal_display_large_array
     test_integration_record_addresses
     test_integration_record_many_addresses
     test_integration_record_session_values
@@ -2894,7 +2895,8 @@ foreach(_t
     test_integration_record_while_playing
     test_integration_play_from_here)
   if(TEST ${_t})
-    set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK recording_timing)
+    set_tests_properties(${_t} PROPERTIES RUN_SERIAL TRUE)
+    set_property(TEST ${_t} APPEND PROPERTY LABELS timing)
   endif()
 endforeach()
 
