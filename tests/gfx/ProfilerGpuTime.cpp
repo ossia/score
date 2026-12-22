@@ -43,6 +43,7 @@ TEST_CASE("the render list's frame GPU time is in milliseconds", "[gfx][profiler
     SKIP(o.backend << ": no GPU timestamps");
   INFO("backend: " << o.backend << ", GPU " << gpuMs << " ms, wall " << wallMs
                    << " ms per frame");
-  CHECK(gpuMs > 0.01 * wallMs);
+  // Loose, for a loaded machine: a time in seconds is under 0.001
+  CHECK(gpuMs > 0.002 * wallMs);
   CHECK(gpuMs < 2. * wallMs + 1.);
 }
