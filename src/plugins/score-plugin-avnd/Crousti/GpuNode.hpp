@@ -528,6 +528,10 @@ struct CustomGpuRenderer final
     {
       parent.processControlIn(
           *this, *state, m_last_message, parent.last_message, parent.m_ctx);
+      // The outputs follow the first object: see runRenderPass
+      if constexpr(requires { state->drives_node = true; })
+        state->drives_node = state == states.front()
+                             && GpuControlOuts::drivesControlOuts(renderer, parent);
     }
     parent.drainWorker(renderer.dateFromStepClock);
   }

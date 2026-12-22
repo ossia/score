@@ -2518,7 +2518,8 @@ endif()
 if(TARGET score_plugin_avnd)
   score_add_gfx_plugin_test(crousti_node_state
     SOURCES CroustiNodeState.cpp
-    PLUGINS score_plugin_avnd)
+    PLUGINS score_plugin_avnd
+    INCLUDES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")
 endif()
 
 # A CPU texture input declaring source_size() reads its producer's texture at
