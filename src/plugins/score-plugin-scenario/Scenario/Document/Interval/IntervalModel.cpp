@@ -543,6 +543,33 @@ void IntervalModel::restoreSmallView(const Rack& other)
 
 void IntervalModel::replaceFullView(const FullRack& other)
 {
+  if(m_fullView == other)
+    return;
+
+  // A single slot at another place, such as the one that undoing a removal puts
+  // at the end: only that one goes, the others keep their presenters.
+  if(m_fullView.size() == other.size())
+  {
+    const auto to = std::distance(
+        other.begin(), std::mismatch(other.begin(), other.end(), m_fullView.begin()).first);
+    const auto from = std::distance(
+        m_fullView.begin(),
+        std::find(m_fullView.begin() + to, m_fullView.end(), other[to]));
+    if(from < std::ssize(m_fullView))
+    {
+      FullRack moved = m_fullView;
+      std::rotate(moved.begin() + to, moved.begin() + from, moved.begin() + from + 1);
+      if(moved == other)
+      {
+        m_fullView.erase(m_fullView.begin() + from);
+        slotRemoved({int(from), Slot::FullView});
+        m_fullView.insert(m_fullView.begin() + to, other[to]);
+        slotAdded({int(to), Slot::FullView});
+        return;
+      }
+    }
+  }
+
   m_fullView = other;
   rackChanged(Slot::FullView);
 }

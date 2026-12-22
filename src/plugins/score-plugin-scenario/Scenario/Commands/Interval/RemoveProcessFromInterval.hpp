@@ -21,6 +21,7 @@ class ProcessModel;
 #include <QPointF>
 
 #include <optional>
+#include <vector>
 
 #include <score_plugin_scenario_export.h>
 
@@ -49,12 +50,16 @@ private:
   Dataflow::SerializedCables m_cables;
 
   Rack m_smallView;
-  bool m_smallViewVisible{};
   FullRack m_fullView;
 
   // Of the canvas of the nodes, which forgets them with its last node.
   std::optional<QPointF> m_nodalCenter;
   double m_nodalScale{1.};
+
+  //! The processes that came after it, to put it back in its place
+  std::vector<Id<Process::ProcessModel>> m_following;
+
+  bool m_smallViewVisible{};
 };
 
 class RemoveProcessAndKeepLinked final : public score::AggregateCommand

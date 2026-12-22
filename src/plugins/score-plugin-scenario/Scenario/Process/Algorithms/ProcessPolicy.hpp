@@ -14,6 +14,16 @@ class StateModel;
 SCORE_PLUGIN_SCENARIO_EXPORT void
 AddProcess(IntervalModel& interval, Process::ProcessModel*);
 
+//! Brings a process back before the first of @p following that is there: see
+//! processesAfter(). Their order is the one they are run and drawn in.
+SCORE_PLUGIN_SCENARIO_EXPORT void AddProcess(
+    IntervalModel& interval, Process::ProcessModel*,
+    const std::vector<Id<Process::ProcessModel>>& following);
+
+//! The processes of the interval that come after @p proc, in order.
+SCORE_PLUGIN_SCENARIO_EXPORT std::vector<Id<Process::ProcessModel>>
+processesAfter(const IntervalModel& interval, const Id<Process::ProcessModel>& proc);
+
 // Does delete the process
 SCORE_PLUGIN_SCENARIO_EXPORT void
 RemoveProcess(IntervalModel& interval, const Id<Process::ProcessModel>&);

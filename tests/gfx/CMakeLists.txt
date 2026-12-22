@@ -1794,6 +1794,10 @@ endif()
 # every tick. Drives the real document GfxContext.
 score_add_gfx_process_test(edge_retry_bound GfxEdgeRetryBound.cpp)
 
+# A node made again while the graph runs comes back in its place among those
+# that feed the same input.
+score_add_gfx_process_test(node_place GfxNodePlace.cpp)
+
 # Extract buffer picks up a CSF geometry's buffers created after its init.
 if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
   score_add_gfx_plugin_test(extract_buffer_late_geometry

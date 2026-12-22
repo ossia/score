@@ -203,8 +203,9 @@ private:
   void rebuildMergedScene();
 
   /// The m_portScenes entries in the order each input port keeps its edges:
-  /// by source node id, then output index (see Edge::Edge). The map itself
-  /// is sorted by the source Port's address, which changes from run to run,
+  /// by Node::order of the source, then its id, then output index (see
+  /// Edge::Edge). The map itself is sorted by the source Port's address, which
+  /// changes from run to run,
   /// and merge_scenes is order-sensitive: the first input carrying an
   /// active camera wins.
   ossia::small_vector<const std::pair<std::pair<int32_t, const void*>, ossia::scene_spec>*, 4>

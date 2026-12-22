@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <ossia/detail/logger.hpp>
 #include <ossia/detail/thread.hpp>
 
@@ -152,6 +153,7 @@ int32_t GfxContext::register_node(std::unique_ptr<score::gfx::Node> node)
     next = index++;
 
   node->nodeId = next;
+  node->order = next;
   tick_commands.enqueue(NodeCommand{NodeCommand::ADD_NODE, next, std::move(node)});
 
   return next;
@@ -165,11 +167,18 @@ int32_t GfxContext::register_preview_node(std::unique_ptr<score::gfx::OutputNode
     next = index++;
 
   node->nodeId = next;
+  node->order = next;
   node->preview = true;
   tick_commands.enqueue(
       NodeCommand{NodeCommand::ADD_PREVIEW_NODE, next, std::move(node)});
 
   return next;
+}
+
+void GfxContext::place_node(int32_t node, int32_t before)
+{
+  if(node != score::gfx::invalid_node_index && before != score::gfx::invalid_node_index)
+    tick_commands.enqueue(NodeCommand{NodeCommand::PLACE_NODE, node, {}, before});
 }
 
 void GfxContext::unregister_node(int32_t idx)
@@ -1199,7 +1208,59 @@ void GfxContext::run_commands()
   bool preview_edges_changed = false;
   std::vector<score::gfx::Node*> add_output;
   Command c = NodeCommand{};
-  while(tick_commands.try_dequeue(c))
+
+  // Commands taken from the queue before their turn, see addedNode.
+  std::vector<Command> ahead;
+  std::size_t nextAhead = 0;
+  const auto nextCommand = [&] {
+    if(nextAhead == ahead.size())
+      return tick_commands.try_dequeue(c);
+    c = std::move(ahead[nextAhead++]);
+    return true;
+  };
+
+  const auto addNode = [&](NodeCommand& cmd) {
+    if(isDisownedPending(cmd.index))
+    {
+      (void)cmd.node.release();
+      return;
+    }
+    m_graph->addNode(cmd.node.get());
+    nodes[cmd.index] = {std::move(cmd.node)};
+    // Only output nodes require a full rebuild (new window/timer).
+    // Non-output nodes just wait for edges — the incremental
+    // reconciliation path creates their renderers when connected.
+    if(dynamic_cast<score::gfx::OutputNode*>(nodes[cmd.index].get()))
+      recompute = true;
+  };
+
+  // The queue keeps the order of the commands of one thread, not of several:
+  // a node made in the GUI thread and placed in the execution thread can come
+  // out placed first. It is then added now.
+  const auto addedNode = [&](int32_t index) -> score::gfx::Node* {
+    if(auto it = nodes.find(index); it != nodes.end())
+      return it->second.get();
+    const auto addsIt = [index](Command& other) {
+      auto* cmd = ossia::get_if<NodeCommand>(&other);
+      return cmd && cmd->cmd == NodeCommand::ADD_NODE && cmd->index == index;
+    };
+    auto add = std::find_if(ahead.begin() + nextAhead, ahead.end(), addsIt);
+    while(add == ahead.end())
+    {
+      Command later = NodeCommand{};
+      if(!tick_commands.try_dequeue(later))
+        return nullptr;
+      const bool found = addsIt(later);
+      ahead.push_back(std::move(later));
+      add = found ? std::prev(ahead.end()) : ahead.end();
+    }
+    addNode(*ossia::get_if<NodeCommand>(&*add));
+    ahead.erase(add);
+    auto it = nodes.find(index);
+    return it != nodes.end() ? it->second.get() : nullptr;
+  };
+
+  while(nextCommand())
   {
     if(auto cnode = ossia::get_if<NodeCommand>(&c))
     {
@@ -1218,18 +1279,7 @@ void GfxContext::run_commands()
           break;
         }
         case NodeCommand::ADD_NODE: {
-          if(isDisownedPending(cmd.index))
-          {
-            (void)cmd.node.release();
-            break;
-          }
-          m_graph->addNode(cmd.node.get());
-          nodes[cmd.index] = {std::move(cmd.node)};
-          // Only output nodes require a full rebuild (new window/timer).
-          // Non-output nodes just wait for edges — the incremental
-          // reconciliation path creates their renderers when connected.
-          if(dynamic_cast<score::gfx::OutputNode*>(nodes[cmd.index].get()))
-            recompute = true;
+          addNode(cmd);
           break;
         }
         case NodeCommand::REMOVE_PREVIEW_NODE: {
@@ -1302,6 +1352,45 @@ void GfxContext::run_commands()
               recompute_graph();
               m_fullRebuildThisFrame = true;
             }
+          }
+          break;
+        }
+        case NodeCommand::PLACE_NODE: {
+          auto* const node = addedNode(cmd.index);
+          const auto* const before = addedNode(cmd.before);
+          if(!node || !before || node == before)
+            break;
+          auto& n = *node;
+          const auto& b = *before;
+          // Between that one and the one it follows.
+          const auto between = [&] {
+            double previous = b.order - 1.;
+            bool first = true;
+            for(auto& [id, other] : nodes)
+              if(other.get() != &n && other->order < b.order
+                 && (first || other->order > previous))
+              {
+                previous = other->order;
+                first = false;
+              }
+            n.order = previous + (b.order - previous) / 2.;
+            return previous < n.order && n.order < b.order;
+          };
+          if(!between())
+          {
+            // No number is left between them: number them all again, below
+            // those of the nodes to come.
+            std::vector<score::gfx::Node*> all;
+            for(auto& [id, other] : nodes)
+              if(other.get() != &n)
+                all.push_back(other.get());
+            std::sort(all.begin(), all.end(), [](const auto* lhs, const auto* rhs) {
+              return std::tie(lhs->order, lhs->nodeId) < std::tie(rhs->order, rhs->nodeId);
+            });
+            double i = -double(all.size());
+            for(auto* other : all)
+              other->order = i++;
+            between();
           }
           break;
         }
@@ -1394,6 +1483,22 @@ void GfxContext::updateGraph()
       if(rl)
         rl->dateFromStepClock = false;
 
+  // Taken before the commands: the thread that publishes the edges has placed
+  // the nodes they come from (place_node) before that, and an edge finds its
+  // rank among the others when it is made.
+  //
+  // The flag is cleared BEFORE copying new_edges so a producer that publishes a
+  // fresh edge set after our copy (and re-sets the flag) cannot have its
+  // signal lost: the worst case is one redundant reprocess next tick, never a
+  // dropped update. Clearing after the copy could clobber a set-after-copy, and
+  // with prev_edges dedup on the producer side that update is never re-sent.
+  std::optional<ossia::flat_set<EdgeSpec>> published;
+  if(edges_changed.exchange(false))
+  {
+    std::lock_guard l{edges_lock};
+    published = new_edges;
+  }
+
   run_commands();
 
   update_inputs();
@@ -1401,26 +1506,19 @@ void GfxContext::updateGraph()
   // A full rebuild ran in run_commands with no edge change pending: it used
   // the current edge baseline, so don't let the flag linger and downgrade a
   // future incremental diff into another full rebuild.
-  if(m_fullRebuildThisFrame && !edges_changed.load())
+  if(m_fullRebuildThisFrame && !published)
     m_fullRebuildThisFrame = false;
 
   if(m_graph)
     m_graph->createMissingRenderLists();
 
-  // Clear the flag BEFORE copying new_edges so a producer that publishes a
-  // fresh edge set after our copy (and re-sets the flag) cannot have its
-  // signal lost: the worst case is one redundant reprocess next tick, never a
-  // dropped update. Clearing after the copy could clobber a set-after-copy, and
-  // with prev_edges dedup on the producer side that update is never re-sent.
-  if(edges_changed.exchange(false))
+  if(published)
   {
+    const auto& cur_edges = *published;
     ossia::flat_set<EdgeSpec> old_edges;
-    ossia::flat_set<EdgeSpec> cur_edges;
     {
       std::lock_guard l{edges_lock};
-      old_edges = edges;
-      edges = new_edges;
-      cur_edges = edges;
+      old_edges = std::exchange(edges, cur_edges);
     }
     if(qEnvironmentVariableIsSet("SCORE_GFX_TRACE"))
       fprintf(

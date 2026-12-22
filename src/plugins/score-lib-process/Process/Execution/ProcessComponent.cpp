@@ -12,6 +12,7 @@ W_OBJECT_IMPL(Execution::ProcessComponent)
 
 namespace Execution
 {
+OrderedNode::~OrderedNode() = default;
 ProcessComponent::~ProcessComponent() = default;
 ProcessComponentFactory::~ProcessComponentFactory() = default;
 ProcessComponentFactoryList::~ProcessComponentFactoryList() = default;

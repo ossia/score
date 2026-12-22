@@ -206,6 +206,11 @@ public:
   std::atomic_int64_t renderTargetSpecChanged{-1};
 
   int32_t nodeId = score::gfx::invalid_node_index;
+
+  //! Where this node comes among those that feed the same input: the order
+  //! layers are drawn in, and scenes merged in. The nodes are in the order
+  //! they were made, but for those GfxContext::place_node() moves.
+  double order{};
   bool requiresDepth{};
 
   /**
