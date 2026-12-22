@@ -1,6 +1,8 @@
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeProfiler.hpp>
 
+#include <score/gfx/Vulkan.hpp>
+
 #include <ossia/detail/hash_map.hpp>
 
 #include <QtGui/private/qrhi_p.h>
@@ -84,10 +86,17 @@ struct VulkanTimer final : GpuTimer
   static std::unique_ptr<VulkanTimer> make(QRhi& rhi)
   {
     auto* nh = static_cast<const QRhiVulkanNativeHandles*>(rhi.nativeHandles());
-    if(!nh || !nh->inst || !nh->dev || !nh->physDev)
+    if(!nh || !nh->dev || !nh->physDev)
       return {};
-    auto* f = nh->inst->functions();
-    auto* df = nh->inst->deviceFunctions(nh->dev);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    QVulkanInstance* inst = nh->inst;
+#else
+    QVulkanInstance* inst = staticVulkanInstance(false);
+#endif
+    if(!inst)
+      return {};
+    auto* f = inst->functions();
+    auto* df = inst->deviceFunctions(nh->dev);
     if(!f || !df)
       return {};
 

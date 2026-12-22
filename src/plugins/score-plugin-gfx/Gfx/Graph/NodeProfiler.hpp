@@ -14,7 +14,7 @@ class QRhiCommandBuffer;
 
 namespace score::gfx
 {
-struct Node;
+class Node;
 
 struct NodeTiming
 {
