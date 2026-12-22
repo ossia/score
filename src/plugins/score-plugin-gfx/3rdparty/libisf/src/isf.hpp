@@ -414,6 +414,9 @@ struct geometry_input
     // matched by name against the upstream auxiliaries.
     int column_block{0};
 
+    // Added by the parser for SCENE_GEOMETRY, not written in the header.
+    bool generated{false};
+
     // Raw-raster only: when true the node owns a ping-pong pair of buffers
     // (allocated from the LAYOUT + SIZE) that are swapped each frame, and
     // the auxiliary is NOT resolved from upstream geometry. In GLSL,
@@ -490,6 +493,14 @@ struct geometry_input
     bool in_ladder() const noexcept { return !ladder_base.empty(); }
     bool owns_ladder() const noexcept { return ladder_index == 0 && in_ladder(); }
   };
+
+  // SCENE_GEOMETRY, SCENE_EMITTERS (compute shaders): this input is the scene
+  // the shader traces (ray queries into `scene_tlas`). Its vertices, per-draw
+  // table and emitters are declared among `auxiliary`, with the isf_scene_*()
+  // and isf_rq_*() helpers a ray tracing pipeline gets from the root keys of
+  // the same names (descriptor::scene_geometry).
+  bool scene_geometry{false};
+  bool scene_emitters{false};
 
   // COLUMNS (compute shaders): scalar attributes read in place, wherever
   // and however the upstream stores them. Each column is resolved by name
@@ -1409,7 +1420,8 @@ struct descriptor
   // 0 or 1 = disabled. N>=2 = enabled (requires QRhi::MultiView capability).
   int multiview_count{0};
 
-  // SCENE_GEOMETRY (RAW_RAYTRACE_PIPELINE): the shader reads the vertices and
+  // SCENE_GEOMETRY (RAW_RAYTRACE_PIPELINE; in a compute shader, a key of the
+  // geometry input that is the scene): the shader reads the vertices and
   // materials of the scene it traces. The parser declares the Scene
   // Preprocessor's vertex streams (scene_vtx_position, scene_vtx_normal,
   // scene_vtx_texcoord0, scene_vtx_tangent, scene_vtx_color0,

@@ -1844,6 +1844,14 @@ static void parse_input(geometry_input& inp, const sajson::value& v)
         throw invalid_file{"geometry RUNTIME is true or false."};
       inp.runtime = val.get_type() == sajson::TYPE_TRUE;
     }
+    else if(k == "SCENE_GEOMETRY" || k == "SCENE_EMITTERS")
+    {
+      const auto type = v.get_object_value(i).get_type();
+      if(type != sajson::TYPE_TRUE && type != sajson::TYPE_FALSE)
+        throw invalid_file{"geometry " + k + " is true or false."};
+      (k == "SCENE_GEOMETRY" ? inp.scene_geometry : inp.scene_emitters)
+          = type == sajson::TYPE_TRUE;
+    }
     else if(k == "FORMAT_ID")
     {
       // String tag stamped on the consumer geometry's filter_tag
@@ -5225,8 +5233,9 @@ parse_header(std::string_view source, header_mode mode)
   {
     d.scene_geometry = false;
     d.warnings.push_back(
-        "\"SCENE_GEOMETRY\" is only implemented for RAW_RAYTRACE_PIPELINE shaders "
-        "and is ignored");
+        "\"SCENE_GEOMETRY\" at the root of the header is for RAW_RAYTRACE_PIPELINE "
+        "shaders and is ignored. A compute shader sets it on the geometry input "
+        "that is the scene");
   }
   // The emitter helpers read the scene's vertices through the others.
   if(d.scene_emitters && !d.scene_geometry)
@@ -6813,10 +6822,12 @@ static bool isf_declares_resource(const descriptor& d, std::string_view name)
 // The helpers of the scene, reading the transforms where the shader has them:
 // per_draws is its own when it declares it, and the transform of a draw is
 // then the `model` of whichever array its layout has.
-static std::string isf_with_per_draws_field(std::string helpers, const descriptor& d)
+static std::string isf_with_per_draws_field(
+    std::string helpers,
+    const std::vector<geometry_input::auxiliary_request>& auxiliaries)
 {
   std::string field = "data";
-  for(const auto& aux : d.auxiliary)
+  for(const auto& aux : auxiliaries)
     if(aux.name == "per_draws")
       for(const auto& f : aux.layout)
         if(f.type.ends_with("[]"))
@@ -6846,12 +6857,19 @@ static bool isf_names_identifier(std::string_view code, std::string_view name)
 // SCENE_GEOMETRY: declares what the helpers below read, as AUXILIARY buffers
 // matched by name against the geometry the Scene Preprocessor publishes.
 // Throws when the shader declares one of them itself: the helpers are written
-// against these layouts.
-static void isf_inject_scene_geometry_auxiliaries(descriptor& d)
+// against these layouts. `into` is where they go: the auxiliaries of a ray
+// tracing pipeline, or those of a compute shader's geometry input.
+static void isf_inject_scene_geometry_auxiliaries(
+    descriptor& d, std::vector<geometry_input::auxiliary_request>& into)
 {
   using field = storage_input::layout_field;
   const auto declared
-      = [&](std::string_view name) { return isf_declares_resource(d, name); };
+      = [&](std::string_view name) {
+    return isf_declares_resource(d, name)
+           || std::any_of(into.begin(), into.end(), [&](const auto& aux) {
+                return aux.name == name;
+              });
+  };
   const auto type_declared = [&](std::string_view name) {
     return std::any_of(
         d.types.begin(), d.types.end(), [&](const auto& t) { return t.name == name; });
@@ -6867,7 +6885,7 @@ static void isf_inject_scene_geometry_auxiliaries(descriptor& d)
     aux.name = name;
     aux.access = "read_only";
     aux.layout = {field{"data", field_type}};
-    d.auxiliary.push_back(std::move(aux));
+    into.push_back(std::move(aux));
   };
 
   // One row per draw command: score::gfx::SceneRtDrawGPU, twelve uint.
@@ -6924,18 +6942,24 @@ static void isf_inject_scene_geometry_auxiliaries(descriptor& d)
     aux.name = "per_draws";
     aux.access = "read_only";
     aux.layout = {field{"data", "isf_per_draw_t[]"}};
-    d.auxiliary.push_back(std::move(aux));
+    into.push_back(std::move(aux));
   }
 }
 
 // SCENE_EMITTERS: declares the tables of the scene's emissive geometry
 // (score::gfx::SceneEmitterHeaderGPU, SceneEmitterGPU, SceneEmitterAliasGPU),
 // matched by name against the geometry the Scene Preprocessor publishes.
-static void isf_inject_scene_emitter_auxiliaries(descriptor& d)
+static void isf_inject_scene_emitter_auxiliaries(
+    descriptor& d, std::vector<geometry_input::auxiliary_request>& into)
 {
   using field = storage_input::layout_field;
   const auto declared
-      = [&](std::string_view name) { return isf_declares_resource(d, name); };
+      = [&](std::string_view name) {
+    return isf_declares_resource(d, name)
+           || std::any_of(into.begin(), into.end(), [&](const auto& aux) {
+                return aux.name == name;
+              });
+  };
   for(const char* name : {"scene_emitters", "scene_emitter_alias", "scene_emitter_tri_cdf"})
     if(declared(name))
       throw invalid_file{
@@ -6973,21 +6997,21 @@ static void isf_inject_scene_emitter_auxiliaries(descriptor& d)
                   field{"total_weight", "float"}, field{"reserved", "uint"},
                   field{"reserved1", "uint"},     field{"reserved2", "uint"},
                   field{"data", "RtEmitter[]"}};
-    d.auxiliary.push_back(std::move(aux));
+    into.push_back(std::move(aux));
   }
   {
     geometry_input::auxiliary_request aux;
     aux.name = "scene_emitter_alias";
     aux.access = "read_only";
     aux.layout = {field{"data", "RtEmitterAlias[]"}};
-    d.auxiliary.push_back(std::move(aux));
+    into.push_back(std::move(aux));
   }
   {
     geometry_input::auxiliary_request aux;
     aux.name = "scene_emitter_tri_cdf";
     aux.access = "read_only";
     aux.layout = {field{"data", "float[]"}};
-    d.auxiliary.push_back(std::move(aux));
+    into.push_back(std::move(aux));
   }
 }
 
@@ -7624,18 +7648,89 @@ bool isf_hit_instance_position_prev(vec3 p, inout vec3 world)
 // The field of `scene_materials` that is an array of the shader's `Material`
 // type, when the shader declares both: isf_hit_material() / isf_rq_material()
 // then return the hit draw's entry.
-static std::string isf_scene_material_field(const descriptor& d)
+static std::string isf_scene_material_field(
+    const descriptor& d,
+    const std::vector<geometry_input::auxiliary_request>& auxiliaries)
 {
   const bool has_type = std::any_of(
       d.types.begin(), d.types.end(), [](const auto& t) { return t.name == "Material"; });
   if(!has_type)
     return {};
-  for(const auto& aux : d.auxiliary)
+  for(const auto& aux : auxiliaries)
     if(aux.name == "scene_materials")
       for(const auto& f : aux.layout)
         if(f.type.starts_with("Material["))
           return f.name;
   return {};
+}
+
+static std::string isf_rq_material_helper(const std::string& field)
+{
+  return "Material isf_rq_material(rayQueryEXT q)\n{\n  return scene_materials." + field
+         + "[isf_rq_material_index(q)];\n}\n";
+}
+
+// The same scene tables and helpers in a compute shader, for the geometry
+// input that asks for them. Declares the tables among the auxiliaries of the
+// input; the return value goes before the shader's own code.
+static std::string isf_compute_scene_helpers(descriptor& d)
+{
+  geometry_input* scene{};
+  for(auto& inp : d.inputs)
+  {
+    auto* geo = ossia::get_if<geometry_input>(&inp.data);
+    if(!geo || (!geo->scene_geometry && !geo->scene_emitters))
+      continue;
+    const std::string who = "geometry \"" + inp.name + "\"";
+    if(!geo->scene_geometry)
+      throw invalid_file{
+          who + ": \"SCENE_EMITTERS\": true needs \"SCENE_GEOMETRY\": true: the emitter "
+          "tables refer to the scene's draws and vertices."};
+    if(scene)
+      throw invalid_file{who + ": only one geometry input can have SCENE_GEOMETRY."};
+    scene = geo;
+  }
+  if(!scene)
+    return {};
+  const auto& structures = d.raytrace.acceleration_structures;
+  if(std::none_of(structures.begin(), structures.end(), [](const auto& as) {
+       return as.name == "scene_tlas";
+     }))
+    throw invalid_file{
+        "\"SCENE_GEOMETRY\": true is for a shader that traces the scene: declare "
+        "{ \"NAME\": \"scene_tlas\", \"TYPE\": \"acceleration_structure\" } in AUXILIARY."};
+
+  const std::size_t own_auxiliaries = scene->auxiliary.size();
+  isf_inject_scene_geometry_auxiliaries(d, scene->auxiliary);
+  std::string helpers
+      = isf_with_per_draws_field(isf_scene_geometry_common, scene->auxiliary);
+  const std::string materials = isf_scene_material_field(d, scene->auxiliary);
+  if(!materials.empty())
+    helpers += isf_rq_material_helper(materials);
+  if(scene->scene_emitters)
+  {
+    isf_inject_scene_emitter_auxiliaries(d, scene->auxiliary);
+    helpers += isf_with_per_draws_field(isf_scene_emitters_common, scene->auxiliary);
+  }
+
+  for(std::size_t i = own_auxiliaries; i < scene->auxiliary.size(); i++)
+    scene->auxiliary[i].generated = true;
+
+  // A table that two geometry inputs declare is renamed after each of them,
+  // and the helpers read it under its own name.
+  for(const auto& inp : d.inputs)
+    if(auto* geo = ossia::get_if<geometry_input>(&inp.data); geo && geo != scene)
+      for(const auto& aux : geo->auxiliary)
+        if((aux.name != "scene_materials" || !materials.empty())
+           && helpers.find(aux.name + ".") != std::string::npos)
+          throw invalid_file{
+              "geometry \"" + inp.name + "\": AUXILIARY \"" + aux.name
+              + "\" is also a table of the input that has SCENE_GEOMETRY, whose "
+                "helpers read it. Remove one of the two."};
+
+  d.scene_geometry = true;
+  d.scene_emitters = scene->scene_emitters;
+  return helpers;
 }
 
 // Typed accessors over the synthesised camera block. Indexing through
@@ -8018,6 +8113,11 @@ static void refuse_compute_geometry_features(const descriptor& d, std::string_vi
     if(geo->runtime)
       throw invalid_file{
           "geometry \"" + inp.name + "\": RUNTIME is only supported in compute shaders."};
+    if(geo->scene_geometry || geo->scene_emitters)
+      throw invalid_file{
+          "geometry \"" + inp.name
+          + "\": SCENE_GEOMETRY and SCENE_EMITTERS on a geometry input are for "
+            "compute shaders."};
   }
 }
 
@@ -9243,9 +9343,9 @@ void parser::parse_raw_raytrace_pipeline()
 
   // --- The scene's vertex streams and per-draw table ---
   if(d.scene_geometry)
-    isf_inject_scene_geometry_auxiliaries(d);
+    isf_inject_scene_geometry_auxiliaries(d, d.auxiliary);
   if(d.scene_emitters)
-    isf_inject_scene_emitter_auxiliaries(d);
+    isf_inject_scene_emitter_auxiliaries(d, d.auxiliary);
 
   // --- Acceleration structures ---
   const bool default_tlas = rt.acceleration_structures.empty();
@@ -9975,18 +10075,17 @@ void parser::parse_raw_raytrace_pipeline()
   std::string scene_common, scene_hit;
   if(d.scene_geometry)
   {
-    scene_common = isf_with_per_draws_field(isf_scene_geometry_common, d);
+    scene_common = isf_with_per_draws_field(isf_scene_geometry_common, d.auxiliary);
     scene_hit = isf_scene_geometry_hit;
-    if(const std::string field = isf_scene_material_field(d); !field.empty())
+    if(const std::string field = isf_scene_material_field(d, d.auxiliary); !field.empty())
     {
-      scene_common += "Material isf_rq_material(rayQueryEXT q)\n{\n  return scene_materials."
-                      + field + "[isf_rq_material_index(q)];\n}\n";
+      scene_common += isf_rq_material_helper(field);
       scene_hit += "Material isf_hit_material()\n{\n  return scene_materials." + field
                    + "[isf_hit_material_index()];\n}\n";
     }
     if(d.scene_emitters)
     {
-      scene_common += isf_with_per_draws_field(isf_scene_emitters_common, d);
+      scene_common += isf_with_per_draws_field(isf_scene_emitters_common, d.auxiliary);
       scene_hit += isf_scene_emitters_hit;
     }
   }
@@ -11100,6 +11199,10 @@ std::string parser::write_isf() const
             oss << ",\n      \"PERSISTENT\": true";
           if(geo.runtime)
             oss << ",\n      \"RUNTIME\": true";
+          if(geo.scene_geometry)
+            oss << ",\n      \"SCENE_GEOMETRY\": true";
+          if(geo.scene_emitters)
+            oss << ",\n      \"SCENE_EMITTERS\": true";
           if(!geo.attributes.empty())
           {
             oss << ",\n      \"ATTRIBUTES\": [\n";
@@ -11156,7 +11259,7 @@ std::string parser::write_isf() const
           // The COLUMNS blocks are the parser's, last in the list.
           const size_t nb = std::count_if(
               geo.auxiliary.begin(), geo.auxiliary.end(),
-              [](const auto& a) { return a.column_block == 0; });
+              [](const auto& a) { return a.column_block == 0 && !a.generated; });
           if(nb > 0 || !geo.auxiliary_textures.empty())
           {
             oss << ",\n      \"AUXILIARY\": [\n";
@@ -12312,6 +12415,8 @@ void parser::parse_csf()
     }
   }
 
+  const std::string scene_helpers = isf_compute_scene_helpers(m_desc);
+
   // Generate compute shader
   m_fragment.clear();
 
@@ -12322,6 +12427,8 @@ void parser::parse_csf()
   // queries (rayQueryEXT).
   if(!m_desc.raytrace.acceleration_structures.empty())
     m_fragment += "#extension GL_EXT_ray_query : require\n";
+  if(!scene_helpers.empty())
+    m_fragment += "#extension GL_EXT_ray_tracing_position_fetch : require\n";
 
   // User-declared GLSL EXTENSIONS must come right after #version.
   m_fragment += isf_emit_user_extensions(m_desc.extensions, m_fragment);
@@ -13062,6 +13169,7 @@ void parser::parse_csf()
   }
 
   m_fragment += "\n";
+  m_fragment += scene_helpers;
 
   // Add the user's compute shader code (without the JSON header)
   boost::algorithm::trim(compWithoutCSF);
