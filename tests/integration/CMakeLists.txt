@@ -1674,6 +1674,8 @@ endif()
 # object.  Run:  <build>/tests/integration/ObjectGallery --list
 #          or:  cd <build> && ./tests/integration/ObjectGallery --filter camera
 add_executable(ObjectGallery "${CMAKE_CURRENT_SOURCE_DIR}/ObjectGallery.cpp")
+target_include_directories(ObjectGallery PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(ObjectGallery PRIVATE
   score_lib_base
   score_plugin_scenario score_plugin_engine score_plugin_gfx
