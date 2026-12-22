@@ -21,6 +21,7 @@
 
 #include <score_lib_base_export.h>
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -92,6 +93,21 @@ concept is_QDataStreamSerializable
 SCORE_LIB_BASE_EXPORT QDataStream&
 operator<<(QDataStream& stream, const std::string& obj);
 SCORE_LIB_BASE_EXPORT QDataStream& operator>>(QDataStream& stream, std::string& obj);
+
+namespace score
+{
+//! Writes the `count` doubles at `doubles` as as many `stream << double`
+//! would, in the byte order and precision of the stream, but a block at a
+//! time: one device write per double made a curve of a million samples take
+//! seconds to serialize.
+SCORE_LIB_BASE_EXPORT
+void writeDoubles(QDataStream& stream, const void* doubles, std::size_t count);
+
+//! Reads `count` doubles to `doubles` as as many `stream >> double` would:
+//! what the stream does not hold reads as 0, and sets its status.
+SCORE_LIB_BASE_EXPORT
+void readDoubles(QDataStream& stream, void* doubles, std::size_t count);
+}
 
 class QIODevice;
 

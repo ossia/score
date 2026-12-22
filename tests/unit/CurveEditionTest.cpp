@@ -36,6 +36,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Automation/AutomationColors.hpp>
+#include <Automation/Commands/InitAutomation.hpp>
 #include <Automation/AutomationModel.hpp>
 #include <Automation/State/AutomationState.hpp>
 
@@ -62,6 +63,7 @@
 #include <core/document/Document.hpp>
 #include <core/command/CommandStackSerialization.hpp>
 #include <core/document/DocumentBackupManager.hpp>
+#include <core/document/DocumentBackups.hpp>
 #include <core/document/DocumentModel.hpp>
 
 #include <QDataStream>
@@ -87,7 +89,9 @@
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/math/safe_math.hpp>
 
+#include <bit>
 #include <chrono>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <cmath>
@@ -3987,5 +3991,314 @@ TEST_CASE("A dragged point lands where the presenter's magnetism puts it", "[cur
 
     CHECK(pointAt(d.curve(), {0.75, 0.3}));
     CHECK(curveError(d.curve()).empty());
+  });
+}
+
+namespace
+{
+//! Every double kind a stream must carry as it is: signed zeros, subnormals,
+//! extremes, infinities, NaNs with a payload and signalling ones, then random
+//! bit patterns. Compared as bits: under -ffast-math, == on these says nothing.
+std::vector<double> streamedDoubles(std::size_t n)
+{
+  const std::uint64_t specials[] = {
+      0x0000000000000000ull, 0x8000000000000000ull, 0x0000000000000001ull,
+      0x800fffffffffffffull, 0x7fefffffffffffffull, 0xffefffffffffffffull,
+      0x7ff0000000000000ull, 0xfff0000000000000ull, 0x7ff8000000000000ull,
+      0x7ff8dead0000beefull, 0xfff0000000000001ull, 0x7ff4000000001234ull,
+      0x3ff0000000000000ull, 0x3cb0000000000000ull};
+  std::mt19937_64 g{4321};
+  std::vector<double> v(n);
+  for(std::size_t i = 0; i < n; i++)
+    v[i] = std::bit_cast<double>(i < std::size(specials) ? specials[i] : g());
+  return v;
+}
+
+bool sameBits(const std::vector<double>& a, const std::vector<double>& b)
+{
+  return a.size() == b.size()
+         && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
+
+QDataStream& configured(
+    QDataStream& s, QDataStream::ByteOrder order, QDataStream::FloatingPointPrecision prec)
+{
+  s.setVersion(QDataStream::Qt_DefaultCompiledVersion);
+  s.setByteOrder(order);
+  s.setFloatingPointPrecision(prec);
+  return s;
+}
+}
+
+TEST_CASE("Doubles stream in blocks exactly as one by one", "[serialization][datastream]")
+{
+  for(auto order : {QDataStream::BigEndian, QDataStream::LittleEndian})
+    for(auto prec : {QDataStream::DoublePrecision, QDataStream::SinglePrecision})
+      // Around the size of a block, and many blocks with a partial one
+      for(std::size_t n : {0, 1, 4095, 4096, 4097, 100'003})
+      {
+        INFO(
+            n << " doubles, " << (order == QDataStream::BigEndian ? "big" : "little")
+              << " endian, " << (prec == QDataStream::DoublePrecision ? "double" : "single")
+              << " precision");
+        const auto values = streamedDoubles(n);
+
+        QByteArray one_by_one;
+        {
+          QDataStream s{&one_by_one, QIODevice::WriteOnly};
+          configured(s, order, prec);
+          for(double v : values)
+            s << v;
+        }
+        QByteArray blocks;
+        {
+          QDataStream s{&blocks, QIODevice::WriteOnly};
+          configured(s, order, prec);
+          score::writeDoubles(s, values.data(), n);
+          CHECK(s.status() == QDataStream::Ok);
+        }
+        CHECK(blocks == one_by_one);
+
+        // Whole, and cut in the middle of a double: what is not there reads
+        // as 0, and the stream says it read past its end.
+        for(qsizetype cut : {qsizetype(0), qsizetype(5)})
+        {
+          if(cut > one_by_one.size())
+            continue;
+          const QByteArray bytes = one_by_one.left(one_by_one.size() - cut);
+          std::vector<double> expected(n, 42.), read(n, 42.);
+          QDataStream a{bytes};
+          configured(a, order, prec);
+          for(double& v : expected)
+            a >> v;
+          QDataStream b{bytes};
+          configured(b, order, prec);
+          score::readDoubles(b, read.data(), n);
+          INFO("cut " << cut);
+          CHECK(sameBits(read, expected));
+          CHECK(b.status() == a.status());
+          CHECK(b.device()->pos() == a.device()->pos());
+        }
+      }
+}
+
+namespace
+{
+//! As 3.9.1 wrote it, in .scorebin documents and crash backups: one double at
+//! a time.
+QByteArray streamedOneByOne(const Curve::PointArraySegmentData& d)
+{
+  QByteArray bytes;
+  DataStreamReader r{&bytes};
+  r.m_stream << d.min_x << d.max_x << d.min_y << d.max_y << int64_t(d.points->size());
+  for(const auto& [x, y] : *d.points)
+    r.m_stream << x << y;
+  return bytes;
+}
+
+//! The samples as an array of x, y doubles.
+std::vector<double> sampleBits(const Curve::PointArraySamples& pts)
+{
+  std::vector<double> v;
+  v.reserve(pts.size() * 2);
+  for(const auto& [x, y] : pts)
+  {
+    v.push_back(x);
+    v.push_back(y);
+  }
+  return v;
+}
+
+//! Samples with every kind of y, at increasing x.
+Curve::PointArraySegmentData manySamples(std::size_t n)
+{
+  const auto ys = streamedDoubles(n);
+  std::vector<std::pair<double, double>> pts;
+  pts.reserve(n);
+  for(std::size_t i = 0; i < n; i++)
+    pts.emplace_back(double(i) * 0.25 - 17., ys[i]);
+  Curve::PointArraySegmentData d;
+  d.min_x = pts.front().first;
+  d.max_x = pts.back().first;
+  d.min_y = -1.;
+  d.max_y = 1.;
+  d.points = std::make_shared<Curve::PointArraySamples>(
+      boost::container::ordered_unique_range, pts.begin(), pts.end());
+  return d;
+}
+
+Scenario::IntervalModel& baseIntervalOf(score::Document& doc)
+{
+  return static_cast<Scenario::ScenarioDocumentModel&>(doc.model().modelDelegate())
+      .baseInterval();
+}
+
+//! The point array of each automation of `doc` in `ids`, empty where it has none.
+std::vector<Curve::PointArraySegmentData>
+sampledCurves(score::Document& doc, const std::vector<Id<Process::ProcessModel>>& ids)
+{
+  std::vector<Curve::PointArraySegmentData> res;
+  auto& procs = baseIntervalOf(doc).processes;
+  for(const auto& id : ids)
+  {
+    auto it = procs.find(id);
+    if(it == procs.end())
+    {
+      res.emplace_back();
+      continue;
+    }
+    auto segs = static_cast<Automation::ProcessModel&>(*it).curve().toCurveData();
+    res.push_back(
+        segs.size() == 1 ? segs.front().specificSegmentData.value<Curve::PointArraySegmentData>()
+                         : Curve::PointArraySegmentData{});
+  }
+  return res;
+}
+
+bool sameSamples(
+    const std::vector<Curve::PointArraySegmentData>& a,
+    const std::vector<Curve::PointArraySegmentData>& b)
+{
+  if(a.size() != b.size())
+    return false;
+  for(std::size_t i = 0; i < a.size(); i++)
+  {
+    if(!a[i].points || !b[i].points)
+      return false;
+    if(!sameBits(sampleBits(*a[i].points), sampleBits(*b[i].points))
+       || std::bit_cast<std::uint64_t>(a[i].min_x) != std::bit_cast<std::uint64_t>(b[i].min_x)
+       || std::bit_cast<std::uint64_t>(a[i].max_x) != std::bit_cast<std::uint64_t>(b[i].max_x)
+       || std::bit_cast<std::uint64_t>(a[i].min_y) != std::bit_cast<std::uint64_t>(b[i].min_y)
+       || std::bit_cast<std::uint64_t>(a[i].max_y) != std::bit_cast<std::uint64_t>(b[i].max_y))
+      return false;
+  }
+  return true;
+}
+}
+
+TEST_CASE(
+    "Sampled data streams as 3.9 wrote it, and reads back bit for bit",
+    "[curve][sampled][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    for(std::size_t n : {1, 3000, 1'000'003})
+    {
+      INFO(n << " samples");
+      const auto d = manySamples(n);
+      const QByteArray released = streamedOneByOne(d);
+
+      QByteArray now;
+      {
+        DataStreamReader r{&now};
+        r.read(d);
+      }
+      CHECK(now == released);
+
+      // Read back: what the reader keeps of them, the finite samples.
+      std::vector<double> finite;
+      for(const auto& [x, y] : *d.points)
+        if(ossia::safe_isfinite(x) && ossia::safe_isfinite(y))
+        {
+          finite.push_back(x);
+          finite.push_back(y);
+        }
+      auto back = DataStreamWriter::unmarshall<Curve::PointArraySegmentData>(released);
+      REQUIRE(back.points);
+      CHECK(sameBits(sampleBits(*back.points), finite));
+      CHECK(back.min_x == d.min_x);
+      CHECK(back.max_x == d.max_x);
+      CHECK(back.min_y == d.min_y);
+      CHECK(back.max_y == d.max_y);
+    }
+
+    // The samples of a .score saved by 3.9.1, as JSON numbers, load as before
+    rapidjson::Document doc;
+    doc.Parse(R"({"MinX": -2.5, "MaxX": 4, "MinY": -1, "MaxY": 3,
+                  "Points": [-2.5, 0.125, 0, -1, 1.5, 3, 4, 2.75]})");
+    REQUIRE(!doc.HasParseError());
+    auto json = JSONWriter::unmarshall<Curve::PointArraySegmentData>(doc);
+    REQUIRE(json.points);
+    CHECK(sameBits(sampleBits(*json.points), {-2.5, 0.125, 0., -1., 1.5, 3., 4., 2.75}));
+    CHECK(json.min_x == -2.5);
+    CHECK(json.max_x == 4.);
+    CHECK(json.min_y == -1.);
+    CHECK(json.max_y == 3.);
+    // And goes through the binary form unchanged.
+    auto again = DataStreamWriter::unmarshall<Curve::PointArraySegmentData>(
+        score::marshall<DataStream>(json));
+    CHECK(sameSamples({again}, {json}));
+  });
+}
+
+TEST_CASE(
+    "Automations of many samples go through the command stack, its crash backup "
+    "and a restore exactly",
+    "[curve][sampled][backup]")
+{
+  // What converting a large dataset to automations does: one command that
+  // creates the automations and gives each its samples.
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    REQUIRE(doc->backupManager());
+    // What a restore starts from: the document before any command.
+    const QByteArray blank = doc->saveAsByteArray();
+
+    std::vector<Id<Process::ProcessModel>> ids;
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      for(int i = 0; i < 3; i++)
+      {
+        auto& autom = m.createProcessInNewSlot<Automation::ProcessModel>(
+            baseIntervalOf(*doc), QString{});
+        m.submit(new Automation::InitAutomation{
+            autom, State::AddressAccessor{}, -1., 1.,
+            Curve::curveFromSamples(wave(300'000 + i, 3. + i))});
+        ids.push_back(autom.id());
+      }
+      m.commit();
+    }
+    settle();
+
+    const auto made = sampledCurves(*doc, ids);
+    for(const auto& c : made)
+    {
+      REQUIRE(c.points);
+      CHECK(c.points->size() >= 300'000);
+    }
+
+    QByteArray backup;
+    {
+      QFile f{doc->backupManager()->commandFileName()};
+      REQUIRE(f.open(QIODevice::ReadOnly));
+      backup = f.readAll();
+    }
+    CHECK(backup == score::marshall<DataStream>(doc->commandStack()));
+
+    auto& stack = doc->commandStack();
+    stack.undo();
+    settle();
+    for(const auto& c : sampledCurves(*doc, ids))
+      CHECK(!c.points);
+    stack.redo();
+    settle();
+    CHECK(sameSamples(sampledCurves(*doc, ids), made));
+
+    // After a crash: the blank document, and the commands replayed from the
+    // backup.
+    score::RestorableDocument restorable;
+    restorable.doc = blank;
+    restorable.commands = backup;
+    ctx.docManager.restoreDocument(
+        ctx, restorable, *ctx.interfaces<score::DocumentDelegateList>().begin());
+    settle();
+    settle();
+    auto& docs = ctx.documents.documents();
+    REQUIRE(docs.size() >= 2);
+    auto restored = docs.back();
+    REQUIRE(restored != doc);
+    CHECK(restored->commandStack().size() == 1);
+    CHECK(sameSamples(sampledCurves(*restored, ids), made));
   });
 }

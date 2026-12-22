@@ -29,6 +29,8 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <memory>
+#include <type_traits>
 
 SCORE_SERALIZE_DATASTREAM_DEFINE(Curve::PointArraySegmentData)
 W_OBJECT_IMPL(Curve::PointArraySegment)
@@ -739,6 +741,12 @@ void JSONWriter::write(Curve::PointArraySegment& segmt)
 
 namespace
 {
+// Samples are read and written as arrays of x, y doubles, in place: the
+// flat_map's storage is contiguous.
+static_assert(sizeof(Curve::PointArraySamples::value_type) == 2 * sizeof(double));
+static_assert(std::is_standard_layout_v<Curve::PointArraySamples::value_type>);
+static_assert(offsetof(Curve::PointArraySamples::value_type, second) == sizeof(double));
+
 //! Samples come back sorted: anything else is sorted, keeping the first of
 //! duplicate abscissas.
 std::shared_ptr<const Curve::PointArraySamples>
@@ -765,10 +773,11 @@ void DataStreamReader::read(const Curve::PointArraySegmentData& segmt)
 {
   m_stream << segmt.min_x << segmt.max_x << segmt.min_y << segmt.max_y;
   const auto* pts = segmt.points.get();
-  m_stream << int64_t(pts ? pts->size() : 0);
-  if(pts)
-    for(const auto& [x, y] : *pts)
-      m_stream << x << y;
+  const std::size_t n = pts ? pts->size() : 0;
+  m_stream << int64_t(n);
+  // The bytes of `<< x << y` for each sample, a block at a time.
+  if(n > 0)
+    score::writeDoubles(m_stream.stream, std::addressof(*pts->begin()), 2 * n);
 }
 
 template <>
@@ -781,8 +790,8 @@ void DataStreamWriter::write(Curve::PointArraySegmentData& segmt)
     n = std::min<int64_t>(n, dev->bytesAvailable() / int64_t(2 * sizeof(double)));
   std::vector<std::pair<double, double>> pts;
   pts.resize(std::max<int64_t>(n, 0));
-  for(auto& [x, y] : pts)
-    m_stream >> x >> y;
+  if(!pts.empty())
+    score::readDoubles(m_stream.stream, pts.data(), 2 * pts.size());
   segmt.points = samplesFrom(std::move(pts));
 }
 

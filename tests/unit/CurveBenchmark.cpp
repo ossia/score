@@ -30,11 +30,14 @@
 
 #include <Automation/AutomationColors.hpp>
 #include <Automation/AutomationModel.hpp>
+#include <Automation/Commands/InitAutomation.hpp>
 
+#include <score/command/CommandData.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/ObjectEditor.hpp>
 #include <score/model/Skin.hpp>
 #include <score/selection/Selection.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -46,9 +49,11 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
+#include <QTemporaryFile>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -527,6 +532,101 @@ TEST_CASE("Curve edition on large automations", "[.curve_bench]")
         bench(ctx, s.toInt());
       if(step("sampled"))
         benchSampled(ctx, s.toInt());
+    }
+  });
+}
+
+namespace
+{
+//! Pushing one command that makes `count` automations of `n` samples each, as
+//! converting a dataset to automations does: the push serializes the command
+//! for the crash backup and writes it there. Then its undo and redo.
+void benchPush(const score::GUIApplicationContext& ctx, int n, int count, int runs)
+{
+  std::printf("\n%d automations of %d samples, %d runs\n", count, n, runs);
+  std::vector<double> push, serialize, write, undo, redo;
+  qint64 bytes{};
+  for(int run = 0; run < runs; run++)
+  {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      for(int i = 0; i < count; i++)
+      {
+        std::vector<float> v(n);
+        for(int k = 0; k < n; k++)
+          v[k] = 0.5f + 0.45f * std::sin((3. + i) * 2. * M_PI * k / double(n - 1));
+        auto& autom = m.createProcessInNewSlot<Automation::ProcessModel>(
+            baseInterval(*doc), QString{});
+        m.submit(new Automation::InitAutomation{
+            autom, State::AddressAccessor{}, 0., 1., Curve::curveFromSamples(v)});
+      }
+      settle();
+      auto t0 = clk::now();
+      m.commit();
+      push.push_back(ms_since(t0));
+    }
+    auto& stack = doc->commandStack();
+    {
+      // The two halves of what the push did for the backup, again.
+      auto t0 = clk::now();
+      score::CommandData data{*stack.undoable().top()};
+      serialize.push_back(ms_since(t0));
+      bytes = data.data.size();
+
+      QTemporaryFile f;
+      REQUIRE(f.open());
+      t0 = clk::now();
+      DataStream::Serializer ser{&f};
+      ser.readFrom(data);
+      f.flush();
+      write.push_back(ms_since(t0));
+    }
+    settle();
+    {
+      auto t0 = clk::now();
+      stack.undo();
+      undo.push_back(ms_since(t0));
+    }
+    settle();
+    {
+      auto t0 = clk::now();
+      stack.redo();
+      redo.push_back(ms_since(t0));
+    }
+    settle();
+    ctx.docManager.forceCloseDocument(ctx, *doc);
+    settle();
+  }
+  auto stats = [](const char* what, std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    std::printf(
+        "  %-36s p50 %10.2f ms   max %10.2f ms\n", what, v[v.size() / 2], v.back());
+  };
+  std::printf("  serialized command: %.1f MB\n", bytes / 1e6);
+  stats("push (serialize + crash backup)", push);
+  stats("  serializing it alone", serialize);
+  stats("  writing it alone to a file", write);
+  stats("undo", undo);
+  stats("redo", redo);
+  std::fflush(stdout);
+}
+}
+
+TEST_CASE("Pushing a command of large automations", "[.command_push_bench]")
+{
+  //   COMMAND_PUSH_BENCH_N=10000,100000,1000000 COMMAND_PUSH_BENCH_COUNT=17
+  //   COMMAND_PUSH_BENCH_RUNS=5 test_unit_curve_bench "[.command_push_bench]"
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const auto sizes = qEnvironmentVariable("COMMAND_PUSH_BENCH_N", "10000,100000,1000000");
+    const int count = qEnvironmentVariableIntValue("COMMAND_PUSH_BENCH_COUNT");
+    const int runs = qEnvironmentVariableIntValue("COMMAND_PUSH_BENCH_RUNS");
+    for(const auto& s : sizes.split(','))
+    {
+      benchPush(ctx, s.toInt(), 1, runs > 0 ? runs : 5);
+      benchPush(ctx, s.toInt(), count > 0 ? count : 17, runs > 0 ? runs : 5);
     }
   });
 }
