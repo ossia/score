@@ -45,12 +45,13 @@ public:
   ~VerticalMinimap() override;
 
   /**
-   * What the timeline holds: its slots, and the duration they span, in the
-   * unit TimeVal::impl uses. Mini layers are kept for the processes still
-   * shown and made for the new ones. Nothing is drawn again if all of this is
-   * as it was.
+   * What the timeline holds: its slots, the duration the strip spans across,
+   * and the duration of the interval they belong to, in the unit TimeVal::impl
+   * uses. Mini layers are kept for the processes still shown and made for the
+   * new ones; the others are drawn as Process::paintSchematic does. Nothing
+   * is drawn again if all of this is as it was.
    */
-  void setContent(std::vector<Band> bands, double durationImpl);
+  void setContent(std::vector<Band> bands, double durationImpl, double intervalImpl);
   void clear();
   //! Whether the timeline is there to scroll. The strip then shows by itself
   //! when the slots do not all fit in the view.
@@ -85,8 +86,8 @@ private:
   void mouseReleaseEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
 
-  //! What draws a band's process: its mini layer, or nothing for
-  //! those which have none
+  //! What draws a band's process: its mini layer, or nothing for the
+  //! processes sketched in the background
   struct Layer
   {
     const Process::ProcessModel* process{};
@@ -100,6 +101,7 @@ private:
   std::vector<Band> m_bands;
   std::vector<Layer> m_layers;
   double m_durationImpl{};
+  double m_intervalImpl{};
   //! Where the frame was grabbed, from its top, while dragging
   double m_grab{-1.};
   bool m_active{true};

@@ -1472,7 +1472,7 @@ score_add_test(test_integration_nodal_slot_placement
 score_add_test(test_integration_timeline_minimap
   SOURCES TimelineMinimapTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_media score_lib_process)
 
 # The Nodes view's overview, while some nodes are out of view
 score_add_test(test_integration_nodal_overview

@@ -7,7 +7,10 @@
 
 #include <score_lib_process_export.h>
 
+class QColor;
 class QGraphicsItem;
+class QPainter;
+class QRectF;
 class QObject;
 struct VisitorVariant;
 namespace score
@@ -74,6 +77,18 @@ public:
 
   virtual Process::MiniLayer*
   makeMiniLayer(const Process::ProcessModel&, QGraphicsItem* parent) const;
+
+  //! The process drawn small in `rect`, as in the overview beside the
+  //! timeline, which spans `duration` of it from its start offset: one
+  //! loop of it if it loops. See Process::schematicDataRect. By default a block in the colour of its outputs. Called
+  //! from Process::paintSchematic.
+  virtual void paintSchematic(
+      QPainter& p, const Process::ProcessModel&, const QRectF& rect,
+      const TimeVal& duration) const;
+
+  //! The main colour the process is drawn with in the timeline; by default,
+  //! the colour of what it outputs.
+  virtual QColor schematicColor(const Process::ProcessModel&) const;
 
   virtual score::ResizeableItem* makeItem(
       const Process::ProcessModel&, const Process::Context& ctx,

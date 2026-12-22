@@ -111,6 +111,7 @@ set(SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Inspector/AudioInspector.cpp"
 
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundModel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundSchematic.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundPresenter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundView.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/WaveformComputer.cpp"

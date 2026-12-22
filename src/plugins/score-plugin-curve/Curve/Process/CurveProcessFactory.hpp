@@ -2,7 +2,9 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 
+#include <Curve/CurveSchematic.hpp>
 #include <Curve/CurveStyle.hpp>
+#include <Process/Schematic.hpp>
 
 #include <score/serialization/VisitorCommon.hpp>
 
@@ -40,6 +42,20 @@ public:
   UuidKey<Process::ProcessModel> concreteKey() const noexcept override
   {
     return Metadata<ConcreteKey_k, Model_T>::get();
+  }
+
+  void paintSchematic(
+      QPainter& p, const Process::ProcessModel& proc, const QRectF& rect,
+      const TimeVal& duration) const override
+  {
+    Curve::paintSchematic(
+        p, safe_cast<const Model_T&>(proc).curve(), rect,
+        Process::schematicDataRect(proc, rect, duration), schematicColor(proc));
+  }
+
+  QColor schematicColor(const Process::ProcessModel&) const override
+  {
+    return m_colors.style().Segment.color();
   }
 
   bool matches(const UuidKey<Process::ProcessModel>& p) const override

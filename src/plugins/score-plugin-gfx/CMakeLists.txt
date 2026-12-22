@@ -492,6 +492,7 @@ set(SRCS
     Gfx/Video/Inspector.cpp
     Gfx/Video/Presenter.cpp
     Gfx/Video/Process.cpp
+    Gfx/Video/Schematic.cpp
     Gfx/Video/View.cpp
 
     Gfx/VSA/Executor.cpp

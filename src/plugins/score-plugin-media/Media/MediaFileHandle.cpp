@@ -263,6 +263,14 @@ const RMSData& AudioFile::rms() const
   return *m_rms;
 }
 
+std::shared_ptr<const WaveformSummary> AudioFile::builtWaveformSummary() const noexcept
+{
+  std::unique_lock lock{m_summaryMutex, std::try_to_lock};
+  if(!lock.owns_lock())
+    return {};
+  return m_summary;
+}
+
 std::shared_ptr<const WaveformSummary> AudioFile::waveformSummary() const noexcept
 {
   // Only once the file is complete: a table that grew behind the threads

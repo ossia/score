@@ -12,6 +12,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Curve/Commands/SetSegmentParameters.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Curve/Commands/UpdateCurve.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveModel.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveSchematic.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurvePresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveStyle.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveEditor.hpp"
@@ -94,6 +95,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/Curve/Settings/CurveSettingsModel.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveModel.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveSchematic.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveEditor.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurvePresenter.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Curve/CurveView.cpp"

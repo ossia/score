@@ -2,6 +2,7 @@
 
 #include <Process/LayerView.hpp>
 #include <Process/Process.hpp>
+#include <Process/Schematic.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <score/widgets/HelpInteraction.hpp>
@@ -37,6 +38,9 @@ VerticalMinimap::VerticalMinimap(
   setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
   setFocusPolicy(Qt::NoFocus);
   setCursor(Qt::ArrowCursor);
+  // The bands and what they show are drawn again when refreshed; scrolling
+  // only moves the frame
+  setCacheMode(QGraphicsView::CacheBackground);
   score::setHelp(
       this, tr("Overview"),
       tr("Overview\nThe whole score from top to bottom; the frame is the part "
@@ -109,9 +113,10 @@ void VerticalMinimap::updateShown()
     layoutContent();
 }
 
-void VerticalMinimap::setContent(std::vector<Band> bands, double durationImpl)
+void VerticalMinimap::setContent(
+    std::vector<Band> bands, double durationImpl, double intervalImpl)
 {
-  if(bands == m_bands && durationImpl == m_durationImpl)
+  if(bands == m_bands && durationImpl == m_durationImpl && intervalImpl == m_intervalImpl)
   {
     // Not only what is shown but also the view's height decides
     updateShown();
@@ -119,6 +124,7 @@ void VerticalMinimap::setContent(std::vector<Band> bands, double durationImpl)
   }
   m_bands = std::move(bands);
   m_durationImpl = durationImpl;
+  m_intervalImpl = intervalImpl;
 
   // The layers of the processes no longer shown go
   for(auto it = m_layers.begin(); it != m_layers.end();)
@@ -143,6 +149,8 @@ void VerticalMinimap::setContent(std::vector<Band> bands, double durationImpl)
     Process::MiniLayer* item = m_makeLayer ? m_makeLayer(*b.process) : nullptr;
     if(item)
     {
+      // Drawn again only when refreshed: not as the timeline scrolls
+      item->setCacheMode(QGraphicsItem::DeviceCoordinateCache);
       m_scene.addItem(item);
     }
     Layer l{b.process, item, {}};
@@ -270,11 +278,23 @@ void VerticalMinimap::drawBackground(QPainter* p, const QRectF&)
   const QColor band = bandColor();
   const auto content = contentRect();
   const double ys = verticalScale();
+  // Across the interval's duration, in the strip's
+  const double intervalWidth = m_durationImpl > 0.
+                                   ? width() * m_intervalImpl / m_durationImpl
+                                   : double(width());
   for(const Band& b : m_bands)
-    p->fillRect(
-        QRectF{0., (b.top - content.top()) * ys, double(width()),
-               std::max(b.height * ys, 1.)},
-        band);
+  {
+    const QRectF r{
+        0., (b.top - content.top()) * ys, double(width()), std::max(b.height * ys, 1.)};
+    p->fillRect(r, band);
+    // A process with no mini layer of its own, drawn small
+    if(b.process
+       && ossia::none_of(
+           m_layers, [&](const Layer& l) { return l.item && l.process == b.process; }))
+      Process::paintSchematic(
+          *p, *b.process, QRectF{r.left(), r.top(), intervalWidth, r.height()},
+          TimeVal{int64_t(m_intervalImpl)});
+  }
 }
 
 void VerticalMinimap::drawForeground(QPainter* p, const QRectF&)

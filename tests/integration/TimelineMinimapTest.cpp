@@ -2,6 +2,8 @@
 // from top to bottom, with the part shown framed. Dragging the frame,
 // clicking elsewhere or turning the wheel over it scrolls the timeline; each
 // slot is a band, and the scenario draws its intervals in it at their height.
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
@@ -11,16 +13,24 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Media/MediaFileHandle.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Media/WaveformSummary.hpp>
+#include <Process/Commands/Properties.hpp>
 #include <Process/LayerView.hpp>
+#include <Process/Schematic.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/Skin.hpp>
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 
 #include <QApplication>
 #include <QImage>
+#include <QPainter>
+#include <QTemporaryDir>
 #include <QScrollBar>
 #include <QWheelEvent>
 
@@ -43,6 +53,14 @@ Scenario::ScenarioDocumentPresenter& presenterOf(score::Document& doc)
       doc);
   REQUIRE(p);
   return *p;
+}
+
+//! As drawn at one pixel per point, whatever the screen's scale
+QImage grabbed(QWidget& w)
+{
+  QImage img{w.size(), QImage::Format_RGB32};
+  w.render(&img);
+  return img;
 }
 
 //! A press, a move and a release at strip coordinates
@@ -146,7 +164,7 @@ TEST_CASE(
                        * strip.verticalScale();
       REQUIRE(y > strip.frameRect().bottom() + 4);
 
-      const QImage img = strip.grab().toImage().convertToFormat(QImage::Format_RGB32);
+      const QImage img = grabbed(strip);
       const auto inkedAcross = [&](int row) {
         // Unlike the band's own colour, above it: the interval goes to the end
         const QRgb bg = img.pixel(img.width() - 2, int(y) - 30);
@@ -193,5 +211,472 @@ TEST_CASE(
     CHECK(p.view().verticalMinimap().isVisible());
     CHECK(gv.verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff);
     CHECK(gv.horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOn);
+  });
+}
+
+namespace
+{
+const auto automationKey
+    = UuidKey<Process::ProcessModel>{"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"};
+// The piano roll has no drawing of its own in the overview
+const auto midiKey
+    = UuidKey<Process::ProcessModel>{"c189e507-3afa-4a53-9369-e38860e6bb2d"};
+
+void resizeSlot(score::Document& doc, Scenario::IntervalModel& itv, int slot, double h)
+{
+  CommandDispatcher<>{doc.context().commandStack}
+      .submit<Scenario::Command::ResizeSlotVertically>(
+          itv, Scenario::SlotPath{itv, slot, Scenario::Slot::FullView}, h);
+}
+
+bool near(QRgb p, QColor c, int tolerance = 24)
+{
+  return std::abs(qRed(p) - c.red()) <= tolerance
+         && std::abs(qGreen(p) - c.green()) <= tolerance
+         && std::abs(qBlue(p) - c.blue()) <= tolerance;
+}
+
+//! Pixels of the strip within `tolerance` of `c`, per channel
+int pixelsOf(QWidget& strip, QColor c, int tolerance = 24)
+{
+  const QImage img = grabbed(strip);
+  int n = 0;
+  for(int y = 0; y < img.height(); y++)
+    for(int x = 0; x < img.width(); x++)
+    {
+      const QRgb p = img.pixel(x, y);
+      if(near(p, c, tolerance))
+        n++;
+    }
+  return n;
+}
+}
+
+TEST_CASE(
+    "The overview draws the processes of the timeline and of its boxes, small",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& root = p.displayedInterval();
+    auto& strip = p.view().verticalMinimap();
+    // An automation as in the timeline, and the notes of a piano roll
+    const QColor curve = score::Skin::instance().Tender1.color();
+    const QColor notes = score::Skin::instance().Base4.color();
+    const auto refreshed = [&] {
+      score::test::settle();
+      strip.refresh();
+      QApplication::processEvents();
+    };
+    refreshed();
+    const int before = pixelsOf(strip, curve);
+
+    SECTION("An automation in a slot of the timeline: its curve")
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      if(!m.createProcessInNewSlot(root, automationKey, {}))
+        SKIP("Automation not built");
+      m.commit();
+      refreshed();
+      CHECK(pixelsOf(strip, curve) > before + 10);
+    }
+
+    SECTION("An automation in a box: its curve, in the box")
+    {
+      auto& scenar = score::test::base_scenario(*doc);
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& box = m.createBox(
+          scenar, TimeVal::fromMsecs(0),
+          TimeVal{root.duration.defaultDuration().impl / 2}, 0.3);
+      if(!m.createProcessInNewSlot(box, automationKey, {}))
+        SKIP("Automation not built");
+      m.commit();
+      refreshed();
+      CHECK(pixelsOf(strip, curve) > before + 10);
+    }
+
+    SECTION("Any other process: a block edged in its colour in the timeline")
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      if(!m.createProcessInNewSlot(root, midiKey, {}))
+        SKIP("Piano roll not built");
+      m.commit();
+      refreshed();
+      // Its edge: a line across the interval's duration
+      CHECK(pixelsOf(strip, notes, 8) >= strip.width() / 2);
+    }
+  });
+}
+
+TEST_CASE(
+    "The overview shows only when some slot is out of the view",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    doc->view()->widget()->window()->resize(1400, 900);
+    doc->view()->widget()->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& root = p.displayedInterval();
+    auto& gv = p.view().view();
+    auto& strip = p.view().verticalMinimap();
+
+    resizeSlot(*doc, root, 0, 4000.);
+    score::test::settle();
+    REQUIRE(strip.isVisible());
+    const int beside = gv.width();
+    const int stripWidth = strip.width();
+    gv.verticalScrollBar()->setValue(gv.verticalScrollBar()->maximum());
+
+    // The slot whole in the view: the timeline takes the room, from its top
+    resizeSlot(*doc, root, 0, gv.viewport()->height() - 100.);
+    score::test::settle();
+    CHECK(!strip.isVisible());
+    CHECK(gv.width() == beside + stripWidth);
+    CHECK(gv.verticalScrollBar()->value() == gv.verticalScrollBar()->minimum());
+
+    // Not brought back by the nodes view
+    p.setNodalMode(true);
+    score::test::settle();
+    p.setNodalMode(false);
+    score::test::settle();
+    CHECK(!strip.isVisible());
+
+    // The slot does not change, but the view gets too small for it
+    doc->view()->widget()->window()->resize(1400, 700);
+    score::test::settle();
+    CHECK(strip.isVisible());
+    doc->view()->widget()->window()->resize(1400, 900);
+    score::test::settle();
+    CHECK(!strip.isVisible());
+
+    doc->context().document.commandStack().undo();
+    score::test::settle();
+    CHECK(strip.isVisible());
+  });
+}
+
+TEST_CASE(
+    "The overview spans what the score holds, as soon as it is edited",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    doc->view()->widget()->window()->resize(1400, 900);
+    doc->view()->widget()->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& root = p.displayedInterval();
+    auto& scenar = score::test::base_scenario(*doc);
+    auto& strip = p.view().verticalMinimap();
+    resizeSlot(*doc, root, 0, 2000.);
+
+    const auto addInterval = [&](TimeVal end, double y) {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      m.createBox(scenar, TimeVal{end.impl / 10}, end, y);
+      m.commit();
+      doc->context().selectionStack.clear();
+      score::test::settle();
+    };
+    const QColor line = score::Skin::instance().Base1.color();
+    // How far right a line goes, in the strip's lower or upper half
+    const auto extent = [&](double from, double to) {
+      const QImage img = grabbed(strip);
+      int right = 0;
+      for(int y = img.height() * from; y < img.height() * to; y++)
+        for(int x = 0; x < img.width(); x++)
+          if(near(img.pixel(x, y), line))
+            right = std::max(right, x);
+      return double(right) / img.width();
+    };
+    const TimeVal duration = root.duration.defaultDuration();
+
+    SECTION("An interval past the last one: the others are drawn again shorter")
+    {
+      addInterval(TimeVal{duration.impl / 8}, 0.8);
+      CHECK(extent(0.6, 1.) > 0.9);
+      addInterval(TimeVal{duration.impl / 2}, 0.45);
+      CHECK(extent(0.3, 0.6) > 0.9);
+      CHECK(extent(0.6, 1.) == Approx(0.25).margin(0.06));
+    }
+
+    SECTION("A process in a slot of the timeline: whole, even past the intervals")
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      if(!m.createProcessInNewSlot(root, automationKey, {}))
+        SKIP("Automation not built");
+      m.commit();
+      addInterval(TimeVal{duration.impl / 4}, 0.8);
+      CHECK(extent(0., 1.) == Approx(0.25).margin(0.06));
+      // The ramp goes from one side of the strip to the other
+      const QImage img = grabbed(strip);
+      const QColor curve = score::Skin::instance().Tender1.color();
+      int left = img.width(), right = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+          if(near(img.pixel(x, y), curve, 60))
+          {
+            left = std::min(left, x);
+            right = std::max(right, x);
+          }
+      CHECK(left < img.width() / 8);
+      CHECK(right > img.width() * 7 / 8);
+      // up to its end at the top of the slot, not halfway
+      const auto topOf = [&](int column) {
+        for(int y = 0; y < img.height(); y++)
+          if(near(img.pixel(column, y), curve, 60))
+            return y;
+        return -1;
+      };
+      CHECK(topOf(right) < topOf(left));
+    }
+  });
+}
+
+TEST_CASE(
+    "A box in the overview hides those it is over", "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    doc->view()->widget()->window()->resize(1400, 900);
+    doc->view()->widget()->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    auto& strip = p.view().verticalMinimap();
+    resizeSlot(*doc, p.displayedInterval(), 0, 2000.);
+    const auto addBox = [&] {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& box = m.createBox(
+          scenar, TimeVal::fromMsecs(1000), TimeVal::fromMsecs(4000), 0.3);
+      if(!m.createProcessInNewSlot(box, automationKey, {}))
+        SKIP("Automation not built");
+      m.commit();
+      doc->context().selectionStack.clear();
+      score::test::settle();
+      strip.refresh();
+      QApplication::processEvents();
+    };
+    addBox();
+    const QImage one = grabbed(strip);
+    addBox();
+    addBox();
+    // Blended, each box over the same place would show brighter
+    CHECK(grabbed(strip) == one);
+  });
+}
+
+TEST_CASE(
+    "A sound in the overview shows the part of its file that plays",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // 6 s: silent, then loud for the last two
+    const QString path = dir.path() + "/late.wav";
+    score::test::write_wav(path, 6., 0);
+    {
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::ReadWrite));
+      const qint64 loud = 2 * 44100 * 2;
+      REQUIRE(f.seek(f.size() - loud));
+      f.write(QByteArray(loud, char(0x70)));
+    }
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto sound = qobject_cast<Media::Sound::ProcessModel*>(
+        score::test::add_process(*doc, score::test::sound_process_uuid, path));
+    REQUIRE(sound);
+    for(int i = 0; i < 100 && !sound->file()->finishedDecoding(); i++)
+      score::test::settle();
+    REQUIRE(sound->file()->finishedDecoding());
+    // As the waveform threads do
+    REQUIRE(sound->file()->waveformSummary());
+
+    // A file at 60 bpm in a score at 120: twice as fast
+    sound->setLoops(false);
+    sound->setStretchMode(ossia::audio_stretch_mode::RubberBandStandard);
+    sound->setNativeTempo(60.);
+    REQUIRE(sound->fileTempoRatio() == Approx(2.));
+
+    QImage img{90, 40, QImage::Format_RGB32};
+    img.fill(Qt::black);
+    {
+      QPainter p{&img};
+      Process::paintSchematic(p, *sound, QRectF{0, 0, 90, 40}, TimeVal::fromMsecs(3000));
+    }
+    const QColor wave = score::Skin::instance().Waveform1.color();
+    // Off the middle line, where a silence is drawn too
+    CHECK(!near(img.pixel(30, 15), wave));
+    CHECK(!near(img.pixel(55, 15), wave));
+    CHECK(near(img.pixel(65, 15), wave));
+    CHECK(near(img.pixel(85, 15), wave));
+  });
+}
+
+TEST_CASE(
+    "Curves and gradients in the overview start and loop as in the timeline",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    const auto gradientKey
+        = UuidKey<Process::ProcessModel>{"b5da735b-a76d-4314-8853-3e8a96486fb9"};
+
+    for(const auto& key : {automationKey, gradientKey})
+    {
+      CAPTURE(key == gradientKey);
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      auto proc = m.createProcessInNewSlot(score::test::base_interval(*doc), key, {});
+      m.commit();
+      REQUIRE(proc);
+      const TimeVal whole = proc->duration();
+      REQUIRE(whole > TimeVal::zero());
+
+      const auto paint = [&](int width, TimeVal duration) {
+        QImage img{width, 40, QImage::Format_RGB32};
+        img.fill(Qt::black);
+        QPainter p{&img};
+        Process::paintSchematic(p, *proc, QRectF(img.rect()), duration);
+        return img;
+      };
+      // Columns of `a` from `ax` unlike those of `b` from `bx`. The ends of
+      // the part drawn are left out: a line's caps differ there
+      const auto unlike
+          = [](const QImage& a, int ax, const QImage& b, int bx, int width) {
+        int n = 0;
+        for(int x = 2; x < width - 2; x++)
+          for(int y = 0; y < a.height(); y++)
+            if(!near(a.pixel(ax + x, y), QColor{b.pixel(bx + x, y)}))
+            {
+              n++;
+              break;
+            }
+        return n;
+      };
+
+      proc->setLoops(false);
+      proc->setStartOffset(TimeVal::zero());
+      const QImage full = paint(200, whole);
+      // Something to tell apart
+      REQUIRE(unlike(full, 0, full, 100, 100) > 50);
+
+      // An interval longer than the process: not stretched to it
+      CHECK(unlike(paint(400, TimeVal{whole.impl * 2}), 0, full, 0, 200) == 0);
+
+      // Loops of its first quarter
+      proc->setLoops(true);
+      proc->setLoopDuration(TimeVal{whole.impl / 4});
+      const QImage looped = paint(200, whole);
+      for(int i = 0; i < 4; i++)
+        CHECK(unlike(looped, i * 50, full, 0, 50) == 0);
+
+      // From its middle
+      proc->setLoops(false);
+      proc->setStartOffset(TimeVal{whole.impl / 2});
+      CHECK(unlike(paint(100, TimeVal{whole.impl / 2}), 0, full, 100, 100) == 0);
+    }
+  });
+}
+
+TEST_CASE(
+    "A scenario in the overview starts and loops as in the timeline",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    doc->view()->widget()->window()->resize(1400, 900);
+    doc->view()->widget()->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& root = p.displayedInterval();
+    auto& scenar = score::test::base_scenario(*doc);
+    auto& strip = p.view().verticalMinimap();
+    resizeSlot(*doc, root, 0, 2000.);
+    const TimeVal whole = root.duration.defaultDuration();
+
+    // One interval, in the second eighth of the score
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      m.createBox(scenar, TimeVal{whole.impl / 8}, TimeVal{whole.impl / 4}, 0.5);
+      m.commit();
+      doc->context().selectionStack.clear();
+      score::test::settle();
+    }
+    REQUIRE(strip.isVisible());
+
+    // Whether the interval's line is at this part of the strip's width
+    const QColor line = score::Skin::instance().Base1.color();
+    const auto at = [&](double part) {
+      const QImage img = grabbed(strip);
+      const int x = int(part * img.width());
+      for(int y = 0; y < img.height(); y++)
+        if(near(img.pixel(x, y), line))
+          return true;
+      return false;
+    };
+    CommandDispatcher<> disp{doc->context().commandStack};
+    CHECK(!at(0.25));
+    CHECK(at(0.75));
+
+    SECTION("Loops: once in each, up to the end of the score")
+    {
+      disp.submit(new Process::SetLoopDuration{scenar, TimeVal{whole.impl / 4}});
+      disp.submit(new Process::SetLoop{scenar, true});
+      score::test::settle();
+      for(int i = 0; i < 4; i++)
+      {
+        CAPTURE(i);
+        CHECK(!at((i + 0.25) / 4.));
+        CHECK(at((i + 0.75) / 4.));
+      }
+
+      // From the interval's start: it is first in each loop
+      disp.submit(new Process::SetStartOffset{scenar, TimeVal{whole.impl / 8}});
+      score::test::settle();
+      for(int i = 0; i < 4; i++)
+      {
+        CAPTURE(i);
+        CHECK(at((i + 0.25) / 4.));
+        CHECK(!at((i + 0.75) / 4.));
+      }
+    }
+
+    SECTION("From later in it: the interval is all there is")
+    {
+      disp.submit(new Process::SetStartOffset{scenar, TimeVal{whole.impl / 8}});
+      score::test::settle();
+      CHECK(at(0.1));
+      CHECK(at(0.9));
+    }
+
+    SECTION("Starting after its interval does: empty until then")
+    {
+      disp.submit(new Process::SetStartOffset{scenar, TimeVal{-(whole.impl / 4)}});
+      score::test::settle();
+      CHECK(!at(0.6));
+      CHECK(at(0.85));
+    }
   });
 }
