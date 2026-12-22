@@ -41,7 +41,9 @@ struct ProjectorResponseFile
   //! Every uniform frame: projector code, mean linear camera colour minus black.
   std::vector<std::pair<std::array<float, 3>, std::array<double, 3>>> samples;
   QString linearisation;
-  int inverseSize{1024};
+  //! Uniform in linear light: 1024 would leave codes 1 to 10 of a 2.2 projector
+  //! on one segment.
+  int inverseSize{4096};
 };
 
 //! Writes `base.response.json` and `base.response.cube` (1D, the inverse).

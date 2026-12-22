@@ -426,6 +426,63 @@ TEST_CASE("multi-window response of a large 1D cube is resampled", "[gfx][window
   CHECK(std::abs(f.at(0.75, 0.5)[0] - u8(r)) <= 3);
 }
 
+TEST_CASE("multi-window response keeps the dark codes", "[gfx][window][multiwindow][photometric]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool mixing = GENERATE(false, true);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  score::gfx::ProjectorResponseFile r;
+  if(mixing)
+  {
+    for(auto& a : r.mixing.axis)
+      a = {0., 1.};
+    for(int k = 0; k < 8; k++)
+      r.mixing.shown.push_back({double(k & 1), double((k >> 1) & 1), double(k >> 2)});
+  }
+  REQUIRE(score::gfx::writeProjectorResponse(dir.filePath("p"), r));
+
+  score::gfx::CompensationMaps comp;
+  comp.width = 8;
+  comp.height = 4;
+  for(int k = 0; k < 3; k++)
+  {
+    auto& row = comp.rows[k];
+    row.width = 8;
+    row.height = 4;
+    row.channels = 4;
+    for(int i = 0; i < 8 * 4 * 4; i++)
+      row.data.push_back(i % 4 == k ? 1.f : 0.f);
+  }
+  REQUIRE(score::gfx::writeCompensation(dir.filePath("id"), comp, {}));
+
+  auto m = undithered();
+  m.maps.response = dir.filePath("p.response.json");
+  if(mixing)
+    m.maps.compensation = dir.filePath("id.comp.json");
+  Frame f;
+  bool ok{};
+  int rows{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    ok = grab(rig, f);
+    const auto& map = rig.node->windowOutputs()[0].responseMap;
+    rows = map ? map->height : 0;
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  CHECK((rows > 1) == mixing);
+  // A 2.2 projector: every code comes back as it is.
+  for(int x : mixing ? std::vector<int>{8, 12, 20} : std::vector<int>{2, 3, 4, 5, 6, 8, 12})
+  {
+    const int want = u8((x + 0.5) / 128.);
+    INFO("code " << want << ": " << f.px(x, 32)[0]);
+    CHECK(std::abs(f.px(x, 32)[0] - want) <= 1);
+  }
+}
+
 TEST_CASE("projector response files load with their colour mixing", "[gfx][photometric]")
 {
   QTemporaryDir dir;

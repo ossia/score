@@ -199,13 +199,14 @@ struct MapLoader
     const auto& mx = t.mixing;
     const int K = withMixing && mx.valid() ? mx.K : 0;
     FloatImage img;
-    img.width = K ? K * K : std::min(t.size, maxResponseSize);
+    img.width = std::max(K * K, std::clamp(t.size, 1024, maxResponseSize));
     img.height = 1 + K;
     img.channels = 4;
     img.data.assign(std::size_t(img.width) * img.height * 4, 1.f);
     for(int i = 0; i < img.width; i++)
     {
-      const double f = double(i) / (img.width - 1) * (t.size - 1);
+      const double x = double(i) / (img.width - 1);
+      const double f = x * x * (t.size - 1);
       const int i0 = std::min(int(f), t.size - 2);
       const double a = f - i0;
       for(int c = 0; c < 3; c++)
@@ -521,7 +522,7 @@ public:
           if(quality2.w > 0.5)
           {
               float n = float(textureSize(responseMap, 0).x);
-              vec3 t = clamp(c, 0.0, 1.0) * ((n - 1.0) / n) + 0.5 / n;
+              vec3 t = sqrt(clamp(c, 0.0, 1.0)) * ((n - 1.0) / n) + 0.5 / n;
               float y = 0.5 / float(textureSize(responseMap, 0).y);
               return vec3(
                   textureLod(responseMap, vec2(t.r, y), 0.0).r,

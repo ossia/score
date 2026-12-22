@@ -73,7 +73,8 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     std::array<float, 4> warpStep{};
     std::shared_ptr<const FloatImage> alphaMap;
     std::shared_ptr<const FloatImage> betaMap;
-    //! size x 1, rgb = projector code for linear light i / (size - 1).
+    //! First row: rgb = projector code for linear light (i / (width - 1))^2, so
+    //! that dark codes have as many texels as bright ones. Then the mixing table.
     std::shared_ptr<const FloatImage> responseMap;
     //! Rows of the compensation matrix, rgba = (M_k0, M_k1, M_k2, o_k).
     std::array<std::shared_ptr<const FloatImage>, 3> compensationMaps;
