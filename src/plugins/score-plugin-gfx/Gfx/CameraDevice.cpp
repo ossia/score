@@ -78,12 +78,20 @@ private:
   bool reconnect() override;
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
 
+  bool createControls()
+  {
+    return m_controls && m_dev && m_controls->setup(m_dev->get_root_node());
+  }
+
   void stopControls()
   {
     if(m_controls)
       m_controls->stop();
     m_controls.reset();
   }
+
+  //! A camera slower than this gets its controls later, through namespaceUpdated.
+  static constexpr auto controls_timeout = std::chrono::milliseconds(1500);
 
   Gfx::video_texture_input_protocol* m_protocol{};
   mutable std::unique_ptr<Gfx::video_texture_input_device> m_dev;
@@ -259,10 +267,17 @@ bool CameraDevice::reconnect()
       m_dev = std::make_unique<video_texture_input_device>(
           std::unique_ptr<ossia::net::protocol_base>(m_protocol),
           this->settings().name.toStdString());
-      if((m_controls = make_camera_controls(set)))
+      m_controls = make_camera_controls(set, [this] {
+        QMetaObject::invokeMethod(this, [this] {
+          if(createControls())
+            namespaceUpdated();
+        }, Qt::QueuedConnection);
+      });
+      if(m_controls)
       {
-        m_controls->setup(m_dev->get_root_node());
         protocol->controls = m_controls;
+        m_controls->waitOpened(controls_timeout);
+        createControls();
       }
       deviceChanged(nullptr, m_dev.get());
     }
