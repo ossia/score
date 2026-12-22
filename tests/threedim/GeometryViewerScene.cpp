@@ -10,6 +10,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <QMatrix4x4>
+
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -141,11 +145,51 @@ TEST_CASE("Lights and cameras become gizmos, out of the framed bounds", "[threed
   CHECK(d.gizmos[0].color[1] == Approx(0.5f));
   CHECK(d.gizmos[0].world.map(QVector3D{}).y() == Approx(50.f));
   CHECK(d.gizmos[1].kind == SceneGizmo::Camera);
-  CHECK(d.gizmos[1].yfov == Approx(0.8f));
+  CHECK_FALSE(d.gizmos[1].orthographic);
+  CHECK(d.gizmos[1].frustum[3] == Approx(std::tan(0.4f)));
+  CHECK(d.gizmos[1].frustum[1] == Approx(1.5f * std::tan(0.4f)));
   // Their rows have a position for the inspector's outline
   CHECK(d.summary.rows[d.gizmos[1].row].bounds.min[2] == Approx(30.f));
   // What is framed is what is drawn
   CHECK(d.bounds.max[1] == Approx(1.f));
+}
+
+TEST_CASE("The gizmo of an off-axis camera has its sides", "[threedim][viewer]")
+{
+  auto gizmo = [](const ossia::camera_component& c) {
+    const auto s = scene(
+        {node("Eye", {std::make_shared<const ossia::camera_component>(c)})});
+    SceneDescription d;
+    describeScene(s, d);
+    REQUIRE(d.gizmos.size() == 1);
+    return d.gizmos[0];
+  };
+  const float sides[4]{-0.2f, 0.5f, -0.3f, 0.4f};
+
+  ossia::camera_component frustum;
+  std::copy_n(sides, 4, frustum.frustum);
+  frustum.frustum_set = true;
+  ossia::camera_component matrix;
+  QMatrix4x4 m;
+  m.frustum(-0.02f, 0.05f, -0.03f, 0.04f, 0.1f, 50.f);
+  std::copy_n(m.constData(), 16, matrix.projection_matrix);
+  matrix.projection_matrix_set = true;
+  for(const auto& g : {gizmo(frustum), gizmo(matrix)})
+  {
+    CHECK_FALSE(g.orthographic);
+    for(int i = 0; i < 4; i++)
+      CHECK(g.frustum[i] == Approx(sides[i]));
+  }
+
+  ossia::camera_component shifted;
+  shifted.yfov = 2.f * std::atan(0.5f);
+  shifted.shift[1] = 0.5f;
+  CHECK(gizmo(shifted).frustum[2] == Approx(0.f).margin(1e-6));
+  CHECK(gizmo(shifted).frustum[3] == Approx(1.f));
+
+  ossia::camera_component ortho;
+  ortho.projection = ossia::camera_projection::orthographic;
+  CHECK(gizmo(ortho).orthographic);
 }
 
 TEST_CASE("Instances held in memory are drawn one by one", "[threedim][viewer]")
