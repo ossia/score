@@ -422,6 +422,16 @@ void IntervalModel::setNodalScale(double zoom)
   }
 }
 
+void IntervalModel::restoreNodalCanvas(std::optional<QPointF> center, double scale)
+{
+  if(center)
+    setNodalCenter(*center);
+  else
+    m_nodalCenter.reset();
+  setNodalScale(scale);
+  m_keepNodalCanvas = true;
+}
+
 ZoomRatio IntervalModel::zoom() const noexcept
 {
   return m_zoom;
@@ -877,7 +887,7 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
     const bool anyNodalSlot
         = smallNodalSlot != m_smallView.end()
           || ossia::any_of(m_fullView, [](const auto& slt) { return slt.nodal; });
-    if(!anyNodalSlot)
+    if(const bool keep = std::exchange(m_keepNodalCanvas, false); !anyNodalSlot && !keep)
     {
       // The first nodal canvas of this interval: a viewport kept from an
       // earlier one (whose slots were removed since) would show the new node

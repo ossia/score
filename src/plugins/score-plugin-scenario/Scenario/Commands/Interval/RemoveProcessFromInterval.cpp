@@ -56,32 +56,26 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   auto proc = deserialize_interface(fact, s, ctx, &interval);
   SCORE_ASSERT(proc);
 
-  // Its first node back puts the canvas of the nodes at its default place.
-  // Otherwise it stays where it was moved since.
-  const bool firstNode = ossia::none_of(interval.fullView(), [](const FullSlot& slt) {
-    return slt.nodal;
-  });
+  // The canvas of the nodes went with the last of them: with this one, it is
+  // back where it was. Otherwise it stays where it was moved since.
+  if((proc->flags() & Process::ProcessFlags::TimeIndependent)
+     && ossia::none_of(interval.fullView(), [](const FullSlot& s) { return s.nodal; }))
+    interval.restoreNodalCanvas(m_nodalCenter, m_nodalScale);
   AddProcess(interval, proc);
 
   Dataflow::restoreCables(m_cables, ctx);
 
-  if(firstNode)
-  {
-    // Before the slots: a canvas made without a place of its own follows its
-    // nodes, and stores where that leads. Those made now have one.
-    if(m_nodalCenter)
-      interval.setNodalCenter(*m_nodalCenter);
-    interval.setNodalScale(m_nodalScale);
-    interval.replaceSmallView(m_smallView);
-    interval.replaceFullView(m_fullView);
-  }
-  else
-  {
-    interval.restoreSmallView(m_smallView);
-    if(interval.fullView() != m_fullView)
-      interval.replaceFullView(m_fullView);
-  }
+  interval.restoreSmallView(m_smallView);
   interval.setSmallViewVisible(m_smallViewVisible);
+
+  // Several removals made as one command are all created before the first is
+  // done: some of the processes of these slots may still have to come back.
+  FullRack slots = m_fullView;
+  std::erase_if(slots, [&](const FullSlot& s) {
+    return !s.nodal && interval.processes.find(s.process) == interval.processes.end();
+  });
+  if(interval.fullView() != slots)
+    interval.replaceFullView(slots);
 }
 
 void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const

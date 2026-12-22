@@ -9,9 +9,13 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+
+#include <QApplication>
+#include <QThread>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -143,6 +147,27 @@ TEST_CASE(
     QApplication::processEvents();
     CHECK(itv.fullView() == slots);
     CHECK(itv.nodalCenter() == QPointF(123., 456.));
+    CHECK(itv.nodalScale() == 0.5);
+
+    // The same in one command, whose undo adds them all back at once.
+    {
+      MacroCommandDispatcher<Scenario::Command::RemoveMultipleProcessesFromInterval> m{
+          doc->context().commandStack};
+      std::vector<Id<Process::ProcessModel>> ids;
+      for(auto& p : itv.processes)
+        ids.push_back(p.id());
+      for(auto& id : ids)
+        m.submit(new Scenario::Command::RemoveProcessFromInterval{itv, id});
+      m.commit();
+    }
+    REQUIRE(itv.processes.empty());
+    doc->commandStack().undo();
+    for(int i = 0; i < 20; i++)
+    {
+      QApplication::processEvents();
+      QThread::msleep(5);
+    }
+    CHECK(itv.fullView() == slots);
     CHECK(itv.nodalScale() == 0.5);
 
     // One of them: the canvas stays where it was moved in the meantime.
