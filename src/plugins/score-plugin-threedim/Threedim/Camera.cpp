@@ -79,7 +79,7 @@ void Camera::update(
   raw.yfov = m_yfov;
   raw.znear = m_znear;
   raw.zfar = m_zfar;
-  raw.projection = 0u;
+  raw.projection = uint32_t(m_projection);
   r.registry().updateSlot(res, raw_camera_slot, &raw, sizeof(raw));
 }
 

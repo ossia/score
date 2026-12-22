@@ -8,6 +8,7 @@
 #include <Threedim/CameraSwitch.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <QMatrix4x4>
 #include <QVector2D>
@@ -287,6 +288,12 @@ TEST_CASE("Camera process: matrix text is read row by row", "[threedim][camera]"
   for(int i = 0; i < 16; i++)
     CHECK(std::abs((*back)[i] - q.constData()[i]) < 1e-5f);
 
+  // Too small for a float, as a double prints it
+  const auto tiny = Threedim::parseMatrix("1 1e-50 0 0 0 1 0 0 0 0 1 0 0 0 0 1");
+  REQUIRE(tiny);
+  CHECK((*tiny)[4] == 0.f);
+  CHECK_FALSE(Threedim::parseMatrix("1 1e50 0 0 0 1 0 0 0 0 1 0 0 0 0 1"));
+
   CHECK_FALSE(Threedim::parseMatrix("1 2 3"));
   CHECK_FALSE(Threedim::parseMatrix("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 7"));
   CHECK_FALSE(Threedim::parseMatrix("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1-2"));
@@ -303,13 +310,17 @@ TEST_CASE("Camera process: bad matrices and focal lengths fall back", "[threedim
   lookAt.inputs.eye.value = {1.f, 2.f, 3.f};
   lookAt.inputs.target.value = {0.f, 0.f, 0.f};
 
-  for(const char* text : {"1 2 3", "1 0 0 0 0 1 0 0 0 0 1 0 0.5 0 0 1"})
+  // Not 16 numbers, not affine, a row of zeros, flat, mirrored
+  for(const char* text :
+      {"1 2 3", "1 0 0 0 0 1 0 0 0 0 1 0 0.5 0 0 1", "1 0 0 4 0 0 0 5 0 0 1 6 0 0 0 1",
+       "1 1 0 4 1 1 0 5 0 0 1 6 0 0 0 1", "1 0 0 4 0 -1 0 5 0 0 1 6 0 0 0 1"})
+  for(auto pose : {Threedim::Camera::ins::WorldFromCameraGL, Threedim::Camera::ins::ViewGL})
   {
-    CAPTURE(text);
+    CAPTURE(text, int(pose));
     Threedim::Camera cam;
     cam.inputs.eye.value = lookAt.inputs.eye.value;
     cam.inputs.target.value = lookAt.inputs.target.value;
-    cam.inputs.pose.value = Threedim::Camera::ins::WorldFromCameraGL;
+    cam.inputs.pose.value = pose;
     cam.inputs.pose_matrix.value = text;
     CHECK(sameMatrix(cam.worldTransform(), lookAt.worldTransform()));
     CHECK((cam.position() - QVector3D(1.f, 2.f, 3.f)).length() < 1e-6f);
@@ -350,9 +361,30 @@ TEST_CASE("Camera process: a raw matrix reports its own planes and kind", "[thre
   CHECK(std::abs(c.zfar - 40.f) < 1e-2f);
   CHECK(std::abs(c.yfov - 50.f * float(M_PI) / 180.f) < 1e-4f);
 
+  // The same one, scaled
+  cam.inputs.projection_matrix.value = rows(persp * 3.f);
+  ossia::camera_component scaled;
+  cam.fillProjection(scaled);
+  CHECK(std::abs(scaled.znear - 0.25f) < 1e-4f);
+  CHECK(std::abs(scaled.zfar - 40.f) < 1e-2f);
+  CHECK(std::abs(scaled.yfov - c.yfov) < 1e-4f);
+
+  // Its far plane at infinity
+  persp(2, 2) = -1.f;
+  persp(2, 3) = -0.5f;
+  cam.inputs.projection_matrix.value = rows(persp);
+  ossia::camera_component inf;
+  cam.fillProjection(inf);
+  CHECK(std::abs(inf.znear - 0.25f) < 1e-4f);
+  CHECK(ossia::safe_isfinite(inf.zfar));
+  CHECK(inf.zfar > 1e4f);
+  CHECK(std::abs(inf.yfov - c.yfov) < 1e-4f);
+
   QMatrix4x4 ortho;
   ortho.ortho(-3.f, 3.f, -2.f, 2.f, 0.5f, 20.f);
   cam.inputs.projection_matrix.value = rows(ortho);
+  cam.rebuild();
+  CHECK(cam.m_projection == ossia::camera_projection::orthographic);
   ossia::camera_component o;
   cam.fillProjection(o);
   REQUIRE(o.projection_matrix_set);

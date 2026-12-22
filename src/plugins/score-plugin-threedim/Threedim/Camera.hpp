@@ -3,6 +3,7 @@
 #include <halp/meta.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
+#include <ossia/detail/parse_strict.hpp>
 #include <ossia/math/safe_math.hpp>
 
 #include <Gfx/Calibration/OffAxis.hpp>
@@ -16,7 +17,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -24,18 +24,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-#if !defined(SCORE_HAS_STD_FLOAT_FROM_CHARS)
-#if defined(__cpp_lib_to_chars) && !defined(_LIBCPP_VERSION)
-#define SCORE_HAS_STD_FLOAT_FROM_CHARS 1
-#else
-#define SCORE_HAS_STD_FLOAT_FROM_CHARS 0
-#endif
-#endif
-
-#if !SCORE_HAS_STD_FLOAT_FROM_CHARS
-#include <boost/lexical_cast/try_lexical_convert.hpp>
-#endif
 
 class QRhiResourceUpdateBatch;
 
@@ -76,12 +64,12 @@ inline bool parseMatrixNumber(std::string_view token, float& out) noexcept
 {
   if(!token.empty() && token.front() == '+')
     token.remove_prefix(1);
-#if SCORE_HAS_STD_FLOAT_FROM_CHARS
-  const auto [next, ec] = std::from_chars(token.data(), token.data() + token.size(), out);
-  return ec == std::errc{} && next == token.data() + token.size();
-#else
-  return boost::conversion::try_lexical_convert(token.data(), token.size(), out);
-#endif
+  // As double: what is too small for a float is a zero, not an error
+  const auto v = ossia::parse_strict<double>(token);
+  if(!v)
+    return false;
+  out = float(*v);
+  return true;
 }
 
 //! 16 numbers written row by row, as a matrix is printed (any separators:
@@ -144,8 +132,8 @@ struct ParsedMatrix
 //     orientation of a screen (Screen projection),
 //   - a camera_component: FOV and lens shift, OpenCV intrinsics, a raw
 //     OpenGL projection matrix, or the off-axis frustum of a screen.
-// A pose or projection matrix that does not parse, a pose that is not affine,
-// non-positive focal lengths or a degenerate screen fall back to Look at and
+// A pose or projection matrix that does not parse, a pose that is not affine
+// and invertible, non-positive focal lengths or a degenerate screen fall back to Look at and
 // FOV.
 //
 // ScenePreprocessor packs every camera it collects into its Camera UBO
@@ -322,6 +310,7 @@ public:
     m_yfov = cam->yfov;
     m_znear = cam->znear;
     m_zfar = cam->zfar;
+    m_projection = cam->projection;
     // Propagate the RawCamera arena slot ref (populated in init()).
     cam->raw_slot = m_camera_ref;
 
@@ -446,15 +435,19 @@ public:
   static void
   matrixPlanes(const std::array<float, 16>& m, ossia::camera_component& cam) noexcept
   {
-    const float m00 = m[0], m11 = m[5], m22 = m[10], m23 = m[14], m32 = m[11],
-                m33 = m[15];
-    float n{}, f{};
-    if(m32 == 0.f && m33 == 1.f)
+    // A projection matrix is defined up to a scale: w is -z for a perspective,
+    // 1 for an orthographic one
+    const bool ortho = m[11] == 0.f;
+    const float w = ortho ? m[15] : std::abs(m[11]);
+    if(!(w > 0.f))
+      return;
+    const float m00 = m[0] / w, m11 = m[5] / w, m22 = m[10] / w, m23 = m[14] / w;
+    if(ortho)
     {
       if(m22 == 0.f)
         return;
-      n = (m23 + 1.f) / m22;
-      f = (m23 - 1.f) / m22;
+      const float n = (m23 + 1.f) / m22;
+      const float f = (m23 - 1.f) / m22;
       if(!ossia::safe_isfinite(n) || !ossia::safe_isfinite(f) || n == f)
         return;
       cam.projection = ossia::camera_projection::orthographic;
@@ -463,18 +456,21 @@ public:
         cam.xmag = 1.f / std::abs(m00);
         cam.ymag = 1.f / std::abs(m11);
       }
+      cam.znear = n;
+      cam.zfar = f;
     }
     else
     {
-      n = m23 / (m22 - 1.f);
-      f = m23 / (m22 + 1.f);
-      if(!(n > 0.f) || !ossia::safe_isfinite(f) || n == f)
+      const float n = m23 / (m22 - 1.f);
+      const float f = m23 / (m22 + 1.f);
+      if(!(n > 0.f) || !ossia::safe_isfinite(n) || n == f)
         return;
       if(m11 != 0.f)
         cam.yfov = 2.f * std::atan(1.f / std::abs(m11));
+      cam.znear = n;
+      // At infinity, or past it with the usual epsilon
+      cam.zfar = ossia::safe_isfinite(f) && f > 0.f ? f : n * 1e6f;
     }
-    cam.znear = n;
-    cam.zfar = f;
   }
 
   bool screenMode() const noexcept { return inputs.projection.value == ins::Screen; }
@@ -492,13 +488,19 @@ public:
         v(inputs.screen_pa), v(inputs.screen_pb), v(inputs.screen_pc), v(inputs.eye));
   }
 
-  //! The pose matrix, when the pose comes from one that parses and is affine.
+  //! The pose matrix, when the pose comes from one that parses, is affine and
+  //! neither singular nor mirrored.
   const std::array<float, 16>* poseMatrix() const noexcept
   {
     if(screenMode() || inputs.pose.value == ins::LookAt)
       return nullptr;
     const auto& pm = m_poseMatrix(inputs.pose_matrix.value);
     if(!pm || (*pm)[3] != 0.f || (*pm)[7] != 0.f || (*pm)[11] != 0.f || (*pm)[15] != 1.f)
+      return nullptr;
+    const float* d = pm->data();
+    const QVector3D x{d[0], d[1], d[2]}, y{d[4], d[5], d[6]}, z{d[8], d[9], d[10]};
+    if(!(QVector3D::dotProduct(QVector3D::crossProduct(x, y), z)
+         > 1e-6f * x.length() * y.length() * z.length()))
       return nullptr;
     return &*pm;
   }
@@ -601,6 +603,7 @@ public:
   QVector3D m_position, m_target;
   QQuaternion m_orientation;
   float m_yfov{}, m_znear{}, m_zfar{};
+  ossia::camera_projection m_projection{};
 };
 
 }
