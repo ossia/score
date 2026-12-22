@@ -1216,7 +1216,7 @@ void WindowSettingsWidget::applyPropertiesToSelection()
         setMap(&OutputMaps::lut, m_lutEdit);
         setMap(&OutputMaps::response, m_responseEdit);
         setMap(&OutputMaps::compensation, m_compensationEdit);
-        mi->maps.points = m_pointsEdit->text();
+        setMap(&OutputMaps::points, m_pointsEdit);
         mi->maps.blendSpace = Gfx::BlendMapSpace(m_blendSpaceCombo->currentIndex());
         mi->maps = relativizedMaps(mi->maps, pathRoots());
         updateMapsStatus(mi->maps);
