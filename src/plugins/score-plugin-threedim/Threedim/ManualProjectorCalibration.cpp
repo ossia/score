@@ -31,7 +31,7 @@ parseEntries(std::string_view text, const char* what, std::string* error)
   std::vector<std::array<float, N>> out;
   std::string bad;
   int k = 0;
-  for(const auto& entry : splitPaths(text))
+  for(const auto& entry : splitEntries(text, "\n;|"))
   {
     k++;
     const auto n = parseNumbers(entry);

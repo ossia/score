@@ -404,6 +404,11 @@ QString calibrationSetRenamed(const QString& base, const QString& tag)
 
 std::vector<std::string> splitPaths(std::string_view list)
 {
+  return splitEntries(list, list.find('\n') != list.npos ? "\n" : ";|");
+}
+
+std::vector<std::string> splitEntries(std::string_view list, std::string_view separators)
+{
   std::vector<std::string> out;
   std::string cur;
   auto flush = [&] {
@@ -418,7 +423,7 @@ std::vector<std::string> splitPaths(std::string_view list)
   };
   for(char ch : list)
   {
-    if(ch == '\n' || ch == ';' || ch == '|')
+    if(separators.find(ch) != separators.npos)
       flush();
     else
       cur.push_back(ch);

@@ -317,7 +317,8 @@ TEST_CASE("number lists refuse what is not a finite number", "[threedim][calibra
   CHECK_FALSE(parseNumbers("1 nan 2"));
   CHECK_FALSE(parseNumbers("1 inf"));
   CHECK_FALSE(parseNumbers("1 2x"));
-  CHECK(splitPaths(" a.json ;b.json|\n c d.json \n") == std::vector<std::string>{"a.json", "b.json", "c d.json"});
+  CHECK(splitPaths(" a.json ;b.json| c d.json ") == std::vector<std::string>{"a.json", "b.json", "c d.json"});
+  CHECK(splitPaths("a;1.json\r\n b|2.json\n") == std::vector<std::string>{"a;1.json", "b|2.json"});
 }
 
 TEST_CASE("the latest calibration job wins, for every object", "[threedim][calibration]")

@@ -107,8 +107,11 @@ QJsonObject readJsonFile(const QString& path, QString* error = nullptr);
 //! (Gfx::calibrationSetBase): room_p2 + "_reg" -> room_reg_p2.
 QString calibrationSetRenamed(const QString& base, const QString& tag);
 
-//! Splits a list of paths on new lines, ';' or '|'.
+//! Splits a list of paths on new lines, or on ';' and '|' when it has none: a
+//! name may hold them.
 std::vector<std::string> splitPaths(std::string_view list);
+//! The trimmed entries between any of the separators, without the empty ones.
+std::vector<std::string> splitEntries(std::string_view list, std::string_view separators);
 
 //! The finite numbers of a list split on ',', ';' or white space; nullopt
 //! when an entry is not one.
