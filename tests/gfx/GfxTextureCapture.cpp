@@ -46,6 +46,8 @@ struct FloatSourceNode final : score::gfx::ProcessNode
     Never
   };
   Publish publish{Always};
+  //! Frames rendered.
+  mutable int updates{};
 
   FloatSourceNode()
   {
@@ -94,6 +96,7 @@ struct FloatSourceNode final : score::gfx::ProcessNode
       }
       void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*) override
       {
+        static_cast<const FloatSourceNode&>(node).updates++;
       }
       QRhiTexture* textureForOutput(const score::gfx::Port& p) override
       {
@@ -306,6 +309,58 @@ TEST_CASE(
         CHECK(!tp.image().isNull());
         CHECK(tp.image().width() <= 32);
       }
+    }
+    g.unregister_node(p);
+    g.updateGraph();
+  });
+  if(!skip.empty())
+    SKIP(skip);
+}
+
+TEST_CASE(
+    "a producer only a capture reads is rendered for the frames it asks for, and "
+    "for every frame while a preview shows it",
+    "[gfx][preview][capture][gui]")
+{
+  const auto api = GENERATE(from_range(score::test::gfx::platform_backends()));
+  CAPTURE(score::test::gfx::backend_name(api));
+
+  std::string skip;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!useBackend(ctx, api, skip))
+      return;
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& g = doc->context().plugin<Gfx::DocumentPlugin>().context;
+
+    auto src = std::make_unique<FloatSourceNode>();
+    const auto* node = src.get();
+    const int32_t p = g.register_node(std::move(src));
+    {
+      Gfx::TextureCapture cap{g, Gfx::port_index{p, 0}};
+      REQUIRE(pumpUntil(
+          g, [&] { return cap.state() == Gfx::TextureCapture::State::Capturing; }));
+      REQUIRE(capture(g, cap).got);
+
+      int before = node->updates;
+      pump(g, 8);
+      CHECK(node->updates == before);
+
+      const Frame f = capture(g, cap);
+      REQUIRE(f.got);
+      CHECK(node->updates > before);
+      CHECK(exactPixels(f.rgba, f.w, f.h) == SrcW * SrcH);
+
+      {
+        Gfx::TexturePreview tp;
+        tp.attach(&g, Gfx::port_index{p, 0}, QSize{32, 32});
+        REQUIRE(pumpUntil(g, [&] { return !tp.image().isNull(); }));
+        before = node->updates;
+        pump(g, 8);
+        CHECK(node->updates >= before + 8);
+      }
+      pump(g, 4);
+      CHECK(capture(g, cap).got);
     }
     g.unregister_node(p);
     g.updateGraph();

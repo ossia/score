@@ -64,6 +64,9 @@ private:
   //! After a size or an input changed: the render size follows the largest
   //! input, the targets of the inputs are rebuilt.
   void inputsChanged();
+  //! False when the hub renders for captures only (PreviewTap::native) and none
+  //! asks for a frame.
+  bool imageWanted(const RenderList& list) const noexcept;
   void createTarget();
   void releaseTarget();
 
