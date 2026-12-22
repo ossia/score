@@ -339,6 +339,52 @@ TEST_CASE("Captures are linearised with the camera gamma before decoding", "[thr
   CHECK(linear < 0.5 * raw);
 }
 
+TEST_CASE("The next projector measures the camera response when the first one fails", "[threedim][structuredlight]")
+{
+  Bench b{3};
+  b.hidden = {0};
+  StructuredLightSession session;
+  auto s = b.settings();
+  s.timeoutMs = 300.;
+  s.captureExposure = 1.f;
+  StructuredLightSession::Run r;
+  r.exposures = {0.25f, 0.5f, 1.f, 2.f};
+  double now = 0.;
+  StructuredLightSession::Events ev;
+  REQUIRE(session.start(s, r, now, ev));
+  const float gain = b.gain, ambient = b.ambient;
+  const auto apply = [&](const StructuredLightSession::Events& e) {
+    if(!e.exposure)
+      return;
+    b.gain = gain * *e.exposure;
+    b.ambient = ambient * *e.exposure;
+    b.shownVersions.clear();
+  };
+  std::vector<int> bracketOn;
+  for(int i = 0; i < 40000 && session.running(); i++)
+  {
+    StructuredLightSession::Frame f;
+    const float* img = b.capture(session, now);
+    if(session.wantsCamera())
+      f.camera = {img, CW, CH};
+    if(session.wantsPositions())
+      f.positions = b.positions.data(), f.positionsWidth = CW, f.positionsHeight = CH;
+    const int p = session.projector();
+    ev = {};
+    session.tick(s, now += 16.7, f, ev);
+    apply(ev);
+    if(ev.exposure && *ev.exposure == 0.25f)
+      bracketOn.push_back(p);
+  }
+  INFO(session.status());
+  CHECK(bracketOn == std::vector<int>{1});
+  REQUIRE(session.results().size() == 3);
+  CHECK_FALSE(session.results()[0]->ok);
+  CHECK(session.results()[1]->crf);
+  CHECK(session.results()[2]->crf);
+  CHECK(session.status().find("rejected") == std::string::npos);
+}
+
 TEST_CASE("A run keeps the settings it was started with", "[threedim][structuredlight]")
 {
   Bench b{1};

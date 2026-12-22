@@ -390,14 +390,13 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
   m_latency = 0.;
   m_capture.reset();
   m_projector = 0;
-  m_extras = makeExtras(s.responseLevels, s.compensation, run.exposures, 0, s.mixLevels);
+  m_bracket = run.exposures;
+  m_crfProjector = 0;
+  m_extras = extras(s, 0);
   m_framesBefore = 0;
   m_framesTotal
       = frameCount()
-        + (m_projectors - 1)
-              * (m_seq.count()
-                 + int(makeExtras(s.responseLevels, s.compensation, {}, 1, s.mixLevels)
-                           .size()));
+        + (m_projectors - 1) * (m_seq.count() + int(extras(s, -1).size()));
   ev.autoExposure = false;
   m_exposureSettling = true;
   if(s.captureExposure > 0.f)
@@ -440,6 +439,14 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
   return true;
 }
 
+std::vector<StructuredLightCore::Extra>
+StructuredLightSession::extras(const Settings& s, int projector) const
+{
+  return makeExtras(
+      s.responseLevels, s.compensation, m_bracket, projector == m_crfProjector ? 0 : 1,
+      s.mixLevels);
+}
+
 void StructuredLightSession::beginProjector(const Settings& s, double now)
 {
   m_k = -1;
@@ -449,7 +456,7 @@ void StructuredLightSession::beginProjector(const Settings& s, double now)
   m_job.mode = s.mode;
   m_job.projectorIndex = m_projector;
   if(m_projector > 0)
-    m_extras = makeExtras(s.responseLevels, s.compensation, {}, m_projector, s.mixLevels);
+    m_extras = extras(s, m_projector);
 }
 
 void StructuredLightSession::beginPattern(const Settings& s, double now, Events& ev)
@@ -600,8 +607,22 @@ void StructuredLightSession::endProjector(
   job.maxPlanes = s.maxPlanes;
   job.planeThreshold = s.planeThreshold;
   job.cameraGamma = s.cameraGamma;
+  int frames = frameCount();
   job.extras = std::move(m_extras);
   m_extras.clear();
+  if(!job.failed.empty())
+  {
+    // The next projector measures the camera response.
+    if(m_runCrfPending && m_projector == m_crfProjector)
+    {
+      frames -= int(std::count_if(job.extras.begin(), job.extras.end(), [](const Extra& e) {
+        return e.kind == CrfFrame;
+      }));
+      m_crfProjector++;
+      m_runCrfPending = m_crfProjector < m_projectors;
+    }
+    job.extras.clear();
+  }
   job.crf = m_runCrf;
   job.crfRejected = m_runCrfRejected;
   job.compGamut = s.compGamut;
@@ -612,7 +633,7 @@ void StructuredLightSession::endProjector(
   job.keepPixels = s.keepPixels;
   job.latencyMs = m_latency;
 
-  if(m_projector > 0 && m_runCrfPending)
+  if(m_runCrfPending && job.failed.empty() && m_projector != m_crfProjector)
     m_held.push_back(std::move(job));
   else
     submit(std::move(job));
@@ -620,7 +641,7 @@ void StructuredLightSession::endProjector(
 
   if(m_projector + 1 < m_projectors)
   {
-    m_framesBefore += frameCount();
+    m_framesBefore += frames;
     m_projector++;
     beginProjector(s, now);
     beginPattern(s, now, ev);
@@ -749,7 +770,7 @@ void StructuredLightSession::collect(const Settings& s, Events& ev)
        || c.projector >= int(m_runResults.size()))
       continue;
     m_pending--;
-    if(c.projector == 0 && m_runCrfPending)
+    if(c.projector == m_crfProjector && m_runCrfPending)
     {
       m_runCrfPending = false;
       m_runCrf = c.result.crf;

@@ -197,6 +197,7 @@ private:
   void resolveIntrinsics(const Settings& s, Job& job) const;
   int frameCount() const noexcept { return m_seq.count() + int(m_extras.size()); }
   void stop(const Settings& s, const std::string& status, Events& ev);
+  std::vector<Extra> extras(const Settings& s, int projector) const;
   void showPattern(int k, float level);
   void showIdle(const Settings& s);
   void accumulatePositions(const Settings& s, const Frame& f);
@@ -221,6 +222,9 @@ private:
   std::shared_ptr<const score::gfx::photometric::CameraResponse> m_runCrf;
   bool m_runCrfRejected{};
   bool m_runCrfPending{};
+  //! The projector the exposure bracket is shown on, and its exposures.
+  int m_crfProjector{};
+  std::vector<float> m_bracket;
   bool m_beginPending{};
   std::string m_runNote;
   //! -1: black, before the white.
