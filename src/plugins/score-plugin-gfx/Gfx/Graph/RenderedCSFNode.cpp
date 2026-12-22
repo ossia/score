@@ -3456,6 +3456,87 @@ void RenderedCSFNode::updateGeometryBindings(
   }
 }
 
+const ossia::geometry* RenderedCSFNode::copyFromMesh(int port) const
+{
+  for(const auto& [key, spec] : m_portGeometries)
+    if(key.first == port && spec.meshes && !spec.meshes->meshes.empty())
+      return &spec.meshes->meshes[std::min<std::size_t>(
+          m_meshIndex, spec.meshes->meshes.size() - 1)];
+  return nullptr;
+}
+
+uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) const
+{
+  ossia::small_vector<int, 4> ports;
+  const auto add = [&](const std::string& geometry) {
+    std::size_t binding = 0;
+    for(const auto& input : n.m_descriptor.inputs)
+    {
+      if(!ossia::get_if<isf::geometry_input>(&input.data))
+        continue;
+      if(binding >= m_geometryBindings.size())
+        break;
+      const int port = m_geometryBindings[binding++].input_port_index;
+      if(input.name == geometry && port >= 0 && !ossia::contains(ports, port))
+        ports.push_back(port);
+    }
+  };
+  for(const auto& req : output.attributes)
+    if(req.forward)
+      add(req.forward->geometry);
+  for(const auto& req : output.auxiliary)
+    if(req.forward)
+      add(req.forward->geometry);
+
+  uint64_t layout = 0;
+  const auto mix = [&](auto v) { ossia::hash_combine(layout, uint64_t(v)); };
+  for(const int port : ports)
+  {
+    const auto* mesh = copyFromMesh(port);
+    mix(port);
+    mix(mesh != nullptr);
+    if(!mesh)
+      continue;
+    mix(mesh->attributes.size());
+    for(const auto& attr : mesh->attributes)
+    {
+      mix(ossia::hash_string(ossia::geometry::display_name(attr)));
+      mix(attr.semantic);
+      mix(attr.binding);
+    }
+    for(const auto& in : mesh->input)
+    {
+      mix(in.buffer);
+      mix(in.byte_offset);
+    }
+    for(const auto& aux : mesh->auxiliary)
+    {
+      mix(ossia::hash_string(aux.name));
+      mix(aux.buffer);
+      mix(aux.byte_offset);
+      mix(aux.byte_size);
+    }
+    // Buffers of the GPU may be other ones in every frame: they are followed
+    // without a rebuild. Those in CPU memory are uploaded by it.
+    bool cpu = false;
+    for(const auto& buf : mesh->buffers)
+    {
+      const auto* data = ossia::get_if<ossia::geometry::cpu_buffer>(&buf.data);
+      mix(data != nullptr);
+      if(data)
+      {
+        mix(reinterpret_cast<uintptr_t>(data->raw_data.get()));
+        mix(data->byte_size);
+        cpu = true;
+      }
+    }
+    if(cpu)
+      if(const auto* spec = findGeometryByPort(port); spec && spec->meshes)
+        mix(spec->meshes->dirty_index);
+  }
+  return layout;
+}
+
 void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge)
 {
   // For each geometry_input with writable attributes, construct output geometry
@@ -3542,6 +3623,10 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
          || furtherMesh(k).first != binding.mesh_seen[k].first)
         further_structure_changed = true;
 
+    // What a COPY_FROM names in another input goes, comes back or moves with
+    // that input's producer.
+    const uint64_t copy_from = copyFromLayout(*geo_input);
+
     // Detect structural changes that require rebuilding the geometry from scratch
     const int cur_attr_count = (int)geo_input->attributes.size();
     bool structure_changed =
@@ -3551,7 +3636,8 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         || binding.prev_attribute_count != cur_attr_count
         || binding.prev_upstream_attr_count != upstream_attr_count
         || binding.prev_upstream_aux_count != upstream_aux_count
-        || binding.prev_mesh_count != mesh_count || further_structure_changed;
+        || binding.prev_mesh_count != mesh_count || further_structure_changed
+        || binding.prev_copy_from != copy_from;
 
     if(structure_changed)
     {
@@ -3871,6 +3957,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
             if(src_aux->buffer >= 0 && src_aux->buffer < (int)src_mesh.buffers.size())
             {
               const int aux_buf_idx = (int)out_geo.buffers.size();
+              slots.copied.push_back({aux_buf_idx, port_idx, src_aux->buffer});
               out_geo.buffers.push_back(src_mesh.buffers[src_aux->buffer]);
               out_geo.auxiliary.push_back({
                   .name = aux_req.name, .buffer = aux_buf_idx,
@@ -3981,6 +4068,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
               break;
 
             const int buf_index = (int)out_geo.buffers.size();
+            slots.copied.push_back({buf_index, port_idx, in_inp.buffer});
 
             // Upload CPU buffers to GPU so the output geometry is uniform.
             const auto& src_buf = src_mesh.buffers[in_inp.buffer];
@@ -4121,6 +4209,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       binding.prev_upstream_attr_count = upstream_attr_count;
       binding.prev_upstream_aux_count = upstream_aux_count;
       binding.prev_mesh_count = mesh_count;
+      binding.prev_copy_from = copy_from;
       binding.mesh_seen.clear();
     }
     else
@@ -4198,6 +4287,19 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
           out_geo.input[slot].byte_offset = offset;
           any_handle_changed = true;
         }
+      }
+
+      // The buffers of a COPY_FROM belong to another producer, which replaces
+      // and frees them. Those it has in CPU memory were uploaded by the
+      // rebuild, which copyFromLayout() asks for again when they change.
+      for(const auto& c : slots.copied)
+      {
+        const auto* src = copyFromMesh(c.port);
+        if(!src || c.source_buffer >= (int)src->buffers.size())
+          continue;
+        if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(
+               &src->buffers[c.source_buffer].data))
+          refreshGpuSlot(c.slot, static_cast<QRhiBuffer*>(gpu->handle), gpu->byte_size);
       }
 
       if(binding_upstream)
