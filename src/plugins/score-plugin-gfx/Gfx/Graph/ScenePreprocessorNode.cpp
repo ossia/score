@@ -552,6 +552,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
   static constexpr uint32_t kSkinStride = 24;
   QRhiBuffer* m_skinStream{};
+  // The slabs this stream was written for, by stable_id: the stream is this
+  // renderer's, the slab is shared with every other one of the output.
+  struct SkinnedSlab
+  {
+    uint64_t serial{};
+    bool skinned{};
+  };
+  ossia::hash_map<uint64_t, SkinnedSlab> m_skinWritten;
 
   static uint32_t skinStreamCapacity() noexcept
   {
@@ -3085,6 +3093,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_jointMatricesCap = 0;
     m_cachedJointMatrices.clear();
     dropBuf(m_skinStream);
+    m_skinWritten.clear();
     // Vertex/index streams are registry-owned; only the
     // preprocessor-owned per_draws + indirect_draw_cmds + per_draw_bounds
     // drop here.
@@ -4586,7 +4595,6 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
     }
 
-    bool skinStreamCreated = false;
     if(!m_skinStream && m_registry)
     {
       const bool anySkinned = std::any_of(
@@ -4606,11 +4614,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                 rhi, QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer),
             skinStreamCapacity());
         m_skinStream->setName("ScenePreprocessor::skin");
-        if(m_skinStream->create())
-        {
-          skinStreamCreated = true;
-        }
-        else
+        m_skinWritten.clear();
+        if(!m_skinStream->create())
         {
           delete m_skinStream;
           m_skinStream = nullptr;
@@ -4694,6 +4699,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     bool warned_missing_stable_id = false;
     // A slab was allocated in this rebuild: the arena holds new vertices.
     bool anyFreshSlab = false;
+    bool skinStreamWritten = false;
 
     using Stream = GpuResourceRegistry::MeshStream;
 
@@ -5005,15 +5011,24 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         indexCopy = (int)m_pendingGpuCopies.size() - 1;
       }
 
-      if(m_skinStream && (slab->freshly_allocated || skinStreamCreated))
+      if(m_skinStream)
       {
-        packSkinStream(*mesh, skinIndex >= 0, scratch);
-        const uint32_t vertexSlot
-            = m_registry->meshSlabOffsetBytes(*slab, Stream::Positions)
-              / GpuResourceRegistry::kMeshStride[(int)Stream::Positions];
-        res.uploadStaticBuffer(
-            m_skinStream, vertexSlot * kSkinStride, (quint32)scratch.size(),
-            scratch.data());
+        // A mesh drawn with and without a skeleton has the joints of the
+        // first; the second does not read them.
+        const bool skinned = skinIndex >= 0;
+        auto& written = m_skinWritten[slab->stable_id];
+        if(written.serial != slab->serial || (skinned && !written.skinned))
+        {
+          written = {slab->serial, skinned};
+          skinStreamWritten = true;
+          packSkinStream(*mesh, skinned, scratch);
+          const uint32_t vertexSlot
+              = m_registry->meshSlabOffsetBytes(*slab, Stream::Positions)
+                / GpuResourceRegistry::kMeshStride[(int)Stream::Positions];
+          res.uploadStaticBuffer(
+              m_skinStream, vertexSlot * kSkinStride, (quint32)scratch.size(),
+              scratch.data());
+        }
       }
 
       // Per-draw GPU record.
@@ -5318,7 +5333,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
       setRtDeformJobs(
           renderer, res, std::move(deformJobs), std::move(deformKeys), deformTotal,
-          anyFreshSlab || skinStreamCreated);
+          anyFreshSlab || skinStreamWritten);
       m_rtMeshesDirty = true;
       m_rtInstancesDirty = true;
       m_rtDynamicDraws.clear();
@@ -5366,6 +5381,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // still referencing a culled slab's offset through its indirect-
     // draw-cmds entry from frame N-1.
     m_registry->sweepMeshSlabs(current_frame, kMeshSlabGrace);
+    ossia::erase_if(m_skinWritten, [&](const auto& written) {
+      return !m_registry->hasMeshSlab(written.first);
+    });
     // What this sweep released can be allocated once the grace is over; what
     // was drawn too recently to be released goes in the sweep of that retry.
     if(m_meshRoomMissing && m_meshRoomRetries < kMaxMeshRoomRetries
