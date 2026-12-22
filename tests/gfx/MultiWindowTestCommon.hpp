@@ -110,11 +110,13 @@ inline QString writeShader(const QString& path, const QByteArray& color)
 template <typename F>
 Outcome runRig(
     score::gfx::GraphicsApi api, Gfx::OutputMapping mapping, F&& body,
-    const QString& shader = QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"))
+    const QString& shader = QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"),
+    std::function<void(score::gfx::MultiWindowNode&)> beforeCreate = {})
 {
   Outcome o;
   run_in_gui_app([&](const score::GUIApplicationContext&) {
     MultiWindowRig rig;
+    rig.beforeCreate = std::move(beforeCreate);
     if(!rig.build(api, {mapping}, shader))
     {
       o = {rig.skipped(), rig.skipReason(), rig.error(), rig.backend()};

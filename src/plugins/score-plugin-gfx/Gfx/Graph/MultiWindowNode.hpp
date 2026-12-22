@@ -162,8 +162,11 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     //! Quantization levels the dither targets (255, 1023), 0 = off.
     int ditherLevels{};
     //! Encoding of the canvas for blending in linear light: 0 = gamma 2.2,
-    //! 1 = linear (scRGB / linear P3 swap chains), 2 = SMPTE ST 2084 (HDR10).
+    //! 1 = linear (scRGB / linear P3 swap chains, and those that encode to sRGB
+    //! on store), 2 = SMPTE ST 2084 (HDR10).
     int transfer{};
+    //! The swap chain sRGB-encodes what the shader writes.
+    bool srgbEncoded{};
   };
   EffectiveQuality effectiveQuality(const WindowOutput& wo) const noexcept;
   //! Whether the warp map samples the canvas at more than a texel per output pixel.

@@ -441,7 +441,7 @@ public:
           vec4 quality;  // x = sampling (0 linear, 1 trilinear, 2 anisotropic), y = max taps, z = bicubic warp, w = dither levels
           vec4 quality2; // x = transfer (0 gamma 2.2, 1 linear, 2 PQ), y = LUT on, z = frame, w = measured response
           vec4 lutMin; // w = the canvas is clipped to [0, 1], as the swap chain is
-          vec4 lutMax;
+          vec4 lutMax; // w = the swap chain sRGB-encodes the projector codes of the response
       };
 
 )_";
@@ -508,6 +508,12 @@ public:
           if(quality2.x > 0.5)
               return c;
           return pow(max(c, vec3(0.0)), vec3(2.2));
+      }
+
+      vec3 srgbToLinear(vec3 c)
+      {
+          c = clamp(c, 0.0, 1.0);
+          return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
       }
 
       vec3 encodeLinear(vec3 c)
@@ -697,6 +703,8 @@ public:
               vec3 noise = mix(vec3(r1 - 0.5), vec3(r1 + r2 - 1.0), min(lo, hi));
               rgb = v + noise / levels;
           }
+          if(lutMax.w > 0.5)
+              rgb = srgbToLinear(rgb);
 
           fragColor = vec4(rgb, alpha);
       }
@@ -1104,6 +1112,10 @@ private:
         continue;
       pw.uploadedVersions[m] = wo.mapVersions[m];
       const auto& img = *maps[m];
+      if(m == MultiWindowNode::ResponseSlot && img
+         && m_multiNode.swapchainFormat() != Gfx::SwapchainFormat::SDR)
+        qWarning() << "MultiWindowNode: a measured response gives projector codes, which an "
+                      "HDR swap chain encodes again: use the SDR format with it";
       auto& tex = *pw.mapTextures[m];
       const QSize sz = mapSize(img);
       bool ok = true;
@@ -1356,7 +1368,7 @@ private:
           wo.lut ? wo.lut->domainMax[0] : 1.f,
           wo.lut ? wo.lut->domainMax[1] : 1.f,
           wo.lut ? wo.lut->domainMax[2] : 1.f,
-          0.f};
+          pw.mapOk[MultiWindowNode::ResponseSlot] && q.srgbEncoded ? 1.f : 0.f};
       res->updateDynamicBuffer(pw.qualityUBO, 0, sizeof(qualityData), qualityData);
       m_frame++;
     }
@@ -1916,7 +1928,8 @@ MultiWindowNode::effectiveQuality(const WindowOutput& wo) const noexcept
   switch(m_swapchainFormat)
   {
     case F::SDR:
-      q.transfer = 0;
+      q.srgbEncoded = srgbFlag && m_renderState && m_renderState->api != OpenGL;
+      q.transfer = q.srgbEncoded ? 1 : 0;
       break;
     case F::HDR10:
       q.transfer = 2;
