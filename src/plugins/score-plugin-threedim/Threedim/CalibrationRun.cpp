@@ -185,8 +185,8 @@ void CalibrationRun::openCamera(double now)
   }
   m_requested = false;
   m_rgba.clear();
-  m_distinct = 0;
-  m_openedAt = now;
+  m_frames = 0;
+  m_openedAt = m_producerAt = now;
 }
 
 bool CalibrationRun::start(double now)
@@ -215,6 +215,12 @@ bool CalibrationRun::start(double now)
       fail(tr("Output %1 has no window.").arg(i + 1));
       return false;
     }
+  if(m_setup.settings.mode == StructuredLightSession::DepthCamera
+     && (!m_setup.positions || !m_setup.positions()))
+  {
+    fail(tr("Depth mode needs the address of the depth camera's positions."));
+    return false;
+  }
   openCamera(now);
   if(!m_camera)
   {
@@ -259,16 +265,19 @@ void CalibrationRun::startSession(double now)
     return;
   }
   apply(ev);
+  m_state = State::Capturing;
   if(m_setup.settings.mode == StructuredLightSession::DepthCamera)
   {
     const auto p = m_setup.positions ? m_setup.positions() : std::nullopt;
     m_positions = p ? m_setup.openCamera(*p) : nullptr;
     if(!m_positions)
-      m_log.push_back(tr("Depth mode without a Positions address: the XYZ map is solved "
-                         "from the camera intrinsics."));
+    {
+      abort(tr("The depth camera's positions went away"));
+      return;
+    }
   }
   m_shown.assign(std::max(0, m_setup.plan.projectors), -1);
-  m_state = State::Capturing;
+  m_images.assign(m_shown.size(), nullptr);
   show();
 }
 
@@ -284,21 +293,24 @@ void CalibrationRun::show()
       changed = true;
   if(!changed)
     return;
-  m_distinctAtChange = m_distinct;
+  m_framesAtChange = m_frames;
   Images images(windows);
   const auto& sel = m_setup.plan.outputs;
   for(int k = 0; k < n; k++)
   {
     const auto& d = m_session.image(k);
-    m_shown[k] = d.version;
+    if(!m_images[k] || d.version != m_shown[k])
+    {
+      auto img = std::make_shared<Image>();
+      img->width = d.width;
+      img->height = d.height;
+      img->rgba = d.rgba;
+      m_images[k] = std::move(img);
+      m_shown[k] = d.version;
+    }
     const int i = k < (int)sel.size() ? sel[k] : k;
-    if(i < 0 || i >= windows)
-      continue;
-    auto img = std::make_shared<Image>();
-    img->width = d.width;
-    img->height = d.height;
-    img->rgba = d.rgba;
-    images[i] = std::move(img);
+    if(i >= 0 && i < windows)
+      images[i] = m_images[k];
   }
   m_setup.display.show(std::move(images));
 }
@@ -316,11 +328,47 @@ bool CalibrationRun::readCamera(double now)
     return false;
   m_requested = false;
   const uint64_t h = sparseHash(m_rgba);
-  if(h == m_hash && m_distinct > 0)
+  const auto counted = m_camera->producerFrames();
+  if(counted)
+  {
+    if(m_frames > 0 && counted == m_counted)
+      return false;
+  }
+  // Before the patterns, a camera stuck on one image is to be reopened.
+  else if(
+      h == m_hash && m_frames > 0
+      && (m_state == State::Opening || now - m_frameAt < m_setup.identicalMs))
     return false;
   m_hash = h;
-  m_distinct++;
+  m_counted = counted;
+  m_frameAt = now;
+  m_frames++;
   return true;
+}
+
+bool CalibrationRun::followCamera(double now)
+{
+  const auto p = m_setup.camera ? m_setup.camera() : std::nullopt;
+  if(!p)
+    return false;
+  if(m_producer && *p == *m_producer)
+    return true;
+  m_producer = p;
+  m_producerAt = now;
+  m_camera->setProducer(*p);
+  m_counted.reset();
+  m_requested = false;
+  m_framesAtChange = m_frames;
+  if(m_setup.keepStreaming)
+    m_setup.keepStreaming(true);
+  m_log.push_back(tr("The camera device was created again: following it"));
+  return true;
+}
+
+bool CalibrationRun::cameraUnavailable(double now) const
+{
+  return m_camera->state() == Gfx::TextureCapture::State::Unavailable
+         && now - m_producerAt >= m_setup.unavailableMs;
 }
 
 void CalibrationRun::tickOpening(double now)
@@ -337,7 +385,19 @@ void CalibrationRun::tickOpening(double now)
       return;
     }
   }
-  if(m_camera->state() == Gfx::TextureCapture::State::Unavailable)
+  const auto producer = m_producer;
+  if(!followCamera(now))
+  {
+    fail(tr("The camera went away."));
+    return;
+  }
+  if(producer && *producer != *m_producer)
+  {
+    m_frames = 0;
+    m_rgba.clear();
+    m_openedAt = now;
+  }
+  if(cameraUnavailable(now))
   {
     fail(tr("The camera cannot be read: %1").arg(m_camera->reason()));
     return;
@@ -346,15 +406,14 @@ void CalibrationRun::tickOpening(double now)
   const QSize want = m_setup.expectedCameraSize;
   const bool wrongSize = want.isValid() && !want.isEmpty() && !m_rgba.empty()
                          && QSize(m_rgbaW, m_rgbaH) != want;
-  if(!wrongSize && m_distinct >= uint64_t(std::max(1, m_setup.warmupFrames)))
+  if(!wrongSize && m_frames >= uint64_t(std::max(1, m_setup.warmupFrames)))
   {
     m_log.push_back(tr("Camera: %1x%2").arg(m_rgbaW).arg(m_rgbaH));
     startSession(now);
     return;
   }
-  if(!wrongSize && now - m_openedAt < m_setup.warmupMs)
-    return;
-  if(wrongSize && m_distinct < uint64_t(std::max(1, m_setup.warmupFrames)))
+  if(now - m_openedAt < m_setup.warmupMs
+     && !(wrongSize && m_frames >= uint64_t(std::max(1, m_setup.warmupFrames))))
     return;
 
   const QString what
@@ -364,7 +423,7 @@ void CalibrationRun::tickOpening(double now)
                         .arg(want.width())
                         .arg(want.height())
                   : tr("The camera delivered %1 distinct image(s) in %2 s (%3 read back)")
-                        .arg(m_distinct)
+                        .arg(m_frames)
                         .arg(int(m_setup.warmupMs / 1000.))
                         .arg(m_camera->frames());
   if(m_reopens < m_setup.reopenDelaysMs.size() && m_setup.keepStreaming)
@@ -377,6 +436,15 @@ void CalibrationRun::tickOpening(double now)
     m_reopenAt = now + delay;
     return;
   }
+  if(!wrongSize && m_frames > 0 && m_camera->frames() > 1)
+  {
+    m_log.push_back(tr("Camera: %1x%2, its images are all identical (a dark room, or a "
+                       "frozen camera)")
+                        .arg(m_rgbaW)
+                        .arg(m_rgbaH));
+    startSession(now);
+    return;
+  }
   fail(wrongSize ? tr("%1: it did not open in its mode. Close what else uses it, or "
                       "reconnect it.")
                        .arg(what)
@@ -385,21 +453,12 @@ void CalibrationRun::tickOpening(double now)
 
 void CalibrationRun::tickCapture(double now)
 {
-  if(const auto p = m_setup.camera ? m_setup.camera() : std::nullopt; !p)
+  if(!followCamera(now))
   {
     abort(tr("The camera went away"));
     return;
   }
-  else if(!m_producer || *p != *m_producer)
-  {
-    m_producer = p;
-    m_camera->setProducer(*p);
-    m_requested = false;
-    if(m_setup.keepStreaming)
-      m_setup.keepStreaming(true);
-    m_log.push_back(tr("The camera device was created again: following it"));
-  }
-  if(m_camera->state() == Gfx::TextureCapture::State::Unavailable)
+  if(cameraUnavailable(now))
   {
     abort(tr("The camera cannot be read: %1").arg(m_camera->reason()));
     return;
@@ -409,8 +468,8 @@ void CalibrationRun::tickCapture(double now)
   {
     readCamera(now);
     if(!m_rgba.empty()
-       && m_distinct >= m_distinctAtChange + uint64_t(std::max(0, m_setup.latencyFrames)))
-      f.camera = CameraFrame{m_rgba.data(), m_rgbaW, m_rgbaH, m_distinct};
+       && m_frames >= m_framesAtChange + uint64_t(std::max(0, m_setup.latencyFrames)))
+      f.camera = CameraFrame{m_rgba.data(), m_rgbaW, m_rgbaH, m_frames};
   }
   if(m_positions && m_session.wantsPositions())
   {

@@ -22,8 +22,9 @@ namespace Threedim
 //! (MultiWindowNode::setCalibration, one image per output), the camera is read
 //! back through the document's GfxContext (Gfx::TextureCapture), and the
 //! decoding, saving and maps (CalibrationPostProcess) run on the executor.
-//! Nothing is added to the score and it does not need to play; nothing
-//! blocks the thread that ticks it.
+//! Nothing is added to the score and it does not need to play. What it reads,
+//! computes and writes does not block the thread that ticks it; opening the
+//! camera (Setup::keepStreaming) does, as playing the score does.
 class CalibrationRun
 {
   Q_DECLARE_TR_FUNCTIONS(Threedim::CalibrationRun)
@@ -42,6 +43,8 @@ public:
     virtual void request() = 0;
     virtual bool take(std::vector<float>& rgba, int& width, int& height) = 0;
     virtual int64_t frames() const = 0;
+    //! The camera's own count of its frames, for the image last taken.
+    virtual std::optional<int64_t> producerFrames() const { return std::nullopt; }
   };
 
   //! Where the patterns go: the device's windows by default.
@@ -63,7 +66,7 @@ public:
     //! the device is created again; nullopt once it is gone.
     std::function<std::optional<Gfx::port_index>()> camera;
     //! A depth camera's positions, read with the camera when the session
-    //! wants them; empty or nullopt for none.
+    //! wants them; needed in DepthCamera mode only.
     std::function<std::optional<Gfx::port_index>()> positions;
     //! Opens the camera on a producer; by default a Gfx::TextureCapture on gfx.
     std::function<std::unique_ptr<Camera>(Gfx::port_index)> openCamera;
@@ -81,9 +84,17 @@ public:
     //! then the run fails.
     double warmupMs{8000.};
     std::vector<double> reopenDelaysMs{3000., 8000.};
-    //! Distinct camera frames after a pattern change before one is used: the
-    //! capture and decoding pipeline of a webcam, and the windows, hold a few.
+    //! Camera frames after a pattern change before one is used: the capture
+    //! and decoding pipeline of a webcam, and the windows, hold a few.
     int latencyFrames{3};
+    //! The same camera frame is read back several times. When the camera does
+    //! not count its frames, an image identical to the last one is a new frame
+    //! after this long, more than a camera takes between two: one that clips
+    //! black to 0 repeats itself.
+    double identicalMs{250.};
+    //! How long a producer may be unreadable after it was opened: its node is
+    //! rendered from the next updates of the graph on.
+    double unavailableMs{1000.};
 
     std::function<void(float)> setExposure;
     std::function<void(bool)> setAutoExposure;
@@ -155,6 +166,9 @@ private:
   void apply(const StructuredLightSession::Events& ev);
   //! From these results, or from the saved ones when there are none.
   void launch(CalibrationPostProcess::Results results);
+  //! False once the camera is gone.
+  bool followCamera(double now);
+  bool cameraUnavailable(double now) const;
   void release();
   void fail(const QString& why);
 
@@ -170,12 +184,16 @@ private:
   std::vector<float> m_rgba;
   int m_rgbaW{}, m_rgbaH{};
   uint64_t m_hash{};
-  uint64_t m_distinct{};
-  uint64_t m_distinctAtChange{};
+  std::optional<int64_t> m_counted;
+  uint64_t m_frames{};
+  uint64_t m_framesAtChange{};
+  double m_frameAt{};
   double m_openedAt{};
+  double m_producerAt{};
   double m_reopenAt{-1.};
   std::size_t m_reopens{};
   std::vector<int> m_shown;
+  Images m_images;
   State m_state{State::Idle};
   QString m_status;
   QStringList m_log;

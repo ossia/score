@@ -34,6 +34,7 @@ struct Rig
   std::vector<bool> autoExposures;
   Gfx::TextureCapture::State cameraState{Gfx::TextureCapture::State::Capturing};
   QSize frameSize{CW, CH};
+  std::function<std::optional<int64_t>()> counter;
 
   struct FakeCamera final : CalibrationRun::Camera
   {
@@ -52,7 +53,7 @@ struct Rig
     void request() override { requested = true; }
     bool take(std::vector<float>& rgba, int& w, int& h) override
     {
-      if(!requested || !rig.run)
+      if(!requested || !rig.run || rig.cameraState == Gfx::TextureCapture::State::Unavailable)
         return false;
       if(positions)
       {
@@ -74,6 +75,10 @@ struct Rig
       return true;
     }
     int64_t frames() const override { return count; }
+    std::optional<int64_t> producerFrames() const override
+    {
+      return rig.counter ? rig.counter() : std::nullopt;
+    }
   };
 
   CalibrationRun::Setup setup(const QString& base)
@@ -142,7 +147,8 @@ TEST_CASE("CalibrationRun calibrates two outputs on the bench", "[threedim][cali
   rig.run = &run;
   REQUIRE(run.start(rig.now));
   CHECK(run.state() == CalibrationRun::State::Opening);
-  bool perProjector = false;
+  bool perProjector = false, shared = false;
+  std::shared_ptr<const CalibrationRun::Image> idle;
   for(int i = 0; i < 40000 && run.running(); i++)
   {
     rig.tick();
@@ -152,6 +158,8 @@ TEST_CASE("CalibrationRun calibrates two outputs on the bench", "[threedim][cali
       const int p = run.session().projector();
       const auto& mine = rig.shown[p];
       const auto& other = rig.shown[1 - p];
+      shared |= idle && other == idle;
+      idle = other;
       perProjector |= mine && other && mine->rgba == run.session().image(p).rgba
                       && other->rgba == run.session().image(1 - p).rgba
                       && mine->rgba != other->rgba;
@@ -161,6 +169,7 @@ TEST_CASE("CalibrationRun calibrates two outputs on the bench", "[threedim][cali
   INFO(log.toStdString() << "\n" << run.status().toStdString());
   REQUIRE(run.state() == CalibrationRun::State::Done);
   CHECK(perProjector);
+  CHECK(shared);
   CHECK(log.contains("Camera: 480x200"));
   for(const QString& n : {dir.filePath("hall"), dir.filePath("hall_p1")})
   {
@@ -227,6 +236,7 @@ TEST_CASE("CalibrationRun aborted while computing writes no maps", "[threedim][c
   CHECK(run.state() == CalibrationRun::State::Failed);
   rig.jobs[0]();
   CHECK_FALSE(QFile::exists(dir.filePath("hall.points.pfm")));
+  CHECK_FALSE(QFile::exists(dir.filePath("hall.json")));
   CHECK_FALSE(run.outcome());
 }
 
@@ -291,6 +301,8 @@ TEST_CASE("CalibrationRun follows a camera device created again", "[threedim][ca
 
   rig.cameraState = Gfx::TextureCapture::State::Unavailable;
   rig.tick();
+  CHECK(run.running());
+  rig.tick(70);
   CHECK(run.state() == CalibrationRun::State::Failed);
   CHECK(run.status().contains("unplugged"));
 
@@ -346,4 +358,154 @@ TEST_CASE("CalibrationRun of some outputs leaves the others showing their conten
   CHECK_FALSE(QFile::exists(dir.filePath("hall.json")));
   CHECK(QFile::exists(dir.filePath("hall_p1.json")));
   CHECK(QFile::exists(dir.filePath("hall_p2.json")));
+}
+
+namespace
+{
+QString finishRun(Rig& rig, CalibrationRun& run)
+{
+  rig.run = &run;
+  REQUIRE(run.start(rig.now));
+  rig.tick(40000);
+  return run.takeLog().join('\n') + "\n" + run.status();
+}
+}
+
+TEST_CASE("CalibrationRun keeps the outputs that worked", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  auto s = rig.setup(dir.filePath("hall"));
+  rig.bench.hidden = {1};
+  s.post.blend = true;
+  CalibrationRun run{std::move(s)};
+  const QString log = finishRun(rig, run);
+  INFO(log.toStdString());
+  REQUIRE(run.state() == CalibrationRun::State::Done);
+  CHECK(run.status().startsWith("1 of 2 outputs calibrated"));
+  REQUIRE(run.outcome());
+  CHECK(run.outcome()->written == std::vector<int>{0});
+  CHECK(QFile::exists(dir.filePath("hall.alpha.pfm")));
+  CHECK_FALSE(QFile::exists(dir.filePath("hall_p1.json")));
+
+  rig.bench.hidden = {0, 1};
+  CalibrationRun none{rig.setup(dir.filePath("none"))};
+  finishRun(rig, none);
+  CHECK(none.state() == CalibrationRun::State::Failed);
+  CHECK_FALSE(QFile::exists(dir.filePath("none.json")));
+}
+
+TEST_CASE("CalibrationRun reads a camera without noise", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  auto s = rig.setup(dir.filePath("hall"));
+  rig.bench.noise = 0.f;
+  rig.bench.ambient = 0.f;
+  s.warmupMs = 300.;
+  CalibrationRun run{std::move(s)};
+  const QString log = finishRun(rig, run);
+  INFO(log.toStdString());
+  CHECK(run.state() == CalibrationRun::State::Done);
+  CHECK(log.contains("all identical"));
+  CHECK(run.outcome()->written.size() == 2);
+}
+
+TEST_CASE("CalibrationRun does not wait for ever for a camera of the wrong size", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  rig.frameSize = {CW / 2, CH / 2};
+  auto s = rig.setup(dir.filePath("small"));
+  s.expectedCameraSize = {CW, CH};
+  rig.bench.noise = 0.f;
+  CalibrationRun run{std::move(s)};
+  finishRun(rig, run);
+  CHECK(run.state() == CalibrationRun::State::Failed);
+  CHECK(run.status().contains("did not open in its mode"));
+}
+
+TEST_CASE("CalibrationRun waits for a camera node that is not rendered yet", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  auto s = rig.setup(dir.filePath("hall"));
+  CalibrationRun run{std::move(s)};
+  rig.run = &run;
+  rig.cameraState = Gfx::TextureCapture::State::Unavailable;
+  REQUIRE(run.start(rig.now));
+  rig.tick(3);
+  rig.producer = Gfx::port_index{9, 0};
+  rig.tick(3);
+  REQUIRE(run.state() == CalibrationRun::State::Opening);
+  REQUIRE(rig.producers.size() == 1);
+  CHECK(rig.producers[0].node == 9);
+  rig.cameraState = Gfx::TextureCapture::State::Capturing;
+  rig.tick(20);
+  CHECK(run.state() == CalibrationRun::State::Capturing);
+}
+
+TEST_CASE("CalibrationRun refuses a depth calibration without positions", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  auto s = rig.setup(dir.filePath("hall"));
+  s.positions = [] { return std::optional<Gfx::port_index>{}; };
+  CalibrationRun run{std::move(s)};
+  CHECK_FALSE(run.start(0.));
+  CHECK(run.status().contains("positions"));
+  CHECK(rig.streaming.empty());
+}
+
+TEST_CASE("CalibrationRun does not recompute what was never measured", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  CalibrationRun run{rig.setup(dir.filePath("hall"))};
+  rig.run = &run;
+  CHECK_FALSE(run.recompute(0.));
+  CHECK(run.state() == CalibrationRun::State::Failed);
+}
+
+TEST_CASE("CalibrationRun follows the frame count of a camera that has one", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  auto s = rig.setup(dir.filePath("hall"));
+  s.warmupMs = 300.;
+  s.reopenDelaysMs = {};
+
+  SECTION("identical images are new frames when the count grows")
+  {
+    rig.bench.noise = 0.f;
+    rig.bench.ambient = 0.f;
+    s.identicalMs = 1e9;
+    int64_t n = 0;
+    rig.counter = [&n] { return n++; };
+    CalibrationRun run{std::move(s)};
+    const QString log = finishRun(rig, run);
+    INFO(log.toStdString());
+    CHECK(run.state() == CalibrationRun::State::Done);
+    CHECK_FALSE(log.contains("all identical"));
+  }
+  SECTION("different images are one frame while it does not")
+  {
+    int64_t n = 0;
+    rig.counter = [&n] { return n; };
+    CalibrationRun run{std::move(s)};
+    rig.run = &run;
+    REQUIRE(run.start(rig.now));
+    rig.tick(10);
+    CHECK(run.state() == CalibrationRun::State::Opening);
+    n++;
+    rig.tick(5);
+    CHECK(run.state() == CalibrationRun::State::Capturing);
+  }
 }
