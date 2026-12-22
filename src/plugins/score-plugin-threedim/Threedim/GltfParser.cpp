@@ -31,11 +31,14 @@ namespace Threedim
 {
 namespace
 {
-// The file's bytes with every `"texCoord": -<n>` of its JSON (the whole of a
-// .gltf, a .glb's JSON chunk) rewritten as `"texCoord":  0`, which keeps
-// every length and offset as it was. Null when there was nothing to rewrite.
-std::optional<std::vector<std::byte>>
-withNonNegativeTexCoords(const std::filesystem::path& path)
+// The file's bytes without what fastgltf refuses a whole file for, in its JSON
+// (the whole of a .gltf, a .glb's JSON chunk):
+// - every `"texCoord": -<n>` becomes `"texCoord":  0`;
+// - a KHR_node_visibility that does not say `visible` gets another name: the
+//   node has the default, visible, as without the extension.
+// Every length and offset stays as it was. Null when there was nothing to
+// rewrite.
+std::optional<std::vector<std::byte>> withRepairedJson(const std::filesystem::path& path)
 {
   std::ifstream f{path, std::ios::binary};
   if(!f)
@@ -70,6 +73,21 @@ withNonNegativeTexCoords(const std::filesystem::path& path)
       *p++ = first ? '0' : ' ';
       first = false;
     }
+    changed = true;
+  }
+
+  static constexpr std::string_view visibility = "\"KHR_node_visibility\"";
+  for(auto pos = json.find(visibility); pos != std::string_view::npos;
+      pos = json.find(visibility, pos + 1))
+  {
+    const auto open = json.find_first_not_of(" \t\r\n:", pos + visibility.size());
+    if(open == std::string_view::npos || json[open] != '{')
+      continue; // in extensionsUsed
+    const auto close = json.find('}', open);
+    if(close == std::string_view::npos
+       || json.substr(open, close - open).find("\"visible\"") != std::string_view::npos)
+      continue;
+    data[begin + pos + 1] = '_';
     changed = true;
   }
   if(!changed)
@@ -1017,7 +1035,7 @@ static GltfParser::ScenePart extract_primitive(
   {
     sp.tangents = Threedim::generate_tangents_mikktspace(
         sp.positions, sp.normals, sp.texcoords, sp.indices,
-        sp.vertex_count);
+        sp.vertex_count, /*v_down=*/true);
   }
   return sp;
 }
@@ -1160,6 +1178,7 @@ static int emit_node(
 
   GltfParser::SceneNode sn;
   sn.name = std::string(n.name);
+  sn.visible = n.visible;
   sn.parent_index = parent_index;
   sn.local_transform = to_transform(n);
   // Stable ID = glTF node index + 1 (0 is the "unset" sentinel). Lets
@@ -1274,7 +1293,7 @@ void GltfParser::rebuild_scene()
   {
     nodes[i] = std::make_shared<ossia::scene_node>();
     nodes[i]->name = m_scene_nodes[i].name;
-    nodes[i]->visible = true;
+    nodes[i]->visible = m_scene_nodes[i].visible;
     nodes[i]->id.value = m_scene_nodes[i].stable_id;
     children[i] = std::make_shared<std::vector<ossia::scene_payload>>();
   }
@@ -1384,7 +1403,8 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
       | fastgltf::Extensions::KHR_materials_iridescence
       | fastgltf::Extensions::KHR_materials_anisotropy
       | fastgltf::Extensions::KHR_materials_diffuse_transmission
-      | fastgltf::Extensions::KHR_materials_variants;
+      | fastgltf::Extensions::KHR_materials_variants
+      | fastgltf::Extensions::KHR_node_visibility;
 
   fastgltf::Parser parser(extensions);
 
@@ -1405,11 +1425,13 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
   // Blender's exporter writes "texCoord": -1 for a texture whose UV Map node
   // names a UV map the mesh lacks; fastgltf reads texCoord as unsigned and
   // refuses the whole file. Such a file is read again with those set to 0,
-  // the first UV set. Kept alive with the asset, which may view its bytes.
+  // the first UV set. It also refuses a KHR_node_visibility without `visible`,
+  // which glTF allows. Kept alive with the asset, which may view its bytes.
   std::optional<fastgltf::GltfDataBuffer> repaired;
-  if(assetE.error() == fastgltf::Error::InvalidJson)
+  if(assetE.error() == fastgltf::Error::InvalidJson
+     || assetE.error() == fastgltf::Error::InvalidGltf)
   {
-    if(auto bytes = withNonNegativeTexCoords(path))
+    if(auto bytes = withRepairedJson(path))
     {
       auto buf = fastgltf::GltfDataBuffer::FromBytes(bytes->data(), bytes->size());
       if(bool(buf))
@@ -1419,7 +1441,8 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
         if(retry.error() == fastgltf::Error::None)
         {
           qWarning() << "GltfParser:" << path.string().c_str()
-                     << ": negative texCoord indices read as 0";
+                     << ": read after a repair (negative texCoord indices are 0, "
+                        "nodes with an empty KHR_node_visibility are visible)";
           assetE = std::move(retry);
         }
       }

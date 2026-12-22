@@ -569,7 +569,7 @@ struct FbxSceneExtractor
       // needed and mikktspace's contract is satisfied naturally.
       sp.tangents = Threedim::generate_tangents_mikktspace(
           sp.positions, sp.normals, sp.texcoords,
-          /*indices=*/nullptr, sp.vertex_count);
+          /*indices=*/nullptr, sp.vertex_count, /*v_down=*/false);
     }
 
     // Skinning: if the mesh has a skin deformer, pull top-4 (cluster, weight)
