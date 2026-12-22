@@ -18,6 +18,8 @@ csf-aux-image-3d-dispatch.cs	blank
 csf-auxiliary-buffer.cs	blank
 csf-buffer-range-probe.cs	render
 csf-copyfrom-aux-middle.cs	blank
+csf-copyfrom-colour-source.cs	blank
+csf-copyfrom-colour.cs	blank
 csf-default-probe.cs	blank
 csf-default-producer-bare.cs	blank
 csf-default-producer-full.cs	blank
