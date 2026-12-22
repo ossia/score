@@ -86,9 +86,15 @@ public:
   void setTargetBytes(const Node& node, int64_t bytes);
   void stamp(QRhiCommandBuffer& cb, std::span<const Node* const> owners = {});
   void stamp(QRhiCommandBuffer& cb, const Node& owner);
+  //! The stamp that ends the frame: there is always room for it, when the
+  //! others ran out and the last nodes of the frame have no GPU time.
+  void lastStamp(QRhiCommandBuffer& cb, const Node& owner);
   void endFrame(NodeProfiler& out, int64_t cpu_ns);
 
+  static constexpr uint32_t maxStamps = 512;
+
 private:
+  void write(QRhiCommandBuffer& cb, std::span<const Node* const> owners);
   struct Impl;
   std::unique_ptr<Impl> m_impl;
 };

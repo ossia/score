@@ -3236,7 +3236,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
       output_renderer->finishFrame(*this, commands, updateBatch);
     });
     if(prof)
-      prof->stamp(commands, output_renderer->node);
+      prof->lastStamp(commands, output_renderer->node);
 
     if(updateBatch)
       updateBatch->release();

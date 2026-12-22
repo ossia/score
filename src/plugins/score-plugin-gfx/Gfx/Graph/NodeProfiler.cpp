@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <typeinfo>
+#include <utility>
 
 #if QT_HAS_VULKAN || (QT_CONFIG(vulkan) && __has_include(<vulkan/vulkan.h>))
 #if __has_include(<QtGui/rhi/qrhi_platform.h>)
@@ -60,7 +61,7 @@ std::vector<FrameTiming> NodeProfiler::take()
 namespace
 {
 constexpr int kSlots = 4;
-constexpr uint32_t kMaxStamps = 512;
+constexpr uint32_t kMaxStamps = RenderListProfiler::maxStamps;
 
 struct GpuTimer
 {
@@ -392,9 +393,41 @@ void RenderListProfiler::stamp(QRhiCommandBuffer& cb, std::span<const Node* cons
   auto& d = *m_impl;
   if(!d.timer || d.cur < 0)
     return;
-  auto& s = d.slots[d.cur];
-  if(s.stamps == 0 || s.stamps >= kMaxStamps)
+  const auto stamps = d.slots[d.cur].stamps;
+  if(stamps == 0)
     return;
+  if(stamps >= kMaxStamps - 1)
+  {
+    static bool warned = false;
+    if(!std::exchange(warned, true))
+      qWarning() << "Profiler: more than" << kMaxStamps
+                 << "GPU timestamps in a frame, its last nodes have no GPU time";
+    return;
+  }
+  write(cb, owners);
+}
+
+void RenderListProfiler::lastStamp(QRhiCommandBuffer& cb, const Node& owner)
+{
+  auto& d = *m_impl;
+  if(!d.timer || d.cur < 0)
+    return;
+  const auto stamps = d.slots[d.cur].stamps;
+  if(stamps == 0 || stamps >= kMaxStamps)
+    return;
+  // With the room used up, the span since the last stamp is not only this node
+  const Node* n = &owner;
+  if(stamps < kMaxStamps - 1)
+    write(cb, {&n, 1});
+  else
+    write(cb, {});
+}
+
+void RenderListProfiler::write(
+    QRhiCommandBuffer& cb, std::span<const Node* const> owners)
+{
+  auto& d = *m_impl;
+  auto& s = d.slots[d.cur];
   d.timer->write(cb, d.cur, s.stamps);
   s.ownerBegin.push_back(uint32_t(s.owners.size()));
   for(auto* n : owners)
