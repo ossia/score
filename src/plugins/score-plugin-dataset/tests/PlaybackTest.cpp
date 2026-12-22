@@ -12,6 +12,7 @@
 #include <Dataset/Readers/CSVReader.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <QTemporaryDir>
 
@@ -2208,4 +2209,43 @@ TEST_CASE(
   // Each tick looked back up to 2000 rows per column: about 100 times the
   // dense table's time
   CHECK(sparse < 4. * dense);
+}
+
+// Loop turned on when the data has ended, more than a repetition ago: the
+// data goes from past its end into the loop, as when Position is set. The row
+// playing there is sent at once, whatever the repetitions skipped.
+TEST_CASE(
+    "Dataset node: Loop turned on past the end sends the row it lands on",
+    "[dataset][playback][node][loop]")
+{
+  // 4 rows, 10 ms apart: one loop is 40 ms = 1920 samples
+  const int64_t times[]{0, 10'000'000, 20'000'000, 30'000'000};
+  const float values[]{0, 1, 2, 3};
+  auto t = scalarTable(times, values);
+  const int loops = GENERATE(1, 2, 7);
+  INFO(loops);
+  Fixture f;
+  auto n = makeNode(t, Timing::Internal);
+  // Half a loop and half a millisecond into the repetition: after row 2
+  const int64_t end = loops * 1920 + 960 + 24;
+  for(int64_t s = 0; s < end; s += 512)
+    f.run(*n, Fixture::tick(s, std::min(end, s + 512)));
+  n->set_loop(true);
+  // 1 ms: no row is due
+  f.run(*n, Fixture::tick(end, end + 48));
+  const auto& d = Fixture::out(*n, 0);
+  REQUIRE(d.size() == 1);
+  CHECK(d[0].value == ossia::value{2.f});
+  CHECK(d[0].timestamp == 0);
+  CHECK(n->repetition() == loops);
+  // The rows before it did not play in this tick
+  dataset_node::Shown s;
+  REQUIRE(n->shown.consume(s));
+  CHECK(s.row == 2);
+  CHECK(s.groupFirst == -1);
+  // Row 3, at its sample
+  f.run(*n, Fixture::tick(end + 48, end + 512));
+  REQUIRE(Fixture::out(*n, 0).size() == 1);
+  CHECK(Fixture::out(*n, 0)[0].value == ossia::value{3.f});
+  CHECK(Fixture::out(*n, 0)[0].timestamp == 480 - 24 - 48);
 }
