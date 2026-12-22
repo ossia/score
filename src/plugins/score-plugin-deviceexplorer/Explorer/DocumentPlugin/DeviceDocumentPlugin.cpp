@@ -358,8 +358,12 @@ void DeviceDocumentPlugin::refreshDeviceTreeOnReconnect(Device::DeviceInterface&
       [this, ptr = QPointer{&dev}, con_handle, in_place] {
     QObject::disconnect(*con_handle);
     QObject::disconnect(*in_place);
-    if(ptr)
-      m_pendingTreeRefresh.erase(ptr.data());
+    if(!ptr)
+      return;
+    m_pendingTreeRefresh.erase(ptr.data());
+    // At once: a save or a document switch must not find the previous values,
+    // which would be sent back to the device.
+    refreshDeviceTree(*ptr);
   });
 
   // If the device goes away before reconnecting, forget about it.

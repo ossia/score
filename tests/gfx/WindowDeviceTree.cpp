@@ -818,6 +818,7 @@ TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window
   CHECK(m.compensation == base + ".comp.json");
   CHECK(m.alpha == base + ".alpha.pfm");
 }
+
 TEST_CASE("Consolidating a project takes the calibration of its outputs", "[gfx][window][calibration][consolidation]")
 {
   Outcome o;
@@ -1203,6 +1204,55 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "Multi-window device: settings applied in place are saved",
+    "[gfx][window][device][load]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    const ossia::vec2f position{20, 40};
+    const Tuning first{0.f, 0.f, 1.f, position}, second{0.25f, 0.125f, 0.5f, position};
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(1);
+    ws.outputs[0].windowSize = {160, 120};
+    first.write(ws.outputs[0]);
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "InPlace"), nullptr});
+    pump_for(200);
+    auto instance = [&] {
+      auto* dev = dynamic_cast<WindowDevice*>(plug.list().findDevice("InPlace"));
+      return sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice())->instance;
+    };
+    const auto before = instance();
+
+    second.write(ws.outputs[0]);
+    ws.canvas.projection = CanvasProjection::Equirectangular;
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::UpdateDeviceSettings{
+            plug, "InPlace", makeSettings(ws, "InPlace")});
+    CHECK(instance() == before);
+    // No event is processed between the edit and the save
+    CHECK(explorerValue(plug, "InPlace", {"canvas", "projection"}) == ossia::value{1});
+    second.checkSaved(ctx, *doc, "InPlace");
+
+    doc->commandStack().undo();
+    CHECK(explorerValue(plug, "InPlace", {"canvas", "projection"}) == ossia::value{0});
+    first.checkSaved(ctx, *doc, "InPlace");
+    doc->commandStack().redo();
+    second.checkSaved(ctx, *doc, "InPlace");
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
+TEST_CASE(
     "Multi-window device: a project moved to another folder uses the maps in it",
     "[gfx][window][device][calibration][load]")
 {
@@ -1484,6 +1534,10 @@ TEST_CASE(
       return;
     }
     connected = true;
+    auto shown = [&](QStringList path) { return explorerValue(plug, "MultiWinUndo", path); };
+    const ossia::value white{ossia::vec3f{1.f, 1.f, 1.f}}, half{ossia::vec3f{0.5f, 0.5f, 0.5f}};
+    const ossia::value alphaPath{QString(base + ".alpha.pfm").toStdString()},
+        none{std::string{}};
     auto node = [&] { return sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice()); };
     auto settle = [&] {
       pump_until([&] { return node() && !node()->mapsLoading(); }, 10000);
@@ -1502,16 +1556,23 @@ TEST_CASE(
     auto ws2 = ws;
     applyCalibration(ws2.outputs[0].maps, base + ".json");
     ws2.outputs[0].color.gain = {0.5f, 0.5f, 0.5f};
+    ws2.canvas.projection = CanvasProjection::Equirectangular;
     submit(new Explorer::Command::UpdateDeviceSettings{
         plug, "MultiWinUndo", makeSettings(ws2, "MultiWinUndo")});
     settle();
     alphaAssigned = alpha();
     paramAssigned = alphaParam();
+    CHECK(shown({"0", "maps", "alpha"}) == alphaPath);
+    CHECK(shown({"0", "color", "gain"}) == half);
+    CHECK(shown({"canvas", "projection"}) == ossia::value{1});
 
     doc->commandStack().undo();
     settle();
     alphaUndone = alpha();
     paramUndone = alphaParam();
+    CHECK(shown({"0", "maps", "alpha"}) == none);
+    CHECK(shown({"0", "color", "gain"}) == white);
+    CHECK(shown({"canvas", "projection"}) == ossia::value{0});
     if(auto* p = param(*dev->getDevice(), "/0/color/gain"))
       gainUndone = ossia::convert<ossia::vec3f>(p->value())[0];
 
@@ -1519,6 +1580,8 @@ TEST_CASE(
     settle();
     alphaRedone = alpha();
     paramRedone = alphaParam();
+    CHECK(shown({"0", "maps", "alpha"}) == alphaPath);
+    CHECK(shown({"0", "color", "gain"}) == half);
     if(auto* p = param(*dev->getDevice(), "/0/color/gain"))
       gainRedone = ossia::convert<ossia::vec3f>(p->value())[0];
     last = node() ? node()->instance : 0;
