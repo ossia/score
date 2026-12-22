@@ -64,6 +64,10 @@ struct CaptureTiming
   //! CalibrationRun::Setup::latencyFrames.
   int latencyFrames{1};
   double cameraFrameMs{1000. / 30.};
+  //! Camera frames a Gray pattern and a phase one are shown for when the camera
+  //! is not waited for (StructuredLightSession::Settings::overlap); 0 = it is.
+  int overlapReads{}, overlapPhaseReads{};
+  int phasePatterns{};
   std::vector<int> extraFrames;
   std::vector<int> exposureChanges;
 };

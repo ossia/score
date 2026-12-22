@@ -195,6 +195,14 @@ TEST_CASE("The wizard's capture estimate counts the photometric frames", "[calib
   CHECK(estimateCaptureMs(p, t) == 2 * p.patternsPerProjector * 600.);
   t.latencyFrames = 1;
 
+  t.overlapReads = 4;
+  t.overlapPhaseReads = 8;
+  t.phasePatterns = 8;
+  CHECK(
+      estimateCaptureMs(p, t)
+      == 2 * (3 * 500. + ((p.patternsPerProjector - 10) * 4 + 8 * 8) * 50.));
+  t.overlapReads = 0;
+
   t.exposureSettleMs = 1500.;
   t.extraFrames = {160 + 24, 160};
   t.exposureChanges = {8, 0};

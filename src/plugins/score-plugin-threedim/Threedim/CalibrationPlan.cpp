@@ -197,7 +197,14 @@ double estimateCaptureMs(const CalibrationPlan& plan, const CaptureTiming& t)
   {
     const int extra = k < int(t.extraFrames.size()) ? t.extraFrames[k] : 0;
     const int changes = k < int(t.exposureChanges.size()) ? t.exposureChanges[k] : 0;
-    ms += (plan.patternsPerProjector + extra) * frame
+    // The white, the black and what measures the lag are waited for.
+    const int ahead = t.overlapReads > 0 ? std::max(0, plan.patternsPerProjector - 2) : 0;
+    const int phases = std::min(ahead, t.phasePatterns);
+    if(ahead > 0)
+      ms += frame
+            + ((ahead - phases) * t.overlapReads + phases * t.overlapPhaseReads)
+                  * t.cameraFrameMs;
+    ms += (plan.patternsPerProjector - ahead + extra) * frame
           + changes * std::max(0., t.exposureSettleMs - t.settleMs);
   }
   return ms;

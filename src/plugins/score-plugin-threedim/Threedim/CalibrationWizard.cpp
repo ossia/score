@@ -154,7 +154,9 @@ CalibrationWizard::CalibrationWizard(score::Document& doc, QWidget* parent)
   m_settle->setRange(0, 10000);
   m_settle->setValue(400);
   m_settle->setSuffix(tr(" ms"));
-  m_settle->setToolTip(tr("Time each pattern is shown before the camera frames are taken"));
+  m_settle->setToolTip(tr("Time a pattern is shown before the camera frames are taken. With a camera "
+         "that counts its frames, only the first patterns wait: the next ones follow "
+         "without a pause, and wait again if the images cannot be told apart."));
   form->addRow(tr("Settle"), m_settle);
   m_fov = new QDoubleSpinBox;
   m_fov->setRange(5., 175.);
@@ -876,6 +878,12 @@ double CalibrationWizard::estimateMs(
   t.framesToAverage = s.frames;
   t.latencyFrames = CalibrationRun::Setup{}.latencyFrames;
   t.exposureSettleMs = s.exposureSettleMs;
+  if(s.overlap)
+  {
+    t.overlapReads = StructuredLightSession::overlapReads(s.frames, false);
+    t.overlapPhaseReads = StructuredLightSession::overlapReads(s.frames, true);
+    t.phasePatterns = 2 * s.phaseSteps;
+  }
   for(int k = 0; k < plan.projectors; k++)
   {
     const auto extras = StructuredLightCore::makeExtras(

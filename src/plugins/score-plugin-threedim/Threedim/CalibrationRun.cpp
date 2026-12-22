@@ -472,8 +472,9 @@ void CalibrationRun::tickCapture(double now)
   {
     readCamera(now);
     if(!m_rgba.empty()
-       && m_frames >= m_framesAtChange + uint64_t(std::max(0, m_setup.latencyFrames)))
-      f.camera = CameraFrame{m_rgba.data(), m_rgbaW, m_rgbaH, m_frames};
+       && (m_session.overlapping()
+           || m_frames >= m_framesAtChange + uint64_t(std::max(0, m_setup.latencyFrames))))
+      f.camera = CameraFrame{m_rgba.data(), m_rgbaW, m_rgbaH, m_frames, m_counted.has_value()};
     if(m_setup.appliedExposure)
       f.exposure = m_setup.appliedExposure();
   }
