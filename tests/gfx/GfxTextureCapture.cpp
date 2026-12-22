@@ -745,3 +745,22 @@ TEST_CASE(
   if(!skip.empty())
     SKIP(skip);
 }
+
+TEST_CASE(
+    "a capture opened on a producer just registered finds it with the next update",
+    "[gfx][preview][capture][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& g = doc->context().plugin<Gfx::DocumentPlugin>().context;
+    const int32_t p = g.register_node(std::make_unique<FloatSourceNode>());
+    {
+      Gfx::TextureCapture cap{g, Gfx::port_index{p, 0}};
+      g.updateGraph();
+      CHECK(cap.state() != Gfx::TextureCapture::State::Unavailable);
+    }
+    g.unregister_node(p);
+    g.updateGraph();
+  });
+}

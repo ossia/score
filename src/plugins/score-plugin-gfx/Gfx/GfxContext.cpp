@@ -1468,6 +1468,13 @@ void GfxContext::updateGraph()
 
   run_commands();
 
+  // A producer registered by now: its captures would say until the next update
+  // that no node renders it
+  if(ossia::any_of(m_previews, [](const auto& p) {
+       return p.second.problem == score::gfx::CaptureProblem::NoProducer;
+     }))
+    updatePreviews();
+
   update_inputs();
 
   // A full rebuild ran in run_commands with no edge change pending: it used
