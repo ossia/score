@@ -11,6 +11,7 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/Telemetry.hpp>
 
+#include <score/model/Skin.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/Bind.hpp>
@@ -106,11 +107,14 @@ public:
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
   }
 
-  static int thickness(const QFontMetrics& fm) { return fm.height() + 8; }
+  static int thickness(const QFontMetrics& fm)
+  {
+    return fm.height() + score::scaledPixels(8);
+  }
 
   QSize sizeHint() const override
   {
-    return {thickness(fontMetrics()), fontMetrics().horizontalAdvance(text()) + 28};
+    return {thickness(fontMetrics()), fontMetrics().horizontalAdvance(text()) + score::scaledPixels(28)};
   }
   QSize minimumSizeHint() const override { return sizeHint(); }
 
@@ -129,9 +133,9 @@ protected:
     }
 
     // Unfolded, the triangle points to the strips; folded, along the tab.
-    constexpr double a = 6.;
+    const double a = score::scaledPixels(6);
     const double x = (width() - a) / 2.;
-    constexpr double y = 8.;
+    const double y = score::scaledPixels(8);
     QPolygonF arrow;
     if(isChecked())
       arrow << QPointF{x, y} << QPointF{x + a, y + a / 2.} << QPointF{x, y + a};
@@ -186,7 +190,12 @@ public:
     auto content = new QWidget{m_scroll};
     auto content_lay = new score::MarginLess<QHBoxLayout>{content};
     content_lay->setSpacing(6);
-    const int tab_w = SectionTab::thickness(fontMetrics());
+    auto setTabSize = [this](QToolButton* b) {
+      score::onSkinChange(b, [this, b] {
+        const int w = SectionTab::thickness(fontMetrics());
+        b->setFixedSize(w, w);
+      });
+    };
     for(int i = 0; i < section_count; i++)
     {
       // A tab on the left folds the section's strips away.
@@ -206,7 +215,7 @@ public:
         auto add = new QToolButton{side};
         add->setText(QStringLiteral("+"));
         add->setAutoRaise(true);
-        add->setFixedSize(tab_w, tab_w);
+        setTabSize(add);
         score::setHelp(
             add, tr("Add a port to the audio device: some channels of the sound "
                     "card, or a virtual port."));
@@ -284,7 +293,10 @@ public:
     con(telemetry, &Execution::Telemetry::updated, this, update_meters);
     con(telemetry, &Execution::Telemetry::cleared, this, update_meters);
     con(ctx.coarseUpdateTimer, &QTimer::timeout, this,
-        [this] { forEachStrip([](Strip& s) { s.poll(); }); });
+        [this] {
+      if(isVisible())
+        forEachStrip([](Strip& s) { s.poll(); });
+    });
 
     setSelection(ctx.selectionStack.currentSelection());
   }
