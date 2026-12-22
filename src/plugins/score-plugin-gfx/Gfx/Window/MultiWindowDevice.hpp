@@ -961,7 +961,7 @@ public:
       m_node->setTransform(i, o.rotation, o.mirrorX, o.mirrorY);
       m_node->setColor(i, o.color);
       m_node->setQuality(i, o.quality);
-      auto maps = locatedMaps(o.maps, m_roots);
+      auto maps = locatedMaps(o.maps, m_roots());
       refreshCalibration(maps);
       if(i < (int)m_mapSignatures.size())
         setOutputMaps(i, maps);
