@@ -151,6 +151,12 @@ TEST_CASE("a calibration write merges, refuses, never clobbers", "[threedim][cal
     CHECK(loadCalibration(base).xyz == map(4, 3, 4, 0.f).data);
     CHECK(loadCalibration(base).lum == map(4, 3, 3, 1.f).data);
     CHECK(QDir{dir.path()}.entryList(QDir::Files).size() == 4);
+
+    CalibrationWrite noDir;
+    noDir.base = base;
+    noDir.files = {{".response.json", "{}"}, {"_missing/x.json", "{}"}};
+    CHECK_FALSE(writeCalibration(noDir));
+    CHECK_FALSE(QFile::exists(base + ".response.json"));
   }
   SECTION("name.json is replaced as a whole")
   {

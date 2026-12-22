@@ -79,7 +79,7 @@ struct CalibrationWrite
   QJsonObject fields;
   //! Keys of the existing name.json this write makes stale.
   QStringList removeKeys;
-  //! Other files, each replaced atomically, after the maps and before name.json.
+  //! Other files, put in place after the maps and before name.json.
   std::vector<score::gfx::EncodedFile> files;
   //! Suffixes of the files in use (listed by the existing name.json, or on disk
   //! without a list) that are listed when this write does not replace them; the
