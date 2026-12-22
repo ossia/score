@@ -207,7 +207,12 @@ NodalIntervalView::NodalIntervalView(
     const_cast<IntervalModel&>(m_model).setNodalScale(1.0);
   }
 
-  QTimer::singleShot(1, this, &NodalIntervalView::recenterRelativeToView);
+  // Not after the model: closing a document destroys it before its views, and
+  // handles events in between
+  QTimer::singleShot(1, &m_model, [self = QPointer{this}] {
+    if(self)
+      self->recenterRelativeToView();
+  });
 
   {
     m_selectionRect = new QGraphicsRectItem(this);
