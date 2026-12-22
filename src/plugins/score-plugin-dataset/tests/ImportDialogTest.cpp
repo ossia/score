@@ -24,6 +24,7 @@
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
+#include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -243,6 +244,58 @@ TEST_CASE("Dataset import dialog: up to a row, the rows and the duration follow"
     REQUIRE(drops.size() == 1);
     REQUIRE(drops[0].duration);
     CHECK(*drops[0].duration == TimeVal::fromMsecs(40000.));
+  });
+}
+
+// Import as a Dataset or as automations: the storage is a Dataset's only;
+// a file for a Dataset that is there is its source, never automations.
+TEST_CASE("Dataset import dialog: import as automations", "[dataset][import][automation]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = untimed(dir, 10);
+    CSVReader reader;
+    ImportDialog d{reader, file, false};
+    d.show();
+    REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+    auto* as = d.findChild<Segmented*>("importAs");
+    auto* storage = d.findChild<QWidget*>("storage");
+    REQUIRE(as);
+    REQUIRE(storage);
+    CHECK(as->isVisible());
+    CHECK(as->currentIndex() == 0);
+    CHECK_FALSE(d.importAsAutomations());
+    CHECK(storage->isVisible());
+    as->button(1)->click();
+    CHECK(d.importAsAutomations());
+    CHECK_FALSE(storage->isVisible());
+    as->button(0)->click();
+    CHECK_FALSE(d.importAsAutomations());
+    CHECK(storage->isVisible());
+
+    // Where the automations go: shown for automations only, a slot each to
+    // start with
+    auto* slots = d.findChild<Segmented*>("automationSlots");
+    REQUIRE(slots);
+    CHECK_FALSE(slots->isVisible());
+    as->button(1)->click();
+    CHECK(slots->isVisible());
+    CHECK(slots->currentIndex() == 0);
+    CHECK(d.automationSlots() == AutomationSlots::Each);
+    slots->button(1)->click();
+    CHECK(d.automationSlots() == AutomationSlots::One);
+    slots->button(0)->click();
+    CHECK(d.automationSlots() == AutomationSlots::Each);
+    as->button(0)->click();
+    CHECK_FALSE(slots->isVisible());
+
+    as->button(1)->click();
+    d.hideImportAs();
+    CHECK_FALSE(as->isVisible());
+    CHECK_FALSE(slots->isVisible());
+    CHECK_FALSE(d.importAsAutomations());
+    d.close();
   });
 }
 

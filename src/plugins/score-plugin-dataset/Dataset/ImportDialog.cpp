@@ -531,6 +531,25 @@ void ImportDialog::build(Probe probe, bool embed)
   storageLay->addWidget(m_remember);
   m_form->addRow(tr("Storage"), storage);
 
+  // A Dataset, or what Convert to automations makes of it, at once
+  m_importAs = new Segmented{{tr("Dataset"), tr("Automations")}, this};
+  m_importAs->setObjectName(QStringLiteral("importAs"));
+  m_importAs->setCurrentIndex(0);
+  m_importAs->button(0)->setToolTip(tr("A Dataset process that plays the file"));
+  m_importAs->button(1)->setToolTip(
+      tr("An automation per numeric column, as Convert to automations makes them"));
+  m_importAs->onChanged = [this](int) { updateAccept(); };
+  m_form->addRow(tr("Import as"), m_importAs);
+  // Automations only: in a slot each, as Convert to automations and the
+  // recorder put them, or drawn over each other in one
+  m_slots = new Segmented{{tr("One each"), tr("All in one")}, this};
+  m_slots->setObjectName(QStringLiteral("automationSlots"));
+  m_slots->setCurrentIndex(0);
+  m_slots->button(0)->setToolTip(tr("Each automation in a slot of its own"));
+  m_slots->button(1)->setToolTip(tr("All the automations in one slot, over each other"));
+  m_form->addRow(tr("Slots"), m_slots);
+  m_form->setRowVisible(m_slots, false);
+
   // On the right: the result, its count of columns over the list of them
   auto* cols = new QVBoxLayout;
   settings->addLayout(cols, 2);
@@ -626,6 +645,8 @@ void ImportDialog::build(Probe probe, bool embed)
     hideStorage();
   if(m_hideRemember)
     hideRemember();
+  if(m_hideImportAs)
+    hideImportAs();
   // Built while the dialog shows: shown now, not at the next turn of the loop
   content->show();
   resize(900, 760);
@@ -805,6 +826,8 @@ ImportDialog::Summary ImportDialog::summary() const
     auto* item = m_columns->item(i);
     s.columns += item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked;
   }
+  // Read at a rate, the time column is one of the table
+  s.columns += r.timeColumn >= 0 && atRate(r.order);
   const Recipe key = spanKey(r);
   // Read on a worker for these settings: the rows and times are exact
   const bool read = m_spanFor == key && !m_spanning;
@@ -988,7 +1011,8 @@ ImportDialog::Summary ImportDialog::summary() const
   }
 
   // What they last in score: at the scale, or at the rate
-  if(s.spanNs)
+  // One row lasts no time: the box gets its default length
+  if(s.spanNs && *s.spanNs > 0)
   {
     s.secondsEstimated = spanEstimated;
     // The span the drop reads (Reader::timeSpan), when it is not read yet
@@ -1036,6 +1060,7 @@ void ImportDialog::requestSpan(const Recipe& r)
     return;
   m_spanFor = key;
   m_span.reset();
+  m_spanError.clear();
   m_estimate.reset();
   m_measured.reset();
   // The rows of other settings are not wanted any more
@@ -1068,6 +1093,7 @@ void ImportDialog::requestSpan(const Recipe& r)
     const auto span = timed ? job->reader->timeSpan(job->path, k) : std::nullopt;
     const int64_t estimate = job->reader->memoryEstimate(job->path, readRecipe(k));
     TablePtr table;
+    QString error;
     if(estimate <= job->limit && !job->progress->cancelled())
     {
       // The time column and one other: the rows and their times
@@ -1078,10 +1104,9 @@ void ImportDialog::requestSpan(const Recipe& r)
           one.columns = {c};
           break;
         }
-      QString error;
       table = job->reader->read(job->path, readRecipe(one), *job->progress, error);
     }
-    reply.post([job, span, estimate, table = std::move(table)]() mutable {
+    reply.post([job, span, estimate, error, table = std::move(table)]() mutable {
       auto* self = job->self.data();
       if(!self)
         return;
@@ -1094,8 +1119,10 @@ void ImportDialog::requestSpan(const Recipe& r)
       }
       self->m_span = span;
       self->m_estimate = estimate;
+      self->m_spanError = table ? QString{} : error;
       self->m_measured = std::move(table);
       self->updateSummary();
+      self->updateAccept();
     });
   });
 }
@@ -1156,6 +1183,7 @@ void ImportDialog::showSummary()
       m_probeError.isEmpty() ? QString{} : tr("Preview shows the previous settings"));
   m_warning->setVisible(!warnings.isEmpty());
   updateOrderNote();
+  updateImportAs();
 }
 
 void ImportDialog::updateOrderNote()
@@ -1192,6 +1220,49 @@ void ImportDialog::presetScaleUnits(const Summary& s)
   // choice away from "in 1 minute"
   const auto u = naturalScaleUnit(int64_t((*s.last - *s.first) * 1e9));
   m_scale->setValue({1, u, 1, u});
+}
+
+bool ImportDialog::importAsAutomations() const
+{
+  return m_importAs && m_importAs->currentIndex() == 1;
+}
+
+void ImportDialog::hideImportAs()
+{
+  m_hideImportAs = true;
+  if(!m_importAs)
+    return;
+  m_importAs->setCurrentIndex(0);
+  m_form->setRowVisible(m_importAs, false);
+  updateImportAs();
+}
+
+AutomationSlots ImportDialog::automationSlots() const
+{
+  return m_slots && m_slots->currentIndex() == 1 ? AutomationSlots::One
+                                                 : AutomationSlots::Each;
+}
+
+void ImportDialog::updateImportAs()
+{
+  // Automations are made of the table read at the drop: within the memory
+  // budget only
+  int64_t budget = std::numeric_limits<int64_t>::max();
+  if(auto set = score::AppContext().findSettings<Settings::Model>())
+    budget = set->memoryBudgetBytes();
+  const bool tooLarge = m_estimate && *m_estimate > budget;
+  m_importAs->setItemEnabled(1, !tooLarge);
+  m_importAs->button(1)->setToolTip(
+      tooLarge ? tr("Over the memory budget: played from disk, not converted")
+               : tr("An automation per numeric column, as Convert to automations makes "
+                    "them"));
+  if(tooLarge && m_importAs->currentIndex() == 1)
+    m_importAs->setCurrentIndex(0);
+  // A Dataset's settings only for a Dataset
+  const bool automations = importAsAutomations();
+  m_form->setRowVisible(m_storage->parentWidget(), !automations && !m_hideStorage);
+  m_form->setRowVisible(m_slots, automations);
+  m_groups->setEnabled(!automations);
 }
 
 bool ImportDialog::rememberStorage() const
@@ -1546,11 +1617,27 @@ QString ImportDialog::whyNotAccepted() const
   if(m_probe.preview.empty())
     return r.skipRows > 0 ? tr("No rows left after skipping %n row(s)", nullptr, r.skipRows)
                           : tr("The file has no rows to import");
+  // Read at a rate, the time column is one of the table: numbers or dates
+  bool any = false, numeric = r.timeColumn >= 0 && atRate(r.order)
+                              && r.timeUnit != TimeUnit::Iso8601;
   for(int i = 0; i < m_columns->count(); i++)
   {
     auto* item = m_columns->item(i);
     if(item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked)
-      return {};
+    {
+      any = true;
+      const auto type = i < std::ssize(m_probe.types) ? m_probe.types[i] : ossia::val_type::NONE;
+      numeric = numeric || type != ossia::val_type::STRING;
+    }
+  }
+  if(any)
+  {
+    // Read on a worker with these settings: what the import would say
+    if(!m_spanning && !m_spanError.isEmpty() && m_spanFor == spanKey(r))
+      return m_spanError;
+    if(importAsAutomations() && !numeric)
+      return tr("No column of numbers checked: automations are made of numbers");
+    return {};
   }
   if(r.timeColumn >= 0 && m_columns->count() == 1)
     return tr("The time column is the only column: set Time column to None to play "

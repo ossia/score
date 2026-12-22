@@ -14,15 +14,21 @@
 #include <score_plugin_dataset_export.h>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace score
 {
 struct DocumentContext;
+struct Dispatcher;
 }
 namespace Process
 {
 class ProcessModel;
+}
+namespace Scenario
+{
+class IntervalModel;
 }
 namespace Dataset
 {
@@ -89,6 +95,24 @@ struct SCORE_PLUGIN_DATASET_EXPORT AutomationSource
 //! curves to make, and nothing once it is cancelled.
 SCORE_PLUGIN_DATASET_EXPORT
 AutomationCurves automationCurves(const AutomationSource& source, Progress* progress = nullptr);
+
+//! An automation made for @p c: its curve, its range, and @p duration, as
+//! commands through @p disp. Convert to automations and a file dropped as
+//! automations do it so.
+SCORE_PLUGIN_DATASET_EXPORT
+void setupAutomation(
+    Process::ProcessModel& automation, AutomationCurve c, const TimeVal& duration,
+    score::Dispatcher& disp);
+
+//! Gives @p automation, a process of @p interval, its layer as @p slots
+//! says, through @p disp: a slot of its own, out of a slot it shares; or the
+//! slot @p shared of those placed before it, which the first one sets. A
+//! layer already in a slot stays there for One. Convert to automations and
+//! a file dropped as automations place them so.
+SCORE_PLUGIN_DATASET_EXPORT
+void placeAutomation(
+    const Scenario::IntervalModel& interval, const Process::ProcessModel& automation,
+    AutomationSlots slots, std::optional<int>& shared, score::Dispatcher& disp);
 
 struct ConvertedAutomations
 {

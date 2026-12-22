@@ -789,3 +789,31 @@ TEST_CASE("Dataset: booleans convert to steps whatever the interpolation", "[dat
     CHECK_THAT(valueAt(*flag, x(2.9999)), WithinAbs(0., 1e-5));
   });
 }
+
+// A Dataset that starts one second into its rows: its automations start
+// there too, as it plays; the offset is part of what a conversion on a
+// worker compares when it is done.
+TEST_CASE("Dataset: converted automations start where the Dataset starts", "[dataset][automation]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto& data = *proc;
+    data.setStorage(StorageMode::Embedded);
+    data.setTable(makeTable());
+    data.setInterpolation(Interpolation::Linear);
+    const auto source = AutomationSource::of(data);
+    data.setStartOffset(TimeVal::fromMsecs(1000));
+    CHECK(!(AutomationSource::of(data) == source));
+
+    const auto res = convertToAutomations(data, doc->context());
+    REQUIRE(res.created.size() == 3);
+    for(auto* p : res.created)
+      CHECK(p->startOffset() == TimeVal::fromMsecs(1000));
+    // One step: undone, no automation is left
+    doc->commandStack().undo();
+    CHECK(automations(base_interval(*doc)).empty());
+  });
+}

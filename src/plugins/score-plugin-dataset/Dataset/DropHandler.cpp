@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <numeric>
 #include <QDebug>
 #include <QFileInfo>
 #include <QLocale>
@@ -22,7 +23,12 @@
 #include <QProgressDialog>
 #include <QTimer>
 
+#include <Automation/AutomationModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/ConvertToAutomations.hpp>
+#include <Dataset/Playback.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
@@ -59,6 +65,10 @@ struct Import
   bool spanRead{};
   //! The rows imported: the process's range
   RowRange range;
+  //! Automations, one per numeric column, rather than a Dataset
+  bool automations{};
+  //! Where the automations go in the box
+  AutomationSlots slots{};
 };
 
 //! Who chooses the storage of a dropped file
@@ -154,6 +164,9 @@ std::optional<Import> chooseImport(
       dialog.hideStorage();
     else if(storage == StorageChoice::EmbeddedProcess)
       dialog.hideRemember();
+    // A file for a Dataset that is there: its source
+    if(storage != StorageChoice::Drop)
+      dialog.hideImportAs();
     if(current)
       dialog.presetProcess(current->timeScale(), current->interpolation());
     if(dialog.exec() != QDialog::Accepted || !dialog.ready())
@@ -161,7 +174,8 @@ std::optional<Import> chooseImport(
     Import res{
         dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
         true, dialog.timeScale(), dialog.interpolation(), dialog.firstTime(),
-        dialog.importedSpan(), !dialog.summary().secondsEstimated, dialog.rowRange()};
+        dialog.importedSpan(), !dialog.summary().secondsEstimated, dialog.rowRange(),
+        dialog.importAsAutomations(), dialog.automationSlots()};
     if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
@@ -209,6 +223,91 @@ std::optional<Import> chooseImport(
 }
 }
 
+namespace
+{
+//! @p file as automations: its table read here, on a worker, each numeric
+//! column an automation as Convert to automations makes it, all in the box
+//! of the drop, as long as the rows imported, in a slot each or all in one
+//! as chosen. Nothing when it cannot be read.
+void dropAutomations(
+    std::vector<Process::ProcessDropHandler::ProcessDrop>& vec, const Reader& reader,
+    const score::FilePath& filename, const Import& import)
+{
+  const QString& file = filename.absolute;
+  const auto refuse = [&](const QString& error) {
+    qWarning().noquote() << "Dataset:" << error;
+    if(hasGui())
+      QMessageBox::warning(
+          nullptr, QObject::tr("Import"),
+          QObject::tr("Could not import %1.\n\n%2").arg(filename.filename, error));
+  };
+  // The dialog can be accepted before it knows the size of the file
+  const int64_t budget
+      = score::AppContext().settings<Settings::Model>().memoryBudgetBytes();
+  auto [table, error] = onWorker(file, [r = &reader, file, budget, recipe = import.recipe] {
+    Progress progress;
+    QString e;
+    const Recipe read = readRecipe(recipe);
+    if(const int64_t size = r->memoryEstimate(file, read); size > budget)
+    {
+      const QLocale loc;
+      return std::pair{
+          TablePtr{}, QObject::tr("It exceeds the memory budget (%1, budget %2): import it "
+                                  "as a Dataset")
+                          .arg(loc.formattedDataSize(size), loc.formattedDataSize(budget))};
+    }
+    auto t = r->read(file, read, progress, e);
+    return std::pair{std::move(t), std::move(e)};
+  });
+  if(!table)
+    return refuse(error);
+
+  const TimeScale scale = import.scale.value_or(TimeScale{});
+  AutomationSource src;
+  src.table = table;
+  src.columns.resize(table->columns.size());
+  std::iota(src.columns.begin(), src.columns.end(), 0);
+  src.range = import.range;
+  src.interpolation = import.interpolation.value_or(Interpolation::Step);
+  src.calendar = calendarOf(scale, timesAreDates(import.recipe));
+  src.timeScale = scale.ratio();
+
+  // As long as the rows imported at the scale: the table says it exactly
+  Rows rows{*table};
+  const auto span = Playback::computeSpan(rows, import.range);
+  std::optional<TimeVal> duration;
+  if(!span.empty() && span.dataNs > 0)
+    duration = scoreDuration(rows.time.empty() ? 0 : rows.time[span.first], span.dataNs,
+                             src.calendar, scale);
+  // Following the box: stretched over it
+  src.timing = Timing::FollowsParent;
+  src.duration = duration.value_or(TimeVal::fromMsecs(10000.));
+
+  auto curves = onWorker(file, [&src] { return automationCurves(src); });
+  if(curves.curves.empty())
+    return refuse(QObject::tr("It has no numeric column to automate"));
+  const auto key = Metadata<ConcreteKey_k, Automation::ProcessModel>::get();
+  // The slot the automations share, set by the first one placed
+  auto shared = std::make_shared<std::optional<int>>();
+  for(auto& c : curves.curves)
+  {
+    Process::ProcessDropHandler::ProcessDrop drop;
+    drop.creation = Process::ProcessData{key, c.name, {}};
+    drop.duration = duration;
+    drop.setup = [c = std::move(c), slots = import.slots,
+                  shared](Process::ProcessModel& p, score::Dispatcher& disp) {
+      // The scenario's drop puts an automation in the first slot there is.
+      // Not in a box, as a node: where the drop puts it.
+      if(auto* box = qobject_cast<Scenario::IntervalModel*>(p.parent()))
+        placeAutomation(*box, p, slots, *shared, disp);
+      // The box's length when the rows say none
+      setupAutomation(p, c, p.duration(), disp);
+    };
+    vec.push_back(std::move(drop));
+  }
+}
+}
+
 QSet<QString> DropHandler::fileExtensions() const noexcept
 {
   QSet<QString> ext;
@@ -236,9 +335,14 @@ void DropHandler::dropPath(
   if(!import)
     return;
   [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation, first,
-                          shownSpan, spanRead, range]
+                          shownSpan, spanRead, range, automations, slots]
       = *import;
   const TimeScale scale = chosenScale.value_or(TimeScale{});
+  if(automations)
+  {
+    dropAutomations(vec, *reader, filename, *import);
+    return;
+  }
 
   // What the file holds, read on a worker: whether it is too large to
   // embed, and how long the box lasts
