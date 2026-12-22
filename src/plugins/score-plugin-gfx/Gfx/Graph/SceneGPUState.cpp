@@ -383,6 +383,7 @@ MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc
   gpu.transmission_color[2] = mc.volume.attenuation_color[2];
   gpu.transmission_color[3] = 0.f;    // scatter_anisotropy — not in glTF
   // transmission_scatter stays at zero (no volumetric scattering in glTF).
+  gpu.transmission_scatter[3] = mc.volume.thickness_factor;
 
   // Specular (KHR_materials_specular)
   gpu.specular_weight_color[0] = mc.specular.factor;

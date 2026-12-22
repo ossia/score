@@ -782,3 +782,15 @@ TEST_CASE("packMaterialExtensions: the film's thickness goes from minimum to max
   CHECK(gpu.thin_film[2] == Approx(1.8f));
   CHECK(gpu.thin_film[3] == Approx(200.f));
 }
+
+TEST_CASE("packMaterialExtensions: the volume's thickness is published", "[scene][flatten]")
+{
+  ossia::material_component mc;
+  CHECK(packMaterialExtensions(mc).transmission_scatter[3] == 0.f);
+
+  mc.volume.thickness_factor = 0.75f;
+  mc.volume.attenuation_distance = 2.f;
+  const auto gpu = packMaterialExtensions(mc);
+  CHECK(gpu.transmission_scatter[3] == Approx(0.75f));
+  CHECK(gpu.transmission[1] == Approx(2.f));
+}

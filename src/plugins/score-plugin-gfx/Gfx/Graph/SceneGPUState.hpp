@@ -232,7 +232,8 @@ struct MaterialExtensionsGPU
   float transmission[4]{0.f, 0.f, 0.f, 20.f};
   // xyz = transmission_color, w = scatter_anisotropy
   float transmission_color[4]{1.f, 1.f, 1.f, 0.f};
-  // xyz = transmission_scatter (vec3), w = _pad
+  // xyz = transmission_scatter (vec3), w = KHR_materials_volume thickness
+  // (in the mesh's units; 0 = thin wall)
   float transmission_scatter[4]{0.f, 0.f, 0.f, 0.f};
 
   // --- Specular (KHR_materials_specular) + base specular anisotropy ---
@@ -281,7 +282,7 @@ struct MaterialExtensionsGPU
   //   12 = diffuse transmission color
   //   13 = subsurface factor
   //   14 = subsurface color
-  //   15 = reserved
+  //   15 = volume thickness
   uint32_t textureRefs[16]{
       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
