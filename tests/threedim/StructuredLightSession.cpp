@@ -339,6 +339,29 @@ TEST_CASE("Captures are linearised with the camera gamma before decoding", "[thr
   CHECK(linear < 0.5 * raw);
 }
 
+TEST_CASE("A run keeps the settings it was started with", "[threedim][structuredlight]")
+{
+  Bench b{1};
+  StructuredLightSession session;
+  const auto started = b.settings();
+  auto edited = started;
+  edited.mode = StructuredLightSession::ViewerCamera;
+  edited.responseLevels = 4;
+  edited.cameraGamma = 2.2f;
+  edited.projectorWidth = 2 * PW;
+  double now = 0.;
+  StructuredLightSession::Events ev;
+  REQUIRE(session.start(started, {}, now, ev));
+  REQUIRE(run(session, edited, b, now).done);
+  const auto& r = *session.results()[0];
+  INFO(r.status);
+  CHECK(r.ok);
+  CHECK(r.mode == StructuredLightSession::DepthCamera);
+  CHECK(r.width == PW);
+  CHECK_FALSE(r.response);
+  CHECK(medianDepthError(r) < 0.01f);
+}
+
 TEST_CASE("Clipped camera pixels are kept out of the phase", "[threedim][structuredlight]")
 {
   Bench b{1};

@@ -327,7 +327,15 @@ void StructuredLightSession::abort(const Settings& s, Events& ev, const std::str
 {
   if(m_phase == Phase::Idle)
     return;
-  stop(s, status, ev);
+  stop(runSettings(s), status, ev);
+}
+
+const StructuredLightSession::Settings&
+StructuredLightSession::runSettings(const Settings& live) noexcept
+{
+  m_settings.idle = live.idle;
+  m_settings.autoExposureAfter = live.autoExposureAfter;
+  return m_settings;
 }
 
 bool StructuredLightSession::start(const Settings& s, const Run& run, double now, Events& ev)
@@ -339,6 +347,7 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
     m_status = "Failed: an exposure bracket needs a Capture exposure to return the camera to";
     return false;
   }
+  m_settings = s;
   m_seq = sl::GraySequence::make(s.projectorWidth, s.projectorHeight, s.minStripe);
   if(s.phaseShift)
     m_seq.enablePhase(s.phaseSteps, s.phasePeriod, s.projectorGamma);
@@ -720,8 +729,9 @@ void StructuredLightSession::collect(const Settings& s, Events& ev)
 }
 
 void StructuredLightSession::tick(
-    const Settings& s, double now, const Frame& frame, Events& ev)
+    const Settings& live, double now, const Frame& frame, Events& ev)
 {
+  const Settings& s = running() ? runSettings(live) : live;
   collect(s, ev);
   if(m_beginPending)
   {
@@ -731,7 +741,7 @@ void StructuredLightSession::tick(
   switch(m_phase)
   {
     case Phase::Idle:
-      showIdle(s);
+      showIdle(live);
       m_progress = m_results.empty() ? 0.f : 1.f;
       return;
     case Phase::Preparing:

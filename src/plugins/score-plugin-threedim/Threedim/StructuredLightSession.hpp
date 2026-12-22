@@ -23,7 +23,8 @@ namespace Threedim
 class StructuredLightSession : public StructuredLightCore
 {
 public:
-  //! Read on every tick; holds no string, so building it costs nothing.
+  //! Holds no string, so building it costs nothing. A run keeps those it was
+  //! started with, but for idle and autoExposureAfter.
   struct Settings
   {
     int projectorWidth{1920}, projectorHeight{1080};
@@ -196,6 +197,10 @@ private:
   void showIdle(const Settings& s);
   void accumulatePositions(const Settings& s, const Frame& f);
 
+  //! The settings of the run.
+  const Settings& runSettings(const Settings& live) noexcept;
+
+  Settings m_settings;
   Executor m_executor;
   std::shared_ptr<Outbox> m_outbox;
   uint64_t m_generation{};
