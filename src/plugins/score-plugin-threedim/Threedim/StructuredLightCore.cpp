@@ -1,5 +1,6 @@
 #include "StructuredLightCore.hpp"
 
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Calibration/PlaneFitting.hpp>
 #include <Gfx/Calibration/ProjectorModel.hpp>
 #include <Gfx/Graph/FloatImageIO.hpp>
@@ -361,36 +362,51 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
     const std::array<double, 4> K{k[0], k[1], k[2], k[3]};
     int unreached = 0;
     const Eigen::Matrix3d R = M.topLeftCorner<3, 3>();
+    // Zero past what the lens model covers.
+    std::vector<std::array<float, 3>> seen(dec.size());
+    score::gfx::blend::detail::parallelRows(ch, 0, [&](int from, int to) {
+      for(std::size_t i = std::size_t(from) * cw; i < std::size_t(to) * cw; i++)
+      {
+        if(!dec[i].valid)
+          continue;
+        const int px = int(i % cw), py = int(i / cw);
+        const auto u = job.lens.unproject(K, px, py);
+        // Past the radius the lens model covers, unproject() does not converge.
+        if(double bx, by;
+           !job.lens.project(K, u, bx, by) || !(std::hypot(bx - px, by - py) < 0.5))
+          continue;
+        Eigen::Vector3d d(u[0], u[1], u[2]);
+        d = (R * d).normalized();
+        seen[i] = {float(d.x()), float(d.y()), float(d.z())};
+      }
+    });
     for(std::size_t i = 0; i < dec.size(); i++)
     {
       if(!dec[i].valid)
         continue;
-      const int px = int(i % cw), py = int(i / cw);
-      const auto u = job.lens.unproject(K, px, py);
-      // Past the radius the lens model covers, unproject() does not converge.
-      if(double bx, by; !job.lens.project(K, u, bx, by) || !(std::hypot(bx - px, by - py) < 0.5))
-      {
+      if(seen[i] == std::array<float, 3>{})
         unreached++;
-        continue;
-      }
-      Eigen::Vector3d d(u[0], u[1], u[2]);
-      d = (R * d).normalized();
-      map.splat(dec[i].u, dec[i].v, {float(d.x()), float(d.y()), float(d.z())}, dec[i].confidence);
+      else
+        map.splat(dec[i].u, dec[i].v, seen[i], dec[i].confidence);
     }
     if(unreached > 0)
       r.status += std::to_string(std::max<int>(1, int(100. * unreached / decodedCount)))
                   + "% of the decoded pixels left out, outside what the lens model covers; ";
     r.xyz = sl::pushPullFill(map, job.holeRadius, 0.f, true);
-    for(std::size_t i = 0; i < r.xyz.size(); i += 4)
-    {
-      if(r.xyz[i + 3] <= 0.f)
-        continue;
-      const float n = std::sqrt(
-          r.xyz[i] * r.xyz[i] + r.xyz[i + 1] * r.xyz[i + 1] + r.xyz[i + 2] * r.xyz[i + 2]);
-      if(n > 1e-9f)
-        for(int c = 0; c < 3; c++)
-          r.xyz[i + c] /= n;
-    }
+    score::gfx::blend::detail::parallelRows(r.height, 0, [&](int from, int to) {
+      for(std::size_t i = std::size_t(from) * r.width * 4;
+          i < std::size_t(to) * r.width * 4; i += 4)
+      {
+        if(r.xyz[i + 3] <= 0.f)
+          continue;
+        const float n = std::sqrt(
+            r.xyz[i] * r.xyz[i] + r.xyz[i + 1] * r.xyz[i + 1]
+            + r.xyz[i + 2] * r.xyz[i + 2]);
+        if(n > 1e-9f)
+          for(int c = 0; c < 3; c++)
+            r.xyz[i + c] /= n;
+      }
+    });
   }
 
   r.cameraGamma = job.cameraGamma;
@@ -409,21 +425,24 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
     if(rgb || (wl.size() == camN && bl.size() == camN))
     {
       sl::SparseMap white, black;
-      white.reset(r.width, r.height);
-      black.reset(r.width, r.height);
-      for(std::size_t i = 0; i < dec.size(); i++)
-      {
-        if(!dec[i].valid || dec[i].rim || dec[i].saturated)
-          continue;
-        std::array<float, 3> w, b;
-        for(int c = 0; c < 3; c++)
+      score::gfx::blend::detail::parallelFor(2, 0, [&](int isWhite) {
+        auto& map = isWhite ? white : black;
+        map.reset(r.width, r.height);
+        for(std::size_t i = 0; i < dec.size(); i++)
         {
-          b[c] = rgb ? lin(c, job.blackRGB[i * 3 + c]) : bl[i];
-          w[c] = std::max(0.f, (rgb ? lin(c, job.whiteRGB[i * 3 + c]) : wl[i]) - b[c]);
+          if(!dec[i].valid || dec[i].rim || dec[i].saturated)
+            continue;
+          std::array<float, 3> v;
+          for(int c = 0; c < 3; c++)
+          {
+            v[c] = rgb ? lin(c, job.blackRGB[i * 3 + c]) : bl[i];
+            if(isWhite)
+              v[c] = std::max(
+                  0.f, (rgb ? lin(c, job.whiteRGB[i * 3 + c]) : wl[i]) - v[c]);
+          }
+          map.splat(dec[i].u, dec[i].v, v, 1.f);
         }
-        white.splat(dec[i].u, dec[i].v, w, 1.f);
-        black.splat(dec[i].u, dec[i].v, b, 1.f);
-      }
+      });
       const int radius = std::max(4, job.holeRadius);
       r.lum = sl::pushPullFill(white, radius, 0.f, true);
       r.black = sl::pushPullFill(black, radius, 0.f, true);
@@ -508,9 +527,12 @@ bool StructuredLightCore::saveFile(const QString& path, const Result& r, QString
     if(rgba.size() != n * 4)
       return out;
     out.resize(n * 3);
-    for(std::size_t i = 0; i < n; i++)
-      for(int c = 0; c < 3; c++)
-        out[i * 3 + c] = rgba[i * 4 + c];
+    score::gfx::blend::detail::parallelRows(r.height, 0, [&](int from, int to) {
+      for(std::size_t i = std::size_t(from) * r.width; i < std::size_t(to) * r.width;
+          i++)
+        for(int c = 0; c < 3; c++)
+          out[i * 3 + c] = rgba[i * 4 + c];
+    });
     return out;
   };
   CalibrationFile c;
@@ -548,19 +570,22 @@ bool StructuredLightCore::saveFile(const QString& path, const Result& r, QString
     seq["cameraLatencyMs"] = r.latencyMs;
   c.json["sequence"] = seq;
 
-  auto w = calibrationWrite(c);
+  const bool photometricMaps = !c.lum.empty() && !c.black.empty();
+  const bool hasPose = c.hasPose, camera = c.camera.has_value();
+  const QString base = c.base;
+  auto w = calibrationWrite(std::move(c));
   w.keepListed.clear();
-  if(!c.hasPose)
+  if(!hasPose)
     w.removeKeys += {"intrinsics", "worldFromProjector"};
-  if(c.planes.empty())
+  if(r.planes.empty())
     w.removeKeys += "planes";
-  if(!c.camera)
+  if(!camera)
     w.removeKeys += "camera";
   QJsonObject photometric;
-  if(!c.lum.empty() && !c.black.empty())
+  if(photometricMaps)
   {
-    photometric["luminance"] = QFileInfo{c.base + ".lum.pfm"}.fileName();
-    photometric["black"] = QFileInfo{c.base + ".black.pfm"}.fileName();
+    photometric["luminance"] = QFileInfo{base + ".lum.pfm"}.fileName();
+    photometric["black"] = QFileInfo{base + ".black.pfm"}.fileName();
     photometric["cameraGamma"] = r.cameraGamma;
     photometric["note"] = "linear camera RGB per projector pixel: white - black, and "
                           "black (ambient included)";
@@ -576,7 +601,7 @@ bool StructuredLightCore::saveFile(const QString& path, const Result& r, QString
 StructuredLightCore::Result StructuredLightCore::loadFile(const QString& path)
 {
   Result r;
-  const auto c = loadCalibration(path);
+  auto c = loadCalibration(path);
   if(!c.ok())
   {
     r.status = "Failed: " + c.error.toStdString();
@@ -584,7 +609,7 @@ StructuredLightCore::Result StructuredLightCore::loadFile(const QString& path)
   }
   r.width = c.width;
   r.height = c.height;
-  r.xyz = c.xyz;
+  r.xyz = std::move(c.xyz);
   r.mode = c.viewerMode ? ViewerCamera : DepthCamera;
   if(c.hasPose)
   {
@@ -611,12 +636,15 @@ StructuredLightCore::Result StructuredLightCore::loadFile(const QString& path)
     if(rgb.size() != n * 3)
       return out;
     out.resize(n * 4);
-    for(std::size_t i = 0; i < n; i++)
-    {
-      for(int k = 0; k < 3; k++)
-        out[i * 4 + k] = rgb[i * 3 + k];
-      out[i * 4 + 3] = r.xyz[i * 4 + 3];
-    }
+    score::gfx::blend::detail::parallelRows(r.height, 0, [&](int from, int to) {
+      for(std::size_t i = std::size_t(from) * r.width; i < std::size_t(to) * r.width;
+          i++)
+      {
+        for(int k = 0; k < 3; k++)
+          out[i * 4 + k] = rgb[i * 3 + k];
+        out[i * 4 + 3] = r.xyz[i * 4 + 3];
+      }
+    });
     return out;
   };
   r.lum = rgba(c.lum);

@@ -2,6 +2,7 @@
 // for pixel: frames in any order, missing or repeated frames, a coarse bit on
 // a stripe edge, clipped pixels.
 
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Calibration/PairCode.hpp>
 #include <Threedim/CameraLens.hpp>
 #include <Threedim/StructuredLight.hpp>
@@ -293,4 +294,54 @@ TEST_CASE("A pixel that sees two places of the projector is not trusted", "[thre
   const auto px = d.decode(0.1f, 1);
   CHECK(px[10 * PW + 99].confidence > 0.9f);
   CHECK(px[10 * PW + 100].confidence < 0.3f);
+}
+
+namespace
+{
+//! f() on this thread alone.
+template <typename F>
+auto alone(F&& f)
+{
+  auto& nested = score::gfx::blend::detail::inParallelFor();
+  nested = true;
+  auto r = f();
+  nested = false;
+  return r;
+}
+}
+
+TEST_CASE("The decoder and the hole filling do not depend on threads", "[threedim][structuredlight]")
+{
+  auto s = sl::GraySequence::make(PW, PH, 1);
+  s.enablePhase(4, 32, 1.f);
+  sl::Decoder d;
+  d.reset(PW, PH, s);
+  std::mt19937 rng{5};
+  std::normal_distribution<float> noise(0.f, 0.02f);
+  for(int k = 0; k < s.count(); k++)
+  {
+    auto f = frame(s, k);
+    for(float& v : f)
+      v += noise(rng);
+    REQUIRE(d.add(k, f));
+  }
+  const auto a = alone([&] { return d.decode(0.1f, 6); });
+  const auto b = d.decode(0.1f, 6);
+  REQUIRE(a.size() == b.size());
+  int differ = 0;
+  sl::SparseMap m;
+  m.reset(PW, PH);
+  for(std::size_t i = 0; i < a.size(); i++)
+  {
+    differ += a[i].valid != b[i].valid || a[i].u != b[i].u || a[i].v != b[i].v
+              || a[i].confidence != b[i].confidence || a[i].rim != b[i].rim
+              || a[i].saturated != b[i].saturated;
+    if(a[i].valid && i % 5)
+      m.splat(a[i].u, a[i].v, {a[i].u, a[i].v, 1.f}, a[i].confidence);
+  }
+  CHECK(differ == 0);
+  for(float discontinuity : {0.f, 0.5f})
+    CHECK(
+        alone([&] { return sl::pushPullFill(m, 6, discontinuity, true); })
+        == sl::pushPullFill(m, 6, discontinuity, true));
 }

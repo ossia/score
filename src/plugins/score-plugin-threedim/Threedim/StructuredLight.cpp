@@ -1,5 +1,6 @@
 #include "StructuredLight.hpp"
 
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Calibration/PairCode.hpp>
 
 #include <ossia/math/safe_math.hpp>
@@ -13,6 +14,7 @@
 
 namespace Threedim::sl
 {
+using score::gfx::blend::detail::parallelRows;
 
 static int slCeilLog2(int n) noexcept
 {
@@ -318,80 +320,86 @@ std::vector<DecodedPixel> Decoder::decode(float minSignal, int minBits) const
     lit[i] = m_white[i] - m_black[i] > minSignal;
   constexpr int rim = 2;
   std::vector<uint8_t> interior(n, 0);
-  for(int y = 0; y < m_h; y++)
-    for(int x = 0; x < m_w; x++)
-    {
-      bool ok = lit[std::size_t(y) * m_w + x];
-      for(int dy = -rim; ok && dy <= rim; dy++)
-        for(int dx = -rim; ok && dx <= rim; dx++)
-        {
-          const int xx = x + dx, yy = y + dy;
-          if(xx >= 0 && yy >= 0 && xx < m_w && yy < m_h && !lit[std::size_t(yy) * m_w + xx])
-            ok = false;
-        }
-      interior[std::size_t(y) * m_w + x] = ok;
-    }
-  for(std::size_t i = 0; i < n; i++)
-  {
-    auto& o = out[i];
-    if(!lit[i])
-      continue;
-    o.rim = !interior[i];
-    o.saturated = m_saturated[i];
-    const int ku = knownBits(m_u.faint[i], m_seq.bitsX, m_seq.projectedX());
-    const int kv = knownBits(m_v.faint[i], m_seq.bitsY, m_seq.projectedY());
-    if(ku < needU || kv < needV)
-      continue;
-    o.u = coord(m_u.bits[i] >> (m_seq.bitsX - ku), ku, m_seq.bitsX);
-    o.v = coord(m_v.bits[i] >> (m_seq.bitsY - kv), kv, m_seq.bitsY);
-    if(m_seq.phaseSteps > 0 && !o.saturated)
-    {
-      const float span = std::max(m_white[i] - m_black[i], 1e-6f);
-      const float P = float(m_seq.period);
-      bool disagree = false;
-      auto unwrap = [&](float gray, int known, int total, float S, float C, float& out) {
-        const float block = float(1 << (total - known));
-        if(1.5f * block >= P * 0.5f)
-          return false;
-        const float mod = 2.f / m_seq.phaseSteps * std::sqrt(S * S + C * C);
-        if(mod < m_minModulation * span)
-          return false;
-        float ph = std::atan2(S, C);
-        if(ph < 0.f)
-          ph += float(2. * M_PI);
-        const float within = ph * P / float(2. * M_PI);
-        const float m = std::floor(gray / P);
-        float best = gray, bestErr = std::numeric_limits<float>::max();
-        for(float k : {m - 1.f, m, m + 1.f})
-        {
-          const float cand = k * P + within;
-          const float e = std::abs(cand - gray);
-          if(e < bestErr)
+  parallelRows(m_h, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
+      for(int x = 0; x < m_w; x++)
+      {
+        bool ok = lit[std::size_t(y) * m_w + x];
+        for(int dy = -rim; ok && dy <= rim; dy++)
+          for(int dx = -rim; ok && dx <= rim; dx++)
           {
-            bestErr = e;
-            best = cand;
+            const int xx = x + dx, yy = y + dy;
+            if(xx >= 0 && yy >= 0 && xx < m_w && yy < m_h
+               && !lit[std::size_t(yy) * m_w + xx])
+              ok = false;
           }
-        }
-        disagree = disagree || bestErr > std::max(block, P * 0.25f);
-        out = best;
-        return true;
-      };
-      o.phaseU = unwrap(o.u, ku, m_seq.bitsX, m_sinU[i], m_cosU[i], o.u);
-      o.phaseV = unwrap(o.v, kv, m_seq.bitsY, m_sinV[i], m_cosV[i], o.v);
-      if(disagree)
+        interior[std::size_t(y) * m_w + x] = ok;
+      }
+  });
+  parallelRows(m_h, 0, [&](int from, int to) {
+    for(std::size_t i = std::size_t(from) * m_w; i < std::size_t(to) * m_w; i++)
+    {
+      auto& o = out[i];
+      if(!lit[i])
         continue;
+      o.rim = !interior[i];
+      o.saturated = m_saturated[i];
+      const int ku = knownBits(m_u.faint[i], m_seq.bitsX, m_seq.projectedX());
+      const int kv = knownBits(m_v.faint[i], m_seq.bitsY, m_seq.projectedY());
+      if(ku < needU || kv < needV)
+        continue;
+      o.u = coord(m_u.bits[i] >> (m_seq.bitsX - ku), ku, m_seq.bitsX);
+      o.v = coord(m_v.bits[i] >> (m_seq.bitsY - kv), kv, m_seq.bitsY);
+      if(m_seq.phaseSteps > 0 && !o.saturated)
+      {
+        const float span = std::max(m_white[i] - m_black[i], 1e-6f);
+        const float P = float(m_seq.period);
+        bool disagree = false;
+        auto unwrap
+            = [&](float gray, int known, int total, float S, float C, float& out) {
+          const float block = float(1 << (total - known));
+          if(1.5f * block >= P * 0.5f)
+            return false;
+          const float mod = 2.f / m_seq.phaseSteps * std::sqrt(S * S + C * C);
+          if(mod < m_minModulation * span)
+            return false;
+          float ph = std::atan2(S, C);
+          if(ph < 0.f)
+            ph += float(2. * M_PI);
+          const float within = ph * P / float(2. * M_PI);
+          const float m = std::floor(gray / P);
+          float best = gray, bestErr = std::numeric_limits<float>::max();
+          for(float k : {m - 1.f, m, m + 1.f})
+          {
+            const float cand = k * P + within;
+            const float e = std::abs(cand - gray);
+            if(e < bestErr)
+            {
+              bestErr = e;
+              best = cand;
+            }
+          }
+          disagree = disagree || bestErr > std::max(block, P * 0.25f);
+          out = best;
+          return true;
+        };
+        o.phaseU = unwrap(o.u, ku, m_seq.bitsX, m_sinU[i], m_cosU[i], o.u);
+        o.phaseV = unwrap(o.v, kv, m_seq.bitsY, m_sinV[i], m_cosV[i], o.v);
+        if(disagree)
+          continue;
+      }
+      if(o.u < -0.5f || o.v < -0.5f || o.u >= m_seq.width || o.v >= m_seq.height)
+        continue;
+      o.confidence = std::min(m_u.minContrast[i], m_v.minContrast[i]);
+      if(!ossia::safe_isfinite(o.confidence))
+        o.confidence = 1.f;
+      if(!o.phaseU)
+        o.confidence = std::ldexp(o.confidence, ku - m_seq.projectedX());
+      if(!o.phaseV)
+        o.confidence = std::ldexp(o.confidence, kv - m_seq.projectedY());
+      o.valid = true;
     }
-    if(o.u < -0.5f || o.v < -0.5f || o.u >= m_seq.width || o.v >= m_seq.height)
-      continue;
-    o.confidence = std::min(m_u.minContrast[i], m_v.minContrast[i]);
-    if(!ossia::safe_isfinite(o.confidence))
-      o.confidence = 1.f;
-    if(!o.phaseU)
-      o.confidence = std::ldexp(o.confidence, ku - m_seq.projectedX());
-    if(!o.phaseV)
-      o.confidence = std::ldexp(o.confidence, kv - m_seq.projectedY());
-    o.valid = true;
-  }
+  });
   return out;
 }
 
@@ -477,16 +485,18 @@ pushPullFill(const SparseMap& map, int holeRadius, float discontinuity, bool ave
   levels[0].h = H;
   levels[0].v.resize(std::size_t(W) * H);
   levels[0].has.resize(std::size_t(W) * H);
-  for(std::size_t i = 0; i < levels[0].v.size(); i++)
-  {
-    const float w = map.weight[i];
-    levels[0].has[i] = w > 0.f;
-    auto x = map.value[i];
-    if(average && w > 0.f)
-      for(auto& c : x)
-        c /= w;
-    levels[0].v[i] = x;
-  }
+  parallelRows(H, 0, [&](int from, int to) {
+    for(std::size_t i = std::size_t(from) * W; i < std::size_t(to) * W; i++)
+    {
+      const float w = map.weight[i];
+      levels[0].has[i] = w > 0.f;
+      auto x = map.value[i];
+      if(average && w > 0.f)
+        for(auto& c : x)
+          c /= w;
+      levels[0].v[i] = x;
+    }
+  });
 
   const float lim2 = discontinuity * discontinuity;
   while(levels.back().w > 1 || levels.back().h > 1)
@@ -497,51 +507,53 @@ pushPullFill(const SparseMap& map, int holeRadius, float discontinuity, bool ave
     c.h = (f.h + 1) / 2;
     c.v.assign(std::size_t(c.w) * c.h, {0.f, 0.f, 0.f});
     c.has.assign(std::size_t(c.w) * c.h, 0);
-    for(int y = 0; y < c.h; y++)
-      for(int x = 0; x < c.w; x++)
-      {
-        std::array<float, 3> s[4];
-        int n = 0;
-        for(int dy = 0; dy < 2; dy++)
-          for(int dx = 0; dx < 2; dx++)
-          {
-            const int fx = 2 * x + dx, fy = 2 * y + dy;
-            if(fx < f.w && fy < f.h && f.has[std::size_t(fy) * f.w + fx])
-              s[n++] = f.v[std::size_t(fy) * f.w + fx];
-          }
-        if(n == 0)
-          continue;
-        int ref = 0;
-        if(lim2 > 0.f && n > 2)
+    parallelRows(c.h, 0, [&](int from, int to) {
+      for(int y = from; y < to; y++)
+        for(int x = 0; x < c.w; x++)
         {
-          float best = std::numeric_limits<float>::max();
-          for(int a = 0; a < n; a++)
-          {
-            float sum = 0.f;
-            for(int b = 0; b < n; b++)
-              sum += slDist2(s[a], s[b]);
-            if(sum < best)
+          std::array<float, 3> s[4];
+          int n = 0;
+          for(int dy = 0; dy < 2; dy++)
+            for(int dx = 0; dx < 2; dx++)
             {
-              best = sum;
-              ref = a;
+              const int fx = 2 * x + dx, fy = 2 * y + dy;
+              if(fx < f.w && fy < f.h && f.has[std::size_t(fy) * f.w + fx])
+                s[n++] = f.v[std::size_t(fy) * f.w + fx];
+            }
+          if(n == 0)
+            continue;
+          int ref = 0;
+          if(lim2 > 0.f && n > 2)
+          {
+            float best = std::numeric_limits<float>::max();
+            for(int a = 0; a < n; a++)
+            {
+              float sum = 0.f;
+              for(int b = 0; b < n; b++)
+                sum += slDist2(s[a], s[b]);
+              if(sum < best)
+              {
+                best = sum;
+                ref = a;
+              }
             }
           }
+          std::array<float, 3> acc{0.f, 0.f, 0.f};
+          int used = 0;
+          for(int a = 0; a < n; a++)
+          {
+            if(lim2 > 0.f && slDist2(s[a], s[ref]) > lim2)
+              continue;
+            acc[0] += s[a][0];
+            acc[1] += s[a][1];
+            acc[2] += s[a][2];
+            used++;
+          }
+          auto& dst = c.v[std::size_t(y) * c.w + x];
+          dst = {acc[0] / used, acc[1] / used, acc[2] / used};
+          c.has[std::size_t(y) * c.w + x] = 1;
         }
-        std::array<float, 3> acc{0.f, 0.f, 0.f};
-        int used = 0;
-        for(int a = 0; a < n; a++)
-        {
-          if(lim2 > 0.f && slDist2(s[a], s[ref]) > lim2)
-            continue;
-          acc[0] += s[a][0];
-          acc[1] += s[a][1];
-          acc[2] += s[a][2];
-          used++;
-        }
-        auto& dst = c.v[std::size_t(y) * c.w + x];
-        dst = {acc[0] / used, acc[1] / used, acc[2] / used};
-        c.has[std::size_t(y) * c.w + x] = 1;
-      }
+    });
     levels.push_back(std::move(c));
   }
 
@@ -549,54 +561,60 @@ pushPullFill(const SparseMap& map, int holeRadius, float discontinuity, bool ave
   {
     PushPullLevel& f = levels[l];
     const PushPullLevel& c = levels[l + 1];
-    for(int y = 0; y < f.h; y++)
-      for(int x = 0; x < f.w; x++)
-      {
-        const std::size_t i = std::size_t(y) * f.w + x;
-        if(f.has[i])
-          continue;
-        const std::size_t ci = std::size_t(y / 2) * c.w + x / 2;
-        if(!c.has[ci])
-          continue;
-        const std::array<float, 3> nearest = c.v[ci];
-        const float fx = (x + 0.5f) * 0.5f - 0.5f, fy = (y + 0.5f) * 0.5f - 0.5f;
-        const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
-        std::array<float, 3> acc{0.f, 0.f, 0.f};
-        float wsum = 0.f;
-        for(int dy = 0; dy < 2; dy++)
-          for(int dx = 0; dx < 2; dx++)
-          {
-            const int cx = x0 + dx, cy = y0 + dy;
-            if(cx < 0 || cy < 0 || cx >= c.w || cy >= c.h)
-              continue;
-            const std::size_t k = std::size_t(cy) * c.w + cx;
-            if(!c.has[k])
-              continue;
-            if(lim2 > 0.f && slDist2(c.v[k], nearest) > lim2)
-              continue;
-            const float w = (dx ? fx - x0 : 1.f - (fx - x0)) * (dy ? fy - y0 : 1.f - (fy - y0));
-            acc[0] += w * c.v[k][0];
-            acc[1] += w * c.v[k][1];
-            acc[2] += w * c.v[k][2];
-            wsum += w;
-          }
-        f.v[i] = wsum > 1e-6f ? std::array<float, 3>{acc[0] / wsum, acc[1] / wsum, acc[2] / wsum}
-                              : nearest;
-        f.has[i] = 1;
-      }
+    parallelRows(f.h, 0, [&](int from, int to) {
+      for(int y = from; y < to; y++)
+        for(int x = 0; x < f.w; x++)
+        {
+          const std::size_t i = std::size_t(y) * f.w + x;
+          if(f.has[i])
+            continue;
+          const std::size_t ci = std::size_t(y / 2) * c.w + x / 2;
+          if(!c.has[ci])
+            continue;
+          const std::array<float, 3> nearest = c.v[ci];
+          const float fx = (x + 0.5f) * 0.5f - 0.5f, fy = (y + 0.5f) * 0.5f - 0.5f;
+          const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+          std::array<float, 3> acc{0.f, 0.f, 0.f};
+          float wsum = 0.f;
+          for(int dy = 0; dy < 2; dy++)
+            for(int dx = 0; dx < 2; dx++)
+            {
+              const int cx = x0 + dx, cy = y0 + dy;
+              if(cx < 0 || cy < 0 || cx >= c.w || cy >= c.h)
+                continue;
+              const std::size_t k = std::size_t(cy) * c.w + cx;
+              if(!c.has[k])
+                continue;
+              if(lim2 > 0.f && slDist2(c.v[k], nearest) > lim2)
+                continue;
+              const float w
+                  = (dx ? fx - x0 : 1.f - (fx - x0)) * (dy ? fy - y0 : 1.f - (fy - y0));
+              acc[0] += w * c.v[k][0];
+              acc[1] += w * c.v[k][1];
+              acc[2] += w * c.v[k][2];
+              wsum += w;
+            }
+          f.v[i]
+              = wsum > 1e-6f
+                    ? std::array<float, 3>{acc[0] / wsum, acc[1] / wsum, acc[2] / wsum}
+                    : nearest;
+          f.has[i] = 1;
+        }
+    });
   }
 
   std::vector<int> integral(std::size_t(W + 1) * (H + 1), 0);
-  for(int y = 0; y < H; y++)
-  {
-    int rowSum = 0;
-    for(int x = 0; x < W; x++)
+  parallelRows(H, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
     {
-      rowSum += map.weight[std::size_t(y) * W + x] > 0.f ? 1 : 0;
-      integral[std::size_t(y + 1) * (W + 1) + x + 1]
-          = integral[std::size_t(y) * (W + 1) + x + 1] + rowSum;
+      int* sums = integral.data() + std::size_t(y + 1) * (W + 1) + 1;
+      int rowSum = 0;
+      for(int x = 0; x < W; x++)
+        sums[x] = rowSum += map.weight[std::size_t(y) * W + x] > 0.f ? 1 : 0;
     }
-  }
+  });
+  for(std::size_t i = W + 1; i + W + 1 < integral.size(); i++)
+    integral[i + W + 1] += integral[i];
   auto boxCount = [&](int x0, int y0, int x1, int y1) {
     x0 = std::max(x0, 0);
     y0 = std::max(y0, 0);
@@ -610,19 +628,21 @@ pushPullFill(const SparseMap& map, int holeRadius, float discontinuity, bool ave
 
   const PushPullLevel& f = levels[0];
   const int r = std::max(0, holeRadius);
-  for(int y = 0; y < H; y++)
-    for(int x = 0; x < W; x++)
-    {
-      const std::size_t i = std::size_t(y) * W + x;
-      const bool measured = map.weight[i] > 0.f;
-      if(!f.has[i] || (!measured && boxCount(x - r, y - r, x + r, y + r) == 0))
-        continue;
-      float* o = out.data() + i * 4;
-      o[0] = f.v[i][0];
-      o[1] = f.v[i][1];
-      o[2] = f.v[i][2];
-      o[3] = 1.f;
-    }
+  parallelRows(H, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
+      for(int x = 0; x < W; x++)
+      {
+        const std::size_t i = std::size_t(y) * W + x;
+        const bool measured = map.weight[i] > 0.f;
+        if(!f.has[i] || (!measured && boxCount(x - r, y - r, x + r, y + r) == 0))
+          continue;
+        float* o = out.data() + i * 4;
+        o[0] = f.v[i][0];
+        o[1] = f.v[i][1];
+        o[2] = f.v[i][2];
+        o[3] = 1.f;
+      }
+  });
   return out;
 }
 }
