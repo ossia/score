@@ -93,7 +93,9 @@ WarpImport importBourkeMesh(const QByteArray& text, int width, int height, QStri
     }
     maxX = std::max(maxX, std::abs(n.x));
   }
-  const double aspect = maxX > 0. ? std::clamp(maxX, 1e-3, 1e3) : 1.;
+  const double aspect = width > 0 && height > 0 ? double(width) / height
+                        : maxX > 0.              ? std::clamp(maxX, 1e-3, 1e3)
+                                                 : 1.;
   if(width <= 0 || height <= 0)
   {
     width = 1024;
@@ -448,7 +450,8 @@ QString mapFileStamp(const QString& spec)
   return stamp;
 }
 
-FloatImage loadWarpMap(const QString& spec, WarpMapKind kind, QString* error)
+FloatImage
+loadWarpMap(const QString& spec, WarpMapKind kind, QString* error, QSize output)
 {
   const QString path = mapArchivePath(spec);
   const QString region = path.size() < spec.size() ? spec.mid(path.size() + 1) : QString{};
@@ -478,7 +481,7 @@ FloatImage loadWarpMap(const QString& spec, WarpMapKind kind, QString* error)
   }
   if(path.endsWith(QStringLiteral(".data"), Qt::CaseInsensitive))
   {
-    auto w = loadBourkeMesh(path, 0, 0, error);
+    auto w = loadBourkeMesh(path, output.width(), output.height(), error);
     return pick(w);
   }
   return loadFloatImageRGBA(path, error);

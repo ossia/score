@@ -130,6 +130,7 @@ void zeroNonFinite(FloatImage& img) noexcept
 struct MapLoader
 {
   int maxSize{};
+  QSize output;
   ossia::flat_map<QString, std::pair<std::optional<WarpImport>, QString>> archives;
 
   bool fits(const FloatImage& img, QString& err) const
@@ -164,7 +165,7 @@ struct MapLoader
   {
     const QString path = mapArchivePath(spec);
     if(path.size() == spec.size() && !path.endsWith(QStringLiteral(".mpcdi"), Qt::CaseInsensitive))
-      return finish(loadWarpMap(spec, kind, &err), err);
+      return finish(loadWarpMap(spec, kind, &err, output), err);
 
     auto it = archives.find(spec);
     if(it == archives.end())
@@ -1688,6 +1689,7 @@ void loadInto(
   using M = MultiWindowNode;
   MapLoader loader;
   loader.maxSize = maxSize;
+  loader.output = output;
 
   enum Field
   {

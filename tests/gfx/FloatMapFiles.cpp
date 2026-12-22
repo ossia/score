@@ -163,6 +163,19 @@ TEST_CASE("a Bourke warp mesh rasterises to a UV map and intensity", "[gfx][cali
   CHECK(d.map.row(0)[63 * 4 + 3] == 1.f);
   CHECK(d.map.row(32)[48 * 4 + 0] == Approx(48.5f / 64.f).margin(1e-4));
 
+  // A mesh that stops short of the screen's edge covers its part of it only.
+  const QByteArray narrow = "2\n2 2\n"
+                            "-1 -1 0 0 1\n"
+                            " 1 -1 1 0 1\n"
+                            "-1  1 0 1 1\n"
+                            " 1  1 1 1 1\n";
+  const auto n = importBourkeMesh(narrow, 128, 64);
+  REQUIRE(n.map.valid());
+  CHECK(n.map.row(32)[20 * 4 + 3] == 0.f);
+  CHECK(n.map.row(32)[40 * 4 + 3] == 1.f);
+  CHECK(n.map.row(32)[64 * 4 + 0] == Approx(0.5f + 0.5f / 64.f).margin(1e-4));
+  CHECK(n.map.row(32)[108 * 4 + 3] == 0.f);
+
   CHECK_FALSE(importBourkeMesh("1\n2 2\n", 8, 8).map.valid());
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <Gfx/Graph/FloatImageIO.hpp>
 
+#include <QSize>
 #include <QStringList>
 
 #include <optional>
@@ -33,7 +34,8 @@ struct WarpImport
 //! "x y u v intensity", x in [-aspect, aspect], y in [-1, 1] up, v up, a
 //! negative intensity drops the node), rasterised at width x height. The
 //! intensity becomes the alpha map. A width or height <= 0 picks 1024 wide at
-//! the mesh's aspect, at most 4096 high; at most 16384 per side otherwise.
+//! the mesh's aspect, taken from its largest |x|, at most 4096 high; at most
+//! 16384 per side otherwise.
 SCORE_PLUGIN_GFX_EXPORT
 WarpImport importBourkeMesh(
     const QByteArray& text, int width, int height, QString* error = nullptr);
@@ -51,7 +53,8 @@ std::optional<WarpImport>
 loadMPCDIRegion(const QString& path, const QString& region, QString* error = nullptr);
 
 //! `file.mpcdi`, `file.mpcdi#region` or a Bourke `file.data`, as the map of the
-//! given kind; for anything else, loadFloatImageRGBA.
+//! given kind; for anything else, loadFloatImageRGBA. `output` is the size of
+//! the screen a Bourke mesh is for: the frame its x are relative to.
 enum class WarpMapKind
 {
   Map,
@@ -59,7 +62,8 @@ enum class WarpMapKind
   Beta
 };
 SCORE_PLUGIN_GFX_EXPORT
-FloatImage loadWarpMap(const QString& path, WarpMapKind kind, QString* error = nullptr);
+FloatImage loadWarpMap(
+    const QString& path, WarpMapKind kind, QString* error = nullptr, QSize output = {});
 
 //! The file a map spec reads: `file.mpcdi` for `file.mpcdi#region`, else the spec.
 SCORE_PLUGIN_GFX_EXPORT
