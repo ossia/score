@@ -2912,6 +2912,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     {
       m_registry->texturePool().claims.erase(this);
       m_registry->claimMeshSlabs(this, {});
+      m_registry->claimDynamicTextures(this, 0);
       for(auto& [mat, slot] : m_loaderMaterialSlots)
         if(slot.valid())
           m_registry->free(slot);
@@ -8248,6 +8249,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         m_claimedDynamicSlots = 0;
         for(int i = 0; i < ChannelCount; ++i)
           rebuildDynamicSlots(static_cast<MaterialChannel>(i));
+        m_registry->claimDynamicTextures(this, m_claimedDynamicSlots);
 
         // One pool for every channel, so registration is a single pass over
         // all five before anything is allocated -- see registerChannelRefs.

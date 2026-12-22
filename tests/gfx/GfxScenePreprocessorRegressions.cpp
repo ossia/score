@@ -1713,6 +1713,117 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a live texture keeps its slot when another preprocessor on the same output "
+    "changes its scene",
+    "[gfx][scene][material][dynamic-slot]")
+{
+  // The material was written with the number of the slot. The sweep of the
+  // other preprocessor gave the slot to another texture, and the one whose
+  // scene stays the same went on publishing the former table
+  // (gallery-threedim/pbr-mesh.score, nodes deleted and undone).
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const QString kFrag = QStringLiteral("presets/rasterizers/classic_pbr.frag");
+  if(library::root().isEmpty())
+    SKIP(library::skip_reason(kFrag));
+  const QString presetDir = library::dir_of(kFrag);
+  INFO(library::skip_reason(kFrag));
+  REQUIRE(!presetDir.isEmpty());
+  const QDir presets(presetDir);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString combine = writeText(dir, "scenepp_side.fs", kSideBySide);
+  const QString vs = presets.filePath(QStringLiteral("classic_pbr.vert"));
+  const QString fs = presets.filePath(QStringLiteral("classic_pbr.frag"));
+
+  Result r;
+  bool ran = false, resolved = false, kept = true;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    const library::RootGuard libraryRoot{ctx};
+    const auto live = [](uint64_t id, QRhiTexture* t) {
+      auto m = std::make_shared<ossia::material_component>();
+      m->stable_id = id;
+      m->unlit = true;
+      m->base_color_texture.texture.native_handle = t;
+      return m;
+    };
+
+    GfxPipeline p;
+    auto nodeA = std::make_unique<StaticSceneNode>(
+        texturedQuad(live(0xF1A0081u, nullptr), 0xF1A0082u, 1));
+    auto nodeB = std::make_unique<StaticSceneNode>(
+        texturedQuad(live(0xF1A0083u, nullptr), 0xF1A0084u, 1));
+    auto *sceneA = nodeA.get(), *sceneB = nodeB.get();
+
+    const int ha = p.addNode(std::move(nodeA));
+    const int hb = p.addNode(std::move(nodeB));
+    const int fa = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int fb = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int ra = p.addRaster(vs, fs);
+    const int rb = p.addRaster(vs, fs);
+    const int side = p.addIsf(combine);
+    p.wire(p.nodeSceneOut(ha, 0), p.nodeSceneIn(fa, 0));
+    p.wire(p.nodeSceneOut(hb, 0), p.nodeSceneIn(fb, 0));
+    p.wire(p.nodeGeometryOut(fa, 0), p.geometryIn(ra, 0));
+    p.wire(p.nodeGeometryOut(fb, 0), p.geometryIn(rb, 0));
+    p.wire(p.imageOut(ra, 0), p.imageIn(side, 0));
+    p.wire(p.imageOut(rb, 0), p.imageIn(side, 1));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(side, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(2);
+
+    auto* renderer = p.sink(sink)->renderer();
+    std::vector<QRhiTexture*> textures;
+    for(int i = 0; i < 3; i++)
+    {
+      textures.push_back(
+          renderer->state.rhi->newTexture(QRhiTexture::RGBA8, QSize{16, 16}));
+      textures.back()->create();
+    }
+
+    sceneA->state = texturedQuad(live(0xF1A0085u, textures[0]), 0xF1A0082u, 2);
+    p.render(2);
+    const auto& pool = renderer->registry().texturePool();
+    const auto slotOfA = [&] {
+      auto it = pool.dynamicSlotMap.find(textures[0]->globalResourceId());
+      return it != pool.dynamicSlotMap.end() ? it->second : -1;
+    };
+    const int slot = slotOfA();
+    resolved = slot >= 0;
+    for(int i = 0; i < 6; i++)
+    {
+      sceneB->state = texturedQuad(
+          live(0xF1A0090u + i, textures[1 + i % 2]), 0xF1A00A0u + i, 2 + i);
+      p.render(3);
+      kept &= slotOfA() == slot && pool.dynamicTextures[slot] == textures[0];
+    }
+
+    // Let go of before they are freed.
+    sceneA->state = texturedQuad(live(0xF1A0086u, nullptr), 0xF1A0082u, 3);
+    sceneB->state = texturedQuad(live(0xF1A0087u, nullptr), 0xF1A0084u, 20);
+    p.render(6);
+    for(auto* t : textures)
+    {
+      renderer->registry().forgetDynamicTexture(t);
+      t->deleteLater();
+    }
+    ran = true;
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(r.err.empty());
+  REQUIRE(ran);
+  CHECK(resolved);
+  CHECK(kept);
+}
+
+TEST_CASE(
     "a scene parsed again from the same file keeps its textures",
     "[gfx][scene][material][texture]")
 {
