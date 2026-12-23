@@ -137,6 +137,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Effect/EffectPainting.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Effect/EffectLayout.hpp"
 
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/LoopUpdates.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/ProcessComponent.hpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Control/Layout.hpp"

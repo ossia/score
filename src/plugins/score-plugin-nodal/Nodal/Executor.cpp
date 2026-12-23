@@ -1,5 +1,6 @@
 #include "Executor.hpp"
 
+#include <Process/Execution/LoopUpdates.hpp>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
@@ -210,28 +211,14 @@ Execution::ProcessComponent* NodalExecutorBase::make(
             n->set_logging(ok);
         });
           });
-      // Looping
-      oproc->set_loops(proc.loops());
-      con(proc, &Process::ProcessModel::loopsChanged, this,
-          [this, p = oproc](bool b) { in_exec([=] { p->set_loops(b); }); });
 
-      oproc->set_loop_duration(system().time(proc.loopDuration()));
-      con(proc, &Process::ProcessModel::loopDurationChanged, this,
-          [this, p = oproc](TimeVal t) {
-        in_exec([p, t = system().time(t)] { p->set_loop_duration(t); });
-      });
+      Execution::setupLoopUpdates(proc, oproc, system(), this);
 
       // The child's own mute; the graph's is applied by the graph.
       if(proc.muted())
         oproc->mute(true);
       con(proc, &Process::ProcessModel::mutedChanged, this,
           [this, p = oproc](bool b) { in_exec([p, b] { p->mute(b); }); });
-
-      oproc->set_start_offset(system().time(proc.startOffset()));
-      con(proc, &Process::ProcessModel::startOffsetChanged, this,
-          [this, p = oproc](TimeVal t) {
-        in_exec([p, t = system().time(t)] { p->set_start_offset(t); });
-      });
 
       auto p = std::dynamic_pointer_cast<ossia::node_graph_process>(m_ossia_process);
       commands.push_back([child_n = std::move(child_n), child_p = std::move(child_p),
