@@ -1010,9 +1010,9 @@ score_gfx_test_offset_allocator(test_gfx_dynamic_slot)
 # GfxDynamicSlot leaves inert (it calls sweepMeshSlabs but never
 # acquireMeshSlab). Same OffsetAllocator inclusion as above, for the same reason.
 score_add_gfx_test(mesh_slabs GfxMeshSlabs.cpp)
-# More indices than the arena starts with: the buffer that replaces it, in the
-# picture and for another preprocessor of the output.
-score_add_gfx_test(mesh_index_growth GfxMeshIndexGrowth.cpp)
+# More vertices or indices than the arena starts with: the buffers that replace
+# the first ones, in the picture and for another preprocessor of the output.
+score_add_gfx_test(mesh_stream_growth GfxMeshStreamGrowth.cpp)
 
 # A material texture swapped live changes the frame WITHOUT a graph
 # rebuild, and a layer-growth change legitimately reallocates the
@@ -1037,7 +1037,7 @@ score_add_gfx_test(scene_unset_bounds GfxSceneUnsetBounds.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_unset_bounds)
 score_gfx_test_offset_allocator(test_gfx_material_texture_swap)
 score_gfx_test_offset_allocator(test_gfx_mesh_slabs)
-score_gfx_test_offset_allocator(test_gfx_mesh_index_growth)
+score_gfx_test_offset_allocator(test_gfx_mesh_stream_growth)
 # The ray tracing node behind the real ScenePreprocessorNode (registered with
 # the other raytrace_node_* tests above).
 score_gfx_test_offset_allocator(test_gfx_raytrace_node_scene)

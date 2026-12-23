@@ -78,21 +78,24 @@ void addAttribute(
 }
 
 // Quad over x in [-0.9, -0.1], y in [y0, y1]; every vertex fully weighted to
-// `joint` when `skin` is set.
+// `joint` when `skin` is set. After `empty` vertices that draw nothing.
 ossia::mesh_component_ptr quad(
     float y0, float y1, uint64_t id, ossia::skeleton_component_ptr skin,
-    uint32_t joint)
+    uint32_t joint, uint32_t empty = 0)
 {
   const float x0 = -0.9f, x1 = -0.1f;
   ossia::mesh_primitive prim;
-  prim.vertex_buffers.push_back(cpuBuffer<float>(
-      {x0, y0, 0, x1, y0, 0, x1, y1, 0, x0, y0, 0, x1, y1, 0, x0, y1, 0}));
+  std::vector<float> positions(std::size_t(empty) * 3);
+  positions.insert(
+      positions.end(),
+      {x0, y0, 0, x1, y0, 0, x1, y1, 0, x0, y0, 0, x1, y1, 0, x0, y1, 0});
+  prim.vertex_buffers.push_back(cpuBuffer(std::move(positions)));
   addAttribute(
       prim, ossia::attribute_semantic::position, ossia::vertex_format::float3, 12);
   if(skin)
   {
-    std::vector<uint32_t> joints;
-    std::vector<float> weights;
+    std::vector<uint32_t> joints(std::size_t(empty) * 4);
+    std::vector<float> weights(std::size_t(empty) * 4);
     for(int v = 0; v < 6; ++v)
     {
       joints.insert(joints.end(), {joint, 0u, 0u, 0u});
@@ -106,7 +109,7 @@ ossia::mesh_component_ptr quad(
         prim, ossia::attribute_semantic::weights0, ossia::vertex_format::float4, 16);
   }
   prim.topology = ossia::primitive_topology::triangles;
-  prim.vertex_count = 6;
+  prim.vertex_count = empty + 6;
   prim.stable_id = id;
   prim.bounds = {{x0, y0, 0.f}, {x1, y1, 0.f}};
 
@@ -366,4 +369,98 @@ TEST_CASE(
   CAPTURE(int(left[0]), int(left[1]), int(left[2]));
   CHECK(green(left));
   CHECK(dark(right));
+}
+
+// The joints and weights are in a buffer beside the mesh arena, one per vertex of
+// it: a mesh that makes the arena larger takes it along.
+TEST_CASE(
+    "skinned meshes stay deformed when the vertices of the scene outgrow the arena",
+    "[gfx][scene][skinning][mesh-growth]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  constexpr const char* kStart = "SCORE_GFX_MESH_ARENA_VERTICES";
+  qputenv(kStart, "8192");
+  struct Restore
+  {
+    ~Restore() { qunsetenv(kStart); }
+  } restore;
+
+  bool skipped = false;
+  std::string err;
+  std::vector<ReadbackImage> images;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const auto all = makeState(Skins::Listed);
+    const auto quads = *all->roots->front()->children;
+    const auto with = [&](std::vector<ossia::scene_payload> payloads, int64_t version) {
+      auto st = std::make_shared<ossia::scene_state>(*all);
+      auto root = std::make_shared<ossia::scene_node>();
+      root->children
+          = std::make_shared<std::vector<ossia::scene_payload>>(std::move(payloads));
+      st->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+          std::vector<ossia::scene_node_ptr>{std::move(root)});
+      st->version = version;
+      st->dirty_index = version;
+      return st;
+    };
+    const auto large
+        = quad(-0.9f, -0.1f, 0xE2D44u, all->skeletons->back(), 0, 9000);
+
+    auto sourceNode = std::make_unique<scene::StaticSceneNode>(with({quads[0]}, 1));
+    auto* scene = sourceNode.get();
+    const int source = p.addNode(std::move(sourceNode));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster
+        = p.addRaster(corpus("rr-scene-skin.vs"), corpus("rr-scene-skin.fs"));
+    if(source < 0 || flat < 0 || raster < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(source, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    images.push_back(p.readback(sink));
+    scene->state = with({quads[0], large}, 2);
+    p.render(1);
+    images.push_back(p.readback(sink));
+    p.render(6);
+    images.push_back(p.readback(sink));
+    // Without the first quad, whose place the large mesh takes.
+    scene->state = with({large}, 3);
+    for(int i = 0; i < 310; i++)
+    {
+      p.render(1);
+      images.push_back(p.readback(sink));
+    }
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+  REQUIRE(images.size() == 313);
+
+  // The two halves, from the one of the quad that is there from the start.
+  REQUIRE(images[0].valid());
+  const int still
+      = green(images[0].at(3 * kSize / 4, kSize / 4)) ? kSize / 4 : 3 * kSize / 4;
+  for(std::size_t i = 0; i < images.size(); i++)
+  {
+    CAPTURE(i);
+    REQUIRE(images[i].valid());
+    CHECK(dark(images[i].at(kSize / 4, still)));
+    CHECK(green(images[i].at(3 * kSize / 4, still)) == (i < 3));
+    CHECK(dark(images[i].at(kSize / 4, kSize - still)));
+    CHECK(green(images[i].at(3 * kSize / 4, kSize - still)) == (i > 0));
+  }
 }

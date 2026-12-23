@@ -88,6 +88,9 @@ struct RtSceneMesh
   uint32_t first_index{};  //!< first index in the index stream
   uint32_t vertex_count{};
   uint32_t index_count{};
+  //! What tells the content of the arena apart from another at the same place, or
+  //! 0: the mesh can move in the arena without being built again.
+  uint64_t serial{};
   //! The positions (the indices) are copied into the arena on the GPU every
   //! frame from a buffer something else writes, and nothing says when they
   //! change.
@@ -276,6 +279,7 @@ public:
 private:
   struct Stamp
   {
+    uint64_t serial{};
     uint32_t base_vertex{}, first_index{}, vertex_count{}, index_count{};
     // 0: built once; 1: refitted when rewritten; 2: rebuilt when rewritten.
     int kind{};
