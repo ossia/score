@@ -2,10 +2,12 @@
 #include <Process/ExternalFiles.hpp>
 
 #include <Audio/Settings/Model.hpp>
-#include <Media/AudioDecoder.hpp>
+#include <Media/AudioLoopMetadata.hpp>
+#include <Media/AudioProbe.hpp>
 #include <Media/Commands/ChangeAudioFile.hpp>
-#include <Media/Sound/SoundModel.hpp>
+#include <Media/PathHints.hpp>
 #include <Media/Sound/Drop/SoundDrop.hpp>
+#include <Media/Sound/SoundModel.hpp>
 #include <Media/Tempo.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -13,17 +15,12 @@
 #include <score/tools/File.hpp>
 #include <score/tools/FilePath.hpp>
 
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-#include <QLatin1StringMatcher>
-#endif
-
-#include <ctre.hpp>
-
-#include <charconv>
-#include <string>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
 
 #include <wobjectimpl.h>
+
+#include <string>
 W_OBJECT_IMPL(Media::Sound::ProcessModel)
 namespace Media
 {
@@ -62,28 +59,9 @@ static const struct default_stretch_modes
   ossia::audio_stretch_mode melody = ossia::audio_stretch_mode::RubberBandStandard;
 } default_stretch_modes;
 
-std::optional<double> estimateTempo(const QString& path)
-{
-  // we live in a society
-  // A compile-time regex: files are probed from several decoding threads at
-  // once, and matching on one shared QRegularExpression from several threads
-  // corrupts the heap.
-  const std::string str = path.toStdString();
-  if(auto m = ctre::search<"([0-9]+) ?(bpm|BPM|Bpm)">(str))
-  {
-    const auto digits = m.get<1>().to_view();
-    int bpm{};
-    if(std::from_chars(digits.data(), digits.data() + digits.size(), bpm).ec
-       == std::errc{})
-      return bpm;
-  }
-
-  return {};
-}
-
 std::optional<double> estimateTempo(const AudioFile& file)
 {
-  return estimateTempo(file.absoluteFileName());
+  return estimateTempo(file.absoluteFileName(), file.samples(), file.sampleRate());
 }
 
 namespace Sound
@@ -159,63 +137,147 @@ void ProcessModel::reload()
   }
 }
 
+PlaybackState ProcessModel::playbackState() const
+{
+  return {
+      .path = m_userFilePath,
+      .length = loopDuration(),
+      .offset = startOffset(),
+      .tempo = m_nativeTempo,
+      .stream = m_stream,
+      .upmix = m_upmixChannels,
+      .mode = m_mode,
+      .loops = loops()};
+}
+
+static ossia::audio_stretch_mode
+importStretchMode(const AudioLoopMetadata* tags, const QString& path, bool tempoLoop)
+{
+  if(tempoLoop)
+  {
+    return stretchCharacter(tags, path) == StretchCharacter::Melody
+               ? default_stretch_modes.melody
+               : default_stretch_modes.rhythm;
+  }
+
+  if(tags && (tags->tempoSync == false || tags->loop == false))
+    return ossia::audio_stretch_mode::None;
+  return default_stretch_modes.unknown;
+}
+
+AudioImport ProcessModel::importFile(
+    const QString& file, std::optional<ossia::audio_stretch_mode> requested) const
+{
+  const auto& ctx = score::IDocument::documentContext(*this);
+  const auto& settings = ctx.app.settings<Audio::Settings::Model>();
+  const auto absolute = score::locateFilePath(file, ctx);
+  const double timeline = tempoAtStartDate(*this);
+
+  AudioImport result;
+  auto& state = result.playback;
+  state.path = file;
+  state.tempo = timeline;
+  state.upmix = m_upmixChannels;
+
+  const auto info = Media::probe(absolute);
+  if(!info)
+  {
+    state.mode = ossia::effective_stretch_mode(
+        requested.value_or(default_stretch_modes.unknown));
+    return result;
+  }
+
+  const auto* tags = info->musicalMetadata();
+  const auto tempo = info->importTempo(
+      settings.getPreferStoredTempo(), settings.getPreferFilenameTempo());
+  const bool synced = tempo && (!tags || tags->tempoSync != false);
+  state.tempo = tempo.value_or(timeline);
+  state.loops = tags ? tags->loop.value_or(synced) : synced;
+  if(info->channels == 1 && settings.getAutoStereo())
+    state.upmix = 2;
+
+  if(requested)
+    state.mode = *requested;
+  else
+    state.mode = importStretchMode(tags, absolute, synced && state.loops);
+  state.mode = ossia::effective_stretch_mode(state.mode);
+
+  if(info->fileRate <= 0 || info->fileLength <= 0)
+    return result;
+
+  // Raw boundaries are file seconds, as in manually authored documents.
+  // Only the enclosing interval follows the transport speed. A stretched
+  // window is in musical time and its inverse uses the same native tempo.
+  const bool raw = state.mode == ossia::audio_stretch_mode::None;
+  const double scale = raw ? 1. : state.tempo / ossia::root_tempo;
+  const auto window
+      = [scale](double sec) { return TimeVal::fromMsecs(1000. * sec * scale); };
+
+  const double seconds = double(info->importFrames()) / info->fileRate;
+  state.length = window(seconds);
+  result.duration = state.length;
+  if(raw)
+    result.duration = TimeVal::fromMsecs(1000. * seconds * timeline / ossia::root_tempo);
+
+  if(!state.loops || !tags || !tags->range)
+    return result;
+
+  // ProcessModel would silently enlarge shorter regions to 0.1 ms.
+  const auto length = window(tags->range->duration);
+  if(length < TimeVal::fromMsecs(0.1))
+  {
+    state.loops = false;
+    return result;
+  }
+
+  state.offset = window(tags->range->start);
+  state.length = length;
+  return result;
+}
+
+void ProcessModel::applyPlayback(const PlaybackState& state)
+{
+  const auto old = playbackState();
+  QScopedValueRollback publishing{m_publishingFile, true};
+  {
+    const QSignalBlocker block{this};
+    m_stream = state.stream;
+    loadFile(state.path, state.stream);
+    m_nativeTempo = state.tempo;
+    m_mode = state.mode;
+    m_upmixChannels = state.upmix;
+    setLoops(state.loops);
+    if(state.length > TimeVal::zero())
+      setLoopDuration(state.length);
+    setStartOffset(state.offset);
+    if(fileInlet)
+      fileInlet->setValue(state.path.toStdString());
+  }
+  // Publish once for execution. Inspector and waveform listeners still
+  // receive the individual notifications, all reading the final state.
+  fileChanged();
+  if(old.stream != m_stream)
+    streamChanged(m_stream);
+  if(old.tempo != m_nativeTempo)
+    nativeTempoChanged(m_nativeTempo);
+  if(old.mode != m_mode)
+    stretchModeChanged(m_mode);
+  if(old.upmix != m_upmixChannels)
+    upmixChannelsChanged(m_upmixChannels);
+  if(old.loops != loops())
+    loopsChanged(loops());
+  if(old.length != loopDuration())
+    loopDurationChanged(loopDuration());
+  if(old.offset != startOffset())
+    startOffsetChanged(startOffset());
+  contentDurationChanged();
+  prettyNameChanged();
+}
+
 void ProcessModel::setFile(const QString& file)
 {
   if(file != m_userFilePath)
-  {
-    m_stream = -1;
-    loadFile(file);
-
-    // The File control holds it: the one place the document keeps it
-    if(fileInlet)
-      fileInlet->setValue(file.toStdString());
-
-    if(auto tempo = m_file->knownTempo())
-    {
-      setNativeTempo(*tempo);
-
-      auto mode = default_stretch_modes.rhythm;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-      {
-        using namespace Qt::StringLiterals;
-        static constexpr QLatin1String melodic[]
-            = {"pad"_L1,     "key"_L1,         "piano"_L1,     "lead"_L1,
-               "flute"_L1,   "guitar"_L1,      "violin"_L1,    "viola"_L1,
-               "cello"_L1,   "banjo"_L1,       "sax"_L1,       "clarinet"_L1,
-               "oboe"_L1,    "harpischord"_L1, "clavinet"_L1,  "string"_L1,
-               "choir"_L1,   "ensemble"_L1,    "vocal"_L1,     "voice"_L1,
-               "vox"_L1,     "brass"_L1,       "marimba"_L1,   "bell"_L1,
-               "bell"_L1,    "bassline"_L1,    "ambiance"_L1,  "ambient"_L1,
-               "sitar"_L1,   "mandolin"_L1,    "bandoneon"_L1, "melody"_L1,
-               "melodic"_L1, "orchestra"_L1};
-        QLatin1StringMatcher matcher;
-        for(auto& m : melodic)
-        {
-          if(file.contains(m, Qt::CaseInsensitive))
-            mode = default_stretch_modes.melody;
-        }
-      }
-#endif
-      setStretchMode(mode);
-      setLoops(true);
-
-      // Loop the file itself, not the parent interval, so RubberBand reads
-      // the correct loop_duration before ChangeAudioFile::redo settles it.
-      auto& ctx = score::IDocument::documentContext(*this);
-      if(auto info = AudioDecoder::find_info(score::locateFilePath(file, ctx)))
-      {
-        const auto file_duration = info->duration();
-        if(file_duration > TimeVal::zero())
-          setLoopDuration(file_duration);
-      }
-    }
-    else
-    {
-      setNativeTempo(tempoAtStartDate(*this));
-    }
-    on_mediaChanged();
-    prettyNameChanged();
-  }
+    applyPlayback(importFile(file).playback);
 }
 
 QString ProcessModel::userFilePath() const noexcept
@@ -228,12 +290,20 @@ double ProcessModel::fileTempoRatio() const noexcept
   // The very mapping Sound::LayerPresenter uses to draw the waveform: what is
   // trimmed is then what the user sees drawn, which is the only definition of
   // "the part that is used" they can check.
-  const double tempo = (m_mode == ossia::audio_stretch_mode::None)
-                           ? Media::tempoAtStartDate(*this)
-                           : nativeTempo();
+  const double tempo
+      = (ossia::effective_stretch_mode(m_mode) == ossia::audio_stretch_mode::None)
+            ? Media::tempoAtStartDate(*this)
+            : nativeTempo();
   if(tempo < 0.1)
     return 0.;
   return ossia::root_tempo / tempo;
+}
+
+double ProcessModel::materialTimeRatio() const noexcept
+{
+  return ossia::effective_stretch_mode(m_mode) == ossia::audio_stretch_mode::None
+             ? 1.
+             : fileTempoRatio();
 }
 
 std::optional<Process::MediaRange> ProcessModel::usedFileRange() const noexcept
@@ -242,13 +312,10 @@ std::optional<Process::MediaRange> ProcessModel::usedFileRange() const noexcept
   if(ratio <= 0.)
     return std::nullopt;
 
-  const auto seconds = [ratio](const TimeVal& t) {
-    // sec() is score's own timeline; the ratio takes it into the file's.
-    return t.sec() * ratio;
-  };
-
-  const double start = seconds(startOffset());
-  const double length = seconds(loops() ? loopDuration() : duration());
+  const double windowRatio = materialTimeRatio();
+  const double start = startOffset().sec() * windowRatio;
+  const double length
+      = loops() ? loopDuration().sec() * windowRatio : duration().sec() * ratio;
   if(!(length > 0.) || !std::isfinite(start) || !std::isfinite(length))
     return std::nullopt;
 
@@ -277,6 +344,7 @@ void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
 void ProcessModel::setFileForced(const QString& file, int stream)
 {
   m_userFilePath = file;
+  m_stream = stream;
   loadFile(file, stream);
   if(fileInlet)
     fileInlet->setValue(file.toStdString());
@@ -392,9 +460,11 @@ TimeVal ProcessModel::contentDuration() const noexcept
     return TimeVal::zero();
   const double seconds = double(m_file->samples()) / m_file->sampleRate();
   // Stretched, a file plays its bars in the bars of the score
-  const double tempo = m_mode == ossia::audio_stretch_mode::None || nativeTempo() <= 0.
-                           ? ossia::root_tempo
-                           : nativeTempo();
+  const double tempo
+      = ossia::effective_stretch_mode(m_mode) == ossia::audio_stretch_mode::None
+                || nativeTempo() <= 0.
+            ? ossia::root_tempo
+            : nativeTempo();
   return TimeVal::fromMsecs(1000. * seconds * tempo / ossia::root_tempo);
 }
 
@@ -410,7 +480,7 @@ void ProcessModel::watchFileInlet()
   // brings, in one command
   fileInlet->makeCommand = [this](const ossia::value& v) -> score::Command* {
     if(auto* p = v.target<std::string>())
-      return new Media::SetSoundFile{*this, QString::fromStdString(*p)};
+      return Media::SetSoundFile::make(*this, QString::fromStdString(*p));
     return nullptr;
   };
   // The File control's value set otherwise, e.g. by a script: the same file

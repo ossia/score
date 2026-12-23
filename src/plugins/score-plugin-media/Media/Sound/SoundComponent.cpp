@@ -1,14 +1,14 @@
 #include "SoundComponent.hpp"
 
-#include <Media/AudioDecoder.hpp>
-#include <Media/Libav.hpp>
-#include <Media/MediaFileHandle.hpp>
-
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
 
 #include <Scenario/Execution/score2OSSIA.hpp>
+
+#include <Media/AudioDecoder.hpp>
+#include <Media/Libav.hpp>
+#include <Media/MediaFileHandle.hpp>
 
 #include <score/tools/Bind.hpp>
 #include <score/tools/File.hpp>
@@ -21,19 +21,19 @@
 #endif
 #include <ossia/dataflow/nodes/sound_mmap.hpp>
 #include <ossia/dataflow/nodes/sound_ref.hpp>
-#include <ossia/detail/pod_vector.hpp>
+#include <ossia/detail/triple_buffer.hpp>
 
 namespace
 {
 // Both libav backends resample on the way in, so theirs is the graph's rate.
-static int
-material_sample_rate(const Media::AudioFile& f, int graphSampleRate) noexcept
+static int material_sample_rate(const Media::AudioFile& f, int graphSampleRate) noexcept
 {
   struct
   {
     int graph;
     int operator()(ossia::monostate) const noexcept { return graph; }
-    int operator()(const std::shared_ptr<Media::AudioFile::LibavReader>& r) const noexcept
+    int
+    operator()(const std::shared_ptr<Media::AudioFile::LibavReader>& r) const noexcept
     {
       return r->decoder.convertedSampleRate;
     }
@@ -65,16 +65,28 @@ static std::unique_ptr<ossia::resampler> make_resampler(
   return res;
 }
 
+static bool isSilent(const Media::AudioFile& file)
+{
+  return file.empty() || (file.finishedDecoding() && file.decodedSamples() <= 0);
+}
+
 }
 namespace Media
 {
+
+// dr_wav borrows its buffer. Keep the mapping on the node, not on the
+// component: the graph may still run after the document released its file.
+class MappedSound final : public ossia::nodes::sound_mmap
+{
+public:
+  std::shared_ptr<QFile> mapping;
+};
 
 class SoundComponentSetup
 {
 public:
   static void construct(Execution::SoundComponent& component)
   {
-    Sound::ProcessModel& element = component.process();
     auto handle = component.currentFile();
 
     struct
@@ -144,8 +156,7 @@ public:
       {
         Execution::Transaction commands{component.system()};
 
-        auto node = ossia::make_node<ossia::nodes::sound_mmap>(
-            *component.system().execState.get());
+        auto node = ossia::make_node<MappedSound>(*component.system().execState.get());
 
         component.wire(*node);
         component.node = node;
@@ -155,19 +166,36 @@ public:
         commands.run_all();
       }
     } _{component, *handle};
-    ossia::apply(_, handle->m_impl);
+    if(isSilent(*handle))
+      _(ossia::monostate{});
+    else
+      ossia::apply(_, handle->m_impl);
   }
 
   static void update(Execution::SoundComponent& component)
   {
-    Sound::ProcessModel& element = component.process();
     std::shared_ptr<AudioFile> handle = component.currentFile();
 
     struct
     {
       Execution::SoundComponent& component;
       AudioFile& file;
-      void operator()(ossia::monostate) const noexcept { return; }
+      void operator()(ossia::monostate) const noexcept
+      {
+        // Failed and cleared files are terminal. Keep the ports and process
+        // alive for the next File edit without leaving the previous PCM live.
+        Execution::Transaction commands{component.system()};
+        commands.push_back(component.loopUpdate());
+        auto old = component.node;
+        if(!std::dynamic_pointer_cast<ossia::dummy_sound_node>(old))
+        {
+          auto silent
+              = ossia::make_node<ossia::dummy_sound_node>(*component.system().execState);
+          component.wire(*silent);
+          replace_node(old, silent, commands);
+        }
+        commands.run_all();
+      }
 
       void replace_node(
           const std::shared_ptr<ossia::graph_node>& old_node,
@@ -200,6 +228,7 @@ public:
       operator()(const std::shared_ptr<Media::AudioFile::LibavReader>& r) const noexcept
       {
         Execution::Transaction commands{component.system()};
+        commands.push_back(component.loopUpdate());
         auto old_node = component.node;
 
         if(auto nr = std::dynamic_pointer_cast<ossia::nodes::sound_ref>(old_node))
@@ -223,6 +252,7 @@ public:
       void operator()(const Media::AudioFile::LibavStreamReader& r) const noexcept
       {
         Execution::Transaction commands{component.system()};
+        commands.push_back(component.loopUpdate());
         auto old_node = component.node;
 
         if(auto nr = std::dynamic_pointer_cast<ossia::nodes::sound_libav>(old_node))
@@ -247,6 +277,7 @@ public:
       void operator()(const Media::AudioFile::SndfileReader& r) const noexcept
       {
         Execution::Transaction commands{component.system()};
+        commands.push_back(component.loopUpdate());
         auto old_node = component.node;
 
         if(auto nr = std::dynamic_pointer_cast<ossia::nodes::sound_ref>(old_node))
@@ -271,17 +302,17 @@ public:
           return;
 
         Execution::Transaction commands{component.system()};
+        commands.push_back(component.loopUpdate());
         auto old_node = component.node;
 
-        if(auto nm = std::dynamic_pointer_cast<ossia::nodes::sound_mmap>(old_node))
+        if(auto nm = std::dynamic_pointer_cast<MappedSound>(old_node))
         {
           update_mmap(nm, file, r, component, commands);
           component.nodeChanged(old_node, old_node, &commands);
         }
         else
         {
-          auto n = ossia::make_node<ossia::nodes::sound_mmap>(
-              *component.system().execState.get());
+          auto n = ossia::make_node<MappedSound>(*component.system().execState.get());
           component.wire(*n);
           update_mmap(n, file, r, component, commands);
           this->replace_node(old_node, n, commands);
@@ -291,7 +322,10 @@ public:
       }
     } _{component, *handle};
 
-    ossia::apply(_, handle->m_impl);
+    if(isSilent(*handle))
+      _(ossia::monostate{});
+    else
+      ossia::apply(_, handle->m_impl);
   }
 
 #if SCORE_HAS_LIBAV
@@ -300,44 +334,49 @@ public:
       const Media::AudioFile::LibavStreamReader& r, Execution::SoundComponent& component,
       Execution::Transaction& commands)
   {
-    auto& p = component.process();
-    commands.push_back([n, r = r, samplerate = component.system().execState->sampleRate,
-                        tempo = component.process().nativeTempo(),
-                        res = make_resampler(
-                            component.process().stretchMode(), handle,
-                            component.system().execState->sampleRate),
-                        upmix = p.upmixChannels(), start = p.startChannel()]() mutable {
-      ossia::libav_handle h;
-      h.open(r.path, r.stream, samplerate);
-
-      n->set_sound(std::move(h));
+    const auto p = component.currentPlayback();
+    const int rate = component.system().execState->sampleRate;
+    auto state = ossia::nodes::sound_libav::prepare_sound(r.path, r.stream, rate);
+    commands.push_back([n, next = std::move(state), tempo = p.tempo,
+                        res = make_resampler(p.mode, handle, rate), upmix = p.upmix,
+                        start = component.process().startChannel()]() mutable {
+      n->swap_sound(next);
       n->set_start(start);
       n->set_upmix(upmix);
-      n->set_resampler(std::move(*res));
+      n->swap_resampler(*res);
       n->set_native_tempo(tempo);
     });
   }
 #endif
+
+  static void update_ram(
+      const std::shared_ptr<ossia::nodes::sound_ref>& n, const AudioFile& handle,
+      std::unique_ptr<ossia::nodes::sound_sampler::material> next,
+      Execution::SoundComponent& component, Execution::Transaction& commands)
+  {
+    const auto p = component.currentPlayback();
+    commands.push_back(
+        [n, next = std::move(next), tempo = p.tempo,
+         res = make_resampler(p.mode, handle, component.system().execState->sampleRate),
+         upmix = p.upmix, start = component.process().startChannel()]() mutable {
+      n->m_sampler.swap_sound(next);
+      n->set_start(start);
+      n->set_upmix(upmix);
+      n->swap_resampler(*res);
+      n->set_native_tempo(tempo);
+    });
+  }
 
   static void update_ref(
       const std::shared_ptr<ossia::nodes::sound_ref>& n, const AudioFile& handle,
       const std::shared_ptr<Media::AudioFile::LibavReader>& r,
       Execution::SoundComponent& component, Execution::Transaction& commands)
   {
-    auto& p = component.process();
-    commands.push_back([n, data = r->handle, channels = r->decoder.channels,
-                        sampleRate = r->decoder.convertedSampleRate,
-                        tempo = component.process().nativeTempo(),
-                        res = make_resampler(
-                            component.process().stretchMode(), handle,
-                            component.system().execState->sampleRate),
-                        upmix = p.upmixChannels(), start = p.startChannel()]() mutable {
-      n->set_sound(std::move(data), channels, sampleRate);
-      n->set_start(start);
-      n->set_upmix(upmix);
-      n->set_resampler(std::move(*res));
-      n->set_native_tempo(tempo);
-    });
+    // Alias the reader's counter to retain its owner through the last audio
+    // block. Growing the readable prefix needs no GUI or execution command.
+    auto next = ossia::nodes::sound_sampler::prepare_sound(
+        r->handle, r->decoder.convertedSampleRate, {r, &r->decoder.decoded});
+    update_ram(n, handle, std::move(next), component, commands);
   }
 
   static void update_sndfile(
@@ -345,38 +384,29 @@ public:
       const Media::AudioFile::SndfileReader& r, Execution::SoundComponent& component,
       Execution::Transaction& commands)
   {
-    auto& p = component.process();
-    commands.push_back([n, data = r.handle, channels = r.decoder.channels,
-                        sampleRate = r.decoder.convertedSampleRate,
-                        tempo = component.process().nativeTempo(),
-                        res = make_resampler(
-                            component.process().stretchMode(), handle,
-                            component.system().execState->sampleRate),
-                        upmix = p.upmixChannels(), start = p.startChannel()]() mutable {
-      n->set_sound(std::move(data), channels, sampleRate);
-      n->set_start(start);
-      n->set_upmix(upmix);
-      n->set_resampler(std::move(*res));
-      n->set_native_tempo(tempo);
-    });
+    auto next = ossia::nodes::sound_sampler::prepare_sound(
+        r.handle, r.decoder.convertedSampleRate);
+    update_ram(n, handle, std::move(next), component, commands);
   }
 
   static void update_mmap(
-      const std::shared_ptr<ossia::nodes::sound_mmap>& n, const AudioFile& handle,
+      const std::shared_ptr<MappedSound>& n, const AudioFile& handle,
       const Media::AudioFile::MmapReader& r, Execution::SoundComponent& component,
       Execution::Transaction& commands)
   {
-    auto& p = component.process();
-    commands.push_back([n, data = r.wav, channels = r.wav.channels(),
-                        tempo = component.process().nativeTempo(),
-                        res = make_resampler(
-                            component.process().stretchMode(), handle,
-                            component.system().execState->sampleRate),
-                        upmix = p.upmixChannels(), start = p.startChannel()]() mutable {
-      n->set_sound(std::move(data));
+    const auto p = component.currentPlayback();
+    // Swap both borrowed cursor and owner. The transaction now holds the
+    // outgoing pair until the GUI drains the execution garbage queue.
+    auto next = std::make_unique<AudioFile::MmapReader>(r);
+    commands.push_back(
+        [n, next = std::move(next), tempo = p.tempo,
+         res = make_resampler(p.mode, handle, component.system().execState->sampleRate),
+         upmix = p.upmix, start = component.process().startChannel()]() mutable {
+      n->swap_sound(next->wav);
+      n->mapping.swap(next->file);
       n->set_start(start);
       n->set_upmix(upmix);
-      n->set_resampler(std::move(*res));
+      n->swap_resampler(*res);
       n->set_native_tempo(tempo);
     });
   }
@@ -384,12 +414,71 @@ public:
 }
 namespace Execution
 {
+namespace
+{
+// One producer (node), one consumer (edition queue). Coalesce a burst of
+// File values to the latest selection without copying a string into a job.
+class FileRequests
+{
+public:
+  explicit FileRequests(std::size_t capacity)
+      : m_paths{capacity}
+  {
+  }
+
+  //! True when a job has to be queued to take the path
+  bool push(const std::string& path)
+  {
+    m_paths.produce(path.begin(), path.end());
+    return !m_queued.exchange(true, std::memory_order_acq_rel);
+  }
+
+  void cancel() noexcept { m_queued.store(false, std::memory_order_release); }
+
+  const std::string* take()
+  {
+    m_queued.exchange(false, std::memory_order_acq_rel);
+    return m_paths.consume() ? &m_paths.read_buffer() : nullptr;
+  }
+
+private:
+  ossia::triple_buffer_raw<char, std::string> m_paths;
+  std::atomic_bool m_queued{};
+};
+
+bool isReadable(const Media::AudioFile& file)
+{
+  return file.finishedDecoding() || file.absoluteFileName().isEmpty()
+         || file.decodedSamples() > 0;
+}
+}
+
+bool SoundComponent::followsDocument() const noexcept
+{
+  return !process().publishingFile() && !m_waitingForFile && !m_liveFile;
+}
+
+Media::Sound::PlaybackState SoundComponent::currentPlayback() const
+{
+  return m_livePlayback ? *m_livePlayback : process().playbackState();
+}
+
+ExecutionCommand SoundComponent::loopUpdate() const
+{
+  const auto p = currentPlayback();
+  const auto length = system().time(p.length);
+  const auto offset = system().time(p.offset);
+  return [proc = m_ossia_process, loops = p.loops, length, offset] {
+    proc->set_loops(loops);
+    proc->set_loop_duration(length);
+    proc->set_start_offset(offset);
+  };
+}
 
 SoundComponent::SoundComponent(
     Media::Sound::ProcessModel& element, const Execution::Context& ctx, QObject* parent)
-    : Execution::ProcessComponent_T<
-        Media::Sound::ProcessModel,
-        ossia::node_process>{element, ctx, "Executor::SoundComponent", parent}
+    : Execution::ProcessComponent_T<Media::Sound::ProcessModel, ossia::node_process>{
+          element, ctx, "Executor::SoundComponent", parent}
     , m_recomputer{*this}
 {
   Media::SoundComponentSetup{}.construct(*this);
@@ -397,7 +486,19 @@ SoundComponent::SoundComponent(
       &element, &Media::Sound::ProcessModel::fileChanged, this,
       &SoundComponent::on_fileChanged);
 
-  auto node_action = [this](auto&& f) {
+  // Import publishes all three values in the material transaction. Only
+  // independent inspector edits need their own execution command.
+  const auto bounds = [this] {
+    if(followsDocument())
+      in_exec(loopUpdate());
+  };
+  con(element, &Process::ProcessModel::loopsChanged, this, bounds);
+  con(element, &Process::ProcessModel::loopDurationChanged, this, bounds);
+  con(element, &Process::ProcessModel::startOffsetChanged, this, bounds);
+
+  auto node_action = [this](auto&& f, bool routing = false) {
+    if(!routing && !followsDocument())
+      return;
     if(auto n_ref = std::dynamic_pointer_cast<ossia::nodes::sound_ref>(this->node))
       in_exec([n_ref, ff = std::move(f)]() mutable { ff(*n_ref); });
     else if(
@@ -411,7 +512,9 @@ SoundComponent::SoundComponent(
   };
 
   con(element, &Media::Sound::ProcessModel::startChannelChanged, this, [=, &element] {
-    node_action([start = element.startChannel()](auto& node) { node.set_start(start); });
+    // Output routing belongs to the track, not to the temporary material.
+    node_action(
+        [start = element.startChannel()](auto& node) { node.set_start(start); }, true);
   });
   con(element, &Media::Sound::ProcessModel::upmixChannelsChanged, this, [=, &element] {
     node_action(
@@ -421,48 +524,61 @@ SoundComponent::SoundComponent(
     node_action(
         [start = element.nativeTempo()](auto& node) { node.set_native_tempo(start); });
   });
-  con(element, &Media::Sound::ProcessModel::stretchModeChanged, this, [=, &element] {
+  con(element, &Media::Sound::ProcessModel::stretchModeChanged, this,
+      [this, node_action, &element] {
+    if(!followsDocument())
+      return;
     node_action([r = make_resampler(
-                     element.stretchMode(), *element.file(),
+                     element.stretchMode(), *currentFile(),
                      this->system().execState->sampleRate)](auto& node) mutable {
-      node.set_resampler(std::move(*r));
+      node.swap_resampler(*r);
     });
   });
 
-  if(auto& file = element.file())
-  {
-    file->on_finishedDecoding.connect<&SoundComponent::Recomputer::recompute>(
-        m_recomputer);
-  }
-
+  // A preallocated reader is already installed on initial load. Its first
+  // samples are visible even if the UI has not yet handled newData.
+  if(!element.file()->finishedDecoding() && element.file()->empty())
+    awaitCurrentFile();
 }
+
 void SoundComponent::on_fileChanged()
 {
-  // The document's file again: an edit wins over what a port asked for
+  // An edit wins over a temporary address, including a pending decoder.
+  m_livePlayback.reset();
   m_liveFile.reset();
-  m_recomputer.~Recomputer();
-  new(&m_recomputer) Recomputer{*this};
+  awaitCurrentFile();
+}
 
-  if(auto& file = process().file())
+void SoundComponent::awaitCurrentFile()
+{
+  if(auto pending = m_pendingFile.lock())
   {
-    if(file->finishedDecoding())
-    {
-      recompute();
-    }
-    else
-    {
-      file->on_finishedDecoding.connect<&SoundComponent::Recomputer::recompute>(
-          m_recomputer);
-    }
+    pending->on_newData.disconnect<&Recomputer::recompute>(m_recomputer);
+    pending->on_finishedDecoding.disconnect<&Recomputer::recompute>(m_recomputer);
   }
-  else
+  m_pendingFile.reset();
+  m_waitingForFile = true;
+
+  const auto file = currentFile();
+  if(isReadable(*file))
   {
     recompute();
+    return;
   }
+
+  // Keep the old clip coherent until the first prefix arrives. The terminal
+  // notification covers failure without a single decoded frame.
+  m_pendingFile = file;
+  file->on_newData.connect<&Recomputer::recompute>(m_recomputer);
+  file->on_finishedDecoding.connect<&Recomputer::recompute>(m_recomputer);
 }
 
 void SoundComponent::recompute()
 {
+  if(!m_waitingForFile || !isReadable(*currentFile()))
+    return;
+
+  m_waitingForFile = false;
   Media::SoundComponentSetup{}.update(*this);
 }
 
@@ -473,74 +589,52 @@ std::shared_ptr<Media::AudioFile> SoundComponent::currentFile() const noexcept
 
 void SoundComponent::wire(ossia::sound_node& n)
 {
-  // From the audio thread: the path goes to the GUI thread, which loads it
-  n.on_file = [self = QPointer<SoundComponent>{this},
+#if defined(_WIN32)
+  constexpr std::size_t capacity = 32768 * 3; // extended UTF-16 paths as UTF-8
+#else
+  constexpr std::size_t capacity = 4096;
+#endif
+  n.reserve_file_path(capacity);
+
+  auto requests = std::make_shared<FileRequests>(capacity);
+  n.on_file = [self = QPointer<SoundComponent>{this}, &n, requests = std::move(requests),
                wq = system().weakEditionQueue()](const std::string& path) {
-    if(auto q = wq.lock())
-      q->try_enqueue([self, p = path] {
-        if(self)
-          self->playFile(QString::fromStdString(p));
-      });
+    const auto q = wq.lock();
+    if(!q || !requests->push(path))
+      return;
+
+    const bool queued = q->try_enqueue([self, requests] {
+      const auto* latest = requests->take();
+      if(self && latest)
+        self->playFile(QString::fromStdString(*latest));
+    });
+    if(!queued)
+    {
+      requests->cancel();
+      n.retry_file_request();
+    }
   };
 }
 
 void SoundComponent::playFile(const QString& path)
 {
-  if(path.isEmpty())
-    return;
-  auto& ctx = system().context().doc;
-  const QString abs = score::locateFilePath(path, ctx);
-  if(m_liveFile && m_liveFile->absoluteFileName() == abs)
-    return;
-  // The document's file, which its File control holds: already playing
-  if(auto& own = process().file(); own && own->absoluteFileName() == abs)
+  const auto& ctx = system().context().doc;
+  const auto abs = score::locateFilePath(path, ctx);
+  if(path.isEmpty() || process().file()->absoluteFileName() == abs)
   {
     if(m_liveFile)
-    {
-      m_liveFile.reset();
-      recompute();
-    }
+      on_fileChanged();
     return;
   }
-  m_live.~Recomputer();
-  new(&m_live) Recomputer{*this};
-  m_liveFile = Media::AudioFileManager::instance().get(abs, -1, ctx);
-  if(!m_liveFile)
-    return;
-  if(m_liveFile->finishedDecoding())
-    liveFileReady();
-  else
-    m_liveFile->on_finishedDecoding.connect<&SoundComponent::Recomputer::live>(m_live);
-}
 
-void SoundComponent::liveFileReady()
-{
-  if(!m_liveFile)
+  auto next = Media::AudioFileManager::instance().get(abs, -1, ctx);
+  if(next == m_liveFile)
     return;
-  recompute();
-  // Its own tempo when it says it, as for a file dropped in; and a loop
-  // lasts as long as the file playing
-  const double tempo
-      = m_liveFile->knownTempo().value_or(process().nativeTempo());
-  std::optional<ossia::time_value> loop;
-  if(process().loops())
-    if(auto info = Media::AudioDecoder::find_info(m_liveFile->absoluteFileName()))
-      if(const auto d = info->duration(); d > TimeVal::zero())
-        loop = ossia::time_value{d.impl};
-  auto n = std::dynamic_pointer_cast<ossia::sound_node>(node);
-  auto proc = m_ossia_process;
-  in_exec([n, proc, tempo, loop] {
-    if(auto* r = dynamic_cast<ossia::nodes::sound_ref*>(n.get()))
-      r->set_native_tempo(tempo);
-    else if(auto* m = dynamic_cast<ossia::nodes::sound_mmap*>(n.get()))
-      m->set_native_tempo(tempo);
-#if SCORE_HAS_LIBAV
-    else if(auto* l = dynamic_cast<ossia::nodes::sound_libav*>(n.get()))
-      l->set_native_tempo(tempo);
-#endif
-    if(proc && loop)
-      proc->set_loop_duration(*loop);
-  });
+  // A transient File value is a clip of its own. Publish its material,
+  // tempo, stretch and boundaries before the seek, without editing the score.
+  m_livePlayback = process().importFile(abs).playback;
+  m_liveFile = std::move(next);
+  awaitCurrentFile();
 }
 
 SoundComponent::~SoundComponent() { }

@@ -11,7 +11,7 @@ public:
   SndfileDecoder();
 
   void decode(const QString& path, audio_handle hdl);
-  static std::optional<AudioInfo> do_probe(const QString& path);
+  static std::optional<AudioProbe> do_probe(const QString& path);
 
   int32_t fileSampleRate{};
   int32_t convertedSampleRate{};

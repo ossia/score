@@ -225,6 +225,19 @@ TEST_CASE("sound_libav reads from where it is asked", "[libav][seek]")
     }
   }
 
+  SECTION("large reads cross the prepared window in either direction")
+  {
+    constexpr int count = 100000;
+    std::vector<float> samples(count);
+    float* dest[] = {samples.data()};
+    snd.fetch_audio(rate, count, dest);
+    for(int k = 0; k < count; k += 511)
+      REQUIRE(frame_of(samples[k]) == Catch::Approx(rate + k).margin(1.));
+    snd.fetch_audio_backward(rate + count - 1, count, dest);
+    for(int k = 0; k < count; k += 511)
+      REQUIRE(frame_of(samples[k]) == Catch::Approx(rate + count - 1 - k).margin(1.));
+  }
+
   SECTION("past the end gives silence rather than whatever was there")
   {
     std::fill(buf.begin(), buf.end(), -1.);
@@ -232,6 +245,50 @@ TEST_CASE("sound_libav reads from where it is asked", "[libav][seek]")
     for(int k = 0; k < N; k++)
       REQUIRE(buf[k] == 0.);
   }
+}
+
+TEST_CASE("sound_libav returns the old decoder to the swapping command", "[libav][seek]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.path() + "/ramp.wav";
+  make_ramp(path);
+
+  bool released = false;
+  ossia::libav_handle h;
+  h.open(path.toStdString(), 0, rate);
+  REQUIRE(bool(h));
+  REQUIRE_FALSE(h.io_owner);
+  h.io_owner = &released;
+  h.io_free = [](void* owner) { *static_cast<bool*>(owner) = true; };
+
+  using node = ossia::nodes::sound_libav;
+  node snd;
+  snd.set_sound(std::move(h));
+  constexpr int graph_rate = 48000;
+  constexpr int offset = 2 * graph_rate;
+  double sample{};
+  double* out[] = {&sample};
+  snd.fetch_audio(offset, 1, out);
+  CHECK(frame_of(sample) == Catch::Approx(offset).margin(1.));
+
+  REQUIRE_FALSE(node::prepare_sound(path.toStdString(), 1, graph_rate));
+  auto replacement = node::prepare_sound(path.toStdString(), 0, graph_rate);
+  REQUIRE(replacement);
+  snd.swap_sound(replacement);
+  REQUIRE(replacement);
+  CHECK_FALSE(released);
+  snd.fetch_audio(offset, 1, out);
+  CHECK(frame_of(sample) == Catch::Approx(2 * rate).margin(2.));
+
+  replacement.reset();
+  CHECK(released);
+  snd.swap_sound(replacement);
+  CHECK(snd.channels() == 0);
+  snd.swap_sound(replacement);
+  snd.fetch_audio(offset + 1, 1, out);
+  CHECK(frame_of(sample) == Catch::Approx(2 * rate + 1).margin(2.));
 }
 
 TEST_CASE("sound_libav positions in the rate it outputs at", "[libav][seek]")

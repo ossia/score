@@ -49,23 +49,8 @@ LayerPresenter::LayerPresenter(
 void LayerPresenter::updateTempo()
 {
   const auto& layer = (const ProcessModel&)m_process;
-  if(layer.stretchMode() == ossia::audio_stretch_mode::None)
-  {
-    const double tempoAtStart = Media::tempoAtStartDate(m_process);
-    if(tempoAtStart < 0.1)
-      return;
-
-    m_view->setTempoRatio(ossia::root_tempo / tempoAtStart);
-    return;
-  }
-  else
-  {
-    const double nativeTempo = layer.nativeTempo();
-    if(nativeTempo < 0.1)
-      return;
-
-    m_view->setTempoRatio(ossia::root_tempo / nativeTempo);
-  }
+  if(const double ratio = layer.fileTempoRatio(); ratio > 0.)
+    m_view->setTempoRatio(ratio);
 }
 
 void LayerPresenter::setWidth(qreal val, qreal defaultWidth)

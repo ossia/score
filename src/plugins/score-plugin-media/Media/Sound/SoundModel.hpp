@@ -27,7 +27,25 @@ SCORE_PLUGIN_MEDIA_EXPORT std::unique_ptr<Process::AudioFileChooser> makeFileInl
 //! The path a File control holds
 SCORE_PLUGIN_MEDIA_EXPORT QString fileOf(const Process::ControlInlet& inlet);
 
-class ProcessModel;
+struct PlaybackState
+{
+  QString path;
+  TimeVal length{};
+  TimeVal offset{};
+  double tempo{};
+  int stream{-1};
+  int upmix{};
+  ossia::audio_stretch_mode mode{};
+  bool loops{};
+
+  bool operator==(const PlaybackState&) const noexcept = default;
+};
+
+struct AudioImport
+{
+  PlaybackState playback;
+  TimeVal duration{};
+};
 
 class SCORE_PLUGIN_MEDIA_EXPORT ProcessModel final
     : public Process::ProcessModel
@@ -62,6 +80,11 @@ public:
    */
   void setFile(const QString& file);
   QString userFilePath() const noexcept;
+  PlaybackState playbackState() const;
+  AudioImport importFile(
+      const QString& file, std::optional<ossia::audio_stretch_mode> mode = {}) const;
+  void applyPlayback(const PlaybackState& state);
+  bool publishingFile() const noexcept { return m_publishingFile; }
 
   /**
    * Forces the reloading of only the audio data in a new file.
@@ -93,6 +116,9 @@ public:
   //! Seconds of the file per second of score's timeline.
   double fileTempoRatio() const noexcept;
 
+  //! File seconds per second of startOffset / loopDuration, not interval time.
+  double materialTimeRatio() const noexcept;
+
   //! The region of the file this process reads, in the file's own seconds.
   std::optional<Process::MediaRange> usedFileRange() const noexcept;
 
@@ -102,15 +128,18 @@ public:
   std::unique_ptr<Process::AudioFileChooser> fileInlet;
 
 public:
-  void fileChanged() W_SIGNAL(fileChanged);
-  void scoreTempoChanged() W_SIGNAL(scoreTempoChanged);
-  void nativeTempoChanged(double t) W_SIGNAL(nativeTempoChanged, t);
-  void streamChanged(int stream) W_SIGNAL(streamChanged, stream);
+  void fileChanged() E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, fileChanged);
+  void scoreTempoChanged() E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, scoreTempoChanged);
+  void nativeTempoChanged(double t)
+      E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, nativeTempoChanged, t);
+  void streamChanged(int stream)
+      E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, streamChanged, stream);
   void upmixChannelsChanged(int upmixChannels)
-      W_SIGNAL(upmixChannelsChanged, upmixChannels);
-  void startChannelChanged(int startChannel) W_SIGNAL(startChannelChanged, startChannel);
+      E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, upmixChannelsChanged, upmixChannels);
+  void startChannelChanged(int startChannel)
+      E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, startChannelChanged, startChannel);
   void stretchModeChanged(ossia::audio_stretch_mode mode)
-      W_SIGNAL(stretchModeChanged, mode);
+      E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, stretchModeChanged, mode);
 
   PROPERTY(int, stream READ stream WRITE setStream NOTIFY streamChanged, W_Final)
   PROPERTY(
@@ -147,6 +176,7 @@ private:
   ossia::audio_stretch_mode m_mode{};
   double m_nativeTempo{};
   int m_stream{-1};
+  bool m_publishingFile{};
 };
 }
 }

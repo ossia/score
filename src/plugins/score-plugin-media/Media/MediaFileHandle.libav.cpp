@@ -26,7 +26,7 @@ void AudioFile::load_libav(int rate)
       return;
     }
 
-    m_rms->load(m_file, info->channels, rate, info->duration());
+    m_rms->load(m_file, info->channels, rate, info->physicalDuration());
 
     // TODO remove comment when rms works again if(!m_rms->exists())
     {
@@ -87,6 +87,7 @@ void AudioFile::load_libav(int rate)
   else
   {
     m_impl = Handle{};
+    return; // load() publishes the terminal empty handle
   }
   qDebug() << "AudioFileHandle::on_mediaChanged(): " << m_file;
   on_mediaChanged();

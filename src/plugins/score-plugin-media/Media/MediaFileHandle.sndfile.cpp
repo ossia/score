@@ -17,6 +17,8 @@ void AudioFile::load_sndfile()
 
   r.handle = std::make_shared<ossia::audio_data>();
   r.decoder.decode(m_file, r.handle);
+  if(r.decoder.fileSampleRate <= 0 || r.decoder.decoded <= 0)
+    return;
 
   m_rms->load(
       m_file, r.decoder.channels, r.decoder.fileSampleRate,

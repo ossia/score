@@ -2882,9 +2882,18 @@ score_add_test(test_integration_audio_tempo_preference
 
 # The File control of a sound process: one undoable step with what the file brings.
 score_add_test(test_integration_sound_file_control
-  SOURCES SoundFileControlTest.cpp
+  SOURCES SoundFileControlTest.cpp AudioImportDropTest.cpp
   APP
   PLUGINS score_plugin_media score_plugin_scenario score_lib_process)
+if(TARGET test_integration_sound_file_control AND TARGET score_plugin_engine)
+  if(TARGET score_plugin_nodal)
+    target_link_libraries(test_integration_sound_file_control PRIVATE score_plugin_nodal)
+    target_compile_definitions(test_integration_sound_file_control PRIVATE SCORE_TEST_NODAL_SOUND=1)
+  endif()
+  target_sources(test_integration_sound_file_control PRIVATE NodalSoundImportTest.cpp)
+  target_link_libraries(test_integration_sound_file_control PRIVATE score_plugin_engine score_plugin_audio)
+  target_compile_definitions(test_integration_sound_file_control PRIVATE SCORE_TEST_AUDIO_IMPORT_ENGINE=1)
+endif()
 
 # They measure time, or place a take by the time they wait: nothing runs beside
 # them, or a loaded machine moves their bars

@@ -15,8 +15,8 @@ class SCORE_PLUGIN_MEDIA_EXPORT ChangeAudioFile final : public score::Command
   SCORE_COMMAND_DECL(Media::CommandFactoryName(), ChangeAudioFile, "Change audio file")
 public:
   ChangeAudioFile(
-      const Sound::ProcessModel&, const QString& text,
-      const score::DocumentContext& ctx);
+      const Sound::ProcessModel&, const QString& text, const score::DocumentContext& ctx,
+      std::optional<ossia::audio_stretch_mode> mode = {});
 
   ~ChangeAudioFile();
 
@@ -29,10 +29,8 @@ protected:
 
 private:
   Path<Sound::ProcessModel> m_model;
-  QString m_old, m_new;
-  TimeVal m_olddur{};
-  TimeVal m_newdur{};
-  TimeVal m_oldloop{};
+  Sound::PlaybackState m_old;
+  Sound::PlaybackState m_new;
   score::Command* m_resizeInterval{};
 };
 
@@ -46,6 +44,8 @@ class SCORE_PLUGIN_MEDIA_EXPORT SetSoundFile final : public score::Command
 {
   SCORE_COMMAND_DECL(Media::CommandFactoryName(), SetSoundFile, "Set sound file")
 public:
+  //! No command (and no undo entry) for the current file or an alias of it.
+  static SetSoundFile* make(const Sound::ProcessModel&, QString file);
   SetSoundFile(const Sound::ProcessModel&, QString file);
 
   void undo(const score::DocumentContext& ctx) const override;
@@ -57,12 +57,8 @@ protected:
 
 private:
   Path<Sound::ProcessModel> m_model;
-  QString m_old, m_new;
-  int m_stream{-1};
-  double m_tempo{};
-  int m_mode{};
-  bool m_loops{};
-  TimeVal m_loopDuration{};
+  Sound::PlaybackState m_old;
+  Sound::PlaybackState m_new;
 };
 
 /**

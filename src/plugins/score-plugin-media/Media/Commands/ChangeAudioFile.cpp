@@ -13,46 +13,67 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/CommandData.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/tools/FilePath.hpp>
 
+#include <QFileInfo>
+
+#include <memory>
+
 namespace Media
 {
+namespace
+{
+bool sameSoundFile(const Sound::ProcessModel& model, const QString& file)
+{
+  const auto current = model.userFilePath();
+  if(current == file)
+    return true;
+  if(current.isEmpty() || file.isEmpty())
+    return false;
+
+  const auto& ctx = score::IDocument::documentContext(model);
+  const auto path = QFileInfo{score::locateFilePath(current, ctx)}.canonicalFilePath();
+  return !path.isEmpty()
+         && path == QFileInfo{score::locateFilePath(file, ctx)}.canonicalFilePath();
+}
+
+void writePlayback(DataStreamInput& s, const Sound::PlaybackState& state)
+{
+  s << state.path << state.stream << state.tempo << int(state.mode) << state.loops
+    << state.length << state.offset << state.upmix;
+}
+
+void readPlayback(DataStreamOutput& s, Sound::PlaybackState& state)
+{
+  int mode{};
+  s >> state.path >> state.stream >> state.tempo >> mode >> state.loops >> state.length
+      >> state.offset >> state.upmix;
+  state.mode = ossia::audio_stretch_mode(mode);
+}
+}
+
 ChangeAudioFile::ChangeAudioFile(
     const Sound::ProcessModel& model, const QString& text,
-    const score::DocumentContext& ctx)
+    const score::DocumentContext& ctx, std::optional<ossia::audio_stretch_mode> mode)
     : m_model{model}
-    , m_new{text}
+    , m_old{model.playbackState()}
 {
-  m_old = model.file()->originalFile();
-  m_oldloop = model.loopDuration();
-  if(auto p = qobject_cast<Scenario::IntervalModel*>(model.parent()))
-  {
-    m_olddur = p->duration.defaultDuration();
-  }
+  auto imported = model.importFile(text, mode);
+  if(imported.duration <= TimeVal::zero())
+    return;
+  m_new = std::move(imported.playback);
 
-  m_newdur = AudioDecoder::find_info(score::locateFilePath(m_new, ctx))
-                 .value_or(AudioInfo{})
-                 .duration();
+  // Never resize the base interval or change the length of sibling processes.
+  auto* itv = qobject_cast<Scenario::IntervalModel*>(model.parent());
+  if(!itv || itv->processes.size() != 1 || !itv->parent())
+    return;
+  if(qobject_cast<Scenario::ScenarioDocumentModel*>(itv->parent()->parent()))
+    return;
 
-  if(auto itv = qobject_cast<Scenario::IntervalModel*>(model.parent()))
-  {
-    if(itv->processes.size() == 1)
-    {
-      // We don't want the auto resize behaviour in the top scenario as it can be pretty
-      // confusing
-      if(auto p = itv->parent())
-
-        if(auto base = qobject_cast<Scenario::ScenarioDocumentModel*>(p->parent());
-           !base)
-        {
-          if(auto fact = ctx.app.interfaces<Scenario::IntervalResizerList>().find(*itv))
-          {
-            m_resizeInterval = fact->make(*itv, m_newdur);
-          }
-        }
-    }
-  }
+  m_resizeInterval = ctx.app.interfaces<Scenario::IntervalResizerList>().make(
+      *itv, imported.duration);
 }
 
 ChangeAudioFile::~ChangeAudioFile()
@@ -62,90 +83,86 @@ ChangeAudioFile::~ChangeAudioFile()
 
 void ChangeAudioFile::undo(const score::DocumentContext& ctx) const
 {
-  if(m_newdur != TimeVal::zero())
+  if(m_new.path.isEmpty())
+    return;
+
+  if(m_resizeInterval)
   {
-    // Note: this is not symmetric with undo because resizeinterval does reload
-    // the process entirely anyways
-    auto& snd = m_model.find(ctx);
-    if(m_resizeInterval)
-    {
-      m_resizeInterval->undo(ctx);
-    }
-    else
-    {
-      snd.setFile(m_old);
-      snd.setLoopDuration(m_olddur);
-    }
+    // Undo may reconstruct the process, or do nothing for a rejected resize.
+    m_resizeInterval->undo(ctx);
+    m_model.unsafePath().resetCache();
   }
+
+  auto& sound = m_model.find(ctx);
+  if(sound.playbackState() != m_old)
+    sound.applyPlayback(m_old);
 }
 
 void ChangeAudioFile::redo(const score::DocumentContext& ctx) const
 {
-  if(m_newdur != TimeVal::zero())
-  {
-    auto& snd = m_model.find(ctx);
-    snd.setFile(m_new);
-    if(m_resizeInterval)
-      m_resizeInterval->redo(ctx);
-    snd.setLoopDuration(m_newdur);
-  }
+  if(m_resizeInterval)
+    m_resizeInterval->redo(ctx);
+  if(!m_new.path.isEmpty())
+    m_model.find(ctx).applyPlayback(m_new);
 }
 
 void ChangeAudioFile::serializeImpl(DataStreamInput& s) const
 {
-  score::CommandData b;
+  score::CommandData resize;
   if(m_resizeInterval)
-    b = score::CommandData{*m_resizeInterval};
-  s << m_model << m_old << m_new << m_olddur << m_newdur << m_oldloop << b;
+    resize = score::CommandData{*m_resizeInterval};
+  s << m_model << resize;
+  writePlayback(s, m_old);
+  writePlayback(s, m_new);
 }
 
 void ChangeAudioFile::deserializeImpl(DataStreamOutput& s)
 {
-  score::CommandData b;
-  s >> m_model >> m_old >> m_new >> m_olddur >> m_newdur >> m_oldloop >> b;
-  if(!b.data.isEmpty())
-  {
-    m_resizeInterval = score::AppContext().instantiateUndoCommand(b);
-  }
+  score::CommandData resize;
+  s >> m_model >> resize;
+  readPlayback(s, m_old);
+  readPlayback(s, m_new);
+  if(!resize.data.isEmpty())
+    m_resizeInterval = score::AppContext().instantiateUndoCommand(resize);
+}
+
+SetSoundFile* SetSoundFile::make(const Sound::ProcessModel& model, QString file)
+{
+  auto cmd = std::make_unique<SetSoundFile>(model, std::move(file));
+  return cmd->m_new.path == cmd->m_old.path ? nullptr : cmd.release();
 }
 
 SetSoundFile::SetSoundFile(const Sound::ProcessModel& model, QString file)
     : m_model{model}
-    , m_old{model.userFilePath()}
-    , m_new{std::move(file)}
-    , m_stream{model.stream()}
-    , m_tempo{model.nativeTempo()}
-    , m_mode{int(model.stretchMode())}
-    , m_loops{model.loops()}
-    , m_loopDuration{model.loopDuration()}
+    , m_old{model.playbackState()}
+    , m_new{sameSoundFile(model, file) ? m_old : model.importFile(file).playback}
 {
 }
 
 void SetSoundFile::undo(const score::DocumentContext& ctx) const
 {
-  auto& snd = m_model.find(ctx);
-  snd.setFileForced(m_old, m_stream);
-  snd.setNativeTempo(m_tempo);
-  snd.setStretchMode(ossia::audio_stretch_mode(m_mode));
-  snd.setLoops(m_loops);
-  snd.setLoopDuration(m_loopDuration);
+  if(m_new.path != m_old.path)
+    m_model.find(ctx).applyPlayback(m_old);
 }
 
 void SetSoundFile::redo(const score::DocumentContext& ctx) const
 {
-  m_model.find(ctx).setFile(m_new);
+  if(m_new.path != m_old.path)
+    m_model.find(ctx).applyPlayback(m_new);
 }
 
 void SetSoundFile::serializeImpl(DataStreamInput& s) const
 {
-  s << m_model << m_old << m_new << m_stream << m_tempo << m_mode << m_loops
-    << m_loopDuration;
+  s << m_model;
+  writePlayback(s, m_old);
+  writePlayback(s, m_new);
 }
 
 void SetSoundFile::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_model >> m_old >> m_new >> m_stream >> m_tempo >> m_mode >> m_loops
-      >> m_loopDuration;
+  s >> m_model;
+  readPlayback(s, m_old);
+  readPlayback(s, m_new);
 }
 
 RelocateAudioFile::RelocateAudioFile(const Sound::ProcessModel& model, QString newPath)

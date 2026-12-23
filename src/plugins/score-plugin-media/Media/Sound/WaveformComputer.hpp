@@ -36,6 +36,7 @@ struct WaveformRequest
   bool loops{};
 
   bool colors{};
+  double material_ratio{1.};
 
   //! Two requests that compare equal produce the same image, so the second one
   //! is not worth rendering. Everything the computer reads is in here except

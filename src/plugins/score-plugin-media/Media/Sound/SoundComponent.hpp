@@ -52,12 +52,19 @@ private:
     }
     SoundComponent& self;
     void recompute() { self.recompute(); }
-    void live() { self.liveFileReady(); }
   };
-  void liveFileReady();
+
+  //! False while a file is being swapped in, or a temporary one plays
+  bool followsDocument() const noexcept;
+  Media::Sound::PlaybackState currentPlayback() const;
+  ExecutionCommand loopUpdate() const;
+  void awaitCurrentFile();
+
   Recomputer m_recomputer;
-  Recomputer m_live{*this};
+  std::weak_ptr<Media::AudioFile> m_pendingFile;
   std::shared_ptr<Media::AudioFile> m_liveFile;
+  std::optional<Media::Sound::PlaybackState> m_livePlayback;
+  bool m_waitingForFile{};
 };
 
 using SoundComponentFactory = ::Execution::ProcessComponentFactory_T<SoundComponent>;

@@ -304,7 +304,8 @@ std::shared_ptr<AudioFile> Model::decodeFile(const QString& path, const QObject&
 
   // Checked before decoding: the whole file goes in memory.
   const auto info = Media::probe(absolute);
-  if(!info || info->duration().sec() > maxFileSeconds)
+  if(!info || info->fileRate <= 0 || info->fileLength <= 0
+     || info->fileLength > maxFileSeconds * info->fileRate)
   {
     qWarning() << "Metronome: not a sound of less than" << maxFileSeconds
                << "seconds:" << absolute;

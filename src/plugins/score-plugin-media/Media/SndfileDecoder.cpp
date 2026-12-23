@@ -1,3 +1,4 @@
+#include <Media/AiffMetadata.hpp>
 #include <Media/MediaFileHandle.hpp>
 #include <Media/SndfileDecoder.hpp>
 
@@ -83,11 +84,79 @@ void SndfileDecoder::decode(const QString& path, audio_handle hdl)
   decoded = info.frames;
 }
 
-std::optional<AudioInfo> SndfileDecoder::do_probe(const QString& path)
+// sndfile maps Apple type 1 to SF_LOOP_NONE and collapses the other types
+// into SF_LOOP_FORWARD. Recover the actual type from the open audio handle.
+static std::optional<uint16_t> appleLoopType(SNDFILE* sf)
+{
+  SF_CHUNK_INFO chunk{"basc", 4, 0, nullptr};
+  const auto* it = sf_get_chunk_iterator(sf, &chunk);
+  ossia_aiff_basc18 header{};
+  if(!it || sf_get_chunk_size(it, &chunk) != SF_ERR_NO_ERROR
+     || chunk.datalen < sizeof(header))
+    return {};
+  chunk.datalen = sizeof(header);
+  chunk.data = &header;
+  if(sf_get_chunk_data(it, &chunk) != SF_ERR_NO_ERROR || chunk.datalen < sizeof(header))
+    return {};
+  return ossia_read_be16(header.type);
+}
+
+static std::optional<SF_LOOP_INFO> readLoopInfo(SNDFILE* sf)
+{
+  SF_LOOP_INFO loop{};
+  if(sf_command(sf, SFC_GET_LOOP_INFO, &loop, sizeof(loop)) != SF_TRUE)
+    return {};
+  return loop;
+}
+
+static std::shared_ptr<AudioLoopMetadata> makeTags(const SF_LOOP_INFO& loop)
+{
+  auto tags = std::make_shared<AudioLoopMetadata>();
+  tags->numerator = loop.time_sig_num;
+  tags->denominator = loop.time_sig_den;
+  if(loop.num_beats > 0)
+    tags->beats = loop.num_beats;
+  return tags;
+}
+
+static std::shared_ptr<AudioLoopMetadata> readWaveTags(SNDFILE* sf, const SF_INFO& info)
+{
+  const auto loop = readLoopInfo(sf);
+  if(!loop)
+    return {};
+
+  auto tags = makeTags(*loop);
+  tags->loop = loop->loop_mode != SF_LOOP_NONE;
+  // libsndfile scales Apple loop BPM by the meter denominator. Only
+  // WAV carries an independent stored tempo to fall back to.
+  if(AudioLoopMetadata::validTempo(loop->bpm))
+    tags->storedTempo = loop->bpm;
+  tags->chooseTempo(info.frames, info.samplerate);
+  return tags;
+}
+
+static std::shared_ptr<AudioLoopMetadata> readAppleTags(SNDFILE* sf, const SF_INFO& info)
+{
+  const auto loop = readLoopInfo(sf);
+  if(!loop)
+    return {};
+
+  auto tags = makeTags(*loop);
+  // Without a readable type we cannot rule out an explicit one-shot.
+  const auto type = appleLoopType(sf);
+  if(!type || *type == 2)
+    tags->loop = false;
+  else if(tags->beats)
+    tags->loop = true;
+  tags->chooseTempo(info.frames, info.samplerate);
+  return tags;
+}
+
+std::optional<AudioProbe> SndfileDecoder::do_probe(const QString& path)
 {
   auto p = path.toStdString();
 
-  SF_INFO info;
+  SF_INFO info{};
   auto sf = sndfile_ptr{sf_open(p.c_str(), SFM_READ, &info)};
   if(!sf)
   {
@@ -95,10 +164,11 @@ std::optional<AudioInfo> SndfileDecoder::do_probe(const QString& path)
     return std::nullopt;
   }
 
-  if(info.frames >= std::numeric_limits<int32_t>::max())
+  if(info.frames <= 0 || info.frames >= std::numeric_limits<int32_t>::max()
+     || info.samplerate <= 0 || info.channels <= 0)
     return {};
 
-  AudioInfo ret;
+  AudioProbe ret;
   ret.flags = AudioInfo::SndfileCanDecode | AudioInfo::LibavCanDecode;
   ret.audioStream = 0;
   ret.channels = info.channels;
@@ -106,19 +176,27 @@ std::optional<AudioInfo> SndfileDecoder::do_probe(const QString& path)
   ret.max_arr_length = info.frames;
   ret.fileRate = info.samplerate;
 
-  sf_seek(sf.get(), info.frames, SF_SEEK_END);
-  // Left as it is when the file has no loop information
-  SF_LOOP_INFO loop{};
-  if(sf_command(sf.get(), SFC_GET_LOOP_INFO, &loop, sizeof(loop)) == SF_TRUE
-     && loop.bpm > 0.001)
+  switch(info.format & SF_FORMAT_TYPEMASK)
   {
-    ret.tempo = loop.bpm;
-  }
-  else
-  {
-    ret.tempo = estimateTempo(path);
+    case SF_FORMAT_AIFF:
+      ret.aiff = AiffMetadata::read(path, info.frames, info.samplerate);
+      if(!ret.aiff)
+        ret.fallback = readAppleTags(sf.get(), info);
+      break;
+    case SF_FORMAT_WAV:
+    case SF_FORMAT_WAVEX:
+    case SF_FORMAT_RF64:
+    case SF_FORMAT_W64:
+      ret.fallback = readWaveTags(sf.get(), info);
+      break;
+    default:
+      if(const auto loop = readLoopInfo(sf.get()))
+        if(AudioLoopMetadata::validTempo(loop->bpm))
+          ret.tempo = loop->bpm;
+      break;
   }
 
+  ret.resolveImportMetadata(path);
   return ret;
 }
 
@@ -131,7 +209,7 @@ SndfileDecoder::SndfileDecoder() { }
 
 void SndfileDecoder::decode(const QString& path, audio_handle hdl) { }
 
-std::optional<AudioInfo> SndfileDecoder::do_probe(const QString& path)
+std::optional<AudioProbe> SndfileDecoder::do_probe(const QString& path)
 {
   return {};
 }

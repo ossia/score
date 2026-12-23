@@ -175,6 +175,16 @@ void AudioFile::load(DecodingSetup opt)
     default:
       break;
   }
+
+  // Only an actual libav RAM reader can still be decoding after load().
+  // On an empty path, rejected probe or unavailable backend there is no
+  // worker to wake execution, waveform or inspector subscribers later.
+  if(!finishedDecoding() && !m_impl.target<libav_ptr>())
+  {
+    m_fullyDecoded.store(true, std::memory_order_release);
+    on_mediaChanged();
+    on_finishedDecoding();
+  }
 }
 
 int64_t AudioFile::decodedSamples() const
@@ -316,7 +326,7 @@ std::shared_ptr<const WaveformSummary> AudioFile::waveformSummary() const noexce
 
 std::optional<double> AudioFile::knownTempo() const noexcept
 {
-  if(auto info = AudioDecoder::find_info(this->m_file))
+  if(auto info = probe(m_file))
     return info->tempo;
   return {};
 }
@@ -352,29 +362,28 @@ std::shared_ptr<AudioFile> AudioFileManager::getOrLoad(
     const QString& path, const QString& abspath, int stream)
 {
   const QFileInfo info{abspath};
-  const qint64 size = info.exists() ? info.size() : -1;
-  const qint64 modified
-      = info.exists() ? info.lastModified().toMSecsSinceEpoch() : qint64(-1);
-
-  StreamInfo k{abspath, stream};
+  const detail::AudioFileGeneration generation{info};
+  StreamInfo k{info.absoluteFilePath(), stream};
   if(auto it = m_handles.find(k); it != m_handles.end())
   {
     const auto& e = it->second;
-    if(e.size == size && e.modified == modified)
+    if(e.generation == generation)
       return e.file;
   }
 
   auto r = std::make_shared<AudioFile>();
   r->load({path, abspath, DecodingMethod::Invalid, stream});
-  m_handles[k] = Entry{r, size, modified};
+  m_handles.insert_or_assign(k, Entry{r, generation});
   return r;
 }
 
 void AudioFileManager::invalidate(const QString& abspath)
 {
+  const detail::InvalidatedFile file{QFileInfo{abspath}};
+  detail::invalidateProbes(file);
   for(auto it = m_handles.begin(); it != m_handles.end();)
   {
-    if(it->first.file == abspath)
+    if(file.matches(it->first.file, it->second.generation))
       it = m_handles.erase(it);
     else
       ++it;
@@ -383,11 +392,12 @@ void AudioFileManager::invalidate(const QString& abspath)
 
 void AudioFileManager::release(const QString& abspath)
 {
-  const QFileInfo info{abspath};
+  const detail::InvalidatedFile file{QFileInfo{abspath}};
+  detail::invalidateProbes(file);
   std::vector<std::weak_ptr<AudioFile>> released;
   for(auto it = m_handles.begin(); it != m_handles.end();)
   {
-    if(it->first.file == abspath || QFileInfo{it->first.file} == info)
+    if(file.matches(it->first.file, it->second.generation))
     {
       released.push_back(it->second.file);
       it = m_handles.erase(it);
@@ -499,56 +509,5 @@ ossia::audio_array AudioFile::getAudioArray() const
   ossia::visit(vis, this->handle());
 
   return vis.out;
-}
-
-std::optional<AudioInfo> probe_drwav(const QFileInfo& fi);
-std::optional<AudioInfo> probe(const QString& path)
-{
-  // FIXME we have to reload everything when the sample rate changes !!
-  QString real_path = QFileInfo{path}.canonicalFilePath();
-  auto known = AudioDecoder::find_info(real_path);
-  if(!known)
-  {
-    QFileInfo fi{path};
-    if(!fi.exists() || !fi.isFile() || !fi.isReadable())
-      return std::nullopt;
-
-    const auto& suffix = fi.suffix().toLower();
-    if(suffix == "wav" || suffix == "w64")
-    {
-      if(auto ret = probe_drwav(fi))
-      {
-        AudioDecoder::store_info(path, *ret);
-        if(path != real_path)
-          AudioDecoder::store_info(real_path, *ret);
-        return ret;
-      }
-    }
-
-    if(suffix == "wav" || suffix == "w64" || suffix == "aif" || suffix == "aiff"
-       || suffix == "aifc" || suffix == "caf")
-    {
-      if(auto ret = SndfileDecoder::do_probe(path))
-      {
-        AudioDecoder::store_info(path, *ret);
-        if(path != real_path)
-          AudioDecoder::store_info(real_path, *ret);
-        return ret;
-      }
-    }
-
-    if(auto ret = AudioDecoder::do_probe(path))
-    {
-      AudioDecoder::store_info(path, *ret);
-      if(path != real_path)
-        AudioDecoder::store_info(real_path, *ret);
-      return ret;
-    }
-    return std::nullopt;
-  }
-  else
-  {
-    return known;
-  }
 }
 }

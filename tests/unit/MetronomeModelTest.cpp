@@ -4,11 +4,6 @@
 
 #include "MetronomeOldSaves.hpp"
 
-#include <score_test/App.hpp>
-#include <score_test/Document.hpp>
-#include <score_test/Execution.hpp>
-#include <score_test/Project.hpp>
-
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/DocumentPlugin.hpp>
@@ -41,12 +36,12 @@
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/tick_methods.hpp>
-#include <ossia/detail/thread.hpp>
-#include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/detail/flicks.hpp>
+#include <ossia/detail/thread.hpp>
+#include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QCoreApplication>
@@ -57,6 +52,10 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Execution.hpp>
+#include <score_test/Project.hpp>
 
 using Media::Metro::Model;
 using namespace Media::Metro;
@@ -548,6 +547,14 @@ TEST_CASE("metronome: sound files are decoded for the engine", "[metronome]")
       CHECK(set->beat.frames() == Catch::Approx(0.1 * rate * 2).margin(rate * 0.004));
       CHECK(set->beat.left[200] == Catch::Approx(0.25).margin(0.02));
     }
+
+    // The metronome decodes the recorded seconds, not the musical duration.
+    const auto slow = dir.filePath("long 60bpm.wav");
+    const auto fast = dir.filePath("short 200bpm.wav");
+    REQUIRE(QFile::copy(longer, slow));
+    score::test::write_wav(fast, 20., 0x40);
+    CHECK_FALSE(Model::decodeFile(slow, m));
+    CHECK(Model::decodeFile(fast, m));
 
     // Not a click: nothing is decoded, and the other file still plays
     m.accentFile->setValue(longer.toStdString());
