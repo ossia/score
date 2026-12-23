@@ -3,6 +3,7 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessHost.hpp>
 
+#include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -82,6 +83,15 @@ void HostedNodes::on_created(Process::ProcessModel& n)
       = [this](const Process::ProcessModel& proc, const Process::Cable& cbl) {
     return Scenario::canInsertProcessInCable(m_context, proc, cbl);
   };
+  connect(
+      item, &Process::NodeItem::dropReceived, this,
+      [this, item](const QPointF&, const QMimeData& mime) {
+    auto& doc = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(
+        m_context.document);
+    auto drop = new Scenario::DropOnNode{*item, doc, m_context};
+    drop->drop(mime);
+    drop->deleteLater();
+  });
   m_nodes.insert(item);
 }
 

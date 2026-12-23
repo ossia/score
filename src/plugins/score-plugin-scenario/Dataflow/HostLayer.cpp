@@ -254,23 +254,9 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
         });
       }
     }
-    else if(json.IsObject() && json.HasMember("Process") && json["Process"].IsObject())
+    else if(auto copy = Scenario::draggedAsCopy(json); copy.IsObject())
     {
       // From another document: pasted, with the cables inside it.
-      rapidjson::Document copy;
-      copy.SetObject();
-      auto& alloc = copy.GetAllocator();
-      rapidjson::Value procs(rapidjson::kArrayType);
-      procs.PushBack(rapidjson::Value(json["Process"], alloc), alloc);
-      copy.AddMember("Processes", procs, alloc);
-      if(json.HasMember("Cables") && json["Cables"].IsArray())
-        copy.AddMember("Cables", rapidjson::Value(json["Cables"], alloc), alloc);
-      if(json.HasMember("Path"))
-      {
-        rapidjson::Value paths(rapidjson::kArrayType);
-        paths.PushBack(rapidjson::Value(json["Path"], alloc), alloc);
-        copy.AddMember("ProcessPaths", paths, alloc);
-      }
       d.submit(new Scenario::Command::PasteChildProcesses{copy, m_host, pos});
     }
   }

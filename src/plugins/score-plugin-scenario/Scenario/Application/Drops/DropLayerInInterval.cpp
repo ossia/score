@@ -106,6 +106,27 @@ draggedFromHere(const rapidjson::Value& json, const score::DocumentContext& ctx)
   return path.try_find(ctx);
 }
 
+rapidjson::Document draggedAsCopy(const rapidjson::Value& json)
+{
+  rapidjson::Document copy;
+  if(!json.IsObject() || !json.HasMember("Process") || !json["Process"].IsObject())
+    return copy;
+  copy.SetObject();
+  auto& alloc = copy.GetAllocator();
+  rapidjson::Value procs(rapidjson::kArrayType);
+  procs.PushBack(rapidjson::Value(json["Process"], alloc), alloc);
+  copy.AddMember("Processes", procs, alloc);
+  if(json.HasMember("Cables") && json["Cables"].IsArray())
+    copy.AddMember("Cables", rapidjson::Value(json["Cables"], alloc), alloc);
+  if(json.HasMember("Path"))
+  {
+    rapidjson::Value paths(rapidjson::kArrayType);
+    paths.PushBack(rapidjson::Value(json["Path"], alloc), alloc);
+    copy.AddMember("ProcessPaths", paths, alloc);
+  }
+  return copy;
+}
+
 bool DropLayerInInterval::perform(
     const IntervalModel& interval, const score::DocumentContext& ctx,
     Scenario::Command::Macro& m, const rapidjson::Document& json)
