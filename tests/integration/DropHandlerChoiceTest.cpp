@@ -210,6 +210,8 @@ void write_avi(const QString& path)
   vs->codecpar->format = AV_PIX_FMT_BGR24;
   vs->codecpar->width = 16;
   vs->codecpar->height = 16;
+  // The AVI muxer computes the row stride of raw RGB from this, not from format.
+  vs->codecpar->bits_per_coded_sample = 24;
   vs->time_base = AVRational{1, 10};
   vs->avg_frame_rate = AVRational{10, 1};
 
