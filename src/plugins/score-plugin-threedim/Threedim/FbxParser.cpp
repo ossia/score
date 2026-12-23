@@ -1,5 +1,6 @@
 #include "FbxParser.hpp"
 
+#include "MeshBuffers.hpp"
 #include "TangentUtils.hpp"
 
 #include <ossia/detail/hash.hpp>
@@ -714,6 +715,9 @@ struct FbxSceneExtractor
       sp.skin_joint_count = int(skeleton ? skeleton->joints.size() : 0);
     }
 
+    sp.indices = share_vertices(
+        sp.vertex_count, sp.positions, sp.normals, sp.texcoords, sp.colors, sp.tangents,
+        sp.joints0, sp.weights0);
     return sp;
   }
 
@@ -911,26 +915,6 @@ struct FbxSceneExtractor
 // legacy_geometry path).
 // =============================================================================
 
-// Wrap a per-attribute float buffer as a buffer_resource_ptr suitable for
-// mesh_primitive::vertex_buffers. The data lifetime is held by the shared
-// pointer aliasing — no extra copy.
-static ossia::buffer_resource_ptr make_buffer_resource(
-    std::shared_ptr<std::vector<float>> floats)
-{
-  if(!floats || floats->empty())
-    return {};
-  auto br = std::make_shared<ossia::buffer_resource>();
-  ossia::buffer_data bd;
-  // Aliasing constructor: the resulting shared_ptr keeps `floats` alive but
-  // exposes a `const void*` pointing at the contiguous data.
-  bd.data = std::shared_ptr<const void>(floats, floats->data());
-  bd.byte_size = int64_t(floats->size() * sizeof(float));
-  bd.usage_hint = ossia::buffer_data::usage::vertex_buffer;
-  br->resource = std::move(bd);
-  br->dirty_index = 1;
-  return br;
-}
-
 // Build one mesh_primitive from a ScenePart. Each present attribute lives in
 // its own buffer (one buffer_index per attribute, one binding per attribute).
 static ossia::mesh_primitive part_to_primitive(
@@ -940,9 +924,7 @@ static ossia::mesh_primitive part_to_primitive(
   ossia::mesh_primitive mp;
   mp.stable_id = part.stable_id ? part.stable_id : ossia::mint_stable_id();
   mp.topology = ossia::primitive_topology::triangles;
-  mp.index_type = ossia::index_format::none;
   mp.vertex_count = part.vertex_count;
-  mp.index_count = 0;
   mp.first_vertex = 0;
   mp.first_index = 0;
   mp.vertex_offset = 0;
@@ -951,68 +933,16 @@ static ossia::mesh_primitive part_to_primitive(
      && std::size_t(part.material_index) < mats.size())
     mp.material = mats[part.material_index];
 
-  uint32_t buffer_idx = 0;
-  auto add = [&](std::shared_ptr<std::vector<float>> data, int floats_per_vertex,
-                 ossia::attribute_semantic sem, ossia::vertex_format fmt) {
-    if(!data || data->empty())
-      return;
-    mp.vertex_buffers.push_back(make_buffer_resource(std::move(data)));
-    ossia::vertex_attribute attr;
-    attr.semantic = sem;
-    attr.format = fmt;
-    attr.buffer_index = buffer_idx;
-    attr.byte_offset = 0;
-    attr.byte_stride = uint32_t(floats_per_vertex) * sizeof(float);
-    attr.rate = ossia::vertex_attribute::input_rate::per_vertex;
-    mp.attributes.push_back(attr);
-    ++buffer_idx;
-  };
-
-  add(part.positions, 3,
-      ossia::attribute_semantic::position, ossia::vertex_format::float3);
-  add(part.normals, 3,
-      ossia::attribute_semantic::normal, ossia::vertex_format::float3);
-  add(part.texcoords, 2,
-      ossia::attribute_semantic::texcoord0, ossia::vertex_format::float2);
-  add(part.colors, 4,
-      ossia::attribute_semantic::color0, ossia::vertex_format::float4);
-  add(part.tangents, 4,
-      ossia::attribute_semantic::tangent, ossia::vertex_format::float4);
-
-  // Skinning attributes. joints0 is uint16x4 (halves per-vertex storage vs
-  // uint32x4); weights0 is float4. Only emitted when the mesh has skinning.
-  if(part.joints0 && !part.joints0->empty())
-  {
-    auto joint_br = std::make_shared<ossia::buffer_resource>();
-    ossia::buffer_data bd;
-    bd.data = std::shared_ptr<const void>(part.joints0, part.joints0->data());
-    bd.byte_size = int64_t(part.joints0->size() * sizeof(uint16_t));
-    bd.usage_hint = ossia::buffer_data::usage::vertex_buffer;
-    joint_br->resource = std::move(bd);
-    joint_br->dirty_index = 1;
-    mp.vertex_buffers.push_back(joint_br);
-
-    ossia::vertex_attribute attr;
-    attr.semantic = ossia::attribute_semantic::joints0;
-    attr.format = ossia::vertex_format::uint16x4;
-    attr.buffer_index = buffer_idx++;
-    attr.byte_offset = 0;
-    attr.byte_stride = 4 * sizeof(uint16_t);
-    attr.rate = ossia::vertex_attribute::input_rate::per_vertex;
-    mp.attributes.push_back(attr);
-  }
-  if(part.weights0 && !part.weights0->empty())
-  {
-    mp.vertex_buffers.push_back(make_buffer_resource(part.weights0));
-    ossia::vertex_attribute attr;
-    attr.semantic = ossia::attribute_semantic::weights0;
-    attr.format = ossia::vertex_format::float4;
-    attr.buffer_index = buffer_idx++;
-    attr.byte_offset = 0;
-    attr.byte_stride = 4 * sizeof(float);
-    attr.rate = ossia::vertex_attribute::input_rate::per_vertex;
-    mp.attributes.push_back(attr);
-  }
+  using sem = ossia::attribute_semantic;
+  using fmt = ossia::vertex_format;
+  add_attribute(mp, part.positions, sem::position, fmt::float3, 3);
+  add_attribute(mp, part.normals, sem::normal, fmt::float3, 3);
+  add_attribute(mp, part.texcoords, sem::texcoord0, fmt::float2, 2);
+  add_attribute(mp, part.colors, sem::color0, fmt::float4, 4);
+  add_attribute(mp, part.tangents, sem::tangent, fmt::float4, 4);
+  add_attribute(mp, part.joints0, sem::joints0, fmt::uint16x4, 4);
+  add_attribute(mp, part.weights0, sem::weights0, fmt::float4, 4);
+  set_indices(mp, part.indices);
 
   return mp;
 }

@@ -48,6 +48,10 @@ public:
     std::shared_ptr<std::vector<uint16_t>> joints0;
     std::shared_ptr<std::vector<float>>    weights0;
 
+    // The vertices of the triangles, when some are shared between corners.
+    // Null: three vertices per triangle, in order.
+    std::shared_ptr<std::vector<uint32_t>> indices;
+
     uint32_t vertex_count{0};
 
     // Index into FbxParser::m_materials. -1 = no material assigned.
