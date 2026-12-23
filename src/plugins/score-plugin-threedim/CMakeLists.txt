@@ -160,6 +160,7 @@ add_library(
   Threedim/LiveLink/NativeScene.cpp
   Threedim/FbxParser.hpp
   Threedim/FbxParser.cpp
+  Threedim/MeshBuffers.hpp
   Threedim/GltfParser.hpp
   Threedim/GltfParser.cpp
   Threedim/MorphTargets.hpp
@@ -414,10 +415,12 @@ target_include_directories(
   PRIVATE
     "${3RDPARTY_FOLDER}/ufbx")
 
-# The decoders of EXT_meshopt_compression, without the mesh optimizers.
+# The decoders of EXT_meshopt_compression, and the search for the vertices that
+# are the same, without the mesh optimizers.
 add_library(score_meshopt STATIC
   "${3RDPARTY_FOLDER}/meshoptimizer/src/allocator.cpp"
   "${3RDPARTY_FOLDER}/meshoptimizer/src/indexcodec.cpp"
+  "${3RDPARTY_FOLDER}/meshoptimizer/src/indexgenerator.cpp"
   "${3RDPARTY_FOLDER}/meshoptimizer/src/vertexcodec.cpp"
   "${3RDPARTY_FOLDER}/meshoptimizer/src/vertexfilter.cpp")
 target_include_directories(

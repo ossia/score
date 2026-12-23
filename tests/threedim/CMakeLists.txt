@@ -649,7 +649,7 @@ target_compile_definitions(test_threedim_gltf_shared_mesh PRIVATE
 # FBX: nodes instancing one geometry share its mesh_primitive stable_id, and
 # FBX node TRS animation is imported and drives AnimationPlayer.
 get_target_property(_fbx_threedim_type score_plugin_threedim TYPE)
-set(_fbx_libs ${QT_PREFIX}::Gui)
+set(_fbx_libs score_meshopt ${QT_PREFIX}::Gui)
 if(NOT _fbx_threedim_type STREQUAL "STATIC_LIBRARY")
   add_library(threedim_test_ufbx STATIC "${SCORE_ROOT_SOURCE_DIR}/3rdparty/ufbx/ufbx.c")
   set_target_properties(threedim_test_ufbx PROPERTIES
