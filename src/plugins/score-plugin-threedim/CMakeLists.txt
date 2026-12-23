@@ -161,6 +161,8 @@ add_library(
   Threedim/FbxParser.hpp
   Threedim/FbxParser.cpp
   Threedim/MeshBuffers.hpp
+  Threedim/AssetFolder.hpp
+  Threedim/AssetImages.hpp
   Threedim/GltfParser.hpp
   Threedim/GltfParser.cpp
   Threedim/MorphTargets.hpp

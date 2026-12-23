@@ -42,6 +42,8 @@
 
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
+
 #include <score_test/ForkProbe.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -1432,4 +1434,138 @@ TEST_CASE("Corners are one vertex only when all of their attributes are the same
   for(int i = 0; i < 18; i++)
     distinct[i] = float(i);
   CHECK(run(distinct, normals, uvs, colors, weights, joints) == 6u);
+}
+
+namespace
+{
+// A 4 x 4 DXT5 image: red, its alpha between these two, the second one only for
+// a texel of the first row.
+std::string red_dds(int alpha, int other)
+{
+  std::string s = "DDS ";
+  for(uint32_t v : {124u, 0x1007u, 4u, 4u, 0u, 0u, 0u})
+    put(s, v);
+  s.append(44, '\0');
+  put(s, uint32_t(32));
+  put(s, uint32_t(4));
+  s += "DXT5";
+  s.append(20, '\0');
+  put(s, uint32_t(0x1000));
+  s.append(16, '\0');
+  put(s, uint64_t(alpha | other << 8 | 1 << 16));
+  put(s, uint32_t(0xF800F800));
+  put(s, uint32_t(0));
+  return s;
+}
+}
+
+TEST_CASE("FBX textures: found from the folder of the file, one source each, V up", "[fbx]")
+{
+  TempDir tmp;
+  fs::create_directories(tmp.dir / "tex");
+  fs::create_directories(tmp.dir / "models");
+  fs::create_directories(tmp.dir / "elsewhere");
+  tmp.write("tex/Red.dds", red_dds(255, 0));
+  tmp.write("tex/solid.dds", red_dds(255, 255));
+  tmp.write("tex/empty.dds", red_dds(0, 0));
+  tmp.write("tex/other.png", "not an image");
+  tmp.write("models/near.dds", red_dds(255, 0));
+  const auto elsewhere = tmp.write("elsewhere/far.dds", red_dds(255, 0));
+
+  // Two materials with a texture of the same file, and others with their own.
+  // The absolute paths are those of the machine that wrote the FBX, except for
+  // the last materials: a file elsewhere, and one found next to the FBX only.
+  std::string doc = ascii_tri_fbx;
+  const auto insert = [&](std::string_view before, const std::string& text) {
+    const auto at = doc.rfind(before);
+    REQUIRE(at != std::string::npos);
+    doc.insert(at, text);
+  };
+  std::string objects, links;
+  const std::string files[] = {"red.dds", "red.dds", "other.png", "solid.dds",
+                               "empty.dds", "", ""};
+  for(int i = 0; i < 7; i++)
+  {
+    const auto n = std::to_string(i);
+    const std::string& file = files[i];
+    const std::string absolute
+        = i == 6   ? "C:\\nowhere\\Near.dds"
+          : i == 5 ? std::string(elsewhere)
+                   : "C:\\nowhere\\tex\\" + file;
+    const std::string relative = i == 6   ? "..\\gone\\near.dds"
+                                 : i == 5 ? "..\\gone\\far.dds"
+                                          : "..\\tex\\" + file;
+    objects += "\tMaterial: 300" + n + ", \"Material::m" + n
+               + "\", \"\" {\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\t}\n"
+                 "\tTexture: 400" + n + ", \"Texture::t" + n
+               + "\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\t\tVersion: 202\n"
+                 "\t\tFileName: \"" + absolute
+               + "\"\n\t\tRelativeFilename: \"" + relative + "\"\n\t}\n";
+    links += "\tC: \"OO\",300" + n + ",2000\n\tC: \"OP\",400" + n + ",300" + n
+             + ", \"DiffuseColor\"\n";
+  }
+  insert("}\nConnections:", objects);
+  insert("}\n", links);
+  // Each material on a triangle of its own
+  const auto replace = [&](std::string_view what, std::string_view with) {
+    const auto at = doc.find(what);
+    REQUIRE(at != std::string::npos);
+    doc.replace(at, what.size(), with);
+  };
+  replace("PolygonVertexIndex: *3 {\n\t\t\ta: 0,1,-3", 
+          "PolygonVertexIndex: *21 {\n\t\t\ta: 0,1,-3,0,1,-3,0,1,-3,0,1,-3,0,1,-3,0,1,-3,0,1,-3");
+  replace("GeometryVersion: 124\n", R"(GeometryVersion: 124
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *7 {
+				a: 0,1,2,3,4,5,6
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+)");
+
+  const auto parser = load_fbx(tmp.write("models/textured.fbx", doc));
+  REQUIRE(parser);
+  REQUIRE(parser->m_raw_state);
+  REQUIRE(parser->m_raw_state->materials);
+  const auto& mats = *parser->m_raw_state->materials;
+  REQUIRE(mats.size() == 7u);
+  for(int i = 0; i < 5; i++)
+  {
+    const auto& t = mats[i]->base_color_texture;
+    REQUIRE(t.source);
+    CHECK(fs::exists(t.source->file_path));
+    CHECK(fs::weakly_canonical(t.source->file_path).parent_path()
+        == fs::weakly_canonical(tmp.dir / "tex"));
+    // The first row of an image is its top one, and V = 0 its bottom.
+    CHECK(t.uv_transform.offset[1] == 1.f);
+    CHECK(t.uv_transform.scale[1] == -1.f);
+    CHECK(t.uv_transform.scale[0] == 1.f);
+  }
+  CHECK(mats[0]->base_color_texture.source == mats[1]->base_color_texture.source);
+  CHECK(mats[0]->base_color_texture.source != mats[2]->base_color_texture.source);
+  CHECK(fs::equivalent(mats[5]->base_color_texture.source->file_path, elsewhere));
+  CHECK(fs::equivalent(
+      mats[6]->base_color_texture.source->file_path, tmp.dir / "models/near.dds"));
+  // The alpha of a DDS base colour is a cut-out, unless it says nothing.
+  CHECK(mats[0]->alpha == ossia::alpha_mode::mask);
+  CHECK(mats[3]->alpha == ossia::alpha_mode::opaque_);
+  CHECK(mats[4]->alpha == ossia::alpha_mode::opaque_);
+  CHECK(mats[2]->alpha == ossia::alpha_mode::opaque_);
+
+  // The DDS was given to the task pool.
+  const auto image
+      = score::gfx::takeDecodedTexture(*mats[0]->base_color_texture.source);
+  REQUIRE(image);
+  CHECK(image->pixelColor(1, 1) == QColor(255, 0, 0));
+  CHECK(!score::gfx::takeDecodedTexture(*mats[2]->base_color_texture.source));
 }
