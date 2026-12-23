@@ -1,6 +1,7 @@
 #include "MoveProcess.hpp"
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
@@ -83,6 +84,9 @@ static void moveProcess(
   {
     proc.setParent(&tgt);
     score::IDocument::changeObjectId(proc, new_id);
+
+    // The groups in the process may now be in others: before it plays again.
+    ctx.model<ScenarioDocumentModel>().updateSoloMutes();
 
     AddProcess(tgt, &proc);
   }

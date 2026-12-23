@@ -123,6 +123,9 @@ IntervalInspectorWidget::IntervalInspectorWidget(
       }
     });
 
+    connect(
+        &m_model, &IntervalModel::busChanged, busWidg, &QToolButton::setChecked);
+
     btnLayout->addWidget(busWidg);
   }
 
