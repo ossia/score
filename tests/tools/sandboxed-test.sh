@@ -59,6 +59,7 @@ exec bwrap \
   --setenv XDG_RUNTIME_DIR /run/user \
   --unsetenv XDG_CONFIG_HOME \
   --unsetenv XDG_DATA_HOME \
+  --unsetenv XDG_CACHE_HOME \
   --unsetenv SCORE_TEST_PROFILE \
   --setenv SCORE_TEST_SANDBOXED 1 \
   --die-with-parent \

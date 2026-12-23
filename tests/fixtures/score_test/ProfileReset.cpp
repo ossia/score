@@ -1,5 +1,5 @@
 // Linked into every test executable by score_add_test(): empties the settings
-// profile and the default library ctest gave this test (SCORE_TEST_PROFILE, cmake/ScoreTests.cmake)
+// profile, the cache and the default library ctest gave this test (SCORE_TEST_PROFILE, cmake/ScoreTests.cmake)
 // before main(), so that every run starts from the defaults. The variable is
 // then unset: the processes the test spawns share its profile.
 
@@ -28,7 +28,7 @@ struct profile_reset
     unsetenv("SCORE_TEST_PROFILE");
 #endif
 
-    for(const char* sub : {"config", "data", "library"})
+    for(const char* sub : {"config", "data", "library", "cache"})
     {
       std::error_code ec;
       std::filesystem::remove_all(profile / sub, ec);
