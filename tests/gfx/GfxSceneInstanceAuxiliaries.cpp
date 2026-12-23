@@ -6,12 +6,14 @@
 // (`instance_attribs`), the draw of each (`instance_draw_ids`) and the box of
 // each draw's mesh (`instance_bounds`, the prototype's for a group). The filter
 // keeps the instances right of a limit, packs their attributes and rewrites the
-// commands. "ENABLED_BY" names its switch: off, the geometry goes on as it came.
+// commands. "ENABLED_BY" names its switch: off, the geometry goes on as it came,
+// and what the filter writes into has no memory.
 //
 // The geometry is placed in pixels of the 64 x 64 target and counted: a quad
 // is 8 x 8.
 #include "GfxSceneSource.hpp"
 
+#include <Gfx/Graph/RenderedCSFNode.hpp>
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 
 #include <score_test/Gfx.hpp>
@@ -216,6 +218,8 @@ struct Result
   std::vector<bool> untouched;
   // The vertices of each mesh the raster has.
   std::vector<std::vector<int>> vertices;
+  // Bytes of the filter's write_only attributes.
+  std::vector<int64_t> bytes;
   // The auxiliaries of the first mesh are one buffer.
   bool sameBounds{};
 };
@@ -286,6 +290,9 @@ Result render(
       if(here)
         for(const auto& g : here->meshes)
           vertices.push_back(g.vertices);
+      for(auto& [rl, n] : p.isf(filter)->renderedNodes)
+        if(auto* csf = dynamic_cast<score::gfx::RenderedCSFNode*>(n))
+          r.bytes.push_back(csf->writeOnlyBytes());
       if(came)
       {
         const auto handle = [&](const char* name) -> void* {
@@ -346,6 +353,21 @@ TEST_CASE(
   require(r, api, 1);
   CHECK(r.lit == std::vector<int>{5 * 64});
   CHECK(r.untouched == std::vector<bool>{true});
+}
+
+TEST_CASE(
+    "ENABLED_BY: what the shader writes has memory while it is on",
+    "[gfx][scene][instances]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  // Off from the start; on; off, for a moment and for long; on again.
+  const auto r = render(
+      api, {{0, -0.1f}, {1, -0.1f}, {0, -0.1f}, {0, -0.1f, 310}, {1, -0.1f}});
+  require(r, api, 5);
+  CHECK(r.lit == std::vector<int>{5 * 64, 3 * 64, 5 * 64, 5 * 64, 3 * 64});
+  // One vec4 for each of the five instances, or for none.
+  CHECK(r.bytes == std::vector<int64_t>{16, 5 * 16, 5 * 16, 16, 5 * 16});
 }
 
 TEST_CASE(
@@ -479,4 +501,106 @@ TEST_CASE(
     require(r, api, 1);
     CHECK(r.lit == std::vector<int>{2 * 64});
   }
+}
+
+TEST_CASE("a write_only attribute is not filled from upstream", "[gfx][scene][instances]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  // The first step packs two of the group's four instances, and the lone quad's.
+  // The second one writes nothing and leaves all four drawn: the two others are
+  // where a new buffer's zeros put them, one over the other.
+  const auto r = render(api, {{1, -0.1f}, {1, -9.f}});
+  require(r, api, 2);
+  CHECK(r.lit == std::vector<int>{3 * 64, 4 * 64});
+}
+
+TEST_CASE(
+    "a write_only attribute is not written into the upstream's buffer",
+    "[gfx][scene][instances]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  // The first shader's positions are laid out as the second one reads them.
+  const auto shader = [](const char* attribute, const char* main) {
+    return std::string(R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "scene", "TYPE": "geometry", "VERTEX_COUNT": "6", "TOPOLOGY": "triangles",
+      "ATTRIBUTES": [ { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": ")")
+           + attribute + R"(" } ] } ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "MANUAL", "WORKGROUPS": [1, 1, 1] } } ]
+}*/
+)" + main;
+  };
+  constexpr const char* kQuad = R"(void main()
+{
+  const vec2 c[6] = vec2[](vec2(0, 0), vec2(1, 0), vec2(1, 1), vec2(0, 0), vec2(1, 1), vec2(0, 1));
+  for(int i = 0; i < 6; i++)
+    ISF_WRITE(scene, position)[i] = vec4(c[i] * 0.25, 0.5, 1.0);
+}
+)";
+  const auto generator = shader("write_only", kQuad);
+  auto filter = shader("write_only", R"(void main()
+{
+  for(int i = 0; i < 6; i++)
+    ISF_WRITE(scene, position)[i] = vec4(0.0);
+}
+)");
+  // A filter: without a count of its own, and with an input.
+  const std::string count = R"("VERTEX_COUNT": "6", )", list = R"("write_only" })";
+  filter.erase(filter.find(count), count.size());
+  filter.insert(
+      filter.find(list) + list.size(),
+      R"(, { "NAME": "before", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "read_only" })");
+  Result r;
+  QTemporaryDir dir;
+  const QString gen = writeText(dir, "generator.csf", generator);
+  const QString flt = writeText(dir, "filter.csf", filter);
+  const QString vs = writeText(dir, "instances.vert", kVertex);
+  const QString fs = writeText(dir, "instances.frag", kFragment);
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int g = p.addCsf(gen), f = p.addCsf(flt);
+    const int direct = p.addRaster(vs, fs), filtered = p.addRaster(vs, fs);
+    if(g < 0 || f < 0 || direct < 0 || filtered < 0)
+    {
+      r.err = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(p.geometryOut(g, 0), p.geometryIn(f, 0));
+    p.wire(p.geometryOut(f, 0), p.geometryIn(filtered, 0));
+    p.wire(p.geometryOut(g, 0), p.geometryIn(direct, 0));
+    // One output: each has renderers, and buffers, of its own.
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(filtered, 0), p.sinkInput(sink));
+    p.wire(p.imageOut(direct, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    const auto* up = received(*p.isf(direct));
+    const auto* down = received(*p.isf(filtered));
+    const auto buffer = [](const ossia::mesh_list* l) -> void* {
+      if(!l || l->meshes.empty() || l->meshes[0].buffers.empty())
+        return nullptr;
+      auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&l->meshes[0].buffers[0].data);
+      return gpu ? gpu->handle : nullptr;
+    };
+    r.untouched.push_back(buffer(up) && buffer(down) && buffer(up) != buffer(down));
+    const auto img = p.readback(sink);
+    int lit = 0;
+    for(int y = 0; img.valid() && y < img.height; ++y)
+      for(int x = 0; x < img.width; ++x)
+        lit += img.at(x, y)[0] > 100;
+    r.lit.push_back(lit);
+  });
+  require(r, api, 1);
+  CHECK(r.untouched == std::vector<bool>{true});
+  // The upstream's quad: the filter's has no size.
+  CHECK(r.lit == std::vector<int>{64});
 }
