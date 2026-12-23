@@ -37,6 +37,10 @@ rr-depth-array-probe.fs	blank
 rr-depth-input.fs	blank
 rr-frameindex.fs	blank
 rr-input-buffer-count.fs	blank
+rr-input-persistent-buffer-manual.fs	novertex
+rr-input-persistent-buffer.fs	novertex
+rr-input-persistent-image-manual.fs	novertex
+rr-input-persistent-image.fs	novertex
 rr-missing-vertex-input.fs	blank
 rr-msaa-edge-samples1.fs	novertex
 rr-msaa-edge-samples4.fs	novertex

@@ -1258,6 +1258,22 @@ void bindUpstreamBuffers(
   (void)ubo_srb_changed;
 }
 
+// The bindings may be those of a pass that copies an output to its consumer,
+// which samples a texture where the shader has its storage image.
+static void replaceStorageImage(
+    QRhiShaderResourceBindings& srb, int binding, QRhiTexture* texture)
+{
+  const auto isImage = [&](const QRhiShaderResourceBinding& b) {
+    const auto& d = *reinterpret_cast<const QRhiShaderResourceBinding::Data*>(&b);
+    return d.binding == binding
+           && (d.type == QRhiShaderResourceBinding::ImageLoad
+               || d.type == QRhiShaderResourceBinding::ImageStore
+               || d.type == QRhiShaderResourceBinding::ImageLoadStore);
+  };
+  if(std::any_of(srb.cbeginBindings(), srb.cendBindings(), isImage))
+    replaceTexture(srb, binding, texture);
+}
+
 void bindUpstreamImagesFromGeometry(
     GraphicsStorageResources& store, const ossia::geometry& geometry,
     QRhiShaderResourceBindings* srb)
@@ -1305,7 +1321,7 @@ void bindUpstreamImagesFromGeometry(
     // idempotence). Pairs with the m_passes-per-pass loop in
     // RenderedRawRasterPipelineNode::update.
     if(srb)
-      replaceTexture(*srb, e.binding, e.texture);
+      replaceStorageImage(*srb, e.binding, e.texture);
   }
 }
 
@@ -1510,7 +1526,8 @@ void bindUpstreamBuffersFromGeometry(
 void swapPersistentSSBOsState(GraphicsStorageResources& store)
 {
   for(auto& e : store.ssbos)
-    if(e.persistent && e.buffer && e.prev)
+    // A buffer borrowed from a producer is no half of a pair of this node's.
+    if(e.persistent && e.owned && e.buffer && e.prev)
       std::swap(e.buffer, e.prev);
   for(auto& e : store.images)
     if(e.persistent && e.texture && e.prev)
@@ -1531,8 +1548,8 @@ void reapplyStorageBindings(
   {
     if(!e.persistent || !e.texture || !e.prev)
       continue;
-    replaceTexture(srb, e.binding, e.texture);
-    replaceTexture(srb, e.prev_binding, e.prev);
+    replaceStorageImage(srb, e.binding, e.texture);
+    replaceStorageImage(srb, e.prev_binding, e.prev);
   }
   // No trailing srb.create() — the replace*() helpers use updateResources()
   // which already refreshes the backend descriptor state. A create() here
