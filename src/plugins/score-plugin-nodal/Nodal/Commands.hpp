@@ -1,7 +1,7 @@
 #pragma once
-#include <score_plugin_nodal_export.h>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
@@ -16,6 +16,7 @@
 #include <score/tools/IdentifierGeneration.hpp>
 
 #include <score_plugin_deviceexplorer_export.h>
+#include <score_plugin_nodal_export.h>
 
 namespace Nodal
 {
@@ -72,12 +73,18 @@ private:
   Id<Process::ProcessModel> m_id;
   QByteArray m_block;
   Dataflow::SerializedCables m_cables;
-  std::vector<std::pair<int32_t, Path<Scenario::IntervalModel>>> m_buses;
+  Scenario::SavedBuses m_buses;
 };
 
 class RemoveNodes final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), RemoveNodes, "Remove nodes")
+public:
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    const Scenario::SoloMuteScope solos{ctx};
+    AggregateCommand::undo(ctx);
+  }
 };
 
 class ReplaceAllNodes final : public score::Command
@@ -97,7 +104,6 @@ private:
   Path<Nodal::Model> m_path;
   QByteArray m_old_block, m_new_block;
   Dataflow::SerializedCables m_old_cables, m_new_cables;
-  std::vector<std::pair<int32_t, Path<Scenario::IntervalModel>>> m_buses;
 };
 
 //! Adds copied processes, with the cables between them, as nodes: the copy of

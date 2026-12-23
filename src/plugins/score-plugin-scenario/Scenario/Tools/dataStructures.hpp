@@ -8,6 +8,7 @@ needed
 #include <Process/TimeValue.hpp>
 
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -47,7 +48,7 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT IntervalSaveData
   std::vector<QByteArray> processes;
   std::vector<QByteArray> racks;
   //! The groups in these processes, see Scenario::saveBuses
-  std::vector<std::pair<int32_t, Path<IntervalModel>>> buses;
+  SavedBuses buses;
 };
 
 struct IntervalProperties : public IntervalSaveData

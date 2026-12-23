@@ -3,6 +3,7 @@
 #include <Scenario/Commands/Interval/SetRigidity.hpp>
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 #include <Scenario/Commands/TimeSync/SplitTimeSync.hpp>
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -57,7 +58,7 @@ private:
   std::vector<std::pair<Id<IntervalModel>, QByteArray>> m_removedIntervals;
   std::vector<SetRigidity> m_cmds_set_rigidity;
   Dataflow::SerializedCables m_cables;
-  std::vector<std::pair<int32_t, Path<IntervalModel>>> m_buses;
+  SavedBuses m_buses;
 };
 }
 }

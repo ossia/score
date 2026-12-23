@@ -186,6 +186,7 @@ RemoveSelection::RemoveSelection(const Scenario::ProcessModel& scenar, Selection
 
 void RemoveSelection::undo(const score::DocumentContext& ctx) const
 {
+  const SoloMuteScope solos{ctx, &m_buses};
   auto& scenar = m_path.find(ctx);
   // First instantiate everything
 

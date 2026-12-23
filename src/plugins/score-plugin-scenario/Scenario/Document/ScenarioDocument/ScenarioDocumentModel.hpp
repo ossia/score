@@ -2,6 +2,7 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 #include <Scenario/Instantiations.hpp>
 
 #include <score/model/path/Path.hpp>
@@ -64,6 +65,10 @@ public:
   //! a soloed bus, as soon as one bus is soloed.
   void updateSoloMutes();
 
+  //! Mutes an interval that is about to play if it is a silenced bus which the
+  //! running undo has recreated but not made a bus again yet.
+  void silenceRestored(IntervalModel& itv) const;
+
   std::vector<const IntervalModel*> busIntervals;
 
   void busesChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, busesChanged)
@@ -71,20 +76,16 @@ public:
   const score::DocumentContext& context() const noexcept { return m_context; }
 
 private:
+  friend class SoloMuteScope;
   void init();
   const score::DocumentContext& m_context;
   BaseScenario* m_baseScenario{};
   std::vector<QByteArray> m_savedCables;
   rapidjson::Document m_savedCablesJson;
+
+  const SavedBuses* m_restoredBuses{};
+  int m_soloMuteScopes{};
+  bool m_soloMutesChanged{};
 };
 
-//! Buses and their places in busIntervals.
-using SavedBuses = std::vector<std::pair<int32_t, Path<IntervalModel>>>;
-
-//! The buses in these objects, for a command that removes them.
-SCORE_PLUGIN_SCENARIO_EXPORT SavedBuses
-saveBuses(const QObjectList& objs, const score::DocumentContext& ctx);
-//! Once the objects are back.
-SCORE_PLUGIN_SCENARIO_EXPORT void
-restoreBuses(const SavedBuses& buses, const score::DocumentContext& ctx);
 }

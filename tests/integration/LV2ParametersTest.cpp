@@ -793,7 +793,7 @@ TEST_CASE(
     disp.submit(new Process::SetControlValue{amount, 0.75f});
     disp.submit(new Process::SetControlValue{name, std::string("since")});
     CHECK(spin_until([&] { return probe.all_have(P::Text, "since"); }));
-    disp.submit(new Scenario::Command::LoadPreset{fx, preset});
+    disp.submit(new Scenario::Command::LoadPreset{fx, preset, doc->context()});
     CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
     CHECK(spin_until([&] { return probe.all_have(P::Text, "edited"); }));
     stack.undo();

@@ -28,6 +28,8 @@
 
 #include <wobjectimpl.h>
 
+#include <utility>
+
 W_OBJECT_IMPL(Scenario::ScenarioDocumentModel)
 
 namespace Scenario
@@ -248,6 +250,12 @@ bool ScenarioDocumentModel::closing() const noexcept
 
 void ScenarioDocumentModel::updateSoloMutes()
 {
+  if(m_soloMuteScopes > 0)
+  {
+    m_soloMutesChanged = true;
+    return;
+  }
+
   ossia::small_vector<const IntervalModel*, 8> soloed;
   for(auto bus : busIntervals)
     if(bus->soloed())
@@ -266,22 +274,55 @@ void ScenarioDocumentModel::updateSoloMutes()
   }
 }
 
+void ScenarioDocumentModel::silenceRestored(IntervalModel& itv) const
+{
+  if(!m_restoredBuses)
+    return;
+
+  for(const auto& bus : *m_restoredBuses)
+  {
+    if(bus.removed && bus.silenced && bus.path.try_find(m_context) == &itv)
+    {
+      itv.setSoloMuted(true);
+      return;
+    }
+  }
+}
+
+SoloMuteScope::SoloMuteScope(
+    const score::DocumentContext& ctx, const SavedBuses* restored)
+    : m_doc{ctx.model<ScenarioDocumentModel>()}
+    , m_outer{m_doc.m_restoredBuses}
+{
+  m_doc.m_soloMuteScopes++;
+  if(restored)
+    m_doc.m_restoredBuses = restored;
+}
+
+SoloMuteScope::~SoloMuteScope()
+{
+  m_doc.m_restoredBuses = m_outer;
+  if(--m_doc.m_soloMuteScopes == 0 && std::exchange(m_doc.m_soloMutesChanged, false))
+    m_doc.updateSoloMutes();
+}
+
 SavedBuses saveBuses(const QObjectList& objs, const score::DocumentContext& ctx)
 {
   const auto& buses = ctx.model<ScenarioDocumentModel>().busIntervals;
+  const auto inside = [&objs](const IntervalModel* bus) {
+    for(const QObject* o = bus; o; o = o->parent())
+      if(objs.contains(o))
+        return true;
+    return false;
+  };
+  if(objs.empty() || ossia::none_of(buses, inside))
+    return {};
+
   SavedBuses saved;
   saved.reserve(buses.size());
-  bool any = false;
   for(auto bus : buses)
-  {
-    bool inside = false;
-    for(const QObject* o = bus; o && !inside; o = o->parent())
-      inside = objs.contains(o);
-    saved.emplace_back(inside, *bus);
-    any |= inside;
-  }
-  if(!any)
-    saved.clear();
+    saved.push_back(
+        {.path = *bus, .removed = inside(bus), .silenced = bus->soloMuted()});
   return saved;
 }
 
@@ -291,7 +332,7 @@ void restoreBuses(const SavedBuses& buses, const score::DocumentContext& ctx)
   // After the bus that came before it: another command of the same macro may
   // not have put its own back yet.
   int index = 0;
-  for(const auto& [removed, path] : buses)
+  for(const auto& [path, removed, silenced] : buses)
   {
     auto itv = path.try_find(ctx);
     if(!itv)

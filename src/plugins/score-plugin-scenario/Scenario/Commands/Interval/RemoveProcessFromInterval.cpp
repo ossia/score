@@ -50,6 +50,7 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
 
 void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
 {
+  const SoloMuteScope solos{ctx, &m_buses};
   auto& interval = m_path.find(ctx);
   DataStream::Deserializer s{m_serializedProcessData};
   auto& fact = ctx.app.interfaces<Process::ProcessFactoryList>();
