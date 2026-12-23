@@ -168,6 +168,7 @@ public:
       m_matrix->editName(i);
     else
       m_matrix->setCurrentBus(i);
+    m_matrix->showRoutes(i);
   }
 
 protected:

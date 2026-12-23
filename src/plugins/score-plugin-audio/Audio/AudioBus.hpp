@@ -22,6 +22,9 @@ inline constexpr std::string_view cueBus = "/out/cue";
 SCORE_PLUGIN_AUDIO_EXPORT
 bool isCue(const State::Address& addr);
 
+//! Sound cards have up to 1024 channels.
+inline constexpr int max_bus_channels = 1024;
+
 //! In a mapping, a channel that goes to none of the card's.
 inline constexpr int unrouted = -1;
 
