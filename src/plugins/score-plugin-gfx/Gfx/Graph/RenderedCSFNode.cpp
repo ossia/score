@@ -35,6 +35,8 @@
 
 #include <boost/algorithm/string/replace.hpp>
 
+#include <ctre.hpp>
+
 #include <QRegularExpression>
 
 #include <limits>
@@ -1479,8 +1481,8 @@ RenderedCSFNode::processUBOBinding(QRhiBuffer* ubo) const noexcept
   constexpr auto stage = QRhiShaderResourceBinding::ComputeStage;
   if(hasRepeats())
     return QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-        1, stage, ubo, sizeof(ProcessUBO));
-  return QRhiShaderResourceBinding::uniformBuffer(1, stage, ubo);
+        m_uboBinding + 1, stage, ubo, sizeof(ProcessUBO));
+  return QRhiShaderResourceBinding::uniformBuffer(m_uboBinding + 1, stage, ubo);
 }
 
 // More dispatches than this in one frame is a count gone wrong, not an
@@ -5305,6 +5307,48 @@ void RenderedCSFNode::rebuildComputePipelines(RenderList& renderer)
     p->deleteLater();
 }
 
+// The bindings the storage images take: one each, two with a previous frame.
+static int storageImageBindingCount(const isf::descriptor& desc) noexcept
+{
+  int count = 0;
+  for(const auto& input : desc.inputs)
+  {
+    if(auto* img = ossia::get_if<isf::csf_image_input>(&input.data))
+      count += img->persistent ? 2 : 1;
+    else if(auto* geo = ossia::get_if<isf::geometry_input>(&input.data))
+      for(const auto& atx : geo->auxiliary_textures)
+        if(atx.is_storage)
+          count++;
+  }
+  return count;
+}
+
+// libisf numbers the uniform blocks first, then the storage images. OpenGL
+// binds an image to the unit of its number and may have only 8 units, while
+// the blocks can have any number: `source` with the images from 0 and the
+// blocks after them. Every other binding keeps its number.
+static QString storageImagesFirst(const QString& source, int blocks, int images)
+{
+  const std::u16string_view text{
+      reinterpret_cast<const char16_t*>(source.utf16()), std::size_t(source.size())};
+  QString out;
+  out.reserve(source.size() + 16);
+  qsizetype copied = 0;
+  for(auto m : ctre::search_all<"\\blayout\\s*\\([^)]*?\\bbinding\\s*=\\s*([0-9]+)">(text))
+  {
+    const auto digits = m.get<1>().to_view();
+    const int number = QStringView{digits}.toInt();
+    if(number >= blocks + images)
+      continue;
+    const qsizetype at = digits.data() - text.data();
+    out += QStringView{source}.mid(copied, at - copied);
+    out += QString::number(number < blocks ? number + images : number - blocks);
+    copied = at + qsizetype(digits.size());
+  }
+  out += QStringView{source}.mid(copied);
+  return out;
+}
+
 static int nextFreeBinding(const QString& source)
 {
   static const QRegularExpression binding{QStringLiteral(R"(\bbinding\s*=\s*(\d+))")};
@@ -5334,6 +5378,12 @@ bool RenderedCSFNode::compileComputePipelines(
     {
       out.spec = columnSpecialization();
       out.source = specializeColumns(out.source, out.spec);
+    }
+    if(const int images = storageImageBindingCount(n.m_descriptor);
+       images > 0 && rhi.backend() == QRhi::OpenGLES2)
+    {
+      out.source = storageImagesFirst(out.source, m_materialUBO ? 3 : 2, images);
+      m_uboBinding = images;
     }
     warnStorageImageUnits(rhi, "CSF", {&out.source});
 
@@ -5536,34 +5586,28 @@ void RenderedCSFNode::buildComputeSrbBindings(
         aliased_buffers.insert(buf);
   }
 
-  // Binding 0: Renderer UBO (part of ProcessUBO in defaultUniforms)
+  // Binding 0: Renderer UBO (part of ProcessUBO in defaultUniforms). On OpenGL
+  // the three UBOs come after the storage images (storageImagesFirst).
   bindings.append(QRhiShaderResourceBinding::uniformBuffer(
-      0, QRhiShaderResourceBinding::ComputeStage, &renderer.outputUBO()));
+      m_uboBinding, QRhiShaderResourceBinding::ComputeStage, &renderer.outputUBO()));
 
   // Binding 1: Process UBO (time, passIndex, etc.)
   // Per-pass: actual pointer is patched by each caller after this returns.
   bindings.append(
       QRhiShaderResourceBinding::uniformBuffer(
-          1, QRhiShaderResourceBinding::ComputeStage, nullptr));
+          m_uboBinding + 1, QRhiShaderResourceBinding::ComputeStage, nullptr));
 
   // Binding 2: Material UBO (custom inputs)
   int bindingIndex = 2;
   if(m_materialUBO)
   {
     bindings.append(QRhiShaderResourceBinding::uniformBuffer(
-        bindingIndex++, QRhiShaderResourceBinding::ComputeStage, m_materialUBO));
+        m_uboBinding + bindingIndex++, QRhiShaderResourceBinding::ComputeStage,
+        m_materialUBO));
   }
 
-  int imageBindingIndex = bindingIndex;
-  for(const auto& input : n.m_descriptor.inputs)
-  {
-    if(auto* img = ossia::get_if<isf::csf_image_input>(&input.data))
-      bindingIndex += img->persistent ? 2 : 1;
-    else if(auto* geo = ossia::get_if<isf::geometry_input>(&input.data))
-      for(const auto& atx : geo->auxiliary_textures)
-        if(atx.is_storage)
-          bindingIndex++;
-  }
+  int imageBindingIndex = m_uboBinding > 0 ? 0 : bindingIndex;
+  bindingIndex += storageImageBindingCount(n.m_descriptor);
 
   int input_port_index = 0;
   int input_image_index = 0;
@@ -8720,7 +8764,7 @@ void RenderedCSFNode::runGeometryPasses(
     const auto setShaderResources = [&] {
       if(repeats)
       {
-        const QRhiCommandBuffer::DynamicOffset offset{1, uboOffset};
+        const QRhiCommandBuffer::DynamicOffset offset{m_uboBinding + 1, uboOffset};
         commands.setShaderResources(pass.srb, 1, &offset);
       }
       else
