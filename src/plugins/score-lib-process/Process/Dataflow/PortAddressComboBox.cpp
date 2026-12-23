@@ -17,6 +17,7 @@
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node.hpp>
+#include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 
 #include <QDragEnterEvent>
@@ -163,6 +164,20 @@ listPortAddresses(Device::DeviceList& devices, PortType type, bool inlet)
   return out;
 }
 
+bool acceptsAudioAddress(
+    Device::DeviceList& devices, const State::Address& address, bool inlet)
+{
+  auto dev = devices.findDevice(address.device);
+  auto ossia_dev = dev ? dev->getDevice() : nullptr;
+  if(!ossia_dev)
+    return true;
+  auto node = ossia::net::find_node(
+      ossia_dev->get_root_node(), '/' + address.path.join('/').toStdString());
+  auto p = node ? node->get_parameter() : nullptr;
+  return !p || p->get_type() != ossia::parameter_type::AUDIO
+         || audioMatches(*node, *p, inlet);
+}
+
 PortAddressComboBox::PortAddressComboBox(
     Device::DeviceList& devices, PortType type, bool inlet, QWidget* parent)
     : QComboBox{parent}
@@ -297,11 +312,16 @@ void PortAddressComboBox::dragEnterEvent(QDragEnterEvent* event)
 
 void PortAddressComboBox::dropEvent(QDropEvent* event)
 {
+  const auto accepts = [this](const State::AddressAccessor& addr) {
+    return m_type != PortType::Audio || !m_devices
+           || acceptsAudioAddress(*m_devices, addr.address, m_inlet);
+  };
   auto& mime = *event->mimeData();
   if(mime.hasFormat(score::mime::nodelist()))
   {
     Mime<Device::FreeNodeList>::Deserializer des{mime};
-    if(auto res = Device::addressOfDroppedNodes(des.deserialize(), m_address))
+    if(auto res = Device::addressOfDroppedNodes(des.deserialize(), m_address);
+       res && accepts(res->address))
       commit(std::move(res->address));
     event->acceptProposedAction();
   }
@@ -309,7 +329,7 @@ void PortAddressComboBox::dropEvent(QDropEvent* event)
   {
     Mime<State::MessageList>::Deserializer des{mime};
     auto ml = des.deserialize();
-    if(!ml.empty())
+    if(!ml.empty() && accepts(ml.front().address))
       commit(ml.front().address);
     event->acceptProposedAction();
   }

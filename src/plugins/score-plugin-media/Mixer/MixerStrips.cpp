@@ -1,5 +1,7 @@
 #include "MixerStrips.hpp"
 
+#include <State/MessageListSerialization.hpp>
+
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -20,6 +22,7 @@
 #include <score/model/Skin.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <ossia/audio/audio_parameter.hpp>
@@ -27,13 +30,16 @@
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/dataspace/gain.hpp>
 
+#include <QApplication>
 #include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
+#include <QDrag>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSignalBlocker>
@@ -42,6 +48,7 @@
 #include <QVBoxLayout>
 
 #include <cmath>
+
 #include <functional>
 #include <utility>
 
@@ -519,6 +526,40 @@ void StripTitle::setColor(const QColor& c)
     m_color = c;
     update();
   }
+}
+
+void StripTitle::mousePressEvent(QMouseEvent* e)
+{
+  m_pressed = e->button() == Qt::LeftButton;
+  m_pressedAt = e->position().toPoint();
+  QAbstractButton::mousePressEvent(e);
+}
+
+void StripTitle::mouseReleaseEvent(QMouseEvent* e)
+{
+  m_pressed = false;
+  QAbstractButton::mouseReleaseEvent(e);
+}
+
+void StripTitle::mouseMoveEvent(QMouseEvent* e)
+{
+  // The button is not down any more once the mouse is out of it.
+  if(!dragData || !m_pressed
+     || (e->position().toPoint() - m_pressedAt).manhattanLength()
+            < QApplication::startDragDistance())
+  {
+    QAbstractButton::mouseMoveEvent(e);
+    return;
+  }
+  m_pressed = false;
+  setDown(false);
+  auto data = dragData();
+  if(!data)
+    return;
+  auto drag = new QDrag{this};
+  drag->setMimeData(data);
+  score::CursorTheme::instance().setDragCursors(*drag);
+  drag->exec(Qt::CopyAction);
 }
 
 void StripTitle::mouseDoubleClickEvent(QMouseEvent* e)
@@ -1025,14 +1066,28 @@ PortStrip::PortStrip(
   const bool cue = Audio::isCue(address);
   score::setHelp(
       m_title, address.toString(),
-      cue ? tr("%1\nThe metronome and the count-in play here. Double-click to show it in "
-               "the device explorer.")
-                .arg(address.toString())
-          : tr("%1\nDouble-click to show it in the device explorer.")
-                .arg(address.toString()));
+      (cue ? tr("%1\nThe metronome and the count-in play here. Drag it to an inlet or "
+                "an "
+                "outlet to use it there, double-click to show it in the device "
+                "explorer.")
+           : tr("%1\nDrag it to an inlet or an outlet to use it there, double-click to "
+                "show it in the device explorer."))
+          .arg(address.toString()));
   m_title->doubleClicked = [this] {
     if(m_param)
       Audio::revealPort(m_context, Audio::portAddress(*m_param));
+  };
+  m_title->dragData = [this]() -> QMimeData* {
+    if(!m_param)
+      return nullptr;
+    State::Message message;
+    message.address = State::AddressAccessor{Audio::portAddress(*m_param)};
+    message.value = float(m_param->gain());
+
+    auto data = new QMimeData;
+    Mime<State::MessageList>::Serializer s{*data};
+    s.serialize({message});
+    return data;
   };
   // No controls: the meter and the fader take their room.
   m_controls->hide();
