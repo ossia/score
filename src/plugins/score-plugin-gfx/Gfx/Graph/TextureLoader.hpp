@@ -49,6 +49,13 @@ SCORE_PLUGIN_GFX_EXPORT
 std::optional<DecodedImage> decodeImageFromMemory(
     const QByteArray& bytes, const QString& mime_hint);
 
+//! Whether the alpha channel of an image file is the shape of what it shows, for
+//! the formats of which the materials do not tell. False when an alpha test
+//! would keep everything, or nothing: many images have an alpha channel that is
+//! all opaque, or left at zero.
+SCORE_PLUGIN_GFX_EXPORT
+bool imageIsCutOut(const QString& path);
+
 // Colour-bleed a straight-alpha RGBA8888 image whose alpha is coverage (a
 // cutout or blended base colour): the RGB under every alpha-0 texel is
 // replaced by the colour of the covered texels around it, alpha untouched.

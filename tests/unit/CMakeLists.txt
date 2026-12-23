@@ -2451,6 +2451,15 @@ if(TARGET score_plugin_threedim)
     LIBS ${QT_PREFIX}::Gui)
 endif()
 
+# DDS images: blocks made by hand for every format, damaged files, and the
+# decoding of a scene's textures on the task pool. Pure CPU.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_dds_decoder
+    SOURCES DdsDecoderTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
 # --- RDMA playout probe (score-plugin-gfx) ----------------------------------
 # The gate that decides whether a GPU-direct output rung may engage. The vendor
 # DMA calls are injected, so the whole decision table -- including the peer that

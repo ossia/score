@@ -152,6 +152,9 @@
 	path = 3rdparty/csv2
 	url = https://github.com/jcelerier/csv2
 	branch = fix/field-start-quotes
+[submodule "3rdparty/bcdec"]
+	path = 3rdparty/bcdec
+	url = https://github.com/iOrange/bcdec
 [submodule "3rdparty/meshoptimizer"]
 	path = 3rdparty/meshoptimizer
 	url = https://github.com/zeux/meshoptimizer

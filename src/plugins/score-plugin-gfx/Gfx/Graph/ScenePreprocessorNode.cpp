@@ -15,8 +15,10 @@
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 #include <Gfx/Graph/SceneShadowLight.hpp>
 #include <Gfx/Graph/SceneTlasRequest.hpp>
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
 #include <Gfx/Graph/TextureLoader.hpp>
 
+#include <score/tools/SystemMemory.hpp>
 #include <score/gfx/Vulkan.hpp>
 // RtInstanceHistory, which the previous-frame instance array uses on every
 // backend; the header needs nothing of Vulkan.
@@ -6611,30 +6613,31 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(cache && src.content_hash != 0)
     {
       if(auto asset = cache->peek(src.content_hash); asset && !asset->image.isNull())
+      {
+        dropDecodedTexture(src);
         return asset->image;
+      }
     }
 
-    std::optional<DecodedImage> decoded;
-    if(src.embedded_data && !src.embedded_data->empty())
-    {
-      QByteArray bytes(
-          reinterpret_cast<const char*>(src.embedded_data->data()),
-          (qsizetype)src.embedded_data->size());
-      decoded = decodeImageFromMemory(
-          bytes, QString::fromStdString(src.mime_type));
-    }
-    else if(!src.file_path.empty())
-    {
-      decoded = decodeImageFromPath(QString::fromStdString(src.file_path));
-    }
-    if(decoded && !decoded->image.isNull())
+    auto taken = takeDecodedTexture(src);
+    QImage image = taken ? std::move(*taken) : decodeTexture(src);
+    if(!image.isNull())
     {
       // Stage into the cross-output decode cache so the next
       // RenderList / reload hits without re-decoding. Stage is
       // idempotent — same hash re-staged is a no-op.
       if(cache && src.content_hash != 0)
-        cache->stage(src.content_hash, decoded->image);
-      return decoded->image;
+      {
+        // Half of what the images decoded ahead can take: they would otherwise
+        // never have a place again once the cache holds that much.
+        static const std::size_t limit = [] {
+          const uint64_t memory = score::physicalMemory();
+          return std::size_t(memory > 0 ? memory / 16 : uint64_t(1) << 29);
+        }();
+        cache->stage(src.content_hash, image);
+        cache->trim(limit);
+      }
+      return image;
     }
     // Null, not a 1x1 white stand-in: both callers already skip on isNull,
     // and a sentinel that is a valid image cannot be told apart from a real
