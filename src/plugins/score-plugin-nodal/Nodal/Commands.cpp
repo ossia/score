@@ -73,6 +73,7 @@ ReplaceAllNodes::ReplaceAllNodes(const Model& p, const QByteArray& new_data)
   }
 
   m_old_cables = Dataflow::saveCables({const_cast<Nodal::Model*>(&p)}, ctx);
+  m_buses = Scenario::saveBuses({const_cast<Nodal::Model*>(&p)}, ctx);
 
   auto doc = readJson(new_data);
   JSONWriter wr{doc};
@@ -125,6 +126,7 @@ void ReplaceAllNodes::undo(const score::DocumentContext& ctx) const
 
   // Add back the old cables
   Dataflow::restoreCables(m_old_cables, ctx);
+  Scenario::restoreBuses(m_buses, ctx);
 }
 
 void ReplaceAllNodes::redo(const score::DocumentContext& ctx) const
@@ -159,12 +161,12 @@ void ReplaceAllNodes::redo(const score::DocumentContext& ctx) const
 
 void ReplaceAllNodes::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_old_block << m_new_block << m_old_cables << m_new_cables;
+  s << m_path << m_old_block << m_new_block << m_old_cables << m_new_cables << m_buses;
 }
 
 void ReplaceAllNodes::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_old_block >> m_new_block >> m_old_cables >> m_new_cables;
+  s >> m_path >> m_old_block >> m_new_block >> m_old_cables >> m_new_cables >> m_buses;
 }
 
 RemoveNode::RemoveNode(const Model& p, const Process::ProcessModel& n)
@@ -175,8 +177,9 @@ RemoveNode::RemoveNode(const Model& p, const Process::ProcessModel& n)
   DataStream::Serializer s1{&m_block};
   s1.readFrom(n);
 
-  m_cables = Dataflow::saveCables(
-      {const_cast<Process::ProcessModel*>(&n)}, score::IDocument::documentContext(p));
+  auto& ctx = score::IDocument::documentContext(p);
+  m_cables = Dataflow::saveCables({const_cast<Process::ProcessModel*>(&n)}, ctx);
+  m_buses = Scenario::saveBuses({const_cast<Process::ProcessModel*>(&n)}, ctx);
 }
 
 void RemoveNode::undo(const score::DocumentContext& ctx) const
@@ -190,6 +193,7 @@ void RemoveNode::undo(const score::DocumentContext& ctx) const
   proc.nodes.add(node);
 
   Dataflow::restoreCables(m_cables, ctx);
+  Scenario::restoreBuses(m_buses, ctx);
 }
 
 void RemoveNode::redo(const score::DocumentContext& ctx) const
@@ -205,12 +209,12 @@ void RemoveNode::redo(const score::DocumentContext& ctx) const
 
 void RemoveNode::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_id << m_block << m_cables;
+  s << m_path << m_id << m_block << m_cables << m_buses;
 }
 
 void RemoveNode::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_id >> m_block >> m_cables;
+  s >> m_path >> m_id >> m_block >> m_cables >> m_buses;
 }
 
 

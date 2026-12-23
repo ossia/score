@@ -38,7 +38,6 @@ protected:
 private:
   IntervalSaveData m_intervalSaveData;
   Dataflow::SerializedCables m_cables;
-  std::vector<Path<IntervalModel>> m_buses;
 };
 }
 }

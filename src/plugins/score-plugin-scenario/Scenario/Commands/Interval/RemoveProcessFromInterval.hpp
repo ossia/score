@@ -43,7 +43,7 @@ private:
   Id<Process::ProcessModel> m_processId;
   QByteArray m_serializedProcessData;
   Dataflow::SerializedCables m_cables;
-  std::vector<Path<IntervalModel>> m_buses;
+  std::vector<std::pair<int32_t, Path<IntervalModel>>> m_buses;
 
   Rack m_smallView;
   bool m_smallViewVisible{};

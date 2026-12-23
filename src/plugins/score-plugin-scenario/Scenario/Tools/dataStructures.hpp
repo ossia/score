@@ -46,6 +46,8 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT IntervalSaveData
   Path<IntervalModel> intervalPath;
   std::vector<QByteArray> processes;
   std::vector<QByteArray> racks;
+  //! The groups in these processes, see Scenario::saveBuses
+  std::vector<std::pair<int32_t, Path<IntervalModel>>> buses;
 };
 
 struct IntervalProperties : public IntervalSaveData

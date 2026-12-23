@@ -72,6 +72,7 @@ private:
   Id<Process::ProcessModel> m_id;
   QByteArray m_block;
   Dataflow::SerializedCables m_cables;
+  std::vector<std::pair<int32_t, Path<Scenario::IntervalModel>>> m_buses;
 };
 
 class RemoveNodes final : public score::AggregateCommand
@@ -96,6 +97,7 @@ private:
   Path<Nodal::Model> m_path;
   QByteArray m_old_block, m_new_block;
   Dataflow::SerializedCables m_old_cables, m_new_cables;
+  std::vector<std::pair<int32_t, Path<Scenario::IntervalModel>>> m_buses;
 };
 
 //! Adds copied processes, with the cables between them, as nodes: the copy of
