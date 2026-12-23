@@ -2496,7 +2496,7 @@ if(TARGET score_plugin_threedim)
     list(PREPEND _threedim_test_libs test_unit_threedim_3rdparty)
 
     score_plugin_hidden_sources(_threedim_hidden
-        "${_threedim_src}/AssetLoader.cpp"
+        "${_threedim_src}/AssetLoader.cpp" "${_threedim_src}/ObjScene.cpp"
         "${_threedim_src}/GltfParser.cpp" "${_threedim_src}/MorphTargets.cpp"
         "${_threedim_src}/FbxParser.cpp"
         "${_threedim_src}/TinyObj.cpp"
@@ -2569,6 +2569,18 @@ score_add_test(test_unit_threedim_loaders
     PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
     LIBS ${_threedim_test_libs} score_meshopt "${QT_PREFIX}::Gui")
   target_include_directories(test_unit_threedim_gltf_meshopt SYSTEM PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+
+  # Wavefront OBJ: shared vertices, the split by material, the .mtl files and
+  # their images. Same wiring as the loaders target above.
+  score_add_test(test_unit_threedim_obj_scene
+    SOURCES
+      ObjSceneTest.cpp
+      ${_threedim_hidden}
+    PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
+    LIBS ${_threedim_test_libs} "${QT_PREFIX}::Gui")
+  target_include_directories(test_unit_threedim_obj_scene SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
 

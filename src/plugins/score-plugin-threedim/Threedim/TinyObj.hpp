@@ -12,6 +12,15 @@
 #include <vector>
 
 #include <string_view>
+
+namespace tinyobj
+{
+struct attrib_t;
+struct shape_t;
+struct material_t;
+class MaterialReader;
+}
+
 namespace Threedim
 {
 using float_vec = boost::container::vector<float, ossia::pod_allocator<float>>;
@@ -39,6 +48,18 @@ struct mesh {
   bool points{};
   std::vector<extra_attribute> extras;
 };
+
+//! What tinyobjloader reads of an OBJ, its polygons cut in triangles. `mtl` is
+//! asked for the material files it names. False when it cannot be read.
+bool readObj(
+    std::string_view obj_data, tinyobj::MaterialReader& mtl, tinyobj::attrib_t& attrib,
+    std::vector<tinyobj::shape_t>& shapes, std::vector<tinyobj::material_t>& materials);
+
+//! One mesh per shape, three vertices per triangle, with their tangents. Empty
+//! when a face refers to a position that does not exist.
+std::vector<mesh> meshesFromObj(
+    const tinyobj::attrib_t& attrib, const std::vector<tinyobj::shape_t>& shapes,
+    float_vec& data);
 
 std::vector<mesh> ObjFromString(
     std::string_view obj_data

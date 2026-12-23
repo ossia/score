@@ -163,6 +163,8 @@ add_library(
   Threedim/MeshBuffers.hpp
   Threedim/AssetFolder.hpp
   Threedim/AssetImages.hpp
+  Threedim/ObjScene.hpp
+  Threedim/ObjScene.cpp
   Threedim/GltfParser.hpp
   Threedim/GltfParser.cpp
   Threedim/MorphTargets.hpp
@@ -416,6 +418,11 @@ target_include_directories(
   score_plugin_threedim SYSTEM
   PRIVATE
     "${3RDPARTY_FOLDER}/ufbx")
+
+# It defines TINYOBJLOADER_IMPLEMENTATION for a header with a #pragma once, which
+# another file of a unity build can include before it.
+set_source_files_properties(
+  Threedim/TinyObj.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 # The decoders of EXT_meshopt_compression, and the search for the vertices that
 # are the same, without the mesh optimizers.

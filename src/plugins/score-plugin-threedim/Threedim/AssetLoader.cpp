@@ -2,6 +2,7 @@
 
 #include "FbxParser.hpp"
 #include "GltfParser.hpp"
+#include "ObjScene.hpp"
 #include "Ply.hpp"
 #include "Vdb/SceneFromVolume.hpp"
 #include "PrimitiveCloud/FormatOverride.hpp"
@@ -171,15 +172,7 @@ std::shared_ptr<const ossia::scene_state> parseAsset(
   else if(hasSuffixCI(fname, "obj"))
   {
     dispatched = true;
-    Threedim::float_vec buf;
-    auto meshes = Threedim::ObjFromString(tv.bytes, buf);
-    if(!meshes.empty())
-    {
-      const QString label = QFileInfo(QString::fromStdString(std::string{fname}))
-                                .fileName();
-      loaded = Threedim::sceneStateFromMeshes(
-          std::move(meshes), std::move(buf), label.toStdString());
-    }
+    loaded = Threedim::sceneFromObj(tv.bytes, fname);
   }
   else if(hasSuffixCI(fname, "ply"))
   {

@@ -1738,7 +1738,7 @@ score_add_gfx_test(per_layer_depth GfxPerLayerDepth.cpp)
 if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
   set(_splat_3d "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
   score_plugin_hidden_sources(_splat_hidden
-      "${_splat_3d}/AssetLoader.cpp" "${_splat_3d}/GltfParser.cpp" "${_splat_3d}/MorphTargets.cpp"
+      "${_splat_3d}/AssetLoader.cpp" "${_splat_3d}/GltfParser.cpp" "${_splat_3d}/ObjScene.cpp" "${_splat_3d}/MorphTargets.cpp"
       "${_splat_3d}/FbxParser.cpp"   "${_splat_3d}/TinyObj.cpp"
       "${_splat_3d}/Ply.cpp"         "${_splat_3d}/VcgImporters.cpp"
       "${_splat_3d}/SceneFromMeshes.cpp"

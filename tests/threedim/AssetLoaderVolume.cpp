@@ -262,14 +262,15 @@ TEST_CASE("a file is parsed once for all that show it, and weighs what it decode
   REQUIRE(grids > std::filesystem::file_size(path));
   CHECK(one.bytes == grids);
 
-  // Not only volumes: at least the positions of the six corners.
+  // Not only volumes: the position and the normal of each corner of the
+  // two sides.
   QTemporaryDir tmp;
   REQUIRE(tmp.isValid());
   const std::string obj = QDir(tmp.path()).filePath("tri.obj").toStdString();
   std::ofstream(obj) << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nf 3 2 1\n";
   const auto mesh = Threedim::loadAssetFile(obj);
   REQUIRE(mesh.scene);
-  CHECK(mesh.bytes >= 6 * 3 * sizeof(float));
+  CHECK(mesh.bytes == 6 * (3 + 3) * sizeof(float));
 
   const auto missing = Threedim::loadAssetFile("/no/such/folder/smoke.vdb");
   CHECK_FALSE(missing.scene);
