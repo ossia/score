@@ -2297,6 +2297,19 @@ if(TARGET score AND TARGET score_plugin_js AND TARGET score_plugin_gfx AND NOT E
     TIMEOUT 300 RESOURCE_LOCK gpu LABELS "gui")
 endif()
 
+# What a cable brings to a control on the first tick is not replaced by the
+# value of the control.
+if(TARGET score AND TARGET score_plugin_js AND TARGET score_plugin_gfx AND TARGET score_plugin_threedim AND NOT EMSCRIPTEN)
+  score_add_test(test_integration_gfx_first_control_value
+    SOURCES GfxFirstControlValueTest.cpp
+    GUI
+    LIBS ${QT_PREFIX}::Gui ${QT_PREFIX}::Network)
+  target_compile_definitions(test_integration_gfx_first_control_value PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_gfx_first_control_value PROPERTIES
+    TIMEOUT 300 RUN_SERIAL TRUE LABELS "gui")
+endif()
+
 # A GPU Javascript scene is placed the same in an on-screen output window at
 # every device pixel ratio.
 if(TARGET score AND TARGET score_plugin_js AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)

@@ -40,6 +40,8 @@ struct exec_control
   ossia::value value{};
   ossia::value_port* port{};
   bool changed{};
+  //! Still the value that the execution started with, not one set since
+  bool initial{true};
 };
 
 using exec_controls = std::vector<std::shared_ptr<exec_control>>;
@@ -159,6 +161,8 @@ public:
   ossia::time_value m_last_flicks{};
   void run(const ossia::token_request& tk, ossia::exec_state_facade) noexcept override;
 
+  //! Puts the controls that changed in their ports, at the start of a tick.
+  void write_controls() noexcept;
   void link_cable_to_inlet(ossia::inlet* inlet, int inlet_i);
   using ossia::graph_node::m_inlets;
   using ossia::graph_node::m_outlets;
