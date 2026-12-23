@@ -211,6 +211,9 @@ private:
   std::string m_scheduleRefusal;
   //! Byte distance between two ProcessUBO slices.
   uint32_t m_uboStride{};
+  //! Binding of the renderer UBO; those of the process and the material follow.
+  //! 0, or on OpenGL the number of storage images, which come first there.
+  int m_uboBinding{0};
   bool hasRepeats() const noexcept;
   void buildSchedule();
   void ensureProcessUBOSlices(RenderList& renderer);
