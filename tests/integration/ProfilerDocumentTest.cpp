@@ -236,6 +236,10 @@ TEST_CASE(
         panel = p.widget();
     REQUIRE(panel);
 
+    // Its row of controls does not set the minimum width of the main window
+    CHECK(panel->minimumWidth() > 0);
+    CHECK(panel->minimumWidth() < panel->minimumSizeHint().width());
+
     // "Selected only", on and off, refreshes a hidden panel
     auto boxes = panel->findChildren<QCheckBox*>();
     REQUIRE(boxes.size() == 2);

@@ -589,6 +589,8 @@ ProfilerPanel::ProfilerPanel(const score::GUIApplicationContext& ctx)
     , m_widget{new QWidget}
 {
   m_widget->setLayout(new score::MarginLess<QVBoxLayout>);
+  // Its controls do not set the minimum width of the main window.
+  m_widget->setMinimumWidth(200);
   score::setHelp(
       m_widget,
       QObject::tr("Execution cost of each process: audio time per tick, render-thread "
