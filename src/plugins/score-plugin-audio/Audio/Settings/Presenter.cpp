@@ -27,6 +27,8 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   v.setRate(m.getRate());
   v.setBufferSize(m.getBufferSize());
   v.setAutoStereo(m.getAutoStereo());
+  v.setPreferStoredTempo(m.getPreferStoredTempo());
+  v.setPreferFilenameTempo(m.getPreferFilenameTempo());
   v.setLockMemory(m.getLockMemory());
 
   con(v, &View::DriverChanged, this, [this, &m, &v](auto val) {
@@ -55,6 +57,18 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
     }
   });
 
+  con(v, &View::PreferStoredTempoChanged, this, [this, &m](bool val) {
+    if(val != m.getPreferStoredTempo())
+      m_disp.submitDeferredCommand<SetModelPreferStoredTempo>(m, val);
+    else
+      m_disp.discardDeferred<SetModelPreferStoredTempo>();
+  });
+  con(v, &View::PreferFilenameTempoChanged, this, [this, &m](bool val) {
+    if(val != m.getPreferFilenameTempo())
+      m_disp.submitDeferredCommand<SetModelPreferFilenameTempo>(m, val);
+    else
+      m_disp.discardDeferred<SetModelPreferFilenameTempo>();
+  });
   // Back to the current value: a value queued before must not be applied.
   con(v, &View::BufferSizeChanged, this, [this, &m](auto val) {
     if(val != m.getBufferSize())

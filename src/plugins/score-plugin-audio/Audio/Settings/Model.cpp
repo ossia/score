@@ -40,6 +40,10 @@ SETTINGS_PARAMETER_IMPL(Rate){QStringLiteral("Audio/SamplingRate"), 44100};
 SETTINGS_PARAMETER_IMPL(DefaultIn){QStringLiteral("Audio/DefaultIn"), 2};
 SETTINGS_PARAMETER_IMPL(DefaultOut){QStringLiteral("Audio/DefaultOut"), 2};
 SETTINGS_PARAMETER_IMPL(AutoStereo){QStringLiteral("Audio/AutoStereo"), true};
+SETTINGS_PARAMETER_IMPL(PreferStoredTempo){
+    QStringLiteral("Audio/PreferStoredTempo"), false};
+SETTINGS_PARAMETER_IMPL(PreferFilenameTempo){
+    QStringLiteral("Audio/PreferFilenameTempo"), false};
 SETTINGS_PARAMETER_IMPL(AutoConnect){QStringLiteral("Audio/AutoConnect"), true};
 SETTINGS_PARAMETER_IMPL(LockMemory){QStringLiteral("Audio/LockMemory"), true};
 SETTINGS_PARAMETER_IMPL(JackTransport){
@@ -49,7 +53,8 @@ static auto list()
 {
   return std::tie(
       Rate, InputNames, OutputNames, CardIn, CardOut, BufferSize, DefaultIn, DefaultOut,
-      AutoStereo, AutoConnect, LockMemory, JackTransport, Driver);
+      AutoStereo, PreferStoredTempo, PreferFilenameTempo, AutoConnect, LockMemory,
+      JackTransport, Driver);
 }
 }
 
@@ -333,6 +338,8 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, CardOut)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, DefaultIn)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, DefaultOut)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, AutoStereo)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, PreferStoredTempo)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, PreferFilenameTempo)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, LockMemory)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, AutoConnect)
 SCORE_SETTINGS_PARAMETER_CPP(Audio::Settings::ExternalTransport, Model, JackTransport)

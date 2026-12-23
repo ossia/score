@@ -2888,6 +2888,11 @@ score_add_test(test_integration_note_drag_zoom
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
+score_add_test(test_integration_audio_tempo_preference
+  SOURCES AudioTempoPreferenceTest.cpp
+  GUI
+  PLUGINS score_plugin_audio score_plugin_engine)
+
 # The File control of a sound process: one undoable step with what the file brings.
 score_add_test(test_integration_sound_file_control
   SOURCES SoundFileControlTest.cpp
