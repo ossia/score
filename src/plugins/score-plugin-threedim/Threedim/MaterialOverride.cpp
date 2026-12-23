@@ -1,5 +1,7 @@
 #include "MaterialOverride.hpp"
 
+#include "AssetImages.hpp"
+
 #include <algorithm>
 #include <optional>
 
@@ -17,6 +19,10 @@ namespace
 void applyTextureOverride(
     ossia::texture_ref& dst, const halp::gpu_texture& src) noexcept
 {
+  // The images of these files are upside down for their texture coordinates; a
+  // live texture is not one of them.
+  if(dst.source && isVUp(*dst.source))
+    setVUp(dst);
   dst.source.reset();
   dst.texture.native_handle = src.handle;
   dst.texture.bindless_index = 0;
