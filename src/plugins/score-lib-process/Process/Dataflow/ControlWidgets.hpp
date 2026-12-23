@@ -48,6 +48,10 @@
 
 #include <score_lib_process_export.h>
 
+#include <memory>
+#include <optional>
+#include <utility>
+
 #include <verdigris>
 namespace Process
 {
@@ -879,6 +883,12 @@ struct Toggle
     QObject::connect(
         cb, &score::QGraphicsCheckBox::toggled, context,
         [=, &inlet, &ctx](bool toggled) {
+      // Back from what is played to what the document has: no edit
+      if(ossia::convert<bool>(inlet.value()) == toggled)
+      {
+        inlet.valueChanged(inlet.value());
+        return;
+      }
       ctx.dispatcher.submit<SetControlValue<Control_T>>(inlet, toggled);
       ctx.dispatcher.commit();
         });
@@ -886,6 +896,12 @@ struct Toggle
     QObject::connect(
         &inlet, &Control_T::valueChanged, cb,
         [cb](const ossia::value& val) { cb->setState(ossia::convert<bool>(val)); });
+    QObject::connect(
+        &inlet, &Control_T::executionValueChanged, cb,
+        [cb](const ossia::value& val) { cb->setState(ossia::convert<bool>(val)); });
+    QObject::connect(&inlet, &Control_T::executionReset, cb, [cb, &inlet] {
+      cb->setState(ossia::convert<bool>(inlet.value()));
+    });
 
     return cb;
   }
@@ -1105,7 +1121,12 @@ struct LineEdit
     sl->setPlainText(QString::fromStdString(ossia::convert<std::string>(inlet.value())));
 
     auto doc = sl->document();
+    // The text of the field when it is what is played and not the document's:
+    // showing it is no edit
+    auto played = std::make_shared<std::optional<QString>>();
     auto on_edit = [=, &inlet, &ctx] {
+      if(*played == doc->toPlainText())
+        return;
       auto cur_str = ossia::convert<std::string>(inlet.value());
       if(cur_str != doc->toPlainText().toStdString())
       {
@@ -1130,10 +1151,26 @@ struct LineEdit
           &score::ResizeableItem::childrenSizeChanged);
     }
 
-    QObject::connect(&inlet, &Control_T::valueChanged, sl, [=](const ossia::value& val) {
+    const auto show = [=](const ossia::value& val) {
       auto str = QString::fromStdString(ossia::convert<std::string>(val));
       if(str != doc->toPlainText())
         doc->setPlainText(str);
+    };
+    QObject::connect(&inlet, &Control_T::valueChanged, sl, [=](const ossia::value& val) {
+      played->reset();
+      show(val);
+    });
+    QObject::connect(
+        &inlet, &Control_T::executionValueChanged, sl, [=](const ossia::value& val) {
+      // Not under the cursor of who is writing in it
+      if(sl->hasFocus())
+        return;
+      *played = QString::fromStdString(ossia::convert<std::string>(val));
+      show(val);
+    });
+    QObject::connect(&inlet, &Control_T::executionReset, sl, [=, &inlet] {
+      if(std::exchange(*played, std::nullopt))
+        show(inlet.value());
     });
 
     return sl;
@@ -1374,6 +1411,9 @@ struct FileChooser
     set(slider.value());
 
     QObject::connect(&inlet, &Control_T::valueChanged, bt, set);
+    QObject::connect(&inlet, &Control_T::executionValueChanged, bt, set);
+    QObject::connect(
+        &inlet, &Control_T::executionReset, bt, [set, &inlet] { set(inlet.value()); });
 
     QObject::connect(
         bt, &score::QGraphicsTextButton::dropUnhandled, &inlet, [=](const QMimeData* m) {
