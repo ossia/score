@@ -3,6 +3,7 @@
 
 #include <QGraphicsItem>
 #include <QObject>
+#include <QString>
 
 #include <score_lib_base_export.h>
 
@@ -28,8 +29,16 @@ struct QGraphicsSliderBase : public QGraphicsItem
   void setRect(const QRectF& r);
   QRectF boundingRect() const override;
 
+  //! Drawn right after the value: " dB", "%"
+  void setSuffix(const QString& s)
+  {
+    m_suffix = s;
+    update();
+  }
+
   QRectF m_rect{defaultSliderSize};
   RightClickImpl* impl{};
+  QString m_suffix;
 };
 
 }

@@ -20,6 +20,11 @@ bool isVisibleWhenFolded(const Process::Port& port) noexcept
   return port.address() != State::AddressAccessor{};
 }
 
+bool isVisibleInBody(const Process::Port& port) noexcept
+{
+  return !port.hiddenInBody || isVisibleWhenFolded(port);
+}
+
 ControlPage
 nodeControlPage(int controlCount, int requestedPage, int gridOffset) noexcept
 {

@@ -137,9 +137,9 @@ DefaultEffectItem::PortsToDisplay DefaultEffectItem::computeDisplayedPorts() con
   if(!m_onlyUndisplayed)
   {
     for(Process::Inlet* e : m_effect.inlets())
-      controlCount += Process::isControlPort(*e);
+      controlCount += Process::isControlPort(*e) && Process::isVisibleInBody(*e);
     for(Process::Outlet* e : m_effect.outlets())
-      controlCount += Process::isControlPort(*e);
+      controlCount += Process::isControlPort(*e) && Process::isVisibleInBody(*e);
 
     // The leading non-control inlets are laid out in the same grid as the
     // controls unless there are enough of them for their own column: they take
@@ -163,6 +163,8 @@ DefaultEffectItem::PortsToDisplay DefaultEffectItem::computeDisplayedPorts() con
       return Process::isVisibleWhenFolded(p);
     if(!Process::isControlPort(p))
       return true;
+    if(!Process::isVisibleInBody(p))
+      return false;
     const int idx = controlIndex++;
     return idx >= res.page.first && idx < res.page.last;
   };
@@ -194,24 +196,22 @@ void DefaultEffectItem::updateDisplayedPorts()
   m_controlPage = ports.page;
   m_page = m_controlPage.page;
 
-  if(m_onlyUndisplayed)
-  {
-    // Only the folded display depends on how the controls are wired up.
-    const auto follow = [this](Process::Port& p) {
-      if(!Process::isControlPort(p))
-        return;
-      QObject::connect(
-          &p, &Process::Port::cablesChanged, this,
-          &DefaultEffectItem::onPortWiringChanged, Qt::UniqueConnection);
-      QObject::connect(
-          &p, &Process::Port::addressChanged, this,
-          &DefaultEffectItem::onPortWiringChanged, Qt::UniqueConnection);
-    };
-    for(Process::Inlet* e : m_effect.inlets())
-      follow(*e);
-    for(Process::Outlet* e : m_effect.outlets())
-      follow(*e);
-  }
+  // How the controls are wired up decides which ones the folded display shows,
+  // and, unfolded, whether those hidden in the body are.
+  const auto follow = [this](Process::Port& p) {
+    if(!Process::isControlPort(p) || !(m_onlyUndisplayed || p.hiddenInBody))
+      return;
+    QObject::connect(
+        &p, &Process::Port::cablesChanged, this, &DefaultEffectItem::onPortWiringChanged,
+        Qt::UniqueConnection);
+    QObject::connect(
+        &p, &Process::Port::addressChanged, this,
+        &DefaultEffectItem::onPortWiringChanged, Qt::UniqueConnection);
+  };
+  for(Process::Inlet* e : m_effect.inlets())
+    follow(*e);
+  for(Process::Outlet* e : m_effect.outlets())
+    follow(*e);
 }
 
 void DefaultEffectItem::onPortWiringChanged()

@@ -114,7 +114,7 @@ void QGraphicsLogSlider::paint(
 {
   DefaultGraphicsSliderImpl::paint(
       *this, score::Skin::instance(),
-      score::toNumber(ossia::normalized_to_log(min, max - min, value())), painter,
-      widget, option);
+      score::toNumber(ossia::normalized_to_log(min, max - min, value())) + m_suffix,
+      painter, widget, option);
 }
 }

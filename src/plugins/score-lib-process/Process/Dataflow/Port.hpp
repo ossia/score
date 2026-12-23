@@ -120,6 +120,10 @@ public:
   // Preset reloads match these by identity, not mutable name or row position.
   bool stableIdentity{};
   bool singleCable{};
+  //! A control its process asks to keep out of the node body: only the
+  //! inspector shows it, until it has a cable or an address. Declared by the
+  //! process when constructing/loading its ports; not saved.
+  bool hiddenInBody{};
 
   void addCable(const Process::Cable& c);
   void removeCable(const Path<Process::Cable>& c);
@@ -144,6 +148,12 @@ public:
   //! calling setUnit().
   virtual const State::Unit& unit() const noexcept;
   void setUnit(State::Unit u) noexcept;
+
+  //! Written after the value by the widgets that display it, separator
+  //! included: " dB", "%". Also for what no unit() stands for. Not serialized,
+  //! as the unit.
+  const QString& valueSuffix() const noexcept { return m_valueSuffix; }
+  void setValueSuffix(QString s) noexcept { m_valueSuffix = std::move(s); }
 
   virtual PortType type() const noexcept = 0;
 
@@ -208,6 +218,7 @@ protected:
   QString m_name;
   QString m_exposed;
   QString m_description;
+  QString m_valueSuffix;
   State::AddressAccessor m_address;
   State::Unit m_unit;
   bool m_scriptable{};

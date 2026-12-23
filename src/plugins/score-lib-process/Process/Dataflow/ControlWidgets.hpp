@@ -129,6 +129,7 @@ struct FloatControl
     auto sl = new score::ValueDoubleSlider{parent};
     sl->setOrientation(Qt::Horizontal);
     sl->setContentsMargins(0, 0, 0, 0);
+    initWidgetProperties(inlet, *sl);
     bindFloatDomain(inlet, inlet, *sl);
     sl->setValue(norm.to01(ossia::convert<double>(inlet.value())));
 
@@ -234,6 +235,7 @@ struct IntSlider
   {
     auto sl = new score::ValueSlider{parent};
     sl->setOrientation(Qt::Horizontal);
+    initWidgetProperties(inlet, *sl);
     bindIntDomain(inlet, inlet, *sl);
     sl->setValue(ossia::convert<int>(inlet.value()));
     sl->setContentsMargins(0, 0, 0, 0);

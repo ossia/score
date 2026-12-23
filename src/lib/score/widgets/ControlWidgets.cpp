@@ -204,7 +204,7 @@ ValueSlider::~ValueSlider() { }
 
 void ValueSlider::paintEvent(QPaintEvent* event)
 {
-  paintWithText(QString::number(value()));
+  paintWithText(QString::number(value()) + m_suffix);
 }
 
 double VolumeSlider::map(double v) const
@@ -228,7 +228,7 @@ ValueDoubleSlider::~ValueDoubleSlider() { }
 
 void ValueDoubleSlider::paintEvent(QPaintEvent* event)
 {
-  paintWithText(QString::number(map(value()), 'f', 3));
+  paintWithText(QString::number(map(value()), 'f', 3) + m_suffix);
 }
 
 ValueLogDoubleSlider::~ValueLogDoubleSlider() { }
