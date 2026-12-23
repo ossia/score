@@ -64,6 +64,7 @@ public:
   ~AudioDevice();
 
   void addNode(const Device::Node& n) override;
+  void addNodes(const Device::Node& parent) override;
   void addAddress(const Device::FullAddressSettings& settings) override;
 
   void updateAddress(
@@ -94,9 +95,11 @@ public:
   //! on the audio thread.
   void reportGains();
 
-  //! Whether a bus of that name can be made next to `edited`, or at the root
-  //! when it is empty. The name of `edited` itself is accepted.
-  bool acceptsBusName(const QString& name, const State::Address& edited = {}) const;
+  //! Whether a bus can have that name under `parentPath`: not the one of another
+  //! node, nor of a port of the card. `current` is the name it has already.
+  bool acceptsBusName(
+      const QString& name, const QStringList& parentPath = {},
+      const QString& current = {}) const;
 
   //! The whole device was rebuilt: every audio_parameter pointer is new.
   void changed() E_SIGNAL(SCORE_PLUGIN_AUDIO_EXPORT, changed)
@@ -111,6 +114,8 @@ private:
   void completeSettings(const State::Address& addr, ossia::net::node_base& node);
   //! Hands the ports to the audio callback, with `change`, between two ticks.
   void publishPorts(const std::function<void()>& change = {});
+  //! Runs f, which adds nodes, and publishes them all at once.
+  void batch(const std::function<void()>& f);
   Device::Node refresh() override;
   bool listen_impl(const State::Address& addr, bool b, bool report) override;
   std::vector<State::Address> listening() const override;
@@ -133,7 +138,12 @@ private:
   ossia::hash_map<QStringList, Device::FullAddressSettings, hash> m_customAddresses;
 
   //! The gains the explorer shows, as last reported to it.
-  ossia::hash_map<State::Address, float> m_reported;
+  struct Reported
+  {
+    ossia::audio_parameter* port{};
+    float gain{};
+  };
+  ossia::hash_map<State::Address, Reported> m_reported;
 
   //! What publishPorts was given while a subtree is added.
   std::vector<std::function<void()>> m_batched;

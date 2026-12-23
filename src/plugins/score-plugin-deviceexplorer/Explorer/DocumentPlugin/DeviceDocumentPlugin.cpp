@@ -272,10 +272,7 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
     // its namespace. Put them back in the device first.
     if(capas.canSerialize || !capas.canRefreshTree)
     {
-      for(auto& child : node)
-      {
-        newdev->addNode(child);
-      }
+      newdev->addNodes(node);
     }
 
     // Then show what the device actually has: for a device which explores a
@@ -433,10 +430,7 @@ DeviceDocumentPlugin::loadDeviceFromNode(const Device::Node& node)
     // We do not reload for devices such as LocalDevice.
     if(newdev->capabilities().canSerialize)
     {
-      for(auto& child : node)
-      {
-        newdev->addNode(child);
-      }
+      newdev->addNodes(node);
 
       // The nodes a newer version of the device has, that the document was
       // saved without.
@@ -484,10 +478,7 @@ void DeviceDocumentPlugin::setConnection(bool b)
 
         if(it != m_rootNode.cend())
         {
-          for(const auto& nodes : *it)
-          {
-            dev.addNode(nodes);
-          }
+          dev.addNodes(*it);
         }
         else
         {
