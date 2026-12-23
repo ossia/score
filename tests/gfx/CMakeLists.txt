@@ -880,7 +880,11 @@ endif()
 if(TARGET score_plugin_threedim)
   score_add_gfx_plugin_test(pbr_mesh_upstream_geometry
     SOURCES GfxPBRMeshUpstreamGeometry.cpp
-    HIDDEN "${_threedim}/PBRMesh.cpp" "${_threedim}/MaterialOverride.cpp"
+    HIDDEN
+      "${_threedim}/PBRMesh.cpp"
+      "${_threedim}/MaterialOverride.cpp"
+      "${_threedim}/PCLToGeometry.cpp"
+      "${_threedim}/BufferToGeometry2.cpp"
     PLUGINS score_plugin_threedim)
 endif()
 
@@ -1934,6 +1938,9 @@ endif()
 # ScenePreprocessorNode: default material after a pre-frame RenderList rebuild,
 # per-preprocessor environment, hidden scene nodes, exact cloud bucket sizes.
 score_add_gfx_test(scene_preprocessor_regressions GfxScenePreprocessorRegressions.cpp)
+# The points and lines of a scene are drawn in their own topology.
+score_add_gfx_test(scene_topologies GfxSceneTopologies.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_topologies)
 score_add_gfx_test(scene_library_shaders GfxSceneLibraryShaders.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_library_shaders)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)

@@ -107,14 +107,17 @@ struct Out
   std::map<std::string, std::string> refusal;
 };
 
+// One picture per scene, by name.
+using Steps
+    = std::vector<std::pair<std::string, std::shared_ptr<ossia::scene_state>>>;
+
 // scene -> preprocessor -> rts-table.rt -> sink.
-Out runTable(score::gfx::GraphicsApi api)
+Out runTable(score::gfx::GraphicsApi api, const Steps& steps)
 {
   Out out;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
-    const World world;
-    auto scene = std::make_unique<scene::StaticSceneNode>(world.three(0.f, 1));
+    auto scene = std::make_unique<scene::StaticSceneNode>(steps.front().second);
     auto* sceneNode = scene.get();
     const int sceneIdx = p.addNode(std::move(scene));
     const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
@@ -149,18 +152,12 @@ Out runTable(score::gfx::GraphicsApi api)
       out.refusal[name] = rtStats(*p.isf(node)).refusal;
     };
 
-    p.render(4);
-    grab("first");
-
-    // The triangle moves: transforms only, the preprocessor's fast path.
-    sceneNode->state = world.three(0.5f, 2);
-    p.render(3);
-    grab("moved");
-
-    // A draw is removed: the commands after it move up.
-    sceneNode->state = world.two(3);
-    p.render(3);
-    grab("removed");
+    for(const auto& [name, state] : steps)
+    {
+      sceneNode->state = state;
+      p.render(4);
+      grab(name);
+    }
   });
   return out;
 }
@@ -209,7 +206,15 @@ Out runRaster(score::gfx::GraphicsApi api)
 
 const Out& table()
 {
-  static const Out out = runTable(platform_backends().front());
+  static const Out out = [] {
+    const World world;
+    // The triangle moves: transforms only, the preprocessor's fast path. Then
+    // a draw is removed: the commands after it move up.
+    return runTable(
+        platform_backends().front(), {{"first", world.three(0.f, 1)},
+                                      {"moved", world.three(0.5f, 2)},
+                                      {"removed", world.two(3)}});
+  }();
   return out;
 }
 
@@ -386,6 +391,50 @@ TEST_CASE(
   CHECK(quad1.base_vertex == row(first, 2).base_vertex);
   checkFirstTriangle(removed, 0, world.triData);
   checkFirstTriangle(removed, 1, world.quadData);
+}
+
+TEST_CASE(
+    "scene_rt_draws: points and lines have a row and are in no top level structure",
+    "[gfx][rt][scene][table][topology][vulkan]")
+{
+  REQUIRE_FALSE(platform_backends().empty());
+  const World world;
+  // The vertices of the quad, as the points and the line strip of it: six
+  // indices each, two triangles if they were read as some.
+  const auto as = [&](ossia::primitive_topology t, uint64_t id) {
+    auto m = std::make_shared<ossia::mesh_component>(
+        *makeMesh(world.quadData, id, world.materialB));
+    m->primitives[0].topology = t;
+    return ossia::mesh_component_ptr(std::move(m));
+  };
+  const auto points = as(ossia::primitive_topology::points, 0x7AB1E03);
+  const auto strip = as(ossia::primitive_topology::line_strip, 0x7AB1E04);
+  const auto instances = instanceGroup(points, 2);
+  const Out& out = usable(runTable(
+      platform_backends().front(),
+      {{"first",
+        makeScene(
+            {{points, {-1.f, 0.f, 0.f}},
+             {world.quadMesh, {0.f, 0.f, 0.f}},
+             {strip, {1.f, 0.f, 0.f}},
+             {.at = {0.f, 1.f, 0.f}, .instances = instances}},
+            world.materials(), 1)}}));
+  if(!out.traced)
+    SKIP("the per-draw table is read back through a ray tracing pipeline, which this "
+         "run cannot make ("
+         << out.backend << ")");
+  const auto& img = image(out, "first");
+  // The triangles first, then the others, the instance groups last.
+  CHECK(row(img, 0).tlas_instance_base == 0);
+  checkFirstTriangle(img, 0, world.quadData);
+  for(int draw = 1; draw < 4; draw++)
+  {
+    INFO("draw " << draw);
+    const auto r = row(img, draw);
+    CHECK(r.index_count == 6);
+    CHECK(r.material_index != row(img, 0).material_index);
+    CHECK(r.tlas_instance_base == 0xFFFFFFFFu);
+  }
 }
 
 TEST_CASE(

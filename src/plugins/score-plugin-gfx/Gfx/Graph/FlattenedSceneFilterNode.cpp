@@ -1,4 +1,5 @@
 #include <Gfx/Graph/FlattenedSceneFilterNode.hpp>
+#include <Gfx/Graph/GeometryTopology.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderList.hpp>
 
@@ -92,12 +93,19 @@ ossia::geometry_spec filterFlattenedScene(
   for(const auto& g : in.meshes->meshes)
   {
     std::size_t keyCount = 0;
-    const uint32_t* keys = perDrawMode ? drawFilterKeys(g, keyCount) : nullptr;
+    const auto topologies = drawTopologies(g);
+    const bool byTopology = (mode == 10 || mode == 11)
+                            && topologies.size() == g.cpu_draw_commands.size();
+    const uint32_t* keys
+        = perDrawMode || byTopology ? drawFilterKeys(g, keyCount) : nullptr;
     if(keys && keyCount == g.cpu_draw_commands.size())
     {
       std::vector<uint32_t> kept;
       for(std::size_t c = 0; c < keyCount; c++)
-        if(drawPredicate(keys[2 * c], keys[2 * c + 1], mode, matchU, matchStrHash))
+        if(byTopology
+               ? (topologies[c] == matchU) == (mode == 10)
+               : drawPredicate(
+                     keys[2 * c], keys[2 * c + 1], mode, matchU, matchStrHash))
           kept.push_back((uint32_t)c);
       if(kept.empty())
         continue;
@@ -131,6 +139,19 @@ ossia::geometry_spec filterFlattenedScene(
             sub[2 * k] = keys[2 * kept[k]];
             sub[2 * k + 1] = keys[2 * kept[k] + 1];
           }
+          it->buffer = (int)f.buffers.size();
+          it->byte_offset = 0;
+          it->byte_size = bytes;
+          f.buffers.push_back(
+              {.data = ossia::geometry::cpu_buffer{
+                   std::shared_ptr<void>(sub, sub.get()), bytes}});
+        }
+        else if(it->name == "draw_topologies" && topologies.size() == keyCount)
+        {
+          const int64_t bytes = int64_t(kept.size() * sizeof(uint32_t));
+          auto sub = std::shared_ptr<uint32_t[]>(new uint32_t[kept.size()]);
+          for(std::size_t k = 0; k < kept.size(); k++)
+            sub[k] = topologies[kept[k]];
           it->buffer = (int)f.buffers.size();
           it->byte_offset = 0;
           it->byte_size = bytes;

@@ -1407,6 +1407,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     uint32_t vertex_count{};
     uint32_t instance_count{};
     uint32_t inst_slot_base{};
+    // A triangle list. Points, lines and strips are in no top level structure
+    // and in no emitter table.
+    bool triangles{true};
     float model[16]{};
     int skin_index{-1};
     // A skinned draw whose vertices are posed on the GPU for the rays: its
@@ -2627,7 +2630,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // rays that are aimed at them, and the paths, find them).
   static bool emitterDraw(const RtDrawInfo& rd) noexcept
   {
-    if(rd.index_count < 3)
+    if(rd.index_count < 3 || !rd.triangles)
       return false;
     return !rd.instance_group
            || (rd.instance_count > 0 && rd.tlas_instance != 0xFFFFFFFFu);
@@ -3649,6 +3652,36 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     return {!widen || rhi.isFeatureSupported(QRhi::Compute), widen};
   }
 
+  // The order fs.draws are emitted in: the walk order when they are all
+  // triangle lists (empty). Otherwise the draws that are not blended are
+  // grouped by topology, triangle lists first, so that points and lines are a
+  // few runs of commands; the blended ones, last, keep their order.
+  std::vector<uint32_t> m_emissionOrder;
+  const std::vector<uint32_t>& emissionOrder(const std::vector<DrawCall>& draws)
+  {
+    const auto topology = [&](const DrawCall& dc) {
+      return dc.mesh ? uint32_t(dc.mesh->topology) : uint32_t(ossia::geometry::triangles);
+    };
+    auto& order = m_emissionOrder;
+    order.clear();
+    if(std::ranges::all_of(draws, [&](const DrawCall& dc) {
+         return topology(dc) == ossia::geometry::triangles;
+       }))
+      return order;
+    order.resize(draws.size());
+    std::iota(order.begin(), order.end(), 0u);
+    const auto blended = std::ranges::find_if(order, [&](uint32_t i) {
+      return draws[i].material
+             && draws[i].material->alpha == ossia::alpha_mode::blend;
+    });
+    static_assert(ossia::geometry::triangles == 0);
+    // Not std::stable_sort, which allocates: this runs in every frame.
+    std::sort(order.begin(), blended, [&](uint32_t a, uint32_t b) {
+      return std::pair{topology(draws[a]), a} < std::pair{topology(draws[b]), b};
+    });
+    return order;
+  }
+
   // Mesh-deterministic subset of emitDraw's skip predicate: a draw is dropped
   // when the mesh has no usable positions, or has indices that can be neither
   // read on the CPU nor copied on the GPU.
@@ -3965,6 +3998,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     const auto buf = [](const void* p) { return uint64_t(reinterpret_cast<uintptr_t>(p)); };
     fp.push_back(prim_id);
     fp.push_back((uint64_t(uint32_t(proto.vertices)) << 32) | uint32_t(proto.indices));
+    fp.push_back(uint64_t(proto.topology));
     for(const auto sem :
         {ossia::attribute_semantic::position, ossia::attribute_semantic::normal,
          ossia::attribute_semantic::texcoord0, ossia::attribute_semantic::tangent,
@@ -4680,11 +4714,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         uint32_t baseInstance;
       };
       std::vector<IndirectCmd> indirectCmds;
+      // The topology of each command, and whether one is not a triangle list.
+      std::vector<uint32_t> topologies;
+      bool mixedTopologies{};
     } acc;
 
     acc.perDraws.reserve(std::max(m_lastDrawCount, fs.draws.size()));
     acc.perDrawBounds.reserve(std::max(m_lastDrawCount, fs.draws.size()));
     acc.indirectCmds.reserve(std::max(m_lastDrawCount, fs.draws.size()));
+    acc.topologies.reserve(std::max(m_lastDrawCount, fs.draws.size()));
 
     // Concat offsets for joint matrices across every skeleton in this flatten:
     // skinJointOffsets[k] = sum of joint counts for skins < k. Stamped into
@@ -5167,6 +5205,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           (int32_t)slab->vertex_slot.offset,
           slot_cursor};
       acc.indirectCmds.push_back(cmd);
+      const bool triangles = mesh->topology == ossia::geometry::triangles;
+      acc.topologies.push_back(uint32_t(mesh->topology));
+      acc.mixedTopologies |= !triangles;
       if(m_rtWanted)
       {
         RtDrawInfo rd;
@@ -5175,6 +5216,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         rd.first_index = slab->index_slot.offset;
         rd.base_vertex = slab->vertex_slot.offset;
         rd.index_count = drawIndexCount;
+        rd.triangles = triangles;
         rd.vertex_count = (uint32_t)vc;
         rd.instance_count = instanceCount;
         rd.inst_slot_base = slot_cursor;
@@ -5186,7 +5228,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         rd.index_copy = indexCopy;
         m_rtDraws.push_back(rd);
         rtMaterials.push_back(materialPtr);
-        if(m_rtEmittersWanted && sceneEmittedLuminance(materialPtr) > 0.f)
+        if(m_rtEmittersWanted && triangles && sceneEmittedLuminance(materialPtr) > 0.f)
         {
           // A slab made in this rebuild holds a mesh the table was not made
           // from. Otherwise the table of the mesh, once made, stands.
@@ -5229,8 +5271,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     uint32_t blendCmdEnd = 0;
     m_drawCmds.assign(fs.draws.size(), kCmdSkipped);
     m_instanceCmds.assign(fs.instances.size(), kCmdSkipped);
-    for(std::size_t i = 0; i < fs.draws.size(); ++i)
+    const auto& order = emissionOrder(fs.draws);
+    for(std::size_t k = 0; k < fs.draws.size(); ++k)
     {
+      const std::size_t i = order.empty() ? k : order[k];
       const auto& dc = fs.draws[i];
       const uint32_t cmd = emitDraw(
           dc.mesh, dc.stable_id, dc.worldTransform, dc.material.get(),
@@ -5405,14 +5449,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // written on the GPU, where their transforms are.
         if(rd.instance_group)
         {
-          if(rd.index_count >= 3 && rd.instance_count > 0
+          if(rd.index_count >= 3 && rd.triangles && rd.instance_count > 0
              && uint64_t(instances) + rd.instance_count < 0xFFFFFFFFull)
           {
             rd.tlas_instance = instances;
             instances += rd.instance_count;
           }
         }
-        else if(rd.index_count >= 3)
+        else if(rd.index_count >= 3 && rd.triangles)
         {
           rd.tlas_instance = instances++;
           const uint32_t skeleton = acc.perDraws[c].skeleton_offset;
@@ -6681,6 +6725,25 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       g.buffers.push_back(
           {.data = ossia::geometry::cpu_buffer{
                std::shared_ptr<void>(keys, keys.get()), bytes}});
+    }
+
+    // Points, lines and strips are commands of this same batch, which reads
+    // their per_draws, materials and instances like any other. The topology of
+    // each command says how to draw it: rasters draw the runs of each topology
+    // with a pipeline of its own, ray tracing leaves out what is not a triangle
+    // list. CPU-only, in step with the command list, and there only when some
+    // draw is not a triangle list.
+    if(acc.mixedTopologies)
+    {
+      const auto list
+          = std::make_shared<std::vector<uint32_t>>(std::move(acc.topologies));
+      const int64_t bytes = int64_t(list->size() * sizeof(uint32_t));
+      g.auxiliary.push_back(
+          {.name = "draw_topologies", .buffer = (int)g.buffers.size(),
+           .byte_offset = 0, .byte_size = bytes});
+      g.buffers.push_back(
+          {.data = ossia::geometry::cpu_buffer{
+               std::shared_ptr<void>(list, list->data()), bytes}});
     }
 
     auto meshes = std::make_shared<ossia::mesh_list>();
@@ -8922,8 +8985,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // writes a moved draw's matrices over its own cmd after draws that
       // emit nothing, which the mesh fingerprint does not see, were reordered.
       std::vector<uint32_t> freshDrawCmds(fs.draws.size(), kCmdSkipped);
-      for(std::size_t di = 0; di < fs.draws.size(); ++di)
+      const auto& order = emissionOrder(fs.draws);
+      for(std::size_t k = 0; k < fs.draws.size(); ++k)
       {
+        const std::size_t di = order.empty() ? k : order[k];
         const auto& dc = fs.draws[di];
         // Mirror emitDraw's skip predicate exactly: a draw with
         // no usable positions, or with unusable indices, is dropped by
@@ -9071,6 +9136,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                   ? (uint64_t(freshPerDraws[cmd].tag_hash) << 32)
                         | uint64_t(freshPerDraws[cmd].material_index)
                   : 0u);
+          if(mesh.topology != ossia::geometry::triangles)
+            freshMeshFingerprint.push_back(uint64_t(mesh.topology));
           // One entry per GPU source: its QRhiBuffer*, 0 when the
           // attribute is CPU-sourced or missing, then for a buffer its
           // offset, stride and format. A swap from CPU to GPU sourcing or
