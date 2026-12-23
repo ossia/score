@@ -89,6 +89,7 @@ syn-rr-chain-mrt.fs	blank
 syn-rrp-image-input.fs	blank
 syn-scene-gpu-color-uv1.fs	blank
 syn-scene-inst-packed.fs	blank
+syn-scene-motion.fs	blank
 syn-scene-pbrmesh-material.fs	blank
 syn-scene-perdraw-solid.fs	blank
 syn-scene-perdraw.fs	blank
