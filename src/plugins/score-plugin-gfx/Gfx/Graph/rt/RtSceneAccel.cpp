@@ -508,8 +508,11 @@ bool RtBlasCache::prepare(
       continue;
     }
     Stamp stamp;
-    stamp.base_vertex = mesh.base_vertex;
-    stamp.first_index = mesh.first_index;
+    stamp.serial = mesh.serial;
+    if(mesh.serial == 0 || mesh.positions)
+      stamp.base_vertex = mesh.base_vertex;
+    if(mesh.serial == 0)
+      stamp.first_index = mesh.first_index;
     stamp.vertex_count = mesh.vertex_count;
     stamp.index_count = mesh.index_count;
     // 0: built once. 1: its positions move, its triangles do not: refitted.
