@@ -93,6 +93,9 @@ enum ProcessFlags : int64_t
   //! not in the interval holding it. Per-type flag.
   HoldsProcesses = SCORE_FLAG(23),
 
+  //! Execution publishes loop edits atomically with the material they refer to.
+  OwnsLoopUpdates = SCORE_FLAG(24),
+
   // clang-format off
   SupportsLasting = SupportsTemporal | TimeIndependent,
   ExternalEffect  = SupportsTemporal | TimeIndependent | RequiresCustomData | ControlSurface,

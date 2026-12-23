@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <Process/Execution/LoopUpdates.hpp>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
@@ -605,21 +606,7 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
           });
       });
 
-      // Looping
-      oproc->set_loops(proc.loops());
-      con(proc, &Process::ProcessModel::loopsChanged, this,
-          [qex_ptr = weak_exec, p = oproc](bool b) {
-        if(auto qex = qex_ptr.lock())
-          qex->enqueue([p, b] { p->set_loops(b); });
-      });
-
-      oproc->set_loop_duration(system().time(proc.loopDuration()));
-      con(proc, &Process::ProcessModel::loopDurationChanged, this,
-          [ctx_ptr = system().weakSelf(), p = oproc](TimeVal t) {
-        if(auto ctx = ctx_ptr.lock())
-          ctx->executionQueue.enqueue(
-              [p, t = ctx->time(t)] { p->set_loop_duration(t); });
-      });
+      setupLoopUpdates(proc, oproc, ctx, this);
 
       // The process's own mute; its box's is applied by the interval.
       if(proc.muted())
@@ -628,13 +615,6 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
           [qex_ptr = weak_exec, p = oproc](bool b) {
         if(auto qex = qex_ptr.lock())
           qex->enqueue([p, b] { p->mute(b); });
-      });
-
-      oproc->set_start_offset(system().time(proc.startOffset()));
-      con(proc, &Process::ProcessModel::startOffsetChanged, this,
-          [ctx_ptr = system().weakSelf(), p = oproc](TimeVal t) {
-        if(auto ctx = ctx_ptr.lock())
-          ctx->executionQueue.enqueue([p, t = ctx->time(t)] { p->set_start_offset(t); });
       });
 
       // Audio propagation
