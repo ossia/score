@@ -8,6 +8,7 @@
 #include <Process/Process.hpp>
 
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -18,10 +19,10 @@
 
 #include <QDebug>
 
+#include <score_plugin_scenario_export.h>
+
 #include <algorithm>
 #include <vector>
-
-#include <score_plugin_scenario_export.h>
 
 namespace Scenario::Command
 {
@@ -60,17 +61,22 @@ class LoadPreset final : public score::Command
       Scenario::Command::CommandFactoryName(), LoadPreset, "Load a preset")
 
 public:
-  LoadPreset(const Process::ProcessModel& obj, Process::Preset newval)
+  LoadPreset(
+      const Process::ProcessModel& obj, Process::Preset newval,
+      const score::DocumentContext& ctx)
       : m_path{obj}
       , m_old{obj.savePreset()}
       , m_new{std::move(newval)}
+      , m_buses{saveBuses({const_cast<Process::ProcessModel*>(&obj)}, ctx)}
   {
   }
 
 private:
   void undo(const score::DocumentContext& ctx) const final override
   {
+    const SoloMuteScope solos{ctx, &m_buses};
     load(m_path.find(ctx), m_old);
+    restoreBuses(m_buses, ctx);
   }
 
   void redo(const score::DocumentContext& ctx) const final override
@@ -93,16 +99,17 @@ private:
 
   void serializeImpl(DataStreamInput& stream) const final override
   {
-    stream << m_path << m_old << m_new;
+    stream << m_path << m_old << m_new << m_buses;
   }
   void deserializeImpl(DataStreamOutput& stream) final override
   {
-    stream >> m_path >> m_old >> m_new;
+    stream >> m_path >> m_old >> m_new >> m_buses;
   }
 
   Path<Process::ProcessModel> m_path;
   Process::Preset m_old;
   Process::Preset m_new;
+  SavedBuses m_buses;
 };
 
 // Note: see ScriptEditCommand.hpp which is very similar!
@@ -120,6 +127,7 @@ public:
       , m_old{model.savePreset()}
       , m_new{std::move(newval)}
       , m_oldName{model.metadata()}
+      , m_buses{saveBuses({const_cast<Process::ProcessModel*>(&model)}, ctx)}
   {
     m_oldCables
         = Dataflow::saveCables({const_cast<Process::ProcessModel*>(&model)}, ctx);
@@ -135,6 +143,7 @@ public:
 private:
   void undo(const score::DocumentContext& ctx) const final override
   {
+    const SoloMuteScope solos{ctx, &m_buses};
     auto& cmt = m_path.find(ctx);
     // Remove all the cables that could have been added during
     // the creation
@@ -166,6 +175,7 @@ private:
     cmt.inletsChanged();
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
+    restoreBuses(m_buses, ctx);
   }
 
   void redo(const score::DocumentContext& ctx) const final override
@@ -196,18 +206,19 @@ private:
   void serializeImpl(DataStreamInput& stream) const final override
   {
     stream << m_path << m_old << m_new << m_oldInlets << m_oldOutlets << m_oldCables
-           << m_oldName.name << m_oldName.label << m_oldName.touched;
+           << m_oldName.name << m_oldName.label << m_oldName.touched << m_buses;
   }
   void deserializeImpl(DataStreamOutput& stream) final override
   {
     stream >> m_path >> m_old >> m_new >> m_oldInlets >> m_oldOutlets >> m_oldCables
-        >> m_oldName.name >> m_oldName.label >> m_oldName.touched;
+        >> m_oldName.name >> m_oldName.label >> m_oldName.touched >> m_buses;
   }
 
   Path<Process::ProcessModel> m_path;
   Process::Preset m_old;
   Process::Preset m_new;
   Process::SavedName m_oldName;
+  SavedBuses m_buses;
 
   std::vector<Dataflow::SavedPort> m_oldInlets, m_oldOutlets;
 
@@ -233,7 +244,7 @@ public:
     if(obj.presetChangesPorts(newval))
       return new LoadPresetWithCablesBackup{obj, std::move(newval), ctx};
     else
-      return new LoadPreset{obj, std::move(newval)};
+      return new LoadPreset{obj, std::move(newval), ctx};
   }
 };
 }

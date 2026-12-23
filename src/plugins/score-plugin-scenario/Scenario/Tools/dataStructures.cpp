@@ -63,6 +63,8 @@ IntervalSaveData::IntervalSaveData(
 
 void IntervalSaveData::reload(Scenario::IntervalModel& interval) const
 {
+  const SoloMuteScope solos{score::IDocument::documentContext(interval), &buses};
+
   auto& comps = score::AppComponents();
   auto& procsfactories = comps.interfaces<Process::ProcessFactoryList>();
   for(auto& sourceproc : processes)

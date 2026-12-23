@@ -87,6 +87,8 @@ public:
       const score::DocumentContext& ctx, Scenario::ProcessModel& scenario,
       ProcessScaleMethod&& scaleMethod, const ElementsProperties& propsToUpdate)
   {
+    const SoloMuteScope solos{ctx};
+
     // update each affected timesyncs with old values
     for(auto it = propsToUpdate.timesyncs.cbegin(); it != propsToUpdate.timesyncs.cend();
         ++it)
