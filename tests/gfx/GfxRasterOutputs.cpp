@@ -393,7 +393,8 @@ TEST_CASE(
   const auto api = GENERATE(from_range(platform_backends()));
   const auto fan = GENERATE(Fan::Inputs, Fan::Consumers, Fan::Sinks);
   const auto [file, passes] = GENERATE(
-      std::pair{"counted.fs", 1}, std::pair{"counted-manual.fs", 3});
+      std::pair{"counted.fs", 1}, std::pair{"counted-manual.fs", 3},
+      std::pair{"counted-persistent.fs", 1});
   CAPTURE(backend_name(api), name(fan), file);
 
   std::vector<std::vector<std::pair<int, int>>> frames;

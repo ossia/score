@@ -3668,6 +3668,17 @@ void RenderedRawRasterPipelineNode::update(
     });
   }
 
+  // The same for the PERSISTENT storage INPUTS.
+  if(firstUpdateOfFrame && n.standardUBO.frameIndex >= 1
+     && (ossia::any_of(m_storage.ssbos, [](const auto& e) { return e.persistent; })
+         || ossia::any_of(m_storage.images, [](const auto& e) { return e.persistent; })))
+  {
+    swapPersistentSSBOsState(m_storage);
+    forEachSrb([&](QRhiShaderResourceBindings& srb) {
+      reapplyStorageBindings(m_storage, srb);
+    });
+  }
+
   // The vertex fallback buffers are bound PerInstance step_rate=1,
   // which advances one element per instance instead of broadcasting, so
   // the pooled buffer must hold one copy of the constant per instance of
