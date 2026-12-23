@@ -2059,7 +2059,7 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
   auto& interval = *itv;
   const bool leaving = m_displayedProcess;
   leaveProcess();
-  if(displayedElements.initialized() && !leaving)
+  if(displayedElements.hasInterval() && !leaving)
   {
     if(&interval == &displayedElements.interval())
     {
