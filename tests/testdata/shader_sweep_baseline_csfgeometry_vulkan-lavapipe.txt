@@ -33,6 +33,7 @@ csf-rw-copy-consumer-persistent.cs	blank
 csf-rw-copy-consumer.cs	blank
 csf-rw-copy-initonce-producer.cs	blank
 csf-rw-offset.cs	blank
+csf-scene-filter-aabb-cull.cs	blank
 csf-scene-filter-zero-inplace.cs	blank
 csf-scene-filter-zero.cs	blank
 csf-semantic-mask-geometry.cs	blank

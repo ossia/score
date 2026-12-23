@@ -22,6 +22,9 @@
 //   preprocessor's scene_materials, not the forwarded one.
 // - a Material Override after PBR Mesh: the quad takes the override's blue,
 //   not the green PBR Mesh keeps writing into its own Material arena slot.
+// - bounds: the vertices are on the GPU, so PBR Mesh says that it has no box,
+//   and a shader that culls keeps the quad. So does it for a mesh whose bounds
+//   nobody set.
 #include <score_test/Gfx.hpp>
 
 #include "GfxSceneSource.hpp"
@@ -38,8 +41,10 @@
 #include <Threedim/PBRMesh.hpp>
 
 #include <QColor>
+#include <QFile>
 #include <QImage>
 #include <QMatrix4x4>
+#include <QTemporaryDir>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -70,6 +75,8 @@ struct PBRMeshHarness final : score::gfx::ProcessNode
   bool preprocessed{false};
   // A Material Override overrides the base colour downstream of PBR Mesh.
   bool overridden{false};
+  // The primitive's bounds are left as constructed, by another producer.
+  bool unsetBounds{false};
   // Written on the render thread; read after the render on the test thread.
   mutable ossia::scene_spec published;
 
@@ -186,6 +193,12 @@ struct PBRMeshHarnessRenderer final : score::test::gfx::scene::SourceRenderer
       mo();
       m_scene = mo.outputs.scene_out.scene;
     }
+    if(self.unsetBounds)
+      for(const auto& node : *m_scene.state->roots)
+        for(const auto& payload : *node->children)
+          if(auto* mesh = ossia::get_if<ossia::mesh_component_ptr>(&payload))
+            for(const auto& primitive : (*mesh)->primitives)
+              const_cast<ossia::mesh_primitive&>(primitive).bounds = {};
     self.published = m_scene;
   }
 
@@ -218,7 +231,8 @@ struct Result
 
 Result render(
     score::gfx::GraphicsApi api, const char* vs, const char* fs, const float* upstream,
-    float scale, bool preprocessed = false, bool overridden = false)
+    float scale, bool preprocessed = false, bool overridden = false,
+    const QString& filter = {}, bool unsetBounds = false)
 {
   Result res;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
@@ -228,6 +242,7 @@ Result render(
     node->scale = scale;
     node->preprocessed = preprocessed;
     node->overridden = overridden;
+    node->unsetBounds = unsetBounds;
     auto* harness = node.get();
     const int hn = p.addNode(std::move(node));
     const int flat
@@ -239,7 +254,21 @@ Result render(
       return;
     }
     p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
-    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    if(filter.isEmpty())
+    {
+      p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    }
+    else
+    {
+      const int csf = p.addCsf(filter);
+      if(csf < 0)
+      {
+        res.err = "filter build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(csf, 0));
+      p.wire(p.geometryOut(csf, 0), p.geometryIn(raster, 0));
+    }
     const int sink = p.addSink({kSize, kSize});
     p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
     if(!p.create(api))
@@ -524,4 +553,49 @@ TEST_CASE(
     REQUIRE(after.img.valid());
     CHECK(lit(after.img) == 0);
   }
+}
+
+TEST_CASE(
+    "a mesh without bounds is not culled",
+    "[gfx][scene][pbrmesh][bounds]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool unset = GENERATE(false, true);
+  CAPTURE(backend_name(api), unset);
+
+  // Keeps the draws whose box is the "no box" one.
+  QTemporaryDir dir;
+  const QString path = dir.filePath("keep-unbounded.csf");
+  {
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "scene", "TYPE": "geometry", "ATTRIBUTES": [],
+      "AUXILIARY": [
+        { "NAME": "indirect_draw_cmds", "ACCESS": "read_write", "LAYOUT": [ { "NAME": "data", "TYPE": "uint[]" } ] },
+        { "NAME": "per_draw_bounds", "ACCESS": "read_only", "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] }
+      ] }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "MANUAL", "WORKGROUPS": [1, 1, 1] } } ]
+}*/
+void main()
+{
+  if(per_draw_bounds.data[0].x > -1e37 || per_draw_bounds.data[1].x < 1e37)
+    indirect_draw_cmds.data[1] = 0u;
+}
+)");
+  }
+  const auto r = render(
+      api, "syn-scene-perdraw-solid.vs", "syn-scene-perdraw-solid.fs", kIdentity, 2.f,
+      false, false, path, unset);
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  CHECK(r.img.at(kSize / 2, kSize / 2)[0] > 215);
 }

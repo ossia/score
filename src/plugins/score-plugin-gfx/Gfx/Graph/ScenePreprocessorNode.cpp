@@ -120,15 +120,14 @@ rawLightData(const ossia::light_component& lc, uint32_t transform_slot) noexcept
   return raw;
 }
 
-// Pack an ossia::aabb into PerDrawBoundsGPU. Empty (inverted) input means
-// the source mesh didn't compute bounds — emit a ±FLT_MAX "infinite" box
-// so culling shaders never cull the draw. This keeps sources that can't
-// easily supply bounds (GPU-resident procedural meshes like PBRMesh)
-// rendering correctly through a cull pass.
+// Pack an ossia::aabb into PerDrawBoundsGPU. An empty (inverted) box says that
+// the source mesh has no bounds, and so does one of zeros: that is what an
+// ossia::aabb nobody set holds. Both become a ±FLT_MAX "infinite" box, so that
+// culling shaders never cull the draw.
 inline PerDrawBoundsGPU packBounds(const ossia::aabb& b) noexcept
 {
   PerDrawBoundsGPU g{};
-  if(b.empty())
+  if(b.empty() || b == ossia::aabb{})
   {
     constexpr float kPos = std::numeric_limits<float>::max();
     constexpr float kNeg = -std::numeric_limits<float>::max();
