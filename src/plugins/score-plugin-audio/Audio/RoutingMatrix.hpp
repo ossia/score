@@ -86,7 +86,6 @@ public:
   std::function<void(int bus)> onRemove;
 
   QTableView* grid(Direction d) const noexcept;
-  QTableView* busTable() const noexcept;
 
   QSize sizeHint() const override;
 
@@ -102,8 +101,10 @@ private:
   void removeCurrent();
   //! The bus of a row that stands for a whole one, not for one of its channels.
   int removableBus(const QModelIndex& idx) const;
+  void remove(int bus);
   void setHovered(Direction d, const QModelIndex& idx);
   void rebuild();
+  void rebuildGrids();
   void updateLayout();
   void updateButtons();
 

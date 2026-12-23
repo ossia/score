@@ -94,6 +94,7 @@ struct RoutingState
   //! lacks that a bus is routed to.
   std::array<std::vector<Column>, 2> columns;
   std::array<std::vector<bool>, 2> openFolds;
+  std::array<int, 2> openFoldSize{};
   std::array<int, 2> card{};
   std::array<int, 2> hoveredColumn{-1, -1};
   int hoveredRow{-1};
@@ -250,8 +251,9 @@ struct RoutingState
       const int step = std::max(fold, 1);
       auto& open = openFolds[int(d)];
       if(const auto folds = std::size_t(fold ? (channels + fold - 1) / fold : 0);
-         open.size() != folds)
+         open.size() != folds || openFoldSize[int(d)] != fold)
       {
+        openFoldSize[int(d)] = fold;
         open.assign(folds, false);
         // The first channels are used the most: they show if they fit.
         if(fold > 0 && fold <= 16)
@@ -288,9 +290,39 @@ struct RoutingState
   //! The fold a column is in or stands for, -1 if it is in none.
   int foldOf(Direction d, int column) const
   {
-    const int fold = foldSize(card[int(d)]);
+    const int channels = card[int(d)];
+    const int fold = foldSize(channels);
+    if(fold == 0 || !ossia::valid_index(column, columns[int(d)]))
+      return -1;
     const int first = columns[int(d)][column].first;
-    return fold > 0 && first < card[int(d)] ? first / fold : -1;
+    // One channel alone at the end is the same folded or not.
+    if(first >= channels || (channels % fold == 1 && first == channels - 1))
+      return -1;
+    return first / fold;
+  }
+
+  int columnOf(Direction d, int channel) const
+  {
+    const auto& cols = columns[int(d)];
+    const auto it
+        = ossia::find_if(cols, [channel](Column c) { return c.contains(channel); });
+    return it != cols.end() ? int(it - cols.begin()) : -1;
+  }
+
+  //! The row of a channel, or that of its bus when it is folded.
+  int rowOf(int bus, int channel) const
+  {
+    int res = -1;
+    for(int i = 0; i < int(rows.size()); i++)
+    {
+      if(rows[i].bus != bus)
+        continue;
+      if(rows[i].channel == channel)
+        return i;
+      if(rows[i].channel == whole_bus)
+        res = i;
+    }
+    return res;
   }
 };
 
@@ -518,6 +550,16 @@ void setRowHeight(QTableView& v)
   v.verticalHeader()->setDefaultSectionSize(score::scaledPixels(20));
 }
 
+void setCurrentCell(QTableView& v, int row, int column)
+{
+  if(row < 0 || column < 0)
+    return;
+  const bool scroll = v.hasAutoScroll();
+  v.setAutoScroll(false);
+  v.setCurrentIndex(v.model()->index(row, column));
+  v.setAutoScroll(scroll);
+}
+
 // Delete also removes the selected objects of the score.
 bool acceptDelete(QEvent* e)
 {
@@ -553,8 +595,8 @@ public:
         QObject::tr(
             "Audio routing\nClick a channel to route a bus from there on, click "
             "again to disconnect it. Unfold a bus to route its channels one by "
-            "one. When the sound card has many channels, click their numbers to "
-            "fold and unfold them."));
+            "one. When the sound card has many channels, click their numbers, or "
+            "press + and -, to unfold and fold them."));
     connect(horizontalHeader(), &QHeaderView::sectionClicked, this, [this](int column) {
       const auto& state = *m_matrix.m_state;
       m_matrix.setFoldOpen(
@@ -607,14 +649,22 @@ protected:
   void mousePressEvent(QMouseEvent* e) override
   {
     const auto idx = indexAt(e->position().toPoint());
+    m_pressUnfolded = false;
     if(e->button() == Qt::LeftButton && idx.isValid())
     {
       setCurrentIndex(idx);
-      click(idx);
+      m_pressUnfolded = click(idx);
     }
     e->accept();
   }
-  void mouseDoubleClickEvent(QMouseEvent* e) override { mousePressEvent(e); }
+  void mouseDoubleClickEvent(QMouseEvent* e) override
+  {
+    // Another channel is under the pointer since the first click.
+    if(std::exchange(m_pressUnfolded, false))
+      e->accept();
+    else
+      mousePressEvent(e);
+  }
 
   void mouseMoveEvent(QMouseEvent* e) override
   {
@@ -641,6 +691,11 @@ protected:
         case Qt::Key_Delete:
         case Qt::Key_Backspace:
           m_matrix.clear(m_direction, idx.row());
+          e->accept();
+          return;
+        case Qt::Key_Plus:
+        case Qt::Key_Minus:
+          m_matrix.setFoldOpen(m_direction, idx.column(), e->key() == Qt::Key_Plus);
           e->accept();
           return;
       }
@@ -693,7 +748,8 @@ private:
     RoutingGrid& m_grid;
   };
 
-  void click(const QModelIndex& idx)
+  //! Returns whether it unfolded the column.
+  bool click(const QModelIndex& idx)
   {
     const auto& state = *m_matrix.m_state;
     const auto column = state.columns[int(m_direction)][idx.column()];
@@ -701,14 +757,19 @@ private:
     if(state.lit(m_direction, idx.row(), column))
       m_matrix.clear(m_direction, idx.row());
     else if(state.unfolds(idx.row(), column))
+    {
       m_matrix.setFoldOpen(m_direction, idx.column(), true);
+      return true;
+    }
     else
       m_matrix.click(m_direction, idx.row(), column.first);
+    return false;
   }
 
   RoutingMatrix& m_matrix;
-  Direction m_direction{};
   GridModel* m_model{};
+  Direction m_direction{};
+  bool m_pressUnfolded{};
 };
 
 class RoutingBusTable final : public QTableView
@@ -783,8 +844,9 @@ protected:
 
   void contextMenuEvent(QContextMenuEvent* e) override
   {
-    const int bus = m_matrix.currentBus();
-    if(!m_matrix.m_remove || bus < 0 || m_matrix.m_state->buses[bus].permanent)
+    const int bus = m_matrix.removableBus(
+        e->reason() == QContextMenuEvent::Mouse ? indexAt(e->pos()) : currentIndex());
+    if(!m_matrix.m_remove || bus < 0)
       return;
     QMenu menu;
     auto rename = menu.addAction(QObject::tr("Rename"));
@@ -795,7 +857,7 @@ protected:
     if(chosen == rename)
       m_matrix.editName(bus);
     else if(chosen == remove)
-      m_matrix.removeCurrent();
+      m_matrix.remove(bus);
   }
 
 private:
@@ -884,9 +946,7 @@ private:
       {
         spin->interpretText();
         auto s = m.m_state->buses[bus].settings;
-        s.channels = spin->value();
-        s.inputs.resize(s.channels, unrouted);
-        s.outputs.resize(s.channels, unrouted);
+        s.setChannels(spin->value());
         m.change(bus, s);
       }
       else if(auto line = qobject_cast<QLineEdit*>(editor))
@@ -991,11 +1051,6 @@ QTableView* RoutingMatrix::grid(Direction d) const noexcept
   return m_grids[int(d)];
 }
 
-QTableView* RoutingMatrix::busTable() const noexcept
-{
-  return m_table;
-}
-
 int RoutingMatrix::cardChannels(Direction d) const noexcept
 {
   return m_state->card[int(d)];
@@ -1012,17 +1067,14 @@ void RoutingMatrix::setCardChannels(int inputs, int outputs)
   if(card == m_state->card)
     return;
   m_state->card = card;
-  rebuild();
+  // Not the table: a name may be being typed there.
+  rebuildGrids();
 }
 
 void RoutingMatrix::setBuses(std::vector<Bus> buses)
 {
   for(auto& bus : buses)
-  {
-    bus.settings.channels = std::max(bus.settings.channels, 1);
-    bus.settings.inputs.resize(bus.settings.channels, unrouted);
-    bus.settings.outputs.resize(bus.settings.channels, unrouted);
-  }
+    bus.settings.setChannels(std::max(bus.settings.channels, 1));
 
   auto& s = *m_state;
   auto previous = std::move(s.buses);
@@ -1046,40 +1098,72 @@ void RoutingMatrix::setBuses(std::vector<Bus> buses)
     return;
   }
 
-  const int current = currentBus();
-  const auto name = ossia::valid_index(current, previous) ? previous[current].name
-                                                          : QString{};
+  // Where each bus was.
+  std::vector<int> now(previous.size(), -1);
   std::vector<bool> unfolded(s.buses.size());
   for(std::size_t i = 0; i < s.buses.size(); i++)
   {
     const auto it = ossia::find_if(
         previous, [&](const Bus& b) { return b.name == s.buses[i].name; });
-    unfolded[i] = it != previous.end() && s.unfolded[it - previous.begin()];
+    if(it == previous.end())
+      continue;
+    now[it - previous.begin()] = int(i);
+    unfolded[i] = s.unfolded[it - previous.begin()];
   }
   s.unfolded = std::move(unfolded);
+  for(auto& row : s.rows)
+    row.bus = now[row.bus];
+  s.columns = columns;
   rebuild();
-
-  const auto it
-      = ossia::find_if(s.buses, [&](const Bus& b) { return b.name == name; });
-  setCurrentBus(it != s.buses.end() ? int(it - s.buses.begin()) : -1);
 }
 
 void RoutingMatrix::rebuild()
 {
+  const auto idx = m_table->currentIndex();
+  const auto row = ossia::valid_index(idx.row(), m_state->rows)
+                       ? m_state->rows[idx.row()]
+                       : RoutingState::Row{-1, whole_bus};
+  m_table->busModel().reset([&] { rebuildGrids(); });
+  setCurrentCell(*m_table, m_state->rowOf(row.bus, row.channel), idx.column());
+  updateButtons();
+}
+
+void RoutingMatrix::rebuildGrids()
+{
   auto& s = *m_state;
-  m_table->busModel().reset([&] {
-    m_grids[0]->gridModel().reset([&] {
-      m_grids[1]->gridModel().reset([&] {
-        s.updateColumns();
-        s.updateRows();
-        s.hoveredRow = -1;
-        s.hoveredColumn = {-1, -1};
-      });
+
+  // The current cells stay on the same channels.
+  struct Cell
+  {
+    RoutingState::Row row{-1, whole_bus};
+    int channel{-1};
+  };
+  std::array<Cell, 2> cells;
+  for(int i : {0, 1})
+  {
+    const auto idx = m_grids[i]->currentIndex();
+    if(ossia::valid_index(idx.row(), s.rows)
+       && ossia::valid_index(idx.column(), s.columns[i]))
+      cells[i] = {s.rows[idx.row()], s.columns[i][idx.column()].first};
+  }
+
+  m_grids[0]->gridModel().reset([&] {
+    m_grids[1]->gridModel().reset([&] {
+      s.updateColumns();
+      s.updateRows();
+      s.hoveredRow = -1;
+      s.hoveredColumn = {-1, -1};
     });
   });
   for(auto g : m_grids)
     g->updateColumns();
-  updateButtons();
+
+  for(auto d : {Direction::FromCard, Direction::ToCard})
+  {
+    const auto& [row, channel] = cells[int(d)];
+    setCurrentCell(
+        *m_grids[int(d)], s.rowOf(row.bus, row.channel), s.columnOf(d, channel));
+  }
   updateLayout();
 }
 
@@ -1120,8 +1204,8 @@ void RoutingMatrix::setUnfolded(int bus, bool b)
     return;
   const int scroll = m_table->verticalScrollBar()->value();
   m_state->unfolded[bus] = b;
-  rebuild();
   setCurrentBus(bus);
+  rebuild();
   m_table->verticalScrollBar()->setValue(scroll);
 }
 
@@ -1131,16 +1215,12 @@ void RoutingMatrix::setFoldOpen(Direction d, int column, bool open)
   const int fold = s.foldOf(d, column);
   if(fold < 0 || s.openFolds[int(d)][fold] == open)
     return;
-  const int bus = currentBus();
   const int scroll = m_table->verticalScrollBar()->value();
   const int first = fold * foldSize(s.card[int(d)]);
   s.openFolds[int(d)][fold] = open;
-  rebuild();
-  setCurrentBus(bus);
+  rebuildGrids();
   m_table->verticalScrollBar()->setValue(scroll);
-  const auto it = ossia::find_if(
-      s.columns[int(d)], [first](const auto& c) { return c.first == first; });
-  m_grids[int(d)]->showColumn(int(it - s.columns[int(d)].begin()));
+  m_grids[int(d)]->showColumn(s.columnOf(d, first));
 }
 
 void RoutingMatrix::showRoutes(int bus)
@@ -1221,8 +1301,21 @@ void RoutingMatrix::rename(int bus, const QString& name)
 
 void RoutingMatrix::removeCurrent()
 {
-  const int bus = currentBus();
-  if(onRemove && bus >= 0 && !m_state->buses[bus].permanent)
+  remove(removableBus(m_table->currentIndex()));
+}
+
+int RoutingMatrix::removableBus(const QModelIndex& idx) const
+{
+  if(!ossia::valid_index(idx.row(), m_state->rows))
+    return -1;
+  const auto [bus, ch] = m_state->rows[idx.row()];
+  return ch == whole_bus && !m_state->buses[bus].permanent ? bus : -1;
+}
+
+void RoutingMatrix::remove(int bus)
+{
+  if(onRemove && ossia::valid_index(bus, m_state->buses)
+     && !m_state->buses[bus].permanent)
     onRemove(bus);
 }
 
@@ -1247,8 +1340,7 @@ void RoutingMatrix::updateButtons()
 {
   if(!m_remove)
     return;
-  const int bus = currentBus();
-  m_remove->setEnabled(bus >= 0 && !m_state->buses[bus].permanent);
+  m_remove->setEnabled(removableBus(m_table->currentIndex()) >= 0);
 }
 
 void RoutingMatrix::updateLayout()

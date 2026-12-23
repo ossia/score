@@ -27,21 +27,23 @@
 #include <ossia/network/base/node_functions.hpp>
 
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QElapsedTimer>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTableView>
+#include <QTimer>
 #include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
-
-#include <limits>
 
 namespace
 {
@@ -278,6 +280,116 @@ TEST_CASE("The routing matrix routes buses", "[audio][routing]")
       CHECK(grid->columnWidth(0) == grid->columnWidth(7));
     }
 
+    SECTION("the folds are those of the card")
+    {
+      const auto header = [&](int column) {
+        return m.grid(D::ToCard)
+            ->model()
+            ->headerData(column, Qt::Horizontal, Qt::DisplayRole)
+            .toString();
+      };
+      m.setCardChannels(2, 128);
+      CHECK(header(0) == "1");
+      m.setCardChannels(2, 1024);
+      CHECK(header(0) == "1–64");
+      m.setCardChannels(2, 33);
+      CHECK(header(8) == "9–16");
+      CHECK(header(11) == "33");
+      CHECK(!m.grid(D::ToCard)
+                 ->model()
+                 ->headerData(11, Qt::Horizontal, Qt::ToolTipRole)
+                 .toString()
+                 .contains('\n'));
+    }
+
+    SECTION("the folds with the keyboard")
+    {
+      m.setCardChannels(2, 1024);
+      m.setUnfolded(1, true);
+      auto grid = m.grid(D::ToCard);
+      const auto key = [&](Qt::Key k) {
+        QKeyEvent e{QEvent::KeyPress, k, Qt::NoModifier};
+        QApplication::sendEvent(grid, &e);
+      };
+      grid->setCurrentIndex(grid->model()->index(3, 15));
+      key(Qt::Key_Space);
+      CHECK(grid->model()->columnCount() == 16 + 63);
+      CHECK(grid->currentIndex() == grid->model()->index(3, 15));
+      key(Qt::Key_Space);
+      CHECK(out(1) == map{unrouted, 960, unrouted});
+      key(Qt::Key_Minus);
+      CHECK(grid->model()->columnCount() == 16);
+      CHECK(grid->currentIndex() == grid->model()->index(3, 15));
+      key(Qt::Key_Plus);
+      CHECK(grid->model()->columnCount() == 16 + 63);
+    }
+
+    SECTION("a double click on a folded channel only unfolds it")
+    {
+      m.setCardChannels(2, 1024);
+      m.setUnfolded(1, true);
+      m.resize(1200, 300);
+      m.show();
+      auto grid = m.grid(D::ToCard);
+      const auto pos = QPointF(grid->visualRect(grid->model()->index(2, 3)).center());
+      for(auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonDblClick})
+      {
+        QMouseEvent e{type,
+                      pos,
+                      grid->viewport()->mapToGlobal(pos),
+                      Qt::LeftButton,
+                      Qt::LeftButton,
+                      Qt::NoModifier};
+        QApplication::sendEvent(grid->viewport(), &e);
+      }
+      CHECK(grid->model()->columnCount() == 16 + 63);
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
+    }
+
+    SECTION("another card keeps the bus and the name being typed")
+    {
+      m.show();
+      m.editName(1);
+      const QPointer editor = m.findChild<QLineEdit*>();
+      REQUIRE(editor);
+      m.setCardChannels(2, 64);
+      spin(20);
+      CHECK(editor);
+      CHECK(m.currentBus() == 1);
+    }
+
+    SECTION("a right click under the buses is not for the current one")
+    {
+      m.resize(600, 400);
+      m.show();
+      m.setCurrentBus(0);
+      int removed = -1;
+      m.onRemove = [&](int bus) { removed = bus; };
+      QTableView* table{};
+      for(auto v : m.findChildren<QTableView*>())
+        if(v != m.grid(D::FromCard) && v != m.grid(D::ToCard))
+          table = v;
+      REQUIRE(table);
+      const auto menuAt = [&](QPoint at) {
+        bool shown = false;
+        QTimer::singleShot(0, &m, [&] {
+          if(auto menu = QApplication::activePopupWidget())
+          {
+            shown = true;
+            menu->close();
+          }
+        });
+        QContextMenuEvent e{
+            QContextMenuEvent::Mouse, at, table->viewport()->mapToGlobal(at)};
+        QApplication::sendEvent(table->viewport(), &e);
+        spin(20);
+        return shown;
+      };
+      CHECK(!menuAt(table->viewport()->rect().bottomLeft() + QPoint{40, -5}));
+      CHECK(menuAt(table->visualRect(table->model()->index(1, 0)).center()));
+      CHECK(removed == -1);
+    }
+
     SECTION("a card of up to 32 channels shows them all")
     {
       m.setCardChannels(2, 32);
@@ -447,7 +559,7 @@ TEST_CASE("Each routing edit is one undo step", "[audio][routing]")
       CHECK(stack.currentIndex() == 4);
       CHECK(findBus(*dev, "/fx") == p);
       CHECK(p->input_mapping[0] == 0);
-      CHECK(p->output_mapping[0] == std::numeric_limits<int>::max());
+      CHECK(p->output_mapping[0] == unrouted);
       CHECK(p->output_mapping[1] == 0);
       spin(100);
 
@@ -531,9 +643,15 @@ TEST_CASE("The routing window follows the document", "[audio][routing][gui]")
 
     // The metronome's bus stays.
     matrix->setCurrentBus(0);
+    int removes = 0;
     for(auto b : w->findChildren<QToolButton*>())
-      if(b->statusTip().contains("Remove") || b->toolTip().contains("Remove"))
-        CHECK(!b->isEnabled());
+    {
+      if(b->toolTip() != QObject::tr("Remove the bus"))
+        continue;
+      removes++;
+      CHECK(!b->isEnabled());
+    }
+    CHECK(removes == 1);
 
     QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
     QApplication::sendEvent(w, &esc);
