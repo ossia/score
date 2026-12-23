@@ -372,7 +372,11 @@ void PBRMesh::operator()()
 
   mp.material = ossia::material_component_ptr(mat);
 
+  // The vertices are in GPU buffers: nothing here knows their box.
+  mp.bounds = {{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}};
+
   auto mesh_comp = std::make_shared<ossia::mesh_component>();
+  mesh_comp->bounds = mp.bounds;
   mesh_comp->primitives.push_back(std::move(mp));
 
   // Assemble the single scene_node: TRS first (Loader convention), then
