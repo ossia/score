@@ -729,7 +729,7 @@ public:
     });
     connect(&m_buttons, &QDialogButtonBox::rejected, this, &AudioAddressDialog::reject);
 
-    m_channels.setRange(1, 127);
+    m_channels.setRange(1, Audio::max_bus_channels);
     // Typing 12 over 8 does not go through 1, which would drop the routes.
     m_channels.setKeyboardTracking(false);
 

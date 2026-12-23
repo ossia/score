@@ -23,7 +23,8 @@ class RoutingBusTable;
 /**
  * Buses against the channels of the sound card: the inputs each takes on the
  * left of its name, the outputs it is sent to on the right. A bus is a row,
- * which unfolds to route its channels one by one.
+ * which unfolds to route its channels one by one. The channels of a card that
+ * has many of them, up to 1024 and more, are folded by groups.
  */
 class SCORE_PLUGIN_AUDIO_TEST_EXPORT RoutingMatrix final : public QWidget
 {
@@ -64,6 +65,11 @@ public:
   void setCurrentBus(int bus);
   void editName(int bus);
   void setUnfolded(int bus, bool b);
+  //! With a card of many channels, they are folded by groups: opens or closes
+  //! the group that a column is in.
+  void setFoldOpen(Direction d, int column, bool open);
+  //! Scrolls to the first channels of the card that a bus is routed to.
+  void showRoutes(int bus);
 
   //! What a click does. The row of a bus routes it whole, from its first
   //! channel on that one and the next ones after it, or takes the routes of that
@@ -85,6 +91,7 @@ public:
   QSize sizeHint() const override;
 
 protected:
+  void showEvent(QShowEvent* e) override;
   void resizeEvent(QResizeEvent* e) override;
 
 private:
