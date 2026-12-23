@@ -22,12 +22,14 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QFileInfo>
-#include <QRegularExpression>
 #include <QtGlobal>
+
+#include <ctre.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include <vector>
 namespace Media
@@ -206,22 +208,30 @@ int64_t AudioFile::decodedSamples() const
   return ossia::apply(_, m_impl);
 }
 
+template <ctll::fixed_string Pattern>
+static bool existsWithName(const QFile& file)
+{
+  if(!file.exists())
+    return false;
+
+  const QString name = file.fileName();
+  const QStringView view{name};
+  return bool(ctre::search<Pattern>(
+      std::u16string_view(view.utf16(), std::size_t(view.size()))));
+}
+
 bool AudioFile::isSupported(const QFile& file)
 {
-  constexpr auto rex
-      = ".(wav|mp3|m4a|ogg|flac|aif|aiff|aifc|w64|ape|wv|wma|aac|caf|opus|ac3|dts|dtshd)"
-        "$";
-  return file.exists()
-         && file.fileName().contains(
-             QRegularExpression(rex, QRegularExpression::CaseInsensitiveOption));
+  return existsWithName<
+      "(?i).(wav|mp3|m4a|ogg|flac|aif|aiff|aifc|w64|ape|wv|wma|aac|caf|opus|ac3|dts|"
+      "dtshd)$">(file);
 }
 
 bool AudioFile::isSupportedVideo(const QFile& file)
 {
-  constexpr auto rex = ".(mkv|mov|mp4|h264|avi|hap|mpg|mpeg|imf|mxf|mts|m2ts|mj2|webm|y4m|nut|ts)$";
-  return file.exists()
-         && file.fileName().contains(
-             QRegularExpression(rex, QRegularExpression::CaseInsensitiveOption));
+  return existsWithName<
+      "(?i).(mkv|mov|mp4|h264|avi|hap|mpg|mpeg|imf|mxf|mts|m2ts|mj2|webm|y4m|nut|ts)$">(
+      file);
 }
 
 int64_t AudioFile::samples() const
