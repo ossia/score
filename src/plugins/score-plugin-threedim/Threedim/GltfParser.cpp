@@ -2,6 +2,7 @@
 #include <fstream>
 #include "GltfParser.hpp"
 
+#include "GltfMeshopt.hpp"
 #include "MorphTargets.hpp"
 
 #include "TangentUtils.hpp"
@@ -1588,7 +1589,9 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
       | fastgltf::Extensions::KHR_materials_diffuse_transmission
       | fastgltf::Extensions::KHR_materials_variants
       | fastgltf::Extensions::KHR_node_visibility
-      | fastgltf::Extensions::EXT_mesh_gpu_instancing;
+      | fastgltf::Extensions::EXT_mesh_gpu_instancing
+      | fastgltf::Extensions::EXT_meshopt_compression
+      | fastgltf::Extensions::KHR_meshopt_compression;
 
   fastgltf::Parser parser(extensions);
 
@@ -1640,6 +1643,14 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
   }
   fastgltf::Asset asset = std::move(assetE.get());
   loadExternalImages(asset, path.parent_path());
+
+  // Before the accessors are checked: they are then read in the decoded views.
+  if(!decodeMeshoptViews(asset))
+  {
+    qWarning() << "GltfParser:" << path.string().c_str()
+               << ": a meshopt-compressed buffer view cannot be decoded";
+    return {};
+  }
 
   // The extraction below indexes accessors / meshes / skins straight from
   // file-provided indices. fastgltf::validate() bounds-checks most of the

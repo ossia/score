@@ -817,7 +817,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/GltfParser.cpp" "${_threedim}/MorphTargets.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim
-    LIBS fastgltf ${_gltf_mikktspace})
+    LIBS fastgltf score_meshopt ${_gltf_mikktspace})
 endif()
 
 # A glTF light casts the cascade shadows of Shadow Cascade Setup, through the
@@ -832,7 +832,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/SceneResourceRoute.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim
-    LIBS fastgltf ${_gltf_mikktspace})
+    LIBS fastgltf score_meshopt ${_gltf_mikktspace})
 endif()
 
 if(TARGET score_plugin_avnd)
@@ -916,7 +916,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/PBRMesh.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim
-    LIBS fastgltf ${_gltf_mikktspace})
+    LIBS fastgltf score_meshopt ${_gltf_mikktspace})
 endif()
 
 # shadow_cascades.light_slot names the light Shadow Cascade Setup fitted the
@@ -1763,7 +1763,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     GUI
     PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_avnd
             score_plugin_scenario score_lib_process
-    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
+    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf score_meshopt spz
          "${QT_PREFIX}::Gui")
   target_compile_definitions(test_gfx_splat_render PRIVATE
     GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
@@ -1786,7 +1786,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     GUI
     PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_avnd
             score_plugin_scenario score_lib_process
-    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
+    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf score_meshopt spz
          "${QT_PREFIX}::Gui")
   set_tests_properties(test_gfx_splat_columns PROPERTIES TIMEOUT 900)
   target_compile_definitions(test_gfx_splat_columns PRIVATE

@@ -617,7 +617,7 @@ score_plugin_hidden_sources(_gltf_anim_hidden
 score_add_test(test_threedim_gltf_animation
   SOURCES GltfAnimation.cpp ${_gltf_anim_hidden}
   PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
-  LIBS fastgltf ${QT_PREFIX}::Gui)
+  LIBS fastgltf score_meshopt ${QT_PREFIX}::Gui)
 threedim_test_includes(test_threedim_gltf_animation)
 target_compile_definitions(test_threedim_gltf_animation PRIVATE
   THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -629,7 +629,7 @@ score_plugin_hidden_sources(_gltf_skin_hidden
 score_add_test(test_threedim_gltf_skin_hierarchy
   SOURCES GltfSkinHierarchy.cpp ${_gltf_skin_hidden}
   PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
-  LIBS fastgltf ${QT_PREFIX}::Gui)
+  LIBS fastgltf score_meshopt ${QT_PREFIX}::Gui)
 threedim_test_includes(test_threedim_gltf_skin_hierarchy)
 target_compile_definitions(test_threedim_gltf_skin_hierarchy PRIVATE
   THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -641,7 +641,7 @@ score_plugin_hidden_sources(_gltf_shared_mesh_hidden
 score_add_test(test_threedim_gltf_shared_mesh
   SOURCES GltfSharedMeshTest.cpp ${_gltf_shared_mesh_hidden}
   PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
-  LIBS fastgltf ${QT_PREFIX}::Gui)
+  LIBS fastgltf score_meshopt ${QT_PREFIX}::Gui)
 threedim_test_includes(test_threedim_gltf_shared_mesh)
 target_compile_definitions(test_threedim_gltf_shared_mesh PRIVATE
   THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
