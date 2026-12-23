@@ -96,6 +96,13 @@ GaussianSplatRenderer::~GaussianSplatRenderer() = default;
 // Preprocess pipeline: raw 256B splats → compact 64B rendering splats
 // ─────────────────────────────────────────────────────────────────────────────
 
+void GaussianSplatRenderer::releasePreprocessChunks()
+{
+  for(auto& chunk : m_preprocessChunks)
+    delete chunk.srb;
+  m_preprocessChunks.clear();
+}
+
 void GaussianSplatRenderer::createPreprocessPipeline(RenderList& renderer)
 {
   qDebug() << "[GaussianSplat] createPreprocessPipeline: splatCount="
@@ -116,8 +123,8 @@ void GaussianSplatRenderer::createPreprocessPipeline(RenderList& renderer)
     return;
   }
 
-  // Create compact output buffer (64 bytes per splat)
-  const int64_t renderBufSize = splatCount * 64;
+  // Create compact output buffer
+  const int64_t renderBufSize = splatCount * RENDER_SPLAT_SIZE;
   delete m_renderSplatBuffer;
   m_renderSplatBuffer
       = rhi.newBuffer(QRhiBuffer::Immutable, QRhiBuffer::StorageBuffer, renderBufSize);
@@ -130,18 +137,26 @@ void GaussianSplatRenderer::createPreprocessPipeline(RenderList& renderer)
   }
   qDebug() << "[GaussianSplat] renderSplatBuffer created, size=" << renderBufSize;
 
-  // Preprocess uniform buffer
-  if(!m_preprocessUniformBuffer)
+  // Whole workgroups per chunk, which also aligns the offsets of its windows
+  const int64_t chunkSplats = std::max<int64_t>(
+      SORT_WORKGROUP_SIZE, renderer.state.caps.maxStorageBufferSize / RAW_SPLAT_SIZE
+                               / SORT_WORKGROUP_SIZE * SORT_WORKGROUP_SIZE);
+  const int64_t chunkCount = (splatCount + chunkSplats - 1) / chunkSplats;
+
+  // Preprocess uniform buffer: one block per chunk
+  m_preprocessResourcesCreated = false;
+  releasePreprocessChunks();
+  delete m_preprocessUniformBuffer;
+  m_preprocessUniformStride = rhi.ubufAligned(PREPROCESS_UNIFORM_SIZE);
+  m_preprocessUniformBuffer = rhi.newBuffer(
+      QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer,
+      m_preprocessUniformStride * chunkCount);
+  if(!m_preprocessUniformBuffer->create())
   {
-    m_preprocessUniformBuffer
-        = rhi.newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 96);
-    if(!m_preprocessUniformBuffer->create())
-    {
-      qWarning() << "[GaussianSplat] Failed to create preprocessUniformBuffer";
-      delete m_preprocessUniformBuffer;
-      m_preprocessUniformBuffer = nullptr;
-      return;
-    }
+    qWarning() << "[GaussianSplat] Failed to create preprocessUniformBuffer";
+    delete m_preprocessUniformBuffer;
+    m_preprocessUniformBuffer = nullptr;
+    return;
   }
 
   // Compile preprocess shader
@@ -155,26 +170,36 @@ void GaussianSplatRenderer::createPreprocessPipeline(RenderList& renderer)
   qDebug() << "[GaussianSplat] preprocess_shader compiled OK";
 
   // Cleanup old pipeline
-  delete m_preprocessSrb;
   delete m_preprocessPipeline;
+  m_preprocessPipeline = nullptr;
 
-  m_preprocessSrb = rhi.newShaderResourceBindings();
-  m_preprocessSrb->setBindings({
-      QRhiShaderResourceBinding::bufferLoad(
-          0, QRhiShaderResourceBinding::ComputeStage, m_rawSplatBuffer),
-      QRhiShaderResourceBinding::bufferLoadStore(
-          1, QRhiShaderResourceBinding::ComputeStage, m_renderSplatBuffer),
-      QRhiShaderResourceBinding::uniformBuffer(
-          2, QRhiShaderResourceBinding::ComputeStage, m_preprocessUniformBuffer),
-  });
-  if(!m_preprocessSrb->create())
+  for(int64_t i = 0; i < chunkCount; ++i)
   {
-    qWarning() << "[GaussianSplat] preprocess SRB creation FAILED";
-    return;
+    const int64_t first = i * chunkSplats;
+    const int64_t count = std::min(chunkSplats, splatCount - first);
+    auto* srb = rhi.newShaderResourceBindings();
+    m_preprocessChunks.push_back({first, count, srb});
+    srb->setBindings({
+        QRhiShaderResourceBinding::bufferLoad(
+            0, QRhiShaderResourceBinding::ComputeStage, m_rawSplatBuffer,
+            first * RAW_SPLAT_SIZE, count * RAW_SPLAT_SIZE),
+        QRhiShaderResourceBinding::bufferLoadStore(
+            1, QRhiShaderResourceBinding::ComputeStage, m_renderSplatBuffer,
+            first * RENDER_SPLAT_SIZE, count * RENDER_SPLAT_SIZE),
+        QRhiShaderResourceBinding::uniformBuffer(
+            2, QRhiShaderResourceBinding::ComputeStage, m_preprocessUniformBuffer,
+            i * m_preprocessUniformStride, PREPROCESS_UNIFORM_SIZE),
+    });
+    if(!srb->create())
+    {
+      qWarning() << "[GaussianSplat] preprocess SRB creation FAILED";
+      releasePreprocessChunks();
+      return;
+    }
   }
 
   m_preprocessPipeline = rhi.newComputePipeline();
-  m_preprocessPipeline->setShaderResourceBindings(m_preprocessSrb);
+  m_preprocessPipeline->setShaderResourceBindings(m_preprocessChunks.front().srb);
   m_preprocessPipeline->setShaderStage(
       {QRhiShaderStage::Compute, preprocessShader});
   if(!m_preprocessPipeline->create())
@@ -647,8 +672,17 @@ void GaussianSplatRenderer::update(
                    << "new=" << (void*)newBuffer
                    << "size=" << (newBuffer ? newBuffer->size() : 0);
           m_rawSplatBuffer = newBuffer;
-          ((GaussianSplatNode&)this->node).splatCount
-              = newBuffer ? newBuffer->size() / 256 : 0;
+          int64_t count = newBuffer ? newBuffer->size() / RAW_SPLAT_SIZE : 0;
+          // The sort and the draw read the compact buffer in one binding
+          const int64_t maxCount = renderer.state.caps.maxStorageBufferSize / RENDER_SPLAT_SIZE;
+          if(count > maxCount)
+          {
+            qWarning() << "[GaussianSplat]" << count
+                       << "splats exceed the storage buffer range of this device: only"
+                       << maxCount << "are drawn";
+            count = maxCount;
+          }
+          ((GaussianSplatNode&)this->node).splatCount = count;
           bufferChanged = true;
           qDebug() << "[GaussianSplat] Loaded splats:"
                    << ((GaussianSplatNode&)this->node).splatCount;
@@ -787,12 +821,17 @@ void GaussianSplatRenderer::update(
     ppUniforms.camPos[0] = modelCamPos.x();
     ppUniforms.camPos[1] = modelCamPos.y();
     ppUniforms.camPos[2] = modelCamPos.z();
-    ppUniforms.splatCount = splatCount;
     ppUniforms.shDegree = m_node.shDegree;
     ppUniforms.scaleMod = m_node.scaleFactor;
 
-    res.updateDynamicBuffer(
-        m_preprocessUniformBuffer, 0, sizeof(ppUniforms), &ppUniforms);
+    static_assert(sizeof(ppUniforms) == PREPROCESS_UNIFORM_SIZE);
+    for(std::size_t i = 0; i < m_preprocessChunks.size(); ++i)
+    {
+      ppUniforms.splatCount = m_preprocessChunks[i].count;
+      res.updateDynamicBuffer(
+          m_preprocessUniformBuffer, i * m_preprocessUniformStride, sizeof(ppUniforms),
+          &ppUniforms);
+    }
   }
 
   // Update sort uniforms
@@ -848,8 +887,12 @@ void GaussianSplatRenderer::runInitialPasses(
     res = nullptr;
 
     cb.setComputePipeline(m_preprocessPipeline);
-    cb.setShaderResources(m_preprocessSrb);
-    cb.dispatch(numWorkgroups, 1, 1);
+    for(const auto& chunk : m_preprocessChunks)
+    {
+      cb.setShaderResources(chunk.srb);
+      cb.dispatch(
+          (chunk.count + SORT_WORKGROUP_SIZE - 1) / SORT_WORKGROUP_SIZE, 1, 1);
+    }
 
     cb.beginExternal();
     insertComputeBarrier(*renderer.state.rhi, cb);
@@ -1070,11 +1113,10 @@ void GaussianSplatRenderer::releaseState(RenderList& r)
   delete m_renderSplatBuffer;
   delete m_preprocessUniformBuffer;
   delete m_preprocessPipeline;
-  delete m_preprocessSrb;
+  releasePreprocessChunks();
   m_renderSplatBuffer = nullptr;
   m_preprocessUniformBuffer = nullptr;
   m_preprocessPipeline = nullptr;
-  m_preprocessSrb = nullptr;
   m_preprocessResourcesCreated = false;
 
   // Sort
