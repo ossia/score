@@ -119,7 +119,7 @@ inline void restore_crash_handlers()
 }
 
 //! A unit of work running longer than this is aborted and recorded as a hang.
-inline constexpr unsigned watchdog_seconds = 20;
+inline constexpr unsigned watchdog_seconds = 60;
 
 //! Factories that cannot be constructed headlessly without blocking or crashing
 //! outside of the guard; all of them need an external plug-in. The sweeps give

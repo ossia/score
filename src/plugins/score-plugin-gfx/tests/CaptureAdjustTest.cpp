@@ -18,6 +18,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -289,8 +290,11 @@ TEST_CASE("capture adjust: the slot never tears across threads", "[gfx][capture]
   std::atomic_bool stop{false};
   std::atomic_int reads{0};
 
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   std::thread writer{[&] {
-    for(int i = 0; i < 20000; ++i)
+    for(int i = 0; i < 20000
+                   || (reads.load() == 0 && std::chrono::steady_clock::now() < deadline);
+        ++i)
     {
       CaptureAdjust a{};
       // Two fields moving together: a torn read would pair one's new value
