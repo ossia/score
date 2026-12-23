@@ -1,153 +1,214 @@
 #include "RoutingMatrix.hpp"
 
+#include <State/Widgets/AddressFragmentLineEdit.hpp>
+
+#include <score/graphics/widgets/QGraphicsToggleGrid.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/SetIcons.hpp>
+#include <score/widgets/ValidationPalette.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
 
 #include <QAbstractTableModel>
 #include <QContextMenuEvent>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
-#include <QKeySequence>
+#include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
+#include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStyledItemDelegate>
+#include <QTableView>
+#include <QToolButton>
 
-#include <algorithm>
+#include <array>
 
 namespace Audio
 {
 namespace
 {
-constexpr int connected_role = Qt::UserRole + 1;
-constexpr int port_role = Qt::UserRole + 2;
-constexpr int first_of_port_role = Qt::UserRole + 3;
-constexpr int hovered_role = Qt::UserRole + 4;
+using Direction = RoutingMatrix::Direction;
+constexpr int max_channels = 127;
+constexpr int whole_bus = -1;
 
-QString ctrlName()
+QString lastPart(const QString& path)
 {
-#if defined(Q_OS_MACOS)
-  return QStringLiteral("⌘");
-#else
-  return QObject::tr("Ctrl+");
-#endif
+  return path.section(QLatin1Char('/'), -1);
+}
 }
 
-QString shiftName()
+struct RoutingState
 {
-#if defined(Q_OS_MACOS)
-  return QStringLiteral("⇧");
-#else
-  return QObject::tr("Shift+");
-#endif
-}
-}
+  struct Row
+  {
+    int bus{};
+    int channel{whole_bus};
+  };
 
-class RoutingModel final : public QAbstractTableModel
+  std::vector<RoutingMatrix::Bus> buses;
+  std::vector<bool> unfolded;
+  std::vector<Row> rows;
+  //! The channels of the card shown on each side: those it has, then those it
+  //! lacks that a bus is routed to.
+  std::array<ossia::int_vector, 2> columns;
+  std::array<int, 2> card{};
+  std::array<int, 2> hoveredColumn{-1, -1};
+  int hoveredRow{-1};
+
+  static const ossia::int_vector& mapping(const BusSettings& s, Direction d) noexcept
+  {
+    return d == Direction::FromCard ? s.inputs : s.outputs;
+  }
+  static ossia::int_vector& mapping(BusSettings& s, Direction d) noexcept
+  {
+    return d == Direction::FromCard ? s.inputs : s.outputs;
+  }
+
+  bool lit(Direction d, int row, int channel) const
+  {
+    const auto [bus, ch] = rows[row];
+    const auto& m = mapping(buses[bus].settings, d);
+    return ch == whole_bus ? ossia::contains(m, channel) : m[ch] == channel;
+  }
+
+  //! Whether a click on the hovered cell would route something here.
+  bool offered(Direction d, int row, int column) const
+  {
+    const int from = hoveredColumn[int(d)];
+    if(row != hoveredRow || from < 0 || column < from)
+      return false;
+    const auto& cols = columns[int(d)];
+    if(cols[column] >= card[int(d)] || lit(d, row, cols[from]))
+      return false;
+    const auto [bus, ch] = rows[row];
+    return column - from < (ch == whole_bus ? buses[bus].settings.channels : 1);
+  }
+
+  QString cellText(Direction d, int row, int channel) const
+  {
+    const auto [bus, ch] = rows[row];
+    if(ch != whole_bus)
+      return QString::number(ch + 1);
+    const auto& m = mapping(buses[bus].settings, d);
+    const auto first = ossia::find(m, channel);
+    if(first == m.end())
+      return {};
+    const auto text = QString::number(first - m.begin() + 1);
+    return std::find(first + 1, m.end(), channel) == m.end() ? text : text + '+';
+  }
+
+  static QString channelName(Direction d, int channel)
+  {
+    return d == Direction::FromCard ? QObject::tr("Input %1").arg(channel + 1)
+                                    : QObject::tr("Output %1").arg(channel + 1);
+  }
+
+  QString cellHelp(Direction d, int row, int channel) const
+  {
+    const auto [bus, ch] = rows[row];
+    const auto& m = mapping(buses[bus].settings, d);
+    QStringList chans;
+    for(int i = 0; i < int(m.size()); i++)
+      if(ch == whole_bus ? m[i] == channel : i == ch)
+        chans.push_back(QString::number(i + 1));
+    auto name = buses[bus].name;
+    if(!chans.isEmpty())
+      name += ' ' + chans.join(QStringLiteral(", "));
+    const auto card = channelName(d, channel);
+    return d == Direction::FromCard ? QStringLiteral("%1 → %2").arg(card, name)
+                                    : QStringLiteral("%1 → %2").arg(name, card);
+  }
+
+  void updateRows()
+  {
+    rows.clear();
+    for(int b = 0; b < int(buses.size()); b++)
+    {
+      rows.push_back({b, whole_bus});
+      if(unfolded[b])
+        for(int ch = 0; ch < buses[b].settings.channels; ch++)
+          rows.push_back({b, ch});
+    }
+  }
+
+  void updateColumns()
+  {
+    for(auto d : {Direction::FromCard, Direction::ToCard})
+    {
+      auto& cols = columns[int(d)];
+      cols.clear();
+      for(int c = 0; c < card[int(d)]; c++)
+        cols.push_back(c);
+      for(const auto& bus : buses)
+        for(int c : mapping(bus.settings, d))
+          if(c != unrouted && !ossia::contains(cols, c))
+            cols.push_back(c);
+      ossia::sort(cols);
+    }
+  }
+};
+
+namespace
+{
+class GridModel final : public QAbstractTableModel
 {
 public:
-  RoutingModel(RoutingMatrix::Direction d, QObject* parent)
+  GridModel(RoutingState& s, Direction d, QObject* parent)
       : QAbstractTableModel{parent}
+      , m_state{s}
       , m_direction{d}
   {
   }
 
-  struct Row
-  {
-    int port{};
-    int channel{};
-  };
-
-  std::vector<RoutedPort> ports;
-  std::vector<Row> rows;
-  int columns{};
-  int hoveredRow{-1};
-  int hoveredColumn{-1};
-
   int rowCount(const QModelIndex& parent) const override
   {
-    return parent.isValid() ? 0 : int(rows.size());
+    return parent.isValid() ? 0 : int(m_state.rows.size());
   }
   int columnCount(const QModelIndex& parent) const override
   {
-    return parent.isValid() ? 0 : columns;
-  }
-
-  int routeOf(int row) const noexcept
-  {
-    const auto [p, ch] = rows[row];
-    const auto& m = ports[p].mapping;
-    return ch < int(m.size()) ? m[ch] : unrouted;
-  }
-
-  QString rowName(int row) const
-  {
-    const auto [p, ch] = rows[row];
-    return QStringLiteral("%1 · %2").arg(ports[p].name).arg(ch + 1);
-  }
-
-  QString cardChannelName(int col) const
-  {
-    return m_direction == RoutingMatrix::Direction::FromCard
-               ? QObject::tr("Sound card input %1").arg(col + 1)
-               : QObject::tr("Sound card output %1").arg(col + 1);
-  }
-
-  QString routeText(int row, int col) const
-  {
-    return m_direction == RoutingMatrix::Direction::FromCard
-               ? QStringLiteral("%1 → %2").arg(cardChannelName(col), rowName(row))
-               : QStringLiteral("%1 → %2").arg(rowName(row), cardChannelName(col));
+    return parent.isValid() ? 0 : int(columns().size());
   }
 
   QVariant data(const QModelIndex& index, int role) const override
   {
-    if(!index.isValid() || index.row() >= int(rows.size()))
+    if(!index.isValid())
       return {};
     const int row = index.row();
-    const int col = index.column();
+    const int channel = columns()[index.column()];
+    const bool on = m_state.lit(m_direction, row, channel);
     switch(role)
     {
-      case connected_role:
-        return routeOf(row) == col;
-      case port_role:
-        return rows[row].port;
-      case first_of_port_role:
-        return rows[row].channel == 0;
-      case hovered_role:
-        return row == hoveredRow || col == hoveredColumn;
+      case Qt::DisplayRole:
+        return on ? m_state.cellText(m_direction, row, channel) : QString{};
+      case Qt::CheckStateRole:
+        return on ? Qt::Checked : Qt::Unchecked;
       case Qt::ToolTipRole:
-        return routeText(row, col);
       case Qt::AccessibleTextRole:
-        return routeOf(row) == col
-                   ? QObject::tr("%1, connected").arg(routeText(row, col))
-                   : routeText(row, col);
+        return m_state.cellHelp(m_direction, row, channel);
     }
     return {};
   }
 
   QVariant headerData(int section, Qt::Orientation o, int role) const override
   {
-    const bool horizontal = o == Qt::Horizontal;
-    if(horizontal ? section >= columns : section >= int(rows.size()))
+    if(o != Qt::Horizontal || !ossia::valid_index(section, columns()))
       return {};
+    const int channel = columns()[section];
     switch(role)
     {
       case Qt::DisplayRole:
-        return horizontal ? QString::number(section + 1) : rowName(section);
+        return QString::number(channel + 1);
       case Qt::ToolTipRole:
-        if(horizontal)
-          return cardChannelName(section);
-        if(const int r = routeOf(section); r >= columns)
-          return QObject::tr("%1, which the sound card does not have")
-              .arg(routeText(section, r));
-        else if(r != unrouted)
-          return routeText(section, r);
-        return QObject::tr("%1 goes to no channel of the sound card")
-            .arg(rowName(section));
+        return m_state.channelName(m_direction, channel);
       case Qt::FontRole:
-        if(section == (horizontal ? hoveredColumn : hoveredRow))
+        if(section == m_state.hoveredColumn[int(m_direction)])
         {
           QFont f;
           f.setBold(true);
@@ -155,7 +216,7 @@ public:
         }
         return {};
       case Qt::ForegroundRole:
-        if(!horizontal && (routeOf(section) < 0 || routeOf(section) >= columns))
+        if(channel >= m_state.card[int(m_direction)])
           return QPalette{}.color(QPalette::PlaceholderText);
         return {};
     }
@@ -167,389 +228,844 @@ public:
     return index.isValid() ? Qt::ItemIsEnabled : Qt::NoItemFlags;
   }
 
-  void setPorts(std::vector<RoutedPort> p)
+  template <typename F>
+  void reset(F&& f)
   {
-    std::vector<Row> r;
-    for(int i = 0; i < int(p.size()); i++)
-      for(int ch = 0; ch < int(p[i].mapping.size()); ch++)
-        r.push_back({i, ch});
-
-    const bool same_shape
-        = r.size() == rows.size() && p.size() == ports.size()
-          && std::equal(p.begin(), p.end(), ports.begin(), [](auto& a, auto& b) {
-      return a.name == b.name && a.mapping.size() == b.mapping.size();
-    });
-    if(same_shape)
-    {
-      ports = std::move(p);
-      if(!rows.empty() && columns > 0)
-      {
-        dataChanged(index(0, 0), index(int(rows.size()) - 1, columns - 1));
-        headerDataChanged(Qt::Vertical, 0, int(rows.size()) - 1);
-      }
-      return;
-    }
-
     beginResetModel();
-    ports = std::move(p);
-    rows = std::move(r);
-    hoveredRow = -1;
-    hoveredColumn = -1;
+    f();
     endResetModel();
   }
 
-  void setColumns(int c)
+  void updateAll()
   {
-    if(c == columns)
-      return;
-    beginResetModel();
-    columns = c;
-    hoveredColumn = -1;
-    endResetModel();
-  }
-
-  bool setHovered(int row, int col)
-  {
-    if(row == hoveredRow && col == hoveredColumn)
-      return false;
-    const int old_row = hoveredRow;
-    const int old_col = hoveredColumn;
-    hoveredRow = row;
-    hoveredColumn = col;
-    for(int r : {old_row, row})
-      if(r >= 0 && r < int(rows.size()))
-        headerDataChanged(Qt::Vertical, r, r);
-    for(int c : {old_col, col})
-      if(c >= 0 && c < columns)
-        headerDataChanged(Qt::Horizontal, c, c);
-    return true;
+    if(!m_state.rows.empty() && !columns().empty())
+      dataChanged(
+          index(0, 0), index(int(m_state.rows.size()) - 1, int(columns().size()) - 1));
   }
 
 private:
-  RoutingMatrix::Direction m_direction{};
+  const ossia::int_vector& columns() const { return m_state.columns[int(m_direction)]; }
+
+  RoutingState& m_state;
+  Direction m_direction{};
 };
 
-namespace
-{
-class RoutingDelegate final : public QStyledItemDelegate
+class BusModel final : public QAbstractTableModel
 {
 public:
-  using QStyledItemDelegate::QStyledItemDelegate;
-
-  void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx)
-      const override
+  enum Column
   {
-    const auto& pal = opt.palette;
-    const QRectF r = opt.rect;
-    p->save();
-    p->setRenderHint(QPainter::Antialiasing);
+    Name,
+    Channels
+  };
 
-    p->fillRect(
-        r, idx.data(port_role).toInt() % 2 ? pal.color(QPalette::AlternateBase)
-                                           : pal.color(QPalette::Base));
-    if(idx.data(hovered_role).toBool())
-    {
-      auto c = pal.color(QPalette::Highlight);
-      c.setAlpha(40);
-      p->fillRect(r, c);
-    }
-    if(idx.data(first_of_port_role).toBool() && idx.row() > 0)
-    {
-      p->setPen(QPen{pal.color(QPalette::Mid), 2.});
-      p->drawLine(r.topLeft(), r.topRight());
-    }
-    if(idx.data(connected_role).toBool())
-    {
-      const double radius = std::min(r.width(), r.height()) * 0.3;
-      p->setPen(Qt::NoPen);
-      p->setBrush(score::Skin::instance().Port1.main.brush);
-      p->drawEllipse(r.center(), radius, radius);
-    }
-    if(opt.state & QStyle::State_HasFocus)
-    {
-      p->setPen(QPen{pal.color(QPalette::Highlight), 1.});
-      p->setBrush(Qt::NoBrush);
-      p->drawRect(r.adjusted(1., 1., -1., -1.));
-    }
-    p->restore();
+  BusModel(RoutingState& s, bool editable, QObject* parent)
+      : QAbstractTableModel{parent}
+      , m_state{s}
+      , m_editable{editable}
+  {
   }
 
-  QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override
+  int rowCount(const QModelIndex& parent) const override
   {
-    return {24, 22};
+    return parent.isValid() ? 0 : int(m_state.rows.size());
   }
+  int columnCount(const QModelIndex& parent) const override
+  {
+    return parent.isValid() ? 0 : 2;
+  }
+
+  QVariant data(const QModelIndex& index, int role) const override
+  {
+    if(!index.isValid())
+      return {};
+    const auto [b, ch] = m_state.rows[index.row()];
+    const auto& bus = m_state.buses[b];
+    if(role == Qt::ToolTipRole || role == Qt::StatusTipRole)
+    {
+      if(bus.permanent)
+        return QObject::tr("Cue bus\nThe metronome and the count-in play here.");
+      return QObject::tr("Bus\nSums what processes send to it. With inputs and outputs, "
+                         "it also monitors its inputs.");
+    }
+    if(ch != whole_bus)
+      return index.column() == Name && role == Qt::DisplayRole ? QVariant{ch + 1}
+                                                               : QVariant{};
+    if(index.column() == Channels)
+    {
+      if(role == Qt::DisplayRole || role == Qt::EditRole)
+        return bus.settings.channels;
+      if(role == Qt::TextAlignmentRole)
+        return Qt::AlignCenter;
+      return {};
+    }
+    if(role == Qt::DisplayRole)
+      return bus.name;
+    if(role == Qt::EditRole)
+      return lastPart(bus.name);
+    return {};
+  }
+
+  QVariant headerData(int section, Qt::Orientation o, int role) const override
+  {
+    if(o != Qt::Horizontal)
+      return {};
+    if(role == Qt::DisplayRole)
+      return section == Name ? QObject::tr("Bus") : QObject::tr("Ch");
+    if(role == Qt::ToolTipRole && section == Channels)
+      return QObject::tr("Channels");
+    return {};
+  }
+
+  Qt::ItemFlags flags(const QModelIndex& index) const override
+  {
+    if(!index.isValid())
+      return Qt::NoItemFlags;
+    Qt::ItemFlags f = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+    const auto [b, ch] = m_state.rows[index.row()];
+    if(m_editable && ch == whole_bus
+       && (index.column() == Channels || !m_state.buses[b].permanent))
+      f |= Qt::ItemIsEditable;
+    return f;
+  }
+
+  template <typename F>
+  void reset(F&& f)
+  {
+    beginResetModel();
+    f();
+    endResetModel();
+  }
+
+  void updateAll()
+  {
+    if(!m_state.rows.empty())
+      dataChanged(index(0, 0), index(int(m_state.rows.size()) - 1, 1));
+  }
+
+private:
+  RoutingState& m_state;
+  bool m_editable{};
 };
+
+void setupTable(QTableView& v)
+{
+  v.setTabKeyNavigation(false);
+  v.setFocusPolicy(Qt::StrongFocus);
+  v.setCornerButtonEnabled(false);
+  v.setWordWrap(false);
+  v.setShowGrid(false);
+  v.setFrameShape(QFrame::NoFrame);
+  v.setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  v.setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+  v.verticalHeader()->hide();
+  v.verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+  v.horizontalHeader()->setSectionsClickable(false);
+  v.horizontalHeader()->setHighlightSections(false);
+  v.horizontalHeader()->setMinimumSectionSize(1);
 }
 
-RoutingMatrix::RoutingMatrix(Direction d, QWidget* parent)
-    : QTableView{parent}
-    , m_model{new RoutingModel{d, this}}
+void setRowHeight(QTableView& v)
 {
-  setModel(m_model);
-  setItemDelegate(new RoutingDelegate{this});
-  setSelectionMode(QAbstractItemView::NoSelection);
-  setEditTriggers(QAbstractItemView::NoEditTriggers);
-  setMouseTracking(true);
-  setTabKeyNavigation(false);
-  setFocusPolicy(Qt::StrongFocus);
-  setCornerButtonEnabled(false);
-  setWordWrap(false);
-
-  auto h = horizontalHeader();
-  h->setSectionResizeMode(QHeaderView::Fixed);
-  h->setMinimumSectionSize(20);
-  h->setDefaultSectionSize(26);
-  h->setSectionsClickable(false);
-  h->setSectionsMovable(false);
-  h->setDefaultAlignment(Qt::AlignCenter);
-
-  auto v = verticalHeader();
-  v->setSectionResizeMode(QHeaderView::Fixed);
-  v->setDefaultSectionSize(22);
-  v->setSectionsClickable(false);
-  v->setSectionsMovable(false);
-  v->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  v.verticalHeader()->setMinimumSectionSize(1);
+  v.verticalHeader()->setDefaultSectionSize(score::scaledPixels(20));
 }
 
-RoutingMatrix::~RoutingMatrix() = default;
-
-void RoutingMatrix::setCardChannels(int count)
+// Delete also removes the selected objects of the score.
+bool acceptDelete(QEvent* e)
 {
-  m_model->setColumns(std::max(count, 0));
+  if(e->type() != QEvent::ShortcutOverride)
+    return false;
+  const int key = static_cast<QKeyEvent*>(e)->key();
+  if(key != Qt::Key_Delete && key != Qt::Key_Backspace)
+    return false;
+  e->accept();
+  return true;
+}
 }
 
-int RoutingMatrix::cardChannels() const noexcept
+class RoutingGrid final : public QTableView
 {
-  return m_model->columns;
-}
-
-void RoutingMatrix::setPorts(std::vector<RoutedPort> ports)
-{
-  m_model->setPorts(std::move(ports));
-}
-
-const std::vector<RoutedPort>& RoutingMatrix::ports() const noexcept
-{
-  return m_model->ports;
-}
-
-QString RoutingMatrix::help()
-{
-  return QObject::tr(
-             "Click a cell to connect a channel of a port to a channel of the sound "
-             "card, and again to disconnect it. %1Click connects diagonally from that "
-             "cell to the end of the port, %1%2Click to the end of the list. "
-             "Right-click for more.")
-      .arg(ctrlName(), shiftName());
-}
-
-void RoutingMatrix::route(Changes c)
-{
-  if(c.empty())
-    return;
-  if(onRoute)
+public:
+  RoutingGrid(RoutingMatrix& m, Direction d)
+      : QTableView{&m}
+      , m_matrix{m}
+      , m_direction{d}
+      , m_model{new GridModel{*m.m_state, d, this}}
   {
-    onRoute(std::move(c));
-    return;
+    setupTable(*this);
+    setModel(m_model);
+    setItemDelegate(new Delegate{*this});
+    setSelectionMode(QAbstractItemView::NoSelection);
+    setEditTriggers(QAbstractItemView::NoEditTriggers);
+    setMouseTracking(true);
+    horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+    score::setHelp(
+        this, {},
+        QObject::tr("Audio routing\nClick a channel to route a bus from there on, click "
+                    "again to disconnect it. Unfold a bus to route its channels one by "
+                    "one."));
   }
-  auto ports = m_model->ports;
-  for(auto& [p, m] : c)
-    if(p >= 0 && p < int(ports.size()))
-      ports[p].mapping = std::move(m);
-  m_model->setPorts(std::move(ports));
-}
 
-void RoutingMatrix::toggle(int row, int column)
-{
-  if(row < 0 || row >= int(m_model->rows.size()) || column < 0
-     || column >= m_model->columns)
-    return;
-  const auto [p, ch] = m_model->rows[row];
-  auto m = m_model->ports[p].mapping;
-  m[ch] = m[ch] == column ? unrouted : column;
-  route({{p, std::move(m)}});
-}
+  GridModel& gridModel() const noexcept { return *m_model; }
 
-void RoutingMatrix::connectDiagonally(int row, int column, bool acrossPorts)
-{
-  const auto& rows = m_model->rows;
-  if(row < 0 || row >= int(rows.size()) || column < 0 || column >= m_model->columns)
-    return;
-  const int first_port = rows[row].port;
-  // The rows of a port follow each other.
-  Changes changed;
-  for(int r = row, c = column; r < int(rows.size()) && c < m_model->columns; r++, c++)
+  int contentWidth() const { return horizontalHeader()->length(); }
+
+protected:
+  bool event(QEvent* e) override { return acceptDelete(e) || QTableView::event(e); }
+
+  void mousePressEvent(QMouseEvent* e) override
   {
-    const auto [p, ch] = rows[r];
-    if(!acrossPorts && p != first_port)
-      break;
-    if(changed.empty() || changed.back().first != p)
-      changed.emplace_back(p, m_model->ports[p].mapping);
-    changed.back().second[ch] = c;
+    const auto idx = indexAt(e->position().toPoint());
+    if(e->button() == Qt::LeftButton && idx.isValid())
+    {
+      setCurrentIndex(idx);
+      click(idx);
+    }
+    e->accept();
   }
-  ossia::remove_erase_if(changed, [this](const auto& change) {
-    return change.second == m_model->ports[change.first].mapping;
-  });
-  route(std::move(changed));
-}
+  void mouseDoubleClickEvent(QMouseEvent* e) override { mousePressEvent(e); }
 
-void RoutingMatrix::disconnectRow(int row)
-{
-  if(row < 0 || row >= int(m_model->rows.size()))
-    return;
-  const auto [p, ch] = m_model->rows[row];
-  auto m = m_model->ports[p].mapping;
-  if(m[ch] == unrouted)
-    return;
-  m[ch] = unrouted;
-  route({{p, std::move(m)}});
-}
-
-void RoutingMatrix::disconnectPort(int port)
-{
-  if(port < 0 || port >= int(m_model->ports.size()))
-    return;
-  auto m = m_model->ports[port].mapping;
-  if(std::all_of(m.begin(), m.end(), [](int c) { return c == unrouted; }))
-    return;
-  std::fill(m.begin(), m.end(), unrouted);
-  route({{port, std::move(m)}});
-}
-
-void RoutingMatrix::disconnectAll()
-{
-  Changes res;
-  for(int p = 0; p < int(m_model->ports.size()); p++)
+  void mouseMoveEvent(QMouseEvent* e) override
   {
-    auto m = m_model->ports[p].mapping;
-    if(std::all_of(m.begin(), m.end(), [](int c) { return c == unrouted; }))
-      continue;
-    std::fill(m.begin(), m.end(), unrouted);
-    res.emplace_back(p, std::move(m));
+    m_matrix.setHovered(m_direction, indexAt(e->position().toPoint()));
   }
-  route(std::move(res));
-}
-
-void RoutingMatrix::mousePressEvent(QMouseEvent* e)
-{
-  const auto idx = indexAt(e->position().toPoint());
-  if(e->button() != Qt::LeftButton || !idx.isValid())
+  void leaveEvent(QEvent* e) override
   {
+    m_matrix.setHovered(m_direction, {});
+    QTableView::leaveEvent(e);
+  }
+
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    if(const auto idx = currentIndex(); idx.isValid())
+    {
+      switch(e->key())
+      {
+        case Qt::Key_Space:
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+          click(idx);
+          e->accept();
+          return;
+        case Qt::Key_Delete:
+        case Qt::Key_Backspace:
+          m_matrix.clear(m_direction, idx.row());
+          e->accept();
+          return;
+      }
+    }
+    QTableView::keyPressEvent(e);
+  }
+
+private:
+  class Delegate final : public QStyledItemDelegate
+  {
+  public:
+    explicit Delegate(RoutingGrid& g)
+        : QStyledItemDelegate{&g}
+        , m_grid{g}
+    {
+    }
+
+    void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx)
+        const override
+    {
+      const auto& state = *m_grid.m_matrix.m_state;
+      const auto d = m_grid.m_direction;
+      const auto& pal = opt.palette;
+      const int channel = state.columns[int(d)][idx.column()];
+      p->save();
+      p->setRenderHint(QPainter::Antialiasing);
+      if(idx.row() == state.hoveredRow)
+        p->fillRect(opt.rect, pal.color(QPalette::AlternateBase));
+      if(idx.column() > 0 && channel % 8 == 0)
+      {
+        p->setPen(QPen{pal.color(QPalette::Mid), 1.});
+        p->drawLine(opt.rect.topLeft(), opt.rect.bottomLeft());
+      }
+      if(channel >= state.card[int(d)])
+        p->setOpacity(0.5);
+
+      const QRectF cell = QRectF(opt.rect).adjusted(2., 1.5, -1., -1.5);
+      score::drawToggleCell(
+          *p, cell, state.lit(d, idx.row(), channel), idx.data().toString());
+      if(state.offered(d, idx.row(), idx.column()) || (opt.state & QStyle::State_HasFocus))
+      {
+        p->setPen(QPen{pal.color(QPalette::Highlight), 1.});
+        p->setBrush(Qt::NoBrush);
+        p->drawRoundedRect(cell, 1., 1.);
+      }
+      p->restore();
+    }
+
+  private:
+    RoutingGrid& m_grid;
+  };
+
+  void click(const QModelIndex& idx)
+  {
+    const auto& state = *m_matrix.m_state;
+    m_matrix.setCurrentBus(state.rows[idx.row()].bus);
+    m_matrix.click(
+        m_direction, idx.row(), state.columns[int(m_direction)][idx.column()]);
+  }
+
+  RoutingMatrix& m_matrix;
+  Direction m_direction{};
+  GridModel* m_model{};
+};
+
+class RoutingBusTable final : public QTableView
+{
+public:
+  RoutingBusTable(RoutingMatrix& m, bool editable)
+      : QTableView{&m}
+      , m_matrix{m}
+      , m_model{new BusModel{*m.m_state, editable, this}}
+  {
+    setupTable(*this);
+    setModel(m_model);
+    setItemDelegate(new Delegate{*this});
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setSelectionBehavior(QAbstractItemView::SelectRows);
+    setEditTriggers(
+        QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    horizontalHeader()->setSectionResizeMode(BusModel::Name, QHeaderView::Stretch);
+    horizontalHeader()->setSectionResizeMode(BusModel::Channels, QHeaderView::Fixed);
+    setColumnHidden(BusModel::Channels, !editable);
+  }
+
+  BusModel& busModel() const noexcept { return *m_model; }
+
+  int arrowWidth() const { return score::scaledPixels(14); }
+
+protected:
+  bool event(QEvent* e) override { return acceptDelete(e) || QTableView::event(e); }
+
+  void mousePressEvent(QMouseEvent* e) override
+  {
+    const auto idx = indexAt(e->position().toPoint());
+    if(e->button() == Qt::LeftButton && onArrow(idx, *e))
+    {
+      const int bus = m_matrix.m_state->rows[idx.row()].bus;
+      m_matrix.setUnfolded(bus, !m_matrix.m_state->unfolded[bus]);
+      e->accept();
+      return;
+    }
     QTableView::mousePressEvent(e);
+  }
+  void mouseDoubleClickEvent(QMouseEvent* e) override
+  {
+    if(onArrow(indexAt(e->position().toPoint()), *e))
+      mousePressEvent(e);
+    else
+      QTableView::mouseDoubleClickEvent(e);
+  }
+
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    if(const int bus = m_matrix.currentBus(); bus >= 0)
+    {
+      switch(e->key())
+      {
+        case Qt::Key_Left:
+        case Qt::Key_Right:
+          m_matrix.setUnfolded(bus, e->key() == Qt::Key_Right);
+          e->accept();
+          return;
+        case Qt::Key_Delete:
+        case Qt::Key_Backspace:
+          m_matrix.removeCurrent();
+          e->accept();
+          return;
+      }
+    }
+    QTableView::keyPressEvent(e);
+  }
+
+  void contextMenuEvent(QContextMenuEvent* e) override
+  {
+    const int bus = m_matrix.currentBus();
+    if(!m_matrix.m_remove || bus < 0 || m_matrix.m_state->buses[bus].permanent)
+      return;
+    QMenu menu;
+    auto rename = menu.addAction(QObject::tr("Rename"));
+    rename->setShortcut(Qt::Key_F2);
+    auto remove = menu.addAction(QObject::tr("Remove"));
+    remove->setShortcut(Qt::Key_Delete);
+    const auto chosen = menu.exec(e->globalPos());
+    if(chosen == rename)
+      m_matrix.editName(bus);
+    else if(chosen == remove)
+      m_matrix.removeCurrent();
+  }
+
+private:
+  bool onArrow(const QModelIndex& idx, const QMouseEvent& e) const
+  {
+    return idx.isValid() && idx.column() == BusModel::Name
+           && m_matrix.m_state->rows[idx.row()].channel == whole_bus
+           && e.position().x() - visualRect(idx).x() < arrowWidth();
+  }
+
+  class Delegate final : public QStyledItemDelegate
+  {
+  public:
+    explicit Delegate(RoutingBusTable& t)
+        : QStyledItemDelegate{&t}
+        , m_table{t}
+    {
+    }
+
+    void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& idx)
+        const override
+    {
+      const auto& state = *m_table.m_matrix.m_state;
+      QStyleOptionViewItem opt = option;
+      if(idx.row() == state.hoveredRow && !(opt.state & QStyle::State_Selected))
+        p->fillRect(opt.rect, opt.palette.color(QPalette::AlternateBase));
+      if(idx.column() == BusModel::Name)
+      {
+        const auto [bus, ch] = state.rows[idx.row()];
+        const int w = m_table.arrowWidth();
+        QStyleOptionViewItem side = opt;
+        side.rect.setWidth(ch == whole_bus ? w : 2 * w);
+        if(opt.state & QStyle::State_Selected)
+          p->fillRect(side.rect, opt.palette.color(QPalette::Highlight));
+        if(ch == whole_bus)
+        {
+          side.state |= QStyle::State_Children;
+          side.state.setFlag(QStyle::State_Open, state.unfolded[bus]);
+          m_table.style()->drawPrimitive(
+              QStyle::PE_IndicatorBranch, &side, p, &m_table);
+        }
+        opt.rect.setLeft(opt.rect.left() + (ch == whole_bus ? w : 2 * w));
+      }
+      QStyledItemDelegate::paint(p, opt, idx);
+    }
+
+    QWidget* createEditor(
+        QWidget* parent, const QStyleOptionViewItem& opt,
+        const QModelIndex& idx) const override
+    {
+      if(idx.column() == BusModel::Channels)
+      {
+        auto w = new QSpinBox{parent};
+        w->setRange(1, max_channels);
+        w->setFrame(false);
+        w->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        return w;
+      }
+      auto w = new ::State::AddressFragmentLineEdit{parent};
+      auto& m = m_table.m_matrix;
+      const int bus = m.m_state->rows[idx.row()].bus;
+      connect(w, &QLineEdit::textChanged, &m, [&m, w, bus](const QString& t) {
+        score::setInputValidity(
+            *w, !m.acceptsName || m.acceptsName(bus, t) ? score::InputValidity::Valid
+                                                        : score::InputValidity::Invalid);
+      });
+      return w;
+    }
+
+    void updateEditorGeometry(
+        QWidget* editor, const QStyleOptionViewItem& opt,
+        const QModelIndex& idx) const override
+    {
+      auto r = opt.rect;
+      if(idx.column() == BusModel::Name)
+        r.setLeft(r.left() + m_table.arrowWidth());
+      editor->setGeometry(r);
+    }
+
+    void setModelData(
+        QWidget* editor, QAbstractItemModel*, const QModelIndex& idx) const override
+    {
+      auto& m = m_table.m_matrix;
+      const int bus = m.m_state->rows[idx.row()].bus;
+      if(auto spin = qobject_cast<QSpinBox*>(editor))
+      {
+        spin->interpretText();
+        auto s = m.m_state->buses[bus].settings;
+        s.channels = spin->value();
+        s.inputs.resize(s.channels, unrouted);
+        s.outputs.resize(s.channels, unrouted);
+        m.change(bus, s);
+      }
+      else if(auto line = qobject_cast<QLineEdit*>(editor))
+      {
+        m.rename(bus, line->text().trimmed());
+      }
+    }
+
+  private:
+    RoutingBusTable& m_table;
+  };
+
+  RoutingMatrix& m_matrix;
+  BusModel* m_model{};
+};
+
+RoutingMatrix::RoutingMatrix(Edition edition, QWidget* parent)
+    : QWidget{parent}
+    , m_state{std::make_unique<RoutingState>()}
+{
+  const bool editable = edition == Edition::Buses;
+  m_table = new RoutingBusTable{*this, editable};
+  for(auto d : {Direction::FromCard, Direction::ToCard})
+  {
+    m_grids[int(d)] = new RoutingGrid{*this, d};
+    m_titles[int(d)] = new QLabel{
+        d == Direction::FromCard ? QObject::tr("Inputs") : QObject::tr("Outputs"), this};
+  }
+
+  auto lay = new QGridLayout{this};
+  lay->setContentsMargins(0, 0, 0, 0);
+  lay->setHorizontalSpacing(12);
+  lay->setVerticalSpacing(2);
+  lay->addWidget(m_titles[0], 0, 0);
+  lay->addWidget(m_titles[1], 0, 2);
+  lay->addWidget(m_grids[0], 1, 0);
+  lay->addWidget(m_table, 1, 1);
+  lay->addWidget(m_grids[1], 1, 2);
+  lay->setRowStretch(1, 1);
+
+  if(editable)
+  {
+    auto buttons = new QHBoxLayout;
+    buttons->setSpacing(0);
+    auto add = [&](const QString& icon, const QString& help) {
+      auto b = new QToolButton{this};
+      b->setIcon(makeIcons(
+          QStringLiteral(":/icons/%1_on.png").arg(icon),
+          QStringLiteral(":/icons/%1_off.png").arg(icon),
+          QStringLiteral(":/icons/%1_disabled.png").arg(icon)));
+      b->setAutoRaise(true);
+      b->setFocusPolicy(Qt::NoFocus);
+      score::setHelp(b, help);
+      buttons->addWidget(b);
+      return b;
+    };
+    m_add = add(QStringLiteral("add"), QObject::tr("Add a bus"));
+    m_remove = add(QStringLiteral("condition_remove"), QObject::tr("Remove the bus"));
+    buttons->addStretch(1);
+    lay->addLayout(buttons, 0, 1);
+    connect(m_add, &QToolButton::clicked, this, [this] {
+      if(onAdd)
+        onAdd();
+    });
+    connect(m_remove, &QToolButton::clicked, this, [this] { removeCurrent(); });
+  }
+
+  // One list: the three views scroll together.
+  const std::array<QTableView*, 3> views{m_grids[0], m_table, m_grids[1]};
+  for(auto from : views)
+    for(auto to : views)
+      if(from != to)
+        connect(
+            from->verticalScrollBar(), &QScrollBar::valueChanged,
+            to->verticalScrollBar(), &QScrollBar::setValue);
+  m_grids[0]->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  connect(
+      m_table->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+      [this] { updateButtons(); });
+
+  score::onSkinChange(this, [this, views] {
+    for(auto v : views)
+      setRowHeight(*v);
+    for(auto g : m_grids)
+      g->horizontalHeader()->setDefaultSectionSize(score::scaledPixels(24));
+    m_table->setColumnWidth(BusModel::Channels, score::scaledPixels(34));
+    updateLayout();
+  });
+  updateButtons();
+}
+
+RoutingMatrix::~RoutingMatrix()
+{
+  // The views read the state: they go first.
+  delete m_table;
+  for(auto g : m_grids)
+    delete g;
+}
+
+QTableView* RoutingMatrix::grid(Direction d) const noexcept
+{
+  return m_grids[int(d)];
+}
+
+QTableView* RoutingMatrix::busTable() const noexcept
+{
+  return m_table;
+}
+
+int RoutingMatrix::cardChannels(Direction d) const noexcept
+{
+  return m_state->card[int(d)];
+}
+
+const std::vector<RoutingMatrix::Bus>& RoutingMatrix::buses() const noexcept
+{
+  return m_state->buses;
+}
+
+void RoutingMatrix::setCardChannels(int inputs, int outputs)
+{
+  const std::array card{std::max(inputs, 0), std::max(outputs, 0)};
+  if(card == m_state->card)
+    return;
+  m_state->card = card;
+  rebuild();
+}
+
+void RoutingMatrix::setBuses(std::vector<Bus> buses)
+{
+  for(auto& bus : buses)
+  {
+    bus.settings.channels = std::max(bus.settings.channels, 1);
+    bus.settings.inputs.resize(bus.settings.channels, unrouted);
+    bus.settings.outputs.resize(bus.settings.channels, unrouted);
+  }
+
+  auto& s = *m_state;
+  auto previous = std::move(s.buses);
+  const auto columns = s.columns;
+  s.buses = std::move(buses);
+  s.updateColumns();
+
+  // A name being typed, the current cell and the scrolling stay.
+  if(columns == s.columns && previous.size() == s.buses.size()
+     && std::equal(
+         previous.begin(), previous.end(), s.buses.begin(),
+         [](const Bus& a, const Bus& b) {
+           return a.settings.channels == b.settings.channels;
+         }))
+  {
+    for(auto g : m_grids)
+      g->gridModel().updateAll();
+    m_table->busModel().updateAll();
+    updateButtons();
+    updateLayout();
     return;
   }
-  setCurrentIndex(idx);
-  if(e->modifiers() & Qt::ControlModifier)
-    connectDiagonally(idx.row(), idx.column(), e->modifiers() & Qt::ShiftModifier);
+
+  const int current = currentBus();
+  const auto name = ossia::valid_index(current, previous) ? previous[current].name
+                                                          : QString{};
+  std::vector<bool> unfolded(s.buses.size());
+  for(std::size_t i = 0; i < s.buses.size(); i++)
+  {
+    const auto it = ossia::find_if(
+        previous, [&](const Bus& b) { return b.name == s.buses[i].name; });
+    unfolded[i] = it != previous.end() && s.unfolded[it - previous.begin()];
+  }
+  s.unfolded = std::move(unfolded);
+  rebuild();
+
+  const auto it
+      = ossia::find_if(s.buses, [&](const Bus& b) { return b.name == name; });
+  setCurrentBus(it != s.buses.end() ? int(it - s.buses.begin()) : -1);
+}
+
+void RoutingMatrix::rebuild()
+{
+  auto& s = *m_state;
+  m_table->busModel().reset([&] {
+    m_grids[0]->gridModel().reset([&] {
+      m_grids[1]->gridModel().reset([&] {
+        s.updateColumns();
+        s.updateRows();
+        s.hoveredRow = -1;
+        s.hoveredColumn = {-1, -1};
+      });
+    });
+  });
+  updateButtons();
+  updateLayout();
+}
+
+int RoutingMatrix::currentBus() const
+{
+  const auto idx = m_table->currentIndex();
+  return ossia::valid_index(idx.row(), m_state->rows) ? m_state->rows[idx.row()].bus : -1;
+}
+
+void RoutingMatrix::setCurrentBus(int bus)
+{
+  if(bus >= 0 && bus == currentBus())
+    return;
+  const auto it = ossia::find_if(m_state->rows, [bus](const RoutingState::Row& r) {
+    return r.bus == bus && r.channel == whole_bus;
+  });
+  m_table->setCurrentIndex(
+      it != m_state->rows.end()
+          ? m_table->model()->index(int(it - m_state->rows.begin()), BusModel::Name)
+          : QModelIndex{});
+}
+
+void RoutingMatrix::editName(int bus)
+{
+  setCurrentBus(-1);
+  setCurrentBus(bus);
+  if(const auto idx = m_table->currentIndex();
+     idx.isValid() && (idx.flags() & Qt::ItemIsEditable))
+  {
+    m_table->setFocus();
+    m_table->edit(idx);
+  }
+}
+
+void RoutingMatrix::setUnfolded(int bus, bool b)
+{
+  if(!ossia::valid_index(bus, m_state->unfolded) || m_state->unfolded[bus] == b)
+    return;
+  const int scroll = m_table->verticalScrollBar()->value();
+  m_state->unfolded[bus] = b;
+  rebuild();
+  setCurrentBus(bus);
+  m_table->verticalScrollBar()->setValue(scroll);
+}
+
+void RoutingMatrix::click(Direction d, int row, int channel)
+{
+  if(!ossia::valid_index(row, m_state->rows) || channel < 0)
+    return;
+  const auto [bus, ch] = m_state->rows[row];
+  const int card = m_state->card[int(d)];
+  if(m_state->lit(d, row, channel))
+  {
+    clear(d, row);
+    return;
+  }
+  if(channel >= card)
+    return;
+  auto s = m_state->buses[bus].settings;
+  auto& m = RoutingState::mapping(s, d);
+  if(ch == whole_bus)
+    for(int i = 0; i < int(m.size()); i++)
+      m[i] = channel + i < card ? channel + i : unrouted;
   else
-    toggle(idx.row(), idx.column());
-  e->accept();
+    m[ch] = channel;
+  change(bus, s);
 }
 
-void RoutingMatrix::mouseMoveEvent(QMouseEvent* e)
+void RoutingMatrix::clear(Direction d, int row)
 {
-  setHovered(indexAt(e->position().toPoint()));
-  QTableView::mouseMoveEvent(e);
+  if(!ossia::valid_index(row, m_state->rows))
+    return;
+  const auto [bus, ch] = m_state->rows[row];
+  auto s = m_state->buses[bus].settings;
+  auto& m = RoutingState::mapping(s, d);
+  if(ch == whole_bus)
+    std::fill(m.begin(), m.end(), unrouted);
+  else
+    m[ch] = unrouted;
+  change(bus, s);
 }
 
-void RoutingMatrix::leaveEvent(QEvent* e)
+void RoutingMatrix::change(int bus, const BusSettings& s)
 {
-  setHovered({});
-  QTableView::leaveEvent(e);
-}
-
-void RoutingMatrix::setHovered(const QModelIndex& idx)
-{
-  if(m_model->setHovered(
-         idx.isValid() ? idx.row() : -1, idx.isValid() ? idx.column() : -1))
-    viewport()->update();
-}
-
-void RoutingMatrix::keyPressEvent(QKeyEvent* e)
-{
-  const auto idx = currentIndex();
-  switch(e->key())
+  if(s == m_state->buses[bus].settings)
+    return;
+  if(onChange)
   {
-    case Qt::Key_Space:
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
-      if(idx.isValid())
-      {
-        if(e->modifiers() & Qt::ControlModifier)
-          connectDiagonally(idx.row(), idx.column(), e->modifiers() & Qt::ShiftModifier);
-        else
-          toggle(idx.row(), idx.column());
-        e->accept();
-        return;
-      }
-      break;
-    case Qt::Key_Delete:
-    case Qt::Key_Backspace:
-      if(idx.isValid())
-      {
-        disconnectRow(idx.row());
-        e->accept();
-        return;
-      }
-      break;
+    onChange(bus, s);
+    return;
   }
-  QTableView::keyPressEvent(e);
+  auto buses = m_state->buses;
+  buses[bus].settings = s;
+  setBuses(std::move(buses));
 }
 
-void RoutingMatrix::contextMenuEvent(QContextMenuEvent* e)
+void RoutingMatrix::rename(int bus, const QString& name)
 {
-  QMenu menu;
-  const auto idx = indexAt(viewport()->mapFromGlobal(e->globalPos()));
-  bool any_routed = false;
-  for(int r = 0; r < int(m_model->rows.size()); r++)
-    any_routed |= m_model->routeOf(r) != unrouted;
+  const auto& current = m_state->buses[bus].name;
+  if(name == lastPart(current) || (acceptsName && !acceptsName(bus, name)))
+    return;
+  if(onRename)
+    onRename(bus, name);
+}
 
-  if(idx.isValid())
+void RoutingMatrix::removeCurrent()
+{
+  const int bus = currentBus();
+  if(onRemove && bus >= 0 && !m_state->buses[bus].permanent)
+    onRemove(bus);
+}
+
+void RoutingMatrix::setHovered(Direction d, const QModelIndex& idx)
+{
+  auto& s = *m_state;
+  const int row = idx.isValid() ? idx.row() : -1;
+  const int column = idx.isValid() ? idx.column() : -1;
+  const int previous = std::exchange(s.hoveredColumn[int(d)], column);
+  if(std::exchange(s.hoveredRow, row) == row && previous == column)
+    return;
+  auto model = m_grids[int(d)]->model();
+  for(int c : {previous, column})
+    if(c >= 0 && c < model->columnCount())
+      model->headerDataChanged(Qt::Horizontal, c, c);
+  m_table->viewport()->update();
+  for(auto g : m_grids)
+    g->viewport()->update();
+}
+
+void RoutingMatrix::updateButtons()
+{
+  if(!m_remove)
+    return;
+  const int bus = currentBus();
+  m_remove->setEnabled(bus >= 0 && !m_state->buses[bus].permanent);
+}
+
+void RoutingMatrix::updateLayout()
+{
+  if(!m_table || !m_grids[1])
+    return;
+  const int bar = m_grids[1]->verticalScrollBar()->sizeHint().width();
+  for(int i : {0, 1})
   {
-    const int row = idx.row();
-    const int col = idx.column();
-    const auto [p, ch] = m_model->rows[row];
-    const bool on = m_model->routeOf(row) == col;
-
-    auto toggle_act = menu.addAction(
-        on ? QObject::tr("Disconnect %1").arg(m_model->routeText(row, col))
-           : QObject::tr("Connect %1").arg(m_model->routeText(row, col)));
-    QObject::connect(
-        toggle_act, &QAction::triggered, this, [this, row, col] { toggle(row, col); });
-
-    menu.addSeparator();
-    auto diag_port = menu.addAction(
-        QObject::tr("Connect diagonally to the end of the port") + '\t' + ctrlName()
-        + QObject::tr("Click"));
-    QObject::connect(diag_port, &QAction::triggered, this, [this, row, col] {
-      connectDiagonally(row, col, false);
-    });
-    auto diag_all = menu.addAction(
-        QObject::tr("Connect diagonally to the end of the list") + '\t' + ctrlName()
-        + shiftName() + QObject::tr("Click"));
-    QObject::connect(diag_all, &QAction::triggered, this, [this, row, col] {
-      connectDiagonally(row, col, true);
-    });
-
-    menu.addSeparator();
-    auto off_row = menu.addAction(
-        QObject::tr("Disconnect %1").arg(m_model->rowName(row)) + '\t'
-        + QKeySequence(Qt::Key_Delete).toString(QKeySequence::NativeText));
-    off_row->setEnabled(m_model->routeOf(row) != unrouted);
-    QObject::connect(
-        off_row, &QAction::triggered, this, [this, row] { disconnectRow(row); });
-
-    auto off_port = menu.addAction(
-        QObject::tr("Disconnect every channel of %1").arg(m_model->ports[p].name));
-    QObject::connect(
-        off_port, &QAction::triggered, this, [this, p = p] { disconnectPort(p); });
+    const bool any = !m_state->columns[i].empty();
+    m_grids[i]->setVisible(any);
+    m_titles[i]->setVisible(any);
+    m_grids[i]->setMaximumWidth(m_grids[i]->contentWidth() + (i == 1 ? bar : 0));
+    static_cast<QGridLayout*>(layout())->setColumnStretch(
+        2 * i, int(m_state->columns[i].size()));
   }
+  m_table->setMinimumWidth(score::scaledPixels(140));
+  m_table->setMaximumWidth(score::scaledPixels(260));
+  updateGeometry();
 
-  auto off_all = menu.addAction(QObject::tr("Disconnect everything"));
-  off_all->setEnabled(any_routed);
-  QObject::connect(off_all, &QAction::triggered, this, [this] { disconnectAll(); });
+  // The same height for the three, or the last rows would not line up.
+  layout()->activate();
+  bool scrolls = false;
+  for(auto g : m_grids)
+    scrolls |= !g->isHidden() && g->contentWidth() > g->viewport()->width();
+  for(QTableView* v : {(QTableView*)m_grids[0], (QTableView*)m_table, (QTableView*)m_grids[1]})
+    v->setHorizontalScrollBarPolicy(
+        scrolls ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAlwaysOff);
+}
 
-  menu.exec(e->globalPos());
-  e->accept();
+QSize RoutingMatrix::sizeHint() const
+{
+  int w = score::scaledPixels(180);
+  for(auto g : m_grids)
+    if(!g->isHidden())
+      w += g->contentWidth() + 12;
+  w += m_grids[1]->verticalScrollBar()->sizeHint().width();
+  const int rows = std::max(int(m_state->rows.size()), 1);
+  const int h = m_titles[0]->sizeHint().height() + score::scaledPixels(26)
+                + m_table->horizontalHeader()->sizeHint().height()
+                + rows * m_table->verticalHeader()->defaultSectionSize();
+  return {w, h};
+}
+
+void RoutingMatrix::resizeEvent(QResizeEvent* e)
+{
+  QWidget::resizeEvent(e);
+  updateLayout();
 }
 }

@@ -122,10 +122,13 @@ void ApplicationPlugin::on_documentChanged(
     return;
 
   // The master volume can change from the mixer or from automation.
+  m_volumeGesture.cancel();
   m_volumeSync = connect(
-      &newdoc->context().coarseUpdateTimer, &QTimer::timeout, this,
-      &ApplicationPlugin::syncVolume);
-  m_shownVolume = -1.;
+      &newdoc->context().coarseUpdateTimer, &QTimer::timeout, this, [this, newdoc] {
+    syncVolume();
+    if(auto dev = audioDevice(newdoc->context()))
+      dev->reportGains();
+  });
   syncVolume();
 
   if(!audio)
@@ -146,15 +149,9 @@ void ApplicationPlugin::setPlayingDocument(score::Document* doc)
 ossia::audio_parameter*
 ApplicationPlugin::mainOutput(const score::DocumentContext* doc) const
 {
-  if(!doc)
-    return nullptr;
-  auto dev = (Dataflow::AudioDevice*)doc->plugin<Explorer::DeviceDocumentPlugin>()
-                 .list()
-                 .audioDevice();
-  if(!dev)
-    return nullptr;
+  auto dev = doc ? audioDevice(*doc) : nullptr;
   // By name: the pointer that the protocol keeps outlives a removed node.
-  auto root = dev->getDevice();
+  auto root = dev ? dev->getDevice() : nullptr;
   auto node
       = root ? ossia::net::find_node(root->get_root_node(), "/out/main") : nullptr;
   return node ? dynamic_cast<ossia::audio_parameter*>(node->get_parameter()) : nullptr;
@@ -162,13 +159,12 @@ ApplicationPlugin::mainOutput(const score::DocumentContext* doc) const
 
 void ApplicationPlugin::syncVolume()
 {
-  if(!m_volume || m_volumeDragging)
+  if(!m_volume || m_volumeGesture.active())
     return;
   if(auto p = mainOutput(context.currentDocument()))
   {
     // Called often: the slider only changes, and repaints, when the gain does.
     const double g = p->gain();
-    m_shownVolume = g;
     if(g == m_volume->value())
       return;
     QSignalBlocker b{m_volume.data()};
@@ -438,24 +434,15 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
     bar->addAction(m_engineAct);
     connect(sl, &score::VolumeSlider::valueChanged, this, [this](double v) {
       // Only the user moves it: syncVolume() sets it with signals blocked.
-      m_volumeDragging = true;
       if(auto p = mainOutput(context.currentDocument()))
-        p->push_value(float(v));
-    });
-    connect(sl, &score::VolumeSlider::sliderMoved, this, [this] {
-      m_volumeDragging = true;
+        m_volumeGesture.change(*p, v);
     });
     connect(sl, &score::VolumeSlider::sliderReleased, this, [this] {
-      m_volumeDragging = false;
-      // Recorded once released: undoable, and saved with the document.
       auto doc = context.currentDocument();
-      auto p = mainOutput(doc);
-      if(!doc || !p)
-        return;
-      const double before = m_shownVolume < 0. ? 1. : m_shownVolume;
-      const double after = p->gain();
-      m_shownVolume = after;
-      Audio::commitPortGain(*doc, State::Address{"audio", {"out", "main"}}, before, after);
+      if(auto p = mainOutput(doc))
+        m_volumeGesture.end(*doc, *p);
+      else
+        m_volumeGesture.cancel();
     });
 
     toolbars.emplace_back(

@@ -75,11 +75,11 @@ Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& 
   std::unique_ptr<Device::AddressDialog> dialog{
       proto->makeAddAddressDialog(*dev, doc.context(), nullptr)};
   REQUIRE(dialog);
-  const auto matrices = dialog->findChildren<QTableView*>();
-  REQUIRE(matrices.size() == 2);
-  return {
-      static_cast<Audio::RoutingMatrix*>(matrices[0])->cardChannels(),
-      static_cast<Audio::RoutingMatrix*>(matrices[1])->cardChannels()};
+  auto matrix = dynamic_cast<Audio::RoutingMatrix*>(
+      dialog->findChild<QTableView*>()->parentWidget());
+  REQUIRE(matrix);
+  using D = Audio::RoutingMatrix::Direction;
+  return {matrix->cardChannels(D::FromCard), matrix->cardChannels(D::ToCard)};
 }
 }
 

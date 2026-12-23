@@ -781,6 +781,15 @@ getCapas(Device::Node* p, const Device::DeviceList& lst)
   return std::make_pair(dev->capabilities(), isDevice);
 }
 
+static bool removable(const Device::Node& n, const DeviceExplorerModel& m)
+{
+  if(!n.is<Device::AddressSettings>())
+    return true;
+  const auto addr = Device::address(n).address;
+  auto dev = m.deviceModel().list().findDevice(addr.device);
+  return !dev || dev->canRemoveNode(addr);
+}
+
 void DeviceExplorerWidget::updateActions()
 {
   auto m = model();
@@ -839,7 +848,9 @@ void DeviceExplorerWidget::updateActions()
         m_refreshValueAction->setEnabled(capas.canRefreshValue && editable);
         m_addSiblingAction->setEnabled(capas.canAddNode && editable);
         m_addChildAction->setEnabled(capas.canAddNode && editable);
-        m_removeNodeAction->setEnabled(capas.canRemoveNode && editable);
+        m_removeNodeAction->setEnabled(
+            capas.canRemoveNode && editable
+            && removable(m->nodeFromModelIndex(m_ntView->selectedIndex()), *m));
       }
       else
       {
@@ -1037,7 +1048,8 @@ void DeviceExplorerWidget::edit()
       dial->deleteLater();
     });
 
-    dial->show();
+    // Modal: what it edits cannot change behind it.
+    dial->open();
   }
 }
 
@@ -1351,9 +1363,11 @@ void DeviceExplorerWidget::removeNodes()
   for(auto index : indexes)
   {
     auto& n = model()->nodeFromModelIndex(sourceIndex(index));
-    if(!n.is<InvisibleRootNode>())
+    if(!n.is<InvisibleRootNode>() && removable(n, *model()))
       nodes.push_back(&n);
   }
+  if(nodes.empty())
+    return;
 
   auto cmd = new Command::RemoveNodes;
   const auto& dev_model = model()->deviceModel();

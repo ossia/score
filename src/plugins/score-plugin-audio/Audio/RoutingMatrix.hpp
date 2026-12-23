@@ -1,68 +1,110 @@
 #pragma once
-#include <ossia/detail/pod_vector.hpp>
+#include <Audio/AudioBus.hpp>
 
 #include <QString>
-#include <QTableView>
+#include <QWidget>
 
 #include <score_plugin_audio_export.h>
 
 #include <functional>
-#include <utility>
+#include <memory>
 #include <vector>
 
+class QLabel;
+class QModelIndex;
+class QTableView;
+class QToolButton;
 namespace Audio
 {
-class RoutingModel;
+struct RoutingState;
+class RoutingGrid;
+class RoutingBusTable;
 
-inline constexpr int unrouted = -1;
-
-struct RoutedPort
-{
-  QString name;
-  ossia::int_vector mapping;
-};
-
-class SCORE_PLUGIN_AUDIO_EXPORT RoutingMatrix final : public QTableView
+/**
+ * Buses against the channels of the sound card: the inputs each takes on the
+ * left of its name, the outputs it is sent to on the right. A bus is a row,
+ * which unfolds to route its channels one by one.
+ */
+class SCORE_PLUGIN_AUDIO_TEST_EXPORT RoutingMatrix final : public QWidget
 {
 public:
-  using Changes = std::vector<std::pair<int, ossia::int_vector>>;
-
   enum class Direction
   {
     FromCard,
     ToCard
   };
 
-  explicit RoutingMatrix(Direction d, QWidget* parent = nullptr);
+  struct Bus
+  {
+    //! Its path in the device. Only the last part is edited.
+    QString name;
+    BusSettings settings;
+    //! Neither renamed nor removed.
+    bool permanent{};
+  };
+
+  enum class Edition
+  {
+    //! The routes only.
+    Routes,
+    //! The buses too: their names and channels, adding and removing some.
+    Buses
+  };
+
+  explicit RoutingMatrix(Edition e, QWidget* parent = nullptr);
   ~RoutingMatrix() override;
 
-  void setCardChannels(int count);
-  int cardChannels() const noexcept;
+  void setCardChannels(int inputs, int outputs);
+  int cardChannels(Direction d) const noexcept;
 
-  void setPorts(std::vector<RoutedPort> ports);
-  const std::vector<RoutedPort>& ports() const noexcept;
+  void setBuses(std::vector<Bus> buses);
+  const std::vector<Bus>& buses() const noexcept;
 
-  std::function<void(Changes)> onRoute;
+  int currentBus() const;
+  void setCurrentBus(int bus);
+  void editName(int bus);
+  void setUnfolded(int bus, bool b);
 
-  void toggle(int row, int column);
-  void connectDiagonally(int row, int column, bool acrossPorts);
-  void disconnectRow(int row);
-  void disconnectPort(int port);
-  void disconnectAll();
+  //! What a click does. The row of a bus routes it whole, from its first
+  //! channel on that one and the next ones after it, or takes the routes of that
+  //! side away if one is there. The row of a channel routes that one.
+  void click(Direction d, int row, int cardChannel);
+  //! Takes away the routes of a row on that side.
+  void clear(Direction d, int row);
 
-  static QString help();
+  //! Asked for the changes of a gesture. They apply here when it is not set.
+  std::function<void(int bus, const BusSettings&)> onChange;
+  std::function<void(int bus, const QString& name)> onRename;
+  std::function<bool(int bus, const QString& name)> acceptsName;
+  std::function<void()> onAdd;
+  std::function<void(int bus)> onRemove;
+
+  QTableView* grid(Direction d) const noexcept;
+  QTableView* busTable() const noexcept;
+
+  QSize sizeHint() const override;
 
 protected:
-  void mousePressEvent(QMouseEvent* e) override;
-  void mouseMoveEvent(QMouseEvent* e) override;
-  void leaveEvent(QEvent* e) override;
-  void keyPressEvent(QKeyEvent* e) override;
-  void contextMenuEvent(QContextMenuEvent* e) override;
+  void resizeEvent(QResizeEvent* e) override;
 
 private:
-  void route(Changes c);
-  void setHovered(const QModelIndex& idx);
+  friend class RoutingGrid;
+  friend class RoutingBusTable;
+  void change(int bus, const BusSettings& s);
+  void rename(int bus, const QString& name);
+  void removeCurrent();
+  //! The bus of a row that stands for a whole one, not for one of its channels.
+  int removableBus(const QModelIndex& idx) const;
+  void setHovered(Direction d, const QModelIndex& idx);
+  void rebuild();
+  void updateLayout();
+  void updateButtons();
 
-  RoutingModel* m_model{};
+  std::unique_ptr<RoutingState> m_state;
+  RoutingGrid* m_grids[2]{};
+  RoutingBusTable* m_table{};
+  QLabel* m_titles[2]{};
+  QToolButton* m_add{};
+  QToolButton* m_remove{};
 };
 }

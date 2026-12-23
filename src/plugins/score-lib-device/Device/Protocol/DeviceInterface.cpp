@@ -472,6 +472,10 @@ void DeviceInterface::updateAddress(
       qDebug() << "updateAddress: Warning ! did not find" << currentAddr;
     }
   }
+  else
+  {
+    renameListeningRequests(currentAddr, settings.address.path.last());
+  }
 }
 
 void DeviceInterface::removeListening_impl(
@@ -527,9 +531,34 @@ bool is_parent(const State::Address& parent, const State::Address& child)
   return true;
 }
 
+void DeviceInterface::renameListeningRequests(
+    const State::Address& parent, const QString& newName)
+{
+  std::vector<State::Address> renamed;
+  for(auto it = m_listeningRequests.begin(); it != m_listeningRequests.end();)
+  {
+    if(is_parent(parent, *it))
+    {
+      renamed.push_back(*it);
+      it = m_listeningRequests.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
+  }
+  for(auto& addr : renamed)
+  {
+    addr.path[parent.path.size() - 1] = newName;
+    m_listeningRequests.insert(std::move(addr));
+  }
+}
+
 void DeviceInterface::renameListening_impl(
     const State::Address& parent, const QString& newName)
 {
+  renameListeningRequests(parent, newName);
+
   // Store the elements that are renamed
   std::vector<std::pair<State::Address, callback_pair>> saved_elts;
   for(auto it = m_callbacks.begin(); it != m_callbacks.end();)
@@ -690,6 +719,11 @@ Device::Node DeviceInterface::simple_refresh()
       = QString::fromStdString(dev->get_name());
 
   return score_device;
+}
+
+bool DeviceInterface::canRemoveNode(const State::Address&) const
+{
+  return m_capas.canRemoveNode;
 }
 
 void DeviceInterface::removeNode(const State::Address& address)

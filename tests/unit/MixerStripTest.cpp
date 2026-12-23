@@ -462,7 +462,7 @@ TEST_CASE("The cue bus says what it is for and cannot be removed", "[mixer][gui]
       if(auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
       {
         for(auto act : menu->actions())
-          if(act->text() == QObject::tr("Remove the bus"))
+          if(act->text() == QObject::tr("Remove"))
           {
             seen = true;
             removable = act->isEnabled();

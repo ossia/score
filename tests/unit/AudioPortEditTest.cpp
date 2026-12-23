@@ -333,7 +333,6 @@ TEST_CASE("A gain typed in the device explorer is a live change", "[audio][ports
     auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
     auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
     REQUIRE(dev);
-    CHECK(dev->capabilities().canListen);
     auto* master = find(*dev, "/out/main");
     REQUIRE(master);
 

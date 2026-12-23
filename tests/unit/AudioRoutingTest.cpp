@@ -4,20 +4,24 @@
 #include <Device/Protocol/ProtocolList.hpp>
 #include <Device/Protocol/ProtocolSettingsWidget.hpp>
 
-#include <Explorer/Commands/Add/AddAddress.hpp>
-#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <Explorer/Commands/Remove.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <Process/Dataflow/Port.hpp>
+
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
 #include <Audio/RoutingMatrix.hpp>
 
-#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 
 #include <core/document/Document.hpp>
 
+#include <ossia/audio/audio_engine.hpp>
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/network/base/node_functions.hpp>
@@ -25,12 +29,15 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QSpinBox>
 #include <QElapsedTimer>
+#include <QSpinBox>
+#include <QTableView>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <limits>
 
@@ -39,9 +46,14 @@ namespace
 using Audio::RoutingMatrix;
 using Audio::unrouted;
 
-std::vector<Audio::RoutedPort> twoPorts()
+using D = RoutingMatrix::Direction;
+
+std::vector<RoutingMatrix::Bus> twoBuses()
 {
-  return {{"a", {0, 1}}, {"b", {unrouted, unrouted, unrouted}}};
+  Audio::BusSettings a{.outputs = {0, 1}};
+  Audio::BusSettings b;
+  b.channels = 3;
+  return {{"a", a}, {"b", b}};
 }
 
 ossia::virtual_audio_parameter*
@@ -63,24 +75,17 @@ portSettings(const QString& name, const std::string& kind, ossia::audio_mapping 
   return s;
 }
 
-void addPorts(
-    const score::DocumentContext& ctx, std::vector<Device::AddressSettings> ports)
+//! An engine as opened on a card: only its channels matter here.
+struct OpenedEngine final : ossia::audio_engine
 {
-  auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
-  auto* dev = plug.list().audioDevice();
-  RedoMacroCommandDispatcher<Explorer::Command::AddAddresses> disp{ctx.commandStack};
-  disp.submit(new Explorer::Command::LoadDevice{plug, dev->settings()});
-  Device::Node* node{};
-  for(auto& n : plug.rootNode())
-    if(n.is<Device::DeviceSettings>()
-       && n.get<Device::DeviceSettings>().name == dev->settings().name)
-      node = &n;
-  REQUIRE(node);
-  for(auto& p : ports)
-    disp.submit(new Explorer::Command::AddAddress{
-        plug, Device::NodePath{*node}, InsertMode::AsChild, p});
-  disp.commit();
-}
+  OpenedEngine(int inputs, int outputs)
+  {
+    effective_inputs = inputs;
+    effective_outputs = outputs;
+  }
+  bool running() const override { return false; }
+  void stop() override { }
+};
 
 void spin(int ms)
 {
@@ -91,166 +96,353 @@ void spin(int ms)
 }
 }
 
-TEST_CASE("The routing matrix edits the mappings of its ports", "[audio][routing]")
+TEST_CASE("The routing matrix routes buses", "[audio][routing]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext&) {
-    RoutingMatrix m{RoutingMatrix::Direction::ToCard};
-    m.setCardChannels(4);
-    m.setPorts(twoPorts());
-    REQUIRE(m.model()->rowCount() == 5);
-    REQUIRE(m.model()->columnCount() == 4);
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    using map = ossia::int_vector;
+    RoutingMatrix m{RoutingMatrix::Edition::Buses};
+    m.setCardChannels(2, 4);
+    m.setBuses(twoBuses());
+    auto in = [&](int bus) { return m.buses()[bus].settings.inputs; };
+    auto out = [&](int bus) { return m.buses()[bus].settings.outputs; };
+    REQUIRE(m.grid(D::FromCard)->model()->columnCount() == 2);
+    REQUIRE(m.grid(D::ToCard)->model()->columnCount() == 4);
+    REQUIRE(m.grid(D::ToCard)->model()->rowCount() == 2);
 
-    SECTION("a click connects a channel, a second one disconnects it")
+    SECTION("a click routes a whole bus, a second one takes it away")
     {
-      m.toggle(2, 3);
-      CHECK(m.ports()[1].mapping == ossia::int_vector{3, unrouted, unrouted});
-      m.toggle(2, 3);
-      CHECK(m.ports()[1].mapping == ossia::int_vector{unrouted, unrouted, unrouted});
-      m.toggle(0, 2);
-      CHECK(m.ports()[0].mapping == ossia::int_vector{2, 1});
+      m.click(D::ToCard, 1, 0);
+      CHECK(out(1) == map{0, 1, 2});
+      CHECK(out(0) == map{0, 1});
+      m.click(D::ToCard, 1, 2);
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
     }
 
-    SECTION("the diagonal stops at the end of the port")
+    SECTION("the channels past the last one of the card go nowhere")
     {
-      m.connectDiagonally(2, 0, false);
-      CHECK(m.ports()[0].mapping == ossia::int_vector{0, 1});
-      CHECK(m.ports()[1].mapping == ossia::int_vector{0, 1, 2});
+      m.click(D::ToCard, 1, 2);
+      CHECK(out(1) == map{2, 3, unrouted});
     }
 
-    SECTION("across ports, the diagonal stops at the last channel of the card")
+    SECTION("both sides of a bus are independent")
     {
-      m.connectDiagonally(1, 1, true);
-      CHECK(m.ports()[0].mapping == ossia::int_vector{0, 1});
-      CHECK(m.ports()[1].mapping == ossia::int_vector{2, 3, unrouted});
+      m.click(D::FromCard, 0, 0);
+      CHECK(in(0) == map{0, 1});
+      CHECK(out(0) == map{0, 1});
+      m.clear(D::ToCard, 0);
+      CHECK(in(0) == map{0, 1});
+      CHECK(out(0) == map{unrouted, unrouted});
     }
 
-    SECTION("a channel, a port, or everything is disconnected")
+    SECTION("an unfolded bus routes its channels one by one")
     {
-      m.disconnectRow(1);
-      CHECK(m.ports()[0].mapping == ossia::int_vector{0, unrouted});
-      m.connectDiagonally(2, 0, false);
-      m.disconnectPort(1);
-      CHECK(m.ports()[1].mapping == ossia::int_vector{unrouted, unrouted, unrouted});
-      m.disconnectAll();
-      CHECK(m.ports()[0].mapping == ossia::int_vector{unrouted, unrouted});
+      m.setUnfolded(1, true);
+      REQUIRE(m.grid(D::ToCard)->model()->rowCount() == 5);
+      m.click(D::ToCard, 3, 3);
+      CHECK(out(1) == map{unrouted, 3, unrouted});
+      m.click(D::ToCard, 3, 0);
+      CHECK(out(1) == map{unrouted, 0, unrouted});
+      m.click(D::ToCard, 3, 0);
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
     }
 
     SECTION("with a handler, a gesture is asked for, not applied")
     {
-      std::vector<RoutingMatrix::Changes> asked;
-      m.onRoute = [&](RoutingMatrix::Changes c) { asked.push_back(std::move(c)); };
-      m.connectDiagonally(0, 1, true);
+      std::vector<std::pair<int, Audio::BusSettings>> asked;
+      m.onChange = [&](int bus, const Audio::BusSettings& s) { asked.push_back({bus, s}); };
+      m.click(D::ToCard, 1, 1);
       REQUIRE(asked.size() == 1);
-      REQUIRE(asked[0].size() == 2);
-      CHECK(asked[0][0] == std::pair{0, ossia::int_vector{1, 2}});
-      CHECK(asked[0][1] == std::pair{1, ossia::int_vector{3, unrouted, unrouted}});
-      CHECK(m.ports()[0].mapping == ossia::int_vector{0, 1});
+      CHECK(asked[0].first == 1);
+      CHECK(asked[0].second.outputs == map{1, 2, 3});
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
 
-      m.disconnectAll();
-      REQUIRE(asked.size() == 2);
-      REQUIRE(asked[1].size() == 1);
-      CHECK(asked[1][0] == std::pair{0, ossia::int_vector{unrouted, unrouted}});
+      m.clear(D::ToCard, 1);
+      CHECK(asked.size() == 1);
     }
 
-    SECTION("a channel sent beyond the card shows as going nowhere")
+    SECTION("a route to an output the card lacks shows, and can be taken away")
     {
-      m.setCardChannels(2);
-      auto fg = [&](int row) {
-        return m.model()->headerData(row, Qt::Vertical, Qt::ForegroundRole).isValid();
-      };
-      CHECK(!fg(0));
-      CHECK(!fg(1));
-      m.setPorts({{"a", {0, 3}}});
-      CHECK(!fg(0));
-      CHECK(fg(1));
+      m.setCardChannels(2, 1);
+      auto model = m.grid(D::ToCard)->model();
+      REQUIRE(model->columnCount() == 2);
+      CHECK(!model->headerData(0, Qt::Horizontal, Qt::ForegroundRole).isValid());
+      CHECK(model->headerData(1, Qt::Horizontal, Qt::ForegroundRole).isValid());
+      m.click(D::ToCard, 1, 1);
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
+      m.click(D::ToCard, 0, 1);
+      CHECK(out(0) == map{unrouted, unrouted});
+      CHECK(model->columnCount() == 1);
     }
 
-    SECTION("the modifiers of a click pick the gesture")
+    SECTION("with the mouse and the keyboard")
     {
-      m.resize(600, 400);
+      m.resize(m.sizeHint());
       m.show();
-      auto click = [&](int row, int column, Qt::KeyboardModifiers mods) {
-        const auto pos = QPointF(m.visualRect(m.model()->index(row, column)).center());
-        QMouseEvent e{
-            QEvent::MouseButtonPress, pos, m.viewport()->mapToGlobal(pos),
-            Qt::LeftButton, Qt::LeftButton, mods};
-        QCoreApplication::sendEvent(m.viewport(), &e);
-      };
-      click(2, 0, Qt::NoModifier);
-      CHECK(m.ports()[1].mapping == ossia::int_vector{0, unrouted, unrouted});
-      click(2, 0, Qt::ControlModifier);
-      CHECK(m.ports()[1].mapping == ossia::int_vector{0, 1, 2});
-      m.disconnectAll();
-      click(1, 1, Qt::ControlModifier | Qt::ShiftModifier);
-      CHECK(m.ports()[0].mapping == ossia::int_vector{unrouted, 1});
-      CHECK(m.ports()[1].mapping == ossia::int_vector{2, 3, unrouted});
+      auto g = m.grid(D::ToCard);
+      const auto pos = QPointF(g->visualRect(g->model()->index(1, 1)).center());
+      QMouseEvent press{QEvent::MouseButtonPress, pos, g->viewport()->mapToGlobal(pos),
+                        Qt::LeftButton,           Qt::LeftButton, Qt::NoModifier};
+      QCoreApplication::sendEvent(g->viewport(), &press);
+      CHECK(out(1) == map{1, 2, 3});
+      CHECK(m.currentBus() == 1);
+      QKeyEvent space{QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier};
+      QCoreApplication::sendEvent(g, &space);
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
     }
 
-    SECTION("new ports with the same shape keep the rows")
+    SECTION("the current bus stays when others come and go")
     {
-      auto ports = twoPorts();
-      ports[1].mapping = {1, 2, 3};
-      m.setPorts(ports);
-      CHECK(m.model()->rowCount() == 5);
-      CHECK(m.model()->index(3, 2).data(Qt::UserRole + 1).toBool());
+      m.setCurrentBus(1);
+      auto buses = twoBuses();
+      buses.insert(buses.begin(), {"c", {}});
+      m.setBuses(buses);
+      CHECK(m.currentBus() == 2);
     }
   });
 }
 
-TEST_CASE("A routing gesture is one undo step", "[audio][routing]")
+TEST_CASE("Each routing edit is one undo step", "[audio][routing]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& dctx = doc->context();
-    auto* dev = static_cast<Dataflow::AudioDevice*>(
-        dctx.plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    auto& stack = doc->commandStack();
+    auto& plug = dctx.plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
     REQUIRE(dev);
     REQUIRE(dev->getProtocol());
 
-    addPorts(dctx, {portSettings("mic", "in", {0}), portSettings("pa", "out", {0, 1})});
-    auto* mic = findBus(*dev, "/mic");
-    auto* pa = findBus(*dev, "/pa");
-    REQUIRE(mic);
-    REQUIRE(pa);
+    // The device is not in the explorer yet: its buses still show.
+    REQUIRE(Audio::buses(dctx).size() == 1);
+    const State::Address cue{"audio", {"out", "cue"}};
+    CHECK(Audio::buses(dctx)[0].address == cue);
 
-    using D = RoutingMatrix::Direction;
-    Audio::applyRouting(
-        dctx, {{State::Address{"audio", {"mic"}}, D::FromCard, {1}},
-               {State::Address{"audio", {"pa"}}, D::ToCard, {unrouted, 0}}});
-    CHECK(mic->input_mapping == ossia::audio_mapping{1});
-    CHECK(pa->output_mapping[0] == std::numeric_limits<int>::max());
-    CHECK(pa->output_mapping[1] == 0);
-    CHECK(findBus(*dev, "/pa") == pa);
+    SECTION("changing one shows the device")
+    {
+      auto s = Audio::buses(dctx)[0].settings;
+      s.outputs = {1, 0};
+      Audio::changeBus(dctx, cue, s);
+      CHECK(stack.currentIndex() == 1);
+      CHECK(Audio::buses(dctx)[0].settings.outputs == ossia::int_vector{1, 0});
+      CHECK(findBus(*dev, "/out/cue")->output_mapping == ossia::audio_mapping{1, 0});
+    }
 
-    auto node = Device::try_getNodeFromAddress(
-        dctx.plugin<Explorer::DeviceDocumentPlugin>().rootNode(),
-        State::Address{"audio", {"pa"}});
-    REQUIRE(node);
-    auto saved = ossia::any_cast<ossia::audio_mapping>(
-        node->get<Device::AddressSettings>().extendedAttributes.at("audio-mapping"));
-    CHECK(saved == ossia::audio_mapping{unrouted, 0});
+    SECTION("a redo finds the bus on a card with other channels")
+    {
+      auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+      const auto running = audio;
+      audio = std::make_shared<OpenedEngine>(2, 2);
+      dev->reconnect();
+      auto s = Audio::buses(dctx)[0].settings;
+      s.outputs = {1, 0};
+      Audio::changeBus(dctx, cue, s);
+      stack.undo();
+      audio = std::make_shared<OpenedEngine>(2, 4);
+      dev->reconnect();
+      stack.redo();
+      REQUIRE(Audio::buses(dctx).size() == 1);
+      CHECK(Audio::buses(dctx)[0].address == cue);
+      CHECK(Audio::buses(dctx)[0].settings.outputs == ossia::int_vector{1, 0});
+      for(const QString name : {"1", "2", "3", "4", "cue"})
+      {
+        INFO(name.toStdString());
+        CHECK(Device::try_getNodeFromAddress(
+            plug.rootNode(), State::Address{"audio", {"out", name}}));
+      }
+      audio = running;
+      dev->reconnect();
+    }
 
-    spin(100);
+    SECTION("the buses of a device that is not in the explorer")
+    {
+      const auto bus = Audio::addBus(dctx);
+      const auto shown = [&] {
+        return Device::try_getNodeFromAddress(
+            plug.rootNode(), State::Address{"audio", {}});
+      };
+      auto hide = [&] {
+        auto node = shown();
+        REQUIRE(node);
+        CommandDispatcher<>{dctx.commandStack}.submit(
+            new Explorer::Command::Remove{plug, *node});
+        REQUIRE(!shown());
+      };
+      hide();
+      REQUIRE(Audio::buses(dctx).size() == 2);
+      const int start = stack.currentIndex();
+      Audio::renameBus(dctx, bus, "fx");
+      CHECK(stack.currentIndex() == start + 1);
+      const State::Address fx{"audio", {"fx"}};
+      REQUIRE(Audio::buses(dctx).size() == 2);
+      CHECK(Audio::buses(dctx)[1].address == fx);
+
+      hide();
+      Audio::removeBus(dctx, fx);
+      CHECK(Audio::buses(dctx).size() == 1);
+      stack.undo();
+      CHECK(Audio::buses(dctx).size() == 2);
+    }
+
+    SECTION("a name in use is refused when no card is open")
+    {
+      const auto first = Audio::addBus(dctx);
+      const auto second = Audio::addBus(dctx);
+      auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+      const auto running = audio;
+      audio.reset();
+      dev->reconnect();
+      const int start = stack.currentIndex();
+      Audio::renameBus(dctx, first, second.path.back());
+      CHECK(stack.currentIndex() == start);
+      CHECK(Audio::buses(dctx).size() == 3);
+      audio = running;
+      dev->reconnect();
+    }
+
+    SECTION("a fader records what the user asked, not what an automation left")
+    {
+      const auto bus = Audio::addBus(dctx);
+      ossia::audio_parameter* p = findBus(*dev, "/bus");
+      REQUIRE(p);
+      Audio::PortGainGesture gesture;
+      gesture.change(*p, 0.5);
+      p->push_value(0.25f);
+      gesture.end(dctx, *p);
+      stack.undo();
+      CHECK(p->gain() == 1.);
+      stack.redo();
+      CHECK(p->gain() == 0.5);
+    }
+
+    SECTION("adding, renaming, routing, removing")
+    {
+      const auto first = Audio::addBus(dctx);
+      const auto second = Audio::addBus(dctx);
+      CHECK(first == State::Address{"audio", {"bus"}});
+      CHECK(second != first);
+      CHECK(stack.currentIndex() == 2);
+      REQUIRE(findBus(*dev, "/bus"));
+      CHECK(Audio::buses(dctx).size() == 3);
+      CHECK(Audio::buses(dctx)[0].address == cue);
+
+      // A name in use, or one the card's channels are under, is refused.
+      Audio::renameBus(dctx, first, second.path.back());
+      Audio::renameBus(dctx, first, "out");
+      CHECK(stack.currentIndex() == 2);
+      auto& outlet = *score::test::base_interval(*doc).outlet;
+      outlet.setAddress(State::AddressAccessor{first});
+      Audio::renameBus(dctx, first, "fx");
+      CHECK(outlet.address().address == State::Address{"audio", {"fx"}});
+      stack.undo();
+      CHECK(outlet.address().address == first);
+      stack.redo();
+      CHECK(outlet.address().address == State::Address{"audio", {"fx"}});
+      CHECK(stack.currentIndex() == 3);
+      const State::Address fx{"audio", {"fx"}};
+      auto* p = findBus(*dev, "/fx");
+      REQUIRE(p);
+      CHECK(!findBus(*dev, "/bus"));
+
+      Audio::BusSettings s;
+      s.inputs = {0, unrouted};
+      s.outputs = {unrouted, 0};
+      Audio::changeBus(dctx, fx, s);
+      CHECK(stack.currentIndex() == 4);
+      CHECK(findBus(*dev, "/fx") == p);
+      CHECK(p->input_mapping[0] == 0);
+      CHECK(p->output_mapping[0] == std::numeric_limits<int>::max());
+      CHECK(p->output_mapping[1] == 0);
+      spin(100);
+
+      stack.undo();
+      CHECK(p->input_mapping.empty());
+      CHECK(p->output_mapping.empty());
+      stack.redo();
+      CHECK(p->output_mapping[1] == 0);
+
+      Audio::removeBus(dctx, fx);
+      CHECK(!findBus(*dev, "/fx"));
+      stack.undo();
+      REQUIRE(findBus(*dev, "/fx"));
+      CHECK(findBus(*dev, "/fx")->output_mapping[1] == 0);
+    }
+  });
+}
+
+TEST_CASE("The routing window follows the document", "[audio][routing][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dctx = doc->context();
+    const auto bus = Audio::addBus(dctx);
+    Audio::showAudioRouting(dctx, bus);
+    auto window = [] {
+      QWidget* res{};
+      for(auto w : QApplication::topLevelWidgets())
+        if(w->objectName() == "AudioRouting" && w->isVisible())
+          res = w;
+      return res;
+    };
+    REQUIRE(window());
+    auto m = window()->findChildren<QTableView*>().front()->parentWidget();
+    auto matrix = dynamic_cast<RoutingMatrix*>(m);
+    REQUIRE(matrix);
+    REQUIRE(matrix->buses().size() == 2);
+    CHECK(matrix->currentBus() == 1);
+
+    // Asking again shows the same window.
+    auto w = window();
+    Audio::showAudioRouting(dctx, {"audio", {"out", "cue"}});
+    CHECK(window() == w);
+    CHECK(matrix->currentBus() == 0);
+
+    matrix->click(D::ToCard, 1, 0);
+    CHECK(Audio::buses(dctx)[1].settings.outputs == ossia::int_vector{0, 1});
+    doc->commandStack().undo();
+    spin(50);
+    CHECK(matrix->buses()[1].settings.outputs == ossia::int_vector{unrouted, unrouted});
+    // The click that ends the typing of a name routes that bus.
+    matrix->onRename(1, "fx");
+    matrix->click(D::ToCard, 1, 0);
+    REQUIRE(Audio::buses(dctx)[1].address == State::Address{"audio", {"fx"}});
+    CHECK(Audio::buses(dctx)[1].settings.outputs == ossia::int_vector{0, 1});
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    spin(50);
+
+    // Delete on a channel of a bus is not for the whole bus.
+    matrix->setUnfolded(1, true);
+    QTableView* table{};
+    for(auto v : matrix->findChildren<QTableView*>())
+      if(v != matrix->grid(D::ToCard) && v != matrix->grid(D::FromCard))
+        table = v;
+    REQUIRE(table);
+    table->setCurrentIndex(table->model()->index(2, 0));
+    QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+    QApplication::sendEvent(table, &del);
+    CHECK(Audio::buses(dctx).size() == 2);
+    table->setCurrentIndex(table->model()->index(1, 0));
+    QApplication::sendEvent(table, &del);
+    CHECK(Audio::buses(dctx).size() == 1);
+    doc->commandStack().undo();
+    spin(50);
 
     doc->commandStack().undo();
-    CHECK(mic->input_mapping == ossia::audio_mapping{0});
-    CHECK(pa->output_mapping == ossia::audio_mapping{0, 1});
-    doc->commandStack().redo();
-    CHECK(mic->input_mapping == ossia::audio_mapping{1});
-    CHECK(pa->output_mapping[1] == 0);
+    spin(50);
+    CHECK(matrix->buses().size() == 1);
 
-    SECTION("a bus routed in both directions by one gesture monitors")
-    {
-      Audio::applyRouting(
-          dctx, {{State::Address{"audio", {"mic"}}, D::ToCard, {1}},
-                 {State::Address{"audio", {"mic"}}, D::FromCard, {0}}});
-      CHECK(mic->input_mapping == ossia::audio_mapping{0});
-      CHECK(mic->output_mapping == ossia::audio_mapping{1});
-      doc->commandStack().undo();
-      CHECK(mic->input_mapping == ossia::audio_mapping{1});
-      CHECK(mic->output_mapping.empty());
-    }
+    // The metronome's bus stays.
+    matrix->setCurrentBus(0);
+    for(auto b : w->findChildren<QToolButton*>())
+      if(b->statusTip().contains("Remove") || b->toolTip().contains("Remove"))
+        CHECK(!b->isEnabled());
+
+    QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QApplication::sendEvent(w, &esc);
+    spin(50);
+    CHECK(!window());
   });
 }
 
@@ -324,6 +516,7 @@ TEST_CASE("Typing a channel count in the port dialog keeps the routes", "[audio]
       QKeyEvent press{QEvent::KeyPress, key, Qt::NoModifier, QString::fromLatin1(text)};
       QApplication::sendEvent(count, &press);
     }
+    count->interpretText();
     REQUIRE(count->value() == 12);
 
     auto mapping = [&] {
