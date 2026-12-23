@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 
 namespace score::gfx
 {
@@ -210,7 +211,9 @@ public:
     m_dirty = true;
   }
 
-  void release() noexcept
+  // Hands over the output buffer: nodes downstream may still read it in the
+  // current frame, so the caller frees it through RenderList::releaseBuffer().
+  [[nodiscard]] QRhiBuffer* release() noexcept
   {
     delete m_pipeline;
     m_pipeline = nullptr;
@@ -226,12 +229,10 @@ public:
     std::fill(std::begin(m_boundBuffers), std::end(m_boundBuffers), nullptr);
     m_sourcesValid = false;
 
-    // Freed by the engine:
-    // delete m_outputBuffer;
-    // m_outputBuffer = nullptr;
-
     std::fill(std::begin(m_srcBuffers), std::end(m_srcBuffers), nullptr);
     m_indexBuffer = nullptr;
+
+    return std::exchange(m_outputBuffer, nullptr);
   }
 
   void runCompute(QRhi& rhi, QRhiCommandBuffer& cb, QRhiResourceUpdateBatch*& res)

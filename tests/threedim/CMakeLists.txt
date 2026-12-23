@@ -588,9 +588,9 @@ target_compile_definitions(test_threedim_scene_from_volume PRIVATE
 score_vdb_use_zlib(test_threedim_scene_from_volume)
 
 # Repack attributes rebinds once its source buffers arrive, never aliasing its
-# output as a load binding.
+# output as a load binding, and frees the buffers it published.
 score_add_test(test_threedim_geometry_packer_rebind
-  SOURCES GeometryPackerRebind.cpp
+  SOURCES GeometryPackerRebind.cpp "${THREEDIM_DIR}/GeometryPacker.cpp"
   GUI
   PLUGINS score_plugin_gfx score_plugin_scenario score_lib_process)
 threedim_test_includes(test_threedim_geometry_packer_rebind)
