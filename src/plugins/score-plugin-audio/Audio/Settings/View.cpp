@@ -20,6 +20,17 @@ View::View()
 
   // General settings
   SETTINGS_UI_TOGGLE_SETUP("Auto-Stereo", AutoStereo);
+  SETTINGS_UI_TOGGLE_SETUP("Prefer stored ACID tempo", PreferStoredTempo);
+  m_PreferStoredTempo->setObjectName(QStringLiteral("PreferStoredTempo"));
+  m_PreferStoredTempo->setToolTip(
+      tr("When importing loops, prefer the BPM stored in the ACID metadata.\n"
+         "By default, score calculates tempo from the beat count and loop duration."));
+  SETTINGS_UI_TOGGLE_SETUP("Prefer filename for half/double tempo", PreferFilenameTempo);
+  m_PreferFilenameTempo->setObjectName(QStringLiteral("PreferFilenameTempo"));
+  m_PreferFilenameTempo->setToolTip(
+      tr("For new loops, use the filename tempo when it fits the entire recording\n"
+         "at exactly half or twice the embedded beat count. A preferred stored\n"
+         "ACID tempo still takes precedence."));
   SETTINGS_UI_TOGGLE_SETUP("Lock memory", LockMemory);
   m_LockMemory->setToolTip(
       tr("Keeps score's memory resident so that audio never waits for swapped "
@@ -118,5 +129,7 @@ void View::setBufferSize(int val)
   }
 }
 SETTINGS_UI_TOGGLE_IMPL(AutoStereo)
+SETTINGS_UI_TOGGLE_IMPL(PreferStoredTempo)
+SETTINGS_UI_TOGGLE_IMPL(PreferFilenameTempo)
 SETTINGS_UI_TOGGLE_IMPL(LockMemory)
 }
