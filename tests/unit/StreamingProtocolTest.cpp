@@ -497,6 +497,36 @@ TEST_CASE("a peer that goes away mid-stream stops cleanly",
   }
 }
 
+TEST_CASE("an HLS input reads on after its server is gone",
+          "[video][stream][media][lifecycle]")
+{
+  const auto m = loadMaster();
+  const auto all = peers();
+  const auto it = std::find_if(all.begin(), all.end(), [](const Peer& p) {
+    return p.label == "hls/http";
+  });
+  if(it == all.end())
+    SKIP("hls/http cannot be served on this host");
+
+  const int block = blockSize();
+  auto run = std::make_unique<Run<InputPtr>>();
+  run->state = std::make_unique<Video::LibavStreamInput>();
+  {
+    Process server{it->argv};
+    if(!awaitPeer(*it))
+      SKIP("the HLS server never accepted a connection on this host");
+    REQUIRE(receiveFrom(*run->state, *it, m, block, 2, 25s).matched >= 2);
+  }
+
+  // Long enough to fail on every segment left in the playlist
+  std::this_thread::sleep_for(3s);
+
+  CHECK(finishesWithin(15s, run, [](InputPtr& in) {
+    in.reset();
+    return true;
+  }));
+}
+
 TEST_CASE("an input destroyed while streaming does not hang",
           "[video][stream][media][lifecycle]")
 {
@@ -806,20 +836,20 @@ TEST_CASE("a peer that comes back is picked up again",
       continue;
     INFO("peer " << peer.label);
 
-    Video::LibavStreamInput in;
+    auto run = std::make_unique<Run<InputPtr>>();
+    run->state = std::make_unique<Video::LibavStreamInput>();
     {
       Process server{peer.argv};
       if(!awaitPeer(peer))
         SKIP("peer " + peer.label + " never accepted a connection on this host");
-      const auto r = receiveFrom(in, peer, m, block, 2, 25s);
+      const auto r = receiveFrom(*run->state, peer, m, block, 2, 25s);
       INFO("first session matched " << r.matched);
       CHECK(r.matched >= 2);
     }
 
     // The peer is gone here; the input must let go of it.
-    auto run = std::make_unique<Run<int>>();
-    const bool stopped = finishesWithin(15s, run, [&](int&) {
-      in.stop();
+    const bool stopped = finishesWithin(15s, run, [](InputPtr& in) {
+      in->stop();
       return true;
     });
     REQUIRE(stopped);
@@ -828,12 +858,15 @@ TEST_CASE("a peer that comes back is picked up again",
       Process server{peer.argv};
       if(!awaitPeer(peer))
         SKIP("peer " + peer.label + " never accepted a connection on this host");
-      const auto r = receiveFrom(in, peer, m, block, 2, 25s);
+      const auto r = receiveFrom(*run->state, peer, m, block, 2, 25s);
       INFO("second session opened " << r.opened << " matched " << r.matched);
       CHECK(r.opened);
       CHECK(r.matched >= 2);
     }
-    in.stop();
+    CHECK(finishesWithin(15s, run, [](InputPtr& in) {
+      in.reset();
+      return true;
+    }));
   }
 }
 

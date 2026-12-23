@@ -187,6 +187,14 @@ urlIsLiveSource(const std::string& url, const AVInputFormat* input_fmt) noexcept
   return scheme != "file"sv;
 }
 
+// FFmpeg 9.1 aborts the process when an HLS server goes away while segments are
+// requested over one kept connection. Fixed by FFmpeg d7c5c6b82d (63.21.102).
+static bool hlsKeepAliveAborts() noexcept
+{
+  const auto version = avformat_version();
+  return version >= AV_VERSION_INT(63, 0, 0) && version < AV_VERSION_INT(63, 21, 102);
+}
+
 bool LibavStreamInput::probe() noexcept
 {
   if(m_formatContext)
@@ -233,6 +241,9 @@ bool LibavStreamInput::probe() noexcept
     av_dict_set(&options, "fflags", "nobuffer", AV_DICT_DONT_OVERWRITE);
     av_dict_set(&options, "flags", "low_delay", AV_DICT_DONT_OVERWRITE);
   }
+
+  if(hlsKeepAliveAborts())
+    av_dict_set(&options, "http_persistent", "0", 0);
 
   int ret{};
   {
