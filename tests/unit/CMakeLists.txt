@@ -2468,7 +2468,7 @@ endif()
 # recompiling them would duplicate ufbx and the loader symbols at link time.
 if(TARGET score_plugin_threedim)
   set(_threedim_src "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
-  set(_threedim_test_libs fastgltf spz)
+  set(_threedim_test_libs fastgltf score_meshopt spz)
   get_target_property(_threedim_plugin_type score_plugin_threedim TYPE)
 
   if(NOT _threedim_plugin_type STREQUAL "STATIC_LIBRARY")
@@ -2550,6 +2550,18 @@ score_add_test(test_unit_threedim_loaders
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
   score_vdb_use_zlib(test_unit_threedim_gltf_loader)
+
+  # EXT_meshopt_compression against the same mesh uncompressed, and streams
+  # that lie or are damaged. Same wiring as the loaders target above.
+  score_add_test(test_unit_threedim_gltf_meshopt
+    SOURCES
+      GltfMeshoptTest.cpp
+      ${_threedim_hidden}
+    PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
+    LIBS ${_threedim_test_libs} score_meshopt "${QT_PREFIX}::Gui")
+  target_include_directories(test_unit_threedim_gltf_meshopt SYSTEM PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
 
   # glTF Live Link: wire protocol, streamed-transform overrides and their seq
   # ordering, and a .glb sent over loopback TCP coming out parsed. Same wiring
@@ -3011,7 +3023,7 @@ if(TARGET score_plugin_threedim)
   score_add_test(test_unit_threedim_animation_robustness
     SOURCES ThreedimAnimationRobustnessTest.cpp ${_anim_robust_hidden}
     PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
-    LIBS fastgltf ${QT_PREFIX}::Gui)
+    LIBS fastgltf score_meshopt ${QT_PREFIX}::Gui)
   target_include_directories(test_unit_threedim_animation_robustness SYSTEM PRIVATE
     $<TARGET_PROPERTY:score_plugin_threedim,INCLUDE_DIRECTORIES>)
 endif()

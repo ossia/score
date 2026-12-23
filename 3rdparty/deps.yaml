@@ -99,6 +99,10 @@ deps:
   - name: libossia
     upstream: ossia/libossia
 
+  - name: meshoptimizer
+    upstream: zeux/meshoptimizer
+    upstream_version: "v1.3"
+
   - name: hap
     upstream: Vidvox/hap
     upstream_sha: "d847f6bbd3be"
