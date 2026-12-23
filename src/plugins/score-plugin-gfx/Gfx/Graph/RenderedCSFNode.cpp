@@ -2391,6 +2391,75 @@ static void releaseRuntime(score::gfx::RenderList& r, auto& binding) noexcept
   binding.runtime_index_data = nullptr;
 }
 
+void RenderedCSFNode::updateWriteOnlyAttribute(
+    RenderList& renderer, QRhiResourceUpdateBatch& res, GeometryBinding& binding,
+    int index, const isf::geometry_input::attribute_request& req,
+    const ossia::geometry& mesh)
+{
+  auto& ssbo = binding.attribute_ssbos[index];
+  const auto* upstream = score::gfx::findGeometryAttribute(mesh, req.name, req.semantic);
+  const int64_t stride = std430ArrayStride(req.type, n.m_descriptor);
+
+  int64_t count = ssbo.per_instance ? mesh.instances : mesh.vertices;
+  if(binding.has_vertex_count_spec || binding.has_instance_count_spec)
+  {
+    count = ssbo.per_instance ? binding.instance_count : binding.vertex_count;
+  }
+  else if(
+      upstream && upstream->binding >= 0 && upstream->binding < (int)mesh.input.size()
+      && upstream->binding < (int)mesh.bindings.size()
+      && mesh.bindings[upstream->binding].byte_stride == stride)
+  {
+    // The commands of a scene may draw any element the upstream's buffer has.
+    const auto& in = mesh.input[upstream->binding];
+    if(ossia::valid_index(in.buffer, mesh.buffers))
+      if(auto* gpu
+         = ossia::get_if<ossia::geometry::gpu_buffer>(&mesh.buffers[in.buffer].data))
+        count = std::max<int64_t>(
+            count, (gpu->byte_size - in.byte_offset - upstream->byte_offset) / stride);
+  }
+
+  // Not while the shader is switched off, nor once it has been for a while:
+  // for the 22 million instances of a large scene, six attributes are 2 GB.
+  // Nothing downstream has the buffer then, the upstream's geometry goes on.
+  const bool released = m_framesOff >= kReleaseOutputsAfter;
+  if(released)
+    count = 1;
+
+  const int64_t needed = stride * std::max<int64_t>(count, 1);
+  const bool fallback = !upstream;
+  const bool defaults = fallback && !req.default_value.empty();
+  if(ssbo.owned && ssbo.buffer && ssbo.size == needed && (ssbo.fallback || !defaults))
+  {
+    ssbo.fallback = fallback;
+    return;
+  }
+
+  releaseSlot(renderer, ssbo);
+  if(released)
+    binding.outputGeometry = {};
+  ssbo.owned = true;
+  ssbo.fallback = fallback;
+  ssbo.lastUploadSrc = nullptr;
+  auto* buf = renderer.state.rhi->newBuffer(
+      QRhiBuffer::Static, QRhiBuffer::StorageBuffer | QRhiBuffer::VertexBuffer, needed);
+  buf->setName(QByteArray("CSF_GeomWrite_") + req.name.c_str());
+  if(!buf->create())
+  {
+    qWarning() << "CSF: could not create" << needed << "bytes for the attribute"
+               << req.name.c_str();
+    delete buf;
+    return;
+  }
+  if(defaults)
+    res.uploadStaticBuffer(
+        buf, 0, needed, attributeFallbackData(req, needed, stride).constData());
+  else
+    RhiClearBuffer::clearBuffer(*renderer.state.rhi, res, buf, 0, (quint32)needed);
+  ssbo.buffer = buf;
+  ssbo.size = needed;
+}
+
 void RenderedCSFNode::updateGeometryBindings(
     RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
@@ -2696,6 +2765,12 @@ void RenderedCSFNode::updateGeometryBindings(
         const auto& req = geo_input->attributes[attr_idx];
         auto& ssbo = binding.attribute_ssbos[attr_idx];
 
+        if(req.access == "write_only" && !in_place && !binding.is_feedback_receiver)
+        {
+          updateWriteOnlyAttribute(renderer, res, binding, attr_idx, req, mesh);
+          continue;
+        }
+
         // Match against upstream geometry — same 3-stage cascade as raw
         // raster (findGeometryAttribute in Utils.cpp). The display_name
         // stage handles `{ NAME: "position", SEMANTIC: "custom" }` falling
@@ -2849,6 +2924,14 @@ void RenderedCSFNode::updateGeometryBindings(
                 RhiClearBuffer::clearBuffer(
                     *renderer.state.rhi, res, ssbo.read_buffer, 0, (quint32)needed);
               }
+            }
+
+            // Of a geometry worked on in place: see updateWriteOnlyAttribute.
+            if(req.access == "write_only")
+            {
+              ssbo.scatterPending = false;
+              ssbo.lastUploadSrc = nullptr;
+              continue;
             }
 
             // Every frame, like the copy a read_write attribute works on.
@@ -3287,6 +3370,9 @@ void RenderedCSFNode::updateGeometryBindings(
           {
             continue;
           }
+          // Sized by updateWriteOnlyAttribute().
+          if(ssbo.access == "write_only" && !in_place && !binding.is_feedback_receiver)
+            continue;
           const int64_t elem_stride = std430ArrayStride(geo_input->attributes[attr_idx].type, n.m_descriptor);
           const int attr_count = ssbo.per_instance ? binding.instance_count : binding.vertex_count;
           const int64_t needed = elem_stride * attr_count;
@@ -3581,11 +3667,15 @@ void RenderedCSFNode::followEnabledBy()
 {
   const auto& name = n.descriptor().enabled_by;
   if(name.empty())
+  {
+    m_framesOff = 0;
     return;
+  }
   if(m_enabledByExpression.empty())
     m_enabledByExpression = "$" + name;
   const auto v = evaluateCached(m_enabledByExpression);
   m_switchedOff = (v && *v == 0.) || missesAuxiliary();
+  m_framesOff = m_switchedOff ? std::min(m_framesOff + 1, kReleaseOutputsAfter) : 0;
 }
 
 void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge)
@@ -6649,6 +6739,7 @@ void RenderedCSFNode::initComputeSRBAndPasses(
 void RenderedCSFNode::initState(RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
   QRhi& rhi = *renderer.state.rhi;
+  m_framesOff = kReleaseOutputsAfter;
   followEnabledBy();
 
   // Reset the "first frame" gate so that generateMips() in update() waits
@@ -6826,6 +6917,9 @@ void RenderedCSFNode::initState(RenderList& renderer, QRhiResourceUpdateBatch& r
             continue;
           const int count = ssbo.per_instance ? binding.instance_count : binding.vertex_count;
           if(count <= 0)
+            continue;
+          // Switched off: updateWriteOnlyAttribute() allocates it when it is on.
+          if(m_switchedOff && needs_input && ssbo.access == "write_only")
             continue;
           const int64_t elem_stride = std430ArrayStride(geo->attributes[attr_idx].type, n.m_descriptor);
           const int64_t needed = elem_stride * count;
@@ -7333,6 +7427,7 @@ void RenderedCSFNode::releaseState(RenderList& r)
   // Reset the once-per-frame guard so a RenderList rebuild starts a fresh cycle.
   m_lastRunFrame = -1;
   m_switchedOff = false;
+  m_framesOff = kReleaseOutputsAfter;
   m_runOnceFrames = 0;
   m_runOnceInputs.clear();
   m_runOnceMaterialIndex = -1;

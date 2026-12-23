@@ -618,6 +618,13 @@ private:
   //! false keeps the COLUMNS reads table-driven (tests compare the two).
   bool m_specializeColumns{true};
 
+  //! The buffer of a write_only attribute of a geometry that is not worked on
+  //! in place: always this node's own, filled by the shader and by nothing else.
+  void updateWriteOnlyAttribute(
+      RenderList& renderer, QRhiResourceUpdateBatch& res, GeometryBinding& binding,
+      int index, const isf::geometry_input::attribute_request& req,
+      const ossia::geometry& mesh);
+
   //! Binds the COLUMNS blocks of `binding` to `mesh` (nullptr: no upstream).
   void resolveColumns(
       RenderList& renderer, QRhiResourceUpdateBatch& res, GeometryBinding& binding,
@@ -710,9 +717,12 @@ private:
   int64_t m_lastRunFrame{-1};
 
   // "ENABLED_BY": the passes do not run, by its input or because the first
-  // mesh misses an auxiliary.
+  // mesh misses an auxiliary; and for how many frames, until the outputs are
+  // released (as long as the vertex memory of a scene keeps what is unused).
+  static constexpr int kReleaseOutputsAfter = 300;
   std::string m_enabledByExpression;
   bool m_switchedOff{false};
+  int m_framesOff{kReleaseOutputsAfter};
   // "RUN_ONCE": how many frames the passes have run since the shader was set
   // up or last changed (they stop after kRunOnceFrames), the node's control
   // changes seen so far, and how many frames were skipped.
@@ -740,6 +750,16 @@ public:
   uint64_t pictureVersion() const noexcept override { return m_runOnceRuns; }
   //! How many times a size / count / dispatch expression was compiled.
   uint64_t expressionsCompiled() const noexcept { return m_expressionsCompiled; }
+  //! Bytes of the buffers of the first mesh's write_only attributes.
+  int64_t writeOnlyBytes() const noexcept
+  {
+    int64_t bytes = 0;
+    for(const auto& binding : m_geometryBindings)
+      for(const auto& ssbo : binding.attribute_ssbos)
+        if(ssbo.access == "write_only" && ssbo.buffer)
+          bytes += ssbo.buffer->size();
+    return bytes;
+  }
 
 private:
 

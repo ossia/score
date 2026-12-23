@@ -373,7 +373,11 @@ struct geometry_input
     std::string name;     // Attribute name used in GLSL (e.g. "position", "velocity")
     std::string semantic; // Maps to ossia::attribute_semantic name (e.g. "position", "custom")
     std::string type;     // GLSL type (e.g. "vec3", "vec4", "float")
-    std::string access;   // "read_only", "write_only", "read_write"
+    // "read_only", "write_only", "read_write". The buffer of a write_only one
+    // is the shader's own: the elements it does not write are undefined, not
+    // those of the upstream geometry, whose buffer it does not write into. A
+    // geometry that is PERSISTENT or closes a loop is worked on in place.
+    std::string access;
     std::string rate;     // "vertex" (default) or "instance"
     bool required{true};  // false = optional, zero fallback if missing
 
