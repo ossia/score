@@ -115,27 +115,28 @@ TEST_CASE("stop() is undone by the very next tick", "[audio]")
   CHECK(!f.param("/out/main")->audio[0].empty());
 }
 
-TEST_CASE("mapped parameters are not clamped by the tree", "[audio]")
+TEST_CASE("The buses are not clamped by the tree", "[audio]")
 {
   fixture f;
   f.proto->setup_tree(0, 2);
 
-  auto& root = f.dev.get_root_node();
-  auto& node = ossia::net::create_node(root, "custom");
-  auto mapped = new ossia::mapped_audio_parameter{true, ossia::audio_mapping{5}, node};
-  node.set_parameter(std::unique_ptr<ossia::net::parameter_base>(mapped));
+  auto& node = ossia::net::create_node(f.dev.get_root_node(), "custom");
+  auto bus = new ossia::virtual_audio_parameter{1, node};
+  node.set_parameter(std::unique_ptr<ossia::net::parameter_base>(bus));
+  bus->output_mapping = {5};
 
   // The driver has 8 channels but the tree only knows 2.
   f.tick(8);
-
-  // The physical /out/N parameters stop at 2...
   CHECK(f.proto->audio_outs.size() == 2);
   CHECK(f.param("/out/6") == nullptr);
-  // ... but the mapping still reaches driver channel 5, because setup_buffers
-  // clamps the mappings against state.n_out and not against the tree.
-  REQUIRE(mapped->audio.size() == 1);
-  CHECK(!mapped->audio[0].empty());
-  CHECK(mapped->audio[0].data() == f.outs[5]);
+
+  ossia::audio_port port;
+  port.set_channels(1);
+  port.channel(0).assign(f.frames, 0.5);
+  bus->push_value(port);
+  f.proto->finish_tick({nullptr, f.outs.data(), 0, 8, f.frames, 0.});
+  CHECK(f.storage[5][0] == 0.5f);
+  CHECK(f.storage[4][0] == 0.f);
 }
 
 TEST_CASE("A tick on a tree that was never built is silent, not a crash", "[audio]")
