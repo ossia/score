@@ -75,6 +75,14 @@ void collectBuses(
   }
 }
 
+bool acceptsNewName(
+    const Dataflow::AudioDevice& dev, const State::Address& bus, const QString& name)
+{
+  const auto& path = bus.path;
+  return !path.empty()
+         && dev.acceptsBusName(name, path.first(path.size() - 1), path.back());
+}
+
 //! The device does not have the buses of the document when no sound card is open.
 bool isFreeInExplorer(
     const score::DocumentContext& ctx, const State::Address& bus, const QString& name)
@@ -132,7 +140,7 @@ public:
     };
     m_matrix->acceptsName = [this](int bus, const QString& name) {
       return m_device && ossia::valid_index(bus, m_addresses)
-             && m_device->acceptsBusName(name, m_addresses[bus])
+             && acceptsNewName(*m_device, m_addresses[bus], name)
              && isFreeInExplorer(m_context, m_addresses[bus], name);
     };
     m_matrix->onAdd = [this] { select(addBus(m_context), RoutingFocus::BusName); };
@@ -358,7 +366,7 @@ void renameBus(
     const QString& name)
 {
   auto dev = audioDevice(ctx);
-  if(!dev || !dev->acceptsBusName(name, address) || !isFreeInExplorer(ctx, address, name))
+  if(!dev || !acceptsNewName(*dev, address, name) || !isFreeInExplorer(ctx, address, name))
     return;
   RedoMacroCommandDispatcher<ChangeRouting> disp{ctx.commandStack};
   showDevice(ctx, *dev, disp);

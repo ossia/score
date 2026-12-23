@@ -73,5 +73,7 @@ public:
   virtual Device::AddressSettings getSettings() const = 0;
   //! Where the edited address is, for the dialogs that check its name.
   virtual void setAddress(const State::Address&) { }
+  //! Same, when adding one: where it goes.
+  virtual void setParentAddress(const State::Address&) { }
 };
 }

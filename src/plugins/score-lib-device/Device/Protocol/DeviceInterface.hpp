@@ -120,6 +120,8 @@ public:
   const QString& name() const noexcept;
 
   virtual void addNode(const Device::Node& n);
+  //! Adds the children of a node.
+  virtual void addNodes(const Device::Node& parent);
 
   DeviceCapas capabilities() const noexcept;
   virtual DeviceResources usedResources() const noexcept;

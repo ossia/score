@@ -1593,12 +1593,13 @@ void DeviceExplorerWidget::addAddress(InsertMode insert)
   if(!dial)
     return;
 
+  Device::Node* parent = (insert == InsertMode::AsChild) ? &node : node.parent();
+  dial->setParentAddress(Device::address(*parent).address);
   dial->setParent(this);
   auto code = static_cast<QDialog::DialogCode>(dial->exec());
 
   if(code == QDialog::Accepted)
   {
-    Device::Node* parent = (insert == InsertMode::AsChild) ? &node : node.parent();
 
     auto stgs = dial->getSettings();
 
