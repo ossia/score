@@ -2,24 +2,36 @@
 // move has to end in a new request. The timeline pans its content rather than
 // moving a scrollbar, which leaves the layer's scrollbar signal silent.
 
+#include <Process/DocumentPlugin.hpp>
+#include <Process/Focus/FocusDispatcher.hpp>
+#include <Process/LayerPresenter.hpp>
+#include <Process/ProcessContext.hpp>
+#include <Process/ProcessList.hpp>
+#include <Process/ZoomHelper.hpp>
+
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+
 #include <Media/Sound/SoundModel.hpp>
 #include <Media/Sound/SoundView.hpp>
-#include <Process/ZoomHelper.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <ossia/detail/flicks.hpp>
 
-#include <score_test/App.hpp>
-#include <score_test/Document.hpp>
-#include <score_test/Project.hpp>
-
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QPainter>
 #include <QTemporaryDir>
 
 #include <catch2/catch_all.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Project.hpp>
 
 using namespace score::test;
 
@@ -104,5 +116,80 @@ TEST_CASE(
     CHECK(uncovered == 0);
 
     delete parent;
+  });
+}
+
+TEST_CASE(
+    "Stretch changes the displayed offset even at equal tempos",
+    "[integration][waveform]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    const QString wav = dir.filePath("step.wav");
+    write_wav(wav, 2., 0);
+    QFile file{wav};
+    REQUIRE(file.open(QIODevice::ReadWrite));
+    REQUIRE(file.seek(file.size() - 88200));
+    REQUIRE(file.write(QByteArray(88200, 0x55)) == 88200);
+    file.close();
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    base_interval(*doc).duration.setSpeed(2.);
+    auto* sound = qobject_cast<Media::Sound::ProcessModel*>(
+        add_process(*doc, sound_process_uuid, wav));
+    REQUIRE(sound);
+    using Mode = ossia::audio_stretch_mode;
+    sound->setNativeTempo(240.);
+    sound->setStretchMode(Mode::None);
+    sound->setLoops(false);
+    sound->setStartOffset(TimeVal::fromMsecs(1000));
+    REQUIRE(sound->fileTempoRatio() == 0.5);
+
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc->context(), dfm, fd};
+    QGraphicsScene scene{0., 0., 300., 100.};
+    QGraphicsView view{&scene};
+    view.resize(400, 200);
+    view.show();
+    auto* parent = new QGraphicsRectItem{};
+    scene.addItem(parent);
+    auto* layer = new Media::Sound::LayerView{*sound, parent};
+    const auto* factory
+        = ctx.interfaces<Process::LayerFactoryList>().findDefaultFactory(*sound);
+    REQUIRE(factory);
+    std::unique_ptr<Process::LayerPresenter> presenter{
+        factory->makeLayerPresenter(*sound, layer, pctx, nullptr)};
+    REQUIRE(presenter);
+    presenter->setWidth(300., 300.);
+    presenter->setHeight(100.);
+    presenter->on_zoomRatioChanged(ossia::flicks_per_millisecond<double>);
+    const auto image = [&] {
+      QImage out{300, 100, QImage::Format_ARGB32_Premultiplied};
+      out.fill(Qt::transparent);
+      QPainter painter{&out};
+      scene.render(&painter);
+      painter.end();
+      return out;
+    };
+    // A nonzero constant signal has a line away from the zero axis, while
+    // silence draws only at the centre. Sample interior pixels, not borders.
+    const auto showsSignal = [&] {
+      const auto pixels = image();
+      const auto background = pixels.pixel(150, 3);
+      for(int y = 5; y < 95; ++y)
+        if(std::abs(y - 50) > 5 && pixels.pixel(150, y) != background)
+          return true;
+      return false;
+    };
+    REQUIRE(
+        wait_until([&] { return !layer->renderedSpan().isEmpty() && showsSignal(); }));
+    sound->setStretchMode(Mode::Repitch);
+    REQUIRE(sound->fileTempoRatio() == 0.5);
+    REQUIRE(sound->materialTimeRatio() == 0.5);
+    // The displayed range now starts in the silent half.
+    REQUIRE(wait_until([&] { return !showsSignal(); }));
+    sound->setStretchMode(Mode::None);
+    CHECK(wait_until([&] { return showsSignal(); }));
   });
 }
