@@ -147,6 +147,49 @@ struct FbxSceneExtractor
     }
   }
 
+  static bool is_classic_material(const ufbx_material* m)
+  {
+    return m->shader_type == UFBX_SHADER_FBX_LAMBERT
+           || m->shader_type == UFBX_SHADER_FBX_PHONG
+           || m->shader_type == UFBX_SHADER_UNKNOWN;
+  }
+
+  struct transparency_t
+  {
+    float amount{0.f};
+    float tint[3]{1.f, 1.f, 1.f};
+  };
+
+  // In a Lambert or Phong material, what goes through is TransparencyFactor times
+  // TransparentColor, for each channel. Neither says it alone: many files have a
+  // factor of 1 and a black colour for what is opaque. "Opacity" should be
+  // redundant with them; it counts where it says more, as in the files of Blender,
+  // whose colour is the base colour. The value of a colour that has a texture says
+  // nothing, and the images are as often opacities as transparencies.
+  static transparency_t classic_transparency(const ufbx_material* m)
+  {
+    transparency_t out;
+    out.amount = 1.f - float(ufbx_find_real(&m->props, "Opacity", 1.));
+    const auto& color = m->fbx.transparency_color;
+    if(color.has_value && !color.texture)
+    {
+      const float rgb[3]{
+          float(color.value_vec3.x), float(color.value_vec3.y),
+          float(color.value_vec3.z)};
+      const float top = std::max({rgb[0], rgb[1], rgb[2]});
+      // 1 for a factor that neither the material nor its template has.
+      const float factor = float(m->fbx.transparency_factor.value_real);
+      if(top > 0.f && factor > 0.f)
+      {
+        out.amount = std::max(out.amount, factor * top);
+        for(int i = 0; i < 3; i++)
+          out.tint[i] = std::max(rgb[i], 0.f) / top;
+      }
+    }
+    out.amount = std::clamp(out.amount, 0.f, 1.f);
+    return out;
+  }
+
   // Convert a ufbx_material to a material_component. Returns the index in
   // `materials`, registering it on first sight.
   int register_material(const ufbx_material* m)
@@ -346,17 +389,25 @@ struct FbxSceneExtractor
     fill_texture(mc->sheen.color_texture,     pbr.sheen_color);
     fill_texture(mc->sheen.roughness_texture, pbr.sheen_roughness);
 
-    // Transmission (KHR_materials_transmission). The FBX path tracks
-    // thick-walled volume via transmission_depth / scatter / dispersion
-    // which we don't carry yet on material_component.
-    mc->transmission.factor = scalar(pbr.transmission_factor, 0.0f);
-    fill_texture(mc->transmission.texture, pbr.transmission_factor);
-
-    // Volume (KHR_materials_volume) — attenuation color ≈ transmission_color.
-    // ufbx has no direct thicknessFactor; infer from transmission_depth.
+    // Transmission (KHR_materials_transmission) and volume, whose attenuation
+    // color is the tint. ufbx has no direct thicknessFactor; infer from
+    // transmission_depth. The FBX path tracks scatter / dispersion which we
+    // don't carry yet on material_component.
     mc->volume.thickness_factor = scalar(pbr.transmission_depth, 0.0f);
-    color3(
-        pbr.transmission_color, mc->volume.attenuation_color, 1.f, 1.f, 1.f);
+    if(is_classic_material(m))
+    {
+      const auto transparency = classic_transparency(m);
+      mc->transmission.factor = transparency.amount;
+      std::copy_n(transparency.tint, 3, mc->volume.attenuation_color);
+    }
+    else
+    {
+      mc->transmission.factor = scalar(pbr.transmission_factor, 0.0f);
+      color3(
+          pbr.transmission_color, mc->volume.attenuation_color, 1.f, 1.f, 1.f);
+    }
+    if(mc->transmission.factor > 0.f)
+      fill_texture(mc->transmission.texture, pbr.transmission_factor);
 
     // Specular (KHR_materials_specular) — Arnold specular_factor +
     // specular_color; anisotropy separately.

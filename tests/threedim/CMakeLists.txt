@@ -693,6 +693,16 @@ threedim_test_includes(test_threedim_fbx_joint_rest)
 target_compile_definitions(test_threedim_fbx_joint_rest PRIVATE
   THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
+# FBX: how transparent a material is, from its factor, its colour and its opacity.
+score_plugin_hidden_sources(_fbx_transparency_hidden "${THREEDIM_DIR}/FbxParser.cpp")
+score_add_test(test_threedim_fbx_transparency
+  SOURCES FbxTransparency.cpp ${_fbx_transparency_hidden}
+  PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
+  LIBS ${_fbx_libs})
+threedim_test_includes(test_threedim_fbx_transparency)
+target_compile_definitions(test_threedim_fbx_transparency PRIVATE
+  THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
 # Camera Array faces span the cube map face sc / tc axes, the +Y / -Y faces
 # included.
 score_add_test(test_threedim_camera_array_cube_basis
