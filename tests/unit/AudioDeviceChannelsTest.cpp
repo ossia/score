@@ -10,12 +10,12 @@
 // The engine here stands for one opened on such a default device: its
 // channels differ from the saved ones. The WASAPI test does it with a real one.
 
-#include <Explorer/DeviceList.hpp>
-#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
-
 #include <Device/Protocol/DeviceInterface.hpp>
 #include <Device/Protocol/ProtocolFactoryInterface.hpp>
 #include <Device/Protocol/ProtocolList.hpp>
+
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
@@ -31,6 +31,8 @@
 
 #include <ossia/audio/audio_engine.hpp>
 #include <ossia/audio/audio_parameter.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/generic/generic_device.hpp>
 
 #include <QApplication>
 #include <QDialogButtonBox>
@@ -281,6 +283,110 @@ TEST_CASE(
     CHECK(!accepts({"out", "cue"}, ""));
     CHECK(accepts({"headphones"}, "cue"));
     CHECK(!accepts({"headphones"}, "out"));
+  });
+}
+
+TEST_CASE(
+    "The ports of the card are told apart from buses by their address",
+    "[audio][device]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const auto running = audio.audio;
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    const auto name = dev->settings().name;
+    const auto add = [&](const QStringList& path) {
+      Device::FullAddressSettings bus;
+      static_cast<Device::AddressSettingsCommon&>(bus) = mapped("virtual", {0, 1});
+      bus.address = State::Address{name, path};
+      dev->addAddress(bus);
+    };
+    const auto exists = [&](const std::string& path) {
+      return ossia::net::find_node(dev->getDevice()->get_root_node(), path) != nullptr;
+    };
+    add({"a"});
+    add({"fx"});
+    add({"fx", "b"});
+
+    // Names are checked where the bus goes.
+    CHECK(!dev->acceptsBusName("a"));
+    CHECK(dev->acceptsBusName("a", {"fx"}));
+    CHECK(!dev->acceptsBusName("b", {"fx"}));
+    for(const QString& reserved : {"7", "1024", "main"})
+    {
+      CHECK(!dev->acceptsBusName(reserved, {"out"}));
+      CHECK(!dev->acceptsBusName(reserved, {"in"}));
+      CHECK(dev->acceptsBusName(reserved, {"fx"}));
+    }
+
+    // One that a document has already stays when the engine restarts.
+    add({"out", "7"});
+    audio.audio = std::make_shared<OpenedEngine>(0, 2);
+    REQUIRE(dev->reconnect());
+    CHECK(exists("/out/2"));
+    CHECK(exists("/out/7"));
+    CHECK(dev->canRemoveNode({name, {"out", "7"}}));
+    CHECK(!dev->canRemoveNode({name, {"out", "2"}}));
+
+    // With no card, its ports are kept all the same.
+    audio.audio = {};
+    dev->reconnect();
+    CHECK(!exists("/out/2"));
+    CHECK(!dev->canRemoveNode({name, {"out"}}));
+    CHECK(!dev->canRemoveNode({name, {"out", "main"}}));
+    CHECK(!dev->canRemoveNode({name, {"out", "2"}}));
+    CHECK(dev->canRemoveNode({name, {"a"}}));
+
+    audio.audio = running;
+    dev->reconnect();
+  });
+}
+
+namespace
+{
+struct GainSpy
+{
+  std::vector<State::Address> reported;
+  void on_value(const State::Address& a, const ossia::value&) { reported.push_back(a); }
+};
+}
+
+TEST_CASE("The gain of a renamed bus is still reported", "[audio][device]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    const auto name = dev->settings().name;
+    const State::Address before{name, {"fx", "a"}}, after{name, {"wet", "a"}};
+    const auto settings = [&](const QStringList& path) {
+      Device::FullAddressSettings bus;
+      static_cast<Device::AddressSettingsCommon&>(bus) = mapped("virtual", {0, 1});
+      bus.address = State::Address{name, path};
+      return bus;
+    };
+    dev->addAddress(settings({"fx"}));
+    dev->addAddress(settings({"fx", "a"}));
+
+    GainSpy spy;
+    dev->connectValueUpdated<&GainSpy::on_value>(spy);
+    dev->setListening(before, true, false);
+    dev->updateAddress({name, {"fx"}}, settings({"wet"}));
+    dev->setGain(after, 0.25);
+    dev->reportGains();
+    CHECK(spy.reported == std::vector{after});
+
+    // Neither a removed bus nor one of a former tree is read.
+    dev->removeNode({name, {"wet"}});
+    dev->reportGains();
+    CHECK(spy.reported.size() == 1);
+    dev->disconnectValueUpdated<&GainSpy::on_value>(spy);
   });
 }
 

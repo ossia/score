@@ -345,6 +345,12 @@ void DeviceInterface::addNode(const Device::Node& n)
   }
 }
 
+void DeviceInterface::addNodes(const Device::Node& parent)
+{
+  for(const auto& child : parent)
+    addNode(child);
+}
+
 DeviceCapas DeviceInterface::capabilities() const noexcept
 {
   return m_capas;

@@ -27,7 +27,6 @@
 #include <ossia-qt/js_utilities.hpp>
 
 #include <functional>
-#include <limits>
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -85,6 +84,17 @@ std::vector<ossia::net::parameter_base*> parametersUnder(ossia::net::node_base& 
   return params;
 }
 
+//! The addresses of the channels of the sound card and of their masters, which
+//! are there or not depending on the card that is open.
+bool isCardAddress(const QStringList& path)
+{
+  if(path.empty() || path.size() > 2 || (path[0] != "in" && path[0] != "out"))
+    return false;
+  return path.size() == 1 || path[1] == "main"
+         || (!path[1].isEmpty()
+             && ossia::all_of(path[1], [](QChar c) { return c.isDigit(); }));
+}
+
 //! Whether channels of the sound card, or their masters, are at or under it.
 bool holdsCardPort(ossia::net::node_base& node)
 {
@@ -96,10 +106,9 @@ bool holdsCardPort(ossia::net::node_base& node)
 }
 
 // The gain the user gave a port, saved with the document.
-static const double* savedGain(const ossia::extended_attributes& attr)
+static std::optional<double> savedGain(const ossia::extended_attributes& attr)
 {
-  auto it = attr.find("audio-gain");
-  return it != attr.end() ? ossia::any_cast<double>(&it->second) : nullptr;
+  return ossia::get_optional_attribute<double>(attr, "audio-gain");
 }
 
 static void saveGain(ossia::net::node_base& node, double gain)
@@ -151,16 +160,28 @@ void AudioDevice::publishPorts(const std::function<void()>& change)
 
 void AudioDevice::addNode(const Device::Node& n)
 {
-  // Published once for the whole subtree: each time waits for a buffer.
+  batch([&] { DeviceInterface::addNode(n); });
+}
+
+void AudioDevice::addNodes(const Device::Node& parent)
+{
+  if(!parent.hasChildren())
+    return;
+  batch([&] { DeviceInterface::addNodes(parent); });
+}
+
+void AudioDevice::batch(const std::function<void()>& f)
+{
+  // Published once for all the nodes: each time waits for a buffer.
   if(m_batching)
   {
-    DeviceInterface::addNode(n);
+    f();
     return;
   }
   {
     m_batching = true;
     auto end = qScopeGuard([this] { m_batching = false; });
-    DeviceInterface::addNode(n);
+    f();
   }
   auto changes = std::move(m_batched);
   m_batched.clear();
@@ -220,19 +241,27 @@ void AudioDevice::updateAddress(
     const State::Address& currentAddr, const Device::FullAddressSettings& settings)
 {
   // The gain may be automated: only what the user changed applies.
-  auto gainOf = [](const ossia::extended_attributes& attr) {
-    auto g = savedGain(attr);
-    return g ? *g : 1.;
-  };
   const auto saved = m_customAddresses.find(currentAddr.path);
-  const bool sameGain
-      = saved != m_customAddresses.end()
-        && gainOf(saved->second.extendedAttributes)
-               == gainOf(settings.extendedAttributes);
+  const bool sameGain = saved != m_customAddresses.end()
+                        && savedGain(saved->second.extendedAttributes).value_or(1.)
+                               == savedGain(settings.extendedAttributes).value_or(1.);
 
   if(settings.address.path != currentAddr.path)
   {
     // What is under it moves with it.
+    std::vector<std::pair<State::Address, Reported>> reported;
+    ossia::erase_if(m_reported, [&](const auto& r) {
+      if(!Device::is_parent(currentAddr, r.first))
+        return false;
+      reported.push_back(r);
+      return true;
+    });
+    for(auto& [addr, r] : reported)
+    {
+      addr.path[currentAddr.path.size() - 1] = settings.address.path.back();
+      m_reported[addr] = r;
+    }
+
     std::vector<Device::FullAddressSettings> moved;
     for(auto it = m_customAddresses.begin(); it != m_customAddresses.end();)
     {
@@ -316,7 +345,7 @@ bool AudioDevice::listen_impl(const State::Address& addr, bool b, bool report)
   if(!p)
     return false;
   const auto gain = float(p->gain());
-  m_reported[addr] = gain;
+  m_reported[addr] = {p, gain};
   if(report)
     valueUpdated(addr, gain);
   return true;
@@ -333,41 +362,40 @@ std::vector<State::Address> AudioDevice::listening() const
 
 void AudioDevice::reportGains()
 {
-  for(auto& [addr, shown] : m_reported)
+  for(auto& [addr, reported] : m_reported)
   {
-    auto p = portAt(addr);
-    if(!p)
-      continue;
-    if(const auto gain = float(p->gain()); gain != shown)
+    if(const auto gain = float(reported.port->gain()); gain != reported.gain)
     {
-      shown = gain;
+      reported.gain = gain;
       valueUpdated(addr, gain);
     }
   }
 }
 
-bool AudioDevice::acceptsBusName(const QString& name, const State::Address& edited) const
+bool AudioDevice::acceptsBusName(
+    const QString& name, const QStringList& parentPath, const QString& current) const
 {
   const auto n = name.trimmed();
   const auto utf8 = n.toStdString();
   if(n.isEmpty() || ossia::net::sanitize_name(utf8) != utf8)
     return false;
-  if(!edited.path.isEmpty() && n == edited.path.back())
+  if(!current.isEmpty() && n == current)
     return true;
-  // The channels of the card are under these, even with no card opened yet.
-  if(edited.path.size() <= 1 && (n == "in" || n == "out"))
+  if(isCardAddress(parentPath + QStringList{n}))
     return false;
   auto dev = getDevice();
   if(!dev)
     return true;
-  ossia::net::node_base* parent = &dev->get_root_node();
-  if(edited.path.size() > 1)
-    parent = Device::findNodeFromPath(edited.path.mid(0, edited.path.size() - 1), *dev);
+  auto parent = parentPath.isEmpty() ? &dev->get_root_node()
+                                     : Device::findNodeFromPath(parentPath, *dev);
   return !parent || !parent->find_child(utf8);
 }
 
 bool AudioDevice::canRemoveNode(const State::Address& addr) const
 {
+  // With no card open, its ports are not in the device: the document has them.
+  if(isCardAddress(addr.path) && !portAt(addr))
+    return false;
   auto dev = getDevice();
   auto node = dev ? Device::findNodeFromPath(addr.path, *dev) : nullptr;
   return !node || !holdsCardPort(*node);
@@ -379,13 +407,12 @@ void AudioDevice::removeNode(const State::Address& currentAddr)
   // them away.
   if(!canRemoveNode(currentAddr))
     return;
-  for(auto it = m_customAddresses.begin(); it != m_customAddresses.end();)
-  {
-    if(Device::is_parent(currentAddr, it->second.address))
-      it = m_customAddresses.erase(it);
-    else
-      ++it;
-  }
+  ossia::erase_if(m_customAddresses, [&](const auto& saved) {
+    return Device::is_parent(currentAddr, saved.second.address);
+  });
+  ossia::erase_if(m_reported, [&](const auto& r) {
+    return Device::is_parent(currentAddr, r.first);
+  });
   DeviceInterface::removeNode(currentAddr);
   portsChanged();
 }
@@ -412,6 +439,7 @@ void AudioDevice::disconnect()
   if(m_dev)
     removeListening_impl(m_dev->get_root_node(), State::Address{m_settings.name, {}});
   m_callbacks.clear();
+  m_reported.clear();
 
   auto d = std::move(m_dev);
   deviceChanged(d.get(), nullptr);
@@ -501,8 +529,7 @@ bool AudioDevice::reconnect()
       }
       else
       {
-        if(k.size() == 2 && (k[0] == "in" || k[0] == "out")
-           && ossia::all_of(k[1], [](QChar c) { return c.isDigit(); }))
+        if(isCardAddress(k) && !Audio::isBus(v.extendedAttributes))
           continue;
 
         node = Device::createNodeFromPath(k, *m_dev);
@@ -567,10 +594,7 @@ bool AudioDevice::reconnect()
 
 void AudioDevice::recreate(const Device::Node& n)
 {
-  for(auto& child : n)
-  {
-    addNode(child);
-  }
+  addNodes(n);
 }
 
 std::function<void()> AudioDevice::setupNode(
@@ -583,23 +607,14 @@ try
   if(!Audio::isBus(attr) || holdsCardPort(node))
     return {};
   auto bus = Audio::readBus(attr);
-  auto engineMapping = [](ossia::audio_mapping m) {
-    for(auto& c : m)
-      if(c < 0)
-        c = std::numeric_limits<int>::max();
-    return m;
-  };
-  auto inputs = engineMapping(bus.inputs);
-  auto outputs = engineMapping(bus.outputs);
-
   std::function<void()> change;
   auto param = node.get_parameter();
   if(!param)
   {
     auto p = std::make_unique<ossia::virtual_audio_parameter>(bus.channels, node);
     // Not walked by the callback before the next publishPorts.
-    p->input_mapping = std::move(inputs);
-    p->output_mapping = std::move(outputs);
+    p->input_mapping = std::move(bus.inputs);
+    p->output_mapping = std::move(bus.outputs);
     node.set_parameter(std::move(p));
   }
   else if(auto virt = dynamic_cast<ossia::virtual_audio_parameter*>(param))
@@ -609,8 +624,9 @@ try
       ossia::virtual_audio_parameter::channels buffers;
       ossia::audio_mapping inputs, outputs;
     };
-    auto next = std::make_shared<Next>(
-        Next{virt->make_channels(bus.channels), std::move(inputs), std::move(outputs)});
+    auto next = std::make_shared<Next>(Next{
+        virt->make_channels(bus.channels), std::move(bus.inputs),
+        std::move(bus.outputs)});
     change = [virt, next] {
       virt->swap_channels(next->buffers);
       std::swap(virt->input_mapping, next->inputs);
@@ -747,9 +763,7 @@ public:
 
     con(m_channels, SignalUtils::QSpinBox_valueChanged_int(), this, [this](int n) {
       auto s = routes();
-      s.channels = n;
-      s.inputs.resize(n, Audio::unrouted);
-      s.outputs.resize(n, Audio::unrouted);
+      s.setChannels(n);
       m_routing->setBuses({{m_nameEdit.text(), s}});
     });
     con(m_nameEdit, &QLineEdit::textChanged, this, [this] { updateName(); });
@@ -762,7 +776,8 @@ public:
   {
     const auto name = m_nameEdit.text().trimmed();
     const bool ok = (!name.isEmpty() && name == m_original.name && !m_adding)
-                    || m_device.acceptsBusName(name, m_address);
+                    || m_device.acceptsBusName(
+                        name, m_parentPath, m_adding ? QString{} : m_original.name);
     score::setInputValidity(
         m_nameEdit, ok ? score::InputValidity::Valid : score::InputValidity::Invalid);
     m_buttons.button(QDialogButtonBox::Ok)->setEnabled(ok);
@@ -771,7 +786,15 @@ public:
 
   void setAddress(const State::Address& address) override
   {
-    m_address = address;
+    m_parentPath = address.path;
+    if(!m_parentPath.isEmpty())
+      m_parentPath.removeLast();
+    updateName();
+  }
+
+  void setParentAddress(const State::Address& address) override
+  {
+    m_parentPath = address.path;
     updateName();
   }
 
@@ -793,7 +816,7 @@ private:
   Audio::RoutingMatrix* m_routing{};
   QDialogButtonBox m_buttons;
   Device::AddressSettings m_original;
-  State::Address m_address;
+  QStringList m_parentPath;
   bool m_adding{};
 };
 

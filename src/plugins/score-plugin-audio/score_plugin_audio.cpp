@@ -3,10 +3,6 @@
 
 #include "score_plugin_audio.hpp"
 
-#include <score/plugins/FactorySetup.hpp>
-
-#include <score_plugin_audio_commands_files.hpp>
-
 #include <Audio/ALSAInterface.hpp>
 #include <Audio/ALSAMiniAudioInterface.hpp>
 #include <Audio/ALSAPortAudioInterface.hpp>
@@ -15,9 +11,6 @@
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioPreviewExecutor.hpp>
-#if __has_include(<Audio/PortGain.hpp>)
-#include <Audio/PortGain.hpp>
-#endif
 #include <Audio/CoreAudioInterface.hpp>
 #include <Audio/DummyInterface.hpp>
 #include <Audio/GenericPortAudioInterface.hpp>
@@ -25,10 +18,11 @@
 #include <Audio/MMEPortAudioInterface.hpp>
 #include <Audio/PipeWireInterface.hpp>
 #include <Audio/PortAudioInterface.hpp>
+#include <Audio/PortGain.hpp>
 #include <Audio/SDLInterface.hpp>
 #include <Audio/Settings/Factory.hpp>
-#include <Audio/WASAPIPortAudioInterface.hpp>
 #include <Audio/WASAPIMiniAudioInterface.hpp>
+#include <Audio/WASAPIPortAudioInterface.hpp>
 #include <Audio/WASMMiniAudioInterface.hpp>
 #include <Audio/WDMKSPortAudioInterface.hpp>
 
@@ -37,6 +31,7 @@
 #include <score/plugins/StringFactoryKey.hpp>
 #include <score/plugins/UuidKeySerialization.hpp>
 
+#include <score_plugin_audio_commands_files.hpp>
 #include <wobjectimpl.h>
 
 #include <ossia-config.hpp>
