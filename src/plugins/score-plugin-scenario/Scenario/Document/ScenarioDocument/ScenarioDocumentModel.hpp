@@ -55,7 +55,8 @@ public:
 
   score::EntityMap<Process::Cable> cables;
 
-  void addBus(const IntervalModel*);
+  //! At the end, or at the given place.
+  void addBus(const IntervalModel*, int index = -1);
   void removeBus(const IntervalModel*);
   void busDeleted(const IdentifiedObjectAbstract* itv);
 
@@ -77,10 +78,13 @@ private:
   rapidjson::Document m_savedCablesJson;
 };
 
+//! Buses and their places in busIntervals.
+using SavedBuses = std::vector<std::pair<int32_t, Path<IntervalModel>>>;
+
 //! The buses in these objects, for a command that removes them.
-std::vector<Path<IntervalModel>>
+SCORE_PLUGIN_SCENARIO_EXPORT SavedBuses
 saveBuses(const QObjectList& objs, const score::DocumentContext& ctx);
 //! Once the objects are back.
-void restoreBuses(
-    const std::vector<Path<IntervalModel>>& buses, const score::DocumentContext& ctx);
+SCORE_PLUGIN_SCENARIO_EXPORT void
+restoreBuses(const SavedBuses& buses, const score::DocumentContext& ctx);
 }

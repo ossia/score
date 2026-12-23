@@ -17,6 +17,8 @@
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/detail/small_vector.hpp>
 
 #include <core/document/Document.hpp>
@@ -194,11 +196,14 @@ IntervalModel& ScenarioDocumentModel::baseInterval() const
   return m_baseScenario->interval();
 }
 
-void ScenarioDocumentModel::addBus(const Scenario::IntervalModel* itv)
+void ScenarioDocumentModel::addBus(const Scenario::IntervalModel* itv, int index)
 {
   if(!ossia::contains(busIntervals, itv))
   {
-    busIntervals.push_back(itv);
+    if(ossia::valid_index(index, busIntervals))
+      busIntervals.insert(busIntervals.begin() + index, itv);
+    else
+      busIntervals.push_back(itv);
     const_cast<IntervalModel*>(itv)->busChanged(true);
     connect(
         itv, &Scenario::IntervalModel::identified_object_destroying, this,
@@ -261,27 +266,41 @@ void ScenarioDocumentModel::updateSoloMutes()
   }
 }
 
-std::vector<Path<IntervalModel>>
-saveBuses(const QObjectList& objs, const score::DocumentContext& ctx)
+SavedBuses saveBuses(const QObjectList& objs, const score::DocumentContext& ctx)
 {
-  std::vector<Path<IntervalModel>> saved;
-  for(auto bus : ctx.model<ScenarioDocumentModel>().busIntervals)
-    for(const QObject* o = bus; o; o = o->parent())
-      if(objs.contains(o))
-      {
-        saved.emplace_back(*bus);
-        break;
-      }
+  const auto& buses = ctx.model<ScenarioDocumentModel>().busIntervals;
+  SavedBuses saved;
+  saved.reserve(buses.size());
+  bool any = false;
+  for(auto bus : buses)
+  {
+    bool inside = false;
+    for(const QObject* o = bus; o && !inside; o = o->parent())
+      inside = objs.contains(o);
+    saved.emplace_back(inside, *bus);
+    any |= inside;
+  }
+  if(!any)
+    saved.clear();
   return saved;
 }
 
-void restoreBuses(
-    const std::vector<Path<IntervalModel>>& buses, const score::DocumentContext& ctx)
+void restoreBuses(const SavedBuses& buses, const score::DocumentContext& ctx)
 {
   auto& doc = ctx.model<ScenarioDocumentModel>();
-  for(const auto& path : buses)
-    if(auto itv = path.try_find(ctx))
-      doc.addBus(itv);
+  // After the bus that came before it: another command of the same macro may
+  // not have put its own back yet.
+  int index = 0;
+  for(const auto& [removed, path] : buses)
+  {
+    auto itv = path.try_find(ctx);
+    if(!itv)
+      continue;
+    if(removed)
+      doc.addBus(itv, index);
+    if(auto it = ossia::find(doc.busIntervals, itv); it != doc.busIntervals.end())
+      index = int(it - doc.busIntervals.begin()) + 1;
+  }
 }
 
 void ScenarioDocumentModel::close()
