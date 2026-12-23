@@ -14,13 +14,6 @@ namespace Audio
 {
 namespace
 {
-template <typename T>
-const T* attribute(const ossia::extended_attributes& attrs, std::string_view key)
-{
-  auto it = attrs.find(key);
-  return it == attrs.end() ? nullptr : ossia::any_cast<T>(&it->second);
-}
-
 bool routed(const ossia::int_vector& m)
 {
   return ossia::any_of(m, [](int c) { return c != unrouted; });
@@ -29,19 +22,21 @@ bool routed(const ossia::int_vector& m)
 
 bool isBus(const ossia::extended_attributes& attrs)
 {
-  auto k = attribute<std::string>(attrs, "audio-kind");
+  auto k = ossia::get_optional_attribute<std::string>(attrs, "audio-kind");
   return k && (*k == "in" || *k == "out" || *k == "virtual");
 }
 
 BusSettings readBus(const ossia::extended_attributes& attrs)
 {
   BusSettings bus;
-  const auto kind = attribute<std::string>(attrs, "audio-kind");
-  const auto mapping = attribute<ossia::audio_mapping>(attrs, "audio-mapping");
+  const auto kind = ossia::get_optional_attribute<std::string>(attrs, "audio-kind");
+  const auto mapping
+      = ossia::get_optional_attribute<ossia::audio_mapping>(attrs, "audio-mapping");
   if(kind && *kind == "in" && mapping)
   {
     bus.inputs = *mapping;
-    if(auto out = attribute<ossia::audio_mapping>(attrs, "audio-out-mapping"))
+    if(auto out
+       = ossia::get_optional_attribute<ossia::audio_mapping>(attrs, "audio-out-mapping"))
       bus.outputs = *out;
   }
   else if(kind && *kind == "out" && mapping)
@@ -50,7 +45,7 @@ BusSettings readBus(const ossia::extended_attributes& attrs)
   }
 
   int channels = std::max(bus.inputs.size(), bus.outputs.size());
-  if(auto c = attribute<int>(attrs, "audio-channels"))
+  if(auto c = ossia::get_optional_attribute<int>(attrs, "audio-channels"))
     channels = std::max(channels, *c);
   bus.channels = channels > 0 ? channels : 2;
 
@@ -66,23 +61,21 @@ void writeBus(ossia::extended_attributes& attrs, const BusSettings& bus)
   attrs.erase("audio-mapping");
   attrs.erase("audio-out-mapping");
 
-  auto fit = [&](ossia::int_vector m) {
-    m.resize(bus.channels, unrouted);
-    return m;
-  };
-  const bool in = routed(bus.inputs);
-  const bool out = routed(bus.outputs);
+  BusSettings fit = bus;
+  fit.setChannels(bus.channels);
+  const bool in = routed(fit.inputs);
+  const bool out = routed(fit.outputs);
   if(in)
   {
     attrs["audio-kind"] = std::string{"in"};
-    attrs["audio-mapping"] = fit(bus.inputs);
+    attrs["audio-mapping"] = fit.inputs;
     if(out)
-      attrs["audio-out-mapping"] = fit(bus.outputs);
+      attrs["audio-out-mapping"] = fit.outputs;
   }
   else if(out)
   {
     attrs["audio-kind"] = std::string{"out"};
-    attrs["audio-mapping"] = fit(bus.outputs);
+    attrs["audio-mapping"] = fit.outputs;
   }
   else
   {
@@ -101,7 +94,7 @@ void describeBus(Device::AddressSettings& settings, const BusSettings& bus)
     settings.domain = ossia::make_domain(0.f, 1.f);
   }
   auto& attrs = settings.extendedAttributes;
-  if(!attribute<double>(attrs, "audio-gain"))
+  if(!ossia::get_optional_attribute<double>(attrs, "audio-gain"))
     attrs["audio-gain"] = double(ossia::convert<float>(settings.value));
   writeBus(attrs, bus);
 }

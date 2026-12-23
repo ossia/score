@@ -37,6 +37,14 @@ struct BusSettings
   ossia::int_vector inputs;
   ossia::int_vector outputs;
 
+  //! The channels that are added are not routed.
+  void setChannels(int n)
+  {
+    channels = n;
+    inputs.resize(n, unrouted);
+    outputs.resize(n, unrouted);
+  }
+
   bool operator==(const BusSettings&) const noexcept = default;
 };
 
