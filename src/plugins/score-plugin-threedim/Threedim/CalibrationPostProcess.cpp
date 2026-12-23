@@ -640,7 +640,7 @@ void writeMaps(
 
 //! The blend over the staged calibrations and those of the other outputs,
 //! which it stages into `others` (base -> staged base).
-bool blend(
+bool blendCalibrations(
     StagedSet& stage, const PP::Measured& m, const std::vector<QString>& bases,
     const PP::Options& o, std::vector<std::pair<QString, QString>>& others,
     QString& status, QStringList& log)
@@ -792,7 +792,8 @@ CalibrationPostProcess::Outcome CalibrationPostProcess::run(
   std::vector<std::pair<QString, QString>> others;
   QString blendStatus;
   const bool blended
-      = !o.blend || o.screens || blend(stage, m, bases, o, others, blendStatus, out.log);
+      = !o.blend || o.screens
+        || blendCalibrations(stage, m, bases, o, others, blendStatus, out.log);
 
   {
     std::lock_guard l{setMutex()};
