@@ -136,6 +136,45 @@ TEST_CASE("an empty PCM stream is not a droppable loop", "[media][import]")
   CHECK(info->fileLength == 1);
 }
 
+TEST_CASE("Sound and video files are recognized by their extension", "[media][import]")
+{
+  QTemporaryDir dir;
+  const auto file = [&](const QString& name) {
+    QFile f{dir.filePath(name)};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    return f.fileName();
+  };
+
+  for(const auto* ext :
+      {"wav", "mp3", "m4a", "ogg", "flac", "aif", "aiff", "aifc",  "w64", "ape",
+       "wv",  "wma", "aac", "caf", "opus", "ac3", "dts",  "dtshd", "WAV", "Aiff"})
+  {
+    INFO(ext);
+    const QFile f{file(QStringLiteral("Été 120.%1").arg(ext))};
+    CHECK(Media::AudioFile::isSupported(f));
+  }
+
+  for(const auto* ext :
+      {"mkv", "mov", "mp4", "h264", "avi", "hap", "mpg", "mpeg", "imf", "mxf", "mts",
+       "m2ts", "mj2", "webm", "y4m", "nut", "ts", "MOV"})
+  {
+    INFO(ext);
+    const QFile f{file(QStringLiteral("clip.%1").arg(ext))};
+    CHECK(Media::AudioFile::isSupportedVideo(f));
+    CHECK_FALSE(Media::AudioFile::isSupported(f));
+  }
+
+  for(const auto* name : {"loop.wav.txt", "loop.wave", "loop"})
+  {
+    INFO(name);
+    const QFile f{file(QString::fromLatin1(name))};
+    CHECK_FALSE(Media::AudioFile::isSupported(f));
+    CHECK_FALSE(Media::AudioFile::isSupportedVideo(f));
+  }
+
+  CHECK_FALSE(Media::AudioFile::isSupported(QFile{dir.filePath("missing.wav")}));
+}
+
 TEST_CASE("a wav probe names its audio stream")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
