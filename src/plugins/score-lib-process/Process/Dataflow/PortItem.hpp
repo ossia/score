@@ -178,6 +178,9 @@ void setDroppedAwayCablesHandler(DroppedAwayCablesHandler) noexcept;
 using PortDragLoop = void (*)(QDrag&);
 SCORE_LIB_PROCESS_EXPORT
 void setPortDragLoop(PortDragLoop) noexcept;
+//! Runs a drag of something to put on a port, and deletes it.
+SCORE_LIB_PROCESS_EXPORT
+void execPortDrag(QDrag* drag, Qt::DropActions actions = Qt::MoveAction);
 
 //! Whether the ongoing drag is looking for an outlet, i.e. it is moving a
 //! cable's source end. Only meaningful while portDragMovedCables() is non-empty.

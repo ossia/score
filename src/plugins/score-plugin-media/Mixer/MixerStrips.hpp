@@ -1,4 +1,6 @@
 #pragma once
+#include <State/Address.hpp>
+
 #include <Audio/PortGain.hpp>
 #include <Execution/Telemetry.hpp>
 
@@ -66,6 +68,7 @@ protected:
   void mouseMoveEvent(QMouseEvent*) override;
   void mouseReleaseEvent(QMouseEvent*) override;
   void mouseDoubleClickEvent(QMouseEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
 
 private:
   QPoint m_pressedAt;
@@ -100,6 +103,9 @@ protected:
   void mousePressEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void mouseReleaseEvent(QMouseEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
+  //! A right click types a value: the strip's menu stays closed.
+  void contextMenuEvent(QContextMenuEvent*) override;
 
 private:
   double along(const QMouseEvent& e) const;
@@ -131,8 +137,6 @@ public:
 protected:
   double travel() const override;
   void paintEvent(QPaintEvent*) override;
-  //! A right click types a value: the strip's menu stays closed.
-  void contextMenuEvent(QContextMenuEvent*) override;
 };
 
 //! Balance between the first two channels: centre is unity on both.
@@ -243,6 +247,7 @@ private:
   QToolButton* m_solo{};
   QToolButton* m_propagate{};
   PanSlider* m_pan{};
+  QPointer<QWidget> m_channelGains;
 
   std::vector<QPointer<const Process::ProcessModel>> m_processes;
   QElapsedTimer m_processesAge;
@@ -257,7 +262,6 @@ class PortStrip final
 public:
   enum class Meter
   {
-    None,
     HardwareInputs,
     HardwareOutputs,
     //! What a bus carries.
@@ -270,6 +274,13 @@ public:
       const score::DocumentContext& ctx, QWidget* parent);
   ~PortStrip() override;
 
+  //! None once its node is removed.
+  const ossia::audio_parameter* param() const noexcept { return m_param; }
+  //! Whether a strip made for that would be the same as this one.
+  bool shows(
+      const ossia::audio_parameter& param, Meter meter,
+      const std::vector<int>& channels) const;
+
   void poll() override;
 
 private:
@@ -279,8 +290,10 @@ private:
   double meterGain(int channel) const noexcept override;
 
   ossia::audio_parameter* m_param{};
+  State::Address m_address;
+  std::vector<int> m_portChannels;
   double m_shownGain{-1.};
   Audio::PortGainGesture m_gesture;
-  Meter m_meterKind{Meter::None};
+  Meter m_meterKind{};
 };
 }

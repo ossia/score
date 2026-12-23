@@ -1060,6 +1060,16 @@ void setPortDragLoop(PortDragLoop loop) noexcept
   port_drag_loop = loop;
 }
 
+void execPortDrag(QDrag* drag, Qt::DropActions actions)
+{
+  const QPointer<QDrag> d{drag};
+  if(port_drag_loop)
+    port_drag_loop(*d);
+  else
+    d->exec(actions);
+  delete d.data();
+}
+
 std::span<Process::Cable* const> portDragMovedCables() noexcept
 {
   return portDragCables;
@@ -1106,26 +1116,16 @@ void beginPortDrag(
       drag_move_filter = nullptr;
     });
 
-    if(port_drag_loop)
-      port_drag_loop(*d);
-    else
-      d->exec();
-    if(d)
+    execPortDrag(d);
+    if(drag_move_filter)
     {
-      delete d;
-    }
-    else
-    {
-      if(drag_move_filter)
-      {
-        sc->removeEventFilter(drag_move_filter);
-        PortItem::clickedPort = nullptr;
-        portDragCables.clear();
-        delete portDragLine;
-        portDragLine = nullptr;
-        delete drag_move_filter;
-        drag_move_filter = nullptr;
-      }
+      sc->removeEventFilter(drag_move_filter);
+      PortItem::clickedPort = nullptr;
+      portDragCables.clear();
+      delete portDragLine;
+      portDragLine = nullptr;
+      delete drag_move_filter;
+      drag_move_filter = nullptr;
     }
       }();
 }

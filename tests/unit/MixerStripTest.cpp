@@ -24,6 +24,7 @@
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
+#include <Audio/AudioRouting.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/Skin.hpp>
@@ -48,10 +49,16 @@
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
 #include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPointer>
+#include <QScopeGuard>
+#include <QScreen>
+#include <QScrollArea>
 #include <QThread>
 #include <QTimer>
 
@@ -63,6 +70,7 @@
 
 #include <cmath>
 
+#include <functional>
 #include <limits>
 
 namespace
@@ -398,20 +406,22 @@ TEST_CASE("The name of a port is dragged to an inlet or an outlet", "[mixer][gui
     const int start = stack.currentIndex();
     int drags = 0;
     const auto dragBy = [&](QPointF distance, auto drop) {
-      QTimer::singleShot(0, title, [&] {
-        if(auto drag = title->findChild<QDrag*>())
-        {
-          drags++;
-          drop(*drag->mimeData());
-          QDrag::cancel();
-        }
+      static std::function<void(const QMimeData&)> dropped;
+      dropped = [&](const QMimeData& mime) {
+        drags++;
+        drop(mime);
+      };
+      Dataflow::setPortDragLoop([](QDrag& drag) { dropped(*drag.mimeData()); });
+      const auto end = qScopeGuard([] {
+        Dataflow::setPortDragLoop(nullptr);
+        dropped = {};
       });
       mouse(*title, QEvent::MouseButtonPress, {5., 5.});
       mouse(*title, QEvent::MouseMove, QPointF{5., 5.} + distance);
       mouse(*title, QEvent::MouseButtonRelease, QPointF{5., 5.} + distance);
       settle();
     };
-    const QPointF far{2. * QApplication::startDragDistance(), 0.};
+    const QPointF beyond{2. * QApplication::startDragDistance(), 0.};
 
     dragBy({1., 0.}, [](const QMimeData&) { });
     CHECK(drags == 0);
@@ -429,11 +439,11 @@ TEST_CASE("The name of a port is dragged to an inlet or an outlet", "[mixer][gui
           from - QPointF{0., 2. * QApplication::startDragDistance()});
       settle();
       CHECK(slow_drags == 1);
-      mouse(*title, QEvent::MouseMove, from + far);
+      mouse(*title, QEvent::MouseMove, from + beyond);
       CHECK(slow_drags == 1);
     }
 
-    dragBy(far, [&](const QMimeData& mime) {
+    dragBy(beyond, [&](const QMimeData& mime) {
       QDragEnterEvent enter{
           QPoint{5, 5}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
       QApplication::sendEvent(combo, &enter);
@@ -445,7 +455,7 @@ TEST_CASE("The name of a port is dragged to an inlet or an outlet", "[mixer][gui
     CHECK(root.outlet->address().toString() == "audio:/out/cue");
     CHECK(stack.currentIndex() == start + 1);
 
-    dragBy(far, [&](const QMimeData& mime) {
+    dragBy(beyond, [&](const QMimeData& mime) {
       QGraphicsSceneDragDropEvent drop{QEvent::GraphicsSceneDrop};
       drop.setMimeData(&mime);
       drop.setPossibleActions(Qt::CopyAction);
@@ -611,5 +621,208 @@ TEST_CASE("The cue bus says what it is for and cannot be removed", "[mixer][gui]
 
     CHECK(seen);
     CHECK(!removable);
+  });
+}
+
+namespace
+{
+//! Opens the menu at a place of a widget and triggers an entry of it. Whether a
+//! menu opened.
+bool chooseInMenu(QWidget& w, QPoint at, const QString& submenu, const QString& entry)
+{
+  bool shown = false;
+  QTimer::singleShot(0, &w, [&] {
+    auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+    if(!menu)
+      return;
+    shown = true;
+    for(auto act : menu->actions())
+    {
+      if(!submenu.isEmpty() && act->text() == submenu && act->menu())
+      {
+        for(auto sub : act->menu()->actions())
+          if(sub->text() == entry)
+            sub->trigger();
+      }
+      else if(submenu.isEmpty() && act->text() == entry)
+      {
+        act->trigger();
+      }
+    }
+    menu->close();
+  });
+  QContextMenuEvent ev{QContextMenuEvent::Mouse, at, w.mapToGlobal(at)};
+  QApplication::sendEvent(&w, &ev);
+  settle();
+  return shown;
+}
+}
+
+TEST_CASE("The buses have the order of the routing window", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    for(int i = 0; i < 2; i++)
+      Audio::addBus(doc->context());
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    int x = -1;
+    const auto buses = Audio::buses(doc->context());
+    REQUIRE(buses.size() == 3);
+    for(const auto& bus : buses)
+    {
+      auto strip = portStrip(*mixer, '/' + bus.address.path.join('/'));
+      REQUIRE(strip);
+      strip->parentWidget()->layout()->activate();
+      CHECK(strip->x() > x);
+      x = strip->x();
+    }
+  });
+}
+
+TEST_CASE("The strips of the ports that stay are kept", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    const QPointer cue = portStrip(*mixer, "/out/cue");
+    const QPointer master = portStrip(*mixer, "/out/main");
+    REQUIRE(cue);
+    REQUIRE(master);
+
+    const auto bus = Audio::addBus(doc->context());
+    settle();
+    CHECK(cue);
+    CHECK(master);
+    CHECK(portStrip(*mixer, "/out/cue") == cue);
+    const QPointer added = portStrip(*mixer, "/bus");
+    REQUIRE(added);
+
+    auto routes = Audio::buses(doc->context()).back().settings;
+    routes.outputs = {1, 0};
+    Audio::changeBus(doc->context(), bus, routes);
+    settle();
+    CHECK(added);
+
+    Audio::renameBus(doc->context(), bus, "fx");
+    settle();
+    CHECK(portStrip(*mixer, "/fx"));
+    CHECK(!portStrip(*mixer, "/bus"));
+
+    Audio::removeBus(doc->context(), {bus.device, {"fx"}});
+    settle();
+    CHECK(!portStrip(*mixer, "/fx"));
+    CHECK(cue);
+  });
+}
+
+TEST_CASE("What the menus and tabs of the mixer change", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Scenario::Command::SetBus>(
+        doc->context().model<Scenario::ScenarioDocumentModel>(), root, true);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto group = groupStrip(*mixer, root.metadata().getName());
+    auto cue = portStrip(*mixer, "/out/cue");
+    auto master = portStrip(*mixer, "/out/main");
+    REQUIRE(group);
+    REQUIRE(cue);
+    REQUIRE(master);
+
+    SECTION("the width is that of the strips, not of the master")
+    {
+      const int wide = master->width();
+      const int normal = cue->minimumWidth();
+      REQUIRE(
+          chooseInMenu(*cue, {5, 5}, QObject::tr("Strip width"), QObject::tr("Narrow")));
+      CHECK(cue->minimumWidth() < normal);
+      CHECK(master->minimumWidth() == wide);
+      chooseInMenu(*cue, {5, 5}, QObject::tr("Strip width"), QObject::tr("Normal"));
+    }
+
+    SECTION("a right click on the balance does not open the menu of the strip")
+    {
+      auto pan = slider(*group, false);
+      REQUIRE(pan);
+      CHECK(!chooseInMenu(*pan, {5, 5}, {}, {}));
+      CHECK(chooseInMenu(*group, {5, 5}, {}, {}));
+    }
+
+    SECTION("the balance is typed from the keyboard")
+    {
+      auto pan = slider(*group, false);
+      REQUIRE(pan);
+      QKeyEvent enter{QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier};
+      QApplication::sendEvent(pan, &enter);
+      auto popup = openPopup();
+      REQUIRE(popup);
+      popup->close();
+    }
+
+    SECTION("the channel gains of a wide group")
+    {
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetPan>(
+          *root.outlet, ossia::pan_weight(200, 0.5));
+      const auto gains = [&] {
+        std::vector<QWidget*> res;
+        for(auto w : QApplication::topLevelWidgets())
+          if(w->isVisible() && w->windowTitle().contains(root.metadata().getName())
+             && w->findChild<QScrollArea*>() && w->windowFlags() & Qt::Tool)
+            if(w != mixer->window())
+              res.push_back(w);
+        return res;
+      };
+      for(int i = 0; i < 2; i++)
+        REQUIRE(chooseInMenu(*group, {5, 5}, {}, QObject::tr("Channel gains...")));
+      REQUIRE(gains().size() == 1);
+      auto w = gains().front();
+      CHECK(w->width() <= w->screen()->availableSize().width());
+      CHECK(w->findChildren<score::DoubleSlider*>().size() == 200);
+
+      // Closing it while a fader is held ends the edit.
+      auto& stack = doc->commandStack();
+      const int start = stack.currentIndex();
+      auto fader = w->findChildren<score::DoubleSlider*>().front();
+      mouse(*fader, QEvent::MouseButtonPress, {5., 50.});
+      mouse(*fader, QEvent::MouseMove, {5., 40.});
+      CHECK(root.outlet->pan()[0] != 0.5);
+      w->close();
+      CHECK(stack.currentIndex() == start + 1);
+      stack.undo();
+      CHECK(root.outlet->pan()[0] == 0.5);
+    }
+
+    SECTION("a section that unfolds has the height of its strips")
+    {
+      for(QWidget* w = mixer; w; w = w->parentWidget())
+        w->show();
+      settle();
+      auto scroll = mixer->findChild<QScrollArea*>();
+      REQUIRE(scroll);
+      QAbstractButton* tab{};
+      for(auto b : mixer->findChildren<QAbstractButton*>())
+        if(b->isCheckable() && b->text() == QObject::tr("Groups"))
+          tab = b;
+      REQUIRE(tab);
+      REQUIRE(tab->isChecked());
+      const int height = scroll->minimumHeight();
+      tab->click();
+      settle();
+      CHECK(scroll->minimumHeight() < height);
+      tab->click();
+      settle();
+      CHECK(scroll->minimumHeight() == height);
+    }
   });
 }

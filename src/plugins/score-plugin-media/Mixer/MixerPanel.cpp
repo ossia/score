@@ -25,14 +25,16 @@
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/network/base/node.hpp>
 
-#include <QFrame>
 #include <QAbstractButton>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QPainter>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
@@ -141,10 +143,11 @@ protected:
     p.drawPolygon(arrow);
 
     p.setPen(pal.color(QPalette::WindowText));
-    p.translate(width(), y + a + 6.);
+    const double gap = score::scaledPixels(6);
+    p.translate(width(), y + a + gap);
     p.rotate(90.);
     p.drawText(
-        QRectF{0., 0., double(height()) - (y + a + 6.), double(width())},
+        QRectF{0., 0., double(height()) - (y + a + gap), double(width())},
         Qt::AlignLeft | Qt::AlignVCenter, text());
   }
 
@@ -239,8 +242,9 @@ public:
       sec_lay->addWidget(strips, 1);
       content_lay->addWidget(sec);
 
-      connect(tab, &SectionTab::toggled, this, [strips, i](bool shown) {
+      connect(tab, &SectionTab::toggled, this, [this, strips, i](bool shown) {
         strips->setVisible(shown);
+        updateMinimumHeight();
         QSettings s;
         int hidden = s.value(settings_sections, 0).toInt();
         hidden = shown ? (hidden & ~(1 << i)) : (hidden | (1 << i));
@@ -266,7 +270,7 @@ public:
     // scroll, the master leaves the scroll bar's room too, so that both end
     // at the same height.
     auto bar_h = m_scroll->horizontalScrollBar()->sizeHint().height();
-    updateMinimumHeight();
+    score::onSkinChange(this, [this] { updateMinimumHeight(); });
     connect(
         m_scroll->horizontalScrollBar(), &QScrollBar::rangeChanged, this,
         [this, bar_h](int, int max) {
@@ -310,6 +314,14 @@ public:
       s->setHighlighted(sel.contains(&s->interval()));
   }
 
+protected:
+  void showEvent(QShowEvent* e) override
+  {
+    QWidget::showEvent(e);
+    // What was never shown does not count in the height.
+    updateMinimumHeight();
+  }
+
 private:
   StripWidth width() const noexcept { return m_width; }
 
@@ -340,7 +352,10 @@ private:
       connect(act, &QAction::triggered, this, [this, w = w] {
         m_width = w;
         QSettings{}.setValue(settings_width, int(w));
-        forEachStrip([w](Strip& s) { s.setStripWidth(w); });
+        forEachStrip([this, w](Strip& s) {
+          if(s.parentWidget() != m_master)
+            s.setStripWidth(w);
+        });
       });
     }
   }
@@ -432,23 +447,47 @@ private:
 
   void setupDevice()
   {
-    qDeleteAll(m_portStrips);
-    m_portStrips.clear();
+    // The strips of the ports that stay do too: one may be being used.
+    ossia::hash_map<const ossia::audio_parameter*, PortStrip*> previous;
+    std::vector<PortStrip*> gone;
+    for(auto s : std::exchange(m_portStrips, {}))
+      if(!s->param() || !previous.emplace(s->param(), s).second)
+        gone.push_back(s);
+    const auto take = [&](const ossia::audio_parameter& p, PortStrip::Meter m,
+                          const std::vector<int>& channels) -> PortStrip* {
+      const auto it = previous.find(&p);
+      if(it == previous.end() || !it->second->shows(p, m, channels))
+        return nullptr;
+      auto s = it->second;
+      previous.erase(it);
+      return s;
+    };
+    const auto clean = qScopeGuard([&] {
+      qDeleteAll(gone);
+      for(auto& [p, s] : previous)
+        delete s;
+    });
 
     auto dev = m_device.data();
     if(!dev || !dev->getProtocol())
       return;
     auto& proto = *dev->getProtocol();
 
-    auto add = [this](
-                   Section sec, ossia::audio_parameter* p, PortStrip::Meter m,
+    std::array<int, section_count> count{};
+    auto add = [&](Section sec, ossia::audio_parameter* p, PortStrip::Meter m,
                    std::vector<int> channels = {}) {
       if(!p)
         return;
-      auto parent = m_strips[int(sec)];
-      auto s = new PortStrip{*p, m, std::move(channels), m_context, parent};
-      addToPanel(*s);
-      stripsLayout(sec)->addWidget(s);
+      auto s = take(*p, m, channels);
+      if(!s)
+      {
+        s = new PortStrip{*p, m, std::move(channels), m_context, m_strips[int(sec)]};
+        addToPanel(*s);
+      }
+      auto lay = stripsLayout(sec);
+      const int i = count[int(sec)]++;
+      if(auto at = lay->itemAt(i); !at || at->widget() != s)
+        lay->insertWidget(i, s);
       m_portStrips.push_back(s);
     };
 
@@ -479,10 +518,15 @@ private:
     // The master: every output, after the master gain.
     if(auto p = proto.main_audio_out)
     {
-      auto s = new PortStrip{*p, PortStrip::Meter::HardwareOutputs, {}, m_context, m_master};
-      s->setStripWidth(StripWidth::Wide);
-      score::setHelp(s, tr("The master: its gain applies to every output."));
-      static_cast<QVBoxLayout*>(m_master->layout())->addWidget(s, 1);
+      auto s = take(*p, PortStrip::Meter::HardwareOutputs, {});
+      if(!s)
+      {
+        s = new PortStrip{
+            *p, PortStrip::Meter::HardwareOutputs, {}, m_context, m_master};
+        s->setStripWidth(StripWidth::Wide);
+        score::setHelp(s, tr("The master: its gain applies to every output."));
+        static_cast<QVBoxLayout*>(m_master->layout())->addWidget(s, 1);
+      }
       m_portStrips.push_back(s);
     }
     updateMinimumHeight();

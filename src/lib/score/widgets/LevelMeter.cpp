@@ -2,6 +2,7 @@
 
 #include <score/graphics/Metering.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/math/safe_math.hpp>
@@ -41,7 +42,8 @@ LevelMeter::LevelMeter(QWidget* parent)
     : QWidget{parent}
 {
   setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-  setToolTip(tr("Peak and RMS level in dBFS.\nClick to clear the clip marks."));
+  score::setHelp(
+      this, tr("Peak and RMS level in dBFS.\nClick to clear the clip marks."));
   m_clock.start();
 }
 
@@ -117,12 +119,12 @@ void LevelMeter::setScaleVisible(bool b)
 
 QSize LevelMeter::sizeHint() const
 {
-  return {24, 120};
+  return {score::scaledPixels(24), score::scaledPixels(120)};
 }
 
 QSize LevelMeter::minimumSizeHint() const
 {
-  return {6, 60};
+  return {score::scaledPixels(6), score::scaledPixels(60)};
 }
 
 void LevelMeter::mousePressEvent(QMouseEvent* e)
