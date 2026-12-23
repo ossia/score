@@ -6188,21 +6188,17 @@ void RenderedCSFNode::buildComputeSrbBindings(
                    && (!binding.pending_initial_copy || !same_buffer_first_frame))
                       ? ssbo.read_buffer
                       : ssbo.buffer;
+            // An upstream buffer the shader works on in place may be larger than
+            // the data in it; a snapshot has the layout of the buffer it shadows.
+            const int64_t offset = ssbo.owned ? 0 : ssbo.offset;
+            const int64_t size = ssbo.owned ? 0 : ssbo.size - offset;
             if(read_buf == ssbo.buffer)
-            {
-              // Same physical buffer for both _in and _out (non-feedback in-place).
-              bindings.append(QRhiShaderResourceBinding::bufferLoadStore(
-                  bindingIndex++, QRhiShaderResourceBinding::ComputeStage, ssbo.buffer));
-              bindings.append(QRhiShaderResourceBinding::bufferLoadStore(
-                  bindingIndex++, QRhiShaderResourceBinding::ComputeStage, ssbo.buffer));
-            }
+              appendBufBinding(read_buf, "read_write", offset, size);
+            else if(ssbo.read_buffer_is_snapshot)
+              appendBufBinding(read_buf, "read_only", offset, size);
             else
-            {
-              // Distinct buffers (feedback receiver): _in readonly, _out read-write
               appendBufBinding(read_buf, "read_only");
-              bindings.append(QRhiShaderResourceBinding::bufferLoadStore(
-                  bindingIndex++, QRhiShaderResourceBinding::ComputeStage, ssbo.buffer));
-            }
+            appendBufBinding(ssbo.buffer, "read_write", offset, size);
           }
         }
 
