@@ -285,22 +285,17 @@ void StateView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 {
   if(event->buttons() & Qt::MiddleButton)
   {
-    if(auto si
-       = dynamic_cast<Scenario::ScenarioInterface*>(presenter().model().parent()))
-    {
-      JSONReader r;
-      copySelectedElementsToJson(
-          r, *const_cast<ScenarioInterface*>(si),
-          score::IDocument::documentContext(*m_presenter.model().parent()));
+    const auto& state = m_presenter.model();
+    JSONReader r;
+    copyDraggedState(r, state, score::IDocument::documentContext(state));
 
-      if(!r.empty())
-      {
-        QDrag d{this};
-        auto m = new QMimeData;
-        m->setData(score::mime::scenariodata(), r.toByteArray());
-        d.setMimeData(m);
-        d.exec();
-      }
+    if(!r.empty())
+    {
+      QDrag d{this};
+      auto m = new QMimeData;
+      m->setData(score::mime::scenariodata(), r.toByteArray());
+      d.setMimeData(m);
+      d.exec();
     }
   }
   if(m_moving

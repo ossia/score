@@ -65,12 +65,23 @@ bool ScenarioLibraryHandler::onDrop(
 {
   if(mime.hasFormat(score::mime::scenariodata()))
   {
-    auto obj = readJson(mime.data(score::mime::scenariodata()));
-    const auto& states = obj["States"].GetArray();
-    const auto& intervals = obj["Intervals"].GetArray();
-    if(states.Size() == 1 && obj["Intervals"].GetArray().Size() == 0)
+    const auto obj = readJson(mime.data(score::mime::scenariodata()));
+    if(!obj.IsObject())
+      return false;
+    const auto first = [&obj](const char* key) -> const rapidjson::Value* {
+      const auto it = obj.FindMember(key);
+      return it != obj.MemberEnd() && it->value.IsArray() && !it->value.Empty()
+                 ? &it->value[0]
+                 : nullptr;
+    };
+    const auto first_state = first("States");
+    const auto first_interval = first("Intervals");
+    if(!first_state && !first_interval)
+      return false;
+
+    if(!first_interval && obj["States"].Size() == 1)
     {
-      const auto& state = states[0];
+      const auto& state = *first_state;
 
       // Go from a tree to a list
       const State::MessageList& flattened
@@ -86,8 +97,8 @@ bool ScenarioLibraryHandler::onDrop(
     }
     else
     {
-      const auto& interval = intervals[0];
-      auto basename = JsonValue{interval["Metadata"]["ScriptingName"]}.toString();
+      const auto& named = first_interval ? *first_interval : *first_state;
+      auto basename = JsonValue{named["Metadata"]["ScriptingName"]}.toString();
 
       QString filename
           = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".scenario");
