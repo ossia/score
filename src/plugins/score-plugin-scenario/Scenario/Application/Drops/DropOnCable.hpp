@@ -10,12 +10,14 @@
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Library/Snippet.hpp>
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
@@ -242,7 +244,9 @@ public:
   const Process::Context& m_context;
   QPointer<const Process::NodeItem> item;
 
+  //! Either of them
   Scenario::IntervalModel* m_interval{};
+  const Process::ProcessModel* m_host{};
 
   DropOnNode(
       const Process::NodeItem& item, const ScenarioDocumentModel& sm,
@@ -253,14 +257,32 @@ public:
   {
   }
 
-  //! The box of the node: what is replaced is taken out of it, what replaces
-  //! it put in
+  //! The box or the host of the node: what is replaced is taken out of it, what
+  //! replaces it put in
   bool prepare()
   {
     if(!item)
       return false;
-    m_interval = qobject_cast<Scenario::IntervalModel*>(item->model().parent());
-    return m_interval != nullptr;
+    auto& old = item->model();
+    m_interval = qobject_cast<Scenario::IntervalModel*>(old.parent());
+    if(m_interval)
+      return true;
+    if(auto host = Process::asHost(old.parent()))
+      m_host = &host->hostProcess();
+    return m_host != nullptr;
+  }
+
+  //! What took the place of the old one gets its cables, which goes away
+  void replaceBy(Process::ProcessModel& p, Scenario::Command::Macro& m)
+  {
+    auto& old = item->model();
+    linkNewProcess(&p, m);
+    keepUnfolded(&p, m);
+    if(m_interval)
+      m.removeProcess(*m_interval, old.id());
+    else
+      m.submit(new Scenario::Command::RemoveChildProcess{*m_host, old});
+    m.commit();
   }
 
   void createPreset(const QByteArray& presetData)
@@ -290,13 +312,10 @@ public:
     Scenario::Command::Macro m{
         new Scenario::Command::DropProcessInIntervalMacro, m_context};
     score::Dispatcher_T<Scenario::Command::Macro> disp{m};
-    if(auto p = m.loadProcessFromPreset(*m_interval, preset, old.position()))
-    {
-      linkNewProcess(p, m);
-      keepUnfolded(p, m);
-      m.removeProcess(*m_interval, old.id());
-      m.commit();
-    }
+    if(auto p = m_interval
+                    ? m.loadProcessFromPreset(*m_interval, preset, old.position())
+                    : m.loadChildProcessFromPreset(*m_host, preset, old.position()))
+      replaceBy(*p, m);
   }
 
   // A node the user had open stays open, however many ports the replacement
@@ -307,7 +326,7 @@ public:
   //! place, with its cables
   void replaceWithCopy(const rapidjson::Document& json)
   {
-    if(!item || !m_interval || !json.IsObject() || !json.HasMember("Path"))
+    if(!item || !json.IsObject() || !json.HasMember("Path"))
       return;
     // The path is only meaningful in the document it was dragged from
     if(!Scenario::copiedFromHere(json, m_context))
@@ -320,12 +339,26 @@ public:
       return;
     Scenario::Command::Macro m{
         new Scenario::Command::DropProcessInIntervalMacro, m_context};
-    auto& p = m.duplicateProcess(*m_interval, *src);
+    if(m_interval)
+    {
+      auto& p = m.duplicateProcess(*m_interval, *src);
+      m.setProperty<Process::ProcessModel::p_position>(p, old.position());
+      replaceBy(p, m);
+      return;
+    }
+    auto copy = Scenario::draggedAsCopy(json);
+    if(!copy.IsObject())
+      return;
+    auto paste = std::make_unique<Scenario::Command::PasteChildProcesses>(
+        copy, *m_host, QPointF{});
+    if(paste->processIds().size() != 1)
+      return;
+    const auto id = paste->processIds().front();
+    m.submit(paste.release());
+    auto& p = const_cast<Process::ProcessModel&>(
+        Process::asHost(m_host)->childProcesses().at(id));
     m.setProperty<Process::ProcessModel::p_position>(p, old.position());
-    linkNewProcess(&p, m);
-    keepUnfolded(&p, m);
-    m.removeProcess(*m_interval, old.id());
-    m.commit();
+    replaceBy(p, m);
   }
 
   void keepUnfolded(Process::ProcessModel* p, Scenario::Command::Macro& m)
@@ -344,19 +377,16 @@ public:
     Scenario::Command::Macro m{
         new Scenario::Command::DropProcessInIntervalMacro, m_context};
     score::Dispatcher_T<Scenario::Command::Macro> disp{m};
-    if(auto p = m.createProcessInNewSlot(*m_interval, proc.creation, old.position()))
+    if(auto p = m_interval
+                    ? m.createProcessInNewSlot(*m_interval, proc.creation, old.position())
+                    : m.createChildProcess(
+                          *m_host, proc.creation.key, proc.creation.customData,
+                          old.position()))
     {
       if(proc.setup)
         proc.setup(*p, disp);
 
-      // Give the same connections that the previous process had
-      linkNewProcess(p, m);
-      keepUnfolded(p, m);
-
-      // Remove the previous process
-      m.removeProcess(*m_interval, old.id());
-
-      m.commit();
+      replaceBy(*p, m);
     }
   }
 
@@ -515,7 +545,6 @@ public:
 
   void drop(const QMimeData& mime)
   {
-    // FIXME drop in nodal vs drop in scenario
     if(!prepare())
       return;
 

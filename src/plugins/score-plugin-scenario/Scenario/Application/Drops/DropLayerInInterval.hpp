@@ -18,6 +18,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT bool isProcessesDrag(const QMimeData& mime);
 //! another document, or a preset button's copy.
 SCORE_PLUGIN_SCENARIO_EXPORT const Process::ProcessModel*
 draggedFromHere(const rapidjson::Value& json, const score::DocumentContext& ctx);
+//! What PasteChildProcesses takes, for the process a slot or node drag carries;
+//! null if there is none.
+SCORE_PLUGIN_SCENARIO_EXPORT rapidjson::Document
+draggedAsCopy(const rapidjson::Value& json);
 //! Removes @p itv, a box whose last process was dragged away, with its end
 //! state, when nothing comes after it.
 SCORE_PLUGIN_SCENARIO_EXPORT void
