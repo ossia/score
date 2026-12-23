@@ -5,6 +5,11 @@
 
 #include <Device/Node/DeviceNode.hpp>
 
+#include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/PortFactory.hpp>
+#include <Process/Dataflow/PortItem.hpp>
+
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
@@ -12,22 +17,19 @@
 #include <Explorer/Explorer/DeviceExplorerView.hpp>
 #include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 
-#include <Process/Commands/EditPort.hpp>
-#include <Process/Dataflow/Port.hpp>
-
 #include <Scenario/Commands/Interval/MakeBus.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/Skin.hpp>
+#include <score/plugins/panel/PanelDelegate.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/LevelMeter.hpp>
-
-#include <score/plugins/panel/PanelDelegate.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -38,11 +40,17 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QGraphicsScene>
+#include <QGraphicsSceneDragDropEvent>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QThread>
 #include <QTimer>
@@ -54,6 +62,7 @@
 #include <score_test/Project.hpp>
 
 #include <cmath>
+
 #include <limits>
 
 namespace
@@ -349,6 +358,132 @@ TEST_CASE("A fader moves with the mouse, from where it is", "[mixer][gui]")
       CHECK(outlet.pan() == silent);
       CHECK(stack.currentIndex() == start);
     }
+  });
+}
+
+TEST_CASE("The name of a port is dragged to an inlet or an outlet", "[mixer][gui]")
+{
+  static int slow_drags;
+  slow_drags = 0;
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Scenario::Command::SetBus>(
+        doc->context().model<Scenario::ScenarioDocumentModel>(), root, true);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto group = groupStrip(*mixer, root.metadata().getName());
+    REQUIRE(group);
+    auto combo = group->findChild<QComboBox*>();
+    REQUIRE(combo);
+    auto strip = portStrip(*mixer, "/out/cue");
+    REQUIRE(strip);
+    auto title = titleOf(*strip, "/out/cue");
+    REQUIRE(title);
+
+    auto presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    auto& ports = ctx.interfaces<Process::PortFactoryList>();
+    QGraphicsScene scene;
+    auto item = ports.get(root.inlet->concreteKey())
+                    ->makePortItem(*root.inlet, presenter->context(), nullptr, &scene);
+    scene.addItem(item);
+
+    auto& stack = doc->commandStack();
+    const int start = stack.currentIndex();
+    int drags = 0;
+    const auto dragBy = [&](QPointF distance, auto drop) {
+      QTimer::singleShot(0, title, [&] {
+        if(auto drag = title->findChild<QDrag*>())
+        {
+          drags++;
+          drop(*drag->mimeData());
+          QDrag::cancel();
+        }
+      });
+      mouse(*title, QEvent::MouseButtonPress, {5., 5.});
+      mouse(*title, QEvent::MouseMove, QPointF{5., 5.} + distance);
+      mouse(*title, QEvent::MouseButtonRelease, QPointF{5., 5.} + distance);
+      settle();
+    };
+    const QPointF far{2. * QApplication::startDragDistance(), 0.};
+
+    dragBy({1., 0.}, [](const QMimeData&) { });
+    CHECK(drags == 0);
+
+    // Slowly out of the name, whose edge is closer than the distance of a drag
+    {
+      Dataflow::setPortDragLoop([](QDrag&) { slow_drags++; });
+      const auto end = qScopeGuard([] { Dataflow::setPortDragLoop(nullptr); });
+      const QPointF from{5., 1.};
+      mouse(*title, QEvent::MouseButtonPress, from);
+      for(int y = 1; y <= 2 * QApplication::startDragDistance(); y++)
+        mouse(*title, QEvent::MouseMove, from - QPointF{0., double(y)});
+      mouse(
+          *title, QEvent::MouseButtonRelease,
+          from - QPointF{0., 2. * QApplication::startDragDistance()});
+      settle();
+      CHECK(slow_drags == 1);
+      mouse(*title, QEvent::MouseMove, from + far);
+      CHECK(slow_drags == 1);
+    }
+
+    dragBy(far, [&](const QMimeData& mime) {
+      QDragEnterEvent enter{
+          QPoint{5, 5}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(combo, &enter);
+      CHECK(enter.isAccepted());
+      QDropEvent drop{{5., 5.}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(combo, &drop);
+    });
+    CHECK(drags == 1);
+    CHECK(root.outlet->address().toString() == "audio:/out/cue");
+    CHECK(stack.currentIndex() == start + 1);
+
+    dragBy(far, [&](const QMimeData& mime) {
+      QGraphicsSceneDragDropEvent drop{QEvent::GraphicsSceneDrop};
+      drop.setMimeData(&mime);
+      drop.setPossibleActions(Qt::CopyAction);
+      drop.setDropAction(Qt::CopyAction);
+      scene.sendEvent(item, &drop);
+    });
+    CHECK(drags == 2);
+    CHECK(root.inlet->address().toString() == "audio:/out/cue");
+    CHECK(stack.currentIndex() == start + 2);
+
+    // The channels of the card go one way.
+    const auto drag_from = [&](const QString& address) {
+      auto from = portStrip(*mixer, address);
+      REQUIRE(from);
+      title = titleOf(*from, address);
+      REQUIRE(title);
+    };
+    drag_from("/in/main");
+    dragBy(beyond, [&](const QMimeData& mime) {
+      QDropEvent drop{{5., 5.}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(combo, &drop);
+    });
+    drag_from("/out/main");
+    dragBy(beyond, [&](const QMimeData& mime) {
+      QGraphicsSceneDragDropEvent drop{QEvent::GraphicsSceneDrop};
+      drop.setMimeData(&mime);
+      drop.setPossibleActions(Qt::CopyAction);
+      drop.setDropAction(Qt::CopyAction);
+      scene.sendEvent(item, &drop);
+    });
+    CHECK(drags == 4);
+    CHECK(root.outlet->address().toString() == "audio:/out/cue");
+    CHECK(root.inlet->address().toString() == "audio:/out/cue");
+    CHECK(stack.currentIndex() == start + 2);
+
+    // The audio device is not added to the explorer for that.
+    CHECK(!shownInExplorer(doc->context().plugin<Explorer::DeviceDocumentPlugin>()));
+    delete item;
   });
 }
 

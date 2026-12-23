@@ -1,12 +1,13 @@
 #pragma once
-#include <score/widgets/DoubleSlider.hpp>
-#include <score/widgets/LevelMeter.hpp>
-
 #include <Audio/PortGain.hpp>
 #include <Execution/Telemetry.hpp>
 
+#include <score/widgets/DoubleSlider.hpp>
+#include <score/widgets/LevelMeter.hpp>
+
 #include <QAbstractButton>
 #include <QElapsedTimer>
+#include <QPoint>
 #include <QPointer>
 #include <QToolButton>
 #include <QWidget>
@@ -19,6 +20,7 @@
 
 class QLabel;
 class QMenu;
+class QMimeData;
 class QVBoxLayout;
 namespace ossia
 {
@@ -55,13 +57,20 @@ public:
   void setColor(const QColor& c);
 
   std::function<void()> doubleClicked;
+  //! What dragging the name carries: without it, the name is not dragged.
+  std::function<QMimeData*()> dragData;
 
 protected:
   void paintEvent(QPaintEvent*) override;
+  void mousePressEvent(QMouseEvent*) override;
+  void mouseMoveEvent(QMouseEvent*) override;
+  void mouseReleaseEvent(QMouseEvent*) override;
   void mouseDoubleClickEvent(QMouseEvent*) override;
 
 private:
+  QPoint m_pressedAt;
   QColor m_color{Qt::transparent};
+  bool m_pressed{};
 };
 
 //! A toggle whose checked state stands out in its own colour.

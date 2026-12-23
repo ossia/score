@@ -48,6 +48,14 @@ std::vector<State::Address>
 listPortAddresses(Device::DeviceList& devices, PortType type, bool inlet);
 
 /**
+ * @brief False for a channel of the sound card that goes the other way: an
+ * output for an inlet, an input for an outlet.
+ */
+SCORE_LIB_PROCESS_EXPORT
+bool acceptsAudioAddress(
+    Device::DeviceList& devices, const State::Address& address, bool inlet);
+
+/**
  * @brief Address picker for the audio / midi / texture / geometry ports.
  *
  * An editable combo box: the drop-down lists the addresses of

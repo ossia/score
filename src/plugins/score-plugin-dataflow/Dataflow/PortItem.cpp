@@ -5,7 +5,11 @@
 #include <Device/Node/NodeListMimeSerialization.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/ProcessContext.hpp>
+
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Curve/Commands/UpdateCurve.hpp>
 #include <Curve/Segment/Power/PowerSegment.hpp>
@@ -251,12 +255,18 @@ void AutomatablePortItem::dropEvent(QGraphicsSceneDragDropEvent* event)
   clickedPort = nullptr;
 
   CommandDispatcher<> disp{ctx.commandStack};
+  const auto accepts = [&](const State::Address& addr) {
+    return m_port.type() != Process::PortType::Audio
+           || Process::acceptsAudioAddress(
+               ctx.plugin<Explorer::DeviceDocumentPlugin>().list(), addr,
+               qobject_cast<const Process::Inlet*>(&m_port));
+  };
 
   if(mime.hasFormat(score::mime::nodelist()))
   {
     Mime<Device::FreeNodeList>::Deserializer des{mime};
     auto res = Device::addressOfDroppedNodes(des.deserialize(), m_port.address());
-    if(!res)
+    if(!res || !accepts(res->address.address))
       return;
 
     if(res->settings)
@@ -277,6 +287,9 @@ void AutomatablePortItem::dropEvent(QGraphicsSceneDragDropEvent* event)
       return;
 
     if(newAddr.address.device.isEmpty())
+      return;
+
+    if(!accepts(newAddr.address))
       return;
 
     disp.submit(new Process::ChangePortAddress{m_port, std::move(newAddr)});
