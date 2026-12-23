@@ -57,7 +57,7 @@ Telemetry::Telemetry(const score::DocumentContext& ctx, DocumentPlugin& plug)
       return;
     rebuild();
     if(!enabled())
-      updated();
+      cleared();
   });
   con(ctx.coarseUpdateTimer, &QTimer::timeout, this, &Telemetry::read);
 }
@@ -379,7 +379,7 @@ void Telemetry::executionStopped()
     s.node.reset();
     s.ossia_outlet = nullptr;
   }
-  updated();
+  cleared();
 }
 
 void Telemetry::rebuild()
@@ -533,6 +533,9 @@ void Telemetry::read()
 {
   if(!m_arena)
     return;
+
+  // The update rate of the settings can change while it plays.
+  m_arena->set_publish_interval(publishInterval());
 
   for(std::size_t i = 0; i < m_subs.size(); i++)
   {

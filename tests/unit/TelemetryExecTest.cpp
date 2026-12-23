@@ -7,6 +7,9 @@
 
 #include <Process/Dataflow/Port.hpp>
 
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -15,13 +18,11 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
-#include <Explorer/DeviceList.hpp>
-#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
-
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionTick.hpp>
+#include <Execution/Settings/ExecutorModel.hpp>
 #include <Execution/Telemetry.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -37,8 +38,8 @@
 #include <ossia/dataflow/nodes/state.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/algorithms.hpp>
-#include <ossia/network/base/node_functions.hpp>
 #include <ossia/detail/thread.hpp>
+#include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/common/path.hpp>
 
 #include <QApplication>
@@ -633,6 +634,68 @@ TEST_CASE("The play position does not need the interface updates", "[telemetry][
     CHECK(root.duration.playPercentage() > 0.);
 
     plug.clear();
+  });
+}
+
+TEST_CASE("The end of the execution is not an update of it", "[telemetry][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    park_audio_engine(ctx);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& telemetry = plug.telemetry();
+    plug.reload(true, score::test::base_interval(*doc));
+    run_exec(plug);
+
+    // What reads the last tick on an update would show it again.
+    int updated = 0, cleared = 0;
+    QObject::connect(&telemetry, &Execution::Telemetry::updated, [&] { updated++; });
+    QObject::connect(&telemetry, &Execution::Telemetry::cleared, [&] { cleared++; });
+    plug.clear();
+    CHECK(updated == 0);
+    CHECK(cleared == 1);
+  });
+}
+
+TEST_CASE(
+    "The load of processes is measured when the setting is on", "[telemetry][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    park_audio_engine(ctx);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& telemetry = plug.telemetry();
+    auto& root = score::test::base_interval(*doc);
+    REQUIRE(!root.processes.empty());
+    const Process::ProcessModel& proc = *root.processes.begin();
+    auto& settings = ctx.settings<Execution::Settings::Model>();
+    const bool saved = settings.getBench();
+
+    const auto load = [&](bool bench) {
+      settings.setBench(bench);
+      plug.reload(true, root);
+      run_exec(plug);
+      CHECK(telemetry.benchEnabled() == bench);
+      auto tick = Execution::makeExecutionTick({}, plug, plug.baseScenario());
+      Card card;
+      // The first update asks for the measures, the next ones have them.
+      double res = -1.;
+      for(int i = 0; i < 4 && res < 0.; i++)
+      {
+        play(tick, card);
+        REQUIRE(wait_update(telemetry));
+        run_exec(plug);
+        res = telemetry.cpuLoad(proc);
+      }
+      plug.clear();
+      return res;
+    };
+    CHECK(load(false) < 0.);
+    CHECK(load(true) >= 0.);
+    CHECK(telemetry.cpuLoad(proc) < 0.);
+    settings.setBench(saved);
   });
 }
 
