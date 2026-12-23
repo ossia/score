@@ -12,11 +12,17 @@
 // source handles, update() with the real buffer, one dispatch, readback. The
 // packed buffer must interleave position | normal, and no "different accesses"
 // warning may be emitted.
+//
+// The node owns the buffer it publishes: the engine only borrows a GPU buffer
+// output, so the node gives it back to the render list when it is released and
+// when a change of attributes makes a new one.
 
 #include <score_test/App.hpp>
 
 #include <Threedim/GeometryPacker.hpp>
 
+#include <Gfx/Graph/OutputNode.hpp>
+#include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/RenderState.hpp>
 
 #include <QtGui/private/qrhi_p.h>
@@ -56,6 +62,36 @@ std::vector<float> makeSource()
   }
   return v;
 }
+
+// Read when the first QRhi is destroyed: a release Qt reports leaks only then.
+const bool g_leakCheck = qputenv("QT_RHI_LEAK_CHECK", "1");
+
+std::atomic_int g_leakedOutputs{0};
+void countLeakedOutputs(QtMsgType, const QMessageLogContext&, const QString& msg)
+{
+  if(msg.contains(QStringLiteral("GeometryPacker::m_outputBuffer")))
+    g_leakedOutputs++;
+}
+
+struct StubOutput final : score::gfx::OutputNode
+{
+  void setRenderer(std::shared_ptr<score::gfx::RenderList>) override { }
+  score::gfx::RenderList* renderer() const override { return nullptr; }
+  void startRendering() override { }
+  void render() override { }
+  void stopRendering() override { }
+  bool canRender() const override { return false; }
+  void onRendererChange() override { }
+  void createOutput(score::gfx::OutputConfiguration) override { }
+  void destroyOutput() override { }
+  std::shared_ptr<score::gfx::RenderState> renderState() const override { return {}; }
+  Configuration configuration() const noexcept override { return {}; }
+  score::gfx::OutputNodeRenderer*
+  createRenderer(score::gfx::RenderList&) const noexcept override
+  {
+    return nullptr;
+  }
+};
 
 std::atomic_int g_accessWarnings{0};
 QtMessageHandler g_previousHandler{};
@@ -196,8 +232,7 @@ TEST_CASE(
     out.stride = strategy.outputStride();
     out.ran = true;
 
-    strategy.release();
-    delete strategy.output().buffer;
+    delete strategy.release();
     delete srcBuffer;
     st->destroy();
   });
@@ -224,4 +259,76 @@ TEST_CASE(
     CAPTURE(i);
     CHECK(std::abs(out.packed[i] - expected[i]) < 1e-5f);
   }
+}
+
+TEST_CASE("Repack attributes frees the buffers it published", "[threedim][packer]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  bool skipped = false;
+  bool published = false;
+  bool remade = false;
+  g_leakedOutputs = 0;
+
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    std::string probed;
+    if(!probe_api(backend, probed))
+    {
+      skipped = true;
+      return;
+    }
+    auto st = score::gfx::createRenderState(backend, QSize{32, 32}, nullptr);
+    if(!st || !st->rhi || !st->rhi->isFeatureSupported(QRhi::Compute))
+    {
+      skipped = true;
+      if(st)
+        st->destroy();
+      return;
+    }
+
+    {
+      using Packer = Threedim::GeometryPacker;
+      StubOutput sink;
+      score::gfx::RenderList rl{sink, st};
+      Packer packer;
+      auto& mesh = packer.inputs.geometry.mesh;
+      mesh.vertices = kVerts;
+      mesh.buffers.resize(1);
+      mesh.buffers[0].byte_size = kVerts * 3 * sizeof(float);
+      mesh.bindings.resize(1);
+      mesh.bindings[0].stride = 3 * sizeof(float);
+      mesh.input.resize(1);
+      mesh.input[0].buffer = 0;
+      mesh.attributes.resize(1);
+      mesh.attributes[0].binding = 0;
+      mesh.attributes[0].semantic = halp::attribute_semantic::position;
+      mesh.attributes[0].format = halp::attribute_format::float3;
+      packer.inputs.position.value = Packer::Attribute3::Vec3;
+
+      auto* res = st->rhi->nextResourceUpdateBatch();
+      packer.init(rl, *res);
+      auto* const first = packer.outputs.buffer.buffer.handle;
+      published = first != nullptr;
+
+      packer.inputs.position.value = Packer::Attribute3::Vec4;
+      packer.update(rl, *res, nullptr);
+      remade = packer.outputs.buffer.buffer.handle
+               && packer.outputs.buffer.buffer.handle != first;
+
+      packer.release(rl);
+      res->release();
+    }
+
+    auto* const previous = qInstallMessageHandler(countLeakedOutputs);
+    st->destroy();
+    st.reset();
+    qInstallMessageHandler(previous);
+  });
+
+  if(skipped)
+    SKIP("backend or compute unavailable");
+  CHECK(published);
+  CHECK(remade);
+  CHECK(g_leakedOutputs == 0);
 }
