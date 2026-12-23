@@ -4,7 +4,9 @@
 # package. score uses it instead of any GStreamer installed on the computer:
 # see src/plugins/score-plugin-gfx/Gfx/GStreamer/GStreamerBundle.hpp.
 #
-#   fetch-gstreamer.sh --platform <platform> --output <dir> [--linux-tarball <file or URL>]
+#   fetch-gstreamer.sh --platform <platform> --output <dir>
+#                      [--linux-tarball <file or https URL>]
+#                      [--linux-tarball-sha256 <checksum>]
 #
 # macOS and Windows: the official binaries, as published on PyPI by the
 # GStreamer project (the same cerbero build as the installers, in zip files
@@ -13,7 +15,7 @@
 # Linux: GStreamer does not publish binaries for it. By default, a runtime
 # tarball made with cerbero ("package --tarball gstreamer-1.0") on AlmaLinux 9,
 # the base of score's AppImage, published with the ossia SDK; --linux-tarball
-# gives another one.
+# gives another one, with its checksum if it is a URL.
 set -euo pipefail
 
 GST_VERSION=1.28.9
@@ -44,18 +46,20 @@ WHEELS_MACOS_UNIVERSAL=(
 LINUX_X86_64_TARBALL="https://github.com/ossia/sdk/releases/download/sdk46/gstreamer-1.0-linux-x86_64-1.28.9.tar.xz 20aa3af8d61bb5a762a41b21be6ab7709048cac74a1ef32654336c4e83ee0c8f"
 
 usage() {
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
 PLATFORM=""
 OUTPUT=""
 LINUX_TARBALL=""
+LINUX_TARBALL_SHA256=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --platform) PLATFORM="$2"; shift 2 ;;
         --output) OUTPUT="$2"; shift 2 ;;
         --linux-tarball) LINUX_TARBALL="$2"; shift 2 ;;
+        --linux-tarball-sha256) LINUX_TARBALL_SHA256="$2"; shift 2 ;;
         -h|--help) usage ;;
         *) echo "Unknown option: $1" >&2; usage ;;
     esac
@@ -77,16 +81,16 @@ sha256() {
     fi
 }
 
-# fetch <url> <sha256 or empty>: prints the path of the verified download
+# fetch <url> <sha256>: prints the path of the verified download
 fetch() {
     local url="$1" sum="$2"
     local file="$CACHE/$(basename "$url")"
-    if [[ ! -f "$file" ]] || { [[ -n "$sum" ]] && [[ "$(sha256 "$file")" != "$sum" ]]; }; then
+    if [[ ! -f "$file" ]] || [[ "$(sha256 "$file")" != "$sum" ]]; then
         echo "Downloading $(basename "$url")" >&2
-        curl -fL --retry 3 -sS -o "$file.part" "$url"
+        curl -fL --proto "=https" --retry 3 -sS -o "$file.part" "$url"
         mv "$file.part" "$file"
     fi
-    if [[ -n "$sum" ]] && [[ "$(sha256 "$file")" != "$sum" ]]; then
+    if [[ "$(sha256 "$file")" != "$sum" ]]; then
         echo "Error: checksum mismatch for $url" >&2
         exit 1
     fi
@@ -167,8 +171,20 @@ case "$PLATFORM" in
     linux-x86_64|linux-aarch64)
         if [[ -n "$LINUX_TARBALL" ]]; then
             tarball="$LINUX_TARBALL"
-            if [[ "$tarball" == http*://* ]]; then
-                tarball="$(fetch "$tarball" "")"
+            sum="$(echo "$LINUX_TARBALL_SHA256" | tr 'A-F' 'a-f')"
+            if [[ "$tarball" == *://* ]]; then
+                if [[ "$tarball" != https://* ]]; then
+                    echo "Error: --linux-tarball only downloads from https:// URLs" >&2
+                    exit 1
+                fi
+                if [[ ! "$sum" =~ ^[0-9a-f]{64}$ ]]; then
+                    echo "Error: --linux-tarball needs --linux-tarball-sha256 for a URL" >&2
+                    exit 1
+                fi
+                tarball="$(fetch "$tarball" "$sum")"
+            elif [[ -n "$sum" && "$(sha256 "$tarball")" != "$sum" ]]; then
+                echo "Error: checksum mismatch for $tarball" >&2
+                exit 1
             fi
         elif [[ "$PLATFORM" == linux-x86_64 ]]; then
             tarball="$(fetch "${LINUX_X86_64_TARBALL% *}" "${LINUX_X86_64_TARBALL#* }")"
