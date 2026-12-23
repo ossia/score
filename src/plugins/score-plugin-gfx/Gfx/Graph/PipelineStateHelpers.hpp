@@ -160,8 +160,14 @@ SCORE_PLUGIN_GFX_EXPORT
 QRhiGraphicsPipeline::TargetBlend
 copyBlendFor(const isf::descriptor& desc, const isf::output_declaration* out) noexcept;
 
-// The OUTPUTS entry of a colour image outlet of an ISF / raw raster node
-// (image outlets only, in OUTPUTS order), or nullptr.
+// The index in OUTPUTS of the entry `output` is the outlet of, or -1. An INPUT
+// the shader writes, a storage buffer or a storage image, has an outlet of its
+// own, which comes before those of OUTPUTS (isf_input_port_vis).
+SCORE_PLUGIN_GFX_EXPORT
+int outputDeclarationIndex(
+    const isf::descriptor& desc, const Node& node, const Port& output) noexcept;
+
+// The OUTPUTS entry of a colour outlet of an ISF / raw raster node, or nullptr.
 SCORE_PLUGIN_GFX_EXPORT
 const isf::output_declaration*
 colorOutputDeclaration(const isf::descriptor& desc, const Node& node, const Port& output);
