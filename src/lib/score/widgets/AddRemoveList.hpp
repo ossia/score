@@ -19,7 +19,6 @@ public:
   QStringList content() const noexcept;
   bool sameContent(const QStringList& values);
 
-  void on_add(const QString& name);
   void on_remove();
   void setCount(int i);
 
