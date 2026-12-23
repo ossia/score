@@ -4,6 +4,7 @@
 //     producer publishes a sub-range of a larger QRhiBuffer are bound at that
 //     range: length() counts the published elements and element 0 is the first
 //     published one, not the start of the allocation.
+//     The same for an attribute a PERSISTENT geometry input works on in place.
 //   * A read_write modifier on a GPU upstream that writes its buffer once
 //     gives the same result every frame instead of accumulating, and leaves the
 //     upstream buffer untouched.
@@ -82,6 +83,7 @@ struct GpuStaticMeshNode final : score::gfx::ProcessNode
   std::vector<float> positions; // xyzw per vertex
   std::vector<float> colors;    // rgba per vertex
   int capacity{};
+  int colorOffset{}; //!< bytes before the colours in their buffer
 
   GpuStaticMeshNode(std::vector<float> pos, std::vector<float> col, int cap)
       : positions{std::move(pos)}
@@ -131,6 +133,7 @@ struct GpuStaticMeshRenderer final : score::gfx::NodeRenderer
     const int n = node.count();
     const int attrBytes = n * 16;
     const int capBytes = node.capacity * 16;
+    const int colOffset = node.colorOffset;
 
     pos = make(rhi, capBytes, "range.pos");
     col = make(rhi, capBytes, "range.col");
@@ -141,7 +144,7 @@ struct GpuStaticMeshRenderer final : score::gfx::NodeRenderer
     res.uploadStaticBuffer(pos, 0, capBytes, zero.data());
     res.uploadStaticBuffer(col, 0, capBytes, zero.data());
     res.uploadStaticBuffer(pos, 0, attrBytes, node.positions.data());
-    res.uploadStaticBuffer(col, 0, attrBytes, node.colors.data());
+    res.uploadStaticBuffer(col, colOffset, attrBytes, node.colors.data());
 
     std::vector<float> side(kSideSize / 4, 0.f);
     for(int i = 0; i < 5; i++)
@@ -159,7 +162,7 @@ struct GpuStaticMeshRenderer final : score::gfx::NodeRenderer
     g.cull_mode = ossia::geometry::none;
     g.front_face = ossia::geometry::counter_clockwise;
     g.buffers.push_back({.data = ossia::geometry::gpu_buffer{pos, attrBytes}});
-    g.buffers.push_back({.data = ossia::geometry::gpu_buffer{col, attrBytes}});
+    g.buffers.push_back({.data = ossia::geometry::gpu_buffer{col, colOffset + attrBytes}});
     g.buffers.push_back({.data = ossia::geometry::gpu_buffer{extra, kSideSize}});
     g.bindings.push_back({.byte_stride = 16});
     g.bindings.push_back({.byte_stride = 16});
@@ -176,7 +179,7 @@ struct GpuStaticMeshRenderer final : score::gfx::NodeRenderer
     g.attributes.push_back(a_pos);
     g.attributes.push_back(a_col);
     g.input.push_back({.buffer = 0, .byte_offset = 0});
-    g.input.push_back({.buffer = 1, .byte_offset = 0});
+    g.input.push_back({.buffer = 1, .byte_offset = colOffset});
     g.auxiliary.push_back(
         {.name = "extra", .buffer = 2, .byte_offset = kExtraOffset, .byte_size = 5 * 4});
 
@@ -299,6 +302,36 @@ TEST_CASE(
   FIXA2_REQUIRE_LIVE(s, backend);
   const auto c = s.image.center();
   INFO("centre = " << int(c[0]) << "," << int(c[1]) << "," << int(c[2]));
+  CHECK(int(c[0]) > 200);
+  CHECK(int(c[1]) > 200);
+  CHECK(int(c[2]) > 200);
+}
+
+TEST_CASE(
+    "a CSF working in place sees the published range, not the allocation",
+    "[gfx][csf][geometry][storage]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  const int offset = GENERATE(0, 256);
+  CAPTURE(backend_name(backend), offset);
+  const Shot s = render_pipeline(backend, 3, [&](GfxPipeline& p) {
+    auto mesh = std::make_unique<GpuStaticMeshNode>(
+        std::vector<float>(12, 1.f),
+        std::vector<float>{1.f, 0.f, 0.f, 1.f, 2.f, 0.f, 0.f, 1.f, 3.f, 0.f, 0.f, 1.f},
+        64);
+    mesh->colorOffset = offset;
+    const int prod = p.addNode(std::move(mesh));
+    const int cons = p.addCsf(corpus("csf-buffer-range-in-place.cs"));
+    const int sink = p.addSink({64, 64});
+    if(prod < 0 || cons < 0)
+      return -1;
+    p.wire(p.nodeGeometryOut(prod, 0), p.geometryIn(cons, 0));
+    p.wire(p.imageOut(cons, 0), p.sinkInput(sink));
+    return sink;
+  });
+  FIXA2_REQUIRE_LIVE(s, backend);
+  const auto c = s.image.center();
+  INFO("length, read, written = " << int(c[0]) << "," << int(c[1]) << "," << int(c[2]));
   CHECK(int(c[0]) > 200);
   CHECK(int(c[1]) > 200);
   CHECK(int(c[2]) > 200);
