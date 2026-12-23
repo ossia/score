@@ -164,6 +164,9 @@
 [submodule "3rdparty/zlib-ng"]
 	path = 3rdparty/zlib-ng
 	url = https://github.com/zlib-ng/zlib-ng
+[submodule "3rdparty/bcdec"]
+	path = 3rdparty/bcdec
+	url = https://github.com/iOrange/bcdec
 [submodule "3rdparty/meshoptimizer"]
 	path = 3rdparty/meshoptimizer
 	url = https://github.com/zeux/meshoptimizer
