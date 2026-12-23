@@ -2,6 +2,7 @@
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/LevelMeter.hpp>
 
+#include <Audio/PortGain.hpp>
 #include <Execution/Telemetry.hpp>
 
 #include <QAbstractButton>
@@ -14,12 +15,10 @@
 
 #include <functional>
 #include <utility>
-#include <string>
 #include <vector>
 
 class QLabel;
-class QPushButton;
-class QToolButton;
+class QMenu;
 class QVBoxLayout;
 namespace ossia
 {
@@ -27,10 +26,6 @@ class audio_parameter;
 namespace net
 {
 class node_base;
-}
-namespace telemetry
-{
-struct meter_levels;
 }
 }
 namespace score
@@ -100,7 +95,6 @@ protected:
 private:
   double along(const QMouseEvent& e) const;
 
-  Qt::Orientation m_orientation{};
   double m_grabbedAt{};
   double m_grabbedValue{};
   bool m_held{};
@@ -163,6 +157,9 @@ public:
 
   void setHighlighted(bool b);
 
+  //! Adds what the menu of every strip has.
+  std::function<void(QMenu&)> fillPanelMenu;
+
 protected:
   //! Shows the meter's channels, or only the listed ones. Subscribed to only
   //! while the strip is visible.
@@ -180,7 +177,9 @@ protected:
   void hideEvent(QHideEvent*) override;
   void contextMenuEvent(QContextMenuEvent*) override;
   void paintEvent(QPaintEvent*) override;
-  virtual void fillContextMenu(class QMenu&) { }
+  virtual void fillContextMenu(QMenu&) { }
+  //! What it takes to compute the signal, when it is measured.
+  virtual QString loadText(const Execution::Telemetry& t) { return {}; }
 
   const score::DocumentContext& m_context;
   QVBoxLayout* m_layout{};
@@ -220,12 +219,9 @@ public:
 
   const Scenario::IntervalModel& interval() const noexcept { return m_model; }
 
-  //! Also shows the CPU share of every process in the bus, when measured.
-  void updateMeter(const Execution::Telemetry& t) override;
-
 private:
-  std::vector<QPointer<const Process::ProcessModel>> m_processes;
-  QElapsedTimer m_processesAge;
+  //! The CPU share of every process in the group.
+  QString loadText(const Execution::Telemetry& t) override;
   void fillContextMenu(QMenu&) override;
   void syncFromModel();
   void syncGain();
@@ -238,6 +234,9 @@ private:
   QToolButton* m_solo{};
   QToolButton* m_propagate{};
   PanSlider* m_pan{};
+
+  std::vector<QPointer<const Process::ProcessModel>> m_processes;
+  QElapsedTimer m_processesAge;
 };
 
 //! A parameter of the audio device: a hardware channel, the main input or
@@ -271,10 +270,8 @@ private:
   double meterGain(int channel) const noexcept override;
 
   ossia::audio_parameter* m_param{};
-  Meter m_meterKind{Meter::None};
   double m_shownGain{-1.};
-  //! The gain the document holds, which a release records a change from.
-  double m_committedGain{1.};
-  bool m_dragging{};
+  Audio::PortGainGesture m_gesture;
+  Meter m_meterKind{Meter::None};
 };
 }

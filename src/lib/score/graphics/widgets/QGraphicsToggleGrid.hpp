@@ -13,8 +13,13 @@
 
 #include <verdigris>
 
+class QPainter;
 namespace score
 {
+//! A cell that is on or off, as grids of toggles show it.
+SCORE_LIB_BASE_EXPORT
+void drawToggleCell(QPainter& p, const QRectF& r, bool on, const QString& text);
+
 /**
  * Named toggles in rows, one per label. A click toggles a cell and a drag
  * paints the same state over the others; the context menu sets all, none,

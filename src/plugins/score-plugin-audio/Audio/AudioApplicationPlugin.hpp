@@ -1,6 +1,8 @@
 #pragma once
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
 
+#include <Audio/PortGain.hpp>
+
 #include <score_plugin_audio_export.h>
 
 #include <QPointer>
@@ -90,10 +92,9 @@ private:
   int64_t m_shownXruns{-1};
   QPointer<score::VolumeSlider> m_volume;
   QMetaObject::Connection m_volumeSync;
-  double m_shownVolume{-1.};
+  PortGainGesture m_volumeGesture;
   //! The rate the device runs at when another program set it, else 0
   int m_shownRate{};
-  bool m_volumeDragging{};
 
   bool m_updating_audio = false;
   void initialize() override;

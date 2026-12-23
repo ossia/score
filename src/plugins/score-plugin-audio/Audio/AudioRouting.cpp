@@ -1,209 +1,207 @@
 #include "AudioRouting.hpp"
 
 #include <Device/Node/DeviceNode.hpp>
-#include <Device/Protocol/ProtocolFactoryInterface.hpp>
-#include <Device/Protocol/ProtocolList.hpp>
-#include <Device/Protocol/ProtocolSettingsWidget.hpp>
+
+#include <Process/Dataflow/Port.hpp>
 
 #include <Explorer/Commands/Add/AddAddress.hpp>
 #include <Explorer/Commands/Add/LoadDevice.hpp>
-#include <Explorer/Commands/Update/UpdateAddressSettings.hpp>
+#include <Explorer/Commands/Remove.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
-#include <Audio/AudioBus.hpp>
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/model/path/PathSerialization.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateView.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
 
 #include <core/document/Document.hpp>
+#include <core/document/DocumentModel.hpp>
 #include <core/document/DocumentView.hpp>
 
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/network/base/name_validation.hpp>
 
-#include <QHBoxLayout>
-#include <QLabel>
+#include <QCoreApplication>
+#include <QKeyEvent>
+#include <QMainWindow>
 #include <QPointer>
-#include <QPushButton>
-#include <QSplitter>
+#include <QScreen>
 #include <QTimer>
-#include <QToolButton>
 #include <QVBoxLayout>
-
-#include <algorithm>
 
 namespace Audio
 {
-namespace
+bool isCue(const State::Address& addr)
 {
-Device::Node*
-explorerNode(Explorer::DeviceDocumentPlugin& plug, const Device::DeviceInterface& dev)
-{
-  for(auto& n : plug.rootNode())
-    if(n.is<Device::DeviceSettings>()
-       && n.get<Device::DeviceSettings>().name == dev.settings().name)
-      return &n;
-  return nullptr;
+  return '/' + addr.path.join('/') == QLatin1StringView{cueBus.data(), cueBus.size()};
 }
 
-struct Ports
+namespace
 {
-  std::vector<RoutedPort> ports;
-  std::vector<State::Address> addresses;
-};
+Device::Node* addressNode(const score::DocumentContext& ctx, const State::Address& addr)
+{
+  auto node = Device::try_getNodeFromAddress(
+      ctx.plugin<Explorer::DeviceDocumentPlugin>().rootNode(), addr);
+  return node && node->is<Device::AddressSettings>() ? node : nullptr;
+}
 
-void collectBuses(const Device::Node& node, RoutingMatrix::Direction d, Ports& res)
+void collectBuses(
+    const Device::Node& node, const Dataflow::AudioDevice& dev, std::vector<Bus>& res)
 {
   for(auto& child : node)
   {
-    if(child.is<Device::AddressSettings>())
+    if(auto set = child.target<Device::AddressSettings>();
+       set && isBus(set->extendedAttributes))
     {
-      const auto& attr = child.get<Device::AddressSettings>().extendedAttributes;
-      if(isBus(attr))
-      {
-        const auto bus = readBus(attr);
-        auto mapping = d == RoutingMatrix::Direction::FromCard ? bus.inputs : bus.outputs;
-        mapping.resize(bus.channels, unrouted);
-        auto addr = Device::address(child).address;
-        res.ports.push_back({addr.path.join('/'), std::move(mapping)});
-        res.addresses.push_back(std::move(addr));
-      }
+      // Earlier versions could describe a channel of the card as a bus.
+      if(auto addr = Device::address(child).address;
+         isCue(addr) || dev.canRemoveNode(addr))
+        res.push_back({std::move(addr), readBus(set->extendedAttributes)});
     }
-    collectBuses(child, d, res);
+    collectBuses(child, dev, res);
   }
 }
 
-class RoutingSection final : public QWidget
+//! The device does not have the buses of the document when no sound card is open.
+bool isFreeInExplorer(
+    const score::DocumentContext& ctx, const State::Address& bus, const QString& name)
 {
-public:
-  RoutingSection(
-      const QString& title, const QString& empty, RoutingMatrix::Direction d,
-      QWidget* parent)
-      : QWidget{parent}
-      , matrix{new RoutingMatrix{d, this}}
-      , add{new QToolButton{this}}
-      , m_empty{new QLabel{empty, this}}
-  {
-    auto lay = new QVBoxLayout{this};
-    lay->setContentsMargins(0, 0, 0, 0);
-    auto top = new QHBoxLayout;
-    auto label = new QLabel{title, this};
-    auto f = label->font();
-    f.setBold(true);
-    label->setFont(f);
-    top->addWidget(label);
-    top->addStretch(1);
-    top->addWidget(add);
-    lay->addLayout(top);
-    lay->addWidget(matrix, 1);
-    m_empty->setWordWrap(true);
-    m_empty->setAlignment(Qt::AlignCenter);
-    m_empty->setEnabled(false);
-    lay->addWidget(m_empty, 1);
-  }
+  auto node = addressNode(ctx, bus);
+  if(!node || !node->parent())
+    return true;
+  const auto& before = node->get<Device::AddressSettings>();
+  auto after = before;
+  after.name = name.trimmed();
+  return ctx.plugin<Explorer::DeviceDocumentPlugin>().explorer().checkAddressEditable(
+      *node->parent(), before, after);
+}
 
-  void setPorts(Ports p, int cardChannels)
-  {
-    addresses = std::move(p.addresses);
-    matrix->setCardChannels(cardChannels);
-    matrix->setPorts(std::move(p.ports));
-    const bool none = matrix->ports().empty();
-    matrix->setVisible(!none);
-    m_empty->setVisible(none);
-  }
-
-  RoutingMatrix* matrix{};
-  QToolButton* add{};
-  std::vector<State::Address> addresses;
-
-private:
-  QLabel* m_empty{};
-};
+template <typename Macro>
+void showDevice(
+    const score::DocumentContext& ctx, const Dataflow::AudioDevice& dev,
+    RedoMacroCommandDispatcher<Macro>& disp)
+{
+  auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+  if(!explorerNode(plug, dev))
+    disp.submit(new Explorer::Command::LoadDevice{plug, dev.settings()});
+}
 
 class RoutingWindow final : public QWidget
 {
 public:
   RoutingWindow(
       const score::DocumentContext& ctx, Dataflow::AudioDevice& dev, QWidget* parent)
-      : QWidget{parent, Qt::Window}
+      // A tool window: the shortcuts of the main window, e.g. undo, work in it.
+      : QWidget{parent, Qt::Tool}
       , m_context{ctx}
       , m_device{&dev}
+      , m_matrix{new RoutingMatrix{RoutingMatrix::Edition::Buses, this}}
   {
     setObjectName(QStringLiteral("AudioRouting"));
     setWindowTitle(tr("Audio routing"));
     setAttribute(Qt::WA_DeleteOnClose);
-    resize(900, 640);
 
     auto lay = new QVBoxLayout{this};
-    auto help = new QLabel{RoutingMatrix::help(), this};
-    help->setWordWrap(true);
-    lay->addWidget(help);
+    lay->addWidget(m_matrix);
 
-    auto split = new QSplitter{Qt::Vertical, this};
-    split->setChildrenCollapsible(false);
-    m_inputs = new RoutingSection{
-        tr("From the sound card: the channels each bus takes"),
-        tr("No bus. Add one to bring channels of the sound card into the score."),
-        RoutingMatrix::Direction::FromCard, split};
-    m_outputs = new RoutingSection{
-        tr("To the sound card: the channels each bus is sent to"),
-        tr("No bus. Add one to send sound to chosen channels of the sound card."),
-        RoutingMatrix::Direction::ToCard, split};
-    split->addWidget(m_inputs);
-    split->addWidget(m_outputs);
-    lay->addWidget(split, 1);
+    m_matrix->onChange = [this](int bus, const BusSettings& s) {
+      changeBus(m_context, m_addresses[bus], s);
+      refresh();
+    };
+    m_matrix->onRename = [this](int bus, const QString& name) {
+      auto& address = m_addresses[bus];
+      const auto before = address;
+      renameBus(m_context, before, name);
+      // The click that ends the typing routes the bus right after.
+      if(!addressNode(m_context, before))
+        address.path.back() = name;
+      requestRefresh();
+    };
+    m_matrix->acceptsName = [this](int bus, const QString& name) {
+      return m_device && ossia::valid_index(bus, m_addresses)
+             && m_device->acceptsBusName(name, m_addresses[bus])
+             && isFreeInExplorer(m_context, m_addresses[bus], name);
+    };
+    m_matrix->onAdd = [this] { select(addBus(m_context), RoutingFocus::BusName); };
+    m_matrix->onRemove = [this](int bus) {
+      removeBus(m_context, m_addresses[bus]);
+      refresh();
+    };
 
-    auto note = new QLabel{
-        tr("A bus routed in both tables monitors the inputs it takes. A bus routed "
-           "in neither carries sound between processes only."),
-        this};
-    note->setWordWrap(true);
-    note->setEnabled(false);
-    lay->addWidget(note);
-
-    auto bottom = new QHBoxLayout;
-    auto clear = new QPushButton{tr("Disconnect everything"), this};
-    bottom->addWidget(clear);
-    bottom->addStretch(1);
-    auto close = new QPushButton{tr("Close"), this};
-    bottom->addWidget(close);
-    lay->addLayout(bottom);
-
-    for(auto [sec, kind, text] :
-        {std::tuple{m_inputs, std::string{"in"}, tr("Add a bus from the card...")},
-         std::tuple{m_outputs, std::string{"out"}, tr("Add a bus to the card...")}})
-    {
-      sec->add->setText(text);
-      sec->add->setAutoRaise(true);
-      connect(sec->add, &QToolButton::clicked, this, [this, kind = kind] {
-        if(m_device)
-          addAudioPort(m_context, *m_device, this, kind);
-      });
-      sec->matrix->onRoute = [this, sec = sec](RoutingMatrix::Changes c) {
-        route({{sec, std::move(c)}});
-      };
-    }
-
-    connect(clear, &QPushButton::clicked, this, [this] { disconnectEverything(); });
-    connect(close, &QPushButton::clicked, this, &QWidget::close);
-
-    auto refresh = [this] { requestRefresh(); };
-    connect(&dev, &Dataflow::AudioDevice::portsChanged, this, refresh);
-    connect(&dev, &Dataflow::AudioDevice::changed, this, refresh);
+    auto later = [this] { requestRefresh(); };
+    connect(&dev, &Dataflow::AudioDevice::portsChanged, this, later);
+    connect(&dev, &Dataflow::AudioDevice::changed, this, later);
     auto& set = m_context.app.settings<Audio::Settings::Model>();
-    connect(&set, &Audio::Settings::Model::DefaultInChanged, this, refresh);
-    connect(&set, &Audio::Settings::Model::DefaultOutChanged, this, refresh);
+    connect(&set, &Audio::Settings::Model::DefaultInChanged, this, later);
+    connect(&set, &Audio::Settings::Model::DefaultOutChanged, this, later);
     refresh();
+
+    const auto size = fittingSize();
+    resize(size);
+    auto over = parent->window()->frameGeometry();
+    over.setSize(over.size() - size);
+    move(over.center());
+  }
+
+  void select(const State::Address& bus, RoutingFocus focus)
+  {
+    if(bus.path.isEmpty())
+      return;
+    refresh();
+    const int i = ossia::index_in_container(m_addresses, bus);
+    if(i < 0)
+      return;
+    if(focus == RoutingFocus::BusName)
+      m_matrix->editName(i);
+    else
+      m_matrix->setCurrentBus(i);
+  }
+
+protected:
+  bool event(QEvent* e) override
+  {
+    // The buses that are added or unfolded show, while there is room.
+    if(e->type() == QEvent::LayoutRequest)
+    {
+      const bool res = QWidget::event(e);
+      resize(size().expandedTo(fittingSize()));
+      return res;
+    }
+    // The help panel is in the main window, and status tips stay in theirs.
+    if(e->type() == QEvent::StatusTip)
+      if(auto win = m_context.app.mainWindow)
+        return QCoreApplication::sendEvent(win, e);
+    return QWidget::event(e);
+  }
+
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    if(e->key() == Qt::Key_Escape)
+      close();
+    else
+      QWidget::keyPressEvent(e);
   }
 
 private:
+  QSize fittingSize() const
+  {
+    const auto s = screen();
+    return s ? sizeHint().boundedTo(s->availableSize() * 3 / 4) : sizeHint();
+  }
+
   void requestRefresh()
   {
     if(m_refreshPending)
@@ -215,159 +213,218 @@ private:
     });
   }
 
-  std::pair<int, int> cardChannels() const
-  {
-    if(m_device)
-      if(auto p = m_device->getProtocol())
-        return {int(p->audio_ins.size()), int(p->audio_outs.size())};
-    auto& set = m_context.app.settings<Audio::Settings::Model>();
-    return {set.getDefaultIn(), set.getDefaultOut()};
-  }
-
   void refresh()
   {
-    Ports ins, outs;
-    if(m_device)
+    if(!m_device)
+      return;
+    auto all = buses(m_context);
+    std::vector<RoutingMatrix::Bus> rows;
+    rows.reserve(all.size());
+    m_addresses.clear();
+    m_addresses.reserve(all.size());
+    for(auto& bus : all)
     {
-      auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
-      if(auto node = explorerNode(plug, *m_device))
-      {
-        collectBuses(*node, RoutingMatrix::Direction::FromCard, ins);
-        collectBuses(*node, RoutingMatrix::Direction::ToCard, outs);
-      }
+      rows.push_back(
+          {bus.address.path.join('/'), std::move(bus.settings), isCue(bus.address)});
+      m_addresses.push_back(std::move(bus.address));
     }
-    const auto [n_in, n_out] = cardChannels();
-    m_inputs->setPorts(std::move(ins), n_in);
-    m_outputs->setPorts(std::move(outs), n_out);
-  }
-
-  void route(std::vector<std::pair<RoutingSection*, RoutingMatrix::Changes>> changes)
-  {
-    Routes routes;
-    for(auto& [sec, c] : changes)
-      for(auto& [port, mapping] : c)
-        if(port >= 0 && port < int(sec->addresses.size()))
-          routes.push_back(
-              {sec->addresses[port],
-               sec == m_inputs ? RoutingMatrix::Direction::FromCard
-                               : RoutingMatrix::Direction::ToCard,
-               std::move(mapping)});
-    applyRouting(m_context, std::move(routes));
-  }
-
-  void disconnectEverything()
-  {
-    std::vector<std::pair<RoutingSection*, RoutingMatrix::Changes>> changes;
-    for(auto sec : {m_inputs, m_outputs})
-    {
-      RoutingMatrix::Changes c;
-      const auto& ports = sec->matrix->ports();
-      for(int p = 0; p < int(ports.size()); p++)
-      {
-        auto m = ports[p].mapping;
-        if(std::all_of(m.begin(), m.end(), [](int ch) { return ch == unrouted; }))
-          continue;
-        std::fill(m.begin(), m.end(), unrouted);
-        c.emplace_back(p, std::move(m));
-      }
-      if(!c.empty())
-        changes.emplace_back(sec, std::move(c));
-    }
-    route(std::move(changes));
+    const auto [in, out] = routableChannels();
+    m_matrix->setCardChannels(in, out);
+    m_matrix->setBuses(std::move(rows));
   }
 
   const score::DocumentContext& m_context;
   QPointer<Dataflow::AudioDevice> m_device;
-  RoutingSection* m_inputs{};
-  RoutingSection* m_outputs{};
+  RoutingMatrix* m_matrix{};
+  std::vector<State::Address> m_addresses;
   bool m_refreshPending{};
 };
 }
 
-void applyRouting(const score::DocumentContext& ctx, Routes routes)
+UpdateBus::UpdateBus(
+    const score::DocumentContext& ctx, State::Address address,
+    Device::AddressSettings before, Device::AddressSettings after)
+    : m_address{std::move(address)}
+    , m_before{std::move(before)}
+    , m_after{std::move(after)}
 {
-  auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
-  MacroCommandDispatcher<ChangeRouting> disp{ctx.commandStack};
-  // The two directions of a bus may change in one gesture: each node is
-  // updated once, from the settings the previous routes of the gesture made.
-  std::vector<std::pair<Device::Node*, Device::AddressSettings>> updates;
-  for(auto& route : routes)
+  if(m_before.name == m_after.name)
+    return;
+  for(auto port : ctx.document.model().findChildren<Process::Port*>())
+    if(const auto& addr = port->address().address;
+       addr.device == m_address.device && Device::is_parent(m_address, addr))
+      m_ports.emplace_back(*port);
+}
+
+void UpdateBus::undo(const score::DocumentContext& ctx) const
+{
+  apply(ctx, m_after.name, m_before);
+}
+
+void UpdateBus::redo(const score::DocumentContext& ctx) const
+{
+  apply(ctx, m_before.name, m_after);
+}
+
+void UpdateBus::apply(
+    const score::DocumentContext& ctx, const QString& current,
+    const Device::AddressSettings& settings) const
+{
+  auto address = m_address;
+  address.path.back() = current;
+  if(auto node = addressNode(ctx, address))
+    ctx.plugin<Explorer::DeviceDocumentPlugin>().updateProxy.updateAddress(
+        Device::NodePath{*node}, settings);
+
+  const auto renamed = m_address.path.size() - 1;
+  for(const auto& path : m_ports)
   {
-    auto node = Device::try_getNodeFromAddress(plug.rootNode(), route.address);
-    if(!node || !node->is<Device::AddressSettings>())
-      continue;
-    auto it = ossia::find_if(
-        updates, [&](const auto& u) { return u.first == node; });
-    if(it == updates.end())
-      it = updates.insert(updates.end(), {node, node->get<Device::AddressSettings>()});
-    auto& attrs = it->second.extendedAttributes;
-    auto bus = readBus(attrs);
-    (route.direction == RoutingMatrix::Direction::FromCard ? bus.inputs : bus.outputs)
-        = std::move(route.mapping);
-    writeBus(attrs, bus);
+    if(auto port = path.try_find(ctx))
+    {
+      auto next = port->address();
+      next.address.path[renamed] = settings.name;
+      port->setAddress(next);
+    }
   }
-  for(auto& [node, settings] : updates)
-    disp.submit(new Explorer::Command::UpdateAddressSettings{
-        plug, Device::NodePath{*node}, settings});
+}
+
+void UpdateBus::serializeImpl(DataStreamInput& s) const
+{
+  s << m_address << m_before << m_after << m_ports;
+}
+
+void UpdateBus::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_address >> m_before >> m_after >> m_ports;
+}
+
+std::vector<Bus> buses(const score::DocumentContext& ctx)
+{
+  std::vector<Bus> res;
+  auto dev = audioDevice(ctx);
+  if(!dev)
+    return res;
+
+  // The explorer has the buses of the document even when no sound card is
+  // open, and the device those that the explorer does not show yet.
+  if(auto node = explorerNode(ctx.plugin<Explorer::DeviceDocumentPlugin>(), *dev))
+  {
+    collectBuses(*node, *dev, res);
+  }
+  else if(auto proto = dev->getProtocol())
+  {
+    for(auto port : proto->virtaudio)
+    {
+      auto& n = port->get_node();
+      if(auto addr = State::Address::fromString(
+             dev->settings().name + ':' + QString::fromStdString(n.osc_address())))
+        res.push_back({std::move(*addr), readBus(n.get_extended_attributes())});
+    }
+  }
+  std::stable_partition(
+      res.begin(), res.end(), [](const Bus& b) { return isCue(b.address); });
+  return res;
+}
+
+std::pair<int, int> routableChannels()
+{
+  auto& ctx = score::GUIAppContext();
+  auto& set = ctx.settings<Audio::Settings::Model>();
+  const auto [in, out] = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().channels();
+  return {std::max(in, set.getDefaultIn()), std::max(out, set.getDefaultOut())};
+}
+
+void changeBus(
+    const score::DocumentContext& ctx, const State::Address& address,
+    const BusSettings& settings)
+{
+  auto dev = audioDevice(ctx);
+  if(!dev)
+    return;
+  RedoMacroCommandDispatcher<ChangeRouting> disp{ctx.commandStack};
+  showDevice(ctx, *dev, disp);
+  if(auto node = addressNode(ctx, address))
+  {
+    auto next = node->get<Device::AddressSettings>();
+    describeBus(next, settings);
+    disp.submit(new UpdateBus{ctx, address, node->get<Device::AddressSettings>(), next});
+  }
   disp.commit();
 }
 
-void addAudioPort(
-    const score::DocumentContext& ctx, Dataflow::AudioDevice& dev, QWidget* parent,
-    const std::string& kind)
+void renameBus(
+    const score::DocumentContext& ctx, const State::Address& address,
+    const QString& name)
 {
-  auto proto
-      = ctx.app.interfaces<Device::ProtocolFactoryList>().get(dev.settings().protocol);
-  if(!proto)
+  auto dev = audioDevice(ctx);
+  if(!dev || !dev->acceptsBusName(name, address) || !isFreeInExplorer(ctx, address, name))
     return;
-  // A bus that takes or sends the first channels of the card, or neither.
-  Device::AddressSettings proposed;
-  BusSettings bus;
-  if(kind == "in")
-    bus.inputs = {0, 1};
-  else if(kind == "out")
-    bus.outputs = {0, 1};
-  writeBus(proposed.extendedAttributes, bus);
-  std::unique_ptr<Device::AddressDialog> dial{
-      proto->makeEditAddressDialog(proposed, dev, ctx, parent)};
-  if(!dial || dial->exec() != QDialog::Accepted)
-    return;
+  RedoMacroCommandDispatcher<ChangeRouting> disp{ctx.commandStack};
+  showDevice(ctx, *dev, disp);
+  if(auto node = addressNode(ctx, address))
+  {
+    auto next = node->get<Device::AddressSettings>();
+    next.name = name;
+    disp.submit(new UpdateBus{ctx, address, node->get<Device::AddressSettings>(), next});
+  }
+  disp.commit();
+}
 
-  auto stgs = dial->getSettings();
-  stgs.name = stgs.name.trimmed();
-  while(stgs.name.startsWith('/'))
-    stgs.name.remove(0, 1);
-  if(stgs.name.isEmpty())
+void removeBus(const score::DocumentContext& ctx, const State::Address& address)
+{
+  auto dev = audioDevice(ctx);
+  if(!dev)
     return;
+  RedoMacroCommandDispatcher<ChangeRouting> disp{ctx.commandStack};
+  showDevice(ctx, *dev, disp);
+  if(auto node = addressNode(ctx, address))
+    disp.submit(new Explorer::Command::Remove{
+        ctx.plugin<Explorer::DeviceDocumentPlugin>(), Device::NodePath{*node}});
+  disp.commit();
+}
 
+State::Address addBus(const score::DocumentContext& ctx)
+{
+  auto dev = audioDevice(ctx);
+  if(!dev)
+    return {};
   auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+
   RedoMacroCommandDispatcher<Explorer::Command::AddAddresses> disp{ctx.commandStack};
-  if(!explorerNode(plug, dev))
-    disp.submit(new Explorer::Command::LoadDevice{plug, dev.settings()});
-  if(auto node = explorerNode(plug, dev);
-     node && plug.explorer().checkAddressInstantiatable(*node, stgs))
-    disp.submit(new Explorer::Command::AddAddress{
-        plug, Device::NodePath{*node}, InsertMode::AsChild, stgs});
+  showDevice(ctx, *dev, disp);
+  auto root = explorerNode(plug, *dev);
+  if(!root)
+    return {};
+
+  std::vector<std::string> names;
+  for(auto& n : *root)
+    names.push_back(n.displayName().toStdString());
+
+  Device::AddressSettings settings;
+  settings.name = QString::fromStdString(ossia::net::sanitize_name("bus", names));
+  describeBus(settings, {});
+  disp.submit(new Explorer::Command::AddAddress{
+      plug, Device::NodePath{*root}, InsertMode::AsChild, settings});
   disp.commit();
+  return {dev->settings().name, {settings.name}};
 }
 
-void showAudioRouting(const score::DocumentContext& ctx)
+void showAudioRouting(
+    const score::DocumentContext& ctx, const State::Address& bus, RoutingFocus focus)
 {
-  auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
-  auto dev = qobject_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+  auto dev = audioDevice(ctx);
   auto view = ctx.document.view();
-  if(!dev || !view)
-    return;
-  auto parent = view->viewDelegate().getWidget();
+  auto parent = dev && view ? view->viewDelegate().getWidget() : nullptr;
   if(!parent)
     return;
 
-  auto w = parent->findChild<QWidget*>(
-      QStringLiteral("AudioRouting"), Qt::FindDirectChildrenOnly);
+  auto w = static_cast<RoutingWindow*>(parent->findChild<QWidget*>(
+      QStringLiteral("AudioRouting"), Qt::FindDirectChildrenOnly));
   if(!w)
     w = new RoutingWindow{ctx, *dev, parent};
   w->show();
   w->raise();
   w->activateWindow();
+  w->select(bus, focus);
 }
 }

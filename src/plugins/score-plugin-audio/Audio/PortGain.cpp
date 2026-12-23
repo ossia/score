@@ -14,6 +14,11 @@
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 
+#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/network/base/osc_address.hpp>
+
+#include <utility>
+
 namespace Audio
 {
 const CommandGroupKey& CommandFactoryName()
@@ -49,7 +54,7 @@ void SetPortGain::apply(const score::DocumentContext& ctx, double gain) const
     plug.explorer().updateValue(node, State::AddressAccessor{m_address}, float(gain));
   }
 
-  if(auto dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice()))
+  if(auto dev = audioDevice(ctx))
     dev->setGain(m_address, gain);
 }
 
@@ -63,16 +68,17 @@ void SetPortGain::deserializeImpl(DataStreamOutput& s)
   s >> m_address >> m_before >> m_after;
 }
 
-namespace
+Dataflow::AudioDevice* audioDevice(const score::DocumentContext& ctx)
 {
-bool shownInExplorer(
-    const Explorer::DeviceDocumentPlugin& plug, const Device::DeviceInterface& dev)
-{
-  return ossia::any_of(plug.rootNode(), [&](const Device::Node& n) {
-    return n.is<Device::DeviceSettings>()
-           && n.get<Device::DeviceSettings>().name == dev.settings().name;
-  });
+  return static_cast<Dataflow::AudioDevice*>(
+      ctx.plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
 }
+
+Device::Node*
+explorerNode(Explorer::DeviceDocumentPlugin& plug, const Device::DeviceInterface& dev)
+{
+  return Device::try_getNodeFromAddress(
+      plug.rootNode(), State::Address{dev.settings().name, {}});
 }
 
 void commitPortGain(
@@ -82,11 +88,11 @@ void commitPortGain(
   if(before == after)
     return;
   auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
-  auto dev = plug.list().audioDevice();
+  auto dev = audioDevice(ctx);
   if(!dev)
     return;
 
-  if(shownInExplorer(plug, *dev))
+  if(explorerNode(plug, *dev))
   {
     CommandDispatcher<>{ctx.commandStack}.submit(
         new SetPortGain{address, before, after});
@@ -99,13 +105,54 @@ void commitPortGain(
   disp.commit();
 }
 
+State::Address portAddress(const ossia::audio_parameter& port)
+{
+  return State::Address::fromString(
+             QString::fromStdString(ossia::net::address_string_from_node(port)))
+      .value_or(State::Address{});
+}
+
+void PortGainGesture::begin(const ossia::audio_parameter& port)
+{
+  if(m_before)
+    return;
+  m_live = port.gain();
+  // What the document holds: an automation may have moved the port since.
+  m_before = ossia::get_optional_attribute<double>(
+                 port.get_node().get_extended_attributes(), "audio-gain")
+                 .value_or(m_live);
+}
+
+void PortGainGesture::change(ossia::audio_parameter& port, double gain)
+{
+  begin(port);
+  m_after = float(gain);
+  port.push_value(float(gain));
+}
+
+void PortGainGesture::end(
+    const score::DocumentContext& ctx, const ossia::audio_parameter& port)
+{
+  const auto before = std::exchange(m_before, std::nullopt);
+  const auto after = std::exchange(m_after, std::nullopt);
+  if(before && after)
+    commitPortGain(ctx, portAddress(port), *before, *after);
+}
+
+void PortGainGesture::revert(ossia::audio_parameter& port)
+{
+  if(m_after)
+    port.push_value(float(m_live));
+  cancel();
+}
+
 void revealPort(const score::DocumentContext& ctx, const State::Address& address)
 {
   auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
-  auto dev = plug.list().audioDevice();
+  auto dev = audioDevice(ctx);
   if(!dev)
     return;
-  if(!shownInExplorer(plug, *dev))
+  if(!explorerNode(plug, *dev))
     CommandDispatcher<>{ctx.commandStack}.submit(
         new Explorer::Command::LoadDevice{plug, dev->settings()});
   Explorer::revealInDeviceExplorer(ctx.app, address);
