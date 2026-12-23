@@ -1,5 +1,6 @@
 #pragma once
 #include <Media/AudioDecoder.hpp>
+#include <Media/AudioProbeCache.hpp>
 #include <Media/SndfileDecoder.hpp>
 #include <Media/WaveformSummary.hpp>
 
@@ -11,6 +12,7 @@
 #include <ossia/detail/small_vector.hpp>
 
 #include <QFile>
+#include <QFileInfo>
 
 #include <nano_signal_slot.hpp>
 #include <score_plugin_media_export.h>
@@ -343,8 +345,7 @@ private:
   {
     std::shared_ptr<AudioFile> file;
     //! The file on disk when it was loaded
-    qint64 size{-1};
-    qint64 modified{-1};
+    detail::AudioFileGeneration generation;
   };
   ossia::hash_map<StreamInfo, Entry, StreamInfo::hash> m_handles;
 };
@@ -356,10 +357,8 @@ SCORE_PLUGIN_MEDIA_EXPORT
 void writeAudioArrayToFile(const QString& path, const ossia::audio_array& arr, int fs);
 
 std::optional<double> estimateTempo(const AudioFile& file);
-std::optional<double> estimateTempo(const QString& filePath);
 
-SCORE_PLUGIN_MEDIA_EXPORT std::optional<AudioInfo> probe(const QString& path);
-
+std::optional<AudioProbe> probe_drwav(const QFileInfo& fi);
 }
 
 Q_DECLARE_METATYPE(std::shared_ptr<Media::AudioFile>)

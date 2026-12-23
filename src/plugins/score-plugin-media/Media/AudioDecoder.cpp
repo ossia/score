@@ -1,18 +1,19 @@
 #include "AudioDecoder.hpp"
 
+#include <Media/AiffMetadata.hpp>
+#include <Media/AudioProbeCache.hpp>
 #include <Media/Libav.hpp>
+#include <Media/MediaFileHandle.hpp>
 #include <Media/Sound/SoundModel.hpp>
+#include <Media/WavMetadata.hpp>
 
 #include <score/tools/Debug.hpp>
 
 #include <ossia/dataflow/sample_to_float.hpp>
-#include <ossia/detail/hash.hpp>
 #include <ossia/detail/libav.hpp>
 #include <ossia/detail/variant.hpp>
 
-#include <boost/unordered/concurrent_flat_map.hpp>
-
-#include <QHash>
+#include <QFileInfo>
 
 #include <cmath>
 
@@ -448,7 +449,15 @@ AVFormatContext_ptr open_audio(const QString& path)
 #endif
 }
 
-std::optional<AudioInfo> AudioDecoder::do_probe(const QString& path)
+std::optional<AudioProbe> AudioDecoder::find_info(const QString& path)
+{
+  const QFileInfo file{path};
+  if(!file.isFile() || !file.isReadable())
+    return {};
+  return detail::ProbeRead{file}.cached();
+}
+
+std::optional<AudioProbe> AudioDecoder::do_probe(const QString& path)
 try
 {
 #if SCORE_HAS_LIBAV
@@ -462,15 +471,31 @@ try
     if(fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
     {
       auto stream = fmt_ctx->streams[i];
-      AudioInfo info;
+      AudioProbe info;
       info.audioStream = i;
       info.channels = ossia::avstream_get_audio_channels(*stream);
-      if(info.channels == 0)
-        return {};
       info.fileRate = stream->codecpar->sample_rate;
-      info.fileLength = std::ceil(info.fileRate * read_length(path));
+      if(info.channels <= 0 || info.fileRate <= 0)
+        return {};
+      const double frames = std::ceil(info.fileRate * read_length(path));
+      if(!ossia::safe_isfinite(frames) || frames <= 0.
+         || frames >= double(std::numeric_limits<int64_t>::max()))
+        return {};
+      info.fileLength = int64_t(frames);
       info.max_arr_length = info.fileLength;
-      info.tempo = estimateTempo(path);
+      if(fmt_ctx->iformat)
+      {
+        const std::string_view format{fmt_ctx->iformat->name};
+        if(format == "aiff")
+          info.aiff = AiffMetadata::read(path, info.fileLength, info.fileRate);
+        else if(format == "wav")
+        {
+          // Only borrow tags: stream selection and duration belong to libav.
+          if(auto wave = probe_drwav(QFileInfo{path}))
+            info.wav = std::move(wave->wav);
+        }
+      }
+      info.resolveImportMetadata(path);
       info.flags = AudioInfo::LibavCanDecode;
 
       /*
@@ -494,27 +519,6 @@ try
 catch(...)
 {
   return {};
-}
-
-namespace
-{
-auto& info_cache()
-{
-  static boost::concurrent_flat_map<QString, AudioInfo, ossia::hash<QString>> db;
-  return db;
-}
-}
-
-std::optional<AudioInfo> AudioDecoder::find_info(const QString& path)
-{
-  std::optional<AudioInfo> res;
-  info_cache().cvisit(path, [&](const auto& kv) { res = kv.second; });
-  return res;
-}
-
-void AudioDecoder::store_info(const QString& path, const AudioInfo& info)
-{
-  info_cache().insert_or_assign(path, info);
 }
 
 auto debug_ffmpeg(int ret, QString ctx)
@@ -578,6 +582,11 @@ void AudioDecoder::decode(const QString& path, int trackToUse, audio_handle hdl)
     info = *known;
   }
 
+  if(info.channels <= 0 || info.fileRate <= 0 || info.max_arr_length <= 0)
+  {
+    finishedDecoding(hdl);
+    return;
+  }
   track = trackToUse;
   decoded = 0;
   fileSampleRate = info.fileRate;
@@ -595,12 +604,11 @@ void AudioDecoder::decode(const QString& path, int trackToUse, audio_handle hdl)
     c.resize(info.max_arr_length);
   }
 
-  if(data.size() == 0)
-    return;
-
   this->moveToThread(&m_decodeThread);
   m_decodeThread.start();
   startDecode(path, hdl);
+#else
+  finishedDecoding(hdl);
 #endif
 }
 
@@ -730,9 +738,7 @@ void AudioDecoder::decodeRemaining(Decoder dec, audio_array& data, AVFrame& fram
   }
 
   produced = decoded;
-  // TODO it should be zeros, but check to be sure..
-  if(decoded < data[0].size())
-    decoded = data[0].size();
+  // Capacity is an estimate, never publish an unwritten suffix.
 #endif
 }
 void AudioDecoder::on_startDecode(QString path, audio_handle hdl)
@@ -860,7 +866,7 @@ void AudioDecoder::on_startDecode(QString path, audio_handle hdl)
               ret = avcodec_receive_frame(codec_ctx.get(), frame.get());
 
               update++;
-              if((update % 512) == 0)
+              if(update == 1 || (update % 512) == 0)
               {
                 newData();
               }
@@ -923,27 +929,4 @@ void AudioDecoder::on_startDecode(QString path, audio_handle hdl)
 #endif
   return;
 }
-
-TimeVal AudioInfo::duration() const noexcept
-{
-  if(fileRate == 0 || fileLength == 0)
-    return TimeVal::zero();
-
-  if(tempo)
-  {
-    // These aren't "real" milliseconds, but the "model" / "UI" milliseconds that
-    // are tempo-invariant, e.g. 2000 msec = 1 4/4 bar
-    double model_msecs
-        = 1000. * (double(fileLength) / double(fileRate)) * (*tempo / ossia::root_tempo);
-
-    model_msecs = std::round(model_msecs / 100.) * 100.;
-    TimeVal msecs = TimeVal::fromMsecs(model_msecs);
-    return msecs;
-  }
-  else
-  {
-    return TimeVal::fromMsecs(1000. * (double(fileLength) / double(fileRate)));
-  }
-}
-
 }

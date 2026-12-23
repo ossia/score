@@ -43,9 +43,7 @@ void AudioFile::load_libav_stream()
     }
     else
     {
-      on_mediaChanged();
-      on_finishedDecoding();
-      return;
+      return; // load() publishes the terminal empty handle
     }
   }
 

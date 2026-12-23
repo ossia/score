@@ -2,9 +2,8 @@
 // usable handle or fails cleanly rather than storing a half-built one.
 
 #include <Media/AudioDecoder.hpp>
+#include <Media/AudioLoopMetadata.hpp>
 #include <Media/MediaFileHandle.hpp>
-
-#include <score_test/App.hpp>
 
 #include <ossia/detail/libav.hpp>
 
@@ -15,6 +14,7 @@
 #include <QTemporaryDir>
 
 #include <catch2/catch_all.hpp>
+#include <score_test/App.hpp>
 
 #include <cmath>
 
@@ -98,6 +98,43 @@ load(const QString& path, Media::DecodingMethod method)
   return f;
 }
 } // namespace
+
+TEST_CASE("non-WAV decoders preserve corroborated collection intent", "[media][import]")
+{
+  QTemporaryDir dir;
+  REQUIRE(QDir{dir.path()}.mkdir("Loops"));
+  const auto path = dir.filePath("Loops/Kit_Loops_01.au");
+  QFile f{path};
+  REQUIRE(f.open(QIODevice::WriteOnly));
+  // Sun AU, 8 kHz, one second of mono PCM16.
+  const auto au = QByteArray::fromHex("2e736e640000001800003e800000000300001f4000000001")
+                  + QByteArray(16000, 0);
+  REQUIRE(f.write(au) == au.size());
+  f.close();
+  const auto info = Media::probe(path);
+  REQUIRE(info);
+  CHECK_FALSE(info->tempo);
+  REQUIRE(info->musicalMetadata());
+  CHECK(info->musicalMetadata()->loop == true);
+}
+
+TEST_CASE("an empty PCM stream is not a droppable loop", "[media][import]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto empty = dir.filePath("empty 120bpm.wav");
+  make_wav(empty, 0, 1, 44100);
+  CHECK_FALSE(Media::AudioDecoder::do_probe(empty));
+  CHECK_FALSE(Media::probe(empty));
+  CHECK_FALSE(Media::probe(empty));
+  CHECK_FALSE(Media::AudioDecoder::find_info(empty));
+
+  const auto tiny = dir.filePath("one frame.wav");
+  make_wav(tiny, 1, 1, 44100);
+  const auto info = Media::probe(tiny);
+  REQUIRE(info);
+  CHECK(info->fileLength == 1);
+}
 
 TEST_CASE("a wav probe names its audio stream")
 {

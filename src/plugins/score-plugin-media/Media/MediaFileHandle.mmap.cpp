@@ -1,13 +1,16 @@
 #include <Media/MediaFileHandle.hpp>
 #include <Media/RMSData.hpp>
+#include <Media/WavMetadata.hpp>
 
-#include <ossia/detail/thread.hpp>
 #include <ossia/audio/drwav_handle.hpp>
+#include <ossia/detail/thread.hpp>
 
 #include <QDebug>
 #include <QFileInfo>
 #include <QStorageInfo>
 
+#include <cstring>
+#include <string_view>
 #include <thread>
 
 namespace Media
@@ -57,7 +60,7 @@ void AudioFile::load_drwav()
     ossia::preload_memory(data, size);
   }}.detach();
 #endif
-  r.wav.open_memory(r.data, r.file->size());
+  r.wav.open_audio(r.data, r.file->size());
   if(!r.wav || r.wav.channels() == 0 || r.wav.sampleRate() == 0)
   {
     fail();
@@ -85,16 +88,53 @@ void AudioFile::load_drwav()
   qDebug() << "AudioFileHandle::on_mediaChanged(): " << m_file;
 }
 
-std::optional<AudioInfo> probe_drwav(const QFileInfo& fi)
+namespace
+{
+template <typename Record>
+drwav_uint64 readRecord(drwav_read_proc read, void* stream, std::optional<Record>& out)
+{
+  Record record{};
+  const auto count = read(stream, &record, sizeof(record));
+  if(count == sizeof(record))
+    out = record;
+  return count;
+}
+
+// dr_wav skips padded inst and smpl with an overstated tail rather than
+// returning them as unknown extensions. Capture both during the same walk.
+drwav_uint64 readExtraRecord(
+    void* context, drwav_read_proc read, drwav_seek_proc, void* stream,
+    const drwav_chunk_header* chunk, drwav_container, const drwav_fmt*) noexcept
+{
+  static_assert(sizeof(drwav_inst) == sizeof(ossia_wav_inst));
+
+  auto& extra = *static_cast<WavProbeExtras*>(context);
+  const std::string_view id{reinterpret_cast<const char*>(chunk->id.fourcc), 4};
+  if(id == "inst" && chunk->sizeInBytes == sizeof(ossia_wav_inst8))
+    return readRecord(read, stream, extra.instrument);
+  if(id == "smpl" && chunk->sizeInBytes == sizeof(WavProbeExtras::SamplerRecord))
+    return readRecord(read, stream, extra.sampler84);
+  return 0;
+}
+
+void resetExtraRecords(void* context)
+{
+  *static_cast<WavProbeExtras*>(context) = {};
+}
+}
+
+std::optional<AudioProbe> probe_drwav(const QFileInfo& fi)
 {
   QFile f{fi.absoluteFilePath()};
-  // Do a quick pass if it'as a wav file to check for ACID tags
+  // Probe the mapped file once, including metadata after the audio.
   if(f.open(QIODevice::ReadOnly))
   {
     if(auto data = f.map(0, f.size()))
     {
       ossia::drwav_handle h;
-      h.open_memory(data, f.size());
+      WavProbeExtras extras;
+      if(!h.open_metadata(data, f.size(), readExtraRecord, &extras, resetExtraRecords))
+        extras = {};
 
       // The handle is empty for the wav containers dr_wav cannot read (mp3,
       // wma, gsm...).
@@ -131,7 +171,7 @@ std::optional<AudioInfo> probe_drwav(const QFileInfo& fi)
         }
       }
 
-      AudioInfo info;
+      AudioProbe info;
       info.flags = AudioInfo::DrwavCanDecode | AudioInfo::SndfileCanDecode
                    | AudioInfo::LibavCanDecode;
       info.audioStream = 0;
@@ -140,10 +180,8 @@ std::optional<AudioInfo> probe_drwav(const QFileInfo& fi)
       info.fileLength = h.totalPCMFrameCount();
       info.max_arr_length = h.totalPCMFrameCount();
 
-      if(h.acid().tempo > 0.0001)
-        info.tempo = h.acid().tempo;
-      else
-        info.tempo = estimateTempo(f.fileName());
+      info.wav = std::make_shared<WavMetadata>(*h.wav(), extras, f.fileName());
+      info.resolveImportMetadata(f.fileName());
 
       return info;
     }

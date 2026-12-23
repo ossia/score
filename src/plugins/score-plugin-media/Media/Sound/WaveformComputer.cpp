@@ -755,8 +755,8 @@ void WaveformComputer::timerEvent(QTimerEvent* event)
   const double rate = file->sampleRate();
   WaveformComputerImpl::LoopWrapper loopHandle{
       m_currentView, file->decodedSamples(),
-      m_currentRequest.startOffset.toSample(rate * m_currentRequest.tempo_ratio),
-      m_currentRequest.loopDuration.toSample(rate * m_currentRequest.tempo_ratio)};
+      m_currentRequest.startOffset.toSample(rate * m_currentRequest.material_ratio),
+      m_currentRequest.loopDuration.toSample(rate * m_currentRequest.material_ratio)};
   if(m_currentRequest.loops)
   {
     loopHandle.frame_impl = loopHandle.loop_frame;

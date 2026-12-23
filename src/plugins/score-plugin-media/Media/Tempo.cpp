@@ -36,25 +36,28 @@ double tempoAtStartDate(const Process::ProcessModel& m) noexcept
       if(auto itv = qobject_cast<Scenario::IntervalModel*>(parent))
       {
         auto [tempo_itv, lastFound, delta] = Scenario::closestParentWithTempo(itv);
+        // A tempo curve replaces the inherited clock. The speed of its
+        // interval and each interval below it still multiply that clock,
+        // just as time_interval::tick_impl does for token_request::tempo.
+        double speed = 1.;
+        for(const QObject* p = itv; p; p = p->parent())
+        {
+          if(auto* interval = qobject_cast<const Scenario::IntervalModel*>(p))
+          {
+            speed *= interval->duration.speed();
+            if(interval == tempo_itv)
+              break;
+          }
+        }
         if(tempo_itv)
         {
-          using namespace ossia;
-          Curve::Model& tempo_curve = tempo_itv->tempoCurve()->curve();
-          if(const auto& dur = tempo_itv->tempoCurve()->duration(); dur > 0_tv)
-            if(auto d = tempo_curve.valueAt(double(delta.impl) / dur.impl))
-              return tempoCurveToTempo(*d);
-            else
-              return getRootTempo(*tempo_itv);
-          else if(auto d = tempo_curve.valueAt(0.))
-            return tempoCurveToTempo(*d);
-          else
-            return getRootTempo(*tempo_itv);
+          auto& process = *tempo_itv->tempoCurve();
+          const auto dur = process.duration();
+          const double pos = dur > TimeVal::zero() ? double(delta.impl) / dur.impl : 0.;
+          if(auto value = process.curve().valueAt(pos))
+            return speed * tempoCurveToTempo(*value);
         }
-        else
-        {
-          // return current root tempo
-          return getRootTempo(m);
-        }
+        return speed * ossia::root_tempo;
       }
       else
       {

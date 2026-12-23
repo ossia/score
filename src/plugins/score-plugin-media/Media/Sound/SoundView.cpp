@@ -151,7 +151,8 @@ void LayerView::recompute() const
         m_model.startOffset(),
         m_model.loopDuration(),
         m_model.loops(),
-        m_frontColors};
+        m_frontColors,
+        m_model.materialTimeRatio()};
     m_recomputed = true;
     if(m_lastRequest == req)
       return;
