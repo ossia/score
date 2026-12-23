@@ -83,15 +83,6 @@ bool AddRemoveList::sameContent(const QStringList& values)
   return true;
 }
 
-void AddRemoveList::on_add(const QString& name)
-{
-  auto item = new QListWidgetItem{name};
-  item->setFlags(item->flags() | Qt::ItemFlag::ItemIsEditable);
-  addItem(item);
-  editItem(item);
-  changed();
-}
-
 void AddRemoveList::on_remove()
 {
   const auto& selection = selectedItems();
@@ -104,16 +95,18 @@ void AddRemoveList::on_remove()
 
 void AddRemoveList::setCount(int i)
 {
+  if(i == count())
+    return;
   while(count() < i)
   {
-    on_add(m_root + QString::number(count() + 1));
+    auto item = new QListWidgetItem{m_root + QString::number(count() + 1)};
+    item->setFlags(item->flags() | Qt::ItemFlag::ItemIsEditable);
+    addItem(item);
+    on_itemChanged(item);
   }
-  if(count() > i)
-  {
-    while(count() > i)
-      delete takeItem(count() - 1);
-    changed();
-  }
+  while(count() > i)
+    delete takeItem(count() - 1);
+  changed();
 }
 
 void AddRemoveList::sanitize(AddRemoveList* changed, const AddRemoveList* other)

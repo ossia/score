@@ -203,6 +203,8 @@ void PipeWireAudioFactory::setupSettingsWidget(
   auto in_count = new QSpinBox{w};
   {
     in_count->setRange(0, 1024);
+    // Typing 64 over 16 does not go through 6, which would drop port names.
+    in_count->setKeyboardTracking(false);
     QObject::connect(
         in_count, SignalUtils::QSpinBox_valueChanged_int(), w, [=, &m, &m_disp](int i) {
           in_ports->setCount(i);
@@ -215,6 +217,7 @@ void PipeWireAudioFactory::setupSettingsWidget(
   auto out_count = new QSpinBox{w};
   {
     out_count->setRange(0, 1024);
+    out_count->setKeyboardTracking(false);
     QObject::connect(
         out_count, SignalUtils::QSpinBox_valueChanged_int(), w, [=, &m, &m_disp](int i) {
           out_ports->setCount(i);
