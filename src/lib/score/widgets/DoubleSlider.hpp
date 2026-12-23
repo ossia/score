@@ -78,6 +78,8 @@ public:
   int skinExtent() const noexcept;
 
 protected:
+  Qt::Orientation orientation() const noexcept { return m_orientation; }
+
   //! Sizes the control from one line of the slider font.
   void updateSkinMetrics();
 

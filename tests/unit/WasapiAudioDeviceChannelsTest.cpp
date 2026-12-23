@@ -93,12 +93,12 @@ TEST_CASE(
     std::unique_ptr<Device::AddressDialog> dialog{
         proto->makeAddAddressDialog(*dev, doc->context(), nullptr)};
     REQUIRE(dialog);
-    const auto matrices = dialog->findChildren<QTableView*>();
-    REQUIRE(matrices.size() == 2);
-    auto* from_card = static_cast<Audio::RoutingMatrix*>(matrices[0]);
-    auto* to_card = static_cast<Audio::RoutingMatrix*>(matrices[1]);
-    CHECK(from_card->cardChannels() == 0); // "No device"
-    CHECK(to_card->cardChannels() == system_outputs);
+    auto matrix = dynamic_cast<Audio::RoutingMatrix*>(
+        dialog->findChild<QTableView*>()->parentWidget());
+    REQUIRE(matrix);
+    using D = Audio::RoutingMatrix::Direction;
+    CHECK(matrix->cardChannels(D::FromCard) == 0); // "No device"
+    CHECK(matrix->cardChannels(D::ToCard) == system_outputs);
 
     // The count saved for the other backends is left alone
     CHECK(set.getDefaultOut() == 0);

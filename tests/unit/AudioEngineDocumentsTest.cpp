@@ -16,6 +16,7 @@
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
+#include <Audio/AudioDevice.hpp>
 #include <Audio/Settings/Model.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -269,6 +270,7 @@ TEST_CASE("Listening to the audio device survives an audio restart", "[audio][do
       REQUIRE(p);
       const float v = 0.1f * (i + 1);
       p->push_value(v);
+      static_cast<Dataflow::AudioDevice*>(dev)->reportGains();
       REQUIRE(!spy.values.empty());
       CHECK(ossia::convert<float>(spy.values.back()) == Catch::Approx(v));
     }

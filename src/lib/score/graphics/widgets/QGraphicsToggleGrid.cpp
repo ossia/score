@@ -198,6 +198,20 @@ bool QGraphicsToggleGrid::sceneEvent(QEvent* event)
   return QGraphicsItem::sceneEvent(event);
 }
 
+void drawToggleCell(QPainter& p, const QRectF& r, bool on, const QString& text)
+{
+  static constexpr QColor lit{0xE0, 0xB0, 0x1E};
+  auto& skin = score::Skin::instance();
+  p.setPen(skin.NoPen);
+  p.setBrush(on ? QBrush{lit} : skin.Emphasis2.main.brush);
+  p.drawRoundedRect(r, 1, 1);
+  if(text.isEmpty())
+    return;
+  p.setFont(skin.Medium7Pt);
+  p.setPen(on ? skin.Emphasis2.main.pen1 : skin.Gray.main.pen1);
+  p.drawText(r, text, QTextOption{Qt::AlignCenter});
+}
+
 void QGraphicsToggleGrid::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
   event->accept();
@@ -245,19 +259,9 @@ QRectF QGraphicsToggleGrid::boundingRect() const
 void QGraphicsToggleGrid::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  auto& skin = score::Skin::instance();
   painter->setRenderHint(QPainter::Antialiasing, true);
-  painter->setFont(skin.Medium7Pt);
-  const QColor lit{"#E0B01E"};
   for(int c = 0; c < std::ssize(m_on); c++)
-  {
-    const QRectF r = cellRect(c);
-    painter->setPen(skin.NoPen);
-    painter->setBrush(m_on[c] ? QBrush{lit} : skin.Emphasis2.main.brush);
-    painter->drawRoundedRect(r, 1, 1);
-    painter->setPen(m_on[c] ? skin.Emphasis2.main.pen1 : skin.Gray.main.pen1);
-    painter->drawText(r, m_labels[c], QTextOption{Qt::AlignCenter});
-  }
+    drawToggleCell(*painter, cellRect(c), m_on[c], m_labels[c]);
   painter->setRenderHint(QPainter::Antialiasing, false);
 }
 }

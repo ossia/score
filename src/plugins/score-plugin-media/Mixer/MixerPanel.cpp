@@ -10,6 +10,7 @@
 #include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
+#include <Audio/PortGain.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/Telemetry.hpp>
 
@@ -19,9 +20,11 @@
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
+#include <score/widgets/SetIcons.hpp>
 
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/node.hpp>
 
 #include <QFrame>
@@ -71,22 +74,13 @@ QString sectionHelp(Section s)
   switch(s)
   {
     case Section::Groups:
-      return QObject::tr(
-          "Intervals marked as groups in their inspector: the output of each one.");
+      return QObject::tr("Groups\nMark an interval as a group in the inspector.");
     case Section::Inputs:
-      return QObject::tr(
-          "The main input, then the sound card's inputs, one per channel. A fader "
-          "trims its channel for everything that reads it: the main input and the "
-          "buses that take it too.");
+      return QObject::tr("Inputs\nOne strip per channel of the sound card.");
     case Section::Outputs:
-      return QObject::tr(
-          "The sound card's outputs, one per channel. A fader sets the level of "
-          "everything its channel gets: the main output and the buses sent to it "
-          "too.");
+      return QObject::tr("Outputs\nOne strip per channel of the sound card.");
     case Section::Buses:
-      return QObject::tr(
-          "Buses sum what processes send to them, for the processes that read them. "
-          "A bus can also take channels of the sound card, and send to others.");
+      return QObject::tr("Buses\nA bus sums what processes send to it.");
   }
   return {};
 }
@@ -213,28 +207,27 @@ public:
       side_lay->addWidget(tab, 1);
       if(Section(i) == Section::Buses)
       {
-        auto add = new QToolButton{side};
-        add->setText(QStringLiteral("+"));
-        add->setAutoRaise(true);
-        setTabSize(add);
-        score::setHelp(add, tr("Add a bus to the audio device."));
+        auto button = [&](const QString& icon, const QString& help) {
+          auto b = new QToolButton{side};
+          b->setIcon(makeIcons(
+              QStringLiteral(":/icons/%1_on.png").arg(icon),
+              QStringLiteral(":/icons/%1_off.png").arg(icon),
+              QStringLiteral(":/icons/%1_disabled.png").arg(icon)));
+          b->setAutoRaise(true);
+          setTabSize(b);
+          score::setHelp(b, help);
+          side_lay->addWidget(b);
+          return b;
+        };
+        auto add = button(QStringLiteral("add"), tr("Add a bus"));
         connect(add, &QToolButton::clicked, this, [this] {
-          if(m_device)
-            Audio::addAudioPort(m_context, *m_device, this, "virtual");
+          Audio::showAudioRouting(
+              m_context, Audio::addBus(m_context), Audio::RoutingFocus::BusName);
         });
-        side_lay->addWidget(add);
-
-        auto routing = new QToolButton{side};
-        routing->setText(QStringLiteral("▦"));
-        routing->setAutoRaise(true);
-        setTabSize(routing);
-        score::setHelp(
-            routing, tr("Audio routing: every bus against the channels of the "
-                        "sound card."));
+        auto routing = button(QStringLiteral("routing"), tr("Audio routing"));
         connect(routing, &QToolButton::clicked, this, [this] {
           Audio::showAudioRouting(m_context);
         });
-        side_lay->addWidget(routing);
       }
       sec_lay->addWidget(side);
 
@@ -255,7 +248,7 @@ public:
       });
       tab->setContextMenuPolicy(Qt::CustomContextMenu);
       connect(tab, &QWidget::customContextMenuRequested, this, [this, tab](QPoint pos) {
-        widthMenu(tab->mapToGlobal(pos));
+        sectionMenu(tab->mapToGlobal(pos));
       });
 
       m_strips[i] = strips;
@@ -333,16 +326,9 @@ private:
     });
   }
 
-  //! The width of every strip.
-  void widthMenu(QPoint at)
+  void fillMenu(QMenu& menu)
   {
-    QMenu menu;
-    auto routing = menu.addAction(tr("Audio routing..."));
-    connect(routing, &QAction::triggered, this, [this] {
-      Audio::showAudioRouting(m_context);
-    });
-    menu.addSeparator();
-    auto widths = menu.addMenu(tr("Width of every strip"));
+    auto widths = menu.addMenu(tr("Strip width"));
     for(auto [w, name] :
         {std::pair{StripWidth::Narrow, tr("Narrow")},
          std::pair{StripWidth::Normal, tr("Normal")},
@@ -357,6 +343,16 @@ private:
         forEachStrip([w](Strip& s) { s.setStripWidth(w); });
       });
     }
+  }
+
+  void sectionMenu(QPoint at)
+  {
+    QMenu menu;
+    auto routing = menu.addAction(tr("Audio routing..."));
+    connect(routing, &QAction::triggered, this, [this] {
+      Audio::showAudioRouting(m_context);
+    });
+    fillMenu(menu);
     menu.exec(at);
   }
 
@@ -397,22 +393,41 @@ private:
 
   void setupBuses()
   {
-    qDeleteAll(m_busStrips);
-    m_busStrips.clear();
-
     auto& doc = m_context.model<Scenario::ScenarioDocumentModel>();
     auto lay = stripsLayout(Section::Groups);
+
+    // A strip stays with its group: it may be the one being used.
+    auto previous = std::move(m_busStrips);
+    m_busStrips.clear();
     for(auto itv : doc.busIntervals)
     {
       if(itv->graphal())
         continue;
-      auto s = new BusStrip{*itv, m_context, m_strips[int(Section::Groups)]};
-      s->setStripWidth(width());
-      lay->addWidget(s);
-      m_busStrips.push_back(s);
+      const auto it = ossia::find_if(
+          previous, [itv](BusStrip* s) { return s && &s->interval() == itv; });
+      BusStrip* strip{};
+      if(it != previous.end())
+      {
+        strip = std::exchange(*it, nullptr);
+      }
+      else
+      {
+        strip = new BusStrip{*itv, m_context, m_strips[int(Section::Groups)]};
+        addToPanel(*strip);
+      }
+      if(const int i = int(m_busStrips.size()); lay->indexOf(strip) != i)
+        lay->insertWidget(i, strip);
+      m_busStrips.push_back(strip);
     }
+    qDeleteAll(previous);
     setSelection(m_context.selectionStack.currentSelection());
     updateMinimumHeight();
+  }
+
+  void addToPanel(Strip& s)
+  {
+    s.setStripWidth(width());
+    s.fillPanelMenu = [this](QMenu& menu) { fillMenu(menu); };
   }
 
   void setupDevice()
@@ -432,7 +447,7 @@ private:
         return;
       auto parent = m_strips[int(sec)];
       auto s = new PortStrip{*p, m, std::move(channels), m_context, parent};
-      s->setStripWidth(width());
+      addToPanel(*s);
       stripsLayout(sec)->addWidget(s);
       m_portStrips.push_back(s);
     };
@@ -445,11 +460,20 @@ private:
     for(auto p : proto.audio_outs)
       add(Section::Outputs, p, PortStrip::Meter::HardwareOutputs, {i++});
 
-    auto buses = proto.virtaudio;
-    std::stable_partition(buses.begin(), buses.end(), [](auto* p) {
-      return p->get_node().osc_address() == Audio::cueBus;
-    });
-    for(auto p : buses)
+    // In the order of the routing window.
+    const auto listed = Audio::buses(m_context);
+    std::vector<std::pair<std::ptrdiff_t, ossia::virtual_audio_parameter*>> buses;
+    buses.reserve(proto.virtaudio.size());
+    for(auto p : proto.virtaudio)
+    {
+      const auto it = ossia::find_if(
+          listed, [address = Audio::portAddress(*p)](const Audio::Bus& bus) {
+        return bus.address == address;
+      });
+      buses.emplace_back(it - listed.begin(), p);
+    }
+    std::ranges::stable_sort(buses, {}, [](const auto& b) { return b.first; });
+    for(const auto& [place, p] : buses)
       add(Section::Buses, p, PortStrip::Meter::Virtual);
 
     // The master: every output, after the master gain.
@@ -482,9 +506,8 @@ PanelDelegate::PanelDelegate(const score::GUIApplicationContext& ctx)
   m_widget->setLayout(new score::MarginLess<QHBoxLayout>);
   score::setHelp(
       m_widget,
-      QObject::tr("The audio mixer: the groups of the score, the channels of the sound "
-                  "card and the buses of the audio device.\nRight-click a strip, or a "
-                  "section's side, to change the width of the strips."));
+      QObject::tr("Mixer\nThe groups of the score, the channels of the sound card and "
+                  "the buses."));
 }
 
 QWidget* PanelDelegate::widget()
