@@ -24,6 +24,7 @@
 
 namespace score::gfx
 {
+class CustomMesh;
 //! Multisample colour buffers and scratch depth textures the raw raster
 //! iteration modes (PER_MIP / PER_LAYER / PER_CUBE_FACE) have allocated,
 //! process-wide. For tests.
@@ -154,14 +155,33 @@ private:
       QRhiShaderResourceBindings& srb, QRhiCommandBuffer& cb,
       const FallbackBindingPlan& plan = {});
 
+  // The draws of a mesh whose commands have topologies of their own (the
+  // points and lines of a scene next to its triangles), each with the bound
+  // `pipeline` in its topology. The blended ones go last, as above.
+  void drawTopologyRuns(
+      const CustomMesh& mesh, QRhiGraphicsPipeline& pipeline,
+      const QRhiViewport& viewport, QRhiShaderResourceBindings& srb,
+      QRhiCommandBuffer& cb, const FallbackBindingPlan& plan);
+
   // `pipeline` without depth write, for the alpha-blended draws; created on
   // first use, null when `pipeline` does not both blend and write depth.
   QRhiGraphicsPipeline* blendPassPipeline(QRhiGraphicsPipeline& pipeline);
-  void releaseBlendPassPipeline(QRhiGraphicsPipeline* pipeline);
-  ossia::small_flat_map<QRhiGraphicsPipeline*, QRhiGraphicsPipeline*, 2>
-      m_blendPassPipelines;
+  // `pipeline` with another topology and depth write; created on first use,
+  // null when it cannot be.
+  QRhiGraphicsPipeline* derivedPipeline(
+      QRhiGraphicsPipeline& pipeline, QRhiGraphicsPipeline::Topology topology,
+      bool depthWrite);
+  void releaseDerivedPipelines(QRhiGraphicsPipeline* pipeline);
+  struct DerivedPipeline
+  {
+    QRhiGraphicsPipeline* base{};
+    QRhiGraphicsPipeline::Topology topology{};
+    bool depthWrite{};
+    QRhiGraphicsPipeline* pipeline{};
+  };
+  std::vector<DerivedPipeline> m_derivedPipelines;
   // The pipelines' QRhi: QRhiResource::rhi() is Qt 6.6+.
-  QRhi* m_blendPassRhi{};
+  QRhi* m_pipelineRhi{};
 
 
   ossia::small_vector<std::pair<Edge*, Pass>, 2> m_passes;

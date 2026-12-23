@@ -3880,8 +3880,18 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       slots.forwarded_aux_end = slots.forwarded_aux_begin;
       if(binding_upstream)
       {
+        // What describes the upstream's draw commands one by one says nothing
+        // of the commands this shader writes, nor of a TOPOLOGY it declares.
+        const bool own_commands = binding.uses_indirect_draw && binding.indirectBuffer;
+        const auto of_other_commands = [&](const std::string& name) {
+          return (name == "draw_topologies"
+                  && (own_commands || !geo_input->topology.empty()))
+                 || (name == "_blend_draw_cmds" && own_commands);
+        };
         for(const auto& in_aux : binding_upstream->auxiliary)
         {
+          if(of_other_commands(in_aux.name))
+            continue;
           bool already_present = false;
           for(const auto& existing : out_geo.auxiliary)
             if(existing.name == in_aux.name) { already_present = true; break; }
@@ -3899,6 +3909,14 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         }
         slots.forwarded_aux_end = (int)out_geo.buffers.size();
       }
+
+      // A geometry for which no shader has a TOPOLOGY is published as points
+      // whatever it holds: who cannot take that for the points of a cloud (PBR
+      // Mesh) looks for this name. It has no buffer.
+      if(geo_input->topology.empty()
+         && (!binding_upstream
+             || binding_upstream->find_auxiliary("_undeclared_topology")))
+        out_geo.auxiliary.push_back({.name = "_undeclared_topology", .buffer = -1});
 
       {
         // First: publish THIS CSF's own writable storage images so they
@@ -4427,7 +4445,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         refreshGpuSlot(slots.auxiliary[i], aux.buffer, aux_offset + aux.size);
         for(auto& oa : out_geo.auxiliary)
         {
-          if(oa.buffer != slots.auxiliary[i])
+          if(oa.buffer != slots.auxiliary[i] || oa.buffer < 0)
             continue;
           if(oa.byte_offset != aux_offset || oa.byte_size != aux.size)
           {
@@ -4447,7 +4465,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         refreshGpuSlot(slots.storage[i], sb.buffer, sb_offset + sb.size);
         for(auto& oa : out_geo.auxiliary)
         {
-          if(oa.buffer != slots.storage[i])
+          if(oa.buffer != slots.storage[i] || oa.buffer < 0)
             continue;
           if(oa.byte_offset != sb_offset || oa.byte_size != sb.size)
           {

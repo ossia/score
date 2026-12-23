@@ -370,6 +370,32 @@ TEST_CASE("ray tracing node: two meshes, two custom indices", "[gfx][rt][node][v
   CHECK(out.stats.at("frame").instanceCount == 2);
 }
 
+TEST_CASE(
+    "ray tracing node: the points and lines of a batch are not traced",
+    "[gfx][rt][node][topology][vulkan]")
+{
+  const auto be = vulkanOrSkip();
+  const bool gpu = GENERATE(false, true);
+  CAPTURE(gpu);
+  const Out out = run([&](Out& out) {
+    Graph g;
+    if(!g.build({rect(0.f, 0.f, 1.5f, 1.5f)}, gpu, be, out))
+      return;
+    // The half of the rectangle below its diagonal is a triangle, the
+    // indices of the other are three points.
+    g.source->commandTopologies = {ossia::geometry::triangles, ossia::geometry::points};
+    g.source->changed();
+    g.p.render(4);
+    g.grab(out, "frame");
+  });
+  require(out);
+
+  const auto& img = image(out, "frame");
+  check(img, 1., -1., kWhite);
+  check(img, -1., 1., kMiss);
+  CHECK(out.stats.at("frame").blasCount == 1);
+}
+
 TEST_CASE("ray tracing node: a mesh that moves", "[gfx][rt][node][vulkan]")
 {
   const auto be = vulkanOrSkip();

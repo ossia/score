@@ -569,6 +569,23 @@ void CustomMesh::reload(const ossia::mesh_list &ml, const ossia::geometry_filter
   for(auto& mesh : this->geom.meshes)
     lowerTriangleFan(mesh);
 
+  m_topologyRuns.clear();
+  for(std::size_t i = 0; i < this->geom.meshes.size(); ++i)
+  {
+    const auto topologies = drawTopologies(this->geom.meshes[i]);
+    if(topologies.empty())
+      continue;
+    m_topologyRuns.resize(this->geom.meshes.size());
+    auto& runs = m_topologyRuns[i];
+    for(std::size_t c = 0; c < topologies.size(); ++c)
+    {
+      const auto t = (QRhiGraphicsPipeline::Topology)topologies[c];
+      if(runs.empty() || runs.back().topology != t)
+        runs.push_back({{uint32_t(c), 0u}, t});
+      runs.back().commands.count++;
+    }
+  }
+
   if(this->geom.meshes.size() == 0)
   {
     //  clear();

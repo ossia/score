@@ -41,6 +41,8 @@ namespace score::gfx
  * a CPU "draw_filter_keys" auxiliary, a (tag_hash, material_index) pair per
  * draw command, material_index being the per_draws slot. The matching
  * commands are kept and drawn from the CPU command list (shader board P05).
+ * The topology modes (10, 11) select draws too in a batch that has points or
+ * lines next to its triangles (drawTopologies).
  * The other modes, and meshes without the keys, keep or drop whole meshes.
  *
  * Outputs:

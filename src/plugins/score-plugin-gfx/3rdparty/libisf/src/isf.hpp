@@ -580,7 +580,9 @@ struct geometry_input
 
   // Primitive topology of an output geometry: triangles, triangle_strip,
   // triangle_fan, lines, line_strip or points. Empty inherits the upstream
-  // geometry's topology, or points without one.
+  // geometry's topology, or points without one. Declared, or with INDIRECT
+  // commands of the shader's own, it holds for every command: the topologies
+  // of the draws of a scene (`draw_topologies`) are not passed on.
   std::string topology;
 
   struct indirect_request

@@ -21,4 +21,12 @@ std::vector<uint32_t> triangleFanToList(std::span<const uint32_t> order);
 // draw, or per-command draws.
 SCORE_PLUGIN_GFX_EXPORT
 bool lowerTriangleFan(ossia::geometry& g);
+
+// The topology (ossia::geometry::topology values) of each draw command of `g`,
+// from the CPU auxiliary "draw_topologies" the Scene Preprocessor publishes when
+// a scene has draws that are not triangle lists. Empty without: every command
+// is then drawn in the topology of `g`. The list follows the command list: a
+// filter that drops or moves commands does the same here.
+SCORE_PLUGIN_GFX_EXPORT
+std::span<const uint32_t> drawTopologies(const ossia::geometry& g) noexcept;
 }
