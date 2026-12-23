@@ -173,11 +173,10 @@ void LayerView::setFrontColors(bool b)
 
 void LayerView::setTempoRatio(double r)
 {
-  if(r != m_tempoRatio)
-  {
-    m_tempoRatio = r;
-    recompute();
-  }
+  // Stretch can change the offset and loop mapping at an unchanged file
+  // ratio. Only the complete WaveformRequest can identify a redundant update.
+  m_tempoRatio = r;
+  recompute();
 }
 
 void LayerView::recompute(ZoomRatio ratio)
