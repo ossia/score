@@ -973,9 +973,11 @@ QRectF ScenarioDocumentView::viewportRect() const
 
 QRectF ScenarioDocumentView::visibleSceneRect() const
 {
-  const auto viewRect = m_view->viewport()->rect();
+  // Not QRect::bottomRight(), which is the last pixel instead of the edge
+  const auto* viewport = m_view->viewport();
   return QRectF{
-      m_view->mapToScene(viewRect.topLeft()), m_view->mapToScene(viewRect.bottomRight())};
+      m_view->mapToScene(0, 0),
+      m_view->mapToScene(viewport->width(), viewport->height())};
 }
 
 VerticalMinimap& ScenarioDocumentView::verticalMinimap()

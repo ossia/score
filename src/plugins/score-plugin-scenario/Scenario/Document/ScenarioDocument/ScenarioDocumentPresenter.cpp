@@ -1645,12 +1645,8 @@ void ScenarioDocumentPresenter::updateMinimap()
   minimap.setMinDistance(2. * viewWidth / cstDur.impl);
 
   // Compute handle positions.
-  const auto vp_x1 = visibleSceneRect.left();
-
-  // Not visibleSceneRect().right(), which is one pixel short: computeZoom()
-  // reads the handles as spanning the whole viewport width.
-  const auto lh_x = viewWidth * (vp_x1 / cstWidth);
-  const auto rh_x = viewWidth * ((vp_x1 + viewWidth) / cstWidth);
+  const auto lh_x = viewWidth * (visibleSceneRect.left() / cstWidth);
+  const auto rh_x = viewWidth * (visibleSceneRect.right() / cstWidth);
 
   minimap.setHandles(lh_x, rh_x);
 
