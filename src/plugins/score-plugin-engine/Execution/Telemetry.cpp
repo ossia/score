@@ -30,6 +30,23 @@ namespace Execution
 {
 using ossia::telemetry::tap_kind;
 
+namespace
+{
+//! A slot given back earlier, or a new one.
+template <typename T>
+int takeSlot(std::vector<T>& slots, std::vector<int>& free)
+{
+  if(free.empty())
+  {
+    slots.emplace_back();
+    return int(slots.size()) - 1;
+  }
+  const int index = free.back();
+  free.pop_back();
+  return index;
+}
+}
+
 Telemetry::Telemetry(const score::DocumentContext& ctx, DocumentPlugin& plug)
     : m_context{ctx}
     , m_plugin{plug}
@@ -65,38 +82,25 @@ uint64_t Telemetry::publishInterval() const noexcept
 }
 
 Telemetry::Meter Telemetry::subscribe(
-    tap_kind kind, const Process::Port* port, bool inlet,
+    tap_kind kind, const Process::AudioOutlet* port,
     ossia::virtual_audio_parameter* param)
 {
   for(std::size_t i = 0; i < m_subs.size(); i++)
   {
     auto& s = m_subs[i];
-    if(s.users > 0 && s.kind == kind && s.port == port && s.inlet == inlet
-       && s.param == param)
+    if(s.users > 0 && s.kind == kind && s.port == port && s.param == param)
     {
       s.users++;
       return {int(i), s.generation};
     }
   }
 
-  int index{};
-  if(!m_free.empty())
-  {
-    index = m_free.back();
-    m_free.pop_back();
-  }
-  else
-  {
-    index = int(m_subs.size());
-    m_subs.emplace_back();
-  }
-
+  const int index = takeSlot(m_subs, m_free);
   static uint32_t generations = 0;
   auto& s = m_subs[index];
   s = Subscription{};
   s.kind = kind;
   s.port = port;
-  s.inlet = inlet;
   s.generation = ++generations;
   s.users = 1;
   s.param = param;
@@ -113,27 +117,22 @@ Telemetry::Meter Telemetry::subscribe(
 
 Telemetry::Meter Telemetry::meterOutlet(const Process::AudioOutlet& outlet)
 {
-  return subscribe(tap_kind::node, &outlet, false);
-}
-
-Telemetry::Meter Telemetry::meterInlet(const Process::AudioInlet& inlet)
-{
-  return subscribe(tap_kind::node, &inlet, true);
+  return subscribe(tap_kind::node, &outlet);
 }
 
 Telemetry::Meter Telemetry::meterHardwareInputs()
 {
-  return subscribe(tap_kind::hardware_inputs, nullptr, false);
+  return subscribe(tap_kind::hardware_inputs);
 }
 
 Telemetry::Meter Telemetry::meterHardwareOutputs()
 {
-  return subscribe(tap_kind::hardware_outputs, nullptr, false);
+  return subscribe(tap_kind::hardware_outputs);
 }
 
 Telemetry::Meter Telemetry::meterVirtualPort(ossia::virtual_audio_parameter& port)
 {
-  return subscribe(tap_kind::node, nullptr, false, &port);
+  return subscribe(tap_kind::node, nullptr, &port);
 }
 
 void Telemetry::forgetUnder(const ossia::net::node_base& root)
@@ -195,18 +194,7 @@ int Telemetry::sampleRate() const noexcept
 Telemetry::Playhead
 Telemetry::registerPlayhead(std::shared_ptr<ossia::telemetry::playhead_tap> tap)
 {
-  int index{};
-  if(!m_freePlayheads.empty())
-  {
-    index = m_freePlayheads.back();
-    m_freePlayheads.pop_back();
-  }
-  else
-  {
-    index = int(m_playheads.size());
-    m_playheads.emplace_back();
-  }
-
+  const int index = takeSlot(m_playheads, m_freePlayheads);
   static uint32_t generations = 0;
   auto& p = m_playheads[index];
   p = PlayheadSub{std::move(tap), ++generations, false};
@@ -328,17 +316,7 @@ bool Telemetry::syncBenches()
     if(m_benchOfNode.contains(node))
       continue;
 
-    int index{};
-    if(!m_freeBenches.empty())
-    {
-      index = m_freeBenches.back();
-      m_freeBenches.pop_back();
-    }
-    else
-    {
-      index = int(m_benches.size());
-      m_benches.emplace_back();
-    }
+    const int index = takeSlot(m_benches, m_freeBenches);
     if(std::size_t(index) >= m_arena->bench_capacity())
       return false;
 
@@ -399,7 +377,6 @@ void Telemetry::executionStopped()
   {
     s.attached = false;
     s.node.reset();
-    s.ossia_inlet = nullptr;
     s.ossia_outlet = nullptr;
   }
   updated();
@@ -477,36 +454,13 @@ void Telemetry::attach(int index)
 
   // Made once it is known where it goes: read() retries until then.
   std::shared_ptr<ossia::telemetry::meter_tap> tap;
-  if(s.kind == tap_kind::node && s.inlet)
-  {
-    if(!s.port)
-      return;
-    auto& inlets = ctx->setupContext.inlets;
-    auto it = inlets.find(
-        static_cast<Process::Inlet*>(const_cast<Process::Port*>(s.port.data())));
-    if(it == inlets.end() || !it->second.first || !it->second.second
-       || it->second.second->which() != ossia::audio_port::which)
-      return; // Not executing yet: read() retries.
-
-    tap = std::make_shared<ossia::telemetry::meter_tap>();
-    auto node = it->second.first;
-    auto in = static_cast<ossia::audio_inlet*>(it->second.second);
-    s.node = node;
-    s.ossia_inlet = in;
-    ctx->m_execQueue.enqueue(
-        [arena = m_arena, index, gen = s.generation, in_arena = tap, in_port = tap,
-         node = std::move(node), in]() mutable {
-      arena->attach(index, gen, tap_kind::node, in_arena);
-      std::swap(in->meter, in_port);
-    });
-  }
-  else if(s.kind == tap_kind::node && !s.param)
+  if(s.kind == tap_kind::node && !s.param)
   {
     if(!s.port)
       return;
     auto& outlets = ctx->setupContext.outlets;
     auto it = outlets.find(
-        static_cast<Process::Outlet*>(const_cast<Process::Port*>(s.port.data())));
+        const_cast<Process::AudioOutlet*>(s.port.data()));
     if(it == outlets.end() || !it->second.first || !it->second.second
        || it->second.second->which() != ossia::audio_port::which)
       return; // Not executing yet: read() retries.
@@ -561,22 +515,17 @@ void Telemetry::detach(int index)
 
   auto node = s.node.lock();
   ctx->m_execQueue.enqueue(
-      [arena = m_arena, index, node = std::move(node), in = s.ossia_inlet,
-       out = s.ossia_outlet, from_arena = std::shared_ptr<ossia::telemetry::meter_tap>{},
+      [arena = m_arena, index, node = std::move(node), out = s.ossia_outlet,
+       from_arena = std::shared_ptr<ossia::telemetry::meter_tap>{},
        from_port = std::shared_ptr<ossia::telemetry::meter_tap>{}]() mutable {
     arena->attach(index, 0, tap_kind::none, from_arena);
     // A node that was removed has destroyed its ports.
-    if(node && in
-       && ossia::any_of_inlet(*node, [in](const ossia::inlet& p) { return &p == in; }))
-      std::swap(in->meter, from_port);
-    else if(
-        node && out
-        && ossia::any_of_outlet(*node, [out](const ossia::outlet& p) { return &p == out; }))
+    if(node && out
+       && ossia::any_of_outlet(*node, [out](const ossia::outlet& p) { return &p == out; }))
       std::swap(out->meter, from_port);
   });
   s.attached = false;
   s.node.reset();
-  s.ossia_inlet = nullptr;
   s.ossia_outlet = nullptr;
 }
 
@@ -614,22 +563,14 @@ void Telemetry::read()
 
 bool Telemetry::attachedToPort(const Subscription& s) const
 {
-  if(!s.ossia_inlet && !s.ossia_outlet)
+  if(!s.ossia_outlet)
     return true;
   auto& ctx = m_plugin.contextData();
   if(!ctx || !s.port)
     return false;
-  auto same = [&](const auto& ports, auto* key, const auto* port) {
-    auto it = ports.find(key);
-    return it != ports.end() && it->second.second == port
-           && it->second.first == s.node.lock();
-  };
-  auto* port = const_cast<Process::Port*>(s.port.data());
-  return s.inlet ? same(
-                       ctx->setupContext.inlets, static_cast<Process::Inlet*>(port),
-                       s.ossia_inlet)
-                 : same(
-                       ctx->setupContext.outlets, static_cast<Process::Outlet*>(port),
-                       s.ossia_outlet);
+  const auto& outlets = ctx->setupContext.outlets;
+  auto it = outlets.find(const_cast<Process::AudioOutlet*>(s.port.data()));
+  return it != outlets.end() && it->second.second == s.ossia_outlet
+         && it->second.first == s.node.lock();
 }
 }

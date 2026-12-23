@@ -49,12 +49,12 @@
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/nodes/state.hpp>
 #include <ossia/dataflow/port.hpp>
-#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flicks.hpp>
 #include <ossia/detail/logger.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/state/state_element.hpp>
 #include <ossia/network/base/osc_address.hpp>
+#include <ossia/network/common/node_visitor.hpp>
 #include <ossia/network/common/path.hpp>
 
 #include <QCoreApplication>
@@ -342,17 +342,6 @@ void removeMessages(ossia::state& s, const F& gone)
     it = s.begin() + pos;
   }
 }
-
-void collectTree(
-    ossia::net::node_base& node, std::vector<const void*>& nodes,
-    std::vector<const void*>& params)
-{
-  nodes.push_back(&node);
-  if(auto p = node.get_parameter())
-    params.push_back(p);
-  for(auto child : node.children_copy())
-    collectTree(*child, nodes, params);
-}
 }
 
 void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
@@ -370,13 +359,13 @@ void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
     return;
 
   // Most removals concern nodes no port points to: they need nothing. A port
-  // whose address just changed may still point there on the execution thread.
+  // that just changed may still point there on the execution thread.
   const auto device = QString::fromStdString(root->get_device().get_name());
   const auto root_path
       = QString::fromStdString(root->osc_address()).split('/', Qt::SkipEmptyParts);
   // The metronome and the count-in are not in the setup.
   bool pointed
-      = m_ctxData->context.addressesPending || m_ctxData->context.portsOutsideSetup
+      = m_ctxData->context.portsPending || m_ctxData->context.portsOutsideSetup
         || dynamic_cast<ossia::audio_protocol*>(&root->get_device().get_protocol());
   auto collect = [&](const auto& ports) {
     for(const auto& [port, exec] : ports)
@@ -401,7 +390,11 @@ void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
     requestRebind();
 
   std::vector<const void*> nodes, params;
-  collectTree(*root, nodes, params);
+  ossia::net::visit(*root, [&](ossia::net::node_base& node) {
+    nodes.push_back(&node);
+    if(auto p = node.get_parameter())
+      params.push_back(p);
+  });
   ossia::sort(nodes);
   ossia::sort(params);
 
@@ -451,7 +444,7 @@ void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
     engine->run_between_ticks(drop);
   else
     drop();
-  m_ctxData->context.addressesPending = false;
+  m_ctxData->context.portsPending = false;
 
   for(auto p : lostByStates)
     if(auto addr = State::Address::fromString(

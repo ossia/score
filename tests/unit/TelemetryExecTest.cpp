@@ -622,6 +622,10 @@ TEST_CASE("The play position does not need the interface updates", "[telemetry][
     auto tick = Execution::makeExecutionTick({}, plug, plug.baseScenario());
     Card card;
     play(tick, card);
+    Execution::ExecutionCommand cmd;
+    while(plug.contextData()->m_editionQueue.try_dequeue(cmd))
+      cmd();
+    REQUIRE(root.executing());
     QElapsedTimer timer;
     timer.start();
     while(root.duration.playPercentage() <= 0. && timer.elapsed() < 3000)
