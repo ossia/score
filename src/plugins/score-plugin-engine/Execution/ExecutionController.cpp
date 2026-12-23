@@ -883,8 +883,10 @@ void ExecutionController::reset_after_stop()
     return;
   QTimer::singleShot(
       50, this,
-      [this, itv = QPointer<Scenario::IntervalModel>{&scenar->baseInterval()}] {
-    if(itv)
+      [this, itv = QPointer<Scenario::IntervalModel>{&scenar->baseInterval()},
+       exec = QPointer{scenar->context().findPlugin<Execution::DocumentPlugin>()}] {
+    // Playing again since: this would mark the new run as not executing.
+    if(itv && !(exec && exec->isPlaying()))
       reset_edition(*itv);
       });
 }

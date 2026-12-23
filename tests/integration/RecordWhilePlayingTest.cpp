@@ -54,6 +54,33 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "playing again right after a stop keeps the interval executing",
+    "[integration][execution][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+
+    exec.request_play_global(true);
+    spin(200);
+    REQUIRE(root.executing());
+    exec.request_stop();
+    exec.request_play_global(true);
+    spin(300);
+    CHECK(root.executing());
+    const auto before = exec.execution_time();
+    spin(200);
+    CHECK(exec.execution_time() > before);
+
+    exec.request_stop();
+    spin(200);
+    CHECK(!root.executing());
+  });
+}
+
+TEST_CASE(
     "a recording that starts playback announces it for its own document",
     "[integration][execution][recording][gui]")
 {
