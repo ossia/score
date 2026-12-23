@@ -302,7 +302,17 @@ private:
   // MRT: internally-owned render target with multiple attachments
   TextureRenderTarget m_mrtRenderTarget;
   bool m_hasMRT{false};
-  bool m_mrtRenderedThisFrame{false};
+  //! The targets hold a picture: they were drawn into since they were created.
+  bool m_mrtDrawn{false};
+  //! RenderList::frame of the last frame they were drawn in.
+  int64_t m_mrtDrawnFrame{-1};
+
+  //! RenderList::frame of the draw that read an event input's pulse, until the
+  //! zero that follows it is uploaded.
+  int64_t m_pulseDrawnFrame{-1};
+  //! To call where the frame's material is drawn with, not where it is uploaded:
+  //! update() runs for every cable, before the draw.
+  void resetPulses(const RenderList& renderer);
 
   // "RUN_ONCE": what the node's own passes (the MRT path: PER_MIP,
   // PER_CUBE_FACE, PER_LAYER, several or sized outputs...) draw does not
@@ -330,7 +340,8 @@ private:
   // Without the draw-count rung: the commands with their dead slots zeroed,
   // drawn by the plain indirect rungs (MeshBuffers::clampedIndirectBuffer).
   IndirectCountClamp m_countClamp;
-  bool m_countClampedThisFrame{false};
+  //! RenderList::frame of the last frame the count was clamped in.
+  int64_t m_countClampedFrame{-1};
   // Whether the mesh pipelines' shaders bind a texture, which declines the
   // count rung on Metal (drawIndirectCountUsable). Until there is a pipeline,
   // assume they do.

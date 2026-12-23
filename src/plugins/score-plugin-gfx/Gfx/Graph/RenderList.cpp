@@ -1,6 +1,8 @@
 
 #include <atomic>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flat_map.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <mutex>
 #include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Gfx/Graph/CustomMesh.hpp>
@@ -2239,6 +2241,28 @@ BufferView RenderList::bufferForInput(const Edge& edge) const noexcept
 
   return {};
 }
+bool RenderList::isEarlyRequest(const Edge& edge) const noexcept
+{
+  if(!edge.source || !edge.sink)
+    return false;
+  const Node* source = edge.source->node;
+  // nodes starts with the output: what comes before the source is rendered
+  // after it.
+  bool later = false;
+  for(const Node* node : nodes)
+  {
+    if(node == source)
+      return later;
+    if(node == edge.sink->node)
+      return false;
+    later = later || ossia::any_of(source->output, [node](const Port* out) {
+              return ossia::any_of(
+                  out->edges, [node](const Edge* e) { return e->sink->node == node; });
+            });
+  }
+  return false;
+}
+
 BufferView RenderList::bufferForOutput(const Edge& edge) const noexcept
 {
   if(auto sink_node = edge.sink->node)
@@ -3086,7 +3110,11 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
   for(auto it = this->nodes.rbegin(); it != this->nodes.rend(); ++it)
   {
     auto node = *it;
-    for(auto input : node->input)
+    // The inputs a node feeds itself come last: this is where a node with
+    // targets of its own draws, and it reads its other inputs.
+    ossia::small_vector<Port*, 16> inputs(node->input.begin(), node->input.end());
+    std::ranges::stable_partition(inputs, [](Port* in) { return !isSelfFed(*in); });
+    for(auto input : inputs)
     {
       // For each edge incoming to each image input ports of this node,
       // we render the edge source's content.

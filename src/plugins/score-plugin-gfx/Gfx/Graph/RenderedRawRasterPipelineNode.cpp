@@ -1264,6 +1264,8 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   // asked for them (removeOutputPass releases them with the last consumer
   // pass, e.g. when the consumer's own target is rebuilt after a resize).
   m_runOnceFrames = 0;
+  m_mrtDrawn = false;
+  m_mrtDrawnFrame = -1;
 
   // Tear down state left by a previous init pass. update() releases
   // m_mrtRenderTarget but not our private per-mip / per-face RT pool or the
@@ -3008,6 +3010,10 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   m_meshbufs = {};
   m_blit.mesh = nullptr;
 
+  m_mrtDrawn = false;
+  m_mrtDrawnFrame = -1;
+  m_countClampedFrame = -1;
+
   m_runOnceFrames = 0;
   m_runOnceLastFrame = -1;
   m_runOnceInputs.clear();
@@ -3097,7 +3103,8 @@ bool RenderedRawRasterPipelineNode::updateMaterials(
         });
       });
 
-  if(m_uniforms.hasMaterial() && (materialChanged || audioChanged))
+  if(m_uniforms.hasMaterial() && (materialChanged || audioChanged)
+     && m_pulseDrawnFrame != renderer.frame)
   {
     char* data = n.m_material_data.get();
     SCORE_ASSERT(m_uniforms.materialSize >= size_of_pipeline_material);
@@ -3296,6 +3303,14 @@ void RenderedRawRasterPipelineNode::update(
   // "RUN_ONCE": new geometry or new control values start the passes again.
   if(this->geometryChanged || n.hasMaterialChanged(m_runOnceMaterialIndex))
     m_runOnceFrames = 0;
+
+  // The pulse of an event input was drawn: its zero is uploaded in the next
+  // frame, as another upload in the same one would replace the pulse.
+  if(m_pulseDrawnFrame >= 0 && m_pulseDrawnFrame != renderer.frame)
+  {
+    m_pulseDrawnFrame = -1;
+    this->materialChanged = true;
+  }
 
   // Update node materials: must run before any early return.
   bool mustRecreatePasses = updateMaterials(renderer, res, edge);
@@ -3519,10 +3534,18 @@ void RenderedRawRasterPipelineNode::update(
     }
   }
 
-  m_mrtRenderedThisFrame = false;
-  m_countClampedThisFrame = false;
+  // The draw commands or the pipelines are others than those it ran for.
+  if(geometryChanged || mustRecreatePasses)
+    m_countClampedFrame = -1;
 
-  updateCameraInlet(renderer, res, renderer.renderSize(edge));
+  // The node's own targets have one size, whoever asks for the picture.
+  QSize sz = renderer.renderSize(edge);
+  if(m_hasMRT)
+    if(auto* tex = m_mrtRenderTarget.texture ? m_mrtRenderTarget.texture
+                                             : m_mrtRenderTarget.depthTexture)
+      sz = tex->pixelSize();
+
+  updateCameraInlet(renderer, res, sz);
 
   // "RUN_ONCE": passes rebuilt have targets with nothing in them yet. What
   // else the passes read or who is given what they draw: a buffer of another
@@ -3593,28 +3616,23 @@ void RenderedRawRasterPipelineNode::update(
     }
   }
 
-  auto sz = renderer.renderSize(edge);
   const bool firstUpdateOfFrame = m_uniforms.beginFrame(n.standardUBO, renderer, sz);
   if(firstUpdateOfFrame)
     forgetSlotsWrittenByShader(renderer.registry(), m_storage, m_aux);
 
-  // Update all the process UBOs (blit passes have nullptr processUBO)
-  for(auto& [e, pass] : m_passes)
+  if(!m_hasMRT || firstUpdateOfFrame || mustRecreatePasses)
   {
-    if(!pass.processUBO)
-      continue;
-    res.updateDynamicBuffer(
-        pass.processUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
+    // Update all the process UBOs (blit passes have nullptr processUBO)
+    for(auto& [e, pass] : m_passes)
+    {
+      if(!pass.processUBO)
+        continue;
+      res.updateDynamicBuffer(
+          pass.processUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
+    }
+
+    m_uniforms.uploadModel(res);
   }
-
-  m_uniforms.uploadModel(res);
-
-  // Reset event ports now that the material UBO has captured their pulse
-  // value via updateMaterials() above. If anything fired, set the shared
-  // materialChanged flag so next frame's updateMaterials() uploads the
-  // now-zero CPU memory instead of being gated out as unchanged.
-  if(n.resetEventPortsAfterFrame())
-    this->materialChanged = true;
 
   // Persistent AUXILIARY ping-pong: swap buffer/prev_buffer pointers, then
   // patch every pipeline's SRB so binding slots reference the post-swap
@@ -3771,6 +3789,12 @@ bool RenderedRawRasterPipelineNode::rebindAuxTextures(RenderList& renderer)
   return changed;
 }
 
+void RenderedRawRasterPipelineNode::resetPulses(const RenderList& renderer)
+{
+  if(n.resetEventPortsAfterFrame())
+    m_pulseDrawnFrame = renderer.frame;
+}
+
 void RenderedRawRasterPipelineNode::runInitialPasses(
     RenderList& renderer, QRhiCommandBuffer& cb, QRhiResourceUpdateBatch*& updateBatch,
     Edge& edge)
@@ -3780,14 +3804,40 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   if(m_aux.unallocated)
     return;
 
+  // The node's own targets are drawn once per frame, however many cables leave
+  // it: this is called for each of them, like update().
+  bool lastDrawOfFrame = true;
+  if(m_hasMRT)
+  {
+    if(m_mrtDrawnFrame == renderer.frame)
+      return;
+
+    // A cable that closes a loop asks before the inputs of this frame are
+    // there. It gets the previous frame's picture, still in the targets; the
+    // next request draws this frame's. A cable back into this node is no such
+    // case: the render list serves it after the other inputs.
+    // Targets that were just made hold no picture: they are drawn at once, and
+    // again with this frame's inputs. Clearing them instead would empty the
+    // loop when a control or a mesh makes them again.
+    const bool selfFed
+        = edge.sink->node == &n
+          && (edge.sink->flags & Flag::GrabsFromSource) != Flag::GrabsFromSource;
+    if(!selfFed && renderer.isEarlyRequest(edge))
+    {
+      if(m_mrtDrawn)
+        return;
+      lastDrawOfFrame = false;
+    }
+  }
+
   // GPU indirect draw without the count rung (Metal for a pipeline that binds
   // textures, drivers without the feature, SCORE_GFX_NO_GPU_INDIRECT_COUNT):
   // the plain rungs draw every command slot, so zero those past the
   // GPU-written count first. Once per frame; the commands do not depend on
   // the edge.
-  if(!m_countClampedThisFrame)
+  if(m_countClampedFrame != renderer.frame)
   {
-    m_countClampedThisFrame = true;
+    m_countClampedFrame = renderer.frame;
     // The pipelines may have been rebuilt since the mesh caps were applied.
     m_meshbufs.gpuIndirectCountSupported
         = renderer.state.caps.drawIndirectCount
@@ -3938,10 +3988,11 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   if(!isProceduralDraw() && (!m_mesh || m_meshbufs.buffers.empty()))
     return;
 
-  // Only render once per frame even if multiple downstream nodes trigger us
-  if(m_mrtRenderedThisFrame)
-    return;
-  m_mrtRenderedThisFrame = true;
+  if(lastDrawOfFrame)
+  {
+    m_mrtDrawnFrame = renderer.frame;
+    resetPulses(renderer);
+  }
 
   // "RUN_ONCE": what the passes drew is still in the node's own targets (and
   // their mips): they run for the first frames (twice: the first frame's
@@ -3950,8 +4001,7 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   // frame: with one connected the passes run every frame.
   if(n.descriptor().run_once && !m_cameraInlet.active)
   {
-    // Frames, not runs: the passes run once per consumer edge that asks for
-    // them, which can be several times in one frame.
+    // Frames, not runs: an early request can draw a second time in one frame.
     const bool sameFrame = renderer.frame == m_runOnceLastFrame;
     if(m_runOnceFrames >= kRunOnceFrames && !sameFrame)
     {
@@ -4157,6 +4207,8 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
       copyResolved(m_mipRTs[i]);
   }
 
+  m_mrtDrawn = true;
+
   if(m_executionMode == ExecutionMode::PerLayer)
   {
     const int end = std::min(m_perLayerDrawn, (int)m_mipRTs.size());
@@ -4307,6 +4359,8 @@ void RenderedRawRasterPipelineNode::runRenderPass(
   const bool procedural = isProceduralDraw();
   if(!procedural && (!m_mesh || this->m_meshbufs.buffers.empty()))
     return;
+
+  resetPulses(renderer);
 
   auto& pass = it->second;
 

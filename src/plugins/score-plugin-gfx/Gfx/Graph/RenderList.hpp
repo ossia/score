@@ -338,6 +338,15 @@ public:
    */
   TextureRenderTarget renderTargetForInputPort(const Port& p) const noexcept;
 
+  /**
+   * @brief Whether the source of a cable is asked for its picture early.
+   *
+   * True when the sink of the cable is rendered before its source, or is the
+   * source, as with the delayed cable that closes a loop, and another sink
+   * after it: the inputs of the source are only up to date for the latter.
+   */
+  bool isEarlyRequest(const Edge& edge) const noexcept;
+
   BufferView bufferForInput(const Edge& edge) const noexcept;
   BufferView bufferForOutput(const Edge& edge) const noexcept;
 
