@@ -73,7 +73,6 @@ ReplaceAllNodes::ReplaceAllNodes(const Model& p, const QByteArray& new_data)
   }
 
   m_old_cables = Dataflow::saveCables({const_cast<Nodal::Model*>(&p)}, ctx);
-  m_buses = Scenario::saveBuses({const_cast<Nodal::Model*>(&p)}, ctx);
 
   auto doc = readJson(new_data);
   JSONWriter wr{doc};
@@ -126,7 +125,6 @@ void ReplaceAllNodes::undo(const score::DocumentContext& ctx) const
 
   // Add back the old cables
   Dataflow::restoreCables(m_old_cables, ctx);
-  Scenario::restoreBuses(m_buses, ctx);
 }
 
 void ReplaceAllNodes::redo(const score::DocumentContext& ctx) const
@@ -161,12 +159,12 @@ void ReplaceAllNodes::redo(const score::DocumentContext& ctx) const
 
 void ReplaceAllNodes::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_old_block << m_new_block << m_old_cables << m_new_cables << m_buses;
+  s << m_path << m_old_block << m_new_block << m_old_cables << m_new_cables;
 }
 
 void ReplaceAllNodes::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_old_block >> m_new_block >> m_old_cables >> m_new_cables >> m_buses;
+  s >> m_path >> m_old_block >> m_new_block >> m_old_cables >> m_new_cables;
 }
 
 RemoveNode::RemoveNode(const Model& p, const Process::ProcessModel& n)
@@ -184,6 +182,7 @@ RemoveNode::RemoveNode(const Model& p, const Process::ProcessModel& n)
 
 void RemoveNode::undo(const score::DocumentContext& ctx) const
 {
+  const Scenario::SoloMuteScope solos{ctx, &m_buses};
   DataStream::Deserializer s{m_block};
   auto& proc = m_path.find(ctx);
 

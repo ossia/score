@@ -85,6 +85,7 @@ public:
 
   void undo(const score::DocumentContext& ctx) const override
   {
+    const SoloMuteScope solos{ctx};
     auto& scenar = m_path.find(ctx);
 
     updateDuration(scenar, m_oldDate, [&](Process::ProcessModel& p, const TimeVal& v) {

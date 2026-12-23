@@ -82,6 +82,8 @@ IntervalComponentBase::IntervalComponentBase(
   if(score_cst.graphal())
     return;
 
+  ctx.doc.model<Scenario::ScenarioDocumentModel>().silenceRestored(score_cst);
+
   con(interval().duration, &Scenario::IntervalDurations::speedChanged, this,
       [&](double sp) {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
