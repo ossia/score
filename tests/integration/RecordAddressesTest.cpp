@@ -13,129 +13,127 @@
 //  - as messages: a scenario whose states send the values in order;
 //  - undo removes the box, redo puts it back; undo is off while recording.
 
+#include "../unit/FakeDeviceProtocol.hpp"
+
 #include <score/widgets/IntSlider.hpp>
+
 #include <State/Address.hpp>
+#include <State/Expression.hpp>
 
 #include <Device/Address/AddressSettings.hpp>
 #include <Device/Node/DeviceNode.hpp>
 #include <Device/Protocol/DeviceInterface.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
 
-#include <Explorer/Commands/Add/LoadDevice.hpp>
-#include <Explorer/DeviceList.hpp>
-#include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
-#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
-
-#include <Process/Process.hpp>
+#include <Process/Commands/EditPort.hpp>
+#include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Dataflow/PortFactory.hpp>
+#include <Process/DocumentPlugin.hpp>
+#include <Process/Execution/PortTap.hpp>
+#include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LiveTake.hpp>
+#include <Process/Process.hpp>
+#include <Process/ProcessContext.hpp>
 #include <Process/State/MessageNode.hpp>
 
 #include <Curve/Settings/CurveSettingsModel.hpp>
 
-#include <Scenario/Document/Event/EventModel.hpp>
-#include <Scenario/Document/Interval/IntervalModel.hpp>
-#include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
-#include <Scenario/Document/State/StateModel.hpp>
-#include <Scenario/Palette/ScenarioPoint.hpp>
-#include <Scenario/Process/ScenarioModel.hpp>
-#include <Scenario/Process/Algorithms/Accessors.hpp>
-#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
-
-#include <Automation/AutomationModel.hpp>
-#include <Engine/ApplicationPlugin.hpp>
-#include <Media/Commands/ChangeAudioFile.hpp>
-#include <Media/Sound/SoundModel.hpp>
-#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
-#include <Midi/MidiProcess.hpp>
-#include <libremidi/reader.hpp>
-#include <Patternist/PatternModel.hpp>
-#include <Midi/MidiNote.hpp>
-#include <Protocols/MIDI/MIDIProtocolFactory.hpp>
-#include <Protocols/MIDI/MIDISpecificSettings.hpp>
-#include <QProcess>
-#include <libremidi/libremidi.hpp>
-#include <optional>
-#include <QStandardPaths>
-#include <ossia/audio/audio_parameter.hpp>
-#include <ossia/dataflow/graph_edge.hpp>
-#include <Audio/Settings/Model.hpp>
-#include <Scenario/Commands/CommandAPI.hpp>
-#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
-#include <score/model/EntitySerialization.hpp>
-
-#include <catch2/catch_approx.hpp>
-#include <dr_wav.h>
-#include <Execution/DocumentPlugin.hpp>
-#include <Execution/ExecutionController.hpp>
-#include <Recording/ApplicationPlugin.hpp>
-#include <Recording/Session/RecordMenus.hpp>
-#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
-#include <Scenario/Execution/ScenarioExecution.hpp>
-#include <functional>
-#include <Recording/Record/RecordTools.hpp>
-#include <Recording/Engine/Metronome.hpp>
-#include <ossia/dataflow/graph/graph_interface.hpp>
-#include <Recording/Settings/RecordingSettings.hpp>
-#include <QDir>
-#include <QMainWindow>
-#include <QStatusTipEvent>
-#include <QPainter>
-#include <Process/Dataflow/PortContextMenu.hpp>
-#include <Explorer/Explorer/ExplorerMenuFactory.hpp>
+#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 #include <Explorer/Explorer/DeviceExplorerView.hpp>
-#include <Process/Dataflow/Port.hpp>
-#include <Process/Execution/PortTap.hpp>
-#include <Process/Commands/EditPort.hpp>
-#include <Process/Focus/FocusDispatcher.hpp>
-#include <Process/Dataflow/PortFactory.hpp>
-#include <Process/DocumentPlugin.hpp>
-#include <Process/Commands/Properties.hpp>
-#include <Process/ProcessContext.hpp>
-#include <score/selection/SelectionDispatcher.hpp>
-#include <QItemSelectionModel>
-#include <QMenu>
-#include <Media/Metro/MetroNode.hpp>
+#include <Explorer/Explorer/ExplorerMenuFactory.hpp>
+
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Execution/ScenarioExecution.hpp>
+#include <Scenario/Palette/ScenarioPoint.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <Audio/Settings/Model.hpp>
+#include <Automation/AutomationModel.hpp>
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
 #include <Media/Metro/MetroModel.hpp>
-#include <State/Expression.hpp>
+#include <Media/Metro/MetroNode.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Midi/MidiNote.hpp>
+#include <Midi/MidiProcess.hpp>
+#include <Protocols/MIDI/MIDIProtocolFactory.hpp>
+#include <Protocols/MIDI/MIDISpecificSettings.hpp>
 #include <Protocols/OSC/OSCSpecificSettings.hpp>
-#include <Device/Protocol/ProtocolList.hpp>
+#include <Recording/ApplicationPlugin.hpp>
+#include <Recording/Engine/Metronome.hpp>
+#include <Recording/Record/RecordTools.hpp>
 #include <Recording/Session/RecordMenus.hpp>
-#include <QMenu>
-#include <QUdpSocket>
-#include <QToolButton>
-#include <QSpinBox>
-#include <QFocusEvent>
-#include <QWidgetAction>
-#include <cstring>
-#include <QSlider>
-#include <QWidgetAction>
 #include <Recording/Session/RecordSession.hpp>
+#include <Recording/Settings/RecordingSettings.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/model/EntitySerialization.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/dataflow/graph/graph_interface.hpp>
+#include <ossia/dataflow/graph_edge.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/device.hpp>
-#include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
+#include <ossia/network/common/destination_qualifiers.hpp>
 
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFocusEvent>
+#include <QItemSelectionModel>
+#include <QMainWindow>
+#include <QMenu>
+#include <QPainter>
 #include <QPointer>
+#include <QProcess>
+#include <QSlider>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QStatusTipEvent>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QUdpSocket>
+#include <QWidgetAction>
 
+#include <Patternist/PatternModel.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-
+#include <libremidi/libremidi.hpp>
+#include <libremidi/reader.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 #include <score_test/Recording.hpp>
 
-#include "../unit/FakeDeviceProtocol.hpp"
+#include <dr_wav.h>
+
+#include <cstring>
+#include <functional>
+#include <optional>
 
 namespace
 {
@@ -3211,13 +3209,13 @@ TEST_CASE("Record now from a port's menu while playing records at once", "[recor
       Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
       auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
       auto& box = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.1});
+      // ChangeAudioFile also resizes a single-process interval to the file.
+      // Load the one-second loop into the eight-second box instead.
       sound = m.createProcessInNewSlot(
-          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
-      // A file, looping: as in a document
-      m.submit(new Media::ChangeAudioFile{
-          static_cast<Media::Sound::ProcessModel&>(*sound),
-          file,
-          doc->context()});
+          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), file);
+      REQUIRE(sound);
+      REQUIRE(box.duration.defaultDuration() == TimeVal::fromMsecs(8000));
+      REQUIRE(sound->loopDuration() == TimeVal::fromMsecs(1000));
       m.submit(new Process::SetLoop{*sound, true});
       m.commit();
     }
@@ -3246,13 +3244,15 @@ TEST_CASE("Record now from a port's menu while playing records at once", "[recor
     const double asked = box_date();
     REQUIRE(press(menu, "Record", "rec-start-now"));
     REQUIRE(plug.session());
-    auto* session = plug.session();
+    const QPointer<Recording::RecordSession> session{plug.session()};
     // At once: no wait for a bar or a first value
-    CHECK(spin_until([&] { return session->running() && !session->waiting(); }, 300));
+    REQUIRE(spin_until(
+        [&] { return session && session->running() && !session->waiting(); }, 300));
     spin(1000);
+    REQUIRE(session);
     bool finished = false;
     std::vector<Recording::RecordSession::Take> takes;
-    QObject::connect(session, &Recording::RecordSession::finished, [&] {
+    QObject::connect(session.data(), &Recording::RecordSession::finished, [&] {
       takes = session->takes();
       finished = true;
     });
@@ -3262,6 +3262,11 @@ TEST_CASE("Record now from a port's menu while playing records at once", "[recor
     spin(300);
     // Its take starts where the entry was chosen, within a buffer or two
     REQUIRE(takes.size() == 1);
+    int channels{};
+    const auto samples = score::test::read_wav(takes[0].file, channels);
+    REQUIRE(channels > 0);
+    REQUIRE(samples.size() > std::size_t(rate / 2) * channels);
+    CHECK(ossia::any_of(samples, [](float s) { return s > 0.001f; }));
     const double started = double(takes[0].startDate);
     INFO("asked at " << asked / 705600000. << " s, started at " << started / 705600000. << " s");
     CHECK(std::abs(started - asked) < 0.1 * 705600000.);

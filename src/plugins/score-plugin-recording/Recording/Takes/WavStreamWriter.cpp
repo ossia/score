@@ -1,5 +1,7 @@
 #include "WavStreamWriter.hpp"
 
+#include <ossia/audio/write_loop_wav.hpp>
+
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -277,7 +279,8 @@ bool WavStreamWriter::close()
     put32(acid + 8, m_acid.loop ? 0x04u : 0x01u); // stretches, or one shot
     put16(acid + 12, 60);
     put16(acid + 14, 0x8000);
-    put32(acid + 20, uint32_t(std::max(0., std::round(m_acid.beats))));
+    put32(
+        acid + 20, ossia::wav_acid_beats(m_frames, m_rate, m_acid.tempo, m_acid.beats));
     put16(acid + 24, uint16_t(m_acid.denominator));
     put16(acid + 26, uint16_t(m_acid.numerator));
     const float tempo = float(m_acid.tempo);
