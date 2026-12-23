@@ -98,6 +98,41 @@ public:
   ossia::hash_map<uint32_t, Process::ControlOutlet*> control_out_map;
   //! lv2:sampleRate ports: their controls hold a fraction of the sample rate
   ossia::hash_set<uint32_t> sample_rate_ports;
+  //! pprops:trigger ports: their controls have no value to show or to save
+  ossia::hash_set<uint32_t> trigger_ports;
+
+  //! The control of a parameter the plug-in declares patch:writable
+  struct PatchControl
+  {
+    Process::ControlInlet* inlet{};
+    //! What the plug-in has, as far as is known: from the state it was given,
+    //! what it said, or what it has run with. A path is an absolute one.
+    std::optional<ossia::value> in_plugin;
+    std::string uri;
+    patch_type type{};
+    //! It had a value once: what the control has is meant for it since, the
+    //! default included
+    bool known{};
+  };
+  //! In the order of LV2Data::patch_parameters
+  std::vector<PatchControl> patch_controls;
+
+  //! The value of a parameter as the plug-in gets it: the file a path names,
+  //! which in score may be relative to the document or the library
+  std::optional<ossia::value> patchToPlugin(const PatchControl& c) const;
+
+  //! The controls follow the parameters that a state given to the plug-in sets
+  void readPatchState(const LilvState* state);
+  //! What the plug-in said while it runs is shown by the controls. It is an edit
+  //! of the document only while the UI of the plug-in is open, as what that UI
+  //! does to the control ports.
+  void readPatchFeedback();
+  bool readingPatchFeedback() const noexcept { return m_readingFeedback; }
+  //! Whether the value of the control is one to give to the plug-in. One left
+  //! as it was made says nothing of a parameter nothing is known of.
+  bool isPatchValueSet(const PatchControl& c) const;
+  //! A preset was loaded in the instance: what it has is in patch_controls
+  void patchStateLoaded() E_SIGNAL(SCORE_PLUGIN_LV2_EXPORT, patchStateLoaded)
 
   //! A control value as the plug-in, its UI and its state have it
   float toPlugin(uint32_t port_index, float v) const noexcept;
@@ -105,6 +140,9 @@ public:
 
 private:
   void reload();
+  void makePatchControls(const LV2Data& data);
+  void setPatchValue(PatchControl& c, const ossia::value& absolute);
+  bool m_readingFeedback{};
   QString m_effectPath;
   void readPlugin();
 
@@ -132,6 +170,11 @@ private:
   std::size_t m_pool_max_requested{};
 
   void growVoicePoolTick();
+
+  //! The inlet of a patch:writable parameter, before the node runs
+  template <typename Node>
+  void setupPatchInlet(Node& node, std::size_t k, ossia::inlet_ptr inl);
+  void syncPatches();
 };
 }
 

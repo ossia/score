@@ -11,7 +11,9 @@
 
 #include <score/tools/Debug.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/thread.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <QApplication>
 #include <QDebug>
@@ -25,8 +27,10 @@
 #include <lilv/lilv.h>
 #include <lilv/lilvmm.hpp>
 
-#include <algorithm>
 #include <cmath>
+
+#include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <iostream>
 
@@ -453,6 +457,15 @@ void LV2::GlobalContext::mapHostUrids()
   host.atom_Double_id = map.map(map.handle, LV2_ATOM__Double);
   host.atom_Int_id = map.map(map.handle, LV2_ATOM__Int);
   host.atom_Long_id = map.map(map.handle, LV2_ATOM__Long);
+  host.atom_Bool_id = map.map(map.handle, LV2_ATOM__Bool);
+  host.atom_String_id = map.map(map.handle, LV2_ATOM__String);
+  host.atom_Path_id = map.map(map.handle, LV2_ATOM__Path);
+  host.atom_URID_id = map.map(map.handle, LV2_ATOM__URID);
+  host.atom_Blank_id = map.map(map.handle, LV2_ATOM__Blank);
+
+  host.patch_Set_id = map.map(map.handle, LV2_PATCH__Set);
+  host.patch_property_id = map.map(map.handle, LV2_PATCH__property);
+  host.patch_value_id = map.map(map.handle, LV2_PATCH__value);
 }
 
 LV2Data::LV2Data(HostContext& h, EffectContext& ctx)
@@ -586,13 +599,396 @@ LV2Data::LV2Data(HostContext& h, EffectContext& ctx)
       debug_port();
     }
   }
+
+  readPatchParameters();
+}
+
+namespace
+{
+struct NodesDeleter
+{
+  void operator()(LilvNodes* n) const noexcept { lilv_nodes_free(n); }
+};
+struct NodeDeleter
+{
+  void operator()(LilvNode* n) const noexcept { lilv_node_free(n); }
+};
+using NodesPtr = std::unique_ptr<LilvNodes, NodesDeleter>;
+using NodePtr = std::unique_ptr<LilvNode, NodeDeleter>;
+
+std::optional<patch_type> patchType(std::string_view range) noexcept
+{
+  static constexpr std::pair<std::string_view, patch_type> types[]{
+      {LV2_ATOM__Path, patch_type::Path},     {LV2_ATOM__String, patch_type::String},
+      {LV2_ATOM__Float, patch_type::Float},   {LV2_ATOM__Double, patch_type::Double},
+      {LV2_ATOM__Int, patch_type::Int},       {LV2_ATOM__Long, patch_type::Long},
+      {LV2_ATOM__Bool, patch_type::Bool},
+      // What the atom types are defined on, as in the example of patch:writable
+      {"http://www.w3.org/2001/XMLSchema#string", patch_type::String},
+      {"http://www.w3.org/2001/XMLSchema#float", patch_type::Float},
+      {"http://www.w3.org/2001/XMLSchema#double", patch_type::Double},
+      {"http://www.w3.org/2001/XMLSchema#int", patch_type::Int},
+      {"http://www.w3.org/2001/XMLSchema#long", patch_type::Long},
+      {"http://www.w3.org/2001/XMLSchema#boolean", patch_type::Bool}};
+  for(auto& [uri, type] : types)
+    if(uri == range)
+      return type;
+  return std::nullopt;
+}
+
+LV2_URID patchTypeUrid(const HostContext& h, patch_type t) noexcept
+{
+  switch(t)
+  {
+    case patch_type::Path:
+      return h.atom_Path_id;
+    case patch_type::String:
+      return h.atom_String_id;
+    case patch_type::Float:
+      return h.atom_Float_id;
+    case patch_type::Double:
+      return h.atom_Double_id;
+    case patch_type::Int:
+      return h.atom_Int_id;
+    case patch_type::Long:
+      return h.atom_Long_id;
+    case patch_type::Bool:
+      return h.atom_Bool_id;
+  }
+  return 0;
+}
+
+std::optional<double> node_number(const LilvNode* n)
+{
+  if(n && lilv_node_is_int(n))
+  {
+    // From the text: a float rounds the large ones, an int cuts the longer ones
+    const std::string_view str = lilv_node_as_string(n);
+    int64_t res{};
+    if(std::from_chars(str.data(), str.data() + str.size(), res).ec == std::errc{})
+      return double(res);
+  }
+  if(n && (lilv_node_is_float(n) || lilv_node_is_int(n)))
+    return lilv_node_as_float(n);
+  if(n && lilv_node_is_bool(n))
+    return lilv_node_as_bool(n) ? 1. : 0.;
+  return std::nullopt;
+}
+
+//! The bundles score loads one by one do not bring the ontology of the units
+//! along: the symbols of the standard ones are here.
+QString unitSuffix(HostContext& h, const LilvNode* unit)
+{
+  if(!unit)
+    return {};
+
+  if(lilv_node_is_uri(unit))
+  {
+    static constexpr std::string_view ns = LV2_UNITS_PREFIX;
+    std::string_view uri = lilv_node_as_uri(unit);
+    if(uri.starts_with(ns))
+    {
+      uri.remove_prefix(ns.size());
+      struct known
+      {
+        std::string_view name;
+        const char* suffix;
+      };
+      static const known units[]{
+          {"db", " dB"},      {"hz", " Hz"},        {"ms", " ms"},
+          {"s", " s"},        {"bpm", " BPM"},      {"degree", "\u00b0"},
+          {"m", " m"},        {"cm", " cm"},        {"mm", " mm"},
+          {"km", " km"},      {"cent", " ct"},      {"semitone12TET", " st"},
+          {"oct", " oct"},    {"pc", "%"},          {"khz", " kHz"},
+          {"mhz", " MHz"},    {"min", " min"},      {"bar", " bars"},
+          {"beat", " beats"}, {"frame", " frames"}, {"inch", " in"},
+          {"mile", " mi"}};
+      for(auto& u : units)
+        if(u.name == uri)
+          return QString::fromUtf8(u.suffix);
+      return {};
+    }
+  }
+
+  // One of the plug-in's own
+  if(lilv_node_is_uri(unit) || lilv_node_is_blank(unit))
+  {
+    NodePtr symbol{lilv_world_get(h.world.me, unit, h.units_symbol.me, nullptr)};
+    if(symbol && lilv_node_is_string(symbol.get()))
+      if(auto s = QString::fromUtf8(lilv_node_as_string(symbol.get())); !s.isEmpty())
+        return QLatin1Char(' ') + s;
+  }
+  return {};
+}
+}
+
+std::optional<ossia::value> patchValue(patch_type t, const ossia::value& v)
+{
+  if(t == patch_type::Path || t == patch_type::String)
+  {
+    if(auto* s = v.target<std::string>())
+      return *s;
+    return std::nullopt;
+  }
+
+  double num{};
+  if(auto* f = v.target<float>())
+    num = *f;
+  else if(auto* i = v.target<int>())
+    num = *i;
+  else if(auto* b = v.target<bool>())
+    num = *b ? 1. : 0.;
+  else
+    return std::nullopt;
+  if(ossia::safe_isnan(num))
+    return std::nullopt;
+
+  switch(t)
+  {
+    case patch_type::Bool:
+      return num != 0.;
+    case patch_type::Int:
+    case patch_type::Long:
+      return int(std::clamp(std::round(num), -2147483648., 2147483647.));
+    default:
+      return float(num);
+  }
+}
+
+std::optional<ossia::value> patchValue(patch_type t, const void* body, uint32_t size)
+{
+  const auto as = [&]<typename T>(T res) -> std::optional<T> {
+    if(size < sizeof(T))
+      return std::nullopt;
+    std::memcpy(&res, body, sizeof(T));
+    return res;
+  };
+  switch(t)
+  {
+    case patch_type::Path:
+    case patch_type::String: {
+      auto* str = static_cast<const char*>(body);
+      return std::string(str, std::find(str, str + size, '\0'));
+    }
+    case patch_type::Float:
+      if(auto v = as(float{}))
+        return *v;
+      break;
+    case patch_type::Double:
+      if(auto v = as(double{}))
+        return float(*v);
+      break;
+    case patch_type::Int:
+      if(auto v = as(int32_t{}))
+        return int(*v);
+      break;
+    case patch_type::Long:
+      if(auto v = as(int64_t{}))
+        return int(std::clamp<int64_t>(*v, INT32_MIN, INT32_MAX));
+      break;
+    case patch_type::Bool:
+      if(auto v = as(int32_t{}))
+        return *v != 0;
+      break;
+  }
+  return std::nullopt;
+}
+
+namespace
+{
+//! lilv has no way to list what a state holds, but hands all of it to the
+//! restore() of a plug-in: this is one that only looks.
+struct StateReader
+{
+  const HostContext& host;
+  const std::vector<PatchParameter>& params;
+  const std::function<void(std::size_t, ossia::value)>& f;
+
+  static LV2_State_Status restore(
+      LV2_Handle self, LV2_State_Retrieve_Function retrieve, LV2_State_Handle state,
+      uint32_t, const LV2_Feature* const* features)
+  {
+    static_cast<StateReader*>(self)->read(retrieve, state, features);
+    return LV2_STATE_SUCCESS;
+  }
+
+  void read(
+      LV2_State_Retrieve_Function retrieve, LV2_State_Handle state,
+      const LV2_Feature* const* features) const
+  {
+    const LV2_State_Map_Path* map{};
+    const LV2_State_Free_Path* free_path{};
+    for(auto it = features; it && *it; ++it)
+    {
+      if(!std::strcmp((*it)->URI, LV2_STATE__mapPath))
+        map = static_cast<const LV2_State_Map_Path*>((*it)->data);
+      else if(!std::strcmp((*it)->URI, LV2_STATE__freePath))
+        free_path = static_cast<const LV2_State_Free_Path*>((*it)->data);
+    }
+
+    for(std::size_t i = 0; i < params.size(); i++)
+    {
+      auto& p = params[i];
+      std::size_t size{};
+      uint32_t type{}, flags{};
+      const void* body = retrieve(state, p.key, &size, &type, &flags);
+      const bool text = p.type == patch_type::Path || p.type == patch_type::String;
+      if(!body
+         || !(type == p.atom_type
+              || (text && (type == host.atom_Path_id || type == host.atom_String_id))))
+        continue;
+
+      auto v = patchValue(p.type, body, size);
+      if(!v)
+        continue;
+      if(p.type == patch_type::Path && map && map->absolute_path)
+      {
+        auto& path = *v->target<std::string>();
+        if(char* abs = path.empty() ? nullptr
+                                    : map->absolute_path(map->handle, path.c_str()))
+        {
+          path = abs;
+          if(free_path && free_path->free_path)
+            free_path->free_path(free_path->handle, abs);
+          else
+            lilv_free(abs);
+        }
+      }
+      f(i, std::move(*v));
+    }
+  }
+};
+}
+
+void readStateParameters(
+    const LilvState* state, const HostContext& host,
+    const std::vector<PatchParameter>& params,
+    const std::function<void(std::size_t, ossia::value)>& f)
+{
+  if(!state || params.empty())
+    return;
+
+  static const LV2_State_Interface iface{nullptr, &StateReader::restore};
+  static const LV2_Descriptor descriptor{
+      "urn:ossia:lv2:state-reader",
+      nullptr,
+      nullptr,
+      nullptr,
+      nullptr,
+      nullptr,
+      nullptr,
+      [](const char* uri) -> const void* {
+    return std::strcmp(uri, LV2_STATE__interface) ? nullptr : &iface;
+  }};
+  StateReader reader{host, params, f};
+  LilvInstance instance{&descriptor, &reader, nullptr};
+  lilv_state_restore(state, &instance, nullptr, nullptr, 0, nullptr);
+}
+
+void LV2Data::readPatchParameters()
+{
+  auto* world = host.world.me;
+  auto* plugin = effect.plugin.me;
+  if(!host.global)
+    return;
+
+  NodesPtr writable{lilv_plugin_get_value(plugin, host.patch_writable.me)};
+  if(!writable || lilv_nodes_size(writable.get()) == 0)
+    return;
+
+  // The input designated for control, else the first that takes patch:Message
+  if(auto* port = lilv_plugin_get_port_by_designation(
+         plugin, host.input_class.me, host.control_designation.me);
+     port && lilv_port_is_a(plugin, port, host.atom_class.me))
+    patch_port = lilv_port_get_index(plugin, port);
+  const auto takes_messages = [&](int port) {
+    return lilv_port_supports_event(
+        plugin, lilv_plugin_get_port_by_index(plugin, port), host.patch_Message.me);
+  };
+  if(patch_port < 0 || !takes_messages(patch_port))
+  {
+    if(auto it = ossia::find_if(atom_in_ports, takes_messages); it != atom_in_ports.end())
+      patch_port = *it;
+    else if(auto it = ossia::find_if(midi_in_ports, takes_messages);
+            it != midi_in_ports.end())
+      patch_port = *it;
+  }
+  if(patch_port < 0)
+    return;
+
+  auto& map = host.global->map;
+  patch_parameters.reserve(lilv_nodes_size(writable.get()));
+  LILV_FOREACH(nodes, it, writable.get())
+  {
+    const LilvNode* node = lilv_nodes_get(writable.get(), it);
+    if(!lilv_node_is_uri(node))
+      continue;
+    NodePtr range{lilv_world_get(world, node, host.rdfs_range.me, nullptr)};
+    if(!range || !lilv_node_is_uri(range.get()))
+      continue;
+    const auto type = patchType(lilv_node_as_uri(range.get()));
+    if(!type)
+      continue;
+
+    PatchParameter p;
+    p.uri = lilv_node_as_uri(node);
+    p.key = map.map(map.handle, p.uri.c_str());
+    p.type = *type;
+    p.atom_type = patchTypeUrid(host, *type);
+
+    if(NodePtr n{lilv_world_get(world, node, host.rdfs_label.me, nullptr)})
+      p.name = QString::fromUtf8(lilv_node_as_string(n.get()));
+    if(p.name.isEmpty())
+      p.name = QString::fromStdString(p.uri.substr(p.uri.find_last_of("#/:") + 1));
+
+    if(NodePtr n{lilv_world_get(world, node, host.mod_fileTypes.me, nullptr)})
+      p.file_types = QString::fromUtf8(lilv_node_as_string(n.get()));
+    p.minimum = node_number(
+        NodePtr{lilv_world_get(world, node, host.lv2_minimum.me, nullptr)}.get());
+    p.maximum = node_number(
+        NodePtr{lilv_world_get(world, node, host.lv2_maximum.me, nullptr)}.get());
+    if(NodePtr n{lilv_world_get(world, node, host.lv2_default.me, nullptr)})
+    {
+      p.init = node_number(n.get());
+      if(lilv_node_is_string(n.get()))
+        p.init_text = lilv_node_as_string(n.get());
+    }
+    p.not_on_gui = lilv_world_ask(
+        world, node, host.port_property.me, host.notOnGUI_property.me);
+    patch_parameters.push_back(std::move(p));
+  }
+
+  // lilv gives them in no stable order
+  ossia::sort(
+      patch_parameters, [](const auto& a, const auto& b) { return a.uri < b.uri; });
+}
+
+bool LV2Data::hasProperty(int port_index, const Lilv::Node& property) const
+{
+  const LilvPort* port = lilv_plugin_get_port_by_index(effect.plugin.me, port_index);
+  return port && lilv_port_has_property(effect.plugin.me, port, property.me);
 }
 
 bool LV2Data::isSampleRatePort(int port_index) const
 {
+  return hasProperty(port_index, host.sampleRate_property);
+}
+
+QString LV2Data::portUnitSuffix(int port_index) const
+{
   const LilvPort* port = lilv_plugin_get_port_by_index(effect.plugin.me, port_index);
-  return port
-         && lilv_port_has_property(effect.plugin.me, port, host.sampleRate_property.me);
+  if(!port)
+    return {};
+  NodePtr unit{lilv_port_get(effect.plugin.me, port, host.units_unit.me)};
+  return unitSuffix(host, unit.get());
+}
+
+QString LV2Data::parameterUnitSuffix(const PatchParameter& p) const
+{
+  auto* world = host.world.me;
+  NodePtr node{lilv_new_uri(world, p.uri.c_str())};
+  NodePtr unit{lilv_world_get(world, node.get(), host.units_unit.me, nullptr)};
+  return unitSuffix(host, unit.get());
 }
 
 void LV2Data::portRanges(

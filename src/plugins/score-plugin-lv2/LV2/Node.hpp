@@ -1,22 +1,24 @@
 #pragma once
 #include <LV2/Context.hpp>
+#include <LV2/PatchMessage.hpp>
 #include <LV2/UiChannel.hpp>
 #include <LV2/lv2_atom_helpers.hpp>
 
 #include <ossia/dataflow/fx_node.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/fmt.hpp>
 #include <ossia/detail/lockfree_queue.hpp>
 #include <ossia/detail/pod_vector.hpp>
 #include <ossia/detail/small_vector.hpp>
 
-#include <libremidi/detail/conversion.hpp>
-
 #include <QCoreApplication>
 
+#include <libremidi/detail/conversion.hpp>
 #include <lilv/lilv.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -64,6 +66,11 @@ struct voice
   std::vector<TimePort> atom_timePosition_shared;
   std::vector<AtomBuffer> atom_timePosition_owned_buffers;
   std::vector<TimePort> atom_timePosition_owned;
+
+  //! By patch:writable parameter, the version the instance has been given, and
+  //! the one written for the coming run, 0 for none: it is given once that
+  //! run takes place.
+  std::vector<uint32_t> patch_given, patch_written;
 
   //! The worker interface of the instance, when it has a worker
   const LV2_Worker_Interface* worker{};
@@ -150,6 +157,8 @@ struct lv2_node final : public ossia::graph_node
   //! What a control value is multiplied by for the plug-in, by control index:
   //! the sample rate for a lv2:sampleRate port, 1 otherwise.
   ossia::float_vector fInScale, fOutScale;
+  //! pprops:trigger, by control index: on for the run its value comes in only
+  std::vector<uint8_t> fInTrigger;
   std::unique_ptr<uint8_t[]> timePositionBuffer{};
   //! The same position with a speed of 0: the transport is stopped.
   std::unique_ptr<uint8_t[]> stoppedPositionBuffer{};
@@ -189,6 +198,30 @@ struct lv2_node final : public ossia::graph_node
     std::unique_ptr<uint8_t[]> events;
   };
   std::vector<ui_input> m_uiInputs;
+  //! What the patch:writable parameters are set to, and which of m_uiInputs
+  //! is the port they go to
+  struct patch
+  {
+    patch_message message;
+    //! The sample of the tick it is set at
+    int64_t frame{};
+    //! The version the main thread knows
+    uint32_t told{};
+    UiChannel::patch_origin origin{UiChannel::given_to_plugin};
+  };
+  std::vector<patch> m_patches;
+  //! By frame
+  std::vector<uint32_t> m_patchOrder;
+  std::size_t m_patchInput{};
+  //! The plug-in has run with what is in the inlets up to this frame of the
+  //! buffer: all of it stays there for the next ticks of the same buffer
+  static constexpr int64_t no_frame = std::numeric_limits<int64_t>::min();
+  int64_t m_inletsUntil{no_frame};
+  //! Those the state of the other instances was made from had, by parameter
+  std::vector<std::optional<ossia::value>> m_stateValues;
+  //! Voice 0 is not the instance of the Model, see renew_primary_instance
+  bool m_renewed{};
+
   //! all_notes_off() was called: the next run turns off the notes of every
   //! channel, on the first MIDI input.
   bool m_notesOff{};
@@ -235,6 +268,8 @@ struct lv2_node final : public ossia::graph_node
       m_outlets.push_back(new ossia::value_outlet);
     for(std::size_t i = 0; i < control_in_size; i++)
       m_inlets.push_back(new ossia::value_inlet);
+    for(std::size_t i = 0; i < data.patch_parameters.size(); i++)
+      m_inlets.push_back(new ossia::value_inlet);
     for(std::size_t i = 0; i < control_out_size; i++)
       m_outlets.push_back(new ossia::value_outlet);
     for(std::size_t i = 0; i < data.cv_out_ports.size(); i++)
@@ -244,6 +279,10 @@ struct lv2_node final : public ossia::graph_node
     fInScale.resize(control_in_size);
     for(std::size_t i = 0; i < control_in_size; i++)
       fInScale[i] = data.isSampleRatePort(data.control_in_ports[i]) ? sampleRate : 1.f;
+    fInTrigger.resize(control_in_size);
+    for(std::size_t i = 0; i < control_in_size; i++)
+      fInTrigger[i]
+          = data.hasProperty(data.control_in_ports[i], data.host.trigger_property);
     fOutScale.resize(control_out_size);
     for(std::size_t i = 0; i < control_out_size; i++)
       fOutScale[i] = data.isSampleRatePort(data.control_out_ports[i]) ? sampleRate : 1.f;
@@ -267,6 +306,8 @@ struct lv2_node final : public ossia::graph_node
 
     // Snapshot so extras inherit loaded samples/models; ports seeded separately below
     LilvState* primary_state = (strat.voice_count > 1) ? snapshot_state_raw() : nullptr;
+    if(primary_state)
+      read_state_values(primary_state);
 
     // lv2_node is constructed on the main thread; LV2EffectComponent grows past this
     for(std::size_t i = 1; i < strat.voice_count; ++i)
@@ -298,7 +339,63 @@ struct lv2_node final : public ossia::graph_node
     for(int port : data.atom_in_ports)
       add_ui_input(port);
 
+    if(!data.patch_parameters.empty())
+    {
+      m_patchInput = std::distance(
+          m_uiInputs.begin(), ossia::find_if(m_uiInputs, [this](const auto& in) {
+        return in.port == data.patch_port;
+      }));
+      m_patches.reserve(data.patch_parameters.size());
+      m_patchOrder.reserve(data.patch_parameters.size());
+      const auto room = UiChannel::patch_room(data);
+      for(auto& p : data.patch_parameters)
+      {
+        m_patchOrder.push_back(m_patches.size());
+        m_patches.push_back({.message{data.host, p, room}});
+      }
+    }
+
     requested_voices.store(voices.size(), std::memory_order_relaxed);
+  }
+
+  // [main thread]
+  void read_state_values(const LilvState* state)
+  {
+    m_stateValues.clear();
+    m_stateValues.resize(data.patch_parameters.size());
+    readStateParameters(
+        state, data.host, data.patch_parameters,
+        [this](std::size_t i, ossia::value v) { m_stateValues[i] = std::move(v); });
+  }
+
+  //! [main thread] Before the node runs: the value of parameter `k`, and
+  //! whether the instance of the Model has it. The others have what the state
+  //! they were made with holds.
+  void init_patch(std::size_t k, const ossia::value& v, bool model_has_it)
+  {
+    auto& p = m_patches[k];
+    if(!p.message.set(v))
+      return;
+    const auto version = p.message.version();
+    const bool in_state = k < m_stateValues.size() && m_stateValues[k] == v;
+    for(std::size_t c = 0; c < voices.size(); c++)
+      if((c == 0 && !m_renewed) ? model_has_it : in_state)
+        voices[c]->patch_given[k] = version;
+    if(model_has_it)
+      p.told = version;
+  }
+
+  //! [audio thread] The state of voice 0, the instance of the Model, was
+  //! replaced: the value parameter `k` is to have, and whether that instance
+  //! has it now. The others were left as they are.
+  void sync_patch(std::size_t k, const ossia::value& v, bool has_it) noexcept
+  {
+    auto& p = m_patches[k];
+    p.message.set(v);
+    p.origin = UiChannel::given_to_plugin;
+    p.told = 0;
+    if(!voices.empty())
+      voices[0]->patch_given[k] = has_it ? p.message.version() : 0;
   }
 
   // [main thread]
@@ -362,11 +459,13 @@ struct lv2_node final : public ossia::graph_node
       {
         lilv_state_restore(
             state, handle->instance, nullptr, nullptr, LV2_STATE_IS_PORTABLE, nullptr);
+        read_state_values(state);
         lilv_state_free(state);
       }
     }
     data.effect.instance = handle->instance;
     data.effect.instance_holder = std::move(handle);
+    m_renewed = true;
   }
 
   // [main thread] null on failure; grower retries next tick
@@ -428,6 +527,9 @@ struct lv2_node final : public ossia::graph_node
     v.fInControls.resize(control_in_size);
     v.fOutControls.resize(control_out_size);
     v.fOtherControls.resize(other_size);
+
+    v.patch_given.resize(data.patch_parameters.size());
+    v.patch_written.resize(data.patch_parameters.size());
 
     v.fCVs.resize(cv_size);
     for(auto& cv : v.fCVs)
@@ -609,6 +711,141 @@ struct lv2_node final : public ossia::graph_node
     }
   }
 
+  void begin_execution() noexcept override { m_inletsUntil = no_frame; }
+
+  //! Where the values of this tick end. The last one of the buffer has the rest,
+  //! and so does one of no frame, which may be alone: nothing runs then, the
+  //! parameters keep what they are given for the next.
+  int64_t inlets_end() const noexcept
+  {
+    const int64_t end = m_span.start + m_span.samples;
+    return m_span.samples == 0 || end >= m_span.size
+               ? std::numeric_limits<int64_t>::max()
+               : end;
+  }
+
+  //! A value of an inlet is for this tick. The first one of the buffer has
+  //! those from before it, as what is changed by hand comes at 0.
+  bool in_tick(const ossia::timed_value& v) const noexcept
+  {
+    return v.timestamp >= m_inletsUntil && v.timestamp < inlets_end();
+  }
+
+  //! What came in the inlets of the patch:writable parameters: the last value
+  //! of the tick, at its sample.
+  void read_patch_inlets() noexcept
+  {
+    const std::size_t first = m_inlets.size() - m_patches.size();
+    for(std::size_t k = 0; k < m_patches.size(); k++)
+    {
+      auto& p = m_patches[k];
+      p.frame = 0;
+      const auto& in
+          = m_inlets[first + k]->template cast<ossia::value_port>().get_data();
+      const auto it = std::find_if(
+          in.rbegin(), in.rend(), [this](const auto& v) { return in_tick(v); });
+      if(it != in.rend() && p.message.set(it->value))
+      {
+        p.frame = tick_frame(it->timestamp);
+        p.origin = UiChannel::given_to_plugin;
+      }
+    }
+    if(m_patches.size() > 1)
+      ossia::sort(m_patchOrder, [this](uint32_t a, uint32_t b) {
+        return std::pair{m_patches[a].frame, a} < std::pair{m_patches[b].frame, b};
+      });
+  }
+
+  //! Port timestamps are relative to the buffer, the plug-in's to the tick:
+  //! as the VST3 host does, what falls outside it goes to its nearest end.
+  int64_t tick_frame(int64_t timestamp) const noexcept
+  {
+    return std::clamp<int64_t>(
+        timestamp - m_span.start, 0, m_span.samples > 0 ? m_span.samples - 1 : 0);
+  }
+
+  //! The parameters this instance does not have the value of, when `k` is the
+  //! input they go to: from the `next`th in time order, those up to sample
+  //! `until`. One that finds no room waits for the next run.
+  void write_patches(
+      voice& v, Iterator& it, std::size_t k, std::size_t& next,
+      int64_t until = std::numeric_limits<int64_t>::max()) noexcept
+  {
+    if(k != m_patchInput)
+      return;
+    for(; next < m_patches.size(); next++)
+    {
+      const auto i = m_patchOrder[next];
+      const auto& p = m_patches[i];
+      if(p.frame > until)
+        return;
+      const auto& msg = p.message;
+      v.patch_written[i] = 0;
+      if(msg.version() != v.patch_given[i]
+         && it.write(p.frame, 0, data.host.atom_object_id, msg.size(), msg.data()))
+        v.patch_written[i] = msg.version();
+    }
+  }
+
+  //! After a run: what was written has been given
+  void patches_given(voice& v) noexcept
+  {
+    for(std::size_t i = 0; i < m_patches.size(); i++)
+    {
+      const auto written = std::exchange(v.patch_written[i], 0);
+      if(v.ran && written != 0 && written == m_patches[i].message.version())
+        v.patch_given[i] = written;
+    }
+  }
+
+  //! The values voice 0 has that the main thread was not told. When it does not
+  //! read for a while and the queue is full, the last ones are told later.
+  void tell_patches() noexcept
+  {
+    if(!ui || voices.empty())
+      return;
+    for(std::size_t i = 0; i < m_patches.size(); i++)
+    {
+      auto& p = m_patches[i];
+      const auto& msg = p.message;
+      if(p.told != msg.version() && voices[0]->patch_given[i] == msg.version()
+         && ui->from_patch.try_write(i, p.origin, msg.value(), msg.value_size()))
+        p.told = msg.version();
+    }
+  }
+
+  //! What voice 0 says it has set its parameters to. An echo of what it was
+  //! given is no news. The other instances that run were given the same
+  //! messages, and did the same: they are not sent it back. Those of the
+  //! channels that are not there yet are, when they first run.
+  void read_patch_outputs() noexcept
+  {
+    if(m_patches.empty())
+      return;
+    for_each_ui_event([this](uint32_t, const LV2_Atom& atom) {
+      const auto set = patch_set::read(data.host, atom);
+      if(!set)
+        return;
+      for(std::size_t i = 0; i < m_patches.size(); i++)
+      {
+        auto& p = m_patches[i];
+        if(p.message.key() != set->key)
+          continue;
+        // Still waiting for room in the port: this is the value from before
+        const auto version = p.message.version();
+        if(const auto& v0 = *voices[0]; version != 0 && v0.patch_given[i] != version
+                                        && v0.patch_written[i] != version)
+          continue;
+        if(!p.message.set(data.host, *set->value))
+          continue;
+        p.origin = UiChannel::told_by_plugin;
+        for(auto& v : voices)
+          if(v->ran)
+            v->patch_given[i] = p.message.version();
+      }
+    });
+  }
+
   void clear_ui_messages() noexcept
   {
     for(auto& in : m_uiInputs)
@@ -749,6 +986,27 @@ struct lv2_node final : public ossia::graph_node
         val.v);
   }
 
+  //! A pprops:trigger port is at its default, but for the run it is triggered
+  //! in: by a bang, or by any value other than the default, which is what the
+  //! UI of a plug-in writes to it before it writes the default back.
+  template <typename Values>
+  float trigger_value(std::size_t i, const Values& in) const noexcept
+  {
+    const int port = data.control_in_ports[i];
+    const float off = fParamInit[port];
+    const float on = fParamMax[port] != off ? fParamMax[port] : fParamMin[port];
+    for(auto& v : in)
+    {
+      if(!in_tick(v))
+        continue;
+      if(v.value.template target<ossia::impulse>())
+        return on * fInScale[i];
+      if(const auto val = voice_control_value(v.value, 0); val && *val != off)
+        return *val * fInScale[i];
+    }
+    return off * fInScale[i];
+  }
+
   void preProcessVoice(voice& v, std::size_t voice_idx)
   {
     const std::size_t audio_in_size = data.audio_in_ports.size();
@@ -776,14 +1034,12 @@ struct lv2_node final : public ossia::graph_node
       if(i == 0)
         write_notes_off(it);
 
-      // Port timestamps are relative to the buffer, the plug-in's to the tick:
-      // as the VST3 host does, what falls outside it goes to its nearest end.
+      std::size_t next_patch = 0;
       auto& conv = v.midi_2to1[i];
       for(const libremidi::ump& msg : ossia_port.messages)
       {
-        const int64_t frame = std::clamp<int64_t>(
-            msg.timestamp - m_span.start, 0,
-            m_span.samples > 0 ? m_span.samples - 1 : 0);
+        const int64_t frame = tick_frame(msg.timestamp);
+        write_patches(v, it, i, next_patch, frame);
         conv.convert(
             msg.data, msg.size(), frame,
             [&](const unsigned char* midi1, std::size_t bytes, int64_t) {
@@ -792,6 +1048,7 @@ struct lv2_node final : public ossia::graph_node
           return stdx::error{};
         });
       }
+      write_patches(v, it, i, next_patch);
     }
 
     writeAtomIns(v);
@@ -808,6 +1065,11 @@ struct lv2_node final : public ossia::graph_node
       auto& in = m_inlets[control_start + i]
                      ->template cast<ossia::value_port>()
                      .get_data();
+      if(fInTrigger[i])
+      {
+        v.fInControls[i] = trigger_value(i, in);
+        continue;
+      }
       if(in.empty())
         continue;
       if(auto new_val = voice_control_value(in.back().value, voice_idx))
@@ -904,11 +1166,14 @@ struct lv2_node final : public ossia::graph_node
          }))
         writeTime(it);
       write_ui_messages(it, data.midi_in_ports.size() + i);
+      std::size_t next_patch = 0;
+      write_patches(v, it, data.midi_in_ports.size() + i, next_patch);
     }
   }
 
   void postProcessVoice(voice& v) noexcept
   {
+    patches_given(v);
     // Answers reach an instance that did not run this cycle too: in the
     // audio threading class, as work_response() is
     if(v.worker)
@@ -991,6 +1256,11 @@ struct lv2_node final : public ossia::graph_node
     for(auto& vp : voices)
     {
       auto& v = *vp;
+      // The last tick was the run of its triggers
+      for(std::size_t i = 0; i < fInTrigger.size(); i++)
+        if(fInTrigger[i])
+          v.fInControls[i] = fParamInit[data.control_in_ports[i]] * fInScale[i];
+
       for(std::size_t i = 0; i < v.midi_atom_ins.size(); i++)
       {
         auto& lv2_port = v.midi_atom_ins[i];
@@ -1002,6 +1272,8 @@ struct lv2_node final : public ossia::graph_node
         write_ui_messages(it, i);
         if(i == 0)
           write_notes_off(it);
+        std::size_t next_patch = 0;
+        write_patches(v, it, i, next_patch);
       }
       writeAtomIns(v);
       for(auto& [_, buf] : v.atom_timePosition_owned)
@@ -1055,6 +1327,7 @@ struct lv2_node final : public ossia::graph_node
 
     on_start();
     receive_ui_messages();
+    read_patch_inlets();
     for(std::size_t c = 0; c < voices.size(); ++c)
       preProcessVoice(*voices[c], c);
 
@@ -1075,10 +1348,14 @@ struct lv2_node final : public ossia::graph_node
 
     surfaceVoiceZeroOutputs(tk.physical_start(st.modelToSamples()));
     send_ui_messages();
+    read_patch_outputs();
     on_finished();
 
     for(auto& v : voices)
       postProcessVoice(*v);
+    tell_patches();
+    if(samples_valid)
+      m_inletsUntil = inlets_end();
     clear_ui_messages();
     m_sendStopped = false;
   }

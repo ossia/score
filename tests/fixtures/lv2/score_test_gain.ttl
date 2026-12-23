@@ -2,9 +2,16 @@
 @prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
 @prefix atom: <http://lv2plug.in/ns/ext/atom#> .
 @prefix midi: <http://lv2plug.in/ns/ext/midi#> .
+@prefix mod:  <http://moddevices.com/ns/mod#> .
+@prefix patch: <http://lv2plug.in/ns/ext/patch#> .
+@prefix pprops: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
 @prefix rsz:  <http://lv2plug.in/ns/ext/resize-port#> .
 @prefix time: <http://lv2plug.in/ns/ext/time#> .
 @prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
 @prefix urid: <http://lv2plug.in/ns/ext/urid#> .
 @prefix work: <http://lv2plug.in/ns/ext/worker#> .
 
@@ -430,4 +437,118 @@
         lv2:index 1 ;
         lv2:symbol "out" ;
         lv2:name "Out"
+    ] .
+
+# Its parameters are patch:writable, but "status", which it only tells.
+<urn:score:test:patch#file>
+    a lv2:Parameter ;
+    rdfs:label "Model (file)" ;
+    mod:fileTypes "nam,audioloop" ;
+    rdfs:range atom:Path .
+<urn:score:test:patch#text>
+    a lv2:Parameter ;
+    rdfs:label "Text" ;
+    rdfs:range atom:String .
+<urn:score:test:patch#amount>
+    a lv2:Parameter ;
+    rdfs:label "Amount" ;
+    lv2:default 0.5 ;
+    lv2:minimum 0.0 ;
+    lv2:maximum 1.0 ;
+    units:unit units:pc ;
+    rdfs:range atom:Float .
+<urn:score:test:patch#count>
+    a lv2:Parameter ;
+    rdfs:label "Count" ;
+    lv2:default 0 ;
+    lv2:minimum 0 ;
+    lv2:maximum 10 ;
+    rdfs:range xsd:int .
+<urn:score:test:patch#on>
+    a lv2:Parameter ;
+    rdfs:label "On" ;
+    rdfs:range atom:Bool .
+<urn:score:test:patch#secret>
+    a lv2:Parameter ;
+    rdfs:label "Secret" ;
+    lv2:default 2147483647 ;
+    lv2:minimum 16777217 ;
+    lv2:maximum 2147483647 ;
+    lv2:portProperty pprops:notOnGUI ;
+    rdfs:range atom:Int .
+<urn:score:test:patch#status>
+    a lv2:Parameter ;
+    rdfs:label "Status" ;
+    rdfs:range atom:String .
+
+<urn:score:test:patch>
+    a lv2:Plugin, lv2:UtilityPlugin ;
+    doap:name "Score Test Patch" ;
+    lv2:requiredFeature urid:map ;
+    lv2:extensionData state:interface ;
+    patch:writable <urn:score:test:patch#file> , <urn:score:test:patch#text> ,
+        <urn:score:test:patch#amount> , <urn:score:test:patch#count> ,
+        <urn:score:test:patch#on> , <urn:score:test:patch#secret> ;
+    patch:readable <urn:score:test:patch#status> ;
+    lv2:port [
+        a lv2:AudioPort, lv2:InputPort ;
+        lv2:index 0 ;
+        lv2:symbol "in" ;
+        lv2:name "In"
+    ] , [
+        a lv2:AudioPort, lv2:OutputPort ;
+        lv2:index 1 ;
+        lv2:symbol "out" ;
+        lv2:name "Out"
+    ] , [
+        a lv2:InputPort, atom:AtomPort ;
+        atom:bufferType atom:Sequence ;
+        atom:supports patch:Message ;
+        lv2:designation lv2:control ;
+        lv2:index 2 ;
+        lv2:symbol "control" ;
+        lv2:name "Control"
+    ] , [
+        a lv2:OutputPort, atom:AtomPort ;
+        atom:bufferType atom:Sequence ;
+        atom:supports patch:Message ;
+        lv2:index 3 ;
+        lv2:symbol "notify" ;
+        lv2:name "Notify"
+    ] , [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:symbol "fire" ;
+        lv2:name "Fire" ;
+        lv2:portProperty lv2:toggled , pprops:trigger ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1
+    ] , [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:symbol "level" ;
+        lv2:name "Level" ;
+        units:unit units:db ;
+        lv2:default 0.0 ;
+        lv2:minimum -60.0 ;
+        lv2:maximum 12.0
+    ] , [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:symbol "hidden" ;
+        lv2:name "Hidden" ;
+        lv2:portProperty pprops:notOnGUI ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0
+    ] , [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:symbol "custom" ;
+        lv2:name "Custom" ;
+        units:unit [ a units:Unit ; units:symbol "furlong" ; units:render "%f furlong" ] ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0
     ] .
