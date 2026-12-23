@@ -315,6 +315,18 @@ function(setup_score_plugin PluginName)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/"
   )
 
+  # Allocate through score's allocator (score/tools/AllocatorABI.hpp). Per
+  # loadable target, not an interface source: the add-on's own static helper
+  # libraries would otherwise each define malloc.
+  get_target_property(_score_plugin_type ${PluginName} TYPE)
+  if(_score_plugin_type MATCHES "MODULE_LIBRARY|SHARED_LIBRARY"
+     AND EXISTS "${SCORE_SDK}/lib/cmake/score/score_alloc_shim.cpp")
+    target_sources(${PluginName} PRIVATE "${SCORE_SDK}/lib/cmake/score/score_alloc_shim.cpp")
+    set_source_files_properties("${SCORE_SDK}/lib/cmake/score/score_alloc_shim.cpp" PROPERTIES
+      SKIP_UNITY_BUILD_INCLUSION ON
+      SKIP_PRECOMPILE_HEADERS ON)
+  endif()
+
   if(APPLE)
     set_target_properties(${PluginName} PROPERTIES
       SUFFIX .dylib

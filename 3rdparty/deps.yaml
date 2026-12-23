@@ -141,7 +141,7 @@ deps:
 
   - name: snmalloc
     upstream: microsoft/snmalloc
-    upstream_version: "0.7.4"
+    upstream_sha: "28004f0ef67a"
 
   - name: vcglib
     upstream: cnr-isti-vclab/vcglib

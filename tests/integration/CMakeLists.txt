@@ -2548,6 +2548,38 @@ if(TARGET score AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN
   endif()
 endif()
 
+# SCORE_ALLOCATOR=snmalloc: no allocator symbol in the dynamic symbol table,
+# or shared libraries and RTLD_DEEPBIND plug-ins would mix it with glibc's.
+# The static C++ runtime the executable exports (JIT, Faust) is versioned
+# under score's own node: unversioned, a plug-in's GLIBCXX_* references would
+# bind to it and grow its strings with score's hidden allocator.
+if(TARGET score AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND NOT APPLE AND NOT WIN32)
+  add_test(NAME test_app_allocator_is_local
+    COMMAND sh -c "syms=$(nm -D --defined-only \"$1\" | awk '{print $NF}'); n=$(echo \"$syms\" | sed 's/@.*//' | grep -cxE 'malloc|free|calloc|realloc|reallocarray|reallocarr|memalign|aligned_alloc|posix_memalign|valloc|pvalloc|malloc_usable_size|malloc_good_size|free_sized|free_aligned_sized|cfree|__malloc_end_pointer|__(malloc|free|realloc|memalign)_hook|_Zn[wa]m.*|_Zd[la]Pv.*'); r=$(echo \"$syms\" | grep -v @ | grep -cE '^_Z(N|NK|T[ISV]N?)?S[tsaiod]'); echo \"exported allocator symbols: $n, unversioned C++ runtime symbols: $r\"; test \"$n\" -eq 0 && test \"$r\" -eq 0" _ $<TARGET_FILE:score>)
+endif()
+
+# macOS: the C malloc family stays in the executable, and all 20 operator
+# new/delete are exported for dyld to bind every image to them; -dead_strip
+# would otherwise drop those the executable does not call itself.
+if(TARGET score AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND APPLE)
+  add_test(NAME test_app_allocator_is_local
+    COMMAND sh -c "syms=$(nm -gU \"$1\" | awk '{print $NF}'); c=$(echo \"$syms\" | grep -cxE '_(malloc|free|calloc|realloc|reallocf|reallocarray|reallocarr|memalign|aligned_alloc|posix_memalign|valloc|pvalloc|malloc_size|malloc_usable_size|malloc_good_size|free_sized|free_aligned_sized|cfree|__malloc_end_pointer)'); n=$(echo \"$syms\" | grep -cxE '__Zn[wa]m.*|__Zd[la]Pv.*'); echo \"exported C allocator symbols: $c, operator new/delete: $n\"; test \"$c\" -eq 0 && test \"$n\" -eq 20" _ $<TARGET_FILE:score>)
+endif()
+
+if(TARGET score AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND WIN32)
+  _score_mingw_target_runtime_dir(_score_rt)
+  get_filename_component(_score_llvm_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  find_program(SCORE_LLVM_READOBJ llvm-readobj HINTS "${_score_llvm_bin}")
+  if(SCORE_LLVM_READOBJ)
+    add_test(NAME test_app_allocator_is_local
+      COMMAND "${CMAKE_COMMAND}"
+        "-DEXE=$<TARGET_FILE:score>" "-DDLL=$<TARGET_FILE:score_alloc>"
+        "-DLIBCXX=${_score_rt}/libc++.dll"
+        "-DREADOBJ=${SCORE_LLVM_READOBJ}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/AllocatorExportsWindows.cmake")
+  endif()
+endif()
+
 # Neither liblsl's C API nor its bundled Asio / pugixml / loguru (renamed lsl_asio / lsl_pugi / lsl_loguru) leave the app.
 if(TARGET score AND TARGET score_addon_lsl AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
   add_test(NAME test_app_hides_lsl_symbols

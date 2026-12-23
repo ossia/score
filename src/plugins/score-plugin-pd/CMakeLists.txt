@@ -17,6 +17,12 @@ if(WIN32)
     set(PD_DEFINE_EXTERN extern CACHE INTERNAL "")
 endif()
 set(CMAKE_C_VISIBILITY_PRESET "hidden")
+# Externals free() and realloc() getbytes() memory with the C library's
+# allocator: with SCORE_ALLOCATOR=snmalloc libpd is inside the executable, so
+# getbytes() must allocate with that one (pure-data's m_memory.c).
+if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+  set(PD_SYSTEM_ALLOCATOR ON CACHE INTERNAL "")
+endif()
 
 include("${3RDPARTY_FOLDER}/libpd.cmake")
 
@@ -77,3 +83,22 @@ setup_score_plugin(${PROJECT_NAME})
 
 
 # setup_score_tests(Tests)
+
+# Pd externals free() and realloc() memory from getbytes(); with
+# SCORE_ALLOCATOR=snmalloc libpd is inside the executable, and getbytes()
+# must still allocate with the C library's allocator.
+if(SCORE_TESTING AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND TARGET libpd_static)
+  add_library(score_test_pd_external MODULE Tests/PdExternalFixture.c)
+  set_target_properties(score_test_pd_external PROPERTIES FOLDER "Tests")
+  score_add_test(test_pd_external_memory
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Tests/PdExternalMemoryTest.cpp"
+    STANDALONE
+    LIBS libpd_static ${CMAKE_DL_LIBS})
+  score_target_use_allocator(test_pd_external_memory)
+  if(WIN32)
+    target_include_directories(test_pd_external_memory PRIVATE "${SCORE_ROOT_SOURCE_DIR}/src/lib")
+  endif()
+  target_compile_definitions(test_pd_external_memory PRIVATE
+    "SCORE_TEST_PD_EXTERNAL=\"$<TARGET_FILE:score_test_pd_external>\"")
+  add_dependencies(test_pd_external_memory score_test_pd_external)
+endif()

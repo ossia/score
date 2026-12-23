@@ -38,6 +38,7 @@ enum class PluginLoadingError
   Blacklisted,
   NotAPlugin,
   AlreadyLoaded,
+  AllocatorMismatch,
   UnknownError
 };
 
@@ -52,6 +53,13 @@ loadAddonsInAllFolders(std::vector<score::Addon>& availablePlugins);
 
 std::pair<score::Plugin_QtInterface*, PluginLoadingError>
 loadPlugin(const QString& fileName, const std::vector<score::Addon>& availablePlugins);
+
+// loadPlugin for an add-on: refused with AllocatorMismatch when this score
+// requires the SDK's allocator shim (SCORE_ALLOCATOR=snmalloc) and the file
+// does not carry its marker.
+SCORE_LIB_BASE_TEST_EXPORT
+std::pair<score::Plugin_QtInterface*, PluginLoadingError> loadAddonLibrary(
+    const QString& fileName, const std::vector<score::Addon>& availablePlugins);
 
 SCORE_LIB_BASE_TEST_EXPORT
 std::optional<score::Addon> makeAddon(

@@ -84,7 +84,7 @@
 	url = https://gitlab.com/sh4lt/sh4lt
 [submodule "3rdparty/snmalloc"]
 	path = 3rdparty/snmalloc
-	url = https://github.com/microsoft/snmalloc/
+	url = https://github.com/ossia/snmalloc
 [submodule "3rdparty/libssynth"]
 	path = 3rdparty/libssynth
 	url = https://github.com/jcelerier/libssynth
