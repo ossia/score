@@ -2765,6 +2765,11 @@ foreach(_t test_integration_faust_library_path_saving test_integration_consolida
   endif()
 endforeach()
 
+score_add_test(test_integration_state_library_drop
+  SOURCES StateLibraryDropTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_library score_lib_process)
+
 # Editing a patch in a nodal slot: cables over nodes, highlighting, the
 # background's process picker, cables dropped away, reconnecting removal, learn.
 score_add_test(test_integration_nodal_editing

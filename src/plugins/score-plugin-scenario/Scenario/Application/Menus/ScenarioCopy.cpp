@@ -28,6 +28,7 @@
 #include <score/model/EntityMapSerialization.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/model/Identifier.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
 #include <score/serialization/VisitorCommon.hpp>
 #include <score/tools/std/Optional.hpp>
 
@@ -297,6 +298,17 @@ void copySelectedElementsToJson(
       return copySelectedScenarioElements(r, bem.baseScenario(), &bem.baseScenario());
     }
   }
+}
+
+void copyDraggedState(
+    JSONReader& r, const StateModel& state, const score::DocumentContext& ctx)
+{
+  auto si = dynamic_cast<ScenarioInterface*>(state.parent());
+  if(!si)
+    return;
+  if(!state.selection.get())
+    score::SelectionDispatcher{ctx.selectionStack}.select(state);
+  copySelectedElementsToJson(r, *si, ctx);
 }
 
 bool copySelectedProcesses(JSONReader& r, const score::DocumentContext& ctx)

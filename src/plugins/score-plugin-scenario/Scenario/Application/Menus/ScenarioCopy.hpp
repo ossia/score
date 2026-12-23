@@ -84,6 +84,12 @@ bool copySelectedProcesses(JSONReader&, const score::DocumentContext& ctx);
 void copySelectedElementsToJson(
     JSONReader&, ScenarioInterface& s, const score::DocumentContext& ctx);
 
+//! What is dragged from a state: the selection it is in, else itself, which
+//! becomes the selection.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void copyDraggedState(
+    JSONReader&, const StateModel& state, const score::DocumentContext& ctx);
+
 struct CopiedCables
 {
   ossia::flat_map<Id<Process::Cable>, Process::CableData> cables;
