@@ -33,6 +33,9 @@
 #include <ossia/audio/audio_parameter.hpp>
 
 #include <QApplication>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QTableView>
 
 #include <catch2/catch_all.hpp>
@@ -233,6 +236,51 @@ TEST_CASE(
     set.setDefaultOut(2);
     const ossia::audio_mapping swapped{1, 0};
     CHECK(mappingOf(editUnchanged(*doc, mapped("out", swapped))) == swapped);
+  });
+}
+
+TEST_CASE(
+    "The name of an audio address only conflicts with its siblings",
+    "[audio][device][dialog]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    const auto name = dev->settings().name;
+    for(const QStringList& path :
+        {QStringList{"headphones"}, QStringList{"out", "cue"}, QStringList{"out", "fx"}})
+    {
+      Device::FullAddressSettings bus;
+      static_cast<Device::AddressSettingsCommon&>(bus) = mapped("virtual", {0, 1});
+      bus.address = State::Address{name, path};
+      dev->addAddress(bus);
+    }
+
+    auto* proto = ctx.interfaces<Device::ProtocolFactoryList>().get(
+        Dataflow::AudioProtocolFactory::static_concreteKey());
+    REQUIRE(proto);
+    const auto accepts = [&](const QStringList& path, const QString& renamed) {
+      auto addr = mapped("virtual", {0, 1});
+      addr.name = path.back();
+      std::unique_ptr<Device::AddressDialog> dialog{
+          proto->makeEditAddressDialog(addr, *dev, doc->context(), nullptr)};
+      REQUIRE(dialog);
+      dialog->setAddress(State::Address{name, path});
+      dialog->findChild<QLineEdit*>({}, Qt::FindDirectChildrenOnly)->setText(renamed);
+      return dialog->findChild<QDialogButtonBox*>()
+          ->button(QDialogButtonBox::Ok)
+          ->isEnabled();
+    };
+
+    CHECK(accepts({"out", "cue"}, "headphones"));
+    CHECK(accepts({"out", "cue"}, "cue"));
+    CHECK(!accepts({"out", "cue"}, "fx"));
+    CHECK(!accepts({"out", "cue"}, ""));
+    CHECK(accepts({"headphones"}, "cue"));
+    CHECK(!accepts({"headphones"}, "out"));
   });
 }
 

@@ -762,11 +762,17 @@ public:
   {
     const auto name = m_nameEdit.text().trimmed();
     const bool ok = (!name.isEmpty() && name == m_original.name && !m_adding)
-                    || m_device.acceptsBusName(name);
+                    || m_device.acceptsBusName(name, m_address);
     score::setInputValidity(
         m_nameEdit, ok ? score::InputValidity::Valid : score::InputValidity::Invalid);
     m_buttons.button(QDialogButtonBox::Ok)->setEnabled(ok);
     m_routing->setBuses({{name, routes()}});
+  }
+
+  void setAddress(const State::Address& address) override
+  {
+    m_address = address;
+    updateName();
   }
 
   Device::AddressSettings getSettings() const override
@@ -787,6 +793,7 @@ private:
   Audio::RoutingMatrix* m_routing{};
   QDialogButtonBox m_buttons;
   Device::AddressSettings m_original;
+  State::Address m_address;
   bool m_adding{};
 };
 
