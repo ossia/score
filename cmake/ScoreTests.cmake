@@ -130,7 +130,10 @@ file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/tmp")
 # A settings profile and a default library per ctest entry, under
 # <build>/test-home/<test>: tests run side by side and one after the other, and
 # a value one of them stores (an audio buffer size, a library root) or a file
-# it writes in the library is otherwise read by the others. Appended
+# it writes in the library is otherwise read by the others. The same goes for
+# the temporary directory, which has the crash-recovery list that score empties
+# when it exits, and the cache, which has the pipelines of the renderers; the
+# harnesses (SCORE_TEST_HARNESS_ENVIRONMENT) get these two as well. Appended
 # to every test that carries SCORE_TEST_ENVIRONMENT, wherever it is registered,
 # after the shared directories above which stay for CMake < 3.28.
 #
@@ -141,9 +144,20 @@ function(_score_isolate_test_profiles dir)
   get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
   foreach(_t IN LISTS _tests)
     get_property(_env TEST "${_t}" DIRECTORY "${dir}" PROPERTY ENVIRONMENT_MODIFICATION)
+    string(REGEX REPLACE "[^A-Za-z0-9_.-]" "_" _name "${_t}")
+    set(_home "${SCORE_ROOT_BINARY_DIR}/test-home/${_name}")
+    if("TMPDIR=set:${SCORE_ROOT_BINARY_DIR}/test-home/tmp" IN_LIST _env)
+      # Short: tests create Unix sockets there, whose path has 107 characters.
+      string(MD5 _tmp "${_t}")
+      string(SUBSTRING "${_tmp}" 0 10 _tmp)
+      set(_tmp "${SCORE_ROOT_BINARY_DIR}/test-home/tmp/${_tmp}")
+      file(MAKE_DIRECTORY "${_tmp}" "${_home}/cache")
+      set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION
+          "TMPDIR=set:${_tmp}"
+          "XDG_CACHE_HOME=set:${_home}/cache")
+    endif()
     if("SCORE_CUSTOM_APP_APPLICATION_NAME=set:score-test" IN_LIST _env)
-      string(REGEX REPLACE "[^A-Za-z0-9_.-]" "_" _name "${_t}")
-      set(_home "${SCORE_ROOT_BINARY_DIR}/test-home/${_name}")
       set(_profile
         "SCORE_TEST_PROFILE=set:${_home}"
         "XDG_CONFIG_HOME=set:${_home}/config"
@@ -167,7 +181,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
   cmake_language(DEFER DIRECTORY "${SCORE_ROOT_SOURCE_DIR}"
     CALL _score_isolate_test_profiles "${SCORE_ROOT_SOURCE_DIR}")
 else()
-  message(WARNING "CMake < 3.28: tests will share one settings profile")
+  message(WARNING "CMake < 3.28: tests will share one settings profile, temporary directory and cache")
 endif()
 
 # Make the Catch2 target (Catch2::Catch2WithMain) available. Catch2 is vendored
