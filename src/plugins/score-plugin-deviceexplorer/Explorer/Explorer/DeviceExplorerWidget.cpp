@@ -1026,6 +1026,7 @@ void DeviceExplorerWidget::edit()
 
     if(!dial)
       return;
+    dial->setAddress(Device::address(select).address);
 
     connect(
         dial, &QDialog::accepted, this,
