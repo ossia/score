@@ -217,6 +217,11 @@ void Database::rescan()
   };
 
   const auto roots = libraryPaths();
+
+  // Taken before the scan, so a write that lands during it is seen as a change
+  // next time rather than being missed.
+  m_stamp = stampOf(roots);
+
   for(const auto& root : roots)
   {
     QDirIterator sources{
@@ -231,10 +236,6 @@ void Database::rescan()
   }
 
   std::sort(m_devices.begin(), m_devices.end(), lessThan);
-
-  // Taken after the scan, so a write that lands during it is seen as a change
-  // next time rather than being missed.
-  m_stamp = stampOf(roots);
 }
 
 const DeviceEntry* Database::find(const QString& identity) const noexcept

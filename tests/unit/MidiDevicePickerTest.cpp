@@ -27,6 +27,7 @@
 #include <catch2/catch_all.hpp>
 
 #include <memory>
+#include <thread>
 
 namespace
 {
@@ -384,9 +385,68 @@ TEST_CASE("a package installed after the first scan is found", "[mididevice][gui
     REQUIRE(korg.isValid());
     CHECK(childNames(*picker, korg) == QStringList{"M1"});
 
-    // A second read with nothing changed must not pay for another scan.
-    const auto* before = db.devices().data();
+    // A second read must not pay for another scan: the folders have not
+    // changed, so the new name of the file's device is not read.
+    REQUIRE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f.write(map("Korg", "M3"));
+    f.close();
     db.refreshIfStale();
-    CHECK(db.devices().data() == before);
+    REQUIRE(db.devices().size() == 1);
+    CHECK(db.devices()[0].name() == "M1");
+
+    db.rescan();
+    REQUIRE(db.devices().size() == 1);
+    CHECK(db.devices()[0].name() == "M3");
+  });
+}
+
+TEST_CASE("a map added while the folders are scanned is found", "[mididevice][gui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const QString root = QDir::tempPath() + "/score-tests/midi-device-scan-race";
+    QDir{root}.removeRecursively();
+    const QString maps = root + "/packages/midi-device-maps/maps";
+    const auto write = [](const QString& path, const QByteArray& content) {
+      QFile f{path};
+      return f.open(QIODevice::WriteOnly) && f.write(content) == content.size();
+    };
+
+    constexpr int sources = 8;
+    for(int s = 0; s < sources; s++)
+    {
+      const QString dir = maps + "/source" + QString::number(s);
+      REQUIRE(QDir{}.mkpath(dir));
+      for(int i = 0; i < 25; i++)
+        REQUIRE(write(
+            dir + QString("/m%1.midimap.json").arg(i),
+            map("Korg", QByteArray{"M"}.append(QByteArray::number(i)).constData())));
+    }
+
+    ctx.settings<Library::Settings::Model>().setRootPath(root);
+    auto& db = Protocols::MIDIDevices::Database::instance();
+    db.rescan();
+    std::size_t expected = db.devices().size();
+    REQUIRE(expected == sources * 25);
+
+    for(int round = 0; round < 100; round++)
+    {
+      const QString path = maps
+                           + QString("/source%1/late%2.midimap.json")
+                                 .arg(round % sources)
+                                 .arg(round);
+      REQUIRE(write(root + "/late", map("Korg", "Late")));
+
+      std::thread writer{[&] {
+        std::this_thread::sleep_for(std::chrono::microseconds(100 * (round % 50)));
+        QFile::rename(root + "/late", path);
+      }};
+      db.rescan();
+      writer.join();
+
+      expected++;
+      db.refreshIfStale();
+      INFO("round " << round);
+      REQUIRE(db.devices().size() == expected);
+    }
   });
 }
