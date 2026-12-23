@@ -14,6 +14,9 @@ set -uo pipefail
 # gcc builds: export GCOV=gcov ; clang builds need the matching llvm-cov gcov.
 : "${GCOV:=llvm-cov gcov}"
 
+# A kept workspace has the report of the previous run
+rm -f coverage.json coverage.json.tmp
+
 mkdir -p build
 (
   cd build
@@ -39,12 +42,17 @@ mkdir -p build
 
 # Run the instrumented ctest suite. Software GL (llvmpipe), dummy audio, and a
 # virtual X display (xvfb) so the GUI-labelled tests run too; the gfx harnesses
-# that need an OSC corpus/oscsend skip themselves (SKIP_RETURN_CODE 77). Collect
-# coverage even if a test fails — test_rc is propagated at the end so a red test
-# still fails the job, but only after the report is written.
+# that need an OSC corpus/oscsend skip themselves (SKIP_RETURN_CODE 77). The
+# coverage is collected even if a test fails: the job then fails at the end, once
+# the report is written.
 export LIBGL_ALWAYS_SOFTWARE=1
 export SCORE_AUDIO_BACKEND=dummy
 export ASAN_OPTIONS=detect_leaks=0
+
+failed_passes=()
+pass_result() {
+  [ "$2" -eq 0 ] || failed_passes+=("$1 (exit code $2)")
+}
 
 # >>> software Vulkan (lavapipe)
 # The container has no GPU: lavapipe is the one Vulkan driver the loader may
@@ -112,7 +120,7 @@ test_jobs=$((${mem_kb:-0} / (3 * 1024 * 1024) - 1))
 [ "$test_jobs" -le "$main_cpus" ] || test_jobs=$main_cpus
 echo "Available to the tests: ${cpus} CPUs, $((${mem_kb:-0} / 1024)) MB"
 run_main_tests() {
-  cd build && "$@" xvfb-run -a ctest --output-on-failure --timeout 240 \
+  cd build && "$@" xvfb-run -a ctest --output-on-failure --no-tests=error --timeout 240 \
     -E "$sweep_tests|$media_tests" "${ctest_args[@]}"
 }
 if [ "$main_cpus" -ge 4 ] && [ "$test_jobs" -ge 2 ]; then
@@ -123,14 +131,13 @@ if [ "$main_cpus" -ge 4 ] && [ "$test_jobs" -ge 2 ]; then
   ( ctest_args=(-L '^timing$'); run_main_tests taskset -c "$timing_ids" ) > "$timing_log" 2>&1 &
   timing_pid=$!
   ( ctest_args=(-LE '^timing$' -j "$test_jobs"); run_main_tests taskset -c "$main_ids" )
-  test_rc=$?
+  pass_result "main tests" $?
   wait "$timing_pid"
-  timing_rc=$?
+  pass_result "timing tests" $?
   cat "$timing_log"
-  [ "$test_rc" -eq 0 ] && test_rc=$timing_rc
 else
   ( ctest_args=(); run_main_tests env )
-  test_rc=$?
+  pass_result "main tests" $?
 fi
 # <<< main tests
 
@@ -140,10 +147,9 @@ fi
 (
   with_pipewire="$PWD/ci/with-pipewire.sh"
   cd build || exit 1
-  "$with_pipewire" xvfb-run -a ctest --output-on-failure --timeout 240 -R "$media_tests"
+  "$with_pipewire" xvfb-run -a ctest --output-on-failure --no-tests=error --timeout 240 -R "$media_tests"
 )
-media_rc=$?
-[ "$test_rc" -eq 0 ] && test_rc=$media_rc
+pass_result "media tests" $?
 # <<< media tests
 
 # >>> shader sweeps against the user library
@@ -152,10 +158,9 @@ if [ -d "$sweep_library/Presets" ]; then
     (
       cd build || exit 1
       QSG_RHI_BACKEND=$backend SCORE_SHADER_LIBRARY_DIR="$sweep_library" \
-        xvfb-run -a ctest --output-on-failure --timeout 1800 -R "$sweep_tests"
+        xvfb-run -a ctest --output-on-failure --no-tests=error --timeout 1800 -R "$sweep_tests"
     )
-    sweep_rc=$?
-    [ "$test_rc" -eq 0 ] && test_rc=$sweep_rc
+    pass_result "shader sweeps on $backend" $?
   done
 else
   echo "::warning::score-user-library could not be fetched; the shader sweeps did not run."
@@ -182,22 +187,17 @@ gcovr \
   --exclude-throw-branches \
   --exclude-unreachable-branches \
   --print-summary \
-  --coveralls-pretty --output coverage.json
+  --coveralls-pretty --output coverage.json.tmp
 gcovr_rc=$?
-if [ ! -s coverage.json ]; then
-  echo "coverage.json was not produced (gcovr rc=$gcovr_rc)" >&2
+if [ "$gcovr_rc" -ne 0 ] || [ ! -s coverage.json.tmp ]; then
+  echo "::error::no coverage report (gcovr returned $gcovr_rc)"
   exit 1
 fi
+mv coverage.json.tmp coverage.json
 
-# This job's contract is to produce and upload a coverage report, which it has
-# now done (coverage.json verified above). Do NOT gate its success on individual
-# test pass/fail: the dedicated test CI already reports that, and failing here
-# only blocks the Coveralls upload from going green -- the report is written and
-# uploaded (if: always()) regardless. Surface the ctest outcome as a warning
-# annotation for visibility, but exit success as long as the report exists.
-if [ "$test_rc" -ne 0 ]; then
-  echo "::warning::ctest returned $test_rc (one or more tests failed); coverage" \
-       "was still generated and uploaded. Test pass/fail is tracked by the main" \
-       "test CI, not by this coverage job."
+if [ "${#failed_passes[@]}" -ne 0 ]; then
+  for p in "${failed_passes[@]}"; do
+    echo "::error::$p failed"
+  done
+  exit 1
 fi
-exit 0
