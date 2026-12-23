@@ -25,6 +25,8 @@
 // - bounds: the vertices are on the GPU, so PBR Mesh says that it has no box,
 //   and a shader that culls keeps the quad. So does it for a mesh whose bounds
 //   nobody set.
+// - motion: when the geometry's transform (the controls of the Cube wired in)
+//   or PBR Mesh's own TRS moves, shaders find where the mesh was a frame ago.
 #include <score_test/Gfx.hpp>
 
 #include "GfxSceneSource.hpp"
@@ -70,6 +72,8 @@ struct PBRMeshHarness final : score::gfx::ProcessNode
 {
   float upstream[16]{};
   float scale{1.f};
+  float position[3]{};
+  float turnZ{};
   // The geometry also carries a scene_materials auxiliary, as the output of
   // another Scene Preprocessor does.
   bool preprocessed{false};
@@ -79,6 +83,7 @@ struct PBRMeshHarness final : score::gfx::ProcessNode
   bool unsetBounds{false};
   // Written on the render thread; read after the render on the test thread.
   mutable ossia::scene_spec published;
+  mutable int64_t transformSlot{-1};
 
   PBRMeshHarness()
   {
@@ -170,18 +175,33 @@ struct PBRMeshHarnessRenderer final : score::test::gfx::scene::SourceRenderer
     }
     m.vertices = 6;
     m.topology = halp::primitive_topology::triangles;
-    std::copy_n(self.upstream, 16, pbr.inputs.geometry_in.transform);
-    pbr.inputs.scale.value = {self.scale, self.scale, self.scale};
     pbr.inputs.base_color.value = {0.f, 1.f, 0.f, 1.f};
 
     pbr.init(r, res);
+    self.transformSlot = pbr.raw_transform_slot.slot_index;
     m_initialized = true;
+  }
+
+  // What an edit of the graph calls, as in the avnd wrapper.
+  void initState(score::gfx::RenderList& r, QRhiResourceUpdateBatch& res) override
+  {
+    if(!m_initialized)
+      init(r, res);
+  }
+  void releaseState(score::gfx::RenderList& r) override
+  {
+    if(m_initialized)
+      release(r);
   }
 
   void update(
       score::gfx::RenderList& r, QRhiResourceUpdateBatch& res,
       score::gfx::Edge* e) override
   {
+    std::copy_n(self.upstream, 16, pbr.inputs.geometry_in.transform);
+    pbr.inputs.position.value = {self.position[0], self.position[1], self.position[2]};
+    pbr.inputs.rotation.value = {0.f, 0.f, self.turnZ};
+    pbr.inputs.scale.value = {self.scale, self.scale, self.scale};
     pbr();
     pbr.update(r, res, e);
     m_scene = pbr.outputs.scene_out.scene;
@@ -598,4 +618,203 @@ void main()
   INFO("error=" << r.err);
   REQUIRE(r.err.empty());
   CHECK(r.img.at(kSize / 2, kSize / 2)[0] > 215);
+}
+
+namespace
+{
+struct Pose
+{
+  float upstreamX{};
+  float x{};
+  float turnZ{};
+
+  QMatrix4x4 world() const
+  {
+    QMatrix4x4 m;
+    m.translate(x, 0.f, 0.f);
+    m.rotate(turnZ, 0.f, 0.f, 1.f);
+    m.translate(upstreamX, 0.f, 0.f);
+    return m;
+  }
+  void apply(PBRMeshHarness& n) const
+  {
+    QMatrix4x4 up;
+    up.translate(upstreamX, 0.f, 0.f);
+    std::copy_n(up.constData(), 16, n.upstream);
+    n.position[0] = x;
+    n.turnZ = turnZ;
+  }
+};
+
+// The colour syn-scene-motion gives a pixel of the quad.
+void checkMotion(const ReadbackImage& img, const Pose& before, const Pose& now)
+{
+  REQUIRE(img.valid());
+  const QVector3D centre = now.world().map(QVector3D{});
+  // Clip space y points up or down in the image: the quad is on one of the
+  // two rows, blue on what was drawn.
+  const int px = int((centre.x() * 0.5f + 0.5f) * kSize);
+  const int py = int((centre.y() * 0.5f + 0.5f) * kSize);
+  const QVector3D at{(px + 0.5f) * 2.f / kSize - 1.f, (py + 0.5f) * 2.f / kSize - 1.f, 0.f};
+  const QVector3D moved = (before.world() * now.world().inverted()).map(at) - at;
+  auto c = img.at(px, py);
+  if(c[2] < 200)
+    c = img.at(px, kSize - 1 - py);
+  CAPTURE(px, py, int(c[0]), int(c[1]), int(c[2]));
+  CHECK(int(c[2]) == 255);
+  CHECK(std::abs(int(c[0]) - (0.5f + moved.x()) * 255.f) <= 1.5f);
+  CHECK(std::abs(int(c[1]) - (0.5f + moved.y()) * 255.f) <= 1.5f);
+}
+}
+
+TEST_CASE(
+    "shaders find where a mesh was a frame ago when the geometry wired into PBR "
+    "Mesh or PBR Mesh itself moves",
+    "[gfx][scene][pbrmesh][motion]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  // Each pose is drawn for two frames: the one that moves there, and a still one.
+  const std::vector<Pose> poses{
+      {},                     // nothing sets a transform
+      {.upstreamX = 0.2f},    // the first move of the geometry
+      {.upstreamX = 0.4f},    // the geometry alone
+      {.upstreamX = 0.4f, .x = -0.3f},
+      {.upstreamX = 0.4f, .x = -0.3f, .turnZ = 90.f},
+      {.upstreamX = 0.2f, .x = -0.1f, .turnZ = 90.f}, // both at once
+      {.x = -0.1f, .turnZ = 90.f},                    // back to an identity
+      {.x = 0.2f, .turnZ = 90.f},                     // PBR Mesh alone
+  };
+
+  bool skipped = false;
+  std::string err;
+  std::vector<ReadbackImage> moving, still;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto node = std::make_unique<PBRMeshHarness>();
+    auto& harness = *node;
+    poses[0].apply(harness);
+    const int hn = p.addNode(std::move(node));
+    const int flat
+        = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster
+        = p.addRaster(corpus("syn-scene-motion.vs"), corpus("syn-scene-motion.fs"));
+    if(hn < 0 || flat < 0 || raster < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    for(const auto& pose : poses)
+    {
+      pose.apply(harness);
+      p.render(1);
+      moving.push_back(p.readback(sink));
+      p.render(1);
+      still.push_back(p.readback(sink));
+    }
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+  for(std::size_t i = 0; i < poses.size(); i++)
+  {
+    CAPTURE(i);
+    checkMotion(moving[i], poses[i ? i - 1 : 0], poses[i]);
+    checkMotion(still[i], poses[i], poses[i]);
+  }
+}
+
+TEST_CASE(
+    "a PBR Mesh removed and put back takes the transform slot it gave back, and "
+    "has not moved",
+    "[gfx][scene][pbrmesh][motion][removal]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  constexpr Pose pose{.upstreamX = 0.4f, .x = -0.3f};
+  constexpr Pose next{.upstreamX = 0.2f, .x = -0.3f};
+
+  bool skipped = false;
+  std::string err;
+  std::vector<int64_t> slots;
+  std::vector<ReadbackImage> removed, back, moved;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const auto add = [&] {
+      auto node = std::make_unique<PBRMeshHarness>();
+      pose.apply(*node);
+      return p.addNode(std::move(node));
+    };
+    int hn = add();
+    const int flat
+        = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster
+        = p.addRaster(corpus("syn-scene-motion.vs"), corpus("syn-scene-motion.fs"));
+    if(hn < 0 || flat < 0 || raster < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    const auto harness = [&]() -> PBRMeshHarness& {
+      return static_cast<PBRMeshHarness&>(*p.node(hn));
+    };
+    slots.push_back(harness().transformSlot);
+    for(int i = 0; i < 3; i++)
+    {
+      p.graph().removeNodeAndEdges(p.node(hn));
+      p.graph().removeNode(p.node(hn));
+      p.render(3);
+      removed.push_back(p.readback(sink));
+
+      hn = add();
+      p.addEdgeIncremental(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+      p.render(3);
+      back.push_back(p.readback(sink));
+      slots.push_back(harness().transformSlot);
+
+      next.apply(harness());
+      p.render(1);
+      moved.push_back(p.readback(sink));
+    }
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+  REQUIRE(slots.size() == 4);
+  CHECK(slots[0] >= 0);
+  for(int i = 0; i < 3; i++)
+  {
+    CAPTURE(i);
+    CHECK(slots[i + 1] == slots[0]);
+    REQUIRE(removed[i].valid());
+    for(int x = 0; x < kSize; x++)
+      REQUIRE(int(removed[i].at(x, kSize / 2)[2]) == 0);
+    checkMotion(back[i], pose, pose);
+    checkMotion(moved[i], pose, next);
+  }
 }

@@ -16,6 +16,9 @@
 // the instance group's: the group stays drawn, as when the mesh was there
 // from the start, through the corpus rasterizer and through the library's
 // classic_pbr (with SCORE_TEST_LIBRARY_ROOT).
+//
+// When the prototype or the Instancer's own TRS moves, shaders find where the
+// group was a frame ago.
 #include "IsfTestCommon.hpp"
 
 #include "GfxSceneSource.hpp"
@@ -63,7 +66,7 @@ struct Params
 };
 
 std::shared_ptr<ossia::scene_state>
-makePrototypeScene(ossia::material_component_ptr material = {})
+makePrototypeScene(ossia::material_component_ptr material = {}, float y = 0.f)
 {
   auto positions = std::make_shared<std::vector<float>>(std::vector<float>{
       0.f,    -1.f, 0.f, //
@@ -123,6 +126,7 @@ makePrototypeScene(ossia::material_component_ptr material = {})
 
   ossia::scene_transform root_scale{};
   root_scale.rotation[3] = 1.f;
+  root_scale.translation[1] = y;
   root_scale.scale[0] = root_scale.scale[1] = root_scale.scale[2] = kProtoScale;
 
   auto children = std::make_shared<std::vector<ossia::scene_payload>>();
@@ -150,6 +154,7 @@ struct InstancerPlacementNode final : score::gfx::ProcessNode
 {
   mutable Threedim::Instancer instancer;
   std::shared_ptr<ossia::scene_state> protoScene = makePrototypeScene();
+  float y{};
   Params params;
 
   explicit InstancerPlacementNode(Params p)
@@ -233,6 +238,13 @@ struct InstancerPlacementRenderer final : score::gfx::NodeRenderer
       score::gfx::RenderList& r, QRhiResourceUpdateBatch& res,
       score::gfx::Edge* e) override
   {
+    auto& in = self.instancer.inputs;
+    in.scene_in.scene.state = self.protoScene;
+    if(in.position.value.y != self.y)
+    {
+      in.position.value.y = self.y;
+      self.instancer.rebuild();
+    }
     self.instancer.update(r, res, e);
   }
 
@@ -626,4 +638,73 @@ TEST_CASE(
       CHECK(std::abs(start.strips[std::size_t(i + 1)].first - expectedStart(i)) <= 1);
   }
   CHECK(live.strips == start.strips);
+}
+
+TEST_CASE(
+    "shaders find where a group of instances was a frame ago when its prototype "
+    "or the Instancer moves",
+    "[gfx][threedim][instancer][scene][motion]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  bool skipped = false;
+  std::string error;
+  std::vector<std::pair<float, ReadbackImage>> frames; // move of this frame in y
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto node = std::make_unique<InstancerPlacementNode>(
+        Params{Threedim::Instancer::TranslationOnly, false, false});
+    auto& self = *node;
+    const int hn = p.addNode(std::move(node));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster
+        = p.addRaster(corpus("syn-scene-motion.vs"), corpus("syn-scene-motion.fs"));
+    if(hn < 0 || flat < 0 || raster < 0)
+    {
+      error = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      error = p.error();
+      return;
+    }
+    p.render(4);
+    const auto frame = [&](float moved) {
+      p.render(1);
+      frames.emplace_back(moved, p.readback(sink));
+    };
+    frame(0.f);
+    self.protoScene = makePrototypeScene({}, 0.1f);
+    frame(0.1f * kInstancerScale);
+    frame(0.f);
+    self.y = -0.08f;
+    frame(-0.08f);
+    frame(0.f);
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << error);
+  REQUIRE(error.empty());
+  REQUIRE(frames.size() == 5);
+  for(std::size_t f = 0; f < frames.size(); ++f)
+  {
+    CAPTURE(f);
+    const auto& [moved, img] = frames[f];
+    REQUIRE(img.valid());
+    for(int i = 0; i < kCount; ++i)
+    {
+      const auto c = img.at(expectedStart(i) + 1, kSize / 2);
+      CAPTURE(i, int(c[0]), int(c[1]), int(c[2]));
+      CHECK(int(c[2]) == 255);
+      CHECK(std::abs(int(c[0]) - 127.5f) <= 1.5f);
+      CHECK(std::abs(int(c[1]) - (0.5f - moved) * 255.f) <= 1.5f);
+    }
+  }
 }
