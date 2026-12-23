@@ -150,8 +150,10 @@ public:
   explicit UiChannel(const LV2Data& data)
       : to_plugin{sequences_in_ring * largest(data, data.midi_in_ports, data.atom_in_ports)}
       , to_ui{sequences_in_ring * largest(data, data.midi_out_ports, data.atom_out_ports)}
+      , from_patch{data.patch_parameters.empty() ? 0 : 4 * patch_room(data)}
       , m_eventTransfer{data.host.atom_eventTransfer}
       , m_forUi(largest(data, data.midi_out_ports, data.atom_out_ports))
+      , m_fromPatch(data.patch_parameters.empty() ? 0 : patch_room(data))
   {
     for(int port : data.midi_in_ports)
       m_inputs.emplace_back(port, data.atomBufferSize(port));
@@ -178,6 +180,17 @@ public:
   //! audio thread -> main thread: the events of the atom outputs, while a UI
   //! listens
   message_ring to_ui;
+  //! audio thread -> main thread: the values of the patch:writable parameters,
+  //! by index, whether a UI is open or not. When it is full, the node keeps the
+  //! last value of each to write it later: only values since replaced are lost.
+  message_ring from_patch;
+  enum patch_origin : uint32_t
+  {
+    //! The plug-in has set it itself
+    told_by_plugin,
+    //! The plug-in has run with the one score sent
+    given_to_plugin
+  };
   //! A UI is open and reads to_ui
   std::atomic_bool listening{false};
   //! What the plug-in said for its UI and to_ui had no room for
@@ -229,16 +242,30 @@ public:
   template <typename F>
   void read_for_ui(F&& f)
   {
-    message_ring::header h;
-    while(to_ui.try_read([&](const message_ring::header& hd) -> std::optional<uint8_t*> {
-      h = hd;
-      return hd.size <= m_forUi.size() ? m_forUi.data() : nullptr;
-    }))
-    {
-      if(h.size <= m_forUi.size())
-        f(h.index, h.protocol, h.size, (const void*)m_forUi.data());
-    }
+    read(to_ui, m_forUi, f);
   }
+
+  //! [main thread] f(parameter index, patch_origin, size, bytes) for each value
+  //! of a patch:writable parameter
+  template <typename F>
+  void read_patches(F&& f)
+  {
+    read(from_patch, m_fromPatch, f);
+  }
+
+  //! The largest value of a patch:writable parameter, in bytes: what the port
+  //! it is sent to has room for once in a patch:Set
+  static uint32_t patch_room(const LV2Data& data) noexcept
+  {
+    const uint32_t room = sequence_room(data.atomBufferSize(data.patch_port));
+    const uint32_t envelope = sizeof(LV2_Atom_Event) + patch_set_header;
+    return room > envelope ? room - envelope : 0;
+  }
+
+  //! What precedes the value in the body of a patch:Set
+  static constexpr uint32_t patch_set_header
+      = sizeof(LV2_Atom_Object_Body) + 2 * sizeof(LV2_Atom_Property_Body)
+        + sizeof(uint64_t);
 
   //! [main thread] Drops what the plug-in said for a UI that closed
   void clear_for_ui()
@@ -259,6 +286,20 @@ public:
   }
 
 private:
+  template <typename F>
+  static void read(message_ring& ring, std::vector<uint8_t>& buf, F& f)
+  {
+    message_ring::header h;
+    while(ring.try_read([&](const message_ring::header& hd) -> std::optional<uint8_t*> {
+      h = hd;
+      return hd.size <= buf.size() ? buf.data() : nullptr;
+    }))
+    {
+      if(h.size <= buf.size())
+        f(h.index, h.protocol, h.size, (const void*)buf.data());
+    }
+  }
+
   bool write(const Message& msg) noexcept
   {
     return to_plugin.try_write(
@@ -283,6 +324,7 @@ private:
   uint32_t m_eventTransfer{};
   std::deque<Message> m_waiting;
   std::vector<uint8_t> m_forUi;
+  std::vector<uint8_t> m_fromPatch;
 };
 
 }

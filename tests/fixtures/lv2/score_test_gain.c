@@ -10,6 +10,8 @@
  */
 #include <lv2/lv2plug.in/ns/ext/atom/util.h>
 #include <lv2/lv2plug.in/ns/ext/midi/midi.h>
+#include <lv2/lv2plug.in/ns/ext/patch/patch.h>
+#include <lv2/lv2plug.in/ns/ext/state/state.h>
 #include <lv2/lv2plug.in/ns/ext/time/time.h>
 #include <lv2/lv2plug.in/ns/ext/urid/urid.h>
 #include <lv2/lv2plug.in/ns/ext/worker/worker.h>
@@ -1156,6 +1158,417 @@ static const LV2_Descriptor descriptor_mono_notify
        NULL,                         run_mono_notify,         NULL,
        cleanup,                      NULL};
 
+/* urn:score:test:patch: a mono effect, run as one instance per channel, whose
+ * parameters are patch:writable, saved in its state under their own URIs, but
+ * for "secret" which it does not save. It
+ * says on its output which file it was given, and sets its "amount" to 0.75
+ * by itself when its "text" becomes "auto". When that becomes "count", it
+ * sets it to another long text at each of 150 runs, then to "done". While it
+ * is "unwritable", its state cannot be written as text.
+ *
+ * Ports:
+ *   0  audio in    "in"
+ *   1  audio out   "out"      a copy of "in"
+ *   2  atom in     "control"  atom:Sequence, supports patch:Message
+ *   3  atom out    "notify"   atom:Sequence
+ *   4  control in  "fire"     toggled, pprops:trigger
+ *   5  control in  "level"    in dB
+ *   6  control in  "hidden"   pprops:notOnGUI
+ *   7  control in  "custom"   in a unit of its own
+ */
+#define PATCH_URI "urn:score:test:patch#"
+#define PATCH_TEXT 256
+enum { PATCH_FILE, PATCH_NAME, PATCH_AMOUNT, PATCH_COUNT, PATCH_ON, PATCH_HIDDEN, PATCH_N };
+static const char* const patch_uris[PATCH_N]
+    = {PATCH_URI "file",  PATCH_URI "text", PATCH_URI "amount",
+       PATCH_URI "count", PATCH_URI "on",   PATCH_URI "secret"};
+
+typedef struct test_patch
+{
+  const float* in;
+  float* out;
+  const LV2_Atom_Sequence* control;
+  LV2_Atom_Sequence* notify;
+  const float* fire;
+  LV2_URID keys[PATCH_N], types[PATCH_N];
+  LV2_URID sequence, object, urid, set, property, value;
+  char text[2][PATCH_TEXT];
+  float amount;
+  int32_t ints[3];
+  int counting;
+  int last_run, fired, longest, streak;
+  struct test_patch* next;
+} test_patch;
+
+/* The instances alive, and what they were sent in all. The host keeps some
+ * ready for channels it does not have: only those it runs now are counted. */
+static test_patch* patch_instances;
+static int patch_sets;
+static int patch_clock;
+/* The sample of the last message for each parameter; how many came after a
+ * later one in their block */
+static int patch_frames[PATCH_N];
+static int patch_unordered;
+static int patch_lock_flag;
+
+static void patch_lock(void)
+{
+  while(__atomic_exchange_n(&patch_lock_flag, 1, __ATOMIC_ACQUIRE))
+    ;
+}
+static void patch_unlock(void)
+{
+  __atomic_store_n(&patch_lock_flag, 0, __ATOMIC_RELEASE);
+}
+
+static int patch_runs(const test_patch* self)
+{
+  return self->last_run > 0 && patch_clock - self->last_run < 32;
+}
+
+static void* patch_body(test_patch* self, int i, uint32_t* size)
+{
+  if(i <= PATCH_NAME)
+  {
+    *size = (uint32_t)strlen(self->text[i]) + 1;
+    return self->text[i];
+  }
+  *size = 4;
+  return i == PATCH_AMOUNT ? (void*)&self->amount : (void*)&self->ints[i - PATCH_COUNT];
+}
+
+static void patch_assign(test_patch* self, int i, const void* body, uint32_t size)
+{
+  if(i <= PATCH_NAME)
+  {
+    if(size > PATCH_TEXT)
+      size = PATCH_TEXT;
+    memcpy(self->text[i], body, size);
+    self->text[i][PATCH_TEXT - 1] = 0;
+  }
+  else if(size == 4)
+  {
+    uint32_t mine;
+    memcpy(patch_body(self, i, &mine), body, 4);
+  }
+}
+
+LV2_SYMBOL_EXPORT int score_test_patch_sets(void)
+{
+  return __atomic_load_n(&patch_sets, __ATOMIC_SEQ_CST);
+}
+
+LV2_SYMBOL_EXPORT int score_test_patch_frame(int i)
+{
+  patch_lock();
+  const int n = patch_frames[i];
+  patch_unlock();
+  return n;
+}
+LV2_SYMBOL_EXPORT int score_test_patch_unordered(void)
+{
+  patch_lock();
+  const int n = patch_unordered;
+  patch_unlock();
+  return n;
+}
+
+LV2_SYMBOL_EXPORT int score_test_patch_instances(void)
+{
+  int n = 0;
+  patch_lock();
+  for(test_patch* it = patch_instances; it; it = it->next)
+    n += patch_runs(it);
+  patch_unlock();
+  return n;
+}
+
+/* How many instances have this text (file: 0, text: 1) */
+LV2_SYMBOL_EXPORT int score_test_patch_with_text(int i, const char* text)
+{
+  int n = 0;
+  patch_lock();
+  for(test_patch* it = patch_instances; it; it = it->next)
+    n += patch_runs(it) && !strcmp(it->text[i], text);
+  patch_unlock();
+  return n;
+}
+
+/* How many instances have this value (amount: 2, count, on, secret) */
+LV2_SYMBOL_EXPORT int score_test_patch_with_value(int i, double v)
+{
+  int n = 0;
+  patch_lock();
+  for(test_patch* it = patch_instances; it; it = it->next)
+    n += patch_runs(it)
+         && fabs((i == PATCH_AMOUNT ? (double)it->amount : (double)it->ints[i - PATCH_COUNT]) - v)
+                < 1e-5;
+  patch_unlock();
+  return n;
+}
+
+/* The least runs any instance had its trigger on for, and the most in a row */
+LV2_SYMBOL_EXPORT int score_test_patch_fired(void)
+{
+  int n = -1;
+  patch_lock();
+  for(test_patch* it = patch_instances; it; it = it->next)
+    if(patch_runs(it) && (n < 0 || it->fired < n))
+      n = it->fired;
+  patch_unlock();
+  return n;
+}
+LV2_SYMBOL_EXPORT int score_test_patch_longest(void)
+{
+  int n = 0;
+  patch_lock();
+  for(test_patch* it = patch_instances; it; it = it->next)
+    if(it->longest > n)
+      n = it->longest;
+  patch_unlock();
+  return n;
+}
+
+static LV2_Handle instantiate_patch(
+    const LV2_Descriptor* descriptor, double rate, const char* bundle_path,
+    const LV2_Feature* const* features)
+{
+  (void)descriptor;
+  (void)rate;
+  (void)bundle_path;
+  LV2_URID_Map* map = NULL;
+  for(int i = 0; features && features[i]; i++)
+    if(!strcmp(features[i]->URI, LV2_URID__map))
+      map = (LV2_URID_Map*)features[i]->data;
+  if(!map)
+    return NULL;
+
+  test_patch* self = (test_patch*)calloc(1, sizeof(test_patch));
+  static const char* const types[PATCH_N]
+      = {LV2_ATOM__Path, LV2_ATOM__String, LV2_ATOM__Float,
+         LV2_ATOM__Int,  LV2_ATOM__Bool,   LV2_ATOM__Int};
+  for(int i = 0; i < PATCH_N; i++)
+  {
+    self->keys[i] = map->map(map->handle, patch_uris[i]);
+    self->types[i] = map->map(map->handle, types[i]);
+  }
+  self->sequence = map->map(map->handle, LV2_ATOM__Sequence);
+  self->object = map->map(map->handle, LV2_ATOM__Object);
+  self->urid = map->map(map->handle, LV2_ATOM__URID);
+  self->set = map->map(map->handle, LV2_PATCH__Set);
+  self->property = map->map(map->handle, LV2_PATCH__property);
+  self->value = map->map(map->handle, LV2_PATCH__value);
+  self->amount = 0.5f;
+
+  patch_lock();
+  self->next = patch_instances;
+  patch_instances = self;
+  patch_unlock();
+  return self;
+}
+
+static void cleanup_patch(LV2_Handle instance)
+{
+  patch_lock();
+  for(test_patch** it = &patch_instances; *it; it = &(*it)->next)
+    if(*it == instance)
+    {
+      *it = (*it)->next;
+      break;
+    }
+  patch_unlock();
+  free(instance);
+}
+
+static void connect_port_patch(LV2_Handle instance, uint32_t port, void* data)
+{
+  test_patch* self = (test_patch*)instance;
+  switch(port)
+  {
+    case 0: self->in = (const float*)data; break;
+    case 1: self->out = (float*)data; break;
+    case 2: self->control = (const LV2_Atom_Sequence*)data; break;
+    case 3: self->notify = (LV2_Atom_Sequence*)data; break;
+    case 4: self->fire = (const float*)data; break;
+    default: break;
+  }
+}
+
+static void patch_say(test_patch* self, uint32_t capacity, int i)
+{
+  uint32_t size;
+  const void* body = patch_body(self, i, &size);
+  const uint32_t object = 8 + (16 + 8) + 16 + size;
+  if(self->notify->atom.size + 16 + lv2_atom_pad_size(object) > capacity)
+    return;
+  LV2_Atom_Event* ev
+      = lv2_atom_sequence_end(&self->notify->body, self->notify->atom.size);
+  memset(ev, 0, 16 + lv2_atom_pad_size(object));
+  ev->body.type = self->object;
+  ev->body.size = object;
+  uint32_t* w = (uint32_t*)(ev + 1);
+  w[1] = self->set;
+  w[2] = self->property;
+  w[4] = 4;
+  w[5] = self->urid;
+  w[6] = self->keys[i];
+  w[8] = self->value;
+  w[10] = size;
+  w[11] = self->types[i];
+  memcpy(w + 12, body, size);
+  self->notify->atom.size += 16 + lv2_atom_pad_size(object);
+}
+
+static void run_patch(LV2_Handle instance, uint32_t n_samples)
+{
+  test_patch* self = (test_patch*)instance;
+  if(!self->in || !self->out || !self->control || !self->notify || !self->fire)
+    return;
+  memcpy(self->out, self->in, n_samples * sizeof(float));
+
+  const uint32_t capacity = self->notify->atom.size;
+  self->notify->atom.type = self->sequence;
+  self->notify->atom.size = sizeof(LV2_Atom_Sequence_Body);
+  self->notify->body.unit = 0;
+  self->notify->body.pad = 0;
+
+  patch_lock();
+  self->last_run = ++patch_clock;
+  int64_t last_frame = 0;
+  if(*self->fire > 0.f)
+  {
+    self->fired++;
+    if(++self->streak > self->longest)
+      self->longest = self->streak;
+  }
+  else
+    self->streak = 0;
+
+  LV2_ATOM_SEQUENCE_FOREACH(self->control, ev)
+  {
+    const LV2_Atom_Object* obj = (const LV2_Atom_Object*)&ev->body;
+    if(ev->body.type != self->object || obj->body.otype != self->set)
+      continue;
+    const LV2_Atom *property = NULL, *value = NULL;
+    lv2_atom_object_get(obj, self->property, &property, self->value, &value, 0);
+    if(!property || !value || property->type != self->urid)
+      continue;
+    for(int i = 0; i < PATCH_N; i++)
+    {
+      if(((const LV2_Atom_URID*)property)->body != self->keys[i]
+         || value->type != self->types[i])
+        continue;
+      __atomic_add_fetch(&patch_sets, 1, __ATOMIC_SEQ_CST);
+      patch_assign(self, i, value + 1, value->size);
+      patch_frames[i] = (int)ev->time.frames;
+      patch_unordered += ev->time.frames < last_frame;
+      last_frame = ev->time.frames;
+      if(i == PATCH_FILE)
+        patch_say(self, capacity, PATCH_FILE);
+      if(i == PATCH_NAME)
+        self->counting = strcmp(self->text[PATCH_NAME], "count") ? 0 : 150;
+      if(i == PATCH_NAME && !strcmp(self->text[PATCH_NAME], "auto"))
+      {
+        self->amount = 0.75f;
+        patch_say(self, capacity, PATCH_AMOUNT);
+      }
+    }
+  }
+  if(self->counting > 0)
+  {
+    char* text = self->text[PATCH_NAME];
+    if(--self->counting == 0)
+      strcpy(text, "done");
+    else
+    {
+      memset(text, 'a' + self->counting % 26, 200);
+      text[200] = 0;
+    }
+    patch_say(self, capacity, PATCH_NAME);
+  }
+  patch_unlock();
+}
+
+static LV2_State_Status save_patch(
+    LV2_Handle instance, LV2_State_Store_Function store, LV2_State_Handle handle,
+    uint32_t flags, const LV2_Feature* const* features)
+{
+  (void)flags;
+  test_patch* self = (test_patch*)instance;
+  LV2_State_Map_Path* map = NULL;
+  for(int i = 0; features && features[i]; i++)
+    if(!strcmp(features[i]->URI, LV2_STATE__mapPath))
+      map = (LV2_State_Map_Path*)features[i]->data;
+  for(int i = 0; i < PATCH_N; i++)
+  {
+    if(i == PATCH_HIDDEN)
+      continue;
+    uint32_t size;
+    const void* body = patch_body(self, i, &size);
+    char* abstract = NULL;
+    if(i == PATCH_FILE && map && size > 1)
+    {
+      body = abstract = map->abstract_path(map->handle, self->text[PATCH_FILE]);
+      size = (uint32_t)strlen(abstract) + 1;
+    }
+    store(
+        handle, self->keys[i], body, size, self->types[i],
+        LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE);
+    free(abstract);
+  }
+  /* A URID of nothing, which lilv cannot write */
+  if(!strcmp(self->text[PATCH_NAME], "unwritable"))
+  {
+    const LV2_URID none = 0;
+    store(
+        handle, self->property, &none, sizeof(none), self->urid,
+        LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE);
+  }
+  return LV2_STATE_SUCCESS;
+}
+
+static LV2_State_Status restore_patch(
+    LV2_Handle instance, LV2_State_Retrieve_Function retrieve, LV2_State_Handle handle,
+    uint32_t flags, const LV2_Feature* const* features)
+{
+  (void)flags;
+  test_patch* self = (test_patch*)instance;
+  LV2_State_Map_Path* map = NULL;
+  for(int i = 0; features && features[i]; i++)
+    if(!strcmp(features[i]->URI, LV2_STATE__mapPath))
+      map = (LV2_State_Map_Path*)features[i]->data;
+  patch_lock();
+  for(int i = 0; i < PATCH_N; i++)
+  {
+    size_t size = 0;
+    uint32_t type = 0, f = 0;
+    const void* body = retrieve(handle, self->keys[i], &size, &type, &f);
+    if(!body)
+      continue;
+    char* absolute = NULL;
+    if(i == PATCH_FILE && map && size > 1)
+    {
+      body = absolute = map->absolute_path(map->handle, (const char*)body);
+      size = strlen(absolute) + 1;
+    }
+    patch_assign(self, i, body, (uint32_t)size);
+    free(absolute);
+  }
+  patch_unlock();
+  return LV2_STATE_SUCCESS;
+}
+
+static const LV2_State_Interface patch_state = {save_patch, restore_patch};
+
+static const void* extension_data_patch(const char* uri)
+{
+  return !strcmp(uri, LV2_STATE__interface) ? &patch_state : NULL;
+}
+
+static const LV2_Descriptor descriptor_patch
+    = {"urn:score:test:patch", instantiate_patch, connect_port_patch, NULL,
+       run_patch,              NULL,              cleanup_patch,      extension_data_patch};
+
 LV2_SYMBOL_EXPORT const LV2_Descriptor* lv2_descriptor(uint32_t index)
 {
   switch(index)
@@ -1190,6 +1603,8 @@ LV2_SYMBOL_EXPORT const LV2_Descriptor* lv2_descriptor(uint32_t index)
       return &descriptor_echo;
     case 14:
       return &descriptor_mono_notify;
+    case 15:
+      return &descriptor_patch;
     default:
       return NULL;
   }

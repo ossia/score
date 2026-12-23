@@ -9,18 +9,20 @@
 #include <LV2/Context.hpp>
 #include <LV2/EffectModel.hpp>
 #include <LV2/Node.hpp>
-
 #include <Media/AudioPluginCache.hpp>
-
-#include <score_test/App.hpp>
 
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 
 #include <QCoreApplication>
+#include <QLibrary>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+
+#include <algorithm>
+#include <limits>
 
 namespace
 {
@@ -37,19 +39,19 @@ struct noop_hook
 };
 using test_node = LV2::lv2_node<noop_hook, noop_hook>;
 
-struct envelope_plugin
+struct fixture_plugin
 {
   LV2::EffectContext effect;
-  explicit envelope_plugin(LV2::ApplicationPlugin& plug)
+  explicit fixture_plugin(LV2::ApplicationPlugin& plug, const char* uri = envelope_uri)
   {
     LV2::PluginInfo info;
     info.bundle = bundlePath();
-    info.uri = envelope_uri;
-    info.name = "Score Test Envelope";
+    info.uri = uri;
+    info.name = uri;
     info.class_label = "Utility";
     info.valid = true;
     plug.setCachedDescriptors({info});
-    auto res = LV2::find_lv2_plugin(plug.lilv, envelope_uri);
+    auto res = LV2::find_lv2_plugin(plug.lilv, uri);
     REQUIRE(res);
     effect.plugin = *res;
     auto* inst = lilv_plugin_instantiate(
@@ -60,12 +62,13 @@ struct envelope_plugin
   }
 };
 
-//! A tick over frames [start; start + length[ of the buffer
+//! A tick over frames [start; start + length[ of the buffer. Time goes on in one
+//! of no frame too: it was too short for one.
 void run_span(test_node& node, ossia::execution_state& st, int start, int length)
 {
   ossia::exec_state_facade fac{&st};
   ossia::token_request tk{
-      ossia::time_value{start},   ossia::time_value{start + length},
+      ossia::time_value{start},   ossia::time_value{start + std::max(length, 1)},
       ossia::time_value{1000000}, ossia::time_value{0},
       1.,                         ossia::time_signature{4, 4},
       120.};
@@ -82,7 +85,7 @@ TEST_CASE("LV2 CV and audio follow the tick's frames in the buffer", "[lv2]")
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
     plug.lv2_context->loadPlugins();
-    envelope_plugin p{plug};
+    fixture_plugin p{plug};
     LV2::LV2Data data{plug.lv2_host_context, p.effect};
     REQUIRE(data.cv_ports.size() == 1);
     REQUIRE(data.cv_out_ports.size() == 1);
@@ -121,6 +124,182 @@ TEST_CASE("LV2 CV and audio follow the tick's frames in the buffer", "[lv2]")
           INFO("frame " << i);
           CHECK(out.channel(0)[i] == Catch::Approx(i + 0.5));
         }
+      }
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
+TEST_CASE("LV2 patch:Set messages are at the sample of their value", "[lv2]")
+{
+  qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
+  qputenv("LV2_PATH", bundlePath().toUtf8());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    plug.lv2_context->loadPlugins();
+    fixture_plugin p{plug, "urn:score:test:patch"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+    REQUIRE(data.patch_parameters.size() == 6);
+
+    QLibrary lib{bundlePath() + "/score_test_gain"};
+    auto frame = reinterpret_cast<int (*)(int)>(lib.resolve("score_test_patch_frame"));
+    auto unordered
+        = reinterpret_cast<int (*)()>(lib.resolve("score_test_patch_unordered"));
+    auto sets = reinterpret_cast<int (*)()>(lib.resolve("score_test_patch_sets"));
+    REQUIRE(frame);
+    REQUIRE(unordered);
+    auto fired = reinterpret_cast<int (*)()>(lib.resolve("score_test_patch_fired"));
+    REQUIRE(sets);
+    REQUIRE(fired);
+    constexpr int amount = 2, count = 3;
+
+    ossia::execution_state st;
+    st.bufferSize = 64;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::single, 1}, {}, {}};
+      // By URI: amount, count, file...
+      const auto first = node.root_inputs().size() - data.patch_parameters.size();
+      auto& in_amount = node.root_inputs()[first]->cast<ossia::value_port>();
+      auto& in_count = node.root_inputs()[first + 1]->cast<ossia::value_port>();
+
+      node.begin_execution();
+      // In a tick over the frames [16; 48[ of the buffer
+      in_amount.write_value(0.25f, 40);
+      in_count.write_value(3, 20);
+      run_span(node, st, 16, 32);
+      CHECK(sets() == 2);
+      CHECK(frame(amount) == 24);
+      CHECK(frame(count) == 4);
+      CHECK(unordered() == 0);
+
+      // No number: nothing to send
+      node.begin_execution();
+      in_amount.clear();
+      in_count.clear();
+      in_count.write_value(std::numeric_limits<float>::quiet_NaN(), 0);
+      run_span(node, st, 0, 64);
+      CHECK(sets() == 2);
+
+      // A trigger in the last tick before a stop, whose run is one more
+      node.begin_execution();
+      in_count.clear();
+      node.root_inputs()[2]->cast<ossia::value_port>().write_value(ossia::impulse{}, 0);
+      run_span(node, st, 0, 64);
+      CHECK(fired() == 1);
+      node.mustStop = true;
+      run_span(node, st, 0, 64);
+      CHECK(fired() == 1);
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
+TEST_CASE("LV2 parameters and triggers when a buffer is split or full", "[lv2]")
+{
+  qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
+  qputenv("LV2_PATH", bundlePath().toUtf8());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    plug.lv2_context->loadPlugins();
+    fixture_plugin p{plug, "urn:score:test:patch"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+
+    QLibrary lib{bundlePath() + "/score_test_gain"};
+    auto fired = reinterpret_cast<int (*)()>(lib.resolve("score_test_patch_fired"));
+    auto frame = reinterpret_cast<int (*)(int)>(lib.resolve("score_test_patch_frame"));
+    auto with_text = reinterpret_cast<int (*)(int, const char*)>(
+        lib.resolve("score_test_patch_with_text"));
+    auto with_value = reinterpret_cast<int (*)(int, double)>(
+        lib.resolve("score_test_patch_with_value"));
+    REQUIRE(fired);
+    REQUIRE(frame);
+    REQUIRE(with_text);
+    REQUIRE(with_value);
+    constexpr int text = 1, amount = 2;
+
+    ossia::execution_state st;
+    st.bufferSize = 64;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::single, 1}, {}, {}};
+      // By URI: amount, count, file, on, secret, text
+      const auto first = node.root_inputs().size() - data.patch_parameters.size();
+      const auto in = [&](std::size_t i) -> ossia::value_port& {
+        return node.root_inputs()[i]->cast<ossia::value_port>();
+      };
+      auto& in_amount = in(first);
+      auto& in_file = in(first + 2);
+      auto& in_text = in(first + 5);
+      auto& in_fire = in(2);
+
+      SECTION("a split buffer gives its values once")
+      {
+        // The inlets keep their values for both ticks
+        node.begin_execution();
+        in_fire.write_value(ossia::impulse{}, 0);
+        in_amount.write_value(0.25f, 0);
+        in_text.write_value(std::string("auto"), 0);
+        run_span(node, st, 0, 32);
+        CHECK(fired() == 1);
+        // The plug-in set it itself in the first one
+        CHECK(with_value(amount, 0.75) == 1);
+        run_span(node, st, 32, 32);
+        CHECK(fired() == 1);
+        CHECK(with_value(amount, 0.75) == 1);
+
+        node.begin_execution();
+        run_span(node, st, 0, 64);
+        CHECK(fired() == 2);
+      }
+
+      SECTION("a split buffer gives each value in the tick it is in")
+      {
+        node.begin_execution();
+        in_amount.write_value(0.25f, 8);
+        in_amount.write_value(0.6f, 40);
+        in_fire.write_value(ossia::impulse{}, 40);
+        run_span(node, st, 0, 32);
+        CHECK(with_value(amount, 0.25) == 1);
+        CHECK(frame(amount) == 8);
+        CHECK(fired() == 0);
+        run_span(node, st, 32, 32);
+        CHECK(with_value(amount, 0.6) == 1);
+        CHECK(frame(amount) == 8);
+        CHECK(fired() == 1);
+      }
+
+      SECTION("a tick of no frame loses nothing")
+      {
+        node.begin_execution();
+        in_amount.write_value(0.25f, 0);
+        run_span(node, st, 0, 0);
+        in_amount.clear();
+        node.begin_execution();
+        run_span(node, st, 0, 64);
+        CHECK(with_value(amount, 0.25) == 1);
+      }
+
+      SECTION("a value that waits for room is not replaced by the one before it")
+      {
+        node.begin_execution();
+        in_text.write_value(std::string("count"), 0);
+        run_span(node, st, 0, 64);
+        in_text.clear();
+
+        // Too long to be in the port together. The plug-in tells its text of
+        // before at each run.
+        const std::string wanted(1100, 'x');
+        node.begin_execution();
+        in_file.write_value(std::string(1100, 'f'), 0);
+        in_text.write_value(wanted, 0);
+        run_span(node, st, 0, 64);
+        in_file.clear();
+        in_text.clear();
+        const auto kept = wanted.substr(0, 255);
+        REQUIRE(with_text(text, kept.c_str()) == 0);
+
+        node.begin_execution();
+        run_span(node, st, 0, 64);
+        CHECK(with_text(text, kept.c_str()) == 1);
       }
     }
     QCoreApplication::processEvents();

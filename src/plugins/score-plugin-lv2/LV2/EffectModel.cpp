@@ -14,8 +14,11 @@
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/DeleteAll.hpp>
+#include <score/tools/FilePath.hpp>
 #include <score/tools/NaturalSort.hpp>
 #include <score/tools/std/StringHash.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph_node.hpp>
@@ -59,7 +62,8 @@ static const void* lv2_get_port_value(
     return nullptr;
 
   auto it = self->control_map.find(lilv_port_get_index(self->plugin, port));
-  if(it == self->control_map.end() || !it->second.first)
+  if(it == self->control_map.end() || !it->second.first
+     || self->trigger_ports.contains(it->first))
     return nullptr;
 
   self->portValueForState = self->toPlugin(
@@ -92,7 +96,8 @@ static void lv2_set_port_value(
 
   const uint32_t idx = lilv_port_get_index(self->plugin, port);
   auto it = self->control_map.find(idx);
-  if(it == self->control_map.end() || !it->second.first)
+  if(it == self->control_map.end() || !it->second.first
+     || self->trigger_ports.contains(idx))
     return;
 
   const auto& h = *self->hostContext;
@@ -537,8 +542,10 @@ void Model::loadPreset(const Process::Preset& preset)
   auto& map = hostContext->global->map;
 
   // {"Uri": a preset of the plug-in} or {"State": a state saved in Turtle};
-  // presets from before were the URI or the Turtle itself
+  // presets from before were the URI or the Turtle itself.
+  // "Parameters": the patch:writable ones that the state does not have.
   QByteArray uri_str, turtle;
+  std::vector<std::pair<std::string, ossia::value>> parameters;
   {
     rapidjson::Document doc;
     doc.Parse(preset.data.constData(), preset.data.size());
@@ -549,6 +556,17 @@ void Model::loadPreset(const Process::Preset& preset)
         uri_str = it->value.GetString();
       if(auto it = obj.FindMember("State"); it != obj.MemberEnd() && it->value.IsString())
         turtle = it->value.GetString();
+      if(auto it = obj.FindMember("Parameters");
+         it != obj.MemberEnd() && it->value.IsObject())
+      {
+        parameters.reserve(it->value.MemberCount());
+        for(const auto& p : it->value.GetObject())
+        {
+          ossia::value v;
+          v <<= JsonValue{p.value};
+          parameters.emplace_back(p.name.GetString(), std::move(v));
+        }
+      }
     }
     else
     {
@@ -578,8 +596,19 @@ void Model::loadPreset(const Process::Preset& preset)
           state, effectContext.instance, lv2_set_port_value, this,
           LV2_STATE_IS_PORTABLE, hostContext->features);
     }
+    readPatchState(state);
     lilv_state_free(state);
   }
+
+  for(const auto& [uri, value] : parameters)
+    if(auto it = ossia::find_if(
+           patch_controls, [&uri](const auto& c) { return c.uri == uri; });
+       it != patch_controls.end())
+      if(const auto v = patchValue(it->type, value))
+        setPatchValue(*it, *v);
+
+  if((state || !parameters.empty()) && !patch_controls.empty())
+    patchStateLoaded();
 }
 
 Process::Preset Model::savePreset() const noexcept
@@ -602,11 +631,39 @@ Process::Preset Model::savePreset() const noexcept
   char* str = lilv_state_to_string(
       hostContext->world.me, &global.map, &global.unmap, state,
       "urn:io.ossia:lv2preset", nullptr);
-  if(str)
+  // lilv cannot write the state of some plug-ins (Sherlock's inspectors): their
+  // parameters are saved all the same
+  if(str || !patch_controls.empty())
   {
     JSONReader w;
     w.stream.StartObject();
-    w.obj["State"] = QString::fromUtf8(str);
+    if(str)
+      w.obj["State"] = QString::fromUtf8(str);
+
+    // Those the state does not have: changed since the plug-in last ran, or
+    // which it does not save
+    std::vector<std::optional<ossia::value>> in_state(patch_controls.size());
+    if(str)
+    {
+      auto effect = effectContext;
+      const LV2Data data{*hostContext, effect};
+      readStateParameters(
+          state, *hostContext, data.patch_parameters,
+          [&in_state](std::size_t i, ossia::value v) { in_state[i] = std::move(v); });
+    }
+    w.stream.Key("Parameters");
+    w.stream.StartObject();
+    for(std::size_t i = 0; i < patch_controls.size(); i++)
+    {
+      const auto& c = patch_controls[i];
+      const auto v = patchToPlugin(c);
+      if(!v || in_state[i] == v)
+        continue;
+      // A control left as it was made says nothing of what the plug-in has
+      if(!in_state[i] || c.in_plugin || c.inlet->value() != c.inlet->init())
+        w.obj[c.uri] = *v;
+    }
+    w.stream.EndObject();
     w.stream.EndObject();
     p.data = w.toByteArray();
     free(str);
@@ -653,6 +710,214 @@ float Model::fromPlugin(uint32_t port_index, float v) const noexcept
   return v;
 }
 
+namespace
+{
+//! The id of the inlet of a parameter comes from its URI: a new version of the
+//! plug-in with more ports or parameters leaves the values, addresses and
+//! cables of a document where they were. Apart from the ids of the ports,
+//! which count from 0. FNV-1a, as this is saved: it can never change.
+int32_t patchPortId(std::string_view uri) noexcept
+{
+  uint32_t hash = 2166136261u;
+  for(unsigned char c : uri)
+    hash = (hash ^ c) * 16777619u;
+  return int32_t(0x40000000u | (hash & 0x3fffffffu));
+}
+
+//! The filter of a file dialog from mod:fileTypes: extensions, or the kinds of
+//! files MOD devices have folders for
+QString fileFilter(const QString& name, const QString& types)
+{
+  static constexpr std::pair<std::string_view, std::string_view> kinds[]{
+      {"audioloop", "wav flac aif aiff ogg mp3"},
+      {"audiorecording", "wav flac aif aiff ogg mp3"},
+      {"audiotrack", "wav flac aif aiff ogg mp3"},
+      {"audio", "wav flac aif aiff ogg mp3"},
+      {"cabsim", "wav flac aif aiff"},
+      {"ir", "wav flac aif aiff"},
+      {"midiclip", "mid midi"},
+      {"midisong", "mid midi"},
+      {"sf2", "sf2 sf3"},
+      {"nammodel", "nam"},
+      {"aidadspmodel", "json aidax"}};
+
+  QStringList globs;
+  for(const auto& type : types.split(',', Qt::SkipEmptyParts))
+  {
+    const auto t = type.trimmed();
+    const auto key = t.toStdString();
+    const auto it
+        = ossia::find_if(kinds, [&](const auto& k) { return k.first == key; });
+    const QString exts = it != std::end(kinds)
+                             ? QString::fromUtf8(it->second.data(), it->second.size())
+                             : t;
+    for(const auto& ext : exts.split(' ', Qt::SkipEmptyParts))
+      globs.push_back("*." + ext);
+  }
+  globs.removeDuplicates();
+
+  const QString all = QObject::tr("All files") + " (*)";
+  if(globs.empty())
+    return all;
+  // Parentheses in the name would be read as its patterns
+  QString label = name;
+  label.remove('(').remove(')');
+  return label + " (" + globs.join(' ') + ");;" + all;
+}
+
+Process::ControlInlet*
+makePatchInlet(const PatchParameter& p, Id<Process::Port> id, QObject* parent)
+{
+  // Past this many steps, a slider cannot pick one
+  constexpr double max_int_slider = 65536.;
+  const double init = p.init.value_or(std::clamp(
+      0., p.minimum.value_or(0.),
+      std::max(p.minimum.value_or(0.), p.maximum.value_or(0.))));
+
+  switch(p.type)
+  {
+    case patch_type::Path:
+      return new Process::FileChooser{
+          QString::fromStdString(p.init_text), fileFilter(p.name, p.file_types), p.name,
+          id, parent};
+    case patch_type::String:
+      return new Process::LineEdit{
+          QString::fromStdString(p.init_text), p.name, id, parent};
+    case patch_type::Bool:
+      return new Process::Toggle{init != 0., p.name, id, parent};
+    case patch_type::Int:
+    case patch_type::Long: {
+      // lilv reads them as floats: the largest int comes out past its range
+      constexpr double lowest = INT32_MIN, highest = INT32_MAX;
+      const double min = std::clamp(p.minimum.value_or(lowest), lowest, highest);
+      const double max = std::clamp(p.maximum.value_or(highest), min, highest);
+      const int start = int(std::clamp(init, min, max));
+      if(max - min <= max_int_slider)
+        return new Process::IntSlider{int(min), int(max), start, p.name, id, parent};
+      return new Process::IntSpinBox{int(min), int(max), start, p.name, id, parent};
+    }
+    case patch_type::Float:
+    case patch_type::Double:
+      if(p.minimum && p.maximum && *p.minimum < *p.maximum)
+        return new Process::FloatSlider{
+            float(*p.minimum), float(*p.maximum), float(init), p.name, id, parent};
+      return new Process::FloatSpinBox{
+          float(p.minimum.value_or(-1e6)), float(p.maximum.value_or(1e6)), float(init),
+          p.name, id, parent};
+  }
+  return nullptr;
+}
+}
+
+void Model::makePatchControls(const LV2Data& data)
+{
+  patch_controls.reserve(data.patch_parameters.size());
+  ossia::hash_set<int32_t> used;
+  for(const auto& p : data.patch_parameters)
+  {
+    int32_t id = patchPortId(p.uri);
+    while(!used.insert(id).second)
+      id = 0x40000000 | ((id + 1) & 0x3fffffff);
+
+    auto* inlet = makePatchInlet(p, Id<Process::Port>{id}, this);
+    SCORE_ASSERT(inlet);
+    inlet->hiddenInBody = p.not_on_gui;
+    inlet->setValueSuffix(data.parameterUnitSuffix(p));
+    m_inlets.push_back(inlet);
+    patch_controls.push_back({inlet, std::nullopt, p.uri, p.type});
+  }
+}
+
+std::optional<ossia::value> Model::patchToPlugin(const PatchControl& c) const
+{
+  auto v = patchValue(c.type, c.inlet->value());
+  if(!v || c.type != patch_type::Path)
+    return v;
+
+  auto& path = *v->target<std::string>();
+  if(path.empty())
+    return v;
+  const auto file = QString::fromStdString(path);
+  if(auto* doc = score::IDocument::try_documentFromObject(*this))
+    path = score::locateFilePath(file, doc->context()).toStdString();
+  else
+    path = score::locateFilePath(file).toStdString();
+  return v;
+}
+
+void Model::setPatchValue(PatchControl& c, const ossia::value& absolute)
+{
+  // The same file may be written another way in the document
+  if(patchToPlugin(c) == absolute)
+    return;
+
+  if(auto* path = c.type == patch_type::Path ? absolute.target<std::string>() : nullptr;
+     path && !path->empty())
+  {
+    const auto file = QString::fromStdString(*path);
+    auto* doc = score::IDocument::try_documentFromObject(*this);
+    c.inlet->setValue(
+        (doc ? score::relativizeFilePath(file, doc->context())
+             : score::relativizeFilePath(file))
+            .toStdString());
+    return;
+  }
+  c.inlet->setValue(absolute);
+}
+
+bool Model::isPatchValueSet(const PatchControl& c) const
+{
+  return c.known || c.inlet->value() != c.inlet->init();
+}
+
+void Model::readPatchState(const LilvState* state)
+{
+  if(patch_controls.empty() || !hostContext)
+    return;
+
+  // What the state does not have, nothing is known of any more
+  for(auto& c : patch_controls)
+    c.in_plugin.reset();
+
+  const LV2Data data{*hostContext, effectContext};
+  SCORE_ASSERT(data.patch_parameters.size() == patch_controls.size());
+  readStateParameters(
+      state, *hostContext, data.patch_parameters,
+      [this](std::size_t i, ossia::value v) {
+    auto& c = patch_controls[i];
+    c.in_plugin = v;
+    c.known = true;
+    setPatchValue(c, v);
+  });
+}
+
+void Model::readPatchFeedback()
+{
+  if(patch_controls.empty() || !uiChannel)
+    return;
+  m_readingFeedback = true;
+  uiChannel->read_patches(
+      [this](uint32_t i, uint32_t origin, uint32_t size, const void* body) {
+    if(i >= patch_controls.size())
+      return;
+    auto& c = patch_controls[i];
+    auto v = patchValue(c.type, body, size);
+    if(!v)
+      return;
+    if(origin == UiChannel::told_by_plugin)
+    {
+      if(effectContext.ui_instance && c.inlet->cables().empty()
+         && c.inlet->address() == State::AddressAccessor{})
+        setPatchValue(c, *v);
+      else
+        c.inlet->setExecutionValue(*v);
+    }
+    c.in_plugin = std::move(v);
+    c.known = true;
+  });
+  m_readingFeedback = false;
+}
+
 void Model::readPlugin()
 {
   auto& app_plug = score::AppComponents().applicationPlugin<LV2::ApplicationPlugin>();
@@ -679,6 +944,8 @@ void Model::readPlugin()
   auto old_inlets = score::clearAndDeleteLater(m_inlets);
   auto old_outlets = score::clearAndDeleteLater(m_outlets);
   sample_rate_ports.clear();
+  trigger_ports.clear();
+  patch_controls.clear();
 
   int in_id = 0;
   int out_id = 0;
@@ -754,6 +1021,14 @@ void Model::readPlugin()
     m_outlets.push_back(port);
   }
 
+  // The unit and the visibility a port declares. A lv2:sampleRate one holds
+  // a fraction in score, which is not in its unit.
+  const auto describePort = [&](Process::Port& port, int port_id) {
+    port.hiddenInBody = data.hasProperty(port_id, h.notOnGUI_property);
+    if(!data.isSampleRatePort(port_id))
+      port.setValueSuffix(data.portUnitSuffix(port_id));
+  };
+
   m_controlInStart = m_inlets.size();
   // CONTROL
   for(int port_id : data.control_in_ports)
@@ -780,7 +1055,14 @@ void Model::readPlugin()
     if(props)
       lilv_nodes_free(props);
 
-    if(is_toggled)
+    // Before toggled, which these ports often are too
+    const bool is_trigger = data.hasProperty(port_id, h.trigger_property);
+    if(is_trigger)
+    {
+      port = new Process::ImpulseButton{port_name, id, this};
+      trigger_ports.insert(port_id);
+    }
+    else if(is_toggled)
     {
       port = new Process::Toggle{pinit >= 0.5f, port_name, id, this};
     }
@@ -820,13 +1102,14 @@ void Model::readPlugin()
       port = new Process::FloatSlider{pmin, pmax, pinit, port_name, id, this};
     }
 
+    describePort(*port, port_id);
     control_map.insert({(uint32_t)port_id, {port, false}});
     if(data.isSampleRatePort(port_id))
       sample_rate_ports.insert(port_id);
     connect(
         port, &Process::ControlInlet::valueChanged, this,
         [this, port_id](const ossia::value& v) {
-      if(effectContext.ui_instance)
+      if(effectContext.ui_instance && !trigger_ports.contains(port_id))
       {
         auto& writing = control_map[port_id].second;
         writing = true;
@@ -842,12 +1125,15 @@ void Model::readPlugin()
     m_inlets.push_back(port);
   }
 
+  makePatchControls(data);
+
   m_controlOutStart = in_id;
   for(int port_id : data.control_out_ports)
   {
     auto port = new Process::ControlOutlet{
         portName(port_id), Id<Process::Port>{out_id++}, this};
     port->displayHandledExplicitly = true;
+    describePort(*port, port_id);
     port->setDomain(
         State::Domain{ossia::make_domain(fParamMin[port_id], fParamMax[port_id])});
     if(std::isnan(fParamInit[port_id]))
@@ -899,6 +1185,7 @@ void Model::readPlugin()
         lilv_state_restore(
             default_state, effectContext.instance, lv2_set_port_value, this,
             LV2_STATE_IS_PORTABLE, app_plug.lv2_host_context.features);
+        readPatchState(default_state);
         lilv_state_free(default_state);
       }
     }
@@ -1012,10 +1299,13 @@ static void restoreLV2State(LV2::Model& eff, const QByteArray& str)
     lilv_state_free(state);
     return;
   }
-  std::lock_guard l{eff.effectContext.instance_holder->instantiation_lock};
-  lilv_state_restore(
-      state, eff.effectContext.instance, LV2::lv2_set_port_value, &eff,
-      LV2_STATE_IS_PORTABLE, nullptr);
+  {
+    std::lock_guard l{eff.effectContext.instance_holder->instantiation_lock};
+    lilv_state_restore(
+        state, eff.effectContext.instance, LV2::lv2_set_port_value, &eff,
+        LV2_STATE_IS_PORTABLE, nullptr);
+  }
+  eff.readPatchState(state);
 
   lilv_state_free(state);
 }
@@ -1175,6 +1465,7 @@ void on_finish::operator()()
 
     if(!p)
       return;
+    static_cast<Model&>(p->process()).readPatchFeedback();
     auto nn = p->node;
     if(!nn)
       return;
@@ -1237,10 +1528,37 @@ void LV2EffectComponent::lazy_init()
   node->ui = proc.uiChannel;
   proc.flushUiMessages();
 
+  // What the last play said when it was over
+  proc.readPatchFeedback();
+
   for(std::size_t i = proc.m_controlInStart; i < proc.inlets().size(); i++)
   {
     auto* inlet = static_cast<Process::ControlInlet*>(proc.inlets()[i]);
     const auto ctrl_idx = i - proc.m_controlInStart;
+
+    if(ctrl_idx >= lv2data.control_in_ports.size())
+    {
+      const auto k = ctrl_idx - lv2data.control_in_ports.size();
+      SCORE_ASSERT(k < proc.patch_controls.size());
+      setupPatchInlet(*node, k, node->root_inputs()[i]);
+      continue;
+    }
+
+    // A bang: no value to start with
+    if(proc.trigger_ports.contains(lv2data.control_in_ports[ctrl_idx]))
+    {
+      auto inl = node->root_inputs()[i];
+      inlet->setupExecution(*inl, this);
+      connect(
+          inlet, &Process::ControlInlet::valueChanged, this,
+          [this, inl](const ossia::value& v) {
+        system().executionQueue.enqueue([inl, val = v]() mutable {
+          inl->target<ossia::value_port>()->write_value(std::move(val), 0);
+        });
+          });
+      continue;
+    }
+
     const float init_val = ossia::convert<float>(inlet->value());
 
     for(auto& v : node->voices)
@@ -1264,6 +1582,9 @@ void LV2EffectComponent::lazy_init()
   this->node = node;
   m_ossia_process = std::make_shared<LV2::lv2_node_process>(node);
 
+  connect(
+      &proc, &LV2::Model::patchStateLoaded, this, &LV2EffectComponent::syncPatches);
+
   // Grow voice pool on main thread (lilv_plugin_instantiate can dlopen / preload samples)
   if(strategy.routing == LV2::voice_routing::per_channel)
   {
@@ -1275,6 +1596,57 @@ void LV2EffectComponent::lazy_init()
     m_grow_timer->setInterval(50);
     connect(m_grow_timer, &QTimer::timeout, this, [this] { growVoicePoolTick(); });
     m_grow_timer->start();
+  }
+}
+
+template <typename Node>
+void LV2EffectComponent::setupPatchInlet(Node& node, std::size_t k, ossia::inlet_ptr inl)
+{
+  LV2::Model& proc = process();
+  const auto& c = proc.patch_controls[k];
+  c.inlet->setupExecution(*inl, this);
+
+  // What the plug-in has already is not sent again: a plug-in may load a large
+  // file each time it is told which. A document from before these controls has
+  // only the state of the plug-in.
+  const auto value = proc.patchToPlugin(c);
+  if(value && proc.isPatchValueSet(c))
+    node.init_patch(k, *value, c.in_plugin == value);
+
+  connect(
+      c.inlet, &Process::ControlInlet::valueChanged, this,
+      [this, k, inl](const ossia::value&) {
+    auto& proc = process();
+    // The plug-in may have changed it again since: do not give it back
+    if(proc.readingPatchFeedback())
+      return;
+    auto val = proc.patchToPlugin(proc.patch_controls[k]);
+    if(!val)
+      return;
+    system().executionQueue.enqueue([inl, val = std::move(*val)]() mutable {
+      inl->target<ossia::value_port>()->write_value(std::move(val), 0);
+    });
+  });
+}
+
+//! A preset loaded while playing changed the instance under the node, which
+//! would not send a value it has sent before
+void LV2EffectComponent::syncPatches()
+{
+  LV2::Model& proc = process();
+  auto node = std::static_pointer_cast<lv2_node_t>(this->node);
+  if(!node)
+    return;
+  for(std::size_t k = 0; k < proc.patch_controls.size(); k++)
+  {
+    const auto& c = proc.patch_controls[k];
+    auto value = proc.patchToPlugin(c);
+    if(!value || !proc.isPatchValueSet(c))
+      continue;
+    const bool has_it = c.in_plugin == value;
+    system().executionQueue.enqueue([node, k, val = std::move(*value), has_it] {
+      node->sync_patch(k, val, has_it);
+    });
   }
 }
 

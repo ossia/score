@@ -29,12 +29,14 @@
 #include <lv2/lv2plug.in/ns/ext/urid/urid.h>
 #include <lv2/lv2plug.in/ns/ext/worker/worker.h>
 #include <lv2/lv2plug.in/ns/extensions/ui/ui.h>
+#include <lv2/lv2plug.in/ns/extensions/units/units.h>
 
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/lockfree_queue.hpp>
 #include <ossia/detail/pod_vector.hpp>
 #include <ossia/detail/small_vector.hpp>
 
+#include <LV2/PatchParameter.hpp>
 #include <boost/bimap.hpp>
 
 #include <QString>
@@ -120,6 +122,21 @@ struct HostContext
   Lilv::Node logarithmic_property{make_node(LV2_PORT_PROPS__logarithmic)};
   Lilv::Node notOnGUI_property{make_node(LV2_PORT_PROPS__notOnGUI)};
   Lilv::Node sampleRate_property{make_node(LV2_CORE__sampleRate)};
+  Lilv::Node trigger_property{make_node(LV2_PORT_PROPS__trigger)};
+
+  Lilv::Node units_unit{make_node(LV2_UNITS__unit)};
+  Lilv::Node units_symbol{make_node(LV2_UNITS__symbol)};
+
+  Lilv::Node control_designation{make_node(LV2_CORE__control)};
+  Lilv::Node port_property{make_node(LV2_CORE__portProperty)};
+  Lilv::Node patch_writable{make_node(LV2_PATCH__writable)};
+  Lilv::Node patch_Message{make_node(LV2_PATCH__Message)};
+  Lilv::Node rdfs_range{make_node(LILV_NS_RDFS "range")};
+  Lilv::Node rdfs_label{make_node(LILV_NS_RDFS "label")};
+  Lilv::Node lv2_default{make_node(LV2_CORE__default)};
+  Lilv::Node lv2_minimum{make_node(LV2_CORE__minimum)};
+  Lilv::Node lv2_maximum{make_node(LV2_CORE__maximum)};
+  Lilv::Node mod_fileTypes{make_node("http://moddevices.com/ns/mod#fileTypes")};
 
   Lilv::Node host_ui_type{make_node("http://lv2plug.in/ns/extensions/ui#Qt6UI")};
 
@@ -136,6 +153,15 @@ struct HostContext
   LV2_URID atom_Double_id{};
   LV2_URID atom_Int_id{};
   LV2_URID atom_Long_id{};
+  LV2_URID atom_Bool_id{};
+  LV2_URID atom_String_id{};
+  LV2_URID atom_Path_id{};
+  LV2_URID atom_URID_id{};
+  LV2_URID atom_Blank_id{};
+
+  LV2_URID patch_Set_id{};
+  LV2_URID patch_property_id{};
+  LV2_URID patch_value_id{};
 
   LV2_URID time_Time_id{};
   LV2_URID time_Position_id{};
@@ -382,6 +408,11 @@ struct SCORE_PLUGIN_LV2_TEST_EXPORT LV2Data
 
   ossia::small_vector<int, 2> time_Position_ports{};
 
+  //! The parameters the plug-in takes in patch:Set messages, in the order of
+  //! their URIs, and the input port these go to. None without such a port.
+  std::vector<PatchParameter> patch_parameters;
+  int patch_port{-1};
+
   //! Bytes to allocate for the buffer of atom port `port_index`: at least
   //! what the plug-in asks for with rsz:minimumSize.
   uint32_t atomBufferSize(int port_index) const noexcept
@@ -403,8 +434,18 @@ struct SCORE_PLUGIN_LV2_TEST_EXPORT LV2Data
   //! score keeps its value so, the plug-in gets it times the sample rate.
   bool isSampleRatePort(int port_index) const;
 
+  bool hasProperty(int port_index, const Lilv::Node& property) const;
+
+  //! What to write after a value in the units:unit of a port, of a parameter:
+  //! " dB", "%"
+  QString portUnitSuffix(int port_index) const;
+  QString parameterUnitSuffix(const PatchParameter& p) const;
+
   //! rsz:minimumSize of each port, by port index; 0 when not given.
   std::vector<uint32_t> atom_minimum_sizes;
+
+private:
+  void readPatchParameters();
 };
 
 struct Message
