@@ -110,13 +110,6 @@ struct TestDevice final : Device::DeviceInterface
     n.set_parameter(std::make_unique<directed_texture>(n, a));
   }
 
-  void addHardwareAudio(const std::string& path, bool output)
-  {
-    auto& n = node(path);
-    n.set_parameter(
-        std::make_unique<ossia::mapped_audio_parameter>(output, ossia::audio_mapping{}, n));
-  }
-
   void addVirtualAudio(const std::string& path)
   {
     auto& n = node(path);
@@ -211,22 +204,15 @@ TEST_CASE("The audio device lists its hardware ports by direction and its virtua
   audio.add<ossia::parameter_type::AUDIO>("/in/2");
   audio.add<ossia::parameter_type::AUDIO>("/out/main");
   audio.add<ossia::parameter_type::AUDIO>("/out/1");
-  // ... the custom ports score adds, which know theirs...
-  audio.addHardwareAudio("/in/mic", false);
-  audio.addHardwareAudio("/out/monitor", true);
-  audio.addHardwareAudio("/custom/rec", false);
-  audio.addHardwareAudio("/custom/send", true);
   // ... and a virtual port, which goes both ways.
   audio.addVirtualAudio("/bus");
 
   CHECK(
       strings(Process::listPortAddresses(audio, PortType::Audio, true))
-      == L{"audio:/in/main", "audio:/in/1", "audio:/in/2", "audio:/in/mic",
-           "audio:/custom/rec", "audio:/bus"});
+      == L{"audio:/in/main", "audio:/in/1", "audio:/in/2", "audio:/bus"});
   CHECK(
       strings(Process::listPortAddresses(audio, PortType::Audio, false))
-      == L{"audio:/out/main", "audio:/out/1", "audio:/out/monitor",
-           "audio:/custom/send", "audio:/bus"});
+      == L{"audio:/out/main", "audio:/out/1", "audio:/bus"});
 
   // Not textures, whatever the kinds say
   CHECK(Process::listPortAddresses(audio, PortType::Texture, true).empty());

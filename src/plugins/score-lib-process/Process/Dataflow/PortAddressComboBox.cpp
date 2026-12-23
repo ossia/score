@@ -61,12 +61,8 @@ bool audioMatches(
   if(dynamic_cast<const ossia::virtual_audio_parameter*>(&p))
     return true;
 
-  // The custom ports added to the audio device know their direction...
-  if(auto m = dynamic_cast<const ossia::mapped_audio_parameter*>(&p))
-    return inlet ? !m->is_output : m->is_output;
-
-  // ... the hardware ports libossia sets up (/in/N, /in/main, /out/N...) only
-  // by where they sit.
+  // The hardware ports libossia sets up (/in/N, /in/main, /out/N...) are told
+  // apart by where they sit.
   for(auto node = &n; node; node = node->get_parent())
   {
     if(auto parent = node->get_parent(); parent && !parent->get_parent())

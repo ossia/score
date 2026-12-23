@@ -893,11 +893,9 @@ TEST_CASE("A sound card input is recorded earlier by the latency set", "[recordi
     auto* odev = audio->getDevice();
     REQUIRE(odev);
     auto* in = ossia::net::find_node(odev->get_root_node(), "/in/main");
-    // Mapped to channels of a sound card, or the driver's own (the dummy
-    // driver has silent ones)
+    // The driver's own (the dummy driver has silent ones)
     auto* in_param = in ? dynamic_cast<ossia::audio_parameter*>(in->get_parameter()) : nullptr;
-    auto* mapped = dynamic_cast<ossia::mapped_audio_parameter*>(in_param);
-    if(!in_param || (mapped ? mapped->mapping.empty() : in_param->audio.empty()))
+    if(!in_param || in_param->audio.empty())
       SKIP("no input channel on the audio device of this run (SCORE_AUDIO_BACKEND)");
     const State::Address addr{audio->name(), {"in", "main"}};
 
