@@ -58,7 +58,7 @@ struct DeviceEntry
    * times over, once per configuration, and the model alone would not tell two
    * of them apart. A document that names itself nothing is named by its file.
    */
-  SCORE_PLUGIN_PROTOCOLS_EXPORT QString name() const;
+  SCORE_PLUGIN_PROTOCOLS_TEST_EXPORT QString name() const;
 
   //! "Akai: MPK 225 (Preset 6)": @ref name with the brand in front.
   QString label() const;
