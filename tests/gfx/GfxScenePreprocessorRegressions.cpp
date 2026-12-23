@@ -2769,3 +2769,89 @@ TEST_CASE(
     CHECK(right[0] > 240);
   }
 }
+
+// Blender, gltfpack and most game assets keep the ambient occlusion in the red
+// of the metallic-roughness image. When both refs named the same source, the
+// material got no occlusion texture at all, and the shaders took it as 1.
+constexpr const char* kPackedOcclusionFrag = "/*{" SCENE_RASTER_HEADER R"(
+  "AUXILIARY": [ { "NAME": "materialArray1", "TYPE": "image", "ARRAY": true } ],
+  "INPUTS": [
+    { "NAME": "per_draws", "TYPE": "storage", "ACCESS": "read_only", "VISIBILITY": "vertex+fragment",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "PerDraw[]" } ] },
+    { "NAME": "scene_materials", "TYPE": "storage", "ACCESS": "read_only", "VISIBILITY": "fragment",
+      "LAYOUT": [ { "NAME": "entries", "TYPE": "Material[]" } ] }
+  ],
+  "TYPES": [
+    { "NAME": "PerDraw", "LAYOUT": [
+        { "NAME": "model", "TYPE": "mat4" }, { "NAME": "normal", "TYPE": "mat4" },
+        { "NAME": "material_index", "TYPE": "uint" }, { "NAME": "tag_hash", "TYPE": "uint" },
+        { "NAME": "transform_slot", "TYPE": "uint" }, { "NAME": "skeleton_offset", "TYPE": "uint" } ] },
+    { "NAME": "Material", "LAYOUT": [
+        { "NAME": "baseColor", "TYPE": "vec4" }, { "NAME": "metallicRoughnessOcclusionUnlit", "TYPE": "vec4" },
+        { "NAME": "emissive_strength", "TYPE": "vec4" }, { "NAME": "textureRefs", "TYPE": "uvec4" },
+        { "NAME": "feature_mask", "TYPE": "uint" }, { "NAME": "hit_group_id", "TYPE": "uint" },
+        { "NAME": "occlusion_textureRef", "TYPE": "uint" }, { "NAME": "alpha_cutoff", "TYPE": "float" } ] }
+  ]
+}*/
+void main()
+{
+  uint mi = per_draws.data[v_drawID].material_index;
+  uint occ = scene_materials.entries[mi].occlusion_textureRef;
+  uint mr = scene_materials.entries[mi].textureRefs.y;
+  isf_FragColor = vec4(
+      occ == mr && occ != 0xFFFFFFFFu ? 1.0 : 0.0,
+      texture(materialArray1, vec3(0.5, 0.5, float(occ & 0x007FFFFFu))).r,
+      float((occ >> 23) & 0x7Fu) / 255.0, 1.0);
+}
+)";
+
+TEST_CASE(
+    "an occlusion packed with the metalness and roughness is a texture of the material",
+    "[gfx][scene][material]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp_orm.vert", kVert);
+  const QString fs = writeText(dir, "scenepp_orm.frag", kPackedOcclusionFrag);
+
+  QImage orm(64, 64, QImage::Format_RGBA8888);
+  orm.fill(QColor(100, 200, 50));
+  auto m = std::make_shared<ossia::material_component>();
+  m->stable_id = 0xF1A0C01u;
+  m->metallic_roughness_texture.source = scene::png_source(orm);
+  m->occlusion_texture = m->metallic_roughness_texture;
+
+  Result r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int raster = sceneChain(p, texturedQuad(m, 0xF1A0C02u, 1), vs, fs);
+    if(raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(5);
+    r.img = p.readback(sink);
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  const auto c = r.img.center();
+  INFO("center " << scene::rgba_string(c));
+  CHECK(c[0] > 240);
+  CHECK(std::abs(int(c[1]) - 100) < 4);
+  CHECK(c[2] == 1); // The first one is the sRGB default
+}

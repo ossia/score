@@ -6861,25 +6861,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // for the main channel ref and for every ext-table ref whose channel
       // matches, so new ext slots inherit dedup, decode-fail handling and
       // bucket-cap diagnostics.
-      //
-      // is_main_occlusion enables the glTF MR-r packed-occlusion shortcut,
-      // which applies only to the main occlusion ref; the comparison needs the
-      // material's MR source, passed as mr_source_for_occ_check.
-      const auto register_static_ref
-          = [&](const ossia::texture_ref& tref,
-                const ossia::texture_source* mr_source_for_occ_check,
-                bool is_main_occlusion) {
+      const auto register_static_ref = [&](const ossia::texture_ref& tref) {
         const auto* s = tref.source.get();
         if(!s)
-          return;
-
-        // Occlusion-from-MR shortcut: when the occlusion and
-        // metallic-roughness textures share a source, the shader reads
-        // occlusion from MR.r * factor per the glTF packing convention, so no
-        // separate occlusion layer is needed. patchMaterialRefsFromCache emits
-        // tex_ref_none() for the occlusion ref and the feature_mask bit stays
-        // clear.
-        if(is_main_occlusion && s == mr_source_for_occ_check)
           return;
         const bool coverage = coverageSources.count(s) != 0;
 
@@ -6958,14 +6942,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       const auto register_material_refs
           = [&](const ossia::material_component& m) {
-        const auto* mr_source = m.metallic_roughness_texture.source.get();
         // Main channel ref.
         if(const auto* tref = channelRef(ch, m); tref)
-          register_static_ref(*tref, mr_source, ch == ChannelOcclusion);
+          register_static_ref(*tref);
         // Ext-table refs whose pool matches this channel.
         for(const auto& slot : kExtTextureSlots)
           if(slot.channel == ch)
-            register_static_ref(slot.accessor(m), mr_source, false);
+            register_static_ref(slot.accessor(m));
       };
       for(const auto& m : *matsPtr)
         if(m)
@@ -7420,21 +7403,11 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
 
       // ── Main channel ref ──────────────────────────────────────────
-      // Occlusion-from-MR shortcut (see rebuildChannel above): when
-      // the source is shared with MR, leave the ref as none so the
-      // shader takes the MR.r packed-occlusion path.
+      // An occlusion packed with the metalness and the roughness is the same
+      // layer as theirs: the pool has one for each source.
       const auto* main_tref = channelRef(ch, *mats[i]);
-      const bool occ_packed_in_mr
-          = (ch == ChannelOcclusion
-             && main_tref
-             && main_tref->source
-             && main_tref->source.get()
-                    == mats[i]->metallic_roughness_texture.source.get());
       write_main_ref(
-          fs.materials[i],
-          (main_tref && !occ_packed_in_mr)
-              ? encode_ref(*main_tref)
-              : tex_ref_none());
+          fs.materials[i], main_tref ? encode_ref(*main_tref) : tex_ref_none());
 
       // ── Ext-slot refs ─────────────────────────────────────────────
       // For each ext slot whose pool is `ch`, encode and write to
