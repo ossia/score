@@ -4,6 +4,7 @@
 
 #include <Engine/ApplicationPlugin.hpp>
 
+#include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <RemoteControl/Controller/DocumentPlugin.hpp>
@@ -266,7 +267,7 @@ void DocumentPlugin::offsetControl(
     RemoteControlImpl& c, ControllerHandle index, double offset)
 {
   auto* inlet = control(c, index);
-  if(!inlet || !std::isfinite(offset) || offset == 0.)
+  if(!inlet || !ossia::safe_isfinite(offset) || offset == 0.)
     return;
   const auto& value = inlet->value();
   using Type = ossia::val_type;
