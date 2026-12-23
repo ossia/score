@@ -8,7 +8,6 @@
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioBus.hpp>
-#include <Audio/PortGain.hpp>
 #include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 
@@ -227,21 +226,6 @@ void AudioDevice::setGain(const State::Address& addr, double gain)
       applyGain(*node, x);
     }
   }
-}
-
-score::Command* AudioDevice::valueCommand(
-    const State::Address& addr, const ossia::value&, const ossia::value& after) const
-{
-  auto dev = getDevice();
-  if(!dev)
-    return nullptr;
-  auto node = Device::findNodeFromPath(addr.path, *dev);
-  auto p = node ? dynamic_cast<ossia::audio_parameter*>(node->get_parameter()) : nullptr;
-  if(!p)
-    return nullptr;
-  const double before = p->gain();
-  const double gain = std::clamp(double(ossia::convert<float>(after)), 0., 1.);
-  return new Audio::SetPortGain{addr, before, gain};
 }
 
 void AudioDevice::removeNode(const State::Address& currentAddr)

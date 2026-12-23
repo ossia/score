@@ -325,7 +325,7 @@ TEST_CASE("A bus that monitors card inputs is saved with the document", "[audio]
   });
 }
 
-TEST_CASE("A gain typed in the device explorer is undoable", "[audio][ports][gain]")
+TEST_CASE("A gain typed in the device explorer is a live change", "[audio][ports][gain]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -344,29 +344,35 @@ TEST_CASE("A gain typed in the device explorer is undoable", "[audio][ports][gai
     REQUIRE(node);
     auto& model = plug.explorer();
     const auto index = model.modelIndexFromNode(*node, int(Explorer::Column::Value));
-    const auto value = [&] {
-      return ossia::convert<float>(node->get<Device::AddressSettings>().value);
+    const auto type = [&](float v) {
+      REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{v}), Qt::EditRole));
+    };
+    const auto saved = [&] {
+      return ossia::any_cast<double>(
+          node->get<Device::AddressSettings>().extendedAttributes.at("audio-gain"));
     };
 
+    Audio::commitPortGain(doc->context(), addr, 1., 0.8);
     const auto steps = doc->commandStack().size();
-    REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{0.25f}), Qt::EditRole));
-    CHECK(doc->commandStack().size() == steps + 1);
+
+    type(3.f);
+    CHECK(master->gain() == Catch::Approx(1.));
+    type(0.25f);
     CHECK(master->gain() == Catch::Approx(0.25));
-    CHECK(value() == Catch::Approx(0.25));
     CHECK(
-        ossia::any_cast<double>(
-            node->get<Device::AddressSettings>().extendedAttributes.at("audio-gain"))
+        ossia::convert<float>(node->get<Device::AddressSettings>().value)
         == Catch::Approx(0.25));
+    CHECK(doc->commandStack().size() == steps);
+    CHECK(saved() == Catch::Approx(0.8));
 
-    doc->commandStack().undo();
-    CHECK(master->gain() == Catch::Approx(1.));
-    CHECK(value() == Catch::Approx(1.));
-
-    // Beyond the fader: the gain stops at 0 dB.
-    doc->commandStack().redo();
-    REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{3.f}), Qt::EditRole));
-    CHECK(master->gain() == Catch::Approx(1.));
-    CHECK(value() == Catch::Approx(1.));
+    auto* reloaded = score::test::reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    auto* rdev = static_cast<Dataflow::AudioDevice*>(
+        reloaded->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(rdev);
+    auto* rmaster = find(*rdev, "/out/main");
+    REQUIRE(rmaster);
+    CHECK(rmaster->gain() == Catch::Approx(0.8));
   });
 }
 
