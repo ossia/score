@@ -190,47 +190,24 @@ QRhiTexture* SimpleRenderedISFNode::textureForOutput(const Port& output)
   if(!m_hasMRT)
     return nullptr;
 
-  // Map an OUTPUT Port to its MRT colour/depth texture.
-  //
-  // n.output may interleave non-image output ports among the image ones: a
-  // write / read_write storage_input pushes a Types::Buffer port and a writable
-  // geometry_input a Types::Geometry port during ISFNode's desc.inputs walk,
-  // before ISFNode appends one Types::Image port per desc.outputs entry.
-  // initMRTPass, meanwhile, builds its attachments from descriptor().outputs,
-  // which lists only image and depth outputs.
-  //
-  // So the descriptor index of an image port is its position among IMAGE PORTS
-  // ONLY, not its raw index in n.output: skip the non-image ports.
   const auto& outputs = n.descriptor().outputs;
-  int descIdx = 0; // index into descriptor().outputs (image/depth only)
-  for(int i = 0; i < (int)n.output.size(); i++)
-  {
-    // Buffer/Geometry output ports are not color/depth attachments: skip
-    // them without advancing descIdx.
-    if(n.output[i]->type != Types::Image)
-      continue;
+  const int index = outputDeclarationIndex(n.descriptor(), n, output);
+  if(index < 0)
+    return nullptr;
 
-    if(descIdx >= (int)outputs.size())
-      break;
+  if(outputs[index].type == "depth")
+    return m_mrtRenderTarget.depthTexture;
 
-    if(n.output[i] == &output)
-    {
-      if(outputs[descIdx].type == "depth")
-        return m_mrtRenderTarget.depthTexture;
+  // Color output: index 0 = primary texture, 1+ = additional
+  int colorIdx = 0;
+  for(int j = 0; j < index; j++)
+    if(outputs[j].type != "depth")
+      colorIdx++;
 
-      // Color output: index 0 = primary texture, 1+ = additional
-      int colorIdx = 0;
-      for(int j = 0; j < descIdx; j++)
-        if(outputs[j].type != "depth")
-          colorIdx++;
-
-      if(colorIdx == 0)
-        return m_mrtRenderTarget.texture;
-      else if(colorIdx - 1 < (int)m_mrtRenderTarget.additionalColorTextures.size())
-        return m_mrtRenderTarget.additionalColorTextures[colorIdx - 1];
-    }
-    descIdx++;
-  }
+  if(colorIdx == 0)
+    return m_mrtRenderTarget.texture;
+  if(colorIdx - 1 < (int)m_mrtRenderTarget.additionalColorTextures.size())
+    return m_mrtRenderTarget.additionalColorTextures[colorIdx - 1];
   return nullptr;
 }
 

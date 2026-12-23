@@ -299,6 +299,11 @@ score_add_gfx_test(raw_raster_run_once GfxRawRasterRunOnce.cpp)
 # raster and CSF geometry sweeps would draw each of them alone and find it blank.
 target_compile_definitions(test_gfx_raw_raster_run_once PRIVATE
   GFX_TEST_RUN_ONCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/run-once")
+# The outlets of OUTPUTS next to those of written INPUTS. Its shaders fill their
+# target with one colour too.
+score_add_gfx_test(raster_outputs GfxRasterOutputs.cpp)
+target_compile_definitions(test_gfx_raster_outputs PRIVATE
+  GFX_TEST_RASTER_OUTPUTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raster-outputs")
 score_add_gfx_test(per_layer_count GfxPerLayerCount.cpp)
 # The topology of 2026/crash-renderpipeline-mrt.score -- a raw-raster
 # feeding a second, MRT raw-raster (raster#1 image out -> raster#2 sampler),

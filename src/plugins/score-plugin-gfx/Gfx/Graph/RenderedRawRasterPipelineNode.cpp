@@ -674,36 +674,34 @@ QRhiTexture* RenderedRawRasterPipelineNode::textureForOutput(const Port& output)
     return nullptr;
 
   const auto& outputs = n.descriptor().outputs;
-  for(int i = 0; i < (int)n.output.size() && i < (int)outputs.size(); i++)
-  {
-    if(n.output[i] == &output)
-    {
-      // Depth outputs expose the depth attachment directly: a multi-layer
-      // Texture2DArray under EXECUTION_MODEL PER_LAYER, a plain 2D depth
-      // texture otherwise. Downstream wires it through
-      // SceneResourceRoute(ShadowMapArray) into scene_state.
-      if(outputs[i].type == "depth")
-        return m_mrtRenderTarget.depthTexture;
+  const int index = outputDeclarationIndex(n.descriptor(), n, output);
+  if(index < 0)
+    return nullptr;
 
-      // Color output: index 0 = primary texture, 1+ = additional
-      int colorIdx = 0;
-      for(int j = 0; j < i; j++)
-        if(outputs[j].type != "depth")
-          colorIdx++;
+  // Depth outputs expose the depth attachment directly: a multi-layer
+  // Texture2DArray under EXECUTION_MODEL PER_LAYER, a plain 2D depth
+  // texture otherwise. Downstream wires it through
+  // SceneResourceRoute(ShadowMapArray) into scene_state.
+  if(outputs[index].type == "depth")
+    return m_mrtRenderTarget.depthTexture;
 
-      // CUBEMAP + MULTIVIEW shim: the public handle is the CubeMap,
-      // not the shadow TextureArray that we actually render into.
-      // Consumers bind this as samplerCube; the array-then-copy step is
-      // internal.
-      if(colorIdx == m_cubeCopyOutputIdx && m_cubeCopyCube)
-        return m_cubeCopyCube;
+  // Color output: index 0 = primary texture, 1+ = additional
+  int colorIdx = 0;
+  for(int j = 0; j < index; j++)
+    if(outputs[j].type != "depth")
+      colorIdx++;
 
-      if(colorIdx == 0)
-        return m_mrtRenderTarget.texture;
-      else if(colorIdx - 1 < (int)m_mrtRenderTarget.additionalColorTextures.size())
-        return m_mrtRenderTarget.additionalColorTextures[colorIdx - 1];
-    }
-  }
+  // CUBEMAP + MULTIVIEW shim: the public handle is the CubeMap,
+  // not the shadow TextureArray that we actually render into.
+  // Consumers bind this as samplerCube; the array-then-copy step is
+  // internal.
+  if(colorIdx == m_cubeCopyOutputIdx && m_cubeCopyCube)
+    return m_cubeCopyCube;
+
+  if(colorIdx == 0)
+    return m_mrtRenderTarget.texture;
+  if(colorIdx - 1 < (int)m_mrtRenderTarget.additionalColorTextures.size())
+    return m_mrtRenderTarget.additionalColorTextures[colorIdx - 1];
   return nullptr;
 }
 
@@ -3469,14 +3467,12 @@ void RenderedRawRasterPipelineNode::update(
     }
     else
     {
-      for(Edge* edge : n.output[0]->edges)
-      {
-        auto rt = renderer.renderTargetForOutput(*edge);
-        if(rt.renderTarget)
-        {
-          initPass(rt, renderer, res, *edge);
-        }
-      }
+      // Every outlet, as in init(): the picture's is not the first one when
+      // the shader writes a storage INPUT.
+      for(auto* output : n.output)
+        for(Edge* edge : output->edges)
+          if(auto rt = renderer.renderTargetForOutput(*edge); rt.renderTarget)
+            initPass(rt, renderer, res, *edge);
     }
 
     // Passes were just rebuilt, so their SRBs reference the current m_storage
