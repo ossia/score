@@ -446,7 +446,8 @@ public:
     };
 
     // One bucket per distinct (format, pixelSize, colourspace), up to
-    // kMaxBuckets.
+    // kMaxBuckets; more than one when its textures are more than the layers an
+    // array of the backend can have.
     std::vector<Bucket> buckets;
 
     // Bumped whenever a bucket's array or sampler is replaced. Every
@@ -538,6 +539,14 @@ public:
            && buckets[i].flags == flags)
           return {(int)i, &buckets[i]};
       }
+      return createBucket(fmt, sz, flags);
+    }
+
+    // Another bucket, even if one matches already: for the textures beyond the
+    // layers that its array can have. {-1, nullptr} on overflow.
+    std::pair<int, Bucket*>
+    createBucket(QRhiTexture::Format fmt, QSize sz, QRhiTexture::Flags flags)
+    {
       if((int)buckets.size() >= kMaxBuckets)
         return {-1, nullptr};
       buckets.emplace_back();
@@ -546,6 +555,37 @@ public:
       b.pixelSize = sz;
       b.flags = flags;
       return {(int)buckets.size() - 1, &b};
+    }
+
+    // The bucket to resample a texture of this size into: the smallest one at
+    // least as large, else the largest, of those of the same format and
+    // colourspace that `accepts` (index) lets through. -1 if there is none.
+    template <typename Accepts>
+    int closestBucket(
+        QRhiTexture::Format fmt, QSize sz, QRhiTexture::Flags flags,
+        Accepts&& accepts) const
+    {
+      const auto area = [](QSize s) { return qint64(s.width()) * s.height(); };
+      const auto holds = [sz](QSize s) {
+        return s.width() >= sz.width() && s.height() >= sz.height();
+      };
+      int best = -1;
+      for(std::size_t i = 0; i < buckets.size(); ++i)
+      {
+        const auto& cand = buckets[i];
+        if(cand.format != fmt || cand.flags != flags || !accepts((int)i))
+          continue;
+        if(best < 0)
+        {
+          best = (int)i;
+          continue;
+        }
+        const QSize a = cand.pixelSize, b = buckets[best].pixelSize;
+        const bool fits = holds(a), bestFits = holds(b);
+        if(fits != bestFits ? fits : (fits ? area(a) < area(b) : area(a) > area(b)))
+          best = (int)i;
+      }
+      return best;
     }
   };
 

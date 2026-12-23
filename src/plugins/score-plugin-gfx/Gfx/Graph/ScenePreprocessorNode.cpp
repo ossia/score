@@ -7230,35 +7230,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
          && ossia::contains(sizes[space(pu.flags)], pu.image.size()))
         pool.findOrCreateBucket(format, pu.image.size(), pu.flags);
 
-    // The smallest bucket at least as large, else the largest.
-    const auto closest = [&](QSize sz, QRhiTexture::Flags flags) {
-      const auto area = [](QSize s) { return qint64(s.width()) * s.height(); };
-      const auto holds = [sz](QSize s) {
-        return s.width() >= sz.width() && s.height() >= sz.height();
-      };
-      int best = -1;
-      for(std::size_t i = 0; i < pool.buckets.size(); ++i)
-      {
-        const auto& cand = pool.buckets[i];
-        if(cand.format != format || cand.flags != flags)
-          continue;
-        const QSize a = cand.pixelSize;
-        const QSize b = best < 0 ? QSize{} : pool.buckets[best].pixelSize;
-        const bool fits = holds(a), bestFits = best >= 0 && holds(b);
-        if(best < 0 || (fits != bestFits ? fits : (fits ? area(a) < area(b) : area(a) > area(b))))
-          best = (int)i;
-      }
-      return best;
-    };
-
     int resampled = 0, skipped = 0;
     for(auto& pu : pendingUploads)
     {
       if(pu.bucket_idx >= 0)
         continue;
-      // The one of its own size if there is one. A small constant texture
-      // survives this exactly.
-      const int bi = closest(pu.image.size(), pu.flags);
+      // The smallest one at least as large, else the largest: the one of its own
+      // size if there is one. A small constant texture survives this exactly.
+      const int bi = pool.closestBucket(
+          format, pu.image.size(), pu.flags, [](int) { return true; });
       if(bi < 0)
       {
         ++skipped;
@@ -7325,13 +7305,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   //! Give each new source a layer: the lowest one no retained source holds,
   //! else a new one at the end. A layer whose source left the scene is freed
   //! here, and its source released.
+  //!
+  //! An array has at most TextureArraySizeMax layers. The textures beyond them go
+  //! to another array of the same size; once there are kMaxBuckets, to the array
+  //! with room whose size is the closest; and when no array has room, nowhere.
   static void assignNewLayers(
-      GpuResourceRegistry::TextureChannelState& pool,
+      RenderList& renderer, GpuResourceRegistry::TextureChannelState& pool,
       std::vector<PendingLayer>& pendingUploads)
   {
-    for(std::size_t bi = 0; bi < pool.buckets.size(); ++bi)
+    for(auto& b : pool.buckets)
     {
-      auto& b = pool.buckets[bi];
       std::vector<char> taken(b.layerSources.size(), 0);
       for(const auto& [src, layer] : b.layerMap)
         if(layer >= 0 && layer < (int)taken.size())
@@ -7339,24 +7322,95 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       for(std::size_t i = 0; i < b.layerSources.size(); ++i)
         if(!taken[i])
           b.layerSources[i].reset();
+    }
 
-      std::size_t next = 0;
-      for(auto& pu : pendingUploads)
+    const std::size_t maxLayers = std::max(
+        1, renderer.state.rhi->resourceLimit(QRhi::TextureArraySizeMax));
+    std::vector<std::size_t> next(pool.buckets.size(), 0);
+    const auto hasRoom = [&](int bi) {
+      const auto& sources = pool.buckets[bi].layerSources;
+      auto& n = next[bi];
+      while(n < sources.size() && sources[n])
+        ++n;
+      return n < maxLayers;
+    };
+    const auto assign = [&](PendingLayer& pu, int bi) {
+      auto& b = pool.buckets[bi];
+      const auto layer = next[bi]++;
+      if(layer == b.layerSources.size())
+        b.layerSources.emplace_back();
+      b.layerSources[layer] = pu.keep;
+      b.layerMap[pu.source] = (int)layer;
+      pu.bucket_idx = bi;
+      pu.layer_idx = (int)layer;
+    };
+
+    std::vector<PendingLayer*> beyond;
+    for(auto& pu : pendingUploads)
+    {
+      if(pu.layer_idx >= 0)
+        continue;
+      if(hasRoom(pu.bucket_idx))
+        assign(pu, pu.bucket_idx);
+      else
+        beyond.push_back(&pu);
+    }
+
+    int resampled = 0, skipped = 0;
+    for(auto* pu : beyond)
+    {
+      const auto& full = pool.buckets[pu->bucket_idx];
+      const auto format = full.format;
+      const auto flags = full.flags;
+      const QSize size = full.pixelSize;
+      pool.buckets[pu->bucket_idx].layerMap.erase(pu->source);
+
+      int to = -1;
+      for(std::size_t i = 0; i < pool.buckets.size() && to < 0; ++i)
       {
-        if(pu.bucket_idx != (int)bi || pu.layer_idx >= 0)
-          continue;
-        while(next < b.layerSources.size() && b.layerSources[next])
-          ++next;
-        if(next == b.layerSources.size())
-          b.layerSources.emplace_back();
-        pu.layer_idx = (int)next;
-        b.layerSources[next] = pu.keep;
-        b.layerMap[pu.source] = (int)next;
-        ++next;
+        const auto& b = pool.buckets[i];
+        if(b.format == format && b.flags == flags && b.pixelSize == size
+           && hasRoom((int)i))
+          to = (int)i;
       }
+      if(to < 0)
+      {
+        to = pool.createBucket(format, size, flags).first;
+        if(to >= 0)
+          next.push_back(0);
+      }
+      if(to < 0)
+      {
+        // From the image of the file: this one may be a resampled one.
+        QImage img = decodeTextureSource(*pu->source, renderer.assetTable());
+        if(!img.isNull())
+          pu->image = std::move(img);
+        to = pool.closestBucket(format, pu->image.size(), flags, hasRoom);
+        if(to < 0)
+        {
+          ++skipped;
+          pu->image = {};
+          continue;
+        }
+        ++resampled;
+        pu->image = pu->image.scaled(
+            pool.buckets[to].pixelSize, Qt::IgnoreAspectRatio,
+            Qt::SmoothTransformation);
+      }
+      assign(*pu, to);
+    }
+    if(resampled > 0 || skipped > 0)
+      qWarning().noquote()
+          << "ScenePreprocessor: too many textures:" << resampled
+          << "resampled into an array of another size and" << skipped
+          << "skipped, their materials are drawn without them. A texture array has at"
+             " most"
+          << maxLayers << "layers here, and there are at most"
+          << GpuResourceRegistry::kMaxBuckets << "arrays.";
+
+    for(auto& b : pool.buckets)
       while(!b.layerSources.empty() && !b.layerSources.back())
         b.layerSources.pop_back();
-    }
   }
 
   //! Allocate or grow every bucket in the shared pool and issue the queued
@@ -8592,7 +8646,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                 pendingUploads, unplaced);
           placeNewSizes(pool, pendingUploads);
           keepClaimedLayers(pool, previous);
-          assignNewLayers(pool, pendingUploads);
+          assignNewLayers(renderer, pool, pendingUploads);
 
           channelReallocated
               = allocateAndUploadPool(renderer, res, pendingUploads);
