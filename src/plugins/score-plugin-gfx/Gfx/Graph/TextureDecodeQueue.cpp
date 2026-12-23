@@ -5,6 +5,7 @@
 #include <score/tools/SystemMemory.hpp>
 #include <score/tools/ThreadPool.hpp>
 
+#include <ossia/detail/hash.hpp>
 #include <ossia/detail/hash_map.hpp>
 
 #include <QByteArray>
@@ -18,9 +19,17 @@
 
 namespace score::gfx
 {
+namespace
+{
+// A parameter of the source's media type, which goes wherever the source does.
+// The loaders add theirs too.
+constexpr std::string_view inverted_green = ";green=inverted";
+}
+
 QImage decodeTexture(const ossia::texture_source& source)
 {
   const std::string_view type = source.mime_type;
+  const bool invert = type.ends_with(inverted_green);
   const std::string_view hint = type.substr(0, type.find(';'));
   std::optional<DecodedImage> decoded;
   try
@@ -39,7 +48,17 @@ QImage decodeTexture(const ossia::texture_source& source)
   }
   if(!decoded)
     return {};
-  return std::move(decoded->image);
+  QImage image = std::move(decoded->image);
+  if(invert)
+  {
+    for(int y = 0; y < image.height(); y++)
+    {
+      uchar* line = image.scanLine(y);
+      for(int x = 0; x < image.width(); x++)
+        line[4 * x + 1] = uchar(255 - line[4 * x + 1]);
+    }
+  }
+  return image;
 }
 
 namespace
@@ -272,6 +291,17 @@ decodeTextureAhead(ossia::texture_source source)
   }};
   queue->add(shared.get());
   return shared;
+}
+
+std::shared_ptr<const ossia::texture_source>
+invertGreen(const ossia::texture_source& source)
+{
+  auto inverted = source;
+  inverted.mime_type += inverted_green;
+  if(inverted.content_hash != 0)
+    ossia::hash_combine(inverted.content_hash, uint64_t(inverted_green.size()));
+  dropDecodedTexture(source);
+  return decodeTextureAhead(std::move(inverted));
 }
 
 std::optional<QImage> takeDecodedTexture(const ossia::texture_source& source)
