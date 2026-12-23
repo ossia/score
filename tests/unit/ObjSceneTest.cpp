@@ -3,6 +3,7 @@
 // and images of the .mtl files it names by relative paths are read.
 
 #include <Gfx/Graph/TextureDecodeQueue.hpp>
+#include <Threedim/MaterialConventions.hpp>
 #include <Threedim/ObjScene.hpp>
 
 #include <QColor>
@@ -514,6 +515,73 @@ TEST_CASE("OBJ: which alpha cuts a material out", "[obj][mtl]")
   CHECK(material(*s, "solid").alpha == ossia::alpha_mode::opaque_);
   CHECK(material(*s, "zero").alpha == ossia::alpha_mode::opaque_);
   CHECK(material(*s, "leaf").alpha == ossia::alpha_mode::mask);
+}
+
+TEST_CASE("Conventions of the images of an asset", "[obj][conventions]")
+{
+  using namespace Threedim;
+  Folder f;
+  f.image("orm.png", QColor(10, 20, 30), QImage::Format_RGB32);
+  f.image("n.png", QColor(128, 90, 250), QImage::Format_RGB32);
+  f.write(
+      "m.mtl", "newmtl a\nKs 0.5 0.5 0.5\nNs 10\nmap_Ks orm.png\nnorm n.png\n"
+               "newmtl b\nKs 0.5 0.5 0.5\nnorm n.png\nnewmtl c\nKd 1 0 0\n");
+  const std::shared_ptr<const ossia::scene_state> s
+      = f.load("mtllib m.mtl\nusemtl a\n" + quad + "usemtl b\nf 1 2 3\nusemtl c\nf 1 2 3\n");
+  REQUIRE(s);
+  const auto& a = material(*s, "a");
+  const auto& image = a.specular.color_texture;
+  REQUIRE(image.source);
+
+  // As the file has them
+  CHECK(
+      applyMaterialConventions(s, SpecularTexture::Color, NormalMapConvention::OpenGL)
+      == s);
+
+  for(const auto specular :
+      {SpecularTexture::RoughnessMetalness, SpecularTexture::OcclusionRoughnessMetalness})
+  {
+    const auto r = applyMaterialConventions(s, specular, NormalMapConvention::OpenGL);
+    REQUIRE(r != s);
+    const auto& m = material(*r, "a");
+    CHECK(m.metallic_roughness_texture.source == image.source);
+    CHECK(m.metallic_roughness_texture.uv_transform.scale[1] == -1.f);
+    CHECK(m.metallic_factor == 1.f);
+    CHECK(m.roughness_factor == 1.f);
+    CHECK(!m.specular.color_texture.source);
+    CHECK(m.specular.color_factor[0] == 1.f);
+    CHECK(
+        m.occlusion_texture.source
+        == (specular == SpecularTexture::OcclusionRoughnessMetalness ? image.source
+                                                                     : nullptr));
+    CHECK(m.normal_texture.source == a.normal_texture.source);
+    // Without such an image, a material is not touched.
+    CHECK(&material(*r, "b") == &material(*s, "b"));
+    // The meshes point to the new materials, over the same buffers.
+    const auto before = primitives(*s), after = primitives(*r);
+    REQUIRE(after.size() == before.size());
+    for(std::size_t i = 0; i < after.size(); i++)
+    {
+      CHECK(after[i]->material == (*r->materials)[i]);
+      CHECK(after[i]->vertex_buffers[0] == before[i]->vertex_buffers[0]);
+    }
+  }
+
+  const auto r
+      = applyMaterialConventions(s, SpecularTexture::Color, NormalMapConvention::DirectX);
+  const auto& turned = material(*r, "a").normal_texture.source;
+  REQUIRE(turned);
+  CHECK(turned == material(*r, "b").normal_texture.source);
+  CHECK(turned != a.normal_texture.source);
+  CHECK(turned->content_hash != a.normal_texture.source->content_hash);
+  CHECK(material(*r, "a").specular.color_texture.source == image.source);
+  CHECK(
+      score::gfx::decodeTexture(*turned).pixelColor(1, 1)
+      == QColor(128, 255 - 90, 250));
+  CHECK(
+      score::gfx::decodeTexture(*a.normal_texture.source).pixelColor(1, 1)
+      == QColor(128, 90, 250));
+  CHECK(&material(*r, "c") == &material(*s, "c"));
 }
 
 TEST_CASE("OBJ: a damaged .mtl does not crash", "[obj][mtl][malformed]")

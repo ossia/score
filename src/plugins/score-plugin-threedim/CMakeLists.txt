@@ -164,6 +164,8 @@ add_library(
   Threedim/AssetFolder.hpp
   Threedim/AssetImages.hpp
   Threedim/ObjScene.hpp
+  Threedim/MaterialConventions.hpp
+  Threedim/MaterialTree.hpp
   Threedim/ObjScene.cpp
   Threedim/GltfParser.hpp
   Threedim/GltfParser.cpp

@@ -32,6 +32,13 @@ decodeTextureAhead(ossia::texture_source source);
 SCORE_PLUGIN_GFX_TEST_EXPORT
 std::optional<QImage> takeDecodedTexture(const ossia::texture_source& source);
 
+//! The same image with its green channel inverted once decoded: a normal map
+//! written for DirectX, of which the Y axis goes down, as OpenGL and glTF want
+//! it. The pixels decoded ahead for `source`, if any, are freed.
+SCORE_PLUGIN_GFX_EXPORT
+std::shared_ptr<const ossia::texture_source>
+invertGreen(const ossia::texture_source& source);
+
 //! The pixels of a source, as RGBA8888. Null when it cannot be decoded.
 SCORE_PLUGIN_GFX_TEST_EXPORT
 QImage decodeTexture(const ossia::texture_source& source);
