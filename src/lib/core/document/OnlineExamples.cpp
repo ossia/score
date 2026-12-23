@@ -343,9 +343,11 @@ void OnlineExamples::refresh(bool conditional)
   if(conditional)
     req.setRawHeader("If-None-Match", m_etag.toUtf8());
 
+  m_refreshing = true;
   auto reply = network().get(req);
   connect(reply, &QNetworkReply::finished, this, [this, reply, conditional] {
     reply->deleteLater();
+    m_refreshing = false;
     if(reply->error() != QNetworkReply::NoError)
     {
       // If-None-Match is not CORS-safelisted, so a site that answers the

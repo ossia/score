@@ -262,12 +262,21 @@ struct Screen
 {
   QWidget window;
   score::StartScreen* screen{};
-  Screen()
+
+  enum Wait
+  {
+    Loaded,
+    DontWait
+  };
+  explicit Screen(Wait wait = Loaded)
   {
     window.resize(score::StartScreen::Width, score::StartScreen::Height);
     screen = new score::StartScreen{{}, &window};
     window.show();
     QApplication::processEvents();
+    // The pages are rebuilt by what arrives, under the cards a test looks at
+    if(wait == Loaded)
+      REQUIRE(waitFor([this] { return !screen->isLoading(); }));
   }
 };
 }
@@ -1000,7 +1009,7 @@ TEST_CASE("the start screen reads the library off the GUI thread", "[startscreen
     writeFile(lib.root + "/Examples/Mine.score", "{}");
 
     BusyTaskPool pool;
-    Screen s;
+    Screen s{Screen::DontWait};
 
     // Shown and answering while the disk is being read: no card yet, and no
     // claim that there are none.

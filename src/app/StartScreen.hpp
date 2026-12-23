@@ -1244,6 +1244,10 @@ public:
   //! Shows the start screen again after an action that led nowhere (cancelled dialog...)
   void reopen();
 
+  //! Whether the example list or the library is still being read: the pages are
+  //! rebuilt after it
+  bool isLoading() const noexcept { return m_scanning || m_online.isRefreshing(); }
+
   //! The size the artwork is drawn for.
   static constexpr int Width = 880;
   static constexpr int Height = 640;
