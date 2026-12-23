@@ -57,6 +57,8 @@ public:
 
   //! Emits updated() only if the manifest changed.
   void refresh();
+  //! Whether the answer to refresh() is still to come
+  bool isRefreshing() const noexcept { return m_refreshing; }
 
   //! Empty when the id is not a relative path of plain folder names, which
   //! could otherwise name the library's own folders.
@@ -103,5 +105,6 @@ private:
   //! Per example id, who waits for its download in flight.
   std::map<QString, std::vector<std::function<void(QString)>>> m_downloads;
   QString m_etag;
+  bool m_refreshing{};
 };
 }
