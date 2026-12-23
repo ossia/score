@@ -101,12 +101,8 @@ inline double toScale(Mode m, double lin, double reference) noexcept
 
 //! The scale a mode is read on: values in its own units, with the colour
 //! zones and the marks its standard prints.
-struct Scale
+struct Scale : score::metering::Scale
 {
-  double lo{}, hi{};
-  double warn{}, over{};
-  QString unit;
-  std::vector<Ui::Monitor::Tick> ticks;
   Mode mode{};
 
   double value(double lin, double reference) const noexcept

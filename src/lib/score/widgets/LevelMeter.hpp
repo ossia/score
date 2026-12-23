@@ -1,4 +1,6 @@
 #pragma once
+#include <ossia/audio/meters.hpp>
+
 #include <QElapsedTimer>
 #include <QWidget>
 
@@ -7,22 +9,23 @@
 #include <span>
 #include <vector>
 
-class QPainter;
 namespace score
 {
 /**
- * A vertical multichannel level meter, in dBFS, independent of what shows it.
+ * A vertical multichannel level meter, in dBFS, drawn like the Audio meter
+ * object.
  *
  * Each call to setLevels() brings what happened since the previous one: the
- * meter keeps a falling peak, a peak hold and a clip mark per channel, timed
+ * meter keeps a falling level, a peak hold and a clip mark per channel, timed
  * on the wall clock so that it behaves the same at any update rate.
  *
  * It lays out the widest channel count seen over the last seconds, so that a
- * signal whose width changes does not make it jump. Channels too narrow for a
- * bar are drawn as a heat strip, one column per channel, next to a bar of
- * their loudest.
+ * signal whose width changes does not make it jump. Channels that do not have
+ * three pixels each share a bar, which shows the loudest of them.
+ *
+ * A click clears the clip marks.
  */
-class SCORE_LIB_BASE_EXPORT LevelMeterState
+class SCORE_LIB_BASE_EXPORT LevelMeter : public QWidget
 {
 public:
   struct Channel
@@ -32,52 +35,16 @@ public:
     bool clipped{};
   };
 
-  LevelMeterState();
+  explicit LevelMeter(QWidget* parent = nullptr);
+  ~LevelMeter() override;
 
   void setLevels(std::span<const Channel> channels);
   //! Nothing is running: the meter keeps its layout and dims.
   void setInactive();
 
   //! Channels currently laid out.
-  int channelCount() const noexcept { return int(m_state.size()); }
-  bool active() const noexcept { return m_active; }
+  int channelCount() const noexcept { return int(m_channels.size()); }
   bool anyClipped() const noexcept;
-  void resetClips();
-
-  //! Draws in `r`, with a dB scale on the left when asked and when it fits.
-  void paint(QPainter& p, const QRectF& r, bool scale) const;
-
-private:
-  struct State
-  {
-    float peak_db{-200.f};
-    float rms_db{-200.f};
-    float hold_db{-200.f};
-    double hold_since{};
-    bool clipped{};
-  };
-
-  std::vector<State> m_state;
-  QElapsedTimer m_clock;
-  double m_last{};
-  double m_widestSince{};
-  bool m_active{};
-};
-
-//! A LevelMeterState in a widget. A click clears the clip marks.
-class SCORE_LIB_BASE_EXPORT LevelMeter : public QWidget
-{
-public:
-  using Channel = LevelMeterState::Channel;
-
-  explicit LevelMeter(QWidget* parent = nullptr);
-  ~LevelMeter() override;
-
-  void setLevels(std::span<const Channel> channels);
-  void setInactive();
-
-  int channelCount() const noexcept { return m_meter.channelCount(); }
-  bool anyClipped() const noexcept { return m_meter.anyClipped(); }
   void resetClips();
 
   void setScaleVisible(bool b);
@@ -90,7 +57,21 @@ protected:
   void mousePressEvent(QMouseEvent*) override;
 
 private:
-  LevelMeterState m_meter;
+  struct State
+  {
+    ossia::meters::peak_hold peak;
+    ossia::meters::peak_hold rms;
+    ossia::meters::peak_hold hold;
+    bool clipped{};
+  };
+
+  void resizeChannels(std::size_t n);
+
+  std::vector<State> m_channels;
+  QElapsedTimer m_clock;
+  qint64 m_last{};
+  qint64 m_widestSince{};
+  bool m_active{};
   bool m_scale{true};
 };
 }
