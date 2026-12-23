@@ -101,7 +101,7 @@ void QGraphicsSlider::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   DefaultGraphicsSliderImpl::paint(
-      *this, score::Skin::instance(), score::toNumber(min + m_value * (max - min)),
-      painter, widget, option);
+      *this, score::Skin::instance(),
+      score::toNumber(min + m_value * (max - min)) + m_suffix, painter, widget, option);
 }
 }

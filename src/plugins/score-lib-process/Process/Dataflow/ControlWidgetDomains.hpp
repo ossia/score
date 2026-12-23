@@ -277,6 +277,8 @@ static void initWidgetProperties(Control_T& inlet, Widget_T& widget)
 {
   if constexpr(requires { widget.setNoValueChangeOnMove(true); })
     widget.setNoValueChangeOnMove(inlet.noValueChangeOnMove);
+  if constexpr(requires { widget.setSuffix(inlet.valueSuffix()); })
+    widget.setSuffix(inlet.valueSuffix());
 }
 
 template <typename Widget_T>

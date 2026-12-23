@@ -28,6 +28,11 @@ bool isControlPort(const Process::Port& port) noexcept;
 SCORE_LIB_PROCESS_EXPORT
 bool isVisibleWhenFolded(const Process::Port& port) noexcept;
 
+//! True for the ports an unfolded node shows: all but the controls that are
+//! hiddenInBody and take no part in the patch.
+SCORE_LIB_PROCESS_EXPORT
+bool isVisibleInBody(const Process::Port& port) noexcept;
+
 //! Which slice of a node's controls is currently displayed.
 struct ControlPage
 {

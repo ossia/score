@@ -108,7 +108,8 @@ void QGraphicsIntSlider::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   DefaultGraphicsSliderImpl::paint(
-      *this, score::Skin::instance(), score::toNumber(value()), painter, widget, option);
+      *this, score::Skin::instance(), score::toNumber(value()) + m_suffix, painter,
+      widget, option);
 }
 
 double QGraphicsIntSlider::getHandleX() const

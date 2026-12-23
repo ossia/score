@@ -39,8 +39,17 @@ public:
   ~ValueSlider();
   bool moving = false;
 
+  void setSuffix(const QString& s)
+  {
+    m_suffix = s;
+    update();
+  }
+
 protected:
   void paintEvent(QPaintEvent* event) override;
+
+private:
+  QString m_suffix;
 };
 
 struct SCORE_LIB_BASE_EXPORT SpeedSlider : public score::DoubleSlider
@@ -82,8 +91,17 @@ public:
   using score::DoubleSlider::DoubleSlider;
   ~ValueDoubleSlider();
 
+  void setSuffix(const QString& s)
+  {
+    m_suffix = s;
+    update();
+  }
+
 protected:
   void paintEvent(QPaintEvent* event) override;
+
+private:
+  QString m_suffix;
 };
 
 struct SCORE_LIB_BASE_EXPORT ValueLogDoubleSlider : public score::DoubleSlider
