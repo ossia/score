@@ -10,6 +10,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
+#include <ossia/detail/small_vector.hpp>
 
 #include <QAbstractTableModel>
 #include <QContextMenuEvent>
@@ -28,15 +29,37 @@
 #include <QTableView>
 #include <QToolButton>
 
+#include <algorithm>
 #include <array>
+#include <span>
 
 namespace Audio
 {
 namespace
 {
 using Direction = RoutingMatrix::Direction;
-constexpr int max_channels = 127;
 constexpr int whole_bus = -1;
+
+//! Past this many channels of the card, its columns fold.
+constexpr int max_flat_columns = 32;
+constexpr int max_folds = 16;
+
+//! How many channels of the card a folded column holds, 0 when none folds.
+constexpr int foldSize(int card) noexcept
+{
+  if(card <= max_flat_columns)
+    return 0;
+  int n = 8;
+  while(card > n * max_folds)
+    n *= 2;
+  return n;
+}
+
+QString channelRange(int first, int last)
+{
+  return first == last ? QString::number(first + 1)
+                       : QStringLiteral("%1–%2").arg(first + 1).arg(last + 1);
+}
 
 QString lastPart(const QString& path)
 {
@@ -52,12 +75,25 @@ struct RoutingState
     int channel{whole_bus};
   };
 
+  //! A channel of the card, or several of them, folded.
+  struct Column
+  {
+    int first{};
+    int count{1};
+
+    bool folded() const noexcept { return count > 1; }
+    int last() const noexcept { return first + count - 1; }
+    bool contains(int c) const noexcept { return c >= first && c <= last(); }
+    bool operator==(const Column&) const noexcept = default;
+  };
+
   std::vector<RoutingMatrix::Bus> buses;
   std::vector<bool> unfolded;
   std::vector<Row> rows;
   //! The channels of the card shown on each side: those it has, then those it
   //! lacks that a bus is routed to.
-  std::array<ossia::int_vector, 2> columns;
+  std::array<std::vector<Column>, 2> columns;
+  std::array<std::vector<bool>, 2> openFolds;
   std::array<int, 2> card{};
   std::array<int, 2> hoveredColumn{-1, -1};
   int hoveredRow{-1};
@@ -71,11 +107,18 @@ struct RoutingState
     return d == Direction::FromCard ? s.inputs : s.outputs;
   }
 
-  bool lit(Direction d, int row, int channel) const
+  bool lit(Direction d, int row, Column c) const
   {
     const auto [bus, ch] = rows[row];
     const auto& m = mapping(buses[bus].settings, d);
-    return ch == whole_bus ? ossia::contains(m, channel) : m[ch] == channel;
+    return ch == whole_bus ? ossia::any_of(m, [c](int to) { return c.contains(to); })
+                           : c.contains(m[ch]);
+  }
+
+  //! A click there unfolds the column: which of its channels is meant is not known.
+  bool unfolds(int row, Column c) const
+  {
+    return c.folded() && rows[row].channel != whole_bus;
   }
 
   //! Whether a click on the hovered cell would route something here.
@@ -85,14 +128,50 @@ struct RoutingState
     if(row != hoveredRow || from < 0 || column < from)
       return false;
     const auto& cols = columns[int(d)];
-    if(cols[column] >= card[int(d)] || lit(d, row, cols[from]))
+    const auto start = cols[from];
+    if(cols[column].first >= card[int(d)] || lit(d, row, start) || unfolds(row, start))
       return false;
     const auto [bus, ch] = rows[row];
-    return column - from < (ch == whole_bus ? buses[bus].settings.channels : 1);
+    return cols[column].first - start.first
+           < (ch == whole_bus ? buses[bus].settings.channels : 1);
   }
 
-  QString cellText(Direction d, int row, int channel) const
+  //! The channels of a column that the row is routed to.
+  ossia::small_vector<int, 64> routed(Direction d, int row, Column c) const
   {
+    const auto [bus, ch] = rows[row];
+    const auto& m = mapping(buses[bus].settings, d);
+    ossia::small_vector<int, 64> res;
+    for(int i = 0; i < int(m.size()); i++)
+      if((ch == whole_bus || i == ch) && c.contains(m[i]))
+        res.push_back(m[i]);
+    ossia::remove_duplicates(res);
+    return res;
+  }
+
+  static QStringList ranges(std::span<const int> channels)
+  {
+    QStringList res;
+    for(std::size_t i = 0, end = 0; i < channels.size(); i = end)
+    {
+      for(end = i + 1; end < channels.size(); end++)
+        if(channels[end] != channels[end - 1] + 1)
+          break;
+      res.push_back(channelRange(channels[i], channels[end - 1]));
+    }
+    return res;
+  }
+
+  QString cellText(Direction d, int row, Column c) const
+  {
+    if(c.folded())
+    {
+      const auto to = routed(d, row, c);
+      const auto text = ranges(to);
+      return text.size() == 1 ? text.front()
+                              : QStringLiteral("%1/%2").arg(to.size()).arg(c.count);
+    }
+    const int channel = c.first;
     const auto [bus, ch] = rows[row];
     if(ch != whole_bus)
       return QString::number(ch + 1);
@@ -104,15 +183,37 @@ struct RoutingState
     return std::find(first + 1, m.end(), channel) == m.end() ? text : text + '+';
   }
 
-  static QString channelName(Direction d, int channel)
+  static QString columnsName(Direction d, const QString& channels)
   {
-    return d == Direction::FromCard ? QObject::tr("Input %1").arg(channel + 1)
-                                    : QObject::tr("Output %1").arg(channel + 1);
+    return d == Direction::FromCard ? QObject::tr("Inputs %1").arg(channels)
+                                    : QObject::tr("Outputs %1").arg(channels);
   }
 
-  QString cellHelp(Direction d, int row, int channel) const
+  static QString columnName(Direction d, Column c)
+  {
+    const auto channels = channelRange(c.first, c.last());
+    if(c.folded())
+      return columnsName(d, channels);
+    return d == Direction::FromCard ? QObject::tr("Input %1").arg(channels)
+                                    : QObject::tr("Output %1").arg(channels);
+  }
+
+  QString cellHelp(Direction d, int row, Column c) const
   {
     const auto [bus, ch] = rows[row];
+    if(c.folded())
+    {
+      const auto to = ranges(routed(d, row, c));
+      if(to.isEmpty())
+        return columnName(d, c);
+      auto name = buses[bus].name;
+      if(ch != whole_bus)
+        name += ' ' + QString::number(ch + 1);
+      const auto card = columnsName(d, to.join(QStringLiteral(", ")));
+      return d == Direction::FromCard ? QStringLiteral("%1 → %2").arg(card, name)
+                                      : QStringLiteral("%1 → %2").arg(name, card);
+    }
+    const int channel = c.first;
     const auto& m = mapping(buses[bus].settings, d);
     QStringList chans;
     for(int i = 0; i < int(m.size()); i++)
@@ -121,7 +222,7 @@ struct RoutingState
     auto name = buses[bus].name;
     if(!chans.isEmpty())
       name += ' ' + chans.join(QStringLiteral(", "));
-    const auto card = channelName(d, channel);
+    const auto card = columnName(d, c);
     return d == Direction::FromCard ? QStringLiteral("%1 → %2").arg(card, name)
                                     : QStringLiteral("%1 → %2").arg(name, card);
   }
@@ -144,14 +245,52 @@ struct RoutingState
     {
       auto& cols = columns[int(d)];
       cols.clear();
-      for(int c = 0; c < card[int(d)]; c++)
-        cols.push_back(c);
+      const int channels = card[int(d)];
+      const int fold = foldSize(channels);
+      const int step = std::max(fold, 1);
+      auto& open = openFolds[int(d)];
+      if(const auto folds = std::size_t(fold ? (channels + fold - 1) / fold : 0);
+         open.size() != folds)
+      {
+        open.assign(folds, false);
+        // The first channels are used the most: they show if they fit.
+        if(fold > 0 && fold <= 16)
+          open[0] = true;
+      }
+      for(int c = 0; c < channels; c += step)
+      {
+        const int n = std::min(step, channels - c);
+        if(fold == 0 || open[c / fold])
+          for(int i = 0; i < n; i++)
+            cols.push_back({c + i});
+        else
+          cols.push_back({c, n});
+      }
+
+      ossia::int_vector missing;
       for(const auto& bus : buses)
         for(int c : mapping(bus.settings, d))
-          if(c != unrouted && !ossia::contains(cols, c))
-            cols.push_back(c);
-      ossia::sort(cols);
+          if(c >= channels)
+            missing.push_back(c);
+      ossia::remove_duplicates(missing);
+      const bool runs = missing.size() > max_flat_columns;
+      for(int c : missing)
+      {
+        if(runs && !cols.empty() && cols.back().first >= channels
+           && cols.back().last() + 1 == c)
+          cols.back().count++;
+        else
+          cols.push_back({c});
+      }
     }
+  }
+
+  //! The fold a column is in or stands for, -1 if it is in none.
+  int foldOf(Direction d, int column) const
+  {
+    const int fold = foldSize(card[int(d)]);
+    const int first = columns[int(d)][column].first;
+    return fold > 0 && first < card[int(d)] ? first / fold : -1;
   }
 };
 
@@ -181,17 +320,17 @@ public:
     if(!index.isValid())
       return {};
     const int row = index.row();
-    const int channel = columns()[index.column()];
-    const bool on = m_state.lit(m_direction, row, channel);
+    const auto column = columns()[index.column()];
+    const bool on = m_state.lit(m_direction, row, column);
     switch(role)
     {
       case Qt::DisplayRole:
-        return on ? m_state.cellText(m_direction, row, channel) : QString{};
+        return on ? m_state.cellText(m_direction, row, column) : QString{};
       case Qt::CheckStateRole:
         return on ? Qt::Checked : Qt::Unchecked;
       case Qt::ToolTipRole:
       case Qt::AccessibleTextRole:
-        return m_state.cellHelp(m_direction, row, channel);
+        return m_state.cellHelp(m_direction, row, column);
     }
     return {};
   }
@@ -200,13 +339,18 @@ public:
   {
     if(o != Qt::Horizontal || !ossia::valid_index(section, columns()))
       return {};
-    const int channel = columns()[section];
+    const auto column = columns()[section];
     switch(role)
     {
       case Qt::DisplayRole:
-        return QString::number(channel + 1);
-      case Qt::ToolTipRole:
-        return m_state.channelName(m_direction, channel);
+        return channelRange(column.first, column.last());
+      case Qt::ToolTipRole: {
+        const auto name = m_state.columnName(m_direction, column);
+        if(m_state.foldOf(m_direction, section) < 0)
+          return name;
+        return column.folded() ? QObject::tr("%1\nClick to unfold").arg(name)
+                               : QObject::tr("%1\nClick to fold").arg(name);
+      }
       case Qt::FontRole:
         if(section == m_state.hoveredColumn[int(m_direction)])
         {
@@ -216,7 +360,7 @@ public:
         }
         return {};
       case Qt::ForegroundRole:
-        if(channel >= m_state.card[int(m_direction)])
+        if(column.first >= m_state.card[int(m_direction)])
           return QPalette{}.color(QPalette::PlaceholderText);
         return {};
     }
@@ -244,7 +388,10 @@ public:
   }
 
 private:
-  const ossia::int_vector& columns() const { return m_state.columns[int(m_direction)]; }
+  const std::vector<RoutingState::Column>& columns() const
+  {
+    return m_state.columns[int(m_direction)];
+  }
 
   RoutingState& m_state;
   Direction m_direction{};
@@ -403,9 +550,51 @@ public:
     horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
     score::setHelp(
         this, {},
-        QObject::tr("Audio routing\nClick a channel to route a bus from there on, click "
-                    "again to disconnect it. Unfold a bus to route its channels one by "
-                    "one."));
+        QObject::tr(
+            "Audio routing\nClick a channel to route a bus from there on, click "
+            "again to disconnect it. Unfold a bus to route its channels one by "
+            "one. When the sound card has many channels, click their numbers to "
+            "fold and unfold them."));
+    connect(horizontalHeader(), &QHeaderView::sectionClicked, this, [this](int column) {
+      const auto& state = *m_matrix.m_state;
+      m_matrix.setFoldOpen(
+          m_direction, column, state.columns[int(m_direction)][column].folded());
+    });
+  }
+
+  void updateColumns()
+  {
+    const auto& state = *m_matrix.m_state;
+    const auto& cols = state.columns[int(m_direction)];
+    auto& header = *horizontalHeader();
+    header.ensurePolished();
+    auto font = header.font();
+    font.setBold(true);
+    const QFontMetrics fm{font};
+    // What the style leaves around the text
+    const int pad = cols.empty() ? 0
+                                 : header.sectionSizeHint(0)
+                                       - fm.horizontalAdvance(channelRange(
+                                           cols[0].first, cols[0].last()));
+    const auto width = [&](const RoutingState::Column& c) {
+      return std::max(
+          score::scaledPixels(24), fm.horizontalAdvance(channelRange(c.first, c.last())) + pad);
+    };
+    header.setDefaultSectionSize(
+        cols.empty() ? score::scaledPixels(24) : width({cols.back().last()}));
+    for(int i = 0; i < int(cols.size()); i++)
+      header.resizeSection(
+          i, cols[i].folded() ? width(cols[i]) : header.defaultSectionSize());
+    const bool folds = foldSize(state.card[int(m_direction)]) > 0;
+    header.setSectionsClickable(folds);
+    header.viewport()->setCursor(folds ? Qt::PointingHandCursor : Qt::ArrowCursor);
+  }
+
+  void showColumn(int column)
+  {
+    // The range of the scroll bar follows the columns once they are laid out.
+    updateGeometries();
+    horizontalScrollBar()->setValue(horizontalHeader()->sectionPosition(column));
   }
 
   GridModel& gridModel() const noexcept { return *m_model; }
@@ -475,22 +664,22 @@ private:
       const auto& state = *m_grid.m_matrix.m_state;
       const auto d = m_grid.m_direction;
       const auto& pal = opt.palette;
-      const int channel = state.columns[int(d)][idx.column()];
+      const auto column = state.columns[int(d)][idx.column()];
       p->save();
       p->setRenderHint(QPainter::Antialiasing);
       if(idx.row() == state.hoveredRow)
         p->fillRect(opt.rect, pal.color(QPalette::AlternateBase));
-      if(idx.column() > 0 && channel % 8 == 0)
+      if(idx.column() > 0 && column.first % 8 == 0)
       {
         p->setPen(QPen{pal.color(QPalette::Mid), 1.});
         p->drawLine(opt.rect.topLeft(), opt.rect.bottomLeft());
       }
-      if(channel >= state.card[int(d)])
+      if(column.first >= state.card[int(d)])
         p->setOpacity(0.5);
 
       const QRectF cell = QRectF(opt.rect).adjusted(2., 1.5, -1., -1.5);
       score::drawToggleCell(
-          *p, cell, state.lit(d, idx.row(), channel), idx.data().toString());
+          *p, cell, state.lit(d, idx.row(), column), idx.data().toString());
       if(state.offered(d, idx.row(), idx.column()) || (opt.state & QStyle::State_HasFocus))
       {
         p->setPen(QPen{pal.color(QPalette::Highlight), 1.});
@@ -507,9 +696,14 @@ private:
   void click(const QModelIndex& idx)
   {
     const auto& state = *m_matrix.m_state;
+    const auto column = state.columns[int(m_direction)][idx.column()];
     m_matrix.setCurrentBus(state.rows[idx.row()].bus);
-    m_matrix.click(
-        m_direction, idx.row(), state.columns[int(m_direction)][idx.column()]);
+    if(state.lit(m_direction, idx.row(), column))
+      m_matrix.clear(m_direction, idx.row());
+    else if(state.unfolds(idx.row(), column))
+      m_matrix.setFoldOpen(m_direction, idx.column(), true);
+    else
+      m_matrix.click(m_direction, idx.row(), column.first);
   }
 
   RoutingMatrix& m_matrix;
@@ -655,7 +849,7 @@ private:
       if(idx.column() == BusModel::Channels)
       {
         auto w = new QSpinBox{parent};
-        w->setRange(1, max_channels);
+        w->setRange(1, max_bus_channels);
         w->setFrame(false);
         w->setButtonSymbols(QAbstractSpinBox::NoButtons);
         return w;
@@ -777,8 +971,8 @@ RoutingMatrix::RoutingMatrix(Edition edition, QWidget* parent)
     for(auto v : views)
       setRowHeight(*v);
     for(auto g : m_grids)
-      g->horizontalHeader()->setDefaultSectionSize(score::scaledPixels(24));
-    m_table->setColumnWidth(BusModel::Channels, score::scaledPixels(34));
+      g->updateColumns();
+    m_table->setColumnWidth(BusModel::Channels, score::scaledPixels(38));
     updateLayout();
   });
   updateButtons();
@@ -883,6 +1077,8 @@ void RoutingMatrix::rebuild()
       });
     });
   });
+  for(auto g : m_grids)
+    g->updateColumns();
   updateButtons();
   updateLayout();
 }
@@ -929,13 +1125,47 @@ void RoutingMatrix::setUnfolded(int bus, bool b)
   m_table->verticalScrollBar()->setValue(scroll);
 }
 
+void RoutingMatrix::setFoldOpen(Direction d, int column, bool open)
+{
+  auto& s = *m_state;
+  const int fold = s.foldOf(d, column);
+  if(fold < 0 || s.openFolds[int(d)][fold] == open)
+    return;
+  const int bus = currentBus();
+  const int scroll = m_table->verticalScrollBar()->value();
+  const int first = fold * foldSize(s.card[int(d)]);
+  s.openFolds[int(d)][fold] = open;
+  rebuild();
+  setCurrentBus(bus);
+  m_table->verticalScrollBar()->setValue(scroll);
+  const auto it = ossia::find_if(
+      s.columns[int(d)], [first](const auto& c) { return c.first == first; });
+  m_grids[int(d)]->showColumn(int(it - s.columns[int(d)].begin()));
+}
+
+void RoutingMatrix::showRoutes(int bus)
+{
+  if(!ossia::valid_index(bus, m_state->buses))
+    return;
+  for(auto d : {Direction::FromCard, Direction::ToCard})
+  {
+    const auto& m = RoutingState::mapping(m_state->buses[bus].settings, d);
+    const auto& cols = m_state->columns[int(d)];
+    const auto it = ossia::find_if(cols, [&](const auto& c) {
+      return ossia::any_of(m, [&c](int to) { return c.contains(to); });
+    });
+    if(it != cols.end())
+      m_grids[int(d)]->showColumn(int(it - cols.begin()));
+  }
+}
+
 void RoutingMatrix::click(Direction d, int row, int channel)
 {
   if(!ossia::valid_index(row, m_state->rows) || channel < 0)
     return;
   const auto [bus, ch] = m_state->rows[row];
   const int card = m_state->card[int(d)];
-  if(m_state->lit(d, row, channel))
+  if(m_state->lit(d, row, {channel}))
   {
     clear(d, row);
     return;
@@ -1033,7 +1263,7 @@ void RoutingMatrix::updateLayout()
     m_titles[i]->setVisible(any);
     m_grids[i]->setMaximumWidth(m_grids[i]->contentWidth() + (i == 1 ? bar : 0));
     static_cast<QGridLayout*>(layout())->setColumnStretch(
-        2 * i, int(m_state->columns[i].size()));
+        2 * i, m_grids[i]->contentWidth());
   }
   m_table->setMinimumWidth(score::scaledPixels(140));
   m_table->setMaximumWidth(score::scaledPixels(260));
@@ -1061,6 +1291,13 @@ QSize RoutingMatrix::sizeHint() const
                 + m_table->horizontalHeader()->sizeHint().height()
                 + rows * m_table->verticalHeader()->defaultSectionSize();
   return {w, h};
+}
+
+void RoutingMatrix::showEvent(QShowEvent* e)
+{
+  QWidget::showEvent(e);
+  updateLayout();
+  showRoutes(std::max(currentBus(), 0));
 }
 
 void RoutingMatrix::resizeEvent(QResizeEvent* e)

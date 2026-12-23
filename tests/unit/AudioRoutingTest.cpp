@@ -27,9 +27,11 @@
 #include <ossia/network/base/node_functions.hpp>
 
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QHeaderView>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QElapsedTimer>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QTableView>
 #include <QToolButton>
@@ -188,6 +190,100 @@ TEST_CASE("The routing matrix routes buses", "[audio][routing]")
       QKeyEvent space{QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier};
       QCoreApplication::sendEvent(g, &space);
       CHECK(out(1) == map{unrouted, unrouted, unrouted});
+    }
+
+    SECTION("the channels of a large card are folded")
+    {
+      m.setCardChannels(2, 1024);
+      auto grid = m.grid(D::ToCard);
+      auto model = grid->model();
+      const auto header = [&](int column) {
+        return model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+      };
+      const auto cell = [&](int row, int column) {
+        return model->index(row, column).data().toString();
+      };
+      const auto click = [&](int row, int column) {
+        const auto idx = model->index(row, column);
+        grid->scrollTo(idx);
+        const auto pos = QPointF(grid->visualRect(idx).center());
+        QMouseEvent press{
+            QEvent::MouseButtonPress,
+            pos,
+            grid->viewport()->mapToGlobal(pos),
+            Qt::LeftButton,
+            Qt::LeftButton,
+            Qt::NoModifier};
+        QCoreApplication::sendEvent(grid->viewport(), &press);
+      };
+      m.resize(1200, 300);
+      m.show();
+      REQUIRE(model->columnCount() == 16);
+      CHECK(header(0) == "1–64");
+      CHECK(header(15) == "961–1024");
+      auto labels = m.grid(D::ToCard)->horizontalHeader();
+      for(int c = 0; c < labels->count(); c++)
+        CHECK(labels->sectionSize(c) >= labels->sectionSizeHint(c));
+      CHECK(cell(0, 0) == "1–2");
+
+      // From the first channel of the column, and past its end.
+      auto wide = twoBuses();
+      wide[1].settings.channels = 100;
+      m.setBuses(wide);
+      click(1, 2);
+      CHECK(out(1)[0] == 128);
+      CHECK(out(1)[99] == 227);
+      CHECK(cell(1, 2) == "129–192");
+      CHECK(cell(1, 3) == "193–228");
+      click(1, 3);
+      CHECK(out(1) == map(100, unrouted));
+
+      auto sparse = twoBuses();
+      sparse[1].settings.outputs = {0, 63, unrouted};
+      m.setBuses(sparse);
+      CHECK(cell(1, 0) == "2/64");
+      CHECK(model->index(1, 0).data(Qt::ToolTipRole).toString().endsWith(" 1, 64"));
+      m.setBuses(wide);
+
+      m.setFoldOpen(D::ToCard, 2, true);
+      REQUIRE(model->columnCount() == 16 + 63);
+      CHECK(header(1) == "65–128");
+      CHECK(header(2) == "129");
+      CHECK(header(66) == "193–256");
+      click(1, 5);
+      CHECK(out(1)[0] == 131);
+      m.setFoldOpen(D::ToCard, 40, false);
+      REQUIRE(model->columnCount() == 16);
+      CHECK(cell(1, 2) == "132–192");
+
+      // One channel needs to know which: its column unfolds.
+      m.setBuses(twoBuses());
+      m.setUnfolded(1, true);
+      click(2, 15);
+      CHECK(model->columnCount() == 16 + 63);
+      CHECK(out(1) == map{unrouted, unrouted, unrouted});
+      click(2, 78);
+      CHECK(out(1) == map{1023, unrouted, unrouted});
+
+      // It opens on what the current bus is routed to.
+      m.setCurrentBus(1);
+      grid->horizontalScrollBar()->setValue(0);
+      const auto last = [&] { return grid->visualRect(model->index(1, 78)); };
+      CHECK(!grid->viewport()->rect().intersects(last()));
+      m.hide();
+      m.show();
+      CHECK(grid->viewport()->rect().contains(last()));
+
+      m.setCardChannels(2, 8);
+      CHECK(grid->columnWidth(0) == grid->columnWidth(7));
+    }
+
+    SECTION("a card of up to 32 channels shows them all")
+    {
+      m.setCardChannels(2, 32);
+      CHECK(m.grid(D::ToCard)->model()->columnCount() == 32);
+      m.setCardChannels(2, 64);
+      CHECK(m.grid(D::ToCard)->model()->columnCount() == 8 + 7);
     }
 
     SECTION("the current bus stays when others come and go")
