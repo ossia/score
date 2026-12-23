@@ -1,9 +1,9 @@
 #pragma once
+#include <score/graphics/Metering.hpp>
 #include <score/model/Skin.hpp>
 
 #include <QColor>
 #include <QImage>
-#include <QLinearGradient>
 #include <QPainter>
 #include <QString>
 
@@ -19,17 +19,13 @@
  */
 namespace Ui::Monitor
 {
-struct Tick
-{
-  double value{};
-  QString label;
-  bool major{true};
-};
+using score::metering::background;
+using score::metering::overColor;
+using score::metering::textColor;
+using score::metering::Tick;
+using score::metering::zoneColor;
+using score::metering::zoneGradient;
 
-inline QColor background()
-{
-  return QColor(18, 18, 20);
-}
 inline QColor gridColor()
 {
   return QColor(255, 255, 255, 28);
@@ -37,10 +33,6 @@ inline QColor gridColor()
 inline QColor majorGridColor()
 {
   return QColor(255, 255, 255, 48);
-}
-inline QColor textColor()
-{
-  return QColor(170, 170, 175);
 }
 inline QColor traceColor()
 {
@@ -50,11 +42,6 @@ inline QColor warnColor()
 {
   return QColor(255, 196, 0);
 }
-inline QColor overColor()
-{
-  return QColor(235, 45, 40);
-}
-
 inline const QFont& smallFont()
 {
   static const QFont font = [] {
@@ -72,46 +59,6 @@ inline QColor channelColor(int i)
       0xff5ec8f2, 0xfff2a65e, 0xff8be07a, 0xffe76f8f,
       0xffb69cf5, 0xfff2e35e, 0xff5ef2c4, 0xffd0d0d0};
   return QColor::fromRgba(c[std::size_t(i) % c.size()]);
-}
-
-//! Level colours of a bar meter: green, then yellow from `warn`, red from
-//! `over` (all in the meter's own units).
-inline QColor zoneColor(double v, double warn, double over)
-{
-  if(v >= over)
-    return QColor(235, 45, 40);
-  if(v >= warn)
-  {
-    const double t = std::clamp((v - warn) / std::max(over - warn, 1e-9), 0., 1.);
-    return QColor(int(200 + 50 * t), int(205 - 40 * t), 40);
-  }
-  return QColor(76, 175, 80);
-}
-
-/**
- * The zone colours of zoneColor() as a vertical gradient, `lo` at y_lo and
- * `hi` at y_hi, with the given opacity: a bar of any height is one fill.
- */
-inline QLinearGradient
-zoneGradient(double y_lo, double y_hi, double lo, double hi, double warn, double over, double alpha = 1.)
-{
-  QLinearGradient g{QPointF{0., y_lo}, QPointF{0., y_hi}};
-  const double span = std::max(hi - lo, 1e-9);
-  auto stop = [&](double v, QColor c) {
-    c.setAlphaF(alpha);
-    g.setColorAt(std::clamp((v - lo) / span, 0., 1.), c);
-  };
-  stop(lo, zoneColor(lo, warn, over));
-  // Each zone edge inside the range: the colour just under it, then over it
-  const double eps = 1e-6 * span;
-  for(double edge : {warn, over})
-    if(edge - eps > lo && edge < hi)
-    {
-      stop(edge - eps, zoneColor(edge - eps, warn, over));
-      stop(edge, zoneColor(edge, warn, over));
-    }
-  stop(hi, zoneColor(hi, warn, over));
-  return g;
 }
 
 /**
@@ -369,13 +316,7 @@ struct DensityImage
 inline void
 drawLabel(QPainter& p, const QRectF& r, int flags, const QString& text, QColor c = textColor())
 {
-  p.setPen(c);
-  p.setFont(smallFont());
-  // A single line never runs out of its box: what does not fit is left out
-  if(!text.contains(QLatin1Char('\n'))
-     && QFontMetricsF{smallFont()}.horizontalAdvance(text) > r.width() + 0.5)
-    return;
-  p.drawText(r, flags, text);
+  score::metering::drawLabel(p, r, flags, text, c, smallFont());
 }
 
 /**
