@@ -556,7 +556,9 @@ struct geometry_input
   }
 
   std::string vertex_count;   // expression string, may contain $USER
-  std::string instance_count; // expression string, may contain $USER
+  // Expression string, may contain $USER. It counts for the first mesh of the
+  // input: the others go on as they came.
+  std::string instance_count;
 
   // PERSISTENT: read_write attributes and auxiliaries work in place on the
   // upstream's buffers, so their changes accumulate frame to frame and every
@@ -1351,6 +1353,13 @@ struct descriptor
   // or an input image is replaced, and are skipped otherwise. The parser
   // warns where the key is read and has no effect.
   bool run_once{};
+
+  // ENABLED_BY (compute shaders): the name of a long input. While it is 0, the
+  // passes do not run and each geometry output is the geometry of its input, as
+  // it came: nothing is copied or dispatched. So it is while the first mesh of
+  // an input geometry lacks a read_only storage auxiliary the shader declares;
+  // a further mesh that lacks one goes on as it came, next to the others.
+  std::string enabled_by;
 
   // For VSA
   int point_count{};

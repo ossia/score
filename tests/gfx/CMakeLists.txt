@@ -1941,6 +1941,9 @@ score_add_gfx_test(scene_preprocessor_regressions GfxScenePreprocessorRegression
 # The points and lines of a scene are drawn in their own topology.
 score_add_gfx_test(scene_topologies GfxSceneTopologies.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_topologies)
+# A compute shader reads and packs the instances of a scene; ENABLED_BY.
+score_add_gfx_test(scene_instance_auxiliaries GfxSceneInstanceAuxiliaries.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_instance_auxiliaries)
 score_add_gfx_test(scene_library_shaders GfxSceneLibraryShaders.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_library_shaders)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)

@@ -774,9 +774,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // transform local-space AABBs to world space and test against the
     // camera frustum.
     QRhiBuffer* per_draw_bounds{};
+    // Same rows, the box of the mesh itself: for a draw that is an instance
+    // group, where per_draw_bounds is infinite, the prototype's, which each
+    // instance moves (`instance_bounds`).
+    QRhiBuffer* instance_bounds{};
     int64_t perDrawsCap{};
     int64_t indirectCap{};
     int64_t perDrawBoundsCap{};
+    int64_t instanceBoundsCap{};
     uint32_t totalVertices{};
     uint32_t totalIndices{};
     uint32_t drawCount{};
@@ -892,6 +897,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   int64_t m_instAttribsCap{};
   int64_t m_instDrawIdsCap{};
   uint32_t m_instSlotsUsed{};
+  bool m_warnedInstanceStorage{false};
 
   // CPU-resident per-instance streams (instance_component transforms, colors
   // or custom data held as buffer_data, as scene importers produce them),
@@ -1277,11 +1283,18 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   static constexpr uint32_t kCmdSkipped = 0xFFFFFFFFu;
   std::vector<uint32_t> m_drawCmds;
   std::vector<uint32_t> m_instanceCmds;
+  static bool hasInstanceGroups(const std::vector<uint32_t>& cmds) noexcept
+  {
+    return std::ranges::any_of(cmds, [](uint32_t c) { return c != kCmdSkipped; });
+  }
   // Mirror of the per_draw_bounds SSBO for diff-upload on the fast-path
   // (transforms/materials change but topology doesn't → tiny range
   // upload instead of full rewrite). Grow-only; same indexing as
   // m_cachedPerDraws.
   std::vector<PerDrawBoundsGPU> m_cachedPerDrawBounds;
+  std::vector<PerDrawBoundsGPU> m_cachedInstanceBounds;
+  // Of the frame's, for its capacity; empty without instance groups.
+  std::vector<PerDrawBoundsGPU> m_freshInstanceBounds;
 
   // Arena slots this preprocessor allocated for loader materials, i.e. those
   // entering scene_state.materials with raw_slot.size == 0. It acts as a
@@ -3058,6 +3071,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_cachedMaterialExt.clear();
     m_cachedPerDraws.clear();
     m_cachedPerDrawBounds.clear();
+    m_cachedInstanceBounds.clear();
     m_drawCmds.clear();
     m_instanceCmds.clear();
     m_cachedShadowCascades = {};
@@ -3203,6 +3217,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     dropBuf(m_mdi.per_draws);
     dropBuf(m_mdi.indirect_draw_cmds);
     dropBuf(m_mdi.per_draw_bounds);
+    dropBuf(m_mdi.instance_bounds);
     m_mdi = {};
     releaseRtDraws(renderer);
     // Per-bucket primitive cloud resources.
@@ -4707,6 +4722,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     {
       std::vector<PerDrawGPU> perDraws;
       std::vector<PerDrawBoundsGPU> perDrawBounds;
+      std::vector<PerDrawBoundsGPU> instanceBounds;
       struct IndirectCmd
       {
         uint32_t indexCount, instanceCount, firstIndex;
@@ -5345,6 +5361,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       if(cmd_index == kCmdSkipped)
         continue;
       m_instanceCmds[k] = cmd_index;
+      // The rows of the draws so far are those of per_draw_bounds.
+      while(acc.instanceBounds.size() <= cmd_index)
+        acc.instanceBounds.push_back(acc.perDrawBounds[acc.instanceBounds.size()]);
+      acc.instanceBounds[cmd_index] = packBounds(prim.bounds);
       appendInstanceGroupFingerprint(instanceFingerprint, prim_id, *proto_geom, inst, src);
       if(m_rtWanted)
         rtMaterialOwners.push_back(prim.material);
@@ -5632,6 +5652,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         (int64_t)acc.indirectCmds.size() * sizeof(Acc::IndirectCmd));
     const int64_t pdbBytes
         = (int64_t)acc.perDrawBounds.size() * sizeof(PerDrawBoundsGPU);
+    // Without instance groups, the bounds of the instances are per_draw_bounds.
+    const bool instanceGroups = hasInstanceGroups(m_instanceCmds);
 
     // Grow-only for the preprocessor-owned small SSBOs; the arena streams are
     // the registry's to size. On realloc, drop the
@@ -5646,6 +5668,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                QRhiBuffer::StorageBuffer,
                "ScenePreprocessor::mdi.per_draw_bounds"))
       m_cachedPerDrawBounds.clear();
+    if(instanceGroups
+       && growBuf(renderer, res, m_mdi.instance_bounds, m_mdi.instanceBoundsCap, pdbBytes,
+                  QRhiBuffer::StorageBuffer, "ScenePreprocessor::mdi.instance_bounds"))
+      m_cachedInstanceBounds.clear();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
     growBuf(renderer, res,m_mdi.indirect_draw_cmds, m_mdi.indirectCap, icBytes,
             UF(QRhiBuffer::StorageBuffer | QRhiBuffer::IndirectBuffer),
@@ -5687,8 +5713,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           (int64_t)acc.indirectCmds.size() * sizeof(Acc::IndirectCmd),
           acc.indirectCmds.data());
     if(pdbBytes > 0)
+    {
       res.uploadStaticBuffer(
           m_mdi.per_draw_bounds, 0, pdbBytes, acc.perDrawBounds.data());
+      if(instanceGroups)
+        res.uploadStaticBuffer(
+            m_mdi.instance_bounds, 0, pdbBytes, acc.instanceBounds.data());
+    }
 
     // Seed the diff-upload mirrors from the ACTUALLY-EMITTED set
     // (acc.perDraws / acc.perDrawBounds): the rows of the fs.draws commands,
@@ -5699,6 +5730,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // matrix into the wrong slot.
     m_cachedPerDraws = acc.perDraws;
     m_cachedPerDrawBounds = acc.perDrawBounds;
+    if(instanceGroups)
+      m_cachedInstanceBounds = acc.instanceBounds;
 
     // ── Per-instance concat buffers (unified MDI) ───────────────────────
     //
@@ -6404,6 +6437,34 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       g.auxiliary.push_back({
           .name = "per_draw_bounds", .buffer = buf_idx,
           .byte_offset = 0, .byte_size = pdbBytes});
+    }
+
+    // What a shader that culls or moves single instances reads: the slots of
+    // the instance_* and translation attributes (`instance_attribs`: vec4s,
+    // translation and colour, or three matrix columns, translation, colour
+    // and custom data when a group has matrices), the draw of each slot
+    // (`instance_draw_ids`), and per draw the box of its mesh.
+    const int64_t instAttribsBytes = (int64_t)slot_cursor * kInstSlotStride;
+    const bool instancesFit
+        = instAttribsBytes <= renderer.state.caps.maxStorageBufferSize;
+    if(!instancesFit && !std::exchange(m_warnedInstanceStorage, true))
+      qWarning() << "ScenePreprocessor:" << slot_cursor << "instances take"
+                 << instAttribsBytes << "bytes, more than a shader reads from a buffer"
+                 << "on this device. They are drawn, but filters of instances leave"
+                 << "the scene as it is.";
+    if(slot_cursor > 0 && m_instAttribs && m_instDrawIds && instancesFit)
+    {
+      const auto publish = [&](const char* name, QRhiBuffer* buf, int64_t bytes) {
+        const int buf_idx = (int)g.buffers.size();
+        g.buffers.push_back(wrapGpu(buf, bytes));
+        g.auxiliary.push_back(
+            {.name = name, .buffer = buf_idx, .byte_offset = 0, .byte_size = bytes});
+      };
+      publish("instance_attribs", m_instAttribs, instAttribsBytes);
+      publish("instance_draw_ids", m_instDrawIds, (int64_t)slot_cursor * 4);
+      publish(
+          "instance_bounds",
+          instanceGroups ? m_mdi.instance_bounds : m_mdi.per_draw_bounds, pdbBytes);
     }
 
     // shadow_cascades UBO, 560 B std140, populated from
@@ -8974,6 +9035,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       std::vector<PerDrawGPU> freshPerDraws;
       std::vector<PerDrawBoundsGPU> freshPerDrawBounds;
+      auto& freshInstanceBounds = m_freshInstanceBounds;
+      freshInstanceBounds.clear();
       // The material of each of them, for the per-draw ray tracing data,
       // and the shared pointer it comes from (alive while `fs` is).
       std::vector<const ossia::material_component*> freshRtMaterials;
@@ -9080,6 +9143,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         freshPerDraws.push_back(pd);
         freshPerDrawBounds.push_back(
             packBounds(ossia::aabb{{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}}));
+        if(freshInstanceBounds.empty())
+          freshInstanceBounds.assign(
+              freshPerDrawBounds.begin(), freshPerDrawBounds.end() - 1);
+        freshInstanceBounds.push_back(packBounds(prim.bounds));
         if(m_rtWanted)
         {
           freshRtMaterials.push_back(prim.material.get());
@@ -9451,6 +9518,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // bounds still uploads.
         diffUpload(res, m_mdi.per_draw_bounds, m_cachedPerDrawBounds,
                    freshPerDrawBounds);
+        if(!freshInstanceBounds.empty())
+          diffUpload(res, m_mdi.instance_bounds, m_cachedInstanceBounds,
+                     freshInstanceBounds);
         if(m_volumeDataBuffer && freshVolumes.total <= m_volumeDataCap)
           uploadVolumeGrids(res, freshVolumes, /*all=*/false);
         if(m_volumeDataBuffer && m_volumeTableBuffer && m_volumeGridTableBuffer

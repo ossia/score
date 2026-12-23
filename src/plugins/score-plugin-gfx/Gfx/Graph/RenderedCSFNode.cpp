@@ -3555,6 +3555,39 @@ uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) cons
   return layout;
 }
 
+bool RenderedCSFNode::missesAuxiliary() const
+{
+  if(n.descriptor().enabled_by.empty())
+    return false;
+  int port = 0;
+  for(const auto& input : n.descriptor().inputs)
+  {
+    auto* geo = ossia::get_if<isf::geometry_input>(&input.data);
+    if(!geo || port >= (int)m_geometryBindings.size())
+      continue;
+    const int inlet = m_geometryBindings[port++].input_port_index;
+    const auto* mesh = inlet >= 0 ? upstreamMesh(inlet) : nullptr;
+    if(!mesh)
+      continue;
+    for(const auto& aux : geo->auxiliary)
+      if(!aux.is_uniform && !aux.forward && !aux.generated && aux.size.empty()
+         && aux.access == "read_only" && !mesh->find_auxiliary(aux.name))
+        return true;
+  }
+  return false;
+}
+
+void RenderedCSFNode::followEnabledBy()
+{
+  const auto& name = n.descriptor().enabled_by;
+  if(name.empty())
+    return;
+  if(m_enabledByExpression.empty())
+    m_enabledByExpression = "$" + name;
+  const auto v = evaluateCached(m_enabledByExpression);
+  m_switchedOff = (v && *v == 0.) || missesAuxiliary();
+}
+
 void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge)
 {
   // For each geometry_input with writable attributes, construct output geometry
@@ -3576,6 +3609,18 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
     {
       geo_binding_idx++;
       continue;
+    }
+
+    // "ENABLED_BY": the geometry goes on as it came.
+    if(m_switchedOff && binding.input_port_index >= 0)
+    {
+      auto* spec = findGeometryByPort(binding.input_port_index);
+      if(spec && spec->meshes)
+      {
+        sendGeometry(renderer, binding.outlet_index, *spec);
+        geo_binding_idx++;
+        continue;
+      }
     }
 
     // Determine upstream geometry for this binding
@@ -4670,32 +4715,34 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
     }
 
     // Push to downstream; the further meshes are pushed with the first.
-    const auto& outlets = n.output;
-    const int outlet_idx = m_meshIndex == 0 ? binding.outlet_index : -1;
-    if(outlet_idx >= 0 && outlet_idx < (int)outlets.size())
-    {
-      auto* out_port = outlets[outlet_idx];
-      for(auto* out_edge : out_port->edges)
-      {
-        auto* sink = out_edge->sink;
-        if(!sink || !sink->node)
-          continue;
-
-        auto rendered = sink->node->renderedNodes.find(&renderer);
-        if(rendered == sink->node->renderedNodes.end())
-          continue;
-
-        auto it = std::find(
-            sink->node->input.begin(), sink->node->input.end(), sink);
-        if(it == sink->node->input.end())
-          continue;
-
-        int port_idx = it - sink->node->input.begin();
-        rendered->second->process(port_idx, binding.outputGeometry, out_edge->source);
-      }
-    }
+    if(m_meshIndex == 0)
+      sendGeometry(renderer, binding.outlet_index, binding.outputGeometry);
 
     geo_binding_idx++;
+  }
+}
+
+void RenderedCSFNode::sendGeometry(
+    RenderList& renderer, int outlet, const ossia::geometry_spec& geometry)
+{
+  if(outlet < 0 || outlet >= (int)n.output.size())
+    return;
+  for(auto* out_edge : n.output[outlet]->edges)
+  {
+    auto* sink = out_edge->sink;
+    if(!sink || !sink->node)
+      continue;
+
+    auto rendered = sink->node->renderedNodes.find(&renderer);
+    if(rendered == sink->node->renderedNodes.end())
+      continue;
+
+    auto it = std::find(sink->node->input.begin(), sink->node->input.end(), sink);
+    if(it == sink->node->input.end())
+      continue;
+
+    int port_idx = it - sink->node->input.begin();
+    rendered->second->process(port_idx, geometry, out_edge->source);
   }
 }
 
@@ -6602,6 +6649,7 @@ void RenderedCSFNode::initComputeSRBAndPasses(
 void RenderedCSFNode::initState(RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
   QRhi& rhi = *renderer.state.rhi;
+  followEnabledBy();
 
   // Reset the "first frame" gate so that generateMips() in update() waits
   // for the upstream pass to actually write the input textures before being
@@ -7284,6 +7332,7 @@ void RenderedCSFNode::releaseState(RenderList& r)
 
   // Reset the once-per-frame guard so a RenderList rebuild starts a fresh cycle.
   m_lastRunFrame = -1;
+  m_switchedOff = false;
   m_runOnceFrames = 0;
   m_runOnceInputs.clear();
   m_runOnceMaterialIndex = -1;
@@ -7357,6 +7406,7 @@ void RenderedCSFNode::update(
 
   if(firstUpdateOfFrame)
   {
+    followEnabledBy();
     std::size_t audio_idx = 0;
     for(auto& audio : n.m_audio_textures)
     {
@@ -7953,8 +8003,7 @@ int RenderedCSFNode::processedMeshCount() const
   const GeometryBinding* primary = nullptr;
   for(const auto& b : m_geometryBindings)
   {
-    if(b.has_vertex_count_spec || b.has_instance_count_spec || b.uses_indirect_draw
-       || b.is_feedback_receiver)
+    if(b.has_vertex_count_spec || b.uses_indirect_draw || b.is_feedback_receiver)
       return 1;
     for(const auto& at : b.auxiliary_textures)
       if(at.owned)
@@ -8028,10 +8077,14 @@ void RenderedCSFNode::updateMeshLayers(RenderList& renderer, QRhiResourceUpdateB
   if(m_meshLayers.empty())
     return;
 
+  // An INSTANCE_COUNT is the one of the first mesh.
+  const bool firstOnly = ossia::any_of(
+      m_geometryBindings, [](const auto& b) { return b.has_instance_count_spec; });
+
   for(auto& layer : m_meshLayers)
   {
     MeshLayerScope scope{*this, layer};
-    layer.passthrough = false;
+    layer.passthrough = firstOnly || missesAuxiliary();
     int idx = 0;
     for(const auto& input : n.m_descriptor.inputs)
     {
@@ -9009,6 +9062,16 @@ void RenderedCSFNode::runInitialPasses(
   if(m_lastRunFrame == renderer.frame)
     return;
   m_lastRunFrame = renderer.frame;
+
+  // The geometry may have come after update().
+  if(m_switchedOff || missesAuxiliary())
+  {
+    m_switchedOff = true;
+    if(!res)
+      res = renderer.state.rhi->nextResourceUpdateBatch();
+    pushOutputGeometry(renderer, *res, edge);
+    return;
+  }
 
   // "RUN_ONCE": the passes write something that does not depend on the
   // frame. They run for the first frames (twice: the first frame's uploads

@@ -163,6 +163,14 @@ private:
   void updateGeometryBindings(RenderList& renderer, QRhiResourceUpdateBatch& res);
 
   void pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge);
+  void sendGeometry(
+      RenderList& renderer, int outlet, const ossia::geometry_spec& geometry);
+  //! "ENABLED_BY": reads its input, once per frame.
+  void followEnabledBy();
+  //! With "ENABLED_BY": the current mesh has no auxiliary of a name the shader
+  //! only reads (a scene too large for this device's storage buffers, a
+  //! geometry that is not a scene).
+  bool missesAuxiliary() const;
 
   //! The mesh of an input port that a COPY_FROM reads, or null.
   const ossia::geometry* copyFromMesh(int port) const;
@@ -630,7 +638,9 @@ private:
     std::vector<ComputePass> passes;
     int meshIndex{};
     bool auxSizeUnresolved{false};
-    //! The mesh lacks a required attribute: it is forwarded as is.
+    //! The mesh is forwarded as is: it lacks a required attribute, or an
+    //! auxiliary an "ENABLED_BY" shader reads, or the first one has an
+    //! INSTANCE_COUNT.
     bool passthrough{false};
   };
   std::vector<MeshLayer> m_meshLayers;
@@ -698,6 +708,11 @@ private:
   // before each runInitialPasses and would reset such a bool between edges.
   // Mirrors SimpleRenderedISFNode::m_lastMRTRenderFrame. Reset in release().
   int64_t m_lastRunFrame{-1};
+
+  // "ENABLED_BY": the passes do not run, by its input or because the first
+  // mesh misses an auxiliary.
+  std::string m_enabledByExpression;
+  bool m_switchedOff{false};
   // "RUN_ONCE": how many frames the passes have run since the shader was set
   // up or last changed (they stop after kRunOnceFrames), the node's control
   // changes seen so far, and how many frames were skipped.
