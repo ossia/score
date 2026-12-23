@@ -5,6 +5,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 
 #include <optional>
+#include <tuple>
 namespace Audio::Settings
 {
 namespace Parameters
@@ -101,8 +102,7 @@ Model::Model(
     : score::SettingsDelegateModel{k, nullptr}
 {
   score::setupDefaultSettings(set, Parameters::list(), *this);
-  m_InputNames = upgradePortNames(m_InputNames, QStringLiteral("in"));
-  m_OutputNames = upgradePortNames(m_OutputNames, QStringLiteral("out"));
+  std::tie(m_InputNames, m_OutputNames) = upgradePortNames(m_InputNames, m_OutputNames);
   using namespace std::literals;
   if(m_Driver
      == Audio::AudioFactory::ConcreteKey::fromString(

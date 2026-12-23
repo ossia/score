@@ -24,29 +24,50 @@ TEST_CASE("Port names saved from 0 are renamed", "[audio][settings]")
 {
   SECTION("the old default list")
   {
-    CHECK(
-        upgradePortNames({"in_0", "in_1", "in_2"}, "in")
-        == QStringList{"in 1", "in 2", "in 3"});
-    CHECK(upgradePortNames({"out_0", "out_1"}, "out") == QStringList{"out 1", "out 2"});
+    const auto [in, out] = upgradePortNames({"in_0", "in_1", "in_2"}, {"out_0", "out_1"});
+    CHECK(in == QStringList{"in 1", "in 2", "in 3"});
+    CHECK(out == QStringList{"out 1", "out 2"});
   }
 
   SECTION("names chosen by the user are kept")
   {
-    CHECK(
-        upgradePortNames({"in_0", "mic", "in_2"}, "in")
-        == QStringList{"in 1", "mic", "in 3"});
-    CHECK(upgradePortNames({"left", "right"}, "out") == QStringList{"left", "right"});
+    const auto [in, out] = upgradePortNames({"in_0", "mic", "in_2"}, {"left", "right"});
+    CHECK(in == QStringList{"in 1", "mic", "in 3"});
+    CHECK(out == QStringList{"left", "right"});
   }
 
   SECTION("an old name away from its position is kept")
   {
-    CHECK(upgradePortNames({"in_1", "in_0"}, "in") == QStringList{"in_1", "in_0"});
-    CHECK(upgradePortNames({"out_0"}, "in") == QStringList{"out_0"});
+    const auto [in, out] = upgradePortNames({"in_1", "in_0", "out_0"}, {"in_0"});
+    CHECK(in == QStringList{"in_1", "in_0", "out_0"});
+    CHECK(out == QStringList{"in_0"});
   }
 
   SECTION("new names are left as they are")
   {
-    CHECK(upgradePortNames({"in 1", "in 2"}, "in") == QStringList{"in 1", "in 2"});
+    const auto [in, out] = upgradePortNames({"in 1", "in 2"}, {"out 1"});
+    CHECK(in == QStringList{"in 1", "in 2"});
+    CHECK(out == QStringList{"out 1"});
+  }
+
+  SECTION("a new name that the user gave to a port of the same list gets _")
+  {
+    const auto [in, out] = upgradePortNames({}, {"out_0", "out 1"});
+    CHECK(out == QStringList{"out 1_", "out 1"});
+  }
+
+  SECTION("a new name that the user gave to a port of the other list gets _")
+  {
+    const auto [in, out] = upgradePortNames({"out 1", "in_1"}, {"out_0", "in 2"});
+    CHECK(in == QStringList{"out 1", "in 2_"});
+    CHECK(out == QStringList{"out 1_", "in 2"});
+  }
+
+  SECTION("_ is added until the name is free")
+  {
+    const auto [in, out] = upgradePortNames({"in_0", "in 1"}, {"in 1_"});
+    CHECK(in == QStringList{"in 1__", "in 1"});
+    CHECK(out == QStringList{"in 1_"});
   }
 }
 
@@ -58,12 +79,12 @@ TEST_CASE("The audio settings rename the ports saved from 0", "[audio][settings]
     const QString path = dir.filePath("settings.ini");
     {
       QSettings set{path, QSettings::IniFormat};
-      set.setValue("Audio/InputNames", QStringList{"in_0", "in_1"});
+      set.setValue("Audio/InputNames", QStringList{"in_0", "in_1", "out 1"});
       set.setValue("Audio/OutputNames", QStringList{"out_0", "sub", "out_2"});
     }
     QSettings set{path, QSettings::IniFormat};
     Model m{UuidKey<score::SettingsDelegateFactory>{}, set, ctx};
-    CHECK(m.getInputNames() == QStringList{"in 1", "in 2"});
-    CHECK(m.getOutputNames() == QStringList{"out 1", "sub", "out 3"});
+    CHECK(m.getInputNames() == QStringList{"in 1", "in 2", "out 1"});
+    CHECK(m.getOutputNames() == QStringList{"out 1_", "sub", "out 3"});
   });
 }
