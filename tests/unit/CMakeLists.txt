@@ -240,6 +240,31 @@ if(TARGET score_plugin_media)
     APP
     PLUGINS score_plugin_media score_lib_process)
 
+  # Exercise the actual writers even in an audio-import-only developer build.
+  score_add_test(test_unit_audio_writer_round_trip
+    SOURCES AudioWriterRoundTripTest.cpp
+    APP
+    PLUGINS score_plugin_media score_lib_process)
+
+  target_include_directories(test_unit_audio_writer_round_trip PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-fx"
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-recording"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
+
+  if(TARGET score_plugin_recording)
+    target_link_libraries(test_unit_audio_writer_round_trip
+      PRIVATE score_plugin_recording)
+  else()
+    set(_writer_headers "${CMAKE_CURRENT_BINARY_DIR}/audio_writer_headers")
+    file(MAKE_DIRECTORY "${_writer_headers}")
+    file(WRITE "${_writer_headers}/score_plugin_recording_export.h"
+      "#pragma once\n#define SCORE_PLUGIN_RECORDING_EXPORT\n")
+    target_include_directories(test_unit_audio_writer_round_trip
+      PRIVATE "${_writer_headers}")
+    target_sources(test_unit_audio_writer_round_trip PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-recording/Recording/Takes/WavStreamWriter.cpp")
+  endif()
+
   # A sound file rewritten on disk (a new take to the same path) is loaded
   # again rather than served from the cache.
   score_add_test(test_unit_audio_file_cache

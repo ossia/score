@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -207,10 +206,9 @@ struct take_job
   bool write(const float* const* data)
   {
     const auto& path = writer->next_path(slot, number, layer);
-    const double quarters = tempo > 0 ? frames / double(rate) * tempo / 60. : 0.;
     ossia::wav_loop_info info;
     info.tempo = tempo;
-    info.beats = int(std::lround(quarters));
+    info.beats = ossia::wav_acid_beats(frames, rate, tempo);
     info.meter_numerator = meter_numerator;
     info.meter_denominator = meter_denominator;
     info.loop = true;
