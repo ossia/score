@@ -188,6 +188,11 @@ public:
   // Cache so we republish a stable shared_ptr when inputs haven't
   // changed — ScenePreprocessor's identity caches stay warm.
   std::shared_ptr<ossia::scene_state> m_wrapped_state;
+
+  // The primitives of the prototype, each as a mesh.
+  ossia::mesh_component_ptr m_parts_of;
+  std::vector<ossia::mesh_component_ptr> m_parts;
+
   uint8_t m_pending_dirty{0xFF};
   CachedTRS m_cachedTRS{};
   // Track input identity to detect when a rebuild is needed without
