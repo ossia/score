@@ -73,6 +73,20 @@ const QIcon& getCategoryIcon(const QString& category) noexcept
   }
   return invalid;
 }
+
+static void connectOwn(ProcessModel& p)
+{
+  QObject::connect(
+      &p.metadata(), &score::ModelMetadata::NameChanged, &p,
+      [&p] { p.prettyNameChanged(); });
+  QObject::connect(&p, &ProcessModel::resetExecution, &p, [&p] {
+    for(auto port : p.inlets())
+      port->executionReset();
+    for(auto port : p.outlets())
+      port->executionReset();
+  });
+}
+
 ProcessModel::ProcessModel(
     TimeVal duration, const Id<ProcessModel>& id, const QString& name, QObject* parent)
     : Entity{id, name, parent}
@@ -83,14 +97,7 @@ ProcessModel::ProcessModel(
     , m_loops{false}
 {
   ossia::disable_fpe();
-  con(metadata(), &score::ModelMetadata::NameChanged, this,
-      [this] { prettyNameChanged(); });
-  connect(this, &Process::ProcessModel::resetExecution, this, [this] {
-    for(auto& p : this->m_inlets)
-      p->executionReset();
-    for(auto& p : this->m_outlets)
-      p->executionReset();
-  });
+  connectOwn(*this);
   // metadata().setInstanceName(*this);
 }
 
@@ -124,8 +131,7 @@ ProcessModel::ProcessModel(DataStream::Deserializer& vis, QObject* parent)
 {
   ossia::disable_fpe();
   vis.writeTo(*this);
-  con(metadata(), &score::ModelMetadata::NameChanged, this,
-      [this] { prettyNameChanged(); });
+  connectOwn(*this);
 }
 
 ProcessModel::ProcessModel(JSONObject::Deserializer& vis, QObject* parent)
@@ -133,8 +139,7 @@ ProcessModel::ProcessModel(JSONObject::Deserializer& vis, QObject* parent)
 {
   ossia::disable_fpe();
   vis.writeTo(*this);
-  con(metadata(), &score::ModelMetadata::NameChanged, this,
-      [this] { prettyNameChanged(); });
+  connectOwn(*this);
 }
 
 QString ProcessModel::prettyName() const noexcept
