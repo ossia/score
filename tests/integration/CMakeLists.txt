@@ -2059,6 +2059,12 @@ set(_port_inspector_plugins
 if(TARGET score_plugin_gfx)
   list(APPEND _port_inspector_plugins score_plugin_gfx)
 endif()
+if(TARGET score_plugin_avnd)
+  list(APPEND _port_inspector_plugins score_plugin_avnd)
+endif()
+if(TARGET score_plugin_fx)
+  list(APPEND _port_inspector_plugins score_plugin_fx)
+endif()
 score_add_test(test_integration_port_inspector
   SOURCES PortInspectorTest.cpp
   GUI

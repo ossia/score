@@ -8,12 +8,14 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Execution.hpp>
+#include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
+#include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 #include <Process/DocumentPlugin.hpp>
 #include <Process/Execution/ProcessComponent.hpp>
@@ -28,6 +30,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
 
 #include <Execution/BaseScenarioComponent.hpp>
@@ -61,6 +64,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QTimer>
 #include <QToolButton>
 
@@ -69,7 +73,9 @@
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/dataflow/port.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 namespace
 {
@@ -1055,3 +1061,64 @@ TEST_CASE("the gain of an interval output is applied by the engine", "[integrati
   });
 }
 
+TEST_CASE(
+    "the inspector shows and writes a control in its own scale", "[integration][inspector]")
+{
+  struct Case
+  {
+    const char* process;
+    QString control;
+    double typed;
+  };
+  const auto c = GENERATE(
+      // Scaled by its process
+      Case{"8e768065-4c9b-4cb2-aee3-e48a605b05de", "Cutoff", 1200.},
+      // Logarithmic
+      Case{"bf603921-5a48-4aa5-9bc1-48a762be6467", "Freq (1e/LP)", 30.},
+      // Linear
+      Case{"bf603921-5a48-4aa5-9bc1-48a762be6467", "Amount", 0.25});
+  CAPTURE(c.control.toStdString());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* process = score::test::add_process(*doc, QString::fromLatin1(c.process), {});
+    if(!process)
+      SKIP("not in this build");
+    auto& port = score::test::control_named(*process, c.control);
+
+    auto factory = ctx.interfaces<Process::PortFactoryList>().get(port.concreteKey());
+    REQUIRE(factory);
+    QWidget window;
+    Inspector::Layout lay{&window};
+    factory->setupInletInspector(port, doc->context(), &window, lay, &window);
+    auto sliders = window.findChildren<score::DoubleSlider*>();
+    REQUIRE(sliders.size() == 1);
+    auto& slider = *sliders.front();
+
+    const auto value = [&] { return ossia::convert<double>(port.value()); };
+    const auto approxValue = [](double v) { return Catch::Approx(v).epsilon(1e-3); };
+    const double initial = value();
+    CHECK(slider.map(slider.value()) == approxValue(initial));
+
+    // Typed
+    slider.createPopup(QPoint{0, 0});
+    QDoubleSpinBox* spin{};
+    for(auto w : QApplication::topLevelWidgets())
+      if(auto sb = qobject_cast<QDoubleSpinBox*>(w); sb && sb->isVisible())
+        spin = sb;
+    REQUIRE(spin);
+    CHECK(spin->value() == approxValue(initial));
+    spin->setValue(c.typed);
+    Q_EMIT spin->editingFinished();
+    CHECK(value() == approxValue(c.typed));
+    CHECK(slider.map(slider.value()) == approxValue(c.typed));
+
+    // Back to its default
+    QMouseEvent dbl{
+        QEvent::MouseButtonDblClick, QPointF{2., 2.}, QPointF{2., 2.}, Qt::LeftButton,
+        Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&slider, &dbl);
+    CHECK(value() == approxValue(ossia::convert<double>(port.init())));
+    settle();
+  });
+}
