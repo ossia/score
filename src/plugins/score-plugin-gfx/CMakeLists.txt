@@ -1095,9 +1095,11 @@ if(SCORE_TESTING)
     score_plugin_gfx ${QT_PREFIX}::Gui)
   enable_minimal_qt_plugins(CaptureAdjustShaderTest 1)
 
-  # Needs a GL-capable display; prints "no RHI available, skipping" and exits 0
-  # without one. Labelled "gui;gpu" like EncoderTester / ReadbackTester below.
-  add_test(NAME CaptureAdjustShaderTest COMMAND CaptureAdjustShaderTest)
+  # Aborts without a display, hence the wrapper; prints "no RHI available,
+  # skipping" and exits 0 when that display has no OpenGL. Labelled "gui;gpu"
+  # like EncoderTester / ReadbackTester below.
+  score_test_display_wrapper(_display_wrapper)
+  add_test(NAME CaptureAdjustShaderTest COMMAND ${_display_wrapper} $<TARGET_FILE:CaptureAdjustShaderTest>)
   set_tests_properties(CaptureAdjustShaderTest PROPERTIES
     WORKING_DIRECTORY "${SCORE_ROOT_BINARY_DIR}"
     ENVIRONMENT "SCORE_AUDIO_BACKEND=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=0"
@@ -1111,7 +1113,8 @@ if(SCORE_TESTING)
     score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui)
   enable_minimal_qt_plugins(DeinterlaceShaderTest 1)
 
-  add_test(NAME DeinterlaceShaderTest COMMAND DeinterlaceShaderTest)
+  score_test_display_wrapper(_display_wrapper)
+  add_test(NAME DeinterlaceShaderTest COMMAND ${_display_wrapper} $<TARGET_FILE:DeinterlaceShaderTest>)
   set_tests_properties(DeinterlaceShaderTest PROPERTIES
     WORKING_DIRECTORY "${SCORE_ROOT_BINARY_DIR}"
     ENVIRONMENT "SCORE_AUDIO_BACKEND=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=0"
@@ -1165,7 +1168,8 @@ enable_minimal_qt_plugins(EncoderTester 1)
 # a GL-capable display (llvmpipe is fine): label it "gui" like the other
 # display-dependent tests so it can be excluded with `ctest -LE gui`.
 if(SCORE_TESTING)
-  add_test(NAME EncoderTester COMMAND EncoderTester)
+  score_test_display_wrapper(_display_wrapper)
+  add_test(NAME EncoderTester COMMAND ${_display_wrapper} $<TARGET_FILE:EncoderTester>)
   set_tests_properties(EncoderTester PROPERTIES
     WORKING_DIRECTORY "${SCORE_ROOT_BINARY_DIR}"
     ENVIRONMENT "SCORE_AUDIO_BACKEND=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=0"
@@ -1194,7 +1198,8 @@ target_link_libraries(ReadbackTester PRIVATE
 enable_minimal_qt_plugins(ReadbackTester 1)
 
 if(SCORE_TESTING)
-  add_test(NAME ReadbackTester COMMAND ReadbackTester)
+  score_test_display_wrapper(_display_wrapper)
+  add_test(NAME ReadbackTester COMMAND ${_display_wrapper} $<TARGET_FILE:ReadbackTester>)
   set_tests_properties(ReadbackTester PROPERTIES
     WORKING_DIRECTORY "${SCORE_ROOT_BINARY_DIR}"
     ENVIRONMENT "SCORE_AUDIO_BACKEND=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=0"
