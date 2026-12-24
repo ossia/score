@@ -172,8 +172,8 @@ public:
 
 private:
   void do_addAddress(
-      InsertMode insert, QModelIndex index, Device::Node* parent,
-      Device::AddressSettings& stgs);
+      InsertMode insert, const Device::Node& node, Device::Node& parent,
+      const Device::AddressSettings& stgs);
 };
 
 SCORE_PLUGIN_DEVICEEXPLORER_EXPORT

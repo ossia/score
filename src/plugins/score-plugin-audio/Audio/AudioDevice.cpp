@@ -9,11 +9,9 @@
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioBus.hpp>
 #include <Audio/AudioRouting.hpp>
-#include <Audio/RoutingMatrix.hpp>
+#include <Audio/BusDialog.hpp>
 
 #include <score/tools/Bind.hpp>
-#include <score/widgets/SignalUtils.hpp>
-#include <score/widgets/ValidationPalette.hpp>
 
 #include <ossia/audio/audio_engine.hpp>
 #include <ossia/audio/audio_parameter.hpp>
@@ -28,11 +26,9 @@
 
 #include <functional>
 
-#include <QDialogButtonBox>
 #include <QFormLayout>
-#include <QPushButton>
+#include <QMenu>
 #include <QScopeGuard>
-#include <QSpinBox>
 
 #include <algorithm>
 
@@ -49,6 +45,7 @@ AudioDevice::AudioDevice(const Device::DeviceSettings& settings)
       std::unique_ptr<ossia::net::protocol_base>(m_protocol), "audio");
   m_capas.canAddNode = true;
   m_capas.canRemoveNode = true;
+  connect(this, &AudioDevice::portsChanged, this, &AudioDevice::addressesChanged);
   m_capas.canRenameNode = false;
   m_capas.canSetProperties = false;
   m_capas.canRefreshTree = true;
@@ -375,30 +372,59 @@ void AudioDevice::reportGains()
 bool AudioDevice::acceptsBusName(
     const QString& name, const QStringList& parentPath, const QString& current) const
 {
+  return busNameProblem(name, parentPath, current).isEmpty();
+}
+
+QString AudioDevice::busNameProblem(
+    const QString& name, const QStringList& parentPath, const QString& current) const
+{
   const auto n = name.trimmed();
   const auto utf8 = n.toStdString();
-  if(n.isEmpty() || ossia::net::sanitize_name(utf8) != utf8)
-    return false;
+  if(n.isEmpty())
+    return tr("Type a name");
+  if(ossia::net::sanitize_name(utf8) != utf8)
+    return tr("Use letters without accents, digits, - or _");
   if(!current.isEmpty() && n == current)
-    return true;
+    return {};
   if(isCardAddress(parentPath + QStringList{n}))
-    return false;
+    return tr("The sound card uses this name");
   auto dev = getDevice();
   if(!dev)
-    return true;
+    return {};
   auto parent = parentPath.isEmpty() ? &dev->get_root_node()
                                      : Device::findNodeFromPath(parentPath, *dev);
-  return !parent || !parent->find_child(utf8);
+  return parent && parent->find_child(utf8) ? tr("This name is already used") : QString{};
 }
 
 bool AudioDevice::canRemoveNode(const State::Address& addr) const
 {
+  // The metronome plays in the cue bus.
+  if(Audio::isCue(addr))
+    return false;
   // With no card open, its ports are not in the device: the document has them.
   if(isCardAddress(addr.path) && !portAt(addr))
     return false;
   auto dev = getDevice();
   auto node = dev ? Device::findNodeFromPath(addr.path, *dev) : nullptr;
   return !node || !holdsCardPort(*node);
+}
+
+bool AudioDevice::canRenameNode(const State::Address& addr) const
+{
+  return canRemoveNode(addr);
+}
+
+QString AudioDevice::addNodeText() const
+{
+  return tr("Add bus...");
+}
+
+void AudioDevice::setupContextMenu(QMenu& menu) const
+{
+  connect(menu.addAction(tr("Audio routing...")), &QAction::triggered, this, [] {
+    if(auto doc = score::GUIAppContext().currentDocument())
+      Audio::showAudioRouting(*doc);
+  });
 }
 
 void AudioDevice::removeNode(const State::Address& currentAddr)
@@ -714,129 +740,29 @@ const Device::DeviceSettings& AudioProtocolFactory::defaultSettings() const noex
   return settings;
 }
 
-class AudioAddressDialog final : public Device::AddressDialog
-{
-public:
-  AudioAddressDialog(
-      const Device::AddressSettings& addr, bool adding, const Dataflow::AudioDevice& dev,
-      QWidget* parent)
-      : Device::AddressDialog{parent}
-      , m_device{dev}
-      , m_layout{this}
-      , m_nameEdit{this}
-      , m_channels{this}
-      , m_routing{new Audio::RoutingMatrix{Audio::RoutingMatrix::Edition::Routes, this}}
-      , m_buttons{
-            QDialogButtonBox::StandardButton::Ok
-                | QDialogButtonBox::StandardButton::Cancel,
-            this}
-      , m_original{addr}
-      , m_adding{adding}
-  {
-    setWindowTitle(adding ? tr("Add bus") : tr("Edit bus"));
-    m_layout.addRow(tr("Name"), &m_nameEdit);
-    m_layout.addRow(tr("Channels"), &m_channels);
-    m_layout.addRow(m_routing);
-    m_layout.addWidget(&m_buttons);
-
-    connect(&m_buttons, &QDialogButtonBox::accepted, this, [this] {
-      m_channels.interpretText();
-      accept();
-    });
-    connect(&m_buttons, &QDialogButtonBox::rejected, this, &AudioAddressDialog::reject);
-
-    m_channels.setRange(1, Audio::max_bus_channels);
-    // Typing 12 over 8 does not go through 1, which would drop the routes.
-    m_channels.setKeyboardTracking(false);
-
-    // A channel of the card has a name and a gain only.
-    const bool bus = adding || Audio::isBus(addr.extendedAttributes);
-    m_channels.setEnabled(bus);
-    m_routing->setVisible(bus);
-
-    const auto settings = Audio::readBus(addr.extendedAttributes);
-    const auto [in, out] = Audio::routableChannels();
-    const auto [openIn, openOut] = Audio::openChannels();
-    m_nameEdit.setText(addr.name);
-    m_channels.setValue(settings.channels);
-    m_routing->setCardChannels(in, out);
-    m_routing->setOpenChannels(openIn, openOut);
-    m_routing->setBuses({{addr.name, settings}});
-
-    con(m_channels, SignalUtils::QSpinBox_valueChanged_int(), this, [this](int n) {
-      auto s = routes();
-      s.setChannels(n);
-      m_routing->setBuses({{m_nameEdit.text(), s}});
-    });
-    con(m_nameEdit, &QLineEdit::textChanged, this, [this] { updateName(); });
-    updateName();
-  }
-
-  const Audio::BusSettings& routes() const { return m_routing->buses().front().settings; }
-
-  void updateName()
-  {
-    const auto name = m_nameEdit.text().trimmed();
-    const bool ok = (!name.isEmpty() && name == m_original.name && !m_adding)
-                    || m_device.acceptsBusName(
-                        name, m_parentPath, m_adding ? QString{} : m_original.name);
-    score::setInputValidity(
-        m_nameEdit, ok ? score::InputValidity::Valid : score::InputValidity::Invalid);
-    m_buttons.button(QDialogButtonBox::Ok)->setEnabled(ok);
-    m_routing->setBuses({{name, routes()}});
-  }
-
-  void setAddress(const State::Address& address) override
-  {
-    m_parentPath = address.path;
-    if(!m_parentPath.isEmpty())
-      m_parentPath.removeLast();
-    updateName();
-  }
-
-  void setParentAddress(const State::Address& address) override
-  {
-    m_parentPath = address.path;
-    updateName();
-  }
-
-  Device::AddressSettings getSettings() const override
-  {
-    Device::AddressSettings addr = m_original;
-    addr.name = m_nameEdit.text().trimmed();
-    if(!m_routing->isHidden())
-      Audio::describeBus(addr, routes());
-    return addr;
-  }
-
-private:
-  const AudioDevice& m_device;
-
-  QFormLayout m_layout;
-  State::AddressFragmentLineEdit m_nameEdit;
-  QSpinBox m_channels;
-  Audio::RoutingMatrix* m_routing{};
-  QDialogButtonBox m_buttons;
-  Device::AddressSettings m_original;
-  QStringList m_parentPath;
-  bool m_adding{};
-};
-
 Device::AddressDialog* AudioProtocolFactory::makeAddAddressDialog(
     const Device::DeviceInterface& dev, const score::DocumentContext& ctx,
     QWidget* parent)
 {
   Device::AddressSettings proposed;
   proposed.name = QStringLiteral("bus");
-  return new AudioAddressDialog{
-      proposed, true, safe_cast<const AudioDevice&>(dev), parent};
+  return new Audio::BusDialog{
+      proposed, true, safe_cast<const AudioDevice&>(dev), Audio::buses(ctx), parent};
 }
 
 Device::AddressDialog* AudioProtocolFactory::makeEditAddressDialog(
     const Device::AddressSettings& set, const Device::DeviceInterface& dev,
     const score::DocumentContext& ctx, QWidget* parent)
 {
-  return new AudioAddressDialog{set, false, safe_cast<const AudioDevice&>(dev), parent};
+  return new Audio::BusDialog{
+      set, false, safe_cast<const AudioDevice&>(dev), Audio::buses(ctx), parent};
+}
+
+score::Command* AudioProtocolFactory::makeEditAddressCommand(
+    const State::Address& address, const Device::AddressSettings& before,
+    const Device::AddressSettings& after, const score::DocumentContext& ctx) const
+{
+  return new Audio::UpdateBus{ctx, address, before, after};
 }
 
 Device::ProtocolSettingsWidget* AudioProtocolFactory::makeSettingsWidget()

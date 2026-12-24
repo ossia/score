@@ -22,6 +22,14 @@ namespace Explorer
 {
 class DeviceDocumentPlugin;
 }
+namespace score
+{
+class Command;
+}
+namespace State
+{
+struct Address;
+}
 namespace Device
 {
 struct DeviceSettings;
@@ -105,6 +113,12 @@ public:
       const Device::AddressSettings&, const Device::DeviceInterface& dev,
       const score::DocumentContext& ctx, QWidget*)
       = 0;
+
+  //! The command that edits a node of the device, when what uses the node has
+  //! to follow. Null when only the node changes.
+  virtual score::Command* makeEditAddressCommand(
+      const State::Address& address, const Device::AddressSettings& before,
+      const Device::AddressSettings& after, const score::DocumentContext& ctx) const;
 
   virtual const Device::DeviceSettings& defaultSettings() const noexcept = 0;
 

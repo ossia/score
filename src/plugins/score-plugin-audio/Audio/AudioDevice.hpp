@@ -44,6 +44,11 @@ class AudioProtocolFactory final : public Device::ProtocolFactory
       const Device::AddressSettings&, const Device::DeviceInterface& dev,
       const score::DocumentContext& ctx, QWidget*) override;
 
+  score::Command* makeEditAddressCommand(
+      const State::Address& address, const Device::AddressSettings& before,
+      const Device::AddressSettings& after,
+      const score::DocumentContext& ctx) const override;
+
   Device::ProtocolSettingsWidget* makeSettingsWidget() override;
 
   QVariant makeProtocolSpecificSettings(const VisitorVariant& visitor) const override;
@@ -75,6 +80,9 @@ public:
 
   void removeNode(const State::Address& address) override;
   bool canRemoveNode(const State::Address& address) const override;
+  bool canRenameNode(const State::Address& address) const override;
+  QString addNodeText() const override;
+  void setupContextMenu(QMenu& menu) const override;
 
   bool reconnect() override;
   void recreate(const Device::Node& n) override;
@@ -98,6 +106,10 @@ public:
   //! Whether a bus can have that name under `parentPath`: not the one of another
   //! node, nor of a port of the card. `current` is the name it has already.
   bool acceptsBusName(
+      const QString& name, const QStringList& parentPath = {},
+      const QString& current = {}) const;
+  //! Why it cannot, for the user: empty when it can.
+  QString busNameProblem(
       const QString& name, const QStringList& parentPath = {},
       const QString& current = {}) const;
 
