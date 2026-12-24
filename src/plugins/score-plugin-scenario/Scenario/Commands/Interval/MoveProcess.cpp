@@ -34,7 +34,11 @@ MoveProcess::MoveProcess(
     , m_newId{getStrongId(tgt.processes)}
     , m_oldSmall{src.smallView()}
     , m_oldFull{src.fullView()}
+    , m_oldNodalCenter{src.nodalCenter()}
+    , m_oldNodalScale{src.nodalScale()}
     , m_addedSlot{addSlot}
+    , m_oldSmallVisible{src.smallViewVisible()}
+    , m_oldTargetSmallVisible{tgt.smallViewVisible()}
     , m_following{processesAfter(src, processId)}
 {
   int i = 0;
@@ -111,15 +115,18 @@ void MoveProcess::undo(const score::DocumentContext& ctx) const
   auto& tgt = m_tgt.find(ctx);
 
   Process::ProcessModel& proc = tgt.processes.at(m_newId);
+
+  // The canvas of the nodes went with the last of them: with this one, it is
+  // back where it was. Otherwise it stays where it was moved since.
+  if((proc.flags() & Process::ProcessFlags::TimeIndependent)
+     && ossia::none_of(src.fullView(), [](const FullSlot& s) { return s.nodal; }))
+    src.restoreNodalCanvas(m_oldNodalCenter, m_oldNodalScale);
   moveProcess(tgt, src, proc, m_newId, m_oldId, ctx, m_following);
 
-  const bool nodal = proc.flags() & Process::ProcessFlags::TimeIndependent;
-  if(!nodal)
-  {
-    src.replaceSmallView(m_oldSmall);
-    src.replaceFullView(m_oldFull);
-    src.setSmallViewVisible(true);
-  }
+  src.restoreSmallView(m_oldSmall);
+  src.replaceFullView(m_oldFull);
+  src.setSmallViewVisible(m_oldSmallVisible);
+  tgt.setSmallViewVisible(m_oldTargetSmallVisible);
 
   // slot will be removed if it is empty
 }
@@ -147,12 +154,14 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
 void MoveProcess::serializeImpl(DataStreamInput& s) const
 {
   s << m_src << m_tgt << m_oldId << m_newId << m_oldSmall << m_oldFull << m_oldPos
-    << m_addedSlot << m_following;
+    << m_addedSlot << m_following << m_oldSmallVisible << m_oldTargetSmallVisible
+    << m_oldNodalCenter << m_oldNodalScale;
 }
 
 void MoveProcess::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldSmall >> m_oldFull >> m_oldPos
-      >> m_addedSlot >> m_following;
+      >> m_addedSlot >> m_following >> m_oldSmallVisible >> m_oldTargetSmallVisible
+      >> m_oldNodalCenter >> m_oldNodalScale;
 }
 }

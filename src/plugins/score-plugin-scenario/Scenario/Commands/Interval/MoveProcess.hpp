@@ -4,6 +4,11 @@
 
 #include <score/command/Command.hpp>
 
+#include <QPointF>
+
+#include <optional>
+#include <vector>
+
 #include <score_plugin_scenario_export.h>
 
 namespace Process
@@ -41,8 +46,12 @@ private:
   Id<Process::ProcessModel> m_oldId, m_newId;
   Scenario::Rack m_oldSmall;
   Scenario::FullRack m_oldFull;
+  std::optional<QPointF> m_oldNodalCenter;
+  double m_oldNodalScale{1.};
   int m_oldPos{};
   bool m_addedSlot{};
+  bool m_oldSmallVisible{};
+  bool m_oldTargetSmallVisible{};
   std::vector<Id<Process::ProcessModel>> m_following;
 };
 }
