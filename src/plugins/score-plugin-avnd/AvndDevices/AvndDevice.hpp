@@ -57,20 +57,43 @@ public:
 
   void set_field_value(auto& f, const ossia::value& v)
   {
-    std::vector<ossia::value> results;
-    uint64_t run{};
     {
       std::lock_guard lck{m_impl_mutex};
       oscr::from_ossia_value(f, v, f.value);
       if_possible(f.update(impl));
-      results = process_on_input();
-      run = ++m_runs;
+      m_latest = process_on_input();
+      m_latest_run++;
     }
-    for(std::size_t i = 0; i < results.size(); i++)
+    publish();
+  }
+
+  // One thread at a time writes the outputs, always those of the latest run,
+  // with no lock held: a listener of an output may write an input again. A run
+  // that finds another thread publishing leaves its results to it.
+  void publish()
+  {
+    for(;;)
     {
-      if(m_runs.load() != run)
-        break;
-      outputs[i]->set_value(std::move(results[i]));
+      if(m_publishing.exchange(true))
+        return;
+      for(;;)
+      {
+        std::vector<ossia::value> values;
+        uint64_t run{};
+        {
+          std::lock_guard lck{m_impl_mutex};
+          if(m_latest_run == m_published_run)
+            break;
+          values = m_latest;
+          run = m_published_run = m_latest_run;
+        }
+        for(std::size_t i = 0; i < values.size() && m_latest_run == run; i++)
+          outputs[i]->set_value(std::move(values[i]));
+      }
+      m_publishing = false;
+      std::lock_guard lck{m_impl_mutex};
+      if(m_latest_run == m_published_run)
+        return;
     }
   }
 
@@ -129,7 +152,10 @@ public:
   bool update(ossia::net::node_base& node_base) override { return false; }
 
   std::mutex m_impl_mutex;
-  std::atomic<uint64_t> m_runs{};
+  std::vector<ossia::value> m_latest;
+  std::atomic<uint64_t> m_latest_run{};
+  uint64_t m_published_run{};
+  std::atomic_bool m_publishing{};
   Node impl;
   std::vector<ossia::net::parameter_base*> inputs;
   std::vector<ossia::net::parameter_base*> outputs;
