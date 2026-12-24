@@ -78,6 +78,11 @@ public:
   {
     return m_ids;
   }
+  //! In the copy, and as pasted; not known by a command that was reloaded
+  const std::vector<std::pair<int32_t, int32_t>>& copiedIds() const noexcept
+  {
+    return m_copiedIds;
+  }
 
 protected:
   void serializeImpl(DataStreamInput&) const override;
@@ -86,6 +91,7 @@ protected:
 private:
   Path<Process::ProcessModel> m_path;
   std::vector<Id<Process::ProcessModel>> m_ids;
+  std::vector<std::pair<int32_t, int32_t>> m_copiedIds;
   std::vector<QByteArray> m_processes;
   Dataflow::SerializedCables m_cables;
 };

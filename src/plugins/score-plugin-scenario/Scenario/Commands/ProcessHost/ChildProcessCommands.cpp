@@ -444,17 +444,19 @@ PasteChildProcesses::PasteChildProcesses(
       const_cast<Process::ProcessModel&>(host), children, ctx};
   copied.remapAnchors(copy, host, ctx);
 
+  m_copiedIds.reserve(copied.processes.size());
+  for(std::size_t i = 0; i < copied.processes.size(); i++)
+    m_copiedIds.emplace_back(
+        copied.processes[i]->id().val(), copied.processes_ids[i].val());
+
   // The cables between what loads here: their ends start at the copies. One
   // with an end on a process that did not load is left out.
   if(auto it = copy.FindMember("Cables"); it != copy.MemberEnd() && it->value.IsArray())
   {
-    std::vector<std::pair<int32_t, int32_t>> ids;
-    for(std::size_t i = 0; i < copied.processes.size(); i++)
-      ids.emplace_back(copied.processes[i]->id().val(), copied.processes_ids[i].val());
     auto& document = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
     m_cables = Dataflow::keepCopiedCables(
         Scenario::cableDataFromCablesJson(it->value.GetArray()),
-        [&](ObjectPath& path) { return Dataflow::relocateToCopy(path, ids); },
+        [&](ObjectPath& path) { return Dataflow::relocateToCopy(path, m_copiedIds); },
         document.cables);
     Dataflow::unstripCables(m_path.unsafePath(), m_cables);
   }

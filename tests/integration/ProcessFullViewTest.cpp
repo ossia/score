@@ -40,6 +40,7 @@
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Library/Snippets.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <Library/ProcessTreeView.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
@@ -75,6 +76,7 @@
 #include <QGraphicsView>
 #include <QMimeData>
 #include <QScrollBar>
+#include <QTemporaryDir>
 #include <QElapsedTimer>
 
 #include <catch2/catch_test_macros.hpp>
@@ -1530,5 +1532,60 @@ TEST_CASE(
       pres.setNodalMode(false);
       inSlot("back in its slot");
     }
+  });
+}
+
+TEST_CASE("A snippet goes in the host shown alone", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& js = addProcess(*doc, "Javascript");
+    const auto kind = keyNamed(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    std::vector<Process::ProcessModel*> made;
+    for(double x : {0., 400.})
+    {
+      auto add = new Scenario::Command::AddChildProcess{js, kind, {}, QPointF{x, 0.}};
+      disp.submit(add);
+      made.push_back(&js.asHost()->childProcesses().at(add->processId()));
+    }
+    auto& dm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    disp.submit<Dataflow::CreateCable>(
+        dm, getStrongId(dm.cables), Process::CableType::ImmediateGlutton,
+        *made[0]->outlets()[0], *made[1]->inlets()[0]);
+
+    JSONReader r;
+    r.stream.StartObject();
+    Process::copyProcesses(
+        r, std::vector<const Process::ProcessModel*>{made[0], made[1]}, doc->context());
+    r.stream.EndObject();
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto file = Scenario::writeSnippet(r.toByteArray(), dir.path(), "Two", nullptr);
+    REQUIRE(file);
+
+    auto& stack = doc->commandStack();
+    const auto undos = stack.undoable().size();
+    REQUIRE(Scenario::insertSnippetInHost(
+        doc->context(), js, QPointF{1000., 1000.}, *file));
+    CHECK(stack.undoable().size() == undos + 1);
+    auto& children = js.asHost()->childProcesses();
+    CHECK(children.size() == 4);
+    REQUIRE(dm.cables.size() == 2);
+    // The copies are wired to each other, not to what was copied
+    int between = 0;
+    for(const Process::Cable& cable : dm.cables)
+    {
+      auto src = Process::parentProcess(&cable.source().find(doc->context()));
+      auto snk = Process::parentProcess(&cable.sink().find(doc->context()));
+      between += !ossia::contains(made, src) && !ossia::contains(made, snk) && src != snk;
+    }
+    CHECK(between == 1);
+    stack.undo();
+    CHECK(children.size() == 2);
+    CHECK(dm.cables.size() == 1);
+    stack.redo();
+    CHECK(children.size() == 4);
+    CHECK(dm.cables.size() == 2);
   });
 }
