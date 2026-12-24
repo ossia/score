@@ -168,6 +168,7 @@ public:
   //! is applied incrementally: the presenters then create that slot or layer
   //! instead of rebuilding every slot of the interval.
   void restoreSmallView(const Rack& other);
+  //! The slots that are in both keep their presenters.
   void replaceFullView(const FullRack& other);
 
   // Adding and removing slots and layers is only for the small view
@@ -321,6 +322,7 @@ private:
   void on_addProcess(Process::ProcessModel&);
   void on_removingProcess(const Process::ProcessModel&);
   void initConnections();
+  void removeFullSlot(int pos);
 
   // Model for the full view.
   // Note : it is also present in m_intervalViewModels.
