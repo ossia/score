@@ -18,6 +18,10 @@
 #include <score/tools/std/Optional.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/math/safe_math.hpp>
+#include <ossia/network/common/destination_qualifiers.hpp>
+#include <ossia/network/dataspace/dataspace.hpp>
+#include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <QDebug>
 
@@ -397,6 +401,67 @@ NodeUpdateProxy::try_refreshRemoteValue(const State::Address& addr) const
   if(auto as = n.target<Device::AddressSettings>())
     return as->value;
   return {};
+}
+
+namespace
+{
+//! Every number of the value is finite
+struct HasFiniteNumbers
+{
+  bool operator()(float v) const noexcept { return ossia::safe_isfinite(v); }
+  template <std::size_t N>
+  bool operator()(const std::array<float, N>& v) const noexcept
+  {
+    return ossia::all_of(v, *this);
+  }
+  bool operator()(const std::vector<ossia::value>& v) const
+  {
+    return ossia::all_of(v, [this](const ossia::value& e) { return e.apply(*this); });
+  }
+  bool operator()(const ossia::value_map_type& v) const
+  {
+    return ossia::all_of(v, [this](const auto& e) { return e.second.apply(*this); });
+  }
+  bool operator()(const auto&) const noexcept { return true; }
+  bool operator()() const noexcept { return true; }
+};
+}
+
+std::optional<ossia::value>
+NodeUpdateProxy::try_refreshRemotePart(const State::AddressAccessor& addr) const
+{
+  auto value = try_refreshRemoteValue(addr.address);
+  const auto& [accessors, unit] = addr.qualifiers.get();
+  if(!value || !value->valid())
+    return {};
+
+  if(unit)
+  {
+    ossia::unit_t own;
+    if(const auto* node = Device::try_getNodeFromAddress(devModel.rootNode(), addr.address))
+    {
+      if(const auto* as = node->target<Device::AddressSettings>())
+        own = as->unit.get();
+    }
+    else if(auto* dev = devModel.list().findDevice(addr.address.device))
+    {
+      const auto local = dev->getNodeWithoutChildren(addr.address);
+      if(const auto* as = local.target<Device::AddressSettings>())
+        own = as->unit.get();
+    }
+    if(own && own != unit)
+    {
+      if(own.which() != unit.which())
+        return {};
+      *value = ossia::convert(*value, own, unit);
+    }
+  }
+  if(!accessors.empty())
+    *value = ossia::get_value_at_index(*value, accessors);
+  // Such as the frequency of a duration of zero
+  if(!value->valid() || !value->apply(HasFiniteNumbers{}))
+    return {};
+  return value;
 }
 
 static void rec_refreshRemoteValues(Device::Node& n, Device::DeviceInterface& dev)
