@@ -2,6 +2,7 @@
 
 #include <Process/Commands/SetControlValue.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
@@ -21,6 +22,7 @@
 #include <JS/Commands/EditScript.hpp>
 #include <JS/Executor/CPUNode.hpp>
 #include <JS/Executor/Component.hpp>
+#include <JS/Executor/ControlWrites.hpp>
 #include <JS/JSProcessModel.hpp>
 
 #include <score/command/AggregateCommand.hpp>
@@ -135,7 +137,10 @@ struct ExecTreeBuilder::Builder
       if(auto ctl = qobject_cast<Process::ControlInlet*>(&p))
       {
         follow(ctl);
+        res.event = qobject_cast<Process::ImpulseButton*>(ctl)
+                    || qobject_cast<Process::Button*>(ctl);
         res.changesPorts = ctl->changesPorts;
+        tree.controls++;
       }
     }
     else
@@ -359,6 +364,9 @@ void ExecTreeBuilder::remove(Component& c)
   std::erase_if(m_components, [&](const QPointer<Component>& p) {
     return !p || p.data() == &c;
   });
+  // What is left when the execution stops goes to the controls.
+  if(m_writes)
+    m_writes->apply(m_portsExecution);
 }
 
 void ExecTreeBuilder::schedule()
@@ -426,7 +434,10 @@ void ExecTreeBuilder::build()
   // A new execution: what was pending in the previous one never arrives, and
   // what follows the controls goes to the new one.
   if(auto e = m_portsExecution.lock(); !e || e != tree->execution.lock())
+  {
     forget();
+    m_writes.reset();
+  }
   m_portsExecution = tree->execution;
 
   Builder b{*this, ctx, *tree, m_ports, {}, m_processes, {}, tree->execution};
@@ -437,6 +448,12 @@ void ExecTreeBuilder::build()
   forget();
   m_ports = std::move(b.ports);
   m_processes = std::move(b.processes);
+
+  if(m_writes)
+    m_writes->grow(tree->controls, m_portsExecution);
+  else
+    m_writes = std::make_shared<ControlWrites>(tree->controls);
+  tree->writes = m_writes;
 
   std::shared_ptr<const ExecTree> shared = std::move(tree);
   for(auto& c : m_components)

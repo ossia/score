@@ -1172,6 +1172,96 @@ void tickOnce(JS::js_node& node, Execution::DocumentPlugin& plug)
 }
 }
 
+TEST_CASE("Of two scripts that set one control, the last one wins everywhere", "[integration][js][execution]")
+{
+  static const char* target = R"_(import Score
+Script {
+  FloatSlider { id: c; objectName: "c"; min: 0; max: 100 }
+  property real seen: c.value
+  tick: function(token, state) { seen = c.value; }
+})_";
+  static const char* manyControls = R"_(import Score
+Script {
+  FloatSlider { objectName: "1" }
+  FloatSlider { objectName: "2" }
+  FloatSlider { objectName: "3" }
+  FloatSlider { objectName: "4" }
+  tick: function(token, state) { }
+})_";
+  static const char* writer = R"_(import Score
+Script {
+  property real next: -1
+  property real read: -1
+  tick: function(token, state) {
+    const t = Self.parent.child("target");
+    if(next >= 0)
+      t.set("c", next);
+    next = -1;
+    read = t.get("c");
+  }
+})_";
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto add = [&](const char* name, const char* script) {
+      auto js = qobject_cast<JS::ProcessModel*>(score::test::add_process(*doc, jsUuid, {}));
+      REQUIRE(js);
+      js->metadata().setName(name);
+      setScript(*js, script);
+      return js;
+    };
+    auto t = add("target", target);
+    auto a = add("a", writer);
+    auto b = add("b", writer);
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc));
+    settleExecution(plug);
+
+    const auto write = [&](JS::ProcessModel* js, double v) {
+      auto node = scriptNode(*js);
+      node->m_object->setProperty("next", v);
+      tickOnce(*node, plug);
+    };
+    const auto check = [&](double v) {
+      settleExecution(plug);
+      CHECK(
+          ossia::convert<double>(score::test::control_named(*t, "c").value()) == v);
+      for(auto js : {a, b})
+      {
+        auto node = scriptNode(*js);
+        tickOnce(*node, plug);
+        CHECK(node->m_object->property("read").toDouble() == v);
+      }
+      tickOnce(*scriptNode(*t), plug);
+      CHECK(scriptNode(*t)->m_object->property("seen").toDouble() == v);
+    };
+
+    write(a, 1.);
+    write(b, 2.);
+    write(a, 3.);
+    check(3.);
+
+    write(b, 4.);
+    write(a, 5.);
+    write(b, 6.);
+    check(6.);
+
+    // What waits when an edit makes a new tree, with more controls, keeps its
+    // place before what is set afterwards.
+    write(a, 7.);
+    write(b, 8.);
+    write(a, 9.);
+    add("other", manyControls);
+    score::test::run_exec(plug);
+    QCoreApplication::processEvents();
+    write(b, 10.);
+    check(10.);
+
+    plug.clear();
+  });
+}
+
 TEST_CASE("A script cannot set a control that changes the ports of its process", "[integration][js][execution]")
 {
   static const char* script = R"_(import Score

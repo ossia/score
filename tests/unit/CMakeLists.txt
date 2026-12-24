@@ -481,6 +481,11 @@ if(TARGET Qt6::Quick AND TARGET score_plugin_js)
     SOURCES JsVariantToJsTest.cpp
     PLUGINS score_plugin_js
     LIBS ${QT_PREFIX}::Qml)
+  # The controls that a script sets with Self.set, on their way to the interface.
+  score_add_test(test_unit_js_control_writes
+    SOURCES JsControlWritesTest.cpp
+    PLUGINS score_plugin_js score_lib_process
+    LIBS ${QT_PREFIX}::Qml)
   score_add_test(test_unit_js_parse_duration
     SOURCES JsParseDurationTest.cpp
     PLUGINS score_plugin_js)

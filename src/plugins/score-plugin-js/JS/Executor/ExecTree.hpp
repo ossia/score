@@ -40,6 +40,8 @@ struct outlet;
 
 namespace JS
 {
+class ControlWrites;
+
 struct ExecTreePort
 {
   QString name;
@@ -59,6 +61,8 @@ struct ExecTreePort
   //! yet: what the model reports meanwhile is older, and does not replace
   //! them.
   std::shared_ptr<int> pendingSets;
+  //! A control whose every value counts, as a button
+  bool event{};
   //! A control whose value makes and removes ports of its process: only a
   //! command keeps their cables.
   bool changesPorts{};
@@ -123,6 +127,8 @@ struct ExecTree
   ossia::hash_map<QString, int> byKey;
   //! The nodes that are scenarios.
   std::vector<int> scenarios;
+  //! How many controls a script can set
+  std::size_t controls{};
   //! Its scenarios record what happens to their intervals. Only used on the
   //! execution thread, by the first script the tree reaches.
   mutable bool recording{};
@@ -130,6 +136,9 @@ struct ExecTree
   //! holds cannot be read while it may be writing it.
   bool parallel{};
   std::weak_ptr<Execution::ExecutionCommandQueue> execution;
+  //! Where the controls that scripts set wait for the interface: the same for
+  //! every script and every tree of an execution.
+  std::shared_ptr<ControlWrites> writes;
 
   const ExecTreeNode* find(const QString& key) const noexcept
   {
@@ -158,6 +167,8 @@ public:
   //! Replaces the tree; the previous one is returned, to be released on the
   //! GUI thread.
   std::shared_ptr<const ExecTree> update(std::shared_ptr<const ExecTree> tree);
+
+  ControlWrites* writes() const noexcept { return m_tree ? m_tree->writes.get() : nullptr; }
 
   //! At the start of each run of the script: events read in the previous run
   //! are not given again.
@@ -360,8 +371,9 @@ public:
   //! Sets a control of a process, by name, index or `{inlet: nameOrIndex}`: it reaches the model
   //! within a few milliseconds, through the GUI thread. Not an edit: it is not
   //! undoable and does not mark the document modified, but the model keeps
-  //! the value and it is saved with the document. A control that
-  //! changes the ports of its process throws: its cables would be lost.
+  //! the value and it is saved with the document. Of several scripts that set
+  //! one control, the last one wins. A control that changes the ports of its
+  //! process throws: its cables would be lost.
   void set(QJSValue port, QJSValue value);
   W_INVOKABLE(set)
   //! A control's value, or what a value outlet produced when its process last
