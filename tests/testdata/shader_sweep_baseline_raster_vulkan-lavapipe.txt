@@ -50,6 +50,7 @@ rr-msaa-samples-uniform.fs	blank
 rr-orient-imgpixel.fs	blank
 rr-orient-imgtexel.fs	blank
 rr-orient-texelfetch.fs	blank
+rr-orient-uv.fs	blank
 rr-perlayer-depth.fs	blank
 rr-perlayer.fs	blank
 rr-polygon-mode-fill.fs	novertex

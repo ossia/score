@@ -42,7 +42,7 @@
 // full-screen triangle syn-geo-producer.cs emits, while the Plane spans [0,1]:
 //
 //     v_uv = position.xy;
-//     gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+//     gl_Position = clipSpaceCorrMatrix * vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
 //
 // `v_uv = position.xy` is not a re-derivation of the UVs, it is numerically the
 // mesh's own texcoord attribute: for a Z-facing face Primitive.cpp writes
@@ -84,17 +84,15 @@
 //     the plane is axis-aligned in NDC, so the uv->pixel map is affine and the
 //     quad covers the viewport exactly; nothing composites over it.
 //
-// What is NOT claimed exact, and is deliberately left as a bounded statement:
-//   * the block edges (resampled, see 3);
-//   * the VERTICAL ORIENTATION. The raw-raster vertex path applies no
-//     clipSpaceCorrMatrix (matching the corpus .vs it is modelled on) and the
-//     backends disagree about framebuffer origin -- the model pipeline needs an
-//     explicit `gl_Position.y = -gl_Position.y` on HLSL/MSL and an explicit uv
-//     flip on SPIRV for exactly this reason. Which orientation THIS path yields
-//     on THIS backend is unverified, so the test requires exactness in one
-//     orientation and requires that orientation to be the SAME for every grab,
-//     and only CHECKs (non-fatally) that it is top-left. The pattern is
-//     asymmetric in both axes so it can tell the two apart with certainty.
+// What is NOT claimed exact:
+//   * the block edges (resampled, see 3).
+//
+// The picture is upright on every backend: IMG_NORM_PIXEL reads v = 0 at the
+// bottom, the Plane has v = 0 at its bottom, and clipSpaceCorrMatrix, which a
+// raw raster vertex shader has to apply itself, puts that bottom at the bottom
+// of the screen. Without the matrix the whole mesh is upside down on Vulkan,
+// its texture with it, and right on OpenGL. The pattern is asymmetric in both
+// axes, so it tells the two apart with certainty.
 //
 // ------------------------------------------------------- the 1:1 index claim
 //
@@ -170,11 +168,13 @@
 #include <QImage>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 
 #include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstdlib>
@@ -271,7 +271,7 @@ constexpr auto kVertexShader = R"GLSL(void main()
 {
   isf_vertShaderInit();
   v_uv = position.xy;
-  gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+  gl_Position = clipSpaceCorrMatrix * vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
   isf_vertShaderFinish();
 }
 )GLSL";
@@ -370,8 +370,8 @@ QString writeScript(const QTemporaryDir& dir, const QString& name, const QString
 //! got. MovingPattern::read() only calls top-left a match, by design, and when
 //! the picture is flipped returns the top-left reading whose frame index was
 //! decoded from the wrong row -- so the index cannot be recovered from it. detail::readAt is the same comparison,
-//! per orientation, which is what this needs. See the header for why this path
-//! is not allowed to assume the orientation.
+//! per orientation, which is what this needs: an upside-down picture is then
+//! named as such, and not as sixteen wrong blocks.
 struct GeoReading
 {
   MovingPattern::Reading r;
@@ -475,6 +475,19 @@ TEST_CASE(
   // with it. That is a property of llvmpipe, not of the code under test.
   if(qEnvironmentVariableIsSet("SCORE_TESTS_SOFTWARE_GL"))
     SKIP("the geometry leg cannot keep the decoder's rate on software OpenGL");
+
+#if defined(__linux__)
+  // Both backends users pick from: they disagree on where a framebuffer starts.
+  static const bool chosen = qEnvironmentVariableIsSet("SCORE_TEST_API");
+  const char* api = chosen ? "" : GENERATE("opengl", "vulkan");
+  if(!chosen)
+    qputenv("SCORE_TEST_API", api);
+  const auto restore = qScopeGuard([] {
+    if(!chosen)
+      qunsetenv("SCORE_TEST_API");
+  });
+  CAPTURE(api);
+#endif
 
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
@@ -597,6 +610,11 @@ TEST_CASE(
     SKIP("a required process factory is not in this build: "
          << r.log.right(400).toStdString());
 
+#if defined(__linux__)
+  if(qstrcmp(api, "vulkan") == 0 && !r.log.contains("RHI device: backend=Vulkan"))
+    SKIP("no Vulkan device on this machine");
+#endif
+
   REQUIRE(r.sawReady);
   CHECK_FALSE(r.crashed);
   CHECK(r.exitCode == 0);
@@ -707,9 +725,6 @@ TEST_CASE(
     // defect even if each frame is individually exact.
     REQUIRE(g.orientation == orientation);
   }
-  // Not a REQUIRE: which orientation this backend yields through the
-  // raw-raster path is unverified here (see the header). A bottom-left run is
-  // still exact, and this is the line that records it.
   CHECK(orientation == MovingPattern::Orientation::TopLeft);
 
   // -- 3. The index on the geometry advances 1:1 with the decoder: for every
