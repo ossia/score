@@ -704,8 +704,20 @@ void CableItem::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 void CableItem::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
   m_dropping = false;
-  dropReceived(event->pos(), *event->mimeData());
-  event->accept();
   update();
+  const auto& mime = *event->mimeData();
+  if(mime.hasFormat(score::mime::messagelist()) || mime.hasFormat(score::mime::nodelist()))
+  {
+    // An address is for the port that the end of the cable covers.
+    for(auto item : scene()->items(event->scenePos()))
+      if(auto port = dynamic_cast<PortItem*>(item))
+      {
+        port->dropEvent(event);
+        event->accept();
+        return;
+      }
+  }
+  dropReceived(event->pos(), mime);
+  event->accept();
 }
 }
