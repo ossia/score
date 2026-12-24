@@ -245,3 +245,111 @@ TEST_CASE(
   CHECK((c[1] > 128) == counted);
   CHECK((c[0] > 128) == !counted);
 }
+
+// Two geometry inputs, neither of them named by the pass: it runs over the first
+// one that has elements. Its count of instances is 1 without a geometry, which
+// is no element: that input was selected all the same, and the pass skipped.
+// `wired`: neither (0), the first (1), the second (2), both (3).
+TEST_CASE(
+    "A pass without a TARGET runs over the first geometry that has elements",
+    "[gfx][csf][geometry]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const QByteArray type = GENERATE("PER_VERTEX", "PER_INSTANCE");
+  const int wired = GENERATE(0, 1, 2, 3);
+  CAPTURE(backend_name(api), type.toStdString(), wired);
+
+  const auto producer = [](const char* count) {
+    return QByteArray{R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "geo", "TYPE": "geometry", "VERTEX_COUNT": "@COUNT@",
+      "ATTRIBUTES": [
+        { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "write_only" }
+      ] }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "PER_VERTEX", "TARGET": "geo" } } ]
+}*/
+void main() { geo_position_out[gl_GlobalInvocationID.x] = vec4(1.0); }
+)_"}.replace("@COUNT@", count);
+  };
+  // The invocations of pass 0 in one frame, in green: `n` is set to zero after
+  // it was shown.
+  constexpr auto counter = R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "a", "TYPE": "geometry", "ATTRIBUTES": [
+        { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "read_only" } ] },
+    { "NAME": "b", "TYPE": "geometry", "ATTRIBUTES": [
+        { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "read_only" } ] },
+    { "NAME": "runs", "TYPE": "storage", "ACCESS": "read_write",
+      "LAYOUT": [ { "NAME": "n", "TYPE": "uint" } ] },
+    { "NAME": "img", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8",
+      "WIDTH": "4", "HEIGHT": "4" }
+  ],
+  "PASSES": [
+    { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "@TYPE@" } },
+    { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "2D_IMAGE", "TARGET": "img" } },
+    { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "MANUAL", "WORKGROUPS": [1, 1, 1] } }
+  ]
+}*/
+void main()
+{
+  if(PASSINDEX == 0)
+    atomicAdd(runs.n, 1u);
+  else if(PASSINDEX == 1)
+    imageStore(img, ivec2(gl_GlobalInvocationID.xy), vec4(0.0, float(runs.n) / 255.0, 0.0, 1.0));
+  else
+    runs.n = 0u;
+}
+)_";
+
+  QTemporaryDir dir;
+  const auto three = write(dir, "three.cs", producer("3").constData());
+  const auto five = write(dir, "five.cs", producer("5").constData());
+  const auto reader
+      = write(dir, "reader.cs", QByteArray{counter}.replace("@TYPE@", type).constData());
+
+  IsfResult r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int csf = p.addCsf(reader);
+    const int a = wired & 1 ? p.addCsf(three) : 0;
+    const int b = wired & 2 ? p.addCsf(five) : 0;
+    if(csf < 0 || a < 0 || b < 0)
+    {
+      r.error = p.error();
+      return;
+    }
+    if(wired & 1)
+      p.wire(p.geometryOut(a, 0), p.geometryIn(csf, 0));
+    if(wired & 2)
+      p.wire(p.geometryOut(b, 0), p.geometryIn(csf, 1));
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(csf, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.skip_reason = p.skipReason();
+      r.error = p.error();
+      return;
+    }
+    p.render(4);
+    r.outputs.push_back(p.readback(sink));
+  });
+  if(r.skipped)
+    SKIP(r.skip_reason);
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  INFO(r.error);
+  REQUIRE(r.error.empty());
+  const auto c = r.outputs.at(0).center();
+  REQUIRE(int(c[3]) == 255);
+  const int expected = wired == 0               ? 0
+                       : type == "PER_INSTANCE" ? 1
+                       : wired & 1              ? 3
+                                                : 5;
+  CHECK(int(c[1]) == expected);
+}
