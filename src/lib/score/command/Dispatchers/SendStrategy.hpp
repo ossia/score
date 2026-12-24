@@ -29,14 +29,19 @@ namespace RedoStrategy
 {
 struct Redo
 {
-  static void redo(const score::DocumentContext& ctx, score::Command& cmd)
+  static void redo(
+      const score::CommandStackFacade& stack, score::Command& cmd,
+      const score::NestedSink& nested)
   {
-    cmd.redo(ctx);
+    stack.apply(cmd, nested);
   }
 };
 
 struct Quiet
 {
-  static void redo(const score::DocumentContext& ctx, score::Command& cmd) { }
+  static void
+  redo(const score::CommandStackFacade&, score::Command&, const score::NestedSink&)
+  {
+  }
 };
 }

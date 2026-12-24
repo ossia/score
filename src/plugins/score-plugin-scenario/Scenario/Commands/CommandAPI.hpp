@@ -204,6 +204,8 @@ public:
   }
 
   void submit(score::Command* cmd);
+  //! `cmd` is done already
+  void addApplied(score::Command* cmd);
   void commit();
   void release();
   //! Forgets the commands without undoing them: for a document that goes away.

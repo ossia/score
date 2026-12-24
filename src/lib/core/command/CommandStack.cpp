@@ -10,6 +10,10 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QScopeGuard>
+
+#include <utility>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::CommandStack)
 namespace score
@@ -264,54 +268,158 @@ void CommandStack::redoQuiet()
   });
 }
 
-void CommandStack::redoAndPush(Command* cmd)
+struct CommandStack::Applying
 {
-  aboutToChange();
+  CommandStack& stack;
+  const NestedSink& sink;
+  Applying* const enclosing{std::exchange(stack.m_applying, this)};
+  ~Applying() { stack.m_applying = enclosing; }
+};
+
+void CommandStack::apply(const Command& cmd, const NestedSink& nested)
+{
+  // What was edited until now is before `cmd`
+  if(!m_replaying)
+    aboutToChange();
+
+  Applying a{*this, nested};
   {
     SelectionStack::Batch b{m_ctx.selectionStack};
-    cmd->redo(m_ctx);
+    cmd.redo(m_ctx);
   }
-  push(cmd);
+  // What it caused is after
+  if(!m_replaying)
+    aboutToChange();
 }
 
-void CommandStack::push(Command* cmd)
+void CommandStack::apply(const Command& cmd, NestedCommands& nested)
+{
+  if(std::exchange(nested.applied, true))
+    collectPending(nested);
+  nested.before = int(nested.commands.size());
+
+  const auto restore
+      = qScopeGuard([&, was = std::exchange(nested.applying, true)] {
+    nested.applying = was;
+  });
+  apply(cmd, [&nested](Command* edit) { nested.commands.emplace_back(edit); });
+}
+
+void CommandStack::collectPending(NestedCommands& nested)
+{
+  if(m_replaying)
+    return;
+  const NestedSink sink
+      = [&nested](Command* edit) { nested.commands.emplace_back(edit); };
+  Applying a{*this, sink};
+  aboutToChange();
+}
+
+void CommandStack::revert(NestedCommands&& nested, const std::function<void()>& undo)
+{
+  Replaying r{m_replaying};
+  SelectionStack::Batch b{m_ctx.selectionStack};
+  while(!nested.commands.empty())
+  {
+    const auto last = std::move(nested.commands.back());
+    nested.commands.pop_back();
+    last->undo(m_ctx);
+  }
+  nested = {};
+  undo();
+}
+
+bool CommandStack::pushNested(Command* cmd)
+{
+  if(m_replaying)
+  {
+    const std::unique_ptr<Command> discarded{cmd};
+    // What undoing it causes in turn stays as it is, or it could go on forever
+    if(!m_discarding)
+    {
+      m_discarding = true;
+      const auto restore = qScopeGuard([&] { m_discarding = false; });
+      SelectionStack::Batch b{m_ctx.selectionStack};
+      cmd->undo(m_ctx);
+    }
+    return true;
+  }
+
+  if(m_applying)
+  {
+    // What the sink pushes goes to the enclosing one
+    const auto current = std::exchange(m_applying, m_applying->enclosing);
+    const auto restore = qScopeGuard([&] { m_applying = current; });
+    current->sink(cmd);
+    return true;
+  }
+  return false;
+}
+
+void CommandStack::redoAndPushStep(Command* cmd, bool local)
 {
   aboutToChange();
-  updateStack([&]() {
-    localCommand(cmd);
+  std::unique_ptr<Command> step{cmd};
+  if(m_replaying)
+    return;
 
-    // We lose the state we saved
-    if(currentIndex() < m_savedIndex)
-      setSavedIndex(-1);
+  NestedCommands nested;
+  try
+  {
+    apply(*cmd, nested);
+  }
+  catch(...)
+  {
+    // They were made, and stay
+    for(auto& edit : nested.commands)
+      pushStep(edit.release(), local);
+    throw;
+  }
+  if(!nested.commands.empty())
+    step = std::make_unique<NestedEdits>(step.release(), std::move(nested));
+  pushStep(step.release(), local);
+}
 
-    // Push operation
-    m_undoable.push(cmd);
-    saveIndexChanged(isAtSavedIndex());
-
-    if(!m_redoable.empty())
-    {
-      qDeleteAll(m_redoable);
-      m_redoable.clear();
-    }
-
-    sig_push();
-  });
+void CommandStack::redoAndPush(Command* cmd)
+{
+  redoAndPushStep(cmd, true);
 }
 
 void CommandStack::redoAndPushQuiet(Command* cmd)
 {
-  aboutToChange();
-  {
-    SelectionStack::Batch b{m_ctx.selectionStack};
-    cmd->redo(m_ctx);
-  }
-  pushQuiet(cmd);
+  redoAndPushStep(cmd, false);
+}
+
+void CommandStack::push(Command* cmd)
+{
+  pushStep(cmd, true);
 }
 
 void CommandStack::pushQuiet(Command* cmd)
 {
+  pushStep(cmd, false);
+}
+
+void CommandStack::push(Command* cmd, NestedCommands&& nested)
+{
+  collectPending(nested);
+  if(nested.commands.empty())
+    push(cmd);
+  else
+    push(new NestedEdits{cmd, std::move(nested)});
+  nested = {};
+}
+
+void CommandStack::pushStep(Command* cmd, bool local)
+{
   aboutToChange();
+  if(pushNested(cmd))
+    return;
+
   updateStack([&]() {
+    if(local)
+      localCommand(cmd);
+
     // We lose the state we saved
     if(currentIndex() < m_savedIndex)
       setSavedIndex(-1);
@@ -369,6 +477,27 @@ void CommandStackFacade::redoAndPush(Command* cmd) const
   m_stack.redoAndPush(cmd);
 }
 
+void CommandStackFacade::apply(const Command& cmd, NestedCommands& nested) const
+{
+  m_stack.apply(cmd, nested);
+}
+
+void CommandStackFacade::apply(const Command& cmd, const NestedSink& nested) const
+{
+  m_stack.apply(cmd, nested);
+}
+
+void CommandStackFacade::revert(
+    NestedCommands&& nested, const std::function<void()>& undo) const
+{
+  m_stack.revert(std::move(nested), undo);
+}
+
+void CommandStackFacade::push(Command* cmd, NestedCommands&& nested) const
+{
+  m_stack.push(cmd, std::move(nested));
+}
+
 void CommandStackFacade::disableActions() const
 {
   m_stack.disableActions();
@@ -384,9 +513,6 @@ void CommandStackFacade::enableActions() const
 void SendStrategy::UndoRedo::send(
     const score::CommandStackFacade& stack, score::Command* other)
 {
-  {
-    score::SelectionStack::Batch b{stack.selectionStack()};
-    other->undo(stack.context());
-  }
+  stack.revert({}, [&] { other->undo(stack.context()); });
   stack.redoAndPush(other);
 }

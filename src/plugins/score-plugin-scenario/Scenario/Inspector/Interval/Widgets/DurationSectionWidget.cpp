@@ -229,14 +229,14 @@ public:
       if(m_resizeCommand)
       {
         m_moveFactory->update(*m_resizeCommand, m_model, val);
-        m_resizeCommand->redo(m_dispatcher.stack().context());
+        m_dispatcher.stack().apply(*m_resizeCommand, m_nested);
       }
       else
       {
         m_resizeCommand = m_moveFactory->make(
             m_model, val, m_editionSettings.expandMode(), LockMode::Free);
         if(m_resizeCommand)
-          m_resizeCommand->redo(m_dispatcher.stack().context());
+          m_dispatcher.stack().apply(*m_resizeCommand, m_nested);
       }
     }
   }
@@ -314,7 +314,7 @@ public:
     {
       defaultDurationSpinboxChanged(value);
       if(m_resizeCommand)
-        m_dispatcher.stack().push(m_resizeCommand);
+        m_dispatcher.stack().push(m_resizeCommand, std::move(m_nested));
       m_resizeCommand = nullptr;
       check(
           *m_valueField, m_dur.defaultDuration() == value,
@@ -397,6 +397,7 @@ public:
   const Scenario::EditionSettings& m_editionSettings;
   IntervalResizer* m_moveFactory{};
   score::Command* m_resizeCommand{};
+  score::NestedCommands m_nested;
 
   score::TimeSpinBox* m_startSpin{};
   score::TimeSpinBox* m_valueSpin{};

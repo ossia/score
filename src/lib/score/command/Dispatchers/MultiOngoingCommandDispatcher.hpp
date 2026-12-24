@@ -3,6 +3,11 @@
 #include <score/command/Dispatchers/SendStrategy.hpp>
 #include <score/selection/SelectionStack.hpp>
 
+#include <algorithm>
+#include <memory>
+#include <utility>
+#include <vector>
+
 // Creates commands on a list and keep updating the latest command
 // up to the next new command.
 namespace RollbackStrategy
@@ -41,38 +46,36 @@ public:
   {
   }
 
-  ~MultiOngoingCommandDispatcher() { cleanup(); }
+  ~MultiOngoingCommandDispatcher() { cleanup(m_cmds); }
 
   void submit(score::Command* cmd)
   {
     stack().disableActions();
-    {
-      score::SelectionStack::Batch b{stack().selectionStack()};
-      cmd->redo(stack().context());
-    }
-    m_cmds.push_back(cmd);
+    submitNew(cmd);
   }
 
   void submitQuiet(score::Command* cmd)
   {
+    if(applying())
+    {
+      stack().push(cmd);
+      return;
+    }
     stack().disableActions();
-    m_cmds.push_back(cmd);
+    m_cmds.push_back({cmd, {}});
   }
 
   template <typename TheCommand, typename... Args>
   void submit(Args&&... args)
   {
-    score::SelectionStack::Batch b{stack().selectionStack()};
     if(m_cmds.empty())
     {
       stack().disableActions();
-      auto cmd = new TheCommand(std::forward<Args>(args)...);
-      cmd->redo(stack().context());
-      m_cmds.push_back(cmd);
+      submitNew(new TheCommand(std::forward<Args>(args)...));
     }
     else
     {
-      score::Command* last = m_cmds.back();
+      auto& [last, nested] = m_cmds.back();
       if(last->key() == TheCommand::static_key())
       {
         auto cmd = safe_cast<TheCommand*>(last);
@@ -81,26 +84,22 @@ public:
           if(cmd->compatible(std::forward<Args>(args)...))
           {
             cmd->update(std::forward<Args>(args)...);
-            cmd->redo(stack().context());
+            stack().apply(*cmd, nested);
           }
           else
           {
-            auto cmd = new TheCommand(std::forward<Args>(args)...);
-            cmd->redo(stack().context());
-            m_cmds.push_back(cmd);
+            submitNew(new TheCommand(std::forward<Args>(args)...));
           }
         }
         else
         {
           cmd->update(std::forward<Args>(args)...);
-          cmd->redo(stack().context());
+          stack().apply(*cmd, nested);
         }
       }
       else
       {
-        auto cmd = new TheCommand(std::forward<Args>(args)...);
-        cmd->redo(stack().context());
-        m_cmds.push_back(cmd);
+        submitNew(new TheCommand(std::forward<Args>(args)...));
       }
     }
   }
@@ -109,16 +108,20 @@ public:
   template <typename CommitCommand>
   void commit()
   {
-    if(!m_cmds.empty())
+    // What is submitted while a command is applied does not end the edition
+    if(!m_cmds.empty() && !applying())
     {
       auto theCmd = new CommitCommand;
-      for(auto& cmd : m_cmds)
+      for(auto& [cmd, nested] : m_cmds)
       {
-        theCmd->addCommand(cmd);
+        if(nested.commands.empty())
+          theCmd->addCommand(cmd);
+        else
+          theCmd->addCommand(new score::NestedEdits{cmd, std::move(nested)});
       }
-
-      SendStrategy::Quiet::send(stack(), theCmd);
       m_cmds.clear();
+
+      stack().push(theCmd, {});
 
       stack().enableActions();
     }
@@ -127,22 +130,63 @@ public:
   template <typename RollbackStrategy = RollbackStrategy::Simple>
   void rollback()
   {
-    {
-      score::SelectionStack::Batch b{stack().selectionStack()};
-      RollbackStrategy::rollback(stack().context(), m_cmds);
-    }
+    // What the undo causes may submit here
+    auto cmds = std::exchange(m_cmds, {});
+    stack().revert({}, [&] {
+      for(auto it = cmds.rbegin(); it != cmds.rend(); ++it)
+      {
+        stack().revert(std::move(it->nested), [&] {
+          RollbackStrategy::rollback(stack().context(), {it->cmd});
+        });
+      }
+    });
 
-    cleanup();
-    m_cmds.clear();
+    cleanup(cmds);
 
     stack().enableActions();
   }
 
 private:
-  void cleanup()
+  struct Edit
   {
-    std::for_each(m_cmds.rbegin(), m_cmds.rend(), [](auto cmd) { delete cmd; });
+    score::Command* cmd{};
+    score::NestedCommands nested;
+  };
+
+  bool applying() const noexcept
+  {
+    return !m_cmds.empty() && m_cmds.back().nested.applying;
   }
 
-  std::vector<score::Command*> m_cmds;
+  void submitNew(score::Command* cmd)
+  {
+    // Submitted while the last one is applied: an edit that this one causes
+    if(applying())
+    {
+      stack().redoAndPush(cmd);
+      return;
+    }
+
+    m_cmds.push_back({cmd, {}});
+    try
+    {
+      stack().apply(*cmd, m_cmds.back().nested);
+    }
+    catch(...)
+    {
+      const std::unique_ptr<score::Command> failed{cmd};
+      auto made = std::move(m_cmds.back().nested.commands);
+      m_cmds.pop_back();
+      for(auto& edit : made)
+        m_cmds.push_back({edit.release(), {}});
+      throw;
+    }
+  }
+
+  static void cleanup(std::vector<Edit>& cmds)
+  {
+    std::for_each(cmds.rbegin(), cmds.rend(), [](auto& e) { delete e.cmd; });
+  }
+
+  std::vector<Edit> m_cmds;
 };

@@ -130,6 +130,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/SendStrategy.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/SettingsCommandDispatcher.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/SingleOngoingCommandDispatcher.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/command/NestedEdits.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/PropertyCommand.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/SettingsCommand.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Validity/ValidityChecker.hpp"

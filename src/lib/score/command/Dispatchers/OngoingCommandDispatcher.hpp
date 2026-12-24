@@ -58,6 +58,14 @@ public:
       target = &watched;
     }
 
+    // Submitted while the command is applied: an edit that this one causes
+    if(m_nested.applying
+       && (m_watched != target || !m_cmd || m_cmd->key() != TheCommand::static_key()))
+    {
+      stack().redoAndPush(new TheCommand(watched, std::forward<Args>(args)...));
+      return;
+    }
+
     // An interaction that never got its end -- a drag whose mouse grab the
     // scene took away without delivering the release, a widget hidden
     // mid-edit -- leaves its command sitting here. update() only refreshes a
@@ -90,7 +98,7 @@ public:
     {
       safe_cast<TheCommand*>(m_cmd.get())->update(watched, std::forward<Args>(args)...);
     }
-    redo();
+    stack().apply(*m_cmd, m_nested);
   }
 
   //! When the command is finished and can be sent to the undo - redo stack.
@@ -102,8 +110,7 @@ public:
   void rollback_without_undo();
 
 private:
-  void redo();
-
   std::unique_ptr<score::Command> m_cmd;
+  score::NestedCommands m_nested;
   const QObject* m_watched{};
 };

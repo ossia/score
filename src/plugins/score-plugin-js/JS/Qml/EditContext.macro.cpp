@@ -241,7 +241,15 @@ void EditJsContext::editInMacro(
   if(entry->calls == 0 && entry->lastEdit && entry->editedPort == &port)
   {
     entry->lastEdit->update(port, std::move(value));
-    entry->lastEdit->redo(doc);
+    // Nothing may close the macro meanwhile
+    QScopedValueRollback calls{entry->calls, entry->calls + 1};
+    entry->stack().apply(*entry->lastEdit, [&entry](score::Command* edit) {
+      entry->lastEdit = nullptr;
+      if(entry->macro)
+        entry->macro->addApplied(edit);
+      else
+        entry->stack().push(edit);
+    });
     return;
   }
 
