@@ -1,6 +1,7 @@
 // A compute shader whose geometry input has no cable. What it reads there is
 // zero: the placeholders bound for the attributes and the auxiliary buffers
-// held whatever their memory held before.
+// held whatever their memory held before. A pass over its vertices or its
+// instances does not run: it ran once, over the placeholder.
 #include "IsfTestCommon.hpp"
 
 #include <QFile>
@@ -156,4 +157,91 @@ TEST_CASE(
   CHECK(int(c[1]) == 0);
   CHECK(int(c[2]) == 0);
   CHECK(int(c[3]) == 255);
+}
+
+// Pass 0 counts its runs, pass 1 shows whether there was one: green, or red.
+namespace
+{
+constexpr auto kCounter = R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "geo", "TYPE": "geometry", @COUNT@
+      "ATTRIBUTES": [
+        { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "@ACCESS@" }
+      ] },
+    { "NAME": "runs", "TYPE": "storage", "ACCESS": "read_write",
+      "LAYOUT": [ { "NAME": "n", "TYPE": "uint" } ] },
+    { "NAME": "img", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8",
+      "WIDTH": "4", "HEIGHT": "4" }
+  ],
+  "PASSES": [
+    { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "@TYPE@"@TARGET@ } },
+    { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "2D_IMAGE", "TARGET": "img" } }
+  ]
+}*/
+void main()
+{
+  if(PASSINDEX == 0)
+    atomicAdd(runs.n, 1u);
+  else
+    imageStore(img, ivec2(gl_GlobalInvocationID.xy),
+        runs.n > 0u ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0));
+}
+)_";
+}
+
+TEST_CASE(
+    "A pass over the elements of a geometry without any does not run",
+    "[gfx][csf][geometry]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const QByteArray type = GENERATE("PER_VERTEX", "PER_INSTANCE");
+  const bool target = GENERATE(true, false);
+  // The count in the shader: none, so the elements are those of the input, or
+  // one, which runs without an input.
+  const bool counted = GENERATE(false, true);
+  CAPTURE(backend_name(api), type.toStdString(), target, counted);
+
+  QTemporaryDir dir;
+  const auto counter = write(
+      dir, "counter.cs",
+      QByteArray{kCounter}
+          .replace("@TYPE@", type)
+          .replace("@TARGET@", target ? ", \"TARGET\": \"geo\"" : "")
+          .replace("@ACCESS@", counted ? "write_only" : "read_only")
+          .replace("@COUNT@", counted ? "\"VERTEX_COUNT\": \"1\"," : "")
+          .constData());
+
+  IsfResult r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int csf = p.addCsf(counter);
+    if(csf < 0)
+    {
+      r.error = p.error();
+      return;
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(csf, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.skip_reason = p.skipReason();
+      r.error = p.error();
+      return;
+    }
+    p.render(3);
+    r.outputs.push_back(p.readback(sink));
+  });
+  if(r.skipped)
+    SKIP(r.skip_reason);
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  INFO(r.error);
+  REQUIRE(r.error.empty());
+  const auto c = r.outputs.at(0).center();
+  INFO("ran " << (c[1] > 128) << ", did not " << (c[0] > 128));
+  CHECK((c[1] > 128) == counted);
+  CHECK((c[0] > 128) == !counted);
 }
