@@ -37,13 +37,22 @@ public:
     SCORE_ASSERT(m_aggregateCommand);
   }
 
+  //! What is submitted from within the redo of `cmd` goes after it. If the redo
+  //! throws, `cmd` is deleted and what was submitted from within it stays.
   void submit(score::Command* cmd)
   {
+    m_aggregateCommand->addCommand(cmd);
+    try
     {
       score::SelectionStack::Batch b{stack().selectionStack()};
       RedoStrategy_T::redo(stack().context(), *cmd);
     }
-    m_aggregateCommand->addCommand(cmd);
+    catch(...)
+    {
+      if(m_aggregateCommand)
+        m_aggregateCommand->take(*cmd);
+      throw;
+    }
   }
 
   void commit()

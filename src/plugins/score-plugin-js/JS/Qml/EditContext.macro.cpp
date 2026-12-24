@@ -245,12 +245,13 @@ void EditJsContext::editInMacro(
     return;
   }
 
+  const int before = entry->count();
   auto cmd = new Process::SetControlValue{port, std::move(value)};
   {
     auto [m, _] = macro(doc);
     m->submit(cmd);
   }
-  if(entry->calls == 0 && entry->count() > 0)
+  if(entry->calls == 0 && entry->count() == before + 1)
   {
     entry->editedPort = &port;
     entry->lastEdit = cmd;

@@ -48,6 +48,9 @@ public:
   //! Takes back the last command, null when there is none. It is not undone.
   std::unique_ptr<score::Command> takeLast();
 
+  //! Takes back a given command, null when it is not there. It is not undone.
+  std::unique_ptr<score::Command> take(const score::Command& cmd);
+
   //! Number of commands in this aggregate
   int count() const;
 

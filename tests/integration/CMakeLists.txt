@@ -311,6 +311,12 @@ score_add_test(test_integration_js_library_script_saving
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
 
+# The order of the edits of a macro in the history, and saving meanwhile.
+score_add_test(test_integration_js_macro_integrity
+  SOURCES JsMacroIntegrityTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
+
 # A Faust import folder is saved <LIBRARY>: / <PROJECT>:-relative.
 score_add_test(test_integration_faust_library_path_saving
   SOURCES FaustLibraryPathSavingTest.cpp
