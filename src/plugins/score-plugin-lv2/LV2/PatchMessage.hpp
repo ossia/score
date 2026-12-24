@@ -2,6 +2,7 @@
 #include <LV2/Context.hpp>
 #include <LV2/UiChannel.hpp>
 
+#include <ossia/detail/hash.hpp>
 #include <ossia/math/safe_math.hpp>
 
 #include <cmath>
@@ -13,6 +14,15 @@
 
 namespace LV2
 {
+//! What setting a parameter did: nothing when the value is not one for it or
+//! has no room in the port
+enum class patch_change : uint8_t
+{
+  none,
+  same,
+  changed
+};
+
 //! The patch:Set that gives a parameter its current value, kept as the bytes
 //! the plug-in reads: changing it allocates nothing, and every instance that
 //! has not had this version yet is sent the same ones.
@@ -59,14 +69,13 @@ public:
   }
   uint32_t value_size() const noexcept { return m_size; }
 
-  //! False when it is the value already, is not one for this parameter, or
-  //! has no room in the port. A text is cut at its first null character.
-  bool set(const ossia::value& v) noexcept
+  //! A text is cut at its first null character
+  patch_change set(const ossia::value& v) noexcept
   {
     if(is_text())
     {
       auto* s = v.target<std::string>();
-      return s && set_text(s->data(), s->size());
+      return s ? set_text(s->data(), s->size()) : patch_change::none;
     }
 
     if(auto* f = v.target<float>())
@@ -75,21 +84,29 @@ public:
       return set_number(*i);
     if(auto* b = v.target<bool>())
       return set_number(int(*b));
-    return false;
+    return patch_change::none;
   }
 
   //! The same from an atom of a plug-in
-  bool set(const HostContext& h, const LV2_Atom& atom) noexcept
+  patch_change set(const HostContext& h, const LV2_Atom& atom) noexcept
   {
+    if(!accepts(h, atom))
+      return patch_change::none;
     const auto* body = reinterpret_cast<const char*>(&atom + 1);
-    if(is_text())
-      return (atom.type == h.atom_Path_id || atom.type == h.atom_String_id)
-             && set_text(body, atom.size);
+    return is_text() ? set_text(body, atom.size) : set_bytes(body, atom.size);
+  }
 
-    LV2_Atom mine;
-    std::memcpy(&mine, value() - sizeof(LV2_Atom), sizeof(mine));
-    return atom.type == mine.type && atom.size == number_size()
-           && set_bytes(body, atom.size);
+  //! To compare the value with what plug-ins say, 0 for none
+  uint64_t hash() const noexcept
+  {
+    return m_version > 0 ? hash(value(), is_text() ? m_size - 1 : m_size) : 0;
+  }
+  uint64_t hash(const HostContext& h, const LV2_Atom& atom) const noexcept
+  {
+    if(!accepts(h, atom))
+      return 0;
+    const auto* body = reinterpret_cast<const char*>(&atom + 1);
+    return hash(body, is_text() ? text_length(body, atom.size) : atom.size);
   }
 
 private:
@@ -98,26 +115,56 @@ private:
     return m_type == patch_type::Double || m_type == patch_type::Long ? 8 : 4;
   }
 
-  bool set_text(const char* str, std::size_t n) noexcept
+  bool accepts(const HostContext& h, const LV2_Atom& atom) const noexcept
   {
-    if(auto* end = static_cast<const char*>(n ? std::memchr(str, 0, n) : nullptr))
-      n = end - str;
+    if(is_text())
+      return atom.type == h.atom_Path_id || atom.type == h.atom_String_id;
+
+    LV2_Atom mine;
+    std::memcpy(&mine, value() - sizeof(LV2_Atom), sizeof(mine));
+    return atom.type == mine.type && atom.size == number_size();
+  }
+
+  static uint64_t hash(const void* bytes, std::size_t n) noexcept
+  {
+    return std::max<uint64_t>(ossia::hash_bytes(bytes, n), 1);
+  }
+
+  static std::size_t text_length(const char* str, std::size_t n) noexcept
+  {
+    auto* end = static_cast<const char*>(n ? std::memchr(str, 0, n) : nullptr);
+    return end ? end - str : n;
+  }
+
+  bool has_text(const char* str, std::size_t n) const noexcept
+  {
+    return m_version > 0 && m_size == n + 1 && !std::memcmp(value(), str, n);
+  }
+
+  bool has_bytes(const void* body, uint32_t n) const noexcept
+  {
+    return m_version > 0 && m_size == n && !std::memcmp(value(), body, n);
+  }
+
+  patch_change set_text(const char* str, std::size_t n) noexcept
+  {
+    n = text_length(str, n);
     if(n + 1 > m_room)
-      return false;
-    if(m_version > 0 && m_size == n + 1 && !std::memcmp(value(), str, n))
-      return false;
+      return patch_change::none;
+    if(has_text(str, n))
+      return patch_change::same;
     auto* dst = m_bytes.get() + UiChannel::patch_set_header;
     std::memcpy(dst, str, n);
     dst[n] = 0;
     changed(uint32_t(n + 1));
-    return true;
+    return patch_change::changed;
   }
 
   template <typename T>
-  bool set_number(T v) noexcept
+  patch_change set_number(T v) noexcept
   {
     if(ossia::safe_isnan(double(v)))
-      return false;
+      return patch_change::none;
     const auto as = [this](auto num) { return set_bytes(&num, sizeof(num)); };
     switch(m_type)
     {
@@ -134,17 +181,19 @@ private:
       case patch_type::Bool:
         return as(int32_t(v != T{}));
       default:
-        return false;
+        return patch_change::none;
     }
   }
 
-  bool set_bytes(const void* body, uint32_t n) noexcept
+  patch_change set_bytes(const void* body, uint32_t n) noexcept
   {
-    if(n > m_room || (m_version > 0 && m_size == n && !std::memcmp(value(), body, n)))
-      return false;
+    if(n > m_room)
+      return patch_change::none;
+    if(has_bytes(body, n))
+      return patch_change::same;
     std::memcpy(m_bytes.get() + UiChannel::patch_set_header, body, n);
     changed(n);
-    return true;
+    return patch_change::changed;
   }
 
   void changed(uint32_t size) noexcept

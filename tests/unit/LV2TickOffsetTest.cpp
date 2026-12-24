@@ -19,6 +19,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 
 #include <algorithm>
@@ -189,6 +190,94 @@ TEST_CASE("LV2 patch:Set messages are at the sample of their value", "[lv2]")
       node.mustStop = true;
       run_span(node, st, 0, 64);
       CHECK(fired() == 1);
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
+TEST_CASE("Each instance of a mono LV2 plug-in is sent the values it lacks", "[lv2]")
+{
+  qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
+  qputenv("LV2_PATH", bundlePath().toUtf8());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    plug.lv2_context->loadPlugins();
+    fixture_plugin p{plug, "urn:score:test:patch"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+
+    QLibrary lib{bundlePath() + "/score_test_gain"};
+    auto frame = reinterpret_cast<int (*)(int)>(lib.resolve("score_test_patch_frame"));
+    auto sets = reinterpret_cast<int (*)()>(lib.resolve("score_test_patch_sets"));
+    auto with_value = reinterpret_cast<int (*)(int, double)>(
+        lib.resolve("score_test_patch_with_value"));
+    REQUIRE(frame);
+    REQUIRE(sets);
+    REQUIRE(with_value);
+    constexpr int amount = 2;
+
+    ossia::execution_state st;
+    st.bufferSize = 64;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::per_channel, 2}, {}, {}};
+      // By URI: amount, count, file, on, secret, text
+      const auto first = node.root_inputs().size() - data.patch_parameters.size();
+      auto& in_amount = node.root_inputs()[first]->cast<ossia::value_port>();
+      auto& in_text = node.root_inputs()[first + 5]->cast<ossia::value_port>();
+      const auto run = [&](int channels = 2) {
+        auto& in = node.root_inputs()[0]->cast<ossia::audio_port>();
+        in.set_channels(channels);
+        for(int c = 0; c < channels; c++)
+          in.channel(c).resize(64);
+        node.begin_execution();
+        run_span(node, st, 0, 64);
+        in_amount.clear();
+        in_text.clear();
+      };
+      const auto say = [&](const char* text) {
+        in_text.write_value(std::string(text), 0);
+        run();
+      };
+
+      in_amount.write_value(0.25f, 0);
+      SECTION("one that changed it in the run it was given it")
+      {
+        say("others");
+        REQUIRE(with_value(amount, 0.75) == 1);
+        in_amount.write_value(0.25f, 5);
+        run();
+        CHECK(with_value(amount, 0.25) == 2);
+        CHECK(frame(amount) == 5);
+      }
+
+      SECTION("one that was without a channel has it from the start")
+      {
+        run();
+        in_amount.write_value(0.75f, 0);
+        run(1);
+        REQUIRE(with_value(amount, 0.75) == 1);
+        in_amount.write_value(0.75f, 40);
+        run();
+        CHECK(with_value(amount, 0.75) == 2);
+        CHECK(frame(amount) == 0);
+      }
+
+      SECTION("not those that said they have it, one after the other")
+      {
+        const bool others_first = GENERATE(true, false);
+        run();
+        say(others_first ? "others" : "first");
+        REQUIRE(with_value(amount, 0.75) == 1);
+        say(others_first ? "first" : "others");
+        REQUIRE(with_value(amount, 0.75) == 2);
+        const int before = sets();
+        in_amount.write_value(0.75f, 0);
+        run();
+        CHECK(sets() == before);
+        // Given another value since, what they said is no more
+        in_amount.write_value(0.25f, 0);
+        run();
+        CHECK(with_value(amount, 0.25) == 2);
+      }
     }
     QCoreApplication::processEvents();
   });
