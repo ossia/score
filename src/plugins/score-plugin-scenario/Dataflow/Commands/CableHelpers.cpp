@@ -38,16 +38,9 @@ getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx)
   for(auto obj : objs)
   {
     if(auto p = qobject_cast<Process::Port*>(obj))
-    {
       ports.insert(p);
-    }
-    else
-    {
-      for(auto p : obj->findChildren<Process::Port*>())
-      {
-        ports.insert(p);
-      }
-    }
+    for(auto p : obj->findChildren<Process::Port*>())
+      ports.insert(p);
   }
 
   cables.reserve(0.05 * ports.size()); // totally empiric
@@ -71,16 +64,9 @@ SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx)
   for(auto obj : objs)
   {
     if(auto p = qobject_cast<Process::Port*>(obj))
-    {
       ports.insert(p);
-    }
-    else
-    {
-      for(auto p : obj->findChildren<Process::Port*>())
-      {
-        ports.insert(p);
-      }
-    }
+    for(auto p : obj->findChildren<Process::Port*>())
+      ports.insert(p);
   }
 
   cables.reserve(0.05 * ports.size()); // totally empiric

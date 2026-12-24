@@ -26,7 +26,7 @@ namespace Dataflow
 {
 using SerializedCables = std::vector<std::pair<Id<Process::Cable>, Process::CableData>>;
 
-//! Get the cables connected between objects
+//! Get the cables connected to objects, ports or not, and to the ports in them
 SCORE_PLUGIN_SCENARIO_EXPORT
 std::vector<Process::Cable*>
 getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx);

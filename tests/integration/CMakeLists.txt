@@ -818,6 +818,15 @@ if(TARGET score_plugin_ysfx)
 endif()
 
 if(TARGET score_plugin_fx)
+  # The cables of the gain and of the pan of an outlet go where it goes.
+  if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+    score_add_test(test_integration_sub_port_cables
+      SOURCES SubPortCablesTest.cpp
+      APP
+      PLUGINS score_plugin_fx score_plugin_js score_plugin_nodal score_plugin_scenario
+        score_lib_process)
+  endif()
+
   # A preset loads into a process whose presets keep its ports without
   # touching its ports or cables; only a load that can move them does.
   score_add_test(test_integration_preset_ports
