@@ -527,6 +527,11 @@ void Macro::submit(score::Command* cmd)
   m.submit(cmd);
 }
 
+void Macro::addApplied(score::Command* cmd)
+{
+  m.command()->addCommand(cmd);
+}
+
 void Macro::commit()
 {
   m.commit();

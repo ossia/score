@@ -5,6 +5,7 @@
 #include <score/selection/SelectionStack.hpp>
 
 #include <memory>
+#include <utility>
 
 /**
  * @brief The MacroCommandDispatcher class
@@ -41,11 +42,21 @@ public:
   //! throws, `cmd` is deleted and what was submitted from within it stays.
   void submit(score::Command* cmd)
   {
+    if(!m_aggregateCommand)
+    {
+      stack().redoAndPush(cmd);
+      return;
+    }
+
     m_aggregateCommand->addCommand(cmd);
     try
     {
-      score::SelectionStack::Batch b{stack().selectionStack()};
-      RedoStrategy_T::redo(stack().context(), *cmd);
+      RedoStrategy_T::redo(stack(), *cmd, [this](score::Command* edit) {
+        if(m_aggregateCommand)
+          m_aggregateCommand->addCommand(edit);
+        else
+          stack().push(edit);
+      });
     }
     catch(...)
     {
@@ -70,12 +81,9 @@ public:
 
   void rollback()
   {
-    if(m_aggregateCommand)
-    {
-      score::SelectionStack::Batch b{stack().selectionStack()};
-      m_aggregateCommand->undo(stack().context());
-      m_aggregateCommand.reset();
-    }
+    // What the undo causes may submit here
+    if(const auto cmd = std::exchange(m_aggregateCommand, {}))
+      stack().revert({}, [&] { cmd->undo(stack().context()); });
   }
 
   void release() { m_aggregateCommand.release(); }
