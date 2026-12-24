@@ -102,6 +102,10 @@ public:
   ossia::net::parameter_base* path_param{};
   std::mutex m_stream_mutex;
   std::atomic_bool m_stop_requested{};
+  // Each start_execution() is a new playback; a deferred stop only stops the
+  // playback it was asked for
+  std::atomic<uint64_t> m_playback{};
+  std::atomic<uint64_t> m_stop_for{};
 
   void reload(const std::string& path)
   {
@@ -124,7 +128,8 @@ public:
     if(m_stop_requested.exchange(false))
     {
       std::lock_guard lck{m_stream_mutex};
-      stream->stop();
+      if(m_stop_for == m_playback)
+        stream->stop();
     }
   }
 
@@ -175,8 +180,7 @@ public:
 
   void start_execution() override
   {
-    // A stop still pending is older than this start
-    m_stop_requested = false;
+    m_playback++;
     // Read the current path from the parameter (user may have changed it
     // in the device explorer before hitting play)
     if(path_param)
@@ -207,6 +211,7 @@ public:
   }
   void stop_execution() override
   {
+    m_stop_for = m_playback.load();
     m_stop_requested = true;
     std::unique_lock lck{m_stream_mutex, std::try_to_lock};
     if(lck.owns_lock())
