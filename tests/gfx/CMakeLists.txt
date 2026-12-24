@@ -900,6 +900,20 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     HEADERS_FROM score_plugin_threedim)
 endif()
 
+# Edits of Material Override's inlets, and other values under a material's
+# stable_id, reach the picture while the graph runs.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(material_values_live
+    SOURCES GfxMaterialValuesLive.cpp
+    HIDDEN
+      "${_threedim}/GltfParser.cpp" "${_threedim}/MorphTargets.cpp"
+      "${_threedim}/MaterialOverride.cpp"
+      "${_threedim}/PBRMesh.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim
+    LIBS fastgltf ${_gltf_mikktspace})
+endif()
+
 # shadow_cascades.light_slot names the light Shadow Cascade Setup fitted the
 # cascades to, with or without its direction override.
 if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
