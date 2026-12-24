@@ -18,6 +18,7 @@
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
@@ -29,18 +30,23 @@
 #include <ossia/network/base/node.hpp>
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QMenu>
 #include <QPainter>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 namespace Mixer
 {
@@ -91,7 +97,7 @@ const QString settings_sections = QStringLiteral("Mixer/HiddenSections");
 const QString settings_width = QStringLiteral("Mixer/StripWidth");
 
 //! The side of a folding section: its name, written downwards, under a
-//! triangle that points to where the strips go. Checked while unfolded.
+//! triangle that points down while unfolded, as in the trees. Checked then.
 class SectionTab final : public QAbstractButton
 {
 public:
@@ -125,16 +131,15 @@ protected:
     p.fillRect(rect(), underMouse() ? pal.color(QPalette::Midlight) : pal.color(QPalette::Button));
     if(hasFocus())
     {
-      p.setPen(pal.color(QPalette::Highlight));
+      p.setPen(score::accent(pal));
       p.drawRect(rect().adjusted(0, 0, -1, -1));
     }
 
-    // Unfolded, the triangle points to the strips; folded, along the tab.
     const double a = score::scaledPixels(6);
     const double x = (width() - a) / 2.;
     const double y = score::scaledPixels(8);
     QPolygonF arrow;
-    if(isChecked())
+    if(!isChecked())
       arrow << QPointF{x, y} << QPointF{x + a, y + a / 2.} << QPointF{x, y + a};
     else
       arrow << QPointF{x, y} << QPointF{x + a, y} << QPointF{x + a / 2., y + a};
@@ -184,7 +189,7 @@ public:
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     auto content = new QWidget{m_scroll};
     auto content_lay = new score::MarginLess<QHBoxLayout>{content};
     content_lay->setSpacing(6);
@@ -208,30 +213,6 @@ public:
       tab->setChecked(!(hidden & (1 << i)));
       score::setHelp(tab, sectionHelp(Section(i)));
       side_lay->addWidget(tab, 1);
-      if(Section(i) == Section::Buses)
-      {
-        auto button = [&](const QString& icon, const QString& help) {
-          auto b = new QToolButton{side};
-          b->setIcon(makeIcons(
-              QStringLiteral(":/icons/%1_on.png").arg(icon),
-              QStringLiteral(":/icons/%1_off.png").arg(icon),
-              QStringLiteral(":/icons/%1_disabled.png").arg(icon)));
-          b->setAutoRaise(true);
-          setTabSize(b);
-          score::setHelp(b, help);
-          side_lay->addWidget(b);
-          return b;
-        };
-        auto add = button(QStringLiteral("add"), tr("Add a bus"));
-        connect(add, &QToolButton::clicked, this, [this] {
-          Audio::showAudioRouting(
-              m_context, Audio::addBus(m_context), Audio::RoutingFocus::BusName);
-        });
-        auto routing = button(QStringLiteral("routing"), tr("Audio routing"));
-        connect(routing, &QToolButton::clicked, this, [this] {
-          Audio::showAudioRouting(m_context);
-        });
-      }
       sec_lay->addWidget(side);
 
       auto strips = new QWidget{sec};
@@ -256,14 +237,47 @@ public:
       });
 
       m_strips[i] = strips;
+      m_tabs[i] = tab;
     }
+    m_noGroup = new QLabel{
+        tr("No groups.\nMark an interval\nas a group in the\ninspector."),
+        m_strips[int(Section::Groups)]};
+    // Not wrapped: the scroll area would then ask for more than the minimum.
+    m_noGroup->setAlignment(Qt::AlignCenter);
+    m_noGroup->setMargin(8);
     content_lay->addStretch(1);
     m_scroll->setWidget(content);
     body_lay->addWidget(m_scroll, 1);
 
+    // Next to the master: a card can have hundreds of strips before the buses.
+    auto buttons_lay = new score::MarginLess<QVBoxLayout>;
+    buttons_lay->setSpacing(1);
+    buttons_lay->addStretch(1);
+    auto button = [&](const QString& icon, const QString& help) {
+      auto b = new QToolButton{body};
+      b->setIcon(makeIcons(
+          QStringLiteral(":/icons/%1_on.png").arg(icon),
+          QStringLiteral(":/icons/%1_off.png").arg(icon),
+          QStringLiteral(":/icons/%1_disabled.png").arg(icon)));
+      b->setAutoRaise(true);
+      setTabSize(b);
+      score::setHelp(b, help);
+      buttons_lay->addWidget(b);
+      m_buttons.push_back(b);
+      return b;
+    };
+    connect(
+        button(QStringLiteral("add"), tr("Add a bus")), &QToolButton::clicked, this,
+        [this] { addBus(); });
+    connect(
+        button(QStringLiteral("routing"), tr("Audio routing")), &QToolButton::clicked,
+        this, [this] { Audio::showAudioRouting(m_context); });
+    body_lay->addSpacing(4);
+    body_lay->addLayout(buttons_lay);
+
     m_master = new QWidget{body};
     new score::MarginLess<QVBoxLayout>{m_master};
-    body_lay->addSpacing(12);
+    body_lay->addSpacing(4);
     body_lay->addWidget(m_master);
 
     // The strips never get shorter than they can be; while the sections
@@ -315,6 +329,39 @@ public:
   }
 
 protected:
+  bool event(QEvent* e) override
+  {
+    // Return stops the score, except on the control that has the focus.
+    if(e->type() == QEvent::ShortcutOverride && isReturn(*static_cast<QKeyEvent*>(e)))
+    {
+      e->accept();
+      return true;
+    }
+    return QWidget::event(e);
+  }
+
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    auto button = qobject_cast<QAbstractButton*>(focusWidget());
+    if(button && isReturn(*e))
+      button->click();
+    else
+      QWidget::keyPressEvent(e);
+  }
+
+  void wheelEvent(QWheelEvent* e) override
+  {
+    // What does not scroll down scrolls sideways.
+    auto bar = m_scroll->horizontalScrollBar();
+    if(bar->maximum() > 0 && e->angleDelta().y() != 0)
+    {
+      bar->setValue(bar->value() - e->angleDelta().y());
+      e->accept();
+    }
+    else
+      QWidget::wheelEvent(e);
+  }
+
   void showEvent(QShowEvent* e) override
   {
     QWidget::showEvent(e);
@@ -323,7 +370,46 @@ protected:
   }
 
 private:
+  static bool isReturn(const QKeyEvent& e) noexcept
+  {
+    return e.key() == Qt::Key_Return || e.key() == Qt::Key_Enter;
+  }
+
   StripWidth width() const noexcept { return m_width; }
+
+  void addBus()
+  {
+    m_added = Audio::addBus(m_context);
+    Audio::showAudioRouting(m_context, m_added, Audio::RoutingFocus::BusName);
+  }
+
+  //! Tab goes through what is shown from left to right.
+  void updateTabOrder()
+  {
+    QWidget* last{};
+    const auto follow = [&last](QWidget* w) {
+      if(last)
+        QWidget::setTabOrder(last, w);
+      last = w;
+    };
+    const auto followStrips = [&](QWidget& strips) {
+      auto lay = strips.layout();
+      for(int i = 0; i < lay->count(); i++)
+        if(auto strip = lay->itemAt(i)->widget())
+          for(auto w : strip->findChildren<QWidget*>())
+            if((w->focusPolicy() & Qt::TabFocus) && !w->focusProxy()
+               && w->window() == window())
+              follow(w);
+    };
+    for(int i = 0; i < section_count; i++)
+    {
+      follow(m_tabs[i]);
+      followStrips(*m_strips[i]);
+    }
+    for(auto b : m_buttons)
+      follow(b);
+    followStrips(*m_master);
+  }
 
   //! The strips never get shorter than they can be, with room for the scroll
   //! bar; this changes with the strips shown.
@@ -333,8 +419,11 @@ private:
     QTimer::singleShot(0, this, [this] {
       const int bar_h = m_scroll->horizontalScrollBar()->sizeHint().height();
       m_scroll->widget()->layout()->activate();
-      m_scroll->setMinimumHeight(
-          m_scroll->widget()->minimumSizeHint().height() + bar_h);
+      // On a small screen the strips scroll rather than leave the window.
+      const auto scr = screen();
+      m_scroll->setMinimumHeight(std::min(
+          m_scroll->widget()->minimumSizeHint().height() + bar_h,
+          scr ? scr->availableSize().height() * 2 / 5 : QWIDGETSIZE_MAX));
     });
   }
 
@@ -363,6 +452,9 @@ private:
   void sectionMenu(QPoint at)
   {
     QMenu menu;
+    connect(menu.addAction(tr("Add bus")), &QAction::triggered, this, [this] {
+      addBus();
+    });
     auto routing = menu.addAction(tr("Audio routing..."));
     connect(routing, &QAction::triggered, this, [this] {
       Audio::showAudioRouting(m_context);
@@ -435,6 +527,10 @@ private:
       m_busStrips.push_back(strip);
     }
     qDeleteAll(previous);
+    if(m_busStrips.empty() && lay->indexOf(m_noGroup) < 0)
+      lay->addWidget(m_noGroup);
+    m_noGroup->setVisible(m_busStrips.empty());
+    updateTabOrder();
     setSelection(m_context.selectionStack.currentSelection());
     updateMinimumHeight();
   }
@@ -529,17 +625,46 @@ private:
       }
       m_portStrips.push_back(s);
     }
+    updateTabOrder();
     updateMinimumHeight();
+    showAdded();
+  }
+
+  //! The strips of a large sound card may come before the bus just added.
+  void showAdded()
+  {
+    if(m_added.device.isEmpty())
+      return;
+    const auto it = ossia::find_if(m_portStrips, [this](const PortStrip* s) {
+      return s->param() && Audio::portAddress(*s->param()) == m_added;
+    });
+    if(it == m_portStrips.end())
+      return;
+    m_added = {};
+    static_cast<QAbstractButton*>(m_tabs[int(Section::Buses)])->setChecked(true);
+    QTimer::singleShot(0, *it, [this, s = *it] {
+      // The scroll area makes room for the strip first.
+      auto content = m_scroll->widget();
+      content->layout()->activate();
+      QEvent laid_out{QEvent::LayoutRequest};
+      QApplication::sendEvent(content, &laid_out);
+      if(s->isVisible())
+        m_scroll->ensureWidgetVisible(s);
+    });
   }
 
   const score::DocumentContext& m_context;
   QPointer<Dataflow::AudioDevice> m_device;
   QScrollArea* m_scroll{};
-  StripWidth m_width{StripWidth::Normal};
   std::array<QWidget*, section_count> m_strips{};
+  std::array<QWidget*, section_count> m_tabs{};
+  QLabel* m_noGroup{};
+  std::vector<QToolButton*> m_buttons;
   QWidget* m_master{};
   std::vector<BusStrip*> m_busStrips;
   std::vector<PortStrip*> m_portStrips;
+  State::Address m_added;
+  StripWidth m_width{StripWidth::Normal};
   bool m_devicePending{};
 };
 
