@@ -52,6 +52,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -490,6 +491,19 @@ TEST_CASE("The name of a port is dragged to an inlet or an outlet", "[mixer][gui
     CHECK(root.outlet->address().toString() == "audio:/out/cue");
     CHECK(root.inlet->address().toString() == "audio:/out/cue");
     CHECK(stack.currentIndex() == start + 2);
+
+    // Nor when they are typed.
+    for(const auto& [typed, address] :
+        {std::pair{"audio:/in/main", "audio:/out/cue"},
+         std::pair{"audio:/out/main", "audio:/out/main"}})
+    {
+      combo->setEditText(typed);
+      QKeyEvent enter{QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier};
+      QApplication::sendEvent(combo->lineEdit(), &enter);
+      settle();
+      CHECK(root.outlet->address().toString() == address);
+      CHECK(QString{address}.endsWith(combo->currentText()));
+    }
 
     // The audio device is not added to the explorer for that.
     CHECK(!shownInExplorer(doc->context().plugin<Explorer::DeviceDocumentPlugin>()));
