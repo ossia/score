@@ -225,6 +225,11 @@ score_add_test(test_integration_scenario_undo
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+score_add_test(test_integration_narrow_inspector
+  SOURCES NarrowInspectorTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_lib_inspector)
+
 score_add_test(test_integration_scenario_roundtrip
   SOURCES ScenarioContentRoundtripTest.cpp
   GUI
