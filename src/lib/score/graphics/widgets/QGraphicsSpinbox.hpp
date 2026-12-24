@@ -3,6 +3,7 @@
 
 #include <QGraphicsItem>
 #include <QObject>
+#include <QString>
 
 #include <score_lib_base_export.h>
 
@@ -20,8 +21,11 @@ class SCORE_LIB_BASE_EXPORT QGraphicsSpinbox final
   friend struct DefaultControlImpl;
   friend struct DefaultGraphicsSpinboxImpl;
   QRectF m_rect{0., 0., 40., 20.};
+  QString m_suffix;
 
 private:
+  void updateWidth();
+
   double m_value{}, m_execValue{};
   bool m_grab{};
   bool m_hasExec{};
@@ -37,6 +41,9 @@ public:
   void resetExecution();
   void setRange(double min, double max, double init);
   void setNoValueChangeOnMove(bool);
+  //! Drawn right after the value: " Hz", "%". The box gets the width that the
+  //! numbers of the range take with it.
+  void setSuffix(const QString& s);
   double value() const;
 
   bool moving = false;
@@ -74,8 +81,11 @@ class SCORE_LIB_BASE_EXPORT QGraphicsIntSpinbox final
   friend struct DefaultControlImpl;
   friend struct DefaultGraphicsSpinboxImpl;
   QRectF m_rect{0., 0., 40., 20.};
+  QString m_suffix;
 
 private:
+  void updateWidth();
+
   double m_value{}, m_execValue{};
   bool m_grab{};
   bool m_hasExec{};
@@ -95,6 +105,9 @@ public:
   void resetExecution();
   void setRange(double min, double max, double init);
   void setNoValueChangeOnMove(bool);
+  //! Drawn right after the value: " Hz", "%". The box gets the width that the
+  //! numbers of the range take with it.
+  void setSuffix(const QString& s);
   int value() const;
 
   //! Adds n to the value within the range, as a press on the +/- strip does.

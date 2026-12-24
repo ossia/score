@@ -474,6 +474,7 @@
     lv2:default 2147483647 ;
     lv2:minimum 16777217 ;
     lv2:maximum 2147483647 ;
+    units:unit units:hz ;
     lv2:portProperty pprops:notOnGUI ;
     rdfs:range atom:Int .
 <urn:score:test:patch#status>
