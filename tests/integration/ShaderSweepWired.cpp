@@ -25,6 +25,10 @@
 
 #include "WiredCases.hpp"
 
+#include <Gfx/Graph/CameraMath.hpp>
+#include <Gfx/Graph/NodeRenderer.hpp>
+#include <Gfx/Graph/RenderList.hpp>
+
 using namespace score::test::gfx;
 using namespace score::test::wired;
 
@@ -112,39 +116,82 @@ IsfResult renderRasterIntoIsf(
   return r;
 }
 
-//! `[buffer producer ->] consumer.<buffer 0> -> sink`. The prescribed producer
-//! is CameraUBOBuilder; the producer used is the corpus' own csf-storage-rw.cs,
-//! whose read_write `storage` RESOURCE exposes exactly the Types::Buffer output
-//! port a uniform_input consumes.
-//!
-//! Not a shortcut around the real builder: ShaderSweepScene.cpp wires an actual
-//! oscr::GfxNode<Threedim::Camera> into this shader's `camera` port and measures
-//! the frame as byte-identical with and without it, on both backends.
-//! Threedim::Camera's only outlet is an ossia::scene_spec, bindUpstreamBuffers
-//! borrows solely from a Types::Buffer source, and the engine's one camera-UBO
-//! delivery path is the flattener's name-matched `camera` auxiliary, which only
-//! RenderedRawRasterPipelineNode consults. So for a fullscreen ISF no wiring
-//! carries camera matrices, and these cases validate the binding path the
-//! testers describe -- a UBO sourced from an upstream Buffer port -- not the
-//! matrix contents.
+//! A uniform buffer holding one camera on a Types::Buffer output: what
+//! "Extract buffer (by name)" publishes of a Scene Preprocessor's `camera`,
+//! out of score::gfx nodes alone. ShaderSweepScene.cpp drives the same input
+//! with the real Camera.
+struct CameraUboNode final : score::gfx::ProcessNode
+{
+  CameraUboNode()
+  {
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Buffer, {}});
+  }
+  score::gfx::NodeRenderer*
+  createRenderer(score::gfx::RenderList&) const noexcept override;
+};
+
+struct CameraUboRenderer final : score::gfx::NodeRenderer
+{
+  using NodeRenderer::NodeRenderer;
+  QRhiBuffer* ubo{};
+
+  void init(score::gfx::RenderList& renderer, QRhiResourceUpdateBatch& res) override
+  {
+    score::gfx::CameraUBOData cam{};
+    cam.cameraPosition[0] = 1.5f;
+    cam.cameraPosition[1] = 2.5f;
+    cam.renderSize[0] = 320.f;
+    cam.renderSize[1] = 240.f;
+    ubo = renderer.state.rhi->newBuffer(
+        QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(cam));
+    ubo->setName("ShaderSweepWired::camera");
+    ubo->create();
+    res.updateDynamicBuffer(ubo, 0, sizeof(cam), &cam);
+    m_initialized = true;
+  }
+  score::gfx::BufferView bufferForOutput(const score::gfx::Port&) override
+  {
+    return {
+        .handle = ubo, .byte_offset = 0, .byte_size = sizeof(score::gfx::CameraUBOData),
+        .owned = false};
+  }
+  void update(
+      score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*) override
+  {
+  }
+  void runRenderPass(
+      score::gfx::RenderList&, QRhiCommandBuffer&, score::gfx::Edge&) override
+  {
+  }
+  void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
+  void release(score::gfx::RenderList& r) override
+  {
+    if(ubo)
+      r.releaseBuffer(ubo);
+    ubo = nullptr;
+    m_initialized = false;
+  }
+};
+
+score::gfx::NodeRenderer*
+CameraUboNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new CameraUboRenderer{*this};
+}
+
+//! `[camera buffer ->] consumer.<buffer 0> -> sink`. The producer has to
+//! publish a uniform buffer: a `storage` RESOURCE of a compute shader is a
+//! storage buffer, which a uniform block refuses (blockRefusal).
 IsfResult renderWithBufferProducer(
-    score::gfx::GraphicsApi api, const QString& producerCs, const QString& consumerFs,
-    bool connectBuffer, QSize size = {320, 240}, int frames = 4)
+    score::gfx::GraphicsApi api, const QString& consumerFs, bool connectBuffer,
+    QSize size = {320, 240}, int frames = 4)
 {
   IsfResult r;
   r.backend = backend_name(api);
 
   GfxPipeline p;
-  int prod = -1;
-  if(connectBuffer)
-  {
-    prod = p.addIsf(producerCs);
-    if(prod < 0)
-    {
-      r.error = "buffer producer build failed: " + p.error();
-      return r;
-    }
-  }
+  const int prod
+      = connectBuffer ? p.addNode(std::make_unique<CameraUboNode>()) : -1;
   const int cons = p.addIsf(consumerFs);
   if(cons < 0)
   {
@@ -154,13 +201,8 @@ IsfResult renderWithBufferProducer(
 
   if(connectBuffer)
   {
-    auto* bout = p.bufferOut(prod, 0);
+    auto* bout = p.nodeBufferOut(prod, 0);
     auto* bin = p.bufferIn(cons, 0);
-    if(!bout)
-    {
-      r.error = "producer exposes no Buffer output port";
-      return r;
-    }
     if(!bin)
     {
       r.error = "consumer exposes no Buffer input port";
@@ -438,16 +480,12 @@ void rasterIntoIsfCases(score::gfx::GraphicsApi api, const QString& root)
 void uniformInputCases(score::gfx::GraphicsApi api, const QString& root)
 {
   const auto path = [&](const QString& rel) -> QString { return root + QStringLiteral("/") + rel; };
-  const QString producer = path(QStringLiteral("csf-storage-rw.cs"));
-
   const QString consumers[] = {
       QStringLiteral("tests-scene/binding-uniform-input.fs"),
       QStringLiteral("tests-scene/scene-camera-ubo.fs"),
       QStringLiteral("tests-scene/scene-camera-array.fs"),
       QStringLiteral("isf-mrt-uniform-input.fs"),
       QStringLiteral("isf-persistent-uniform-input.fs"),
-      // Last of the list, and the list is last of the run: this one SIGSEGVs
-      // rather than failing (see runWired).
       QStringLiteral("isf-multipass-uniform-input.fs"),
   };
 
@@ -455,13 +493,13 @@ void uniformInputCases(score::gfx::GraphicsApi api, const QString& root)
   {
     announce(rel.toStdString());
     Outcome o;
-    auto wired = renderWithBufferProducer(api, producer, path(rel), true);
+    auto wired = renderWithBufferProducer(api, path(rel), true);
     if(!harvest(wired, o))
     {
       record(rel.toStdString(), std::move(o));
       continue;
     }
-    auto bare = renderWithBufferProducer(api, producer, path(rel), false);
+    auto bare = renderWithBufferProducer(api, path(rel), false);
     Outcome bo;
     if(!harvest(bare, bo))
     {
@@ -661,11 +699,6 @@ void runWired(const score::GUIApplicationContext& ctx)
   // A self-edge is a cycle, and a renderer that cannot break it hangs rather
   // than fails.
   feedbackCase(api, root);
-  // Ordered last: isf-multipass-uniform-input
-  // takes the process down in RenderedISFNode::runRenderPass's
-  // cb.setShaderResources(srb) as soon as an upstream Buffer is wired into its
-  // uniform_input, so anything ordered after it would never be measured. Every
-  // case above has been recorded by the time we get here.
   uniformInputCases(api, root);
 }
 }
