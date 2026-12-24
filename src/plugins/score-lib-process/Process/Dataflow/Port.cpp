@@ -600,18 +600,21 @@ QByteArray AudioOutlet::saveData() const noexcept
   {
     QDataStream p{&arr, QIODevice::WriteOnly};
     DataStreamInput ip{p};
-    ip << Port::saveData() << m_gain << m_pan << m_propagate;
+    ip << Port::saveData() << m_gain << m_pan << m_propagate << gainInlet->saveData()
+       << panInlet->saveData();
   }
   return arr;
 }
 
 void AudioOutlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexcept
 {
-  QByteArray pdata;
+  QByteArray pdata, gain, pan;
   QDataStream p{arr};
   DataStreamOutput op{p};
-  op >> pdata >> m_gain >> m_pan >> m_propagate;
+  op >> pdata >> m_gain >> m_pan >> m_propagate >> gain >> pan;
   Port::loadData(pdata, flags);
+  gainInlet->loadData(gain, flags);
+  panInlet->loadData(pan, flags);
   propagateChanged(m_propagate);
 }
 
