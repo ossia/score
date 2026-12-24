@@ -199,8 +199,9 @@ TEST_CASE(
     {
       const auto before = p->value();
       gv.resize(gv.width() + 37, gv.height() + 23);
-      pump_for(100);
+      // Before the window's layout may give the view its size back
       o.sizeFollowedView = p->value() != before;
+      pump_for(100);
     }
 
     if(render)
