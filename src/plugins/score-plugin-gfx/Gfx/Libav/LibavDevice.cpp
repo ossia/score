@@ -175,6 +175,8 @@ public:
 
   void start_execution() override
   {
+    // A stop still pending is older than this start
+    m_stop_requested = false;
     // Read the current path from the parameter (user may have changed it
     // in the device explorer before hitting play)
     if(path_param)
