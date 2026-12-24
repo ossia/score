@@ -308,6 +308,8 @@ void CentralIntervalDisplay::on_executionTimer() { }
 void CentralIntervalDisplay::insertSnippet(const QString& path)
 {
   // In the box selected, as a process goes there: its processes and cables.
+  // Not in one that a process shown alone hides.
+  if(!parent.displayedProcess() || parent.selectionIsInShownProcess())
   {
     auto sel = filterSelectionByType<IntervalModel>(
         parent.context().selectionStack.currentSelection());

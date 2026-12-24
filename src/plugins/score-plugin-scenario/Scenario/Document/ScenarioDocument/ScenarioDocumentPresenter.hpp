@@ -280,6 +280,8 @@ private:
   //! A library process or preset added while a host is shown alone goes in
   //! it. False when no host is shown.
   bool addToShownHost(const Library::ProcessData* proc, const Process::Preset* preset);
+  //! A snippet of the library: in the timeline or among the nodes shown.
+  void insertSnippetInShownProcess(const QString& path);
   //! Whether a process is shown alone without a time axis: no zoom, no
   //! scroll in time, no minimap.
   bool showsNoTimeline() const noexcept;

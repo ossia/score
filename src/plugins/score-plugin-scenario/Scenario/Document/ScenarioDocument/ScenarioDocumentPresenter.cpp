@@ -48,6 +48,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioScene.hpp>
 #include <Scenario/Document/TimeRuler/TimeRuler.hpp>
+#include <Scenario/Library/Snippets.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 #include <Scenario/Process/ScenarioView.hpp>
@@ -1509,15 +1510,32 @@ void ScenarioDocumentPresenter::on_addProcessFromLibrary(const Library::ProcessD
   // else a host puts it among its children.
   if(m_displayedProcess)
   {
-    // A snippet is content of a timeline or a node view, not a process.
     if(dat.key == Library::snippetKey())
+    {
+      insertSnippetInShownProcess(dat.customData);
       return;
+    }
     if(!(selectionIsInShownProcess()
          && CentralIntervalDisplay::addProcessToSelection(*this, dat)))
       addToShownHost(&dat, nullptr);
     return;
   }
   ossia::visit(vis, m_centralDisplay);
+}
+
+void ScenarioDocumentPresenter::insertSnippetInShownProcess(const QString& path)
+{
+  if(auto timeline = ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay))
+  {
+    timeline->insertSnippet(path);
+  }
+  else if(auto canvas = nodeCanvas())
+  {
+    auto& gv = view().view();
+    const QPointF scenePos = gv.mapToScene(gv.mapFromGlobal(QCursor::pos()));
+    insertSnippetInHost(
+        m_context, *m_displayedProcess, canvas->pastePosition(scenePos), path);
+  }
 }
 
 bool ScenarioDocumentPresenter::selectionIsInShownProcess() const noexcept
