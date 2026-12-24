@@ -376,6 +376,65 @@ TEST_CASE("an LV2 plug-in's writable parameters are controls", "[integration][lv
   });
 }
 
+// A mono plug-in on two channels, whose instances each set a parameter their way
+TEST_CASE(
+    "a parameter is set again in the instances of an LV2 plug-in that changed it",
+    "[integration][execution][lv2]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    using P = plugin_probe;
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+    fx.inlets()[0]->setAddress(State::parseAddressAccessor("audio:/in/main").value());
+    auto& amount = control(fx, "Amount");
+    auto& name = control(fx, "Text");
+
+    player play{ctx};
+    REQUIRE(spin_until([&] { return probe.instances() == 2; }));
+    amount.setValue(0.25f);
+    REQUIRE(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+
+    // The first one alone: the other keeps its own
+    name.setValue(std::string("first"));
+    REQUIRE(spin_until([&] { return probe.with_value(P::Amount, 0.75) == 1; }));
+    spin(200);
+    CHECK(probe.with_value(P::Amount, 0.25) == 1);
+
+    // Set to the value the first one has already: only the other is told, once
+    int sets = probe.sets();
+    amount.setValue(0.75f);
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.75); }));
+    spin(200);
+    CHECK(probe.sets() == sets + 1);
+
+    // The other one alone, then a preset with the value the first one has
+    name.setValue(std::string("no"));
+    amount.setValue(0.25f);
+    REQUIRE(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+    const auto quarter = fx.savePreset();
+    name.setValue(std::string("others"));
+    REQUIRE(spin_until([&] { return probe.with_value(P::Amount, 0.75) == 1; }));
+    spin(200);
+    CHECK(probe.with_value(P::Amount, 0.25) == 1);
+    fx.loadPreset(quarter);
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+
+    // Both the same way: nothing is sent when it is set to that
+    name.setValue(std::string("auto"));
+    REQUIRE(spin_until([&] { return probe.all_have(P::Amount, 0.75); }));
+    spin(200);
+    sets = probe.sets();
+    amount.setValue(0.75f);
+    // After it: once they have this one, the other has been dealt with
+    control(fx, "Count").setValue(3);
+    REQUIRE(spin_until([&] { return probe.all_have(P::Count, 3); }));
+    CHECK(probe.sets() == sets + probe.instances());
+  });
+}
+
 TEST_CASE(
     "the writable parameters of an LV2 plug-in reach its instances and are saved",
     "[integration][execution][lv2]")
@@ -384,6 +443,7 @@ TEST_CASE(
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     setup(ctx);
     plugin_probe probe;
+    const int told = probe.sets();
     using P = plugin_probe;
     QTemporaryDir dir;
     const std::string model = dir.filePath("amp.nam").toStdString();
@@ -419,7 +479,7 @@ TEST_CASE(
       CHECK(spin_until([&] { return probe.all_have(P::Count, 7); }));
       REQUIRE(probe.instances() == 2);
       // The others were not changed: nothing to tell
-      CHECK(probe.sets() == 2 * probe.instances());
+      CHECK(probe.sets() - told == 2 * probe.instances());
 
       // While playing
       control(fx, "Text").setValue(std::string("hello"));
@@ -430,11 +490,11 @@ TEST_CASE(
       CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
       CHECK(spin_until([&] { return probe.all_have(P::On, 1); }));
       CHECK(spin_until([&] { return probe.all_have(P::Secret, 123456789); }));
-      CHECK(probe.sets() == 6 * probe.instances());
+      CHECK(probe.sets() - told == 6 * probe.instances());
 
       // Once each: a plug-in may load a file every time it is told
       spin(300);
-      CHECK(probe.sets() == 6 * probe.instances());
+      CHECK(probe.sets() - told == 6 * probe.instances());
 
       // The plug-in sets one itself
       control(fx, "Text").setValue(std::string("auto"));
@@ -442,7 +502,7 @@ TEST_CASE(
       // which is no edit of the document
       CHECK(ossia::convert<float>(amount.value()) == 0.25f);
       spin(200);
-      CHECK(probe.sets() == 7 * probe.instances());
+      CHECK(probe.sets() - told == 7 * probe.instances());
       CHECK(probe.all_have(P::Amount, 0.75));
 
       // A channel comes back: its instance is given what changed meanwhile

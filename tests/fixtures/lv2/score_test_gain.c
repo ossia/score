@@ -1162,7 +1162,9 @@ static const LV2_Descriptor descriptor_mono_notify
  * parameters are patch:writable, saved in its state under their own URIs, but
  * for "secret" which it does not save. It
  * says on its output which file it was given, and sets its "amount" to 0.75
- * by itself when its "text" becomes "auto". When that becomes "count", it
+ * by itself when its "text" becomes "auto"; only the oldest instance does when
+ * it becomes "first", only the others when it becomes "others". When that
+ * becomes "count", it
  * sets it to another long text at each of 150 runs, then to "done". While it
  * is "unwritable", its state cannot be written as text.
  *
@@ -1467,7 +1469,9 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
         patch_say(self, capacity, PATCH_FILE);
       if(i == PATCH_NAME)
         self->counting = strcmp(self->text[PATCH_NAME], "count") ? 0 : 150;
-      if(i == PATCH_NAME && !strcmp(self->text[PATCH_NAME], "auto"))
+      if(i == PATCH_NAME
+         && (!strcmp(self->text[PATCH_NAME], "auto")
+             || !strcmp(self->text[PATCH_NAME], self->next ? "others" : "first")))
       {
         self->amount = 0.75f;
         patch_say(self, capacity, PATCH_AMOUNT);

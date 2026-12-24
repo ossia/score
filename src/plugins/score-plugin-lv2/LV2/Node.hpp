@@ -71,6 +71,15 @@ struct voice
   //! the one written for the coming run, 0 for none: it is given once that
   //! run takes place.
   std::vector<uint32_t> patch_given, patch_written;
+  //! The version of which the instance may have another value, though it counts
+  //! as given: voice 0 set it itself, or this instance set its own. It is sent
+  //! when the parameter is set again, even to the same value.
+  std::vector<uint32_t> patch_unsure;
+  //! The tick in which it was found to need the value again, see send_to_unsure
+  std::vector<uint32_t> patch_again;
+  //! What the instance last said it has itself, as patch_message::hash(), 0 when
+  //! it was given a value since. Not for the first one, whose word is the value.
+  std::vector<uint64_t> patch_told;
 
   //! The worker interface of the instance, when it has a worker
   const LV2_Worker_Interface* worker{};
@@ -205,6 +214,8 @@ struct lv2_node final : public ossia::graph_node
     patch_message message;
     //! The sample of the tick it is set at
     int64_t frame{};
+    //! It changed in this tick: `frame` is for every instance
+    bool changed{};
     //! The version the main thread knows
     uint32_t told{};
     UiChannel::patch_origin origin{UiChannel::given_to_plugin};
@@ -213,6 +224,7 @@ struct lv2_node final : public ossia::graph_node
   //! By frame
   std::vector<uint32_t> m_patchOrder;
   std::size_t m_patchInput{};
+  uint32_t m_patchTick{};
   //! The plug-in has run with what is in the inlets up to this frame of the
   //! buffer: all of it stays there for the next ticks of the same buffer
   static constexpr int64_t no_frame = std::numeric_limits<int64_t>::min();
@@ -374,7 +386,7 @@ struct lv2_node final : public ossia::graph_node
   void init_patch(std::size_t k, const ossia::value& v, bool model_has_it)
   {
     auto& p = m_patches[k];
-    if(!p.message.set(v))
+    if(p.message.set(v) != patch_change::changed)
       return;
     const auto version = p.message.version();
     const bool in_state = k < m_stateValues.size() && m_stateValues[k] == v;
@@ -391,7 +403,8 @@ struct lv2_node final : public ossia::graph_node
   void sync_patch(std::size_t k, const ossia::value& v, bool has_it) noexcept
   {
     auto& p = m_patches[k];
-    p.message.set(v);
+    if(p.message.set(v) == patch_change::same)
+      send_to_unsure(k);
     p.origin = UiChannel::given_to_plugin;
     p.told = 0;
     if(!voices.empty())
@@ -530,6 +543,9 @@ struct lv2_node final : public ossia::graph_node
 
     v.patch_given.resize(data.patch_parameters.size());
     v.patch_written.resize(data.patch_parameters.size());
+    v.patch_unsure.resize(data.patch_parameters.size());
+    v.patch_again.resize(data.patch_parameters.size());
+    v.patch_told.resize(data.patch_parameters.size());
 
     v.fCVs.resize(cv_size);
     for(auto& cv : v.fCVs)
@@ -736,18 +752,32 @@ struct lv2_node final : public ossia::graph_node
   void read_patch_inlets() noexcept
   {
     const std::size_t first = m_inlets.size() - m_patches.size();
+    if(++m_patchTick == 0)
+      m_patchTick = 1;
     for(std::size_t k = 0; k < m_patches.size(); k++)
     {
       auto& p = m_patches[k];
       p.frame = 0;
+      p.changed = false;
       const auto& in
           = m_inlets[first + k]->template cast<ossia::value_port>().get_data();
       const auto it = std::find_if(
           in.rbegin(), in.rend(), [this](const auto& v) { return in_tick(v); });
-      if(it != in.rend() && p.message.set(it->value))
+      if(it == in.rend())
+        continue;
+      switch(p.message.set(it->value))
       {
-        p.frame = tick_frame(it->timestamp);
-        p.origin = UiChannel::given_to_plugin;
+        case patch_change::changed:
+          p.origin = UiChannel::given_to_plugin;
+          p.frame = tick_frame(it->timestamp);
+          p.changed = true;
+          break;
+        case patch_change::same:
+          send_to_unsure(k);
+          p.frame = tick_frame(it->timestamp);
+          break;
+        case patch_change::none:
+          break;
       }
     }
     if(m_patches.size() > 1)
@@ -764,6 +794,34 @@ struct lv2_node final : public ossia::graph_node
         timestamp - m_span.start, 0, m_span.samples > 0 ? m_span.samples - 1 : 0);
   }
 
+  //! The values this instance was to have before this tick, for want of a
+  //! channel or of room: at its start, before all others
+  void write_late_patches(voice& v, Iterator& it, std::size_t k) noexcept
+  {
+    if(k != m_patchInput)
+      return;
+    for(std::size_t i = 0; i < m_patches.size(); i++)
+      if(is_late(v, i))
+        write_patch(v, it, i, 0);
+  }
+
+  bool is_late(const voice& v, std::size_t i) const noexcept
+  {
+    return !m_patches[i].changed && v.patch_again[i] != m_patchTick;
+  }
+
+  void write_patch(voice& v, Iterator& it, std::size_t i, int64_t frame) noexcept
+  {
+    const auto& msg = m_patches[i].message;
+    if(msg.version() == v.patch_given[i]
+       || !it.write(frame, 0, data.host.atom_object_id, msg.size(), msg.data()))
+      return;
+    v.patch_written[i] = msg.version();
+    // What it says from now on is about this one
+    v.patch_unsure[i] = 0;
+    v.patch_told[i] = 0;
+  }
+
   //! The parameters this instance does not have the value of, when `k` is the
   //! input they go to: from the `next`th in time order, those up to sample
   //! `until`. One that finds no room waits for the next run.
@@ -776,15 +834,24 @@ struct lv2_node final : public ossia::graph_node
     for(; next < m_patches.size(); next++)
     {
       const auto i = m_patchOrder[next];
-      const auto& p = m_patches[i];
-      if(p.frame > until)
+      if(m_patches[i].frame > until)
         return;
-      const auto& msg = p.message;
-      v.patch_written[i] = 0;
-      if(msg.version() != v.patch_given[i]
-         && it.write(p.frame, 0, data.host.atom_object_id, msg.size(), msg.data()))
-        v.patch_written[i] = msg.version();
+      if(!is_late(v, i))
+        write_patch(v, it, i, m_patches[i].frame);
     }
+  }
+
+  //! Parameter `k` is set to the value it has already: the instances that may
+  //! have another one are given it.
+  void send_to_unsure(std::size_t k) noexcept
+  {
+    const auto version = m_patches[k].message.version();
+    for(auto& v : voices)
+      if(std::exchange(v->patch_unsure[k], 0) == version && v->patch_given[k] == version)
+      {
+        v->patch_given[k] = 0;
+        v->patch_again[k] = m_patchTick;
+      }
   }
 
   //! After a run: what was written has been given
@@ -816,8 +883,8 @@ struct lv2_node final : public ossia::graph_node
 
   //! What voice 0 says it has set its parameters to. An echo of what it was
   //! given is no news. The other instances that run were given the same
-  //! messages, and did the same: they are not sent it back. Those of the
-  //! channels that are not there yet are, when they first run.
+  //! messages, and most likely did the same: they are not sent it back. Those
+  //! of the channels that are not there yet are, when they first run.
   void read_patch_outputs() noexcept
   {
     if(m_patches.empty())
@@ -836,14 +903,42 @@ struct lv2_node final : public ossia::graph_node
         if(const auto& v0 = *voices[0]; version != 0 && v0.patch_given[i] != version
                                         && v0.patch_written[i] != version)
           continue;
-        if(!p.message.set(data.host, *set->value))
+        if(p.message.set(data.host, *set->value) != patch_change::changed)
           continue;
         p.origin = UiChannel::told_by_plugin;
+        const auto hash = p.message.hash();
         for(auto& v : voices)
-          if(v->ran)
-            v->patch_given[i] = p.message.version();
+        {
+          if(!v->ran)
+            continue;
+          v->patch_given[i] = p.message.version();
+          v->patch_unsure[i] = v->patch_told[i] == hash ? 0 : p.message.version();
+        }
+        voices[0]->patch_unsure[i] = 0;
       }
     });
+
+    // What the others say they have
+    for(std::size_t c = 1; c < voices.size(); c++)
+    {
+      auto& v = *voices[c];
+      if(!v.ran)
+        continue;
+      for_each_output_atom(v, [this, &v](uint32_t, const LV2_Atom& atom) {
+        const auto set = patch_set::read(data.host, atom);
+        if(!set)
+          return;
+        for(std::size_t i = 0; i < m_patches.size(); i++)
+        {
+          const auto& msg = m_patches[i].message;
+          if(msg.key() != set->key)
+            continue;
+          const auto hash = msg.hash(data.host, *set->value);
+          v.patch_told[i] = hash;
+          v.patch_unsure[i] = hash != 0 && hash == msg.hash() ? 0 : msg.version();
+        }
+      });
+    }
   }
 
   void clear_ui_messages() noexcept
@@ -884,14 +979,18 @@ struct lv2_node final : public ossia::graph_node
   template <typename F>
   void for_each_ui_event(F&& f) const
   {
-    if(voices.empty())
-      return;
-    auto& v0 = *voices[0];
-    for(std::size_t k = 0; k < v0.midi_atom_outs.size(); ++k)
-      v0.midi_atom_outs[k].buf->for_each_output_event(
+    if(!voices.empty())
+      for_each_output_atom(*voices[0], f);
+  }
+
+  template <typename F>
+  void for_each_output_atom(const voice& v, F&& f) const
+  {
+    for(std::size_t k = 0; k < v.midi_atom_outs.size(); ++k)
+      v.midi_atom_outs[k].buf->for_each_output_event(
           [&](const LV2_Atom_Event& ev) { f(uint32_t(data.midi_out_ports[k]), ev.body); });
-    for(std::size_t k = 0; k < v0.atom_outs.size(); ++k)
-      v0.atom_outs[k].buf->for_each_output_event(
+    for(std::size_t k = 0; k < v.atom_outs.size(); ++k)
+      v.atom_outs[k].buf->for_each_output_event(
           [&](const LV2_Atom_Event& ev) { f(uint32_t(data.atom_out_ports[k]), ev.body); });
   }
 
@@ -1034,6 +1133,7 @@ struct lv2_node final : public ossia::graph_node
       if(i == 0)
         write_notes_off(it);
 
+      write_late_patches(v, it, i);
       std::size_t next_patch = 0;
       auto& conv = v.midi_2to1[i];
       for(const libremidi::ump& msg : ossia_port.messages)
@@ -1166,6 +1266,7 @@ struct lv2_node final : public ossia::graph_node
          }))
         writeTime(it);
       write_ui_messages(it, data.midi_in_ports.size() + i);
+      write_late_patches(v, it, data.midi_in_ports.size() + i);
       std::size_t next_patch = 0;
       write_patches(v, it, data.midi_in_ports.size() + i, next_patch);
     }
@@ -1272,6 +1373,7 @@ struct lv2_node final : public ossia::graph_node
         write_ui_messages(it, i);
         if(i == 0)
           write_notes_off(it);
+        write_late_patches(v, it, i);
         std::size_t next_patch = 0;
         write_patches(v, it, i, next_patch);
       }
