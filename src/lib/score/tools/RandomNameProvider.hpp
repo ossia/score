@@ -27,4 +27,15 @@ public:
   {
     return Metadata<PrettyName_k, T>::get() + "." + generateShortRandomName();
   }
+
+  //! Whether nobody chose this name: it is one that generateName, or
+  //! ModelMetadata::setInstanceName, gives to an object of this kind.
+  template <typename T>
+  static bool isGeneratedName(const QString& name)
+  {
+    return isGeneratedName(name, Metadata<PrettyName_k, T>::get());
+  }
+
+private:
+  static bool isGeneratedName(QStringView name, const QString& prefix);
 };

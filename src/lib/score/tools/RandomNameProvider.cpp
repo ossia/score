@@ -31,9 +31,15 @@ struct WordList : public QStringList
   }
 };
 
+static const QStringList& nameWords()
+{
+  static const WordList words;
+  return words;
+}
+
 QString RandomNameProvider::generateRandomName()
 {
-  static WordList words;
+  const auto& words = nameWords();
 
   return words.at(
              std::abs(score::random_id_generator::getRandomId() % (words.size() - 1)))
@@ -45,9 +51,34 @@ QString RandomNameProvider::generateRandomName()
 
 QString RandomNameProvider::generateShortRandomName()
 {
-  static WordList words;
+  const auto& words = nameWords();
 
   return words.at(
              std::abs(score::random_id_generator::getRandomId() % (words.size() - 1)))
          + QString::number(std::abs(score::random_id_generator::getRandomId() % 99));
+}
+
+bool RandomNameProvider::isGeneratedName(QStringView name, const QString& prefix)
+{
+  if(name.size() <= prefix.size() + 1 || !name.startsWith(prefix)
+     || name[prefix.size()] != QLatin1Char('.'))
+    return false;
+  name = name.sliced(prefix.size() + 1);
+
+  // One more number is added to a name that a sibling has
+  if(const auto dot = name.lastIndexOf(QLatin1Char('.')); dot >= 0)
+  {
+    bool instance{};
+    name.sliced(dot + 1).toUInt(&instance);
+    if(!instance)
+      return false;
+    name = name.first(dot);
+  }
+
+  auto digits = name.size();
+  while(digits > 0 && name[digits - 1].isDigit())
+    digits--;
+  if(digits == name.size())
+    return false;
+  return digits == 0 || nameWords().contains(name.first(digits));
 }
