@@ -306,6 +306,14 @@ private:
   bool m_mrtDrawn{false};
   //! RenderList::frame of the last frame they were drawn in.
   int64_t m_mrtDrawnFrame{-1};
+  //! RenderList::frame of the last frame the PERSISTENT pairs changed places in.
+  int64_t m_persistentSwapFrame{-1};
+
+  //! A "RUN_ONCE" shader has nothing to draw in this frame.
+  bool runOnceDone(const RenderList& renderer) const noexcept;
+  bool hasSomethingToDraw() const noexcept;
+  //! Asked by update(): what comes next in this frame writes the storage.
+  bool drawsThisFrame(const RenderList& renderer) const noexcept;
 
   //! RenderList::frame of the draw that read an event input's pulse, until the
   //! zero that follows it is uploaded.
