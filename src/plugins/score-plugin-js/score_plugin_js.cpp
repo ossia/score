@@ -18,6 +18,7 @@
 #include <JS/Qml/PortSink.hpp>
 #include <JS/Qml/ObjectListModel.hpp>
 #include <JS/Qml/ObserverItem.hpp>
+#include <JS/Qml/ParseDuration.hpp>
 #include <JS/Qml/PortSource.hpp>
 #include <JS/Qml/EditContext.hpp>
 #include <JS/Qml/Handle.hpp>
@@ -64,7 +65,7 @@ score_plugin_js::score_plugin_js()
   QMetaType::registerConverter<int64_t, TimeVal>(
       [](int64_t qval) -> TimeVal { return TimeVal{qval}; });
   QMetaType::registerConverter<double, TimeVal>(
-      [](double qval) -> TimeVal { return TimeVal{(int64_t)qval}; });
+      [](double qval) -> TimeVal { return JS::saturatedTime(qval); });
 
   // A Javascript number reaches a TimeVal parameter as whichever C++ type it
   // fits in, and an integral one that fits in 32 bits arrives as `int` -- a
