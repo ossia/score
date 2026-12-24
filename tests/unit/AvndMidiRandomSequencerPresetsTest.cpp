@@ -22,6 +22,9 @@ void setup(Rig& r, const char* name)
   const auto errors = r.load(find(folder, uuid, name));
   INFO(errors.join("; ").toStdString());
   REQUIRE(errors.isEmpty());
+  // What is random is the same take each time
+  if(r.node.inputs.seed.value == 0)
+    r.node.inputs.seed.value = 1;
 }
 
 void finish(Rig& r, int64_t until, const Rig::input& in = {})
