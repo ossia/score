@@ -1,16 +1,12 @@
 // An ISF vertex shader works in OpenGL's clip space, as in VVISF:
 // isf_vertShaderInit sets gl_Position to the quad in [-1, 1] with z = 0 and
 // w = 1, and the shader's own rotation and perspective projection (VIDVOX
-// 3d Rotate) act on that. The backend's clip-space correction comes after the
-// shader's main, so the projected quad lands on the same pixels on every
-// backend, whether or not the shader ends with isf_vertShaderFinish. A shader
-// that multiplies by clipSpaceCorrMatrix itself, as was once needed, gets only
-// the rest of that correction and lands on the same pixels too: not mirrored
-// on Vulkan by a second Y flip.
+// 3d Rotate) act on that. isf_vertShaderFinish, which the shader calls last,
+// applies the backend's clip-space correction, so the projected quad lands on
+// the same pixels on every backend.
 #include <score_test/Gfx.hpp>
 
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
 
 #include <QString>
 
@@ -135,9 +131,6 @@ TEST_CASE(
     "ISF vertex shader projection lands on the same pixels on every backend",
     "[gfx][isf]")
 {
-  const auto shader = GENERATE(
-      std::string("isf-vertex-projection"), std::string("isf-vertex-projection-vvisf"),
-      std::string("isf-vertex-projection-clipcorr"));
   constexpr int w = 80, h = 60;
   const Box expected = expected_box(w, h);
 
@@ -147,14 +140,14 @@ TEST_CASE(
     IsfResult r;
     score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
       r = render_isf_chain(
-          be, {QString::fromStdString(GFX_TEST_CORPUS_DIR "/" + shader + ".fs")}, {w, h});
+          be, {QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-vertex-projection.fs")}, {w, h});
     });
     if(r.skipped)
     {
       UNSCOPED_INFO(r.backend << " skipped: " << r.skip_reason);
       continue;
     }
-    INFO("shader=" << shader << " backend=" << r.backend << " error=" << r.error);
+    INFO("backend=" << r.backend << " error=" << r.error);
     REQUIRE(r.error.empty());
     REQUIRE(!r.outputs.empty());
     const auto& img = r.outputs.back();

@@ -13,7 +13,7 @@ namespace score::gfx
  *
  * A render target holds its image bottom row first in memory on OpenGL, Metal
  * and Direct3D -- the GL framebuffer origin, and the Y negation of
- * isf_vertShaderApplyClipSpace() on the others: QRhi::isYUpInNDC() -- and top
+ * isf_vertShaderFinish() on the others: QRhi::isYUpInNDC() -- and top
  * row first on Vulkan.
  * Every 2D image texture a node publishes has the row order of a rendered one,
  * whoever produced it, so a consumer (IMG_NORM_PIXEL, the output blits, a

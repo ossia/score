@@ -24,9 +24,7 @@
 #include <set>
 #include <sstream>
 #include <functional>
-#include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 extern "C" {
 #include <glsl-parser/glsl_ast.h>
@@ -6485,15 +6483,9 @@ void parser::parse_isf()
   m_vertex.clear();
   m_fragment.clear();
 
-  // How the shader's own vertex code is wrapped, decided on what the compiler
+  // What the shader's own vertex code gets, decided on what the compiler
   // reads: a mention in a comment is no call.
-  //  - one calling isf_vertShaderInit gets the quad prelude and works in
-  //    OpenGL's clip space, which the generated entry point maps to the
-  //    backend's after the shader's main;
-  //  - one that also multiplies by clipSpaceCorrMatrix has done most of that
-  //    mapping itself: the entry point only adds the framebuffer Y flip of
-  //    Metal and D3D, which a second clipSpaceCorrMatrix would otherwise turn
-  //    into a flip on Vulkan and a squeezed depth range;
+  //  - one calling isf_vertShaderInit gets the quad prelude;
   //  - one that also writes isf_FragNormCoord gets the quad position init
   //    wrote into a varying of its own, which IMG_THIS_PIXEL reads, as VVISF's
   //    per-image texture coordinates are computed in init. Its location is
@@ -6501,9 +6493,6 @@ void parser::parse_isf()
   //    and, after them, those the shader compiler numbers itself.
   const std::string vertexCode = isf_glsl_without_comments(m_sourceVertex);
   const bool callsVertInit = isf_glsl_calls(vertexCode, "isf_vertShaderInit");
-  const bool ownsClipSpace
-      = callsVertInit
-        && isf_glsl_find_identifier(vertexCode, "clipSpaceCorrMatrix") != std::string::npos;
   const bool movesNormCoord
       = callsVertInit && isf_glsl_writes(vertexCode, "isf_FragNormCoord");
   int thisPixelLocation = -1;
@@ -6517,26 +6506,6 @@ void parser::parse_isf()
               isf_glsl_unqualified_slots(vertexCode, {"out", "varying"}),
               isf_glsl_unqualified_slots(fragmentCode, {"in", "varying"}));
   }
-  if(ownsClipSpace)
-  {
-    std::string w
-        = "the vertex shader calls isf_vertShaderInit and multiplies by "
-          "clipSpaceCorrMatrix: isf_vertShaderInit's quad is in OpenGL clip space "
-          "and the engine maps the result to the backend's after main, so "
-          "clipSpaceCorrMatrix is not needed. It is honoured: only the Metal and "
-          "D3D framebuffer flip is added.";
-    static std::mutex warned_mutex;
-    static std::unordered_set<std::size_t> warned;
-    bool first{};
-    {
-      std::lock_guard lock{warned_mutex};
-      first = warned.insert(std::hash<std::string>{}(m_sourceVertex)).second;
-    }
-    if(first)
-      fprintf(stderr, "[isf] %s\n", w.c_str());
-    m_desc.warnings.push_back(std::move(w));
-  }
-
   // Create the GLSL prelude
   switch(m_version)
   {
@@ -6804,17 +6773,7 @@ void parser::parse_isf()
 
   // Add the actual vert / frag code
   if(!simpleVS)
-  {
-    // A shader built on isf_vertShaderInit writes gl_Position in OpenGL's clip
-    // space; the generated entry point maps it to the backend's after the
-    // shader's main has returned.
-    if(callsVertInit)
-      m_vertex += GLSL45.vertexUserMainRename;
     m_vertex += m_sourceVertex;
-    if(callsVertInit)
-      m_vertex += ownsClipSpace ? GLSL45.vertexUserMainWrapperOwnClipSpace
-                                : GLSL45.vertexUserMainWrapper;
-  }
   isf_refuse_sampled_storage_images(fragWithoutISF, m_desc);
   if(!simpleVS)
     isf_refuse_sampled_storage_images(m_sourceVertex, m_desc);
@@ -8800,9 +8759,9 @@ void parser::parse_raw_raster_pipeline()
   // multiview, gives points their default size and, on D3D, grows them into
   // quads. It applies no clip-space correction. A raw-raster shader multiplies
   // by clipSpaceCorrMatrix itself, which covers Vulkan (ccmY = -1); the Metal
-  // and D3D Y flip, which ISF mode gets from isf_vertShaderApplyClipSpace, is
-  // the shader's own call to the isf_vertShaderFinish() defined above. Every
-  // node class lands its picture in the same memory order that way.
+  // and D3D Y flip is its own call to the isf_vertShaderFinish() defined above,
+  // which, unlike the ISF one, does only that. Every node class lands its
+  // picture in the same memory order that way.
   m_vertex += "#undef main\n";
   m_vertex += "void main()\n{\n";
   if(point_quads)

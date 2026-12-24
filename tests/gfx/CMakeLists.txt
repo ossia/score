@@ -2678,9 +2678,9 @@ score_add_gfx_test(isf_img_pixel GfxIsfImgPixel.cpp)
 # A vertex shader's own projection lands on the same pixels on every backend.
 score_add_gfx_test(isf_vertex_projection GfxIsfVertexProjection.cpp)
 
-# How an ISF-mode vertex shader is wrapped: decided past its comments, one
-# clip-space correction when it applies clipSpaceCorrMatrix itself, and
-# IMG_THIS_PIXEL kept on init's position. Parser level, no device.
+# What an ISF-mode vertex shader gets around it: decided past its comments, its
+# main kept as the entry point, and IMG_THIS_PIXEL kept on init's position.
+# Parser level, no device.
 score_add_test(test_gfx_isf_vertex_wrapping
   SOURCES GfxIsfVertexWrapping.cpp
   PLUGINS score_plugin_gfx score_lib_process
