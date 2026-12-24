@@ -29,9 +29,9 @@
 // tests/gfx/corpus/isf-control-color.fs, whose default output is exactly
 // magenta (255, 0, 255, 255) on the offscreen RGBA8 target (the shader's own
 // header documents the round(255*col) mapping). The window device renders
-// offscreen (SCORE_FORCE_OFFSCREEN_WINDOW), and the script grabs at three
-// wall-clock times: 1.0 s (before t1), 3.5 s (inside t1..t2), 6.5 s (after
-// t2).
+// offscreen (SCORE_FORCE_OFFSCREEN_WINDOW), and the script grabs three times:
+// right after play (before t1), once the execution has published the box's edge
+// (inside t1..t2), and once it has published its removal (after t2).
 //
 // The three-phase oracle:
 //   before t1  the sink's baseline. With no producer connected, the engine's
@@ -73,9 +73,9 @@
 // a frame that was synchronously rendered by the grab itself -- no vsync
 // race. The TIMELINE side (interval start/stop) is driven by the execution
 // engine on the dummy audio backend's own thread, so the transitions happen
-// in wall time; the grabs sit >= 1 s away from t1 and t2 on either side, and
-// the colours are constants, so timeline jitter cannot change any pixel
-// value, only which phase a grab lands in.
+// in wall time; each grab follows the published edge set of its phase, with the
+// rest of that phase to be made in, and the colours are constants, so timeline
+// jitter cannot change any pixel value, only which phase a grab lands in.
 //
 // WHY THE PHASES ARE INJECTED OVER OSC and not busy-waited in one --script: a
 // JS busy-wait (`while (Date.now() - t0 < ms) {}`) blocks the application's
@@ -109,20 +109,18 @@
 // this uses the document's pre-existing Scenario.1 instead; `var` only in
 // the script (QML scopes const/let inside eval).
 
-#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
-#include <QThread>
 
-#include <score_test/ControlPorts.hpp>
+#include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <regex>
 #include <string>
 #include <vector>
@@ -164,11 +162,11 @@ struct Run
 };
 
 //! Runs the app on the given setup script, then injects the phase functions
-//! over OSC at the given offsets (ms, measured from the NESTED-READY line the
-//! script prints right after Score.play()). The last injected call must make
-//! the app exit.
+//! over OSC as drive() asks for them, from the NESTED-READY line the script
+//! prints right after Score.play() on. The last injected call must make the app
+//! exit.
 Run runPhased(
-    const QString& js, const std::vector<std::pair<int, QByteArray>>& phases)
+    const QString& js, const std::function<void(score::test::app::session&)>& drive)
 {
   auto env = QProcessEnvironment::systemEnvironment();
   // Offscreen render target: with a mapped window the grab reads the SCREEN
@@ -194,58 +192,16 @@ Run runPhased(
   env.insert("QT_FORCE_STDERR_LOGGING", "1");
   env.insert("QT_ASSUME_STDERR_HAS_CONSOLE", "1");
 
-  const auto ports = score::test::app::control_ports::pick();
-  REQUIRE(ports);
-  ports.apply(env);
-
   Run r;
-
-  QProcess p;
-  p.setProcessEnvironment(env);
-  p.setProcessChannelMode(QProcess::MergedChannels);
-  p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js});
-
-  auto pump = [&](int ms) {
-    QElapsedTimer t;
-    t.start();
-    do
-    {
-      p.waitForReadyRead(50);
-      r.log += QString::fromUtf8(p.readAll());
-    } while(t.elapsed() < ms && p.state() == QProcess::Running);
-  };
-
-  if(p.waitForStarted(30000))
-  {
-    // Wait for the setup script to report play started, up to 60 s.
-    QElapsedTimer boot;
-    boot.start();
-    while(boot.elapsed() < 60000 && p.state() == QProcess::Running
-          && !r.log.contains("NESTED-READY"))
-      pump(100);
-    r.sawReady = r.log.contains("NESTED-READY");
-
-    if(r.sawReady)
-    {
-      QElapsedTimer t0;
-      t0.start();
-      for(const auto& [at_ms, code] : phases)
-      {
-        while(t0.elapsed() < at_ms && p.state() == QProcess::Running)
-          pump(50);
-        ports.send("/script", code);
-      }
-    }
-
-    if(!p.waitForFinished(60000))
-    {
-      p.kill();
-      p.waitForFinished(5000);
-    }
-  }
-  r.log += QString::fromUtf8(p.readAll());
-  r.crashed = p.exitStatus() != QProcess::NormalExit || p.state() != QProcess::NotRunning;
-  r.exitCode = p.exitCode();
+  score::test::app::session p;
+  REQUIRE(p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js}, env));
+  p.wait_for("NESTED-READY");
+  r.sawReady = p.log().contains("NESTED-READY");
+  if(r.sawReady)
+    drive(p);
+  r.crashed = !p.finish();
+  r.log = QString::fromUtf8(p.log());
+  r.exitCode = p.exit_code();
   return r;
 }
 
@@ -315,6 +271,18 @@ std::vector<Consume> consumes(const QString& segment)
   return out;
 }
 
+//! The size of every edge set the execution published in a log segment, in order.
+std::vector<long> publishedSizes(const QString& segment)
+{
+  static const std::regex re{"GFX-EDGES publish (\\d+)"};
+  const std::string s = segment.toStdString();
+  std::vector<long> out;
+  for(auto it = std::sregex_iterator(s.begin(), s.end(), re);
+      it != std::sregex_iterator(); ++it)
+    out.push_back(std::stol((*it)[1].str()));
+  return out;
+}
+
 bool ready()
 {
   if(appBinary().isEmpty() || !QFile::exists(appBinary()))
@@ -354,7 +322,7 @@ TEST_CASE(
   const QString during = dir.filePath("during.png");
   const QString after = dir.filePath("after.png");
 
-  // t1 = 2 s, t2 = 5 s; grabs at 1.0 / 3.5 / 6.5 s, >= 1 s from any edge.
+  // t1 = 2 s, t2 = 5 s.
   QString src;
   src += "var FL = 705600000;\n"; // flicks per second (TimeVal impl units)
   src += QStringLiteral("var UUID_ISF = \"%1\";\n").arg(kUuidIsf);
@@ -401,10 +369,28 @@ TEST_CASE(
 
   const auto r = runPhased(
       writeScript(dir, "nested.js", src),
-      {{1000, "phaseBefore()"},
-       {3500, "phaseDuring()"},
-       {6500, "phaseAfter()"},
-       {7000, "finish()"}});
+      [](score::test::app::session& p) {
+        // The box starts and ends on the execution's clock; the size of the
+        // edge set the execution publishes says that it did. Without it the
+        // grab is still made, and the assertions below tell what is missing.
+        const auto edges = [&](qsizetype from) {
+          return publishedSizes(QString::fromUtf8(p.log().mid(from)));
+        };
+        p.run("phaseBefore()");
+        auto from = p.log().indexOf("MARK-BEFORE");
+        p.wait_until([&] {
+          const auto e = edges(from);
+          return !e.empty() && e.back() > 0;
+        });
+        p.run("phaseDuring()");
+        from = p.log().indexOf("MARK-DURING");
+        p.wait_until([&] {
+          const auto e = edges(from);
+          return !e.empty() && e.back() == 0;
+        });
+        p.run("phaseAfter()");
+        p.send("/script", "finish()");
+      });
   INFO(r.log.toStdString());
   REQUIRE(r.sawReady);
   CHECK_FALSE(r.crashed);
@@ -420,7 +406,7 @@ TEST_CASE(
   REQUIRE(iB >= 0);
   REQUIRE(iD > iB);
   REQUIRE(iA > iD);
-  const QString segBefore = r.log.left(iB);           // start .. 1.0 s grab
+  const QString segBefore = r.log.left(iB);           // start .. first grab
   const QString segToDuring = r.log.mid(iB, iD - iB); // crosses t1 = 2 s
   const QString segToAfter = r.log.mid(iD, iA - iD);  // crosses t2 = 5 s
 
