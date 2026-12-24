@@ -79,10 +79,10 @@ public:
   //! opens
   void showPresets(const Process::ProcessModel& proc);
   void clearTarget();
-
-private:
+  //! Shows the panel, wherever it is docked
   void raisePanel();
 
+private:
   ProcessesItemModel* m_processModel{};
   PresetItemModel* m_presetModel{};
   ProcessTreeView m_tv;

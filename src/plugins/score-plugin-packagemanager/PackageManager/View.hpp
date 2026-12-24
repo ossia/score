@@ -43,6 +43,8 @@ public:
   void update_progress(double);
   void reset_progress();
   void progress_from_bytes(qint64 bytesReceived, qint64 bytesTotal);
+  //! How the last download ended, under the list
+  void show_message(const QString& text);
   void updateCategoryFilter();
 
   // To model
@@ -80,6 +82,7 @@ private:
   QPushButton* m_updateAll{new QPushButton{tr("Update all")}};
 
   QProgressBar* m_progress{new QProgressBar};
+  QLabel* m_message{new QLabel};
 
   QStorageInfo storage;
   QLabel* m_storage{new QLabel};

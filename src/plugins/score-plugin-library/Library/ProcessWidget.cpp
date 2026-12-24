@@ -642,11 +642,8 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
 
 void ProcessWidget::raisePanel()
 {
-  // Wherever the panel is docked
   if(auto view = qobject_cast<score::View*>(score::GUIAppContext().mainWindow))
-    for(auto tabs : {view->leftTabs, view->rightTabs, view->bottomTabs})
-      if(tabs)
-        tabs->showTab(this);
+    view->showPanel(this);
 }
 
 void ProcessWidget::showPresets(const Process::ProcessModel& proc)

@@ -246,14 +246,15 @@ void PackagesModel::removeAddon(Package e)
   endResetModel();
 }
 
-std::optional<Package> Package::fromJson(const QJsonObject& obj) noexcept
+std::optional<Package>
+Package::fromJson(const QJsonObject& obj, const QString& architecture) noexcept
 {
   Package add;
+  QString binary;
 
   using Funmap = ossia::flat_map<QString, std::function<void(QJsonValue)>>;
   const Funmap funmap{
-      {score::addonArchitecture(),
-       [&](QJsonValue v) { add.files.push_back(v.toString()); }},
+      {architecture, [&](QJsonValue v) { binary = v.toString(); }},
       {"file", [&](QJsonValue v) { add.files.push_back(v.toString()); }},
       {"src", [&](QJsonValue v) { add.files.push_back(v.toString()); }},
       {"files", [&](QJsonValue v) { add.files.push_back(v.toString()); }},
@@ -288,6 +289,10 @@ std::optional<Package> Package::fromJson(const QJsonObject& obj) noexcept
       it->second(obj[k]);
     }
   }
+  // The last archive is the one kept: that of the platform, whatever the names
+  if(!binary.isEmpty())
+    add.files.push_back(binary);
+
   auto it = std::remove_if(add.raw_name.begin(), add.raw_name.end(), [](const QChar& c) {
     return !(
         c.isLetterOrNumber() || c == QChar('_') || c == QChar(' ') || c == QChar('-'));
