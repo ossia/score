@@ -133,6 +133,16 @@ add_library(
   Threedim/CalibrationRegistration.cpp
   Threedim/ManualProjectorCalibration.hpp
   Threedim/ManualProjectorCalibration.cpp
+  Threedim/EquirectWarp.hpp
+  Threedim/EquirectWarp.cpp
+  Threedim/PlaneCompletion.hpp
+  Threedim/PlaneCompletion.cpp
+  Threedim/RoomGeometry.hpp
+  Threedim/RoomGeometry.cpp
+  Threedim/LensConversion.hpp
+  Threedim/LensConversion.cpp
+  Threedim/PoseRefinement.hpp
+  Threedim/PoseRefinement.cpp
   Threedim/ViewerFrustum.hpp
   Threedim/ViewerFrustum.cpp
   Threedim/ViewerFromPose.hpp
@@ -347,6 +357,13 @@ Threedim/ModelDisplay/Executor.hpp
 
 score_optimize_in_debug(Threedim/CalibrationFiles.cpp)
 score_optimize_in_debug(Threedim/StructuredLight.cpp Threedim/StructuredLightCore.cpp)
+score_optimize_in_debug(
+  Threedim/EquirectWarp.cpp
+  Threedim/LensConversion.cpp
+  Threedim/PlaneCompletion.cpp
+  Threedim/PoseRefinement.cpp
+  Threedim/RoomGeometry.cpp
+)
 
 # The shaderlib headers the built-in renderers include, as C++ strings.
 # shaderlib/include holds copies of the score-csf-testers package's own,

@@ -276,6 +276,18 @@ TEST_CASE("the first list of a calibration holds the maps in use", "[threedim][c
   CHECK(loadCalibration(base).lum == map(4, 3, 3, 1.f).data);
 }
 
+TEST_CASE("files added to a calibration without a list do not hide the others", "[threedim][calibration][files]")
+{
+  QTemporaryDir dir;
+  const QString base = dir.filePath("u");
+  REQUIRE(score::gfx::writePFM(base + ".xyz.pfm", map(4, 3, 3, 1.f)));
+  REQUIRE(score::gfx::writePFM(base + ".alpha.pfm", map(4, 3, 1, 1.f)));
+  REQUIRE(score::gfx::writePFM(base + ".warp.pfm", map(4, 3, 3, 1.f)));
+  writeRaw(base + ".json", R"({"width": 4, "height": 3})");
+  REQUIRE(listCalibrationFiles(base, {"u.warp.pfm"}));
+  CHECK(listed(base + ".json") == QStringList{"u.xyz.pfm", "u.alpha.pfm", "u.warp.pfm"});
+}
+
 TEST_CASE("a saved calibration keeps its json and lists its maps", "[threedim][calibration][files]")
 {
   QTemporaryDir dir;
