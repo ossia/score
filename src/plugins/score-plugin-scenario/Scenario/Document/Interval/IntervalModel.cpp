@@ -543,35 +543,40 @@ void IntervalModel::restoreSmallView(const Rack& other)
 
 void IntervalModel::replaceFullView(const FullRack& other)
 {
-  if(m_fullView == other)
-    return;
+  // Slot by slot: those that are in both keep their presenters.
+  for(int i = std::ssize(m_fullView) - 1; i >= 0; i--)
+    if(!ossia::contains(other, m_fullView[i]))
+      removeFullSlot(i);
 
-  // A single slot at another place, such as the one that undoing a removal puts
-  // at the end: only that one goes, the others keep their presenters.
-  if(m_fullView.size() == other.size())
+  for(int i = 0; i < std::ssize(other); i++)
   {
-    const auto to = std::distance(
-        other.begin(), std::mismatch(other.begin(), other.end(), m_fullView.begin()).first);
-    const auto from = std::distance(
-        m_fullView.begin(),
-        std::find(m_fullView.begin() + to, m_fullView.end(), other[to]));
-    if(from < std::ssize(m_fullView))
+    const auto at = [&](int k) { return k < std::ssize(m_fullView) && m_fullView[k] == other[i]; };
+    if(at(i))
+      continue;
+    // One slot too early comes back at its place; else the wanted one, or a
+    // new one, is put here.
+    if(at(i + 1))
     {
-      FullRack moved = m_fullView;
-      std::rotate(moved.begin() + to, moved.begin() + from, moved.begin() + from + 1);
-      if(moved == other)
-      {
-        m_fullView.erase(m_fullView.begin() + from);
-        slotRemoved({int(from), Slot::FullView});
-        m_fullView.insert(m_fullView.begin() + to, other[to]);
-        slotAdded({int(to), Slot::FullView});
-        return;
-      }
+      removeFullSlot(i);
+      continue;
     }
+    for(int k = i + 2; k < std::ssize(m_fullView); k++)
+      if(at(k))
+      {
+        removeFullSlot(k);
+        break;
+      }
+    m_fullView.insert(m_fullView.begin() + i, other[i]);
+    slotAdded({i, Slot::FullView});
   }
+  while(m_fullView.size() > other.size())
+    removeFullSlot(std::ssize(m_fullView) - 1);
+}
 
-  m_fullView = other;
-  rackChanged(Slot::FullView);
+void IntervalModel::removeFullSlot(int pos)
+{
+  m_fullView.erase(m_fullView.begin() + pos);
+  slotRemoved({pos, Slot::FullView});
 }
 
 void IntervalModel::addLayer(int slot, Id<Process::ProcessModel> id)

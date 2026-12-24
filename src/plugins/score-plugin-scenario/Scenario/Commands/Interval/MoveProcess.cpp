@@ -32,6 +32,8 @@ MoveProcess::MoveProcess(
     , m_oldSmall{src.smallView()}
     , m_oldFull{src.fullView()}
     , m_addedSlot{addSlot}
+    , m_oldSmallVisible{src.smallViewVisible()}
+    , m_oldTargetSmallVisible{tgt.smallViewVisible()}
     , m_following{processesAfter(src, processId)}
 {
   int i = 0;
@@ -105,13 +107,10 @@ void MoveProcess::undo(const score::DocumentContext& ctx) const
   Process::ProcessModel& proc = tgt.processes.at(m_newId);
   moveProcess(tgt, src, proc, m_newId, m_oldId, ctx, m_following);
 
-  const bool nodal = proc.flags() & Process::ProcessFlags::TimeIndependent;
-  if(!nodal)
-  {
-    src.replaceSmallView(m_oldSmall);
-    src.replaceFullView(m_oldFull);
-    src.setSmallViewVisible(true);
-  }
+  src.restoreSmallView(m_oldSmall);
+  src.replaceFullView(m_oldFull);
+  src.setSmallViewVisible(m_oldSmallVisible);
+  tgt.setSmallViewVisible(m_oldTargetSmallVisible);
 
   // slot will be removed if it is empty
 }
@@ -139,12 +138,12 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
 void MoveProcess::serializeImpl(DataStreamInput& s) const
 {
   s << m_src << m_tgt << m_oldId << m_newId << m_oldSmall << m_oldFull << m_oldPos
-    << m_addedSlot << m_following;
+    << m_addedSlot << m_following << m_oldSmallVisible << m_oldTargetSmallVisible;
 }
 
 void MoveProcess::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldSmall >> m_oldFull >> m_oldPos
-      >> m_addedSlot >> m_following;
+      >> m_addedSlot >> m_following >> m_oldSmallVisible >> m_oldTargetSmallVisible;
 }
 }
