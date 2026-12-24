@@ -7,10 +7,12 @@
 
 #include <score_plugin_scenario_export.h>
 
+#include <QPointF>
+
 #include <functional>
 #include <optional>
+#include <span>
 
-class QPointF;
 namespace score
 {
 struct Dispatcher;
@@ -72,6 +74,14 @@ bool canInsertProcessInCable(
     const Process::Context& ctx, const Process::ProcessModel& proc,
     const Process::Cable& cbl);
 
+//! Moves `nodes`, which were just added to `interval` by `m`, as one block: its
+//! top-left corner at `pos`, in the node view's coordinates, or as close to it
+//! as the other nodes allow.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void placeNodesNear(
+    Command::Macro& m, const IntervalModel& interval, QPointF pos,
+    std::span<const Process::ProcessModel* const> nodes);
+
 //! Insert `proc` in `cbl` when it has both an inlet and an outlet of the
 //! cable's type; when only one end matches, leave the cable alone and just
 //! connect that end.
@@ -86,12 +96,13 @@ void createProcessInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
     const Process::ProcessData& dat, std::optional<TimeVal>,
     std::function<void(Process::ProcessModel&, score::Dispatcher&)>,
-    const Process::Cable& cbl);
+    const Process::Cable& cbl, std::optional<QPointF> nodePos = std::nullopt);
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 void loadPresetInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
-    const Process::Preset& dat, const Process::Cable& cbl);
+    const Process::Preset& dat, const Process::Cable& cbl,
+    std::optional<QPointF> nodePos = std::nullopt);
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 void createProcessBeforePort(

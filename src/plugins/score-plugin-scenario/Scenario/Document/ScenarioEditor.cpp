@@ -388,7 +388,7 @@ QPointF pastePositionInInterval(const IntervalModel& itv, const QMimeData& mime)
   if(obj.IsObject())
     if(auto it = obj.FindMember("Processes");
        it != obj.MemberEnd() && it->value.IsArray() && !it->value.Empty())
-      size = Command::copiedProcessesRect(it->value.GetArray()).size();
+      size = Command::copiedProcessesRect(obj).size();
 
   const QPointF topLeft = freeProcessPosition(itv, QPointF{40., 40.}, size);
   return topLeft + QPointF{size.width() / 2., size.height() / 2.};

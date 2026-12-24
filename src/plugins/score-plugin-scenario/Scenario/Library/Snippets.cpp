@@ -27,6 +27,7 @@
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioEditor.hpp>
 #include <Dataflow/Commands/CableHelpers.hpp>
@@ -463,6 +464,17 @@ std::vector<ObjectPath> loadSnippet(
   if(pasted.empty())
     return {};
 
+  // All together, clear of the nodes already there
+  {
+    std::vector<const Process::ProcessModel*> nodes;
+    nodes.reserve(pasted.size());
+    for(const auto& p : pasted)
+      if(const auto* proc = p.try_find<Process::ProcessModel>(ctx))
+        nodes.push_back(proc);
+    if(!nodes.empty())
+      placeNodesNear(m, interval, nodePos, nodes);
+  }
+
   // The cables between them: their ends start at the box in the snippet, and
   // in `interval` at the copy of the process.
   if(auto cables_it = json.FindMember("Cables");
@@ -540,7 +552,8 @@ bool insertSnippetAfter(
 }
 
 bool insertSnippetInCable(
-    const score::DocumentContext& ctx, const Process::Cable& cable, const QString& path)
+    const score::DocumentContext& ctx, const Process::Cable& cable, const QString& path,
+    std::optional<QPointF> nodePos)
 {
   auto* source = cable.source().try_find(ctx);
   auto* sink = cable.sink().try_find(ctx);
@@ -551,18 +564,23 @@ bool insertSnippetInCable(
     return false;
 
   // Between the two nodes the cable joins.
-  QPointF nodePos{};
+  QPointF pos{};
+  if(nodePos)
+  {
+    pos = *nodePos;
+  }
+  else
   {
     auto* from = Process::parentProcess(source);
     auto* to = Process::parentProcess(sink);
     if(from && to)
-      nodePos = (from->position() + to->position()) / 2.;
+      pos = (from->position() + to->position()) / 2.;
     else if(from)
-      nodePos = from->position() + QPointF{from->size().width() + nodeSpacing, 0.};
+      pos = from->position() + QPointF{from->size().width() + nodeSpacing, 0.};
   }
 
   Command::Macro m{new Command::DropProcessInIntervalMacro, ctx};
-  auto pasted = loadSnippet(m, ctx, *interval, nodePos, path);
+  auto pasted = loadSnippet(m, ctx, *interval, pos, path);
   if(pasted.empty())
     return false;
 

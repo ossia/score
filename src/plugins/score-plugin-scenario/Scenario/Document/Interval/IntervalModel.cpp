@@ -1183,10 +1183,6 @@ ParentTimeInfo closestParentWithTempo(const IntervalModel* self)
   return {nullptr, lastFound, {}};
 }
 
-// A node that has never been laid out has a null size in the model: fall back
-// on the smallest thing Process::NodeItem can draw, title bar included.
-static const constexpr QSizeF minimumNodeFootprint{75., 42.};
-
 QSizeF nodeFootprint(const Process::ProcessModel& process) noexcept
 {
   // A folded node is drawn much smaller than the unfolded size it keeps.
@@ -1198,11 +1194,11 @@ QSizeF nodeFootprint(const Process::ProcessModel& process) noexcept
 
 static const Process::ProcessModel* firstOverlappingProcess(
     const IntervalModel& model, QRectF rect,
-    const Process::ProcessModel* ignore) noexcept
+    std::span<const Process::ProcessModel* const> ignore) noexcept
 {
   for(const Process::ProcessModel& proc : model.processes)
   {
-    if(&proc == ignore)
+    if(ossia::contains(ignore, &proc))
       continue;
     if(rect.intersects(QRectF{proc.position(), nodeFootprint(proc)}))
       return &proc;
@@ -1220,7 +1216,7 @@ QPointF freeProcessPosition(
   // most one step per process is needed.
   for(std::size_t i = 0, n = model.processes.size(); i <= n; i++)
   {
-    const auto* hit = firstOverlappingProcess(model, rect, ignore);
+    const auto* hit = firstOverlappingProcess(model, rect, {&ignore, 1});
     if(!hit)
       break;
 
@@ -1244,7 +1240,7 @@ QPointF freeProcessPositionBelow(
   // at most one step per process is needed.
   for(std::size_t i = 0, n = model.processes.size(); i <= n; i++)
   {
-    const auto* hit = firstOverlappingProcess(model, rect, ignore);
+    const auto* hit = firstOverlappingProcess(model, rect, {&ignore, 1});
     if(!hit)
       break;
 
@@ -1258,6 +1254,13 @@ QPointF freeProcessPositionBelow(
 QPointF freeProcessPositionNear(
     const IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore) noexcept
+{
+  return freeProcessPositionNear(model, desired, size, std::span{&ignore, 1});
+}
+
+QPointF freeProcessPositionNear(
+    const IntervalModel& model, QPointF desired, QSizeF size,
+    std::span<const Process::ProcessModel* const> ignore) noexcept
 {
   if(!firstOverlappingProcess(model, QRectF{desired, size}, ignore))
     return desired;
@@ -1273,7 +1276,7 @@ QPointF freeProcessPositionNear(
   ys.reserve(1 + 2 * model.processes.size());
   for(const Process::ProcessModel& proc : model.processes)
   {
-    if(&proc == ignore)
+    if(ossia::contains(ignore, &proc))
       continue;
     const QRectF r{proc.position(), nodeFootprint(proc)};
     nodes.push_back(r);
@@ -1354,7 +1357,7 @@ QPointF freeProcessPositionNear(
   if(best)
     return pos;
   // Right of every node is always free: not reached
-  return freeProcessPosition(model, desired, size, true, ignore);
+  return desired;
 }
 
 //! For a node whose size is not known yet, as close to `center` as there is room

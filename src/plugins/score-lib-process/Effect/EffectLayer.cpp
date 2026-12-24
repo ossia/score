@@ -932,6 +932,11 @@ void copyProcesses(
   for(auto proc : processes)
     r.readFrom(score::IDocument::unsafe_path(*proc));
   r.stream.EndArray();
+  r.stream.Key("FoldedSizes");
+  r.stream.StartArray();
+  for(auto proc : processes)
+    r.readFrom(proc->foldedSize());
+  r.stream.EndArray();
   r.obj["OriginDocument"] = score::IDocument::copyOrigin(ctx.document);
 }
 }

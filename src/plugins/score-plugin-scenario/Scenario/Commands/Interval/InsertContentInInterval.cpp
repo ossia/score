@@ -3,6 +3,7 @@
 
 #include "InsertContentInInterval.hpp"
 
+#include <Process/Dataflow/PortVisibility.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
@@ -35,18 +36,59 @@ namespace Scenario
 namespace Command
 {
 
-QRectF copiedProcessesRect(const rapidjson::Value::Array& sourceProcesses)
+//! As Process::ProcessModel::folded()
+static bool savedFolded(const rapidjson::Value& process)
 {
+  if(const auto mode = process.FindMember("FoldMode");
+     mode != process.MemberEnd() && mode->value.IsInt())
+  {
+    switch(Process::FoldMode(mode->value.GetInt()))
+    {
+      case Process::FoldMode::Folded:
+        return true;
+      case Process::FoldMode::Unfolded:
+        return false;
+      default:
+        break;
+    }
+  }
+  const auto inlets = process.FindMember("Inlets");
+  return inlets != process.MemberEnd() && inlets->value.IsArray()
+         && int(inlets->value.Size()) > Process::MaxUnpaginatedControls;
+}
+
+//! The size the node of the copied process `i` is drawn at when folded: the
+//! smallest one when the copy does not have it.
+static QSizeF copiedFoldedSize(const rapidjson::Value& copy, std::size_t i)
+{
+  const auto it = copy.FindMember("FoldedSizes");
+  if(it == copy.MemberEnd() || !it->value.IsArray() || i >= it->value.Size())
+    return minimumNodeFootprint;
+  const auto& size = it->value[i];
+  if(!size.IsArray() || size.Size() != 2 || !size[0].IsNumber() || !size[1].IsNumber())
+    return minimumNodeFootprint;
+  return QSizeF{size[0].GetDouble(), size[1].GetDouble()}.expandedTo(
+      minimumNodeFootprint);
+}
+
+QRectF copiedProcessesRect(const rapidjson::Value& copy)
+{
+  const auto sourceProcesses = copy["Processes"].GetArray();
   QPointF top_left{1e8, 1e8}, bottom_right{-1e8, -1e8};
   for(std::size_t i = 0; i < sourceProcesses.Size(); i++)
   {
-    const auto& obj = sourceProcesses[i].GetObject();
+    const auto& process = sourceProcesses[i];
+    const auto& obj = process.GetObject();
     auto pos = obj["Pos"].GetArray();
     auto sz = obj["Size"].GetArray();
     double x = pos[0].GetDouble();
     double y = pos[1].GetDouble();
-    double w = sz[0].GetDouble();
-    double h = sz[1].GetDouble();
+    // The size saved is the unfolded one
+    const QSizeF size = savedFolded(process)
+                            ? copiedFoldedSize(copy, i)
+                            : QSizeF{sz[0].GetDouble(), sz[1].GetDouble()};
+    const double w = size.width();
+    const double h = size.height();
     if(x < top_left.x())
       top_left.rx() = x;
     if(y < top_left.y())
@@ -87,7 +129,7 @@ PasteProcessesInInterval::PasteProcessesInInterval(
       = mapCopiedCables(ctx, cables, processes, processes_ids, targetInterval);
 
   // Compute the rect of the objects
-  QRectF copyRect = copiedProcessesRect(sourceProcesses);
+  QRectF copyRect = copiedProcessesRect(copy);
   QPointF copyRect_topleft = copyRect.topLeft();
   QPointF center_relative = copyRect.center() - copyRect.topLeft();
 
