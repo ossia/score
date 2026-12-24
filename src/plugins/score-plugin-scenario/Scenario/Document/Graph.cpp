@@ -11,6 +11,8 @@
 
 #include <score/model/ModelMetadata.hpp>
 
+#include <core/document/Document.hpp>
+
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/pod_vector.hpp>
 
@@ -90,6 +92,9 @@ bool TimenodeGraph::hasCycles() const noexcept
 void TimenodeGraph::recompute()
 {
   m_recomputing = false;
+  if(m_scenario.context().document.closing())
+    return;
+
   m_cycles = false;
   m_vertices.clear();
   m_edges.clear();

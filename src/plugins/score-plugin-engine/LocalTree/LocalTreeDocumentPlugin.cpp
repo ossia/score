@@ -217,6 +217,10 @@ void LocalTree::DocumentPlugin::on_documentClosing()
 
 void LocalTree::DocumentPlugin::create()
 {
+  // Asked before the close: the tree was already removed
+  if(m_context.document.closing())
+    return;
+
   if(m_root)
     cleanup();
 

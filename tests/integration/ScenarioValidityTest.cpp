@@ -34,6 +34,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QLoggingCategory>
+#include <QThread>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -256,6 +257,25 @@ TEST_CASE("The graph of a scenario is computed once for many changes", "[scenari
     CHECK(computations.count == 0);
     settle(20);
     CHECK(computations.count == 1);
+  });
+}
+
+TEST_CASE("The graph of a scenario is not computed when its document closes", "[scenario][graph]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    QuietDebug quiet;
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    addIntervalsFromStart(doc->context(), scenar, 1);
+    settle(20);
+
+    GraphComputations computations{*scenar.intervals.begin()};
+    addIntervalsFromStart(doc->context(), scenar, 1);
+    // The computation is due
+    QThread::msleep(20);
+    score::test::close_all_documents(app);
+    CHECK(computations.count == 0);
   });
 }
 

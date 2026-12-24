@@ -106,6 +106,11 @@ public:
 
   bool loaded() const noexcept { return m_loaded; }
 
+  //! The plug-ins are closed, the model is about to be: nothing new is to be
+  //! started on it by the events which are still processed.
+  bool closing() const noexcept { return m_closing; }
+  void setClosing() noexcept { m_closing = true; }
+
 private:
   // These are to be constructed by DocumentBuilder.
   Document(
@@ -158,6 +163,7 @@ private:
   bool m_loaded{false}; // Used to check if the document has finished loading.
   // Can be useful to turn some async operations into sync - creation of dynamic ports,
   // loading of vst plug-ins controls etc.
+  bool m_closing{false};
 };
 }
 

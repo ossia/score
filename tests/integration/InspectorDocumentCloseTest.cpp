@@ -1,7 +1,9 @@
-// Closing a document while one of its processes is selected: the inspector
-// shows the controls of that process, each drawn from its inlet. The close
-// destroys the model and then runs the event loop, which repaints whatever is
-// still on screen: by then the inspector must not show the process any more.
+// Closing a document runs the event loop, then destroys the model, then the
+// presenters:
+// - the inspector shows the controls of the selected process, each drawn from
+//   its inlet: it must not show them any more when it is next repainted.
+// - what the presenters left for the next turn of the event loop, such as the
+//   fit of a new nodal slot, must not run once the model is destroyed.
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -80,27 +82,56 @@ TEST_CASE(
       QApplication::processEvents();
     REQUIRE(showsTimeChooser(shownViews(*inspector)));
 
-    // What the event loop run by the close finds once the model is gone
+    // Run by the event loop, during the close
     bool checked = false;
     std::size_t shown = 0;
-    int tries = 0;
     QObject pending;
-    std::function<void()> check = [&] {
-      if(lfo && ++tries < 1000)
-      {
-        QTimer::singleShot(0, &pending, check);
-        return;
-      }
-      checked = !lfo;
+    QTimer::singleShot(0, &pending, [&] {
+      checked = true;
       shown = shownViews(*inspector).size();
       // Paints the panel as a repaint of the window would
       inspector->grab();
-    };
-    QTimer::singleShot(0, &pending, check);
+    });
 
     ctx.docManager.forceCloseDocument(ctx, *doc);
 
     REQUIRE(checked);
     CHECK(shown == 0);
+    CHECK(shownViews(*inspector).empty());
+    inspector->grab();
+  });
+}
+
+TEST_CASE(
+    "No event is run between the end of a document's model and that of its presenters",
+    "[integration][document]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QPointer<score::Document> doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QApplication::processEvents();
+
+    // Closed in the same event: the nodal slot of the process is not fitted yet
+    QPointer<Process::ProcessModel> lfo = score::test::add_process(*doc, lfoUuid, {});
+    if(!lfo)
+      SKIP("the fx plug-in is not built");
+
+    int turns = 0;
+    int withoutModel = 0;
+    QObject pending;
+    std::function<void()> check = [&] {
+      turns++;
+      withoutModel += doc && !lfo;
+      if(doc && turns < 1000)
+        QTimer::singleShot(0, &pending, check);
+    };
+    QTimer::singleShot(0, &pending, check);
+
+    ctx.docManager.forceCloseDocument(ctx, *doc);
+
+    CHECK(turns > 0);
+    CHECK(withoutModel == 0);
+    CHECK(!doc);
+    CHECK(!lfo);
   });
 }

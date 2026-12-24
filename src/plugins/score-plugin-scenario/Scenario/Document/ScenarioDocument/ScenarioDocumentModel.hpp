@@ -42,7 +42,7 @@ public:
   }
 
   void finishLoading();
-  bool closing() const noexcept { return !m_baseScenario; }
+  bool closing() const noexcept;
   ~ScenarioDocumentModel() override;
 
   BaseScenario& baseScenario() const { return *m_baseScenario; }
