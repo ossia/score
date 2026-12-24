@@ -4,6 +4,8 @@
 
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
 #include <Pd/Commands/EditPd.hpp>
 #include <Pd/PdProcess.hpp>
 
@@ -11,7 +13,6 @@
 #include <score/widgets/MarginLess.hpp>
 
 #include <QCheckBox>
-#include <QFormLayout>
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -37,11 +38,12 @@ private:
   const Pd::ProcessModel& m_proc;
   Explorer::DeviceExplorerModel& m_explorer;
 
-  QLineEdit m_ledit;
   score::MarginLess<QVBoxLayout> m_lay;
   QWidget m_portwidg;
 
-  score::MarginLess<QFormLayout> m_sublay;
+  Inspector::Layout m_sublay;
+  // After the widget they are in, which would delete them
+  QLineEdit m_ledit;
   QSpinBox m_audioIn, m_audioOut;
   QCheckBox m_midiIn, m_midiOut;
 };

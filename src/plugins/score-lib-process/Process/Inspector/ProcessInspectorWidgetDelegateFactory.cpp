@@ -8,6 +8,7 @@
 #include <Process/ProcessList.hpp>
 
 #include <Effect/EffectLayer.hpp>
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorLayout.hpp>
 #include <LocalTree/ScriptableProcessComponent.hpp>
 
@@ -17,15 +18,13 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/SetIcons.hpp>
-#include <score/widgets/TextLabel.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
-#include <QFormLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QScrollArea>
-#include <QScrollBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -79,6 +78,7 @@ class InspectorWidget : public QWidget
 
 public:
   QHBoxLayout* m_buttons{};
+  Inspector::CheckedField* nameField{};
   InspectorWidget(
       ProcessModel& process, const score::DocumentContext& doc, QWidget* w,
       QWidget* parent)
@@ -86,41 +86,44 @@ public:
       , m_proc{&process}
   {
     setObjectName("Process::InspectorWidget");
+    Inspector::setupColumns(*this);
     auto lay = new Inspector::VBoxLayout{this};
+    lay->setSpacing(0);
 
     const auto& process_factories = doc.app.interfaces<Process::ProcessFactoryList>();
     const auto fact = process_factories.get(process.concreteKey());
 
-    const auto proc_name = process.prettyName();
-    const auto type_name = fact->prettyName();
-    const auto label_text
-        = proc_name.contains(type_name)
-              ? QStringLiteral("Process (%1)").arg(proc_name)
-              : QStringLiteral("Process (%1: %2)").arg(type_name, proc_name);
-    auto label = new TextLabel{label_text, this};
-    score::onSkinChange(label, [label] {
-      label->setFont(score::Skin::instance().SectionTitleFont);
-    });
-    lay->addWidget(label);
+    // What it is, by the icon of its category and its type
+    auto band = new Inspector::Header{tr("Process"), this};
+    band->setIcon(Process::getCategoryIcon(process.category()));
+    band->setDetail(fact ? fact->prettyName() : process.prettyShortName());
+    lay->addWidget(band);
+    m_buttons = band->buttons();
 
-    QWidget* loop_w{};
-    QFormLayout* loop_lay{};
-
-    auto initButtonsLayout = [&] {
-      m_buttons = new QHBoxLayout;
-      m_buttons->setContentsMargins(0, 0, 0, 0);
-      lay->addLayout(m_buttons);
-
-      loop_w = new QWidget;
-      loop_lay = new QFormLayout(loop_w);
-      loop_lay->setContentsMargins(1, 1, 1, 1);
-      loop_lay->setSpacing(2);
-      lay->addWidget(loop_w);
-    };
+    // Everything else scrolls together
+    auto scroll = new QScrollArea{this};
+    scroll->setObjectName("PortListWidgetScrollArea");
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setWidgetResizable(true);
+    lay->addWidget(scroll, 1);
+    auto body = new QWidget;
+    scroll->setWidget(body);
+    auto contents = new Inspector::VBoxLayout{body};
+    contents->setSpacing(0);
+    auto top = new Inspector::Form;
+    top->rows().setContentsMargins(
+        Inspector::sideMargin(), score::scaledPixels(8), Inspector::sideMargin(),
+        score::scaledPixels(8));
+    contents->addWidget(top);
 
     if(!(process.flags() & ProcessFlags::TimeIndependent))
     {
-      initButtonsLayout();
+      auto timing = new Inspector::Section{tr("Timing")};
+      timing->setObjectName(QStringLiteral("Timing"));
+      auto& loop_lay = timing->rows();
+      contents->addWidget(timing);
 
       // Loops
       {
@@ -163,7 +166,11 @@ public:
           if(t != so->time())
             so->setTime(t);
         });
-        loop_lay->addRow(tr("Start offset"), so);
+        score::setHelp(
+            so, tr("Start offset"),
+            tr("Start offset\nWhere the content of the process starts. Negative: it "
+               "starts that long after the process."));
+        loop_lay.addRow(tr("Start offset"), so);
       }
 
       // Loop duration
@@ -181,12 +188,13 @@ public:
           if(t != so->time())
             so->setTime(t);
         });
-        loop_lay->addRow(tr("Loop duration"), so);
+        score::setHelp(
+            so, tr("Loop length"),
+            tr("Loop length\nHow much of the content is repeated when the process "
+               "loops."));
+        loop_lay.addRow(tr("Loop length"), so);
       }
     }
-
-    if(!loop_lay)
-      initButtonsLayout();
 
     // Bypassed: the process does not run. Undoable, as choosing between the
     // alternative takes of a recording is. Drawn as the interval's own mute:
@@ -220,21 +228,14 @@ public:
 
     // Scriptable: published in the local device under its name
     {
-      auto check = new QToolButton;
+      auto check = Inspector::Header::makeScriptableButton();
       check->setObjectName(QStringLiteral("ProcessScriptable"));
-      check->setIcon(makeIcons(
-          QStringLiteral(":/icons/script_on.png"), QStringLiteral(":/icons/script_on.png"),
-          QStringLiteral(":/icons/script_off.png"),
-          QStringLiteral(":/icons/script_off.png")));
       const QString help
           = tr("Scriptable\nPublish this process and all its controls in the local "
                "device, under score:/controls, with a state parameter for what it "
                "holds beyond them, such as a script or a shader. Its name is the "
                "process's.");
       score::setHelp(check, tr("Scriptable"), help);
-      check->setAutoRaise(true);
-      score::setSkinIconSize(check, 28);
-      check->setCheckable(true);
       check->setChecked(process.scriptable());
       connect(check, &QToolButton::toggled, this, [&](bool b) {
         if(b != process.scriptable())
@@ -248,6 +249,11 @@ public:
 
       auto name = new QLineEdit{process.metadata().getName()};
       name->setObjectName(QStringLiteral("ProcessName"));
+      {
+        auto f = name->font();
+        f.setBold(true);
+        name->setFont(f);
+      }
       // Where it is published, while it is
       auto showAddress = [name, &process] {
         const QString base = tr("Name\nThe process's name: in the score, and in the "
@@ -258,21 +264,30 @@ public:
             base);
       };
       showAddress();
-      connect(name, &QLineEdit::editingFinished, this, [name, &process, &doc] {
+      connect(name, &QLineEdit::editingFinished, this, [this, name, &process, &doc] {
         const auto txt = name->text();
-        if(!txt.isEmpty() && txt != process.metadata().getName())
+        if(txt.isEmpty())
+        {
+          name->setText(process.metadata().getName());
+          nameField->refuse(tr("An object always has a name."));
+        }
+        else if(txt != process.metadata().getName())
+        {
+          nameField->accept();
           CommandDispatcher<>{doc.commandStack}.submit<RenameProcess>(process, txt);
+        }
       });
       con(process.metadata(), &score::ModelMetadata::NameChanged, this,
-          [name, showAddress](const QString& n) {
+          [this, name, showAddress](const QString& n) {
+        nameField->accept();
         if(n != name->text())
           name->setText(n);
         showAddress();
       });
       con(process, &ProcessModel::scriptableChanged, this,
           [showAddress](bool) { showAddress(); });
-      // First: what the process is called comes before how it loops
-      loop_lay->insertRow(0, tr("Name"), name);
+      nameField = new Inspector::CheckedField{name};
+      top->rows().addRow(tr("Name"), nameField);
     }
 
     auto& layer_factories = doc.app.interfaces<Process::LayerFactoryList>();
@@ -281,9 +296,6 @@ public:
     {
       if(process.flags() & ProcessFlags::ScriptEditingSupported)
       {
-        if(!loop_lay)
-          initButtonsLayout();
-
         auto uiToggle = new QToolButton{};
         uiToggle->setIcon(makeIcons(
             QStringLiteral(":/icons/console_on.png"),
@@ -320,9 +332,6 @@ public:
 
       if(fact->hasExternalUI(process, doc))
       {
-        if(!loop_lay)
-          initButtonsLayout();
-
         auto uiToggle = new QToolButton{};
         uiToggle->setIcon(makeIcons(
             QStringLiteral(":/icons/new_window_on.png"),
@@ -360,9 +369,6 @@ public:
 
     if(process.flags() & ProcessFlags::ExternalSourceRefreshable)
     {
-      if(!loop_lay)
-        initButtonsLayout();
-
       auto update = new QToolButton{};
       update->setIcon(makeIcons(
           QStringLiteral(":/icons/refresh_on.png"),
@@ -391,8 +397,6 @@ public:
 
     if(process.flags() & ProcessFlags::CanCreateControls)
     {
-      if(!loop_lay)
-        initButtonsLayout();
       auto controlsToggle = new QToolButton{};
       controlsToggle->setIcon(makeIcons(
           QStringLiteral(":/icons/control_record_on.png"),
@@ -417,34 +421,19 @@ public:
     // Custom widget
     // FIXME to be removed, eventually
     if(w)
-      lay->addWidget(w);
+    {
+      // Named after the process, unless the widget says better
+      const auto title = w->windowTitle();
+      auto section = new Inspector::Section{title.isEmpty() ? band->detail() : title};
+      section->setObjectName(QStringLiteral("ProcessSettings"));
+      Inspector::alignForms(*w);
+      section->addWidget(w);
+      contents->addWidget(section);
+    }
 
     // List of ports
-    auto scroll = new QScrollArea{};
-    scroll->setObjectName("PortListWidgetScrollArea");
-    scroll->setFrameShape(QFrame::NoFrame);
-    QSizePolicy sz;
-    sz.setHorizontalPolicy(QSizePolicy::MinimumExpanding);
-    sz.setVerticalPolicy(QSizePolicy::MinimumExpanding);
-    sz.setVerticalStretch(255);
-    scroll->setSizePolicy(sz);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    scroll->setWidgetResizable(true);
-    scroll->setWidget(new PortListWidget{process, doc, this});
-    // While the list scrolls, its bar keeps apart from the fields
-    connect(
-        scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll,
-        [scroll](int min, int max) {
-      if(auto l = scroll->widget() ? scroll->widget()->layout() : nullptr)
-      {
-        QMargins m = l->contentsMargins();
-        m.setRight(max > min ? score::scaledPixels(4) : 0);
-        if(m != l->contentsMargins())
-          l->setContentsMargins(m);
-      }
-    });
-    lay->addWidget(scroll);
+    contents->addWidget(new PortListWidget{process, doc, this});
+    contents->addStretch(1);
   }
 
   ~InspectorWidget()
@@ -463,8 +452,6 @@ QWidget* InspectorWidgetDelegateFactory::wrap(
 {
   auto widg = new InspectorWidget{process, doc, w, parent};
   addButtons(process, doc, widg->m_buttons, widg);
-  if(widg->m_buttons)
-    widg->m_buttons->addStretch(1);
   return widg;
 }
 

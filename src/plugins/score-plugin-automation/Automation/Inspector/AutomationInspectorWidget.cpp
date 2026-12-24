@@ -5,25 +5,21 @@
 
 #include <State/Address.hpp>
 
-#include <Process/Dataflow/AddressAccessorEditWidget.hpp>
-
 #include <Automation/AutomationModel.hpp>
-#include <Automation/Commands/ChangeAddress.hpp>
 #include <Automation/Commands/SetAutomationMax.hpp>
-#include <Inspector/InspectorWidgetBase.hpp>
+#include <Inspector/InspectorLayout.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/path/Path.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SpinBoxes.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <QCheckBox>
-#include <QFormLayout>
 #include <QWidget>
 
 #include <list>
@@ -31,6 +27,13 @@
 
 namespace Automation
 {
+static QString tweenHelp()
+{
+  return QObject::tr(
+      "Tween\nChecked, the automation starts from the current value of the parameter. "
+      "Otherwise it starts from the first point of the curve.");
+}
+
 InspectorWidget::InspectorWidget(
     const ProcessModel& automationModel, const score::DocumentContext& doc,
     QWidget* parent)
@@ -42,29 +45,9 @@ InspectorWidget::InspectorWidget(
   setObjectName("AutomationInspectorWidget");
   setParent(parent);
 
-  auto vlay = new QFormLayout;
-  vlay->setSpacing(2);
-  vlay->setContentsMargins(0, 0, 0, 0);
+  setWindowTitle(tr("Range"));
 
-  // Address
-  m_lineEdit = new Process::AddressAccessorEditWidget{doc, this};
-
-  m_lineEdit->setAddress(process().address());
-  con(process(), &ProcessModel::addressChanged, m_lineEdit,
-      &AddressAccessorEditWidget::setAddress);
-
-  connect(
-      m_lineEdit, &AddressAccessorEditWidget::addressChanged, this,
-      &InspectorWidget::on_addressChange);
-
-  vlay->addRow(tr("Address"), m_lineEdit);
-
-  // Tween
-  m_tween = new QCheckBox{tr("Tween"), this};
-  vlay->addRow(m_tween);
-  m_tween->setChecked(process().tween());
-  con(process(), &ProcessModel::tweenChanged, m_tween, &QCheckBox::setChecked);
-  connect(m_tween, &QCheckBox::toggled, this, &InspectorWidget::on_tweenChanged);
+  auto vlay = new Inspector::Layout{this};
 
   // Min / max
   m_minsb = new score::SpinBox<float>{this};
@@ -72,8 +55,17 @@ InspectorWidget::InspectorWidget(
   m_minsb->setValue(process().min());
   m_maxsb->setValue(process().max());
 
-  vlay->addRow(tr("Min"), m_minsb);
-  vlay->addRow(tr("Max"), m_maxsb);
+  vlay->addRow(tr("Minimum"), m_minsb);
+  vlay->addRow(tr("Maximum"), m_maxsb);
+
+  // Tween
+  m_tween = new QCheckBox;
+  m_tween->setObjectName(QStringLiteral("Tween"));
+  score::setHelp(m_tween, tr("Tween"), tweenHelp());
+  vlay->addRow(tr("Tween"), m_tween, nullptr);
+  m_tween->setChecked(process().tween());
+  con(process(), &ProcessModel::tweenChanged, m_tween, &QCheckBox::setChecked);
+  connect(m_tween, &QCheckBox::toggled, this, &InspectorWidget::on_tweenChanged);
 
   con(process(), &ProcessModel::minChanged, m_minsb, &QDoubleSpinBox::setValue);
   con(process(), &ProcessModel::maxChanged, m_maxsb, &QDoubleSpinBox::setValue);
@@ -84,23 +76,6 @@ InspectorWidget::InspectorWidget(
   connect(
       m_maxsb, &QAbstractSpinBox::editingFinished, this,
       &InspectorWidget::on_maxValueChanged);
-
-  this->setLayout(vlay);
-}
-
-void InspectorWidget::on_addressChange(
-    const Device::FullAddressAccessorSettings& newAddr)
-{
-  // Various checks
-  if(newAddr.address == process().address())
-    return;
-
-  if(newAddr.address.address.path.isEmpty())
-    return;
-
-  auto cmd = new ChangeAddress{process(), newAddr};
-
-  m_dispatcher.submit(cmd);
 }
 
 void InspectorWidget::on_minValueChanged()
@@ -147,39 +122,16 @@ InspectorWidget::InspectorWidget(
   setObjectName("GradientInspectorWidget");
   setParent(parent);
 
-  auto vlay = new QFormLayout;
-  vlay->setSpacing(2);
-  vlay->setContentsMargins(0, 0, 0, 0);
-
-  // Address
-  /*
-  auto port = new PortTooltip{doc, *proc.outlets};
-  vlay->addWidget(port);
-  */
-  /*
-    m_lineEdit = new AddressAccessorEditWidget{
-        doc.plugin<DeviceDocumentPlugin>().explorer(), this};
-
-    m_lineEdit->setAddress(process().address());
-    con(process(), &ProcessModel::addressChanged, m_lineEdit,
-        &AddressAccessorEditWidget::setAddress);
-
-    connect(
-        m_lineEdit, &AddressAccessorEditWidget::addressChanged, this,
-        &InspectorWidget::on_addressChange);
-
-
-    vlay->addRow(tr("Address"), m_lineEdit);
-  */
+  auto vlay = new Inspector::Layout{this};
 
   // Tween
-  m_tween = new QCheckBox{tr("Tween"), this};
-  vlay->addRow(m_tween);
+  m_tween = new QCheckBox;
+  m_tween->setObjectName(QStringLiteral("Tween"));
+  score::setHelp(m_tween, tr("Tween"), Automation::tweenHelp());
+  vlay->addRow(tr("Tween"), m_tween, nullptr);
   m_tween->setChecked(process().tween());
   con(process(), &ProcessModel::tweenChanged, m_tween, &QCheckBox::setChecked);
   connect(m_tween, &QCheckBox::toggled, this, &InspectorWidget::on_tweenChanged);
-
-  this->setLayout(vlay);
 }
 
 void InspectorWidget::on_tweenChanged()

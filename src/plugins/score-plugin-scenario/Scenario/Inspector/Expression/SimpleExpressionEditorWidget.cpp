@@ -9,11 +9,10 @@
 
 #include <Scenario/Inspector/ExpressionValidator.hpp>
 
-#include <Inspector/InspectorSectionWidget.hpp>
-
 #include <score/model/Skin.hpp>
 #include <score/tools/std/Optional.hpp>
 #include <score/widgets/ComboBox.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SignalUtils.hpp>
@@ -21,9 +20,8 @@
 
 #include <ossia/detail/hash_map.hpp>
 
+#include <QHBoxLayout>
 #include <QLineEdit>
-#include <QMenu>
-#include <QPainter>
 #include <QToolButton>
 
 #include <wobjectimpl.h>
@@ -47,40 +45,41 @@ static const auto& ExpressionEditorComparators()
   return map;
 }
 
-class SimpleComboBox : public score::ComboBox
+namespace
+{
+//! An operator, only as wide as it has to be
+class SimpleComboBox final : public score::ComboBox
 {
 public:
-  SimpleComboBox(QWidget* parent)
+  explicit SimpleComboBox(QWidget* parent)
       : score::ComboBox{parent}
   {
-    setMinimumSize(20, 16);
-    setMaximumSize(40, 16);
-    setFont(score::Skin::instance().MonoFontSmall);
+    setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(this, &QComboBox::currentTextChanged, this, [this] { updateGeometry(); });
+  }
 
-    setFrame(false);
-  }
-  void paintEvent(QPaintEvent* ev)
+  // The entry shown, rather than the longest one: the address needs the room
+  QSize sizeHint() const override
   {
-    QPainter p;
-    p.begin(this);
-    QStyleOptionComboBox opt;
-    opt.initFrom(this);
-    // style()->drawPrimitive (QStyle::PE_PanelButtonBevel, &opt, &p, this);
-    // style()->drawPrimitive (QStyle::PE_FrameLineEdit, &opt, &p, this);
-    // style()->drawPrimitive (QStyle::PE_, &opt, &p, this);
-    style()->drawPrimitive(QStyle::PE_PanelButtonCommand, &opt, &p, this);
-    style()->drawItemText(
-        &p, rect(), Qt::AlignCenter, palette(), isEnabled(), currentText());
-    p.end();
+    QSize s = score::ComboBox::sizeHint();
+    int longest = 0;
+    for(int i = 0; i < count(); i++)
+      longest = std::max(longest, fontMetrics().horizontalAdvance(itemText(i)));
+    s.rwidth() += fontMetrics().horizontalAdvance(currentText()) - longest;
+    return s;
   }
+  QSize minimumSizeHint() const override { return sizeHint(); }
 };
+}
 
 SimpleExpressionEditorWidget::SimpleExpressionEditorWidget(
-    const score::DocumentContext& doc, int64_t index, QWidget* parent, QMenu* menu)
+    const score::DocumentContext& doc, int64_t index, QWidget* parent)
     : QWidget(parent)
     , id{index}
 {
   auto mainLay = new score::MarginLess<QHBoxLayout>{this};
+  mainLay->setSpacing(3);
 
   m_binOperator = new SimpleComboBox{this};
 
@@ -90,60 +89,30 @@ SimpleExpressionEditorWidget::SimpleExpressionEditorWidget(
   m_comparator = new SimpleComboBox{this};
   m_value = new QLineEdit{this};
 
-  auto btnWidg = new QWidget{this};
-  auto btnLay = new score::MarginLess<QHBoxLayout>{btnWidg};
-  m_rmBtn = new QToolButton{btnWidg};
-  m_rmBtn->setText(QStringLiteral("-"));
+  m_rmBtn = new QToolButton{this};
+  m_rmBtn->setObjectName(QStringLiteral("RemoveTerm"));
   m_rmBtn->setAutoRaise(true);
-  m_rmBtn->setMaximumSize(30, 30);
-  auto remIcon = makeIcons(
+  m_rmBtn->setAccessibleName(tr("Remove this condition"));
+  score::setHelp(m_rmBtn, tr("Remove this condition"));
+  m_rmBtn->setIcon(makeIcons(
       QStringLiteral(":/icons/condition_remove_on.png"),
       QStringLiteral(":/icons/condition_remove_off.png"),
-      QStringLiteral(":/icons/condition_remove_disabled.png"));
-
-  m_rmBtn->setIcon(remIcon);
-
-  m_addBtn = new QToolButton{btnWidg};
-  m_addBtn->setText(QStringLiteral("+"));
-  m_addBtn->setMaximumSize(30, 30);
-  m_addBtn->setAutoRaise(true);
-  m_addBtn->setVisible(false);
-  auto addIcon = makeIcons(
-      QStringLiteral(":/icons/condition_add_on.png"),
-      QStringLiteral(":/icons/condition_add_off.png"),
-      QStringLiteral(":/icons/condition_add_disabled.png"));
-
-  m_addBtn->setIcon(addIcon);
-
-  m_menuBtn = new Inspector::MenuButton{btnWidg};
-  m_menuBtn->setObjectName(QStringLiteral("SettingsMenu"));
-  m_menuBtn->setMaximumSize(30, 30);
-  connect(
-      m_menuBtn, &QToolButton::clicked, menu, [menu]() { menu->popup(QCursor::pos()); });
-
-  QSizePolicy sp = m_menuBtn->sizePolicy();
-  sp.setRetainSizeWhenHidden(true);
-  m_menuBtn->setSizePolicy(sp);
-  m_menuBtn->setVisible(false);
-
-  btnLay->addWidget(m_rmBtn);
-  btnLay->addWidget(m_addBtn);
-  btnLay->addWidget(m_menuBtn);
+      QStringLiteral(":/icons/condition_remove_disabled.png")));
+  m_rmBtn->setVisible(false);
 
   // Main Layout
 
   mainLay->addWidget(m_ok);
-  mainLay->addWidget(m_binOperator, 0, Qt::AlignHCenter);
+  mainLay->addWidget(m_binOperator);
   mainLay->addWidget(m_address, 10);
-  mainLay->addWidget(m_comparator, 0, Qt::AlignHCenter);
-  mainLay->addWidget(m_value, 2);
+  mainLay->addWidget(m_comparator);
+  mainLay->addWidget(m_value, 3);
 
-  mainLay->addWidget(btnWidg, 0, Qt::AlignRight);
+  mainLay->addWidget(m_rmBtn);
 
   // Connections
 
   connect(m_rmBtn, &QToolButton::clicked, this, [this]() { removeTerm(id); });
-  connect(m_addBtn, &QToolButton::clicked, this, [this]() { addTerm(); });
 
   /// EDIT FINISHED
   connect(m_address, &Process::AddressAccessorEditWidget::addressChanged, this, [&]() {
@@ -183,10 +152,6 @@ SimpleExpressionEditorWidget::SimpleExpressionEditorWidget(
 
   // By default: always true
   m_comparator->setCurrentIndex(lst.size() - 2);
-
-  QSizePolicy sp_retain = m_binOperator->sizePolicy();
-  sp_retain.setRetainSizeWhenHidden(true);
-  m_binOperator->setSizePolicy(sp_retain);
 
   if(id == 0)
   {
@@ -379,6 +344,10 @@ void SimpleExpressionEditorWidget::on_comparatorChanged(int i)
       m_value->setVisible(false);
       break;
   }
+  // Without an address the operator is the whole condition
+  m_comparator->setSizePolicy(
+      m_address->isVisibleTo(this) ? QSizePolicy::Fixed : QSizePolicy::Expanding,
+      QSizePolicy::Fixed);
 }
 
 QString SimpleExpressionEditorWidget::currentRelation()
@@ -422,20 +391,4 @@ void SimpleExpressionEditorWidget::enableRemoveButton(bool b)
 {
   m_rmBtn->setVisible(b);
 }
-
-void SimpleExpressionEditorWidget::enableAddButton(bool b)
-{
-  m_addBtn->setVisible(b);
-
-  QSizePolicy sp = m_menuBtn->sizePolicy();
-  sp.setRetainSizeWhenHidden(!b);
-  m_menuBtn->setSizePolicy(sp);
-}
-
-void SimpleExpressionEditorWidget::enableMenuButton(bool b)
-{
-  m_menuBtn->setVisible(b);
-  m_menuBtn->setEnabled(b);
-}
-
 }

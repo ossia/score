@@ -5,13 +5,16 @@
 #include <Media/Step/Commands.hpp>
 #include <Media/Step/Model.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/SignalUtils.hpp>
 
-#include <QFormLayout>
 #include <QSpinBox>
+
+#include <cmath>
 
 namespace Media
 {
@@ -35,7 +38,8 @@ public:
     m_min.setValue(obj.min());
     m_max.setValue(obj.max());
 
-    auto lay = new QFormLayout{this};
+    setWindowTitle(tr("Steps"));
+    auto lay = new Inspector::Layout{this};
 
     con(process(), &Model::stepCountChanged, this,
         [&] { m_count.setValue(obj.stepCount()); });
@@ -43,14 +47,20 @@ public:
     con(process(), &Model::maxChanged, this, [&] { m_max.setValue(obj.max()); });
 
     con(m_count, &QSpinBox::editingFinished, this, [&]() {
+      if(m_count.value() == int(obj.stepCount()))
+        return;
       m_dispatcher.submit<SetStepCount>(obj, m_count.value());
       m_dispatcher.commit();
     });
     con(m_min, &QDoubleSpinBox::editingFinished, this, [&]() {
+      if(!edited(m_min, obj.min()))
+        return;
       m_dispatcher.submit<SetMin>(obj, m_min.value());
       m_dispatcher.commit();
     });
     con(m_max, &QDoubleSpinBox::editingFinished, this, [&]() {
+      if(!edited(m_max, obj.max()))
+        return;
       m_dispatcher.submit<SetMax>(obj, m_max.value());
       m_dispatcher.commit();
     });
@@ -59,11 +69,17 @@ public:
     con(process(), &Model::currentSequenceChanged, this,
         [&] { m_count.setValue(obj.stepCount()); });
     lay->addRow(tr("Count"), &m_count);
-    lay->addRow(tr("Min"), &m_min);
-    lay->addRow(tr("Max"), &m_max);
+    lay->addRow(tr("Minimum"), &m_min);
+    lay->addRow(tr("Maximum"), &m_max);
   }
 
 private:
+  //! Whether the field shows something else than `value`, which it rounds
+  static bool edited(const QDoubleSpinBox& box, double value) noexcept
+  {
+    return std::abs(box.value() - value) > 0.5 * std::pow(10., -box.decimals());
+  }
+
   OngoingCommandDispatcher& m_dispatcher;
 
   QSpinBox m_count;

@@ -21,6 +21,7 @@ PdWidget::PdWidget(
     , m_lay{}
     , m_portwidg{}
     , m_sublay{&m_portwidg}
+    , m_ledit{&m_portwidg}
     , m_audioIn{&m_portwidg}
     , m_audioOut{&m_portwidg}
     , m_midiIn{&m_portwidg}
@@ -31,16 +32,22 @@ PdWidget::PdWidget(
 
   this->setLayout(&m_lay);
   m_lay.addWidget(&m_portwidg);
-  m_lay.addWidget(&m_ledit);
   m_ledit.setText(proc.script());
   m_lay.addStretch(1);
 
-  m_sublay.addRow("Audio input channels", &m_audioIn);
-  m_sublay.addRow("Audio output channels", &m_audioOut);
-  m_sublay.addRow("Midi in", &m_midiIn);
-  m_sublay.addRow("Midi out", &m_midiOut);
+  m_audioIn.setToolTip(tr("Audio input channels"));
+  m_audioOut.setToolTip(tr("Audio output channels"));
+  m_sublay.addRow(tr("Patch"), &m_ledit);
+  m_sublay.addRow(tr("Audio in"), &m_audioIn);
+  m_sublay.addRow(tr("Audio out"), &m_audioOut);
+  m_sublay.addRow(tr("MIDI in"), &m_midiIn);
+  m_sublay.addRow(tr("MIDI out"), &m_midiOut);
 
   con(m_ledit, &QLineEdit::editingFinished, this, [&] {
+    // The field shows a script of several lines on one: its text says nothing
+    // about whether it was edited
+    if(!m_ledit.isModified())
+      return;
     CommandDispatcher<> cmd{context.commandStack};
     cmd.submit<EditPdPath>(proc, m_ledit.text(), context);
   });

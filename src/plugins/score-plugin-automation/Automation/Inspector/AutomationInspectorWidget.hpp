@@ -46,12 +46,10 @@ public:
       QWidget* parent);
 
 private:
-  void on_addressChange(const Device::FullAddressAccessorSettings& newText);
   void on_minValueChanged();
   void on_maxValueChanged();
   void on_tweenChanged();
 
-  Process::AddressAccessorEditWidget* m_lineEdit{};
   QCheckBox* m_tween{};
   QDoubleSpinBox *m_minsb{}, *m_maxsb{};
 

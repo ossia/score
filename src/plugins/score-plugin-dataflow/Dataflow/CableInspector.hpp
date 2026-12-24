@@ -5,18 +5,18 @@
 #include <score/plugins/Interface.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 
-#include <QComboBox>
+#include <Process/Dataflow/Cable.hpp>
 
-namespace Process
-{
-class Cable;
-}
+class QComboBox;
+class QLabel;
 namespace Dataflow
 {
 class CableWidget final : public Inspector::InspectorWidgetBase
 {
-  QComboBox m_cableType;
-  QWidget m_portList;
+  void showType(Process::CableType type);
+
+  QComboBox* m_cableType{};
+  QLabel* m_hint{};
   score::SelectionDispatcher m_selectionDispatcher;
 
 public:

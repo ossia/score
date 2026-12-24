@@ -4,18 +4,12 @@
 
 #include <Inspector/InspectorWidgetBase.hpp>
 
-#include <score/widgets/MarginLess.hpp>
-
-#include <QHBoxLayout>
-
 #include <vector>
 
 namespace Inspector
 {
 class InspectorSectionWidget;
 }
-class QCheckBox;
-class QLabel;
 class QToolButton;
 namespace Scenario
 {
@@ -37,15 +31,12 @@ public:
 
 private:
   void updateDisplayedValues();
-  void on_dateChanged(const TimeVal&);
 
   const TimeSyncModel& m_model;
 
   MetadataWidget* m_metadata{};
-  QLabel* m_date{};
   QToolButton* m_autotrigger{};
   QToolButton* m_isStart{};
   TriggerInspectorWidget* m_trigwidg{};
-  score::MarginLess<QHBoxLayout> m_btnLayout;
 };
 }

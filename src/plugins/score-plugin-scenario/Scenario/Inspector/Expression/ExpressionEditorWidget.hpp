@@ -3,6 +3,7 @@
 
 #include <Scenario/Inspector/ExpressionValidator.hpp>
 
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 
@@ -22,6 +23,7 @@ struct DocumentContext;
 
 class QVBoxLayout;
 class QMenu;
+class QToolButton;
 
 namespace Scenario
 {
@@ -38,6 +40,10 @@ public:
   State::Expression expression();
   void setExpression(State::Expression e);
   void setMenu(QMenu* btn);
+
+  //! The buttons that add a condition and open the menu, for the header of the
+  //! section the expression is in
+  QWidget* makeHeaderButtons(QWidget* parent);
 
   void addNewTerm();
   void addNewTermAndFinish();
@@ -56,6 +62,7 @@ private:
   QString currentExpr();
   void removeTerm(int index);
   void removeTermAndFinish(int index);
+  void updateButtons();
 
   const score::DocumentContext& m_context;
   std::vector<SimpleExpressionEditorWidget*> m_relations;
@@ -63,6 +70,7 @@ private:
   QVBoxLayout* m_mainLayout{};
 
   QMenu* m_menu{};
+  QPointer<QToolButton> m_add;
 
   QString m_expression{};
 };

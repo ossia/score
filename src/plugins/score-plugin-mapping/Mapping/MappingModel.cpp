@@ -11,6 +11,7 @@
 #include <Curve/Segment/CurveSegmentModel.hpp>
 #include <Curve/Segment/Power/PowerSegment.hpp>
 
+#include <Mapping/Commands/ChangeAddresses.hpp>
 #include <Mapping/MappingProcessMetadata.hpp>
 
 #include <score/document/DocumentInterface.hpp>
@@ -101,6 +102,18 @@ QString ProcessModel::prettyValue(double x, double y) const noexcept
   return QString::number((x * (sourceMax() - sourceMin()) - sourceMin()), 'f', 3)
          + " -> "
          + QString::number((y * (targetMax() - targetMin()) - targetMin()), 'f', 3);
+}
+
+score::Command* ProcessModel::changePortAddress(
+    const Process::Port& port, const Device::FullAddressAccessorSettings& address) const
+{
+  if(address.address.address.path.isEmpty())
+    return nullptr;
+  if(&port == inlet.get())
+    return new ChangeSourceAddress{*this, address};
+  if(&port == outlet.get())
+    return new ChangeTargetAddress{*this, address};
+  return nullptr;
 }
 
 TimeVal ProcessModel::contentDuration() const noexcept

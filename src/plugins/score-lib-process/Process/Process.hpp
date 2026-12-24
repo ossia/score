@@ -40,6 +40,10 @@ namespace score
 class Command;
 struct DocumentContext;
 }
+namespace Device
+{
+struct FullAddressAccessorSettings;
+}
 namespace Process
 {
 //! Whether a node item shows its contents, and whether that was decided by the
@@ -209,6 +213,13 @@ public:
    */
   virtual score::Command*
   refreshFromExternalSource(const score::DocumentContext& ctx) const;
+
+  /** The command for an address given to one of the ports, when the process
+   * takes more from it than the address, such as its range. Null otherwise.
+   */
+  virtual score::Command* changePortAddress(
+      const Process::Port& port,
+      const Device::FullAddressAccessorSettings& address) const;
 
   void externalSourceOutOfDateChanged(bool v)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, externalSourceOutOfDateChanged, v)

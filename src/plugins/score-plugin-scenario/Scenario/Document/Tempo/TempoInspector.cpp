@@ -9,6 +9,9 @@
 #include <score/widgets/SignalUtils.hpp>
 
 #include <QDoubleSpinBox>
+#include <QSignalBlocker>
+
+#include <cmath>
 
 namespace Scenario
 {
@@ -59,7 +62,20 @@ TempoPointInspectorWidget::TempoPointInspectorWidget(
       m_YBox, SignalUtils::QDoubleSpinBox_valueChanged_double(), this,
       &TempoPointInspectorWidget::on_editFinished);
 
-  m_layout->addRow("Value", m_YBox);
+  m_layout->addRow(tr("Value"), m_YBox);
+}
+
+void TempoPointInspectorWidget::updateDisplayedValues()
+{
+  Curve::PointInspectorWidget::updateDisplayedValues();
+  if(!m_model)
+    return;
+  // Leaves the text alone while the value it stands for is being typed
+  const double value = m_model->pos().y() * m_yFactor + m_Ymin;
+  if(std::abs(m_YBox->value() - value) <= 0.5 * std::pow(10., -m_YBox->decimals()))
+    return;
+  const QSignalBlocker block{m_YBox};
+  m_YBox->setValue(value);
 }
 
 void TempoPointInspectorWidget::on_pointChanged(double d)
@@ -67,7 +83,7 @@ void TempoPointInspectorWidget::on_pointChanged(double d)
   if(!m_model)
     return;
   auto& model = *m_model;
-  Curve::Point pos{m_XBox->value() / m_xFactor, (m_YBox->value() - m_Ymin) / m_yFactor};
+  Curve::Point pos{model.pos().x(), (m_YBox->value() - m_Ymin) / m_yFactor};
   m_dispatcher.submit<Curve::MovePoint>(
       *safe_cast<Curve::Model*>(model.parent()), model.id(), pos);
 }

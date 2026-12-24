@@ -4,7 +4,6 @@
 
 #include <score_lib_process_export.h>
 
-class QLabel;
 namespace score
 {
 class ArrowButton;
@@ -13,6 +12,7 @@ class ArrowButton;
 namespace Inspector
 {
 class Layout;
+class Section;
 }
 namespace Process
 {
@@ -61,7 +61,7 @@ struct SCORE_LIB_PROCESS_EXPORT AddressStatus
 class SCORE_LIB_PROCESS_EXPORT PortWidgetSetup final
 {
 public:
-  //! A collapsible group of rows shown under a port
+  //! The details of a port, shown under its row while its button is down
   struct SCORE_LIB_PROCESS_EXPORT Drawer
   {
     QWidget* widget{};
@@ -69,15 +69,18 @@ public:
     score::ArrowButton* button{};
 
     void setOpen(bool open) const;
+
+    //! Open while the port has cables: at once, or when it gets its first one
+    void openWithCables(const Process::Port& port) const;
   };
 
   /**
-   * @brief Adds the row of a port: its name, then `main` (the address picker,
-   * a control...).
+   * @brief Adds the row of a port: its name, the button of its details, then
+   * `main` (the address picker, a control...).
    *
-   * The drawer it returns is not added: the caller fills its layout, ending
-   * with makeCablesWidget so that the cables of the port are listed inside it,
-   * and adds its widget where the settings go.
+   * The drawer it returns is not added: the caller fills its layout, with
+   * addCablesRow for the cables of the port, and adds its widget where the
+   * settings go.
    */
   static Drawer setupWithDrawer(
       const Process::Port& port, QWidget* main, const score::DocumentContext& ctx,
@@ -91,6 +94,11 @@ public:
   //! The cables of a port, each with a link to the other end; hidden without cables.
   static QWidget* makeCablesWidget(
       const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent);
+
+  //! The row of the cables of a port, among its details
+  static void addCablesRow(
+      const Process::Port& port, const score::DocumentContext& ctx,
+      Inspector::Layout& lay, QWidget* parent);
 
   //! `address_widget` followed by an indicator shown when AddressStatus says
   //! the cables bypass the address.
@@ -113,27 +121,18 @@ public:
   static void setupInLayout(
       const Process::Port& port, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
+  //! The row of a control, with its address, cables and scripting name in the
+  //! details
   static void setupControl(
-      const Process::ControlInlet& inlet, QWidget* inlet_widget,
-      const score::DocumentContext& ctx, Inspector::Layout& lay, QWidget* parent);
-  static void setupControl(
-      const Process::ControlOutlet& inlet, QWidget* inlet_widget,
-      const score::DocumentContext& ctx, Inspector::Layout& lay, QWidget* parent);
+      const Process::Port& port, QWidget* control, const score::DocumentContext& ctx,
+      Inspector::Layout& lay, QWidget* parent);
 
   static QWidget* makeAddressWidget(
       const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent);
 
-  //! A checkbox and the scripting name under which the port is published.
+  //! A whole row: a check box and the scripting name of the port.
   static QWidget* makeScriptableWidget(
       const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent);
-
-private:
-  static QLabel* setupImpl(
-      const QString& txt, const Port& port, const score::DocumentContext& ctx,
-      Inspector::Layout& lay, QWidget* parent, bool withCables);
-  static void setupControlImpl(
-      const Process::Port& port, QWidget* inlet_widget,
-      const score::DocumentContext& ctx, Inspector::Layout& lay, QWidget* parent);
 };
 /**
  * @brief Show the list of ports / addresses
@@ -152,7 +151,7 @@ public:
 private:
   const Process::ProcessModel& m_process;
   const score::DocumentContext& m_ctx;
-  std::vector<QWidget*> m_inlets;
-  std::vector<QWidget*> m_outlets;
+  Inspector::Section* m_inputs{};
+  Inspector::Section* m_outputs{};
 };
 }

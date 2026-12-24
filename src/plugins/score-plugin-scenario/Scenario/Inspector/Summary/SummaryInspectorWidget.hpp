@@ -3,23 +3,34 @@
 
 #include <ossia/detail/hash_map.hpp>
 
-#include <list>
+#include <QPointer>
+
 #include <vector>
 #include <verdigris>
 
+namespace score
+{
+class QuantificationWidget;
+}
+class QCheckBox;
+class QLabel;
 namespace Inspector
 {
-class InspectorSectionWidget;
+class CheckedField;
+class Section;
 }
 namespace Scenario
 {
-class TimeSyncSummaryWidget;
-class EventSummaryWidget;
-class IntervalSummaryWidget;
+class ColorButton;
+class SharedTime;
 class IntervalModel;
 class TimeSyncModel;
 class EventModel;
-class StateModel;
+
+/**
+ * @brief Several objects: what the intervals among them share, which can be
+ * edited for all at once, and the list of the objects.
+ */
 class SummaryInspectorWidget final : public Inspector::InspectorWidgetBase
 {
   W_OBJECT(SummaryInspectorWidget)
@@ -29,20 +40,44 @@ public:
       const ossia::hash_set<const IntervalModel*>& intervals,
       const ossia::hash_set<const TimeSyncModel*>& timesyncs,
       const ossia::hash_set<const EventModel*>& events,
-      const ossia::hash_set<const StateModel*>& states,
-      const score::DocumentContext& context, QWidget* parent = nullptr);
+      std::size_t selected, const score::DocumentContext& context,
+      QWidget* parent = nullptr);
   ~SummaryInspectorWidget() override;
 
   void update(const QList<const IdentifiedObjectAbstract*>&);
 
 private:
-  std::vector<QWidget*> m_properties;
-  Inspector::InspectorSectionWidget* m_itvSection{};
-  Inspector::InspectorSectionWidget* m_syncSection{};
-  Inspector::InspectorSectionWidget* m_evSection{};
+  //! `selected`: how many objects, without the event and the sync of a state
+  void show(
+      std::vector<const IntervalModel*> intervals,
+      std::vector<const TimeSyncModel*> syncs, std::vector<const EventModel*> events,
+      std::size_t selected);
 
-  std::vector<IntervalSummaryWidget*> m_itvs;
-  std::vector<EventSummaryWidget*> m_evs;
-  std::vector<TimeSyncSummaryWidget*> m_syncs;
+  //! What was refused no longer matters
+  void modelChanged();
+
+  //! Reads the shared properties again, once per turn of the event loop
+  void schedule();
+  void refresh();
+
+  //! The command of each interval, all of them undone together
+  template <typename F>
+  void edit(F&& makeCommand);
+
+  //! Those that have a duration of their own: not the direct transitions
+  std::vector<QPointer<const IntervalModel>> m_intervals;
+
+  ColorButton* m_color{};
+  QLabel* m_colorText{};
+  SharedTime* m_duration{};
+  SharedTime* m_min{};
+  SharedTime* m_max{};
+  Inspector::CheckedField* m_durationField{};
+  Inspector::CheckedField* m_minField{};
+  Inspector::CheckedField* m_maxField{};
+  QCheckBox* m_hasMin{};
+  QCheckBox* m_hasMax{};
+  score::QuantificationWidget* m_quantization{};
+  bool m_pending{};
 };
 }

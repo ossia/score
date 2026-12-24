@@ -5,7 +5,11 @@
 #include <score/plugins/UuidKey.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 
+#include <QPointer>
+
 #include <list>
+
+class QToolButton;
 
 namespace Scenario
 {
@@ -19,11 +23,18 @@ public:
 private:
   void splitFromEvent();
   void splitFromNode();
-  void updateDisplayedValues();
+  //! Shows the trigger and the condition around the state, and follows them
+  void watchParents();
+  void setTrigger(bool enabled);
+  void setCondition(bool enabled);
 
   const StateModel& m_model;
   const score::DocumentContext& m_context;
   CommandDispatcher<> m_commandDispatcher;
-  score::MarginLess<QHBoxLayout> m_btnLayout;
+  QToolButton* m_splitEvent{};
+  QToolButton* m_trigger{};
+  QToolButton* m_condition{};
+  //! Receives the changes of the current event and sync of the state
+  QObject* m_parents{};
 };
 }

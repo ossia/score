@@ -16,7 +16,7 @@
 #include <Scenario/Inspector/Interval/IntervalInspectorWidget.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
 
-#include <Inspector/InspectorSectionWidget.hpp>
+#include <Inspector/InspectorLayout.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -27,8 +27,8 @@
 #include <score/model/path/PathSerialization.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/std/Optional.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
-#include <score/widgets/TextLabel.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
 #include <core/document/Document.hpp>
@@ -38,7 +38,7 @@
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QGridLayout>
-#include <QLabel>
+#include <QLineEdit>
 #include <QStackedWidget>
 #include <QString>
 #include <QWidget>
@@ -104,7 +104,7 @@ class EditionGrid : public QWidget
 {
 public:
   EditionGrid(
-      const IntervalModel& m, const score::DocumentContext& fac, QFormLayout& lay,
+      const IntervalModel& m, const score::DocumentContext& fac, Inspector::Layout& lay,
       const Scenario::EditionSettings& set)
       : m_model{m}
       , m_form{lay}
@@ -116,8 +116,13 @@ public:
   {
     using namespace score;
     auto editableGrid = &lay;
-    editableGrid->setLabelAlignment(Qt::AlignRight);
-    editableGrid->setFormAlignment(Qt::AlignRight);
+
+    m_startSpin = new TimeSpinBox{this};
+    m_startSpin->setEnabled(false);
+    m_startSpin->setTime(m.date());
+    con(m, &IntervalModel::dateChanged, m_startSpin,
+        [s = m_startSpin](const TimeVal& t) { s->setTime(t); });
+    editableGrid->addRow(tr("Start"), m_startSpin);
 
     // SPINBOXES
     m_minSpin = new TimeSpinBox{this};
@@ -129,8 +134,8 @@ public:
     m_valueSpin->setTime(m_dur.defaultDuration());
 
     // CHECKBOXES
-    m_minNonNullBox = new QCheckBox{tr("Min")};
-    m_maxFiniteBox = new QCheckBox{tr("Max")};
+    m_minNonNullBox = new QCheckBox;
+    m_maxFiniteBox = new QCheckBox;
 
     m_minNonNullBox->setChecked(!m_dur.isMinNull());
     m_maxFiniteBox->setChecked(!m_dur.isMaxInfinite());
@@ -142,30 +147,45 @@ public:
         m_maxFiniteBox, &QCheckBox::toggled, this, &EditionGrid::on_maxFiniteToggled);
 
     // DISPLAY
-    m_minNull = new TextLabel{tr("Null")};
-    m_minNull->hide();
-    m_maxInfinity = new TextLabel{tr("Infinity")};
-    m_maxInfinity->hide();
+    auto noValue = [](const QString& text) {
+      auto l = new QLineEdit;
+      l->setPlaceholderText(text);
+      l->setEnabled(false);
+      return l;
+    };
+    m_minNull = noValue(tr("None"));
+    m_maxInfinity = noValue(tr("No limit"));
 
-    editableGrid->addRow(tr("Duration"), m_valueSpin);
+    score::setHelp(
+        m_valueSpin, tr("Duration"),
+        tr("Duration\nThe duration of the interval, as written in the score."));
+    score::setHelp(
+        m_minSpin, tr("Minimum"),
+        tr("Minimum\nThe trigger at the end of the interval is not evaluated before "
+           "this duration."));
+    score::setHelp(
+        m_maxSpin, tr("Maximum"),
+        tr("Maximum\nThe trigger at the end of the interval happens on its own after "
+           "this duration."));
+    score::setHelp(m_minNonNullBox, tr("Minimum"), tr("Have a minimum duration"));
+    score::setHelp(m_maxFiniteBox, tr("Maximum"), tr("Have a maximum duration"));
+
+    m_valueField = new Inspector::CheckedField{m_valueSpin};
+    editableGrid->addRow(tr("Duration"), m_valueField);
 
     auto minstack = m_minStack = new QStackedWidget;
-    minstack->setSizePolicy(
-        QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
     minstack->addWidget(m_minNull);
     minstack->addWidget(m_minSpin);
-    auto minboxwidg = new QWidget;
-    auto minboxlay = new score::MarginLess<QHBoxLayout>{minboxwidg};
-    minboxlay->addWidget(m_minNonNullBox);
-    editableGrid->addRow(minboxwidg, minstack);
+    minstack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_minField = new Inspector::CheckedField{minstack};
+    editableGrid->addRow(tr("Minimum"), m_minNonNullBox, m_minField);
 
     auto maxstack = m_maxStack = new QStackedWidget;
     maxstack->addWidget(m_maxInfinity);
     maxstack->addWidget(m_maxSpin);
-    auto maxboxwidg = new QWidget;
-    auto maxboxlay = new score::MarginLess<QHBoxLayout>{maxboxwidg};
-    maxboxlay->addWidget(m_maxFiniteBox);
-    editableGrid->addRow(maxboxwidg, maxstack);
+    maxstack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_maxField = new Inspector::CheckedField{maxstack};
+    editableGrid->addRow(tr("Maximum"), m_maxFiniteBox, m_maxField);
 
     connect(
         m_valueSpin, &TimeSpinBox::editingFinished, this,
@@ -184,8 +204,6 @@ public:
         &EditionGrid::on_modelMinNullChanged);
     con(m_dur, &IntervalDurations::maxInfiniteChanged, this,
         &EditionGrid::on_modelMaxInfiniteChanged);
-    minstack->setCurrentIndex(m_model.duration.isMinNull() ? 0 : 1);
-    maxstack->setCurrentIndex(m_model.duration.isMaxInfinite() ? 0 : 1);
     on_modelRigidityChanged(m_model.duration.isRigid());
 
     // We disable changing duration for the full view unless
@@ -226,8 +244,8 @@ public:
   //! A rigid interval has no Min and Max: their rows go, spacing included
   void on_modelRigidityChanged(bool b)
   {
-    m_form.setRowVisible(m_minStack, !b);
-    m_form.setRowVisible(m_maxStack, !b);
+    m_form.setRowVisible(m_minField, !b);
+    m_form.setRowVisible(m_maxField, !b);
     if(!b)
     {
       on_modelMinNullChanged(m_dur.isMinNull());
@@ -237,26 +255,29 @@ public:
 
   void on_modelMinNullChanged(bool b)
   {
-    m_minNull->setVisible(b);
+    m_minField->accept();
     {
       QSignalBlocker block{m_minNonNullBox};
       m_minNonNullBox->setChecked(!b);
     }
-    m_minSpin->setVisible(!b);
+    m_minStack->setCurrentIndex(b ? 0 : 1);
   }
 
   void on_modelMaxInfiniteChanged(bool b)
   {
-    m_maxInfinity->setVisible(b);
+    m_maxField->accept();
     {
       QSignalBlocker block{m_maxFiniteBox};
       m_maxFiniteBox->setChecked(!b);
     }
-    m_maxSpin->setVisible(!b);
+    m_maxStack->setCurrentIndex(b ? 0 : 1);
   }
 
   void on_modelDefaultDurationChanged(const TimeVal& dur)
   {
+    m_valueField->accept();
+    m_minField->accept();
+    m_maxField->accept();
     if(dur == m_valueSpin->time())
       return;
 
@@ -265,6 +286,7 @@ public:
 
   void on_modelMinDurationChanged(const TimeVal& dur)
   {
+    m_minField->accept();
     if(dur == m_minSpin->time())
       return;
 
@@ -274,6 +296,7 @@ public:
 
   void on_modelMaxDurationChanged(const TimeVal& dur)
   {
+    m_maxField->accept();
     if(dur == m_maxSpin->time())
       return;
 
@@ -283,30 +306,54 @@ public:
 
   void on_durationsChanged()
   {
-    if(m_dur.defaultDuration() != m_valueSpin->time())
+    // Each reads what it was given before a command changes the fields
+    const auto value = m_valueSpin->time();
+    const auto min = m_minSpin->time();
+    const auto max = m_maxSpin->time();
+    if(m_dur.defaultDuration() != value)
     {
-      defaultDurationSpinboxChanged(m_valueSpin->time());
+      defaultDurationSpinboxChanged(value);
       if(m_resizeCommand)
         m_dispatcher.stack().push(m_resizeCommand);
       m_resizeCommand = nullptr;
+      check(
+          *m_valueField, m_dur.defaultDuration() == value,
+          tr("Limited by the objects around it."));
+    }
+    else if(m_dur.minDuration() != min)
+    {
+      minDurationSpinboxChanged(min);
+      m_dispatcher.commit();
+      check(
+          *m_minField, m_dur.minDuration() == min,
+          tr("Refused: longer than the duration."));
+    }
+    else if(m_dur.maxDuration() != max)
+    {
+      maxDurationSpinboxChanged(max);
+      m_dispatcher.commit();
+      check(
+          *m_maxField, m_dur.maxDuration() == max,
+          tr("Refused: shorter than the duration."));
     }
 
-    if(m_dur.minDuration() != m_minSpin->time())
-    {
-      minDurationSpinboxChanged(m_minSpin->time());
-      m_dispatcher.commit();
-    }
-    if(m_dur.maxDuration() != m_maxSpin->time())
-    {
-      maxDurationSpinboxChanged(m_maxSpin->time());
-      m_dispatcher.commit();
-    }
+    // What the interval did not take, such as a minimum above its duration
+    m_valueSpin->setTime(m_dur.defaultDuration());
+    m_minSpin->setTime(m_dur.minDuration());
+    m_maxSpin->setTime(m_dur.maxDuration());
+  }
+
+  static void check(Inspector::CheckedField& field, bool accepted, const QString& reason)
+  {
+    if(accepted)
+      field.accept();
+    else
+      field.refuse(reason);
   }
 
   void on_minNonNullToggled(bool val)
   {
-    m_minSpin->setVisible(val);
-    m_minNull->setVisible(!val);
+    m_minStack->setCurrentIndex(val ? 1 : 0);
 
     m_min = !val ? m_dur.minDuration() : m_min;
 
@@ -317,8 +364,7 @@ public:
 
   void on_maxFiniteToggled(bool val)
   {
-    m_maxSpin->setVisible(val);
-    m_maxInfinity->setVisible(!val);
+    m_maxStack->setCurrentIndex(val ? 1 : 0);
 
     m_max = !val ? m_dur.maxDuration() : m_dur.defaultDuration() * 1.2;
 
@@ -346,24 +392,28 @@ public:
   }
 
   const IntervalModel& m_model;
-  QFormLayout& m_form;
+  Inspector::Layout& m_form;
   const IntervalDurations& m_dur;
   const Scenario::EditionSettings& m_editionSettings;
   IntervalResizer* m_moveFactory{};
   score::Command* m_resizeCommand{};
 
+  score::TimeSpinBox* m_startSpin{};
   score::TimeSpinBox* m_valueSpin{};
+  Inspector::CheckedField* m_valueField{};
 
   QCheckBox* m_minNonNullBox{};
-  QLabel* m_minNull{};
+  QLineEdit* m_minNull{};
   score::TimeSpinBox* m_minSpin{};
 
   QCheckBox* m_maxFiniteBox{};
-  QLabel* m_maxInfinity{};
+  QLineEdit* m_maxInfinity{};
   score::TimeSpinBox* m_maxSpin{};
 
   QStackedWidget* m_minStack{};
+  Inspector::CheckedField* m_minField{};
   QStackedWidget* m_maxStack{};
+  Inspector::CheckedField* m_maxField{};
 
   TimeVal m_max;
   TimeVal m_min;
@@ -440,7 +490,7 @@ private:
 };
 */
 DurationWidget::DurationWidget(
-    const Scenario::EditionSettings& set, QFormLayout& lay,
+    const Scenario::EditionSettings& set, Inspector::Layout& lay,
     IntervalInspectorWidget* parent)
     : QWidget{parent}
     , m_editingWidget{new EditionGrid{parent->model(), parent->context(), lay, set}}
@@ -456,10 +506,8 @@ DurationWidget::DurationWidget(
   auto& dur = model.duration;
 
   // CONNECTIONS FROM MODEL
-  // TODO these need to be updated when the default duration changes
-  con(dur, &IntervalDurations::defaultDurationChanged, this, [](const TimeVal& t) {
-
-  });
+  con(dur, &IntervalDurations::defaultDurationChanged, this,
+      [this](const TimeVal& t) { m_editingWidget->on_modelDefaultDurationChanged(t); });
   con(dur, &IntervalDurations::minDurationChanged, this, [this](auto v) {
     // m_playingWidget->on_modelMinDurationChanged(v);
     m_editingWidget->on_modelMinDurationChanged(v);

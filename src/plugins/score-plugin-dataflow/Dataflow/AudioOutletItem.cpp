@@ -20,6 +20,7 @@
 #include <score/graphics/widgets/QGraphicsCheckBox.hpp>
 #include <score/graphics/widgets/QGraphicsSlider.hpp>
 #include <score/model/Skin.hpp>
+#include <score/tools/GainScale.hpp>
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -28,6 +29,10 @@
 #include <score/widgets/TextLabel.hpp>
 
 #include <QCheckBox>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QShortcut>
+#include <QToolTip>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QGraphicsScene>
@@ -35,6 +40,8 @@
 #include <QPainter>
 #include <QSpinBox>
 #include <QToolButton>
+
+#include <utility>
 
 namespace Dataflow
 {
@@ -245,21 +252,125 @@ private:
   bool m_pending{};
 };
 
+namespace
+{
+//! The gain of an output in decibels: a right click types it
+class GainSlider final : public score::DoubleSlider
+{
+public:
+  explicit GainSlider(QWidget* parent)
+      : score::DoubleSlider{Qt::Horizontal, parent}
+  {
+    setRange(0., 1., scale.unityPosition());
+  }
+
+  void setGain(double gain)
+  {
+    m_gain = gain;
+    const QSignalBlocker block{this};
+    setValue(scale.gainToPosition(gain));
+  }
+
+  static constexpr score::GainScale scale{};
+
+private:
+  void mouseReleaseEvent(QMouseEvent* event) override
+  {
+    score::DoubleSlider::mouseReleaseEvent(event);
+    // A click without a drag moves the mark only
+    setGain(m_gain);
+  }
+
+  void paintEvent(QPaintEvent*) override
+  {
+    paintWithText(score::gainToText(m_gain));
+
+    auto& skin = score::Skin::instance();
+    QPainter p{this};
+    p.setFont(skin.SliderFont);
+    p.setPen(palette().color(QPalette::PlaceholderText));
+    p.drawText(
+        rect().adjusted(0, 0, -score::scaledPixels(6), 0),
+        Qt::AlignRight | Qt::AlignVCenter, QObject::tr("gain"));
+  }
+
+  void createPopup(QPoint pos) override
+  {
+    auto edit = new QLineEdit{score::gainToText(m_gain), this};
+    edit->setObjectName(QStringLiteral("GainEdit"));
+    edit->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
+    edit->setAttribute(Qt::WA_DeleteOnClose);
+    edit->selectAll();
+    // Enter then the loss of the focus both finish the edit: one command
+    connect(edit, &QLineEdit::editingFinished, this, [this, edit, done = false]() mutable {
+      if(done)
+        return;
+      const auto gain = score::gainFromText(edit->text());
+      if(edit->isModified() && !gain && edit->hasFocus())
+      {
+        // Enter on something that is not a gain: left to correct
+        edit->selectAll();
+        QToolTip::showText(
+            edit->mapToGlobal(QPoint{0, edit->height()}),
+            QObject::tr("Not a gain in decibels"), edit);
+        return;
+      }
+      done = true;
+      if(edit->isModified() && gain
+         && edit->text() != score::gainToText(m_gain))
+      {
+        sliderMoved(scale.gainToPosition(*gain));
+        sliderReleased();
+      }
+      edit->close();
+    });
+    auto cancel = new QShortcut{QKeySequence{Qt::Key_Escape}, edit};
+    connect(cancel, &QShortcut::activated, edit, [edit] {
+      edit->setModified(false);
+      edit->close();
+    });
+    edit->show();
+    score::placeEditor(*edit, *this, pos, Qt::Horizontal);
+    QTimer::singleShot(5, edit, [edit] { edit->setFocus(); });
+  }
+
+  double m_gain{1.};
+};
+}
+
 void AudioOutletFactory::setupOutletInspector(
     const Process::Outlet& port, const score::DocumentContext& ctx, QWidget* parent,
     Inspector::Layout& lay, QObject* context)
 {
+  using Setup = Process::PortWidgetSetup;
   auto& outlet = static_cast<const Process::AudioOutlet&>(port);
 
-  // Address and cables, then the two settings of the output side by side:
-  // where the sound goes (Propagate) and how loud (Gain).
-  Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
+  // How loud on the line of the port, where it goes in the details
+  auto gain = new GainSlider{parent};
+  gain->setObjectName(QStringLiteral("Gain"));
+  score::setHelp(
+      gain, QObject::tr("Gain"),
+      QObject::tr("Gain of this output, in decibels. Right click to type it, double "
+                  "click for 0 dB."));
+  gain->setAccessibleName(QObject::tr("Gain"));
+  gain->setGain(outlet.gain());
+  QObject::connect(gain, &score::DoubleSlider::sliderMoved, gain, [&ctx, &outlet](double v) {
+    ctx.dispatcher.submit<Process::SetGain>(outlet, GainSlider::scale.positionToGain(v));
+  });
+  QObject::connect(
+      gain, &score::DoubleSlider::sliderReleased, gain, [&ctx] { ctx.dispatcher.commit(); });
+  QObject::connect(
+      &outlet, &Process::AudioOutlet::gainChanged, gain, [gain](double g) { gain->setGain(g); });
 
-  auto cb = new QCheckBox{QObject::tr("Propagate"), parent};
+  auto drawer = Setup::setupWithDrawer(port, gain, ctx, lay, parent);
+  auto& details = *drawer.layout;
+
+  auto cb = new QCheckBox;
   cb->setObjectName(QStringLiteral("Propagate"));
-  score::setHelp(cb, QObject::tr("Send this output to the parent interval"));
+  score::setHelp(
+      cb, QObject::tr("Propagate"), QObject::tr("Send this output to the parent interval"));
   cb->setChecked(outlet.propagate());
-  lay.addRow("", cb);
+  details.addRow(QObject::tr("Propagate"), cb, nullptr);
   QObject::connect(cb, &QCheckBox::toggled, &outlet, [&ctx, &out = outlet](auto ok) {
     if(ok != out.propagate())
     {
@@ -274,21 +385,16 @@ void AudioOutletFactory::setupOutletInspector(
     }
   });
 
-  // Linear gain, shown with its value; a right click types it
-  auto gain = new score::ValueDoubleSlider{Qt::Horizontal, parent};
-  gain->setObjectName(QStringLiteral("Gain"));
-  gain->setRange(0., 1., 1.);
-  gain->setValue(outlet.gain());
-  QObject::connect(gain, &score::DoubleSlider::sliderMoved, gain, [&ctx, &outlet](double v) {
-    ctx.dispatcher.submit<Process::SetGain>(outlet, v);
-  });
-  QObject::connect(
-      gain, &score::DoubleSlider::sliderReleased, gain, [&ctx] { ctx.dispatcher.commit(); });
-  QObject::connect(&outlet, &Process::AudioOutlet::gainChanged, gain, [gain](double g) {
-    const QSignalBlocker block{gain};
-    gain->setValue(g);
-  });
-  lay.addRow(QObject::tr("Gain"), gain);
+  Setup::addCablesRow(port, ctx, details, drawer.widget);
+  details.addRow(
+      QObject::tr("Address"),
+      Setup::withAddressStatus(
+          port, Process::makePortAddressCombo(port, ctx, drawer.widget), ctx,
+          drawer.widget));
+
+  lay.addRow(drawer.widget);
+  drawer.setOpen(outlet.propagate() || outlet.address().isSet());
+  drawer.openWithCables(port);
 }
 
 AudioOutletItem::AudioOutletItem(

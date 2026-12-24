@@ -5,6 +5,8 @@
 #include <Media/Merger/Commands.hpp>
 #include <Media/Merger/Model.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
@@ -12,7 +14,6 @@
 #include <score/widgets/SignalUtils.hpp>
 
 #include <QComboBox>
-#include <QFormLayout>
 #include <QSpinBox>
 
 namespace Media
@@ -35,7 +36,8 @@ public:
     m_mode.addItem("Mono");
     m_mode.setCurrentIndex(obj.mode() == Merger::Model::Mono ? 1 : 0);
 
-    auto lay = new QFormLayout{this};
+    setWindowTitle(tr("Merge"));
+    auto lay = new Inspector::Layout{this};
 
     con(process(), &Model::inCountChanged, this, [&] {
       if(m_count.value() != obj.inCount())
@@ -43,17 +45,20 @@ public:
     });
 
     con(m_count, &QSpinBox::editingFinished, this, [&]() {
+      if(std::size_t(m_count.value()) == std::size_t(obj.inCount()))
+        return;
       m_dispatcher.submit<SetMergeInCount>(obj, m_count.value());
       m_dispatcher.commit();
     });
 
-    lay->addRow(tr("Count"), &m_mode);
     con(process(), &Model::modeChanged, this, [&] {
       if(m_mode.currentIndex() != (int)obj.mode())
         m_mode.setCurrentIndex((int)obj.mode());
     });
 
     con(m_mode, &QComboBox::currentIndexChanged, this, [&]() {
+      if(m_mode.currentIndex() == (int)obj.mode())
+        return;
       m_dispatcher.submit<SetMergeMode>(obj, (Merger::Model::Mode)m_mode.currentIndex());
       m_dispatcher.commit();
     });

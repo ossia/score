@@ -50,6 +50,7 @@ AddressAccessorEditWidget::AddressAccessorEditWidget(
   using line_edit_t = Process::AddressAccessorLineEdit<AddressAccessorEditWidget>;
   setAcceptDrops(true);
   auto lay = new score::MarginLess<QVBoxLayout>{this};
+  lay->setSpacing(0);
   m_lineEdit = new line_edit_t{m_model, this};
   m_lineEdit->setLocalCheck(
       [&ctx](const State::Address& a) { return LocalTree::published(a, ctx); });
