@@ -304,22 +304,21 @@
 // convention is copied verbatim from the glTF loader test — assets_dir() and
 // fetch_hint at tests/unit/GltfLoaderTest.cpp:143-153, used at :367 and :487.
 
-#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 
 #include <set>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
 
-#include <score_test/ControlPorts.hpp>
+#include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -546,7 +545,7 @@ struct Run
 };
 
 Run runPhased(
-    const QString& jsPath, const std::vector<std::pair<int, QByteArray>>& phases)
+    const QString& jsPath, const std::function<void(score::test::app::session&)>& drive)
 {
   auto env = QProcessEnvironment::systemEnvironment();
   // Offscreen render target: with a mapped window the grab reads the SCREEN at
@@ -570,63 +569,35 @@ Run runPhased(
   env.insert("QSG_RHI_BACKEND", qEnvironmentVariable("SCORE_TEST_API", defaultApi));
   env.remove("QT_QPA_PLATFORM");
 
-  const auto ports = score::test::app::control_ports::pick();
-  REQUIRE(ports);
-  ports.apply(env);
-
   Run r;
-
-  QProcess p;
-  p.setProcessEnvironment(env);
-  p.setProcessChannelMode(QProcess::MergedChannels);
-  p.start(appBinary(), {"--no-gui", "--no-restore", "--script", jsPath});
-
-  auto pump = [&](int ms) {
-    QElapsedTimer t;
-    t.start();
-    do
-    {
-      p.waitForReadyRead(50);
-      r.log += QString::fromUtf8(p.readAll());
-    } while(t.elapsed() < ms && p.state() == QProcess::Running);
-  };
-
-  if(p.waitForStarted(30000))
-  {
-    r.started = true;
-    QElapsedTimer boot;
-    boot.start();
-    while(boot.elapsed() < 60000 && p.state() == QProcess::Running
-          && !r.log.contains("LIT-READY"))
-      pump(100);
-    r.sawReady = r.log.contains("LIT-READY");
-
-    if(r.sawReady)
-    {
-      QElapsedTimer t0;
-      t0.start();
-      for(const auto& [at_ms, code] : phases)
-      {
-        while(t0.elapsed() < at_ms && p.state() == QProcess::Running)
-          pump(50);
-        ports.send("/script", code);
-      }
-    }
-
-    if(!p.waitForFinished(120000))
-    {
-      p.kill();
-      p.waitForFinished(5000);
-    }
-  }
-  r.log += QString::fromUtf8(p.readAll());
-  r.crashed
-      = p.exitStatus() != QProcess::NormalExit || p.state() != QProcess::NotRunning;
-  r.exitCode = p.exitCode();
+  score::test::app::session p;
+  REQUIRE(p.start(appBinary(), {"--no-gui", "--no-restore", "--script", jsPath}, env));
+  r.started = true;
+  p.wait_for("LIT-READY");
+  r.sawReady = p.log().contains("LIT-READY");
+  if(r.sawReady)
+    drive(p);
+  r.crashed = !p.finish();
+  r.log = QString::fromUtf8(p.log());
+  r.exitCode = p.exit_code();
   for(const auto& line : r.log.split('\n'))
     if(line.contains("qt.rhi.general") && line.contains("RENDERER"))
       r.rendererLine = line.trimmed();
   return r;
+}
+
+//! The AssetLoader parses on a worker thread and lands its result through a
+//! closure, some frames after play: the frame is grabbed once the model is in
+//! the picture and the picture stands still. When that never comes it is grabbed
+//! all the same, for the assertions to tell what it shows.
+std::function<void(score::test::app::session&)> grabOnceLoaded(const QTemporaryDir& dir)
+{
+  return [scratch = dir.filePath("settle.png")](score::test::app::session& p) {
+    using namespace score::test::app;
+    p.wait_for_picture("Window", scratch, has_content, same_picture);
+    p.run("grab()");
+    p.send("/script", "finish()");
+  };
 }
 
 QString writeFile(const QTemporaryDir& dir, const QString& name, const QByteArray& src)
@@ -869,19 +840,11 @@ TEST_CASE(
   const QString litPng = dir.filePath("lit.png");
   const QString darkPng = dir.filePath("nolight.png");
 
-  // The AssetLoader parses on a worker thread and lands its result through a
-  // closure, so the frame must be grabbed on wall-clock time, not on the first
-  // render: a synchronous render pass finishes before the loader's closure does
-  // (ThreedimRenderTest.cpp:8-9), which is why it settles for 9 s. Same 9 s
-  // here, then `finish()` a second later.
-  const auto phases = std::vector<std::pair<int, QByteArray>>{
-      {9000, "grab()"}, {10500, "finish()"}};
-
   auto run = [&](bool withLight, const QString& png, const char* name) {
     const QString js = writeFile(
         dir, QStringLiteral("%1.js").arg(QString::fromUtf8(name)),
         sceneScript(glb, fs, png, withLight).toUtf8());
-    const Run r = runPhased(js, phases);
+    const Run r = runPhased(js, grabOnceLoaded(dir));
     INFO(name << " renderer: " << r.rendererLine.toStdString());
     INFO(name << " log:\n" << r.log.toStdString());
     // A missing binary / display was already handled by notReady(); anything
@@ -1337,16 +1300,13 @@ TEST_CASE(
   const QString vcPng = dir.filePath("vcol.png");
   const QString flatPng = dir.filePath("flat.png");
 
-  const auto phases = std::vector<std::pair<int, QByteArray>>{
-      {9000, "grab()"}, {10500, "finish()"}};
-
   auto run = [&](const QString& fs, const QString& png, const char* name) {
     const QString js = writeFile(
         dir, QStringLiteral("%1.js").arg(QString::fromUtf8(name)),
         // withLight = false: this case is about the colour attribute, and a
         // light would multiply it by an N.L the case does not control.
         sceneScript(glb, fs, png, false).toUtf8());
-    const Run r = runPhased(js, phases);
+    const Run r = runPhased(js, grabOnceLoaded(dir));
     INFO(name << " renderer: " << r.rendererLine.toStdString());
     INFO(name << " log:\n" << r.log.toStdString());
     REQUIRE(r.started);

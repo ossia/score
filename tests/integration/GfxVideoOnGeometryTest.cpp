@@ -168,17 +168,17 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
-#include <score_test/ControlPorts.hpp>
+#include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <regex>
 #include <string>
 #include <vector>
@@ -212,7 +212,6 @@ constexpr int kClipFrames = 300;
 //! Grabs. 8 x 500 ms = 5 decoded frames apart, so "strictly increasing" has
 //! four frames of margin per step.
 constexpr int kGrabs = 8;
-constexpr int kFirstSnapMs = 900;
 constexpr int kSnapPeriodMs = 500;
 
 //! Exit code the build script uses for "this process factory is not in this
@@ -313,7 +312,7 @@ struct Run
   QString log;
 };
 
-Run runPhased(const QString& js, const std::vector<std::pair<int, QByteArray>>& phases)
+Run runPhased(const QString& js, const std::function<void(score::test::app::session&)>& drive)
 {
   auto env = QProcessEnvironment::systemEnvironment();
   // Both window devices render offscreen: with a mapped window the grab reads
@@ -343,58 +342,16 @@ Run runPhased(const QString& js, const std::vector<std::pair<int, QByteArray>>& 
   env.insert("QT_FORCE_STDERR_LOGGING", "1");
   env.insert("QT_ASSUME_STDERR_HAS_CONSOLE", "1");
 
-  const auto ports = score::test::app::control_ports::pick();
-  REQUIRE(ports);
-  ports.apply(env);
-
   Run r;
-
-  QProcess p;
-  p.setProcessEnvironment(env);
-  p.setProcessChannelMode(QProcess::MergedChannels);
-  p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js});
-
-  auto pump = [&](int ms) {
-    QElapsedTimer t;
-    t.start();
-    do
-    {
-      p.waitForReadyRead(50);
-      r.log += QString::fromUtf8(p.readAll());
-    } while(t.elapsed() < ms && p.state() == QProcess::Running);
-  };
-
-  if(p.waitForStarted(30000))
-  {
-    QElapsedTimer boot;
-    boot.start();
-    while(boot.elapsed() < 90000 && p.state() == QProcess::Running
-          && !r.log.contains("GEO-READY"))
-      pump(100);
-    r.sawReady = r.log.contains("GEO-READY");
-
-    if(r.sawReady)
-    {
-      QElapsedTimer t0;
-      t0.start();
-      for(const auto& [at_ms, code] : phases)
-      {
-        while(t0.elapsed() < at_ms && p.state() == QProcess::Running)
-          pump(50);
-        ports.send("/script", code);
-      }
-    }
-
-    if(!p.waitForFinished(120000))
-    {
-      p.kill();
-      p.waitForFinished(5000);
-    }
-  }
-  r.log += QString::fromUtf8(p.readAll());
-  r.crashed
-      = p.exitStatus() != QProcess::NormalExit || p.state() != QProcess::NotRunning;
-  r.exitCode = p.exitCode();
+  score::test::app::session p;
+  REQUIRE(p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js}, env));
+  p.wait_for("GEO-READY");
+  r.sawReady = p.log().contains("GEO-READY");
+  if(r.sawReady)
+    drive(p);
+  r.crashed = !p.finish();
+  r.log = QString::fromUtf8(p.log());
+  r.exitCode = p.exit_code();
   return r;
 }
 
@@ -613,14 +570,24 @@ TEST_CASE(
   src += "Score.play();\n";
   src += "console.log(\"GEO-READY\");\n";
 
-  std::vector<std::pair<int, QByteArray>> phases;
-  for(int i = 0; i < kGrabs; i++)
-    phases.emplace_back(
-        kFirstSnapMs + i * kSnapPeriodMs,
-        QByteArray{"snap("} + QByteArray::number(i) + ")");
-  phases.emplace_back(kFirstSnapMs + kGrabs * kSnapPeriodMs + 500, "finish()");
-
-  const auto r = runPhased(writeScript(dir, "video-on-geometry.js", src), phases);
+  const auto r = runPhased(
+      writeScript(dir, "video-on-geometry.js", src), [&](score::test::app::session& p) {
+        // Both windows show a picture before the first snap; the snaps are then
+        // kSnapPeriodMs apart, for the decoder to advance between them.
+        using namespace score::test::app;
+        const QString scratch = dir.filePath("settle.png");
+        const auto any = [](const QImage&, const QImage&) { return true; };
+        p.wait_for_picture("WinRef", scratch, has_content, any, nullptr, 8000);
+        p.wait_for_picture("WinGeo", scratch, has_content, any, nullptr, 8000);
+        for(int i = 0; i < kGrabs; i++)
+        {
+          QElapsedTimer t;
+          t.start();
+          p.run("snap(" + QByteArray::number(i) + ")");
+          p.wait_until([&] { return t.elapsed() >= kSnapPeriodMs; });
+        }
+        p.send("/script", "finish()");
+      });
   INFO(r.log.toStdString());
 
   // A process factory that is not in this build is an environment fact, not a
@@ -696,7 +663,7 @@ TEST_CASE(
   INFO(detail.toStdString());
 
   // Leading flat grabs are the readback before the first buffer arrives, not a
-  // defect. Two are tolerated; the run is 900 ms in
+  // defect. Two are tolerated; both windows had a picture
   // before the first snap, so more than that means the graph was slow to build
   // and the remaining evidence is thin.
   std::size_t first = 0;

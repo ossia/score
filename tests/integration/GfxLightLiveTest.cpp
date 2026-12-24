@@ -139,12 +139,15 @@
 // a JS busy-wait blocks the main-thread queues that a mid-play graph edit needs,
 // so the edits must arrive as separate event-loop turns.
 //
-//   0.8 s  phaseA()      grabFrame(3, A.png); "MARK-A"      -- no light
-//   2.3 s  addLight()    macro { Light + cable -> Scene In }; "MARK-ADD"
-//   3.8 s  phaseB()      grabFrame(3, B.png); "MARK-B"      -- light live
-//   5.3 s  dropLight()   Score.remove(light);  "MARK-DROP"
-//   6.8 s  phaseC()      grabFrame(3, C.png); "MARK-C"      -- light gone
-//   7.8 s  finish()      Score.stop(); "LIGHTLIVE-OK"; Qt.exit(0)
+//   phaseA()      grabFrame(3, A.png); "MARK-A"      -- no light
+//   addLight()    macro { Light + cable -> Scene In }; "MARK-ADD"
+//   phaseB()      grabFrame(3, B.png); "MARK-B"      -- light live
+//   dropLight()   Score.remove(light);  "MARK-DROP"
+//   phaseC()      grabFrame(3, C.png); "MARK-C"      -- light gone
+//   finish()      Score.stop(); "LIGHTLIVE-OK"; Qt.exit(0)
+//
+// Before each grab the parent grabs into a scratch file until the picture shows
+// the edit and stands still.
 //
 // grabFrame(n, path) is renderFrames(n) then grabTo(path)
 // (WindowDevice.cpp), i.e. the render side is stepped synchronously by the
@@ -262,20 +265,18 @@
 // QJSEngine scopes const/let inside eval, so an outer script cannot see them).
 // =============================================================================
 
-#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
-#include <QThread>
 
-#include <score_test/ControlPorts.hpp>
+#include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <regex>
 #include <set>
 #include <string>
@@ -362,12 +363,11 @@ struct Run
 };
 
 //! Runs the app on the given setup script, then injects the phase calls over
-//! OSC at the given offsets (ms, measured from the LIGHTLIVE-READY line the
-//! script prints right after Score.play()). The last injected call must make
-//! the app exit.
+//! OSC as drive() asks for them, from the LIGHTLIVE-READY line the script prints
+//! right after Score.play() on. The last injected call must make the app exit.
 Run runPhased(
     const QString& js, const QString& cacheDir,
-    const std::vector<std::pair<int, QByteArray>>& phases)
+    const std::function<void(score::test::app::session&)>& drive)
 {
   auto env = QProcessEnvironment::systemEnvironment();
   // Offscreen render target: with a mapped window the grab reads the SCREEN at
@@ -398,58 +398,18 @@ Run runPhased(
   env.insert("QT_FORCE_STDERR_LOGGING", "1");
   env.insert("QT_ASSUME_STDERR_HAS_CONSOLE", "1");
 
-  const auto ports = score::test::app::control_ports::pick();
-  REQUIRE(ports);
-  ports.apply(env);
-
   Run r;
-
-  QProcess p;
-  p.setProcessEnvironment(env);
-  p.setProcessChannelMode(QProcess::MergedChannels);
-  p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js});
-
-  auto pump = [&](int ms) {
-    QElapsedTimer t;
-    t.start();
-    do
-    {
-      p.waitForReadyRead(50);
-      r.log += QString::fromUtf8(p.readAll());
-    } while(t.elapsed() < ms && p.state() == QProcess::Running);
-  };
-
-  if(p.waitForStarted(30000))
-  {
-    // Wait for the setup script to report play started, up to 60 s.
-    QElapsedTimer boot;
-    boot.start();
-    while(boot.elapsed() < 60000 && p.state() == QProcess::Running
-          && !r.log.contains("LIGHTLIVE-READY") && !r.log.contains("LIGHTLIVE-NOPROC"))
-      pump(100);
-    r.sawReady = r.log.contains("LIGHTLIVE-READY");
-
-    if(r.sawReady)
-    {
-      QElapsedTimer t0;
-      t0.start();
-      for(const auto& [at_ms, code] : phases)
-      {
-        while(t0.elapsed() < at_ms && p.state() == QProcess::Running)
-          pump(50);
-        ports.send("/script", code);
-      }
-    }
-
-    if(!p.waitForFinished(60000))
-    {
-      p.kill();
-      p.waitForFinished(5000);
-    }
-  }
-  r.log += QString::fromUtf8(p.readAll());
-  r.crashed = p.exitStatus() != QProcess::NormalExit || p.state() != QProcess::NotRunning;
-  r.exitCode = p.exitCode();
+  score::test::app::session p;
+  REQUIRE(p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js}, env));
+  p.wait_until([&] {
+    return p.log().contains("LIGHTLIVE-READY") || p.log().contains("LIGHTLIVE-NOPROC");
+  });
+  r.sawReady = p.log().contains("LIGHTLIVE-READY");
+  if(r.sawReady)
+    drive(p);
+  r.crashed = !p.finish();
+  r.log = QString::fromUtf8(p.log());
+  r.exitCode = p.exit_code();
   return r;
 }
 
@@ -596,23 +556,6 @@ std::vector<Consume> consumes(const QString& segment)
   return out;
 }
 
-//! The application ran on an OpenGL below the GLSL version that has storage
-//! buffers (4.30, ES 3.10), which the scene chain cannot be compiled for: the
-//! "RHI device: backend=OpenGL" line of RenderList.cpp and the
-//! "Available GL context: <major> <minor> <glsl> <type>" line of OpenGL.cpp.
-bool glWithoutStorageBuffers(const QString& log)
-{
-  if(!log.contains("RHI device: backend=OpenGL"))
-    return false;
-  static const std::regex re{
-      "Available GL context:\\s+\\d+ \\d+ (\\d+) QSurfaceFormat::OpenGL(ES)?"};
-  const std::string s = log.toStdString();
-  std::smatch m;
-  if(!std::regex_search(s, m, re))
-    return false;
-  return std::stol(m[1].str()) < (m[2].matched ? 310 : 430);
-}
-
 //! Every "GFX-EDGES publish <n>" size in the whole log, in order, with
 //! consecutive duplicates collapsed. This is the race-free half of the trace
 //! oracle: the publish comes from GfxExecutionAction::endTick on the EXECUTION
@@ -751,19 +694,34 @@ TEST_CASE(
 
   const auto r = runPhased(
       jsPath, dir.filePath("cache"),
-      {{800, "phaseA()"},
-       {2300, "addLight()"},
-       {3800, "phaseB()"},
-       {5300, "dropLight()"},
-       {6800, "phaseC()"},
-       {7800, "finish()"}});
+      [&](score::test::app::session& p) {
+        // Each phase is grabbed once the edit before it is in the picture and
+        // the picture stands still. When that never comes the phase is grabbed
+        // all the same, and the assertions below tell what is wrong with it.
+        using namespace score::test::app;
+        const QString scratch = dir.filePath("settle.png");
+        const auto changed = [&](const QImage& ref) {
+          p.wait_for_picture(
+              "Window", scratch, [&](const QImage& im) { return im != ref; }, same_picture,
+              nullptr, 30000);
+        };
+        p.wait_for_picture("Window", scratch, has_content, same_picture, nullptr, 60000);
+        p.run("phaseA()");
+        p.run("addLight()");
+        changed(QImage{pngA});
+        p.run("phaseB()");
+        p.run("dropLight()");
+        changed(QImage{pngB});
+        p.run("phaseC()");
+        p.send("/script", "finish()");
+      });
   INFO(r.log.toStdString());
 
   // -- Environment SKIPs (rule: never fail for what the machine lacks).
   if(r.log.contains("LIGHTLIVE-NOPROC"))
     SKIP("this build has no threedim scene processes (Cube / Scene "
          "Preprocessor / Render Pipeline)");
-  if(glWithoutStorageBuffers(r.log))
+  if(score::test::app::gl_without_storage_buffers(r.log))
     SKIP("this OpenGL has no storage buffers (GLSL below 4.30 / ES 3.10), which "
          "the scene chain reads its lights from");
   REQUIRE(r.sawReady);
