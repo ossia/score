@@ -126,6 +126,32 @@ static void header_warning(std::string w)
     fprintf(stderr, "[isf] %s\n", w.c_str());
 }
 
+// WORKGROUPS: three integers. Anything else leaves 1, or what was read before.
+static void parse_workgroups(const sajson::value& v, std::array<int, 3>& workgroups)
+{
+  if(v.get_type() != sajson::TYPE_ARRAY || v.get_length() < 3)
+  {
+    header_warning(
+        "WORKGROUPS is not an array of three integers and is ignored: the pass "
+        "dispatches 1 work group per axis");
+    return;
+  }
+  for(int i = 0; i < 3; i++)
+  {
+    const auto elem = v.get_array_element(i);
+    if(elem.get_type() == sajson::TYPE_INTEGER)
+      workgroups[i] = elem.get_integer_value();
+    else
+      header_warning(fmt::format(
+          "WORKGROUPS[{}]{} is not an integer and is read as {}: this key takes "
+          "no expression",
+          i,
+          elem.get_type() == sajson::TYPE_STRING ? " \"" + elem.as_string() + "\""
+                                                 : std::string{},
+          workgroups[i]));
+  }
+}
+
 // RUN_ONCE is read in every mode, and honoured by two renderers: the compute
 // one, and the one that draws a fragment shader of a single pass straight
 // into its destination (ISFNode::createRenderer picks it, and it keeps
@@ -4139,16 +4165,7 @@ static const ossia::string_map<root_fun>& root_parse{[] {
              = em_val.find_object_key_insensitive(sajson::literal("WORKGROUPS"));
              wg_k != em_val.get_length())
           {
-            auto wg_val = em_val.get_object_value(wg_k);
-            if(wg_val.get_type() == sajson::TYPE_ARRAY && wg_val.get_length() >= 3)
-            {
-              for(int i = 0; i < 3; i++)
-              {
-                auto elem = wg_val.get_array_element(i);
-                if(elem.get_type() == sajson::TYPE_INTEGER)
-                  dispatch.workgroups[i] = elem.get_integer_value();
-              }
-            }
+            parse_workgroups(em_val.get_object_value(wg_k), dispatch.workgroups);
           }
           if(auto off_k
              = em_val.find_object_key_insensitive(sajson::literal("OFFSET"));
@@ -4296,16 +4313,7 @@ static const ossia::string_map<root_fun>& root_parse{[] {
                      = em_val.find_object_key_insensitive(sajson::literal("WORKGROUPS"));
                      wg_k != em_val.get_length())
                   {
-                    auto wg_val = em_val.get_object_value(wg_k);
-                    if(wg_val.get_type() == sajson::TYPE_ARRAY && wg_val.get_length() >= 3)
-                    {
-                      for(int idx = 0; idx < 3; idx++)
-                      {
-                        auto elem = wg_val.get_array_element(idx);
-                        if(elem.get_type() == sajson::TYPE_INTEGER)
-                          dispatch.workgroups[idx] = elem.get_integer_value();
-                      }
-                    }
+                    parse_workgroups(em_val.get_object_value(wg_k), dispatch.workgroups);
                   }
                   if(auto off_k
                      = em_val.find_object_key_insensitive(sajson::literal("OFFSET"));
