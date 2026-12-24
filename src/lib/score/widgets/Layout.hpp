@@ -1,4 +1,9 @@
 #pragma once
+#include <score/model/Skin.hpp>
+#include <score/widgets/FormColumns.hpp>
+
+#include <QAbstractSpinBox>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -40,13 +45,40 @@ inline void fitInInspector(QWidget* w)
 
   auto fit = [](QComboBox* cb) {
     cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    cb->setMinimumContentsLength(8);
+    cb->setMinimumContentsLength(4);
+  };
+  // Likewise for the longest number of a spin box
+  auto fitNumber = [](QAbstractSpinBox* sb) {
+    if(sb->minimumWidth() == 0)
+      sb->setMinimumWidth(score::scaledPixels(60));
   };
 
   if(auto cb = qobject_cast<QComboBox*>(w))
     fit(cb);
+  if(auto sb = qobject_cast<QAbstractSpinBox*>(w))
+    fitNumber(sb);
+  if(auto box = qobject_cast<QCheckBox*>(w))
+    outlineBox(*box);
   for(auto cb : w->findChildren<QComboBox*>())
     fit(cb);
+  for(auto sb : w->findChildren<QAbstractSpinBox*>())
+    fitNumber(sb);
+}
+
+/**
+ * @brief Same, for the field of a row.
+ *
+ * Tables, pairs of numbers, previews... ask for more than what is left beside
+ * the labels of the narrowest panel: they are squeezed instead of cut.
+ */
+inline void fitField(QWidget* w)
+{
+  if(!w)
+    return;
+  fitInInspector(w);
+  if(const int most = score::scaledPixels(80);
+     w->minimumWidth() > most || w->minimumSizeHint().width() > most || w->layout())
+    w->setMinimumWidth(most);
 }
 
 class Layout final : public QFormLayout
@@ -66,13 +98,20 @@ public:
   // layout has to be used as an Inspector::Layout for that to apply.
   void addRow(QWidget* label, QWidget* field)
   {
-    fitInInspector(field);
+    fitField(field);
     QFormLayout::addRow(label, field);
   }
-  void addRow(const QString& label, QWidget* field)
+  void addRow(const QString& label, QWidget* field) { addRow(label, nullptr, field); }
+
+  //! A row with a small control, such as a check box, between name and field
+  RowLabel* addRow(const QString& label, QWidget* control, QWidget* field)
   {
-    fitInInspector(field);
-    QFormLayout::addRow(label, field);
+    fitField(field);
+    auto* l = new RowLabel{label, control};
+    if(field)
+      l->setBuddy(field);
+    QFormLayout::addRow(l, field);
+    return l;
   }
   void addRow(QWidget* w)
   {
@@ -81,13 +120,15 @@ public:
   }
   void insertRow(int row, QWidget* label, QWidget* field)
   {
-    fitInInspector(field);
+    fitField(field);
     QFormLayout::insertRow(row, label, field);
   }
   void insertRow(int row, const QString& label, QWidget* field)
   {
-    fitInInspector(field);
-    QFormLayout::insertRow(row, label, field);
+    fitField(field);
+    auto* l = new RowLabel{label};
+    l->setBuddy(field);
+    QFormLayout::insertRow(row, l, field);
   }
   void insertRow(int row, QWidget* w)
   {

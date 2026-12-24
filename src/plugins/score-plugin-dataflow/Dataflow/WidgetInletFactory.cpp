@@ -1,21 +1,56 @@
 #include "WidgetInletFactory.hpp"
 
 #include <score/graphics/widgets/QGraphicsValueList.hpp>
+#include <score/model/Skin.hpp>
 
 #include <QGraphicsScene>
 #include <QGraphicsView>
 
+#include <algorithm>
 #include <cmath>
 
 namespace Dataflow
 {
 
+namespace
+{
+//! The item, scaled down when the field is narrower
+class ItemView final : public QGraphicsView
+{
+public:
+  using QGraphicsView::QGraphicsView;
+
+  void setItemWidth(double w)
+  {
+    m_width = w;
+    setMinimumWidth(std::min(int(w), score::scaledPixels(80)));
+    fit();
+  }
+
+  QSize sizeHint() const override { return {int(m_width), minimumHeight()}; }
+
+private:
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QGraphicsView::resizeEvent(event);
+    fit();
+  }
+
+  void fit()
+  {
+    const double s = m_width > 0. ? std::min(1., viewport()->width() / m_width) : 1.;
+    setTransform(QTransform::fromScale(s, s));
+  }
+
+  double m_width{};
+};
+}
+
 QWidget* makeGraphicsViewForInspectorItem(QGraphicsItem* item, QWidget* parent)
 {
   auto s = new QGraphicsScene;
-  auto widg = new QGraphicsView(s, parent);
+  auto widg = new ItemView(s, parent);
   s->setParent(widg);
-  widg->setMinimumWidth(item->boundingRect().width());
   widg->setMinimumHeight(item->boundingRect().height());
   // The form layout of the inspector gives extra height to expanding widgets:
   // the view is exactly as tall as its item.
@@ -41,6 +76,7 @@ QWidget* makeGraphicsViewForInspectorItem(QGraphicsItem* item, QWidget* parent)
   // widg->viewport()->setAttribute(Qt::WA_OpaquePaintEvent, true);
 #endif
   s->addItem(item);
+  widg->setItemWidth(item->boundingRect().width());
   widg->centerOn(item);
 
   // Lists grow and shrink with their rows: the view follows
@@ -49,9 +85,9 @@ QWidget* makeGraphicsViewForInspectorItem(QGraphicsItem* item, QWidget* parent)
     QObject::connect(list, &score::QGraphicsValueList::sizeChanged, widg, [widg, s, list] {
       const QRectF r = list->boundingRect();
       s->setSceneRect(r);
-      widg->setMinimumWidth(r.width());
       widg->setMinimumHeight(r.height());
       widg->setMaximumHeight(std::ceil(r.height()));
+      widg->setItemWidth(r.width());
       widg->updateGeometry();
     });
     s->setSceneRect(list->boundingRect());

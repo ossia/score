@@ -730,7 +730,7 @@ void TextureInletFactory::setupInletInspector(
     settings.addRow(QObject::tr("Mipmaps"), combo);
   }
 
-  settings.addRow(Process::PortWidgetSetup::makeCablesWidget(port, ctx, parent));
+  Process::PortWidgetSetup::addCablesRow(port, ctx, settings, parent);
 
   lay.addRow(drawer.widget);
   // Open when the inlet does not leave everything to the shader

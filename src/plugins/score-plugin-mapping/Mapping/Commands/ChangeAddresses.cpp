@@ -28,8 +28,12 @@ ChangeSourceAddress::ChangeSourceAddress(
     , m_old{mapping.sourceAddress(), mapping.sourceMin(), mapping.sourceMax()}
     , m_new{std::move(newval)}
 {
-  Curve::CurveDomain c(m_new.domain.get(), m_new.value);
-  m_new.domain.get() = ossia::make_domain(c.min, c.max);
+  // Another unit or index says nothing of the range
+  if(m_new.domain.get())
+  {
+    const Curve::CurveDomain c(m_new.domain.get(), m_new.value);
+    m_new.domain.get() = ossia::make_domain(c.min, c.max);
+  }
 }
 
 void ChangeSourceAddress::undo(const score::DocumentContext& ctx) const
@@ -47,9 +51,11 @@ void ChangeSourceAddress::redo(const score::DocumentContext& ctx) const
 {
   auto& mapping = m_path.find(ctx);
 
-  auto& dom = m_new.domain.get();
-  mapping.setSourceMin(dom.convert_min<double>());
-  mapping.setSourceMax(dom.convert_max<double>());
+  if(auto& dom = m_new.domain.get())
+  {
+    mapping.setSourceMin(dom.convert_min<double>());
+    mapping.setSourceMax(dom.convert_max<double>());
+  }
 
   mapping.setSourceAddress(m_new.address);
 }
@@ -70,8 +76,12 @@ ChangeTargetAddress::ChangeTargetAddress(
     , m_old{mapping.targetAddress(), mapping.targetMin(), mapping.targetMax()}
     , m_new{std::move(newval)}
 {
-  Curve::CurveDomain c(m_new.domain.get(), m_new.value);
-  m_new.domain.get() = ossia::make_domain(c.min, c.max);
+  // Another unit or index says nothing of the range
+  if(m_new.domain.get())
+  {
+    const Curve::CurveDomain c(m_new.domain.get(), m_new.value);
+    m_new.domain.get() = ossia::make_domain(c.min, c.max);
+  }
 }
 
 void ChangeTargetAddress::undo(const score::DocumentContext& ctx) const
@@ -89,9 +99,11 @@ void ChangeTargetAddress::redo(const score::DocumentContext& ctx) const
 {
   auto& mapping = m_path.find(ctx);
 
-  auto& dom = m_new.domain.get();
-  mapping.setTargetMin(dom.convert_min<double>());
-  mapping.setTargetMax(dom.convert_max<double>());
+  if(auto& dom = m_new.domain.get())
+  {
+    mapping.setTargetMin(dom.convert_min<double>());
+    mapping.setTargetMax(dom.convert_max<double>());
+  }
 
   mapping.setTargetAddress(m_new.address);
 }

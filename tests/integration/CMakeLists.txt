@@ -497,7 +497,8 @@ if(TARGET score_plugin_fx)
   # The fields and buttons of the inspectors follow the score, act on what they
   # show, and make no undo step for a value left as it was.
   set(_inspector_edits_plugins
-    score_plugin_automation score_plugin_curve score_plugin_inspector score_plugin_scenario
+    score_plugin_automation score_plugin_mapping score_plugin_curve score_plugin_inspector
+    score_plugin_scenario
     score_lib_process score_lib_inspector)
   if(TARGET score_plugin_media)
     list(APPEND _inspector_edits_plugins score_plugin_media)
@@ -2205,6 +2206,9 @@ if(TARGET score_plugin_avnd)
 endif()
 if(TARGET score_plugin_fx)
   list(APPEND _port_inspector_plugins score_plugin_fx)
+endif()
+if(TARGET score_plugin_js)
+  list(APPEND _port_inspector_plugins score_plugin_js)
 endif()
 score_add_test(test_integration_port_inspector
   SOURCES PortInspectorTest.cpp

@@ -3,7 +3,10 @@
 
 #include <ossia-qt/time.hpp>
 
+#include <QPointer>
 #include <QWidget>
+
+#include <optional>
 
 #include <score_lib_base_export.h>
 
@@ -36,12 +39,21 @@ public:
   ossia::time_value time() const noexcept;
   void timeChanged(ossia::time_value t) E_SIGNAL(SCORE_LIB_BASE_EXPORT, timeChanged, t)
   void editingFinished() E_SIGNAL(SCORE_LIB_BASE_EXPORT, editingFinished)
+  //! The editor is closed, after the signals of the edit: `confirmed` with
+  //! Return on a time, which can be the one it had
+  void editorClosed(bool confirmed)
+      E_SIGNAL(SCORE_LIB_BASE_EXPORT, editorClosed, confirmed)
   void wheelEvent(QWheelEvent* event) override;
+
+  //! Types the time, as a double click or F2 does. With `confirm`, leaving
+  //! without Return changes nothing.
+  void openEditor(bool confirm = false);
 
   void mousePressEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
   void paintEvent(QPaintEvent* event) override;
   void initStyleOption(QStyleOptionFrame* option) const noexcept;
   QSize sizeHint() const override;
@@ -50,6 +62,10 @@ public:
 private:
   void updateTime();
   void clampTime() noexcept;
+  QString editedText() const;
+  std::optional<int64_t> parseEdited(const QString& text, TimeMode mode) const;
+
+  QPointer<QWidget> m_editor;
   QPoint m_startPos{};
   int64_t m_prevY{};
   int64_t m_travelledY{};

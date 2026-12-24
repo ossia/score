@@ -20,6 +20,9 @@ class SCORE_PLUGIN_CURVE_EXPORT MovePoint final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), MovePoint, "Move a point")
 public:
+  //! A smaller horizontal move is not one: the point keeps its place
+  static constexpr double minimumMove = 0.0001;
+
   MovePoint(const Model& curve, const Id<PointModel>& pointId, Curve::Point newPoint);
 
   void undo(const score::DocumentContext& ctx) const override;
