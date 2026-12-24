@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <span>
+#include <vector>
 
 namespace score::gfx
 {
@@ -42,7 +43,10 @@ void RawPipelineCameraInlet::pack(
   {
     const std::size_t fit
         = std::min<std::size_t>(count, buffer->size() / sizeof(CameraUBOData));
-    ossia::small_vector<CameraUBOData, 4> packed(fit);
+    // The whole buffer: a shader may read more cameras than the scene has, and
+    // finds zeros there.
+    std::vector<CameraUBOData> packed(
+        (buffer->size() + sizeof(CameraUBOData) - 1) / sizeof(CameraUBOData));
     for(std::size_t k = 0; k < fit; ++k)
     {
       const auto& e = fs.cameras[cameraPackIndex(k, count, fs.activeCameraIndex)];
@@ -57,8 +61,7 @@ void RawPipelineCameraInlet::pack(
     // The same cameras as the buffer holds are not uploaded again.
     if(!uploaded || h != contentHash)
     {
-      res.updateDynamicBuffer(
-          buffer, 0, (quint32)(fit * sizeof(CameraUBOData)), packed.data());
+      res.updateDynamicBuffer(buffer, 0, buffer->size(), packed.data());
       uploaded = true;
     }
     contentHash = h;

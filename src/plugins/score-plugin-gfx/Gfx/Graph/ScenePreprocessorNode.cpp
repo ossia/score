@@ -620,6 +620,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // Both camera buffers hold m_cachedCameras: nothing to upload until a
   // camera changes.
   bool m_camerasSettled{};
+  // Bytes of both buffers that may be other than zero.
+  int64_t m_camerasWritten{};
 
   // One-frame history for motion-vector reprojection, bound as `camera_prev`.
   // Seeded to the current camera on the first frame. Filled from
@@ -7678,6 +7680,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       m_camerasPrevBuffer->setName("ScenePreprocessor::cameras_prev");
       m_camerasPrevBuffer->create();
       m_camerasCap = wantCap;
+      m_camerasWritten = wantCap;
       m_cachedCameras.clear();
       // Force the upload below to actually run after realloc — the
       // freshly created buffers contain garbage and must be filled.
@@ -7725,6 +7728,20 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         m_camerasPrevBuffer, 0, (quint32)prevBytes, m_cachedCameras.data());
 
     res.updateDynamicBuffer(m_camerasBuffer, 0, (quint32)bytes, fresh.data());
+
+    // Shaders declare a fixed count of cameras (16 in the block libisf gives a
+    // raw raster) and a cube preset reads six of them whatever the scene has.
+    // The ones it does not have are zeros, with which nothing is drawn, and not
+    // what the memory held or a camera that went away.
+    if(m_camerasWritten > bytes)
+    {
+      const QByteArray zeros(m_camerasWritten - bytes, char(0));
+      res.updateDynamicBuffer(
+          m_camerasBuffer, (quint32)bytes, (quint32)zeros.size(), zeros.constData());
+      res.updateDynamicBuffer(
+          m_camerasPrevBuffer, (quint32)bytes, (quint32)zeros.size(), zeros.constData());
+    }
+    m_camerasWritten = bytes;
     m_cachedCameras = std::move(fresh);
     m_lastCameraUploadFrame = renderer.frame;
 

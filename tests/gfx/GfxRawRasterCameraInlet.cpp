@@ -21,6 +21,10 @@
 // input must leave `geometry` empty when nothing is on the geometry input, and
 // equal to the geometry input's spec when a Scene Preprocessor is there.
 //
+// The block has room for 16 cameras whatever the scene has, and a cube preset
+// reads six. rr-camera-tail tells whether the ones that are not there are zeros:
+// from the start, and after a camera has gone away.
+//
 // Threedim::Camera and Threedim::Cube are hidden-visibility, so their sources
 // are compiled into the test.
 #include <score_test/Gfx.hpp>
@@ -46,6 +50,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 using namespace score::test;
 using namespace score::test::gfx;
@@ -240,4 +248,117 @@ TEST_CASE(
   INFO("A(x=40)=" << int(r.img.at(40, 32)[0]) << " B(x=56)=" << int(r.img.at(56, 32)[0]));
   CHECK(lit(r.img, 40));
   CHECK(!lit(r.img, 56));
+}
+
+namespace
+{
+// Fresh heap blocks full of 0x5a while it lives, where the C library can do it:
+// OpenGL uniform buffers start as such a block, which is zeros by luck.
+struct DirtyHeap
+{
+#if defined(__GLIBC__)
+  DirtyHeap() { mallopt(M_PERTURB, 0xa5); }
+  ~DirtyHeap() { mallopt(M_PERTURB, 0); }
+#endif
+};
+
+struct TailResult
+{
+  bool skipped{};
+  std::string error;
+  ReadbackImage one, removed;
+};
+
+// One camera, then two, then one again, on the Camera input or in the scene of
+// a Scene Preprocessor.
+TailResult runTail(score::gfx::GraphicsApi api, bool inlet)
+{
+  TailResult r;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* document = score::test::new_document(app);
+    if(!document)
+    {
+      r.error = "no document";
+      return;
+    }
+    const score::DocumentContext& ctx = document->context();
+    const DirtyHeap dirty;
+
+    HalpProcesses procs;
+    GfxPipeline p;
+    const int prod
+        = p.addRaster(corpus("rr-camera-tail.vs"), corpus("rr-camera-tail.fs"));
+    if(prod < 0)
+    {
+      r.error = "raster: " + p.error();
+      return;
+    }
+    auto& node = *p.isf(prod);
+    score::gfx::Port* cameras = nullptr;
+    if(inlet)
+    {
+      if(node.cameraInput() < 0)
+      {
+        r.error = "no camera input";
+        return;
+      }
+      cameras = node.input[node.cameraInput()];
+    }
+    else
+    {
+      const int cube = p.addNode(procs.make<Threedim::Cube>(ctx));
+      const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+      cameras = p.nodeSceneIn(flat, 0);
+      p.wire(p.nodeSceneOut(cube, 0), cameras);
+      p.wire(p.nodeGeometryOut(flat, 0), node.input[0]);
+    }
+    const int first = p.addNode(procs.make<Threedim::Camera>(ctx));
+    const int second = p.addNode(procs.make<Threedim::Camera>(ctx));
+    placeCamera(*p.node(first), 3.f);
+    placeCamera(*p.node(second), 10.f);
+    p.wire(p.nodeSceneOut(first, 0), cameras);
+
+    const int sink = p.addSink({64, 64});
+    p.wire(p.imageOut(prod, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.error = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    r.one = p.readback(sink);
+
+    p.addEdgeIncremental(p.nodeSceneOut(second, 0), cameras);
+    p.render(4);
+    p.removeEdgeIncremental(p.nodeSceneOut(second, 0), cameras);
+    p.render(4);
+    r.removed = p.readback(sink);
+    if(!r.one.valid() || !r.removed.valid())
+      r.error = "empty readback";
+    else if(!p.error().empty())
+      r.error = p.error();
+  });
+  return r;
+}
+}
+
+TEST_CASE(
+    "the cameras that a scene does not have are zeros in the camera block",
+    "[gfx][raster][camera]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool inlet = GENERATE(false, true);
+  CAPTURE(backend_name(api), inlet);
+
+  const TailResult r = runTail(api, inlet);
+  if(r.skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << r.error);
+  REQUIRE(r.error.empty());
+
+  CHECK(r.one.at(32, 32)[1] > 128);
+  CHECK(r.one.at(32, 32)[0] == 0);
+  CHECK(r.removed.at(32, 32)[1] > 128);
+  CHECK(r.removed.at(32, 32)[0] == 0);
 }

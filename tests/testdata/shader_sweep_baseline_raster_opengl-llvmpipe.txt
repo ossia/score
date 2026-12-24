@@ -33,6 +33,7 @@ prefilter_ggx.frag	blank
 rr-aux-count-single.fs	novertex
 rr-aux-storage-size.fs	blank
 rr-aux-width.fs	blank
+rr-camera-tail.fs	blank
 rr-cube-depth.fs	blank
 rr-depth-array-probe.fs	blank
 rr-depth-input.fs	blank
