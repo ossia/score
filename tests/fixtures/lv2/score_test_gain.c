@@ -1283,6 +1283,15 @@ LV2_SYMBOL_EXPORT int score_test_patch_instances(void)
   return n;
 }
 
+/* How many times they ran in all */
+LV2_SYMBOL_EXPORT int score_test_patch_runs(void)
+{
+  patch_lock();
+  const int n = patch_clock;
+  patch_unlock();
+  return n;
+}
+
 /* How many instances have this text (file: 0, text: 1) */
 LV2_SYMBOL_EXPORT int score_test_patch_with_text(int i, const char* text)
 {
