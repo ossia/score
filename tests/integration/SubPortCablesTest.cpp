@@ -102,6 +102,84 @@ void inDocument(F&& f)
 }
 }
 
+TEST_CASE(
+    "What controls the gain and the pan of a graph stays when it gets a preset",
+    "[integration][presets][cable][nodal]")
+{
+  inDocument([](const auto&, Patch& p, Process::Port& lfo) {
+    auto& graph = p.add<Nodal::Model>();
+    auto& other = p.add<Nodal::Model>();
+    p.submit(new Scenario::Command::AddChildProcess{
+        other, UuidKey<Process::ProcessModel>::fromString(lfo_uuid), {}, QPointF{}});
+
+    p.connect(100, lfo, *p.audioOut(graph).gainInlet);
+    p.connect(101, lfo, *p.audioOut(graph).panInlet);
+    const auto connected = [&] {
+      auto& out = p.audioOut(graph);
+      return p.connected(100, lfo, *out.gainInlet)
+             && p.connected(101, lfo, *out.panInlet);
+    };
+    REQUIRE(connected());
+
+    auto& factories
+        = p.ctx.app.template interfaces<Process::LoadPresetCommandFactoryList>();
+    p.submit(factories.make(
+        &Process::LoadPresetCommandFactory::make, graph,
+        static_cast<Process::ProcessModel&>(other).savePreset(), p.ctx));
+    CHECK(graph.nodes.size() == 1);
+    CHECK(connected());
+    for(int i = 0; i < 2; i++)
+    {
+      p.doc.commandStack().undo();
+      CHECK(graph.nodes.size() == 0);
+      CHECK(connected());
+      p.doc.commandStack().redo();
+      CHECK(graph.nodes.size() == 1);
+      CHECK(connected());
+    }
+  });
+}
+
+TEST_CASE(
+    "What controls the gain of an outlet stays when the script is edited",
+    "[integration][js][cable]")
+{
+  inDocument([](const auto& app, Patch& p, Process::Port& lfo) {
+    const QString before = QStringLiteral(
+        "import Score\nScript { AudioOutlet { objectName: \"out\" } }\n");
+    const QString after = QStringLiteral(
+        "import Score\nScript { ValueOutlet { objectName: \"new\" }\n"
+        "AudioOutlet { objectName: \"out\" } }\n");
+    auto& js = p.add<JS::ProcessModel>();
+    p.submit(new JS::EditScript{js, {before, {}}, p.ctx});
+    REQUIRE(js.outlets().size() == 1);
+
+    p.connect(100, lfo, *p.audioOut(js).gainInlet);
+    p.submit(new JS::EditScript{js, {after, {}}, p.ctx});
+    REQUIRE(js.outlets().size() == 2);
+    CHECK(p.connected(100, lfo, *p.audioOut(js).gainInlet));
+
+    p.doc.commandStack().undo();
+    REQUIRE(js.outlets().size() == 1);
+    CHECK(p.connected(100, lfo, *p.audioOut(js).gainInlet));
+
+    p.doc.commandStack().redo();
+    CHECK(p.connected(100, lfo, *p.audioOut(js).gainInlet));
+
+    for(auto reload : {&score::test::reload_via_json, &score::test::reload_via_bytes})
+    {
+      auto copy = reload(app, p.doc, QStringLiteral("copy"));
+      REQUIRE(copy);
+      auto& cables
+          = score::IDocument::get<Scenario::ScenarioDocumentModel>(*copy).cables;
+      REQUIRE(cables.size() == 1);
+      auto gain = cables.begin()->sink().try_find(copy->context());
+      REQUIRE(gain);
+      CHECK(gain->cables().size() == 1);
+    }
+  });
+}
+
 TEST_CASE("The cables of an outlet are those of its gain too", "[integration][cable]")
 {
   inDocument([](const auto&, Patch& p, Process::Port& lfo) {
