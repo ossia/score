@@ -963,6 +963,7 @@ void Graph::createPassForEdgeIfMissing(Edge& edge)
         auto rt = createRenderTarget(
             rl->state, spec.format, spec.size, rl->samples(),
             wantsDepth || wantsSamplableDepth, wantsSamplableDepth, texFlags);
+        rl->clearOnFirstUse(rt);
         rl->m_inputRenderTargets[sink] = std::move(rt);
       }
       else if(rl->requiresDepth(*sink))
@@ -1002,6 +1003,7 @@ void Graph::createPassForEdgeIfMissing(Edge& edge)
           rl->releaseOwnedTarget(rt);
           rt = createRenderTarget(
               rl->state, format, size, rl->samples(), true, samplable, texFlags);
+          rl->clearOnFirstUse(rt);
         }
       }
       rl->ensureSelfFeedbackTarget(*sink);
@@ -1220,6 +1222,7 @@ void Graph::reconcileAllRenderLists()
             auto rt = createRenderTarget(
                 rl->state, spec.format, spec.size, rl->samples(),
                 wantsDepth || wantsSamplableDepth, wantsSamplableDepth, texFlags);
+            rl->clearOnFirstUse(rt);
             rl->m_inputRenderTargets[in] = std::move(rt);
           }
         }

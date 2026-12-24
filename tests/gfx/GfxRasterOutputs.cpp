@@ -10,6 +10,8 @@
 // - that draw sees the pulse of an event input, and RENDERSIZE is the size of
 //   the pipeline's own targets, whoever asks first;
 // - a loop keeps its picture when a control makes the targets again;
+// - a loop closed while playing and the PERSISTENT storage image of a fragment
+//   shader start black, not with what was in the memory;
 // - without OUTPUTS there is no texture, and a STATIC input fed by the pipeline
 //   is black, which is warned about.
 #include <score_test/Gfx.hpp>
@@ -572,4 +574,114 @@ TEST_CASE(
   CAPTURE(last, kept);
   CHECK(last[0] > 0);
   CHECK(kept[1] >= last[0]);
+}
+
+TEST_CASE(
+    "a loop closed while playing starts black or with the previous picture", "[gfx][raw_raster][outputs][incremental]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto loop = GENERATE(Loop::Pass, Loop::Self);
+  CAPTURE(backend_name(api), name(loop));
+
+  Outcome out;
+  std::vector<Frame> frames;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    using Process::CableType;
+    GfxPipeline p;
+    const int raster = addRaster(p, "counted.fs");
+    const int pass = p.addIsf(shader("carry.fs"));
+    const int upstream = p.addIsf(shader("frame.fs"));
+    const int pair = p.addIsf(shader("pair.fs"));
+    if(raster < 0 || pass < 0 || upstream < 0 || pair < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(upstream, 0), p.imageIn(raster, 1));
+    p.wire(p.imageOut(raster, 0), p.imageIn(pair, 0));
+    p.wire(p.imageOut(raster, 1), p.imageIn(pair, 1));
+    p.wire(p.imageOut(pair, 0), p.sinkInput(sink));
+    if(!create(p, api, out))
+      return;
+    p.render(3);
+    if(loop == Loop::Self)
+      p.addEdgeIncremental(
+          p.imageOut(raster, 0), p.imageIn(raster, 0), CableType::DelayedGlutton);
+    else
+    {
+      p.addEdgeIncremental(
+          p.imageOut(raster, 0), p.imageIn(pass, 0), CableType::DelayedGlutton);
+      p.addEdgeIncremental(
+          p.imageOut(pass, 0), p.imageIn(raster, 0), CableType::ImmediateGlutton);
+    }
+    for(int f = 0; f < 4; f++)
+    {
+      p.render(1);
+      const auto img = p.readback(sink);
+      const Rgb shown = pixel(img, 3, 8), draws = pixel(img, 12, 8);
+      frames.push_back({shown[0] / 8, shown[1] / 8, shown[2] / 8, draws[0] / 4});
+    }
+  });
+  require(out, api);
+
+  INFO("(shown feedback upstream, draws) per frame: " << describe(frames));
+  REQUIRE(frames.size() == 4);
+  // Black, or the picture of the frame before: not what was in the memory.
+  CHECK((frames[0].feedback == 0 || frames[0].feedback == frames[0].shown - 1));
+  for(std::size_t i = 1; i < frames.size(); i++)
+    CHECK(frames[i].feedback == frames[i - 1].shown);
+}
+
+TEST_CASE(
+    "a PERSISTENT storage image starts black, also when a resize makes it again",
+    "[gfx][isf][persistent]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  Outcome out;
+  std::vector<std::pair<int, int>> litPixels; // in the first and the third frame
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int node = p.addIsf(shader("isf-image-history.fs"));
+    if(node < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    const int sink = p.addSink({64, 64});
+    p.wire(p.imageOut(node, 0), p.sinkInput(sink));
+    if(!create(p, api, out))
+      return;
+    const auto lit = [&] {
+      const auto img = p.readback(sink);
+      if(!img.valid())
+        return -1;
+      int n = 0;
+      for(int y = 0; y < img.height; y++)
+        for(int x = 0; x < img.width; x++)
+          n += img.at(x, y)[0] != 0;
+      return n;
+    };
+    // The memory of the white images of one size is there for a later one.
+    for(const int size : {64, 48, 64, 48, 64})
+    {
+      p.resizeSink(sink, {size, size});
+      p.render(1);
+      const int first = lit();
+      p.render(2);
+      litPixels.emplace_back(first, lit());
+    }
+  });
+  require(out, api);
+
+  REQUIRE(litPixels.size() == 5);
+  for(std::size_t i = 0; i < litPixels.size(); i++)
+  {
+    const int side = i % 2 ? 48 : 64;
+    CAPTURE(i);
+    CHECK(litPixels[i].first == 0);
+    CHECK(litPixels[i].second == side * side);
+  }
 }

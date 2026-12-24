@@ -855,19 +855,23 @@ private:
   ossia::flat_set<const Port*> m_selfFeedbackWarned;
 
   /**
-   * @brief Input and feedback targets created since the last frame, not yet
+   * @brief Input targets created since the last frame, not yet
    * cleared.
    *
    * A new texture holds whatever memory the driver hands out, and a target can
    * be sampled before anything draws into it: the input of a node fed through
-   * a delayed or cycle-breaking cable, the front of a self-fed port. Each one
-   * gets a single clear pass at the start of the frame that follows its
+   * a delayed or cycle-breaking cable, the front of a self-fed port. Those
+   * get a single clear pass at the start of the frame that follows their
    * creation (clearNewTargets), which costs a load-op clear and no staging
-   * memory, whatever its size.
+   * memory, whatever the size. The others are cleared by the pass that draws
+   * into them, before anything reads them.
    */
   ossia::flat_set<const QRhiTexture*> m_targetsToClear;
   void clearOnFirstUse(const TextureRenderTarget& rt);
   void clearNewTargets(QRhiCommandBuffer& commands, QRhiResourceUpdateBatch& res);
+  //! The nodes whose inputs can be read in a frame before they are drawn into:
+  //! those that a cable to a node drawn before them reaches.
+  ossia::flat_set<const Node*> nodesReadEarly() const;
 
   void updateSelfFeedbackTargets(QRhiResourceUpdateBatch& res);
   void updateSelfFeedbackGrabs(QRhiResourceUpdateBatch& res);

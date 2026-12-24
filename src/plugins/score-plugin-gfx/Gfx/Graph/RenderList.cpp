@@ -20,6 +20,7 @@
 #include <string>
 #include <typeinfo>
 #include <unordered_map>
+#include <vector>
 
 #include <Gfx/Graph/RhiIndirectCompat.hpp>
 #include <Gfx/Graph/rt/RtGpuProfile.hpp>
@@ -709,7 +710,6 @@ bool RenderList::ensureSelfFeedbackTarget(const Port& in)
     back.release();
     return false;
   }
-  clearOnFirstUse(back);
   m_selfFeedbackTargets[&in] = {std::move(back), false};
   return true;
 }
@@ -718,6 +718,49 @@ void RenderList::clearOnFirstUse(const TextureRenderTarget& rt)
 {
   if(rt.texture && rt.renderTarget)
     m_targetsToClear.insert(rt.texture);
+}
+
+ossia::flat_set<const Node*> RenderList::nodesReadEarly() const
+{
+  // nodes starts with the output: the greater the index, the sooner the node's
+  // inputs are drawn.
+  ossia::flat_map<const Node*, std::ptrdiff_t> order;
+  for(std::size_t i = 0; i < nodes.size(); i++)
+    order[nodes[i]] = std::ptrdiff_t(i);
+  const auto rank = [&](const Node* n) {
+    const auto it = order.find(n);
+    return it != order.end() ? it->second : -1;
+  };
+
+  ossia::flat_set<const Node*> early;
+  for(const Node* sink : nodes)
+  {
+    const auto when = rank(sink);
+    for(const Port* in : sink->input)
+      for(const Edge* e : in->edges)
+      {
+        // What the source draws or publishes for this cable can come from any
+        // node upstream of it.
+        const auto src = rank(e->source->node);
+        if(src < 0 || src >= when)
+          continue;
+        ossia::flat_set<const Node*> seen;
+        std::vector<const Node*> todo{e->source->node};
+        while(!todo.empty())
+        {
+          const Node* n = todo.back();
+          todo.pop_back();
+          if(!seen.insert(n).second)
+            continue;
+          if(rank(n) <= when)
+            early.insert(n);
+          for(const Port* p : n->input)
+            for(const Edge* up : p->edges)
+              todo.push_back(up->source->node);
+        }
+      }
+  }
+  return early;
 }
 
 void RenderList::clearNewTargets(QRhiCommandBuffer& commands, QRhiResourceUpdateBatch& res)
@@ -751,12 +794,25 @@ void RenderList::clearNewTargets(QRhiCommandBuffer& commands, QRhiResourceUpdate
     return depthClearForCompare(compare);
   };
 
+  // The pass into the target clears it before anything reads it. A node draws
+  // the inputs it feeds itself after its others.
+  const auto early = nodesReadEarly();
+  const auto drawnFirst = [&](const Port* port) {
+    if(early.contains(port->node) || isSelfFed(*port))
+      return false;
+    const auto it = port->node->renderedNodes.find(this);
+    return it != port->node->renderedNodes.end()
+           && !it->second->renderTargetForInput(*port);
+  };
+
   // Only the targets this list still holds: one released before its first
   // frame is gone, and its address may since name another texture.
   const auto clear = [&](const Port* port, const TextureRenderTarget& rt) {
     if(!rt.texture || !rt.renderTarget || !m_targetsToClear.contains(rt.texture))
       return;
     m_targetsToClear.erase(rt.texture);
+    if(drawnFirst(port))
+      return;
     commands.beginPass(rt.renderTarget, Qt::transparent, {clearDepth(port), 0});
     commands.endPass();
     // The pass writes level 0 only; generateMips fills the others from it.
@@ -765,8 +821,6 @@ void RenderList::clearNewTargets(QRhiCommandBuffer& commands, QRhiResourceUpdate
   };
   for(auto& [port, rt] : m_inputRenderTargets)
     clear(port, rt);
-  for(auto& [port, fb] : m_selfFeedbackTargets)
-    clear(port, fb.back);
   m_targetsToClear.clear();
 }
 
