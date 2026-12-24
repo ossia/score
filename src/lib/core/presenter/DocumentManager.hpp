@@ -81,10 +81,10 @@ public:
   }
 
   template <typename... Args>
-  void restoreDocument(const score::GUIApplicationContext& ctx, Args&&... args)
+  Document* restoreDocument(const score::GUIApplicationContext& ctx, Args&&... args)
   {
     prepareNewDocument(ctx);
-    setupDocument(ctx, m_builder.restoreDocument(ctx, std::forward<Args>(args)...));
+    return setupDocument(ctx, m_builder.restoreDocument(ctx, std::forward<Args>(args)...));
   }
 
   // Restore documents after a crash

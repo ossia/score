@@ -31,7 +31,7 @@ public:
   }
 
   template <typename Visitor>
-  IdentifiedObject(Visitor&& v, QObject* parent) noexcept
+  IdentifiedObject(Visitor&& v, QObject* parent)
       : IdentifiedObjectAbstract{parent}
   {
     using vis_type = typename std::remove_reference_t<Visitor>::type;

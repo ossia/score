@@ -1176,14 +1176,12 @@ void DocumentManager::saveRecentFilesState()
 void DocumentManager::restoreDocuments(const score::GUIApplicationContext& ctx)
 {
   auto prev_docs = DocumentBackups::restorableDocuments();
-  for(const RestorableDocument& backup : prev_docs)
-  {
-    restoreDocument(ctx, backup, *ctx.interfaces<DocumentDelegateList>().begin());
-  }
+  std::erase_if(prev_docs, [&](const RestorableDocument& backup) {
+    return !restoreDocument(
+        ctx, backup, *ctx.interfaces<DocumentDelegateList>().begin());
+  });
 
-  // All the documents have been reloaded successfully.
-
-  // Remove the ancient files
+  // Remove the ancient files of what has been restored
   {
 #if defined(__EMSCRIPTEN__)
     score::DocumentBackups::clear();

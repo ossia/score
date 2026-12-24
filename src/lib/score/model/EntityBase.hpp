@@ -33,7 +33,7 @@ public:
   }
 
   template <typename Visitor>
-  Entity(Visitor&& vis, QObject* parent) noexcept
+  Entity(Visitor&& vis, QObject* parent)
       : IdentifiedObject<T>{std::forward<Visitor>(vis), parent}
   {
     using vis_type = typename std::remove_reference_t<Visitor>::type;

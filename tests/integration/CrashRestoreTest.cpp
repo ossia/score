@@ -8,14 +8,25 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <score/document/DocumentInterface.hpp>
+#include <score/plugins/documentdelegate/DocumentDelegateFactory.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
 
 #include <core/document/Document.hpp>
+#include <core/application/OpenDocumentsFile.hpp>
+#include <core/document/DocumentBackups.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
 #include <QApplication>
+#include <QCryptographicHash>
+#include <QDataStream>
+#include <QFile>
+#include <ossia/detail/algorithms.hpp>
+
+#include <QSettings>
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 TEST_CASE(
     "a document restored after a crash keeps the name it was saved under",
@@ -89,5 +100,112 @@ TEST_CASE(
     REQUIRE(restored);
     auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*restored);
     CHECK(model.baseInterval().metadata().getName() == "My Show");
+  });
+}
+
+namespace
+{
+QtMessageHandler previousHandler{};
+QString restoreWarnings;
+void collectRestoreWarning(
+    QtMsgType type, const QMessageLogContext& ctx, const QString& message)
+{
+  if(message.contains(QStringLiteral("could not be restored")))
+    restoreWarnings += message;
+  if(previousHandler)
+    previousHandler(type, ctx, message);
+}
+
+//! A whole backup, with its checksum, whose model misses a part from `where` on
+QByteArray backupOfAnotherVersion(const QByteArray& data, double where)
+{
+  QByteArray model, hash;
+  QVector<QPair<QByteArray, QByteArray>> plugins;
+  QDataStream reader{data};
+  reader >> model >> plugins >> hash;
+  REQUIRE(model.size() > 100);
+  model.remove(int(model.size() * where), 5);
+
+  QByteArray res;
+  QDataStream writer{&res, QIODevice::WriteOnly};
+  writer << model << plugins;
+  writer << QCryptographicHash::hash(res, QCryptographicHash::Sha512);
+  return res;
+}
+}
+
+TEST_CASE(
+    "a backup that cannot be read is kept and does not prevent restoring the others",
+    "[integration][document][restore][gui]")
+{
+  const bool damaged = GENERATE(false, true);
+  const auto cut = GENERATE(0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9);
+  score::test::run_in_gui_app([damaged, cut](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const QString path = dir.filePath("good.score");
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+
+    const auto backups = score::DocumentBackups::restorableDocuments();
+    const auto good
+        = ossia::find_if(backups, [&](auto& b) { return b.filePath == path; });
+    REQUIRE(good != backups.end());
+    auto data = good->doc;
+    REQUIRE(data.size() > 100);
+    if(damaged)
+      data.remove(int(data.size() * cut), 5);
+    else
+      data = backupOfAnotherVersion(data, cut);
+    const QString badModel = dir.filePath("bad.model");
+    const QString badCommands = dir.filePath("bad.commands");
+    for(const auto& [name, content] :
+        {std::pair{badModel, data}, std::pair{badCommands, good->commands}})
+    {
+      QFile f{name};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(content);
+    }
+    {
+      QSettings s{score::OpenDocumentsFile::path(), QSettings::IniFormat};
+      auto docs = s.value("score/docs").toMap();
+      docs[badModel] = QStringList{"bad.score", badCommands, "bad.score"};
+      s.setValue("score/docs", docs);
+    }
+
+    const auto before = ctx.docManager.documents();
+    restoreWarnings.clear();
+    previousHandler = qInstallMessageHandler(collectRestoreWarning);
+    ctx.docManager.restoreDocuments(ctx);
+    qInstallMessageHandler(previousHandler);
+    QApplication::processEvents();
+
+    INFO((damaged ? "damaged" : "of another version") << " at " << cut);
+    INFO(restoreWarnings.toStdString());
+    CHECK(restoreWarnings.contains(QStringLiteral("bad.score")));
+    // Refused by its checksum, or while the model is read
+    CHECK(restoreWarnings.contains(QStringLiteral("Invalid file.")) == damaged);
+    CHECK(ctx.docManager.documents().size() == before.size() + backups.size());
+    CHECK(QFile::exists(badModel));
+    CHECK(QFile::exists(badCommands));
+    CHECK_FALSE(QFile::exists(good->docPath));
+  });
+}
+
+TEST_CASE("a model that cannot be loaded is not kept", "[integration][document][restore]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    for(auto& factory : ctx.interfaces<score::DocumentDelegateList>())
+    {
+      DataStream::Deserializer nothing{QByteArray{}};
+      score::DocumentDelegateModel* model{};
+      CHECK_THROWS(factory.load(
+          VisitorVariant{nothing, DataStream::type()}, doc->context(), model,
+          &doc->model()));
+      CHECK(!model);
+    }
   });
 }
