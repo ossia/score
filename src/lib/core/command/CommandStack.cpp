@@ -104,6 +104,18 @@ int CommandStack::currentIndex() const
 void CommandStack::markCurrentIndexAsSaved()
 {
   aboutToChange();
+  m_pendingEdits = 0;
+  setSavedIndex(currentIndex());
+  saveIndexChanged(isAtSavedIndex());
+}
+
+void CommandStack::documentSaved()
+{
+  if(m_pendingSteps > 0)
+  {
+    setSavedIndex(-1);
+    return;
+  }
   // What pending edits changed is in the saved document
   m_pendingEdits = 0;
   setSavedIndex(currentIndex());

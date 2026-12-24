@@ -77,6 +77,10 @@ public:
 
   void markCurrentIndexAsSaved();
 
+  //! The document as it is now was written to its file. With a pending step,
+  //! which can still be reverted, no index is the one of the file.
+  void documentSaved();
+
   bool isAtSavedIndex() const;
 
   //! Whether a command is being undone or redone

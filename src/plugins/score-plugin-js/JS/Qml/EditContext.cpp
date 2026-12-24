@@ -262,7 +262,7 @@ void EditJsContext::load(QString doc)
 void EditJsContext::save()
 {
   auto doc = (score::Document*)document();
-  if(!doc)
+  if(!doc || !readyToSave(doc->context(), "save"))
     return;
 
   auto& documents = score::GUIAppContext().docManager;
@@ -272,7 +272,7 @@ void EditJsContext::save()
 void EditJsContext::saveAs(QString path)
 {
   auto doc = (score::Document*)document();
-  if(!doc)
+  if(!doc || !readyToSave(doc->context(), "saveAs"))
     return;
 
   auto& documents = score::GUIAppContext().docManager;
@@ -283,6 +283,8 @@ QVariantList EditJsContext::consolidate(bool collectLibraryFiles)
 {
   auto doc = (score::Document*)document();
   if(!doc || doc->metadata().projectFolder().isEmpty())
+    return {};
+  if(!readyToSave(doc->context(), "consolidate"))
     return {};
 
   score::ConsolidateOptions opts;
@@ -308,6 +310,8 @@ QString EditJsContext::archive(QString zipPath, bool collectLibraryFiles)
   auto doc = (score::Document*)document();
   if(!doc || doc->metadata().projectFolder().isEmpty())
     return QStringLiteral("The document has not been saved");
+  if(!readyToSave(doc->context(), "archive"))
+    return QStringLiteral("An edit is running");
 
   score::ConsolidateOptions opts;
   opts.collectLibraryFiles = collectLibraryFiles;
