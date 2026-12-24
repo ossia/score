@@ -331,7 +331,16 @@ void SelectionStack::pruneRecursively(IdentifiedObjectAbstract* p)
 {
   clearAllButLast();
 
-  auto children = recursiveChildrenList(p);
+  const auto children = recursiveChildrenList(p);
+
+  // An object can outlive this, when it is moved: the notification below has
+  // the same selection before and after, so nobody else deselects it.
+  std::vector<QPointer<Selectable>> deselected;
+  for(const auto& obj : std::as_const(m_unselectable.top()))
+    if(obj && ossia::contains(children, obj.data()))
+      if(auto s = obj->findChild<Selectable*>(QString{}, Qt::FindDirectChildrenOnly))
+        deselected.emplace_back(s);
+
   {
     int n = std::ssize(m_unselectable);
     for(int i = 0; i < n; i++)
@@ -385,6 +394,9 @@ void SelectionStack::pruneRecursively(IdentifiedObjectAbstract* p)
 
   dropEmptySelections(m_unselectable, m_reselectable);
   pruneConnections();
+  for(const auto& s : deselected)
+    if(s)
+      s->set(false);
   currentSelectionChanged(m_unselectable.top(), m_unselectable.top());
 }
 
