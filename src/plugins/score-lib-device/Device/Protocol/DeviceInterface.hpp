@@ -133,6 +133,9 @@ public:
 
   void updateSettings(const Device::DeviceSettings&);
 
+  //! The settings also hold values that the device shows in its tree.
+  virtual bool settingsHoldValues() const;
+
   // Asks, and returns all the new addresses if the device can refresh itself
   // Minuit-like.
   // The addresses are not applied to the device, they have to be via a

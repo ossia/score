@@ -61,7 +61,13 @@ void NodeUpdateProxy::updateDevice(
   devModel.refreshDeviceTreeOnReconnect(device);
 
   device.updateSettings(dev);
+
   devModel.explorer().updateDevice(name, dev);
+
+  // Values from before the edit would be sent back to the device once it
+  // connects; without them the explorer takes those the device then builds.
+  if(!device.connected() && device.settingsHoldValues())
+    devModel.explorer().replaceDevice(Device::Node{device.settings(), nullptr});
 }
 
 void NodeUpdateProxy::removeDevice(const Device::DeviceSettings& dev)

@@ -27,6 +27,8 @@
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QScreen>
+
+#include <functional>
 #include <QThread>
 
 #include <catch2/catch_tostring.hpp>
@@ -418,7 +420,8 @@ struct MultiWindowRig
 
   bool build(
       score::gfx::GraphicsApi api, std::vector<Gfx::OutputMapping> mappings,
-      const QString& shader = QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"))
+      const QString& shader = QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"),
+      QSize canvasSize = QSize{1280, 720})
   {
     m_backend = backend_name(api);
 
@@ -462,8 +465,11 @@ struct MultiWindowRig
     node = std::make_unique<score::gfx::MultiWindowNode>(
         score::gfx::OutputNode::Configuration{
             .manualRenderingRate = 1000. / 60., .supportsVSync = false},
-        mappings);
+        mappings, canvasSize);
     node->nodeId = 2;
+    node->setReadbackSupport(true);
+    if(beforeCreate)
+      beforeCreate(*node);
     node->onFps = [this](float f) { ++fpsCount; };
     node->onWindowsCreated = [this] { ++windowsCreatedCount; };
 
@@ -535,6 +541,8 @@ struct MultiWindowRig
 
   int fpsCount{};
   int windowsCreatedCount{};
+  //! Called on the node before the graph creates its output.
+  std::function<void(score::gfx::MultiWindowNode&)> beforeCreate;
 
   std::unique_ptr<score::gfx::ISFNode> src;
   std::unique_ptr<score::gfx::MultiWindowNode> node;

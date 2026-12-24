@@ -2,8 +2,10 @@
 #include <Gfx/Graph/ScreenNode.hpp>
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QThread>
@@ -100,6 +102,13 @@ WindowDevice::WindowDevice(
 
 WindowDevice::~WindowDevice() { }
 
+//! The maps of an output: the settings hold them as <PROJECT>: paths, the saved
+//! tree as the absolute paths they had when it was saved.
+static bool ownedBySettings(const QStringList& path)
+{
+  return path.size() >= 2 && path[1] == QStringLiteral("maps");
+}
+
 void WindowDevice::addAddress(const Device::FullAddressSettings& settings)
 {
   if(!m_dev)
@@ -115,7 +124,32 @@ void WindowDevice::addAddress(const Device::FullAddressSettings& settings)
          || dynamic_cast<background_device*>(m_dev.get())))
     return;
 
+  if(dynamic_cast<multiwindow_device*>(m_dev.get())
+     && ownedBySettings(settings.address.path))
+  {
+    const auto node = ossia::net::find_node(
+        m_dev->get_root_node(),
+        QString{'/' + settings.address.path.join('/')}.toStdString());
+    const auto param = node ? node->get_parameter() : nullptr;
+    if(param && param->value() != settings.value)
+      showCurrentValues();
+    return;
+  }
+
   updateAddress(settings.address, settings);
+}
+
+void WindowDevice::showCurrentValues()
+{
+  if(std::exchange(m_showQueued, true))
+    return;
+  QMetaObject::invokeMethod(
+      this,
+      [this] {
+    m_showQueued = false;
+    namespaceUpdated();
+      },
+      Qt::QueuedConnection);
 }
 
 void WindowDevice::setupContextMenu(QMenu& menu) const
@@ -410,6 +444,12 @@ void WindowDevice::setPointer(int slot, double x, double y, double pressure) con
   }
 }
 
+bool WindowDevice::settingsHoldValues() const
+{
+  return settings().deviceSpecificSettings.value<WindowSettings>().mode
+         == WindowMode::MultiWindow;
+}
+
 bool WindowDevice::reconnect()
 {
   disconnect();
@@ -467,7 +507,9 @@ bool WindowDevice::reconnect()
         case WindowMode::MultiWindow: {
           m_dev = std::make_unique<multiwindow_device>(
               set.outputs, std::unique_ptr<gfx_protocol_base>(m_protocol),
-              m_settings.name.toStdString(), set.flag, set.format);
+              m_settings.name.toStdString(), set.flag, set.format,
+              [this] { return score::pathRoots(m_ctx); },
+              QSize{std::max(1, set.inputWidth), std::max(1, set.inputHeight)});
           break;
         }
         case WindowMode::Single:
@@ -560,6 +602,76 @@ void WindowProtocolFactory::serializeProtocolSpecificSettings(
     const QVariant& data, const VisitorVariant& visitor) const
 {
   serializeProtocolSpecificSettings_T<WindowSettings>(data, visitor);
+}
+
+QVariant WindowProtocolFactory::relocateExternalFiles(
+    const QVariant& settings, const FileMapper& map) const
+{
+  auto set = settings.value<WindowSettings>();
+  auto relocate = [&](const QString& path) {
+    const QString next = map(path, score::FileKind::Data, false);
+    return next.isEmpty() ? path : next;
+  };
+
+  // The outputs of a set (room, room_p1, ...) move together: old and new base.
+  std::vector<std::pair<QString, QString>> sets;
+  bool changed = false;
+  for(auto& output : set.outputs)
+  {
+    auto& m = output.maps;
+    const QString base = calibrationBase(m.calibration);
+    const QString from = calibrationSetBase(m.calibration);
+    QString to;
+    if(!base.isEmpty())
+    {
+      auto it = ossia::find_if(sets, [&](const auto& s) { return s.first == from; });
+      if(it == sets.end())
+        it = sets.insert(it, {from, calibrationSetBase(relocate(m.calibration))});
+      to = it->second;
+    }
+
+    auto assign = [&](QString& file, QString next) {
+      changed |= next != file;
+      file = std::move(next);
+    };
+    for(const auto& slot : calibrationFileSlots())
+    {
+      QString& file = m.*slot.member;
+      if(file.isEmpty())
+        continue;
+      if(isCalibrationFileOf(file, base, slot))
+      {
+        assign(file, to + file.mid(from.size()));
+        continue;
+      }
+      const QString archive = score::gfx::mapArchivePath(file);
+      assign(file, relocate(archive) + file.mid(archive.size()));
+    }
+    if(!base.isEmpty())
+      assign(m.calibration, to + m.calibration.mid(from.size()));
+  }
+  return changed ? QVariant::fromValue(set) : QVariant{};
+}
+
+std::vector<QString> WindowProtocolFactory::companionFiles(const QString& file) const
+{
+  std::vector<QString> out;
+  const QDir dir = QFileInfo{file}.absoluteDir();
+  if(calibrationBase(file) + QStringLiteral(".json") == QDir::fromNativeSeparators(file))
+  {
+    const QString set = calibrationSetBase(file);
+    const QString self = QFileInfo{file}.fileName();
+    for(const auto& f : dir.entryList(QDir::Files))
+      if(f != self && calibrationSetBase(QFileInfo{file}.path() + '/' + f) == set)
+        out.push_back(f);
+  }
+  else
+  {
+    for(const auto& f : score::gfx::mapCompanionFiles(file))
+      if(QFileInfo{f}.isFile())
+        out.push_back(dir.relativeFilePath(f));
+  }
+  return out;
 }
 
 bool WindowProtocolFactory::checkCompatibility(

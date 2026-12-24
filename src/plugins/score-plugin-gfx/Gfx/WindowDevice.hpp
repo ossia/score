@@ -54,6 +54,10 @@ class WindowProtocolFactory final : public Device::ProtocolFactory
   void serializeProtocolSpecificSettings(
       const QVariant& data, const VisitorVariant& visitor) const override;
 
+  QVariant relocateExternalFiles(
+      const QVariant& settings, const FileMapper& map) const override;
+  std::vector<QString> companionFiles(const QString& file) const override;
+
   bool checkCompatibility(
       const Device::DeviceSettings& a,
       const Device::DeviceSettings& b) const noexcept override;
@@ -75,6 +79,7 @@ public:
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
   void disconnect() override;
   bool reconnect() override;
+  bool settingsHoldValues() const override;
 
   //! Write the current frame to @p path. On an offscreen device this reads the
   //! render target back directly, which is what makes headless pixel testing
@@ -109,8 +114,12 @@ public:
   W_SLOT(setPointer)
 
 private:
+  //! Has the explorer take the parameters' current values, once.
+  void showCurrentValues();
+
   gfx_protocol_base* m_protocol{};
   mutable std::unique_ptr<ossia::net::device_base> m_dev;
+  bool m_showQueued{};
 };
 
 struct WindowSettings

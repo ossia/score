@@ -1,5 +1,7 @@
 #pragma once
+#include <Gfx/Graph/FloatImageIO.hpp>
 #include <Gfx/Graph/OutputNode.hpp>
+#include <Gfx/Graph/OutputQuality.hpp>
 #include <Gfx/Graph/Utils.hpp>
 #include <Gfx/WindowDevice.hpp>
 
@@ -12,7 +14,8 @@ class Window;
 struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
 {
   explicit MultiWindowNode(
-      Configuration conf, const std::vector<Gfx::OutputMapping>& mappings);
+      Configuration conf, const std::vector<Gfx::OutputMapping>& mappings,
+      QSize canvasSize = QSize{1280, 720});
   virtual ~MultiWindowNode();
 
   void startRendering() override;
@@ -39,6 +42,15 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     float gamma{2.2f};
   };
 
+  //! A calibration map as its texture holds it, converted by the thread that
+  //! loads it: RGBA, half floats, or floats for the warp and points maps.
+  struct MapTexels
+  {
+    int width{};
+    int height{};
+    QByteArray bytes;
+  };
+
   struct WindowOutput
   {
     std::shared_ptr<Window> window;
@@ -57,6 +69,63 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     bool hasSwapChain{};
 
     QMetaObject::Connection visibleConnection;
+
+    std::shared_ptr<QRhiReadbackResult> readback{std::make_shared<QRhiReadbackResult>()};
+    int readbackRequests{};
+
+    Gfx::OutputColor color;
+    Gfx::OutputQuality quality;
+    std::shared_ptr<const CubeLut> lut;
+    std::shared_ptr<const MapTexels> warpMap;
+    //! 99.5th percentile of the change in source u and v between valid
+    //! warp-map texels: u, v along a row, then u, v along a column.
+    std::array<float, 4> warpStep{};
+    std::shared_ptr<const MapTexels> alphaMap;
+    std::shared_ptr<const MapTexels> betaMap;
+    //! First row: rgb = projector code for linear light (i / (width - 1))^2, so
+    //! that dark codes have as many texels as bright ones. Then the mixing table.
+    std::shared_ptr<const MapTexels> responseMap;
+    //! Rows of the compensation matrix, rgba = (M_k0, M_k1, M_k2, o_k).
+    std::array<std::shared_ptr<const MapTexels>, 3> compensationMaps;
+
+    //! Bumped when the texture of a slot changes: MapSlot order, then the LUT.
+    std::array<int, 8> mapVersions{};
+    //! What each map field was loaded from: path, modification time and size.
+    std::array<QString, 6> mapStamps;
+    bool responseWithMixing{};
+    //! The map load whose result this output takes.
+    uint64_t mapRequest{};
+    //! Whether the alpha / beta map holds linear light (a float map, an
+    //! MPCDI alpha) rather than signal values (an 8 or 16-bit image).
+    bool alphaLinear{}, betaLinear{};
+    Gfx::BlendMapSpace blendSpace{};
+  };
+
+  //! The map fields of a WindowOutput, as a load produces them.
+  struct LoadedMaps
+  {
+    std::shared_ptr<const MapTexels> warpMap, alphaMap, betaMap, responseMap;
+    std::shared_ptr<const CubeLut> lut;
+    std::array<std::shared_ptr<const MapTexels>, 3> compensationMaps;
+    std::array<float, 4> warpStep{};
+    std::array<QString, 6> mapStamps;
+    bool responseWithMixing{};
+    bool alphaLinear{}, betaLinear{};
+    //! The MapSlot and LutSlot textures that changed.
+    std::array<bool, 8> changed{};
+  };
+
+  enum MapSlot
+  {
+    WarpSlot,
+    AlphaSlot,
+    BetaSlot,
+    ResponseSlot,
+    Comp0Slot,
+    Comp1Slot,
+    Comp2Slot,
+    MapSlotCount,
+    LutSlot = MapSlotCount
   };
 
   const std::vector<WindowOutput>& windowOutputs() const noexcept
@@ -84,7 +153,39 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   void setWindowScreen(int windowIndex, int screenIndex);
   //! What the output windows are made from, with what the setters changed
   const std::vector<Gfx::OutputMapping>& mappings() const noexcept { return m_mappings; }
+  void setColor(int windowIndex, const Gfx::OutputColor& color);
+  //! Arms a readback of the window's next presented frame into windowOutputs()[i].readback.
+  //! Needs setReadbackSupport(true) before createOutput().
+  void requestReadback(int windowIndex);
+  void setReadbackSupport(bool b) noexcept { m_readbackSupport = b; }
+  //! Loads the files on a worker thread; the output takes them on the GUI thread.
+  void setMaps(int windowIndex, const Gfx::OutputMaps& maps);
+  //! Whether a setMaps() load has not reached its output yet.
+  bool mapsLoading() const noexcept { return m_mapsLoading > 0; }
+  void setQuality(int windowIndex, const Gfx::OutputQuality& quality);
+
+  //! What the per-window blit does with a window's settings.
+  struct EffectiveQuality
+  {
+    //! 0 linear, 1 trilinear, 2 anisotropic.
+    int sampling{};
+    //! Quantization levels the dither targets (255, 1023), 0 = off.
+    int ditherLevels{};
+    //! Encoding of the canvas for blending in linear light: 0 = gamma 2.2,
+    //! 1 = linear (scRGB / linear P3 swap chains, and those that encode to sRGB
+    //! on store), 2 = SMPTE ST 2084 (HDR10).
+    int transfer{};
+    //! The swap chain sRGB-encodes what the shader writes.
+    bool srgbEncoded{};
+  };
+  EffectiveQuality effectiveQuality(const WindowOutput& wo) const noexcept;
+  //! Whether the warp map samples the canvas at more than a texel per output pixel.
+  bool warpMinifies(const WindowOutput& wo) const noexcept;
+  //! The canvas format and whether it needs mips, for the current settings.
+  std::pair<QRhiTexture::Format, bool> canvasSpec() const noexcept;
+
   void setSwapchainFlag(Gfx::SwapchainFlag flag);
+  Gfx::SwapchainFormat swapchainFormat() const noexcept { return m_swapchainFormat; }
   void setSwapchainFormat(Gfx::SwapchainFormat format);
   //! Shows or hides an output window. Kept for the windows created afterwards:
   //! a hidden output stays hidden when the outputs are rebuilt.
@@ -111,9 +212,31 @@ private:
   // renderSize / renderFormat / samples in m_renderState. The
   // offscreen RPD is also assigned to m_renderState->renderPassDescriptor.
   void recreateOffscreenTarget();
+  //! Queues a canvas rebuild when canvasSpec() needs more precision or mips,
+  //! or, with allowMipDrop, fewer mips.
+  void updateCanvasSpec(bool allowMipDrop = false);
+  //! canvasSpec() that never drops precision while the output lives: a flip
+  //! rebuilds the whole render list.
+  std::pair<QRhiTexture::Format, bool> upgradedCanvas() const noexcept;
+  //! Reloads the fields whose path or file changed; a failed reload of the
+  //! same path keeps the map it had.
+  void loadMaps(int windowIndex, const Gfx::OutputMaps& maps);
+  void requestMaps(int windowIndex, const Gfx::OutputMaps& maps);
+  int mapSizeLimit() const noexcept;
+  QSize outputPixelSize(int windowIndex) const noexcept;
+  //! `sz`, scaled down to the texture size limit of the GPU.
+  QSize supportedCanvasSize(QSize sz) const;
+  bool m_canvasMips{};
+  uint64_t m_mapSerial{};
+  int m_mapsLoading{};
+  std::shared_ptr<int> m_alive{std::make_shared<int>()};
+  bool m_canvasUpdateQueued{};
+  bool m_canvasMipDrop{};
+  bool m_readbackSupport{};
 
   Configuration m_conf;
   std::vector<Gfx::OutputMapping> m_mappings;
+  QSize m_canvasSize;
   std::vector<WindowOutput> m_windowOutputs;
   // Per mapping, outlives the windows; char as std::vector<bool> has no references
   std::vector<char> m_windowVisible;

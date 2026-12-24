@@ -374,6 +374,11 @@ void DeviceInterface::disconnect()
 
 void DeviceInterface::recreate(const Device::Node&) { }
 
+bool DeviceInterface::settingsHoldValues() const
+{
+  return false;
+}
+
 void DeviceInterface::updateSettings(const Device::DeviceSettings& newsettings)
 {
   // TODO we have to maintain the prior connection state

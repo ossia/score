@@ -13,15 +13,24 @@
 
 #include "WindowedOutputCommon.hpp"
 
+#include <Gfx/Graph/FloatImageIO.hpp>
+#include <Gfx/Graph/MultiWindowNode.hpp>
 #include <Gfx/Graph/ScreenNode.hpp>
 #include <Gfx/GfxInputDevice.hpp>
 #include <Gfx/GfxParameter.hpp>
+#include <Gfx/Window/MultiWindowDevice.hpp>
 #include <Gfx/WindowDevice.hpp>
 
+#include <Explorer/Commands/Update/UpdateDeviceSettings.hpp>
+#include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Process/Dataflow/PortAddressComboBox.hpp>
+#include <Process/ProjectConsolidation.hpp>
+#include <Process/UnusedFiles.hpp>
 
+#include <core/presenter/DocumentManager.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Platform.hpp>
@@ -29,7 +38,10 @@
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 
+#include <QDateTime>
+#include <QFile>
 #include <QKeyEvent>
+#include <QTemporaryDir>
 #include <QMouseEvent>
 
 #include <catch2/catch_approx.hpp>
@@ -91,6 +103,29 @@ T* sinkOf(ossia::net::device_base& d)
   if(auto* gp = dynamic_cast<gfx_parameter_base*>(p))
     return dynamic_cast<T*>(gp->node);
   return nullptr;
+}
+
+/// What the device explorer shows, and a document saves, for an address.
+ossia::value explorerValue(
+    Explorer::DeviceDocumentPlugin& plug, const QString& device, const QStringList& path)
+{
+  auto* n = Device::try_getNodeFromAddress(plug.rootNode(), State::Address{device, path});
+  return n && n->is<Device::AddressSettings>() ? n->get<Device::AddressSettings>().value
+                                               : ossia::value{};
+}
+
+/// Sets what a saved device tree says of an address.
+void setSaved(Device::Node& tree, const QStringList& path, ossia::value v)
+{
+  auto* cur = &tree;
+  for(const auto& name : path)
+  {
+    auto it = ossia::find_if(
+        *cur, [&](const Device::Node& c) { return c.displayName() == name; });
+    REQUIRE(it != cur->end());
+    cur = &*it;
+  }
+  cur->get<Device::AddressSettings>().value = std::move(v);
 }
 }
 
@@ -454,3 +489,780 @@ TEST_CASE("Multi-window device parameter tree", "[gfx][window][device]")
   CHECK(offscreenAfter == QSize{640, 360});
   CHECK(win0SizeAfter == QSize{260, 200});
 }
+
+TEST_CASE("Multi-window device warp, color and maps parameters", "[gfx][window][device]")
+{
+  Outcome o;
+  bool connected{};
+  std::vector<std::string> missing;
+  QPointF tl, br;
+  Gfx::OutputColor color;
+  bool alphaLoaded{};
+  float storedGain{};
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString alpha = dir.filePath("alpha.pfm");
+  {
+    score::gfx::FloatImage img;
+    img.width = 4;
+    img.height = 4;
+    img.channels = 1;
+    img.data.assign(16, 0.5f);
+    REQUIRE(score::gfx::writePFM(alpha, img));
+  }
+
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    if(!doc)
+    {
+      o = {true, "no document delegate"};
+      return;
+    }
+
+    OutputMapping m;
+    m.windowPosition = {20, 40};
+    m.windowSize = {192, 144};
+    m.cornerWarp.bottomRight = {0.9, 0.95};
+
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs = {m};
+
+    WindowDevice dev{makeSettings(ws, "MultiWinCal"), doc->context()};
+    if(!dev.reconnect())
+    {
+      o = {true, "the multi-window device could not connect"};
+      return;
+    }
+    connected = true;
+    auto* d = dev.getDevice();
+    REQUIRE(d != nullptr);
+    pump_for(400);
+
+    for(const char* p :
+        {"/0/warp/tl", "/0/warp/tr", "/0/warp/bl", "/0/warp/br", "/0/color/gain",
+         "/0/color/offset", "/0/color/gamma", "/0/color/linear", "/0/maps/warp",
+         "/0/maps/alpha", "/0/maps/beta", "/0/maps/blend_space"})
+      if(!hasNode(*d, p))
+        missing.emplace_back(p);
+
+    auto* node = sinkOf<score::gfx::MultiWindowNode>(*d);
+    REQUIRE(node);
+    REQUIRE(!node->windowOutputs().empty());
+
+    if(auto* p = param(*d, "/0/warp/br"))
+    {
+      const auto val = p->value();
+      const auto v = val.target<ossia::vec2f>();
+      CHECK(v);
+      if(v)
+        CHECK((*v)[0] == Approx(0.9f));
+    }
+
+    push(param(*d, "/0/warp/tl"), vec2(0.1f, 0.2f));
+    push(param(*d, "/0/color/gain"), ossia::vec3f{0.5f, 0.6f, 0.7f});
+    push(param(*d, "/0/color/offset"), ossia::vec3f{0.01f, 0.02f, 0.03f});
+    push(param(*d, "/0/color/gamma"), 2.2f);
+    push(param(*d, "/0/color/linear"), true);
+    // Relative to the document, saved after the device was made.
+    doc->metadata().setFileName(dir.filePath("show.score"));
+    push(param(*d, "/0/maps/alpha"), std::string("alpha.pfm"));
+    pump_until([&] { return !node->mapsLoading(); }, 10000);
+
+    {
+      const auto& wo = node->windowOutputs()[0];
+      tl = wo.cornerWarp.topLeft;
+      br = wo.cornerWarp.bottomRight;
+      color = wo.color;
+      alphaLoaded = wo.alphaMap && wo.alphaMap->width == 4;
+      storedGain = node->mappings()[0].color.gain[1];
+    }
+
+    dev.disconnect();
+    pump_for(200);
+  });
+
+  if(o.skipped)
+    SKIP(o.skipReason);
+
+  REQUIRE(connected);
+  for(auto& m : missing)
+    UNSCOPED_INFO("  missing " << m);
+  CHECK(missing.empty());
+  CHECK(tl.x() == Approx(0.1).margin(1e-4));
+  CHECK(tl.y() == Approx(0.2).margin(1e-4));
+  CHECK(br.x() == Approx(0.9).margin(1e-4));
+  CHECK(br.y() == Approx(0.95).margin(1e-4));
+  CHECK(color.gain[1] == Approx(0.6f));
+  CHECK(color.offset[2] == Approx(0.03f));
+  CHECK(color.gamma == Approx(2.2f));
+  CHECK(color.linearBlend);
+  CHECK(alphaLoaded);
+  // Kept by the node across an output rebuild.
+  CHECK(storedGain == Approx(0.6f));
+}
+
+TEST_CASE("Multi-window device locates map files and matches calibration suffixes", "[gfx][window][device][calibration]")
+{
+  score::PathRoots roots;
+  roots.documentFile = QStringLiteral("/shows/hall/hall.score");
+  OutputMaps m;
+  m.alpha = QStringLiteral("cal/room.alpha.pfm");
+  m.warp = QStringLiteral("<PROJECT>:/cal/room.mpcdi#proj1");
+  m.lut = QStringLiteral("/abs/grade.cube");
+  const auto l = locatedMaps(m, roots);
+  CHECK(l.alpha == QStringLiteral("/shows/hall/cal/room.alpha.pfm"));
+  CHECK(l.warp == QStringLiteral("/shows/hall/cal/room.mpcdi#proj1"));
+  CHECK(l.lut == m.lut);
+  CHECK(l.beta.isEmpty());
+
+  const auto& slots = calibrationFileSlots();
+  CHECK(isCalibrationFileOf("/a/room.ALPHA.pfm", "/a/room", slots[0]));
+  CHECK(calibrationBase("/a/room.ALPHA.pfm") == "/a/room");
+  for(const char* s :
+      {"", ".json", ".xyz.pfm", ".valid.pfm", ".measured.json", ".measured.xyz.pfm",
+       ".measured.valid.pfm", ".blend.json", ".alpha.pfm", ".beta.pfm", ".response.json",
+       ".response.cube", ".crf.json", ".comp.json", ".comp0.pfm", ".comp1.pfm", ".comp2.pfm",
+       ".compoffset.pfm", ".cube", ".lut.cube", ".warp.pfm", ".warp.valid.pfm"})
+  {
+    INFO(s);
+    CHECK(calibrationBase(QStringLiteral("/a/room_p1") + s) == "/a/room_p1");
+  }
+  CHECK_FALSE(isCalibrationFileOf("/a/Room.alpha.pfm", "/a/room", slots[0]));
+  CHECK_FALSE(isCalibrationFileOf("/a/room.beta.pfm", "/a/room", slots[0]));
+}
+
+TEST_CASE("Multi-window device follows its calibration files on disk", "[gfx][window][device][calibration]")
+{
+  Outcome o;
+  bool connected{};
+  int alphaAtStart{}, alphaAfterRewrite{}, betaAfterCreate{}, alphaOther{};
+  std::string alphaParam, calibrationParam;
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("room");
+  const QString other = dir.filePath("other");
+  auto writeGrey = [](const QString& path, int size, float v) {
+    score::gfx::FloatImage img;
+    img.width = size;
+    img.height = size;
+    img.channels = 1;
+    img.data.assign(size * size, v);
+    REQUIRE(score::gfx::writePFM(path, img));
+  };
+  writeGrey(base + ".alpha.pfm", 4, 0.5f);
+  writeGrey(other + ".alpha.pfm", 6, 0.25f);
+  {
+    QFile f{base + ".json"};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  }
+
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    if(!doc)
+    {
+      o = {true, "no document delegate"};
+      return;
+    }
+
+    OutputMapping m;
+    m.windowPosition = {20, 40};
+    m.windowSize = {160, 120};
+    m.maps.calibration = base + ".json";
+
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs = {m};
+
+    WindowDevice dev{makeSettings(ws, "MultiWinLive"), doc->context()};
+    if(!dev.reconnect())
+    {
+      o = {true, "the multi-window device could not connect"};
+      return;
+    }
+    connected = true;
+    auto* d = dev.getDevice();
+    REQUIRE(d != nullptr);
+    pump_for(400);
+    auto* node = sinkOf<score::gfx::MultiWindowNode>(*d);
+    REQUIRE(node);
+    REQUIRE(!node->windowOutputs().empty());
+    auto alphaWidth = [&] {
+      const auto& a = node->windowOutputs()[0].alphaMap;
+      return a ? a->width : 0;
+    };
+    auto betaWidth = [&] {
+      const auto& b = node->windowOutputs()[0].betaMap;
+      return b ? b->width : 0;
+    };
+    alphaAtStart = alphaWidth();
+
+    // The watcher debounces 300 ms, and polls once a second without inotify.
+    QFile::remove(base + ".alpha.pfm");
+    pump_for(50);
+    writeGrey(base + ".alpha.pfm", 8, 0.5f);
+    pump_until([&] { return alphaWidth() == 8; }, 5000);
+    alphaAfterRewrite = alphaWidth();
+
+    writeGrey(base + ".beta.pfm", 5, 0.01f);
+    pump_until([&] { return betaWidth() == 5; }, 5000);
+    betaAfterCreate = betaWidth();
+
+    push(param(*d, "/0/maps/calibration"), QString(other + ".json").toStdString());
+    pump_until([&] { return !node->mapsLoading(); }, 10000);
+    alphaOther = alphaWidth();
+    if(auto* p = param(*d, "/0/maps/alpha"))
+      alphaParam = ossia::convert<std::string>(p->value());
+    if(auto* p = param(*d, "/0/maps/calibration"))
+      calibrationParam = ossia::convert<std::string>(p->value());
+
+    dev.disconnect();
+    pump_for(200);
+  });
+
+  if(o.skipped)
+    SKIP(o.skipReason);
+  REQUIRE(connected);
+  CHECK(alphaAtStart == 4);
+  CHECK(alphaAfterRewrite == 8);
+  CHECK(betaAfterCreate == 5);
+  CHECK(alphaOther == 6);
+  CHECK(alphaParam == QString(other + ".alpha.pfm").toStdString());
+  CHECK(calibrationParam == QString(other + ".json").toStdString());
+}
+
+TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window][calibration]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("room");
+  auto write = [](const QString& path, const QByteArray& bytes) {
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(bytes);
+  };
+  auto setTime = [](const QString& path, const QDateTime& t) {
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::ReadWrite));
+    REQUIRE(f.setFileTime(t, QFileDevice::FileModificationTime));
+  };
+  for(const char* s : {".response.json", ".comp.json", ".alpha.pfm", ".beta.pfm", ".cube"})
+    write(base + s, "x");
+  write(base + ".json", R"({"files":["room.xyz.pfm","room.response.json"]})");
+  write(base + ".blend.json", R"({"alphaMap":"room.alpha.pfm","betaMap":"room.beta.pfm"})");
+  const auto t0 = QDateTime::currentDateTime().addSecs(-60);
+  setTime(base + ".json", t0);
+  setTime(base + ".blend.json", t0.addSecs(10));
+
+  OutputMaps m;
+  applyCalibration(m, base + ".json");
+  CHECK(m.response == base + ".response.json");
+  CHECK(m.compensation.isEmpty());
+  CHECK(m.alpha == base + ".alpha.pfm");
+  CHECK(m.beta == base + ".beta.pfm");
+  CHECK(m.lut == base + ".cube");
+
+  // A newer run without a blend: the old blend maps are no longer its own.
+  setTime(base + ".json", t0.addSecs(20));
+  CHECK(refreshCalibration(m));
+  CHECK(m.alpha.isEmpty());
+  CHECK(m.beta.isEmpty());
+  CHECK(m.response == base + ".response.json");
+  CHECK(m.compensation.isEmpty());
+
+  // Runs with an id: the content tells, whatever a copy did to the times.
+  write(base + ".json", R"({"files":["room.response.json"],"run":"b"})");
+  write(
+      base + ".blend.json",
+      R"({"alphaMap":"room.alpha.pfm","betaMap":"room.beta.pfm","run":"b"})");
+  setTime(base + ".json", t0.addSecs(40));
+  setTime(base + ".blend.json", t0.addSecs(30));
+  CHECK(refreshCalibration(m));
+  CHECK(m.alpha == base + ".alpha.pfm");
+  CHECK(m.beta == base + ".beta.pfm");
+
+  write(base + ".json", R"({"files":["room.response.json"],"run":"c"})");
+  setTime(base + ".json", t0);
+  static QStringList log;
+  log.clear();
+  const auto previous = qInstallMessageHandler(
+      [](QtMsgType, const QMessageLogContext&, const QString& msg) { log.push_back(msg); });
+  const bool dropped = refreshCalibration(m);
+  qInstallMessageHandler(previous);
+  CHECK(dropped);
+  CHECK(m.alpha.isEmpty());
+  CHECK(m.beta.isEmpty());
+  CHECK(log.filter("room.alpha.pfm").size() == 1);
+  CHECK(log.filter("room.beta.pfm").size() == 1);
+
+  // A calibration that lists nothing takes what it finds.
+  write(base + ".json", "{}");
+  CHECK(refreshCalibration(m));
+  CHECK(m.compensation == base + ".comp.json");
+  CHECK(m.alpha == base + ".alpha.pfm");
+}
+TEST_CASE("Consolidating a project takes the calibration of its outputs", "[gfx][window][calibration][consolidation]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    QTemporaryDir projectDir, mediaDir;
+    REQUIRE(projectDir.isValid());
+    REQUIRE(mediaDir.isValid());
+    const QString project = QFileInfo{projectDir.path()}.canonicalFilePath();
+    const QString media = QFileInfo{mediaDir.path()}.canonicalFilePath();
+    REQUIRE(QDir{media}.mkpath("cal"));
+    REQUIRE(QDir{media}.mkpath("hand"));
+    const QStringList set{"room.json",       "room.blend.json",    "room.alpha.pfm",
+                          "room.comp.json",  "room.comp0.pfm",     "room.comp1.pfm",
+                          "room.comp2.pfm",  "room.compoffset.pfm", "room_p1.json",
+                          "room_p1.xyz.pfm", "room_p1.valid.pfm",  "room_p1.alpha.pfm"};
+    for(const auto& f : set + QStringList{"other.alpha.pfm"})
+    {
+      QFile out{media + "/cal/" + f};
+      REQUIRE(out.open(QIODevice::WriteOnly));
+      out.write(f.endsWith(".json") ? QByteArray("{}") : f.toUtf8());
+    }
+    for(const char* f : {"w.xyz.pfm", "w.valid.pfm"})
+    {
+      QFile out{media + "/hand/" + f};
+      REQUIRE(out.open(QIODevice::WriteOnly));
+      out.write(f);
+    }
+
+    auto* doc = score::test::new_document(ctx);
+    if(!doc)
+    {
+      o = {true, "no document delegate"};
+      return;
+    }
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, project + "/project.score"));
+
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(2);
+    for(int i = 0; i < 2; i++)
+    {
+      ws.outputs[i].windowPosition = {20 + 200 * i, 40};
+      ws.outputs[i].windowSize = {160, 120};
+    }
+    applyCalibration(ws.outputs[0].maps, media + "/cal/room.json");
+    applyCalibration(ws.outputs[1].maps, media + "/cal/room_p1.json");
+    ws.outputs[0].maps.warp = media + "/hand/w.xyz.pfm";
+    REQUIRE_FALSE(ws.outputs[0].maps.compensation.isEmpty());
+
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "Cal"), nullptr});
+
+    const auto report = Process::consolidateProjectFiles(doc->context(), {});
+    INFO(report.entries.size());
+
+    auto* dev = plug.list().findDevice("Cal");
+    REQUIRE(dev);
+    const auto got = dev->settings().deviceSpecificSettings.value<WindowSettings>();
+    REQUIRE(got.outputs.size() == 2);
+    const auto& a = got.outputs[0].maps;
+    const auto& b = got.outputs[1].maps;
+    CHECK(a.calibration == "<PROJECT>:Data/cal/room.json");
+    CHECK(a.alpha == "<PROJECT>:Data/cal/room.alpha.pfm");
+    CHECK(a.compensation == "<PROJECT>:Data/cal/room.comp.json");
+    CHECK(a.warp == "<PROJECT>:Data/hand/w.xyz.pfm");
+    CHECK(b.calibration == "<PROJECT>:Data/cal/room_p1.json");
+    CHECK(b.alpha == "<PROJECT>:Data/cal/room_p1.alpha.pfm");
+    for(const auto& f : set)
+    {
+      INFO(f.toStdString());
+      CHECK(QFileInfo::exists(project + "/Data/cal/" + f));
+    }
+    CHECK_FALSE(QFileInfo::exists(project + "/Data/cal/other.alpha.pfm"));
+    CHECK(QFileInfo::exists(project + "/Data/hand/w.valid.pfm"));
+
+    CHECK(Process::analyzeUnusedFiles(doc->context(), {}).entries.empty());
+
+    plug.updateProxy.removeDevice(makeSettings(ws, "Cal"));
+    pump_for(200);
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
+TEST_CASE("The files a map is made of are all watched", "[gfx][window][calibration]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  auto write = [&](const char* name, const QByteArray& bytes) {
+    const QString path = dir.filePath(name);
+    QDir{}.mkpath(QFileInfo{path}.absolutePath());
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(bytes);
+  };
+  write("w.xyz.pfm", "x");
+  write("c.comp.json", R"({"rows":["r0.pfm","r1.pfm","r2.pfm"],"offset":"o.pfm"})");
+  OutputMaps m;
+  m.warp = dir.filePath("w.xyz.pfm");
+  m.compensation = dir.filePath("c.comp.json");
+  auto last = mapsSignature(m);
+  for(const char* f : {"w.valid.pfm", "r0.pfm", "r2.pfm", "o.pfm"})
+  {
+    write(f, "x");
+    INFO(f);
+    CHECK(mapsSignature(m) != last);
+    CHECK(watchedCalibrationFiles({m}).contains(dir.filePath(f)));
+    last = mapsSignature(m);
+  }
+  CHECK(mapsSignature(m) == last);
+
+  // A calibration on a disk that is mounted later.
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    int changes = 0;
+    CalibrationWatcher watcher{[&] { changes++; }, 50};
+    const QString file = dir.filePath("disk/cal/room.json");
+    watcher.setFiles({file});
+    CHECK(watcher.watched() == QStringList{QFileInfo{dir.path()}.absoluteFilePath()});
+    write("disk/cal/room.json", "{}");
+    CHECK(pump_until([&] { return changes > 0; }, 5000));
+    watcher.setFiles({file});
+    CHECK(watcher.watched().contains(QFileInfo{file}.absoluteFilePath()));
+  });
+}
+
+TEST_CASE("A map turned off stays off while its calibration is attached", "[gfx][window][calibration]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("room");
+  auto touch = [&](const char* s) {
+    QFile f{base + s};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  };
+  for(const char* s : {".json", ".alpha.pfm", ".comp.json"})
+    touch(s);
+
+  OutputMaps m;
+  CHECK(applyCalibration(m, base + ".json") == 2);
+  setMapFile(m, &OutputMaps::compensation, {});
+  CHECK_FALSE(refreshCalibration(m));
+  CHECK(m.compensation.isEmpty());
+  CHECK(m.alpha == base + ".alpha.pfm");
+
+  OutputMapping saved;
+  saved.maps = m;
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    JSONReader r;
+    r.readFrom(saved);
+    CHECK(fromJson<OutputMapping>(r.toByteArray()).maps.off == m.off);
+    CHECK(DataStreamWriter::unmarshall<OutputMapping>(DataStreamReader::marshall(saved)).maps.off
+          == m.off);
+  });
+
+  // The others still follow: a file that appears is taken.
+  touch(".beta.pfm");
+  CHECK(refreshCalibration(m));
+  CHECK(m.beta == base + ".beta.pfm");
+  CHECK(m.compensation.isEmpty());
+
+  setMapFile(m, &OutputMaps::compensation, "/other.comp.json");
+  CHECK(m.off == 0);
+  setMapFile(m, &OutputMaps::compensation, {});
+  CHECK(applyCalibration(m, base + ".json") == 3);
+  CHECK(m.compensation == base + ".comp.json");
+}
+
+TEST_CASE(
+    "Multi-window device: the saved tree does not override the maps of the settings",
+    "[gfx][window][device][calibration][load]")
+{
+  Outcome o;
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("room");
+  {
+    score::gfx::FloatImage img;
+    img.width = img.height = 4;
+    img.channels = 1;
+    img.data.assign(16, 0.5f);
+    REQUIRE(score::gfx::writePFM(base + ".alpha.pfm", img));
+    QFile f{base + ".json"};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  }
+  const std::string alpha = QString(base + ".alpha.pfm").toStdString();
+
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    OutputMapping m;
+    m.windowPosition = {20, 40};
+    m.windowSize = {160, 120};
+    m.color.gain = {0.5f, 0.5f, 0.5f};
+    m.blendLeft = {0.25f, 2.f};
+    applyCalibration(m.maps, base + ".json");
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs = {m};
+    const auto set = makeSettings(ws, "MultiWinSaved");
+
+    // The tree of the same device, saved where the project was before
+    Device::Node saved{set, nullptr};
+    {
+      WindowDevice other{set, doc->context()};
+      REQUIRE(other.reconnect());
+      saved = static_cast<Device::DeviceInterface&>(other).refresh();
+      saved.set(set);
+      other.disconnect();
+      pump_for(100);
+    }
+    setSaved(saved, {"0", "maps", "alpha"}, std::string{"/elsewhere/room.alpha.pfm"});
+    setSaved(saved, {"0", "maps", "calibration"}, std::string{});
+    setSaved(saved, {"0", "color", "gain"}, ossia::vec3f{1.f, 1.f, 1.f});
+    setSaved(saved, {"0", "blend", "left", "width"}, 0.f);
+    setSaved(saved, {"0", "size"}, vec2(320, 240));
+    setSaved(saved, {"0", "show"}, false);
+    setSaved(saved, {"rendersize"}, vec2(640, 360));
+
+    auto* dev = [&] {
+      plug.updateProxy.loadDevice(saved);
+      return dynamic_cast<WindowDevice*>(plug.list().findDevice("MultiWinSaved"));
+    }();
+    REQUIRE(dev);
+
+    auto check = [&] {
+      auto node = [&] { return sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice()); };
+      REQUIRE(dev->getDevice());
+      REQUIRE(node());
+      pump_for(200);
+      pump_until([&] { return !node()->mapsLoading(); }, 10000);
+      const auto& cur = node()->mappings()[0];
+      CHECK(cur.maps.alpha.toStdString() == alpha);
+      CHECK(cur.maps.calibration == base + ".json");
+      CHECK(cur.color.gain[0] == 1.f);
+      CHECK(cur.blendLeft.width == 0.f);
+      REQUIRE(node()->renderState());
+      CHECK(node()->renderState()->renderSize == QSize{640, 360});
+
+      auto shown = [&](QStringList path) { return explorerValue(plug, "MultiWinSaved", path); };
+      CHECK(shown({"0", "maps", "alpha"}) == ossia::value{alpha});
+      CHECK(shown({"0", "color", "gain"}) == ossia::value{ossia::vec3f{1.f, 1.f, 1.f}});
+      CHECK(shown({"0", "blend", "left", "width"}) == ossia::value{0.f});
+      CHECK(shown({"0", "size"}) == ossia::value{vec2(320, 240)});
+      CHECK(shown({"0", "show"}) == ossia::value{false});
+      CHECK(shown({"rendersize"}) == ossia::value{vec2(640, 360)});
+    };
+    check();
+
+    // What a switch to another document and back does
+    plug.setConnection(false);
+    pump_for(50);
+    plug.setConnection(true);
+    check();
+
+    dev->disconnect();
+    pump_for(200);
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
+/// What a user tunes on an output, live or in the settings of the device.
+struct Tuning
+{
+  float blend, warp, gain;
+  ossia::vec2f position;
+
+  void write(OutputMapping& m) const
+  {
+    m.windowPosition = {int(position[0]), int(position[1])};
+    m.blendLeft.width = blend;
+    m.cornerWarp.topLeft = {warp, warp};
+    m.color.gain = {gain, gain, gain};
+  }
+
+  std::vector<std::pair<QStringList, ossia::value>> values() const
+  {
+    return {
+        {{"0", "position"}, position},
+        {{"0", "blend", "left", "width"}, blend},
+        {{"0", "warp", "tl"}, ossia::vec2f{warp, warp}},
+        {{"0", "color", "gain"}, ossia::vec3f{gain, gain, gain}}};
+  }
+
+  void check(score::Document& doc, const QString& name) const
+  {
+    pump_for(200);
+    auto& plug = doc.context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = dynamic_cast<WindowDevice*>(plug.list().findDevice(name));
+    REQUIRE(dev);
+    REQUIRE(dev->getDevice());
+    for(const auto& [path, value] : values())
+    {
+      INFO(path.join('/').toStdString());
+      CHECK(explorerValue(plug, name, path) == value);
+      auto* p = param(*dev->getDevice(), ('/' + path.join('/')).toUtf8().constData());
+      REQUIRE(p);
+      CHECK(p->value() == value);
+    }
+    auto* node = sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice());
+    REQUIRE(node);
+    const auto& m = node->mappings()[0];
+    CHECK(m.blendLeft.width == blend);
+    CHECK(m.cornerWarp.topLeft == QPointF(warp, warp));
+    CHECK(m.color.gain[0] == gain);
+    REQUIRE(node->windowOutputs()[0].window);
+    CHECK(node->windowOutputs()[0].window->position() == QPoint(position[0], position[1]));
+  }
+
+  /// In both formats, then after a switch to another document and back.
+  void checkSaved(const score::GUIApplicationContext& ctx, score::Document& doc,
+                  const QString& name) const
+  {
+    for(auto reload : {&score::test::reload_via_json, &score::test::reload_via_bytes})
+    {
+      auto* loaded = reload(ctx, doc, "reloaded");
+      REQUIRE(loaded);
+      check(*loaded, name);
+    }
+    ctx.docManager.setCurrentDocument(ctx, &doc);
+    check(doc, name);
+  }
+};
+
+TEST_CASE(
+    "Multi-window device: values set live, or in the settings while it is disconnected, "
+    "are saved",
+    "[gfx][window][device][load]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(1);
+    ws.outputs[0].windowSize = {160, 120};
+    Tuning{0.f, 0.f, 1.f, {20, 40}}.write(ws.outputs[0]);
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "Tuned"), nullptr});
+    pump_for(200);
+
+    const Tuning live{0.25f, 0.125f, 0.5f, {60, 80}};
+    for(const auto& [path, value] : live.values())
+    {
+      // As an edit in the explorer does
+      const State::Address addr{"Tuned", path};
+      plug.updateProxy.updateRemoteValue(addr, value);
+      plug.updateProxy.updateLocalValue(State::AddressAccessor{addr}, value);
+    }
+    live.check(*doc, "Tuned");
+    live.checkSaved(ctx, *doc, "Tuned");
+
+    // Disconnected, given other settings, then saved
+    const Tuning edited{0.5f, 0.0625f, 0.75f, {100, 60}};
+    edited.write(ws.outputs[0]);
+    plug.list().findDevice("Tuned")->disconnect();
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::UpdateDeviceSettings{
+            plug, "Tuned", makeSettings(ws, "Tuned")});
+    edited.checkSaved(ctx, *doc, "Tuned");
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
+TEST_CASE(
+    "Multi-window device: a project moved to another folder uses the maps in it",
+    "[gfx][window][device][calibration][load]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString root = QFileInfo{dir.path()}.canonicalFilePath();
+    const QString before = root + "/before", after = root + "/after";
+    REQUIRE(QDir{root}.mkpath("before"));
+    {
+      score::gfx::FloatImage img;
+      img.width = img.height = 4;
+      img.channels = 1;
+      img.data.assign(16, 0.5f);
+      REQUIRE(score::gfx::writePFM(before + "/room.alpha.pfm", img));
+      QFile f{before + "/room.json"};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write("{}");
+    }
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, before + "/project.score"));
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(1);
+    ws.outputs[0].windowSize = {160, 120};
+    ws.outputs[0].maps.calibration = "<PROJECT>:room.json";
+    ws.outputs[0].maps.alpha = "<PROJECT>:room.alpha.pfm";
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "Moved"), nullptr});
+    pump_for(200);
+    const QStringList path{"0", "maps", "alpha"};
+    REQUIRE(
+        explorerValue(plug, "Moved", path)
+        == ossia::value{QString(before + "/room.alpha.pfm").toStdString()});
+    REQUIRE(ctx.docManager.saveDocument(*doc));
+    plug.list().findDevice("Moved")->disconnect();
+    REQUIRE(QDir{root}.rename("before", "after"));
+
+    auto* loaded = ctx.docManager.loadFile(ctx, after + "/project.score");
+    REQUIRE(loaded);
+    auto& moved = loaded->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = dynamic_cast<WindowDevice*>(moved.list().findDevice("Moved"));
+    REQUIRE(dev);
+    REQUIRE(dev->getDevice());
+    auto* node = sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice());
+    REQUIRE(node);
+    pump_for(200);
+    pump_until([&] { return !node->mapsLoading(); }, 10000);
+    CHECK(node->mappings()[0].maps.alpha == after + "/room.alpha.pfm");
+    CHECK(node->mappings()[0].maps.calibration == after + "/room.json");
+    CHECK(node->windowOutputs()[0].alphaMap);
+    CHECK(
+        explorerValue(moved, "Moved", path)
+        == ossia::value{QString(after + "/room.alpha.pfm").toStdString()});
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
