@@ -756,9 +756,11 @@ public:
 
     const auto settings = Audio::readBus(addr.extendedAttributes);
     const auto [in, out] = Audio::routableChannels();
+    const auto [openIn, openOut] = Audio::openChannels();
     m_nameEdit.setText(addr.name);
     m_channels.setValue(settings.channels);
     m_routing->setCardChannels(in, out);
+    m_routing->setOpenChannels(openIn, openOut);
     m_routing->setBuses({{addr.name, settings}});
 
     con(m_channels, SignalUtils::QSpinBox_valueChanged_int(), this, [this](int n) {

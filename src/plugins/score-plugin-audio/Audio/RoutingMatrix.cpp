@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <span>
 
 namespace Audio
@@ -96,6 +97,8 @@ struct RoutingState
   std::array<std::vector<bool>, 2> openFolds;
   std::array<int, 2> openFoldSize{};
   std::array<int, 2> card{};
+  std::array<int, 2> open{
+      std::numeric_limits<int>::max(), std::numeric_limits<int>::max()};
   std::array<int, 2> hoveredColumn{-1, -1};
   int hoveredRow{-1};
 
@@ -114,6 +117,12 @@ struct RoutingState
     const auto& m = mapping(buses[bus].settings, d);
     return ch == whole_bus ? ossia::any_of(m, [c](int to) { return c.contains(to); })
                            : c.contains(m[ch]);
+  }
+
+  //! Whether the sound card has none of these channels open.
+  bool closed(Direction d, Column c) const noexcept
+  {
+    return c.first >= std::min(card[int(d)], open[int(d)]);
   }
 
   //! A click there unfolds the column: which of its channels is meant is not known.
@@ -377,7 +386,9 @@ public:
       case Qt::DisplayRole:
         return channelRange(column.first, column.last());
       case Qt::ToolTipRole: {
-        const auto name = m_state.columnName(m_direction, column);
+        auto name = m_state.columnName(m_direction, column);
+        if(m_state.closed(m_direction, column))
+          name += '\n' + QObject::tr("Not open on the sound card");
         if(m_state.foldOf(m_direction, section) < 0)
           return name;
         return column.folded() ? QObject::tr("%1\nClick to unfold").arg(name)
@@ -392,7 +403,7 @@ public:
         }
         return {};
       case Qt::ForegroundRole:
-        if(column.first >= m_state.card[int(m_direction)])
+        if(m_state.closed(m_direction, column))
           return QPalette{}.color(QPalette::PlaceholderText);
         return {};
     }
@@ -596,7 +607,8 @@ public:
             "Audio routing\nClick a channel to route a bus from there on, click "
             "again to disconnect it. Unfold a bus to route its channels one by "
             "one. When the sound card has many channels, click their numbers, or "
-            "press + and -, to unfold and fold them."));
+            "press + and -, to unfold and fold them. The channels that the "
+            "sound card does not have open are dimmed."));
     connect(horizontalHeader(), &QHeaderView::sectionClicked, this, [this](int column) {
       const auto& state = *m_matrix.m_state;
       m_matrix.setFoldOpen(
@@ -729,7 +741,7 @@ private:
         p->setPen(QPen{pal.color(QPalette::Mid), 1.});
         p->drawLine(opt.rect.topLeft(), opt.rect.bottomLeft());
       }
-      if(column.first >= state.card[int(d)])
+      if(state.closed(d, column))
         p->setOpacity(0.5);
 
       const QRectF cell = QRectF(opt.rect).adjusted(2., 1.5, -1., -1.5);
@@ -1069,6 +1081,19 @@ void RoutingMatrix::setCardChannels(int inputs, int outputs)
   m_state->card = card;
   // Not the table: a name may be being typed there.
   rebuildGrids();
+}
+
+void RoutingMatrix::setOpenChannels(int inputs, int outputs)
+{
+  const std::array open{std::max(inputs, 0), std::max(outputs, 0)};
+  if(open == m_state->open)
+    return;
+  m_state->open = open;
+  for(auto g : m_grids)
+  {
+    g->horizontalHeader()->viewport()->update();
+    g->viewport()->update();
+  }
 }
 
 void RoutingMatrix::setBuses(std::vector<Bus> buses)

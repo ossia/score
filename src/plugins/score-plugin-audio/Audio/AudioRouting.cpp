@@ -238,7 +238,9 @@ private:
       m_addresses.push_back(std::move(bus.address));
     }
     const auto [in, out] = routableChannels();
+    const auto [openIn, openOut] = openChannels();
     m_matrix->setCardChannels(in, out);
+    m_matrix->setOpenChannels(openIn, openOut);
     m_matrix->setBuses(std::move(rows));
   }
 
@@ -335,11 +337,17 @@ std::vector<Bus> buses(const score::DocumentContext& ctx)
   return res;
 }
 
+std::pair<int, int> openChannels()
+{
+  return score::GUIAppContext()
+      .guiApplicationPlugin<Audio::ApplicationPlugin>()
+      .channels();
+}
+
 std::pair<int, int> routableChannels()
 {
-  auto& ctx = score::GUIAppContext();
-  auto& set = ctx.settings<Audio::Settings::Model>();
-  const auto [in, out] = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().channels();
+  auto& set = score::GUIAppContext().settings<Audio::Settings::Model>();
+  const auto [in, out] = openChannels();
   return {std::max(in, set.getDefaultIn()), std::max(out, set.getDefaultOut())};
 }
 
