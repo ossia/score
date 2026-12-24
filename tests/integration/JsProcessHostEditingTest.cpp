@@ -2,6 +2,9 @@
 // Nodal): removing children, copy and paste, script edits and presets, and
 // what each does to the cables of the children.
 
+#include <Effect/EffectLayer.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
@@ -10,7 +13,12 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Process/ProcessMimeSerialization.hpp>
+
+#include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
@@ -45,7 +53,11 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
+#include <functional>
+#include <memory>
 #include <set>
+
+using namespace std::literals;
 
 namespace
 {
@@ -744,5 +756,189 @@ TEST_CASE(
     CHECK(scenario.intervals.size() == boxes);
     CHECK(d.linked(x, y));
     CHECK(d.cablesAreSound());
+  });
+}
+
+namespace
+{
+//! What dragging the node of a process carries
+std::unique_ptr<QMimeData> nodeDrag(const Process::ProcessModel& proc)
+{
+  JSONReader r;
+  r.stream.StartObject();
+  Process::copyProcess(r, proc);
+  r.obj["Path"] = score::IDocument::path(proc);
+  r.obj["Duration"] = 5000.;
+  r.obj["View"] = QStringLiteral("Nodal");
+  r.stream.EndObject();
+  auto mime = std::make_unique<QMimeData>();
+  mime->setData(score::mime::layerdata(), r.toByteArray());
+  return mime;
+}
+
+bool dropIn(
+    const score::DocumentContext& ctx, const Scenario::IntervalModel& itv, QPointF pos,
+    const QMimeData& mime)
+{
+  return ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+      ctx, itv, pos, mime);
+}
+
+//! A box made in the void for a process, as a drop on the timeline makes it
+Scenario::IntervalModel& boxInTheVoid(Doc& d, const QString& name)
+{
+  auto& scenario = score::test::base_scenario(d.doc);
+  Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, d.ctx};
+  auto& box = m.createBox(
+      scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(8000), 0.5);
+  Scenario::addStartOnPlayTrigger(m, Scenario::startTimeSync(box, scenario));
+  auto proc = m.createProcess(
+      box, UuidKey<Process::ProcessModel>::fromString(jsUuid), passThrough, QPointF{});
+  REQUIRE(proc);
+  if(!name.isEmpty())
+  {
+    m.submit(new Scenario::Command::ChangeElementName{*proc, name});
+    m.submit(new Scenario::Command::ChangeElementName{box, name});
+  }
+  m.commit();
+  return box;
+}
+}
+
+TEST_CASE(
+    "A moved process is the selection, and nothing else looks selected",
+    "[integration][js][host][selection]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& stack = d.ctx.selectionStack;
+    auto& host = d.js(passThrough);
+    auto& other = d.js(passThrough);
+    auto& moved = d.child(host, passThrough);
+
+    // By the command alone: it leaves the selection, and shows it
+    stack.pushNewSelection(Selection{&moved});
+    REQUIRE(moved.selection.get());
+    d.disp.submit(new Scenario::Command::ReparentProcess{moved, d.base, std::nullopt});
+    CHECK_FALSE(stack.currentSelection().contains(&moved));
+    CHECK_FALSE(moved.selection.get());
+    document->commandStack().undo();
+    CHECK_FALSE(moved.selection.get());
+
+    // By a drop: out of the host
+    stack.pushNewSelection(Selection{&moved});
+    REQUIRE(dropIn(
+        d.ctx, d.base, QPointF{}, *nodeDrag(moved)));
+    REQUIRE(moved.parent() == &d.base);
+    CHECK(stack.currentSelection() == Selection{&moved});
+    CHECK(moved.selection.get());
+    stack.pushNewSelection(Selection{&other});
+    CHECK_FALSE(moved.selection.get());
+    CHECK(other.selection.get());
+
+    // From a box to another
+    auto& box = boxInTheVoid(d, {});
+    REQUIRE(dropIn(
+        d.ctx, box, QPointF{}, *nodeDrag(moved)));
+    REQUIRE(moved.parent() == &box);
+    CHECK(stack.currentSelection() == Selection{&moved});
+    CHECK(moved.selection.get());
+    CHECK_FALSE(other.selection.get());
+
+    // Taking it back
+    document->commandStack().undo();
+    REQUIRE(moved.parent() == &d.base);
+    CHECK(moved.selection.get() == stack.currentSelection().contains(&moved));
+  });
+}
+
+TEST_CASE(
+    "A box left empty goes away only when nobody wrote in it",
+    "[integration][scenario][drop]")
+{
+  using namespace Scenario;
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& scenario = score::test::base_scenario(*document);
+
+    // Whether the box is still there once its only process is dropped elsewhere
+    const auto stays = [&](IntervalModel& box) {
+      const auto id = box.id();
+      const auto boxes = scenario.intervals.size();
+      REQUIRE(box.processes.size() == 1);
+      REQUIRE(dropIn(
+          d.ctx, d.base, QPointF{}, *nodeDrag(*box.processes.begin())));
+      const bool res = scenario.intervals.find(id) != scenario.intervals.end();
+      CHECK(scenario.intervals.size() == boxes - (res ? 0 : 1));
+      document->commandStack().undo();
+      auto it = scenario.intervals.find(id);
+      REQUIRE(it != scenario.intervals.end());
+      CHECK(it->processes.size() == 1);
+      return res;
+    };
+
+    CHECK_FALSE(stays(boxInTheVoid(d, {})));
+    // Named after its process by what made it
+    CHECK_FALSE(stays(boxInTheVoid(d, "Slow sine")));
+    CHECK_FALSE(stays(boxInTheVoid(d, "Slow sine")));
+
+    struct Written
+    {
+      const char* what;
+      std::function<void(IntervalModel&, StateModel&, EventModel&, TimeSyncModel&)> write;
+    };
+    using I = IntervalModel;
+    using S = StateModel;
+    using E = EventModel;
+    using T = TimeSyncModel;
+    // In the box, or in either of its ends
+    const std::vector<Written> all{
+        {"name", [](I& i, S&, E&, T&) { i.metadata().setName("Intro"); }},
+        {"label", [](I& i, S&, E&, T&) { i.metadata().setLabel("Intro"); }},
+        {"comment", [](I& i, S&, E&, T&) { i.metadata().setComment("slowly"); }},
+        {"colour",
+         [](I& i, S&, E&, T&) { i.metadata().setColor(&score::Skin::Emphasis2); }},
+        {"tags", [](I& i, S&, E&, T&) { i.metadata().setTags({{"cue", 1}}); }},
+        {"speed", [](I& i, S&, E&, T&) { i.duration.setSpeed(0.5); }},
+        {"maximum", [](I& i, S&, E&, T&) { i.duration.setMaxInfinite(true); }},
+        {"mute", [](I& i, S&, E&, T&) { i.setMuted(true); }},
+        {"signature", [](I& i, S&, E&, T&) { i.setHasTimeSignature(true); }},
+        {"gain", [](I& i, S&, E&, T&) { i.outlet->setGain(0.5); }},
+        {"quantization", [](I& i, S&, E&, T&) { i.setQuantizationRate(1.); }},
+        {"group", [](I& i, S&, E&, T&) { i.setExclusiveGroup(2); }},
+        {"state name", [](I&, S& s, E&, T&) { s.metadata().setName("Black"); }},
+        {"event name", [](I&, S&, E& e, T&) { e.metadata().setName("Black"); }},
+        {"condition",
+         [](I&, S&, E& e, T&) {
+      e.setCondition(*State::parseExpression("1 == 2"s));
+    }},
+        {"sync name", [](I&, S&, E&, T& t) { t.metadata().setName("Go"); }},
+        {"sync comment", [](I&, S&, E&, T& t) { t.metadata().setComment("wait"); }},
+        {"trigger",
+         [](I&, S&, E&, T& t) {
+      t.setActive(true);
+      t.setExpression(*State::parseExpression("1 == 2"s));
+    }},
+        {"autotrigger", [](I&, S&, E&, T& t) { t.setAutotrigger(true); }},
+    };
+    for(const auto& [what, write] : all)
+    {
+      for(bool atStart : {true, false})
+      {
+        INFO(what << (atStart ? " at the start" : " at the end"));
+        auto& box = boxInTheVoid(d, {});
+        auto& state = atStart ? startState(box, scenario) : endState(box, scenario);
+        auto& event = scenario.event(state.eventId());
+        write(box, state, event, scenario.timeSync(event.timeSync()));
+        CHECK(stays(box));
+      }
+    }
+
+    // A trigger alone, at the end
+    auto& box = boxInTheVoid(d, {});
+    endTimeSync(box, scenario).setActive(true);
+    CHECK(stays(box));
   });
 }

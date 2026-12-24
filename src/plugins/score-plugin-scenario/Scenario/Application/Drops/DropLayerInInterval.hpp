@@ -22,10 +22,12 @@ draggedFromHere(const rapidjson::Value& json, const score::DocumentContext& ctx)
 //! null if there is none.
 SCORE_PLUGIN_SCENARIO_EXPORT rapidjson::Document
 draggedAsCopy(const rapidjson::Value& json);
-//! Removes @p itv, a box whose last process was dragged away, with its end
-//! state, when nothing comes after it.
-SCORE_PLUGIN_SCENARIO_EXPORT void
-removeEmptiedBox(Scenario::Command::Macro& m, const IntervalModel& itv);
+//! Removes @p itv, a box whose last process, @p moved, was dragged away, with
+//! its end state, when nothing comes after it and nobody wrote anything in
+//! what would go: a name, a comment, a trigger, a condition...
+SCORE_PLUGIN_SCENARIO_EXPORT void removeEmptiedBox(
+    Scenario::Command::Macro& m, const IntervalModel& itv,
+    const Process::ProcessModel& moved);
 //! The current processes of this document that such a drag refers to
 SCORE_PLUGIN_SCENARIO_EXPORT std::vector<const Process::ProcessModel*>
 draggedProcesses(const rapidjson::Value& json, const score::DocumentContext& ctx);

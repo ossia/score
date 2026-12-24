@@ -355,7 +355,7 @@ void moveProcessInCable(
   insertProcessInCable(disp, context, model, *moved, cbl);
   context.selectionStack.pushNewSelection({const_cast<Process::ProcessModel*>(moved)});
   if(left)
-    removeEmptiedBox(m, *left);
+    removeEmptiedBox(m, *left, *moved);
   m.commit();
 }
 

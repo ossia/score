@@ -248,8 +248,10 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
           auto itv = qobject_cast<const Scenario::IntervalModel*>(from->parent());
           m.submit(new Scenario::Command::ReparentProcess{*from, *to, pos});
           if(itv)
-            Scenario::removeEmptiedBox(m, *itv);
+            Scenario::removeEmptiedBox(m, *itv, *from);
           m.commit();
+          ctx.selectionStack.pushNewSelection(
+              {const_cast<Process::ProcessModel*>(from.data())});
         });
       }
     }
