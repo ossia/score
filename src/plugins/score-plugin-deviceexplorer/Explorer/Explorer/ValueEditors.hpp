@@ -105,6 +105,8 @@ public:
 
 private:
   bool eventFilter(QObject* obj, QEvent* ev) override;
+  //! Through the fields first: a view would go to its next cell
+  bool focusNextPrevChild(bool next) override;
   void contextMenuEvent(QContextMenuEvent* ev) override;
   void popValueMenu(QMenu* menu, QPoint globalPos);
 
