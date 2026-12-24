@@ -3,6 +3,8 @@
 //   DISPLAY=:0 SCORE_TEST_API=vulkan ctest -R gfx_multiview
 // =============================================================================
 
+#include "GfxLogCapture.hpp"
+
 #include <score_test/Gfx.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -16,8 +18,10 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 using namespace score::test::gfx;
 
@@ -252,4 +256,147 @@ TEST_CASE(
     REQUIRE(child.exitStatus() == QProcess::NormalExit);
     CHECK(child.exitCode() == 0);
   }
+}
+
+namespace
+{
+constexpr const char* kMipColoursFrag = R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [],
+  "VERTEX_OUTPUTS": [ { "TYPE": "float", "NAME": "v_view" } ],
+  "FRAGMENT_INPUTS": [ { "TYPE": "float", "NAME": "v_view" } ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "OUTPUTS": [
+    { "NAME": "views", "TYPE": "color", "FORMAT": "rgba8", "LAYERS": @N@, "WIDTH": 32, "HEIGHT": 32 }
+  ],
+  "MULTIVIEW": @N@,
+  "EXECUTION_MODEL": { "TYPE": "PER_MIP", "TARGET": "views" },
+  "PIPELINE_STATE": {
+    "DEPTH_TEST": false, "DEPTH_WRITE": false, "CULL_MODE": "none",
+    "VERTEX_COUNT": 3, "TOPOLOGY": "triangles"
+  }
+}*/
+void main()
+{
+  isf_FragColor = vec4(float(VIEW_INDEX + 1) * 32.0 / 255.0,
+                       float(PASSINDEX + 1) * 32.0 / 255.0, 1.0, 1.0);
+}
+)";
+}
+
+TEST_CASE(
+    "MULTIVIEW into the mip levels of its target draws them, or says once that the "
+    "driver cannot",
+    "[gfx][multiview][mip]")
+{
+  const auto be = GENERATE(from_range(platform_backends()));
+  constexpr int views = 2;
+  CAPTURE(backend_name(be));
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeWithViews(dir, "mv.vs", kViewColoursVert, views);
+  const QString fs = writeWithViews(dir, "mip.fs", kMipColoursFrag, views);
+  const QString strips = writeWithViews(dir, "strips.fs", kStripsFrag, views);
+
+  bool skipped = false;
+  std::string err;
+  int said = 0;
+  // Two of these shaders in the graph: one message all the same.
+  std::vector<std::array<uint8_t, 4>> seen;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    LogCapture log;
+    GfxPipeline p;
+    const int sink = p.addSink({32 * views, 32});
+    const int sink2 = p.addSink({32 * views, 32});
+    int prods[2]{};
+    for(int k = 0; k < 2; k++)
+    {
+      prods[k] = p.addRaster(vs, fs);
+      const int view = p.addIsf(strips);
+      if(prods[k] < 0 || view < 0)
+      {
+        err = "node build failed: " + p.error();
+        return;
+      }
+      p.wire(p.imageOut(prods[k], 0), p.imageIn(view, 0));
+      p.wire(p.imageOut(view, 0), p.sinkInput(k ? sink2 : sink));
+    }
+    if(!p.create(be))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    err = p.error();
+    for(int prod : prods)
+    {
+      auto* node = p.isf(prod);
+      if(node->renderedNodes.empty())
+      {
+        err = "no renderer";
+        return;
+      }
+      auto [list, renderer] = *node->renderedNodes.begin();
+      auto* tex = renderer->textureForOutput(*p.imageOut(prod, 0));
+      if(!tex || !tex->flags().testFlag(QRhiTexture::MipMapped))
+      {
+        err = "no texture with mip levels";
+        return;
+      }
+      auto& rhi = *list->state.rhi;
+      for(int layer = 0; layer < views; layer++)
+      {
+        QRhiCommandBuffer* cb{};
+        if(rhi.beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
+        {
+          err = "readback frame failed";
+          return;
+        }
+        QRhiReadbackResult rb;
+        QRhiReadbackDescription desc(tex);
+        desc.setLayer(layer);
+        desc.setLevel(1);
+        auto* updates = rhi.nextResourceUpdateBatch();
+        updates->readBackTexture(desc, &rb);
+        cb->resourceUpdate(updates);
+        rhi.endOffscreenFrame();
+        rhi.finish();
+        if(rb.pixelSize != QSize(16, 16) || rb.data.size() < 16 * 16 * 4)
+        {
+          err = "level 1 is not 16 x 16";
+          return;
+        }
+        auto& c = seen.emplace_back();
+        std::copy_n(
+            reinterpret_cast<const uint8_t*>(rb.data.constData()) + (8 * 16 + 8) * 4, 4,
+            c.begin());
+      }
+    }
+    said = log.count(QtWarningMsg, {u"cannot draw several views into mip level"});
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+
+  REQUIRE(seen.size() == 2 * views);
+  for(std::size_t i = 0; i < seen.size(); i++)
+  {
+    const auto c = seen[i];
+    CAPTURE(i, int(c[0]), int(c[1]), int(c[2]), said);
+    if(said == 0)
+    {
+      CHECK(std::abs(int(c[0]) - 32 * int(i % views + 1)) <= 2);
+      CHECK(std::abs(int(c[1]) - 64) <= 2);
+      CHECK(int(c[2]) > 250);
+    }
+    else
+    {
+      CHECK(int(c[2]) < 5);
+    }
+  }
+  CHECK(said <= (be == score::gfx::GraphicsApi::OpenGL ? 1 : 0));
 }

@@ -489,6 +489,15 @@ SCORE_PLUGIN_GFX_EXPORT
 bool multiviewSupported(QRhi& rhi) noexcept;
 
 /**
+ * @brief Whether OpenGL reported an error since the last call.
+ *
+ * Forgets every pending error. For what a driver refuses without a trace in
+ * QRhi; always false on the other backends.
+ */
+SCORE_PLUGIN_GFX_EXPORT
+bool takeOpenGLErrors(QRhi& rhi) noexcept;
+
+/**
  * @brief Create a render target from a texture.
  */
 SCORE_PLUGIN_GFX_EXPORT

@@ -2228,7 +2228,26 @@ void RenderedRawRasterPipelineNode::initMRTPass(
              + std::to_string(rtIndex))
                 .c_str());
         mipRT->setRenderPassDescriptor(mipRP);
+        const bool multiviewLevel = wantMultiview && i > 0;
+        if(multiviewLevel)
+          takeOpenGLErrors(rhi);
         SCORE_ASSERT(mipRT->create());
+        // Mesa refuses several views of a mip level above 0 (llvmpipe 25.2.8:
+        // GL_INVALID_OPERATION). The depth of the target alone makes a
+        // complete framebuffer, so nothing else fails: the level stays empty.
+        if(multiviewLevel && takeOpenGLErrors(rhi))
+        {
+          static std::atomic_flag said;
+          if(!said.test_and_set())
+            qWarning().nospace()
+                << "RawRaster EXECUTION_MODEL=PER_MIP + MULTIVIEW: this OpenGL "
+                   "driver cannot draw several views into mip level "
+                << i
+                << ". The levels above 0 stay empty, for this shader and any other "
+                   "of that kind (prefiltered environments: no blurred "
+                   "reflections). SCORE_GFX_DISABLE_MULTIVIEW=1 draws the views "
+                   "one by one.";
+        }
 
         MipRT entry;
         entry.renderTarget = mipRT;
