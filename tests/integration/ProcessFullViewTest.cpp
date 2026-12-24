@@ -20,6 +20,7 @@
 #include <Scenario/Commands/State/AddStateProcess.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
+#include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 #include <Process/Inspector/ProcessInspectorWidgetDelegateFactory.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -29,6 +30,7 @@
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/ScenarioDocument/AddressBarWidget.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
+#include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
@@ -53,6 +55,7 @@
 #include <score/actions/ActionManager.hpp>
 #include <score/actions/ToolbarManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/graphics/TextItem.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapButton.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -67,6 +70,7 @@
 #include <core/view/CentralViewStack.hpp>
 
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDrag>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -76,15 +80,18 @@
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsView>
 #include <QLineF>
+#include <QMenu>
 #include <QMimeData>
-#include <QScrollBar>
+#include <QTabBar>
 #include <QTemporaryDir>
+#include <QScrollBar>
 #include <QElapsedTimer>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/Platform.hpp>
 #include <score_test/Project.hpp>
 
 #include <optional>
@@ -1178,6 +1185,24 @@ TEST_CASE(
         CHECK(views.mainViewMode() == (mode ? 1 : 0));
       }
     }
+
+    // The same with the mouse, the mode already chosen included
+    auto tabs = views.findChild<QTabBar*>("CentralViewTabs");
+    REQUIRE(tabs);
+    for(auto proc : {&nodal, &autom})
+    {
+      for(int tab : {0, 1, 1, 0})
+      {
+        pres.setDisplayedProcess(proc);
+        spin(200);
+        REQUIRE(pres.displayedProcess() == proc);
+        CHECK(tabs->isEnabled());
+        score::test::mouseClick(*tabs, tabs->tabRect(tab).center());
+        spin(100);
+        CHECK(pres.displayedProcess() == nullptr);
+        CHECK(pres.isNodal() == (tab == 1));
+      }
+    }
   });
 }
 
@@ -1691,6 +1716,129 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! What right-clicking the view at `scenePos` offers
+QStringList menuAt(Scenario::ScenarioDocumentPresenter& pres, QPointF scenePos)
+{
+  QStringList res;
+  auto& gv = pres.view().view();
+  const QPoint pt = gv.mapFromScene(scenePos);
+  QTimer::singleShot(50, [&] {
+    if(auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+    {
+      for(auto act : menu->actions())
+        if(!act->isSeparator())
+          res.push_back(act->text());
+      menu->close();
+    }
+  });
+  QContextMenuEvent ev{
+      QContextMenuEvent::Mouse, pt, gv.viewport()->mapToGlobal(pt)};
+  QApplication::sendEvent(gv.viewport(), &ev);
+  spin(150);
+  return res;
+}
+
+void escape(Scenario::ScenarioDocumentPresenter& pres)
+{
+  QKeyEvent press{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+  QApplication::sendEvent(&pres.view().view(), &press);
+  QKeyEvent release{QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier};
+  QApplication::sendEvent(&pres.view().view(), &release);
+  spin(100);
+}
+}
+
+TEST_CASE(
+    "A host shown alone has the tools and the menu of the nodes of an interval",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    for(const char* kind : {"Javascript", "Nodal"})
+    {
+      INFO(kind);
+      auto& host = addProcess(*doc, kind);
+      CommandDispatcher<> disp{doc->context().commandStack};
+      // Far from the origin, and further apart than the view is wide
+      for(const QPointF pos : {QPointF{2000., 1500.}, QPointF{6000., 3000.}})
+        disp.submit(new Scenario::Command::AddChildProcess{
+            host, keyNamed(*doc, "Javascript"), {}, pos});
+      pres.setDisplayedProcess(&host);
+      spin(300);
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+      auto canvas = pres.nodeCanvas();
+      REQUIRE(canvas);
+      CHECK(&canvas->nodeContainer() == view->content());
+
+      // Opens with all of its nodes in sight
+      const QRectF room = view->mapRectToScene(view->contentRect());
+      REQUIRE(canvas->nodeItems().size() == 2);
+      for(auto node : canvas->nodeItems())
+        CHECK(room.contains(node->sceneBoundingRect().center()));
+
+      // The buttons
+      const auto undos = doc->commandStack().undoable().size();
+      auto& zoomTools = pres.view().zoomTools();
+      CHECK(!zoomTools.isHidden());
+      int shown = 0;
+      for(auto act : zoomTools.actions())
+        shown += act->isVisible() && !act->isSeparator();
+      const double fitted = canvas->zoom();
+      const QRectF before = view->contentRect(), nodesBefore = canvas->enclosingRect();
+      pres.view().keyboardZoom(1);
+      CHECK(canvas->zoom() > fitted);
+      pres.recenter();
+      INFO(before.width() << "x" << before.height() << " then "
+                          << view->contentRect().width() << "x"
+                          << view->contentRect().height() << "; nodes "
+                          << nodesBefore.width() << "x" << nodesBefore.height() << " then "
+                          << canvas->enclosingRect().width() << "x"
+                          << canvas->enclosingRect().height() << "; zoom " << fitted
+                          << " then " << canvas->zoom());
+      CHECK(std::abs(canvas->zoom() - fitted) < 0.01);
+      CHECK(doc->commandStack().undoable().size() == undos);
+      CHECK(ossia::any_of(pres.view().view().findChildren<QWidget*>(), [](QWidget* w) {
+        return dynamic_cast<Scenario::NodalOverview*>(w);
+      }));
+
+      // The menu, on the background
+      const auto background
+          = view->mapToScene(view->contentRect().bottomLeft() + QPointF{20., -20.});
+      doc->context().selectionStack.deselect();
+      auto ofHost = menuAt(pres, background);
+      CHECK(!ofHost.empty());
+
+      pres.goUpALevel();
+      spin(100);
+      pres.setNodalMode(true);
+      spin(200);
+      int ofInterval = 0;
+      for(auto act : zoomTools.actions())
+        ofInterval += act->isVisible() && !act->isSeparator();
+      CHECK(shown == ofInterval);
+      auto nodal = pres.nodeCanvas();
+      REQUIRE(nodal);
+      auto& gv = pres.view().view();
+      doc->context().selectionStack.deselect();
+      auto expected
+          = menuAt(pres, gv.mapToScene(QPoint{20, gv.viewport()->height() - 40}));
+      INFO(ofHost.join(", ").toStdString());
+      INFO(expected.join(", ").toStdString());
+      // Recording makes an interval's processes
+      expected.removeIf([](const QString& t) { return t.contains("Record"); });
+      CHECK(ofHost == expected);
+      pres.setNodalMode(false);
+      spin(100);
+    }
+  });
+}
+
 TEST_CASE("A snippet goes in the host shown alone", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -1743,5 +1891,160 @@ TEST_CASE("A snippet goes in the host shown alone", "[integration][ui][gui]")
     stack.redo();
     CHECK(children.size() == 4);
     CHECK(dm.cables.size() == 2);
+  });
+}
+
+TEST_CASE(
+    "The names of the ports of a host shown alone are beside them, away from the nodes",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddChildProcess{
+            js, keyNamed(*doc, "Javascript"), {}, QPointF{}});
+    pres.setDisplayedProcess(&js);
+    spin(300);
+    auto view = hostViewOf(pres);
+    REQUIRE(view);
+
+    std::vector<Dataflow::PortItem*> ports;
+    std::vector<QRectF> names;
+    for(auto item : view->childItems())
+    {
+      if(auto port = qgraphicsitem_cast<Dataflow::PortItem*>(item))
+        ports.push_back(port);
+      else if(auto text = dynamic_cast<score::SimpleTextItem*>(item))
+        names.push_back(text->mapRectToParent(text->boundingRect()));
+    }
+    REQUIRE(names.size() >= 2);
+    REQUIRE(ports.size() == names.size());
+    const QRectF nodes = view->contentRect();
+    CHECK(nodes.width() > view->width() / 2.);
+    for(const auto& name : names)
+    {
+      CHECK(!name.intersects(nodes));
+      CHECK(ossia::any_of(ports, [&](Dataflow::PortItem* port) {
+        const auto circle = port->mapRectToParent(port->drawnRect());
+        return std::abs(circle.center().y() - name.center().y()) <= 1.
+               && !circle.intersects(name);
+      }));
+    }
+
+    // Panned under them, a node is not drawn there, nor clicked
+    auto canvas = pres.nodeCanvas();
+    REQUIRE(canvas);
+    REQUIRE(canvas->nodeItems().size() == 1);
+    auto node = canvas->nodeItems().front();
+    const QPointF name = view->mapToScene(names.front().center());
+    canvas->panBy(name - node->sceneBoundingRect().center());
+    CHECK(node->sceneBoundingRect().contains(name));
+    for(auto item : pres.view().scene().items(name))
+      CHECK(!node->isAncestorOf(item));
+  });
+}
+
+TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto back = qobject_cast<QToolButton*>(doc->view()->centralViews().backWidget());
+    REQUIRE(back);
+    // Nothing holds the root
+    CHECK(back->isHidden());
+
+    std::vector<Process::ProcessModel*> procs;
+    for(const char* kind :
+        {"Nodal", "Javascript", "Automation (float)", "Pattern sequencer"})
+      procs.push_back(&addProcess(*doc, kind));
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddChildProcess{
+            *procs[0], keyNamed(*doc, "Javascript"), {}, QPointF{}});
+    spin(100);
+    auto& child = *procs[0]->asHost()->childProcesses().begin();
+
+    for(auto proc : procs)
+    {
+      INFO(proc->prettyShortName().toStdString());
+      pres.setDisplayedProcess(proc);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == proc);
+      CHECK(!back->isHidden());
+      CHECK(!back->icon().isNull());
+      CHECK(back->statusTip().startsWith("Back\n"));
+      back->click();
+      spin(100);
+      CHECK(pres.displayedProcess() == nullptr);
+      CHECK(&pres.displayedInterval() == &base);
+      CHECK(back->isHidden());
+
+      pres.setDisplayedProcess(proc);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == proc);
+      escape(pres);
+      CHECK(pres.displayedProcess() == nullptr);
+    }
+
+    // What is selected goes first
+    pres.setDisplayedProcess(procs[0]);
+    spin(200);
+    doc->context().selectionStack.pushNewSelection({&child});
+    spin();
+    escape(pres);
+    CHECK(pres.displayedProcess() == procs[0]);
+    CHECK(!child.selection.get());
+    escape(pres);
+    CHECK(pres.displayedProcess() == nullptr);
+
+    // So does a drag
+    pres.setDisplayedProcess(procs[0]);
+    spin(200);
+    {
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+      auto& gv = pres.view().view();
+      const QPoint at = gv.mapFromScene(
+          view->mapToScene(view->contentRect().bottomLeft() + QPointF{30., -30.}));
+      using score::test::mouseEvent;
+      mouseEvent(
+          *gv.viewport(), QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton,
+          {});
+      escape(pres);
+      CHECK(pres.displayedProcess() == procs[0]);
+      mouseEvent(
+          *gv.viewport(), QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton,
+          {});
+      spin();
+      escape(pres);
+      CHECK(pres.displayedProcess() == nullptr);
+    }
+
+    // The steps selected in a pattern
+    pres.setDisplayedProcess(procs[3]);
+    spin(200);
+    pres.selectAll();
+    escape(pres);
+    CHECK(pres.displayedProcess() == procs[3]);
+    escape(pres);
+    CHECK(pres.displayedProcess() == nullptr);
+
+    // In a slot's header, the button of the full view is the way back
+    const auto headerTips = [&] {
+      QStringList tips;
+      for(auto item : pres.view().scene().items())
+        if(auto btn = dynamic_cast<score::QGraphicsPixmapButton*>(item))
+          tips.push_back(btn->toolTip().section('\n', 0, 0));
+      return tips;
+    };
+    CHECK(headerTips().contains("Full view"));
+    CHECK(!headerTips().contains("Back"));
+    pres.setDisplayedProcess(procs[2]);
+    spin(200);
+    CHECK(!headerTips().contains("Full view"));
+    CHECK(headerTips().contains("Back"));
   });
 }
