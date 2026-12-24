@@ -49,6 +49,9 @@ public:
   virtual void setFullView();
 
   virtual void setWidth(qreal width, qreal defaultWidth) = 0;
+  //! There is something to see and edit after the duration of the process: the
+  //! start offset, which moves the view back, is added to its width.
+  [[nodiscard]] virtual bool goesOnAfterEnd() const noexcept { return false; }
   virtual void setHeight(qreal height) = 0;
 
   virtual void putToFront() = 0;

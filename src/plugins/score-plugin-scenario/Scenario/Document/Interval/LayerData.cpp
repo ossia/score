@@ -115,12 +115,19 @@ void LayerData::setFullView() const
     p.presenter->setFullView();
 }
 
-void LayerData::setWidth(qreal width, qreal defaultWidth) const
+void LayerData::setWidth(qreal width, qreal defaultWidth)
 {
+  m_width = width;
+  m_defaultWidth = defaultWidth;
   for(const auto& p : m_layers)
-  {
-    p.presenter->setWidth(width, defaultWidth);
-  }
+    updateLayerWidth(p);
+}
+
+void LayerData::updateLayerWidth(const Layer& layer) const
+{
+  const qreal before
+      = layer.presenter->goesOnAfterEnd() ? std::max(0., -layer.view->x()) : 0.;
+  layer.presenter->setWidth(m_width + before, m_defaultWidth);
 }
 
 void LayerData::setHeight(qreal height) const
@@ -157,6 +164,8 @@ void LayerData::on_zoomRatioChanged(
                         ? 0.
                         : -m_model->startOffset().toPixels(r);
     p.view->setPos(startX, 0.);
+    if(p.presenter->goesOnAfterEnd())
+      updateLayerWidth(p);
   }
 }
 
@@ -169,7 +178,9 @@ void LayerData::setupView(
   layer.container->setX(view_width * idx);
   layer.container->setSize({view_width, view_height});
 
-  layer.presenter->setWidth(parent_width, parent_default_width);
+  m_width = parent_width;
+  m_defaultWidth = parent_default_width;
+  updateLayerWidth(layer);
   layer.presenter->setHeight(view_height);
   layer.presenter->parentGeometryChanged();
 }
@@ -290,7 +301,11 @@ void LayerData::updateContainerHeights(qreal h) const
 void LayerData::updateStartOffset(double x) const
 {
   for(const auto& p : m_layers)
+  {
     p.view->setPos(x, 0.);
+    if(p.presenter->goesOnAfterEnd())
+      updateLayerWidth(p);
+  }
 }
 
 void LayerData::update() const

@@ -89,7 +89,7 @@ public:
 
   void setFullView() const;
 
-  void setWidth(qreal width, qreal defaultWidth) const;
+  void setWidth(qreal width, qreal defaultWidth);
   void setHeight(qreal height) const;
 
   void putToFront() const;
@@ -126,6 +126,7 @@ public:
   void updateContainerHeights(qreal h) const;
 
   void updateStartOffset(double x) const;
+  void updateLayerWidth(const Layer& layer) const;
 
   void update() const;
 
@@ -144,6 +145,8 @@ private:
 
   std::vector<Layer> m_layers;
   qreal m_slotY{};
+  qreal m_width{};
+  qreal m_defaultWidth{};
 };
 
 }
