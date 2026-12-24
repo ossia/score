@@ -476,10 +476,6 @@ TEST_CASE(
   const auto kind = GENERATE(0, 1, 2, 3, 4, 5);
   const int idle = GENERATE(1, 2, 3, 4);
   const int cables = GENERATE(1, 2);
-  // A fragment shader of a single pass is drawn once for each cable, and its
-  // history advances with each: this counts its frames.
-  if(kind == 5 && cables == 2)
-    return;
 
   const std::string inputs = std::string{"\"INPUTS\": [ "};
   const std::string buffer = kRasterHeader + inputs + kBuffer + ", " + kLevel + " ]";

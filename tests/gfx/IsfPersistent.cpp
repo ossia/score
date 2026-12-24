@@ -20,7 +20,12 @@
 // =============================================================================
 #include "IsfTestCommon.hpp"
 
+#include <QFile>
+#include <QTemporaryDir>
+
 #include <algorithm>
+#include <string>
+#include <vector>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::isf;
@@ -319,4 +324,179 @@ TEST_CASE(
   REQUIRE(r.outputs[0].valid());
   CAPTURE(ints(r.outputs[0].center()));
   CHECK(near(r.outputs[0].center(), {level(k), level(k), level(k), 255}, 3));
+}
+
+// Every shader counts, `counter = counter_prev + 1`, and shows the count. Each
+// cable has it drawn again: all of a frame have to show the same count, and
+// the next frame the next one. The two halves changed places after the draw of
+// the first cable, so the second counted on from what that one wrote.
+namespace
+{
+struct Counter
+{
+  const char* name;
+  const char* header;
+  const char* body;
+  bool onePass; //!< drawn into its consumers, where RUN_ONCE is honoured
+};
+
+constexpr auto kInputs = R"_("INPUTS": [
+  { "NAME": "level", "TYPE": "float", "DEFAULT": 0.25, "MIN": 0.0, "MAX": 1.0 }@STORAGE@ ])_";
+constexpr auto kStorage = R"_(,
+  { "NAME": "counter", "TYPE": "storage", "ACCESS": "read_write", "PERSISTENT": true,
+    "VISIBILITY": "fragment", "LAYOUT": [ { "NAME": "v", "TYPE": "float" } ] })_";
+constexpr auto kStorageImage = R"_(,
+  { "NAME": "counter", "TYPE": "image", "ACCESS": "read_write", "PERSISTENT": true,
+    "FORMAT": "r32f" })_";
+constexpr auto kPasses = R"_(, "PASSES": [ { "TARGET": "first" }, {} ])_";
+
+constexpr auto kCountBuffer = R"_(
+  float next = counter_prev.v + 1.0;
+  counter.v = next;
+  isf_FragColor = vec4(next / 255.0, level, 0.0, 1.0);
+)_";
+constexpr auto kCountImage = R"_(
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float next = imageLoad(counter_prev, p).r + 1.0;
+  imageStore(counter, p, vec4(next));
+  isf_FragColor = vec4(next / 255.0, level, 0.0, 1.0);
+)_";
+constexpr auto kCountOutputs = R"_(
+  float next = counter_prev.v + 1.0;
+  counter.v = next;
+  outA = vec4(next / 255.0, level, 0.0, 1.0);
+  outB = vec4(0.0);
+)_";
+constexpr auto kCountTarget = R"_(
+  if(PASSINDEX == 0)
+    isf_FragColor = vec4(IMG_NORM_PIXEL(trail, isf_FragNormCoord).r + 1.0, 0.0, 0.0, 1.0);
+  else
+    isf_FragColor = vec4(IMG_NORM_PIXEL(trail, isf_FragNormCoord).r / 255.0, level, 0.0, 1.0);
+)_";
+
+const Counter kCounters[]{
+    {"buffer", kStorage, kCountBuffer, true},
+    {"image", kStorageImage, kCountImage, true},
+    {"buffer-two-passes", kStorage, kCountBuffer, false},
+    {"image-two-passes", kStorageImage, kCountImage, false},
+    {"buffer-two-outputs", kStorage, kCountOutputs, false},
+    {"pass-target", "", kCountTarget, false},
+};
+
+QByteArray counterShader(int kind, bool once)
+{
+  const Counter& c = kCounters[kind];
+  QByteArray src = "/*{ \"ISFVSN\": \"2.0\", ";
+  if(once)
+    src += "\"RUN_ONCE\": true, ";
+  src += QByteArray{kInputs}.replace("@STORAGE@", c.header);
+  if(kind == 2 || kind == 3)
+    src += kPasses;
+  if(kind == 4)
+    src += R"_(, "OUTPUTS": [ { "NAME": "outA", "TYPE": "color" }, { "NAME": "outB", "TYPE": "color" } ])_";
+  if(kind == 5)
+    src += R"_(, "PASSES": [ { "TARGET": "trail", "PERSISTENT": true, "FLOAT": true }, {} ])_";
+  return src + " }*/\nvoid main()\n{" + c.body + "}\n";
+}
+
+// The counts the two inputs got, in red and green.
+constexpr auto kBoth = R"_(/*{ "ISFVSN": "2.0", "INPUTS": [
+  { "NAME": "a", "TYPE": "image" }, { "NAME": "b", "TYPE": "image" } ] }*/
+void main()
+{
+  isf_FragColor = vec4(IMG_THIS_PIXEL(a).r, IMG_THIS_PIXEL(b).r, 0.0, 1.0);
+}
+)_";
+}
+
+TEST_CASE(
+    "the history of a shader advances once per frame, whatever the number of cables",
+    "[gfx][l3][isf][persistent][run_once]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  const int kind = GENERATE(0, 1, 2, 3, 4, 5);
+  const bool once = GENERATE(false, true);
+  const int cables = GENERATE(1, 2);
+  const Counter& c = kCounters[kind];
+  if(once && !c.onePass)
+    return;
+  CAPTURE(backend_name(backend), c.name, once, cables);
+
+  IsfResult r;
+  std::vector<int> a, b, drawn;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    const auto write = [&](const char* name, const QByteArray& source) {
+      const QString path = dir.filePath(name);
+      QFile f{path};
+      if(f.open(QIODevice::WriteOnly))
+        f.write(source);
+      return path;
+    };
+    GfxPipeline p;
+    const int counter = p.addIsf(write("counter.fs", counterShader(kind, once)));
+    const int view = p.addIsf(write("both.fs", kBoth));
+    if(counter < 0 || view < 0)
+    {
+      r.error = p.error();
+      return;
+    }
+    // A storage image the shader writes has an outlet, before that of the picture.
+    const int sink = p.addSink({16, 16});
+    const int outlet = kind == 1 || kind == 3 ? 1 : 0;
+    for(int i = 0; i < cables; i++)
+      p.wire(p.imageOut(counter, outlet), p.imageIn(view, i));
+    p.wire(p.imageOut(view, 0), p.sinkInput(sink));
+    if(!p.create(backend))
+    {
+      r.skipped = p.skipped();
+      r.skip_reason = p.skipReason();
+      r.error = p.error();
+      return;
+    }
+    const int level = nth_control_input(*p.isf(counter), 0);
+    if(level < 0)
+    {
+      r.error = "no control inlet";
+      return;
+    }
+    const auto step = [&] {
+      p.render(1);
+      const auto img = p.readback(sink);
+      a.push_back(img.valid() ? img.center()[0] : -1);
+      b.push_back(img.valid() ? img.center()[1] : -1);
+      const auto& renderers = p.isf(counter)->renderedNodes;
+      drawn.push_back(
+          renderers.size() == 1 ? (int)renderers.begin()->second->pictureVersion() : -1);
+    };
+    for(int i = 0; i < 6; i++)
+      step();
+    setControl(*p.isf(counter), level, ossia::value{0.75f});
+    for(int i = 0; i < 6; i++)
+      step();
+  });
+  if(r.skipped)
+    SKIP(r.skip_reason);
+  if(kind != 5)
+    if(const char* why = storage_buffer_skip_reason(backend))
+      SKIP(why);
+  INFO(r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(a.size() == 12);
+  if(cables == 2)
+    CHECK(b == a);
+  if(once)
+  {
+    CHECK(a == drawn);
+    CHECK(a[5] == a[4]);
+    CHECK(a[11] > a[5]);
+  }
+  else
+  {
+    for(int i = 0; i < 12; i++)
+    {
+      CAPTURE(i);
+      CHECK(a[i] == a[0] + i);
+    }
+  }
 }
