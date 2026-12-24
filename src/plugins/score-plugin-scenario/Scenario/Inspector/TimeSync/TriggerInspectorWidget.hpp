@@ -4,7 +4,7 @@
 
 #include <Scenario/Inspector/Expression/ExpressionMenu.hpp>
 
-#include <QWidget>
+#include <score/widgets/InspectorSection.hpp>
 
 namespace score
 {
@@ -14,8 +14,8 @@ namespace Inspector
 {
 class InspectorWidgetBase;
 }
-class QPushButton;
-class QMenu;
+class QCheckBox;
+class QLabel;
 
 namespace Scenario
 {
@@ -25,7 +25,8 @@ namespace Command
 {
 class TriggerCommandFactoryList;
 }
-class TriggerInspectorWidget final : public QWidget
+//! The Trigger section: whether there is one, what it does, its expression
+class TriggerInspectorWidget final : public Inspector::Section
 {
 public:
   TriggerInspectorWidget(
@@ -38,6 +39,7 @@ public:
   void removeTrigger();
 
   void on_triggerActiveChanged();
+  void showState();
 
   void updateExpression(const State::Expression&);
 
@@ -47,7 +49,9 @@ private:
 
   Inspector::InspectorWidgetBase* m_parent{};
 
-  QPushButton* m_addTrigBtn{};
+  QCheckBox* m_enabled{};
+  QLabel* m_state{};
+  QWidget* m_buttons{};
   ExpressionMenu m_menu;
 
   ExpressionEditorWidget* m_exprEditor{};

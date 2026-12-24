@@ -31,7 +31,6 @@ private:
   const StateModel& m_model;
   const score::DocumentContext& m_context;
   CommandDispatcher<> m_commandDispatcher;
-  score::MarginLess<QHBoxLayout> m_btnLayout;
   QToolButton* m_splitEvent{};
   QToolButton* m_trigger{};
   QToolButton* m_condition{};

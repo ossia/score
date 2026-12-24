@@ -19,11 +19,13 @@
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ArrowButton.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
+#include <Process/Style/ScenarioStyle.hpp>
 
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -37,67 +39,142 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPainter>
 #include <QToolButton>
 
-#include <algorithm>
+#include <functional>
 namespace Process
 {
 namespace
 {
-//! A port's name, elided to the room the inspector gives it.
-class PortNameLabel final : public QLabel
+const QPen& portPen(PortType type)
+{
+  auto& style = Process::Style::instance();
+  switch(type)
+  {
+    case PortType::Audio:
+      return style.AudioPortPen();
+    case PortType::Midi:
+      return style.MidiPortPen();
+    case PortType::Texture:
+      return style.TexturePortPen();
+    case PortType::Geometry:
+      return style.GeometryPortPen();
+    case PortType::Message:
+    default:
+      return style.DataPortPen();
+  }
+}
+
+QString portTypeName(PortType type)
+{
+  switch(type)
+  {
+    case PortType::Audio:
+      return QObject::tr("Audio port");
+    case PortType::Midi:
+      return QObject::tr("MIDI port");
+    case PortType::Texture:
+      return QObject::tr("Texture port");
+    case PortType::Geometry:
+      return QObject::tr("Geometry port");
+    case PortType::Message:
+    default:
+      return QObject::tr("Value port");
+  }
+}
+
+/**
+ * @brief The port of a row, which opens its details.
+ *
+ * A ring in the colour of its type, as the ports of the nodes; filled when it
+ * has an address, with a line on its left when it has a cable and an arrow up
+ * when it goes to the parent interval.
+ */
+class PortButton final : public score::ArrowButton
 {
 public:
-  static constexpr int maximumWidth = 150;
-
-  explicit PortNameLabel(const QString& name, QWidget* parent = nullptr)
-      : QLabel{parent}
+  PortButton(const Process::Port& port, QWidget* parent)
+      : score::ArrowButton{Qt::RightArrow, parent}
+      , m_port{&port}
   {
-    setTextInteractionFlags(Qt::NoTextInteraction);
-    setTextFormat(Qt::PlainText);
-    setName(name);
-  }
-
-  void setName(const QString& name)
-  {
-    m_name = name;
-    updateGeometry();
-    elide();
-  }
-
-  QSize sizeHint() const override
-  {
-    const auto m = contentsMargins();
-    const int w = std::min(fontMetrics().horizontalAdvance(m_name), maximumWidth);
-    return {w + m.left() + m.right(), QLabel::sizeHint().height()};
-  }
-
-  QSize minimumSizeHint() const override
-  {
-    const auto m = contentsMargins();
-    const int w = std::min(
-        fontMetrics().horizontalAdvance(m_name),
-        fontMetrics().horizontalAdvance(QStringLiteral("Wm\u2026")));
-    return {w + m.left() + m.right(), QLabel::minimumSizeHint().height()};
-  }
-
-protected:
-  void resizeEvent(QResizeEvent* e) override
-  {
-    QLabel::resizeEvent(e);
-    elide();
+    setObjectName(QStringLiteral("PortDrawerButton"));
+    const int s = score::scaledPixels(22);
+    setFixedSize(s, s);
+    connect(&port, &Port::cablesChanged, this, &PortButton::describe);
+    connect(&port, &Port::addressChanged, this, &PortButton::describe);
+    if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+      connect(audio, &AudioOutlet::propagateChanged, this, &PortButton::describe);
+    describe();
   }
 
 private:
-  void elide()
+  bool propagated() const
   {
-    const auto text = fontMetrics().elidedText(m_name, Qt::ElideRight, contentsRect().width());
-    if(text != this->text())
-      QLabel::setText(text);
-    setToolTip(text != m_name ? m_name : QString{});
+    auto audio = qobject_cast<const AudioOutlet*>(m_port.data());
+    return audio && audio->propagate();
   }
 
-  QString m_name;
+  void describe()
+  {
+    if(!m_port)
+      return;
+    QStringList state{portTypeName(m_port->type())};
+    if(m_port->address().isSet())
+      state.push_back(tr("has an address"));
+    if(!m_port->cables().empty())
+      state.push_back(tr("has a cable"));
+    if(propagated())
+      state.push_back(tr("propagated"));
+    score::setHelp(
+        this, state.join(QStringLiteral(", ")),
+        tr("Port settings\nShow or hide the address, the cables and the other "
+           "settings of this port."));
+    setAccessibleName(state.join(QStringLiteral(", ")));
+    update();
+  }
+
+  void paintEvent(QPaintEvent*) override
+  {
+    if(!m_port)
+      return;
+    QPainter p{this};
+    p.setRenderHint(QPainter::Antialiasing);
+
+    const bool open = arrowType() == Qt::DownArrow;
+    if(open || underMouse() || hasFocus())
+    {
+      QColor back = palette().color(QPalette::Highlight);
+      back.setAlphaF(open ? 0.35 : 0.18);
+      p.setPen(Qt::NoPen);
+      p.setBrush(back);
+      p.drawRoundedRect(rect(), 3, 3);
+    }
+
+    const double u = width() / 22.;
+    const QPointF c{width() / 2., height() / 2.};
+    const double r = 4. * u;
+    QPen pen{portPen(m_port->type()).color(), 1.7 * u};
+    p.setPen(pen);
+    p.setBrush(
+        m_port->address().isSet() ? QBrush{pen.color()} : QBrush{Qt::NoBrush});
+    p.drawEllipse(c, r, r);
+    if(!m_port->cables().empty())
+      p.drawLine(QPointF{0., c.y()}, QPointF{c.x() - r, c.y()});
+    if(propagated())
+    {
+      const double x = width() - 3. * u;
+      pen.setWidthF(1.3 * u);
+      p.setPen(pen);
+      p.drawLine(QPointF{x, c.y() + 4. * u}, QPointF{x, c.y() - 4. * u});
+      p.setBrush(Qt::NoBrush);
+      p.drawPolyline(
+          QPolygonF{{QPointF{x - 2.2 * u, c.y() - 1.6 * u}, QPointF{x, c.y() - 4. * u},
+                     QPointF{x + 2.2 * u, c.y() - 1.6 * u}}});
+    }
+  }
+
+  QPointer<const Process::Port> m_port;
 };
 }
 
@@ -108,7 +185,8 @@ PortListWidget::PortListWidget(
     , m_process{proc}
     , m_ctx{ctx}
 {
-  setLayout(new Inspector::Layout);
+  auto lay = new Inspector::VBoxLayout{this};
+  lay->setSpacing(0);
   reload();
 
   con(proc, &Process::ProcessModel::controlAdded, this, &PortListWidget::reload);
@@ -121,24 +199,24 @@ PortListWidget::PortListWidget(
 
 void PortListWidget::reload()
 {
-  auto& old_lay = *(Inspector::Layout*)layout();
-  auto& lay = *new Inspector::Layout;
-  QWidget{}.setLayout(&old_lay);
-  setLayout(&lay);
+  // What was folded stays folded
+  const bool inputs = !m_inputs || m_inputs->isExpanded();
+  const bool outputs = !m_outputs || m_outputs->isExpanded();
+  delete m_inputs;
+  delete m_outputs;
 
+  auto add = [this](const QString& title, const auto& ports, bool expanded) {
+    auto* section = new Inspector::Section{title, this};
+    for(auto port : ports)
+      PortWidgetSetup::setupInInspector(*port, m_ctx, section->rows(), section->form());
+    section->setExpanded(expanded);
+    layout()->addWidget(section);
+    return section;
+  };
   if(!m_process.inlets().empty())
-  {
-    lay.addRow(tr("<b>Inputs</b>"), (QWidget*)nullptr);
-    for(auto port : m_process.inlets())
-      PortWidgetSetup::setupInInspector(*port, m_ctx, lay, this);
-  }
-
+    m_inputs = add(tr("Inputs"), m_process.inlets(), inputs);
   if(!m_process.outlets().empty())
-  {
-    lay.addRow(tr("<b>Outputs</b>"), (QWidget*)nullptr);
-    for(auto port : m_process.outlets())
-      PortWidgetSetup::setupInInspector(*port, m_ctx, lay, this);
-  }
+    m_outputs = add(tr("Outputs"), m_process.outlets(), outputs);
 }
 
 AddressStatus
@@ -351,8 +429,10 @@ class PortCablesWidget final : public PortCableWatcher
 {
 public:
   PortCablesWidget(
-      const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent)
+      const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent,
+      std::function<void(bool)> onShown = {})
       : PortCableWatcher{port, ctx, parent}
+      , m_onShown{std::move(onShown)}
       , m_layout{new score::MarginLess<QVBoxLayout>{this}}
   {
     setObjectName(QStringLiteral("PortCables"));
@@ -418,8 +498,12 @@ private:
       shown++;
     });
     setVisible(shown > 0);
+    if(m_onShown)
+      m_onShown(shown > 0);
   }
 
+  //! Told whether there is any cable, each time they are listed
+  std::function<void(bool)> m_onShown;
   QVBoxLayout* m_layout{};
 };
 
@@ -466,6 +550,22 @@ QWidget* PortWidgetSetup::makeCablesWidget(
   return new PortCablesWidget{port, ctx, parent};
 }
 
+void PortWidgetSetup::addCablesRow(
+    const Process::Port& port, const score::DocumentContext& ctx, Inspector::Layout& lay,
+    QWidget* parent)
+{
+  auto* field = new QWidget{parent};
+  auto* vl = new score::MarginLess<QVBoxLayout>{field};
+  auto* none = new QLineEdit{field};
+  none->setPlaceholderText(QObject::tr("None"));
+  none->setEnabled(false);
+  vl->addWidget(none);
+  auto* cables = new PortCablesWidget{
+      port, ctx, field, [none](bool any) { none->setVisible(!any); }};
+  vl->addWidget(cables);
+  lay.addRow(QObject::tr("Cable"), field);
+}
+
 QWidget* PortWidgetSetup::withAddressStatus(
     const Process::Port& port, QWidget* address_widget,
     const score::DocumentContext& ctx, QWidget* parent)
@@ -479,17 +579,30 @@ QWidget* PortWidgetSetup::withAddressStatus(
   return widg;
 }
 
+//! A hidden widget still takes the spacing of its row
+static void showRow([[maybe_unused]] QWidget& widget, [[maybe_unused]] bool visible)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+  if(auto* parent = widget.parentWidget())
+    for(auto* form : parent->findChildren<QFormLayout*>())
+      if(form->indexOf(&widget) >= 0)
+        form->setRowVisible(&widget, visible);
+#endif
+}
+
 void PortWidgetSetup::Drawer::setOpen(bool open) const
 {
   widget->setVisible(open);
+  showRow(*widget, open);
   button->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+  button->update();
 }
 
 //! Shows the name of a port as its node does, and follows it
-static void showDisplayName(const Port& port, PortNameLabel& label)
+static void showDisplayName(const Port& port, QLabel& label)
 {
-  label.setName(displayName(port));
-  auto update = [&port, &label] { label.setName(displayName(port)); };
+  label.setText(displayName(port));
+  auto update = [&port, &label] { label.setText(displayName(port)); };
   QObject::connect(&port, &Port::nameChanged, &label, update);
   QObject::connect(&port, &Port::exposedChanged, &label, update);
 }
@@ -498,31 +611,22 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     const Process::Port& port, QWidget* main, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
 {
-  auto header = new QWidget;
-  auto advBtn = new score::ArrowButton{Qt::RightArrow, header};
-  advBtn->setObjectName(QStringLiteral("PortDrawerButton"));
-  score::setHelp(advBtn, QObject::tr("Port settings"));
-
-  auto lab = new PortNameLabel{QString{}, header};
-  showDisplayName(port, *lab);
-  auto hl = new score::MarginLess<QHBoxLayout>{header};
-  hl->addWidget(advBtn);
-  hl->addWidget(lab);
+  auto advBtn = new PortButton{port, nullptr};
+  auto label = lay.addRow(QString{}, advBtn, main);
+  showDisplayName(port, *label);
   // The description shows in the help panel from the label and the main
   // widget too, not only from the port
   if(const auto& desc = port.description(); !desc.isEmpty())
   {
-    score::setHelp(header, desc);
+    score::setHelp(label, desc);
     score::setHelp(main, desc);
   }
 
   auto sw = new QWidget{parent};
   sw->setObjectName(QStringLiteral("PortDrawer"));
-  sw->setContentsMargins(0, 0, 0, 0);
-  auto hl2 = new score::MarginLess<QHBoxLayout>{sw};
-  hl2->addSpacing(30);
-  auto inner = new Inspector::Layout{};
-  hl2->addLayout(inner);
+  sw->setProperty(Inspector::Form::details_property, true);
+  auto inner = new Inspector::Layout{sw};
+  inner->setContentsMargins(0, 3, 0, 3);
 
   QObject::connect(advBtn, &QToolButton::clicked, sw, [sw, advBtn] {
     Drawer{sw, nullptr, advBtn}.setOpen(!sw->isVisible());
@@ -531,21 +635,34 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
   if(qobject_cast<const Process::ControlInlet*>(&port)
      || qobject_cast<const Process::ControlOutlet*>(&port))
   {
-    header->setContextMenuPolicy(Qt::CustomContextMenu);
+    label->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(
-        header, &QWidget::customContextMenuRequested, header,
-        [header, &port, &ctx](const QPoint& pos) {
+        label, &QWidget::customContextMenuRequested, label,
+        [label, &port, &ctx](const QPoint& pos) {
       QMenu menu;
       addControlValueActions(menu, port, ctx);
-      menu.exec(header->mapToGlobal(pos));
+      menu.exec(label->mapToGlobal(pos));
     });
   }
 
-  lay.addRow(header, main);
+  // Closed or open once it is in the form, whose row it hides
+  sw->setVisible(false);
+  return {sw, inner, advBtn};
+}
 
-  Drawer d{sw, inner, advBtn};
-  d.setOpen(false);
-  return d;
+void PortWidgetSetup::Drawer::openWithCables(const Process::Port& port) const
+{
+  if(!port.cables().empty())
+    setOpen(true);
+  // Only the first cable: the user may have closed it since
+  QObject::connect(
+      &port, &Port::cablesChanged, widget,
+      [d = *this, &port, had = !port.cables().empty()]() mutable {
+    const bool has = !port.cables().empty();
+    if(has && !had)
+      d.setOpen(true);
+    had = has;
+  });
 }
 
 void PortWidgetSetup::setupAddressPort(
@@ -553,23 +670,23 @@ void PortWidgetSetup::setupAddressPort(
     Inspector::Layout& lay, QWidget* parent)
 {
   auto edit = withAddressStatus(port, makePortAddressCombo(port, ctx, parent), ctx, parent);
-  auto lab = new PortNameLabel{QString{}};
-  showDisplayName(port, *lab);
-  if(const auto& desc = port.description(); !desc.isEmpty())
-  {
-    score::setHelp(lab, desc);
-    score::setHelp(edit, desc);
-  }
-  lay.addRow(lab, edit);
-  lay.addRow(static_cast<QWidget*>(nullptr), makeCablesWidget(port, ctx, parent));
+  auto drawer = setupWithDrawer(port, edit, ctx, lay, parent);
+  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  lay.addRow(drawer.widget);
+  drawer.setOpen(false);
+  drawer.openWithCables(port);
 }
 
 void PortWidgetSetup::setupAlone(
     const Port& port, const score::DocumentContext& ctx, Inspector::Layout& lay,
     QWidget* parent)
 {
-  auto label = setupImpl(displayName(port), port, ctx, lay, parent, true);
-  showDisplayName(port, *static_cast<PortNameLabel*>(label));
+  auto drawer = setupWithDrawer(
+      port, makeAddressWidget(port, ctx, parent), ctx, lay, parent);
+  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  lay.addRow(drawer.widget);
+  drawer.setOpen(false);
+  drawer.openWithCables(port);
 }
 
 void PortWidgetSetup::setupInInspector(
@@ -591,33 +708,22 @@ void PortWidgetSetup::setupInLayout(
     const Port& port, const score::DocumentContext& ctx, Inspector::Layout& lay,
     QWidget* parent)
 {
-  setupImpl(QObject::tr("Address"), port, ctx, lay, parent, false);
+  auto edit = makeAddressWidget(port, ctx, parent);
+  if(const auto& desc = port.description(); !desc.isEmpty())
+    score::setHelp(edit, desc);
+  lay.addRow(QObject::tr("Address"), edit);
 }
 
-void PortWidgetSetup::setupControlImpl(
-    const Process::Port& port, QWidget* inlet_widget, const score::DocumentContext& ctx,
+void PortWidgetSetup::setupControl(
+    const Process::Port& port, QWidget* control, const score::DocumentContext& ctx,
     Inspector::Layout& vlay, QWidget* parent)
 {
-  auto drawer = setupWithDrawer(port, inlet_widget, ctx, vlay, parent);
-  Process::PortWidgetSetup::setupInLayout(port, ctx, *drawer.layout, drawer.widget);
-  drawer.layout->addRow(makeCablesWidget(port, ctx, drawer.widget));
+  auto drawer = setupWithDrawer(port, control, ctx, vlay, parent);
+  setupInLayout(port, ctx, *drawer.layout, drawer.widget);
+  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
   drawer.layout->addRow(makeScriptableWidget(port, ctx, drawer.widget));
-  drawer.setOpen(port.address().isSet() || port.scriptable());
   vlay.addRow(drawer.widget);
-}
-
-void PortWidgetSetup::setupControl(
-    const ControlInlet& inlet, QWidget* inlet_widget, const score::DocumentContext& ctx,
-    Inspector::Layout& vlay, QWidget* parent)
-{
-  setupControlImpl(inlet, inlet_widget, ctx, vlay, parent);
-}
-
-void PortWidgetSetup::setupControl(
-    const ControlOutlet& outlet, QWidget* outlet_widget, const score::DocumentContext& ctx,
-    Inspector::Layout& vlay, QWidget* parent)
-{
-  setupControlImpl(outlet, outlet_widget, ctx, vlay, parent);
+  drawer.setOpen(port.address().isSet() || port.scriptable());
 }
 
 QWidget* PortWidgetSetup::makeAddressWidget(
@@ -641,65 +747,25 @@ QWidget* PortWidgetSetup::makeAddressWidget(
     if(newAddr.address == port.address())
       return;
 
-    CommandDispatcher<>{ctx.dispatcher}.submit(
-        new Process::ChangePortAddress{port, newAddr.address});
+    auto proc = Process::parentProcess(&port);
+    score::Command* cmd = proc ? proc->changePortAddress(port, newAddr) : nullptr;
+    if(!cmd)
+      cmd = new Process::ChangePortAddress{port, newAddr.address};
+    CommandDispatcher<>{ctx.dispatcher}.submit(cmd);
       });
 
   return withAddressStatus(port, edit, ctx, parent);
-}
-
-QLabel* PortWidgetSetup::setupImpl(
-    const QString& txt, const Port& port, const score::DocumentContext& ctx,
-    Inspector::Layout& lay, QWidget* parent, bool withCables)
-{
-  auto widg = new QWidget;
-  auto hl = new score::MarginLess<QHBoxLayout>{widg};
-
-  auto advBtn = new QToolButton{widg};
-  score::setSkinIconSize(advBtn, 16);
-  hl->addWidget(advBtn);
-
-  auto lab = new PortNameLabel{txt, widg};
-  hl->addWidget(lab);
-
-  auto port_widg = PortWidgetSetup::makeAddressWidget(port, ctx, parent);
-  if(const auto& desc = port.description(); !desc.isEmpty())
-  {
-    score::setHelp(widg, desc);
-    score::setHelp(port_widg, desc);
-  }
-  lay.addRow(widg, port_widg);
-  if(withCables)
-    lay.addRow(static_cast<QWidget*>(nullptr), makeCablesWidget(port, ctx, parent));
-
-  switch(port.type())
-  {
-    case Process::PortType::Audio:
-      advBtn->setIcon(makeIcon(QStringLiteral(":/icons/port_audio.png")));
-      break;
-    case Process::PortType::Midi:
-      advBtn->setIcon(makeIcon(QStringLiteral(":/icons/port_midi.png")));
-      break;
-    case Process::PortType::Message:
-      advBtn->setIcon(makeIcon(QStringLiteral(":/icons/port_message.png")));
-      break;
-    case Process::PortType::Texture:
-      advBtn->setIcon(makeIcon(QStringLiteral(":/icons/port_texture.png")));
-      break;
-    case Process::PortType::Geometry:
-      advBtn->setIcon(makeIcon(QStringLiteral(":/icons/port_texture.png")));
-      break;
-  }
-  return lab;
 }
 
 QWidget* PortWidgetSetup::makeScriptableWidget(
     const Port& port, const score::DocumentContext& ctx, QWidget* parent)
 {
   auto widg = new QWidget{parent};
+  // The columns of the other rows: the box in the slot, the name in the field
   auto lay = new score::MarginLess<QHBoxLayout>{widg};
+  lay->setSpacing(3);
 
-  auto check = new QCheckBox{QObject::tr("Scriptable"), widg};
+  auto check = new QCheckBox{widg};
   // The widget may outlive a port that its process removes
   const QPointer<const Port> guard{&port};
   // Controls of a scriptable process are always published
@@ -750,8 +816,10 @@ QWidget* PortWidgetSetup::makeScriptableWidget(
     showAddress();
   });
 
-  lay->addWidget(check);
-  lay->addWidget(name);
+  auto label = new Inspector::RowLabel{QObject::tr("Scriptable"), check, widg};
+  label->setBuddy(check);
+  lay->addWidget(label);
+  lay->addWidget(name, 1);
   return widg;
 }
 }

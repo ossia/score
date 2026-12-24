@@ -5,6 +5,7 @@
 #include <score/model/Skin.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
 
@@ -63,6 +64,9 @@ void InspectorWidgetDelegateFactory::addButtons(
             disp.submit<Command::SetScenarioExclusive>(model, b);
           }
         });
+
+    con(model, &Scenario::ProcessModel::exclusiveChanged, sigWidg,
+        [sigWidg](bool b) { sigWidg->setChecked(b); });
 
     layout->addWidget(sigWidg);
   }

@@ -4,6 +4,7 @@
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ControlWidgets.hpp>
+#include <score/widgets/FormColumns.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/StyleSheets.hpp>
@@ -12,12 +13,16 @@
 #include <QApplication>
 #include <QFontMetrics>
 #include <QGridLayout>
-#include <QPushButton>
 #include <QSlider>
+#include <QToolButton>
 #include <QWidget>
+
+#include <array>
+#include <cmath>
 
 namespace Scenario
 {
+static constexpr std::array<double, 5> speed_presets{0., 0.5, 1., 2., 5.};
 
 SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
     : QWidget{parent}
@@ -25,8 +30,8 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
   setObjectName("SpeedSlider");
 
   auto lay = new score::MarginLess<QGridLayout>{this};
-  lay->setHorizontalSpacing(1);
-  lay->setVerticalSpacing(1);
+  lay->setHorizontalSpacing(0);
+  lay->setVerticalSpacing(0);
 
   auto setSpeedFun = [this](double) {
     // Showing the model's speed: the slider's, rounded, must not replace it
@@ -40,26 +45,28 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
       {
         dur.setSpeed(s);
       }
+      showPreset();
     }
   };
 
   if(withButtons)
   {
-    // Buttons
+    // The presets under the slider, the one in use lit
     int btn_col = 0;
-    for(double factor : {0., 0.5, 1., 2., 5.})
+    for(double factor : speed_presets)
     {
-      auto pb = new QPushButton{"× " + QString::number(factor), this};
+      auto pb = new Inspector::ChoiceButton{
+          QStringLiteral("× ") + QString::number(factor), this};
+      pb->setAccessibleName(QObject::tr("Speed × %1").arg(factor));
+      pb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      pb->setMinimumWidth(score::scaledPixels(22));
 
-      pb->setMinimumWidth(score::scaledPixels(35));
-      pb->setMaximumWidth(score::scaledPixels(45));
-      pb->setFlat(true);
-      pb->setContentsMargins(0, 0, 0, 0);
-
-      connect(pb, &QPushButton::clicked, this, [this, factor] {
+      connect(pb, &QToolButton::clicked, this, [this, factor] {
         m_slider->setSpeed(factor);
+        showPreset();
       });
       lay->addWidget(pb, 1, btn_col++, 1, 1);
+      m_presets.push_back(pb);
     }
   }
 
@@ -74,11 +81,9 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
 
   if(withButtons)
   {
-    lay->addWidget(m_slider, 0, 0, 1, 5);
-
-    for(int i = 0; i < 5; i++)
-      lay->setColumnStretch(i, 0);
-    lay->setColumnStretch(5, 10);
+    lay->addWidget(m_slider, 0, 0, 1, int(speed_presets.size()));
+    for(int i = 0; i < int(speed_presets.size()); i++)
+      lay->setColumnStretch(i, 1);
   }
   else
   {
@@ -88,8 +93,10 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
 
   // Never narrower than its longest value: the slider's painter elides what
   // does not fit within its width less a padding on each side, and this
-  // leaves room for more than those two.
-  score::onSkinChange(m_slider, [sl = m_slider, showText] {
+  // leaves room for more than those two. In the inspector it has the width of
+  // the other fields.
+  if(!withButtons)
+    score::onSkinChange(m_slider, [sl = m_slider, showText] {
     const QFontMetrics fm{score::Skin::instance().SliderFont};
     const int text = std::max(
         fm.horizontalAdvance(
@@ -122,6 +129,20 @@ void SpeedWidget::show(double speed)
   m_showing = true;
   m_slider->setSpeed(speed);
   m_showing = false;
+  showPreset();
+}
+
+void SpeedWidget::showPreset()
+{
+  if(!m_model)
+    return;
+  const double speed = m_model->duration.speed();
+  for(std::size_t i = 0; i < m_presets.size(); i++)
+  {
+    // The slider stops at a hundredth, which is what × 0 gives
+    const double preset = std::max(speed_presets[i], speed >= 0. ? 0.01 : 0.);
+    m_presets[i]->setChecked(std::abs(std::max(speed, 0.01) - preset) < 1e-3);
+  }
 }
 
 void SpeedWidget::unsetInterval()

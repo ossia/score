@@ -62,7 +62,7 @@ TempoPointInspectorWidget::TempoPointInspectorWidget(
       m_YBox, SignalUtils::QDoubleSpinBox_valueChanged_double(), this,
       &TempoPointInspectorWidget::on_editFinished);
 
-  m_layout->addRow("Value", m_YBox);
+  m_layout->addRow(tr("Value"), m_YBox);
 }
 
 void TempoPointInspectorWidget::updateDisplayedValues()
@@ -83,7 +83,7 @@ void TempoPointInspectorWidget::on_pointChanged(double d)
   if(!m_model)
     return;
   auto& model = *m_model;
-  Curve::Point pos{m_XBox->value() / m_xFactor, (m_YBox->value() - m_Ymin) / m_yFactor};
+  Curve::Point pos{model.pos().x(), (m_YBox->value() - m_Ymin) / m_yFactor};
   m_dispatcher.submit<Curve::MovePoint>(
       *safe_cast<Curve::Model*>(model.parent()), model.id(), pos);
 }

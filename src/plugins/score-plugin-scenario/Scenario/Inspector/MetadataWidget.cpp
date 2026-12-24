@@ -2,158 +2,93 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "MetadataWidget.hpp"
 
-#include <Process/Style/ScenarioStyle.hpp>
-
+#include <Scenario/Inspector/ColorButton.hpp>
 #include <Scenario/Inspector/CommentEdit.hpp>
 
-#include <Inspector/InspectorSectionWidget.hpp>
-
-#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/ModelMetadata.hpp>
+#include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
-#include <score/widgets/MarginLess.hpp>
-
-#include <ossia/detail/math.hpp>
+#include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 
 #include <QLineEdit>
-#include <QSize>
-#include <QtColorWidgets/color_palette.hpp>
-#include <QtColorWidgets/color_palette_model.hpp>
-#include <QtColorWidgets/swatch.hpp>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::MetadataWidget)
 W_OBJECT_IMPL(Scenario::CommentEdit)
 namespace Scenario
 {
-auto colorPalette() -> color_widgets::ColorPaletteModel&
-{
-  using namespace color_widgets;
-  static ColorPaletteModel p;
-  auto& skin = score::Skin::instance();
-  ColorPalette palette;
-  palette.setColors(skin.getDefaultPaletteColors());
-
-  p.addPalette(palette, false);
-
-  QObject::connect(&skin, &score::Skin::changed, [] {
-    p.removePalette(0, false);
-
-    ColorPalette palette;
-    palette.setColors(score::Skin::instance().getDefaultPaletteColors());
-    p.addPalette(palette, false);
-  });
-  return p;
-}
 MetadataWidget::MetadataWidget(
     const score::ModelMetadata& metadata, const score::CommandStackFacade& m,
     const QObject* docObject, QWidget* parent)
     : QWidget(parent)
     , m_metadata{metadata}
     , m_commandDispatcher{m}
-    , m_metadataLayout{this}
-    , m_nameLine{metadata.getName(), this}
-    , m_labelLine{metadata.getLabel(), this}
-    , m_comments{metadata.getComment(), this}
 {
-  // main
-  setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  auto* lay = new Inspector::VBoxLayout{this};
+  auto* form = new Inspector::Form;
+  lay->addWidget(form);
+  auto& rows = form->rows();
 
-  // Name(s)
-  float margin = m_comments.document()->documentMargin() / 2.;
-
-  m_nameLine.setTextMargins(margin, 0, margin, 0);
-  m_nameLine.setPlaceholderText(tr("Scripting name"));
-  m_nameLine.setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-  m_metadataLayout.addWidget(&m_nameLine);
-  con(metadata, &score::ModelMetadata::NameChanged, this,
-      [this](const auto& str) { m_nameLine.setText(str); });
-
-  m_labelLine.setTextMargins(margin, 0, margin, 0);
-  m_labelLine.setPlaceholderText(tr("Label"));
-  m_labelLine.setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-  m_metadataLayout.addWidget(&m_labelLine);
-  con(metadata, &score::ModelMetadata::LabelChanged, this,
-      [this](const auto& str) { m_labelLine.setText(str); });
-
-  // comments
-  m_comments.setMaximumHeight(50);
-  m_comments.setPlaceholderText(tr("Comments"));
-  con(metadata, &score::ModelMetadata::CommentChanged, this,
-      [this](const auto& str) { m_comments.setText(str); });
-
-  m_metadataLayout.addWidget(&m_comments);
-
-  // color palette
+  // Name, with the colour of the object
+  m_nameLine = new QLineEdit;
+  m_nameLine->setObjectName(QStringLiteral("ObjectName"));
   {
-    using namespace color_widgets;
-    static auto& color_palette = colorPalette();
-
-    m_palette_widget = new Swatch(this);
-    m_palette_widget->setPalette(color_palette.palette(0));
-    m_palette_widget->setReadOnly(true);
-
-    m_palette_widget->setColorSize(QSize(20, 20));
-    m_palette_widget->setColorSizePolicy(Swatch::ColorSizePolicy::Fixed);
-    m_palette_widget->setSelection(QPen(QColor(0, 0, 0), 2));
-    m_palette_widget->setBorder(QPen(Qt::transparent));
-
-    int forced_rows = 2;
-    m_palette_widget->setForcedRows(forced_rows);
-    // m_palette_widget->setMaximumWidth(
-    //    20 * m_palette_widget->palette().count() / forced_rows);
-    m_palette_widget->setMaximumHeight(20 * forced_rows);
-
-    connect(m_palette_widget, &Swatch::selectedChanged, this, [this](int idx) {
-      auto colors = color_palette.palette(0).colors();
-
-      if(idx == colors.size() - 1)
-      {
-        const score::Brush& defaultBrush
-            = Process::Style::instance().IntervalDefaultBackground();
-        colorChanged(&defaultBrush);
-      }
-      else if(ossia::valid_index(idx, colors))
-      {
-        auto col_1 = colors.at(idx).second;
-        auto col = score::ColorRef::ColorFromString(col_1);
-        if(col)
-          colorChanged(*col);
-      }
-    });
-
-    con(metadata, &score::ModelMetadata::ColorChanged, this,
-        [this](const score::ColorRef& str) {
-      auto palette = m_palette_widget->palette();
-      auto color = str.getBrush().color();
-      for(int i = 0; i < palette.count(); i++)
-      {
-        if(palette.colorAt(i) == color)
-        {
-          m_palette_widget->setSelected(i);
-          break;
-        }
-      }
-    });
-    m_metadataLayout.addWidget(m_palette_widget);
+    auto f = m_nameLine->font();
+    f.setBold(true);
+    m_nameLine->setFont(f);
   }
+  score::setHelp(
+      m_nameLine, tr("Name"),
+      tr("Name\nThe name of the object: in the score, and for scripts."));
+  m_color = new ColorButton;
+  m_color->setObjectName(QStringLiteral("ObjectColor"));
+  score::setHelp(m_color, tr("Color"), tr("Color\nThe color of the object in the score."));
+  connect(m_color, &ColorButton::colorChosen, this, &MetadataWidget::colorChanged);
+  m_nameField = new Inspector::CheckedField{m_nameLine};
+  rows.addRow(tr("Name"), m_color, m_nameField);
 
-  con(m_nameLine, &QLineEdit::editingFinished, this, [this] {
-    // An object always has a name: it keeps its own
-    if(m_nameLine.text().isEmpty())
-      m_nameLine.setText(m_metadata.getName());
-    else
-      scriptingNameChanged(m_nameLine.text());
+  m_labelLine = new QLineEdit;
+  m_labelLine->setObjectName(QStringLiteral("ObjectLabel"));
+  score::setHelp(
+      m_labelLine, tr("Label"), tr("Label\nA text shown with the object in the score."));
+  rows.addRow(tr("Label"), m_labelLine);
+
+  m_comments = new CommentEdit{metadata.getComment(), nullptr};
+  m_comments->setObjectName(QStringLiteral("ObjectComment"));
+  m_comments->setTabChangesFocus(true);
+  m_comments->setFixedHeight(
+      2 * m_comments->fontMetrics().lineSpacing()
+      + int(2 * m_comments->document()->documentMargin()) + 2);
+  score::setHelp(m_comments, tr("Comment"), tr("Comment\nNotes about the object."));
+  rows.addRow(tr("Comment"), m_comments);
+
+  connect(m_nameLine, &QLineEdit::editingFinished, this, [this] {
+    const auto text = m_nameLine->text();
+    if(text.isEmpty())
+    {
+      m_nameLine->setText(m_metadata.getName());
+      m_nameField->refuse(tr("An object always has a name."));
+    }
+    else if(text != m_metadata.getName())
+    {
+      m_nameField->accept();
+      scriptingNameChanged(text);
+    }
+  });
+  connect(m_labelLine, &QLineEdit::editingFinished, this, [this] {
+    labelChanged(m_labelLine->text());
+  });
+  connect(m_comments, &CommentEdit::editingFinished, this, [this] {
+    commentsChanged(m_comments->toPlainText());
   });
 
-  con(m_labelLine, &QLineEdit::editingFinished,
-      [this]() { labelChanged(m_labelLine.text()); });
-
-  con(m_comments, &CommentEdit::editingFinished,
-      [this]() { commentsChanged(m_comments.toPlainText()); });
-
-  con(metadata, &score::ModelMetadata::metadataChanged, this,
-      &MetadataWidget::updateAsked);
+  // Each field on its own: what is being typed in one stays when another changes
+  con(metadata, &score::ModelMetadata::NameChanged, this, [this] { showName(); });
+  con(metadata, &score::ModelMetadata::LabelChanged, this, [this] { showLabel(); });
+  con(metadata, &score::ModelMetadata::CommentChanged, this, [this] { showComment(); });
+  con(metadata, &score::ModelMetadata::ColorChanged, this, [this] { showColor(); });
   updateAsked();
 }
 
@@ -161,19 +96,35 @@ MetadataWidget::~MetadataWidget() { }
 
 void MetadataWidget::updateAsked()
 {
-  m_nameLine.setText(m_metadata.getName());
-  m_labelLine.setText(m_metadata.getLabel());
-  m_comments.setText(m_metadata.getComment());
+  showName();
+  showLabel();
+  showComment();
+  showColor();
+}
 
-  const auto& palette = m_palette_widget->palette();
-  auto color = m_metadata.getColor().getBrush().color();
-  for(int i = 0; i < palette.count(); i++)
-  {
-    if(palette.colorAt(i) == color)
-    {
-      m_palette_widget->setSelected(i);
-      break;
-    }
-  }
+// Setting the same text again would move the cursor
+
+void MetadataWidget::showName()
+{
+  m_nameField->accept();
+  if(const auto name = m_metadata.getName(); m_nameLine->text() != name)
+    m_nameLine->setText(name);
+}
+
+void MetadataWidget::showLabel()
+{
+  if(const auto label = m_metadata.getLabel(); m_labelLine->text() != label)
+    m_labelLine->setText(label);
+}
+
+void MetadataWidget::showComment()
+{
+  if(const auto comment = m_metadata.getComment(); m_comments->toPlainText() != comment)
+    m_comments->setPlainText(comment);
+}
+
+void MetadataWidget::showColor()
+{
+  m_color->setColor(m_metadata.getColor().getBrush().color());
 }
 }

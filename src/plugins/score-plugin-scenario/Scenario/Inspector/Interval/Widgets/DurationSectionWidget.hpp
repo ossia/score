@@ -9,8 +9,12 @@
 
 class QCheckBox;
 class QGridLayout;
-class QFormLayout;
 class QLabel;
+
+namespace Inspector
+{
+class Layout;
+}
 
 namespace Scenario
 {
@@ -23,7 +27,7 @@ class DurationWidget final : public QWidget
 {
 public:
   DurationWidget(
-      const Scenario::EditionSettings& set, QFormLayout& lay,
+      const Scenario::EditionSettings& set, Inspector::Layout& lay,
       IntervalInspectorWidget* parent);
 
 private:

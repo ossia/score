@@ -442,6 +442,12 @@ ProcessModel::refreshFromExternalSource(const score::DocumentContext& ctx) const
   return nullptr;
 }
 
+score::Command* ProcessModel::changePortAddress(
+    const Process::Port&, const Device::FullAddressAccessorSettings&) const
+{
+  return nullptr;
+}
+
 ProcessModel* parentProcess(QObject* obj) noexcept
 {
   if(obj)

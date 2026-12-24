@@ -1,16 +1,20 @@
 #pragma once
+#include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 
 #include <Dataflow/PortItem.hpp>
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorLayout.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/InspectorSection.hpp>
 
 namespace Dataflow
 {
 
+//! The rows of one port on their own
 class PortTooltip final : public QWidget
 {
 public:
@@ -18,37 +22,32 @@ public:
       const score::DocumentContext& ctx, const Process::Inlet& port, QWidget* parent)
       : QWidget{parent}
   {
-    auto lay = new Inspector::Layout{this};
-    lay->addRow(port.name(), (QWidget*)nullptr);
-
-    auto& pf = ctx.app.interfaces<Process::PortFactoryList>();
-    auto fact = pf.get(port.concreteKey());
-    if(fact)
-    {
-      fact->setupInletInspector(port, ctx, this, *lay, this);
-    }
-    else
-    {
-      Process::PortWidgetSetup::setupAlone(port, ctx, *lay, this);
-    }
+    setup(port, ctx);
   }
   PortTooltip(
       const score::DocumentContext& ctx, const Process::Outlet& port, QWidget* parent)
       : QWidget{parent}
   {
-    auto lay = new Inspector::Layout{this};
-    lay->addRow(port.name(), (QWidget*)nullptr);
+    setup(port, ctx);
+  }
 
-    auto& pf = ctx.app.interfaces<Process::PortFactoryList>();
-    auto fact = pf.get(port.concreteKey());
-    if(fact)
-    {
-      fact->setupOutletInspector(port, ctx, this, *lay, this);
-    }
-    else
-    {
-      Process::PortWidgetSetup::setupAlone(port, ctx, *lay, this);
-    }
+private:
+  void setup(const Process::Port& port, const score::DocumentContext& ctx)
+  {
+    auto lay = new Inspector::VBoxLayout{this};
+    lay->setSpacing(0);
+    Inspector::setupColumns(*this);
+    auto header = new Inspector::Header{
+        qobject_cast<const Process::Inlet*>(&port) ? tr("Input") : tr("Output"), this};
+    header->setDetail(Process::displayName(port));
+    lay->addWidget(header);
+    auto form = new Inspector::Form{this};
+    form->rows().setContentsMargins(
+        Inspector::sideMargin(), score::scaledPixels(8), Inspector::sideMargin(),
+        score::scaledPixels(8));
+    lay->addWidget(form);
+    lay->addStretch(1);
+    Process::PortWidgetSetup::setupInInspector(port, ctx, form->rows(), form);
   }
 };
 

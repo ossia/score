@@ -10,6 +10,7 @@
 #include <Scenario/Inspector/MetadataWidget.hpp>
 #include <Scenario/Inspector/TimeSync/TriggerInspectorWidget.hpp>
 
+#include <Inspector/InspectorHeader.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 
 #include <score/model/Skin.hpp>
@@ -18,12 +19,12 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SpinBoxes.hpp>
-#include <score/widgets/TextLabel.hpp>
+#include <score/widgets/TimeSpinBox.hpp>
 
-#include <QCheckBox>
 #include <QToolButton>
 
 #include <wobjectimpl.h>
@@ -32,7 +33,7 @@ namespace Scenario
 
 TimeSyncInspectorWidget::TimeSyncInspectorWidget(
     const TimeSyncModel& object, const score::DocumentContext& ctx, QWidget* parent)
-    : InspectorWidgetBase{object, ctx, parent, tr("Sync (%1)").arg(object.metadata().getName())}
+    : InspectorWidgetBase{object, ctx, parent, tr("Sync")}
     , m_model{object}
 {
   setObjectName("TimeSyncInspectorWidget");
@@ -45,8 +46,14 @@ TimeSyncInspectorWidget::TimeSyncInspectorWidget(
 
   addHeader(m_metadata);
 
-  // default date
-  m_date = new TextLabel{tr("Default date: ") + m_model.date().toString(), this};
+  // The icon says whether playback stops here, as in the score
+  auto showKind = [this] {
+    header().setIcon(QIcon{
+        m_model.active() ? QStringLiteral(":/icons/trigger.png")
+                         : QStringLiteral(":/icons/timenode.png")});
+  };
+  showKind();
+  con(m_model, &TimeSyncModel::activeChanged, this, showKind);
 
   // Trigger
   {
@@ -70,14 +77,14 @@ to the root of a score.)_"));
     m_autotrigger->setCheckable(true);
     m_autotrigger->setChecked(object.autotrigger());
 
-    m_btnLayout.addWidget(m_autotrigger);
+    header().buttons()->addWidget(m_autotrigger);
     connect(m_autotrigger, &QAbstractButton::toggled, this, [&](bool t) {
       if(t != object.autotrigger())
         CommandDispatcher<>{ctx.commandStack}
             .submit<Scenario::Command::SetTimeSyncIsAutoTrigger>(object, t);
     });
     connect(&object, &TimeSyncModel::autotriggerChanged, this, [&](bool t) {
-      if(t != m_autotrigger->isDown())
+      if(t != m_autotrigger->isChecked())
         m_autotrigger->setChecked(t);
     });
   }
@@ -100,7 +107,7 @@ to the root of a score.)_"));
     m_isStart->setCheckable(true);
     m_isStart->setChecked(object.isStartPoint());
 
-    m_btnLayout.addWidget(m_isStart);
+    header().buttons()->addWidget(m_isStart);
     connect(m_isStart, &QAbstractButton::toggled, this, [&](bool t) {
       if(t != object.isStartPoint())
         CommandDispatcher<>{ctx.commandStack}
@@ -119,6 +126,8 @@ to the root of a score.)_"));
   QObject::connect(
       musicalSync, &score::QuantificationWidget::quantificationChanged, this,
       [&ctx, &object](double v) {
+    if(v == object.musicalSync())
+      return;
     CommandDispatcher<>{ctx.commandStack}
         .submit<Scenario::Command::SetTimeSyncMusicalSync>(object, v);
       });
@@ -127,16 +136,20 @@ to the root of a score.)_"));
       &score::QuantificationWidget::setQuantification);
 
   // Scriptable
-  auto scriptable = new QCheckBox{tr("Scriptable"), this};
+  auto scriptable = Inspector::Header::makeScriptableButton();
+  scriptable->setObjectName(QStringLiteral("SyncScriptable"));
   scriptable->setChecked(object.scriptable());
   score::setHelp(
-      scriptable, tr("Publish this trigger in the local device, under score:/triggers, "
+      scriptable, tr("Scriptable"), tr("Scriptable\nPublish this trigger in the local device, under score:/triggers, "
                      "so that states, scripts and remote controllers fire it by name."));
   auto showAddress = [scriptable, &object] {
-    scriptable->setToolTip(LocalTree::scriptableAddress(object).toString());
+    scriptable->setToolTip(
+        tr("Scriptable") + QLatin1Char('\n')
+        + LocalTree::scriptableAddress(object).toString());
   };
   showAddress();
-  connect(scriptable, &QCheckBox::toggled, this, [&ctx, &object](bool b) {
+  header().buttons()->addWidget(scriptable);
+  connect(scriptable, &QToolButton::toggled, this, [&ctx, &object](bool b) {
     if(b != object.scriptable())
       CommandDispatcher<>{ctx.commandStack}
           .submit<Scenario::Command::SetTimeSyncScriptable>(object, b);
@@ -153,30 +166,24 @@ to the root of a score.)_"));
   m_trigwidg = new TriggerInspectorWidget{
       ctx, ctx.app.interfaces<Command::TriggerCommandFactoryList>(), m_model, this};
 
-  m_btnLayout.setContentsMargins(0, 0, 0, 0);
-  m_btnLayout.addStretch(1);
+  // Timing
+  auto timing = new Inspector::Section{tr("Timing"), this};
+  auto date = new score::TimeSpinBox;
+  date->setEnabled(false);
+  date->setTime(m_model.date());
+  con(m_model, &TimeSyncModel::dateChanged, date,
+      [date](const TimeVal& t) { date->setTime(t); });
+  timing->rows().addRow(tr("Date"), date);
+  timing->rows().addRow(tr("Quantization"), musicalSync);
 
-  ((QBoxLayout*)m_metadata->layout())->insertLayout(0, &m_btnLayout);
-
-  updateAreaLayout(
-      {m_date, musicalSync, scriptable, new TextLabel{tr("Trigger")}, m_trigwidg});
+  updateAreaLayout({m_trigwidg, timing});
 
   // display data
   updateDisplayedValues();
-
-  con(m_model, &TimeSyncModel::dateChanged, this,
-      &TimeSyncInspectorWidget::on_dateChanged);
 }
 
 void TimeSyncInspectorWidget::updateDisplayedValues()
 {
-  on_dateChanged(m_model.date());
-
   m_trigwidg->updateExpression(m_model.expression());
-}
-
-void TimeSyncInspectorWidget::on_dateChanged(const TimeVal& t)
-{
-  m_date->setText(tr("Default date: ") + t.toString());
 }
 }

@@ -24,7 +24,7 @@
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
-#include <Inspector/InspectorSectionWidget.hpp>
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorWidgetBase.hpp>
 
 #include <score/model/Skin.hpp>
@@ -38,6 +38,7 @@
 #include <score/tools/Bind.hpp>
 #include <score/tools/std/Optional.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SelectionButton.hpp>
 #include <score/widgets/Separator.hpp>
@@ -45,9 +46,11 @@
 #include <score/widgets/TextLabel.hpp>
 
 #include <QAbstractProxyModel>
+#include <QButtonGroup>
 #include <QHeaderView>
 #include <QListView>
 #include <QPushButton>
+#include <QStackedWidget>
 #include <QTableView>
 #include <QToolButton>
 #include <QWidget>
@@ -163,7 +166,7 @@ public:
 StateInspectorWidget::StateInspectorWidget(
     const StateModel& object, const score::DocumentContext& doc, QWidget* parent)
     : Inspector::
-        InspectorWidgetBase{object, doc, parent, tr("State (%1)").arg(object.metadata().getName())}
+        InspectorWidgetBase{object, doc, parent, tr("State")}
     , m_model{object}
     , m_context{doc}
     , m_commandDispatcher{m_context.commandStack}
@@ -175,6 +178,14 @@ StateInspectorWidget::StateInspectorWidget(
       = new MetadataWidget{m_model.metadata(), m_context.commandStack, &m_model, this};
   metadata->setupConnections(m_model);
   addHeader(metadata);
+  auto showKind = [this] {
+    header().setIcon(QIcon{
+        m_model.messages().rootNode().hasChildren()
+            ? QStringLiteral(":/icons/state.png")
+            : QStringLiteral(":/icons/state_empty.png")});
+  };
+  showKind();
+  con(m_model, &StateModel::sig_statesUpdated, this, showKind);
 
   std::vector<QWidget*> properties;
   SCORE_ASSERT(dynamic_cast<ScenarioInterface*>(m_model.parent()));
@@ -191,14 +202,13 @@ StateInspectorWidget::StateInspectorWidget(
 
     splitEvent->setAutoRaise(true);
     score::setSkinIconSize(splitEvent, 28);
-    m_btnLayout.addWidget(splitEvent);
     m_splitEvent = splitEvent;
     connect(
         splitEvent, &QPushButton::clicked, this, &StateInspectorWidget::splitFromEvent);
   }
 
+  auto desynchronize = new QToolButton;
   {
-    auto desynchronize = new QToolButton;
     desynchronize->setIcon(makeIcons(
         QStringLiteral(":/icons/desynchronize_on.png"),
         QStringLiteral(":/icons/desynchronize_hover.png"),
@@ -209,14 +219,13 @@ StateInspectorWidget::StateInspectorWidget(
     desynchronize->setAutoRaise(true);
     score::setSkinIconSize(desynchronize, 28);
 
-    m_btnLayout.addWidget(desynchronize);
 
     connect(
         desynchronize, &QPushButton::clicked, this,
         &StateInspectorWidget::splitFromNode);
   }
+  auto snapshot = new QToolButton;
   {
-    auto snapshot = new QToolButton;
     snapshot->setShortcut(tr("Ctrl+L"));
     score::setHelp(snapshot, tr("Snapshot (Ctrl+L)"));
     snapshot->setIcon(makeIcons(
@@ -230,10 +239,9 @@ StateInspectorWidget::StateInspectorWidget(
     connect(snapshot, &QToolButton::clicked, this, [this] {
       SnapshotParametersInStates(this->context());
     });
-    m_btnLayout.addWidget(snapshot);
   }
+  auto refresh = new QToolButton;
   {
-    auto refresh = new QToolButton;
     refresh->setShortcut(tr("Ctrl+U"));
     score::setHelp(refresh, tr("Refresh (Ctrl+U)"));
     refresh->setIcon(makeIcons(
@@ -247,7 +255,6 @@ StateInspectorWidget::StateInspectorWidget(
     connect(refresh, &QToolButton::clicked, this, [this] {
       Scenario::Command::RefreshStates(this->context());
     });
-    m_btnLayout.addWidget(refresh);
   }
   {
     auto trigger = new QToolButton;
@@ -263,7 +270,6 @@ StateInspectorWidget::StateInspectorWidget(
 
     connect(trigger, &QToolButton::clicked, this, &StateInspectorWidget::setTrigger);
     m_trigger = trigger;
-    m_btnLayout.addWidget(trigger);
   }
   {
     auto condition = new QToolButton;
@@ -279,7 +285,6 @@ StateInspectorWidget::StateInspectorWidget(
 
     connect(condition, &QToolButton::clicked, this, &StateInspectorWidget::setCondition);
     m_condition = condition;
-    m_btnLayout.addWidget(condition);
   }
   /* TODO play state ?
   {
@@ -297,7 +302,6 @@ StateInspectorWidget::StateInspectorWidget(
       }
     }
     });
-    m_btnLayout.addWidget(snapshot);
   }
   */
 
@@ -305,13 +309,13 @@ StateInspectorWidget::StateInspectorWidget(
   con(m_model, &StateModel::eventChanged, this, &StateInspectorWidget::watchParents,
       Qt::QueuedConnection);
 
-  m_btnLayout.setContentsMargins(0, 0, 0, 0);
-  m_btnLayout.addStretch(1);
-
-  ((QBoxLayout*)metadata->layout())->insertLayout(0, &m_btnLayout);
+  // The ones that say something first, those that take apart last
+  for(auto* b : {m_trigger, m_condition, snapshot, refresh, m_splitEvent, desynchronize})
+    header().buttons()->addWidget(b);
 
   {
-    auto tab = new QTabWidget;
+    auto section = new Inspector::Section{tr("Messages"), this};
+    auto stack = new QStackedWidget;
     // list view
 
     auto lv = new QTableView{this};
@@ -340,12 +344,31 @@ StateInspectorWidget::StateInspectorWidget(
     tv->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     tv->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
 
-    tab->addTab(tv, tr("Tree"));
-    tab->addTab(lv, tr("List"));
+    stack->addWidget(tv);
+    stack->addWidget(lv);
+    section->addWidget(stack);
 
-    tab->setDocumentMode(true);
+    // The two views of the messages, in the header of the section
+    auto views = new QWidget;
+    auto viewsLay = new score::MarginLess<QHBoxLayout>{views};
+    viewsLay->setSpacing(0);
+    auto group = new QButtonGroup{views};
+    int index = 0;
+    for(const auto& [name, object] :
+        {std::pair{tr("Tree"), QStringLiteral("MessageTree")},
+         std::pair{tr("List"), QStringLiteral("MessageList")}})
+    {
+      auto b = new Inspector::ChoiceButton{name};
+      b->setObjectName(object);
+      b->setFixedHeight(score::scaledPixels(20));
+      b->setChecked(index == 0);
+      group->addButton(b, index++);
+      viewsLay->addWidget(b);
+    }
+    connect(group, &QButtonGroup::idClicked, stack, &QStackedWidget::setCurrentIndex);
+    section->addHeaderWidget(views);
 
-    properties.push_back(tab);
+    properties.push_back(section);
   }
   updateAreaLayout(properties);
 }
@@ -368,7 +391,11 @@ void StateInspectorWidget::watchParents()
   m_parents = new QObject{this};
   // Only when there is another state to split from
   auto showStates = [this, event] {
-    m_splitEvent->setEnabled(event->states().size() > 1);
+    const bool can = event->states().size() > 1;
+    m_splitEvent->setEnabled(can);
+    score::setHelp(
+        m_splitEvent, can ? tr("Split condition")
+                          : tr("Split condition: this event has only one state"));
   };
   auto showCondition = [this, event] { m_condition->setChecked(event->active()); };
   auto showTrigger = [this, sync] { m_trigger->setChecked(sync->active()); };

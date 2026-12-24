@@ -19,6 +19,7 @@
 #include <Curve/Segment/Power/PowerSegment.hpp>
 
 #include <Automation/AutomationProcessMetadata.hpp>
+#include <Automation/Commands/ChangeAddress.hpp>
 #include <Automation/State/AutomationState.hpp>
 
 #include <score/document/DocumentInterface.hpp>
@@ -307,6 +308,14 @@ void ProcessModel::setTween(bool tween)
 
   m_tween = tween;
   tweenChanged(tween);
+}
+
+score::Command* ProcessModel::changePortAddress(
+    const Process::Port& port, const Device::FullAddressAccessorSettings& address) const
+{
+  if(&port != outlet.get() || address.address.address.path.isEmpty())
+    return nullptr;
+  return new ChangeAddress{*this, address};
 }
 
 void ProcessModel::loadPreset(const Process::Preset& preset)

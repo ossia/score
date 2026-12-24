@@ -19,11 +19,14 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorLayout.hpp>
 
 #include <score/model/Skin.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
 #include <score/widgets/SelectionButton.hpp>
@@ -45,12 +48,13 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     : InspectorWidgetBase{object,
                           ctx,
                           parent,
-                          (object.graphal() ? tr("Direct transition") : tr("Interval (%1)").arg(object.metadata().getName()))}
+                          (object.graphal() ? tr("Direct transition") : tr("Interval"))}
     , m_model{object}
 {
   using namespace score;
   using namespace score::IDocument;
   setObjectName("Interval");
+  header().setIcon(QIcon{QStringLiteral(":/icons/interval.png")});
   if(object.graphal())
     return;
 
@@ -62,14 +66,8 @@ IntervalInspectorWidget::IntervalInspectorWidget(
   meta->setupConnections(m_model);
   addHeader(meta);
 
-  ////// BODY
-  // Separator
-  auto w = new QWidget;
-  auto lay = new Inspector::Layout{w};
-  parts.push_back(w);
-
-  auto btnLayout = new QHBoxLayout;
-  btnLayout->setContentsMargins(0, 0, 0, 0);
+  ////// BUTTONS
+  auto btnLayout = header().buttons();
 
   // Full View
   {
@@ -122,6 +120,9 @@ IntervalInspectorWidget::IntervalInspectorWidget(
         disp.submit<Command::SetBus>(doc, m_model, b);
       }
     });
+    con(doc, &ScenarioDocumentModel::busesChanged, busWidg, [this, busWidg, &doc] {
+      busWidg->setChecked(ossia::contains(doc.busIntervals, &m_model));
+    });
 
     btnLayout->addWidget(busWidg);
   }
@@ -150,6 +151,9 @@ IntervalInspectorWidget::IntervalInspectorWidget(
         this->commandDispatcher()->submit<Command::SetHasTimeSignature>(m_model, b);
       }
     });
+    con(m_model, &IntervalModel::hasTimeSignatureChanged, sigWidg, [sigWidg](bool b) {
+      sigWidg->setChecked(b);
+    });
     btnLayout->addWidget(sigWidg);
   }
   {
@@ -174,18 +178,26 @@ IntervalInspectorWidget::IntervalInspectorWidget(
 
     btnLayout->addWidget(interp);
   }
-  {
-    QWidget* spacerWidget = new QWidget(this);
-    spacerWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    spacerWidget->setVisible(true);
-    btnLayout->addWidget(spacerWidget);
-  }
-  ((QBoxLayout*)meta->layout())->insertLayout(0, btnLayout);
+
+  ////// BODY
+  // Always in view: the control of a performance
+  auto speed = new Inspector::Form{this};
+  speed->setDivider(true);
+  parts.push_back(speed);
+  auto timing = new Inspector::Section{tr("Timing"), this};
+  timing->setObjectName(QStringLiteral("Timing"));
+  parts.push_back(timing);
+  auto lay = &timing->rows();
 
   // Speed
   auto speedWidg = new SpeedWidget{true, true, this};
   speedWidg->setInterval(m_model);
-  lay->addRow(tr("Speed"), speedWidg);
+  speed->rows().addRow(tr("Speed"), speedWidg);
+
+  // Durations
+  auto& ctrl = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>();
+  // Its rows are in the form; it only holds what connects them
+  new DurationWidget{ctrl.editionSettings(), *lay, this};
 
   // Quantization
   {
@@ -196,6 +208,8 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     QObject::connect(
         quantiz, &score::QuantificationWidget::quantificationChanged, this,
         [&ctx, &object](double v) {
+      if(v == object.quantizationRate())
+        return;
       CommandDispatcher<>{ctx.commandStack}
           .submit<Scenario::Command::SetIntervalQuantizationRate>(object, v);
         });
@@ -206,21 +220,14 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     lay->addRow(tr("Quantization"), quantiz);
   }
 
-  // Durations
-  auto& ctrl = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>();
-  auto dur = new DurationWidget{ctrl.editionSettings(), *lay, this};
-  score::setHelp(dur, 
-      tr("Set the duration of the interval\n"
-         "Min: Define the minimal duration before evaluating the trigger\n"
-         "Max: Define the duration before triggering automatically\n"));
-  lay->addWidget(dur);
-
   // The audio output of the interval, laid out as a process inspector lays out
   // its outlets: address, cables, propagation and gain
   if(m_model.outlet)
   {
-    lay->addRow(tr("<b>Output</b>"), (QWidget*)nullptr);
-    Process::PortWidgetSetup::setupInInspector(*m_model.outlet, ctx, *lay, w);
+    auto output = new Inspector::Section{tr("Output"), this};
+    parts.push_back(output);
+    Process::PortWidgetSetup::setupInInspector(
+        *m_model.outlet, ctx, output->rows(), output->form());
   }
 
   // Display data

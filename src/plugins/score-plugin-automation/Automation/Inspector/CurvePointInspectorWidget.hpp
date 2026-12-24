@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Process/TimeValue.hpp>
+
 #include <Curve/Palette/CommandObjects/MovePointCommandObject.hpp>
 
 #include <Inspector/InspectorWidgetBase.hpp>
@@ -12,8 +14,13 @@
 
 class QDoubleSpinBox;
 class QWidget;
+namespace score
+{
+class TimeSpinBox;
+}
 namespace Inspector
 {
+class CheckedField;
 class Layout;
 }
 namespace Curve
@@ -34,8 +41,9 @@ protected:
   QPointer<const Curve::PointModel> m_model;
 
   Inspector::Layout* m_layout{};
-  QDoubleSpinBox* m_XBox{};
-  double m_xFactor{};
+  score::TimeSpinBox* m_XBox{};
+  Inspector::CheckedField* m_timeField{};
+  TimeVal m_duration{};
 };
 }
 
@@ -51,7 +59,7 @@ public:
 
 private:
   void updateDisplayedValues() override;
-  void on_pointXChanged(double);
+  void movePointTo(double x);
   void on_pointYChanged(double);
   void on_editXFinished();
   void on_editYFinished();

@@ -10,11 +10,8 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/IdentifiedObject.hpp>
-#include <score/widgets/MarginLess.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <QLineEdit>
-#include <QPixmap>
 #include <QString>
 #include <QToolButton>
 #include <QWidget>
@@ -26,20 +23,9 @@ namespace score
 class ModelMetadata;
 }
 
-class QLabel;
-class QLineEdit;
-class QObject;
-class QPushButton;
-class QToolButton;
-
-namespace color_widgets
-{
-class ColorPaletteModel;
-class Swatch;
-}
-
 namespace Scenario
 {
+class ColorButton;
 class CommentEdit;
 
 // TODO move me in Process
@@ -101,16 +87,18 @@ public:
       W_SIGNAL(extendedMetadataChanged, arg);
 
 private:
-  static const constexpr int m_colorIconSize{21};
+  void showName();
+  void showLabel();
+  void showComment();
+  void showColor();
 
   const score::ModelMetadata& m_metadata;
   CommandDispatcher<> m_commandDispatcher;
 
-  Inspector::VBoxLayout m_metadataLayout;
-  QLineEdit m_nameLine;
-  QLineEdit m_labelLine;
-  CommentEdit m_comments;
-  color_widgets::Swatch* m_palette_widget;
-  QPixmap m_colorButtonPixmap{4 * m_colorIconSize / 3, 4 * m_colorIconSize / 3};
+  QLineEdit* m_nameLine{};
+  QLineEdit* m_labelLine{};
+  CommentEdit* m_comments{};
+  ColorButton* m_color{};
+  Inspector::CheckedField* m_nameField{};
 };
 }

@@ -7,6 +7,8 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+
+#include <score/widgets/FormColumns.hpp>
 #include <Process/DocumentPlugin.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Process.hpp>
@@ -237,22 +239,15 @@ TEST_CASE("Outlet names in the inspector", "[ui][ports]")
     save(inspector.grab().toImage(), "inspector");
     CHECK(inspector.width() <= 300);
     int elided = 0;
-    for(auto* label : inspector.findChildren<QLabel*>())
+    for(auto* label : inspector.findChildren<Inspector::RowLabel*>())
     {
       const auto text = label->text();
-      const bool is_elided = text.endsWith(QChar(0x2026));
-      const bool is_name = is_elided || ossia::any_of(sw->outlets(), [&](auto* p) {
-        return p->name() == text;
-      });
-      if(!is_name)
+      if(ossia::none_of(sw->outlets(), [&](auto* p) { return p->name() == text; }))
         continue;
       INFO(text.toStdString());
       CHECK(label->width() <= 150);
-      if(is_elided)
-      {
+      if(label->isElided())
         elided++;
-        CHECK(label->toolTip().startsWith(text.chopped(1)));
-      }
     }
     CHECK(elided >= 2);
   });

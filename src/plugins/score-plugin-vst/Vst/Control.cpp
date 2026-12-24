@@ -15,13 +15,10 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/tools/SafeCast.hpp>
-#include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <QMenu>
 #include <QTimer>
-#include <QToolButton>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(vst::ControlInlet)
@@ -119,36 +116,6 @@ QGraphicsItem* ControlPortFactory::makeControlItem(
   return nullptr;
 }
 
-static void setupVSTControl(
-    const ControlInlet& inlet, QWidget* inlet_widget, const score::DocumentContext& ctx,
-    Inspector::Layout& vlay, QWidget* parent)
-{
-  // TODO refactor with PortWidgetSetup::setupControl
-  auto widg = new QWidget;
-  auto advBtn = new QToolButton{widg};
-  advBtn->setIcon(makeIcon(QStringLiteral(":/icons/port_message.png")));
-
-  auto lab = new TextLabel{inlet.name(), widg};
-  auto hl = new score::MarginLess<QHBoxLayout>{widg};
-  hl->addWidget(advBtn);
-  hl->addWidget(lab);
-
-  auto sw = new QWidget{parent};
-  sw->setContentsMargins(0, 0, 0, 0);
-  auto hl2 = new score::MarginLess<QHBoxLayout>{sw};
-  hl2->addSpacing(30);
-  auto lay = new Inspector::Layout{};
-  Process::PortWidgetSetup::setupInLayout(inlet, ctx, *lay, sw);
-  hl2->addLayout(lay);
-
-  QObject::connect(
-      advBtn, &QToolButton::clicked, sw, [=] { sw->setVisible(!sw->isVisible()); });
-  sw->setVisible(false);
-
-  vlay.addRow(widg, inlet_widget);
-  vlay.addRow(sw);
-}
-
 void ControlPortFactory::setupInletInspector(
     const Process::Inlet& port, const score::DocumentContext& ctx, QWidget* parent,
     Inspector::Layout& lay, QObject* context)
@@ -157,6 +124,6 @@ void ControlPortFactory::setupInletInspector(
   auto proc = safe_cast<Model*>(port.parent());
   auto widg = VSTFloatSlider::make_widget(proc->fx->fx, inl, ctx, parent, context);
 
-  setupVSTControl(inl, widg, ctx, lay, parent);
+  Process::PortWidgetSetup::setupControl(inl, widg, ctx, lay, parent);
 }
 }

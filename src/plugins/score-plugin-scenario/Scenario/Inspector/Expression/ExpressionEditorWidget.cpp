@@ -5,13 +5,19 @@
 #include <Scenario/Inspector/Expression/ExpressionMenu.hpp>
 #include <Scenario/Inspector/Expression/SimpleExpressionEditorWidget.hpp>
 
+#include <Inspector/InspectorSectionWidget.hpp>
+
+#include <score/model/Skin.hpp>
 #include <score/tools/std/Optional.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <ossia/detail/ssize.hpp>
 
 #include <QDebug>
+#include <QMenu>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <wobjectimpl.h>
@@ -26,6 +32,7 @@ ExpressionEditorWidget::ExpressionEditorWidget(
 {
   this->setObjectName("ExpressionEditorWidget");
   m_mainLayout = new score::MarginLess<QVBoxLayout>{this};
+  m_mainLayout->setSpacing(3);
 }
 
 State::Expression ExpressionEditorWidget::expression()
@@ -142,6 +149,50 @@ void ExpressionEditorWidget::setMenu(QMenu* menu)
   m_menu = menu;
 }
 
+QWidget* ExpressionEditorWidget::makeHeaderButtons(QWidget* parent)
+{
+  auto* w = new QWidget{parent};
+  auto* lay = new score::MarginLess<QHBoxLayout>{w};
+  lay->setSpacing(score::scaledPixels(2));
+
+  m_add = new QToolButton{w};
+  m_add->setObjectName(QStringLiteral("AddTerm"));
+  m_add->setAutoRaise(true);
+  m_add->setIcon(makeIcons(
+      QStringLiteral(":/icons/condition_add_on.png"),
+      QStringLiteral(":/icons/condition_add_off.png"),
+      QStringLiteral(":/icons/condition_add_disabled.png")));
+  m_add->setAccessibleName(tr("Add a condition"));
+  score::setHelp(m_add, tr("Add a condition"));
+  connect(m_add, &QToolButton::clicked, this, &ExpressionEditorWidget::addNewTermAndFinish);
+  lay->addWidget(m_add);
+
+  auto* menu = new Inspector::MenuButton{w};
+  menu->setObjectName(QStringLiteral("SettingsMenu"));
+  menu->setAccessibleName(tr("Expression menu"));
+  score::setHelp(menu, tr("Edit as text or disable"));
+  connect(menu, &QToolButton::clicked, this, [this] {
+    if(m_menu)
+      m_menu->popup(QCursor::pos());
+  });
+  lay->addWidget(menu);
+
+  const int s = score::scaledPixels(20);
+  m_add->setFixedSize(s, s);
+  menu->setFixedSize(s, s);
+  updateButtons();
+  return w;
+}
+
+void ExpressionEditorWidget::updateButtons()
+{
+  // Two terms at most, see expression()
+  if(m_add)
+    m_add->setEnabled(m_relations.size() < 2);
+  for(auto* r : m_relations)
+    r->enableRemoveButton(m_relations.size() > 1);
+}
+
 void ExpressionEditorWidget::on_editFinished()
 {
   auto ex = currentExpr();
@@ -227,14 +278,11 @@ QString ExpressionEditorWidget::currentExpr()
 void ExpressionEditorWidget::addNewTerm()
 {
   auto relationEditor = new SimpleExpressionEditorWidget{
-      m_context, std::ssize(m_relations), this, m_menu};
+      m_context, std::ssize(m_relations), this};
   m_relations.push_back(relationEditor);
 
   m_mainLayout->addWidget(relationEditor);
 
-  connect(
-      relationEditor, &SimpleExpressionEditorWidget::addTerm, this,
-      &ExpressionEditorWidget::addNewTermAndFinish, Qt::QueuedConnection);
   connect(
       relationEditor, &SimpleExpressionEditorWidget::removeTerm, this,
       &ExpressionEditorWidget::removeTermAndFinish, Qt::QueuedConnection);
@@ -242,18 +290,7 @@ void ExpressionEditorWidget::addNewTerm()
       relationEditor, &SimpleExpressionEditorWidget::editingFinished, this,
       &ExpressionEditorWidget::on_editFinished, Qt::QueuedConnection);
 
-  if(m_relations.size() == 1)
-  {
-    m_relations[0]->enableRemoveButton(false);
-  }
-  else if(m_relations.size() > 1)
-  {
-    m_relations[m_relations.size() - 2]->enableAddButton(false);
-    m_relations[0]->enableRemoveButton(true);
-  }
-
-  m_relations.front()->enableMenuButton(true);
-  m_relations.back()->enableAddButton(true);
+  updateButtons();
 }
 
 void ExpressionEditorWidget::addNewTermAndFinish()
@@ -282,16 +319,13 @@ void ExpressionEditorWidget::removeTerm(int index)
     }
     delete m_relations.at(index);
     m_relations.erase(m_relations.begin() + index);
-    m_relations[0]->enableRemoveButton(m_relations.size() > 1);
     // TODO the model should be updated here.
   }
   else if(m_relations.size() == 1)
   {
     // We just clear the expression
     resetExpression();
-    m_relations[0]->enableRemoveButton(false);
   }
-  m_relations.back()->enableAddButton(true);
-  m_relations.front()->enableMenuButton(true);
+  updateButtons();
 }
 }

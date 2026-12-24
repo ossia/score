@@ -1,5 +1,8 @@
 #include "CollapsibleSection.hpp"
 
+#include <score/model/Skin.hpp>
+#include <score/widgets/FormColumns.hpp>
+
 #include <QLayout>
 #include <QPainter>
 #include <QVBoxLayout>
@@ -10,8 +13,51 @@ W_OBJECT_IMPL(score::FlatHeaderButton)
 W_OBJECT_IMPL(score::CollapsibleSection)
 namespace score
 {
+void FlatHeaderButton::setLook(Look look)
+{
+  m_look = look;
+  update();
+}
+
+void FlatHeaderButton::paintChevron()
+{
+  QPainter p{this};
+  p.setRenderHint(QPainter::Antialiasing);
+  p.fillRect(QRect{0, 0, width(), 1}, Inspector::raised(*this, 0.12));
+
+  const int margin = Inspector::sideMargin();
+  if(hasFocus())
+  {
+    p.setPen(palette().color(QPalette::Highlight));
+    p.drawRect(rect().adjusted(0, 1, -1, -1));
+  }
+
+  auto f = font();
+  f.setBold(true);
+  p.setFont(f);
+  p.setPen(palette().color(QPalette::ButtonText));
+  p.drawText(
+      rect().adjusted(margin, 1, -2 * margin, 0), Qt::AlignLeft | Qt::AlignVCenter,
+      text());
+
+  const double half = score::scaledPixels(8) / 2.;
+  const QPointF c{width() - margin - half, (height() + 1) / 2.};
+  p.setPen(QPen{Inspector::raised(*this, underMouse() ? 1. : 0.6), 1.3});
+  if(isChecked())
+    p.drawPolyline(
+        QPolygonF{{c + QPointF{-half, -half / 2.}, c + QPointF{0., half / 2.},
+                   c + QPointF{half, -half / 2.}}});
+  else
+    p.drawPolyline(
+        QPolygonF{{c + QPointF{-half / 2., -half}, c + QPointF{half / 2., 0.},
+                   c + QPointF{-half / 2., half}}});
+}
+
 void FlatHeaderButton::paintEvent(QPaintEvent*)
 {
+  if(m_look == Look::Chevron)
+    return paintChevron();
+
   QPainter p(this);
   p.setRenderHint(QPainter::Antialiasing);
 
@@ -81,6 +127,19 @@ CollapsibleSection::CollapsibleSection(const QString& title, QWidget* parent)
 }
 
 CollapsibleSection::~CollapsibleSection() = default;
+
+void CollapsibleSection::addHeaderWidget(QWidget* widget)
+{
+  auto* lay = static_cast<QHBoxLayout*>(m_header->layout());
+  if(!lay)
+  {
+    lay = new QHBoxLayout{m_header};
+    lay->setContentsMargins(0, 1, 2 * Inspector::sideMargin() + score::scaledPixels(4), 0);
+    lay->setSpacing(score::scaledPixels(4));
+    lay->addStretch(1);
+  }
+  lay->addWidget(widget, 0, Qt::AlignVCenter);
+}
 
 void CollapsibleSection::setContentLayout(QLayout* layout, Margins margins)
 {

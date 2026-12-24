@@ -4,6 +4,9 @@
 #include <Curve/CurveModel.hpp>
 #include <Curve/Point/CurvePointModel.hpp>
 
+#include <Process/Dataflow/AddressAccessorEditWidget.hpp>
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 #include <Process/TimeValue.hpp>
 
@@ -11,11 +14,13 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/SetRigidity.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Automation/AutomationModel.hpp>
@@ -24,17 +29,24 @@
 #include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
+#include <score/widgets/FormColumns.hpp>
+#include <score/widgets/QuantificationWidget.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFocusEvent>
 #include <QFormLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QStackedWidget>
+#include <QTextEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -87,12 +99,13 @@ struct Fixture
     score::test::settle(3);
   }
 
-  template <typename T>
-  void inspect(const T& object)
+  template <typename... T>
+  void inspect(const T&... objects)
   {
     qDeleteAll(window.findChildren<QWidget*>(Qt::FindDirectChildrenOnly));
     const auto widgets
-        = app.interfaces<Inspector::InspectorWidgetList>().make(doc.context(), {&object}, &window);
+        = app.interfaces<Inspector::InspectorWidgetList>().make(
+            doc.context(), {&objects...}, &window);
     REQUIRE(!widgets.empty());
     for(auto* w : widgets)
       window.layout()->addWidget(w);
@@ -107,6 +120,26 @@ struct Fixture
         return b;
     FAIL("no button " << help.toStdString());
     return nullptr;
+  }
+
+  //! The check box beside the name of a row
+  QCheckBox* box(const QString& text) const
+  {
+    for(auto* label : window.findChildren<Inspector::RowLabel*>())
+      if(auto* b = qobject_cast<QCheckBox*>(label->control()); b && label->text() == text)
+        return b;
+    FAIL("no check box " << text.toStdString());
+    return nullptr;
+  }
+
+  //! What is written under a field that refused a value
+  QString reason(const QWidget& field) const
+  {
+    for(auto* p = field.parentWidget(); p; p = p->parentWidget())
+      if(auto* checked = qobject_cast<Inspector::CheckedField*>(p))
+        return checked->reason();
+    FAIL("not a checked field");
+    return {};
   }
 
   //! The field beside a label or a check box with that text
@@ -236,8 +269,13 @@ TEST_CASE("The durations shown are those of the interval", "[integration][inspec
     CHECK(dur.defaultDuration() == before);
     CHECK(duration->time() == before);
 
+    // The field of the minimum is there once it has one
+    f.box("Minimum")->click();
+    score::test::settle(3);
+    REQUIRE(!dur.isMinNull());
+
     // A minimum above the duration is refused: the field goes back
-    auto* min = f.field<score::TimeSpinBox>("Min");
+    auto* min = f.field<score::TimeSpinBox>("Minimum");
     const int m = f.steps();
     const TimeVal oldMin = dur.minDuration();
     min->setTime(TimeVal::fromMsecs(60000));
@@ -245,6 +283,13 @@ TEST_CASE("The durations shown are those of the interval", "[integration][inspec
     CHECK(dur.minDuration() == oldMin);
     CHECK(min->time() == oldMin);
     CHECK(f.steps() == m);
+    CHECK(!f.reason(*min).isEmpty());
+
+    // and the reason goes with the next value
+    min->setTime(TimeVal::fromMsecs(1000));
+    Q_EMIT min->editingFinished();
+    CHECK(dur.minDuration() == TimeVal::fromMsecs(1000));
+    CHECK(f.reason(*min).isEmpty());
   });
 }
 
@@ -281,9 +326,7 @@ TEST_CASE("The curve point fields follow the point", "[integration][inspector]")
     REQUIRE(!autom->curve().points().empty());
     auto& point = *autom->curve().points().back();
     f.inspect(point);
-    const auto boxes = f.window.findChildren<QDoubleSpinBox*>();
-    REQUIRE(boxes.size() == 2);
-    auto* value = boxes[1];
+    auto* value = f.field<QDoubleSpinBox>("Value");
     const double before = value->value();
 
     const int n = f.steps();
@@ -303,6 +346,12 @@ TEST_CASE("The curve point fields follow the point", "[integration][inspector]")
     autom->setMax(10.);
     CHECK(value->maximum() == Approx(10.));
     CHECK(value->value() == Approx(point.pos().y() * 10.));
+
+    // The time is that of the score: the last point is at the end
+    auto* time = f.field<score::TimeSpinBox>("Time");
+    CHECK(time->time() == autom->duration());
+    Q_EMIT time->editingFinished();
+    CHECK(f.steps() == n);
   });
 }
 
@@ -338,5 +387,132 @@ TEST_CASE("Leaving the fields of a process as they are", "[integration][inspecto
     }
     if(!tested)
       SKIP("no process with such fields is built");
+  });
+}
+
+TEST_CASE(
+    "An automation takes the range of the address given to its output",
+    "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto* autom = qobject_cast<Automation::ProcessModel*>(score::test::add_process(
+        f.doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {}));
+    REQUIRE(autom);
+    f.inspect(*autom);
+    auto* address = f.field<Process::AddressAccessorEditWidget>(
+        Process::displayName(*autom->outlet));
+
+    Device::FullAddressAccessorSettings settings;
+    settings.address = State::AddressAccessor{State::Address{"dev", {"level"}}};
+    settings.domain = ossia::make_domain(-20.f, 40.f);
+    settings.value = 0.f;
+    const int n = f.steps();
+    address->addressChanged(settings);
+    score::test::settle(3);
+    CHECK(autom->outlet->address() == settings.address);
+    CHECK(autom->min() == Approx(-20.));
+    CHECK(autom->max() == Approx(40.));
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(!autom->outlet->address().isSet());
+    CHECK(autom->max() == Approx(1.));
+  });
+}
+
+TEST_CASE("The audio bus button follows the score", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    f.inspect(*f.interval);
+    auto& doc = f.doc.context().model<Scenario::ScenarioDocumentModel>();
+    auto* bus = f.button("Audio bus");
+    CHECK(!bus->isChecked());
+    bus->click();
+    CHECK(ossia::contains(doc.busIntervals, f.interval));
+    f.undo();
+    CHECK(!ossia::contains(doc.busIntervals, f.interval));
+    CHECK(!bus->isChecked());
+    f.doc.commandStack().redo();
+    CHECK(bus->isChecked());
+  });
+}
+
+TEST_CASE("The type of a cable follows the score", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Process::Port* in{};
+    for(auto& p : score::test::base_interval(f.doc).processes)
+      for(auto* i : p.inlets())
+        if(i->type() == Process::PortType::Audio)
+          in = i;
+    REQUIRE(in);
+    auto& model = f.doc.context().model<Scenario::ScenarioDocumentModel>();
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+    auto& cable = m.createCable(
+        model, *f.interval->outlet, *in, Process::CableType::ImmediateGlutton);
+    m.commit();
+    f.inspect(cable);
+
+    auto* type = f.field<QComboBox>("Type");
+    CHECK(type->currentIndex() == int(Process::CableType::ImmediateGlutton));
+    const int n = f.steps();
+    type->setCurrentIndex(int(Process::CableType::DelayedStrict));
+    CHECK(cable.type() == Process::CableType::DelayedStrict);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(cable.type() == Process::CableType::ImmediateGlutton);
+    CHECK(type->currentIndex() == int(Process::CableType::ImmediateGlutton));
+    CHECK(f.steps() == n);
+  });
+}
+
+TEST_CASE("A comment being typed stays when the label changes", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    f.inspect(*f.interval);
+    auto* comment = f.window.findChild<QTextEdit*>("ObjectComment");
+    auto* label = f.window.findChild<QLineEdit*>("ObjectLabel");
+    REQUIRE(comment);
+    REQUIRE(label);
+    comment->setPlainText("louder here");
+    label->setText("Intro");
+    Q_EMIT label->editingFinished();
+    CHECK(f.interval->metadata().getLabel() == "Intro");
+    CHECK(comment->toPlainText() == "louder here");
+
+    // Leaving it writes it, once
+    const int n = f.steps();
+    QFocusEvent out{QEvent::FocusOut};
+    QApplication::sendEvent(comment, &out);
+    CHECK(f.interval->metadata().getComment() == "louder here");
+    QApplication::sendEvent(comment, &out);
+    CHECK(f.steps() == n + 1);
+  });
+}
+
+TEST_CASE("Undoing a quantization makes no other step", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto check = [&](auto& object) {
+      f.inspect(object);
+      auto* quantization = f.field<score::QuantificationWidget>("Quantization");
+      const int n = f.steps();
+      quantization->setCurrentIndex(quantization->currentIndex() == 3 ? 4 : 3);
+      score::test::settle(3);
+      CHECK(f.steps() == n + 1);
+      f.undo();
+      CHECK(f.steps() == n);
+      CHECK(f.doc.commandStack().canRedo());
+    };
+    check(*f.interval);
+    check(*f.sync);
   });
 }

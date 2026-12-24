@@ -4,13 +4,12 @@
 
 #include <Midi/Commands/SetOutput.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
-#include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SignalUtils.hpp>
-
-#include <QFormLayout>
 
 namespace Midi
 {
@@ -19,7 +18,7 @@ InspectorWidget::InspectorWidget(
     const ProcessModel& model, const score::DocumentContext& doc, QWidget* parent)
     : InspectorWidgetDelegate_T{model, parent}
 {
-  auto vlay = new score::MarginLess<QFormLayout>{this};
+  auto vlay = new Inspector::Layout{this};
   ///// CHAN /////
   {
     m_chan = new QSpinBox;
@@ -52,8 +51,8 @@ InspectorWidget::InspectorWidget(
     m_min->setValue(min);
     m_max->setValue(max);
 
-    vlay->addRow(tr("Min"), m_min);
-    vlay->addRow(tr("Max"), m_max);
+    vlay->addRow(tr("Minimum"), m_min);
+    vlay->addRow(tr("Maximum"), m_max);
 
     con(model, &ProcessModel::rangeChanged, this, [this](int min, int max) {
       m_min->setValue(min);

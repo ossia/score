@@ -1,4 +1,7 @@
 #pragma once
+#include <score/widgets/FormColumns.hpp>
+
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -45,6 +48,8 @@ inline void fitInInspector(QWidget* w)
 
   if(auto cb = qobject_cast<QComboBox*>(w))
     fit(cb);
+  if(auto box = qobject_cast<QCheckBox*>(w))
+    outlineBox(*box);
   for(auto cb : w->findChildren<QComboBox*>())
     fit(cb);
 }
@@ -69,10 +74,17 @@ public:
     fitInInspector(field);
     QFormLayout::addRow(label, field);
   }
-  void addRow(const QString& label, QWidget* field)
+  void addRow(const QString& label, QWidget* field) { addRow(label, nullptr, field); }
+
+  //! A row with a small control, such as a check box, between name and field
+  RowLabel* addRow(const QString& label, QWidget* control, QWidget* field)
   {
     fitInInspector(field);
-    QFormLayout::addRow(label, field);
+    auto* l = new RowLabel{label, control};
+    if(field)
+      l->setBuddy(field);
+    QFormLayout::addRow(l, field);
+    return l;
   }
   void addRow(QWidget* w)
   {
@@ -87,7 +99,9 @@ public:
   void insertRow(int row, const QString& label, QWidget* field)
   {
     fitInInspector(field);
-    QFormLayout::insertRow(row, label, field);
+    auto* l = new RowLabel{label};
+    l->setBuddy(field);
+    QFormLayout::insertRow(row, l, field);
   }
   void insertRow(int row, QWidget* w)
   {

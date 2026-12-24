@@ -18,7 +18,9 @@
 #include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorWidgetBase.hpp>
+#include <Inspector/ObjectLink.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 
 #include <score/model/Skin.hpp>
@@ -34,16 +36,15 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
-#include <score/widgets/SelectionButton.hpp>
-#include <score/widgets/Separator.hpp>
+#include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SignalUtils.hpp>
-#include <score/widgets/TextLabel.hpp>
 
-#include <QCheckBox>
 #include <QComboBox>
-#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QString>
+#include <QToolButton>
 #include <QWidget>
 
 #include <wobjectimpl.h>
@@ -54,7 +55,7 @@ namespace Scenario
 EventInspectorWidget::EventInspectorWidget(
     const EventModel& object, const score::DocumentContext& doc, QWidget* parent)
     : Inspector::
-        InspectorWidgetBase{object, doc, parent, tr("Event (%1)").arg(object.metadata().getName())}
+        InspectorWidgetBase{object, doc, parent, tr("Event")}
     , m_model{&object}
     , m_context{doc}
     , m_commandDispatcher{doc.commandStack}
@@ -75,35 +76,40 @@ EventInspectorWidget::EventInspectorWidget(
   m_metadata = new MetadataWidget{object.metadata(), doc.commandStack, &object, this};
   m_metadata->setupConnections(object);
   addHeader(m_metadata);
+  header().setIcon(QIcon{QStringLiteral(":/icons/cond.png")});
 
   ////// BODY
-  /// Information
-  auto btnLay = new score::MarginLess<QHBoxLayout>;
-
-  // timeSync
-  auto timeSync = object.timeSync();
-  auto tnBtn = SelectionButton::make(
-      tr("Parent Sync"), &scenar->timeSync(timeSync), m_selectionDispatcher, this);
-
-  score::setSkinIconSize(tnBtn, 28);
-  tnBtn->setAutoRaise(true);
-  btnLay->addWidget(tnBtn);
-
-  btnLay->addStretch(1);
-  ((QBoxLayout*)m_metadata->layout())->insertLayout(0, btnLay);
-
-  m_properties.push_back(new TextLabel{tr("Condition")});
   // Condition
-
   {
-    auto expr_widg = new QWidget{this};
-    expr_widg->setContentsMargins(0, 0, 0, 0);
-    auto expr_lay
-        = new QHBoxLayout{expr_widg}; // new score::MarginLess<QHBoxLayout>{expr_widg};
-    expr_lay->setContentsMargins(0, 0, 0, 0);
-    expr_lay->setSpacing(3);
+    auto button = new QToolButton;
+    button->setObjectName(QStringLiteral("EventCondition"));
+    button->setCheckable(true);
+    button->setAutoRaise(true);
+    button->setIcon(makeIcons(
+        QStringLiteral(":/icons/condition_on.png"),
+        QStringLiteral(":/icons/condition_hover.png"),
+        QStringLiteral(":/icons/condition_off.png"),
+        QStringLiteral(":/icons/condition_disabled.png")));
+    score::setSkinIconSize(button, 28);
+    score::setHelp(
+        button, tr("Condition"),
+        tr("Condition\nWhat follows this event plays only if the expression is true "
+           "when it is reached."));
+    button->setChecked(object.active());
+    con(object, &EventModel::conditionChanged, button,
+        [button, &object] { button->setChecked(object.active()); });
+    connect(button, &QToolButton::clicked, this, [this](bool b) {
+      if(m_model && b != m_model->active())
+        m_commandDispatcher.submit(new Command::SetCondition{
+            *m_model, b ? State::defaultTrueExpression() : State::Expression{}});
+    });
+    header().buttons()->addWidget(button);
+  }
 
-    m_exprEditor = new ExpressionEditorWidget{m_context, expr_widg};
+  auto condition = new Inspector::Section{tr("Condition"), this};
+  m_properties.push_back(condition);
+  {
+    m_exprEditor = new ExpressionEditorWidget{m_context, this};
     connect(
         m_exprEditor, &ExpressionEditorWidget::editingFinished, this,
         &EventInspectorWidget::on_conditionChanged);
@@ -135,24 +141,27 @@ EventInspectorWidget::EventInspectorWidget(
       auto cmd = new Scenario::Command::SetCondition{*m_model, State::Expression{}};
       m_commandDispatcher.submit(cmd);
     });
-    expr_lay->addWidget(m_exprEditor);
-    m_properties.push_back(expr_widg);
+    condition->rows().addRow(m_exprEditor);
+    condition->addHeaderWidget(m_exprEditor->makeHeaderButtons(condition));
   }
 
   // Scriptable
   {
-    auto scriptable = new QCheckBox{tr("Scriptable"), this};
+    auto scriptable = Inspector::Header::makeScriptableButton();
+    scriptable->setObjectName(QStringLiteral("EventScriptable"));
     scriptable->setChecked(object.scriptable());
     score::setHelp(
-        scriptable,
-        tr("Publish a boolean for this condition in the local device, under "
+        scriptable, tr("Scriptable"),
+        tr("Scriptable\nPublish a boolean for this condition in the local device, under "
            "score:/conditions, so that states, scripts and remote controllers "
            "decide it by name."));
     auto showAddress = [scriptable, &object] {
-      scriptable->setToolTip(LocalTree::scriptableAddress(object).toString());
+      scriptable->setToolTip(
+          tr("Scriptable") + QLatin1Char('\n')
+          + LocalTree::scriptableAddress(object).toString());
     };
     showAddress();
-    connect(scriptable, &QCheckBox::toggled, this, [this, &object](bool b) {
+    connect(scriptable, &QToolButton::toggled, this, [this, &object](bool b) {
       Command::setEventScriptable(object, b, m_context);
     });
     con(object, &EventModel::scriptableChanged, this,
@@ -163,14 +172,12 @@ EventInspectorWidget::EventInspectorWidget(
     });
     con(object.metadata(), &score::ModelMetadata::NameChanged, this,
         [showAddress](const QString&) { showAddress(); });
-    m_properties.push_back(scriptable);
+    header().buttons()->addWidget(scriptable);
   }
 
   // Offset
   {
-    auto w = new QWidget;
-    auto l = new score::MarginLess<QFormLayout>{w};
-    m_offsetBehavior = new QComboBox{w};
+    m_offsetBehavior = new QComboBox;
     m_offsetBehavior->addItem(tr("True"), QVariant::fromValue(OffsetBehavior::True));
     m_offsetBehavior->addItem(tr("False"), QVariant::fromValue(OffsetBehavior::False));
     m_offsetBehavior->addItem(
@@ -192,15 +199,39 @@ EventInspectorWidget::EventInspectorWidget(
         });
 
     score::setHelp(
-        m_offsetBehavior,
-        tr("The offset behaviour is used when playing a score from "
+        m_offsetBehavior, tr("Offset behaviour"),
+        tr("Offset behaviour\nThe offset behaviour is used when playing a score from "
            "the middle. \nThis allows to choose the value that the event will "
            "take, \nsince one may want to try multiple branches of conditions "
            "easily.\n"
            "Choosing 'Expression' will instead evaluate the expression."));
-    l->addRow(tr("Offset behaviour"), m_offsetBehavior);
+    condition->rows().addRow(tr("Offset"), m_offsetBehavior);
+  }
 
-    m_properties.push_back(w);
+  // The sync the event is in
+  {
+    auto section = new Inspector::Section{tr("Sync"), this};
+    auto holder = new QWidget;
+    auto holderLay = new score::MarginLess<QHBoxLayout>{holder};
+    auto show = [this, scenar, holderLay, &object] {
+      while(auto* item = holderLay->takeAt(0))
+      {
+        delete item->widget();
+        delete item;
+      }
+      auto* sync = scenar->findTimeSync(object.timeSync());
+      if(!sync)
+        return;
+      auto link
+          = new Inspector::ObjectLink{sync->metadata(), *sync, m_selectionDispatcher};
+      link->setObjectName(QStringLiteral("ParentSync"));
+      holderLay->addWidget(link);
+    };
+    show();
+    // Once the command that moves the event is done with both syncs
+    con(object, &EventModel::timeSyncChanged, holder, show, Qt::QueuedConnection);
+    section->rows().addRow(tr("Belongs to"), holder);
+    m_properties.push_back(section);
   }
 
   updateDisplayedValues();

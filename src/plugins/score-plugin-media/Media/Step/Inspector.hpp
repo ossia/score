@@ -5,12 +5,13 @@
 #include <Media/Step/Commands.hpp>
 #include <Media/Step/Model.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/SignalUtils.hpp>
 
-#include <QFormLayout>
 #include <QSpinBox>
 
 #include <cmath>
@@ -37,7 +38,8 @@ public:
     m_min.setValue(obj.min());
     m_max.setValue(obj.max());
 
-    auto lay = new QFormLayout{this};
+    setWindowTitle(tr("Steps"));
+    auto lay = new Inspector::Layout{this};
 
     con(process(), &Model::stepCountChanged, this,
         [&] { m_count.setValue(obj.stepCount()); });
@@ -67,8 +69,8 @@ public:
     con(process(), &Model::currentSequenceChanged, this,
         [&] { m_count.setValue(obj.stepCount()); });
     lay->addRow(tr("Count"), &m_count);
-    lay->addRow(tr("Min"), &m_min);
-    lay->addRow(tr("Max"), &m_max);
+    lay->addRow(tr("Minimum"), &m_min);
+    lay->addRow(tr("Maximum"), &m_max);
   }
 
 private:

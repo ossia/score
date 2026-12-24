@@ -99,6 +99,11 @@ private:
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
 
+  //! The automation takes the range of the parameter it is given
+  score::Command* changePortAddress(
+      const Process::Port& port,
+      const Device::FullAddressAccessorSettings& address) const override;
+
   std::optional<Process::MagneticInfo>
   magneticPosition(const QObject* o, const TimeVal t) const noexcept override;
 
