@@ -4741,7 +4741,14 @@ layout(binding = 3) uniform sampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = texture(outputTexture, vec3(v_texcoord, 0.5)); }
+void main()
+{
+  // The centre of a slice: of an even number of them, 0.5 is the edge between
+  // two, where linear filtering gives their mean.
+  float depth = float(textureSize(outputTexture, 0).z);
+  float z = (floor(depth * 0.5) + 0.5) / depth;
+  fragColor = texture(outputTexture, vec3(v_texcoord, z));
+}
 )_";
   static const constexpr auto fragment_shader_r_3d = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4754,7 +4761,14 @@ layout(binding = 3) uniform sampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(texture(outputTexture, vec3(v_texcoord, 0.5)).rrr, 1.0); }
+void main()
+{
+  // The centre of a slice: of an even number of them, 0.5 is the edge between
+  // two, where linear filtering gives their mean.
+  float depth = float(textureSize(outputTexture, 0).z);
+  float z = (floor(depth * 0.5) + 0.5) / depth;
+  fragColor = vec4(texture(outputTexture, vec3(v_texcoord, z)).rrr, 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_rgba_array = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
