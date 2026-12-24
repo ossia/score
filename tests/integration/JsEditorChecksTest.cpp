@@ -5,7 +5,15 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
+#include <Process/Process.hpp>
+
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
 #include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/Handle.hpp>
+
+#include <score/document/DocumentInterface.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -84,4 +92,67 @@ var ids = (s) => s.events.map(e => e.id).sort().join();
     js.eval("Score.undo()");
     CHECK(js.eval("ids(sync)").toString() == before);
   });
+}
+
+TEST_CASE("Folding, laying out and quantizing take objects and handles", "[integration][js]")
+{
+  for(const bool handles : {false, true})
+  {
+    score::test::run_in_gui_app([handles](const score::GUIApplicationContext& ctx) {
+      INFO("handles " << handles);
+      Console js{ctx};
+      js.eval(QStringLiteral("Score.handles = %1;").arg(handles ? "true" : "false"));
+      js.eval(R"JS(
+var root = Score.rootInterval();
+var a = Score.createProcess(root, "Automation (float)", "");
+var b = Score.createProcess(root, "12a5d9b8-823e-4303-99f8-34db37c448b4", "");
+Score.createCable(Score.outlet(a, 0), Score.inlet(b, 0));
+)JS");
+      auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(js.doc).baseInterval();
+      auto& stack = js.doc.commandStack();
+      auto process = [&](const char* name) -> Process::ProcessModel& {
+        auto obj = js.eval(name).toQObject();
+        if(auto h = qobject_cast<JS::Handle*>(obj))
+          obj = h->resolve();
+        auto p = qobject_cast<Process::ProcessModel*>(obj);
+        REQUIRE(p);
+        return *p;
+      };
+      auto& a = process("a");
+      auto& b = process("b");
+
+      const auto oneStep = [&](const QString& code) {
+        const int before = stack.currentIndex();
+        js.eval(code);
+        CHECK(stack.currentIndex() == before + 1);
+      };
+
+      oneStep("Score.setFolded(a, true)");
+      CHECK(a.foldMode() == Process::FoldMode::Folded);
+      js.eval("Score.undo()");
+      CHECK(a.foldMode() != Process::FoldMode::Folded);
+
+      a.setPosition({500., 500.});
+      b.setPosition({0., 0.});
+      oneStep("Score.autoLayout(root, [a, b])");
+      CHECK(a.position().x() < b.position().x());
+      js.eval("Score.undo()");
+      CHECK(a.position() == QPointF{500., 500.});
+      CHECK(b.position() == QPointF{0., 0.});
+      oneStep("Score.autoLayout(root)");
+      js.eval("Score.undo()");
+
+      const double rate = root.quantizationRate();
+      oneStep("Score.setIntervalQuantization(root, 4)");
+      CHECK(root.quantizationRate() == 4.);
+      js.eval("Score.undo()");
+      CHECK(root.quantizationRate() == rate);
+
+      js.eval("Score.strict = true");
+      js.refuses("Score.setFolded(root, true)", "setFolded");
+      js.refuses("Score.autoLayout(a)", "autoLayout");
+      js.refuses("Score.autoLayout(root, [a, root])", "autoLayout");
+      js.refuses("Score.setIntervalQuantization(a, 1)", "setIntervalQuantization");
+    });
+  }
 }
