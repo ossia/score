@@ -6,6 +6,8 @@
 
 #include <State/Address.hpp>
 
+#include <Process/Commands/SetControlValue.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>
@@ -13,12 +15,14 @@
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
+#include <Scenario/Commands/LoadPresetCommand.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Control/DefaultEffectItem.hpp>
+#include <Dataflow/Commands/EditConnection.hpp>
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
@@ -33,6 +37,7 @@
 #include <score/graphics/widgets/QGraphicsSpinbox.hpp>
 #include <score/graphics/widgets/QGraphicsTextButton.hpp>
 #include <score/graphics/widgets/Stepper.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
 
 #include <core/command/CommandStack.hpp>
 
@@ -40,6 +45,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFontMetricsF>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
@@ -54,6 +60,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <memory>
 #include <vector>
@@ -94,6 +101,7 @@ struct plugin_probe
   QLibrary lib{bundle() + "/score_test_gain"};
   int (*sets)(){};
   int (*instances)(){};
+  int (*runs)(){};
   int (*with_text)(int, const char*){};
   int (*with_value)(int, double){};
   int (*fired)(){};
@@ -113,6 +121,7 @@ struct plugin_probe
   {
     resolve(sets, "score_test_patch_sets");
     resolve(instances, "score_test_patch_instances");
+    resolve(runs, "score_test_patch_runs");
     resolve(with_text, "score_test_patch_with_text");
     resolve(with_value, "score_test_patch_with_value");
     resolve(fired, "score_test_patch_fired");
@@ -653,6 +662,20 @@ TEST_CASE(
     auto* reloaded = score::test::reload_via_json(ctx, *doc);
     check(reloaded);
 
+    // Played, the instances of the reloaded one are told what it has
+    {
+      // Loading a document stops the playback, a bit later
+      spin(50);
+      player play{ctx};
+      CHECK(spin_until([&] { return probe.all_have(P::File, other.c_str()); }));
+      CHECK(spin_until([&] { return probe.all_have(P::Text, "later"); }));
+      CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+      CHECK(spin_until([&] { return probe.all_have(P::Count, 7); }));
+      CHECK(spin_until([&] { return probe.all_have(P::On, 1); }));
+      CHECK(spin_until([&] { return probe.all_have(P::Secret, 123456789); }));
+      CHECK(probe.instances() == 2);
+    }
+
     // A document from before these controls: they show the state of the plug-in
     int removed = 0;
     const auto old = without_parameters(QJsonDocument::fromJson(json).object(), removed);
@@ -667,6 +690,199 @@ TEST_CASE(
     CHECK(text(control(*old_fx, "Model (file)")) == model);
     CHECK(text(control(*old_fx, "Text")) == "later");
     CHECK(ossia::convert<int>(control(*old_fx, "Count").value()) == 7);
+  });
+}
+
+TEST_CASE(
+    "undoing the edit of a parameter reaches the LV2 plug-in",
+    "[integration][execution][lv2]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    using P = plugin_probe;
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+    auto& amount = control(fx, "Amount");
+    auto& name = control(fx, "Text");
+    auto& stack = doc->commandStack();
+    CommandDispatcher<> disp{doc->context().commandStack};
+
+    player play{ctx};
+    REQUIRE(spin_until([&] { return probe.instances() > 0; }));
+    disp.submit(new Process::SetControlValue{amount, 0.25f});
+    disp.submit(new Process::SetControlValue{name, std::string("edited")});
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "edited"); }));
+
+    stack.undo();
+    CHECK(text(name).empty());
+    CHECK(spin_until([&] { return probe.all_have(P::Text, ""); }));
+    // Back to the default: the plug-in has another value by now
+    stack.undo();
+    CHECK(ossia::convert<float>(amount.value()) == 0.5f);
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.5); }));
+    stack.redo();
+    stack.redo();
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "edited"); }));
+
+    // The same of a preset
+    const auto preset = fx.savePreset();
+    disp.submit(new Process::SetControlValue{amount, 0.75f});
+    disp.submit(new Process::SetControlValue{name, std::string("since")});
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "since"); }));
+    disp.submit(new Scenario::Command::LoadPreset{fx, preset});
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "edited"); }));
+    stack.undo();
+    CHECK(ossia::convert<float>(amount.value()) == 0.75f);
+    CHECK(text(name) == "since");
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.75); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "since"); }));
+    stack.redo();
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.25); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "edited"); }));
+  });
+}
+
+TEST_CASE(
+    "cables drive the parameters of an LV2 plug-in",
+    "[integration][execution][lv2][cable]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    using P = plugin_probe;
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+
+    // Each one at every tick, the same values
+    auto* js = score::test::add_process(
+        *doc, QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0"), QStringLiteral(R"_(
+import Score 1.0
+Script {
+  IntSlider { id: n; min: 0; max: 10; init: 4; objectName: "n" }
+  ValueOutlet { id: file; objectName: "file" }
+  ValueOutlet { id: text; objectName: "text" }
+  ValueOutlet { id: amount; objectName: "amount" }
+  ValueOutlet { id: count; objectName: "count" }
+  ValueOutlet { id: on; objectName: "on" }
+  tick: function(token, state) {
+    file.value = "/some/where/cabled.nam";
+    text.value = "cabled";
+    amount.value = 0.125;
+    count.value = n.value;
+    on.value = true;
+  }
+})_"));
+    if(!js)
+      SKIP("the Javascript plug-in is not in this build");
+    REQUIRE(js->outlets().size() == 5);
+
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    const char* const names[]{"Model (file)", "Text", "Amount", "Count", "On"};
+    for(std::size_t i = 0; i < std::size(names); i++)
+      disp.submit(new Dataflow::CreateCable{
+          sm, getStrongId(sm.cables), Process::CableType::ImmediateGlutton,
+          *js->outlets()[i], control(fx, names[i])});
+
+    REQUIRE(js->inlets().size() == 1);
+    auto* n = qobject_cast<Process::ControlInlet*>(js->inlets()[0]);
+    REQUIRE(n);
+
+    const auto edits = doc->commandStack().size();
+    player play{ctx};
+    CHECK(spin_until([&] { return probe.all_have(P::File, "/some/where/cabled.nam"); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "cabled"); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Amount, 0.125); }));
+    CHECK(spin_until([&] { return probe.all_have(P::Count, 4); }));
+    CHECK(spin_until([&] { return probe.all_have(P::On, 1); }));
+
+    // Sent when it changes, not each time the cable repeats it
+    const auto run_more = [&] {
+      const int from = probe.runs();
+      REQUIRE(spin_until([&] { return probe.runs() >= from + 20; }));
+    };
+    run_more();
+    const int sets = probe.sets();
+    run_more();
+    CHECK(probe.sets() == sets);
+    n->setValue(5);
+    CHECK(spin_until([&] { return probe.all_have(P::Count, 5); }));
+    run_more();
+    CHECK(probe.sets() == sets + probe.instances());
+    // What is played is no edit
+    CHECK(doc->commandStack().size() == edits);
+    CHECK(text(control(fx, "Text")).empty());
+    CHECK(ossia::convert<float>(control(fx, "Amount").value()) == 0.5f);
+  });
+}
+
+// Saved by the released v3.9.1, with two of the test plug-in: "first" with Fire
+// on, Level at -12, Custom at 0.25 and an address on Hidden, its audio cabled to
+// "second", whose Level an LFO drives. The plug-in had "kept" and 0.3 of its own.
+TEST_CASE("a score of v3.9.1 with an LV2 plug-in", "[integration][execution][lv2]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    using P = plugin_probe;
+    QFile f{QStringLiteral(SCORE_TEST_LV2_DOCUMENTS "/v3.9.1-patch.score")};
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    auto* doc = ctx.docManager.loadDocument(
+        ctx, "v3.9.1", f.readAll(), JSONObject::type(),
+        *ctx.interfaces<score::DocumentDelegateList>().begin());
+    spin(50);
+    REQUIRE(doc);
+
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto* first = qobject_cast<LV2::Model*>(
+        &sm.baseInterval().processes.at(Id<Process::ProcessModel>{2}));
+    auto* second = qobject_cast<LV2::Model*>(
+        &sm.baseInterval().processes.at(Id<Process::ProcessModel>{3}));
+    REQUIRE(first);
+    REQUIRE(second);
+
+    CHECK(ossia::convert<float>(control(*first, "Level").value()) == -12.f);
+    CHECK(ossia::convert<float>(control(*first, "Custom").value()) == 0.25f);
+    CHECK(control(*first, "Hidden").address().toString() == "foo:/bar");
+    CHECK(ossia::convert<float>(control(*second, "Level").value()) == 0.f);
+    // The ids of the ports in that file
+    const std::pair<const char*, int> ids[]{
+        {"Fire", 2}, {"Level", 3}, {"Hidden", 4}, {"Custom", 5}};
+    for(auto [name, id] : ids)
+      CHECK(control(*first, name).id().val() == id);
+    for(auto* fx : {first, second})
+    {
+      CHECK(text(control(*fx, "Text")) == "kept");
+      CHECK(ossia::convert<float>(control(*fx, "Amount").value()) == 0.3f);
+    }
+
+    REQUIRE(sm.cables.size() == 2);
+    auto& dc = doc->context();
+    CHECK(
+        sm.cables.at(Id<Process::Cable>{1}).source().try_find(dc)
+        == first->outlets()[0]);
+    CHECK(
+        sm.cables.at(Id<Process::Cable>{1}).sink().try_find(dc) == second->inlets()[0]);
+    CHECK(
+        sm.cables.at(Id<Process::Cable>{2}).sink().try_find(dc)
+        == &control(*second, "Level"));
+
+    const int sets = probe.sets();
+    player play{ctx};
+    REQUIRE(spin_until([&] { return probe.instances() == 2; }));
+    spin(300);
+    CHECK(probe.all_have(P::Text, "kept"));
+    CHECK(probe.all_have(P::Amount, 0.3));
+    // They have them in their state, and what was saved for a trigger is none
+    CHECK(probe.sets() == sets);
+    CHECK(probe.longest() == 0);
   });
 }
 
