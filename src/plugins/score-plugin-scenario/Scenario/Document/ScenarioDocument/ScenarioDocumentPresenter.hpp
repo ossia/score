@@ -158,6 +158,8 @@ private:
   //! Zooms out, around the center of the view, if the displayed interval grew
   //! past what the current zoom can paint. View state: no command.
   void ensureZoomInRange();
+  //! ensureZoomInRange() once the current command has ended
+  void scheduleZoomCheck();
   void on_displayedProcessAdded(const Process::ProcessModel& proc);
   void on_displayedProcessRemoving(const Process::ProcessModel& proc);
   void switchMode(bool nodal);
@@ -250,6 +252,7 @@ private:
   bool m_restoringView{false};
   //! The zoom was asked for while the view had no width yet
   bool m_zoomPending{false};
+  bool m_zoomCheckQueued{false};
   bool m_updatingView{false};
   bool m_autoScroll{false};
 };

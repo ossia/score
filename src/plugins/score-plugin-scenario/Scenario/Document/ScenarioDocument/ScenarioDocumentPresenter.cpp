@@ -1141,11 +1141,31 @@ void ScenarioDocumentPresenter::ensureZoomInRange()
   map.restoreHandles(l, l + handleWidth);
 }
 
+void ScenarioDocumentPresenter::scheduleZoomCheck()
+{
+  // A process says its content changed once per element: once per note a
+  // command adds or removes in a piano roll. Its length is computed from all of
+  // them, so it is checked once, when the command has ended.
+  if(std::exchange(m_zoomCheckQueued, true))
+    return;
+  // A closing document destroys its model and then runs the event loop with
+  // the presenter still alive
+  QPointer<const IntervalModel> itv = &displayedInterval();
+  QMetaObject::invokeMethod(
+      this,
+      [this, itv] {
+        m_zoomCheckQueued = false;
+        if(itv && itv == &displayedInterval())
+          ensureZoomInRange();
+      },
+      Qt::QueuedConnection);
+}
+
 void ScenarioDocumentPresenter::on_displayedProcessAdded(const Process::ProcessModel& proc)
 {
   m_contentConnections.push_back(
       con(proc, &Process::ProcessModel::contentDurationChanged, this,
-          &ScenarioDocumentPresenter::ensureZoomInRange));
+          &ScenarioDocumentPresenter::scheduleZoomCheck));
   ensureZoomInRange();
 }
 
@@ -1887,7 +1907,7 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
   for(auto& proc : interval.processes)
     m_contentConnections.push_back(
         con(proc, &Process::ProcessModel::contentDurationChanged, this,
-            &ScenarioDocumentPresenter::ensureZoomInRange));
+            &ScenarioDocumentPresenter::scheduleZoomCheck));
   interval.processes.added.connect<&ScenarioDocumentPresenter::on_displayedProcessAdded>(
       *this);
   interval.processes.removing
