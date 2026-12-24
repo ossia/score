@@ -397,12 +397,21 @@ void SimpleRenderedISFNode::initMRTPass(RenderList& renderer, QRhiResourceUpdate
   }
   else if(maxLayers > 1 && !colorTextures.empty())
   {
-    // Pick layer 0 by default; per-pass LAYER is handled by the pass loop.
+    // One target per pass, on its LAYER (0 by default).
     // Attach ALL color textures so attachments == pipeline blend targets.
-    m_mrtRenderTarget = createLayeredRenderTarget(
-        renderer.state,
-        std::span<QRhiTexture* const>{colorTextures.data(), colorTextures.size()},
-        0, depthTex, mrtSamples);
+    const auto layerTarget = [&](std::size_t pass) {
+      const auto& passes = n.descriptor().passes;
+      const int layer = isf::passes_draw_layers(n.descriptor())
+                            ? std::max(passes[pass].layer, 0)
+                            : 0;
+      return createLayeredRenderTarget(
+          renderer.state,
+          std::span<QRhiTexture* const>{colorTextures.data(), colorTextures.size()},
+          layer, depthTex, mrtSamples);
+    };
+    m_mrtRenderTarget = layerTarget(0);
+    for(std::size_t i = 1; i < n.descriptor().passes.size(); i++)
+      m_layerTargets.push_back(layerTarget(i));
   }
   else if(!colorTextures.empty())
   {
@@ -416,12 +425,6 @@ void SimpleRenderedISFNode::initMRTPass(RenderList& renderer, QRhiResourceUpdate
   {
     return;
   }
-
-  // Create the pipeline and pass using this render target
-  QRhiBuffer* pubo = rhi.newBuffer(
-      QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ProcessUBO));
-  pubo->setName("SimpleRenderedISFNode::initMRTPass::pubo");
-  pubo->create();
 
   // Allocate the shader-declared storage resources (SSBOs and images) and borrow
   // any upstream buffers BEFORE building the extra bindings, exactly as the
@@ -444,37 +447,66 @@ void SimpleRenderedISFNode::initMRTPass(RenderList& renderer, QRhiResourceUpdate
   auto extraRhiBindings = buildExtraBindings(m_storage);
 
   const auto& passes = n.descriptor().passes;
-  auto eff_state = mergeState(
-      n.descriptor().default_state,
-      passes.empty() ? isf::pipeline_state{} : passes[0].override_state);
-
-  try
+  // The pass on the MRT target, then those on the other layers.
+  for(int i = 0; i < 1 + (int)m_layerTargets.size(); i++)
   {
-    auto [v, s] = score::gfx::makeShaders(
-        renderer.state, n.m_vertexS, n.m_fragmentS, n.descriptor().multiview_count);
-    const auto blends
-        = outputBlends(n.descriptor(), m_mrtRenderTarget.colorAttachmentCount(), true);
-    auto pip = score::gfx::buildPipelineWithState(
-        renderer, *m_mesh, v, s, m_mrtRenderTarget, pubo, m_materialUBO, allSamplers(),
-        std::span<QRhiShaderResourceBinding>(
-            extraRhiBindings.data(), (std::size_t)extraRhiBindings.size()),
-        eff_state,
-        wantMultiview ? mvCount : 0, false, m_firstSamplerBinding,
-        {blends.data(), (std::size_t)blends.size()});
-    if(pip.pipeline)
+    const auto& target = i == 0 ? m_mrtRenderTarget : m_layerTargets[i - 1];
+    if(!target.renderTarget)
+      continue;
+
+    QRhiBuffer* pubo = rhi.newBuffer(
+        QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ProcessUBO));
+    pubo->setName("SimpleRenderedISFNode::initMRTPass::pubo");
+    pubo->create();
+
+    auto eff_state = mergeState(
+        n.descriptor().default_state,
+        passes.empty() ? isf::pipeline_state{} : passes[i].override_state);
+
+    try
     {
-      // Use nullptr edge — MRT passes are shared across all output edges
-      m_passes.emplace_back(nullptr, Pass{m_mrtRenderTarget, pip, pubo});
+      auto [v, s] = score::gfx::makeShaders(
+          renderer.state, n.m_vertexS, n.m_fragmentS, n.descriptor().multiview_count);
+      const auto blends
+          = outputBlends(n.descriptor(), m_mrtRenderTarget.colorAttachmentCount(), true);
+      auto pip = score::gfx::buildPipelineWithState(
+          renderer, *m_mesh, v, s, target, pubo, m_materialUBO, allSamplers(),
+          std::span<QRhiShaderResourceBinding>(
+              extraRhiBindings.data(), (std::size_t)extraRhiBindings.size()),
+          eff_state,
+          wantMultiview ? mvCount : 0, false, m_firstSamplerBinding,
+          {blends.data(), (std::size_t)blends.size()});
+      if(pip.pipeline)
+      {
+        // Use nullptr edge — MRT passes are shared across all output edges
+        m_passes.emplace_back(nullptr, Pass{target, pip, pubo});
+        m_mrtPassIndices.push_back(i);
+      }
+      else
+      {
+        delete pubo;
+      }
     }
-    else
+    catch(...)
     {
       delete pubo;
     }
   }
-  catch(...)
+}
+
+void SimpleRenderedISFNode::releaseMRTTarget()
+{
+  for(auto& t : m_layerTargets)
   {
-    delete pubo;
+    // Their textures are m_mrtRenderTarget's.
+    if(t.renderPass)
+      t.renderPass->deleteLater();
+    if(t.renderTarget)
+      t.renderTarget->deleteLater();
   }
+  m_layerTargets.clear();
+  m_mrtPassIndices.clear();
+  m_mrtRenderTarget.release();
 }
 
 QSize SimpleRenderedISFNode::declaredOutputSize(const RenderList& renderer) const
@@ -781,16 +813,15 @@ void SimpleRenderedISFNode::removeOutputPass(RenderList& renderer, Edge& edge)
     }
     if(!hasBlitPasses)
     {
-      // Remove the shared MRT pass
-      auto mrtIt = ossia::find_if(m_passes, [](auto& p) { return p.first == nullptr; });
-      if(mrtIt != m_passes.end())
+      // Only the shared MRT passes are left
+      for(auto& [e, pass] : m_passes)
       {
-        mrtIt->second.p.release();
-        if(mrtIt->second.processUBO)
-          mrtIt->second.processUBO->deleteLater();
-        m_passes.erase(mrtIt);
+        pass.p.release();
+        if(pass.processUBO)
+          pass.processUBO->deleteLater();
       }
-      m_mrtRenderTarget.release();
+      m_passes.clear();
+      releaseMRTTarget();
     }
   }
 }
@@ -868,7 +899,7 @@ void SimpleRenderedISFNode::releaseState(RenderList& r)
   // Release MRT render target (textures are owned by us)
   if(m_hasMRT)
   {
-    m_mrtRenderTarget.release();
+    releaseMRTTarget();
     m_hasMRT = false;
   }
 
@@ -994,7 +1025,7 @@ void SimpleRenderedISFNode::update(
     for(auto& [e, sampler] : m_blitSamplersByEdge)
       delete sampler;
     m_blitSamplersByEdge.clear();
-    m_mrtRenderTarget.release();
+    releaseMRTTarget();
     initMRTPass(renderer, res);
     initMRTBlitPasses(renderer, res);
   }
@@ -1028,12 +1059,17 @@ void SimpleRenderedISFNode::update(
     followRunOnceInputs(renderer);
 
   // Update all the process UBOs
+  std::size_t mrtPass = 0;
   for(auto& [e, pass] : m_passes)
   {
+    n.standardUBO.passIndex = 0;
+    if(!e && mrtPass < m_mrtPassIndices.size())
+      n.standardUBO.passIndex = m_mrtPassIndices[mrtPass++];
     if(pass.processUBO)
       res.updateDynamicBuffer(
           pass.processUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
   }
+  n.standardUBO.passIndex = 0;
 }
 
 void SimpleRenderedISFNode::release(RenderList& r)
@@ -1054,39 +1090,46 @@ void SimpleRenderedISFNode::runInitialPasses(
     return;
   m_lastMRTRenderFrame = renderer.frame;
 
-  // MRT: render into our internal multi-attachment render target
-  auto& pass = m_passes[0].second;
-
-  SCORE_ASSERT(pass.renderTarget.renderTarget);
-  SCORE_ASSERT(pass.p.pipeline);
-  SCORE_ASSERT(pass.p.srb);
-
-  // The depth clear has to follow the shader's DECLARED compare. A fixed 0.0
-  // is the reverse-Z far plane and admits nothing under `less`, so under it a
-  // DEPTH_COMPARE: less shader has every fragment fail the depth test.
-  cb.beginPass(
-      pass.renderTarget.renderTarget, Qt::transparent,
-      {depthClearForState(n.descriptor().default_state), 0}, updateBatch);
-  updateBatch = nullptr;
-
-  cb.setGraphicsPipeline(pass.p.pipeline);
-  cb.setShaderResources(pass.p.srb);
-
-  auto* tex = pass.renderTarget.texture ? pass.renderTarget.texture
-              : pass.renderTarget.depthTexture;
-  if(tex)
+  // MRT: render into our internal multi-attachment render target, or one
+  // layer of it after the other
+  for(auto& [e, pass] : m_passes)
   {
-    cb.setViewport(QRhiViewport(
-        0, 0, tex->pixelSize().width(), tex->pixelSize().height()));
+    if(e)
+      continue;
+
+    SCORE_ASSERT(pass.renderTarget.renderTarget);
+    SCORE_ASSERT(pass.p.pipeline);
+    SCORE_ASSERT(pass.p.srb);
+
+    // The depth clear has to follow the shader's DECLARED compare. A fixed 0.0
+    // is the reverse-Z far plane and admits nothing under `less`, so under it a
+    // DEPTH_COMPARE: less shader has every fragment fail the depth test.
+    cb.beginPass(
+        pass.renderTarget.renderTarget, Qt::transparent,
+        {depthClearForState(n.descriptor().default_state), 0}, updateBatch);
+    updateBatch = nullptr;
+
+    cb.setGraphicsPipeline(pass.p.pipeline);
+    cb.setShaderResources(pass.p.srb);
+
+    auto* tex = pass.renderTarget.texture ? pass.renderTarget.texture
+                : pass.renderTarget.depthTexture;
+    if(tex)
+    {
+      cb.setViewport(QRhiViewport(
+          0, 0, tex->pixelSize().width(), tex->pixelSize().height()));
+    }
+
+    drawMeshWithOptionalIndirect(*m_mesh, this->m_meshBuffer, cb);
+
+    cb.endPass();
   }
 
-  drawMeshWithOptionalIndirect(*m_mesh, this->m_meshBuffer, cb);
-
-  cb.endPass();
-
   // Persistent SSBO ping-pong: swap current and previous for next frame.
-  if(pass.p.srb)
-    swapPersistentSSBOs(m_storage, *pass.p.srb);
+  swapPersistentSSBOsState(m_storage);
+  for(auto& [e, pass] : m_passes)
+    if(!e && pass.p.srb)
+      reapplyStorageBindings(m_storage, *pass.p.srb);
 }
 
 QRhiGraphicsPipeline::CompareOp

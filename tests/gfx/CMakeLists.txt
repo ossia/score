@@ -2718,3 +2718,6 @@ score_add_test(test_gfx_texture_port_converters
 score_add_test(test_gfx_texture_port_converters_at_load
   SOURCES GfxTexturePortConvertersAtLoad.cpp
   PLUGINS score_plugin_gfx)
+
+# Passes of an ISF that each draw one LAYER of its layered OUTPUT.
+score_add_gfx_test(isf_layer_passes GfxIsfLayerPasses.cpp)

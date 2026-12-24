@@ -1648,6 +1648,10 @@ bool raw_raster_point_quads(const descriptor& d) noexcept;
 SCORE_PLUGIN_GFX_EXPORT
 bool declares_blend(const pipeline_state& s) noexcept;
 
+//! Whether the passes of a fragment shader each draw one LAYER of its only
+//! OUTPUT, a texture array.
+bool passes_draw_layers(const descriptor& d) noexcept;
+
 // Whether an input samples the engine's premultiplied render target (a 2D
 // image or texture input fed by cables), rather than a producer's texture
 // bound as is (3D, array, STATIC, cubemap, audio). IMG_PIXEL, IMG_NORM_PIXEL,

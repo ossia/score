@@ -3635,6 +3635,18 @@ bool premultiplied_by_engine(alpha_mode alpha, composite_mode composite) noexcep
          && (composite == composite_mode::multiply || composite == composite_mode::screen);
 }
 
+bool passes_draw_layers(const descriptor& d) noexcept
+{
+  if(d.mode != descriptor::ISF || d.passes.empty() || d.outputs.size() != 1
+     || d.outputs[0].type == "depth" || d.outputs[0].layers <= 1
+     || d.multiview_count >= 2)
+    return false;
+  return std::all_of(d.passes.begin(), d.passes.end(), [&](const pass& p) {
+    return (p.target.empty() || p.target == d.outputs[0].name) && !p.persistent
+           && p.width_expression.empty() && p.height_expression.empty();
+  });
+}
+
 static std::vector<std::string> isf_engine_premultiplied_outputs(
     const descriptor& d, std::string_view single_output)
 {
@@ -6404,6 +6416,29 @@ void parser::parse_isf()
     }
   }
 
+  if(passes_draw_layers(m_desc))
+  {
+    const auto& out = m_desc.outputs[0];
+    for(std::size_t i = 0; i < m_desc.passes.size(); i++)
+      if(m_desc.passes[i].layer >= out.layers)
+        throw invalid_file{
+            "PASSES[" + std::to_string(i) + "] LAYER "
+            + std::to_string(m_desc.passes[i].layer) + ": \"" + out.name + "\" has "
+            + std::to_string(out.layers) + " LAYERS."};
+  }
+  else if(m_desc.passes.size() > 1)
+  {
+    for(const auto& out : m_desc.outputs)
+      if(out.layers > 1)
+      {
+        m_desc.warnings.push_back(
+            "OUTPUTS \"" + out.name
+            + "\" is not drawn: with several PASSES, LAYERS needs one colour OUTPUT "
+              "that every pass draws into, without PERSISTENT, WIDTH or HEIGHT.");
+        fprintf(stderr, "[isf] %s\n", m_desc.warnings.back().c_str());
+      }
+  }
+
   // The classic renderers draw their fullscreen mesh: a draw count was parsed
   // and silently ignored, 64 requested points drawing 4 (shader board F16).
   {
@@ -6797,8 +6832,11 @@ void parser::parse_isf()
   {
     m_fragment += "#define main isf_user_main\n";
     m_fragment += fragWithoutISF;
-    m_fragment += "\n#undef main\nvoid main()\n{\n  isf_user_main();\n  if(PASSINDEX == ";
-    m_fragment += std::to_string(d.passes.size() - 1);
+    // Every pass drawing a layer is an output; of others, only the last is.
+    m_fragment += "\n#undef main\nvoid main()\n{\n  isf_user_main();\n  if(";
+    m_fragment += passes_draw_layers(d)
+                      ? std::string{"true"}
+                      : "PASSINDEX == " + std::to_string(d.passes.size() - 1);
     m_fragment += ")\n  {\n";
     m_fragment += isf_premultiply_statements(premultiplied);
     m_fragment += "  }\n}\n";

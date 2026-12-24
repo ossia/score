@@ -10,7 +10,8 @@
 
 namespace score::gfx
 {
-// Used for the simple case of a single, non-persistent pass (the most common case)
+// Used for the simple case of a single, non-persistent pass (the most common case),
+// and for passes that each draw a layer of the OUTPUT (isf::passes_draw_layers).
 
 struct SCORE_PLUGIN_GFX_TEST_EXPORT SimpleRenderedISFNode : score::gfx::NodeRenderer
 {
@@ -48,6 +49,7 @@ private:
       const TextureRenderTarget& rt, RenderList& renderer, Edge& edge,
       QRhiResourceUpdateBatch& res);
   void initMRTPass(RenderList& renderer, QRhiResourceUpdateBatch& res);
+  void releaseMRTTarget();
   //! First OUTPUTS entry with a WIDTH and HEIGHT, literal or `$` expression,
   //! resolved; invalid when none declares one (the render size then).
   QSize declaredOutputSize(const RenderList& renderer) const;
@@ -78,6 +80,12 @@ private:
 
   // MRT: internally-owned render target with multiple attachments
   TextureRenderTarget m_mrtRenderTarget;
+  //! The targets of the passes after the first, each on its own layer of the
+  //! textures m_mrtRenderTarget owns.
+  std::vector<TextureRenderTarget> m_layerTargets;
+  //! PASSINDEX of the passes drawing the MRT targets: those of m_passes without
+  //! an edge, in order.
+  ossia::small_vector<int, 2> m_mrtPassIndices;
   bool m_hasMRT{false};
   //! declaredOutputSize() the MRT target was created at: it follows the
   //! inputs an expression reads.
