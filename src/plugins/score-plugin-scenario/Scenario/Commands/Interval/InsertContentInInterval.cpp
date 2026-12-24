@@ -70,6 +70,7 @@ PasteProcessesInInterval::PasteProcessesInInterval(
   auto& ctx = targetInterval.context();
   m_oldRack = targetInterval.smallView();
   m_oldFullRack = targetInterval.fullView();
+  m_oldSmallVisible = targetInterval.smallViewVisible();
 
   auto sourceProcesses = copy["Processes"].GetArray();
   auto sourceCables = copy["Cables"].GetArray();
@@ -143,8 +144,7 @@ void PasteProcessesInInterval::undo(const score::DocumentContext& ctx) const
     RemoveProcess(trg_interval, proc_id);
   }
 
-  if(trg_interval.processes.empty())
-    trg_interval.setSmallViewVisible(false);
+  trg_interval.setSmallViewVisible(m_oldSmallVisible);
 }
 
 void PasteProcessesInInterval::redo(const score::DocumentContext& ctx) const
@@ -204,14 +204,14 @@ void PasteProcessesInInterval::redo(const score::DocumentContext& ctx) const
 void PasteProcessesInInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_target << (int)m_mode << m_origin << m_ids_processes << m_json_processes
-    << m_oldRack << m_oldFullRack << m_cables.cables;
+    << m_oldRack << m_oldFullRack << m_oldSmallVisible << m_cables.cables;
 }
 
 void PasteProcessesInInterval::deserializeImpl(DataStreamOutput& s)
 {
   int mode{};
   s >> m_target >> mode >> m_origin >> m_ids_processes >> m_json_processes >> m_oldRack
-      >> m_oldFullRack >> m_cables.cables;
+      >> m_oldFullRack >> m_oldSmallVisible >> m_cables.cables;
   m_mode = static_cast<ExpandMode>(mode);
 }
 }

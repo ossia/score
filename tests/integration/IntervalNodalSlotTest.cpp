@@ -6,7 +6,9 @@
 #include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
+#include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Commands/Scenario/Deletions/ClearInterval.hpp>
@@ -367,7 +369,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "undoing a move and a clear gives the slots back and leaves the others alone",
+    "undoing a paste, a move and a clear gives the slots back and leaves the others alone",
     "[integration][scenario][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -484,6 +486,19 @@ TEST_CASE(
         REQUIRE(itv.fullView() == rack);
       }
 
+      for(const auto& id : {*a, *n})
+      {
+        auto& sctx = doc->context();
+        sctx.selectionStack.pushNewSelection(Selection{&itv.processes.at(id)});
+        JSONReader r;
+        REQUIRE(Scenario::copySelectedProcesses(r, sctx));
+        auto json = readJson(r.toByteArray());
+        check(id == *n ? "paste a node" : "paste a process", [&] {
+          CommandDispatcher<>{sctx.commandStack}.submit(
+              new Scenario::Command::PasteProcessesInInterval{
+                  json, itv, ExpandMode::GrowShrink, QPointF{}});
+        });
+      }
       for(const auto& id : {*a, *b, *n})
         check(id == *a ? "move a" : id == *b ? "move b" : "move the node", [&] {
           Scenario::Command::Macro m{
