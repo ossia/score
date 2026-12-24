@@ -64,9 +64,8 @@ ScenarioComponentBase::ScenarioComponentBase(
   if(element.hasCycles())
   {
     score::warning(
-        nullptr, "Warning !",
-        "A scenario has cycles. It won't be executing. Look for the red "
-        "transitions.");
+        nullptr, QObject::tr("A scenario does not play"),
+        QObject::tr("It has cycles: look for the red transitions."));
     throw std::runtime_error("Processus cannot execute");
   }
 

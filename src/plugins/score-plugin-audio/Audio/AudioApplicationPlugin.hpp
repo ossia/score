@@ -65,6 +65,10 @@ public:
    */
   void with_engine_stopped(std::function<void()> f);
 
+  //! Says that there is no sound, with the ways to get it back. Goes away when
+  //! the engine runs.
+  void notifyEngineError(const QString& title, const QString& text);
+
 private:
   void restart_engine();
   void stop_engine();

@@ -6,6 +6,7 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/tools/FileWatch.hpp>
+#include <score/widgets/MessageBox.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <QCoreApplication>
@@ -14,7 +15,6 @@
 #include <QFile>
 #include <QKeyEvent>
 #include <QMainWindow>
-#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -201,7 +201,7 @@ void ScriptDialog::openInExternalEditor(const QString& editorPath)
 #if QT_CONFIG(process)
   if(editorPath.isEmpty())
   {
-    QMessageBox::warning(
+    score::warning(
         this, tr("Error"), tr("no 'Default editor' configured in score settings"));
     return;
   }
@@ -220,7 +220,7 @@ void ScriptDialog::openInExternalEditor(const QString& editorPath)
   QFile file(m_watchedFile);
   if(!file.open(QIODevice::WriteOnly))
   {
-    QMessageBox::warning(this, tr("Error"), tr("failed to create temporary file."));
+    score::warning(this, tr("Error"), tr("failed to create temporary file."));
     m_watchedFile.clear();
     return;
   }
@@ -244,7 +244,7 @@ void ScriptDialog::openInExternalEditor(const QString& editorPath)
 
   if(!QProcess::startDetached(editorPath, QStringList{m_watchedFile}))
   {
-    QMessageBox::warning(this, tr("Error"), tr("failed to launch external editor"));
+    score::warning(this, tr("Error"), tr("failed to launch external editor"));
     m_watchedFile.clear();
     m_fileHandle.reset();
   }
@@ -377,14 +377,14 @@ void MultiScriptDialog::openInExternalEditor(const QString& editorPath)
 #if QT_CONFIG(process)
   if(editorPath.isEmpty())
   {
-    QMessageBox::warning(
+    score::warning(
         this, tr("Error"), tr("no 'Default editor' configured in score settings"));
     return;
   }
 
   if(!QFile::exists(editorPath))
   {
-    QMessageBox::warning(
+    score::warning(
         this, tr("Error"), tr("the configured external editor does not exist."));
     return;
   }
@@ -401,7 +401,7 @@ void MultiScriptDialog::openInExternalEditor(const QString& editorPath)
     QFile file(tempFile);
     if(!file.open(QIODevice::WriteOnly))
     {
-      QMessageBox::warning(this, tr("Error"), tr("failed to create temporary files."));
+      score::warning(this, tr("Error"), tr("failed to create temporary files."));
       return;
     }
 
@@ -419,7 +419,7 @@ void MultiScriptDialog::openInExternalEditor(const QString& editorPath)
 
   if(!openedFiles.isEmpty() && !QProcess::startDetached(editorPath, openedFiles))
   {
-    QMessageBox::warning(this, tr("Error"), tr("Failed to launch external editor"));
+    score::warning(this, tr("Error"), tr("Failed to launch external editor"));
   }
 #endif
 }

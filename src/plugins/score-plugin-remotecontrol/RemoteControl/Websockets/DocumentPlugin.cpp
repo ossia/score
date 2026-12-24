@@ -15,10 +15,12 @@
 #include <score/model/tree/TreeNodeSerialization.hpp>
 #include <score/serialization/VisitorCommon.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
+#include <core/presenter/CoreApplicationPlugin.hpp>
 
 #include <QBuffer>
 #include <QDebug>
@@ -173,6 +175,11 @@ bool isScriptable(const ::State::Address& addr)
   const auto& root = addr.path[0];
   return root == "controls" || root == "triggers" || root == "conditions";
 }
+
+QString portNotification()
+{
+  return QStringLiteral("remotecontrol.port");
+}
 }
 
 Receiver::Receiver(const score::DocumentContext& doc, quint16 port)
@@ -183,11 +190,31 @@ Receiver::Receiver(const score::DocumentContext& doc, quint16 port)
   {
     connect(
         &m_server, &QWebSocketServer::newConnection, this, &Receiver::onNewConnection);
+    score::dismissNotification(portNotification());
+  }
+  else if(!doc.app.settings<Settings::Model>().getEnabled())
+  {
+    // Nobody asked for it, and each document tries: not worth a notification
+    qWarning() << "Remote control: cannot listen on port" << port << ":"
+               << m_server.errorString();
   }
   else
   {
-    qWarning() << "Remote control: cannot listen on port" << port << ":"
-               << m_server.errorString();
+    // One document has the port at a time: another one open is a cause as well
+    score::notify(
+        {.id = portNotification(),
+         .title = tr("Remote control unavailable"),
+         .text = tr("This document cannot be controlled: port %1 cannot be opened (%2). "
+                    "Another document or application may be using it.")
+                     .arg(port)
+                     .arg(m_server.errorString()),
+         .actions = {{tr("Remote control settings"), [] {
+           if(auto core = score::GUIAppContext()
+                              .findGuiApplicationPlugin<score::CoreApplicationPlugin>())
+             core->openSettingsPage(
+                 QCoreApplication::translate("RemoteControl::Settings::Presenter", "Remote control"));
+         }}},
+         .kind = score::NotificationKind::Warning});
   }
 
   // The local device can be set after construction, or replaced

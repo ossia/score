@@ -56,7 +56,7 @@ void Clock::play(const TimeVal& t)
   }
   catch(const std::runtime_error& e)
   {
-    score::warning(qApp->activeWindow(), QObject::tr("Error !"), e.what());
+    score::warning(qApp->activeWindow(), QObject::tr("Cannot play"), e.what());
   }
 }
 

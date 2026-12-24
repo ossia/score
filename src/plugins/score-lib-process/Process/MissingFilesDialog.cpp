@@ -1,6 +1,7 @@
 #include <Process/MissingFilesDialog.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/MessageBox.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -11,7 +12,6 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTimer>
@@ -296,7 +296,7 @@ void MissingFilesDialog::finishSearch(FileIndex index, bool cancelled)
 
   if(found == 0 && !cancelled)
   {
-    QMessageBox::information(
+    score::information(
         this, tr("Nothing found"),
         tr("No file with a matching name was found under %1.").arg(m_searchRoot));
   }
@@ -349,7 +349,7 @@ void MissingFilesDialog::applyRelink()
     QString detail;
     for(const auto* e : report.with(FileAction::Failed))
       detail += e->note + '\n';
-    QMessageBox::warning(this, tr("Some files could not be relinked"), detail);
+    score::warning(this, tr("Some files could not be relinked"), detail);
   }
 
   m_resolutions.clear();

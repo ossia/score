@@ -180,6 +180,9 @@ SCORE_PLUGIN_DEVICEEXPLORER_EXPORT
 DeviceExplorerWidget*
 findDeviceExplorerWidgetInstance(const score::GUIApplicationContext& ctx) noexcept;
 
+//! Opens the panel of the devices
+SCORE_PLUGIN_DEVICEEXPLORER_EXPORT void showDeviceExplorer();
+
 //! Brings the device explorer panel to the front and reveals an address in it
 //! (DeviceExplorerWidget::reveal).
 SCORE_PLUGIN_DEVICEEXPLORER_EXPORT

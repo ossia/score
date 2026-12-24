@@ -1,6 +1,7 @@
 #include <Process/UnusedFilesDialog.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -180,9 +181,11 @@ void UnusedFilesDialog::run()
       if(!e.note.isEmpty())
         detail += e.storedPath + ": " + e.note + '\n';
 
-    QMessageBox::warning(
-        this, tr("Some files were left alone"),
-        tr("%1 file(s) were not removed:\n\n%2").arg(failed).arg(detail));
+    score::notify(
+        {.id = QStringLiteral("project.unused"),
+         .title = tr("Some files were left alone"),
+         .text = tr("%1 file(s) were not removed:\n\n%2").arg(failed).arg(detail),
+         .kind = score::NotificationKind::Error});
   }
 
   accept();
