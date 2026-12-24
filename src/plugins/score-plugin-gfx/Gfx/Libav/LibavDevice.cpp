@@ -26,6 +26,7 @@
 
 #include <wobjectimpl.h>
 
+#include <atomic>
 #include <mutex>
 
 extern "C" {
@@ -100,6 +101,32 @@ public:
   std::shared_ptr<Video::LibavStreamInput> stream;
   ossia::net::parameter_base* path_param{};
   std::mutex m_stream_mutex;
+  std::atomic_bool m_stop_requested{};
+
+  void reload(const std::string& path)
+  {
+    {
+      std::lock_guard lck{m_stream_mutex};
+      stream->stop();
+      if(!path.empty())
+      {
+        load_and_probe(resolvePath(path));
+        stream->start();
+      }
+    }
+    stop_if_requested();
+  }
+
+  // stop_execution() does not wait for a reload, which may wait for a network
+  // source: it leaves the stop to the thread that holds the stream
+  void stop_if_requested()
+  {
+    if(m_stop_requested.exchange(false))
+    {
+      std::lock_guard lck{m_stream_mutex};
+      stream->stop();
+    }
+  }
 
   // Stored so we can reload with the same options when the path changes at runtime
   ossia::hash_map<QString, QString> m_opts;
@@ -170,13 +197,21 @@ public:
       }
     }
 
-    std::lock_guard lck{m_stream_mutex};
-    stream->start();
+    {
+      std::lock_guard lck{m_stream_mutex};
+      stream->start();
+    }
+    stop_if_requested();
   }
   void stop_execution() override
   {
-    std::lock_guard lck{m_stream_mutex};
-    stream->stop();
+    m_stop_requested = true;
+    std::unique_lock lck{m_stream_mutex, std::try_to_lock};
+    if(lck.owns_lock())
+    {
+      m_stop_requested = false;
+      stream->stop();
+    }
   }
 
   void pre_tick(std::size_t buffer_size) override
@@ -236,17 +271,7 @@ public:
 
         param->add_callback([p](const ossia::value& v) {
           if(auto val = v.target<std::string>())
-          {
-            // Stop current stream and reload with the new path
-            std::lock_guard lck{p->m_stream_mutex};
-            p->stream->stop();
-
-            if(!val->empty())
-            {
-              p->load_and_probe(p->resolvePath(*val));
-              p->stream->start();
-            }
-          }
+            p->reload(*val);
         });
       }
       root.add_child(std::move(path_node));

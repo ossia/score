@@ -10,6 +10,8 @@
 
 #include <QFormLayout>
 
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 
 #include <avnd/concepts/generic.hpp>
@@ -56,14 +58,20 @@ public:
   void set_field_value(auto& f, const ossia::value& v)
   {
     std::vector<ossia::value> results;
+    uint64_t run{};
     {
       std::lock_guard lck{m_impl_mutex};
       oscr::from_ossia_value(f, v, f.value);
       if_possible(f.update(impl));
       results = process_on_input();
+      run = ++m_runs;
     }
     for(std::size_t i = 0; i < results.size(); i++)
+    {
+      if(m_runs.load() != run)
+        break;
       outputs[i]->set_value(std::move(results[i]));
+    }
   }
 
   void set_device(ossia::net::device_base& dev) override
@@ -121,6 +129,7 @@ public:
   bool update(ossia::net::node_base& node_base) override { return false; }
 
   std::mutex m_impl_mutex;
+  std::atomic<uint64_t> m_runs{};
   Node impl;
   std::vector<ossia::net::parameter_base*> inputs;
   std::vector<ossia::net::parameter_base*> outputs;
