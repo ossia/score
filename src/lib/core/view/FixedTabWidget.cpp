@@ -401,7 +401,7 @@ QAction* FixedTabWidget::addAction(QWidget* widg, const PanelStatus& v)
   btn->setShortcut(v.shortcut);
   btn->setIcon(v.icon);
 
-  score::setHelp(btn, v.prettyName);
+  btn->setToolTip(score::withShortcut(v.prettyName, v.shortcut));
   btn->setWhatsThis(widg->whatsThis());
   btn->setStatusTip(widg->statusTip());
 

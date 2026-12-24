@@ -146,6 +146,49 @@ Action::Action(
   updateTexts();
 }
 
+namespace
+{
+//! Where the first line of a tooltip ends: its name, the help comes under it
+qsizetype nameEnd(const QString& tip) noexcept
+{
+  const auto end = tip.indexOf('\n');
+  return end < 0 ? tip.size() : end;
+}
+
+//! The tooltip with the keys after its name, unless they are there already,
+//! alone or among others: "Select and Move (S, M)"
+QString withKeys(QString tip, const QKeySequence& keys)
+{
+  if(keys.isEmpty())
+    return tip;
+  const auto end = nameEnd(tip);
+  const QString name = tip.left(end);
+  if(const auto open = name.lastIndexOf(QStringLiteral(" (")); open >= 0 && name.endsWith(')'))
+  {
+    const auto shown = name.mid(open + 2, name.size() - open - 3).split(QStringLiteral(", "));
+    if(shown.contains(keys.toString(QKeySequence::NativeText))
+       || shown.contains(keys.toString(QKeySequence::PortableText)))
+      return tip;
+  }
+  return tip.replace(0, end, score::withShortcut(name, keys));
+}
+
+//! The tooltip without these keys after its name
+QString withoutKeys(QString tip, const QKeySequence& keys)
+{
+  if(keys.isEmpty())
+    return tip;
+  const auto end = nameEnd(tip);
+  for(auto format : {QKeySequence::NativeText, QKeySequence::PortableText})
+  {
+    const QString shown = QStringLiteral(" (%1)").arg(keys.toString(format));
+    if(QStringView{tip}.left(end).endsWith(shown))
+      return tip.remove(end - shown.size(), shown.size());
+  }
+  return tip;
+}
+}
+
 ActionKey Action::key() const
 {
   return m_key;
@@ -163,8 +206,12 @@ QKeySequence Action::shortcut()
 
 void Action::setShortcut(const QKeySequence& shortcut)
 {
+  const QKeySequence previous = m_impl->shortcut();
   m_current = shortcut;
   m_impl->setShortcut(shortcut);
+  const QString tip = m_impl->toolTip();
+  if(const QString name = withoutKeys(tip, previous); name != tip)
+    m_impl->setToolTip(name);
   updateTexts();
 }
 
@@ -177,11 +224,16 @@ void Action::updateTexts()
 {
   m_impl->setText(m_text);
 
+  const QKeySequence keys = m_impl->shortcut();
   QString clearText = m_text;
   clearText.remove('&');
-  clearText.append(QString(" (%1)").arg(m_impl->shortcut().toString()));
-  if(m_impl->toolTip().isEmpty())
-    m_impl->setToolTip(clearText);
+  clearText = score::withShortcut(clearText, keys);
+
+  // Never empty: without one of its own, Qt gives the action's text, which it
+  // then keeps following
+  const QString tip = m_impl->toolTip();
+  if(const QString shown = withKeys(tip, keys); shown != tip)
+    m_impl->setToolTip(shown);
   if(m_impl->whatsThis().isEmpty())
     m_impl->setWhatsThis(clearText);
   if(m_impl->statusTip().isEmpty())

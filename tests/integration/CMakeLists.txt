@@ -2584,6 +2584,12 @@ score_add_test(test_integration_panel_strips
   GUI
   PLUGINS score_plugin_deviceexplorer score_lib_device score_plugin_scenario score_lib_process)
 
+# The shortcuts in the tooltips of the actions
+score_add_test(test_integration_action_tooltips
+  SOURCES ActionTooltipsTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 # Timeline | Nodes in each document's header
 score_add_test(test_integration_document_view_selector
   SOURCES DocumentViewSelectorTest.cpp
