@@ -71,6 +71,11 @@ std::vector<Bus> buses(const score::DocumentContext& ctx);
 SCORE_PLUGIN_AUDIO_EXPORT
 std::pair<int, int> routableChannels();
 
+//! The inputs and outputs of the sound card that the engine has open, or will
+//! open when it is stopped.
+SCORE_PLUGIN_AUDIO_EXPORT
+std::pair<int, int> openChannels();
+
 //! Each of these is one undo step.
 SCORE_PLUGIN_AUDIO_EXPORT
 void changeBus(

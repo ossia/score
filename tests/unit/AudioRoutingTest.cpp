@@ -16,6 +16,7 @@
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
 #include <Audio/RoutingMatrix.hpp>
+#include <Audio/Settings/Model.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
@@ -176,6 +177,50 @@ TEST_CASE("The routing matrix routes buses", "[audio][routing]")
       m.click(D::ToCard, 0, 1);
       CHECK(out(0) == map{unrouted, unrouted});
       CHECK(model->columnCount() == 1);
+    }
+
+    SECTION("the channels the card does not have open are dimmed, and can be routed")
+    {
+      auto model = m.grid(D::ToCard)->model();
+      const auto dimmed = [&](int column) {
+        return model->headerData(column, Qt::Horizontal, Qt::ForegroundRole).isValid();
+      };
+      const auto shade = [&](int column) {
+        const auto g = m.grid(D::ToCard);
+        const auto img = g->viewport()->grab().toImage();
+        const auto c = QRectF(g->visualRect(model->index(0, column))).center();
+        const auto dpr = img.devicePixelRatio();
+        return img.pixel(int((c.x() + 6) * dpr), int((c.y() + 5) * dpr));
+      };
+      m.setBuses({{"a", {.outputs = {0, 3}}}});
+      m.resize(1000, 200);
+      m.show();
+      QCoreApplication::processEvents();
+      CHECK(!dimmed(3));
+      CHECK(shade(0) == shade(3));
+
+      m.setOpenChannels(2, 2);
+      CHECK(model->columnCount() == 4);
+      CHECK(!dimmed(1));
+      CHECK(dimmed(2));
+      CHECK(dimmed(3));
+      CHECK(shade(0) != shade(3));
+      CHECK(!m.grid(D::FromCard)
+                 ->model()
+                 ->headerData(1, Qt::Horizontal, Qt::ForegroundRole)
+                 .isValid());
+
+      m.clear(D::ToCard, 0);
+      m.click(D::ToCard, 0, 2);
+      CHECK(out(0) == map{2, 3});
+
+      m.setCardChannels(2, 64);
+      m.setOpenChannels(2, 12);
+      m.setFoldOpen(D::ToCard, 0, false);
+      CHECK(!dimmed(1)); // 9-16
+      CHECK(dimmed(2));
+      m.setOpenChannels(2, 0);
+      CHECK(dimmed(0));
     }
 
     SECTION("with the mouse and the keyboard")
@@ -619,6 +664,37 @@ TEST_CASE("The routing window follows the document", "[audio][routing][gui]")
     doc->commandStack().undo();
     doc->commandStack().undo();
     spin(50);
+
+    // The outputs asked for that the engine did not open are dimmed.
+    {
+      auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+      auto& set = ctx.settings<Audio::Settings::Model>();
+      auto dev = dctx.plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+      REQUIRE(dev);
+      const auto running = audio;
+      const int saved = set.getDefaultOut();
+      const auto dimmed = [&](int column) {
+        return matrix->grid(D::ToCard)
+            ->model()
+            ->headerData(column, Qt::Horizontal, Qt::ForegroundRole)
+            .isValid();
+      };
+      set.setDefaultOut(4);
+      audio = std::make_shared<OpenedEngine>(0, 2);
+      dev->reconnect();
+      spin(50);
+      CHECK(matrix->cardChannels(D::ToCard) == 4);
+      CHECK(!dimmed(1));
+      CHECK(dimmed(2));
+      audio = std::make_shared<OpenedEngine>(0, 4);
+      dev->reconnect();
+      spin(50);
+      CHECK(!dimmed(2));
+      set.setDefaultOut(saved);
+      audio = running;
+      dev->reconnect();
+      spin(50);
+    }
 
     // Delete on a channel of a bus is not for the whole bus.
     matrix->setUnfolded(1, true);

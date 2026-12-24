@@ -57,6 +57,8 @@ public:
 
   void setCardChannels(int inputs, int outputs);
   int cardChannels(Direction d) const noexcept;
+  //! How many of them the engine has open. The others can be routed, and are dimmed.
+  void setOpenChannels(int inputs, int outputs);
 
   void setBuses(std::vector<Bus> buses);
   const std::vector<Bus>& buses() const noexcept;
