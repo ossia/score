@@ -168,7 +168,7 @@ NodalIntervalView::NodalIntervalView(
 
     connect(item, &score::ZoomItem::recenter, this, [this] {
       m_autoCenter = false;
-  m_nodeToShow = nullptr;
+      m_nodeToShow = nullptr;
       recenter();
     });
     connect(item, &score::ZoomItem::rescale, this, &NodalIntervalView::rescale);
@@ -300,15 +300,22 @@ QPointF NodalIntervalView::viewportCenter() const
   // stays on the slot's edge once the view is past it. Vertically it is the
   // middle of the slot: scrolling the timeline up or down, or until the slot
   // is out of sight, must not move the nodes, nor the cables going to them.
+  const auto [lo, hi] = shownSpan();
+  return {(lo + hi) / 2., r.center().y()};
+}
+
+std::pair<double, double> NodalIntervalView::shownSpan() const
+{
+  const QRectF r = boundingRect();
   auto v = getView(*this);
   if(!v || r.isEmpty())
-    return r.center();
+    return {r.left(), r.right()};
 
   const double viewLeft = mapFromScene(v->mapToScene(0, 0)).x();
   const double viewRight = mapFromScene(v->mapToScene(v->width(), 0)).x();
-  const double lo = std::max(r.left(), std::min(viewLeft, viewRight));
-  const double hi = std::min(r.right(), std::max(viewLeft, viewRight));
-  return {std::clamp((lo + hi) / 2., r.left(), r.right()), r.center().y()};
+  return {
+      std::clamp(std::min(viewLeft, viewRight), r.left(), r.right()),
+      std::clamp(std::max(viewLeft, viewRight), r.left(), r.right())};
 }
 
 QPointF NodalIntervalView::pastePosition(QPointF scenePos) const
@@ -382,7 +389,10 @@ void NodalIntervalView::recenter()
   auto parentRect = boundingRect();
   auto childRect = enclosingRect();
 
-  double w_ratio = parentRect.width() / childRect.width();
+  // Only a part of a long slot is in sight
+  const auto [from, to] = shownSpan();
+  const double width = to > from ? to - from : parentRect.width();
+  double w_ratio = width / childRect.width();
   double h_ratio = parentRect.height() / childRect.height();
   double z = std::clamp(std::min(w_ratio, h_ratio), 0.01, 1.0);
   setZoom(z);
