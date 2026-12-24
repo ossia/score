@@ -1142,10 +1142,27 @@ void FbxParser::rebuild_scene()
       mc->dirty_index = 1;
       lst.push_back(ossia::mesh_component_ptr(std::move(mc)));
     }
+    // An FBX light shines along the -Y axis of its node and a camera looks
+    // along +X; ours both face -Z. Each has a node of its own, turned, so that
+    // what else is under the FBX node keeps its place.
+    const auto facing = [&](auto component, std::uint64_t kind, float x, float y) {
+      ossia::scene_transform turn;
+      turn.rotation[0] = x;
+      turn.rotation[1] = y;
+      turn.rotation[2] = 0.f;
+      turn.rotation[3] = float(M_SQRT1_2);
+      auto n = std::make_shared<ossia::scene_node>();
+      n->id.value = src.stable_id | (kind << 32);
+      n->name = src.name;
+      n->visible = true;
+      n->children = std::make_shared<std::vector<ossia::scene_payload>>(
+          std::vector<ossia::scene_payload>{turn, std::move(component)});
+      lst.push_back(ossia::scene_node_ptr(std::move(n)));
+    };
     if(src.light)
-      lst.push_back(ossia::light_component_ptr(src.light));
+      facing(ossia::light_component_ptr(src.light), 1, -float(M_SQRT1_2), 0.f);
     if(src.camera)
-      lst.push_back(ossia::camera_component_ptr(src.camera));
+      facing(ossia::camera_component_ptr(src.camera), 2, 0.f, -float(M_SQRT1_2));
   }
 
   // Wire children (parent_index references earlier entries).
