@@ -173,10 +173,15 @@ void DoubleSlider::createPopup(QPoint pos)
   // the edit is committed once, when the spin box is done (Enter, Escape or
   // focus loss, each of which may emit editingFinished more than once).
   QObject::connect(
-      w, &DoubleSpinboxWithEnter::editingFinished, this, [this, done = false]() mutable {
+      w, &DoubleSpinboxWithEnter::editingFinished, this,
+      [this, w, done = false]() mutable {
     if(done)
       return;
     done = true;
+    w->interpretText();
+    // A value that comes while it closes would start a change that nothing ends.
+    QObject::disconnect(
+        w, SignalUtils::QDoubleSpinBox_valueChanged_double(), this, nullptr);
     sliderReleased();
   });
   QObject::connect(
