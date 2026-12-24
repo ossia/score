@@ -26,6 +26,8 @@
 
 #include <wobjectimpl.h>
 
+#include <mutex>
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -97,6 +99,7 @@ class libav_input_protocol : public ossia::net::protocol_base
 public:
   std::shared_ptr<Video::LibavStreamInput> stream;
   ossia::net::parameter_base* path_param{};
+  std::mutex m_stream_mutex;
 
   // Stored so we can reload with the same options when the path changes at runtime
   ossia::hash_map<QString, QString> m_opts;
@@ -156,6 +159,7 @@ public:
         {
           if(!s->empty())
           {
+            std::lock_guard lck{m_stream_mutex};
             stream->stop();
             load_and_probe(resolvePath(*s));
           }
@@ -166,9 +170,14 @@ public:
       }
     }
 
+    std::lock_guard lck{m_stream_mutex};
     stream->start();
   }
-  void stop_execution() override { stream->stop(); }
+  void stop_execution() override
+  {
+    std::lock_guard lck{m_stream_mutex};
+    stream->stop();
+  }
 
   void pre_tick(std::size_t buffer_size) override
   {
@@ -229,6 +238,7 @@ public:
           if(auto val = v.target<std::string>())
           {
             // Stop current stream and reload with the new path
+            std::lock_guard lck{p->m_stream_mutex};
             p->stream->stop();
 
             if(!val->empty())
