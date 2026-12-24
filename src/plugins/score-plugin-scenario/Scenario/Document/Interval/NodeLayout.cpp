@@ -5,6 +5,7 @@
 #include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/LayeredLayout.hpp>
@@ -47,10 +48,10 @@ int displayedPortCount(const auto& ports)
       ports.begin(), ports.end(), [](auto* p) { return !p->displayHandledExplicitly; }));
 }
 
-const Process::ProcessModel* owningProcess(const QObject* obj, const IntervalModel& interval)
+const Process::ProcessModel* owningProcess(const QObject* obj, const IdentifiedObjectAbstract& parent)
 {
   for(; obj; obj = obj->parent())
-    if(obj->parent() == &interval)
+    if(obj->parent() == &parent)
       return qobject_cast<const Process::ProcessModel*>(obj);
   return nullptr;
 }
@@ -70,15 +71,23 @@ QRectF estimatedNodeBounds(const Process::ProcessModel& proc)
 }
 
 std::vector<NodePlacement> layoutNodes(
-    const IntervalModel& interval, std::vector<const Process::ProcessModel*> procs,
+    const IdentifiedObjectAbstract& parent, std::vector<const Process::ProcessModel*> procs,
     const score::DocumentContext& ctx, const NodeGeometry& geometry)
 {
   const bool subset = !procs.empty();
   if(subset)
-    std::erase_if(procs, [&](auto* p) { return !p || p->parent() != &interval; });
+    std::erase_if(procs, [&](auto* p) { return !p || p->parent() != &parent; });
   else
-    for(const auto& p : interval.processes)
-      procs.push_back(&p);
+  {
+    const auto addAll = [&](const auto& processes) {
+      for(const Process::ProcessModel& p : processes)
+        procs.push_back(&p);
+    };
+    if(auto itv = qobject_cast<const IntervalModel*>(&parent))
+      addAll(itv->processes);
+    else if(auto host = Process::asHost(&parent))
+      addAll(host->childProcesses());
+  }
   std::sort(procs.begin(), procs.end(), [](auto* a, auto* b) { return a->id() < b->id(); });
   procs.erase(std::unique(procs.begin(), procs.end()), procs.end());
   if(procs.empty())
@@ -122,7 +131,7 @@ std::vector<NodePlacement> layoutNodes(
         auto* inlet = cable->sink().try_find(ctx);
         if(!inlet)
           continue;
-        auto it = index.find(owningProcess(inlet, interval));
+        auto it = index.find(owningProcess(inlet, parent));
         if(it == index.end() || it->second == int(i))
           continue;
         const int to = it->second;
@@ -141,11 +150,11 @@ std::vector<NodePlacement> layoutNodes(
 }
 
 bool autoLayoutNodes(
-    const IntervalModel& interval, std::vector<const Process::ProcessModel*> nodes,
+    const IdentifiedObjectAbstract& parent, std::vector<const Process::ProcessModel*> nodes,
     const score::DocumentContext& ctx, const NodeGeometry& geometry)
 {
   std::vector<std::pair<const Process::ProcessModel*, QPointF>> positions;
-  for(const auto& p : layoutNodes(interval, std::move(nodes), ctx, geometry))
+  for(const auto& p : layoutNodes(parent, std::move(nodes), ctx, geometry))
     positions.emplace_back(p.process, p.position);
   auto cmd = std::make_unique<Process::SetNodePositions>(positions);
   if(!cmd->movesAnything())
