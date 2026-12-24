@@ -265,12 +265,18 @@ Document* DocumentBuilder::restoreDocument(
 
     return doc;
   }
-  catch(std::runtime_error& e)
+  catch(const std::exception& e)
   {
+    // The backups are in the binary format of the version that wrote them.
+    const auto name = restore.filePath;
     if(m_parentView)
-      score::warning(m_parentView, QObject::tr("Error"), e.what());
+      score::warning(
+          m_parentView, QObject::tr("Error"),
+          QObject::tr("%1 could not be restored (%2): another version of score may have "
+                      "saved it. What it had is kept in %3 and %4.")
+              .arg(name, QString::fromUtf8(e.what()), restore.docPath, restore.commandsPath));
     else
-      qDebug() << "Error while loading: " << e.what();
+      qDebug() << "Error while restoring" << name << ":" << e.what();
 
     if(!doclist.empty() && doclist.back() == doc)
       doclist.pop_back();

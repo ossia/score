@@ -42,9 +42,19 @@ void ScenarioDocumentFactory::load(
   std::allocator<ScenarioDocumentModel> alloc;
   auto res = alloc.allocate(1);
   ptr = res;
-  score::deserialize_dyn(vis, [&](auto&& deserializer) {
-    new(ptr) ScenarioDocumentModel(deserializer, ctx, parent);
-    return ptr;
-  });
+  try
+  {
+    score::deserialize_dyn(vis, [&](auto&& deserializer) {
+      new(ptr) ScenarioDocumentModel(deserializer, ctx, parent);
+      return ptr;
+    });
+  }
+  catch(...)
+  {
+    // The document would delete what does not exist.
+    ptr = nullptr;
+    alloc.deallocate(res, 1);
+    throw;
+  }
 }
 }

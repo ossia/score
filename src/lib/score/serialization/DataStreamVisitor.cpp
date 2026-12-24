@@ -54,10 +54,7 @@ void DataStreamWriter::checkDelimiter()
   m_stream >> val;
 
   if(val != int32_t(0xDEADBEEF))
-  {
-    SCORE_BREAKPOINT;
     throw std::runtime_error("Corrupt save file.");
-  }
 }
 
 QDataStream& operator<<(QDataStream& stream, const std::string& obj)
