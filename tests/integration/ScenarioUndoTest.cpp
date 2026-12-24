@@ -8,11 +8,17 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Process.hpp>
 
 #include <Process/ProcessList.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/SetProcessPosition.hpp>
+#include <Scenario/Commands/State/AddStateProcess.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
@@ -23,6 +29,9 @@
 #include <QPointF>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <optional>
+#include <vector>
 
 TEST_CASE("Adding a process to the base interval is undoable", "[integration][command][undo][gui]")
 {
@@ -57,5 +66,77 @@ TEST_CASE("Adding a process to the base interval is undoable", "[integration][co
     REQUIRE(stack.canRedo());
     stack.redo();
     CHECK(interval.processes.size() == initial + 1);
+  });
+}
+
+namespace
+{
+//! Three processes put in another order, undone and redone.
+template <typename Processes, typename Move>
+void checkReorder(score::CommandStack& stack, const Processes& processes, const Move& move)
+{
+  using Ids = std::vector<Id<Process::ProcessModel>>;
+  const auto order = [&] {
+    Ids ids;
+    for(auto& p : processes)
+      ids.push_back(p.id());
+    return ids;
+  };
+  const Ids before = order();
+  REQUIRE(before.size() == 3);
+  const auto a = before[0], b = before[1], c = before[2];
+
+  const auto check = [&](std::optional<Id<Process::ProcessModel>> next,
+                         Id<Process::ProcessModel> moved, const Ids& expected) {
+    move(next, moved);
+    CHECK(order() == expected);
+    stack.undo();
+    CHECK(order() == before);
+    stack.redo();
+    CHECK(order() == expected);
+    stack.undo();
+    CHECK(order() == before);
+  };
+  check(a, c, {c, a, b});
+  check(a, b, {b, a, c});
+  check(c, a, {b, a, c});
+  check(std::nullopt, a, {b, c, a});
+}
+}
+
+TEST_CASE(
+    "Undoing a change of the order of the processes puts them back",
+    "[integration][command][undo][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& stack = doc->commandStack();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& scenario = score::test::base_scenario(*doc);
+    const auto scenarioKey = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
+
+    SECTION("in an interval")
+    {
+      auto& interval
+          = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate())
+                .baseInterval();
+      while(interval.processes.size() < 3)
+        disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+            interval, scenarioKey, QString{}, QPointF{});
+      checkReorder(stack, interval.processes, [&](auto next, auto moved) {
+        disp.submit<Scenario::Command::PutProcessBefore>(interval, next, moved);
+      });
+    }
+
+    SECTION("in a state")
+    {
+      auto& state = scenario.state(scenario.startEvent().states().front());
+      for(int i = 0; i < 3; i++)
+        disp.submit<Scenario::Command::AddStateProcessToState>(state, scenarioKey);
+      checkReorder(stack, state.stateProcesses, [&](auto next, auto moved) {
+        disp.submit<Scenario::Command::PutStateProcessBefore>(state, next, moved);
+      });
+    }
   });
 }
