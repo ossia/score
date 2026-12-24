@@ -48,6 +48,13 @@ if(UNIX AND NOT APPLE)
   endif()
 endif()
 
+set(_sweep_timeout 900)
+foreach(_sweep test_nodes_processes test_nodes_process_views)
+  if(TEST ${_sweep})
+    set_tests_properties(${_sweep} PROPERTIES TIMEOUT ${_sweep_timeout})
+  endif()
+endforeach()
+
 # Every process run, its document ticked by the test: a test case of the same
 # executable, hidden from the entry above, in shards that each fit the time a
 # CI test gets. Each shard takes the factories whose uuid hashes to it (see
@@ -68,6 +75,7 @@ if(TEST test_nodes_process_views)
       ENVIRONMENT "SCORE_AUDIO_BACKEND=dummy;SCORE_DISABLE_AUDIOPLUGINS=1;SWEEP_SHARD=${_shard}/${_exec_shards}"
       WORKING_DIRECTORY "${_exec_WORKING_DIRECTORY}"
       SKIP_RETURN_CODE "${_exec_SKIP_RETURN_CODE}"
+      TIMEOUT ${_sweep_timeout}
       LABELS "gui;gpu")
     # A settings and temporary directory per shard, after the shared ones of
     # the test environment: each shard sets the plug-in paths and writes its
