@@ -13,6 +13,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
+#include <score/selection/SelectionStack.hpp>
 
 #include <wobjectimpl.h>
 
@@ -45,7 +46,42 @@ LayerPresenter::LayerPresenter(
 
   connect(
       view, &Process::LayerView::askContextMenu, this,
-      &Process::LayerPresenter::contextMenuRequested);
+      &Process::LayerPresenter::requestContextMenu);
+}
+
+void LayerPresenter::requestContextMenu(const QPoint& pos, const QPointF& scenePos)
+{
+  if(m_focus)
+  {
+    contextMenuRequested(pos, scenePos);
+    return;
+  }
+
+  m_context.context.focusDispatcher.focus(this);
+  QMetaObject::invokeMethod(
+      this,
+      [this, pos, scenePos] {
+    deselectOthers();
+    contextMenuRequested(pos, scenePos);
+      },
+      Qt::QueuedConnection);
+}
+
+void LayerPresenter::deselectOthers()
+{
+  const auto isIn = [](const QObject* object, const QObject* parent) {
+    while(object && object != parent)
+      object = object->parent();
+    return object != nullptr;
+  };
+
+  auto& stack = m_context.context.selectionStack;
+  Selection others;
+  for(const auto& object : stack.currentSelection())
+    if(object && !isIn(object, &m_process) && !isIn(&m_process, object))
+      others.append(object);
+  if(!others.empty())
+    stack.deselectObjects(others);
 }
 
 void LayerPresenter::handlePresetDrop(const QPointF&, const QMimeData& mime)

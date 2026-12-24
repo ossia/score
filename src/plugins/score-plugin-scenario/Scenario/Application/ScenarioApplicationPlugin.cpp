@@ -5,6 +5,7 @@
 #include "Menus/TransportActions.hpp"
 
 #include <Process/ApplicationPlugin.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/DocumentPlugin.hpp>
 #include <Process/Inspector/ProcessInspectorWidgetDelegateFactory.hpp>
@@ -381,6 +382,8 @@ void ScenarioApplicationPlugin::on_presenterFocused(Process::LayerPresenter* pre
   if(!pres)
     return;
 
+  // A node opens the menu of its layer itself
+  if(!qobject_cast<Process::NodeItem*>(pres->parent()))
   {
     // If a layer is right-clicked,
     // this is called and will create a context menu with slot & process
