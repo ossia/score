@@ -4,6 +4,7 @@
 
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <core/application/SafeQApplication.hpp>
 
@@ -16,6 +17,7 @@
 #include <QFileInfo>
 #include <QListView>
 #include <QMenu>
+#include <QTabWidget>
 #include <QTimer>
 
 #include <wobjectimpl.h>
@@ -149,6 +151,8 @@ MessagesPanelDelegate::MessagesPanelDelegate(const score::GUIApplicationContext&
     : score::PanelDelegate{ctx}
     , m_itemModel{new LogMessagesItemModel{this}}
     , m_widget{new VisibilityNotifying<QListView>}
+    , m_tabs{new QTabWidget}
+    , m_notifications{new VisibilityNotifying<QListWidget>}
 {
   qInstallMessageHandler(LogToMessagePanel);
   m_widget->setModel(m_itemModel);
@@ -168,7 +172,41 @@ MessagesPanelDelegate::MessagesPanelDelegate(const score::GUIApplicationContext&
     }
   });
 
+  m_notifications->setWordWrap(true);
+  m_notifications->setSelectionMode(QAbstractItemView::NoSelection);
+  m_notifications->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  score::setHelp(
+      m_notifications,
+      QObject::tr("The notifications since score started, the last one first"));
+  connect(
+      &Notifications::instance(), &Notifications::historyChanged, this,
+      &MessagesPanelDelegate::refreshNotifications);
+  connect(
+      m_notifications, &VisibilityNotifying<QListWidget>::visibilityChanged, this,
+      &MessagesPanelDelegate::refreshNotifications);
+
+  m_tabs->setDocumentMode(true);
+  m_tabs->addTab(m_widget, QObject::tr("Log"));
+  m_tabs->addTab(m_notifications, QObject::tr("Notifications"));
+
   g_messagesPanel = this;
+}
+
+void MessagesPanelDelegate::refreshNotifications()
+{
+  if(!m_notifications->isVisible())
+    return;
+  m_notifications->clear();
+  const auto& records = Notifications::instance().history();
+  for(auto it = records.rbegin(); it != records.rend(); ++it)
+  {
+    QString line = it->time.toString(QStringLiteral("HH:mm:ss  ")) + it->title;
+    if(it->count > 1)
+      line += QStringLiteral(" (%1×)").arg(it->count);
+    if(!it->text.isEmpty())
+      line += QChar('\n') + it->text;
+    m_notifications->addItem(line);
+  }
 }
 
 MessagesPanelDelegate::~MessagesPanelDelegate()
@@ -177,9 +215,9 @@ MessagesPanelDelegate::~MessagesPanelDelegate()
   qInstallMessageHandler(SafeQApplication::DebugOutput);
 }
 
-VisibilityNotifying<QListView>* MessagesPanelDelegate::widget()
+QWidget* MessagesPanelDelegate::widget()
 {
-  return m_widget;
+  return m_tabs;
 }
 
 const score::PanelStatus& MessagesPanelDelegate::defaultPanelStatus() const

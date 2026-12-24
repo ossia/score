@@ -3,12 +3,12 @@
 #include <score/plugins/panel/PanelDelegateFactory.hpp>
 
 #include <QListView>
+#include <QListWidget>
 #include <QWidget>
 
 #include <score_lib_base_export.h>
 #include <wobjectimpl.h>
-class QListWidget;
-class QListView;
+class QTabWidget;
 class QDockWidget;
 namespace score
 {
@@ -60,13 +60,19 @@ public:
   void push(const QString& str, const QColor& col);
   void qtLog(const std::string& str);
 
-  VisibilityNotifying<QListView>* widget() override;
+  QWidget* widget() override;
+  //! What score and its libraries print, a tab of the panel
+  VisibilityNotifying<QListView>* log() const noexcept { return m_widget; }
 
 private:
   const score::PanelStatus& defaultPanelStatus() const override;
 
   LogMessagesItemModel* m_itemModel{};
+  void refreshNotifications();
+
   VisibilityNotifying<QListView>* m_widget{};
+  QTabWidget* m_tabs{};
+  VisibilityNotifying<QListWidget>* m_notifications{};
 };
 
 class MessagesPanelDelegateFactory final : public score::PanelDelegateFactory

@@ -14,6 +14,8 @@
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/MarginLess.hpp>
+#include <score/widgets/MessageBox.hpp>
+#include <score/widgets/Notifications.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SingleLineEditorKeys.hpp>
 
@@ -24,6 +26,7 @@
 #include <core/presenter/Presenter.hpp>
 #include <core/view/FixedTabWidget.hpp>
 #include <core/view/HeaderBar.hpp>
+#include <core/view/NotificationStack.hpp>
 #include <core/view/Window.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -67,7 +70,10 @@
 W_OBJECT_IMPL(score::View)
 namespace score
 {
-View::~View() { }
+View::~View()
+{
+  Notifications::instance().clear();
+}
 
 static void
 setTitle(View& view, const score::Document* document, bool save_state) noexcept
@@ -1329,6 +1335,13 @@ void View::showRightPanel(QWidget* w)
   rightTabs->showTab(w);
 }
 
+void View::showPanel(QWidget* w)
+{
+  for(auto tabs : {leftTabs, rightTabs, bottomTabs})
+    if(tabs)
+      tabs->showTab(w);
+}
+
 void View::addTopToolbar(QToolBar* b)
 {
   b->setFloatable(false);
@@ -1431,6 +1444,8 @@ void View::showEvent(QShowEvent* e)
   QMainWindow::showEvent(e);
   if(headerBar)
     headerBar->windowCreated();
+  if(!m_notifications && m_splitter && score::interactiveSession())
+    m_notifications = new NotificationStack{*this, *m_splitter};
 }
 
 bool score::View::event(QEvent* event)
