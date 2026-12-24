@@ -1,0 +1,167 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",1
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",2
+		P: "FrontAxisSign", "int", "Integer", "",1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",100
+	}
+}
+Objects:  {
+	Geometry: 1000, "Geometry::Tri", "Mesh" {
+		Vertices: *9 {
+			a: 0,0,0,1,0,0,0,1,0
+		}
+		PolygonVertexIndex: *3 {
+			a: 0,1,-3
+		}
+	}
+	NodeAttribute: 3000, "NodeAttribute::Sun", "Light" {
+		Properties70:  {
+			P: "LightType", "enum", "", "",1
+		}
+		TypeFlags: "Light"
+	}
+	NodeAttribute: 3001, "NodeAttribute::Tilted", "Light" {
+		Properties70:  {
+			P: "LightType", "enum", "", "",1
+		}
+		TypeFlags: "Light"
+	}
+	NodeAttribute: 3002, "NodeAttribute::Cam", "Camera" {
+		TypeFlags: "Camera"
+	}
+	Model: 2000, "Model::Sun", "Light" {
+		Version: 232
+	}
+	Model: 2001, "Model::Tilted", "Light" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",90,0,0
+		}
+	}
+	Model: 2002, "Model::Cam", "Camera" {
+		Version: 232
+	}
+	Model: 2003, "Model::Lamp", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",1,2,3
+		}
+	}
+	NodeAttribute: 3003, "NodeAttribute::Swinging", "Light" {
+		Properties70:  {
+			P: "LightType", "enum", "", "",1
+		}
+		TypeFlags: "Light"
+	}
+	NodeAttribute: 3004, "NodeAttribute::SwingingCam", "Camera" {
+		TypeFlags: "Camera"
+	}
+	Model: 2004, "Model::Swinger", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
+		}
+	}
+	Model: 2005, "Model::Swinging", "Light" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",90,0,0
+		}
+	}
+	Model: 2006, "Model::SwingingCam", "Camera" {
+		Version: 232
+	}
+	AnimationStack: 4000, "AnimStack::Take 001", "" {
+		Properties70:  {
+			P: "LocalStop", "KTime", "Time", "",92372316000
+			P: "ReferenceStop", "KTime", "Time", "",92372316000
+		}
+	}
+	AnimationLayer: 5000, "AnimLayer::BaseLayer", "" {
+	}
+	AnimationCurveNode: 6000, "AnimCurveNode::T", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",0
+			P: "d|Y", "Number", "", "A",0
+			P: "d|Z", "Number", "", "A",0
+		}
+	}
+	AnimationCurve: 7000, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,92372316000
+		}
+		KeyValueFloat: *2 {
+			a: 0,4
+		}
+		KeyAttrFlags: *1 {
+			a: 4
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+	AnimationCurveNode: 6100, "AnimCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",0
+			P: "d|Y", "Number", "", "A",0
+			P: "d|Z", "Number", "", "A",0
+		}
+	}
+	AnimationCurve: 7100, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,92372316000
+		}
+		KeyValueFloat: *2 {
+			a: 0,90
+		}
+		KeyAttrFlags: *1 {
+			a: 4
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+}
+Connections:  {
+	C: "OO",2000,0
+	C: "OO",2001,0
+	C: "OO",2002,0
+	C: "OO",2003,2000
+	C: "OO",3000,2000
+	C: "OO",3001,2001
+	C: "OO",3002,2002
+	C: "OO",1000,2003
+	C: "OO",2004,0
+	C: "OO",2005,2004
+	C: "OO",2006,2004
+	C: "OO",3003,2005
+	C: "OO",3004,2006
+	C: "OO",5000,4000
+	C: "OO",6000,5000
+	C: "OO",6100,5000
+	C: "OP",6000,2004, "Lcl Translation"
+	C: "OP",7000,6000, "d|X"
+	C: "OP",6100,2004, "Lcl Rotation"
+	C: "OP",7100,6100, "d|Y"
+}
