@@ -258,8 +258,6 @@ TEST_CASE("multi-window measured response replaces the 2.2 encode", "[gfx][windo
 TEST_CASE("multi-window blend and response on an sRGB swap chain", "[gfx][window][multiwindow][photometric]")
 {
   const auto api = GENERATE(from_range(platform_backends()));
-  if(api == score::gfx::OpenGL)
-    SKIP("the surface is not requested as sRGB");
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
   writeMap(dir.filePath("half.pfm"), 8, 8, {0.5f});
@@ -267,11 +265,12 @@ TEST_CASE("multi-window blend and response on an sRGB swap chain", "[gfx][window
 
   auto m = undithered();
   Frame whole, half, response;
-  bool ok[3]{};
+  bool ok[3]{}, encodes{};
   auto o = runRig(
       api, m,
       [&](MultiWindowRig& rig, Outcome&) {
     ok[0] = grab(rig, whole);
+    encodes = rig.node->encodesSrgb(rig.node->windowOutputs()[0]);
     auto maps = m.maps;
     maps.alpha = dir.filePath("half.pfm");
     setMaps(rig, 0, maps);
@@ -288,8 +287,10 @@ TEST_CASE("multi-window blend and response on an sRGB swap chain", "[gfx][window
   INFO("backend: " << o.backend);
   for(bool b : ok)
     REQUIRE(b);
-  auto light = [](int code) {
+  auto light = [&](int code) {
     const double v = code / 255.;
+    if(!encodes)
+      return lin(v);
     return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
   };
   for(double x : {0.25, 0.5, 0.75})
@@ -301,7 +302,8 @@ TEST_CASE("multi-window blend and response on an sRGB swap chain", "[gfx][window
         == Catch::Approx(0.5 * light(whole.at(x, 0.5)[0])).margin(0.008));
     // The projector gets the codes of the response, not an encoding of them.
     const double r = (std::floor(x * 128) + 0.5) / 128.;
-    CHECK(std::abs(response.at(x, 0.5)[0] - u8(std::pow(0.5 * r, 1. / 1.8))) <= 3);
+    const double canvas = encodes ? r : lin(r);
+    CHECK(std::abs(response.at(x, 0.5)[0] - u8(std::pow(0.5 * canvas, 1. / 1.8))) <= 3);
   }
 }
 

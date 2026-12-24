@@ -12,6 +12,8 @@
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <QFile>
+#include <QGenericMatrix>
+#include <QQuaternion>
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
@@ -19,6 +21,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <cmath>
+#include <limits>
 #include <random>
 #include <set>
 
@@ -507,4 +510,549 @@ TEST_CASE("multi-window Auto sampling keeps a corner warp linear", "[gfx][window
   const double sd = std::sqrt(std::max(0., sum2 / n - mean * mean));
   INFO("mean " << mean << " sd " << sd);
   CHECK(sd > 20.);
+}
+
+TEST_CASE("multi-window equirectangular canvas orientation", "[gfx][window][multiwindow][canvas]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  auto m = single();
+  m.windowSize = {128, 64};
+  Frame plain, yawed, ignored;
+  bool ok1{}, ok2{}, ok3{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    ok1 = grab(rig, plain);
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {0.f, 90.f, 0.f}});
+    ok2 = grab(rig, yawed);
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::None, {0.f, 90.f, 0.f}});
+    ok3 = grab(rig, ignored);
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  REQUIRE(ok3);
+  // Yaw +90 turns -Z towards -X: the output at longitude u shows u - 0.25.
+  for(double fx : {0.125, 0.375, 0.5, 0.625, 0.875})
+  {
+    const double want = std::fmod(fx - 0.25 + 1.0, 1.0);
+    INFO("fx " << fx);
+    CHECK(std::abs(plain.at(fx, 0.5)[0] - u8(fx)) <= 3);
+    CHECK(std::abs(yawed.at(fx, 0.5)[0] - u8(want)) <= 3);
+    CHECK(std::abs(ignored.at(fx, 0.5)[0] - u8(fx)) <= 3);
+  }
+}
+
+TEST_CASE("multi-window equirectangular canvas pitch looks up", "[gfx][window][multiwindow][canvas]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  auto m = single();
+  m.windowSize = {128, 64};
+  Frame up, down;
+  bool ok1{}, ok2{};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {45.f, 0.f, 0.f}});
+    ok1 = grab(rig, up);
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {-45.f, 0.f, 0.f}});
+    ok2 = grab(rig, down);
+      },
+      QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-y.fs"));
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  // Straight ahead (-Z, horizon) shows latitude +45 or -45: green 0.75 or 0.25.
+  const int g1 = up.at(0.5, 0.5)[1];
+  const int g2 = down.at(0.5, 0.5)[1];
+  INFO("up " << g1 << " down " << g2);
+  CHECK(std::abs(g1 - u8(0.75)) <= 4);
+  CHECK(std::abs(g2 - u8(0.25)) <= 4);
+}
+
+TEST_CASE("multi-window points map: the canvas is looked up from the viewer position", "[gfx][window][multiwindow][canvas][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("wall.points.pfm");
+  constexpr int W = 128, H = 64;
+  {
+    score::gfx::FloatImage img;
+    img.width = W;
+    img.height = H;
+    img.channels = 3;
+    img.data.resize(std::size_t(W) * H * 3);
+    for(int y = 0; y < H; y++)
+      for(int x = 0; x < W; x++)
+      {
+        float* p = img.row(y) + x * 3;
+        p[0] = (x + 0.5f) / W * 4.f - 2.f;
+        p[1] = 1.f - (y + 0.5f) / H * 2.f;
+        p[2] = -2.f;
+      }
+    REQUIRE(score::gfx::writePFM(path, img));
+  }
+  auto m = single();
+  m.windowSize = {W, H};
+  m.maps.points = path;
+  Frame atOrigin, moved, noProjection;
+  bool ok1{}, ok2{}, ok3{}, mips{}, mipsAfter{true};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {}, {0.f, 0.f, 0.f}});
+    ok1 = grab(rig, atOrigin);
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {}, {1.f, 0.f, 0.f}});
+    ok2 = grab(rig, moved);
+    auto canvasMips = [&] {
+      return rig.node->offscreenTarget().texture->flags().testFlag(QRhiTexture::MipMapped);
+    };
+    mips = canvasMips();
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::None, {}, {1.f, 0.f, 0.f}});
+    ok3 = grab(rig, noProjection);
+    mipsAfter = canvasMips();
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  REQUIRE(ok3);
+  CHECK(mips);
+  CHECK_FALSE(mipsAfter);
+  auto expected = [](float X, float vx) {
+    return float(std::atan2(X - vx, 2.f) / (2. * M_PI) + 0.5);
+  };
+  for(int x : {8, 40, 64, 90, 120})
+  {
+    const float X = (x + 0.5f) / W * 4.f - 2.f;
+    INFO("x " << x);
+    CHECK(std::abs(atOrigin.px(x, H / 2)[0] - u8(expected(X, 0.f))) <= 3);
+    CHECK(std::abs(moved.px(x, H / 2)[0] - u8(expected(X, 1.f))) <= 3);
+    CHECK(std::abs(noProjection.px(x, H / 2)[0] - u8((x + 0.5f) / W)) <= 3);
+  }
+}
+
+namespace
+{
+//! W x H texels, u = fract((x + 0.5) / W + 0.5), v = (y + 0.5) / H: the
+//! equirectangular seam lies between texels W / 2 - 1 and W / 2.
+void writeSeamWarp(const QString& base, int W, int H)
+{
+  score::gfx::FloatImage uv;
+  uv.width = W;
+  uv.height = H;
+  uv.channels = 3;
+  uv.data.resize(std::size_t(W) * H * 3);
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      float* p = uv.row(y) + x * 3;
+      const float u = (x + 0.5f) / W + 0.5f;
+      p[0] = u - std::floor(u);
+      p[1] = (y + 0.5f) / H;
+      p[2] = 0.f;
+    }
+  REQUIRE(score::gfx::writePFM(base + ".xyz.pfm", uv));
+}
+
+void writePointsMap(
+    const QString& path, int W, int H, const std::function<bool(int, int)>& valid = {})
+{
+  score::gfx::FloatImage img;
+  img.width = W;
+  img.height = H;
+  img.channels = 3;
+  img.data.resize(std::size_t(W) * H * 3);
+  score::gfx::FloatImage mask;
+  mask.width = W;
+  mask.height = H;
+  mask.channels = 1;
+  mask.data.resize(std::size_t(W) * H);
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      float* p = img.row(y) + x * 3;
+      p[0] = (x + 0.5f) / W * 4.f - 2.f;
+      p[1] = 1.f - (y + 0.5f) / H * 2.f;
+      p[2] = -2.f;
+      mask.row(y)[x] = !valid || valid(x, y) ? 1.f : 0.f;
+    }
+  REQUIRE(score::gfx::writePFM(path, img));
+  if(valid)
+    REQUIRE(score::gfx::writePFM(score::gfx::validMapPath(path), mask));
+}
+}
+
+TEST_CASE("multi-window points map stays sharp along its mask", "[gfx][window][multiwindow][canvas][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool nan = GENERATE(false, true);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  constexpr int W = 128, H = 64;
+  const QString path = dir.filePath("wall.points.pfm");
+  // Valid up to the pixels 62 and 32, in the middle of a 2x2 quad. All of it is
+  // seen at u > 0.55, where the canvas is white.
+  score::gfx::FloatImage img, mask;
+  img.width = mask.width = W;
+  img.height = mask.height = H;
+  img.channels = 3;
+  mask.channels = 1;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const bool ok = x <= 62 && y <= 32;
+      const float bad = std::numeric_limits<float>::quiet_NaN();
+      if(ok || !nan)
+        img.data.insert(img.data.end(), {2.f + 2.f * x / W, 1.f - 2.f * y / H, -2.f});
+      else
+        img.data.insert(img.data.end(), {bad, bad, bad});
+      mask.data.push_back(ok ? 1.f : 0.f);
+    }
+  REQUIRE(score::gfx::writePFM(path, img));
+  if(!nan)
+    REQUIRE(score::gfx::writePFM(score::gfx::validMapPath(path), mask));
+  const auto shader = writeShader(
+      dir.filePath("step.fs"), "vec4(vec3(step(0.55, isf_FragNormCoord.x)), 1.0)");
+
+  auto m = single();
+  m.windowSize = {W, H};
+  m.maps.points = path;
+  m.quality.dither = Gfx::OutputDither::Off;
+  Frame f;
+  bool ok{};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok = grab(rig, f);
+      },
+      shader);
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend << ", NaN " << nan);
+  REQUIRE(ok);
+  int grey = 0, lit = 0;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const int v = f.top(x, y)[0];
+      if(x <= 62 && y <= 32)
+        grey += v < 252;
+      else
+        lit += v > 0;
+    }
+  CHECK(grey == 0);
+  CHECK(lit == 0);
+}
+
+TEST_CASE("multi-window warp map across the equirectangular seam", "[gfx][window][multiwindow][canvas][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto interp = GENERATE(Gfx::WarpInterpolation::Bilinear, Gfx::WarpInterpolation::Bicubic);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  writeSeamWarp(dir.filePath("seam"), 16, 8);
+  auto m = single();
+  m.maps.warp = dir.filePath("seam.xyz.pfm");
+  m.quality.warpInterpolation = interp;
+  m.quality.sampling = Gfx::OutputSampling::Linear;
+  Frame f;
+  bool ok{};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok = grab(rig, f);
+      },
+      QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-periodic-x.fs"));
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend << ", bicubic " << (interp == Gfx::WarpInterpolation::Bicubic));
+  REQUIRE(ok);
+  // Between the texel centres either side of the seam the warp reads u = 0.97
+  // .. 1.03, where the content is bright: blending 0.97 with 0.03 as numbers
+  // would go through u = 0.5, its darkest point.
+  int darkest = 255;
+  for(int x = f.width / 2 - f.width / 16; x <= f.width / 2 + f.width / 16; x++)
+    darkest = std::min(darkest, f.px(x, f.height / 2)[0]);
+  INFO("darkest red at the seam " << darkest);
+  CHECK(darkest > 230);
+}
+
+TEST_CASE("multi-window warp map past the source rectangle of an equirectangular canvas", "[gfx][window][multiwindow][canvas][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // In the units of the right half of the canvas: from u = 0.35 to 0.65 of it,
+  // and across its seam from 0.9 to 1.1. The second as angles come, on one turn.
+  constexpr int W = 32, H = 16;
+  auto write = [&](const QString& base, float u0, float u1) {
+    score::gfx::FloatImage uv;
+    uv.width = W;
+    uv.height = H;
+    uv.channels = 3;
+    for(int y = 0; y < H; y++)
+      for(int x = 0; x < W; x++)
+      {
+        const float u = u0 + (u1 - u0) * (x + 0.5f) / W;
+        uv.data.insert(
+            uv.data.end(), {((u > 1.f ? u - 1.f : u) - 0.5f) / 0.5f, (y + 0.5f) / H, 0.f});
+      }
+    REQUIRE(score::gfx::writePFM(base + ".xyz.pfm", uv));
+  };
+  write(dir.filePath("left"), 0.35f, 0.65f);
+  write(dir.filePath("seam"), 0.9f, 1.1f);
+  const auto interp = GENERATE(Gfx::WarpInterpolation::Bilinear, Gfx::WarpInterpolation::Bicubic);
+  auto m = single();
+  m.sourceRect = {0.5, 0., 0.5, 1.};
+  m.maps.warp = dir.filePath("left.xyz.pfm");
+  m.quality.warpInterpolation = interp;
+  m.quality.dither = Gfx::OutputDither::Off;
+  Frame left, seam;
+  bool ok1{}, ok2{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok1 = grab(rig, left);
+    auto maps = m.maps;
+    maps.warp = dir.filePath("seam.xyz.pfm");
+    setMaps(rig, 0, maps);
+    ok2 = grab(rig, seam);
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  for(int x : {10, 40, 60, 68, 90, 118})
+  {
+    const double f = (x + 0.5) / 128.;
+    INFO("x " << x);
+    CHECK(std::abs(left.px(x, 32)[0] - u8(0.35 + 0.3 * f)) <= 3);
+    const double u = 0.9 + 0.2 * f;
+    CHECK(std::abs(seam.px(x, 32)[0] - u8(u - std::floor(u))) <= 3);
+  }
+}
+
+TEST_CASE("multi-window warp map with a mask over the middle of an equirectangular canvas", "[gfx][window][multiwindow][canvas][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // Either side of straight ahead, with invalid texels written as u = 0.
+  constexpr int W = 16, H = 8;
+  score::gfx::FloatImage uv, valid;
+  uv.width = valid.width = W;
+  uv.height = valid.height = H;
+  uv.channels = 3;
+  valid.channels = 1;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const bool ok = x >= 6 && y >= 3;
+      uv.data.insert(
+          uv.data.end(),
+          {ok ? ((x + y) % 2 ? 0.499f : 0.501f) : 0.f, ok ? 0.5f : 0.f, 0.f});
+      valid.data.push_back(ok ? 1.f : 0.f);
+    }
+  REQUIRE(score::gfx::writePFM(dir.filePath("mask.xyz.pfm"), uv));
+  REQUIRE(score::gfx::writePFM(dir.filePath("mask.valid.pfm"), valid));
+  auto m = single();
+  m.maps.warp = dir.filePath("mask.xyz.pfm");
+  m.quality.dither = Gfx::OutputDither::Off;
+  m.quality.sampling = Gfx::OutputSampling::Linear;
+  Frame f;
+  bool ok{};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok = grab(rig, f);
+      });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  int lit = 0, wrong = 0;
+  for(int y = 0; y < f.height; y++)
+    for(int x = 0; x < f.width; x++)
+      if(const auto p = f.px(x, y); p[0] + p[1] + p[2] > 0)
+      {
+        lit++;
+        wrong += std::abs(p[0] - 128) > 3;
+      }
+  CHECK(lit > 1000);
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("multi-window equirectangular canvas wraps across its seam", "[gfx][window][multiwindow][canvas]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  auto m = single();
+  m.windowSize = {128, 64};
+  m.quality.sampling = Gfx::OutputSampling::Mipmapped;
+  Frame f;
+  bool ok{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout(
+        {Gfx::CanvasProjection::Equirectangular, {0.f, 180.f + 360.f / 256.f, 0.f}});
+    ok = grab(rig, f);
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  // Yaw 180 and half a pixel puts the canvas's right edge (red 1) and left edge
+  // (red 0) on either side of the centre of pixel 64; its footprint takes both.
+  const int y = f.height / 2;
+  CHECK(f.px(f.width / 2 - 8, y)[0] > 200);
+  CHECK(f.px(f.width / 2 + 8, y)[0] < 55);
+  bool blended = false;
+  for(int x = f.width / 2 - 3; x <= f.width / 2 + 3; x++)
+  {
+    const int r = f.px(x, y)[0];
+    UNSCOPED_INFO("x " << x << " red " << r);
+    blended = blended || (r > 60 && r < 195);
+  }
+  CHECK(blended);
+}
+
+TEST_CASE("multi-window equirectangular orientation: pitch, yaw and roll together", "[gfx][window][multiwindow][canvas]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  auto m = single();
+  m.windowSize = {128, 64};
+  const std::array<float, 3> euler{20.f, 35.f, -15.f};
+  Frame u, v;
+  bool ok1{}, ok2{};
+  auto layout = Gfx::CanvasLayout{Gfx::CanvasProjection::Equirectangular, euler};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout(layout);
+    ok1 = grab(rig, u);
+  });
+  auto o2 = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout(layout);
+    ok2 = grab(rig, v);
+      },
+      QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-y.fs"));
+  if(o.skipped || o2.skipped)
+    SKIP(o.backend << ": " << o.skipReason << o2.skipReason);
+  REQUIRE(o.error.empty());
+  REQUIRE(o2.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  const QMatrix3x3 R
+      = QQuaternion::fromEulerAngles(euler[0], euler[1], euler[2]).toRotationMatrix();
+  int checked = 0;
+  for(int py = 8; py < u.height; py += 16)
+    for(int px = 8; px < u.width; px += 16)
+    {
+      const double fx = (px + 0.5) / u.width, fy = (py + 0.5) / u.height;
+      const double lon = (fx - 0.5) * 2. * M_PI, lat = (0.5 - fy) * M_PI;
+      const double d[3]{std::sin(lon) * std::cos(lat), std::sin(lat), -std::cos(lon) * std::cos(lat)};
+      double r[3];
+      for(int k = 0; k < 3; k++)
+        r[k] = R(k, 0) * d[0] + R(k, 1) * d[1] + R(k, 2) * d[2];
+      const double cu = std::atan2(r[0], -r[2]) / (2. * M_PI) + 0.5;
+      const double cv = 0.5 - std::asin(std::clamp(r[1], -1., 1.)) / M_PI;
+      if(cu < 0.05 || cu > 0.95)
+        continue;
+      INFO("pixel " << px << "," << py << " expects u " << cu << " v " << cv);
+      CHECK(std::abs(u.top(px, py)[0] - u8(cu)) <= 6);
+      CHECK(std::abs(v.top(px, py)[1] - u8(1. - cv)) <= 6);
+      checked++;
+    }
+  CHECK(checked > 16);
+}
+
+TEST_CASE("multi-window points map overrides the warp map, which is neither sampled nor baked", "[gfx][window][multiwindow][canvas][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  constexpr int W = 128, H = 64;
+  writePointsMap(dir.filePath("wall.points.pfm"), W, H, [](int x, int) { return x < 96; });
+  writeSeamWarp(dir.filePath("seam"), 16, 8);
+  auto m = single();
+  m.windowSize = {W, H};
+  m.maps.points = dir.filePath("wall.points.pfm");
+  Frame pointsOnly, both;
+  bool ok1{}, ok2{}, bake{true};
+  int sampling{-1}, plainSampling{-1};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    plainSampling = rig.node->effectiveQuality(rig.node->windowOutputs()[0]).sampling;
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok1 = grab(rig, pointsOnly);
+    sampling = rig.node->effectiveQuality(rig.node->windowOutputs()[0]).sampling;
+    auto maps = m.maps;
+    maps.warp = dir.filePath("seam.xyz.pfm");
+    setMaps(rig, 0, maps);
+    ok2 = grab(rig, both);
+    bake = rig.node->rendererState(0).bakeTarget;
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  CHECK_FALSE(bake);
+  CHECK(plainSampling == 0);
+  CHECK(sampling == 2);
+  int diff = 0;
+  for(int x = 0; x < W; x += 4)
+    diff = std::max(diff, std::abs(pointsOnly.px(x, H / 2)[0] - both.px(x, H / 2)[0]));
+  CHECK(diff <= 3);
+  // The .valid.pfm next to the points masks the right quarter.
+  CHECK(pointsOnly.px(110, H / 2)[0] <= 2);
+  CHECK(pointsOnly.px(110, H / 2)[1] <= 2);
+}
+
+TEST_CASE("multi-window points map with an orientation, at a latitude", "[gfx][window][multiwindow][canvas][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  constexpr int W = 128, H = 64;
+  writePointsMap(dir.filePath("wall.points.pfm"), W, H);
+  auto m = single();
+  m.windowSize = {W, H};
+  m.maps.points = dir.filePath("wall.points.pfm");
+  Frame f;
+  bool ok{};
+  const std::array<float, 3> euler{0.f, 30.f, 0.f};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, euler});
+    ok = grab(rig, f);
+      },
+      QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-y.fs"));
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  // A yaw keeps latitudes: point (X, Y, -2) is at asin(Y / |p|) above the horizon.
+  for(int y : {6, 20, 44, 58})
+  {
+    const double X = 0.5 / W * 4. + 64. / W * 4. - 2., Y = 1. - (y + 0.5) / H * 2.;
+    const double lat = std::asin(Y / std::sqrt(X * X + Y * Y + 4.));
+    INFO("row " << y << " latitude " << lat);
+    CHECK(std::abs(f.top(64, y)[1] - u8(0.5 + lat / M_PI)) <= 4);
+  }
 }
