@@ -14,7 +14,12 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <QFile>
+#include <QTemporaryDir>
+
+#include <algorithm>
 #include <string>
+#include <vector>
 
 using namespace score::test::gfx;
 
@@ -399,4 +404,190 @@ TEST_CASE(
   CHECK(std::abs(g1 - 191) <= 2);
   // The writer's last frames, not one per frame.
   CHECK(r0 <= 4);
+}
+
+// A history a RUN_ONCE shader keeps, `counter = counter_prev + 1`: it counts the
+// frames the shader was drawn in. In the others `counter_prev` stays the last
+// result: with the two exchanged there as well, it was the one before after an
+// odd number of them.
+namespace
+{
+struct History
+{
+  const char* name;
+  const char* header;
+  const char* body;
+  int outlet;     //!< of the picture: a storage image has one too, before it
+  int runs;       //!< frames it is drawn in when it starts again
+};
+
+constexpr auto kRasterHeader = R"_(
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [], "VERTEX_OUTPUTS": [], "FRAGMENT_INPUTS": [],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "OUTPUTS": [ { "NAME": "color", "TYPE": "color", "FORMAT": "rgba8", "WIDTH": 16, "HEIGHT": 16 } ],
+  "PIPELINE_STATE": { "DEPTH_TEST": false, "DEPTH_WRITE": false, "CULL_MODE": "none",
+                      "VERTEX_COUNT": 3, "TOPOLOGY": "triangles" },
+)_";
+constexpr auto kLevel = R"_({ "NAME": "level", "TYPE": "float", "DEFAULT": 0.25, "MIN": 0.0, "MAX": 1.0 })_";
+constexpr auto kBuffer = R"_({ "NAME": "counter", "TYPE": "storage", "ACCESS": "read_write", "PERSISTENT": true,
+    "VISIBILITY": "fragment", "LAYOUT": [ { "NAME": "value", "TYPE": "float" } ] })_";
+constexpr auto kImage = R"_({ "NAME": "counter", "TYPE": "image", "ACCESS": "read_write", "PERSISTENT": true, "FORMAT": "r32f" })_";
+constexpr auto kManual = R"_("EXECUTION_MODEL": { "TYPE": "MANUAL", "COUNT": "3" },)_";
+constexpr auto kComputeHeader = R"_(
+  "MODE": "COMPUTE_SHADER",
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "2D_IMAGE", "TARGET": "color" } } ],
+)_";
+constexpr auto kColor = R"_({ "NAME": "color", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8", "WIDTH": "16", "HEIGHT": "16" })_";
+
+constexpr auto kDrawBuffer = R"_(
+  float next = counter_prev.value + 1.0;
+  counter.value = next;
+  isf_FragColor = vec4(next / 255.0, level, 0.0, 1.0);
+)_";
+constexpr auto kDrawImage = R"_(
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float next = imageLoad(counter_prev, p).r + 1.0;
+  imageStore(counter, p, vec4(next));
+  isf_FragColor = vec4(next / 255.0, level, 0.0, 1.0);
+)_";
+constexpr auto kDispatchBuffer = R"_(
+  float next = counter_prev.value + 1.0;
+  counter.value = next;
+  imageStore(color, ivec2(gl_GlobalInvocationID.xy), vec4(next / 255.0, level, 0.0, 1.0));
+)_";
+
+QString historyShader(const QTemporaryDir& dir, const History& h, const char* suffix)
+{
+  const QString path = dir.filePath(QString::fromLatin1(h.name) + suffix);
+  QFile f{path};
+  if(f.open(QIODevice::WriteOnly))
+    f.write(QByteArray{"/*{ \"ISFVSN\": \"2.0\", \"RUN_ONCE\": true,"} + h.header
+            + "}*/\nvoid main()\n{" + h.body + "}\n");
+  return path;
+}
+}
+
+TEST_CASE(
+    "the history of a RUN_ONCE shader advances in the frames it is drawn in only",
+    "[gfx][raw_raster][csf][isf][run_once][persistent]")
+{
+  const auto be = GENERATE(from_range(platform_backends()));
+  const auto kind = GENERATE(0, 1, 2, 3, 4, 5);
+  const int idle = GENERATE(1, 2, 3, 4);
+  const int cables = GENERATE(1, 2);
+  // A fragment shader of a single pass is drawn once for each cable, and its
+  // history advances with each: this counts its frames.
+  if(kind == 5 && cables == 2)
+    return;
+
+  const std::string inputs = std::string{"\"INPUTS\": [ "};
+  const std::string buffer = kRasterHeader + inputs + kBuffer + ", " + kLevel + " ]";
+  const std::string manual
+      = std::string{kRasterHeader} + kManual + inputs + kBuffer + ", " + kLevel + " ]";
+  const std::string image = kRasterHeader + inputs + kImage + ", " + kLevel + " ]";
+  const std::string aux = std::string{kRasterHeader}
+                          + R"_("AUXILIARY": [ { "NAME": "counter", "ACCESS": "read_write",
+      "PERSISTENT": true, "LAYOUT": [ { "NAME": "value", "TYPE": "float" } ] } ],)_"
+                          + inputs + kLevel + " ]";
+  const std::string compute = std::string{kComputeHeader} + "\"RESOURCES\": [ " + kBuffer
+                              + ", " + kLevel + ", " + kColor + " ]";
+  const std::string fragment = inputs + kBuffer + ", " + kLevel + " ]";
+  const History histories[]{
+      {"raster-buffer", buffer.c_str(), kDrawBuffer, 0, 2},
+      {"raster-buffer-manual", manual.c_str(), kDrawBuffer, 0, 2},
+      {"raster-image", image.c_str(), kDrawImage, 1, 2},
+      {"raster-auxiliary", aux.c_str(), kDrawBuffer, 0, 2},
+      {"compute-buffer", compute.c_str(), kDispatchBuffer, 0, 2},
+      {"fragment-buffer", fragment.c_str(), kDrawBuffer, 0, 3},
+  };
+  const History& h = histories[kind];
+  CAPTURE(backend_name(be), h.name, idle, cables);
+
+  bool skipped{};
+  std::string err;
+  std::vector<int> counts, drawn;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    GfxPipeline p;
+    int writer = -1;
+    if(kind <= 3)
+    {
+      const QString vs = dir.filePath("history.vs");
+      QFile::copy(fixture(QStringLiteral("syn-run-once-raster.vs")), vs);
+      writer = p.addRaster(vs, historyShader(dir, h, ".fs"));
+    }
+    else
+    {
+      writer = kind == 4 ? p.addCsf(historyShader(dir, h, ".cs"))
+                         : p.addIsf(historyShader(dir, h, ".fs"));
+    }
+    if(writer < 0)
+    {
+      err = "node build failed: " + p.error();
+      return;
+    }
+    // Both cables into the same picture, the mean of the two.
+    const int view = p.addIsf(
+        corpus(cables == 2 ? QStringLiteral("isf-mix-two.fs")
+                           : QStringLiteral("syn-run-once-view.fs")));
+    const int sink = p.addSink({16, 16});
+    for(int c = 0; c < cables; c++)
+      p.wire(p.imageOut(writer, h.outlet), p.imageIn(view, c));
+    p.wire(p.imageOut(view, 0), p.sinkInput(sink));
+    if(!p.create(be))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    int level = -1;
+    const auto& in = p.isf(writer)->input;
+    for(int i = 0; i < (int)in.size(); ++i)
+      if(in[i]->type == score::gfx::Types::Float)
+        level = i;
+    if(level < 0)
+    {
+      err = "no control inlet";
+      return;
+    }
+    const auto read = [&] {
+      const auto img = p.readback(sink);
+      counts.push_back(img.valid() ? img.center()[0] : -1);
+      const auto& renderers = p.isf(writer)->renderedNodes;
+      drawn.push_back(
+          renderers.size() == 1 ? (int)renderers.begin()->second->pictureVersion() : -1);
+    };
+    p.render(6 + idle);
+    read();
+    // Started again twice, the last time with every frame looked at.
+    setControl(*p.isf(writer), level, ossia::value{0.5f});
+    p.render(h.runs + idle);
+    read();
+    setControl(*p.isf(writer), level, ossia::value{0.75f});
+    for(int i = 0; i < h.runs + 2; i++)
+    {
+      p.render(1);
+      read();
+    }
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(kind == 4)
+    if(const char* why = compute_shader_skip_reason(be))
+      SKIP(why);
+  if(const char* why = storage_buffer_skip_reason(be))
+    SKIP(why);
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+
+  // It stopped, and started again twice.
+  const int first = drawn[0];
+  CHECK(first >= h.runs);
+  CHECK(first <= 6);
+  std::vector<int> expected{first, first + h.runs};
+  for(int i = 1; i <= h.runs + 2; i++)
+    expected.push_back(first + h.runs + std::min(i, h.runs));
+  CHECK(drawn == expected);
+  CHECK(counts == drawn);
 }

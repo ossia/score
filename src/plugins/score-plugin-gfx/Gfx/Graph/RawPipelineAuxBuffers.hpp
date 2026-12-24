@@ -151,10 +151,10 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RawPipelineAuxBuffers
       RenderList& renderer, QRhiResourceUpdateBatch& res, const ossia::geometry* mesh,
       bool sizeFeedsOutputs, QSize renderSize);
 
-  //! Exchanges the two buffers of every persistent pair, once per frame and
-  //! not on the first one. Returns true when a pair was exchanged: the
-  //! bindings then have to follow.
-  bool swapPersistent(bool firstUpdateOfFrame, uint32_t frameIndex) noexcept;
+  //! Exchanges the two buffers of every persistent pair, when `swap`: once per
+  //! frame something is drawn in, and not on the first one. Returns true when a
+  //! pair was exchanged: the bindings then have to follow.
+  bool swapPersistent(bool swap, uint32_t frameIndex) noexcept;
 
   void release(QRhi& rhi);
 

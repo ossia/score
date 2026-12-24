@@ -3012,6 +3012,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
 
   m_mrtDrawn = false;
   m_mrtDrawnFrame = -1;
+  m_persistentSwapFrame = -1;
   m_countClampedFrame = -1;
 
   m_runOnceFrames = 0;
@@ -3647,9 +3648,15 @@ void RenderedRawRasterPipelineNode::update(
   // patch every pipeline's SRB so binding slots reference the post-swap
   // buffers. Done at the end of update() so the pass that renders this
   // frame already reads the previous frame's writes via `<name>_prev`.
-  const bool anyPersistentSwap
-      = m_aux.swapPersistent(firstUpdateOfFrame, n.standardUBO.frameIndex);
-  if(anyPersistentSwap)
+  //
+  // Not in a frame nothing is drawn in, whose `<name>_prev` would be the result
+  // before the last one in the next. An update() after the first one can be
+  // the one that finds out: a loop asks before the inputs are there.
+  const bool swapPersistent
+      = m_persistentSwapFrame != renderer.frame && drawsThisFrame(renderer);
+  if(swapPersistent)
+    m_persistentSwapFrame = renderer.frame;
+  if(m_aux.swapPersistent(swapPersistent, n.standardUBO.frameIndex))
   {
     // The per-invocation SRB pool (PerMip / PerCubeFace / Manual
     // EXECUTION_MODELs) shares the same persistent aux bindings as
@@ -3669,7 +3676,7 @@ void RenderedRawRasterPipelineNode::update(
   }
 
   // The same for the PERSISTENT storage INPUTS.
-  if(firstUpdateOfFrame && n.standardUBO.frameIndex >= 1
+  if(swapPersistent && n.standardUBO.frameIndex >= 1
      && (ossia::any_of(m_storage.ssbos, [](const auto& e) { return e.persistent; })
          || ossia::any_of(m_storage.images, [](const auto& e) { return e.persistent; })))
   {
@@ -3813,6 +3820,31 @@ void RenderedRawRasterPipelineNode::resetPulses(const RenderList& renderer)
 {
   if(n.resetEventPortsAfterFrame())
     m_pulseDrawnFrame = renderer.frame;
+}
+
+bool RenderedRawRasterPipelineNode::runOnceDone(const RenderList& renderer) const noexcept
+{
+  // Frames, not runs: an early request can draw a second time in one frame.
+  return n.descriptor().run_once && m_hasMRT && !m_cameraInlet.active
+         && m_runOnceFrames >= kRunOnceFrames && renderer.frame != m_runOnceLastFrame;
+}
+
+bool RenderedRawRasterPipelineNode::hasSomethingToDraw() const noexcept
+{
+  // Procedural draws don't require a mesh/vertex buffers -- the draw call uses
+  // gl_VertexIndex with no vertex bindings.
+  return isProceduralDraw() || (m_mesh && !m_meshbufs.buffers.empty());
+}
+
+bool RenderedRawRasterPipelineNode::drawsThisFrame(
+    const RenderList& renderer) const noexcept
+{
+  if(m_aux.unallocated || m_passes.empty() || !hasSomethingToDraw())
+    return false;
+  // The node's own passes ran, or were skipped, for another cable already.
+  if(m_hasMRT && m_mrtDrawnFrame == renderer.frame)
+    return false;
+  return !runOnceDone(renderer);
 }
 
 void RenderedRawRasterPipelineNode::runInitialPasses(
@@ -4002,10 +4034,7 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
 
   if(!m_hasMRT || m_passes.empty())
     return;
-  // Procedural draws don't require a mesh/vertex buffers — the draw
-  // call uses gl_VertexIndex with no vertex bindings. Block only on
-  // the non-procedural path.
-  if(!isProceduralDraw() && (!m_mesh || m_meshbufs.buffers.empty()))
+  if(!hasSomethingToDraw())
     return;
 
   if(lastDrawOfFrame)
@@ -4021,14 +4050,12 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   // frame: with one connected the passes run every frame.
   if(n.descriptor().run_once && !m_cameraInlet.active)
   {
-    // Frames, not runs: an early request can draw a second time in one frame.
-    const bool sameFrame = renderer.frame == m_runOnceLastFrame;
-    if(m_runOnceFrames >= kRunOnceFrames && !sameFrame)
+    if(runOnceDone(renderer))
     {
       m_runOnceSkipped++;
       return;
     }
-    if(!sameFrame)
+    if(renderer.frame != m_runOnceLastFrame)
     {
       m_runOnceLastFrame = renderer.frame;
       m_runOnceFrames++;
@@ -4376,8 +4403,7 @@ void RenderedRawRasterPipelineNode::runRenderPass(
   // Procedural draws (VERTEX_INPUTS: [] + VERTEX_COUNT) have no mesh
   // and no vertex bindings — the draw issues cb.draw(vcount, icount)
   // directly via drawWithPerMeshAuxRebind's VERTEX_COUNT branch.
-  const bool procedural = isProceduralDraw();
-  if(!procedural && (!m_mesh || this->m_meshbufs.buffers.empty()))
+  if(!hasSomethingToDraw())
     return;
 
   resetPulses(renderer);

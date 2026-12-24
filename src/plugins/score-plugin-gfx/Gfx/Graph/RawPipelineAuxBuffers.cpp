@@ -545,13 +545,12 @@ bool RawPipelineAuxBuffers::follow(
   return recreate;
 }
 
-bool RawPipelineAuxBuffers::swapPersistent(
-    bool firstUpdateOfFrame, uint32_t frameIndex) noexcept
+bool RawPipelineAuxBuffers::swapPersistent(bool swap, uint32_t frameIndex) noexcept
 {
   bool any = false;
   for(auto& aux : buffers)
   {
-    if(!firstUpdateOfFrame || !aux.persistent || !aux.prev_buffer || frameIndex < 1u)
+    if(!swap || !aux.persistent || !aux.prev_buffer || frameIndex < 1u)
       continue;
     std::swap(aux.buffer, aux.prev_buffer);
     any = true;
