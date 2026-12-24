@@ -7,6 +7,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
+#include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
@@ -29,15 +30,26 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/graphics/ZoomItem.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QGraphicsSceneWheelEvent>
+#include <QMenu>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <cmath>
+#include <optional>
 
 using Catch::Approx;
 
@@ -737,5 +749,44 @@ TEST_CASE(
     auto node = nodeOf(*nodal, *second);
     REQUIRE(node);
     CHECK(visibleSlot(*doc, *nodal).adjusted(-1, -1, 1, 1).contains(node->sceneBoundingRect()));
+  });
+}
+
+TEST_CASE("Fit shows all the nodes of a slot wider than the view", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto a = dropEffect(*doc, itv, effect_key);
+    if(!a)
+      SKIP("avnd Counter not built");
+    auto b = dropEffect(*doc, itv, effect_key);
+    REQUIRE(b);
+    b->setPosition(a->position() + QPointF{3000., 0.});
+    run_events_for(100);
+    auto nodal = nodalViewOf(*doc, *a);
+    REQUIRE(nodal);
+    REQUIRE(nodal->sceneBoundingRect().width() > 1.5 * visibleSlot(*doc, *nodal).width());
+    const auto inSight = [&](const Process::ProcessModel& p) {
+      return visibleSlot(*doc, *nodal).contains(nodeOf(*nodal, p)->sceneBoundingRect());
+    };
+    REQUIRE_FALSE((inSight(*a) && inSight(*b)));
+    for(auto item : nodal->childItems())
+      if(auto zoom = dynamic_cast<score::ZoomItem*>(item))
+        zoom->recenter();
+    for(auto p : {a, b})
+    {
+      const QRectF node = nodeOf(*nodal, *p)->sceneBoundingRect();
+      const QRectF slot = visibleSlot(*doc, *nodal);
+      CAPTURE(node.left(), node.right(), slot.left(), slot.right());
+      CHECK(slot.contains(node));
+    }
+    // No smaller than needed
+    const QRectF nodes = nodal->enclosingRect();
+    const double fit = std::min(
+        {visibleSlot(*doc, *nodal).width() / nodes.width(),
+         nodal->boundingRect().height() / nodes.height(), 1.});
+    CHECK(nodal->zoom() == Approx(fit).epsilon(0.03));
   });
 }
