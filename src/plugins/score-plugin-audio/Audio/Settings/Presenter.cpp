@@ -27,6 +27,7 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   v.setRate(m.getRate());
   v.setBufferSize(m.getBufferSize());
   v.setAutoStereo(m.getAutoStereo());
+  v.setPropagateNewProcesses(m.getPropagateNewProcesses());
   v.setLockMemory(m.getLockMemory());
 
   con(v, &View::DriverChanged, this, [this, &m, &v](auto val) {
@@ -46,6 +47,12 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
     if(val != m.getAutoStereo())
     {
       m_disp.submitDeferredCommand<SetModelAutoStereo>(m, val);
+    }
+  });
+  con(v, &View::PropagateNewProcessesChanged, this, [this, &m](auto val) {
+    if(val != m.getPropagateNewProcesses())
+    {
+      m_disp.submitDeferredCommand<SetModelPropagateNewProcesses>(m, val);
     }
   });
   con(v, &View::LockMemoryChanged, this, [this, &m](auto val) {

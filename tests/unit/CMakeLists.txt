@@ -1835,6 +1835,14 @@ if(TARGET score_plugin_audio)
     PLUGINS score_plugin_audio)
 endif()
 
+# The "Propagate new processes" audio setting.
+if(TARGET score_plugin_audio AND TARGET score_plugin_media)
+  score_add_test(test_unit_propagate_new_processes
+    SOURCES PropagateNewProcessesTest.cpp
+    APP
+    PLUGINS score_plugin_audio score_plugin_media score_plugin_scenario)
+endif()
+
 # The delayed reset after a stop acts on the interval it was armed for, not
 # on whatever document is current (or closing) when its timer fires.
 if(TARGET score_plugin_engine)

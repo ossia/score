@@ -9,6 +9,7 @@ set(PROCESS_HDRS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/ProcessCommandFactory.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/PreviewSettings.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/PropagationSettings.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/PortTap.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/EventRing.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/Monitor.hpp"
@@ -156,6 +157,7 @@ set(PROCESS_SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/MoveNodes.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/SetDuration.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/PreviewSettings.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/PropagationSettings.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/MonitorLink.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/PortTap.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Dataflow/PortContextMenu.cpp"

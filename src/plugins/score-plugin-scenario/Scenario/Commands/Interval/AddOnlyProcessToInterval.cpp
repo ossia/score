@@ -6,6 +6,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/PropagationSettings.hpp>
 
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -89,6 +90,7 @@ Process::ProcessModel& AddOnlyProcessToInterval::redo(
     for(auto* inlet : proc->inlets())
       if(auto* t = qobject_cast<Process::TimeChooser*>(inlet))
         t->preferSynced();
+  Process::initNewProcessPropagation(*proc);
 
   AddProcess(interval, proc);
   return *proc;

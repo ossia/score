@@ -34,6 +34,7 @@ public:
   void RateChanged(int arg) W_SIGNAL(RateChanged, arg)
 
   SETTINGS_UI_TOGGLE_HPP(AutoStereo)
+  SETTINGS_UI_TOGGLE_HPP(PropagateNewProcesses)
   SETTINGS_UI_TOGGLE_HPP(LockMemory)
 
 private:
