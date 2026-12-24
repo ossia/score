@@ -14,6 +14,8 @@
 //   is black, which is warned about.
 #include <score_test/Gfx.hpp>
 
+#include "GfxLogCapture.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -21,6 +23,8 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace score::test::gfx;
@@ -443,6 +447,41 @@ TEST_CASE(
   REQUIRE(shown.size() == 5);
   for(std::size_t i = 2; i < shown.size(); i++)
     CHECK(shown[i] == shown[i - 1] + 1);
+}
+
+TEST_CASE(
+    "a STATIC input fed by a raw raster without OUTPUTS is warned about, once",
+    "[gfx][raw_raster][outputs]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto [source, consumer, expected] = GENERATE(
+      std::tuple{"storage-single.fs", "carry-static.fs", 1},
+      std::tuple{"storage-single.fs", "carry.fs", 0},
+      std::tuple{"counted.fs", "carry-static.fs", 0});
+  CAPTURE(backend_name(api), source, consumer);
+
+  Outcome out;
+  int warnings = 0;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    LogCapture log;
+    GfxPipeline p;
+    const int raster = addRaster(p, source);
+    const int pass = p.addIsf(shader(consumer));
+    if(raster < 0 || pass < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(raster, 0), p.imageIn(pass, 0));
+    p.wire(p.imageOut(pass, 0), p.sinkInput(sink));
+    if(!create(p, api, out))
+      return;
+    p.render(4);
+    warnings = log.count({u"RawRaster", u"STATIC"});
+  });
+  require(out, api);
+  CHECK(warnings == expected);
 }
 
 TEST_CASE(
