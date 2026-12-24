@@ -2,7 +2,6 @@
 
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
-#include <Process/Dataflow/PortContextMenu.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/Application/Drops/DropProcessInInterval.hpp>
@@ -68,11 +67,6 @@ W_OBJECT_IMPL(Scenario::NodalIntervalView)
 W_OBJECT_IMPL(Scenario::NodalContainer)
 namespace Scenario
 {
-constexpr double g_zoom_base = 1.2;
-// g_zoom_base is used as a logarithm base (std::log(g_zoom_base) as a
-// denominator); it must be strictly greater than 1, otherwise the division
-// would yield NaN / a division by zero.
-static_assert(g_zoom_base > 1.0);
 void NodalIntervalView::addLiveTake(Process::LiveTake* t)
 {
   if(t->interval != &m_model || t->scenarioY || !t->newProcess)
@@ -106,10 +100,11 @@ NodalIntervalView::NodalIntervalView(
     NodalIntervalView::ItemsToShow sh, const IntervalModel& model,
     const Process::Context& ctx, QGraphicsItem* parent)
     : score::EmptyRectItem{parent}
+    , NodeCanvas{*this, *new NodalContainer{this}, ctx}
     , m_model{model}
     , m_context{ctx}
     , m_itemsToShow{sh}
-    , m_container{new NodalContainer{this}}
+    , m_container{&nodeContainer()}
 {
   setAcceptDrops(true);
   setAcceptedMouseButtons(Qt::AllButtons);
@@ -163,15 +158,14 @@ NodalIntervalView::NodalIntervalView(
     item->setPos(10, 10);
     m_zoomItem = item;
 
-    connect(item, &score::ZoomItem::zoom, this, &NodalIntervalView::zoomPlus);
-    connect(item, &score::ZoomItem::dezoom, this, &NodalIntervalView::zoomMinus);
+    connect(item, &score::ZoomItem::zoom, this, [this] { zoomPlus(); });
+    connect(item, &score::ZoomItem::dezoom, this, [this] { zoomMinus(); });
 
     connect(item, &score::ZoomItem::recenter, this, [this] {
-      m_autoCenter = false;
-  m_nodeToShow = nullptr;
+      userMoved();
       recenter();
     });
-    connect(item, &score::ZoomItem::rescale, this, &NodalIntervalView::rescale);
+    connect(item, &score::ZoomItem::rescale, this, [this] { rescale(); });
     connect(
         this, &score::EmptyRectItem::sizeChanged, this,
         &NodalIntervalView::recenterRelativeToView);
@@ -199,7 +193,6 @@ NodalIntervalView::NodalIntervalView(
      savedScale != 1.0 && std::isfinite(savedScale) && savedScale > 0.)
   {
     setZoom(savedScale);
-    m_zoomLevel = std::log(savedScale) / std::log(g_zoom_base);
   }
   else if(savedScale != 1.0)
   {
@@ -238,26 +231,10 @@ void NodalIntervalView::updateSelectionRectStyle()
   m_selectionRect->setBrush(selFill);
 }
 
-void NodalIntervalView::zoomPlus()
-{
-  auto newLevel = m_zoomLevel + 1.0;
-  if(newLevel <= 0.5 && newLevel >= -0.5)
-    newLevel = 0.;
-  zoomTo(newLevel);
-}
-
 void NodalIntervalView::setZoomControlsVisible(bool visible)
 {
   if(m_zoomItem)
     m_zoomItem->setVisible(visible);
-}
-
-void NodalIntervalView::zoomMinus()
-{
-  auto newLevel = m_zoomLevel - 1.0;
-  if(newLevel <= 0.5 && newLevel >= -0.5)
-    newLevel = 0.;
-  zoomTo(newLevel);
 }
 
 QRectF NodalIntervalView::visibleRect() const
@@ -270,18 +247,6 @@ QRectF NodalIntervalView::visibleRect() const
   const auto viewTopLeft = mapFromScene(v->mapToScene(0, 0));
   const auto viewBottomRight = mapFromScene(v->mapToScene(v->width(), v->height()));
   return QRectF{viewTopLeft, viewBottomRight}.intersected(parentRect);
-}
-
-QRectF NodalIntervalView::shownRect() const
-{
-  const auto parentRect = boundingRect();
-  auto v = getView(*this);
-  if(!v)
-    return parentRect;
-  // Without the view's scroll bars, which visibleRect() counts in: the stored
-  // nodal centers are relative to that
-  const QRect vp = v->viewport()->rect();
-  return mapRectFromScene(v->mapToScene(vp).boundingRect()).intersected(parentRect);
 }
 
 QPointF NodalIntervalView::viewportCenter() const
@@ -311,17 +276,6 @@ QPointF NodalIntervalView::viewportCenter() const
   return {std::clamp((lo + hi) / 2., r.left(), r.right()), r.center().y()};
 }
 
-QPointF NodalIntervalView::pastePosition(QPointF scenePos) const
-{
-  const QPointF p = mapFromScene(scenePos);
-  return m_container->mapFromParent(visibleRect().contains(p) ? p : viewportCenter());
-}
-
-QPointF NodalIntervalView::viewCenter() const
-{
-  return m_container->mapFromParent(viewportCenter());
-}
-
 void NodalIntervalView::pickInitialViewport()
 {
   // First time this canvas is shown. Documents saved before the center was
@@ -341,16 +295,56 @@ void NodalIntervalView::pickInitialViewport()
   placeContainer(center);
 }
 
-void NodalIntervalView::placeContainer(QPointF center)
-{
-  // No rotation: mapToParent(p) == pos() + zoom() * p
-  m_container->setPos(viewportCenter() - center * zoom());
-}
-
 void NodalIntervalView::storeCenterFromContainer()
 {
-  const QPointF center = (viewportCenter() - m_container->pos()) / zoom();
-  const_cast<IntervalModel&>(m_model).setNodalCenter(center);
+  const_cast<IntervalModel&>(m_model).setNodalCenter(shownCenter());
+}
+
+void NodalIntervalView::viewportChanged()
+{
+  const_cast<IntervalModel&>(m_model).setNodalScale(zoom());
+  storeCenterFromContainer();
+}
+
+void NodalIntervalView::userMoved()
+{
+  m_autoCenter = false;
+  m_nodeToShow = nullptr;
+}
+
+bool NodalIntervalView::holdsCable(
+    const Process::Port& src, const Process::Port& snk) const
+{
+  // Both its ends in the box
+  return Scenario::closestParentInterval(&src) == &m_model
+         && Scenario::closestParentInterval(&snk) == &m_model;
+}
+
+void NodalIntervalView::insertSnippet(QPointF nodePos, const QString& path)
+{
+  insertSnippetInInterval(m_context, m_model, nodePos, path);
+}
+
+const IdentifiedObjectAbstract& NodalIntervalView::nodesParent() const noexcept
+{
+  return m_model;
+}
+
+void NodalIntervalView::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
+{
+  event->accept();
+  openContextMenu(event->scenePos(), event->screenPos());
+}
+
+void NodalIntervalView::wheelEvent(QGraphicsSceneWheelEvent* event)
+{
+  if(!showsAllNodes() || event->delta() == 0)
+  {
+    event->ignore();
+    return;
+  }
+  zoomAround(event->pos(), event->delta() / 120.);
+  event->accept();
 }
 
 void NodalIntervalView::recenterRelativeToView()
@@ -370,41 +364,6 @@ void NodalIntervalView::recenterRelativeToView()
   else if(!boundingRect().isEmpty())
     pickInitialViewport();
   // else: not laid out yet, sizeChanged brings us back here.
-}
-
-void NodalIntervalView::setZoom(double z)
-{
-  m_container->setTransform(QTransform::fromScale(z, z));
-}
-
-void NodalIntervalView::recenter()
-{
-  auto parentRect = boundingRect();
-  auto childRect = enclosingRect();
-
-  double w_ratio = parentRect.width() / childRect.width();
-  double h_ratio = parentRect.height() / childRect.height();
-  double z = std::clamp(std::min(w_ratio, h_ratio), 0.01, 1.0);
-  setZoom(z);
-  m_zoomLevel = std::log(z) / std::log(g_zoom_base);
-  const_cast<IntervalModel&>(m_model).setNodalScale(z);
-
-  const QPointF center = childRect.center();
-  const_cast<IntervalModel&>(m_model).setNodalCenter(center);
-  placeContainer(center);
-}
-
-void NodalIntervalView::rescale()
-{
-  m_autoCenter = false;
-  m_nodeToShow = nullptr;
-  // Back to 1:1, around what is currently at the center of the view
-  recenterRelativeToView();
-  const QPointF center = m_model.nodalCenter().value_or(enclosingRect().center());
-  setZoom(1.0);
-  m_zoomLevel = 0.;
-  const_cast<IntervalModel&>(m_model).setNodalScale(1.0);
-  placeContainer(center);
 }
 
 NodalIntervalView::~NodalIntervalView()
@@ -568,7 +527,6 @@ void NodalIntervalView::showRect(const std::function<QRectF()>& sceneRect, bool 
     setZoom(z);
     m_container->setPos(
         m_container->pos() + (anchor - m_container->mapToParent(localAnchor)));
-    m_zoomLevel = std::log(z) / std::log(g_zoom_base);
     const_cast<IntervalModel&>(m_model).setNodalScale(z);
     r = mapRectFromScene(sceneRect());
   }
@@ -611,30 +569,6 @@ void NodalIntervalView::on_zoomRatioChanged(ZoomRatio ratio)
   {
     node->setParentDuration(r);
   }
-}
-
-QRectF NodalIntervalView::enclosingRect() const noexcept
-{
-  if(m_nodeItems.empty())
-    return QRectF{-100., -100., 200., 200.};
-  double x0{std::numeric_limits<double>::max()}, y0{x0},
-      x1{std::numeric_limits<double>::lowest()}, y1{x1};
-
-  for(QGraphicsItem* item : m_nodeItems)
-  {
-    // What the node draws, in canvas coordinates: its bounding rect does not
-    // start at its position (the title bar is above it, the inlets left of it).
-    const auto r = item->mapRectToParent(item->boundingRect());
-    x0 = std::min(x0, r.left());
-    y0 = std::min(y0, r.top());
-    x1 = std::max(x1, r.right());
-    y1 = std::max(y1, r.bottom());
-  }
-
-  // 5 % of margin on each side, so that the center is the nodes' center.
-  const double w = x1 - x0;
-  const double h = y1 - y0;
-  return {x0 - 0.05 * w, y0 - 0.05 * h, 1.1 * w, 1.1 * h};
 }
 
 void NodalIntervalView::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
@@ -707,14 +641,6 @@ void NodalIntervalView::mouseMoveEvent(QGraphicsSceneMouseEvent* e)
   e->accept();
 }
 
-void NodalIntervalView::panBy(QPointF delta)
-{
-  m_autoCenter = false;
-  m_nodeToShow = nullptr;
-  m_container->setPos(m_container->pos() + delta);
-  storeCenterFromContainer();
-}
-
 void NodalIntervalView::mouseReleaseEvent(QGraphicsSceneMouseEvent* e)
 {
   if(e->button() == Qt::LeftButton && m_rubberBanding)
@@ -764,322 +690,6 @@ void NodalIntervalView::openProcessPicker(QPointF nodePos)
         self->m_context, new Command::DropProcessInIntervalMacro, self->m_model, p,
         nodePos);
   });
-}
-
-Process::NodeItem* NodalIntervalView::nodeAt(QPointF scenePos) const
-{
-  if(!scene())
-    return nullptr;
-  // The topmost: the one the click is on
-  for(QGraphicsItem* item : scene()->items(scenePos))
-    if(item->type() == Process::NodeItem::Type)
-      if(auto node = static_cast<Process::NodeItem*>(item); ossia::contains(m_nodeItems, node))
-        return node;
-  return nullptr;
-}
-
-const Process::Cable* NodalIntervalView::cableAt(QPointF scenePos) const
-{
-  if(!scene())
-    return nullptr;
-  for(QGraphicsItem* item : scene()->items(scenePos))
-  {
-    if(item->type() == Process::NodeItem::Type)
-      return nullptr; // a node over the cable takes the click
-    if(item->type() == Dataflow::CableItem::Type)
-    {
-      auto& cable = static_cast<Dataflow::CableItem*>(item)->model();
-      // One of this box's cables: both its ends in it
-      auto* src = cable.source().try_find(m_context);
-      auto* snk = cable.sink().try_find(m_context);
-      if(src && snk && Scenario::closestParentInterval(src) == &m_model
-         && Scenario::closestParentInterval(snk) == &m_model)
-        return &cable;
-    }
-  }
-  return nullptr;
-}
-
-void NodalIntervalView::openCablePicker(const Process::Cable& cable)
-{
-  QPointer<NodalIntervalView> self = this;
-  QPointer<const Process::Cable> target = &cable;
-  Library::PickerOptions options;
-  if(auto src = cable.source().try_find(m_context))
-    options.ports = Library::PortFilter{src->type(), true};
-  pickProcess(
-      m_context.app, Process::ProcessFlags::SupportsTemporal,
-      [self, target](const Library::PickedProcess& p) {
-    if(!self || !target)
-      return;
-    auto& doc = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(
-        self->m_context.document);
-    if(p.preset)
-      Scenario::loadPresetInCable(self->m_context, doc, *p.preset, *target);
-    else
-      Scenario::createProcessInCable(
-          self->m_context, doc, Process::ProcessData{p.key, p.name, p.customData}, {},
-          {}, *target);
-  }, std::move(options));
-}
-
-void NodalIntervalView::openReplacePicker(const Process::NodeItem& node)
-{
-  QPointer<NodalIntervalView> self = this;
-  QPointer<const Process::NodeItem> target = &node;
-  Library::PickerOptions options;
-  options.action = tr("Replace %1").arg(node.model().metadata().getName());
-  // What takes its place gets the cables and address of its main input and
-  // output (DropOnNode::linkNewProcess): it needs ports of their kinds, as Tab
-  // on one of them would offer.
-  {
-    const auto& proc = node.model();
-    const auto require = [&](const Process::Port* p, bool inlet) {
-      if(!p || qobject_cast<const Process::ControlInlet*>(p))
-        return;
-      if(p->cables().empty() && p->address() == State::AddressAccessor{})
-        return;
-      options.requiredPorts.push_back({p->type(), inlet, true});
-    };
-    if(!proc.inlets().empty())
-      require(proc.inlets().front(), true);
-    if(!proc.outlets().empty())
-      require(proc.outlets().front(), false);
-  }
-  pickProcess(
-      m_context.app, Process::ProcessFlags::SupportsTemporal,
-      [self, target](const Library::PickedProcess& p) {
-    if(!self || !target)
-      return;
-    auto& doc = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(
-        self->m_context.document);
-    Scenario::DropOnNode replace{*target, doc, self->m_context};
-    if(!replace.prepare())
-      return;
-    if(p.preset)
-      replace.createPreset(*p.preset);
-    else
-      replace.createProcess({Process::ProcessData{p.key, p.name, p.customData}, {}, {}});
-  }, std::move(options));
-}
-
-void NodalIntervalView::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
-{
-  event->accept();
-  // The canvas of the node view, or of a box's slot: what can be added to the
-  // interval where the menu opens.
-
-  const QPointF nodePos = m_container->mapFromParent(event->pos());
-  QPointer<NodalIntervalView> self = this;
-  QMenu menu;
-  auto addProcess = menu.addAction(tr("Add process"));
-  connect(addProcess, &QAction::triggered, this, [self, nodePos] {
-    if(self)
-      self->openProcessPicker(nodePos);
-  });
-  auto snippets = menu.addMenu(tr("Add snippet"));
-  fillSnippetsMenu(*snippets, [self, nodePos](const QString& path) {
-    if(self)
-      insertSnippetInInterval(self->m_context, self->m_model, nodePos, path);
-  });
-
-  // On a cable: a process in it, as dropped on it
-  if(auto cable = cableAt(event->scenePos()))
-  {
-    score::SelectionDispatcher{m_context.selectionStack}.select(*cable);
-    QPointer<const Process::Cable> target = cable;
-    menu.insertAction(menu.actions().front(), [&] {
-      auto add = new QAction{tr("Add process in the cable"), &menu};
-      connect(add, &QAction::triggered, this, [self, target] {
-        if(self && target)
-          self->openCablePicker(*target);
-      });
-      return add;
-    }());
-
-    // What it carries is its source's: what plug-ins add to that outlet's menu
-    // (e.g. recording it)
-    if(auto* src = cable->source().try_find(m_context))
-    {
-      for(auto& fac : m_context.app.interfaces<Process::PortContextMenuFactoryList>())
-        fac.setupMenu(menu, *src, m_context);
-    }
-  }
-
-  // On a node: what a process or preset dropped on it does
-  if(auto node = nodeAt(event->scenePos()))
-  {
-    QPointer<Process::NodeItem> target = node;
-    auto replace = menu.addAction(tr("Replace"));
-    connect(replace, &QAction::triggered, this, [self, target] {
-      if(self && target)
-        self->openReplacePicker(*target);
-    });
-  }
-
-  // What plug-ins do in this box (record into it, ...): on its background
-  // only, a cable or a node has its own entries
-  if(!cableAt(event->scenePos()) && !nodeAt(event->scenePos()))
-  {
-    const auto& facs = m_context.app.interfaces<Process::NodalViewMenuFactoryList>();
-    if(facs.begin() != facs.end())
-      menu.addSeparator();
-    for(auto& fac : facs)
-      fac.setupMenu(menu, const_cast<Scenario::IntervalModel&>(m_model), nodePos, m_context);
-  }
-
-  // The nodes selected, with the cables between them.
-  if(ossia::any_of(m_context.selectionStack.currentSelection(), [](const auto& obj) {
-       return qobject_cast<const Process::ProcessModel*>(obj.data());
-     }))
-  {
-    menu.addSeparator();
-    auto save = menu.addAction(tr("Save selection as snippet"));
-    connect(save, &QAction::triggered, this, [self] {
-      if(self)
-        saveSelectionAsSnippet(self->m_context, QApplication::activeWindow());
-    });
-  }
-
-  // Laying out the nodes: all of them, those shown in a slot, or the selected
-  {
-    std::vector<const Process::ProcessModel*> shown, selected;
-    if(m_itemsToShow == OnlyEffects)
-      for(auto* item : m_nodeItems)
-        shown.push_back(&item->model());
-    for(auto* p : filterSelectionByType<Process::ProcessModel>(
-            m_context.selectionStack.currentSelection()))
-      if(p->parent() == &m_model
-         && (m_itemsToShow == AllItems
-             || std::find(shown.begin(), shown.end(), p) != shown.end()))
-        selected.push_back(p);
-
-    menu.addSeparator();
-    if(m_itemsToShow == AllItems)
-      connect(menu.addAction(tr("Recenter")), &QAction::triggered, this, [self] {
-        if(self)
-          self->recenter();
-      });
-    if(m_itemsToShow == AllItems || !shown.empty())
-      connect(menu.addAction(tr("Auto-layout")), &QAction::triggered, this, [self, shown] {
-        if(!self)
-          return;
-        autoLayoutNodes(self->m_model, shown, self->m_context, self->nodeGeometry());
-        if(self && self->m_itemsToShow == AllItems)
-          self->recenter();
-      });
-    if(selected.size() > 1)
-      connect(
-          menu.addAction(tr("Auto-layout selection")), &QAction::triggered, this,
-          [self, selected] {
-        if(self)
-          autoLayoutNodes(self->m_model, selected, self->m_context, self->nodeGeometry());
-      });
-  }
-  menu.exec(event->screenPos());
-}
-
-void NodalIntervalView::wheelEvent(QGraphicsSceneWheelEvent* event)
-{
-  if(m_itemsToShow != NodalIntervalView::AllItems)
-  {
-    event->ignore();
-    return;
-  }
-
-  static constexpr double sensitivity = 120.0;
-  double numDegrees = event->delta();
-  if(numDegrees == 0)
-  {
-    event->ignore();
-    return;
-  }
-
-  m_nodeToShow = nullptr;
-  QPointF anchor = event->pos();
-  QPointF localAnchor = m_container->mapFromParent(anchor);
-
-  double scrollStep = numDegrees / sensitivity;
-  m_zoomLevel = std::clamp(m_zoomLevel + scrollStep, -10.0, 5.0);
-  double newScale = std::pow(g_zoom_base, m_zoomLevel);
-  setZoom(newScale);
-
-  QPointF newAnchorPos = m_container->mapToParent(localAnchor);
-  m_container->setPos(m_container->pos() + (anchor - newAnchorPos));
-  const_cast<IntervalModel&>(m_model).setNodalScale(newScale);
-  storeCenterFromContainer();
-
-  event->accept();
-}
-
-void NodalIntervalView::zoomTo(double newZoomLevel)
-{
-  m_autoCenter = false;
-  m_nodeToShow = nullptr;
-  newZoomLevel = std::clamp(newZoomLevel, -10.0, 5.0);
-  if(newZoomLevel == m_zoomLevel)
-    return;
-
-  QPointF anchor;
-  if(auto v = getView(*this))
-  {
-    const auto viewTopLeft = mapFromScene(v->mapToScene(0, 0));
-    // The viewport's corner: the view's own includes its scroll bars
-  const QWidget* vp = v->viewport();
-  const auto viewBottomRight = mapFromScene(v->mapToScene(vp->width(), vp->height()));
-    const auto visibleRect
-        = QRectF{viewTopLeft, viewBottomRight}.intersected(boundingRect());
-    anchor = visibleRect.center();
-  }
-  else
-  {
-    anchor = boundingRect().center();
-  }
-
-  const QPointF localAnchor = m_container->mapFromParent(anchor);
-
-  m_zoomLevel = newZoomLevel;
-  double newScale = std::pow(g_zoom_base, m_zoomLevel);
-  setZoom(newScale);
-
-  const QPointF newAnchorPos = m_container->mapToParent(localAnchor);
-  m_container->setPos(m_container->pos() + (anchor - newAnchorPos));
-  const_cast<IntervalModel&>(m_model).setNodalScale(newScale);
-  storeCenterFromContainer();
-}
-
-NodeGeometry NodalIntervalView::nodeGeometry() const
-{
-  auto items
-      = std::make_shared<ossia::hash_map<const Process::ProcessModel*, Process::NodeItem*>>();
-  for(auto* item : m_nodeItems)
-    (*items)[&item->model()] = item;
-
-  NodeGeometry g;
-  g.bounds = [items](const Process::ProcessModel& p) -> std::optional<QRectF> {
-    if(auto it = items->find(&p); it != items->end())
-      return static_cast<const QGraphicsItem*>(it->second)->boundingRect();
-    return std::nullopt;
-  };
-  g.portY = [items](const Process::Port& port) -> std::optional<double> {
-    for(const QObject* obj = port.parent(); obj; obj = obj->parent())
-    {
-      auto* proc = qobject_cast<const Process::ProcessModel*>(obj);
-      if(!proc)
-        continue;
-      auto it = items->find(proc);
-      if(it == items->end())
-        continue;
-      auto* item = it->second;
-      for(const auto* ports : {&item->inletItems(), &item->outletItems()})
-        for(auto* p : *ports)
-          if(&p->port() == &port)
-            return item->mapFromItem(p, p->boundingRect().center()).y();
-      return std::nullopt;
-    }
-    return std::nullopt;
-  };
-  return g;
 }
 
 void NodalIntervalView::setupNode(Process::NodeItem* item)

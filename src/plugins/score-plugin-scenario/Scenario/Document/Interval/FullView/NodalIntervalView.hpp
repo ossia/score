@@ -3,6 +3,7 @@
 #include <vector>
 #include <Process/Dataflow/NodeItem.hpp>
 
+#include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
 
 #include <score/graphics/RectItem.hpp>
@@ -21,9 +22,9 @@ class QGraphicsRectItem;
 namespace Scenario
 {
 class IntervalModel;
-struct NodeGeometry;
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT NodalIntervalView final
     : public score::EmptyRectItem
+    , public NodeCanvas
     , public Nano::Observer
 {
   W_OBJECT(NodalIntervalView)
@@ -42,8 +43,6 @@ public:
   void on_drop(QPointF pos, const QMimeData* data);
   void on_playPercentageChanged(double t, TimeVal parent_dur);
 
-  //! Fits all the nodes in the view.
-  void recenter();
   /**
    * @brief Places the canvas so that the model's nodal center is at
    * viewportCenter(), at the model's scale.
@@ -53,16 +52,8 @@ public:
    * document), the center of the nodes is taken and stored.
    */
   void recenterRelativeToView();
-  //! Moves the canvas by `delta` (scene units), as dragging its background does.
-  void panBy(QPointF delta);
-  void rescale();
-  void zoomPlus();
-  void zoomMinus();
   //! The document's main node view has them beside it, in the tool column
   void setZoomControlsVisible(bool visible);
-  void zoomTo(double newZoomLevel);
-  //! Around the middle of what is shown
-  void zoomBy(double steps) { zoomTo(m_zoomLevel + steps); }
   //! Pans, and zooms out if needed, so that the node is in the visible part,
   //! and keeps it there while it is laid out; the canvas stops following all
   //! of its nodes, as after a pan by the user.
@@ -71,31 +62,26 @@ public:
   void showProcesses(const std::vector<Id<Process::ProcessModel>>& procs);
   //! While a drop on the canvas itself is handled: it leaves the view alone
   bool dropping() const noexcept { return m_dropping; }
-  QRectF enclosingRect() const noexcept;
-  //! Its nodes, children of nodeContainer()
-  const std::vector<Process::NodeItem*>& nodeItems() const noexcept { return m_nodeItems; }
+  QObject& canvasObject() noexcept override { return *this; }
+  const std::vector<Process::NodeItem*>& nodeItems() const noexcept override
+  {
+    return m_nodeItems;
+  }
 
-  QGraphicsItem& nodeContainer() const noexcept { return *m_container; }
-  //! The scale of nodeContainer(). It is set as its transform, not its scale:
-  //! Qt tells the items inside about a new transform (ports keep their
-  //! panels and cables on them), never about a new scale.
-  double zoom() const noexcept { return m_container->transform().m11(); }
   const IntervalModel& model() const noexcept { return m_model; }
-  NodeGeometry nodeGeometry() const;
-
-  //! Where to put what is pasted, in nodeContainer() coordinates: at `scenePos`
-  //! when it is over the visible part of this item, else in the middle of it.
-  QPointF pastePosition(QPointF scenePos) const;
-  //! The middle of what the view shows, in the coordinates of the nodes
-  QPointF viewCenter() const;
   int type() const override { return ItemType::Type::NodalIntervalView; }
 
-  //! Asks which process to add, and adds it with its node at `nodePos`
-  //! (nodeContainer() coordinates).
-  void openProcessPicker(QPointF nodePos);
+  void openProcessPicker(QPointF nodePos) override;
 
 private:
-  void setZoom(double z);
+  const IdentifiedObjectAbstract& nodesParent() const noexcept override;
+  bool holdsCable(const Process::Port& src, const Process::Port& snk) const override;
+  void insertSnippet(QPointF nodePos, const QString& path) override;
+  bool showsAllNodes() const noexcept override { return m_itemsToShow == AllItems; }
+  QRectF canvasRect() const override { return boundingRect(); }
+  void userMoved() override;
+  void viewportChanged() override;
+
   void setupNode(Process::NodeItem* item);
   //! Brings `item` into the visible part by panning as little as possible,
   //! zooming out only when it is larger than that part.
@@ -108,29 +94,17 @@ private:
   void on_processAdded(const Process::ProcessModel& proc);
   void on_processRemoving(const Process::ProcessModel& model);
   void on_zoomRatioChanged(ZoomRatio ratio);
-  //! The cable of this view the scene position is on, if no node is over it
-  const Process::Cable* cableAt(QPointF scenePos) const;
-  //! The process picker, to put a process in `cable` as dropping on it does
-  void openCablePicker(const Process::Cable& cable);
-  //! The node the scene position is on, if any
-  Process::NodeItem* nodeAt(QPointF scenePos) const;
-  //! The process picker, to replace `node` as dropping on it does
-  void openReplacePicker(const Process::NodeItem& node);
   void on_dropOnNode(const QPointF& pt, const QMimeData& mime);
 
   //! Part of this item shown in its view, in its coordinates; empty if none.
-  QRectF visibleRect() const;
-  //! What the view shows of the slot, in its coordinates
-  QRectF shownRect() const;
+  QRectF visibleRect() const override;
   //! Where the canvas is anchored, in this item's coordinates: the middle of
   //! what is shown for the nodal display; for a slot, the middle of the part
   //! of its width that the view spans, at half its height.
-  QPointF viewportCenter() const;
+  QPointF viewportCenter() const override;
   //! Chooses and stores the model's nodal center (and scale) the first time
   //! the canvas is shown.
   void pickInitialViewport();
-  //! Places the container so that `center` (container coordinates) is at viewportCenter().
-  void placeContainer(QPointF center);
   //! Stores in the model what the container's current pos and scale show at viewportCenter().
   void storeCenterFromContainer();
 
@@ -158,7 +132,6 @@ private:
   //! The + - center / fit buttons in the view's corner
   QGraphicsItem* m_zoomItem{};
   QPointF m_pressedPos{};
-  double m_zoomLevel = 0;
 
   QPointF m_rubberBandOrigin{};
   QRectF m_rubberBandRect{};

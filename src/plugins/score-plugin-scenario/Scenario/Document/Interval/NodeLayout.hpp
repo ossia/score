@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 
+class IdentifiedObjectAbstract;
 namespace Process
 {
 class ProcessModel;
@@ -20,8 +21,6 @@ struct DocumentContext;
 
 namespace Scenario
 {
-class IntervalModel;
-
 struct NodePlacement
 {
   const Process::ProcessModel* process{};
@@ -41,19 +40,19 @@ struct NodeGeometry
 SCORE_PLUGIN_SCENARIO_EXPORT
 QRectF estimatedNodeBounds(const Process::ProcessModel& process);
 
-//! Layered layout (layeredLayout) of the nodes of an interval, cables flowing
-//! left to right. `nodes` empty means every process of the interval;
-//! otherwise only those of them that belong to it are moved, keeping the
+//! Layered layout (layeredLayout) of the nodes of an interval, or of a process
+//! that hosts others, cables flowing left to right. `nodes` empty means every
+//! process of it; otherwise only those of them that belong to it are moved, keeping the
 //! top-left corner they occupy.
 SCORE_PLUGIN_SCENARIO_EXPORT
 std::vector<NodePlacement> layoutNodes(
-    const IntervalModel& interval, std::vector<const Process::ProcessModel*> nodes,
+    const IdentifiedObjectAbstract& parent, std::vector<const Process::ProcessModel*> nodes,
     const score::DocumentContext& ctx, const NodeGeometry& geometry = {});
 
 //! layoutNodes, applied as one undoable command; nothing when no node moves.
 //! Whether anything moved.
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool autoLayoutNodes(
-    const IntervalModel& interval, std::vector<const Process::ProcessModel*> nodes,
+    const IdentifiedObjectAbstract& parent, std::vector<const Process::ProcessModel*> nodes,
     const score::DocumentContext& ctx, const NodeGeometry& geometry = {});
 }
