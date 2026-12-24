@@ -4,6 +4,8 @@
 #include <score/command/Command.hpp>
 #include <score/model/path/Path.hpp>
 
+#include <score_plugin_scenario_export.h>
+
 struct DataStreamInput;
 struct DataStreamOutput;
 
@@ -17,7 +19,7 @@ class IntervalModel;
 class StateModel;
 namespace Command
 {
-class PutProcessBefore final : public score::Command
+class SCORE_PLUGIN_SCENARIO_TEST_EXPORT PutProcessBefore final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), PutProcessBefore, "Set process position")
 
@@ -45,7 +47,7 @@ private:
   std::optional<Id<Process::ProcessModel>> m_old_after_proc2;
 };
 
-class PutStateProcessBefore final : public score::Command
+class SCORE_PLUGIN_SCENARIO_TEST_EXPORT PutStateProcessBefore final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), PutStateProcessBefore, "Set process position")
 

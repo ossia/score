@@ -27,7 +27,7 @@ PutProcessBefore::PutProcessBefore(
   SCORE_ASSERT(it2_hash != hash.end());
 
   std::list<Process::ProcessModel*>::const_iterator it2_order = it2_hash->second.second;
-  auto next = it2_order++;
+  const auto next = std::next(it2_order);
   if(next != seq.end())
   {
     m_old_after_proc2 = (*next)->id();
@@ -114,7 +114,7 @@ PutStateProcessBefore::PutStateProcessBefore(
   SCORE_ASSERT(it2_hash != hash.end());
 
   std::list<Process::ProcessModel*>::const_iterator it2_order = it2_hash->second.second;
-  auto next = it2_order++;
+  const auto next = std::next(it2_order);
   if(next != seq.end())
   {
     m_old_after_proc2 = (*next)->id();

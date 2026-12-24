@@ -1,0 +1,287 @@
+// The rows of the Objects panel are the processes that they show.
+#include <Process/ProcessList.hpp>
+
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/SetProcessPosition.hpp>
+#include <Scenario/Commands/State/AddStateProcess.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/plugins/panel/PanelDelegate.hpp>
+#include <score/selection/SelectionStack.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QMenu>
+#include <QTimer>
+#include <QTreeView>
+
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Platform.hpp>
+#include <score_test/Process.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <functional>
+#include <vector>
+
+namespace
+{
+using Processes = std::vector<const Process::ProcessModel*>;
+
+QTreeView& objectsOf(const score::GUIApplicationContext& ctx)
+{
+  for(auto& panel : ctx.panels())
+    if(panel.defaultPanelStatus().prettyName == QObject::tr("Objects"))
+      if(auto tree = panel.widget()->findChild<QTreeView*>())
+        return *tree;
+  FAIL("no Objects panel");
+  std::abort();
+}
+
+Process::ProcessModel* processOf(const QModelIndex& index)
+{
+  return qobject_cast<Process::ProcessModel*>(
+      static_cast<QObject*>(index.internalPointer()));
+}
+
+//! The rows with a process, as the view has them
+std::vector<QModelIndex> rowsOf(const QTreeView& tree)
+{
+  std::vector<QModelIndex> rows;
+  for(auto idx = tree.model()->index(0, 0, {}); idx.isValid(); idx = tree.indexBelow(idx))
+    if(processOf(idx))
+      rows.push_back(idx);
+  return rows;
+}
+
+template <typename Map>
+Processes orderOf(const Map& map)
+{
+  Processes res;
+  for(const auto& p : map)
+    res.push_back(&p);
+  return res;
+}
+
+//! The view paints what the model has at a row, and acts on what it keeps for it.
+void checkRows(const QTreeView& tree, const Processes& expected)
+{
+  const auto rows = rowsOf(tree);
+  REQUIRE(rows.size() == expected.size());
+  for(std::size_t i = 0; i < rows.size(); i++)
+  {
+    INFO("row " << i);
+    CHECK(processOf(rows[i]) == expected[i]);
+    const auto painted = tree.model()->index(rows[i].row(), 0, rows[i].parent());
+    CHECK(processOf(painted) == expected[i]);
+    // Where a click finds it
+    CHECK(processOf(tree.indexAt(tree.visualRect(rows[i]).center())) == expected[i]);
+  }
+}
+
+//! Uses the menu of a row
+void withMenu(QTreeView& tree, const QModelIndex& row, const std::function<void(QMenu&)>& use)
+{
+  int menus = 0;
+  QTimer closer;
+  QObject::connect(&closer, &QTimer::timeout, &tree, [&] {
+    if(auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+    {
+      menus++;
+      closer.stop();
+      use(*menu);
+      menu->close();
+    }
+  });
+  closer.start(1);
+  const auto pos = tree.visualRect(row).center();
+  QContextMenuEvent ev{
+      QContextMenuEvent::Mouse, pos, tree.viewport()->mapToGlobal(pos)};
+  QApplication::sendEvent(tree.viewport(), &ev);
+  score::test::settle();
+  CHECK(menus == 1);
+}
+
+void choose(QMenu& menu, const QString& text)
+{
+  for(auto* action : menu.actions())
+    if(action->text() == text)
+      return action->trigger();
+  FAIL_CHECK("no action " << text.toStdString());
+}
+
+//! Calls f with the processes of an interval, then of a state, once three are in the
+//! panel. move puts a process before another one, or at the end.
+template <typename F>
+void withOwners(F f)
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    score::test::settle();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& scenario = score::test::base_scenario(*doc);
+    const auto key = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
+    auto& tree = objectsOf(ctx);
+
+    SECTION("in an interval")
+    {
+      auto& interval = score::test::base_interval(*doc);
+      while(interval.processes.size() < 3)
+        disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+            interval, key, QString{}, QPointF{});
+      doc->context().selectionStack.pushNewSelection({&interval});
+      score::test::settle();
+      f(*doc, tree, interval.processes, [&](const auto* next, const auto& moved) {
+        disp.submit<Scenario::Command::PutProcessBefore>(
+            interval, next ? std::optional{next->id()} : std::nullopt, moved.id());
+      });
+    }
+
+    SECTION("in a state")
+    {
+      auto& state = scenario.state(scenario.startEvent().states().front());
+      while(state.stateProcesses.size() < 3)
+        disp.submit<Scenario::Command::AddStateProcessToState>(state, key);
+      doc->context().selectionStack.pushNewSelection({&state});
+      score::test::settle();
+      f(*doc, tree, state.stateProcesses, [&](const auto* next, const auto& moved) {
+        disp.submit<Scenario::Command::PutStateProcessBefore>(
+            state, next ? std::optional{next->id()} : std::nullopt, moved.id());
+      });
+    }
+  });
+}
+}
+
+TEST_CASE("The Objects panel follows the order of the processes", "[integration][objects][gui]")
+{
+  withOwners([](score::Document& doc, QTreeView& tree, auto& processes, const auto& move) {
+    auto& stack = doc.commandStack();
+    const auto before = orderOf(processes);
+    REQUIRE(before.size() == 3);
+    const auto a = before[0], b = before[1], c = before[2];
+    checkRows(tree, before);
+
+    move(a, *b);
+    checkRows(tree, {b, a, c});
+    stack.undo();
+    checkRows(tree, before);
+    stack.redo();
+    checkRows(tree, {b, a, c});
+    stack.undo();
+
+    move(static_cast<decltype(a)>(nullptr), *a);
+    checkRows(tree, {b, c, a});
+    stack.undo();
+    checkRows(tree, before);
+  });
+}
+
+TEST_CASE(
+    "The Objects panel keeps what is selected and folded when the order changes",
+    "[integration][objects][gui]")
+{
+  withOwners([](score::Document& doc, QTreeView& tree, auto& processes, const auto& move) {
+    auto& stack = doc.commandStack();
+    auto& selection = doc.context().selectionStack;
+    const auto before = orderOf(processes);
+    REQUIRE(before.size() == 3);
+
+    const auto isSelected = [&] {
+      const auto current = selection.currentSelection();
+      return current.size() == 1 && current.contains(before[1]);
+    };
+    tree.setCurrentIndex(rowsOf(tree)[1]);
+    score::test::settle();
+    REQUIRE(isSelected());
+
+    // Showing the time sync of a state instead of the state loses the current row
+    const bool hasCurrent = tree.currentIndex().isValid();
+    const auto checkSelected = [&] {
+      CHECK(isSelected());
+      const auto rows = tree.selectionModel()->selectedRows();
+      REQUIRE(rows.size() == 1);
+      CHECK(processOf(rows[0]) == before[1]);
+      if(hasCurrent)
+        CHECK(processOf(tree.currentIndex()) == before[1]);
+    };
+    checkSelected();
+    move(before[0], *before[1]);
+    checkSelected();
+    stack.undo();
+    checkSelected();
+    stack.redo();
+    checkSelected();
+
+    const auto owner = [&] { return rowsOf(tree)[0].parent(); };
+    CHECK(tree.isExpanded(owner()));
+    const QPersistentModelIndex folded = owner();
+    const auto object = folded.internalPointer();
+    tree.collapse(folded);
+    CHECK(rowsOf(tree).empty());
+    stack.undo();
+    score::test::settle();
+    CHECK(rowsOf(tree).empty());
+
+    // Unfolded again, it stays so
+    for(auto idx = tree.model()->index(0, 0, {}); idx.isValid(); idx = tree.indexBelow(idx))
+      if(idx.internalPointer() == object)
+      {
+        tree.expand(idx);
+        break;
+      }
+    checkRows(tree, before);
+    stack.redo();
+    score::test::settle();
+    checkRows(tree, {before[1], before[0], before[2]});
+  });
+}
+
+TEST_CASE(
+    "The menu of the Objects panel removes the process of its row",
+    "[integration][objects][menus][gui]")
+{
+  if(!score::test::popups_open_on_synthesized_input())
+    SKIP("this platform opens no popup for synthesized input");
+  withOwners([](score::Document& doc, QTreeView& tree, auto& processes, const auto& move) {
+    auto& stack = doc.commandStack();
+    const auto before = orderOf(processes);
+    REQUIRE(before.size() == 3);
+    const auto a = before[0], b = before[1], c = before[2];
+    move(a, *b);
+    stack.undo();
+    stack.redo();
+    stack.undo();
+
+    const auto owner = dynamic_cast<IdentifiedObjectAbstract*>(
+        static_cast<QObject*>(rowsOf(tree)[0].parent().internalPointer()));
+    REQUIRE(owner);
+    withMenu(tree, rowsOf(tree)[0], [](QMenu& menu) { choose(menu, "Remove"); });
+    CHECK(orderOf(processes) == Processes{b, c});
+    // A scenario that is destroyed clears the selection
+    doc.context().selectionStack.pushNewSelection({owner});
+    score::test::settle();
+    checkRows(tree, {b, c});
+
+    // The process of the menu is removed while the menu is open
+    const auto index = stack.currentIndex();
+    withMenu(tree, rowsOf(tree)[1], [&](QMenu& menu) {
+      while(stack.canUndo())
+        stack.undo();
+      choose(menu, "Remove");
+    });
+    CHECK(stack.currentIndex() < index);
+    CHECK(!stack.canUndo());
+    CHECK(stack.canRedo());
+  });
+}

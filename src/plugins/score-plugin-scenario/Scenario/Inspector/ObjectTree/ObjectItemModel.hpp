@@ -9,6 +9,8 @@
 #include <score/widgets/SearchLineEdit.hpp>
 #include <Scenario/Inspector/ObjectTree/SearchWidget.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+
 #include <QAbstractItemModel>
 #include <QContextMenuEvent>
 #include <QLabel>
@@ -60,6 +62,8 @@ public:
   void changed() W_SIGNAL(changed);
 
 private:
+  template <typename Processes>
+  void followProcesses(const Processes& processes);
   void setupConnections();
   void cleanConnections();
 
@@ -93,12 +97,20 @@ public:
 
   bool updatingSelection{false};
 
+  void unfoldAll();
+  //! Selects the rows of what is selected in the document
+  void showSelection();
+
 private:
+  void restoreState();
   void selectionChanged(
       const QItemSelection& selected, const QItemSelection& deselected) override;
 
   void contextMenuEvent(QContextMenuEvent* ev) override;
   const score::DocumentContext& m_ctx;
+  // Only compared with the rows, never followed
+  ossia::hash_set<const void*> m_folded;
+  const void* m_current{};
 };
 
 class SizePolicyWidget final : public QWidget

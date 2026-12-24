@@ -60,6 +60,10 @@
 #include <QMenu>
 #include <QToolButton>
 
+#include <ranges>
+#include <utility>
+#include <vector>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::ObjectItemModel)
 namespace Scenario
@@ -145,6 +149,19 @@ void ObjectItemModel::setSelected(QList<const IdentifiedObjectAbstract*> objs)
   }
 }
 
+template <typename Processes>
+void ObjectItemModel::followProcesses(const Processes& processes)
+{
+  processes.added
+      .template connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
+  processes.removed
+      .template connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
+  processes.orderChanged.template connect<&ObjectItemModel::recompute<>>(*this);
+
+  for(const auto& proc : processes)
+    m_aliveMap.insert(&proc, &proc);
+}
+
 void ObjectItemModel::setupConnections()
 {
   if(m_root.empty())
@@ -156,13 +173,7 @@ void ObjectItemModel::setupConnections()
     m_aliveMap.insert(obj, obj);
     if(auto cst = qobject_cast<const Scenario::IntervalModel*>(obj))
     {
-      cst->processes.added
-          .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
-      cst->processes.removed
-          .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
-
-      for(auto& proc : cst->processes)
-        m_aliveMap.insert(&proc, &proc);
+      followProcesses(cst->processes);
     }
     else if(auto tn = qobject_cast<const Scenario::TimeSyncModel*>(obj))
     {
@@ -184,15 +195,7 @@ void ObjectItemModel::setupConnections()
             if(auto* sptr = scenar.findState(st))
             {
               m_aliveMap.insert(sptr, sptr);
-              sptr->stateProcesses.added
-                  .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(
-                      *this);
-              sptr->stateProcesses.removed
-                  .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(
-                      *this);
-
-              for(const auto& sp : sptr->stateProcesses)
-                m_aliveMap.insert(&sp, &sp);
+              followProcesses(sptr->stateProcesses);
             }
           }
         }
@@ -211,13 +214,7 @@ void ObjectItemModel::setupConnections()
         if(auto* sptr = scenar.findState(st))
         {
           m_aliveMap.insert(sptr, sptr);
-          sptr->stateProcesses.added
-              .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
-          sptr->stateProcesses.removed
-              .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
-
-          for(const auto& sp : sptr->stateProcesses)
-            m_aliveMap.insert(&sp, &sp);
+          followProcesses(sptr->stateProcesses);
         }
       }
     }
@@ -225,13 +222,7 @@ void ObjectItemModel::setupConnections()
     {
       auto& s = *st;
       m_aliveMap.insert(&s, &s);
-      s.stateProcesses.added
-          .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
-      s.stateProcesses.removed
-          .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
-
-      for(const auto& sp : s.stateProcesses)
-        m_aliveMap.insert(&sp, &sp);
+      followProcesses(s.stateProcesses);
     }
 
     m_itemCon.push_back(connect(obj, &QObject::destroyed, this, [this, obj] {
@@ -996,14 +987,16 @@ SelectionStackWidget::SelectionStackWidget(
   connect(m_up, &QToolButton::pressed, [&]() { m_selector.selectUp(); });
   connect(m_down, &QToolButton::pressed, [&]() { m_selector.selectDown(); });
 
-  con(m_stack, &score::SelectionStack::currentSelectionChanged, this, [this] {
+  const auto update = [this] {
     m_prev->setEnabled(m_stack.canUnselect());
     m_next->setEnabled(m_stack.canReselect());
     m_left->setEnabled(m_selector.hasLeft());
     m_right->setEnabled(m_selector.hasRight());
     m_up->setEnabled(m_selector.hasUp());
     m_down->setEnabled(m_selector.hasDown());
-  });
+  };
+  con(m_stack, &score::SelectionStack::currentSelectionChanged, this, update);
+  con(objects->model, &ObjectItemModel::changed, this, update);
 }
 
 ObjectPanelDelegate::ObjectPanelDelegate(const score::GUIApplicationContext& ctx)
@@ -1081,32 +1074,8 @@ void ObjectPanelDelegate::setNewSelection(const Selection& sel)
   if(m_objects)
   {
     m_objects->model.setSelected(sel.toList());
-    m_objects->expandAll();
-
-    auto cur_sel = document()->selectionStack.currentSelection();
-    auto idx = m_objects->model.index(0, 0, {});
-
-    auto selection = m_objects->selectionModel();
-    m_objects->updatingSelection = true;
-
-    QItemSelection toSelect, toDeselect;
-    while(idx.isValid())
-    {
-      auto ptr = idx.internalPointer();
-      if(cur_sel.contains((IdentifiedObjectAbstract*)ptr))
-      {
-        toSelect.append(QItemSelectionRange{idx, idx});
-      }
-      else
-      {
-        toDeselect.append(QItemSelectionRange{idx, idx});
-      }
-      idx = m_objects->indexBelow(idx);
-    }
-    selection->select(toSelect, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-    selection->select(
-        toDeselect, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
-    m_objects->updatingSelection = false;
+    m_objects->unfoldAll();
+    m_objects->showSelection();
 
     m_objects->header()->resizeSection(1, QHeaderView::Stretch);
     m_objects->header()->resizeSection(0, QHeaderView::ResizeToContents);
@@ -1131,7 +1100,64 @@ ObjectWidget::ObjectWidget(const score::DocumentContext& ctx, QWidget* par)
   setDragDropMode(QAbstractItemView::DragDrop);
   header()->hide();
 
-  con(model, &ObjectItemModel::changed, this, &QTreeView::expandAll);
+  connect(this, &QTreeView::collapsed, this, [this](const QModelIndex& idx) {
+    m_folded.insert(idx.internalPointer());
+  });
+  connect(this, &QTreeView::expanded, this, [this](const QModelIndex& idx) {
+    m_folded.erase(idx.internalPointer());
+  });
+  con(model, &QAbstractItemModel::modelAboutToBeReset, this,
+      [this] { m_current = currentIndex().internalPointer(); });
+  con(model, &ObjectItemModel::changed, this, &ObjectWidget::restoreState);
+}
+
+void ObjectWidget::unfoldAll()
+{
+  m_folded.clear();
+  expandAll();
+}
+
+void ObjectWidget::showSelection()
+{
+  const auto cur_sel = m_ctx.selectionStack.currentSelection();
+  QItemSelection toSelect, toDeselect;
+  for(auto idx = model.index(0, 0, {}); idx.isValid(); idx = indexBelow(idx))
+  {
+    const auto ptr = static_cast<IdentifiedObjectAbstract*>(idx.internalPointer());
+    (cur_sel.contains(ptr) ? toSelect : toDeselect)
+        .append(QItemSelectionRange{idx, idx});
+  }
+
+  updatingSelection = true;
+  selectionModel()->select(
+      toSelect, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+  selectionModel()->select(
+      toDeselect, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+  updatingSelection = false;
+}
+
+void ObjectWidget::restoreState()
+{
+  const auto folded = std::exchange(m_folded, {});
+  expandAll();
+  showSelection();
+
+  QModelIndex current;
+  std::vector<QModelIndex> toFold;
+  for(auto idx = model.index(0, 0, {}); idx.isValid(); idx = indexBelow(idx))
+  {
+    if(idx.internalPointer() == m_current)
+      current = idx;
+    if(folded.contains(idx.internalPointer()))
+      toFold.push_back(idx);
+  }
+  if(current.isValid())
+    selectionModel()->setCurrentIndex(current, QItemSelectionModel::NoUpdate);
+
+  setAnimated(false);
+  for(const auto& idx : toFold | std::views::reverse)
+    collapse(idx);
+  setAnimated(true);
 }
 
 void ObjectWidget::selectionChanged(
@@ -1159,11 +1185,11 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
   auto index = indexAt(point);
   if(index.isValid())
   {
-    auto ptr = (QObject*)index.internalPointer();
+    const QPointer<QObject> ptr = (QObject*)index.internalPointer();
     if(!ptr)
       return;
 
-    QMenu* m = new QMenu{this};
+    const QPointer<QMenu> m = new QMenu{this};
     m->addAction(tr("Copy remote control path"), [ptr] {
       std::string path;
       if(auto cst = qobject_cast<Scenario::IntervalModel*>(ptr))
@@ -1204,6 +1230,8 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
       m->addAction(addproc);
       QPointer<Scenario::IntervalModel> itv = cst;
       connect(addproc, &QAction::triggered, this, [this, itv] {
+        if(!itv)
+          return;
         pickProcess(
             m_ctx.app, Process::ProcessFlags::SupportsTemporal,
             [ctx = &m_ctx, itv](const Library::PickedProcess& p) {
@@ -1219,6 +1247,8 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
       m->addAction(addproc);
       QPointer<Scenario::StateModel> st = state;
       connect(addproc, &QAction::triggered, this, [this, st] {
+        if(!st)
+          return;
         // A state takes no preset, but a process made from a file keeps it
         pickProcess(
             m_ctx.app, Process::ProcessFlags::SupportsState,
@@ -1232,26 +1262,37 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
     }
     else if(auto proc = qobject_cast<Process::ProcessModel*>(ptr))
     {
-      if(auto state = qobject_cast<Scenario::StateModel*>(proc->parent()))
+      const QPointer<Process::ProcessModel> process = proc;
+      if(qobject_cast<Scenario::StateModel*>(proc->parent()))
       {
         auto deleteact = new QAction{tr("Remove"), m};
         m->addAction(deleteact);
-        connect(deleteact, &QAction::triggered, this, [this, state, proc] {
+        connect(deleteact, &QAction::triggered, this, [this, process] {
+          if(!process)
+            return;
+          auto state = qobject_cast<Scenario::StateModel*>(process->parent());
+          if(!state)
+            return;
           CommandDispatcher<> c{m_ctx.commandStack};
-          c.submit<Scenario::Command::RemoveStateProcess>(*state, proc->id());
+          c.submit<Scenario::Command::RemoveStateProcess>(*state, process->id());
         });
       }
-      else if(auto itv = qobject_cast<Scenario::IntervalModel*>(proc->parent()))
+      else if(qobject_cast<Scenario::IntervalModel*>(proc->parent()))
       {
         auto deleteact = new QAction{tr("Remove"), m};
         m->addAction(deleteact);
-        connect(deleteact, &QAction::triggered, this, [this, proc] {
-          Scenario::removeIntervalProcesses({proc}, score::RemovalLinks::Reconnect, m_ctx);
+        connect(deleteact, &QAction::triggered, this, [this, process] {
+          if(!process)
+            return;
+          Scenario::removeIntervalProcesses({process.data()}, score::RemovalLinks::Reconnect, m_ctx);
         });
         auto duplicate = new QAction{tr("Duplicate"), m};
         m->addAction(duplicate);
-        connect(duplicate, &QAction::triggered, this, [this, itv, proc] {
-          Scenario::duplicateProcess(*itv, *proc, m_ctx);
+        connect(duplicate, &QAction::triggered, this, [this, process] {
+          if(!process)
+            return;
+          if(auto itv = qobject_cast<Scenario::IntervalModel*>(process->parent()))
+            Scenario::duplicateProcess(*itv, *process, m_ctx);
         });
       }
 
@@ -1268,14 +1309,18 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
           auto qact = offline_menu->addAction(offline_act->title());
           connect(
               qact, &QAction::triggered, this,
-              [offline_act, proc, &ctx = m_ctx] { offline_act->apply(*proc, ctx); },
+              [offline_act, process, &ctx = m_ctx] {
+                if(process)
+                  offline_act->apply(*process, ctx);
+              },
               Qt::QueuedConnection);
         }
       }
     }
 
     m->exec(mapToGlobal(point));
-    m->deleteLater();
+    if(m)
+      m->deleteLater();
   }
 }
 
