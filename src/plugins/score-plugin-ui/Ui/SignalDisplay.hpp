@@ -31,6 +31,7 @@
 #include <halp/callback.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
+#include <halp/sample_accurate_controls.hpp>
 
 
 namespace Ui
@@ -189,6 +190,12 @@ private:
 //! More values than this for each pixel column are drawn as an envelope
 inline constexpr double envelope_density = 2.;
 
+//! Values the timeline keeps, about 9 MB: the envelope density over four
+//! times the width of an 8K screen, for an interval zoomed in or wider than
+//! the view. Past it the timeline goes to half its resolution, everywhere,
+//! keeping the extremes of each bucket.
+inline constexpr std::size_t timeline_capacity = 65536;
+
 //! Curves are antialiased up to this many of them; past it they are a few
 //! pixels high each and there is more to stroke.
 inline constexpr int antialiased_curves = 8;
@@ -222,7 +229,9 @@ struct Node
   using vec_type = boost::container::small_vector<float, 8>;
   struct
   {
-    struct : halp::val_port<"in", std::optional<ossia::value>>
+    //! `value` is the last message of the tick; `values` all of them, each
+    //! with its frame
+    struct : halp::accurate_span<halp::val_port<"in", std::optional<ossia::value>>>
     {
       enum widget
       {
@@ -363,34 +372,75 @@ struct Node
   ArrayFrame array;
 
   using tick = halp::tick_flicks;
+  static bool drawable(const ossia::value& v) noexcept
+  {
+    const float val = ossia::convert<float>(v);
+    return !ossia::safe_isnan(val) && !ossia::safe_isinf(val);
+  }
+
+  //! Every message of the tick, at the time and position of its frame
+  void monitor_tick(const halp::tick_flicks& tk, double start_time, double duration)
+  {
+    const double end_position = tk.relative_position;
+    const double start_position
+        = tk.parent_duration > 0
+              ? double(tk.start_in_flicks) / double(tk.parent_duration)
+              : end_position;
+
+    const ossia::value* latest{};
+    const auto push = [&](const ossia::value& v, double fraction) noexcept {
+      if(!drawable(v))
+        return;
+      Sample s;
+      s.position = float(start_position + (end_position - start_position) * fraction);
+      s.time = start_time + duration * fraction;
+      fixed_visitor vis{s.v.data(), max_components};
+      v.apply(vis);
+      s.count = vis.count;
+      monitor->samples.push(s);
+      latest = &v;
+    };
+
+    const auto& port = inputs.port;
+    if(!port.values.empty())
+    {
+      const double frames = std::max<int64_t>(1, tk.frames);
+      for(const auto& tv : port.values)
+        if(tv.value)
+          push(*tv.value, std::clamp(tv.frame / frames, 0., 1.));
+    }
+    else if(port.value)
+    {
+      // Received, but stamped outside of this tick's frames
+      push(*port.value, 1.);
+    }
+
+    // The grid and the waterfall show the latest array: a row of the
+    // waterfall is added per refresh of the view, not per message
+    if(latest && (inputs.mode.value == Mode::Array || inputs.mode.value == Mode::Waterfall))
+    {
+      fixed_visitor av{array.v.data(), max_array};
+      latest->apply(av);
+      array.count = av.count;
+      monitor->arrays.produce(array);
+    }
+  }
+
   void operator()(halp::tick_flicks tk)
   {
-    elapsed += (tk.end_in_flicks - tk.start_in_flicks) / 705600000.;
+    const double start_time = elapsed;
+    const double duration = (tk.end_in_flicks - tk.start_in_flicks) / 705600000.;
+    elapsed += duration;
+
+    if(monitor->watched())
+      monitor_tick(tk, start_time, duration);
+
+    // The output carries the last message of the tick, as it always did
     if(auto& opt_v = inputs.port.value)
     {
       const auto& v = *opt_v;
-      const float val = ossia::convert<float>(v);
-      if(ossia::safe_isnan(val) || ossia::safe_isinf(val))
+      if(!drawable(v))
         return;
-
-      if(monitor->watched())
-      {
-        Sample s;
-        s.position = float(tk.relative_position);
-        s.time = elapsed;
-        fixed_visitor vis{s.v.data(), max_components};
-        v.apply(vis);
-        s.count = vis.count;
-        monitor->samples.push(s);
-
-        if(inputs.mode.value == Mode::Array || inputs.mode.value == Mode::Waterfall)
-        {
-          fixed_visitor av{array.v.data(), max_array};
-          v.apply(av);
-          array.count = av.count;
-          monitor->arrays.produce(array);
-        }
-      }
 
       vec_type ret;
       ret.push_back(float(tk.relative_position));
@@ -431,6 +481,13 @@ struct Node
     QImage m_waterfall;
     int m_waterfall_row{};
     uint64_t m_dropped{};
+    //! Past timeline_capacity, the timeline keeps buckets of m_bucket values
+    //! each, as two: the lowest and the highest. 1 while not reduced.
+    std::size_t m_bucket{1};
+    //! Values in the last bucket, which is still filling
+    std::size_t m_pending{};
+    uint64_t m_received{};
+    Sample m_bucket_lo, m_bucket_hi;
     std::optional<QPointF> m_hover;
 
     //! Reused by the painting, which would otherwise allocate on every paint
@@ -523,7 +580,7 @@ struct Node
       min = {};
       max = {};
       this->num_rows = 0;
-      m_values.clear();
+      clearTimeline();
       m_recent.clear();
       m_components = 0;
       fitRanges();
@@ -641,11 +698,104 @@ struct Node
       // Handle looping: clear when we jump back in time
       if(!m_values.empty() && s.position < m_values.back().position)
       {
-        m_values.clear();
+        clearTimeline();
         this->num_rows = 0;
       }
 
-      m_values.push_back(s);
+      // Allocated once, when the timeline first gets a value
+      if(m_values.capacity() < timeline_capacity)
+        m_values.reserve(timeline_capacity);
+      m_received++;
+
+      if(m_bucket == 1)
+      {
+        if(m_values.size() < timeline_capacity)
+        {
+          m_values.push_back(s);
+          return;
+        }
+        reduceTimeline();
+      }
+
+      if(m_pending >= m_bucket)
+      {
+        // A new bucket, after the last one filled
+        if(m_values.size() + 2 > timeline_capacity)
+          reduceTimeline();
+        m_bucket_lo = m_bucket_hi = s;
+        m_pending = 1;
+        m_values.push_back(s);
+        return;
+      }
+      extendBucket(m_bucket_lo, m_bucket_hi, s);
+      if(m_pending++ == 1)
+        m_values.push_back(s);
+      placeBucket(m_values.size() - 2, m_bucket_lo, m_bucket_hi);
+    }
+
+    void clearTimeline() noexcept
+    {
+      m_values.clear();
+      m_bucket = 1;
+      m_pending = 0;
+      m_received = 0;
+    }
+
+    //! Values received and not shown as their own point
+    uint64_t merged() const noexcept { return m_received - m_values.size(); }
+
+    //! Widens the bucket from lo to hi with s: each component spans the lowest
+    //! to the highest value, and the two stand where the first component had
+    //! its extremes, at a position they really had.
+    static void extendBucket(Sample& lo, Sample& hi, const Sample& s) noexcept
+    {
+      if(s.count > 0)
+      {
+        if(lo.count == 0 || s.v[0] < lo.v[0])
+        {
+          lo.position = s.position;
+          lo.time = s.time;
+        }
+        if(hi.count == 0 || s.v[0] > hi.v[0])
+        {
+          hi.position = s.position;
+          hi.time = s.time;
+        }
+      }
+      for(int c = 0; c < s.count; c++)
+      {
+        lo.v[c] = c < lo.count ? std::min(lo.v[c], s.v[c]) : s.v[c];
+        hi.v[c] = c < hi.count ? std::max(hi.v[c], s.v[c]) : s.v[c];
+      }
+      lo.count = hi.count = std::max({lo.count, hi.count, s.count});
+    }
+
+    //! A bucket as two values in the order of their positions
+    void placeBucket(std::size_t at, const Sample& lo, const Sample& hi) noexcept
+    {
+      const bool swap = hi.position < lo.position;
+      m_values[at] = swap ? hi : lo;
+      m_values[at + 1] = swap ? lo : hi;
+    }
+
+    //! The whole timeline at half its resolution, in place: every four values,
+    //! two buckets or four values not reduced yet, become one bucket. Called
+    //! with every bucket complete.
+    void reduceTimeline() noexcept
+    {
+      const std::size_t n = m_values.size();
+      std::size_t w = 0;
+      for(std::size_t i = 0; i < n; i += 4)
+      {
+        Sample lo = m_values[i], hi = m_values[i];
+        for(std::size_t j = i + 1; j < std::min(i + 4, n); j++)
+          extendBucket(lo, hi, m_values[j]);
+        placeBucket(w, lo, hi);
+        w += 2;
+      }
+      m_values.erase(m_values.begin() + w, m_values.end());
+      m_bucket = m_bucket == 1 ? 4 : m_bucket * 2;
+      m_pending = m_bucket;
     }
 
     void addRecent(const Sample& s)
@@ -870,10 +1020,17 @@ struct Node
           paintHistogram(p);
           break;
       }
-      if(m_dropped > 0 && mode() != Mode::Timeline)
+      const bool shows_merged = merged() > 0 && mode() == Mode::Timeline;
+      if(m_dropped > 0 || shows_merged)
+      {
+        QStringList readout;
+        if(m_dropped > 0)
+          readout << QStringLiteral("%1 dropped").arg(m_dropped);
+        if(shows_merged)
+          readout << QStringLiteral("%1 merged").arg(merged());
         Ui::Monitor::drawReadout(
-            *p, boundingRect().bottomLeft() - QPointF{0, 16},
-            {QStringLiteral("%1 dropped").arg(m_dropped)});
+            *p, boundingRect().bottomLeft() - QPointF{0, 16.} * readout.size(), readout);
+      }
     }
 
     void paintTimeline(QPainter* p) const

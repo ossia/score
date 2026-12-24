@@ -393,6 +393,13 @@ score_add_test(test_unit_signal_display_range
   APP
   PLUGINS score_plugin_ui score_lib_process)
 
+# Signal display: every value of a tick reaches its view at its own time,
+# through the Avendish binding and a cable; its timeline stays bounded.
+score_add_test(test_unit_signal_display_every_value
+  SOURCES SignalDisplayEveryValueTest.cpp
+  GUI
+  PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
+
 # Buffer view: bytes read as elements, by type, components, stride and offset.
 score_add_test(test_unit_buffer_decode
   SOURCES BufferDecodeTest.cpp
