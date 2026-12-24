@@ -1,6 +1,7 @@
 #include <Process/ProjectConsolidationDialog.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -10,7 +11,6 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -131,12 +131,14 @@ void ProjectConsolidationDialog::run()
     for(const auto* e : m_result.with(FileAction::Failed))
       detail += e->note + '\n';
 
-    QMessageBox::warning(
-        this, tr("Consolidation incomplete"),
-        tr("%1 file(s) could not be collected; their references were left "
-           "untouched:\n\n%2")
-            .arg(failed)
-            .arg(detail));
+    score::notify(
+        {.id = QStringLiteral("project.consolidate"),
+         .title = tr("Consolidation incomplete"),
+         .text = tr("%1 file(s) could not be collected; their references were left "
+             "untouched:\n\n%2")
+              .arg(failed)
+              .arg(detail),
+         .kind = score::NotificationKind::Error});
   }
 
   accept();

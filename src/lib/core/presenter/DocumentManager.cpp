@@ -747,7 +747,7 @@ Document* DocumentManager::openArchive(
   const auto summary = summarizeZipArchive(archive);
   if(!summary)
   {
-    QMessageBox::warning(
+    score::warning(
         m_view, tr("Not a project archive"),
         tr("%1 does not contain a score.").arg(QFileInfo{archive}.fileName()));
     return nullptr;
@@ -771,7 +771,7 @@ Document* DocumentManager::openArchive(
     tmp.setAutoRemove(false);
     if(!tmp.isValid())
     {
-      QMessageBox::warning(
+      score::warning(
           m_view, tr("Extraction failed"),
           tr("Could not create a temporary folder: %1").arg(tmp.errorString()));
       return nullptr;
@@ -830,7 +830,7 @@ Document* DocumentManager::openArchive(
 
   if(!ok)
   {
-    QMessageBox::warning(m_view, tr("Extraction failed"), error);
+    score::warning(m_view, tr("Extraction failed"), error);
     return nullptr;
   }
 
@@ -881,7 +881,7 @@ Document* DocumentManager::loadFile(
       QFile f{path};
       if(!f.open(QIODevice::WriteOnly) || f.write(data) != data.size())
       {
-        QMessageBox::warning(
+        score::warning(
             m_view, tr("Opening failed"),
             tr("Could not unpack %1.").arg(QFileInfo{name}.fileName()));
         if(onDone)

@@ -14,6 +14,7 @@
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPluginFactory.hpp>
 #include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
+#include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 #include <Explorer/Listening/ListeningHandlerFactoryList.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -26,7 +27,7 @@
 #include <score/plugins/documentdelegate/plugin/DocumentPlugin.hpp>
 #include <score/serialization/VisitorCommon.hpp>
 #include <score/tools/Bind.hpp>
-#include <score/widgets/MessageBox.hpp>
+#include <score/widgets/Notifications.hpp>
 #include <score/widgets/Pixmap.hpp>
 
 #include <ossia/detail/logger.hpp>
@@ -68,8 +69,38 @@ void DeviceDocumentPlugin::on_documentClosing()
   }
 }
 
+//! Of the devices of a document: two can have one of the same name. By address,
+//! as it is asked for while the document is destroyed.
+static QString deviceNotifications(const score::DocumentContext& doc)
+{
+  return QStringLiteral("device.%1.").arg(quintptr(&doc));
+}
+
+static QString
+deviceNotification(const score::DocumentContext& doc, const QString& device)
+{
+  return deviceNotifications(doc) + device;
+}
+
+static void notifyDeviceError(
+    const score::DocumentContext& doc, const QString& device, const char* what)
+{
+  score::notify(
+      {.id = deviceNotification(doc, device),
+       .title = QObject::tr("The device %1 could not be loaded").arg(device),
+       .text = QString::fromUtf8(what),
+       .actions = {{QObject::tr("Show devices"), &Explorer::showDeviceExplorer}},
+       .kind = score::NotificationKind::Error});
+}
+
 DeviceDocumentPlugin::~DeviceDocumentPlugin()
 {
+  // A copy: each one dismissed changes them
+  const QString mine = deviceNotifications(context());
+  for(const auto& item : std::vector{score::Notifications::instance().active()})
+    if(item.content.id.startsWith(mine))
+      score::dismissNotification(item.content.id);
+
   for(auto dev : this->m_list.devices())
   {
     dev->disconnect();
@@ -229,6 +260,8 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
       throw std::runtime_error("Null device");
 
     initDevice(*newdev);
+    score::dismissNotification(
+        deviceNotification(context(), node.get<Device::DeviceSettings>().name));
 
     const auto capas = newdev->capabilities();
 
@@ -267,9 +300,7 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
   }
   catch(const std::runtime_error& e)
   {
-    score::warning(
-        QApplication::activeWindow(), QObject::tr("Error loading device"),
-        node.get<Device::DeviceSettings>().name + ": " + QString::fromLatin1(e.what()));
+    notifyDeviceError(context(), node.get<Device::DeviceSettings>().name, e.what());
   }
 
   return node;
@@ -396,6 +427,8 @@ DeviceDocumentPlugin::loadDeviceFromNode(const Device::Node& node)
       throw std::runtime_error("Null device");
 
     initDevice(*newdev);
+    score::dismissNotification(
+        deviceNotification(context(), node.get<Device::DeviceSettings>().name));
 
     // We do not reload for devices such as LocalDevice.
     if(newdev->capabilities().canSerialize)
@@ -428,9 +461,7 @@ DeviceDocumentPlugin::loadDeviceFromNode(const Device::Node& node)
   }
   catch(const std::runtime_error& e)
   {
-    score::warning(
-        QApplication::activeWindow(), QObject::tr("Error loading device"),
-        node.get<Device::DeviceSettings>().name + ": " + QString::fromLatin1(e.what()));
+    notifyDeviceError(context(), node.get<Device::DeviceSettings>().name, e.what());
   }
 
   return {};

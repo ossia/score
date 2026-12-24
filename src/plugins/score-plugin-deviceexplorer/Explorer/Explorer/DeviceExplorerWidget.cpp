@@ -1770,4 +1770,11 @@ findDeviceExplorerWidgetInstance(const score::GUIApplicationContext& ctx) noexce
   return nullptr;
 }
 
+void showDeviceExplorer()
+{
+  const auto& ctx = score::GUIAppContext();
+  auto view = qobject_cast<score::View*>(ctx.mainWindow);
+  if(auto widget = findDeviceExplorerWidgetInstance(ctx); widget && view)
+    view->showPanel(widget);
+}
 }

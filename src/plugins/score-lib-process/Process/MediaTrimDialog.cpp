@@ -1,6 +1,7 @@
 #include <Process/MediaTrimDialog.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -146,11 +147,13 @@ void MediaTrimDialog::run()
     for(const auto* e : m_result.with(FileAction::Failed))
       detail += e->note + '\n';
 
-    QMessageBox::warning(
-        this, tr("Trimming incomplete"),
-        tr("%1 file(s) could not be trimmed; they were left as they were:\n\n%2")
-            .arg(failed)
-            .arg(detail));
+    score::notify(
+        {.id = QStringLiteral("project.trim"),
+         .title = tr("Trimming incomplete"),
+         .text = tr("%1 file(s) could not be trimmed; they were left as they were:\n\n%2")
+              .arg(failed)
+              .arg(detail),
+         .kind = score::NotificationKind::Error});
   }
 
   accept();

@@ -11,7 +11,11 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 
+#include <score/widgets/Notifications.hpp>
+
 #include <core/document/Document.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 #include <QApplication>
 #include <QMessageBox>
@@ -149,6 +153,17 @@ TEST_CASE(
     CHECK(mentions(g_warnings[0], osc));
     CHECK(!mentions(g_warnings[0], ws));
     CHECK(boxes.isEmpty());
+
+    // Both free: nothing to say any more
+    const auto shown = [] {
+      return ossia::any_of(score::Notifications::instance().active(), [](const auto& n) {
+        return n.content.id == QStringLiteral("localdevice.ports");
+      });
+    };
+    CHECK(shown());
+    udp.close();
+    local->updateSettings(settings);
+    CHECK(score::test::wait_until([&] { return !shown(); }));
 
     // Still running: the document is there and takes a new one next to it.
     CHECK(ctx.docManager.documents().size() == 1);

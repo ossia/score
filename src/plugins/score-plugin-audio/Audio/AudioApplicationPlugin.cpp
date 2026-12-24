@@ -14,11 +14,12 @@
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/HelpInteraction.hpp>
-#include <score/widgets/MessageBox.hpp>
+#include <score/widgets/Notifications.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 #include <core/document/Document.hpp>
+#include <core/presenter/CoreApplicationPlugin.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/audio/audio_engine.hpp>
@@ -167,6 +168,28 @@ void ApplicationPlugin::showVolume(score::Document& doc)
   m_volume->update();
 }
 
+static QString engineNotification()
+{
+  return QStringLiteral("audio.engine");
+}
+
+void ApplicationPlugin::notifyEngineError(const QString& title, const QString& text)
+{
+  score::notify(
+      {.id = engineNotification(),
+       .title = title,
+       .text = text,
+       .actions
+       = {{tr("Audio settings"),
+           [this] {
+             if(auto core
+                = context.findGuiApplicationPlugin<score::CoreApplicationPlugin>())
+               core->openSettingsPage(tr("Audio"));
+           }},
+          {tr("Restart audio"), [this] { restart_engine(); }}},
+       .kind = score::NotificationKind::Error});
+}
+
 void ApplicationPlugin::timerEvent(QTimerEvent*)
 {
   if(audio)
@@ -179,11 +202,11 @@ void ApplicationPlugin::timerEvent(QTimerEvent*)
       // Its stream died, so no callback will mark it stopped for the
       // reaper; stop() has closed the stream and joined its thread.
       previous_audio.pop_back();
-      score::warning(
-          context.documentTabWidget, tr("Audio Error"),
+      notifyEngineError(
+          tr("The sound stopped"),
           tr("The audio device stopped working, or cannot keep up at this buffer "
              "size. Check that it is connected and not used by another program, or "
-             "choose a larger buffer size, then restart the audio engine."));
+             "choose a larger buffer size."));
     }
   }
 
@@ -472,17 +495,13 @@ try
 }
 catch(std::exception& e)
 {
-  score::warning(
-      context.documentTabWidget, tr("Audio Error"),
-      tr("Warning: error while restarting the audio engine:\n%1").arg(e.what()));
+  notifyEngineError(
+      tr("The audio engine could not restart"), QString::fromUtf8(e.what()));
 }
 catch(...)
 {
-  score::warning(
-      context.documentTabWidget, tr("Audio Error"),
-      tr("Warning: audio engine stuck. "
-         "Operation aborted. "
-         "Check the audio settings."));
+  notifyEngineError(
+      tr("The audio engine could not restart"), tr("It is stuck: check its settings."));
 }
 
 std::pair<int, int> ApplicationPlugin::channels() const
@@ -604,22 +623,17 @@ void ApplicationPlugin::start_engine()
       }
       catch(std::exception& e)
       {
-        score::warning(
-            nullptr, tr("Audio error"),
-            tr("The audio settings could not be applied:\n%1\n\nPlease change "
-               "them.")
-                .arg(QString::fromStdString(e.what())));
+        notifyEngineError(
+            tr("The audio settings could not be applied"), QString::fromUtf8(e.what()));
       }
       catch(...)
       {
-        score::warning(
-            nullptr, tr("Audio error"),
-            tr("The desired audio settings could not be applied.\nPlease "
-               "change "
-               "them."));
+        notifyEngineError(tr("The audio settings could not be applied"), {});
       }
     }
 
+    if(audio)
+      score::dismissNotification(engineNotification());
     if(m_engineAct)
       m_engineAct->setChecked(bool(audio));
     updateEngineStatus();

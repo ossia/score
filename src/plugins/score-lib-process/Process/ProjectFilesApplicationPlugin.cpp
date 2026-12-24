@@ -15,6 +15,11 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <score/widgets/MessageBox.hpp>
+#include <score/widgets/Notifications.hpp>
+
+#include <QDesktopServices>
+#include <QUrl>
 #include <QAction>
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -146,7 +151,7 @@ void ProjectFilesApplicationPlugin::archive()
   QTemporaryDir tmp;
   if(!tmp.isValid())
   {
-    QMessageBox::warning(
+    score::warning(
         context.mainWindow, QObject::tr("Archiving failed"),
         QObject::tr("Could not create a working folder."));
     return;
@@ -161,7 +166,7 @@ void ProjectFilesApplicationPlugin::archive()
     QFile f{scorePath};
     if(!f.open(QIODevice::WriteOnly))
     {
-      QMessageBox::warning(
+      score::warning(
           context.mainWindow, QObject::tr("Archiving failed"),
           QObject::tr("Could not write the score."));
       return;
@@ -169,7 +174,7 @@ void ProjectFilesApplicationPlugin::archive()
     const qint64 sz = qint64(w.buffer.GetSize());
     if(f.write(w.buffer.GetString(), sz) != sz)
     {
-      QMessageBox::warning(
+      score::warning(
           context.mainWindow, QObject::tr("Archiving failed"),
           QObject::tr("Could not write the score."));
       return;
@@ -192,14 +197,14 @@ void ProjectFilesApplicationPlugin::archive()
   QString error;
   if(!score::writeZipArchive(zipPath, contents, 1, error))
   {
-    QMessageBox::warning(context.mainWindow, QObject::tr("Archiving failed"), error);
+    score::warning(context.mainWindow, QObject::tr("Archiving failed"), error);
     return;
   }
 
   QFile zf{zipPath};
   if(!zf.open(QIODevice::ReadOnly))
   {
-    QMessageBox::warning(
+    score::warning(
         context.mainWindow, QObject::tr("Archiving failed"),
         QObject::tr("Could not read the archive back."));
     return;
@@ -228,7 +233,7 @@ void ProjectFilesApplicationPlugin::archive()
   const auto contents = projectArchiveContents(doc->context(), report);
   if(contents.empty())
   {
-    QMessageBox::warning(
+    score::warning(
         context.mainWindow, QObject::tr("Nothing to archive"),
         QObject::tr("No file of this project could be found on disk."));
     return;
@@ -253,7 +258,7 @@ void ProjectFilesApplicationPlugin::archive()
 
   if(!ok)
   {
-    QMessageBox::warning(context.mainWindow, QObject::tr("Archiving failed"), error);
+    score::warning(context.mainWindow, QObject::tr("Archiving failed"), error);
     return;
   }
 
@@ -263,15 +268,26 @@ void ProjectFilesApplicationPlugin::archive()
                      .arg(QFileInfo{destination}.fileName())
                      .arg(contents.size());
   if(missing > 0)
-    note += QObject::tr("\n\n%1 file(s) could not be found and are NOT in the "
+    note += QObject::tr("\n%1 file(s) could not be found and are NOT in the "
                         "archive.")
                 .arg(missing);
   if(external > 0)
-    note += QObject::tr("\n\n%1 external dependency/ies (plug-ins, folders) must "
+    note += QObject::tr("\n%1 external dependency/ies (plug-ins, folders) must "
                         "be installed on the other machine.")
                 .arg(external);
 
-  QMessageBox::information(context.mainWindow, QObject::tr("Project archived"), note);
+  score::notify(
+      {.id = QStringLiteral("project.archive"),
+       .title = QObject::tr("Project archived"),
+       .text = note,
+       .actions
+       = {{QObject::tr("Open its folder"),
+           [folder = QFileInfo{destination}.absolutePath()] {
+             QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+           }}},
+       // It lacks something: not one to miss
+       .kind = missing > 0 || external > 0 ? score::NotificationKind::Warning
+                                           : score::NotificationKind::Information});
 #endif
 }
 

@@ -2683,6 +2683,13 @@ score_add_test(test_integration_header_bar
 target_include_directories(test_integration_header_bar PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/src/app")
 
+# The cards in the corner of the main window, in place of message boxes
+score_add_test(test_integration_notifications
+  SOURCES NotificationsTest.cpp
+  GUI
+  PLUGINS score_plugin_audio score_plugin_scenario score_plugin_deviceexplorer
+    score_lib_device score_lib_process)
+
 score_add_test(test_integration_view_mode_switch_zoom
   SOURCES ViewModeSwitchZoomTest.cpp
   GUI

@@ -2,13 +2,14 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "LocalDevice.hpp"
 
+#include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 #include <Explorer/DeviceLogging.hpp>
 
 #include <LocalTree/Device/LocalSpecificSettings.hpp>
 
 #include <score/application/ApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
-#include <score/widgets/MessageBox.hpp>
+#include <score/widgets/Notifications.hpp>
 #include <score/widgets/Pixmap.hpp>
 #if defined(OSSIA_PROTOCOL_OSCQUERY)
 #include <ossia/network/oscquery/oscquery_server.hpp>
@@ -27,7 +28,6 @@
 
 #include <QApplication>
 #include <QDebug>
-#include <QMessageBox>
 #include <QTimer>
 
 #include <ossia-config.hpp>
@@ -72,9 +72,17 @@ LocalDevice::LocalDevice(
   localDevices().push_back(this);
 }
 
+//! The same for all the documents, as the ports are
+static QString portsNotification()
+{
+  return QStringLiteral("localdevice.ports");
+}
+
 LocalDevice::~LocalDevice()
 {
   ossia::remove_one(localDevices(), this);
+  if(localDevices().empty())
+    score::dismissNotification(portsNotification());
 }
 
 bool LocalDevice::listensOn(int oscPort, int wsPort) const noexcept
@@ -142,29 +150,16 @@ exposeZeroconf(std::string name, LocalSpecificSettings set, QPointer<LocalDevice
   });
 }
 
-//! Shown once the document is built, and without a nested event loop: a modal
-//! exec() would run the queued work of this and other documents (command
-//! replays of a restore, device reconnections, document switches, closing)
-//! underneath it.
-static void warnPortsUnavailable(const QString& problem)
+static void warnPortsUnavailable(score::NotificationKind kind, const QString& problem)
 {
-  const QString text
-      = problem + ' '
-        + QObject::tr(
-            "Choose other ports by editing the \"score\" device in the Device "
-            "explorer, or start score with --local-osc-port and --local-ws-port.");
-  qWarning().noquote() << text;
-  // Without anyone to close it (tests, scripts, offscreen), the log is enough.
-  if(score::interactiveSession())
-    QTimer::singleShot(0, qApp, [text] {
-      auto box = new QMessageBox{
-          QMessageBox::Warning, QObject::tr("Local device"), text, QMessageBox::Ok,
-          QApplication::activeWindow()};
-      box->setIconPixmap(score::get_pixmap(QStringLiteral(":/icons/message_warning.png")));
-      box->setAttribute(Qt::WA_DeleteOnClose);
-      box->setWindowModality(Qt::NonModal);
-      box->show();
-    });
+  score::notify(
+      {.id = portsNotification(),
+       .title = QObject::tr("A port of score is taken"),
+       .text = problem + ' '
+               + QObject::tr("Choose others in the \"score\" device, or with "
+                             "--local-osc-port and --local-ws-port."),
+       .actions = {{QObject::tr("Show devices"), &Explorer::showDeviceExplorer}},
+       .kind = kind});
 }
 
 void LocalDevice::init()
@@ -212,8 +207,9 @@ void LocalDevice::init()
       return;
     }
     warnPortsUnavailable(
-        QObject::tr("score could not listen on OSC port %1 and WebSocket port %2 (%3): "
-                    "it cannot be controlled over OSC or OSCQuery.")
+        score::NotificationKind::Error,
+        QObject::tr("The ports %1 (OSC) and %2 (WebSocket) could not be opened (%3): "
+                    "score cannot be controlled over OSC or OSCQuery.")
             .arg(set.oscPort)
             .arg(set.wsPort)
             .arg(error));
@@ -224,10 +220,12 @@ void LocalDevice::init()
   if(const int osc = m_oscqProto->get_osc_port();
      osc != set.oscPort && !heldByAnotherDocument(*this, set.oscPort, -1))
     warnPortsUnavailable(
-        QObject::tr("score could not listen on OSC port %1, which another program "
-                    "uses, and listens on port %2 instead.")
+        score::NotificationKind::Warning,
+        QObject::tr("Another program uses the OSC port %1: score uses the port %2.")
             .arg(set.oscPort)
             .arg(osc));
+  else
+    score::dismissNotification(portsNotification());
 
   const auto zeroconfName
       = QString("%1 (%2)")

@@ -1027,8 +1027,8 @@ void DeviceExplorerModel::checkAndLoadDevice(Device::Node n)
         if(!checkDeviceInstantiatable(deviceSettings))
         {
           score::warning(
-              m_devicePlugin.context().app.mainWindow, "Error",
-              "Could not create the device");
+              m_devicePlugin.context().app.mainWindow, tr("Devices"),
+              tr("The device could not be created"));
           dialog->deleteLater();
           return;
         }
@@ -1059,8 +1059,8 @@ void DeviceExplorerModel::checkAndLoadDevice(Device::DeviceSettings deviceSettin
     if(!checkDeviceInstantiatable(deviceSettings))
     {
       score::warning(
-          m_devicePlugin.context().app.mainWindow, "Error",
-          "Could not create the device");
+          m_devicePlugin.context().app.mainWindow, tr("Devices"),
+          tr("The device could not be created"));
       dialog->deleteLater();
       return;
     }

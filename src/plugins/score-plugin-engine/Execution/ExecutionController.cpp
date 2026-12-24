@@ -26,7 +26,6 @@
 #include <score/actions/ActionManager.hpp>
 #include <score/model/ComponentUtils.hpp>
 #include <score/tools/Bind.hpp>
-#include <score/widgets/MessageBox.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 #include <core/document/Document.hpp>
@@ -562,16 +561,10 @@ void ExecutionController::ensure_audio_engine()
   {
     if(this->context.mainWindow)
     {
-      score::warning(
-          this->context.mainWindow, tr("Cannot play"),
-          tr("Cannot start playback. It looks like the audio engine is not "
-             "running.\n"
-             "Check the audio settings in the software settings to ensure "
-             "that a sound card "
-             "is correctly configured.\n\n"
-             "Check Settings > Audio > Device in particular. "
-             "The power-on icon at the bottom of the transport toolbar will "
-             "light up when the engine is running."));
+      audio_engine.notifyEngineError(
+          tr("Cannot play"),
+          tr("The audio engine is not running. Check that a sound card is chosen "
+             "in the audio settings."));
       return;
     }
     else
