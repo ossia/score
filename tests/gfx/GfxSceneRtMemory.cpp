@@ -14,7 +14,9 @@
 //     once; two preprocessors that share the budget both get there;
 //   - a memory budget with room for two meshes of six: the others are left
 //     out, said once, and are built when there is room, whether the budget
-//     grew or compactions freed it.
+//     grew or compactions freed it;
+//   - two outputs, each with its device: one budget for both, and the one that
+//     goes gives its share back to the other.
 //
 // Vulkan with ray tracing only; a SKIP anywhere else that says why.
 #include "GfxSceneRt.hpp"
@@ -860,6 +862,164 @@ TEST_CASE(
 #else
   SKIP("built without SCORE_HAS_VULKAN_RAYTRACING");
 #endif
+}
+
+namespace
+{
+struct TwoOutputs
+{
+  bool skipped{};
+  std::string skipReason;
+  std::string err;
+  uint64_t before{};
+  // The output that stays: with the other one there, and without it.
+  SceneStats first, together, alone;
+  uint32_t overTogether{}, overAlone{};
+  uint64_t totalTogether{}, totalAlone{}, totalAfter{};
+  ReadbackImage img;
+  std::vector<std::string> said;
+  // What the device says of its memory: is there VK_EXT_memory_budget.
+  bool saysHeapUse{};
+  score::gfx::RtHeapUse heap;
+};
+
+// bigScene -> Scene Preprocessor -> rtn-camera.rt -> sink: an output with a
+// QRhi, a registry and bottom levels of its own.
+struct OneOutput
+{
+  GfxPipeline p;
+  int node{-1};
+  int sink{-1};
+
+  bool create(uint64_t ids, TwoOutputs& out)
+  {
+    const int scene
+        = p.addNode(std::make_unique<scene::StaticSceneNode>(bigScene(1, ids)));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    node = p.addRaytrace(fixture("rtn-camera.rt"));
+    if(scene < 0 || flat < 0 || node < 0)
+    {
+      out.err = "node build failed: " + p.error();
+      return false;
+    }
+    p.wire(p.nodeSceneOut(scene, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(node, 0));
+    sink = p.addSink({W, H});
+    p.wire(p.imageOut(node, 0), p.sinkInput(sink));
+    if(!p.create(score::gfx::Vulkan))
+    {
+      out.skipped = p.skipped();
+      out.skipReason = p.skipReason();
+      out.err = out.skipped ? std::string{} : p.error();
+      return false;
+    }
+    if(const auto why = rtUnavailable(p); !why.empty())
+    {
+      out.skipped = true;
+      out.skipReason = why;
+      return false;
+    }
+    return true;
+  }
+  uint32_t overBudget()
+  {
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+    if(const auto tlas = publishedTlas(*p.isf(node)))
+      return tlas->overBudget;
+#endif
+    return ~0u;
+  }
+};
+}
+
+TEST_CASE(
+    "scene memory: two outputs share one memory budget, and one that goes gives its share back",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  const Out& reference = compactionRun();
+  require(reference);
+  const uint64_t one = phase(reference, "first").scene.blasBytes / kBig;
+  REQUIRE(one > 0);
+
+  static const TwoOutputs out = [one] {
+    TwoOutputs out;
+    score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+      const Capturing<PreprocessorMessages> listening;
+      out.before = score::gfx::RtSceneMemoryShare::total();
+      // Room for eight squares and a half: the six of one output, and two of
+      // the six of the other.
+      score::gfx::RtSceneBudget budget;
+      budget.memoryBytes = one * 17 / 2;
+      budget.compactionMinBytes = ~uint64_t(0);
+      score::gfx::setRtSceneBudget(budget);
+      OneOutput stays;
+      {
+        OneOutput goes;
+        if(!goes.create(0xB1D000, out))
+          return;
+        goes.p.render(3);
+        out.first = sceneStats(*goes.p.isf(goes.node));
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+        const auto st = goes.p.sink(0)->renderState();
+        const auto dev = score::gfx::RtDevice::fromRhi(*st->rhi, st->caps.rayTracing);
+        out.saysHeapUse = dev.memoryProperties2 != nullptr;
+        out.heap = dev.deviceLocalHeapUse();
+#endif
+        if(!stays.create(0xB1D100, out))
+          return;
+        stays.p.render(3);
+        out.together = sceneStats(*stays.p.isf(stays.node));
+        out.overTogether = stays.overBudget();
+        out.totalTogether = score::gfx::RtSceneMemoryShare::total();
+      }
+      // Its scene does not change: only the room does.
+      stays.p.render(4);
+      out.alone = sceneStats(*stays.p.isf(stays.node));
+      out.overAlone = stays.overBudget();
+      out.totalAlone = score::gfx::RtSceneMemoryShare::total();
+      out.img = stays.p.readback(stays.sink);
+      out.said = PreprocessorMessages::all();
+    });
+    score::gfx::setRtSceneBudget({});
+    out.totalAfter = score::gfx::RtSceneMemoryShare::total();
+    return out;
+  }();
+  if(out.skipped)
+    SKIP(out.skipReason);
+  INFO("error: " << out.err);
+  REQUIRE(out.err.empty());
+
+  CHECK((out.heap.budget > 0) == out.saysHeapUse);
+  UNSCOPED_INFO("heap budget " << out.heap.budget << " usage " << out.heap.usage);
+  CHECK(out.before == 0);
+  CHECK(out.first.blasCount == uint32_t(kBig));
+  CHECK(out.together.blasCount == 2);
+  CHECK(out.overTogether == uint32_t(kBig - 2));
+  CHECK(out.totalTogether == one * 8);
+
+  CHECK(out.alone.blasCount == uint32_t(kBig));
+  CHECK(out.overAlone == 0);
+  CHECK(out.totalAlone == one * kBig);
+  REQUIRE(out.img.valid());
+  for(int k = 0; k < kBig; k++)
+  {
+    const auto c = bigPlace(k);
+    INFO("square " << k);
+    CHECK(hitAt(out.img, c[0], c[1]));
+  }
+  CHECK(out.totalAfter == 0);
+
+  // Said once, by the output that lacks something, with the figures.
+  std::vector<std::string> said;
+  for(const auto& m : out.said)
+    if(m.find("memory budget") != std::string::npos)
+      said.push_back(m);
+  REQUIRE(said.size() == 1);
+  const auto mib = [](uint64_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
+  INFO(said[0]);
+  CHECK(said[0].find(mib(one * 17 / 2)) != std::string::npos);
+  CHECK(said[0].find(mib(one * 8)) != std::string::npos);
+  CHECK(said[0].find(mib(one * 2)) != std::string::npos);
 }
 
 TEST_CASE("scene memory: no validation message", "[gfx][rt][scene][memory][vulkan]")
