@@ -2497,6 +2497,12 @@ score_add_test(test_gfx_texture_port_converters_at_load
 # nested MPCDI filesets, bad 1D .cube and response.json tables.
 score_add_gfx_test(calibration_file_hardening CalibrationFileHardening.cpp)
 
+# A camera stream held open by a tool with the score stopped, counted, and
+# left to the execution once released.
+score_add_test(test_gfx_stream_requests
+  SOURCES StreamRequests.cpp
+  PLUGINS score_plugin_gfx)
+
 # A CPU texture input declaring request_readback is read back, and its frame
 # waits for the GPU, only on request: filters and analysis nodes.
 if(TARGET score_plugin_avnd)
@@ -2536,4 +2542,44 @@ if(TARGET score_plugin_avnd)
   score_add_gfx_plugin_test(crousti_gpu_path_controls
     SOURCES CroustiGpuPathControls.cpp
     PLUGINS score_plugin_avnd)
+endif()
+
+# The projector calibration tool end to end: CalibrationRun on a multi-window
+# node's windows and a fake camera filming them, no process, no playing.
+if(TARGET score_plugin_threedim)
+  set(_calib_threedim "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
+  set(_calib_sources
+    "${_calib_threedim}/CalibrationRun.cpp"
+    "${_calib_threedim}/CalibrationPostProcess.cpp"
+    "${_calib_threedim}/PatternCapture.cpp"
+    "${_calib_threedim}/StructuredLightPhotometric.cpp"
+    "${_calib_threedim}/StructuredLightCore.cpp"
+    "${_calib_threedim}/TinyObj.cpp"
+    "${_calib_threedim}/EquirectWarp.cpp"
+    "${_calib_threedim}/PlaneCompletion.cpp"
+    "${_calib_threedim}/RoomGeometry.cpp"
+    "${_calib_threedim}/LensConversion.cpp"
+    "${_calib_threedim}/PoseRefinement.cpp"
+    "${_calib_threedim}/CalibrationPlan.cpp"
+    "${_calib_threedim}/StructuredLightSession.cpp"
+    "${_calib_threedim}/StructuredLightCalibration.cpp"
+    "${_calib_threedim}/StructuredLight.cpp"
+    "${_calib_threedim}/CalibrationFiles.cpp"
+    "${_calib_threedim}/ProjectorBlend.cpp"
+    "${_calib_threedim}/FloatTextureIO.cpp")
+  score_add_gfx_test(calibration_run_end_to_end CalibrationRunEndToEnd.cpp)
+  # Its dialog, on a document and its devices.
+  score_add_gfx_test(calibration_wizard CalibrationWizard.cpp)
+  target_sources(test_gfx_calibration_wizard PRIVATE "${_calib_threedim}/CalibrationWizard.cpp")
+  target_link_libraries(test_gfx_calibration_wizard PRIVATE
+    score_plugin_deviceexplorer score_plugin_engine)
+  foreach(_t test_gfx_calibration_run_end_to_end test_gfx_calibration_wizard)
+    target_sources(${_t} PRIVATE ${_calib_sources})
+    target_link_libraries(${_t} PRIVATE miniply threedim_test_mikktspace)
+    target_include_directories(${_t} SYSTEM PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/3rdparty/mikktspace"
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim"
+      "${SCORE_ROOT_BINARY_DIR}/src/plugins/score-plugin-threedim")
+  endforeach()
+  set_tests_properties(test_gfx_calibration_run_end_to_end PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
 endif()

@@ -47,6 +47,9 @@ struct CalibrationFile
   std::vector<std::array<float, 4>> planes;
   //! Its index in its set; -1 when name.json does not say.
   int projectorIndex{-1};
+  //! An emissive screen (LED wall, monitor), not a projector: "display" in
+  //! name.json. Projector Blend Maps leaves screens out.
+  bool screen{};
   //! name.json as read: the keys of the fields above and all the others.
   QJsonObject json;
   QString error;
@@ -100,7 +103,7 @@ bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* 
 //! not be written, or name.json exists and either `createOnly` is set, it cannot
 //! be read, or it describes a projector of another size than the maps. Only a
 //! file that another program holds, found when putting them in place, leaves the
-//! ones before it replaced.
+//! others replaced.
 bool writeCalibration(const CalibrationWrite& w, QString* error = nullptr);
 
 //! The file of `base` for `suffix` its last run wrote: the listed one, or
@@ -113,13 +116,18 @@ CalibrationFile loadCalibration(const QString& path);
 //! The write of `c`: its fields (size, intrinsics, pose, mode, camera, planes,
 //! projector index) over `c.json`, its xyz map and the lum / black maps it
 //! has; the photometric maps the existing name.json lists stay listed.
-CalibrationWrite calibrationWrite(const CalibrationFile& c);
+CalibrationWrite calibrationWrite(CalibrationFile c);
 bool saveCalibration(const CalibrationFile& c, QString* error = nullptr);
 
 //! Adds files already written next to the calibration `base` to its
 //! name.json's "files", replaced atomically; false, with `error`, when
 //! name.json is missing or not a JSON object.
 bool listCalibrationFiles(const QString& base, const QStringList& names, QString* error = nullptr);
+//! Takes files out of name.json's "files" and deletes them: products a
+//! later computation no longer makes. A file it does not list is left alone.
+//! True when there was none to forget.
+bool forgetCalibrationFiles(
+    const QString& base, const QStringList& names, QString* error = nullptr);
 
 //! Replaces `path` atomically.
 bool writeJsonFile(const QString& path, const QJsonObject& o, QString* error = nullptr);

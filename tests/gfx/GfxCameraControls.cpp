@@ -1,4 +1,5 @@
 #include <Gfx/CameraControls.hpp>
+#include <Gfx/CameraDevice.hpp>
 
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
@@ -516,4 +517,41 @@ TEST_CASE("a threaded camera control applies writes on its own thread", "[gfx][c
   controls.stop();
   CHECK(ossia::convert<int>(gain->value()) == 42);
   CHECK(backend->closed);
+}
+
+TEST_CASE("The rates of a camera are those of its size and format", "[gfx][camera]")
+{
+  Gfx::CameraSettings cam;
+  cam.input = "v4l2";
+  cam.device = "/dev/video0";
+  cam.size = {1280, 720};
+  cam.fps = 30.;
+  cam.codec = 7;
+  cam.pixelformat = 13;
+
+  std::vector<Gfx::CameraSettings> modes;
+  const auto add = [&](double fps, auto change) {
+    auto m = cam;
+    m.fps = fps;
+    change(m);
+    modes.push_back(m);
+  };
+  add(60., [](auto&) { });
+  add(15., [](auto&) { });
+  add(30., [](auto&) { });
+  add(30., [](auto&) { });
+  add(0., [](auto&) { });
+  add(90., [](auto& m) { m.size = {640, 480}; });
+  add(5., [](auto& m) { m.codec = 13; });
+  add(10., [](auto& m) { m.pixelformat = 0; });
+  add(120., [](auto& m) { m.device = "/dev/video2"; });
+
+  CHECK(Gfx::cameraRates(cam, modes) == std::vector<double>{15., 30., 60.});
+  cam.device = "/dev/video4";
+  CHECK(Gfx::cameraRates(cam, modes).empty());
+  cam.device = "/dev/video0";
+  cam.custom = true;
+  CHECK(Gfx::cameraRates(cam, modes).empty());
+  CHECK(Gfx::cameraDeviceRates(QVariant{}).empty());
+  CHECK(Gfx::cameraDeviceRate(QVariant{}) == 0.);
 }
