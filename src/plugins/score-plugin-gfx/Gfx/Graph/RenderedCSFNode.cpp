@@ -6105,6 +6105,11 @@ void RenderedCSFNode::buildComputeSrbBindings(
               res.uploadStaticBuffer(ssbo.buffer, 0, elem_stride, data.constData());
               ssbo.fallback = true;
             }
+            else
+            {
+              // A new buffer holds whatever its memory held before.
+              RhiClearBuffer::clearBuffer(rhi, res, ssbo.buffer, 0, (quint32)elem_stride);
+            }
           }
 
           // read_only and write_only bind one buffer; every read_write binds
@@ -6250,7 +6255,9 @@ void RenderedCSFNode::buildComputeSrbBindings(
                 score::gfx::bufferTypeFor(fallback_usage, QRhiBuffer::Static),
                 fallback_usage, fallback_size);
             aux.buffer->setName(QByteArray("CSF_AuxFB_") + aux.name.c_str());
-            if(!aux.buffer->create())
+            if(aux.buffer->create())
+              RhiClearBuffer::clearBuffer(rhi, res, aux.buffer, 0, fallback_size);
+            else
               qWarning() << "CSF: could not create the fallback buffer for"
                          << aux.name.c_str();
             aux.size = fallback_size;
