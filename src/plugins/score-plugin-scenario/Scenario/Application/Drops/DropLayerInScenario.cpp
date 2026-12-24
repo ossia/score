@@ -98,7 +98,8 @@ bool DropLayerInScenario::drop(
 
   DropLayerInInterval::perform(interval, pres.context().context, m, json);
 
-  m.submit(new Scenario::Command::ChangeElementName{interval, filename});
+  if(!filename.isEmpty())
+    m.submit(new Scenario::Command::ChangeElementName{interval, filename});
   m.commit();
   return true;
 }
