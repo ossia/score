@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "MCUProtocolSettingsWidget.hpp"
 
+#include "MCUDevice.hpp"
 #include "MCUProtocolFactory.hpp"
 #include "MCUSpecificSettings.hpp"
 
@@ -9,44 +10,58 @@
 
 #include <Device/Protocol/ProtocolSettingsWidget.hpp>
 
-#include <Protocols/MIDIDevices/MidiDeviceDatabase.hpp>
-#include <Protocols/MIDIUtils.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
-#include <score/widgets/ComboBox.hpp>
+#include <Protocols/MIDIDevices/MidiDeviceDatabase.hpp>
+#include <Protocols/MIDIDevices/MidiPortResolve.hpp>
+#include <Protocols/MIDIUtils.hpp>
+#include <Protocols/Settings/MidiApis.hpp>
+
+#include <score/model/Skin.hpp>
+#include <score/tools/ThreadPool.hpp>
 #include <score/widgets/MarginLess.hpp>
 
 #include <ossia-qt/name_utils.hpp>
 
-#include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QFileInfo>
 #include <QFormLayout>
-#include <QHash>
 #include <QHBoxLayout>
-#include <QTreeWidget>
-#include <QTreeWidgetItem>
+#include <QHash>
 #include <QHeaderView>
-#include <QPushButton>
-#include <QStringList>
-#include <QStyledItemDelegate>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
-#include <QRadioButton>
-#include <QFileInfo>
-#include <QHeaderView>
+#include <QPointer>
+#include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QString>
+#include <QStringList>
+#include <QStyleOptionComboBox>
+#include <QStyledItemDelegate>
 #include <QTreeView>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QVBoxLayout>
 #include <QVariant>
 
-#include <array>
-
 #include <libremidi/libremidi.hpp>
+
+#include <algorithm>
+#include <array>
+#if defined(LIBREMIDI_ALSA)
+#include <libremidi/backends/alsa_seq/helpers.hpp>
+#include <libremidi/backends/linux/alsa.hpp>
+#if LIBREMIDI_ALSA_HAS_RAMWIDI
+#include <libremidi/backends/alsa_raw/helpers.hpp>
+#endif
+#endif
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Protocols::MCUSettingsWidget)
@@ -55,6 +70,32 @@ namespace Protocols
 {
 namespace
 {
+// Keep the address and offline suffix visible without shortening the actual
+// choice (including its accessible name and popup text).
+class PortComboBox final : public QComboBox
+{
+public:
+  using QComboBox::QComboBox;
+  void initStyleOption(QStyleOptionComboBox* option) const override
+  {
+    QComboBox::initStyleOption(option);
+    const auto rect = style()->subControlRect(
+        QStyle::CC_ComboBox, option, QStyle::SC_ComboBoxEditField, this);
+    option->currentText = option->fontMetrics.elidedText(
+        option->currentText, Qt::ElideMiddle, std::max(0, rect.width() - 6));
+  }
+};
+
+enum SurfaceColumn
+{
+  NumberColumn,
+  BankSlotsColumn,
+  BackendColumn,
+  InputPortColumn,
+  OutputPortColumn,
+  StatusColumn
+};
+
 enum InstrumentRole
 {
   //! "Moog Matriarch" on a device row, "Moog" on a manufacturer row, so that
@@ -89,52 +130,38 @@ struct InstrumentFilter final : QSortFilterProxyModel
   }
 };
 
-//! Index into the port vectors, or -1 for "(none)".
+// A saved port not offered by the current observer. Unlike "(none)",
+// keeping this entry selected must not erase the port from a chain.
+constexpr int keepSavedPort = -2;
+
+//! Index into the port vectors, -1 for "(none)", or keepSavedPort.
 int portIndex(const QComboBox& combo)
 {
   const auto data = combo.currentData();
   return data.isValid() ? data.toInt() : -1;
 }
 
-//! False when the live ports do not include it, which getSettings must not
-//! read as "the user chose none".
-bool selectPort(QComboBox& combo, const QString& displayName)
-{
-  if(displayName.isEmpty())
-    return false;
-
-  for(int i = 0; i < combo.count(); i++)
-  {
-    if(combo.itemText(i) == displayName)
-    {
-      combo.setCurrentIndex(i);
-      return true;
-    }
-  }
-  return false;
-}
-
 QString portName(const libremidi::port_information& p)
 {
-  return QString::fromStdString(
-      p.display_name.empty() ? p.port_name : p.display_name);
+  if(p.port == libremidi::port_information{}.port)
+    return QObject::tr("(none)");
+  auto name = QString::fromStdString(p.display_name.empty() ? p.port_name : p.display_name);
+#if defined(LIBREMIDI_ALSA)
+  if(p.api == libremidi::API::ALSA_SEQ)
+  {
+    const auto [client, port] = libremidi::alsa_seq::seq_from_port_handle(p.port);
+    name += QStringLiteral(" (%1:%2)").arg(client).arg(port);
+  }
+#endif
+#if defined(LIBREMIDI_ALSA) && LIBREMIDI_ALSA_HAS_RAMWIDI
+  // VirMIDI can expose dozens of subdevices with exactly the same name.
+  if(p.api == libremidi::API::ALSA_RAW)
+    name += QStringLiteral(" (%1)").arg(
+        QString::fromStdString(libremidi::raw_from_port_handle(p.port).to_string()));
+#endif
+  return name;
 }
 
-//! Position of @p wanted in @p ports, or -1. Identity is the handle plus the
-//! names: the handle alone repeats across backends, and the names alone repeat
-//! across two identical interfaces.
-template <typename Port>
-int indexOfPort(const std::vector<Port>& ports, const Port& wanted)
-{
-  for(std::size_t i = 0; i < ports.size(); i++)
-  {
-    const auto& p = ports[i];
-    if(p.port == wanted.port && p.port_name == wanted.port_name
-       && p.device_name == wanted.device_name)
-      return int(i);
-  }
-  return -1;
-}
 /**
  * A node-address name for a piece of hardware, from what a driver calls one of
  * its ports.
@@ -219,14 +246,35 @@ struct ReadOnlyDelegate final : QStyledItemDelegate
   }
 };
 
-//! Is this port currently offered by @p combo? The port vector keeps entries
-//! whose row has been removed, so it cannot answer this.
-bool isListed(const QComboBox& combo, int portIdx)
+QString backendLabel(libremidi::API api)
 {
-  for(int row = 0; row < combo.count(); row++)
-    if(combo.itemData(row).isValid() && combo.itemData(row).toInt() == portIdx)
-      return true;
-  return false;
+  if(api == libremidi::API::ALSA_SEQ)
+    return QObject::tr("ALSA seq.");
+  if(api == libremidi::API::ALSA_RAW)
+    return QObject::tr("ALSA raw");
+  return Settings::midiApiName(api);
+}
+
+template <typename Port>
+void showPorts(
+    QComboBox& combo, const std::vector<Port>& live, const Port& saved, int index)
+{
+  const QSignalBlocker block{combo};
+  combo.clear();
+  combo.addItem(QObject::tr("(none)"), -1);
+  for(int i = 0; i < std::ssize(live); ++i)
+  {
+    combo.addItem(portName(live[i]), i);
+    combo.setItemData(i + 1, combo.itemText(i + 1), Qt::ToolTipRole);
+  }
+  if(index < 0 && saved.port != Port{}.port)
+  {
+    combo.addItem(QObject::tr("%1 (offline)").arg(portName(saved)), keepSavedPort);
+    combo.setCurrentIndex(combo.count() - 1);
+  }
+  else
+    combo.setCurrentIndex(index + 1);
+  combo.setToolTip(combo.currentText());
 }
 }
 
@@ -268,7 +316,8 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
   checkForChanges(m_name);
 
   m_kind = new QComboBox{this};
-  m_kind->addItem(tr("Mackie Control surface"), int(MCUSpecificSettings::MCU));
+  m_kind->setObjectName("controllerKind");
+  m_kind->addItem(tr("Mackie Control (MCU)"), int(MCUSpecificSettings::MCU));
   m_kind->addItem(
       tr("Controller or instrument (device map)"),
       int(MCUSpecificSettings::MidiDeviceMap));
@@ -277,22 +326,35 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
   // a Mackie surface is the special case.
   m_kind->setCurrentIndex(
       m_kind->findData(int(MCUSpecificSettings::MidiDeviceMap)));
-  checkForChanges(m_kind);
 
-  m_midiin = new QComboBox{this};
-  m_midiout = new QComboBox{this};
-
-  // An instrument is usable one-way, so neither port is mandatory.
-  m_midiin->addItem(tr("(none)"), -1);
-  m_midiout->addItem(tr("(none)"), -1);
-  checkForChanges(m_midiin);
-  checkForChanges(m_midiout);
-
-  auto lay = new QFormLayout;
+  auto* lay = new QFormLayout;
+  lay->setFormAlignment(Qt::AlignTop);
   lay->addRow(tr("Name"), m_name);
   lay->addRow(tr("Mode"), m_kind);
+
+  m_surfaceLabel = new QLabel{this};
+  m_surfaceLabel->setObjectName("mcuSurfaceLabel");
+  m_surfaceLabel->setFont(score::Skin::instance().SectionTitleFont);
+  lay->addRow(m_surfaceLabel);
+  m_backend = new QComboBox{this};
+  m_backend->setObjectName("mcuBackend");
+  for(auto api : Settings::selectableMidiApis())
+    m_backend->addItem(Settings::midiApiName(api), int(api));
+  lay->addRow(tr("MIDI backend"), m_backend);
+  m_midiin = new PortComboBox{this};
+  m_midiout = new PortComboBox{this};
+  m_midiin->setObjectName("midiInput");
+  m_midiout->setObjectName("midiOutput");
+  for(auto* combo : {m_midiin, m_midiout})
+  {
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(12);
+    combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  }
   lay->addRow(tr("MIDI input"), m_midiin);
   lay->addRow(tr("MIDI output"), m_midiout);
+  setupChain();
+  lay->addRow(m_chainBox);
 
   /// The instrument picker ///
   m_instrumentBox = new QWidget{this};
@@ -460,118 +522,355 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
       m_kind, qOverload<int>(&QComboBox::currentIndexChanged), this,
       &MCUSettingsWidget::updateKind);
 
-  // The device is named after the hardware it talks to, until the user names it
-  // themselves.
+  checkForChanges(m_kind);
   for(auto* combo : {m_midiin, m_midiout})
-    connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            &MCUSettingsWidget::refreshAutoName);
-
-  // Enumerated with the API the settings will name: a port handle only means
-  // something to the backend that produced it.
-  //
-  // Every transport group, because the protocol resolves every transport
-  // group: a port the picker does not offer is one the user cannot choose but
-  // a saved score can still name.
-  libremidi::observer_configuration conf;
-  conf.track_hardware = true;
-  conf.track_virtual = true;
-  conf.track_network = true;
-  conf.input_added = [this](const libremidi::input_port& p) {
-    QMetaObject::invokeMethod(this, [this, p] { addInput(p); });
-  };
-  conf.output_added = [this](const libremidi::output_port& p) {
-    QMetaObject::invokeMethod(this, [this, p] { addOutput(p); });
-  };
-  conf.input_removed = [this](const libremidi::input_port& p) {
-    QMetaObject::invokeMethod(this, [this, p] { removePort(*m_midiin, m_ins, p); });
-  };
-  conf.output_removed = [this](const libremidi::output_port& p) {
-    QMetaObject::invokeMethod(this, [this, p] { removePort(*m_midiout, m_outs, p); });
-  };
-
-  /*
-   * The initial list is queried, not taken from notify_in_constructor: the
-   * PipeWire observer stops reporting through its callbacks once any PipeWire
-   * port has been opened and closed in the process, while get_input_ports()
-   * keeps answering. Querying is synchronous too, so the lists are filled
-   * before the first paint. The callbacks remain for hotplug.
-   */
-  conf.notify_in_constructor = false;
-  // Every transport group: a network peer is as valid a choice as a USB one.
-  conf.track_hardware = true;
-  conf.track_virtual = true;
-  conf.track_network = true;
-  m_api = getCurrentAPI();
-  m_observer = std::make_unique<libremidi::observer>(
-      conf, libremidi::observer_configuration_for(m_api));
-
-  for(const auto& p : m_observer->get_input_ports())
-    addInput(p);
-  for(const auto& p : m_observer->get_output_ports())
-    addOutput(p);
-
+    connect(
+        combo, &QComboBox::currentIndexChanged, this, &MCUSettingsWidget::choosePorts);
   setLayout(lay);
-
+  m_map.ports.api = getCurrentAPI();
   updateKind();
   updateAddEnabled();
   updateValidation();
 }
 
-MCUSettingsWidget::~MCUSettingsWidget() { }
-
-/**
- * The same port can arrive twice, from the initial query and from a callback
- * already in flight. Item data is the index into the port vector, never the
- * combo row, so removing a row cannot repoint the others.
- */
-void MCUSettingsWidget::addInput(const libremidi::input_port& p)
+void MCUSettingsWidget::setupChain()
 {
-  if(const int known = indexOfPort(m_ins, p); known != -1)
-  {
-    if(!isListed(*m_midiin, known))
-      m_midiin->addItem(portName(p), known);
-    return;
-  }
-
-  m_ins.push_back(p);
-  m_midiin->addItem(portName(p), int(m_ins.size()) - 1);
-}
-
-void MCUSettingsWidget::addOutput(const libremidi::output_port& p)
-{
-  if(const int known = indexOfPort(m_outs, p); known != -1)
-  {
-    if(!isListed(*m_midiout, known))
-      m_midiout->addItem(portName(p), known);
-    return;
-  }
-
-  m_outs.push_back(p);
-  m_midiout->addItem(portName(p), int(m_outs.size()) - 1);
-}
-
-/**
- * The port vector is deliberately left alone: other rows hold indices into it
- * and compacting it would repoint them. @see isListed
- */
-template <typename Port>
-void MCUSettingsWidget::removePort(
-    QComboBox& combo, const std::vector<Port>& ports, const Port& gone)
-{
-  const int idx = indexOfPort(ports, gone);
-  if(idx == -1)
-    return;
-
-  for(int row = 0; row < combo.count(); row++)
-  {
-    if(combo.itemData(row).isValid() && combo.itemData(row).toInt() == idx)
-    {
-      combo.removeItem(row);
+  m_chainBox = new QWidget{this};
+  auto* box = new score::MarginLess<QVBoxLayout>{m_chainBox};
+  m_chain = new QTreeWidget{m_chainBox};
+  m_chain->setObjectName("mcuChain");
+  m_chain->setAccessibleName(tr("Surface order (left to right)"));
+  m_chain->setHeaderLabels(
+      {tr("Surface"), tr("Bank slots"), tr("MIDI backend"), tr("MIDI input"),
+       tr("MIDI output"), tr("Port status")});
+  auto* header = m_chain->headerItem();
+  header->setToolTip(NumberColumn, tr("Select a surface to edit its MIDI ports above."));
+  header->setToolTip(BankSlotsColumn, tr("An offline surface keeps its eight slots."));
+  header->setToolTip(InputPortColumn, tr("Receives controls from the surface."));
+  header->setToolTip(OutputPortColumn, tr("Sends feedback to the surface."));
+  m_chain->setRootIsDecorated(false);
+  m_chain->setSelectionMode(QAbstractItemView::SingleSelection);
+  m_chain->setTextElideMode(Qt::ElideMiddle);
+  m_chain->header()->setStretchLastSection(false);
+  m_chain->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  for(int col : {InputPortColumn, OutputPortColumn})
+    m_chain->header()->setSectionResizeMode(col, QHeaderView::Stretch);
+  m_chain->setMaximumHeight(m_chain->fontMetrics().lineSpacing() * 7);
+  box->addWidget(m_chain);
+  auto* buttons = new QHBoxLayout;
+  auto* add = new QPushButton{tr("Add surface"), m_chainBox};
+  add->setToolTip(tr("For independent banks, add a separate MIDI Controller device."));
+  m_removeSurface = new QPushButton{tr("Remove"), m_chainBox};
+  m_moveUp = new QPushButton{tr("Move up"), m_chainBox};
+  m_moveDown = new QPushButton{tr("Move down"), m_chainBox};
+  m_removeSurface->setObjectName("mcuRemoveSurface");
+  m_moveUp->setObjectName("mcuMoveUp");
+  m_moveDown->setObjectName("mcuMoveDown");
+  for(auto* b : {add, m_removeSurface, m_moveUp, m_moveDown})
+    buttons->addWidget(b);
+  buttons->addStretch(1);
+  box->addLayout(buttons);
+  auto* hint = new QLabel{
+      tr("Arrange surfaces from left to right. All surfaces in this list share a bank."),
+      m_chainBox};
+  hint->setWordWrap(true);
+  box->addWidget(hint);
+  box->addStretch(1);
+  connect(add, &QPushButton::clicked, this, [this] {
+    m_surfaces.push_back(
+        {{libremidi::API(m_backend->currentData().toInt()), {}, {}}, {}});
+    refreshChain(int(m_surfaces.size()) - 1);
+    m_backend->setFocus();
+  });
+  connect(m_removeSurface, &QPushButton::clicked, this, [this] {
+    const int row = m_chain->currentIndex().row();
+    m_surfaces.erase(m_surfaces.begin() + row);
+    refreshChain(std::min(row, int(m_surfaces.size()) - 1));
+    m_chain->setFocus();
+  });
+  auto move = [this](int step) {
+    const int row = m_chain->currentIndex().row();
+    std::swap(m_surfaces[row], m_surfaces[row + step]);
+    refreshChain(row + step);
+    m_chain->setFocus();
+  };
+  connect(m_moveUp, &QPushButton::clicked, this, [move] { move(-1); });
+  connect(m_moveDown, &QPushButton::clicked, this, [move] { move(1); });
+  connect(
+      m_chain, &QTreeWidget::currentItemChanged, this, &MCUSettingsWidget::editSurface);
+  connect(m_backend, &QComboBox::currentIndexChanged, this, [this] {
+    const int row = m_chain->currentIndex().row();
+    const bool mcu = m_kind->currentData().toInt() == MCUSpecificSettings::MCU;
+    if(mcu && row < 0)
       return;
+    auto& surface = mcu ? m_surfaces[row] : m_map;
+    const auto api = libremidi::API(m_backend->currentData().toInt());
+    surface.previous[surface.ports.api] = std::move(surface.ports);
+    surface.ports = std::move(surface.previous[api]);
+    surface.ports.api = api;
+    surface.ports.input.api = surface.ports.output.api = api;
+    refreshPorts();
+    changed();
+  });
+}
+
+void MCUSettingsWidget::refreshChain(int row)
+{
+  const QSignalBlocker block{m_chain};
+  m_chain->clear();
+  for(int i = 0; i < std::ssize(m_surfaces); ++i)
+    new QTreeWidgetItem{
+        m_chain, {QString::number(i + 1), tr("%1-%2").arg(8 * i + 1).arg(8 * i + 8)}};
+  m_chain->setCurrentItem(m_chain->topLevelItem(row));
+  editSurface();
+  changed();
+}
+
+void MCUSettingsWidget::editSurface()
+{
+  const int row = m_chain->currentIndex().row();
+  const bool selected = row >= 0 && row < std::ssize(m_surfaces);
+  m_removeSurface->setEnabled(selected && m_surfaces.size() > 1);
+  m_moveUp->setEnabled(selected && row > 0);
+  m_moveDown->setEnabled(selected && row + 1 < std::ssize(m_surfaces));
+  if(!selected)
+    return;
+  m_surfaceLabel->setText(tr("Surface %1").arg(row + 1));
+  refreshPorts();
+}
+
+namespace
+{
+void runMidiScan(auto task)
+{
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+  score::TaskPool::instance().post(std::move(task));
+#else
+  // Some native APIs require an observer on the application thread.
+  task();
+#endif
+}
+}
+
+MCUSettingsWidget::Ports& MCUSettingsWidget::observePorts(libremidi::API api)
+{
+  auto [it, inserted] = m_ports.try_emplace(api);
+  if(inserted)
+  {
+    const auto apis = Settings::selectableMidiApis();
+    if(std::find(apis.begin(), apis.end(), api) != apis.end())
+      scanPorts(api);
+  }
+  return it->second;
+}
+
+void MCUSettingsWidget::scanPorts(libremidi::API api)
+{
+  auto& state = m_ports.at(api);
+  if(state.scanning)
+  {
+    state.rescan = true;
+    return;
+  }
+  state.scanning = true;
+  // Move the observer, not references into the flat_map. Hotplug notifications
+  // during a scan request one follow-up snapshot on the GUI thread.
+  runMidiScan([widget = QPointer{this}, api, obs = std::move(state.observer)]() mutable {
+    Ports snapshot;
+    try
+    {
+      if(!obs)
+      {
+        libremidi::observer_configuration conf;
+        conf.track_hardware = conf.track_virtual = conf.track_network = true;
+        conf.notify_in_constructor = false;
+        auto rescan = [widget, api](const auto&) {
+          QMetaObject::invokeMethod(QCoreApplication::instance(), [widget, api] {
+            if(widget)
+              widget->scanPorts(api);
+          }, Qt::QueuedConnection);
+        };
+        conf.input_added = conf.input_removed = rescan;
+        conf.output_added = conf.output_removed = rescan;
+        obs = std::make_unique<libremidi::observer>(
+            conf, libremidi::observer_configuration_for(api));
+      }
+      snapshot.inputs = obs->get_input_ports();
+      snapshot.outputs = obs->get_output_ports();
     }
+    catch(const std::exception& e)
+    {
+      qWarning() << "MIDI observer unavailable:" << e.what();
+    }
+    snapshot.observer = std::move(obs);
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [widget, api, ports = std::move(snapshot)]() mutable {
+      if(!widget)
+      {
+        if(ports.observer)
+          runMidiScan([obs = std::move(ports.observer)]() mutable { obs.reset(); });
+        return;
+      }
+      auto& current = widget->m_ports.at(api);
+      const bool again = current.rescan;
+      current = std::move(ports);
+      if(again)
+        widget->scanPorts(api);
+      widget->refreshPorts();
+      widget->changed();
+    }, Qt::QueuedConnection);
+  });
+}
+
+void MCUSettingsWidget::choosePorts()
+{
+  const bool mcu = m_kind->currentData().toInt() == MCUSpecificSettings::MCU;
+  const int row = m_chain->currentIndex().row();
+  if(mcu && row < 0)
+    return;
+  auto& pair = mcu ? m_surfaces[row].ports : m_map.ports;
+  const auto& ports = observePorts(pair.api);
+  const int in = portIndex(*m_midiin), out = portIndex(*m_midiout);
+  if(in != keepSavedPort)
+    pair.input = in >= 0 ? ports.inputs[in] : libremidi::input_port{};
+  if(out != keepSavedPort)
+    pair.output = out >= 0 ? ports.outputs[out] : libremidi::output_port{};
+  pair.input.api = pair.output.api = pair.api;
+  refreshPorts();
+  if(!mcu || m_surfaces.size() == 1)
+    refreshAutoName();
+  changed();
+}
+
+void MCUSettingsWidget::setDocumentContext(
+    const score::DocumentContext& doc, const QString& originalName)
+{
+  m_peers = {};
+  m_peers.mode = MCUSpecificSettings::MCU;
+  if(auto* devices = doc.findPlugin<Explorer::DeviceDocumentPlugin>())
+    MCUDevice::appendPeerClaims(m_peers, *devices, originalName);
+}
+
+void MCUSettingsWidget::refreshPorts()
+{
+  const bool mcu = m_kind->currentData().toInt() == MCUSpecificSettings::MCU;
+  const int selected = mcu ? m_chain->currentIndex().row() : 0;
+  if(selected < 0)
+    return;
+  const auto api = mcu ? m_surfaces[selected].ports.api : m_map.ports.api;
+  const QSignalBlocker backend{m_backend};
+  if(m_backend->findData(int(api)) < 0)
+  {
+    const auto name = QString::fromStdString(MIDIPorts::apiName(api));
+    m_backend->addItem(
+        tr("Unavailable (%1)").arg(name.isEmpty() ? QString::number(int(api)) : name),
+        int(api));
+  }
+  m_backend->setCurrentIndex(m_backend->findData(int(api)));
+  if(!mcu)
+  {
+    // Use the device-map runtime's matching policy, including its legacy
+    // fallback, but never invent a port for an unconfigured direction.
+    const auto& ports = observePorts(api);
+    auto show = [api](QComboBox& combo, auto& port, const auto& live) {
+      int index = -1;
+      if(port.port != libremidi::port_information{}.port)
+        index = MIDIPorts::resolvePortIndex(port, api, live);
+      showPorts(combo, live, port, index);
+      if(index < 0)
+        return;
+      const auto& matched = live[index];
+      if(!MCUPorts::sameEndpoint(port, matched) || !MCUPorts::matches(port, matched))
+      {
+        // The runtime can make a best guess. Show which port it picked but
+        // don't silently commit that guess on an unrelated settings edit.
+        const QSignalBlocker block{combo};
+        combo.addItem(tr("%1 (automatic match)").arg(portName(matched)), keepSavedPort);
+        combo.setCurrentIndex(combo.count() - 1);
+        combo.setToolTip(
+            tr("Saved: %1. Select the live port to confirm the new assignment.")
+                .arg(portName(port)));
+      }
+      else
+        port = matched;
+    };
+    show(*m_midiin, m_map.ports.input, ports.inputs);
+    show(*m_midiout, m_map.ports.output, ports.outputs);
+    return;
+  }
+
+  // Resolve the whole layout against the same snapshot before displaying it.
+  auto saved = chainSettings();
+  saved.includeClaims(m_peers);
+  const auto listed = [](int) { return true; };
+  for(int row = 0; row < std::ssize(m_surfaces); ++row)
+  {
+    auto& pair = m_surfaces[row].ports;
+    const auto& ports = observePorts(pair.api);
+    const int in = MCUPorts::resolve(saved.input_handle, row, ports.inputs, listed);
+    const int out = MCUPorts::resolve(saved.output_handle, row, ports.outputs, listed);
+    if(in >= 0)
+      pair.input = ports.inputs[in];
+    if(out >= 0)
+      pair.output = ports.outputs[out];
+    if(row == selected)
+    {
+      showPorts(*m_midiin, ports.inputs, pair.input, in);
+      showPorts(*m_midiout, ports.outputs, pair.output, out);
+    }
+
+    auto* item = m_chain->topLevelItem(row);
+    item->setText(BackendColumn, backendLabel(pair.api));
+    item->setText(InputPortColumn, portName(pair.input));
+    item->setText(OutputPortColumn, portName(pair.output));
+    for(int col : {BackendColumn, InputPortColumn, OutputPortColumn})
+      item->setToolTip(col, item->text(col));
+
+    using Issue = MCUSpecificSettings::SurfaceIssue;
+    QString status;
+    QString tip;
+    switch(saved.surfaceIssue(row).kind)
+    {
+      case Issue::NoPorts:
+        status = tr("No ports");
+        break;
+      case Issue::NoInput:
+        status = tr("No input");
+        break;
+      case Issue::NoOutput:
+        status = tr("No output");
+        break;
+      case Issue::None:
+        if(m_peers.claims(pair.input, pair.output))
+          status = tr("Conflict");
+        else if(in < 0 || out < 0)
+        {
+          tip = tr(
+              "After plugging in the surface, use Reconnect in the Device Explorer.");
+          if(in < 0 && out < 0)
+            status = tr("Offline");
+          else
+            status = in < 0 ? tr("Input offline") : tr("Output offline");
+        }
+        else
+          status = tr("Available");
+        break;
+      default:
+        status = tr("Conflict");
+        break;
+    }
+    item->setText(StatusColumn, status);
+    item->setToolTip(StatusColumn, tip);
   }
 }
 
+MCUSettingsWidget::~MCUSettingsWidget()
+{
+  for(auto& [api, ports] : m_ports)
+    if(ports.observer)
+      runMidiScan([obs = std::move(ports.observer)]() mutable { obs.reset(); });
+}
 
 /**
  * Name the device after what it talks to: the hardware a chosen description
@@ -585,6 +884,8 @@ void MCUSettingsWidget::refreshAutoName()
 {
   // The model, not the label: the preset belongs in the picker, not in every
   // address under the device.
+  if(m_kind->currentData().toInt() == MCUSpecificSettings::MCU)
+    return applyAutoName(nameFromPorts());
   if(const auto* e = MIDIDevices::Database::instance().find(chosenMap()))
   {
     applyAutoName(hardwareName(
@@ -598,7 +899,8 @@ void MCUSettingsWidget::refreshAutoName()
 
 void MCUSettingsWidget::updateValidation()
 {
-  const auto midi = getSettings().deviceSpecificSettings.value<MCUSpecificSettings>();
+  const auto settings = getSettings();
+  const auto& midi = *MCUSpecificSettings::from(settings.deviceSpecificSettings);
   QString error;
   if(midi.mode == MCUSpecificSettings::MidiDeviceMap)
   {
@@ -613,25 +915,61 @@ void MCUSettingsWidget::updateValidation()
     else if(midi.maps.empty())
       error = tr("Choose an instrument or a generic MIDI channel.");
   }
+  else
+  {
+    using Issue = MCUSpecificSettings::SurfaceIssue;
+    for(std::size_t i = 0; i < midi.input_handle.size() && error.isEmpty(); ++i)
+    {
+      const auto issue = midi.surfaceIssue(i);
+      switch(issue.kind)
+      {
+        case Issue::None:
+          if(m_peers.claims(midi.input_handle[i], midi.output_handle[i]))
+            error = tr("Surface %1 uses a port assigned to another controller.")
+                        .arg(i + 1);
+          break;
+        case Issue::NoPorts:
+          error = tr("Select a MIDI input and output for surface %1.").arg(i + 1);
+          break;
+        case Issue::NoInput:
+          error = tr("Select a MIDI input for surface %1.").arg(i + 1);
+          break;
+        case Issue::NoOutput:
+          error = tr("Select a MIDI output for surface %1.").arg(i + 1);
+          break;
+        case Issue::WrongBackend:
+          error = tr("Use one MIDI backend for both ports of surface %1.").arg(i + 1);
+          break;
+        case Issue::DuplicateInput:
+          error = tr("Surface %1 uses the same MIDI input as surface %2.")
+                      .arg(i + 1)
+                      .arg(issue.other + 1);
+          break;
+        case Issue::DuplicateOutput:
+          error = tr("Surface %1 uses the same MIDI output as surface %2.")
+                      .arg(i + 1)
+                      .arg(issue.other + 1);
+          break;
+      }
+    }
+  }
   setValidationError(error);
 }
 
 QString MCUSettingsWidget::nameFromPorts() const
 {
-  if(const int in = portIndex(*m_midiin); in >= 0 && in < std::ssize(m_ins))
-  {
-    const auto& p = m_ins[in];
+  const auto& pair = m_kind->currentData().toInt() == MCUSpecificSettings::MCU
+                         ? m_surfaces.front().ports
+                         : m_map.ports;
+  auto name = [](const auto& p) {
     return hardwareName(
         QString::fromStdString(p.device_name.empty() ? p.port_name : p.device_name),
         QString::fromStdString(p.manufacturer));
-  }
-  if(const int out = portIndex(*m_midiout); out >= 0 && out < std::ssize(m_outs))
-  {
-    const auto& p = m_outs[out];
-    return hardwareName(
-        QString::fromStdString(p.device_name.empty() ? p.port_name : p.device_name),
-        QString::fromStdString(p.manufacturer));
-  }
+  };
+  if(pair.input.port != libremidi::input_port{}.port)
+    return name(pair.input);
+  if(pair.output.port != libremidi::output_port{}.port)
+    return name(pair.output);
   return {};
 }
 
@@ -1134,8 +1472,17 @@ void MCUSettingsWidget::updateKind()
   const bool picks = mode != MCUSpecificSettings::MCU;
 
   m_instrumentBox->setVisible(picks);
+  m_surfaceLabel->setVisible(!picks);
+  m_chainBox->setVisible(!picks);
+  m_chainBox->setEnabled(!picks);
   if(!picks)
+  {
+    if(m_surfaces.empty())
+      m_surfaces.push_back({m_map.ports, {}});
+    refreshChain(std::max(0, m_chain->currentIndex().row()));
     return;
+  }
+  refreshPorts();
 
   // Filled the first time the tree is shown, not on construction: the scan
   // reads every description in the library, and a Mackie Control device never
@@ -1148,46 +1495,42 @@ void MCUSettingsWidget::updateKind()
   updateDeviceMapSummary();
 }
 
+MCUSpecificSettings MCUSettingsWidget::chainSettings() const
+{
+  MCUSpecificSettings midi;
+  midi.mode = MCUSpecificSettings::MCU;
+  if(!m_surfaces.empty())
+    midi.api = m_surfaces.front().ports.api;
+  midi.input_handle.reserve(m_surfaces.size());
+  midi.output_handle.reserve(m_surfaces.size());
+  for(const auto& surface : m_surfaces)
+  {
+    midi.input_handle.push_back(surface.ports.input);
+    midi.output_handle.push_back(surface.ports.output);
+  }
+  return midi;
+}
+
 Device::DeviceSettings MCUSettingsWidget::getSettings() const
 {
   Device::DeviceSettings s = m_current;
-  MCUSpecificSettings midi = s.deviceSpecificSettings.value<MCUSpecificSettings>();
   s.name = m_name->text();
   s.protocol = MCUProtocolFactory::static_concreteKey();
-
-  midi.mode
-      = static_cast<MCUSpecificSettings::Mode>(m_kind->currentData().toInt());
-
-  /*
-   * A port is only overwritten when a row names one. setSettings can only
-   * select a row when a live port matches what was saved, so an unplugged
-   * interface leaves the combo on "(none)" -- and erasing the handle there
-   * would leave a device that checkCompatibility refuses, with no way back.
-   * Choosing "(none)" deliberately is the only case that should erase.
-   */
-  bool live = false;
-  if(const int in = portIndex(*m_midiin); in >= 0 && in < std::ssize(m_ins))
+  if(m_kind->currentData().toInt() == MCUSpecificSettings::MCU)
   {
-    midi.input_handle = {m_ins[in]};
-    live = true;
+    s.deviceSpecificSettings = QVariant::fromValue(chainSettings());
+    return s;
   }
-  else if(m_midiin->currentIndex() == 0 && m_portsResolved)
-    midi.input_handle.clear();
 
-  if(const int out = portIndex(*m_midiout); out >= 0 && out < std::ssize(m_outs))
-  {
-    midi.output_handle = {m_outs[out]};
-    live = true;
-  }
-  else if(m_midiout->currentIndex() == 0 && m_portsResolved)
-    midi.output_handle.clear();
-
-  // The API that produced those handles, which is this widget's only when the
-  // handles are: a saved handle kept because its interface is unplugged was
-  // produced by whichever backend was in use then, and saying otherwise sends
-  // the port lookup after it with the wrong answer.
-  if(live || (midi.input_handle.empty() && midi.output_handle.empty()))
-    midi.api = m_api;
+  auto midi = s.deviceSpecificSettings.value<MCUSpecificSettings>();
+  midi.mode = MCUSpecificSettings::MidiDeviceMap;
+  midi.api = m_map.ports.api;
+  midi.input_handle.clear();
+  midi.output_handle.clear();
+  if(m_map.ports.input.port != libremidi::input_port{}.port)
+    midi.input_handle.push_back(m_map.ports.input);
+  if(m_map.ports.output.port != libremidi::output_port{}.port)
+    midi.output_handle.push_back(m_map.ports.output);
 
   // Likewise the devices: a missing package must not empty the list.
   if(m_chosen->topLevelItemCount() > 0)
@@ -1216,6 +1559,7 @@ Device::DeviceSettings MCUSettingsWidget::getSettings() const
 
 void MCUSettingsWidget::setSettings(const Device::DeviceSettings& settings)
 {
+  const QSignalBlocker block{this};
   m_current = settings;
   m_listEmptied = false;
   const auto& s = m_current.deviceSpecificSettings.value<MCUSpecificSettings>();
@@ -1236,20 +1580,44 @@ void MCUSettingsWidget::setSettings(const Device::DeviceSettings& settings)
                    : QString{};
   m_name->setText(pretty_name);
 
+  const QSignalBlocker kind{m_kind};
   if(const int idx = m_kind->findData(int(s.mode)); idx >= 0)
     m_kind->setCurrentIndex(idx);
-
-  // Matched by the name the user saw: a USB interface's handle changes between
-  // sessions. The lists are already filled, so a name absent from them means
-  // the port is absent.
-
-  m_portsResolved = true;
-  if(!s.input_handle.empty())
-    m_portsResolved &= selectPort(*m_midiin, portName(s.input_handle.front()));
-  if(!s.output_handle.empty())
-    m_portsResolved &= selectPort(*m_midiout, portName(s.output_handle.front()));
-
-  // Before the selection: the tree has to hold the right library first.
+  m_surfaces.clear();
+  m_chain->clear();
+  m_map = {{getCurrentAPI(), {}, {}}, {}};
+  if(s.mode == MCUSpecificSettings::MCU)
+  {
+    const auto count = std::max(s.input_handle.size(), s.output_handle.size());
+    m_surfaces.reserve(count);
+    for(std::size_t i = 0; i < count; ++i)
+    {
+      Pair surface{s.api, {}, {}};
+      if(i < s.input_handle.size())
+      {
+        surface.input = s.input_handle[i];
+        surface.api = s.surfaceApi(i);
+      }
+      if(i < s.output_handle.size())
+        surface.output = s.output_handle[i];
+      if(surface.api == libremidi::API::UNSPECIFIED)
+        surface.api = getCurrentAPI();
+      surface.input.api = surface.output.api = surface.api;
+      m_surfaces.push_back({std::move(surface), {}});
+    }
+  }
+  else
+  {
+    if(!s.input_handle.empty())
+      m_map.ports.input = s.input_handle.front();
+    if(!s.output_handle.empty())
+      m_map.ports.output = s.output_handle.front();
+    if((!s.input_handle.empty() || !s.output_handle.empty())
+       && s.api != libremidi::API::UNSPECIFIED)
+      m_map.ports.api = s.api;
+  }
+  m_chosenMap.clear();
+  m_instruments->clearSelection();
   updateKind();
 
   m_chosen->clear();

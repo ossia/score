@@ -26,6 +26,11 @@ RemoteControlImpl::registerControllerGroup(ControllerHint hint, int count)
   return doc.registerControllerGroup(*this, hint, count);
 }
 
+void RemoteControlImpl::refreshFeedback()
+{
+  doc.refreshFeedback(*this);
+}
+
 void RemoteControlImpl::sendKey(
     ControllerAction act, Qt::Key k, Qt::KeyboardModifiers mods)
 {
@@ -71,32 +76,38 @@ void RemoteControlImpl::enter(ControllerAction act)
 
 void RemoteControlImpl::undo(ControllerAction act)
 {
-  this->doc.editContext.undo();
+  if(act != ControllerAction::Release)
+    this->doc.editContext.undo();
 }
 
 void RemoteControlImpl::redo(ControllerAction act)
 {
-  this->doc.editContext.redo();
+  if(act != ControllerAction::Release)
+    this->doc.editContext.redo();
 }
 
 void RemoteControlImpl::play(ControllerAction act)
 {
-  this->doc.editContext.play();
+  if(act != ControllerAction::Release)
+    this->doc.editContext.play();
 }
 
 void RemoteControlImpl::pause(ControllerAction act)
 {
-  this->doc.editContext.pause();
+  if(act != ControllerAction::Release)
+    this->doc.editContext.pause();
 }
 
 void RemoteControlImpl::resume(ControllerAction act)
 {
-  this->doc.editContext.resume();
+  if(act != ControllerAction::Release)
+    this->doc.editContext.resume();
 }
 
 void RemoteControlImpl::stop(ControllerAction act)
 {
-  this->doc.editContext.stop();
+  if(act != ControllerAction::Release)
+    this->doc.editContext.stop();
 }
 
 void RemoteControlImpl::record(ControllerAction act) { }

@@ -12,6 +12,7 @@
 #include <Protocols/MIDIDevices/MidiDeviceDatabase.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <QApplication>
@@ -22,6 +23,7 @@
 #include <QFile>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
@@ -33,6 +35,7 @@
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
 
+#include <array>
 #include <memory>
 
 namespace
@@ -329,6 +332,9 @@ TEST_CASE(
     chosen->setCurrentItem(chosen->topLevelItem(1));
     auto* remove = widget->findChild<QPushButton*>("removeInstrument");
     REQUIRE(remove);
+    auto* removeSurface = widget->findChild<QPushButton*>("mcuRemoveSurface");
+    REQUIRE(removeSurface);
+    CHECK_FALSE(removeSurface->isEnabled());
     remove->click();
     REQUIRE(chosen->topLevelItemCount() == 15);
     filter->setFilterFixedString("expanded");
@@ -368,6 +374,14 @@ TEST_CASE("a document that names no mode is a Mackie Control", "[mididevice][gui
     const auto old = read(R"_({"API": 0, "Input": [], "Output": []})_");
     CHECK(old.mode == Protocols::MCUSpecificSettings::MCU);
     CHECK(old.maps.empty());
+    const auto raw = read(R"_({
+      "API": 3,
+      "Input": [{"Port": 3, "Manufacturer":"", "DeviceName":"Desk", "PortName":"In", "DisplayName":"In"}],
+      "Output": [{"Port": 4, "Manufacturer":"", "DeviceName":"Desk", "PortName":"Out", "DisplayName":"Out"}]
+    })_");
+    REQUIRE(raw.validChain());
+    CHECK(raw.surfaceApi(0) == libremidi::API::ALSA_RAW);
+    CHECK(raw.output_handle[0].api == libremidi::API::ALSA_RAW);
 
     // And one that does name it keeps what it says.
     const auto mapped = read(R"_({
@@ -528,3 +542,365 @@ TEST_CASE("a package installed after the first scan is found", "[mididevice][gui
     CHECK(db.devices().data() == before);
   });
 }
+
+TEST_CASE(
+    "device maps can leave an unavailable backend without losing the map",
+    "[mididevice][gui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* factory = ctx.interfaces<Device::ProtocolFactoryList>().get(
+        Protocols::MCUProtocolFactory::static_concreteKey());
+    REQUIRE(factory);
+    std::unique_ptr<Device::ProtocolSettingsWidget> widget{
+        factory->makeSettingsWidget()};
+    using Settings = Protocols::MCUSpecificSettings;
+    Settings s;
+    s.api = libremidi::API::DUMMY;
+    s.maps.push_back({"generic:channel", 7});
+    auto& in = s.input_handle.emplace_back();
+    in.api = s.api;
+    in.port = 93;
+    in.display_name = "Saved input";
+    widget->setSettings({factory->concreteKey(), "Desk", QVariant::fromValue(s)});
+    auto* backend = widget->findChild<QComboBox*>("mcuBackend");
+    auto* input = widget->findChild<QComboBox*>("midiInput");
+    REQUIRE(backend);
+    REQUIRE(input);
+    REQUIRE(backend->isVisibleTo(widget.get()));
+    CHECK(backend->currentData().toInt() == int(s.api));
+    CHECK(input->currentText().contains("offline"));
+    if(backend->count() < 2)
+      return;
+    int old = backend->currentIndex();
+    backend->setCurrentIndex(old == 0 ? 1 : 0);
+    CHECK(input->currentIndex() == 0);
+    auto read
+        = [&] { return widget->getSettings().deviceSpecificSettings.value<Settings>(); };
+    CHECK(read().api != s.api);
+    CHECK(read().maps == s.maps);
+    if(input->count() > 1)
+    {
+      input->setCurrentIndex(1);
+      auto switched = read();
+      REQUIRE(switched.input_handle.size() == 1);
+      CHECK(switched.input_handle.front().api == switched.api);
+      CHECK(widget->validationError().isEmpty());
+    }
+    backend->setCurrentIndex(old);
+    auto restored = read();
+    REQUIRE(restored.input_handle.size() == 1);
+    CHECK(restored.input_handle.front().port == 93);
+    CHECK(restored.maps == s.maps);
+  });
+}
+
+TEST_CASE("MCU chains keep paired ports in desktop order", "[mididevice][gui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* factory = ctx.interfaces<Device::ProtocolFactoryList>().get(
+        Protocols::MCUProtocolFactory::static_concreteKey());
+    REQUIRE(factory);
+    std::unique_ptr<Device::ProtocolSettingsWidget> widget{
+        factory->makeSettingsWidget()};
+    using Settings = Protocols::MCUSpecificSettings;
+    Settings settings;
+    settings.mode = Settings::MCU;
+    settings.api = libremidi::midi1::default_api();
+    for(int i = 0; i < 2; ++i)
+    {
+      auto& in = settings.input_handle.emplace_back();
+      auto& out = settings.output_handle.emplace_back();
+      in.api = out.api = settings.api;
+      in.container = out.container = std::string{"usb-"} + std::to_string(i);
+      in.device = out.device = std::string{"endpoint-"} + std::to_string(i);
+      in.port = 100 + i;
+      out.port = 200 + i;
+      in.display_name = "Offline input " + std::to_string(i);
+      out.display_name = "Offline output " + std::to_string(i);
+    }
+    Device::DeviceSettings device{
+        factory->concreteKey(), "Desk", QVariant::fromValue(settings)};
+    REQUIRE(factory->checkCompatibility(device, {}));
+    widget->setSettings(device);
+    auto* chain = widget->findChild<QTreeWidget*>("mcuChain");
+    REQUIRE(chain);
+    REQUIRE(chain->topLevelItemCount() == 2);
+    auto click = [&](const QString& name) {
+      for(auto* button : widget->findChildren<QPushButton*>())
+      {
+        if(button->text() == name && button->isVisibleTo(widget.get()))
+        {
+          REQUIRE(button->isEnabled());
+          button->click();
+          return;
+        }
+      }
+      FAIL("Missing button");
+    };
+    widget->resize(610, 415);
+    widget->show();
+    QApplication::processEvents();
+    REQUIRE(chain->isVisible());
+    auto* backend = widget->findChild<QComboBox*>("mcuBackend");
+    auto* input = widget->findChild<QComboBox*>("midiInput");
+    auto* output = widget->findChild<QComboBox*>("midiOutput");
+    REQUIRE(backend);
+    REQUIRE(input);
+    REQUIRE(output);
+    auto* mode = widget->findChild<QComboBox*>("controllerKind");
+    REQUIRE(mode);
+    mode->setFocus();
+    for(QWidget* next : std::array<QWidget*, 4>{backend, input, output, chain})
+    {
+      QKeyEvent tab{QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier};
+      QApplication::sendEvent(widget->focusWidget(), &tab);
+      CHECK(widget->focusWidget() == next);
+    }
+    CHECK(backend->y() < input->y());
+    CHECK(input->y() < output->y());
+    CHECK(output->y() < chain->mapTo(widget.get(), QPoint{}).y());
+    CHECK(chain->topLevelItem(0)->text(5) == "Offline");
+    CHECK(chain->topLevelItem(1)->text(5) == "Offline");
+    CHECK(widget->validationError().isEmpty());
+    if(backend->count() > 1)
+    {
+      const int original = backend->currentIndex();
+      backend->setCurrentIndex((original + 1) % backend->count());
+      CHECK_FALSE(widget->validationError().isEmpty());
+      backend->setCurrentIndex(original);
+      CHECK(widget->validationError().isEmpty());
+      REQUIRE(
+          widget->getSettings().deviceSpecificSettings.value<Settings>().validChain());
+    }
+    click("Move down");
+    CHECK(chain->topLevelItem(0)->text(5) == "Offline");
+    CHECK(chain->topLevelItem(1)->text(5) == "Offline");
+    CHECK(chain->currentIndex().row() == 1);
+    JSONReader reader;
+    reader.stream.StartObject();
+    factory->serializeProtocolSpecificSettings(
+        widget->getSettings().deviceSpecificSettings, reader.toVariant());
+    reader.stream.EndObject();
+    rapidjson::Document json;
+    json.Parse(reader.toByteArray().constData());
+    REQUIRE(!json.HasParseError());
+    JSONWriter writer{json};
+    device.deviceSpecificSettings
+        = factory->makeProtocolSpecificSettings(writer.toVariant());
+    widget->setSettings(device);
+    auto saved = widget->getSettings().deviceSpecificSettings.value<Settings>();
+    REQUIRE(saved.validChain());
+    REQUIRE(saved.input_handle.size() == 2);
+    CHECK(saved.input_handle[0].port == 101);
+    CHECK(saved.input_handle[0].container == settings.input_handle[1].container);
+    CHECK(saved.output_handle[0].device == settings.output_handle[1].device);
+    QByteArray bytes;
+    DataStreamReader binary{&bytes};
+    factory->serializeProtocolSpecificSettings(
+        device.deviceSpecificSettings, binary.toVariant());
+    DataStreamWriter restore{bytes};
+    const auto decoded
+        = factory->makeProtocolSpecificSettings(restore.toVariant()).value<Settings>();
+    REQUIRE(decoded.input_handle.size() == 2);
+    REQUIRE(decoded.output_handle.size() == 2);
+    CHECK(decoded.input_handle[1].container == saved.input_handle[1].container);
+    CHECK(decoded.output_handle[0].device == saved.output_handle[0].device);
+    auto peer = device;
+    peer.name = "Other";
+    CHECK_FALSE(factory->checkCompatibility(device, peer));
+    CHECK(saved.output_handle[0].port == 201);
+    CHECK(saved.input_handle[1].port == 100);
+    CHECK(saved.output_handle[1].port == 200);
+    const auto position = input->pos();
+    click("Add surface");
+    QApplication::processEvents();
+    CHECK(input->pos() == position);
+    CHECK(widget->validationError().contains("3"));
+    CHECK(chain->topLevelItem(0)->text(5) == "Offline");
+    CHECK(chain->topLevelItemCount() == 3);
+    CHECK_FALSE(factory->checkCompatibility(widget->getSettings(), {}));
+    click("Remove");
+    REQUIRE(factory->checkCompatibility(widget->getSettings(), {}));
+    click("Move up");
+    click("Remove");
+    saved = widget->getSettings().deviceSpecificSettings.value<Settings>();
+    REQUIRE(saved.input_handle.size() == 1);
+    CHECK(saved.input_handle[0].port == 101);
+    CHECK(saved.output_handle[0].port == 201);
+    QApplication::processEvents();
+    REQUIRE(chain->isVisible());
+    REQUIRE(chain->topLevelItemCount() == 1);
+    const auto* label = widget->findChild<QLabel*>("mcuSurfaceLabel");
+    REQUIRE(label);
+    CHECK(label->text() == "Surface 1");
+    CHECK(chain->topLevelItem(0)->text(0) == "1");
+    CHECK(chain->topLevelItem(0)->text(1) == "1-8");
+    CHECK(chain->topLevelItem(0)->text(5) == "Offline");
+    auto* remove = widget->findChild<QPushButton*>("mcuRemoveSurface");
+    auto* up = widget->findChild<QPushButton*>("mcuMoveUp");
+    auto* down = widget->findChild<QPushButton*>("mcuMoveDown");
+    REQUIRE(remove);
+    REQUIRE(up);
+    REQUIRE(down);
+    for(auto* button : {remove, up, down})
+    {
+      CHECK(button->isVisible());
+      CHECK_FALSE(button->isEnabled());
+    }
+    CHECK_FALSE(chain->topLevelItem(0)->toolTip(5).isEmpty());
+    const auto listGeometry = chain->geometry();
+    const int statusPosition = chain->columnViewportPosition(5);
+    const auto actionGeometry = remove->geometry();
+    const auto firstInput = input->currentText();
+    const auto firstOutput = output->currentText();
+    click("Add surface");
+    QApplication::processEvents();
+    CHECK(chain->geometry() == listGeometry);
+    CHECK(remove->geometry() == actionGeometry);
+    CHECK(input->pos() == position);
+    REQUIRE(chain->topLevelItemCount() == 2);
+    CHECK(chain->currentIndex().row() == 1);
+    CHECK(label->text() == "Surface 2");
+    CHECK(chain->topLevelItem(1)->text(0) == "2");
+    CHECK(chain->topLevelItem(1)->text(1) == "9-16");
+    CHECK(chain->columnViewportPosition(5) == statusPosition);
+    CHECK(chain->topLevelItem(1)->text(5) == "No ports");
+    CHECK(chain->topLevelItem(1)->toolTip(5).isEmpty());
+    CHECK(input->currentIndex() == 0);
+    CHECK(output->currentIndex() == 0);
+    CHECK(remove->isEnabled());
+    CHECK(up->isEnabled());
+    CHECK_FALSE(down->isEnabled());
+    chain->setCurrentItem(chain->topLevelItem(0));
+    CHECK(label->text() == "Surface 1");
+    CHECK(input->currentText() == firstInput);
+    CHECK(output->currentText() == firstOutput);
+    chain->setCurrentItem(chain->topLevelItem(1));
+    click("Remove");
+    QApplication::processEvents();
+    CHECK(chain->isVisible());
+    CHECK(chain->geometry() == listGeometry);
+    CHECK(remove->geometry() == actionGeometry);
+    CHECK_FALSE(remove->isEnabled());
+    CHECK(widget->validationError().isEmpty());
+    settings.input_handle[1] = settings.input_handle[0];
+    device.deviceSpecificSettings = QVariant::fromValue(settings);
+    widget->setSettings(device);
+    CHECK(widget->validationError().contains("input"));
+    CHECK(widget->validationError().contains("1"));
+    CHECK(widget->validationError().contains("2"));
+    CHECK(chain->topLevelItem(1)->text(5) == "Conflict");
+    CHECK_FALSE(settings.validChain());
+    settings.input_handle[1].port = 101;
+    settings.output_handle[1] = settings.output_handle[0];
+    device.deviceSpecificSettings = QVariant::fromValue(settings);
+    widget->setSettings(device);
+    CHECK(widget->validationError().contains("same MIDI output"));
+    settings.output_handle.pop_back();
+    CHECK_FALSE(settings.validChain());
+  });
+}
+
+TEST_CASE(
+    "MCU chains distinguish name-addressed ports and refuse ambiguous replacements",
+    "[mididevice]")
+{
+  using namespace Protocols;
+  for(auto api : {libremidi::API::JACK_MIDI, libremidi::API::WINDOWS_UWP})
+  {
+    MCUSpecificSettings s;
+    s.mode = MCUSpecificSettings::MCU;
+    for(const auto* name : {"A", "B"})
+    {
+      auto& in = s.input_handle.emplace_back();
+      auto& out = s.output_handle.emplace_back();
+      in.api = out.api = api;
+      in.port = out.port = 0;
+      in.port_name = out.port_name = name;
+    }
+    CHECK(s.validChain());
+    s.output_handle[1] = s.output_handle[0];
+    CHECK_FALSE(s.validChain());
+  }
+  std::vector<libremidi::input_port> saved(2);
+  for(int i = 0; i < 2; ++i)
+  {
+    saved[i].api = libremidi::API::ALSA_SEQ;
+    saved[i].port = 20 + i;
+    saved[i].device_name = "BCF2000";
+    saved[i].port_name = "BCF2000 MIDI 1";
+  }
+  auto live = saved;
+  auto all = [](int) { return true; };
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == 1);
+  CHECK(MCUPorts::resolve(saved, 0, live, [](int i) { return i != 0; }) == -1);
+  live.erase(live.begin());
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == -1);
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == 0);
+  live.front().port = 24;
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == -1);
+  saved.pop_back();
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == 0);
+  live.front().port = 20;
+  live.front().port_name = "Different port";
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == -1);
+}
+
+TEST_CASE("MCU identical devices do not follow a recycled client number", "[mididevice]")
+{
+  using namespace Protocols;
+  std::vector<libremidi::input_port> saved(2);
+  for(int i = 0; i < 2; ++i)
+  {
+    saved[i].api = libremidi::API::ALSA_SEQ;
+    saved[i].port = 20 + 4 * i;
+    saved[i].device_name = "BCF2000";
+    saved[i].port_name = "BCF2000 MIDI 1";
+  }
+  auto live = saved;
+  live[0].port = 24;
+  live[1].port = 28;
+  auto all = [](int) { return true; };
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == -1);
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == -1);
+  MCUSpecificSettings first, second;
+  first.mode = second.mode = MCUSpecificSettings::MCU;
+  first.input_handle = {saved.front()};
+  second.input_handle = {saved.back()};
+  first.includeClaims(second);
+  std::vector<libremidi::input_port> onlyB{saved.back()};
+  CHECK(MCUPorts::resolve(first.input_handle, 0, onlyB, all) == -1);
+  CHECK(MCUPorts::resolve(first.input_handle, 1, onlyB, all) == 0);
+  for(int i = 0; i < 2; ++i)
+    saved[i].container = live[i].container = std::string{"usb-"} + std::to_string(i);
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == 0);
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == 1);
+  live.erase(live.begin());
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == -1);
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == 0);
+  live[0].port = 20;
+  CHECK(MCUPorts::resolve(saved, 0, live, all) == -1);
+  CHECK(MCUPorts::resolve(saved, 1, live, all) == 0);
+  CHECK_FALSE(MCUPorts::sameEndpoint(saved[0], live[0]));
+}
+
+#if defined(LIBREMIDI_ALSA) && LIBREMIDI_ALSA_HAS_RAMWIDI
+TEST_CASE("MCU keeps the RawMIDI cable behind a VirMIDI Sequencer label", "[mididevice]")
+{
+  libremidi::input_port saved, live;
+  saved.api = live.api = libremidi::API::ALSA_RAW;
+  saved.port = libremidi::raw_to_port_handle({3, 1, 0});
+  saved.device_name = "Virtual Raw MIDI 3-1";
+  saved.port_name = "VirMIDI 3-1";
+  live.device_name = "Virtual Raw MIDI";
+  live.port = libremidi::raw_to_port_handle({3, 1, 0});
+  CHECK(Protocols::MCUPorts::matches(saved, live));
+  live.port = libremidi::raw_to_port_handle({4, 1, 0});
+  CHECK(Protocols::MCUPorts::matches(saved, live));
+  live.port = libremidi::raw_to_port_handle({3, 1, 1});
+  CHECK_FALSE(Protocols::MCUPorts::matches(saved, live));
+  live.port = saved.port;
+  live.device_name = "Unrelated interface";
+  CHECK_FALSE(Protocols::MCUPorts::matches(saved, live));
+}
+#endif
