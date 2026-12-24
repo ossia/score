@@ -6,7 +6,7 @@
 #include <Process/Process.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
-#include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
+#include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -78,11 +78,12 @@ void NodalOverview::setMode(Mode m)
     o->refresh();
 }
 
-NodalOverview::NodalOverview(NodalIntervalView& canvas, QGraphicsView& view)
+NodalOverview::NodalOverview(NodeCanvas& canvas, QGraphicsView& view)
     // Over the viewport and not in it: with OpenGL, the view gets another one
     // each time playback starts or stops
     : QWidget{&view}
     , m_canvas{&canvas}
+    , m_alive{&canvas.canvasObject()}
     , m_view{&view}
 {
   setObjectName("NodalOverview");
@@ -113,7 +114,7 @@ NodalOverview::~NodalOverview()
 
 QRectF NodalOverview::shownRect() const
 {
-  if(!m_canvas || !m_view)
+  if(!canvas() || !m_view)
     return {};
   const QRect vp = m_view->viewport()->rect();
   return m_canvas->nodeContainer()
@@ -123,7 +124,7 @@ QRectF NodalOverview::shownRect() const
 
 QRectF NodalOverview::worldRect() const
 {
-  if(!m_canvas)
+  if(!canvas())
     return {};
   if(m_dragging && m_dragWorld.isValid())
     return m_dragWorld;
@@ -135,7 +136,7 @@ QRectF NodalOverview::worldRect() const
 
 bool NodalOverview::someNodeHidden() const
 {
-  if(!m_canvas)
+  if(!canvas())
     return false;
   const QRectF shown = shownRect();
   return std::any_of(
@@ -219,13 +220,14 @@ QPointF NodalOverview::toCanvas(QPointF overview) const
 
 void NodalOverview::centerOn(QPointF overviewPos)
 {
-  if(!m_canvas || !m_view)
+  if(!canvas() || !m_view)
     return;
   // The canvas point under the pointer goes to the middle of the view
   const QPointF target = toCanvas(overviewPos);
   const QPointF targetScene = m_canvas->nodeContainer().mapToScene(target);
   const QPointF middleScene = m_view->mapToScene(m_view->viewport()->rect().center());
-  m_canvas->panBy(m_canvas->mapFromScene(middleScene) - m_canvas->mapFromScene(targetScene));
+  const auto& item = m_canvas->canvasItem();
+  m_canvas->panBy(item.mapFromScene(middleScene) - item.mapFromScene(targetScene));
 }
 
 bool NodalOverview::eventFilter(QObject* obj, QEvent* e)
@@ -248,7 +250,7 @@ bool NodalOverview::eventFilter(QObject* obj, QEvent* e)
 
 void NodalOverview::paintEvent(QPaintEvent*)
 {
-  if(!m_canvas)
+  if(!canvas())
     return;
   const auto& sk = Process::Style::instance();
   QPainter p{this};
@@ -333,7 +335,7 @@ void NodalOverview::wheelEvent(QWheelEvent* e)
 {
   e->accept();
   // The steps of the wheel over the canvas
-  if(m_canvas && e->angleDelta().y() != 0)
+  if(canvas() && e->angleDelta().y() != 0)
     m_canvas->zoomBy(e->angleDelta().y() / 120.);
 }
 
