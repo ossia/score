@@ -11,6 +11,7 @@
 #include <vector>
 
 class QLabel;
+class QLineEdit;
 class QModelIndex;
 class QTableView;
 class QToolButton;
@@ -44,15 +45,7 @@ public:
     bool permanent{};
   };
 
-  enum class Edition
-  {
-    //! The routes only.
-    Routes,
-    //! The buses too: their names and channels, adding and removing some.
-    Buses
-  };
-
-  explicit RoutingMatrix(Edition e, QWidget* parent = nullptr);
+  explicit RoutingMatrix(QWidget* parent = nullptr);
   ~RoutingMatrix() override;
 
   void setCardChannels(int inputs, int outputs);
@@ -72,10 +65,13 @@ public:
   void setFoldOpen(Direction d, int column, bool open);
   //! Scrolls to the first channels of the card that a bus is routed to.
   void showRoutes(int bus);
+  //! Unfolds the group of a channel of the card and scrolls to it, on the row
+  //! of the current bus.
+  void showChannel(Direction d, int channel);
 
   //! What a click does. The row of a bus routes it whole, from its first
   //! channel on that one and the next ones after it, or takes the routes of that
-  //! side away if one is there. The row of a channel routes that one.
+  //! side away if it starts there. The row of a channel routes that one.
   void click(Direction d, int row, int cardChannel);
   //! Takes away the routes of a row on that side.
   void clear(Direction d, int row);
@@ -83,7 +79,8 @@ public:
   //! Asked for the changes of a gesture. They apply here when it is not set.
   std::function<void(int bus, const BusSettings&)> onChange;
   std::function<void(int bus, const QString& name)> onRename;
-  std::function<bool(int bus, const QString& name)> acceptsName;
+  //! Why a bus cannot have this name: empty when it can.
+  std::function<QString(int bus, const QString& name)> nameProblem;
   std::function<void()> onAdd;
   std::function<void(int bus)> onRemove;
 
@@ -114,6 +111,7 @@ private:
   RoutingGrid* m_grids[2]{};
   RoutingBusTable* m_table{};
   QLabel* m_titles[2]{};
+  QLineEdit* m_finds[2]{};
   QToolButton* m_add{};
   QToolButton* m_remove{};
 };

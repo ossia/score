@@ -77,7 +77,7 @@ SCORE_PLUGIN_AUDIO_EXPORT
 std::pair<int, int> openChannels();
 
 //! Each of these is one undo step.
-SCORE_PLUGIN_AUDIO_EXPORT
+SCORE_PLUGIN_AUDIO_TEST_EXPORT
 void changeBus(
     const score::DocumentContext& ctx, const State::Address& address,
     const BusSettings& settings);

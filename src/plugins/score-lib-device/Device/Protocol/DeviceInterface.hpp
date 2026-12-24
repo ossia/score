@@ -169,6 +169,8 @@ public:
   virtual void removeNode(const State::Address&);
   //! Whether the user can remove that node; some may belong to the device.
   virtual bool canRemoveNode(const State::Address&) const;
+  //! False for the nodes that the device needs under the name they have.
+  virtual bool canRenameNode(const State::Address&) const;
 
   virtual void sendMessage(const State::Address& addr, const ossia::value& v);
 
@@ -186,6 +188,8 @@ public:
 
   virtual QMimeData* mimeData() const;
   virtual void setupContextMenu(QMenu&) const;
+  //! What the explorer calls adding a node to the device.
+  virtual QString addNodeText() const;
 
   void nodeCreated(const ossia::net::node_base&);
   void nodeRemoving(const ossia::net::node_base&);
@@ -250,6 +254,9 @@ public:
 
   // In case the whole namespace changed?
   void namespaceUpdated() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, namespaceUpdated)
+  //! Addresses were added, renamed or removed by the document, whose tree has
+  //! them already: only for what lists the addresses of the device.
+  void addressesChanged() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, addressesChanged)
 
   // In case the device changed
   void deviceChanged(ossia::net::device_base* old_dev, ossia::net::device_base* new_dev)

@@ -314,6 +314,11 @@ QMimeData* DeviceInterface::mimeData() const
 
 void DeviceInterface::setupContextMenu(QMenu&) const { }
 
+QString DeviceInterface::addNodeText() const
+{
+  return tr("Add child");
+}
+
 DeviceInterface::DeviceInterface(Device::DeviceSettings s)
     : m_settings(std::move(s))
 {
@@ -725,6 +730,11 @@ Device::Node DeviceInterface::simple_refresh()
       = QString::fromStdString(dev->get_name());
 
   return score_device;
+}
+
+bool DeviceInterface::canRenameNode(const State::Address&) const
+{
+  return true;
 }
 
 bool DeviceInterface::canRemoveNode(const State::Address&) const

@@ -4,10 +4,14 @@
 
 #include <Device/Address/AddressSettings.hpp>
 #include <Device/Node/DeviceNode.hpp>
+#include <Device/Protocol/DeviceInterface.hpp>
+#include <Device/Protocol/ProtocolFactoryInterface.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/model/path/Path.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/model/tree/TreeNode.hpp>
@@ -17,6 +21,21 @@ namespace Explorer
 {
 namespace Command
 {
+score::Command* updateAddress(
+    const DeviceDocumentPlugin& devplug, const Device::Node& node,
+    const Device::AddressSettings& after)
+{
+  const auto& ctx = devplug.context();
+  const auto address = Device::address(node).address;
+  if(auto dev = devplug.list().findDevice(address.device))
+    if(auto proto = ctx.app.interfaces<Device::ProtocolFactoryList>().get(
+           dev->settings().protocol))
+      if(auto cmd = proto->makeEditAddressCommand(
+             address, node.get<Device::AddressSettings>(), after, ctx))
+        return cmd;
+  return new UpdateAddressSettings{devplug, Device::NodePath{node}, after};
+}
+
 UpdateAddressSettings::UpdateAddressSettings(
     const DeviceDocumentPlugin& devplug, const Device::NodePath& node,
     const Device::AddressSettings& parameters)

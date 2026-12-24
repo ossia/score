@@ -842,6 +842,9 @@ void DeviceExplorerWidget::updateActions()
       if(!found)
         return;
       const auto [capas, aDeviceIsSelected] = *found;
+      const auto& node = m->nodeFromModelIndex(m_ntView->selectedIndex());
+      if(auto dev = m->deviceModel().list().findDevice(Device::deviceName(node)))
+        m_addChildAction->setText(dev->addNodeText());
 
       if(!aDeviceIsSelected)
       {
@@ -982,12 +985,17 @@ void DeviceExplorerWidget::edit()
         // a MIDI or OSC device are user data that DeviceDocumentPlugin replays
         // into the new device when the protocol keeps them (canSerialize), and
         // discards when it builds the whole tree itself.
-        Device::Node reloaded = select;
+        auto& plug = model()->deviceModel();
+        const auto node
+            = Device::try_getNodeFromAddress(plug.rootNode(), {set.name, {}});
+        if(!node)
+          return;
+        Device::Node reloaded = *node;
         reloaded.set(m_deviceDialog->getSettings());
 
         MacroCommandDispatcher<UpdateAndReloadMacro> disp{m_cmdDispatcher->stack()};
-        disp.submit(new Remove(model()->deviceModel(), select));
-        disp.submit(new LoadDevice(model()->deviceModel(), std::move(reloaded)));
+        disp.submit(new Remove(plug, *node));
+        disp.submit(new LoadDevice(plug, std::move(reloaded)));
         disp.commit();
       }
       else
@@ -1026,22 +1034,28 @@ void DeviceExplorerWidget::edit()
 
     if(!dial)
       return;
-    dial->setAddress(Device::address(select).address);
+    const auto address = Device::address(select).address;
+    dial->setAddress(address);
 
     connect(
         dial, &QDialog::accepted, this,
-        [this, dial, parent = select.parent(), path = Device::NodePath{select}, before] {
-      auto stgs = dial->getSettings();
-      // TODO do like for DeviceSettings
-      if(!model()->checkAddressEditable(*parent, before, stgs))
+        [this, dial, explorer = QPointer{model()}, address, before] {
+      dial->deleteLater();
+      // The device may have replaced its nodes while the dialog was open.
+      if(!explorer || explorer != model())
+        return;
+      auto& devplug = explorer->deviceModel();
+      auto node = Device::try_getNodeFromAddress(devplug.rootNode(), address);
+      if(!node || !node->is<Device::AddressSettings>())
         return;
 
-      auto cmd = new Explorer::Command::UpdateAddressSettings{
-          model()->deviceModel(), path, stgs};
+      auto stgs = dial->getSettings();
+      // TODO do like for DeviceSettings
+      if(!explorer->checkAddressEditable(*node->parent(), before, stgs))
+        return;
 
-      m_cmdDispatcher->submit(cmd);
+      m_cmdDispatcher->submit(Explorer::Command::updateAddress(devplug, *node, stgs));
       updateActions();
-      dial->deleteLater();
         });
 
     connect(dial, &QDialog::rejected, this, [this, dial] {
@@ -1049,7 +1063,6 @@ void DeviceExplorerWidget::edit()
       dial->deleteLater();
     });
 
-    // Modal: what it edits cannot change behind it.
     dial->open();
   }
 }
@@ -1536,23 +1549,23 @@ void DeviceExplorerWidget::findUsage()
 }
 
 void DeviceExplorerWidget::do_addAddress(
-    InsertMode insert, QModelIndex index, Device::Node* parent,
-    Device::AddressSettings& stgs)
+    InsertMode insert, const Device::Node& node, Device::Node& parent,
+    const Device::AddressSettings& stgs)
 {
   // TODO checking for expansion should not be necessary anymore
   const bool parent_is_expanded = m_ntView->isExpanded(
-      proxyIndex(m_ntView->model()->modelIndexFromNode(*parent, 0)));
+      proxyIndex(m_ntView->model()->modelIndexFromNode(parent, 0)));
 
   m_cmdDispatcher->submit(new Explorer::Command::AddAddress{
-      model()->deviceModel(), Device::NodePath{index}, insert, stgs});
+      model()->deviceModel(), Device::NodePath{node}, insert, stgs});
 
   // If the node is going to be visible, we have to start listening to it.
   if(parent_is_expanded && m_listeningManager)
   {
-    auto child_it = ossia::find_if(*parent, [&](const Device::Node& child) {
+    auto child_it = ossia::find_if(parent, [&](const Device::Node& child) {
       return child.get<Device::AddressSettings>().name == stgs.name;
     });
-    SCORE_ASSERT(child_it != parent->end());
+    SCORE_ASSERT(child_it != parent.end());
 
     m_listeningManager->enableListening(*child_it);
   }
@@ -1593,13 +1606,25 @@ void DeviceExplorerWidget::addAddress(InsertMode insert)
   if(!dial)
     return;
 
-  Device::Node* parent = (insert == InsertMode::AsChild) ? &node : node.parent();
-  dial->setParentAddress(Device::address(*parent).address);
+  const auto parentOf = [insert](Device::Node& n) {
+    return insert == InsertMode::AsChild ? &n : n.parent();
+  };
+  const auto address = Device::address(node).address;
+  dial->setParentAddress(Device::address(*parentOf(node)).address);
   dial->setParent(this);
+  const QPointer explorer{model()};
   auto code = static_cast<QDialog::DialogCode>(dial->exec());
 
   if(code == QDialog::Accepted)
   {
+    // The device may have replaced its nodes while the dialog was open.
+    if(!explorer || explorer != model())
+      return;
+    const auto current = Device::try_getNodeFromAddress(
+        explorer->deviceModel().rootNode(), address);
+    if(!current)
+      return;
+    const auto parent = parentOf(*current);
 
     auto stgs = dial->getSettings();
 
@@ -1635,7 +1660,7 @@ void DeviceExplorerWidget::addAddress(InsertMode insert)
         {
           stgs.name = name;
           cmd->addCommand(new Explorer::Command::AddAddress{
-              model()->deviceModel(), Device::NodePath{index}, insert, stgs});
+              model()->deviceModel(), Device::NodePath{*current}, insert, stgs});
         }
         this->m_cmdDispatcher->submit(cmd);
 
@@ -1660,7 +1685,7 @@ void DeviceExplorerWidget::addAddress(InsertMode insert)
       if(!model()->checkAddressInstantiatable(*parent, stgs))
         return;
 
-      do_addAddress(insert, index, parent, stgs);
+      do_addAddress(insert, *current, *parent, stgs);
     }
     updateActions();
   }

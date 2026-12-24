@@ -75,12 +75,19 @@ void collectBuses(
   }
 }
 
-bool acceptsNewName(
+QString newNameProblem(
     const Dataflow::AudioDevice& dev, const State::Address& bus, const QString& name)
 {
   const auto& path = bus.path;
-  return !path.empty()
-         && dev.acceptsBusName(name, path.first(path.size() - 1), path.back());
+  return path.empty()
+             ? QString{}
+             : dev.busNameProblem(name, path.first(path.size() - 1), path.back());
+}
+
+bool acceptsNewName(
+    const Dataflow::AudioDevice& dev, const State::Address& bus, const QString& name)
+{
+  return !bus.path.empty() && newNameProblem(dev, bus, name).isEmpty();
 }
 
 //! The device does not have the buses of the document when no sound card is open.
@@ -116,7 +123,7 @@ public:
       : QWidget{parent, Qt::Tool}
       , m_context{ctx}
       , m_device{&dev}
-      , m_matrix{new RoutingMatrix{RoutingMatrix::Edition::Buses, this}}
+      , m_matrix{new RoutingMatrix{this}}
   {
     setObjectName(QStringLiteral("AudioRouting"));
     setWindowTitle(tr("Audio routing"));
@@ -130,24 +137,32 @@ public:
       refresh();
     };
     m_matrix->onRename = [this](int bus, const QString& name) {
-      auto& address = m_addresses[bus];
-      const auto before = address;
+      const auto before = m_addresses[bus];
       renameBus(m_context, before, name);
-      // The click that ends the typing routes the bus right after.
+      // The click that ends the typing routes the bus, or one under it, right
+      // after.
       if(!addressNode(m_context, before))
-        address.path.back() = name;
+        for(auto& other : m_addresses)
+          if(Device::is_parent(before, other))
+            other.path[before.path.size() - 1] = name;
       requestRefresh();
     };
-    m_matrix->acceptsName = [this](int bus, const QString& name) {
-      return m_device && ossia::valid_index(bus, m_addresses)
-             && acceptsNewName(*m_device, m_addresses[bus], name)
-             && isFreeInExplorer(m_context, m_addresses[bus], name);
+    m_matrix->nameProblem = [this](int bus, const QString& name) -> QString {
+      if(!m_device || !ossia::valid_index(bus, m_addresses))
+        return tr("The audio device is not there");
+      auto problem = newNameProblem(*m_device, m_addresses[bus], name);
+      if(problem.isEmpty() && !isFreeInExplorer(m_context, m_addresses[bus], name))
+        problem = tr("This name is already used");
+      return problem;
     };
     m_matrix->onAdd = [this] { select(addBus(m_context), RoutingFocus::BusName); };
     m_matrix->onRemove = [this](int bus) {
       removeBus(m_context, m_addresses[bus]);
       refresh();
     };
+
+    // Undo goes to the document that is shown: this window hides with its own.
+    parent->installEventFilter(this);
 
     auto later = [this] { requestRefresh(); };
     connect(&dev, &Dataflow::AudioDevice::portsChanged, this, later);
@@ -187,6 +202,12 @@ protected:
     {
       const bool res = QWidget::event(e);
       resize(size().expandedTo(fittingSize()));
+      if(const auto s = screen())
+      {
+        const auto frame = frameGeometry();
+        if(const int beyond = frame.bottom() - s->availableGeometry().bottom(); beyond > 0)
+          move(x(), std::max(s->availableGeometry().top(), y() - beyond));
+      }
       return res;
     }
     // The help panel is in the main window, and status tips stay in theirs.
@@ -194,6 +215,18 @@ protected:
       if(auto win = m_context.app.mainWindow)
         return QCoreApplication::sendEvent(win, e);
     return QWidget::event(e);
+  }
+
+  bool eventFilter(QObject* obj, QEvent* e) override
+  {
+    if(obj == parent() && !e->spontaneous())
+    {
+      if(e->type() == QEvent::Hide)
+        hide();
+      else if(e->type() == QEvent::Show)
+        show();
+    }
+    return QWidget::eventFilter(obj, e);
   }
 
   void keyPressEvent(QKeyEvent* e) override
