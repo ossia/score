@@ -6649,17 +6649,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // That table is the ONLY thing a live texture-handle reroute changes.
   // computeMaterialsFingerprint below is keyed on material stable_id, which is
   // deliberately preserved across such a swap (a MaterialOverride clone
-  // inherits it), so sameMaterialsContent stays true and rebuildChannel takes
+  // inherits it), so sameMaterialTextures stays true and rebuildChannel takes
   // its fast path: no bucket array is reallocated, hence no channelReallocated
   // and no auxBuffersChanged. Yet the table drives two pieces of state the
   // consumer must re-read:
   //   - the "<channel>Dyn<slot>" auxiliary_textures appendTextureAuxes emits
   //     into the geometry, which name dynamicTextures[slot] by pointer and are
   //     only refreshed when rebuildMDI republishes m_outputSpec.meshes;
-  //   - MaterialGPU::textureRefs[ch] = tex_ref_dynamic(slot), which only
-  //     reaches the arena through the gated updateSlot pass below.
-  // Both therefore need a term of their own — see the two use sites in
-  // update(). Cost is bounded by ChannelCount * kMaxDynamicSlots (5 * 4), so
+  //   - MaterialGPU::textureRefs[ch] = tex_ref_dynamic(slot), which reaches the
+  //     arena through the updateSlot pass of the full update only.
+  // updateLightweight() and meshesUnchanged therefore look at it. Cost is bounded by ChannelCount * kMaxDynamicSlots (5 * 4), so
   // ~25 hash_combine per frame regardless of scene size.
   //
   // Keyed on globalResourceId, not the raw pointer, for the same
@@ -6683,37 +6682,63 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     return fp;
   }
 
-  // Build a content fingerprint of the current materials list — keyed on
-  // material_component::stable_id rather than the raw pointer. Stable
-  // across producer rebuilds (the producer re-emits a fresh shared_ptr
-  // with the same id) AND across merge_scenes contributor reshuffles.
-  // Falls back to the pointer bits when stable_id is zero so un-stamped
-  // legacy producers still work (just with less-stable semantics).
-  void computeMaterialsFingerprint(std::vector<uint64_t>& out) const
+  // What the texture pool has to be laid out again for, of one material: which
+  // material it is and which images it uses. The stable_id outlives the
+  // material_component of a producer that publishes it again, and a merge of
+  // the scenes in another order; the pointer stands in for a producer that
+  // sets none. The images are named on their own, since a material can be
+  // given another one under the same stable_id, even in the same object: a
+  // MaterialOverride has its source's image back once the live texture that
+  // replaced it is disconnected.
+  //
+  // The other values of a material are not in here. Its bytes are compared
+  // with those in its arena slot (GpuResourceRegistry::updateSlot).
+  static void pushMaterialFingerprint(
+      std::vector<uint64_t>& out, const ossia::material_component* m)
+  {
+    if(!m)
+    {
+      out.push_back(0);
+      return;
+    }
+    uint64_t images = 0;
+    const auto add = [&](const ossia::texture_ref& ref) {
+      ossia::hash_combine(images, (uint64_t)(uintptr_t)ref.source.get());
+    };
+    for(int i = 0; i < ChannelCount; ++i)
+      add(*channelRef(static_cast<MaterialChannel>(i), *m));
+    for(const auto& slot : kExtTextureSlots)
+      add(slot.accessor(*m));
+    // The base colour is uploaded another way when its alpha is coverage.
+    ossia::hash_combine(images, uint64_t(m->alpha != ossia::alpha_mode::opaque_));
+
+    out.push_back(m->stable_id != 0 ? m->stable_id : reinterpret_cast<uint64_t>(m));
+    out.push_back(images);
+  }
+
+  // The same for every material of the scene, and for those of the instance
+  // group prototypes, which the scene's list need not hold.
+  void computeMaterialsFingerprint(
+      std::vector<uint64_t>& out, const FlatScene& fs) const
   {
     out.clear();
-    if(!this->scene.state || !this->scene.state->materials)
-      return;
-    const auto& mats = *this->scene.state->materials;
-    out.reserve(mats.size());
-    for(const auto& m : mats)
+    if(this->scene.state && this->scene.state->materials)
     {
-      if(!m)
-      {
-        out.push_back(0);
-        continue;
-      }
-      out.push_back(
-          m->stable_id != 0
-              ? m->stable_id
-              : reinterpret_cast<uint64_t>(m.get()));
+      const auto& mats = *this->scene.state->materials;
+      out.reserve(2 * mats.size());
+      for(const auto& m : mats)
+        pushMaterialFingerprint(out, m.get());
     }
+    for(const auto& inst_draw : fs.instances)
+      if(const auto* inst = inst_draw.instance.get(); inst && inst->prototype)
+        for(const auto& prim : inst->prototype->primitives)
+          pushMaterialFingerprint(out, prim.material.get());
   }
 
   // (Re)allocate a material-texture channel's array, deduping by
   // texture_source pointer so N materials sharing one image upload one layer.
   // Patches fs.materials[i].textureRefs[ch] with the packed layer ref.
-  // `sameMaterialsContent` is the once-per-update() comparison of `fp` against
+  // `sameMaterialTextures` is the once-per-update() comparison of `fp` against
   // m_cachedMaterialsFingerprint, passed in so the per-channel calls do not
   // each re-walk the list. Returns true if the QRhiTexture* was reallocated,
   // which the caller uses to trigger downstream SRB rebinds.
@@ -8204,9 +8229,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // cheap cache hit for scenes that don't change. When a material
       // disappears (removed from scene_state.materials), its slot is
       // reclaimed by the garbage-collection pass below.
-      // A newly seen material has an empty slot even when it carries the
-      // stable_id of one it replaces (the same file parsed again): the
-      // materials then count as changed.
+      // A newly seen material may carry the stable_id of one it replaces (the
+      // same file parsed again): its images are registered all the same.
       bool loaderSlotsAdded = false;
       if(this->scene.state && m_registry)
       {
@@ -8225,10 +8249,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           // slot contents every frame. Skip.
           if(m_registry->isLive(mat->raw_slot))
             return;
-          // Loader material: allocate a slot on first sight, upload
-          // packed MaterialGPU bytes. No per-frame re-upload: loader
-          // materials are immutable between file-loads, so the slot
-          // bytes we wrote on first sight are still valid.
+          // Loader material: allocate a slot on first sight.
           auto [it, inserted]
               = m_loaderMaterialSlots.emplace(mat, GpuResourceRegistry::Slot{});
           if(inserted)
@@ -8338,33 +8359,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // The materials list is fingerprinted once and the equality result passed
       // to each channel.
       std::vector<uint64_t> fingerprint;
-      computeMaterialsFingerprint(fingerprint);
-      // Append prototype-material identity into the fingerprint so a
-      // prototype-only change (model swap, variant select) re-triggers
-      // the channel rebuild + upload below.
-      for(const auto& inst_draw : fs.instances)
-      {
-        const auto* inst = inst_draw.instance.get();
-        if(!inst || !inst->prototype)
-          continue;
-        for(const auto& prim : inst->prototype->primitives)
-        {
-          const auto* mat = prim.material.get();
-          fingerprint.push_back(
-              mat
-                  ? (mat->stable_id != 0
-                         ? mat->stable_id
-                         : reinterpret_cast<uint64_t>(mat))
-                  : 0u);
-        }
-      }
-      const bool sameMaterialsContent
+      computeMaterialsFingerprint(fingerprint, fs);
+      const bool sameMaterialTextures
           = (fingerprint == m_cachedMaterialsFingerprint) && !loaderSlotsAdded;
 
       bool channelReallocated = false;
       if(m_registry)
       {
-        // Dynamic slots refresh every frame whatever sameMaterialsContent
+        // Dynamic slots refresh every frame whatever sameMaterialTextures
         // says: a runtime handle can swap without the outer material pointer
         // changing.
         m_claimedDynamicSlots = 0;
@@ -8375,7 +8377,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // One pool for every channel, so registration is a single pass over
         // all five before anything is allocated -- see registerChannelRefs.
         auto& pool = m_registry->texturePool();
-        if(!sameMaterialsContent || !pool.primaryArray())
+        if(!sameMaterialTextures || !pool.primaryArray())
         {
           std::vector<LayerMap> previous;
           previous.reserve(pool.buckets.size());
@@ -8408,7 +8410,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         for(int i = 0; i < ChannelCount; ++i)
           patchMaterialRefsFromCache(static_cast<MaterialChannel>(i), fs);
       }
-      if(!sameMaterialsContent)
+      if(!sameMaterialTextures)
         m_cachedMaterialsFingerprint = std::move(fingerprint);
 
       // The rebuildChannel loop above ran rebuildDynamicSlots for every
@@ -8428,15 +8430,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // (PBRMesh, MaterialOverride-if-migrated, CSF mesh producers) keep
       // their own slot fresh in their update() hooks — we skip those.
       //
-      // Uploads happen only when the materials content actually changed
-      // (sameMaterialsContent==false) OR when a channel reallocated and
-      // shifted layer indices OR when the dynamic-slot table moved, which
-      // renumbers tex_ref_dynamic(slot) without touching either of the other
-      // two. Steady-state frames with an unchanged scene touch zero bytes
-      // here.
-      if(m_registry && this->scene.state
-         && (!sameMaterialsContent || channelReallocated
-             || dynamicSlotsChanged))
+      // Every material is offered to its slot, whatever made the scene
+      // change: a producer may give one other values under the same stable_id
+      // and in the same object, as MaterialOverride does with the clone it
+      // keeps. updateSlot() uploads those whose bytes are not the ones it
+      // holds. A scene at rest does not come here.
+      if(m_registry && this->scene.state)
       {
         const std::vector<ossia::material_component_ptr> empty_mats;
         const auto& mats = this->scene.state->materials
@@ -8463,10 +8462,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // rebuildChannel walk, which also visits prototype materials, so
         // dedup with channel buckets is preserved.
         ossia::hash_set<const ossia::material_component*> uploaded;
-        uploaded.reserve(mats.size() + fs.instances.size());
-        for(const auto& mp : mats)
-          if(mp)
-            uploaded.insert(mp.get());
+        if(!fs.instances.empty())
+        {
+          uploaded.reserve(mats.size() + fs.instances.size());
+          for(const auto& mp : mats)
+            if(mp)
+              uploaded.insert(mp.get());
+        }
         for(const auto& inst_draw : fs.instances)
         {
           const auto* inst = inst_draw.instance.get();
