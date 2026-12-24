@@ -143,16 +143,16 @@ void gfx_exec_node::run(
       if(auto p = dynamic_cast<gfx_parameter_base*>(*out))
       {
         if(trace_gfx_exec)
-          fprintf(stderr, "GFX-EXEC node %d push_texture\n", this->id);
+          fprintf(stderr, "GFX-EXEC node %d push_texture\n", this->id.load());
         p->push_texture({this->id, static_cast<int32_t>(outletIndex)});
       }
       else if(trace_gfx_exec)
         fprintf(
             stderr, "GFX-EXEC node %d outlet target is not a gfx parameter\n",
-            this->id);
+            this->id.load());
     }
     else if(trace_gfx_exec && outlet->which() == ossia::texture_port::which)
-      fprintf(stderr, "GFX-EXEC node %d texture outlet UNRESOLVED\n", this->id);
+      fprintf(stderr, "GFX-EXEC node %d texture outlet UNRESOLVED\n", this->id.load());
   }
 
   exec_context->ui->send_message(std::move(msg));

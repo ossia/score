@@ -162,7 +162,8 @@ CubeFacts run_cube(score::gfx::GraphicsApi backend)
       // definition, which is also why D3D12 ViewInstancing (max 4) cannot
       // serve them. The count is part of the predicate, so pass it.
       f.multiview_lowered = score::gfx::viewIndexNeedsPassIndexFallback(
-          renderList->state.api, renderList->state.version, 6);
+          renderList->state.api, renderList->state.version, 6,
+          renderList->state.caps.multiview);
       if(QRhiTexture* tex = renderer->textureForOutput(*outPort))
       {
         f.out_tex_found = true;
@@ -219,12 +220,11 @@ TEST_CASE(
   // on a handful of assertions, while a missing face goes unnoticed.
   if(isNull || (!f.multiview_caps && !f.multiview_lowered))
   {
-    SUCCEED(
+    SKIP(
         f.backend
         + ": no rasterization or no multiview here; crash-free build and "
           "cube-handle selection asserted, six-face pixel oracle runs where "
           "multiview does");
-    return;
   }
 
   const auto& img = f.view;

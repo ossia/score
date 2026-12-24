@@ -20,8 +20,10 @@ struct SceneGizmo
   ossia::light_type light{};
   //! Straight RGB
   float color[3]{1.f, 1.f, 1.f};
-  //! Vertical field of view in radians, width over height; 0 for orthographic
-  float yfov{}, aspect{1.f};
+  //! Camera: seen along lines and not from a point
+  bool orthographic{};
+  //! Tangents of the sides of its frustum: left, right, bottom, top
+  float frustum[4]{-1.f, 1.f, -1.f, 1.f};
   QMatrix4x4 world;
   //! Its row in the summary
   int32_t row{-1};

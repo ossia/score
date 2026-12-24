@@ -244,8 +244,17 @@ set(HDRS
     Gfx/Graph/VertexFallbackPlan.hpp
     Gfx/Graph/VertexFallbackPool.hpp
     Gfx/Graph/GpuTiming.hpp
+    Gfx/Graph/NodeProfiler.hpp
     Gfx/Graph/ScenePreprocessorNode.hpp
     Gfx/Graph/CameraMath.hpp
+    Gfx/Calibration/ProjectorModel.hpp
+    Gfx/Calibration/EPnP.hpp
+    Gfx/Calibration/PlaneFitting.hpp
+    Gfx/Calibration/Blending.hpp
+    Gfx/Calibration/Photometric.hpp
+    Gfx/Calibration/Registration.hpp
+    Gfx/Calibration/OffAxis.hpp
+    Gfx/Calibration/LedMapping.hpp
     Gfx/Graph/SceneFilterNode.hpp
     Gfx/Graph/FlattenedSceneFilterNode.hpp
     Gfx/Graph/MergeGeometriesNode.hpp
@@ -454,6 +463,7 @@ set(HDRS
     Gfx/SharedOutputSettings.hpp
 
     Gfx/CameraSettings.hpp
+    Gfx/CameraControls.hpp
     Gfx/CameraDevice.hpp
     Gfx/CameraDeviceEnumerator.hpp
     Gfx/WindowDevice.hpp
@@ -552,8 +562,17 @@ set(SRCS
     Gfx/Graph/VertexFallbackDefaults.cpp
     Gfx/Graph/VertexFallbackPool.cpp
     Gfx/Graph/GpuTiming.cpp
+    Gfx/Graph/NodeProfiler.cpp
     Gfx/Graph/ScenePreprocessorNode.cpp
     Gfx/Graph/CameraMath.cpp
+    Gfx/Calibration/Blending.cpp
+    Gfx/Calibration/EPnP.cpp
+    Gfx/Calibration/LedMapping.cpp
+    Gfx/Calibration/OffAxis.cpp
+    Gfx/Calibration/Photometric.cpp
+    Gfx/Calibration/PlaneFitting.cpp
+    Gfx/Calibration/ProjectorModel.cpp
+    Gfx/Calibration/Registration.cpp
     Gfx/Graph/SceneFilterNode.cpp
     Gfx/Graph/FlattenedSceneFilterNode.cpp
     Gfx/Graph/MergeGeometriesNode.cpp
@@ -598,6 +617,7 @@ set(SRCS
     Gfx/SharedOutputSettings.cpp
 
     Gfx/InvertYRenderer.cpp
+    Gfx/CameraControls.cpp
     Gfx/CameraDevice.cpp
     Gfx/WindowDevice.cpp
     Gfx/GfxInputDevice.cpp
@@ -639,6 +659,12 @@ set_source_files_properties(
 )
 
 # Creation of the library
+score_optimize_in_debug(
+  Gfx/Calibration/Blending.cpp
+  Gfx/Calibration/PlaneFitting.cpp
+  Gfx/Calibration/ProjectorModel.cpp
+)
+
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS}
   "${3RDPARTY_FOLDER}/OffsetAllocator/offsetAllocator.cpp"
   "${3RDPARTY_FOLDER}/OffsetAllocator/offsetAllocator.hpp"

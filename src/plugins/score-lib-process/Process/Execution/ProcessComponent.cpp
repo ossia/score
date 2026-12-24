@@ -28,9 +28,11 @@ ProcessComponent::ProcessComponent(
 void ProcessComponent::cleanup()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  node.reset();
   if(m_ossia_process)
   {
+    // A replacement the audio thread has not put in the process yet
+    if(node && node != m_ossia_process->node)
+      this->system().setup.unregister_node(process(), node);
     this->system().setup.unregister_node(process(), m_ossia_process->node);
     in_exec([gcq = weak_gc, proc = std::move(m_ossia_process)] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
@@ -46,6 +48,7 @@ void ProcessComponent::cleanup()
         proc->node.reset();
     });
   }
+  node.reset();
   m_ossia_process.reset();
 }
 }
