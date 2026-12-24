@@ -438,6 +438,8 @@ struct GpuComputeRenderer final : ComputeRendererBaseType<Node_T>
     parent.processControlIn(
         *this, *this->state, m_last_message, parent.last_message, parent.m_ctx);
     parent.drainWorker(renderer.dateFromStepClock);
+    if constexpr(requires { this->state->drives_node = true; })
+      this->state->drives_node = GpuControlOuts::drivesControlOuts(renderer, parent);
 
     // Run the compute shader
     {

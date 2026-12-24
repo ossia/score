@@ -258,6 +258,7 @@ set(HDRS
     Gfx/Calibration/Registration.hpp
     Gfx/Calibration/OffAxis.hpp
     Gfx/Calibration/LedMapping.hpp
+    Gfx/Calibration/PairCode.hpp
     Gfx/Graph/WarpImport.hpp
     Gfx/Graph/PhotometricMaps.hpp
     Gfx/Graph/SceneFilterNode.hpp
@@ -675,6 +676,7 @@ score_optimize_in_debug(
   Gfx/Calibration/PlaneFitting.cpp
   Gfx/Calibration/ProjectorModel.cpp
 )
+score_optimize_in_debug(Gfx/Graph/FloatImageIO.cpp)
 
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS}
   "${3RDPARTY_FOLDER}/OffsetAllocator/offsetAllocator.cpp"

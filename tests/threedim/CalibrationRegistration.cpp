@@ -231,6 +231,7 @@ TEST_CASE("Register Calibrations moves all that name.json places, and keeps the 
   }
   CHECK(moved[0].toDouble() == 10.);
   CHECK(std::abs(onPlane) < 1e-3);
+  CHECK(Threedim::loadCalibration(dir.filePath("room_reg_p1")).planes.size() == 1);
   CHECK(j["photometric"].toObject()["luminance"].toString() == "room_reg_p1.lum.pfm");
   CHECK(j["photometric"].toObject()["note"].toString() == "room_p1 by night");
   Gfx::OutputMaps maps;

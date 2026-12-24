@@ -681,3 +681,31 @@ TEST_CASE("Blend threads: every row once, nested loops in place", "[blend][harde
   CHECK(outside == std::vector<int>(4, 0));
   CHECK_FALSE(blend::detail::inParallelFor());
 }
+
+TEST_CASE("LED discovery: a reflection does not move the LED", "[led][hardening]")
+{
+  namespace led = score::gfx::led;
+  const int W = 64, H = 32;
+  const auto code = led::BlinkCode::make(3);
+  std::vector<std::vector<float>> frames(code.frames(), std::vector<float>(W * H, 0.f));
+  auto spot = [&](int cx, int cy, int radius, float level) {
+    for(int y = cy - radius; y <= cy + radius; y++)
+      for(int x = cx - radius; x <= cx + radius; x++)
+      {
+        const int i = y * W + x;
+        frames[0][i] += level;
+        for(int b = 0; b < code.bits; b++)
+          frames[(2 >> (code.bits - 1 - b)) & 1 ? 2 + 2 * b : 3 + 2 * b][i] += level;
+      }
+  };
+  spot(12, 10, 2, 0.8f);
+  const auto alone = led::decode(code, frames, W, H, {});
+  spot(50, 24, 2, 0.4f);
+  const auto found = led::decode(code, frames, W, H, {});
+  REQUIRE(alone.size() == 1);
+  REQUIRE(found.size() == 1);
+  CHECK(found[0].index == alone[0].index);
+  CHECK(found[0].u == Approx(12.));
+  CHECK(found[0].v == Approx(10.));
+  CHECK(found[0].confidence < 0.8 * alone[0].confidence);
+}

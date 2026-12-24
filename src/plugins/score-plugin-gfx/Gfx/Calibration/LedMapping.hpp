@@ -158,6 +158,8 @@ struct Found
   Vec3 world{Vec3::Zero()};
   bool hasWorld{};
   int pixels{};
+  //! The contrast of its bits, times the share of the light blinking its code
+  //! that is in this blob: a reflection blinks it elsewhere.
   double confidence{};
 };
 
@@ -170,6 +172,7 @@ struct DecodeOptions
   int minPixels{1};
 };
 
+//! Each LED is the brightest of the blobs blinking its code.
 //! frames: the captures in BlinkCode order, luminance per camera pixel.
 //! positions: optional RGBA world points per camera pixel (w > 0 valid).
 SCORE_PLUGIN_GFX_EXPORT std::vector<Found> decode(

@@ -111,8 +111,18 @@ add_library(
   Threedim/ArrayToTexture.hpp
   Threedim/ArrayToTexture.cpp
   Threedim/CalibrationJobs.hpp
+  Threedim/CameraLens.hpp
   Threedim/PatternCapture.hpp
   Threedim/PatternCapture.cpp
+  Threedim/StructuredLight.hpp
+  Threedim/StructuredLight.cpp
+  Threedim/StructuredLightCore.hpp
+  Threedim/StructuredLightCore.cpp
+  Threedim/StructuredLightPhotometric.cpp
+  Threedim/StructuredLightSession.hpp
+  Threedim/StructuredLightSession.cpp
+  Threedim/StructuredLightCalibration.hpp
+  Threedim/StructuredLightCalibration.cpp
   Threedim/CalibrationFiles.hpp
   Threedim/CalibrationFiles.cpp
   Threedim/FloatTextureIO.hpp
@@ -336,6 +346,7 @@ Threedim/ModelDisplay/Executor.hpp
   score_plugin_threedim.cpp)
 
 score_optimize_in_debug(Threedim/CalibrationFiles.cpp)
+score_optimize_in_debug(Threedim/StructuredLight.cpp Threedim/StructuredLightCore.cpp)
 
 # The shaderlib headers the built-in renderers include, as C++ strings.
 # shaderlib/include holds copies of the score-csf-testers package's own,

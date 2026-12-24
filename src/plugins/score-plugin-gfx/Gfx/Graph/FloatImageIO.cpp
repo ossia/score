@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Graph/FloatImageIO.hpp>
 
 #include <QDebug>
@@ -15,6 +16,9 @@ namespace score::gfx
 
 namespace
 {
+using blend::detail::parallelFor;
+using blend::detail::parallelRows;
+
 bool pfmIsSpace(char c)
 {
   return c == ' ' || c == '\n' || c == '\r' || c == '\t';
@@ -90,18 +94,17 @@ FloatImage parsePFM(const QByteArray& b, QString* error)
   img.data.resize(count);
   const std::size_t rowFloats = std::size_t(img.width) * img.channels;
   const char* src = b.constData() + pos;
-  for(int y = 0; y < img.height; y++)
-  {
-    float* dst = img.row(img.height - 1 - y);
-    const char* s = src + y * rowFloats * sizeof(float);
-    for(std::size_t i = 0; i < rowFloats; i++)
+  parallelRows(img.height, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
     {
-      quint32 u;
-      std::memcpy(&u, s + i * sizeof(float), sizeof(u));
-      u = littleEndian ? qFromLittleEndian(u) : qFromBigEndian(u);
-      std::memcpy(dst + i, &u, sizeof(u));
+      float* dst = img.row(img.height - 1 - y);
+      const char* s = src + y * rowFloats * sizeof(float);
+      if(littleEndian)
+        qFromLittleEndian<float>(s, rowFloats, dst);
+      else
+        qFromBigEndian<float>(s, rowFloats, dst);
     }
-  }
+  });
   return img;
 }
 
@@ -118,27 +121,36 @@ FloatImage readPFM(const QString& path, QString* error)
 
 QByteArray encodePFM(const FloatImage& img)
 {
-  if(!img.valid() || (img.channels != 1 && img.channels != 3))
+  return encodePFM(img, 0, img.channels);
+}
+
+QByteArray encodePFM(const FloatImage& img, int first, int channels)
+{
+  if(!img.valid() || (channels != 1 && channels != 3) || first < 0
+     || first + channels > img.channels)
     return {};
-  QByteArray out = QByteArray(img.channels == 3 ? "PF\n" : "Pf\n")
-                   + QByteArray::number(img.width) + ' '
-                   + QByteArray::number(img.height) + "\n-1.0\n";
-  const std::size_t rowFloats = std::size_t(img.width) * img.channels;
+  QByteArray out = QByteArray(channels == 3 ? "PF\n" : "Pf\n")
+                   + QByteArray::number(img.width) + ' ' + QByteArray::number(img.height)
+                   + "\n-1.0\n";
+  const std::size_t rowBytes = std::size_t(img.width) * channels * sizeof(float);
   const qsizetype header = out.size();
-  out.resize(header + qsizetype(rowFloats * img.height * sizeof(float)));
-  char* dst = out.data() + header;
-  for(int y = 0; y < img.height; y++)
-  {
-    const float* src = img.row(img.height - 1 - y);
-    for(std::size_t i = 0; i < rowFloats; i++)
+  out.resize(header + qsizetype(rowBytes * img.height));
+  char* const data = out.data() + header;
+  parallelRows(img.height, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
     {
-      quint32 u;
-      std::memcpy(&u, src + i, sizeof(u));
-      u = qToLittleEndian(u);
-      std::memcpy(dst, &u, sizeof(u));
-      dst += sizeof(u);
+      const float* src = img.row(img.height - 1 - y) + first;
+      char* dst = data + y * rowBytes;
+      if(channels == img.channels)
+      {
+        qToLittleEndian<float>(src, qsizetype(img.width) * channels, dst);
+        continue;
+      }
+      for(int x = 0; x < img.width; x++, src += img.channels)
+        for(int c = 0; c < channels; c++, dst += sizeof(float))
+          qToLittleEndian(src[c], dst);
     }
-  }
+  });
   return out;
 }
 
@@ -150,6 +162,11 @@ bool writePFM(const QString& path, const FloatImage& img, QString* error)
     setFileError(error, QStringLiteral("a PFM holds 1 or 3 channels"));
     return false;
   }
+  return writeFileAtomic(path, bytes, error);
+}
+
+bool writeFileAtomic(const QString& path, const QByteArray& bytes, QString* error)
+{
   QSaveFile f{path};
   if(!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit())
   {
@@ -179,32 +196,34 @@ FloatImage toRGBA(const FloatImage& img)
   out.width = img.width;
   out.height = img.height;
   out.channels = 4;
-  const std::size_t n = std::size_t(img.width) * img.height;
-  out.data.resize(n * 4);
-  for(std::size_t i = 0; i < n; i++)
-  {
-    float* d = out.data.data() + i * 4;
-    const float* s = img.data.data() + i * img.channels;
-    switch(img.channels)
+  out.data.resize(std::size_t(img.width) * img.height * 4);
+  parallelRows(img.height, 0, [&](int from, int to) {
+    for(std::size_t i = std::size_t(from) * img.width; i < std::size_t(to) * img.width;
+        i++)
     {
-      case 1:
-        d[0] = d[1] = d[2] = s[0];
-        d[3] = 1.f;
-        break;
-      case 2:
-        d[0] = s[0];
-        d[1] = s[1];
-        d[2] = 0.f;
-        d[3] = 1.f;
-        break;
-      default:
-        d[0] = s[0];
-        d[1] = s[1];
-        d[2] = s[2];
-        d[3] = 1.f;
-        break;
+      float* d = out.data.data() + i * 4;
+      const float* s = img.data.data() + i * img.channels;
+      switch(img.channels)
+      {
+        case 1:
+          d[0] = d[1] = d[2] = s[0];
+          d[3] = 1.f;
+          break;
+        case 2:
+          d[0] = s[0];
+          d[1] = s[1];
+          d[2] = 0.f;
+          d[3] = 1.f;
+          break;
+        default:
+          d[0] = s[0];
+          d[1] = s[1];
+          d[2] = s[2];
+          d[3] = 1.f;
+          break;
+      }
     }
-  }
+  });
   return out;
 }
 
@@ -224,9 +243,11 @@ FloatImage loadFloatImageRGBA(const QString& path, QString* error)
         const FloatImage valid = readPFM(validPath);
         if(valid.valid() && valid.width == img.width && valid.height == img.height)
         {
-          const std::size_t n = std::size_t(img.width) * img.height;
-          for(std::size_t i = 0; i < n; i++)
-            rgba.data[i * 4 + 3] = valid.data[i * valid.channels];
+          parallelRows(img.height, 0, [&](int from, int to) {
+            for(std::size_t i = std::size_t(from) * img.width;
+                i < std::size_t(to) * img.width; i++)
+              rgba.data[i * 4 + 3] = valid.data[i * valid.channels];
+          });
         }
         else
         {
@@ -279,24 +300,21 @@ bool writeFloatImageSplit(const QString& basePath, const FloatImage& img, QStrin
   if(img.channels == 1 || img.channels == 3)
     return writePFM(basePath + QStringLiteral(".pfm"), img, error);
 
-  const FloatImage rgba = toRGBA(img);
-  FloatImage xyz, valid;
-  xyz.width = valid.width = rgba.width;
-  xyz.height = valid.height = rgba.height;
-  xyz.channels = 3;
-  valid.channels = 1;
-  const std::size_t n = std::size_t(rgba.width) * rgba.height;
-  xyz.data.resize(n * 3);
-  valid.data.resize(n);
-  for(std::size_t i = 0; i < n; i++)
-  {
-    const float* s = rgba.data.data() + i * 4;
-    xyz.data[i * 3 + 0] = s[0];
-    xyz.data[i * 3 + 1] = s[1];
-    xyz.data[i * 3 + 2] = s[2];
-    valid.data[i] = s[3];
-  }
-  return writePFM(basePath + QStringLiteral(".xyz.pfm"), xyz, error)
-         && writePFM(basePath + QStringLiteral(".valid.pfm"), valid, error);
+  const FloatImage converted = img.channels == 4 ? FloatImage{} : toRGBA(img);
+  const FloatImage& rgba = img.channels == 4 ? img : converted;
+  QString errors[2];
+  bool written[2]{};
+  parallelFor(2, 0, [&](int i) {
+    written[i] = writeFileAtomic(
+        basePath + (i == 0 ? QStringLiteral(".xyz.pfm") : QStringLiteral(".valid.pfm")),
+        i == 0 ? encodePFM(rgba, 0, 3) : encodePFM(rgba, 3, 1), &errors[i]);
+  });
+  for(int i = 0; i < 2; i++)
+    if(!written[i])
+    {
+      setFileError(error, errors[i]);
+      return false;
+    }
+  return true;
 }
 }

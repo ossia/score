@@ -7,11 +7,16 @@
 
 #include <Crousti/CpuFilterNode.hpp>
 #include <Crousti/GfxNode.hpp>
+#include <Crousti/GpuNode.hpp>
 #include <Crousti/ProcessModel.hpp>
 
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 #include <halp/texture.hpp>
+
+#include <gpp/layout.hpp>
+#include <gpp/meta.hpp>
+#include <gpp/ports.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -46,8 +51,11 @@ struct NodeStateFilter
     halp::texture_output<"Out"> image;
   } outputs;
   std::shared_ptr<SharedCounter> node_state;
+  bool drives_node{};
+  bool drove{};
   void operator()()
   {
+    drove = drives_node;
     if(node_state)
       node_state->runs++;
     outputs.image.create(4, 4);
@@ -82,6 +90,41 @@ struct ImpulseFilter
     outputs.image.create(4, 4);
     std::memset(outputs.image.texture.bytes, 255, 4 * 4 * 4);
     outputs.image.upload();
+  }
+};
+
+struct DrivenShader
+{
+  halp_meta(name, "Driven shader")
+  halp_meta(uuid, "2f9b6d08-e13c-4a75-8c42-7d0e5a1f3b96")
+  struct layout
+  {
+    enum
+    {
+      graphics
+    };
+    struct fragment_output
+    {
+      gpp_attribute(0, fragColor, float[4])
+      fragColor;
+    } fragment_output;
+    struct bindings
+    {
+    };
+  };
+  struct
+  {
+  } inputs;
+  struct
+  {
+    gpp::color_attachment_port<"Out", &layout::fragment_output> out;
+  } outputs;
+  bool drives_node{};
+  std::string_view fragment()
+  {
+    return R"_(
+void main() { fragColor = vec4(1.0); }
+)_";
   }
 };
 
@@ -152,6 +195,11 @@ TEST_CASE("the renderers of a node share its node_state", "[gfx][avnd][node_stat
     REQUIRE(first.size() == 1);
     REQUIRE(*first.begin() != nullptr);
     CHECK((*first.begin())->runs >= 6);
+    int drivers = 0;
+    for(auto& [rl, r] : p.node(flt)->renderedNodes)
+      if(r)
+        drivers += static_cast<oscr::GfxRenderer<NodeStateFilter>*>(r)->state->drove;
+    CHECK(drivers == 1);
 
     p.graph().createAllRenderLists(api);
     p.render(1);
@@ -232,6 +280,49 @@ TEST_CASE(
     p.graph().createAllRenderLists(api);
     p.render(3);
     CHECK(state()->impulses == 1);
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << error);
+  REQUIRE(error.empty());
+}
+
+TEST_CASE(
+    "one object of a shader node is told that it drives it", "[gfx][avnd][node_state]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  bool skipped = false;
+  std::string error;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    REQUIRE(doc);
+    GfxPipeline p;
+    auto owned = std::make_unique<oscr::CustomGpuNode<DrivenShader>>(
+        std::weak_ptr<Execution::ExecutionCommandQueue>{}, Gfx::exec_controls{}, 1,
+        doc->context());
+    auto* node = owned.get();
+    p.addNode(std::move(owned));
+    for(int i = 0; i < 2; i++)
+      p.wire(node->output[0], p.sinkInput(p.addSink({8, 8})));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      error = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    int renderers = 0, drivers = 0;
+    for(auto& [rl, r] : node->renderedNodes)
+      if(auto* gpu = dynamic_cast<oscr::CustomGpuRenderer<DrivenShader>*>(r))
+      {
+        renderers++;
+        for(auto& s : gpu->states)
+          drivers += s->drives_node;
+      }
+    CHECK(renderers == 2);
+    CHECK(drivers == 1);
   });
   if(skipped)
     SKIP("backend unavailable");
