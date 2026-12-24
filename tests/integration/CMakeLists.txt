@@ -2482,6 +2482,11 @@ score_add_test(test_integration_nested_focus
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_automation)
 
+score_add_test(test_integration_layer_menu
+  SOURCES LayerMenuTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 score_add_test(test_integration_crash_restore
   SOURCES CrashRestoreTest.cpp
   GUI

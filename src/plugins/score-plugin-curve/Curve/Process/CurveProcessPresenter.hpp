@@ -40,7 +40,7 @@ public:
         &CurveProcessPresenter::parentGeometryChanged);
 
     con(m_curve, &Presenter::contextMenuRequested, this,
-        &LayerPresenter::contextMenuRequested);
+        &CurveProcessPresenter::requestContextMenu);
 
     connect(&m_curve.view(), &View::doubleClick, this, [this](QPointF pt) {
       m_sm.createPoint(pt);

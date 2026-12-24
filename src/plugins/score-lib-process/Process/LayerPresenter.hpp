@@ -71,6 +71,9 @@ public:
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, contextMenuRequested, arg_1, arg_2)
 
 protected:
+  //! The menu is only shown for the layer that has the focus, which is given
+  //! through the event loop: contextMenuRequested is sent after that.
+  void requestContextMenu(const QPoint& pos, const QPointF& scenePos);
   void handlePresetDrop(const QPointF& pt, const QMimeData& mime);
   void requestFocus();
 
@@ -78,6 +81,10 @@ protected:
   const Process::ProcessModel& m_process;
 
 private:
+  //! The menu acts on the selection: not on one left in the layer that had the
+  //! focus. The process, what it holds and what holds it stay selected.
+  void deselectOthers();
+
   bool m_focus{false};
 };
 }
