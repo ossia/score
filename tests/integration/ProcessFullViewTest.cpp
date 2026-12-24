@@ -1422,6 +1422,100 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A snippet double-clicked in the library goes in the process shown alone",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    const auto kind = keyNamed(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& js = addProcess(*doc, "Javascript");
+    std::vector<const Process::ProcessModel*> made;
+    for(double x : {0., 400.})
+    {
+      auto add = new Scenario::Command::AddChildProcess{js, kind, {}, QPointF{x, 0.}};
+      disp.submit(add);
+      made.push_back(&js.asHost()->childProcesses().at(add->processId()));
+    }
+
+    JSONReader r;
+    r.stream.StartObject();
+    Process::copyProcesses(r, made, doc->context());
+    r.stream.EndObject();
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto file = Scenario::writeSnippet(r.toByteArray(), dir.path(), "Two", nullptr);
+    REQUIRE(file);
+    const auto doubleClick = [&] {
+      auto panel = ctx.findPanel<Library::ProcessPanel>();
+      REQUIRE(panel);
+      Library::ProcessData dat;
+      dat.key = Library::snippetKey();
+      dat.customData = *file;
+      panel->processWidget().processView().doubleClicked(dat);
+      spin(100);
+    };
+    auto& stack = doc->commandStack();
+
+    for(const char* name : {"Javascript", "Nodal"})
+    {
+      INFO(name);
+      auto& host = name == QLatin1String{"Nodal"} ? addProcess(*doc, name) : js;
+      auto& children = host.asHost()->childProcesses();
+      const auto inBase = base.processes.size();
+      const auto inHost = children.size();
+      const auto undos = stack.undoable().size();
+      pres.setDisplayedProcess(&host);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == &host);
+      doubleClick();
+      CHECK(children.size() == inHost + 2);
+      CHECK(base.processes.size() == inBase);
+      CHECK(stack.undoable().size() == undos + 1);
+      stack.undo();
+      spin();
+      CHECK(children.size() == inHost);
+      pres.goUpALevel();
+      spin();
+    }
+
+    // In a scenario: in the box selected, and not in the hidden interval
+    auto& scen = safe_cast<Scenario::ProcessModel&>(addProcess(*doc, "Scenario"));
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(scen, TimeVal::fromMsecs(500), TimeVal::fromMsecs(3000), 0.2);
+      m.commit();
+    }
+    const auto inBase = base.processes.size();
+    pres.setDisplayedProcess(&scen);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &scen);
+    doc->context().selectionStack.pushNewSelection(Selection{box});
+    spin();
+    doubleClick();
+    CHECK(box->processes.size() == 2);
+    doc->context().selectionStack.pushNewSelection(Selection{&base});
+    spin();
+    doubleClick();
+    CHECK(base.processes.size() == inBase);
+    pres.goUpALevel();
+    spin();
+
+    // Nowhere to put it
+    auto& autom = addProcess(*doc, "Automation (float)");
+    pres.setDisplayedProcess(&autom);
+    spin(200);
+    const auto undos = stack.undoable().size();
+    doubleClick();
+    CHECK(stack.undoable().size() == undos);
+  });
+}
+
+TEST_CASE(
     "Delete removes the selected object, not the steps of a layer that kept the focus",
     "[integration][ui][gui]")
 {
