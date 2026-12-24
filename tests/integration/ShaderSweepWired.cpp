@@ -287,6 +287,8 @@ IsfResult renderSelfFeedback(
   r.backend = backend_name(api);
 
   GfxPipeline p;
+  // The trail is what the dot leaves behind as it moves with TIME.
+  p.setFrameRate(60.);
   const int n = p.addIsf(fs);
   if(n < 0)
   {
