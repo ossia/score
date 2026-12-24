@@ -80,6 +80,11 @@ public:
   void addressChanged(const State::AddressAccessor& arg_1)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressChanged, arg_1)
 
+  void showPopup() override;
+
+  //! Without the device, unless it is being edited: for narrow places.
+  void setShort(bool b);
+
 private:
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
@@ -87,6 +92,9 @@ private:
   void watch(Device::DeviceInterface& dev);
   void scheduleReload();
   void showAddress();
+  QString shownText() const;
+  bool event(QEvent* e) override;
+  bool accepts(const State::AddressAccessor& addr) const;
   void commitText();
   void commit(State::AddressAccessor addr);
 
@@ -95,6 +103,7 @@ private:
   PortType m_type{};
   bool m_inlet{};
   bool m_reloadPending{};
+  bool m_short{};
 };
 
 /**
