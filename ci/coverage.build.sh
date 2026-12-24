@@ -48,6 +48,7 @@ mkdir -p build
 export LIBGL_ALWAYS_SOFTWARE=1
 export SCORE_AUDIO_BACKEND=dummy
 export ASAN_OPTIONS=detect_leaks=0
+export SCORE_TEST_NO_SANDBOX=1
 
 failed_passes=()
 pass_result() {
