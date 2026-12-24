@@ -131,10 +131,8 @@ std::vector<ObjectPath> loadCopiedProcesses(
   return pasted;
 }
 
-std::vector<ObjectPath> loadIntervalProcesses(
-    Command::Macro& m, const IntervalModel& interval, const rapidjson::Value& processes,
-    const ObjectPath& from, std::vector<std::pair<int32_t, int32_t>>& proc_id_map,
-    const score::DocumentContext& ctx)
+rapidjson::Document
+copyOfProcesses(const rapidjson::Value& processes, const ObjectPath& from)
 {
   rapidjson::Document copy;
   copy.SetObject();
@@ -144,6 +142,15 @@ std::vector<ObjectPath> loadIntervalProcesses(
   r.readFrom(from);
   const auto parent = readJson(r.toByteArray());
   copy.AddMember("ProcessesParent", rapidjson::Value(parent, alloc), alloc);
+  return copy;
+}
+
+std::vector<ObjectPath> loadIntervalProcesses(
+    Command::Macro& m, const IntervalModel& interval, const rapidjson::Value& processes,
+    const ObjectPath& from, std::vector<std::pair<int32_t, int32_t>>& proc_id_map,
+    const score::DocumentContext& ctx)
+{
+  const auto copy = copyOfProcesses(processes, from);
   return loadCopiedProcesses(m, interval, copy, proc_id_map, ctx);
 }
 
