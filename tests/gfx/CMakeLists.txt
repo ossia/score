@@ -143,6 +143,8 @@ score_add_csf_test(image3d  CsfImage3d.cpp)
 # Green on both backends.
 score_add_csf_test(image3d_resize CsfImage3dResize.cpp)
 score_add_csf_test(run_once GfxCsfRunOnce.cpp)
+# What a compute shader reads from a geometry input nothing is connected to.
+score_add_csf_test(csf_unconnected_geometry GfxCsfUnconnectedGeometry.cpp)
 # CSF cube + array storage-image compute write, sampled downstream. ISOLATED like
 # image3d: the GL layered-storage workaround must cover cube/array, else
 # faces/layers past 0 read black on OpenGL. Green on both backends.
