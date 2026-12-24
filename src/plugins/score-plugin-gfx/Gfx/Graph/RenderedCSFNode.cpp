@@ -8516,6 +8516,15 @@ void RenderedCSFNode::runGeometryPasses(
         auto count_of = [per_instance](const auto& b) {
           return per_instance ? b.instance_count : b.vertex_count;
         };
+        // An input no geometry has reached yet has one instance by default,
+        // which is one instance of nothing.
+        auto elements_of = [&](const auto& b) {
+          const bool nothing = per_instance && b.vertex_count <= 0 && b.instance_count <= 1
+                               && !b.has_vertex_count_spec && !b.has_instance_count_spec
+                               && !upstreamMesh(b.input_port_index);
+          return nothing ? 0 : std::max(0, count_of(b));
+        };
+        n = 0;
 
         // Recommended: TARGET names the geometry resource explicitly.
         // Order-independent and self-documenting; should be set on every
@@ -8528,12 +8537,8 @@ void RenderedCSFNode::runGeometryPasses(
           {
             if(geo_bind.input_name == tgt)
             {
-              const int c = count_of(geo_bind);
-              if(c > 0)
-              {
-                n = c;
-                resolved = true;
-              }
+              n = elements_of(geo_bind);
+              resolved = true;
               break;
             }
           }
@@ -8541,8 +8546,7 @@ void RenderedCSFNode::runGeometryPasses(
           {
             qWarning() << "CSF" << passDesc.execution_type.c_str()
                        << "TARGET" << tgt.c_str()
-                       << "not found among geometry bindings, or has zero"
-                       << (per_instance ? "instance_count" : "vertex_count");
+                       << "not found among geometry bindings";
           }
         }
 
@@ -8551,14 +8555,18 @@ void RenderedCSFNode::runGeometryPasses(
         {
           for(const auto& geo_bind : m_geometryBindings)
           {
-            const int c = count_of(geo_bind);
-            if(c > 0)
+            if(count_of(geo_bind) > 0)
             {
-              n = c;
+              n = elements_of(geo_bind);
               break;
             }
           }
         }
+
+        // One run over a geometry without elements would read an element that
+        // is not there.
+        if(n <= 0)
+          continue;
       }
       else
       {
