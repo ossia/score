@@ -301,6 +301,11 @@ public:
       maxDurationSpinboxChanged(m_maxSpin->time());
       m_dispatcher.commit();
     }
+
+    // What the interval did not take, such as a minimum above its duration
+    m_valueSpin->setTime(m_dur.defaultDuration());
+    m_minSpin->setTime(m_dur.minDuration());
+    m_maxSpin->setTime(m_dur.maxDuration());
   }
 
   void on_minNonNullToggled(bool val)
@@ -456,10 +461,8 @@ DurationWidget::DurationWidget(
   auto& dur = model.duration;
 
   // CONNECTIONS FROM MODEL
-  // TODO these need to be updated when the default duration changes
-  con(dur, &IntervalDurations::defaultDurationChanged, this, [](const TimeVal& t) {
-
-  });
+  con(dur, &IntervalDurations::defaultDurationChanged, this,
+      [this](const TimeVal& t) { m_editingWidget->on_modelDefaultDurationChanged(t); });
   con(dur, &IntervalDurations::minDurationChanged, this, [this](auto v) {
     // m_playingWidget->on_modelMinDurationChanged(v);
     m_editingWidget->on_modelMinDurationChanged(v);

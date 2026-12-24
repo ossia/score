@@ -6,6 +6,8 @@
 
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 
+#include <QPointer>
+
 #include <score_plugin_automation_export.h>
 
 class QDoubleSpinBox;
@@ -26,6 +28,9 @@ public:
       QWidget* parent);
 
 protected:
+  //! Shows the position of the point, wherever it was changed from
+  virtual void updateDisplayedValues();
+
   QPointer<const Curve::PointModel> m_model;
 
   Inspector::Layout* m_layout{};
@@ -36,6 +41,7 @@ protected:
 
 namespace Automation
 {
+class ProcessModel;
 class PointInspectorWidget final : public Curve::PointInspectorWidget
 {
 public:
@@ -44,6 +50,8 @@ public:
       QWidget* parent);
 
 private:
+  void updateDisplayedValues() override;
+  void showRange();
   void on_pointXChanged(double);
   void on_pointYChanged(double);
   void on_editXFinished();
@@ -53,6 +61,7 @@ private:
   OngoingCommandDispatcher& m_dispatcher;
 
   QDoubleSpinBox* m_YBox{};
+  const Automation::ProcessModel& m_automation;
   double m_yFactor{};
   double m_Ymin{};
   bool m_startedEditing{};
