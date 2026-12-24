@@ -41,16 +41,9 @@ getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx)
   for(auto obj : objs)
   {
     if(auto p = qobject_cast<Process::Port*>(obj))
-    {
       ports.insert(p);
-    }
-    else
-    {
-      for(auto p : obj->findChildren<Process::Port*>())
-      {
-        ports.insert(p);
-      }
-    }
+    for(auto p : obj->findChildren<Process::Port*>())
+      ports.insert(p);
   }
 
   cables.reserve(0.05 * ports.size()); // totally empiric
@@ -74,16 +67,9 @@ SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx)
   for(auto obj : objs)
   {
     if(auto p = qobject_cast<Process::Port*>(obj))
-    {
       ports.insert(p);
-    }
-    else
-    {
-      for(auto p : obj->findChildren<Process::Port*>())
-      {
-        ports.insert(p);
-      }
-    }
+    for(auto p : obj->findChildren<Process::Port*>())
+      ports.insert(p);
   }
 
   cables.reserve(0.05 * ports.size()); // totally empiric
@@ -367,6 +353,12 @@ SerializedCables retargetCablesToPorts(
   auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
   const ObjectPath processPath = score::IDocument::path(process).unsafePath();
 
+  auto inlets = process.inlets();
+  const auto& outlets = process.outlets();
+  // The gain and the pan of an audio outlet
+  for(const auto* outlet : outlets)
+    for(auto inlet : outlet->findChildren<Process::Inlet*>())
+      inlets.push_back(inlet);
   const auto holder = [](const auto& ports, int32_t id) -> Process::Port* {
     for(auto* p : ports)
       if(portListsCable(*p, id))
@@ -378,8 +370,8 @@ SerializedCables retargetCablesToPorts(
   ret.reserve(cables.size());
   for(const auto& [id, data] : cables)
   {
-    Process::Port* src = holder(process.outlets(), id.val());
-    Process::Port* snk = holder(process.inlets(), id.val());
+    Process::Port* src = holder(outlets, id.val());
+    Process::Port* snk = holder(inlets, id.val());
     if(!src && !snk)
       continue;
 
