@@ -1,6 +1,5 @@
 #include "HostLayer.hpp"
 
-#include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
@@ -268,6 +267,27 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
     CommandDispatcher<> d{ctx.commandStack};
     d.submit(new Scenario::Command::AddChildProcess(m_host, p.key, p.customData, pos));
   }
+  else if(mime.hasFormat(score::mime::processpreset()))
+  {
+    const auto preset = Process::Preset::fromJson(
+        ctx.app.interfaces<Process::ProcessFactoryList>(),
+        mime.data(score::mime::processpreset()));
+    if(!preset)
+      return;
+    // One of the host's own kind is for the host, as in any layer; another is
+    // a new child
+    if(preset->key.key == m_host.concreteKey())
+    {
+      handlePresetDrop(pos, mime);
+      return;
+    }
+    Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, ctx};
+    if(auto child = m.loadChildProcessFromPreset(m_host, *preset, pos))
+    {
+      m.commit();
+      ctx.selectionStack.pushNewSelection({child});
+    }
+  }
   else
   {
     const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
@@ -302,28 +322,15 @@ void HostPresenter::openProcessPicker(QPointF pos)
     if(!self)
       return;
     const auto& ctx = self->context().context;
-    auto host = self->m_host.asHost();
-    if(!host)
-      return;
-    RedoMacroCommandDispatcher<Scenario::Command::DropChildProcesses> cmd{
-        ctx.commandStack};
-    auto create = new Scenario::Command::AddChildProcess{
-        self->m_host, p.preset ? p.preset->key.key : p.key,
-        p.preset ? p.preset->key.effect : p.customData, pos};
-    cmd.submit(create);
-    const auto id = create->processId();
+    Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, ctx};
     // With the preset picked with it
-    if(p.preset)
-      if(auto child = host->childProcesses().find(id);
-         child != host->childProcesses().end())
-        if(auto load = ctx.app.interfaces<Process::LoadPresetCommandFactoryList>().make(
-               &Process::LoadPresetCommandFactory::make, *child, *p.preset, ctx))
-          cmd.submit(load);
-    cmd.commit();
-    // Looked up again: loading a preset may have remade the child
-    if(auto child = host->childProcesses().find(id);
-       child != host->childProcesses().end())
-      ctx.selectionStack.pushNewSelection({&*child});
+    const auto child
+        = p.preset ? m.loadChildProcessFromPreset(self->m_host, *p.preset, pos)
+                   : m.createChildProcess(self->m_host, p.key, p.customData, pos);
+    if(!child)
+      return;
+    m.commit();
+    ctx.selectionStack.pushNewSelection({child});
   });
 }
 
