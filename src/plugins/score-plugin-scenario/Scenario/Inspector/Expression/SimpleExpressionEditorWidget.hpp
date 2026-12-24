@@ -17,7 +17,6 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QToolButton;
-class QMenu;
 namespace Process
 {
 class AddressAccessorEditWidget;
@@ -48,8 +47,7 @@ class SimpleExpressionEditorWidget final : public QWidget
   W_OBJECT(SimpleExpressionEditorWidget)
 public:
   SimpleExpressionEditorWidget(
-      const score::DocumentContext&, int64_t index, QWidget* parent = nullptr,
-      QMenu* menu = nullptr);
+      const score::DocumentContext&, int64_t index, QWidget* parent = nullptr);
 
   State::Expression relation();
   std::optional<State::BinaryOperator> binOperator();
@@ -65,14 +63,11 @@ public:
   QString currentOperator();
 
   void enableRemoveButton(bool);
-  void enableAddButton(bool);
-  void enableMenuButton(bool);
 
   void decreaseId();
 
 public:
   void editingFinished() W_SIGNAL(editingFinished);
-  void addTerm() W_SIGNAL(addTerm);
   void removeTerm(int index) W_SIGNAL(removeTerm, index);
 
 private:
@@ -87,8 +82,6 @@ private:
   QLineEdit* m_value{};
   QComboBox* m_binOperator{};
   QToolButton* m_rmBtn{};
-  QToolButton* m_addBtn{};
-  QToolButton* m_menuBtn{};
 
   ExpressionValidator<State::Expression> m_validator;
   QString m_relation{};

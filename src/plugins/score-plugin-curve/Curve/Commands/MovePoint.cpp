@@ -56,7 +56,7 @@ MovePoint::MovePoint(
       // inspector edition: the point ends up moving past the next one
       // if e.g. drawing a square wave and changing a point on the same X tha n
       // another
-      if(std::abs(m_oldPoint.x() - m_newPoint.x()) < 0.0001)
+      if(std::abs(m_oldPoint.x() - m_newPoint.x()) < minimumMove)
       {
         m_newPoint.rx() = m_oldPoint.x();
       }

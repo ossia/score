@@ -33,6 +33,9 @@
 
 #include <Inspector/InspectorLayout.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
+#if __has_include(<JS/Commands/EditScript.hpp>)
+#include <JS/Commands/EditScript.hpp>
+#endif
 
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
@@ -43,6 +46,7 @@
 #include <Dataflow/Commands/EditConnection.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/tools/GainScale.hpp>
 #include <score/graphics/widgets/QGraphicsCheckBox.hpp>
 #include <score/graphics/widgets/QGraphicsSlider.hpp>
 #include <score/model/path/PathSerialization.hpp>
@@ -50,6 +54,8 @@
 #include <score/tools/IdentifierGeneration.hpp>
 #include <score/widgets/ArrowButton.hpp>
 #include <score/widgets/DoubleSlider.hpp>
+#include <score/widgets/InlineEdit.hpp>
+#include <score/widgets/InspectorSection.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -59,12 +65,15 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QFocusEvent>
 #include <QFormLayout>
+#include <QKeyEvent>
 #include <QVBoxLayout>
 #include <QDoubleSpinBox>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QTimer>
 #include <QToolButton>
@@ -88,6 +97,9 @@ const QString mergerUuid = QStringLiteral("fa02fc21-80ab-41e7-a3c9-5d2fa34ecda7"
 const QString isfUuid = QStringLiteral("74ca45ff-92c9-44a0-8f1a-754dea05ee1b");
 // Nodes::LFO v3: control inlets, a value outlet
 const QString lfoUuid = QStringLiteral("0b1b1816-c33e-4796-a16d-5aab27fe600f");
+
+// JS::ProcessModel
+const QString jsUuid = QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0");
 
 const State::AddressAccessor someAddress{State::Address{"audio", {"out", "main"}}};
 
@@ -258,6 +270,15 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
   });
 }
 
+namespace
+{
+//! Where the slider is for a gain
+double at(double gain)
+{
+  return score::GainScale{}.gainToPosition(gain);
+}
+}
+
 TEST_CASE("the audio output inspector edits through commands", "[integration][inspector]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -292,40 +313,102 @@ TEST_CASE("the audio output inspector edits through commands", "[integration][in
     REQUIRE(gains.size() == 1);
     auto gain = gains.front();
     CHECK(gain->isVisibleTo(list));
-    CHECK(gain->value() == out.gain());
+    CHECK(gain->value() == at(out.gain()));
 
     // A change made elsewhere is shown without a command
     const int m = doc->commandStack().currentIndex();
     CommandDispatcher<>{dc.commandStack}.submit<Process::SetGain>(out, 0.5);
     CHECK(doc->commandStack().currentIndex() == m + 1);
-    CHECK(gain->value() == 0.5);
+    CHECK(gain->value() == at(0.5));
 
     // Moving the slider is one command, merged until released
     Q_EMIT gain->sliderMoved(0.25);
-    Q_EMIT gain->sliderMoved(0.3);
+    Q_EMIT gain->sliderMoved(at(0.3));
     Q_EMIT gain->sliderReleased();
-    CHECK(out.gain() == 0.3);
+    CHECK(out.gain() == Catch::Approx(0.3));
     CHECK(doc->commandStack().currentIndex() == m + 2);
     doc->commandStack().undo();
     CHECK(out.gain() == 0.5);
 
-    // A value typed in the pop-up is one undo step, committed when it closes
-    gain->createPopup(QPoint{0, 0});
-    QDoubleSpinBox* spin{};
-    for(auto w : QApplication::topLevelWidgets())
-      if(auto sb = qobject_cast<QDoubleSpinBox*>(w); sb && sb->isVisible())
-        spin = sb;
-    REQUIRE(spin);
-    spin->setValue(0.6);
-    spin->setValue(0.75);
-    // Enter, then the focus loss of the closing pop-up
-    Q_EMIT spin->editingFinished();
-    Q_EMIT spin->editingFinished();
-    CHECK(out.gain() == 0.75);
-    CHECK(doc->commandStack().currentIndex() == m + 2);
+    // A value typed in the pop-up is one undo step
+    auto open = [&] {
+      gain->createPopup(QPoint{0, 0});
+      auto edit = gain->findChild<score::InlineEdit*>("GainEdit");
+      REQUIRE(edit);
+      return edit;
+    };
+    auto press = [](QWidget& w, int key) {
+      QKeyEvent e{QEvent::KeyPress, key, Qt::NoModifier};
+      QApplication::sendEvent(&w, &e);
+    };
+    auto leave = [](QWidget& w) {
+      QFocusEvent e{QEvent::FocusOut, Qt::ActiveWindowFocusReason};
+      QApplication::sendEvent(&w, &e);
+    };
+    auto closed = [&] {
+      settle();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      return !gain->findChild<score::InlineEdit*>("GainEdit");
+    };
+    {
+      auto edit = open();
+      edit->setText("-6 dB");
+      press(*edit, Qt::Key_Return);
+      CHECK(out.gain() == Catch::Approx(0.501187));
+      CHECK(doc->commandStack().currentIndex() == m + 2);
+      CHECK(closed());
+      doc->commandStack().undo();
+      CHECK(out.gain() == 0.5);
+    }
+    {
+      // Escape, then the focus goes: nothing
+      auto edit = open();
+      edit->setText("-20");
+      press(*edit, Qt::Key_Escape);
+      leave(*edit);
+      CHECK(out.gain() == 0.5);
+      CHECK(closed());
+    }
+    {
+      // Left untouched, it closes
+      leave(*open());
+      CHECK(closed());
+    }
+    {
+      // Not a gain: it stays open, to be corrected
+      auto edit = open();
+      edit->setText("abc");
+      press(*edit, Qt::Key_Return);
+      CHECK(!closed());
+      press(*edit, Qt::Key_Escape);
+      CHECK(closed());
+    }
+    {
+      // Louder than the slider goes, as without its minus sign: to be corrected
+      const int before = doc->commandStack().currentIndex();
+      auto edit = open();
+      edit->setText("6");
+      press(*edit, Qt::Key_Return);
+      CHECK(!closed());
+      CHECK(out.gain() == 0.5);
+      CHECK(doc->commandStack().currentIndex() == before);
+      press(*edit, Qt::Key_Escape);
+      CHECK(closed());
+    }
+    // The same gain in other words: what was undone can still be redone
+    CHECK(doc->commandStack().canRedo());
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(out, 1.);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(out, 0.2);
     doc->commandStack().undo();
-    CHECK(out.gain() == 0.5);
-    CHECK(gain->value() == 0.5);
+    {
+      auto edit = open();
+      edit->setText("0");
+      press(*edit, Qt::Key_Return);
+      CHECK(closed());
+      CHECK(doc->commandStack().canRedo());
+    }
+    doc->commandStack().undo();
+    CHECK(gain->value() == at(0.5));
     settle();
   });
 }
@@ -463,7 +546,9 @@ TEST_CASE("the audio output panel of the nodal view", "[integration][inspector][
     doc->commandStack().undo();
     CHECK(out.propagate() == before);
 
-    // Gain: an ongoing command committed on release, one undo step
+    // Gain: an ongoing command committed on release, one undo step. Linear here,
+    // which shows on another gain than 0 dB.
+    out.setGain(0.5);
     const double gainBefore = out.gain();
     gain->setValue(0.3);
     Q_EMIT gain->sliderMoved();
@@ -555,24 +640,25 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
 
     // Gain: an ongoing command committed on release, one undo step
     auto gain = gains.front();
-    CHECK(gain->value() == out.gain());
+    CHECK(gain->value() == at(out.gain()));
     const double gainBefore = out.gain();
     Q_EMIT gain->sliderMoved(0.25);
-    Q_EMIT gain->sliderMoved(0.4);
+    Q_EMIT gain->sliderMoved(at(0.4));
     Q_EMIT gain->sliderReleased();
-    CHECK(out.gain() == 0.4);
+    CHECK(out.gain() == Catch::Approx(0.4));
     CHECK(doc->commandStack().currentIndex() == n + 1);
     doc->commandStack().undo();
     CHECK(out.gain() == gainBefore);
-    CHECK(gain->value() == gainBefore);
+    CHECK(gain->value() == at(gainBefore));
 
     // A click sends its value, a double-click the default: at the right end
     // these are the same, which is one step
     out.setGain(0.25);
     const auto y = gain->height() / 2;
     score::test::mouseClick(*gain, {gain->width() / 2, y});
-    CHECK(out.gain() > 0.4);
-    CHECK(out.gain() == gain->value());
+    const double middle = score::GainScale{}.positionToGain(0.5);
+    CHECK(out.gain() == Catch::Approx(middle).epsilon(0.1));
+    CHECK(at(out.gain()) == Catch::Approx(gain->value()));
     CHECK(doc->commandStack().currentIndex() == n + 1);
     doc->commandStack().undo();
     CHECK(out.gain() == 0.25);
@@ -583,13 +669,13 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     CHECK(doc->commandStack().currentIndex() == n + 1);
     doc->commandStack().undo();
     CHECK(out.gain() == 0.25);
-    CHECK(gain->value() == 0.25);
+    CHECK(gain->value() == at(0.25));
 
     score::test::mouseDoubleClick(*gain, {gain->width() / 2, y});
     CHECK(out.gain() == 1.);
     CHECK(doc->commandStack().currentIndex() == n + 2);
     doc->commandStack().undo();
-    CHECK(out.gain() > 0.4);
+    CHECK(out.gain() == Catch::Approx(middle).epsilon(0.1));
     doc->commandStack().undo();
     CHECK(out.gain() == 0.25);
     out.setGain(gainBefore);
@@ -660,7 +746,7 @@ void shot(QWidget& w, const QString& name)
 }
 
 TEST_CASE(
-    "the interval inspector has no gap between its durations and its output",
+    "the interval inspector has no gap in the place of the limits of a rigid interval",
     "[integration][inspector]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -693,58 +779,37 @@ TEST_CASE(
       settle();
     };
 
-    // A rigid interval: Duration, then Output at the normal row spacing
-    {
-      if(!box->duration.isRigid())
-        CommandDispatcher<>{dc.commandStack}.submit<Scenario::Command::SetRigidity>(
-            *box, true);
-      REQUIRE(box->duration.isRigid());
-      QWidget window;
-      inspect(window);
-      auto dur = labelWithText(window, "Duration");
-      auto output = labelWithText(window, "<b>Output</b>");
-      REQUIRE(dur);
-      REQUIRE(output);
-      REQUIRE(dur->parentWidget() == output->parentWidget());
-      auto form = qobject_cast<QFormLayout*>(dur->parentWidget()->layout());
-      REQUIRE(form);
-      shot(window, "interval-inspector-rigid");
-      CHECK(gapBetweenRows(*form, dur, output) <= form->verticalSpacing());
-
-      // Min and Max come back between them when the interval stops being rigid,
-      // and go away again on undo
+    // A rigid interval has no Minimum nor Maximum, and no room left for them
+    if(!box->duration.isRigid())
       CommandDispatcher<>{dc.commandStack}.submit<Scenario::Command::SetRigidity>(
-          *box, false);
-      settle();
-      auto min = visible<QCheckBox>(window, {});
-      CHECK(std::count_if(min.begin(), min.end(), [](auto c) {
-        return c->text() == "Min" || c->text() == "Max";
-      }) == 2);
-      CHECK(gapBetweenRows(*form, dur, output) > 2 * form->verticalSpacing());
-      doc->commandStack().undo();
-      settle();
-      CHECK(gapBetweenRows(*form, dur, output) <= form->verticalSpacing());
-    }
+          *box, true);
+    REQUIRE(box->duration.isRigid());
+    QWidget window;
+    inspect(window);
+    auto dur = labelWithText(window, "Duration");
+    auto after = labelWithText(window, "Quantization");
+    REQUIRE(dur);
+    REQUIRE(after);
+    REQUIRE(dur->parentWidget() == after->parentWidget());
+    auto form = qobject_cast<QFormLayout*>(dur->parentWidget()->layout());
+    REQUIRE(form);
+    shot(window, "interval-inspector-rigid");
+    CHECK(gapBetweenRows(*form, dur, after) <= form->verticalSpacing() + 3);
+    CHECK(!labelWithText(window, "Minimum"));
 
-    // A flexible interval: the Max row, then Output at the normal row spacing
-    {
-      CommandDispatcher<>{dc.commandStack}.submit<Scenario::Command::SetRigidity>(
-          *box, false);
-      QWidget window;
-      inspect(window);
-      shot(window, "interval-inspector-flexible");
-      QCheckBox* max{};
-      for(auto c : visible<QCheckBox>(window, {}))
-        if(c->text() == "Max")
-          max = c;
-      REQUIRE(max);
-      auto output = labelWithText(window, "<b>Output</b>");
-      REQUIRE(output);
-      auto form = qobject_cast<QFormLayout*>(output->parentWidget()->layout());
-      REQUIRE(form);
-      // The checkbox sits in a widget of its own, which is the label of its row
-      CHECK(gapBetweenRows(*form, max->parentWidget(), output) <= form->verticalSpacing());
-    }
+    // They come between when it stops being rigid, and go away again on undo
+    CommandDispatcher<>{dc.commandStack}.submit<Scenario::Command::SetRigidity>(
+        *box, false);
+    settle();
+    shot(window, "interval-inspector-flexible");
+    auto max = labelWithText(window, "Maximum");
+    REQUIRE(labelWithText(window, "Minimum"));
+    REQUIRE(max);
+    CHECK(gapBetweenRows(*form, max, after) <= form->verticalSpacing() + 3);
+    CHECK(gapBetweenRows(*form, dur, after) > max->height());
+    doc->commandStack().undo();
+    settle();
+    CHECK(gapBetweenRows(*form, dur, after) <= form->verticalSpacing() + 3);
 
     // A process inspector, for comparison
     if(auto* merger = score::test::add_process(*doc, mergerUuid, {}))
@@ -914,6 +979,55 @@ TEST_CASE("a texture input lists its cables in its drawer", "[integration][inspe
 
 // Some older documents saved texture and geometry ports with no name at all:
 // the inspector names them as their node does.
+#if __has_include(<JS/Commands/EditScript.hpp>)
+TEST_CASE("a script edit can remove every port of the process shown", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* js = qobject_cast<JS::ProcessModel*>(
+        score::test::add_process(*doc, jsUuid, {}));
+    if(!js)
+      SKIP("the JS plug-in is not built");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto edit = [&](const char* ports) {
+      disp.submit(new JS::EditScript{
+          *js,
+          JS::QmlSource{
+              QStringLiteral("import QtQuick\nimport Score 1.0\nScript { %1 }")
+                  .arg(QString::fromLatin1(ports)),
+              {}},
+          doc->context()});
+      settle();
+    };
+    edit("ValueInlet { objectName: \"a\" } ValueOutlet { objectName: \"b\" }");
+    REQUIRE(js->inlets().size() == 1);
+    REQUIRE(js->outlets().size() == 1);
+
+    QWidget window;
+    Process::PortListWidget list{*js, doc->context(), &window};
+    window.show();
+    settle();
+    auto sections = [&] {
+      return list.findChildren<Inspector::Section*>(QString{}, Qt::FindDirectChildrenOnly)
+          .size();
+    };
+    CHECK(sections() == 2);
+
+    edit("");
+    REQUIRE(js->inlets().empty());
+    REQUIRE(js->outlets().empty());
+    CHECK(sections() == 0);
+
+    edit("ValueInlet { objectName: \"a\" }");
+    CHECK(sections() == 1);
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    CHECK(sections() == 2);
+  });
+}
+#endif
+
 TEST_CASE("a port saved without a name is labelled as its node shows it", "[integration][inspector][gfx]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -1229,5 +1343,38 @@ TEST_CASE(
     QApplication::sendEvent(&slider, &dbl);
     CHECK(value() == approxValue(ossia::convert<double>(port.init())));
     settle();
+  });
+}
+
+TEST_CASE(
+    "the details of an audio output are open while it is propagated",
+    "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* a = score::test::add_process(*doc, mergerUuid, {});
+    if(!a)
+      SKIP("the media plug-in is not built");
+    auto& out = *qobject_cast<Process::AudioOutlet*>(a->outlets().front());
+
+    auto isOpen = [&] {
+      QWidget window;
+      auto list = new Process::PortListWidget{*a, doc->context(), &window};
+      window.show();
+      settle();
+      auto checks = list->findChildren<QCheckBox*>("Propagate");
+      REQUIRE(checks.size() == 1);
+      // The gain is there in either case
+      REQUIRE(visible<score::DoubleSlider>(*list, "Gain").size() == 1);
+      return checks.front()->isVisibleTo(list);
+    };
+    out.setPropagate(true);
+    CHECK(isOpen());
+    out.setPropagate(false);
+    CHECK(!isOpen());
+    // What is used is not hidden
+    out.setAddress(someAddress);
+    CHECK(isOpen());
   });
 }

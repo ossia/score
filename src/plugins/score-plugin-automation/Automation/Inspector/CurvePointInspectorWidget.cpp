@@ -20,10 +20,13 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/model/ModelMetadata.hpp>
+#include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/SignalUtils.hpp>
-#include <score/widgets/TextLabel.hpp>
+#include <score/widgets/TimeSpinBox.hpp>
 
-#include <QLabel>
+#include <QLineEdit>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -53,7 +56,7 @@ namespace Curve
 {
 PointInspectorWidget::PointInspectorWidget(
     const Curve::PointModel& model, const score::DocumentContext& doc, QWidget* parent)
-    : InspectorWidgetBase{model, doc, parent, tr("Point")}
+    : InspectorWidgetBase{model, doc, parent, tr("Curve point")}
     , m_model{&model}
 {
   setObjectName("CurvePointInspectorWidget");
@@ -61,39 +64,67 @@ PointInspectorWidget::PointInspectorWidget(
 
   auto cm = safe_cast<Curve::Model*>(model.parent());
   auto process_base = qobject_cast<Process::ProcessModel*>(cm->parent());
-  m_xFactor = process_base->duration().msec();
+  m_duration = process_base->duration();
 
-  auto w = new QWidget;
-  m_layout = new Inspector::Layout{w};
-  updateAreaLayout({w});
+  auto form = new Inspector::Form;
+  m_layout = &form->rows();
+  updateAreaLayout({form});
+
+  // Which curve, and which of its points
+  {
+    auto curve = new QLineEdit;
+    curve->setEnabled(false);
+    auto show = [this, cm, process_base, curve] {
+      if(!m_model)
+        return;
+      int index = 1;
+      for(const Curve::PointModel* pt : cm->points())
+        if(pt->pos().x() < m_model->pos().x())
+          index++;
+      curve->setText(tr("%1, %2 of %3")
+                         .arg(process_base->metadata().getName())
+                         .arg(index)
+                         .arg(cm->points().size()));
+    };
+    show();
+    con(process_base->metadata(), &score::ModelMetadata::NameChanged, curve, show);
+    con(*cm, &Curve::Model::changed, curve, show);
+    m_layout->addRow(tr("Curve"), curve);
+  }
 
   // x box
-  m_XBox = new QDoubleSpinBox{};
-  m_XBox->setRange(0., m_xFactor);
-  m_XBox->setDecimals(0);
-
-  m_XBox->setValue(model.pos().x() * m_xFactor);
+  m_XBox = new score::TimeSpinBox;
+  m_XBox->setObjectName(QStringLiteral("PointTime"));
+  m_XBox->setAccessibleName(tr("Time"));
+  m_XBox->setMaximumTime(m_duration);
   m_XBox->setEnabled(false);
+  score::setHelp(
+      m_XBox, tr("Time"), tr("Time\nWhen the point is reached, from the start of the "
+                            "process."));
+  m_timeField = new Inspector::CheckedField{m_XBox};
+  PointInspectorWidget::updateDisplayedValues();
 
-  con(model, &Curve::PointModel::posChanged, this, [this] { updateDisplayedValues(); });
+  con(model, &Curve::PointModel::posChanged, this, [this] {
+    m_timeField->accept();
+    updateDisplayedValues();
+  });
   con(*process_base, &Process::ProcessModel::durationChanged, this,
       [this](const TimeVal& t) {
-    m_xFactor = t.msec();
-    m_XBox->setRange(0., m_xFactor);
-    m_XBox->setSingleStep(m_xFactor / 100);
+    m_duration = t;
+    m_XBox->setMaximumTime(t);
     updateDisplayedValues();
   });
 
-  m_XBox->setSingleStep(m_xFactor / 100);
-
-  m_layout->addRow("Time (ms)", m_XBox);
+  m_layout->addRow(tr("Time"), m_timeField);
 }
 
 void PointInspectorWidget::updateDisplayedValues()
 {
   if(!m_model)
     return;
-  showValue(*m_XBox, m_model->pos().x() * m_xFactor);
+  const TimeVal t{int64_t(std::llround(m_model->pos().x() * double(m_duration.impl)))};
+  if(t != m_XBox->time())
+    m_XBox->setTime(t);
 }
 }
 namespace Automation
@@ -109,13 +140,9 @@ PointInspectorWidget::PointInspectorWidget(
 {
   ((QObject*)m_moveState)->setParent(this);
   m_moveX.setCurveState(m_moveState);
-  // connect(
-  //     m_XBox,
-  //     static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this,
-  //     &PointInspectorWidget::on_pointXChanged);
-
   connect(
-      m_XBox, &QSpinBox::editingFinished, this, &PointInspectorWidget::on_editXFinished);
+      m_XBox, &score::TimeSpinBox::editingFinished, this,
+      &PointInspectorWidget::on_editXFinished);
 
   // y  box
   m_XBox->setEnabled(true);
@@ -134,7 +161,7 @@ PointInspectorWidget::PointInspectorWidget(
   connect(
       m_YBox, &QSpinBox::editingFinished, this, &PointInspectorWidget::on_editYFinished);
 
-  m_layout->addRow("Value", m_YBox);
+  m_layout->addRow(tr("Value"), m_YBox);
 
   // y en %
   /*    auto widgP = new QWidget;
@@ -174,11 +201,11 @@ void PointInspectorWidget::updateDisplayedValues()
   showValue(*m_YBox, m_model->pos().y() * m_yFactor + m_Ymin);
 }
 
-void PointInspectorWidget::on_pointXChanged(double d)
+void PointInspectorWidget::movePointTo(double x)
 {
   if(!m_model)
     return;
-  Curve::Point pos{m_XBox->value() / m_xFactor, m_model->pos().y()};
+  Curve::Point pos{x, m_model->pos().y()};
   m_dispatcher.submit<Curve::MovePoint>(
       *safe_cast<Curve::Model*>(m_model->parent()), m_model->id(), pos);
 }
@@ -189,24 +216,25 @@ void PointInspectorWidget::on_editXFinished()
     return;
 
   auto& model = *m_model;
-  if(shows(*m_XBox, model.pos().x() * m_xFactor))
+  if(m_duration.impl <= 0)
     return;
-  Curve::Point pos{m_XBox->value() / m_xFactor, m_model->pos().y()};
+  const double new_x = double(m_XBox->time().impl) / double(m_duration.impl);
+  Curve::Point pos{new_x, m_model->pos().y()};
   // The command leaves the point where it is
-  if(std::abs(pos.x() - model.pos().x()) < 0.0001)
+  if(std::abs(pos.x() - model.pos().x()) < Curve::MovePoint::minimumMove)
   {
+    m_timeField->accept();
     updateDisplayedValues();
     return;
   }
 
-  auto simpleMove = [this] {
-    on_pointXChanged(m_XBox->value());
+  auto simpleMove = [this, new_x] {
+    movePointTo(new_x);
     m_dispatcher.commit();
   };
 
   // Try to handle all the simple cases:
   auto& curve = *qobject_cast<Curve::Model*>(model.parent());
-  double new_x = m_XBox->value() / m_xFactor;
   if(!model.previous())
   {
     if(!model.following())
@@ -246,6 +274,7 @@ void PointInspectorWidget::on_editXFinished()
   }
   // Past another point: the point stays where it is
   updateDisplayedValues();
+  m_timeField->refuse(tr("Refused: past another point."));
   return;
 
   m_model = nullptr;

@@ -5,6 +5,8 @@
 #include <Media/Merger/Commands.hpp>
 #include <Media/Merger/Model.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
@@ -12,7 +14,6 @@
 #include <score/widgets/SignalUtils.hpp>
 
 #include <QComboBox>
-#include <QFormLayout>
 #include <QSpinBox>
 
 namespace Media
@@ -35,7 +36,8 @@ public:
     m_mode.addItem("Mono");
     m_mode.setCurrentIndex(obj.mode() == Merger::Model::Mono ? 1 : 0);
 
-    auto lay = new QFormLayout{this};
+    setWindowTitle(tr("Merge"));
+    auto lay = new Inspector::Layout{this};
 
     con(process(), &Model::inCountChanged, this, [&] {
       if(m_count.value() != obj.inCount())

@@ -63,7 +63,7 @@ TempoPointInspectorWidget::TempoPointInspectorWidget(
       m_YBox, SignalUtils::QDoubleSpinBox_valueChanged_double(), this,
       &TempoPointInspectorWidget::on_editFinished);
 
-  m_layout->addRow("Value", m_YBox);
+  m_layout->addRow(tr("Value"), m_YBox);
 }
 
 void TempoPointInspectorWidget::updateDisplayedValues()

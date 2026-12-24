@@ -3,6 +3,10 @@
 #include <QWidget>
 
 #include <score_plugin_scenario_export.h>
+
+#include <vector>
+
+class QToolButton;
 namespace score
 {
 struct DocumentContext;
@@ -25,8 +29,10 @@ private:
   QSize sizeHint() const override;
   //! Shows a speed of the model, which is not written back
   void show(double speed);
+  void showPreset();
   QPointer<const IntervalModel> m_model;
   score::SpeedSlider* m_slider{};
+  std::vector<QToolButton*> m_presets;
   bool m_showing{};
 };
 }

@@ -58,6 +58,11 @@ public:
   QString prettyValue(double x, double y) const noexcept override;
 
   TimeVal contentDuration() const noexcept override;
+
+  //! The mapping takes the ranges of the parameters it is given
+  score::Command* changePortAddress(
+      const Process::Port& port,
+      const Device::FullAddressAccessorSettings& address) const override;
   ~ProcessModel() override;
 
   std::unique_ptr<Process::Inlet> inlet;

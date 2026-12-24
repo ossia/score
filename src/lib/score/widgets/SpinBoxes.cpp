@@ -1,6 +1,7 @@
 #include "SpinBoxes.hpp"
 
 #include "DoubleSpinBox.hpp"
+#include "InlineEdit.hpp"
 #include "TimeSpinBox.hpp"
 
 #include <score/model/Skin.hpp>
@@ -13,7 +14,7 @@
 #include <ossia/detail/flicks.hpp>
 
 #include <QApplication>
-#include <QLineEdit>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QStyleOptionComplex>
 #include <QTimer>
@@ -51,11 +52,38 @@ struct TimeColumns
   qreal left[3]{};
   //! The separators' widths before them
   qreal sep[3]{};
+  QString seps[3];
 
+  //! The separators lose their spaces when the first field would be cut
   TimeColumns(
-      const QFont& f, QRect r, const QString (&widest)[3], const QString (&seps)[3])
+      const QFont& f, QRect r, const QString& first, const QString (&widest)[3],
+      const QString (&spaced)[3])
+      : seps{spaced[0], spaced[1], spaced[2]}
   {
     const QFontMetricsF fm{f};
+    place(fm, r, widest);
+    if(left[0] - sep[0] - fm.horizontalAdvance(first) < r.left())
+    {
+      for(auto& s : seps)
+        s = s.trimmed();
+      place(fm, r, widest);
+    }
+  }
+
+  //! What the narrowest layout needs
+  static int
+  narrowest(const QFont& f, const QString& first, const QString (&widest)[3],
+            const QString (&spaced)[3])
+  {
+    const QFontMetricsF fm{f};
+    qreal w = fm.horizontalAdvance(first);
+    for(int i = 0; i < 3; i++)
+      w += fm.horizontalAdvance(widest[i]) + fm.horizontalAdvance(spaced[i].trimmed());
+    return int(std::ceil(w));
+  }
+
+  void place(const QFontMetricsF& fm, QRect r, const QString (&widest)[3])
+  {
     qreal x = r.left() + r.width();
     for(int i = 2; i >= 0; i--)
     {
@@ -76,7 +104,7 @@ struct TimeColumns
     return 3;
   }
 
-  void paint(QPainter& p, QRect r, const QString (&text)[4], const QString (&seps)[3]) const
+  void paint(QPainter& p, QRect r, const QString (&text)[4]) const
   {
     const auto box = [&](qreal l, qreal rgt) {
       return QRect{int(std::floor(l)), r.y(), int(std::ceil(rgt - l)), r.height()};
@@ -102,9 +130,23 @@ struct BarSpinBox
   }
   TimeColumns columns(QRect r) const
   {
-    return TimeColumns{
-        self.font(), r, {QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("00")},
-        seps()};
+    return TimeColumns{self.font(), r, first(), widest(), seps()};
+  }
+  static const QString (&widest())[3]
+  {
+    static const QString s[3]{
+        QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("00")};
+    return s;
+  }
+  QString first() const
+  {
+    return QStringLiteral("%1%2")
+        .arg(self.m_flicks < 0 ? "-" : "")
+        .arg(self.m_barTime.bars);
+  }
+  int narrowest() const
+  {
+    return TimeColumns::narrowest(self.font(), first(), widest(), seps());
   }
 
   void paint(QPainter& p, QRect text_rect)
@@ -112,10 +154,8 @@ struct BarSpinBox
     const auto& t = self.m_barTime;
     columns(text_rect).paint(
         p, text_rect,
-        {QStringLiteral("%1%2").arg(self.m_flicks < 0 ? "-" : "").arg(t.bars),
-         QString::number(t.quarters), QString::number(t.semiquavers),
-         QStringLiteral("%1").arg(t.cents, 2, 10, QChar('0'))},
-        seps());
+        {first(), QString::number(t.quarters), QString::number(t.semiquavers),
+         QStringLiteral("%1").arg(t.cents, 2, 10, QChar('0'))});
   }
 
   QString text() const noexcept
@@ -291,9 +331,25 @@ struct SecondSpinBox
   }
   TimeColumns columns(QRect r) const
   {
-    return TimeColumns{
-        self.font(), r,
-        {QStringLiteral("00"), QStringLiteral("00"), QStringLiteral("000")}, seps()};
+    return TimeColumns{self.font(), r, first(), widest(), seps()};
+  }
+  static const QString (&widest())[3]
+  {
+    static const QString s[3]{
+        QStringLiteral("00"), QStringLiteral("00"), QStringLiteral("000")};
+    return s;
+  }
+  QString first() const
+  {
+    return QStringLiteral("%1%2")
+        .arg(self.m_flicks < 0 ? "-" : "")
+        .arg(
+            qlonglong(HoursMinutesSeconds::fromFlicks(self.m_flicks).hours), 2, 10,
+            QChar('0'));
+  }
+  int narrowest() const
+  {
+    return TimeColumns::narrowest(self.font(), first(), widest(), seps());
   }
 
   void paint(QPainter& p, QRect text_rect)
@@ -301,13 +357,10 @@ struct SecondSpinBox
     const auto t = HoursMinutesSeconds::fromFlicks(self.m_flicks);
     columns(text_rect).paint(
         p, text_rect,
-        {QStringLiteral("%1%2")
-             .arg(self.m_flicks < 0 ? "-" : "")
-             .arg(qlonglong(t.hours), 2, 10, QChar('0')),
+        {first(),
          QStringLiteral("%1").arg(t.minutes, 2, 10, QChar('0')),
          QStringLiteral("%1").arg(t.seconds, 2, 10, QChar('0')),
-         QStringLiteral("%1").arg(t.milliseconds, 3, 10, QChar('0'))},
-        seps());
+         QStringLiteral("%1").arg(t.milliseconds, 3, 10, QChar('0'))});
   }
 
   QString text() const noexcept
@@ -446,6 +499,7 @@ TimeSpinBox::TimeSpinBox(QWidget* parent)
 {
   auto& skin = score::Skin::instance();
   setCursor(skin.CursorSpin);
+  setFocusPolicy(Qt::TabFocus);
   spinBoxes.push_back(this);
 }
 
@@ -502,6 +556,9 @@ void TimeSpinBox::updateTime()
   const int64_t cents = (flicks - (bars * barDuration) - (quarters * quarterDuration)
                          - (semiquavers * semiquaverDuration))
                         / centDuration;
+  // A longer first field needs more room
+  if((bars >= 10) != (m_barTime.bars >= 10) || (bars >= 100) != (m_barTime.bars >= 100))
+    updateGeometry();
   m_barTime.bars = bars;
   m_barTime.quarters = quarters;
   m_barTime.semiquavers = semiquavers;
@@ -605,65 +662,94 @@ void TimeSpinBox::mouseReleaseEvent(QMouseEvent* event)
   editingFinished();
 }
 
-void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
+QString TimeSpinBox::editedText() const
 {
-  // The button is still down: it does not drag the time under its editor
-  m_grab = None;
+  auto& self = const_cast<TimeSpinBox&>(*this);
+  switch(globalTimeMode)
+  {
+    case Bars:
+      return BarSpinBox{self}.text();
+    case Seconds:
+      return SecondSpinBox{self}.text();
+    case Flicks:
+      return FlicksSpinBox{self}.text();
+  }
+  return {};
+}
 
-  auto le = new QLineEdit;
-  le->setGeometry(this->rect());
-  le->setParent(this);
-  le->show();
-  const auto mode = globalTimeMode;
+std::optional<int64_t> TimeSpinBox::parseEdited(const QString& text, TimeMode mode) const
+{
   switch(mode)
   {
     case Bars:
-      le->setText(BarSpinBox{*this}.text());
-      break;
+      return BarSpinBox::parseText(text);
     case Seconds:
-      le->setText(SecondSpinBox{*this}.text());
-      break;
+      return SecondSpinBox::parseText(text);
     case Flicks:
-      le->setText(FlicksSpinBox{*this}.text());
-      break;
+      return FlicksSpinBox::parseText(text);
   }
-  le->setAlignment(Qt::AlignRight);
-  le->selectAll();
-  le->setFocus(Qt::MouseFocusReason);
+  return {};
+}
 
-  connect(
-      le, &QLineEdit::editingFinished, this, [this, le, mode, shown = le->text()] {
-    le->deleteLater();
-    // Left as it was, the text would replace the time with a rounded one
-    if(le->text() == shown)
-      return;
+void TimeSpinBox::openEditor(bool confirm)
+{
+  if(m_editor || !isEnabled())
+    return;
+  // The button is still down: it does not drag the time under its editor
+  m_grab = None;
 
-    std::optional<int64_t> flicks;
-    switch(mode)
-    {
-      case Bars:
-        flicks = BarSpinBox{*this}.parseText(le->text());
-        break;
-      case Seconds:
-        flicks = SecondSpinBox{*this}.parseText(le->text());
-        break;
-      case Flicks:
-        flicks = FlicksSpinBox{*this}.parseText(le->text());
-        break;
-    }
+  auto* le = new InlineEdit{
+      editedText(),
+      [this, confirm, mode = globalTimeMode](InlineEdit::End how) {
+    const auto& le = static_cast<const InlineEdit&>(*m_editor);
+    // The text is rounded: left as it is, it stands for the exact time
+    std::optional<int64_t> flicks = m_flicks;
+    if(le.edited())
+      flicks = parseEdited(le.text(), mode);
+    const bool confirmed = how == InlineEdit::End::Confirmed;
+    if(how == InlineEdit::End::Cancelled || (confirm && !confirmed))
+      flicks.reset();
 
+    // Out of the way before anyone is told
+    m_editor = nullptr;
+    if(how != InlineEdit::End::Left)
+      setFocus();
+
+    const QPointer<TimeSpinBox> self{this};
     if(flicks)
       flicks = std::clamp(*flicks, m_minimum, std::max(m_minimum, m_maximum));
     if(flicks && *flicks != m_flicks)
     {
       m_flicks = *flicks;
       updateTime();
-      timeChanged({this->m_flicks});
-      editingFinished();
+      timeChanged({m_flicks});
+      if(self)
+        editingFinished();
     }
-  });
+    if(self)
+      editorClosed(confirmed && flicks);
+    return true;
+  }, this};
+  m_editor = le;
+  le->setAccessibleName(accessibleName());
+  le->setAlignment(Qt::AlignRight);
+  le->setGeometry(rect());
+  le->show();
+  le->setFocus(Qt::MouseFocusReason);
+}
 
+void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
+{
+  openEditor();
   event->accept();
+}
+
+void TimeSpinBox::keyPressEvent(QKeyEvent* event)
+{
+  if(event->key() == Qt::Key_F2 && event->modifiers() == Qt::NoModifier)
+    openEditor();
+  else
+    QWidget::keyPressEvent(event);
 }
 
 void TimeSpinBox::initStyleOption(QStyleOptionFrame* option) const noexcept
@@ -689,7 +775,21 @@ QSize TimeSpinBox::sizeHint() const
 
 QSize TimeSpinBox::minimumSizeHint() const
 {
-  return {50, 20};
+  auto& self = const_cast<TimeSpinBox&>(*this);
+  int text{};
+  switch(globalTimeMode)
+  {
+    case Bars:
+      text = BarSpinBox{self}.narrowest();
+      break;
+    case Seconds:
+      text = SecondSpinBox{self}.narrowest();
+      break;
+    case Flicks:
+      break;
+  }
+  // The margins of the text, see paintEvent
+  return {std::max(50, text + 7), 20};
 }
 
 void TimeSpinBox::paintEvent(QPaintEvent* event)
@@ -844,6 +944,7 @@ void setGlobalTimeMode(TimeMode mode)
   globalTimeMode = mode;
   for(auto sb : spinBoxes)
   {
+    sb->updateGeometry();
     sb->update();
   }
   for(auto sl : speedSliders)

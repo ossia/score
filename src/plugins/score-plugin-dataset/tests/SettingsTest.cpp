@@ -2228,12 +2228,12 @@ TEST_CASE(
       INFO(name);
       CHECK(!inspector->findChild<QObject*>(QString::fromLatin1(name)));
     }
-    // Its parts are those of the ports
+    // Its parts are those of every process: its timing and its ports
     QStringList parts;
     for(auto* s : inspector->findChildren<score::CollapsibleSection*>())
       parts << s->objectName();
     parts.sort();
-    CHECK(parts == QStringList{"PortListInputs", "PortListOutputs"});
+    CHECK(parts == QStringList{"PortListInputs", "PortListOutputs", "Timing"});
     auto* outputs = inspector->findChild<QWidget*>("PortListOutputsRows");
     REQUIRE(outputs);
     // Every outlet there, the GPU ones included

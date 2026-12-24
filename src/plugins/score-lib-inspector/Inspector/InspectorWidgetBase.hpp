@@ -1,8 +1,6 @@
 #pragma once
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
-#include <QColor>
-#include <QLabel>
 #include <QString>
 #include <QWidget>
 #include <qnamespace.h>
@@ -25,6 +23,7 @@ class SelectionDispatcher;
 namespace Inspector
 {
 
+class Header;
 class VBoxLayout;
 /*!
  * \brief The InspectorWidgetBase class
@@ -53,7 +52,11 @@ public:
   void updateAreaLayout(const std::vector<QWidget*>& contents);
   void updateAreaLayout(std::initializer_list<QWidget*> contents);
 
+  //! Above the area: the name of the object, its label and comment
   void addHeader(QWidget* header);
+
+  //! The band at the top, with the kind of the object and its buttons
+  Header& header() const noexcept { return *m_header; }
 
   // Manage Values
   const IdentifiedObjectAbstract& inspectedObject() const;
@@ -73,12 +76,10 @@ private:
   CommandDispatcher<>* m_commandDispatcher{};
   QVBoxLayout* m_scrollAreaLayout{};
 
-  std::vector<QWidget*> m_sections;
-  QColor _currentColor{Qt::gray};
-
-  static const int m_colorIconSize{21};
+  void fillArea(QWidget* const* contents, std::size_t count);
 
   VBoxLayout* m_layout{};
-  QLabel* m_label{};
+  VBoxLayout* m_headerLayout{};
+  Header* m_header{};
 };
 }

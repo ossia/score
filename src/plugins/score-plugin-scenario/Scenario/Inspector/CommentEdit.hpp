@@ -21,6 +21,12 @@ public:
     editingFinished();
   }
 
+  void focusOutEvent(QFocusEvent* ev) override
+  {
+    QTextEdit::focusOutEvent(ev);
+    editingFinished();
+  }
+
 public:
   void editingFinished() W_SIGNAL(editingFinished);
 };

@@ -80,7 +80,7 @@ QString type(score::TimeSpinBox& box, const QString& text)
   REQUIRE(le);
   const QString shown = le->text();
   le->setText(text);
-  Q_EMIT le->editingFinished();
+  score::test::keyClick(*le, Qt::Key_Return);
   delete le;
   return shown;
 }

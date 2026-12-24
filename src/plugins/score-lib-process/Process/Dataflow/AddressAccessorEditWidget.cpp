@@ -50,6 +50,7 @@ AddressAccessorEditWidget::AddressAccessorEditWidget(
   using line_edit_t = Process::AddressAccessorLineEdit<AddressAccessorEditWidget>;
   setAcceptDrops(true);
   auto lay = new score::MarginLess<QVBoxLayout>{this};
+  lay->setSpacing(0);
   m_lineEdit = new line_edit_t{m_model, this};
   m_lineEdit->setLocalCheck(
       [&ctx](const State::Address& a) { return LocalTree::published(a, ctx); });
@@ -88,6 +89,13 @@ AddressAccessorEditWidget::AddressAccessorEditWidget(
 
   connect(m_lineEdit, &QLineEdit::editingFinished, [this, &ctx]() {
     auto res = State::parseAddressAccessor(m_lineEdit->text());
+    if(!res && !m_lineEdit->text().trimmed().isEmpty())
+    {
+      // Not an address: back to the one it had
+      m_lineEdit->setText(m_address.address.toString_unsafe());
+      m_lineEdit->updatePalette(m_lineEdit->text());
+      return;
+    }
 
     m_address = Device::FullAddressAccessorSettings{};
     if(res)

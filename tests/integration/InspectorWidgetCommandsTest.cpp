@@ -428,7 +428,7 @@ TEST_CASE("A process is muted from its inspector, one undo step", "[integration]
   });
 }
 
-TEST_CASE("The title of a process follows its address", "[integration][inspector]")
+TEST_CASE("The inspector of a process follows its name and its address", "[integration][inspector]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -450,17 +450,25 @@ TEST_CASE("The title of a process follows its address", "[integration][inspector
         if((w = f.make(objs, doc->context(), &parent)))
           break;
     REQUIRE(w);
-    const auto* title = w->findChild<QLabel*>(QStringLiteral("ProcessTitle"));
-    REQUIRE(title);
-    const QString own = proc->metadata().getName();
-    CHECK(title->text() == "Process (" + own + " -> Window:/title)");
+    // The title says what it is, the fields under it how it is called and where
+    // it goes
+    const auto* name = w->findChild<QLineEdit*>(QStringLiteral("ProcessName"));
+    REQUIRE(name);
+    CHECK(name->text() == proc->metadata().getName());
+    proc->metadata().setName("Fader");
+    CHECK(name->text() == "Fader");
 
+    const auto shown = [&](const QString& address) {
+      for(const auto* field : w->findChildren<QLineEdit*>())
+        if(field->text() == address)
+          return true;
+      return false;
+    };
+    CHECK(shown("Window:/title"));
     port.setAddress(
         State::AddressAccessor{State::Address{"Window", {"position"}}, {0}});
-    CHECK(title->text() == "Process (" + own + " -> Window:/position@[0])");
-
-    proc->metadata().setName("Fader");
-    CHECK(title->text() == "Process (Automation (float): Fader -> Window:/position@[0])");
+    CHECK(shown("Window:/position@[0]"));
+    CHECK(!shown("Window:/title"));
   });
 }
 
@@ -618,8 +626,8 @@ TEST_CASE(
       auto* w = inspect(*point, dc, parent);
       REQUIRE(w);
       const auto n = steps();
-      CHECK(w->findChildren<QDoubleSpinBox*>()[1]->value() == 0.3333);
-      REQUIRE(leaveDecimalFields(*w) == 2);
+      CHECK(w->findChild<QDoubleSpinBox*>()->value() == 0.3333);
+      REQUIRE(leaveDecimalFields(*w) == 1);
       CHECK(steps() == n);
       CHECK(proc->curve().points().back()->pos() == pos);
     }
@@ -635,13 +643,13 @@ TEST_CASE(
       auto* w = inspect(*point, dc, parent);
       REQUIRE(w);
       const auto n = steps();
-      CHECK(w->findChildren<QDoubleSpinBox*>()[1]->value() == 185.9259);
-      REQUIRE(leaveDecimalFields(*w) == 2);
+      CHECK(w->findChild<QDoubleSpinBox*>()->value() == 185.9259);
+      REQUIRE(leaveDecimalFields(*w) == 1);
       CHECK(steps() == n);
       CHECK(proc->curve().points().back()->pos() == pos);
 
       // Its value typed, its time stays
-      w->findChildren<QDoubleSpinBox*>()[1]->setValue(120.);
+      w->findChild<QDoubleSpinBox*>()->setValue(120.);
       CHECK(steps() == n + 1);
       CHECK(proc->curve().points().back()->pos().x() == pos.x());
     }
