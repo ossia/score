@@ -302,6 +302,8 @@ void RawPipelineAuxBuffers::init(
     RawPipelineAuxBuffer ssbo;
     ssbo.name = aux.name;
     ssbo.access = aux.access;
+    if(desc.mode == isf::descriptor::RawRaster)
+      ssbo.visibility = aux.visibility;
     ssbo.persistent = aux.persistent && !aux.is_uniform;
     ssbo.is_uniform = aux.is_uniform;
     ssbo.declared_size = aux_declared_size(aux);

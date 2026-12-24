@@ -26,6 +26,11 @@
 // =============================================================================
 #include "IsfTestCommon.hpp"
 
+#include <score_test/Gfx.hpp>
+
+#include <QFile>
+#include <QTemporaryDir>
+
 using namespace score::test::gfx;
 using namespace score::test::gfx::isf;
 
@@ -79,4 +84,99 @@ TEST_CASE(
   // stuck (counter writes hit `pad`, counter_prev reads a never-written buffer),
   // so short and long read back the same stuck value.
   CHECK(gLong > gShort + 40);
+}
+
+// 12 storage buffers of the fragment stage, 4 of the vertex stage and one of
+// both: no stage uses more than 13, but 17 were declared in each, and OpenGL
+// links 16 ("Too many vertex shader storage blocks (17/16)").
+TEST_CASE(
+    "a raw raster shader has the storage buffers of each stage to itself",
+    "[gfx][raw][binding][storage-visibility]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  std::string auxiliary, vsum = "both.v[1]", fsum = "both.v[0]";
+  const auto declare = [&](const std::string& name, const std::string& visibility) {
+    auxiliary += R"_({ "NAME": ")_" + name
+                 + R"_(", "ACCESS": "read_only", "VISIBILITY": ")_" + visibility
+                 + R"_(", "LAYOUT": [ { "NAME": "v", "TYPE": "vec4[4]" } ] },)_";
+  };
+  for(int i = 0; i < 12; i++)
+  {
+    declare("frag" + std::to_string(i), "fragment");
+    fsum += " + frag" + std::to_string(i) + ".v[0]";
+  }
+  for(int i = 0; i < 4; i++)
+  {
+    declare("vert" + std::to_string(i), "vertex");
+    vsum += " + vert" + std::to_string(i) + ".v[0]";
+  }
+  declare("both", "vertex+fragment");
+  auxiliary.pop_back();
+
+  // Nothing is wired: every buffer reads zero.
+  const std::string fs = R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "INPUTS": [],
+  "AUXILIARY": [)_" + auxiliary
+                         + R"_(],
+  "PIPELINE_STATE": {
+    "DEPTH_TEST": false, "DEPTH_WRITE": false, "CULL_MODE": "none",
+    "VERTEX_COUNT": 3, "TOPOLOGY": "triangles"
+  }
+}*/
+void main() { isf_FragColor = vec4(0.0, 1.0, 0.0, 1.0) + )_"
+                         + fsum + "; }\n";
+  const std::string vs = R"_(void main()
+{
+  isf_vertShaderInit();
+  vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0) + )_"
+                         + vsum + ";\n  isf_vertShaderFinish();\n}\n";
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto write = [&](const QString& name, const std::string& text) {
+    QFile f{dir.filePath(name)};
+    return f.open(QIODevice::WriteOnly) && f.write(text.data(), text.size()) > 0;
+  };
+  REQUIRE(write("visibility.fs", fs));
+  REQUIRE(write("visibility.vs", vs));
+
+  bool skipped = false;
+  std::string err;
+  ReadbackImage img;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int raster
+        = p.addRaster(dir.filePath("visibility.vs"), dir.filePath("visibility.fs"));
+    if(raster < 0)
+    {
+      err = p.error();
+      return;
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(backend))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    img = p.readback(sink);
+    if(!img.valid())
+      err = "empty readback";
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(backend))
+    SKIP(why);
+  INFO(err);
+  REQUIRE(err.empty());
+  CHECK(near(img.at(8, 8), {0, 255, 0, 255}, 2));
 }

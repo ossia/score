@@ -42,6 +42,9 @@ struct RawPipelineAuxBuffer
   bool persistent{false}; //!< Ping-pong pair swapped each frame (raw raster AUXILIARY only)
   std::string name;
   std::string access;
+  //! The VISIBILITY of a raw raster shader's block: the stages it is bound to.
+  //! Empty: every stage of the pipeline.
+  std::string visibility;
   // SRB binding slot assigned at pipeline build time. Needed so the per-
   // sub-mesh draw loop can patch `per_draws` (and any other per-mesh aux)
   // to point at mesh[i]'s buffer before drawing sub-mesh i. -1 when the

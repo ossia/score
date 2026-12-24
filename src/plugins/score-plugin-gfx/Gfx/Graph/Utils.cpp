@@ -1816,7 +1816,7 @@ makeShaders(const RenderState& v, QString vert, QString frag, int multiViewCount
   // fragment stages. How loudly that fails depends on how the buffer was
   // declared: an INPUTS entry with VISIBILITY "vertex" becomes a VertexStage-
   // only binding (visibilityToStages) and Qt does print "Unordered access only
-  // supported at fragment/compute stage", while an AUXILIARY rides a blanket
+  // supported at fragment/compute stage", while an AUXILIARY without VISIBILITY rides a blanket
   // VertexStage|FragmentStage whose fragment half satisfies the same check and
   // says nothing at all. Either way the vertex stage's u# register stays
   // unbound, and an unbound UAV reads zero -- which is what a shader indexing

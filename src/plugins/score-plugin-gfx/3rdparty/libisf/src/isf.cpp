@@ -1015,7 +1015,10 @@ static void parse_input(storage_input& inp, const sajson::value& v)
     {
       auto val = v.get_object_value(i);
       if(val.get_type() == sajson::TYPE_STRING)
+      {
         inp.visibility = parse_visibility(val);
+        inp.visibility_declared = true;
+      }
     }
   }
 
@@ -1582,6 +1585,8 @@ static void parse_auxiliary_array(
         else if(fval.get_type() == sajson::TYPE_FALSE)
           ar.persistent = false;
       }
+      else if(fkey == "VISIBILITY" && fval.get_type() == sajson::TYPE_STRING)
+        ar.visibility = parse_visibility(fval);
     }
 
     if(ar.access.empty())
@@ -5531,6 +5536,31 @@ static bool is_graphics_visibility(std::string_view vis)
   return vis == "fragment" || vis == "vertex" || vis == "vertex+fragment";
 }
 
+// The stage a piece of GLSL is generated for: Every when the same text goes to
+// all of them (ray tracing).
+enum class stage_text
+{
+  Every,
+  Vertex,
+  Fragment
+};
+
+// Whether that stage declares a buffer of this VISIBILITY (empty: none in the
+// header). A buffer the stage leaves out still takes its binding, so that the
+// numbers are the same in both stages.
+static bool declared_in_stage(std::string_view vis, stage_text stage)
+{
+  switch(stage)
+  {
+    case stage_text::Vertex:
+      return vis != "fragment";
+    case stage_text::Fragment:
+      return vis != "vertex";
+    case stage_text::Every:
+      break;
+  }
+  return true;
+}
 
 // Emit GLSL `struct <name> { <fields...> };` declarations from the TYPES
 // section. Must be injected BEFORE any SSBO/UBO body that references the
@@ -5752,8 +5782,9 @@ static int isf_emit_graphics_images(
 // Emit declarations for storage_input / csf_image_input inputs for a graphics
 // shader (ISF or RawRaster). Starts at `binding`, returns the next free binding.
 // Also emits `name_prev` readonly declarations for persistent SSBOs.
+// `stage`: the buffers its VISIBILITY keeps from that stage are left out.
 static int isf_emit_graphics_storage(
-    std::string& out, int binding, const std::vector<input>& inputs,
+    std::string& out, int binding, const std::vector<input>& inputs, stage_text stage,
     bool with_images = true,
     bool (*visible)(std::string_view) = is_graphics_visibility)
 {
@@ -5766,12 +5797,15 @@ static int isf_emit_graphics_storage(
       // Indirect-draw buffers don't need shader visibility.
       if(!s->buffer_usage.empty())
         continue;
-      out += isf_emit_ssbo_decl(binding, inp.name, *s, /*alias_prev=*/false);
+      const bool declared = !s->visibility_declared || declared_in_stage(s->visibility, stage);
+      if(declared)
+        out += isf_emit_ssbo_decl(binding, inp.name, *s, /*alias_prev=*/false);
       binding++;
       if(s->persistent)
       {
-        out += isf_emit_ssbo_decl(
-            binding, inp.name + "_prev", *s, /*alias_prev=*/true);
+        if(declared)
+          out += isf_emit_ssbo_decl(
+              binding, inp.name + "_prev", *s, /*alias_prev=*/true);
         binding++;
       }
     }
@@ -5792,7 +5826,8 @@ static int isf_emit_graphics_storage(
     {
       if(!visible(u->visibility))
         continue;
-      out += isf_emit_ubo_decl(binding, inp.name, *u);
+      if(declared_in_stage(u->visibility, stage))
+        out += isf_emit_ubo_decl(binding, inp.name, *u);
       binding++;
     }
   }
@@ -6564,6 +6599,7 @@ void parser::parse_isf()
 
       // Setup the parameters UBOs
       std::string material_ubos = GLSL45.defaultUniforms;
+      std::string vertex_buffers, fragment_buffers;
 
       // TYPES section structs must be visible in BOTH stages because SSBO
       // declarations referencing them (e.g. `Light entries[]`) are appended
@@ -6690,11 +6726,14 @@ void parser::parse_isf()
         // Storage buffers (SSBOs) and uniform_input UBOs visible to the
         // graphics pipeline. Bindings continue after samplers; the storage
         // images took the lowest bindings, from 3.
+        isf_emit_graphics_storage(
+            vertex_buffers, sampler_binding, d.inputs, stage_text::Vertex, false);
         sampler_binding = isf_emit_graphics_storage(
-            material_ubos, sampler_binding, d.inputs, false);
+            fragment_buffers, sampler_binding, d.inputs, stage_text::Fragment, false);
       }
 
       m_vertex += material_ubos;
+      m_vertex += vertex_buffers;
       if(!simpleVS)
       {
         m_vertex += GLSL45.vertexInitFunc;
@@ -6706,6 +6745,7 @@ void parser::parse_isf()
       }
 
       m_fragment += material_ubos;
+      m_fragment += fragment_buffers;
       // isf_vertShaderInit writes isf_FragNormCoord from the quad; IMG_THIS_PIXEL
       // reads through it so that the image follows the shader's vertex warp.
       if(thisPixelLocation > 0)
@@ -7789,7 +7829,7 @@ struct raw_pipeline_resources
 };
 
 static raw_pipeline_resources isf_emit_raw_pipeline_resources(
-    const descriptor& d, bool (*visible)(std::string_view))
+    const descriptor& d, bool (*visible)(std::string_view), stage_text stage)
 {
   raw_pipeline_resources res;
   std::string& material_block = res.material_block;
@@ -7950,7 +7990,7 @@ static raw_pipeline_resources isf_emit_raw_pipeline_resources(
     // Storage buffers (SSBOs) and storage images declared via INPUTS with
     // TYPE=storage or TYPE=image (visible to graphics stages).
     sampler_binding = isf_emit_graphics_storage(
-        material_ubos, sampler_binding, d.inputs, false, visible);
+        material_ubos, sampler_binding, d.inputs, stage, false, visible);
 
     // Auxiliary SSBOs (from top-level AUXILIARY key)
     std::string ssbo_decls;
@@ -7962,6 +8002,8 @@ static raw_pipeline_resources isf_emit_raw_pipeline_resources(
     auto emit_aux_block
         = [&](const geometry_input::auxiliary_request& aux, int binding,
               const char* qualifier, const std::string& var) {
+      if(!declared_in_stage(aux.visibility, stage))
+        return;
       if(aux.is_uniform)
       {
         // std140 UBO: no access qualifier (UBOs are inherently read-only
@@ -7992,6 +8034,9 @@ static raw_pipeline_resources isf_emit_raw_pipeline_resources(
 
     for(const auto& aux : d.auxiliary)
     {
+      if(stage != stage_text::Every && !aux.visibility.empty()
+         && !is_graphics_visibility(aux.visibility))
+        continue;
       const char* access_qualifier
           = (aux.access == "read_only")  ? "readonly"
           : (aux.access == "write_only") ? "writeonly"
@@ -8517,12 +8562,14 @@ void parser::parse_raw_raster_pipeline()
   }
   std::string material_block;
   {
-    auto shared = isf_emit_raw_pipeline_resources(d, is_graphics_visibility);
-    material_block = std::move(shared.material_block);
-    std::string material_ubos = std::move(shared.glsl);
+    auto vertex
+        = isf_emit_raw_pipeline_resources(d, is_graphics_visibility, stage_text::Vertex);
+    auto fragment = isf_emit_raw_pipeline_resources(
+        d, is_graphics_visibility, stage_text::Fragment);
+    material_block = std::move(fragment.material_block);
 
-    int model_ubo_binding = shared.next_binding;
-    material_ubos += fmt::format(
+    int model_ubo_binding = fragment.next_binding;
+    std::string both = fmt::format(
         R"_(layout(std140, binding = {}) uniform model_material_t {{
   mat4 MODEL_;
 }} isf_model_uniforms;
@@ -8533,10 +8580,10 @@ void parser::parse_raw_raster_pipeline()
 
     // VIEW_INDEX is defined below.
     if(m_injected_camera_aux)
-      material_ubos += isf_camera_accessors;
+      both += isf_camera_accessors;
 
-    m_vertex += material_ubos;
-    m_fragment += material_ubos;
+    m_vertex += vertex.glsl + both;
+    m_fragment += fragment.glsl + both;
   }
 
   // Every IMG_* accessor -- IMG_NORM_PIXEL, IMG_PIXEL, IMG_THIS_PIXEL, the
@@ -9996,7 +10043,8 @@ void parser::parse_raw_raytrace_pipeline()
   // What every stage declares, in the binding order of raw raster.
   std::string resources;
   {
-    auto shared = isf_emit_raw_pipeline_resources(d, raytrace_visibility);
+    auto shared
+        = isf_emit_raw_pipeline_resources(d, raytrace_visibility, stage_text::Every);
     resources = std::move(shared.glsl);
 
     int binding = shared.next_binding;
@@ -11111,7 +11159,7 @@ std::string parser::write_isf() const
             oss << ",\n      \"BUFFER_USAGE\": \"" << escape_json(s.buffer_usage) << "\"";
           if(s.persistent)
             oss << ",\n      \"PERSISTENT\": true";
-          if(!s.visibility.empty() && s.visibility != "fragment")
+          if(s.visibility_declared || (!s.visibility.empty() && s.visibility != "fragment"))
             oss << ",\n      \"VISIBILITY\": \"" << escape_json(s.visibility) << "\"";
           if(!s.layout.empty())
           {
