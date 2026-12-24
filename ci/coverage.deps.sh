@@ -130,9 +130,11 @@ if ! clang_archive_ok; then
   clang_archive_ok || { echo "::error::${clang_archive} does not have the expected SHA-256"; exit 1; }
 fi
 # --long=30: the archive is compressed with a 1 GB window.
+set -o pipefail
 zstd -dc --long=30 "${clang_cache}/${clang_archive}" \
   | $SUDO tar -x -C "$clang_prefix" --strip-components=1 --no-same-owner --wildcards \
       '*/bin/clang' '*/bin/clang++' '*/bin/clang-[0-9]*' '*/bin/llvm-cov' '*/lib/clang/*'
+set +o pipefail
 # <<< release clang
 
 # >>> CMake and gcovr

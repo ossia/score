@@ -97,13 +97,20 @@ done
 # one test that renders the whole library on a software rasteriser, hence its
 # own timeout.
 sweep_library="$PWD/build/score-user-library"
-if [ ! -d "$sweep_library/.git" ]; then
-  git clone --depth 1 https://github.com/ossia/score-user-library.git "$sweep_library"
-else
-  # A workspace kept from an earlier run: move it to the current head
-  git -C "$sweep_library" fetch --depth 1 origin HEAD \
-    && git -C "$sweep_library" checkout --detach --force FETCH_HEAD
-fi
+fetch_sweep_library() {
+  if [ ! -d "$sweep_library/.git" ]; then
+    git clone --depth 1 https://github.com/ossia/score-user-library.git "$sweep_library"
+  else
+    # A workspace kept from an earlier run: move it to the current head
+    git -C "$sweep_library" fetch --depth 1 origin HEAD \
+      && git -C "$sweep_library" checkout --detach --force FETCH_HEAD
+  fi
+}
+sweep_library_ready=0
+for delay in 10 30 0; do
+  fetch_sweep_library && sweep_library_ready=1 && break
+  sleep "$delay"
+done
 git -C "$sweep_library" log -1 --format='score-user-library at %H (%cs, %s)' || true
 sweep_tests='^test_integration_shader_sweep_'
 # <<< shader sweeps against the user library
@@ -154,7 +161,7 @@ pass_result "media tests" $?
 # <<< media tests
 
 # >>> shader sweeps against the user library
-if [ -d "$sweep_library/Presets" ]; then
+if [ "$sweep_library_ready" = 1 ] && [ -d "$sweep_library/Presets" ]; then
   for backend in opengl vulkan; do
     (
       cd build || exit 1
@@ -164,7 +171,8 @@ if [ -d "$sweep_library/Presets" ]; then
     pass_result "shader sweeps on $backend" $?
   done
 else
-  echo "::warning::score-user-library could not be fetched; the shader sweeps did not run."
+  echo "score-user-library could not be fetched or has no Presets; the shader sweeps did not run."
+  pass_result "fetching the library of the shader sweeps" 1
 fi
 # <<< shader sweeps against the user library
 

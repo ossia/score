@@ -17,7 +17,9 @@ struct Arpeggios
   halp_meta(
       description,
       "Order of the steps. F->B and B->F play the top and bottom twice, Up/Down "
-      "and Down/Up once. Low Up and High Up alternate the lowest or highest note "
+      "and Down/Up once. By octave, Up/Down and Down/Up play the held chord in one "
+      "octave, then the next, rather than every note by pitch. Low Up and High Up "
+      "alternate the lowest or highest note "
       "with the others. Chord plays every note at each step: with Pressure, it "
       "is a note repeat.");
   enum widget
@@ -27,11 +29,11 @@ struct Arpeggios
 
   struct range
   {
-    halp::combo_pair<int> values[13]{
+    halp::combo_pair<int> values[15]{
         {"Forward", 0},   {"Backward", 1},  {"F->B", 2},   {"B->F", 3},
         {"Chord", 4},     {"Random", 5},    {"Up/Down", 6}, {"Down/Up", 7},
         {"Converge", 8},  {"Diverge", 9},   {"Low Up", 10}, {"High Up", 11},
-        {"As played", 12}};
+        {"As played", 12}, {"Up/Down by octave", 13}, {"Down/Up by octave", 14}};
     int init{0};
   };
 
@@ -319,7 +321,7 @@ struct Node
     }
     m_sustaining = sustaining;
 
-    const int mode = std::clamp(inputs.arpeggios.value, 0, 12);
+    const int mode = std::clamp(inputs.arpeggios.value, 0, 14);
     const int octave = std::clamp(int(inputs.octave), 1, Engine::max_octave);
     const int octave_mode = inputs.octave_mode.value;
     const int repeat = std::clamp(int(inputs.repeat), 1, Engine::max_repeat);
