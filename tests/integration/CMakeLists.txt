@@ -1576,6 +1576,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
   set(_3d "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
   score_plugin_hidden_sources(_sweep_scene_hidden
       "${_3d}/Camera.cpp"
+      "${_3d}/CameraArray.cpp"
       "${_3d}/ExtractBuffer2.cpp"
       "${_3d}/Light.cpp"
       "${_3d}/Primitive.cpp")

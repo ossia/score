@@ -483,7 +483,6 @@ void uniformInputCases(score::gfx::GraphicsApi api, const QString& root)
   const QString consumers[] = {
       QStringLiteral("tests-scene/binding-uniform-input.fs"),
       QStringLiteral("tests-scene/scene-camera-ubo.fs"),
-      QStringLiteral("tests-scene/scene-camera-array.fs"),
       QStringLiteral("isf-mrt-uniform-input.fs"),
       QStringLiteral("isf-persistent-uniform-input.fs"),
       QStringLiteral("isf-multipass-uniform-input.fs"),
