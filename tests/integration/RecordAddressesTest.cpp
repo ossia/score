@@ -418,6 +418,128 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! Messages of the addresses "cue", a number, "bang" and "early", impulses,
+//! recorded by a session that starts as `start` says
+struct ImpulseTake
+{
+  using Start = Recording::RecordOptions::Start;
+  const score::GUIApplicationContext& ctx;
+  score::Document& doc{*score::test::new_document(ctx)};
+  Addresses dev{ctx, doc};
+  State::Address cue{dev.add("cue", 0)};
+  State::Address bang{dev.add("bang", ossia::impulse{})};
+  State::Address early{dev.add("early", ossia::impulse{})};
+  Execution::DocumentPlugin& exec{doc.context().plugin<Execution::DocumentPlugin>()};
+  bool finished{};
+  QPointer<Scenario::IntervalModel> box;
+  QObject context{nullptr};
+
+  void record(Start start, bool playOnFirst)
+  {
+    ctx.settings<Curve::Settings::Model>().setPlayWhileRecording(playOnFirst);
+    Recording::RecordOptions opt;
+    opt.start = start;
+    auto* session = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>().recordAddresses(
+        score::test::base_scenario(doc), {TimeVal::fromMsecs(1000), 0.5},
+        {cue, bang, early}, Recording::AddressPlacement::Messages, opt);
+    REQUIRE(session);
+    QObject::connect(session, &Recording::RecordSession::finished, &context, [this, session] {
+      finished = true;
+      box = session->placedBox();
+    });
+  }
+
+  void play()
+  {
+    ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution().request_play_global(true);
+  }
+
+  //! Every take records for a while: what comes now is not at its start
+  void waitRecording()
+  {
+    REQUIRE(spin_until([] {
+      const auto& takes = Process::LiveTakes::instance().takes();
+      return takes.size() == 3 && ossia::all_of(takes, [](auto* t) {
+        return t->recording && TimeVal{t->end - t->start}.msec() > 100.;
+      });
+    }, 30000));
+  }
+
+  //! Sends a number and waits until the session has recorded it, and so
+  //! what was sent before it
+  void sendCue(int v)
+  {
+    const auto count = [] {
+      std::size_t n = 0;
+      for(auto* t : Process::LiveTakes::instance().takes())
+        n += t->valueCount();
+      return n;
+    };
+    const auto before = count();
+    dev.push(cue, v);
+    REQUIRE(spin_until([&] { return count() > before; }, 30000));
+  }
+
+  //! What each address is sent, with its date in the take
+  std::vector<std::pair<TimeVal, State::Message>> stop()
+  {
+    ctx.guiApplicationPlugin<Recording::ApplicationPlugin>().stopSession();
+    REQUIRE(spin_until([this] { return finished; }, 30000));
+    ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution().request_stop();
+    REQUIRE(spin_until([this] { return !exec.isPlaying(); }, 30000));
+    REQUIRE(box);
+    auto* sc = subScenario(*box);
+    REQUIRE(sc);
+    std::vector<std::pair<TimeVal, State::Message>> r;
+    for(auto& st : sc->states)
+      for(auto& m : Process::flatten(st.messages().rootNode()))
+        r.emplace_back(sc->event(st.eventId()).date(), std::move(m));
+    ossia::sort(r, [](const auto& a, const auto& b) { return a.first < b.first; });
+    return r;
+  }
+};
+
+using DatedMessages = std::vector<std::pair<TimeVal, State::Message>>;
+std::vector<TimeVal> datesOf(const DatedMessages& messages, const State::Address& a)
+{
+  std::vector<TimeVal> r;
+  for(const auto& [date, m] : messages)
+    if(m.address.address == a)
+      r.push_back(date);
+  return r;
+}
+std::vector<ossia::value> valuesOf(const DatedMessages& messages, const State::Address& a)
+{
+  std::vector<ossia::value> r;
+  for(const auto& [date, m] : messages)
+    if(m.address.address == a)
+      r.push_back(m.value);
+  return r;
+}
+}
+
+TEST_CASE(
+    "A take does not start with an impulse that did not come", "[recording][messages]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    ImpulseTake t{ctx};
+    t.record(ImpulseTake::Start::FirstEvent, true);
+    t.dev.push(t.cue, 3);
+    t.waitRecording();
+    t.dev.push(t.bang, ossia::impulse{});
+    t.sendCue(4);
+
+    const auto messages = t.stop();
+    CHECK(valuesOf(messages, t.cue) == std::vector<ossia::value>{3, 4});
+    const auto bangs = datesOf(messages, t.bang);
+    REQUIRE(bangs.size() == 1);
+    CHECK(bangs[0] > TimeVal::zero());
+    CHECK(datesOf(messages, t.early).empty());
+  });
+}
+
 TEST_CASE("A recording of addresses stopped before any value places nothing", "[recording][addresses]")
 {
   run_recording_test([](const score::GUIApplicationContext& ctx) {

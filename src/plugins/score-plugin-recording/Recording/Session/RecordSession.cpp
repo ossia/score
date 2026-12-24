@@ -1772,9 +1772,13 @@ std::vector<ValueTake::Event> RecordSession::addressValues(const Source& s)
     return r;
   if(s.valueEvents.empty() && s.values->endDate.load() <= s.values->startDate.load())
     return r;
-  // What it got while playback started, else what it held: from the start
+  // What it got while playback started, else what it held: from the start. An
+  // impulse is not held: only those that came are there.
   r.reserve(s.valueEvents.size() + 1);
-  r.push_back({s.values->startDate.load(), s.pending ? *s.pending : s.initial});
+  if(s.pending)
+    r.push_back({s.values->startDate.load(), *s.pending});
+  else if(!s.initial.target<ossia::impulse>())
+    r.push_back({s.values->startDate.load(), s.initial});
   r.insert(r.end(), s.valueEvents.begin(), s.valueEvents.end());
   return r;
 }
