@@ -21,6 +21,7 @@
 
 #include <wobjectimpl.h>
 
+#include <utility>
 #include <vector>
 
 W_OBJECT_IMPL(score::Document)
@@ -62,19 +63,14 @@ void OngoingCommandDispatcher::watch(const QObject* obj)
   }
 }
 
-void OngoingCommandDispatcher::redo()
-{
-  score::SelectionStack::Batch b{stack().selectionStack()};
-  m_cmd->redo(stack().context());
-}
-
 //! When the command is finished and can be sent to the undo - redo stack.
 //! For instance on mouse release.
 void OngoingCommandDispatcher::commit()
 {
-  if(m_cmd)
+  // What is submitted while the command is applied does not end it
+  if(m_cmd && !m_nested.applying)
   {
-    SendStrategy::Quiet::send(stack(), m_cmd.release());
+    stack().push(m_cmd.release(), std::move(m_nested));
     stack().enableActions();
   }
 
@@ -88,24 +84,26 @@ void OngoingCommandDispatcher::rollback()
 {
   if(m_watched)
     unwatch(m_watched);
-  if(m_cmd)
+  // What the undo causes may submit here
+  if(const auto cmd = std::exchange(m_cmd, {}))
   {
-    {
-      score::SelectionStack::Batch b{stack().selectionStack()};
-      m_cmd->undo(stack().context());
-    }
+    stack().revert(std::move(m_nested), [&] { cmd->undo(stack().context()); });
     stack().enableActions();
   }
-  m_cmd.reset();
-  m_watched = nullptr;
 }
 
 void OngoingCommandDispatcher::rollback_without_undo()
 {
   if(m_watched)
     unwatch(m_watched);
+  // An edit that the command caused: undoing it brings the object back
+  if(m_nested.applying)
+    return;
   if(m_cmd)
   {
+    // The object went away, not those the other edits are about
+    for(auto& cmd : std::exchange(m_nested, {}).commands)
+      stack().push(cmd.release());
     stack().enableActions();
   }
   m_cmd.reset();

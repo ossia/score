@@ -1,4 +1,6 @@
 #pragma once
+#include <score/command/NestedEdits.hpp>
+
 #include <score_lib_base_export.h>
 
 namespace score
@@ -30,6 +32,14 @@ public:
 
   void push(score::Command* cmd) const;
   void redoAndPush(score::Command* cmd) const;
+
+  //! For the commands that are applied before they are pushed, see
+  //! CommandStack::apply(). Redoing them directly would put in the history,
+  //! before them, the edits that they cause.
+  void apply(const score::Command& cmd, NestedCommands& nested) const;
+  void apply(const score::Command& cmd, const NestedSink& nested) const;
+  void revert(NestedCommands&& nested, const std::function<void()>& undo) const;
+  void push(score::Command* cmd, NestedCommands&& nested) const;
 
   void disableActions() const;
   void enableActions() const;

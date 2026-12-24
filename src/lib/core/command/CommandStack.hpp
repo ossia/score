@@ -1,6 +1,7 @@
 #pragma once
 #include <score/tools/Debug.hpp>
 #include <score/command/Command.hpp>
+#include <score/command/NestedEdits.hpp>
 #include <score/command/Validity/ValidityChecker.hpp>
 
 #include <QObject>
@@ -174,9 +175,12 @@ public:
    * @param cmd The command
    *
    * Does NOT call cmd::redo()
+   *
+   * While another command is undone or redone, `cmd` is undone and deleted: the
+   * history already has what the other one caused.
    */
   void push(score::Command* cmd);
-  W_INVOKABLE(push)
+  W_INVOKABLE(push, (score::Command*))
 
   /**
    * @brief pushAndEmit Pushes a command on the stack and emit relevant signals
@@ -186,6 +190,18 @@ public:
   W_INVOKABLE(redoAndPushQuiet)
   void pushQuiet(score::Command* cmd);
   W_INVOKABLE(pushQuiet)
+
+  //! Redoes `cmd`. The commands pushed meanwhile are added to `nested` and not
+  //! to the history, where they would be before the one that caused them. For a
+  //! command that is updated and applied again, `nested` is the same each time.
+  void apply(const score::Command& cmd, NestedCommands& nested);
+  void apply(const score::Command& cmd, const NestedSink& nested);
+
+  //! Undoes what was applied but never pushed: `nested`, then what `undo` does.
+  void revert(NestedCommands&& nested, const std::function<void()>& undo);
+
+  //! Pushes `cmd` and `nested` as one step.
+  void push(score::Command* cmd, NestedCommands&& nested);
 
   //! Nothing happens, nor is said, while the history is locked
   void undo()
@@ -254,6 +270,15 @@ public:
   void validateDocument() const;
 
 private:
+  struct Applying;
+
+  //! What is edited but not pushed goes to `nested`: it was edited after the
+  //! command that `nested` is about.
+  void collectPending(NestedCommands& nested);
+  bool pushNested(score::Command* cmd);
+  void pushStep(score::Command* cmd, bool local);
+  void redoAndPushStep(score::Command* cmd, bool local);
+
   QStack<score::Command*> m_undoable;
   QStack<score::Command*> m_redoable;
 
@@ -267,6 +292,9 @@ private:
 
   DocumentValidator m_checker;
   const score::DocumentContext& m_ctx;
+
+  Applying* m_applying{};
+  bool m_discarding{};
 };
 }
 W_REGISTER_ARGTYPE(score::Command*)

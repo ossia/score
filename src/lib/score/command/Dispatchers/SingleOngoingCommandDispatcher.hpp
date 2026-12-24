@@ -5,6 +5,7 @@
 #include <score/selection/SelectionStack.hpp>
 
 #include <memory>
+#include <utility>
 
 /**
  * @brief The SingleOngoingCommandDispatcher class
@@ -35,32 +36,31 @@ public:
       m_cmd->update(std::forward<Args>(args)...);
     }
 
-    score::SelectionStack::Batch b{stack().selectionStack()};
-    m_cmd->redo(stack().context());
+    stack().apply(*m_cmd, m_nested);
   }
 
   void commit()
   {
-    if(m_cmd)
+    // What is submitted while the command is applied does not end it
+    if(m_cmd && !m_nested.applying)
     {
-      SendStrategy::Quiet::send(stack(), m_cmd.release());
+      stack().push(m_cmd.release(), std::move(m_nested));
       stack().enableActions();
     }
   }
 
   void rollback()
   {
-    if(m_cmd)
+    // What the undo causes may submit here
+    if(const auto cmd = std::exchange(m_cmd, {}))
     {
-      {
-        score::SelectionStack::Batch b{stack().selectionStack()};
-        m_cmd->undo(stack().context());
-      }
+      stack().revert(
+          std::move(m_nested), [&] { cmd->undo(stack().context()); });
       stack().enableActions();
     }
-    m_cmd.reset();
   }
 
 protected:
   std::unique_ptr<TheCommand> m_cmd;
+  score::NestedCommands m_nested;
 };
