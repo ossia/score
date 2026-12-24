@@ -80,6 +80,9 @@
 // =============================================================================
 #include "GfxIncrementalCommon.hpp"
 
+#include <QFile>
+#include <QTemporaryDir>
+
 using namespace score::test::gfx;
 using namespace score::test::gfx::isf;
 using namespace score::test::gfx::incremental;
@@ -430,6 +433,102 @@ TEST_CASE(
   CHECK(near(out.a.at(32, 32), {255, 255, 255, 255}, 6));
   CHECK(colourPublished);
   CHECK(solid_green(out.b));
+}
+
+TEST_CASE(
+    "a modifier that writes its input is empty while its producer is away",
+    "[gfx][l3][incremental][removal][raster]")
+{
+  // The modifier halves the positions it is given. It works on a copy that is
+  // taken again from the producer every frame: without a producer it halved
+  // its own result, frame after frame, for as many vertices as there were.
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+  const bool wholeNode = GENERATE(false, true);
+  CAPTURE(wholeNode);
+
+  QTemporaryDir dir;
+  const QString modifier = dir.filePath("halve.cs");
+  {
+    QFile f{modifier};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "geo", "TYPE": "geometry",
+      "ATTRIBUTES": [
+        { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "read_write" },
+        { "NAME": "color", "SEMANTIC": "color", "TYPE": "vec4", "ACCESS": "read_write" }
+      ] }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "PER_VERTEX" } } ]
+}*/
+void main()
+{
+  uint i = gl_GlobalInvocationID.x;
+  ISF_WRITE(geo, position)[i] = vec4(ISF_READ(geo, position)[i].xyz * 0.5, 1.0);
+}
+)_");
+  }
+
+  Shot out;
+  ReadbackImage back;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int a = p.addIsf(corpus("syn-geo-producer.cs"));
+    const int m = p.addIsf(modifier);
+    const int r
+        = p.addRaster(corpus("syn-raster-single.vs"), corpus("syn-raster-single.fs"));
+    const int s0 = p.addSink({64, 64});
+    p.wire(p.geometryOut(a, 0), p.geometryIn(m, 0));
+    p.wire(p.geometryOut(m, 0), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    p.render(4);
+    out.a = p.readback(s0);
+
+    if(wholeNode)
+      p.removeNodeIncremental(a);
+    else
+      p.removeEdgeIncremental(p.geometryOut(a, 0), p.geometryIn(m, 0));
+    p.render(1);
+    out.b = p.readback(s0);
+    p.render(8);
+    out.c = p.readback(s0);
+
+    if(!wholeNode)
+    {
+      p.addEdgeIncremental(p.geometryOut(a, 0), p.geometryIn(m, 0));
+      p.render(4);
+      back = p.readback(s0);
+    }
+    out.error = p.error();
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  REQUIRE(out.error.empty());
+
+  // Halved once: the middle is covered, the border is not.
+  REQUIRE(out.a.valid());
+  CHECK(greenish(out.a.center()));
+  CHECK_FALSE(greenish(out.a.at(2, 2)));
+  CHECK(solid_clear(out.b));
+  CHECK(solid_clear(out.c));
+  if(!wholeNode)
+  {
+    REQUIRE(back.valid());
+    CHECK(max_channel_diff(out.a, back) <= 2);
+  }
 }
 
 TEST_CASE(

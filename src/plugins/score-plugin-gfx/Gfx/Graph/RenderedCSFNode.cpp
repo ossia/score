@@ -2424,6 +2424,13 @@ void RenderedCSFNode::updateGeometryBindings(
         if(mesh->instances > 0)
           binding.instance_count = mesh->instances;
       }
+      else if(!mesh && !binding.has_vertex_count_spec)
+      {
+        // No producer, or it left: its elements left with it.
+        binding.vertex_count = 0;
+        if(!binding.has_instance_count_spec)
+          binding.instance_count = 1;
+      }
       if(mesh)
       {
         std::tie(binding.element_count, binding.triangle_count) = drawCapacity(*mesh);
@@ -2610,9 +2617,8 @@ void RenderedCSFNode::updateGeometryBindings(
       // (tests/gfx/GfxGeometryProducerRemoval.cpp). Each dropped pointer is
       // replaced by an owned zero-filled buffer of the same size (same
       // treatment as the attribute-not-found fallback below) so the SRB
-      // stays complete and the dispatch stays valid -- the pass then
-      // processes zeros, i.e. degenerate geometry, until a new producer
-      // arrives.
+      // stays complete and the dispatch stays valid -- a pass that has a
+      // count of its own then reads zeros until a new producer arrives.
       const auto orphan = [&](auto& ssbo, const char* kind) {
         if(ssbo.owned)
           return;
