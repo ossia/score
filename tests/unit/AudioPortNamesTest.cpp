@@ -86,5 +86,16 @@ TEST_CASE("The audio settings rename the ports saved from 0", "[audio][settings]
     Model m{UuidKey<score::SettingsDelegateFactory>{}, set, ctx};
     CHECK(m.getInputNames() == QStringList{"in 1", "in 2", "out 1"});
     CHECK(m.getOutputNames() == QStringList{"out 1_", "sub", "out 3"});
+
+    // The input that took "out 1" gets another name: the output keeps its own.
+    set.setValue("Audio/InputNames", QStringList{"in 1", "in 2", "mic"});
+    Model next{UuidKey<score::SettingsDelegateFactory>{}, set, ctx};
+    CHECK(next.getInputNames() == QStringList{"in 1", "in 2", "mic"});
+    CHECK(next.getOutputNames() == QStringList{"out 1_", "sub", "out 3"});
+
+    // An old name typed since then is the user's.
+    set.setValue("Audio/InputNames", QStringList{"in_0"});
+    Model last{UuidKey<score::SettingsDelegateFactory>{}, set, ctx};
+    CHECK(last.getInputNames() == QStringList{"in_0"});
   });
 }
