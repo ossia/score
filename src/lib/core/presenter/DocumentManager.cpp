@@ -137,9 +137,12 @@ void DocumentManager::init(const score::GUIApplicationContext& ctx)
   {
     connect(
         m_view, &View::activeDocumentChanged, this, [&](const Id<DocumentModel>& doc) {
-      prepareNewDocument(ctx);
       auto it = ossia::find_if(
           m_documents, [&](auto other) { return other->model().id() == doc; });
+      // The tab of another one was closed
+      if(it != m_documents.end() && *it == m_currentDocument)
+        return;
+      prepareNewDocument(ctx);
       setCurrentDocument(ctx, it != m_documents.end() ? *it : nullptr);
     }, Qt::QueuedConnection);
 
@@ -304,20 +307,18 @@ void DocumentManager::forceCloseDocument(
 
   // The model is destroyed below, before the document. Deselect while the
   // document is whole and still notifies: what observes the selection (the
-  // inspector, ...) shows widgets bound to the selected objects, and the
-  // processEvents() further down repaints whatever is still visible.
+  // inspector, ...) shows widgets bound to the selected objects.
   doc.selectionStack().clear();
   doc.blockAllSignals();
 
   if(m_view)
     m_view->closeDocument(doc.view());
 
-  // Clear the data model
-  doc.model().on_documentClosing();
-
-  // Delete the document
   QPointer<Document> d = &doc;
 
+  // Before the model is cleared: the presenters, which are deleted with the
+  // document, still have timers and queued calls that read it.
+  doc.setClosing();
   QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 
   ossia::remove_one(m_documents, &doc);
@@ -325,6 +326,8 @@ void DocumentManager::forceCloseDocument(
 
   if(d)
   {
+    // No event is run between these two
+    doc.model().on_documentClosing();
     delete &doc;
   }
 

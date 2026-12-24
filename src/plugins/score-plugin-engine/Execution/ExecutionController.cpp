@@ -33,6 +33,7 @@
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/editor/state/state.hpp>
 
 #include <QGuiApplication>
@@ -40,6 +41,8 @@
 
 #include <Transport/DocumentPlugin.hpp>
 #include <Transport/TransportInterface.hpp>
+
+#include <utility>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Execution::ExecutionController)
@@ -205,7 +208,7 @@ void ExecutionController::request_play_local(bool b)
 void ExecutionController::request_play_interval(
     Scenario::IntervalModel& itv, exec_setup_fun setup, TimeVal t)
 {
-  m_intervalsToPlay.push_back({itv, std::move(setup), t});
+  m_intervalsToPlay.push_back({&itv, std::move(setup), t});
   m_transport->requestPlay();
 }
 
@@ -221,12 +224,28 @@ void ExecutionController::request_stop()
 
 void ExecutionController::trigger_play()
 {
+  // Asked before the close, by the network for instance: the execution of the
+  // document is already torn down
+  if(closing())
+  {
+    m_intervalsToPlay.clear();
+    m_requestLocalPlay = false;
+    return;
+  }
+
   if(!m_intervalsToPlay.empty())
   {
-    m_actions.onPlayLocal();
-    for(auto& to_play : m_intervalsToPlay)
-      play_interval(to_play.interval, std::move(to_play.setup), to_play.t);
-    m_intervalsToPlay.clear();
+    // The transport may answer once their document is closed
+    auto intervals = std::exchange(m_intervalsToPlay, {});
+    ossia::remove_erase_if(intervals, [](const IntervalToPlay& p) {
+      return !p.interval
+             || score::IDocument::documentContext(*p.interval).document.closing();
+    });
+    if(!intervals.empty())
+      m_actions.onPlayLocal();
+    for(auto& to_play : intervals)
+      if(to_play.interval)
+        play_interval(*to_play.interval, std::move(to_play.setup), to_play.t);
   }
   else if(this->m_requestLocalPlay)
   {
@@ -454,6 +473,9 @@ void ExecutionController::request_reinitialize_from_localtree()
 
 void ExecutionController::request_play_from_here(TimeVal t)
 {
+  if(closing())
+    return;
+
   if(m_clock)
   {
     m_transport->requestTransport(t);
@@ -521,6 +543,9 @@ void ExecutionController::request_play_from_here(
 
 void ExecutionController::request_begin_scrub(TimeVal t)
 {
+  if(closing())
+    return;
+
   if(m_clock)
   {
     m_transport->requestBeginScrub(t);
@@ -578,7 +603,7 @@ void ExecutionController::play_interval(
     Scenario::IntervalModel& cst, exec_setup_fun setup_fun, TimeVal t)
 {
   auto doc = currentDocument();
-  if(!doc)
+  if(!doc || score::IDocument::documentContext(cst).document.closing())
     return;
 
   auto& ctx = doc->context();
@@ -720,7 +745,7 @@ const Scenario::IntervalModel* ExecutionController::execution_interval() const
     return &m_clock->scenario->baseInterval().scoreInterval();
 
   // A document stays the current one while it closes, and events are
-  // processed in between: by then its model has no root interval any more.
+  // processed in between: nothing is to be played in it by then.
   if(auto doc = currentDocument())
     if(auto scenar
        = score::IDocument::try_modelDelegate<Scenario::ScenarioDocumentModel>(*doc);
@@ -736,7 +761,7 @@ void ExecutionController::on_record(::TimeVal t)
     return;
 
   // TODO have a on_exit handler to properly stop the scenario.
-  if(auto scenar = currentScenarioModel())
+  if(auto scenar = currentScenarioModel(); scenar && !scenar->closing())
   {
     if(auto exec_plug = scenar->context().findPlugin<Execution::DocumentPlugin>())
     {
@@ -995,6 +1020,12 @@ score::Document* ExecutionController::currentDocument() const
   return context.documents.currentDocument();
 }
 
+bool ExecutionController::closing() const
+{
+  const auto doc = currentDocument();
+  return doc && doc->closing();
+}
+
 std::unique_ptr<Execution::Clock>
 ExecutionController::makeClock(const Execution::Context& ctx)
 {
@@ -1003,7 +1034,11 @@ ExecutionController::makeClock(const Execution::Context& ctx)
   SCORE_ASSERT(clk->scenario);
   auto& itv = clk->scenario->baseInterval().interval();
   con(itv, &IdentifiedObjectAbstract::identified_object_destroying, this,
-      [this] { trigger_stop(); });
+      [this, &itv] {
+    // Not the one of an earlier execution
+    if(m_playedInterval.data() == &itv)
+      trigger_stop();
+      });
   return clk;
 }
 

@@ -219,6 +219,11 @@ void ScenarioDocumentModel::busDeleted(const IdentifiedObjectAbstract* itv)
   }
 }
 
+bool ScenarioDocumentModel::closing() const noexcept
+{
+  return !m_baseScenario || m_context.document.closing();
+}
+
 void ScenarioDocumentModel::close()
 {
   cables.clear();

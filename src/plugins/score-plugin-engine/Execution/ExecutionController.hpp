@@ -130,6 +130,9 @@ private:
   Scenario::ScenarioDocumentModel* currentScenarioModel();
   Scenario::ScenarioDocumentPresenter* currentScenarioPresenter();
   score::Document* currentDocument() const;
+  //! The current document is being closed: nothing is to be started in it, nor
+  //! in the one that becomes current next.
+  bool closing() const;
   std::unique_ptr<Execution::Clock> makeClock(const Execution::Context&);
 
   const score::GUIApplicationContext& context;
@@ -140,7 +143,7 @@ private:
 
   struct IntervalToPlay
   {
-    Scenario::IntervalModel& interval;
+    QPointer<Scenario::IntervalModel> interval;
     exec_setup_fun setup;
     ::TimeVal t;
   };
