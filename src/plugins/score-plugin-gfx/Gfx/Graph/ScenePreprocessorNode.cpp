@@ -6763,6 +6763,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     std::shared_ptr<const ossia::texture_source> keep;
     // Alpha is coverage: colour-bleed before upload (bleedTransparentColor).
     bool coverage{};
+    // Colourspace of the channel, for the sources that have no bucket yet (-1).
+    QRhiTexture::Flags flags{};
   };
   using LayerMap = ossia::flat_map<const ossia::texture_source*, int>;
 
@@ -6779,7 +6781,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   void registerChannelRefs(
       MaterialChannel ch, RenderList& renderer, FlatScene& fs,
       const std::vector<LayerMap>& previous,
-      std::vector<PendingLayer>& pendingUploads)
+      std::vector<PendingLayer>& pendingUploads,
+      ossia::flat_set<const ossia::texture_source*>& unplaced)
   {
     if(!m_registry)
       return;
@@ -6848,6 +6851,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         for(const auto& b : channel.buckets)
           if(b.layerMap.find(s) != b.layerMap.end())
             return;
+        if(unplaced.contains(s))
+          return;
 
         // Still in the pool from before this rebuild, in a bucket of this
         // channel's colourspace: keep its layer, no decode, no upload.
@@ -6893,64 +6898,24 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // Route to a bucket keyed on (format, size, colourspace). The sampler
         // is not part of the key: every bucket is sampled through the same
         // repeat, trilinear sampler, and a texture's own wrap mode travels in
-        // scene_material_wrap for the shader to apply.
-        auto [b_idx, b_ptr] = channel.findOrCreateBucket(
-            QRhiTexture::RGBA8, img.size(), channelFlags(ch));
-        if(b_idx < 0)
+        // scene_material_wrap for the shader to apply. A size that has no
+        // bucket waits for placeNewSizes, which knows those of all channels.
+        const auto flags = channelFlags(ch);
+        for(std::size_t bi = 0; bi < channel.buckets.size(); ++bi)
         {
-          // Out of buckets: resample into the closest bucket that agrees on
-          // format and colourspace -- the smallest one at least as large, else
-          // the largest -- rather than drop the texture. A small constant
-          // texture survives this exactly.
-          const auto flags = channelFlags(ch);
-          const auto area = [](QSize sz) { return qint64(sz.width()) * sz.height(); };
-          for(std::size_t i = 0; i < channel.buckets.size(); ++i)
+          auto& b = channel.buckets[bi];
+          if(b.format == QRhiTexture::RGBA8 && b.pixelSize == img.size()
+             && b.flags == flags)
           {
-            auto& cand = channel.buckets[i];
-            if(cand.format != QRhiTexture::RGBA8 || cand.flags != flags)
-              continue;
-            const bool fits = cand.pixelSize.width() >= img.width()
-                              && cand.pixelSize.height() >= img.height();
-            if(!b_ptr)
-            {
-              b_idx = (int)i;
-              b_ptr = &cand;
-              continue;
-            }
-            const bool bestFits = b_ptr->pixelSize.width() >= img.width()
-                                  && b_ptr->pixelSize.height() >= img.height();
-            if(fits != bestFits ? fits
-                                : (fits ? area(cand.pixelSize) < area(b_ptr->pixelSize)
-                                        : area(cand.pixelSize) > area(b_ptr->pixelSize)))
-            {
-              b_idx = (int)i;
-              b_ptr = &cand;
-            }
-          }
-          if(!b_ptr)
-          {
-            qWarning().noquote()
-                << "ScenePreprocessor: shared texture pool"
-                << "hit bucket cap ("
-                << GpuResourceRegistry::kMaxBuckets
-                << ") and no bucket shares this texture's format and"
-                   " colourspace; texture_source skipped -- shader will see"
-                   " tex_ref_none.";
+            b.layerMap[s] = -1;
+            pendingUploads.push_back(
+                {(int)bi, -1, std::move(img), s, tref.source, coverage, flags});
             return;
           }
-          qWarning().noquote()
-              << "ScenePreprocessor: shared texture pool hit bucket cap ("
-              << GpuResourceRegistry::kMaxBuckets << "); resampling a"
-              << img.width() << "x" << img.height() << "texture into bucket"
-              << b_idx << "(" << b_ptr->pixelSize.width() << "x"
-              << b_ptr->pixelSize.height() << ").";
-          img = img.scaled(
-              b_ptr->pixelSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         }
-
-        b_ptr->layerMap[s] = -1;
+        unplaced.insert(s);
         pendingUploads.push_back(
-            {b_idx, -1, std::move(img), s, tref.source, coverage});
+            {-1, -1, std::move(img), s, tref.source, coverage, flags});
       };
 
       const auto register_material_refs
@@ -6982,6 +6947,104 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
     }
 
+  }
+
+  //! Give a bucket to the sources whose size had none: a new one while there are
+  //! some left, else the closest of their colourspace, resampled. When there are
+  //! not enough for every new size, each colourspace gets a share of them: the
+  //! base colours, which come first, would otherwise take them all and leave
+  //! nowhere to put the normal and metal-rough textures.
+  static void placeNewSizes(
+      GpuResourceRegistry::TextureChannelState& pool,
+      std::vector<PendingLayer>& pendingUploads)
+  {
+    constexpr auto format = QRhiTexture::RGBA8;
+    constexpr int cap = GpuResourceRegistry::kMaxBuckets;
+    const auto space
+        = [](QRhiTexture::Flags f) { return f.testFlag(QRhiTexture::sRGB) ? 0 : 1; };
+
+    std::vector<QSize> sizes[2];
+    for(const auto& pu : pendingUploads)
+      if(pu.bucket_idx < 0)
+        if(auto& of = sizes[space(pu.flags)]; !ossia::contains(of, pu.image.size()))
+          of.push_back(pu.image.size());
+
+    const int left = std::max(0, cap - (int)pool.buckets.size());
+    const int want[2] = {(int)sizes[0].size(), (int)sizes[1].size()};
+    int share[2];
+    share[1] = std::min(want[1], left / 2);
+    share[0] = std::min(want[0], left - share[1]);
+    share[1] = std::min(want[1], left - share[0]);
+    // The last one goes to the colourspace that has none.
+    if(left == 1 && want[0] > 0 && want[1] > 0)
+    {
+      const bool haveColour = std::any_of(
+          pool.buckets.begin(), pool.buckets.end(),
+          [&](const auto& b) { return space(b.flags) == 0; });
+      share[0] = haveColour ? 0 : 1;
+      share[1] = haveColour ? 1 : 0;
+    }
+    for(int i = 0; i < 2; ++i)
+      sizes[i].resize(share[i]);
+
+    // Every new bucket first, so that what is resampled can go to any of them.
+    for(const auto& pu : pendingUploads)
+      if(pu.bucket_idx < 0
+         && ossia::contains(sizes[space(pu.flags)], pu.image.size()))
+        pool.findOrCreateBucket(format, pu.image.size(), pu.flags);
+
+    // The smallest bucket at least as large, else the largest.
+    const auto closest = [&](QSize sz, QRhiTexture::Flags flags) {
+      const auto area = [](QSize s) { return qint64(s.width()) * s.height(); };
+      const auto holds = [sz](QSize s) {
+        return s.width() >= sz.width() && s.height() >= sz.height();
+      };
+      int best = -1;
+      for(std::size_t i = 0; i < pool.buckets.size(); ++i)
+      {
+        const auto& cand = pool.buckets[i];
+        if(cand.format != format || cand.flags != flags)
+          continue;
+        const QSize a = cand.pixelSize;
+        const QSize b = best < 0 ? QSize{} : pool.buckets[best].pixelSize;
+        const bool fits = holds(a), bestFits = best >= 0 && holds(b);
+        if(best < 0 || (fits != bestFits ? fits : (fits ? area(a) < area(b) : area(a) > area(b))))
+          best = (int)i;
+      }
+      return best;
+    };
+
+    int resampled = 0, skipped = 0;
+    for(auto& pu : pendingUploads)
+    {
+      if(pu.bucket_idx >= 0)
+        continue;
+      // The one of its own size if there is one. A small constant texture
+      // survives this exactly.
+      const int bi = closest(pu.image.size(), pu.flags);
+      if(bi < 0)
+      {
+        ++skipped;
+        continue;
+      }
+      auto& b = pool.buckets[bi];
+      if(pu.image.size() != b.pixelSize)
+      {
+        ++resampled;
+        pu.image = pu.image.scaled(
+            b.pixelSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+      }
+      b.layerMap[pu.source] = -1;
+      pu.bucket_idx = bi;
+    }
+    std::erase_if(pendingUploads, [](const auto& pu) { return pu.bucket_idx < 0; });
+
+    if(resampled > 0 || skipped > 0)
+      qWarning().noquote()
+          << "ScenePreprocessor: textures of too many sizes:" << resampled
+          << "resampled into an array of another size and" << skipped
+          << "skipped, their materials are drawn without them. There are at most"
+          << cap << "arrays, of one size and colourspace each.";
   }
 
   //! Record the sources this preprocessor's scene maps (the layerMaps hold
@@ -8321,10 +8384,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
           std::vector<PendingLayer> pendingUploads;
           pendingUploads.reserve(16);
+          ossia::flat_set<const ossia::texture_source*> unplaced;
           for(int i = 0; i < ChannelCount; ++i)
             registerChannelRefs(
                 static_cast<MaterialChannel>(i), renderer, fs, previous,
-                pendingUploads);
+                pendingUploads, unplaced);
+          placeNewSizes(pool, pendingUploads);
           keepClaimedLayers(pool, previous);
           assignNewLayers(pool, pendingUploads);
 

@@ -1422,6 +1422,49 @@ TEST_CASE(
 }
 
 // =============================================================================
+// Case 7b -- base colours of more sizes than there are buckets leave one to the
+// linear textures. They are registered first; when they took every bucket, a
+// normal or metal-rough texture had none of its colourspace and was dropped.
+TEST_CASE(
+    "base colours of many sizes leave a bucket to the linear textures",
+    "[gfx][scene][material][texture-array][bucket-cap]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  std::vector<ossia::material_component_ptr> many;
+  const int sizes[] = {1, 2, 4, 8, 16, 32, 64, 128, 256};
+  for(int i = 0; i < 9; ++i)
+    many.push_back(
+        makeStaticMaterial(QColor(255, 0, 255, 255), 0xF20 + i, {}, sizes[i]));
+  {
+    auto m = std::make_shared<ossia::material_component>(*many.back());
+    m->metallic_roughness_texture.source
+        = makeStaticMaterial(QColor(0, 128, 0, 255), 0xF30, {}, 32)
+              ->base_color_texture.source;
+    m->normal_texture.source
+        = makeStaticMaterial(QColor(128, 128, 255, 255), 0xF31, {}, 64)
+              ->base_color_texture.source;
+    many.back() = std::move(m);
+  }
+  const auto r = run_static_phases(
+      api, kFsArr, {makeStaticMaterial(QColor(255, 0, 0, 255), 0xF10)}, many);
+  if(r.skipped)
+    SKIP(r.backend + ": " + r.skip_reason);
+
+  INFO("backend=" << r.backend << " error=" << r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.valid2);
+  REQUIRE(r.snap2.bucketLayers.size() == 8);
+  int colour = 0, linear = 0;
+  for(std::size_t i = 0; i < r.snap2.bucketLayers.size(); ++i)
+    (r.snap2.bucketFlags[i].testFlag(QRhiTexture::sRGB) ? colour : linear)
+        += r.snap2.bucketLayers[i];
+  CHECK(colour == 9);
+  CHECK(linear == 2);
+}
+
+// =============================================================================
 // Case 8 -- an AUXILIARY pool texture is sampled through the pool's sampler.
 // The declaration names no sampler keys, so its own sampler has no mip
 // filter; the pool publishes a trilinear one with the array, and that is the
