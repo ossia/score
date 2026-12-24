@@ -43,17 +43,20 @@ public:
     });
 
     con(m_count, &QSpinBox::editingFinished, this, [&]() {
+      if(std::size_t(m_count.value()) == std::size_t(obj.inCount()))
+        return;
       m_dispatcher.submit<SetMergeInCount>(obj, m_count.value());
       m_dispatcher.commit();
     });
 
-    lay->addRow(tr("Count"), &m_mode);
     con(process(), &Model::modeChanged, this, [&] {
       if(m_mode.currentIndex() != (int)obj.mode())
         m_mode.setCurrentIndex((int)obj.mode());
     });
 
     con(m_mode, &QComboBox::currentIndexChanged, this, [&]() {
+      if(m_mode.currentIndex() == (int)obj.mode())
+        return;
       m_dispatcher.submit<SetMergeMode>(obj, (Merger::Model::Mode)m_mode.currentIndex());
       m_dispatcher.commit();
     });

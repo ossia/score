@@ -13,6 +13,8 @@
 #include <QFormLayout>
 #include <QSpinBox>
 
+#include <cmath>
+
 namespace Media
 {
 namespace Step
@@ -43,14 +45,20 @@ public:
     con(process(), &Model::maxChanged, this, [&] { m_max.setValue(obj.max()); });
 
     con(m_count, &QSpinBox::editingFinished, this, [&]() {
+      if(m_count.value() == int(obj.stepCount()))
+        return;
       m_dispatcher.submit<SetStepCount>(obj, m_count.value());
       m_dispatcher.commit();
     });
     con(m_min, &QDoubleSpinBox::editingFinished, this, [&]() {
+      if(!edited(m_min, obj.min()))
+        return;
       m_dispatcher.submit<SetMin>(obj, m_min.value());
       m_dispatcher.commit();
     });
     con(m_max, &QDoubleSpinBox::editingFinished, this, [&]() {
+      if(!edited(m_max, obj.max()))
+        return;
       m_dispatcher.submit<SetMax>(obj, m_max.value());
       m_dispatcher.commit();
     });
@@ -64,6 +72,12 @@ public:
   }
 
 private:
+  //! Whether the field shows something else than `value`, which it rounds
+  static bool edited(const QDoubleSpinBox& box, double value) noexcept
+  {
+    return std::abs(box.value() - value) > 0.5 * std::pow(10., -box.decimals());
+  }
+
   OngoingCommandDispatcher& m_dispatcher;
 
   QSpinBox m_count;

@@ -15,6 +15,7 @@ public:
       QWidget* parent);
 
 private:
+  void updateDisplayedValues() override;
   void on_pointChanged(double);
   void on_editFinished();
 

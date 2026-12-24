@@ -41,6 +41,10 @@ PdWidget::PdWidget(
   m_sublay.addRow("Midi out", &m_midiOut);
 
   con(m_ledit, &QLineEdit::editingFinished, this, [&] {
+    // The field shows a script of several lines on one: its text says nothing
+    // about whether it was edited
+    if(!m_ledit.isModified())
+      return;
     CommandDispatcher<> cmd{context.commandStack};
     cmd.submit<EditPdPath>(proc, m_ledit.text(), context);
   });

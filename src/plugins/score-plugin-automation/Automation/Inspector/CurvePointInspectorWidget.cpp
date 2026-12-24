@@ -19,15 +19,30 @@
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
+#include <score/tools/Bind.hpp>
 #include <score/widgets/SignalUtils.hpp>
 #include <score/widgets/TextLabel.hpp>
 
 #include <QLabel>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <cmath>
 #include <list>
+
+namespace
+{
+//! Leaves the text alone while the value it stands for is being typed
+void showValue(QDoubleSpinBox& box, double value)
+{
+  if(std::abs(box.value() - value) <= 0.5 * std::pow(10., -box.decimals()))
+    return;
+  const QSignalBlocker block{box};
+  box.setValue(value);
+}
+}
 
 namespace Curve
 {
@@ -55,11 +70,26 @@ PointInspectorWidget::PointInspectorWidget(
   m_XBox->setValue(model.pos().x() * m_xFactor);
   m_XBox->setEnabled(false);
 
+  con(model, &Curve::PointModel::posChanged, this, [this] { updateDisplayedValues(); });
+  con(*process_base, &Process::ProcessModel::durationChanged, this,
+      [this](const TimeVal& t) {
+    m_xFactor = t.msec();
+    m_XBox->setRange(0., m_xFactor);
+    m_XBox->setSingleStep(m_xFactor / 100);
+    updateDisplayedValues();
+  });
+
   m_XBox->setSingleStep(m_xFactor / 100);
 
   m_layout->addRow("Time (ms)", m_XBox);
 }
 
+void PointInspectorWidget::updateDisplayedValues()
+{
+  if(!m_model)
+    return;
+  showValue(*m_XBox, m_model->pos().x() * m_xFactor);
+}
 }
 namespace Automation
 {
@@ -69,8 +99,9 @@ PointInspectorWidget::PointInspectorWidget(
     , m_moveState{new Curve::StateBase{}}
     , m_moveX{*qobject_cast<Curve::Model*>(model.parent()), nullptr, doc.commandStack}
     , m_dispatcher{doc.dispatcher}
+    , m_automation{
+          *safe_cast<Automation::ProcessModel*>(model.parent()->parent())}
 {
-  ;
   ((QObject*)m_moveState)->setParent(this);
   m_moveX.setCurveState(m_moveState);
   // connect(
@@ -82,18 +113,14 @@ PointInspectorWidget::PointInspectorWidget(
       m_XBox, &QSpinBox::editingFinished, this, &PointInspectorWidget::on_editXFinished);
 
   // y  box
-  auto cm = safe_cast<Curve::Model*>(model.parent());
-  auto automModel_base = safe_cast<Automation::ProcessModel*>(cm->parent());
-
-  auto& automModel = *automModel_base;
   m_XBox->setEnabled(true);
-  m_Ymin = automModel.min();
-  m_yFactor = automModel.max() - m_Ymin;
   m_YBox = new QDoubleSpinBox{};
-  m_YBox->setRange(automModel.min(), automModel.max());
-  m_YBox->setSingleStep(m_yFactor / 100);
-  m_YBox->setValue(model.pos().y() * m_yFactor + m_Ymin);
   m_YBox->setDecimals(4); // NOTE : settings ?
+  updateDisplayedValues();
+  con(m_automation, &Automation::ProcessModel::minChanged, this,
+      [this] { updateDisplayedValues(); });
+  con(m_automation, &Automation::ProcessModel::maxChanged, this,
+      [this] { updateDisplayedValues(); });
 
   connect(
       m_YBox, SignalUtils::QDoubleSpinBox_valueChanged_double(), this,
@@ -117,6 +144,22 @@ PointInspectorWidget::PointInspectorWidget(
 
         vec.push_back(widgP);
     */
+}
+
+void PointInspectorWidget::updateDisplayedValues()
+{
+  Curve::PointInspectorWidget::updateDisplayedValues();
+  if(!m_model)
+    return;
+  m_Ymin = m_automation.min();
+  m_yFactor = m_automation.max() - m_Ymin;
+  if(m_YBox->minimum() != m_automation.min() || m_YBox->maximum() != m_automation.max())
+  {
+    const QSignalBlocker block{m_YBox};
+    m_YBox->setRange(m_automation.min(), m_automation.max());
+    m_YBox->setSingleStep(m_yFactor / 100);
+  }
+  showValue(*m_YBox, m_model->pos().y() * m_yFactor + m_Ymin);
 }
 
 void PointInspectorWidget::on_pointXChanged(double d)
@@ -183,6 +226,8 @@ void PointInspectorWidget::on_editXFinished()
       return simpleMove();
     }
   }
+  // Past another point: the point stays where it is
+  updateDisplayedValues();
   return;
 
   m_model = nullptr;

@@ -138,8 +138,13 @@ MetadataWidget::MetadataWidget(
     m_metadataLayout.addWidget(m_palette_widget);
   }
 
-  con(m_nameLine, &QLineEdit::editingFinished,
-      [this]() { scriptingNameChanged(m_nameLine.text()); });
+  con(m_nameLine, &QLineEdit::editingFinished, this, [this] {
+    // An object always has a name: it keeps its own
+    if(m_nameLine.text().isEmpty())
+      m_nameLine.setText(m_metadata.getName());
+    else
+      scriptingNameChanged(m_nameLine.text());
+  });
 
   con(m_labelLine, &QLineEdit::editingFinished,
       [this]() { labelChanged(m_labelLine.text()); });
