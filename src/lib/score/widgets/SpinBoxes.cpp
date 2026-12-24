@@ -599,7 +599,8 @@ void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
   le->setGeometry(this->rect());
   le->setParent(this);
   le->show();
-  switch(globalTimeMode)
+  const auto mode = globalTimeMode;
+  switch(mode)
   {
     case Bars:
       le->setText(BarSpinBox{*this}.text());
@@ -613,10 +614,17 @@ void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
   }
   le->setAlignment(Qt::AlignRight);
   le->selectAll();
+  le->setFocus(Qt::MouseFocusReason);
 
-  connect(le, &QLineEdit::editingFinished, this, [this, le] {
+  connect(
+      le, &QLineEdit::editingFinished, this, [this, le, mode, shown = le->text()] {
+    le->deleteLater();
+    // Left as it was, the text would replace the time with a rounded one
+    if(le->text() == shown)
+      return;
+
     std::optional<int64_t> flicks;
-    switch(globalTimeMode)
+    switch(mode)
     {
       case Bars:
         flicks = BarSpinBox{*this}.parseText(le->text());
@@ -638,7 +646,6 @@ void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
       timeChanged({this->m_flicks});
       editingFinished();
     }
-    le->deleteLater();
   });
 
   event->accept();
