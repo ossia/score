@@ -6,6 +6,7 @@
 
 #include <State/Address.hpp>
 
+#include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
@@ -29,7 +30,9 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/widgets/QGraphicsCheckBox.hpp>
 #include <score/graphics/widgets/QGraphicsLineEdit.hpp>
+#include <score/graphics/widgets/QGraphicsSpinbox.hpp>
 #include <score/graphics/widgets/QGraphicsTextButton.hpp>
+#include <score/graphics/widgets/Stepper.hpp>
 
 #include <core/command/CommandStack.hpp>
 
@@ -37,6 +40,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFontMetricsF>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QJsonArray>
@@ -51,6 +55,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
+#include <memory>
 #include <vector>
 
 namespace
@@ -300,6 +305,30 @@ TEST_CASE("an LV2 plug-in's writable parameters are controls", "[integration][lv
     CHECK(control(fx, "Custom").valueSuffix() == " furlong");
     CHECK(amount.valueSuffix() == "%");
     CHECK(file.valueSuffix().isEmpty());
+    // A spin box shows it too, in the inspector as in the node
+    {
+      QWidget parent;
+      auto* box = WidgetFactory::IntSpinBox::make_widget(
+          secret, doc->context(), &parent, &parent);
+      CHECK(box->suffix() == " Hz");
+      std::unique_ptr<QGraphicsItem> node{WidgetFactory::IntSpinBox::make_item(
+          secret, secret, doc->context(), nullptr, &parent)};
+      const std::unique_ptr<QGraphicsItem> plain{
+          new score::QGraphicsIntSpinbox{nullptr}};
+      CHECK(node->boundingRect().width() > plain->boundingRect().width());
+      // On one line with the longest number, next to the margins and the stepper
+      const QFontMetricsF metrics{score::Skin::instance().Medium8Pt};
+      CHECK(
+          node->boundingRect().width() - 4. - score::Stepper::width
+          >= metrics.horizontalAdvance("2147483647 Hz"));
+      score::QGraphicsSpinbox real{nullptr};
+      const QGraphicsItem& real_item = real;
+      real.setRange(0., 48000., 0.);
+      CHECK(real_item.boundingRect().width() == plain->boundingRect().width());
+      real.setSuffix(" Hz");
+      CHECK(
+          real_item.boundingRect().width() - 4. >= metrics.horizontalAdvance("48000 Hz"));
+    }
 
     control<Process::ImpulseButton>(fx, "Fire");
 

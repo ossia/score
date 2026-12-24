@@ -536,6 +536,7 @@ struct IntSpinBox
       T& inlet, const score::DocumentContext& ctx, QWidget* parent, QObject* context)
   {
     auto sl = new QSpinBox{parent};
+    initWidgetProperties(inlet, *sl);
     bindIntDomain(inlet, inlet, *sl);
     sl->setValue(ossia::convert<int>(inlet.value()));
     sl->setContentsMargins(0, 0, 0, 0);
@@ -605,6 +606,7 @@ struct FloatSpinBox
       T& inlet, const score::DocumentContext& ctx, QWidget* parent, QObject* context)
   {
     auto sl = new QDoubleSpinBox{parent};
+    initWidgetProperties(inlet, *sl);
     bindFloatDomain(inlet, inlet, *sl);
     sl->setValue(ossia::convert<float>(inlet.value()));
     sl->setContentsMargins(0, 0, 0, 0);

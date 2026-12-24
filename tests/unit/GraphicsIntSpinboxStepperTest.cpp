@@ -9,6 +9,7 @@
 
 #include <score_test/App.hpp>
 
+#include <QFontMetricsF>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QImage>
@@ -70,6 +71,62 @@ QColor upperHalfBackground(QGraphicsItem& item)
   const auto img = render(item);
   return img.pixelColor(QPoint(int(strip.left()) + 1, int(strip.top()) + 2));
 }
+}
+
+namespace
+{
+// Whether something is drawn in the text's colour in these columns
+bool drawnBetween(const QImage& img, int left, int right)
+{
+  const QColor text = score::Skin::instance().Base4.main.brush.color();
+  for(int y = 0; y < img.height(); y++)
+    for(int x = left; x < right; x++)
+      if(const QColor c = img.pixelColor(x, y);
+         std::abs(c.red() - text.red()) + std::abs(c.green() - text.green())
+             + std::abs(c.blue() - text.blue())
+         < 60)
+        return true;
+  return false;
+}
+
+// The value stays as it was, the unit is in the width the box takes for it
+template <typename Box>
+void checkSuffix(double value, double strip)
+{
+  Box plain{nullptr}, box{nullptr};
+  for(auto* b : {&plain, &box})
+  {
+    b->setRange(0., 1000., 0.);
+    b->setValue(value);
+  }
+  const QGraphicsItem& item = box;
+  const QRectF before = item.boundingRect();
+  box.setSuffix(" Hz");
+  const QRectF with = item.boundingRect();
+  CHECK(with.width() > before.width());
+  CHECK(with.height() == before.height());
+
+  const QFontMetricsF metrics{score::Skin::instance().Medium8Pt};
+  const int number = 2 + int(metrics.horizontalAdvance("100"));
+  const auto a = render(plain), b = render(box);
+  CHECK(a.copy(3, 3, number - 3, a.height() - 6) == b.copy(3, 3, number - 3, b.height() - 6));
+  const int end = int(with.width() - strip) - 1;
+  const int unit = 2 + int(metrics.horizontalAdvance("100 "));
+  CHECK(drawnBetween(b, unit, end));
+
+  box.setSuffix("");
+  CHECK(item.boundingRect() == before);
+  CHECK(render(box) == a);
+}
+}
+
+TEST_CASE("a spin box shows the unit of its value", "[widgets][suffix]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    checkSuffix<score::QGraphicsIntSpinbox>(
+        100., score::Stepper::stripWidth(QRectF{0., 0., 40., 20.}));
+    checkSuffix<score::QGraphicsSpinbox>(0.1, 0.);
+  });
 }
 
 TEST_CASE("the int spinbox steps by one within its range", "[widgets][stepper]")

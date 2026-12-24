@@ -10,12 +10,51 @@
 
 #include <ossia/detail/math.hpp>
 
+#include <QFontMetricsF>
+
+#include <type_traits>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::QGraphicsSpinbox);
 W_OBJECT_IMPL(score::QGraphicsIntSpinbox);
 
 namespace score
 {
+namespace
+{
+constexpr double default_width = 40.;
+
+QString withSuffix(QString number, const QString& suffix)
+{
+  if(!suffix.isEmpty())
+    number += suffix;
+  return number;
+}
+
+//! The width of a box with a suffix: what the longest number of the range and the
+//! suffix take, next to `margins`. Without one, it is the default width.
+template <typename T>
+double boxWidth(double min, double max, const QString& suffix, double margins)
+{
+  if(suffix.isEmpty())
+    return default_width;
+
+  // Past this the range is no more than "any number"
+  constexpr double longest = 100.;
+  const QFontMetricsF metrics{score::Skin::instance().Medium8Pt};
+  double number = std::max(
+      metrics.horizontalAdvance(score::toNumber(T(min))),
+      metrics.horizontalAdvance(score::toNumber(T(max))));
+  // The decimals make some longer than the bounds
+  if constexpr(std::is_floating_point_v<T>)
+    for(const double v : {-999.9, -99.9, -9.99, 9.99, 99.9, 999.9})
+      if(v > min && v < max)
+        number = std::max(number, metrics.horizontalAdvance(score::toNumber(v)));
+
+  return std::max(default_width, std::ceil(std::min(number, longest)) + margins)
+         + std::ceil(metrics.horizontalAdvance(suffix));
+}
+}
 
 QGraphicsSpinbox::QGraphicsSpinbox(QGraphicsItem* parent)
     : QGraphicsItem{parent}
@@ -56,12 +95,31 @@ void QGraphicsSpinbox::setRange(double min, double max, double init)
   this->min = min;
   this->max = max;
   this->init = init;
+  updateWidth();
   update();
 }
 
 void QGraphicsSpinbox::setNoValueChangeOnMove(bool b)
 {
   m_noValueChangeOnMove = b;
+}
+
+void QGraphicsSpinbox::updateWidth()
+{
+  const double w = boxWidth<double>(min, max, m_suffix, 4.);
+  if(w == m_rect.width())
+    return;
+  prepareGeometryChange();
+  m_rect.setWidth(w);
+}
+
+void QGraphicsSpinbox::setSuffix(const QString& s)
+{
+  if(s == m_suffix)
+    return;
+  m_suffix = s;
+  updateWidth();
+  update();
 }
 
 double QGraphicsSpinbox::value() const
@@ -109,7 +167,8 @@ void QGraphicsSpinbox::paint(
   const double val = map(m_value);
 
   DefaultGraphicsSpinboxImpl::paint(
-      *this, score::Skin::instance(), score::toNumber(val), painter, widget);
+      *this, score::Skin::instance(), withSuffix(score::toNumber(val), m_suffix), painter,
+      widget);
 }
 
 QGraphicsIntSpinbox::QGraphicsIntSpinbox(QGraphicsItem* parent)
@@ -147,12 +206,31 @@ void QGraphicsIntSpinbox::setRange(double min, double max, double init)
   this->min = min;
   this->max = max;
   this->init = init;
+  updateWidth();
   update();
 }
 
 void QGraphicsIntSpinbox::setNoValueChangeOnMove(bool b)
 {
   m_noValueChangeOnMove = b;
+}
+
+void QGraphicsIntSpinbox::updateWidth()
+{
+  const double w = boxWidth<int>(min, max, m_suffix, 4. + score::Stepper::width);
+  if(w == m_rect.width())
+    return;
+  prepareGeometryChange();
+  m_rect.setWidth(w);
+}
+
+void QGraphicsIntSpinbox::setSuffix(const QString& s)
+{
+  if(s == m_suffix)
+    return;
+  m_suffix = s;
+  updateWidth();
+  update();
 }
 
 int QGraphicsIntSpinbox::value() const
@@ -260,7 +338,8 @@ void QGraphicsIntSpinbox::paint(
   auto& skin = score::Skin::instance();
   if(!score::Stepper::visible(m_rect))
   {
-    DefaultGraphicsSpinboxImpl::paint(*this, skin, score::toNumber(val), painter, widget);
+    DefaultGraphicsSpinboxImpl::paint(
+        *this, skin, withSuffix(score::toNumber(val), m_suffix), painter, widget);
     return;
   }
 
@@ -273,7 +352,8 @@ void QGraphicsIntSpinbox::paint(
   painter->setPen(skin.Base4.main.pen1);
   painter->setFont(skin.Medium8Pt);
   const auto textrect = m_rect.adjusted(2, 3, -2 - score::Stepper::stripWidth(m_rect), -2);
-  painter->drawText(textrect, score::toNumber(val), QTextOption(Qt::AlignLeft));
+  painter->drawText(
+      textrect, withSuffix(score::toNumber(val), m_suffix), QTextOption(Qt::AlignLeft));
   painter->setRenderHint(QPainter::Antialiasing, false);
 
   score::Stepper::paint(*painter, skin, m_rect, m_stepArmed ? m_pressedStep : 0);
