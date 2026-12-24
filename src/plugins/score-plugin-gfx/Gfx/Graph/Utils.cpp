@@ -122,6 +122,22 @@ bool multiviewSupported(QRhi& rhi) noexcept
 #endif
 }
 
+bool takeOpenGLErrors(QRhi& rhi) noexcept
+{
+  bool any = false;
+#if QT_CONFIG(opengl)
+  if(rhi.backend() != QRhi::OpenGLES2 || !rhi.makeThreadLocalNativeContextCurrent())
+    return false;
+  auto* ctx = QOpenGLContext::currentContext();
+  if(!ctx)
+    return false;
+  // Bounded: a lost context reports an error for ever.
+  for(int i = 0; i < 32 && ctx->functions()->glGetError() != GL_NO_ERROR; i++)
+    any = true;
+#endif
+  return any;
+}
+
 TextureRenderTarget
 createRenderTarget(const RenderState& state, QRhiTexture* tex, int samples, bool depth, bool samplableDepth)
 {
