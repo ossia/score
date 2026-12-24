@@ -2,15 +2,15 @@
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/ProcessContext.hpp>
 
-#include <score/model/IdentifiedObjectMap.hpp>
-#include <score/model/Identifier.hpp>
-
 #include <QObject>
 #include <QPointer>
 
 #include <nano_observer.hpp>
 
 #include <score_plugin_scenario_export.h>
+
+#include <functional>
+#include <vector>
 
 class QGraphicsItem;
 namespace Process
@@ -41,12 +41,10 @@ public:
   //! Duration of the host, for the nodes' small views.
   void setParentDuration(const TimeVal& d);
 
-  template <typename F>
-  void forEach(F&& f)
-  {
-    for(Process::NodeItem& node : m_nodes)
-      f(node);
-  }
+  const std::vector<Process::NodeItem*>& nodes() const noexcept { return m_nodes; }
+
+  //! After a node is added, removed, or laid out at another size
+  std::function<void()> onGeometryChanged;
 
 private:
   void on_created(Process::ProcessModel& n);
@@ -55,6 +53,6 @@ private:
   const Process::ProcessModel& m_host;
   const Process::Context& m_context;
   QGraphicsItem* m_parent{};
-  IdContainer<Process::NodeItem, Process::ProcessModel> m_nodes;
+  std::vector<Process::NodeItem*> m_nodes;
 };
 }

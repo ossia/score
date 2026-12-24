@@ -6,6 +6,8 @@
 #include <Process/ProcessContext.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
+#include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
@@ -48,6 +50,18 @@ void CentralProcessDisplay::init()
       presenter, &Process::LayerPresenter::minimumAloneHeightChanged, presenter,
       [this] { on_visibleRectChanged(parent.view().view().visibleRect()); });
 
+  canvas = dynamic_cast<NodeCanvas*>(presenter);
+  if(canvas)
+  {
+    auto& gv = view.view();
+    // As in the node view of an interval
+    gv.autoScrollHandler = [this](QPoint delta) {
+      canvas->panBy(-QPointF{delta});
+      return true;
+    };
+    overview = new NodalOverview{*canvas, gv};
+  }
+
   // The process is the one edited here: actions and the inspector follow it.
   ctx.focusDispatcher.focus(presenter);
   score::SelectionDispatcher{ctx.selectionStack}.select(*process);
@@ -78,6 +92,9 @@ void CentralProcessDisplay::on_visibleRectChanged(const QRectF& rect)
 
 CentralProcessDisplay::~CentralProcessDisplay()
 {
+  if(canvas)
+    parent.view().view().autoScrollHandler = {};
+  delete overview.data();
   delete presenter;
   delete container;
 }

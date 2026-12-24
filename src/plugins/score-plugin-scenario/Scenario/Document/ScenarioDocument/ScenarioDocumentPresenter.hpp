@@ -48,6 +48,7 @@ class ProcessModel;
 class ScenarioDocumentModel;
 class ScenarioDocumentPresenter;
 class ScenarioDocumentView;
+class NodeCanvas;
 class TimeRulerPresenter;
 
 using CentralDisplay = ossia::slow_variant<
@@ -125,11 +126,13 @@ public:
 
   //! Whether the displayed interval shows as nodes.
   bool isNodal() const noexcept;
+  //! The nodes shown, of an interval or of a host shown alone; null else.
+  NodeCanvas* nodeCanvas() const noexcept;
   // Show the displayed interval in the timeline or as nodes: what the
   // Timeline | Nodes selector and the View menu do. Exposed for JS view
   // automation.
   void setNodalMode(bool nodal);
-  // Recenter the view (nodal mode). Exposed for JS view automation.
+  // Recenter the nodes shown, if any. Exposed for JS view automation.
   void recenter();
 
   void setAutoScroll(bool);
@@ -186,7 +189,6 @@ private:
   void showProcessDisplay();
   void leaveProcess();
   void updateSoloHeight();
-  void recenterNodal();
   void restoreZoom();
   void autoScroll();
 

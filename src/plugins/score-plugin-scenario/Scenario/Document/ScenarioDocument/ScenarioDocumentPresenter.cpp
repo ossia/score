@@ -224,20 +224,18 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
   // In the node view, the keyboard zooms and fits the nodes: the timeline's
   // minimap is not shown.
   con(view(), &ScenarioDocumentView::setLargeView, this, [this] {
-    if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
-       nodal && nodal->presenter)
-      nodal->presenter->rescale();
+    if(auto canvas = nodeCanvas())
+      canvas->rescale();
     else
       setLargeView();
   });
   con(view(), &ScenarioDocumentView::keyboardZoom, this, [this](int direction) {
-    if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
-       nodal && nodal->presenter)
+    if(auto canvas = nodeCanvas())
     {
       if(direction > 0)
-        nodal->presenter->zoomPlus();
+        canvas->zoomPlus();
       else
-        nodal->presenter->zoomMinus();
+        canvas->zoomMinus();
     }
     else
     {
@@ -585,22 +583,12 @@ void ScenarioDocumentPresenter::on_dropFinished()
   }
 }
 
-void ScenarioDocumentPresenter::recenterNodal()
-{
-  struct
-  {
-    void operator()(CentralIntervalDisplay& disp) const noexcept { }
-    void operator()(CentralNodalDisplay& disp) const noexcept { disp.recenter(); }
-    void operator()(ossia::monostate) const noexcept { }
-    void operator()(CentralProcessDisplay&) const noexcept { }
-  } vis{};
-
-  ossia::visit(vis, m_centralDisplay);
-}
-
 void ScenarioDocumentPresenter::recenter()
 {
-  recenterNodal();
+  if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay))
+    nodal->recenter();
+  else if(auto canvas = nodeCanvas())
+    canvas->recenter();
 }
 
 void ScenarioDocumentPresenter::setNodalMode(bool nodal)
@@ -774,9 +762,8 @@ void ScenarioDocumentPresenter::setupDocumentTools()
             + tr("\nZoom out of the timeline or of the nodes, whichever is shown."));
     const QKeySequence large{tr("Ctrl+0")};
     m_centerNodes = add(tr("Actual size"), QStringLiteral("actual"), [this] {
-      if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
-         nodal && nodal->presenter)
-        nodal->presenter->rescale();
+      if(auto canvas = nodeCanvas())
+        canvas->rescale();
     });
     score::setHelp(
         m_centerNodes, score::withShortcut(tr("Actual size"), large),
@@ -784,9 +771,8 @@ void ScenarioDocumentPresenter::setupDocumentTools()
             + tr("\nShow the nodes at their own size."));
     // The timeline's whole duration, or all the nodes
     auto fit = add(tr("Fit everything in view"), QStringLiteral("fit"), [this] {
-      if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
-         nodal && nodal->presenter)
-        nodal->presenter->recenter();
+      if(auto canvas = nodeCanvas())
+        canvas->recenter();
       else
         view().setLargeView();
     });
@@ -838,7 +824,7 @@ void ScenarioDocumentPresenter::updateDocumentTools()
   // A process shown alone has the tools of the timeline, or of the nodes for
   // those it hosts, or none
   const bool timeline = ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay);
-  const bool nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
+  const bool nodal = nodeCanvas();
   const unsigned shown = !score     ? score::otherViews
                          : timeline ? 1u << 0
                          : nodal || (m_displayedProcess && m_displayedProcess->asHost())
@@ -1035,6 +1021,15 @@ void ScenarioDocumentPresenter::on_visibleRectChanged(const QRectF& rect)
 
   ossia::visit(vis, this->m_centralDisplay);
   updateSoloHeight();
+}
+
+NodeCanvas* ScenarioDocumentPresenter::nodeCanvas() const noexcept
+{
+  if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay))
+    return nodal->presenter;
+  if(auto process = ossia::get_if<CentralProcessDisplay>(&m_centralDisplay))
+    return process->canvas;
+  return nullptr;
 }
 
 bool ScenarioDocumentPresenter::showsNoTimeline() const noexcept
@@ -1398,10 +1393,11 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
 
   // A node or a cable: what the library adds when a process or preset is
   // double-clicked in it, after the node or in the cable. A scenario that is
-  // selected is not one: clicking in it selects it.
-  const bool chains = ossia::any_of(selection, [](const auto& obj) {
+  // selected is not one: clicking in it selects it. Nor is the process shown
+  // alone: what is added goes in it, not after it.
+  const bool chains = ossia::any_of(selection, [this](const auto& obj) {
     auto proc = qobject_cast<const Process::ProcessModel*>(obj.data());
-    return (proc && !qobject_cast<const Scenario::ProcessModel*>(proc))
+    return (proc && proc != m_displayedProcess && !qobject_cast<const Scenario::ProcessModel*>(proc))
            || qobject_cast<const Process::Cable*>(obj.data());
   });
   if(chains && selection.size() == 1)
@@ -1436,12 +1432,11 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
     return;
   }
 
-  if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
-     nodal && nodal->presenter)
+  if(auto canvas = nodeCanvas())
   {
     auto& gv = view().view();
     const QPointF scenePos = gv.mapToScene(gv.mapFromGlobal(QCursor::pos()));
-    nodal->presenter->openProcessPicker(nodal->presenter->pastePosition(scenePos));
+    canvas->openProcessPicker(canvas->pastePosition(scenePos));
     return;
   }
 
