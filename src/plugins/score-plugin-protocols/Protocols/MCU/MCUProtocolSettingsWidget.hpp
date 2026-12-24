@@ -75,7 +75,7 @@ private:
   //! Rename the device, unless the user has named it themselves.
   void applyAutoName(const QString& name);
 
-  static QString defaultName();
+  void updateValidation();
 
   //! Name the device after the chosen description, or the port when none is
   //! chosen.
@@ -94,13 +94,15 @@ private:
 
   //! The devices on the port, as the list holds them.
   MCUSpecificSettings::MapSlot slotAt(int row) const;
-  void addChosenDevice(const QString& identity, int channel, bool level = true);
+  struct InstrumentList;
+  bool appendInstrument(const QString& identity);
+  QTreeWidgetItem* addChosenDevice(
+      const QString& identity, int channel, bool level = true);
 
-  //! The lowest channel @p identity is not already on, or -1 past sixteen.
   //! The lowest channel no chosen device is on, or -1 when all sixteen are.
   int freeChannel() const;
 
-  //! Offer "Add device" only while there is a channel left to put one on.
+  //! Offer "Add instrument" only while there is a channel left to put one on.
   void updateAddEnabled();
 
   //! Fill the preview with the tree the chosen descriptions would build.

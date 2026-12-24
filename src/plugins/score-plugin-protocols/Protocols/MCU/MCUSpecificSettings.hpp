@@ -60,6 +60,22 @@ struct MCUSpecificSettings
    * instruments at once. Each is a description of its own, on its own channel.
    */
   std::vector<MapSlot> maps;
+
+  //! Zero if each instrument has a distinct channel in the range 1–16.
+  int conflictingChannel() const noexcept
+  {
+    unsigned used{};
+    for(const auto& slot : maps)
+    {
+      if(slot.channel < 1 || slot.channel > 16)
+        return -1;
+      const unsigned mask = 1u << (slot.channel - 1);
+      if(used & mask)
+        return slot.channel;
+      used |= mask;
+    }
+    return 0;
+  }
 };
 }
 Q_DECLARE_METATYPE(Protocols::MCUSpecificSettings)

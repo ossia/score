@@ -31,6 +31,7 @@
 #include <QStyledItemDelegate>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QRadioButton>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -61,6 +62,31 @@ enum InstrumentRole
   SearchRole = Qt::UserRole + 1,
   //! A description's identity, as `<source>/<file>.midimap.json`.
   MapRole
+};
+
+const auto instrumentMimeType = QStringLiteral("application/x-ossia-midi-device-map");
+
+struct InstrumentFilter final : QSortFilterProxyModel
+{
+  using QSortFilterProxyModel::QSortFilterProxyModel;
+
+  QStringList mimeTypes() const override { return {instrumentMimeType}; }
+  Qt::DropActions supportedDragActions() const override { return Qt::CopyAction; }
+
+  QMimeData* mimeData(const QModelIndexList& indexes) const override
+  {
+    if(indexes.isEmpty())
+      return nullptr;
+
+    // Both cells of one selected row describe the same map.
+    const auto id = indexes.front().siblingAtColumn(0).data(MapRole).toString();
+    if(id.isEmpty())
+      return nullptr;
+
+    auto* data = new QMimeData;
+    data->setData(instrumentMimeType, id.toUtf8());
+    return data;
+  }
 };
 
 //! Index into the port vectors, or -1 for "(none)".
@@ -204,10 +230,41 @@ bool isListed(const QComboBox& combo, int portIdx)
 }
 }
 
+struct MCUSettingsWidget::InstrumentList final : QTreeWidget
+{
+  MCUSettingsWidget& editor;
+
+  InstrumentList(MCUSettingsWidget& owner, QWidget* parent)
+      : QTreeWidget{parent}
+      , editor{owner}
+  {
+    setDragDropMode(DropOnly);
+    setDropIndicatorShown(false);
+  }
+
+  QStringList mimeTypes() const override { return {instrumentMimeType}; }
+  Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
+
+  bool dropMimeData(
+      QTreeWidgetItem*, int, const QMimeData* data, Qt::DropAction action) override
+  {
+    if(action != Qt::CopyAction)
+      return false;
+    const auto id = QString::fromUtf8(data->data(instrumentMimeType));
+    if(!MIDIDevices::genericChannel(id) && !MIDIDevices::Database::instance().find(id))
+      return false;
+    return editor.appendInstrument(id);
+  }
+};
+
 MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     : ProtocolSettingsWidget(parent)
 {
+  connect(
+      this, &Device::ProtocolSettingsWidget::changed, this,
+      &MCUSettingsWidget::updateValidation);
   m_name = new State::AddressFragmentLineEdit{this};
+  connect(m_name, &QLineEdit::textEdited, this, [this] { m_autoName.clear(); });
   checkForChanges(m_name);
 
   m_kind = new QComboBox{this};
@@ -233,7 +290,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
 
   auto lay = new QFormLayout;
   lay->addRow(tr("Name"), m_name);
-  lay->addRow(tr("Controller"), m_kind);
+  lay->addRow(tr("Mode"), m_kind);
   lay->addRow(tr("MIDI input"), m_midiin);
   lay->addRow(tr("MIDI output"), m_midiout);
 
@@ -242,7 +299,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
   {
     auto panes = new score::MarginLess<QHBoxLayout>{m_instrumentBox};
     auto* left = new QWidget{m_instrumentBox};
-    panes->addWidget(left, 3);
+    panes->addWidget(left, 4);
 
     auto box = new score::MarginLess<QVBoxLayout>{left};
 
@@ -254,7 +311,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     m_instrumentModel = new QStandardItemModel{left};
     m_instrumentModel->setHorizontalHeaderLabels({tr("Device"), tr("Configuration")});
 
-    m_instrumentFilter = new QSortFilterProxyModel{left};
+    m_instrumentFilter = new InstrumentFilter{left};
     m_instrumentFilter->setSourceModel(m_instrumentModel);
     m_instrumentFilter->setFilterRole(SearchRole);
     m_instrumentFilter->setFilterCaseSensitivity(Qt::CaseInsensitive);
@@ -265,6 +322,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     m_instruments = new QTreeView{left};
     m_instruments->setObjectName("picker");
     m_instruments->setModel(m_instrumentFilter);
+    m_instruments->setDragDropMode(QAbstractItemView::DragOnly);
 
     // Visible: it is what the user drags to widen the name column.
     auto* header = m_instruments->header();
@@ -286,7 +344,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
      * instruments at once. Each row is one of them, with the channel it is set
      * to edited where it is read.
      */
-    m_chosen = new QTreeWidget{left};
+    m_chosen = new InstrumentList{*this, left};
     m_chosen->setObjectName("chosen");
     m_chosen->setHeaderLabels({tr("Device"), tr("Channel"), tr("Own level")});
     m_chosen->setRootIsDecorated(false);
@@ -306,9 +364,11 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     m_chosen->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     m_chosen->header()->setStretchLastSection(false);
 
-    m_add = new QPushButton{tr("Add device"), left};
+    m_add = new QPushButton{tr("Add instrument"), left};
     auto* add = m_add;
     auto* remove = new QPushButton{tr("Remove"), left};
+    remove->setObjectName("removeInstrument");
+    remove->setEnabled(false);
 
     auto* row = new QHBoxLayout;
     row->addWidget(add);
@@ -318,12 +378,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     sub->addRow(m_chosen);
     sub->addRow(QString{}, row);
 
-    connect(add, &QPushButton::clicked, this, [this] {
-      addChosenDevice(chosenMap(), 0);
-      updateAddEnabled();
-      updatePreview();
-      changed();
-    });
+    connect(add, &QPushButton::clicked, this, [this] { appendInstrument(chosenMap()); });
     connect(remove, &QPushButton::clicked, this, [this] {
       if(auto* item = m_chosen->currentItem())
       {
@@ -334,17 +389,23 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
         changed();
       }
     });
-    connect(m_chosen, &QTreeWidget::currentItemChanged, this,
-            [this](QTreeWidgetItem* item) {
+    connect(
+        m_chosen, &QTreeWidget::currentItemChanged, this,
+        [this, remove](QTreeWidgetItem* item) {
+      remove->setEnabled(item != nullptr);
       if(item)
         selectMap(item->data(0, MapRole).toString());
       updatePreview();
     });
-    connect(m_chosen, &QTreeWidget::itemChanged, this, [this] { changed(); });
+    connect(m_chosen, &QTreeWidget::itemChanged, this, [this] {
+      updateAddEnabled();
+      changed();
+    });
 
     box->addLayout(sub);
 
     m_summary = new QLabel{left};
+    m_summary->setTextFormat(Qt::PlainText);
     m_summary->setWordWrap(true);
     box->addWidget(m_summary);
   }
@@ -363,7 +424,8 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     m_preview->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_preview->setUniformRowHeights(true);
     m_preview->setFocusPolicy(Qt::NoFocus);
-    m_preview->setMinimumWidth(180);
+    m_preview->setMinimumWidth(150);
+    m_preview->hide();
     panes->addWidget(m_preview, 2);
   }
 
@@ -377,12 +439,9 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
       m_instruments->expandAll();
   });
 
-  connect(m_instruments, &QTreeView::doubleClicked, this,
-          [this](const QModelIndex& idx) {
-    addChosenDevice(idx.data(MapRole).toString(), 0);
-    updateAddEnabled();
-    updatePreview();
-    changed();
+  connect(
+      m_instruments, &QTreeView::doubleClicked, this, [this](const QModelIndex& idx) {
+    appendInstrument(idx.siblingAtColumn(0).data(MapRole).toString());
   });
 
   connect(
@@ -391,6 +450,7 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
     if(const auto live = selectedMap(); !live.isEmpty())
       m_chosenMap = live;
     refreshAutoName();
+    updateAddEnabled();
     updateDeviceMapSummary();
     updatePreview();
     changed();
@@ -453,6 +513,8 @@ MCUSettingsWidget::MCUSettingsWidget(QWidget* parent)
   setLayout(lay);
 
   updateKind();
+  updateAddEnabled();
+  updateValidation();
 }
 
 MCUSettingsWidget::~MCUSettingsWidget() { }
@@ -534,10 +596,24 @@ void MCUSettingsWidget::refreshAutoName()
   applyAutoName(nameFromPorts());
 }
 
-//! What MCUProtocolFactory::defaultSettings() calls a new device.
-QString MCUSettingsWidget::defaultName()
+void MCUSettingsWidget::updateValidation()
 {
-  return QStringLiteral("MCU");
+  const auto midi = getSettings().deviceSpecificSettings.value<MCUSpecificSettings>();
+  QString error;
+  if(midi.mode == MCUSpecificSettings::MidiDeviceMap)
+  {
+    const int conflict = midi.conflictingChannel();
+    if(conflict < 0)
+      error = tr("Choose a MIDI channel from 1 to 16.");
+    else if(conflict)
+      error = tr("MIDI channel %1 is already in use. Choose a different channel.")
+                  .arg(conflict);
+    else if(midi.input_handle.empty() && midi.output_handle.empty())
+      error = tr("Select a MIDI input, a MIDI output, or both.");
+    else if(midi.maps.empty())
+      error = tr("Choose an instrument or a generic MIDI channel.");
+  }
+  setValidationError(error);
 }
 
 QString MCUSettingsWidget::nameFromPorts() const
@@ -564,12 +640,7 @@ void MCUSettingsWidget::applyAutoName(const QString& name)
   if(name.isEmpty())
     return;
 
-  // The name the factory fills in is a placeholder, not a choice: without this
-  // the device would keep it forever, since it is neither empty nor ours.
-  const auto current = m_name->text();
-  const bool userNamed
-      = !current.isEmpty() && current != m_autoName && current != defaultName();
-  if(userNamed)
+  if(!m_name->text().isEmpty() && m_name->text() != m_autoName)
     return;
 
   m_autoName = name;
@@ -593,18 +664,21 @@ void MCUSettingsWidget::populateDeviceMaps()
   m_instrumentModel->setHorizontalHeaderLabels({tr("Device"), tr("Configuration")});
 
   // clear() takes the columns and their widths with it.
-  m_instruments->header()->resizeSection(0, 320);
+  m_instruments->header()->resizeSection(
+      0, m_instruments->fontMetrics().horizontalAdvance(QLatin1Char('M')) * 20);
 
   const auto& devices = MIDIDevices::Database::instance().devices();
 
   // One spelling per brand: the one most of its documents use.
   QHash<QString, QHash<QString, int>> spellings;
+  spellings.reserve(devices.size());
   for(const auto& entry : devices)
     if(const auto brand = QString::fromStdString(entry.header.manufacturer);
        !brand.isEmpty())
       spellings[brandKey(brand)][brand]++;
 
   QHash<QString, QString> shown;
+  shown.reserve(spellings.size());
   for(auto brand = spellings.cbegin(); brand != spellings.cend(); ++brand)
   {
     QString best;
@@ -629,21 +703,28 @@ void MCUSettingsWidget::populateDeviceMaps()
     generic->setSelectable(false);
     m_instrumentModel->appendRow(generic);
 
-    const auto add = [&](const char* identity, const QString& detail) {
+    const auto add = [&](const char* identity, const QString& detail, const QString& explanation) {
       const auto id = QString::fromLatin1(identity);
       auto* item = new QStandardItem{genericLabel(id)};
       item->setData(
           QString{generic->text() + " " + item->text() + " " + detail}, SearchRole);
       item->setData(id, MapRole);
-      generic->appendRow({item, new QStandardItem{detail}});
+      auto* configuration = new QStandardItem{detail};
+      item->setToolTip(explanation);
+      configuration->setToolTip(explanation);
+      item->setData(QString{item->data(SearchRole).toString() + " " + explanation}, SearchRole);
+      generic->appendRow({item, configuration});
     };
 
-    add(MIDIDevices::genericChannelId, tr("on, off, control, program, pitchbend"));
+    add(MIDIDevices::genericChannelId, tr("By message type"),
+        tr("Note on/off, control change, program change and pitch bend"));
     add(MIDIDevices::genericExpandedChannelId,
-        tr("... and one node per note, control and program"));
+        tr("Per note, CC and program"),
+        tr("MIDI channel with a separate node for each note, control and program"));
   }
 
   QHash<QString, QStandardItem*> groups;
+  groups.reserve(shown.size());
 
   // Already sorted by manufacturer, then model, then preset.
   for(const auto& entry : devices)
@@ -682,7 +763,10 @@ void MCUSettingsWidget::populateDeviceMaps()
     if(detail.isEmpty())
       detail = QFileInfo{entry.file}.fileName();
     detail.remove(QLatin1String{".midimap.json"});
-    groupItem->appendRow({item, new QStandardItem{detail}});
+    auto* configuration = new QStandardItem{detail};
+    item->setToolTip(item->text());
+    configuration->setToolTip(detail);
+    groupItem->appendRow({item, configuration});
   }
 }
 
@@ -712,22 +796,34 @@ MCUSpecificSettings::MapSlot MCUSettingsWidget::slotAt(int row) const
 }
 
 
-void MCUSettingsWidget::addChosenDevice(
+bool MCUSettingsWidget::appendInstrument(const QString& identity)
+{
+  auto* item = addChosenDevice(identity, 0);
+  if(!item)
+    return false;
+  m_chosen->scrollToItem(item);
+  updateAddEnabled();
+  updatePreview();
+  changed();
+  return true;
+}
+
+QTreeWidgetItem* MCUSettingsWidget::addChosenDevice(
     const QString& identity, int channel, bool level)
 {
   if(identity.isEmpty())
-    return;
+    return nullptr;
 
   // Repeating a description is a rack of identical modules; repeating a
   // channel would be two subtrees listening to the same messages, whether or
   // not they are the same description.
   channel = channel < 1 ? freeChannel() : std::clamp(channel, 1, 16);
   if(channel < 1)
-    return;
+    return nullptr;
 
   for(int i = 0; i < m_chosen->topLevelItemCount(); i++)
     if(slotAt(i).channel == channel)
-      return;
+      return nullptr;
 
   auto name = genericLabel(identity);
   if(name.isEmpty())
@@ -739,11 +835,13 @@ void MCUSettingsWidget::addChosenDevice(
 
   auto* item = new QTreeWidgetItem{m_chosen, {name, QString::number(channel)}};
   item->setData(0, MapRole, identity);
-  item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+  item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEditable);
+  item->setToolTip(1, tr("Double-click or press F2 to change the MIDI channel."));
   item->setCheckState(2, level ? Qt::Checked : Qt::Unchecked);
   item->setToolTip(
       2, tr("Group this device's controls under its name."));
   m_listEmptied = false;
+  return item;
 }
 
 /**
@@ -757,7 +855,8 @@ void MCUSettingsWidget::updateAddEnabled()
     return;
 
   const bool room = freeChannel() >= 1;
-  m_add->setEnabled(room);
+  m_chosen->setAcceptDrops(room);
+  m_add->setEnabled(room && !selectedMap().isEmpty());
   m_add->setToolTip(
       room ? QString{}
            : tr("All sixteen channels of this port already carry a device."));
@@ -784,7 +883,7 @@ QString MCUSettingsWidget::genericLabel(const QString& identity) const
   const auto expanded = MIDIDevices::genericChannel(identity);
   if(!expanded)
     return {};
-  return *expanded ? tr("MIDI channel, every note and control") : tr("MIDI channel");
+  return *expanded ? tr("MIDI channel (expanded)") : tr("MIDI channel");
 }
 
 QString MCUSettingsWidget::chosenMap() const
@@ -835,6 +934,7 @@ void MCUSettingsWidget::selectMap(const QString& identity)
 void MCUSettingsWidget::updatePreview()
 {
   m_preview->clear();
+  m_preview->setVisible(!chosenMap().isEmpty());
 
   // One description, starting at its groups: the level naming the device is
   // what the tree adds around it, and would be the same word on every row.
@@ -948,8 +1048,8 @@ void MCUSettingsWidget::updateDeviceMapSummary()
   {
     if(db.devices().empty())
       m_summary->setText(
-          tr("No device map found. Install \"MIDI device maps\" in the package "
-             "manager."));
+          tr("Generic MIDI channels are available. Install MIDI device maps in the "
+             "Package Manager for named instruments and controllers."));
     else
       m_summary->clear();
     return;
@@ -1093,6 +1193,7 @@ Device::DeviceSettings MCUSettingsWidget::getSettings() const
   if(m_chosen->topLevelItemCount() > 0)
   {
     midi.maps.clear();
+    midi.maps.reserve(m_chosen->topLevelItemCount());
     for(int i = 0; i < m_chosen->topLevelItemCount(); i++)
       midi.maps.push_back(slotAt(i));
   }
@@ -1127,6 +1228,12 @@ void MCUSettingsWidget::setSettings(const Device::DeviceSettings& settings)
     ossia::net::sanitize_device_name(pretty_name);
   }
 
+  // Only a new, empty configuration has a placeholder name. A saved name,
+  // even one spelled like the placeholder, belongs to the document.
+  m_autoName = s.input_handle.empty() && s.output_handle.empty() && s.maps.empty()
+                       && pretty_name == QStringLiteral("Controller")
+                   ? pretty_name
+                   : QString{};
   m_name->setText(pretty_name);
 
   if(const int idx = m_kind->findData(int(s.mode)); idx >= 0)
@@ -1156,5 +1263,6 @@ void MCUSettingsWidget::setSettings(const Device::DeviceSettings& settings)
 
   updateDeviceMapSummary();
   updatePreview();
+  updateValidation();
 }
 }
