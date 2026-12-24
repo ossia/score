@@ -1674,6 +1674,11 @@ void DirectVideoNodeRenderer::runInitialPasses(
 
 QRhiTexture* DirectVideoNodeRenderer::textureForOutput(const Port& output)
 {
+  return outputGrabbedBySink(output) ? m_ownTexture.texture() : nullptr;
+}
+
+QRhiTexture* DirectVideoNodeRenderer::ownTextureForOutput(const Port& output)
+{
   return m_ownTexture.texture();
 }
 

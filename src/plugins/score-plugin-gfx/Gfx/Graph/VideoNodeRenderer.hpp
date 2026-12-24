@@ -126,13 +126,18 @@ inline bool videoDecoderNeedsRebuild(
  *
  * A video renderer otherwise only ever draws its conversion into its
  * consumers' render targets, which an input sampling the producer's texture
- * (STATIC, see outputGrabbedBySink) does not have. Sized like the frame, RGBA8
- * for SDR output and RGBA16F for the HDR and linear ones.
+ * (STATIC, a capture: see ownTextureWanted) does not have. Sized like the
+ * frame, RGBA8 for SDR output of 8-bit frames, float for the HDR and linear
+ * outputs and for deeper samples.
  */
 class VideoOwnTexture
 {
 public:
-  QRhiTexture* texture() const noexcept { return m_rt.texture; }
+  //! Null until a frame was drawn into it: it holds undefined pixels before.
+  QRhiTexture* texture() const noexcept
+  {
+    return m_renderedFrame >= 0 ? m_rt.texture : nullptr;
+  }
 
   //! (Re)allocates the target and pipeline when `output` has such an input,
   //! frees them when it no longer has, and uploads `material`.
@@ -186,6 +191,8 @@ public:
       RenderList&, QRhiCommandBuffer& commands, QRhiResourceUpdateBatch*& res,
       Edge& edge) override;
   QRhiTexture* textureForOutput(const Port& output) override;
+  QRhiTexture* ownTextureForOutput(const Port& output) override;
+  std::optional<int64_t> ownTextureFrame(const Port& output) const noexcept override;
   void release(RenderList& r) override;
 
   void initState(RenderList& renderer, QRhiResourceUpdateBatch& res) override;

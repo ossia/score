@@ -278,12 +278,60 @@ int32_t GfxContext::add_preview(
   return id;
 }
 
+int32_t GfxContext::add_capture(
+    port_index producer, std::shared_ptr<QRhiReadbackResult> readback)
+{
+  OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);
+  const int32_t id = m_nextPreview++;
+  Preview p;
+  p.producer = producer;
+  p.readback = readback;
+  p.tap = std::make_shared<score::gfx::PreviewTap>();
+  p.tap->native = true;
+  p.tap->wanted = false;
+  p.tap->readback = std::move(readback);
+  m_previews.emplace(id, std::move(p));
+  updatePreviews();
+  return id;
+}
+
+score::gfx::CaptureProblem GfxContext::capture_problem(int32_t id) const noexcept
+{
+  auto it = m_previews.find(id);
+  if(it == m_previews.end())
+    return score::gfx::CaptureProblem::NoProducer;
+  const auto& p = it->second;
+  if(p.problem != score::gfx::CaptureProblem::None)
+    return p.problem;
+  return p.tap->problem.load(std::memory_order_relaxed);
+}
+
+std::optional<int64_t> GfxContext::capture_producer_frames(int32_t id) const noexcept
+{
+  auto it = m_previews.find(id);
+  if(it == m_previews.end())
+    return std::nullopt;
+  const int64_t n = it->second.tap->producerFrames.load(std::memory_order_relaxed);
+  return n >= 0 ? std::optional{n} : std::nullopt;
+}
+
 void GfxContext::set_preview_producer(int32_t id, port_index producer)
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);
   if(auto it = m_previews.find(id); it != m_previews.end() && it->second.producer != producer)
   {
-    it->second.producer = producer;
+    // Another tap: what the previous producer was asked for, or still reads
+    // back, is not a frame of this one
+    auto& p = it->second;
+    auto tap = std::make_shared<score::gfx::PreviewTap>();
+    tap->native = p.tap->native;
+    tap->wanted = !tap->native;
+    tap->readback = p.readback;
+    if(auto n = nodes.find(p.tappedNode); n != nodes.end())
+      std::erase(n->second->previewTaps, p.tap);
+    p.tappedNode = -1;
+    p.tap = std::move(tap);
+    p.producer = producer;
     updatePreviews();
   }
 }
@@ -299,7 +347,7 @@ void GfxContext::set_preview_size(int32_t id, QSize size)
     auto& p = it->second;
     p.size = size;
     p.tap->size = size;
-    if(p.hubInput >= 0 && m_previewHub)
+    if(p.hubInput >= 0 && m_previewHub && !p.tap->native)
       m_previewHub->setInputSize(p.hubInput, size);
     if(p.fallback)
       p.fallback->setSize(size);
@@ -360,10 +408,11 @@ bool GfxContext::joinPreviewHub(Preview& p)
   }
   if(p.hubInput < 0)
   {
-    p.hubInput = m_previewHub->acquireInput();
+    p.hubInput = m_previewHub->acquireInput(p.tap->native);
     if(p.hubInput < 0)
       return false;
-    m_previewHub->setInputSize(p.hubInput, p.size);
+    if(!p.tap->native)
+      m_previewHub->setInputSize(p.hubInput, p.size);
   }
   if(p.hubProducer != p.producer)
   {
@@ -464,22 +513,27 @@ void GfxContext::updatePreviews()
       }
       // Another producer: the hub may read this one
       p.tap->readable = true;
+      p.tap->problem = score::gfx::CaptureProblem::None;
       p.hubUnreadable = false;
     }
     p.tap->port = p.producer.port;
     p.tap->size = p.size;
+    p.problem = {};
 
-    if(!node || p.producer.port < 0)
+    if(!node || p.producer.port < 0 || p.producer.port >= int(node->output.size()))
     {
       p.tap->active = false;
       leavePreviewHub(p);
       stopPreviewFallback(p);
+      if(p.tap->native)
+        p.problem = score::gfx::CaptureProblem::NoProducer;
       continue;
     }
 
     // An output of the patch that renders the producer, can read the port and
     // keeps rendering: the same list RenderList::renderPreviewTaps reads from
-    const auto* host = score::gfx::RenderList::previewHost(*node, p.producer.port);
+    const auto* host
+        = score::gfx::RenderList::previewHost(*node, p.producer.port, p.tap->native);
     const bool tapped = host && !host->output.preview;
     bool renderedLive = tapped;
     if(!renderedLive)
@@ -500,6 +554,23 @@ void GfxContext::updatePreviews()
       p.tap->active = true;
       leavePreviewHub(p);
       stopPreviewFallback(p);
+    }
+    else if(p.tap->native)
+    {
+      // Read where its own texture is: on the hub when nothing else renders
+      // it, else by the output that renders it once the producer publishes
+      // one there (ownTextureWanted)
+      stopPreviewFallback(p);
+      if(!renderedLive && joinPreviewHub(p))
+        p.tap->active = true;
+      else
+      {
+        p.tap->active = false;
+        leavePreviewHub(p);
+        if(!renderedLive)
+          p.problem = m_previewHub ? score::gfx::CaptureProblem::NoFreeInput
+                                   : score::gfx::CaptureProblem::NoPreviewOutput;
+      }
     }
     else if(!renderedLive && !p.hubUnreadable && joinPreviewHub(p))
     {
@@ -1397,6 +1468,13 @@ void GfxContext::updateGraph()
 
   run_commands();
 
+  // A producer registered by now: its captures would say until the next update
+  // that no node renders it
+  if(ossia::any_of(m_previews, [](const auto& p) {
+       return p.second.problem == score::gfx::CaptureProblem::NoProducer;
+     }))
+    updatePreviews();
+
   update_inputs();
 
   // A full rebuild ran in run_commands with no edge change pending: it used
@@ -1601,9 +1679,11 @@ void GfxContext::renderFrames(int frames)
       m_stepFrame++;
     }
 
-    // Each frame of a step is read back: the previews show the last one
+    // Each frame of a step is read back: the previews show the last one. A
+    // capture is only read back when asked.
     for(auto& [id, p] : m_previews)
-      p.tap->wanted.store(true, std::memory_order_relaxed);
+      if(!p.tap->native)
+        p.tap->wanted.store(true, std::memory_order_relaxed);
 
     for(auto output : m_graph->outputs())
     {

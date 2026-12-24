@@ -41,6 +41,7 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT SimpleRenderedISFNode : score::gfx::NodeRend
 
   QRhiGraphicsPipeline::CompareOp depthCompare() const noexcept override;
   bool followsRenderSize() const noexcept override;
+  bool ownTextureFollowsRenderSize(const Port& output) const noexcept override;
 
 private:
   void initPass(

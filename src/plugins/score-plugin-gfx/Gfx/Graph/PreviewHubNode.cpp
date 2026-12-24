@@ -1,6 +1,7 @@
 #include "PreviewHubNode.hpp"
 
 #include <Gfx/Graph/NodeRenderer.hpp>
+#include <Gfx/Graph/PreviewTap.hpp>
 #include <Gfx/Graph/RenderState.hpp>
 #include <Gfx/Graph/Utils.hpp>
 #include <Gfx/Settings/Model.hpp>
@@ -64,10 +65,12 @@ private:
 }
 
 PreviewHubNode::PreviewHubNode()
-    : m_sizes(max_inputs)
+    : m_sizes(max_inputs + capture_inputs)
 {
   for(int i = 0; i < max_inputs; i++)
     input.push_back(new Port{this, {}, Types::Image, {}});
+  for(int i = 0; i < capture_inputs; i++)
+    input.push_back(new Port{this, {}, Types::Image, Flag::GrabsFromSource});
   m_conf = {.manualRenderingRate = 1000. / Gfx::Settings::renderRateForCurrentApplication()};
   previewHub = true;
 }
@@ -77,9 +80,11 @@ PreviewHubNode::~PreviewHubNode()
   destroyOutput();
 }
 
-int PreviewHubNode::acquireInput()
+int PreviewHubNode::acquireInput(bool capture)
 {
-  for(int k = 0; k < max_inputs; k++)
+  const int first = capture ? max_inputs : 0;
+  const int last = capture ? max_inputs + capture_inputs : max_inputs;
+  for(int k = first; k < last; k++)
     if(m_sizes[k].isEmpty())
     {
       // Taken from now on; the preview gives the size it wants next
@@ -92,7 +97,7 @@ int PreviewHubNode::acquireInput()
 
 void PreviewHubNode::releaseInput(int k)
 {
-  if(k >= 0 && k < max_inputs && !m_sizes[k].isEmpty())
+  if(k >= 0 && k < (int)m_sizes.size() && !m_sizes[k].isEmpty())
   {
     m_sizes[k] = {};
     inputsChanged();
@@ -144,12 +149,30 @@ QSize PreviewHubNode::renderSize() const noexcept
   return sz;
 }
 
+bool PreviewHubNode::imageWanted(const RenderList& list) const noexcept
+{
+  for(int k = 0; k < max_inputs; k++)
+    if(!m_sizes[k].isEmpty())
+      return true;
+  bool any = false;
+  for(const auto* n : list.nodes)
+    for(const auto& t : n->previewTaps)
+    {
+      if(!t->native || t->frames == 0 || t->wanted.load() || t->pending.load() != 0)
+        return true;
+      any = true;
+    }
+  return !any;
+}
+
 void PreviewHubNode::render()
 {
   if(m_deviceLost)
     return;
   auto renderer = m_renderer.lock();
   if(!renderer || !m_renderState || renderer->renderers.size() <= 1)
+    return;
+  if(!imageWanted(*renderer))
     return;
   auto& rhi = *m_renderState->rhi;
   OffscreenFrame frame{rhi};

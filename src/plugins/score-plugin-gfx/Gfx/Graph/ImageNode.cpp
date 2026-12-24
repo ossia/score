@@ -417,6 +417,13 @@ private:
     return m_samplers[0].texture;
   }
 
+  QRhiTexture* ownTextureForOutput(const Port&) override
+  {
+    if(m_samplers.empty() || m_textures.empty())
+      return nullptr;
+    return m_samplers[0].texture;
+  }
+
   void initState(RenderList& renderer, QRhiResourceUpdateBatch& res) override
   {
     auto& n = static_cast<const ImagesNode&>(this->node);

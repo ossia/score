@@ -68,6 +68,7 @@ public:
       RenderList&, QRhiCommandBuffer& commands, QRhiResourceUpdateBatch*& res,
       Edge& edge) override;
   QRhiTexture* textureForOutput(const Port& output) override;
+  QRhiTexture* ownTextureForOutput(const Port& output) override;
   void release(RenderList& r) override;
 
   void initState(RenderList& renderer, QRhiResourceUpdateBatch& res) override;

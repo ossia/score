@@ -1415,6 +1415,16 @@ score_add_gfx_process_test(preview_output_rebuild GfxPreviewOutputRebuild.cpp)
 # A preview reads back where an output of the patch renders its outlet, else
 # on the shared output of the previews.
 score_add_gfx_process_test(preview_hub GfxPreviewHub.cpp)
+score_add_gfx_process_test(texture_capture GfxTextureCapture.cpp)
+
+# A capture leaves what the cabled inputs of its producer read alone, waits for
+# the first frame of a camera, and reads depth.
+if(TARGET score_plugin_avnd AND TARGET score_plugin_media)
+  score_add_gfx_plugin_test(capture_live_patch
+    SOURCES GfxCaptureLivePatch.cpp
+    PLUGINS score_plugin_avnd score_plugin_media score_plugin_library score_lib_device
+    LIBS avutil)
+endif()
 
 # Inserting a node into a running graph keeps the state of the nodes already
 # rendering (persistent passes, persistent storage buffers).

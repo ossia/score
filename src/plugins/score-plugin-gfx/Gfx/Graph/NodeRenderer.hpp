@@ -1,6 +1,9 @@
 #pragma once
 #include <Gfx/Graph/Node.hpp>
 
+#include <cstdint>
+#include <optional>
+
 namespace score::gfx
 {
 
@@ -25,6 +28,20 @@ public:
   //! node produces a texture directly rather than rendering into a
   //! downstream-provided render target.
   virtual QRhiTexture* textureForOutput(const Port& output);
+
+  //! The texture holding what the port produces at the producer's own size,
+  //! for who asks for it with ownTextureWanted(): textureForOutput, or one it
+  //! does not hand out there because the cabled inputs would read it instead
+  //! of their render target. Null while there is none, or nothing in it yet.
+  virtual QRhiTexture* ownTextureForOutput(const Port& output);
+
+  //! Whether that texture has the size of the output its render list draws to,
+  //! rather than one of the node's own.
+  virtual bool ownTextureFollowsRenderSize(const Port& output) const noexcept;
+
+  //! How many frames the node had received from its source, a camera, when that
+  //! texture was drawn. Nothing when it has no source to count them of.
+  virtual std::optional<int64_t> ownTextureFrame(const Port& output) const noexcept;
 
   //! Updates the sampler texture for an input port.
   //! Called when the upstream texture may have changed (edge add, RT recreation).

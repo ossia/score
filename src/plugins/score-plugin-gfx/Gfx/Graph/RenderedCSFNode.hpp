@@ -64,6 +64,7 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RenderedCSFNode : score::gfx::NodeRenderer
   addInputEdge(RenderList& renderer, Edge& edge, QRhiResourceUpdateBatch& res) override;
   void removeInputEdge(RenderList& renderer, Edge& edge) override;
   bool followsRenderSize() const noexcept override;
+  bool ownTextureFollowsRenderSize(const Port& output) const noexcept override;
 
   void runInitialPasses(
       RenderList&, QRhiCommandBuffer& commands, QRhiResourceUpdateBatch*& res,
