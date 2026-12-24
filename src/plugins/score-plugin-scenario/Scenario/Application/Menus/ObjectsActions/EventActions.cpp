@@ -245,6 +245,9 @@ void EventActions::removeCondition()
 void EventActions::removeTriggerFromTimeSync()
 {
   auto si = focusedScenarioInterface(m_parent->currentDocument()->context());
+  if(!si)
+    return;
+
   auto selectedTimeSyncs = selectedElements(si->getTimeSyncs());
   if(selectedTimeSyncs.empty())
   {

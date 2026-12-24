@@ -38,6 +38,7 @@ private:
   Explorer::DeviceExplorerModel& m_explorer;
 
   QLineEdit m_ledit;
+  QString m_shown;
   score::MarginLess<QVBoxLayout> m_lay;
   QWidget m_portwidg;
 

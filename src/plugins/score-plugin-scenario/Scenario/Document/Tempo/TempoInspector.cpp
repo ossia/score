@@ -9,6 +9,9 @@
 #include <score/widgets/SignalUtils.hpp>
 
 #include <QDoubleSpinBox>
+#include <QSignalBlocker>
+
+#include <cmath>
 
 namespace Scenario
 {
@@ -60,6 +63,19 @@ TempoPointInspectorWidget::TempoPointInspectorWidget(
       &TempoPointInspectorWidget::on_editFinished);
 
   m_layout->addRow("Value", m_YBox);
+}
+
+void TempoPointInspectorWidget::updateDisplayedValues()
+{
+  Curve::PointInspectorWidget::updateDisplayedValues();
+  if(!m_model)
+    return;
+  // Leaves the text alone while the value it stands for is being typed
+  const double value = m_model->pos().y() * m_yFactor + m_Ymin;
+  if(std::abs(m_YBox->value() - value) <= 0.5 * std::pow(10., -m_YBox->decimals()))
+    return;
+  const QSignalBlocker block{m_YBox};
+  m_YBox->setValue(value);
 }
 
 void TempoPointInspectorWidget::on_pointChanged(double d)

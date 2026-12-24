@@ -484,6 +484,22 @@ if(TARGET score_plugin_fx)
     GUI
     PLUGINS score_plugin_fx score_plugin_avnd score_plugin_scenario score_lib_process)
 
+  # The fields and buttons of the inspectors follow the score, act on what they
+  # show, and make no undo step for a value left as it was.
+  set(_inspector_edits_plugins
+    score_plugin_automation score_plugin_curve score_plugin_inspector score_plugin_scenario
+    score_lib_process score_lib_inspector)
+  if(TARGET score_plugin_media)
+    list(APPEND _inspector_edits_plugins score_plugin_media)
+  endif()
+  if(TARGET score_plugin_pd)
+    list(APPEND _inspector_edits_plugins score_plugin_pd)
+  endif()
+  score_add_test(test_integration_inspector_edits
+    SOURCES InspectorEditsTest.cpp
+    GUI
+    PLUGINS ${_inspector_edits_plugins})
+
   # The expression of the Expression processes takes the width of its node.
   score_add_test(test_integration_expression_editor_width
     SOURCES ExpressionEditorWidthTest.cpp

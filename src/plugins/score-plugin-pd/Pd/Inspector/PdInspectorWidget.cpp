@@ -32,7 +32,7 @@ PdWidget::PdWidget(
   this->setLayout(&m_lay);
   m_lay.addWidget(&m_portwidg);
   m_lay.addWidget(&m_ledit);
-  m_ledit.setText(proc.script());
+  on_patchChange(proc.script());
   m_lay.addStretch(1);
 
   m_sublay.addRow("Audio input channels", &m_audioIn);
@@ -41,6 +41,8 @@ PdWidget::PdWidget(
   m_sublay.addRow("Midi out", &m_midiOut);
 
   con(m_ledit, &QLineEdit::editingFinished, this, [&] {
+    if(m_ledit.text() == m_shown)
+      return;
     CommandDispatcher<> cmd{context.commandStack};
     cmd.submit<EditPdPath>(proc, m_ledit.text(), context);
   });
@@ -177,5 +179,7 @@ void PdWidget::reinit()
 void PdWidget::on_patchChange(const QString& newText)
 {
   m_ledit.setText(newText);
+  // Not `newText`: the field shows a script of several lines on one
+  m_shown = m_ledit.text();
 }
 }
