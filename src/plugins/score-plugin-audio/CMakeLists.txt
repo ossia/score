@@ -5,6 +5,7 @@ score_common_setup()
 # Files & main target
 set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/Model.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/PortLists.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/PortNames.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/Presenter.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/View.hpp"
@@ -38,6 +39,7 @@ set(HDRS
 set(SRCS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/Model.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/PortLists.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/Presenter.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/Settings/View.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioInterface.cpp"
