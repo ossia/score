@@ -3,12 +3,18 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPresenter.hpp>
+#include <Scenario/Document/Interval/IntervalView.hpp>
+#include <Scenario/Document/Interval/LayerData.hpp>
+#include <Scenario/Document/Interval/SlotPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/document/DocumentInterface.hpp>
@@ -20,8 +26,10 @@
 #include <core/document/Document.hpp>
 
 #include <QApplication>
+#include <QGraphicsScene>
 #include <QThread>
 
+#include <algorithm>
 #include <optional>
 
 #include <catch2/catch_test_macros.hpp>
@@ -353,5 +361,107 @@ TEST_CASE(
         QApplication::processEvents();
       }
     }
+  });
+}
+
+TEST_CASE(
+    "a full view that takes other slots keeps those that stay",
+    "[integration][scenario][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::test::base_interval(*doc);
+    for(int i = 0; i < 3; i++)
+      REQUIRE(score::test::add_process(
+          *doc, QStringLiteral("de035912-5b03-49a8-bc4d-b2cba68e21d9"), {}));
+    if(!score::test::add_process(*doc, lfo_uuid, {}))
+      SKIP("LFO not built");
+    score::test::settle();
+    const auto all = itv.fullView();
+    REQUIRE(all.size() == 5);
+    REQUIRE(all.back().nodal);
+
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(presenter);
+    const Scenario::IntervalPresenter* full{};
+    for(auto* item : presenter->view().scene().items())
+      if(auto* v = dynamic_cast<Scenario::IntervalView*>(item);
+         v && &v->presenter().model() == &itv)
+        full = &v->presenter();
+    REQUIRE(full);
+
+    // What the view shows, from the top.
+    const auto shown = [&] {
+      Scenario::FullRack ret;
+      double y = -1.;
+      for(const auto& slot : full->getSlots())
+      {
+        const Scenario::SlotHeader* header{};
+        if(auto* l = ossia::get_if<Scenario::LayerSlotPresenter>(&slot))
+        {
+          REQUIRE(l->layers.size() == 1);
+          header = l->header;
+          ret.push_back({l->layers.front().model().id(), false});
+        }
+        else if(auto* n = ossia::get_if<Scenario::NodalSlotPresenter>(&slot))
+        {
+          header = n->header;
+          ret.push_back(all.back());
+        }
+        REQUIRE(header);
+        CHECK(header->pos().y() > y);
+        y = header->pos().y();
+      }
+      return ret;
+    };
+
+    int rebuilt = 0, removed = 0;
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::rackChanged, &itv,
+        [&](Scenario::Slot::RackView v) { rebuilt += v == Scenario::Slot::FullView; });
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::slotRemoved, &itv,
+        [&](const Scenario::SlotId& s) { removed += s.fullView(); });
+
+    // Of the slots that stay, at most againAtMost are taken out and put back.
+    const auto show = [&](std::vector<int> slots, int againAtMost) {
+      Scenario::FullRack rack;
+      for(int i : slots)
+        rack.push_back(all[i]);
+      const auto before = shown();
+      removed = 0;
+      itv.replaceFullView(rack);
+      QApplication::processEvents();
+      REQUIRE(itv.fullView() == rack);
+      const auto after = shown();
+      REQUIRE(after.size() == rack.size());
+      CHECK(after == rack);
+      const int gone = std::count_if(before.begin(), before.end(), [&](const auto& s) {
+        return !ossia::contains(rack, s);
+      });
+      CHECK(removed - gone <= againAtMost);
+      return removed;
+    };
+
+    show({0, 2, 4}, 0);       // two go
+    show({0, 1, 2, 3, 4}, 0); // two come back
+    show({4, 0, 1, 2, 3}, 1); // the nodes from the end to the start
+    show({0, 1, 2, 3, 4}, 1); // and back
+    show({3, 1, 4}, 2);       // two go, and another order
+    show({0, 1, 2}, 0);       // two come, two go
+    show({}, 0);
+    show({4, 3, 2, 1, 0}, 0);
+    show({0, 1, 2, 3, 4}, 4);
+    CHECK(show({0, 1, 2, 3, 4}, 0) == 0);
+
+    std::vector<int> order{0, 1, 2, 3, 4};
+    do
+    {
+      show(order, 4);
+      show({0, 1, 2, 3, 4}, 4);
+    } while(std::next_permutation(order.begin(), order.end()));
+    CHECK(rebuilt == 0);
   });
 }
