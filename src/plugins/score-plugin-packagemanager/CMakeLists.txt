@@ -12,6 +12,7 @@ set(HDRS
   PackageManager/PluginItemModel.hpp
   PackageManager/FileDownloader.hpp
   PackageManager/Install.hpp
+  PackageManager/Downloads.hpp
 
   score_plugin_packagemanager.hpp
 )
@@ -22,6 +23,7 @@ set(SRCS
   PackageManager/PluginItemModel.cpp
   PackageManager/FileDownloader.cpp
   PackageManager/Install.cpp
+  PackageManager/Downloads.cpp
 
   score_plugin_packagemanager.cpp
 )

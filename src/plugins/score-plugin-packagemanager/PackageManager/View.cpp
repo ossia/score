@@ -105,6 +105,10 @@ PluginSettingsView::PluginSettingsView()
   auto tab_widget = new QTabWidget;
   grid->addWidget(tab_widget, 0, 0);
   grid->addWidget(m_progress, 1, 0);
+  m_message->setWordWrap(true);
+  m_message->setTextFormat(Qt::PlainText);
+  m_message->hide();
+  grid->addWidget(m_message, 2, 0);
 
   {
     auto local_widget = new QWidget;
@@ -126,7 +130,7 @@ PluginSettingsView::PluginSettingsView()
 
   auto side_widget = new QWidget;
   auto vlay = new QVBoxLayout{side_widget};
-  grid->addWidget(side_widget, 0, 1, 2, 1);
+  grid->addWidget(side_widget, 0, 1, 3, 1);
 
   auto categoryLabel = new QLabel{tr("Filter by kind:")};
   vlay->addWidget(categoryLabel);
@@ -379,6 +383,12 @@ void PluginSettingsView::set_info()
       + tr("available on volume"));
 };
 
+void PluginSettingsView::show_message(const QString& text)
+{
+  m_message->setText(text);
+  m_message->show();
+}
+
 void PluginSettingsView::reset_progress()
 {
   m_progress->setHidden(true);
@@ -387,6 +397,8 @@ void PluginSettingsView::reset_progress()
 
 void PluginSettingsView::progress_from_bytes(qint64 bytesReceived, qint64 bytesTotal)
 {
+  m_message->hide();
+  m_progress->show();
   m_progress->setValue(((bytesReceived / 1024.) / (bytesTotal / 1024.)) * 100);
 }
 

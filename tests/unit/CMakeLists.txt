@@ -2714,6 +2714,15 @@ if(TARGET score_plugin_packagemanager AND TARGET score_plugin_library)
     "${SCORE_ROOT_SOURCE_DIR}/src/app"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-packagemanager"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+
+  # The packages downloaded, with their notification
+  score_add_test(test_unit_package_downloads
+    SOURCES PackageDownloadsTest.cpp
+    APP
+    PLUGINS score_plugin_packagemanager score_plugin_library)
+  target_include_directories(test_unit_package_downloads PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-packagemanager"
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
 endif()
 
 # Video::Rescale on its own: the swscale fallback taken by every format without
@@ -3703,7 +3712,8 @@ endforeach()
 # They change the library's root in the test profile they share, or write
 # files under it: one at a time
 foreach(_t test_unit_locate_file_path test_unit_midi_device_picker test_unit_packagemanager_firstrun
-           test_unit_startscreen_library test_unit_can_enumerator)
+           test_unit_startscreen_library test_unit_package_downloads
+           test_unit_can_enumerator)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK score_library_root)
   endif()

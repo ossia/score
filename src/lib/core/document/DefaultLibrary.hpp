@@ -68,6 +68,8 @@ public:
   //! From the package manager, for any install of the package.
   void setProgress(qint64 received, qint64 total);
   void setFinished(bool ok, const QString& error = {});
+  //! It is as it was before the install
+  void setCancelled();
 
   //! True while a view offers the install itself: the package manager then
   //! does not ask with a dialog of its own.

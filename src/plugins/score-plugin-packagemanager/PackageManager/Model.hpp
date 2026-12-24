@@ -5,6 +5,7 @@
 #include <QItemSelectionModel>
 #include <QNetworkAccessManager>
 
+#include <PackageManager/Downloads.hpp>
 #include <PackageManager/PluginItemModel.hpp>
 
 #include <score_plugin_packagemanager_export.h>
@@ -32,6 +33,7 @@ public:
   void installAddon(const Package& addon);
   void installLibrary(const Package& addon);
   void installSDK();
+  void installSDKFrom(const QUrl& url);
 
   void handleAddonList(const QJsonObject&);
   void handleAddon(const QJsonObject&);
@@ -52,10 +54,12 @@ public:
   void warning(QString title, QString description)
       E_SIGNAL(SCORE_PLUGIN_PACKAGEMANAGER_EXPORT, warning, title, description);
 
+  void onSDKFailure(const QUrl& url, const QString& err);
   void downloadPackage(
       const Package& addon, const QString& installPath,
-      std::function<void(const QString& destination)> installed);
-  void on_packageInstallSuccess(const Package& addon, const QString& destination);
+      std::function<QString(const QString& destination)> installed);
+  //! What there is to say more than that it is installed
+  QString on_packageInstallSuccess(const Package& addon, const QString& destination);
   void on_packageInstallFailure(const Package& addon, const QString& error);
 
   LocalPackagesModel localPlugins;
@@ -63,6 +67,7 @@ public:
   QItemSelectionModel remoteSelection;
 
   QNetworkAccessManager mgr;
+  Downloads m_downloads;
   int m_addonsToRetrieve = 0;
   bool m_firstTimeCheck{false};
 };

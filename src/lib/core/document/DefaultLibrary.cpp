@@ -101,6 +101,16 @@ void DefaultLibrary::setProgress(qint64 received, qint64 total)
   changed();
 }
 
+void DefaultLibrary::setCancelled()
+{
+  m_installing = false;
+  m_fromView = false;
+  m_failed = false;
+  m_error.clear();
+  m_progress = -1.;
+  changed();
+}
+
 void DefaultLibrary::setFinished(bool ok, const QString& error)
 {
   m_installing = false;

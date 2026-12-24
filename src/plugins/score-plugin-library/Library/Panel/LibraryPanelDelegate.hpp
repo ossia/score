@@ -9,7 +9,7 @@ class ProjectLibraryWidget;
 class SystemLibraryWidget;
 class ProcessWidget;
 class FileSystemModel;
-class UserPanel final : public score::PanelDelegate
+class SCORE_PLUGIN_LIBRARY_EXPORT UserPanel final : public score::PanelDelegate
 {
 public:
   UserPanel(const score::GUIApplicationContext& ctx);

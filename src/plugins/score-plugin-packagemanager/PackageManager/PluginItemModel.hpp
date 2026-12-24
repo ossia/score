@@ -13,6 +13,8 @@
 #include <QUrl>
 #include <QUuid>
 
+#include <score_plugin_packagemanager_export.h>
+
 #include <verdigris>
 
 namespace score
@@ -23,7 +25,11 @@ namespace PM
 {
 struct Package
 {
-  static std::optional<Package> fromJson(const QJsonObject& obj) noexcept;
+  //! `architecture`: the platform whose archive is taken
+  SCORE_PLUGIN_PACKAGEMANAGER_TEST_EXPORT
+  static std::optional<Package> fromJson(
+      const QJsonObject& obj,
+      const QString& architecture = score::addonArchitecture()) noexcept;
 
   UuidKey<score::Addon> key; // Can be the same as plug-in's
   //! The key as package.json files and the library store it

@@ -15,7 +15,6 @@
 #include <QDebug>
 #include <QHeaderView>
 #include <QListView>
-#include <QMessageBox>
 #include <QStandardItemModel>
 #include <QStyle>
 
@@ -103,14 +102,10 @@ PluginSettingsPresenter::PluginSettingsPresenter(
       &PluginSettingsView::progress_from_bytes);
   connect(
       &ps_model, &PluginSettingsModel::information, &ps_view,
-      [w = ps_view.getWidget()](const QString& t, const QString& d) {
-    QMessageBox::information(w, t, d);
-  });
+      [&ps_view](const QString&, const QString& d) { ps_view.show_message(d); });
   connect(
       &ps_model, &PluginSettingsModel::warning, &ps_view,
-      [w = ps_view.getWidget()](const QString& t, const QString& d) {
-    QMessageBox::warning(w, t, d);
-  });
+      [&ps_view](const QString&, const QString& d) { ps_view.show_message(d); });
 
   connect(
       &ps_view, &PluginSettingsView::refresh, &ps_model, &PluginSettingsModel::refresh);
