@@ -1696,7 +1696,7 @@ Pipeline buildPipelineWithState(
       rhi, *ps, state, rt.colorAttachmentCount(), depthAvailable, wantsDepthByDefault);
   dropStencilWithoutAttachment(*ps, rt.hasStencil(), ps->name().toStdString());
 
-  // isf_vertShaderApplyClipSpace() maps OpenGL's clip space to the backend's
+  // isf_vertShaderFinish() maps OpenGL's clip space to the backend's
   // with clipSpaceCorrMatrix, which QRhi defines so that winding is preserved
   // (its Y negation on Vulkan cancels against Vulkan's Y-down viewport), then
   // negates Y under QSHADER_HLSL / QSHADER_MSL. That extra mirror on D3D11/12

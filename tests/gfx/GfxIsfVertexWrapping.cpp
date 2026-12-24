@@ -1,20 +1,19 @@
-// How libisf wraps an ISF-mode vertex shader, read from the code it generates.
+// What libisf puts around an ISF-mode vertex shader, read from the code it
+// generates.
 //
-// * The wrapping is decided on the code the compiler reads: a comment that
-//   mentions isf_vertShaderInit() is no call, so it neither pulls in the quad
-//   prelude and the clip-space entry point nor points IMG_THIS_PIXEL at an
-//   isf_FragNormCoord nothing writes. A real call is found with blanks before
-//   its parenthesis too.
-// * A shader that multiplies by clipSpaceCorrMatrix itself gets only the
-//   framebuffer Y flip after its main, not the matrix a second time, and a
-//   warning.
+// * It is decided on the code the compiler reads: a comment that mentions
+//   isf_vertShaderInit() is no call, so it neither pulls in the quad prelude
+//   nor points IMG_THIS_PIXEL at an isf_FragNormCoord nothing writes. A real
+//   call is found with blanks before its parenthesis too.
+// * The shader's main is the entry point: its own calls to isf_vertShaderInit
+//   and isf_vertShaderFinish do the work.
 // * A shader that writes isf_FragNormCoord after init gets the position init
 //   wrote in a varying of its own, which IMG_THIS_PIXEL reads, at a location
 //   none of its own varyings use: past the explicit ones and past those the
 //   shader compiler numbers itself for varyings without a layout. One that
 //   only reads isf_FragNormCoord (the library's Edges, Bloom...) gets none.
 //
-// The generated stages are also baked for every backend, so the wrapping is
+// The generated stages are also baked for every backend, so the result is
 // known to compile.
 #include "IsfTestCommon.hpp"
 
@@ -45,7 +44,6 @@ void main()
 struct Generated
 {
   std::string vertex, fragment;
-  std::vector<std::string> warnings;
 };
 
 // The stages as the engine bakes them: generated, then given the locations of
@@ -57,20 +55,12 @@ Generated generate(const std::string& vertex, const std::string& fragment = kFra
       ::isf::parser::ShaderType::ISF, QString::fromStdString(p.vertex()),
       QString::fromStdString(p.fragment())};
   Gfx::updateToGlsl45(src);
-  return {src.vertex.toStdString(), src.fragment.toStdString(), p.data().warnings};
+  return {src.vertex.toStdString(), src.fragment.toStdString()};
 }
 
 bool contains(const std::string& s, const char* what)
 {
   return s.find(what) != std::string::npos;
-}
-
-bool warns_about_clip_space(const Generated& g)
-{
-  for(const auto& w : g.warnings)
-    if(contains(w, "clipSpaceCorrMatrix"))
-      return true;
-  return false;
 }
 
 // Bakes one stage for every backend, as the engine does; the error of the
@@ -115,13 +105,12 @@ void main()
 }
 )_");
   CAPTURE(g.vertex, g.fragment);
-  CHECK_FALSE(contains(g.vertex, "isf_user_vertex_main"));
+  CHECK_FALSE(contains(g.vertex, "in vec2 texcoord;"));
   CHECK_FALSE(contains(g.fragment, "#define ISF_THIS_PIXEL_FROM_NORM_COORD"));
   CHECK_FALSE(contains(g.fragment, "#define ISF_THIS_PIXEL_VARYING"));
-  CHECK_FALSE(warns_about_clip_space(g));
 }
 
-TEST_CASE("an isf_vertShaderInit call is wrapped", "[gfx][isf][vertex]")
+TEST_CASE("a shader calling isf_vertShaderInit keeps its own main", "[gfx][isf][vertex]")
 {
   const Generated g = generate(kVertexTail + R"_(
 void main()
@@ -129,34 +118,15 @@ void main()
   isf_vertShaderInit ();
   user_varying = vec2(0.0);
   gl_Position.xy *= 0.5;
-}
-)_");
-  CAPTURE(g.vertex, g.fragment);
-  CHECK(contains(g.vertex, "#define main isf_user_vertex_main"));
-  CHECK(contains(g.vertex, "isf_user_vertex_main();\n  isf_vertShaderApplyClipSpace();"));
-  CHECK(contains(g.fragment, "#define ISF_THIS_PIXEL_FROM_NORM_COORD"));
-  CHECK_FALSE(warns_about_clip_space(g));
-  CHECK(bake(g.vertex, QShader::VertexStage) == std::string{});
-  CHECK(bake(g.fragment, QShader::FragmentStage) == std::string{});
-}
-
-TEST_CASE(
-    "a shader multiplying by clipSpaceCorrMatrix gets it once", "[gfx][isf][vertex]")
-{
-  const Generated g = generate(kVertexTail + R"_(
-void main()
-{
-  isf_vertShaderInit();
-  user_varying = vec2(0.0);
-  gl_Position = clipSpaceCorrMatrix * gl_Position;
   isf_vertShaderFinish();
 }
 )_");
-  CAPTURE(g.vertex);
-  CHECK(contains(g.vertex, "isf_user_vertex_main();\n  isf_vertShaderApplyFramebufferY();"));
-  CHECK_FALSE(contains(g.vertex, "isf_user_vertex_main();\n  isf_vertShaderApplyClipSpace();"));
-  CHECK(warns_about_clip_space(g));
+  CAPTURE(g.vertex, g.fragment);
+  CHECK(contains(g.vertex, "in vec2 texcoord;"));
+  CHECK_FALSE(contains(g.vertex, "#define main"));
+  CHECK(contains(g.fragment, "#define ISF_THIS_PIXEL_FROM_NORM_COORD"));
   CHECK(bake(g.vertex, QShader::VertexStage) == std::string{});
+  CHECK(bake(g.fragment, QShader::FragmentStage) == std::string{});
 }
 
 TEST_CASE(
@@ -169,6 +139,7 @@ void main()
   isf_vertShaderInit();
   user_varying = vec2(0.0);
   isf_FragNormCoord = vec2(0.0);
+  isf_vertShaderFinish();
 }
 )_");
   CAPTURE(g.vertex, g.fragment);
@@ -293,6 +264,7 @@ void main()
   v.a = vec2(0.0); v.b = vec3(0.0); v.c = mat4(1.0);
   v.d[0] = vec4(0.0); v.d[1] = vec4(0.0);
   isf_FragNormCoord = vec2(0.0);
+  isf_vertShaderFinish();
 }
 )_";
 }
@@ -337,6 +309,7 @@ void main()
   isf_vertShaderInit();
   m = mat4(1.0);
   isf_FragNormCoord = vec2(0.0);
+  isf_vertShaderFinish();
 }
 )_");
     CAPTURE(g.vertex);
