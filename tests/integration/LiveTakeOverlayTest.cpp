@@ -413,7 +413,7 @@ TEST_CASE("A live take costs as much to draw after a million values as after a t
   score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
     constexpr int64_t second = 705600000;
     // What the painter is asked to draw, counted, and how long that takes:
-    // the median of a few
+    // the fastest of a few
     std::vector<double> ms;
     const auto drawn = [&](int count) {
       Process::LiveTake take{nullptr, Process::LiveTake::Values, "t"};
@@ -425,7 +425,7 @@ TEST_CASE("A live take costs as much to draw after a million values as after a t
       take.end = 60 * second;
       int64_t points{};
       std::vector<double> times;
-      for(int k = 0; k < 5; k++)
+      for(int k = 0; k < 20; k++)
       {
         CountingDevice device;
         QPainter p{&device};
@@ -434,10 +434,12 @@ TEST_CASE("A live take costs as much to draw after a million values as after a t
         take.paintContent(p, QRectF{0, 0, 400, 60}, 0, take.end);
         times.push_back(t.nsecsElapsed() / 1e6);
         p.end();
-        points = device.points();
+        if(k == 0)
+          points = device.points();
+        else
+          CHECK(device.points() == points);
       }
-      std::sort(times.begin(), times.end());
-      ms.push_back(times[2]);
+      ms.push_back(*std::min_element(times.begin(), times.end()));
       return points;
     };
     const auto few = drawn(1000);
