@@ -2651,6 +2651,12 @@ score_add_test(test_integration_action_tooltips
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# The keys of the actions: conflicts, and where one types
+score_add_test(test_integration_action_keys
+  SOURCES ActionKeysTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 # Timeline | Nodes in each document's header
 score_add_test(test_integration_document_view_selector
   SOURCES DocumentViewSelectorTest.cpp

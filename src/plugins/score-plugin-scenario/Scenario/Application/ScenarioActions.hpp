@@ -131,12 +131,14 @@ SCORE_DECLARE_ACTION(CopyContent, "C&opy", Scenario, QKeySequence::Copy)
 SCORE_DECLARE_ACTION(CutContent, "C&ut", Scenario, QKeySequence::Cut)
 SCORE_DECLARE_ACTION(PasteElements, "&Paste (elements)", Scenario, QKeySequence::Paste)
 SCORE_DECLARE_ACTION(
-    PasteElementsAfter, "&Paste (after)", Scenario, QKeySequence::UnknownKey)
+    PasteElementsAfter, "&Paste (after)", Scenario,
+    QKeySequence(QObject::tr("Ctrl+Shift+V")))
 SCORE_DECLARE_ACTION(
     ElementsToJson, "Convert to &JSON", Scenario, QKeySequence::UnknownKey)
 
 // Event
-SCORE_DECLARE_ACTION(MergeEvents, "Merge events", Scenario, QKeySequence::UnknownKey)
+SCORE_DECLARE_ACTION(
+    MergeEvents, "Merge events", Scenario, QKeySequence(QObject::tr("Ctrl+J")))
 SCORE_DECLARE_ACTION(AddTrigger, "&Enable Trigger", Scenario, Qt::Key_T)
 SCORE_DECLARE_ACTION(
     RemoveTrigger, "&Disable Trigger", Scenario, QKeySequence(QObject::tr("Shift+T")))
@@ -151,6 +153,7 @@ SCORE_DECLARE_ACTION(
     MergeTimeSyncs, "&Synchronize", Scenario, QKeySequence(QObject::tr("Shift+M")))
 SCORE_DECLARE_ACTION(ShowRacks, "&Show processes", Scenario, QKeySequence::UnknownKey)
 SCORE_DECLARE_ACTION(HideRacks, "&Hide processes", Scenario, QKeySequence::UnknownKey)
+SCORE_DECLARE_ACTION(ToggleRacks, "Show or hide processes", Scenario, Qt::Key_H)
 
 SCORE_DECLARE_ACTION(
     Encapsulate, "&Encapsulate", Scenario, QKeySequence(QObject::tr("Ctrl+Alt+E")))

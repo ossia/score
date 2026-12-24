@@ -13,7 +13,10 @@ SCORE_DECLARE_ACTION(SaveAs, "&Save as...", Common, QKeySequence::SaveAs)
 SCORE_DECLARE_ACTION(Close, "&Close", Common, QKeySequence::Close)
 SCORE_DECLARE_ACTION(Quit, "&Quit", Common, QKeySequence::Quit)
 
-SCORE_DECLARE_ACTION(OpenSettings, "&Settings", Common, QKeySequence::Preferences)
+// Written rather than QKeySequence::Preferences, which only macOS and KDE define.
+// On macOS it is the same: Cmd+,
+SCORE_DECLARE_ACTION(
+    OpenSettings, "&Settings", Common, QKeySequence(QObject::tr("Ctrl+,")))
 SCORE_DECLARE_ACTION(
     OpenProjectSettings, "&Project Settings", Common, QKeySequence::UnknownKey)
 

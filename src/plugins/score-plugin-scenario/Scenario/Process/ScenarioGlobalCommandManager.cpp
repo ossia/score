@@ -34,6 +34,9 @@
 
 #include <QSet>
 
+#include <algorithm>
+#include <utility>
+
 namespace score
 {
 class CommandStackFacade;
@@ -258,6 +261,12 @@ void mergeEvents(
         sel.erase(it);
     }
   }
+
+  // First the one that MergeEvents keeps: the others are removed one by one
+  if(!sel.empty())
+    std::iter_swap(sel.begin(), std::ranges::min_element(sel, {}, [&](const EventModel* ev) {
+      return std::pair{ev != &scenario.startEvent(), ev->date()};
+    }));
 
   MacroCommandDispatcher<MergeEventMacro> merger{f};
 

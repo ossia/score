@@ -31,6 +31,8 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QAction>
 #include <QMainWindow>
 #include <QMenu>
@@ -79,14 +81,19 @@ IntervalActions::IntervalActions(ScenarioApplicationPlugin* parent)
   });
 
   m_showRacks = new QAction{tr("Show Racks"), this};
-  m_showRacks->setShortcutContext(Qt::ApplicationShortcut);
   score::setHelp(m_showRacks, tr("Show racks"));
   connect(m_showRacks, &QAction::triggered, this, &IntervalActions::on_showRacks);
 
   m_hideRacks = new QAction{tr("Hide Racks"), this};
-  m_hideRacks->setShortcutContext(Qt::ApplicationShortcut);
   score::setHelp(m_hideRacks, tr("Hide racks"));
   connect(m_hideRacks, &QAction::triggered, this, &IntervalActions::on_hideRacks);
+
+  m_toggleRacks = new QAction{tr("Show or hide processes"), this};
+  score::setHelp(
+      m_toggleRacks,
+      tr("Show or hide processes\nHides those of the selected intervals, or shows them "
+         "if all are hidden."));
+  connect(m_toggleRacks, &QAction::triggered, this, &IntervalActions::on_toggleRacks);
 }
 
 IntervalActions::~IntervalActions() { }
@@ -99,10 +106,12 @@ void IntervalActions::makeGUIElements(score::GUIElements& ref)
   object.menu()->addAction(m_addProcess);
   object.menu()->addAction(m_showRacks);
   object.menu()->addAction(m_hideRacks);
+  object.menu()->addAction(m_toggleRacks);
 
   ref.actions.add<Actions::AddProcess>(m_addProcess);
   ref.actions.add<Actions::ShowRacks>(m_showRacks);
   ref.actions.add<Actions::HideRacks>(m_hideRacks);
+  ref.actions.add<Actions::ToggleRacks>(m_toggleRacks);
 
   auto& cond
       = m_parent->context.actions
@@ -110,6 +119,7 @@ void IntervalActions::makeGUIElements(score::GUIElements& ref)
   cond.add<Actions::AddProcess>();
   cond.add<Actions::ShowRacks>();
   cond.add<Actions::HideRacks>();
+  cond.add<Actions::ToggleRacks>();
 }
 
 void IntervalActions::setupContextMenu(Process::LayerContextMenuManager& ctxm)
@@ -137,6 +147,7 @@ void IntervalActions::setupContextMenu(Process::LayerContextMenuManager& ctxm)
       }
       cstrSubmenu->addAction(m_showRacks);
       cstrSubmenu->addAction(m_hideRacks);
+      cstrSubmenu->addAction(m_toggleRacks);
     }
   });
 
@@ -182,6 +193,23 @@ void IntervalActions::on_hideRacks()
         const_cast<IntervalModel*>(c)->setSmallViewVisible(false);
     }
   }
+}
+
+void IntervalActions::on_toggleRacks()
+{
+  const auto doc = m_parent->currentDocument();
+  if(!doc)
+    return;
+
+  const auto selected_intervals = filterSelectionByType<IntervalModel>(
+      doc->context().selectionStack.currentSelection());
+  const bool shown = ossia::any_of(selected_intervals, [](const IntervalModel* c) {
+    return !c->processes.empty() && c->smallViewVisible();
+  });
+  if(shown)
+    on_hideRacks();
+  else
+    on_showRacks();
 }
 
 }

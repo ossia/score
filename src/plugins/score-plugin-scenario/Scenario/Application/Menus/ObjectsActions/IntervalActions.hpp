@@ -40,11 +40,13 @@ private:
 
   void on_showRacks();
   void on_hideRacks();
+  void on_toggleRacks();
 
   ScenarioApplicationPlugin* m_parent{};
   QAction* m_addProcess{};
 
   QAction* m_hideRacks{};
   QAction* m_showRacks{};
+  QAction* m_toggleRacks{};
 };
 }
