@@ -1,5 +1,6 @@
 #pragma once
-#include <QSet>
+#include <ossia/detail/hash_map.hpp>
+
 #include <QString>
 #include <QStringList>
 
@@ -34,7 +35,8 @@ upgradePortNames(QStringList inputs, QStringList outputs)
     return name == prefix + QLatin1Char('_') + QString::number(i);
   };
 
-  QSet<QString> used;
+  ossia::hash_set<QString> used;
+  used.reserve(inputs.size() + outputs.size());
   for(int i = 0; i < inputs.size(); i++)
     if(!isOldName(inputs.at(i), QStringLiteral("in"), i))
       used.insert(inputs.at(i));
