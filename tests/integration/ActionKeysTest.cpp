@@ -1,0 +1,305 @@
+// The keys of the actions, pressed as the platform presses them: the widget
+// that has the focus is asked first, and only what it does not take reaches the
+// actions. No key is for two of them, and what types a text keeps its letters.
+
+#include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <Process/ProcessList.hpp>
+
+#include <score/actions/ActionManager.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+#include <score/selection/SelectionStack.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+#include <core/presenter/CoreActions.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+
+#include <QAction>
+#include <QApplication>
+#include <QGraphicsProxyWidget>
+#include <QGraphicsScene>
+#include <QGraphicsTextItem>
+#include <QGraphicsView>
+#include <QLineEdit>
+#include <QMainWindow>
+#include <QPlainTextEdit>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+#include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Keyboard.hpp>
+#include <score_test/Process.hpp>
+
+#include <algorithm>
+#include <array>
+#include <vector>
+
+// What QTest::keyClick calls: the focused object may keep the key, else it is
+// for the shortcuts. True when one of them took it.
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(
+    QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    const QString& text = QString(), bool autorep = false, ushort count = 1);
+
+namespace
+{
+//! Whether an action took it; what none took goes to the focused widget
+bool press(Qt::Key key, Qt::KeyboardModifiers mods, const QString& text)
+{
+  auto* focus = QApplication::focusWidget();
+  REQUIRE(focus);
+  if(qt_sendShortcutOverrideEvent(focus, 0, key, mods, text))
+    return true;
+  score::test::keyClick(*focus, key, mods, text);
+  return false;
+}
+
+template <typename Action_T>
+QAction& actionOf(const score::GUIApplicationContext& ctx)
+{
+  auto* act = ctx.actions.action<Action_T>().action();
+  REQUIRE(act);
+  return *act;
+}
+
+void focusOn(QWidget& w)
+{
+  w.window()->activateWindow();
+  w.setFocus();
+  REQUIRE(score::test::wait_until(
+      [&] { return w.window()->isActiveWindow() && w.hasFocus(); }));
+}
+
+Scenario::IntervalModel& boxWithProcess(score::Document& doc)
+{
+  auto& itv = score::IDocument::get<Scenario::ScenarioDocumentModel>(doc)
+                  .baseInterval();
+  REQUIRE(!itv.processes.empty());
+  return itv;
+}
+}
+
+TEST_CASE("No key is for two actions", "[integration][gui][actions]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    REQUIRE(score::test::new_document(ctx));
+    score::test::settle();
+
+    // Those of the main window, whether registered or not
+    std::vector<QAction*> actions = [&] {
+      const auto l = ctx.mainWindow->findChildren<QAction*>();
+      return std::vector<QAction*>(l.begin(), l.end());
+    }();
+    for(const auto& [key, action] : ctx.actions.get())
+      if(auto* act = action.action(); act && !ossia::contains(actions, act))
+        actions.push_back(act);
+
+    const auto check = [&](const QAction& mine) {
+      INFO(mine.text().toStdString());
+      REQUIRE(!mine.shortcuts().isEmpty());
+      for(const auto* other : actions)
+      {
+        if(other == &mine)
+          continue;
+        for(const auto& key : mine.shortcuts())
+        {
+          INFO(other->text().toStdString() << " " << key.toString().toStdString());
+          CHECK(!other->shortcuts().contains(key));
+        }
+      }
+    };
+    check(actionOf<Actions::OpenSettings>(ctx));
+    check(*ctx.actions.get().at(score::ActionKey{"StartScreen"}).action());
+    check(actionOf<Actions::MergeEvents>(ctx));
+    check(actionOf<Actions::PasteElementsAfter>(ctx));
+    check(actionOf<Actions::ToggleRacks>(ctx));
+
+    // Those of the documentation
+    const auto has = [](const QAction& a, const char* key) {
+      INFO(a.text().toStdString());
+      CHECK(a.shortcuts().contains(QKeySequence{QString::fromLatin1(key)}));
+    };
+    has(actionOf<Actions::OpenSettings>(ctx), "Ctrl+,");
+    has(*ctx.actions.get().at(score::ActionKey{"StartScreen"}).action(), "Ctrl+Shift+N");
+    has(actionOf<Actions::MergeEvents>(ctx), "Ctrl+J");
+    has(actionOf<Actions::PasteElementsAfter>(ctx), "Ctrl+Shift+V");
+    has(actionOf<Actions::ToggleRacks>(ctx), "H");
+
+    // Decided: Ctrl+1 and Ctrl+2 are enough
+    CHECK(actionOf<Actions::SwitchView>(ctx).shortcuts().isEmpty());
+    // Ctrl+Alt+, types < on some keyboards, where AltGr is Ctrl+Alt
+    CHECK(actionOf<Actions::OpenProjectSettings>(ctx).shortcuts().isEmpty());
+  });
+}
+
+TEST_CASE("Merging events keeps the earliest", "[integration][gui][actions]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    // In every order: which one is first in memory is not known
+    std::array<int, 3> seconds{1, 2, 3};
+    do
+    {
+      INFO(seconds[0] << " " << seconds[1] << " " << seconds[2]);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& scenario = score::test::base_scenario(*doc);
+      Selection sel;
+      Id<Scenario::EventModel> earliest;
+      for(const int s : seconds)
+      {
+        auto* cmd = new Scenario::Command::CreateTimeSync_Event_State{
+            scenario, TimeVal::fromMsecs(1000 * s), 0.2 * s};
+        const auto id = cmd->createdEvent();
+        CommandDispatcher<>{doc->context().commandStack}.submit(cmd);
+        if(s == 1)
+          earliest = id;
+        sel.append(&scenario.events.at(id));
+      }
+      score::SelectionDispatcher{doc->context().selectionStack}.select(sel);
+      score::test::settle();
+
+      const auto events = scenario.events.size();
+      const int steps = doc->commandStack().currentIndex();
+      auto& merge = actionOf<Actions::MergeEvents>(ctx);
+      REQUIRE(merge.isEnabled());
+      merge.trigger();
+      CHECK(doc->commandStack().currentIndex() == steps + 1);
+      CHECK(scenario.events.size() == events - 2);
+      REQUIRE(scenario.events.find(earliest) != scenario.events.end());
+      CHECK(scenario.events.at(earliest).states().size() == 3);
+      doc->commandStack().undo();
+      CHECK(scenario.events.size() == events);
+      CHECK(scenario.events.at(earliest).states().size() == 1);
+    } while(std::ranges::next_permutation(seconds).found);
+  });
+}
+
+TEST_CASE("Without a document, the keys do nothing", "[integration][gui][actions]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    REQUIRE(!ctx.documents.currentDocument());
+    // As on the start screen, where nothing disabled them yet
+    actionOf<Actions::MergeEvents>(ctx).trigger();
+    actionOf<Actions::ShowRacks>(ctx).trigger();
+    actionOf<Actions::HideRacks>(ctx).trigger();
+    actionOf<Actions::ToggleRacks>(ctx).trigger();
+    actionOf<Actions::OpenProjectSettings>(ctx).trigger();
+    actionOf<Actions::PasteElementsAfter>(ctx).trigger();
+
+    // With one, merging needs something selected in it
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    doc->context().selectionStack.deselect();
+    score::test::settle();
+    CHECK(!actionOf<Actions::MergeEvents>(ctx).isEnabled());
+  });
+}
+
+TEST_CASE(
+    "H hides and shows the processes of the selected intervals, except where one types",
+    "[integration][gui][actions]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& win = *ctx.mainWindow;
+    win.show();
+    score::test::settle();
+
+    auto& itv = boxWithProcess(*doc);
+    doc->context().selectionStack.pushNewSelection({&itv});
+    score::test::settle();
+    REQUIRE(actionOf<Actions::ToggleRacks>(ctx).isEnabled());
+
+    // In the main window, where the shortcuts are
+    auto* panel = new QWidget{&win};
+    auto* lay = new QVBoxLayout{panel};
+    auto* line = new QLineEdit;
+    auto* code = new QPlainTextEdit;
+    auto* number = new QSpinBox;
+    auto* scene = new QGraphicsScene{panel};
+    auto* view = new QGraphicsView{scene};
+    auto* inScene = new QLineEdit;
+    auto* text = scene->addText({});
+    text->setTextInteractionFlags(Qt::TextEditorInteraction);
+    auto* proxy = scene->addWidget(inScene);
+    proxy->setPos(0, 50);
+    auto* plain = new QWidget;
+    plain->setFocusPolicy(Qt::StrongFocus);
+    for(QWidget* w :
+        std::initializer_list<QWidget*>{line, code, number, view, plain})
+      lay->addWidget(w);
+    panel->resize(300, 400);
+    panel->show();
+
+    int asked = 0;
+    QObject::connect(
+        &actionOf<Actions::ToggleRacks>(ctx), &QAction::triggered, panel,
+        [&] { asked++; });
+
+    const auto typeIn = [&] {
+      CHECK(!press(Qt::Key_H, Qt::NoModifier, "h"));
+      CHECK(!press(Qt::Key_H, Qt::ShiftModifier, "H"));
+      score::test::settle();
+      CHECK(asked == 0);
+    };
+
+    focusOn(*line);
+    typeIn();
+    CHECK(line->text() == "hH");
+
+    focusOn(*code);
+    typeIn();
+    CHECK(code->toPlainText() == "hH");
+
+    focusOn(*number);
+    typeIn();
+
+    focusOn(*view);
+    scene->setFocusItem(text);
+    typeIn();
+    CHECK(text->toPlainText() == "hH");
+    scene->setFocusItem(proxy);
+    inScene->setFocus();
+    typeIn();
+    CHECK(inScene->text() == "hH");
+    scene->clearFocus();
+
+    // Elsewhere it is for the interval
+    focusOn(*plain);
+    itv.setSmallViewVisible(true);
+    CHECK(press(Qt::Key_H, Qt::NoModifier, "h"));
+    score::test::settle();
+    CHECK(!itv.smallViewVisible());
+    // Free: it isolates the selection in other software
+    CHECK(!press(Qt::Key_H, Qt::ShiftModifier, "H"));
+    score::test::settle();
+    CHECK(!itv.smallViewVisible());
+    CHECK(press(Qt::Key_H, Qt::NoModifier, "h"));
+    score::test::settle();
+    CHECK(itv.smallViewVisible());
+
+    // Another window of the application, such as a video output, keeps it
+    QWidget other;
+    auto* inside = new QWidget{&other};
+    inside->setFocusPolicy(Qt::StrongFocus);
+    other.show();
+    focusOn(*inside);
+    CHECK(!press(Qt::Key_H, Qt::NoModifier, "h"));
+    CHECK(itv.smallViewVisible());
+
+    delete panel;
+  });
+}

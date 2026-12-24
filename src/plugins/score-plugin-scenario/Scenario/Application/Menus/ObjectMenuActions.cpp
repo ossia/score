@@ -194,11 +194,15 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
   // Merge events
   m_mergeEvents = new QAction{this};
   connect(m_mergeEvents, &QAction::triggered, [this]() {
-    auto sm = focusedScenarioModel(m_parent->currentDocument()->context());
+    // Enabled until a first document is opened
+    const auto doc = m_parent->currentDocument();
+    if(!doc)
+      return;
+    auto sm = focusedScenarioModel(doc->context());
     if(!sm)
       return;
 
-    Scenario::mergeEvents(*sm, m_parent->currentDocument()->context().commandStack);
+    Scenario::mergeEvents(*sm, doc->context().commandStack);
   });
 
   // Encapsulate
@@ -303,6 +307,7 @@ void ObjectMenuActions::makeGUIElements(score::GUIElements& e)
   actions.add<Actions::Duplicate>(m_duplicate);
 
   scenariomodel_cond.add<Actions::MergeTimeSyncs>();
+  scenariomodel_cond.add<Actions::MergeEvents>();
   scenariomodel_cond.add<Actions::Encapsulate>();
   scenariomodel_cond.add<Actions::Decapsulate>();
   //scenariofocus_cond.add<Actions::PasteElements>();
@@ -570,7 +575,9 @@ void ObjectMenuActions::pasteElementsAfter(const rapidjson::Value& obj)
 {
   if(!obj.IsObject() || obj.MemberCount() == 0)
     return;
-  if(!obj.HasMember("TimeNodes"))
+  // Such as a comment alone: nothing to put after
+  if(const auto it = obj.FindMember("TimeNodes");
+     it == obj.MemberEnd() || !it->value.IsArray() || it->value.Empty())
     return;
 
   // TODO check for unnecessary uses of focusedProcessModel after

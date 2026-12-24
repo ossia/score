@@ -18,7 +18,8 @@
 #include <QDesktopServices>
 #include <QUrl>
 
-SCORE_DECLARE_ACTION(StartScreen, "&Start Screen", Common, QKeySequence::UnknownKey)
+SCORE_DECLARE_ACTION(
+    StartScreen, "&Start Screen", Common, QKeySequence(QObject::tr("Ctrl+Shift+N")))
 SCORE_DECLARE_ACTION(Website, "&Website", Common, QKeySequence::UnknownKey)
 SCORE_DECLARE_ACTION(Documentation, "&Documentation", Common, QKeySequence::UnknownKey)
 SCORE_DECLARE_ACTION(Issues, "&Report Issues", Common, QKeySequence::UnknownKey)
