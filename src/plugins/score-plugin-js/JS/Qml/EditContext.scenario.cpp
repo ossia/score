@@ -456,10 +456,11 @@ void EditJsContext::setComment(QObject* sel, QString comment)
 
 void EditJsContext::setFolded(QObject* process, bool folded)
 {
+  process = unwrap(process);
   auto doc = ctx();
   if(!doc)
     return;
-  auto p = qobject_cast<Process::ProcessModel*>(process);
+  auto p = expect<Process::ProcessModel>(process, "setFolded", "a process");
   if(!p)
     return;
   const auto mode = folded ? Process::FoldMode::Folded : Process::FoldMode::Unfolded;
@@ -476,18 +477,25 @@ void EditJsContext::autoLayout(QObject* interval)
 
 void EditJsContext::autoLayout(QObject* interval, QVariantList processes)
 {
+  interval = unwrap(interval);
   auto doc = ctx();
   if(!doc)
     return;
-  auto itv = qobject_cast<Scenario::IntervalModel*>(interval);
+  auto itv = expect<Scenario::IntervalModel>(interval, "autoLayout", "an interval");
   if(!itv)
     return;
 
   std::vector<const Process::ProcessModel*> nodes;
+  nodes.reserve(processes.size());
   for(const auto& v : processes)
-    if(auto p = qobject_cast<Process::ProcessModel*>(v.value<QObject*>()))
-      if(p->parent() == itv)
-        nodes.push_back(p);
+  {
+    auto p = expect<Process::ProcessModel>(
+        unwrap(v.value<QObject*>()), "autoLayout", "a list of processes");
+    if(!p)
+      return;
+    if(p->parent() == itv)
+      nodes.push_back(p);
+  }
   if(!processes.empty() && nodes.empty())
     return;
 
@@ -1450,12 +1458,14 @@ void EditJsContext::setIntervalSpeed(QObject* object, double s)
 
 void EditJsContext::setIntervalQuantization(QObject* object, double bars)
 {
+  object = unwrap(object);
   auto doc = ctx();
   if(!doc)
     return;
 
-  auto i = qobject_cast<Scenario::IntervalModel*>(object);
-  if(!i || !std::isfinite(bars))
+  auto i
+      = expect<Scenario::IntervalModel>(object, "setIntervalQuantization", "an interval");
+  if(!i || !ossia::safe_isfinite(bars))
     return;
 
   auto [m, _] = macro(*doc);
