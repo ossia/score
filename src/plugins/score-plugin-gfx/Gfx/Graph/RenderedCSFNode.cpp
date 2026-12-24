@@ -8556,16 +8556,14 @@ void RenderedCSFNode::runGeometryPasses(
           }
         }
 
-        // Legacy / TARGET-less fallback: first binding with count > 0.
+        // Legacy / TARGET-less fallback: first binding with elements.
         if(!resolved)
         {
           for(const auto& geo_bind : m_geometryBindings)
           {
-            if(count_of(geo_bind) > 0)
-            {
-              n = elements_of(geo_bind);
+            n = elements_of(geo_bind);
+            if(n > 0)
               break;
-            }
           }
         }
 
