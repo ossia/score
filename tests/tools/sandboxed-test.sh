@@ -17,12 +17,20 @@
 #
 # Falls through to running the binary directly when bubblewrap is missing, so
 # a machine without it still runs the suite -- just without the net.
+#
+# SCORE_TEST_NO_SANDBOX=1 also runs the binary directly, for a throwaway
+# container that refuses new namespaces.
 
 set -eu
 
 if [ $# -lt 1 ]; then
   echo "usage: $0 <binary> [args...]" >&2
   exit 2
+fi
+
+if [ "${SCORE_TEST_NO_SANDBOX:-0}" = 1 ]; then
+  echo "note: SCORE_TEST_NO_SANDBOX is set, running $1 unsandboxed" >&2
+  exec "$@"
 fi
 
 if ! command -v bwrap >/dev/null 2>&1; then
