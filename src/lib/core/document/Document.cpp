@@ -21,6 +21,7 @@
 
 #include <wobjectimpl.h>
 
+#include <utility>
 #include <vector>
 
 W_OBJECT_IMPL(score::Document)
@@ -28,6 +29,7 @@ class Selection;
 OngoingCommandDispatcher::OngoingCommandDispatcher(
     const score::CommandStackFacade& stack)
     : ICommandDispatcher{stack}
+    , m_gesture{stack}
 {
 }
 OngoingCommandDispatcher::~OngoingCommandDispatcher() { }
@@ -62,21 +64,12 @@ void OngoingCommandDispatcher::watch(const QObject* obj)
   }
 }
 
-void OngoingCommandDispatcher::redo()
-{
-  score::SelectionStack::Batch b{stack().selectionStack()};
-  m_cmd->redo(stack().context());
-}
-
 //! When the command is finished and can be sent to the undo - redo stack.
 //! For instance on mouse release.
 void OngoingCommandDispatcher::commit()
 {
-  if(m_cmd)
-  {
-    SendStrategy::Quiet::send(stack(), m_cmd.release());
-    stack().enableActions();
-  }
+  // What is submitted while the command is applied does not end it
+  m_gesture.commit();
 
   // m_watched is kept: it makes the next edit of the same object reuse the
   // connection watch() already made. Nothing else reads it while no command is
@@ -88,28 +81,20 @@ void OngoingCommandDispatcher::rollback()
 {
   if(m_watched)
     unwatch(m_watched);
-  if(m_cmd)
-  {
-    {
-      score::SelectionStack::Batch b{stack().selectionStack()};
-      m_cmd->undo(stack().context());
-    }
-    stack().enableActions();
-  }
-  m_cmd.reset();
-  m_watched = nullptr;
+  // What the undo causes may submit here
+  auto edits = m_gesture.take();
+  if(edits.empty())
+    return;
+  auto& [cmd, nested] = edits.front();
+  stack().revert(std::move(nested), [&] { cmd->undo(stack().context()); });
+  stack().enableActions();
 }
 
 void OngoingCommandDispatcher::rollback_without_undo()
 {
   if(m_watched)
     unwatch(m_watched);
-  if(m_cmd)
-  {
-    stack().enableActions();
-  }
-  m_cmd.reset();
-  m_watched = nullptr;
+  m_gesture.targetDestroyed();
 }
 
 namespace score

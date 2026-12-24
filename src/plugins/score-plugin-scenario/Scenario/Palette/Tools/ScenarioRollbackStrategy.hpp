@@ -9,7 +9,7 @@ struct DocumentContext;
 class Command;
 }
 
-// This rollback only undoes creational commands as an optimization
+// As the undo of a CreationMetaCommand: without what is only about the created elements
 struct ScenarioRollbackStrategy
 {
   static void

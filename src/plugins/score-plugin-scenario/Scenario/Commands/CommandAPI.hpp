@@ -197,6 +197,8 @@ public:
   }
 
   void submit(score::Command* cmd);
+  //! `cmd` is done already
+  void addApplied(score::Command* cmd);
   void commit();
   void release();
 };
