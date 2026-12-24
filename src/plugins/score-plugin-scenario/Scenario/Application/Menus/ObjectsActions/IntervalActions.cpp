@@ -66,7 +66,9 @@ IntervalActions::IntervalActions(ScenarioApplicationPlugin* parent)
   const auto& appContext = parent->context;
 
   m_addProcess = new QAction{tr("Add Process in interval"), this};
-  score::setHelp(m_addProcess, tr("Add a process"));
+  score::setHelp(
+      m_addProcess,
+      tr("Add a process\nIn the selected interval. Pressing Tab in the score does it too."));
   connect(m_addProcess, &QAction::triggered, [&]() {
     if(selectedIntervalsInCurrentDocument(appContext).isEmpty())
       return;

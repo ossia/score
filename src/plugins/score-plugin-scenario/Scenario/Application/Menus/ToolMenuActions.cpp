@@ -92,7 +92,7 @@ ToolMenuActions::ToolMenuActions(ScenarioApplicationPlugin* parent)
 
   // CREATE
   m_createtool = makeToolbarAction(
-      tr("Create"), m_scenarioToolActionGroup, Scenario::Tool::Create, tr("C"));
+      tr("Create"), m_scenarioToolActionGroup, Scenario::Tool::Create, tr("A"));
 
   setIcons(
       m_createtool, QStringLiteral(":/icons/create_on.png"),
