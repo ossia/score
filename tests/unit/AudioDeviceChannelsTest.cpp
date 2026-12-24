@@ -21,7 +21,6 @@
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioInterface.hpp>
 #include <Audio/PipeWireInterface.hpp>
-#include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -38,7 +37,7 @@
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QTableView>
+#include <QListView>
 
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
@@ -67,7 +66,7 @@ struct Columns
   int out{-1};
 };
 
-//! The columns of the two routing matrices of the "Add address" dialog of the
+//! The channels of the two maps of the "Add address" dialog of the
 //! document's audio device: from the card, then to it.
 Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& doc)
 {
@@ -80,11 +79,11 @@ Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& 
   std::unique_ptr<Device::AddressDialog> dialog{
       proto->makeAddAddressDialog(*dev, doc.context(), nullptr)};
   REQUIRE(dialog);
-  auto matrix = dynamic_cast<Audio::RoutingMatrix*>(
-      dialog->findChild<QTableView*>()->parentWidget());
-  REQUIRE(matrix);
-  using D = Audio::RoutingMatrix::Direction;
-  return {matrix->cardChannels(D::FromCard), matrix->cardChannels(D::ToCard)};
+  auto in = dialog->findChild<QListView*>("inputs");
+  auto out = dialog->findChild<QListView*>("outputs");
+  REQUIRE(in);
+  REQUIRE(out);
+  return {in->model()->rowCount(), out->model()->rowCount()};
 }
 }
 
@@ -331,6 +330,7 @@ TEST_CASE(
     CHECK(exists("/out/7"));
     CHECK(dev->canRemoveNode({name, {"out", "7"}}));
     CHECK(!dev->canRemoveNode({name, {"out", "2"}}));
+    CHECK(!dev->canRemoveNode({name, {"out", "cue"}}));
 
     // With no card, its ports are kept all the same.
     audio.audio = {};
@@ -386,6 +386,40 @@ TEST_CASE("The gain of a renamed bus is still reported", "[audio][device]")
     dev->removeNode({name, {"wet"}});
     dev->reportGains();
     CHECK(spy.reported.size() == 1);
+    dev->disconnectValueUpdated<&GainSpy::on_value>(spy);
+  });
+}
+
+TEST_CASE("The gain of a bus renamed with no card open is still reported", "[audio][device]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    const auto name = dev->settings().name;
+    const State::Address before{name, {"fx"}}, after{name, {"wet"}};
+    Device::FullAddressSettings bus;
+    static_cast<Device::AddressSettingsCommon&>(bus) = mapped("virtual", {0, 1});
+    bus.address = before;
+    dev->addAddress(bus);
+    dev->setListening(before, true, false);
+
+    const auto running = audio.audio;
+    audio.audio = {};
+    dev->reconnect();
+    bus.address = after;
+    dev->updateAddress(before, bus);
+    audio.audio = running;
+    dev->reconnect();
+
+    GainSpy spy;
+    dev->connectValueUpdated<&GainSpy::on_value>(spy);
+    dev->setGain(after, 0.25);
+    dev->reportGains();
+    CHECK(spy.reported == std::vector{after});
     dev->disconnectValueUpdated<&GainSpy::on_value>(spy);
   });
 }

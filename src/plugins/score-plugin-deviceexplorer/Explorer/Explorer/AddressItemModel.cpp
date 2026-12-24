@@ -305,8 +305,7 @@ bool AddressItemModel::setData(const QModelIndex& index, const QVariant& value, 
     return false;
 
   CommandDispatcher<> disp{m_model->commandStack()};
-  disp.submit(new Explorer::Command::UpdateAddressSettings{
-      m_model->deviceModel(), m_path, after});
+  disp.submit(Explorer::Command::updateAddress(m_model->deviceModel(), *node, after));
 
   return true;
 }

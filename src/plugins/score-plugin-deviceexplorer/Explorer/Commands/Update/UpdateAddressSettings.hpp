@@ -17,6 +17,13 @@ namespace Explorer
 class DeviceDocumentPlugin;
 namespace Command
 {
+//! Edits a node: with the command of its protocol when what uses the node has to
+//! follow, or with the one below.
+SCORE_PLUGIN_DEVICEEXPLORER_EXPORT
+score::Command* updateAddress(
+    const DeviceDocumentPlugin& devplug, const Device::Node& node,
+    const Device::AddressSettings& after);
+
 class SCORE_PLUGIN_DEVICEEXPLORER_EXPORT UpdateAddressSettings final
     : public score::Command
 {

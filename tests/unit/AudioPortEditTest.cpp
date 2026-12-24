@@ -43,6 +43,11 @@
 
 namespace
 {
+std::vector<State::Address> listened(const Device::DeviceInterface& dev)
+{
+  return dev.listening();
+}
+
 Device::FullAddressSettings
 port(const QString& name, const std::string& kind, ossia::audio_mapping mapping)
 {
@@ -79,6 +84,34 @@ struct OpenedEngine final : ossia::audio_engine
   bool running() const override { return false; }
   void stop() override { }
 };
+
+constexpr int frames = 64;
+
+//! What the card plays during a tick in which each channel of a bus gets a level.
+std::vector<std::vector<float>> playOnCard(
+    ossia::audio_protocol& proto, ossia::audio_parameter& bus,
+    const std::vector<double>& levels, int outputs)
+{
+  std::vector<std::vector<float>> card(outputs, std::vector<float>(frames, 1.f));
+  std::vector<float*> channels;
+  for(auto& c : card)
+    channels.push_back(c.data());
+  ossia::audio_tick_state tick;
+  tick.outputs = channels.data();
+  tick.n_out = outputs;
+  tick.frames = frames;
+
+  proto.setup_buffers(tick);
+  ossia::audio_port port;
+  port.set_channels(levels.size());
+  for(std::size_t c = 0; c < levels.size(); c++)
+    port.channel(c).assign(frames, levels[c]);
+  bus.push_value(port);
+  proto.finish_tick(tick);
+  proto.apply_main_gain(tick);
+  proto.clear_buffers();
+  return card;
+}
 }
 
 TEST_CASE("A port of the audio device is edited in place", "[audio][ports]")
@@ -356,6 +389,10 @@ TEST_CASE("A gain typed in the device explorer is a live change", "[audio][ports
 
     type(3.f);
     CHECK(master->gain() == Catch::Approx(1.));
+    qApp->processEvents();
+    CHECK(
+        ossia::convert<float>(node->get<Device::AddressSettings>().value)
+        == Catch::Approx(1.));
     type(0.25f);
     CHECK(master->gain() == Catch::Approx(0.25));
     CHECK(
@@ -474,6 +511,97 @@ TEST_CASE("A renamed bus does not come back under its old name", "[audio][ports]
 
     audio.audio = running;
     dev->reconnect();
+  });
+}
+
+TEST_CASE("The explorer still listens to what is under a renamed bus", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    const auto running = audio.audio;
+
+    const State::Address before{"audio", {"fx", "a"}}, after{"audio", {"wet", "a"}},
+        other{"audio", {"dry"}};
+    auto nested = virtual_port("a", 2);
+    nested.address = before;
+    dev->addAddress(virtual_port("fx", 2));
+    dev->addAddress(virtual_port("dry", 2));
+    dev->addAddress(nested);
+    dev->setListening(before, true);
+    dev->setListening(other, true);
+    REQUIRE(ossia::contains(dev->listeningRequests(), before));
+
+    dev->updateAddress(State::Address{"audio", {"fx"}}, virtual_port("wet", 2));
+    CHECK(ossia::contains(dev->listeningRequests(), after));
+    CHECK(ossia::contains(dev->listeningRequests(), other));
+    CHECK(!ossia::contains(dev->listeningRequests(), before));
+
+    audio.audio = std::make_shared<OpenedEngine>(3, 5);
+    REQUIRE(dev->reconnect());
+    CHECK(ossia::contains(listened(*dev), after));
+    CHECK(ossia::contains(listened(*dev), other));
+
+    audio.audio = running;
+    dev->reconnect();
+  });
+}
+
+TEST_CASE("The cue bus plays with its gain once the engine is back", "[audio][ports][gain]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    const auto running = audio.audio;
+
+    dev->setGain(State::Address{"audio", {"out", "cue"}}, 0.5);
+    audio.audio.reset();
+    dev->reconnect();
+    audio.audio = std::make_shared<OpenedEngine>(0, 2);
+    REQUIRE(dev->reconnect());
+
+    auto* cue = dynamic_cast<ossia::virtual_audio_parameter*>(find(*dev, "/out/cue"));
+    REQUIRE(cue);
+    CHECK(cue->output_mapping == ossia::audio_mapping{0, 1});
+    const auto card = playOnCard(*dev->getProtocol(), *cue, {0.5, 0.25}, 2);
+    CHECK(card[0] == std::vector<float>(frames, 0.25f));
+    CHECK(card[1] == std::vector<float>(frames, 0.125f));
+
+    audio.audio = running;
+    dev->reconnect();
+  });
+}
+
+TEST_CASE("Another device cannot take the name of the audio device", "[audio][device]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = plug.list().audioDevice();
+    REQUIRE(dev);
+    Device::ProtocolFactory* osc{};
+    for(auto& f : ctx.interfaces<Device::ProtocolFactoryList>())
+      if(f.prettyName() == "OSC")
+        osc = &f;
+    REQUIRE(osc);
+
+    // The explorer does not show the audio device yet.
+    auto settings = osc->defaultSettings();
+    settings.name = dev->name();
+    CHECK(!plug.explorer().checkDeviceInstantiatable(settings));
+    CHECK(!plug.explorer().checkDeviceEditable("remote", settings));
+    settings.name = "remote";
+    CHECK(plug.explorer().checkDeviceInstantiatable(settings));
+    CHECK(plug.explorer().checkDeviceInstantiatable(dev->settings()));
   });
 }
 
@@ -628,5 +756,82 @@ TEST_CASE("A document saved without the cue bus shows it", "[audio][ports][bus]"
       QApplication::processEvents();
     auto& rplug = reloaded->context().plugin<Explorer::DeviceDocumentPlugin>();
     CHECK(Device::try_getNodeFromAddress(rplug.rootNode(), cue));
+  });
+}
+
+TEST_CASE("What the document holds is not the gain of an automation", "[audio][ports][gain]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+    auto* master = find(*dev, "/out/main");
+    REQUIRE(master);
+    const State::Address addr{"audio", {"out", "main"}};
+    const auto saved = [&](const Device::Node& from) {
+      auto node = Device::try_getNodeFromAddress(from, addr);
+      REQUIRE(node);
+      return ossia::any_cast<double>(
+          node->get<Device::AddressSettings>().extendedAttributes.at("audio-gain"));
+    };
+
+    SECTION("a fader is undone to the saved gain")
+    {
+      Audio::commitPortGain(doc->context(), addr, 1., 0.8);
+      master->push_value(0.25f);
+      Audio::PortGainGesture gesture;
+      gesture.change(*master, 0.6);
+      gesture.end(doc->context(), *master);
+      CHECK(saved(plug.rootNode()) == Catch::Approx(0.6));
+      doc->commandStack().undo();
+      CHECK(saved(plug.rootNode()) == Catch::Approx(0.8));
+      CHECK(master->gain() == Catch::Approx(0.8));
+    }
+
+    SECTION("a gesture given up leaves the port where it was")
+    {
+      master->push_value(0.25f);
+      const int start = doc->commandStack().currentIndex();
+      Audio::PortGainGesture gesture;
+      gesture.change(*master, 0.6);
+      gesture.revert(*master);
+      CHECK(!gesture.active());
+      CHECK(master->gain() == Catch::Approx(0.25));
+      CHECK(doc->commandStack().currentIndex() == start);
+    }
+
+    SECTION("a refresh of the explorer keeps the saved gain")
+    {
+      Device::FullAddressSettings s;
+      s.address = addr;
+      s.extendedAttributes["audio-gain"] = 0.8;
+      dev->addAddress(s);
+      master->push_value(0.25f);
+      Device::Node root;
+      root.push_back(static_cast<Device::DeviceInterface*>(dev)->refresh());
+      CHECK(saved(root) == Catch::Approx(0.8));
+    }
+
+    SECTION("a document that only has the gain as a value")
+    {
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new Explorer::Command::LoadDevice{plug, dev->settings()});
+      auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr);
+      REQUIRE(node);
+      node->get<Device::AddressSettings>().extendedAttributes.erase("audio-gain");
+      Device::FullAddressSettings s;
+      static_cast<Device::AddressSettingsCommon&>(s)
+          = node->get<Device::AddressSettings>();
+      s.address = addr;
+      s.value = 0.5f;
+      dev->addAddress(s);
+      for(int i = 0; i < 4; i++)
+        QApplication::processEvents();
+      CHECK(master->gain() == Catch::Approx(0.5));
+      master->push_value(0.25f);
+      CHECK(saved(plug.rootNode()) == Catch::Approx(0.5));
+    }
   });
 }

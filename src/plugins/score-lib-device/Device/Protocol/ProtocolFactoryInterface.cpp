@@ -26,6 +26,13 @@ QUrl ProtocolFactory::manual() const noexcept
   return {};
 }
 
+score::Command* ProtocolFactory::makeEditAddressCommand(
+    const State::Address&, const Device::AddressSettings&,
+    const Device::AddressSettings&, const score::DocumentContext&) const
+{
+  return nullptr;
+}
+
 DeviceEnumerators
 ProtocolFactory::getEnumerators(const score::DocumentContext& ctx) const
 {
