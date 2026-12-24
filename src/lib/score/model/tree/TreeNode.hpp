@@ -2,6 +2,7 @@
 #include <score/tools/Debug.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/ssize.hpp>
 
 #include <list>
@@ -309,34 +310,42 @@ bool isAncestor(const Node_T& gramps, const Node_T* node) noexcept
  * If the input consists of b, d, the output will be b.
  * If the input consists of a, b, d, f, the output will be a, f.
  * If the input consists of d, e, the output will be d, e.
- *
- * TESTME
+ * The order of the input is kept.
  */
 template <typename Node_T>
-std::vector<Node_T*> filterUniqueParents(std::vector<Node_T*>& nodes) noexcept
+std::vector<Node_T*> filterUniqueParents(const std::vector<Node_T*>& nodes) noexcept
 {
   std::vector<Node_T*> cleaned_nodes;
-
-  ossia::remove_duplicates(nodes);
-
   cleaned_nodes.reserve(nodes.size());
 
-  // Only copy the index if it none of its parents
-  // except the invisible root are in the list.
-  for(auto n : nodes)
+  const auto filter = [&](auto isNew, auto isSelected) {
+    for(auto n : nodes)
+      if(isNew(n))
+        cleaned_nodes.push_back(n);
+
+    // The invisible root is no parent
+    ossia::remove_erase_if(cleaned_nodes, [&](const Node_T* n) {
+      for(const Node_T* p = n->parent(); p && p->parent(); p = p->parent())
+        if(isSelected(p))
+          return true;
+      return false;
+    });
+  };
+
+  // Looking through a few nodes is faster than making a set of them
+  if(nodes.size() <= 16)
   {
-    if(ossia::any_of(nodes, [&](Node_T* other) {
-      if(other == n)
-        return false;
-      return isAncestor(*other, n);
-    }))
-    {
-      continue;
-    }
-    else
-    {
-      cleaned_nodes.push_back(n);
-    }
+    filter(
+        [&](const Node_T* n) { return !ossia::contains(cleaned_nodes, n); },
+        [&](const Node_T* n) { return ossia::contains(nodes, n); });
+  }
+  else
+  {
+    ossia::hash_set<const Node_T*> set;
+    set.reserve(nodes.size());
+    filter(
+        [&](const Node_T* n) { return set.insert(n).second; },
+        [&](const Node_T* n) { return set.contains(n); });
   }
 
   return cleaned_nodes;
