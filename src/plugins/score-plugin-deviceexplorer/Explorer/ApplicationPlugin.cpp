@@ -70,7 +70,7 @@ void ApplicationPlugin::on_documentChanged(
     auto messages = context.findPanel<score::MessagesPanelDelegate>();
     if(messages)
     {
-      if(auto qw = messages->widget())
+      if(auto qw = messages->log())
       {
         auto func = [this, &devices, messages](bool visible) {
           disableConnections();

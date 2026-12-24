@@ -30,6 +30,7 @@ namespace score
 struct PanelStatus;
 class FixedTabWidget;
 class HeaderBar;
+class NotificationStack;
 class DocumentModel;
 class DocumentView;
 class PanelView;
@@ -69,6 +70,8 @@ public:
   QAction* addRightPanel(QWidget* w, const PanelStatus& status);
   void removeRightPanel(QWidget* w);
   void showRightPanel(QWidget* w);
+  //! Opens a panel, wherever it is docked
+  void showPanel(QWidget* w);
 
 public:
   void activeDocumentChanged(const Id<DocumentModel>& arg_1)
@@ -118,6 +121,7 @@ private:
   QSplitter* m_splitter{};
   Presenter* m_presenter{};
   QLabel* m_status{};
+  NotificationStack* m_notifications{};
 };
 
 }

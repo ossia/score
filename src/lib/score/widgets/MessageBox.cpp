@@ -1,12 +1,15 @@
 #include "MessageBox.hpp"
 
 #include <score/application/ApplicationContext.hpp>
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/widgets/Notifications.hpp>
 #include <score/widgets/Pixmap.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 
 #include <QApplication>
 #include <QDebug>
+#include <QMainWindow>
 #include <QMessageBox>
 
 namespace score
@@ -30,9 +33,19 @@ bool interactiveSession() noexcept
          && platform != QLatin1String("minimal");
 }
 
-#if defined(__EMSCRIPTEN__)
 namespace
 {
+//! Whether what is reported is about a dialog, or a window of its own: a card
+//! in the main window would be behind it, or could not be reached
+bool inDialog(const QWidget* parent)
+{
+  if(QApplication::activeModalWidget())
+    return true;
+  const QWidget* main = score::GUIAppContext().mainWindow;
+  return !main || (parent && parent->window() != main);
+}
+
+#if defined(__EMSCRIPTEN__)
 // QMessageBox::exec() needs a nested event loop, which the browser main thread
 // cannot provide: the call must return before the user answers. Notifications
 // (which nothing waits on) are therefore shown modeless, so that errors are at
@@ -53,8 +66,8 @@ int notify(
   msg->raise();
   return 0;
 }
-}
 #endif
+}
 
 int question(QWidget* parent, const QString& title, const QString& text)
 {
@@ -106,23 +119,21 @@ int information(QWidget* parent, const QString& title, const QString& text)
 
 int warning(QWidget* parent, const QString& title, const QString& text)
 {
-#if defined(__EMSCRIPTEN__)
-  return notify(parent, title, text, QStringLiteral(":/icons/message_warning.png"));
-#else
-  if(interactiveSession())
+  if(interactiveSession() && inDialog(parent))
   {
+#if defined(__EMSCRIPTEN__)
+    return notify(parent, title, text, QStringLiteral(":/icons/message_warning.png"));
+#else
     auto msg = new QMessageBox{{}, title, text, QMessageBox::Ok, parent};
     msg->setIconPixmap(score::get_pixmap(QStringLiteral(":/icons/message_warning.png")));
 
     int idx = msg->exec();
     msg->deleteLater();
     return idx;
-  }
-  else
-  {
-    qWarning().noquote() << title + QStringLiteral(": ") + text;
-    return 0;
-  }
 #endif
+  }
+
+  score::notify({.title = title, .text = text, .kind = NotificationKind::Error});
+  return QMessageBox::Ok;
 }
 }

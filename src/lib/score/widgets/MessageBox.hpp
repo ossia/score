@@ -17,6 +17,8 @@ question(QWidget* parent, const QString& title, const QString& text);
 SCORE_LIB_BASE_EXPORT int
 information(QWidget* parent, const QString& title, const QString& text);
 
+//! A notification of the main window (see score/widgets/Notifications.hpp),
+//! which does not wait; a dialog, which does, when it is about one.
 SCORE_LIB_BASE_EXPORT int
 warning(QWidget* parent, const QString& title, const QString& text);
 
