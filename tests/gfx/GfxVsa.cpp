@@ -218,3 +218,17 @@ TEST_CASE("VSA: an event input fires for one frame", "[gfx][vsa][event][U16]")
   CHECK(red(r.shots[1]));
   CHECK_FALSE(red(r.shots[2]));
 }
+
+// The generated stage left v_color uninitialised: such points drew white, red or
+// nothing, by the driver and the frame.
+TEST_CASE("VSA: a shader that never writes v_color draws nothing", "[gfx][vsa]")
+{
+  const auto be = GENERATE(from_range(platform_backends()));
+  const IsfResult r = run_vsa(be, "vsa-no-color.vs");
+  if(r.skipped)
+    SKIP(r.backend << ": " << r.skip_reason);
+  INFO("backend=" << r.backend << " error=" << r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.outputs.size() == 1);
+  CHECK(drawn_pixels(r.outputs[0], 0) == 0);
+}

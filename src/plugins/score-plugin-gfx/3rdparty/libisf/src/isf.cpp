@@ -11936,6 +11936,9 @@ void main() {
 #if !defined(QSHADER_HLSL)
   gl_PointSize = 1.0;
 #endif
+  // A shader that never writes it draws in this colour, as in WebGL, which
+  // clears what is not initialised, and not in whatever the register held.
+  v_color = vec4(0.0);
   main__vsa_ossia();
 #if defined(QSHADER_MSL)
   // Vulkan and GL clamp a point to at least 1 pixel; Metal draws nothing below
