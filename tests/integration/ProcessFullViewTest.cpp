@@ -73,7 +73,9 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QTimer>
+#include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsView>
+#include <QLineF>
 #include <QMimeData>
 #include <QScrollBar>
 #include <QTemporaryDir>
@@ -84,6 +86,8 @@
 #include <score_test/Document.hpp>
 #include <score_test/Mouse.hpp>
 #include <score_test/Project.hpp>
+
+#include <optional>
 
 namespace
 {
@@ -580,6 +584,158 @@ Dataflow::HostView* hostViewOf(Scenario::ScenarioDocumentPresenter& pres)
       view = v;
   return view;
 }
+}
+
+TEST_CASE(
+    "A preset dropped on the background of a host is loaded by it or adds a node",
+    "[integration][ui][gui][preset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& stack = doc->commandStack();
+    for(const char* kind : {"Javascript", "Nodal"})
+    {
+      INFO(kind);
+      const bool isJs = keyNamed(*doc, kind) == keyNamed(*doc, "Javascript");
+      auto& host = addProcess(*doc, kind);
+      auto& children = host.asHost()->childProcesses();
+      const auto addNode = [&](const char* name, QPointF pos) -> Process::ProcessModel& {
+        auto add = new Scenario::Command::AddChildProcess{
+            host, keyNamed(*doc, name), {}, pos};
+        CommandDispatcher<>{doc->context().commandStack}.submit(add);
+        return children.at(add->processId());
+      };
+
+      // What the host saved with one node; then it has two
+      auto& first = addNode("Automation (float)", {10., 10.});
+      auto automPreset = first.savePreset();
+      automPreset.name = "My curve";
+      const auto hostPreset = host.savePreset();
+      addNode("Automation (float)", {10., 200.});
+      REQUIRE(children.size() == 2);
+
+      pres.setDisplayedProcess(&host);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == &host);
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+      auto& scene = pres.view().scene();
+
+      // Away from the nodes, the ports and the buttons
+      const QPointF background{
+          view->boundingRect().width() * 0.75, view->boundingRect().height() * 0.75};
+      for(auto item : scene.items(view->mapToScene(background)))
+        REQUIRE(!view->content()->isAncestorOf(item));
+      const QPointF expected = view->content()->mapFromParent(background);
+
+      const auto dropAt = [&](QPointF scenePos, const Process::Preset& preset) {
+        QMimeData mime;
+        mime.setData(score::mime::processpreset(), preset.toJson());
+        for(auto type : {QEvent::GraphicsSceneDragEnter, QEvent::GraphicsSceneDragMove,
+                         QEvent::GraphicsSceneDrop})
+        {
+          QGraphicsSceneDragDropEvent ev{type};
+          ev.setScenePos(scenePos);
+          ev.setMimeData(&mime);
+          ev.setPossibleActions(Qt::CopyAction);
+          ev.setProposedAction(Qt::CopyAction);
+          ev.setDropAction(Qt::CopyAction);
+          QApplication::sendEvent(&scene, &ev);
+        }
+        spin();
+      };
+      const auto drop = [&](const Process::Preset& preset) {
+        dropAt(view->mapToScene(background), preset);
+      };
+
+      // Of another process, and of the other kind of host: a node there, named
+      // after the preset, in one undo step
+      auto otherHost = addProcess(*doc, isJs ? "Nodal" : "Javascript").savePreset();
+      otherHost.name = "Other host";
+      for(const auto& preset : {automPreset, otherHost})
+      {
+        const auto undos = stack.undoable().size();
+        drop(preset);
+        REQUIRE(children.size() == 3);
+        CHECK(stack.undoable().size() == undos + 1);
+        Process::ProcessModel* added{};
+        for(auto& c : children)
+          if(c.metadata().getName() == preset.name)
+            added = &c;
+        REQUIRE(added);
+        CHECK(added->concreteKey() == preset.key.key);
+        CHECK(QLineF{added->position(), expected}.length() < 1.);
+        stack.undo();
+        spin();
+        CHECK(children.size() == 2);
+        stack.redo();
+        spin();
+        CHECK(children.size() == 3);
+        stack.undo();
+        spin();
+      }
+
+      // Of the host's own kind, on a node: for that node, not the host
+      {
+        const auto firstId = first.id();
+        Process::NodeItem* node{};
+        for(auto item : scene.items())
+          if(auto n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == &first)
+            node = n;
+        REQUIRE(node);
+        // What it shows inside takes drops of its own: find where the node does
+        const auto bounds = node->sceneBoundingRect();
+        std::optional<QPointF> onNode, inside;
+        for(qreal y = bounds.top() + 1.; y < bounds.bottom(); y += 2.)
+        {
+          const QPointF at{bounds.center().x(), y};
+          for(auto item : scene.items(at))
+          {
+            if(!item->acceptDrops())
+              continue;
+            auto& where = item == node ? onNode : inside;
+            if((item == node || node->isAncestorOf(item)) && !where)
+              where = at;
+            break;
+          }
+        }
+        REQUIRE(onNode);
+        const auto undos = stack.undoable().size();
+        if(inside)
+        {
+          dropAt(*inside, hostPreset);
+          CHECK(stack.undoable().size() == undos);
+          CHECK(children.size() == 2);
+          CHECK(children.find(firstId) != children.end());
+        }
+        dropAt(*onNode, hostPreset);
+        CHECK(stack.undoable().size() == undos + 1);
+        CHECK(children.size() == 2);
+        CHECK(children.find(firstId) == children.end());
+        int ofHostKind = 0;
+        for(const Process::ProcessModel& c : children)
+          ofHostKind += c.concreteKey() == host.concreteKey();
+        CHECK(ofHostKind == 1);
+        stack.undo();
+        spin();
+        REQUIRE(children.size() == 2);
+        CHECK(children.find(firstId) != children.end());
+      }
+
+      // Of the host's own kind: the host loads it, no node is added
+      const auto undos = stack.undoable().size();
+      drop(hostPreset);
+      CHECK(stack.undoable().size() == undos + 1);
+      if(!isJs)
+        CHECK(children.size() == 1);
+      for(auto& c : children)
+        CHECK(c.concreteKey() != host.concreteKey());
+      stack.undo();
+      spin();
+      CHECK(children.size() == 2);
+    }
+  });
 }
 
 TEST_CASE(
