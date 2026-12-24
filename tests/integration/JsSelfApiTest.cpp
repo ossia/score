@@ -1593,3 +1593,66 @@ TEST_CASE("A control a script sets every tick reads what it set last", "[integra
   REQUIRE(r.finished);
   CHECK(lines(r.log, "C10 ").contains("stale 0"));
 }
+
+namespace
+{
+const char* set_often = R"QML(import Score
+Script {
+  FloatSlider { objectName: "x"; min: 0; max: 1; init: 0 }
+  Impulse { objectName: "bang" }
+  property int n: 0
+  property int stale: 0
+  tick: function(token, state) {
+    if(n >= 50)
+      return;
+    for(let i = 0; i < 1000; i++) {
+      const v = i / 1024;
+      Self.set("x", v);
+      if(Self.get("x") !== v)
+        stale++;
+    }
+    Self.set("bang", n + 1);
+    if(++n === 50) {
+      Self.set("x", 0.75);
+      console.log("C11 stale " + stale);
+    }
+  }
+}
+)QML";
+
+const char* set_often_script = R"JS(
+const p = Score.createProcess(Score.rootInterval(), "Javascript", "%DIR%/often.qml");
+let changes = 0, bangs = 0;
+Score.port(p, "x").valueChanged.connect(() => changes++);
+Score.port(p, "bang").valueChanged.connect(() => bangs++);
+Score.play();
+const t = Qt.createQmlObject("import QtQuick; Timer { interval: 6000 }", Score);
+t.triggered.connect(function() {
+  console.log("C11 followed " + (changes > 0 && changes <= 200) + " (" + changes + ")");
+  console.log("C11 bangs " + bangs);
+  console.log("C11 last " + Score.port(p, "x").value);
+  console.log("C11 END");
+});
+t.start();
+)JS";
+}
+
+TEST_CASE("The interface follows a control that a script sets often by its latest value", "[integration][js]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  writeFile(dir.filePath("often.qml"), set_often);
+  const auto script = dir.filePath("often.js");
+  writeFile(script, QString::fromUtf8(set_often_script).replace("%DIR%", dir.path()).toUtf8());
+  const auto r = run(dir, script, "C11 END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+  const auto l = lines(r.log, "C11 ");
+  CHECK(l.contains("stale 0"));
+  CHECK(l.filter("followed true").size() == 1);
+  CHECK(l.contains("bangs 50"));
+  CHECK(l.contains("last 0.75"));
+}

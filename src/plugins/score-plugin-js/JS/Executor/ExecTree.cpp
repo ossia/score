@@ -5,6 +5,8 @@
 
 #include <Scenario/Execution/ProcessHostExecution.hpp>
 
+#include <JS/Executor/ControlWrites.hpp>
+
 #include <ossia/dataflow/port.hpp>
 #include <ossia/dataflow/value_port.hpp>
 #include <ossia/detail/flicks.hpp>
@@ -153,6 +155,8 @@ ExecTreeView::update(std::shared_ptr<const ExecTree> tree)
 
 void ExecTreeView::beginTick()
 {
+  if(auto w = writes())
+    w->announce(m_edition, execution());
   m_executionThread = std::this_thread::get_id();
   for(auto& [key, m] : m_marks)
     m.from = m.to;
@@ -891,19 +895,10 @@ void ExecObject::set(QJSValue port, QJSValue value)
         QStringLiteral("set: %1 changes the ports of %2, which would lose their cables; "
                        "change it in the document instead")
             .arg(p->name, n->name));
-  auto v = ossia::qt::value_from_js(*p->value, value);
-  *p->value = v;
-  if(auto q = m_view.edition().lock())
+  if(auto w = m_view.writes())
   {
-    ++*p->pendingSets;
-    q->enqueue([port = p->model, v = std::move(v), pending = p->pendingSets,
-                exec = m_view.execution()] {
-      if(auto ctl = qobject_cast<Process::ControlInlet*>(port.data()))
-        ctl->setValue(v);
-      // After the echo the change above queued, if it made one.
-      if(auto e = exec.lock())
-        e->enqueue([pending] { --*pending; });
-    });
+    w->write(*p, ossia::qt::value_from_js(w->read(*p), value));
+    w->announce(m_view.edition(), m_view.execution());
   }
 }
 
@@ -919,7 +914,12 @@ QJSValue ExecObject::get(QJSValue port) const
   if(!ref.port)
     return {};
   if(auto p = ref.port; !ref.outlet)
-    return p->value ? toJs(*p->value) : QJSValue{};
+  {
+    if(!p->value)
+      return {};
+    auto w = m_view.writes();
+    return toJs(w ? w->read(*p) : *p->value);
+  }
   if(auto p = ref.port)
   {
     // A control's value comes through the model; a plain outlet is read

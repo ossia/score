@@ -85,6 +85,8 @@ private:
   };
   ossia::hash_map<const Process::Port*, PortState> m_ports;
   std::weak_ptr<Execution::ExecutionCommandQueue> m_portsExecution;
+  //! What the scripts of this execution set
+  std::shared_ptr<ControlWrites> m_writes;
 
   //! What changes a process without a command: its ports replaced, in the
   //! model or in its execution only, or the node of its execution.

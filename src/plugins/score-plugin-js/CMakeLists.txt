@@ -25,6 +25,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Commands/JSCommandFactory.hpp"
 
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/Component.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ControlWrites.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecutionHelpers.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/CPUNode.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/GPUNode.hpp"
@@ -70,6 +71,7 @@ set(SRCS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/Component.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/CPUNode.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ControlWrites.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecTree.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecTreeBuilder.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/GPUNode.cpp"
