@@ -24,6 +24,7 @@
 #include <score_test/Document.hpp>
 
 #include <Threedim/Camera.hpp>
+#include <Threedim/CameraArray.hpp>
 #include <Threedim/ExtractBuffer2.hpp>
 #include <Threedim/Light.hpp>
 #include <Threedim/Primitive.hpp>
@@ -174,6 +175,52 @@ IsfResult renderSceneChain(
   }
   r.backend = p.backend();
   p.render(frames);
+  r.outputs.push_back(p.readback(s));
+  return r;
+}
+
+//! `Camera Array -> Scene Preprocessor -> raster tester -> sink`.
+IsfResult renderCameraArray(
+    const score::DocumentContext& doc, score::gfx::GraphicsApi api,
+    const QString& vsPath, const QString& fsPath)
+{
+  IsfResult r;
+  r.backend = backend_name(api);
+
+  HalpProcesses procs;
+  GfxPipeline p;
+  const int cams = p.addNode(procs.make<Threedim::CameraArray>(doc));
+  const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+  const int raster = p.addRaster(vsPath, fsPath);
+  if(raster < 0)
+  {
+    r.error = "raster node build failed: " + p.error();
+    return r;
+  }
+  auto* camOut = p.nodeSceneOut(cams, 0);
+  auto* flatIn = p.nodeSceneIn(flat, 0);
+  auto* flatOut = p.nodeGeometryOut(flat, 0);
+  auto* rasterGeo = p.geometryIn(raster, 0);
+  auto* out = p.imageOut(raster, 0);
+  if(!camOut || !flatIn || !flatOut || !rasterGeo || !out)
+  {
+    r.error = "no Camera Array -> Scene Preprocessor -> raster chain to wire";
+    return r;
+  }
+  p.wire(camOut, flatIn);
+  p.wire(flatOut, rasterGeo);
+  const int s = p.addSink({320, 240});
+  p.wire(out, p.sinkInput(s));
+  if(!p.create(api))
+  {
+    r.backend = p.backend();
+    r.skipped = p.skipped();
+    r.skip_reason = p.skipReason();
+    r.error = p.error();
+    return r;
+  }
+  r.backend = p.backend();
+  p.render(4);
   r.outputs.push_back(p.readback(s));
   return r;
 }
@@ -405,6 +452,23 @@ void runScene(const score::GUIApplicationContext& ctx)
       }
     }
     record("binding-uniform-input <- real CameraUBOBuilder", std::move(o));
+  }
+
+  // "Camera Array -> Scene Preprocessor -> this": a procedural triangle coloured
+  // by the fourth camera's matrix, black when only one camera is there.
+  {
+    announce("tests-scene/scene-camera-array");
+    Outcome o;
+    const QString base = root + QStringLiteral("/tests-scene/scene-camera-array");
+    auto r = renderCameraArray(
+        doc, api, base + QStringLiteral(".vs"), base + QStringLiteral(".fs"));
+    if(harvest(r, o))
+    {
+      o.note = describe(r.outputs.front());
+      if(isBlack(r.outputs.front()))
+        o.failure = "the fourth camera of the array is not there (" + o.note + ")";
+    }
+    record("tests-scene/scene-camera-array", std::move(o));
   }
 
   bool flattenedGeometryDraws = false;
