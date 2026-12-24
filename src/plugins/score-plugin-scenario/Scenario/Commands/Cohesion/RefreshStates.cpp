@@ -58,7 +58,7 @@ void RefreshStates(
     for(auto& elt : messages)
     {
       // Keep the current value when the address cannot be resolved
-      if(auto val = proxy.try_refreshRemoteValue(elt.address.address))
+      if(auto val = proxy.try_refreshRemotePart(elt.address))
         elt.value = *std::move(val);
     }
     macro->addCommand(new AddMessagesToState{state, messages});
