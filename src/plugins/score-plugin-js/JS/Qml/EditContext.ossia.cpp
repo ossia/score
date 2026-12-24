@@ -8,6 +8,7 @@
 
 #include <Engine/ApplicationPlugin.hpp>
 #include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/ParseDuration.hpp>
 
 #include <Transport/DocumentPlugin.hpp>
 
@@ -58,7 +59,8 @@ void EditJsContext::play()
 
 void EditJsContext::playFromHere(double ms)
 {
-  if(!std::isfinite(ms) || ms < 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!time)
   {
     qWarning() << "Score.playFromHere: not a finite, positive number of milliseconds";
     return;
@@ -66,13 +68,14 @@ void EditJsContext::playFromHere(double ms)
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
-    plug->execution().request_play_from_here(TimeVal::fromMsecs(ms));
+    plug->execution().request_play_from_here(*time);
 }
 
 void EditJsContext::playIntervalFromHere(QObject* interval, double ms)
 {
   auto itv = qobject_cast<Scenario::IntervalModel*>(interval);
-  if(!itv || !std::isfinite(ms) || ms < 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!itv || !time)
   {
     qWarning() << "Score.playIntervalFromHere: needs an interval and a finite, "
                   "positive number of milliseconds";
@@ -81,7 +84,7 @@ void EditJsContext::playIntervalFromHere(QObject* interval, double ms)
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
-    plug->execution().request_play_from_here(*itv, TimeVal::fromMsecs(ms));
+    plug->execution().request_play_from_here(*itv, *time);
 }
 
 void EditJsContext::pause()
