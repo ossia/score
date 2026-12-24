@@ -93,7 +93,11 @@ private:
   // update() runs once per downstream sink; once-per-frame work is keyed
   // on the RenderList frame counter instead of bools reset in update().
   int64_t m_lastMRTRenderFrame{-1};
-  int64_t m_lastStorageSwapFrame{-1};
+  int64_t m_lastStorageDrawFrame{-1};
+  //! To call before a draw into a consumer: the two halves of the PERSISTENT
+  //! storage change places at the first draw of a frame. Every edge then reads
+  //! what the previous drawn frame wrote, and a frame without a draw keeps it.
+  void swapPersistentStorage(const RenderList& renderer);
   int64_t m_frameIndexFrame{-1};
 
   // "RUN_ONCE": what the shader draws does not depend on the frame. It is

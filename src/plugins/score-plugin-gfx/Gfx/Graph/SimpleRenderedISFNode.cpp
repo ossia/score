@@ -5,6 +5,7 @@
 #include <Gfx/Graph/ISFVisitors.hpp>
 
 #include <set>
+#include <utility>
 
 #include <score/tools/Debug.hpp>
 
@@ -906,7 +907,7 @@ void SimpleRenderedISFNode::releaseState(RenderList& r)
   // Release storage resources (owned SSBOs + storage images).
   m_storage.release(r);
   m_lastMRTRenderFrame = -1;
-  m_lastStorageSwapFrame = -1;
+  m_lastStorageDrawFrame = -1;
 
   m_initialized = false;
 }
@@ -1152,6 +1153,21 @@ bool SimpleRenderedISFNode::followsRenderSize() const noexcept
   return ossia::any_of(m_storage.images, [](const auto& img) { return img.owned; });
 }
 
+void SimpleRenderedISFNode::swapPersistentStorage(const RenderList& renderer)
+{
+  if(m_lastStorageDrawFrame == renderer.frame)
+    return;
+  // Nothing to exchange before the first draw.
+  if(std::exchange(m_lastStorageDrawFrame, renderer.frame) < 0)
+    return;
+  swapPersistentSSBOsState(m_storage);
+  // Every edge's SRB: patching only this edge's would leave the others
+  // reading the stale half.
+  for(auto& [e, p] : m_passes)
+    if(p.p.srb)
+      reapplyStorageBindings(m_storage, *p.p.srb);
+}
+
 void SimpleRenderedISFNode::runRenderPass(
     RenderList& renderer, QRhiCommandBuffer& cb, Edge& edge)
 {
@@ -1193,6 +1209,8 @@ void SimpleRenderedISFNode::runRenderPass(
   if(it == this->m_passes.end())
     return;
 
+  swapPersistentStorage(renderer);
+
   auto& pass = it->second;
 
   // Draw the last pass
@@ -1217,18 +1235,6 @@ void SimpleRenderedISFNode::runRenderPass(
       }
 
       drawMeshWithOptionalIndirect(*m_mesh, this->m_meshBuffer, cb);
-    }
-
-    // Persistent SSBO ping-pong: mutate the shared state exactly once per
-    // frame, then re-apply bindings to every edge's SRB — patching only
-    // this edge's SRB would leave the others reading the stale half.
-    if(m_lastStorageSwapFrame != renderer.frame)
-    {
-      m_lastStorageSwapFrame = renderer.frame;
-      swapPersistentSSBOsState(m_storage);
-      for(auto& [e, p] : this->m_passes)
-        if(p.p.srb)
-          reapplyStorageBindings(m_storage, *p.p.srb);
     }
   }
 }

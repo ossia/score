@@ -11,6 +11,9 @@
 #include <score/tools/Debug.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+
+#include <utility>
+
 namespace score::gfx
 {
 
@@ -1186,9 +1189,37 @@ void RenderedISFNode::releaseState(RenderList& r)
   // Release storage resources (owned SSBOs + storage images).
   m_storage.release(r);
   m_firstStorageBinding = -1;
-  m_lastStorageSwapFrame = -1;
+  m_lastStorageDrawFrame = -1;
 
   m_initialized = false;
+}
+
+void RenderedISFNode::swapPersistentStorage(const RenderList& renderer)
+{
+  if(m_lastStorageDrawFrame == renderer.frame)
+    return;
+  // Nothing to exchange before the first draw.
+  if(std::exchange(m_lastStorageDrawFrame, renderer.frame) < 0)
+    return;
+  swapPersistentSSBOsState(m_storage);
+  // Every SRB across every edge/chain: patching only one would leave others
+  // referencing stale buffers and read wrong data.
+  for(auto& [e, p] : m_passes)
+  {
+    const std::size_t num = p.passes.size();
+    for(std::size_t i = 0; i < num; i++)
+    {
+      auto* mainSrb = p.passes[i].p.srb;
+      if(mainSrb)
+        reapplyStorageBindings(m_storage, *mainSrb);
+      // altPass's SRB aliases the main one for non-persistent passes; skip
+      // the second reapply in that case — replaceBuffer is idempotent but
+      // srb->create() is not free.
+      auto* altSrb = p.altPasses[i].p.srb;
+      if(altSrb && altSrb != mainSrb)
+        reapplyStorageBindings(m_storage, *altSrb);
+    }
+  }
 }
 
 void RenderedISFNode::runInitialPasses(
@@ -1215,6 +1246,8 @@ void RenderedISFNode::runInitialPasses(
   // Maybe the shader could not be created
   if(it == this->m_passes.end())
     return;
+
+  swapPersistentStorage(renderer);
 
   auto& [passes, altPasses, _] = it->second;
 
@@ -1298,6 +1331,9 @@ void RenderedISFNode::runRenderPass(
   // Maybe the shader could not be created
   if(it == this->m_passes.end())
     return;
+  // The passes before did, unless this is the only one.
+  swapPersistentStorage(renderer);
+
   auto& [passes, altPasses, _] = it->second;
 
   // Draw the last pass
@@ -1337,32 +1373,6 @@ void RenderedISFNode::runRenderPass(
 
   using namespace std;
   swap(passes, altPasses);
-
-  // Persistent-storage ping-pong. Mutate the shared state exactly once per
-  // frame, then re-apply bindings to every SRB across every edge/chain so
-  // each draw next frame sees the swapped pointers. Patching only one SRB
-  // would leave others referencing stale buffers and read wrong data.
-  if(m_lastStorageSwapFrame != renderer.frame)
-  {
-    m_lastStorageSwapFrame = renderer.frame;
-    swapPersistentSSBOsState(m_storage);
-    for(auto& [e, p] : m_passes)
-    {
-      const std::size_t num = p.passes.size();
-      for(std::size_t i = 0; i < num; i++)
-      {
-        auto* mainSrb = p.passes[i].p.srb;
-        if(mainSrb)
-          reapplyStorageBindings(m_storage, *mainSrb);
-        // altPass's SRB aliases the main one for non-persistent passes; skip
-        // the second reapply in that case — replaceBuffer is idempotent but
-        // srb->create() is not free.
-        auto* altSrb = p.altPasses[i].p.srb;
-        if(altSrb && altSrb != mainSrb)
-          reapplyStorageBindings(m_storage, *altSrb);
-      }
-    }
-  }
 }
 
 AudioTextureUpload::AudioTextureUpload()
