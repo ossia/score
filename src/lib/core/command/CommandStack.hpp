@@ -1,11 +1,16 @@
 #pragma once
 #include <score/tools/Debug.hpp>
 #include <score/command/Command.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
+#include <score/command/NestedEdits.hpp>
 #include <score/command/Validity/ValidityChecker.hpp>
 
 #include <QObject>
 #include <QStack>
 #include <QString>
+
+#include <memory>
+#include <vector>
 
 #include <verdigris>
 
@@ -85,6 +90,10 @@ public:
 
   //! Whether a command is being undone or redone
   bool isReplaying() const noexcept { return m_replaying; }
+
+  //! Whether a command is being applied, undone or redone: what this causes
+  //! cannot undo nor redo, as the history does not have it yet.
+  bool changing() const noexcept { return m_applying || m_replaying; }
 
   //! An edit applied before its command is pushed: the document counts as
   //! modified until endPendingEdit().
@@ -174,9 +183,12 @@ public:
    * @param cmd The command
    *
    * Does NOT call cmd::redo()
+   *
+   * While another command is undone or redone, `cmd` is undone and deleted: the
+   * history already has what the other one caused.
    */
   void push(score::Command* cmd);
-  W_INVOKABLE(push)
+  W_INVOKABLE(push, (score::Command*))
 
   /**
    * @brief pushAndEmit Pushes a command on the stack and emit relevant signals
@@ -187,11 +199,24 @@ public:
   void pushQuiet(score::Command* cmd);
   W_INVOKABLE(pushQuiet)
 
-  //! Nothing happens, nor is said, while the history is locked
+  //! Redoes `cmd`. The commands pushed meanwhile are added to `nested` and not
+  //! to the history, where they would be before the one that caused them. For a
+  //! command that is updated and applied again, `nested` is the same each time.
+  void apply(const score::Command& cmd, NestedCommands& nested);
+  void apply(const score::Command& cmd, const NestedSink& nested);
+
+  //! Undoes what was applied but never pushed: `nested`, then what `undo` does.
+  void revert(NestedCommands&& nested, const std::function<void()>& undo);
+
+  //! Pushes `cmd` and `nested` as one step.
+  void push(score::Command* cmd, NestedCommands&& nested);
+
+  //! Nothing happens, nor is said, while the history is locked or changing()
   void undo()
   {
-    if(historyLocked())
+    if(historyLocked() || changing())
       return;
+    settle(Gestures::All);
     aboutToChange();
     if(!canUndo())
       return;
@@ -202,8 +227,9 @@ public:
 
   void redo()
   {
-    if(historyLocked())
+    if(historyLocked() || changing())
       return;
+    settle(Gestures::All);
     aboutToChange();
     if(!canRedo())
       return;
@@ -254,6 +280,28 @@ public:
   void validateDocument() const;
 
 private:
+  friend class OpenGesture;
+  enum class Gestures
+  {
+    //! Those that the current command caused
+    Caused,
+    //! Those that may be about an object that is gone
+    Outdated,
+    All
+  };
+  void opened(std::shared_ptr<OpenGesture::State> gesture);
+  void settle(Gestures which);
+  const void* currentCause() const noexcept;
+
+  struct Applying;
+
+  //! What is edited but not pushed goes to `nested`: it was edited after the
+  //! command that `nested` is about.
+  void collectPending(NestedCommands& nested);
+  bool pushNested(score::Command* cmd);
+  void pushStep(score::Command* cmd, bool local);
+  void redoAndPushStep(score::Command* cmd, bool local);
+
   QStack<score::Command*> m_undoable;
   QStack<score::Command*> m_redoable;
 
@@ -264,9 +312,14 @@ private:
   int m_pendingSteps{};
   int m_historyLocked{};
   bool m_replaying{};
+  bool m_discarding{};
 
   DocumentValidator m_checker;
   const score::DocumentContext& m_ctx;
+
+  Applying* m_applying{};
+
+  std::vector<std::shared_ptr<OpenGesture::State>> m_gestures;
 };
 }
 W_REGISTER_ARGTYPE(score::Command*)

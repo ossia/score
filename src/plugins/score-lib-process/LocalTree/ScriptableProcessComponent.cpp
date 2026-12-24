@@ -11,6 +11,7 @@
 
 #include <score/application/ApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/ComponentUtils.hpp>
@@ -144,7 +145,7 @@ struct ValueBinding final : ParameterBinding
   //! Holds the document modified while a burst is pending
   QPointer<score::CommandStack> burstStack;
   //! For a control that changes ports: the burst's command, pushed when it ends
-  std::unique_ptr<Process::ChangePortsCommand> portsCommand;
+  std::unique_ptr<score::OpenGesture> portsEdit;
   QTimer burstEnd;
   QMetaObject::Connection stopped;
   //! An outlet has what plays, until the execution stops
@@ -202,7 +203,7 @@ struct ValueBinding final : ParameterBinding
         return;
       // Changed elsewhere, e.g. undone: drop the pending burst
       if constexpr(editable)
-        if(burstStart && !portsCommand)
+        if(burstStart && !portsEdit)
         {
           burstStart.reset();
           burstEnd.stop();
@@ -263,18 +264,10 @@ struct ValueBinding final : ParameterBinding
         QTimer::singleShot(
             0, burstStack.data(),
             [stack = burstStack, m = model, before = *burstStart,
-             pending = std::make_shared<std::unique_ptr<Process::ChangePortsCommand>>(
-                 std::move(portsCommand))] {
-          // Otherwise deleted with the lambda, even if the stack is gone first
-          if(auto& cmd = *pending)
-          {
-            if(m)
-              score::IDocument::documentContext(*m).commandStack.push(cmd.release());
-          }
-          else if(m)
-          {
+             ports = bool(portsEdit)] {
+          // The one of the ports was pushed with its gesture
+          if(m && !ports)
             submitEdit(*m, before);
-          }
           stack->endPendingEdit();
         });
   }
@@ -373,6 +366,9 @@ struct ValueBinding final : ParameterBinding
         pushModel();
         return;
       }
+      const auto portsCommand
+          = portsEdit ? static_cast<Process::ChangePortsCommand*>(portsEdit->last())
+                      : nullptr;
       if(!portsCommand && current == v)
         return;
 
@@ -380,8 +376,9 @@ struct ValueBinding final : ParameterBinding
       busy->from_param = true;
       if(!portsCommand)
       {
-        portsCommand.reset(Process::makeChangePortsCommand(*model, v, ctx));
-        if(!portsCommand)
+        std::unique_ptr<score::Command> cmd{
+            Process::makeChangePortsCommand(*model, v, ctx)};
+        if(!cmd)
         {
           busy->from_param = false;
           // No factory: the value alone, as one edit
@@ -391,13 +388,17 @@ struct ValueBinding final : ParameterBinding
           burstEnd.start();
           return;
         }
-        beginBurst();
+        if(!burstStart)
+          beginBurst();
+        if(!portsEdit)
+          portsEdit = std::make_unique<score::OpenGesture>(ctx.commandStack);
+        portsEdit->begin(std::move(cmd));
       }
       else
       {
         portsCommand->setNewValue(v);
       }
-      portsCommand->redo(ctx);
+      portsEdit->apply();
       busy->from_param = false;
       burstEnd.start();
     }
@@ -424,12 +425,9 @@ struct ValueBinding final : ParameterBinding
       if(!burstStart)
         return;
       const auto before = *std::exchange(burstStart, std::nullopt);
-      if(auto cmd = portsCommand.release())
+      if(const auto edit = std::exchange(portsEdit, {}))
       {
-        if(model)
-          score::IDocument::documentContext(*model).commandStack.push(cmd);
-        else
-          delete cmd;
+        edit->commit();
       }
       else if(model)
       {
