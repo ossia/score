@@ -3560,6 +3560,15 @@ void RenderedRawRasterPipelineNode::update(
                   "consumer's target (declare an OUTPUT with a size, a format or "
                   "an EXECUTION_MODEL to give it its own)";
   }
+  if(!m_hasMRT && !m_grabWarned && edge && edge->sink
+     && (edge->sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
+  {
+    m_grabWarned = true;
+    qWarning() << "RawRaster: an input that samples the texture of its source "
+                  "(\"STATIC\", an array, a cube, a volume) is black: the shader draws "
+                  "into its consumer's target and has no texture (declare an OUTPUT "
+                  "with a size, a format or an EXECUTION_MODEL to give it its own)";
+  }
   if(n.descriptor().run_once && m_hasMRT)
   {
     if(mustRecreatePasses || meshDirty)

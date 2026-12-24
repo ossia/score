@@ -329,6 +329,7 @@ private:
   uint64_t m_runOnceSkipped{0};
   uint64_t m_runOnceRuns{0};
   bool m_runOnceWarned{false};
+  bool m_grabWarned{false};
 
 public:
   //! Frames in which a "RUN_ONCE" shader did not run its passes. For tests.
