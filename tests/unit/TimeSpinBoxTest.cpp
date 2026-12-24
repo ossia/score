@@ -13,9 +13,11 @@
 #include <QImage>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QPointer>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Keyboard.hpp>
 
 namespace
@@ -302,6 +304,139 @@ TEST_CASE("In seconds, a time past a day is copied and pasted", "[widgets][time]
     }
     CHECK(to.time().impl == offset);
     CHECK(from.time().impl == offset);
+  });
+}
+
+TEST_CASE("The editor of a time has the keyboard", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.show();
+    box.activateWindow();
+    QApplication::processEvents();
+    auto* le = open_editor(box);
+    REQUIRE(le);
+    CHECK(box.focusWidget() == le);
+    delete le;
+  });
+}
+
+TEST_CASE("Leaving the editor of a time without typing changes nothing", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    struct RestoreMode
+    {
+      ~RestoreMode() { score::setGlobalTimeMode(score::TimeMode::Bars); }
+    } restore;
+
+    QWidget window;
+    auto* box = new score::TimeSpinBox{&window};
+    box->setGeometry(0, 0, 150, 20);
+    box->setMinimumTime(ossia::time_value{-ossia::time_value::infinite_min});
+    auto* other = new QLineEdit{&window};
+    other->setGeometry(0, 30, 150, 20);
+    window.show();
+    window.activateWindow();
+    REQUIRE(score::test::wait_until([&] { return window.isActiveWindow(); }, 2000));
+
+    int sent = 0;
+    QObject::connect(box, &score::TimeSpinBox::timeChanged, &window, [&] { sent++; });
+    QObject::connect(box, &score::TimeSpinBox::editingFinished, &window, [&] { sent++; });
+
+    const auto closed = [&] {
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      return box->findChild<QLineEdit*>() == nullptr;
+    };
+
+    for(const auto mode :
+        {score::TimeMode::Bars, score::TimeMode::Seconds, score::TimeMode::Flicks})
+    {
+      score::setGlobalTimeMode(mode);
+      for(const int64_t t :
+          {1001 * ms, 1000 * ms + ms / 2, 7 * hour + 12'345'679, -(1001 * ms + 1),
+           18'015'200 * second + 1, int64_t(1)})
+      {
+        INFO("mode " << int(mode) << ", " << t << " flicks");
+        sent = 0;
+        box->setTime(ossia::time_value{t});
+        const auto unchanged = [&] { return box->time().impl == t && sent == 0; };
+
+        // To another field, as a click there does
+        QPointer le = open_editor(*box);
+        REQUIRE(le);
+        REQUIRE(QApplication::focusWidget() == le);
+        other->setFocus(Qt::MouseFocusReason);
+        CHECK(unchanged());
+        CHECK(closed());
+
+        for(const auto key : {Qt::Key_Tab, Qt::Key_Return, Qt::Key_Enter})
+        {
+          INFO("key " << int(key));
+          le = open_editor(*box);
+          REQUIRE(le);
+          score::test::keyClick(*le, key);
+          CHECK(unchanged());
+          CHECK(closed());
+        }
+
+        // Escape, then a click elsewhere
+        le = open_editor(*box);
+        REQUIRE(le);
+        score::test::keyClick(*le, Qt::Key_Escape);
+        CHECK(unchanged());
+        other->setFocus(Qt::MouseFocusReason);
+        CHECK(unchanged());
+        CHECK(closed());
+
+        // To another window and back
+        {
+          le = open_editor(*box);
+          REQUIRE(le);
+          QWidget elsewhere;
+          elsewhere.show();
+          elsewhere.activateWindow();
+          REQUIRE(score::test::wait_until(
+              [&] { return elsewhere.isActiveWindow(); }, 2000));
+          CHECK(unchanged());
+        }
+        window.activateWindow();
+        REQUIRE(
+            score::test::wait_until([&] { return window.isActiveWindow(); }, 2000));
+        other->setFocus(Qt::MouseFocusReason);
+        CHECK(unchanged());
+        CHECK(closed());
+
+        // Typed, then put back
+        le = open_editor(*box);
+        REQUIRE(le);
+        const QString shown = le->text();
+        score::test::keyClicks(*le, "1");
+        le->selectAll();
+        score::test::keyClicks(*le, shown);
+        score::test::keyClick(*le, Qt::Key_Return);
+        CHECK(unchanged());
+        CHECK(closed());
+
+        // The time or the mode changes meanwhile
+        le = open_editor(*box);
+        REQUIRE(le);
+        box->setTime(ossia::time_value{t + 1});
+        score::setGlobalTimeMode(
+            mode == score::TimeMode::Bars ? score::TimeMode::Seconds
+                                          : score::TimeMode::Bars);
+        other->setFocus(Qt::MouseFocusReason);
+        CHECK(box->time().impl == t + 1);
+        CHECK(sent == 0);
+        CHECK(closed());
+        score::setGlobalTimeMode(mode);
+      }
+    }
+
+    // The field deleted with its editor open
+    REQUIRE(open_editor(*box));
+    delete box;
+    CHECK(sent == 0);
   });
 }
 
