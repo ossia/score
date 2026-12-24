@@ -70,6 +70,7 @@ Presets/Vertex Shader Art/audioreactive/Galaxy_dance-1.vs	blank
 Presets/Vertex Shader Art/audioreactive/Galaxy_dance.vs	blank
 Presets/Vertex Shader Art/audioreactive/HexGrid-1.vs	blank
 Presets/Vertex Shader Art/audioreactive/HexGrid-3.vs	blank
+Presets/Vertex Shader Art/audioreactive/HexGrid-5.vs	blank
 Presets/Vertex Shader Art/audioreactive/HexGrid-8.vs	blank
 Presets/Vertex Shader Art/audioreactive/HexGrid_4_Km.vs	blank
 Presets/Vertex Shader Art/audioreactive/Hippie_Spiral-1.vs	blank
@@ -478,11 +479,13 @@ Presets/Vertex Shader Art/basic/point_cloud_vs_spheres-34.vs	blank
 Presets/Vertex Shader Art/basic/projection.vs	blank
 Presets/Vertex Shader Art/basic/shapeshift.vs	blank
 Presets/Vertex Shader Art/basic/sloncePawel3.vs	blank
+Presets/Vertex Shader Art/basic/study01.vs	blank
 Presets/Vertex Shader Art/basic/teardrop.vs	blank
 Presets/Vertex Shader Art/basic/test-11.vs	blank
 Presets/Vertex Shader Art/basic/test-1_1.vs	blank
 Presets/Vertex Shader Art/basic/test-4.vs	blank
 Presets/Vertex Shader Art/basic/test0-1.vs	blank
+Presets/Vertex Shader Art/basic/test0-2.vs	blank
 Presets/Vertex Shader Art/basic/tests.vs	blank
 Presets/Vertex Shader Art/basic/the_tangled_webs_we_weave-1.vs	blank
 Presets/Vertex Shader Art/basic/the_tangled_webs_we_weave-2.vs	blank
@@ -514,6 +517,7 @@ Presets/Vertex Shader Art/basic/unnamed-63.vs	blank
 Presets/Vertex Shader Art/basic/unnamed-71.vs	blank
 Presets/Vertex Shader Art/basic/unnamed-72.vs	blank
 Presets/Vertex Shader Art/basic/unnamed-82.vs	blank
+Presets/Vertex Shader Art/basic/unnamed-90.vs	blank
 Presets/Vertex Shader Art/basic/unnamed-93.vs	blank
 Presets/Vertex Shader Art/basic/waves_1.vs	blank
 Presets/Vertex Shader Art/mouse/BigSwingingSnake-3.vs	blank
