@@ -2055,6 +2055,10 @@ score_add_gfx_test(merge_geometries_gpu_transform MergeGeometriesGpuTransform.cp
 score_add_gfx_test(stale_slot_flatten GfxStaleSlotFlatten.cpp)
 score_gfx_test_offset_allocator(test_gfx_stale_slot_flatten)
 
+# The previous transforms of a scene in its first frames.
+score_add_gfx_test(first_frame_transforms GfxFirstFrameTransforms.cpp)
+score_gfx_test_offset_allocator(test_gfx_first_frame_transforms)
+
 # GPUStridedCopy matches the per-element copy regions it replaces.
 score_add_gfx_test(strided_copy GfxStridedCopy.cpp)
 
