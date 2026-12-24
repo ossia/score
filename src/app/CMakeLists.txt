@@ -125,9 +125,9 @@ if(MINGW AND CMAKE_NM AND (TARGET score_plugin_jit OR TARGET score_plugin_faust)
     endif()
   endforeach()
   set(_score_export_targets)
-  # Add-ons use score's JavaScript engine, not a second copy of static Qt.
-  # Limit Qt exports to the two JS classes: PE has only 65,535 export ordinals.
-  foreach(_lib rubberband ${QT_PREFIX}::Qml)
+  # Add-ons use score's copy of these static Qt classes, not a second one.
+  # Export only the classes they need: PE has only 65,535 export ordinals.
+  foreach(_lib rubberband ${QT_PREFIX}::Qml ${QT_PREFIX}::WebSockets)
     if(TARGET ${_lib})
       get_target_property(_lib_type ${_lib} TYPE)
       if(_lib_type STREQUAL "STATIC_LIBRARY")
@@ -143,7 +143,7 @@ if(MINGW AND CMAKE_NM AND (TARGET score_plugin_jit OR TARGET score_plugin_faust)
     string(JOIN "|" _score_export_pattern
       "^(av|avcodec|avdevice|avfilter|avformat|avio|avutil|avsubtitle|sws|swr|swresample|swscale|rubberband)_"
       "^_Z(N|NK|TVN|TIN|TSN)10RubberBand(19RubberBandStretcher|21RubberBandLiveShifter)"
-      "^_Z(NK?|TV|TI|TS)(8QJSValue|9QJSEngine)"
+      "^_Z(NK?|TV|TI|TS)(8QJSValue|9QJSEngine|10QWebSocket|16QWebSocketServer)"
     )
     add_custom_command(
       OUTPUT "${_score_exports_def}"
