@@ -22,6 +22,8 @@
 #include <Explorer/Explorer/Column.hpp>
 #include <Explorer/Explorer/DeviceExplorerDelegate.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
+#include <Explorer/Explorer/DeviceExplorerView.hpp>
+#include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
@@ -41,6 +43,8 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QPixmap>
+#include <QPointer>
+#include <QDoubleSpinBox>
 #include <QPlainTextEdit>
 #include <QSpinBox>
 #include <QLineEdit>
@@ -125,6 +129,9 @@ struct Tree
                             "89504e470d0a1a0a0000000d494844520000010000000100")
                             .toStdString()}),
         &dev});
+
+    dev.push_back(
+        Device::Node{addr("vec", ossia::vec3f{{1.f, 2.f, 3.f}}), &dev});
 
     CommandDispatcher<> disp{doc->context().commandStack};
     disp.submit(new Explorer::Command::LoadDevice{devplug, std::move(dev)});
@@ -1426,5 +1433,60 @@ TEST_CASE("a list is typed as text in its row", "[integration][explorer][look]")
     CHECK(
         value()
         == ossia::value{std::vector<ossia::value>{4, 5.5f, std::string{"x"}}});
+  });
+}
+
+TEST_CASE("the explorer has the focus again once an editor closes from its middle field",
+          "[integration][explorer][editors]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Tree t{ctx};
+    // The tree of the panel, in a window of its own
+    t.view.reset();
+    auto* panel = Explorer::findDeviceExplorerWidgetInstance(ctx);
+    REQUIRE(panel);
+    auto* view = panel->view();
+    REQUIRE(view);
+    panel->window()->show();
+    panel->window()->raise();
+    panel->window()->activateWindow();
+    REQUIRE(score::test::wait_until(
+        [&] { return view->isActiveWindow() && view->isVisible(); }, 5000));
+
+    view->expandAll();
+    view->setSelectedIndex(t.valueIndex(10));
+    const auto cell = view->currentIndex();
+    REQUIRE(cell.isValid());
+
+    for(const auto key : {Qt::Key_Return, Qt::Key_Escape})
+    {
+      for(int field = 0; field < 3; field++)
+      {
+        INFO("key " << int(key) << ", field " << field);
+        QPointer editor = openEditor(*view, cell);
+        REQUIRE(editor);
+        const auto boxes = editor->findChildren<QDoubleSpinBox*>();
+        REQUIRE(boxes.size() == 3);
+        boxes[field]->setFocus(Qt::MouseFocusReason);
+        REQUIRE(QApplication::focusWidget() == boxes[field]);
+
+        score::test::keyClick(*boxes[field], key);
+        REQUIRE(score::test::wait_until([&] { return !editor; }, 2000));
+        CHECK(QApplication::focusWidget() == view);
+      }
+    }
+
+    // Tab goes through the fields of the same editor
+    QPointer editor = openEditor(*view, cell);
+    REQUIRE(editor);
+    const auto boxes = editor->findChildren<QDoubleSpinBox*>();
+    boxes[0]->setFocus();
+    score::test::keyClick(*boxes[0], Qt::Key_Tab);
+    CHECK(QApplication::focusWidget() == boxes[1]);
+    score::test::keyClick(*boxes[1], Qt::Key_Tab);
+    CHECK(QApplication::focusWidget() == boxes[2]);
+    score::test::keyClick(*boxes[2], Qt::Key_Backtab);
+    CHECK(QApplication::focusWidget() == boxes[1]);
+    CHECK(editor);
   });
 }

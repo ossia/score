@@ -2306,6 +2306,30 @@ bool AddressValueWidget::eventFilter(QObject* obj, QEvent* ev)
   return true;
 }
 
+bool AddressValueWidget::focusNextPrevChild(bool next)
+{
+  // Qt asks for the next widget when an editor closes: it is the explorer
+  if(isHidden() && parentWidget())
+  {
+    parentWidget()->setFocus(Qt::OtherFocusReason);
+    return true;
+  }
+
+  for(QWidget* w = focusWidget(); w && isAncestorOf(w);)
+  {
+    w = next ? w->nextInFocusChain() : w->previousInFocusChain();
+    if(w == this || !isAncestorOf(w))
+      break;
+    if((w->focusPolicy() & Qt::TabFocus) == Qt::TabFocus && !w->focusProxy()
+       && w->isEnabled() && w->isVisible())
+    {
+      w->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+      return true;
+    }
+  }
+  return QWidget::focusNextPrevChild(next);
+}
+
 void AddressValueWidget::contextMenuEvent(QContextMenuEvent* ev)
 {
   ev->accept();
