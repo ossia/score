@@ -390,6 +390,95 @@ TEST_CASE("Leaving the fields of a process as they are", "[integration][inspecto
   });
 }
 
+TEST_CASE("Several intervals are edited in one step", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::IntervalModel* second{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      second = &m.createIntervalAfter(
+          f.scenario, f.end->id(), {TimeVal::fromMsecs(9000), 0.4});
+      m.commit();
+    }
+    auto& a = f.interval->duration;
+    auto& b = second->duration;
+    for(auto* itv : {f.interval, second})
+      if(itv->duration.isRigid())
+        CommandDispatcher<>{f.doc.context().commandStack}.submit(
+            new Scenario::Command::SetRigidity{*itv, false});
+    f.inspect(*f.interval, *second);
+
+    // One quantization for both
+    auto* quantization = f.field<score::QuantificationWidget>("Quantization");
+    const double before = second->quantizationRate();
+    int n = f.steps();
+    quantization->quantificationChanged(2.);
+    score::test::settle(3);
+    CHECK(f.interval->quantizationRate() == 2.);
+    CHECK(second->quantizationRate() == 2.);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(second->quantizationRate() == before);
+    CHECK(f.steps() == n);
+
+    // They do not last as long: nothing is changed by going through the field
+    auto* shared = f.window.findChild<QStackedWidget*>("SharedDuration");
+    REQUIRE(shared);
+    CHECK(shared->currentIndex() == 0);
+    auto* duration = shared->findChild<score::TimeSpinBox*>();
+    REQUIRE(duration);
+    Q_EMIT duration->editingFinished();
+    CHECK(f.steps() == n);
+
+    // One duration for both, undone together
+    const auto da = a.defaultDuration(), db = b.defaultDuration();
+    auto* mixed = shared->currentWidget();
+    auto open = [&] {
+      QKeyEvent enter{QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier};
+      QApplication::sendEvent(mixed, &enter);
+      auto* edit = duration->findChild<QLineEdit*>();
+      REQUIRE(edit);
+      return edit;
+    };
+    {
+      // Opened and left: still what each has
+      auto* edit = open();
+      CHECK(shared->currentIndex() == 1);
+      Q_EMIT edit->editingFinished();
+      score::test::settle(3);
+      CHECK(shared->currentIndex() == 0);
+      CHECK(f.steps() == n);
+    }
+    {
+      // Enter on the time of the first one gives it to the other
+      auto* edit = open();
+      Q_EMIT edit->returnPressed();
+      Q_EMIT edit->editingFinished();
+      score::test::settle(3);
+      CHECK(a.defaultDuration() == da);
+      CHECK(b.defaultDuration() == da);
+      CHECK(shared->currentIndex() == 1);
+      CHECK(f.steps() == n + 1);
+      f.undo();
+      CHECK(b.defaultDuration() == db);
+    }
+    duration->setTime(TimeVal::fromMsecs(3000));
+    Q_EMIT duration->editingFinished();
+    score::test::settle(3);
+    CHECK(a.defaultDuration() == TimeVal::fromMsecs(3000));
+    CHECK(b.defaultDuration() == TimeVal::fromMsecs(3000));
+    CHECK(shared->currentIndex() == 1);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(a.defaultDuration() == da);
+    CHECK(b.defaultDuration() == db);
+    CHECK(shared->currentIndex() == 0);
+
+  });
+}
+
 TEST_CASE(
     "An automation takes the range of the address given to its output",
     "[integration][inspector]")
@@ -514,5 +603,51 @@ TEST_CASE("Undoing a quantization makes no other step", "[integration][inspector
     };
     check(*f.interval);
     check(*f.sync);
+  });
+}
+
+TEST_CASE("A transition has no part in what intervals share", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::IntervalModel* other{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      other = &m.createIntervalAfter(
+          f.scenario, f.end->id(), {TimeVal::fromMsecs(9000), 0.4});
+      m.commit();
+    }
+    // A state has one interval before it and one after: the transition has its own
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    auto addState = [&](const Id<Scenario::EventModel>& event) {
+      auto* command = new Scenario::Command::CreateState{f.scenario, event, 0.8};
+      const auto id = command->createdState();
+      disp.submit(command);
+      return id;
+    };
+    const auto from = addState(
+        f.scenario.states.at(f.interval->startState()).eventId());
+    const auto to = addState(f.scenario.states.at(other->endState()).eventId());
+    auto* command = new Scenario::Command::CreateInterval{f.scenario, from, to, true};
+    const auto id = command->createdInterval();
+    disp.submit(command);
+    auto& transition = f.scenario.intervals.at(id);
+    REQUIRE(transition.graphal());
+    f.inspect(*f.interval, transition);
+
+    // One interval with a duration: nothing is mixed
+    auto* shared = f.window.findChild<QStackedWidget*>("SharedDuration");
+    REQUIRE(shared);
+    CHECK(shared->currentIndex() == 1);
+    auto& event = f.scenario.events.at(f.scenario.states.at(to).eventId());
+    const auto between = event.date() - f.event->date();
+    auto* duration = shared->findChild<score::TimeSpinBox*>();
+    duration->setTime(TimeVal::fromMsecs(5000));
+    Q_EMIT duration->editingFinished();
+    score::test::settle(3);
+    CHECK(f.interval->duration.defaultDuration() == TimeVal::fromMsecs(5000));
+    // The end of the transition only follows what is before it
+    CHECK(event.date() - f.event->date() == between);
   });
 }
