@@ -64,7 +64,7 @@ private:
 
   void createLayer(int slot, const Process::ProcessModel& proc);
 
-  void updateProcessShape(int slot, const LayerData& data);
+  void updateProcessShape(int slot, LayerData& data);
   void removeLayer(const Process::ProcessModel& proc);
   void on_slotRemoved(int pos);
   void updateProcessesShape();

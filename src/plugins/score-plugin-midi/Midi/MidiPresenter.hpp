@@ -29,6 +29,7 @@ public:
   ~Presenter() override;
 
   void setWidth(qreal width, qreal defaultWidth) override;
+  bool goesOnAfterEnd() const noexcept override { return true; }
   void setHeight(qreal height) override;
 
   void putToFront() override;

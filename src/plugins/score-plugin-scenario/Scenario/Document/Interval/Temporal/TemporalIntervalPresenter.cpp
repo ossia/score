@@ -804,7 +804,7 @@ void TemporalIntervalPresenter::createLayer(
   }
 }
 
-void TemporalIntervalPresenter::updateProcessShape(int slot, const LayerData& ld)
+void TemporalIntervalPresenter::updateProcessShape(int slot, LayerData& ld)
 {
   if(m_model.smallViewVisible())
   {
@@ -889,7 +889,7 @@ void TemporalIntervalPresenter::updateProcessesShape()
     {
       if(auto lay_slt = m_slots[i].getLayerSlot())
       {
-        for(const LayerData& ld : lay_slt->layers)
+        for(LayerData& ld : lay_slt->layers)
         {
           updateProcessShape(i, ld);
         }
