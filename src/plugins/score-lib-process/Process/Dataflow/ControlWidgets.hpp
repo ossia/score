@@ -103,6 +103,21 @@ using ConcreteNormalizer = std::conditional_t<
     std::is_base_of_v<Process::ControlInlet, T>
         || std::is_base_of_v<Process::ControlOutlet, T>,
     UpdatingNormalizer<Normalizer, T>, FixedNormalizer<Normalizer>>;
+
+//! A slider whose text, box to type in and default value have the scale of the
+//! control, as its position has.
+template <typename Normalizer>
+struct NormalizedSlider final : score::ValueDoubleSlider
+{
+  using score::ValueDoubleSlider::ValueDoubleSlider;
+
+  double getMin() const noexcept { return this->min; }
+  double getMax() const noexcept { return this->max; }
+
+  double map(double v) const override { return Normalizer::from01(*this, v); }
+  double unmap(double v) const override { return Normalizer::to01(*this, v); }
+};
+
 template <typename ControlUI, typename Normalizer, bool Control>
 struct FloatControl
 {
@@ -130,7 +145,7 @@ struct FloatControl
   {
     ConcreteNormalizer<Normalizer, T> norm{inlet};
 
-    auto sl = new score::ValueDoubleSlider{parent};
+    auto sl = new NormalizedSlider<Normalizer>{parent};
     sl->setOrientation(Qt::Horizontal);
     sl->setContentsMargins(0, 0, 0, 0);
     initWidgetProperties(inlet, *sl);
