@@ -122,7 +122,7 @@ public:
       = 0;
 };
 
-class RemoteControlProviderList final
+class SCORE_LIB_PROCESS_EXPORT RemoteControlProviderList final
     : public score::InterfaceList<RemoteControlProvider>
 {
 };
