@@ -29,6 +29,11 @@ void GpuMessageState::process(score::gfx::Message&& msg) noexcept
     // If there's some data, overwrite it
     if(msg.input[i].index() != 0)
     {
+      // The settings of a texture inlet come with every tick
+      if(const auto* now = ossia::get_if<ossia::render_target_spec>(&msg.input[i]))
+        if(const auto* was = ossia::get_if<ossia::render_target_spec>(&message.input[i]);
+           was && *was == *now)
+          continue;
       message.input[i] = std::move(msg.input[i]);
       ++generation[i];
     }

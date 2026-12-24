@@ -110,6 +110,26 @@ add_library(
 
   Threedim/ArrayToTexture.hpp
   Threedim/ArrayToTexture.cpp
+  Threedim/CalibrationJobs.hpp
+  Threedim/PatternCapture.hpp
+  Threedim/PatternCapture.cpp
+  Threedim/CalibrationFiles.hpp
+  Threedim/CalibrationFiles.cpp
+  Threedim/FloatTextureIO.hpp
+  Threedim/FloatTextureIO.cpp
+  Threedim/ProjectorBlend.hpp
+  Threedim/ProjectorBlend.cpp
+  Threedim/CalibrationRegistration.hpp
+  Threedim/CalibrationRegistration.cpp
+  Threedim/ManualProjectorCalibration.hpp
+  Threedim/ManualProjectorCalibration.cpp
+  Threedim/ViewerFrustum.hpp
+  Threedim/ViewerFrustum.cpp
+  Threedim/ViewerFromPose.hpp
+  Threedim/LedWall.hpp
+  Threedim/LedWall.cpp
+  Threedim/LedDiscovery.hpp
+  Threedim/LedDiscovery.cpp
   Threedim/CubemapComposer.hpp
   Threedim/CubemapLoader.hpp
   Threedim/CubemapLoader.cpp
@@ -314,6 +334,8 @@ Threedim/ModelDisplay/Executor.hpp
   "${3RDPARTY_FOLDER}/ufbx/ufbx.c"
   score_plugin_threedim.hpp
   score_plugin_threedim.cpp)
+
+score_optimize_in_debug(Threedim/CalibrationFiles.cpp)
 
 # The shaderlib headers the built-in renderers include, as C++ strings.
 # shaderlib/include holds copies of the score-csf-testers package's own,

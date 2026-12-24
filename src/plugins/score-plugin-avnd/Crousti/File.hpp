@@ -46,6 +46,42 @@ resolvePathValue(const ossia::value& value, const score::DocumentContext& ctx)
   return value;
 }
 
+//! The paths of a list: one per line, or separated by ';' or '|' when it has a
+//! single line without a new line at its end. Both are legal in a file name.
+[[nodiscard]] inline QStringList splitPathList(const QString& list)
+{
+  QStringList out;
+  const auto parts = list.contains(QLatin1Char('\n')) ? list.split(QLatin1Char('\n'))
+                                                      : QString{list}.replace(QLatin1Char('|'), QLatin1Char(';')).split(QLatin1Char(';'));
+  for(const auto& part : parts)
+    if(const QString p = part.trimmed(); !p.isEmpty())
+      out.push_back(p);
+  return out;
+}
+
+//! The list that splitPathList reads back as `paths`.
+[[nodiscard]] inline QString joinPathList(const QStringList& paths)
+{
+  QString out = paths.join(QLatin1Char('\n'));
+  if(paths.size() == 1 && splitPathList(out) != paths)
+    out += QLatin1Char('\n');
+  return out;
+}
+
+//! A list of paths (splitPathList), each resolved as resolvePathValue does.
+[[nodiscard]] static ossia::value
+resolvePathListValue(const ossia::value& value, const score::DocumentContext& ctx)
+{
+  auto str = value.target<std::string>();
+  if(!str || str->empty())
+    return value;
+  QStringList paths = splitPathList(QString::fromStdString(*str));
+  for(auto& p : paths)
+    if(const QString resolved = score::locateFilePath(p, ctx); !resolved.isEmpty())
+      p = resolved;
+  return ossia::value{joinPathList(paths).toStdString()};
+}
+
 // TODO refactor this into a generic explicit soundfile loaded mechanism
 [[nodiscard]] static auto
 loadSoundfile(const ossia::value& value, const score::DocumentContext& ctx, double rate)

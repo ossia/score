@@ -388,8 +388,9 @@ private:
 
       if(m_textures.size() <= i)
       {
-        QRhiTexture* tex = tex
-            = rhi.newTexture(imageTextureFormat(rhi), tex_size, 1, QRhiTexture::Flag{});
+        // Read back as it is by the CPU inputs that want the source's size
+        QRhiTexture* tex = rhi.newTexture(
+            imageTextureFormat(rhi), tex_size, 1, QRhiTexture::UsedAsTransferSource);
         tex->setName("ImagesNode::tex");
         tex->create();
         m_textures.push_back(tex);

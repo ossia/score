@@ -17,6 +17,8 @@ struct GfxRenderer<Node_T> final
   std::shared_ptr<Node_T> state;
   GpuMessageState m_last_message{};
   ossia::time_value m_last_time{-1};
+  bool m_inputsChanged{};
+  uint64_t m_workerSeen{};
 
   AVND_NO_UNIQUE_ADDRESS texture_inputs_storage<Node_T> texture_ins;
   AVND_NO_UNIQUE_ADDRESS buffer_inputs_storage<Node_T> buffer_ins;
@@ -32,6 +34,7 @@ struct GfxRenderer<Node_T> final
       : score::gfx::OutputNodeRenderer{p}
       , state{std::make_shared<Node_T>()}
   {
+    m_last_message = p.initialMessageState();
     prepareNewState<Node_T>(state, p);
   }
 
@@ -95,6 +98,7 @@ struct GfxRenderer<Node_T> final
       score::gfx::Edge* e) override
   {
     auto& parent = node();
+    m_inputsChanged |= m_last_message.generation != parent.last_message.generation;
     parent.processControlIn(
         *this, *state, m_last_message, parent.last_message, parent.m_ctx);
 
@@ -195,6 +199,36 @@ struct GfxRenderer<Node_T> final
     if_possible(state->inputAboutToFinish(renderer, p, res));
   }
 
+  //! Whether the object goes on while the transport is paused, for a result of
+  //! its worker or a readback it asked for: it declares runs_while_paused().
+  //! One that asks for its next job as soon as it is idle would never pause.
+  static constexpr bool runsWhilePaused() noexcept
+  {
+    if constexpr(requires { Node_T::runs_while_paused(); })
+      return Node_T::runs_while_paused();
+    else
+      return false;
+  }
+
+  //! Whether the last frame waited for the GPU before reading its inputs.
+  bool m_waitedForReadback{};
+
+  bool readbackNeedsFinish(
+      score::gfx::RenderList& renderer, QRhiCommandBuffer& commands,
+      QRhiResourceUpdateBatch*& res, score::gfx::Edge& edge)
+  {
+    if constexpr(
+        avnd::buffer_input_introspection<Node_T>::size == 0
+        && avnd::geometry_input_introspection<Node_T>::size == 0
+        && !requires {
+             state->inputAboutToFinish(
+                 renderer, std::declval<const score::gfx::Port&>(), res);
+           } && !requires { state->runInitialPasses(renderer, commands, res, edge); })
+      return texture_ins.takeReadbackQueued();
+    else
+      return true;
+  }
+
   void runInitialPasses(
       score::gfx::RenderList& renderer, QRhiCommandBuffer& commands,
       QRhiResourceUpdateBatch*& res, score::gfx::Edge& edge) override
@@ -203,12 +237,22 @@ struct GfxRenderer<Node_T> final
     auto& rhi = *renderer.state.rhi;
 
     // Insert a synchronisation point to allow readbacks to complete
-    rhi.finish();
+    m_waitedForReadback = readbackNeedsFinish(renderer, commands, res, edge);
+    if(m_waitedForReadback)
+      rhi.finish();
 
-    // If we are paused, we don't run the processor implementation.
-    if(parent.last_message.message.token.date == m_last_time)
+    // If we are paused, the processor only runs for what reached it meanwhile:
+    // a control, and if it asks for it (runsWhilePaused) a readback it
+    // requested or a result of its worker.
+    m_inputsChanged |= m_last_message.generation != parent.last_message.generation;
+    bool reached = m_inputsChanged;
+    if constexpr(runsWhilePaused())
+      reached |= parent.workerActivity(m_workerSeen)
+                 || (texture_inputs_storage<Node_T>::readbackGated() && m_waitedForReadback);
+    if(parent.last_message.message.token.date == m_last_time && !reached)
       return;
     m_last_time = parent.last_message.message.token.date;
+    m_inputsChanged = false;
 
     if constexpr(avnd::texture_input_introspection<Node_T>::size > 0)
       texture_ins.runInitialPasses(*this, renderer);
@@ -226,7 +270,7 @@ struct GfxRenderer<Node_T> final
     parent.drainWorker(renderer.dateFromStepClock);
     if_possible(state->runInitialPasses(renderer, commands, res, edge));
     if_possible((*state)());
-    parent.clearControlIn(*state);
+    parent.consumeControlIn(*state, m_last_message);
 
     // Copy the data to the model node
     parent.processControlOut(*this->state, renderer, parent);
