@@ -670,6 +670,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // afterwards drains the pending writes into the resource-update batch.
   // Static + StorageBuffer because QRhi forbids Dynamic + StorageBuffer.
   QRhiBuffer* m_worldTransformsPrevBuffer{};
+  // The two buffers were created in this frame: there is no frame N-1.
+  bool m_worldTransformsNew{false};
 
   // Per-slot world-transform writes deferred from update() to
   // runInitialPasses so that the prev-snapshot copy captures frame
@@ -8733,6 +8735,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           RhiClearBuffer::clearBuffer(
               rhi, res, m_worldTransformsPrevBuffer, 0, (quint32)want_bytes);
           m_worldTransformsCap = want_bytes;
+          m_worldTransformsNew = true;
         }
         // Sparse upload: one small write per scene_transform. Typical
         // scene has 1-50 transforms, so this is cheaper than packing
@@ -9731,12 +9734,23 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
        && m_worldTransformsCap > 0
        && m_lastSnapshotFrame != renderer.frame)
     {
-      commands.beginExternal();
-      copyBuffer(
-          *renderer.state.rhi, commands,
-          m_worldTransformsBuffer, m_worldTransformsPrevBuffer,
-          (int)m_worldTransformsCap);
-      commands.endExternal();
+      //
+      // Not in the frame that created the buffers: prev keeps its zeros, by
+      // which a shader sees that the transform was not there a frame ago. On
+      // Vulkan the copy would put this frame's matrices there: QRhi stages the
+      // uploads of a static buffer in one memory per frame, so the zero-fill
+      // of `current` recorded before the copy already reads the matrices
+      // written over it below.
+      if(!m_worldTransformsNew)
+      {
+        commands.beginExternal();
+        copyBuffer(
+            *renderer.state.rhi, commands,
+            m_worldTransformsBuffer, m_worldTransformsPrevBuffer,
+            (int)m_worldTransformsCap);
+        commands.endExternal();
+      }
+      m_worldTransformsNew = false;
 
       // Drain deferred per-slot writes into the next resource batch
       // (`res` — distinct from the batch already submitted in
