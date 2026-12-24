@@ -57,7 +57,7 @@ MetadataWidget::MetadataWidget(
     , m_comments{metadata.getComment(), this}
 {
   // main
-  setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
   // Name(s)
   float margin = m_comments.document()->documentMargin() / 2.;

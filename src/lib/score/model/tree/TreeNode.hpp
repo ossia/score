@@ -309,15 +309,12 @@ bool isAncestor(const Node_T& gramps, const Node_T* node) noexcept
  * If the input consists of b, d, the output will be b.
  * If the input consists of a, b, d, f, the output will be a, f.
  * If the input consists of d, e, the output will be d, e.
- *
- * TESTME
+ * The order of the input is kept.
  */
 template <typename Node_T>
-std::vector<Node_T*> filterUniqueParents(std::vector<Node_T*>& nodes) noexcept
+std::vector<Node_T*> filterUniqueParents(const std::vector<Node_T*>& nodes) noexcept
 {
   std::vector<Node_T*> cleaned_nodes;
-
-  ossia::remove_duplicates(nodes);
 
   cleaned_nodes.reserve(nodes.size());
 
@@ -325,6 +322,8 @@ std::vector<Node_T*> filterUniqueParents(std::vector<Node_T*>& nodes) noexcept
   // except the invisible root are in the list.
   for(auto n : nodes)
   {
+    if(ossia::contains(cleaned_nodes, n))
+      continue;
     if(ossia::any_of(nodes, [&](Node_T* other) {
       if(other == n)
         return false;

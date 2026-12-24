@@ -305,6 +305,21 @@ TEST_CASE("In seconds, a time past a day is copied and pasted", "[widgets][time]
   });
 }
 
+TEST_CASE("The editor of a time has the keyboard", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.show();
+    box.activateWindow();
+    QApplication::processEvents();
+    auto* le = open_editor(box);
+    REQUIRE(le);
+    CHECK(box.focusWidget() == le);
+    delete le;
+  });
+}
+
 TEST_CASE("The time spin box's digits are in the middle of its field", "[widgets]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {

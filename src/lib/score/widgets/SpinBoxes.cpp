@@ -613,6 +613,7 @@ void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
   }
   le->setAlignment(Qt::AlignRight);
   le->selectAll();
+  le->setFocus(Qt::MouseFocusReason);
 
   connect(le, &QLineEdit::editingFinished, this, [this, le] {
     std::optional<int64_t> flicks;

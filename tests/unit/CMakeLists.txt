@@ -152,6 +152,8 @@ score_add_test(test_unit_slider_defaults
   SOURCES SliderDefaultsTest.cpp
   APP)
 
+score_add_test(test_unit_tree_node SOURCES TreeNodeTest.cpp)
+
 # Editing the messages of a state: one balanced reset per edit, so that the
 # execution component hears about it exactly once.
 score_add_test(test_unit_state_message_edit
