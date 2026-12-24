@@ -9,6 +9,8 @@
 
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <boost/range/adaptor/reversed.hpp>
 namespace score
 {
@@ -46,6 +48,16 @@ std::unique_ptr<Command> AggregateCommand::takeLast()
   std::unique_ptr<Command> cmd{m_cmds.back()};
   m_cmds.pop_back();
   return cmd;
+}
+
+std::unique_ptr<Command> AggregateCommand::take(const Command& cmd)
+{
+  const auto it = ossia::find(m_cmds, &cmd);
+  if(it == m_cmds.end())
+    return {};
+  std::unique_ptr<Command> res{*it};
+  m_cmds.erase(it);
+  return res;
 }
 
 int AggregateCommand::count() const
