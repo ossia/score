@@ -1,5 +1,6 @@
 
 #include <JS/Qml/Utils.hpp>
+#include <JS/Qml/ParseDuration.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/plugins/settingsdelegate/SettingsDelegateModel.hpp>
@@ -509,7 +510,7 @@ bool JsUtils::isInfinite(TimeVal v)
 
 TimeVal JsUtils::timevalFromMilliseconds(double ms)
 {
-  return TimeVal::fromMsecs(ms);
+  return saturatedTime(ms * ossia::flicks_per_millisecond<double>);
 }
 
 double JsUtils::timestamp() const noexcept

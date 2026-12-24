@@ -182,8 +182,8 @@ QVariantList EditJsContext::automate(QObject* interval, QString addr)
 static std::optional<TimeVal>
 boxDuration(const EditJsContext& self, const char* function, const QString& dur)
 {
-  if(auto t = JS::parseDuration(dur))
-    return *t;
+  if(auto t = JS::parseDuration(dur); t && !t->infinite())
+    return t;
   self.fail(QStringLiteral(
                 "Editor.%1: cannot read the duration \"%2\" (flicks, "
                 "\"500ms\", \"2s\", \"1min\" or \"H:MM:SS.zzz\")%3")
@@ -600,6 +600,11 @@ static bool validBox(const EditJsContext& self, TimeVal start, TimeVal duration)
     self.fail(QStringLiteral("Editor.createBox: the duration cannot be negative"));
     return false;
   }
+  if((start + duration).infinite())
+  {
+    self.fail(QStringLiteral("Editor.createBox: the box ends too late for a score"));
+    return false;
+  }
   return true;
 }
 
@@ -665,8 +670,8 @@ QObject* EditJsContext::createBox(
     fail(QStringLiteral("Editor.createBox: the start and the duration must be numbers"));
     return ret(nullptr);
   }
-  auto t0 = TimeVal(startTimeFlicks);
-  auto tdur = TimeVal(durationFlicks);
+  const auto t0 = saturatedTime(startTimeFlicks);
+  const auto tdur = saturatedTime(durationFlicks);
   if(!validBox(*this, t0, tdur))
     return ret(nullptr);
 
@@ -724,6 +729,12 @@ QObject* EditJsContext::createIntervalAfter(QObject* obj, QString duration, doub
   if(tdur.impl < 0)
   {
     fail(QStringLiteral("Editor.createIntervalAfter: the duration cannot be negative"));
+    return ret(nullptr);
+  }
+  if((t0 + tdur).infinite())
+  {
+    fail(QStringLiteral(
+        "Editor.createIntervalAfter: the interval ends too late for a score"));
     return ret(nullptr);
   }
   auto [m, _] = macro(*doc);
@@ -1393,6 +1404,11 @@ void EditJsContext::setIntervalDuration(QObject* object, TimeVal flicks)
   auto i = expect<Scenario::IntervalModel>(object, "setIntervalDuration", "an interval");
   if(!i)
     return;
+  if(flicks.infinite())
+  {
+    fail(QStringLiteral("Editor.setIntervalDuration: the duration is too long for a score"));
+    return;
+  }
 
   auto [m, _] = macro(*doc);
   m->resizeInterval(*i, flicks);
@@ -1407,6 +1423,11 @@ void EditJsContext::setIntervalMinDuration(QObject* object, TimeVal flicks)
   auto i = expect<Scenario::IntervalModel>(object, "setIntervalMinDuration", "an interval");
   if(!i)
     return;
+  if(flicks.infinite())
+  {
+    fail(QStringLiteral("Editor.setIntervalMinDuration: the duration is too long for a score"));
+    return;
+  }
 
   auto [m, _] = macro(*doc);
   m->setIntervalMin(*i, flicks, flicks.impl <= 0);
@@ -1554,7 +1575,8 @@ QObject* EditJsContext::moveSync(QObject* obj, double ms)
              .arg(describeObject(obj)));
     return ret(nullptr);
   }
-  if(!std::isfinite(ms) || ms < 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!time)
   {
     fail(QStringLiteral("Editor.moveSync: the date must be a positive number of "
                         "milliseconds"));
@@ -1565,7 +1587,7 @@ QObject* EditJsContext::moveSync(QObject* obj, double ms)
     fail(QStringLiteral("Editor.moveSync: the start of a scenario does not move"));
     return ret(nullptr);
   }
-  if(TimeVal::fromMsecs(ms) < earliestDate(*ts, *scenar))
+  if(*time < earliestDate(*ts, *scenar))
   {
     fail(QStringLiteral(
              "Editor.moveSync: an interval that ends on this sync starts "
@@ -1577,7 +1599,7 @@ QObject* EditJsContext::moveSync(QObject* obj, double ms)
   auto [m, _] = macro(*doc);
   submit(
       *m, new Scenario::Command::MoveEventMeta{
-              *scenar, ts->events().front(), TimeVal::fromMsecs(ms), 0.,
+              *scenar, ts->events().front(), *time, 0.,
               ExpandMode::GrowShrink, LockMode::Free});
   return ret(ts);
 }
@@ -1753,27 +1775,24 @@ void EditJsContext::setDuration(QObject* obj, double ms)
   auto itv = expect<Scenario::IntervalModel>(obj, "setDuration", "an interval");
   if(!itv)
     return;
-  if(!std::isfinite(ms) || ms <= 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!time || time->impl == 0)
   {
     fail(QStringLiteral("Editor.setDuration: the duration must be a positive number of "
                         "milliseconds"));
     return;
   }
   auto [m, _] = macro(*doc);
-  m->resizeInterval(*itv, TimeVal::fromMsecs(ms));
+  m->resizeInterval(*itv, *time);
 }
 
 std::optional<TimeVal> EditJsContext::timeArgument(
     const QJSValue& v, const char* function, const char* name) const
 {
-  // TimeVal::fromMsecs converts to int64 flicks: undefined past that range.
-  constexpr double max_ms
-      = double(std::numeric_limits<int64_t>::max()) / ossia::flicks_per_millisecond<double>
-        / 2.;
   if(v.isNumber())
   {
-    if(const double ms = v.toNumber(); std::isfinite(ms) && ms >= 0. && ms < max_ms)
-      return TimeVal::fromMsecs(ms);
+    if(const auto t = timeFromMsecs(v.toNumber()))
+      return t;
   }
   else if(v.isString())
   {
@@ -1783,10 +1802,10 @@ std::optional<TimeVal> EditJsContext::timeArgument(
     bool bare{};
     if(const double ms = text.toDouble(&bare); bare)
     {
-      if(std::isfinite(ms) && ms >= 0. && ms < max_ms)
-        return TimeVal::fromMsecs(ms);
+      if(const auto t = timeFromMsecs(ms))
+        return t;
     }
-    else if(auto t = JS::parseDuration(text))
+    else if(auto t = JS::parseDuration(text); t && !t->infinite())
     {
       return t;
     }
@@ -1832,13 +1851,14 @@ void EditJsContext::setMinDuration(QObject* obj, double ms)
   auto itv = expect<Scenario::IntervalModel>(obj, "setMinDuration", "an interval");
   if(!itv)
     return;
-  if(!std::isfinite(ms) || ms < 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!time)
   {
     fail(QStringLiteral("Editor.setMinDuration: expected 0 or more milliseconds"));
     return;
   }
   auto [m, _] = macro(*doc);
-  m->setIntervalMin(*itv, TimeVal::fromMsecs(ms), ms == 0.);
+  m->setIntervalMin(*itv, *time, ms == 0.);
 }
 
 void EditJsContext::setMaxDuration(QObject* obj, double ms)
@@ -1851,13 +1871,14 @@ void EditJsContext::setMaxDuration(QObject* obj, double ms)
   if(!itv)
     return;
   const bool infinite = ms < 0.;
-  if(!infinite && !std::isfinite(ms))
+  const auto time = infinite ? TimeVal{} : timeFromMsecs(ms);
+  if(!time)
   {
     fail(QStringLiteral("Editor.setMaxDuration: expected milliseconds, or -1"));
     return;
   }
   auto [m, _] = macro(*doc);
-  m->setIntervalMax(*itv, infinite ? TimeVal{} : TimeVal::fromMsecs(ms), infinite);
+  m->setIntervalMax(*itv, *time, infinite);
 }
 
 void EditJsContext::setTriggerLatch(QObject* obj, bool latch)
