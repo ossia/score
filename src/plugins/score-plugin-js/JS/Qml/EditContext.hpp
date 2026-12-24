@@ -968,6 +968,9 @@ private:
   void closeForgottenLevels(std::weak_ptr<MacroEntry> entry);
   //! Ends the macro open on `doc`; raises an error if withMacro() is running.
   bool closeMacro(const score::DocumentContext& doc, const char* function);
+  //! What is applied and not on the undo stack yet goes there; raises an error
+  //! if it can still be rolled back.
+  bool readyToSave(const score::DocumentContext& doc, const char* function);
   void onScriptFailed();
   bool scriptRunning() const;
   //! Whether edits of `doc` are part of a step that is not on the stack yet.

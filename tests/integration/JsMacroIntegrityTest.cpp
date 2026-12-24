@@ -154,3 +154,100 @@ TEST_CASE("An edit made by another one comes after it in a macro", "[integration
     }
   });
 }
+
+TEST_CASE("Nothing is saved while a macro can be rolled back", "[integration][js][macro][save]")
+{
+  inApp([](Fixture& f) {
+    REQUIRE(f.app.docManager.saveDocumentAs(f.doc, f.path));
+    REQUIRE(f.stack.isAtSavedIndex());
+    const auto saved = f.file();
+    REQUIRE(!saved.isEmpty());
+    f.engine.globalObject().setProperty("path", f.path);
+    f.engine.globalObject().setProperty("zip", f.dir.filePath("macro.zip"));
+
+    for(const QString save :
+        {"Score.save()", "Score.saveAs(path)", "Score.consolidate(false)",
+         "Score.archive(zip, false)"})
+    {
+      INFO(save.toStdString());
+      const int before = f.stack.currentIndex();
+      const auto error
+          = f.eval("(function() { try { Score.withMacro(() => { Score.editValue(s, 0.5); "
+                   + save + "; }); return 'saved'; } catch(e) { return e.message; } })()");
+      CHECK(error.contains("withMacro"));
+      CHECK(f.value(*f.slider) == 1.f);
+      CHECK(f.file() == saved);
+      CHECK(!QFile::exists(f.dir.filePath("macro.zip")));
+      CHECK(f.stack.currentIndex() == before);
+      CHECK(f.stack.isAtSavedIndex());
+    }
+  });
+}
+
+TEST_CASE("A save from elsewhere in withMacro leaves the document modified", "[integration][js][macro][save]")
+{
+  inApp([](Fixture& f) {
+    REQUIRE(f.app.docManager.saveDocumentAs(f.doc, f.path));
+    auto save = f.engine.newQObject(new QObject);
+    QObject::connect(
+        qobject_cast<QObject*>(save.toQObject()), &QObject::objectNameChanged, &f.doc,
+        [&] { CHECK(f.app.docManager.saveDocument(f.doc)); });
+    f.engine.globalObject().setProperty("menu", save);
+
+    f.eval("try { Score.withMacro(() => { Score.editValue(s, 0.5); "
+           "menu.objectName = 'save'; throw 'abort'; }); } catch(e) { }");
+    CHECK(f.value(*f.slider) == 1.f);
+    CHECK(!f.stack.isAtSavedIndex());
+
+    REQUIRE(f.app.docManager.saveDocument(f.doc));
+    CHECK(f.stack.isAtSavedIndex());
+  });
+}
+
+TEST_CASE("A save in startMacro has what was done and marks it as saved", "[integration][js][macro][save]")
+{
+  inApp([](Fixture& f) {
+    REQUIRE(f.app.docManager.saveDocumentAs(f.doc, f.path));
+    const int before = f.stack.currentIndex();
+    f.eval("Score.startMacro('Two'); Score.editValue(s, 0.5); Score.save();");
+    CHECK(f.stack.currentIndex() == before + 1);
+    CHECK(f.stack.isAtSavedIndex());
+    CHECK(f.file().contains("0.5"));
+
+    f.eval("Score.editValue(s, 0.75);");
+    CHECK(!f.stack.isAtSavedIndex());
+    f.eval("Score.endMacro();");
+    CHECK(f.stack.currentIndex() == before + 2);
+    CHECK(!f.stack.isAtSavedIndex());
+
+    f.stack.undo();
+    CHECK(f.value(*f.slider) == 0.5f);
+    CHECK(f.stack.isAtSavedIndex());
+
+    f.eval("Score.editValue(s, 0.25); Score.save();");
+    CHECK(f.stack.isAtSavedIndex());
+    f.eval("Score.commitEdit();");
+    CHECK(f.stack.isAtSavedIndex());
+  });
+}
+
+TEST_CASE("Only a written file makes a document saved", "[integration][js][save]")
+{
+  inApp([](Fixture& f) {
+    REQUIRE(f.app.docManager.saveDocumentAs(f.doc, f.path));
+    f.eval("Score.editValue(s, 0.5); Score.commitEdit();");
+    REQUIRE(!f.stack.isAtSavedIndex());
+
+    CHECK(f.eval("String(Score.serializeAsJson().byteLength > 0)") == "true");
+    CHECK(!f.stack.isAtSavedIndex());
+
+    const auto folder = f.dir.filePath("gone");
+    REQUIRE(QDir{}.mkpath(folder));
+    const auto gone = QObject::connect(
+        &f.doc.metadata(), &score::DocumentMetadata::fileNameChanged, &f.doc,
+        [&] { QDir{folder}.removeRecursively(); });
+    CHECK(!f.app.docManager.saveDocumentAs(f.doc, folder + "/macro.score"));
+    QObject::disconnect(gone);
+    CHECK(!f.stack.isAtSavedIndex());
+  });
+}

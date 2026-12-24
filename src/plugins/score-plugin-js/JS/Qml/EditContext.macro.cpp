@@ -351,6 +351,20 @@ bool EditJsContext::closeMacro(const score::DocumentContext& doc, const char* fu
   return true;
 }
 
+bool EditJsContext::readyToSave(const score::DocumentContext& doc, const char* function)
+{
+  if(auto e = findMacro(doc.document); e && !e->idle())
+  {
+    raise(QStringLiteral(
+              "Editor.%1: not possible while withMacro() or another edit is "
+              "running")
+              .arg(QLatin1String(function)));
+    return false;
+  }
+  doc.dispatcher.commit();
+  return true;
+}
+
 void EditJsContext::cancelMacro()
 {
   auto e = openedMacro();
