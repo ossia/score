@@ -29,6 +29,7 @@
 #include <score/plugins/documentdelegate/DocumentDelegateFactory.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
@@ -38,6 +39,9 @@
 #include <QPointF>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <vector>
 
 namespace
 {
@@ -379,5 +383,88 @@ TEST_CASE(
     CHECK(doc->commandStack().currentIndex() == index);
     CHECK(interval.processes.find(targetId) != interval.processes.end());
     CHECK(interval.processes.size() == count);
+  });
+}
+
+namespace
+{
+//! How many times each port of a process is told to drop what played
+class PortResets
+{
+public:
+  explicit PortResets(Process::ProcessModel& p)
+  {
+    REQUIRE(!p.inlets().empty());
+    REQUIRE(!p.outlets().empty());
+    m_counts.resize(p.inlets().size() + p.outlets().size());
+    std::size_t i = 0;
+    for(auto* port : p.inlets())
+      count(*port, i++);
+    for(auto* port : p.outlets())
+      count(*port, i++);
+  }
+
+  bool allOnce() const { return std::ranges::all_of(m_counts, [](int n) { return n == 1; }); }
+
+private:
+  void count(Process::Port& port, std::size_t i)
+  {
+    QObject::connect(
+        &port, &Process::Port::executionReset, &m_context, [this, i] { m_counts[i]++; });
+  }
+
+  std::vector<int> m_counts;
+  QObject m_context;
+};
+
+void check_resets(score::Document& doc, Process::ProcessModel& p)
+{
+  const PortResets resets{p};
+  const auto steps = doc.commandStack().size();
+  base_interval(doc).reset();
+  CHECK(resets.allOnce());
+  CHECK(doc.commandStack().size() == steps);
+}
+
+Process::ProcessModel& duplicated(score::Document& doc, const Process::ProcessModel& p)
+{
+  auto& itv = base_interval(doc);
+  auto* cmd = new Scenario::Command::DuplicateOnlyProcessToInterval{itv, p};
+  const auto id = cmd->processId();
+  CommandDispatcher<>{doc.context().commandStack}.submit(cmd);
+  return itv.processes.at(id);
+}
+}
+
+TEST_CASE(
+    "Every port of a process drops the values that played when the score stops",
+    "[integration][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& created = add_lfo(*doc, base_interval(*doc));
+    const auto id = created.id();
+
+    SECTION("created")
+    {
+      check_resets(*doc, created);
+    }
+    SECTION("copied")
+    {
+      check_resets(*doc, duplicated(*doc, created));
+    }
+    SECTION("loaded from a file")
+    {
+      auto* reloaded = score::test::reload_via_json(ctx, *doc);
+      REQUIRE(reloaded);
+      check_resets(*reloaded, base_interval(*reloaded).processes.at(id));
+    }
+    SECTION("loaded from the binary format")
+    {
+      auto* reloaded = score::test::reload_via_bytes(ctx, *doc);
+      REQUIRE(reloaded);
+      check_resets(*reloaded, base_interval(*reloaded).processes.at(id));
+    }
   });
 }
