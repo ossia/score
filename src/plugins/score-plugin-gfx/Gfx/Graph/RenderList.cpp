@@ -34,6 +34,12 @@
 
 #include <QVarLengthArray>
 
+#if QT_CONFIG(opengl)
+#include <QOpenGLContext>
+
+#include <QtGui/rhi/qrhi_platform.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -2096,13 +2102,26 @@ void main()
   return s;
 }
 
+// Not every float format reads back on GLES: grey in 8 bits then, clamped.
+// QRhi says so for desktop OpenGL too, where they all do.
+bool readsBackFloats(QRhi& rhi)
+{
+  if(rhi.isFeatureSupported(QRhi::ReadBackAnyTextureFormat))
+    return true;
+#if QT_CONFIG(opengl)
+  if(rhi.backend() == QRhi::OpenGLES2)
+    if(auto* gl = static_cast<const QRhiGles2NativeHandles*>(rhi.nativeHandles()))
+      return gl->context && !gl->context->isOpenGLES();
+#endif
+  return false;
+}
+
 //! What a tap draws a texture of these values into. Values outside of
 //! [0, 1] are kept in a float target, for the consumer to show over their
 //! range (Gfx::previewImage); the others fit 8 bits.
-QRhiTexture::Format previewTapFormat(const QRhi& rhi, TextureValues values)
+QRhiTexture::Format previewTapFormat(QRhi& rhi, TextureValues values)
 {
-  // Not every float format reads back on GLES: grey in 8 bits then, clamped
-  if(values == TextureValues::Ranged && rhi.isFeatureSupported(QRhi::ReadBackAnyTextureFormat))
+  if(values == TextureValues::Ranged && readsBackFloats(rhi))
     for(auto fmt : {QRhiTexture::R32F, QRhiTexture::R16F})
       if(rhi.isTextureFormatSupported(fmt))
         return fmt;
