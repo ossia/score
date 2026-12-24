@@ -2306,6 +2306,23 @@ bool AddressValueWidget::eventFilter(QObject* obj, QEvent* ev)
   return true;
 }
 
+bool AddressValueWidget::focusNextPrevChild(bool next)
+{
+  for(QWidget* w = focusWidget(); w && isAncestorOf(w);)
+  {
+    w = next ? w->nextInFocusChain() : w->previousInFocusChain();
+    if(w == this || !isAncestorOf(w))
+      break;
+    if((w->focusPolicy() & Qt::TabFocus) == Qt::TabFocus && !w->focusProxy()
+       && w->isEnabled() && w->isVisibleTo(this))
+    {
+      w->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+      return true;
+    }
+  }
+  return QWidget::focusNextPrevChild(next);
+}
+
 void AddressValueWidget::contextMenuEvent(QContextMenuEvent* ev)
 {
   ev->accept();

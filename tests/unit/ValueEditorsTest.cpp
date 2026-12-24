@@ -25,8 +25,10 @@
 #include <QAbstractSlider>
 #include <QAbstractSpinBox>
 #include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QCheckBox>
 #include <QComboBox>
@@ -34,6 +36,7 @@
 #include <QAbstractButton>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QDialog>
 #include <QTableView>
 
@@ -1173,3 +1176,36 @@ TEST_CASE("an extended type does not displace a typed editor", "[explorer][edito
   });
 }
 
+TEST_CASE("Tab goes through the numbers of a value before it leaves the cell",
+          "[explorer][editors]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QStandardItemModel model{2, 1};
+    QTableView table;
+    table.setModel(&model);
+    const auto cell = model.index(0, 0);
+    auto editor
+        = make_value_widget(param(ossia::vec3f{{1.f, 2.f, 3.f}}), nullptr, ValueEditorSize::Full);
+    REQUIRE(editor);
+    table.setIndexWidget(cell, editor);
+    table.show();
+    table.activateWindow();
+    QApplication::processEvents();
+
+    const auto numbers = editor->findChildren<QDoubleSpinBox*>();
+    REQUIRE(numbers.size() == 3);
+    numbers[0]->setFocus();
+    REQUIRE(editor->focusWidget() == numbers[0]);
+    const auto tab = [&](Qt::Key key) {
+      QKeyEvent press{QEvent::KeyPress, key, Qt::NoModifier};
+      QApplication::sendEvent(editor->focusWidget(), &press);
+    };
+    tab(Qt::Key_Tab);
+    CHECK(editor->focusWidget() == numbers[1]);
+    tab(Qt::Key_Tab);
+    CHECK(editor->focusWidget() == numbers[2]);
+    tab(Qt::Key_Backtab);
+    CHECK(editor->focusWidget() == numbers[1]);
+    CHECK(table.indexWidget(cell) == editor);
+  });
+}
