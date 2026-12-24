@@ -3149,6 +3149,17 @@ score_add_test(test_unit_nvidia_glx_vendor
   PLUGINS score_lib_base
   LIBS ${QT_PREFIX}::Gui)
 
+# The OpenGL probe on a context older than shaders, as Windows gives without a
+# graphics driver.
+if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+  score_add_test(test_unit_opengl_without_shaders
+    SOURCES OpenGLWithoutShadersTest.cpp
+    PLUGINS score_lib_base
+    LIBS ${QT_PREFIX}::Gui ${CMAKE_DL_LIBS}
+    GUI)
+  set_target_properties(test_unit_opengl_without_shaders PROPERTIES ENABLE_EXPORTS 1)
+endif()
+
 # The selection stack keeps its empty bottom selection through the capped
 # history and object pruning.
 score_add_test(test_unit_selection_stack_bottom

@@ -155,6 +155,10 @@ int glslVersion(QSurfaceFormat::RenderableType type, int major, int minor) noexc
 #ifndef QT_NO_OPENGL
 bool compilesMultiviewShader(QOpenGLContext& ctx, int shaderVersion)
 {
+  // Qt reports QOpenGLFunctions::Shaders for these contexts too.
+  if(ctx.format().majorVersion() < 2)
+    return false;
+
   QByteArray src = "#version " + QByteArray::number(shaderVersion);
   if(ctx.isOpenGLES())
     src += " es";
