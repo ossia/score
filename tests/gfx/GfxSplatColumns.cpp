@@ -493,14 +493,22 @@ struct ChainSpec
   bool specialize{true};
 };
 
-Run runChain(score::gfx::GraphicsApi api, const ChainSpec& spec)
+//! Renders the specs one after the other in one chain, which has the decoder
+//! and the specialization of the first: only the scene changes.
+std::vector<Run> runChains(score::gfx::GraphicsApi api, const std::vector<ChainSpec>& specs)
 {
-  Run out;
+  std::vector<Run> runs(specs.size());
+  const ChainSpec& spec = specs.front();
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    Run out;
+    const auto fail = [&] { std::fill(runs.begin(), runs.end(), out); };
     GfxPipeline p;
-    const int producer = p.addNode(std::make_unique<AssetSceneNode>(spec.scene));
+    auto producerNode = std::make_unique<AssetSceneNode>(spec.scene);
+    auto& source = *producerNode;
+    const int producer = p.addNode(std::move(producerNode));
     const int preproc = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
     auto filterNode = std::make_unique<score::gfx::FlattenedSceneFilterNode>();
+    auto& match = *filterNode;
     filterNode->m_mode = 12;
     filterNode->m_match = 0;
     filterNode->m_match_str = spec.formatId;
@@ -510,6 +518,7 @@ Run runChain(score::gfx::GraphicsApi api, const ChainSpec& spec)
     if(producer < 0 || preproc < 0 || filter < 0 || csf < 0 || raster < 0)
     {
       out.error = "chain build failed: " + p.error();
+      fail();
       return;
     }
     p.wire(p.nodeSceneOut(producer, 0), p.nodeSceneIn(preproc, 0));
@@ -524,99 +533,114 @@ Run runChain(score::gfx::GraphicsApi api, const ChainSpec& spec)
       out.skipped = p.skipped();
       out.skip = p.skipReason();
       out.error = p.error();
+      fail();
       return;
     }
     out.backend = p.backend();
     for(auto& [rl, nr] : p.isf(csf)->renderedNodes)
       if(auto* r = dynamic_cast<score::gfx::RenderedCSFNode*>(nr))
         r->m_specializeColumns = spec.specialize;
+    const Run base = out;
+    for(std::size_t i = 0; i < specs.size(); ++i)
     {
-      QElapsedTimer t;
-      t.start();
-      p.render(spec.warmFrames);
-      out.warmMs = t.nsecsElapsed() / 1e6;
-    }
-    if(spec.timedFrames > 0)
-    {
-      // Each frame waits for its readback, so a frame's wall time bounds its GPU
-      // time; the median and the minimum are robust to the load of the machine.
-      std::vector<double> ms;
-      for(int f = 0; f < spec.timedFrames; ++f)
+      const ChainSpec& one = specs[i];
+      out = base;
+      source.spec = one.scene;
+      match.m_match_str = one.formatId;
       {
         QElapsedTimer t;
         t.start();
-        p.render(1);
-        ms.push_back(t.nsecsElapsed() / 1e6);
+        p.render(one.warmFrames);
+        out.warmMs = t.nsecsElapsed() / 1e6;
       }
-      std::sort(ms.begin(), ms.end());
-      out.frameMs = ms[ms.size() / 2];
-      out.frameMinMs = ms.front();
-    }
-    out.img = p.readback(sink);
+      if(one.timedFrames > 0)
+      {
+        // Each frame waits for its readback, so a frame's wall time bounds its GPU
+        // time; the median and the minimum are robust to the load of the machine.
+        std::vector<double> ms;
+        for(int f = 0; f < one.timedFrames; ++f)
+        {
+          QElapsedTimer t;
+          t.start();
+          p.render(1);
+          ms.push_back(t.nsecsElapsed() / 1e6);
+        }
+        std::sort(ms.begin(), ms.end());
+        out.frameMs = ms[ms.size() / 2];
+        out.frameMinMs = ms.front();
+      }
+      out.img = p.readback(sink);
 
-    auto* csfNode = p.isf(csf);
-    for(auto& [rl, nr] : csfNode->renderedNodes)
-    {
-      auto* r = dynamic_cast<score::gfx::RenderedCSFNode*>(nr);
-      if(!r)
-        continue;
-      out.specialized = r->m_specializeColumns && !r->m_columnSpec.empty()
-                        && !r->m_columnSpec[0].empty();
-      if(r->geometry.meshes && !r->geometry.meshes->meshes.empty())
+      auto* csfNode = p.isf(csf);
+      for(auto& [rl, nr] : csfNode->renderedNodes)
       {
-        const auto& m = r->geometry.meshes->meshes[0];
-        if(auto* aux = m.find_auxiliary("raw_splats"))
-          if(auto* g = ossia::get_if<ossia::geometry::gpu_buffer>(&m.buffers[aux->buffer].data))
-            out.rawSplats = static_cast<QRhiBuffer*>(g->handle);
-      }
-      for(auto& b : r->m_geometryBindings)
-      {
-        for(auto& a : b.attribute_ssbos)
+        auto* r = dynamic_cast<score::gfx::RenderedCSFNode*>(nr);
+        if(!r)
+          continue;
+        out.specialized = r->m_specializeColumns && !r->m_columnSpec.empty()
+                          && !r->m_columnSpec[0].empty();
+        if(r->geometry.meshes && !r->geometry.meshes->meshes.empty())
         {
-          if(a.name == "splat")
-            out.splatAttr = a.buffer;
-          if(a.owned && a.buffer)
+          const auto& m = r->geometry.meshes->meshes[0];
+          if(auto* aux = m.find_auxiliary("raw_splats"))
+            if(auto* g = ossia::get_if<ossia::geometry::gpu_buffer>(&m.buffers[aux->buffer].data))
+              out.rawSplats = static_cast<QRhiBuffer*>(g->handle);
+        }
+        for(auto& b : r->m_geometryBindings)
+        {
+          for(auto& a : b.attribute_ssbos)
           {
-            out.csfOwnedBuffers++;
-            out.csfOwnedBytes += a.buffer->size();
+            if(a.name == "splat")
+              out.splatAttr = a.buffer;
+            if(a.owned && a.buffer)
+            {
+              out.csfOwnedBuffers++;
+              out.csfOwnedBytes += a.buffer->size();
+            }
+            if(a.read_buffer && a.read_buffer != a.buffer)
+            {
+              out.csfOwnedBuffers++;
+              out.csfOwnedBytes += a.read_buffer->size();
+            }
           }
-          if(a.read_buffer && a.read_buffer != a.buffer)
+          for(auto& a : b.auxiliary_ssbos)
           {
-            out.csfOwnedBuffers++;
-            out.csfOwnedBytes += a.read_buffer->size();
+            if(a.column_block == 1)
+            {
+              out.columnData = a.buffer;
+              out.columnDataOwned = a.owned;
+            }
+            if(a.owned && a.buffer)
+            {
+              out.csfOwnedBuffers++;
+              out.csfOwnedBytes += a.buffer->size();
+            }
           }
         }
-        for(auto& a : b.auxiliary_ssbos)
-        {
-          if(a.column_block == 1)
-          {
-            out.columnData = a.buffer;
-            out.columnDataOwned = a.owned;
-          }
-          if(a.owned && a.buffer)
-          {
-            out.csfOwnedBuffers++;
-            out.csfOwnedBytes += a.buffer->size();
-          }
-        }
-      }
-      const auto& reg = rl->registry();
-      out.rowUploads = reg.primitiveCloudUploads.rows;
-      out.rowBytes = reg.primitiveCloudUploads.rowBytes;
-      out.tables = reg.columnTableUploads.tables;
-      out.tableBytes = reg.columnTableUploads.bytes;
+        const auto& reg = rl->registry();
+        out.rowUploads = reg.primitiveCloudUploads.rows;
+        out.rowBytes = reg.primitiveCloudUploads.rowBytes;
+        out.tables = reg.columnTableUploads.tables;
+        out.tableBytes = reg.columnTableUploads.bytes;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-      if(api == score::gfx::Vulkan && rl->state.rhi)
-      {
-        const QRhiStats st = rl->state.rhi->statistics();
-        out.haveStats = true;
-        out.allocCount = st.allocCount;
-        out.usedBytes = st.usedBytes;
-      }
+        if(api == score::gfx::Vulkan && rl->state.rhi)
+        {
+          const QRhiStats st = rl->state.rhi->statistics();
+          out.haveStats = true;
+          out.allocCount = st.allocCount;
+          out.usedBytes = st.usedBytes;
+        }
 #endif
+      }
+      runs[i] = std::move(out);
     }
   });
-  return out;
+  return runs;
+}
+
+Run runChain(score::gfx::GraphicsApi api, const ChainSpec& spec)
+{
+  return runChains(api, {spec}).front();
 }
 
 // ---------------------------------------------------------------------------
@@ -740,7 +764,10 @@ TEST_CASE(
   const QString byStruct = corpus("01_Decode.cs");
 
   // References: the INRIA file of the same splats, SH cut to each degree.
+  // Compiling the decoder takes most of the time of this test, so what shares a
+  // compiled decoder shares a chain.
   std::map<int, Run> reference;
+  std::vector<ChainSpec> inria;
   for(int deg : {0, 1, 2, 3})
   {
     const auto path = writeFile(
@@ -749,12 +776,19 @@ TEST_CASE(
     const auto l = load(path);
     REQUIRE(l.cloud);
     REQUIRE(l.cloud->format_id == "3dgs.classic");
-    reference[deg] = runChain(api, {l.scene, "3dgs.classic", byName});
-    if(reference[deg].skipped)
-      SKIP(reference[deg].backend + ": " + reference[deg].skip);
-    INFO("reference degree " << deg << " " << reference[deg].error);
-    REQUIRE(reference[deg].error.empty());
-    REQUIRE(reference[deg].img.valid());
+    inria.push_back({l.scene, "3dgs.classic", byName});
+  }
+  {
+    auto runs = runChains(api, inria);
+    for(int deg : {0, 1, 2, 3})
+    {
+      reference[deg] = std::move(runs[deg]);
+      if(reference[deg].skipped)
+        SKIP(reference[deg].backend + ": " + reference[deg].skip);
+      INFO("reference degree " << deg << " " << reference[deg].error);
+      REQUIRE(reference[deg].error.empty());
+      REQUIRE(reference[deg].img.valid());
+    }
   }
   const auto& ref3 = reference[3];
   {
@@ -793,8 +827,16 @@ TEST_CASE(
     CHECK(vsName.maxAbs <= 1);
   }
 
+  // Reading the column table: one decoder for every layout.
+  std::vector<ChainSpec> table;
   for(const auto& L : layouts)
+    table.push_back({.scene = load(L.file).scene, .formatId = L.formatId, .decoder = byName,
+                     .specialize = false});
+  const auto tableRuns = runChains(api, table);
+
+  for(std::size_t li = 0; li < layouts.size(); ++li)
   {
+    const auto& L = layouts[li];
     INFO("backend " << ref3.backend << " layout " << L.name);
     REQUIRE_FALSE(L.file.empty());
     const auto l = load(L.file);
@@ -805,9 +847,8 @@ TEST_CASE(
     // Compiled for the layout, and reading the column table.
     for(bool specialize : {true, false})
     {
-      ChainSpec cs{l.scene, L.formatId, byName};
-      cs.specialize = specialize;
-      const auto r = runChain(api, cs);
+      const auto r
+          = specialize ? runChain(api, {l.scene, L.formatId, byName}) : tableRuns[li];
       INFO(r.error << " specialized " << specialize);
       REQUIRE(r.error.empty());
       CHECK(r.specialized == specialize);
