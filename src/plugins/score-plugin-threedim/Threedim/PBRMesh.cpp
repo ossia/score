@@ -123,8 +123,9 @@ bool isScenePreprocessorAux(std::string_view name) noexcept
 {
   static constexpr std::string_view fixed[]{
       "per_draws",          "per_draw_bounds",     "indirect_draw_cmds",
+      "instance_attribs",   "instance_draw_ids",   "instance_bounds",
       "_blend_draw_cmds",   "scene_counts",        "scene_materials",
-      "scene_materials_ext",
+      "scene_materials_ext", "draw_topologies",
       "scene_material_uv_xforms", "scene_material_wrap", "scene_lights",
       "scene_light_indices", "world_transforms",   "world_transforms_prev",
       "joint_matrices",     "camera",              "camera_prev",
@@ -334,6 +335,13 @@ void PBRMesh::operator()()
   }
 
   mp.topology = mapTopology(m.topology);
+  // The points of a compute shader that names no topology are the triangles of
+  // a surface here, as they always were.
+  if(mp.topology == ossia::primitive_topology::points
+     && std::any_of(m.auxiliary.begin(), m.auxiliary.end(), [](const auto& a) {
+          return a.name == "_undeclared_topology";
+        }))
+    mp.topology = ossia::primitive_topology::triangles;
   mp.stable_id = m_primitive_stable_id;
   mp.vertex_count = (uint32_t)std::max(0, m.vertices);
   mp.index_count = (uint32_t)std::max(0, m.indices);

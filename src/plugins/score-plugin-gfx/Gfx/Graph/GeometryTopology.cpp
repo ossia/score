@@ -80,4 +80,20 @@ bool lowerTriangleFan(ossia::geometry& g)
   g.topology = ossia::geometry::triangles;
   return true;
 }
+
+std::span<const uint32_t> drawTopologies(const ossia::geometry& g) noexcept
+{
+  const auto* aux = g.find_auxiliary("draw_topologies");
+  if(!aux || !ossia::valid_index(aux->buffer, g.buffers))
+    return {};
+  const auto* cpu
+      = ossia::get_if<ossia::geometry::cpu_buffer>(&g.buffers[aux->buffer].data);
+  if(!cpu || !cpu->raw_data || aux->byte_offset < 0
+     || aux->byte_offset + aux->byte_size > cpu->byte_size)
+    return {};
+  const auto* bytes = static_cast<const char*>(cpu->raw_data.get()) + aux->byte_offset;
+  return {
+      reinterpret_cast<const uint32_t*>(bytes),
+      std::size_t(aux->byte_size) / sizeof(uint32_t)};
+}
 }

@@ -544,6 +544,9 @@ struct ChannelSnap
   std::vector<QRhiTexture*> dyn;          // dynamic slot -> texture
   uint64_t rebuilds = 0;                  // pool rebuilds so far
   uint64_t layerUploads = 0;              // layers uploaded into the pool so far
+  int maxLayers = 0;                      // of an array, on this backend
+  std::vector<QSize> bucketSizes;         // per bucket: size of its layers
+  int mapped = 0;                         // sources that have a layer of an array
 };
 
 void takeSnap(score::gfx::RenderList& r, ChannelSnap& out)
@@ -560,7 +563,11 @@ void takeSnap(score::gfx::RenderList& r, ChannelSnap& out)
     s.bucketArrays.push_back(b.array);
     s.bucketLayers.push_back(b.layers);
     s.bucketFlags.push_back(b.array ? b.array->flags() : QRhiTexture::Flags{});
+    s.bucketSizes.push_back(b.pixelSize);
+    for(const auto& [src, layer] : b.layerMap)
+      s.mapped += b.array && layer >= 0 && layer < b.layers;
   }
+  s.maxLayers = r.state.rhi->resourceLimit(QRhi::TextureArraySizeMax);
   s.dyn = ch.dynamicTextures;
   s.rebuilds = ch.rebuilds;
   s.layerUploads = ch.layerUploads;
@@ -1674,4 +1681,152 @@ TEST_CASE(
   CHECK(r.snap2.bucketLayers[0] == 2);
   CHECK(r.snap2.bucketArrays[0] == r.snap1.bucketArrays[0]);
   CHECK(near(r.mid2, kYellow, kTol));
+}
+
+// =============================================================================
+// Cases 14 to 16 -- more textures of one size than the layers that an array can
+// have. A bigger array is out of what the device allows: creating it succeeded,
+// and using it lost the device of a desktop GPU.
+
+// Layer 2 of an array of the pool.
+constexpr const char* kFsArrBeyond = R"__(/*{
+  "DESCRIPTION": "bucket-array probe: layer 2 of the bucket BUCKET.",
+  "CREDIT": "test",
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "CATEGORIES": ["TEST-SYNTHETIC", "TEST-SCENE"],
+  "VERTEX_INPUTS": [ { "TYPE": "vec4", "NAME": "position" } ],
+  "VERTEX_OUTPUTS": [ { "TYPE": "vec2", "NAME": "v_uv" } ],
+  "FRAGMENT_INPUTS": [ { "TYPE": "vec2", "NAME": "v_uv" } ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "INPUTS": [],
+  "AUXILIARY": [
+    { "NAME": "materialArrayBUCKET", "TYPE": "image", "ARRAY": true }
+  ]
+}*/
+void main()
+{
+    isf_FragColor = vec4(texture(materialArrayBUCKET, vec3(v_uv, 2.0)).rgb, 1.0);
+}
+)__";
+
+// n blue textures of 4x4, but the last one yellow.
+std::vector<ossia::material_component_ptr> manyMaterials(int n)
+{
+  std::vector<ossia::material_component_ptr> mats;
+  for(int i = 0; i < n; i++)
+    mats.push_back(makeStaticMaterial(
+        i == n - 1 ? QColor(255, 255, 0) : QColor(0, 0, 255), 0xD000 + i, {}, 4));
+  return mats;
+}
+
+// One texture of each of 6 more sizes: with the bucket that is there from the
+// start and that of the 4x4 ones, it makes 8, all that the pool can have.
+std::vector<ossia::material_component_ptr> otherSizes()
+{
+  std::vector<ossia::material_component_ptr> mats;
+  for(int i = 0; i < 6; i++)
+    mats.push_back(makeStaticMaterial(QColor(255, 0, 255), 0xC100 + i, {}, 5 + i));
+  return mats;
+}
+
+// More would only be slow: no known device is above.
+constexpr int kTestedLayers = 4096;
+
+int maxLayersOf(score::gfx::GraphicsApi api, std::string& skip)
+{
+  const auto r = run_static_phases(
+      api, kFsArr, manyMaterials(1), manyMaterials(1));
+  if(r.skipped)
+    skip = r.backend + ": " + r.skip_reason;
+  else if(r.snap1.maxLayers > kTestedLayers)
+    skip = r.backend + ": arrays of " + std::to_string(r.snap1.maxLayers) + " layers";
+  return r.snap1.maxLayers;
+}
+
+TEST_CASE(
+    "textures beyond the layers of an array go to another one of their size",
+    "[gfx][scene][material][texture-array][limits]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  std::string skip;
+  const int most = maxLayersOf(api, skip);
+  if(!skip.empty())
+    SKIP(skip);
+
+  const auto mats = manyMaterials(most + 3);
+  auto more = mats;
+  more.push_back(makeStaticMaterial(QColor(255, 0, 255), 0xCC, {}, 4));
+  const auto fs = QByteArray(kFsArrBeyond).replace("BUCKET", "2");
+  const auto r = run_static_phases(api, fs.constData(), mats, more);
+  INFO("backend=" << r.backend << " error=" << r.error << " mid2=" << rgba(r.mid2));
+  REQUIRE(r.error.empty());
+  REQUIRE(r.valid2);
+  REQUIRE(r.snap1.bucketLayers.size() == 3);
+  CHECK(r.snap1.bucketLayers[1] == most);
+  CHECK(r.snap1.bucketLayers[2] == 3);
+  CHECK(r.snap1.bucketSizes[2] == QSize(4, 4));
+  CHECK(r.snap1.mapped == most + 3);
+  // One more texture later: the full array is left alone.
+  REQUIRE(r.snap2.bucketLayers.size() == 3);
+  CHECK(r.snap2.bucketArrays[1] == r.snap1.bucketArrays[1]);
+  CHECK(r.snap2.bucketLayers[2] == 4);
+  CHECK(r.snap2.mapped == most + 4);
+  CHECK(near(r.mid2, kYellow, kTol));
+}
+
+TEST_CASE(
+    "without another array, they are resampled into the closest one with room",
+    "[gfx][scene][material][texture-array][limits]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  std::string skip;
+  const int most = maxLayersOf(api, skip);
+  if(!skip.empty())
+    SKIP(skip);
+
+  auto mats = otherSizes();
+  const auto many = manyMaterials(most + 2);
+  mats.insert(mats.end(), many.begin(), many.end());
+  const auto fs = QByteArray(kFsArrBeyond).replace("BUCKET", "1");
+  const auto r = run_static_phases(api, fs.constData(), mats, mats);
+  INFO("backend=" << r.backend << " error=" << r.error << " mid2=" << rgba(r.mid2));
+  REQUIRE(r.error.empty());
+  REQUIRE(r.valid2);
+  REQUIRE(r.snap1.bucketLayers.size() == 8);
+  CHECK(r.snap1.bucketSizes[1] == QSize(5, 5));
+  CHECK(r.snap1.bucketLayers[1] == 3);
+  CHECK(r.snap1.bucketLayers[7] == most);
+  CHECK(r.snap1.mapped == most + 8);
+  CHECK(near(r.mid2, kYellow, kTol));
+}
+
+TEST_CASE(
+    "without any array with room, they are skipped",
+    "[gfx][scene][material][texture-array][limits]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  std::string skip;
+  const int most = maxLayersOf(api, skip);
+  if(!skip.empty())
+    SKIP(skip);
+
+  // Normal maps: they cannot go with the base colours, which are sRGB.
+  auto mats = otherSizes();
+  for(const auto& m : manyMaterials(most + 2))
+  {
+    auto normal = std::make_shared<ossia::material_component>(*m);
+    std::swap(normal->normal_texture, normal->base_color_texture);
+    mats.push_back(std::move(normal));
+  }
+  const auto r = run_static_phases(api, kFsArr, mats, mats);
+  INFO("backend=" << r.backend << " error=" << r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.valid2);
+  REQUIRE(r.snap1.bucketLayers.size() == 8);
+  CHECK(r.snap1.bucketLayers[7] == most);
+  CHECK(r.snap1.mapped == most + 6);
 }

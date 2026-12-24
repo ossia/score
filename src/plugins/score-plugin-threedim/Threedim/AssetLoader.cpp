@@ -2,6 +2,7 @@
 
 #include "FbxParser.hpp"
 #include "GltfParser.hpp"
+#include "ObjScene.hpp"
 #include "Ply.hpp"
 #include "Vdb/SceneFromVolume.hpp"
 #include "PrimitiveCloud/FormatOverride.hpp"
@@ -171,15 +172,7 @@ std::shared_ptr<const ossia::scene_state> parseAsset(
   else if(hasSuffixCI(fname, "obj"))
   {
     dispatched = true;
-    Threedim::float_vec buf;
-    auto meshes = Threedim::ObjFromString(tv.bytes, buf);
-    if(!meshes.empty())
-    {
-      const QString label = QFileInfo(QString::fromStdString(std::string{fname}))
-                                .fileName();
-      loaded = Threedim::sceneStateFromMeshes(
-          std::move(meshes), std::move(buf), label.toStdString());
-    }
+    loaded = Threedim::sceneFromObj(tv.bytes, fname);
   }
   else if(hasSuffixCI(fname, "ply"))
   {
@@ -606,9 +599,7 @@ AssetLoader::ins::asset_t::process(file_type file)
 void AssetLoader::set_parsed(std::shared_ptr<const ossia::scene_state> state)
 {
   m_parsed_state = std::move(state);
-  rebuild_format_state();        // m_parsed → m_overridden
-  m_cached_xform.valid = false;  // force wrap rebuild
-  rebuild_wrapped_state();
+  rebuild_materials();
 }
 
 void AssetLoader::load_volume(std::string path)
@@ -640,11 +631,18 @@ std::function<void(AssetLoader&)> AssetLoader::worker::work(
   };
 }
 
+void AssetLoader::rebuild_materials()
+{
+  m_material_state = applyMaterialConventions(
+      m_parsed_state, inputs.specular_texture.value, inputs.normal_maps.value);
+  rebuild_format_state();
+}
+
 void AssetLoader::rebuild_format_state()
 {
   m_cached_format_override = inputs.format_override.value;
   m_overridden_state = Threedim::PrimitiveCloud::applyFormatOverride(
-      m_parsed_state, m_cached_format_override);
+      m_material_state, m_cached_format_override);
   // The wrapped state derives from m_overridden_state and must be
   // rebuilt whenever the override changes.
   m_cached_xform.valid = false;
@@ -724,7 +722,7 @@ void AssetLoader::release(score::gfx::RenderList& r)
   m_xform_ref = {};
   // Clear cached scene_state so the next operator()() rebuilds against
   // the post-release registry.  m_parsed_state stays valid
-  // (parser output, no slot refs); only m_overridden_state and
+  // (parser output, no slot refs), as does m_material_state; only m_overridden_state and
   // m_wrapped_state embed registry refs and need clearing.
   m_overridden_state.reset();
   m_wrapped_state.reset();

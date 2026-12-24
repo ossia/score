@@ -279,6 +279,8 @@ set(HDRS
     Gfx/Graph/SimpleRenderedISFNode.hpp
     Gfx/Graph/TexgenNode.hpp
     Gfx/Graph/TextNode.hpp
+    Gfx/Graph/DdsDecoder.hpp
+    Gfx/Graph/TextureDecodeQueue.hpp
     Gfx/Graph/TextureLoader.hpp
     Gfx/Graph/Uniforms.hpp
     Gfx/Graph/Utils.hpp
@@ -632,6 +634,8 @@ set(SRCS
     Gfx/Graph/ShaderCache.cpp
     Gfx/Graph/SimpleRenderedISFNode.cpp
     Gfx/Graph/TextNode.cpp
+    Gfx/Graph/DdsDecoder.cpp
+    Gfx/Graph/TextureDecodeQueue.cpp
     Gfx/Graph/TextureLoader.cpp
     Gfx/Graph/Utils.cpp
     Gfx/Graph/VideoNode.cpp
@@ -709,6 +713,7 @@ score_register_license(libisf URL "https://github.com/jcelerier/libisf" FILES "$
 score_register_license(sajson URL "https://github.com/chadaustin/sajson" NOTICES "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/libisf/src/sajson.h")
 score_register_license(glsl-parser URL "https://github.com/graphitemaster/glsl-parser" FILES "${3RDPARTY_FOLDER}/glsl-parser/LICENSE")
 score_register_license(dxv NOTICES "${3RDPARTY_FOLDER}/dxv/dxv.c")
+score_register_license(bcdec URL "https://github.com/iOrange/bcdec" FILES "${3RDPARTY_FOLDER}/bcdec/LICENSE")
 score_register_license(OffsetAllocator URL "https://github.com/sebbbi/OffsetAllocator" FILES "${3RDPARTY_FOLDER}/OffsetAllocator/LICENSE")
 score_register_license("NVIDIA DVP shim" NOTICES "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/nv-dvp-bridge/dvpapi_shim.h")
 set(_r "${CMAKE_CURRENT_SOURCE_DIR}/Gfx/Graph/decoders/licenses")
@@ -720,6 +725,7 @@ target_include_directories(${PROJECT_NAME}
     3rdparty/libisf/src
     "${3RDPARTY_FOLDER}/OffsetAllocator"
   PRIVATE
+    "${3RDPARTY_FOLDER}/bcdec"
     "${3RDPARTY_FOLDER}/dxv"
 )
 
@@ -733,7 +739,8 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 # nv-dvp-bridge: HostPinnedRing's DVP backend uses the bridge C API
 # directly; needs the include path and the static lib.
 target_link_libraries(${PROJECT_NAME} PRIVATE score_nv_dvp_bridge)
-set_source_files_properties(Gfx/Graph/IdleInhibitor.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+set_source_files_properties(Gfx/Graph/IdleInhibitor.cpp Gfx/Graph/DdsDecoder.cpp
+  PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 if(APPLE AND NOT IOS)
   target_link_libraries(${PROJECT_NAME} PRIVATE "-framework IOKit")
 endif()

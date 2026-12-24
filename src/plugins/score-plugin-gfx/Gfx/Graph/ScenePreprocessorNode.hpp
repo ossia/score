@@ -80,6 +80,11 @@ SCORE_PLUGIN_GFX_TEST_EXPORT void forceGpuMeshCopies(bool force) noexcept;
  *   - `scene_material_uv_xforms` : mat3[]       (per-material UV transforms)
  *   - `per_draw_bounds`          : AABB[]        (per-draw local-space bounds,
  *                                                  +-FLT_MAX when unknown)
+ *   - `instance_attribs`,
+ *     `instance_draw_ids`        : vec4[], uint[] (the per-instance attributes and
+ *                                                  the draw of each instance)
+ *   - `instance_bounds`          : AABB[]        (as per_draw_bounds; for an instance
+ *                                                  group, the box of its prototype)
  *   - `shadow_cascades`          : CascadeUBO[]  (shadow cascade matrices)
  *
  * Per-draw indexing in shaders uses the MDI `firstInstance` / `gl_DrawID`

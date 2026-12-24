@@ -2179,12 +2179,12 @@ endif()
 # rows containing 0x0D) through oscr::loadRawfile, and a CRLF .obj still parses.
 if(TARGET score_plugin_threedim AND TARGET score_plugin_media AND TARGET score_plugin_avnd)
   set(_albb_src "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
-  set(_albb_libs fastgltf spz)
+  set(_albb_libs fastgltf score_meshopt spz)
   if(TARGET test_unit_threedim_3rdparty)
     list(PREPEND _albb_libs test_unit_threedim_3rdparty)
   endif()
   score_plugin_hidden_sources(_albb_hidden
-      "${_albb_src}/AssetLoader.cpp"
+      "${_albb_src}/AssetLoader.cpp" "${_albb_src}/ObjScene.cpp"
       "${_albb_src}/GltfParser.cpp" "${_albb_src}/MorphTargets.cpp"
       "${_albb_src}/FbxParser.cpp"
       "${_albb_src}/TinyObj.cpp"

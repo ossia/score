@@ -160,6 +160,13 @@ add_library(
   Threedim/LiveLink/NativeScene.cpp
   Threedim/FbxParser.hpp
   Threedim/FbxParser.cpp
+  Threedim/MeshBuffers.hpp
+  Threedim/AssetFolder.hpp
+  Threedim/AssetImages.hpp
+  Threedim/ObjScene.hpp
+  Threedim/MaterialConventions.hpp
+  Threedim/MaterialTree.hpp
+  Threedim/ObjScene.cpp
   Threedim/GltfParser.hpp
   Threedim/GltfParser.cpp
   Threedim/MorphTargets.hpp
@@ -259,6 +266,7 @@ add_library(
   Threedim/ImageLoader.hpp
   Threedim/ImageLoader.cpp
   Threedim/TangentUtils.hpp
+  Threedim/GltfMeshopt.hpp
   Threedim/BufferToGeometryCommon.hpp
   Threedim/Debug.hpp
   Threedim/MeshHelpers.hpp
@@ -391,6 +399,7 @@ score_generate_command_list_file(score_plugin_threedim
 
 set(_t "${3RDPARTY_FOLDER}")
 score_register_license(fastgltf URL "https://github.com/spnda/fastgltf" FILES "${_t}/fastgltf/LICENSE.md")
+score_register_license(meshoptimizer URL "https://github.com/zeux/meshoptimizer" FILES "${_t}/meshoptimizer/LICENSE.md")
 score_register_license(simdjson URL "https://github.com/simdjson/simdjson" FILES "${_t}/simdjson/LICENSE")
 score_register_license(nanovdb URL "https://github.com/AcademySoftwareFoundation/openvdb" FILES "${_t}/nanovdb/LICENSE")
 score_register_license(spz URL "https://github.com/nianticlabs/spz" FILES "${_t}/spz/LICENSE")
@@ -412,11 +421,29 @@ target_include_directories(
   PRIVATE
     "${3RDPARTY_FOLDER}/ufbx")
 
+# It defines TINYOBJLOADER_IMPLEMENTATION for a header with a #pragma once, which
+# another file of a unity build can include before it.
+set_source_files_properties(
+  Threedim/TinyObj.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
+# The decoders of EXT_meshopt_compression, and the search for the vertices that
+# are the same, without the mesh optimizers.
+add_library(score_meshopt STATIC
+  "${3RDPARTY_FOLDER}/meshoptimizer/src/allocator.cpp"
+  "${3RDPARTY_FOLDER}/meshoptimizer/src/indexcodec.cpp"
+  "${3RDPARTY_FOLDER}/meshoptimizer/src/indexgenerator.cpp"
+  "${3RDPARTY_FOLDER}/meshoptimizer/src/vertexcodec.cpp"
+  "${3RDPARTY_FOLDER}/meshoptimizer/src/vertexfilter.cpp")
+target_include_directories(
+  score_meshopt SYSTEM PUBLIC "${3RDPARTY_FOLDER}/meshoptimizer/src")
+set_target_properties(score_meshopt PROPERTIES
+  POSITION_INDEPENDENT_CODE ON UNITY_BUILD OFF)
+
 target_link_libraries(
   score_plugin_threedim PRIVATE score_plugin_engine score_plugin_avnd
                                 score_plugin_gfx fmt::fmt ssynth Eigen3::Eigen
                                 miniply mikktspace vcglib opengametools
-                                fastgltf::fastgltf spz)
+                                fastgltf::fastgltf spz score_meshopt)
 
 # OpenVDB / NanoVDB volumes (Threedim/Vdb). NanoVDB is header-only; the file
 # readers and the Blosc decoder are ours, and only zlib is needed besides, for

@@ -101,3 +101,58 @@ TEST_CASE(
   REQUIRE(inst != nullptr);
   CHECK(inst->instance_count == 50u);
 }
+
+TEST_CASE(
+    "Instancer repeats all the primitives of the prototype",
+    "[threedim][instancer]")
+{
+  Threedim::Instancer node;
+  auto proto = std::make_shared<ossia::mesh_component>();
+  for(int i = 0; i < 3; i++)
+  {
+    ossia::mesh_primitive p;
+    p.stable_id = 100 + i;
+    auto material = std::make_shared<ossia::material_component>();
+    material->stable_id = 200 + i;
+    p.material = std::move(material);
+    proto->primitives.push_back(std::move(p));
+  }
+  auto children = std::make_shared<std::vector<ossia::scene_payload>>();
+  children->push_back(ossia::mesh_component_ptr(std::move(proto)));
+  auto root = std::make_shared<ossia::scene_node>();
+  root->children = std::move(children);
+  auto st = std::make_shared<ossia::scene_state>();
+  st->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{root});
+  node.inputs.scene_in.scene.state = std::move(st);
+
+  int dummy = 0;
+  node.inputs.transforms.buffer.handle = &dummy;
+  node.inputs.transforms.buffer.byte_size = 6400;
+  node.inputs.format.value = Threedim::Instancer::Mat4;
+  node.inputs.count.value = 50;
+
+  std::vector<ossia::mesh_component_ptr> first;
+  for(int pass = 0; pass < 2; pass++)
+  {
+    node.rebuild();
+    std::vector<const ossia::instance_component*> found;
+    for(const auto& p : *(*node.m_wrapped_state->roots)[0]->children)
+      if(const auto* inst = ossia::get_if<ossia::instance_component_ptr>(&p))
+        found.push_back(inst->get());
+    REQUIRE(found.size() == 3u);
+    for(int i = 0; i < 3; i++)
+    {
+      REQUIRE(found[i]->prototype->primitives.size() == 1u);
+      CHECK(found[i]->prototype->primitives[0].stable_id == 100u + i);
+      CHECK(found[i]->prototype->primitives[0].material->stable_id == 200u + i);
+      CHECK(found[i]->instance_count == 50u);
+      CHECK(found[i]->instance_transforms);
+      // The renderer knows a mesh by its address
+      if(pass == 0)
+        first.push_back(found[i]->prototype);
+      else
+        CHECK(first[i] == found[i]->prototype);
+    }
+  }
+}

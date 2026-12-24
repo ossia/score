@@ -1,4 +1,5 @@
 #pragma once
+#include <Threedim/MaterialConventions.hpp>
 #include <Threedim/TinyObj.hpp>
 #include <Threedim/TransformHelper.hpp>
 #include <halp/controls.hpp>
@@ -185,6 +186,28 @@ public:
     {
       void update(AssetLoader& n) { n.rebuild_format_state(); }
     } format_override;
+
+    // The conventions of the images of the asset, that its file does not tell.
+    struct : halp::combobox_t<"Specular texture", SpecularTexture>
+    {
+      struct range
+      {
+        std::string_view values[3]{
+            "Specular color", "Roughness, metalness (GB)",
+            "Occlusion, roughness, metalness (RGB)"};
+        int init{0};
+      };
+      void update(AssetLoader& n) { n.rebuild_materials(); }
+    } specular_texture;
+    struct : halp::combobox_t<"Normal maps", NormalMapConvention>
+    {
+      struct range
+      {
+        std::string_view values[2]{"OpenGL (Y up)", "DirectX (Y down)"};
+        int init{0};
+      };
+      void update(AssetLoader& n) { n.rebuild_materials(); }
+    } normal_maps;
   } inputs;
 
   struct outs
@@ -227,11 +250,14 @@ public:
   // Raw scene as parsed from the file — stable as long as the file
   // doesn't change. The pipeline is:
   //   m_parsed_state         (parser output, never mutated)
+  //   ↓ applyMaterialConventions(specular_texture, normal_maps)
+  //   m_material_state       (materials changed, or = parsed)
   //   ↓ applyFormatOverride(format_override.value)
   //   m_overridden_state     (format_id rewrites applied, or = parsed)
   //   ↓ wrapSceneWithTransform(position/rotation/scale)
   //   m_wrapped_state        (final, published downstream)
   std::shared_ptr<const ossia::scene_state> m_parsed_state;
+  std::shared_ptr<const ossia::scene_state> m_material_state;
   std::shared_ptr<const ossia::scene_state> m_overridden_state;
   std::shared_ptr<const ossia::scene_state> m_wrapped_state;
   std::string m_cached_format_override;
@@ -241,7 +267,10 @@ public:
   // The number of the latest load, whatever its format.
   load_counter m_load;
 
-  // Re-runs applyFormatOverride from the parsed state. Triggered by the
+  // Re-runs applyMaterialConventions from the parsed state, and what follows.
+  void rebuild_materials();
+
+  // Re-runs applyFormatOverride from the material state. Triggered by the
   // lineedit's update() callback when the user edits the override
   // field; also called once after parsing.
   void rebuild_format_state();

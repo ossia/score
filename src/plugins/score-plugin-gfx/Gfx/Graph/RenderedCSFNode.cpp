@@ -2391,6 +2391,75 @@ static void releaseRuntime(score::gfx::RenderList& r, auto& binding) noexcept
   binding.runtime_index_data = nullptr;
 }
 
+void RenderedCSFNode::updateWriteOnlyAttribute(
+    RenderList& renderer, QRhiResourceUpdateBatch& res, GeometryBinding& binding,
+    int index, const isf::geometry_input::attribute_request& req,
+    const ossia::geometry& mesh)
+{
+  auto& ssbo = binding.attribute_ssbos[index];
+  const auto* upstream = score::gfx::findGeometryAttribute(mesh, req.name, req.semantic);
+  const int64_t stride = std430ArrayStride(req.type, n.m_descriptor);
+
+  int64_t count = ssbo.per_instance ? mesh.instances : mesh.vertices;
+  if(binding.has_vertex_count_spec || binding.has_instance_count_spec)
+  {
+    count = ssbo.per_instance ? binding.instance_count : binding.vertex_count;
+  }
+  else if(
+      upstream && upstream->binding >= 0 && upstream->binding < (int)mesh.input.size()
+      && upstream->binding < (int)mesh.bindings.size()
+      && mesh.bindings[upstream->binding].byte_stride == stride)
+  {
+    // The commands of a scene may draw any element the upstream's buffer has.
+    const auto& in = mesh.input[upstream->binding];
+    if(ossia::valid_index(in.buffer, mesh.buffers))
+      if(auto* gpu
+         = ossia::get_if<ossia::geometry::gpu_buffer>(&mesh.buffers[in.buffer].data))
+        count = std::max<int64_t>(
+            count, (gpu->byte_size - in.byte_offset - upstream->byte_offset) / stride);
+  }
+
+  // Not while the shader is switched off, nor once it has been for a while:
+  // for the 22 million instances of a large scene, six attributes are 2 GB.
+  // Nothing downstream has the buffer then, the upstream's geometry goes on.
+  const bool released = m_framesOff >= kReleaseOutputsAfter;
+  if(released)
+    count = 1;
+
+  const int64_t needed = stride * std::max<int64_t>(count, 1);
+  const bool fallback = !upstream;
+  const bool defaults = fallback && !req.default_value.empty();
+  if(ssbo.owned && ssbo.buffer && ssbo.size == needed && (ssbo.fallback || !defaults))
+  {
+    ssbo.fallback = fallback;
+    return;
+  }
+
+  releaseSlot(renderer, ssbo);
+  if(released)
+    binding.outputGeometry = {};
+  ssbo.owned = true;
+  ssbo.fallback = fallback;
+  ssbo.lastUploadSrc = nullptr;
+  auto* buf = renderer.state.rhi->newBuffer(
+      QRhiBuffer::Static, QRhiBuffer::StorageBuffer | QRhiBuffer::VertexBuffer, needed);
+  buf->setName(QByteArray("CSF_GeomWrite_") + req.name.c_str());
+  if(!buf->create())
+  {
+    qWarning() << "CSF: could not create" << needed << "bytes for the attribute"
+               << req.name.c_str();
+    delete buf;
+    return;
+  }
+  if(defaults)
+    res.uploadStaticBuffer(
+        buf, 0, needed, attributeFallbackData(req, needed, stride).constData());
+  else
+    RhiClearBuffer::clearBuffer(*renderer.state.rhi, res, buf, 0, (quint32)needed);
+  ssbo.buffer = buf;
+  ssbo.size = needed;
+}
+
 void RenderedCSFNode::updateGeometryBindings(
     RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
@@ -2696,6 +2765,12 @@ void RenderedCSFNode::updateGeometryBindings(
         const auto& req = geo_input->attributes[attr_idx];
         auto& ssbo = binding.attribute_ssbos[attr_idx];
 
+        if(req.access == "write_only" && !in_place && !binding.is_feedback_receiver)
+        {
+          updateWriteOnlyAttribute(renderer, res, binding, attr_idx, req, mesh);
+          continue;
+        }
+
         // Match against upstream geometry — same 3-stage cascade as raw
         // raster (findGeometryAttribute in Utils.cpp). The display_name
         // stage handles `{ NAME: "position", SEMANTIC: "custom" }` falling
@@ -2849,6 +2924,14 @@ void RenderedCSFNode::updateGeometryBindings(
                 RhiClearBuffer::clearBuffer(
                     *renderer.state.rhi, res, ssbo.read_buffer, 0, (quint32)needed);
               }
+            }
+
+            // Of a geometry worked on in place: see updateWriteOnlyAttribute.
+            if(req.access == "write_only")
+            {
+              ssbo.scatterPending = false;
+              ssbo.lastUploadSrc = nullptr;
+              continue;
             }
 
             // Every frame, like the copy a read_write attribute works on.
@@ -3287,6 +3370,9 @@ void RenderedCSFNode::updateGeometryBindings(
           {
             continue;
           }
+          // Sized by updateWriteOnlyAttribute().
+          if(ssbo.access == "write_only" && !in_place && !binding.is_feedback_receiver)
+            continue;
           const int64_t elem_stride = std430ArrayStride(geo_input->attributes[attr_idx].type, n.m_descriptor);
           const int attr_count = ssbo.per_instance ? binding.instance_count : binding.vertex_count;
           const int64_t needed = elem_stride * attr_count;
@@ -3555,6 +3641,43 @@ uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) cons
   return layout;
 }
 
+bool RenderedCSFNode::missesAuxiliary() const
+{
+  if(n.descriptor().enabled_by.empty())
+    return false;
+  int port = 0;
+  for(const auto& input : n.descriptor().inputs)
+  {
+    auto* geo = ossia::get_if<isf::geometry_input>(&input.data);
+    if(!geo || port >= (int)m_geometryBindings.size())
+      continue;
+    const int inlet = m_geometryBindings[port++].input_port_index;
+    const auto* mesh = inlet >= 0 ? upstreamMesh(inlet) : nullptr;
+    if(!mesh)
+      continue;
+    for(const auto& aux : geo->auxiliary)
+      if(!aux.is_uniform && !aux.forward && !aux.generated && aux.size.empty()
+         && aux.access == "read_only" && !mesh->find_auxiliary(aux.name))
+        return true;
+  }
+  return false;
+}
+
+void RenderedCSFNode::followEnabledBy()
+{
+  const auto& name = n.descriptor().enabled_by;
+  if(name.empty())
+  {
+    m_framesOff = 0;
+    return;
+  }
+  if(m_enabledByExpression.empty())
+    m_enabledByExpression = "$" + name;
+  const auto v = evaluateCached(m_enabledByExpression);
+  m_switchedOff = (v && *v == 0.) || missesAuxiliary();
+  m_framesOff = m_switchedOff ? std::min(m_framesOff + 1, kReleaseOutputsAfter) : 0;
+}
+
 void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge)
 {
   // For each geometry_input with writable attributes, construct output geometry
@@ -3576,6 +3699,18 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
     {
       geo_binding_idx++;
       continue;
+    }
+
+    // "ENABLED_BY": the geometry goes on as it came.
+    if(m_switchedOff && binding.input_port_index >= 0)
+    {
+      auto* spec = findGeometryByPort(binding.input_port_index);
+      if(spec && spec->meshes)
+      {
+        sendGeometry(renderer, binding.outlet_index, *spec);
+        geo_binding_idx++;
+        continue;
+      }
     }
 
     // Determine upstream geometry for this binding
@@ -3860,8 +3995,18 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       slots.forwarded_aux_end = slots.forwarded_aux_begin;
       if(binding_upstream)
       {
+        // What describes the upstream's draw commands one by one says nothing
+        // of the commands this shader writes, nor of a TOPOLOGY it declares.
+        const bool own_commands = binding.uses_indirect_draw && binding.indirectBuffer;
+        const auto of_other_commands = [&](const std::string& name) {
+          return (name == "draw_topologies"
+                  && (own_commands || !geo_input->topology.empty()))
+                 || (name == "_blend_draw_cmds" && own_commands);
+        };
         for(const auto& in_aux : binding_upstream->auxiliary)
         {
+          if(of_other_commands(in_aux.name))
+            continue;
           bool already_present = false;
           for(const auto& existing : out_geo.auxiliary)
             if(existing.name == in_aux.name) { already_present = true; break; }
@@ -3879,6 +4024,14 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         }
         slots.forwarded_aux_end = (int)out_geo.buffers.size();
       }
+
+      // A geometry for which no shader has a TOPOLOGY is published as points
+      // whatever it holds: who cannot take that for the points of a cloud (PBR
+      // Mesh) looks for this name. It has no buffer.
+      if(geo_input->topology.empty()
+         && (!binding_upstream
+             || binding_upstream->find_auxiliary("_undeclared_topology")))
+        out_geo.auxiliary.push_back({.name = "_undeclared_topology", .buffer = -1});
 
       {
         // First: publish THIS CSF's own writable storage images so they
@@ -4406,7 +4559,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         refreshGpuSlot(slots.auxiliary[i], aux.buffer, aux_offset + aux.size);
         for(auto& oa : out_geo.auxiliary)
         {
-          if(oa.buffer != slots.auxiliary[i])
+          if(oa.buffer != slots.auxiliary[i] || oa.buffer < 0)
             continue;
           if(oa.byte_offset != aux_offset || oa.byte_size != aux.size)
           {
@@ -4426,7 +4579,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         refreshGpuSlot(slots.storage[i], sb.buffer, sb_offset + sb.size);
         for(auto& oa : out_geo.auxiliary)
         {
-          if(oa.buffer != slots.storage[i])
+          if(oa.buffer != slots.storage[i] || oa.buffer < 0)
             continue;
           if(oa.byte_offset != sb_offset || oa.byte_size != sb.size)
           {
@@ -4652,32 +4805,34 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
     }
 
     // Push to downstream; the further meshes are pushed with the first.
-    const auto& outlets = n.output;
-    const int outlet_idx = m_meshIndex == 0 ? binding.outlet_index : -1;
-    if(outlet_idx >= 0 && outlet_idx < (int)outlets.size())
-    {
-      auto* out_port = outlets[outlet_idx];
-      for(auto* out_edge : out_port->edges)
-      {
-        auto* sink = out_edge->sink;
-        if(!sink || !sink->node)
-          continue;
-
-        auto rendered = sink->node->renderedNodes.find(&renderer);
-        if(rendered == sink->node->renderedNodes.end())
-          continue;
-
-        auto it = std::find(
-            sink->node->input.begin(), sink->node->input.end(), sink);
-        if(it == sink->node->input.end())
-          continue;
-
-        int port_idx = it - sink->node->input.begin();
-        rendered->second->process(port_idx, binding.outputGeometry, out_edge->source);
-      }
-    }
+    if(m_meshIndex == 0)
+      sendGeometry(renderer, binding.outlet_index, binding.outputGeometry);
 
     geo_binding_idx++;
+  }
+}
+
+void RenderedCSFNode::sendGeometry(
+    RenderList& renderer, int outlet, const ossia::geometry_spec& geometry)
+{
+  if(outlet < 0 || outlet >= (int)n.output.size())
+    return;
+  for(auto* out_edge : n.output[outlet]->edges)
+  {
+    auto* sink = out_edge->sink;
+    if(!sink || !sink->node)
+      continue;
+
+    auto rendered = sink->node->renderedNodes.find(&renderer);
+    if(rendered == sink->node->renderedNodes.end())
+      continue;
+
+    auto it = std::find(sink->node->input.begin(), sink->node->input.end(), sink);
+    if(it == sink->node->input.end())
+      continue;
+
+    int port_idx = it - sink->node->input.begin();
+    rendered->second->process(port_idx, geometry, out_edge->source);
   }
 }
 
@@ -6584,6 +6739,8 @@ void RenderedCSFNode::initComputeSRBAndPasses(
 void RenderedCSFNode::initState(RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
   QRhi& rhi = *renderer.state.rhi;
+  m_framesOff = kReleaseOutputsAfter;
+  followEnabledBy();
 
   // Reset the "first frame" gate so that generateMips() in update() waits
   // for the upstream pass to actually write the input textures before being
@@ -6760,6 +6917,9 @@ void RenderedCSFNode::initState(RenderList& renderer, QRhiResourceUpdateBatch& r
             continue;
           const int count = ssbo.per_instance ? binding.instance_count : binding.vertex_count;
           if(count <= 0)
+            continue;
+          // Switched off: updateWriteOnlyAttribute() allocates it when it is on.
+          if(m_switchedOff && needs_input && ssbo.access == "write_only")
             continue;
           const int64_t elem_stride = std430ArrayStride(geo->attributes[attr_idx].type, n.m_descriptor);
           const int64_t needed = elem_stride * count;
@@ -7266,6 +7426,8 @@ void RenderedCSFNode::releaseState(RenderList& r)
 
   // Reset the once-per-frame guard so a RenderList rebuild starts a fresh cycle.
   m_lastRunFrame = -1;
+  m_switchedOff = false;
+  m_framesOff = kReleaseOutputsAfter;
   m_runOnceFrames = 0;
   m_runOnceInputs.clear();
   m_runOnceMaterialIndex = -1;
@@ -7339,6 +7501,7 @@ void RenderedCSFNode::update(
 
   if(firstUpdateOfFrame)
   {
+    followEnabledBy();
     std::size_t audio_idx = 0;
     for(auto& audio : n.m_audio_textures)
     {
@@ -7935,8 +8098,7 @@ int RenderedCSFNode::processedMeshCount() const
   const GeometryBinding* primary = nullptr;
   for(const auto& b : m_geometryBindings)
   {
-    if(b.has_vertex_count_spec || b.has_instance_count_spec || b.uses_indirect_draw
-       || b.is_feedback_receiver)
+    if(b.has_vertex_count_spec || b.uses_indirect_draw || b.is_feedback_receiver)
       return 1;
     for(const auto& at : b.auxiliary_textures)
       if(at.owned)
@@ -8010,10 +8172,14 @@ void RenderedCSFNode::updateMeshLayers(RenderList& renderer, QRhiResourceUpdateB
   if(m_meshLayers.empty())
     return;
 
+  // An INSTANCE_COUNT is the one of the first mesh.
+  const bool firstOnly = ossia::any_of(
+      m_geometryBindings, [](const auto& b) { return b.has_instance_count_spec; });
+
   for(auto& layer : m_meshLayers)
   {
     MeshLayerScope scope{*this, layer};
-    layer.passthrough = false;
+    layer.passthrough = firstOnly || missesAuxiliary();
     int idx = 0;
     for(const auto& input : n.m_descriptor.inputs)
     {
@@ -8991,6 +9157,16 @@ void RenderedCSFNode::runInitialPasses(
   if(m_lastRunFrame == renderer.frame)
     return;
   m_lastRunFrame = renderer.frame;
+
+  // The geometry may have come after update().
+  if(m_switchedOff || missesAuxiliary())
+  {
+    m_switchedOff = true;
+    if(!res)
+      res = renderer.state.rhi->nextResourceUpdateBatch();
+    pushOutputGeometry(renderer, *res, edge);
+    return;
+  }
 
   // "RUN_ONCE": the passes write something that does not depend on the
   // frame. They run for the first frames (twice: the first frame's uploads

@@ -11,10 +11,10 @@
 // both without vn normals) and those sections SKIP when the corpus is absent.
 //
 // Loader behaviours asserted below:
-//  * OBJ expands to an unindexed triangle soup -- 12 tris become 36 vertices,
-//    index_format::none -- so the vertex count is faces*3, not the "v" count.
-//  * An OBJ without "vn" yields no normal attribute; the OBJ path generates
-//    none.
+//  * ObjFromString expands an OBJ to an unindexed triangle soup -- 12 tris become
+//    36 vertices, index_format::none. AssetLoader shares its vertices.
+//  * An OBJ without "vn" yields no normal attribute from ObjFromString;
+//    AssetLoader shades it flat.
 //  * glTF keeps indexed geometry, widening indices to uint32.
 //  * A glTF with normals and UVs but no TANGENT gets tangents from mikktspace;
 //    without normals or UVs nothing is generated.
@@ -1087,7 +1087,8 @@ TEST_CASE("AssetLoader: dispatches .obj from bytes", "[threedim][assetloader]")
 
   const auto* mesh = find_first_mesh(*loader.m_parsed_state);
   REQUIRE(mesh);
-  CHECK(mesh->primitives[0].vertex_count == 36);
+  CHECK(mesh->primitives[0].vertex_count == 24); // 8, with the 3 normals of each
+  CHECK(mesh->primitives[0].index_count == 36);
   // Label = QFileInfo(...).fileName().
   CHECK((*loader.m_parsed_state->roots)[0]->name == "cube.obj");
 

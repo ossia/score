@@ -812,7 +812,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/GltfParser.cpp" "${_threedim}/MorphTargets.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim
-    LIBS fastgltf ${_gltf_mikktspace})
+    LIBS fastgltf score_meshopt ${_gltf_mikktspace})
 endif()
 
 # A glTF light casts the cascade shadows of Shadow Cascade Setup, through the
@@ -827,7 +827,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/SceneResourceRoute.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim
-    LIBS fastgltf ${_gltf_mikktspace})
+    LIBS fastgltf score_meshopt ${_gltf_mikktspace})
 endif()
 
 if(TARGET score_plugin_avnd)
@@ -880,7 +880,11 @@ endif()
 if(TARGET score_plugin_threedim)
   score_add_gfx_plugin_test(pbr_mesh_upstream_geometry
     SOURCES GfxPBRMeshUpstreamGeometry.cpp
-    HIDDEN "${_threedim}/PBRMesh.cpp" "${_threedim}/MaterialOverride.cpp"
+    HIDDEN
+      "${_threedim}/PBRMesh.cpp"
+      "${_threedim}/MaterialOverride.cpp"
+      "${_threedim}/PCLToGeometry.cpp"
+      "${_threedim}/BufferToGeometry2.cpp"
     PLUGINS score_plugin_threedim)
 endif()
 
@@ -911,7 +915,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/PBRMesh.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim
-    LIBS fastgltf ${_gltf_mikktspace})
+    LIBS fastgltf score_meshopt ${_gltf_mikktspace})
 endif()
 
 # shadow_cascades.light_slot names the light Shadow Cascade Setup fitted the
@@ -1010,9 +1014,9 @@ score_gfx_test_offset_allocator(test_gfx_dynamic_slot)
 # GfxDynamicSlot leaves inert (it calls sweepMeshSlabs but never
 # acquireMeshSlab). Same OffsetAllocator inclusion as above, for the same reason.
 score_add_gfx_test(mesh_slabs GfxMeshSlabs.cpp)
-# More indices than the arena starts with: the buffer that replaces it, in the
-# picture and for another preprocessor of the output.
-score_add_gfx_test(mesh_index_growth GfxMeshIndexGrowth.cpp)
+# More vertices or indices than the arena starts with: the buffers that replace
+# the first ones, in the picture and for another preprocessor of the output.
+score_add_gfx_test(mesh_stream_growth GfxMeshStreamGrowth.cpp)
 
 # A material texture swapped live changes the frame WITHOUT a graph
 # rebuild, and a layer-growth change legitimately reallocates the
@@ -1037,7 +1041,7 @@ score_add_gfx_test(scene_unset_bounds GfxSceneUnsetBounds.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_unset_bounds)
 score_gfx_test_offset_allocator(test_gfx_material_texture_swap)
 score_gfx_test_offset_allocator(test_gfx_mesh_slabs)
-score_gfx_test_offset_allocator(test_gfx_mesh_index_growth)
+score_gfx_test_offset_allocator(test_gfx_mesh_stream_growth)
 # The ray tracing node behind the real ScenePreprocessorNode (registered with
 # the other raytrace_node_* tests above).
 score_gfx_test_offset_allocator(test_gfx_raytrace_node_scene)
@@ -1738,7 +1742,7 @@ score_add_gfx_test(per_layer_depth GfxPerLayerDepth.cpp)
 if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
   set(_splat_3d "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
   score_plugin_hidden_sources(_splat_hidden
-      "${_splat_3d}/AssetLoader.cpp" "${_splat_3d}/GltfParser.cpp" "${_splat_3d}/MorphTargets.cpp"
+      "${_splat_3d}/AssetLoader.cpp" "${_splat_3d}/GltfParser.cpp" "${_splat_3d}/ObjScene.cpp" "${_splat_3d}/MorphTargets.cpp"
       "${_splat_3d}/FbxParser.cpp"   "${_splat_3d}/TinyObj.cpp"
       "${_splat_3d}/Ply.cpp"         "${_splat_3d}/VcgImporters.cpp"
       "${_splat_3d}/SceneFromMeshes.cpp"
@@ -1758,7 +1762,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     GUI
     PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_avnd
             score_plugin_scenario score_lib_process
-    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
+    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf score_meshopt spz
          "${QT_PREFIX}::Gui")
   target_compile_definitions(test_gfx_splat_render PRIVATE
     GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
@@ -1781,7 +1785,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     GUI
     PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_avnd
             score_plugin_scenario score_lib_process
-    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
+    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf score_meshopt spz
          "${QT_PREFIX}::Gui")
   target_compile_definitions(test_gfx_splat_columns PRIVATE
     GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
@@ -1934,6 +1938,12 @@ endif()
 # ScenePreprocessorNode: default material after a pre-frame RenderList rebuild,
 # per-preprocessor environment, hidden scene nodes, exact cloud bucket sizes.
 score_add_gfx_test(scene_preprocessor_regressions GfxScenePreprocessorRegressions.cpp)
+# The points and lines of a scene are drawn in their own topology.
+score_add_gfx_test(scene_topologies GfxSceneTopologies.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_topologies)
+# A compute shader reads and packs the instances of a scene; ENABLED_BY.
+score_add_gfx_test(scene_instance_auxiliaries GfxSceneInstanceAuxiliaries.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_instance_auxiliaries)
 score_add_gfx_test(scene_library_shaders GfxSceneLibraryShaders.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_library_shaders)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)

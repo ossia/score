@@ -373,7 +373,11 @@ struct geometry_input
     std::string name;     // Attribute name used in GLSL (e.g. "position", "velocity")
     std::string semantic; // Maps to ossia::attribute_semantic name (e.g. "position", "custom")
     std::string type;     // GLSL type (e.g. "vec3", "vec4", "float")
-    std::string access;   // "read_only", "write_only", "read_write"
+    // "read_only", "write_only", "read_write". The buffer of a write_only one
+    // is the shader's own: the elements it does not write are undefined, not
+    // those of the upstream geometry, whose buffer it does not write into. A
+    // geometry that is PERSISTENT or closes a loop is worked on in place.
+    std::string access;
     std::string rate;     // "vertex" (default) or "instance"
     bool required{true};  // false = optional, zero fallback if missing
 
@@ -556,7 +560,9 @@ struct geometry_input
   }
 
   std::string vertex_count;   // expression string, may contain $USER
-  std::string instance_count; // expression string, may contain $USER
+  // Expression string, may contain $USER. It counts for the first mesh of the
+  // input: the others go on as they came.
+  std::string instance_count;
 
   // PERSISTENT: read_write attributes and auxiliaries work in place on the
   // upstream's buffers, so their changes accumulate frame to frame and every
@@ -580,7 +586,9 @@ struct geometry_input
 
   // Primitive topology of an output geometry: triangles, triangle_strip,
   // triangle_fan, lines, line_strip or points. Empty inherits the upstream
-  // geometry's topology, or points without one.
+  // geometry's topology, or points without one. Declared, or with INDIRECT
+  // commands of the shader's own, it holds for every command: the topologies
+  // of the draws of a scene (`draw_topologies`) are not passed on.
   std::string topology;
 
   struct indirect_request
@@ -1349,6 +1357,13 @@ struct descriptor
   // or an input image is replaced, and are skipped otherwise. The parser
   // warns where the key is read and has no effect.
   bool run_once{};
+
+  // ENABLED_BY (compute shaders): the name of a long input. While it is 0, the
+  // passes do not run and each geometry output is the geometry of its input, as
+  // it came: nothing is copied or dispatched. So it is while the first mesh of
+  // an input geometry lacks a read_only storage auxiliary the shader declares;
+  // a further mesh that lacks one goes on as it came, next to the others.
+  std::string enabled_by;
 
   // For VSA
   int point_count{};

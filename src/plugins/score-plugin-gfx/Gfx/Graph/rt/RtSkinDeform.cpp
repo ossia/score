@@ -278,11 +278,16 @@ bool RtSkinDeform::prepare(
       m_srb->setName("RtSkinDeform::srb");
     }
     using B = QRhiShaderResourceBinding;
+    const auto load = [](int binding, QRhiBuffer* buffer, uint32_t bytes) {
+      return bytes > 0 && bytes < buffer->size()
+                 ? B::bufferLoad(binding, B::ComputeStage, buffer, 0, bytes)
+                 : B::bufferLoad(binding, B::ComputeStage, buffer);
+    };
     m_srb->setBindings({
-        B::bufferLoad(0, B::ComputeStage, b.positions),
-        B::bufferLoad(1, B::ComputeStage, b.normals),
-        B::bufferLoad(2, B::ComputeStage, b.tangents),
-        B::bufferLoad(3, B::ComputeStage, b.skin),
+        load(0, b.positions, b.arenaBytes),
+        load(1, b.normals, b.arenaBytes),
+        load(2, b.tangents, b.arenaBytes),
+        load(3, b.skin, b.skinBytes),
         B::bufferLoad(4, B::ComputeStage, b.joints),
         B::bufferLoad(5, B::ComputeStage, m_jobs),
         B::bufferLoadStore(6, B::ComputeStage, b.outPositions),

@@ -4,10 +4,18 @@
 // #define TINYOBJLOADER_USE_MAPBOX_EARCUT
 #include "../3rdparty/tiny_obj_loader.h"
 
+#include <ossia/detail/flat_set.hpp>
+
 #include <mikktspace.h>
 
+#include <QByteArray>
 #include <QDebug>
 #include <QElapsedTimer>
+
+#include <algorithm>
+#include <string>
+#include <string_view>
+
 namespace Threedim
 {
 
@@ -95,8 +103,41 @@ ObjFromString(std::string_view obj_data, std::string_view mtl_data, float_vec& b
     qDebug() << "TinyObjReader: " << reader.Warning().c_str();
   }
 
-  auto& attrib = reader.GetAttrib();
-  auto& shapes = reader.GetShapes();
+  return meshesFromObj(reader.GetAttrib(), reader.GetShapes(), buf);
+}
+
+// A file of which something is missing has the same line for each of its faces.
+static void printMessages(const std::string& messages)
+{
+  static constexpr std::size_t max_lines = 10;
+  ossia::flat_set<std::string_view> lines;
+  for (std::string_view rest = messages; !rest.empty() && lines.size() < max_lines;)
+  {
+    const auto end = std::min(rest.find('\n'), rest.size());
+    if (const auto line = rest.substr(0, end); lines.insert(line).second)
+      qDebug() << "TinyObjReader: " << QByteArray(line.data(), qsizetype(line.size()));
+    rest.remove_prefix(std::min(end + 1, rest.size()));
+  }
+}
+
+bool readObj(
+    std::string_view obj_data, tinyobj::MaterialReader& mtl, tinyobj::attrib_t& attrib,
+    std::vector<tinyobj::shape_t>& shapes, std::vector<tinyobj::material_t>& materials)
+{
+  std::string warnings, errors;
+  tinyobj::view_istream<char> stream(obj_data);
+  const bool ok = tinyobj::LoadObj(
+      &attrib, &shapes, &materials, &warnings, &errors, &stream, &mtl,
+      /*triangulate=*/true, /*default_vcols_fallback=*/false);
+  printMessages(errors);
+  printMessages(warnings);
+  return ok;
+}
+
+std::vector<mesh> meshesFromObj(
+    const tinyobj::attrib_t& attrib, const std::vector<tinyobj::shape_t>& shapes,
+    float_vec& buf)
+{
   if (shapes.empty())
     return {};
 

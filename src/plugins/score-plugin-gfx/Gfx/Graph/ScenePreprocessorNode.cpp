@@ -15,8 +15,10 @@
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 #include <Gfx/Graph/SceneShadowLight.hpp>
 #include <Gfx/Graph/SceneTlasRequest.hpp>
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
 #include <Gfx/Graph/TextureLoader.hpp>
 
+#include <score/tools/SystemMemory.hpp>
 #include <score/gfx/Vulkan.hpp>
 // RtInstanceHistory, which the previous-frame instance array uses on every
 // backend; the header needs nothing of Vulkan.
@@ -553,6 +555,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
   static constexpr uint32_t kSkinStride = 24;
   QRhiBuffer* m_skinStream{};
+  quint64 m_skinPositions{};
+  // The size that could not be allocated: not tried again in each rebuild.
+  uint32_t m_skinStreamFailed{};
   // The slabs this stream was written for, by stable_id: the stream is this
   // renderer's, the slab is shared with every other one of the output.
   struct SkinnedSlab
@@ -562,11 +567,63 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   };
   ossia::hash_map<uint64_t, SkinnedSlab> m_skinWritten;
 
-  static uint32_t skinStreamCapacity() noexcept
+  // One per vertex of the mesh arena, however large that has become. False when
+  // there is no such buffer. A new one holds nothing yet.
+  bool ensureSkinStream(RenderList& renderer)
   {
-    constexpr int positions = (int)GpuResourceRegistry::MeshStream::Positions;
-    return GpuResourceRegistry::kMeshCapBytes[positions]
-           / GpuResourceRegistry::kMeshStride[positions] * kSkinStride;
+    using Stream = GpuResourceRegistry::MeshStream;
+    const uint32_t bytes = m_registry->meshStreamCapacityBytes(Stream::Positions)
+                           / GpuResourceRegistry::kMeshStride[(int)Stream::Positions]
+                           * kSkinStride;
+    // The vertices may have moved with their buffer.
+    const quint64 positions
+        = m_registry->meshStreamBuffer(Stream::Positions)->globalResourceId();
+    if(m_skinPositions != positions)
+    {
+      m_skinPositions = positions;
+      m_skinWritten.clear();
+    }
+    if(m_skinStream && m_skinStream->size() == bytes)
+      return true;
+    const bool enough = m_skinStream && m_skinStream->size() >= bytes;
+    if(m_skinStreamFailed == bytes)
+      return enough;
+    auto& rhi = *renderer.state.rhi;
+    auto* stream = rhi.newBuffer(
+        QRhiBuffer::Static,
+        // Storage: the pass that poses the skinned draws for ray tracing
+        // reads it (RtSkinDeform).
+        score::gfx::compatibleBufferUsage(
+            rhi, QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer),
+        bytes);
+    stream->setName("ScenePreprocessor::skin");
+    if(!GpuResourceRegistry::createMeshBuffer(rhi, *stream))
+    {
+      delete stream;
+      m_skinStreamFailed = bytes;
+      if(enough)
+        return true;
+      qWarning() << "Scene Preprocessor: no memory for the joints and weights of"
+                 << bytes / kSkinStride
+                 << "vertices: the skinned meshes are drawn in their bind pose";
+      stream = nullptr;
+    }
+    else
+    {
+      m_skinStreamFailed = 0;
+    }
+    // One that is too small would be read past its end.
+    if(m_skinStream)
+      renderer.releaseBuffer(m_skinStream);
+    m_skinStream = stream;
+    m_skinWritten.clear();
+    return m_skinStream;
+  }
+
+  // What a shader can read of it.
+  uint32_t skinStorageBytes() const noexcept
+  {
+    return std::min<uint32_t>(m_skinStream->size(), m_registry->meshStorageLimit());
   }
 
   // std140 counts UBO: shaders read scene_counts.* rather than SSBO .length(),
@@ -654,8 +711,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // not fit is not rebuilt for ever.
   static constexpr int kMaxMeshRoomRetries = 2;
   int64_t m_meshRoomRetryFrame{-1};
-  // globalResourceId() of the index buffer the published geometry names.
-  quint64 m_publishedIndexBuffer{};
+  // The registry's meshStreamGeneration() of the published geometry.
+  uint64_t m_publishedMeshStreams{};
   int m_meshRoomRetries{0};
   bool m_meshRoomMissing{false};
   std::vector<uint32_t> m_freshLightIndices;
@@ -717,9 +774,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // transform local-space AABBs to world space and test against the
     // camera frustum.
     QRhiBuffer* per_draw_bounds{};
+    // Same rows, the box of the mesh itself: for a draw that is an instance
+    // group, where per_draw_bounds is infinite, the prototype's, which each
+    // instance moves (`instance_bounds`).
+    QRhiBuffer* instance_bounds{};
     int64_t perDrawsCap{};
     int64_t indirectCap{};
     int64_t perDrawBoundsCap{};
+    int64_t instanceBoundsCap{};
     uint32_t totalVertices{};
     uint32_t totalIndices{};
     uint32_t drawCount{};
@@ -835,6 +897,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   int64_t m_instAttribsCap{};
   int64_t m_instDrawIdsCap{};
   uint32_t m_instSlotsUsed{};
+  bool m_warnedInstanceStorage{false};
 
   // CPU-resident per-instance streams (instance_component transforms, colors
   // or custom data held as buffer_data, as scene importers produce them),
@@ -1220,11 +1283,18 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   static constexpr uint32_t kCmdSkipped = 0xFFFFFFFFu;
   std::vector<uint32_t> m_drawCmds;
   std::vector<uint32_t> m_instanceCmds;
+  static bool hasInstanceGroups(const std::vector<uint32_t>& cmds) noexcept
+  {
+    return std::ranges::any_of(cmds, [](uint32_t c) { return c != kCmdSkipped; });
+  }
   // Mirror of the per_draw_bounds SSBO for diff-upload on the fast-path
   // (transforms/materials change but topology doesn't → tiny range
   // upload instead of full rewrite). Grow-only; same indexing as
   // m_cachedPerDraws.
   std::vector<PerDrawBoundsGPU> m_cachedPerDrawBounds;
+  std::vector<PerDrawBoundsGPU> m_cachedInstanceBounds;
+  // Of the frame's, for its capacity; empty without instance groups.
+  std::vector<PerDrawBoundsGPU> m_freshInstanceBounds;
 
   // Arena slots this preprocessor allocated for loader materials, i.e. those
   // entering scene_state.materials with raw_slot.size == 0. It acts as a
@@ -1343,12 +1413,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   struct RtDrawInfo
   {
     uint64_t stable_id{};
+    uint64_t serial{}; // of its slab
     uint32_t first_index{};
     uint32_t base_vertex{};
     uint32_t index_count{};
     uint32_t vertex_count{};
     uint32_t instance_count{};
     uint32_t inst_slot_base{};
+    // A triangle list. Points, lines and strips are in no top level structure
+    // and in no emitter table.
+    bool triangles{true};
     float model[16]{};
     int skin_index{-1};
     // A skinned draw whose vertices are posed on the GPU for the rays: its
@@ -1927,6 +2001,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         if(rd.tlas_instance != 0xFFFFFFFFu)
         {
           m.stable_id = rd.stable_id;
+          m.serial = rd.serial;
           m.base_vertex = rd.base_vertex;
           m.first_index = rd.first_index;
           m.vertex_count = rd.vertex_count;
@@ -2437,6 +2512,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     b.outNormals = m_rtDeformedNormals;
     b.outTangents = m_rtDeformedTangents;
     b.outPrevious = m_rtDeformedPrevious;
+    b.arenaBytes = m_registry->meshStreamStorageBytes(Stream::Positions);
+    b.skinBytes = skinStorageBytes();
 
     static_assert(sizeof(RtDeformJob) == sizeof(RtSkinDeform::Job));
     QRhi& rhi = *renderer.state.rhi;
@@ -2566,7 +2643,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // rays that are aimed at them, and the paths, find them).
   static bool emitterDraw(const RtDrawInfo& rd) noexcept
   {
-    if(rd.index_count < 3)
+    if(rd.index_count < 3 || !rd.triangles)
       return false;
     return !rd.instance_group
            || (rd.instance_count > 0 && rd.tlas_instance != 0xFFFFFFFFu);
@@ -2994,6 +3071,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_cachedMaterialExt.clear();
     m_cachedPerDraws.clear();
     m_cachedPerDrawBounds.clear();
+    m_cachedInstanceBounds.clear();
     m_drawCmds.clear();
     m_instanceCmds.clear();
     m_cachedShadowCascades = {};
@@ -3139,6 +3217,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     dropBuf(m_mdi.per_draws);
     dropBuf(m_mdi.indirect_draw_cmds);
     dropBuf(m_mdi.per_draw_bounds);
+    dropBuf(m_mdi.instance_bounds);
     m_mdi = {};
     releaseRtDraws(renderer);
     // Per-bucket primitive cloud resources.
@@ -3390,19 +3469,22 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   }
 
   static void packSkinStream(
-      const ossia::geometry& g, bool skinned, std::vector<std::byte>& out)
+      const ossia::geometry* skinned, int vertices, std::vector<std::byte>& out)
   {
     using A = ossia::geometry::attribute;
-    out.assign(std::size_t(g.vertices) * kSkinStride, std::byte{});
+    out.assign(std::size_t(vertices) * kSkinStride, std::byte{});
+    if(!skinned)
+      return;
+    const ossia::geometry& g = *skinned;
     const auto* ja = g.find(ossia::attribute_semantic::joints0);
     const auto* wa = g.find(ossia::attribute_semantic::weights0);
-    if(!skinned || !ja || !wa)
+    if(!ja || !wa)
       return;
     const auto joints = extractCpuAttribute<16>(g, ossia::attribute_semantic::joints0);
     const auto weights = extractCpuAttribute<16>(g, ossia::attribute_semantic::weights0);
     if(joints.empty() || weights.empty())
       return;
-    for(int v = 0; v < g.vertices; ++v)
+    for(int v = 0; v < vertices; ++v)
     {
       const std::byte* js = joints.data() + std::size_t(v) * 16;
       const std::byte* ws = weights.data() + std::size_t(v) * 16;
@@ -3583,6 +3665,36 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   {
     const bool widen = widensGpuIndices(rhi.backend(), ossia::index_format::uint16);
     return {!widen || rhi.isFeatureSupported(QRhi::Compute), widen};
+  }
+
+  // The order fs.draws are emitted in: the walk order when they are all
+  // triangle lists (empty). Otherwise the draws that are not blended are
+  // grouped by topology, triangle lists first, so that points and lines are a
+  // few runs of commands; the blended ones, last, keep their order.
+  std::vector<uint32_t> m_emissionOrder;
+  const std::vector<uint32_t>& emissionOrder(const std::vector<DrawCall>& draws)
+  {
+    const auto topology = [&](const DrawCall& dc) {
+      return dc.mesh ? uint32_t(dc.mesh->topology) : uint32_t(ossia::geometry::triangles);
+    };
+    auto& order = m_emissionOrder;
+    order.clear();
+    if(std::ranges::all_of(draws, [&](const DrawCall& dc) {
+         return topology(dc) == ossia::geometry::triangles;
+       }))
+      return order;
+    order.resize(draws.size());
+    std::iota(order.begin(), order.end(), 0u);
+    const auto blended = std::ranges::find_if(order, [&](uint32_t i) {
+      return draws[i].material
+             && draws[i].material->alpha == ossia::alpha_mode::blend;
+    });
+    static_assert(ossia::geometry::triangles == 0);
+    // Not std::stable_sort, which allocates: this runs in every frame.
+    std::sort(order.begin(), blended, [&](uint32_t a, uint32_t b) {
+      return std::pair{topology(draws[a]), a} < std::pair{topology(draws[b]), b};
+    });
+    return order;
   }
 
   // Mesh-deterministic subset of emitDraw's skip predicate: a draw is dropped
@@ -3901,6 +4013,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     const auto buf = [](const void* p) { return uint64_t(reinterpret_cast<uintptr_t>(p)); };
     fp.push_back(prim_id);
     fp.push_back((uint64_t(uint32_t(proto.vertices)) << 32) | uint32_t(proto.indices));
+    fp.push_back(uint64_t(proto.topology));
     for(const auto sem :
         {ossia::attribute_semantic::position, ossia::attribute_semantic::normal,
          ossia::attribute_semantic::texcoord0, ossia::attribute_semantic::tangent,
@@ -4596,7 +4709,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // Output layout is six vertex bindings (pos/nrm/uv0/tan/col/uv1), one index
     // buffer and the scene auxiliaries. Vertex/index buffers are
     // registry-owned, so nothing here grows or bulk-uploads them (the registry
-    // replaces the index buffer when acquireMeshSlab needs a larger one); this
+    // replaces them when acquireMeshSlab needs larger ones); this
     // function owns only the per_draws + indirect_draw_cmds upload, the per-draw
     // metadata pack and the output geometry construction.
     auto& rhi = *renderer.state.rhi;
@@ -4609,6 +4722,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     {
       std::vector<PerDrawGPU> perDraws;
       std::vector<PerDrawBoundsGPU> perDrawBounds;
+      std::vector<PerDrawBoundsGPU> instanceBounds;
       struct IndirectCmd
       {
         uint32_t indexCount, instanceCount, firstIndex;
@@ -4616,11 +4730,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         uint32_t baseInstance;
       };
       std::vector<IndirectCmd> indirectCmds;
+      // The topology of each command, and whether one is not a triangle list.
+      std::vector<uint32_t> topologies;
+      bool mixedTopologies{};
     } acc;
 
     acc.perDraws.reserve(std::max(m_lastDrawCount, fs.draws.size()));
     acc.perDrawBounds.reserve(std::max(m_lastDrawCount, fs.draws.size()));
     acc.indirectCmds.reserve(std::max(m_lastDrawCount, fs.draws.size()));
+    acc.topologies.reserve(std::max(m_lastDrawCount, fs.draws.size()));
 
     // Concat offsets for joint matrices across every skeleton in this flatten:
     // skinJointOffsets[k] = sum of joint counts for skins < k. Stamped into
@@ -4637,33 +4755,51 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
     }
 
-    if(!m_skinStream && m_registry)
+    // The skin stream, once a draw needs it, has the joints of every draw. They
+    // are written after the draws have their slabs, which can make it larger.
+    const bool skinStreamWanted
+        = m_registry
+          && (m_skinStream
+              || std::any_of(
+                  fs.draws.begin(), fs.draws.end(), [](const DrawCall& dc) {
+      return dc.mesh && dc.skinIndex >= 0
+             && dc.mesh->find(ossia::attribute_semantic::joints0)
+             && dc.mesh->find(ossia::attribute_semantic::weights0);
+    }));
+    struct SkinWrite
     {
-      const bool anySkinned = std::any_of(
-          fs.draws.begin(), fs.draws.end(), [](const DrawCall& dc) {
-        return dc.mesh && dc.skinIndex >= 0
-               && dc.mesh->find(ossia::attribute_semantic::joints0)
-               && dc.mesh->find(ossia::attribute_semantic::weights0);
-      });
-      if(anySkinned)
+      uint64_t stable_id;
+      uint64_t serial;
+      uint32_t vertex_slot;
+      int vertices;
+      const ossia::geometry* skinned; // null: a draw without a skeleton
+    };
+    std::vector<SkinWrite> skinWrites;
+
+    // The meshes without a slab, for the arena to make room for all at once.
+    const GpuResourceRegistry::MeshDemand meshDemand = [&] {
+      GpuResourceRegistry::MeshRoom room;
+      ossia::hash_set<uint64_t> counted;
+      const auto add = [&](uint64_t id, int64_t vertices, int64_t indices) {
+        if(vertices <= 0
+           || (id != 0 && (m_registry->hasMeshSlab(id) || !counted.insert(id).second)))
+          return;
+        room.add(uint32_t(vertices), uint32_t(indices > 0 ? indices : vertices));
+      };
+      for(const auto& dc : fs.draws)
+        if(dc.mesh)
+          add(dc.stable_id, dc.mesh->vertices, dc.mesh->indices);
+      for(const auto& draw : fs.instances)
       {
-        auto& rhi = *renderer.state.rhi;
-        m_skinStream = rhi.newBuffer(
-            QRhiBuffer::Static,
-            // Storage: the pass that poses the skinned draws for ray tracing
-            // reads it (RtSkinDeform).
-            score::gfx::compatibleBufferUsage(
-                rhi, QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer),
-            skinStreamCapacity());
-        m_skinStream->setName("ScenePreprocessor::skin");
-        m_skinWritten.clear();
-        if(!m_skinStream->create())
-        {
-          delete m_skinStream;
-          m_skinStream = nullptr;
-        }
+        if(!draw.instance || !draw.instance->prototype
+           || draw.instance->prototype->primitives.empty())
+          continue;
+        const auto& prim = draw.instance->prototype->primitives[0];
+        add(resolvePrototypeStableId(draw.instance->prototype, prim), prim.vertex_count,
+            prim.index_count);
       }
-    }
+      return room;
+    };
 
     // Reset pending GPU copies for this frame — populated below when a
     // draw's attributes are GPU-resident; issued in runInitialPasses.
@@ -4879,7 +5015,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       const int vc = mesh->vertices;
 
       auto* slab = m_registry->acquireMeshSlab(
-          stable_id, (uint32_t)vc, drawIndexCount, current_frame);
+          stable_id, (uint32_t)vc, drawIndexCount, current_frame, meshDemand);
       if(!slab)
       {
         m_meshRoomMissing = true;
@@ -5054,25 +5190,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         indexCopy = (int)m_pendingGpuCopies.size() - 1;
       }
 
-      if(m_skinStream)
-      {
-        // A mesh drawn with and without a skeleton has the joints of the
-        // first; the second does not read them.
-        const bool skinned = skinIndex >= 0;
-        auto& written = m_skinWritten[slab->stable_id];
-        if(written.serial != slab->serial || (skinned && !written.skinned))
-        {
-          written = {slab->serial, skinned};
-          skinStreamWritten = true;
-          packSkinStream(*mesh, skinned, scratch);
-          const uint32_t vertexSlot
-              = m_registry->meshSlabOffsetBytes(*slab, Stream::Positions)
-                / GpuResourceRegistry::kMeshStride[(int)Stream::Positions];
-          res.uploadStaticBuffer(
-              m_skinStream, vertexSlot * kSkinStride, (quint32)scratch.size(),
-              scratch.data());
-        }
-      }
+      if(skinStreamWanted)
+        skinWrites.push_back(
+            {slab->stable_id, slab->serial, slab->vertex_slot.offset, vc,
+             skinIndex >= 0 ? mesh : nullptr});
 
       // Per-draw GPU record.
       PerDrawGPU pd{};
@@ -5100,13 +5221,18 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           (int32_t)slab->vertex_slot.offset,
           slot_cursor};
       acc.indirectCmds.push_back(cmd);
+      const bool triangles = mesh->topology == ossia::geometry::triangles;
+      acc.topologies.push_back(uint32_t(mesh->topology));
+      acc.mixedTopologies |= !triangles;
       if(m_rtWanted)
       {
         RtDrawInfo rd;
         rd.stable_id = stable_id;
+        rd.serial = slab->serial;
         rd.first_index = slab->index_slot.offset;
         rd.base_vertex = slab->vertex_slot.offset;
         rd.index_count = drawIndexCount;
+        rd.triangles = triangles;
         rd.vertex_count = (uint32_t)vc;
         rd.instance_count = instanceCount;
         rd.inst_slot_base = slot_cursor;
@@ -5118,7 +5244,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         rd.index_copy = indexCopy;
         m_rtDraws.push_back(rd);
         rtMaterials.push_back(materialPtr);
-        if(m_rtEmittersWanted && sceneEmittedLuminance(materialPtr) > 0.f)
+        if(m_rtEmittersWanted && triangles && sceneEmittedLuminance(materialPtr) > 0.f)
         {
           // A slab made in this rebuild holds a mesh the table was not made
           // from. Otherwise the table of the mesh, once made, stands.
@@ -5161,8 +5287,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     uint32_t blendCmdEnd = 0;
     m_drawCmds.assign(fs.draws.size(), kCmdSkipped);
     m_instanceCmds.assign(fs.instances.size(), kCmdSkipped);
-    for(std::size_t i = 0; i < fs.draws.size(); ++i)
+    const auto& order = emissionOrder(fs.draws);
+    for(std::size_t k = 0; k < fs.draws.size(); ++k)
     {
+      const std::size_t i = order.empty() ? k : order[k];
       const auto& dc = fs.draws[i];
       const uint32_t cmd = emitDraw(
           dc.mesh, dc.stable_id, dc.worldTransform, dc.material.get(),
@@ -5233,6 +5361,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       if(cmd_index == kCmdSkipped)
         continue;
       m_instanceCmds[k] = cmd_index;
+      // The rows of the draws so far are those of per_draw_bounds.
+      while(acc.instanceBounds.size() <= cmd_index)
+        acc.instanceBounds.push_back(acc.perDrawBounds[acc.instanceBounds.size()]);
+      acc.instanceBounds[cmd_index] = packBounds(prim.bounds);
       appendInstanceGroupFingerprint(instanceFingerprint, prim_id, *proto_geom, inst, src);
       if(m_rtWanted)
         rtMaterialOwners.push_back(prim.material);
@@ -5268,6 +5400,24 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     }
     m_cachedInstanceFingerprint = std::move(instanceFingerprint);
 
+    if(skinStreamWanted && ensureSkinStream(renderer))
+    {
+      for(const SkinWrite& w : skinWrites)
+      {
+        // A mesh drawn with and without a skeleton has the joints of the
+        // first; the second does not read them.
+        auto& written = m_skinWritten[w.stable_id];
+        if(written.serial == w.serial && (!w.skinned || written.skinned))
+          continue;
+        written = {w.serial, w.skinned != nullptr};
+        skinStreamWritten = true;
+        packSkinStream(w.skinned, w.vertices, scratch);
+        res.uploadStaticBuffer(
+            m_skinStream, w.vertex_slot * kSkinStride, (quint32)scratch.size(),
+            scratch.data());
+      }
+    }
+
     // The slot of the per-instance array: the rows of scene_rt_draws say
     // which one it is.
     m_instSlot = kCompactInstSlot;
@@ -5286,6 +5436,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // pass's table per mesh and skin.
       const bool canDeform = m_skinStream && m_jointMatricesBuffer && !fs.skins.empty()
                              && rtDeformAvailable(renderer);
+      // The vertices of the arena the pass can read, with their joints.
+      const uint32_t deformable
+          = canDeform
+                ? std::min(
+                      m_registry->meshStreamStorageBytes(Stream::Positions)
+                          / GpuResourceRegistry::kMeshStride[(int)Stream::Positions],
+                      skinStorageBytes() / kSkinStride)
+                : 0u;
       std::vector<RtDeformJob> deformJobs;
       std::vector<uint64_t> deformKeys;
       // Which job poses the mesh of a key.
@@ -5311,20 +5469,22 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // written on the GPU, where their transforms are.
         if(rd.instance_group)
         {
-          if(rd.index_count >= 3 && rd.instance_count > 0
+          if(rd.index_count >= 3 && rd.triangles && rd.instance_count > 0
              && uint64_t(instances) + rd.instance_count < 0xFFFFFFFFull)
           {
             rd.tlas_instance = instances;
             instances += rd.instance_count;
           }
         }
-        else if(rd.index_count >= 3)
+        else if(rd.index_count >= 3 && rd.triangles)
         {
           rd.tlas_instance = instances++;
           const uint32_t skeleton = acc.perDraws[c].skeleton_offset;
           if(rd.skin_index >= 0 && skeleton != 0xFFFFFFFFu)
           {
-            if(canDeform && uint64_t(deformTotal) + rd.vertex_count < 0x0FFFFFFFull)
+            const bool readable
+                = uint64_t(rd.base_vertex) + rd.vertex_count <= deformable;
+            if(readable && uint64_t(deformTotal) + rd.vertex_count < 0x0FFFFFFFull)
             {
               const uint64_t key = rtDeformKey(rd.stable_id, rd.skin_index);
               const auto [known, added]
@@ -5346,10 +5506,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             {
               m_warnedRtSkinned = true;
               qWarning() << "Scene Preprocessor: skinned meshes are in the scene's "
-                            "acceleration structure in their bind pose (the compute "
-                            "pass that poses them could not be made on"
-                         << rhi.backendName()
-                         << "): rays hit them where they are before skinning";
+                            "acceleration structure in their bind pose, and rays hit "
+                            "them where they are before skinning:"
+                         << (canDeform ? "the scene has more vertices than a compute "
+                                         "pass can read on this device"
+                                       : "the compute pass that poses them could not be "
+                                         "made");
             }
           }
         }
@@ -5490,6 +5652,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         (int64_t)acc.indirectCmds.size() * sizeof(Acc::IndirectCmd));
     const int64_t pdbBytes
         = (int64_t)acc.perDrawBounds.size() * sizeof(PerDrawBoundsGPU);
+    // Without instance groups, the bounds of the instances are per_draw_bounds.
+    const bool instanceGroups = hasInstanceGroups(m_instanceCmds);
 
     // Grow-only for the preprocessor-owned small SSBOs; the arena streams are
     // the registry's to size. On realloc, drop the
@@ -5504,6 +5668,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                QRhiBuffer::StorageBuffer,
                "ScenePreprocessor::mdi.per_draw_bounds"))
       m_cachedPerDrawBounds.clear();
+    if(instanceGroups
+       && growBuf(renderer, res, m_mdi.instance_bounds, m_mdi.instanceBoundsCap, pdbBytes,
+                  QRhiBuffer::StorageBuffer, "ScenePreprocessor::mdi.instance_bounds"))
+      m_cachedInstanceBounds.clear();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
     growBuf(renderer, res,m_mdi.indirect_draw_cmds, m_mdi.indirectCap, icBytes,
             UF(QRhiBuffer::StorageBuffer | QRhiBuffer::IndirectBuffer),
@@ -5545,8 +5713,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           (int64_t)acc.indirectCmds.size() * sizeof(Acc::IndirectCmd),
           acc.indirectCmds.data());
     if(pdbBytes > 0)
+    {
       res.uploadStaticBuffer(
           m_mdi.per_draw_bounds, 0, pdbBytes, acc.perDrawBounds.data());
+      if(instanceGroups)
+        res.uploadStaticBuffer(
+            m_mdi.instance_bounds, 0, pdbBytes, acc.instanceBounds.data());
+    }
 
     // Seed the diff-upload mirrors from the ACTUALLY-EMITTED set
     // (acc.perDraws / acc.perDrawBounds): the rows of the fs.draws commands,
@@ -5557,6 +5730,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // matrix into the wrong slot.
     m_cachedPerDraws = acc.perDraws;
     m_cachedPerDrawBounds = acc.perDrawBounds;
+    if(instanceGroups)
+      m_cachedInstanceBounds = acc.instanceBounds;
 
     // ── Per-instance concat buffers (unified MDI) ───────────────────────
     //
@@ -5733,8 +5908,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
     }
 
-    // Build the output geometry referencing the arena stream buffers
-    // (pointer-stable across frames and scene churn).
+    // Build the output geometry referencing the arena stream buffers.
     ossia::geometry g;
     auto wrapGpu = [](QRhiBuffer* b, int64_t size) {
       ossia::geometry::gpu_buffer gb;
@@ -5745,26 +5919,21 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
     // The "byte_size" on each gpu_buffer is the binding extent
     // downstream consumers use when constructing their MeshBuffer
-    // BufferViews. Using the arena's full capacity (stable across
-    // frames) keeps downstream pointer identity + extent identical
-    // frame-over-frame — the per-draw `baseVertex` in
-    // indirect_draw_cmds addresses into this range.
-    const int64_t posCapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Positions];
-    const int64_t nrmCapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Normals];
-    const int64_t uvCapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Texcoords];
-    const int64_t tanCapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Tangents];
-    const int64_t colCapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Colors];
-    const int64_t uv1CapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Texcoords1];
-    // The indices' buffer is replaced when the meshes need a larger one:
-    // update() publishes again when it is not this one any more.
-    const int64_t idxCapBytes = m_registry->meshStreamCapacityBytes(Stream::Indices);
-    m_publishedIndexBuffer = indexStreamId();
+    // BufferViews. Using the arena's full capacity keeps downstream
+    // pointer identity + extent identical frame-over-frame — the per-draw
+    // `baseVertex` in indirect_draw_cmds addresses into this range. The
+    // buffers are replaced when the meshes need larger ones: update()
+    // publishes again when they are not these any more.
+    // They are bound as storage buffers too, by the shaders that read the
+    // attributes in a compute pass: over what those can read.
+    const int64_t posCapBytes = m_registry->meshStreamStorageBytes(Stream::Positions);
+    const int64_t nrmCapBytes = m_registry->meshStreamStorageBytes(Stream::Normals);
+    const int64_t uvCapBytes = m_registry->meshStreamStorageBytes(Stream::Texcoords);
+    const int64_t tanCapBytes = m_registry->meshStreamStorageBytes(Stream::Tangents);
+    const int64_t colCapBytes = m_registry->meshStreamStorageBytes(Stream::Colors);
+    const int64_t uv1CapBytes = m_registry->meshStreamStorageBytes(Stream::Texcoords1);
+    const int64_t idxCapBytes = m_registry->meshStreamStorageBytes(Stream::Indices);
+    m_publishedMeshStreams = m_registry->meshStreamGeneration();
 
     // Buffer slot order is wired through to the index-buffer slot
     // below — keep buffers 0..5 as the six vertex streams, slot 6 as
@@ -5906,7 +6075,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(m_skinStream)
     {
       const int skinBuf = (int)g.buffers.size();
-      g.buffers.push_back(wrapGpu(m_skinStream, skinStreamCapacity()));
+      g.buffers.push_back(wrapGpu(m_skinStream, skinStorageBytes()));
       ossia::geometry::binding bSkin{};
       bSkin.byte_stride = kSkinStride;
       bSkin.classification = ossia::geometry::binding::per_vertex;
@@ -6130,7 +6299,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             {.name = st.name,
              .buffer = (int)st.stream,
              .byte_offset = 0,
-             .byte_size = (int64_t)m_registry->meshStreamCapacityBytes(st.stream)});
+             .byte_size = (int64_t)m_registry->meshStreamStorageBytes(st.stream)});
     }
     // The per-draw table that goes with them, for the consumers that asked.
     if(m_rtWanted && m_rtDrawsBuffer)
@@ -6175,7 +6344,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                .buffer = (int)posed[k].fallback,
                .byte_offset = 0,
                .byte_size
-               = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)posed[k].fallback]});
+               = (int64_t)m_registry->meshStreamStorageBytes(posed[k].fallback)});
         }
       }
     }
@@ -6187,7 +6356,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(m_rtWanted && m_rtDrawsBuffer)
     {
       const bool has = slot_cursor > 0 && m_instAttribs;
-      const int64_t bytes = has ? (int64_t)slot_cursor * kInstSlotStride : posCapBytes;
+      const int64_t bytes
+          = has ? (int64_t)slot_cursor * kInstSlotStride
+                : (int64_t)m_registry->meshStreamStorageBytes(Stream::Positions);
       const int cur = (int)g.buffers.size();
       g.buffers.push_back(
           wrapGpu(has ? m_instAttribs : m_registry->meshStreamBuffer(Stream::Positions), bytes));
@@ -6266,6 +6437,34 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       g.auxiliary.push_back({
           .name = "per_draw_bounds", .buffer = buf_idx,
           .byte_offset = 0, .byte_size = pdbBytes});
+    }
+
+    // What a shader that culls or moves single instances reads: the slots of
+    // the instance_* and translation attributes (`instance_attribs`: vec4s,
+    // translation and colour, or three matrix columns, translation, colour
+    // and custom data when a group has matrices), the draw of each slot
+    // (`instance_draw_ids`), and per draw the box of its mesh.
+    const int64_t instAttribsBytes = (int64_t)slot_cursor * kInstSlotStride;
+    const bool instancesFit
+        = instAttribsBytes <= renderer.state.caps.maxStorageBufferSize;
+    if(!instancesFit && !std::exchange(m_warnedInstanceStorage, true))
+      qWarning() << "ScenePreprocessor:" << slot_cursor << "instances take"
+                 << instAttribsBytes << "bytes, more than a shader reads from a buffer"
+                 << "on this device. They are drawn, but filters of instances leave"
+                 << "the scene as it is.";
+    if(slot_cursor > 0 && m_instAttribs && m_instDrawIds && instancesFit)
+    {
+      const auto publish = [&](const char* name, QRhiBuffer* buf, int64_t bytes) {
+        const int buf_idx = (int)g.buffers.size();
+        g.buffers.push_back(wrapGpu(buf, bytes));
+        g.auxiliary.push_back(
+            {.name = name, .buffer = buf_idx, .byte_offset = 0, .byte_size = bytes});
+      };
+      publish("instance_attribs", m_instAttribs, instAttribsBytes);
+      publish("instance_draw_ids", m_instDrawIds, (int64_t)slot_cursor * 4);
+      publish(
+          "instance_bounds",
+          instanceGroups ? m_mdi.instance_bounds : m_mdi.per_draw_bounds, pdbBytes);
     }
 
     // shadow_cascades UBO, 560 B std140, populated from
@@ -6589,6 +6788,25 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                std::shared_ptr<void>(keys, keys.get()), bytes}});
     }
 
+    // Points, lines and strips are commands of this same batch, which reads
+    // their per_draws, materials and instances like any other. The topology of
+    // each command says how to draw it: rasters draw the runs of each topology
+    // with a pipeline of its own, ray tracing leaves out what is not a triangle
+    // list. CPU-only, in step with the command list, and there only when some
+    // draw is not a triangle list.
+    if(acc.mixedTopologies)
+    {
+      const auto list
+          = std::make_shared<std::vector<uint32_t>>(std::move(acc.topologies));
+      const int64_t bytes = int64_t(list->size() * sizeof(uint32_t));
+      g.auxiliary.push_back(
+          {.name = "draw_topologies", .buffer = (int)g.buffers.size(),
+           .byte_offset = 0, .byte_size = bytes});
+      g.buffers.push_back(
+          {.data = ossia::geometry::cpu_buffer{
+               std::shared_ptr<void>(list, list->data()), bytes}});
+    }
+
     auto meshes = std::make_shared<ossia::mesh_list>();
     meshes->meshes.push_back(std::move(g));
     meshes->dirty_index
@@ -6611,30 +6829,31 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(cache && src.content_hash != 0)
     {
       if(auto asset = cache->peek(src.content_hash); asset && !asset->image.isNull())
+      {
+        dropDecodedTexture(src);
         return asset->image;
+      }
     }
 
-    std::optional<DecodedImage> decoded;
-    if(src.embedded_data && !src.embedded_data->empty())
-    {
-      QByteArray bytes(
-          reinterpret_cast<const char*>(src.embedded_data->data()),
-          (qsizetype)src.embedded_data->size());
-      decoded = decodeImageFromMemory(
-          bytes, QString::fromStdString(src.mime_type));
-    }
-    else if(!src.file_path.empty())
-    {
-      decoded = decodeImageFromPath(QString::fromStdString(src.file_path));
-    }
-    if(decoded && !decoded->image.isNull())
+    auto taken = takeDecodedTexture(src);
+    QImage image = taken ? std::move(*taken) : decodeTexture(src);
+    if(!image.isNull())
     {
       // Stage into the cross-output decode cache so the next
       // RenderList / reload hits without re-decoding. Stage is
       // idempotent — same hash re-staged is a no-op.
       if(cache && src.content_hash != 0)
-        cache->stage(src.content_hash, decoded->image);
-      return decoded->image;
+      {
+        // Half of what the images decoded ahead can take: they would otherwise
+        // never have a place again once the cache holds that much.
+        static const std::size_t limit = [] {
+          const uint64_t memory = score::physicalMemory();
+          return std::size_t(memory > 0 ? memory / 16 : uint64_t(1) << 29);
+        }();
+        cache->stage(src.content_hash, image);
+        cache->trim(limit);
+      }
+      return image;
     }
     // Null, not a 1x1 white stand-in: both callers already skip on isNull,
     // and a sentinel that is a valid image cannot be told apart from a real
@@ -6858,25 +7077,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // for the main channel ref and for every ext-table ref whose channel
       // matches, so new ext slots inherit dedup, decode-fail handling and
       // bucket-cap diagnostics.
-      //
-      // is_main_occlusion enables the glTF MR-r packed-occlusion shortcut,
-      // which applies only to the main occlusion ref; the comparison needs the
-      // material's MR source, passed as mr_source_for_occ_check.
-      const auto register_static_ref
-          = [&](const ossia::texture_ref& tref,
-                const ossia::texture_source* mr_source_for_occ_check,
-                bool is_main_occlusion) {
+      const auto register_static_ref = [&](const ossia::texture_ref& tref) {
         const auto* s = tref.source.get();
         if(!s)
-          return;
-
-        // Occlusion-from-MR shortcut: when the occlusion and
-        // metallic-roughness textures share a source, the shader reads
-        // occlusion from MR.r * factor per the glTF packing convention, so no
-        // separate occlusion layer is needed. patchMaterialRefsFromCache emits
-        // tex_ref_none() for the occlusion ref and the feature_mask bit stays
-        // clear.
-        if(is_main_occlusion && s == mr_source_for_occ_check)
           return;
         const bool coverage = coverageSources.count(s) != 0;
 
@@ -6955,14 +7158,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       const auto register_material_refs
           = [&](const ossia::material_component& m) {
-        const auto* mr_source = m.metallic_roughness_texture.source.get();
         // Main channel ref.
         if(const auto* tref = channelRef(ch, m); tref)
-          register_static_ref(*tref, mr_source, ch == ChannelOcclusion);
+          register_static_ref(*tref);
         // Ext-table refs whose pool matches this channel.
         for(const auto& slot : kExtTextureSlots)
           if(slot.channel == ch)
-            register_static_ref(slot.accessor(m), mr_source, false);
+            register_static_ref(slot.accessor(m));
       };
       for(const auto& m : *matsPtr)
         if(m)
@@ -7028,35 +7230,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
          && ossia::contains(sizes[space(pu.flags)], pu.image.size()))
         pool.findOrCreateBucket(format, pu.image.size(), pu.flags);
 
-    // The smallest bucket at least as large, else the largest.
-    const auto closest = [&](QSize sz, QRhiTexture::Flags flags) {
-      const auto area = [](QSize s) { return qint64(s.width()) * s.height(); };
-      const auto holds = [sz](QSize s) {
-        return s.width() >= sz.width() && s.height() >= sz.height();
-      };
-      int best = -1;
-      for(std::size_t i = 0; i < pool.buckets.size(); ++i)
-      {
-        const auto& cand = pool.buckets[i];
-        if(cand.format != format || cand.flags != flags)
-          continue;
-        const QSize a = cand.pixelSize;
-        const QSize b = best < 0 ? QSize{} : pool.buckets[best].pixelSize;
-        const bool fits = holds(a), bestFits = best >= 0 && holds(b);
-        if(best < 0 || (fits != bestFits ? fits : (fits ? area(a) < area(b) : area(a) > area(b))))
-          best = (int)i;
-      }
-      return best;
-    };
-
     int resampled = 0, skipped = 0;
     for(auto& pu : pendingUploads)
     {
       if(pu.bucket_idx >= 0)
         continue;
-      // The one of its own size if there is one. A small constant texture
-      // survives this exactly.
-      const int bi = closest(pu.image.size(), pu.flags);
+      // The smallest one at least as large, else the largest: the one of its own
+      // size if there is one. A small constant texture survives this exactly.
+      const int bi = pool.closestBucket(
+          format, pu.image.size(), pu.flags, [](int) { return true; });
       if(bi < 0)
       {
         ++skipped;
@@ -7123,13 +7305,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   //! Give each new source a layer: the lowest one no retained source holds,
   //! else a new one at the end. A layer whose source left the scene is freed
   //! here, and its source released.
+  //!
+  //! An array has at most TextureArraySizeMax layers. The textures beyond them go
+  //! to another array of the same size; once there are kMaxBuckets, to the array
+  //! with room whose size is the closest; and when no array has room, nowhere.
   static void assignNewLayers(
-      GpuResourceRegistry::TextureChannelState& pool,
+      RenderList& renderer, GpuResourceRegistry::TextureChannelState& pool,
       std::vector<PendingLayer>& pendingUploads)
   {
-    for(std::size_t bi = 0; bi < pool.buckets.size(); ++bi)
+    for(auto& b : pool.buckets)
     {
-      auto& b = pool.buckets[bi];
       std::vector<char> taken(b.layerSources.size(), 0);
       for(const auto& [src, layer] : b.layerMap)
         if(layer >= 0 && layer < (int)taken.size())
@@ -7137,24 +7322,95 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       for(std::size_t i = 0; i < b.layerSources.size(); ++i)
         if(!taken[i])
           b.layerSources[i].reset();
+    }
 
-      std::size_t next = 0;
-      for(auto& pu : pendingUploads)
+    const std::size_t maxLayers = std::max(
+        1, renderer.state.rhi->resourceLimit(QRhi::TextureArraySizeMax));
+    std::vector<std::size_t> next(pool.buckets.size(), 0);
+    const auto hasRoom = [&](int bi) {
+      const auto& sources = pool.buckets[bi].layerSources;
+      auto& n = next[bi];
+      while(n < sources.size() && sources[n])
+        ++n;
+      return n < maxLayers;
+    };
+    const auto assign = [&](PendingLayer& pu, int bi) {
+      auto& b = pool.buckets[bi];
+      const auto layer = next[bi]++;
+      if(layer == b.layerSources.size())
+        b.layerSources.emplace_back();
+      b.layerSources[layer] = pu.keep;
+      b.layerMap[pu.source] = (int)layer;
+      pu.bucket_idx = bi;
+      pu.layer_idx = (int)layer;
+    };
+
+    std::vector<PendingLayer*> beyond;
+    for(auto& pu : pendingUploads)
+    {
+      if(pu.layer_idx >= 0)
+        continue;
+      if(hasRoom(pu.bucket_idx))
+        assign(pu, pu.bucket_idx);
+      else
+        beyond.push_back(&pu);
+    }
+
+    int resampled = 0, skipped = 0;
+    for(auto* pu : beyond)
+    {
+      const auto& full = pool.buckets[pu->bucket_idx];
+      const auto format = full.format;
+      const auto flags = full.flags;
+      const QSize size = full.pixelSize;
+      pool.buckets[pu->bucket_idx].layerMap.erase(pu->source);
+
+      int to = -1;
+      for(std::size_t i = 0; i < pool.buckets.size() && to < 0; ++i)
       {
-        if(pu.bucket_idx != (int)bi || pu.layer_idx >= 0)
-          continue;
-        while(next < b.layerSources.size() && b.layerSources[next])
-          ++next;
-        if(next == b.layerSources.size())
-          b.layerSources.emplace_back();
-        pu.layer_idx = (int)next;
-        b.layerSources[next] = pu.keep;
-        b.layerMap[pu.source] = (int)next;
-        ++next;
+        const auto& b = pool.buckets[i];
+        if(b.format == format && b.flags == flags && b.pixelSize == size
+           && hasRoom((int)i))
+          to = (int)i;
       }
+      if(to < 0)
+      {
+        to = pool.createBucket(format, size, flags).first;
+        if(to >= 0)
+          next.push_back(0);
+      }
+      if(to < 0)
+      {
+        // From the image of the file: this one may be a resampled one.
+        QImage img = decodeTextureSource(*pu->source, renderer.assetTable());
+        if(!img.isNull())
+          pu->image = std::move(img);
+        to = pool.closestBucket(format, pu->image.size(), flags, hasRoom);
+        if(to < 0)
+        {
+          ++skipped;
+          pu->image = {};
+          continue;
+        }
+        ++resampled;
+        pu->image = pu->image.scaled(
+            pool.buckets[to].pixelSize, Qt::IgnoreAspectRatio,
+            Qt::SmoothTransformation);
+      }
+      assign(*pu, to);
+    }
+    if(resampled > 0 || skipped > 0)
+      qWarning().noquote()
+          << "ScenePreprocessor: too many textures:" << resampled
+          << "resampled into an array of another size and" << skipped
+          << "skipped, their materials are drawn without them. A texture array has at"
+             " most"
+          << maxLayers << "layers here, and there are at most"
+          << GpuResourceRegistry::kMaxBuckets << "arrays.";
+
+    for(auto& b : pool.buckets)
       while(!b.layerSources.empty() && !b.layerSources.back())
         b.layerSources.pop_back();
-    }
   }
 
   //! Allocate or grow every bucket in the shared pool and issue the queued
@@ -7417,21 +7673,11 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
 
       // ── Main channel ref ──────────────────────────────────────────
-      // Occlusion-from-MR shortcut (see rebuildChannel above): when
-      // the source is shared with MR, leave the ref as none so the
-      // shader takes the MR.r packed-occlusion path.
+      // An occlusion packed with the metalness and the roughness is the same
+      // layer as theirs: the pool has one for each source.
       const auto* main_tref = channelRef(ch, *mats[i]);
-      const bool occ_packed_in_mr
-          = (ch == ChannelOcclusion
-             && main_tref
-             && main_tref->source
-             && main_tref->source.get()
-                    == mats[i]->metallic_roughness_texture.source.get());
       write_main_ref(
-          fs.materials[i],
-          (main_tref && !occ_packed_in_mr)
-              ? encode_ref(*main_tref)
-              : tex_ref_none());
+          fs.materials[i], main_tref ? encode_ref(*main_tref) : tex_ref_none());
 
       // ── Ext-slot refs ─────────────────────────────────────────────
       // For each ext slot whose pool is `ch`, encode and write to
@@ -8136,10 +8382,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     refreshRtDemand(renderer);
     if(m_rtForceRebuild)
       needsRebuild = true;
-    // Another preprocessor of the output needed a larger index buffer.
-    const bool indexStreamReplaced
-        = m_publishedIndexBuffer != 0 && m_publishedIndexBuffer != indexStreamId();
-    if(indexStreamReplaced)
+    // Another preprocessor of the output needed larger mesh buffers, or the
+    // scene much smaller ones.
+    if(m_registry)
+      m_registry->reclaimMeshMemory((uint32_t)renderer.frame);
+    const bool meshStreamsReplaced
+        = m_registry && m_publishedMeshStreams != 0
+          && m_publishedMeshStreams != m_registry->meshStreamGeneration();
+    if(meshStreamsReplaced)
       needsRebuild = true;
 
     // Bring the flattened scene up to date when the merged scene changed:
@@ -8194,7 +8444,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // left alone, and so are the draws but for their matrices.
     const bool lightweight
         = m_meshSideValid && m_outputSpec.meshes && !cameraCountChanged
-          && !retryMeshRoom && !indexStreamReplaced
+          && !retryMeshRoom && !meshStreamsReplaced
           // The ray tracing requests changed: what is published for them is
           // published by rebuildMDI.
           && !m_rtForceRebuild
@@ -8396,7 +8646,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                 pendingUploads, unplaced);
           placeNewSizes(pool, pendingUploads);
           keepClaimedLayers(pool, previous);
-          assignNewLayers(pool, pendingUploads);
+          assignNewLayers(renderer, pool, pendingUploads);
 
           channelReallocated
               = allocateAndUploadPool(renderer, res, pendingUploads);
@@ -8839,6 +9089,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       std::vector<PerDrawGPU> freshPerDraws;
       std::vector<PerDrawBoundsGPU> freshPerDrawBounds;
+      auto& freshInstanceBounds = m_freshInstanceBounds;
+      freshInstanceBounds.clear();
       // The material of each of them, for the per-draw ray tracing data,
       // and the shared pointer it comes from (alive while `fs` is).
       std::vector<const ossia::material_component*> freshRtMaterials;
@@ -8850,8 +9102,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // writes a moved draw's matrices over its own cmd after draws that
       // emit nothing, which the mesh fingerprint does not see, were reordered.
       std::vector<uint32_t> freshDrawCmds(fs.draws.size(), kCmdSkipped);
-      for(std::size_t di = 0; di < fs.draws.size(); ++di)
+      const auto& order = emissionOrder(fs.draws);
+      for(std::size_t k = 0; k < fs.draws.size(); ++k)
       {
+        const std::size_t di = order.empty() ? k : order[k];
         const auto& dc = fs.draws[di];
         // Mirror emitDraw's skip predicate exactly: a draw with
         // no usable positions, or with unusable indices, is dropped by
@@ -8943,6 +9197,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         freshPerDraws.push_back(pd);
         freshPerDrawBounds.push_back(
             packBounds(ossia::aabb{{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}}));
+        if(freshInstanceBounds.empty())
+          freshInstanceBounds.assign(
+              freshPerDrawBounds.begin(), freshPerDrawBounds.end() - 1);
+        freshInstanceBounds.push_back(packBounds(prim.bounds));
         if(m_rtWanted)
         {
           freshRtMaterials.push_back(prim.material.get());
@@ -8999,6 +9257,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                   ? (uint64_t(freshPerDraws[cmd].tag_hash) << 32)
                         | uint64_t(freshPerDraws[cmd].material_index)
                   : 0u);
+          if(mesh.topology != ossia::geometry::triangles)
+            freshMeshFingerprint.push_back(uint64_t(mesh.topology));
           // One entry per GPU source: its QRhiBuffer*, 0 when the
           // attribute is CPU-sourced or missing, then for a buffer its
           // offset, stride and format. A swap from CPU to GPU sourcing or
@@ -9215,8 +9475,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             && publishedCascadesCurrent()
             // Meshes left out for want of room may fit now.
             && !retryMeshRoom
-            // The published geometry names the buffer the indices were in.
-            && !indexStreamReplaced
+            // The published geometry names the buffers the meshes were in.
+            && !meshStreamsReplaced
             // The dynamic texture-slot table moved: the published geometry's
             // "<channel>Dyn<slot>" auxiliary_textures name the OLD
             // QRhiTexture*s, and downstream only re-resolves them on
@@ -9312,6 +9572,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // bounds still uploads.
         diffUpload(res, m_mdi.per_draw_bounds, m_cachedPerDrawBounds,
                    freshPerDrawBounds);
+        if(!freshInstanceBounds.empty())
+          diffUpload(res, m_mdi.instance_bounds, m_cachedInstanceBounds,
+                     freshInstanceBounds);
         if(m_volumeDataBuffer && freshVolumes.total <= m_volumeDataCap)
           uploadVolumeGrids(res, freshVolumes, /*all=*/false);
         if(m_volumeDataBuffer && m_volumeTableBuffer && m_volumeGridTableBuffer
@@ -9449,15 +9712,6 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // downstream's update() reruns without missing a rebind.
   }
 
-  quint64 indexStreamId() const noexcept
-  {
-    const auto* buffer
-        = m_registry
-              ? m_registry->meshStreamBuffer(GpuResourceRegistry::MeshStream::Indices)
-              : nullptr;
-    return buffer ? buffer->globalResourceId() : 0;
-  }
-
   // Resolve an MDI attribute enum to the matching registry arena stream
   // buffer.
   QRhiBuffer* mdiBufferFor(MdiAttr a) const noexcept
@@ -9528,6 +9782,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             {op.src, idxDst, (uint32_t)op.vertex_count, (uint32_t)op.src_offset,
              (uint32_t)op.dst_offset});
 
+    using Stream = GpuResourceRegistry::MeshStream;
+    const auto exceedsStorage = [this](Stream s) {
+      return m_registry
+             && m_registry->meshStreamStorageBytes(s)
+                    < m_registry->meshStreamCapacityBytes(s);
+    };
+    const bool meshStreamsExceedStorage
+        = exceedsStorage(Stream::Positions) || exceedsStorage(Stream::Indices);
     ossia::small_vector<score::gfx::GPUStridedCopy::Params, 8> gathers;
     for(auto& op : m_pendingGpuCopies)
     {
@@ -9546,6 +9808,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           (uint32_t)op.dst_offset,
           (uint32_t)l.dst_stride};
       if(!score::gfx::GPUStridedCopy::eligible(g))
+        continue;
+      // Larger than what the shader can bind.
+      if(!op.dst && meshStreamsExceedStorage)
         continue;
       if(!m_stridedCopyTried)
       {
@@ -9761,10 +10026,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       ~MarkEnd() { c->debugMarkEnd(); }
     } _me{&commands};
 
-    // The indices this frame's updates uploaded, and those of every mesh
-    // before, go to the buffer that replaced theirs before anything reads it.
+    // The meshes this frame's updates uploaded, and every one before, go to
+    // the buffers that replaced theirs before anything reads them.
     if(m_registry)
-      m_registry->recordIndexStreamGrowth(renderer, commands);
+      m_registry->recordMeshStreamGrowth(renderer, commands);
 
     // Copies run before the geometry_spec hand-off so the destination MDI
     // buffers are populated before the downstream rasterizer reads them. Gated

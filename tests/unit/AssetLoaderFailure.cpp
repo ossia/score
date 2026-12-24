@@ -676,7 +676,7 @@ TEST_CASE(
 {
   Threedim::AssetLoader loader;
   loader.m_parsed_state = std::make_shared<ossia::scene_state>();
-  loader.rebuild_format_state();
+  loader.rebuild_materials();
 
   loader();
   REQUIRE(loader.outputs.scene_out.scene.state != nullptr);

@@ -31,6 +31,8 @@
 
 #include "GfxSceneSource.hpp"
 
+#include <score/tools/Debug.hpp> // SCORE_ASSERT, used by avnd geometry.hpp
+
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderList.hpp>
@@ -39,8 +41,12 @@
 
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <Threedim/BufferToGeometry2.hpp>
 #include <Threedim/MaterialOverride.hpp>
 #include <Threedim/PBRMesh.hpp>
+#include <Threedim/PCLToGeometry.hpp>
+
+#include <avnd/binding/ossia/geometry.hpp>
 
 #include <QColor>
 #include <QFile>
@@ -68,6 +74,17 @@ QString corpus(const char* file)
   return QStringLiteral(GFX_TEST_CORPUS_DIR) + QStringLiteral("/") + file;
 }
 
+// Where the geometry of PBR Mesh comes from.
+enum class Upstream
+{
+  Triangles,
+  Pointcloud,
+  BuffersPoints,
+  BuffersTriangles,
+  // The inlet of the harness
+  Cable
+};
+
 struct PBRMeshHarness final : score::gfx::ProcessNode
 {
   float upstream[16]{};
@@ -81,12 +98,15 @@ struct PBRMeshHarness final : score::gfx::ProcessNode
   bool overridden{false};
   // The primitive's bounds are left as constructed, by another producer.
   bool unsetBounds{false};
+  Upstream from{Upstream::Triangles};
   // Written on the render thread; read after the render on the test thread.
   mutable ossia::scene_spec published;
   mutable int64_t transformSlot{-1};
 
   PBRMeshHarness()
   {
+    input.push_back(
+        new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
     output.push_back(
         new score::gfx::Port{this, {}, score::gfx::Types::Scene, {}});
   }
@@ -175,6 +195,40 @@ struct PBRMeshHarnessRenderer final : score::test::gfx::scene::SourceRenderer
     }
     m.vertices = 6;
     m.topology = halp::primitive_topology::triangles;
+    const halp::gpu_buffer positions{.handle = m_pos, .byte_size = sizeof(quad)};
+    switch(self.from)
+    {
+      case Upstream::Triangles:
+        break;
+      case Upstream::Cable:
+        m = {};
+        break;
+      case Upstream::Pointcloud: {
+        Threedim::PCLToMesh2 node;
+        node.inputs.in.buffer = positions;
+        node.inputs.type.value = Threedim::PCLToMesh2::XYZW;
+        node();
+        m = node.outputs.geometry.mesh;
+        break;
+      }
+      case Upstream::BuffersPoints:
+      case Upstream::BuffersTriangles: {
+        Threedim::BuffersToGeometry2 node;
+        node.inputs.buffer_0.buffer = positions;
+        node.inputs.attribute_buffer_0.value = 0;
+        node.inputs.attribute_stride_0.value = 16;
+        node.inputs.format_0.value = Threedim::AttributeFormat::Float4;
+        node.inputs.semantic_0.value = "position";
+        node.inputs.vertices.value = 6;
+        node.inputs.instances.value = 1;
+        node.inputs.topology.value = self.from == Upstream::BuffersPoints
+                                         ? Threedim::PrimitiveTopology::Points
+                                         : Threedim::PrimitiveTopology::Triangles;
+        node();
+        m = node.outputs.geometry.mesh;
+        break;
+      }
+    }
     pbr.inputs.base_color.value = {0.f, 1.f, 0.f, 1.f};
 
     pbr.init(r, res);
@@ -222,6 +276,23 @@ struct PBRMeshHarnessRenderer final : score::test::gfx::scene::SourceRenderer
     self.published = m_scene;
   }
 
+  // As the avnd wrapper does for a geometry that comes by cable.
+  void runInitialPasses(
+      score::gfx::RenderList& r, QRhiCommandBuffer& cb, QRhiResourceUpdateBatch*& res,
+      score::gfx::Edge& e) override
+  {
+    if(self.from == Upstream::Cable && this->geometry.meshes
+       && !this->geometry.meshes->meshes.empty())
+    {
+      const auto none = [](auto&&...) { };
+      oscr::mesh_from_ossia(
+          this->geometry.meshes->meshes[0], pbr.inputs.geometry_in.mesh, none, none);
+      pbr();
+      m_scene = self.published = pbr.outputs.scene_out.scene;
+    }
+    SourceRenderer::runInitialPasses(r, cb, res, e);
+  }
+
   void release(score::gfx::RenderList& r) override
   {
     pbr.release(r);
@@ -252,7 +323,8 @@ struct Result
 Result render(
     score::gfx::GraphicsApi api, const char* vs, const char* fs, const float* upstream,
     float scale, bool preprocessed = false, bool overridden = false,
-    const QString& filter = {}, bool unsetBounds = false)
+    const QString& filter = {}, bool unsetBounds = false,
+    Upstream from = Upstream::Triangles, const QStringList& shaders = {})
 {
   Result res;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
@@ -263,6 +335,7 @@ Result render(
     node->preprocessed = preprocessed;
     node->overridden = overridden;
     node->unsetBounds = unsetBounds;
+    node->from = from;
     auto* harness = node.get();
     const int hn = p.addNode(std::move(node));
     const int flat
@@ -273,6 +346,21 @@ Result render(
       res.err = "chain build failed: " + p.error();
       return;
     }
+    int before = -1;
+    for(const QString& shader : shaders)
+    {
+      const int csf = p.addCsf(shader);
+      if(csf < 0)
+      {
+        res.err = "shader build failed: " + p.error();
+        return;
+      }
+      if(before >= 0)
+        p.wire(p.geometryOut(before, 0), p.geometryIn(csf, 0));
+      before = csf;
+    }
+    if(before >= 0)
+      p.wire(p.geometryOut(before, 0), p.nodeGeometryIn(hn, 0));
     p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
     if(filter.isEmpty())
     {
@@ -350,6 +438,41 @@ SceneRelay::createRenderer(score::gfx::RenderList&) const noexcept
 }
 
 constexpr float kIdentity[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+// The quad of the harness, written by a compute shader.
+std::string quadShader(const std::string& topology)
+{
+  return R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [ { "NAME": "geo", "TYPE": "geometry", "VERTEX_COUNT": "6",
+    "ATTRIBUTES": [ { "NAME": "position", "SEMANTIC": "position", "TYPE": "vec4", "ACCESS": "write_only" } ])"
+         + topology + R"( } ],
+  "PASSES": [ { "LOCAL_SIZE": [64, 1, 1], "EXECUTION_MODEL": { "TYPE": "PER_VERTEX", "TARGET": "geo" } } ]
+}*/
+void main()
+{
+  uint i = gl_GlobalInvocationID.x;
+  if(i >= 6u) return;
+  vec2 corner = vec2(i == 1u || i == 2u || i == 4u, i == 2u || i == 4u || i == 5u);
+  ISF_WRITE(geo, position)[i] = vec4(corner * 0.2 - 0.1, 0.0, 1.0);
+}
+)";
+}
+
+// Hands its geometry on.
+std::string filterShader(const std::string& topology)
+{
+  return R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [ { "NAME": "geo", "TYPE": "geometry", "ATTRIBUTES": [])" + topology
+         + R"( } ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "MANUAL", "WORKGROUPS": [1, 1, 1] } } ]
+}*/
+void main() { }
+)";
+}
 }
 
 TEST_CASE(
@@ -817,4 +940,96 @@ TEST_CASE(
     checkMotion(back[i], pose, pose);
     checkMotion(moved[i], pose, next);
   }
+}
+
+TEST_CASE(
+    "points stay points in PBR Mesh unless a compute shader named no topology",
+    "[gfx][scene][pbrmesh][topology]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  Upstream from;
+  QStringList shaders;
+  bool points{};
+  QTemporaryDir dir;
+  const auto shader = [&](const char* name, const std::string& source) {
+    const QString path = dir.filePath(name);
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(source.c_str());
+    shaders.push_back(path);
+  };
+  const std::string triangles = R"(, "TOPOLOGY": "triangles")";
+  const std::string declared = R"(, "TOPOLOGY": "points")";
+
+  SECTION("Pointcloud to mesh")
+  {
+    from = Upstream::Pointcloud;
+    points = true;
+  }
+  SECTION("Buffers to geometry, points")
+  {
+    from = Upstream::BuffersPoints;
+    points = true;
+  }
+  SECTION("Buffers to geometry, triangles")
+  {
+    from = Upstream::BuffersTriangles;
+  }
+  SECTION("a compute shader without TOPOLOGY")
+  {
+    from = Upstream::Cable;
+    shader("quad.cs", quadShader({}));
+  }
+  SECTION("a compute shader with TOPOLOGY points")
+  {
+    from = Upstream::Cable;
+    shader("quad.cs", quadShader(declared));
+    points = true;
+  }
+  SECTION("a compute shader with TOPOLOGY triangles")
+  {
+    from = Upstream::Cable;
+    shader("quad.cs", quadShader(triangles));
+  }
+  SECTION("a filter without TOPOLOGY after a shader without")
+  {
+    from = Upstream::Cable;
+    shader("quad.cs", quadShader({}));
+    shader("filter.cs", filterShader({}));
+  }
+  SECTION("a filter without TOPOLOGY after one with points")
+  {
+    from = Upstream::Cable;
+    shader("quad.cs", quadShader(declared));
+    shader("filter.cs", filterShader({}));
+    points = true;
+  }
+  SECTION("a filter with TOPOLOGY points after a shader without")
+  {
+    from = Upstream::Cable;
+    shader("quad.cs", quadShader({}));
+    shader("filter.cs", filterShader(declared));
+    points = true;
+  }
+
+  const auto r = render(
+      api, "syn-scene-perdraw-solid.vs", "syn-scene-perdraw-solid.fs", kIdentity, 2.f,
+      false, false, {}, false, from, shaders);
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  // The mesh arrived, in this topology.
+  score::gfx::FlatScene flat;
+  score::gfx::flattenScene(r.scene, flat, 1.f);
+  REQUIRE(flat.draws.size() == 1);
+  CHECK(flat.draws[0].mesh->vertices == 6);
+  CHECK(
+      flat.draws[0].mesh->topology
+      == (points ? ossia::geometry::points : ossia::geometry::triangles));
+  // The middle of the quad is inside its triangles, and on none of its corners.
+  CHECK((r.img.at(kSize / 2, kSize / 2)[0] > 215) == !points);
 }

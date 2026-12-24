@@ -150,6 +150,21 @@ static void parse_workgroups(const sajson::value& v, std::array<int, 3>& workgro
   }
 }
 
+// ENABLED_BY switches off the passes of a compute shader: a name that is not
+// one of its long inputs would leave them running without a word.
+static void check_enabled_by(const descriptor& d)
+{
+  if(d.enabled_by.empty())
+    return;
+  if(d.mode != descriptor::CSF)
+    throw invalid_file{"ENABLED_BY is for compute shaders."};
+  for(const auto& in : d.inputs)
+    if(in.name == d.enabled_by && ossia::get_if<long_input>(&in.data))
+      return;
+  throw invalid_file{
+      "ENABLED_BY: \"" + d.enabled_by + "\" is not a long input of the shader."};
+}
+
 // RUN_ONCE is read in every mode, and honoured by two renderers: the compute
 // one, and the one that draws a fragment shader of a single pass straight
 // into its destination (ISFNode::createRenderer picks it, and it keeps
@@ -493,6 +508,7 @@ parser::parser(std::string vert, std::string frag, int glslVersion, ShaderType t
       break;
   }
   warn_run_once_ignored(m_desc, false);
+  check_enabled_by(m_desc);
 }
 
 descriptor parser::data() const
@@ -4090,6 +4106,12 @@ static const ossia::string_map<root_fun>& root_parse{[] {
     if(v.get_type() != sajson::TYPE_TRUE && v.get_type() != sajson::TYPE_FALSE)
       throw invalid_file{"RUN_ONCE must be true or false."};
     d.run_once = v.get_type() == sajson::TYPE_TRUE;
+  }});
+
+  p.insert({"ENABLED_BY", [](descriptor& d, const sajson::value& v) {
+    if(v.get_type() != sajson::TYPE_STRING)
+      throw invalid_file{"ENABLED_BY must be the name of an input."};
+    d.enabled_by = v.as_string();
   }});
 
   // Add DISPATCH parsing for CSF (backward compatibility)

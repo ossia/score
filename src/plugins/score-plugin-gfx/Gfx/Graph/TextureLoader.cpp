@@ -1,3 +1,4 @@
+#include <Gfx/Graph/DdsDecoder.hpp>
 #include <Gfx/Graph/TextureLoader.hpp>
 #include <Gfx/Graph/MipGeneration.hpp>
 
@@ -43,6 +44,18 @@ static QImage tryFooterlessTga(const QByteArray& bytes)
   return img;
 }
 
+// Asked before Qt: some systems have a Qt plug-in for DDS, which leaves the third
+// component of the two-channel normal maps out.
+static bool isDds(const QByteArray& bytes)
+{
+  return isDds(reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size());
+}
+
+static QImage decodeDds(const QByteArray& bytes)
+{
+  return decodeDds(reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size());
+}
+
 // -----------------------------------------------------------------------------
 // CPU decode
 // -----------------------------------------------------------------------------
@@ -54,15 +67,16 @@ std::optional<DecodedImage> decodeImageFromPath(const QString& path)
   // hold a QImage for the program lifetime. The TextureCache below already
   // de-duplicates per-renderer GPU uploads and AssetTable handles cross-output
   // dedup keyed on content hash.
-  QImage img(path);
+  QImage img;
+  QFile f(path);
+  if(!f.open(QIODevice::ReadOnly))
+    return std::nullopt;
+  if(isDds(f.peek(4)))
+    img = decodeDds(f.readAll());
+  else if(!img.load(path))
+    img = tryFooterlessTga(f.readAll());
   if(img.isNull())
-  {
-    QFile f(path);
-    if(f.open(QIODevice::ReadOnly))
-      img = tryFooterlessTga(f.readAll());
-    if(img.isNull())
-      return std::nullopt;
-  }
+    return std::nullopt;
 
   DecodedImage out;
   out.image = std::move(img);
@@ -87,12 +101,12 @@ std::optional<DecodedImage> decodeImageFromMemory(
       s = s.mid(6);
     fmt = s.toUpper().toLatin1();
   }
-  if(!img.loadFromData(bytes, fmt.isEmpty() ? nullptr : fmt.constData()))
-  {
+  if(isDds(bytes))
+    img = decodeDds(bytes);
+  else if(!img.loadFromData(bytes, fmt.isEmpty() ? nullptr : fmt.constData()))
     img = tryFooterlessTga(bytes);
-    if(img.isNull())
-      return std::nullopt;
-  }
+  if(img.isNull())
+    return std::nullopt;
 
   DecodedImage out;
   out.image = std::move(img);
@@ -100,6 +114,26 @@ std::optional<DecodedImage> decodeImageFromMemory(
     out.image.convertTo(QImage::Format_RGBA8888);
   out.debug_name = QStringLiteral("blob:") + mime_hint;
   return out;
+}
+
+bool imageIsCutOut(const QString& path)
+{
+  QFile f(path);
+  if(!f.open(QIODevice::ReadOnly))
+    return false;
+  if(isDds(f.peek(4)))
+  {
+    const QByteArray bytes = f.readAll();
+    return ddsIsCutOut(
+        reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size());
+  }
+  const auto format = QImageReader(&f).imageFormat();
+  if(format == QImage::Format_Invalid
+     || QImage::toPixelFormat(format).alphaUsage() != QPixelFormat::UsesAlpha)
+    return false;
+  f.close();
+  const auto decoded = decodeImageFromPath(path);
+  return decoded && alphaCutsOut(decoded->image);
 }
 
 bool bleedTransparentColor(QImage& image)

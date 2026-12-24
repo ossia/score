@@ -188,6 +188,10 @@ struct GeometrySourceNode final : score::gfx::ProcessNode
   std::string textureName;
   std::array<uint8_t, 4> textureColor{0, 255, 0, 255};
 
+  // The first mesh as draw commands, one per topology, that share its indices
+  // out evenly: a batch as the Scene Preprocessor publishes it.
+  std::vector<uint32_t> commandTopologies;
+
   explicit GeometrySourceNode(std::vector<TriMesh> m = {}, bool on_gpu = false)
       : meshes{std::move(m)}
       , gpu{on_gpu}
@@ -394,6 +398,18 @@ struct GeometrySourceRenderer final : score::gfx::NodeRenderer
         g.buffers.push_back({.data = ossia::geometry::cpu_buffer{std::move(copy), size}});
         return int(g.buffers.size()) - 1;
       };
+      if(const auto n = uint32_t(src.commandTopologies.size()))
+      {
+        const uint32_t each = uint32_t(g.indices) / n;
+        for(uint32_t c = 0; c < n; c++)
+          g.cpu_draw_commands.push_back(
+              {.index_or_vertex_count = each, .instance_count = 1,
+               .first_index_or_vertex = c * each, .base_vertex = 0, .first_instance = c});
+        const int64_t size = int64_t(n * sizeof(uint32_t));
+        g.auxiliary.push_back(
+            {.name = "draw_topologies", .buffer = cpu(src.commandTopologies.data(), size),
+             .byte_offset = 0, .byte_size = size});
+      }
       if(!src.auxName.empty() && !src.aux.empty())
       {
         const int64_t size = int64_t(src.aux.size() * sizeof(float));

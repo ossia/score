@@ -1,5 +1,6 @@
 #include <Gfx/Graph/RenderedRawRaytracePipelineNode.hpp>
 
+#include <Gfx/Graph/GeometryTopology.hpp>
 #include <Gfx/Graph/ISFVisitors.hpp>
 #include <Gfx/Graph/PipelineStateHelpers.hpp>
 #include <Gfx/Graph/RenderedISFSamplerUtils.hpp>
@@ -131,7 +132,9 @@ MeshSource describeMesh(const ossia::geometry& g, int64_t listDirtyIndex)
   // Strips and fans share vertices between triangles: read as a list they
   // are other triangles. Points and lines are read as a triangle list, which
   // is what a raw raster draws them as by default (its MODE 0), and what a
-  // compute shader's geometry is when it leaves TOPOLOGY out.
+  // compute shader's geometry is when it leaves TOPOLOGY out. The points and
+  // lines of a scene, which are commands of a batch of triangles
+  // (drawTopologies), are not traced.
   if(g.topology == ossia::geometry::triangle_strip
      || g.topology == ossia::geometry::triangle_fan)
   {
@@ -233,6 +236,8 @@ MeshSource describeMesh(const ossia::geometry& g, int64_t listDirtyIndex)
     ossia::hash_combine(k.drawsHash, uint64_t(c.first_index_or_vertex));
     ossia::hash_combine(k.drawsHash, uint64_t(uint32_t(c.base_vertex)));
   }
+  for(const uint32_t t : drawTopologies(g))
+    ossia::hash_combine(k.drawsHash, uint64_t(t));
   // Last: a key with vertices is a mesh that can be traced.
   k.vertices = s.vertices.identity();
   return s;
@@ -624,10 +629,13 @@ struct RenderedRawRaytracePipelineNode::Native
     }
     else
     {
+      const auto topologies = drawTopologies(g);
       for(std::size_t c = 0; c < g.cpu_draw_commands.size(); c++)
       {
         const auto& cmd = g.cpu_draw_commands[c];
         if(cmd.instance_count == 0)
+          continue;
+        if(c < topologies.size() && topologies[c] != ossia::geometry::triangles)
           continue;
         // A command outside its buffers, or without a triangle, draws
         // nothing here either.

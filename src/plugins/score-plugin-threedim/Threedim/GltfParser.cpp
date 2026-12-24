@@ -2,6 +2,9 @@
 #include <fstream>
 #include "GltfParser.hpp"
 
+#include "AssetFolder.hpp"
+#include "AssetImages.hpp"
+#include "GltfMeshopt.hpp"
 #include "MorphTargets.hpp"
 
 #include "TangentUtils.hpp"
@@ -9,11 +12,16 @@
 #include <ossia/detail/hash.hpp>
 #include <ossia/detail/hash_map.hpp>
 
+#include <Gfx/Graph/DdsDecoder.hpp>
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
+#include <Gfx/Graph/TextureLoader.hpp>
+
 #include <fastgltf/core.hpp>
 #include <fastgltf/math.hpp>
 #include <fastgltf/tools.hpp>
 #include <fastgltf/types.hpp>
 
+#include <QByteArray>
 #include <QFile>
 #include <QMatrix3x3>
 #include <QMatrix4x4>
@@ -190,30 +198,17 @@ static ossia::scene_transform to_transform(const fastgltf::Node& n)
   return t;
 }
 
-// Where an image URI of the asset points to, or an empty path when it leaves
-// the asset's folder: "../" chains, absolute paths or symlinks would let a
-// shared scene read arbitrary local files. An empty base dir (bare-filename
-// load) can't be contained, so it is rejected.
-static std::filesystem::path
-containedImagePath(const std::filesystem::path& dir, std::string_view uri)
+static std::string_view imagePath(const fastgltf::URI& uri)
 {
-  std::error_code ec;
-  const auto base = std::filesystem::weakly_canonical(dir, ec);
-  if(ec || base.empty())
-    return {};
-  auto p = std::filesystem::weakly_canonical(dir / std::filesystem::path(uri), ec);
-  if(ec)
-    return {};
-  auto [bEnd, pIt] = std::mismatch(base.begin(), base.end(), p.begin(), p.end());
-  if(bEnd != base.end())
-    return {};
-  return p;
+  // The path of an URI is without its drive or its host.
+  return uri.isLocalPath() && uri.host().empty() ? uri.path() : uri.string();
 }
 
 // Reads the external images in memory, as fastgltf's LoadExternalImages would,
 // except that a missing or unreadable image only loses its texture instead of
 // the whole asset: models are often shared without all of their textures.
-static void loadExternalImages(fastgltf::Asset& asset, const std::filesystem::path& dir)
+static void loadExternalImages(
+    fastgltf::Asset& asset, AssetFolder& folder, const std::string& file)
 {
   int missing = 0;
   QString example;
@@ -223,18 +218,15 @@ static void loadExternalImages(fastgltf::Asset& asset, const std::filesystem::pa
     if(!uri)
       continue;
 
-    // A remote URI, a drive letter taken for a scheme or an empty file have
-    // no image to give either.
-    const auto path = uri->uri.isLocalPath() ? containedImagePath(dir, uri->uri.path())
-                                             : std::filesystem::path{};
-    QFile f{path.empty() ? QString{} : QString::fromStdString(path.string())};
-    const QByteArray bytes = (path.empty() || !f.open(QIODevice::ReadOnly))
-                                 ? QByteArray{}
-                                 : f.readAll();
+    const auto name = imagePath(uri->uri);
+    const auto path = folder.find(name);
+    QFile f{path};
+    const QByteArray bytes
+        = !path.isEmpty() && f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
     if(bytes.isEmpty())
     {
       if(missing++ == 0)
-        example = QString::fromUtf8(uri->uri.path().data(), int(uri->uri.path().size()));
+        example = QString::fromUtf8(name.data(), qsizetype(name.size()));
       continue;
     }
     fastgltf::sources::Array arr{
@@ -244,16 +236,66 @@ static void loadExternalImages(fastgltf::Asset& asset, const std::filesystem::pa
   }
   if(missing > 0)
     qWarning() << "GltfParser:" << missing << "of" << asset.images.size()
-               << "images not found next to" << QString::fromStdString(dir.string())
+               << "images not found from" << QString::fromStdString(file)
                << "(e.g." << example << "), their textures are left out";
 }
 
+static ossia::texture_source to_texture_source(
+    const fastgltf::Asset& asset, const fastgltf::Image& img,
+    const AssetFolder& folder)
+{
+  ossia::texture_source src;
+  std::visit(
+      [&](const auto& data) {
+        using T = std::decay_t<decltype(data)>;
+        if constexpr(std::is_same_v<T, fastgltf::sources::URI>)
+        {
+          // An image loadExternalImages could not read: decoded on demand
+          // if it shows up.
+          src.file_path = folder.expected(imagePath(data.uri)).toStdString();
+        }
+        else if constexpr(std::is_same_v<T, fastgltf::sources::Array>)
+        {
+          auto blob = std::make_shared<std::vector<uint8_t>>(
+              (const uint8_t*)data.bytes.data(),
+              (const uint8_t*)data.bytes.data() + data.bytes.size());
+          src.embedded_data = blob;
+          src.mime_type = std::string(fastgltf::getMimeTypeString(data.mimeType));
+        }
+        else if constexpr(std::is_same_v<T, fastgltf::sources::BufferView>)
+        {
+          if(data.bufferViewIndex >= asset.bufferViews.size())
+            return;
+          const auto& bv = asset.bufferViews[data.bufferViewIndex];
+          if(bv.bufferIndex >= asset.buffers.size())
+            return;
+          const auto& buf = asset.buffers[bv.bufferIndex];
+          const auto* arr = std::get_if<fastgltf::sources::Array>(&buf.data);
+          if(!arr || bv.byteOffset > arr->bytes.size()
+             || bv.byteLength > arr->bytes.size() - bv.byteOffset)
+            return;
+          auto blob = std::make_shared<std::vector<uint8_t>>(
+              (const uint8_t*)arr->bytes.data() + bv.byteOffset,
+              (const uint8_t*)arr->bytes.data() + bv.byteOffset + bv.byteLength);
+          src.embedded_data = blob;
+          src.mime_type = std::string(fastgltf::getMimeTypeString(data.mimeType));
+        }
+        // sources::Vector / sources::Fallback / sources::CustomBuffer are
+        // not handled -- files use one of the three above.
+      },
+      img.data);
+  hashTextureSource(src);
+  return src;
+}
+
 // Translate a glTF Material into material_component (factors + base color
-// texture path). `dir` is the glTF file's parent directory — external
-// image URIs are relative to it.
+// texture path). External image URIs are relative to `folder`. `ddsImages` are
+// the sources of the DDS images met so far, by image: they are decoded ahead,
+// once each.
 static std::shared_ptr<ossia::material_component> to_material(
     const fastgltf::Asset& asset, const fastgltf::Material& m,
-    const std::filesystem::path& dir)
+    const AssetFolder& folder,
+    ossia::hash_map<std::size_t, std::shared_ptr<const ossia::texture_source>>& ddsImages)
 {
   auto mc = std::make_shared<ossia::material_component>();
   mc->tag = std::string(m.name);
@@ -288,69 +330,27 @@ static std::shared_ptr<ossia::material_component> to_material(
     if(ti.textureIndex >= asset.textures.size())
       return;
     const auto& tex = asset.textures[ti.textureIndex];
-    if(!tex.imageIndex.has_value())
+    // The DDS image of MSFT_texture_dds only when there is no other: that one
+    // is of better quality, and as large once decoded.
+    const auto imageIndex
+        = tex.imageIndex.has_value() ? tex.imageIndex : tex.ddsImageIndex;
+    if(!imageIndex.has_value() || *imageIndex >= asset.images.size())
       return;
-    const auto& img = asset.images[tex.imageIndex.value()];
-    auto src = std::make_shared<ossia::texture_source>();
-    std::visit(
-        [&](const auto& data) {
-          using T = std::decay_t<decltype(data)>;
-          if constexpr(std::is_same_v<T, fastgltf::sources::URI>)
-          {
-            // An image loadExternalImages could not read: decoded on demand
-            // if it shows up.
-            const auto p = containedImagePath(dir, data.uri.path());
-            if(!p.empty())
-              src->file_path = p.string();
-          }
-          else if constexpr(std::is_same_v<T, fastgltf::sources::Array>)
-          {
-            auto blob = std::make_shared<std::vector<uint8_t>>(
-                (const uint8_t*)data.bytes.data(),
-                (const uint8_t*)data.bytes.data() + data.bytes.size());
-            src->embedded_data = blob;
-            src->mime_type = std::string(fastgltf::getMimeTypeString(data.mimeType));
-          }
-          else if constexpr(std::is_same_v<T, fastgltf::sources::BufferView>)
-          {
-            if(data.bufferViewIndex >= asset.bufferViews.size())
-              return;
-            const auto& bv = asset.bufferViews[data.bufferViewIndex];
-            if(bv.bufferIndex >= asset.buffers.size())
-              return;
-            const auto& buf = asset.buffers[bv.bufferIndex];
-            const auto* arr = std::get_if<fastgltf::sources::Array>(&buf.data);
-            if(!arr)
-              return;
-            auto blob = std::make_shared<std::vector<uint8_t>>(
-                (const uint8_t*)arr->bytes.data() + bv.byteOffset,
-                (const uint8_t*)arr->bytes.data() + bv.byteOffset + bv.byteLength);
-            src->embedded_data = blob;
-            src->mime_type = std::string(fastgltf::getMimeTypeString(data.mimeType));
-          }
-          // sources::Vector / sources::Fallback / sources::CustomBuffer are
-          // not handled -- files use one of the three above.
-        },
-        img.data);
-
-    // Content-hash for cross-output / cross-reload decode dedup. Prefer
-    // hashing the embedded bytes — it's the decoded payload contents that
-    // matter, not the file path (two different files can embed the same
-    // JPEG). Fall back to hashing the path string when no embedded data
-    // (URI → we'll read the file on demand inside the preprocessor,
-    // hashing the path is a stable proxy for session-scope dedup).
-    if(src->embedded_data && !src->embedded_data->empty())
+    const auto& img = asset.images[*imageIndex];
+    if(auto& shared = ddsImages[*imageIndex])
     {
-      src->content_hash = ossia::hash_bytes(
-          src->embedded_data->data(), src->embedded_data->size());
+      tr.source = shared;
     }
-    else if(!src->file_path.empty())
+    else
     {
-      src->content_hash = ossia::hash_bytes(
-          src->file_path.data(), src->file_path.size());
+      auto src = to_texture_source(asset, img, folder);
+      const bool dds
+          = src.embedded_data
+            && score::gfx::isDds(src.embedded_data->data(), src.embedded_data->size());
+      tr.source = score::gfx::decodeTextureAhead(std::move(src));
+      if(dds)
+        shared = tr.source;
     }
-
-    tr.source = std::move(src);
     tr.texcoord_set = uint32_t(ti.texCoordIndex);
 
     // KHR_texture_transform: per-texture-info UV transform. The
@@ -1588,7 +1588,10 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
       | fastgltf::Extensions::KHR_materials_diffuse_transmission
       | fastgltf::Extensions::KHR_materials_variants
       | fastgltf::Extensions::KHR_node_visibility
-      | fastgltf::Extensions::EXT_mesh_gpu_instancing;
+      | fastgltf::Extensions::EXT_mesh_gpu_instancing
+      | fastgltf::Extensions::EXT_meshopt_compression
+      | fastgltf::Extensions::KHR_meshopt_compression
+      | fastgltf::Extensions::MSFT_texture_dds;
 
   fastgltf::Parser parser(extensions);
 
@@ -1639,7 +1642,16 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
     return {};
   }
   fastgltf::Asset asset = std::move(assetE.get());
-  loadExternalImages(asset, path.parent_path());
+  AssetFolder folder{tv.filename};
+  loadExternalImages(asset, folder, path.string());
+
+  // Before the accessors are checked: they are then read in the decoded views.
+  if(!decodeMeshoptViews(asset))
+  {
+    qWarning() << "GltfParser:" << path.string().c_str()
+               << ": a meshopt-compressed buffer view cannot be decoded";
+    return {};
+  }
 
   // The extraction below indexes accessors / meshes / skins straight from
   // file-provided indices. fastgltf::validate() bounds-checks most of the
@@ -1663,12 +1675,13 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
 
   // Materials first so primitives can remap their material indices.
   std::vector<std::shared_ptr<ossia::material_component>> materials;
+  ossia::hash_map<std::size_t, std::shared_ptr<const ossia::texture_source>> ddsImages;
   std::vector<int> material_index_remap(asset.materials.size(), -1);
   std::vector<std::string> material_names;
   for(std::size_t i = 0; i < asset.materials.size(); ++i)
   {
     material_index_remap[i] = (int)materials.size();
-    auto mat = to_material(asset, asset.materials[i], path.parent_path());
+    auto mat = to_material(asset, asset.materials[i], folder, ddsImages);
     // Deterministic id keyed on (asset path, "mat", index) — re-reads of the
     // same asset file give the same material their same stable_id, so
     // downstream caches survive asset reloads.
