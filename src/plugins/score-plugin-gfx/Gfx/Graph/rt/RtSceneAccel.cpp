@@ -33,6 +33,9 @@ using rtdetail::setError;
 // (GpuResourceRegistry::kMeshStride).
 constexpr VkDeviceSize kPositionStride = 16;
 constexpr VkDeviceSize kIndexStride = 4;
+
+// How long meshes refused because the driver had too little memory left wait.
+constexpr std::chrono::seconds kHeapFullRetry{2};
 }
 
 uint32_t rtRefitsBeforeFirstRebuild(uint64_t stable_id) noexcept
@@ -51,6 +54,21 @@ RtBlasCache::RtBlasCache(const RtDevice& device)
     : m_device{device}
     , m_pool{std::make_shared<RtAsPool>(device)}
 {
+  if(const int heap = device.deviceLocalHeap(); heap >= 0)
+    m_deviceLimit
+        = rtSceneMemoryLimit(device.memory.memoryHeaps[heap].size, device.sharedMemory);
+}
+
+uint64_t RtBlasCache::memoryLimit() const noexcept
+{
+  const uint64_t set = rtSceneBudget().memoryBytes;
+  return set > 0 ? set : m_deviceLimit;
+}
+
+// More than half of the memory is spent, by all the outputs together.
+bool RtBlasCache::underMemoryPressure() const noexcept
+{
+  return RtSceneMemoryShare::total() > memoryLimit() / 2;
 }
 
 // Whoever owns the cache empties it while the device can still destroy what
@@ -97,7 +115,12 @@ bool RtBlasCache::wantsWork() const noexcept
 {
   return m_pendingThisFrame > 0 || m_pendingLastFrame > 0 || !m_batch.empty()
          || m_waitingCompaction > 0
-         || (m_refusedStale > 0 && m_roomFrames > 0);
+         || (m_refusedStale > 0 && m_roomFrames > 0)
+         || (m_refused > 0
+             && (m_memory.othersMadeRoom()
+                 || (m_heapFullAt
+                     && std::chrono::steady_clock::now() - *m_heapFullAt > kHeapFullRetry)))
+         || (m_smallUncompacted > 0 && underMemoryPressure());
 }
 
 void RtBlasCache::roomAppeared() noexcept
@@ -147,7 +170,7 @@ void RtBlasCache::dropEntry(Entry& e)
 {
   if(e.as)
   {
-    m_bytes -= std::min<uint64_t>(m_bytes, e.as.size);
+    m_memory.remove(e.as.size);
     m_dropped.push_back(std::move(e.as));
     e.as = {};
     m_stats.evictions++;
@@ -322,8 +345,8 @@ void RtBlasCache::compact(
       m_stats.compactions++;
       m_stats.compactedFrom += e.as.size;
       m_stats.compactedTo += compacted.size;
-      m_bytes -= std::min<uint64_t>(m_bytes, e.as.size);
-      m_bytes += compacted.size;
+      m_memory.remove(e.as.size);
+      m_memory.add(compacted.size);
       roomAppeared();
       // The top levels of earlier frames refer to the original.
       m_dropped.push_back(std::move(e.as));
@@ -416,10 +439,11 @@ bool RtBlasCache::prepare(
   }
   m_lastFrame = frame;
 
-  const RtSceneBudget budget = rtSceneBudget();
+  RtSceneBudget budget = rtSceneBudget();
+  budget.memoryBytes = memoryLimit();
   // More than half of the memory is spent: the structures that were too
   // small to be worth compacting one by one are compacted after all.
-  if(m_smallUncompacted > 0 && m_bytes > budget.memoryBytes / 2)
+  if(m_smallUncompacted > 0 && underMemoryPressure())
   {
     for(auto& [id, e] : m_entries)
     {
@@ -453,6 +477,16 @@ bool RtBlasCache::prepare(
   if(budget.memoryBytes != m_memoryBudget)
   {
     m_memoryBudget = budget.memoryBytes;
+    roomAppeared();
+  }
+  // So it is when another output gave memory back, and some time after the
+  // driver had none left.
+  const bool waited
+      = m_heapFullAt && std::chrono::steady_clock::now() - *m_heapFullAt > kHeapFullRetry;
+  if(m_memory.othersMadeRoom() || waited)
+  {
+    m_memory.seen();
+    m_heapFullAt.reset();
     roomAppeared();
   }
 
@@ -709,6 +743,7 @@ bool RtBlasCache::prepare(
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
 
+    std::optional<RtHeapUse> heap;
     for(auto& w : work)
     {
       Entry& e = *w.entry;
@@ -738,8 +773,11 @@ bool RtBlasCache::prepare(
             .rebuilt = e.stamp.kind == 2};
         // The device is asked the size before anything is allocated: a mesh
         // over the memory budget costs no storage, no pool block.
-        const VkDeviceSize room
-            = budget.memoryBytes > m_bytes ? budget.memoryBytes - m_bytes : 0;
+        const uint64_t used = RtSceneMemoryShare::total();
+        // Asked once for the builds of a frame; what they take is added here.
+        if(!heap)
+          heap = m_device.deviceLocalHeapUse();
+        const VkDeviceSize room = rtSceneMemoryRoom(budget.memoryBytes, used, *heap);
         bool overBudget = false;
         e.as = RtAccelerationStructure::createBlas(
             m_device, e.geometry, options, error, m_pool, room, &overBudget);
@@ -749,6 +787,8 @@ bool RtBlasCache::prepare(
           e.as = {};
           e.currentFrame = -1;
           setRefused(e);
+          if(room < rtSceneMemoryRoom(budget.memoryBytes, used, {}))
+            m_heapFullAt = std::chrono::steady_clock::now();
           m_stats.refusedForMemory++;
           m_deferred.overBudget++;
           continue;
@@ -763,7 +803,8 @@ bool RtBlasCache::prepare(
         clearRefused(e);
         e.serial = m_nextSerial++;
         e.compactionTries = 0;
-        m_bytes += e.as.size;
+        m_memory.add(e.as.size);
+        heap->usage += e.as.size;
         m_epoch++;
       }
       if(!builder.addBlas(e.as, e.geometry, w.refit, error))
@@ -790,7 +831,7 @@ bool RtBlasCache::prepare(
         if(e.stamp.kind == 0 && !e.as.compacted && !e.wantsCompaction
            && !e.smallUncompacted)
         {
-          if(e.as.size >= rtCompactionMinBytes(budget, m_bytes))
+          if(e.as.size >= rtCompactionMinBytes(budget, RtSceneMemoryShare::total()))
           {
             e.wantsCompaction = true;
             m_waitingCompaction++;

@@ -1983,11 +1983,18 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(deferred.overBudget > 0 && deferred.pending == 0 && !m_warnedRtMemoryBudget)
     {
       m_warnedRtMemoryBudget = true;
+      const auto mib = [](uint64_t bytes) { return bytes >> 20; };
       qWarning() << "Scene Preprocessor:" << deferred.overBudget
                  << "draws are left out of the scene's acceleration structure: the "
-                    "memory budget of the bottom-level structures is spent "
-                    "(RtSceneBudget::memoryBytes). No ray meets them, and those "
-                    "that emit light are left out of the emitter tables too: they "
+                    "memory budget of the bottom-level structures is spent. The limit "
+                    "is" << mib(cache.memoryLimit()) << "MiB for all the outputs; they take"
+                 << mib(RtSceneMemoryShare::total()) << "MiB, of which this one"
+                 << mib(cache.memoryBytes())
+                 << (cache.heapFull()
+                         ? "MiB; the graphics memory is nearly full, a tenth of it is "
+                           "kept free. No ray meets them, and those that"
+                         : "MiB. No ray meets them, and those that")
+                 << "emit light are left out of the emitter tables too: they "
                     "do not light the scene until they fit";
     }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Graph/SceneTlasRequest.hpp>
 #include <Gfx/Graph/rt/RayTracingCaps.hpp>
 #include <Gfx/Graph/rt/RtFunctions.hpp>
 
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 namespace score::gfx
 {
@@ -32,6 +34,36 @@ struct RtDevice
   uint32_t vendorId{0};
   uint32_t deviceId{0};
   uint8_t pipelineCacheUuid[VK_UUID_SIZE]{};
+  // Its memory is the computer's: an integrated device, or the CPU.
+  bool sharedMemory{false};
+  // Null when the device does not have VK_EXT_memory_budget.
+  PFN_vkGetPhysicalDeviceMemoryProperties2 memoryProperties2{};
+
+  /// The largest device-local heap, or -1.
+  int deviceLocalHeap() const noexcept
+  {
+    int best = -1;
+    for(uint32_t i = 0; i < memory.memoryHeapCount && i < VK_MAX_MEMORY_HEAPS; i++)
+      if((memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+         && (best < 0 || memory.memoryHeaps[i].size > memory.memoryHeaps[best].size))
+        best = int(i);
+    return best;
+  }
+
+  /// What the driver says of that heap now.
+  RtHeapUse deviceLocalHeapUse() const noexcept
+  {
+    const int heap = deviceLocalHeap();
+    if(!memoryProperties2 || heap < 0)
+      return {};
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 props{};
+    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    props.pNext = &budget;
+    memoryProperties2(physDev, &props);
+    return {budget.heapBudget[heap], budget.heapUsage[heap]};
+  }
 
   explicit operator bool() const noexcept
   {
@@ -95,6 +127,20 @@ struct RtDevice
     d.vendorId = props.vendorID;
     d.deviceId = props.deviceID;
     std::memcpy(d.pipelineCacheUuid, props.pipelineCacheUUID, VK_UUID_SIZE);
+    d.sharedMemory = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                     || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    // A query of the physical device: the extension has to be there, not to
+    // be enabled on the VkDevice.
+    uint32_t count = 0;
+    funcs->vkEnumerateDeviceExtensionProperties(nh->physDev, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> extensions(count);
+    funcs->vkEnumerateDeviceExtensionProperties(
+        nh->physDev, nullptr, &count, extensions.data());
+    extensions.resize(count);
+    for(const auto& e : extensions)
+      if(std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0)
+        d.memoryProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+            nh->inst->getInstanceProcAddr("vkGetPhysicalDeviceMemoryProperties2"));
     return d;
   }
 };
