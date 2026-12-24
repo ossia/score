@@ -155,7 +155,8 @@ void ControlPortFactory::setupInletInspector(
 {
   auto& inl = safe_cast<const ControlInlet&>(port);
   auto proc = safe_cast<Model*>(port.parent());
-  auto widg = VSTFloatSlider::make_widget(proc->fx->fx, inl, ctx, parent, context);
+  AEffect* fx = proc->fx ? proc->fx->fx : nullptr;
+  auto widg = VSTFloatSlider::make_widget(fx, inl, ctx, parent, context);
 
   setupVSTControl(inl, widg, ctx, lay, parent);
 }
