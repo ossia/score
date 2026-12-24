@@ -1270,6 +1270,8 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     LIBS ${QT_PREFIX}::Gui)
   set_tests_properties(test_integration_pipewire_video_output
     PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+  target_compile_definitions(test_integration_pipewire_video_output PRIVATE
+    "SCORE_TEST_UNOPTIMIZED=$<OR:$<CONFIG:Debug>,$<BOOL:${SCORE_COVERAGE}>>")
   set_tests_properties(test_integration_js_texture_source_ui
     PROPERTIES TIMEOUT 900 RESOURCE_LOCK gpu)
 

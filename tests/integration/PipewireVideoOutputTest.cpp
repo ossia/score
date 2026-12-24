@@ -70,6 +70,12 @@ constexpr int kWidth = 640;
 constexpr int kHeight = 360;
 constexpr double kRate = 60.;
 
+#if SCORE_TEST_UNOPTIMIZED
+constexpr double kMinHdRate = kRate / 4.;
+#else
+constexpr double kMinHdRate = kRate / 2.;
+#endif
+
 QString write(const QTemporaryDir& dir, const QString& name, const QString& body)
 {
   const QString path = dir.filePath(name);
@@ -490,7 +496,8 @@ TEST_CASE(
                     << " distinct) in " << cap.seconds << " s = "
                     << cap.distinctFps() << " frames/s, asked for " << kRate);
 
-  CHECK(cap.distinctFps() >= kRate / 2.);
+  CHECK(cap.distinctFps() >= kMinHdRate);
+  CHECK(QImage{cap.files.back()}.size() == QSize{1920, 1080});
 }
 
 // 8K. Spout and Syphon carry it because they hand over a GPU texture and copy
