@@ -10,9 +10,14 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 using namespace score::test::gfx;
 
@@ -199,5 +204,52 @@ TEST_CASE(
     CHECK(std::abs(int(c[0]) - 32 * (i + 1)) <= 2);
     CHECK(std::abs(int(c[1]) - 32 * (i + 1)) <= 2);
     CHECK(int(c[2]) > 250);
+  }
+}
+
+// Mesa reports a shader as compiled without looking at it when a program of an
+// earlier run in its cache was linked from it, also when the extension it
+// requires is masked since: score then took the view index of OpenGL for
+// usable, and the driver crashed in the link of the first MULTIVIEW pipeline.
+TEST_CASE(
+    "MULTIVIEW renders without the OpenGL extension, after a run that had it",
+    "[gfx][multiview][environment]")
+{
+  const auto backends = platform_backends();
+  if(std::ranges::find(backends, score::gfx::GraphicsApi::OpenGL) == backends.end())
+    SKIP("OpenGL is not one of the backends of this run");
+  const QString self
+      = QFileInfo(QStringLiteral("/proc/self/exe")).symLinkTarget();
+  if(self.isEmpty())
+    SKIP("cannot start this test binary again: /proc/self/exe is unavailable");
+
+  QTemporaryDir cache;
+  REQUIRE(cache.isValid());
+  auto env = QProcessEnvironment::systemEnvironment();
+  env.insert(QStringLiteral("SCORE_TEST_API"), QStringLiteral("opengl"));
+  env.insert(QStringLiteral("MESA_SHADER_CACHE_DIR"), cache.path());
+  env.remove(QStringLiteral("MESA_SHADER_CACHE_DISABLE"));
+  env.remove(QStringLiteral("MESA_EXTENSION_OVERRIDE"));
+
+  // Other drivers ignore the variable, and render both times with it.
+  for(const char* masked : {"", "-GL_OVR_multiview -GL_OVR_multiview2"})
+  {
+    if(*masked)
+      env.insert(QStringLiteral("MESA_EXTENSION_OVERRIDE"), QString::fromUtf8(masked));
+    QProcess child;
+    child.setProcessEnvironment(env);
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.start(
+        self, {QStringLiteral("MULTIVIEW renders each view with its own view index")});
+    REQUIRE(child.waitForStarted(30000));
+    const bool finished = child.waitForFinished(300000);
+    if(!finished)
+      child.kill();
+    const auto log = QString::fromUtf8(child.readAll()).toStdString();
+    CAPTURE(masked);
+    INFO(log);
+    REQUIRE(finished);
+    REQUIRE(child.exitStatus() == QProcess::NormalExit);
+    CHECK(child.exitCode() == 0);
   }
 }

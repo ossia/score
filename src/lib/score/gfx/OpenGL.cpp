@@ -153,8 +153,16 @@ int glslVersion(QSurfaceFormat::RenderableType type, int major, int minor) noexc
 }
 
 #ifndef QT_NO_OPENGL
+// The compiler alone does not tell: with a program of an earlier run in its
+// cache, Mesa reports a shader that it has not looked at as compiled, also
+// when the extension is gone since (MESA_EXTENSION_OVERRIDE). Both extensions,
+// as QRhi asks: otherwise the shaders would use the view index of OpenGL in
+// render targets that are made for one pass per view.
 bool compilesMultiviewShader(QOpenGLContext& ctx, int shaderVersion)
 {
+  if(!ctx.hasExtension("GL_OVR_multiview") || !ctx.hasExtension("GL_OVR_multiview2"))
+    return false;
+
   QByteArray src = "#version " + QByteArray::number(shaderVersion);
   if(ctx.isOpenGLES())
     src += " es";
