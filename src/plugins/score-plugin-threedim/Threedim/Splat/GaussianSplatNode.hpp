@@ -7,6 +7,8 @@
 
 #include <ossia/detail/pod_vector.hpp>
 
+#include <vector>
+
 // clang-format off
 #if defined(near)
 #undef near
@@ -93,6 +95,7 @@ public:
 
 private:
   void createPreprocessPipeline(RenderList& renderer);
+  void releasePreprocessChunks();
   void createRenderPipeline(RenderList& renderer);
   void createSortPipelines(RenderList& renderer);
 
@@ -110,7 +113,16 @@ private:
   QRhiBuffer* m_renderSplatBuffer{}; // Output: compact (64 bytes/splat)
   QRhiBuffer* m_preprocessUniformBuffer{};
   QRhiComputePipeline* m_preprocessPipeline{};
-  QRhiShaderResourceBindings* m_preprocessSrb{};
+  // The raw splats can exceed the largest storage range the device binds: each
+  // chunk binds its window of the raw and compact buffers, and its uniforms.
+  struct PreprocessChunk
+  {
+    int64_t first{};
+    int64_t count{};
+    QRhiShaderResourceBindings* srb{};
+  };
+  std::vector<PreprocessChunk> m_preprocessChunks;
+  int64_t m_preprocessUniformStride{};
 
   // Sorting compute resources
   QRhiBuffer* m_sortKeysBuffer{};         // Depth keys (float -> uint for sorting)
@@ -141,6 +153,9 @@ private:
   bool m_sortResourcesCreated{false};
 
   static constexpr int64_t MAX_SPLATS = 50000000;
+  static constexpr int64_t RAW_SPLAT_SIZE = 256;
+  static constexpr int64_t RENDER_SPLAT_SIZE = 64;
+  static constexpr int PREPROCESS_UNIFORM_SIZE = 96;
   static constexpr int SORT_WORKGROUP_SIZE = 256;
   static constexpr int RADIX_BITS = 8;
   static constexpr int NUM_BUCKETS = 256; // 2^RADIX_BITS

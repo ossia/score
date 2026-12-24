@@ -132,11 +132,13 @@ private:
   int m_firstStorageBinding{-1};
   int m_firstSamplerBinding{3};
 
-  // Guard so the persistent-SSBO state swap runs exactly once per frame even
-  // when the node has multiple output edges (each triggers runRenderPass).
   // update() runs once per downstream sink, so once-per-frame work must be
   // keyed on the RenderList's frame counter, not a bool reset in update().
-  int64_t m_lastStorageSwapFrame{-1};
+  int64_t m_lastStorageDrawFrame{-1};
+  //! To call before the passes: the two halves of the PERSISTENT storage change
+  //! places at the first draw of a frame. Every edge then reads what the
+  //! previous drawn frame wrote, and a frame without a draw keeps it.
+  void swapPersistentStorage(const RenderList& renderer);
 
   int64_t m_frameIndexFrame{-1};
 

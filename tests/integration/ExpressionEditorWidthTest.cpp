@@ -15,6 +15,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFontMetricsF>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
@@ -142,7 +143,12 @@ TEST_CASE("An expression editor takes the width of its node", "[ui][nodal]")
       }
       settle();
       REQUIRE(edit->hasFocus());
-      const QString typed = " + a * b * c * sin(t) * cos(t) + 1 + 2 + 3 + 4 + 5";
+      // More than a line, whatever the font: the text of the audio generator
+      // ends with an empty line, which holds as much without growing.
+      const QFontMetricsF metrics{edit->font()};
+      QString typed;
+      while(metrics.horizontalAdvance(typed) < 1.5 * edit->textWidth())
+        typed += " + a * b * c * sin(t) * cos(t)";
       for(const QChar c : typed)
       {
         QKeyEvent press{QEvent::KeyPress, 0, Qt::NoModifier, QString{c}};

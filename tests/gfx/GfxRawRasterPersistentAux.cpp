@@ -13,6 +13,8 @@
 //   - one node feeding two sinks: the exchange runs once per frame, not once
 //     per outgoing edge.
 //
+// The same for a PERSISTENT storage buffer or storage image INPUT.
+//
 // A buffer pair that is never exchanged reads zero forever (grey stays at 16);
 // one exchanged twice per frame steps by 32.
 #include <score_test/Gfx.hpp>
@@ -37,6 +39,7 @@ struct Variant
 {
   const char* vs;
   const char* fs;
+  int outlet = 0; //!< of the picture: a storage image has one too, before it
 };
 
 struct Out
@@ -65,7 +68,7 @@ Out run(score::gfx::GraphicsApi be, const Variant& v, int sinks)
     for(int s = 0; s < sinks; s++)
     {
       sink[s] = p.addSink({32, 32});
-      p.wire(p.imageOut(consumer, 0), p.sinkInput(sink[s]));
+      p.wire(p.imageOut(consumer, v.outlet), p.sinkInput(sink[s]));
     }
 
     if(!p.create(be))
@@ -163,4 +166,21 @@ TEST_CASE(
   CAPTURE(v.fs);
 
   check_advances_by_one(be, run(be, v, 2), 2);
+}
+
+TEST_CASE(
+    "a raw raster's persistent storage input advances once per frame",
+    "[gfx][l3][storage][persistent]")
+{
+  const auto be = GENERATE(from_range(platform_backends()));
+  const auto v = GENERATE(
+      Variant{"rr-aux-persistent-counter.vs", "rr-input-persistent-buffer.fs"},
+      Variant{"rr-aux-persistent-counter-manual.vs", "rr-input-persistent-buffer-manual.fs"},
+      Variant{"rr-aux-persistent-counter.vs", "rr-input-persistent-image.fs"},
+      Variant{
+          "rr-aux-persistent-counter-manual.vs", "rr-input-persistent-image-manual.fs", 1});
+  const int sinks = GENERATE(1, 2);
+  CAPTURE(backend_name(be), v.fs, sinks);
+
+  check_advances_by_one(be, run(be, v, sinks), sinks);
 }

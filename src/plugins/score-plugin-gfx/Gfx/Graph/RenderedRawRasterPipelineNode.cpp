@@ -674,36 +674,34 @@ QRhiTexture* RenderedRawRasterPipelineNode::textureForOutput(const Port& output)
     return nullptr;
 
   const auto& outputs = n.descriptor().outputs;
-  for(int i = 0; i < (int)n.output.size() && i < (int)outputs.size(); i++)
-  {
-    if(n.output[i] == &output)
-    {
-      // Depth outputs expose the depth attachment directly: a multi-layer
-      // Texture2DArray under EXECUTION_MODEL PER_LAYER, a plain 2D depth
-      // texture otherwise. Downstream wires it through
-      // SceneResourceRoute(ShadowMapArray) into scene_state.
-      if(outputs[i].type == "depth")
-        return m_mrtRenderTarget.depthTexture;
+  const int index = outputDeclarationIndex(n.descriptor(), n, output);
+  if(index < 0)
+    return nullptr;
 
-      // Color output: index 0 = primary texture, 1+ = additional
-      int colorIdx = 0;
-      for(int j = 0; j < i; j++)
-        if(outputs[j].type != "depth")
-          colorIdx++;
+  // Depth outputs expose the depth attachment directly: a multi-layer
+  // Texture2DArray under EXECUTION_MODEL PER_LAYER, a plain 2D depth
+  // texture otherwise. Downstream wires it through
+  // SceneResourceRoute(ShadowMapArray) into scene_state.
+  if(outputs[index].type == "depth")
+    return m_mrtRenderTarget.depthTexture;
 
-      // CUBEMAP + MULTIVIEW shim: the public handle is the CubeMap,
-      // not the shadow TextureArray that we actually render into.
-      // Consumers bind this as samplerCube; the array-then-copy step is
-      // internal.
-      if(colorIdx == m_cubeCopyOutputIdx && m_cubeCopyCube)
-        return m_cubeCopyCube;
+  // Color output: index 0 = primary texture, 1+ = additional
+  int colorIdx = 0;
+  for(int j = 0; j < index; j++)
+    if(outputs[j].type != "depth")
+      colorIdx++;
 
-      if(colorIdx == 0)
-        return m_mrtRenderTarget.texture;
-      else if(colorIdx - 1 < (int)m_mrtRenderTarget.additionalColorTextures.size())
-        return m_mrtRenderTarget.additionalColorTextures[colorIdx - 1];
-    }
-  }
+  // CUBEMAP + MULTIVIEW shim: the public handle is the CubeMap,
+  // not the shadow TextureArray that we actually render into.
+  // Consumers bind this as samplerCube; the array-then-copy step is
+  // internal.
+  if(colorIdx == m_cubeCopyOutputIdx && m_cubeCopyCube)
+    return m_cubeCopyCube;
+
+  if(colorIdx == 0)
+    return m_mrtRenderTarget.texture;
+  if(colorIdx - 1 < (int)m_mrtRenderTarget.additionalColorTextures.size())
+    return m_mrtRenderTarget.additionalColorTextures[colorIdx - 1];
   return nullptr;
 }
 
@@ -1266,6 +1264,8 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   // asked for them (removeOutputPass releases them with the last consumer
   // pass, e.g. when the consumer's own target is rebuilt after a resize).
   m_runOnceFrames = 0;
+  m_mrtDrawn = false;
+  m_mrtDrawnFrame = -1;
 
   // Tear down state left by a previous init pass. update() releases
   // m_mrtRenderTarget but not our private per-mip / per-face RT pool or the
@@ -2228,7 +2228,26 @@ void RenderedRawRasterPipelineNode::initMRTPass(
              + std::to_string(rtIndex))
                 .c_str());
         mipRT->setRenderPassDescriptor(mipRP);
+        const bool multiviewLevel = wantMultiview && i > 0;
+        if(multiviewLevel)
+          takeOpenGLErrors(rhi);
         SCORE_ASSERT(mipRT->create());
+        // Mesa refuses several views of a mip level above 0 (llvmpipe 25.2.8:
+        // GL_INVALID_OPERATION). The depth of the target alone makes a
+        // complete framebuffer, so nothing else fails: the level stays empty.
+        if(multiviewLevel && takeOpenGLErrors(rhi))
+        {
+          static std::atomic_flag said;
+          if(!said.test_and_set())
+            qWarning().nospace()
+                << "RawRaster EXECUTION_MODEL=PER_MIP + MULTIVIEW: this OpenGL "
+                   "driver cannot draw several views into mip level "
+                << i
+                << ". The levels above 0 stay empty, for this shader and any other "
+                   "of that kind (prefiltered environments: no blurred "
+                   "reflections). SCORE_GFX_DISABLE_MULTIVIEW=1 draws the views "
+                   "one by one.";
+        }
 
         MipRT entry;
         entry.renderTarget = mipRT;
@@ -2991,6 +3010,11 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   m_meshbufs = {};
   m_blit.mesh = nullptr;
 
+  m_mrtDrawn = false;
+  m_mrtDrawnFrame = -1;
+  m_persistentSwapFrame = -1;
+  m_countClampedFrame = -1;
+
   m_runOnceFrames = 0;
   m_runOnceLastFrame = -1;
   m_runOnceInputs.clear();
@@ -3080,7 +3104,8 @@ bool RenderedRawRasterPipelineNode::updateMaterials(
         });
       });
 
-  if(m_uniforms.hasMaterial() && (materialChanged || audioChanged))
+  if(m_uniforms.hasMaterial() && (materialChanged || audioChanged)
+     && m_pulseDrawnFrame != renderer.frame)
   {
     char* data = n.m_material_data.get();
     SCORE_ASSERT(m_uniforms.materialSize >= size_of_pipeline_material);
@@ -3280,6 +3305,14 @@ void RenderedRawRasterPipelineNode::update(
   if(this->geometryChanged || n.hasMaterialChanged(m_runOnceMaterialIndex))
     m_runOnceFrames = 0;
 
+  // The pulse of an event input was drawn: its zero is uploaded in the next
+  // frame, as another upload in the same one would replace the pulse.
+  if(m_pulseDrawnFrame >= 0 && m_pulseDrawnFrame != renderer.frame)
+  {
+    m_pulseDrawnFrame = -1;
+    this->materialChanged = true;
+  }
+
   // Update node materials: must run before any early return.
   bool mustRecreatePasses = updateMaterials(renderer, res, edge);
   bool recreateDueToMaterial = mustRecreatePasses;
@@ -3450,14 +3483,12 @@ void RenderedRawRasterPipelineNode::update(
     }
     else
     {
-      for(Edge* edge : n.output[0]->edges)
-      {
-        auto rt = renderer.renderTargetForOutput(*edge);
-        if(rt.renderTarget)
-        {
-          initPass(rt, renderer, res, *edge);
-        }
-      }
+      // Every outlet, as in init(): the picture's is not the first one when
+      // the shader writes a storage INPUT.
+      for(auto* output : n.output)
+        for(Edge* edge : output->edges)
+          if(auto rt = renderer.renderTargetForOutput(*edge); rt.renderTarget)
+            initPass(rt, renderer, res, *edge);
     }
 
     // Passes were just rebuilt, so their SRBs reference the current m_storage
@@ -3504,10 +3535,18 @@ void RenderedRawRasterPipelineNode::update(
     }
   }
 
-  m_mrtRenderedThisFrame = false;
-  m_countClampedThisFrame = false;
+  // The draw commands or the pipelines are others than those it ran for.
+  if(geometryChanged || mustRecreatePasses)
+    m_countClampedFrame = -1;
 
-  updateCameraInlet(renderer, res, renderer.renderSize(edge));
+  // The node's own targets have one size, whoever asks for the picture.
+  QSize sz = renderer.renderSize(edge);
+  if(m_hasMRT)
+    if(auto* tex = m_mrtRenderTarget.texture ? m_mrtRenderTarget.texture
+                                             : m_mrtRenderTarget.depthTexture)
+      sz = tex->pixelSize();
+
+  updateCameraInlet(renderer, res, sz);
 
   // "RUN_ONCE": passes rebuilt have targets with nothing in them yet. What
   // else the passes read or who is given what they draw: a buffer of another
@@ -3521,6 +3560,15 @@ void RenderedRawRasterPipelineNode::update(
     qWarning() << "RawRaster: \"RUN_ONCE\" is ignored: the shader draws into its "
                   "consumer's target (declare an OUTPUT with a size, a format or "
                   "an EXECUTION_MODEL to give it its own)";
+  }
+  if(!m_hasMRT && !m_grabWarned && edge && edge->sink
+     && (edge->sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
+  {
+    m_grabWarned = true;
+    qWarning() << "RawRaster: an input that samples the texture of its source "
+                  "(\"STATIC\", an array, a cube, a volume) is black: the shader draws "
+                  "into its consumer's target and has no texture (declare an OUTPUT "
+                  "with a size, a format or an EXECUTION_MODEL to give it its own)";
   }
   if(n.descriptor().run_once && m_hasMRT)
   {
@@ -3578,36 +3626,37 @@ void RenderedRawRasterPipelineNode::update(
     }
   }
 
-  auto sz = renderer.renderSize(edge);
   const bool firstUpdateOfFrame = m_uniforms.beginFrame(n.standardUBO, renderer, sz);
   if(firstUpdateOfFrame)
     forgetSlotsWrittenByShader(renderer.registry(), m_storage, m_aux);
 
-  // Update all the process UBOs (blit passes have nullptr processUBO)
-  for(auto& [e, pass] : m_passes)
+  if(!m_hasMRT || firstUpdateOfFrame || mustRecreatePasses)
   {
-    if(!pass.processUBO)
-      continue;
-    res.updateDynamicBuffer(
-        pass.processUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
+    // Update all the process UBOs (blit passes have nullptr processUBO)
+    for(auto& [e, pass] : m_passes)
+    {
+      if(!pass.processUBO)
+        continue;
+      res.updateDynamicBuffer(
+          pass.processUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
+    }
+
+    m_uniforms.uploadModel(res);
   }
-
-  m_uniforms.uploadModel(res);
-
-  // Reset event ports now that the material UBO has captured their pulse
-  // value via updateMaterials() above. If anything fired, set the shared
-  // materialChanged flag so next frame's updateMaterials() uploads the
-  // now-zero CPU memory instead of being gated out as unchanged.
-  if(n.resetEventPortsAfterFrame())
-    this->materialChanged = true;
 
   // Persistent AUXILIARY ping-pong: swap buffer/prev_buffer pointers, then
   // patch every pipeline's SRB so binding slots reference the post-swap
   // buffers. Done at the end of update() so the pass that renders this
   // frame already reads the previous frame's writes via `<name>_prev`.
-  const bool anyPersistentSwap
-      = m_aux.swapPersistent(firstUpdateOfFrame, n.standardUBO.frameIndex);
-  if(anyPersistentSwap)
+  //
+  // Not in a frame nothing is drawn in, whose `<name>_prev` would be the result
+  // before the last one in the next. An update() after the first one can be
+  // the one that finds out: a loop asks before the inputs are there.
+  const bool swapPersistent
+      = m_persistentSwapFrame != renderer.frame && drawsThisFrame(renderer);
+  if(swapPersistent)
+    m_persistentSwapFrame = renderer.frame;
+  if(m_aux.swapPersistent(swapPersistent, n.standardUBO.frameIndex))
   {
     // The per-invocation SRB pool (PerMip / PerCubeFace / Manual
     // EXECUTION_MODELs) shares the same persistent aux bindings as
@@ -3623,6 +3672,17 @@ void RenderedRawRasterPipelineNode::update(
         score::gfx::replaceBuffer(srb, aux.prev_binding, aux.prev_buffer);
         score::gfx::replaceBuffer(srb, aux.binding, aux.buffer);
       }
+    });
+  }
+
+  // The same for the PERSISTENT storage INPUTS.
+  if(swapPersistent && n.standardUBO.frameIndex >= 1
+     && (ossia::any_of(m_storage.ssbos, [](const auto& e) { return e.persistent; })
+         || ossia::any_of(m_storage.images, [](const auto& e) { return e.persistent; })))
+  {
+    swapPersistentSSBOsState(m_storage);
+    forEachSrb([&](QRhiShaderResourceBindings& srb) {
+      reapplyStorageBindings(m_storage, srb);
     });
   }
 
@@ -3756,6 +3816,37 @@ bool RenderedRawRasterPipelineNode::rebindAuxTextures(RenderList& renderer)
   return changed;
 }
 
+void RenderedRawRasterPipelineNode::resetPulses(const RenderList& renderer)
+{
+  if(n.resetEventPortsAfterFrame())
+    m_pulseDrawnFrame = renderer.frame;
+}
+
+bool RenderedRawRasterPipelineNode::runOnceDone(const RenderList& renderer) const noexcept
+{
+  // Frames, not runs: an early request can draw a second time in one frame.
+  return n.descriptor().run_once && m_hasMRT && !m_cameraInlet.active
+         && m_runOnceFrames >= kRunOnceFrames && renderer.frame != m_runOnceLastFrame;
+}
+
+bool RenderedRawRasterPipelineNode::hasSomethingToDraw() const noexcept
+{
+  // Procedural draws don't require a mesh/vertex buffers -- the draw call uses
+  // gl_VertexIndex with no vertex bindings.
+  return isProceduralDraw() || (m_mesh && !m_meshbufs.buffers.empty());
+}
+
+bool RenderedRawRasterPipelineNode::drawsThisFrame(
+    const RenderList& renderer) const noexcept
+{
+  if(m_aux.unallocated || m_passes.empty() || !hasSomethingToDraw())
+    return false;
+  // The node's own passes ran, or were skipped, for another cable already.
+  if(m_hasMRT && m_mrtDrawnFrame == renderer.frame)
+    return false;
+  return !runOnceDone(renderer);
+}
+
 void RenderedRawRasterPipelineNode::runInitialPasses(
     RenderList& renderer, QRhiCommandBuffer& cb, QRhiResourceUpdateBatch*& updateBatch,
     Edge& edge)
@@ -3765,14 +3856,40 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   if(m_aux.unallocated)
     return;
 
+  // The node's own targets are drawn once per frame, however many cables leave
+  // it: this is called for each of them, like update().
+  bool lastDrawOfFrame = true;
+  if(m_hasMRT)
+  {
+    if(m_mrtDrawnFrame == renderer.frame)
+      return;
+
+    // A cable that closes a loop asks before the inputs of this frame are
+    // there. It gets the previous frame's picture, still in the targets; the
+    // next request draws this frame's. A cable back into this node is no such
+    // case: the render list serves it after the other inputs.
+    // Targets that were just made hold no picture: they are drawn at once, and
+    // again with this frame's inputs. Clearing them instead would empty the
+    // loop when a control or a mesh makes them again.
+    const bool selfFed
+        = edge.sink->node == &n
+          && (edge.sink->flags & Flag::GrabsFromSource) != Flag::GrabsFromSource;
+    if(!selfFed && renderer.isEarlyRequest(edge))
+    {
+      if(m_mrtDrawn)
+        return;
+      lastDrawOfFrame = false;
+    }
+  }
+
   // GPU indirect draw without the count rung (Metal for a pipeline that binds
   // textures, drivers without the feature, SCORE_GFX_NO_GPU_INDIRECT_COUNT):
   // the plain rungs draw every command slot, so zero those past the
   // GPU-written count first. Once per frame; the commands do not depend on
   // the edge.
-  if(!m_countClampedThisFrame)
+  if(m_countClampedFrame != renderer.frame)
   {
-    m_countClampedThisFrame = true;
+    m_countClampedFrame = renderer.frame;
     // The pipelines may have been rebuilt since the mesh caps were applied.
     m_meshbufs.gpuIndirectCountSupported
         = renderer.state.caps.drawIndirectCount
@@ -3917,16 +4034,14 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
 
   if(!m_hasMRT || m_passes.empty())
     return;
-  // Procedural draws don't require a mesh/vertex buffers — the draw
-  // call uses gl_VertexIndex with no vertex bindings. Block only on
-  // the non-procedural path.
-  if(!isProceduralDraw() && (!m_mesh || m_meshbufs.buffers.empty()))
+  if(!hasSomethingToDraw())
     return;
 
-  // Only render once per frame even if multiple downstream nodes trigger us
-  if(m_mrtRenderedThisFrame)
-    return;
-  m_mrtRenderedThisFrame = true;
+  if(lastDrawOfFrame)
+  {
+    m_mrtDrawnFrame = renderer.frame;
+    resetPulses(renderer);
+  }
 
   // "RUN_ONCE": what the passes drew is still in the node's own targets (and
   // their mips): they run for the first frames (twice: the first frame's
@@ -3935,15 +4050,12 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   // frame: with one connected the passes run every frame.
   if(n.descriptor().run_once && !m_cameraInlet.active)
   {
-    // Frames, not runs: the passes run once per consumer edge that asks for
-    // them, which can be several times in one frame.
-    const bool sameFrame = renderer.frame == m_runOnceLastFrame;
-    if(m_runOnceFrames >= kRunOnceFrames && !sameFrame)
+    if(runOnceDone(renderer))
     {
       m_runOnceSkipped++;
       return;
     }
-    if(!sameFrame)
+    if(renderer.frame != m_runOnceLastFrame)
     {
       m_runOnceLastFrame = renderer.frame;
       m_runOnceFrames++;
@@ -4142,6 +4254,8 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
       copyResolved(m_mipRTs[i]);
   }
 
+  m_mrtDrawn = true;
+
   if(m_executionMode == ExecutionMode::PerLayer)
   {
     const int end = std::min(m_perLayerDrawn, (int)m_mipRTs.size());
@@ -4289,9 +4403,10 @@ void RenderedRawRasterPipelineNode::runRenderPass(
   // Procedural draws (VERTEX_INPUTS: [] + VERTEX_COUNT) have no mesh
   // and no vertex bindings — the draw issues cb.draw(vcount, icount)
   // directly via drawWithPerMeshAuxRebind's VERTEX_COUNT branch.
-  const bool procedural = isProceduralDraw();
-  if(!procedural && (!m_mesh || this->m_meshbufs.buffers.empty()))
+  if(!hasSomethingToDraw())
     return;
+
+  resetPulses(renderer);
 
   auto& pass = it->second;
 

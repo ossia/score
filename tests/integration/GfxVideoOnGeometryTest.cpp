@@ -42,7 +42,7 @@
 // full-screen triangle syn-geo-producer.cs emits, while the Plane spans [0,1]:
 //
 //     v_uv = position.xy;
-//     gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+//     gl_Position = clipSpaceCorrMatrix * vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
 //
 // `v_uv = position.xy` is not a re-derivation of the UVs, it is numerically the
 // mesh's own texcoord attribute: for a Z-facing face Primitive.cpp writes
@@ -84,17 +84,15 @@
 //     the plane is axis-aligned in NDC, so the uv->pixel map is affine and the
 //     quad covers the viewport exactly; nothing composites over it.
 //
-// What is NOT claimed exact, and is deliberately left as a bounded statement:
-//   * the block edges (resampled, see 3);
-//   * the VERTICAL ORIENTATION. The raw-raster vertex path applies no
-//     clipSpaceCorrMatrix (matching the corpus .vs it is modelled on) and the
-//     backends disagree about framebuffer origin -- the model pipeline needs an
-//     explicit `gl_Position.y = -gl_Position.y` on HLSL/MSL and an explicit uv
-//     flip on SPIRV for exactly this reason. Which orientation THIS path yields
-//     on THIS backend is unverified, so the test requires exactness in one
-//     orientation and requires that orientation to be the SAME for every grab,
-//     and only CHECKs (non-fatally) that it is top-left. The pattern is
-//     asymmetric in both axes so it can tell the two apart with certainty.
+// What is NOT claimed exact:
+//   * the block edges (resampled, see 3).
+//
+// The picture is upright on every backend: IMG_NORM_PIXEL reads v = 0 at the
+// bottom, the Plane has v = 0 at its bottom, and clipSpaceCorrMatrix, which a
+// raw raster vertex shader has to apply itself, puts that bottom at the bottom
+// of the screen. Without the matrix the whole mesh is upside down on Vulkan,
+// its texture with it, and right on OpenGL. The pattern is asymmetric in both
+// axes, so it tells the two apart with certainty.
 //
 // ------------------------------------------------------- the 1:1 index claim
 //
@@ -168,17 +166,19 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 
-#include <score_test/ControlPorts.hpp>
+#include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <regex>
 #include <string>
 #include <vector>
@@ -212,7 +212,6 @@ constexpr int kClipFrames = 300;
 //! Grabs. 8 x 500 ms = 5 decoded frames apart, so "strictly increasing" has
 //! four frames of margin per step.
 constexpr int kGrabs = 8;
-constexpr int kFirstSnapMs = 900;
 constexpr int kSnapPeriodMs = 500;
 
 //! Exit code the build script uses for "this process factory is not in this
@@ -272,7 +271,7 @@ constexpr auto kVertexShader = R"GLSL(void main()
 {
   isf_vertShaderInit();
   v_uv = position.xy;
-  gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+  gl_Position = clipSpaceCorrMatrix * vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
   isf_vertShaderFinish();
 }
 )GLSL";
@@ -313,7 +312,7 @@ struct Run
   QString log;
 };
 
-Run runPhased(const QString& js, const std::vector<std::pair<int, QByteArray>>& phases)
+Run runPhased(const QString& js, const std::function<void(score::test::app::session&)>& drive)
 {
   auto env = QProcessEnvironment::systemEnvironment();
   // Both window devices render offscreen: with a mapped window the grab reads
@@ -343,58 +342,16 @@ Run runPhased(const QString& js, const std::vector<std::pair<int, QByteArray>>& 
   env.insert("QT_FORCE_STDERR_LOGGING", "1");
   env.insert("QT_ASSUME_STDERR_HAS_CONSOLE", "1");
 
-  const auto ports = score::test::app::control_ports::pick();
-  REQUIRE(ports);
-  ports.apply(env);
-
   Run r;
-
-  QProcess p;
-  p.setProcessEnvironment(env);
-  p.setProcessChannelMode(QProcess::MergedChannels);
-  p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js});
-
-  auto pump = [&](int ms) {
-    QElapsedTimer t;
-    t.start();
-    do
-    {
-      p.waitForReadyRead(50);
-      r.log += QString::fromUtf8(p.readAll());
-    } while(t.elapsed() < ms && p.state() == QProcess::Running);
-  };
-
-  if(p.waitForStarted(30000))
-  {
-    QElapsedTimer boot;
-    boot.start();
-    while(boot.elapsed() < 90000 && p.state() == QProcess::Running
-          && !r.log.contains("GEO-READY"))
-      pump(100);
-    r.sawReady = r.log.contains("GEO-READY");
-
-    if(r.sawReady)
-    {
-      QElapsedTimer t0;
-      t0.start();
-      for(const auto& [at_ms, code] : phases)
-      {
-        while(t0.elapsed() < at_ms && p.state() == QProcess::Running)
-          pump(50);
-        ports.send("/script", code);
-      }
-    }
-
-    if(!p.waitForFinished(120000))
-    {
-      p.kill();
-      p.waitForFinished(5000);
-    }
-  }
-  r.log += QString::fromUtf8(p.readAll());
-  r.crashed
-      = p.exitStatus() != QProcess::NormalExit || p.state() != QProcess::NotRunning;
-  r.exitCode = p.exitCode();
+  score::test::app::session p;
+  REQUIRE(p.start(appBinary(), {"--no-gui", "--no-restore", "--script", js}, env));
+  p.wait_for("GEO-READY");
+  r.sawReady = p.log().contains("GEO-READY");
+  if(r.sawReady)
+    drive(p);
+  r.crashed = !p.finish();
+  r.log = QString::fromUtf8(p.log());
+  r.exitCode = p.exit_code();
   return r;
 }
 
@@ -413,8 +370,8 @@ QString writeScript(const QTemporaryDir& dir, const QString& name, const QString
 //! got. MovingPattern::read() only calls top-left a match, by design, and when
 //! the picture is flipped returns the top-left reading whose frame index was
 //! decoded from the wrong row -- so the index cannot be recovered from it. detail::readAt is the same comparison,
-//! per orientation, which is what this needs. See the header for why this path
-//! is not allowed to assume the orientation.
+//! per orientation, which is what this needs: an upside-down picture is then
+//! named as such, and not as sixteen wrong blocks.
 struct GeoReading
 {
   MovingPattern::Reading r;
@@ -519,6 +476,19 @@ TEST_CASE(
   if(qEnvironmentVariableIsSet("SCORE_TESTS_SOFTWARE_GL"))
     SKIP("the geometry leg cannot keep the decoder's rate on software OpenGL");
 
+#if defined(__linux__)
+  // Both backends users pick from: they disagree on where a framebuffer starts.
+  static const bool chosen = qEnvironmentVariableIsSet("SCORE_TEST_API");
+  const char* api = chosen ? "" : GENERATE("opengl", "vulkan");
+  if(!chosen)
+    qputenv("SCORE_TEST_API", api);
+  const auto restore = qScopeGuard([] {
+    if(!chosen)
+      qunsetenv("SCORE_TEST_API");
+  });
+  CAPTURE(api);
+#endif
+
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
   if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_ARTIFACTS"))
@@ -613,14 +583,24 @@ TEST_CASE(
   src += "Score.play();\n";
   src += "console.log(\"GEO-READY\");\n";
 
-  std::vector<std::pair<int, QByteArray>> phases;
-  for(int i = 0; i < kGrabs; i++)
-    phases.emplace_back(
-        kFirstSnapMs + i * kSnapPeriodMs,
-        QByteArray{"snap("} + QByteArray::number(i) + ")");
-  phases.emplace_back(kFirstSnapMs + kGrabs * kSnapPeriodMs + 500, "finish()");
-
-  const auto r = runPhased(writeScript(dir, "video-on-geometry.js", src), phases);
+  const auto r = runPhased(
+      writeScript(dir, "video-on-geometry.js", src), [&](score::test::app::session& p) {
+        // Both windows show a picture before the first snap; the snaps are then
+        // kSnapPeriodMs apart, for the decoder to advance between them.
+        using namespace score::test::app;
+        const QString scratch = dir.filePath("settle.png");
+        const auto any = [](const QImage&, const QImage&) { return true; };
+        p.wait_for_picture("WinRef", scratch, has_content, any, nullptr, 8000);
+        p.wait_for_picture("WinGeo", scratch, has_content, any, nullptr, 8000);
+        for(int i = 0; i < kGrabs; i++)
+        {
+          QElapsedTimer t;
+          t.start();
+          p.run("snap(" + QByteArray::number(i) + ")");
+          p.wait_until([&] { return t.elapsed() >= kSnapPeriodMs; });
+        }
+        p.send("/script", "finish()");
+      });
   INFO(r.log.toStdString());
 
   // A process factory that is not in this build is an environment fact, not a
@@ -629,6 +609,11 @@ TEST_CASE(
   if(r.exitCode == kSkipExit || r.log.contains("GEO-SKIP:"))
     SKIP("a required process factory is not in this build: "
          << r.log.right(400).toStdString());
+
+#if defined(__linux__)
+  if(qstrcmp(api, "vulkan") == 0 && !r.log.contains("RHI device: backend=Vulkan"))
+    SKIP("no Vulkan device on this machine");
+#endif
 
   REQUIRE(r.sawReady);
   CHECK_FALSE(r.crashed);
@@ -696,7 +681,7 @@ TEST_CASE(
   INFO(detail.toStdString());
 
   // Leading flat grabs are the readback before the first buffer arrives, not a
-  // defect. Two are tolerated; the run is 900 ms in
+  // defect. Two are tolerated; both windows had a picture
   // before the first snap, so more than that means the graph was slow to build
   // and the remaining evidence is thin.
   std::size_t first = 0;
@@ -740,9 +725,6 @@ TEST_CASE(
     // defect even if each frame is individually exact.
     REQUIRE(g.orientation == orientation);
   }
-  // Not a REQUIRE: which orientation this backend yields through the
-  // raw-raster path is unverified here (see the header). A bottom-left run is
-  // still exact, and this is the line that records it.
   CHECK(orientation == MovingPattern::Orientation::TopLeft);
 
   // -- 3. The index on the geometry advances 1:1 with the decoder: for every

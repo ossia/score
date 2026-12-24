@@ -13,6 +13,7 @@
 #include <Gfx/Graph/SceneEmitters.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
+#include <Gfx/Graph/SceneShadowLight.hpp>
 #include <Gfx/Graph/SceneTlasRequest.hpp>
 #include <Gfx/Graph/TextureLoader.hpp>
 
@@ -620,6 +621,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // Both camera buffers hold m_cachedCameras: nothing to upload until a
   // camera changes.
   bool m_camerasSettled{};
+  // Bytes of both buffers that may be other than zero.
+  int64_t m_camerasWritten{};
 
   // One-frame history for motion-vector reprojection, bound as `camera_prev`.
   // Seeded to the current camera on the first frame. Filled from
@@ -670,6 +673,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // afterwards drains the pending writes into the resource-update batch.
   // Static + StorageBuffer because QRhi forbids Dynamic + StorageBuffer.
   QRhiBuffer* m_worldTransformsPrevBuffer{};
+  // The two buffers were created in this frame: there is no frame N-1.
+  bool m_worldTransformsNew{false};
 
   // Per-slot world-transform writes deferred from update() to
   // runInitialPasses so that the prev-snapshot copy captures frame
@@ -1979,11 +1984,18 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(deferred.overBudget > 0 && deferred.pending == 0 && !m_warnedRtMemoryBudget)
     {
       m_warnedRtMemoryBudget = true;
+      const auto mib = [](uint64_t bytes) { return bytes >> 20; };
       qWarning() << "Scene Preprocessor:" << deferred.overBudget
                  << "draws are left out of the scene's acceleration structure: the "
-                    "memory budget of the bottom-level structures is spent "
-                    "(RtSceneBudget::memoryBytes). No ray meets them, and those "
-                    "that emit light are left out of the emitter tables too: they "
+                    "memory budget of the bottom-level structures is spent. The limit "
+                    "is" << mib(cache.memoryLimit()) << "MiB for all the outputs; they take"
+                 << mib(RtSceneMemoryShare::total()) << "MiB, of which this one"
+                 << mib(cache.memoryBytes())
+                 << (cache.heapFull()
+                         ? "MiB; the graphics memory is nearly full, a tenth of it is "
+                           "kept free. No ray meets them, and those that"
+                         : "MiB. No ray meets them, and those that")
+                 << "emit light are left out of the emitter tables too: they "
                     "do not light the scene until they fit";
     }
 
@@ -6637,17 +6649,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // That table is the ONLY thing a live texture-handle reroute changes.
   // computeMaterialsFingerprint below is keyed on material stable_id, which is
   // deliberately preserved across such a swap (a MaterialOverride clone
-  // inherits it), so sameMaterialsContent stays true and rebuildChannel takes
+  // inherits it), so sameMaterialTextures stays true and rebuildChannel takes
   // its fast path: no bucket array is reallocated, hence no channelReallocated
   // and no auxBuffersChanged. Yet the table drives two pieces of state the
   // consumer must re-read:
   //   - the "<channel>Dyn<slot>" auxiliary_textures appendTextureAuxes emits
   //     into the geometry, which name dynamicTextures[slot] by pointer and are
   //     only refreshed when rebuildMDI republishes m_outputSpec.meshes;
-  //   - MaterialGPU::textureRefs[ch] = tex_ref_dynamic(slot), which only
-  //     reaches the arena through the gated updateSlot pass below.
-  // Both therefore need a term of their own — see the two use sites in
-  // update(). Cost is bounded by ChannelCount * kMaxDynamicSlots (5 * 4), so
+  //   - MaterialGPU::textureRefs[ch] = tex_ref_dynamic(slot), which reaches the
+  //     arena through the updateSlot pass of the full update only.
+  // updateLightweight() and meshesUnchanged therefore look at it. Cost is bounded by ChannelCount * kMaxDynamicSlots (5 * 4), so
   // ~25 hash_combine per frame regardless of scene size.
   //
   // Keyed on globalResourceId, not the raw pointer, for the same
@@ -6671,37 +6682,63 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     return fp;
   }
 
-  // Build a content fingerprint of the current materials list — keyed on
-  // material_component::stable_id rather than the raw pointer. Stable
-  // across producer rebuilds (the producer re-emits a fresh shared_ptr
-  // with the same id) AND across merge_scenes contributor reshuffles.
-  // Falls back to the pointer bits when stable_id is zero so un-stamped
-  // legacy producers still work (just with less-stable semantics).
-  void computeMaterialsFingerprint(std::vector<uint64_t>& out) const
+  // What the texture pool has to be laid out again for, of one material: which
+  // material it is and which images it uses. The stable_id outlives the
+  // material_component of a producer that publishes it again, and a merge of
+  // the scenes in another order; the pointer stands in for a producer that
+  // sets none. The images are named on their own, since a material can be
+  // given another one under the same stable_id, even in the same object: a
+  // MaterialOverride has its source's image back once the live texture that
+  // replaced it is disconnected.
+  //
+  // The other values of a material are not in here. Its bytes are compared
+  // with those in its arena slot (GpuResourceRegistry::updateSlot).
+  static void pushMaterialFingerprint(
+      std::vector<uint64_t>& out, const ossia::material_component* m)
+  {
+    if(!m)
+    {
+      out.push_back(0);
+      return;
+    }
+    uint64_t images = 0;
+    const auto add = [&](const ossia::texture_ref& ref) {
+      ossia::hash_combine(images, (uint64_t)(uintptr_t)ref.source.get());
+    };
+    for(int i = 0; i < ChannelCount; ++i)
+      add(*channelRef(static_cast<MaterialChannel>(i), *m));
+    for(const auto& slot : kExtTextureSlots)
+      add(slot.accessor(*m));
+    // The base colour is uploaded another way when its alpha is coverage.
+    ossia::hash_combine(images, uint64_t(m->alpha != ossia::alpha_mode::opaque_));
+
+    out.push_back(m->stable_id != 0 ? m->stable_id : reinterpret_cast<uint64_t>(m));
+    out.push_back(images);
+  }
+
+  // The same for every material of the scene, and for those of the instance
+  // group prototypes, which the scene's list need not hold.
+  void computeMaterialsFingerprint(
+      std::vector<uint64_t>& out, const FlatScene& fs) const
   {
     out.clear();
-    if(!this->scene.state || !this->scene.state->materials)
-      return;
-    const auto& mats = *this->scene.state->materials;
-    out.reserve(mats.size());
-    for(const auto& m : mats)
+    if(this->scene.state && this->scene.state->materials)
     {
-      if(!m)
-      {
-        out.push_back(0);
-        continue;
-      }
-      out.push_back(
-          m->stable_id != 0
-              ? m->stable_id
-              : reinterpret_cast<uint64_t>(m.get()));
+      const auto& mats = *this->scene.state->materials;
+      out.reserve(2 * mats.size());
+      for(const auto& m : mats)
+        pushMaterialFingerprint(out, m.get());
     }
+    for(const auto& inst_draw : fs.instances)
+      if(const auto* inst = inst_draw.instance.get(); inst && inst->prototype)
+        for(const auto& prim : inst->prototype->primitives)
+          pushMaterialFingerprint(out, prim.material.get());
   }
 
   // (Re)allocate a material-texture channel's array, deduping by
   // texture_source pointer so N materials sharing one image upload one layer.
   // Patches fs.materials[i].textureRefs[ch] with the packed layer ref.
-  // `sameMaterialsContent` is the once-per-update() comparison of `fp` against
+  // `sameMaterialTextures` is the once-per-update() comparison of `fp` against
   // m_cachedMaterialsFingerprint, passed in so the per-channel calls do not
   // each re-walk the list. Returns true if the QRhiTexture* was reallocated,
   // which the caller uses to trigger downstream SRB rebinds.
@@ -6761,6 +6798,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     std::shared_ptr<const ossia::texture_source> keep;
     // Alpha is coverage: colour-bleed before upload (bleedTransparentColor).
     bool coverage{};
+    // Colourspace of the channel, for the sources that have no bucket yet (-1).
+    QRhiTexture::Flags flags{};
   };
   using LayerMap = ossia::flat_map<const ossia::texture_source*, int>;
 
@@ -6777,7 +6816,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   void registerChannelRefs(
       MaterialChannel ch, RenderList& renderer, FlatScene& fs,
       const std::vector<LayerMap>& previous,
-      std::vector<PendingLayer>& pendingUploads)
+      std::vector<PendingLayer>& pendingUploads,
+      ossia::flat_set<const ossia::texture_source*>& unplaced)
   {
     if(!m_registry)
       return;
@@ -6846,6 +6886,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         for(const auto& b : channel.buckets)
           if(b.layerMap.find(s) != b.layerMap.end())
             return;
+        if(unplaced.contains(s))
+          return;
 
         // Still in the pool from before this rebuild, in a bucket of this
         // channel's colourspace: keep its layer, no decode, no upload.
@@ -6891,64 +6933,24 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // Route to a bucket keyed on (format, size, colourspace). The sampler
         // is not part of the key: every bucket is sampled through the same
         // repeat, trilinear sampler, and a texture's own wrap mode travels in
-        // scene_material_wrap for the shader to apply.
-        auto [b_idx, b_ptr] = channel.findOrCreateBucket(
-            QRhiTexture::RGBA8, img.size(), channelFlags(ch));
-        if(b_idx < 0)
+        // scene_material_wrap for the shader to apply. A size that has no
+        // bucket waits for placeNewSizes, which knows those of all channels.
+        const auto flags = channelFlags(ch);
+        for(std::size_t bi = 0; bi < channel.buckets.size(); ++bi)
         {
-          // Out of buckets: resample into the closest bucket that agrees on
-          // format and colourspace -- the smallest one at least as large, else
-          // the largest -- rather than drop the texture. A small constant
-          // texture survives this exactly.
-          const auto flags = channelFlags(ch);
-          const auto area = [](QSize sz) { return qint64(sz.width()) * sz.height(); };
-          for(std::size_t i = 0; i < channel.buckets.size(); ++i)
+          auto& b = channel.buckets[bi];
+          if(b.format == QRhiTexture::RGBA8 && b.pixelSize == img.size()
+             && b.flags == flags)
           {
-            auto& cand = channel.buckets[i];
-            if(cand.format != QRhiTexture::RGBA8 || cand.flags != flags)
-              continue;
-            const bool fits = cand.pixelSize.width() >= img.width()
-                              && cand.pixelSize.height() >= img.height();
-            if(!b_ptr)
-            {
-              b_idx = (int)i;
-              b_ptr = &cand;
-              continue;
-            }
-            const bool bestFits = b_ptr->pixelSize.width() >= img.width()
-                                  && b_ptr->pixelSize.height() >= img.height();
-            if(fits != bestFits ? fits
-                                : (fits ? area(cand.pixelSize) < area(b_ptr->pixelSize)
-                                        : area(cand.pixelSize) > area(b_ptr->pixelSize)))
-            {
-              b_idx = (int)i;
-              b_ptr = &cand;
-            }
-          }
-          if(!b_ptr)
-          {
-            qWarning().noquote()
-                << "ScenePreprocessor: shared texture pool"
-                << "hit bucket cap ("
-                << GpuResourceRegistry::kMaxBuckets
-                << ") and no bucket shares this texture's format and"
-                   " colourspace; texture_source skipped -- shader will see"
-                   " tex_ref_none.";
+            b.layerMap[s] = -1;
+            pendingUploads.push_back(
+                {(int)bi, -1, std::move(img), s, tref.source, coverage, flags});
             return;
           }
-          qWarning().noquote()
-              << "ScenePreprocessor: shared texture pool hit bucket cap ("
-              << GpuResourceRegistry::kMaxBuckets << "); resampling a"
-              << img.width() << "x" << img.height() << "texture into bucket"
-              << b_idx << "(" << b_ptr->pixelSize.width() << "x"
-              << b_ptr->pixelSize.height() << ").";
-          img = img.scaled(
-              b_ptr->pixelSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         }
-
-        b_ptr->layerMap[s] = -1;
+        unplaced.insert(s);
         pendingUploads.push_back(
-            {b_idx, -1, std::move(img), s, tref.source, coverage});
+            {-1, -1, std::move(img), s, tref.source, coverage, flags});
       };
 
       const auto register_material_refs
@@ -6980,6 +6982,104 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
     }
 
+  }
+
+  //! Give a bucket to the sources whose size had none: a new one while there are
+  //! some left, else the closest of their colourspace, resampled. When there are
+  //! not enough for every new size, each colourspace gets a share of them: the
+  //! base colours, which come first, would otherwise take them all and leave
+  //! nowhere to put the normal and metal-rough textures.
+  static void placeNewSizes(
+      GpuResourceRegistry::TextureChannelState& pool,
+      std::vector<PendingLayer>& pendingUploads)
+  {
+    constexpr auto format = QRhiTexture::RGBA8;
+    constexpr int cap = GpuResourceRegistry::kMaxBuckets;
+    const auto space
+        = [](QRhiTexture::Flags f) { return f.testFlag(QRhiTexture::sRGB) ? 0 : 1; };
+
+    std::vector<QSize> sizes[2];
+    for(const auto& pu : pendingUploads)
+      if(pu.bucket_idx < 0)
+        if(auto& of = sizes[space(pu.flags)]; !ossia::contains(of, pu.image.size()))
+          of.push_back(pu.image.size());
+
+    const int left = std::max(0, cap - (int)pool.buckets.size());
+    const int want[2] = {(int)sizes[0].size(), (int)sizes[1].size()};
+    int share[2];
+    share[1] = std::min(want[1], left / 2);
+    share[0] = std::min(want[0], left - share[1]);
+    share[1] = std::min(want[1], left - share[0]);
+    // The last one goes to the colourspace that has none.
+    if(left == 1 && want[0] > 0 && want[1] > 0)
+    {
+      const bool haveColour = std::any_of(
+          pool.buckets.begin(), pool.buckets.end(),
+          [&](const auto& b) { return space(b.flags) == 0; });
+      share[0] = haveColour ? 0 : 1;
+      share[1] = haveColour ? 1 : 0;
+    }
+    for(int i = 0; i < 2; ++i)
+      sizes[i].resize(share[i]);
+
+    // Every new bucket first, so that what is resampled can go to any of them.
+    for(const auto& pu : pendingUploads)
+      if(pu.bucket_idx < 0
+         && ossia::contains(sizes[space(pu.flags)], pu.image.size()))
+        pool.findOrCreateBucket(format, pu.image.size(), pu.flags);
+
+    // The smallest bucket at least as large, else the largest.
+    const auto closest = [&](QSize sz, QRhiTexture::Flags flags) {
+      const auto area = [](QSize s) { return qint64(s.width()) * s.height(); };
+      const auto holds = [sz](QSize s) {
+        return s.width() >= sz.width() && s.height() >= sz.height();
+      };
+      int best = -1;
+      for(std::size_t i = 0; i < pool.buckets.size(); ++i)
+      {
+        const auto& cand = pool.buckets[i];
+        if(cand.format != format || cand.flags != flags)
+          continue;
+        const QSize a = cand.pixelSize;
+        const QSize b = best < 0 ? QSize{} : pool.buckets[best].pixelSize;
+        const bool fits = holds(a), bestFits = best >= 0 && holds(b);
+        if(best < 0 || (fits != bestFits ? fits : (fits ? area(a) < area(b) : area(a) > area(b))))
+          best = (int)i;
+      }
+      return best;
+    };
+
+    int resampled = 0, skipped = 0;
+    for(auto& pu : pendingUploads)
+    {
+      if(pu.bucket_idx >= 0)
+        continue;
+      // The one of its own size if there is one. A small constant texture
+      // survives this exactly.
+      const int bi = closest(pu.image.size(), pu.flags);
+      if(bi < 0)
+      {
+        ++skipped;
+        continue;
+      }
+      auto& b = pool.buckets[bi];
+      if(pu.image.size() != b.pixelSize)
+      {
+        ++resampled;
+        pu.image = pu.image.scaled(
+            b.pixelSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+      }
+      b.layerMap[pu.source] = -1;
+      pu.bucket_idx = bi;
+    }
+    std::erase_if(pendingUploads, [](const auto& pu) { return pu.bucket_idx < 0; });
+
+    if(resampled > 0 || skipped > 0)
+      qWarning().noquote()
+          << "ScenePreprocessor: textures of too many sizes:" << resampled
+          << "resampled into an array of another size and" << skipped
+          << "skipped, their materials are drawn without them. There are at most"
+          << cap << "arrays, of one size and colourspace each.";
   }
 
   //! Record the sources this preprocessor's scene maps (the layerMaps hold
@@ -7613,6 +7713,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       m_camerasPrevBuffer->setName("ScenePreprocessor::cameras_prev");
       m_camerasPrevBuffer->create();
       m_camerasCap = wantCap;
+      m_camerasWritten = wantCap;
       m_cachedCameras.clear();
       // Force the upload below to actually run after realloc — the
       // freshly created buffers contain garbage and must be filled.
@@ -7660,6 +7761,20 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         m_camerasPrevBuffer, 0, (quint32)prevBytes, m_cachedCameras.data());
 
     res.updateDynamicBuffer(m_camerasBuffer, 0, (quint32)bytes, fresh.data());
+
+    // Shaders declare a fixed count of cameras (16 in the block libisf gives a
+    // raw raster) and a cube preset reads six of them whatever the scene has.
+    // The ones it does not have are zeros, with which nothing is drawn, and not
+    // what the memory held or a camera that went away.
+    if(m_camerasWritten > bytes)
+    {
+      const QByteArray zeros(m_camerasWritten - bytes, char(0));
+      res.updateDynamicBuffer(
+          m_camerasBuffer, (quint32)bytes, (quint32)zeros.size(), zeros.constData());
+      res.updateDynamicBuffer(
+          m_camerasPrevBuffer, (quint32)bytes, (quint32)zeros.size(), zeros.constData());
+    }
+    m_camerasWritten = bytes;
     m_cachedCameras = std::move(fresh);
     m_lastCameraUploadFrame = renderer.frame;
 
@@ -7778,51 +7893,29 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                   : 0.f;
       }
       // The light the cascades belong to, as recorded by Shadow Cascade
-      // Setup. When its input had no directional light with a RawLight
-      // slot, they go to the first directional light with Cast shadow on;
-      // a loader light (glTF, FBX) has the slot this preprocessor gave it.
+      // Setup. A light without a RawLight slot of its own there, a loader
+      // light (glTF, FBX), is found again by the rule of the setup and has
+      // the slot this preprocessor gave it.
       if(m_registry
          && m_registry->isLiveIn(src.light_slot, GpuResourceRegistry::Arena::RawLight))
       {
         sh.light_slot = src.light_slot.internal_index;
       }
-      else if(m_registry && sh.cascade_count > 0 && this->scene.state->roots)
+      else if(m_registry && sh.cascade_count > 0)
       {
-        auto find = [&](auto& self, const ossia::scene_node& n) -> bool {
-          if(!n.children)
-            return false;
-          for(const auto& p : *n.children)
+        if(const auto* light = sceneShadowLight(*this->scene.state).light)
+        {
+          if(m_registry->isLiveIn(
+                 light->raw_slot, GpuResourceRegistry::Arena::RawLight))
           {
-            if(auto* lc = ossia::get_if<ossia::light_component_ptr>(&p))
-            {
-              if(*lc && (*lc)->type == ossia::light_type::directional
-                 && (*lc)->shadow.enabled)
-              {
-                if(m_registry->isLiveIn(
-                       (*lc)->raw_slot, GpuResourceRegistry::Arena::RawLight))
-                {
-                  sh.light_slot = (*lc)->raw_slot.internal_index;
-                  return true;
-                }
-                auto it = m_loaderLightSlots.find(lc->get());
-                if(it != m_loaderLightSlots.end() && it->second.light.valid())
-                {
-                  sh.light_slot = it->second.light.slot_index;
-                  return true;
-                }
-              }
-            }
-            else if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&p))
-            {
-              if(*sub && self(self, **sub))
-                return true;
-            }
+            sh.light_slot = light->raw_slot.internal_index;
           }
-          return false;
-        };
-        for(const auto& r : *this->scene.state->roots)
-          if(r && find(find, *r))
-            break;
+          else if(auto it = m_loaderLightSlots.find(light);
+                  it != m_loaderLightSlots.end() && it->second.light.valid())
+          {
+            sh.light_slot = it->second.light.slot_index;
+          }
+        }
       }
     }
     if(!m_shadowCascadesSeeded
@@ -8136,9 +8229,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // cheap cache hit for scenes that don't change. When a material
       // disappears (removed from scene_state.materials), its slot is
       // reclaimed by the garbage-collection pass below.
-      // A newly seen material has an empty slot even when it carries the
-      // stable_id of one it replaces (the same file parsed again): the
-      // materials then count as changed.
+      // A newly seen material may carry the stable_id of one it replaces (the
+      // same file parsed again): its images are registered all the same.
       bool loaderSlotsAdded = false;
       if(this->scene.state && m_registry)
       {
@@ -8157,10 +8249,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           // slot contents every frame. Skip.
           if(m_registry->isLive(mat->raw_slot))
             return;
-          // Loader material: allocate a slot on first sight, upload
-          // packed MaterialGPU bytes. No per-frame re-upload: loader
-          // materials are immutable between file-loads, so the slot
-          // bytes we wrote on first sight are still valid.
+          // Loader material: allocate a slot on first sight.
           auto [it, inserted]
               = m_loaderMaterialSlots.emplace(mat, GpuResourceRegistry::Slot{});
           if(inserted)
@@ -8270,33 +8359,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // The materials list is fingerprinted once and the equality result passed
       // to each channel.
       std::vector<uint64_t> fingerprint;
-      computeMaterialsFingerprint(fingerprint);
-      // Append prototype-material identity into the fingerprint so a
-      // prototype-only change (model swap, variant select) re-triggers
-      // the channel rebuild + upload below.
-      for(const auto& inst_draw : fs.instances)
-      {
-        const auto* inst = inst_draw.instance.get();
-        if(!inst || !inst->prototype)
-          continue;
-        for(const auto& prim : inst->prototype->primitives)
-        {
-          const auto* mat = prim.material.get();
-          fingerprint.push_back(
-              mat
-                  ? (mat->stable_id != 0
-                         ? mat->stable_id
-                         : reinterpret_cast<uint64_t>(mat))
-                  : 0u);
-        }
-      }
-      const bool sameMaterialsContent
+      computeMaterialsFingerprint(fingerprint, fs);
+      const bool sameMaterialTextures
           = (fingerprint == m_cachedMaterialsFingerprint) && !loaderSlotsAdded;
 
       bool channelReallocated = false;
       if(m_registry)
       {
-        // Dynamic slots refresh every frame whatever sameMaterialsContent
+        // Dynamic slots refresh every frame whatever sameMaterialTextures
         // says: a runtime handle can swap without the outer material pointer
         // changing.
         m_claimedDynamicSlots = 0;
@@ -8307,7 +8377,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // One pool for every channel, so registration is a single pass over
         // all five before anything is allocated -- see registerChannelRefs.
         auto& pool = m_registry->texturePool();
-        if(!sameMaterialsContent || !pool.primaryArray())
+        if(!sameMaterialTextures || !pool.primaryArray())
         {
           std::vector<LayerMap> previous;
           previous.reserve(pool.buckets.size());
@@ -8319,10 +8389,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
           std::vector<PendingLayer> pendingUploads;
           pendingUploads.reserve(16);
+          ossia::flat_set<const ossia::texture_source*> unplaced;
           for(int i = 0; i < ChannelCount; ++i)
             registerChannelRefs(
                 static_cast<MaterialChannel>(i), renderer, fs, previous,
-                pendingUploads);
+                pendingUploads, unplaced);
+          placeNewSizes(pool, pendingUploads);
           keepClaimedLayers(pool, previous);
           assignNewLayers(pool, pendingUploads);
 
@@ -8338,7 +8410,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         for(int i = 0; i < ChannelCount; ++i)
           patchMaterialRefsFromCache(static_cast<MaterialChannel>(i), fs);
       }
-      if(!sameMaterialsContent)
+      if(!sameMaterialTextures)
         m_cachedMaterialsFingerprint = std::move(fingerprint);
 
       // The rebuildChannel loop above ran rebuildDynamicSlots for every
@@ -8358,15 +8430,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // (PBRMesh, MaterialOverride-if-migrated, CSF mesh producers) keep
       // their own slot fresh in their update() hooks — we skip those.
       //
-      // Uploads happen only when the materials content actually changed
-      // (sameMaterialsContent==false) OR when a channel reallocated and
-      // shifted layer indices OR when the dynamic-slot table moved, which
-      // renumbers tex_ref_dynamic(slot) without touching either of the other
-      // two. Steady-state frames with an unchanged scene touch zero bytes
-      // here.
-      if(m_registry && this->scene.state
-         && (!sameMaterialsContent || channelReallocated
-             || dynamicSlotsChanged))
+      // Every material is offered to its slot, whatever made the scene
+      // change: a producer may give one other values under the same stable_id
+      // and in the same object, as MaterialOverride does with the clone it
+      // keeps. updateSlot() uploads those whose bytes are not the ones it
+      // holds. A scene at rest does not come here.
+      if(m_registry && this->scene.state)
       {
         const std::vector<ossia::material_component_ptr> empty_mats;
         const auto& mats = this->scene.state->materials
@@ -8393,10 +8462,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // rebuildChannel walk, which also visits prototype materials, so
         // dedup with channel buckets is preserved.
         ossia::hash_set<const ossia::material_component*> uploaded;
-        uploaded.reserve(mats.size() + fs.instances.size());
-        for(const auto& mp : mats)
-          if(mp)
-            uploaded.insert(mp.get());
+        if(!fs.instances.empty())
+        {
+          uploaded.reserve(mats.size() + fs.instances.size());
+          for(const auto& mp : mats)
+            if(mp)
+              uploaded.insert(mp.get());
+        }
         for(const auto& inst_draw : fs.instances)
         {
           const auto* inst = inst_draw.instance.get();
@@ -8733,6 +8805,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           RhiClearBuffer::clearBuffer(
               rhi, res, m_worldTransformsPrevBuffer, 0, (quint32)want_bytes);
           m_worldTransformsCap = want_bytes;
+          m_worldTransformsNew = true;
         }
         // Sparse upload: one small write per scene_transform. Typical
         // scene has 1-50 transforms, so this is cheaper than packing
@@ -9731,12 +9804,23 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
        && m_worldTransformsCap > 0
        && m_lastSnapshotFrame != renderer.frame)
     {
-      commands.beginExternal();
-      copyBuffer(
-          *renderer.state.rhi, commands,
-          m_worldTransformsBuffer, m_worldTransformsPrevBuffer,
-          (int)m_worldTransformsCap);
-      commands.endExternal();
+      //
+      // Not in the frame that created the buffers: prev keeps its zeros, by
+      // which a shader sees that the transform was not there a frame ago. On
+      // Vulkan the copy would put this frame's matrices there: QRhi stages the
+      // uploads of a static buffer in one memory per frame, so the zero-fill
+      // of `current` recorded before the copy already reads the matrices
+      // written over it below.
+      if(!m_worldTransformsNew)
+      {
+        commands.beginExternal();
+        copyBuffer(
+            *renderer.state.rhi, commands,
+            m_worldTransformsBuffer, m_worldTransformsPrevBuffer,
+            (int)m_worldTransformsCap);
+        commands.endExternal();
+      }
+      m_worldTransformsNew = false;
 
       // Drain deferred per-slot writes into the next resource batch
       // (`res` — distinct from the batch already submitted in

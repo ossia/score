@@ -8,7 +8,9 @@
 
 #include <score_plugin_gfx_export.h>
 
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -170,8 +172,9 @@ rtCompactionMinBytes(const RtSceneBudget& budget, uint64_t bytesInUse) noexcept
  * one device allocation each. A structure that is built once is compacted a
  * frame or two later (the device says how small it can be, a copy is made
  * into a structure of that size, the first one is retired): its address
- * changes then, and epoch() says so. RtSceneBudget bounds the memory and the
- * triangles built per frame.
+ * changes then, and epoch() says so. RtSceneBudget bounds the memory, one
+ * total for the caches of all the outputs of the process
+ * (RtSceneMemoryShare), and the triangles built per frame.
  *
  * The cache outlives render lists but not the QRhi: it keeps the device it
  * was made for. Objects it lets go of are handed to the retire queue of the
@@ -216,6 +219,13 @@ public:
     uint32_t built{};      //!< bottom levels it queued a full build of
   };
   Deferred deferred() const noexcept { return m_deferred; }
+
+  /// The limit on the bottom levels of the process, for this device.
+  uint64_t memoryLimit() const noexcept;
+  /// What those of this cache take of it.
+  uint64_t memoryBytes() const noexcept { return m_memory.bytes(); }
+  /// Under the limit, the device had too little memory left for a mesh.
+  bool heapFull() const noexcept { return m_heapFullAt.has_value(); }
 
   /// Something is left to do in a frame where the scene did not change: a
   /// build that was put off, a compaction in flight, room that appeared for
@@ -321,6 +331,7 @@ private:
   void compact(const RtFrameCommands& cmd, int64_t frame, const RtSceneBudget& budget);
   void retryCompaction(Entry& e) noexcept;
   void roomAppeared() noexcept;
+  bool underMemoryPressure() const noexcept;
   void setRefused(Entry& e) noexcept;
   void clearRefused(Entry& e) noexcept;
 
@@ -335,11 +346,18 @@ private:
   RtShrinkWindow m_stagingWindow;
 
   std::shared_ptr<RtAsPool> m_pool;
-  uint64_t m_bytes{0}; // storage of the structures of m_entries
+  RtSceneMemoryShare m_memory; // storage of the structures of m_entries
+  // RtSceneBudget::memoryBytes when it is not set: what the device allows.
+  uint64_t m_deviceLimit{kRtSceneMemoryMin};
+  // The driver had too little memory left for a mesh, at that time: there is
+  // no telling when it has more, the refused meshes are tried again now and
+  // then.
+  std::optional<std::chrono::steady_clock::time_point> m_heapFullAt;
 
   // Moves whenever there is more room under the memory budget than before:
-  // m_bytes went down (a structure dropped, or replaced by its compacted
-  // copy), or the budget went up.
+  // the bottom levels of the process take less (a structure dropped, or
+  // replaced by its compacted copy, here or in another output), or the
+  // budget went up.
   uint64_t m_roomSerial{0};
   // The entries the memory budget refused, and those among them that were
   // refused before m_roomSerial last moved: not tried again yet.

@@ -1,8 +1,8 @@
 // Culling and gl_FrontFacing of an ISF-mode shader follow OpenGL on every
 // backend.
 //
-// An ISF vertex stage works in OpenGL's clip space and the generated entry
-// point maps it to the backend's: clipSpaceCorrMatrix everywhere, plus a Y
+// An ISF vertex stage works in OpenGL's clip space and isf_vertShaderFinish
+// maps it to the backend's: clipSpaceCorrMatrix everywhere, plus a Y
 // negation on D3D and Metal. That negation reverses window-space winding, so
 // the pipeline swaps its FrontFace there; the swap also decides gl_FrontFacing,
 // which is why it applies under CULL_MODE none as well.
@@ -11,11 +11,10 @@
 // pipeline's FrontFace is CW unless PIPELINE_STATE FRONT_FACE says otherwise,
 // so OpenGL reports the quad as back, or as front under FRONT_FACE ccw. Each
 // probe paints green where gl_FrontFacing holds and red elsewhere over the
-// black clear, with the default vertex stage, a
-// vertex shader that scales the quad (the user main wrapped by the entry
-// point), and one that mirrors it in X (reversing its winding, with and
-// without the trailing isf_vertShaderFinish call). CULL_MODE back must then
-// keep exactly the quads OpenGL calls front and CULL_MODE front the others.
+// black clear, with the default vertex stage, a vertex shader that scales the
+// quad, and one that mirrors it in X (reversing its winding). CULL_MODE back
+// must then keep exactly the quads OpenGL calls front and CULL_MODE front the
+// others.
 #include <score_test/Gfx.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -54,13 +53,6 @@ constexpr Vertex kVertices[] = {
   isf_vertShaderInit();
   gl_Position.x = -gl_Position.x;
   isf_vertShaderFinish();
-}
-)",
-     true},
-    {"mirrored-no-finish", R"(void main()
-{
-  isf_vertShaderInit();
-  gl_Position.x = -gl_Position.x;
 }
 )",
      true},

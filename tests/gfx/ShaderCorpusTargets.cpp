@@ -259,6 +259,12 @@ const SharedVertex shared_vertex_pairs[] = {
     {"cube-dir-ndc-cull.fs", "cube-dir-ndc.vs"},
     {"cube-dir-ndc-perface-cull.fs", "cube-dir-ndc-perface.vs"},
     {"rr-aux-count-single.fs", "rr-aux-count.vs"},
+    {"rr-input-persistent-buffer.fs", "rr-aux-persistent-counter.vs"},
+    {"rr-input-persistent-buffer-manual.fs",
+     "rr-aux-persistent-counter-manual.vs"},
+    {"rr-input-persistent-image.fs", "rr-aux-persistent-counter.vs"},
+    {"rr-input-persistent-image-manual.fs",
+     "rr-aux-persistent-counter-manual.vs"},
     {"rr-msaa-edge-samples1.fs", "rr-msaa-edge.vs"},
     {"rr-msaa-edge-samples4.fs", "rr-msaa-edge.vs"},
     {"rr-msaa-samples-uniform-s1.fs", "rr-msaa-samples-uniform.vs"},
@@ -934,7 +940,7 @@ TEST_CASE(
     //     is a regression to explain.
     CHECK(isf.files >= 48);
     CHECK(raw.files >= 24);
-    CHECK(vsa.files == 10);
+    CHECK(vsa.files == 11);
     CHECK(csf.files >= 30);
     CHECK(geo.files == 1);
     CHECK(comp.files >= 24);

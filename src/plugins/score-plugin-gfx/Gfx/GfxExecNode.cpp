@@ -53,23 +53,37 @@ void gfx_exec_node::link_cable_to_inlet(ossia::inlet* inlet, int inlet_i)
   }
 }
 
+void gfx_exec_node::write_controls() noexcept
+{
+  // The last value in the port is the one that gets used
+  const auto brought_by_cable = [this](const ossia::value_port& port) {
+    if(port.get_data().empty())
+      return false;
+    for(ossia::inlet* inlet : this->m_inlets)
+      if(inlet->target<ossia::value_port>() == &port)
+        return !inlet->sources.empty();
+    return false;
+  };
+
+  for(auto& ctl : controls)
+  {
+    if(ctl->changed)
+    {
+      // What a cable brings on the first tick is not replaced by the value that
+      // the control merely starts with: the source may not send it again.
+      if(!ctl->initial || !brought_by_cable(*ctl->port))
+        ctl->port->write_value(ctl->value, 0);
+      ctl->changed = false;
+    }
+    ctl->initial = false;
+  }
+}
+
 void gfx_exec_node::run(
     const ossia::token_request& tk, ossia::exec_state_facade estate) noexcept
 {
   m_last_flicks = tk.date;
-  {
-    // Copy all the UI controls
-    const int n = std::ssize(controls);
-    for(int i = 0; i < n; i++)
-    {
-      auto& ctl = controls[i];
-      if(ctl->changed)
-      {
-        ctl->port->write_value(ctl->value, 0);
-        ctl->changed = false;
-      }
-    }
-  }
+  write_controls();
 
   score::gfx::Message msg = exec_context->allocateMessage(this->m_inlets.size() + 1);
   msg.node_id = id;
@@ -189,6 +203,7 @@ void con_unvalidated::operator()(const ossia::value& val)
     {
       ctrl->value = std::move(v);
       ctrl->changed = true;
+      ctrl->initial = false;
     }
   };
 

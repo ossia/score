@@ -75,6 +75,7 @@ struct NoteLog
 {
   std::unique_ptr<Execution::PortTap> tap;
   QElapsedTimer clock;
+  std::shared_ptr<ossia::execution_state> state;
   //! When the tap was read that showed the note on and off: each happened
   //! at most the gap before, since the read before. The GUI thread reads, and
   //! a busy machine makes the gaps long: the checks use the bounds, not the
@@ -85,12 +86,16 @@ struct NoteLog
     qint64 on{};
     qint64 off{-1};
     qint64 onGap{};
-    qint64 offGap{};
+    //! In what was played: surely on from there, and up to there
+    qint64 playedOn{};
+    qint64 playedOff{-1};
     qint64 earliestOn() const noexcept { return on - onGap; }
   };
   std::vector<Note> notes;
   qint64 lastRead{-1};
-  qint64 lastGap{};
+  //! What was played when the tap was last read, and the time before
+  qint64 lastPlayed{};
+  qint64 previousPlayed{};
   //! Note ons of a pitch already held: a missing note off before them
   int retriggers{};
   //! Note offs of a pitch that was not held
@@ -99,7 +104,14 @@ struct NoteLog
   NoteLog(const Process::Port& port, const Execution::Context& ctx, const QElapsedTimer& c)
       : tap{std::make_unique<Execution::PortTap>(port, ctx)}
       , clock{c}
+      , state{ctx.execState}
   {
+  }
+  //! Milliseconds of audio played: stands still while the audio thread waits
+  //! for the CPU, which makes a note longer on the wall clock
+  qint64 played() const
+  {
+    return state ? state->samples_since_start * 1000 / state->sampleRate : 0;
   }
   bool linked() const { return tap && tap->monitor(); }
   void read()
@@ -110,7 +122,8 @@ struct NoteLog
     const qint64 now = clock.elapsed();
     const qint64 gap = lastRead < 0 ? 0 : now - lastRead;
     lastRead = now;
-    lastGap = gap;
+    previousPlayed = lastPlayed;
+    lastPlayed = played();
     mon->midi.drain([&](const Execution::TapMonitor::Midi& m) {
       if(m.size < 3)
         return;
@@ -125,9 +138,9 @@ struct NoteLog
           {
             retriggers++;
             n.off = now;
-            n.offGap = gap;
+            n.playedOff = previousPlayed;
           }
-        notes.push_back({pitch, now, -1, gap, 0});
+        notes.push_back({pitch, now, -1, gap, played()});
       }
       else if(off)
       {
@@ -136,7 +149,7 @@ struct NoteLog
           if(n.pitch == pitch && n.off < 0)
           {
             n.off = now;
-            n.offGap = gap;
+            n.playedOff = previousPlayed;
             found = true;
           }
         if(!found)
@@ -144,21 +157,15 @@ struct NoteLog
       }
     });
   }
-  //! Notes surely held longer than `ms`, whatever the gaps between the reads;
-  //! those still held at `until`, if given, end there
-  int heldLongerThan(qint64 ms, qint64 until = -1) const
+  //! Notes surely held for more than `ms` of what was played, whatever the gaps
+  //! between the reads. A note still held was so up to the read before the last;
+  //! nothing is played once the transport stops.
+  int heldLongerThan(qint64 ms) const
   {
-    // Still held when the tap was last read: at least until the read before
-    const qint64 heldTo = lastRead - lastGap;
     int r = 0;
     for(auto& n : notes)
-    {
-      qint64 end = n.off < 0 ? heldTo : n.off - n.offGap;
-      if(until >= 0)
-        end = std::min(end, until);
-      if(end - n.on > ms)
+      if((n.off < 0 ? previousPlayed : n.playedOff) - n.playedOn > ms)
         r++;
-    }
     return r;
   }
   //! Notes that may have started in [from, to[
@@ -595,12 +602,8 @@ void recordAndStop(
   // Once the transport stops, nothing runs to carry a note off to a tap:
   // releasing what is held then is checked on the outlets themselves, in
   // MidiNoteReleaseExecTest. Here, what was played up to there.
-  qint64 until = -1;
   if(withTransport)
-  {
     engine.execution().request_stop();
-    until = clock.elapsed();
-  }
   QElapsedTimer t;
   t.start();
   while(!finished && t.elapsed() < 8000)
@@ -627,9 +630,9 @@ void recordAndStop(
                     << (withTransport ? " with the transport" : ""));
   INFO("stopped at " << stoppedAt << " ms, " << takes.size() << " take(s)");
   // Every note that reached the synth or left a process ended in time
-  CHECK(source.heldLongerThan(noteMs + slackMs, until) == 0);
+  CHECK(source.heldLongerThan(noteMs + slackMs) == 0);
   CHECK(source.retriggers == 0);
-  CHECK(synth.heldLongerThan(noteMs + slackMs, until) == 0);
+  CHECK(synth.heldLongerThan(noteMs + slackMs) == 0);
   if(alone)
     CHECK(synth.retriggers == 0);
   // What was placed is heard, and checked

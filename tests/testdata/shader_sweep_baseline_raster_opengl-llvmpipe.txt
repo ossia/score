@@ -33,11 +33,16 @@ prefilter_ggx.frag	blank
 rr-aux-count-single.fs	novertex
 rr-aux-storage-size.fs	blank
 rr-aux-width.fs	blank
+rr-camera-tail.fs	blank
 rr-cube-depth.fs	blank
 rr-depth-array-probe.fs	blank
 rr-depth-input.fs	blank
 rr-frameindex.fs	blank
 rr-input-buffer-count.fs	blank
+rr-input-persistent-buffer-manual.fs	novertex
+rr-input-persistent-buffer.fs	novertex
+rr-input-persistent-image-manual.fs	novertex
+rr-input-persistent-image.fs	novertex
 rr-missing-vertex-input.fs	blank
 rr-msaa-edge-samples1.fs	novertex
 rr-msaa-edge-samples4.fs	novertex
@@ -47,6 +52,7 @@ rr-msaa-samples-uniform.fs	blank
 rr-orient-imgpixel.fs	blank
 rr-orient-imgtexel.fs	blank
 rr-orient-texelfetch.fs	blank
+rr-orient-uv.fs	blank
 rr-perlayer-depth.fs	blank
 rr-perlayer.fs	blank
 rr-polygon-mode-fill.fs	novertex
@@ -85,6 +91,7 @@ syn-rr-chain-mrt.fs	blank
 syn-rrp-image-input.fs	blank
 syn-scene-gpu-color-uv1.fs	blank
 syn-scene-inst-packed.fs	blank
+syn-scene-motion.fs	blank
 syn-scene-pbrmesh-material.fs	blank
 syn-scene-perdraw-solid.fs	blank
 syn-scene-perdraw.fs	blank

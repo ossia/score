@@ -28,9 +28,8 @@ layout(location = 0) out vec2 isf_FragNormCoord;
   // gl_Position to the quad in [-1, 1] with z = 0 and w = 1, and
   // isf_FragNormCoord to the same position in [0, 1]. Whatever the shader then
   // does to gl_Position (a rotation, a projection of its own) is the same math
-  // on every backend: isf_vertShaderApplyClipSpace maps the result to the
-  // backend's clip space once, after the shader's main has returned. The
-  // generated entry point calls it, so a shader never does.
+  // on every backend: isf_vertShaderFinish, which the shader calls last, maps
+  // the result to the backend's clip space.
   static constexpr auto vertexInitFunc = R"_(
 void isf_vertShaderInit()
 {
@@ -41,29 +40,18 @@ void isf_vertShaderInit()
 #endif
 }
 
-// Kept for the ISF vertex shaders that end their main with it; the clip-space
-// mapping is isf_vertShaderApplyClipSpace, run by the entry point.
+// OpenGL clip space to the backend's, so that OpenGL's y = +1 lands on the
+// picture's top row in the row order of RowOrder.hpp: clipSpaceCorrMatrix (Z to
+// [0, 1] on Vulkan, Metal and D3D; Y negated on Vulkan, whose render targets are
+// top row first), then a Y negation on Metal and D3D, whose render targets are
+// bottom row first behind a top-left framebuffer origin. Both are linear in
+// homogeneous coordinates, so they hold for any w.
 void isf_vertShaderFinish()
 {
-}
-
-// OpenGL clip space to the backend's (isf_vertShaderApplyClipSpace), so that
-// OpenGL's y = +1 lands on the picture's top row in the row order of
-// RowOrder.hpp: clipSpaceCorrMatrix (Z to [0, 1] on Vulkan, Metal and D3D; Y
-// negated on Vulkan, whose render targets are top row first), then a Y
-// negation on Metal and D3D, whose render targets are bottom row first behind
-// a top-left framebuffer origin (isf_vertShaderApplyFramebufferY). Both are
-// linear in homogeneous coordinates, so they hold for any w.
-void isf_vertShaderApplyFramebufferY()
-{
+  gl_Position = clipSpaceCorrMatrix * gl_Position;
 #if defined(QSHADER_HLSL) || defined(QSHADER_MSL)
   gl_Position.y = -gl_Position.y;
 #endif
-}
-void isf_vertShaderApplyClipSpace()
-{
-  gl_Position = clipSpaceCorrMatrix * gl_Position;
-  isf_vertShaderApplyFramebufferY();
 }
 )_";
 
@@ -71,30 +59,7 @@ void isf_vertShaderApplyClipSpace()
 void main()
 {
   isf_vertShaderInit();
-  isf_vertShaderApplyClipSpace();
-}
-)_";
-
-  // Entry point around a shader's own vertex main, renamed by
-  // vertexUserMainRename.
-  static constexpr auto vertexUserMainRename = "#define main isf_user_vertex_main\n";
-  static constexpr auto vertexUserMainWrapper = R"_(
-#undef main
-void main()
-{
-  isf_user_vertex_main();
-  isf_vertShaderApplyClipSpace();
-}
-)_";
-
-  // The entry point for a shader that multiplies by clipSpaceCorrMatrix
-  // itself: what is left of isf_vertShaderApplyClipSpace.
-  static constexpr auto vertexUserMainWrapperOwnClipSpace = R"_(
-#undef main
-void main()
-{
-  isf_user_vertex_main();
-  isf_vertShaderApplyFramebufferY();
+  isf_vertShaderFinish();
 }
 )_";
 

@@ -143,6 +143,8 @@ score_add_csf_test(image3d  CsfImage3d.cpp)
 # Green on both backends.
 score_add_csf_test(image3d_resize CsfImage3dResize.cpp)
 score_add_csf_test(run_once GfxCsfRunOnce.cpp)
+# What a compute shader reads from a geometry input nothing is connected to.
+score_add_csf_test(csf_unconnected_geometry GfxCsfUnconnectedGeometry.cpp)
 # CSF cube + array storage-image compute write, sampled downstream. ISOLATED like
 # image3d: the GL layered-storage workaround must cover cube/array, else
 # faces/layers past 0 read black on OpenGL. Green on both backends.
@@ -299,6 +301,11 @@ score_add_gfx_test(raw_raster_run_once GfxRawRasterRunOnce.cpp)
 # raster and CSF geometry sweeps would draw each of them alone and find it blank.
 target_compile_definitions(test_gfx_raw_raster_run_once PRIVATE
   GFX_TEST_RUN_ONCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/run-once")
+# The outlets of OUTPUTS next to those of written INPUTS. Its shaders fill their
+# target with one colour too.
+score_add_gfx_test(raster_outputs GfxRasterOutputs.cpp)
+target_compile_definitions(test_gfx_raster_outputs PRIVATE
+  GFX_TEST_RASTER_OUTPUTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raster-outputs")
 score_add_gfx_test(per_layer_count GfxPerLayerCount.cpp)
 # The topology of 2026/crash-renderpipeline-mrt.score -- a raw-raster
 # feeding a second, MRT raw-raster (raster#1 image out -> raster#2 sampler),
@@ -891,6 +898,20 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/EnvironmentLoader.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim)
+endif()
+
+# Edits of Material Override's inlets, and other values under a material's
+# stable_id, reach the picture while the graph runs.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(material_values_live
+    SOURCES GfxMaterialValuesLive.cpp
+    HIDDEN
+      "${_threedim}/GltfParser.cpp" "${_threedim}/MorphTargets.cpp"
+      "${_threedim}/MaterialOverride.cpp"
+      "${_threedim}/PBRMesh.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim
+    LIBS fastgltf ${_gltf_mikktspace})
 endif()
 
 # shadow_cascades.light_slot names the light Shadow Cascade Setup fitted the
@@ -2055,6 +2076,10 @@ score_add_gfx_test(merge_geometries_gpu_transform MergeGeometriesGpuTransform.cp
 score_add_gfx_test(stale_slot_flatten GfxStaleSlotFlatten.cpp)
 score_gfx_test_offset_allocator(test_gfx_stale_slot_flatten)
 
+# The previous transforms of a scene in its first frames.
+score_add_gfx_test(first_frame_transforms GfxFirstFrameTransforms.cpp)
+score_gfx_test_offset_allocator(test_gfx_first_frame_transforms)
+
 # GPUStridedCopy matches the per-element copy regions it replaces.
 score_add_gfx_test(strided_copy GfxStridedCopy.cpp)
 
@@ -2653,9 +2678,9 @@ score_add_gfx_test(isf_img_pixel GfxIsfImgPixel.cpp)
 # A vertex shader's own projection lands on the same pixels on every backend.
 score_add_gfx_test(isf_vertex_projection GfxIsfVertexProjection.cpp)
 
-# How an ISF-mode vertex shader is wrapped: decided past its comments, one
-# clip-space correction when it applies clipSpaceCorrMatrix itself, and
-# IMG_THIS_PIXEL kept on init's position. Parser level, no device.
+# What an ISF-mode vertex shader gets around it: decided past its comments, its
+# main kept as the entry point, and IMG_THIS_PIXEL kept on init's position.
+# Parser level, no device.
 score_add_test(test_gfx_isf_vertex_wrapping
   SOURCES GfxIsfVertexWrapping.cpp
   PLUGINS score_plugin_gfx score_lib_process
@@ -2709,3 +2734,9 @@ score_add_test(test_gfx_texture_port_converters
 score_add_test(test_gfx_texture_port_converters_at_load
   SOURCES GfxTexturePortConvertersAtLoad.cpp
   PLUGINS score_plugin_gfx)
+
+# Passes of an ISF that each draw one LAYER of its layered OUTPUT.
+score_add_gfx_test(isf_layer_passes GfxIsfLayerPasses.cpp)
+
+# The 2D view of a volume is its middle slice, not the mean of two.
+score_add_gfx_test(csf_volume_view GfxCsfVolumeView.cpp)

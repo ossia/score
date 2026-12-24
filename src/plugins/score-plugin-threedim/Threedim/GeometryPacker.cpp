@@ -162,7 +162,7 @@ void GeometryPacker::update(
 
 void GeometryPacker::release(score::gfx::RenderList& renderer)
 {
-  m_strategy.release();
+  renderer.releaseBuffer(m_strategy.release());
   m_initialized = false;
   m_lastSpecs.clear();
   outputs.buffer = {};

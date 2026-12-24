@@ -35,6 +35,8 @@
 
 #include <boost/algorithm/string/replace.hpp>
 
+#include <ctre.hpp>
+
 #include <QRegularExpression>
 
 #include <limits>
@@ -1479,8 +1481,8 @@ RenderedCSFNode::processUBOBinding(QRhiBuffer* ubo) const noexcept
   constexpr auto stage = QRhiShaderResourceBinding::ComputeStage;
   if(hasRepeats())
     return QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-        1, stage, ubo, sizeof(ProcessUBO));
-  return QRhiShaderResourceBinding::uniformBuffer(1, stage, ubo);
+        m_uboBinding + 1, stage, ubo, sizeof(ProcessUBO));
+  return QRhiShaderResourceBinding::uniformBuffer(m_uboBinding + 1, stage, ubo);
 }
 
 // More dispatches than this in one frame is a count gone wrong, not an
@@ -2422,6 +2424,13 @@ void RenderedCSFNode::updateGeometryBindings(
         if(mesh->instances > 0)
           binding.instance_count = mesh->instances;
       }
+      else if(!mesh && !binding.has_vertex_count_spec)
+      {
+        // No producer, or it left: its elements left with it.
+        binding.vertex_count = 0;
+        if(!binding.has_instance_count_spec)
+          binding.instance_count = 1;
+      }
       if(mesh)
       {
         std::tie(binding.element_count, binding.triangle_count) = drawCapacity(*mesh);
@@ -2608,9 +2617,8 @@ void RenderedCSFNode::updateGeometryBindings(
       // (tests/gfx/GfxGeometryProducerRemoval.cpp). Each dropped pointer is
       // replaced by an owned zero-filled buffer of the same size (same
       // treatment as the attribute-not-found fallback below) so the SRB
-      // stays complete and the dispatch stays valid -- the pass then
-      // processes zeros, i.e. degenerate geometry, until a new producer
-      // arrives.
+      // stays complete and the dispatch stays valid -- a pass that has a
+      // count of its own then reads zeros until a new producer arrives.
       const auto orphan = [&](auto& ssbo, const char* kind) {
         if(ssbo.owned)
           return;
@@ -4739,7 +4747,14 @@ layout(binding = 3) uniform sampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = texture(outputTexture, vec3(v_texcoord, 0.5)); }
+void main()
+{
+  // The centre of a slice: of an even number of them, 0.5 is the edge between
+  // two, where linear filtering gives their mean.
+  float depth = float(textureSize(outputTexture, 0).z);
+  float z = (floor(depth * 0.5) + 0.5) / depth;
+  fragColor = texture(outputTexture, vec3(v_texcoord, z));
+}
 )_";
   static const constexpr auto fragment_shader_r_3d = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4752,7 +4767,14 @@ layout(binding = 3) uniform sampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(texture(outputTexture, vec3(v_texcoord, 0.5)).rrr, 1.0); }
+void main()
+{
+  // The centre of a slice: of an even number of them, 0.5 is the edge between
+  // two, where linear filtering gives their mean.
+  float depth = float(textureSize(outputTexture, 0).z);
+  float z = (floor(depth * 0.5) + 0.5) / depth;
+  fragColor = vec4(texture(outputTexture, vec3(v_texcoord, z)).rrr, 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_rgba_array = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -5305,6 +5327,48 @@ void RenderedCSFNode::rebuildComputePipelines(RenderList& renderer)
     p->deleteLater();
 }
 
+// The bindings the storage images take: one each, two with a previous frame.
+static int storageImageBindingCount(const isf::descriptor& desc) noexcept
+{
+  int count = 0;
+  for(const auto& input : desc.inputs)
+  {
+    if(auto* img = ossia::get_if<isf::csf_image_input>(&input.data))
+      count += img->persistent ? 2 : 1;
+    else if(auto* geo = ossia::get_if<isf::geometry_input>(&input.data))
+      for(const auto& atx : geo->auxiliary_textures)
+        if(atx.is_storage)
+          count++;
+  }
+  return count;
+}
+
+// libisf numbers the uniform blocks first, then the storage images. OpenGL
+// binds an image to the unit of its number and may have only 8 units, while
+// the blocks can have any number: `source` with the images from 0 and the
+// blocks after them. Every other binding keeps its number.
+static QString storageImagesFirst(const QString& source, int blocks, int images)
+{
+  const std::u16string_view text{
+      reinterpret_cast<const char16_t*>(source.utf16()), std::size_t(source.size())};
+  QString out;
+  out.reserve(source.size() + 16);
+  qsizetype copied = 0;
+  for(auto m : ctre::search_all<"\\blayout\\s*\\([^)]*?\\bbinding\\s*=\\s*([0-9]+)">(text))
+  {
+    const auto digits = m.get<1>().to_view();
+    const int number = QStringView{digits}.toInt();
+    if(number >= blocks + images)
+      continue;
+    const qsizetype at = digits.data() - text.data();
+    out += QStringView{source}.mid(copied, at - copied);
+    out += QString::number(number < blocks ? number + images : number - blocks);
+    copied = at + qsizetype(digits.size());
+  }
+  out += QStringView{source}.mid(copied);
+  return out;
+}
+
 static int nextFreeBinding(const QString& source)
 {
   static const QRegularExpression binding{QStringLiteral(R"(\bbinding\s*=\s*(\d+))")};
@@ -5334,6 +5398,12 @@ bool RenderedCSFNode::compileComputePipelines(
     {
       out.spec = columnSpecialization();
       out.source = specializeColumns(out.source, out.spec);
+    }
+    if(const int images = storageImageBindingCount(n.m_descriptor);
+       images > 0 && rhi.backend() == QRhi::OpenGLES2)
+    {
+      out.source = storageImagesFirst(out.source, m_materialUBO ? 3 : 2, images);
+      m_uboBinding = images;
     }
     warnStorageImageUnits(rhi, "CSF", {&out.source});
 
@@ -5536,34 +5606,28 @@ void RenderedCSFNode::buildComputeSrbBindings(
         aliased_buffers.insert(buf);
   }
 
-  // Binding 0: Renderer UBO (part of ProcessUBO in defaultUniforms)
+  // Binding 0: Renderer UBO (part of ProcessUBO in defaultUniforms). On OpenGL
+  // the three UBOs come after the storage images (storageImagesFirst).
   bindings.append(QRhiShaderResourceBinding::uniformBuffer(
-      0, QRhiShaderResourceBinding::ComputeStage, &renderer.outputUBO()));
+      m_uboBinding, QRhiShaderResourceBinding::ComputeStage, &renderer.outputUBO()));
 
   // Binding 1: Process UBO (time, passIndex, etc.)
   // Per-pass: actual pointer is patched by each caller after this returns.
   bindings.append(
       QRhiShaderResourceBinding::uniformBuffer(
-          1, QRhiShaderResourceBinding::ComputeStage, nullptr));
+          m_uboBinding + 1, QRhiShaderResourceBinding::ComputeStage, nullptr));
 
   // Binding 2: Material UBO (custom inputs)
   int bindingIndex = 2;
   if(m_materialUBO)
   {
     bindings.append(QRhiShaderResourceBinding::uniformBuffer(
-        bindingIndex++, QRhiShaderResourceBinding::ComputeStage, m_materialUBO));
+        m_uboBinding + bindingIndex++, QRhiShaderResourceBinding::ComputeStage,
+        m_materialUBO));
   }
 
-  int imageBindingIndex = bindingIndex;
-  for(const auto& input : n.m_descriptor.inputs)
-  {
-    if(auto* img = ossia::get_if<isf::csf_image_input>(&input.data))
-      bindingIndex += img->persistent ? 2 : 1;
-    else if(auto* geo = ossia::get_if<isf::geometry_input>(&input.data))
-      for(const auto& atx : geo->auxiliary_textures)
-        if(atx.is_storage)
-          bindingIndex++;
-  }
+  int imageBindingIndex = m_uboBinding > 0 ? 0 : bindingIndex;
+  bindingIndex += storageImageBindingCount(n.m_descriptor);
 
   int input_port_index = 0;
   int input_image_index = 0;
@@ -6047,6 +6111,11 @@ void RenderedCSFNode::buildComputeSrbBindings(
               res.uploadStaticBuffer(ssbo.buffer, 0, elem_stride, data.constData());
               ssbo.fallback = true;
             }
+            else
+            {
+              // A new buffer holds whatever its memory held before.
+              RhiClearBuffer::clearBuffer(rhi, res, ssbo.buffer, 0, (quint32)elem_stride);
+            }
           }
 
           // read_only and write_only bind one buffer; every read_write binds
@@ -6144,21 +6213,17 @@ void RenderedCSFNode::buildComputeSrbBindings(
                    && (!binding.pending_initial_copy || !same_buffer_first_frame))
                       ? ssbo.read_buffer
                       : ssbo.buffer;
+            // An upstream buffer the shader works on in place may be larger than
+            // the data in it; a snapshot has the layout of the buffer it shadows.
+            const int64_t offset = ssbo.owned ? 0 : ssbo.offset;
+            const int64_t size = ssbo.owned ? 0 : ssbo.size - offset;
             if(read_buf == ssbo.buffer)
-            {
-              // Same physical buffer for both _in and _out (non-feedback in-place).
-              bindings.append(QRhiShaderResourceBinding::bufferLoadStore(
-                  bindingIndex++, QRhiShaderResourceBinding::ComputeStage, ssbo.buffer));
-              bindings.append(QRhiShaderResourceBinding::bufferLoadStore(
-                  bindingIndex++, QRhiShaderResourceBinding::ComputeStage, ssbo.buffer));
-            }
+              appendBufBinding(read_buf, "read_write", offset, size);
+            else if(ssbo.read_buffer_is_snapshot)
+              appendBufBinding(read_buf, "read_only", offset, size);
             else
-            {
-              // Distinct buffers (feedback receiver): _in readonly, _out read-write
               appendBufBinding(read_buf, "read_only");
-              bindings.append(QRhiShaderResourceBinding::bufferLoadStore(
-                  bindingIndex++, QRhiShaderResourceBinding::ComputeStage, ssbo.buffer));
-            }
+            appendBufBinding(ssbo.buffer, "read_write", offset, size);
           }
         }
 
@@ -6196,7 +6261,9 @@ void RenderedCSFNode::buildComputeSrbBindings(
                 score::gfx::bufferTypeFor(fallback_usage, QRhiBuffer::Static),
                 fallback_usage, fallback_size);
             aux.buffer->setName(QByteArray("CSF_AuxFB_") + aux.name.c_str());
-            if(!aux.buffer->create())
+            if(aux.buffer->create())
+              RhiClearBuffer::clearBuffer(rhi, res, aux.buffer, 0, fallback_size);
+            else
               qWarning() << "CSF: could not create the fallback buffer for"
                          << aux.name.c_str();
             aux.size = fallback_size;
@@ -8455,6 +8522,15 @@ void RenderedCSFNode::runGeometryPasses(
         auto count_of = [per_instance](const auto& b) {
           return per_instance ? b.instance_count : b.vertex_count;
         };
+        // An input no geometry has reached yet has one instance by default,
+        // which is one instance of nothing.
+        auto elements_of = [&](const auto& b) {
+          const bool nothing = per_instance && b.vertex_count <= 0 && b.instance_count <= 1
+                               && !b.has_vertex_count_spec && !b.has_instance_count_spec
+                               && !upstreamMesh(b.input_port_index);
+          return nothing ? 0 : std::max(0, count_of(b));
+        };
+        n = 0;
 
         // Recommended: TARGET names the geometry resource explicitly.
         // Order-independent and self-documenting; should be set on every
@@ -8467,12 +8543,8 @@ void RenderedCSFNode::runGeometryPasses(
           {
             if(geo_bind.input_name == tgt)
             {
-              const int c = count_of(geo_bind);
-              if(c > 0)
-              {
-                n = c;
-                resolved = true;
-              }
+              n = elements_of(geo_bind);
+              resolved = true;
               break;
             }
           }
@@ -8480,24 +8552,25 @@ void RenderedCSFNode::runGeometryPasses(
           {
             qWarning() << "CSF" << passDesc.execution_type.c_str()
                        << "TARGET" << tgt.c_str()
-                       << "not found among geometry bindings, or has zero"
-                       << (per_instance ? "instance_count" : "vertex_count");
+                       << "not found among geometry bindings";
           }
         }
 
-        // Legacy / TARGET-less fallback: first binding with count > 0.
+        // Legacy / TARGET-less fallback: first binding with elements.
         if(!resolved)
         {
           for(const auto& geo_bind : m_geometryBindings)
           {
-            const int c = count_of(geo_bind);
-            if(c > 0)
-            {
-              n = c;
+            n = elements_of(geo_bind);
+            if(n > 0)
               break;
-            }
           }
         }
+
+        // One run over a geometry without elements would read an element that
+        // is not there.
+        if(n <= 0)
+          continue;
       }
       else
       {
@@ -8720,7 +8793,7 @@ void RenderedCSFNode::runGeometryPasses(
     const auto setShaderResources = [&] {
       if(repeats)
       {
-        const QRhiCommandBuffer::DynamicOffset offset{1, uboOffset};
+        const QRhiCommandBuffer::DynamicOffset offset{m_uboBinding + 1, uboOffset};
         commands.setShaderResources(pass.srb, 1, &offset);
       }
       else

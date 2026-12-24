@@ -42,6 +42,9 @@ struct RawPipelineAuxBuffer
   bool persistent{false}; //!< Ping-pong pair swapped each frame (raw raster AUXILIARY only)
   std::string name;
   std::string access;
+  //! The VISIBILITY of a raw raster shader's block: the stages it is bound to.
+  //! Empty: every stage of the pipeline.
+  std::string visibility;
   // SRB binding slot assigned at pipeline build time. Needed so the per-
   // sub-mesh draw loop can patch `per_draws` (and any other per-mesh aux)
   // to point at mesh[i]'s buffer before drawing sub-mesh i. -1 when the
@@ -148,10 +151,10 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RawPipelineAuxBuffers
       RenderList& renderer, QRhiResourceUpdateBatch& res, const ossia::geometry* mesh,
       bool sizeFeedsOutputs, QSize renderSize);
 
-  //! Exchanges the two buffers of every persistent pair, once per frame and
-  //! not on the first one. Returns true when a pair was exchanged: the
-  //! bindings then have to follow.
-  bool swapPersistent(bool firstUpdateOfFrame, uint32_t frameIndex) noexcept;
+  //! Exchanges the two buffers of every persistent pair, when `swap`: once per
+  //! frame something is drawn in, and not on the first one. Returns true when a
+  //! pair was exchanged: the bindings then have to follow.
+  bool swapPersistent(bool swap, uint32_t frameIndex) noexcept;
 
   void release(QRhi& rhi);
 

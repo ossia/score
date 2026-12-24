@@ -900,12 +900,15 @@ inline score::gfx::Port* nth_buffer_output(score::gfx::Node& n, int k) noexcept
 /// once. Factored out so the linear-chain renderer and the general GfxPipeline
 /// driver pump frames identically. `f` is the 0-based frame index in a run of
 /// `frames` frames (fed into the node's standard UBO as date/parent_duration).
+/// One frame lasts `flicksPerFrame`: the default of a single flick keeps TIME at
+/// about 0 through the run.
 inline void pump_frame(
     const std::vector<score::gfx::Node*>& processNodes,
-    const std::vector<score::gfx::OutputNode*>& sinks, int f, int frames)
+    const std::vector<score::gfx::OutputNode*>& sinks, int f, int frames,
+    int64_t flicksPerFrame = 1)
 {
   score::gfx::Timings tk{};
-  tk.date = ossia::time_value{int64_t(f)};
+  tk.date = ossia::time_value{int64_t(f) * flicksPerFrame};
   tk.parent_duration = ossia::time_value{int64_t(frames)};
 
   for(auto* n : processNodes)
@@ -1463,6 +1466,12 @@ public:
   /// stays false. See null_backend_skip_reason().
   void allowNullBackend(bool v = true) { m_allowNull = v; }
 
+  /// Makes TIME advance by 1 / fps each frame. Without it TIME stays at about 0.
+  void setFrameRate(double fps)
+  {
+    m_flicksPerFrame = int64_t(ossia::flicks_per_second<double> / fps);
+  }
+
   /// Bring up all render lists on `api`, probing the backend first. Returns false
   /// with skipped()=true when the backend cannot initialize here or the offscreen
   /// targets cannot be allocated headless; false with error() non-empty on a
@@ -1543,7 +1552,7 @@ public:
     {
       // parent_duration is only advisory (the shaders under test are
       // frame-driven, not time-driven); pass a stable positive value.
-      pump_frame(procs, sinks, int(m_frame), frames);
+      pump_frame(procs, sinks, int(m_frame), frames, m_flicksPerFrame);
       ++m_frame;
     }
   }
@@ -1650,6 +1659,7 @@ public:
 private:
   int32_t m_nextId = 1;
   int64_t m_frame = 0;
+  int64_t m_flicksPerFrame = 1;
   bool m_allowNull = false;
   bool m_skipped = false;
   std::string m_skipReason;

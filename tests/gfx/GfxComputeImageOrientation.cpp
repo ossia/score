@@ -5,6 +5,8 @@
 //
 //   * sampled reads (an ISF's IMG_NORM_PIXEL, a raw raster's IMG_PIXEL at
 //     gl_FragCoord) keep the picture the right way up on every backend;
+//   * so does a raw raster's IMG_NORM_PIXEL at the texture coordinates of the
+//     mesh, given a clip position that went through clipSpaceCorrMatrix;
 //   * IMG_TEXEL, the integer read, does too: at gl_FragCoord in an ISF and in
 //     a raw raster, and at the invocation index in a CSF. Like IMG_PIXEL it
 //     returns straight colour from a cabled image (alpha-straight-red.fs,
@@ -120,6 +122,13 @@ TEST_CASE(
     "[gfx][csf][orientation]")
 {
   check_consumer(GENERATE("isf-passthrough-plain.fs", "rr-orient-imgpixel.fs"));
+}
+
+TEST_CASE(
+    "a texture on a mesh is the right way up, v = 0 at the bottom",
+    "[gfx][isf][orientation]")
+{
+  check_consumer("rr-orient-uv.fs");
 }
 
 TEST_CASE(

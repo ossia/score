@@ -223,9 +223,11 @@ uint32_t sceneInstanceFlags(const ossia::material_component* material) noexcept;
  */
 struct RtSceneBudget
 {
-  //! Storage of the bottom levels. A mesh that does not fit is not built:
-  //! its draws are not in the structure (RtPublishedTlas::overBudget).
-  uint64_t memoryBytes{uint64_t(1) << 30};
+  //! Storage of the bottom levels of all the outputs of the process
+  //! together. A mesh that does not fit is not built: its draws are not in
+  //! the structure (RtPublishedTlas::overBudget). 0: what the device of the
+  //! output allows (rtSceneMemoryLimit).
+  uint64_t memoryBytes{0};
   //! Triangles of new bottom levels built in one frame; what is left is
   //! built in the next ones (RtPublishedTlas::pending). At least one mesh is
   //! built per frame whatever its size.
@@ -240,6 +242,71 @@ struct RtSceneBudget
 };
 SCORE_PLUGIN_GFX_TEST_EXPORT RtSceneBudget rtSceneBudget() noexcept;
 SCORE_PLUGIN_GFX_TEST_EXPORT void setRtSceneBudget(const RtSceneBudget& budget) noexcept;
+
+/// What the bottom levels may always take, whatever the device.
+inline constexpr uint64_t kRtSceneMemoryMin = uint64_t(1) << 30;
+/// What they may take at most where graphics use the memory of the computer.
+inline constexpr uint64_t kRtSceneMemoryMaxShared = uint64_t(2) << 30;
+
+/**
+ * The bytes the bottom levels may take on a device: a quarter of its largest
+ * device-local heap, kRtSceneMemoryMin at least.
+ *
+ * @param deviceLocalHeap the size of that heap.
+ * @param sharedMemory the heap is the computer's normal memory (an integrated
+ *        or a CPU device), which everything else runs in too:
+ *        kRtSceneMemoryMaxShared at most.
+ */
+SCORE_PLUGIN_GFX_TEST_EXPORT
+uint64_t rtSceneMemoryLimit(uint64_t deviceLocalHeap, bool sharedMemory) noexcept;
+
+/// What the driver says of a heap (VK_EXT_memory_budget): how much of it the
+/// process can have, and how much it has. budget 0: it does not say.
+struct RtHeapUse
+{
+  uint64_t budget{0};
+  uint64_t usage{0};
+};
+
+/**
+ * The bytes a new bottom level may take, when the bottom levels of the
+ * process take @p used of @p limit.
+ *
+ * Past kRtSceneMemoryMin, a tenth of what the process can have of the heap
+ * stays free as well: for the pictures, meshes and textures still to come.
+ */
+SCORE_PLUGIN_GFX_TEST_EXPORT
+uint64_t rtSceneMemoryRoom(uint64_t limit, uint64_t used, const RtHeapUse& heap) noexcept;
+
+/**
+ * @brief What one output's bottom levels take of the total of the process.
+ *
+ * Each cache of bottom levels has one. What it still has when it is destroyed
+ * goes back to the total. The total is atomic; a share is used by one thread.
+ */
+class SCORE_PLUGIN_GFX_TEST_EXPORT RtSceneMemoryShare
+{
+public:
+  RtSceneMemoryShare() = default;
+  ~RtSceneMemoryShare();
+  RtSceneMemoryShare(const RtSceneMemoryShare&) = delete;
+  RtSceneMemoryShare& operator=(const RtSceneMemoryShare&) = delete;
+
+  void add(uint64_t bytes) noexcept;
+  void remove(uint64_t bytes) noexcept;
+  uint64_t bytes() const noexcept { return m_bytes; }
+
+  /// The shares of all the outputs.
+  static uint64_t total() noexcept;
+
+  /// Another share gave bytes back since the last call of seen().
+  bool othersMadeRoom() const noexcept;
+  void seen() noexcept;
+
+private:
+  uint64_t m_bytes{0};
+  uint64_t m_seen{0};
+};
 
 /**
  * One row of `scene_rt_draws`, the table a shader reads to find the vertices

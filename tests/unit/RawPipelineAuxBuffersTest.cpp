@@ -2,6 +2,7 @@
 // a renderer: what each entry is given when the node is set up and when its
 // geometry changes. Null QRhi backend.
 #include <Gfx/Graph/RawPipelineAuxBuffers.hpp>
+#include <Gfx/Graph/RawPipelineBindings.hpp>
 
 #include <Gfx/Graph/OutputNode.hpp>
 #include <Gfx/Graph/RenderList.hpp>
@@ -323,4 +324,53 @@ TEST_CASE("raw pipeline auxiliary buffers: a block whose name is withdrawn reads
     CHECK(e->size == 64);
     aux.release(*dev.rhi);
   }
+}
+
+TEST_CASE("raw pipeline auxiliary buffers: a block is bound to the stages that declare it", "[gfx][isf][auxiliary][visibility]")
+{
+  using B = QRhiShaderResourceBinding;
+  const auto block = [](const std::string& name, const std::string& more) {
+    return R"_({ "NAME": ")_" + name + R"_(", "ACCESS": "read_only", )_" + more
+           + R"_( "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] })_";
+  };
+  const auto desc = describe(
+      block("plain", "") + "," + block("frag", R"_("VISIBILITY": "fragment",)_") + ","
+      + block("off", R"_("VISIBILITY": "none",)_") + ","
+      + block("vert", R"_("VISIBILITY": "vertex",)_") + ","
+      + block("both", R"_("VISIBILITY": "vertex+fragment",)_"));
+  Device dev;
+  REQUIRE(dev.rhi);
+  REQUIRE(dev.batch);
+  RawPipelineAuxBuffers aux;
+  aux.init(
+      desc, *dev.rhi, *dev.batch, {},
+      [](const std::string&, int fallback) { return fallback; }, k_megabyte);
+  GraphicsStorageResources storage;
+  RawPipelineInputTextures tex;
+  const auto list = buildRawPipelineBindings(
+      *dev.rhi, *dev.batch, {}, computeRawPipelineSlots(desc, 0), 0, storage, aux, tex,
+      nullptr, B::VertexStage | B::FragmentStage);
+
+  const auto check = [&](const char* name, int binding, B::StageFlags stages) {
+    INFO(name);
+    const auto* e = entry(aux, name);
+    REQUIRE(e);
+    CHECK(e->binding == binding);
+    int found = 0;
+    for(const auto& b : list)
+    {
+      const auto* d = reinterpret_cast<const B::Data*>(&b);
+      if(d->binding != binding)
+        continue;
+      found++;
+      CHECK(d->stage == stages);
+    }
+    CHECK(found == (binding >= 0 ? 1 : 0));
+  };
+  check("plain", 3, B::VertexStage | B::FragmentStage);
+  check("frag", 4, B::FragmentStage);
+  check("off", -1, {});
+  check("vert", 5, B::VertexStage);
+  check("both", 6, B::VertexStage | B::FragmentStage);
+  aux.release(*dev.rhi);
 }

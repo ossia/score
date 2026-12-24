@@ -133,6 +133,71 @@ void setRtSceneBudget(const RtSceneBudget& budget) noexcept
   g_budget.compactionBatch.store(budget.compactionBatch, relaxed);
 }
 
+uint64_t rtSceneMemoryLimit(uint64_t deviceLocalHeap, bool sharedMemory) noexcept
+{
+  const uint64_t most = sharedMemory ? kRtSceneMemoryMaxShared : ~uint64_t(0);
+  return std::clamp(deviceLocalHeap / 4, kRtSceneMemoryMin, most);
+}
+
+uint64_t rtSceneMemoryRoom(uint64_t limit, uint64_t used, const RtHeapUse& heap) noexcept
+{
+  const auto left = [](uint64_t all, uint64_t taken) {
+    return all > taken ? all - taken : uint64_t(0);
+  };
+  const uint64_t room = left(limit, used);
+  if(heap.budget == 0)
+    return room;
+  return std::min(
+      room, std::max(
+                left(kRtSceneMemoryMin, used),
+                left(heap.budget - heap.budget / 10, heap.usage)));
+}
+
+namespace
+{
+std::atomic<uint64_t> g_sceneMemory{0};
+// How many times a share gave bytes back.
+std::atomic<uint64_t> g_sceneMemoryReturns{0};
+}
+
+RtSceneMemoryShare::~RtSceneMemoryShare()
+{
+  remove(m_bytes);
+}
+
+void RtSceneMemoryShare::add(uint64_t bytes) noexcept
+{
+  m_bytes += bytes;
+  g_sceneMemory.fetch_add(bytes);
+}
+
+void RtSceneMemoryShare::remove(uint64_t bytes) noexcept
+{
+  bytes = std::min(bytes, m_bytes);
+  if(bytes == 0)
+    return;
+  m_bytes -= bytes;
+  g_sceneMemory.fetch_sub(bytes);
+  // Its own returns are not news to it, those of the others still are.
+  if(g_sceneMemoryReturns.fetch_add(1) == m_seen)
+    m_seen++;
+}
+
+uint64_t RtSceneMemoryShare::total() noexcept
+{
+  return g_sceneMemory.load();
+}
+
+bool RtSceneMemoryShare::othersMadeRoom() const noexcept
+{
+  return g_sceneMemoryReturns.load() != m_seen;
+}
+
+void RtSceneMemoryShare::seen() noexcept
+{
+  m_seen = g_sceneMemoryReturns.load();
+}
+
 SceneTlasDemand collectSceneTlasRequests(const Node& producer)
 {
   SceneTlasDemand demand;

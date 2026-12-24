@@ -16,6 +16,7 @@ csf-aux-feedback-counter.cs	blank
 csf-aux-flexible-fallback.cs	render
 csf-aux-image-3d-dispatch.cs	blank
 csf-auxiliary-buffer.cs	blank
+csf-buffer-range-in-place.cs	blank
 csf-buffer-range-probe.cs	render
 csf-copyfrom-aux-middle.cs	blank
 csf-copyfrom-colour-source.cs	blank

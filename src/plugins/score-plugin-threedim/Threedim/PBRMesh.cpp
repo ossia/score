@@ -399,16 +399,22 @@ void PBRMesh::operator()()
   xform.scale[0] = inputs.scale.value.x;
   xform.scale[1] = inputs.scale.value.y;
   xform.scale[2] = inputs.scale.value.z;
-  // Propagate the RawTransform slot ref (populated in init()).
-  xform.raw_slot = m_xform_ref;
 
+  // The slot goes on the last transform: its world matrix is then the mesh's,
+  // which is where motion vectors look up the one of the previous frame.
   auto children = std::make_shared<std::vector<ossia::scene_payload>>();
-  children->push_back(xform);
   if(!isUnset(upstream) && !isIdentity(upstream))
   {
     auto up = decomposeTRS(upstream);
     up.stable_id = m_upstream_xform_stable_id;
+    up.raw_slot = m_xform_ref;
+    children->push_back(xform);
     children->push_back(up);
+  }
+  else
+  {
+    xform.raw_slot = m_xform_ref;
+    children->push_back(xform);
   }
   children->push_back(ossia::mesh_component_ptr(std::move(mesh_comp)));
 

@@ -248,7 +248,7 @@ struct uniform_input
 
   // VISIBILITY: which shader stage(s) see this binding in a graphics pipeline.
   // Accepted values: "vertex+fragment"/"both" (default), "fragment", "vertex",
-  // "compute" (implicit for CSF).
+  // "compute" (implicit for CSF). Only the stages it names declare the block.
   std::string visibility{"vertex+fragment"};
 };
 
@@ -280,6 +280,10 @@ struct storage_input
   // Accepted values: "fragment" (default), "vertex", "vertex+fragment"/"both",
   // "compute" (implicit for CSF), "none" (no shader binding).
   std::string visibility{"fragment"};
+
+  // The header has a VISIBILITY: only the stages it names declare the buffer.
+  // Without one, both the vertex and the fragment stage do.
+  bool visibility_declared{false};
 };
 
 struct texture_input
@@ -433,6 +437,12 @@ struct geometry_input
     // ossia::geometry::auxiliary_buffer is kind-agnostic — the shader's
     // declaration alone determines how the buffer is bound.
     bool is_uniform{false};
+
+    // VISIBILITY, raw raster only: the stages that declare the buffer and that
+    // it is bound to; "none" and "compute" leave it without a binding. Empty
+    // when the header has none: vertex and fragment. A ray tracing pipeline
+    // declares it in every stage.
+    std::string visibility;
   };
 
   // Texture variant of auxiliary: resolved from ossia::geometry::auxiliary_textures
@@ -1637,6 +1647,10 @@ bool raw_raster_point_quads(const descriptor& d) noexcept;
 // Whether a pipeline state declares BLEND or BLEND_PER_ATTACHMENT.
 SCORE_PLUGIN_GFX_EXPORT
 bool declares_blend(const pipeline_state& s) noexcept;
+
+//! Whether the passes of a fragment shader each draw one LAYER of its only
+//! OUTPUT, a texture array.
+bool passes_draw_layers(const descriptor& d) noexcept;
 
 // Whether an input samples the engine's premultiplied render target (a 2D
 // image or texture input fed by cables), rather than a producer's texture

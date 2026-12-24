@@ -122,6 +122,22 @@ bool multiviewSupported(QRhi& rhi) noexcept
 #endif
 }
 
+bool takeOpenGLErrors(QRhi& rhi) noexcept
+{
+  bool any = false;
+#if QT_CONFIG(opengl)
+  if(rhi.backend() != QRhi::OpenGLES2 || !rhi.makeThreadLocalNativeContextCurrent())
+    return false;
+  auto* ctx = QOpenGLContext::currentContext();
+  if(!ctx)
+    return false;
+  // Bounded: a lost context reports an error for ever.
+  for(int i = 0; i < 32 && ctx->functions()->glGetError() != GL_NO_ERROR; i++)
+    any = true;
+#endif
+  return any;
+}
+
 TextureRenderTarget
 createRenderTarget(const RenderState& state, QRhiTexture* tex, int samples, bool depth, bool samplableDepth)
 {
@@ -1680,7 +1696,7 @@ Pipeline buildPipelineWithState(
       rhi, *ps, state, rt.colorAttachmentCount(), depthAvailable, wantsDepthByDefault);
   dropStencilWithoutAttachment(*ps, rt.hasStencil(), ps->name().toStdString());
 
-  // isf_vertShaderApplyClipSpace() maps OpenGL's clip space to the backend's
+  // isf_vertShaderFinish() maps OpenGL's clip space to the backend's
   // with clipSpaceCorrMatrix, which QRhi defines so that winding is preserved
   // (its Y negation on Vulkan cancels against Vulkan's Y-down viewport), then
   // negates Y under QSHADER_HLSL / QSHADER_MSL. That extra mirror on D3D11/12
@@ -1800,7 +1816,7 @@ makeShaders(const RenderState& v, QString vert, QString frag, int multiViewCount
   // fragment stages. How loudly that fails depends on how the buffer was
   // declared: an INPUTS entry with VISIBILITY "vertex" becomes a VertexStage-
   // only binding (visibilityToStages) and Qt does print "Unordered access only
-  // supported at fragment/compute stage", while an AUXILIARY rides a blanket
+  // supported at fragment/compute stage", while an AUXILIARY without VISIBILITY rides a blanket
   // VertexStage|FragmentStage whose fragment half satisfies the same check and
   // says nothing at all. Either way the vertex stage's u# register stays
   // unbound, and an unbound UAV reads zero -- which is what a shader indexing
