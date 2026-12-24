@@ -155,8 +155,6 @@ void buildRawPipelineBindings(
 {
   int max_binding = slots.firstSampler + samplerCount;
 
-  const auto bindingStages = stages;
-
   additionalBindings.clear();
 
   // INPUTS storage trio (storage_input SSBO / csf_image_input image2D /
@@ -180,6 +178,17 @@ void buildRawPipelineBindings(
       // buffer: the node does not run its passes.
       if(!aux.buffer)
         auxBuffers.unallocated = true;
+    }
+
+    // As declared by isf_emit_raw_pipeline_resources: a block no stage sees
+    // has no binding.
+    const auto bindingStages
+        = aux.visibility.empty() ? stages : visibilityToStages(aux.visibility) & stages;
+    if(!bindingStages)
+    {
+      aux.binding = -1;
+      aux.prev_binding = -1;
+      continue;
     }
 
     // Persistent ping-pong pair: emit the read-only <name>_prev binding
@@ -209,7 +218,7 @@ void buildRawPipelineBindings(
   // transform, and what follows the shared resources is its own.
   if(modelUBO)
     additionalBindings.push_back(QRhiShaderResourceBinding::uniformBuffer(
-        max_binding, bindingStages, modelUBO));
+        max_binding, stages, modelUBO));
 }
 
 void forgetSlotsWrittenByShader(
