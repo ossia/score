@@ -3,9 +3,11 @@
 #include <State/MessageListSerialization.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/Dataflow/PortListWidget.hpp>
 #include <Process/Process.hpp>
 
 #include <Scenario/Commands/Interval/MakeBus.hpp>
@@ -23,6 +25,8 @@
 #include <score/model/Skin.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/tools/GainScale.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
@@ -60,14 +64,8 @@ namespace Mixer
 {
 namespace
 {
-constexpr double floor_db = -96.;
-
-QString dbText(double gain)
-{
-  if(gain <= 0.)
-    return QStringLiteral("-inf dB");
-  return QString::number(ossia::detail::LinearGainToDecibels(gain), 'f', 1) + QStringLiteral(" dB");
-}
+constexpr score::GainScale gain_scale{};
+constexpr double floor_db = score::GainScale::silence_db;
 
 // Every row keeps its place when empty, so that strips line up.
 void keepPlace(QWidget* w)
@@ -91,7 +89,7 @@ void setSkinHeight(QWidget* w, int h)
 void drawFocus(QPainter& p, const QWidget& w)
 {
   p.setRenderHint(QPainter::Antialiasing, false);
-  p.setPen(w.palette().color(QPalette::Highlight));
+  p.setPen(score::accent(w.palette()));
   p.setBrush(Qt::NoBrush);
   p.drawRect(w.rect().adjusted(0, 0, -1, -1));
 }
@@ -160,15 +158,122 @@ QToolButton* makeToggle(
 DragSlider::DragSlider(Qt::Orientation ort, QWidget* parent)
     : score::DoubleSlider{ort, parent}
 {
-  setFocusPolicy(Qt::TabFocus);
+  setFocusPolicy(Qt::StrongFocus);
+}
+
+bool DragSlider::handles(const QKeyEvent& e) const
+{
+  switch(e.key())
+  {
+    case Qt::Key_Up:
+    case Qt::Key_Down:
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+    case Qt::Key_PageUp:
+    case Qt::Key_PageDown:
+    case Qt::Key_Home:
+    case Qt::Key_End:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+      return !(e.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    case Qt::Key_Escape:
+      return m_held;
+    default:
+      return false;
+  }
+}
+
+bool DragSlider::event(QEvent* e)
+{
+  // Before the shortcuts of the score: Return stops it.
+  if(e->type() == QEvent::ShortcutOverride && handles(*static_cast<QKeyEvent*>(e)))
+  {
+    e->accept();
+    return true;
+  }
+  return score::DoubleSlider::event(e);
 }
 
 void DragSlider::keyPressEvent(QKeyEvent* e)
 {
-  if(e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)
-    createPopup(mapToGlobal(rect().bottomLeft()));
-  else
+  if(!handles(*e))
+  {
     score::DoubleSlider::keyPressEvent(e);
+    return;
+  }
+  const bool fine = e->modifiers() & Qt::ShiftModifier;
+  double next = value();
+  switch(e->key())
+  {
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+      createPopup(mapToGlobal(rect().bottomLeft()));
+      return;
+    case Qt::Key_Escape:
+      // The drag goes back to where it started.
+      m_held = false;
+      if(std::exchange(m_moved, false) && cancelled)
+        cancelled();
+      return;
+    case Qt::Key_Up:
+    case Qt::Key_Right:
+      next = stepped(1, fine);
+      break;
+    case Qt::Key_Down:
+    case Qt::Key_Left:
+      next = stepped(-1, fine);
+      break;
+    case Qt::Key_PageUp:
+      next = stepped(6, false);
+      break;
+    case Qt::Key_PageDown:
+      next = stepped(-6, false);
+      break;
+    case Qt::Key_Home:
+      next = 0.;
+      break;
+    case Qt::Key_End:
+      next = 1.;
+      break;
+  }
+  next = std::clamp(next, 0., 1.);
+  if(m_held || next == value())
+    return;
+  m_keys = true;
+  setValue(next);
+  sliderMoved(value());
+}
+
+// A key held down is one change.
+void DragSlider::endKeys()
+{
+  if(std::exchange(m_keys, false))
+    sliderReleased();
+}
+
+void DragSlider::keyReleaseEvent(QKeyEvent* e)
+{
+  switch(e->key())
+  {
+    case Qt::Key_Shift:
+    case Qt::Key_Control:
+    case Qt::Key_Alt:
+    case Qt::Key_Meta:
+      score::DoubleSlider::keyReleaseEvent(e);
+      return;
+    default:
+      break;
+  }
+  if(m_keys && !e->isAutoRepeat())
+    endKeys();
+  else
+    score::DoubleSlider::keyReleaseEvent(e);
+}
+
+void DragSlider::focusOutEvent(QFocusEvent* e)
+{
+  endKeys();
+  score::DoubleSlider::focusOutEvent(e);
 }
 
 void DragSlider::contextMenuEvent(QContextMenuEvent* e)
@@ -199,10 +304,18 @@ void DragSlider::mouseMoveEvent(QMouseEvent* e)
 {
   if(!m_held)
     return;
-  m_moved = true;
-  setValue(m_grabbedValue + (along(*e) - m_grabbedAt) / std::max(1., travel()));
-  sliderMoved(value());
   e->accept();
+  const double distance = along(*e) - m_grabbedAt;
+  if(distance == 0.)
+  {
+    // The position alone does not tell the gains under the scale apart.
+    if(std::exchange(m_moved, false) && cancelled)
+      cancelled();
+    return;
+  }
+  m_moved = true;
+  setValue(m_grabbedValue + distance / std::max(1., travel()));
+  sliderMoved(value());
 }
 
 void DragSlider::mouseReleaseEvent(QMouseEvent* e)
@@ -229,6 +342,22 @@ public:
 
   std::function<void(double)> onTyped;
 
+  QValidator::State validate(QString& text, int& pos) const override
+  {
+    auto number = plain(text);
+    if(QStringLiteral("-inf").startsWith(number, Qt::CaseInsensitive))
+      return number.size() == 4 ? QValidator::Acceptable : QValidator::Intermediate;
+    return QDoubleSpinBox::validate(number, pos);
+  }
+
+  double valueFromText(const QString& text) const override
+  {
+    const auto number = plain(text);
+    return score::isSilenceText(number)
+               ? minimum()
+               : QDoubleSpinBox::valueFromText(number);
+  }
+
 protected:
   bool event(QEvent* e) override
   {
@@ -248,6 +377,12 @@ protected:
       QDoubleSpinBox::keyPressEvent(e);
   }
 
+  void focusInEvent(QFocusEvent* e) override
+  {
+    QDoubleSpinBox::focusInEvent(e);
+    selectAll();
+  }
+
   void focusOutEvent(QFocusEvent* e) override
   {
     QDoubleSpinBox::focusOutEvent(e);
@@ -255,6 +390,12 @@ protected:
   }
 
 private:
+  //! What was typed, as the spin box reads it.
+  QString plain(QString text) const
+  {
+    return score::gainTextNumber(std::move(text)).replace('.', locale().decimalPoint());
+  }
+
   static bool ends(const QKeyEvent& e) noexcept
   {
     return e.key() == Qt::Key_Return || e.key() == Qt::Key_Enter
@@ -265,9 +406,11 @@ private:
   {
     if(std::exchange(m_done, true))
       return;
+    // Silence shows like the bottom of the scale: typed, it is still a change.
     const double before = m_shown;
+    const bool typed = lineEdit()->isModified();
     interpretText();
-    if(apply && value() != before)
+    if(apply && (value() != before || (typed && value() <= floor_db)))
       onTyped(value());
     close();
   }
@@ -303,15 +446,25 @@ double GainFader::travel() const
   return height() - capHeight();
 }
 
+double GainFader::stepped(int steps, bool fine) const
+{
+  return unmap(map(value()) + (fine ? 0.1 : 1.) * steps);
+}
+
 void GainFader::createPopup(QPoint pos)
 {
   auto w = new GainEditor{this};
-  w->setRange(floor_db, 0.);
+  // Wider than the fader: a number out of range could not be typed, and "-80"
+  // would stop at "-8".
+  w->setRange(-1000., 0.);
   w->setDecimals(3);
   w->setValue(map(value()));
   w->selectAll();
   w->onTyped = [this](double db) {
-    setValue(unmap(db));
+    const double position = unmap(db);
+    if(gain && gain() == positionToGain(position))
+      return;
+    setValue(position);
     sliderMoved(value());
     sliderReleased();
   };
@@ -322,28 +475,22 @@ void GainFader::createPopup(QPoint pos)
 
 double GainFader::positionToGain(double p) noexcept
 {
-  p = std::clamp(p, 0., 1.);
-  return p * p * p;
+  return gain_scale.positionToGain(p);
 }
 
 double GainFader::gainToPosition(double g) noexcept
 {
-  return std::cbrt(std::clamp(g, 0., 1.));
+  return gain_scale.gainToPosition(g);
 }
 
 double GainFader::map(double position) const
 {
-  if(position <= 0.)
-    return floor_db;
-  return std::max(
-      floor_db, ossia::detail::LinearGainToDecibels(positionToGain(position)));
+  return gain_scale.positionToDb(position);
 }
 
 double GainFader::unmap(double db) const
 {
-  if(db <= floor_db)
-    return 0.;
-  return gainToPosition(ossia::detail::DecibelsToLinearGain(db));
+  return gain_scale.dbToPosition(db);
 }
 
 void GainFader::paintEvent(QPaintEvent*)
@@ -384,6 +531,11 @@ PanSlider::PanSlider(QWidget* parent)
 double PanSlider::travel() const
 {
   return width();
+}
+
+double PanSlider::stepped(int steps, bool fine) const
+{
+  return value() + (fine ? 0.005 : 0.05) * steps;
 }
 
 std::pair<double, double> PanSlider::weights(double position) noexcept
@@ -503,8 +655,10 @@ void Strip::updateMetrics()
     label->setFixedHeight(label->fontMetrics().height());
   }
   m_title->setFixedHeight(m_title->fontMetrics().height() + score::scaledPixels(6));
+  // The clip marks of the meter are above its scale.
   const int margin = GainFader::capHeight() / 2;
-  m_meterColumn->setContentsMargins(0, margin, 0, margin);
+  m_meterColumn->setContentsMargins(
+      0, std::max(0, margin - score::scaledPixels(4) - 1), 0, margin);
   m_controls->setFixedHeight(
       score::scaledPixels(toggle_h) + score::scaledPixels(pan_h)
       + score::scaledPixels(route_h) + 2 * row_gap);
@@ -522,8 +676,13 @@ void Strip::setTitle(const QString& t)
 void Strip::elideTitle()
 {
   // The colour bar and the margins take 8 pixels.
-  m_title->setText(m_title->fontMetrics().elidedText(
-      m_titleText, Qt::ElideMiddle, std::max(0, m_title->width() - 8)));
+  const auto fm = m_title->fontMetrics();
+  const int room = std::max(0, m_title->width() - 8);
+  auto text = m_titleText;
+  // The number of a channel says more than the start of its address.
+  if(fm.horizontalAdvance(text) > room)
+    text = text.section('/', -1);
+  m_title->setText(fm.elidedText(text, Qt::ElideMiddle, room));
 }
 
 void Strip::resizeEvent(QResizeEvent* e)
@@ -744,7 +903,7 @@ void Strip::updateMeter(const Execution::Telemetry& t)
 
 void Strip::setGainReadout(double gain)
 {
-  m_readout->setText(dbText(gain));
+  m_readout->setText(score::gainToText(gain));
 }
 
 void Strip::setHighlighted(bool b)
@@ -813,10 +972,31 @@ BusStrip::BusStrip(
   controls->insertWidget(1, m_pan);
 
   auto combo = Process::makePortAddressCombo(outlet, ctx, m_controls);
+  static_cast<Process::PortAddressComboBox*>(combo)->setShort(true);
   combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
   setSkinHeight(combo, route_h);
   controls->insertWidget(2, combo);
+  // Greyed while something else takes the sound, e.g. P.
+  const auto sync_output = [this, combo] {
+    combo->setEnabled(
+        !m_model.outlet->address().isSet()
+        || Process::AddressStatus::of(*m_model.outlet, m_context).kind
+               != Process::AddressStatus::Unused);
+  };
+  con(outlet, &Process::AudioOutlet::propagateChanged, this, sync_output);
+  con(outlet, &Process::Port::addressChanged, this, sync_output);
+  const auto watch_cables = [this, sync_output] {
+    delete m_cableWatch;
+    m_cableWatch = new QObject{this};
+    for(const auto& path : m_model.outlet->cables())
+      if(auto cable = path.try_find(m_context))
+        connect(cable, &Process::Cable::typeChanged, m_cableWatch, sync_output);
+    sync_output();
+  };
+  con(outlet, &Process::Port::cablesChanged, this, watch_cables);
+  watch_cables();
 
+  m_fader->gain = [this] { return m_model.outlet->gain(); };
   connect(m_fader, &GainFader::valueChanged, this, [this](double p) {
     const double g = GainFader::positionToGain(p);
     m_context.dispatcher.submit<Process::SetGain>(*m_model.outlet, g);
@@ -825,6 +1005,11 @@ BusStrip::BusStrip(
   connect(m_fader, &GainFader::sliderReleased, this, [this] {
     m_context.dispatcher.commit();
   });
+  m_fader->cancelled = m_pan->cancelled = [this] {
+    m_context.dispatcher.rollback();
+    syncGain();
+    syncPan();
+  };
   connect(m_pan, &PanSlider::valueChanged, this, [this](double p) {
     // The balance only moves the first two weights, and keeps their level:
     // they are also the channel gains of the bus.
@@ -982,11 +1167,18 @@ public:
     lay->setContentsMargins(4, 4, 4, 4);
     lay->setSpacing(2);
 
+    m_faders.reserve(channels);
+    m_gains.reserve(channels);
+    m_labels.reserve(2 * channels);
     for(int c = 0; c < channels; c++)
     {
       auto col = new QVBoxLayout;
       auto fader = new GainFader{content};
       m_faders.push_back(fader);
+      fader->gain = [this, c] {
+        const auto& pan = m_outlet.pan();
+        return c < int(pan.size()) ? double(pan[c]) : 1.;
+      };
       connect(fader, &GainFader::valueChanged, this, [this, c](double p) {
         m_editing = true;
         auto w = m_outlet.pan();
@@ -999,21 +1191,35 @@ public:
         m_editing = false;
         m_context.dispatcher.commit();
       });
+      fader->cancelled = [this] {
+        m_editing = false;
+        m_context.dispatcher.rollback();
+        sync();
+      };
+      auto gain = new QLabel{content};
       auto label = new QLabel{QString::number(c + 1), content};
-      label->setAlignment(Qt::AlignCenter);
-      m_labels.push_back(label);
-      col->addWidget(fader, 0, Qt::AlignHCenter);
+      for(auto l : {gain, label})
+      {
+        l->setAlignment(Qt::AlignCenter);
+        m_labels.push_back(l);
+      }
+      m_gains.push_back(gain);
+      col->addWidget(fader, 1, Qt::AlignHCenter);
+      col->addWidget(gain);
       col->addWidget(label);
       lay->addLayout(col);
     }
+    lay->addStretch(1);
     m_scroll->setWidget(content);
     connect(&outlet, &Process::AudioOutlet::panChanged, this, [this] { sync(); });
     sync();
     score::onSkinChange(this, [this] {
       for(auto fader : m_faders)
-        fader->setFixedHeight(score::scaledPixels(120));
+        fader->setMinimumHeight(score::scaledPixels(120));
       for(auto label : m_labels)
         label->setFont(score::Skin::instance().SansFontSmall);
+      for(auto gain : m_gains)
+        gain->setMinimumWidth(gain->fontMetrics().horizontalAdvance("-60.0"));
       resize(sizeHint());
     });
   }
@@ -1021,6 +1227,8 @@ public:
   QSize sizeHint() const override
   {
     auto s = m_scroll->widget()->sizeHint();
+    // With room for its title.
+    s.setWidth(std::max(s.width(), score::scaledPixels(240)));
     if(const auto scr = screen();
        scr && s.width() > scr->availableSize().width() * 3 / 4)
     {
@@ -1053,7 +1261,11 @@ private:
     const auto pan = m_outlet.pan();
     for(std::size_t c = 0; c < m_faders.size(); c++)
     {
-      const double p = GainFader::gainToPosition(c < pan.size() ? pan[c] : 1.);
+      const double gain = c < pan.size() ? pan[c] : 1.;
+      auto text = score::gainToText(gain);
+      text.chop(3);
+      m_gains[c]->setText(text);
+      const double p = GainFader::gainToPosition(gain);
       if(p == m_faders[c]->value())
         continue;
       QSignalBlocker b{m_faders[c]};
@@ -1063,6 +1275,7 @@ private:
 
   std::vector<GainFader*> m_faders;
   std::vector<QLabel*> m_labels;
+  std::vector<QLabel*> m_gains;
   QScrollArea* m_scroll{};
   const Process::AudioOutlet& m_outlet;
   const score::DocumentContext& m_context;
@@ -1083,7 +1296,15 @@ void BusStrip::fillContextMenu(QMenu& menu)
     m_channelGains = new ChannelGains{out, channels, m_context, window()};
     m_channelGains->setWindowTitle(
         tr("Channel gains: %1").arg(m_model.metadata().getName()));
-    m_channelGains->move(mapToGlobal(rect().topRight()));
+    auto pos = mapToGlobal(rect().topRight());
+    if(const auto scr = screen())
+    {
+      const auto area = scr->availableGeometry();
+      const auto size = m_channelGains->sizeHint();
+      pos.setX(std::max(area.left(), std::min(pos.x(), area.right() - size.width())));
+      pos.setY(std::max(area.top(), std::min(pos.y(), area.bottom() - size.height())));
+    }
+    m_channelGains->move(pos);
     m_channelGains->show();
   });
 
@@ -1191,6 +1412,7 @@ PortStrip::PortStrip(
     }
   }
 
+  m_fader->gain = [this] { return m_param ? m_param->gain() : m_shownGain; };
   // Only the user moves the fader: poll() sets it with signals blocked. The
   // gesture lasts until released, even before the first move.
   connect(m_fader, &GainFader::valueChanged, this, [this](double p) {
@@ -1208,6 +1430,11 @@ PortStrip::PortStrip(
     if(m_param)
       m_gesture.end(m_context, *m_param);
   });
+  m_fader->cancelled = [this] {
+    if(m_param)
+      m_gesture.revert(*m_param);
+    poll();
+  };
 
   param.get_node().about_to_be_deleted.connect<&PortStrip::onNodeRemoved>(*this);
   poll();
@@ -1264,9 +1491,16 @@ void PortStrip::fillContextMenu(QMenu& menu)
     Audio::showAudioRouting(m_context, address);
   });
 
+  // The device keeps the cue bus, and makes it again when it reconnects.
+  const bool cue = Audio::isCue(address);
+  auto rename = menu.addAction(tr("Rename..."));
+  rename->setEnabled(!cue);
+  connect(rename, &QAction::triggered, this, [this, address] {
+    Audio::showAudioRouting(m_context, address, Audio::RoutingFocus::BusName);
+  });
+
   auto remove = menu.addAction(tr("Remove"));
-  // The device creates the cue bus again when it reconnects.
-  remove->setEnabled(m_param->get_node().osc_address() != Audio::cueBus);
+  remove->setEnabled(!cue);
   connect(remove, &QAction::triggered, this, [this, address] {
     Audio::removeBus(m_context, address);
   });

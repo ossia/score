@@ -6,6 +6,7 @@
 #include <Device/Node/DeviceNode.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortItem.hpp>
@@ -17,6 +18,7 @@
 #include <Explorer/Explorer/DeviceExplorerView.hpp>
 #include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 
+#include <Dataflow/Commands/EditConnection.hpp>
 #include <Scenario/Commands/Interval/MakeBus.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -29,6 +31,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/Skin.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/LevelMeter.hpp>
 
@@ -60,11 +63,14 @@
 #include <QScopeGuard>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
@@ -202,6 +208,10 @@ TEST_CASE("The gain readout under a fader takes a typed value", "[mixer][gui]")
       return res;
     };
     CHECK(readout()->text() == "0.0 dB");
+    // Shown, the strip follows the gain.
+    for(auto w = mixer; w; w = w->parentWidget())
+      w->show();
+    settle();
 
     QMouseEvent click{
         QEvent::MouseButtonPress, QPointF{2., 2.}, readout()->mapToGlobal(QPointF{2., 2.}),
@@ -227,8 +237,6 @@ TEST_CASE("The gain readout under a fader takes a typed value", "[mixer][gui]")
     CHECK(doc->commandStack().currentIndex() == before + 1);
 
     // Undone before the strip looks at the gain again.
-    for(auto w = mixer; w; w = w->parentWidget())
-      w->show();
     doc->commandStack().undo();
     CHECK(master.gain() == Catch::Approx(1.));
     for(int i = 0; i < 100 && readout()->text() != "0.0 dB"; i++)
@@ -271,7 +279,7 @@ score::DoubleSlider* slider(QWidget& strip, bool vertical)
 {
   for(auto w : strip.findChildren<QWidget*>())
     if(auto s = qobject_cast<score::DoubleSlider*>(w);
-       s && (s->min == -96.) == vertical)
+       s && (s->min == -61.) == vertical)
       return s;
   return nullptr;
 }
@@ -285,9 +293,231 @@ QWidget* groupStrip(QWidget& mixer, const QString& name)
 }
 }
 
-TEST_CASE("A fader moves with the mouse, from where it is", "[mixer][gui]")
+TEST_CASE("Gains are typed the way people write them", "[mixer][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Scenario::Command::SetBus>(
+        doc->context().model<Scenario::ScenarioDocumentModel>(), root, true);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = groupStrip(*mixer, root.metadata().getName());
+    REQUIRE(strip);
+    auto fader = slider(*strip, true);
+    REQUIRE(fader);
+    const auto type = [&](const QString& text) {
+      QKeyEvent enter{QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier};
+      QApplication::sendEvent(fader, &enter);
+      settle();
+      auto spin = openPopup();
+      REQUIRE(spin);
+      spin->selectAll();
+      for(auto c : text)
+      {
+        QKeyEvent e{QEvent::KeyPress, 0, Qt::NoModifier, QString{c}};
+        QApplication::sendEvent(spin, &e);
+      }
+      QApplication::sendEvent(spin, &enter);
+      settle();
+      return root.outlet->gain();
+    };
+    const auto linear = [](double db) { return Catch::Approx(std::pow(10., db / 20.)); };
+    CHECK(type("-1,5") == linear(-1.5));
+    CHECK(type("-2.5") == linear(-2.5));
+    CHECK(type("-6 dB") == linear(-6.));
+    CHECK(type("-inf") == 0.);
+    CHECK(type("0") == linear(0.));
+    CHECK(type("-60") == linear(-60.));
+    // Quieter than the fader goes.
+    for(const char* quiet : {"-80", "-62", "-96", "-100"})
+    {
+      INFO(quiet);
+      CHECK(type("0") == linear(0.));
+      CHECK(type(quiet) == 0.);
+    }
+
+    const auto quieter = [&] {
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(
+          *root.outlet, 1e-4);
+    };
+    auto& stack = doc->commandStack();
+    for(const char* silence : {"-inf", "-61"})
+    {
+      INFO(silence);
+      quieter();
+      const int index = stack.currentIndex();
+      CHECK(type(silence) == 0.);
+      CHECK(stack.currentIndex() == index + 1);
+      // Again, it changes nothing.
+      CHECK(type(silence) == 0.);
+      CHECK(stack.currentIndex() == index + 1);
+    }
+    quieter();
+    for(auto t : {QEvent::KeyPress, QEvent::KeyRelease})
+    {
+      QKeyEvent home{t, Qt::Key_Home, Qt::NoModifier};
+      QApplication::sendEvent(fader, &home);
+    }
+    CHECK(root.outlet->gain() == 0.);
+  });
+}
+
+TEST_CASE("The faders and the balance move with the keyboard", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Scenario::Command::SetBus>(
+        doc->context().model<Scenario::ScenarioDocumentModel>(), root, true);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = groupStrip(*mixer, root.metadata().getName());
+    REQUIRE(strip);
+    auto fader = slider(*strip, true);
+    REQUIRE(fader);
+    auto& stack = doc->commandStack();
+    const int start = stack.currentIndex();
+    const auto key = [](QWidget& w, QEvent::Type type, Qt::Key k, bool repeat = false) {
+      QKeyEvent e{type, k, Qt::NoModifier, {}, repeat};
+      QApplication::sendEvent(&w, &e);
+    };
+
+    // Held down, it is one change.
+    key(*fader, QEvent::KeyPress, Qt::Key_Down);
+    key(*fader, QEvent::KeyPress, Qt::Key_Down, true);
+    key(*fader, QEvent::KeyRelease, Qt::Key_Down);
+    CHECK(root.outlet->gain() == Catch::Approx(std::pow(10., -2. / 20.)));
+    CHECK(stack.currentIndex() == start + 1);
+    stack.undo();
+    CHECK(root.outlet->gain() == Catch::Approx(1.));
+
+    // Fine steps, then others, with the arrow held all along
+    key(*fader, QEvent::KeyPress, Qt::Key_Shift);
+    key(*fader, QEvent::KeyPress, Qt::Key_Down);
+    key(*fader, QEvent::KeyRelease, Qt::Key_Shift);
+    key(*fader, QEvent::KeyPress, Qt::Key_Down, true);
+    key(*fader, QEvent::KeyRelease, Qt::Key_Down);
+    CHECK(stack.currentIndex() == start + 1);
+    stack.undo();
+    CHECK(root.outlet->gain() == Catch::Approx(1.));
+
+    auto pan = slider(*strip, false);
+    REQUIRE(pan);
+    key(*pan, QEvent::KeyPress, Qt::Key_Left);
+    key(*pan, QEvent::KeyRelease, Qt::Key_Left);
+    CHECK(pan->value() == Catch::Approx(0.45));
+
+    // Before the shortcuts: Return stops the score.
+    QKeyEvent shortcut{QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier};
+    shortcut.ignore();
+    QApplication::sendEvent(fader, &shortcut);
+    CHECK(shortcut.isAccepted());
+
+    // Escape gives back what the drag started from, and nothing is recorded.
+    fader->resize(20, 208);
+    const double before = 1e-4;
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(
+        *root.outlet, before);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(
+        *root.outlet, 0.5);
+    stack.undo();
+    const int index = stack.currentIndex();
+    mouse(*fader, QEvent::MouseButtonPress, {5., 50.});
+    mouse(*fader, QEvent::MouseMove, {5., 10.});
+    REQUIRE(root.outlet->gain() != before);
+    key(*fader, QEvent::KeyPress, Qt::Key_Escape);
+    mouse(*fader, QEvent::MouseMove, {5., 120.});
+    mouse(*fader, QEvent::MouseButtonRelease, {5., 120.});
+    CHECK(root.outlet->gain() == before);
+    CHECK(fader->value() < 1e-6);
+    CHECK(stack.currentIndex() == index);
+    CHECK(stack.canRedo());
+
+    // The same for a port.
+    auto cue = portStrip(*mixer, "/out/cue");
+    REQUIRE(cue);
+    auto port = slider(*cue, true);
+    REQUIRE(port);
+    port->resize(20, 208);
+    const double shown = port->value();
+    mouse(*port, QEvent::MouseButtonPress, {5., 50.});
+    mouse(*port, QEvent::MouseMove, {5., 90.});
+    REQUIRE(port->value() != shown);
+    key(*port, QEvent::KeyPress, Qt::Key_Escape);
+    CHECK(port->value() == Catch::Approx(shown));
+    CHECK(stack.currentIndex() == index);
+  });
+}
+
+TEST_CASE("The outputs of a group are those the card has now", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Scenario::Command::SetBus>(
+        doc->context().model<Scenario::ScenarioDocumentModel>(), root, true);
+    const auto bus = Audio::addBus(doc->context());
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = groupStrip(*mixer, root.metadata().getName());
+    REQUIRE(strip);
+    auto combo = strip->findChild<QComboBox*>();
+    REQUIRE(combo);
+    REQUIRE(combo->findText("audio:/bus") >= 0);
+
+    Audio::renameBus(doc->context(), bus, "rear");
+    settle();
+    combo->showPopup();
+    combo->hidePopup();
+    CHECK(combo->findText("audio:/bus") < 0);
+    const int renamed = combo->findText("audio:/rear");
+    CHECK(renamed >= 0);
+    // Before the channels of the card, which can be hundreds.
+    if(const int channel = combo->findText("audio:/out/1"); channel >= 0)
+      CHECK(renamed < channel);
+
+    // The strip is narrow: the device is left out. A bus that goes is marked.
+    const State::Address rear{"audio", {"rear"}};
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Process::ChangePortAddress{*root.outlet, State::AddressAccessor{rear}});
+    settle();
+    CHECK(combo->currentText() == "rear");
+    CHECK(combo->toolTip() == "audio:/rear");
+    Audio::removeBus(doc->context(), rear);
+    settle();
+    CHECK(combo->toolTip() == QObject::tr("%1 does not exist").arg("audio:/rear"));
+    doc->commandStack().undo();
+    settle();
+    CHECK(combo->toolTip() == "audio:/rear");
+
+    // Undo is that of the document, unless something is being typed.
+    const auto keeps_undo = [&] {
+      QKeyEvent undo{QEvent::ShortcutOverride, Qt::Key_Z, Qt::ControlModifier};
+      undo.ignore();
+      QCoreApplication::sendEvent(combo, &undo);
+      return undo.isAccepted();
+    };
+    CHECK(!keeps_undo());
+    combo->setEditText("audio:/re");
+    CHECK(keeps_undo());
+  });
+}
+
+TEST_CASE("A fader moves with the mouse, from where it is", "[mixer][gui]")
+{
+  // The middle of the scale.
+  const double middle = std::pow(10., -30.5 / 20.);
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     settle();
@@ -309,14 +539,14 @@ TEST_CASE("A fader moves with the mouse, from where it is", "[mixer][gui]")
       REQUIRE(fader);
       fader->resize(20, 208);
       CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(
-          outlet, 0.125);
+          outlet, middle);
       REQUIRE(fader->value() == Catch::Approx(0.5));
       const int start = stack.currentIndex();
 
       // A click changes nothing.
       mouse(*fader, QEvent::MouseButtonPress, {5., 10.});
       mouse(*fader, QEvent::MouseButtonRelease, {5., 10.});
-      CHECK(outlet.gain() == Catch::Approx(0.125));
+      CHECK(outlet.gain() == Catch::Approx(middle));
       CHECK(stack.currentIndex() == start);
 
       // The cap follows the mouse pixel for pixel.
@@ -338,6 +568,30 @@ TEST_CASE("A fader moves with the mouse, from where it is", "[mixer][gui]")
       CHECK(stack.currentIndex() == start + 2);
       stack.undo();
       CHECK(outlet.gain() == Catch::Approx(dragged));
+
+      // A gain under the scale stays when the mouse moves across the fader, or
+      // comes back to where it was.
+      const double quiet = 1e-4;
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(
+          outlet, quiet);
+      const int before = stack.currentIndex();
+      mouse(*fader, QEvent::MouseButtonPress, {5., 100.});
+      mouse(*fader, QEvent::MouseMove, {15., 100.});
+      CHECK(outlet.gain() == quiet);
+      mouse(*fader, QEvent::MouseMove, {15., 50.});
+      CHECK(outlet.gain() > quiet);
+      mouse(*fader, QEvent::MouseMove, {5., 100.});
+      CHECK(outlet.gain() == quiet);
+      mouse(*fader, QEvent::MouseButtonRelease, {5., 100.});
+      CHECK(outlet.gain() == quiet);
+      CHECK(stack.currentIndex() == before);
+      mouse(*fader, QEvent::MouseButtonPress, {5., 100.});
+      mouse(*fader, QEvent::MouseMove, {5., 50.});
+      mouse(*fader, QEvent::MouseMove, {5., 100.});
+      mouse(*fader, QEvent::MouseMove, {5., 90.});
+      mouse(*fader, QEvent::MouseButtonRelease, {5., 90.});
+      CHECK(outlet.gain() > quiet);
+      CHECK(stack.currentIndex() == before + 1);
     }
 
     SECTION("the balance keeps the level of the channel gains")
@@ -476,6 +730,10 @@ TEST_CASE("The name of a port is dragged to an inlet or an outlet", "[mixer][gui
     };
     drag_from("/in/main");
     dragBy(beyond, [&](const QMimeData& mime) {
+      QDragEnterEvent enter{
+          QPoint{5, 5}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(combo, &enter);
+      CHECK(enter.isAccepted());
       QDropEvent drop{{5., 5.}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
       QApplication::sendEvent(combo, &drop);
     });
@@ -696,6 +954,115 @@ TEST_CASE("The buses have the order of the routing window", "[mixer][gui]")
   });
 }
 
+TEST_CASE("Without groups, the strips have their whole height", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    for(QWidget* w = mixer; w; w = w->parentWidget())
+      w->show();
+    settle();
+    auto scroll = mixer->findChild<QScrollArea*>();
+    REQUIRE(scroll);
+    // At the smallest height that the panel allows.
+    scroll->setMaximumHeight(scroll->minimumHeight());
+    settle();
+    CHECK(scroll->verticalScrollBar()->maximum() == 0);
+  });
+}
+
+TEST_CASE("A bus added in the mixer is shown", "[mixer][gui]")
+{
+  const bool folded = GENERATE(false, true);
+  score::test::run_in_gui_app([folded](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    for(int i = 0; i < 30; i++)
+      Audio::addBus(doc->context());
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    for(QWidget* w = mixer; w; w = w->parentWidget())
+      w->show();
+    settle();
+    auto scroll = mixer->findChild<QScrollArea*>();
+    REQUIRE(scroll);
+    REQUIRE(scroll->horizontalScrollBar()->maximum() > 0);
+    REQUIRE(scroll->horizontalScrollBar()->value() == 0);
+
+    QToolButton* add{};
+    for(auto b : mixer->findChildren<QToolButton*>())
+      if(b->statusTip().startsWith(QObject::tr("Add a bus")))
+        add = b;
+    REQUIRE(add);
+    // Also when the buses are folded away.
+    QAbstractButton* tab{};
+    for(auto b : mixer->findChildren<QAbstractButton*>())
+      if(b->isCheckable() && b->text() == QObject::tr("Buses"))
+        tab = b;
+    REQUIRE(tab);
+    if(folded)
+      tab->click();
+    settle();
+    REQUIRE(tab->isChecked() != folded);
+    const auto before = Audio::buses(doc->context());
+    add->click();
+    settle();
+    settle();
+
+    const auto buses = Audio::buses(doc->context());
+    const auto added = ossia::find_if(buses, [&](const Audio::Bus& bus) {
+      return !ossia::any_of(before, [&](const Audio::Bus& other) {
+        return other.address == bus.address;
+      });
+    });
+    REQUIRE(added != buses.end());
+    auto strip = portStrip(*mixer, '/' + added->address.path.join('/'));
+    REQUIRE(strip);
+    const auto seen = strip->visibleRegion().boundingRect();
+    CHECK(seen.left() == 0);
+    CHECK(seen.width() == strip->width());
+  });
+}
+
+TEST_CASE("The mixer scrolls to an added bus once", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto scroll = mixer->findChild<QScrollArea*>();
+    REQUIRE(scroll);
+    QToolButton* add{};
+    for(auto b : mixer->findChildren<QToolButton*>())
+      if(b->statusTip().startsWith(QObject::tr("Add a bus")))
+        add = b;
+    REQUIRE(add);
+    const auto parent = mixer->parentWidget();
+    mixer->setParent(nullptr);
+    mixer->resize(2000, 400);
+    mixer->show();
+    settle();
+    REQUIRE(scroll->horizontalScrollBar()->maximum() == 0);
+    add->click();
+    settle();
+    REQUIRE(scroll->horizontalScrollBar()->maximum() == 0);
+
+    // Later, there is less room: what was shown stays.
+    mixer->resize(150, 400);
+    settle();
+    settle();
+    CHECK(scroll->horizontalScrollBar()->maximum() > 0);
+    CHECK(scroll->horizontalScrollBar()->value() == 0);
+    mixer->setParent(parent);
+  });
+}
+
 TEST_CASE("The strips of the ports that stay are kept", "[mixer][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -838,5 +1205,40 @@ TEST_CASE("What the menus and tabs of the mixer change", "[mixer][gui]")
       settle();
       CHECK(scroll->minimumHeight() == height);
     }
+  });
+}
+
+TEST_CASE("The output of a group follows the type of its cables", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    auto& model = doc->context().model<Scenario::ScenarioDocumentModel>();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit<Scenario::Command::SetBus>(model, root, true);
+    disp.submit(new Process::ChangePortAddress{
+        *root.outlet,
+        State::AddressAccessor{State::Address{"audio", {"out", "cue"}}}});
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = groupStrip(*mixer, root.metadata().getName());
+    REQUIRE(strip);
+    auto combo = strip->findChild<QComboBox*>();
+    REQUIRE(combo);
+
+    const auto id = getStrongId(model.cables);
+    disp.submit<Dataflow::CreateCable>(
+        model, id, Process::CableType::ImmediateStrict, *root.outlet, *root.inlet);
+    CHECK(!combo->isEnabled());
+    disp.submit<Dataflow::UpdateCable>(
+        model.cables.at(id), Process::CableType::ImmediateGlutton);
+    CHECK(combo->isEnabled());
+    doc->commandStack().undo();
+    CHECK(!combo->isEnabled());
+    doc->commandStack().undo();
+    CHECK(combo->isEnabled());
   });
 }

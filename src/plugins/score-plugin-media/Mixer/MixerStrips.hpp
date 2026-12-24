@@ -96,9 +96,19 @@ class DragSlider : public score::DoubleSlider
 public:
   DragSlider(Qt::Orientation ort, QWidget* parent);
 
+  //! Escape during a drag, or a drag that is back where it started: what it
+  //! changed goes back, with nothing to undo.
+  std::function<void()> cancelled;
+
 protected:
   //! Pixels between the two ends of what is painted.
   virtual double travel() const = 0;
+  //! The value some keyboard steps away, or tenths of steps.
+  virtual double stepped(int steps, bool fine) const = 0;
+
+  bool event(QEvent*) override;
+  void focusOutEvent(QFocusEvent*) override;
+  void keyReleaseEvent(QKeyEvent*) override;
 
   void mousePressEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
@@ -109,18 +119,25 @@ protected:
 
 private:
   double along(const QMouseEvent& e) const;
+  bool handles(const QKeyEvent& e) const;
+  void endKeys();
 
   double m_grabbedAt{};
   double m_grabbedValue{};
   bool m_held{};
   bool m_moved{};
+  bool m_keys{};
 };
 
-//! A vertical fader in dB: position p gives a gain of p³, 0 dB at the top.
+//! A vertical fader on the scale of the meters: 0 dB at the top, silence just
+//! under -60 dB at the bottom.
 class GainFader final : public DragSlider
 {
 public:
   explicit GainFader(QWidget* parent);
+
+  //! The gain that the fader is for, which can be under its scale.
+  std::function<double()> gain;
 
   //! Height of the cap: its centre travels from half of it to the height less
   //! half of it.
@@ -136,6 +153,7 @@ public:
 
 protected:
   double travel() const override;
+  double stepped(int steps, bool fine) const override;
   void paintEvent(QPaintEvent*) override;
 };
 
@@ -150,6 +168,7 @@ public:
 
 protected:
   double travel() const override;
+  double stepped(int steps, bool fine) const override;
   void paintEvent(QPaintEvent*) override;
 };
 
@@ -247,6 +266,7 @@ private:
   QToolButton* m_solo{};
   QToolButton* m_propagate{};
   PanSlider* m_pan{};
+  QObject* m_cableWatch{};
   QPointer<QWidget> m_channelGains;
 
   std::vector<QPointer<const Process::ProcessModel>> m_processes;
