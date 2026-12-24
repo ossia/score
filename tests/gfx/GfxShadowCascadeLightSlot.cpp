@@ -1,11 +1,10 @@
 // The shadow_cascades UBO names the light the cascades belong to.
 //
 // Shadow Cascade Setup records the RawLight slot of the directional light it
-// fits the cascades to (the first one casting shadows, else the first one),
-// also when its Light direction control overrides the direction. The Scene
+// fits the cascades to (sceneShadowLight() of SceneShadowLight.hpp), also when its Light direction control overrides the direction. The Scene
 // Preprocessor writes that slot into shadow_cascades.light_slot; when the
-// setup's input has no such light, the first directional light casting
-// shadows in the preprocessor's scene takes it.
+// setup's input has no such light, or one without a slot (glTF, FBX), the
+// light that the same rule finds in the preprocessor's scene takes it.
 //
 // Oracle: a probe raster draws the cube in the colour of
 // scene_lights.entries[shadow_cascades.light_slot], magenta when the slot is
@@ -20,9 +19,16 @@
 // Chain 2: Cube + Camera -> Shadow Cascade Setup -> Scene Preprocessor
 //          <- green (no shadow), blue (shadow)
 //   blue.
+// Chain 3: Cube + Camera + a scene with a red and a blue light, in this order
+//          and without slots, as a loader makes them
+//          -> Shadow Cascade Setup -> Scene Preprocessor
+//   the light the setup fits the cascades to, while their intensity and Cast
+//   shadow change.
 
 #include <score_test/Gfx.hpp>
 #include <score_test/Document.hpp>
+
+#include "GfxSceneSource.hpp"
 
 #include <Crousti/CpuAnalysisNode.hpp>
 #include <Crousti/CpuFilterNode.hpp>
@@ -210,6 +216,120 @@ struct Outcome
   std::vector<int> lit;
 };
 
+struct LoaderLight
+{
+  float intensity;
+  bool cast;
+};
+
+//! A red and a blue directional light without RawLight slots.
+std::shared_ptr<ossia::scene_state>
+loaderLights(LoaderLight red, LoaderLight blue, int64_t version)
+{
+  auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
+  auto add = [&](LoaderLight l, float r, float b, QQuaternion q, uint64_t id) {
+    auto lc = std::make_shared<ossia::light_component>();
+    lc->type = ossia::light_type::directional;
+    lc->color[0] = r;
+    lc->color[1] = 0.f;
+    lc->color[2] = b;
+    lc->intensity = l.intensity;
+    lc->shadow.enabled = l.cast;
+    ossia::scene_transform xf;
+    xf.rotation[0] = q.x();
+    xf.rotation[1] = q.y();
+    xf.rotation[2] = q.z();
+    xf.rotation[3] = q.scalar();
+    auto children = std::make_shared<std::vector<ossia::scene_payload>>();
+    children->push_back(xf);
+    children->push_back(ossia::light_component_ptr(std::move(lc)));
+    auto node = std::make_shared<ossia::scene_node>();
+    node->id.value = id;
+    node->children = std::move(children);
+    roots->push_back(std::move(node));
+  };
+  add(red, 1.f, 0.f, QQuaternion::fromEulerAngles(-55.f, 30.f, 0.f), 101);
+  add(blue, 0.f, 1.f, QQuaternion::fromEulerAngles(-60.f, -20.f, 0.f), 102);
+  auto state = std::make_shared<ossia::scene_state>();
+  state->roots = std::move(roots);
+  state->version = version;
+  return state;
+}
+
+struct LoaderPhase
+{
+  LoaderLight red, blue;
+  const char* expected;
+};
+
+//! Chain 3: one colour per phase.
+Outcome run_loader_chain(
+    score::gfx::GraphicsApi api, const std::vector<LoaderPhase>& phases)
+{
+  Outcome out;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    QTemporaryDir shaderDir;
+    const QString vsPath = shaderDir.filePath("shadow-light-slot.vs");
+    const QString fsPath = shaderDir.filePath("shadow-light-slot.fs");
+    if(!doc || !shaderDir.isValid() || !writeFile(vsPath, kProbeVS)
+       || !writeFile(fsPath, kProbeFS))
+    {
+      out.error = "cannot create the document or write the probe shaders";
+      return;
+    }
+
+    HalpProcesses procs;
+    GfxPipeline p;
+    const auto& ctx = doc->context();
+    const int cube = p.addNode(procs.make<Threedim::Cube>(ctx));
+    const int cam = p.addNode(procs.make<Threedim::Camera>(ctx));
+    auto source = std::make_unique<scene::StaticSceneNode>(
+        loaderLights(phases[0].red, phases[0].blue, 1));
+    auto& lights = *source;
+    const int loader = p.addNode(std::move(source));
+    const int setup = p.addNode(procs.make<Threedim::ShadowCascadeSetup>(ctx));
+    const int prep
+        = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vsPath, fsPath);
+    if(cube < 0 || cam < 0 || loader < 0 || setup < 0 || prep < 0 || raster < 0)
+    {
+      out.error = "chain build failed: " + p.error();
+      return;
+    }
+    auto* setupIn = p.nodeSceneIn(setup, 0);
+    p.wire(p.nodeSceneOut(cube, 0), setupIn);
+    p.wire(p.nodeSceneOut(cam, 0), setupIn);
+    p.wire(p.nodeSceneOut(loader, 0), setupIn);
+    p.wire(p.nodeSceneOut(setup, 0), p.nodeSceneIn(prep, 0));
+    p.wire(p.nodeGeometryOut(prep, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    setInput(*p.node(cam), 0, ossia::vec3f{0.f, 1.f, 3.f});
+    setInput(*p.node(cam), 1, ossia::vec3f{0.f, 0.f, 0.f});
+    setInput(*p.node(cam), 2, 60.f);
+
+    if(!p.create(api))
+    {
+      out.backend = p.backend();
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    out.backend = p.backend();
+    for(std::size_t i = 0; i < phases.size(); ++i)
+    {
+      lights.state = loaderLights(phases[i].red, phases[i].blue, int64_t(i) + 1);
+      p.render(6);
+      int lit = 0;
+      out.colours.push_back(drawnColour(p.readback(sink), lit));
+      out.lit.push_back(lit);
+    }
+  });
+  return out;
+}
+
 //! `setupHasLights` picks chain 1 or chain 2.
 Outcome run_chain(score::gfx::GraphicsApi api, bool setupHasLights)
 {
@@ -350,4 +470,37 @@ TEST_CASE(
   INFO("colour=" << r.colours[0] << " lit=" << r.lit[0]);
   CHECK(r.lit[0] > 40);
   CHECK(r.colours[0] == kBlue);
+}
+
+TEST_CASE(
+    "The cascades of lights without a slot belong to the one Shadow Cascade "
+    "Setup fits them to",
+    "[gfx][threedim][shadow]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const std::vector<LoaderPhase> phases{
+      // The unlit light comes first in the scene.
+      {{0.f, true}, {1.f, true}, kBlue},
+      // Both are lit: the first one.
+      {{1.f, true}, {1.f, true}, kRed},
+      // Faded out while playing, then the other one.
+      {{0.f, true}, {1.f, true}, kBlue},
+      {{1.f, true}, {0.f, true}, kRed},
+      // The lit light does not cast: the unlit one that does.
+      {{1.f, false}, {0.f, true}, kBlue},
+      {{0.f, true}, {1.f, false}, kRed},
+      // None casts: the lit one.
+      {{0.f, false}, {1.f, false}, kBlue}};
+  const auto r = run_loader_chain(api, phases);
+  if(r.skipped)
+    SKIP(r.backend + ": " + r.skip_reason);
+  INFO("backend=" << r.backend << " error=" << r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.colours.size() == phases.size());
+  for(std::size_t i = 0; i < phases.size(); ++i)
+  {
+    INFO("phase " << i << " lit=" << r.lit[i]);
+    CHECK(r.lit[i] > 40);
+    CHECK(r.colours[i] == phases[i].expected);
+  }
 }

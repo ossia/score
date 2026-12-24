@@ -248,6 +248,7 @@ set(HDRS
     Gfx/Graph/GpuTiming.hpp
     Gfx/Graph/ScenePreprocessorNode.hpp
     Gfx/Graph/SceneEmitters.hpp
+    Gfx/Graph/SceneShadowLight.hpp
     Gfx/Graph/SceneTlasRequest.hpp
     Gfx/Graph/CameraMath.hpp
     Gfx/Graph/SceneFilterNode.hpp
