@@ -30,7 +30,7 @@ namespace Command
 {
 //! The rect the copied processes cover on their nodal canvas.
 SCORE_PLUGIN_SCENARIO_EXPORT
-QRectF copiedProcessesRect(const rapidjson::Value::Array& sourceProcesses);
+QRectF copiedProcessesRect(const rapidjson::Value& copy);
 
 class SCORE_PLUGIN_SCENARIO_EXPORT PasteProcessesInInterval final : public score::Command
 {

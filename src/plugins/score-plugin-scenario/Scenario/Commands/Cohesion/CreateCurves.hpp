@@ -31,6 +31,11 @@ std::vector<Process::ProcessModel*> CreateCurvesFromAddresses(
     const Scenario::IntervalModel& interval,
     const std::vector<Device::FullAddressSettings>& a, Scenario::Command::Macro& m);
 
+//! The same, without committing `m`
+std::vector<Process::ProcessModel*> addCurvesFromAddresses(
+    const Scenario::IntervalModel& interval,
+    const std::vector<Device::FullAddressSettings>& a, Scenario::Command::Macro& m);
+
 SCORE_PLUGIN_SCENARIO_TEST_EXPORT void CreateCurves(
     const std::vector<const Scenario::IntervalModel*>& selected_intervals,
     const score::CommandStackFacade& stack);

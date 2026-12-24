@@ -5,6 +5,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -20,8 +21,24 @@
 #include <QFileInfo>
 #include <QUrl>
 
+#include <array>
+
 namespace Scenario
 {
+static void loadPreset(
+    const IntervalModel& interval, Scenario::Command::Macro& m,
+    const Process::Preset& preset, QPointF pos)
+{
+  // A drop elsewhere than in the node view has no position: the node stays
+  // around the one it was given.
+  const Process::ProcessModel* proc = m.loadProcessFromPreset(interval, preset, pos);
+  if(proc)
+    placeNodesNear(
+        m, interval, pos.isNull() ? proc->position() : pos, std::array{proc});
+
+  // Finally we show the newly created rack
+  m.showRack(interval);
+}
 
 void DropPresetInInterval::perform(
     const IntervalModel& interval, const score::DocumentContext& ctx,
@@ -30,9 +47,7 @@ void DropPresetInInterval::perform(
   auto& procs = ctx.app.interfaces<Process::ProcessFactoryList>();
   if(auto preset = Process::Preset::fromJson(procs, presetData))
   {
-    // Finally we show the newly created rack
-    m.loadProcessFromPreset(interval, *preset, pos);
-    m.showRack(interval);
+    loadPreset(interval, m, *preset, pos);
   }
 }
 
@@ -64,8 +79,7 @@ bool DropPresetInInterval::drop(
       if(auto preset = Process::Preset::fromFile(procs, path))
       {
         ok = true;
-        m.loadProcessFromPreset(interval, *preset, pos);
-        m.showRack(interval);
+        loadPreset(interval, m, *preset, pos);
       }
     }
 

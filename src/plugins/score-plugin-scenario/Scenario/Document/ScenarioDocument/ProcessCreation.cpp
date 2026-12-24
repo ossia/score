@@ -16,6 +16,8 @@
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <array>
+
 namespace Scenario
 {
 // Signal ports first: a control port of the right type is still a valid target
@@ -217,11 +219,27 @@ positionAfterSourceOf(const IntervalModel& itv, const Process::Port& source) noe
   return newProcessPosition(itv);
 }
 
+void placeNodesNear(
+    Command::Macro& m, const IntervalModel& interval, QPointF pos,
+    std::span<const Process::ProcessModel* const> nodes)
+{
+  QRectF bounds;
+  for(const auto* node : nodes)
+    bounds |= QRectF{node->position(), nodeFootprint(*node)};
+
+  const QPointF delta
+      = freeProcessPositionNear(interval, pos, bounds.size(), nodes) - bounds.topLeft();
+  if(delta.isNull())
+    return;
+  for(const auto* node : nodes)
+    m.setProperty<Process::ProcessModel::p_position>(*node, node->position() + delta);
+}
+
 void createProcessInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
     const Process::ProcessData& dat, std::optional<TimeVal> tv,
     std::function<void(Process::ProcessModel&, score::Dispatcher&)> setup,
-    const Process::Cable& cbl)
+    const Process::Cable& cbl, std::optional<QPointF> nodePos)
 {
   auto& orig_source = cbl.source().find(context);
   SCORE_ASSERT(orig_source.type() == cbl.sink().find(context).type());
@@ -230,11 +248,16 @@ void createProcessInCable(
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, context};
 
-    const auto pos = positionAfterSourceOf(*parent_itv, orig_source);
+    const auto pos
+        = nodePos ? *nodePos : positionAfterSourceOf(*parent_itv, orig_source);
 
     auto proc = m.createProcessInNewSlot(*parent_itv, dat, pos);
     if(proc)
     {
+      if(nodePos)
+        placeNodesNear(m, *parent_itv, *nodePos,
+            std::array<const Process::ProcessModel*, 1>{proc});
+
       score::Dispatcher_T<Scenario::Command::Macro> disp{m};
       if(setup)
         setup(*proc, disp);
@@ -251,7 +274,8 @@ void createProcessInCable(
 
 void loadPresetInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
-    const Process::Preset& dat, const Process::Cable& cbl)
+    const Process::Preset& dat, const Process::Cable& cbl,
+    std::optional<QPointF> nodePos)
 {
   auto& orig_source = cbl.source().find(context);
   SCORE_ASSERT(orig_source.type() == cbl.sink().find(context).type());
@@ -260,11 +284,16 @@ void loadPresetInCable(
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, context};
 
-    const auto pos = positionAfterSourceOf(*parent_itv, orig_source);
+    const auto pos
+        = nodePos ? *nodePos : positionAfterSourceOf(*parent_itv, orig_source);
 
     auto proc = m.loadProcessFromPreset(*parent_itv, dat, pos);
     if(proc)
     {
+      if(nodePos)
+        placeNodesNear(m, *parent_itv, *nodePos,
+            std::array<const Process::ProcessModel*, 1>{proc});
+
       score::Dispatcher_T<Scenario::Command::Macro> disp{m};
 
       // TODO all of this should be made atomic...
