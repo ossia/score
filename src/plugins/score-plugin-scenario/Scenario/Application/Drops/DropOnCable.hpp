@@ -27,6 +27,9 @@
 #include <QMimeData>
 #include <QUrl>
 
+#include <array>
+#include <optional>
+
 namespace Dataflow
 {
 void replaceCable(
@@ -60,18 +63,36 @@ public:
   {
   }
 
-  void createPreset(QPointF pos, const QByteArray& presetData)
+  //! `pos`, in the cable's coordinates, in those of the node view the cable is
+  //! drawn in; none for a cable of the timeline.
+  std::optional<QPointF> nodePosition(QPointF pos) const
+  {
+    for(const QGraphicsItem* it : {item.source(), item.target()})
+    {
+      for(; it; it = it->parentItem())
+      {
+        if(it->type() != Process::NodeItem::Type)
+          continue;
+        auto& node = static_cast<const Process::NodeItem&>(*it);
+        if(node.model().parent() == m_interval && node.parentItem())
+          return node.parentItem()->mapFromScene(item.mapToScene(pos));
+      }
+    }
+    return std::nullopt;
+  }
+
+  void createPreset(std::optional<QPointF> pos, const QByteArray& presetData)
   {
     auto& procs = m_context.app.interfaces<Process::ProcessFactoryList>();
     if(auto preset = Process::Preset::fromJson(procs, presetData))
     {
-      Scenario::loadPresetInCable(m_context, sm, *preset, cable);
+      Scenario::loadPresetInCable(m_context, sm, *preset, cable, pos);
     }
   }
 
   //! A copy of the process a layer drag comes from, in the cable, when that
   //! process has an inlet or an outlet for what the cable carries
-  void insertCopy(const rapidjson::Document& json)
+  void insertCopy(std::optional<QPointF> pos, const rapidjson::Document& json)
   {
     if(!m_interval || !json.IsObject() || !json.HasMember("Path"))
       return;
@@ -91,12 +112,20 @@ public:
         new Scenario::Command::DropProcessInIntervalMacro, m_context};
     auto& p = m.duplicateProcess(*m_interval, *src);
 
-    // After the process the cable comes from, when it is in this interval
-    auto* before = qobject_cast<Process::ProcessModel*>(source.parent());
-    m.setProperty<Process::ProcessModel::p_position>(
-        p, before && before->parent() == m_interval
-               ? Scenario::newProcessPositionAfter(*m_interval, *before)
-               : Scenario::newProcessPosition(*m_interval));
+    if(pos)
+    {
+      Scenario::placeNodesNear(
+          m, *m_interval, *pos, std::array<const Process::ProcessModel*, 1>{&p});
+    }
+    else
+    {
+      // After the process the cable comes from, when it is in this interval
+      auto* before = qobject_cast<Process::ProcessModel*>(source.parent());
+      m.setProperty<Process::ProcessModel::p_position>(
+          p, before && before->parent() == m_interval
+                 ? Scenario::newProcessPositionAfter(*m_interval, *before)
+                 : Scenario::newProcessPosition(*m_interval));
+    }
 
     score::Dispatcher_T<Scenario::Command::Macro> disp{m};
     Scenario::insertProcessInCable(disp, m_context, sm, p, cable);
@@ -104,21 +133,22 @@ public:
     m.commit();
   }
 
-  void createProcess(QPointF pos, const Process::ProcessDropHandler::ProcessDrop& proc)
+  void createProcess(
+      std::optional<QPointF> pos, const Process::ProcessDropHandler::ProcessDrop& proc)
   {
     Scenario::createProcessInCable(
-        m_context, sm, proc.creation, proc.duration, proc.setup, cable);
+        m_context, sm, proc.creation, proc.duration, proc.setup, cable, pos);
   }
 
-  void drop(const QPointF& pos, const QMimeData& mime)
+  void drop(const QPointF& cablePos, const QMimeData& mime)
   {
-    // FIXME put it closer to the source or sink depending on drop position
     auto source_itv = Scenario::closestParentInterval(&source);
     //auto sink_itv = Scenario::closestParentInterval(&sink);
     if(!source_itv)
       return;
 
     m_interval = source_itv;
+    const auto pos = nodePosition(cablePos);
 
     // Something tricky here is that we have to separate mime data processing and command execution:
     // mime data processing has to happen synchronously as it gets deleted after the CableItem::dropEvent function returns.
@@ -132,8 +162,8 @@ public:
     {
       // A snippet: its processes in between the two ends.
       const QString path = mime.urls().first().toLocalFile();
-      QMetaObject::invokeMethod(this, [path, this]() {
-        Scenario::insertSnippetInCable(this->m_context, cable, path);
+      QMetaObject::invokeMethod(this, [pos, path, this]() {
+        Scenario::insertSnippetInCable(this->m_context, cable, path, pos);
       }, Qt::QueuedConnection);
     }
     else if(mime.hasFormat(score::mime::layerdata()))
@@ -143,7 +173,7 @@ public:
       // after
       auto json = std::make_shared<rapidjson::Document>(
           readJson(mime.data(score::mime::layerdata())));
-      QMetaObject::invokeMethod(this, [json, this]() { insertCopy(*json); },
+      QMetaObject::invokeMethod(this, [pos, json, this]() { insertCopy(pos, *json); },
           Qt::QueuedConnection);
     }
     else if(mime.hasFormat(score::mime::processpreset()))

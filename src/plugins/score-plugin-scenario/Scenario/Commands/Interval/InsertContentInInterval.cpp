@@ -3,6 +3,7 @@
 
 #include "InsertContentInInterval.hpp"
 
+#include <Process/Dataflow/PortVisibility.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
@@ -35,18 +36,42 @@ namespace Scenario
 namespace Command
 {
 
+//! As Process::ProcessModel::folded()
+static bool savedFolded(const rapidjson::Value& process)
+{
+  if(const auto mode = process.FindMember("FoldMode");
+     mode != process.MemberEnd() && mode->value.IsInt())
+  {
+    switch(Process::FoldMode(mode->value.GetInt()))
+    {
+      case Process::FoldMode::Folded:
+        return true;
+      case Process::FoldMode::Unfolded:
+        return false;
+      default:
+        break;
+    }
+  }
+  const auto inlets = process.FindMember("Inlets");
+  return inlets != process.MemberEnd() && inlets->value.IsArray()
+         && int(inlets->value.Size()) > Process::MaxUnpaginatedControls;
+}
+
 QRectF copiedProcessesRect(const rapidjson::Value::Array& sourceProcesses)
 {
   QPointF top_left{1e8, 1e8}, bottom_right{-1e8, -1e8};
   for(std::size_t i = 0; i < sourceProcesses.Size(); i++)
   {
-    const auto& obj = sourceProcesses[i].GetObject();
+    const auto& process = sourceProcesses[i];
+    const auto& obj = process.GetObject();
     auto pos = obj["Pos"].GetArray();
     auto sz = obj["Size"].GetArray();
     double x = pos[0].GetDouble();
     double y = pos[1].GetDouble();
-    double w = sz[0].GetDouble();
-    double h = sz[1].GetDouble();
+    // The size saved is the unfolded one
+    const bool folded = savedFolded(process);
+    double w = folded ? minimumNodeFootprint.width() : sz[0].GetDouble();
+    double h = folded ? minimumNodeFootprint.height() : sz[1].GetDouble();
     if(x < top_left.x())
       top_left.rx() = x;
     if(y < top_left.y())

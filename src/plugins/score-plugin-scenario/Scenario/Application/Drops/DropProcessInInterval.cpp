@@ -92,11 +92,14 @@ bool DropProcessInInterval::drop(
       auto p = dropper.addProcess(
           [&](Scenario::Command::Macro& m,
               const IntervalModel& itv) -> Process::ProcessModel* {
-        auto* const created = m.createProcessInNewSlot(itv, proc.creation, pos);
-        // At the drop, or as close to it as the nodes already there allow
+        // Dropped on the timeline: no position in the node view, the node goes
+        // where new ones do
+        const QPointF at = pos.isNull() ? newProcessPosition(itv) : pos;
+        auto* const created = m.createProcessInNewSlot(itv, proc.creation, at);
+        // There, or as close to it as the nodes already there allow
         if(created)
           m.setProperty<Process::ProcessModel::p_position>(
-              *created, freeProcessPositionNear(itv, pos, nodeFootprint(*created), created));
+              *created, freeProcessPositionNear(itv, at, nodeFootprint(*created), created));
         return created;
           });
       if(p && proc.setup)
