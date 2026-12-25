@@ -41,6 +41,30 @@ std::vector<double> solveCameraResponse(
   const int P = int(lnDt.size());
   if(levels < 2 || samples < 0 || Z.size() < std::size_t(samples) * P)
     return {};
+  {
+    int seen = 0, brighter = 0;
+    const int rise = std::max(1, levels / 64);
+    for(int i = 0; i < samples; i++)
+    {
+      int shortest = -1, longest = -1;
+      for(int j = 0; j < P; j++)
+      {
+        const int z = Z[std::size_t(i) * P + j];
+        if(z <= 0 || z >= levels - 1 || !ossia::safe_isfinite(lnDt[j]))
+          continue;
+        if(shortest < 0 || lnDt[j] < lnDt[shortest])
+          shortest = j;
+        if(longest < 0 || lnDt[j] > lnDt[longest])
+          longest = j;
+      }
+      if(shortest < 0 || !(lnDt[longest] > lnDt[shortest]))
+        continue;
+      seen++;
+      brighter += Z[std::size_t(i) * P + longest] - Z[std::size_t(i) * P + shortest] >= rise;
+    }
+    if(brighter == 0 || brighter * 2 < seen)
+      return {};
+  }
   const int n = levels + samples;
   Eigen::MatrixXd AtA = Eigen::MatrixXd::Zero(n, n);
   Eigen::VectorXd Atb = Eigen::VectorXd::Zero(n);
@@ -79,7 +103,7 @@ std::vector<double> solveCameraResponse(
   }
   AtA.diagonal().array() += 1e-9;
   const Eigen::VectorXd x = AtA.ldlt().solve(Atb);
-  if(!x.allFinite())
+  if(!allFinite(x))
     return {};
   std::vector<double> g(levels);
   for(int z = 0; z < levels; z++)
@@ -188,7 +212,7 @@ bool compensationMatrix(
     return false;
   }
   M = V.inverse() * Eigen::Vector3d(k[0], k[1], k[2]).asDiagonal();
-  if(!M.allFinite())
+  if(!allFinite(M))
   {
     M.setIdentity();
     return false;
@@ -260,7 +284,7 @@ std::array<double, 3> ColourMixing::closest(const std::array<double, 3>& e) cons
       if(!clipped)
         break;
     }
-    if(!step.allFinite())
+    if(!allFinite(step))
       break;
     bool better = false;
     for(double a = 1.; a > 1e-3 && !better; a *= 0.5)

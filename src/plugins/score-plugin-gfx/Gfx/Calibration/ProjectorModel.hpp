@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Calibration/Finite.hpp>
 #include <score_plugin_gfx_export.h>
 
 #include <ossia/math/safe_math.hpp>
@@ -71,7 +72,7 @@ struct Model
         = [&](double r) { return r * (1. + r * r * (k1 + r * r * k2)); };
     const auto slope = [&](double r) { return 1. + r * r * (3. * k1 + r * r * 5. * k2); };
 
-    double fold = std::numeric_limits<double>::infinity();
+    double fold = 1e150;
     if(k2 == 0.)
     {
       if(k1 < 0.)
@@ -159,11 +160,12 @@ SCORE_PLUGIN_GFX_EXPORT bool dlt(
 //! P = K [R | t], K upper triangular with a positive diagonal, skew dropped.
 SCORE_PLUGIN_GFX_EXPORT bool decompose(Mat34 P, Model& m);
 
+//! The largest double for a point behind the projector.
 inline double reprojectionError(const Model& m, const Vec3& X, const Vec2& x) noexcept
 {
   Vec2 p;
   if(!m.project(X, p))
-    return std::numeric_limits<double>::infinity();
+    return std::numeric_limits<double>::max();
   return (p - x).norm();
 }
 

@@ -638,6 +638,27 @@ score_add_test(test_threedim_calibration_math_hardening
   PLUGINS score_plugin_gfx)
 threedim_test_includes(test_threedim_calibration_math_hardening)
 
+# The same with the maths built as in the releases: NaN and infinity tests that
+# rely on the standard ones, or on Eigen's, are gone under -ffast-math.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)
+  set(_calibration "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-gfx/Gfx/Calibration")
+  set(_calibration_sources
+    "${_calibration}/Blending.cpp"
+    "${_calibration}/EPnP.cpp"
+    "${_calibration}/LedMapping.cpp"
+    "${_calibration}/OffAxis.cpp"
+    "${_calibration}/Photometric.cpp"
+    "${_calibration}/PlaneFitting.cpp"
+    "${_calibration}/ProjectorModel.cpp"
+    "${_calibration}/Registration.cpp")
+  set_source_files_properties(${_calibration_sources}
+    PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math" SKIP_PRECOMPILE_HEADERS ON)
+  score_add_test(test_threedim_calibration_math_fast
+    SOURCES CalibrationMathHardening.cpp ${_calibration_sources}
+    PLUGINS score_plugin_gfx)
+  threedim_test_includes(test_threedim_calibration_math_fast)
+endif()
+
 # The pose and projector solvers, registration, plane fits and the off-axis
 # frustum against known ground truth.
 score_add_test(test_threedim_calibration_solvers

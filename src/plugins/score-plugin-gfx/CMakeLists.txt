@@ -248,6 +248,7 @@ set(HDRS
     Gfx/Graph/CameraMath.hpp
     Gfx/Calibration/ProjectorModel.hpp
     Gfx/Calibration/EPnP.hpp
+    Gfx/Calibration/Finite.hpp
     Gfx/Calibration/PlaneFitting.hpp
     Gfx/Calibration/Blending.hpp
     Gfx/Calibration/Photometric.hpp

@@ -35,7 +35,7 @@ bool dlt(
   Pn << p.segment<4>(0).transpose(), p.segment<4>(4).transpose(),
       p.segment<4>(8).transpose();
   P = T2.inverse() * Pn * T3;
-  return P.allFinite();
+  return allFinite(P);
 }
 
 bool decompose(Mat34 P, Model& m)
@@ -75,7 +75,7 @@ bool decompose(Mat34 P, Model& m)
   m.t = t;
   m.k1 = m.k2 = 0.;
   return ossia::safe_isfinite(m.fx) && ossia::safe_isfinite(m.fy) && m.fx > 0. && m.fy > 0.
-         && m.t.allFinite();
+         && allFinite(m.t);
 }
 
 double rms(
@@ -88,7 +88,7 @@ double rms(
   for(int i : idx)
   {
     const double e = reprojectionError(m, X[i], x[i]);
-    if(!ossia::safe_isfinite(e))
+    if(!ossia::safe_isfinite(e) || e == std::numeric_limits<double>::max())
       return std::numeric_limits<double>::infinity();
     s += e * e;
   }
@@ -208,7 +208,7 @@ void refine(
       for(int j = 0; j < np; j++)
         A(j, j) += lambda * std::max(JtJ(j, j), 1e-12);
       const Eigen::VectorXd delta = A.ldlt().solve(-g);
-      if(!delta.allFinite())
+      if(!allFinite(delta))
       {
         lambda *= 10.;
         continue;
@@ -283,7 +283,7 @@ double noiseVariance(
     const std::vector<Vec3>& X, const std::vector<Vec2>& x, const std::vector<int>& idx,
     const PointSpread& plane)
 {
-  constexpr std::size_t near = 12;
+  constexpr std::size_t around = 12;
   const std::size_t n = idx.size();
   if(n < 100)
     return 0.;
@@ -296,10 +296,10 @@ double noiseVariance(
     const Vec2 c = x[idx[p * n / probes]];
     for(std::size_t k = 0; k < n; k++)
       order[k] = {(x[idx[k]] - c).squaredNorm(), idx[k]};
-    std::nth_element(order.begin(), order.begin() + near, order.end());
-    Eigen::Matrix<double, near, 3> A;
-    Eigen::Matrix<double, near, 1> h;
-    for(std::size_t k = 0; k < near; k++)
+    std::nth_element(order.begin(), order.begin() + around, order.end());
+    Eigen::Matrix<double, around, 3> A;
+    Eigen::Matrix<double, around, 1> h;
+    for(std::size_t k = 0; k < around; k++)
     {
       const int i = order[k].second;
       A.row(k) << 1., x[i].x() - c.x(), x[i].y() - c.y();
@@ -307,7 +307,7 @@ double noiseVariance(
     }
     const Eigen::ColPivHouseholderQR<decltype(A)> qr(A);
     const Vec3 fit = qr.solve(h);
-    var.push_back((A * fit - h).squaredNorm() / double(near - qr.rank()));
+    var.push_back((A * fit - h).squaredNorm() / double(around - qr.rank()));
   }
   std::nth_element(var.begin(), var.begin() + var.size() / 2, var.end());
   const double bound = 0.04 * 0.04 * plane.variance(2) / double(n);
@@ -351,7 +351,7 @@ bool constrained(
   Eigen::VectorXd r;
   residuals(m, X, x, idx, r);
   const Eigen::VectorXd norms = J.colwise().norm();
-  if(!J.allFinite() || !(norms.minCoeff() > 0.))
+  if(!allFinite(J) || !(norms.minCoeff() > 0.))
     return false;
   const Eigen::MatrixXd Js = J * norms.cwiseInverse().asDiagonal();
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Js.transpose() * Js);
@@ -454,19 +454,22 @@ Result solve(
 
   const auto all = range(N);
   for(int i = 0; i < N; i++)
-    if(!X[i].allFinite() || !x[i].allFinite())
+    if(!allFinite(X[i]) || !allFinite(x[i]))
     {
       res.error = "a correspondence is not finite";
       return res;
     }
-  if(planarWithinNoise(X, x, all))
+  // Wrong pairs count as noise here, and could hide the relief of the others:
+  // under RANSAC the points that agree are judged below.
+  const bool planar = planarWithinNoise(X, x, all);
+  if(planar && (!opt.ransac || coplanar(X, all)))
   {
     res.error = planarError;
     return res;
   }
   auto fail = [&](std::string error) {
     res.ok = false;
-    res.error = std::move(error);
+    res.error = planar ? planarError : std::move(error);
     return res;
   };
 
@@ -568,7 +571,7 @@ bool poseDLT(
     front += (R * X[i] + t).z() > 0. ? 1 : -1;
   if(front < 0)
     return false;
-  return R.allFinite() && t.allFinite();
+  return allFinite(R) && allFinite(t);
 }
 
 bool posePlanar(
@@ -633,7 +636,7 @@ bool posePlanar(
   B.col(2) = e3;
   R = Rp * B.transpose();
   t = tp - R * c;
-  return R.allFinite() && t.allFinite();
+  return allFinite(R) && allFinite(t);
 }
 }
 

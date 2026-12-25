@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Finite.hpp>
 #include <Gfx/Calibration/PlaneFitting.hpp>
 #include <Eigen/Dense>
 
@@ -20,9 +21,12 @@ bool fitPlane(
     cov += q * q.transpose();
   }
   Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
+  const auto& variance = es.eigenvalues();
+  if(!(variance(1) > 1e-10 * variance(2)))
+    return false;
   out.n = es.eigenvectors().col(0).normalized();
   out.d = -out.n.dot(c);
-  return out.n.allFinite();
+  return allFinite(out.n);
 }
 
 std::vector<Plane> fitPlanes(
@@ -72,6 +76,7 @@ std::vector<Plane> fitPlanes(
     // Points within the threshold of two planes (along their intersection)
     // tilt a least-squares refit, so it uses a tighter band, re-centred on
     // each refit.
+    const Plane sampled = best;
     const double band = opt.threshold / 3.;
     for(int pass = 0; pass < 3; pass++)
     {
@@ -86,8 +91,20 @@ std::vector<Plane> fitPlanes(
       best.d = refined.d;
     }
     std::vector<int> in, out;
-    for(int i : remaining)
-      (std::abs(best.n.dot(pts[i]) + best.d) < opt.threshold ? in : out).push_back(i);
+    auto split = [&] {
+      in.clear();
+      out.clear();
+      for(int i : remaining)
+        (std::abs(best.n.dot(pts[i]) + best.d) < opt.threshold ? in : out).push_back(i);
+    };
+    split();
+    if(int(in.size()) < std::max(3, opt.minInliers))
+    {
+      best = sampled;
+      split();
+    }
+    if(Plane all; !fitPlane(pts, in, all))
+      break;
     best.inliers = int(in.size());
     if(best.n.dot(viewpoint) + best.d < 0.)
     {

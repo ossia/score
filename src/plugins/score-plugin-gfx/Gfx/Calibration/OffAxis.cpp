@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Finite.hpp>
 #include <Gfx/Calibration/OffAxis.hpp>
 #include <Eigen/Dense>
 
@@ -38,7 +39,7 @@ ViewerFrustum fitViewerFrustum(
   auto litPoint = [&](std::size_t i, Vec3& P) {
     const float* p = xyz.data() + i * 4;
     P = {p[0], p[1], p[2]};
-    return p[3] > 0.f && P.allFinite();
+    return p[3] > 0.f && allFinite(P);
   };
   std::vector<Vec3> pts;
   const int step = std::max(1, int(std::sqrt(double(W) * H / 200000.)));
@@ -145,30 +146,40 @@ ViewerFrustum fitViewerFrustum(
   // Pixel footprints in tangent space, along each axis of the projector.
   std::vector<double> dx, dy, ang;
   const double minX = 1e-6 * (r - l), minY = 1e-6 * (t - b);
-  const int s2 = std::max(1, step / 2);
-  for(int v = 0; v + 1 < H; v += s2)
-    for(int u = 0; u + 1 < W; u += s2)
-    {
-      const std::size_t i = std::size_t(v) * W + u;
-      const float* p = xyz.data() + i * 4;
-      const float* pu = p + 4;
-      const float* pv = xyz.data() + (i + W) * 4;
-      if(p[3] <= 0.f || pu[3] <= 0.f || pv[3] <= 0.f)
-        continue;
-      double x0, y0, x1, y1, x2, y2;
-      const Vec3 P(p[0], p[1], p[2]), Pu(pu[0], pu[1], pu[2]), Pv(pv[0], pv[1], pv[2]);
-      if(!tangents(P, x0, y0) || !tangents(Pu, x1, y1) || !tangents(Pv, x2, y2))
-        continue;
-      const double fx = std::max(std::abs(x1 - x0), std::abs(x2 - x0));
-      const double fy = std::max(std::abs(y1 - y0), std::abs(y2 - y0));
-      const double z2 = 1. + x0 * x0 + y0 * y0;
-      if(fx > minX)
-        dx.push_back(fx);
-      if(fy > minY)
-        dy.push_back(fy);
-      if(fx > minX || fy > minY)
-        ang.push_back(std::sqrt(fx * fx + fy * fy) / std::sqrt(2.) / z2);
-    }
+  auto footprints = [&](int every) {
+    for(int v = 0; v + 1 < H; v += every)
+      for(int u = 0; u + 1 < W; u += every)
+      {
+        const std::size_t i = std::size_t(v) * W + u;
+        const float* p = xyz.data() + i * 4;
+        const float* pu = p + 4;
+        const float* pv = xyz.data() + (i + W) * 4;
+        if(p[3] <= 0.f || pu[3] <= 0.f || pv[3] <= 0.f)
+          continue;
+        double x0, y0, x1, y1, x2, y2;
+        const Vec3 P(p[0], p[1], p[2]), Pu(pu[0], pu[1], pu[2]), Pv(pv[0], pv[1], pv[2]);
+        if(!tangents(P, x0, y0) || !tangents(Pu, x1, y1) || !tangents(Pv, x2, y2))
+          continue;
+        const double fx = std::max(std::abs(x1 - x0), std::abs(x2 - x0));
+        const double fy = std::max(std::abs(y1 - y0), std::abs(y2 - y0));
+        const double z2 = 1. + x0 * x0 + y0 * y0;
+        if(fx > minX)
+          dx.push_back(fx);
+        if(fy > minY)
+          dy.push_back(fy);
+        if(fx > minX || fy > minY)
+          ang.push_back(std::sqrt(fx * fx + fy * fy) / std::sqrt(2.) / z2);
+      }
+  };
+  footprints(std::max(1, step / 2));
+  // A map that repeats its points in blocks can have each pair in one block.
+  if(step > 3 && (dx.empty() || dy.empty()))
+  {
+    dx.clear();
+    dy.clear();
+    ang.clear();
+    footprints(1);
+  }
   if(dx.empty() || dy.empty())
   {
     out.error = "no pair of distinct neighbouring lit pixels";

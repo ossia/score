@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Calibration/Finite.hpp>
 #include <score_plugin_gfx_export.h>
 #include <ossia/math/safe_math.hpp>
 
@@ -57,8 +58,7 @@ struct CameraResponse
 };
 
 //! Whether g rises over the middle codes, by at least `minSpan` (ln radiance),
-//! without falling back by more than `tolerance` anywhere in between. A bracket
-//! whose frames did not change with the exposure solves to a flat g. The
+//! without falling back by more than `tolerance` anywhere in between. The
 //! output of solveCameraResponse is forced to rise, so on it only the span
 //! can fail; the fall-back test is for responses loaded from elsewhere.
 SCORE_PLUGIN_GFX_EXPORT bool plausibleResponse(
@@ -73,7 +73,9 @@ inline double hatWeight(int z, int levels) noexcept
 
 //! One channel. Z[i * P + j]: code of sample i at exposure j, < 0 = missing.
 //! Returns g (levels values, g(levels / 2) = 0), and the ln E of each sample;
-//! empty when the input is inconsistent or the solve fails.
+//! empty when the input is inconsistent, when the solve fails, or when most
+//! samples do not brighten with the exposure: the smoothness alone then gives
+//! a response that looks right.
 SCORE_PLUGIN_GFX_EXPORT std::vector<double> solveCameraResponse(
     const std::vector<int>& Z, int samples, const std::vector<double>& lnDt, int levels,
     double lambda, std::vector<double>* lnE = nullptr);
@@ -308,7 +310,7 @@ public:
     if(m_grid.empty())
       return false;
     const Eigen::Vector3d ev(e[0], e[1], e[2]);
-    if(!ev.allFinite() || (ev.array() < m_lo.array()).any() || (ev.array() > m_hi.array()).any())
+    if(!allFinite(ev) || (ev.array() < m_lo.array()).any() || (ev.array() > m_hi.array()).any())
       return false;
     const auto& list
         = m_grid[(std::size_t(bin(2, e[2])) * m_bins + bin(1, e[1])) * m_bins + bin(0, e[0])];

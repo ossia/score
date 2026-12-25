@@ -66,6 +66,7 @@ bool solve(
     rho(p) = (cw[a] - cw[b]).squaredNorm();
   }
 
+  constexpr double none = std::numeric_limits<double>::max();
   auto gaussNewton = [&](Eigen::Vector4d& b) {
     for(int it = 0; it < 10; it++)
     {
@@ -85,7 +86,7 @@ bool solve(
                   + l(9) * b(3) * b(3));
       }
       const Eigen::Vector4d dx = A.colPivHouseholderQr().solve(r);
-      if(!dx.allFinite())
+      if(!allFinite(dx))
         return;
       b += dx;
       if(dx.norm() < 1e-12 * (1. + b.norm()))
@@ -132,14 +133,14 @@ bool solve(
       D(2, 2) = -1.;
     Rk = svd.matrixU() * D * svd.matrixV().transpose();
     tk = mc - Rk * mw;
-    if(!Rk.allFinite() || !tk.allFinite())
-      return std::numeric_limits<double>::infinity();
+    if(!allFinite(Rk) || !allFinite(tk))
+      return none;
     double e = 0.;
     for(int k = 0; k < n; k++)
     {
       const Vec3 c = Rk * X[idx[k]] + tk;
       if(!(c.z() > 1e-12))
-        return std::numeric_limits<double>::infinity();
+        return none;
       e += (Vec2(c.x() / c.z(), c.y() / c.z()) - xn[idx[k]]).squaredNorm();
     }
     return e;
@@ -208,10 +209,10 @@ bool solve(
       candidates.push_back(Eigen::Vector4d(num / den, 0., 0., 0.));
   }
 
-  double best = std::numeric_limits<double>::infinity();
+  double best = none;
   for(auto b : candidates)
   {
-    if(!b.allFinite())
+    if(!allFinite(b))
       continue;
     gaussNewton(b);
     Mat3 Rk;
@@ -224,7 +225,7 @@ bool solve(
       t = tk;
     }
   }
-  return ossia::safe_isfinite(best);
+  return best < none;
 }
 }
 

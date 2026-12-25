@@ -9,6 +9,7 @@
 #include <Gfx/Calibration/LedMapping.hpp>
 #include <Gfx/Calibration/OffAxis.hpp>
 #include <Gfx/Calibration/Photometric.hpp>
+#include <Gfx/Calibration/PlaneFitting.hpp>
 #include <Gfx/Calibration/ProjectorModel.hpp>
 #include <Gfx/Calibration/Registration.hpp>
 
@@ -212,17 +213,29 @@ TEST_CASE("LED cabinets: huge or non-finite CSV values are rejected", "[led][har
   CHECK(code.bits <= 25);
   CHECK(code.count == 1 << 24);
 
+  // One LED per column of a 4 x 4 picture, the last column dark
   const auto small = led::BlinkCode::make(3);
-  std::vector<std::vector<float>> frames(small.frames(), std::vector<float>(16, 1.f));
-  frames[3].resize(4);
-  CHECK(led::decode(small, frames, 4, 4, {}).empty());
-  frames[3].resize(16, 0.f);
-  std::vector<float> positions(4);
+  std::vector<std::vector<float>> frames(small.frames(), std::vector<float>(16, 0.f));
+  for(int k = 0; k < small.frames(); k++)
+    for(int i = 0; i < 16; i++)
+      if(i % 4 < 3 && small.on(k, i % 4))
+        frames[k][i] = 1.f;
+  auto cut = frames;
+  cut[3].resize(4);
+  CHECK(led::decode(small, cut, 4, 4, {}).empty());
+
   const auto without = led::decode(small, frames, 4, 4, {});
+  CHECK(without.size() == 3);
+  std::vector<float> positions(4, 1.f);
   const auto with = led::decode(small, frames, 4, 4, {}, &positions);
-  REQUIRE(with.size() == without.size());
+  REQUIRE(with.size() == 3);
   for(const auto& f : with)
     CHECK_FALSE(f.hasWorld);
+  positions.resize(16 * 4, 1.f);
+  const auto placed = led::decode(small, frames, 4, 4, {}, &positions);
+  REQUIRE(placed.size() == 3);
+  for(const auto& f : placed)
+    CHECK(f.hasWorld);
 }
 
 TEST_CASE("viewer frustum: duplicated XYZ samples keep the render size sane", "[offaxis][hardening]")
@@ -647,6 +660,228 @@ TEST_CASE("Blend: with no slope allowed each lit area takes its extremum", "[ble
     blend::detail::constrainSlope(f, P, links, 0., {}, upper);
     CHECK(f[0][19 * W] == (upper ? 0.9f : 0.1f));
     CHECK(f[0][19 * W + 39] == (upper ? 0.7f : 0.3f));
+  }
+}
+
+TEST_CASE("Blend: one projector alone keeps its light", "[blend][hardening]")
+{
+  std::vector<blend::Projector> P{wall(0., 32, 32)};
+  blend::Options opt;
+  opt.luminanceUniformity = true;
+  for(bool perChannel : {false, true})
+  {
+    opt.perChannel = perChannel;
+    const auto r = blend::compute(P, opt);
+    REQUIRE(r.status == "Done");
+    CHECK(r.whiteTarget == Approx(0.51f).epsilon(0.01));
+    CHECK(r.alpha[0][(16 * 32 + 16) * r.channels] == Approx(1.f).epsilon(0.01));
+  }
+
+  for(std::size_t i = 3; i < P[0].xyz.size(); i += 4)
+    P[0].xyz[i] = 0.f;
+  CHECK(blend::compute(P, opt).whiteTarget == 0.f);
+}
+
+TEST_CASE("Blend: a link holds in both directions", "[blend][hardening]")
+{
+  const std::vector<blend::Projector> P{wall(0., 40, 20), wall(0., 20, 10, 0.01)};
+  std::vector<std::vector<blend::detail::Link>> links(2);
+  const uint32_t fine = 10 * 40 + 20, coarse = 5 * 20 + 10;
+  links[0].push_back({fine, coarse, 1});
+  for(bool upper : {false, true})
+    for(int dark : {0, 1})
+    {
+      std::vector<std::vector<float>> f{
+          std::vector<float>(40 * 20, 0.5f), std::vector<float>(20 * 10, 0.5f)};
+      f[dark][dark ? coarse : fine] = upper ? 0.8f : 0.2f;
+      blend::detail::constrainSlope(f, P, links, 2., {}, upper);
+      CHECK(f[0][fine] == Approx(upper ? 0.8f : 0.2f));
+      CHECK(f[1][coarse] == Approx(upper ? 0.8f : 0.2f));
+    }
+}
+
+TEST_CASE("Blend: links do not carry a dark spot along half a pixel of offset", "[blend][hardening]")
+{
+  // The second projector's pixels are half a pixel to the right of the first's:
+  // each point is as near to two pixels of the other.
+  const int W = 200, H = 40;
+  auto target = [&](double shift) {
+    std::vector<blend::Projector> P{wall(0., W, H), wall(shift, W, H)};
+    for(int c = 0; c < 3; c++)
+      P[0].lum[(20 * W + 100) * 3 + c] = 0.45f;
+    blend::Options opt;
+    opt.luminanceUniformity = true;
+    opt.maxLogSlope = 0.5;
+    const auto r = blend::compute(P, opt);
+    double sum = 0.;
+    for(int i = 0; i < 2; i++)
+      for(float a : r.alpha[i])
+        sum += a;
+    return sum / (W * H);
+  };
+  const double aligned = target(0.), offset = target(0.0025);
+  INFO("mean " << aligned << " aligned, " << offset << " offset");
+  CHECK(offset > 0.98 * aligned);
+}
+
+TEST_CASE("Blend: an area cut off by unlit pixels is filled from the rest", "[blend][hardening]")
+{
+  // Columns: measured, not measured, unlit, not measured
+  const int W = 60, H = 20;
+  std::vector<blend::Projector> P{wall(0., W, H)};
+  for(int y = 0; y < H; y++)
+    for(int x = 10; x < W; x++)
+    {
+      const std::size_t k = std::size_t(y) * W + x;
+      if(x >= 30 && x < 34)
+        P[0].xyz[k * 4 + 3] = 0.f;
+      for(int c = 0; c < 3; c++)
+        P[0].lum[k * 3 + c] = 0.f;
+    }
+  blend::Options opt;
+  opt.luminanceUniformity = true;
+  opt.maxLogSlope = 0.;
+  const auto r = blend::compute(P, opt);
+  REQUIRE(r.status == "Done");
+  CHECK(r.whiteTarget == Approx(0.51f).epsilon(0.01));
+}
+
+TEST_CASE("Blend: projectors without a common colour are refused", "[blend][hardening]")
+{
+  const int W = 64, H = 48;
+  std::vector<blend::Projector> P{wall(-0.1, W, H), wall(0.1, W, H)};
+  for(int i = 0; i < 2; i++)
+    for(std::size_t k = 0; k < P[i].lum.size(); k++)
+      P[i].lum[k] = int(k % 3) == i ? 0.5f : 0.f;
+  blend::Options opt;
+  opt.luminanceUniformity = true;
+  for(bool perChannel : {false, true})
+  {
+    opt.perChannel = perChannel;
+    CHECK(blend::compute(P, opt).status.starts_with("Failed"));
+  }
+
+  // Yellow and cyan share the green
+  for(std::size_t k = 0; k < P[0].lum.size(); k++)
+  {
+    P[0].lum[k] = k % 3 == 2 ? 0.f : 0.5f;
+    P[1].lum[k] = k % 3 == 0 ? 0.f : 0.5f;
+  }
+  for(bool perChannel : {false, true})
+  {
+    opt.perChannel = perChannel;
+    const auto r = blend::compute(P, opt);
+    CHECK(r.status == "Done");
+    CHECK(r.whiteTarget > 0.01f);
+    CHECK(ossia::safe_isfinite(r.whiteTarget));
+    for(const auto& alpha : r.alpha)
+      for(float a : alpha)
+        REQUIRE(ossia::safe_isfinite(a));
+  }
+}
+
+TEST_CASE("a bracket that ignores the exposure gives no response", "[photometric][hardening]")
+{
+  const std::vector<double> lnDt{std::log(1.), std::log(2.), std::log(4.), std::log(8.)};
+  std::mt19937 rng{4};
+  std::uniform_int_distribution<int> noise(-1, 1);
+  std::vector<int> same, noisy, real;
+  for(int i = 0; i < 200; i++)
+    for(double t : lnDt)
+    {
+      same.push_back(40 + i % 50);
+      noisy.push_back(40 + i % 50 + noise(rng));
+      real.push_back(std::clamp(
+          int(std::lround(255. * std::pow(std::exp(t) * (i + 1) / 800., 1. / 2.2))), 0, 255));
+    }
+  CHECK(ph::solveCameraResponse(same, 200, lnDt, 256, 50.).empty());
+  CHECK(ph::solveCameraResponse(noisy, 200, lnDt, 256, 50.).empty());
+  CHECK(ph::solveCameraResponse(real, 200, lnDt, 256, 50.).size() == 256);
+}
+
+TEST_CASE("procam::solve: wrong pairs do not hide the relief", "[procam][hardening]")
+{
+  // A shallow corner, a quarter of the pixels decoded wrong
+  namespace procam = score::gfx::procam;
+  procam::Model truth;
+  truth.fx = truth.fy = 900.;
+  truth.cx = 320.;
+  truth.cy = 200.;
+  truth.t = {0., 0., 3.};
+  std::mt19937 rng{8};
+  std::uniform_real_distribution<double> u(-1., 1.);
+  std::normal_distribution<double> g(0., 0.001);
+  std::vector<procam::Vec3> X;
+  std::vector<procam::Vec2> x;
+  for(int i = 0; i < 800; i++)
+  {
+    const double a = 0.9 * u(rng), b = 0.6 * u(rng);
+    const procam::Vec3 P(a, b, -0.35 * std::abs(a));
+    procam::Vec2 p;
+    REQUIRE(truth.project(P, p));
+    X.push_back(P + procam::Vec3(g(rng), g(rng), g(rng)));
+    if(i % 4 == 0)
+      p = {320. + 320. * u(rng), 200. + 200. * u(rng)};
+    x.push_back(p);
+  }
+  procam::Options opt;
+  opt.ransac = true;
+  opt.ransacThreshold = 4.;
+  const auto r = procam::solve(X, x, opt);
+  INFO(r.error);
+  REQUIRE(r.ok);
+  CHECK(r.model.fx == Approx(truth.fx).epsilon(0.02));
+  CHECK((r.model.position() - truth.position()).norm() < 0.05);
+}
+
+TEST_CASE("viewer frustum: a large map that repeats its points", "[offaxis][hardening]")
+{
+  namespace oa = score::gfx::offaxis;
+  const int W = 2560, H = 1440;
+  std::vector<float> xyz(std::size_t(W) * H * 4);
+  for(int v = 0; v < H; v++)
+    for(int u = 0; u < W; u++)
+    {
+      float* p = xyz.data() + (std::size_t(v) * W + u) * 4;
+      p[0] = float((u / 2 - W / 4) * 0.002);
+      p[1] = float((H / 4 - v / 2) * 0.002);
+      p[2] = -2.f;
+      p[3] = 1.f;
+    }
+  const auto f = oa::fitViewerFrustum(xyz, W, H, oa::Vec3::Zero(), 0.01, 1.);
+  INFO(f.error);
+  REQUIRE(f.ok);
+  CHECK(f.width == Approx(W / 2).epsilon(0.02));
+  CHECK(f.height == Approx(H / 2).epsilon(0.02));
+}
+
+TEST_CASE("planes: a line is no plane, and a plane keeps its inliers", "[planes][hardening]")
+{
+  namespace planes = score::gfx::planes;
+  std::vector<Eigen::Vector3d> line;
+  std::vector<int> all;
+  for(int i = 0; i < 200; i++)
+  {
+    line.emplace_back(0.3 + 0.01 * i, 1.7 - 0.02 * i, 0.1 + 0.005 * i);
+    all.push_back(i);
+  }
+  planes::Plane p;
+  CHECK_FALSE(planes::fitPlane(line, {0, 1, 2}, p));
+  CHECK_FALSE(planes::fitPlane(line, all, p));
+  CHECK(planes::fitPlanes(line, Eigen::Vector3d::Zero(), {}).empty());
+
+  std::mt19937 rng{6};
+  std::uniform_real_distribution<double> u(-1., 1.);
+  for(uint32_t seed = 0; seed < 20; seed++)
+  {
+    std::vector<Eigen::Vector3d> cloud;
+    for(int i = 0; i < 120; i++)
+      cloud.emplace_back(u(rng), u(rng), 0.05 * u(rng));
+    planes::Options opt;
+    opt.minInliers = 60;
+    opt.seed = seed;
+    for(const auto& q : planes::fitPlanes(cloud, {0., 0., 5.}, opt))
+      CHECK(q.inliers >= opt.minInliers);
   }
 }
 

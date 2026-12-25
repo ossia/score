@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Calibration/Finite.hpp>
 #include <score_plugin_gfx_export.h>
 #include <Gfx/Calibration/ProjectorModel.hpp>
 
@@ -162,7 +163,7 @@ void parallelFor(int n, int threads, F&& f)
     for(; started < threads; started++)
       pool.emplace_back(run, started);
   }
-  catch(const std::system_error&)
+  catch(...)
   {
     for(; started < threads; started++)
       run(started);
@@ -284,7 +285,7 @@ public:
         if(!p.valid(i))
           continue;
         const Vec3 X = p.point(i);
-        if(!X.allFinite())
+        if(!allFinite(X))
           continue;
         Sample s{X, x, y, 0.};
         for(const auto [dx, dy] : {std::pair{step, 0}, {-step, 0}, {0, step}, {0, -step}})
@@ -294,8 +295,7 @@ public:
              && p.valid(ny * p.width + nx))
             s.reach = std::max(s.reach, 2. * (p.point(ny * p.width + nx) - X).norm());
         }
-        m_reach = s.reach > 0. ? std::max(m_reach, s.reach)
-                               : std::numeric_limits<double>::infinity();
+        m_reach = s.reach > 0. ? std::max(m_reach, s.reach) : 1e150;
         m_samples.push_back(s);
       }
     build(0, int(m_samples.size()), 0);
@@ -374,7 +374,7 @@ public:
     if(std::abs(JtJ.determinant()) < 1e-30)
       return false;
     step = JtJ.ldlt().solve(J.transpose() * (X - f));
-    return step.allFinite();
+    return allFinite(step);
   }
 
   //! Bilinear XYZ at (u, v) when the four neighbours are lit.

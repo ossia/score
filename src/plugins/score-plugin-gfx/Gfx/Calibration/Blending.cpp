@@ -14,10 +14,12 @@ namespace detail
 
 void edt1d(const float* f, int n, float* d, int* v, float* z)
 {
+  // Not infinity, which -ffast-math takes not to exist.
+  constexpr float limit = std::numeric_limits<float>::max();
   int k = 0;
   v[0] = 0;
-  z[0] = -std::numeric_limits<float>::infinity();
-  z[1] = std::numeric_limits<float>::infinity();
+  z[0] = -limit;
+  z[1] = limit;
   for(int q = 1; q < n; q++)
   {
     float s;
@@ -33,7 +35,7 @@ void edt1d(const float* f, int n, float* d, int* v, float* z)
     k++;
     v[k] = q;
     z[k] = s;
-    z[k + 1] = std::numeric_limits<float>::infinity();
+    z[k + 1] = limit;
   }
   k = 0;
   for(int q = 0; q < n; q++)
@@ -226,7 +228,10 @@ void constrainSlope(
   for(std::size_t i = 0; i < N; i++)
     for(const auto& l : links[i])
       if(usable(i, l))
+      {
         linkStart[base[l.projector] + l.other + 1]++;
+        linkStart[base[i] + l.pixel + 1]++;
+      }
   for(std::size_t k = 0; k < total; k++)
     linkStart[k + 1] += linkStart[k];
   linkTo.resize(linkStart[total]);
@@ -235,7 +240,11 @@ void constrainSlope(
     for(std::size_t i = 0; i < N; i++)
       for(const auto& l : links[i])
         if(usable(i, l))
-          linkTo[fill[base[l.projector] + l.other]++] = uint32_t(base[i] + l.pixel);
+        {
+          const std::size_t a = base[i] + l.pixel, b = base[l.projector] + l.other;
+          linkTo[fill[b]++] = uint32_t(a);
+          linkTo[fill[a]++] = uint32_t(b);
+        }
   }
 
   //! visit(pixel, bound) for what a pixel at height d bounds.
@@ -305,18 +314,17 @@ void fillUnmeasured(
     std::vector<float>& black, int C)
 {
   const int W = p.width, H = p.height;
-  std::vector<uint32_t> front;
   std::size_t missing = 0;
   for(std::size_t k = 0; k < known.size(); k++)
-    if(known[k])
-      front.push_back(uint32_t(k));
-    else
-      missing += p.valid(int(k));
-  if(missing == 0 || front.empty())
-    return;
+    missing += !known[k] && p.valid(int(k));
   for(bool acrossUnlit : {false, true})
   {
-    std::vector<uint32_t> from = front, next;
+    if(missing == 0)
+      return;
+    std::vector<uint32_t> from, next;
+    for(std::size_t k = 0; k < known.size(); k++)
+      if(known[k])
+        from.push_back(uint32_t(k));
     auto reached = known;
     while(!from.empty() && missing > 0)
     {
@@ -542,6 +550,8 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
       for(int ch = 0; ch < 3; ch++)
         common[ch] = std::min(common[ch], chroma[i][ch]);
     }
+  if(rgbCount > 0 && !(std::max({common[0], common[1], common[2]}) > 1e-6))
+    return failure(P, "Failed: the projectors have no colour in common");
   std::array<float, 3> kc{1.f, 1.f, 1.f};
   if(C == 3)
   {
@@ -675,6 +685,7 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
   // Targets: white W' <= B + Lb, black B' >= B, both with a bounded slope.
   // Per channel, the white is the common chromaticity times a luminance Y'
   // under the channel that limits it.
+  constexpr float none = std::numeric_limits<float>::max();
   std::vector<std::vector<float>> Y(N), Bt(N);
   for(std::size_t i = 0; i < N; i++)
   {
@@ -684,9 +695,10 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
       for(std::size_t k = std::size_t(from) * P[i].width;
           k < std::size_t(to) * P[i].width; k++)
       {
-        float y = std::numeric_limits<float>::infinity();
+        float y = none;
         for(int c = 0; c < C; c++)
-          y = std::min(y, (B[i][k * C + c] + Lb[i][k * C + c]) / kc[c]);
+          if(kc[c] > 1e-6f)
+            y = std::min(y, (B[i][k * C + c] + Lb[i][k * C + c]) / kc[c]);
         Y[i][k] = y;
       }
     });
@@ -719,7 +731,7 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
     }
   }
 
-  float wmin = std::numeric_limits<float>::infinity(), bmax = 0.f;
+  float wmin = none, bmax = 0.f;
   for(std::size_t i = 0; i < N; i++)
   {
     const auto& p = P[i];
@@ -760,7 +772,7 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
       bmax = std::max(bmax, high);
     }
   }
-  r.whiteTarget = ossia::safe_isfinite(wmin) ? wmin : 0.f;
+  r.whiteTarget = wmin < none ? wmin : 0.f;
   r.blackTarget = bmax;
 
   r.status = "Done";

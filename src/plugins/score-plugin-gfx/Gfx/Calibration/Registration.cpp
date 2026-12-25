@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Finite.hpp>
 #include <Gfx/Calibration/Registration.hpp>
 #include <Eigen/Dense>
 
@@ -18,7 +19,7 @@ bool umeyama(
     src.col(k) = x[i];
     dst.col(k) = y[i];
   }
-  if(!src.allFinite() || !dst.allFinite())
+  if(!allFinite(src) || !allFinite(dst))
     return false;
   const Eigen::Matrix3Xd cx = src.colwise() - src.rowwise().mean();
   const Eigen::Matrix3Xd cy = dst.colwise() - dst.rowwise().mean();
@@ -31,7 +32,7 @@ bool umeyama(
   out.scale = withScale ? T.topLeftCorner<3, 3>().col(0).norm() : 1.;
   out.R = T.topLeftCorner<3, 3>() / out.scale;
   out.t = T.topRightCorner<3, 1>();
-  return out.R.allFinite() && out.t.allFinite();
+  return allFinite(out.R) && allFinite(out.t);
 }
 
 Result ransac(
