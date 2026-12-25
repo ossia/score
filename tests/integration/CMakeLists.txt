@@ -798,6 +798,49 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process)
 endif()
 
+# The name given to a script or a plug-in, once its document is loaded.
+set(_loaded_name_plugins score_plugin_scenario score_lib_process score_plugin_audio)
+set(_loaded_name_libs)
+if(TARGET score_plugin_lv2 AND TARGET score_test_gain_lv2)
+  list(APPEND _loaded_name_plugins score_plugin_lv2)
+  list(APPEND _loaded_name_libs Lilv)
+endif()
+if(TARGET score_plugin_vst AND TARGET score_test_vst_unflagged_instrument)
+  list(APPEND _loaded_name_plugins score_plugin_vst)
+endif()
+if(TARGET score_test_vst3_edited_gain)
+  list(APPEND _loaded_name_plugins score_plugin_vst3)
+  list(APPEND _loaded_name_libs sdk_common sdk_hosting)
+endif()
+score_add_test(test_integration_loaded_name
+  SOURCES LoadedNameTest.cpp
+  APP
+  PLUGINS ${_loaded_name_plugins}
+  LIBS ${_loaded_name_libs})
+if(TARGET score_plugin_lv2 AND TARGET score_test_gain_lv2)
+  target_include_directories(test_integration_loaded_name PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-lv2"
+    "${LV2_PATH}"
+    $<TARGET_PROPERTY:Suil,INTERFACE_INCLUDE_DIRECTORIES>)
+  add_dependencies(test_integration_loaded_name score_test_gain_lv2)
+  target_compile_definitions(test_integration_loaded_name PRIVATE
+    SCORE_TEST_LV2_BUNDLE="${SCORE_ROOT_BINARY_DIR}/tests/lv2/score-test-gain.lv2")
+endif()
+if(TARGET score_plugin_vst AND TARGET score_test_vst_unflagged_instrument)
+  target_include_directories(test_integration_loaded_name PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst")
+  add_dependencies(test_integration_loaded_name score_test_vst_unflagged_instrument)
+  target_compile_definitions(test_integration_loaded_name PRIVATE
+    SCORE_VST_UNFLAGGED_INSTRUMENT="$<TARGET_FILE:score_test_vst_unflagged_instrument>")
+endif()
+if(TARGET score_test_vst3_edited_gain)
+  target_include_directories(test_integration_loaded_name PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst3")
+  add_dependencies(test_integration_loaded_name score_test_vst3_edited_gain)
+  target_compile_definitions(test_integration_loaded_name PRIVATE
+    SCORE_VST3_EDITED_GAIN="${SCORE_ROOT_BINARY_DIR}/tests/unit/score-test-edited-gain.vst3")
+endif()
+
 # A Faust port rebuilt by a program edit keeps its cables, and undo puts them back.
 if(TARGET score_plugin_faust)
   score_add_test(test_integration_faust_script_cables

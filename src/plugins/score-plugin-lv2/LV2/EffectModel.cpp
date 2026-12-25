@@ -3,6 +3,7 @@
 #include "lv2_atom_helpers.hpp"
 
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/LoadedName.hpp>
 
 #include <Audio/Settings/Model.hpp>
 #include <Execution/DocumentPlugin.hpp>
@@ -1366,6 +1367,7 @@ void DataStreamReader::read(const LV2::Model& eff)
 template <>
 void DataStreamWriter::write(LV2::Model& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   m_stream >> eff.m_effectPath;
 
   eff.reload();
@@ -1403,6 +1405,7 @@ void JSONReader::read(const LV2::Model& eff)
 template <>
 void JSONWriter::write(LV2::Model& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   eff.m_effectPath = obj["Effect"].toString();
 
   eff.reload();

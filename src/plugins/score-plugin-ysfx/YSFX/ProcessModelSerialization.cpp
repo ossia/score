@@ -4,6 +4,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
+#include <Process/LoadedName.hpp>
 
 #include <score/application/ApplicationComponents.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
@@ -97,6 +98,7 @@ void DataStreamReader::read(const YSFX::ProcessModel& proc)
 template <>
 void DataStreamWriter::write(YSFX::ProcessModel& proc)
 {
+  const Process::LoadedName loadedName{proc.metadata()};
   QString script;
   QString text;
   QByteArray dat;
@@ -144,6 +146,7 @@ void JSONReader::read(const YSFX::ProcessModel& proc)
 template <>
 void JSONWriter::write(YSFX::ProcessModel& proc)
 {
+  const Process::LoadedName loadedName{proc.metadata()};
   auto script = obj["Script"].toString();
 
   // Read the new fields if they exist

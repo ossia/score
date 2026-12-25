@@ -4,6 +4,7 @@
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExternalFiles.hpp>
+#include <Process/LoadedName.hpp>
 #include <Process/PresetHelpers.hpp>
 
 #include <Library/LibrarySettings.hpp>
@@ -558,6 +559,7 @@ void DataStreamReader::read(const Faust::FaustEffectModel& eff)
 template <>
 void DataStreamWriter::write(Faust::FaustEffectModel& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   QString path;
   m_stream >> eff.m_script >> path;
   eff.m_path = Faust::resolvedImportFolder(eff, path);
@@ -579,6 +581,7 @@ void JSONReader::read(const Faust::FaustEffectModel& eff)
 template <>
 void JSONWriter::write(Faust::FaustEffectModel& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   eff.m_script = obj["Text"].toString();
   if(auto path_it = obj.tryGet("Path"))
     eff.m_path = Faust::resolvedImportFolder(eff, path_it->toString());
