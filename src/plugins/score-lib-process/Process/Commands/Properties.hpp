@@ -138,5 +138,6 @@ protected:
 private:
   Path<ProcessModel> m_path;
   QString m_old, m_new;
+  bool m_oldTouched{};
 };
 }

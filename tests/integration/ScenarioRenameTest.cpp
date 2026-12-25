@@ -5,6 +5,7 @@
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
 
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/Port.hpp>
 
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
@@ -21,6 +22,7 @@
 #include <QObject>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 TEST_CASE("Renaming the base interval is undoable", "[integration][command][undo]")
 {
@@ -53,7 +55,9 @@ TEST_CASE("Renaming the base interval is undoable", "[integration][command][undo
 
 TEST_CASE("Undoing a rename gives its automatic name back", "[integration][command][undo]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  // In the inspector of the process, or in the object tree
+  const bool inspector = GENERATE(false, true);
+  score::test::run_in_app([inspector](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     // An automation
@@ -74,9 +78,12 @@ TEST_CASE("Undoing a rename gives its automatic name back", "[integration][comma
         &meta, &score::ModelMetadata::NameChanged, process,
         [&] { shown = meta.touchedName() ? meta.getName() : process->prettyName(); });
     const auto rename = [&](const QString& name) {
-      CommandDispatcher<>{doc->context().commandStack}
-          .submit<Scenario::Command::ChangeElementName<Process::ProcessModel>>(
-              *process, name);
+      CommandDispatcher<> disp{doc->context().commandStack};
+      if(inspector)
+        disp.submit<Process::RenameProcess>(*process, name);
+      else
+        disp.submit<Scenario::Command::ChangeElementName<Process::ProcessModel>>(
+            *process, name);
     };
 
     auto& stack = doc->commandStack();
@@ -92,5 +99,32 @@ TEST_CASE("Undoing a rename gives its automatic name back", "[integration][comma
     stack.redo();
     CHECK(meta.touchedName());
     CHECK(shown == "Colours");
+  });
+}
+
+TEST_CASE(
+    "The saved form of a rename knows that the name was automatic",
+    "[integration][command][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* process = score::test::add_process(
+        *doc, QStringLiteral("d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"), {});
+    REQUIRE(process);
+    auto& meta = process->metadata();
+    const QString original = meta.getName();
+    REQUIRE(!meta.touchedName());
+
+    const Process::RenameProcess rename{*process, QStringLiteral("Colours")};
+    const std::unique_ptr<score::Command> copy{
+        ctx.components.instantiateUndoCommand(score::CommandData{rename})};
+    REQUIRE(copy);
+    copy->redo(doc->context());
+    CHECK(meta.getName() == "Colours");
+    CHECK(meta.touchedName());
+    copy->undo(doc->context());
+    CHECK(meta.getName() == original);
+    CHECK(!meta.touchedName());
   });
 }
