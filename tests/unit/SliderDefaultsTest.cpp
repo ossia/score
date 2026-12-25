@@ -16,10 +16,12 @@
 #include <score/widgets/IntSlider.hpp>
 
 #include <score_test/App.hpp>
+#include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
 
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
+#include <QSpinBox>
 
 #include <catch2/catch_all.hpp>
 
@@ -189,5 +191,84 @@ TEST_CASE("an inspector double slider maps a shifted range")
     // the range, which used to come back as the same number.
     CHECK(sl.map(0.) == Catch::Approx(-10.));
     CHECK(sl.map(1.) == Catch::Approx(30.));
+  });
+}
+
+namespace
+{
+template <typename Spin, typename Slider>
+void typeInSlider(Slider& sl, const QString& text, double before, double after)
+{
+  int moved{}, released{};
+  QObject::connect(&sl, &Slider::sliderMoved, &sl, [&] { moved++; });
+  QObject::connect(&sl, &Slider::sliderReleased, &sl, [&] { released++; });
+
+  const auto open = [&]() -> Spin* {
+    score::test::mouseEvent(
+        sl, QEvent::MouseButtonPress, {20, 10}, Qt::RightButton, Qt::RightButton,
+        Qt::NoModifier);
+    score::test::mouseEvent(
+        sl, QEvent::MouseMove, {22, 10}, Qt::NoButton, Qt::RightButton, Qt::NoModifier);
+    score::test::mouseEvent(
+        sl, QEvent::MouseButtonRelease, {22, 10}, Qt::RightButton, Qt::NoButton,
+        Qt::NoModifier);
+    for(auto w : QApplication::topLevelWidgets())
+      if(auto sb = qobject_cast<Spin*>(w); sb && sb->isVisible())
+        return sb;
+    return nullptr;
+  };
+  const auto enter = [](Spin& spin) {
+    score::test::keyEvent(
+        spin, QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier, "\r");
+    score::test::keyClick(spin, Qt::Key_Return, Qt::NoModifier, "\r");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    qApp->processEvents();
+  };
+
+  // Opened and closed
+  auto* spin = open();
+  REQUIRE(spin);
+  CHECK(spin->value() == Catch::Approx(before));
+  enter(*spin);
+  CHECK(moved == 0);
+  CHECK(released == 0);
+  CHECK(sl.map(sl.value()) == Catch::Approx(before));
+
+  // Typed: nothing moves after the release
+  spin = open();
+  REQUIRE(spin);
+  int movedAtRelease{};
+  QObject::connect(
+      &sl, &Slider::sliderReleased, &sl, [&] { movedAtRelease = moved; });
+  spin->selectAll();
+  score::test::keyClicks(*spin, text);
+  enter(*spin);
+  CHECK(sl.map(sl.value()) == Catch::Approx(after));
+  CHECK(moved >= 1);
+  CHECK(released == 1);
+  CHECK(movedAtRelease == moved);
+}
+
+struct MappedIntSlider final : score::ValueSlider
+{
+  using score::ValueSlider::ValueSlider;
+  int map(int v) const { return v; }
+};
+}
+
+TEST_CASE("a value typed in an inspector slider is one gesture")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    score::ValueDoubleSlider dbl{nullptr};
+    dbl.resize(200, 20);
+    dbl.setRange(0., 100., 50.);
+    dbl.setValue(0.4);
+    typeInSlider<QDoubleSpinBox>(dbl, "75", 40., 75.);
+
+    MappedIntSlider integer{nullptr};
+    integer.resize(200, 20);
+    integer.setRange(-200, 200, 0);
+    integer.setValue(-120);
+    typeInSlider<QSpinBox>(integer, "150", -120., 150.);
   });
 }

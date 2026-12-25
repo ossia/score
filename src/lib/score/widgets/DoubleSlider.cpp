@@ -13,6 +13,8 @@
 #include <QPainter>
 
 #include <array>
+#include <memory>
+#include <utility>
 #include <QPainterPath>
 #include <QStyleOptionSlider>
 #include <QTimer>
@@ -126,13 +128,16 @@ void DoubleSlider::mousePressEvent(QMouseEvent* event)
 
 void DoubleSlider::mouseMoveEvent(QMouseEvent* event)
 {
+  if(!(event->buttons() & Qt::LeftButton))
+    return;
   updateValue(event->position());
   sliderMoved(m_value);
 }
 
 void DoubleSlider::mouseReleaseEvent(QMouseEvent* event)
 {
-  sliderReleased();
+  if(event->button() == Qt::LeftButton)
+    sliderReleased();
 }
 
 void DoubleSlider::mouseDoubleClickEvent(QMouseEvent* event)
@@ -161,26 +166,26 @@ void DoubleSlider::createPopup(QPoint pos)
   w->setRange(map(0), map(1));
   w->setValue(map(m_value));
   w->setDecimals(3);
-  QObject::connect(
-      w, SignalUtils::QDoubleSpinBox_valueChanged_double(), this, [this](double v) {
+  // Typing a value is one gesture: every value is submitted as it changes and
+  // the edit is committed once, when the spin box is done (Enter, Escape or
+  // focus loss, each of which may emit editingFinished more than once, and
+  // Enter valueChanged again after it).
+  auto edited = std::make_shared<bool>(false);
+  auto typing = QObject::connect(
+      w, SignalUtils::QDoubleSpinBox_valueChanged_double(), this, [this, edited](double v) {
+    *edited = true;
     this->setValue(this->unmap(v));
     sliderMoved(this->value());
   });
   w->show();
   placeEditor(*w, *this, pos, m_orientation);
   QTimer::singleShot(5, w, [w] { w->setFocus(); });
-  // Typing a value is one gesture: every value is submitted as it changes and
-  // the edit is committed once, when the spin box is done (Enter, Escape or
-  // focus loss, each of which may emit editingFinished more than once).
-  QObject::connect(
-      w, &DoubleSpinboxWithEnter::editingFinished, this, [this, done = false]() mutable {
-    if(done)
-      return;
-    done = true;
-    sliderReleased();
+  QObject::connect(w, &DoubleSpinboxWithEnter::editingFinished, this, [this, edited, typing] {
+    QObject::disconnect(typing);
+    if(std::exchange(*edited, false))
+      sliderReleased();
   });
-  QObject::connect(
-      w, &DoubleSpinboxWithEnter::editingFinished, w, &QObject::deleteLater);
+  QObject::connect(w, &DoubleSpinboxWithEnter::editingFinished, w, &QObject::deleteLater);
 }
 void DoubleSlider::setRange(double min, double max, double init) noexcept
 {

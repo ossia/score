@@ -17,6 +17,9 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Keyboard.hpp>
+#include <score_test/Mouse.hpp>
+#include <score_test/Process.hpp>
 
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/Port.hpp>
@@ -43,18 +46,27 @@
 #include <score/graphics/widgets/QGraphicsSpinbox.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionStack.hpp>
+#include <score/widgets/DoubleSlider.hpp>
 
+#include <Inspector/InspectorLayout.hpp>
+
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <QApplication>
+#include <QDoubleSpinBox>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <cmath>
 #include <vector>
 
 namespace
@@ -556,5 +568,62 @@ TEST_CASE(
     delete node;
     scene.removeItem(root);
     delete root;
+  });
+}
+
+TEST_CASE(
+    "a value typed in the inspector is undone at once",
+    "[integration][gui][controls]")
+{
+  // Logarithmic, then linear
+  const QString name = GENERATE("Freq.", "Ampl.");
+  CAPTURE(name.toStdString());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& interval
+        = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate())
+              .baseInterval();
+    auto& control = score::test::control_named(add_lfo(*doc, interval), name);
+
+    auto* factory = ctx.interfaces<Process::PortFactoryList>().get(control.concreteKey());
+    REQUIRE(factory);
+    QWidget window;
+    Inspector::Layout lay{&window};
+    factory->setupInletInspector(control, doc->context(), &window, lay, &window);
+    const auto sliders = window.findChildren<score::DoubleSlider*>();
+    REQUIRE(sliders.size() == 1);
+    auto& slider = *sliders.front();
+
+    auto& stack = doc->commandStack();
+    const int steps = stack.size();
+    const double initial = asDouble(control.value());
+    const double position = slider.value();
+
+    score::test::mouseClick(slider, {30, 5}, Qt::RightButton);
+    CHECK(stack.size() == steps);
+    CHECK(asDouble(control.value()) == initial);
+
+    QDoubleSpinBox* box{};
+    for(auto* w : QApplication::topLevelWidgets())
+      if(auto* sb = qobject_cast<QDoubleSpinBox*>(w); sb && sb->isVisible())
+        box = sb;
+    REQUIRE(box);
+    const double typed = std::floor((box->minimum() + box->maximum()) / 2.);
+    box->selectAll();
+    score::test::keyClicks(*box, QString::number(typed));
+    score::test::keyEvent(
+        *box, QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier, "\r");
+    score::test::keyClick(*box, Qt::Key_Return, Qt::NoModifier, "\r");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
+
+    CHECK(asDouble(control.value()) != initial);
+    CHECK(slider.map(slider.value()) == Catch::Approx(typed));
+    CHECK(stack.size() == steps + 1);
+
+    stack.undo();
+    CHECK(asDouble(control.value()) == initial);
+    CHECK(slider.value() == Catch::Approx(position));
   });
 }
