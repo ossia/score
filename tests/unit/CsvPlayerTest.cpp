@@ -359,6 +359,27 @@ TEST_CASE("CSV: playback follows the device when its nodes change", "[csv]")
   });
 }
 
+// The file is read when the object is prepared; a parameter of one of its
+// columns appears before the first tick: that tick plays to it.
+TEST_CASE("CSV: a parameter made between preparing and the first tick is played", "[csv]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Rig rig{doc->context()};
+    {
+      std::ofstream f{rig.path};
+      f << "/foo/a,/foo/c\n1.5,7\n";
+    }
+    auto play = rig.make(Mode::Loop, false);
+    auto* c = ossia::create_parameter(rig.dev.get_root_node(), "/foo/c", "int");
+    REQUIRE(c);
+    rig.tick(*play, 0);
+    CHECK(ossia::convert<float>(rig.a->value()) == 1.5f);
+    CHECK(ossia::convert<int>(c->value()) == 7);
+  });
+}
+
 TEST_CASE("CSV: the file is one the process makes; Colon, now Comma, still loads", "[csv][upgrade]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -440,6 +461,52 @@ void control_changed(Obj& o, Field& field)
   if constexpr(requires { field.update(o); })
     field.update(o);
 }
+}
+
+// The pool busy: the queue fills, and the ticks after drop their rows,
+// counted, still without allocating.
+TEST_CASE("CSV: a tick with the queue full drops its row without allocating", "[csv][rt]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Rig rig{doc->context()};
+    for(auto mode : {Mode::Record, Mode::Loop})
+    {
+      INFO("mode " << int(mode));
+      // Recorded over by Record
+      if(mode == Mode::Loop)
+        write_file(rig.path, "/foo/a\n1\n2\n");
+      auto o = rig.make(mode, false);
+      rig.hold = true;
+      // The first ticks schedule the job, held: the queue makes its blocks
+      for(int i = 0; i < 4; i++)
+        rig.tick(*o, i * 1'000'000);
+      const int ticks = 4 * Obj::max_pending_commands;
+      int allocating = 0;
+      for(int i = 4; i < ticks; i++)
+        allocating += rig.tick(*o, i * 1'000'000) != 0;
+      CHECK(allocating == 0);
+      if(mode == Mode::Record)
+      {
+        CHECK(o->m_dropped_rows > 0);
+        CHECK(o->m_dropped_rows < ticks);
+      }
+      rig.release();
+      if(mode == Mode::Record)
+      {
+        rig.stop(*o);
+        CHECK(std::ssize(rows_of(rig.written())) == ticks - o->m_dropped_rows);
+      }
+      else
+      {
+        rig.tick(*o, ticks * 1'000'000);
+        const float v = ossia::convert<float>(rig.a->value());
+        CHECK((v == 1.f || v == 2.f));
+        rig.stop(*o);
+      }
+    }
+  });
 }
 
 // The pool writes a row later than the tick that asked for it: the row has
