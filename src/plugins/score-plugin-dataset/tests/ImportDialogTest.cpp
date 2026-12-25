@@ -34,7 +34,11 @@
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
 
+#include <atomic>
+#include <cstddef>
 #include <functional>
+#include <memory>
+#include <new>
 
 using namespace Dataset;
 
@@ -708,5 +712,184 @@ TEST_CASE("Dataset drop: the box of some rows is as long as they are", "[dataset
     INFO("accepted before the rows were read: " << early);
     REQUIRE(drops[0].duration);
     CHECK(*drops[0].duration == TimeVal::fromMsecs(50000.));
+  });
+}
+
+namespace
+{
+//! A CSV reader whose time span takes 300 ms. Its storage outlives it: a call
+//! after its destruction is told, not undefined.
+struct SlowSpanCsv final : Reader
+{
+  SCORE_CONCRETE("6b1f0e47-93c2-4a8d-b5e6-2c7d9f14a053")
+public:
+  static inline std::atomic_int inside{};
+  static inline std::atomic_int insideWhenDestroyed{-1};
+  static inline std::atomic_bool destroyed{};
+  static inline std::atomic_bool usedAfter{};
+  alignas(std::max_align_t) static inline std::byte storage[512];
+
+  static void* operator new(std::size_t n)
+  {
+    if(n > sizeof(storage))
+      throw std::bad_alloc{};
+    return storage;
+  }
+  // Destroyed: made again in place, for the calls that would come after
+  static void operator delete(void* p) noexcept
+  {
+    destroyed = true;
+    ::new(p) SlowSpanCsv;
+  }
+  ~SlowSpanCsv() override
+  {
+    if(!destroyed)
+      insideWhenDestroyed = inside.load();
+  }
+
+  QString format() const noexcept override { return csv().format(); }
+  QSet<QString> extensions() const noexcept override { return csv().extensions(); }
+  std::optional<Probe> probe(const QString& p, QString& e) const override
+  {
+    used();
+    return csv().probe(p, e);
+  }
+  std::optional<int64_t> timeSpan(const QString& p, const Recipe& r) const override
+  {
+    used();
+    inside++;
+    // Measures until the readers close: what the test waits for
+    for(int i = 0; i < 10'000 && !detail::readersClosing(); i++)
+      QThread::msleep(1);
+    auto s = csv().timeSpan(p, r);
+    inside--;
+    return s;
+  }
+  int64_t memoryEstimate(const QString& p, const Recipe& r) const override
+  {
+    used();
+    return csv().memoryEstimate(p, r);
+  }
+  TablePtr read(const QString& p, const Recipe& r, Progress& pr, QString& e) const override
+  {
+    used();
+    return csv().read(p, r, pr, e);
+  }
+
+private:
+  static const CSVReader& csv()
+  {
+    static const CSVReader r;
+    return r;
+  }
+  static void used() noexcept
+  {
+    if(destroyed)
+      usedAfter = true;
+  }
+};
+}
+
+namespace
+{
+//! A CSV reader whose probe or time span throws
+struct ThrowingCsv final : Reader
+{
+  SCORE_CONCRETE("0e4b9c71-2d6a-4f38-9b15-7c3e8a2f6d40")
+public:
+  static inline std::atomic_bool throwProbe{}, throwSpan{};
+
+  QString format() const noexcept override { return csv.format(); }
+  QSet<QString> extensions() const noexcept override { return csv.extensions(); }
+  std::optional<Probe> probe(const QString& p, QString& e) const override
+  {
+    if(throwProbe)
+      throw std::runtime_error("the probe broke");
+    return csv.probe(p, e);
+  }
+  std::optional<int64_t> timeSpan(const QString& p, const Recipe& r) const override
+  {
+    if(throwSpan)
+      throw std::runtime_error("the span broke");
+    return csv.timeSpan(p, r);
+  }
+  int64_t memoryEstimate(const QString& p, const Recipe& r) const override
+  {
+    return csv.memoryEstimate(p, r);
+  }
+  TablePtr read(const QString& p, const Recipe& r, Progress& pr, QString& e) const override
+  {
+    return csv.read(p, r, pr, e);
+  }
+
+private:
+  CSVReader csv;
+};
+}
+
+// What a reader throws in a job of the dialog is a failure it shows: the
+// dialog never waits for a reply that does not come.
+TEST_CASE("Dataset import dialog: a reader that throws ends the dialog's wait", "[dataset][import]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.path() + "/timed.csv";
+    score::test::write_file(file, "time,x\n0,1\n0.5,2\n1.5,3\n");
+    ThrowingCsv reader;
+
+    SECTION("its probe")
+    {
+      ThrowingCsv::throwProbe = true;
+      ImportDialog d{reader, file, false};
+      d.show();
+      const bool ended = waitFor([&] { return !d.busy(); }, 5000);
+      ThrowingCsv::throwProbe = false;
+      REQUIRE(ended);
+      CHECK_FALSE(d.ready());
+      CHECK(d.readError().contains("the probe broke"));
+    }
+    SECTION("the time span it measures")
+    {
+      ThrowingCsv::throwSpan = true;
+      ImportDialog d{reader, file, false};
+      d.show();
+      const bool ended = waitFor([&] { return d.ready() && !d.busy(); }, 5000);
+      ThrowingCsv::throwSpan = false;
+      REQUIRE(ended);
+    }
+  });
+}
+
+// At quit the readers go with the presenter, before the task pool stops: a
+// measure of the import dialog still running keeps its reader until it ends.
+TEST_CASE("Dataset import dialog: a reader outlives the jobs that use it", "[dataset][import]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.path() + "/timed.csv";
+    score::test::write_file(file, "time,x\n0,1\n0.5,2\n1.5,3\n");
+    QString error;
+    auto probe = CSVReader{}.probe(file, error);
+    REQUIRE(probe);
+    REQUIRE(probe->suggested.timeColumn == 0);
+
+    auto readers = std::make_unique<ReaderList>();
+    readers->insert(std::unique_ptr<Reader>(new SlowSpanCsv));
+    const Reader* reader = readers->forFormat(QStringLiteral("csv"));
+    REQUIRE(reader);
+    {
+      ImportDialog d{*reader, file, std::move(*probe), false};
+      REQUIRE(waitFor([] { return SlowSpanCsv::inside > 0; }, 5000));
+      // Cancelled while it measures
+      d.reject();
+    }
+    // Waits for the job, which ends its measure as the readers close
+    readers.reset();
+    CHECK(SlowSpanCsv::insideWhenDestroyed == 0);
+    // The job has ended: it used the reader before only
+    CHECK(SlowSpanCsv::inside == 0);
+    CHECK_FALSE(SlowSpanCsv::usedAfter);
   });
 }

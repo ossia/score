@@ -292,9 +292,12 @@ ImportDialog::ImportDialog(
   };
   auto job = std::make_shared<Job>(Job{this, &reader, path, embed});
   m_probing = true;
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     QString error;
-    auto probe = job->reader->probe(job->path, error);
+    std::optional<Probe> probe;
+    readerJob.run(error, [&] { probe = job->reader->probe(job->path, error); });
     reply.post([job, probe = std::move(probe), error]() mutable {
       auto* self = job->self.data();
       if(!self)
@@ -1138,25 +1141,31 @@ void ImportDialog::requestSpan(const Recipe& r)
   m_measuring = std::make_shared<Progress>();
   auto job = std::make_shared<Job>(Job{
       this, &m_reader, m_path, key, int(m_probe.names.size()), limit, m_measuring});
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     const Recipe& k = job->recipe;
     const bool timed = k.timeColumn >= 0 && !atRate(k.order);
-    const auto span = timed ? job->reader->timeSpan(job->path, k) : std::nullopt;
-    const int64_t estimate = job->reader->memoryEstimate(job->path, readRecipe(k));
+    std::optional<int64_t> span;
+    int64_t estimate{};
     TablePtr table;
     QString error;
-    if(estimate <= job->limit && !job->progress->cancelled())
-    {
-      // The time column and one other: the rows and their times
-      Recipe one = k;
-      for(int c = 0; c < job->columns; c++)
-        if(c != one.timeColumn)
-        {
-          one.columns = {c};
-          break;
-        }
-      table = job->reader->read(job->path, readRecipe(one), *job->progress, error);
-    }
+    readerJob.run(error, [&] {
+      span = timed ? job->reader->timeSpan(job->path, k) : std::nullopt;
+      estimate = job->reader->memoryEstimate(job->path, readRecipe(k));
+      if(estimate <= job->limit && !job->progress->cancelled())
+      {
+        // The time column and one other: the rows and their times
+        Recipe one = k;
+        for(int c = 0; c < job->columns; c++)
+          if(c != one.timeColumn)
+          {
+            one.columns = {c};
+            break;
+          }
+        table = job->reader->read(job->path, readRecipe(one), *job->progress, error);
+      }
+    });
     reply.post([job, span, estimate, error, table = std::move(table)]() mutable {
       auto* self = job->self.data();
       if(!self)
@@ -1364,9 +1373,12 @@ void ImportDialog::reprobe(bool partChanged)
     bool partChanged{};
   };
   auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, recipe(), partChanged});
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     QString error;
-    auto p = job->reader->reprobe(job->path, job->hint, error);
+    std::optional<Probe> p;
+    readerJob.run(error, [&] { p = job->reader->reprobe(job->path, job->hint, error); });
     reply.post([job, p = std::move(p), error]() mutable {
       auto* self = job->self.data();
       if(!self)

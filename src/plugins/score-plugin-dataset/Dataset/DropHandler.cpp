@@ -84,8 +84,9 @@ enum class StorageChoice
 
 //! What @p f returns, run on a worker: @p file is read meanwhile. The window
 //! goes on being drawn, without user input, and says so when it lasts.
+//! Nothing when @p f throws, and @p failed says why.
 template <typename F>
-auto onWorker(const QString& file, F f) -> decltype(f())
+auto onWorker(const QString& file, F f, QString& failed) -> std::optional<decltype(f())>
 {
   using R = decltype(f());
   struct Job
@@ -96,11 +97,20 @@ auto onWorker(const QString& file, F f) -> decltype(f())
     }
     F f;
     std::optional<R> result;
+    std::exception_ptr error;
     std::atomic_bool done{};
   };
   auto job = std::make_shared<Job>(std::move(f));
-  score::TaskPool::instance().post([job] {
-    job->result.emplace(job->f());
+  score::TaskPool::instance().post([job, readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
+    try
+    {
+      job->result.emplace(job->f());
+    }
+    catch(...)
+    {
+      job->error = std::current_exception();
+    }
     job->done.store(true, std::memory_order_release);
   });
 
@@ -125,19 +135,36 @@ auto onWorker(const QString& file, F f) -> decltype(f())
   poll.start();
   if(!job->done.load(std::memory_order_acquire))
     loop.exec(QEventLoop::ExcludeUserInputEvents);
-  return std::move(*job->result);
+  if(job->error)
+  {
+    failed = exceptionText(job->error);
+    return std::nullopt;
+  }
+  return std::move(job->result);
+}
+
+//! @p file could not be read: @p why, shown
+void readFailed(const QString& file, const QString& why)
+{
+  qWarning().noquote() << "Dataset:" << file << why;
+  if(hasGui())
+    QMessageBox::warning(
+        nullptr, QObject::tr("Import"),
+        QObject::tr("Could not read %1.\n\n%2").arg(QFileInfo{file}.fileName(), why));
 }
 
 //! The probe of @p file, read on a worker.
 std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QString& error)
 {
-  auto [probe, err] = onWorker(file, [r = &reader, file] {
+  auto res = onWorker(file, [r = &reader, file] {
     QString e;
     auto p = r->probe(file, e);
     return std::pair{std::move(p), std::move(e)};
-  });
-  error = std::move(err);
-  return std::move(probe);
+  }, error);
+  if(!res)
+    return std::nullopt;
+  error = std::move(res->second);
+  return std::move(res->first);
 }
 
 //! How a dropped file is read: as its probe suggests, or as the user says in
@@ -244,7 +271,8 @@ void dropAutomations(
   // The dialog can be accepted before it knows the size of the file
   const int64_t budget
       = score::AppContext().settings<Settings::Model>().memoryBudgetBytes();
-  auto [table, error] = onWorker(file, [r = &reader, file, budget, recipe = import.recipe] {
+  QString failed;
+  auto read = onWorker(file, [r = &reader, file, budget, recipe = import.recipe] {
     Progress progress;
     QString e;
     const Recipe read = readRecipe(recipe);
@@ -258,7 +286,10 @@ void dropAutomations(
     }
     auto t = r->read(file, read, progress, e);
     return std::pair{std::move(t), std::move(e)};
-  });
+  }, failed);
+  if(!read)
+    return refuse(failed);
+  auto& [table, error] = *read;
   if(!table)
     return refuse(error);
 
@@ -283,7 +314,10 @@ void dropAutomations(
   src.timing = Timing::FollowsParent;
   src.duration = duration.value_or(TimeVal::fromMsecs(10000.));
 
-  auto curves = onWorker(file, [&src] { return automationCurves(src); });
+  auto made = onWorker(file, [&src] { return automationCurves(src); }, failed);
+  if(!made)
+    return refuse(failed);
+  auto& curves = *made;
   if(curves.curves.empty())
     return refuse(QObject::tr("It has no numeric column to automate"));
   const auto key = Metadata<ConcreteKey_k, Automation::ProcessModel>::get();
@@ -358,7 +392,8 @@ void DropHandler::dropPath(
   const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
   // Some rows, which the dialog did not read: their times are, for the box
   const bool measured = range != RowRange{} && !spanRead;
-  const auto m = onWorker(
+  QString failed;
+  const auto measures = onWorker(
       file, [reader, file, recipe = recipe, sized = embed, measured, range = range, budget] {
     Measures m;
     const Recipe read = readRecipe(recipe);
@@ -392,7 +427,10 @@ void DropHandler::dropPath(
       }
     }
     return m;
-  });
+  }, failed);
+  if(!measures)
+    return readFailed(file, failed);
+  const Measures& m = *measures;
 
   // Too large for the document: linked, and played from the file
   if(embed)
@@ -491,25 +529,31 @@ void NodeDropHandler::drop(
     }
     if(embed)
     {
-      const int64_t size
+      QString failed;
+      const auto size
           = onWorker(path.absolute, [reader, file = path.absolute, r = import->recipe] {
         return reader->memoryEstimate(file, r);
-      });
+      }, failed);
       const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
+      if(!size)
+        return readFailed(path.absolute, failed);
       if(!proc)
         return;
-      if(size > budget)
+      if(*size > budget)
       {
         embed = false;
-        warnLinkedNotEmbedded(path.absolute, size, budget);
+        warnLinkedNotEmbedded(path.absolute, *size, budget);
       }
     }
   }
   // What the outlets are made of, with the command
+  QString failed;
   auto columns
       = onWorker(path.absolute, [reader, file = path.absolute, r = import->recipe] {
     return readColumns(*reader, file, r);
-  });
+  }, failed);
+  if(!columns)
+    return readFailed(path.absolute, failed);
   if(!proc)
     return;
   // The groups, scale, interpolation and rows taken in the dialog, in the
@@ -520,6 +564,6 @@ void NodeDropHandler::drop(
       import->groups.empty() ? nullptr : &import->groups,
       import->scale ? &*import->scale : nullptr,
       import->interpolation ? &*import->interpolation : nullptr,
-      import->dialog ? &import->range : nullptr, columnsRead(columns));
+      import->dialog ? &import->range : nullptr, columnsRead(*columns));
 }
 }
