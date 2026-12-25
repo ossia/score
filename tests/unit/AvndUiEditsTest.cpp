@@ -588,6 +588,42 @@ TEST_CASE("A ui's edits in one event are one undo step", "[avnd][ui][command]")
   });
 }
 
+TEST_CASE("Showing the text of a controller is no edit of it", "[avnd][ui][command]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Fixture<Object> f{*doc};
+    auto* c = new Process::LineEdit{"", "Text", Id<Process::Port>{4243}, f.a().parent()};
+    QWidget parent;
+    QObject context;
+    const std::unique_ptr<score::QGraphicsLineEdit> item{
+        oscr::ControllerLineEdit::make_item(*c, *c, doc->context(), nullptr, &context)};
+    auto* field
+        = oscr::ControllerLineEdit::make_widget(*c, doc->context(), &parent, &context);
+    const int before = f.steps();
+
+    // The item gives its non-breaking space back as a space
+    const ossia::value nbsp{std::string{"100\u00a0Hz"}};
+    const ossia::value other{std::string(40000, 'a')};
+    for(const auto& v : {nbsp, other})
+    {
+      c->setValue(v);
+      spin();
+      item->editingFinished();
+      Q_EMIT field->editingFinished();
+      spin();
+      CHECK(f.steps() == before);
+      CHECK(c->value() == v);
+    }
+
+    item->setPlainText("typed");
+    spin();
+    CHECK(f.steps() == before + 1);
+    CHECK(c->value() == ossia::value{std::string{"typed"}});
+  });
+}
+
 TEST_CASE("A ui reacting to a change does not edit", "[avnd][ui][command]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

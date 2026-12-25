@@ -359,11 +359,13 @@ struct ControllerLineEdit
       T& inlet, const score::DocumentContext& ctx, QWidget* parent, QObject* context)
   {
     auto sl = new QLineEdit{parent};
-    sl->setText(QString::fromStdString(ossia::convert<std::string>(inlet.value())));
+    sl->setMaxLength(std::numeric_limits<int>::max());
+    sl->setText(WidgetFactory::valueText(inlet.value()));
     sl->setContentsMargins(0, 0, 0, 0);
     sl->setMaximumWidth(70);
     QObject::connect(sl, &QLineEdit::editingFinished, context, [sl, &inlet, &ctx]() {
-      submitControllerValue(inlet, sl->text().toStdString(), ctx);
+      if(sl->text() != WidgetFactory::valueText(inlet.value()))
+        submitControllerValue(inlet, sl->text().toStdString(), ctx);
     });
 
     QObject::connect(&inlet, &T::valueChanged, sl, [sl](const ossia::value& val) {
@@ -386,11 +388,13 @@ struct ControllerLineEdit
     sl->setDefaultTextColor(QColor{"#E0B01E"});
     sl->setCursor(score::Skin::instance().cursor(Qt::IBeamCursor));
 
-    sl->setPlainText(QString::fromStdString(ossia::convert<std::string>(inlet.value())));
+    sl->setPlainText(WidgetFactory::valueText(inlet.value()));
 
     auto doc = sl->document();
-    auto on_edit = [doc, &inlet, &ctx] {
-      submitControllerValue(inlet, doc->toPlainText().toStdString(), ctx);
+    auto text = std::make_shared<WidgetFactory::ShownText>(*doc);
+    auto on_edit = [text, &inlet, &ctx] {
+      if(auto edit = text->takeEdit())
+        submitControllerValue(inlet, std::move(*edit), ctx);
     };
 
     if(!inlet.noValueChangeOnMove)
@@ -409,11 +413,9 @@ struct ControllerLineEdit
           &score::ResizeableItem::childrenSizeChanged);
     }
 
-    QObject::connect(&inlet, &Control_T::valueChanged, sl, [=](const ossia::value& val) {
-      auto str = QString::fromStdString(ossia::convert<std::string>(val));
-      if(str != doc->toPlainText())
-        doc->setPlainText(str);
-    });
+    QObject::connect(
+        &inlet, &Control_T::valueChanged, sl,
+        [text](const ossia::value& val) { text->show(val); });
 
     return sl;
   }

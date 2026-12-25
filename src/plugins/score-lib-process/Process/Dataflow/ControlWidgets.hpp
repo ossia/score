@@ -48,8 +48,10 @@
 
 #include <score_lib_process_export.h>
 
+#include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include <verdigris>
@@ -80,6 +82,52 @@ template <typename T>
 using SetControlValue = typename std::conditional_t<
     std::is_base_of<Process::ControlInlet, T>::value, Process::SetControlValue,
     Process::SetControlOutletValue>;
+
+inline QString valueText(const ossia::value& val)
+{
+  return QString::fromStdString(ossia::convert<std::string>(val));
+}
+
+//! The text of a value shown in a text item. A QTextDocument gives back some
+//! characters as others (a non-breaking space as a space): an edit is what
+//! makes its text differ from the one shown, not from the value.
+class ShownText
+{
+public:
+  explicit ShownText(QTextDocument& doc)
+      : m_doc{doc}
+      , m_shown{doc.toPlainText()}
+  {
+  }
+
+  void show(const ossia::value& val)
+  {
+    if(const auto str = valueText(val); str != m_doc.toPlainText())
+    {
+      m_showing = true;
+      m_doc.setPlainText(str);
+      m_showing = false;
+    }
+    m_shown = m_doc.toPlainText();
+  }
+
+  //! The text if it was edited since it was last shown or taken
+  std::optional<std::string> takeEdit()
+  {
+    if(m_showing)
+      return std::nullopt;
+    auto text = m_doc.toPlainText();
+    if(text == m_shown)
+      return std::nullopt;
+    m_shown = std::move(text);
+    return m_shown.toStdString();
+  }
+
+private:
+  QTextDocument& m_doc;
+  QString m_shown;
+  bool m_showing{};
+};
 
 //! A file chosen in a file control: the command its process asks for, else
 //! a SetControlValue
@@ -1107,14 +1155,15 @@ struct LineEdit
       T& inlet, const score::DocumentContext& ctx, QWidget* parent, QObject* context)
   {
     auto sl = new QLineEdit{parent};
-    sl->setText(QString::fromStdString(ossia::convert<std::string>(inlet.value())));
+    sl->setMaxLength(std::numeric_limits<int>::max());
+    sl->setText(valueText(inlet.value()));
     sl->setContentsMargins(0, 0, 0, 0);
     sl->setMinimumWidth(70);
     // Also emitted when the field loses the focus unchanged
     QObject::connect(sl, &QLineEdit::editingFinished, context, [sl, &inlet, &ctx]() {
-      ossia::value v{sl->text().toStdString()};
-      if(v != inlet.value())
-        CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(inlet, std::move(v));
+      if(sl->text() != valueText(inlet.value()))
+        CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(
+            inlet, sl->text().toStdString());
     });
 
     QObject::connect(&inlet, &T::valueChanged, sl, [sl](const ossia::value& val) {
@@ -1135,20 +1184,16 @@ struct LineEdit
     sl->setDefaultTextColor(QColor{"#E0B01E"});
     sl->setCursor(score::Skin::instance().cursor(Qt::IBeamCursor));
 
-    sl->setPlainText(QString::fromStdString(ossia::convert<std::string>(inlet.value())));
+    sl->setPlainText(valueText(inlet.value()));
 
     auto doc = sl->document();
-    // The text of the field when it is what is played and not the document's:
-    // showing it is no edit
-    auto played = std::make_shared<std::optional<QString>>();
-    auto on_edit = [=, &inlet, &ctx] {
-      if(*played == doc->toPlainText())
-        return;
-      auto cur_str = ossia::convert<std::string>(inlet.value());
-      if(cur_str != doc->toPlainText().toStdString())
+    auto text = std::make_shared<ShownText>(*doc);
+    auto on_edit = [text, &inlet, &ctx] {
+      if(auto edit = text->takeEdit();
+         edit && *edit != ossia::convert<std::string>(inlet.value()))
       {
         CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<Control_T>>(
-            inlet, doc->toPlainText().toStdString());
+            inlet, std::move(*edit));
       }
     };
 
@@ -1168,26 +1213,22 @@ struct LineEdit
           &score::ResizeableItem::childrenSizeChanged);
     }
 
-    const auto show = [=](const ossia::value& val) {
-      auto str = QString::fromStdString(ossia::convert<std::string>(val));
-      if(str != doc->toPlainText())
-        doc->setPlainText(str);
-    };
+    auto played = std::make_shared<bool>(false);
     QObject::connect(&inlet, &Control_T::valueChanged, sl, [=](const ossia::value& val) {
-      played->reset();
-      show(val);
+      *played = false;
+      text->show(val);
     });
     QObject::connect(
         &inlet, &Control_T::executionValueChanged, sl, [=](const ossia::value& val) {
       // Not under the cursor of who is writing in it
       if(sl->hasFocus())
         return;
-      *played = QString::fromStdString(ossia::convert<std::string>(val));
-      show(val);
+      *played = true;
+      text->show(val);
     });
     QObject::connect(&inlet, &Control_T::executionReset, sl, [=, &inlet] {
-      if(std::exchange(*played, std::nullopt))
-        show(inlet.value());
+      if(std::exchange(*played, false))
+        text->show(inlet.value());
     });
 
     return sl;
@@ -1373,6 +1414,8 @@ struct FileChooser
 
     // Also emitted when the field loses the focus unchanged
     QObject::connect(sl, &QLineEdit::editingFinished, context, [sl, &inlet, &ctx]() {
+      if(sl->text() == valueText(inlet.value()))
+        return;
       ossia::value v{score::relativizeFilePath(sl->text(), ctx).toStdString()};
       if(v != inlet.value())
         submitFile(ctx, inlet, std::move(v));
@@ -1486,6 +1529,8 @@ struct FolderChooser
 
     // Also emitted when the field loses the focus unchanged
     QObject::connect(sl, &QLineEdit::editingFinished, context, [sl, &inlet, &ctx]() {
+      if(sl->text() == valueText(inlet.value()))
+        return;
       ossia::value v{score::relativizeFilePath(sl->text(), ctx).toStdString()};
       if(v != inlet.value())
         submitFile(ctx, inlet, std::move(v));

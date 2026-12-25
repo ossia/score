@@ -24,6 +24,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QSpinBox>
+#include <QTemporaryDir>
 
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/TimeMode.hpp>
@@ -36,6 +37,9 @@
 #include <Inspector/InspectorWidgetList.hpp>
 
 #include <Automation/AutomationModel.hpp>
+
+#include <memory>
+#include <vector>
 
 namespace
 {
@@ -148,6 +152,128 @@ TEST_CASE(
       Q_EMIT w->editingFinished();
       CHECK(steps() == n + 1);
     }
+  });
+}
+
+TEST_CASE(
+    "A text that a field shows otherwise is saved as it is", "[integration][inspector][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto steps = [&] { return doc->commandStack().size(); };
+    auto* c = findControl<Process::LineEdit>(*doc);
+    REQUIRE(c);
+    QWidget parent;
+    QObject context;
+
+    // Non-breaking spaces, and line ends, which a text document changes
+    const ossia::value saved{std::string{"100\u00a0Hz\r\nloud"}};
+    const ossia::value played{std::string{"200\u00a0Hz"}};
+    const ossia::value plain{std::string{"plain"}};
+
+    SECTION("in the node")
+    {
+      for(const bool at_the_end : {false, true})
+      {
+        CAPTURE(at_the_end);
+        c->noValueChangeOnMove = at_the_end;
+        c->setValue(saved);
+        const std::unique_ptr<score::QGraphicsLineEdit> item{
+            WidgetFactory::LineEdit::make_item(*c, *c, dc, nullptr, &context)};
+        const auto shown = item->toPlainText();
+        const auto n = steps();
+        const auto nothing_edited = [&] {
+          item->editingFinished();
+          CHECK(steps() == n);
+          CHECK(c->value() == saved);
+        };
+        nothing_edited();
+
+        for(const auto& v : {played, plain, played, saved})
+        {
+          c->setExecutionValue(v);
+          nothing_edited();
+        }
+        c->setExecutionValue(played);
+        CHECK(item->toPlainText() == "200 Hz");
+        score::test::base_interval(*doc).reset();
+        nothing_edited();
+        CHECK(item->toPlainText() == shown);
+
+        // An edit is one step; undoing it is none
+        item->setPlainText("typed");
+        item->editingFinished();
+        CHECK(steps() == n + 1);
+        CHECK(c->value() == ossia::value{std::string{"typed"}});
+        doc->commandStack().undo();
+        CHECK(doc->commandStack().canRedo());
+        CHECK(c->value() == saved);
+        CHECK(item->toPlainText() == shown);
+
+        // The saved text typed over the one that plays, then that one again
+        c->setValue(plain);
+        c->setExecutionValue(played);
+        item->setPlainText("plain");
+        item->editingFinished();
+        CHECK(c->value() == plain);
+        item->setPlainText("200 Hz");
+        item->editingFinished();
+        CHECK(c->value() == ossia::value{std::string{"200 Hz"}});
+      }
+    }
+
+    SECTION("in the inspector")
+    {
+      auto* w = WidgetFactory::LineEdit::make_widget(*c, dc, &parent, &context);
+      const auto n = steps();
+      const std::vector<ossia::value> values{
+          saved, ossia::value{std::string{"not utf8 \xff"}},
+          ossia::value{std::string(40000, 'a')}, ossia::value{3}};
+      for(const auto& v : values)
+      {
+        c->setValue(v);
+        Q_EMIT w->editingFinished();
+        CHECK(steps() == n);
+        CHECK(c->value() == v);
+      }
+    }
+  });
+}
+
+TEST_CASE(
+    "A file field left unchanged keeps the path as it was saved",
+    "[integration][inspector][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto folder = score::test::canonical(dir.path());
+    auto* doc = score::test::project_document(ctx, folder);
+    auto& dc = doc->context();
+    auto* proc = findControl<Process::IntSpinBox>(*doc)->parent();
+    QWidget parent;
+    QObject context;
+
+    // Saved before the document was in this folder: an absolute path
+    const ossia::value path{QString{folder + "/kick.wav"}.toStdString()};
+    const auto check = [&](auto& c, QLineEdit* w) {
+      const auto n = doc->commandStack().size();
+      Q_EMIT w->editingFinished();
+      CHECK(doc->commandStack().size() == n);
+      CHECK(c.value() == path);
+      w->setText(folder + "/snare.wav");
+      Q_EMIT w->editingFinished();
+      CHECK(doc->commandStack().size() == n + 1);
+      CHECK(c.value() == ossia::value{std::string{"<PROJECT>:snare.wav"}});
+    };
+    auto* file = new Process::FileChooser{"", "", "File", Id<Process::Port>{4243}, proc};
+    file->setValue(path);
+    check(*file, WidgetFactory::FileChooser::make_widget(*file, dc, &parent, &context));
+    auto* dirs = new Process::FolderChooser{"", "Folder", Id<Process::Port>{4244}, proc};
+    dirs->setValue(path);
+    check(*dirs, WidgetFactory::FolderChooser::make_widget(*dirs, dc, &parent, &context));
   });
 }
 
