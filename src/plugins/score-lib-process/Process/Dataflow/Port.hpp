@@ -124,6 +124,10 @@ public:
   //! inspector shows it, until it has a cable or an address. Declared by the
   //! process when constructing/loading its ports; not saved.
   bool hiddenInBody{};
+  //! What a control outlet shows is only what the execution told it: a document
+  //! is saved without it. Declared by the process when constructing/loading its
+  //! ports; not saved.
+  bool valueNotSaved{};
 
   void addCable(const Process::Cable& c);
   void removeCable(const Path<Process::Cable>& c);

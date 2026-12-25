@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -150,10 +151,10 @@ public:
   explicit UiChannel(const LV2Data& data)
       : to_plugin{sequences_in_ring * largest(data, data.midi_in_ports, data.atom_in_ports)}
       , to_ui{sequences_in_ring * largest(data, data.midi_out_ports, data.atom_out_ports)}
-      , from_patch{data.patch_parameters.empty() ? 0 : 4 * patch_room(data)}
+      , from_patch{4 * largest_value(data)}
       , m_eventTransfer{data.host.atom_eventTransfer}
       , m_forUi(largest(data, data.midi_out_ports, data.atom_out_ports))
-      , m_fromPatch(data.patch_parameters.empty() ? 0 : patch_room(data))
+      , m_fromPatch(largest_value(data))
   {
     for(int port : data.midi_in_ports)
       m_inputs.emplace_back(port, data.atomBufferSize(port));
@@ -175,13 +176,22 @@ public:
                                                 : 0;
   }
 
+  //! The same in an output: its capacity is that of the body of the sequence
+  static constexpr uint32_t output_room(uint32_t capacity) noexcept
+  {
+    return capacity > sizeof(LV2_Atom_Sequence_Body)
+               ? capacity - sizeof(LV2_Atom_Sequence_Body)
+               : 0;
+  }
+
   //! main thread -> audio thread: atoms for the atom inputs, MIDI or not
   message_ring to_plugin;
   //! audio thread -> main thread: the events of the atom outputs, while a UI
   //! listens
   message_ring to_ui;
   //! audio thread -> main thread: the values of the patch:writable parameters,
-  //! by index, whether a UI is open or not. When it is full, the node keeps the
+  //! by index, then of those the plug-in only tells, by index after them,
+  //! whether a UI is open or not. When it is full, the node keeps the
   //! last value of each to write it later: only values since replaced are lost.
   message_ring from_patch;
   enum patch_origin : uint32_t
@@ -246,7 +256,7 @@ public:
   }
 
   //! [main thread] f(parameter index, patch_origin, size, bytes) for each value
-  //! of a patch:writable parameter
+  //! of a parameter
   template <typename F>
   void read_patches(F&& f)
   {
@@ -260,6 +270,27 @@ public:
     const uint32_t room = sequence_room(data.atomBufferSize(data.patch_port));
     const uint32_t envelope = sizeof(LV2_Atom_Event) + patch_set_header;
     return room > envelope ? room - envelope : 0;
+  }
+
+  //! The largest value of a parameter the plug-in only tells: what its largest
+  //! atom output has room for in a patch:Set
+  static uint32_t report_room(const LV2Data& data) noexcept
+  {
+    const uint32_t room
+        = output_room(largest(data, data.midi_out_ports, data.atom_out_ports));
+    constexpr uint32_t envelope = sizeof(LV2_Atom_Event) + patch_set_header;
+    return room > envelope ? room - envelope : 0;
+  }
+
+  //! What any of its atom outputs has room for in one run, in events: which one
+  //! it answers on is not known
+  static uint32_t answer_room(const LV2Data& data) noexcept
+  {
+    uint32_t res = std::numeric_limits<uint32_t>::max();
+    for(const auto* ports : {&data.midi_out_ports, &data.atom_out_ports})
+      for(int port : *ports)
+        res = std::min(res, output_room(data.atomBufferSize(port)));
+    return res;
   }
 
   //! What precedes the value in the body of a patch:Set
@@ -286,6 +317,13 @@ public:
   }
 
 private:
+  static std::size_t largest_value(const LV2Data& data) noexcept
+  {
+    return std::max(
+        data.patch_parameters.empty() ? 0u : patch_room(data),
+        data.patch_reports.empty() ? 0u : report_room(data));
+  }
+
   template <typename F>
   static void read(message_ring& ring, std::vector<uint8_t>& buf, F& f)
   {
@@ -307,7 +345,7 @@ private:
   }
 
   template <typename... Ports>
-  static std::size_t largest(const LV2Data& data, const Ports&... ports)
+  static std::size_t largest(const LV2Data& data, const Ports&... ports) noexcept
   {
     std::size_t res = 0;
     (

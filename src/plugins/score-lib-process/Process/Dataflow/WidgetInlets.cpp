@@ -61,6 +61,7 @@ W_OBJECT_IMPL(Process::MultiSlider)
 W_OBJECT_IMPL(Process::MultiSliderXY)
 W_OBJECT_IMPL(Process::PathGeneratorXY)
 W_OBJECT_IMPL(Process::Bargraph)
+W_OBJECT_IMPL(Process::ValueDisplay)
 namespace Process
 {
 namespace
@@ -1277,6 +1278,14 @@ Bargraph::Bargraph(
 
 Bargraph::~Bargraph() { }
 
+ValueDisplay::ValueDisplay(const QString& name, Id<Port> id, QObject* parent)
+    : ControlOutlet{name, id, parent}
+{
+  displayHandledExplicitly = true;
+}
+
+ValueDisplay::~ValueDisplay() { }
+
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void
@@ -2127,6 +2136,28 @@ JSONReader::read(const Process::Bargraph& p)
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::Bargraph& p)
+{
+}
+
+template <>
+SCORE_LIB_PROCESS_EXPORT void
+DataStreamReader::read(const Process::ValueDisplay& p)
+{
+  read((const Process::ControlOutlet&)p);
+}
+template <>
+SCORE_LIB_PROCESS_EXPORT void
+DataStreamWriter::write(Process::ValueDisplay& p)
+{
+}
+template <>
+SCORE_LIB_PROCESS_EXPORT void
+JSONReader::read(const Process::ValueDisplay& p)
+{
+  read((const Process::ControlOutlet&)p);
+}
+template <>
+SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::ValueDisplay& p)
 {
 }
 
