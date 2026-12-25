@@ -4,6 +4,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
+#include <Process/LoadedName.hpp>
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
@@ -1114,6 +1115,7 @@ void DataStreamReader::read(const vst::Model& eff)
 template <>
 void DataStreamWriter::write(vst::Model& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   writePorts(
       *this, components.interfaces<Process::PortFactoryList>(), eff.m_inlets,
       eff.m_outlets, &eff);
@@ -1177,6 +1179,7 @@ void JSONReader::read(const vst::Model& eff)
 template <>
 void JSONWriter::write(vst::Model& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   auto it = base.FindMember("EffectId");
   if(it != base.MemberEnd())
   {

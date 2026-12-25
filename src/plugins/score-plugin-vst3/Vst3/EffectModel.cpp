@@ -8,6 +8,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/ExternalFiles.hpp>
+#include <Process/LoadedName.hpp>
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
@@ -835,6 +836,7 @@ void DataStreamReader::read(const vst3::Model& eff)
 template <>
 void DataStreamWriter::write(vst3::Model& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   QString uid;
   m_stream >> uid >> eff.m_savedProcessorState >> eff.m_savedControllerState;
 
@@ -865,6 +867,7 @@ void JSONReader::read(const vst3::Model& eff)
 template <>
 void JSONWriter::write(vst3::Model& eff)
 {
+  const Process::LoadedName loadedName{eff.metadata()};
   auto& vst_plug = this->components.applicationPlugin<vst3::ApplicationPlugin>();
   if(auto id = obj.tryGet("UID"))
   {
