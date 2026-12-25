@@ -1,5 +1,7 @@
 #include <score/widgets/QuantificationWidget.hpp>
 
+#include <QSignalBlocker>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::QuantificationWidget)
 
@@ -85,12 +87,8 @@ double QuantificationWidget::quantification() const noexcept
 
 void QuantificationWidget::setQuantification(double d)
 {
-  const auto idx = indexForQuantification(d);
-  if(idx != currentIndex())
-  {
-    setCurrentIndex(idx);
-    quantificationChanged(d);
-  }
+  const QSignalBlocker block{this};
+  setCurrentIndex(indexForQuantification(d));
 }
 
 TimeSignatureWidget::TimeSignatureWidget()

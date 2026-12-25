@@ -307,8 +307,10 @@ TEST_CASE("The help of a sync's latch starts with its name", "[integration][insp
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <score/widgets/QuantificationWidget.hpp>
+
 TEST_CASE(
-    "The inspector of an interval makes no command for a group it is shown",
+    "The inspector of an interval makes no command for a group or a rate it is shown",
     "[integration][inspector][undo]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -334,6 +336,8 @@ TEST_CASE(
       if(box->minimum() == -1 && box->maximum() == Scenario::IntervalModel::maxExclusiveGroup)
         group = box;
     REQUIRE(group);
+    auto rate = w->findChild<score::QuantificationWidget*>();
+    REQUIRE(rate);
 
     const int steps = doc->commandStack().size();
     itv.setExclusiveGroup(5);
@@ -355,6 +359,13 @@ TEST_CASE(
     CHECK(
         score::test::base_scenario(*loaded).intervals.at(itv.id()).exclusiveGroup()
         == Scenario::IntervalModel::maxExclusiveGroup);
+
+    // A rate the menu does not have, as a script gives with "3/4"
+    itv.setQuantizationRate(4.);
+    CHECK(rate->quantification() == 4.);
+    itv.setQuantizationRate(4. / 3.);
+    CHECK(itv.quantizationRate() == 4. / 3.);
+    CHECK(doc->commandStack().size() == steps);
 
     // What the user does is an edit
     group->setValue(3);
