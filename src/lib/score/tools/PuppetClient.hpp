@@ -5,8 +5,9 @@
 // (pulls in asio / ossia websockets).
 //
 // Behaviour (aligned on the battle-tested lv2puppet implementation):
-//  * connect to ws://127.0.0.1:<port>, send the payload once both the
-//    socket and the scan are ready;
+//  * scan, then connect to ws://127.0.0.1:<port> and send the payload. The
+//    scan blocks the thread that runs the socket, and websocketpp gives each
+//    step of the connection, resolving the address first, 5 seconds;
 //  * wait 500ms before exiting so the (async) send actually flushes,
 //    then _Exit: websocketpp/asio destructors can throw from internals
 //    when the server closes the connection first, which would turn a
@@ -26,6 +27,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <utility>
 
 #if defined(_WIN32)
 #include <shellapi.h>
@@ -135,9 +137,8 @@ struct client
 //!
 //! watchdog_seconds guards against a host that never becomes reachable; it
 //! should match the host-side scan timeout. It must never abort a scan that
-//! already produced a payload: the scan itself runs synchronously in a
-//! posted handler (the timer cannot fire mid-scan), and once the payload is
-//! on its way out only the 500ms flush timer remains.
+//! already produced a payload: it only starts once the scan is over, and once
+//! the payload is on its way out only the 500ms flush timer remains.
 template <typename ScanFn>
 int puppet_main(
     int argc, char** argv, int default_port, const char* name, bool echo_stdout,
@@ -153,22 +154,19 @@ int puppet_main(
   (void)utf8_path;
 #endif
 
+  auto payload = scan_fn(args.path, args.request_id, args.token);
+
   client c{args.port};
   c.log_name = name;
   c.echo_stdout = echo_stdout && args.token.empty();
-
-  boost::asio::post(c.ctx, [&] {
-    c.set_payload(scan_fn(args.path, args.request_id, args.token));
-  });
+  c.set_payload(std::move(payload));
 
   boost::asio::steady_timer watchdog{c.ctx};
   watchdog.expires_after(std::chrono::seconds(watchdog_seconds));
   watchdog.async_wait([&](auto ec) {
     if(ec)
       return;
-    // The send is already in flight (a scan longer than the watchdog leaves
-    // both the expired timer and the socket ready; asio dispatches the
-    // socket first): let the flush timer finish the exit instead
+    // The send is already in flight: let the flush timer finish the exit
     if(c.socket_ready && c.payload_ready)
       return;
     std::fprintf(stderr, "[%s] timeout\n", name);
