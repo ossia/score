@@ -39,6 +39,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QGraphicsScene>
 #include <QMenu>
 #include <QSize>
 #include <QString>
@@ -192,6 +193,8 @@ void Presenter::setupView()
 
 void Presenter::fillContextMenu(QMenu& menu, const QPoint& pos, const QPointF& scenepos)
 {
+  selectForMenu(scenepos);
+
   menu.addSeparator();
 
   auto removeAct = new QAction{tr("Remove"), this};
@@ -600,6 +603,27 @@ void Presenter::convertSamplesToPoints()
   m_commandDispatcher.submit(new UpdateCurve{m_model, out});
 }
 
+void Presenter::selectForMenu(const QPointF& scenePos)
+{
+  const auto scene = m_view->scene();
+  if(!scene)
+    return;
+
+  const auto select = [this](const auto& model) {
+    if(!model.selection.get())
+      score::SelectionDispatcher{context().selectionStack}.select(model);
+  };
+  for(QGraphicsItem* item : scene->items(scenePos))
+  {
+    if(item->parentItem() != m_view)
+      continue;
+    if(item->type() == PointView::Type)
+      return select(static_cast<PointView*>(item)->model());
+    if(item->type() == SegmentView::Type)
+      return select(static_cast<SegmentView*>(item)->model());
+  }
+}
+
 void Presenter::updateSegmentsType(const UuidKey<Curve::SegmentFactory>& segment)
 {
   // They keep their start / end and previous / following but change type.
@@ -607,14 +631,19 @@ void Presenter::updateSegmentsType(const UuidKey<Curve::SegmentFactory>& segment
   auto this_type_base_data = factory->makeCurveSegmentData();
   auto newSegments = model().toCurveData();
 
+  bool changed = false;
   for(auto& seg_data : newSegments)
   {
     if(model().segments().at(seg_data.id).selection.get())
     {
+      changed |= seg_data.type != segment
+                 || seg_data.specificSegmentData != this_type_base_data;
       seg_data.type = segment;
       seg_data.specificSegmentData = this_type_base_data;
     }
   }
+  if(!changed)
+    return;
 
   m_commandDispatcher.submit(new UpdateCurve{m_model, newSegments});
 }

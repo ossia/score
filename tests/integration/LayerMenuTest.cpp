@@ -5,6 +5,12 @@
 #include <Process/LayerView.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Curve/CurveModel.hpp>
+#include <Curve/CurvePresenter.hpp>
+#include <Curve/Segment/CurveSegmentData.hpp>
+#include <Curve/Segment/CurveSegmentView.hpp>
+#include <Curve/Segment/Power/PowerSegment.hpp>
+
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -19,6 +25,7 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/selection/SelectionStack.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
 #include <QApplication>
@@ -271,5 +278,101 @@ TEST_CASE(
       checkMenu(menusOf(gv, pos), tested);
       CHECK(stack.currentSelection() == Selection{&own});
     });
+  });
+}
+
+TEST_CASE(
+    "The menu of a curve acts on the segment under the mouse",
+    "[integration][curve][menus][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("this platform opens no popup for synthesized input");
+    int tried = 0;
+    withEach(ctx, false, [&](score::Document& doc, auto& pres, auto& process, auto& tested) {
+      if(QString{tested.action} != "Lock between points" || tried)
+        return;
+      auto itv = dynamic_cast<Scenario::FullViewIntervalPresenter*>(
+          pres.displayedIntervalPresenter());
+      REQUIRE(itv);
+      auto layer = layerOf(*itv, process);
+      REQUIRE(layer);
+      auto curve = layer->mainPresenter()->template findChild<Curve::Presenter*>();
+      REQUIRE(curve);
+      auto& model = const_cast<Curve::Model&>(curve->model());
+      const auto power = Metadata<ConcreteKey_k, Curve::PowerSegment>::get();
+      const auto linear = QVariant::fromValue(Curve::PowerSegmentData{});
+      const Id<Curve::SegmentModel> s1{1}, s2{2}, s3{3};
+      model.fromCurveData(
+          {{s1, {0., .5}, {.1, .5}, {}, s2, power, linear},
+           {s2, {.1, .5}, {.2, .5}, s1, s3, power, linear},
+           {s3, {.2, .5}, {1., .5}, s2, {}, power, linear}});
+      settle();
+
+      auto& gv = pres.view().view();
+      const auto on = [&](const Id<Curve::SegmentModel>& id) {
+        const auto& view = curve->segments().at(id);
+        const auto rect = view.boundingRect();
+        const auto at = view.mapToScene(QPointF{rect.width() / 2., rect.height() / 2.});
+        gv.centerOn(at);
+        settle();
+        return gv.mapFromScene(at);
+      };
+      const auto selected = [&](const Id<Curve::SegmentModel>& id) {
+        return model.segments().at(id).selection.get();
+      };
+      // The segments are made again with their new type: selected while the menu is open
+      std::vector<Id<Curve::SegmentModel>> acted;
+      const auto choose = [&](const QString& type) {
+        return [&, type](QMenu& menu) {
+          acted.clear();
+          for(const auto& id : {s1, s2, s3})
+            if(selected(id))
+              acted.push_back(id);
+          for(auto* sub : menu.findChildren<QMenu*>())
+            for(auto* action : sub->actions())
+              if(action->text() == type)
+                return action->trigger();
+          FAIL_CHECK("no type " << type.toStdString());
+        };
+      };
+      const auto typeOf = [&](const Id<Curve::SegmentModel>& id) {
+        return model.segments().at(id).concreteKey();
+      };
+      const auto& stack = doc.commandStack();
+      auto& selection = doc.context().selectionStack;
+      auto focus = Process::ProcessFocusManager::get(doc.context());
+      REQUIRE(focus);
+      focus->focusNothing();
+      selection.deselect();
+
+      const auto before = stack.currentIndex();
+      menusOf(gv, on(s2), choose("Linear"));
+      CHECK(acted == std::vector{s2});
+      CHECK(stack.currentIndex() == before + 1);
+      const auto linearType = typeOf(s2);
+      CHECK(linearType != power);
+      CHECK(typeOf(s1) == power);
+      CHECK(typeOf(s3) == power);
+
+      // The type it has already
+      menusOf(gv, on(s2), choose("Linear"));
+      CHECK(stack.currentIndex() == before + 1);
+
+      // One of several selected: all of them
+      selection.pushNewSelection(
+          {&model.segments().at(s1), &model.segments().at(s2)});
+      menusOf(gv, on(s1), choose("Linear"));
+      CHECK(acted == std::vector{s1, s2});
+      CHECK(typeOf(s1) == linearType);
+      CHECK(typeOf(s3) == power);
+
+      // Another one than those selected
+      menusOf(gv, on(s3), choose("Linear"));
+      CHECK(acted == std::vector{s3});
+      CHECK(typeOf(s3) == linearType);
+      tried++;
+    });
+    CHECK(tried == 1);
   });
 }

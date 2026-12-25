@@ -95,6 +95,9 @@ public:
 
 private:
   // Context menu actions
+  //! What the menu opened at `scenePos` acts on: the selection when it holds
+  //! what is there, else what is there
+  void selectForMenu(const QPointF& scenePos);
   void updateSegmentsType(const UuidKey<Curve::SegmentFactory>& segment);
 
   // Setup utilities
