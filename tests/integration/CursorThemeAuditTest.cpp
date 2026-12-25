@@ -78,7 +78,9 @@
 #include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
+#include <algorithm>
 #include <iostream>
+#include <limits>
 #include <map>
 
 #if defined(SCORE_CURSOR_TEST_MAC)
@@ -666,7 +668,7 @@ TEST_CASE("No standard cursor reaches the platform", "[integration][cursor]")
     {
       QObject target;
       QEvent ev{QEvent::User};
-      constexpr int n = 1'000'000;
+      constexpr int n = 20'000;
       auto time = [&] {
         QElapsedTimer t;
         t.start();
@@ -675,10 +677,15 @@ TEST_CASE("No standard cursor reaches the platform", "[integration][cursor]")
         return double(t.nsecsElapsed()) / n;
       };
       qApp->removeEventFilter(&flashes);
-      const double with = time();
-      qApp->removeEventFilter(&theme);
-      const double without = time();
-      qApp->installEventFilter(&theme);
+      double with = std::numeric_limits<double>::max();
+      double without = with;
+      for(int k = 0; k < 50; k++)
+      {
+        with = std::min(with, time());
+        qApp->removeEventFilter(&theme);
+        without = std::min(without, time());
+        qApp->installEventFilter(&theme);
+      }
       std::cerr << "cursor filter: " << with << " ns per event with it, " << without
                 << " ns without\n";
       CHECK(with - without < 100.);
