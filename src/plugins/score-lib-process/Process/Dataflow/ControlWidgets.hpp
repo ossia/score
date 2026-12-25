@@ -203,9 +203,7 @@ struct FloatControl
             inlet, norm.from01(sl->value()));
       });
       QObject::connect(
-          sl, &ControlUI::sliderReleased, context, [sl, norm, &inlet, &ctx] {
-            ctx.dispatcher.submit<SetControlValue<Control_T>>(
-                inlet, norm.from01(sl->value()));
+          sl, &ControlUI::sliderReleased, context, [sl, &ctx] {
             ctx.dispatcher.commit();
             sl->moving = false;
           });
@@ -748,10 +746,7 @@ struct TimeChooserT
           inlet, mapTimeFromUI(norm, ossia::convert<ossia::vec2f>(sl->value())));
     });
     QObject::connect(
-        sl, &score::QGraphicsTimeChooser::sliderReleased, context,
-        [norm, sl, &inlet, &ctx] {
-      ctx.dispatcher.submit<SetControlValue<Control_T>>(
-          inlet, mapTimeFromUI(norm, ossia::convert<ossia::vec2f>(sl->value())));
+        sl, &score::QGraphicsTimeChooser::sliderReleased, context, [sl, &ctx] {
       ctx.dispatcher.commit();
       sl->moving = false;
     });
@@ -840,8 +835,7 @@ struct GridChooser
       ctx.dispatcher.submit<SetControlValue<Control_T>>(inlet, sl->value());
     });
     QObject::connect(
-        sl, &score::QGraphicsGridChooser::sliderReleased, context, [sl, &inlet, &ctx] {
-      ctx.dispatcher.submit<SetControlValue<Control_T>>(inlet, sl->value());
+        sl, &score::QGraphicsGridChooser::sliderReleased, context, [sl, &ctx] {
       ctx.dispatcher.commit();
       sl->moving = false;
     });

@@ -172,13 +172,14 @@ struct DefaultGraphicsKnobImpl
       if(v != self.m_value)
       {
         self.m_value = v;
+        self.sliderMoved();
         self.update();
       }
       InfiniteScroller::stop(self, event);
-    }
 
-    self.m_grab = false;
-    self.sliderReleased();
+      self.m_grab = false;
+      self.sliderReleased();
+    }
 
     if(event->button() == Qt::RightButton)
     {
@@ -309,7 +310,9 @@ struct DefaultGraphicsKnobImpl
   template <typename T>
   static void mouseDoubleClickEvent(T& self, QGraphicsSceneMouseEvent* event)
   {
-    self.m_value = self.unmap(self.init);
+    event->accept();
+    if(!DefaultControlImpl::setToInit(self))
+      return;
 
     self.m_grab = true;
     self.sliderMoved();
@@ -317,8 +320,6 @@ struct DefaultGraphicsKnobImpl
     self.m_grab = false;
 
     self.update();
-
-    event->accept();
   }
 };
 }

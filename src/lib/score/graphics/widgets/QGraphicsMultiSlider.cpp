@@ -1,4 +1,5 @@
 #include <score/graphics/DefaultGraphicsSliderImpl.hpp>
+#include <score/graphics/TypeInWidget.hpp>
 #include <score/graphics/widgets/QGraphicsMultiSlider.hpp>
 #include <score/model/Skin.hpp>
 #include <score/serialization/StringConstants.hpp>
@@ -10,6 +11,10 @@
 
 #include <QGraphicsSceneMouseEvent>
 #include <QPainter>
+
+#include <array>
+#include <span>
+#include <vector>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::QGraphicsMultiSlider);
@@ -155,6 +160,23 @@ struct SizeVisitor
   QRectF operator()() const noexcept { return defaultSliderSize; }
 };
 
+template <typename F>
+struct ComponentsVisitor
+{
+  F f;
+
+  template <std::size_t N>
+  void operator()(std::array<float, N>& v) const
+  {
+    f(std::span<float>{v});
+  }
+  template <typename T>
+  void operator()(const T&) const noexcept
+  {
+  }
+  void operator()() const noexcept { }
+};
+
 template <auto Event>
 struct EventVisitor
 {
@@ -201,6 +223,11 @@ QGraphicsMultiSlider::QGraphicsMultiSlider(QGraphicsItem* parent)
   auto& skin = score::Skin::instance();
   setCursor(skin.CursorPointingHand);
   this->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+}
+
+QGraphicsMultiSlider::~QGraphicsMultiSlider()
+{
+  closeTypeInBox(m_typeIn);
 }
 
 void QGraphicsMultiSlider::setPoint(const QPointF& r)
@@ -258,9 +285,44 @@ void QGraphicsMultiSlider::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 
 void QGraphicsMultiSlider::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
+  if(event->button() == Qt::RightButton)
+  {
+    if(m_grab == -1)
+      showTypeIn(event->scenePos());
+    event->accept();
+    return;
+  }
   m_value.apply(
       EventVisitor<&DefaultGraphicsSliderImpl::mouseReleaseEvent<SliderWrapper<float>>>{
           *this, *event});
+}
+
+void QGraphicsMultiSlider::showTypeIn(QPointF scenePos)
+{
+  auto* sc = scene();
+  if(!sc)
+    return;
+
+  static constexpr std::array names{"x", "y", "z", "w"};
+  std::vector<TypeInField> fields;
+  m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
+    fields.reserve(v.size());
+    for(std::size_t i = 0; i < v.size(); i++)
+      fields.push_back({names[i], min, max, min + v[i] * (max - min)});
+  }});
+
+  m_typeIn = showTypeInBox(
+      *sc, scenePos, fields,
+      [this](int i, double typed) {
+    m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
+      if(ossia::valid_index(i, v))
+        v[i] = (typed - min) / (max - min);
+    }});
+    const QPointer self{this};
+    sliderMoved();
+    if(self)
+      update();
+  }, [this] { sliderReleased(); });
 }
 
 //! QEvent::UngrabMouse: the scene took the implicit grab away and there will be
