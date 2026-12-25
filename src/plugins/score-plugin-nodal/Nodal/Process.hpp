@@ -38,6 +38,10 @@ public:
   {
     m_inlets.push_back(inlet.get());
     m_outlets.push_back(outlet.get());
+    connect(this, &Process::ProcessModel::resetExecution, this, [this] {
+      for(auto& node : nodes)
+        node.resetExecution();
+    });
   }
 
   ~Model() override;

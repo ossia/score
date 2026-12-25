@@ -20,6 +20,7 @@
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Nodal/Process.hpp>
 #include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -465,6 +466,55 @@ TEST_CASE(
       auto* reloaded = score::test::reload_via_bytes(ctx, *doc);
       REQUIRE(reloaded);
       check_resets(*reloaded, base_interval(*reloaded).processes.at(id));
+    }
+  });
+}
+
+TEST_CASE(
+    "The nodes of a Nodal process drop the values that played when the score stops",
+    "[integration][execution][nodal]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& itv = base_interval(*doc);
+    auto* cmd = new Scenario::Command::AddOnlyProcessToInterval{
+        itv, Metadata<ConcreteKey_k, Nodal::Model>::get(), QString{}, QPointF{}};
+    const auto id = cmd->processId();
+    CommandDispatcher<>{doc->context().commandStack}.submit(cmd);
+
+    auto& created = dynamic_cast<Nodal::Model&>(itv.processes.at(id));
+    auto* factory = ctx.interfaces<Process::ProcessFactoryList>().get(lfo_key);
+    REQUIRE(factory);
+    created.nodes.add(factory->make(
+        TimeVal::fromMsecs(1000), QString{}, Id<Process::ProcessModel>{1}, doc->context(),
+        &created));
+
+    const auto node = [](Process::ProcessModel& p) -> Process::ProcessModel& {
+      auto& nodes = dynamic_cast<Nodal::Model&>(p).nodes;
+      REQUIRE(nodes.size() == 1);
+      return *nodes.begin();
+    };
+
+    SECTION("created")
+    {
+      check_resets(*doc, node(created));
+    }
+    SECTION("copied")
+    {
+      check_resets(*doc, node(duplicated(*doc, created)));
+    }
+    SECTION("loaded from a file")
+    {
+      auto* reloaded = score::test::reload_via_json(ctx, *doc);
+      REQUIRE(reloaded);
+      check_resets(*reloaded, node(base_interval(*reloaded).processes.at(id)));
+    }
+    SECTION("loaded from the binary format")
+    {
+      auto* reloaded = score::test::reload_via_bytes(ctx, *doc);
+      REQUIRE(reloaded);
+      check_resets(*reloaded, node(base_interval(*reloaded).processes.at(id)));
     }
   });
 }
