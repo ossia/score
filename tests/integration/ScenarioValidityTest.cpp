@@ -9,6 +9,7 @@
 // not be the ones measured.
 
 #include <Scenario/Application/ScenarioValidity.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
@@ -28,6 +29,9 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QLoggingCategory>
 
@@ -39,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -125,6 +130,61 @@ struct QuietDebug
   ~QuietDebug() { QLoggingCategory::setFilterRules({}); }
 };
 
+//! Runs the events for `ms`
+void settle(int ms)
+{
+  QElapsedTimer timer;
+  timer.start();
+  while(!timer.hasExpired(ms))
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+}
+
+//! Counts how many times the graph of the scenario of `itv` is computed: it
+//! starts by making every interval valid.
+struct GraphComputations
+{
+  explicit GraphComputations(Scenario::IntervalModel& itv)
+  {
+    itv.consistency.setValid(false);
+    QObject::connect(
+        &itv.consistency, &Scenario::ModelConsistency::validChanged, &receiver,
+        [this, &itv](bool valid) {
+      if(!valid)
+        return;
+      count++;
+      itv.consistency.setValid(false);
+        });
+  }
+  int count{};
+  QObject receiver;
+};
+
+//! An interval from a new state of `from` to a new state of `to`
+Id<Scenario::IntervalModel> link(
+    const score::DocumentContext& ctx, Scenario::ProcessModel& scenar,
+    const Id<Scenario::EventModel>& from, const Id<Scenario::EventModel>& to,
+    bool graphal)
+{
+  Scenario::Command::CreateState start{scenar, from, 0.5};
+  start.redo(ctx);
+  Scenario::Command::CreateState end{scenar, to, 0.5};
+  end.redo(ctx);
+  Scenario::Command::CreateInterval itv{
+      scenar, start.createdState(), end.createdState(), graphal};
+  itv.redo(ctx);
+  return itv.createdInterval();
+}
+
+std::vector<Id<Scenario::IntervalModel>>
+invalidIntervals(const Scenario::ProcessModel& scenar)
+{
+  std::vector<Id<Scenario::IntervalModel>> res;
+  for(auto& itv : scenar.intervals)
+    if(!itv.consistency.isValid())
+      res.push_back(itv.id());
+  return res;
+}
+
 double medianCheckMs(const Scenario::ProcessModel& scenar)
 {
   std::array<double, 7> t{};
@@ -178,6 +238,66 @@ TEST_CASE(
 
     WARN("tiny scenario: " << before << " ms, after a large one: " << after << " ms");
     CHECK(after < 3 * std::max(before, 1e-6));
+  });
+}
+
+TEST_CASE("The graph of a scenario is computed once for many changes", "[scenario][graph]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    QuietDebug quiet;
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    addIntervalsFromStart(doc->context(), scenar, 1);
+    settle(20);
+
+    GraphComputations computations{*scenar.intervals.begin()};
+    addIntervalsFromStart(doc->context(), scenar, 400);
+    CHECK(computations.count == 0);
+    settle(20);
+    CHECK(computations.count == 1);
+  });
+}
+
+TEST_CASE("The intervals of a cycle are found", "[scenario][graph]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    QuietDebug quiet;
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& ctx = doc->context();
+    auto& scenar = score::test::base_scenario(*doc);
+
+    // More than 2^40 ways from the start to the end
+    std::vector<Id<Scenario::EventModel>> events{scenar.startEvent().id()};
+    for(int i = 1; i <= 41; i++)
+    {
+      Scenario::Command::CreateState from{scenar, events.back(), 0.2};
+      from.redo(ctx);
+      Scenario::Command::CreateInterval_State_Event_TimeSync itv{
+          scenar, from.createdState(), TimeVal::fromMsecs(1000 * i), 0.2, false};
+      itv.redo(ctx);
+      events.push_back(scenar.state(itv.createdState()).eventId());
+      link(ctx, scenar, *(events.end() - 2), events.back(), false);
+    }
+    settle(20);
+    CHECK(!scenar.hasCycles());
+
+    // Back, but not through intervals that all are of the graph
+    link(ctx, scenar, events[4], events[2], true);
+    settle(20);
+    CHECK(!scenar.hasCycles());
+    CHECK(invalidIntervals(scenar).empty());
+
+    const auto a = link(ctx, scenar, events[2], events[3], true);
+    const auto b = link(ctx, scenar, events[3], events[4], true);
+    settle(20);
+    CHECK(scenar.hasCycles());
+    // These, the one that goes back, and the two timed ones they each double
+    const auto invalid = invalidIntervals(scenar);
+    CHECK(invalid.size() == 7);
+    CHECK(ossia::contains(invalid, a));
+    CHECK(ossia::contains(invalid, b));
   });
 }
 

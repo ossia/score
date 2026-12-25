@@ -79,11 +79,14 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT TimenodeGraph
 private:
   void intervalsChanged(const IntervalModel&);
   void timeSyncsChanged(const TimeSyncModel&);
+  void recomputeLater();
   void recompute();
+  void findCycles();
 
   const Scenario::ProcessModel& m_scenario;
   Graph m_graph;
   bool m_cycles{};
+  bool m_recomputing{};
 
   score::hash_map<const Scenario::TimeSyncModel*, Graph::vertex_descriptor> m_vertices;
   score::hash_map<const Scenario::IntervalModel*, Graph::edge_descriptor> m_edges;

@@ -19,174 +19,13 @@
 #include <boost/graph/connected_components.hpp>
 #include <boost/graph/depth_first_search.hpp>
 #include <boost/graph/labeled_graph.hpp>
-#include <boost/graph/tiernan_all_cycles.hpp>
+#include <boost/graph/strong_components.hpp>
 #include <boost/graph/topological_sort.hpp>
 #include <boost/range/iterator_range.hpp>
 
 #include <QTimer>
 namespace Scenario
 {
-/*
-struct CycleDetector : public boost::dfs_visitor<>
-{
-  CycleDetector( std::vector<Scenario::IntervalModel*>& intervalsInCycles)
-  : intervalsInCycles{intervalsInCycles}
-  {
-
-  }
-
-  template<typename E, typename G>
-  void back_edge(const E& e, G& g)
-  {
-    auto itv = *(Scenario::IntervalModel**)e.get_property();
-    if(itv->graphal())
-      intervalsInCycles.push_back(itv);
-  }
-  std::vector<Scenario::IntervalModel*>& intervalsInCycles;
-
-};
-*/
-struct CycleDetector
-{
-  const Scenario::ProcessModel& scenario;
-  bool& cycles;
-
-  ossia::small_vector<IntervalModel*, 4> this_path_itvs;
-  CycleDetector(const Scenario::ProcessModel& scenar, bool& cycles)
-      : scenario{scenar}
-      , cycles{cycles}
-  {
-  }
-
-  template <typename T>
-  bool allIntersectGraphal(T& a, T& b)
-  {
-    ossia::small_vector<Id<IntervalModel>, 4> intersect;
-    a.sort([](const auto& lhs, const auto& rhs) { return lhs.val() < rhs.val(); });
-    b.sort([](const auto& lhs, const auto& rhs) { return lhs.val() < rhs.val(); });
-    std::set_intersection(
-        a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(intersect));
-
-    for(const auto& itv : intersect)
-    {
-      auto& m = scenario.interval(itv);
-      if(!m.graphal())
-      {
-        return false;
-      }
-    }
-
-    for(const auto& itv : intersect)
-    {
-      auto& m = scenario.interval(itv);
-      this_path_itvs.push_back(&m);
-    }
-
-    return true;
-  }
-
-  bool allIntervalsAreGraph(TimeSyncModel& a, TimeSyncModel& b)
-  {
-    // auto prev_a = Scenario::previousIntervals(a, scenario);
-    auto next_a = Scenario::nextIntervals(a, scenario);
-    auto prev_b = Scenario::previousIntervals(b, scenario);
-    // auto next_b = Scenario::nextIntervals(b, scenario);
-
-    // auto prev_av = std::vector(prev_a.begin(), prev_a.end());
-    //auto next_av = std::vector(next_a.begin(), next_a.end());
-
-    //auto prev_bv = std::vector(prev_b.begin(), prev_b.end());
-    // auto next_bv = std::vector(next_b.begin(), next_b.end());
-    return allIntersectGraphal(next_a, prev_b);
-    // else if(allIntersectGraphal(next_bv, prev_av))
-    //{
-    //  cycles = true;
-    //}
-  }
-
-  template <typename T>
-  bool anyIntersectGraphal(T& a, T& b)
-  {
-    ossia::small_vector<Id<IntervalModel>, 4> intersect;
-    a.sort([](const auto& lhs, const auto& rhs) { return lhs.val() < rhs.val(); });
-    b.sort([](const auto& lhs, const auto& rhs) { return lhs.val() < rhs.val(); });
-    std::set_intersection(
-        a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(intersect));
-
-    bool ok = false;
-    for(const auto& itv : intersect)
-    {
-      auto& m = scenario.interval(itv);
-      if(m.graphal())
-      {
-        ok = true;
-      }
-    }
-
-    if(ok)
-    {
-      for(const auto& itv : intersect)
-      {
-        auto& m = scenario.interval(itv);
-        this_path_itvs.push_back(&m);
-      }
-    }
-
-    return ok;
-  }
-  bool anyIntervalIsGraph(TimeSyncModel& a, TimeSyncModel& b)
-  {
-    // auto prev_a = Scenario::previousIntervals(a, scenario);
-    auto next_a = Scenario::nextIntervals(a, scenario);
-    auto prev_b = Scenario::previousIntervals(b, scenario);
-    // auto next_b = Scenario::nextIntervals(b, scenario);
-
-    // auto prev_av = std::vector(prev_a.begin(), prev_a.end());
-    //auto next_av = std::vector(next_a.begin(), next_a.end());
-
-    //auto prev_bv = std::vector(prev_b.begin(), prev_b.end());
-    // auto next_bv = std::vector(next_b.begin(), next_b.end());
-    return anyIntersectGraphal(next_a, prev_b);
-    // else if(allIntersectGraphal(next_bv, prev_av))
-    //{
-    //  cycles = true;
-    //}
-  }
-
-  template <typename Path>
-  void cycle(const Path& p, const Scenario::Graph& g)
-  {
-    this_path_itvs.clear();
-    bool has_non_graphal = false;
-    for(auto it = p.begin(); it != p.end(); ++it)
-    {
-      TimeSyncModel* this_ts = (TimeSyncModel*)g[*it];
-      TimeSyncModel* next_ts = nullptr;
-      auto next = it + 1;
-      if(next != p.end())
-      {
-        next_ts = (TimeSyncModel*)g[*next];
-      }
-      else
-      {
-        next_ts = (TimeSyncModel*)g[*p.begin()];
-      }
-
-      if(!anyIntervalIsGraph(*this_ts, *next_ts))
-        has_non_graphal = true;
-      //if (!allIntervalsAreGraph(*this_ts, *next_ts))
-      //  has_non_graphal = true;
-    }
-
-    if(!has_non_graphal)
-    {
-      cycles = true;
-      for(auto itv : this_path_itvs)
-        itv->consistency.setValid(false);
-    }
-  }
-};
-
 struct PathDetectorState
 {
   ossia::hash_set<Scenario::TimeSyncModel*> nodes;
@@ -250,6 +89,7 @@ bool TimenodeGraph::hasCycles() const noexcept
 
 void TimenodeGraph::recompute()
 {
+  m_recomputing = false;
   m_cycles = false;
   m_vertices.clear();
   m_edges.clear();
@@ -270,8 +110,45 @@ void TimenodeGraph::recompute()
               .first;
   }
 
-  CycleDetector vis{m_scenario, m_cycles};
-  tiernan_all_cycles(m_graph, vis);
+  findCycles();
+}
+
+void TimenodeGraph::findCycles()
+{
+  // Only the graph intervals can make a cycle
+  using GraphalGraph
+      = boost::adjacency_list<boost::vecS, boost::vecS, boost::directedS>;
+  GraphalGraph graphal(boost::num_vertices(m_graph));
+
+  const auto index = boost::get(boost::vertex_index, m_graph);
+  for(const auto& [itv, edge] : m_edges)
+    if(itv->graphal())
+      boost::add_edge(
+          index[boost::source(edge, m_graph)], index[boost::target(edge, m_graph)],
+          graphal);
+  if(boost::num_edges(graphal) == 0)
+    return;
+
+  // An interval is in a cycle when its two ends can reach each other
+  ossia::int_vector component(boost::num_vertices(graphal));
+  boost::strong_components(
+      graphal, boost::make_iterator_property_map(
+                   component.begin(), boost::get(boost::vertex_index, graphal)));
+
+  for(auto& itv : m_scenario.getIntervals())
+  {
+    const auto edge = m_edges.at(&itv);
+    const auto start = index[boost::source(edge, m_graph)];
+    const auto end = index[boost::target(edge, m_graph)];
+    if(start == end || component[start] != component[end])
+      continue;
+    // The others are shown as invalid along with the graph interval they double
+    if(!itv.graphal() && !boost::edge(start, end, graphal).second)
+      continue;
+
+    m_cycles = true;
+    itv.consistency.setValid(false);
+  }
 }
 
 void TimenodeGraph::writeGraphviz()
@@ -318,14 +195,20 @@ TimenodeGraphComponents TimenodeGraph::components()
 */
 void TimenodeGraph::intervalsChanged(const IntervalModel&)
 {
-  QTimer::singleShot(8, (QObject*)&m_scenario, [self = QPointer<TimenodeGraph>(this)] {
-    if(self)
-      self->recompute();
-  });
+  recomputeLater();
 }
 
 void TimenodeGraph::timeSyncsChanged(const TimeSyncModel&)
 {
+  recomputeLater();
+}
+
+void TimenodeGraph::recomputeLater()
+{
+  // Once for all the changes made in the meantime
+  if(m_recomputing)
+    return;
+  m_recomputing = true;
   QTimer::singleShot(8, (QObject*)&m_scenario, [self = QPointer<TimenodeGraph>(this)] {
     if(self)
       self->recompute();
