@@ -446,33 +446,44 @@ public:
     }
     prepareChunk(layout, count, out);
     const int64_t row_bytes = header.cols * int64_t(header.size);
+    // The rows are stored whole: read by batches, so that a few columns of a
+    // wide file do not read all of them at once
+    const int64_t batch = std::max<int64_t>(1, maxRawBytes / std::max<int64_t>(row_bytes, 1));
     std::lock_guard lock{m_mutex};
-    if(!file->readAt(
-           int64_t(header.data_offset) + first * row_bytes, count * row_bytes, m_bytes,
-           error))
-      return false;
-    for(std::size_t k = 0; k < cols.size(); k++)
+    for(int64_t done = 0; done < count;)
     {
-      const auto& info = layout.columns[k];
-      auto& dst = out.numericBlocks[info.offset].mut();
-      const char* p = m_bytes.data() + cols[k] * header.size;
-      if(info.exact >= 0)
+      const int64_t n = std::min(batch, count - done);
+      if(!file->readAt(
+             int64_t(header.data_offset) + (first + done) * row_bytes, n * row_bytes,
+             m_bytes, error))
+        return false;
+      for(std::size_t k = 0; k < cols.size(); k++)
       {
-        // Integers float32 does not hold: exactly too
-        auto& ex = out.exactBlocks[info.exact].mut();
-        for(int64_t r = 0; r < count; r++, p += row_bytes)
+        const auto& info = layout.columns[k];
+        float* dst = out.numericBlocks[info.offset].mut().data() + done;
+        const char* p = m_bytes.data() + cols[k] * header.size;
+        if(info.exact >= 0)
         {
-          const auto e = element(header, p);
-          dst[r] = float(e.d);
-          ex[r] = e.integral ? e.i : missingInteger;
+          // Integers float32 does not hold: exactly too
+          int64_t* ex = out.exactBlocks[info.exact].mut().data() + done;
+          for(int64_t r = 0; r < n; r++, p += row_bytes)
+          {
+            const auto e = element(header, p);
+            dst[r] = float(e.d);
+            ex[r] = e.integral ? e.i : missingInteger;
+          }
         }
+        else
+          for(int64_t r = 0; r < n; r++, p += row_bytes)
+            dst[r] = float(element(header, p).d);
       }
-      else
-        for(int64_t r = 0; r < count; r++, p += row_bytes)
-          dst[r] = float(element(header, p).d);
+      done += n;
     }
     return true;
   }
+
+  //! What one read from the file holds at most, beyond a row
+  static constexpr int64_t maxRawBytes = int64_t(4) << 20;
 
 private:
   mutable std::mutex m_mutex;
@@ -491,7 +502,11 @@ int64_t NPYReader::memoryEstimate(const QString& path, const Recipe& recipe) con
     return int64_t(f.data.size());
   const auto cols = detail::selectedColumns(recipe, int(h.cols));
   const int64_t rows = recipe.maxRows >= 0 ? std::min(recipe.maxRows, h.rows) : h.rows;
-  return rows * (int64_t(cols.size()) * 4 + (recipe.timeColumn >= 0 ? 8 : 0));
+  // A float each; for integers float32 may not hold, which the header cannot
+  // rule out, their exact values too
+  const bool exact = (h.kind == Kind::Signed || h.kind == Kind::Unsigned) && h.size >= 4;
+  const int64_t perValue = 4 + (exact ? 8 : 0);
+  return rows * (int64_t(cols.size()) * perValue + (recipe.timeColumn >= 0 ? 8 : 0));
 }
 
 StreamPtr NPYReader::openStream(
