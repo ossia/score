@@ -618,12 +618,62 @@ TEST_CASE(
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QApplication::processEvents();
 
-    CHECK(asDouble(control.value()) != initial);
-    CHECK(slider.map(slider.value()) == Catch::Approx(typed));
+    CHECK(asDouble(control.value()) == Catch::Approx(typed).epsilon(1e-4));
+    CHECK(slider.map(slider.value()) == Catch::Approx(typed).epsilon(1e-4));
     CHECK(stack.size() == steps + 1);
 
     stack.undo();
     CHECK(asDouble(control.value()) == initial);
     CHECK(slider.value() == Catch::Approx(position));
+  });
+}
+
+TEST_CASE(
+    "a double click in the inspector is a click, then the default",
+    "[integration][gui][controls]")
+{
+  const QString name = GENERATE("Freq.", "Ampl.");
+  CAPTURE(name.toStdString());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& interval
+        = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate())
+              .baseInterval();
+    auto& control = score::test::control_named(add_lfo(*doc, interval), name);
+    control.setValue(0.75f);
+
+    auto* factory = ctx.interfaces<Process::PortFactoryList>().get(control.concreteKey());
+    REQUIRE(factory);
+    QWidget window;
+    Inspector::Layout lay{&window};
+    factory->setupInletInspector(control, doc->context(), &window, lay, &window);
+    const auto sliders = window.findChildren<score::DoubleSlider*>();
+    REQUIRE(sliders.size() == 1);
+    auto& slider = *sliders.front();
+    slider.resize(200, 20);
+
+    auto& stack = doc->commandStack();
+    const int steps = stack.size();
+    const double initial = asDouble(control.value());
+
+    score::test::mouseDoubleClick(slider, {190, 5});
+    const double reset = asDouble(control.value());
+    CHECK(reset == Catch::Approx(slider.init).epsilon(1e-4));
+    CHECK(slider.map(slider.value()) == Catch::Approx(slider.init).epsilon(1e-4));
+    CHECK(stack.size() == steps + 2);
+
+    stack.undo();
+    const double clicked = asDouble(control.value());
+    CHECK(clicked != Catch::Approx(reset));
+    CHECK(clicked != Catch::Approx(initial));
+    stack.undo();
+    CHECK(asDouble(control.value()) == initial);
+
+    // A click where it is already
+    score::test::mouseClick(slider, {100, 5});
+    const int index = stack.currentIndex();
+    score::test::mouseClick(slider, {100, 5});
+    CHECK(stack.currentIndex() == index);
   });
 }

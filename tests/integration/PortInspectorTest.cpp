@@ -8,6 +8,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Execution.hpp>
+#include <score_test/Mouse.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
@@ -562,6 +563,34 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     doc->commandStack().undo();
     CHECK(out.gain() == gainBefore);
     CHECK(gain->value() == gainBefore);
+
+    // A click sends its value, a double-click the default: at the right end
+    // these are the same, which is one step
+    out.setGain(0.25);
+    const auto y = gain->height() / 2;
+    score::test::mouseClick(*gain, {gain->width() / 2, y});
+    CHECK(out.gain() > 0.4);
+    CHECK(out.gain() == gain->value());
+    CHECK(doc->commandStack().currentIndex() == n + 1);
+    doc->commandStack().undo();
+    CHECK(out.gain() == 0.25);
+
+    score::test::mouseDoubleClick(*gain, {gain->width() - 1, y});
+    CHECK(gain->value() == 1.);
+    CHECK(out.gain() == 1.);
+    CHECK(doc->commandStack().currentIndex() == n + 1);
+    doc->commandStack().undo();
+    CHECK(out.gain() == 0.25);
+    CHECK(gain->value() == 0.25);
+
+    score::test::mouseDoubleClick(*gain, {gain->width() / 2, y});
+    CHECK(out.gain() == 1.);
+    CHECK(doc->commandStack().currentIndex() == n + 2);
+    doc->commandStack().undo();
+    CHECK(out.gain() > 0.4);
+    doc->commandStack().undo();
+    CHECK(out.gain() == 0.25);
+    out.setGain(gainBefore);
 
     // The address: one command, undoable
     Q_EMIT combos.front()->addressChanged(someAddress);
