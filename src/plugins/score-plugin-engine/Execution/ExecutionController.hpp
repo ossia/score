@@ -83,6 +83,9 @@ public:
       ::TimeVal t = ::TimeVal::zero());
   void request_stop_interval(Scenario::IntervalModel&);
   void request_stop();
+  //! As request_stop(), stopped now when the transport only asks for it
+  //! (JACK's answers later, through the event loop)
+  void request_stop_now();
 
   void request_begin_scrub(TimeVal t);
   void request_scrub(TimeVal t);

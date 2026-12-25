@@ -19,6 +19,13 @@ DocumentPlugin::DocumentPlugin(
   setObjectName(name);
 }
 
+void DocumentPlugin::on_documentStopping() { }
+
+bool DocumentPlugin::released()
+{
+  return true;
+}
+
 void DocumentPlugin::on_documentClosing() { }
 
 DocumentPlugin::~DocumentPlugin() = default;

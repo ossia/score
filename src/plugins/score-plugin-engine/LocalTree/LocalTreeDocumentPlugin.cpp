@@ -206,6 +206,11 @@ void LocalTree::DocumentPlugin::init()
     docplug->list().setLocalDevice(&m_localDeviceWrapper);
 }
 
+void LocalTree::DocumentPlugin::on_documentStopping()
+{
+  m_acts->store(false, std::memory_order_release);
+}
+
 void LocalTree::DocumentPlugin::on_documentClosing()
 {
   cleanupScriptable();

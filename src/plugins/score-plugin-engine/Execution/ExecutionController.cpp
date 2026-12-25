@@ -222,6 +222,13 @@ void ExecutionController::request_stop()
   m_transport->requestStop();
 }
 
+void ExecutionController::request_stop_now()
+{
+  m_transport->requestStop();
+  if(has_execution())
+    trigger_stop();
+}
+
 void ExecutionController::trigger_play()
 {
   // Asked before the close, by the network for instance: the execution of the
