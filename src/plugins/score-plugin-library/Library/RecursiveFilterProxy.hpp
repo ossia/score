@@ -38,26 +38,26 @@ class FileSystemRecursiveFilterProxy final : public RecursiveFilterProxy
 public:
   using RecursiveFilterProxy::RecursiveFilterProxy;
 
-  QModelIndex fixedRootIndex{};
+  //! The folder shown, in the source model: nothing outside of it is listed
+  void setRoot(const QModelIndex& root)
+  {
+    if(root == m_root)
+      return;
+    m_root = root;
+    invalidate();
+  }
 
 private:
-  bool isChildOfRoot(const QModelIndex& m) const noexcept
+  static bool isInside(QModelIndex m, const QModelIndex& folder) noexcept
   {
-    if(!m.isValid())
-    {
-      return false;
-    }
-    if(m == fixedRootIndex)
-      return true;
-    if(auto parent = m.parent(); parent == fixedRootIndex)
-    {
-      return true;
-    }
-    else
-    {
-      return isChildOfRoot(parent);
-    }
+    for(; m.isValid(); m = m.parent())
+      if(m == folder)
+        return true;
+    return false;
   }
+
+  // Not a QModelIndex: folders can appear beside those above it
+  QPersistentModelIndex m_root;
 
   QFileSystemModel* sourceModel() const noexcept
   {
@@ -74,11 +74,16 @@ private:
 
   bool filterAcceptsRow(int srcRow, const QModelIndex& srcParent) const override
   {
-    const QModelIndex index = sourceModel()->index(srcRow, 0, srcParent);
-    if(!isChildOfRoot(index))
-    {
+    if(!m_root.isValid())
       return false;
-    }
+
+    // The folder and those above it stay, even when nothing in it matches: the
+    // view would lose it and show the whole disk
+    const QModelIndex index = sourceModel()->index(srcRow, 0, srcParent);
+    if(isInside(m_root, index))
+      return true;
+    if(!isInside(index, m_root))
+      return false;
 
     if(filterAcceptsRowItself(srcRow, srcParent))
     {
@@ -89,7 +94,7 @@ private:
     for(QModelIndex parent = srcParent; parent.isValid(); parent = parent.parent())
     {
       // We went up to the root. We know that we are a child due to the startsWith.
-      if(parent == fixedRootIndex)
+      if(parent == m_root)
         return false;
 
       if(filterAcceptsRowItself(parent.row(), parent.parent()))

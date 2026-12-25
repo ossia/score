@@ -21,6 +21,12 @@ score_add_test(test_library_preset_tree
   APP
   PLUGINS score_plugin_library score_lib_process)
 
+# The files of the user library and of the project: what a search lists
+score_add_test(test_library_search
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/LibrarySearchTest.cpp"
+  GUI
+  PLUGINS score_plugin_library score_lib_process)
+
 # They change the library's root in the test profile they share: one at a time
 foreach(_t test_library_publish)
   if(TEST ${_t})
