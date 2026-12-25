@@ -131,6 +131,62 @@ TEST_CASE("LV2 CV and audio follow the tick's frames in the buffer", "[lv2]")
   });
 }
 
+TEST_CASE("An LV2 instance that is being restored is silent, the others go on", "[lv2]")
+{
+  qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
+  qputenv("LV2_PATH", bundlePath().toUtf8());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    plug.lv2_context->loadPlugins();
+    fixture_plugin p{plug, "urn:score:test:patch"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+
+    ossia::execution_state st;
+    st.bufferSize = 64;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::per_channel, 2}, {}, {}};
+      auto& in = node.root_inputs()[0]->cast<ossia::audio_port>();
+      in.set_channels(2);
+      for(int c = 0; c < 2; c++)
+        in.channel(c).assign(64, 0.5);
+      auto& out = node.root_outputs()[0]->cast<ossia::audio_port>();
+      const auto is = [&](int channel, int from, int to, double v) {
+        auto& c = out.channel(channel);
+        return std::ssize(c) == 64
+               && std::all_of(
+                   c.begin() + from, c.begin() + to, [v](double s) { return s == v; });
+      };
+      auto& handle = *node.voices[0]->instance_holder;
+
+      // Taken in the middle of a buffer
+      run_span(node, st, 0, 32);
+      handle.gate.lock();
+      run_span(node, st, 32, 32);
+      REQUIRE(out.channels() == 2);
+      CHECK(is(0, 0, 32, 0.5));
+      CHECK(is(0, 32, 64, 0.));
+      CHECK(is(1, 0, 64, 0.5));
+
+      // Given back with another state: once its controls are there
+      handle.restores++;
+      handle.gate.unlock();
+      run_span(node, st, 0, 64);
+      CHECK(is(0, 0, 64, 0.));
+      CHECK(is(1, 0, 64, 0.5));
+      node.state_restored(handle.restores);
+      run_span(node, st, 0, 64);
+      CHECK(is(0, 0, 64, 0.5));
+
+      // The run of a stop has the controls that came with it
+      node.root_inputs()[3]->cast<ossia::value_port>().write_value(-12.f, 0);
+      node.mustStop = true;
+      run_span(node, st, 0, 0);
+      CHECK(node.voices[0]->fInControls[1] == -12.f);
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
 TEST_CASE("LV2 patch:Set messages are at the sample of their value", "[lv2]")
 {
   qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");

@@ -51,6 +51,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <chrono>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -223,6 +224,51 @@ struct SCORE_PLUGIN_LV2_EXPORT InstanceWorker
   void deliver_responses(LV2_Handle handle) noexcept;
 };
 
+//! Between the audio thread, which runs an instance, and the main thread, which
+//! calls its functions that may not be called while it runs. The audio thread
+//! never waits: it does without the instance until it is free again.
+class InstanceGate
+{
+public:
+  //! [audio thread] False when the main thread has the instance
+  bool try_enter() noexcept
+  {
+    if(m_wanted.load(std::memory_order_relaxed))
+      return false;
+    auto expected = state::free;
+    return m_state.compare_exchange_strong(
+        expected, state::running, std::memory_order_acquire, std::memory_order_relaxed);
+  }
+  void leave() noexcept { m_state.store(state::free, std::memory_order_release); }
+
+  //! [main thread] Waits for the end of the tick it is in, at most: it does not
+  //! enter another one
+  void lock() noexcept
+  {
+    m_wanted.store(true, std::memory_order_relaxed);
+    auto expected = state::free;
+    while(!m_state.compare_exchange_weak(
+        expected, state::held, std::memory_order_acquire, std::memory_order_relaxed))
+    {
+      expected = state::free;
+      std::this_thread::sleep_for(std::chrono::microseconds{50});
+    }
+    m_wanted.store(false, std::memory_order_relaxed);
+  }
+  void unlock() noexcept { m_state.store(state::free, std::memory_order_release); }
+
+private:
+  enum class state : uint8_t
+  {
+    free,
+    running,
+    held
+  };
+  std::atomic<state> m_state{state::free};
+  std::atomic_bool m_wanted{false};
+  static_assert(std::atomic<state>::is_always_lock_free);
+};
+
 struct InstanceHandle
 {
   LilvInstance* instance{};
@@ -240,6 +286,17 @@ struct InstanceHandle
   //! deactivate, state restore), which may not run concurrently with any
   //! other function of the instance. Never taken by the audio thread.
   std::mutex instantiation_lock;
+  //! Taken by the main thread, after instantiation_lock, when a node may be
+  //! running the instance.
+  InstanceGate gate;
+  //! How many states were restored in it, changed with the gate held: a node runs
+  //! it again once it has the controls of the last one
+  uint32_t restores{};
+
+  //! [audio thread] What it was not told while it could not run, for its next
+  //! run, which may be in another play
+  bool missed_notes_off{};
+  bool missed_stop{};
 
   InstanceHandle() = default;
   explicit InstanceHandle(LilvInstance* i) noexcept
