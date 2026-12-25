@@ -7,7 +7,10 @@
 
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_attributes.hpp>
+#include <ossia/network/domain/domain_functions.hpp>
 #include <ossia/network/generic/generic_node.hpp>
+
+#include <QSize>
 
 #include <memory>
 #include <vector>
@@ -36,6 +39,8 @@ namespace Gfx
 struct pointer_addresses
 {
   ossia::net::parameter_base* clip{};
+  ossia::net::parameter_base* render{};
+  QSize render_size{};
   ossia::net::parameter_base* points{};
   //! What touch/history records; touch/points writes it.
   std::shared_ptr<score::gfx::PointerState> pointers
@@ -50,6 +55,32 @@ struct pointer_addresses
     clip->push_value(ossia::vec2f{0.f, 0.f});
     ossia::net::set_description(*node, "Clip space, [-1, 1], y up");
     cursor.add_child(std::move(node));
+  }
+
+  void add_render(ossia::net::device_base& dev, ossia::net::node_base& cursor)
+  {
+    auto node = std::make_unique<ossia::net::generic_node>("render", dev, cursor);
+    render = node->create_parameter(ossia::val_type::VEC2F);
+    render->set_domain(
+        ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280.f, 720.f}));
+    render->push_value(ossia::vec2f{0.f, 0.f});
+    ossia::net::set_description(
+        *node, "Render pixels, y up (Shadertoy's iMouse)");
+    cursor.add_child(std::move(node));
+  }
+
+  void set_render(float gl_x, float gl_y, QSize size)
+  {
+    if(!render || size.width() < 1 || size.height() < 1)
+      return;
+    if(size != render_size)
+    {
+      render_size = size;
+      auto dom = render->get_domain();
+      ossia::set_max(dom, ossia::vec2f{float(size.width()), float(size.height())});
+      render->set_domain(std::move(dom));
+    }
+    render->push_value(ossia::vec2f{gl_x * size.width(), gl_y * size.height()});
   }
 
   //! touch/points and touch/history, under @p root.

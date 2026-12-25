@@ -36,6 +36,19 @@ class offscreen_device : public ossia::net::device_base
   ossia::net::parameter_base* rendersize_param{};
   pointer_addresses m_pointers;
 
+  QSize renderSize() const
+  {
+    for(auto* param : {rendersize_param, size_param})
+    {
+      if(!param)
+        continue;
+      const ossia::value val = param->value();
+      if(auto v = val.target<ossia::vec2f>(); v && (*v)[0] >= 1.f && (*v)[1] >= 1.f)
+        return QSize((int)(*v)[0], (int)(*v)[1]);
+    }
+    return {};
+  }
+
 public:
   offscreen_device(std::unique_ptr<gfx_protocol_base> proto, std::string name)
       : ossia::net::device_base{std::move(proto)}
@@ -87,9 +100,14 @@ public:
         auto gl = gl_node->create_parameter(ossia::val_type::VEC2F);
         gl->set_domain(ossia::make_domain(0.f, 1.f));
         gl->push_value(ossia::vec2f{0.f, 0.f});
+        gl->add_callback([this](const ossia::value& v) {
+          if(auto p = v.target<ossia::vec2f>())
+            m_pointers.set_render((*p)[0], (*p)[1], renderSize());
+        });
         node->add_child(std::move(gl_node));
       }
       m_pointers.add_clip(*this, *node);
+      m_pointers.add_render(*this, *node);
       m_root.add_child(std::move(node));
     }
     m_pointers.add_touch(
