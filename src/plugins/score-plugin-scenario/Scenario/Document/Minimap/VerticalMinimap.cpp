@@ -17,6 +17,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cmath>
 
 namespace Scenario
 {
@@ -50,12 +51,7 @@ VerticalMinimap::VerticalMinimap(
   // The frame follows the timeline's scrolling and its height
   auto vsb = timeline.verticalScrollBar();
   connect(vsb, &QScrollBar::valueChanged, this, [this] { viewport()->update(); });
-  connect(vsb, &QScrollBar::rangeChanged, this, [this] {
-    updateShown();
-    layoutContent();
-  });
-  // Until there are slots that do not fit
-  hide();
+  connect(vsb, &QScrollBar::rangeChanged, this, [this] { layoutContent(); });
 }
 
 VerticalMinimap::~VerticalMinimap()
@@ -72,56 +68,28 @@ void VerticalMinimap::clear()
   }
   m_layers.clear();
   m_bands.clear();
-  updateShown();
+  refresh();
 }
 
 void VerticalMinimap::setActive(bool b)
 {
-  m_active = b;
-  updateShown();
+  setVisible(b);
+  layoutContent();
 }
 
-bool VerticalMinimap::slotsFit() const
+double VerticalMinimap::top() const
 {
-  if(!m_timeline || m_bands.empty())
-    return true;
-  double bottom = 0.;
-  for(const Band& b : m_bands)
-    bottom = std::max(bottom, b.top + b.height);
-  // From the top of the score to the end of its lowest slot
-  return bottom - m_timeline->sceneRect().top() <= m_timeline->viewport()->height();
-}
-
-void VerticalMinimap::updateShown()
-{
-  const bool fit = slotsFit();
-  const bool show = m_active && !fit;
-  if(show == !isHidden())
-    return;
-  // Not under the pointer while a slot is being resized or the strip dragged:
-  // showing or hiding it changes the width of the timeline
-  if(m_active && (QApplication::mouseButtons() & Qt::LeftButton))
-    return;
-  if(!show && m_active && m_timeline && !m_bands.empty())
-  {
-    // Every slot fits: all of them are to be seen without the strip
-    auto vsb = m_timeline->verticalScrollBar();
-    vsb->setValue(vsb->minimum());
-  }
-  setVisible(show);
-  if(show)
-    layoutContent();
+  if(!m_timeline)
+    return 0.;
+  // Where the timeline draws its main interval, scrolled to the top
+  return std::clamp(m_intervalY - m_timeline->sceneRect().top(), 0., height() / 4.);
 }
 
 void VerticalMinimap::setContent(
     std::vector<Band> bands, double durationImpl, double intervalImpl)
 {
   if(bands == m_bands && durationImpl == m_durationImpl && intervalImpl == m_intervalImpl)
-  {
-    // Not only what is shown but also the view's height decides
-    updateShown();
     return;
-  }
   m_bands = std::move(bands);
   m_durationImpl = durationImpl;
   m_intervalImpl = intervalImpl;
@@ -170,7 +138,6 @@ void VerticalMinimap::setContent(
     });
     m_layers.push_back(std::move(l));
   }
-  updateShown();
   layoutContent();
 }
 
@@ -178,8 +145,15 @@ QRectF VerticalMinimap::contentRect() const
 {
   if(!m_timeline)
     return {};
-  // What can be scrolled to, and at least what is shown
-  return m_timeline->sceneRect().united(visibleRect());
+  // From the main interval to the end of its lowest slot: nothing is
+  // left empty above and below. As much as is shown when it has no slot.
+  double bottom = m_intervalY;
+  for(const Band& b : m_bands)
+    bottom = std::max(bottom, b.top + b.height);
+  if(bottom <= m_intervalY)
+    bottom += m_timeline->viewport()->height();
+  const QRectF scene = m_timeline->sceneRect();
+  return QRectF{scene.left(), m_intervalY, scene.width(), bottom - m_intervalY};
 }
 
 QRectF VerticalMinimap::visibleRect() const
@@ -195,17 +169,20 @@ double VerticalMinimap::verticalScale() const
   const auto content = contentRect();
   if(content.height() <= 0.)
     return 0.;
-  return height() / content.height();
+  return (height() - top()) / content.height();
+}
+
+double VerticalMinimap::toStrip(double sceneY) const
+{
+  return top() + (sceneY - contentRect().top()) * verticalScale();
 }
 
 QRectF VerticalMinimap::frameRect() const
 {
-  const auto content = contentRect();
-  const double ys = verticalScale();
   const auto vis = visibleRect();
-  const double top = std::clamp((vis.top() - content.top()) * ys, 0., double(height()));
-  const double bottom
-      = std::clamp((vis.bottom() - content.top()) * ys, top, double(height()));
+  const double first = std::min(this->top(), double(height()));
+  const double top = std::clamp(toStrip(vis.top()), first, double(height()));
+  const double bottom = std::clamp(toStrip(vis.bottom()), top, double(height()));
   return QRectF{0., top, double(width()), bottom - top};
 }
 
@@ -214,7 +191,6 @@ void VerticalMinimap::layoutContent()
   if(isHidden())
     return;
   m_scene.setSceneRect(QRectF{0, 0, double(width()), double(height())});
-  const auto content = contentRect();
   const double ys = verticalScale();
   const double w = width();
   for(auto& l : m_layers)
@@ -224,7 +200,7 @@ void VerticalMinimap::layoutContent()
     auto band = ossia::find_if(m_bands, [&](const Band& b) { return b.process == l.process; });
     if(band == m_bands.end())
       continue;
-    l.item->setPos(0., (band->top - content.top()) * ys);
+    l.item->setPos(0., toStrip(band->top));
     l.item->setWidth(w);
     l.item->setHeight(std::max(band->height * ys, 1.));
     l.item->setZoomRatio(w > 0. && m_durationImpl > 0. ? m_durationImpl / w : 1.);
@@ -273,10 +249,11 @@ void VerticalMinimap::drawBackground(QPainter* p, const QRectF&)
   const auto& sk = Process::Style::instance();
   const QColor bg = sk.MinimapBackground().color();
   p->fillRect(sceneRect(), bg);
+  // Above the main interval, as beside it
+  p->fillRect(QRectF{0., 0., double(width()), top()}, sk.Background());
 
   // The slots, set apart from the empty space around them
   const QColor band = bandColor();
-  const auto content = contentRect();
   const double ys = verticalScale();
   // Across the interval's duration, in the strip's
   const double intervalWidth = m_durationImpl > 0.
@@ -285,7 +262,7 @@ void VerticalMinimap::drawBackground(QPainter* p, const QRectF&)
   for(const Band& b : m_bands)
   {
     const QRectF r{
-        0., (b.top - content.top()) * ys, double(width()), std::max(b.height * ys, 1.)};
+        0., toStrip(b.top), double(width()), std::max(b.height * ys, 1.)};
     p->fillRect(r, band);
     // A process with no mini layer of its own, drawn small
     if(b.process
@@ -295,6 +272,15 @@ void VerticalMinimap::drawBackground(QPainter* p, const QRectF&)
           *p, *b.process, QRectF{r.left(), r.top(), intervalWidth, r.height()},
           TimeVal{int64_t(m_intervalImpl)});
   }
+}
+
+void VerticalMinimap::setInterval(double sceneY, const QColor& color)
+{
+  if(sceneY == m_intervalY && color == m_intervalColor)
+    return;
+  m_intervalY = sceneY;
+  m_intervalColor = color;
+  layoutContent();
 }
 
 void VerticalMinimap::drawForeground(QPainter* p, const QRectF&)
@@ -309,6 +295,10 @@ void VerticalMinimap::drawForeground(QPainter* p, const QRectF&)
   p->setPen(sk.MinimapPen());
   p->setBrush(Qt::NoBrush);
   p->drawRect(f.adjusted(0.5, 0.5, -0.5, -0.5));
+
+  // The main interval, which goes on from the timeline
+  if(m_intervalColor.isValid())
+    p->fillRect(QRectF{0., std::round(top()) - 1., double(width()), 2.}, m_intervalColor);
 }
 
 void VerticalMinimap::mousePressEvent(QMouseEvent* e)
@@ -317,9 +307,17 @@ void VerticalMinimap::mousePressEvent(QMouseEvent* e)
     return QGraphicsView::mousePressEvent(e);
   const QRectF f = frameRect();
   const double y = e->position().y();
-  // In the frame: dragged from where it was taken. Elsewhere: centred there.
-  m_grab = (y >= f.top() && y <= f.bottom()) ? y - f.top() : f.height() / 2.;
-  mouseMoveEvent(e);
+  // In the frame: dragged from where it was taken, once the mouse moves.
+  // Elsewhere: centred there.
+  if(y >= f.top() && y <= f.bottom())
+  {
+    m_grab = y - f.top();
+  }
+  else
+  {
+    m_grab = f.height() / 2.;
+    mouseMoveEvent(e);
+  }
   e->accept();
 }
 
@@ -331,7 +329,14 @@ void VerticalMinimap::mouseMoveEvent(QMouseEvent* e)
   if(ys <= 0.)
     return;
   const double top = e->position().y() - m_grab;
-  scrollTimelineTo(contentRect().top() + top / ys);
+  auto vsb = m_timeline ? m_timeline->verticalScrollBar() : nullptr;
+  // At its ends, all the way: the timeline has a margin on both sides
+  if(vsb && top <= this->top())
+    vsb->setValue(vsb->minimum());
+  else if(vsb && top + frameRect().height() >= height())
+    vsb->setValue(vsb->maximum());
+  else
+    scrollTimelineTo(contentRect().top() + (top - this->top()) / ys);
   e->accept();
 }
 

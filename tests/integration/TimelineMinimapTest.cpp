@@ -2,6 +2,8 @@
 // from top to bottom, with the part shown framed. Dragging the frame,
 // clicking elsewhere or turning the wheel over it scrolls the timeline; each
 // slot is a band, and the scenario draws its intervals in it at their height.
+#include <Process/Style/ScenarioStyle.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
@@ -111,8 +113,12 @@ TEST_CASE(
     REQUIRE(vsb->maximum() > vsb->minimum());
 
     // The frame is as much of the strip as the view is of the score
-    const double ratio = gv.viewport()->height() / strip.contentRect().height();
-    CHECK(strip.frameRect().height() == Approx(strip.height() * ratio).margin(2.));
+    const double above = strip.contentRect().top() - gv.sceneRect().top();
+    const double ratio
+        = (gv.viewport()->height() - above) / strip.contentRect().height();
+    CHECK(
+        strip.frameRect().height()
+        == Approx((strip.height() - strip.toStrip(strip.contentRect().top())) * ratio).margin(2.));
 
     SECTION("A click below the frame takes the timeline to the bottom")
     {
@@ -122,6 +128,17 @@ TEST_CASE(
       CHECK(vsb->value() == vsb->minimum());
     }
 
+    SECTION("Pressing the frame without moving it scrolls nothing")
+    {
+      for(const int value : {vsb->maximum() - 10, vsb->minimum() + 5})
+      {
+        vsb->setValue(value);
+        QApplication::processEvents();
+        score::test::mouseClick(strip, strip.frameRect().center().toPoint());
+        CHECK(vsb->value() == value);
+      }
+    }
+
     SECTION("Dragging the frame scrolls by as much, in the score's units")
     {
       vsb->setValue(vsb->minimum());
@@ -129,7 +146,7 @@ TEST_CASE(
       const QRectF f = strip.frameRect();
       const QPoint from{strip.width() / 2, int(f.center().y())};
       drag(strip, from, from + QPoint{0, 40});
-      const double expected = 40. / strip.verticalScale();
+      const double expected = 40. / strip.verticalScale() + above;
       CHECK(vsb->value() - vsb->minimum() == Approx(expected).margin(2. / strip.verticalScale()));
       CHECK(strip.frameRect().top() == Approx(f.top() + 40.).margin(2.));
     }
@@ -159,9 +176,8 @@ TEST_CASE(
       auto lv = layer->layers.front().mainView();
       REQUIRE(lv);
       const QRectF band = lv->mapRectToScene(lv->boundingRect());
-      const double y = (band.top() + scenar.interval(id).heightPercentage() * band.height()
-                        - strip.contentRect().top())
-                       * strip.verticalScale();
+      const double y = strip.toStrip(
+          band.top() + scenar.interval(id).heightPercentage() * band.height());
       REQUIRE(y > strip.frameRect().bottom() + 4);
 
       const QImage img = grabbed(strip);
@@ -318,7 +334,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "The overview shows only when some slot is out of the view",
+    "The overview is always beside the timeline, and filled",
     "[integration][gui][minimap]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
@@ -332,38 +348,61 @@ TEST_CASE(
     auto& gv = p.view().view();
     auto& strip = p.view().verticalMinimap();
 
-    resizeSlot(*doc, root, 0, 4000.);
-    score::test::settle();
-    REQUIRE(strip.isVisible());
-    const int beside = gv.width();
-    const int stripWidth = strip.width();
-    gv.verticalScrollBar()->setValue(gv.verticalScrollBar()->maximum());
+    const auto intervalInScene
+        = [&] { return p.displayedIntervalPresenter()->view()->scenePos(); };
+    // The main interval goes on from the timeline, scrolled to its top
+    const auto mainInterval = [&] {
+      gv.verticalScrollBar()->setValue(gv.verticalScrollBar()->minimum());
+      return gv.mapFromScene(intervalInScene()).y();
+    };
+    const QColor line = p.displayedIntervalPresenter()
+                            ->view()
+                            ->intervalColor(Process::Style::instance())
+                            .color();
+    const auto check = [&] {
+      REQUIRE(strip.isVisible());
+      const int y = mainInterval();
+      CHECK(y > 1);
+      CHECK(std::abs(strip.toStrip(intervalInScene().y()) - y) <= 1.);
+      CHECK(grabbed(strip).pixelColor(strip.width() / 2, y) == line);
+    };
+    const auto filled = [&] {
+      // The last slot ends with the strip
+      const QImage img = grabbed(strip);
+      return img.pixelColor(img.width() - 3, img.height() - 4)
+             != Process::Style::instance().MinimapBackground().color();
+    };
 
-    // The slot whole in the view: the timeline takes the room, from its top
-    resizeSlot(*doc, root, 0, gv.viewport()->height() - 100.);
-    score::test::settle();
-    CHECK(!strip.isVisible());
-    CHECK(gv.width() == beside + stripWidth);
-    CHECK(gv.verticalScrollBar()->value() == gv.verticalScrollBar()->minimum());
+    for(const double height : {4000., gv.viewport()->height() - 100., 80.})
+    {
+      INFO(height);
+      resizeSlot(*doc, root, 0, height);
+      score::test::settle();
+      check();
+      CHECK(filled());
+    }
 
-    // Not brought back by the nodes view
+    // Nothing in the interval any more
+    const int width = gv.width();
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::RemoveProcessFromInterval{
+            root, root.processes.begin()->id()});
+    score::test::settle();
+    REQUIRE(root.processes.empty());
+    check();
+    CHECK(gv.width() == width);
+
     p.setNodalMode(true);
     score::test::settle();
+    CHECK(!strip.isVisible());
     p.setNodalMode(false);
     score::test::settle();
-    CHECK(!strip.isVisible());
-
-    // The slot does not change, but the view gets too small for it
-    doc->view()->widget()->window()->resize(1400, 700);
-    score::test::settle();
-    CHECK(strip.isVisible());
-    doc->view()->widget()->window()->resize(1400, 900);
-    score::test::settle();
-    CHECK(!strip.isVisible());
+    check();
 
     doc->context().document.commandStack().undo();
     score::test::settle();
-    CHECK(strip.isVisible());
+    check();
+    CHECK(filled());
   });
 }
 
@@ -396,7 +435,9 @@ TEST_CASE(
     const auto extent = [&](double from, double to) {
       const QImage img = grabbed(strip);
       int right = 0;
-      for(int y = img.height() * from; y < img.height() * to; y++)
+      // Under the main interval, which goes all the way
+      const int first = std::max(int(img.height() * from), int(strip.toStrip(strip.contentRect().top())) + 3);
+      for(int y = first; y < img.height() * to; y++)
         for(int x = 0; x < img.width(); x++)
           if(near(img.pixel(x, y), line))
             right = std::max(right, x);
@@ -631,7 +672,8 @@ TEST_CASE(
     const auto at = [&](double part) {
       const QImage img = grabbed(strip);
       const int x = int(part * img.width());
-      for(int y = 0; y < img.height(); y++)
+      // Under the main interval, which goes all the way
+      for(int y = int(strip.toStrip(strip.contentRect().top())) + 3; y < img.height(); y++)
         if(near(img.pixel(x, y), line))
           return true;
       return false;
