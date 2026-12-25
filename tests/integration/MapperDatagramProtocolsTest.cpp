@@ -1060,6 +1060,21 @@ struct virtual_midi
       unavailable = "libremidi default API is DUMMY: no native MIDI backend compiled";
       return;
     }
+#if defined(__linux__)
+    if(api == libremidi::API::ALSA_SEQ || api == libremidi::API::ALSA_SEQ_UMP)
+    {
+      const int seq = ::open("/dev/snd/seq", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+      if(seq < 0)
+      {
+        const int error = errno;
+        const bool missing = error == ENOENT || error == ENODEV || error == ENXIO;
+        (missing ? unavailable : broken)
+            = std::string{"/dev/snd/seq: "} + std::strerror(error);
+        return;
+      }
+      ::close(seq);
+    }
+#endif
     try
     {
       libremidi::observer_configuration observation;
