@@ -108,6 +108,14 @@ void DocumentPlugin::unregisterInterval(Scenario::IntervalModel& m)
   m_intervals.erase(m.id().val());
 }
 
+void DocumentPlugin::on_documentStopping()
+{
+  // The close can wait for the audio thread: nothing from the network acts on
+  // the document meanwhile
+  receiver.stopReceiving();
+  m_runsScripts->store(false, std::memory_order_release);
+}
+
 void DocumentPlugin::on_documentClosing()
 {
   // Do not notify clients of the nodes removed while the document closes
@@ -568,8 +576,23 @@ void Receiver::scheduleScriptableMessage()
   });
 }
 
+void Receiver::stopReceiving()
+{
+  m_stopped = true;
+  m_server.close();
+}
+
 void Receiver::onNewConnection()
 {
+  if(m_stopped)
+  {
+    while(auto* socket = m_server.nextPendingConnection())
+    {
+      socket->abort();
+      socket->deleteLater();
+    }
+    return;
+  }
   WSClient client{m_server.nextPendingConnection()};
 
   connect(
@@ -624,6 +647,8 @@ void Receiver::processTextMessage(const QString& message, const WSClient& w)
 
 void Receiver::processBinaryMessage(QByteArray message, const WSClient& w)
 {
+  if(m_stopped)
+    return;
   auto doc = readJson(message);
   JSONWriter wr{doc};
 

@@ -89,7 +89,16 @@ public:
   void reload(bool forcePlay, Scenario::IntervalModel& doc);
   void clear();
 
+  void on_documentStopping() override;
+  //! Whether the audio thread is done with the play tick of the last
+  //! execution, whose graph reads the devices' parameters.
+  bool released() override;
   void on_documentClosing() override;
+  //! What the play tick of the execution that starts owns
+  void setPlayTick(std::weak_ptr<const void> tick) noexcept
+  {
+    m_playTick = std::move(tick);
+  }
   const std::shared_ptr<BaseScenarioElement>& baseScenario() const noexcept;
 
   void playStartState();
@@ -134,9 +143,11 @@ private:
   void initExecState();
   void recreateBase();
   void processEditCommands();
+  void stopForClosing();
 
   std::shared_ptr<ContextData> m_ctxData;
   std::shared_ptr<BaseScenarioElement> m_base;
+  std::weak_ptr<const void> m_playTick;
   std::vector<ExecutionAction*> m_actions;
 
   int m_tid{};

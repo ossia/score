@@ -12,6 +12,9 @@
 
 #include <nano_observer.hpp>
 
+#include <atomic>
+#include <memory>
+
 namespace ossia::net
 {
 class device_base;
@@ -116,6 +119,11 @@ public:
   void attachLocal(Device::DeviceInterface* local);
   void detachLocal();
 
+  //! Refuses new clients and ignores what the connected ones send; they stay
+  //! connected until the receiver goes.
+  void stopReceiving();
+  bool receiving() const noexcept { return !m_stopped; }
+
 private:
   void on_valueUpdated(const ::State::Address& addr, const ossia::value& v);
 
@@ -131,6 +139,7 @@ private:
   QWebSocketServer m_server;
   std::vector<WSClient> m_clients;
   bool m_scriptableScheduled{};
+  bool m_stopped{};
   ossia::net::device_base* m_local{};
   Device::DeviceInterface* m_localInterface{};
   std::vector<QMetaObject::Connection> m_localConnections;
@@ -158,7 +167,15 @@ public:
   void registerInterval(Scenario::IntervalModel& m);
   void unregisterInterval(Scenario::IntervalModel& m);
 
+  void on_documentStopping() override;
   void on_documentClosing() override;
+
+  //! Whether what the local device's /script node gets is run: no longer once
+  //! the document starts closing. Read from the network threads.
+  std::shared_ptr<const std::atomic_bool> runsScripts() const noexcept
+  {
+    return m_runsScripts;
+  }
 
   Receiver receiver;
 
@@ -175,6 +192,7 @@ private:
 
   ossia::hash_map<int64_t, IntervalData> m_intervals;
 
+  std::shared_ptr<std::atomic_bool> m_runsScripts{std::make_shared<std::atomic_bool>(true)};
   Interval* m_root{};
 };
 }
