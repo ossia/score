@@ -955,18 +955,18 @@ void SceneDrawer::uploadLines(
       {
         // A frustum looking down -Z, with a mark on its top edge
         const float depth = s * 3.f;
-        const float h = g.yfov > 0.f ? depth * std::tan(g.yfov * 0.5f) : s;
-        const float hw = h * g.aspect;
-        const QVector3D apex = g.yfov > 0.f ? QVector3D{} : QVector3D{0, 0, 0};
-        const QVector3D c[4]{
-            {-hw, -h, -depth}, {hw, -h, -depth}, {hw, h, -depth}, {-hw, h, -depth}};
+        const float size = g.orthographic ? s : depth;
+        const float l = size * g.frustum[0], r = size * g.frustum[1];
+        const float b = size * g.frustum[2], t = size * g.frustum[3];
+        const QVector3D c[4]{{l, b, -depth}, {r, b, -depth}, {r, t, -depth}, {l, t, -depth}};
         for(int i = 0; i < 4; i++)
         {
-          w.segment(g.yfov > 0.f ? apex : QVector3D{c[i].x(), c[i].y(), 0}, c[i]);
+          w.segment(g.orthographic ? QVector3D{c[i].x(), c[i].y(), 0} : QVector3D{}, c[i]);
           w.segment(c[i], c[(i + 1) % 4]);
         }
-        w.segment(c[3], {0, h * 1.4f, -depth});
-        w.segment(c[2], {0, h * 1.4f, -depth});
+        const QVector3D mark{(l + r) / 2, t + (t - b) * 0.2f, -depth};
+        w.segment(c[3], mark);
+        w.segment(c[2], mark);
       }
     }
   }

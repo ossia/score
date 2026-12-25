@@ -1,5 +1,6 @@
 #include "SceneSummary.hpp"
 
+#include <Gfx/Graph/CameraMath.hpp>
 #include <Threedim/ModelDisplay/ModelSceneDrawer.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -9,6 +10,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -25,6 +27,24 @@ QMatrix4x4 toMatrix(const ossia::scene_transform& t)
   m.rotate(QQuaternion(t.rotation[3], t.rotation[0], t.rotation[1], t.rotation[2]));
   m.scale(t.scale[0], t.scale[1], t.scale[2]);
   return m;
+}
+
+//! The sides of what a camera sees, those of its matrix if it has one
+bool cameraTangents(const ossia::camera_component& cam, float aspect, float out[4])
+{
+  if(!cam.projection_matrix_set)
+    return score::gfx::cameraFrustumTangents(cam, aspect, out);
+  QMatrix4x4 m;
+  std::copy_n(cam.projection_matrix, 16, m.data());
+  const float x = m(0, 0), y = m(1, 1), w = -m(3, 2);
+  if(!(x != 0.f) || !(y != 0.f) || !(w > 0.f))
+    return false;
+  // Where x / w and y / w are -1 and 1 at unit distance
+  out[0] = (m(0, 2) - w) / x;
+  out[1] = (m(0, 2) + w) / x;
+  out[2] = (m(1, 2) - w) / y;
+  out[3] = (m(1, 2) + w) / y;
+  return true;
 }
 
 //! Some producers leave the bounds of a primitive at zero rather than empty
@@ -257,9 +277,15 @@ struct Walker
     const int32_t row
         = addRow(parent, SceneRow::Kind::Camera, "Camera", std::move(details));
     SceneGizmo g{
-        .kind = SceneGizmo::Camera, .yfov = ortho ? 0.f : cam.yfov,
-        .aspect = cam.aspect_ratio_set && cam.aspect_ratio > 0.f ? cam.aspect_ratio : 1.5f,
-        .world = world, .row = row};
+        .kind = SceneGizmo::Camera, .orthographic = ortho, .world = world, .row = row};
+    const float aspect
+        = cam.aspect_ratio_set && cam.aspect_ratio > 0.f ? cam.aspect_ratio : 1.5f;
+    if(ortho || !cameraTangents(cam, aspect, g.frustum))
+    {
+      const float t = !ortho && cam.yfov > 0.f && cam.yfov < 3.f ? std::tan(cam.yfov * 0.5f) : 1.f;
+      g.frustum[0] = -t * aspect, g.frustum[1] = t * aspect;
+      g.frustum[2] = -t, g.frustum[3] = t;
+    }
     g.color[0] = 0.95f, g.color[1] = 0.85f, g.color[2] = 0.45f;
     out.gizmos.push_back(g);
     point(row, world);

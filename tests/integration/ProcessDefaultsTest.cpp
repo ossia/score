@@ -104,6 +104,30 @@ TEST_CASE("a new camera looks from 1 1 1 at the origin", "[integration][threedim
   });
 }
 
+TEST_CASE("a new camera has the intrinsics of a 1080p image", "[integration][threedim]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    auto cam = score::test::add_process(
+        *doc, QStringLiteral("4c91b5e2-8d76-4ab3-9f14-6e0d8b3a2c57"), {});
+    if(!cam)
+      SKIP("score-plugin-threedim is not built");
+    const std::pair<QString, ossia::vec2f> expected[]{
+        {QStringLiteral("Lens shift"), {0.f, 0.f}},
+        {QStringLiteral("Focal length"), {1000.f, 1000.f}},
+        {QStringLiteral("Principal point"), {959.5f, 539.5f}},
+        {QStringLiteral("Image size"), {1920.f, 1080.f}}};
+    for(const auto& [name, value] : expected)
+    {
+      CAPTURE(name.toStdString());
+      auto port = control(*cam, name);
+      REQUIRE(port);
+      CHECK(port->value() == ossia::value{value});
+      CHECK(port->init() == ossia::value{value});
+    }
+  });
+}
+
 namespace
 {
 const QString shell_uuid = QStringLiteral("7e4ae744-1825-4f1c-9fc9-675e41f316bc");

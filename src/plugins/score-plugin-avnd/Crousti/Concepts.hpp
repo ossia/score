@@ -622,8 +622,15 @@ make_control_in(avnd::field_index<N>, Id<Process::Port>&& id, QObject* parent)
   {
     using data_type = std::decay_t<decltype(value_type{}.x)>;
     static constexpr auto b = xyBounds<T>();
+    // As for xyz_spinbox: the port may set another default in its constructor
+    auto init = b.init;
+    if constexpr(std::is_default_constructible_v<T>)
+    {
+      const auto [ix, iy] = T{}.value;
+      init = {float(ix), float(iy)};
+    }
     return new Process::XYSpinboxes{
-        b.min, b.max, b.init, std::is_integral_v<data_type>, qname, id, parent};
+        b.min, b.max, init, std::is_integral_v<data_type>, qname, id, parent};
   }
   else if constexpr(widg.widget == avnd::widget_type::xyz_spinbox)
   {
@@ -669,10 +676,16 @@ make_control_in(avnd::field_index<N>, Id<Process::Port>&& id, QObject* parent)
                    c.init == 0.f;
                  })
     {
+      std::array<float, 3> init{c.init, c.init, c.init};
+      if constexpr(std::is_default_constructible_v<T>)
+      {
+        const auto [ix, iy, iz, iw] = T{}.value;
+        init = {float(ix), float(iy), float(iz)};
+      }
       return new Process::XYZSpinboxes{
           {c.min, c.min, c.min},
           {c.max, c.max, c.max},
-          {c.init, c.init, c.init},
+          {init[0], init[1], init[2]},
           false,
           qname,
           id,

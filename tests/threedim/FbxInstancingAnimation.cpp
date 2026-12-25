@@ -99,6 +99,24 @@ TEST_CASE("FBX nodes instancing one geometry share its primitive id", "[threedim
   CHECK(prims[1]->vertex_count == 3);
 }
 
+TEST_CASE("FBX orthographic cameras see the size they are given", "[threedim][fbx][camera]")
+{
+  const auto scene = load(THREEDIM_TEST_DIR "/fbx-ortho-camera.fbx");
+  REQUIRE(scene);
+  REQUIRE(scene->roots);
+  const ossia::camera_component* cam{};
+  for(const auto& r : *scene->roots)
+    if(auto* n = r ? findByName(*r, "Eye") : nullptr; n && n->children)
+      for(const auto& p : *n->children)
+        if(auto* c = ossia::get_if<ossia::camera_component_ptr>(&p))
+          cam = c->get();
+  REQUIRE(cam);
+  CHECK(cam->projection == ossia::camera_projection::orthographic);
+  // An OrthoZoom of 1 is a window 30 units wide
+  CHECK(cam->xmag == Catch::Approx(2.f * 15.f));
+  CHECK(cam->ymag == Catch::Approx(2.f * 15.f));
+}
+
 TEST_CASE("FBX node animation drives AnimationPlayer", "[threedim][fbx][animation]")
 {
   const auto scene = load(THREEDIM_TEST_DIR "/fbx-anim-node.fbx");
