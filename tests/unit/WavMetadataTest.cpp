@@ -957,6 +957,12 @@ TEST_CASE(
     REQUIRE(catalogue);
     CHECK_FALSE(catalogue->tempo);
   }
+  const auto abbreviated = probeWav({}, "120-field-FX.wav", 64000);
+  REQUIRE(abbreviated);
+  CHECK(abbreviated->tempo == 120.);
+  const auto capitalized = probeWav({}, "120-field-Fx.wav", 64000);
+  REQUIRE(capitalized);
+  CHECK_FALSE(capitalized->tempo);
   const auto hit = probeWav(acid(1, 0), "128-Merkz-Full.wav", 60000);
   REQUIRE(hit);
   CHECK(hit->wav->loop == false);
