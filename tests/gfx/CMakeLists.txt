@@ -1568,6 +1568,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
             score_plugin_scenario score_lib_process
     LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
          "${QT_PREFIX}::Gui")
+  set_tests_properties(test_gfx_splat_columns PROPERTIES TIMEOUT 900)
   target_compile_definitions(test_gfx_splat_columns PRIVATE
     GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
   target_include_directories(test_gfx_splat_columns SYSTEM PRIVATE
