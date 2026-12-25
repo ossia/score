@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
+#include <Process/ExecutionTransaction.hpp>
 
 #include <Scenario/Document/State/StateExecution.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
@@ -34,9 +35,18 @@ StateComponentBase::StateComponentBase(
               element, *ctx.execState, Engine::score_to_ossia::StatePlay::Execution))}
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  m_ev->add_time_process(std::make_shared<ossia::node_process>(m_node));
-
-  system().setup.register_node({}, {}, m_node);
+  m_process = std::make_shared<ossia::node_process>(m_node);
+  // Together: an event that happens in between would send it a buffer late
+  Transaction commands{system()};
+  system().setup.register_node({}, {}, m_node, commands);
+  if(ctx.created)
+    commands.push_back([ev = m_ev, proc = m_process] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      ev->add_time_process(proc);
+    });
+  else // Nothing plays yet: does not have to allocate in the first tick
+    m_ev->add_time_process(m_process);
+  commands.run_all();
 
   // Each conversion is of the whole state: the changes made together, e.g.
   // thousands of processes added to the interval this state starts, are
@@ -95,24 +105,18 @@ void StateComponentBase::onDelete() const
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   if(m_node)
   {
-    system().setup.unregister_node({}, {}, m_node);
+    Transaction commands{system()};
     if(m_ev)
     {
-      auto foo = [ev = m_ev, gcq = weak_gc] { };
-      in_exec([ev = m_ev, gcq = weak_gc] {
+      commands.push_back([ev = m_ev, proc = m_process, gcq = weak_gc]() mutable {
         OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        auto& procs = ev->get_time_processes();
-        if(!procs.empty())
-        {
-          auto proc = (*procs.begin());
-          ev->remove_time_process(proc.get());
-          if(auto gc_queue = gcq.lock())
-          {
-            gc_queue->enqueue(gc(std::move(proc)));
-          }
-        }
+        ev->remove_time_process(proc.get());
+        if(auto gc_queue = gcq.lock())
+          gc_queue->enqueue(gc(std::move(proc)));
       });
     }
+    system().setup.unregister_node({}, {}, m_node, commands);
+    commands.run_all();
   }
 }
 
@@ -150,14 +154,17 @@ StateComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel& pr
       std::weak_ptr<ossia::time_process> oproc_weak = oproc;
       std::weak_ptr<ossia::graph_interface> g_weak = plug->system().execGraph;
 
-      in_exec([cst = m_ev, oproc_weak, g_weak] {
-        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        if(auto oproc = oproc_weak.lock())
-          if(auto g = g_weak.lock())
-          {
-            cst->add_time_process(oproc);
-          }
-      });
+      if(ctx.created)
+        in_exec([cst = m_ev, oproc_weak, g_weak] {
+          OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+          if(auto oproc = oproc_weak.lock())
+            if(auto g = g_weak.lock())
+            {
+              cst->add_time_process(oproc);
+            }
+        });
+      else
+        m_ev->add_time_process(oproc);
 
       return plug.get();
     }
@@ -254,6 +261,7 @@ void StateComponent::cleanup(const std::shared_ptr<StateComponent>& self)
   clear();
   m_processes.clear();
   m_ev.reset();
+  m_process.reset();
   m_node.reset();
   disconnect();
 }
