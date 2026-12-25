@@ -2691,16 +2691,14 @@ static void parse_pipeline_state(const sajson::value& v, pipeline_state& out)
     }
     else if(k == "SHADING_RATE")
     {
-      if(val.get_type() == sajson::TYPE_ARRAY && val.get_length() >= 2)
-      {
-        int w{}, h{};
-        if(get_int(val.get_array_element(0), w)
-           && get_int(val.get_array_element(1), h)
-           && w >= 1 && h >= 1)
-        {
-          out.shading_rate = std::array<int, 2>{w, h};
-        }
-      }
+      const auto valid = [](int x) { return x == 1 || x == 2 || x == 4; };
+      int w{}, h{};
+      if(val.get_type() != sajson::TYPE_ARRAY || val.get_length() != 2
+         || !get_int(val.get_array_element(0), w)
+         || !get_int(val.get_array_element(1), h) || !valid(w) || !valid(h))
+        throw invalid_file{
+            "PIPELINE_STATE SHADING_RATE must be [width, height], each 1, 2 or 4"};
+      out.shading_rate = std::array<int, 2>{w, h};
     }
   }
 }
@@ -4060,7 +4058,10 @@ static const ossia::string_map<root_fun>& root_parse{[] {
   //   "EXECUTION_MODEL": {
   //     "TYPE":   "SINGLE" | "PER_MIP" | "PER_CUBE_FACE" | "PER_LAYER" | "MANUAL",
   //     "TARGET": "<output name>",    // PER_MIP / PER_CUBE_FACE / PER_LAYER
-  //     "COUNT":  "<expression>"      // MANUAL (int literal accepted too)
+  //     "COUNT":  "<expression>",     // MANUAL (int literal accepted too)
+  //     "FACES":  "<expression>"      // PER_CUBE_FACE: mask of the faces drawn,
+  //                                   // bit i = face i (int literal accepted
+  //                                   // too, -1 = all)
   //   }
   // Distinct from the per-pass EXECUTION_MODEL inside DISPATCH / PASSES
   // (CSF compute), which lives in `dispatch_info::execution_type`.
@@ -4093,6 +4094,19 @@ static const ossia::string_map<root_fun>& root_parse{[] {
       else if(tv.get_type() == sajson::TYPE_INTEGER)
         d.execution_model.count_expression
             = std::to_string(tv.get_integer_value());
+    }
+    if(auto faces_k
+       = v.find_object_key_insensitive(sajson::literal("FACES"));
+       faces_k != v.get_length())
+    {
+      auto tv = v.get_object_value(faces_k);
+      if(tv.get_type() == sajson::TYPE_STRING)
+        d.execution_model.faces_expression = tv.as_string();
+      else if(int n{}; get_int(tv, n))
+        d.execution_model.faces_expression = std::to_string(n);
+      else
+        throw invalid_file{
+            "EXECUTION_MODEL FACES must be a mask: an integer or an expression"};
     }
   }});
 

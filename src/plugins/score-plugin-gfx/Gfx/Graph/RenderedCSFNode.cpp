@@ -232,6 +232,30 @@ bool rewritesIndirectInPlace(const ossia::geometry& upstream, const AuxList& aux
   return false;
 }
 
+// Whether this CSF declares one of its auxiliaries as a writable version of the
+// upstream's indirect commands, in a copy or in place. The upstream's per-view
+// lists were made from the commands before that.
+template <typename AuxList>
+bool replacesIndirectCommands(const ossia::geometry& upstream, const AuxList& aux_ssbos)
+{
+  const auto* ic = upstream.indirect_count.handle;
+  if(!ic)
+    return false;
+  for(const auto& aux : aux_ssbos)
+  {
+    if(aux.is_uniform || aux.access == "read_only")
+      continue;
+    const auto* in_aux = upstream.find_auxiliary(aux.name);
+    if(!in_aux || in_aux->buffer < 0 || in_aux->buffer >= (int)upstream.buffers.size())
+      continue;
+    const auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(
+        &upstream.buffers[in_aux->buffer].data);
+    if(gpu && gpu->handle == ic)
+      return true;
+  }
+  return false;
+}
+
 thread_local std::unordered_set<std::size_t> g_warnedUnalignedOffsets;
 
 void warnUnalignedOffset(
@@ -449,6 +473,19 @@ static QRhiBuffer* regrowBuffer(
   }
   renderer.releaseBuffer(old);
   return fresh;
+}
+
+// A storage auxiliary may be drawn from: as the geometry's indirect commands
+// (forwardedIndirectCommands), or as its per-view lists.
+static QRhiBuffer::UsageFlags geometryAuxUsage(bool uniform) noexcept
+{
+  if(uniform)
+    return QRhiBuffer::UniformBuffer;
+  QRhiBuffer::UsageFlags usage = QRhiBuffer::StorageBuffer;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  usage |= QRhiBuffer::IndirectBuffer;
+#endif
+  return usage;
 }
 
 static bool inputClosesCycle(const score::gfx::Node& self, const score::gfx::Port& input)
@@ -3131,12 +3168,8 @@ void RenderedCSFNode::updateGeometryBindings(
                      || (aux.size_expr.empty() && aux.size != published))
                   {
                     releaseSlot(renderer, aux);
-                    QRhiBuffer::UsageFlags usage = QRhiBuffer::StorageBuffer;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-                    usage |= QRhiBuffer::IndirectBuffer;
-#endif
                     auto* buf = renderer.state.rhi->newBuffer(
-                        QRhiBuffer::Static, usage, published);
+                        QRhiBuffer::Static, geometryAuxUsage(false), published);
                     buf->setName(QByteArray("CSF_GeoAuxRestore_") + aux.name.c_str());
                     if(!buf->create())
                     {
@@ -3200,10 +3233,8 @@ void RenderedCSFNode::updateGeometryBindings(
             }
             // Usage flag matches the aux kind so the created buffer can
             // be bound as the intended descriptor type.
-            const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer
-                                              : QRhiBuffer::StorageBuffer;
             auto* buf = renderer.state.rhi->newBuffer(
-                QRhiBuffer::Static, usage, requiredSize);
+                QRhiBuffer::Static, geometryAuxUsage(aux.is_uniform), requiredSize);
             buf->setName(QByteArray("CSF_GeoAux_") + aux.name.c_str());
             buf->create();
             QByteArray zero(requiredSize, 0);
@@ -3403,8 +3434,7 @@ void RenderedCSFNode::updateGeometryBindings(
         {
           releaseSlot(renderer, aux);
           auto* buf = renderer.state.rhi->newBuffer(
-              QRhiBuffer::Static,
-              QRhiBuffer::StorageBuffer, requiredSize);
+              QRhiBuffer::Static, geometryAuxUsage(aux.is_uniform), requiredSize);
           buf->setName(QByteArray("CSF_GeoAux_") + aux.name.c_str());
           if(!buf->create())
           {
@@ -3723,8 +3753,13 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       slots.forwarded_aux_end = slots.forwarded_aux_begin;
       if(binding_upstream)
       {
+        const bool newCommands
+            = binding.uses_indirect_draw
+              || replacesIndirectCommands(*binding_upstream, binding.auxiliary_ssbos);
         for(const auto& in_aux : binding_upstream->auxiliary)
         {
+          if(newCommands && in_aux.name == "indirect_draw_cmds_per_view")
+            continue;
           bool already_present = false;
           for(const auto& existing : out_geo.auxiliary)
             if(existing.name == in_aux.name) { already_present = true; break; }
@@ -5949,16 +5984,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
             // Sized from the shader's own LAYOUT rather than a fixed guess -- aux.size is 0
             // here, since it is only assigned where a buffer already exists.
             //
-            // A storage fallback can later be forwarded as the geometry's
-            // indirect-draw buffer (forwardedIndirectCommands), so it also
-            // takes IndirectBuffer, like the CSF_GeoAuxRestore_ buffers.
-            QRhiBuffer::UsageFlags fallback_usage = aux.is_uniform
-                ? QRhiBuffer::UniformBuffer
-                : QRhiBuffer::StorageBuffer;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-            if(!aux.is_uniform)
-              fallback_usage |= QRhiBuffer::IndirectBuffer;
-#endif
+            const auto fallback_usage = geometryAuxUsage(aux.is_uniform);
             const int64_t declared_size = aux.is_uniform
                 ? score::gfx::calculateUniformBlockSize(
                       aux.layout, 0, n.m_descriptor)
@@ -6507,8 +6533,7 @@ void RenderedCSFNode::initState(RenderList& renderer, QRhiResourceUpdateBatch& r
                   aux.layout, arrayCount, this->n.descriptor());
         if(requiredSize > 0)
         {
-          const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer
-                                            : QRhiBuffer::StorageBuffer;
+          const auto usage = geometryAuxUsage(aux.is_uniform);
           const auto type
               = score::gfx::bufferTypeFor(usage, QRhiBuffer::Static);
           auto* buf = rhi.newBuffer(type, usage, requiredSize);

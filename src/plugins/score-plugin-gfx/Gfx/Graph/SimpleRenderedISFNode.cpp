@@ -4,7 +4,10 @@
 #include <Gfx/Graph/SimpleRenderedISFNode.hpp>
 #include <Gfx/Graph/ISFVisitors.hpp>
 
+#include <QDebug>
+
 #include <set>
+#include <utility>
 
 #include <score/tools/Debug.hpp>
 
@@ -259,7 +262,7 @@ void SimpleRenderedISFNode::initPass(
         std::span<QRhiShaderResourceBinding>(
             extraRhiBindings.data(), (std::size_t)extraRhiBindings.size()),
         eff_state,
-        n.descriptor().multiview_count, false, m_firstSamplerBinding,
+        n.descriptor().multiview_count, m_firstSamplerBinding,
         {blends.data(), (std::size_t)blends.size()});
     if(pip.pipeline)
     {
@@ -295,11 +298,19 @@ void SimpleRenderedISFNode::initMRTPass(RenderList& renderer, QRhiResourceUpdate
       maxLayers = out.layers;
   const int mvCount = n.descriptor().multiview_count;
   const bool wantMultiview
-      = mvCount >= 2 && renderer.state.caps.multiview
+      = mvCount >= 2
         && !viewIndexNeedsPassIndexFallback(
-            renderer.state.api, renderer.state.version, mvCount);
+            renderer.state.api, renderer.state.version, mvCount,
+            renderer.state.caps.multiview);
   if(wantMultiview && mvCount > maxLayers)
     maxLayers = mvCount;
+  if(mvCount >= 2 && !wantMultiview)
+  {
+    static bool warned = false;
+    if(!std::exchange(warned, true))
+      qWarning() << "ISF: MULTIVIEW is not supported by this backend; only view 0 "
+                    "is rendered (a RAW_RASTER renders every view in its own pass)";
+  }
 
   // Per-OUTPUT sample count: MSAA must be uniform across every colour attachment
   // of a render pass, so take the highest SAMPLES any OUTPUT requests, or the
@@ -446,7 +457,7 @@ void SimpleRenderedISFNode::initMRTPass(RenderList& renderer, QRhiResourceUpdate
         std::span<QRhiShaderResourceBinding>(
             extraRhiBindings.data(), (std::size_t)extraRhiBindings.size()),
         eff_state,
-        wantMultiview ? mvCount : 0, false, m_firstSamplerBinding,
+        wantMultiview ? mvCount : 0, m_firstSamplerBinding,
         {blends.data(), (std::size_t)blends.size()});
     if(pip.pipeline)
     {
@@ -547,7 +558,7 @@ void SimpleRenderedISFNode::initMRTBlitPass(RenderList& renderer, QRhiResourceUp
         renderer, *m_mesh, vertexS, fragmentS, rt, nullptr, nullptr,
         std::array<Sampler, 2>{
             Sampler{sampler, srcTex}, Sampler{m_depthCopySampler, depthTex}},
-        {}, depthCopyState(mrtState), 0, false, 3, {&blend, 1});
+        {}, depthCopyState(mrtState), 0, 3, {&blend, 1});
   }
   else
   {
