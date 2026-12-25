@@ -141,7 +141,7 @@ public:
       painter->setPen(QPen(c, 2));
     }
 #else
-    painter->setPen(score::Skin::instance().DarkGray.darker300.pen_cosmetic);
+    painter->setPen(score::Skin::instance().BeatPen);
 #endif
 
     int begin = 0;
