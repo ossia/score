@@ -751,7 +751,7 @@ bool ObjectItemModel::canDropMimeData(
      itv && other->parent() != itv)
     return qobject_cast<Scenario::IntervalModel*>(other->parent()) != nullptr
            && data->hasFormat(score::mime::layerdata());
-  if(r <= 0)
+  if(r < 0)
     return false;
 
   auto row = std::size_t(r);
@@ -831,7 +831,7 @@ bool ObjectItemModel::dropMimeData(
     return qobject_cast<Scenario::IntervalModel*>(other->parent())
            && m_ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
                m_ctx, *itv, {}, *data);
-  if(r <= 0)
+  if(r < 0)
     return false;
 
   auto row = std::size_t(r);
