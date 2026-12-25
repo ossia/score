@@ -524,6 +524,7 @@ void TimeSpinBox::mousePressEvent(QMouseEvent* event)
   const auto text_rect = rect().adjusted(2, 2, -4, -2);
 
   m_startPos = score::globalPos(event);
+  m_dragged = false;
 
   switch(globalTimeMode)
   {
@@ -549,6 +550,11 @@ void TimeSpinBox::mousePressEvent(QMouseEvent* event)
 
 void TimeSpinBox::mouseMoveEvent(QMouseEvent* event)
 {
+  event->accept();
+  if(m_grab == None || int64_t(event->globalPosition().y()) == m_prevY)
+    return;
+  m_dragged = true;
+
   switch(globalTimeMode)
   {
     case Bars:
@@ -566,12 +572,19 @@ void TimeSpinBox::mouseMoveEvent(QMouseEvent* event)
   // score::hideCursor(true);
   updateTime();
   timeChanged({this->m_flicks});
-
-  event->accept();
 }
 
 void TimeSpinBox::mouseReleaseEvent(QMouseEvent* event)
 {
+  event->accept();
+  // A click edits nothing
+  if(m_grab == None
+     || (!m_dragged && int64_t(event->globalPosition().y()) == m_prevY))
+  {
+    m_grab = None;
+    return;
+  }
+
   switch(globalTimeMode)
   {
     case Bars:
@@ -587,14 +600,16 @@ void TimeSpinBox::mouseReleaseEvent(QMouseEvent* event)
 
   //  score::showCursor();
   //  score::setCursorPos(m_startPos);
+  m_grab = None;
   updateTime();
   editingFinished();
-
-  event->accept();
 }
 
 void TimeSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
 {
+  // The button is still down: it does not drag the time under its editor
+  m_grab = None;
+
   auto le = new QLineEdit;
   le->setGeometry(this->rect());
   le->setParent(this);

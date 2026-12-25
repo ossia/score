@@ -69,6 +69,8 @@ private:
     Semiquaver,
     Cent
   } m_grab{None};
+  //! The pointer went up or down since the press
+  bool m_dragged{};
 
   friend struct BarSpinBox;
   friend struct SecondSpinBox;
