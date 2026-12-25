@@ -398,6 +398,37 @@ TEST_CASE("an untouched editor reports no edit", "[explorer][editors]")
   });
 }
 
+TEST_CASE("Return in an editor nobody typed in gives the value it was given",
+          "[explorer][editors]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto bounded = param(1.2345678e-7f);
+    bounded.domain = ossia::make_domain(0.f, 1.f);
+    for(const auto& s :
+        {param(1.2345678e-7f), param(ossia::vec2f{{1.2345678e-7f, 0.12345678f}}),
+         param(ossia::vec3f{{1.2345678e-7f, 0.12345678f, 1.f}}),
+         param(ossia::vec4f{{1.2345678e-7f, 0.12345678f, 1.f, 2.f}}), bounded})
+    {
+      for(auto size : {ValueEditorSize::Compact, ValueEditorSize::Full})
+      {
+        Editor e{s, size};
+        REQUIRE(e);
+        e->set(s.value);
+        auto* box = e->findChild<QDoubleSpinBox*>();
+        REQUIRE(box);
+        score::test::keyClick(*box, Qt::Key_Return);
+        CHECK(e->edited());
+        CHECK(e->get() == s.value);
+
+        box->setValue(0.5);
+        CHECK(e->get() != s.value);
+        box->setValue(0.25);
+        CHECK(e->get() != s.value);
+      }
+    }
+  });
+}
+
 // A bound row on a parameter with no domain used to show 0 and commit it,
 // inventing a domain the parameter never had.
 TEST_CASE("a bound editor on an unbounded parameter reports no edit",
