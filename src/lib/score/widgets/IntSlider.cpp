@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "IntSlider.hpp"
 
+#include "DoubleSpinBox.hpp"
+
 #include <score/model/Skin.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/tools/Clamp.hpp>
@@ -11,6 +13,9 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QTimer>
+
+#include <memory>
+#include <utility>
 
 #include <wobjectimpl.h>
 
@@ -113,13 +118,16 @@ void IntSlider::mousePressEvent(QMouseEvent* event)
 
 void IntSlider::mouseMoveEvent(QMouseEvent* event)
 {
+  if(!(event->buttons() & Qt::LeftButton))
+    return;
   updateValue(event->position());
   sliderMoved(m_value);
 }
 
 void IntSlider::mouseReleaseEvent(QMouseEvent* event)
 {
-  sliderReleased();
+  if(event->button() == Qt::LeftButton)
+    sliderReleased();
 }
 
 void IntSlider::mouseDoubleClickEvent(QMouseEvent* event)
@@ -139,20 +147,32 @@ void IntSlider::mouseDoubleClickEvent(QMouseEvent* event)
 }
 void IntSlider::createPopup(QPoint pos)
 {
-  auto w = new QSpinBox();
+  auto w = new score::SpinboxWithEnter;
   w->setWindowFlag(Qt::Tool);
   w->setWindowFlag(Qt::FramelessWindowHint);
-  w->setValue(m_value);
   w->setRange(m_min, m_max);
+  w->setValue(m_value);
 
-  QObject::connect(w, SignalUtils::QSpinBox_valueChanged_int(), this, [this](int v) {
+  // Typing a value is one gesture: every value is submitted as it changes and
+  // the edit is committed once, when the spin box is done (Enter, Escape or
+  // focus loss, each of which may emit editingFinished more than once, and
+  // Enter valueChanged again after it).
+  auto edited = std::make_shared<bool>(false);
+  auto typing = QObject::connect(
+      w, SignalUtils::QSpinBox_valueChanged_int(), this, [this, edited](int v) {
+    *edited = true;
     this->setValue(v);
     sliderMoved(this->value());
   });
   w->show();
   placeEditor(*w, *this, pos, m_orientation);
   QTimer::singleShot(5, w, [w] { w->setFocus(); });
-  QObject::connect(w, &QSpinBox::editingFinished, w, &QObject::deleteLater);
+  QObject::connect(w, &SpinboxWithEnter::editingFinished, this, [this, edited, typing] {
+    QObject::disconnect(typing);
+    if(std::exchange(*edited, false))
+      sliderReleased();
+  });
+  QObject::connect(w, &SpinboxWithEnter::editingFinished, w, &QObject::deleteLater);
 }
 void IntSlider::paintEvent(QPaintEvent* e)
 {
