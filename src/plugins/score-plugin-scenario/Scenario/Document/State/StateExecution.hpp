@@ -82,6 +82,8 @@ protected:
   std::shared_ptr<ossia::time_event> m_ev;
   std::weak_ptr<ossia::execution_state> m_execState;
   std::shared_ptr<ossia::nodes::state_writer> m_node;
+  //! Runs m_node in the event
+  std::shared_ptr<ossia::time_process> m_process;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
   bool m_rebuildPending{};

@@ -2960,6 +2960,13 @@ score_add_test(test_integration_many_layers
     score_plugin_curve score_plugin_engine score_plugin_deviceexplorer
     score_plugin_protocols)
 
+# States added and removed while playing, on an event that has others
+score_add_test(test_integration_state_while_playing
+  SOURCES StateWhilePlayingTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_engine score_plugin_automation
+    score_plugin_deviceexplorer score_plugin_protocols)
+
 score_add_test(test_integration_note_drag_zoom
   SOURCES NoteDragZoomTest.cpp
   GUI
