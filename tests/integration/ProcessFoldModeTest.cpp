@@ -7,6 +7,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
@@ -515,6 +516,30 @@ TEST_CASE(
       auto* reloaded = score::test::reload_via_bytes(ctx, *doc);
       REQUIRE(reloaded);
       check_resets(*reloaded, node(base_interval(*reloaded).processes.at(id)));
+    }
+  });
+}
+
+TEST_CASE("A new label is a new title for an automation", "[integration][metadata]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* created = score::test::add_process(
+        *doc, QStringLiteral("d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"), {});
+    REQUIRE(created);
+    const auto id = created->id();
+    auto* loaded = score::test::reload_via_json(ctx, *doc);
+    REQUIRE(loaded);
+
+    for(auto* p : {created, &base_interval(*loaded).processes.at(id)})
+    {
+      QString title;
+      QObject::connect(
+          p, &Process::ProcessModel::prettyNameChanged, p,
+          [&title, p] { title = p->prettyName(); });
+      p->metadata().setLabel("Fader");
+      CHECK(title == "Fader");
     }
   });
 }
