@@ -112,13 +112,17 @@ void IntSlider::mousePressEvent(QMouseEvent* event)
   }
   else if(event->button() == Qt::MouseButton::LeftButton)
   {
+    m_grab = true;
+    const int before = m_value;
     updateValue(event->position());
+    if(m_value != before)
+      sliderMoved(m_value);
   }
 }
 
 void IntSlider::mouseMoveEvent(QMouseEvent* event)
 {
-  if(!(event->buttons() & Qt::LeftButton))
+  if(!m_grab || !(event->buttons() & Qt::LeftButton))
     return;
   updateValue(event->position());
   sliderMoved(m_value);
@@ -126,7 +130,7 @@ void IntSlider::mouseMoveEvent(QMouseEvent* event)
 
 void IntSlider::mouseReleaseEvent(QMouseEvent* event)
 {
-  if(event->button() == Qt::LeftButton)
+  if(event->button() == Qt::LeftButton && std::exchange(m_grab, false))
     sliderReleased();
 }
 
@@ -138,12 +142,15 @@ void IntSlider::mouseDoubleClickEvent(QMouseEvent* event)
     event->ignore();
     return;
   }
-  m_value = clamp(m_init, m_min, m_max);
+  event->accept();
+  m_grab = false;
+  const int before = std::exchange(m_value, clamp(m_init, m_min, m_max));
+  if(before == m_value)
+    return;
   repaint();
   valueChanged(m_value);
   sliderMoved(m_value);
   sliderReleased();
-  event->accept();
 }
 void IntSlider::createPopup(QPoint pos)
 {

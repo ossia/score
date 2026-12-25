@@ -85,6 +85,9 @@ protected:
   void paint(QPainter& p);
   void paintWithText(const QString& s);
 
+  //! Between a left press and its release; a double-click ends it
+  bool m_grab{};
+
 private:
   void updateValue(QPointF mousePos);
 

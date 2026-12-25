@@ -13,6 +13,7 @@
 #include <QPainter>
 
 #include <array>
+#include <cmath>
 #include <memory>
 #include <utility>
 #include <QPainterPath>
@@ -122,13 +123,17 @@ void DoubleSlider::mousePressEvent(QMouseEvent* event)
   }
   else if(event->button() == Qt::MouseButton::LeftButton)
   {
+    m_grab = true;
+    const double before = m_value;
     updateValue(event->position());
+    if(m_value != before)
+      sliderMoved(m_value);
   }
 }
 
 void DoubleSlider::mouseMoveEvent(QMouseEvent* event)
 {
-  if(!(event->buttons() & Qt::LeftButton))
+  if(!m_grab || !(event->buttons() & Qt::LeftButton))
     return;
   updateValue(event->position());
   sliderMoved(m_value);
@@ -136,7 +141,7 @@ void DoubleSlider::mouseMoveEvent(QMouseEvent* event)
 
 void DoubleSlider::mouseReleaseEvent(QMouseEvent* event)
 {
-  if(event->button() == Qt::LeftButton)
+  if(event->button() == Qt::LeftButton && std::exchange(m_grab, false))
     sliderReleased();
 }
 
@@ -151,12 +156,15 @@ void DoubleSlider::mouseDoubleClickEvent(QMouseEvent* event)
     event->ignore();
     return;
   }
-  m_value = clamp(unmap(init), 0., 1.);
+  event->accept();
+  m_grab = false;
+  const double before = std::exchange(m_value, clamp(unmap(init), 0., 1.));
+  if(std::abs(before - m_value) <= 1e-12)
+    return;
   repaint();
   valueChanged(m_value);
   sliderMoved(m_value);
   sliderReleased();
-  event->accept();
 }
 void DoubleSlider::createPopup(QPoint pos)
 {

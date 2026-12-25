@@ -132,9 +132,17 @@ TEST_CASE("double-clicking an inspector int slider restores its default")
 
     widgetDoubleClick(sl, {180, 10});
 
+    // The click, then the default: the last release ends nothing
     CHECK(sl.value() == 0);
-    CHECK(moved >= 1);
-    CHECK(released >= 1);
+    CHECK(moved == 2);
+    CHECK(released == 2);
+
+    // Already there
+    sl.setRange(0, 1, 1);
+    sl.setValue(1);
+    widgetDoubleClick(sl, {199, 10});
+    CHECK(sl.value() == 1);
+    CHECK(released == 3);
   });
 }
 
@@ -154,8 +162,15 @@ TEST_CASE("double-clicking an inspector double slider restores its default")
 
     // The widget stores a normalized position; the default is in model units.
     CHECK(sl.value() == Catch::Approx(0.8));
-    CHECK(moved >= 1);
-    CHECK(released >= 1);
+    CHECK(moved == 2);
+    CHECK(released == 2);
+
+    // Already there
+    sl.setRange(0., 1., 1.);
+    widgetDoubleClick(sl, {199, 10});
+    CHECK(sl.value() == 1.);
+    CHECK(moved == 3);
+    CHECK(released == 3);
   });
 }
 

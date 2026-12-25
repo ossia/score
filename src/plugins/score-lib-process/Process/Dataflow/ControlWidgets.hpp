@@ -161,8 +161,7 @@ struct FloatControl
         ctx.dispatcher.submit<SetControlValue<T>>(inlet, norm.from01(sl->value()));
           });
       QObject::connect(
-          sl, &score::DoubleSlider::sliderReleased, context, [sl, norm, &inlet, &ctx]() {
-        ctx.dispatcher.submit<SetControlValue<T>>(inlet, norm.from01(sl->value()));
+          sl, &score::DoubleSlider::sliderReleased, context, [sl, &ctx] {
         ctx.dispatcher.commit();
         sl->moving = false;
       });
@@ -262,8 +261,7 @@ struct IntSlider
           sl->moving = true;
           ctx.dispatcher.submit<SetControlValue<T>>(inlet, p);
         });
-    QObject::connect(sl, &score::IntSlider::sliderReleased, context, [sl, &inlet, &ctx] {
-      ctx.dispatcher.submit<SetControlValue<T>>(inlet, sl->value());
+    QObject::connect(sl, &score::IntSlider::sliderReleased, context, [sl, &ctx] {
       ctx.dispatcher.commit();
       sl->moving = false;
     });
