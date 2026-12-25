@@ -73,6 +73,13 @@ constexpr double g_zoom_base = 1.2;
 // denominator); it must be strictly greater than 1, otherwise the division
 // would yield NaN / a division by zero.
 static_assert(g_zoom_base > 1.0);
+// What fitting the nodes, the buttons and the wheel zoom out to at most
+constexpr double g_min_zoom = 0.01;
+static double clampedZoomLevel(double level) noexcept
+{
+  static const double min = std::log(g_min_zoom) / std::log(g_zoom_base);
+  return std::clamp(level, min, 5.0);
+}
 void NodalIntervalView::addLiveTake(Process::LiveTake* t)
 {
   if(t->interval != &m_model || t->scenarioY || !t->newProcess)
@@ -394,7 +401,7 @@ void NodalIntervalView::recenter()
   const double width = to > from ? to - from : parentRect.width();
   double w_ratio = width / childRect.width();
   double h_ratio = parentRect.height() / childRect.height();
-  double z = std::clamp(std::min(w_ratio, h_ratio), 0.01, 1.0);
+  double z = std::clamp(std::min(w_ratio, h_ratio), g_min_zoom, 1.0);
   setZoom(z);
   m_zoomLevel = std::log(z) / std::log(g_zoom_base);
   const_cast<IntervalModel&>(m_model).setNodalScale(z);
@@ -572,7 +579,7 @@ void NodalIntervalView::showRect(const std::function<QRectF()>& sceneRect, bool 
     // view until it just fits.
     const double ratio
         = std::min(visible.width() / r.width(), visible.height() / r.height());
-    const double z = std::max(zoom() * ratio, 0.01);
+    const double z = std::max(zoom() * ratio, g_min_zoom);
     const QPointF anchor = visible.center();
     const QPointF localAnchor = m_container->mapFromParent(anchor);
     setZoom(z);
@@ -1010,7 +1017,7 @@ void NodalIntervalView::wheelEvent(QGraphicsSceneWheelEvent* event)
   QPointF localAnchor = m_container->mapFromParent(anchor);
 
   double scrollStep = numDegrees / sensitivity;
-  m_zoomLevel = std::clamp(m_zoomLevel + scrollStep, -10.0, 5.0);
+  m_zoomLevel = clampedZoomLevel(m_zoomLevel + scrollStep);
   double newScale = std::pow(g_zoom_base, m_zoomLevel);
   setZoom(newScale);
 
@@ -1026,7 +1033,7 @@ void NodalIntervalView::zoomTo(double newZoomLevel)
 {
   m_autoCenter = false;
   m_nodeToShow = nullptr;
-  newZoomLevel = std::clamp(newZoomLevel, -10.0, 5.0);
+  newZoomLevel = clampedZoomLevel(newZoomLevel);
   if(newZoomLevel == m_zoomLevel)
     return;
 
