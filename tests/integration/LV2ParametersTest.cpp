@@ -193,6 +193,28 @@ T& control(LV2::Model& fx, const QString& name)
   throw;
 }
 
+template <typename T>
+T& outlet(LV2::Model& fx, const QString& name)
+{
+  for(auto* p : fx.outlets())
+    if(p->name() == name)
+      if(auto* c = qobject_cast<T*>(p))
+        return *c;
+  FAIL("no such outlet: " << name.toStdString());
+  throw;
+}
+
+//! Another one, after `first`
+LV2::Model& add_second_plugin(score::Document& doc, const LV2::Model& first)
+{
+  auto* p = score::test::add_process(
+      doc, score::uuids::toByteArray(first.concreteKey().impl()), ::uri);
+  auto* fx = qobject_cast<LV2::Model*>(p);
+  REQUIRE(fx);
+  REQUIRE(fx != &first);
+  return *fx;
+}
+
 struct player
 {
   Execution::ExecutionController& exec;
@@ -209,7 +231,8 @@ struct player
   }
 };
 
-std::string text(const Process::ControlInlet& c)
+template <typename Control>
+std::string text(const Control& c)
 {
   return ossia::convert<std::string>(c.value());
 }
@@ -739,7 +762,8 @@ TEST_CASE(
     // A document from before these controls: they show the state of the plug-in
     int removed = 0;
     const auto old = without_parameters(QJsonDocument::fromJson(json).object(), removed);
-    REQUIRE(removed == 6);
+    // 6 controls and 3 outlets
+    REQUIRE(removed == 9);
     auto* old_doc = ctx.docManager.loadDocument(
         ctx, "old", QJsonDocument{old.toObject()}.toJson(), JSONObject::type(),
         *ctx.interfaces<score::DocumentDelegateList>().begin());
@@ -879,6 +903,125 @@ Script {
     CHECK(doc->commandStack().size() == edits);
     CHECK(text(control(fx, "Text")).empty());
     CHECK(ossia::convert<float>(control(fx, "Amount").value()) == 0.5f);
+  });
+}
+
+TEST_CASE(
+    "what an LV2 plug-in only tells comes out of its outlets",
+    "[integration][execution][lv2][cable]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    using P = plugin_probe;
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+
+    auto& status = outlet<Process::ValueDisplay>(fx, "Status");
+    auto& runs = outlet<Process::ValueDisplay>(fx, "Runs");
+    auto& load = outlet<Process::Bargraph>(fx, "Load");
+    CHECK(load.getMin() == 0.f);
+    CHECK(load.getMax() == 100.f);
+    CHECK(load.valueSuffix() == "%");
+    for(auto* p : {(Process::Outlet*)&status, (Process::Outlet*)&runs,
+                   (Process::Outlet*)&load})
+      CHECK(p->id().val() >= first_parameter_id);
+    // They are published with the type of what they show
+    CHECK(status.value().get_type() == ossia::val_type::STRING);
+    CHECK(runs.value().get_type() == ossia::val_type::INT);
+    CHECK(load.value().get_type() == ossia::val_type::FLOAT);
+    // This one can be set too: it is a control, and only that
+    for(auto* p : fx.outlets())
+      CHECK(p->name() != "Amount");
+
+    QGraphicsScene scene;
+    auto* root = new QGraphicsRectItem;
+    scene.addItem(root);
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    auto* item = new Process::DefaultEffectItem{false, fx, presenter->context(), root};
+    spin(100);
+    CHECK(shows(*item, status));
+    CHECK(shows(*item, load));
+    QWidget parent;
+    auto* label = WidgetFactory::ValueDisplay::make_widget(
+        status, doc->context(), &parent, &parent);
+    std::unique_ptr<QGraphicsItem> node{WidgetFactory::ValueDisplay::make_item(
+        status, status, doc->context(), nullptr, &parent)};
+    auto* line = find_item<score::SimpleTextItem>(*node);
+    REQUIRE(line);
+    const auto size = node->boundingRect();
+
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& second = add_second_plugin(*doc, fx);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new Dataflow::CreateCable{
+        sm, getStrongId(sm.cables), Process::CableType::ImmediateGlutton, status,
+        control(second, "Text")});
+    disp.submit(new Dataflow::CreateCable{
+        sm, getStrongId(sm.cables), Process::CableType::ImmediateGlutton, load,
+        control(second, "Count")});
+
+    const auto edits = doc->commandStack().size();
+    {
+      player play{ctx};
+      // Asked for
+      CHECK(spin_until([&] { return text(status) == "ready"; }));
+      CHECK(spin_until([&] { return ossia::convert<int>(runs.value()) > 0; }));
+      CHECK(spin_until([&] { return probe.with_text(P::Text, "ready") > 0; }));
+      CHECK(label->text() == "ready");
+
+      control(fx, "Text").setValue(std::string("report"));
+      CHECK(spin_until([&] { return text(status) == "first line\nsecond line"; }));
+      CHECK(spin_until([&] { return ossia::convert<float>(load.value()) == 25.f; }));
+      CHECK(spin_until([&] {
+        return probe.with_text(P::Text, "first line\nsecond line") > 0;
+      }));
+      CHECK(spin_until([&] { return probe.with_value(P::Count, 25) > 0; }));
+    }
+    CHECK(label->text() == "first line\nsecond line");
+    CHECK(line->text() == "first line second line");
+    CHECK(node->boundingRect() == size);
+    CHECK(doc->commandStack().size() == edits);
+
+    // What was told is not part of the document
+    for(auto* p : {(Process::ControlOutlet*)&status, (Process::ControlOutlet*)&runs,
+                   (Process::ControlOutlet*)&load})
+    {
+      const auto json
+          = toValue(score::marshall<JSONObject>(static_cast<Process::Port&>(*p)));
+      REQUIRE(json.IsObject());
+      REQUIRE(json.HasMember("Value"));
+      CHECK(JsonValue{json["Value"]}.to<ossia::value>() == ossia::value{});
+    }
+
+    // The cables are still on them once loaded
+    const auto check = [&](score::Document* loaded) {
+      REQUIRE(loaded);
+      auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*loaded);
+      REQUIRE(sm.cables.size() == 2);
+      auto& procs = sm.baseInterval().processes;
+      auto* a = qobject_cast<LV2::Model*>(&procs.at(fx.id()));
+      REQUIRE(a);
+      auto* b = qobject_cast<LV2::Model*>(&procs.at(second.id()));
+      REQUIRE(b);
+      const auto cabled = [&](const Process::Port& from, const Process::Port& to) {
+        int n = 0;
+        for(const auto& c : sm.cables)
+          n += c.source().try_find(loaded->context()) == &from
+               && c.sink().try_find(loaded->context()) == &to;
+        return n;
+      };
+      CHECK(cabled(outlet<Process::ValueDisplay>(*a, "Status"), control(*b, "Text")) == 1);
+      CHECK(cabled(outlet<Process::Bargraph>(*a, "Load"), control(*b, "Count")) == 1);
+      // Without what was told while playing
+      CHECK(text(outlet<Process::ValueDisplay>(*a, "Status")).empty());
+    };
+    check(score::test::reload_via_bytes(ctx, *doc));
+    check(score::test::reload_via_json(ctx, *doc));
   });
 }
 

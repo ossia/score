@@ -89,7 +89,9 @@ std::vector<score::InterfaceBase*> score_plugin_dataflow::factories(
              Dataflow::WaveformInlet, WidgetFactory::WaveformInletItems>,
          Dataflow::WidgetInletFactory<
              Dataflow::WavetableInlet, WidgetFactory::WaveformInletItems>,
-         Dataflow::WidgetOutletFactory<Process::Bargraph, WidgetFactory::Bargraph>>>(
+         Dataflow::WidgetOutletFactory<Process::Bargraph, WidgetFactory::Bargraph>,
+         Dataflow::WidgetOutletFactory<
+             Process::ValueDisplay, WidgetFactory::ValueDisplay>>>(
       ctx, key);
 }
 

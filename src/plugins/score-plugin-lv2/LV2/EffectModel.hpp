@@ -117,6 +117,15 @@ public:
   //! In the order of LV2Data::patch_parameters
   std::vector<PatchControl> patch_controls;
 
+  //! The outlets of the parameters the plug-in only tells, in the order of
+  //! LV2Data::patch_reports
+  struct PatchReport
+  {
+    Process::ControlOutlet* outlet{};
+    patch_type type{};
+  };
+  std::vector<PatchReport> patch_reports;
+
   //! The value of a parameter as the plug-in gets it: the file a path names,
   //! which in score may be relative to the document or the library
   std::optional<ossia::value> patchToPlugin(const PatchControl& c) const;
@@ -141,6 +150,7 @@ public:
 private:
   void reload();
   void makePatchControls(const LV2Data& data);
+  void makePatchReports(const LV2Data& data);
   void setPatchValue(PatchControl& c, const ossia::value& absolute);
   bool m_readingFeedback{};
   QString m_effectPath;

@@ -49,6 +49,7 @@ struct MultiSlider;
 struct MultiSliderXY;
 struct PathGeneratorXY;
 struct Bargraph;
+struct ValueDisplay;
 } // namespace Process
 
 
@@ -164,6 +165,9 @@ UUID_METADATA(
 UUID_METADATA(
     SCORE_LIB_PROCESS_EXPORT, Process::Port, Process::Bargraph,
     "f6d740ce-acc0-44c0-932a-0a03345af84f")
+UUID_METADATA(
+    SCORE_LIB_PROCESS_EXPORT, Process::Port, Process::ValueDisplay,
+    "8aee4ef9-9c67-4d6e-bc82-ecb41a182a75")
 
 namespace Process
 {
@@ -859,6 +863,18 @@ public:
 
   auto getMin() const noexcept { return domain().get().convert_min<float>(); }
   auto getMax() const noexcept { return domain().get().convert_max<float>(); }
+
+  using Process::ControlOutlet::ControlOutlet;
+};
+
+//! Shows a text, or a number with no known range, as it is
+struct SCORE_LIB_PROCESS_EXPORT ValueDisplay : public Process::ControlOutlet
+{
+  W_OBJECT(ValueDisplay)
+public:
+  MODEL_METADATA_IMPL(ValueDisplay)
+  ValueDisplay(const QString& name, Id<Process::Port> id, QObject* parent);
+  ~ValueDisplay();
 
   using Process::ControlOutlet::ControlOutlet;
 };

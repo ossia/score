@@ -1167,6 +1167,10 @@ static const LV2_Descriptor descriptor_mono_notify
  * becomes "count", it
  * sets it to another long text at each of 150 runs, then to "done". While it
  * is "unwritable", its state cannot be written as text.
+ * It only tells "status", "load" and "runs": what they are when a patch:Get asks
+ * for them, and, when its "text" becomes "report", another status of two lines
+ * and a load of 25 at sample 7 of the run. When it becomes "largest", its status
+ * is the longest its output has room for.
  *
  * Ports:
  *   0  audio in    "in"
@@ -1185,6 +1189,11 @@ static const char* const patch_uris[PATCH_N]
     = {PATCH_URI "file",  PATCH_URI "text", PATCH_URI "amount",
        PATCH_URI "count", PATCH_URI "on",   PATCH_URI "secret"};
 
+/* Those it only tells, after the others */
+enum { PATCH_STATUS = PATCH_N, PATCH_LOAD, PATCH_RUNS, PATCH_ALL };
+static const char* const patch_report_uris[PATCH_ALL - PATCH_N]
+    = {PATCH_URI "status", PATCH_URI "load", PATCH_URI "runs"};
+
 typedef struct test_patch
 {
   const float* in;
@@ -1192,8 +1201,11 @@ typedef struct test_patch
   const LV2_Atom_Sequence* control;
   LV2_Atom_Sequence* notify;
   const float* fire;
-  LV2_URID keys[PATCH_N], types[PATCH_N];
-  LV2_URID sequence, object, urid, set, property, value;
+  LV2_URID keys[PATCH_ALL], types[PATCH_ALL];
+  LV2_URID sequence, object, urid, get, set, property, value;
+  char status[4096];
+  float load;
+  int64_t runs;
   char text[2][PATCH_TEXT];
   float amount;
   int32_t ints[3];
@@ -1211,6 +1223,9 @@ static int patch_clock;
  * later one in their block */
 static int patch_frames[PATCH_N];
 static int patch_unordered;
+/* How many patch:Get came, and how many of the next ones get no answer */
+static int patch_gets;
+static int patch_deaf;
 static int patch_lock_flag;
 
 static void patch_lock(void)
@@ -1235,7 +1250,19 @@ static void* patch_body(test_patch* self, int i, uint32_t* size)
     *size = (uint32_t)strlen(self->text[i]) + 1;
     return self->text[i];
   }
+  if(i == PATCH_STATUS)
+  {
+    *size = (uint32_t)strlen(self->status) + 1;
+    return self->status;
+  }
+  if(i == PATCH_RUNS)
+  {
+    *size = 8;
+    return &self->runs;
+  }
   *size = 4;
+  if(i == PATCH_LOAD)
+    return &self->load;
   return i == PATCH_AMOUNT ? (void*)&self->amount : (void*)&self->ints[i - PATCH_COUNT];
 }
 
@@ -1266,6 +1293,19 @@ LV2_SYMBOL_EXPORT int score_test_patch_frame(int i)
   const int n = patch_frames[i];
   patch_unlock();
   return n;
+}
+LV2_SYMBOL_EXPORT int score_test_patch_gets(void)
+{
+  patch_lock();
+  const int n = patch_gets;
+  patch_unlock();
+  return n;
+}
+LV2_SYMBOL_EXPORT void score_test_patch_deaf(int gets)
+{
+  patch_lock();
+  patch_deaf = gets;
+  patch_unlock();
 }
 LV2_SYMBOL_EXPORT int score_test_patch_unordered(void)
 {
@@ -1363,9 +1403,18 @@ static LV2_Handle instantiate_patch(
     self->keys[i] = map->map(map->handle, patch_uris[i]);
     self->types[i] = map->map(map->handle, types[i]);
   }
+  static const char* const report_types[PATCH_ALL - PATCH_N]
+      = {LV2_ATOM__String, LV2_ATOM__Float, LV2_ATOM__Long};
+  for(int i = PATCH_N; i < PATCH_ALL; i++)
+  {
+    self->keys[i] = map->map(map->handle, patch_report_uris[i - PATCH_N]);
+    self->types[i] = map->map(map->handle, report_types[i - PATCH_N]);
+  }
+  strcpy(self->status, "ready");
   self->sequence = map->map(map->handle, LV2_ATOM__Sequence);
   self->object = map->map(map->handle, LV2_ATOM__Object);
   self->urid = map->map(map->handle, LV2_ATOM__URID);
+  self->get = map->map(map->handle, LV2_PATCH__Get);
   self->set = map->map(map->handle, LV2_PATCH__Set);
   self->property = map->map(map->handle, LV2_PATCH__property);
   self->value = map->map(map->handle, LV2_PATCH__value);
@@ -1405,7 +1454,7 @@ static void connect_port_patch(LV2_Handle instance, uint32_t port, void* data)
   }
 }
 
-static void patch_say(test_patch* self, uint32_t capacity, int i)
+static void patch_say_at(test_patch* self, uint32_t capacity, int i, int64_t frame)
 {
   uint32_t size;
   const void* body = patch_body(self, i, &size);
@@ -1415,6 +1464,7 @@ static void patch_say(test_patch* self, uint32_t capacity, int i)
   LV2_Atom_Event* ev
       = lv2_atom_sequence_end(&self->notify->body, self->notify->atom.size);
   memset(ev, 0, 16 + lv2_atom_pad_size(object));
+  ev->time.frames = frame;
   ev->body.type = self->object;
   ev->body.size = object;
   uint32_t* w = (uint32_t*)(ev + 1);
@@ -1430,6 +1480,11 @@ static void patch_say(test_patch* self, uint32_t capacity, int i)
   self->notify->atom.size += 16 + lv2_atom_pad_size(object);
 }
 
+static void patch_say(test_patch* self, uint32_t capacity, int i)
+{
+  patch_say_at(self, capacity, i, 0);
+}
+
 static void run_patch(LV2_Handle instance, uint32_t n_samples)
 {
   test_patch* self = (test_patch*)instance;
@@ -1442,6 +1497,9 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
   self->notify->atom.size = sizeof(LV2_Atom_Sequence_Body);
   self->notify->body.unit = 0;
   self->notify->body.pad = 0;
+
+  self->runs++;
+  int report = 0;
 
   patch_lock();
   self->last_run = ++patch_clock;
@@ -1458,10 +1516,22 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
   LV2_ATOM_SEQUENCE_FOREACH(self->control, ev)
   {
     const LV2_Atom_Object* obj = (const LV2_Atom_Object*)&ev->body;
-    if(ev->body.type != self->object || obj->body.otype != self->set)
+    if(ev->body.type != self->object)
       continue;
     const LV2_Atom *property = NULL, *value = NULL;
     lv2_atom_object_get(obj, self->property, &property, self->value, &value, 0);
+    if(obj->body.otype == self->get && property && property->type == self->urid)
+      for(int i = PATCH_N; i < PATCH_ALL; i++)
+        if(((const LV2_Atom_URID*)property)->body == self->keys[i])
+        {
+          patch_gets++;
+          if(patch_deaf > 0)
+            patch_deaf--;
+          else
+            patch_say(self, capacity, i);
+        }
+    if(obj->body.otype != self->set)
+      continue;
     if(!property || !value || property->type != self->urid)
       continue;
     for(int i = 0; i < PATCH_N; i++)
@@ -1478,6 +1548,15 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
         patch_say(self, capacity, PATCH_FILE);
       if(i == PATCH_NAME)
         self->counting = strcmp(self->text[PATCH_NAME], "count") ? 0 : 150;
+      if(i == PATCH_NAME && !strcmp(self->text[PATCH_NAME], "report"))
+        report = 1;
+      if(i == PATCH_NAME && !strcmp(self->text[PATCH_NAME], "largest"))
+      {
+        /* A sequence body, an event, a patch:Set, and the final zero */
+        const uint32_t n = capacity - 8 - 16 - 48 - 1;
+        memset(self->status, 'x', n);
+        self->status[n] = 0;
+      }
       if(i == PATCH_NAME
          && (!strcmp(self->text[PATCH_NAME], "auto")
              || !strcmp(self->text[PATCH_NAME], self->next ? "others" : "first")))
@@ -1498,6 +1577,13 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
       text[200] = 0;
     }
     patch_say(self, capacity, PATCH_NAME);
+  }
+  if(report)
+  {
+    strcpy(self->status, "first line\nsecond line");
+    self->load = 25.f;
+    patch_say_at(self, capacity, PATCH_STATUS, 7);
+    patch_say_at(self, capacity, PATCH_LOAD, 7);
   }
   patch_unlock();
 }

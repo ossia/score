@@ -130,6 +130,7 @@ struct HostContext
   Lilv::Node control_designation{make_node(LV2_CORE__control)};
   Lilv::Node port_property{make_node(LV2_CORE__portProperty)};
   Lilv::Node patch_writable{make_node(LV2_PATCH__writable)};
+  Lilv::Node patch_readable{make_node(LV2_PATCH__readable)};
   Lilv::Node patch_Message{make_node(LV2_PATCH__Message)};
   Lilv::Node rdfs_range{make_node(LILV_NS_RDFS "range")};
   Lilv::Node rdfs_label{make_node(LILV_NS_RDFS "label")};
@@ -159,6 +160,7 @@ struct HostContext
   LV2_URID atom_URID_id{};
   LV2_URID atom_Blank_id{};
 
+  LV2_URID patch_Get_id{};
   LV2_URID patch_Set_id{};
   LV2_URID patch_property_id{};
   LV2_URID patch_value_id{};
@@ -412,6 +414,9 @@ struct SCORE_PLUGIN_LV2_TEST_EXPORT LV2Data
   //! their URIs, and the input port these go to. None without such a port.
   std::vector<PatchParameter> patch_parameters;
   int patch_port{-1};
+  //! Those it only tells: patch:readable and not patch:writable, in the order
+  //! of their URIs. None without an atom output.
+  std::vector<PatchParameter> patch_reports;
 
   //! Bytes to allocate for the buffer of atom port `port_index`: at least
   //! what the plug-in asks for with rsz:minimumSize.
@@ -446,6 +451,7 @@ struct SCORE_PLUGIN_LV2_TEST_EXPORT LV2Data
 
 private:
   void readPatchParameters();
+  std::optional<PatchParameter> readPatchParameter(const LilvNode* node) const;
 };
 
 struct Message

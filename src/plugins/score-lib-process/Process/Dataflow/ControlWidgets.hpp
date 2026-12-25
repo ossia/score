@@ -41,6 +41,7 @@
 #include <QFileDialog>
 #include <QGraphicsItem>
 #include <QGraphicsSceneDragDropEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPalette>
@@ -2440,4 +2441,60 @@ struct PathGeneratorXY
 
 /// Outlets
 using Bargraph = FloatDisplay;
+
+struct ValueDisplay
+{
+  static Process::PortItemLayout layout() noexcept
+  {
+    return Process::DefaultControlLayouts::lineedit();
+  }
+
+  static QString text(const Process::ControlOutlet& outlet)
+  {
+    const auto& v = outlet.value();
+    if(!v.valid())
+      return {};
+    if(auto* s = v.target<std::string>())
+      return QString::fromStdString(*s);
+    if(auto* f = v.target<float>())
+      return QString::number(*f) + outlet.valueSuffix();
+    return QString::fromStdString(ossia::convert<std::string>(v)) + outlet.valueSuffix();
+  }
+
+  template <typename T>
+  static auto make_widget(
+      T& outlet, const score::DocumentContext& ctx, QWidget* parent, QObject* context)
+  {
+    auto label = new QLabel{parent};
+    label->setTextFormat(Qt::PlainText);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    label->setWordWrap(true);
+    const auto show = [label, &outlet] { label->setText(text(outlet)); };
+    show();
+    QObject::connect(&outlet, &T::valueChanged, label, show);
+    return label;
+  }
+
+  template <typename T, typename Control_T>
+  static QGraphicsItem* make_item(
+      const T&, Control_T& outlet, const score::DocumentContext& ctx,
+      QGraphicsItem* parent, QObject* context)
+  {
+    // The node keeps its size, whatever the text is
+    constexpr qreal width = 180., height = 20.;
+    constexpr int longest = 200;
+    auto item = new score::EmptyRectItem{parent};
+    item->setRect({0., 0., width, height});
+    auto label = new score::SimpleTextItem{score::Skin::instance().Base4.main, item};
+    // As the text of a LineEdit
+    label->setPos(4., 3.);
+    label->setMaximumWidth(width - 4.);
+    const auto show = [label, &outlet] {
+      label->setText(text(outlet).left(longest).simplified());
+    };
+    show();
+    QObject::connect(&outlet, &Control_T::valueChanged, label, show);
+    return item;
+  }
+};
 }
