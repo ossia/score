@@ -14,6 +14,7 @@
 #include <Midi/MidiProcess.hpp>
 
 #include <score/model/path/PathSerialization.hpp>
+#include <score/model/Skin.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -102,6 +103,32 @@ TEST_CASE("A process dragged by its slot header in the full view moves into the 
     b.doc->commandStack().undo();
     CHECK(b.root->processes.size() == root_before);
     CHECK(b.box->processes.empty());
+  });
+}
+
+TEST_CASE("A process moved to another interval has the color of that one only", "[process][move][color]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto b = make(ctx);
+    const score::ColorRef here{&score::Skin::Emphasis3}, there{&score::Skin::Warn1},
+        next{&score::Skin::Base4};
+    const auto color = [&] { return b.roll->metadata().getColor(); };
+    b.root->metadata().setColor(here);
+    b.box->metadata().setColor(there);
+
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, b.doc->context()};
+    m.moveProcess(*b.root, *b.box, b.roll->id());
+    m.commit();
+    CHECK(color() == there);
+    b.root->metadata().setColor(next);
+    CHECK(color() == there);
+
+    b.doc->commandStack().undo();
+    b.root->metadata().setColor(here);
+    CHECK(color() == here);
+    b.box->metadata().setColor(next);
+    CHECK(color() == here);
   });
 }
 
