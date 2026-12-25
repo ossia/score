@@ -186,6 +186,42 @@ TEST_CASE("A process is muted from its inspector, one undo step", "[integration]
   });
 }
 
+TEST_CASE("The title of a process follows its address", "[integration][inspector]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(
+        *doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {});
+    REQUIRE(proc);
+    auto& port = *proc->outlets()[0];
+    port.setAddress(State::AddressAccessor{State::Address{"Window", {"title"}}});
+
+    QWidget parent;
+    const Inspector::InspectorWidgetFactory::InspectedObjects objs{proc};
+    QWidget* w{};
+    for(auto& f : ctx.interfaces<Inspector::InspectorWidgetList>())
+      if(f.matches(objs))
+        if((w = f.make(objs, doc->context(), &parent)))
+          break;
+    REQUIRE(w);
+    const auto* title = w->findChild<QLabel*>(QStringLiteral("ProcessTitle"));
+    REQUIRE(title);
+    const QString own = proc->metadata().getName();
+    CHECK(title->text() == "Process (" + own + " -> Window:/title)");
+
+    port.setAddress(
+        State::AddressAccessor{State::Address{"Window", {"position"}}, {0}});
+    CHECK(title->text() == "Process (" + own + " -> Window:/position@[0])");
+
+    proc->metadata().setName("Fader");
+    CHECK(title->text() == "Process (Automation (float): Fader -> Window:/position@[0])");
+  });
+}
+
 TEST_CASE(
     "A start offset of months is typed in seconds in the inspector, one undo step",
     "[integration][inspector][time]")

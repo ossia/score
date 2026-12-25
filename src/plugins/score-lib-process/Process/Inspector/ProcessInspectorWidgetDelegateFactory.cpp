@@ -91,13 +91,17 @@ public:
     const auto& process_factories = doc.app.interfaces<Process::ProcessFactoryList>();
     const auto fact = process_factories.get(process.concreteKey());
 
-    const auto proc_name = process.prettyName();
-    const auto type_name = fact->prettyName();
-    const auto label_text
-        = proc_name.contains(type_name)
+    auto label = new TextLabel{QString{}, this};
+    label->setObjectName(QStringLiteral("ProcessTitle"));
+    const auto showTitle = [label, &process, type_name = fact->prettyName()] {
+      const auto proc_name = process.prettyName();
+      label->setText(
+          proc_name.contains(type_name)
               ? QStringLiteral("Process (%1)").arg(proc_name)
-              : QStringLiteral("Process (%1: %2)").arg(type_name, proc_name);
-    auto label = new TextLabel{label_text, this};
+              : QStringLiteral("Process (%1: %2)").arg(type_name, proc_name));
+    };
+    showTitle();
+    con(process, &ProcessModel::prettyNameChanged, label, showTitle);
     score::onSkinChange(label, [label] {
       label->setFont(score::Skin::instance().SectionTitleFont);
     });
