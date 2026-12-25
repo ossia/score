@@ -1785,6 +1785,9 @@ void ScenarioDocumentPresenter::updateVerticalMinimap()
   }
   if(span <= TimeVal::zero())
     span = duration;
+  strip.setInterval(
+      itv->view()->scenePos().y(),
+      itv->view()->intervalColor(Process::Style::instance()).color());
   strip.setContent(
       std::move(bands), std::max(span, TimeVal::fromMsecs(1)).impl,
       duration.impl);

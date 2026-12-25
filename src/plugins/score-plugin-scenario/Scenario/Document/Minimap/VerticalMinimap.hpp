@@ -1,4 +1,5 @@
 #pragma once
+#include <QColor>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QPointer>
@@ -23,8 +24,8 @@ namespace Scenario
  * scenario draws its intervals and their boxes) draws it in its band, across
  * the whole duration. The part the timeline shows is a frame: dragging it,
  * clicking elsewhere or turning the wheel over the strip scrolls the
- * timeline up and down. While the timeline shows every slot whole, there is
- * nothing to scroll to and the strip hides.
+ * timeline up and down. The main interval is a line at the top, at the height
+ * it has in the timeline, and its slots fill the strip below.
  */
 class SCORE_PLUGIN_SCENARIO_EXPORT VerticalMinimap final : public QGraphicsView
 {
@@ -53,17 +54,20 @@ public:
    */
   void setContent(std::vector<Band> bands, double durationImpl, double intervalImpl);
   void clear();
-  //! Whether the timeline is there to scroll. The strip then shows by itself
-  //! when the slots do not all fit in the view.
+  //! Shown with the timeline, whatever the interval has
   void setActive(bool);
+  //! Where the timeline's scene has the main interval, and its colour
+  void setInterval(double sceneY, const QColor& color);
   //! What the processes show changed: drawn again
   void refresh();
 
-  //! The timeline's whole height and the part of it shown, in its scene
+  //! The interval and its slots, and the part shown, in the timeline's scene
   QRectF contentRect() const;
   QRectF visibleRect() const;
   //! Strip pixels per pixel of the timeline's scene, vertically
   double verticalScale() const;
+  //! A height of the timeline's scene in the strip
+  double toStrip(double sceneY) const;
   //! Where the frame of the visible part is, in the strip
   QRectF frameRect() const;
 
@@ -73,8 +77,8 @@ public:
   static QColor bandColor();
 
 private:
-  bool slotsFit() const;
-  void updateShown();
+  //! Where the main interval is in the strip
+  double top() const;
   void layoutContent();
   void scrollTimelineTo(double sceneTop);
 
@@ -102,8 +106,9 @@ private:
   std::vector<Layer> m_layers;
   double m_durationImpl{};
   double m_intervalImpl{};
+  double m_intervalY{};
   //! Where the frame was grabbed, from its top, while dragging
   double m_grab{-1.};
-  bool m_active{true};
+  QColor m_intervalColor;
 };
 }
