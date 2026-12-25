@@ -20,6 +20,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -1199,6 +1200,9 @@ typedef struct test_patch
   int32_t ints[3];
   int counting;
   int last_run, fired, longest, streak;
+  const float* level;
+  int busy; /* 1: in run, 2: in restore */
+  int restored;
   struct test_patch* next;
 } test_patch;
 
@@ -1292,6 +1296,33 @@ LV2_SYMBOL_EXPORT int score_test_patch_runs(void)
   const int n = patch_clock;
   patch_unlock();
   return n;
+}
+
+/* A restore waits for this many runs of the other instances, 5 s at most; how
+ * many ran while in one, which is not allowed; how many runs of the others took
+ * place during the last one; the level at the first run after it */
+static int patch_restore_wait;
+static int patch_overlaps;
+static int patch_restore_runs;
+static float patch_restored_level;
+LV2_SYMBOL_EXPORT void score_test_patch_slow_restore(int runs)
+{
+  __atomic_store_n(&patch_restore_wait, runs, __ATOMIC_SEQ_CST);
+}
+LV2_SYMBOL_EXPORT float score_test_patch_restored_level(void)
+{
+  patch_lock();
+  const float v = patch_restored_level;
+  patch_unlock();
+  return v;
+}
+LV2_SYMBOL_EXPORT int score_test_patch_overlaps(void)
+{
+  return __atomic_load_n(&patch_overlaps, __ATOMIC_SEQ_CST);
+}
+LV2_SYMBOL_EXPORT int score_test_patch_restore_runs(void)
+{
+  return __atomic_load_n(&patch_restore_runs, __ATOMIC_SEQ_CST);
 }
 
 /* How many instances have this text (file: 0, text: 1) */
@@ -1401,6 +1432,7 @@ static void connect_port_patch(LV2_Handle instance, uint32_t port, void* data)
     case 2: self->control = (const LV2_Atom_Sequence*)data; break;
     case 3: self->notify = (LV2_Atom_Sequence*)data; break;
     case 4: self->fire = (const float*)data; break;
+    case 5: self->level = (const float*)data; break;
     default: break;
   }
 }
@@ -1435,6 +1467,8 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
   test_patch* self = (test_patch*)instance;
   if(!self->in || !self->out || !self->control || !self->notify || !self->fire)
     return;
+  if(__atomic_exchange_n(&self->busy, 1, __ATOMIC_SEQ_CST))
+    __atomic_add_fetch(&patch_overlaps, 1, __ATOMIC_SEQ_CST);
   memcpy(self->out, self->in, n_samples * sizeof(float));
 
   const uint32_t capacity = self->notify->atom.size;
@@ -1444,7 +1478,12 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
   self->notify->body.pad = 0;
 
   patch_lock();
-  self->last_run = ++patch_clock;
+  self->last_run = __atomic_add_fetch(&patch_clock, 1, __ATOMIC_SEQ_CST);
+  if(self->restored && self->level)
+  {
+    self->restored = 0;
+    patch_restored_level = *self->level;
+  }
   int64_t last_frame = 0;
   if(*self->fire > 0.f)
   {
@@ -1500,6 +1539,7 @@ static void run_patch(LV2_Handle instance, uint32_t n_samples)
     patch_say(self, capacity, PATCH_NAME);
   }
   patch_unlock();
+  __atomic_store_n(&self->busy, 0, __ATOMIC_SEQ_CST);
 }
 
 static LV2_State_Status save_patch(
@@ -1550,6 +1590,25 @@ static LV2_State_Status restore_patch(
   for(int i = 0; features && features[i]; i++)
     if(!strcmp(features[i]->URI, LV2_STATE__mapPath))
       map = (LV2_State_Map_Path*)features[i]->data;
+  if(__atomic_exchange_n(&self->busy, 2, __ATOMIC_SEQ_CST))
+    __atomic_add_fetch(&patch_overlaps, 1, __ATOMIC_SEQ_CST);
+  const int wait = __atomic_load_n(&patch_restore_wait, __ATOMIC_SEQ_CST);
+  if(wait > 0)
+  {
+    const int from = __atomic_load_n(&patch_clock, __ATOMIC_SEQ_CST);
+    int runs = 0;
+    for(int ms = 0; ms < 5000 && runs < wait; ms++)
+    {
+#if defined(_WIN32)
+      Sleep(1);
+#else
+      const struct timespec t = {0, 1000000L};
+      nanosleep(&t, NULL);
+#endif
+      runs = __atomic_load_n(&patch_clock, __ATOMIC_SEQ_CST) - from;
+    }
+    __atomic_store_n(&patch_restore_runs, runs, __ATOMIC_SEQ_CST);
+  }
   patch_lock();
   for(int i = 0; i < PATCH_N; i++)
   {
@@ -1567,7 +1626,9 @@ static LV2_State_Status restore_patch(
     patch_assign(self, i, body, (uint32_t)size);
     free(absolute);
   }
+  self->restored = 1;
   patch_unlock();
+  __atomic_store_n(&self->busy, 0, __ATOMIC_SEQ_CST);
   return LV2_STATE_SUCCESS;
 }
 

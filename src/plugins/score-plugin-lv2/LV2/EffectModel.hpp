@@ -134,6 +134,10 @@ public:
   //! A preset was loaded in the instance: what it has is in patch_controls
   void patchStateLoaded() E_SIGNAL(SCORE_PLUGIN_LV2_EXPORT, patchStateLoaded)
 
+  //! The controls have what the last state restored in the instance holds
+  void stateRestored(uint32_t restores)
+      E_SIGNAL(SCORE_PLUGIN_LV2_EXPORT, stateRestored, restores)
+
   //! A control value as the plug-in, its UI and its state have it
   float toPlugin(uint32_t port_index, float v) const noexcept;
   float fromPlugin(uint32_t port_index, float v) const noexcept;
@@ -143,6 +147,8 @@ private:
   void makePatchControls(const LV2Data& data);
   void setPatchValue(PatchControl& c, const ossia::value& absolute);
   bool m_readingFeedback{};
+  //! The plug-in has a state to restore, besides its ports
+  bool m_restorable{};
   QString m_effectPath;
   void readPlugin();
 
