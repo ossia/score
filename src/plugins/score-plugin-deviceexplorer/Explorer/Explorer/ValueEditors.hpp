@@ -26,14 +26,22 @@ class SCORE_PLUGIN_DEVICEEXPLORER_EXPORT AddressValueWidget : public QWidget
 public:
   using QWidget::QWidget;
 
-  ossia::value get() const { return getImpl(); }
+  //! What the fields show; the exact value set when they still show that one,
+  //! as they round it.
+  ossia::value get() const
+  {
+    auto v = getImpl();
+    return v == m_shown && v.get_type() == m_exact.get_type() ? m_exact : v;
+  }
 
   //! Show a value without counting as an edit of it.
   void set(ossia::value t)
   {
     m_setting = true;
-    setImpl(std::move(t));
+    setImpl(t);
     m_setting = false;
+    m_shown = getImpl();
+    m_exact = std::move(t);
   }
 
   //! Whether the user did anything; an untouched editor writes nothing back.
@@ -111,6 +119,8 @@ private:
   void popValueMenu(QMenu* menu, QPoint globalPos);
 
   ossia::value m_default;
+  ossia::value m_exact;
+  ossia::value m_shown;
   bool m_setting{};
   bool m_edited{};
 };
