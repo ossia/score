@@ -33,7 +33,9 @@ public:
 
   void change(int field, double value)
   {
-    if(m_released)
+    // Enter has QAbstractSpinBox set the value once more, changed or not,
+    // after the box has reported the end of the edit
+    if(m_released || m_closing)
       return;
     m_dirty = true;
     if(m_onChanged)
@@ -56,16 +58,10 @@ public:
    */
   void finish()
   {
-    // Enter is three editingFinished in a row -- the box's own handler, the
-    // fall-through in it, and QAbstractSpinBox re-interpreting the text -- and
-    // the re-interpretation sets the value again in between, so an edit being
-    // pending does not tell them apart. Once a close has been asked for, the
-    // first of them is the last release this box reports.
-    if(m_released || m_done || !m_dirty)
+    if(m_released || !m_dirty)
       return;
 
     m_dirty = false;
-    m_done = m_closing;
     if(m_onFinished)
       m_onFinished();
   }
@@ -124,7 +120,6 @@ private:
   //! An edit is pending: the release at the end of it is worth emitting.
   bool m_dirty{};
   bool m_closing{};
-  bool m_done{};
 };
 }
 
