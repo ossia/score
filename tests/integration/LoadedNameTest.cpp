@@ -31,6 +31,7 @@
 namespace
 {
 const QString faust_uuid = QStringLiteral("5354c61a-1649-4f59-b952-5c2f1b79c1bd");
+const QString js_uuid = QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0");
 const QString ysfx_uuid = QStringLiteral("cb6b50d3-82c0-4356-a282-317da8b8022f");
 
 template <typename Model>
@@ -111,6 +112,19 @@ TEST_CASE("A JSFX process keeps its name when it is loaded", "[integration][ysfx
     const auto path = dir.filePath("half.jsfx");
     score::test::write_file(path, "desc:Own name\n@sample\nspl0 *= 0.5;\n");
     checkNames(ctx, ysfx_uuid, path);
+  });
+}
+
+TEST_CASE("A script kept in a file keeps its name when it is loaded", "[integration][js]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto path = dir.filePath("ownname.js");
+    score::test::write_file(
+        path, "import Score 1.0\nScript {\n  ValueInlet { id: in1 }\n"
+              "  function onTick(oldtime, time, position, offset) { }\n}\n");
+    checkNames(ctx, js_uuid, path);
   });
 }
 
