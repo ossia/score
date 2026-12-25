@@ -4,6 +4,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
+#include <State/MessageListSerialization.hpp>
 #include <State/ValueClipboard.hpp>
 
 #include <Device/Node/NodeListMimeSerialization.hpp>
@@ -268,5 +269,73 @@ TEST_CASE("Ctrl+C and Ctrl+V act on the explorer tree",
     QApplication::clipboard()->setText("not a value");
     QApplication::processEvents();
     CHECK_FALSE(paste->isEnabled());
+  });
+}
+
+TEST_CASE("a drag gives each selected address once, in the order of the selection",
+          "[integration][explorer][clipboard]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto& x = f.folder->childAt(0);
+
+    using Addresses = std::vector<std::string>;
+    const auto drag = [&](std::initializer_list<Device::Node*> selected) {
+      QModelIndexList indexes;
+      for(auto* n : selected)
+        indexes.push_back(f.index(*n));
+      std::unique_ptr<QMimeData> mime{f.explorer->mimeData(indexes)};
+      REQUIRE(mime);
+
+      std::pair<Addresses, Addresses> res;
+      if(mime->hasFormat(score::mime::messagelist()))
+        for(const auto& m : Mime<State::MessageList>::Deserializer{*mime}.deserialize())
+          res.first.push_back(m.address.address.toString().toStdString());
+      for(const auto& n : Mime<Device::FreeNodeList>::Deserializer{*mime}.deserialize())
+        res.second.push_back(n.first.toString().toStdString());
+      return res;
+    };
+    const auto set = [](Device::Node& n) {
+      n.get<Device::AddressSettings>().ioType = ossia::access_mode::SET;
+    };
+    const auto expect = [&](std::initializer_list<Device::Node*> selected,
+                            const Addresses& messages, const Addresses& nodes) {
+      const auto [m, n] = drag(selected);
+      CHECK(m == messages);
+      CHECK(n == nodes);
+    };
+
+    // Write-only and both ways
+    set(*f.level);
+    expect({f.level, f.gain}, {"clip:/level", "clip:/gain"}, {"clip:/level", "clip:/gain"});
+    expect({f.gain, f.level}, {"clip:/gain", "clip:/level"}, {"clip:/gain", "clip:/level"});
+    expect(
+        {f.pos, f.level, f.gain}, {"clip:/pos", "clip:/level", "clip:/gain"},
+        {"clip:/pos", "clip:/level", "clip:/gain"});
+
+    // One selected twice, as with several columns
+    expect(
+        {f.level, f.level, f.gain, f.gain}, {"clip:/level", "clip:/gain"},
+        {"clip:/level", "clip:/gain"});
+    expect({f.level, f.level}, {"clip:/level"}, {"clip:/level"});
+
+    // A folder and what is in it
+    expect(
+        {f.folder, &x, f.gain}, {"clip:/dir/x", "clip:/gain"}, {"clip:/dir", "clip:/gain"});
+    expect(
+        {f.gain, &x, f.folder}, {"clip:/gain", "clip:/dir/x"}, {"clip:/gain", "clip:/dir"});
+    set(x);
+    expect(
+        {f.folder, &x, f.gain}, {"clip:/dir/x", "clip:/gain"}, {"clip:/dir", "clip:/gain"});
+    expect(
+        {&x, f.gain, f.folder}, {"clip:/dir/x", "clip:/gain"}, {"clip:/gain", "clip:/dir"});
+
+    // What is only write in a folder is a message when it is selected itself
+    expect({f.folder, f.gain}, {"clip:/gain"}, {"clip:/dir", "clip:/gain"});
+
+    // One alone, whatever its access
+    f.pos->get<Device::AddressSettings>().ioType = ossia::access_mode::GET;
+    expect({f.pos}, {"clip:/pos"}, {"clip:/pos"});
+    expect({f.folder}, {}, {"clip:/dir"});
   });
 }

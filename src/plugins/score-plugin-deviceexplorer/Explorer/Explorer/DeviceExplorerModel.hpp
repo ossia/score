@@ -53,6 +53,12 @@ class DeviceExplorerWidget;
 struct SCORE_PLUGIN_DEVICEEXPLORER_EXPORT SelectedNodes
 {
   /**
+   * @brief selection Every selected node once, in the order of the selection.
+   * parents and messages are in this order too.
+   */
+  std::vector<Device::Node*> selection;
+
+  /**
    * @brief parents The topmost parents of the selected parameters
    */
   std::vector<Device::Node*> parents;
