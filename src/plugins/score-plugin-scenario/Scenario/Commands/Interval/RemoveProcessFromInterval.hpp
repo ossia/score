@@ -47,6 +47,8 @@ private:
   SavedBuses m_buses;
 
   Rack m_smallView;
+  std::optional<QPointF> m_nodalCenter;
+  double m_nodalScale{1.};
   bool m_smallViewVisible{};
 };
 

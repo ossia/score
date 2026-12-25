@@ -193,3 +193,57 @@ TEST_CASE(
     CHECK(itv.nodalScale() == 0.25);
   });
 }
+
+TEST_CASE(
+    "undoing the removal of the last node gives its canvas the same viewport",
+    "[integration][scenario][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::test::base_interval(*doc);
+    auto* a = score::test::add_process(*doc, lfo_uuid, {});
+    if(!a)
+      SKIP("LFO not built");
+    auto* b = score::test::add_process(*doc, lfo_uuid, {});
+    REQUIRE(b);
+    spin(100);
+
+    // The user moves in the canvas.
+    const auto pan = [&](QPointF by) {
+      auto p = score::IDocument::try_presenterDelegate<
+          Scenario::ScenarioDocumentPresenter>(*doc);
+      REQUIRE(p);
+      Scenario::NodalIntervalView* view{};
+      for(auto item : p->view().scene().items())
+        if(auto n = dynamic_cast<Scenario::NodalIntervalView*>(item))
+          view = n;
+      REQUIRE(view);
+      view->zoomTo(-2.);
+      view->panBy(by);
+      spin(20);
+    };
+    pan({-30., 12.});
+
+    // A canvas that stays is left where it was moved since.
+    remove(*doc, itv, *b);
+    pan({50., -20.});
+    const auto center = itv.nodalCenter();
+    const auto scale = itv.nodalScale();
+    REQUIRE(center);
+    REQUIRE(scale != 1.);
+    doc->commandStack().undo();
+    spin(100);
+    CHECK((itv.nodalCenter() == center));
+    CHECK(itv.nodalScale() == scale);
+    doc->commandStack().redo();
+
+    remove(*doc, itv, *a);
+    CHECK(nodalSlot(itv) == -1);
+    doc->commandStack().undo();
+    spin(100);
+    CHECK(nodalSlot(itv) >= 0);
+    CHECK((itv.nodalCenter() == center));
+    CHECK(itv.nodalScale() == scale);
+  });
+}
