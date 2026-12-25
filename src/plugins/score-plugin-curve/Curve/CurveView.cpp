@@ -123,8 +123,12 @@ void View::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 
 void View::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
-  m_pressed = false;
-  released(event->scenePos());
+  // The right button only opens the menu, which selects
+  if(event->button() == Qt::LeftButton)
+  {
+    m_pressed = false;
+    released(event->scenePos());
+  }
   event->accept();
 }
 
