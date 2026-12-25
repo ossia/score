@@ -1246,6 +1246,91 @@ TEST_CASE(
   });
 }
 
+// The file of an embedded process chosen again, read otherwise (the rows last
+// first): read again, its new table embedded, saved, and undone as one step.
+TEST_CASE(
+    "Dataset process: the file of an embedded process chosen again is read again",
+    "[dataset][serialization][storage]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.filePath("data.csv");
+    score::test::write_file(file, "time,x\n0,1\n1,2\n2,3\n");
+
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    r.order = RowOrder::AsStored;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{*proc, r});
+    disp.submit(new SetSource{*proc, file});
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    disp.submit(new SetStorage{*proc, StorageMode::Embedded});
+    REQUIRE(proc->storage() == StorageMode::Embedded);
+    const auto xs = [](const ProcessModel& p) {
+      std::vector<ossia::value> v;
+      for(int64_t row = 0; row < p.table()->rows; row++)
+        v.push_back(p.table()->value(0, row));
+      return v;
+    };
+    const std::vector<ossia::value> stored{1, 2, 3}, reversed{3, 2, 1};
+    REQUIRE(xs(*proc) == stored);
+    // A unit of the user's, over the file's none
+    disp.submit(new SetColumnUnit{*proc, "x", std::string{"km/h"}});
+    REQUIRE(proc->table()->columns[0].unit == "km/h");
+
+    Recipe last = r;
+    last.order = RowOrder::AsStoredReversed;
+    changeFile(*proc, doc->context(), proc->source(), last, true);
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    CHECK(proc->storage() == StorageMode::Embedded);
+    CHECK(proc->recipe().order == RowOrder::AsStoredReversed);
+    REQUIRE(proc->table());
+    CHECK(xs(*proc) == reversed);
+
+    const auto find = [](score::Document& d) -> ProcessModel* {
+      for(auto& p : score::test::base_interval(d).processes)
+        if(auto dp = dynamic_cast<ProcessModel*>(&p))
+          return dp;
+      return nullptr;
+    };
+    for(auto* reloaded :
+        {score::test::reload_via_json(ctx, *doc), score::test::reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(reloaded);
+      auto* back = find(*reloaded);
+      REQUIRE(back);
+      REQUIRE(waitFor([&] { return back->status() != ProcessModel::Status::Loading; }));
+      CHECK(back->storage() == StorageMode::Embedded);
+      REQUIRE(back->table());
+      CHECK(xs(*back) == reversed);
+    }
+
+    doc->commandStack().undo();
+    REQUIRE(waitFor([&] { return proc->status() != ProcessModel::Status::Loading; }));
+    CHECK(proc->recipe().order == RowOrder::AsStored);
+    CHECK(proc->storage() == StorageMode::Embedded);
+    CHECK(xs(*proc) == stored);
+    // The file changes before the redo: what was embedded comes back
+    score::test::write_file(file, "time,x\n0,7\n1,8\n2,9\n");
+    doc->commandStack().redo();
+    // At once, and no read left in flight to replace it
+    CHECK(proc->status() == ProcessModel::Status::Ready);
+    CHECK(proc->storage() == StorageMode::Embedded);
+    REQUIRE(proc->table());
+    CHECK(xs(*proc) == reversed);
+    // The user's unit over the file's, which stays what the file has
+    CHECK(proc->table()->columns[0].unit == "km/h");
+    CHECK(proc->readUnit(0).empty());
+  });
+}
+
 // One gesture that changes the outlets tells it once: the executor builds its
 // node once, the layer its view once.
 TEST_CASE(

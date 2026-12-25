@@ -77,11 +77,21 @@ SetStorage::SetStorage(const ProcessModel& p, TableBeingRead)
 {
 }
 
+SetStorage::SetStorage(const ProcessModel& p, ReadAgain)
+    : SetStorage{p, StorageMode::Reference}
+{
+  m_readAgain = true;
+}
+
 SetStorage::~SetStorage() = default;
 
 void SetStorage::undo(const score::DocumentContext& ctx) const
 {
   auto& p = m_path.find(ctx);
+  // The table read for it, kept for the redo: the file may change meanwhile
+  // As read: the units set on its columns are kept apart, and set again
+  if(m_beingRead && !m_embedded && p.table() && p.status() == ProcessModel::Status::Ready)
+    m_embedded = p.tableAsRead();
   const auto set = [&] {
     p.setStorage(m_old);
     if(m_old == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
@@ -99,12 +109,25 @@ void SetStorage::redo(const score::DocumentContext& ctx) const
   auto& p = m_path.find(ctx);
   if(m_beingRead)
   {
-    p.embedTableBeingRead();
+    // Done again: what was read the first time, and not what a read of the
+    // file now, started by the commands before, would give
+    if(m_embedded)
+    {
+      // Embedded first: the table given then cancels the read in flight
+      p.setStorage(StorageMode::Embedded);
+      if(p.table() != m_embedded)
+        p.setTableAsRead(m_embedded);
+    }
+    else
+      p.embedTableBeingRead();
     return;
   }
   p.setStorage(m_new);
   if(m_new == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
     p.setTableAsRead(m_embedded);
+  // Linked without a table, the file is being read already
+  if(m_readAgain && p.status() != ProcessModel::Status::Loading)
+    p.reload();
 }
 
 void SetStorage::serializeImpl(DataStreamInput& s) const
@@ -115,7 +138,7 @@ void SetStorage::serializeImpl(DataStreamInput& s) const
     DataStreamReader r{&table};
     serializeTable(r, *m_embedded);
   }
-  s << m_path << int8_t(m_old) << int8_t(m_new) << table << m_beingRead;
+  s << m_path << int8_t(m_old) << int8_t(m_new) << table << m_beingRead << m_readAgain;
   writeOutlets(s, m_outlets);
 }
 
@@ -123,7 +146,7 @@ void SetStorage::deserializeImpl(DataStreamOutput& s)
 {
   int8_t o{}, n{};
   QByteArray table;
-  s >> m_path >> o >> n >> table >> m_beingRead;
+  s >> m_path >> o >> n >> table >> m_beingRead >> m_readAgain;
   readOutlets(s, m_outlets);
   m_old = o == 1 ? StorageMode::Embedded : StorageMode::Reference;
   m_new = n == 1 ? StorageMode::Embedded : StorageMode::Reference;
@@ -450,7 +473,11 @@ void changeFile(
   // starts the read, and its command makes the outlets of the new file's
   // columns, with the groups given, set before it
   disp.submit(new SetRecipe{p, r, std::nullopt});
-  if(embedded)
+  // The same file: the table embedded is of it as read before, read again as
+  // asked now. Another one is read as its source is set.
+  if(embedded && source == p.source())
+    disp.submit(new SetStorage{p, SetStorage::ReadAgain{}});
+  else if(embedded)
     disp.submit(new SetStorage{p, StorageMode::Reference});
   if(groups)
     disp.submit(new SetGroups{p, *groups, ctx});
