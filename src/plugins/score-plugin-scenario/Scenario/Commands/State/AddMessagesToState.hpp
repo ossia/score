@@ -12,6 +12,12 @@
 #include <ossia/detail/flat_map.hpp>
 
 #include <score_plugin_scenario_export.h>
+
+#include <vector>
+namespace Automation
+{
+class ProcessModel;
+}
 namespace Process
 {
 class ProcessModel;
@@ -38,8 +44,33 @@ protected:
 
   Process::MessageNode m_oldState, m_newState;
 
+  //! The processes that are not automations
   ossia::flat_map<Id<Process::ProcessModel>, State::MessageList> m_previousBackup;
   ossia::flat_map<Id<Process::ProcessModel>, State::MessageList> m_followingBackup;
+
+private:
+  //! What a message changes in an automation
+  struct AutomationShape
+  {
+    double min{}, max{};
+    //! The values of the curve at its two ends
+    double start{}, end{};
+
+    static AutomationShape of(const Automation::ProcessModel& autom);
+    void applyTo(Automation::ProcessModel& autom) const;
+    bool operator==(const AutomationShape&) const noexcept = default;
+  };
+  struct AutomationChange
+  {
+    Path<Automation::ProcessModel> path;
+    AutomationShape before, after;
+  };
+  void restoreAutomations(
+      const score::DocumentContext& ctx, AutomationShape AutomationChange::*shape) const;
+
+  //! Those of the addresses of the messages at the state, and at the states that
+  //! they join it to: a new range changes the value at the other end too.
+  std::vector<AutomationChange> m_automations;
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT ReplaceState : public ReplaceStateBase

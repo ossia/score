@@ -9,6 +9,14 @@
 #include <Scenario/Document/State/ItemModel/MessageItemModelAlgorithms.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 
+#include <Curve/CurveModel.hpp>
+#include <Curve/Segment/CurveSegmentModel.hpp>
+
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
+
+#include <Automation/AutomationModel.hpp>
 #include <LocalTree/ScriptableReference.hpp>
 
 #include <score/model/path/Path.hpp>
@@ -17,6 +25,10 @@
 #include <score/model/tree/TreeNodeSerialization.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/MapSerialization.hpp>
+
+#include <ossia/detail/hash_map.hpp>
+
+#include <QSignalBlocker>
 
 namespace Scenario
 {
@@ -143,28 +155,133 @@ ReplaceState::ReplaceState(
 {
 }
 
+namespace
+{
+//! The automations that a message to one of the addresses can change from a state
+std::vector<Automation::ProcessModel*>
+automationsAround(const Scenario::StateModel& state, const State::MessageList& messages)
+{
+  ossia::hash_set<State::Address> addresses;
+  addresses.reserve(messages.size());
+  for(const auto& m : messages)
+    addresses.insert(m.address.address);
+
+  std::vector<Automation::ProcessModel*> res;
+  ossia::hash_set<const void*> seen{&state};
+  std::vector<const Scenario::StateModel*> states{&state};
+  while(!states.empty())
+  {
+    const auto& current = *states.back();
+    states.pop_back();
+    for(const auto* processes : {&current.previousProcesses(), &current.followingProcesses()})
+    {
+      for(const ProcessStateWrapper& wrapper : *processes)
+      {
+        auto autom = qobject_cast<Automation::ProcessModel*>(&wrapper.process().process());
+        if(!autom || !addresses.contains(autom->address().address)
+           || !seen.insert(autom).second)
+          continue;
+        res.push_back(autom);
+
+        const auto& itv = *safe_cast<Scenario::IntervalModel*>(autom->parent());
+        const auto& scenar = *dynamic_cast<Scenario::ScenarioInterface*>(itv.parent());
+        for(const auto* other : {&startState(itv, scenar), &endState(itv, scenar)})
+          if(seen.insert(other).second)
+            states.push_back(other);
+      }
+    }
+  }
+  return res;
+}
+
+void updateStatesOf(const Process::ProcessModel& proc)
+{
+  const auto& itv = *safe_cast<Scenario::IntervalModel*>(proc.parent());
+  const auto& scenar = *dynamic_cast<Scenario::ScenarioInterface*>(itv.parent());
+  auto& start = startState(itv, scenar);
+  auto& end = endState(itv, scenar);
+  updateModelWithMessageList(
+      start.messages(), proc.startStateData()->messages(), proc.id(),
+      ProcessPosition::Following);
+  updateModelWithMessageList(
+      end.messages(), proc.endStateData()->messages(), proc.id(),
+      ProcessPosition::Previous);
+  start.sig_statesUpdated();
+  end.sig_statesUpdated();
+}
+}
+
+ReplaceStateBase::AutomationShape
+ReplaceStateBase::AutomationShape::of(const Automation::ProcessModel& autom)
+{
+  AutomationShape s{.min = autom.min(), .max = autom.max()};
+  if(const auto& segments = autom.curve().sortedSegments(); !segments.empty())
+  {
+    s.start = segments.front()->start().y();
+    s.end = segments.back()->end().y();
+  }
+  return s;
+}
+
+void ReplaceStateBase::AutomationShape::applyTo(Automation::ProcessModel& autom) const
+{
+  autom.setMin(min);
+  autom.setMax(max);
+  if(const auto& segments = autom.curve().sortedSegments(); !segments.empty())
+  {
+    auto& first = *segments.front();
+    first.setStart({first.start().x(), start});
+    auto& last = *segments.back();
+    last.setEnd({last.end().x(), end});
+    autom.curve().changed();
+  }
+}
+
+void ReplaceStateBase::restoreAutomations(
+    const score::DocumentContext& ctx, AutomationShape AutomationChange::*shape) const
+{
+  // The automations that meet at a state send each other their values, also those
+  // of a half restored one, which can make their ranges larger. Once each one was
+  // set and announced, what this changed is set again, without a signal.
+  for(const bool silent : {false, true})
+  {
+    for(const auto& change : m_automations)
+    {
+      auto& autom = change.path.find(ctx);
+      if(AutomationShape::of(autom) == change.*shape)
+        continue;
+
+      const Process::ProcessModel& proc = autom;
+      const QSignalBlocker start{silent ? proc.startStateData() : nullptr};
+      const QSignalBlocker end{silent ? proc.endStateData() : nullptr};
+      (change.*shape).applyTo(autom);
+      if(silent)
+        updateStatesOf(proc);
+    }
+  }
+}
+
 void ReplaceStateBase::undo(const score::DocumentContext& ctx) const
 {
   auto& sm = m_path.find(ctx);
-  auto& model = sm.messages();
-  model = m_oldState;
-  // TODO we should reset the model
 
   // Restore the state of the processes.
-  for(const ProcessStateWrapper& prevProc : sm.previousProcesses())
-  {
-    prevProc.process().setMessages(
-        m_previousBackup.at(prevProc.process().process().id()), m_oldState);
-  }
-  for(const ProcessStateWrapper& nextProc : sm.followingProcesses())
-  {
-    nextProc.process().setMessages(
-        m_followingBackup.at(nextProc.process().process().id()), m_oldState);
-  }
+  const auto restore = [this](const auto& processes, const auto& backup) {
+    for(const ProcessStateWrapper& proc : processes)
+      if(auto it = backup.find(proc.process().process().id()); it != backup.end())
+        proc.process().setMessages(it->second, m_oldState);
+  };
+  restore(sm.previousProcesses(), m_previousBackup);
+  restore(sm.followingProcesses(), m_followingBackup);
+  restoreAutomations(ctx, &AutomationChange::before);
+
+  // TODO we should reset the model
+  sm.messages() = m_oldState;
 }
 
 void ReplaceStateBase::redo(const score::DocumentContext& ctx) const
 {
+  restoreAutomations(ctx, &AutomationChange::after);
   auto& model = m_path.find(ctx).messages();
   model = m_newState;
 }
@@ -172,11 +289,27 @@ void ReplaceStateBase::redo(const score::DocumentContext& ctx) const
 void ReplaceStateBase::serializeImpl(DataStreamInput& d) const
 {
   d << m_path << m_oldState << m_newState << m_previousBackup << m_followingBackup;
+  d << int32_t(m_automations.size());
+  for(const auto& [path, before, after] : m_automations)
+  {
+    d << path;
+    for(const auto& s : {before, after})
+      d << s.min << s.max << s.start << s.end;
+  }
 }
 
 void ReplaceStateBase::deserializeImpl(DataStreamOutput& d)
 {
   d >> m_path >> m_oldState >> m_newState >> m_previousBackup >> m_followingBackup;
+  int32_t count{};
+  d >> count;
+  m_automations.resize(count);
+  for(auto& [path, before, after] : m_automations)
+  {
+    d >> path;
+    for(auto* s : {&before, &after})
+      d >> s->min >> s->max >> s->start >> s->end;
+  }
 }
 
 void ReplaceStateBase::updateProcessMessages(
@@ -189,7 +322,10 @@ void ReplaceStateBase::updateProcessMessages(
 
   // FIXME only difference with the one below is the lack of "newstate", this can be refactored
 
-  // TODO backup all the processes, not just the messages.
+  const auto automations = automationsAround(state, messages);
+  m_automations.reserve(automations.size());
+  for(auto* autom : automations)
+    m_automations.push_back({*autom, AutomationShape::of(*autom), {}});
 
   // For all the nodes in m_newState :
   // - if there is a new message in lst, add it as "process" node in the tree
@@ -207,7 +343,8 @@ void ReplaceStateBase::updateProcessMessages(
   for(const ProcessStateWrapper& prevProc : state.previousProcesses())
   {
     const auto& processModel = prevProc.process().process();
-    m_previousBackup.insert({processModel.id(), prevProc.process().messages()});
+    if(!qobject_cast<const Automation::ProcessModel*>(&processModel))
+      m_previousBackup.insert({processModel.id(), prevProc.process().messages()});
 
     auto lst = prevProc.process().setMessages(messages, m_oldState);
 
@@ -218,13 +355,17 @@ void ReplaceStateBase::updateProcessMessages(
   for(const ProcessStateWrapper& nextProc : state.followingProcesses())
   {
     const auto& processModel = nextProc.process().process();
-    m_followingBackup.insert({processModel.id(), nextProc.process().messages()});
+    if(!qobject_cast<const Automation::ProcessModel*>(&processModel))
+      m_followingBackup.insert({processModel.id(), nextProc.process().messages()});
 
     auto lst = nextProc.process().setMessages(messages, m_oldState);
 
     updateTreeWithMessageList(
         m_newState, lst, processModel.id(), ProcessPosition::Following);
   }
+
+  for(std::size_t i = 0; i < automations.size(); i++)
+    m_automations[i].after = AutomationShape::of(*automations[i]);
 
   // TODO one day there will also be State functions that will perform
   // some local computation.
