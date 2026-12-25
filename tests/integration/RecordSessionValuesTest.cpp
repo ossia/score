@@ -22,6 +22,8 @@
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
@@ -44,6 +46,7 @@
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <QFile>
 #include <QJsonArray>
@@ -56,17 +59,20 @@
 #include <score_test/Document.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Recording.hpp>
+#include <score_test/Scriptable.hpp>
 
 #include "../unit/FakeDeviceProtocol.hpp"
 
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QPointer>
 #include <QTimer>
 
 #include <algorithm>
 #include <atomic>
 #include <memory>
 #include <chrono>
+#include <functional>
 #include <thread>
 #include <string>
 #include <vector>
@@ -1004,10 +1010,8 @@ TEST_CASE(
     spin(300);
     const double buffer = bufferMs(exec);
 
-    // Held for less than set_tick waits for it when playback stops. Held
-    // longer, the graph goes on running after the devices are gone and reads
-    // the parameters its recorders are bound to: a limit of the document's
-    // teardown, with or without the fence
+    // Held for less than set_tick waits for it when playback stops; held
+    // longer, see the cases below
     Hold hold;
     hold.on(exec, 300);
     REQUIRE(spin_until([&] { return hold.entered->load(); }, 2000));
@@ -1031,6 +1035,173 @@ TEST_CASE(
     CHECK(closeTook < 1000.);
     CHECK(!rec.session());
     spin(1500);
+  });
+}
+
+namespace
+{
+//! Closes a playing document while its audio thread is held for `holdMs`,
+//! with a recorder bound to an address that has received values: the graph
+//! reads that parameter in the tick that is held. Returns the time the close
+//! took; the document is gone once the audio thread has let go of it.
+//! `meanwhile` runs after the close, while the thread is still held.
+double closeWhileHeld(
+    const score::GUIApplicationContext& ctx, int holdMs, bool& deferred,
+    const std::function<void(score::Document&)>& meanwhile = {})
+{
+  auto* doc = score::test::new_document(ctx);
+  REQUIRE(doc);
+  auto& scenar = score::test::base_scenario(*doc);
+  Addresses dev{ctx, *doc};
+  const auto x = dev.add("x", 0);
+  spin(100);
+  auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+  auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+  auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+  engine.execution().request_play_global(true);
+  REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+  spin(300);
+
+  Hold hold;
+  hold.on(exec, holdMs);
+  REQUIRE(spin_until([&] { return hold.entered->load(); }, 2000));
+  REQUIRE(rec.recordAddresses(
+      scenar, {TimeVal::fromMsecs(1000), 0.5}, {x},
+      Recording::AddressPlacement::Messages,
+      fileOnly(Recording::RecordOptions::Start::Now)));
+  dev.push(x, 1);
+  dev.push(x, 2);
+  spin(20);
+  REQUIRE(hold.held());
+
+  QPointer<score::Document> d = doc;
+  QElapsedTimer t;
+  t.start();
+  ctx.docManager.forceCloseDocument(ctx, *doc);
+  const double took = msSince(t);
+  deferred = bool(d);
+  if(meanwhile && d && hold.held())
+    meanwhile(*d);
+  CHECK(!rec.session());
+  CHECK(!ossia::contains(ctx.docManager.documents(), d.data()));
+
+  // The held tick goes on with the graph once released
+  REQUIRE(spin_until([&] { return hold.released->load(); }, holdMs + 2000));
+  CHECK(spin_until([&] { return !d; }, 2000));
+  spin(300);
+  return took;
+}
+}
+
+TEST_CASE(
+    "A document closed while the audio thread is held for longer than the stop "
+    "waits for it is torn down once the thread has left the tick",
+    "[recording][values][close][execution]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    for(int ms : {600, 800})
+    {
+      bool deferred{};
+      const double took = closeWhileHeld(ctx, ms, deferred);
+      INFO("held " << ms << " ms, close took " << took << " ms");
+      // Waited for: the held tick ends within the bounded wait
+      CHECK(!deferred);
+      CHECK(took < ms + 1500.);
+    }
+  });
+}
+
+TEST_CASE(
+    "A document closed while the audio thread does not come back closes at once, "
+    "and is torn down once it does",
+    "[recording][values][close][execution]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    // Another document keeps the engine running: closing the last one stops
+    // it, and a stopped engine keeps its last tick until it is reaped
+    auto* other = score::test::new_document(ctx);
+    REQUIRE(other);
+    constexpr int hold = 6000;
+    bool deferred{};
+    auto& execution = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    auto& otherExec = other->context().plugin<Execution::DocumentPlugin>();
+    bool checkedMeanwhile{};
+    const double took = closeWhileHeld(ctx, hold, deferred, [&](score::Document& closing) {
+      checkedMeanwhile = true;
+      // Gone from the application while it waits: the other one is current
+      CHECK(ctx.documents.currentDocument() == other);
+      CHECK(!ossia::contains(ctx.docManager.documents(), &closing));
+      CHECK(closing.closing());
+
+      // Nothing is played in the document that waits
+      auto& closingExec = closing.context().plugin<Execution::DocumentPlugin>();
+      auto& closingModel
+          = score::IDocument::get<Scenario::ScenarioDocumentModel>(closing);
+      execution.request_play_interval(closingModel.baseInterval(), {}, TimeVal::zero());
+      spin(100);
+      CHECK(!closingExec.isPlaying());
+      CHECK(!execution.has_execution());
+
+      // The other document plays, and stops
+      execution.request_play_global(true);
+      CHECK(spin_until([&] { return otherExec.isPlaying(); }, 2000));
+      CHECK(!closingExec.isPlaying());
+      execution.request_stop();
+      CHECK(spin_until([&] { return !otherExec.isPlaying(); }, 4000));
+    });
+    INFO("close took " << took << " ms");
+    CHECK(checkedMeanwhile);
+    CHECK(deferred);
+    // Not waiting for the thread: what waits is what parks the engine on
+    // another tick, a few buffers each time (the execution stopping, the audio
+    // engine, its rebinding to the other document), and the execution, a second
+    CHECK(took < hold - 1000.);
+    ctx.docManager.forceCloseDocument(ctx, *other);
+  });
+}
+
+TEST_CASE(
+    "A document closed while it plays stops, and sends its devices nothing",
+    "[execution][close][devices]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Addresses dev{ctx, *doc};
+    const auto x = dev.add("x", 0);
+    spin(100);
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::AddMessagesToState>(
+            score::test::end_state(*doc),
+            State::MessageList{{State::AddressAccessor{x}, 42}});
+
+    // What the device gets: the values pushed to its parameter
+    auto ends = std::make_shared<std::atomic_int>(0);
+    dev.parameter(x).add_callback([ends](const ossia::value& v) {
+      if(ossia::convert<float>(v) == 42.f)
+        ends->fetch_add(1);
+    });
+
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& execution = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    const auto play = [&] {
+      execution.request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      spin(300);
+    };
+
+    // Stopping sends the end state
+    play();
+    execution.request_stop();
+    REQUIRE(spin_until([&] { return !exec.isPlaying(); }));
+    spin(100);
+    REQUIRE(ends->load() == 1);
+
+    // Closing does not
+    play();
+    ctx.docManager.forceCloseDocument(ctx, *doc);
+    spin(300);
+    CHECK(ends->load() == 1);
   });
 }
 

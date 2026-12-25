@@ -941,6 +941,7 @@ if(TARGET score_plugin_remotecontrol AND TARGET score_plugin_fx)
     GUI
     PLUGINS score_plugin_remotecontrol score_plugin_fx score_plugin_engine
             score_plugin_scenario score_plugin_deviceexplorer score_lib_process
+            score_plugin_js
     LIBS Qt6::WebSockets)
   set_tests_properties(test_integration_remotecontrol_scriptable PROPERTIES
     LABELS "gui;network")

@@ -52,7 +52,9 @@ void ApplicationPlugin::on_documentChanged(
   disableConnections();
   QObject::disconnect(m_visible);
 
-  if(olddoc)
+  // A closing document's devices are closed with its plug-ins, once nothing
+  // else uses them: the audio thread may still be running its execution.
+  if(olddoc && !olddoc->closing())
   {
     auto& doc_plugin = olddoc->context().plugin<DeviceDocumentPlugin>();
     doc_plugin.setConnection(false);
