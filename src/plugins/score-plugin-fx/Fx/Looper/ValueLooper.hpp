@@ -942,7 +942,10 @@ inline int64_t Node::looper_run(int64_t start, int64_t length)
       break;
 
     case LoopMode::Play:
-      advance(start, length, false);
+      if(loop.empty())
+        handle_input(start, start + length, -1, false);
+      else
+        advance(start, length, false);
       break;
 
     case LoopMode::Record: {
