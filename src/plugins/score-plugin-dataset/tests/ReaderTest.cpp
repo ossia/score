@@ -13,6 +13,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -2419,6 +2421,92 @@ TEST_CASE("Integers float32 does not hold are kept exactly", "[dataset][table][e
       CHECK(*full->exact(0, row) == ids[row]);
       CHECK(*chunk.exact(0, row) == ids[row]);
     }
+  }
+  SECTION("CSV past 2^53, read whole and streamed: the integers as written")
+  {
+    // A double makes both 9007199254740992
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString path = dir.filePath("ids.csv");
+    {
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write("t,id\n0,9007199254740992\n1,9007199254740993\n2,-9007199254740993\n");
+    }
+    const int64_t ids[]{9007199254740992, 9007199254740993, -9007199254740993};
+    Recipe r;
+    r.format = QStringLiteral("csv");
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    CSVReader reader;
+    Progress p;
+    QString err;
+    auto full = reader.read(path, r, p, err);
+    INFO(err.toStdString());
+    REQUIRE(full);
+    REQUIRE(full->columns[0].exact >= 0);
+    auto s = reader.openStream(path, r, p, err);
+    REQUIRE(s);
+    Table chunk;
+    REQUIRE(s->source->read(0, 3, chunk, err));
+    REQUIRE(chunk.columns[0].exact >= 0);
+    for(int row = 0; row < 3; row++)
+    {
+      INFO("row " << row);
+      CHECK(*full->exact(0, row) == ids[row]);
+      CHECK(*chunk.exact(0, row) == ids[row]);
+      CHECK(detail::cellText(*full, 0, row) == std::to_string(ids[row]));
+    }
+  }
+  SECTION("CSV at the ends of int64, read whole and streamed")
+  {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString path = dir.filePath("ends.csv");
+    {
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(
+          "t,max,min\n0,9223372036854775807,-9223372036854775808\n1,9007199254740993,1\n");
+    }
+    Recipe r;
+    r.format = QStringLiteral("csv");
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    CSVReader reader;
+    Progress p;
+    QString err;
+    auto full = reader.read(path, r, p, err);
+    INFO(err.toStdString());
+    REQUIRE(full);
+    auto s = reader.openStream(path, r, p, err);
+    REQUIRE(s);
+    Table chunk;
+    REQUIRE(s->source->read(0, 2, chunk, err));
+
+    // INT64_MAX: exact, whole and streamed
+    const int64_t maxes[]{INT64_MAX, 9007199254740993};
+    REQUIRE(full->columns[0].exact >= 0);
+    REQUIRE(chunk.columns[0].exact >= 0);
+    for(int row = 0; row < 2; row++)
+    {
+      INFO("row " << row);
+      CHECK(*full->exact(0, row) == maxes[row]);
+      CHECK(*chunk.exact(0, row) == maxes[row]);
+    }
+    CHECK(detail::cellText(*full, 0, 0) == "9223372036854775807");
+
+    // INT64_MIN, the mark of a missing integer: a number, not a missing cell
+    for(const Table* t : std::array<const Table*, 2>{full.get(), &chunk})
+    {
+      CHECK(!t->exact(1, 0));
+      const ossia::value v = t->value(1, 0);
+      REQUIRE(v.valid());
+      const float* f = v.target<float>();
+      REQUIRE(f);
+      CHECK(*f == -9.223372036854775808e18f);
+    }
+    CHECK(!detail::cellText(*full, 1, 0).empty());
   }
   SECTION("Rows reordered, kept with their exact values")
   {

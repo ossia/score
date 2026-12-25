@@ -36,10 +36,12 @@ bool isBlank(const std::vector<std::string_view>& fields) noexcept
 }
 
 //! A number, also with a decimal comma when the delimiter is not a comma.
+//! @p exact: an integer as the file spells it, set when @p hasExact is.
 bool parseCellNumber(
-    std::string_view f, char delim, double& v, bool& integral, std::string& tmp) noexcept
+    std::string_view f, char delim, double& v, bool& integral, int64_t& exact,
+    bool& hasExact, std::string& tmp) noexcept
 {
-  if(parseNumber(f, v, integral))
+  if(parseNumber(f, v, integral, exact, hasExact))
     return true;
   if(delim == ',' || f.size() > 64)
     return false;
@@ -49,7 +51,15 @@ bool parseCellNumber(
     return false;
   tmp.assign(f);
   tmp[comma] = '.';
-  return parseNumber(tmp, v, integral);
+  return parseNumber(tmp, v, integral, exact, hasExact);
+}
+
+bool parseCellNumber(
+    std::string_view f, char delim, double& v, bool& integral, std::string& tmp) noexcept
+{
+  int64_t exact{};
+  bool hasExact{};
+  return parseCellNumber(f, delim, v, integral, exact, hasExact, tmp);
 }
 
 //! A time, also with a decimal comma when the delimiter is not a comma, as
@@ -811,10 +821,15 @@ TablePtr CSVReader::readData(
       }
       double v{};
       bool integral{};
-      if(parseCellNumber(fields[c], l.delimiter, v, integral, tmp))
-        b.number(k, v, integral);
-      else
+      int64_t exact{};
+      bool hasExact{};
+      if(!parseCellNumber(fields[c], l.delimiter, v, integral, exact, hasExact, tmp))
         b.text(k, fields[c]);
+      else if(hasExact && exact != missingInteger)
+        b.integer(k, exact);
+      else
+        // INT64_MIN marks a missing exact integer: that one is a number
+        b.number(k, v, integral && !hasExact);
     }
     b.endRow();
   }
@@ -950,14 +965,17 @@ private:
           continue;
         double v{};
         bool integral{};
-        const bool num = parseCellNumber(fields[c], delimiter, v, integral, tmp);
+        int64_t exact{};
+        bool hasExact{};
+        const bool num
+            = parseCellNumber(fields[c], delimiter, v, integral, exact, hasExact, tmp);
         if(info.storage == Storage::Numeric)
         {
           if(num)
           {
             out.numericBlocks[info.offset].mut()[r] = float(v);
             if(info.exact >= 0 && ossia::safe_isfinite(v))
-              out.exactBlocks[info.exact].mut()[r] = int64_t(v);
+              out.exactBlocks[info.exact].mut()[r] = hasExact ? exact : int64_t(v);
           }
         }
         else
@@ -1052,7 +1070,8 @@ StreamPtr CSVReader::openStream(
     // What the cells of each column were, as TableBuilder decides its tier
     struct Kind
     {
-      bool text{}, number{}, integral{true};
+      //! exact: every number an integer an int64 holds, INT64_MIN aside
+      bool text{}, number{}, integral{true}, exact{true};
       double maxAbs{};
     };
     std::vector<Kind> kinds(cols.size());
@@ -1168,13 +1187,16 @@ StreamPtr CSVReader::openStream(
         }
         double v{};
         bool integral{};
+        int64_t exact{};
+        bool hasExact{};
         auto& kd = kinds[k];
-        if(parseCellNumber(fields[c], l.delimiter, v, integral, tmp))
+        if(parseCellNumber(fields[c], l.delimiter, v, integral, exact, hasExact, tmp))
         {
           kd.number = true;
           if(ossia::safe_isfinite(v))
           {
             kd.integral = kd.integral && integral;
+            kd.exact = kd.exact && hasExact && exact != missingInteger;
             kd.maxAbs = std::max(kd.maxAbs, std::abs(v));
           }
           else if(!ossia::safe_isnan(v))
@@ -1229,8 +1251,10 @@ StreamPtr CSVReader::openStream(
         constexpr double int_max = std::numeric_limits<int32_t>::max();
         info.storage = Storage::Numeric;
         info.width = 1;
-        // Past int64 they are not whole numbers to TableBuilder either
-        const bool whole = kd.number && kd.integral && kd.maxAbs < 9.2e18;
+        // Past int64 they are not whole numbers to TableBuilder either; up to
+        // INT64_MAX when all of them were read as integers
+        const bool whole
+            = kd.number && kd.integral && (kd.exact || kd.maxAbs < 9.2e18);
         info.type = (whole && kd.maxAbs <= int_max) ? ossia::val_type::INT
                                                     : ossia::val_type::FLOAT;
         // Whole numbers float32 does not all hold: kept exactly as well, as

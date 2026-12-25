@@ -236,6 +236,12 @@ std::optional<int64_t> parseTime(std::string_view s, TimeFormat f) noexcept;
 //! @p integral: no fraction, exponent, nan or inf.
 SCORE_PLUGIN_DATASET_EXPORT
 bool parseNumber(std::string_view s, double& out, bool& integral) noexcept;
+//! The same; an integer an int64 holds also in @p exact, which a double may
+//! not (past 2^53). @p exact is set when the function returns true and
+//! @p hasExact is.
+SCORE_PLUGIN_DATASET_EXPORT
+bool parseNumber(
+    std::string_view s, double& out, bool& integral, int64_t& exact, bool& hasExact) noexcept;
 
 //! Cells that mean "no value": empty, NA, N/A, null, None.
 SCORE_PLUGIN_DATASET_EXPORT

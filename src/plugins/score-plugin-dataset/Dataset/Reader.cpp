@@ -594,6 +594,15 @@ std::optional<int64_t> parseCompactDate(std::string_view str) noexcept
 
 bool parseNumber(std::string_view s, double& out, bool& integral) noexcept
 {
+  int64_t exact{};
+  bool hasExact{};
+  return parseNumber(s, out, integral, exact, hasExact);
+}
+
+bool parseNumber(
+    std::string_view s, double& out, bool& integral, int64_t& exact, bool& hasExact) noexcept
+{
+  hasExact = false;
   s = trim(s);
   if(!s.empty() && s.front() == '+')
     s.remove_prefix(1);
@@ -614,6 +623,8 @@ bool parseNumber(std::string_view s, double& out, bool& integral) noexcept
     if(ec == std::errc{} && p == e)
     {
       out = double(i);
+      exact = i;
+      hasExact = true;
       return true;
     }
   }
