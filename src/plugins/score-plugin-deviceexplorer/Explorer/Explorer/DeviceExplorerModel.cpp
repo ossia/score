@@ -38,6 +38,7 @@
 #include <score/serialization/MimeVisitor.hpp>
 #include <score/widgets/MessageBox.hpp>
 
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/ssize.hpp>
 #include <ossia/network/base/node_attributes.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
@@ -726,17 +727,21 @@ SelectedNodes
 DeviceExplorerModel::uniqueSelectedNodes(const QModelIndexList& indexes) const
 {
   SelectedNodes nodes;
-  ossia::transform(
-      indexes, std::back_inserter(nodes.parents),
-      [&](const QModelIndex& idx) { return &nodeFromModelIndex(idx); });
+  nodes.selection.reserve(indexes.size());
+  ossia::hash_set<const Device::Node*> seen;
+  seen.reserve(indexes.size());
+  for(const auto& idx : indexes)
+  {
+    auto* node = &nodeFromModelIndex(idx);
+    if(node != &m_rootNode && seen.insert(node).second)
+      nodes.selection.push_back(node);
+  }
 
-  ossia::remove_erase(nodes.parents, &m_rootNode);
-
-  nodes.messages.reserve(nodes.messages.size() + nodes.parents.size());
-  if(nodes.parents.size() > 1)
+  if(nodes.selection.size() > 1)
   {
     // Filter messages
-    for(auto node : nodes.parents)
+    nodes.messages.reserve(nodes.selection.size());
+    for(auto node : nodes.selection)
     {
       if(node->is<Device::AddressSettings>())
       {
@@ -749,20 +754,50 @@ DeviceExplorerModel::uniqueSelectedNodes(const QModelIndexList& indexes) const
     }
 
     // Filter parents
-    nodes.parents = filterUniqueParents(nodes.parents);
+    nodes.parents = filterUniqueParents(nodes.selection);
   }
-  else if(nodes.parents.size() == 1)
+  else if(nodes.selection.size() == 1)
   {
-    Device::Node* node = nodes.parents[0];
+    Device::Node* node = nodes.selection[0];
     if(node->is<Device::AddressSettings>() && node->childCount() == 0)
     {
       // If a single node is selected we copy it even if it is "get"
-      nodes.messages = std::move(nodes.parents);
+      nodes.messages = nodes.selection;
+    }
+    else
+    {
+      nodes.parents = nodes.selection;
     }
   }
 
   return nodes;
 }
+
+//! The messages of a selection: what is selected itself, and the parameters
+//! below, each once
+static State::MessageList messagesOf(const SelectedNodes& nodes)
+{
+  State::MessageList messages;
+  messages.reserve(nodes.selection.size());
+
+  auto message = nodes.messages.begin();
+  auto parent = nodes.parents.begin();
+  for(const auto* node : nodes.selection)
+  {
+    if(message != nodes.messages.end() && *message == node)
+    {
+      messages.push_back(Device::message(*node));
+      ++message;
+    }
+    if(parent != nodes.parents.end() && *parent == node)
+    {
+      Device::parametersList(*node, messages);
+      ++parent;
+    }
+  }
+  return messages;
+}
+
 // method called when a drag is initiated
 QMimeData* DeviceExplorerModel::mimeData(const QModelIndexList& indexes) const
 {
@@ -787,17 +822,7 @@ QMimeData* DeviceExplorerModel::mimeData(const QModelIndexList& indexes) const
   m_devicePlugin.updateProxy.refreshRemoteValues(uniqueNodes.parents);
 
   // The "MessagesList" part.
-  State::MessageList messages;
-  messages.reserve(uniqueNodes.parents.size() + uniqueNodes.messages.size());
-  for(const auto& node : uniqueNodes.parents)
-  {
-    Device::parametersList(*node, messages);
-  }
-
-  for(const auto& node : uniqueNodes.messages)
-  {
-    messages.push_back(Device::message(*node));
-  }
+  const State::MessageList messages = messagesOf(uniqueNodes);
 
   if(!messages.empty())
   {
@@ -806,13 +831,11 @@ QMimeData* DeviceExplorerModel::mimeData(const QModelIndexList& indexes) const
   }
 
   // The "Nodes" part. Deserialize with FreeNodeList to get the addresses.
+  // A node comes with its children: one below another selected one is there.
   {
     Mime<Device::NodeList>::Serializer s{*mimeData};
-    Device::NodeList vec;
-    vec.reserve(uniqueNodes.parents.size() + uniqueNodes.messages.size());
-    vec.insert(vec.end(), uniqueNodes.parents.begin(), uniqueNodes.parents.end());
-    vec.insert(vec.end(), uniqueNodes.messages.begin(), uniqueNodes.messages.end());
-    s.serialize(vec);
+    s.serialize(
+        uniqueNodes.parents.empty() ? uniqueNodes.messages : uniqueNodes.parents);
   }
 
   if(messages.empty() && uniqueNodes.parents.empty() && uniqueNodes.messages.empty())
@@ -1124,19 +1147,7 @@ State::MessageList getSelectionSnapshot(DeviceExplorerModel& model)
   // Recursive refresh
   model.deviceModel().updateProxy.refreshRemoteValues(uniqueNodes.parents);
 
-  // Conversion
-  State::MessageList messages;
-  messages.reserve(uniqueNodes.parents.size() + uniqueNodes.messages.size());
-  for(const auto& node : uniqueNodes.parents)
-  {
-    Device::parametersList(*node, messages);
-  }
-  for(const auto& node : uniqueNodes.messages)
-  {
-    messages.push_back(Device::message(*node));
-  }
-
-  return messages;
+  return messagesOf(uniqueNodes);
 }
 
 DeviceExplorerModel* try_deviceExplorerFromObject(const QObject& obj)
