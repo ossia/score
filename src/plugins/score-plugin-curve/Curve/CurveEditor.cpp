@@ -194,7 +194,7 @@ bool CurveEditor::remove(
   {
     if(auto point = qobject_cast<const PointModel*>(elt.data()))
     {
-      if(point->previous() && point->following())
+      if(point->parent() == cm && point->previous() && point->following())
       {
         segmentsToDelete.insert(point->previous()->val());
         segmentsToDelete.insert(point->following()->val());
