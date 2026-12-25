@@ -790,3 +790,56 @@ TEST_CASE("Fit shows all the nodes of a slot wider than the view", "[integration
     CHECK(nodal->zoom() == Approx(fit).epsilon(0.03));
   });
 }
+
+TEST_CASE("Zooming out after a fit never zooms in", "[integration][nodal][gui]")
+{
+  const bool slot = GENERATE(true, false);
+  CAPTURE(slot);
+  score::test::run_in_gui_app([slot](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto a = dropEffect(*doc, itv, effect_key);
+    if(!a)
+      SKIP("avnd Counter not built");
+    auto b = dropEffect(*doc, itv, effect_key);
+    REQUIRE(b);
+    b->setPosition(a->position() + QPointF{20000., 0.});
+    if(!slot)
+    {
+      auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+          *doc);
+      REQUIRE(pr);
+      pr->setDisplayedInterval(&itv);
+      pr->setNodalMode(true);
+    }
+    run_events_for(200);
+    auto nodal = nodalViewOf(*doc, *a);
+    REQUIRE(nodal);
+
+    nodal->recenter();
+    const double fit = nodal->zoom();
+    REQUIRE(fit < std::pow(1.2, -10.));
+    REQUIRE(fit > 0.02);
+    nodal->zoomMinus();
+    CHECK(nodal->zoom() == Approx(fit / 1.2));
+
+    if(!slot)
+    {
+      nodal->recenter();
+      REQUIRE(nodal->zoom() == Approx(fit));
+      QGraphicsSceneWheelEvent wheel{QEvent::GraphicsSceneWheel};
+      wheel.setPos(nodal->boundingRect().center());
+      wheel.setDelta(-120);
+      nodal->scene()->sendEvent(nodal, &wheel);
+      CHECK(nodal->zoom() == Approx(fit / 1.2));
+    }
+
+    // One limit, that of the fit too
+    for(int i = 0; i < 40; i++)
+      nodal->zoomMinus();
+    CHECK(nodal->zoom() == Approx(0.01));
+    nodal->zoomPlus();
+    CHECK(nodal->zoom() == Approx(0.012));
+  });
+}
