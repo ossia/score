@@ -150,3 +150,30 @@ TEST_CASE(
     }
   });
 }
+
+TEST_CASE(
+    "Changing the start offset of a piano roll does not place its notes again",
+    "[scenario][fullview][offset][midi]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& box = score::test::base_interval(*doc);
+    const auto& roll = addPianoRoll(*doc, box, 5000);
+    settle();
+    auto* view = layerOf(shownBox(*doc, box), roll).mainView();
+    const auto notes = notesOf(*view);
+    REQUIRE(notes.size() == 5000);
+
+    // As one that the mouse holds
+    const QPointF held = notes[10]->pos() + QPointF{3., 4.};
+    notes[10]->setPos(held);
+    QElapsedTimer t;
+    t.start();
+    for(int i = 1; i <= 100; i++)
+      const_cast<Process::ProcessModel&>(roll).setStartOffset(TimeVal::fromMsecs(10 * i));
+    UNSCOPED_INFO("100 offsets with 5000 notes: " << t.nsecsElapsed() / 1e6 << " ms");
+    CHECK(view->pos().x() < 0.);
+    CHECK(notes[10]->pos() == held);
+  });
+}
