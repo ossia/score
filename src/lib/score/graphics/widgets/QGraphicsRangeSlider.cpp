@@ -26,6 +26,7 @@ QGraphicsRangeSlider::QGraphicsRangeSlider(QGraphicsItem* parent)
 
 QGraphicsRangeSlider::~QGraphicsRangeSlider()
 {
+  closeTypeInBox(m_typeIn);
   if(moving)
     sliderReleased();
 }
@@ -138,6 +139,7 @@ void QGraphicsRangeSlider::mousePressEvent(QGraphicsSceneMouseEvent* event)
 
 void QGraphicsRangeSlider::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 {
+  const auto previous = value();
   switch(handle)
   {
     case START: {
@@ -166,10 +168,13 @@ void QGraphicsRangeSlider::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
     case NONE:
       break;
   }
+  event->accept();
+  if(value() == previous)
+    return;
+
   updateRect();
   sliderMoved();
   update();
-  event->accept();
 }
 
 void QGraphicsRangeSlider::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
@@ -197,7 +202,7 @@ void QGraphicsRangeSlider::showTypeIn(QPointF scenePos)
     return;
 
   const auto v = value();
-  showTypeInBox(
+  m_typeIn = showTypeInBox(
       *sc, scenePos,
       {TypeInField{QStringLiteral("min"), m_min, m_max, v[0]},
        TypeInField{QStringLiteral("max"), m_min, m_max, v[1]}},
@@ -215,8 +220,10 @@ void QGraphicsRangeSlider::showTypeIn(QPointF scenePos)
       m_start = std::min(m_start, m_end);
     }
     updateRect();
+    const QPointer self{this};
     sliderMoved();
-    update();
+    if(self)
+      update();
   }, [this] { sliderReleased(); });
 }
 

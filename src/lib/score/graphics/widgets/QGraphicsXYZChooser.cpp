@@ -24,6 +24,7 @@ QGraphicsXYZChooser::QGraphicsXYZChooser(QGraphicsItem* parent)
 
 QGraphicsXYZChooser::~QGraphicsXYZChooser()
 {
+  closeTypeInBox(m_typeIn);
   if(m_grab)
     sliderReleased();
 }
@@ -177,7 +178,7 @@ void QGraphicsXYZChooser::showTypeIn(QPointF scenePos)
   if(!sc)
     return;
 
-  showTypeInBox(
+  m_typeIn = showTypeInBox(
       *sc, scenePos,
       {TypeInField{QStringLiteral("x"), m_min[0], m_max[0], m_value[0]},
        TypeInField{QStringLiteral("y"), m_min[1], m_max[1], m_value[1]},
@@ -185,8 +186,10 @@ void QGraphicsXYZChooser::showTypeIn(QPointF scenePos)
       [this](int i, double v) {
     m_value[i] = v;
     rescale();
+    const QPointer self{this};
     sliderMoved();
-    update();
+    if(self)
+      update();
   }, [this] { sliderReleased(); });
 }
 

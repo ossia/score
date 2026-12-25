@@ -51,4 +51,9 @@ SCORE_LIB_BASE_EXPORT
 QGraphicsProxyWidget* showTypeInBox(
     QGraphicsScene& scene, QPointF scenePos, const std::vector<TypeInField>& fields,
     std::function<void(int, double)> onChanged, std::function<void()> onFinished);
+
+//! For the destructor of the control that raised the box: what was typed is
+//! released, then the box goes and calls nothing anymore. Does nothing if it is
+//! already closed.
+SCORE_LIB_BASE_EXPORT void closeTypeInBox(QGraphicsProxyWidget* box);
 }

@@ -4,10 +4,23 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <cmath>
+
 namespace score
 {
 struct DefaultControlImpl
 {
+  //! Beyond what mapping a value to its range and back rounds
+  static bool differs(double a, double b) noexcept { return std::abs(a - b) > 1e-12; }
+
+  //! Whether the control was elsewhere
+  static bool setToInit(auto& self) noexcept
+  {
+    const auto before = self.m_value;
+    self.m_value = self.unmap(self.init);
+    return differs(before, self.m_value);
+  }
+
   static void editWidgetInContextMenu(
       auto& self, QGraphicsScene* scene, QGraphicsItem* obj, double v)
   {

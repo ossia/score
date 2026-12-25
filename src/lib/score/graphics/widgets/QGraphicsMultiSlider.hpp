@@ -1,4 +1,5 @@
 #pragma once
+#include <score/graphics/TypeInWidget.hpp>
 #include <score/graphics/widgets/Constants.hpp>
 
 #include <ossia-qt/value_metatypes.hpp>
@@ -36,6 +37,7 @@ public:
   RightClickImpl* impl{};
 
   QGraphicsMultiSlider(QGraphicsItem* parent);
+  ~QGraphicsMultiSlider();
 
   void setPoint(const QPointF& r);
   void setValue(ossia::value v);
@@ -55,6 +57,8 @@ private:
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
   bool sceneEvent(QEvent* event) override;
+  void showTypeIn(QPointF scenePos);
+  QPointer<QGraphicsProxyWidget> m_typeIn;
   QRectF boundingRect() const override;
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       override;

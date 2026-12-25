@@ -51,6 +51,17 @@ inline void mouseClick(
   QApplication::processEvents();
 }
 
+//! The whole gesture: a click, then the second press Qt reports as a double-click.
+inline void mouseDoubleClick(
+    QWidget& widget, QPoint pos, Qt::MouseButton button = Qt::LeftButton,
+    Qt::KeyboardModifiers mods = Qt::NoModifier)
+{
+  mouseClick(widget, pos, button, mods);
+  mouseEvent(widget, QEvent::MouseButtonDblClick, pos, button, button, mods);
+  mouseEvent(widget, QEvent::MouseButtonRelease, pos, button, Qt::NoButton, mods);
+  QApplication::processEvents();
+}
+
 /**
  * @brief Shows \p w and waits for it to become the active window.
  *

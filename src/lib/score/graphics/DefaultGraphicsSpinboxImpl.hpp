@@ -94,11 +94,19 @@ struct DefaultGraphicsSpinboxImpl
   }
 
   template <typename T>
+  static bool draggedElsewhere(const T& self) noexcept
+  {
+    return DefaultControlImpl::differs(
+        self.m_value, (InfiniteScroller::origValue - self.min) / (self.max - self.min));
+  }
+
+  template <typename T>
   static void mouseMoveEvent(T& self, QGraphicsSceneMouseEvent* event)
   {
     if((event->buttons() & Qt::LeftButton) && self.m_grab)
     {
-      if(const auto v = mapValue(self, event); v != self.m_value)
+      if(const auto v = mapValue(self, event);
+         DefaultControlImpl::differs(v, self.m_value))
       {
         self.m_value = v;
         if(!self.m_noValueChangeOnMove)
@@ -114,18 +122,21 @@ struct DefaultGraphicsSpinboxImpl
   {
     if(self.m_grab)
     {
-      if(const auto v = mapValue(self, event); v != self.m_value)
+      if(const auto v = mapValue(self, event);
+         DefaultControlImpl::differs(v, self.m_value))
       {
         self.m_value = v;
+        if(!self.m_noValueChangeOnMove)
+          self.sliderMoved();
         self.update();
       }
       InfiniteScroller::stop(self, event);
-    }
 
-    if(self.m_noValueChangeOnMove)
-      self.sliderMoved();
-    self.m_grab = false;
-    self.sliderReleased();
+      if(self.m_noValueChangeOnMove && draggedElsewhere(self))
+        self.sliderMoved();
+      self.m_grab = false;
+      self.sliderReleased();
+    }
 
     if(event->button() == Qt::RightButton)
     {
@@ -146,7 +157,7 @@ struct DefaultGraphicsSpinboxImpl
 
     self.m_grab = false;
     InfiniteScroller::abort(self);
-    if(self.m_noValueChangeOnMove)
+    if(self.m_noValueChangeOnMove && draggedElsewhere(self))
       self.sliderMoved();
     self.sliderReleased();
   }
@@ -181,10 +192,11 @@ struct DefaultGraphicsSpinboxImpl
       });
 
       QObject::connect(
-          w, &SpinboxWithEnter::editingFinished, &self, [obj, con, self_p]() mutable {
+          w, &SpinboxWithEnter::editingFinished, &self,
+          [obj, con, self_p, initial = self.m_value]() mutable {
         if(obj != nullptr)
         {
-          if(self_p->m_noValueChangeOnMove)
+          if(self_p->m_noValueChangeOnMove && self_p->m_value != initial)
             self_p->sliderMoved();
           self_p->sliderReleased();
           QObject::disconnect(con);
@@ -237,10 +249,10 @@ struct DefaultGraphicsSpinboxImpl
 
       QObject::connect(
           w, &DoubleSpinboxWithEnter::editingFinished, &self,
-          [obj, con, self_p]() mutable {
+          [obj, con, self_p, initial = self.m_value]() mutable {
         if(obj != nullptr)
         {
-          if(self_p->m_noValueChangeOnMove)
+          if(self_p->m_noValueChangeOnMove && self_p->m_value != initial)
             self_p->sliderMoved();
           self_p->sliderReleased();
           QObject::disconnect(con);
@@ -262,7 +274,9 @@ struct DefaultGraphicsSpinboxImpl
   template <typename T>
   static void mouseDoubleClickEvent(T& self, QGraphicsSceneMouseEvent* event)
   {
-    self.m_value = self.unmap(self.init);
+    event->accept();
+    if(!DefaultControlImpl::setToInit(self))
+      return;
 
     self.m_grab = true;
     self.sliderMoved();
@@ -270,8 +284,6 @@ struct DefaultGraphicsSpinboxImpl
     self.m_grab = false;
 
     self.update();
-
-    event->accept();
   }
 };
 }

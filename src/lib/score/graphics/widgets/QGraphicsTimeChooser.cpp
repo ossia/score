@@ -366,6 +366,7 @@ void QGraphicsTimeChooser::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
     if(v != m_value)
     {
       m_value = v;
+      sliderMoved();
       update();
     }
     InfiniteScroller::stop(*this, event);
@@ -419,6 +420,8 @@ void QGraphicsTimeChooser::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event
     return;
   }
 
+  event->accept();
+  const double before = m_value;
   if(m_sync)
   {
     m_value = default_sync_index / double(division_count - 1);
@@ -426,6 +429,8 @@ void QGraphicsTimeChooser::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event
   }
   else
     m_value = unmap(init);
+  if(!DefaultControlImpl::differs(before, m_value))
+    return;
 
   m_grab = true;
   sliderMoved();
@@ -433,6 +438,5 @@ void QGraphicsTimeChooser::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event
   m_grab = false;
 
   update();
-  event->accept();
 }
 }

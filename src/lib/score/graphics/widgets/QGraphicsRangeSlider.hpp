@@ -1,4 +1,5 @@
 #pragma once
+#include <score/graphics/TypeInWidget.hpp>
 #include <score/graphics/widgets/Constants.hpp>
 
 #include <ossia/network/value/value.hpp>
@@ -55,6 +56,7 @@ private:
   //! Right-click: two boxes to type the two bounds into, the way a right-click
   //! puts one box on a plain slider. See QGraphicsXYChooser.
   void showTypeIn(QPointF scenePos);
+  QPointer<QGraphicsProxyWidget> m_typeIn;
 
   [[nodiscard]] double to01(double v) const noexcept;
   [[nodiscard]] double from01(double v) const noexcept;

@@ -162,12 +162,13 @@ struct DefaultGraphicsSliderImpl
           self.m_value = std::clamp(
               double(self.m_value + ((curPos - self.m_value) * ratio)), 0., 1.);
         }
+        self.sliderMoved();
         self.update();
       }
-    }
 
-    self.m_grab = false;
-    self.sliderReleased();
+      self.m_grab = false;
+      self.sliderReleased();
+    }
 
     if(event->button() == Qt::RightButton)
     {
@@ -256,7 +257,9 @@ struct DefaultGraphicsSliderImpl
   template <typename T>
   static void mouseDoubleClickEvent(T& self, QGraphicsSceneMouseEvent* event)
   {
-    self.m_value = self.unmap(self.init);
+    event->accept();
+    if(!DefaultControlImpl::setToInit(self))
+      return;
 
     self.m_grab = true;
     self.sliderMoved();
@@ -264,8 +267,6 @@ struct DefaultGraphicsSliderImpl
     self.m_grab = false;
 
     self.update();
-
-    event->accept();
   }
 };
 

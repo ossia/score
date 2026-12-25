@@ -1,4 +1,5 @@
 #pragma once
+#include <score/graphics/TypeInWidget.hpp>
 #include <score/graphics/widgets/Constants.hpp>
 #include <score/graphics/widgets/QGraphicsSpinbox.hpp>
 
@@ -47,6 +48,7 @@ private:
   //! Right-click: three boxes to type x, y and z into, the way a right-click
   //! puts one box on a slider. See QGraphicsXYChooser.
   void showTypeIn(QPointF scenePos);
+  QPointer<QGraphicsProxyWidget> m_typeIn;
 
   //! Drag position -> the normalized components it drives. `link`: a drag on
   //! the z strip carries x and y with it.

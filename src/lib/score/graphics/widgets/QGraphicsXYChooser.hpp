@@ -1,4 +1,5 @@
 #pragma once
+#include <score/graphics/TypeInWidget.hpp>
 #include <score/graphics/widgets/Constants.hpp>
 
 #include <ossia-qt/value_metatypes.hpp>
@@ -44,6 +45,7 @@ private:
   //! one box on a slider. A pad on its own can be dragged but never typed,
   //! pasted, or read off precisely.
   void showTypeIn(QPointF scenePos);
+  QPointer<QGraphicsProxyWidget> m_typeIn;
 
   ossia::vec2f scaledValue(float x, float y) const noexcept;
   void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
