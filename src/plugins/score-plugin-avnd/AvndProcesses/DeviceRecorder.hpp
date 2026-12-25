@@ -640,6 +640,18 @@ struct DeviceRecorder : PatternObject
       }
     }
 
+    // The rows a tick fills, made here and not on a tick: as many as the
+    // queue holds, each with room for a value per column
+    if(inputs.mode.value == mode_type::Record)
+    {
+      const std::size_t n = m_rec_nodes.size();
+      m_rows.reserve(max_pending_commands);
+      while(m_rows.size() < std::size_t(max_pending_commands))
+        m_rows.emplace_back().reserve(n);
+      for(auto& r : m_rows)
+        r.reserve(n);
+    }
+
     // The file played is read again when it is another one, or read another
     // way: what plays until then is of the previous configuration.
     const bool playing
@@ -714,11 +726,21 @@ struct DeviceRecorder : PatternObject
       return;
     }
 
+    // A row made by configure() or written by the pool: none is made here.
+    // Without one, the pool is that many rows behind: this one is dropped.
     command c{.kind = command::Write, .time_ns = time_ns};
     if(m_spare_row.capacity() > 0)
       c.values = std::move(m_spare_row);
+    else if(!m_rows.empty())
+    {
+      c.values = std::move(m_rows.back());
+      m_rows.pop_back();
+    }
     else if(!m_files->free_rows.try_dequeue(c.values))
-      c.values.reserve(m_rec_nodes.size());
+    {
+      m_dropped_rows++;
+      return;
+    }
 
     c.values.resize(m_rec_nodes.size());
     for(std::size_t i = 0; i < m_rec_nodes.size(); i++)
@@ -863,6 +885,8 @@ struct DeviceRecorder : PatternObject
   std::vector<ossia::net::node_base*> m_rec_nodes;
   //! A row that found no room in the queue, filled again next time
   std::vector<ossia::value> m_spare_row;
+  //! Rows made by configure(), for the ticks to fill
+  std::vector<std::vector<ossia::value>> m_rows;
   //! Rows not recorded as the queue was full
   int64_t m_dropped_rows{};
 
