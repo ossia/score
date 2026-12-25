@@ -2464,6 +2464,32 @@ protected:
 };
 }
 
+// The rows a file says it has are its own claim: 8 billion for 400 rows
+// reserve no more than the budget allows, and index the 400.
+TEST_CASE("Dataset stream: a file that says it has billions of rows reserves within the budget", "[dataset][stream][limits]")
+{
+  struct Budget
+  {
+    Budget() { detail::setMemoryBudget(int64_t(4) << 20); }
+    ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+  } budgetScope;
+  auto src = std::make_shared<ChangingSource>();
+  Progress p;
+  QString error;
+  StreamPtr s;
+  std::size_t largest{};
+  {
+    alloc_counter::scope count;
+    s = BlockRowSource::index(src, 4, -1, 8'000'000'000, RowOrder::Sorted, p, error);
+    largest = count.largestAllocation();
+  }
+  INFO(error.toStdString());
+  REQUIRE(s);
+  CHECK(s->schema.rows == 400);
+  CHECK(std::ssize(s->schema.time) == 400);
+  CHECK(largest <= std::size_t(4) << 20);
+}
+
 // A block decoded again is copied by the layout the file was indexed with:
 // another layout is a file that changed, not cells to copy.
 TEST_CASE("Dataset stream: a block decoded with another layout", "[dataset][stream]")
@@ -3193,3 +3219,74 @@ TEST_CASE("Dataset stream: a Parquet row group of lists larger than the budget i
   CHECK(s->schema.rows == n);
 }
 #endif
+
+TEST_CASE(
+    "Dataset stream: the times of the rows are held whole past the budget, up to their "
+    "hard cap",
+    "[dataset][stream][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  constexpr int64_t rows = 1000;
+  const QString csv = dir.filePath(QStringLiteral("times.csv"));
+  writeCsv(csv, rows);
+  const QString npy = dir.filePath(QStringLiteral("times.npy"));
+  {
+    std::string header = "{'descr': '<f8', 'fortran_order': False, 'shape': (1000, 2), }";
+    while((10 + header.size() + 1) % 64 != 0)
+      header += ' ';
+    header += '\n';
+    std::string data = "\x93NUMPY";
+    data += char(1);
+    data += char(0);
+    data += char(header.size() & 0xff);
+    data += char(header.size() >> 8);
+    data += header;
+    for(int i = 0; i < rows; i++)
+      for(double v : {i * 0.01, double(i % 100)})
+        data.append(reinterpret_cast<const char*>(&v), sizeof(v));
+    QFile f{npy};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(data.data(), data.size());
+  }
+  Recipe npyRecipe;
+  npyRecipe.format = QStringLiteral("npy");
+  npyRecipe.timeColumn = 0;
+  std::vector<std::tuple<const Reader*, QString, Recipe>> files;
+  const CSVReader csvReader;
+  const NPYReader npyReader;
+  files.emplace_back(&csvReader, csv, csvRecipe());
+  files.emplace_back(&npyReader, npy, npyRecipe);
+#if defined(SCORE_DATASET_ARROW)
+  const QString arrow = dir.filePath(QStringLiteral("times.arrow"));
+  writeArrow(arrow, rows, 100, false);
+  const ArrowReader arrowReader;
+  files.emplace_back(&arrowReader, arrow, arrowRecipe());
+#endif
+
+  // 8000 bytes of times, a budget of 4 KiB: the files are still streamed
+  struct Budget
+  {
+    Budget() { detail::setMemoryBudget(4096); }
+    ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+  } budget;
+  for(const auto& [reader, path, recipe] : files)
+  {
+    INFO(path.toStdString());
+    Progress p;
+    QString error;
+    {
+      detail::TimeIndexLimit cap{rows * int64_t(sizeof(int64_t))};
+      auto s = reader->openStream(path, recipe, p, error);
+      INFO(error.toStdString());
+      REQUIRE(s);
+      CHECK(std::ssize(s->schema.time) == rows);
+    }
+    {
+      detail::TimeIndexLimit cap{(rows - 1) * int64_t(sizeof(int64_t))};
+      CHECK(!reader->openStream(path, recipe, p, error));
+      CHECK(error == detail::timesNotIndexed());
+    }
+  }
+  CHECK(detail::timeIndexLimit() == detail::maxDecodedBatch);
+}

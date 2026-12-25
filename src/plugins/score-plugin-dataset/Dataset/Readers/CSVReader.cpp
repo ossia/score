@@ -1062,8 +1062,10 @@ StreamPtr CSVReader::openStream(
     const int64_t estimate
         = l.bytesPerRecord > 0. ? int64_t(double(data.size()) / l.bytesPerRecord) + 1 : 0;
     std::vector<int64_t> times;
+    const int64_t maxTimes = detail::maxIndexedTimes();
     if(tc >= 0)
-      times.reserve(recipe.maxRows >= 0 ? std::min(estimate, recipe.maxRows) : estimate);
+      times.reserve(std::min(
+          recipe.maxRows >= 0 ? std::min(estimate, recipe.maxRows) : estimate, maxTimes));
     src->index.reserve(estimate / csvIndexStride + 2);
 
     CsvTokenizer tok{data, l.delimiter};
@@ -1145,6 +1147,11 @@ StreamPtr CSVReader::openStream(
         {
           // As stored, a time earlier than one before plays at that one
           *t = times.back();
+        }
+        if(std::ssize(times) >= maxTimes)
+        {
+          error = detail::timesNotIndexed();
+          return {};
         }
         times.push_back(*t);
       }

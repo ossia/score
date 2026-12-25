@@ -87,6 +87,36 @@ std::atomic<int64_t> g_inMemoryFileLimit{defaultInMemoryFileLimit};
 std::atomic<int64_t> g_memoryBudget{defaultMemoryBudget};
 //! The limit of the innermost TableLimit of the thread; -1: none
 thread_local int64_t t_tableLimit{-1};
+//! The limit of the innermost TimeIndexLimit of the thread; -1: none
+thread_local int64_t t_timeIndexLimit{-1};
+}
+
+int64_t timeIndexLimit() noexcept
+{
+  return t_timeIndexLimit >= 0 ? t_timeIndexLimit : maxDecodedBatch;
+}
+
+int64_t maxIndexedTimes() noexcept
+{
+  return timeIndexLimit() / int64_t(sizeof(int64_t));
+}
+
+QString timesNotIndexed()
+{
+  return QObject::tr(
+             "The times of the rows of the file take more than %1 bytes: they cannot "
+             "be indexed")
+      .arg(timeIndexLimit());
+}
+
+TimeIndexLimit::TimeIndexLimit(int64_t bytes) noexcept
+    : m_previous{std::exchange(t_timeIndexLimit, std::max<int64_t>(bytes, 0))}
+{
+}
+
+TimeIndexLimit::~TimeIndexLimit()
+{
+  t_timeIndexLimit = m_previous;
 }
 
 int64_t tableLimit() noexcept
