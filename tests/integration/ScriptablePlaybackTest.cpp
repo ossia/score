@@ -2,7 +2,9 @@
 
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Process.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ProcessState.hpp>
@@ -535,6 +537,60 @@ bool anyRetired(const score::DocumentContext& ctx)
   visit(visit, ctx.plugin<LocalTree::DocumentPlugin>().device().get_root_node());
   return found;
 }
+}
+
+TEST_CASE(
+    "a text that plays in a text field is no edit, nor is the end of the play",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    editionSettings(ctx).setRecordPlayback(false);
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto js = qobject_cast<JS::ProcessModel*>(score::test::add_process(*doc, js_uuid, {}));
+    REQUIRE(js);
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit(new JS::EditScript{
+        *js, JS::QmlSource{QStringLiteral(R"_(import Score
+Script {
+  LineEdit { objectName: "words"; text: "init" }
+  tick: function(token, state) { }
+})_"),
+                           {}},
+        dctx});
+    disp.submit<Process::SetProcessScriptable>(*js, true);
+    auto* words = qobject_cast<Process::LineEdit*>(
+        &control_named(*js, QStringLiteral("words")));
+    REQUIRE(words);
+
+    // A text document gives a non-breaking space back as a space
+    const ossia::value saved{std::string{"100\u00a0Hz"}};
+    disp.submit<Process::SetValue>(*words, saved);
+    process_events();
+    auto& param = published(dctx, LocalTree::scriptableAddress(*words));
+    const auto steps = doc->commandStack().size();
+
+    QObject context;
+    const std::unique_ptr<score::QGraphicsLineEdit> item{
+        WidgetFactory::LineEdit::make_item(*words, *words, dctx, nullptr, &context)};
+
+    Playback play{*doc};
+    process_events();
+    play.run();
+    push_from_thread(param, ossia::value{std::string{"plain"}});
+    CHECK(item->toPlainText() == "plain");
+    push_from_thread(param, ossia::value{std::string{"200\u00a0Hz"}});
+    CHECK(item->toPlainText() == "200 Hz");
+    CHECK(doc->commandStack().size() == steps);
+    CHECK(words->value() == saved);
+
+    play.stop();
+    score::test::base_interval(*doc).reset();
+    process_events();
+    CHECK(item->toPlainText() == "100 Hz");
+    CHECK(doc->commandStack().size() == steps);
+    CHECK(words->value() == saved);
+  });
 }
 
 TEST_CASE(
