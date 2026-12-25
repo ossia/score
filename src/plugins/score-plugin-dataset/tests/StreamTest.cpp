@@ -2435,6 +2435,61 @@ TEST_CASE("Dataset stream: a NPY file truncated while it plays", "[dataset][stre
   requireTruncatedReadFails(*s);
 }
 
+// One column of a wide file: the rows are read from the file by batches,
+// not all the columns of the chunk at once.
+TEST_CASE("Dataset stream: one column of a wide NPY file reads a bounded buffer", "[dataset][stream][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("wide.npy"));
+  // 64 int32 a row: 16 MiB for 65536 rows
+  constexpr int64_t rows = 65'536;
+  constexpr int cols = 64;
+  {
+    std::string header = "{'descr': '<i4', 'fortran_order': False, 'shape': (65536, 64), }";
+    while((10 + header.size() + 1) % 64 != 0)
+      header += ' ';
+    header += '\n';
+    std::string data = "\x93NUMPY";
+    data += char(1);
+    data += char(0);
+    data += char(header.size() & 0xff);
+    data += char(header.size() >> 8);
+    data += header;
+    data.reserve(data.size() + rows * cols * 4);
+    for(int64_t i = 0; i < rows; i++)
+      for(int c = 0; c < cols; c++)
+      {
+        const int32_t v = int32_t(c == 5 ? i : c);
+        data.append(reinterpret_cast<const char*>(&v), sizeof(v));
+      }
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(data.data(), data.size());
+  }
+  Recipe r;
+  r.format = QStringLiteral("npy");
+  r.columns = {5};
+  Progress p;
+  QString error;
+  auto s = NPYReader{}.openStream(path, r, p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  Table out;
+  std::size_t largest{};
+  {
+    alloc_counter::scope count;
+    REQUIRE(s->source->read(0, rows, out, error));
+    largest = count.largestAllocation();
+  }
+  // The chunk's floats are 256 KiB; the rows of the file, 16 MiB; a batch
+  // of them 4 MiB, and the end of the string that holds it
+  CHECK(largest <= (std::size_t(4) << 20) + 1);
+  REQUIRE(out.numericBlocks.size() == 1);
+  for(int64_t i : {int64_t(0), int64_t(16'383), int64_t(16'384), rows - 1})
+    CHECK(out.numericBlocks[0][i] == float(i));
+}
+
 namespace
 {
 //! Blocks of 100 rows of one numeric column; after indexing, decoded with
@@ -3292,4 +3347,64 @@ TEST_CASE(
     }
   }
   CHECK(detail::timeIndexLimit() == detail::maxDecodedBatch);
+}
+
+TEST_CASE(
+    "Dataset stream: a NPY of integers past float32 over the memory budget once exact is "
+    "streamed",
+    "[dataset][stream][app][limits]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+    REQUIRE(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("stamps.npy"));
+    // 2 Mi int64, past 2^24: 8 MiB of floats, 24 MiB with their exact values
+    constexpr int64_t rows = 2'097'152;
+    {
+      std::string header = "{'descr': '<i8', 'fortran_order': False, 'shape': (2097152,), }";
+      while((10 + header.size() + 1) % 64 != 0)
+        header += ' ';
+      header += '\n';
+      std::string data = "\x93NUMPY";
+      data += char(1);
+      data += char(0);
+      data += char(header.size() & 0xff);
+      data += char(header.size() >> 8);
+      data += header;
+      data.reserve(data.size() + rows * 8);
+      for(int64_t i = 0; i < rows; i++)
+      {
+        const int64_t v = 1'700'000'000 + 2 * i;
+        data.append(reinterpret_cast<const char*>(&v), sizeof(v));
+      }
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(data.data(), data.size());
+    }
+
+    auto& settings = ctx.settings<Dataset::Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(16);
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    Recipe r;
+    r.format = QStringLiteral("npy");
+    proc->setRecipe(r);
+    proc->setSource(path);
+    REQUIRE(waitFor([&] { return proc->status() != ProcessModel::Status::Loading; }));
+    settings.setMemoryBudget(budget);
+    INFO(proc->loadError().toStdString());
+    CHECK(proc->status() == ProcessModel::Status::Ready);
+    REQUIRE(proc->stream());
+    CHECK(proc->stream()->schema.rows == rows);
+    Table chunk;
+    QString error;
+    REQUIRE(proc->stream()->source->read(rows - 1, 1, chunk, error));
+    REQUIRE(chunk.columns[0].exact >= 0);
+    CHECK(*chunk.exact(0, 0) == 1'700'000'000 + 2 * (rows - 1));
+  });
 }
