@@ -247,6 +247,12 @@ public:
   {
   };
   SetStorage(const ProcessModel& p, TableBeingRead);
+  //! Links the file and reads it again, the table embedded there or not: the
+  //! file of an embedded process chosen again, maybe read otherwise.
+  struct ReadAgain
+  {
+  };
+  SetStorage(const ProcessModel& p, ReadAgain);
   ~SetStorage() override;
 
   void undo(const score::DocumentContext& ctx) const override;
@@ -258,10 +264,12 @@ private:
 
   Path<ProcessModel> m_path;
   StorageMode m_old{}, m_new{};
-  TablePtr m_embedded;
+  //! For TableBeingRead, the table read, once undone
+  mutable TablePtr m_embedded;
   //! The outlets before: another table embedded can change them
   SavedOutlets m_outlets;
   bool m_beingRead{};
+  bool m_readAgain{};
 };
 
 /**
