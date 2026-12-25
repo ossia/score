@@ -278,6 +278,7 @@ Process::ScriptChangeResult FaustEffectModel::reload()
     return res;
   }
 
+  const QString previousName = m_declareName;
   if(QFile f{fx_text}; f.open(QIODevice::ReadOnly))
   {
     QFileInfo fi{f};
@@ -512,8 +513,8 @@ Process::ScriptChangeResult FaustEffectModel::reload()
     }
   }
 
-  metadata().setName(m_declareName);
-  metadata().setLabel(m_declareName);
+  Process::nameAfterScript(metadata(), previousName, m_declareName);
+  Process::labelAfterScript(metadata(), previousName, m_declareName);
 
   return res;
 }

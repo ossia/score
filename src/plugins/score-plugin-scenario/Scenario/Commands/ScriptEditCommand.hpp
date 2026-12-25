@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/Dataflow/Port.hpp>
+#include <Process/LoadedName.hpp>
 #include <Process/Process.hpp>
 #include <Process/Script/ScriptEditor.hpp>
 #include <Process/Script/ScriptProcess.hpp>
@@ -22,6 +23,7 @@ public:
       : m_path{model}
       , m_newScript{std::move(newScript)}
       , m_oldScript{(model.*Property_T::get)()}
+      , m_oldName{model.metadata()}
   {
     m_oldCables = Dataflow::saveCables({const_cast<Process_T*>(&model)}, ctx);
 
@@ -43,6 +45,7 @@ protected:
 
     // Set the old script
     Process::ScriptChangeResult res = (cmt.*Property_T::set)(m_oldScript);
+    m_oldName.restore(cmt.metadata());
     cmt.programChanged();
 
     // We expect the inputs / outputs to revert back to the
@@ -93,19 +96,20 @@ protected:
   void serializeImpl(DataStreamInput& s) const override
   {
     s << m_path << m_newScript << m_oldScript << m_oldInlets << m_oldOutlets
-      << m_oldCables;
+      << m_oldCables << m_oldName.name << m_oldName.label << m_oldName.touched;
   }
 
   void deserializeImpl(DataStreamOutput& s) override
   {
     s >> m_path >> m_newScript >> m_oldScript >> m_oldInlets >> m_oldOutlets
-        >> m_oldCables;
+        >> m_oldCables >> m_oldName.name >> m_oldName.label >> m_oldName.touched;
   }
 
 private:
   Path<Process_T> m_path;
   param_type m_newScript;
   param_type m_oldScript;
+  Process::SavedName m_oldName;
 
   std::vector<SavedPort> m_oldInlets, m_oldOutlets;
 

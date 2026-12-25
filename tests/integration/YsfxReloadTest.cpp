@@ -8,7 +8,16 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <Process/Commands/Properties.hpp>
+
+#include <YSFX/Commands/EditScript.hpp>
 #include <YSFX/ProcessModel.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -87,5 +96,62 @@ TEST_CASE(
       CHECK(presets[0].name == "Low");
       CHECK(presets[1].name == "High");
     }
+  });
+}
+
+TEST_CASE(
+    "A JSFX process keeps the name that the user gave when its script is edited",
+    "[integration][ysfx][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString path = dir.filePath("half.jsfx");
+    score::test::write_file(path, "desc:Own\n@sample\nspl0 *= 0.5;\n");
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = static_cast<YSFX::ProcessModel*>(
+        score::test::add_process(*doc, ysfx_uuid, path));
+    if(!proc || !proc->fx)
+      SKIP("YSFX not built");
+    auto& meta = proc->metadata();
+    const auto script = [](const char* name) {
+      return QStringLiteral("desc:%1\n@sample\nspl0 *= 0.5;\n").arg(name);
+    };
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    CommandDispatcher<> disp{dc.commandStack};
+    const auto edit = [&](const char* name) {
+      disp.submit(new YSFX::EditYSFXScript{*proc, script(name), dc});
+    };
+
+    // Automatic: that of the script
+    const QString created = meta.getName();
+    const QString createdLabel = meta.getLabel();
+    REQUIRE(!meta.touchedName());
+    edit("First");
+    CHECK(meta.getName() == "First");
+    edit("Second");
+    CHECK(meta.getName() == "Second");
+    stack.undo();
+    CHECK(meta.getName() == "First");
+    stack.undo();
+    CHECK(meta.getName() == created);
+    CHECK(meta.getLabel() == createdLabel);
+    CHECK(!meta.touchedName());
+    stack.redo();
+    CHECK(meta.getName() == "First");
+
+    // Chosen by the user
+    disp.submit(new Process::RenameProcess{*proc, QStringLiteral("Kick")});
+    meta.setLabel("The kick");
+    edit("Third");
+    CHECK(meta.getName() == "Kick");
+    CHECK(meta.getLabel() == "The kick");
+    CHECK(meta.touchedName());
+    stack.undo();
+    CHECK(meta.getName() == "Kick");
+    CHECK(meta.getLabel() == "The kick");
+    CHECK(meta.touchedName());
   });
 }
