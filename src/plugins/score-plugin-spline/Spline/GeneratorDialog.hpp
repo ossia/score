@@ -23,10 +23,10 @@ public:
       , m_model{model}
   {
     auto step = new QDoubleSpinBox{this};
+    step->setDecimals(8);
     step->setRange(0.0001, 0.3);
     step->setValue(m_step);
     step->setSingleStep(0.001);
-    step->setDecimals(8);
     // step->setStepType(QSpinBox::AdaptiveDecimalStepType);
     auto lay = static_cast<QBoxLayout*>(this->layout());
     auto controls = new QFormLayout;

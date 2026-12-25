@@ -49,10 +49,10 @@ TempoPointInspectorWidget::TempoPointInspectorWidget(
   m_Ymin = automModel.min;
   m_yFactor = automModel.max - m_Ymin;
   m_YBox = new QDoubleSpinBox{};
+  m_YBox->setDecimals(4); // NOTE : settings ?
   m_YBox->setRange(automModel.min, automModel.max);
   m_YBox->setSingleStep(m_yFactor / 100);
   m_YBox->setValue(model.pos().y() * m_yFactor + m_Ymin);
-  m_YBox->setDecimals(4); // NOTE : settings ?
 
   connect(
       m_YBox, SignalUtils::QDoubleSpinBox_valueChanged_double(), this,

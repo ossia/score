@@ -163,9 +163,9 @@ void DoubleSlider::createPopup(QPoint pos)
   auto w = new score::DoubleSpinboxWithEnter;
   w->setWindowFlag(Qt::Tool);
   w->setWindowFlag(Qt::FramelessWindowHint);
+  w->setDecimals(3);
   w->setRange(map(0), map(1));
   w->setValue(map(m_value));
-  w->setDecimals(3);
   // Typing a value is one gesture: every value is submitted as it changes and
   // the edit is committed once, when the spin box is done (Enter, Escape or
   // focus loss, each of which may emit editingFinished more than once, and
