@@ -843,7 +843,8 @@ bool ScenarioEditor::remove(
     if(s.size() == 1)
     {
       auto first = s.begin()->data();
-      if(auto cb = qobject_cast<const Scenario::CommentBlockModel*>(first))
+      if(auto cb = qobject_cast<const Scenario::CommentBlockModel*>(first);
+         cb && cb->parent() == sm)
       {
         CommandDispatcher<> d{ctx.commandStack};
         d.submit<Command::RemoveCommentBlock>(*sm, *cb);

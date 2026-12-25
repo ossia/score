@@ -107,16 +107,18 @@ bool NoteEditor::remove(
 {
   if(!s.empty())
   {
+    // The notes of one process: an id only means something in its own
+    const Midi::ProcessModel* parent{};
     std::vector<Id<Note>> noteIdList;
     for(const auto& item : s)
     {
       if(auto model = qobject_cast<const Midi::Note*>(item.data()))
       {
-        if([[maybe_unused]] auto parent
-           = qobject_cast<const Midi::ProcessModel*>(model->parent()))
-        {
+        auto process = qobject_cast<const Midi::ProcessModel*>(model->parent());
+        if(!parent)
+          parent = process;
+        if(process && process == parent)
           noteIdList.push_back(model->id());
-        }
       }
       else
       {
@@ -126,7 +128,6 @@ bool NoteEditor::remove(
 
     if(!noteIdList.empty())
     {
-      auto parent = qobject_cast<const Midi::ProcessModel*>(s.begin()->data()->parent());
       // The selection history holds the notes: each deleted note would prune
       // it and announce the whole selection again, O(notes^2) for a large
       // selection. As a scenario removal does, the history goes first.
