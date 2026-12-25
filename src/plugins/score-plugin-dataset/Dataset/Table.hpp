@@ -3,6 +3,8 @@
 #include <ossia/network/common/parameter_properties.hpp>
 #include <ossia/network/value/value.hpp>
 
+#include <QString>
+
 #include <score_plugin_dataset_export.h>
 
 #include <algorithm>
@@ -379,6 +381,32 @@ public:
   ~TableLimit();
   TableLimit(const TableLimit&) = delete;
   TableLimit& operator=(const TableLimit&) = delete;
+
+private:
+  int64_t m_previous;
+};
+
+//! What the times of the rows of a stream take at most, held whole in memory
+//! whatever the memory budget: maxDecodedBatch, or the limit of the innermost
+//! TimeIndexLimit alive on this thread
+SCORE_PLUGIN_DATASET_TEST_EXPORT
+int64_t timeIndexLimit() noexcept;
+//! The most rows whose times a stream opened on this thread indexes
+SCORE_PLUGIN_DATASET_TEST_EXPORT
+int64_t maxIndexedTimes() noexcept;
+//! The error of a stream whose times go past timeIndexLimit()
+SCORE_PLUGIN_DATASET_TEST_EXPORT
+QString timesNotIndexed();
+
+//! While it lives, the time index of a stream opened on this thread may take
+//! up to @p bytes
+class SCORE_PLUGIN_DATASET_TEST_EXPORT TimeIndexLimit
+{
+public:
+  explicit TimeIndexLimit(int64_t bytes) noexcept;
+  ~TimeIndexLimit();
+  TimeIndexLimit(const TimeIndexLimit&) = delete;
+  TimeIndexLimit& operator=(const TimeIndexLimit&) = delete;
 
 private:
   int64_t m_previous;

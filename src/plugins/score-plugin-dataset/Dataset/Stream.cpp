@@ -555,7 +555,8 @@ StreamPtr BlockRowSource::index(
   auto& schema = s->schema;
   std::optional<StreamStats> stats;
   std::vector<int64_t> times;
-  // Rows the file says it has: reserved up to the budget, more as they come
+  // Rows the file says it has: reserved up to the budget, more as they come.
+  // The number is the file's: it stops the growth below, it never makes it.
   if(totalRows > 0)
     times.reserve(std::min(
         {totalRows, limit, detail::decodeLimit() / int64_t(sizeof(int64_t))}));
@@ -646,16 +647,21 @@ StreamPtr BlockRowSource::index(
         return {};
       }
       // The times of every row: what a table may hold at most
-      if(t->time.size() > std::size_t(detail::maxDecodedBatch / int64_t(sizeof(int64_t)))
-                              - times.size())
+      if(t->time.size() > std::size_t(detail::maxIndexedTimes()) - times.size())
       {
-        error = QObject::tr(
-                    "The times of the rows of the file take more than %1 bytes: they "
-                    "cannot be indexed")
-                    .arg(detail::maxDecodedBatch);
+        error = detail::timesNotIndexed();
         return {};
       }
       const auto from = times.size();
+      // Doubled, not past the rows the file says it has when they are as many
+      // as these: an index of the rows it has, not twice them
+      if(const auto need = from + t->time.size(); need > times.capacity())
+      {
+        auto grown = std::max(need, 2 * times.capacity());
+        if(totalRows > 0 && std::size_t(totalRows) >= need)
+          grown = std::min(grown, std::size_t(totalRows));
+        times.reserve(grown);
+      }
       times.insert(times.end(), t->time.begin(), t->time.end());
       // As stored, the times of a block play from where the blocks before
       // it end

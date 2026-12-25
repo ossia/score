@@ -531,7 +531,14 @@ StreamPtr NPYReader::openStream(
     StreamStats stats{columns};
     std::vector<int64_t> times;
     if(tc >= 0)
+    {
+      if(rows > detail::maxIndexedTimes())
+      {
+        error = detail::timesNotIndexed();
+        return {};
+      }
       times.reserve(rows);
+    }
     // Floats never make an integer column, even of NaN and infinities only
     std::vector<uint8_t> integral(cols.size(), h.kind == Kind::Float ? 0 : 1);
     std::vector<double> maxAbs(cols.size());
