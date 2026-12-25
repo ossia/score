@@ -42,6 +42,7 @@
 #include <score/selection/Selectable.hpp>
 #include <score/tools/Bind.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/ssize.hpp>
 
 #include <QApplication>
@@ -675,87 +676,36 @@ void TemporalIntervalPresenter::createLayer(
     // Maybe put the QMetaObject::Connection in a small struct - or just
     // call QObject::disconnect(process, *, this, *); if it does not break
     // other things ?
-    con(proc, &Process::ProcessModel::loopsChanged, this, [this, slot_i](bool b) {
-      if(!m_model.smallViewVisible())
+    const auto updateLoops = [this, &proc] {
+      const auto [slot, ld] = findLayer(proc);
+      if(!ld)
         return;
 
-      if(slot_i >= std::ssize(m_slots))
-        return;
-
-      auto lay_slt = this->m_slots[slot_i].getLayerSlot();
-
-      if(!lay_slt)
-      {
-        qDebug() << "Slot does not have a layer??" << slot_i;
-        return;
-      }
-      SCORE_ASSERT(!lay_slt->layers.empty());
-      LayerData& ld = lay_slt->layers.front();
-
-      if(!(ld.model().flags() & Process::ProcessFlags::HandlesLooping))
+      if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
       {
         const auto def_width
             = m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio);
-        const auto slot_height = m_model.smallView().at(slot_i).height;
-        ld.updateLoops(
-            m_context, m_zoomRatio, def_width, def_width, slot_height, this->m_view,
-            this);
+        const auto slot_height = m_model.smallView().at(slot).height;
+        ld->updateLoops(
+            m_context, m_zoomRatio, def_width, def_width, slot_height, m_view, this);
       }
       else
       {
-        ld.parentGeometryChanged();
+        ld->parentGeometryChanged();
       }
-    });
+    };
+    con(proc, &Process::ProcessModel::loopsChanged, this, updateLoops);
+    con(proc, &Process::ProcessModel::loopDurationChanged, this, updateLoops);
 
-    con(proc, &Process::ProcessModel::startOffsetChanged, this, [this, slot_i] {
-      if(!m_model.smallViewVisible())
+    con(proc, &Process::ProcessModel::startOffsetChanged, this, [this, &proc] {
+      const auto ld = findLayer(proc).second;
+      if(!ld)
         return;
 
-      if(slot_i >= std::ssize(m_slots))
-        return;
-      auto slot = this->m_slots[slot_i].getLayerSlot();
-
-      if(slot && !slot->layers.empty())
-      {
-        auto& ld = slot->layers.front();
-
-        if(!(ld.model().flags() & Process::ProcessFlags::HandlesLooping))
-        {
-          ld.updateStartOffset(-ld.model().startOffset().toPixelsRaw(m_zoomRatio));
-        }
-        else
-        {
-          ld.parentGeometryChanged();
-        }
-      }
-    });
-    con(proc, &Process::ProcessModel::loopDurationChanged, this, [this, slot_i] {
-      if(!m_model.smallViewVisible())
-        return;
-
-      if(slot_i >= std::ssize(m_slots))
-        return;
-      auto slot = this->m_slots[slot_i].getLayerSlot();
-
-      if(slot && !slot->layers.empty())
-      {
-        LayerData& ld = slot->layers.front();
-        const auto def_width
-            = m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio);
-        const auto slot_height = m_model.smallView().at(slot_i).height;
-
-        if(!(ld.model().flags() & Process::ProcessFlags::HandlesLooping))
-        {
-          ld.updateLoops(
-              m_context, m_zoomRatio, def_width, def_width, slot_height, this->m_view,
-              this);
-        }
-        else
-        {
-          ld.parentGeometryChanged();
-        }
-        // TODO on_layerModelPutToFront(i, slot.layers.front().model());
-      }
+      if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
+        ld->updateStartOffset(-proc.startOffset().toPixelsRaw(m_zoomRatio));
+      else
+        ld->parentGeometryChanged();
     });
     /*
         auto con_id = con(
@@ -802,6 +752,18 @@ void TemporalIntervalPresenter::createLayer(
 
     updatePositionsSoon();
   }
+}
+
+std::pair<int, LayerData*>
+TemporalIntervalPresenter::findLayer(const Process::ProcessModel& proc)
+{
+  if(m_model.smallViewVisible())
+    for(int i = 0; i < std::ssize(m_slots); i++)
+      if(auto slot = m_slots[i].getLayerSlot())
+        if(auto ld = ossia::ptr_find_if(
+               slot->layers, [&](const LayerData& ld) { return &ld.model() == &proc; }))
+          return {i, ld};
+  return {};
 }
 
 void TemporalIntervalPresenter::updateProcessShape(int slot, LayerData& ld)

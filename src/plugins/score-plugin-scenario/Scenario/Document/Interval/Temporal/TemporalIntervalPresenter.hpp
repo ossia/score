@@ -4,6 +4,8 @@
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
+
+#include <utility>
 class QGraphicsItem;
 class QObject;
 namespace Process
@@ -64,6 +66,9 @@ private:
 
   void createLayer(int slot, const Process::ProcessModel& proc);
 
+  //! The slot and the layer that show a process now: slots are added, removed
+  //! and moved.
+  std::pair<int, LayerData*> findLayer(const Process::ProcessModel& proc);
   void updateProcessShape(int slot, LayerData& data);
   void removeLayer(const Process::ProcessModel& proc);
   void on_slotRemoved(int pos);
