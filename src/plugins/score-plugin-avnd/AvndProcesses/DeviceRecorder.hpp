@@ -141,10 +141,10 @@ struct DeviceRecorder : PatternObject
   {
     std::shared_ptr<std::mutex> lock = std::make_shared<std::mutex>();
     explicit recorder_thread(const score::DocumentContext& context)
-        : context{context}
+        : document{context}
     {
     }
-    const score::DocumentContext& context;
+    document_location document;
     QFile f{};
     std::string filename;
     std::vector<ossia::net::node_base*> roots;
@@ -185,11 +185,12 @@ struct DeviceRecorder : PatternObject
     {
       f.close();
 
-      f.setFileName(filter_filename(this->filename, context));
-      if(f.fileName().isEmpty())
+      if(!active)
         return;
 
-      if(!active)
+      const QString pattern = locate_file_pattern(this->filename, document.roots());
+      f.setFileName(pattern.contains("%n") ? create_numbered_file(pattern) : pattern);
+      if(f.fileName().isEmpty())
         return;
 
       f.open(QIODevice::WriteOnly);
@@ -252,10 +253,10 @@ struct DeviceRecorder : PatternObject
   {
     std::shared_ptr<std::mutex> lock;
     explicit player_thread(const score::DocumentContext& context)
-        : context{context}
+        : document{context}
     {
     }
-    const score::DocumentContext& context;
+    document_location document;
     QFile f{};
     std::string filename;
     std::vector<ossia::net::node_base*> roots;
@@ -368,7 +369,7 @@ struct DeviceRecorder : PatternObject
     {
       f.close();
 
-      f.setFileName(filter_filename(this->filename, context));
+      f.setFileName(filter_filename(this->filename, document.roots()));
       if(f.fileName().isEmpty())
         return;
 
