@@ -19,6 +19,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QMimeData>
 #include <QTimer>
 #include <QTreeView>
 
@@ -31,6 +32,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace
@@ -283,5 +285,35 @@ TEST_CASE(
     CHECK(stack.currentIndex() < index);
     CHECK(!stack.canUndo());
     CHECK(stack.canRedo());
+  });
+}
+
+TEST_CASE(
+    "A process is dropped before the first one in the Objects panel",
+    "[integration][objects][drop][gui]")
+{
+  withOwners([](score::Document& doc, QTreeView& tree, auto& processes, const auto&) {
+    auto& stack = doc.commandStack();
+    const auto before = orderOf(processes);
+    REQUIRE(before.size() == 3);
+    const auto a = before[0], b = before[1], c = before[2];
+    auto& model = *tree.model();
+    const auto rows = rowsOf(tree);
+    const std::unique_ptr<QMimeData> mime{model.mimeData({rows[2]})};
+    REQUIRE(mime);
+
+    const auto owner = rows[0].parent();
+    CHECK(!model.canDropMimeData(mime.get(), Qt::MoveAction, -1, -1, owner));
+    REQUIRE(model.canDropMimeData(mime.get(), Qt::MoveAction, 0, 0, owner));
+    REQUIRE(model.dropMimeData(mime.get(), Qt::MoveAction, 0, 0, owner));
+    checkRows(tree, {c, a, b});
+    stack.undo();
+    checkRows(tree, before);
+
+    // Before itself
+    const std::unique_ptr<QMimeData> first{model.mimeData({rowsOf(tree)[0]})};
+    REQUIRE(first);
+    CHECK(!model.canDropMimeData(
+        first.get(), Qt::MoveAction, 0, 0, rowsOf(tree)[0].parent()));
   });
 }
