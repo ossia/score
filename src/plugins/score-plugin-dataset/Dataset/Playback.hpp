@@ -377,6 +377,8 @@ struct Lookback
   std::size_t col{std::size_t(-1)};
   int64_t from{-1};
   int64_t found{-1};
+  //! The cells looked at back from a missing one, all the look backs together
+  int64_t scanned{};
 };
 
 //! The nearest row from `row` on, in direction `dir` (+1 / -1), whose cell is

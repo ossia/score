@@ -138,8 +138,8 @@ int64_t findValid(
   const int64_t start = row;
   int64_t res = -1;
   bool found = false;
-  for(int64_t k = 0; k < limit && row >= s.first && row <= s.last && row > stop;
-      k++, row += dir)
+  int64_t k = 0;
+  for(; k < limit && row >= s.first && row <= s.last && row > stop; k++, row += dir)
   {
     if(!missing(t, col, row))
     {
@@ -150,8 +150,14 @@ int64_t findValid(
   }
   if(cached && !found && row == stop)
     res = (lb->found >= 0 && start - lb->found < limit) ? lb->found : -1;
+  if(lb)
+    lb->scanned += k + found;
   if(lb && dir < 0 && limit == maxMissingScan)
-    *lb = {col, start, res};
+  {
+    lb->col = col;
+    lb->from = start;
+    lb->found = res;
+  }
   return res;
 }
 

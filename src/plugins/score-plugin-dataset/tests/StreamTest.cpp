@@ -660,9 +660,9 @@ void playThrough(std::shared_ptr<StreamWindow> w, const char* what)
   test::playThrough(std::move(w), what, BigFiles::rows, &generatedRow);
 }
 
-int64_t checkTick(dataset_node& n, int64_t tickStart)
+int64_t checkTick(dataset_node& n, int64_t tickStart, bool jump = false)
 {
-  return test::checkTick(n, tickStart, &generatedRow);
+  return test::checkTick(n, tickStart, &generatedRow, jump);
 }
 }
 
@@ -1797,7 +1797,7 @@ TEST_CASE(
             Fixture::clear(*n);
             static_cast<ossia::graph_node&>(*n).run(
                 Fixture::tick(s, s + bufferSize), ossia::exec_state_facade{&es});
-            const auto played = checkTick(*n, s);
+            const auto played = checkTick(*n, s, ticks == 0);
             REQUIRE(played >= 0);
             recovered = played == expectedRows(s);
             next += period;
@@ -3221,7 +3221,7 @@ TEST_CASE("Dataset stream: a Parquet row group of lists larger than the budget i
 #endif
 
 TEST_CASE(
-    "Dataset stream: the times of the rows are held whole past the budget, up to their "
+    "Dataset stream: the times of the rows are held whole past the budget up to their "
     "hard cap",
     "[dataset][stream][limits]")
 {

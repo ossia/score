@@ -16,7 +16,7 @@
 
 #include <QTemporaryDir>
 
-#include <chrono>
+#include <algorithm>
 #include <fstream>
 #include <limits>
 
@@ -866,7 +866,10 @@ TEST_CASE(
     played.clear();
     const int64_t at = 148923;
     e.play(*n, at, 2000, played);
-    // 3102.56 ms: row 3103 is the first one in the tick
+    // 3102.56 ms: row 3102 there, at once; row 3103 is the first one due
+    REQUIRE(!played.empty());
+    CHECK(played.front() == std::pair<float, int64_t>{3102.f, at});
+    played.erase(played.begin());
     const int64_t firstRow = 3103;
     checkFrames(
         played, firstRow, (at + 2000 * 512 - 1) / 48 - firstRow + 1,
@@ -922,7 +925,11 @@ TEST_CASE(
     played.clear();
     const int64_t at = 6 * 48000 + 4321;
     e.play(*n, at, 500, played);
-    // 90.02 ms into the loop: row 91 is the first one in the tick
+    // 90.02 ms into the loop: row 90 there, at once; row 91 is the first one
+    // due in the tick
+    REQUIRE(!played.empty());
+    CHECK(played.front() == std::pair<float, int64_t>{90.f, at});
+    played.erase(played.begin());
     int64_t wrong = 0;
     for(std::size_t i = 0; i < played.size(); i++)
     {
@@ -1664,22 +1671,47 @@ TEST_CASE(
     auto t = b.finalize();
     auto n = makeNode(t, Timing::Internal, NodeParams{.maxEventsPerTick = 1});
 
-    const auto t0 = std::chrono::steady_clock::now();
     f.run(*n, Fixture::tick(0, 512));
-    const auto ms
-        = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-              .count();
     CHECK(played(*n) == std::vector<std::pair<float, int64_t>>{{float(rows - 1), 0}});
     REQUIRE(Fixture::out(*n, 1).size() == 1);
     CHECK(Fixture::out(*n, 1)[0].value == ossia::value{float(1 - rows)});
-    // A row at a time over 2 M rows takes tens of milliseconds even
-    // optimized; the frames, microseconds
-    INFO(ms << " ms");
-    CHECK(ms < 5.);
+    // Not a row at a time: about twice log2 of the rows
+    CHECK(n->lookups() < 100);
     dataset_node::Shown shown;
     REQUIRE(n->shown.consume(shown));
     CHECK(shown.groupFirst == 0);
     CHECK(shown.groupLast == rows - 1);
+  }
+
+  SECTION("two million rows due on the first sample played, from sample 1: found, not stepped through")
+  {
+    // A row at 0, then rows at 20833 ns: not sample 1, 20833.3 ns, but due on
+    // its flick
+    constexpr int rows = 2'000'000;
+    const auto make = [] {
+      TableBuilder b{1};
+      b.setName(0, "x");
+      b.time(0);
+      b.number(0, -1, false);
+      b.endRow();
+      for(int i = 1; i <= rows; i++)
+      {
+        b.time(20'833);
+        b.number(0, i, false);
+        b.endRow();
+      }
+      return b.finalize();
+    };
+    for(const auto timing : {Timing::Internal, Timing::FollowsParent})
+    {
+      INFO(int(timing));
+      auto n = makeNode(make(), timing, NodeParams{.maxEventsPerTick = 1});
+      f.run(*n, Fixture::tick(1, 512, 0));
+      CHECK(n->lookups() < 200);
+      REQUIRE(Fixture::out(*n, 0).size() == 1);
+      CHECK(Fixture::out(*n, 0)[0].value == ossia::value{float(rows)});
+      CHECK(Fixture::out(*n, 0)[0].timestamp == 0);
+    }
   }
 
   SECTION("in one frame, skipped cells: the last valid one of each column")
@@ -1754,11 +1786,49 @@ TEST_CASE(
     pos.write_value(0.25f, 100);
     f.run(*n, Fixture::tick(0, 512));
     pos.clear();
-    // 249.75 ms at 100, 749.25 ms at 300
-    const Played expected{{0.f, 0},     {1.f, 48},    {2.f, 96},    {250.f, 112},
-                          {251.f, 160}, {252.f, 208}, {253.f, 256}, {750.f, 336},
-                          {751.f, 384}, {752.f, 432}, {753.f, 480}};
+    // 249.75 ms at 100, 749.25 ms at 300: the row there at once, whatever
+    // the block, then the next one 0.25 ms later
+    const Played expected{{0.f, 0},     {1.f, 48},    {2.f, 96},    {249.f, 100},
+                          {250.f, 112}, {251.f, 160}, {252.f, 208}, {253.f, 256},
+                          {749.f, 300}, {750.f, 336}, {751.f, 384}, {752.f, 432},
+                          {753.f, 480}};
     CHECK(played(*n) == expected);
+  }
+
+  SECTION("a jump as far from its next row, at 24 or 128 of a tick: the row there, at once")
+  {
+    // 499.5 ms: row 500 is due 24 frames after the jump
+    for(const int64_t at : {int64_t(488), int64_t(384)})
+    {
+      INFO(at);
+      auto m = makeNode(millisecondRows(1000), Timing::Internal);
+      m->position_in->write_value(0.5f, at);
+      f.run(*m, Fixture::tick(0, 512));
+      m->position_in->clear();
+      const auto p = played(*m);
+      REQUIRE(!p.empty());
+      const auto jumped
+          = std::ranges::find_if(p, [&](const auto& e) { return e.second >= at; });
+      REQUIRE(jumped != p.end());
+      CHECK(*jumped == std::pair{499.f, at});
+      if(at + 24 < 512)
+      {
+        REQUIRE(jumped + 1 != p.end());
+        CHECK(jumped[1] == std::pair{500.f, at + 24});
+      }
+    }
+  }
+
+  SECTION("a jump just before a row due on its sample: that row only")
+  {
+    // 2 µs before row 500, less than a frame
+    pos.write_value(float((500. - 0.002) / 999.), 200);
+    f.run(*n, Fixture::tick(0, 512));
+    pos.clear();
+    const auto p = played(*n);
+    const auto jumped = std::ranges::find_if(p, [](const auto& e) { return e.second >= 200; });
+    REQUIRE(jumped != p.end());
+    CHECK(*jumped == std::pair{500.f, int64_t(200)});
   }
 
   SECTION("the speed doubled at 256")
@@ -1785,8 +1855,8 @@ TEST_CASE(
         span(256, 256, 256), ossia::exec_state_facade{&f.st});
     pos.clear();
     const Played expected{{0.f, 0},     {1.f, 48},    {2.f, 96},    {3.f, 144},
-                          {4.f, 192},   {5.f, 240},   {6.f, 288},   {500.f, 324},
-                          {501.f, 372}, {502.f, 420}, {503.f, 468}};
+                          {4.f, 192},   {5.f, 240},   {6.f, 288},   {499.f, 300},
+                          {500.f, 324}, {501.f, 372}, {502.f, 420}, {503.f, 468}};
     CHECK(played(*n) == expected);
   }
 
@@ -1800,7 +1870,7 @@ TEST_CASE(
         span(0, 256, 256), ossia::exec_state_facade{&f.st});
     pos.clear();
     const Played expected{
-        {500.f, 280}, {501.f, 328}, {502.f, 376}, {503.f, 424}, {504.f, 472}};
+        {499.f, 256}, {500.f, 280}, {501.f, 328}, {502.f, 376}, {503.f, 424}, {504.f, 472}};
     CHECK(played(*n) == expected);
   }
 }
@@ -2182,13 +2252,9 @@ TEST_CASE(
   const auto play = [](TablePtr t, bool check) {
     auto n = makeNode(std::move(t), Timing::FollowsParent);
     Fixture f;
-    using clock = std::chrono::steady_clock;
-    clock::duration spent{};
     for(int64_t s = 0; s < int64_t(rows - 100) * 48; s += bufferSize)
     {
-      const auto t0 = clock::now();
       f.run(*n, Fixture::tick(s, s + bufferSize, 0));
-      spent += clock::now() - t0;
       if(!check)
         continue;
       // Hold: each value is that of the last valid row before it
@@ -2199,16 +2265,12 @@ TEST_CASE(
           REQUIRE(ossia::convert<float>(v.value) == float(row / every * every));
         }
     }
-    return std::chrono::duration<double>(spent).count();
+    return n->scanned();
   };
-  const double dense = play(make(false), false);
-  const double sparse = play(make(true), true);
-  std::printf(
-      "Hold over 40 columns: %.1f ms dense, %.1f ms valid every %d rows\n", dense * 1e3,
-      sparse * 1e3, every);
-  // Each tick looked back up to 2000 rows per column: about 100 times the
-  // dense table's time
-  CHECK(sparse < 4. * dense);
+  CHECK(play(make(false), false) == 0);
+  // Each cell of a column looked at about once, not up to 2000 rows back per
+  // tick and column
+  CHECK(play(make(true), true) <= int64_t(2) * columns * rows);
 }
 
 // Loop turned on when the data has ended, more than a repetition ago: the
