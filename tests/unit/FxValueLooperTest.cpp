@@ -5,6 +5,7 @@
 #include "AllocCounter.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <QDir>
 #include <QFile>
@@ -1395,4 +1396,26 @@ TEST_CASE("Value looper switches: erase and Undo while overdubbing", "[fx][value
       switches_harness h;
       looper_switches::erase_undo_overdubbing(h, by_x);
     }
+}
+
+// Fails under UBSan otherwise: the playhead was taken modulo no length
+TEST_CASE("Value looper: Play without a loop follows Passthrough", "[fx][values][looper]")
+{
+  const auto pt = GENERATE(Passthrough::None, Passthrough::Record, Passthrough::Full);
+  const auto mode = GENERATE(LoopMode::Stop, LoopMode::Play);
+  CAPTURE(int(pt), int(mode));
+  value_harness h;
+  h.node.inputs.passthrough = pt;
+  h.node.inputs.mode = mode;
+  h.send(0.5f, 10);
+  h.run();
+  REQUIRE(h.node.loop.empty());
+  if(pt != Passthrough::Full)
+  {
+    CHECK(h.out.empty());
+    return;
+  }
+  REQUIRE(h.out.size() == 1);
+  CHECK(h.out[0].at == 10);
+  CHECK(h.out[0].value == ossia::value{0.5f});
 }

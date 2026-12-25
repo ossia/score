@@ -13,6 +13,7 @@
 #include "AllocCounter.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -4388,4 +4389,34 @@ TEST_CASE("MIDI looper: Reverse turned on and off at random over overdubs leaves
           CHECK(count == 0);
         }
       }
+}
+
+// Fails under UBSan otherwise: the playhead was taken modulo no length
+TEST_CASE("MIDI looper: Play without a loop follows Passthrough", "[fx][midi][looper]")
+{
+  const auto pt = GENERATE(Passthrough::None, Passthrough::Record, Passthrough::Full);
+  const auto mode = GENERATE(LoopMode::Stop, LoopMode::Play);
+  CAPTURE(int(pt), int(mode));
+  midi_harness h;
+  h.node.inputs.passthrough = pt;
+  h.node.inputs.mode = mode;
+  h.note_on(60, 10);
+  h.run();
+  h.note_off(60, 20);
+  h.run();
+  REQUIRE(h.node.loop.empty());
+  if(pt != Passthrough::Full)
+  {
+    CHECK(h.out.empty());
+    return;
+  }
+  REQUIRE(h.ons().size() == 1);
+  CHECK(h.ons()[0].at == 10);
+  REQUIRE(h.offs().size() == 1);
+  CHECK(h.offs()[0].at == 84);
+  for(const auto& n : h.out)
+  {
+    CHECK(n.pitch == 60);
+    CHECK(n.channel == 1);
+  }
 }
