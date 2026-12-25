@@ -25,6 +25,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QListView>
 #include <QFontMetrics>
 #include <QImage>
 #include <QPainter>
@@ -36,11 +37,13 @@
 #include <QStyleOptionHeader>
 #include <QStyleOptionSlider>
 #include <QStyleOptionToolButton>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <tuple>
 
@@ -443,6 +446,36 @@ TEST_CASE("A combo box's list drops below its field, in a menu's rows", "[style]
   // A short list: one column
   CHECK(combo.maxVisibleItems() == combo.count());
 
+  // Under a field wider than its texts: the rows go from side to side, on
+  // the same colour as what is around them
+  combo.resize(240, combo.height());
+  // Not the first row, which is on its own tile when chosen
+  combo.setCurrentIndex(1);
+  combo.showPopup();
+  QApplication::processEvents();
+  {
+    const auto viewport = combo.view()->viewport();
+    const QRect row = combo.view()->visualRect(combo.model()->index(2, 0));
+    CHECK(viewport->width() - row.width() <= 1);
+    const QImage img = list->grab().toImage();
+    // As many pixels as the screen has
+    const auto at = [&](int x, int y) {
+      const double dpr = img.devicePixelRatio();
+      return img.pixelColor(int(x * dpr), int(y * dpr));
+    };
+    const int w = list->width(), h = list->height();
+    const QPoint inRow
+        = viewport->mapTo(list, QPoint{row.right() - 2, row.center().y()});
+    const QColor surface = at(inRow.x(), inRow.y());
+    // Above the first row, below the last and beside them
+    CHECK(at(w / 2, 2) == surface);
+    CHECK(at(w / 2, h - 3) == surface);
+    CHECK(at(w - 3, inRow.y()) == surface);
+    // In front of the window
+    CHECK(surface != window.palette().color(QPalette::Window));
+  }
+  combo.hidePopup();
+
   // A long one, in the room it is given: in columns, all of it shown
   QComboBox longer{&window};
   for(int i = 0; i < 45; i++)
@@ -495,6 +528,63 @@ TEST_CASE("A combo box's list drops below its field, in a menu's rows", "[style]
   CHECK(wide.view()->viewport()->width() - right < wide.view()->sizeHintForColumn(0));
   wide.hidePopup();
   QApplication::setStyle(new PhantomStyle);
+}
+
+TEST_CASE("The list of every kind of combo box has one colour", "[style]")
+{
+  App app;
+  QApplication::setStyle(new score::ApplicationStyle{new PhantomStyle});
+  QPalette pal = paletteWith(QColor{"#222222"}, QColor{"#c58014"});
+  pal.setColor(QPalette::Base, QColor{"#161514"});
+  pal.setColor(QPalette::Text, Qt::white);
+  pal.setColor(QPalette::WindowText, Qt::white);
+  QApplication::setPalette(pal);
+
+  using Setup = std::function<void(QComboBox&)>;
+  const std::tuple<const char*, Setup> kinds[]{
+      {"plain", [](QComboBox&) {}},
+      {"editable", [](QComboBox& c) { c.setEditable(true); }},
+      {"rows drawn by another delegate",
+       [](QComboBox& c) { c.setItemDelegate(new QStyledItemDelegate{&c}); }},
+      {"another view", [](QComboBox& c) { c.setView(new QListView); }},
+      {"another view, once shown",
+       [](QComboBox& c) {
+         c.showPopup();
+         QApplication::processEvents();
+         c.hidePopup();
+         c.setView(new QListView);
+       }},
+      {"in columns",
+       [](QComboBox& c) {
+         for(int i = 0; i < 100; i++)
+           c.addItem(QString::number(i));
+       }},
+  };
+  for(const auto& [name, setup] : kinds)
+  {
+    INFO(name);
+    QWidget window;
+    window.resize(300, 400);
+    QComboBox combo{&window};
+    combo.addItems({"Never", "Always", "Contains", "Pulse"});
+    combo.setGeometry(10, 40, 240, combo.sizeHint().height());
+    window.show();
+    QApplication::processEvents();
+    setup(combo);
+    combo.showPopup();
+    QApplication::processEvents();
+
+    const QImage img = combo.view()->window()->grab().toImage();
+    int others = 0;
+    for(int y = 0; y < img.height(); y++)
+      for(int x = 0; x < img.width(); x++)
+        if(const QColor c = img.pixelColor(x, y);
+           c == pal.color(QPalette::Base) || c == pal.color(QPalette::Window))
+          others++;
+    // The antialiasing of a letter may have one of them
+    CHECK(others < img.width() * img.height() / 200);
+    combo.hidePopup();
+  }
 }
 
 TEST_CASE("Menus keep their edge beside their rows", "[style]")
