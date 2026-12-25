@@ -47,11 +47,26 @@ bool ModelMetadata::touchedName() const noexcept
 
 void ModelMetadata::setName(const QString& arg) noexcept
 {
-  if(m_scriptingName == arg)
-  {
-    return;
-  }
+  if(m_scriptingName != arg)
+    changeName(arg, true);
+}
 
+void ModelMetadata::restoreName(const QString& arg, bool touched) noexcept
+{
+  if(m_scriptingName != arg)
+  {
+    changeName(arg, touched);
+  }
+  else if(m_touchedName != touched)
+  {
+    m_touchedName = touched;
+    NameChanged(m_scriptingName);
+    metadataChanged();
+  }
+}
+
+void ModelMetadata::changeName(const QString& arg, bool touched) noexcept
+{
   if(parent() && parent()->parent())
   {
     // TODO use an object pool of some sorts instead
@@ -104,7 +119,7 @@ void ModelMetadata::setName(const QString& arg) noexcept
     ossia::net::sanitize_name(m_scriptingName);
   }
 
-  m_touchedName = true;
+  m_touchedName = touched;
   NameChanged(m_scriptingName);
   metadataChanged();
 }

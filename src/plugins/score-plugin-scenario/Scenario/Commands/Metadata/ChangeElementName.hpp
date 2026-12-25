@@ -37,12 +37,13 @@ public:
       , m_newName{std::move(newName)}
   {
     m_oldName = obj.metadata().getName();
+    m_oldTouched = obj.metadata().touchedName();
   }
 
   void undo(const score::DocumentContext& ctx) const override
   {
     if(auto obj = m_path.try_find(ctx))
-      obj->metadata().setName(m_oldName);
+      obj->metadata().restoreName(m_oldName, m_oldTouched);
   }
 
   void redo(const score::DocumentContext& ctx) const override
@@ -54,18 +55,19 @@ public:
 protected:
   void serializeImpl(DataStreamInput& s) const override
   {
-    s << m_path << m_oldName << m_newName;
+    s << m_path << m_oldName << m_newName << m_oldTouched;
   }
 
   void deserializeImpl(DataStreamOutput& s) override
   {
-    s >> m_path >> m_oldName >> m_newName;
+    s >> m_path >> m_oldName >> m_newName >> m_oldTouched;
   }
 
 private:
   Path<T> m_path;
   QString m_newName;
   QString m_oldName;
+  bool m_oldTouched{};
 };
 }
 }
