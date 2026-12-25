@@ -1779,6 +1779,12 @@ score_add_test(test_unit_midi_missing_api
   APP
   PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device score_lib_state)
 
+# What the device browser lists under a MIDI protocol is of that protocol.
+score_add_test(test_unit_midi_listed_devices
+  SOURCES MidiListedDevicesTest.cpp
+  APP
+  PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device score_lib_state)
+
 # The MIDI device browser on Windows Multimedia: every port the OS lists, once,
 # under the OS's name for it.
 if(WIN32)
