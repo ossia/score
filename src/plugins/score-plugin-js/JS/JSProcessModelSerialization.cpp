@@ -4,6 +4,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
+#include <Process/LoadedName.hpp>
 
 #include <score/application/ApplicationComponents.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
@@ -43,6 +44,7 @@ void DataStreamReader::read(const JS::ProcessModel& proc)
 template <>
 void DataStreamWriter::write(JS::ProcessModel& proc)
 {
+  const Process::LoadedName loadedName{proc.metadata()};
   JS::QmlSource str;
   JS::JSState st;
   m_stream >> str >> st >> proc.m_root >> proc.m_rootHash;
@@ -91,6 +93,7 @@ void JSONReader::read(const JS::ProcessModel& proc)
 template <>
 void JSONWriter::write(JS::ProcessModel& proc)
 {
+  const Process::LoadedName loadedName{proc.metadata()};
   JS::QmlSource p;
   JS::JSState st;
   if(auto script = obj.tryGet("Script"))
