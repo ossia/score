@@ -3,6 +3,9 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
+
+#include <Process/Dataflow/Port.hpp>
 
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -14,6 +17,8 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
+
+#include <QObject>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -43,5 +48,49 @@ TEST_CASE("Renaming the base interval is undoable", "[integration][command][undo
 
     stack.redo();
     CHECK(interval.metadata().getName() == renamed);
+  });
+}
+
+TEST_CASE("Undoing a rename gives its automatic name back", "[integration][command][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    // An automation
+    auto* process = score::test::add_process(
+        *doc, QStringLiteral("d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"), {});
+    REQUIRE(process);
+    auto& meta = process->metadata();
+    const QString original = meta.getName();
+    REQUIRE(!meta.touchedName());
+    // Its title is not its name then
+    REQUIRE(!process->outlets().empty());
+    process->outlets()[0]->setAddress(*State::parseAddressAccessor("dev:/a"));
+    REQUIRE(process->prettyName() != original);
+
+    // What a node or a layer writes
+    QString shown;
+    QObject::connect(
+        &meta, &score::ModelMetadata::NameChanged, process,
+        [&] { shown = meta.touchedName() ? meta.getName() : process->prettyName(); });
+    const auto rename = [&](const QString& name) {
+      CommandDispatcher<>{doc->context().commandStack}
+          .submit<Scenario::Command::ChangeElementName<Process::ProcessModel>>(
+              *process, name);
+    };
+
+    auto& stack = doc->commandStack();
+    rename("Colours");
+    CHECK(shown == "Colours");
+    rename("Lights");
+    stack.undo();
+    CHECK(shown == "Colours");
+    stack.undo();
+    CHECK(meta.getName() == original);
+    CHECK(!meta.touchedName());
+    CHECK(shown == process->prettyName());
+    stack.redo();
+    CHECK(meta.touchedName());
+    CHECK(shown == "Colours");
   });
 }
