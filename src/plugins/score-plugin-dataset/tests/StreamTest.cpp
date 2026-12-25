@@ -3408,3 +3408,72 @@ TEST_CASE(
     CHECK(*chunk.exact(0, 0) == 1'700'000'000 + 2 * (rows - 1));
   });
 }
+
+// Times from the last to the first: the overview reads the rows again in
+// the order they play, by chunks of a few MiB, texts included.
+TEST_CASE(
+    "Dataset stream: long CSV texts in descending time are read again by bounded chunks",
+    "[dataset][stream][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("descending.csv"));
+  // 70000 rows of a kilobyte: 65536 of them were one read of 64 MiB
+  constexpr int rows = 70'000;
+  const std::string text(1000, 'b');
+  {
+    std::ofstream f{path.toStdString(), std::ios::binary};
+    f << "t_ms,x,label\n";
+    for(int r = rows - 1; r >= 0; r--)
+      f << r << ',' << r * 0.5 << ',' << text << '\n';
+  }
+  CSVReader reader;
+  Progress p;
+  QString error;
+  std::size_t largest{};
+  StreamPtr s;
+  {
+    alloc_counter::scope count;
+    s = reader.openStream(path, csvRecipe(), p, error);
+    largest = count.largestAllocation();
+  }
+  INFO(error.toStdString());
+  REQUIRE(s);
+  REQUIRE(s->schema.rows == rows);
+  CHECK(largest < std::size_t(16) << 20);
+  Table chunk;
+  REQUIRE(s->source->read(0, 1, chunk, error));
+  CHECK(chunk.value(1, 0) == ossia::value{text});
+}
+
+TEST_CASE(
+    "Dataset stream: a chunk of long CSV texts holds about as many bytes as one of numbers",
+    "[dataset][stream][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("texts.csv"));
+  // A kilobyte of text a row
+  constexpr int rows = 3000;
+  const std::string text(1000, 'a');
+  {
+    std::ofstream f{path.toStdString(), std::ios::binary};
+    f << "t_ms,x,label\n";
+    for(int r = 0; r < rows; r++)
+      f << r << ',' << r * 0.5 << ',' << text << r << '\n';
+  }
+  CSVReader reader;
+  Progress p;
+  QString error;
+  auto s = reader.openStream(path, csvRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  CHECK(s->textBytes >= 1000);
+  CHECK(s->rowBytes() > 1000);
+  auto w = StreamWindow::create(s);
+  // About 4 MiB of rows a chunk, texts included: not 4 MiB of their cells
+  CHECK(w->chunkRows() * int64_t(text.size()) <= int64_t(4) << 20);
+  Table chunk;
+  REQUIRE(s->source->read(rows - 1, 1, chunk, error));
+  CHECK(chunk.value(1, 0) == ossia::value{text + std::to_string(rows - 1)});
+}

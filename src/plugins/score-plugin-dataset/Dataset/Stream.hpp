@@ -189,8 +189,11 @@ struct SCORE_PLUGIN_DATASET_EXPORT Stream
   //! all but the cells, whose blocks are empty.
   Table schema;
   Overview overview;
+  //! The bytes of the texts of a row on average, besides their cells: told
+  //! by the readers that know them.
+  int64_t textBytes{};
 
-  //! The bytes of the cells of a row in memory.
+  //! The bytes of the cells of a row in memory, their texts included.
   int64_t rowBytes() const noexcept;
   //! A view of the rows with these chunks loaded.
   Rows rows(const Chunk* const* chunks, int count) const noexcept;
