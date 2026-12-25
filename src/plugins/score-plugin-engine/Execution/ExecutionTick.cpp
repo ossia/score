@@ -276,8 +276,9 @@ Audio::tick_fun makeExecutionTick(
     ossia::tick_setup_options opt, Execution::DocumentPlugin& plug,
     const std::shared_ptr<Execution::BaseScenarioElement>& scenar)
 {
-  return [helper = std::make_shared<AudioTickHelper>(opt, plug, scenar)](
-             const ossia::audio_tick_state& t) {
+  auto helper = std::make_shared<AudioTickHelper>(opt, plug, scenar);
+  plug.setPlayTick(helper);
+  return [helper = std::move(helper)](const ossia::audio_tick_state& t) {
     Audio::execution_status.store(ossia::transport_status::playing);
     Audio::execution_samples.fetch_add(t.frames, std::memory_order_release);
 

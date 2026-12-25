@@ -809,16 +809,47 @@ void DocumentPlugin::clear()
   cleared();
 }
 
-void DocumentPlugin::on_documentClosing()
+void DocumentPlugin::stopForClosing()
 {
   if(m_base && m_base->active())
   {
     m_base->baseInterval().stop();
+    // Now: the wait for the audio thread below runs no events, in which a
+    // transport that answers later (JACK) would stop the execution
     m_context.app.guiApplicationPlugin<Engine::ApplicationPlugin>()
         .execution()
-        .request_stop();
+        .request_stop_now();
     clear();
   }
+}
+
+void DocumentPlugin::on_documentStopping()
+{
+  QElapsedTimer t;
+  t.start();
+  stopForClosing();
+
+  // Stopping waits a few buffers for the audio thread to leave the play tick;
+  // a thread held longer is waited for here, a second at most. A stopped or
+  // failed engine runs no tick until it is restarted.
+  const auto& e = m_context.app.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+  while(!released() && e && e->running() && !e->failed() && t.elapsed() < 1000)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+bool DocumentPlugin::released()
+{
+  if(m_playTick.expired())
+    return true;
+  // Frees, on this thread, the ticks the audio thread has replaced
+  if(auto& e = m_context.app.guiApplicationPlugin<Audio::ApplicationPlugin>().audio)
+    e->gc();
+  return m_playTick.expired();
+}
+
+void DocumentPlugin::on_documentClosing()
+{
+  stopForClosing();
   m_ctxData->execState.reset();
 }
 
@@ -840,6 +871,9 @@ void DocumentPlugin::playStartState()
 
 void DocumentPlugin::playStopState()
 {
+  // A document that closes while it plays stops, and sends nothing
+  if(m_context.document.closing())
+    return;
   auto scenar = score::IDocument::try_get<Scenario::ScenarioDocumentModel>(
       this->m_context.document);
   if(!scenar)

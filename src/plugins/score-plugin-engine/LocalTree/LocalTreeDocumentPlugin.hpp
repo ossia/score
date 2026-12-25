@@ -72,8 +72,14 @@ public:
 
   void init();
 
+  void on_documentStopping() override;
   void on_documentClosing() override;
   ossia::net::device_base& device() const noexcept override { return *m_localDevice; }
+
+  //! False once the document starts closing: what the network asks of the
+  //! application through this tree, from its own thread, is then not done.
+  //! The close can wait for the audio thread, and outlive the application.
+  std::shared_ptr<const std::atomic_bool> acts() const noexcept { return m_acts; }
 
   Protocols::LocalDevice& localDevice() { return m_localDeviceWrapper; }
 
@@ -105,6 +111,8 @@ public:
   void connectToStop();
 
 private:
+  std::shared_ptr<std::atomic_bool> m_acts{std::make_shared<std::atomic_bool>(true)};
+
   void create();
   void cleanup();
   void createScriptable();

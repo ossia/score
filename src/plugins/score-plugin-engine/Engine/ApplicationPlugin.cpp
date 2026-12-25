@@ -359,6 +359,8 @@ void ApplicationPlugin::prepareNewDocument()
 void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
 {
   auto& root = lt.device().get_root_node();
+  // Not once the document closes, which can then outlive this plug-in
+  const auto acts = lt.acts();
 
   {
     auto n = root.create_child("running");
@@ -378,7 +380,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
     auto local_play_address = local_play_node->create_parameter(ossia::val_type::BOOL);
     local_play_address->set_value(bool{false});
     local_play_address->set_access(ossia::access_mode::SET);
-    local_play_address->add_callback([&](const ossia::value& v) {
+    local_play_address->add_callback([this, acts](const ossia::value& v) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       ossia::qt::run_async(this, [this, v] {
         if(auto val = v.target<bool>())
         {
@@ -393,7 +397,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
     auto local_play_address = local_play_node->create_parameter(ossia::val_type::BOOL);
     local_play_address->set_value(bool{false});
     local_play_address->set_access(ossia::access_mode::SET);
-    local_play_address->add_callback([&](const ossia::value& v) {
+    local_play_address->add_callback([this, acts](const ossia::value& v) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       ossia::qt::run_async(this, [this, v] {
         if(auto val = v.target<bool>())
         {
@@ -410,7 +416,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
     local_transport_address->set_value(bool{false});
     local_transport_address->set_access(ossia::access_mode::SET);
     local_transport_address->set_unit(ossia::millisecond_u{});
-    local_transport_address->add_callback([&](const ossia::value& v) {
+    local_transport_address->add_callback([this, acts](const ossia::value& v) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       ossia::qt::run_async(this, [this, v] {
         execution().request_transport_from_localtree(
             TimeVal::fromMsecs(ossia::convert<float>(v)));
@@ -424,7 +432,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
         = local_stop_node->create_parameter(ossia::val_type::IMPULSE);
     local_stop_address->set_value(ossia::impulse{});
     local_stop_address->set_access(ossia::access_mode::SET);
-    local_stop_address->add_callback([&](const ossia::value&) {
+    local_stop_address->add_callback([this, acts](const ossia::value&) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       ossia::qt::run_async(this, [this] { execution().request_stop_from_localtree(); });
     });
   }
@@ -435,7 +445,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
         = local_stop_node->create_parameter(ossia::val_type::IMPULSE);
     local_stop_address->set_value(ossia::impulse{});
     local_stop_address->set_access(ossia::access_mode::SET);
-    local_stop_address->add_callback([&](const ossia::value&) {
+    local_stop_address->add_callback([this, acts](const ossia::value&) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       ossia::qt::run_async(
           this, [this] { execution().request_reinitialize_from_localtree(); });
     });
@@ -445,7 +457,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
     auto address = node->create_parameter(ossia::val_type::STRING);
     address->set_value(std::string{});
     address->set_access(ossia::access_mode::SET);
-    address->add_callback([&](const ossia::value& v) {
+    address->add_callback([this, acts](const ossia::value& v) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       bool force = ossia::convert<std::string>(v) == "force";
       ossia::qt::run_async(this, [this, force] {
         execution().request_stop_from_localtree();
@@ -470,7 +484,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
     auto address = node->create_parameter(ossia::val_type::INT);
     address->set_value(0);
     address->set_access(ossia::access_mode::BI);
-    address->add_callback([&](const ossia::value& v) {
+    address->add_callback([this, acts](const ossia::value& v) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       int val = v.get<int>();
       ossia::qt::run_async(this, [this, val] {
         if(context.applicationSettings.gui)
@@ -492,7 +508,9 @@ void ApplicationPlugin::initLocalTreeNodes(LocalTree::DocumentPlugin& lt)
     auto address = node->create_parameter(ossia::val_type::STRING);
     address->set_value("");
     address->set_access(ossia::access_mode::BI);
-    address->add_callback([&](const ossia::value& v) {
+    address->add_callback([this, acts](const ossia::value& v) {
+      if(!acts->load(std::memory_order_acquire))
+        return;
       auto val = QString::fromStdString(v.get<std::string>());
       ossia::qt::run_async(this, [this, device = std::move(val)] {
         auto doc = currentDocument();

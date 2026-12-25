@@ -37,6 +37,14 @@ public:
   {
   }
 
+  //! Before any plug-in of the closing document is closed: stops what other
+  //! threads, such as the audio one, do with the document's objects.
+  virtual void on_documentStopping();
+  //! Asked once every plug-in is stopped, then until it is true: whether those
+  //! threads are done with the document. The plug-ins are closed and the
+  //! document deleted only then.
+  virtual bool released();
+
   virtual void on_documentClosing();
 
 protected:
