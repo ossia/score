@@ -17,6 +17,8 @@
 
 #include <Control/DefaultEffectItem.hpp>
 
+#include <score/actions/Action.hpp>
+#include <score/actions/ActionManager.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/RightClickWidget.hpp>
 #include <score/graphics/widgets/Constants.hpp>
@@ -28,7 +30,9 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
+#include <core/presenter/CoreActions.hpp>
 
+#include <QAction>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -227,7 +231,9 @@ TEST_CASE(
     CHECK(doc->commandStack().size() == commandsBefore + 2);
 
     // ... and each undoes on its own.
-    doc->commandStack().undo();
+    auto* undo = ctx.actions.action<Actions::Undo>().action();
+    REQUIRE(undo->isEnabled());
+    undo->trigger();
     spin(20);
     CHECK(value()[1] == Catch::Approx(0.f));
     CHECK(value()[0] == Catch::Approx(0.25f));
@@ -311,6 +317,15 @@ const std::vector<std::pair<const char*, ControlMaker>> type_in_controls{
   return p;
 }}};
 
+//! As a keyboard does: Qt first asks whether the key is a shortcut
+void pressEnter(QWidget& w)
+{
+  const QPointer guard{&w};
+  score::test::keyEvent(w, QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier, "\r");
+  if(guard)
+    score::test::keyClick(w, Qt::Key_Return, Qt::NoModifier, "\r");
+}
+
 QAbstractSpinBox* typeInField()
 {
   auto* proxy = score::currentRightClickWidget().data();
@@ -373,18 +388,31 @@ TEST_CASE(
     CHECK(stack.size() == steps);
     CHECK(inlet->value() == initial);
 
+    // Enter without typing
+    auto* undo = ctx.actions.action<Actions::Undo>().action();
+    REQUIRE(undo->isEnabled() == stack.canUndo());
+    rightClick();
+    REQUIRE(typeInField());
+    pressEnter(*typeInField());
+    spin(40);
+    CHECK(score::currentRightClickWidget() == nullptr);
+    CHECK(stack.size() == steps);
+    CHECK(inlet->value() == initial);
+    CHECK(undo->isEnabled() == stack.canUndo());
+
     rightClick();
     REQUIRE(typeInField());
     score::test::keyClick(*typeInField(), Qt::Key_A, Qt::ControlModifier);
     score::test::keyClicks(*typeInField(), "7");
     spin(20);
-    score::test::keyClick(*typeInField(), Qt::Key_Return);
+    pressEnter(*typeInField());
     spin(40);
     CHECK(score::currentRightClickWidget() == nullptr);
     CHECK(inlet->value() != initial);
     CHECK(stack.size() == steps + 1);
 
-    stack.undo();
+    REQUIRE(undo->isEnabled());
+    undo->trigger();
     CHECK(inlet->value() == initial);
 
     // Pressing and releasing the left button records a step only if it edits
