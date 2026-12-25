@@ -18,11 +18,17 @@
 
 #include <score/tools/File.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/mutex.hpp>
+
 #include <QFileInfo>
 #include <QMimeData>
 #include <QUrl>
 
 #include <wobjectimpl.h>
+
+#include <algorithm>
+#include <string_view>
 
 W_OBJECT_IMPL(Gfx::Video::Model)
 namespace Gfx::Video
@@ -37,9 +43,11 @@ struct VideoProps
     std::string name;
   };
   std::vector<AVMediaType> streams;
+  //! Its length depends on other files, whose changes do not show in it.
+  bool playlist{};
 };
 
-static std::optional<VideoProps> guessVideoProps(const QString& path)
+static std::optional<VideoProps> probeVideo(const QString& path)
 {
   auto info = score::libav::probe(path);
   if(!info)
@@ -47,6 +55,12 @@ static std::optional<VideoProps> guessVideoProps(const QString& path)
 
   VideoProps ret;
   ret.streams = info->streams;
+  if(const auto* format = info->format_context->iformat; format && format->name)
+  {
+    const std::string_view name{format->name};
+    ret.playlist = name == "concat" || name.starts_with("hls") || name == "dash"
+                   || name == "imf";
+  }
 
   if(info->duration_av)
   {
@@ -54,6 +68,79 @@ static std::optional<VideoProps> guessVideoProps(const QString& path)
     ret.duration = TimeVal{(int64_t)(*info->duration_av * flicks_per_av_time_base)};
   }
   return ret;
+}
+
+namespace
+{
+class VideoPropsCache
+{
+public:
+  struct Generation
+  {
+    QString target;
+    qint64 size{};
+    qint64 modified{};
+    bool operator==(const Generation&) const = default;
+  };
+
+  std::optional<VideoProps> find(const QString& path, const Generation& generation)
+  {
+    ossia::lock_t lock{m_mutex};
+    const auto it = m_entries.find(path);
+    if(it == m_entries.end() || it->second.generation != generation)
+      return std::nullopt;
+    it->second.lastUse = ++m_clock;
+    return it->second.props;
+  }
+
+  void insert(const QString& path, const Generation& generation, const VideoProps& props)
+  {
+    ossia::lock_t lock{m_mutex};
+    if(m_entries.size() >= capacity && !m_entries.contains(path))
+      m_entries.erase(
+          std::min_element(
+              m_entries.begin(), m_entries.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.second.lastUse < rhs.second.lastUse;
+      }));
+    m_entries.insert_or_assign(path, Entry{generation, props, ++m_clock});
+  }
+
+private:
+  struct Entry
+  {
+    Generation generation;
+    VideoProps props;
+    quint64 lastUse{};
+  };
+  static constexpr std::size_t capacity = 256;
+  ossia::mutex_t m_mutex;
+  ossia::hash_map<QString, Entry> m_entries;
+  quint64 m_clock{};
+};
+}
+
+static std::optional<VideoProps> guessVideoProps(const QString& path)
+{
+  const auto generation = [&]() -> std::optional<VideoPropsCache::Generation> {
+    if(score::isRemoteUrl(path))
+      return std::nullopt;
+    const QFileInfo file{path};
+    if(!file.isFile())
+      return std::nullopt;
+    return VideoPropsCache::Generation{
+        file.canonicalFilePath(), file.size(), file.lastModified().toMSecsSinceEpoch()};
+  };
+  static VideoPropsCache cache;
+  const auto before = generation();
+  if(!before)
+    return probeVideo(path);
+  if(auto known = cache.find(path, *before))
+    return known;
+
+  auto props = probeVideo(path);
+  if(props && !props->playlist && generation() == before)
+    cache.insert(path, *before, *props);
+  return props;
 }
 
 static ::Video::DecoderConfiguration videoDecoderConfiguration() noexcept
@@ -168,14 +255,8 @@ void Model::setPath(const QString& f)
 
   m_path = f;
 
-  {
-    // FIXME store the metadatas in cache instead of reopening the video every time
-    video_decoder decoder(videoDecoderConfiguration());
-    decoder.open(absolutePath().toStdString());
-
-    if(auto prop = guessVideoProps(absolutePath()); prop && prop->duration.impl > 0)
-      setLoopDuration(prop->duration);
-  }
+  if(auto prop = guessVideoProps(absolutePath()); prop && prop->duration.impl > 0)
+    setLoopDuration(prop->duration);
   pathChanged(f);
 }
 
