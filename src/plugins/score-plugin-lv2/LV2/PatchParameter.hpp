@@ -31,8 +31,8 @@ enum class patch_type : uint8_t
   Bool
 };
 
-//! A parameter the plug-in declares patch:writable: it is no port, the host
-//! sets it with a patch:Set message.
+//! A parameter the plug-in declares patch:writable or patch:readable: it is no
+//! port, the host sets it, or the plug-in tells it, with a patch:Set message.
 struct PatchParameter
 {
   std::string uri;
@@ -52,6 +52,7 @@ struct PatchParameter
 std::optional<ossia::value> patchValue(patch_type t, const ossia::value& v);
 
 //! The same from the body of an atom of the type of the parameter
+SCORE_PLUGIN_LV2_TEST_EXPORT
 std::optional<ossia::value> patchValue(patch_type t, const void* body, uint32_t size);
 
 //! [main thread] f(index, value) for each parameter that `state` holds under

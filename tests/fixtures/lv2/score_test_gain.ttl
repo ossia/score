@@ -439,7 +439,8 @@
         lv2:name "Out"
     ] .
 
-# Its parameters are patch:writable, but "status", which it only tells.
+# Its parameters are patch:writable, but "status", "load" and "runs", which it
+# only tells.
 <urn:score:test:patch#file>
     a lv2:Parameter ;
     rdfs:label "Model (file)" ;
@@ -481,6 +482,18 @@
     a lv2:Parameter ;
     rdfs:label "Status" ;
     rdfs:range atom:String .
+<urn:score:test:patch#load>
+    a lv2:Parameter ;
+    rdfs:label "Load" ;
+    lv2:minimum 0.0 ;
+    lv2:maximum 100.0 ;
+    units:unit units:pc ;
+    rdfs:range atom:Float .
+<urn:score:test:patch#runs>
+    a lv2:Parameter ;
+    rdfs:label "Runs" ;
+    units:unit units:beat ;
+    rdfs:range atom:Long .
 
 <urn:score:test:patch>
     a lv2:Plugin, lv2:UtilityPlugin ;
@@ -490,7 +503,8 @@
     patch:writable <urn:score:test:patch#file> , <urn:score:test:patch#text> ,
         <urn:score:test:patch#amount> , <urn:score:test:patch#count> ,
         <urn:score:test:patch#on> , <urn:score:test:patch#secret> ;
-    patch:readable <urn:score:test:patch#status> ;
+    patch:readable <urn:score:test:patch#status> , <urn:score:test:patch#load> ,
+        <urn:score:test:patch#runs> , <urn:score:test:patch#amount> ;
     lv2:port [
         a lv2:AudioPort, lv2:InputPort ;
         lv2:index 0 ;

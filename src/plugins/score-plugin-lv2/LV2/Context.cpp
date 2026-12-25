@@ -463,6 +463,7 @@ void LV2::GlobalContext::mapHostUrids()
   host.atom_URID_id = map.map(map.handle, LV2_ATOM__URID);
   host.atom_Blank_id = map.map(map.handle, LV2_ATOM__Blank);
 
+  host.patch_Get_id = map.map(map.handle, LV2_PATCH__Get);
   host.patch_Set_id = map.map(map.handle, LV2_PATCH__Set);
   host.patch_property_id = map.map(map.handle, LV2_PATCH__property);
   host.patch_value_id = map.map(map.handle, LV2_PATCH__value);
@@ -887,13 +888,13 @@ void readStateParameters(
 
 void LV2Data::readPatchParameters()
 {
-  auto* world = host.world.me;
   auto* plugin = effect.plugin.me;
   if(!host.global)
     return;
 
-  NodesPtr writable{lilv_plugin_get_value(plugin, host.patch_writable.me)};
-  if(!writable || lilv_nodes_size(writable.get()) == 0)
+  const NodesPtr writable{lilv_plugin_get_value(plugin, host.patch_writable.me)};
+  const NodesPtr readable{lilv_plugin_get_value(plugin, host.patch_readable.me)};
+  if(lilv_nodes_size(writable.get()) == 0 && lilv_nodes_size(readable.get()) == 0)
     return;
 
   // The input designated for control, else the first that takes patch:Message
@@ -913,54 +914,67 @@ void LV2Data::readPatchParameters()
             it != midi_in_ports.end())
       patch_port = *it;
   }
-  if(patch_port < 0)
-    return;
 
-  auto& map = host.global->map;
-  patch_parameters.reserve(lilv_nodes_size(writable.get()));
-  LILV_FOREACH(nodes, it, writable.get())
-  {
-    const LilvNode* node = lilv_nodes_get(writable.get(), it);
-    if(!lilv_node_is_uri(node))
-      continue;
-    NodePtr range{lilv_world_get(world, node, host.rdfs_range.me, nullptr)};
-    if(!range || !lilv_node_is_uri(range.get()))
-      continue;
-    const auto type = patchType(lilv_node_as_uri(range.get()));
-    if(!type)
-      continue;
-
-    PatchParameter p;
-    p.uri = lilv_node_as_uri(node);
-    p.key = map.map(map.handle, p.uri.c_str());
-    p.type = *type;
-    p.atom_type = patchTypeUrid(host, *type);
-
-    if(NodePtr n{lilv_world_get(world, node, host.rdfs_label.me, nullptr)})
-      p.name = QString::fromUtf8(lilv_node_as_string(n.get()));
-    if(p.name.isEmpty())
-      p.name = QString::fromStdString(p.uri.substr(p.uri.find_last_of("#/:") + 1));
-
-    if(NodePtr n{lilv_world_get(world, node, host.mod_fileTypes.me, nullptr)})
-      p.file_types = QString::fromUtf8(lilv_node_as_string(n.get()));
-    p.minimum = node_number(
-        NodePtr{lilv_world_get(world, node, host.lv2_minimum.me, nullptr)}.get());
-    p.maximum = node_number(
-        NodePtr{lilv_world_get(world, node, host.lv2_maximum.me, nullptr)}.get());
-    if(NodePtr n{lilv_world_get(world, node, host.lv2_default.me, nullptr)})
+  const auto read = [this](const LilvNodes* nodes, const LilvNodes* except) {
+    std::vector<PatchParameter> res;
+    res.reserve(lilv_nodes_size(nodes));
+    LILV_FOREACH(nodes, it, nodes)
     {
-      p.init = node_number(n.get());
-      if(lilv_node_is_string(n.get()))
-        p.init_text = lilv_node_as_string(n.get());
+      const LilvNode* node = lilv_nodes_get(nodes, it);
+      if(!lilv_nodes_contains(except, node))
+        if(auto p = readPatchParameter(node))
+          res.push_back(std::move(*p));
     }
-    p.not_on_gui = lilv_world_ask(
-        world, node, host.port_property.me, host.notOnGUI_property.me);
-    patch_parameters.push_back(std::move(p));
-  }
+    // lilv gives them in no stable order
+    ossia::sort(res, [](const auto& a, const auto& b) { return a.uri < b.uri; });
+    return res;
+  };
 
-  // lilv gives them in no stable order
-  ossia::sort(
-      patch_parameters, [](const auto& a, const auto& b) { return a.uri < b.uri; });
+  if(patch_port >= 0)
+    patch_parameters = read(writable.get(), nullptr);
+  if(!atom_out_ports.empty() || !midi_out_ports.empty())
+    patch_reports = read(readable.get(), writable.get());
+}
+
+std::optional<PatchParameter> LV2Data::readPatchParameter(const LilvNode* node) const
+{
+  auto* world = host.world.me;
+  auto& map = host.global->map;
+  if(!lilv_node_is_uri(node))
+    return std::nullopt;
+  const NodePtr range{lilv_world_get(world, node, host.rdfs_range.me, nullptr)};
+  if(!range || !lilv_node_is_uri(range.get()))
+    return std::nullopt;
+  const auto type = patchType(lilv_node_as_uri(range.get()));
+  if(!type)
+    return std::nullopt;
+
+  PatchParameter p;
+  p.uri = lilv_node_as_uri(node);
+  p.key = map.map(map.handle, p.uri.c_str());
+  p.type = *type;
+  p.atom_type = patchTypeUrid(host, *type);
+
+  if(NodePtr n{lilv_world_get(world, node, host.rdfs_label.me, nullptr)})
+    p.name = QString::fromUtf8(lilv_node_as_string(n.get()));
+  if(p.name.isEmpty())
+    p.name = QString::fromStdString(p.uri.substr(p.uri.find_last_of("#/:") + 1));
+
+  if(NodePtr n{lilv_world_get(world, node, host.mod_fileTypes.me, nullptr)})
+    p.file_types = QString::fromUtf8(lilv_node_as_string(n.get()));
+  p.minimum = node_number(
+      NodePtr{lilv_world_get(world, node, host.lv2_minimum.me, nullptr)}.get());
+  p.maximum = node_number(
+      NodePtr{lilv_world_get(world, node, host.lv2_maximum.me, nullptr)}.get());
+  if(NodePtr n{lilv_world_get(world, node, host.lv2_default.me, nullptr)})
+  {
+    p.init = node_number(n.get());
+    if(lilv_node_is_string(n.get()))
+      p.init_text = lilv_node_as_string(n.get());
+  }
+  p.not_on_gui = lilv_world_ask(
+      world, node, host.port_property.me, host.notOnGUI_property.me);
+  return p;
 }
 
 bool LV2Data::hasProperty(int port_index, const Lilv::Node& property) const

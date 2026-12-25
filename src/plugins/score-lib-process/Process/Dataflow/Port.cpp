@@ -1804,7 +1804,7 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::ControlOutlet& p)
 {
   // read((Process::Outlet&)p);
-  readFrom(p.m_value);
+  readFrom(p.valueNotSaved ? ossia::value{} : p.m_value);
   readFrom(p.m_domain);
 }
 template <>
@@ -1818,7 +1818,7 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::ControlOutlet& p)
 {
   // read((Process::Outlet&)p);
-  obj[strings.Value] = p.m_value;
+  obj[strings.Value] = p.valueNotSaved ? ossia::value{} : p.m_value;
   obj[strings.Domain] = p.m_domain;
 }
 template <>
