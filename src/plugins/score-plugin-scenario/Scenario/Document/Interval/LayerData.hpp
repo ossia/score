@@ -132,7 +132,8 @@ public:
 
   void setZValue(qreal z) const;
 
-  QPixmap pixmap() const noexcept;
+  //! What is seen of the process in its slot; of a long slot, in the window
+  SCORE_PLUGIN_SCENARIO_TEST_EXPORT QPixmap pixmap() const noexcept;
 
   const Process::ProcessModel& model() const noexcept { return *m_model; }
 

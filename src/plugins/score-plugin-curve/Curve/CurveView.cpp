@@ -336,10 +336,9 @@ void View::setValueTooltip(QPointF pos, const QString& s) noexcept
   }
 }
 
-QPixmap View::pixmap() noexcept
+QPixmap View::pixmap(const QRectF& area) noexcept
 {
-  // Retrieve the bounding rect
-  QRect rect = boundingRect().toRect();
+  const QRect rect = (area & boundingRect()).toRect();
   if(rect.isNull() || !rect.isValid())
   {
     return QPixmap();
@@ -354,12 +353,14 @@ QPixmap View::pixmap() noexcept
   painter.setRenderHint(QPainter::Antialiasing, true);
   painter.setRenderHint(QPainter::TextAntialiasing, true);
   painter.translate(-rect.topLeft());
-  paint(&painter, nullptr, nullptr);
+  QStyleOptionGraphicsItem option;
+  option.exposedRect = rect;
+  paint(&painter, &option, nullptr);
   const auto& items = childItems();
   for(QGraphicsItem* child : items)
   {
     painter.save();
-    painter.translate(child->mapToParent(pos()));
+    painter.translate(child->pos());
     child->paint(&painter, nullptr, nullptr);
     painter.restore();
   }

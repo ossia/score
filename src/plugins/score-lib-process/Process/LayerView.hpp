@@ -40,7 +40,8 @@ public:
   void setWidth(qreal width) noexcept;
   qreal width() const noexcept { return m_width; }
 
-  virtual QPixmap pixmap() noexcept;
+  //! A picture of a part of the view
+  virtual QPixmap pixmap(const QRectF& area) noexcept;
 
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;

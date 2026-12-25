@@ -43,7 +43,7 @@ public:
       override;
 
   void setSelectionArea(const QRectF&) noexcept;
-  QPixmap pixmap() noexcept;
+  QPixmap pixmap(const QRectF& area) noexcept;
 
   void setValueTooltip(QPointF pos, const QString&) noexcept;
 

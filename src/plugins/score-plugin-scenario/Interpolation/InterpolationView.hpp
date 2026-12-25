@@ -16,7 +16,7 @@ public:
   void setCurveView(Curve::View* view) { m_curveView = view; }
 
 private:
-  QPixmap pixmap() noexcept override;
+  QPixmap pixmap(const QRectF& area) noexcept override;
   void paint_impl(QPainter* painter) const override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
