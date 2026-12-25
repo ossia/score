@@ -34,6 +34,14 @@ bool score::SpinboxWithEnter::event(QEvent* event)
         default:
           return QSpinBox::event(event);
       }
+
+      // Tracking the keyboard, Return sends the value shown even if it is not
+      // edited, and that one is rounded
+      const bool tracking = keyboardTracking();
+      setKeyboardTracking(false);
+      const bool ok = QSpinBox::event(event);
+      setKeyboardTracking(tracking);
+      return ok;
     }
 
     case QEvent::FocusOut: {
@@ -81,6 +89,14 @@ bool score::DoubleSpinboxWithEnter::event(QEvent* event)
         default:
           return QDoubleSpinBox::event(event);
       }
+
+      // Tracking the keyboard, Return sends the value shown even if it is not
+      // edited, and that one is rounded
+      const bool tracking = keyboardTracking();
+      setKeyboardTracking(false);
+      const bool ok = QDoubleSpinBox::event(event);
+      setKeyboardTracking(tracking);
+      return ok;
     }
 
     case QEvent::FocusOut: {

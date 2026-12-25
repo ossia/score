@@ -5,6 +5,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/SignalUtils.hpp>
+#include <score/widgets/SpinBoxes.hpp>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -106,8 +107,8 @@ InspectorWidget::InspectorWidget(
 
     connect(
         spin, SignalUtils::SpinBox_valueChanged<QDoubleSpinBox>(), this,
-        [this](double t) {
-      if(t != this->process().nativeTempo())
+        [this, spin](double t) {
+      if(score::showsOtherThan(*spin, this->process().nativeTempo()))
       {
         this->m_dispatcher.submit<ChangeTempo>(this->process(), t);
       }

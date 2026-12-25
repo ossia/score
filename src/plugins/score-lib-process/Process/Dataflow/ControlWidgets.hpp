@@ -25,6 +25,7 @@
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SignalUtils.hpp>
+#include <score/widgets/SpinBoxes.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/domain/domain_functions.hpp>
@@ -624,8 +625,10 @@ struct FloatSpinBox
 
     QObject::connect(
         sl, SignalUtils::QDoubleSpinBox_valueChanged_double(), context,
-        [&inlet, &ctx](double val) {
-      CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(inlet, val);
+        [sl, &inlet, &ctx](double val) {
+      // Return sends the value shown, edited or not
+      if(score::showsOtherThan(*sl, ossia::convert<float>(inlet.value())))
+        CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(inlet, val);
     });
 
     // Showing the value is not editing it: no command from the spin box

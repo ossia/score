@@ -15,6 +15,8 @@
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/IntSlider.hpp>
 
+#include <score/widgets/DoubleSpinBox.hpp>
+
 #include <score_test/App.hpp>
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
@@ -293,5 +295,52 @@ TEST_CASE("a value typed in an inspector slider is one gesture")
     integer.setRange(-200, 200, 0);
     integer.setValue(-120);
     typeInSlider<QSpinBox>(integer, "150", -120., 150.);
+  });
+}
+
+// The box shows three decimals of it
+TEST_CASE("Return in the type-in box of an inspector slider keeps an unedited value")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    score::DoubleSlider sl{nullptr};
+    sl.setRange(0., 1., 0.);
+    sl.resize(200, 20);
+    sl.show();
+
+    const auto openBox = [&] {
+      score::test::mouseEvent(
+          sl, QEvent::MouseButtonPress, {10, 10}, Qt::RightButton, Qt::RightButton,
+          Qt::NoModifier);
+      score::DoubleSpinboxWithEnter* box{};
+      for(auto* w : qApp->topLevelWidgets())
+        if(auto* b = dynamic_cast<score::DoubleSpinboxWithEnter*>(w))
+          box = b;
+      REQUIRE(box);
+      return box;
+    };
+
+    const double value = 1. / 3.;
+    sl.setValue(value);
+    int moved{};
+    QObject::connect(&sl, &score::DoubleSlider::sliderMoved, &sl, [&] { moved++; });
+    for(const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Escape})
+    {
+      auto* box = openBox();
+      CHECK(box->value() == 0.333);
+      score::test::keyClick(*box, key);
+      CHECK(sl.value() == value);
+      CHECK(moved == 0);
+      delete box;
+    }
+
+    // Typed: sent as it is typed, and not again
+    auto* box = openBox();
+    box->selectAll();
+    score::test::keyClicks(*box, "1");
+    CHECK(moved == 1);
+    score::test::keyClick(*box, Qt::Key_Return);
+    CHECK(sl.value() == 1.);
+    CHECK(moved == 1);
+    delete box;
   });
 }

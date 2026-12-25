@@ -146,10 +146,9 @@ void InspectorWidget::on_sourceAddressChange(
 
 void InspectorWidget::on_sourceMinValueChanged()
 {
-  auto newVal = m_sourceMin->value();
-  if(newVal != process().sourceMin())
+  if(score::showsOtherThan(*m_sourceMin, process().sourceMin()))
   {
-    auto cmd = new SetMappingSourceMin{process(), newVal};
+    auto cmd = new SetMappingSourceMin{process(), m_sourceMin->value()};
 
     m_dispatcher.submit(cmd);
   }
@@ -157,10 +156,9 @@ void InspectorWidget::on_sourceMinValueChanged()
 
 void InspectorWidget::on_sourceMaxValueChanged()
 {
-  auto newVal = m_sourceMax->value();
-  if(newVal != process().sourceMax())
+  if(score::showsOtherThan(*m_sourceMax, process().sourceMax()))
   {
-    auto cmd = new SetMappingSourceMax{process(), newVal};
+    auto cmd = new SetMappingSourceMax{process(), m_sourceMax->value()};
 
     m_dispatcher.submit(cmd);
   }
@@ -180,10 +178,9 @@ void InspectorWidget::on_targetAddressChange(
 
 void InspectorWidget::on_targetMinValueChanged()
 {
-  auto newVal = m_targetMin->value();
-  if(newVal != process().targetMin())
+  if(score::showsOtherThan(*m_targetMin, process().targetMin()))
   {
-    auto cmd = new SetMappingTargetMin{process(), newVal};
+    auto cmd = new SetMappingTargetMin{process(), m_targetMin->value()};
 
     m_dispatcher.submit(cmd);
   }
@@ -191,10 +188,9 @@ void InspectorWidget::on_targetMinValueChanged()
 
 void InspectorWidget::on_targetMaxValueChanged()
 {
-  auto newVal = m_targetMax->value();
-  if(newVal != process().targetMax())
+  if(score::showsOtherThan(*m_targetMax, process().targetMax()))
   {
-    auto cmd = new SetMappingTargetMax{process(), newVal};
+    auto cmd = new SetMappingTargetMax{process(), m_targetMax->value()};
 
     m_dispatcher.submit(cmd);
   }

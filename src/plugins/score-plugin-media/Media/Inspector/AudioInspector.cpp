@@ -125,7 +125,7 @@ InspectorWidget::InspectorWidget(
     }
   });
   con(m_tempo, &score::SpinBox<double>::editingFinished, this, [&]() {
-    if(m_tempo.value() != process().nativeTempo())
+    if(score::showsOtherThan(m_tempo, process().nativeTempo()))
       m_dispatcher.submit(new ChangeTempo(object, m_tempo.value()));
   });
 

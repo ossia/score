@@ -35,7 +35,13 @@
 
 #include <Inspector/InspectorWidgetList.hpp>
 
+#include <Curve/CurveModel.hpp>
+#include <Curve/Point/CurvePointModel.hpp>
+
 #include <Automation/AutomationModel.hpp>
+#include <Mapping/MappingModel.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Scenario/Document/Tempo/TempoProcess.hpp>
 
 namespace
 {
@@ -59,6 +65,43 @@ T* findControl(score::Document& doc)
         return c;
   }
   return nullptr;
+}
+
+template <typename T>
+T* addProcess(score::Document& doc)
+{
+  return static_cast<T*>(score::test::add_process(
+      doc,
+      QString::fromLatin1(
+          score::uuids::toByteArray(Metadata<ConcreteKey_k, T>::get().impl())),
+      {}));
+}
+
+QWidget* inspect(
+    const IdentifiedObjectAbstract& obj, const score::DocumentContext& ctx,
+    QWidget& parent)
+{
+  const Inspector::InspectorWidgetFactory::InspectedObjects objs{&obj};
+  for(auto& f : ctx.app.interfaces<Inspector::InspectorWidgetList>())
+    if(f.matches(objs))
+      if(auto* w = f.make(objs, ctx, &parent))
+        return w;
+  return nullptr;
+}
+
+//! Enters and leaves every decimal field, by the focus and by Return
+int leaveDecimalFields(QWidget& inspector)
+{
+  const auto boxes = inspector.findChildren<QDoubleSpinBox*>();
+  for(auto* box : boxes)
+  {
+    QFocusEvent in{QEvent::FocusIn, Qt::MouseFocusReason};
+    QApplication::sendEvent(box, &in);
+    QFocusEvent out{QEvent::FocusOut, Qt::MouseFocusReason};
+    QApplication::sendEvent(box, &out);
+    score::test::keyClick(*box, Qt::Key_Return);
+  }
+  return boxes.size();
 }
 }
 
@@ -96,6 +139,24 @@ TEST_CASE(
       c->setValue(float(w->value() == w->minimum() ? w->maximum() : w->minimum()));
       CHECK(steps() == n);
       w->setValue(w->value() == w->minimum() ? w->maximum() : w->minimum());
+      CHECK(steps() == n + 1);
+    }
+
+    SECTION("a decimal spin box left as it is")
+    {
+      // In the document, so that its command would find it
+      auto* proc = findControl<Process::IntSpinBox>(*doc)->parent();
+      REQUIRE(proc);
+      auto* c = new Process::FloatSpinBox{
+          0.f, 1.f, 0.f, "Decimals", Id<Process::Port>{4243}, proc};
+      c->setValue(0.12345f);
+      auto* w = WidgetFactory::FloatSpinBox::make_widget(*c, dc, &parent, &context);
+      const int n = steps();
+      score::test::keyClick(*w, Qt::Key_Return);
+      CHECK(c->value() == ossia::value{0.12345f});
+      CHECK(steps() == n);
+      w->setValue(0.5);
+      CHECK(c->value() == ossia::value{0.5f});
       CHECK(steps() == n + 1);
     }
 
@@ -260,5 +321,112 @@ TEST_CASE(
     CHECK(offset->time().impl == 0);
     doc->commandStack().redo();
     CHECK(offset->time().impl == months);
+  });
+}
+
+TEST_CASE(
+    "Leaving a decimal field of an inspector does not round its value",
+    "[integration][inspector][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    const auto steps = [&] { return doc->commandStack().size(); };
+    QWidget parent;
+    const double third = 1. / 3.;
+
+    SECTION("an automation")
+    {
+      auto* proc = addProcess<Automation::ProcessModel>(*doc);
+      REQUIRE(proc);
+      proc->setMin(-float(third));
+      proc->setMax(float(third));
+      auto* w = inspect(*proc, dc, parent);
+      REQUIRE(w);
+      const auto n = steps();
+      REQUIRE(leaveDecimalFields(*w) == 2);
+      CHECK(steps() == n);
+      CHECK(proc->min() == -float(third));
+      CHECK(proc->max() == float(third));
+
+      auto* min = w->findChildren<QDoubleSpinBox*>()[0];
+      min->selectAll();
+      score::test::keyClicks(*min, "-2");
+      score::test::keyClick(*min, Qt::Key_Return);
+      CHECK(steps() == n + 1);
+      CHECK(proc->min() == -2.);
+    }
+
+    SECTION("a mapping")
+    {
+      auto* proc = addProcess<Mapping::ProcessModel>(*doc);
+      REQUIRE(proc);
+      proc->setSourceMin(-third);
+      proc->setSourceMax(third);
+      proc->setTargetMin(-2. * third);
+      proc->setTargetMax(2. * third);
+      auto* w = inspect(*proc, dc, parent);
+      REQUIRE(w);
+      const auto n = steps();
+      REQUIRE(leaveDecimalFields(*w) == 4);
+      CHECK(steps() == n);
+      CHECK(proc->sourceMin() == -third);
+      CHECK(proc->sourceMax() == third);
+      CHECK(proc->targetMin() == -2. * third);
+      CHECK(proc->targetMax() == 2. * third);
+    }
+
+    SECTION("a sound")
+    {
+      auto* proc = addProcess<Media::Sound::ProcessModel>(*doc);
+      REQUIRE(proc);
+      proc->setNativeTempo(100. + third);
+      auto* w = inspect(*proc, dc, parent);
+      REQUIRE(w);
+      const auto n = steps();
+      REQUIRE(leaveDecimalFields(*w) >= 1);
+      CHECK(steps() == n);
+      CHECK(proc->nativeTempo() == 100. + third);
+    }
+
+    SECTION("a point of an automation")
+    {
+      auto* proc = addProcess<Automation::ProcessModel>(*doc);
+      REQUIRE(proc);
+      proc->setParentDuration(ExpandMode::ForceGrow, TimeVal::fromMsecs(1000));
+      auto* point = proc->curve().points().back();
+      const Curve::Point pos{0.50049, third};
+      point->setPos(pos);
+      auto* w = inspect(*point, dc, parent);
+      REQUIRE(w);
+      const auto n = steps();
+      CHECK(w->findChildren<QDoubleSpinBox*>()[1]->value() == 0.3333);
+      REQUIRE(leaveDecimalFields(*w) == 2);
+      CHECK(steps() == n);
+      CHECK(proc->curve().points().back()->pos() == pos);
+    }
+
+    SECTION("a point of a tempo curve")
+    {
+      auto* proc = addProcess<Scenario::TempoProcess>(*doc);
+      REQUIRE(proc);
+      proc->setParentDuration(ExpandMode::ForceGrow, TimeVal::fromMsecs(1000));
+      auto* point = proc->curve().points().back();
+      const Curve::Point pos{0.50049, 0.3456789};
+      point->setPos(pos);
+      auto* w = inspect(*point, dc, parent);
+      REQUIRE(w);
+      const auto n = steps();
+      CHECK(w->findChildren<QDoubleSpinBox*>()[1]->value() == 185.9259);
+      REQUIRE(leaveDecimalFields(*w) == 2);
+      CHECK(steps() == n);
+      CHECK(proc->curve().points().back()->pos() == pos);
+
+      // Its value typed, its time stays
+      w->findChildren<QDoubleSpinBox*>()[1]->setValue(120.);
+      CHECK(steps() == n + 1);
+      CHECK(proc->curve().points().back()->pos().x() == pos.x());
+    }
   });
 }

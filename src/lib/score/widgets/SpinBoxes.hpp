@@ -5,6 +5,7 @@
 
 #include <score_lib_base_export.h>
 
+#include <algorithm>
 #include <type_traits>
 class QStyleOptionFrame;
 namespace score
@@ -92,5 +93,14 @@ public:
     setDecimals(5);
   }
 };
+
+//! Whether the box shows something else than v, rounded as it rounds it.
+//! Its value() is rounded: comparing that with v finds an edit in any field
+//! that is only entered and left.
+inline bool showsOtherThan(const QDoubleSpinBox& box, double v)
+{
+  return box.textFromValue(box.value())
+         != box.textFromValue(std::clamp(v, box.minimum(), box.maximum()));
+}
 
 }

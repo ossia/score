@@ -480,7 +480,7 @@ if(TARGET score_plugin_fx)
   score_add_test(test_integration_inspector_widget_commands
     SOURCES InspectorWidgetCommandsTest.cpp
     APP
-    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_automation score_plugin_mapping score_plugin_media score_plugin_curve score_plugin_scenario score_lib_process)
 
   # A document closed while one of its processes is selected: the inspector
   # shows nothing of that process once the model is destroyed.
