@@ -5237,6 +5237,10 @@ void RenderedCSFNode::createComputePipeline(RenderList& renderer)
 
 void RenderedCSFNode::dropSrbAdoptions(RenderList& renderer)
 {
+  // The render list releases once more when it is destroyed: no QRhi by then
+  if(m_srbAdoptedBuffers.empty() && m_srbPreviousAdoptions.empty())
+    return;
+
   QRhi& rhi = *renderer.state.rhi;
   for(auto* b : m_srbAdoptedBuffers)
     score::gfx::RenderList::dropAdoptedBuffer(rhi, b);
