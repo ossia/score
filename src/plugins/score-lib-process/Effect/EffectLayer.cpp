@@ -25,6 +25,7 @@
 #include <score/plugins/documentdelegate/DocumentDelegateView.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
 #include <score/selection/SelectionStack.hpp>
+#include <score/widgets/AppliedOnSave.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
 
@@ -356,7 +357,8 @@ void addApplicationShortcuts(
     QObject::connect(save, &QAction::changed, state.save, [save, s = state.save.data()] {
       s->setKeys(save->shortcuts());
     });
-    QObject::connect(state.save, &QShortcut::activated, win, [&ctx] {
+    QObject::connect(state.save, &QShortcut::activated, win, [&ctx, win] {
+      score::AppliedOnSave::applyFrom(win, ctx.document);
       ctx.app.docManager.saveDocument(ctx.document);
     });
   }
