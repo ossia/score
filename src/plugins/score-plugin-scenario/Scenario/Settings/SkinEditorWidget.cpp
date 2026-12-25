@@ -326,7 +326,7 @@ QWidget* SkinEditorWidget::makeColorEditor()
     if(!item || m_loading)
       return;
     if(auto brush = s.fromString(item->text()))
-      brush->reload(c);
+      s.setColor(*brush, c);
     QPixmap p{16, 16};
     p.fill(c);
     item->setIcon(p);
@@ -349,7 +349,7 @@ QWidget* SkinEditorWidget::makeColorEditor()
       QPixmap p{16, 16};
       p.fill(c);
       item->setIcon(p);
-      brush->reload(c);
+      s.setColor(*brush, c);
       m_loading = true;
       m_wheel->setColor(c);
       m_loading = false;
