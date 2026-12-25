@@ -37,6 +37,7 @@
 
 #include <Automation/AutomationModel.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
+#include <Inspector/ObjectLink.hpp>
 
 #include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -674,6 +675,7 @@ TEST_CASE("Every inspector fits in the width of its panel", "[integration][inspe
     check("state", *f.end);
     check("event", *f.event);
     check("sync", *f.sync);
+    check("selection", *f.interval, *f.end);
 
     // Two conditions: the button that removes one is at the end of its row
     State::Expression two;
@@ -722,6 +724,191 @@ TEST_CASE("Every inspector fits in the width of its panel", "[integration][inspe
       if(proc)
         check(factory.prettyName(), *proc);
     }
+  });
+}
+
+TEST_CASE("Several intervals are edited in one step", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::IntervalModel* second{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      second = &m.createIntervalAfter(
+          f.scenario, f.end->id(), {TimeVal::fromMsecs(9000), 0.4});
+      m.commit();
+    }
+    auto& a = f.interval->duration;
+    auto& b = second->duration;
+    for(auto* itv : {f.interval, second})
+      if(itv->duration.isRigid())
+        CommandDispatcher<>{f.doc.context().commandStack}.submit(
+            new Scenario::Command::SetRigidity{*itv, false});
+    f.inspect(*f.interval, *second);
+
+    // One quantization for both
+    auto* quantization = f.field<score::QuantificationWidget>("Quantization");
+    const double before = second->quantizationRate();
+    int n = f.steps();
+    quantization->quantificationChanged(2.);
+    score::test::settle(3);
+    CHECK(f.interval->quantizationRate() == 2.);
+    CHECK(second->quantizationRate() == 2.);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(second->quantizationRate() == before);
+    CHECK(f.steps() == n);
+
+    // They do not last as long: nothing is changed by going through the field
+    auto* shared = f.window.findChild<QStackedWidget*>("SharedDuration");
+    REQUIRE(shared);
+    CHECK(shared->currentIndex() == 0);
+    auto* duration = shared->findChild<score::TimeSpinBox*>();
+    REQUIRE(duration);
+    Q_EMIT duration->editingFinished();
+    CHECK(f.steps() == n);
+
+    // One duration for both, undone together
+    const auto da = a.defaultDuration(), db = b.defaultDuration();
+    auto* mixed = shared->currentWidget();
+    auto open = [&] {
+      // Return is Stop as long as nothing is being typed
+      press(*mixed, Qt::Key_Return);
+      CHECK(shared->currentWidget() == mixed);
+      press(*mixed, Qt::Key_F2);
+      auto* edit = duration->findChild<score::InlineEdit*>();
+      REQUIRE(edit);
+      CHECK(shared->currentIndex() == 1);
+      return edit;
+    };
+    auto unchanged = [&] {
+      score::test::settle(3);
+      CHECK(shared->currentIndex() == 0);
+      CHECK(f.steps() == n);
+      CHECK(!duration->findChild<score::InlineEdit*>());
+    };
+    // Left, typed or not, or cancelled: still what each has
+    leave(*open());
+    unchanged();
+    {
+      auto* edit = open();
+      edit->setText("7 . 0 . 0 . 00");
+      leave(*edit);
+      unchanged();
+    }
+    {
+      auto* edit = open();
+      edit->setText("7 . 0 . 0 . 00");
+      press(*edit, Qt::Key_Escape);
+      unchanged();
+    }
+    {
+      // Not a time: nobody gets anything
+      auto* edit = open();
+      edit->setText("abc");
+      press(*edit, Qt::Key_Return);
+      unchanged();
+    }
+    {
+      // Return on the time of the first one gives it to the other
+      press(*open(), Qt::Key_Return);
+      score::test::settle(3);
+      CHECK(a.defaultDuration() == da);
+      CHECK(b.defaultDuration() == da);
+      CHECK(shared->currentIndex() == 1);
+      CHECK(f.steps() == n + 1);
+      f.undo();
+      CHECK(b.defaultDuration() == db);
+    }
+    {
+      auto* edit = open();
+      edit->setText("1 . 2 . 0 . 00");
+      press(*edit, Qt::Key_Return);
+      score::test::settle(3);
+      CHECK(a.defaultDuration() == TimeVal::fromMsecs(3000));
+      CHECK(b.defaultDuration() == TimeVal::fromMsecs(3000));
+      CHECK(shared->currentIndex() == 1);
+      CHECK(f.steps() == n + 1);
+      f.undo();
+      CHECK(a.defaultDuration() == da);
+      CHECK(b.defaultDuration() == db);
+      CHECK(shared->currentIndex() == 0);
+    }
+
+    // A maximum that only the second one has: its time is the one proposed
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    disp.submit(new Scenario::Command::SetMaxDuration{
+        *f.interval, a.defaultDuration(), true});
+    disp.submit(new Scenario::Command::SetMaxDuration{*second, db * 1.5, false});
+    score::test::settle(3);
+    auto* maximum = f.window.findChild<QStackedWidget*>("SharedMaximum");
+    REQUIRE(maximum);
+    CHECK(maximum->currentIndex() == 0);
+    CHECK(maximum->findChild<score::TimeSpinBox*>()->time() == b.maxDuration());
+
+    // A minimum that only one of them can take
+    disp.submit(
+        new Scenario::Command::SetMinDuration{*f.interval, TimeVal::fromMsecs(500), false});
+    disp.submit(
+        new Scenario::Command::SetMinDuration{*second, TimeVal::fromMsecs(500), false});
+    score::test::settle(3);
+    auto* minimum = f.window.findChild<QStackedWidget*>("SharedMinimum")
+                        ->findChild<score::TimeSpinBox*>();
+    REQUIRE(minimum);
+    REQUIRE(da != db);
+    const TimeVal between{(da.impl + db.impl) / 2};
+    minimum->setTime(between);
+    Q_EMIT minimum->editingFinished();
+    CHECK(std::max(a.minDuration(), b.minDuration()) == between);
+    CHECK(std::min(a.minDuration(), b.minDuration()) == TimeVal::fromMsecs(500));
+    CHECK(f.reason(*minimum).startsWith("Not for all"));
+
+    // Refused by all: no step, and what was undone can still be redone
+    disp.submit(new Scenario::Command::SetMinDuration{*second, b.minDuration(), true});
+    f.undo();
+    REQUIRE(f.doc.commandStack().canRedo());
+    const int kept = f.steps();
+    minimum->setTime(da + db);
+    Q_EMIT minimum->editingFinished();
+    CHECK(f.steps() == kept);
+    CHECK(f.doc.commandStack().canRedo());
+    CHECK(f.reason(*minimum).startsWith("Refused"));
+
+    // The list follows the processes
+    auto listed = [&](const QString& name) {
+      return ossia::any_of(f.window.findChildren<QLabel*>(), [&](const QLabel* l) {
+        return l->isVisibleTo(&f.window) && l->text().contains(name);
+      });
+    };
+    auto* process = new Scenario::Command::AddOnlyProcessToInterval{
+        *second, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {}, {}};
+    const auto processId = process->processId();
+    disp.submit(process);
+    score::test::settle(3);
+    const auto processName = second->processes.at(processId).prettyName();
+    CHECK(listed(processName));
+    f.undo();
+    score::test::settle(3);
+    CHECK(!listed(processName));
+
+    // Folded, a section stays so when the selection changes
+    auto* summary = f.window.layout()->itemAt(0)->widget();
+    auto last = [&] {
+      auto s = summary->findChildren<Inspector::Section*>();
+      REQUIRE(!s.empty());
+      return s.back();
+    };
+    last()->setExpanded(false);
+    const Inspector::InspectorWidgetFactory::InspectedObjects more{f.interval, second, f.event};
+    CHECK(ossia::any_of(
+        ctx.interfaces<Inspector::InspectorWidgetList>(),
+        [&](auto& fac) { return fac.matches(more) && fac.update(summary, more); }));
+    score::test::settle(3);
+    int folded = 0;
+    for(auto* s : summary->findChildren<Inspector::Section*>())
+      folded += !s->isExpanded();
+    CHECK(folded == 1);
   });
 }
 
@@ -864,6 +1051,52 @@ TEST_CASE("Undoing a quantization makes no other step", "[integration][inspector
   });
 }
 
+TEST_CASE("A transition has no part in what intervals share", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::IntervalModel* other{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      other = &m.createIntervalAfter(
+          f.scenario, f.end->id(), {TimeVal::fromMsecs(9000), 0.4});
+      m.commit();
+    }
+    // A state has one interval before it and one after: the transition has its own
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    auto addState = [&](const Id<Scenario::EventModel>& event) {
+      auto* command = new Scenario::Command::CreateState{f.scenario, event, 0.8};
+      const auto id = command->createdState();
+      disp.submit(command);
+      return id;
+    };
+    const auto from = addState(
+        f.scenario.states.at(f.interval->startState()).eventId());
+    const auto to = addState(f.scenario.states.at(other->endState()).eventId());
+    auto* command = new Scenario::Command::CreateInterval{f.scenario, from, to, true};
+    const auto id = command->createdInterval();
+    disp.submit(command);
+    auto& transition = f.scenario.intervals.at(id);
+    REQUIRE(transition.graphal());
+    f.inspect(*f.interval, transition);
+
+    // One interval with a duration: nothing is mixed
+    auto* shared = f.window.findChild<QStackedWidget*>("SharedDuration");
+    REQUIRE(shared);
+    CHECK(shared->currentIndex() == 1);
+    auto& event = f.scenario.events.at(f.scenario.states.at(to).eventId());
+    const auto between = event.date() - f.event->date();
+    auto* duration = shared->findChild<score::TimeSpinBox*>();
+    duration->setTime(TimeVal::fromMsecs(5000));
+    Q_EMIT duration->editingFinished();
+    score::test::settle(3);
+    CHECK(f.interval->duration.defaultDuration() == TimeVal::fromMsecs(5000));
+    // The end of the transition only follows what is before it
+    CHECK(event.date() - f.event->date() == between);
+  });
+}
+
 TEST_CASE("An event deleted while its panel waits to refresh", "[integration][inspector]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -897,5 +1130,123 @@ TEST_CASE("An event deleted while its panel waits to refresh", "[integration][in
       }
       score::test::settle(3);
     }
+  });
+}
+
+TEST_CASE("A duration that nobody can take makes no step", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    // Another interval that ends with the first one, and starts later
+    const auto whole = f.interval->duration.defaultDuration();
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    auto* start = new Scenario::Command::CreateTimeSync_Event_State{
+        f.scenario, f.interval->date() + whole * 0.8, 0.8};
+    const auto from = start->createdState();
+    disp.submit(start);
+    auto* end = new Scenario::Command::CreateState{
+        f.scenario, f.scenario.states.at(f.interval->endState()).eventId(), 0.8};
+    const auto to = end->createdState();
+    disp.submit(end);
+    auto* create = new Scenario::Command::CreateInterval{f.scenario, from, to};
+    const auto id = create->createdInterval();
+    disp.submit(create);
+    auto& other = f.scenario.intervals.at(id);
+    const auto part = other.duration.defaultDuration();
+    REQUIRE(part < whole);
+    f.inspect(*f.interval, other);
+
+    disp.submit(new Scenario::Command::SetIntervalQuantizationRate{other, 2.});
+    f.undo();
+    REQUIRE(f.doc.commandStack().canRedo());
+    const int n = f.steps();
+    auto* duration = f.window.findChild<QStackedWidget*>("SharedDuration")
+                         ->findChild<score::TimeSpinBox*>();
+    duration->setTime(part);
+    Q_EMIT duration->editingFinished();
+    score::test::settle(3);
+    CHECK(f.interval->duration.defaultDuration() == whole);
+    CHECK(f.steps() == n);
+    CHECK(f.doc.commandStack().canRedo());
+    CHECK(!f.reason(*duration).isEmpty());
+  });
+}
+
+TEST_CASE("Intervals that end together get one duration", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    // Another interval that ends with the first one, and starts halfway
+    const auto whole = f.interval->duration.defaultDuration();
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    auto* start = new Scenario::Command::CreateTimeSync_Event_State{
+        f.scenario, f.interval->date() + whole * 0.5, 0.8};
+    const auto from = start->createdState();
+    disp.submit(start);
+    auto* end = new Scenario::Command::CreateState{
+        f.scenario, f.scenario.states.at(f.interval->endState()).eventId(), 0.8};
+    const auto to = end->createdState();
+    disp.submit(end);
+    auto* create = new Scenario::Command::CreateInterval{f.scenario, from, to};
+    const auto id = create->createdInterval();
+    disp.submit(create);
+    auto& other = f.scenario.intervals.at(id);
+    const auto half = other.duration.defaultDuration();
+    f.inspect(*f.interval, other);
+
+    const int n = f.steps();
+    auto* duration = f.window.findChild<QStackedWidget*>("SharedDuration")
+                         ->findChild<score::TimeSpinBox*>();
+    const TimeVal asked = whole * 1.5;
+    duration->setTime(asked);
+    Q_EMIT duration->editingFinished();
+    score::test::settle(3);
+    // The first one has it, and the end is not moved again for the other
+    CHECK(f.interval->duration.defaultDuration() == asked);
+    CHECK(other.duration.defaultDuration() == half + (asked - whole));
+    CHECK(!f.reason(*duration).isEmpty());
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(f.interval->duration.defaultDuration() == whole);
+    CHECK(other.duration.defaultDuration() == half);
+  });
+}
+
+TEST_CASE("The panel waits for a selection being drawn", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    std::vector<Scenario::IntervalModel*> itvs{f.interval};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      for(int i = 1; i <= 3; i++)
+        itvs.push_back(&m.createIntervalAfter(
+            f.scenario, itvs.back()->endState(),
+            {TimeVal::fromMsecs(4000. + 2000. * i), 0.4}));
+      m.commit();
+    }
+    f.inspect(*itvs[0], *itvs[1]);
+    const auto& list = ctx.interfaces<Inspector::InspectorWidgetList>();
+    auto* panel = f.window.findChild<QWidget*>("SummaryInspectorWidget");
+    REQUIRE(panel);
+    const auto links = [&] { return panel->findChildren<Inspector::ObjectLink*>(); };
+    REQUIRE(links().size() == 2);
+
+    // Two changes in a row: the rows are made once, for the last one
+    const QPointer<QWidget> before = links().front();
+    REQUIRE(list.update(panel, {itvs[0], itvs[1], itvs[2]}));
+    CHECK(!before.isNull());
+    REQUIRE(list.update(panel, {itvs[0], itvs[1], itvs[2], itvs[3]}));
+    CHECK(!before.isNull());
+    CHECK(score::test::wait_until([&] { return links().size() == 4; }));
+
+    // An object deleted before the panel shows it
+    REQUIRE(list.update(panel, {itvs[1], itvs[2], itvs[3]}));
+    f.doc.commandStack().undo();
+    REQUIRE(f.scenario.intervals.size() == 1);
+    score::test::settle(12);
+    list.update(panel, {f.interval, f.end});
+    CHECK(score::test::wait_until([&] { return links().size() == 3; }));
   });
 }

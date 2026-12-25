@@ -82,11 +82,10 @@ QWidget* ScenarioInspectorWidgetFactoryWrapper::make(
     return IntervalInspectorFactory{}.make({*intervals.begin()}, doc, parent);
   }
 
+  // The default InspectorWidgetBase needs one IdentifiedObject
   return new SummaryInspectorWidget{
-      abstr,  intervals, timesyncs, events,
-      states, doc,       parent}; // the default InspectorWidgetBase need
-                                  // an only IdentifiedObject : this will
-  // be "abstr"
+      abstr, intervals, timesyncs, events, std::size_t(sourceElements.size()),
+      doc,   parent};
 }
 
 bool ScenarioInspectorWidgetFactoryWrapper::update(
