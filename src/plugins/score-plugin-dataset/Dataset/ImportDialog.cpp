@@ -32,6 +32,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -147,6 +148,15 @@ void addRowOrders(QComboBox& c)
                   "read: the time column is a column like the others, with an outlet."));
 }
 
+namespace
+{
+QString cubicTip()
+{
+  return QObject::tr(
+      "A smooth curve through the rows, never past them: a value in every buffer");
+}
+}
+
 void addInterpolations(QComboBox& c)
 {
   const auto add = [&](const QString& name, Interpolation i, const QString& tip) {
@@ -158,9 +168,7 @@ void addInterpolations(QComboBox& c)
                   "between rows"));
   add(QObject::tr("Linear"), Interpolation::Linear,
       QObject::tr("A straight line from row to row: a value in every buffer"));
-  add(QObject::tr("Cubic"), Interpolation::Cubic,
-      QObject::tr("A smooth curve through the rows, never past them: a value in every "
-                  "buffer"));
+  add(QObject::tr("Cubic"), Interpolation::Cubic, cubicTip());
 }
 
 void setupReverseRows(QCheckBox& c)
@@ -1328,6 +1336,16 @@ void ImportDialog::updateImportAs()
   m_form->setRowVisible(m_storage->parentWidget(), !automations && !m_hideStorage);
   m_form->setRowVisible(m_slots, automations);
   m_groups->setEnabled(!automations);
+  // An automation has no cubic segment: lines from row to row
+  if(auto* items = qobject_cast<QStandardItemModel*>(m_interpolation->model()))
+    if(auto* cubic = items->item(m_interpolation->findData(int(Interpolation::Cubic))))
+    {
+      cubic->setEnabled(!automations);
+      cubic->setToolTip(
+          automations ? tr("Automations go in straight lines from row to row") : cubicTip());
+    }
+  if(automations && interpolation() == Interpolation::Cubic)
+    m_interpolation->setCurrentIndex(m_interpolation->findData(int(Interpolation::Linear)));
 }
 
 bool ImportDialog::rememberStorage() const

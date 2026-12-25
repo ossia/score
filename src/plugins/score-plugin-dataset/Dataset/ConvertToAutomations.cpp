@@ -204,9 +204,16 @@ AutomationCurves automationCurves(const AutomationSource& src, Progress* progres
       // No value in the rows played: an automation would play its default
       // curve, which is no data
       if(c.segments.empty())
+      {
         res.empty.push_back(c.name);
+      }
       else
+      {
+        res.linear = res.linear
+                     || (src.interpolation == Interpolation::Cubic
+                         && info.type != ossia::val_type::BOOL);
         res.curves.push_back(std::move(c));
+      }
     }
   }
   return res;
@@ -224,6 +231,7 @@ ConvertedAutomations makeAutomations(
     return res;
   res.skipped = std::move(curves.skipped);
   res.empty = std::move(curves.empty);
+  res.linear = curves.linear;
   if(curves.curves.empty())
     return res;
 
@@ -471,7 +479,7 @@ void ConvertToAutomations::report(const ConvertedAutomations& res) const
     box->open();
     return;
   }
-  if(res.skipped.isEmpty() && res.empty.isEmpty())
+  if(res.skipped.isEmpty() && res.empty.isEmpty() && !res.linear)
     return;
 
   // Not modal: the automations are there already, this only tells what is not
@@ -482,6 +490,9 @@ void ConvertToAutomations::report(const ConvertedAutomations& res) const
   if(!res.empty.isEmpty())
     text.push_back(QObject::tr("Skipped, no values in the rows played: %1")
                        .arg(res.empty.join(QStringLiteral(", "))));
+  if(res.linear)
+    text.push_back(QObject::tr(
+        "Cubic interpolation: the automations go in straight lines from row to row"));
   auto* box = new QMessageBox{
       QMessageBox::Information, title(), text.join(QStringLiteral("\n")),
       QMessageBox::Ok, qApp->activeWindow()};
