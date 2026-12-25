@@ -5,11 +5,13 @@
 #include <Scenario/Document/Interval/LayerData.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/graphics/GraphicsItem.hpp>
 #include <score/graphics/RectItem.hpp>
 #include <score/tools/Debug.hpp>
 
 #include <ossia/detail/ssize.hpp>
 
+#include <QGraphicsView>
 #include <QPainter>
 
 namespace Scenario
@@ -322,9 +324,26 @@ void LayerData::setZValue(qreal z) const
 
 QPixmap LayerData::pixmap() const noexcept
 {
-  if(auto v = mainView())
-    return v->pixmap();
-  return {};
+  if(m_layers.empty())
+    return {};
+
+  const auto& [presenter, container, view] = m_layers.front();
+  QRectF area{-view->pos(), container->size()};
+  // A long slot would be a line in the small picture: only what the window shows of it
+  if(auto* window = getView(*view); window && area.width() > 2 * window->width())
+  {
+    const auto seen
+        = view->mapFromScene(window->mapToScene(window->viewport()->rect()).boundingRect())
+              .boundingRect();
+    const double left = std::max(area.left(), seen.left());
+    const double right = std::min(area.right(), seen.right());
+    if(left < right)
+    {
+      area.setLeft(left);
+      area.setRight(right);
+    }
+  }
+  return view->pixmap(area);
 }
 
 void LayerData::disconnect(const Process::ProcessModel& proc, QObject& intervalPresenter)

@@ -94,10 +94,9 @@ void LayerView::setWidth(qreal width) noexcept
   }
 }
 
-QPixmap LayerView::pixmap() noexcept
+QPixmap LayerView::pixmap(const QRectF& area) noexcept
 {
-  // Retrieve the bounding rect
-  QRect rect = boundingRect().toRect();
+  const QRect rect = (area & boundingRect()).toRect();
   if(rect.isNull() || !rect.isValid())
   {
     return QPixmap();
@@ -118,7 +117,7 @@ QPixmap LayerView::pixmap() noexcept
   for(QGraphicsItem* child : items)
   {
     painter.save();
-    painter.translate(child->mapToParent(pos()));
+    painter.translate(child->pos());
     child->paint(&painter, &item, nullptr);
     painter.restore();
   }

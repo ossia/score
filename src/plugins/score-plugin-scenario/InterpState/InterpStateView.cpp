@@ -30,10 +30,10 @@ void View::dropEvent(QGraphicsSceneDragDropEvent* event)
   dropReceived(event->pos(), *event->mimeData());
 }
 
-QPixmap View::pixmap() noexcept
+QPixmap View::pixmap(const QRectF& area) noexcept
 {
   if(m_curveView)
-    return m_curveView->pixmap();
+    return m_curveView->pixmap(area);
   else
     return QPixmap();
 }

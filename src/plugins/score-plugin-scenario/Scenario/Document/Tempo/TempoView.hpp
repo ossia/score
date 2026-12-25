@@ -28,10 +28,10 @@ public:
   ~TempoView() override { }
 
 private:
-  QPixmap pixmap() noexcept override
+  QPixmap pixmap(const QRectF& area) noexcept override
   {
     if(m_curveView)
-      return m_curveView->pixmap();
+      return m_curveView->pixmap(area);
     else
       return QPixmap();
   }

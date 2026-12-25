@@ -16,7 +16,7 @@ class LayerView final : public Process::LayerView
   W_OBJECT(LayerView)
 public:
   explicit LayerView(QGraphicsItem* parent);
-  QPixmap pixmap() noexcept override;
+  QPixmap pixmap(const QRectF& area) noexcept override;
   void setCurveView(Curve::View* view) { m_curveView = view; }
 
 private:

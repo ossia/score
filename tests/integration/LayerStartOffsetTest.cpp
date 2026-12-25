@@ -177,3 +177,47 @@ TEST_CASE(
     CHECK(notes[10]->pos() == held);
   });
 }
+
+TEST_CASE(
+    "The picture of a dragged slot is what is seen of it, however long the start offset is",
+    "[scenario][fullview][offset][drag]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& box = score::test::base_interval(*doc);
+    const auto& roll = addPianoRoll(*doc, box, 40);
+    auto& presenter = presenterOf(*doc);
+    settle();
+
+    const auto picture = [&] {
+      settle();
+      const auto& layer = layerOf(shownBox(*doc, box), roll);
+      QElapsedTimer t;
+      t.start();
+      const auto p = layer.pixmap();
+      const double ms = t.nsecsElapsed() / 1e6;
+      UNSCOPED_INFO(
+          "layer " << layer.mainView()->width() << " px, picture " << p.width() << "x"
+                   << p.height() << " in " << ms << " ms");
+      return p.toImage();
+    };
+    const int window = presenter.view().view().viewport()->width();
+
+    const auto whole = picture();
+    REQUIRE(!whole.isNull());
+    CHECK(std::abs(
+              whole.width() - layerOf(shownBox(*doc, box), roll).mainView()->width())
+          <= 1.);
+
+    // About a pixel per millisecond
+    presenter.setZoomRatio(TimeVal::fromMsecs(1).impl);
+    setOffset(*doc, roll, TimeVal::fromMsecs(120000));
+    const auto far = picture();
+    REQUIRE(layerOf(shownBox(*doc, box), roll).mainView()->width() > 100000.);
+    REQUIRE(!far.isNull());
+    CHECK(far.width() > 50);
+    CHECK(far.width() <= window + 1);
+    CHECK(far.height() == whole.height());
+  });
+}
