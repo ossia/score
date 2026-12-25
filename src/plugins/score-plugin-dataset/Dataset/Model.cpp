@@ -1634,7 +1634,9 @@ void ProcessModel::reload()
   m_progress = job->progress;
   setStatus(Status::Loading);
 
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     QString error;
     TablePtr table;
     StreamPtr stream;
@@ -1642,46 +1644,59 @@ void ProcessModel::reload()
     // Larger than the budget: indexed and played from the file, when the
     // reader can; else the user decides whether to read it whole
     int64_t tooLarge = 0;
-    if(const int64_t size = job->reader->memoryEstimate(job->path, job->recipe);
-       size > job->budget)
+    // Thrown: an error, never a read that does not end
+    try
     {
-      stream = job->reader->openStream(job->path, job->recipe, *job->progress, error);
-      if(!stream)
-        tooLarge = size;
-      else if(const int64_t rows = stream->schema.rows; rows > 0)
+      if(const int64_t size = job->reader->memoryEstimate(job->path, job->recipe);
+         size > job->budget)
       {
-        // The rows a play from the start begins with are read before the
-        // file is ready, not after the first tick that needs them
-        window = StreamWindow::create(stream);
-        const int64_t first = std::clamp<int64_t>(job->firstRow, 0, rows - 1);
-        for(int i = 0; i < 100 && !job->progress->cancelled(); i++)
-          if(waitForRow(*window, first, 100))
-            break;
+        stream = job->reader->openStream(job->path, job->recipe, *job->progress, error);
+        if(!stream)
+          tooLarge = size;
+        else if(const int64_t rows = stream->schema.rows; rows > 0)
+        {
+          // The rows a play from the start begins with are read before the
+          // file is ready, not after the first tick that needs them
+          window = StreamWindow::create(stream);
+          const int64_t first = std::clamp<int64_t>(job->firstRow, 0, rows - 1);
+          for(int i = 0; i < 100 && !job->progress->cancelled(); i++)
+            if(waitForRow(*window, first, 100))
+              break;
+        }
+      }
+      if(tooLarge > 0)
+      {
+        const QLocale loc;
+        error = tr("%1 exceeds the memory budget (%2) and cannot be streamed: %3")
+                    .arg(
+                        QFileInfo{job->path}.fileName(), loc.formattedDataSize(job->budget),
+                        error);
+        // A file played from its file is not sorted: it can be played as stored
+        if(job->recipe.order == RowOrder::Sorted && job->recipe.timeColumn >= 0
+           && error.contains(rowsNotInTimeOrder()))
+          error += QChar('\n') + tr("Set Order to \"File order\" to stream it.");
+        else if(error.contains(orderNotStreamable()))
+          error += QChar('\n')
+                   + tr("Set Order to \"File order\", first row first, to stream it.");
+      }
+      else if(!stream && !job->progress->cancelled())
+      {
+        error.clear();
+        // Asked for whole past the budget: as much as a table may hold
+        std::optional<detail::TableLimit> whole;
+        if(job->budget == std::numeric_limits<int64_t>::max())
+          whole.emplace(detail::maxDecodedBatch);
+        table = job->reader->read(job->path, job->recipe, *job->progress, error);
       }
     }
-    if(tooLarge > 0)
+    catch(...)
     {
-      const QLocale loc;
-      error = tr("%1 exceeds the memory budget (%2) and cannot be streamed: %3")
-                  .arg(
-                      QFileInfo{job->path}.fileName(), loc.formattedDataSize(job->budget),
-                      error);
-      // A file played from its file is not sorted: it can be played as stored
-      if(job->recipe.order == RowOrder::Sorted && job->recipe.timeColumn >= 0
-         && error.contains(rowsNotInTimeOrder()))
-        error += QChar('\n') + tr("Set Order to \"File order\" to stream it.");
-      else if(error.contains(orderNotStreamable()))
-        error += QChar('\n')
-                 + tr("Set Order to \"File order\", first row first, to stream it.");
-    }
-    else if(!stream && !job->progress->cancelled())
-    {
-      error.clear();
-      // Asked for whole past the budget: as much as a table may hold
-      std::optional<detail::TableLimit> whole;
-      if(job->budget == std::numeric_limits<int64_t>::max())
-        whole.emplace(detail::maxDecodedBatch);
-      table = job->reader->read(job->path, job->recipe, *job->progress, error);
+      table.reset();
+      stream.reset();
+      window.reset();
+      tooLarge = 0;
+      error = tr("Could not read %1: %2")
+                  .arg(QFileInfo{job->path}.fileName(), exceptionText(std::current_exception()));
     }
     reply.post(
         [job, table = std::move(table), stream = std::move(stream),

@@ -289,8 +289,18 @@ public:
     score::TaskPool::instance().post(
         [src = std::make_shared<const AutomationSource>(m_source), progress = m_progress,
          reply = m_replies.handle(), this] {
-      auto curves = std::make_shared<AutomationCurves>(automationCurves(*src, progress.get()));
-      reply.post([this, curves] { finish(std::move(*curves)); });
+      try
+      {
+        auto curves
+            = std::make_shared<AutomationCurves>(automationCurves(*src, progress.get()));
+        reply.post([this, curves] { finish(std::move(*curves)); });
+      }
+      catch(...)
+      {
+        reply.post([this, why = exceptionText(std::current_exception())] {
+          finish({}, why);
+        });
+      }
     });
   }
   ~Conversion() override
@@ -301,7 +311,8 @@ public:
   }
 
 private:
-  void finish(AutomationCurves curves)
+  //! @p failed: why the curves could not be made
+  void finish(AutomationCurves curves, const QString& failed = {})
   {
     m_poll.stop();
     const bool cancelled = m_progress->cancelled();
@@ -312,7 +323,9 @@ private:
       m_dialog->close();
     }
     ConvertedAutomations res;
-    if(cancelled)
+    if(!failed.isEmpty())
+      res.refused = failed;
+    else if(cancelled)
       res.refused = QObject::tr("Cancelled");
     // Edited meanwhile: the curves are not of what is there now
     else if(!(AutomationSource::of(m_proc) == m_source))

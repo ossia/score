@@ -72,6 +72,8 @@
 
 #include <cmath>
 #include <functional>
+#include <new>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -3088,5 +3090,105 @@ TEST_CASE("Dataset drop: another delimiter and late rows skipped, in the table",
     CHECK(t.lateRows == 1);
     REQUIRE(res.duration);
     CHECK(*res.duration == TimeVal::fromMsecs(3000.));
+  });
+}
+
+namespace
+{
+//! A reader whose time span or read throws, as an allocation that fails would
+struct ThrowingReader final : Reader
+{
+  SCORE_CONCRETE("4d7c2a91-6e3b-4f85-b0d2-8a1f5c3e7b64")
+public:
+  static inline std::atomic_bool throwSpan{};
+
+  QString format() const noexcept override { return QStringLiteral("throwing"); }
+  QSet<QString> extensions() const noexcept override
+  {
+    return {QStringLiteral("throwing")};
+  }
+  std::optional<Probe> probe(const QString&, QString&) const override
+  {
+    Probe p;
+    p.names = {"time", "x"};
+    p.preview = {{"0", "1"}};
+    p.suggested.format = format();
+    p.suggested.timeColumn = 0;
+    return p;
+  }
+  std::optional<int64_t> timeSpan(const QString&, const Recipe&) const override
+  {
+    if(throwSpan)
+      throw std::runtime_error("the span broke");
+    return int64_t(1'000'000'000);
+  }
+  int64_t memoryEstimate(const QString&, const Recipe&) const override { return 16; }
+  //! The rows the drop reads for the outlets; the whole file, never
+  TablePtr read(const QString&, const Recipe& r, Progress&, QString&) const override
+  {
+    if(r.maxRows < 0)
+      throw std::bad_alloc{};
+    TableBuilder b{1};
+    b.setName(0, "x");
+    b.time(0);
+    b.number(0, 1., false);
+    b.endRow();
+    return b.finalize();
+  }
+};
+}
+
+TEST_CASE("Dataset drop: a read that throws ends with an error and not a wait", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+    if(!readers.forFormat(QStringLiteral("throwing")))
+      readers.insert(std::make_unique<ThrowingReader>());
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/broken.throwing";
+    write_file(file, "x");
+    setDropSettings(ctx, false, false);
+
+    SECTION("measured on a worker for the drop: no drop, and why")
+    {
+      ThrowingReader::throwSpan = true;
+      QString shown;
+      DialogAnswer close{[&](QWidget& w) {
+        if(auto* box = qobject_cast<QMessageBox*>(&w))
+          shown = box->text();
+        w.close();
+      }};
+      Dropped res;
+      QStringList warned;
+      {
+        Warnings w;
+        res = drop(*doc, file);
+        warned = w.list;
+      }
+      ThrowingReader::throwSpan = false;
+      INFO(warned.join(QStringLiteral("\n")).toStdString());
+      CHECK(res.datasets == 0);
+      // Once, about the file; the platform may warn about the message box too
+      const auto about = warned.filter(QStringLiteral("broken.throwing"));
+      REQUIRE(about.size() == 1);
+      CHECK(about[0].contains("the span broke"));
+      CHECK(shown.contains("broken.throwing"));
+      CHECK(shown.contains("the span broke"));
+    }
+
+    SECTION("read by the process: an error, and saving does not wait for it")
+    {
+      const auto res = drop(*doc, file);
+      REQUIRE(res.datasets == 1);
+      auto& proc = *res.dataset;
+      REQUIRE(waitFor([&] { return proc.status() != ProcessModel::Status::Loading; }));
+      CHECK(proc.status() == ProcessModel::Status::Error);
+      CHECK(proc.loadError().contains("broken.throwing"));
+      CHECK(proc.loadError().contains("Not enough memory"));
+      CHECK(ctx.docManager.saveDocumentAs(*doc, dir.path() + "/saved.score"));
+    }
   });
 }

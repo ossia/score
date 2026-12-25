@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <chrono>
 #include <limits>
+#include <thread>
 
 namespace Dataset
 {
@@ -216,7 +218,72 @@ readColumns(const Reader& reader, const QString& path, const Recipe& recipe)
   return reader.columns(path, r, error);
 }
 
-ReaderList::~ReaderList() = default;
+namespace
+{
+std::atomic<int64_t> g_readerJobs{};
+std::atomic_bool g_readersClosing{};
+}
+
+bool detail::readersClosing() noexcept
+{
+  return g_readersClosing.load(std::memory_order_relaxed);
+}
+
+ReaderJob::ReaderJob() noexcept
+{
+  g_readerJobs.fetch_add(1, std::memory_order_relaxed);
+}
+
+ReaderJob::ReaderJob(ReaderJob&& other) noexcept
+    : m_held{std::exchange(other.m_held, false)}
+{
+}
+
+ReaderJob::~ReaderJob()
+{
+  end();
+}
+
+void ReaderJob::end() const noexcept
+{
+  // Release: what the job did with the readers comes before their destruction
+  if(std::exchange(m_held, false))
+    g_readerJobs.fetch_sub(1, std::memory_order_release);
+}
+
+void ReaderJob::drain() noexcept
+{
+  g_readersClosing.store(true, std::memory_order_relaxed);
+  // At quit: a read stops at its next check of its progress
+  while(g_readerJobs.load(std::memory_order_acquire) > 0)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  g_readersClosing.store(false, std::memory_order_relaxed);
+}
+
+QString exceptionText(std::exception_ptr e)
+{
+  try
+  {
+    std::rethrow_exception(e);
+  }
+  catch(const std::bad_alloc&)
+  {
+    return QObject::tr("Not enough memory");
+  }
+  catch(const std::exception& ex)
+  {
+    return QString::fromUtf8(ex.what());
+  }
+  catch(...)
+  {
+  }
+  return QObject::tr("Unknown error");
+}
+
+ReaderList::~ReaderList()
+{
+  ReaderJob::drain();
+}
 
 const Reader* ReaderList::forFormat(const QString& format) const noexcept
 {

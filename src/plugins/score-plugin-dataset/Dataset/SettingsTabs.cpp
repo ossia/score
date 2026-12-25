@@ -844,24 +844,32 @@ void SettingsTabs::setFile(const QString& path)
       this, reader, path, source, process().source(), process().recipe(), m_fileColumns,
       ++m_chooseToken});
   updateSource();
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     QString error;
     Recipe r;
-    // The settings in place still hold for a file of the same columns, read
-    // the same way; for any other, those its probe suggests
-    std::optional<Probe> same;
-    if(job->old.format == job->reader->format() && !job->columns.empty())
-      same = job->reader->reprobe(job->path, job->old, error);
-    if(same && same->names == job->columns)
-      r = job->old;
-    else if(auto p = job->reader->probe(job->path, error))
-      r = p->suggested;
-    else
+    int64_t size{};
+    std::optional<ColumnList> columns;
+    readerJob.run(error, [&] {
+      // The settings in place still hold for a file of the same columns, read
+      // the same way; for any other, those its probe suggests
+      std::optional<Probe> same;
+      if(job->old.format == job->reader->format() && !job->columns.empty())
+        same = job->reader->reprobe(job->path, job->old, error);
+      if(same && same->names == job->columns)
+        r = job->old;
+      else if(auto p = job->reader->probe(job->path, error))
+        r = p->suggested;
+      else
+        r.format = job->reader->format();
+      // Over the memory budget, a file is not embedded
+      size = job->reader->memoryEstimate(job->path, r);
+      // Its outlets, made with the command
+      columns = readColumns(*job->reader, job->path, r);
+    });
+    if(r.format.isEmpty())
       r.format = job->reader->format();
-    // Over the memory budget, a file is not embedded
-    const int64_t size = job->reader->memoryEstimate(job->path, r);
-    // Its outlets, made with the command
-    auto columns = readColumns(*job->reader, job->path, r);
     reply.post([job, r = std::move(r), size, columns = std::move(columns)]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_chooseToken != job->token)
@@ -1039,9 +1047,12 @@ void SettingsTabs::probeFileColumns()
     uint64_t token{};
   };
   auto job = std::make_shared<Job>(Job{this, reader, path, p.recipe(), ++m_probeToken});
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     QString error;
-    auto probe = job->reader->reprobe(job->path, job->recipe, error);
+    std::optional<Probe> probe;
+    readerJob.run(error, [&] { probe = job->reader->reprobe(job->path, job->recipe, error); });
     reply.post([job, probe = std::move(probe)]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_probeToken != job->token)
@@ -1329,8 +1340,12 @@ void SettingsTabs::withColumns(
   };
   auto job = std::make_shared<Job>(
       Job{this, reader, path, p.source(), r, p.recipe(), m_columnsToken, std::move(then)});
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
-    auto columns = readColumns(*job->reader, job->path, job->recipe);
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
+    std::optional<ColumnList> columns;
+    QString error;
+    readerJob.run(error, [&] { columns = readColumns(*job->reader, job->path, job->recipe); });
     reply.post([job, columns = std::move(columns)] {
       auto* self = job->self.data();
       if(!self || self->m_columnsToken != job->token)
@@ -1376,22 +1391,30 @@ void SettingsTabs::choosePart(const QString& part)
       Job{this, reader, path, p.source(), std::move(hint), ++m_partToken});
   m_choosingPart = true;
   m_part->setEnabled(false);
-  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+  score::TaskPool::instance().post(
+      [job, reply = m_replies.handle(), readerJob = ReaderJob{}] {
+    const auto ending = readerJob.scope();
     QString error;
-    auto probe = job->reader->reprobe(job->path, job->hint, error);
+    std::optional<Probe> probe;
     // The recipe of the part, and its columns: its outlets, with the command
     Recipe r;
     std::optional<ColumnList> columns;
-    if(probe)
-    {
-      r = probe->suggested;
-      r.header = job->hint.header;
-      r.skipRows = job->hint.skipRows;
-      r.delimiter = job->hint.delimiter;
-      // Another table of the same file: in the order chosen for it
-      r.order = job->hint.order;
-      columns = readColumns(*job->reader, job->path, r);
-    }
+    const bool read = readerJob.run(error, [&] {
+      probe = job->reader->reprobe(job->path, job->hint, error);
+      if(probe)
+      {
+        r = probe->suggested;
+        r.header = job->hint.header;
+        r.skipRows = job->hint.skipRows;
+        r.delimiter = job->hint.delimiter;
+        // Another table of the same file: in the order chosen for it
+        r.order = job->hint.order;
+        columns = readColumns(*job->reader, job->path, r);
+      }
+    });
+    // Thrown: as a part that cannot be read
+    if(!read)
+      probe.reset();
     reply.post([job, probe = std::move(probe), error, r = std::move(r),
                 columns = std::move(columns)]() mutable {
       auto* self = job->self.data();

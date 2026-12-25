@@ -16,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <span>
 #include <string>
@@ -144,13 +145,23 @@ struct ParseSettings
 };
 
 //! Shared between a reader on a worker thread and the GUI.
+namespace detail
+{
+//! The readers are being destroyed: every read in flight stops
+SCORE_PLUGIN_DATASET_EXPORT
+bool readersClosing() noexcept;
+}
+
 struct Progress
 {
   std::atomic<int64_t> done{};
   std::atomic<int64_t> total{};
   std::atomic_bool cancel{};
 
-  bool cancelled() const noexcept { return cancel.load(std::memory_order_relaxed); }
+  bool cancelled() const noexcept
+  {
+    return cancel.load(std::memory_order_relaxed) || detail::readersClosing();
+  }
   void set(int64_t d, int64_t t) noexcept
   {
     total.store(t, std::memory_order_relaxed);
@@ -358,10 +369,65 @@ SCORE_PLUGIN_DATASET_EXPORT
 std::optional<ColumnList>
 readColumns(const Reader& reader, const QString& path, const Recipe& recipe);
 
+//! Why a job stopped on the exception @p e
+SCORE_PLUGIN_DATASET_EXPORT
+QString exceptionText(std::exception_ptr e);
+
+/**
+ * @brief Held by a job that uses a Reader on a worker, until it ends: the
+ * readers of a ReaderList are destroyed once no such job runs.
+ *
+ * Taken on the thread that posts the job and moved into it. The job ends it
+ * with the Scope of its body: the task pool keeps a task until the next one.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT ReaderJob
+{
+public:
+  ReaderJob() noexcept;
+  ReaderJob(ReaderJob&& other) noexcept;
+  ReaderJob& operator=(ReaderJob&&) = delete;
+  ReaderJob(const ReaderJob&) = delete;
+  ReaderJob& operator=(const ReaderJob&) = delete;
+  ~ReaderJob();
+
+  //! Ends the job once it is destroyed
+  struct Scope
+  {
+    const ReaderJob& job;
+    ~Scope() { job.end(); }
+  };
+  [[nodiscard]] Scope scope() const noexcept { return Scope{*this}; }
+  void end() const noexcept;
+
+  //! Runs @p f, the reads of the job: what they throw is in @p error, and the
+  //! job goes on to its reply, which never waits for an end that would not come.
+  template <typename F>
+  bool run(QString& error, F&& f) const
+  {
+    try
+    {
+      std::forward<F>(f)();
+      return true;
+    }
+    catch(...)
+    {
+      error = exceptionText(std::current_exception());
+      return false;
+    }
+  }
+
+  //! Cancels the reads of the jobs running and waits for them to end.
+  static void drain() noexcept;
+
+private:
+  mutable bool m_held{true};
+};
+
 class SCORE_PLUGIN_DATASET_EXPORT ReaderList final
     : public score::InterfaceList<Reader>
 {
 public:
+  //! Once the jobs using its readers have ended
   ~ReaderList() override;
 
   const Reader* forFormat(const QString& format) const noexcept;
