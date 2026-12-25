@@ -637,25 +637,19 @@ Component::on_cpuScriptChange(const QString& script, Execution::Transaction& com
               [[maybe_unused]] auto impulse
               = qobject_cast<Process::FileChooserBase*>(ctrl))
           {
+            // The path depends on the document: found here, on its thread.
+            const auto locate = [&ctx = system().context().doc](const std::string& str) {
+              return score::locateFilePath(QString::fromStdString(str).trimmed(), ctx);
+            };
             connect(
                 ctrl, &Process::ControlInlet::valueChanged, this,
-                [&ctx = system().context().doc, node, idx](const ossia::value& val) {
+                [this, locate, node, idx](const ossia::value& val) {
               if(auto str = val.target<std::string>())
-              {
-                auto path
-                    = score::locateFilePath(QString::fromStdString(*str).trimmed(), ctx);
-                node->setControl(idx, path);
-              }
+                in_exec([node, idx, path = locate(*str)] { node->setControl(idx, path); });
             });
-            controlSetups.push_back(
-                [&ctx = system().context().doc, node, val = ctrl->value(), idx] {
-              if(auto str = val.target<std::string>())
-              {
-                auto path
-                    = score::locateFilePath(QString::fromStdString(*str).trimmed(), ctx);
-                node->setControl(idx, path);
-              }
-            });
+            if(auto v = ctrl->value(); auto str = v.target<std::string>())
+              controlSetups.push_back(
+                  [node, idx, path = locate(*str)] { node->setControl(idx, path); });
           }
           else
           {

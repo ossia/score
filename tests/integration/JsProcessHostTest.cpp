@@ -1315,6 +1315,37 @@ Script {
   });
 }
 
+TEST_CASE("A file chosen while a script plays reaches it on its own thread", "[integration][js][execution]")
+{
+  static const char* script = R"_(import Score
+Script {
+  FileChooser { id: f; objectName: "file" }
+  property string seen: f.value
+  tick: function(token, state) { }
+})_";
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto js = qobject_cast<JS::ProcessModel*>(score::test::add_process(*doc, jsUuid, {}));
+    REQUIRE(js);
+    setScript(*js, script);
+    auto& file = score::test::control_named(*js, "file");
+    file.setValue(std::string{"/nowhere/one.txt"});
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc));
+    settleExecution(plug);
+    const auto seen = [&] { return scriptNode(*js)->m_object->property("seen").toString(); };
+    CHECK(seen().endsWith("nowhere/one.txt"));
+
+    file.setValue(std::string{" /nowhere/two.txt "});
+    CHECK(seen().endsWith("nowhere/one.txt"));
+    score::test::run_exec(plug);
+    CHECK(seen().endsWith("nowhere/two.txt"));
+    plug.clear();
+  });
+}
+
 TEST_CASE("A value outlet is read as its process last produced it", "[integration][js][execution]")
 {
   static const char* source = R"_(import Score
