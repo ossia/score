@@ -55,6 +55,9 @@ struct AutomationCurves
   QStringList empty;
   //! FollowsParent: the process's. Internal: the rows' span at the speed.
   TimeVal duration;
+  //! Cubic: the curves go in lines from row to row, as they have no cubic
+  //! segment
+  bool linear{};
 };
 
 /**
@@ -121,6 +124,8 @@ struct ConvertedAutomations
   QStringList empty;
   //! Why nothing was made, when it is not for lack of numeric columns.
   QString refused;
+  //! As AutomationCurves::linear
+  bool linear{};
 };
 
 //! Why a process cannot be converted; empty when it can.

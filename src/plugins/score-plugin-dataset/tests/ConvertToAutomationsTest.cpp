@@ -363,6 +363,34 @@ TEST_CASE("Dataset: stepped rows convert to stairs", "[dataset][automation]")
   });
 }
 
+// An automation has no cubic segment: a Cubic Dataset converts to lines from
+// row to row, and says so; Linear and Step say nothing.
+TEST_CASE("Dataset: a Cubic Dataset converts to lines and says so", "[dataset][automation]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto& data = *proc;
+    data.setStorage(StorageMode::Embedded);
+    data.setTable(makeTable());
+    for(const auto i : {Interpolation::Step, Interpolation::Linear, Interpolation::Cubic})
+    {
+      INFO(int(i));
+      data.setInterpolation(i);
+      CHECK(automationCurves(data).linear == (i == Interpolation::Cubic));
+    }
+    const auto res = convertToAutomations(data, doc->context());
+    REQUIRE(res.created.size() == 3);
+    CHECK(res.linear);
+    // Halfway between rows 0.1 s and 1 s of speed, 3 and 7: on the line
+    auto* speed = named(base_interval(*doc), "speed");
+    REQUIRE(speed);
+    CHECK_THAT(valueAt(*speed, 0.55 / 2.), WithinAbs(5., 1e-4));
+  });
+}
+
 // Rows at 0, 1, 2, 3 s, the rows played 2 to 3:
 //   none:  missing everywhere
 //   early: values only before the rows played

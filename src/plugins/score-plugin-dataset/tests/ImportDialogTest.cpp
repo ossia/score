@@ -20,6 +20,7 @@
 #include <QFileInfo>
 #include <QScreen>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QThread>
 
 #include <Dataset/ImportDialog.hpp>
@@ -296,6 +297,22 @@ TEST_CASE("Dataset import dialog: import as automations", "[dataset][import][aut
     CHECK(d.automationSlots() == AutomationSlots::Each);
     as->button(0)->click();
     CHECK_FALSE(slots->isVisible());
+
+    // Automations have no cubic segment: Cubic is not offered for them
+    auto* interpolation = d.findChild<QComboBox*>("interpolation");
+    REQUIRE(interpolation);
+    const int cubic = interpolation->findData(int(Interpolation::Cubic));
+    const auto* items = qobject_cast<QStandardItemModel*>(interpolation->model());
+    REQUIRE(items);
+    interpolation->setCurrentIndex(cubic);
+    CHECK(d.interpolation() == Interpolation::Cubic);
+    as->button(1)->click();
+    CHECK(d.interpolation() == Interpolation::Linear);
+    CHECK_FALSE(items->item(cubic)->isEnabled());
+    as->button(0)->click();
+    CHECK(items->item(cubic)->isEnabled());
+    interpolation->setCurrentIndex(cubic);
+    CHECK(d.interpolation() == Interpolation::Cubic);
 
     as->button(1)->click();
     d.hideImportAs();
