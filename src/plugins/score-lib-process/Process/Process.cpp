@@ -412,6 +412,14 @@ void ProcessModel::setSlotHeight(double v) noexcept
   slotHeightChanged(v);
 }
 
+void ProcessModel::setBenchmarkLabel(const QString& label)
+{
+  if(label == m_benchmarkLabel)
+    return;
+  m_benchmarkLabel = label;
+  benchmarkLabelChanged(label);
+}
+
 void ProcessModel::setExecuting(bool e)
 {
   m_executing = e;

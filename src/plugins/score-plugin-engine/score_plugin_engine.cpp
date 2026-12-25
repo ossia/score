@@ -16,6 +16,7 @@
 #include <Execution/Clock/DefaultClock.hpp>
 #include <Execution/Clock/ManualClock.hpp>
 #include <Execution/DocumentPlugin.hpp>
+#include <Execution/Profiler/ProfilerPanel.hpp>
 #include <Execution/Settings/ExecutorFactory.hpp>
 #include <Execution/Transport/JackTransport.hpp>
 #include <LocalTree/Device/LocalProtocolFactory.hpp>
@@ -76,6 +77,7 @@ std::vector<score::InterfaceBase*> score_plugin_engine::factories(
       // Ticks the nodes that watch ports and addresses: value displays,
       // recordings. One for the application, whatever uses it.
       FW<Execution::ExecutionAction, Execution::TapTicker>,
+      FW<score::PanelDelegateFactory, Execution::ProfilerPanelFactory>,
 #if defined(OSSIA_AUDIO_JACK)
       FW<Execution::TransportInterface, Execution::JackTransport>,
 #endif

@@ -545,7 +545,7 @@ void IntervalComponentBase::executionStarted()
   {
     proc.setExecuting(true);
     proc.startExecution();
-    proc.benchmark(-1.);
+    proc.setBenchmarkLabel({});
   }
 }
 
@@ -559,7 +559,7 @@ void IntervalComponentBase::executionStopped()
     {
       proc.setExecuting(false);
       proc.stopExecution();
-      proc.benchmark(-1.);
+      proc.setBenchmarkLabel({});
     }
   }
 }

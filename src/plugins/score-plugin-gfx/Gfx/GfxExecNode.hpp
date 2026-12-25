@@ -140,7 +140,8 @@ public:
 
   ~gfx_exec_node();
 
-  int32_t id{score::gfx::invalid_node_index};
+  //! Written by the execution thread, read by the GUI too.
+  std::atomic_int32_t id{score::gfx::invalid_node_index};
   std::atomic_int32_t script_index{0};
   ossia::time_value m_last_flicks{};
   void run(const ossia::token_request& tk, ossia::exec_state_facade) noexcept override;

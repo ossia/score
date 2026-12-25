@@ -283,6 +283,10 @@ public:
 
   /// Execution
   bool executing() const noexcept { return m_executing; }
+
+  //! Short execution cost shown in the header, empty to hide it.
+  const QString& benchmarkLabel() const noexcept { return m_benchmarkLabel; }
+  void setBenchmarkLabel(const QString& label);
   void setExecuting(bool v);
   void startExecution() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, startExecution)
   void stopExecution() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, stopExecution)
@@ -316,7 +320,8 @@ public:
   void controlOutletRemoved(const Process::Port& arg_1)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, controlOutletRemoved, arg_1)
 
-  void benchmark(double arg_1) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, benchmark, arg_1)
+  void benchmarkLabelChanged(const QString& label)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, benchmarkLabelChanged, label)
   void externalUIVisible(bool v) const
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, externalUIVisible, v)
   void scriptUIVisible(bool v) const
@@ -359,6 +364,7 @@ private:
   QString m_scriptEditorPlacement;
   QString m_processUIPlacement;
   std::shared_ptr<Monitor> m_monitor;
+  QString m_benchmarkLabel;
   bool m_loops{};
   bool m_muted{};
   bool m_scriptable{};
