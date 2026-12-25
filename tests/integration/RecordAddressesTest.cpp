@@ -540,6 +540,60 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "A take started by the user's playback does not start with an impulse received before",
+    "[recording][messages][on-play]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    using Start = ImpulseTake::Start;
+    for(const auto start : {Start::OnPlay, Start::FirstEvent})
+    {
+      ImpulseTake t{ctx};
+      INFO((start == Start::OnPlay ? "on play" : "first event, played by hand"));
+      t.record(start, false);
+      t.dev.push(t.cue, 7);
+      t.dev.push(t.early, ossia::impulse{});
+      QCoreApplication::processEvents();
+      REQUIRE(!t.exec.isPlaying());
+      // The session has not had a turn of the event loop to take this one
+      t.dev.push(t.bang, ossia::impulse{});
+      t.play();
+      t.waitRecording();
+      t.dev.push(t.bang, ossia::impulse{});
+      t.dev.push(t.early, ossia::impulse{});
+      t.sendCue(8);
+
+      const auto messages = t.stop();
+      CHECK(valuesOf(messages, t.cue) == std::vector<ossia::value>{7, 8});
+      CHECK(datesOf(messages, t.cue).front() == TimeVal::zero());
+      for(const auto& address : {t.bang, t.early})
+      {
+        const auto bangs = datesOf(messages, address);
+        REQUIRE(bangs.size() == 1);
+        CHECK(bangs[0] > TimeVal::zero());
+      }
+      score::test::close_all_documents(ctx);
+    }
+  });
+}
+
+TEST_CASE(
+    "The impulse that starts a take on the first event is in it", "[recording][messages]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    ImpulseTake t{ctx};
+    t.record(ImpulseTake::Start::FirstEvent, true);
+    t.dev.push(t.bang, ossia::impulse{});
+    t.waitRecording();
+    t.sendCue(4);
+
+    const auto messages = t.stop();
+    const auto bangs = datesOf(messages, t.bang);
+    REQUIRE(bangs.size() == 1);
+    CHECK(bangs[0] == TimeVal::zero());
+  });
+}
+
 TEST_CASE("A recording of addresses stopped before any value places nothing", "[recording][addresses]")
 {
   run_recording_test([](const score::GUIApplicationContext& ctx) {

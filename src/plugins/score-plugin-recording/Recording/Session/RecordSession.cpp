@@ -720,9 +720,15 @@ bool RecordSession::start()
   }
   else
   {
+    const bool playedByUser = m_options.start == RecordOptions::Start::OnPlay
+                              || (firstStarts && !m_playOnFirst);
     m_started = connect(
         exec, &Execution::DocumentPlugin::started, this,
-        [this] { createRecorders(true); }, Qt::DirectConnection);
+        [this, playedByUser] {
+      if(playedByUser)
+        forgetImpulses();
+      createRecorders(true);
+    }, Qt::DirectConnection);
     if(m_options.start == RecordOptions::Start::FirstEvent && hasAddresses() && !m_intoBox
        && !m_options.countIn)
     {
@@ -1412,6 +1418,25 @@ void RecordSession::firstValue(
   if(m_playOnFirst)
     if(auto* engine = m_ctx.app.findGuiApplicationPlugin<Engine::ApplicationPlugin>())
       engine->execution().on_record(playDate());
+}
+
+void RecordSession::forgetImpulses()
+{
+  if(m_recordersCreated)
+    return;
+  for(auto& [addr, l] : m_sourcesOfAddress)
+  {
+    // Not taken by takeLatest yet
+    const std::unique_ptr<ossia::value> v{
+        l->latest.exchange(nullptr, std::memory_order_seq_cst)};
+    for(auto* s : l->sources)
+    {
+      if(v && !v->target<ossia::impulse>())
+        s->pending = *v;
+      if(s->pending && s->pending->target<ossia::impulse>())
+        s->pending.reset();
+    }
+  }
 }
 
 void RecordSession::drain()
