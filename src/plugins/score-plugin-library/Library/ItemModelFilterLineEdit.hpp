@@ -28,18 +28,26 @@ public:
   {
     if(text() != m_proxy.pattern())
     {
+      // Filtering again resets the model, and with it the root of the view
+      const QPersistentModelIndex root = m_proxy.mapToSource(m_view.rootIndex());
       m_proxy.setPattern(text());
+      m_view.setRootIndex(m_proxy.mapFromSource(root));
 
-      if(!text().isEmpty())
+      // No model: a document without a folder
+      if(!text().isEmpty() && m_view.model())
       {
         m_view.expandAll();
 
-        if(m_proxy.hasChildren())
+        if(m_proxy.hasChildren(m_view.rootIndex()))
         {
-          auto item_to_select = QModelIndex();
+          auto item_to_select = m_view.rootIndex();
           while(m_proxy.hasChildren(item_to_select))
           {
-            item_to_select = m_proxy.index(0, 0, item_to_select);
+            // A folder not read yet says that it has something, without giving it
+            const auto first = m_proxy.index(0, 0, item_to_select);
+            if(!first.isValid())
+              break;
+            item_to_select = first;
           }
           m_view.setCurrentIndex(item_to_select);
         }

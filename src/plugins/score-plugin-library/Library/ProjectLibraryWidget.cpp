@@ -72,6 +72,7 @@ void ProjectLibraryWidget::setRoot(score::DocumentMetadata& meta)
     if(!path.isEmpty())
     {
       auto idx = m_model->setRootPath(path);
+      m_proxy->setRoot(idx);
 
       m_tv.setModel(m_proxy);
       m_tv.setRootIndex(m_proxy->mapFromSource(idx));

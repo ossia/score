@@ -113,7 +113,7 @@ SystemLibraryWidget::~SystemLibraryWidget() { }
 void SystemLibraryWidget::setRoot(QString path)
 {
   auto idx = m_model->setRootPath(path);
-  ((FileSystemRecursiveFilterProxy*)m_proxy)->fixedRootIndex = idx;
+  m_proxy->setRoot(idx);
   if(idx.isValid())
   {
     m_tv.setRootIndex(m_proxy->mapFromSource(idx));
