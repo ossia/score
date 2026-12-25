@@ -547,7 +547,7 @@ int leadingTempo(
   // Round-length recordings can fit by accident (120-field-recording).
   if(length.closeToWholeSeconds(1))
   {
-    const bool abbreviation = part.size() <= 4 && part.isUpper();
+    const bool abbreviation = part.size() <= 4 && part.toString().isUpper();
     const bool musical
         = classify(stem, true) || loopsWord(parent) || part == u"Full" || abbreviation;
     if(!musical)
