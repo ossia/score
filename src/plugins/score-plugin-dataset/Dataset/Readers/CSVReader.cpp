@@ -1073,6 +1073,8 @@ StreamPtr CSVReader::openStream(
       //! exact: every number an integer an int64 holds, INT64_MIN aside
       bool text{}, number{}, integral{true}, exact{true};
       double maxAbs{};
+      //! Of its texts, all the rows together
+      int64_t textBytes{};
     };
     std::vector<Kind> kinds(cols.size());
     std::vector<ColumnInfo> provisional(cols.size());
@@ -1209,6 +1211,7 @@ StreamPtr CSVReader::openStream(
         else
         {
           kd.text = true;
+          kd.textBytes += int64_t(fields[c].size());
         }
       }
       stats.endRow();
@@ -1234,6 +1237,7 @@ StreamPtr CSVReader::openStream(
     schema.malformed = malformed;
     schema.columns.resize(cols.size());
     int32_t exactBlocks = 0;
+    int64_t textBytes = 0;
     for(std::size_t k = 0; k < cols.size(); k++)
     {
       auto& info = schema.columns[k];
@@ -1242,6 +1246,7 @@ StreamPtr CSVReader::openStream(
       info.unit = units[cols[k]];
       if(kd.text)
       {
+        textBytes += kd.textBytes;
         info.storage = Storage::Generic;
         // Text and numbers mixed: no single type
         info.type = kd.number ? ossia::val_type::NONE : ossia::val_type::STRING;
@@ -1265,6 +1270,8 @@ StreamPtr CSVReader::openStream(
     }
     assignOffsets(schema.columns);
     stats.finish(schema.columns, s->overview);
+    // A chunk of long texts holds fewer rows: its texts count
+    s->textBytes = rows > 0 ? (textBytes + rows - 1) / rows : 0;
     const bool reversed = tc >= 0 && !ascending;
     if(reversed)
       std::reverse(times.begin(), times.end());
@@ -1286,7 +1293,9 @@ StreamPtr CSVReader::openStream(
     {
       StreamStats played{schema.columns};
       Table chunk;
-      constexpr int64_t chunkRows = 65536;
+      // By chunks of about 4 MiB, texts included, as the stream window reads
+      const int64_t chunkRows
+          = std::clamp<int64_t>((int64_t(4) << 20) / std::max<int64_t>(s->rowBytes(), 1), 1, 65536);
       for(int64_t first = 0; first < rows; first += chunkRows)
       {
         if(progress.cancelled())

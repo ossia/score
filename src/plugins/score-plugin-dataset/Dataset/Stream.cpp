@@ -318,7 +318,7 @@ int64_t Stream::rowBytes() const noexcept
         break;
     }
   }
-  return std::max<int64_t>(b, 1);
+  return std::max<int64_t>(b + std::max<int64_t>(textBytes, 0), 1);
 }
 
 Rows Stream::rows(const Chunk* const* chunks, int count) const noexcept
