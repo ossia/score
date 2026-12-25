@@ -151,6 +151,39 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "A range that leaves the value out does not edit it", "[integration][inspector][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* proc = findControl<Process::IntSpinBox>(*doc)->parent();
+    QWidget parent;
+    QObject context;
+
+    const auto check = [&](auto& c, auto* w, auto narrow, auto wide, ossia::value value) {
+      const auto n = doc->commandStack().size();
+      c.setDomain(narrow);
+      CHECK(w->value() == 10);
+      CHECK(c.value() == value);
+      c.setDomain(wide);
+      CHECK(w->value() == 50);
+      CHECK(doc->commandStack().size() == n);
+    };
+    auto* i = new Process::IntSpinBox{0, 100, 50, "Int", Id<Process::Port>{4245}, proc};
+    check(
+        *i, WidgetFactory::IntSpinBox::make_widget(*i, dc, &parent, &context),
+        State::Domain{ossia::make_domain(0, 10)}, State::Domain{ossia::make_domain(0, 100)},
+        50);
+    auto* f = new Process::FloatSpinBox{0.f, 100.f, 50.f, "Float", Id<Process::Port>{4246}, proc};
+    check(
+        *f, WidgetFactory::FloatSpinBox::make_widget(*f, dc, &parent, &context),
+        State::Domain{ossia::make_domain(0.f, 10.f)},
+        State::Domain{ossia::make_domain(0.f, 100.f)}, 50.f);
+  });
+}
+
 TEST_CASE("A process is muted from its inspector, one undo step", "[integration][inspector][mute]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
