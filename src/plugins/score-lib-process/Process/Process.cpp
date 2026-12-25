@@ -79,6 +79,9 @@ static void connectOwn(ProcessModel& p)
   QObject::connect(
       &p.metadata(), &score::ModelMetadata::NameChanged, &p,
       [&p] { p.prettyNameChanged(); });
+  QObject::connect(
+      &p.metadata(), &score::ModelMetadata::LabelChanged, &p,
+      [&p] { p.prettyNameChanged(); });
   QObject::connect(&p, &ProcessModel::resetExecution, &p, [&p] {
     for(auto port : p.inlets())
       port->executionReset();
