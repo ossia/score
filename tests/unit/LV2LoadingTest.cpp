@@ -54,6 +54,7 @@
 #endif
 #include <functional>
 #include <map>
+#include <set>
 
 namespace
 {
@@ -1675,6 +1676,93 @@ TEST_CASE("LV2 event ports: sequences, outputs supporting time:Position, a stop 
     }
     QCoreApplication::processEvents();
 #endif
+  });
+}
+
+// The note-off may be among what an instance missed while a preset was loaded in
+// it, the stop too: its next run has the notes off, even in another play.
+TEST_CASE("LV2 instance that missed MIDI messages gets the notes off", "[lv2]")
+{
+  prepare_lv2_test_environment();
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = setupLV2(ctx);
+    fixture_plugin p{plug, "urn:score:test:thru", "Score Test Thru", true};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+
+    ossia::execution_state st;
+    // All sound off and all notes off, by channel
+    const auto off = [](test_node& node) {
+      std::set<std::pair<int, int>> res;
+      auto& out = node.root_outputs()[0]->cast<ossia::midi_port>();
+      for(auto& m : out.messages)
+        if(((m.data[0] >> 20) & 0xF) == 0xB)
+          res.emplace((m.data[0] >> 8) & 0x7F, (m.data[0] >> 16) & 0xF);
+      out.messages.clear();
+      return res;
+    };
+    std::set<std::pair<int, int>> all;
+    for(int channel = 0; channel < 16; channel++)
+      for(int cc : {120, 123})
+        all.emplace(cc, channel);
+    const auto note = [](test_node& node) {
+      const uint64_t on = cmidi2_ump_midi2_note_on(0, 0, 60, 0, 100 << 9, 0);
+      node.root_inputs()[0]->cast<ossia::midi_port>().messages.push_back(
+          {uint32_t(on >> 32), uint32_t(on & 0xffffffff)});
+    };
+    // What the graph does after a tick
+    const auto clear = [](test_node& node) {
+      node.root_inputs()[0]->cast<ossia::midi_port>().messages.clear();
+    };
+    auto& gate = p.effect.instance_holder->gate;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::single, 1}, {}, {}};
+      REQUIRE(&node.voices[0]->instance_holder->gate == &gate);
+      run_node(node, st);
+      CHECK(off(node).empty());
+
+      gate.lock();
+      run_node(node, st);
+      gate.unlock();
+      run_node(node, st);
+      CHECK(off(node).empty());
+
+      // They come before a message of the UI that would leave them no room
+      node.ui = std::make_shared<LV2::UiChannel>(data);
+      LV2::Message big;
+      big.index = data.midi_in_ports[0];
+      big.protocol = data.host.atom_eventTransfer;
+      big.body.resize(sizeof(LV2_Atom) + 1536);
+      const LV2_Atom head{1536, data.host.atom_chunk_id};
+      std::memcpy(big.body.data(), &head, sizeof(head));
+      node.ui->send_to_plugin(std::move(big));
+
+      gate.lock();
+      note(node);
+      run_node(node, st);
+      clear(node);
+      gate.unlock();
+      run_node(node, st);
+      CHECK(off(node) == all);
+      // Once
+      run_node(node, st);
+      CHECK(off(node).empty());
+      // The message came after
+      CHECK(!node.ui->to_plugin.try_read(
+          [](const auto&) -> std::optional<uint8_t*> { return nullptr; }));
+
+      gate.lock();
+      node.all_notes_off();
+      node.mustStop = true;
+      run_node(node, st, false);
+      gate.unlock();
+    }
+    QCoreApplication::processEvents();
+    {
+      test_node node{data, 48000, {LV2::voice_routing::single, 1}, {}, {}};
+      run_node(node, st);
+      CHECK(off(node) == all);
+    }
+    QCoreApplication::processEvents();
   });
 }
 

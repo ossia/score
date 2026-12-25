@@ -591,10 +591,19 @@ void Model::loadPreset(const Process::Preset& preset)
   {
     if(effectContext.instance_holder)
     {
-      std::lock_guard l{effectContext.instance_holder->instantiation_lock};
-      lilv_state_restore(
-          state, effectContext.instance, lv2_set_port_value, this,
-          LV2_STATE_IS_PORTABLE, hostContext->features);
+      // It may be playing: the node leaves it out from here to stateRestored.
+      // Not a plug-in that has only ports, which goes on.
+      if(m_restorable)
+      {
+        auto& holder = *effectContext.instance_holder;
+        std::scoped_lock l{holder.instantiation_lock};
+        std::scoped_lock not_running{holder.gate};
+        lilv_state_restore(
+            state, effectContext.instance, nullptr, nullptr, LV2_STATE_IS_PORTABLE,
+            hostContext->features);
+        holder.restores++;
+      }
+      lilv_state_emit_port_values(state, lv2_set_port_value, this);
     }
     readPatchState(state);
     lilv_state_free(state);
@@ -609,6 +618,8 @@ void Model::loadPreset(const Process::Preset& preset)
 
   if((state || !parameters.empty()) && !patch_controls.empty())
     patchStateLoaded();
+  if(effectContext.instance_holder)
+    stateRestored(effectContext.instance_holder->restores);
 }
 
 Process::Preset Model::savePreset() const noexcept
@@ -1194,6 +1205,9 @@ void Model::readPlugin()
 
   effectContext.data.data_access
       = lilv_instance_get_descriptor(effectContext.instance)->extension_data;
+  const auto* state_interface = static_cast<const LV2_State_Interface*>(
+      lilv_instance_get_extension_data(effectContext.instance, LV2_STATE__interface));
+  m_restorable = state_interface && state_interface->restore;
 
   fInControls.resize(in_size);
   fOutControls.resize(out_size);
@@ -1584,6 +1598,13 @@ void LV2EffectComponent::lazy_init()
 
   connect(
       &proc, &LV2::Model::patchStateLoaded, this, &LV2EffectComponent::syncPatches);
+  // After the controls, which take the same queue
+  connect(&proc, &LV2::Model::stateRestored, this, [this](uint32_t restores) {
+    system().executionQueue.enqueue(
+        [node = std::static_pointer_cast<lv2_node_t>(this->node), restores] {
+      node->state_restored(restores);
+    });
+  });
 
   // Grow voice pool on main thread (lilv_plugin_instantiate can dlopen / preload samples)
   if(strategy.routing == LV2::voice_routing::per_channel)

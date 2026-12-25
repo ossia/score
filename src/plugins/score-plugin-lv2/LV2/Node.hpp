@@ -85,6 +85,8 @@ struct voice
   const LV2_Worker_Interface* worker{};
   //! The instance ran in this cycle: end_run is called
   bool ran{};
+  //! There was no room for all the notes off in this cycle
+  bool notes_off_left{};
 
   //! The ports of the plug-in, all of them: what is parked when the instance
   //! outlives this voice
@@ -237,6 +239,10 @@ struct lv2_node final : public ossia::graph_node
   //! all_notes_off() was called: the next run turns off the notes of every
   //! channel, on the first MIDI input.
   bool m_notesOff{};
+  //! In this tick, voice 0 can run its instance
+  bool m_primaryFree{true};
+  //! InstanceHandle::restores of that instance, when its controls came
+  uint32_t m_restores{};
 
   // Avoids RT-unfriendly realloc in append_voice for common channel counts
   static constexpr std::size_t kVoicePoolReserve = 256;
@@ -367,8 +373,13 @@ struct lv2_node final : public ossia::graph_node
       }
     }
 
+    if(!voices.empty())
+      m_restores = voices[0]->instance_holder->restores;
     requested_voices.store(voices.size(), std::memory_order_relaxed);
   }
+
+  //! [audio thread] The controls and parameters have what the state holds
+  void state_restored(uint32_t restores) noexcept { m_restores = restores; }
 
   // [main thread]
   void read_state_values(const LilvState* state)
@@ -949,17 +960,19 @@ struct lv2_node final : public ossia::graph_node
   }
 
   //! CC#120 (All Sound Off) and CC#123 (All Notes Off) on every channel, when
-  //! all_notes_off() asked for them
-  void write_notes_off(Iterator& it) noexcept
+  //! all_notes_off() asked for them, on the first MIDI input, or on all of an
+  //! instance that did not get some messages
+  void write_notes_off(voice& v, Iterator& it, std::size_t input) noexcept
   {
-    if(!m_notesOff)
+    if(!(m_notesOff && input == 0) && !v.instance_holder->missed_notes_off)
       return;
     for(uint8_t ch = 0; ch < 16; ++ch)
     {
       for(uint8_t cc : {uint8_t(120), uint8_t(123)})
       {
         const uint8_t d[3]{uint8_t(0xB0 | ch), cc, 0};
-        it.write(0, 0, data.host.midi_event_id, 3, d);
+        if(!it.write(0, 0, data.host.midi_event_id, 3, d))
+          v.notes_off_left = true;
       }
     }
   }
@@ -1110,9 +1123,6 @@ struct lv2_node final : public ossia::graph_node
   {
     const std::size_t audio_in_size = data.audio_in_ports.size();
     const std::size_t cv_size = data.cv_ports.size();
-    const std::size_t midi_in_size = data.midi_in_ports.size();
-    const std::size_t atom_in_size = data.atom_in_ports.size();
-    const std::size_t control_in_size = data.control_in_ports.size();
 
     int first_midi_idx = (audio_in_size > 0 ? 1 : 0) + cv_size;
     for(std::size_t i = 0; i < v.midi_atom_ins.size(); i++)
@@ -1127,11 +1137,10 @@ struct lv2_node final : public ossia::graph_node
       if(ossia::any_of(v.atom_timePosition_shared, [&](const auto& t) {
            return t.buffer == &lv2_port;
          }))
-        writeTime(it);
+        writeTime(v, it);
 
+      write_notes_off(v, it, i);
       write_ui_messages(it, i);
-      if(i == 0)
-        write_notes_off(it);
 
       write_late_patches(v, it, i);
       std::size_t next_patch = 0;
@@ -1155,19 +1164,27 @@ struct lv2_node final : public ossia::graph_node
     for(auto& [_, buf] : v.atom_timePosition_owned)
     {
       Iterator it{buf->buf};
-      writeTime(it);
+      writeTime(v, it);
     }
 
-    const auto control_start
-        = (audio_in_size > 0 ? 1 : 0) + midi_in_size + atom_in_size + cv_size;
-    for(std::size_t i = 0; i < control_in_size; i++)
+    read_controls(v, voice_idx);
+  }
+
+  void read_controls(voice& v, std::size_t voice_idx) noexcept
+  {
+    const auto control_start = (data.audio_in_ports.size() > 0 ? 1 : 0)
+                               + data.midi_in_ports.size() + data.atom_in_ports.size()
+                               + data.cv_ports.size();
+    for(std::size_t i = 0; i < data.control_in_ports.size(); i++)
     {
       auto& in = m_inlets[control_start + i]
                      ->template cast<ossia::value_port>()
                      .get_data();
       if(fInTrigger[i])
       {
-        v.fInControls[i] = trigger_value(i, in);
+        // The last tick before a stop was the run of its triggers
+        v.fInControls[i] = mustStop ? fParamInit[data.control_in_ports[i]] * fInScale[i]
+                                    : trigger_value(i, in);
         continue;
       }
       if(in.empty())
@@ -1175,8 +1192,6 @@ struct lv2_node final : public ossia::graph_node
       if(auto new_val = voice_control_value(in.back().value, voice_idx))
         v.fInControls[i] = *new_val * fInScale[i];
     }
-
-    (void)atom_in_size;
   }
 
   //! Where the samples of this tick sit in the port buffers. Those span the
@@ -1223,12 +1238,15 @@ struct lv2_node final : public ossia::graph_node
   }
 
   //! The CV outputs of voice 0, after the control outlets.
+  std::size_t first_cv_outlet() const noexcept
+  {
+    return (data.audio_out_ports.size() > 0 ? 1 : 0) + data.midi_out_ports.size()
+           + data.atom_out_ports.size() + data.control_out_ports.size();
+  }
+
   void writeCVOutputs(voice& v) noexcept
   {
-    const std::size_t first_cv = (data.audio_out_ports.size() > 0 ? 1 : 0)
-                                 + data.midi_out_ports.size()
-                                 + data.atom_out_ports.size()
-                                 + data.control_out_ports.size();
+    const std::size_t first_cv = first_cv_outlet();
     for(std::size_t i = 0; i < v.fCVOuts.size(); i++)
     {
       auto& out = static_cast<ossia::audio_outlet*>(m_outlets[first_cv + i])->data;
@@ -1239,7 +1257,7 @@ struct lv2_node final : public ossia::graph_node
 
   //! The transport position, preceded by a stopped one on the first run of a
   //! play or when stopping.
-  void writeTime(Iterator& it) noexcept
+  void writeTime(const voice& v, Iterator& it) noexcept
   {
     auto write = [&](const uint8_t* buf) {
       const LV2_Atom* atom = (const LV2_Atom*)buf;
@@ -1247,7 +1265,7 @@ struct lv2_node final : public ossia::graph_node
     };
     if(!timePositionBuffer || !m_timeForged)
       return;
-    if(m_sendStopped || mustStop)
+    if(m_sendStopped || mustStop || v.instance_holder->missed_stop)
       write(stoppedPositionBuffer.get());
     if(!mustStop)
       write(timePositionBuffer.get());
@@ -1264,7 +1282,7 @@ struct lv2_node final : public ossia::graph_node
       if(ossia::any_of(v.atom_timePosition_shared, [&](const auto& t) {
            return t.buffer == &lv2_port;
          }))
-        writeTime(it);
+        writeTime(v, it);
       write_ui_messages(it, data.midi_in_ports.size() + i);
       write_late_patches(v, it, data.midi_in_ports.size() + i);
       std::size_t next_patch = 0;
@@ -1277,11 +1295,17 @@ struct lv2_node final : public ossia::graph_node
     patches_given(v);
     // Answers reach an instance that did not run this cycle too: in the
     // audio threading class, as work_response() is
-    if(v.worker)
+    if(v.worker && can_run(v))
     {
       v.instance_holder->worker.deliver_responses(v.instance->lv2_handle);
       if(v.ran && v.worker->end_run)
         v.worker->end_run(v.instance->lv2_handle);
+    }
+    const bool left = std::exchange(v.notes_off_left, false);
+    if(v.ran)
+    {
+      v.instance_holder->missed_notes_off = left;
+      v.instance_holder->missed_stop = false;
     }
     v.ran = false;
 
@@ -1354,13 +1378,13 @@ struct lv2_node final : public ossia::graph_node
   //! 0, what all_notes_off queued) in one run of stop_run_samples().
   void stop_voices() noexcept
   {
-    for(auto& vp : voices)
+    for(std::size_t c = 0; c < voices.size(); c++)
     {
-      auto& v = *vp;
-      // The last tick was the run of its triggers
-      for(std::size_t i = 0; i < fInTrigger.size(); i++)
-        if(fInTrigger[i])
-          v.fInControls[i] = fParamInit[data.control_in_ports[i]] * fInScale[i];
+      auto& v = *voices[c];
+      // Told in its next run
+      if(!can_run(v))
+        continue;
+      read_controls(v, c);
 
       for(std::size_t i = 0; i < v.midi_atom_ins.size(); i++)
       {
@@ -1369,10 +1393,9 @@ struct lv2_node final : public ossia::graph_node
         if(ossia::any_of(v.atom_timePosition_shared, [&](const auto& t) {
              return t.buffer == &lv2_port;
            }))
-          writeTime(it);
+          writeTime(v, it);
+        write_notes_off(v, it, i);
         write_ui_messages(it, i);
-        if(i == 0)
-          write_notes_off(it);
         write_late_patches(v, it, i);
         std::size_t next_patch = 0;
         write_patches(v, it, i, next_patch);
@@ -1381,7 +1404,7 @@ struct lv2_node final : public ossia::graph_node
       for(auto& [_, buf] : v.atom_timePosition_owned)
       {
         Iterator it{buf->buf};
-        writeTime(it);
+        writeTime(v, it);
       }
 
       for(std::size_t i = 0; i < v.audio_in_scratch.size(); i++)
@@ -1406,6 +1429,37 @@ struct lv2_node final : public ossia::graph_node
 
   void run(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept override
   {
+    // The main thread may be loading a preset in the instance of voice 0
+    auto* primary = voices.empty() ? nullptr : voices[0]->instance_holder.get();
+    const bool entered = primary && primary->gate.try_enter();
+    // Not with the new state and the controls from before
+    m_primaryFree = !primary || (entered && primary->restores == m_restores);
+    if(!m_primaryFree)
+    {
+      primary->missed_notes_off |= m_notesOff || has_midi_input();
+      primary->missed_stop |= m_sendStopped || mustStop;
+    }
+    run_tick(tk, st);
+    if(entered)
+      primary->gate.leave();
+  }
+
+  bool has_midi_input() const noexcept
+  {
+    return ossia::any_of(m_inlets, [](const auto* in) {
+      const auto* midi = in->template target<ossia::midi_port>();
+      return midi && !midi->messages.empty();
+    });
+  }
+
+  //! Whether this instance can run in this tick
+  bool can_run(const voice& v) const noexcept
+  {
+    return m_primaryFree || &v != voices[0].get();
+  }
+
+  void run_tick(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept
+  {
     // Before the paused check: the tick requested by stop() is empty.
     if(mustStop)
     {
@@ -1428,7 +1482,10 @@ struct lv2_node final : public ossia::graph_node
         std::max<int64_t>(st.bufferSize(), tick_start + samples)};
 
     on_start();
-    receive_ui_messages();
+    // They wait for voice 0 to run again, and to have had the notes off, which
+    // need the room
+    if(m_primaryFree && (voices.empty() || !voices[0]->instance_holder->missed_notes_off))
+      receive_ui_messages();
     read_patch_inlets();
     for(std::size_t c = 0; c < voices.size(); ++c)
       preProcessVoice(*voices[c], c);
@@ -1462,11 +1519,44 @@ struct lv2_node final : public ossia::graph_node
     m_sendStopped = false;
   }
 
+  //! The outputs of an instance that does not run: silence, not nothing, which
+  //! a virtual audio address takes for "as before"
+  void write_silence(ossia::audio_channel& ch) const noexcept
+  {
+    if(int64_t(ch.size()) < m_span.size)
+      ch.resize(m_span.size);
+    std::fill_n(ch.begin() + m_span.start, m_span.samples, 0.);
+  }
+
+  void silence_cv_outputs() noexcept
+  {
+    const std::size_t first_cv = first_cv_outlet();
+    for(std::size_t i = 0; i < data.cv_out_ports.size(); i++)
+    {
+      auto& out = static_cast<ossia::audio_outlet*>(m_outlets[first_cv + i])->data;
+      out.set_channels(1);
+      write_silence(out.channel(0));
+    }
+  }
+
   void runSingle(int samples) noexcept
   {
     auto& v = *voices[0];
     const auto audio_ins = data.audio_in_ports.size();
     const auto audio_outs = data.audio_out_ports.size();
+
+    if(!can_run(v))
+    {
+      if(audio_outs > 0)
+      {
+        auto& out = static_cast<ossia::audio_outlet*>(m_outlets[0])->data;
+        out.set_channels(audio_outs);
+        for(std::size_t i = 0; i < audio_outs; i++)
+          write_silence(out.channel(i));
+      }
+      silence_cv_outputs();
+      return;
+    }
 
     if(audio_ins > 0)
     {
@@ -1524,6 +1614,12 @@ struct lv2_node final : public ossia::graph_node
     for(std::size_t c = 0; c < active; ++c)
     {
       auto& v = *voices[c];
+      if(!can_run(v))
+      {
+        write_silence(out.channel(c));
+        silence_cv_outputs();
+        continue;
+      }
 
       if(audio_in_inlet)
       {

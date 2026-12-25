@@ -754,6 +754,84 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a preset loaded while an LV2 plug-in plays is not restored while it runs",
+    "[integration][execution][lv2]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    using P = plugin_probe;
+    void (*slow_restore)(int){};
+    int (*overlaps)(){};
+    int (*restore_runs)(){};
+    float (*restored_level)(){};
+    probe.resolve(slow_restore, "score_test_patch_slow_restore");
+    probe.resolve(overlaps, "score_test_patch_overlaps");
+    probe.resolve(restore_runs, "score_test_patch_restore_runs");
+    probe.resolve(restored_level, "score_test_patch_restored_level");
+
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+    // One instance per channel: the second one goes on
+    fx.inlets()[0]->setAddress(State::parseAddressAccessor("audio:/in/main").value());
+    auto& name = control(fx, "Text");
+    auto& level = control(fx, "Level");
+
+    player play{ctx};
+    REQUIRE(spin_until([&] { return probe.instances() == 2; }));
+    name.setValue(std::string("before"));
+    level.setValue(-12.f);
+    REQUIRE(spin_until([&] { return probe.all_have(P::Text, "before"); }));
+    const auto preset = fx.savePreset();
+    name.setValue(std::string("since"));
+    level.setValue(3.f);
+    REQUIRE(spin_until([&] { return probe.all_have(P::Text, "since"); }));
+
+    slow_restore(3);
+    fx.loadPreset(preset);
+    slow_restore(0);
+    CHECK(overlaps() == 0);
+    CHECK(fx.effectContext.instance_holder->restores == 1);
+    // The audio thread did not wait for it
+    CHECK(restore_runs() >= 3);
+    CHECK(text(name) == "before");
+    CHECK(ossia::convert<float>(level.value()) == -12.f);
+    // Both run again, with it, and with its controls from the first run on
+    CHECK(spin_until([&] { return restored_level() == -12.f; }));
+    CHECK(spin_until([&] { return probe.instances() == 2; }));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "before"); }));
+    name.setValue(std::string("after"));
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "after"); }));
+    CHECK(overlaps() == 0);
+  });
+}
+
+TEST_CASE(
+    "a preset of an LV2 plug-in with only ports does not interrupt it",
+    "[integration][lv2]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const QString gain = "urn:score:test:gain";
+    setup(ctx, bundle(), gain);
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc, gain);
+    auto it = ossia::find_if(fx.inlets(), [](auto* p) {
+      return qobject_cast<Process::FloatSlider*>(p);
+    });
+    REQUIRE(it != fx.inlets().end());
+    auto& level = static_cast<Process::FloatSlider&>(**it);
+    level.setValue(level.getMin());
+    const auto preset = fx.savePreset();
+    level.setValue(level.getMax());
+    fx.loadPreset(preset);
+    CHECK(ossia::convert<float>(level.value()) == level.getMin());
+    CHECK(fx.effectContext.instance_holder->restores == 0);
+  });
+}
+
+TEST_CASE(
     "undoing the edit of a parameter reaches the LV2 plug-in",
     "[integration][execution][lv2]")
 {
