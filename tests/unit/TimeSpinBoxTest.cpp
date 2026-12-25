@@ -440,6 +440,73 @@ TEST_CASE("Leaving the editor of a time without typing changes nothing", "[widge
   });
 }
 
+TEST_CASE("A click on a time changes and sends nothing", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    struct RestoreMode
+    {
+      ~RestoreMode() { score::setGlobalTimeMode(score::TimeMode::Bars); }
+    } restore;
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.show();
+    int sent = 0;
+    QObject::connect(&box, &score::TimeSpinBox::timeChanged, &box, [&] { sent++; });
+    QObject::connect(&box, &score::TimeSpinBox::editingFinished, &box, [&] { sent++; });
+
+    const auto mouse = [&](QEvent::Type type, double dy = 0.) {
+      const bool move = type == QEvent::MouseMove;
+      const QPointF at{80., 10. + dy};
+      QMouseEvent ev{
+          type,
+          at,
+          box.mapToGlobal(at),
+          move ? Qt::NoButton : Qt::LeftButton,
+          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+          Qt::NoModifier};
+      QApplication::sendEvent(&box, &ev);
+    };
+
+    // Past 2^53 flicks, where a double does not hold them all
+    const int64_t t = 18'015'200 * second + 1;
+    for(const auto mode :
+        {score::TimeMode::Bars, score::TimeMode::Seconds, score::TimeMode::Flicks})
+    {
+      INFO("mode " << int(mode));
+      score::setGlobalTimeMode(mode);
+      box.setTime(ossia::time_value{t});
+      sent = 0;
+
+      mouse(QEvent::MouseButtonPress);
+      mouse(QEvent::MouseButtonRelease);
+      CHECK(box.time().impl == t);
+      CHECK(sent == 0);
+
+      // A double click whose second press moves
+      mouse(QEvent::MouseButtonDblClick);
+      mouse(QEvent::MouseMove, -30.);
+      mouse(QEvent::MouseButtonRelease, -30.);
+      CHECK(box.time().impl == t);
+      CHECK(sent == 0);
+      delete box.findChild<QLineEdit*>();
+    }
+
+    // A drag back to where it began still ends its edit
+    score::setGlobalTimeMode(score::TimeMode::Seconds);
+    box.setTime(ossia::time_value{hour});
+    int finished = 0;
+    QObject::connect(
+        &box, &score::TimeSpinBox::editingFinished, &box, [&] { finished++; });
+    mouse(QEvent::MouseButtonPress);
+    mouse(QEvent::MouseMove, -12.);
+    CHECK(box.time().impl == hour + 2 * minute);
+    mouse(QEvent::MouseMove, 0.);
+    mouse(QEvent::MouseButtonRelease, 0.);
+    CHECK(box.time().impl == hour);
+    CHECK(finished == 1);
+  });
+}
+
 TEST_CASE("The time spin box's digits are in the middle of its field", "[widgets]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
