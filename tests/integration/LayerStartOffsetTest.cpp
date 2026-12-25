@@ -221,3 +221,101 @@ TEST_CASE(
     CHECK(far.height() == whole.height());
   });
 }
+
+TEST_CASE(
+    "The layer of a process follows its offset and its loops when slots were removed, "
+    "moved or shared",
+    "[scenario][smallview][offset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Scenario::IntervalModel* box{};
+    std::vector<const Process::ProcessModel*> procs;
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(
+          score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+          TimeVal::fromMsecs(9000), 0.1);
+      // Three slots, the last one with two processes
+      for(int i = 0; i < 3; i++)
+      {
+        procs.push_back(&m.createProcess<Automation::ProcessModel>(*box, {}, {}));
+        m.addLayerInNewSlot(*box, *procs.back());
+      }
+      procs.push_back(&m.createProcess<Automation::ProcessModel>(*box, {}, {}));
+      m.addLayer(*box, 2, *procs[3]);
+      m.showRack(*box);
+      m.commit();
+    }
+    settle();
+    REQUIRE(box->smallViewVisible());
+    REQUIRE(box->smallView().size() == 3);
+    REQUIRE(box->smallView()[2].processes.size() == 2);
+
+    // Each one alone moves and is repeated
+    const auto check = [&](const std::string& step) {
+      INFO(step);
+      const auto layer = [&](const Process::ProcessModel* p) -> auto& {
+        return layerOf(shownBox(*doc, *box), *p);
+      };
+      const auto state = [&] {
+        std::vector<std::pair<double, std::size_t>> r;
+        for(auto* p : procs)
+          r.emplace_back(layer(p).mainView()->pos().x(), layer(p).count());
+        return r;
+      };
+      CommandDispatcher<> disp{doc->context().commandStack};
+      for(std::size_t i = 0; i < procs.size(); i++)
+      {
+        CAPTURE(i);
+        auto& proc = const_cast<Process::ProcessModel&>(*procs[i]);
+        auto expected = state();
+        REQUIRE(expected[i] == std::pair{0., std::size_t(1)});
+
+        setOffset(*doc, proc, TimeVal::fromMsecs(500));
+        CHECK(layer(&proc).mainView()->pos().x() < -1.);
+        expected[i].first = layer(&proc).mainView()->pos().x();
+        CHECK(state() == expected);
+
+        disp.submit(new Process::SetLoopDuration{proc, TimeVal::fromMsecs(2000)});
+        disp.submit(new Process::SetLoop{proc, true});
+        CHECK(layer(&proc).count() == 4);
+        disp.submit(new Process::SetLoopDuration{proc, TimeVal::fromMsecs(4000)});
+        CHECK(layer(&proc).count() == 2);
+        expected[i].second = 2;
+        expected[i].first = layer(&proc).mainView()->pos().x();
+        CHECK(state() == expected);
+
+        disp.submit(new Process::SetLoop{proc, false});
+        setOffset(*doc, proc, TimeVal::zero());
+        expected[i] = {0., 1};
+        CHECK(state() == expected);
+      }
+    };
+    check("as added");
+
+    box->swapSlots(0, 2, Scenario::Slot::SmallView);
+    settle();
+    check("the first slot moved after the second");
+
+    const auto removeSlot = [&](int slot) {
+      const auto gone = box->smallView()[slot].processes;
+      std::erase_if(procs, [&](auto* p) { return ossia::contains(gone, p->id()); });
+      box->removeSlot(slot);
+      settle();
+    };
+    removeSlot(0);
+    REQUIRE(procs.size() == 3);
+    check("the first slot removed");
+
+    box->swapSlots(1, 0, Scenario::Slot::SmallView);
+    settle();
+    check("the shared slot moved to the front");
+
+    removeSlot(1);
+    REQUIRE(procs.size() == 2);
+    check("the slot that two processes share is the only one left");
+  });
+}
