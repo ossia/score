@@ -189,6 +189,8 @@ void PointInspectorWidget::on_editXFinished()
     return;
 
   auto& model = *m_model;
+  if(shows(*m_XBox, model.pos().x() * m_xFactor))
+    return;
   Curve::Point pos{m_XBox->value() / m_xFactor, m_model->pos().y()};
   // The command leaves the point where it is
   if(std::abs(pos.x() - model.pos().x()) < 0.0001)

@@ -7,6 +7,7 @@
 
 #include <score/document/DocumentContext.hpp>
 #include <score/widgets/SignalUtils.hpp>
+#include <score/widgets/SpinBoxes.hpp>
 
 #include <QDoubleSpinBox>
 #include <QSignalBlocker>
@@ -83,7 +84,9 @@ void TempoPointInspectorWidget::on_pointChanged(double d)
   if(!m_model)
     return;
   auto& model = *m_model;
-  Curve::Point pos{m_XBox->value() / m_xFactor, (m_YBox->value() - m_Ymin) / m_yFactor};
+  if(!score::showsOtherThan(*m_YBox, model.pos().y() * m_yFactor + m_Ymin))
+    return;
+  Curve::Point pos{model.pos().x(), (m_YBox->value() - m_Ymin) / m_yFactor};
   m_dispatcher.submit<Curve::MovePoint>(
       *safe_cast<Curve::Model*>(model.parent()), model.id(), pos);
 }

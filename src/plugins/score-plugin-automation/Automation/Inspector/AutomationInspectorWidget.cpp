@@ -105,10 +105,9 @@ void InspectorWidget::on_addressChange(
 
 void InspectorWidget::on_minValueChanged()
 {
-  auto newVal = m_minsb->value();
-  if(newVal != process().min())
+  if(score::showsOtherThan(*m_minsb, process().min()))
   {
-    auto cmd = new SetMin{process(), newVal};
+    auto cmd = new SetMin{process(), m_minsb->value()};
 
     m_dispatcher.submit(cmd);
   }
@@ -116,10 +115,9 @@ void InspectorWidget::on_minValueChanged()
 
 void InspectorWidget::on_maxValueChanged()
 {
-  auto newVal = m_maxsb->value();
-  if(newVal != process().max())
+  if(score::showsOtherThan(*m_maxsb, process().max()))
   {
-    auto cmd = new SetMax{process(), newVal};
+    auto cmd = new SetMax{process(), m_maxsb->value()};
 
     m_dispatcher.submit(cmd);
   }
