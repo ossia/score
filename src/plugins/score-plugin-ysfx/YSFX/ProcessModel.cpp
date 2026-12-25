@@ -12,6 +12,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/LoadedName.hpp>
 #include <Process/PresetHelpers.hpp>
 #include <score/model/Skin.hpp>
 
@@ -519,11 +520,12 @@ Process::ScriptChangeResult ProcessModel::reload()
   score::clearAndDeleteLater(m_outlets, outlets_to_clear);
 
   // Replace the fx
+  const auto previousName = fx ? QString::fromUtf8(ysfx_get_name(fx.get())) : QString{};
   fx = std::move(new_fx);
 
   startScript();
-  auto name = ysfx_get_name(fx.get());
-  metadata().setName(name);
+  Process::nameAfterScript(
+      metadata(), previousName, QString::fromUtf8(ysfx_get_name(fx.get())));
 
   recreatePorts();
 

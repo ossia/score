@@ -11,6 +11,8 @@
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Scenario/Commands/LoadPresetCommand.hpp>
+
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Faust/Commands.hpp>
 
@@ -198,5 +200,88 @@ TEST_CASE(
     CHECK(comp->OSSIAProcess().node->muted());
     engine.execution().request_stop();
     score::test::spin(300);
+  });
+}
+
+TEST_CASE(
+    "A Faust process keeps the name that the user gave when its script is edited",
+    "[integration][faust][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = static_cast<Faust::FaustEffectModel*>(score::test::add_process(
+        *doc, faust_uuid, QStringLiteral("process = _;")));
+    if(!proc)
+      SKIP("the Faust plug-in is not in this build");
+    auto& meta = proc->metadata();
+    const auto script = [](const char* name) {
+      return QStringLiteral("declare name \"%1\";\nprocess = _ * 0.5;").arg(name);
+    };
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    CommandDispatcher<> disp{dc.commandStack};
+    const auto edit = [&](const char* name) {
+      disp.submit(new Faust::EditScript{*proc, script(name), dc});
+    };
+
+    // Automatic: that of the script
+    const QString created = meta.getName();
+    const QString createdLabel = meta.getLabel();
+    meta.restoreName(created, false);
+    edit("First");
+    CHECK(meta.getName() == "First");
+    edit("Second");
+    CHECK(meta.getName() == "Second");
+    CHECK(meta.getLabel() == "Second");
+    stack.undo();
+    CHECK(meta.getName() == "First");
+    stack.undo();
+    CHECK(meta.getName() == created);
+    CHECK(meta.getLabel() == createdLabel);
+    CHECK(!meta.touchedName());
+    stack.redo();
+    CHECK(meta.getName() == "First");
+
+    // Chosen by the user
+    disp.submit(new Process::RenameProcess{*proc, QStringLiteral("Kick")});
+    meta.setLabel("The kick");
+    edit("Third");
+    CHECK(meta.getName() == "Kick");
+    CHECK(meta.getLabel() == "The kick");
+    CHECK(meta.touchedName());
+    stack.undo();
+    CHECK(meta.getName() == "Kick");
+    CHECK(meta.getLabel() == "The kick");
+    CHECK(meta.touchedName());
+  });
+}
+
+TEST_CASE("Undoing the load of a preset gives the name back", "[integration][faust][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(
+        *doc, faust_uuid, QStringLiteral("declare name \"Other\";\nprocess = _;"));
+    if(!proc)
+      SKIP("the Faust plug-in is not in this build");
+    const auto other = proc->savePreset();
+    auto* fx = score::test::add_process(*doc, faust_uuid, QStringLiteral("process = _, _;"));
+    REQUIRE(fx);
+    auto& meta = fx->metadata();
+    const QString name = meta.getName();
+    const QString label = meta.getLabel();
+    meta.restoreName(name, false);
+
+    const Scenario::Command::LoadPresetCommandFactory factory;
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        factory.make(*fx, other, doc->context()));
+    CHECK(meta.getLabel() == "Other");
+    CHECK(meta.touchedName());
+    doc->commandStack().undo();
+    CHECK(meta.getName() == name);
+    CHECK(meta.getLabel() == label);
+    CHECK(!meta.touchedName());
   });
 }
