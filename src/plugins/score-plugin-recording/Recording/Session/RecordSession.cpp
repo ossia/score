@@ -506,10 +506,16 @@ bool RecordSession::hasAddresses() const noexcept
 
 int64_t RecordSession::freeBytes() const
 {
-  // The folder may not exist yet: the nearest one that does
-  QDir dir{Process::takesFolder(m_ctx)};
-  while(!dir.exists() && dir.cdUp())
-    ;
+  // The folder and its parents may not exist yet: the nearest one that does.
+  // QDir::cdUp refuses to go to a missing parent.
+  QString dir = Process::takesFolder(m_ctx);
+  while(!QFileInfo::exists(dir))
+  {
+    const QString parent = QFileInfo{dir}.absolutePath();
+    if(parent == dir)
+      break;
+    dir = parent;
+  }
   QStorageInfo info{dir};
   if(!info.isValid() || !info.isReady())
     return -1;

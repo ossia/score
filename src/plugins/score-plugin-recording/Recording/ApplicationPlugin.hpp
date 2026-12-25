@@ -146,6 +146,8 @@ private:
   const score::Document* m_captureDocument{};
   //! Its armed processes could not be recorded in this playback
   const score::Document* m_captureBlocked{};
+  //! Why, when the session said it
+  QString m_captureError;
   QAction* m_captureAct{};
   void watchPlayback(score::Document& doc);
   const score::Document* m_sessionDocument{};
