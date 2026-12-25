@@ -843,3 +843,66 @@ TEST_CASE("Zooming out after a fit never zooms in", "[integration][nodal][gui]")
     CHECK(nodal->zoom() == Approx(0.012));
   });
 }
+
+TEST_CASE("The menu of a slot recenters its nodes", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto a = dropEffect(*doc, itv, effect_key);
+    if(!a)
+      SKIP("avnd Counter not built");
+    auto b = dropEffect(*doc, itv, effect_key);
+    REQUIRE(b);
+    b->setPosition(a->position() + QPointF{3000., 0.});
+    auto nodal = nodalViewOf(*doc, *a);
+    REQUIRE(nodal);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(pr);
+    auto& gv = pr->view().view();
+
+    // The left end of the slot, where its buttons are, is out of sight
+    const QRectF all = nodal->sceneBoundingRect();
+    gv.centerOn(QPointF{all.center().x(), all.center().y()});
+    run_events_for(100);
+    const QRectF visible = visibleSlot(*doc, *nodal);
+    for(auto item : nodal->childItems())
+      if(auto buttons = dynamic_cast<score::ZoomItem*>(item))
+        REQUIRE(buttons->sceneBoundingRect().right() < visible.left());
+
+    std::optional<QPoint> background;
+    for(double x = visible.left() + 5.; x < visible.right() && !background; x += 10.)
+      for(double y = visible.top() + 5.; y < visible.bottom() && !background; y += 10.)
+        if(auto items = nodal->scene()->items(QPointF{x, y});
+           ossia::none_of(items, [](QGraphicsItem* item) {
+             return dynamic_cast<Process::NodeItem*>(item);
+           }))
+          background = gv.mapFromScene(QPointF{x, y});
+    REQUIRE(background);
+
+    bool found = false;
+    QTimer::singleShot(50, [&] {
+      auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if(!menu)
+        return;
+      for(auto act : menu->actions())
+        if(act->text() == Scenario::NodalIntervalView::tr("Recenter"))
+        {
+          found = true;
+          act->trigger();
+        }
+      menu->close();
+    });
+    QContextMenuEvent ev{
+        QContextMenuEvent::Mouse, *background, gv.viewport()->mapToGlobal(*background)};
+    QApplication::sendEvent(gv.viewport(), &ev);
+    run_events_for(100);
+    CHECK(found);
+    for(auto p : {a, b})
+      CHECK(visibleSlot(*doc, *nodal).contains(nodeOf(*nodal, *p)->sceneBoundingRect()));
+  });
+}

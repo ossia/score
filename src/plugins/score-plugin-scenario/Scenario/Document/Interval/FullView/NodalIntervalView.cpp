@@ -972,7 +972,7 @@ void NodalIntervalView::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         selected.push_back(p);
 
     menu.addSeparator();
-    if(m_itemsToShow == AllItems)
+    if(m_itemsToShow == AllItems || !shown.empty())
       connect(menu.addAction(tr("Recenter")), &QAction::triggered, this, [self] {
         if(self)
           self->recenter();
