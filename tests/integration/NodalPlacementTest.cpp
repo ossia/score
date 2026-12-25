@@ -46,6 +46,7 @@
 #include <QFileInfo>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QLineF>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -105,7 +106,52 @@ TEST_CASE("Automatic node positions never overlap", "[integration][nodal][gui]")
     REQUIRE(itv.processes.size() == 1);
     const auto& root = *itv.processes.begin();
 
-    SECTION("the cascade skips the spots that are taken")
+    SECTION("a new node lands close to the others, however wide they are")
+    {
+      std::vector<Process::ProcessModel*> nodes;
+      for(const QRectF r :
+          {QRectF{288., 168., 646., 261.}, QRectF{-62., 43., 200., 100.},
+           QRectF{382., -98., 500., 190.}, QRectF{-267., -178., 437., 175.}})
+      {
+        auto p = createProcess(*doc, itv, automationData(), r.topLeft());
+        REQUIRE(p);
+        p->setSize(r.size());
+        nodes.push_back(p);
+      }
+      for(int i = 0; i < 4; i++)
+      {
+        QRectF others;
+        for(const auto& p : itv.processes)
+          others |= nodeRect(p);
+        const auto pos = Scenario::newProcessPosition(itv);
+        const QRectF created{pos, QSizeF{200., 100.}};
+        CHECK(others.adjusted(-260., -160., 260., 160.).contains(created));
+        for(const auto& p : itv.processes)
+          CHECK(!created.intersects(nodeRect(p)));
+        auto p = createProcess(*doc, itv, automationData(), pos);
+        REQUIRE(p);
+        p->setSize(created.size());
+      }
+    }
+
+    SECTION("in the middle of a column of nodes, a new one lands beside it")
+    {
+      for(int i = -10; i < 10; i++)
+      {
+        auto p = createProcess(*doc, itv, automationData(), QPointF{0., i * 130.});
+        REQUIRE(p);
+        p->setSize({200., 100.});
+      }
+      const auto pos = Scenario::newProcessPositionAround(itv, QPointF{100., 0.});
+      CHECK(QLineF{pos + QPointF{100., 50.}, QPointF{100., 0.}}.length() < 400.);
+      // Not on the title of another node either, nor with its own under one
+      const auto drawn = [](QRectF r) { return r.adjusted(0., -20., 0., 0.); };
+      const QRectF created = drawn({pos, QSizeF{200., 100.}});
+      for(const auto& p : itv.processes)
+        CHECK(!created.intersects(drawn(nodeRect(p))));
+    }
+
+    SECTION("a position is not on a node")
     {
       const auto pos = Scenario::newProcessPosition(itv);
       CHECK(!QRectF(pos, Scenario::nodeFootprint(root)).intersects(nodeRect(root)));
@@ -781,7 +827,7 @@ TEST_CASE(
     REQUIRE(a != nullptr);
     // Over the middle of the view, whatever size the node turns out to have
     CHECK(nodeRect(*a).contains(center));
-    CHECK(QLineF{a->position(), center}.length() < 60.);
+    CHECK(QLineF{nodeRect(*a).center(), center}.length() < 60.);
 
     // Another one: still there, next to the first rather than on it
     doc->context().selectionStack.clear();

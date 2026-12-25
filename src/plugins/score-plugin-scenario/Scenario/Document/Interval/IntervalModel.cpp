@@ -3,6 +3,7 @@
 
 #include "IntervalModel.hpp"
 
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -38,6 +39,8 @@
 #include <wobjectimpl.h>
 
 #include <algorithm>
+#include <compare>
+#include <optional>
 #include <utility>
 #include <vector>
 W_OBJECT_IMPL(Scenario::IntervalModel)
@@ -1232,59 +1235,110 @@ QPointF freeProcessPositionNear(
     ys.push_back(r.top() - nodeVerticalMargin - size.height());
   }
 
-  struct Candidate
+  // Closest first; at equal distance, in the order above
+  struct Coordinate
   {
     double distance;
-    QPointF pos;
+    double value;
+    int index;
   };
-  std::vector<Candidate> candidates;
-  candidates.reserve(xs.size() * ys.size());
-  for(const double x : xs)
-    for(const double y : ys)
-      candidates.push_back(
-          {(x - desired.x()) * (x - desired.x()) + (y - desired.y()) * (y - desired.y()),
-           QPointF{x, y}});
-  std::ranges::stable_sort(candidates, {}, &Candidate::distance);
+  const auto byDistance = [](const std::vector<double>& values, double from) {
+    std::vector<Coordinate> res;
+    res.reserve(values.size());
+    for(const double v : values)
+      res.push_back({(v - from) * (v - from), v, int(res.size())});
+    std::ranges::stable_sort(res, {}, &Coordinate::distance);
+    return res;
+  };
+  const auto cols = byDistance(xs, desired.x());
+  const auto rows = byDistance(ys, desired.y());
 
-  for(const auto& [distance, pos] : candidates)
+  struct Best
   {
-    const QRectF rect{pos, size};
-    if(ossia::none_of(nodes, [&](const QRectF& r) { return rect.intersects(r); }))
-      return pos;
+    double distance;
+    int col, row;
+    auto operator<=>(const Best&) const noexcept = default;
+  };
+  std::optional<Best> best;
+  QPointF pos;
+  // What the nodes of a column cover, as ranges of the node's top
+  std::vector<std::pair<double, double>> covered;
+  covered.reserve(nodes.size());
+  for(const auto& col : cols)
+  {
+    if(best && col.distance > best->distance)
+      break;
+
+    covered.clear();
+    for(const QRectF& r : nodes)
+      if(col.value < r.right() && col.value + size.width() > r.left())
+        covered.emplace_back(r.top() - size.height(), r.bottom());
+    std::ranges::sort(covered);
+    // Without overlaps: a top is in one range at most
+    std::size_t last = 0;
+    for(std::size_t i = 1; i < covered.size(); i++)
+    {
+      if(covered[i].first < covered[last].second)
+        covered[last].second = std::max(covered[last].second, covered[i].second);
+      else
+        covered[++last] = covered[i];
+    }
+    if(!covered.empty())
+      covered.resize(last + 1);
+
+    for(const auto& row : rows)
+    {
+      const Best here{col.distance + row.distance, col.index, row.index};
+      if(best && here.distance > best->distance)
+        break;
+      const auto after = std::ranges::lower_bound(
+          covered, row.value, {}, &std::pair<double, double>::first);
+      if(after != covered.begin() && row.value < std::prev(after)->second)
+        continue;
+      if(!best || here < *best)
+      {
+        best = here;
+        pos = {col.value, row.value};
+      }
+    }
   }
+  if(best)
+    return pos;
   // Right of every node is always free: not reached
   return freeProcessPosition(model, desired, size, true, ignore);
 }
 
+//! For a node whose size is not known yet, as close to `center` as there is room
+static QPointF
+newProcessPositionNear(const IntervalModel& model, QPointF center) noexcept
+{
+  // As large as most nodes will be once they are laid out
+  constexpr QSizeF size{200., 100.};
+  // The title is drawn above the node: neither its own nor that of a node below
+  // may be covered
+  constexpr double title = Process::NodeItemGeometry::TitleHeight;
+  const QPointF desired{
+      center.x() - size.width() / 2., center.y() - size.height() / 2. - title};
+  return freeProcessPositionNear(
+             model, desired, {size.width(), size.height() + 2. * title}, nullptr)
+         + QPointF{0., title};
+}
+
 QPointF newProcessPosition(const IntervalModel& cst) noexcept
 {
-  // Cascade new nodes along the diagonal, jumping past the ones already there.
-  QPointF pos{40., 40.};
-
-  // Each step clears the node it hit for good - both coordinates end up past
-  // it and only ever grow - so one step per process is enough.
-  for(std::size_t i = 0, n = cst.processes.size(); i <= n; i++)
-  {
-    const auto* hit
-        = firstOverlappingProcess(cst, QRectF{pos, minimumNodeFootprint}, nullptr);
-    if(!hit)
-      break;
-
-    const auto sz = nodeFootprint(*hit);
-    const double dx = hit->position().x() + sz.width() + nodeHorizontalMargin - pos.x();
-    const double dy = hit->position().y() + sz.height() + nodeHorizontalMargin - pos.y();
-    const double d = std::max(dx, dy);
-    pos += QPointF{d, d};
-  }
-  return pos;
+  // In the middle of the nodes there are, or as close as there is room: a new
+  // one is never away from the others, which the view would leave out.
+  QRectF nodes;
+  for(const Process::ProcessModel& proc : cst.processes)
+    nodes |= QRectF{proc.position(), nodeFootprint(proc)};
+  if(nodes.isEmpty())
+    return {40., 40.};
+  return newProcessPositionNear(cst, nodes.center());
 }
 
 QPointF newProcessPositionAround(const IntervalModel& model, QPointF center) noexcept
 {
-  const QPointF desired{
-      center.x() - minimumNodeFootprint.width() / 2.,
-      center.y() - minimumNodeFootprint.height() / 2.};
-  return freeProcessPositionBelow(model, desired, minimumNodeFootprint, nullptr);
+  return newProcessPositionNear(model, center);
 }
 
 QPointF newProcessPositionAfter(
