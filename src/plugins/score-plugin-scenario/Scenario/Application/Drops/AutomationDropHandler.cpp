@@ -1,6 +1,7 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "AutomationDropHandler.hpp"
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Library/Snippet.hpp>
 #include <Scenario/Library/Snippets.hpp>
@@ -18,6 +19,7 @@
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPasteElements.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
@@ -31,6 +33,10 @@
 
 #include <QFileInfo>
 #include <QUrl>
+
+#include <span>
+#include <vector>
+
 namespace Scenario
 {
 
@@ -191,7 +197,23 @@ bool AutomationDropHandler::drop(
     if(addresses.empty())
       return false;
 
-    CreateCurvesFromAddresses({&cst}, addresses, ctx.commandStack);
+    Command::Macro m{
+        new Command::AddMultipleProcessesToMultipleIntervalsMacro, ctx};
+    const auto created = addCurvesFromAddresses(cst, addresses, m);
+    if(created.empty())
+      return true;
+    // Dropped in the node view: each as close to the drop as those before it
+    // allow. The next ones are not where they will be yet.
+    if(!p.isNull())
+    {
+      const std::vector<const Process::ProcessModel*> nodes(
+          created.begin(), created.end());
+      for(auto left = std::span{nodes}; !left.empty(); left = left.subspan(1))
+        m.setProperty<Process::ProcessModel::p_position>(
+            *left.front(),
+            freeProcessPositionNear(cst, p, nodeFootprint(*left.front()), left));
+    }
+    m.commit();
 
     return true;
   }
@@ -237,6 +259,15 @@ bool DropScoreInInterval::drop(
                     old_path, docobj["Cables"].GetArray()),
                 [&](ObjectPath& p) { return Dataflow::relocateToCopy(p, proc_id_map); },
                 document.cables));
+      }
+      if(!p.isNull())
+      {
+        std::vector<const Process::ProcessModel*> nodes;
+        nodes.reserve(pasted.size());
+        for(const auto& path : pasted)
+          if(const auto* proc = path.try_find<Process::ProcessModel>(doc))
+            nodes.push_back(proc);
+        placeNodesNear(m, interval, p, nodes);
       }
       if(!pasted.empty())
         m.submit(new Command::FollowPasted{std::move(pasted)});

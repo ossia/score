@@ -26,6 +26,7 @@
 
 #include <nano_signal_slot.hpp>
 
+#include <span>
 #include <verdigris>
 
 class DataStream;
@@ -365,6 +366,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 bool isBus(
     const Scenario::IntervalModel& model, const score::DocumentContext& ctx) noexcept;
 
+//! A node that has never been laid out has a null size in the model: this is
+//! the smallest thing Process::NodeItem can draw, title bar included.
+static const constexpr QSizeF minimumNodeFootprint{75., 42.};
+
 //! Footprint used when placing nodes in the nodal view for a process whose
 //! on-screen size is not known yet (never displayed, or folded).
 SCORE_PLUGIN_SCENARIO_EXPORT
@@ -400,6 +405,12 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
+
+//! The same for several nodes that are placed together
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF freeProcessPositionNear(
+    const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
+    std::span<const Process::ProcessModel* const> ignore) noexcept;
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPosition(const Scenario::IntervalModel& model) noexcept;

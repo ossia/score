@@ -839,6 +839,16 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process)
 endif()
 
+# What is dropped in the node view or on one of its cables lands in the closest
+# free place.
+if(TARGET score_plugin_fx)
+  score_add_test(test_integration_node_drop_position
+    SOURCES NodeDropPositionTest.cpp
+    GUI
+    PLUGINS score_plugin_fx score_plugin_automation score_plugin_scenario
+            score_plugin_library score_lib_process score_lib_device)
+endif()
+
 # The Connections panel lists cables and address bindings, follows edits,
 # selects and reveals on click, removes through undoable commands.
 if(TARGET score_plugin_media AND TARGET score_plugin_dataflow)

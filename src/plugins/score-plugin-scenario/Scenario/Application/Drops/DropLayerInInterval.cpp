@@ -6,6 +6,7 @@
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioEditor.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Process/ProcessMimeSerialization.hpp>
@@ -17,6 +18,8 @@
 
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/thread.hpp>
 
 #include <QApplication>
@@ -205,6 +208,41 @@ void DropLayerInInterval::perform(
   m.showRack(interval);
 }
 
+//! Drops the layer `json` describes, its nodes at `pos`. A drop elsewhere than
+//! in the node view has no position: they keep theirs.
+static void dropLayer(
+    const IntervalModel& interval, const score::DocumentContext& ctx,
+    Scenario::Command::Macro& m, const rapidjson::Document& json, QPointF pos)
+{
+  ossia::small_vector<Id<Process::ProcessModel>, 16> before;
+  before.reserve(interval.processes.size());
+  for(const Process::ProcessModel& proc : interval.processes)
+    before.push_back(proc.id());
+
+  DropLayerInInterval::perform(interval, ctx, m, json);
+  if(pos.isNull())
+    return;
+
+  ossia::small_vector<const Process::ProcessModel*, 4> added;
+  for(const Process::ProcessModel& proc : interval.processes)
+    if(!ossia::contains(before, proc.id()))
+      added.push_back(&proc);
+  placeNodesNear(m, interval, pos, added);
+}
+
+//! Where to paste the processes of `copy` for a drop at `pos`, which is their
+//! center: as close to it as the nodes of `interval` allow.
+static QPointF
+pasteCenter(rapidjson::Value& copy, const IntervalModel& interval, QPointF pos)
+{
+  const auto procs = copy["Processes"].GetArray();
+  if(pos.isNull() || procs.Empty())
+    return pos;
+  const QSizeF size = Command::copiedProcessesRect(procs).size();
+  const QPointF half{size.width() / 2., size.height() / 2.};
+  return freeProcessPositionNear(interval, pos - half, size) + half;
+}
+
 bool DropLayerInInterval::drop(
     const score::DocumentContext& ctx, const IntervalModel& interval, QPointF p,
     const QMimeData& mime)
@@ -216,12 +254,12 @@ bool DropLayerInInterval::drop(
     {
       CommandDispatcher<>{ctx.commandStack}.submit(
           new Command::PasteProcessesInInterval{
-              *copy, interval, pasteExpandMode(ctx), p});
+              *copy, interval, pasteExpandMode(ctx), pasteCenter(*copy, interval, p)});
       return true;
     }
 
     Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, ctx};
-    perform(interval, ctx, m, json);
+    dropLayer(interval, ctx, m, json, p);
     m.commit();
     return true;
   }
@@ -235,7 +273,7 @@ bool DropLayerInInterval::drop(
       if(QFile f{path}; QFileInfo{f}.suffix() == "layer" && f.open(QIODevice::ReadOnly))
       {
         ok = true;
-        perform(interval, ctx, m, readJson(f.readAll()));
+        dropLayer(interval, ctx, m, readJson(f.readAll()), p);
       }
     }
 

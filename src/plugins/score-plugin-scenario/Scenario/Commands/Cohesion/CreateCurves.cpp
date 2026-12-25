@@ -661,7 +661,7 @@ int CreateCurvesFromAddresses(
   return created.size();
 }
 
-std::vector<Process::ProcessModel*> CreateCurvesFromAddresses(
+std::vector<Process::ProcessModel*> addCurvesFromAddresses(
     const Scenario::IntervalModel& interval,
     const std::vector<Device::FullAddressSettings>& a, Scenario::Command::Macro& m)
 {
@@ -671,12 +671,17 @@ std::vector<Process::ProcessModel*> CreateCurvesFromAddresses(
   CategorizedAddresses addresses{a};
   const auto N = addresses.automCount();
 
-  int count = CreateCurvesFromAddresses(interval, *scenar, addresses, N, m, created);
-  if(count > 0)
-  {
-    m.commit();
-  }
+  CreateCurvesFromAddresses(interval, *scenar, addresses, N, m, created);
+  return created;
+}
 
+std::vector<Process::ProcessModel*> CreateCurvesFromAddresses(
+    const Scenario::IntervalModel& interval,
+    const std::vector<Device::FullAddressSettings>& a, Scenario::Command::Macro& m)
+{
+  auto created = addCurvesFromAddresses(interval, a, m);
+  if(!created.empty())
+    m.commit();
   return created;
 }
 
