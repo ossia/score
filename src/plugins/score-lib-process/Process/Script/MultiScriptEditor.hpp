@@ -3,6 +3,7 @@
 #include <score/command/PropertyCommand.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/AppliedOnSave.hpp>
 
 #include <QCloseEvent>
 #include <QDialog>
@@ -16,7 +17,9 @@ class QTabWidget;
 namespace Process
 {
 class ProcessModel;
-class SCORE_LIB_PROCESS_EXPORT MultiScriptDialog : public QDialog
+class SCORE_LIB_PROCESS_EXPORT MultiScriptDialog
+    : public QDialog
+    , public score::AppliedOnSave
 {
 public:
   MultiScriptDialog(const score::DocumentContext& ctx, QWidget* parent);
@@ -30,8 +33,19 @@ public:
   void clearError();
   void openInExternalEditor(const QString& editorPath);
 
+  //! Compiles what was typed since the last time. When that fails, the text
+  //! stays in the editor, whose log says that the score does not have it.
+  void applyBeforeSave(const score::Document& saved) override;
+
 protected:
   virtual void on_accepted() = 0;
+
+  //! The score does not have the text typed here, which on_accepted() gives it
+  virtual bool hasUncompiledText() const { return false; }
+  //! Whether the text is another one than after setText(), which the process
+  //! calls with what it took. Neither the script nor isModified() tell: an
+  //! editor changes the line endings, and its formatting counts as an edit.
+  bool wasEdited() const noexcept;
 
   void hideEvent(QHideEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
@@ -42,6 +56,7 @@ protected:
   struct EditorTab
   {
     QTextEdit* textedit{};
+    QString given; //!< Its text after the last setText()
   };
   std::vector<EditorTab> m_editors;
   QPlainTextEdit* m_error{};
@@ -102,6 +117,12 @@ public:
   }
 
 protected:
+  bool hasUncompiledText() const override
+  {
+    return !m_processGone && this->wasEdited()
+           && this->text() != (m_process.*Property_T::get)();
+  }
+
   const Process_T& m_process;
   bool m_processGone{};
 

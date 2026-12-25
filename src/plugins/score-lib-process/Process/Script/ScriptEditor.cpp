@@ -9,6 +9,8 @@
 #include <score/widgets/MessageBox.hpp>
 #include <score/widgets/SetIcons.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QCodeEditor>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
@@ -204,11 +206,33 @@ void ScriptDialog::setText(const QString& str)
   {
     m_textedit->setPlainText(str);
   }
+  m_given = text();
 }
 
 void ScriptDialog::setError(int line, const QString& str)
 {
   m_error->setPlainText(str);
+}
+
+static QString notCompiledMessage()
+{
+  return QCoreApplication::translate(
+      "ScriptEditor",
+      "This text is not in the score, which keeps the last script that compiled.");
+}
+
+bool ScriptDialog::wasEdited() const noexcept
+{
+  return text() != m_given;
+}
+
+void ScriptDialog::applyBeforeSave(const score::Document& saved)
+{
+  if(&saved != &m_context.document || !hasUncompiledText())
+    return;
+  on_accepted();
+  if(hasUncompiledText())
+    m_error->appendPlainText(notCompiledMessage());
 }
 
 void ScriptDialog::openInExternalEditor(const QString& editorPath)
@@ -339,7 +363,7 @@ void MultiScriptDialog::addTab(
   textedit->setText(text);
 
   m_tabs->addTab(textedit, name);
-  m_editors.push_back({textedit});
+  m_editors.push_back({textedit, textedit->document()->toPlainText()});
   if(m_compileFilter)
     textedit->installEventFilter(m_compileFilter);
 }
@@ -370,11 +394,12 @@ void MultiScriptDialog::setText(int idx, const QString& str)
   SCORE_ASSERT(idx >= 0);
   SCORE_ASSERT(std::size_t(idx) < m_editors.size());
 
-  auto textEdit = m_editors[idx].textedit;
+  auto& [textEdit, given] = m_editors[idx];
   if(str != textEdit->document()->toPlainText())
   {
     textEdit->setPlainText(str);
   }
+  given = textEdit->document()->toPlainText();
 }
 
 void MultiScriptDialog::setError(const QString& str)
@@ -385,6 +410,22 @@ void MultiScriptDialog::setError(const QString& str)
 void MultiScriptDialog::clearError()
 {
   m_error->clear();
+}
+
+bool MultiScriptDialog::wasEdited() const noexcept
+{
+  return ossia::any_of(m_editors, [](const EditorTab& tab) {
+    return tab.textedit->document()->toPlainText() != tab.given;
+  });
+}
+
+void MultiScriptDialog::applyBeforeSave(const score::Document& saved)
+{
+  if(&saved != &m_context.document || !hasUncompiledText())
+    return;
+  on_accepted();
+  if(hasUncompiledText())
+    m_error->appendPlainText(notCompiledMessage());
 }
 
 void MultiScriptDialog::openInExternalEditor(const QString& editorPath)

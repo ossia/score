@@ -6,6 +6,7 @@
 
 #include <score/actions/Menu.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateFactory.hpp>
+#include <score/widgets/AppliedOnSave.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <core/application/ApplicationInterface.hpp>
@@ -15,6 +16,7 @@
 #include <core/view/QRecentFilesMenu.h>
 #include <core/view/Window.hpp>
 
+#include <QApplication>
 #include <QDesktopServices>
 #include <QUrl>
 
@@ -55,7 +57,10 @@ void CoreApplicationPlugin::load()
 void CoreApplicationPlugin::save()
 {
   if(auto doc = m_presenter.m_docManager.currentDocument())
+  {
+    AppliedOnSave::applyFrom(QApplication::focusWidget(), *doc);
     m_presenter.m_docManager.saveDocument(*doc);
+  }
 }
 
 void CoreApplicationPlugin::saveAs()

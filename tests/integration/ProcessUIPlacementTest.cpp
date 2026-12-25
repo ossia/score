@@ -58,6 +58,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextCursor>
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolBar>
@@ -646,6 +647,288 @@ TEST_CASE(
     CHECK(!play->isChecked());
     spin();
     QObject::disconnect(counter);
+  });
+}
+
+TEST_CASE(
+    "Saving from a script editor compiles what was typed",
+    "[integration][ui][placement][shortcuts][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    DefaultsGuard guard;
+    setDefault(UIPlacementSettings::scriptEditorPreviewKey, "None");
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto& window = mainView(ctx);
+    window.resize(1200, 750);
+    window.show();
+
+    auto* save = ctx.actions.get().at(StringKey<score::Action>{"Save"}).action();
+
+    for(const char* name : {"Window", "Central", "Side panel"})
+    {
+      INFO(name);
+      setDefault(UIPlacementSettings::scriptEditorKey, name);
+      auto* doc = score::test::new_document(ctx);
+      const auto path = dir.filePath(QStringLiteral("%1.score").arg(name));
+      REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+      auto& js = static_cast<JS::ProcessModel&>(addJs(*doc));
+      Process::setupScriptUI(js, doc->context(), true);
+      spin();
+      REQUIRE(js.scriptUI != nullptr);
+      auto& editor = *js.scriptUI;
+      auto* tabs = editor.findChild<QTabWidget*>();
+      REQUIRE(tabs != nullptr);
+      auto* code = qobject_cast<QTextEdit*>(tabs->currentWidget());
+      REQUIRE(code != nullptr);
+      const QPlainTextEdit* log{};
+      for(auto* w : editor.findChildren<QPlainTextEdit*>())
+        if(w->isReadOnly())
+          log = w;
+      REQUIRE(log != nullptr);
+
+      const auto type = [&](const QString& text) {
+        code->selectAll();
+        code->insertPlainText(text);
+      };
+      const auto saveFromTheCode = [&] {
+        editor.window()->activateWindow();
+        code->setFocus();
+        REQUIRE(score::test::wait_until([&] { return code->hasFocus(); }));
+        if(editor.isWindow())
+        {
+          const auto own = editor.findChildren<QShortcut*>(
+              QString{}, Qt::FindDirectChildrenOnly);
+          REQUIRE(own.size() == 1);
+          Q_EMIT own.front()->activated();
+        }
+        else
+        {
+          save->trigger();
+        }
+        CHECK(doc->commandStack().isAtSavedIndex());
+      };
+      const auto saved = [&] {
+        QFile f{path};
+        REQUIRE(f.open(QIODevice::ReadOnly));
+        return f.readAll();
+      };
+      auto& stack = doc->commandStack();
+
+      // Compiled, as one command, then saved
+      const auto first = QString{execScript} + QStringLiteral("\n// typed first");
+      type(first);
+      const auto commands = stack.size();
+      saveFromTheCode();
+      CHECK(js.program().execution == first);
+      CHECK(stack.size() == commands + 1);
+      CHECK(saved().contains("typed first"));
+
+      // Nothing new
+      saveFromTheCode();
+      CHECK(stack.size() == commands + 1);
+      CHECK(log->toPlainText().isEmpty());
+
+      // Undone and redone in the editor, after it was compiled
+      code->undo();
+      REQUIRE(!code->toPlainText().contains("typed first"));
+      saveFromTheCode();
+      CHECK(js.program().execution == code->toPlainText());
+      CHECK(!saved().contains("typed first"));
+      code->redo();
+      saveFromTheCode();
+      CHECK(js.program().execution == first);
+      CHECK(saved().contains("typed first"));
+
+      // Does not compile: the score is saved with the script before, the text
+      // stays here
+      const auto compiled = stack.size();
+      js.metadata().setLabel("changed elsewhere");
+      const auto broken = QStringLiteral("import Score\nScript { // typed broken");
+      type(broken);
+      saveFromTheCode();
+      CHECK(js.program().execution == first);
+      CHECK(stack.size() == compiled);
+      CHECK(saved().contains("changed elsewhere"));
+      CHECK(saved().contains("typed first"));
+      CHECK(!saved().contains("typed broken"));
+      CHECK(code->toPlainText() == broken);
+      CHECK(log->toPlainText().contains("not in the score"));
+
+      // Repaired
+      type(first + QStringLiteral(" and repaired"));
+      saveFromTheCode();
+      CHECK(saved().contains("and repaired"));
+      CHECK(log->toPlainText().isEmpty());
+
+      // Line endings that the editor changes are not an edit
+      const auto windows = QString{execScript}.replace(
+          QLatin1Char('\n'), QStringLiteral("\r\n"));
+      REQUIRE(js.setProgram(JS::QmlSource{windows, {}}).valid);
+      js.programChanged();
+      spin();
+      const auto before = stack.size();
+      saveFromTheCode();
+      CHECK(stack.size() == before);
+      CHECK(js.program().execution == windows);
+
+      Process::setupScriptUI(js, doc->context(), false);
+      spin();
+    }
+
+    window.hide();
+    spin();
+  });
+}
+
+TEST_CASE(
+    "Saving from an editor of one script compiles what was typed",
+    "[integration][ui][placement][shortcuts][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    // A compute shader
+    const auto* factory = ctx.interfaces<Process::ProcessFactoryList>().get(
+        UuidKey<Process::ProcessModel>::fromString(
+            QStringLiteral("a5bbffe0-93d2-4e70-995c-cf46c2c43520")));
+    if(!factory)
+      SKIP("built without the graphics plug-in");
+
+    DefaultsGuard guard;
+    setDefault(UIPlacementSettings::scriptEditorKey, "Side panel");
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto& window = mainView(ctx);
+    window.resize(1200, 750);
+    window.show();
+    auto* save = ctx.actions.get().at(StringKey<score::Action>{"Save"}).action();
+
+    auto* doc = score::test::new_document(ctx);
+    const auto path = dir.filePath("shader.score");
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+    auto& itv = baseInterval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::AddOnlyProcessToInterval>(
+            itv, factory->concreteKey(), factory->customConstructionData(), QPointF{});
+    Process::ProcessModel* shader{};
+    for(auto& p : itv.processes)
+      if(p.concreteKey() == factory->concreteKey())
+        shader = &p;
+    REQUIRE(shader != nullptr);
+    auto& proc = *shader;
+    Process::setupScriptUI(proc, doc->context(), true);
+    spin();
+    auto* editor = dynamic_cast<Process::ScriptDialog*>(proc.scriptUI);
+    REQUIRE(editor != nullptr);
+    auto* code = editor->findChild<QTextEdit*>();
+    REQUIRE(code != nullptr);
+
+    const auto saveFromTheCode = [&] {
+      window.activateWindow();
+      code->setFocus();
+      REQUIRE(score::test::wait_until([&] { return code->hasFocus(); }));
+      save->trigger();
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::ReadOnly));
+      return f.readAll();
+    };
+
+    code->moveCursor(QTextCursor::End);
+    code->insertPlainText("\n// typed first");
+    CHECK(saveFromTheCode().contains("typed first"));
+    const auto commands = doc->commandStack().size();
+    saveFromTheCode();
+    CHECK(doc->commandStack().size() == commands);
+
+    code->undo();
+    REQUIRE(!code->toPlainText().contains("typed first"));
+    CHECK(!saveFromTheCode().contains("typed first"));
+
+    proc.metadata().setLabel("changed elsewhere");
+    code->selectAll();
+    code->insertPlainText("typed broken");
+    const auto saved = saveFromTheCode();
+    CHECK(saved.contains("changed elsewhere"));
+    CHECK(!saved.contains("typed broken"));
+    CHECK(code->toPlainText() == "typed broken");
+
+    Process::setupScriptUI(proc, doc->context(), false);
+    window.hide();
+    spin();
+  });
+}
+
+TEST_CASE(
+    "Saving compiles neither a script left as it was nor one of another document",
+    "[integration][ui][placement][shortcuts][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    DefaultsGuard guard;
+    setDefault(UIPlacementSettings::scriptEditorKey, "Side panel");
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto& window = mainView(ctx);
+    window.resize(1200, 750);
+    window.show();
+    auto* save = ctx.actions.get().at(StringKey<score::Action>{"Save"}).action();
+    const auto read = [&](const QString& name) {
+      QFile f{dir.filePath(name)};
+      REQUIRE(f.open(QIODevice::ReadOnly));
+      return f.readAll();
+    };
+
+    auto* edited = score::test::new_document(ctx);
+    REQUIRE(ctx.docManager.saveDocumentAs(*edited, dir.filePath("edited.score")));
+    auto& js = static_cast<JS::ProcessModel&>(addJs(*edited));
+    // Line endings that the editor changes as it opens
+    const auto before = QString{execScript}.replace(
+        QLatin1Char('\n'), QStringLiteral("\r\n"));
+    REQUIRE(js.setProgram(JS::QmlSource{before, {}}).valid);
+    Process::setupScriptUI(js, edited->context(), true);
+    spin();
+    REQUIRE(js.scriptUI != nullptr);
+    auto* tabs = js.scriptUI->findChild<QTabWidget*>();
+    REQUIRE(tabs != nullptr);
+    auto* code = qobject_cast<QTextEdit*>(tabs->currentWidget());
+    REQUIRE(code != nullptr);
+
+    const auto saveFromTheCode = [&] {
+      window.activateWindow();
+      mainView(ctx).showRightPanel(js.scriptUI);
+      code->setFocus();
+      REQUIRE(score::test::wait_until([&] { return code->hasFocus(); }));
+      save->trigger();
+    };
+    const auto commands = edited->commandStack().size();
+
+    // Nothing was typed
+    saveFromTheCode();
+    CHECK(js.program().execution == before);
+    CHECK(edited->commandStack().size() == commands);
+
+    auto* other = score::test::new_document(ctx);
+    REQUIRE(ctx.docManager.saveDocumentAs(*other, dir.filePath("other.score")));
+    REQUIRE(ctx.docManager.currentDocument() == other);
+    baseInterval(*other).metadata().setLabel("changed in the other");
+
+    const auto typed = QString{execScript} + QStringLiteral("\n// typed first");
+    code->selectAll();
+    code->insertPlainText(typed);
+    saveFromTheCode();
+    CHECK(read("other.score").contains("changed in the other"));
+    CHECK(!read("edited.score").contains("typed first"));
+    CHECK(js.program().execution == before);
+    CHECK(edited->commandStack().size() == commands);
+    CHECK(code->toPlainText() == typed);
+
+    ctx.docManager.setCurrentDocument(ctx, edited);
+    spin();
+    saveFromTheCode();
+    CHECK(js.program().execution == typed);
+    CHECK(read("edited.score").contains("typed first"));
+
+    Process::setupScriptUI(js, edited->context(), false);
+    window.hide();
+    spin();
   });
 }
 

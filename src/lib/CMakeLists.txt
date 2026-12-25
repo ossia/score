@@ -352,6 +352,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/widgets/QGraphicsXYZSpinbox.hpp"
 
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/AddRemoveList.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/AppliedOnSave.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/ArrowButton.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/BackgroundRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/ClearLayout.hpp"
@@ -570,6 +571,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/widgets/QGraphicsXYZSpinbox.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/AddRemoveList.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/AppliedOnSave.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/ArrowButton.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/ClearLayout.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/CollapsibleSection.cpp"
