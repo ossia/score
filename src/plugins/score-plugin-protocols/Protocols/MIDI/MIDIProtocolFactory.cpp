@@ -76,7 +76,7 @@ class DefaultMidiInEnumerator : public Device::DeviceEnumerator
   {
     Device::DeviceSettings set;
     set.name = "MIDI In";
-    set.protocol = MIDIOutputProtocolFactory::static_concreteKey();
+    set.protocol = MIDIInputProtocolFactory::static_concreteKey();
 
     MIDISpecificSettings specif;
     specif.io = MIDISpecificSettings::IO::In;
