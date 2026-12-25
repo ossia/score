@@ -645,11 +645,13 @@ void ApplicationStyle::drawPrimitive(
       return;
     }
     case PE_Frame:
-      // The frame of a combo box's list is the edge PE_PanelMenu drew
+      // A combo box's list, on a menu's surface: around its rows as well
       if(widget && widget->inherits("QComboBoxPrivateContainer"))
       {
+        const auto s = surfaces(option->palette);
         painter->save();
-        painter->setPen(QPen{surfaces(option->palette).popupEdge, 0});
+        painter->setBrush(s.popup);
+        painter->setPen(QPen{s.popupEdge, 0});
         painter->drawRect(option->rect.adjusted(0, 0, -1, -1));
         painter->restore();
         return;
@@ -936,6 +938,12 @@ int ApplicationStyle::styleHint(
 void ApplicationStyle::polish(QWidget* widget)
 {
   QProxyStyle::polish(widget);
+  // The list of any combo box, whatever draws its rows: on the surface that its
+  // container draws, not on a second one
+  if(auto view = qobject_cast<QAbstractItemView*>(widget);
+     view && view->parentWidget()
+     && view->parentWidget()->inherits("QComboBoxPrivateContainer"))
+    view->viewport()->setAutoFillBackground(false);
   // Only Qt's own delegate: a combo box may bring one that draws its rows
   if(auto cb = qobject_cast<QComboBox*>(widget);
      cb && cb->itemDelegate()
@@ -1208,11 +1216,10 @@ int ApplicationStyle::layoutComboList(const QComboBox& cb, int minWidth) const
         (room.height() - frameH - pixelMetric(PM_ScrollBarExtent, nullptr, lv)) / rowH, 1,
         longest);
   int cols = std::min((n + fit - 1) / fit, maxCols);
-  // A list in columns as wide as its field: its columns share the width,
-  // as many as its length takes whatever the font, so that a list keeps its
-  // shape from one skin to the next
-  if(cols > 1)
-    colW = std::max(colW, (minWidth - frameW) / cols);
+  // A list as wide as its field: its columns share the width, as many as its
+  // length takes whatever the font, so that a list keeps its shape from one
+  // skin to the next
+  colW = std::max(colW, (minWidth - frameW) / cols);
   // As even as can be: the last column not much shorter than the others
   const int rows = std::min(fit, (n + cols - 1) / cols);
 
