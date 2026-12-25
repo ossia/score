@@ -992,7 +992,8 @@ TEST_CASE(
           collect->received == Got{{first, 0}, {first + 1.f, 240}, {first + 2.f, 480}});
 
       // Changed while it plays: from the next buffer, 10 ms further. [512,
-      // 1024) reads [20.67, 31.33) ms: rows 5 and 6 at 208 and 448
+      // 1024) reads [20.67, 31.33) ms: row 4, in force there, on the first
+      // sample, then rows 5 and 6 at 208 and 448
       if(offsetMs == 0)
       {
         ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
@@ -1006,7 +1007,7 @@ TEST_CASE(
             ossia::time_value{1024 * flicksPerSample}, ossia::time_value{0},
             ossia::time_value{0}, 1., ossia::time_signature{4, 4}, 120.});
         tick(512, 512. / 48000.);
-        CHECK(collect->received == Got{{5.f, 208}, {6.f, 448}});
+        CHECK(collect->received == Got{{4.f, 0}, {5.f, 208}, {6.f, 448}});
       }
 
       graph.disconnect(edge);
@@ -1053,8 +1054,10 @@ TEST_CASE(
     const Case cases[]{
         // Between two rows: the row there, on the first sample
         {ossia::time_value{5004 * hourFlicks + hourFlicks / 2}, Got{{5004.f, 0}}},
-        // 10 ms before a row: that row, 480 samples in
-        {ossia::time_value{5005 * hourFlicks - 7'056'000}, Got{{5005.f, 480}}}};
+        // 10 ms before a row: the row before, on the first sample, then that
+        // row, 480 samples in
+        {ossia::time_value{5005 * hourFlicks - 7'056'000},
+         Got{{5004.f, 0}, {5005.f, 480}}}};
 
     for(const auto& c : cases)
     for(const auto timing : {Timing::Internal, Timing::FollowsParent})

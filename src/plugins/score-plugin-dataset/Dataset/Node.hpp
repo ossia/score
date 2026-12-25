@@ -136,6 +136,10 @@ public:
   int64_t misses() const noexcept { return m_misses; }
   //! How many times the rows were looked up instead of followed.
   int64_t searches() const noexcept { return m_searches; }
+  //! How many times the date a row is due was computed.
+  int64_t lookups() const noexcept { return m_lookups; }
+  //! How many cells were looked at back from a missing one.
+  int64_t scanned() const noexcept;
   //! The repetition of the loop that played last, from 0; 0 when not
   //! looping. On the thread that runs the node.
   int64_t repetition() const noexcept { return m_repetition; }
@@ -280,6 +284,7 @@ private:
   double m_lastTo{-1.};
   int64_t m_cursor{};
   int64_t m_searches{};
+  int64_t m_lookups{};
   int64_t m_misses{};
   double m_scrubTarget{};
   int64_t m_groupFirst{-1};
@@ -294,6 +299,8 @@ private:
   int64_t m_frameHi{};
   //! Data time where the request ends
   double m_end{};
+  //! Data time where the jump of the part lands
+  double m_jumpFrom{};
   //! The controls not applied yet: received for [m_controlsFrom,
   //! m_controlsTo) of the buffer
   int64_t m_controlsFrom{std::numeric_limits<int64_t>::min()};
@@ -301,6 +308,9 @@ private:
   bool m_started{};
   bool m_cursorValid{};
   bool m_scrubPending{};
+  //! Jumped forward: the state where it lands is sent at the start of the
+  //! part, unless a row is due in its first bucket
+  bool m_jumpPending{};
   //! The row playing was not loaded when its turn came: sent once it is, no
   //! other one having played
   bool m_late{};

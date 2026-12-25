@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ranges>
 #include <utility>
 
 namespace Dataset
@@ -73,6 +74,41 @@ RawTime rawTimeFormat(const Recipe& r, std::span<const int64_t> times) noexcept
 using namespace Playback;
 namespace
 {
+//! The first row of [first, last + 1) due at or after @p at, from @p guess:
+//! the rows are due in their order, so in O(log) of the distance to the guess.
+template <typename Due>
+int64_t firstDueFrom(int64_t guess, int64_t first, int64_t last, int64_t at, Due due) noexcept
+{
+  const auto notYet = [&](int64_t row) { return due(row) < at; };
+  const auto search = [&](int64_t lo, int64_t hi) {
+    return *std::ranges::partition_point(std::views::iota(lo, hi), notYet);
+  };
+  guess = std::clamp(guess, first, last + 1);
+  if(guess > first && !notYet(guess - 1))
+  {
+    // Earlier: due(b) >= at, the answer is in (b - step, b]
+    int64_t b = guess - 1, step = 1;
+    while(b - step >= first && !notYet(b - step))
+    {
+      b -= step;
+      step *= 2;
+    }
+    return search(std::max(first, b - step + 1), b);
+  }
+  if(guess <= last && notYet(guess))
+  {
+    // Later: due(b) < at, the answer is in (b, b + step]
+    int64_t b = guess, step = 1;
+    while(b + step <= last && notYet(b + step))
+    {
+      b += step;
+      step *= 2;
+    }
+    return search(b + 1, std::min(b + step, last + 1));
+  }
+  return guess;
+}
+
 bool allNaN(std::span<const float> v) noexcept
 {
   for(float f : v)
@@ -432,6 +468,8 @@ void dataset_node::runSegment(
   const bool jump = transport_jump || scrubbed || wrapped;
   if(jump)
     m_groupFirst = m_groupLast = -1;
+  m_jumpPending = jump && t.forward() && flicks_per_ns > 0.;
+  m_jumpFrom = from;
   if(jump || t.backward())
     m_late = false;
 
@@ -531,7 +569,10 @@ void dataset_node::runSegment(
   }
   flushAll();
 
-  if(rows == 0)
+  // Jumped and no row played: the state there
+  if(std::exchange(m_jumpPending, false))
+    emitAt(from, frameLo, false);
+  else if(rows == 0)
   {
     if(jump || t.backward())
       emitAt(from, frameLo, false);
@@ -660,6 +701,9 @@ int64_t dataset_node::playRows(
     // The rows due in the bucket of this one: the last of them, found in
     // O(log) of their count. The times are sorted, so the buckets too.
     const int64_t bucket = bucketOf(frameAt(t, ratio, f0));
+    // Jumped: the state where it lands first, unless this row replaces it
+    if(std::exchange(m_jumpPending, false) && bucket != bucketOf(m_frameLo))
+      emitAt(m_jumpFrom, m_frameLo, false);
     const auto same = [&](int64_t row) {
       const int64_t f = due(row);
       return in(f) && bucketOf(frameAt(t, ratio, f)) == bucket;
@@ -696,17 +740,16 @@ int64_t dataset_node::playDue(
 {
   const Rows& table = m_rows;
   const auto due = [&](int64_t row) {
+    m_lookups++;
     return m_clock.dueFlick(rowTime(table, m_span, row));
   };
   int64_t r = m_cursor;
   if(search || !m_cursorValid)
   {
     // Found in double, settled on the exact due dates
-    r = lowerBound(table, m_span, m_clock.dataAt(from));
-    while(r > m_span.first && due(r - 1) >= from)
-      r--;
-    while(r <= m_span.last && due(r) < from)
-      r++;
+    r = firstDueFrom(
+        lowerBound(table, m_span, m_clock.dataAt(from)), m_span.first, m_span.last, from,
+        due);
     m_searches++;
   }
   const int64_t n = playRows(t, ratio, r, to, false, due);
@@ -723,16 +766,13 @@ int64_t dataset_node::playSegment(
   // apart in flicks, as Internal does, not in data time.
   const double offset = m_offset;
   const auto due = [&](int64_t row) {
+    m_lookups++;
     return std::llround((double(rowTime(table, m_span, row)) - offset) * flicksPerNs);
   };
   int64_t r = m_cursor;
   if(search || from != m_lastTo)
   {
-    r = lowerBound(table, m_span, from);
-    while(r > m_span.first && due(r - 1) >= prev)
-      r--;
-    while(r <= m_span.last && due(r) < prev)
-      r++;
+    r = firstDueFrom(lowerBound(table, m_span, from), m_span.first, m_span.last, prev, due);
     m_searches++;
   }
   const int64_t n = playRows(t, ratio, r, date, inclusive, due);
@@ -909,6 +949,15 @@ void dataset_node::writeVector(Out& o, int64_t frame) noexcept
       break;
     }
   }
+}
+
+int64_t dataset_node::scanned() const noexcept
+{
+  int64_t n = 0;
+  for(const auto& o : m_outs)
+    for(const auto& lb : o.lookback)
+      n += lb.scanned;
+  return n;
 }
 
 void dataset_node::flushAll() noexcept

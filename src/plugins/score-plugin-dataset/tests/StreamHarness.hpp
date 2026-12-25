@@ -114,18 +114,29 @@ streamNode(std::shared_ptr<StreamWindow> w)
 using RowOf = int64_t (*)(const ossia::value& a, const ossia::value& b);
 
 //! The rows a tick wrote: each must be the row whose time is its sample, with
-//! both columns. Returns how many, -1 on a mismatch.
-inline int64_t checkTick(dataset_node& n, int64_t tickStart, RowOf rowOf)
+//! both columns; on the first tick of a jump, @p jump, the row in force at
+//! its first sample may come first, on that sample, and is not counted.
+//! Returns how many, -1 on a mismatch.
+inline int64_t checkTick(dataset_node& n, int64_t tickStart, RowOf rowOf, bool jump = false)
 {
   const auto& a = Fixture::out(n, 0);
   const auto& b = Fixture::out(n, 1);
   if(a.size() != b.size())
     return -1;
+  int64_t inForce = 0;
   for(std::size_t i = 0; i < a.size(); i++)
   {
     if(a[i].timestamp != b[i].timestamp)
       return -1;
     const int64_t r = rowOf(a[i].value, b[i].value);
+    if(jump && i == 0 && a[i].timestamp == 0 && r >= 0 && r == tickStart / samplesPerRow
+       && r * samplesPerRow != tickStart)
+    {
+      if(b[i].value.get_type() != ossia::val_type::INT)
+        return -1;
+      inForce = 1;
+      continue;
+    }
     if(r < 0 || r * samplesPerRow != tickStart + a[i].timestamp)
     {
       UNSCOPED_INFO(
@@ -136,7 +147,7 @@ inline int64_t checkTick(dataset_node& n, int64_t tickStart, RowOf rowOf)
     if(b[i].value.get_type() != ossia::val_type::INT)
       return -1;
   }
-  return int64_t(a.size());
+  return int64_t(a.size()) - inForce;
 }
 
 //! The rows of a tick from @p s, as they are in the data.
@@ -214,7 +225,7 @@ playThrough(std::shared_ptr<StreamWindow> w, const char* what, int64_t rows, Row
     Fixture::clear(*n);
     // The first tick of the jump starts elsewhere than the last one ended
     f.run(*n, Fixture::tick(s, s + bufferSize));
-    const auto played = checkTick(*n, s, rowOf);
+    const auto played = checkTick(*n, s, rowOf, ticks == 0);
     REQUIRE(played >= 0);
     // Rows not loaded are skipped; those played are at their sample
     recovered = played == expectedRows(s);
