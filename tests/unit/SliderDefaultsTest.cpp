@@ -21,6 +21,7 @@
 
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
+#include <QLocale>
 #include <QSpinBox>
 
 #include <catch2/catch_all.hpp>
@@ -264,6 +265,13 @@ TEST_CASE("a value typed in an inspector slider is one gesture")
     dbl.setRange(0., 100., 50.);
     dbl.setValue(0.4);
     typeInSlider<QDoubleSpinBox>(dbl, "75", 40., 75.);
+
+    score::ValueDoubleSlider precise{nullptr};
+    precise.resize(200, 20);
+    precise.setRange(0., 1., 0.5);
+    precise.setValue(0.123);
+    typeInSlider<QDoubleSpinBox>(
+        precise, QLocale{}.toString(0.457, 'f', 3), 0.123, 0.457);
 
     MappedIntSlider integer{nullptr};
     integer.resize(200, 20);
