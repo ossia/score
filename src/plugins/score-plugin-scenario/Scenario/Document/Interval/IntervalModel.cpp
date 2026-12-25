@@ -924,6 +924,8 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
 
 void IntervalModel::on_removingProcess(const Process::ProcessModel& p)
 {
+  QObject::disconnect(&metadata(), nullptr, &p.metadata(), nullptr);
+
   const auto& pid = p.id();
   // Whatever its flags: a time-independent process can be shown in a temporal
   // slot too, and that slot must not outlive it.
