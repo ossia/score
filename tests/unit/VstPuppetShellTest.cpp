@@ -9,12 +9,13 @@
 #include <Vst/vst-compat.hpp>
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QJsonObject>
+#include <QProcessEnvironment>
+#include <QTimer>
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <functional>
 #include <vector>
 
 namespace
@@ -30,39 +31,38 @@ QCoreApplication& app()
   return *app;
 }
 
-bool spinUntil(const std::function<bool()>& pred, int timeout_ms = 30000)
-{
-  QElapsedTimer timer;
-  timer.start();
-  while(!pred())
-  {
-    if(timer.elapsed() > timeout_ms)
-      return false;
-    app().processEvents(QEventLoop::AllEvents, 20);
-  }
-  return true;
-}
-
 struct Scan
 {
   std::vector<QJsonObject> replies;
   std::vector<QString> reasons;
   bool done{};
 
-  explicit Scan(const QString& plugin)
+  explicit Scan(const QString& plugin, int load_ms = 0)
   {
     app();
     Media::PluginScanner scanner{"vst-puppet-shell-test"};
     scanner.setPuppet(QStringLiteral(SCORE_VST_PUPPET));
+    scanner.setEnvironmentProvider([load_ms] {
+      auto env = QProcessEnvironment::systemEnvironment();
+      env.insert("SCORE_TEST_VST_LOAD_MS", QString::number(load_ms));
+      return env;
+    });
     QObject::connect(
         &scanner, &Media::PluginScanner::scanned, &app(),
         [this](const QString&, const QJsonObject& obj) { replies.push_back(obj); });
     QObject::connect(
         &scanner, &Media::PluginScanner::scanFailed, &app(),
         [this](const QString&, const QString& reason) { reasons.push_back(reason); });
-    QObject::connect(&scanner, &Media::PluginScanner::done, &app(), [this] { done = true; });
+    QEventLoop loop;
+    QObject::connect(&scanner, &Media::PluginScanner::done, &loop, [this, &loop] {
+      done = true;
+      loop.quit();
+    });
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
     scanner.scan({plugin});
-    REQUIRE(spinUntil([&] { return done; }));
+    if(!done)
+      loop.exec();
+    REQUIRE(done);
   }
 };
 }
@@ -106,4 +106,14 @@ TEST_CASE("The VST 2 puppet still scans a plain plug-in", "[pluginscan][vst]")
       = vst::parseVstReplies(QStringLiteral(SCORE_VST_PLAIN), scan.replies[0]);
   REQUIRE(infos.size() == 1);
   CHECK(!infos[0].inShell);
+}
+
+// Longer than the 5 s that websocketpp gives each step of a connection: the scan
+// must not hold one up. The LV2, VST 3 and CLAP puppets share this code (PuppetClient.hpp).
+TEST_CASE("A plug-in that is slow to load is scanned", "[pluginscan][vst]")
+{
+  Scan scan{QStringLiteral(SCORE_VST_PLAIN), 6000};
+  CHECK(scan.reasons.empty());
+  REQUIRE(scan.replies.size() == 1);
+  CHECK(scan.replies[0]["UniqueID"].toInt() == "sSh1"_4c);
 }

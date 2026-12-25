@@ -12,11 +12,17 @@
 //
 // Built with SCORE_TEST_VST_NOT_A_SHELL, it asks for its ID in the same way
 // but is "Shell One" as a plain effect when the host answers 0.
+//
+// SCORE_TEST_VST_LOAD_MS in the environment is how long its VSTPluginMain takes,
+// in milliseconds.
 
 #include <Vst/vst-compat.hpp>
 
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <thread>
 
 namespace
 {
@@ -110,6 +116,9 @@ extern "C" SCORE_TEST_VST_EXPORT AEffect* VSTPluginMain(audioMasterCallback mast
 {
   if(!master(nullptr, audioMasterVersion, 0, 0, nullptr, 0.f))
     return nullptr;
+
+  if(const char* ms = std::getenv("SCORE_TEST_VST_LOAD_MS"))
+    std::this_thread::sleep_for(std::chrono::milliseconds{std::atoi(ms)});
 
   auto id = static_cast<int32_t>(master(nullptr, audioMasterCurrentId, 0, 0, nullptr, 0.f));
 #if defined(SCORE_TEST_VST_NOT_A_SHELL)
