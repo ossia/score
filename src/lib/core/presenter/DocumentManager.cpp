@@ -285,19 +285,47 @@ bool DocumentManager::closeDocument(
   return true;
 }
 
+namespace
+{
+const auto deferredCloseName = QStringLiteral("DocumentManager::deferredClose");
+
+// Every plug-in is stopped before any is closed: the execution plug-in is
+// not necessarily closed before the device explorer one, whose
+// on_documentClosing() disconnects every device -- which destroys the ossia
+// parameters that the execution graph, run by the audio thread, holds raw
+// pointers to in ossia::inlet::address.
+void stopPlugins(Document& doc)
+{
+  const auto& plugs = doc.model().pluginModels();
+  for(auto it = plugs.rbegin(); it != plugs.rend(); ++it)
+    (*it)->on_documentStopping();
+}
+
+bool pluginsReleased(Document& doc)
+{
+  return ossia::all_of(
+      doc.model().pluginModels(), [](DocumentPlugin* p) { return p->released(); });
+}
+
+// In reverse creation order: same rule as ~DocumentModel and ~DocumentManager.
+void closePlugins(Document& doc)
+{
+  const auto& plugs = doc.model().pluginModels();
+  for(auto it = plugs.rbegin(); it != plugs.rend(); ++it)
+    (*it)->on_documentClosing();
+}
+}
+
 void DocumentManager::forceCloseDocument(
     const score::GUIApplicationContext& ctx, Document& doc)
 {
-  // Clear the plug-ins, in reverse creation order: same rule as ~DocumentModel
-  // and ~DocumentManager. The execution plug-in has to be torn down before the
-  // device explorer one, whose on_documentClosing() disconnects every device --
-  // which destroys the ossia parameters that the still-running execution graph
-  // holds raw pointers to in ossia::inlet::address.
-  auto& plugs = doc.model().pluginModels();
-  for(auto it = plugs.rbegin(); it != plugs.rend(); ++it)
-  {
-    (*it)->on_documentClosing();
-  }
+  // From the start: the close can wait for the audio thread, and nothing is
+  // to be played in the document meanwhile.
+  doc.setClosing();
+  stopPlugins(doc);
+  const bool released = pluginsReleased(doc);
+  if(released)
+    closePlugins(doc);
 
   // Clear the app plugins
   for(auto plug : ctx.guiApplicationPlugins())
@@ -318,7 +346,6 @@ void DocumentManager::forceCloseDocument(
 
   // Before the model is cleared: the presenters, which are deleted with the
   // document, still have timers and queued calls that read it.
-  doc.setClosing();
   QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 
   ossia::remove_one(m_documents, &doc);
@@ -326,9 +353,34 @@ void DocumentManager::forceCloseDocument(
 
   if(d)
   {
-    // No event is run between these two
-    doc.model().on_documentClosing();
-    delete &doc;
+    if(released)
+    {
+      // No event is run between these two
+      doc.model().on_documentClosing();
+      delete &doc;
+    }
+    else
+    {
+      // The audio thread has not let go of the document in the time the
+      // plug-ins waited for it. The document is gone from the application;
+      // it is closed and deleted once that thread is done with it, or never
+      // if the thread does not come back. Not a child of the presenter any
+      // more, which would delete it after the application plug-ins.
+      doc.setParent(nullptr);
+      auto* poll = new QTimer{this};
+      poll->setObjectName(deferredCloseName);
+      connect(poll, &QTimer::timeout, this, [poll, d] {
+        if(d && !pluginsReleased(*d))
+          return;
+        poll->deleteLater();
+        if(!d)
+          return;
+        closePlugins(*d);
+        d->model().on_documentClosing();
+        delete d.data();
+      });
+      poll->start(20);
+    }
   }
 
   // An empty application is a dead end: offer the start screen instead. Opening
@@ -997,18 +1049,19 @@ bool DocumentManager::closeAllDocuments(const score::GUIApplicationContext& ctx)
 
 void DocumentManager::closeRemainingDocuments(const score::GUIApplicationContext* ctx)
 {
+  // A closed document still used by the audio thread is left as it is, never
+  // deleted: what it waits on goes with the application plug-ins.
+  for(auto* poll : findChildren<QTimer*>(deferredCloseName, Qt::FindDirectChildrenOnly))
+    delete poll;
+
   // The documents have to be deleted before the application context plug-ins.
   // This is because the Local device has to be deleted last in
   // ApplicationPlugin.
   for(auto document : m_documents)
   {
-    // Reverse creation order, to match ~DocumentModel (e.g. the execution
-    // plugin must be torn down before the device explorer plugin).
-    auto& plugs = document->model().pluginModels();
-    for(auto it = plugs.rbegin(); it != plugs.rend(); ++it)
-    {
-      (*it)->on_documentClosing();
-    }
+    document->setClosing();
+    stopPlugins(*document);
+    closePlugins(*document);
 
     if(ctx)
     {

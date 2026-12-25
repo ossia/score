@@ -65,14 +65,17 @@ void ApplicationPlugin::updateScriptNode(score::Document& doc)
   }
 
   auto js = context.findGuiApplicationPlugin<JS::ApplicationPlugin>();
-  if(!js)
+  auto ws = doc.context().findPlugin<WS::DocumentPlugin>();
+  if(!js || !ws)
     return;
 
   auto node = root.create_child("script");
   auto address = node->create_parameter(ossia::val_type::STRING);
   address->set_value(std::string{});
   address->set_access(ossia::access_mode::SET);
-  address->add_callback([js](const ossia::value& v) {
+  address->add_callback([js, runs = ws->runsScripts()](const ossia::value& v) {
+    if(!runs->load(std::memory_order_acquire))
+      return;
     js->evaluateFromNetwork(QString::fromStdString(ossia::convert<std::string>(v)));
   });
 }

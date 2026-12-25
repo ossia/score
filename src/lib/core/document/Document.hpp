@@ -106,8 +106,9 @@ public:
 
   bool loaded() const noexcept { return m_loaded; }
 
-  //! The plug-ins are closed, the model is about to be: nothing new is to be
-  //! started on it by the events which are still processed.
+  //! From the start of its close, which can wait for the audio thread to
+  //! release it: nothing new is to be started on it by the events which are
+  //! still processed.
   bool closing() const noexcept { return m_closing; }
   void setClosing() noexcept { m_closing = true; }
 
