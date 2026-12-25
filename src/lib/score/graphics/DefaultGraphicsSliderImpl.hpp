@@ -93,6 +93,17 @@ struct DefaultGraphicsSliderImpl
     // painter->drawRect(self.boundingRect());
   }
 
+  //! The value of the control for a position in its range
+  template <typename T>
+  static auto valueAt(const T& self, double position)
+  {
+    const double v = self.from01(position);
+    if constexpr(requires { self.m_value.value; })
+      return static_cast<std::remove_cvref_t<decltype(self.m_value.value)>>(v);
+    else
+      return static_cast<decltype(self.m_value)>(v);
+  }
+
   template <typename T>
   static void mousePressEvent(T& self, QGraphicsSceneMouseEvent* event)
   {
@@ -102,7 +113,8 @@ struct DefaultGraphicsSliderImpl
 
       const auto srect = self.sliderRect();
       const auto posX = event->pos().x() - srect.x();
-      double curPos = self.from01(ossia::clamp(posX, 0., srect.width()) / srect.width());
+      const auto curPos
+          = valueAt(self, ossia::clamp(posX, 0., srect.width()) / srect.width());
       if(curPos != self.m_value)
       {
         self.m_value = curPos;
@@ -121,7 +133,8 @@ struct DefaultGraphicsSliderImpl
     {
       const auto srect = self.sliderRect();
       const auto posX = event->pos().x() - srect.x();
-      double curPos = self.from01(ossia::clamp(posX, 0., srect.width()) / srect.width());
+      const auto curPos
+          = valueAt(self, ossia::clamp(posX, 0., srect.width()) / srect.width());
       if(curPos != self.m_value)
       {
         if constexpr(std::is_same_v<decltype(self.m_value), int>)
@@ -149,7 +162,8 @@ struct DefaultGraphicsSliderImpl
     {
       const auto srect = self.sliderRect();
       const auto posX = event->pos().x() - srect.x();
-      double curPos = self.from01(ossia::clamp(posX, 0., srect.width()) / srect.width());
+      const auto curPos
+          = valueAt(self, ossia::clamp(posX, 0., srect.width()) / srect.width());
       if(curPos != self.m_value)
       {
         if constexpr(std::is_same_v<decltype(self.m_value), int>)

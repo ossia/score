@@ -421,6 +421,17 @@ TEST_CASE(
     spin(20);
     CHECK((stack.currentIndex() == before + 1) == (inlet->value() != initial));
 
+    // Between two integers, then there again
+    const QPoint beside = centre + QPoint{4, 0};
+    score::test::mouseClick(*view.viewport(), beside);
+    spin(20);
+    const auto there = inlet->value();
+    const int index = stack.currentIndex();
+    score::test::mouseClick(*view.viewport(), beside);
+    spin(20);
+    CHECK(inlet->value() == there);
+    CHECK(stack.currentIndex() == index);
+
     // So does a double-click, which goes to the default: with the click before
     // it, as many steps as there are changes
     inlet->setValue(initial);
