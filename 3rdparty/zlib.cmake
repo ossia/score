@@ -1,8 +1,9 @@
 # zlib, for the Dataset process's gzip Parquet files: score's zlib-ng
-# submodule in zlib-compatible mode, static, its symbols prefixed and hidden
-# so that it meets neither the system's zlib nor Qt's or FFmpeg's in the
-# process; the system's zlib with OSSIA_USE_SYSTEM_LIBRARIES or
-# OSSIA_USE_SYSTEM_ZLIB. Defines score_zlib.
+# submodule in zlib-compatible mode, static, its public functions prefixed and
+# its symbols hidden so that a shared build meets neither the system's zlib
+# nor Qt's or FFmpeg's in the process; the SDK's zlib in a build with the SDK,
+# and the system's with OSSIA_USE_SYSTEM_LIBRARIES or OSSIA_USE_SYSTEM_ZLIB.
+# Defines score_zlib.
 if(TARGET score_zlib)
   return()
 endif()
@@ -11,6 +12,12 @@ if(COMMAND score_use_system)
   score_use_system(_score_zlib_system ZLIB)
 else()
   set(_score_zlib_system "${OSSIA_USE_SYSTEM_LIBRARIES}")
+endif()
+# The SDK links Qt and FFmpeg statically against its own zlib-ng: a second
+# one in the same executable gives the same internal symbols twice, which the
+# prefix of zlib-ng's public functions does not rename.
+if(OSSIA_SDK)
+  set(_score_zlib_system ON)
 endif()
 
 if(_score_zlib_system)
