@@ -33,11 +33,14 @@
 
 #include <dlfcn.h>
 
+#include <string_view>
+
 namespace
 {
 const QString vst3_uuid = QStringLiteral("4cc30435-3237-4e94-a79e-1c2bd6b724a1");
 
-QString processor_uid(vst3::ApplicationPlugin& plug)
+QString processor_uid(
+    vst3::ApplicationPlugin& plug, std::string_view name = "Edited gain")
 {
   auto mdl = plug.getModule(SCORE_VST3_EDITED_GAIN);
   REQUIRE(mdl);
@@ -49,7 +52,8 @@ QString processor_uid(vst3::ApplicationPlugin& plug)
     if(cls.category() == kVstAudioEffectClass)
     {
       p.classInfo.push_back(cls);
-      uid = QString::fromStdString(cls.ID().toString());
+      if(cls.name() == name)
+        uid = QString::fromStdString(cls.ID().toString());
     }
   p.isValid = true;
   plug.vst_infos = {p};
@@ -135,6 +139,37 @@ TEST_CASE(
     CHECK(loaded.fx.controller->getParamNormalized(0) == Catch::Approx(0.8));
     // The processor, which only learns it by playing, is given it then
     CHECK(loaded.fx.unsentParameters.contains(0));
+  });
+}
+
+TEST_CASE("a VST3 without a controller is made and loaded", "[vst3][state]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<vst3::ApplicationPlugin>();
+    const QString uid = processor_uid(plug, "Lone gain");
+    REQUIRE(!uid.isEmpty());
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(*doc, vst3_uuid, uid);
+    REQUIRE(proc);
+
+    const auto check = [](const Process::ProcessModel& p) {
+      const auto& fx = static_cast<const vst3::Model&>(p).fx;
+      CHECK(bool(fx));
+      CHECK(!fx.controller);
+      CHECK(p.inlets().size() == 2);
+      CHECK(p.outlets().size() == 1);
+    };
+    check(*proc);
+    proc->loadPreset(proc->savePreset());
+
+    const auto id = proc->id();
+    auto* json = score::test::reload_via_json(ctx, *doc);
+    REQUIRE(json);
+    check(score::test::base_interval(*json).processes.at(id));
+    auto* bytes = score::test::reload_via_bytes(ctx, *json);
+    REQUIRE(bytes);
+    check(score::test::base_interval(*bytes).processes.at(id));
   });
 }
 

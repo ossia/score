@@ -4,6 +4,7 @@
 #include <score/command/Command.hpp>
 
 #include <pluginterfaces/vst/ivsteditcontroller.h>
+#include <score_plugin_vst3_export.h>
 
 namespace Process
 {
@@ -37,7 +38,7 @@ private:
   float m_old, m_new;
 };
 
-class CreateControl final : public score::Command
+class SCORE_PLUGIN_VST3_TEST_EXPORT CreateControl final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), CreateControl, "Create a control")
 
