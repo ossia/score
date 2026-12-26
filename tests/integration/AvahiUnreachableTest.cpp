@@ -208,3 +208,21 @@ TEST_CASE(
     dev->disconnect();
   });
 }
+
+TEST_CASE("an OSC device which only sends is not announced", "[protocols][zeroconf]")
+{
+  bus.delay_ms = 0;
+  requireAvahi();
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    ossia::net::udp_configuration udp;
+    udp.remote = ossia::net::outbound_socket_configuration{"127.0.0.1", 9};
+    const auto dev = announcedDevice(ctx, *doc, udp);
+    REQUIRE(dev);
+    const int before = bus.connections;
+    checkOpens(*dev);
+    CHECK(bus.connections == before);
+    dev->disconnect();
+  });
+}

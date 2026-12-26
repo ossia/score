@@ -241,8 +241,9 @@ try
     if(auto udp = ossia_variant_alias::get_if<ossia::net::udp_configuration>(
            &stgs.configuration.transport))
     {
-      m_zeroconf
-          = ossia::net::make_zeroconf_server(name, "_osc._udp", "", udp->local->port, 0);
+      if(udp->local)
+        m_zeroconf = ossia::net::make_zeroconf_server(
+            name, "_osc._udp", "", udp->local->port, 0);
     }
     else if(
         auto tcp = ossia_variant_alias::get_if<ossia::net::tcp_client_configuration>(
