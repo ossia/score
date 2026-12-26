@@ -8,12 +8,17 @@
 
 #include <core/application/ApplicationInterface.hpp>
 
+#include <ossia/detail/small_vector.hpp>
+
 #include <QGuiApplication>
+#include <QOpenGLContext>
+#include <QScreen>
 #include <QtCore/qscopeguard.h>
 #include <QPointer>
 #include <QStringList>
 
 #include <algorithm>
+#include <tuple>
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/em_asm.h>
@@ -38,6 +43,126 @@
 W_OBJECT_IMPL(score::gfx::Window)
 namespace score::gfx
 {
+namespace
+{
+// GUI thread only, like the windows
+ossia::small_vector<Window*, 8>& allWindows()
+{
+  static ossia::small_vector<Window*, 8> windows;
+  return windows;
+}
+}
+
+// Qt only takes the swap interval of a window from the format it was created with.
+// The entry points are looked up once per context.
+struct SwapIntervalControl
+{
+  explicit SwapIntervalControl(QOpenGLContext& ctx);
+
+  // The context has to be current on the window.
+  bool set([[maybe_unused]] QWindow& window, [[maybe_unused]] int interval) const
+  {
+#if QT_CONFIG(opengl)
+#if defined(_WIN32)
+    return wgl && wgl(interval);
+#elif QT_CONFIG(xcb)
+#if QT_CONFIG(xcb_glx_plugin)
+    if(glxExt)
+    {
+      glxExt(x11Display, window.winId(), interval);
+      return true;
+    }
+    if(glxMesa)
+      return glxMesa(interval) == 0;
+#endif
+#if QT_CONFIG(egl)
+    if(egl && eglDisplay)
+      return egl(eglDisplay(), interval);
+#endif
+#endif
+#endif
+    return false;
+  }
+
+  QPointer<QOpenGLContext> context;
+
+#if QT_CONFIG(opengl)
+#if defined(_WIN32)
+  int(__stdcall* wgl)(int){};
+#elif QT_CONFIG(xcb)
+#if QT_CONFIG(xcb_glx_plugin)
+  Display* x11Display{};
+  void (*glxExt)(Display*, unsigned long, int){};
+  int (*glxMesa)(unsigned int){};
+#endif
+#if QT_CONFIG(egl)
+  void* (*eglDisplay)(){};
+  unsigned int (*egl)(void*, int){};
+#endif
+#endif
+#endif
+};
+
+SwapIntervalControl::SwapIntervalControl(QOpenGLContext& ctx)
+    : context{&ctx}
+{
+#if QT_CONFIG(opengl)
+  [[maybe_unused]] const auto load = [&]<typename F>(F& f, const char* name) {
+    f = reinterpret_cast<F>(ctx.getProcAddress(name));
+  };
+#if defined(_WIN32)
+  load(wgl, "wglSwapIntervalEXT");
+#elif QT_CONFIG(xcb)
+  // Wayland paces the frames by itself.
+  if(QGuiApplication::platformName() != QLatin1String("xcb"))
+    return;
+
+#if QT_CONFIG(xcb_glx_plugin)
+  if(auto* glx = ctx.nativeInterface<QNativeInterface::QGLXContext>())
+  {
+    const auto x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    const char* (*queryExtensions)(Display*, int){};
+    int (*queryContext)(Display*, GLXContext, int, int*){};
+    load(queryExtensions, "glXQueryExtensionsString");
+    load(queryContext, "glXQueryContext");
+    if(!x11 || !queryExtensions || !queryContext)
+      return;
+    x11Display = x11->display();
+
+    // Entry points can be found without being supported, and X screens can have
+    // different drivers: ask for the extensions of the screen of this context.
+    static constexpr int glx_screen = 0x800C;
+    int xScreen = 0;
+    if(queryContext(x11Display, glx->nativeContext(), glx_screen, &xScreen) != 0)
+      return;
+    const auto extensions = QByteArray(queryExtensions(x11Display, xScreen)).split(' ');
+    if(extensions.contains("GLX_EXT_swap_control"))
+      load(glxExt, "glXSwapIntervalEXT");
+    else if(extensions.contains("GLX_MESA_swap_control"))
+      load(glxMesa, "glXSwapIntervalMESA");
+    return;
+  }
+#endif
+#if QT_CONFIG(egl)
+  if(ctx.nativeInterface<QNativeInterface::QEGLContext>())
+  {
+    load(eglDisplay, "eglGetCurrentDisplay");
+    load(egl, "eglSwapInterval");
+  }
+#endif
+#endif
+#endif
+}
+
+bool DisplayWaitPriority::before(const DisplayWaitPriority& other) const noexcept
+{
+  const auto key = [](const DisplayWaitPriority& p) {
+    return std::make_tuple(
+        !p.drivenByDisplay, !p.topLevel, -p.refreshRate, !p.primaryScreen,
+        p.creationIndex);
+  };
+  return key(*this) < key(other);
+}
 
 Window::Window(GraphicsApi graphicsApi)
     : m_api{graphicsApi}
@@ -126,10 +251,16 @@ Window::Window(GraphicsApi graphicsApi)
     m_newlyExposed = true;
     requestUpdate();
   });
+
+  static int64_t index = 0;
+  m_creationIndex = index++;
+  allWindows().push_back(this);
 }
 
 Window::~Window()
 {
+  auto& windows = allWindows();
+  windows.erase(std::remove(windows.begin(), windows.end(), this), windows.end());
   m_closed = true;
 }
 
@@ -177,6 +308,8 @@ void Window::resizeSwapChain()
     }
 
     m_hasSwapChain = m_swapChain->createOrResize();
+    if(m_hasSwapChain && m_api != OpenGL)
+      m_swapInterval = m_swapChain->flags().testFlag(QRhiSwapChain::NoVSync) ? 0 : 1;
     if(state)
       state->outputSize = m_swapChain->currentPixelSize();
 
@@ -271,6 +404,62 @@ bool Window::checkDeviceLost(int frameOpResult)
 
   handleDeviceLost();
   return true;
+}
+
+bool Window::canWaitForDisplay() const
+{
+  return m_api == OpenGL && m_swapChain && m_hasSwapChain && !m_closed && !m_notExposed
+         && !m_deviceLost && isExposed();
+}
+
+DisplayWaitPriority Window::displayWaitPriority() const
+{
+  const auto* scr = screen();
+  return {
+      .refreshRate = scr ? scr->refreshRate() : 0.,
+      .creationIndex = m_creationIndex,
+      .drivenByDisplay = bool(onUpdate),
+      .topLevel = isTopLevel(),
+      .primaryScreen = scr && scr == QGuiApplication::primaryScreen()};
+}
+
+bool Window::waitsForDisplay() const
+{
+  if(!score::AppContext().settings<Gfx::Settings::Model>().getVSync())
+    return false;
+  if(m_api != OpenGL || onUpdate)
+    return true;
+  if(!canWaitForDisplay())
+    return false;
+
+  const auto mine = displayWaitPriority();
+  return std::none_of(allWindows().begin(), allWindows().end(), [&](const Window* w) {
+    return w != this && w->canWaitForDisplay() && w->displayWaitPriority().before(mine);
+  });
+}
+
+int Window::present()
+{
+#if QT_CONFIG(opengl)
+  if(state->rhi->backend() == QRhi::OpenGLES2)
+  {
+    m_swapInterval = -1;
+    // Making the context current sets the interval of the window's format again:
+    // do it now rather than in endFrame().
+    auto* ctx = state->rhi->makeThreadLocalNativeContextCurrent()
+                    ? QOpenGLContext::currentContext()
+                    : nullptr;
+    if(ctx && ctx->surface() == this)
+    {
+      if(!m_swapIntervalControl || m_swapIntervalControl->context != ctx)
+        m_swapIntervalControl = std::make_unique<SwapIntervalControl>(*ctx);
+      const int interval = waitsForDisplay() ? 1 : 0;
+      if(m_swapIntervalControl->set(*this, interval))
+        m_swapInterval = interval;
+    }
+  }
+#endif
+  return state->rhi->endFrame(m_swapChain, {});
 }
 
 void Window::render()
@@ -410,7 +599,7 @@ void Window::render()
     // A resolution / refresh-rate / monitor change surfaces as an
     // out-of-date swapchain at *present* time; dropping the result means the
     // next beginFrame may silently keep presenting to a stale output.
-    const auto er = state->rhi->endFrame(m_swapChain, {});
+    const auto er = present();
     if(checkDeviceLost(er))
       return;
     if(er == QRhi::FrameOpSwapChainOutOfDate)
@@ -464,7 +653,7 @@ void Window::render()
     buf->beginPass(m_swapChain->currentFrameRenderTarget(), Qt::black, {0.0f, 0}, batch);
     buf->endPass();
 
-    const auto er = state->rhi->endFrame(m_swapChain, {});
+    const auto er = present();
     if(checkDeviceLost(er))
       return;
     if(er == QRhi::FrameOpSwapChainOutOfDate)
