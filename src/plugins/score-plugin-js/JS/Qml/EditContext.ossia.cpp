@@ -13,6 +13,7 @@
 #include <Transport/DocumentPlugin.hpp>
 
 #include <ossia/editor/scenario/time_value.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -147,7 +148,7 @@ void EditJsContext::scrub(double dx)
 {
   // TimeVal::fromMsecs converts to int64 flicks: NaN, infinities and values
   // past that range are undefined behaviour there.
-  if(!std::isfinite(dx))
+  if(!ossia::safe_isfinite(dx))
   {
     qWarning() << "Score.scrub: not a finite number of milliseconds";
     return;
