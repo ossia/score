@@ -174,6 +174,8 @@ void run_recording_test(F&& f)
 
 using score::test::spin;
 using score::test::spin_until;
+Scenario::IntervalModel*
+playingBox(const score::GUIApplicationContext& ctx, score::Document& doc, int ms = 20000);
 //! A device of the explorer whose addresses the test sets
 struct Addresses
 {
@@ -835,6 +837,122 @@ TEST_CASE("A Sound whose file changes kind while playing keeps the cable into it
   });
 }
 
+TEST_CASE("A loop of a sound card input is recorded up to its end, the latency included", "[recording][addresses][latency][bars]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    auto& audio_settings = ctx.settings<Audio::Settings::Model>();
+    if(audio_settings.getDefaultIn() < 2)
+    {
+      audio_settings.setDefaultIn(2);
+      spin(2000);
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* audio = doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+    REQUIRE(audio);
+    REQUIRE(audio->getDevice());
+    auto* in = ossia::net::find_node(audio->getDevice()->get_root_node(), "/in/main");
+    if(!in || !dynamic_cast<ossia::audio_parameter*>(in->get_parameter()))
+      SKIP("no input on the audio device of this run (SCORE_AUDIO_BACKEND)");
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    // The frames of the whole take, and of the loop cut from it
+    const auto run = [&](int latency) -> std::pair<int64_t, int64_t> {
+      auto* box = playingBox(ctx, *doc);
+      REQUIRE(box);
+      Recording::RecordOptions opt;
+      opt.lengthBars = 1.;
+      opt.inputLatencyMs = latency;
+      Recording::RecordSession session{doc->context(), opt};
+      REQUIRE(session.addAddress(State::Address{audio->name(), {"in", "main"}}));
+      session.placeInBox(*box, Recording::AddressPlacement::Automations, {});
+      bool finished = false;
+      QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+      REQUIRE(session.start());
+      // By itself, after a bar: 2 s
+      REQUIRE(spin_until([&] { return finished; }));
+      engine.execution().request_stop();
+      spin(300);
+      REQUIRE(session.takes().size() == 1);
+      const QFileInfo take{session.takes()[0].file};
+      const auto frames = [](const QString& f) {
+        int channels{};
+        const auto samples = score::test::read_wav(f, channels);
+        REQUIRE(channels > 0);
+        return int64_t(samples.size() / channels);
+      };
+      return {
+          frames(take.filePath()),
+          frames(take.absolutePath() + "/" + take.completeBaseName() + "-pass1.wav")};
+    };
+    const auto [take0, loop0] = run(0);
+    const auto [take1, loop1] = run(100);
+    CHECK(loop1 == loop0);
+    // And two frames, for the bars that are not a whole number of them
+    CHECK(take0 == loop0 + 2);
+    // 100 ms of 2 s
+    CHECK(take1 == loop1 + loop1 / 20 + 2);
+  });
+}
+
+TEST_CASE("The last pass of a sound card input is recorded up to its end when its box is over", "[recording][addresses][latency][bars]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    auto& audio_settings = ctx.settings<Audio::Settings::Model>();
+    if(audio_settings.getDefaultIn() < 2)
+    {
+      audio_settings.setDefaultIn(2);
+      spin(2000);
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* audio = doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+    REQUIRE(audio);
+    REQUIRE(audio->getDevice());
+    auto* in = ossia::net::find_node(audio->getDevice()->get_root_node(), "/in/main");
+    if(!in || !dynamic_cast<ossia::audio_parameter*>(in->get_parameter()))
+      SKIP("no input on the audio device of this run (SCORE_AUDIO_BACKEND)");
+
+    // Four bars, the document going on after it
+    auto* box = playingBox(ctx, *doc, 8000);
+    REQUIRE(box);
+    Recording::RecordOptions opt;
+    // As the settings make them
+    opt.startRate = 1.;
+    opt.passBars = 1.;
+    opt.passes = Recording::RecordOptions::Passes::LastOnly;
+    opt.inputLatencyMs = 100;
+    Recording::RecordSession session{doc->context(), opt};
+    REQUIRE(session.addAddress(State::Address{audio->name(), {"in", "main"}}));
+    session.placeInBox(*box, Recording::AddressPlacement::Automations, {});
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    REQUIRE(spin_until([&] { return finished; }, 20000));
+    CHECK(doc->context().plugin<Execution::DocumentPlugin>().isPlaying());
+    ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution().request_stop();
+    spin(300);
+
+    REQUIRE(session.takes().size() == 1);
+    const auto& take = session.takes()[0];
+    constexpr int64_t bar = 4 * ossia::quarter_duration<int64_t>;
+    CHECK(take.endDate == 4 * bar);
+    REQUIRE(take.startDate % bar == 0);
+    const int64_t bars = (take.endDate - take.startDate) / bar;
+    REQUIRE(bars >= 1);
+    const QFileInfo file{take.file};
+    const auto frames = [](const QString& f) {
+      int channels{};
+      const auto samples = score::test::read_wav(f, channels);
+      REQUIRE(channels > 0);
+      return int64_t(samples.size() / channels);
+    };
+    const int64_t pass
+        = frames(file.absolutePath() + "/" + file.completeBaseName() + "-pass1.wav");
+    CHECK(frames(file.filePath()) == bars * pass + pass / 20 + 2);
+  });
+}
+
 TEST_CASE("The File control of a Sound is its file", "[recording][sound][file-inlet]")
 {
   run_recording_test([](const score::GUIApplicationContext& ctx) {
@@ -1116,16 +1234,16 @@ TEST_CASE("Addresses recorded for a number of bars loop as a port's take does", 
 
 namespace
 {
-//! A box of 20 s in a new document's scenario, the document playing
+//! A box in a new document's scenario, the document playing
 Scenario::IntervalModel* playingBox(
-    const score::GUIApplicationContext& ctx, score::Document& doc)
+    const score::GUIApplicationContext& ctx, score::Document& doc, int ms)
 {
   auto& scenar = score::test::base_scenario(doc);
   Scenario::IntervalModel* box{};
   {
     Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
     auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
-    box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(20000), 0.1});
+    box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(ms), 0.1});
     m.commit();
   }
   auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
