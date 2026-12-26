@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ProcessComponent.hpp"
 
+#include <Process/Execution/FreedOffAudioNode.hpp>
+
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
 
@@ -15,6 +17,13 @@ namespace Execution
 ProcessComponent::~ProcessComponent() = default;
 ProcessComponentFactory::~ProcessComponentFactory() = default;
 ProcessComponentFactoryList::~ProcessComponentFactoryList() = default;
+
+FreedOffAudioNode::~FreedOffAudioNode() = default;
+
+bool clearedOnAudio(const ossia::graph_node& node) noexcept
+{
+  return !dynamic_cast<const FreedOffAudioNode*>(&node);
+}
 
 void ProcessComponent::lazy_init() { }
 
@@ -32,10 +41,12 @@ void ProcessComponent::cleanup()
   if(m_ossia_process)
   {
     this->system().setup.unregister_node(process(), m_ossia_process->node);
-    in_exec([gcq = weak_gc, proc = std::move(m_ossia_process)] {
+    const bool clear
+        = m_ossia_process->node && clearedOnAudio(*m_ossia_process->node);
+    in_exec([gcq = weak_gc, proc = std::move(m_ossia_process), clear] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
 
-      if(proc->node.use_count() > 0)
+      if(clear && proc->node.use_count() > 0)
         proc->node->clear();
 
       // SCORE_ASSERT(proc->node.use_count() <= 1);

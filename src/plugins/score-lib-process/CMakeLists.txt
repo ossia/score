@@ -139,6 +139,7 @@ set(PROCESS_HDRS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/LoopUpdates.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/ProcessComponent.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/Execution/FreedOffAudioNode.hpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Control/Layout.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Control/DefaultEffectItem.hpp"

@@ -2,6 +2,7 @@
 
 #include <State/ValueConversion.hpp>
 
+#include <Process/Execution/FreedOffAudioNode.hpp>
 #include <Process/ExecutionContext.hpp>
 
 #include <Gfx/GfxContext.hpp>
@@ -42,7 +43,11 @@ struct exec_control
 };
 
 using exec_controls = std::vector<std::shared_ptr<exec_control>>;
-class SCORE_PLUGIN_GFX_EXPORT gfx_exec_node : public ossia::graph_node
+//! Its ports are freed with it on the UI thread, not on audio when the process
+//! is removed
+class SCORE_PLUGIN_GFX_EXPORT gfx_exec_node
+    : public ossia::graph_node
+    , public Execution::FreedOffAudioNode
 {
 public:
   using control = Gfx::exec_control;
