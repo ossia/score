@@ -13,6 +13,7 @@
 #include <score/application/ApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 
+#include <ossia/detail/logger.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/local/local.hpp>
@@ -233,6 +234,7 @@ void OSCDevice::setLearning(bool b)
 }
 
 void OSCDevice::setup_zeroconf(const OSCSpecificSettings& stgs, const std::string& name)
+try
 {
   if(stgs.bonjour)
   {
@@ -255,5 +257,10 @@ void OSCDevice::setup_zeroconf(const OSCSpecificSettings& stgs, const std::strin
       m_zeroconf = ossia::net::make_zeroconf_server(name, "_osc._ws", "", ws->port, 0);
     }
   }
+}
+catch(const std::exception& e)
+{
+  // The device works all the same, but others do not find it by themselves
+  ossia::logger().error("Cannot announce {} on the network: {}", name, e.what());
 }
 }
