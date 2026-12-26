@@ -32,6 +32,7 @@ MoveProcess::MoveProcess(
     , m_oldSmall{src.smallView()}
     , m_oldFull{src.fullView()}
     , m_addedSlot{addSlot}
+    , m_following{processesAfter(src, processId)}
 {
   int i = 0;
   for(auto& e : src.fullView())
@@ -48,7 +49,8 @@ MoveProcess::MoveProcess(
 static void moveProcess(
     Scenario::IntervalModel& src, Scenario::IntervalModel& tgt,
     Process::ProcessModel& proc, const Id<Process::ProcessModel>& old_id,
-    const Id<Process::ProcessModel>& new_id, const score::DocumentContext& ctx)
+    const Id<Process::ProcessModel>& new_id, const score::DocumentContext& ctx,
+    const std::vector<Id<Process::ProcessModel>>& following = {})
 {
   auto cables = Dataflow::saveCables({&proc}, ctx);
   Dataflow::removeCables(cables, ctx);
@@ -84,7 +86,7 @@ static void moveProcess(
     proc.setParent(&tgt);
     score::IDocument::changeObjectId(proc, new_id);
 
-    AddProcess(tgt, &proc);
+    AddProcess(tgt, &proc, following);
   }
 
   // 3. Re-add the cables
@@ -101,7 +103,7 @@ void MoveProcess::undo(const score::DocumentContext& ctx) const
   auto& tgt = m_tgt.find(ctx);
 
   Process::ProcessModel& proc = tgt.processes.at(m_newId);
-  moveProcess(tgt, src, proc, m_newId, m_oldId, ctx);
+  moveProcess(tgt, src, proc, m_newId, m_oldId, ctx, m_following);
 
   const bool nodal = proc.flags() & Process::ProcessFlags::TimeIndependent;
   if(!nodal)
@@ -137,12 +139,12 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
 void MoveProcess::serializeImpl(DataStreamInput& s) const
 {
   s << m_src << m_tgt << m_oldId << m_newId << m_oldSmall << m_oldFull << m_oldPos
-    << m_addedSlot;
+    << m_addedSlot << m_following;
 }
 
 void MoveProcess::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldSmall >> m_oldFull >> m_oldPos
-      >> m_addedSlot;
+      >> m_addedSlot >> m_following;
 }
 }

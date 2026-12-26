@@ -2316,6 +2316,12 @@ score_add_test(test_unit_scene_flatten
     PLUGINS score_plugin_gfx
     LIBS ${QT_PREFIX}::Gui)
 
+score_add_test(test_unit_incremental_flat_scene
+    SOURCES
+      IncrementalFlatSceneTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+
 score_add_test(test_unit_camera_math
     SOURCES
       CameraMathTest.cpp

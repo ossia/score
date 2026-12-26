@@ -2,6 +2,7 @@
 
 #include <State/ValueConversion.hpp>
 
+#include <Process/Execution/ProcessComponent.hpp>
 #include <Process/ExecutionContext.hpp>
 
 #include <Gfx/GfxContext.hpp>
@@ -42,7 +43,9 @@ struct exec_control
 };
 
 using exec_controls = std::vector<std::shared_ptr<exec_control>>;
-class SCORE_PLUGIN_GFX_EXPORT gfx_exec_node : public ossia::graph_node
+class SCORE_PLUGIN_GFX_EXPORT gfx_exec_node
+    : public ossia::graph_node
+    , public Execution::OrderedNode
 {
 public:
   using control = Gfx::exec_control;
@@ -67,6 +70,15 @@ public:
   gfx_exec_node(GfxExecutionAction& e_ctx)
       : exec_context{&e_ctx}
   {
+  }
+
+  bool placeBefore(ossia::graph_node& next) override
+  {
+    auto* n = dynamic_cast<gfx_exec_node*>(&next);
+    if(!n || n->id == score::gfx::invalid_node_index)
+      return false;
+    exec_context->ui->place_node(id, n->id);
+    return true;
   }
 
   const std::shared_ptr<control>& add_control()
@@ -140,6 +152,8 @@ public:
 
   ~gfx_exec_node();
 
+  //! The node in the GfxContext. Once the node is handed to the execution, it
+  //! belongs to that thread: another script or file replaces it there.
   int32_t id{score::gfx::invalid_node_index};
   std::atomic_int32_t script_index{0};
   ossia::time_value m_last_flicks{};

@@ -43,6 +43,10 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
 
   m_smallView = interval.smallView();
   m_smallViewVisible = interval.smallViewVisible();
+  m_fullView = interval.fullView();
+  m_nodalCenter = interval.nodalCenter();
+  m_nodalScale = interval.nodalScale();
+  m_following = processesAfter(interval, m_processId);
 }
 
 void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
@@ -52,12 +56,30 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   auto& fact = ctx.app.interfaces<Process::ProcessFactoryList>();
   auto proc = deserialize_interface(fact, s, ctx, &interval);
   SCORE_ASSERT(proc);
-  AddProcess(interval, proc);
+
+  // The canvas of the nodes went with the last of them: with this one, it is
+  // back where it was. Otherwise it stays where it was moved since.
+  if((proc->flags() & Process::ProcessFlags::TimeIndependent)
+     && ossia::none_of(interval.fullView(), [](const FullSlot& s) { return s.nodal; }))
+    interval.restoreNodalCanvas(m_nodalCenter, m_nodalScale);
+  AddProcess(interval, proc, m_following);
 
   Dataflow::restoreCables(m_cables, ctx);
 
   interval.restoreSmallView(m_smallView);
   interval.setSmallViewVisible(m_smallViewVisible);
+
+  // Several removals made as one command are all created before the first is
+  // done: some of the processes of these slots may still have to come back, and
+  // the slot of the nodes comes with the first of them.
+  const bool nodes
+      = ossia::any_of(interval.fullView(), [](const FullSlot& s) { return s.nodal; });
+  FullRack slots = m_fullView;
+  std::erase_if(slots, [&](const FullSlot& s) {
+    return s.nodal ? !nodes
+                   : interval.processes.find(s.process) == interval.processes.end();
+  });
+  interval.replaceFullView(slots);
 }
 
 void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
@@ -84,13 +106,14 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
 void RemoveProcessFromInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_path << m_processId << m_serializedProcessData << m_cables << m_smallView
-    << m_smallViewVisible;
+    << m_smallViewVisible << m_fullView << m_nodalCenter << m_nodalScale
+    << m_following;
 }
 
 void RemoveProcessFromInterval::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_path >> m_processId >> m_serializedProcessData >> m_cables >> m_smallView
-      >> m_smallViewVisible;
+      >> m_smallViewVisible >> m_fullView >> m_nodalCenter >> m_nodalScale >> m_following;
 }
 }
 }

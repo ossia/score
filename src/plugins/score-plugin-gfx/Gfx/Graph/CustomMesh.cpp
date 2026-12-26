@@ -6,6 +6,8 @@
 #include <score/tools/Debug.hpp>
 #include <Gfx/Graph/Utils.hpp>
 
+#include <ossia/detail/hash.hpp>
+
 #include <QDebug>
 
 #include <limits>
@@ -617,6 +619,32 @@ void CustomMesh::reload(const ossia::mesh_list &ml, const ossia::geometry_filter
   topology = (QRhiGraphicsPipeline::Topology)g.topology;
   cullMode = (QRhiGraphicsPipeline::CullMode)g.cull_mode;
   frontFace = (QRhiGraphicsPipeline::FrontFace)g.front_face;
+
+  std::size_t layout = 0;
+  const auto mix = [&](auto v) { ossia::hash_combine(layout, uint64_t(v)); };
+  mix(topology);
+  mix(cullMode);
+  mix(frontFace);
+  mix(vertexBindings.size());
+  for(const auto& b : vertexBindings)
+  {
+    mix(b.stride());
+    mix(b.classification());
+    mix(b.instanceStepRate());
+  }
+  mix(vertexAttributes.size());
+  for(const auto& a : vertexAttributes)
+  {
+    mix(a.binding());
+    mix(a.format());
+    mix(a.offset());
+  }
+  for(const auto& attr : g.attributes)
+  {
+    mix(attr.semantic);
+    ossia::hash_combine(layout, ossia::geometry::display_name(attr));
+  }
+  pipelineLayout = layout;
 }
 
 std::optional<CustomMesh::CommandRange> CustomMesh::blendCommandRange() const noexcept
@@ -748,6 +776,13 @@ bool CustomMesh::drawSingleMesh(
     if(effIndirectCount == 0)
       effIndirectCount = 1;
   }
+  // Borrowed like the vertex buffers above. A draw whose arguments are in a
+  // freed buffer ends in the driver, with a crash or a lost device.
+  if(bufs.useIndirectDraw
+     && (RenderList::isRetiringBuffer(effIndirectBuf)
+         || RenderList::isRetiringBuffer(bufs.indirectCountBuffer)))
+    return false;
+
   if(!g.cpu_draw_commands.empty())
   {
     perMeshCmds.assign(g.cpu_draw_commands.begin(), g.cpu_draw_commands.end());

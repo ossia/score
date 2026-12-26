@@ -37,7 +37,9 @@
 
 #include <wobjectimpl.h>
 
+#include <memory>
 #include <utility>
+#include <vector>
 W_OBJECT_IMPL(Execution::IntervalComponent)
 
 namespace Execution
@@ -584,6 +586,32 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       // Node registration
       if(auto& onode = plug->node)
         ctx.setup.register_node(proc, onode);
+
+      // Brought back among others that are already there (undo): it is run
+      // where it would be if the playback was started again.
+      if(auto ordered = std::dynamic_pointer_cast<OrderedNode>(plug->node))
+      {
+        std::vector<std::shared_ptr<ossia::graph_node>> following;
+        auto it = interval().processes.find(proc.id());
+        const auto end = interval().processes.end();
+        for(it = it != end ? std::next(it) : end; it != end; ++it)
+        {
+          auto next = m_processes.find(it->id());
+          if(next != m_processes.end() && next->second
+             && dynamic_cast<OrderedNode*>(next->second->node.get()))
+            following.push_back(next->second->node);
+        }
+
+        if(!following.empty())
+          in_exec([ordered = std::move(ordered), following = std::move(following),
+                   gcq_ptr = weak_gc]() mutable {
+            for(auto& next : following)
+              if(ordered->placeBefore(*next))
+                break;
+            if(auto gcq = gcq_ptr.lock())
+              gcq->enqueue(gc(std::move(ordered), std::move(following)));
+          });
+      }
 
       // Processes added during execution must be flagged like the others.
       // Guard on !proc.executing() so a graph rebuild during playback (which

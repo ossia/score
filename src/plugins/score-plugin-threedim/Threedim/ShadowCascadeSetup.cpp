@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace Threedim
 {
@@ -101,10 +102,11 @@ QMatrix4x4 cascadeLightVP(
 // tree. Recurses through scene_nodes, accumulating parent TRS, and
 // matches any light_component whose type == directional — regardless of
 // which source node emitted it. With `castingOnly`, lights whose Cast
-// shadow is off are skipped. Returns false when no such light is found.
+// shadow is off are skipped; with `litOnly`, those of intensity 0. Returns
+// false when no such light is found.
 bool findDirectionalLight(
     const ossia::scene_node& n, const QMatrix4x4& parentWorld,
-    bool castingOnly, QVector3D& outDir,
+    bool castingOnly, bool litOnly, QVector3D& outDir,
     const ossia::light_component*& outLight) noexcept
 {
   QMatrix4x4 local;
@@ -130,7 +132,8 @@ bool findDirectionalLight(
       if(auto* lc = ossia::get_if<ossia::light_component_ptr>(&p))
       {
         if(*lc && (*lc)->type == ossia::light_type::directional
-           && (!castingOnly || (*lc)->shadow.enabled))
+           && (!castingOnly || (*lc)->shadow.enabled)
+           && (!litOnly || (*lc)->intensity > 0.f))
         {
           // Directional light convention (the Light node encodes the
           // user's direction as a rotation of canonical local -Z via
@@ -147,7 +150,9 @@ bool findDirectionalLight(
         }
       }
       if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&p))
-        if(*sub && findDirectionalLight(**sub, world, castingOnly, outDir, outLight))
+        if(*sub
+           && findDirectionalLight(
+               **sub, world, castingOnly, litOnly, outDir, outLight))
           return true;
     }
   }
@@ -249,16 +254,23 @@ void ShadowCascadeSetup::rebuild()
   // The light the cascades belong to: the first directional light with
   // Cast shadow on, else the first directional light at all (Cast shadow
   // defaults to off on the Light node, so scenes that never touched it
-  // still get their light). Its direction is used unless the control is
+  // still get their light). Among either kind, one of intensity 0 comes
+  // last: exporters write the lights they could not convert that way, and
+  // they would take the shadows of the sun. It still counts when alone, for
+  // a light that is faded in. Its direction is used unless the control is
   // set; with the override the cascades still belong to that light.
   const ossia::light_component* owner{};
   QVector3D sceneDir(-0.4f, -0.8f, -0.6f);
   if(in_state->roots)
   {
-    for(bool castingOnly : {true, false})
+    for(const auto [castingOnly, litOnly] :
+        {std::pair{true, true}, std::pair{true, false}, std::pair{false, true},
+         std::pair{false, false}})
     {
       for(const auto& r : *in_state->roots)
-        if(r && findDirectionalLight(*r, QMatrix4x4{}, castingOnly, sceneDir, owner))
+        if(r
+           && findDirectionalLight(
+               *r, QMatrix4x4{}, castingOnly, litOnly, sceneDir, owner))
           break;
       if(owner)
         break;

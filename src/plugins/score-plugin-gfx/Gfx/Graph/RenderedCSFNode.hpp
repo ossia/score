@@ -149,6 +149,13 @@ private:
   void updateGeometryBindings(RenderList& renderer, QRhiResourceUpdateBatch& res);
 
   void pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge);
+
+  //! The mesh of an input port that a COPY_FROM reads, or null.
+  const ossia::geometry* copyFromMesh(int port) const;
+
+  //! Changes when what the COPY_FROM of an output resolve to must be looked up
+  //! again; not when a producer only replaces its GPU buffers.
+  uint64_t copyFromLayout(const isf::geometry_input& output) const;
   int resolveCountExpression(
       const std::string& expr, const isf::geometry_input& geo,
       const std::string& fieldName) const;
@@ -248,6 +255,24 @@ private:
   //! Why each uniform or storage input's last upstream was refused (U42), and
   //! each geometry attribute's ("input.attribute", C42): warned once per change.
   ossia::hash_map<std::string, QString> m_uniformRefusals;
+  //! The extent the Buffer port of a read-only storage input or a uniform input
+  //! publishes, by input name, which $BYTESIZE_ / $COUNT_ report: set as the
+  //! bindings are built and again by refreshPortBlockExtents before the frame's
+  //! expressions, -1 while the port feeds no buffer.
+  ossia::hash_map<std::string, int64_t> m_portBlockExtents;
+  //! Where each of those inputs reads its block: its port, and what a buffer
+  //! must hold to back it (the same test the bindings apply).
+  struct PortBlockSource
+  {
+    int port_index{};
+    bool uniform{};
+    int64_t min_size{};
+  };
+  ossia::hash_map<std::string, PortBlockSource> m_portBlockSources;
+  //! The extents the producers publish this frame, before updateGeometryBindings
+  //! and buildSchedule evaluate $BYTESIZE_ / $COUNT_: the bindings, which
+  //! recorded them last frame, are only rebuilt after.
+  void refreshPortBlockExtents(RenderList& renderer);
   bool m_warnedIndirectArgs{false};
   bool m_warnedIndirectNumWorkGroups{false};
   // Whether this node's compute shaders were built reading gl_NumWorkGroups
@@ -489,6 +514,8 @@ private:
     int prev_upstream_attr_count{-1};
     int prev_upstream_aux_count{-1};
     int prev_mesh_count{-1};
+    //! copyFromLayout() of the sources of the COPY_FROM of this output.
+    uint64_t prev_copy_from{0};
     //! Per further mesh: the mesh list its output mesh was copied from, and
     //! that list's dirty_index at the time.
     std::vector<std::pair<const ossia::mesh_list*, int64_t>> mesh_seen;
@@ -499,6 +526,14 @@ private:
       std::vector<std::pair<int, int>> forwarded;
       std::vector<int> auxiliary;
       std::vector<int> storage;
+      //! COPY_FROM: a buffer published as it is in another geometry.
+      struct copied_buffer
+      {
+        int slot{-1};
+        int port{-1};
+        int source_buffer{-1};
+      };
+      std::vector<copied_buffer> copied;
       int forwarded_aux_begin{0};
       int forwarded_aux_end{0};
     } outputSlots;

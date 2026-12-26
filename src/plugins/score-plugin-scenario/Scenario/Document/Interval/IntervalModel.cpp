@@ -425,6 +425,16 @@ void IntervalModel::setNodalScale(double zoom)
   }
 }
 
+void IntervalModel::restoreNodalCanvas(std::optional<QPointF> center, double scale)
+{
+  if(center)
+    setNodalCenter(*center);
+  else
+    m_nodalCenter.reset();
+  setNodalScale(scale);
+  m_keepNodalCanvas = true;
+}
+
 ZoomRatio IntervalModel::zoom() const noexcept
 {
   return m_zoom;
@@ -536,6 +546,33 @@ void IntervalModel::restoreSmallView(const Rack& other)
 
 void IntervalModel::replaceFullView(const FullRack& other)
 {
+  if(m_fullView == other)
+    return;
+
+  // A single slot at another place, such as the one that undoing a removal puts
+  // at the end: only that one goes, the others keep their presenters.
+  if(m_fullView.size() == other.size())
+  {
+    const auto to = std::distance(
+        other.begin(), std::mismatch(other.begin(), other.end(), m_fullView.begin()).first);
+    const auto from = std::distance(
+        m_fullView.begin(),
+        std::find(m_fullView.begin() + to, m_fullView.end(), other[to]));
+    if(from < std::ssize(m_fullView))
+    {
+      FullRack moved = m_fullView;
+      std::rotate(moved.begin() + to, moved.begin() + from, moved.begin() + from + 1);
+      if(moved == other)
+      {
+        m_fullView.erase(m_fullView.begin() + from);
+        slotRemoved({int(from), Slot::FullView});
+        m_fullView.insert(m_fullView.begin() + to, other[to]);
+        slotAdded({int(to), Slot::FullView});
+        return;
+      }
+    }
+  }
+
   m_fullView = other;
   rackChanged(Slot::FullView);
 }
@@ -880,7 +917,7 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
     const bool anyNodalSlot
         = smallNodalSlot != m_smallView.end()
           || ossia::any_of(m_fullView, [](const auto& slt) { return slt.nodal; });
-    if(!anyNodalSlot)
+    if(const bool keep = std::exchange(m_keepNodalCanvas, false); !anyNodalSlot && !keep)
     {
       // The first nodal canvas of this interval: a viewport kept from an
       // earlier one (whose slots were removed since) would show the new node

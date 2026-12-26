@@ -120,9 +120,42 @@ RemoveProcessAfterState(StateModel& statemodel, const Process::ProcessModel& pro
     statemodel.followingProcesses().erase(it);
 }
 
+std::vector<Id<Process::ProcessModel>>
+processesAfter(const IntervalModel& interval, const Id<Process::ProcessModel>& proc)
+{
+  std::vector<Id<Process::ProcessModel>> ret;
+  auto it = interval.processes.find(proc);
+  const auto end = interval.processes.end();
+  if(it != end)
+    for(++it; it != end; ++it)
+      ret.push_back(it->id());
+  return ret;
+}
+
 void AddProcess(IntervalModel& interval, Process::ProcessModel* proc)
 {
-  interval.processes.add(proc);
+  AddProcess(interval, proc, {});
+}
+
+void AddProcess(
+    IntervalModel& interval, Process::ProcessModel* proc,
+    const std::vector<Id<Process::ProcessModel>>& following)
+{
+  SCORE_ASSERT(proc);
+  auto& processes = interval.processes.unsafe_map();
+  processes.insert(proc);
+  auto& order = processes.ordered();
+  for(const auto& id : following)
+  {
+    if(auto it = processes.m_map.find(id); it != processes.m_map.end())
+    {
+      order.splice(it->second.second, order, std::prev(order.end()));
+      break;
+    }
+  }
+
+  interval.processes.mutable_added(*proc);
+  interval.processes.added(*proc);
 
   const auto& scenar = *dynamic_cast<ScenarioInterface*>(interval.parent());
   AddProcessAfterState(startState(interval, scenar), *proc);

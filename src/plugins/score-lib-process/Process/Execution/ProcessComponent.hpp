@@ -42,6 +42,18 @@ public:
   }
 };
 
+//! An ossia node whose place among those that feed the same input matters:
+//! the layers of an image, the scenes merged in one.
+class SCORE_LIB_PROCESS_EXPORT OrderedNode
+{
+public:
+  virtual ~OrderedNode();
+
+  //! Right before @p next instead of last. False when they have no order
+  //! with respect to one another. Execution thread: the nodes are running.
+  virtual bool placeBefore(ossia::graph_node& next) = 0;
+};
+
 class SCORE_LIB_PROCESS_EXPORT ProcessComponent
     : public Process::GenericProcessComponent<const Context>
     , public std::enable_shared_from_this<ProcessComponent>

@@ -143,6 +143,10 @@ public:
   double nodalScale() const noexcept;
   void setNodalScale(double z);
 
+  //! Where the canvas of the nodes was, and its zoom, before the node about to
+  //! be added back: the first node of an interval otherwise forgets both.
+  void restoreNodalCanvas(std::optional<QPointF> center, double scale);
+
   // Full view properties:
   ZoomRatio zoom() const noexcept;
   void setZoom(const ::ZoomRatio& zoom);
@@ -345,6 +349,7 @@ private:
   QPointF m_nodalOffset{};
   std::optional<QPointF> m_nodalCenter{};
   double m_nodalScale{1.0};
+  bool m_keepNodalCanvas{};
   IntervalExecutionState m_executionState : 2;
   ViewMode m_viewMode : 1;
   bool m_smallViewShown : 1;

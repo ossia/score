@@ -1272,7 +1272,8 @@ void RenderedCSFNode::registerCommonExpressionVariables(
   // calculateStorageBufferSize(layout, 0); for a fixed one the product of its
   // extents. A layout that ends in no array is one element. UBOs and SSBOs
   // alike (shader board C25). It is a capacity: the CPU does not know how many
-  // elements a shader has written. $BYTESIZE is the allocation's byte size.
+  // elements a shader has written. $BYTESIZE is the allocation's byte size,
+  // or for a block borrowed from a producer the extent it published.
   {
     ossia::hash_set<std::string> registered;
     const auto& eff_desc = n.descriptor();
@@ -1333,15 +1334,30 @@ void RenderedCSFNode::registerCommonExpressionVariables(
           break;
         }
       }
-      register_buffer(sb.name.toStdString(), sb.size, is_uniform, sb.layout);
+      // A read-only input fed by its Buffer port reads the port's extent, not
+      // the placeholder's.
+      const auto name = sb.name.toStdString();
+      int64_t size = sb.size;
+      if(auto ext = m_portBlockExtents.find(name);
+         ext != m_portBlockExtents.end() && ext->second >= 0)
+        size = ext->second;
+      register_buffer(name, size, is_uniform, sb.layout);
     }
 
-    // Top-level uniform blocks (TYPE "uniform"): not storage buffers.
+    // Top-level uniform blocks (TYPE "uniform"): not storage buffers. The
+    // extent their producer published, or with nothing cabled the block the
+    // LAYOUT declares.
     for(const auto& inp : eff_desc.inputs)
       if(auto* ub = ossia::get_if<isf::uniform_input>(&inp.data))
+      {
+        const auto ext = m_portBlockExtents.find(inp.name);
         register_buffer(
-            inp.name, score::gfx::calculateUniformBlockSize(ub->layout, 0, eff_desc),
+            inp.name,
+            ext != m_portBlockExtents.end() && ext->second >= 0
+                ? ext->second
+                : score::gfx::calculateUniformBlockSize(ub->layout, 0, eff_desc),
             true, ub->layout);
+      }
 
     // Then nested auxiliaries on every geometry input (the "upstream side"
     // of filters), for the names no top-level resource took. The COLUMNS
@@ -3440,6 +3456,87 @@ void RenderedCSFNode::updateGeometryBindings(
   }
 }
 
+const ossia::geometry* RenderedCSFNode::copyFromMesh(int port) const
+{
+  for(const auto& [key, spec] : m_portGeometries)
+    if(key.first == port && spec.meshes && !spec.meshes->meshes.empty())
+      return &spec.meshes->meshes[std::min<std::size_t>(
+          m_meshIndex, spec.meshes->meshes.size() - 1)];
+  return nullptr;
+}
+
+uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) const
+{
+  ossia::small_vector<int, 4> ports;
+  const auto add = [&](const std::string& geometry) {
+    std::size_t binding = 0;
+    for(const auto& input : n.m_descriptor.inputs)
+    {
+      if(!ossia::get_if<isf::geometry_input>(&input.data))
+        continue;
+      if(binding >= m_geometryBindings.size())
+        break;
+      const int port = m_geometryBindings[binding++].input_port_index;
+      if(input.name == geometry && port >= 0 && !ossia::contains(ports, port))
+        ports.push_back(port);
+    }
+  };
+  for(const auto& req : output.attributes)
+    if(req.forward)
+      add(req.forward->geometry);
+  for(const auto& req : output.auxiliary)
+    if(req.forward)
+      add(req.forward->geometry);
+
+  uint64_t layout = 0;
+  const auto mix = [&](auto v) { ossia::hash_combine(layout, uint64_t(v)); };
+  for(const int port : ports)
+  {
+    const auto* mesh = copyFromMesh(port);
+    mix(port);
+    mix(mesh != nullptr);
+    if(!mesh)
+      continue;
+    mix(mesh->attributes.size());
+    for(const auto& attr : mesh->attributes)
+    {
+      mix(ossia::hash_string(ossia::geometry::display_name(attr)));
+      mix(attr.semantic);
+      mix(attr.binding);
+    }
+    for(const auto& in : mesh->input)
+    {
+      mix(in.buffer);
+      mix(in.byte_offset);
+    }
+    for(const auto& aux : mesh->auxiliary)
+    {
+      mix(ossia::hash_string(aux.name));
+      mix(aux.buffer);
+      mix(aux.byte_offset);
+      mix(aux.byte_size);
+    }
+    // Buffers of the GPU may be other ones in every frame: they are followed
+    // without a rebuild. Those in CPU memory are uploaded by it.
+    bool cpu = false;
+    for(const auto& buf : mesh->buffers)
+    {
+      const auto* data = ossia::get_if<ossia::geometry::cpu_buffer>(&buf.data);
+      mix(data != nullptr);
+      if(data)
+      {
+        mix(reinterpret_cast<uintptr_t>(data->raw_data.get()));
+        mix(data->byte_size);
+        cpu = true;
+      }
+    }
+    if(cpu)
+      if(const auto* spec = findGeometryByPort(port); spec && spec->meshes)
+        mix(spec->meshes->dirty_index);
+  }
+  return layout;
+}
+
 void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge& edge)
 {
   // For each geometry_input with writable attributes, construct output geometry
@@ -3526,6 +3623,10 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
          || furtherMesh(k).first != binding.mesh_seen[k].first)
         further_structure_changed = true;
 
+    // What a COPY_FROM names in another input goes, comes back or moves with
+    // that input's producer.
+    const uint64_t copy_from = copyFromLayout(*geo_input);
+
     // Detect structural changes that require rebuilding the geometry from scratch
     const int cur_attr_count = (int)geo_input->attributes.size();
     bool structure_changed =
@@ -3535,7 +3636,8 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         || binding.prev_attribute_count != cur_attr_count
         || binding.prev_upstream_attr_count != upstream_attr_count
         || binding.prev_upstream_aux_count != upstream_aux_count
-        || binding.prev_mesh_count != mesh_count || further_structure_changed;
+        || binding.prev_mesh_count != mesh_count || further_structure_changed
+        || binding.prev_copy_from != copy_from;
 
     if(structure_changed)
     {
@@ -3700,20 +3802,24 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         }
       }
 
-      // Attach standalone storage buffers as auxiliary
+      // Attach standalone storage buffers as auxiliary. One adopted from an
+      // upstream auxiliary is that auxiliary's range of the producer's buffer,
+      // and is published at it: it takes the name, so the upstream entry is
+      // not forwarded below.
       for(const auto& sb : m_storageBuffers)
       {
         slots.storage.push_back(sb.buffer ? (int)out_geo.buffers.size() : -1);
         if(sb.buffer)
         {
           const int aux_buf_idx = (int)out_geo.buffers.size();
+          const int64_t sb_offset = sb.owned ? 0 : sb.offset;
           out_geo.buffers.push_back({
-              .data = ossia::geometry::gpu_buffer{sb.buffer, sb.size},
+              .data = ossia::geometry::gpu_buffer{sb.buffer, sb_offset + sb.size},
               .dirty = false});
 
           out_geo.auxiliary.push_back({
               .name = sb.name.toStdString(), .buffer = aux_buf_idx,
-              .byte_offset = 0, .byte_size = sb.size});
+              .byte_offset = sb_offset, .byte_size = sb.size});
         }
       }
 
@@ -3851,6 +3957,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
             if(src_aux->buffer >= 0 && src_aux->buffer < (int)src_mesh.buffers.size())
             {
               const int aux_buf_idx = (int)out_geo.buffers.size();
+              slots.copied.push_back({aux_buf_idx, port_idx, src_aux->buffer});
               out_geo.buffers.push_back(src_mesh.buffers[src_aux->buffer]);
               out_geo.auxiliary.push_back({
                   .name = aux_req.name, .buffer = aux_buf_idx,
@@ -3961,6 +4068,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
               break;
 
             const int buf_index = (int)out_geo.buffers.size();
+            slots.copied.push_back({buf_index, port_idx, in_inp.buffer});
 
             // Upload CPU buffers to GPU so the output geometry is uniform.
             const auto& src_buf = src_mesh.buffers[in_inp.buffer];
@@ -4101,6 +4209,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       binding.prev_upstream_attr_count = upstream_attr_count;
       binding.prev_upstream_aux_count = upstream_aux_count;
       binding.prev_mesh_count = mesh_count;
+      binding.prev_copy_from = copy_from;
       binding.mesh_seen.clear();
     }
     else
@@ -4180,6 +4289,19 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         }
       }
 
+      // The buffers of a COPY_FROM belong to another producer, which replaces
+      // and frees them. Those it has in CPU memory were uploaded by the
+      // rebuild, which copyFromLayout() asks for again when they change.
+      for(const auto& c : slots.copied)
+      {
+        const auto* src = copyFromMesh(c.port);
+        if(!src || c.source_buffer >= (int)src->buffers.size())
+          continue;
+        if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(
+               &src->buffers[c.source_buffer].data))
+          refreshGpuSlot(c.slot, static_cast<QRhiBuffer*>(gpu->handle), gpu->byte_size);
+      }
+
       if(binding_upstream)
       {
         const auto& in_mesh = *binding_upstream;
@@ -4239,8 +4361,22 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
 
       for(std::size_t i = 0; i < slots.storage.size() && i < m_storageBuffers.size(); i++)
       {
+        // As the auxiliaries above: the published range follows the buffer's.
         const auto& sb = m_storageBuffers[i];
-        refreshGpuSlot(slots.storage[i], sb.buffer, sb.size);
+        const int64_t sb_offset = sb.owned ? 0 : sb.offset;
+        refreshGpuSlot(slots.storage[i], sb.buffer, sb_offset + sb.size);
+        for(auto& oa : out_geo.auxiliary)
+        {
+          if(oa.buffer != slots.storage[i])
+            continue;
+          if(oa.byte_offset != sb_offset || oa.byte_size != sb.size)
+          {
+            oa.byte_offset = sb_offset;
+            oa.byte_size = sb.size;
+            any_handle_changed = true;
+          }
+          break;
+        }
       }
 
       // Forwarded upstream auxiliaries. The structural rebuild appended them
@@ -5260,6 +5396,35 @@ void RenderedCSFNode::adoptForSrb(QRhiBuffer* buf)
   m_srbAdoptedBuffers.push_back(buf);
 }
 
+namespace
+{
+// The bytes a producer published at `offset` in `buf`: `size`, or with 0 the
+// rest of the buffer.
+int64_t publishedExtent(const QRhiBuffer* buf, int64_t offset, int64_t size) noexcept
+{
+  if(size > 0)
+    return size;
+  return buf ? std::max<int64_t>(0, (int64_t)buf->size() - offset) : 0;
+}
+}
+
+void RenderedCSFNode::refreshPortBlockExtents(RenderList& renderer)
+{
+  for(const auto& [name, src] : m_portBlockSources)
+  {
+    int64_t extent = -1;
+    if(src.port_index < (int)this->node.input.size())
+      if(auto* port = this->node.input[src.port_index]; !port->edges.empty())
+        if(auto in = renderer.bufferForInput(*port->edges.front());
+           in.handle
+           && score::gfx::blockRefusal(
+                  in.handle, src.uniform, in.byte_offset, in.byte_size, src.min_size)
+                  .isEmpty())
+          extent = publishedExtent(in.handle, in.byte_offset, in.byte_size);
+    m_portBlockExtents[name] = extent;
+  }
+}
+
 void RenderedCSFNode::buildComputeSrbBindings(
     RenderList& renderer, QRhiResourceUpdateBatch& res,
     QList<QRhiShaderResourceBinding>& bindings)
@@ -5369,6 +5534,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
           QRhiBuffer* buf = it->buffer; // Default dummy buffer
           int64_t buf_offset = it->owned ? 0 : it->offset;
           int64_t buf_size = it->owned ? 0 : it->size;
+          int64_t port_extent = -1;
           auto port = this->node.input[input_port_index];
           if(!port->edges.empty())
           {
@@ -5397,11 +5563,14 @@ void RenderedCSFNode::buildComputeSrbBindings(
               buf = input_buf.handle;
               buf_offset = input_buf.byte_offset;
               buf_size = input_buf.byte_size;
+              port_extent = publishedExtent(buf, buf_offset, buf_size);
               // owned=false with no slot to hold it: without an adoption the
               // producer's release frees a buffer this SRB still binds.
               adoptForSrb(buf);
             }
           }
+          m_portBlockExtents[input.name] = port_extent;
+          m_portBlockSources[input.name] = {input_port_index, false, 0};
           bindings.append(storageBufferBinding(
               QRhiShaderResourceBinding::BufferLoad, bindingIndex++, buf, buf_offset,
               buf_size, m_srbRangeHash));
@@ -6097,13 +6266,16 @@ void RenderedCSFNode::buildComputeSrbBindings(
       // byte 0, an undersized one too.
       QRhiBuffer* buf{};
       score::gfx::BufferRange range{};
+      int64_t port_extent = -1;
+      const int64_t min_size
+          = score::gfx::minimumUniformBlockSize(uni->layout, n.m_descriptor);
+      m_portBlockSources[input.name] = {input_port_index, true, min_size};
       if(input_port_index < (int)this->node.input.size())
         if(auto* port = this->node.input[input_port_index]; !port->edges.empty())
           if(auto in = renderer.bufferForInput(*port->edges.front()); in.handle)
           {
             const QString why = score::gfx::blockRefusal(
-                in.handle, true, in.byte_offset, in.byte_size,
-                score::gfx::minimumUniformBlockSize(uni->layout, n.m_descriptor));
+                in.handle, true, in.byte_offset, in.byte_size, min_size);
             auto& said = m_uniformRefusals[input.name];
             if(why.isEmpty())
             {
@@ -6111,6 +6283,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
               buf = in.handle;
               range = score::gfx::bindableRange(
                   buf, in.byte_offset, in.byte_size, input.name.c_str(), true);
+              port_extent = publishedExtent(buf, in.byte_offset, in.byte_size);
               adoptForSrb(buf);
             }
             else if(why != said)
@@ -6120,6 +6293,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
               said = why;
             }
           }
+      m_portBlockExtents[input.name] = port_extent;
       if(!buf)
       {
         auto& ph = m_uniformPlaceholders[input.name];
@@ -6931,6 +7105,8 @@ void RenderedCSFNode::releaseState(RenderList& r)
   for(auto& [name, buf] : m_uniformPlaceholders)
     delete buf;
   m_uniformPlaceholders.clear();
+  m_portBlockExtents.clear();
+  m_portBlockSources.clear();
 
   for(auto sampler : m_inputSamplers)
   {
@@ -7070,6 +7246,8 @@ void RenderedCSFNode::update(
     }
   }
   
+  // $BYTESIZE_ / $COUNT_ of a port-fed block read this frame's extent.
+  refreshPortBlockExtents(renderer);
   updateStorageBuffers(renderer, res);
 
   // Unowned buffer pointers reference external GPU buffers whose lifetime
@@ -7788,6 +7966,13 @@ void RenderedCSFNode::runGeometryPasses(
         for(const auto& si : m_storageImages)
           if(si.name == qtarget && si.texture)
             return si.texture;
+
+        // A storage image declared as an AUXILIARY of a geometry input
+        // (e.g. a voxel grid carried on the scene cable).
+        for(const auto& gb : m_geometryBindings)
+          for(const auto& at : gb.auxiliary_textures)
+            if(at.is_storage && at.name == target && at.texture)
+              return at.texture;
 
         // INPUTS entry: walk descriptor.inputs looking for a named image/texture
         // input and map it to the corresponding sampled texture.

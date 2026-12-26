@@ -22,6 +22,8 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <memory>
+#include <span>
+#include <string>
 #include <vector>
 
 using namespace score::test::gfx;
@@ -198,4 +200,116 @@ TEST_CASE(
   const auto stale = staleLast ? fs.lightArenaSlots[1] : fs.lightArenaSlots[0];
   CHECK(live == r.liveLightIndex);
   CHECK(stale == 0xFFFFFFFFu);
+}
+
+// IncrementalFlatScene keeps the walk of an input whose scene did not change.
+// A slot freed behind that scene changes what the walk makes of it all the
+// same: the input is walked again, and only that one.
+TEST_CASE(
+    "IncrementalFlatScene walks an unchanged input again when a slot it names "
+    "is freed",
+    "[gfx][scene][flatten]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  struct
+  {
+    bool skipped{};
+    std::string why;
+    score::gfx::FlatScene live;
+    score::gfx::FlatScene freed;
+    uint32_t xformIndex{};
+    uint32_t lightIndex{};
+    uint64_t walksLive{};
+    uint64_t walksSame{};
+    uint64_t walksFreed{};
+    score::gfx::IncrementalFlatScene::Change same{};
+    score::gfx::IncrementalFlatScene::Change change{};
+  } r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    std::string probed;
+    if(!probe_api(backend, probed))
+    {
+      r.skipped = true;
+      r.why = probed;
+      return;
+    }
+    auto st = score::gfx::createRenderState(backend, QSize{32, 32}, nullptr);
+    if(!st || !st->rhi)
+    {
+      r.skipped = true;
+      r.why = "no rhi";
+      return;
+    }
+    QRhi& rhi = *st->rhi;
+    {
+      Reg reg;
+      auto* batch = rhi.nextResourceUpdateBatch();
+      reg.init(rhi, *batch);
+
+      auto xform = reg.allocate(Reg::Arena::RawTransform, 64);
+      auto light = reg.allocate(Reg::Arena::RawLight, 64);
+      r.xformIndex = reg.toOssiaRef(xform).internal_index;
+      r.lightIndex = reg.toOssiaRef(light).internal_index;
+
+      const auto stateOf = [](ossia::scene_node_ptr root) {
+        auto state = std::make_shared<ossia::scene_state>();
+        state->roots = std::make_shared<const std::vector<ossia::scene_node_ptr>>(
+            std::vector<ossia::scene_node_ptr>{std::move(root)});
+        state->version = 1;
+        return ossia::scene_spec{std::move(state)};
+      };
+      const std::vector<ossia::scene_spec> specs{
+          stateOf(makeNode(
+              {ossia::scene_payload{slotted(4.f, 3.f, -2.f, reg.toOssiaRef(xform))},
+               ossia::scene_payload{makeTriangleMesh()},
+               ossia::scene_payload{makeLight(reg.toOssiaRef(light))}})),
+          stateOf(makeNode({ossia::scene_payload{makeTriangleMesh()}}))};
+      const std::vector<const ossia::scene_spec*> inputs{&specs[0], &specs[1]};
+      const auto merged = ossia::merge_scenes(std::span<const ossia::scene_spec>{specs});
+
+      score::gfx::IncrementalFlatScene inc;
+      inc.update(inputs, merged, &reg);
+      r.live = inc.flat();
+      r.walksLive = inc.walkCount();
+      r.same = inc.update(inputs, merged, &reg);
+      r.walksSame = inc.walkCount();
+
+      reg.free(xform);
+      reg.free(light);
+      r.change = inc.update(inputs, merged, &reg);
+      r.freed = inc.flat();
+      r.walksFreed = inc.walkCount();
+
+      inc.clear();
+      // destroy() leaks the buffers on purpose (for a QRhi already gone).
+      reg.destroyOwned();
+    }
+    st->destroy();
+  });
+  if(r.skipped)
+    SKIP(r.why);
+
+  using Change = score::gfx::IncrementalFlatScene::Change;
+  CHECK(r.walksLive == 2);
+  REQUIRE(r.live.worldTransforms.size() == 1);
+  CHECK(r.live.worldTransforms[0].transform_slot == r.xformIndex);
+  REQUIRE(r.live.lightArenaSlots.size() == 1);
+  CHECK(r.live.lightArenaSlots[0] == r.lightIndex);
+  REQUIRE(r.live.draws.size() == 2);
+  CHECK(r.live.draws[0].transform_slot == r.xformIndex);
+
+  CHECK(r.same == Change::None);
+  CHECK(r.walksSame == 2);
+
+  // The light is now one without a slot: no longer a lightweight change.
+  CHECK(r.change == Change::Full);
+  CHECK(r.walksFreed == 3);
+  CHECK(r.freed.worldTransforms.empty());
+  REQUIRE(r.freed.lightArenaSlots.size() == 1);
+  CHECK(r.freed.lightArenaSlots[0] == 0xFFFFFFFFu);
+  CHECK(r.freed.loaderLights.size() == 1);
+  REQUIRE(r.freed.draws.size() == 2);
+  CHECK(r.freed.draws[0].transform_slot == 0xFFFFFFFFu);
 }

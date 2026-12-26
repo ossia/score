@@ -22,6 +22,11 @@
 //  - A blending raster draws the alpha-blended draws without depth write, so
 //    intersecting blended surfaces show through each other; one that does not
 //    blend, such as a shadow caster, keeps writing depth for them.
+//  - What only a full rebuild publishes follows a change behind an unchanged
+//    mesh tree: an InjectBuffer / InjectTexture handle, and a draw's blend
+//    mode or material tag (the _blend_draw_cmds range, draw_filter_keys). A
+//    material changing its colour only keeps the published geometry. These
+//    read the published geometry through a pass-through spy, not pixels.
 
 #include <score_test/Gfx.hpp>
 
@@ -49,7 +54,9 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <vector>
 
 using namespace score::test::gfx;
 using scene::StaticSceneNode;
@@ -1675,4 +1682,638 @@ TEST_CASE(
   const auto yellow = [](auto c) { return c[0] > 200 && c[1] > 200 && c[2] < 50; };
   CHECK(yellow(c0));
   CHECK(yellow(c1));
+}
+
+// An instance_component whose per-instance transforms and colors are CPU
+// buffer_data -- as scene importers (USD point instancers and instanceable
+// prims) produce them -- places and tints every instance. Only GPU-resident
+// streams were read: CPU ones were ignored, so every instance sat at the
+// prototype's origin with the default white. A narrow quad at x = 0, two
+// instances: red at x = -0.5, green at x = +0.5 (scaled 2x in x). The centre
+// must stay clear.
+namespace
+{
+constexpr const char* kInstanceVert = R"(void main()
+{
+  isf_vertShaderInit();
+  v_drawID = draw_id;
+  vec3 p = mat3(inst_matrix0.xyz, inst_matrix1.xyz, inst_matrix2.xyz) * position
+           + inst_translation;
+  v_color = inst_color0;
+  gl_Position = clipSpaceCorrMatrix * vec4(p.xy, 0.5, 1.0);
+  isf_vertShaderFinish();
+}
+)";
+
+// For a translation-only group: its compact slots carry no matrix.
+constexpr const char* kTranslationVert = R"(void main()
+{
+  isf_vertShaderInit();
+  v_drawID = draw_id;
+  v_color = inst_color0;
+  gl_Position = clipSpaceCorrMatrix * vec4(position.xy + inst_translation.xy, 0.5, 1.0);
+  isf_vertShaderFinish();
+}
+)";
+
+constexpr const char* kInstanceFrag = R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [
+    { "TYPE": "vec3", "NAME": "position" },
+    { "TYPE": "vec3", "NAME": "inst_translation", "SEMANTIC": "translation", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_color0", "SEMANTIC": "instance_color0", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_matrix0", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_matrix1", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_matrix2", "REQUIRED": false },
+    { "TYPE": "uint", "NAME": "draw_id", "SEMANTIC": "instance_draw_id", "REQUIRED": true }
+  ],
+  "VERTEX_OUTPUTS": [ { "TYPE": "uint", "NAME": "v_drawID" }, { "TYPE": "vec4", "NAME": "v_color" } ],
+  "FRAGMENT_INPUTS": [ { "TYPE": "uint", "NAME": "v_drawID" }, { "TYPE": "vec4", "NAME": "v_color" } ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "PIPELINE_STATE": { "CULL_MODE": "none" },
+  "INPUTS": []
+}*/
+void main()
+{
+  isf_FragColor = vec4(v_color.rgb, 1.0);
+}
+)";
+}
+
+TEST_CASE(
+    "CPU-resident instance transforms and colors place and tint each instance",
+    "[gfx][scene][instancing]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool matrices = GENERATE(true, false);
+  CAPTURE(backend_name(api), matrices);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs
+      = writeText(dir, "scenepp_cpu_inst.vert", matrices ? kInstanceVert : kTranslationVert);
+  const QString fs = writeText(dir, "scenepp_cpu_inst.frag", kInstanceFrag);
+
+  auto inst = std::make_shared<ossia::instance_component>();
+  inst->prototype = quad(-0.1f, 0.1f, 0xF1A00C1u);
+  inst->instance_count = 2;
+  using TF = ossia::instance_component::transform_format;
+  if(matrices)
+  {
+    // Column-major: identity at x = -0.5; scale x 2 at x = +0.5.
+    inst->transform_type = TF::mat4;
+    inst->instance_transforms = cpuBuffer(
+        {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.5f, 0, 0, 1,
+         2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5f, 0, 0, 1},
+        ossia::buffer_data::usage::storage_buffer);
+  }
+  else
+  {
+    // instance_component's `translation` layout: a tight vec3 per instance.
+    inst->transform_type = TF::translation;
+    inst->instance_transforms = cpuBuffer(
+        {-0.5f, 0, 0, 0.5f, 0, 0}, ossia::buffer_data::usage::storage_buffer);
+  }
+  inst->instance_colors = cpuBuffer(
+      {1, 0, 0, 1, 0, 1, 0, 1}, ossia::buffer_data::usage::storage_buffer);
+  inst->dirty_index = 1;
+  auto st = stateWith({nodeWith(ossia::instance_component_ptr{inst}, 0xC1)});
+
+  Result r;
+  uint64_t copiesAfterFirst{}, copiesAfterMore{};
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int raster = sceneChain(p, st, vs, fs);
+    if(raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(5);
+    r.img = p.readback(sink);
+    // The streams do not change: their copies were issued by the rebuild's
+    // frame, and are not issued again.
+    copiesAfterFirst = score::gfx::scenePreprocessorStats().onceCopies;
+    p.render(3);
+    copiesAfterMore = score::gfx::scenePreprocessorStats().onceCopies;
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  CHECK(copiesAfterFirst > 0);
+  CHECK(copiesAfterMore == copiesAfterFirst);
+  const auto left = r.img.at(kSize / 4, kSize / 2);
+  const auto right = r.img.at(3 * kSize / 4, kSize / 2);
+  const auto centre = r.img.center();
+  INFO("left " << scene::rgba_string(left) << " right " << scene::rgba_string(right)
+               << " centre " << scene::rgba_string(centre));
+  CHECK(left[0] > 200);
+  CHECK(left[1] < 50);
+  CHECK(right[1] > 200);
+  CHECK(right[0] < 50);
+  CHECK(centre[0] < 50);
+  CHECK(centre[1] < 50);
+
+  // The second quad's extent tells its matrix: x 0.4..0.6 unscaled, 0.3..0.7
+  // scaled 2x. Columns 43 and 52 (clip x 0.36 and 0.64) lie between the two
+  // spans, columns 38 and 57 (0.20 and 0.80) outside both. The first quad,
+  // unscaled at -0.5, leaves column 11 (-0.64) clear.
+  const auto clipX = [](int col) { return (float(col) + 0.5f) * 2.f / kSize - 1.f; };
+  const auto inner = r.img.at(43, kSize / 2);
+  const auto outer = r.img.at(52, kSize / 2);
+  const auto pastInner = r.img.at(38, kSize / 2);
+  const auto pastOuter = r.img.at(57, kSize / 2);
+  const auto pastLeft = r.img.at(11, kSize / 2);
+  INFO("x " << clipX(43) << ' ' << scene::rgba_string(inner) << ", x " << clipX(52)
+            << ' ' << scene::rgba_string(outer) << ", x " << clipX(38) << ' '
+            << scene::rgba_string(pastInner) << ", x " << clipX(57) << ' '
+            << scene::rgba_string(pastOuter) << ", x " << clipX(11) << ' '
+            << scene::rgba_string(pastLeft));
+  if(matrices)
+  {
+    CHECK(inner[1] > 200);
+    CHECK(outer[1] > 200);
+  }
+  else
+  {
+    CHECK(inner[1] < 50);
+    CHECK(outer[1] < 50);
+  }
+  CHECK(pastInner[1] < 50);
+  CHECK(pastOuter[1] < 50);
+  CHECK(pastLeft[0] < 50);
+}
+
+// One CPU buffer read with two packings: group A takes it as tight vec3
+// translations, widened to vec4 slots on upload; group B takes the same bytes
+// as vec4 colors. Each needs its own upload: sharing one handed B the widened
+// bytes, so its second instance read (1, 0.5, 1, 0) instead of (0.5, 1, 0, 1).
+TEST_CASE(
+    "a CPU instance stream read with two packings keeps an upload for each",
+    "[gfx][scene][instancing]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp_cpu_shared.vert", kTranslationVert);
+  const QString fs = writeText(dir, "scenepp_cpu_shared.frag", kInstanceFrag);
+
+  using TF = ossia::instance_component::transform_format;
+  // As vec3 translations: (-0.5, 0, 0) and (1, 0.5, 1).
+  // As vec4 colors: (-0.5, 0, 0, 1) and (0.5, 1, 0, 1).
+  const auto shared = cpuBuffer(
+      {-0.5f, 0, 0, 1, 0.5f, 1, 0, 1}, ossia::buffer_data::usage::storage_buffer);
+
+  auto a = std::make_shared<ossia::instance_component>();
+  a->prototype = quad(-0.1f, 0.1f, 0xF1A00C2u);
+  a->instance_count = 2;
+  a->transform_type = TF::translation;
+  a->instance_transforms = shared;
+  a->instance_colors = cpuBuffer(
+      {0, 0, 1, 1, 0, 0, 1, 1}, ossia::buffer_data::usage::storage_buffer);
+  a->dirty_index = 1;
+
+  auto b = std::make_shared<ossia::instance_component>();
+  b->prototype = quad(-0.1f, 0.1f, 0xF1A00C3u);
+  b->instance_count = 2;
+  b->transform_type = TF::translation;
+  b->instance_transforms
+      = cpuBuffer({0, 0.5f, 0, 0.5f, 0, 0}, ossia::buffer_data::usage::storage_buffer);
+  b->instance_colors = shared;
+  b->dirty_index = 1;
+
+  auto st = stateWith(
+      {nodeWith(ossia::instance_component_ptr{a}, 0xC2),
+       nodeWith(ossia::instance_component_ptr{b}, 0xC3)});
+
+  Result r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int raster = sceneChain(p, st, vs, fs);
+    if(raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(5);
+    r.img = p.readback(sink);
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  // A's first instance, at x = -0.5, in A's own blue.
+  const auto left = r.img.at(kSize / 4, kSize / 2);
+  // B's second instance, at x = +0.5, in the second vec4 of the shared bytes.
+  const auto right = r.img.at(3 * kSize / 4, kSize / 2);
+  INFO("left " << scene::rgba_string(left) << " right " << scene::rgba_string(right));
+  CHECK(left[2] > 200);
+  CHECK(left[0] < 50);
+  CHECK(right[1] > 200);
+  CHECK(std::abs(int(right[0]) - 128) <= 8);
+  CHECK(right[2] < 50);
+}
+
+// --- What the preprocessor published, read through a pass-through spy -------
+namespace
+{
+constexpr std::string_view kInjectBufferName = "spy_inject";
+constexpr std::string_view kInjectTextureName = "spy_inject_tex";
+
+struct Published
+{
+  bool captured = false;
+  const void* meshes = nullptr;
+  std::vector<uint32_t> filterKeys; // (tag_hash, material_index) per cmd
+  int blendFirst = -1;
+  int blendCount = -1;
+  void* injectBuffer = nullptr;
+  int64_t injectBufferSize = -1;
+  void* injectTexture = nullptr;
+};
+
+// Records the geometry the preprocessor published each frame, then forwards
+// it unchanged, so the raster downstream keeps the chain rendered.
+struct GeometrySpyNode final : score::gfx::ProcessNode
+{
+  mutable Published last;
+
+  GeometrySpyNode()
+  {
+    input.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+  }
+  score::gfx::NodeRenderer*
+  createRenderer(score::gfx::RenderList&) const noexcept override;
+};
+
+struct GeometrySpyRenderer final : score::gfx::NodeRenderer
+{
+  const GeometrySpyNode& self;
+  ossia::geometry_spec m_outputSpec;
+
+  explicit GeometrySpyRenderer(const GeometrySpyNode& n)
+      : NodeRenderer{n}
+      , self{n}
+  {
+  }
+
+  void init(score::gfx::RenderList&, QRhiResourceUpdateBatch&) override { }
+
+  void update(
+      score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*) override
+  {
+    m_outputSpec = this->geometry;
+    if(!m_outputSpec.meshes || m_outputSpec.meshes->meshes.empty())
+      return;
+    const auto& g = m_outputSpec.meshes->meshes[0];
+    Published p;
+    p.captured = true;
+    p.meshes = m_outputSpec.meshes.get();
+    if(const auto* a = g.find_auxiliary("draw_filter_keys");
+       a && a->buffer >= 0 && a->buffer < (int)g.buffers.size())
+      if(const auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(
+             &g.buffers[a->buffer].data);
+         cpu && cpu->raw_data)
+      {
+        const auto* keys = static_cast<const uint32_t*>(cpu->raw_data.get());
+        p.filterKeys.assign(keys, keys + a->byte_size / sizeof(uint32_t));
+      }
+    // An IndirectCmd is five uint32.
+    if(const auto* a = g.find_auxiliary("_blend_draw_cmds"))
+    {
+      p.blendFirst = int(a->byte_offset / 20);
+      p.blendCount = int(a->byte_size / 20);
+    }
+    if(const auto* a = g.find_auxiliary(kInjectBufferName);
+       a && a->buffer >= 0 && a->buffer < (int)g.buffers.size())
+      if(const auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(
+             &g.buffers[a->buffer].data))
+      {
+        p.injectBuffer = gpu->handle;
+        p.injectBufferSize = a->byte_size;
+      }
+    if(const auto* t = g.find_auxiliary_texture(kInjectTextureName))
+      p.injectTexture = t->native_handle;
+    self.last = std::move(p);
+  }
+
+  void runInitialPasses(
+      score::gfx::RenderList& renderer, QRhiCommandBuffer&, QRhiResourceUpdateBatch*&,
+      score::gfx::Edge& edge) override
+  {
+    if(!m_outputSpec.meshes || !edge.sink || !edge.sink->node)
+      return;
+    auto rn = edge.sink->node->renderedNodes.find(&renderer);
+    if(rn == edge.sink->node->renderedNodes.end())
+      return;
+    auto& in = edge.sink->node->input;
+    auto it = std::find(in.begin(), in.end(), edge.sink);
+    if(it != in.end())
+      rn->second->process(int(it - in.begin()), m_outputSpec, edge.source);
+  }
+  void
+  runRenderPass(score::gfx::RenderList&, QRhiCommandBuffer&, score::gfx::Edge&) override
+  {
+  }
+  void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
+  void release(score::gfx::RenderList&) override { m_outputSpec = {}; }
+};
+
+score::gfx::NodeRenderer*
+GeometrySpyNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new GeometrySpyRenderer{*this};
+}
+
+// A scene with one quad that injects a buffer and a texture, as InjectBuffer
+// and InjectTexture do. Each phase creates new ones, as an upstream node that
+// regrows its buffer does, behind the same mesh. The earlier ones are kept
+// alive until release: a stale reference reads a live resource, and the test
+// fails on the handle rather than on a freed one.
+struct InjectSceneNode final : score::gfx::ProcessNode
+{
+  std::atomic<int> requestedPhase{1};
+  mutable std::atomic<int> appliedPhase{0};
+  mutable void* currentBuffer = nullptr;
+  mutable void* currentTexture = nullptr;
+
+  InjectSceneNode()
+  {
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Scene, {}});
+  }
+  score::gfx::NodeRenderer*
+  createRenderer(score::gfx::RenderList&) const noexcept override;
+};
+
+struct InjectSceneRenderer final : scene::SourceRenderer
+{
+  const InjectSceneNode& self;
+  ossia::mesh_component_ptr m_mesh = quad(-1, 1, 0xF1A0091u);
+  std::vector<QRhiBuffer*> m_buffers;
+  std::vector<QRhiTexture*> m_textures;
+
+  explicit InjectSceneRenderer(const InjectSceneNode& n)
+      : SourceRenderer{n}
+      , self{n}
+  {
+  }
+
+  void init(score::gfx::RenderList&, QRhiResourceUpdateBatch&) override
+  {
+    m_initialized = true;
+  }
+
+  void update(
+      score::gfx::RenderList& r, QRhiResourceUpdateBatch&, score::gfx::Edge*) override
+  {
+    const int want = self.requestedPhase.load();
+    if(want == self.appliedPhase.load())
+      return;
+    auto& rhi = *r.state.rhi;
+    const int64_t size = 64 * want;
+    auto* buf = rhi.newBuffer(
+        QRhiBuffer::Static,
+        score::gfx::compatibleBufferUsage(rhi, QRhiBuffer::StorageBuffer), size);
+    if(!buf->create())
+      qFatal("inject buffer: create() failed");
+    auto* tex = rhi.newTexture(QRhiTexture::RGBA8, QSize(4, 4));
+    if(!tex->create())
+      qFatal("inject texture: create() failed");
+    m_buffers.push_back(buf);
+    m_textures.push_back(tex);
+
+    auto st = stateWith({nodeWith(ossia::mesh_component_ptr{m_mesh}, 91)});
+    st->inject_buffers.push_back({std::string(kInjectBufferName), buf, size});
+    st->inject_textures.push_back({std::string(kInjectTextureName), tex});
+    st->version = want;
+    st->dirty_index = want;
+    m_scene.state = std::move(st);
+    self.currentBuffer = buf;
+    self.currentTexture = tex;
+    self.appliedPhase.store(want);
+  }
+
+  void release(score::gfx::RenderList& r) override
+  {
+    for(auto* b : m_buffers)
+      delete b;
+    for(auto* t : m_textures)
+      delete t;
+    m_buffers.clear();
+    m_textures.clear();
+    SourceRenderer::release(r);
+  }
+};
+
+score::gfx::NodeRenderer*
+InjectSceneNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new InjectSceneRenderer{*this};
+}
+
+// scene node -> ScenePreprocessor -> spy -> raster -> sink.
+bool spyChain(
+    GfxPipeline& p, std::unique_ptr<score::gfx::ProcessNode> source,
+    GeometrySpyNode*& spy, const QString& vs, const QString& fs)
+{
+  const int src = p.addNode(std::move(source));
+  const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+  auto spyNode = std::make_unique<GeometrySpyNode>();
+  spy = spyNode.get();
+  const int sp = p.addNode(std::move(spyNode));
+  const int raster = p.addRaster(vs, fs);
+  if(src < 0 || flat < 0 || sp < 0 || raster < 0)
+    return false;
+  p.wire(p.nodeSceneOut(src, 0), p.nodeSceneIn(flat, 0));
+  p.wire(p.nodeGeometryOut(flat, 0), p.nodeGeometryIn(sp, 0));
+  p.wire(p.nodeGeometryOut(sp, 0), p.geometryIn(raster, 0));
+  const int sink = p.addSink({kSize, kSize});
+  p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+  return true;
+}
+
+std::shared_ptr<ossia::material_component> taggedMaterial(const char* tag, uint64_t id)
+{
+  auto m = std::make_shared<ossia::material_component>();
+  m->stable_id = id;
+  m->tag = tag;
+  return m;
+}
+}
+
+TEST_CASE(
+    "an injected buffer or texture replaced behind an unchanged mesh is published",
+    "[gfx][scene][inject]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp.vert", kVert);
+  const QString fs = writeText(dir, "scenepp_solid.frag", kSolidFrag);
+
+  bool skipped = false;
+  std::string err;
+  Published first, second;
+  void *buf1 = nullptr, *tex1 = nullptr, *buf2 = nullptr, *tex2 = nullptr;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto node = std::make_unique<InjectSceneNode>();
+    auto* producer = node.get();
+    GeometrySpyNode* spy = nullptr;
+    if(!spyChain(p, std::move(node), spy, vs, fs))
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    first = spy->last;
+    buf1 = producer->currentBuffer;
+    tex1 = producer->currentTexture;
+
+    producer->requestedPhase.store(2);
+    p.render(4);
+    second = spy->last;
+    buf2 = producer->currentBuffer;
+    tex2 = producer->currentTexture;
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+  REQUIRE(first.captured);
+  REQUIRE(second.captured);
+  REQUIRE(buf1 != buf2);
+  REQUIRE(tex1 != tex2);
+
+  CHECK(first.injectBuffer == buf1);
+  CHECK(first.injectBufferSize == 64);
+  CHECK(first.injectTexture == tex1);
+  // The rebuild republishes the geometry with the new handles.
+  CHECK(second.meshes != first.meshes);
+  CHECK(second.injectBuffer == buf2);
+  CHECK(second.injectBufferSize == 128);
+  CHECK(second.injectTexture == tex2);
+}
+
+TEST_CASE(
+    "a material change that keeps the draw order republishes the blend range "
+    "and the filter keys, and a colour change keeps the geometry",
+    "[gfx][scene][material][filter]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp.vert", kVert);
+  const QString fs = writeText(dir, "scenepp_solid.frag", kSolidFrag);
+
+  // Two quads, the right one drawn last, so that making it blended keeps the
+  // order. The materials are changed in place: same pointers, same slots.
+  auto matA = taggedMaterial("tag_a", 0xF1A00A1u);
+  auto matB = taggedMaterial("tag_b", 0xF1A00A2u);
+  auto left = std::make_shared<ossia::mesh_component>(*quad(-1, 0, 0xF1A00A3u));
+  auto right = std::make_shared<ossia::mesh_component>(*quad(0, 1, 0xF1A00A4u));
+  left->primitives[0].material = matA;
+  right->primitives[0].material = matB;
+  const auto makeState = [&](int64_t version) {
+    auto st = stateWith({nodeWith(ossia::mesh_component_ptr{left}, 0xA3),
+                         nodeWith(ossia::mesh_component_ptr{right}, 0xA4)});
+    st->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
+        std::vector<ossia::material_component_ptr>{matA, matB});
+    st->version = version;
+    st->dirty_index = version;
+    return st;
+  };
+  const auto tagHash = [](const char* t) { return (uint32_t)ossia::hash_string(t); };
+
+  bool skipped = false;
+  std::string err;
+  Published opaque, blended, recoloured;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto node = std::make_unique<StaticSceneNode>(makeState(1));
+    auto* scene = node.get();
+    GeometrySpyNode* spy = nullptr;
+    if(!spyChain(p, std::move(node), spy, vs, fs))
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    opaque = spy->last;
+
+    matB->alpha = ossia::alpha_mode::blend;
+    matB->tag = "tag_c";
+    scene->state = makeState(2);
+    p.render(4);
+    blended = spy->last;
+
+    matA->base_color_factor[1] = 0.f;
+    scene->state = makeState(3);
+    p.render(4);
+    recoloured = spy->last;
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+  REQUIRE(opaque.captured);
+  REQUIRE(blended.captured);
+  REQUIRE(recoloured.captured);
+
+  REQUIRE(opaque.filterKeys.size() == 4);
+  CHECK(opaque.filterKeys[0] == tagHash("tag_a"));
+  CHECK(opaque.filterKeys[2] == tagHash("tag_b"));
+  CHECK(opaque.blendCount == -1);
+
+  // The right quad's cmd, 1, is now the blended run, under its new tag, with
+  // the same material slot.
+  REQUIRE(blended.filterKeys.size() == 4);
+  CHECK(blended.filterKeys[0] == tagHash("tag_a"));
+  CHECK(blended.filterKeys[2] == tagHash("tag_c"));
+  CHECK(blended.filterKeys[3] == opaque.filterKeys[3]);
+  CHECK(blended.blendFirst == 1);
+  CHECK(blended.blendCount == 1);
+
+  // A colour is in the material arena only: the published geometry stays.
+  CHECK(recoloured.meshes == blended.meshes);
+  CHECK(recoloured.filterKeys == blended.filterKeys);
+  CHECK(recoloured.blendFirst == 1);
+  CHECK(recoloured.blendCount == 1);
 }

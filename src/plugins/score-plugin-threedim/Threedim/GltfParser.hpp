@@ -73,6 +73,8 @@ public:
     std::string name;
     ossia::scene_transform local_transform;
     int parent_index{-1};
+    // KHR_node_visibility: false hides the node and everything under it.
+    bool visible{true};
     std::vector<ScenePart> parts;
     std::shared_ptr<ossia::light_component> light;
     std::shared_ptr<ossia::camera_component> camera;
@@ -88,6 +90,9 @@ public:
     std::uint64_t stable_id{0};
     // Morph target weights: the node's own, else its mesh's defaults.
     std::vector<float> morph_weights;
+    // EXT_mesh_gpu_instancing: a column-major matrix per instance of the
+    // parts, relative to the node. Null: drawn once.
+    std::shared_ptr<std::vector<float>> instances;
   };
 
   std::vector<SceneNode> m_scene_nodes;

@@ -374,7 +374,8 @@ std::vector<std::shared_ptr<std::vector<float>>> generate_tangents(const mesh_me
   out.reserve(m.primitives.size());
   for(const auto& p : m.primitives)
     out.push_back(Threedim::generate_tangents_mikktspace(
-        p.positions, p.normals, p.texcoords, p.indices, p.vertex_count));
+        p.positions, p.normals, p.texcoords, p.indices, p.vertex_count,
+        /*v_down=*/true));
   return out;
 }
 

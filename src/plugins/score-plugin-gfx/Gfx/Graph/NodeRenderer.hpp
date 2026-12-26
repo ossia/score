@@ -166,6 +166,11 @@ public:
   process(int32_t port, const ossia::geometry_spec& v, const void* source_key);
   void process(int32_t port, const ossia::scene_spec& v, const void* source_key);
 
+  /// The producer behind `source_key` has no scene any more: what it published
+  /// on this port, which may name buffers it is about to free, is dropped.
+  /// Nothing happens when it had published none.
+  void withdrawScene(int32_t port, const void* source_key);
+
   /// Find the first geometry stored on the given sink port (across all
   /// sources). For single-producer-per-port consumers, which do not care
   /// which source produced it.
@@ -191,14 +196,24 @@ public:
         fn(kv->second);
   }
 
+  /// The scenes `scene` is the merge of, in merge order. Empty when `scene`
+  /// is not that merge any more: an input was removed, or changed in place,
+  /// since the last scene was published to this renderer, or `scene` was
+  /// replaced (a transform3d input).
+  ossia::small_vector<const ossia::scene_spec*, 4> mergedSceneInputs() const;
+
 private:
   /// Recompute `this->scene` from the current per-port inputs, reusing the
   /// memoized merge when the set of input scene_state pointers is unchanged.
   void rebuildMergedScene();
 
+  /// Drops the geometry and the scene that a source left on an input port.
+  void forgetSource(int32_t port, const void* source_key);
+
   /// The m_portScenes entries in the order each input port keeps its edges:
-  /// by source node id, then output index (see Edge::Edge). The map itself
-  /// is sorted by the source Port's address, which changes from run to run,
+  /// by Node::order of the source, then its id, then output index (see
+  /// Edge::Edge). The map itself is sorted by the source Port's address, which
+  /// changes from run to run,
   /// and merge_scenes is order-sensitive: the first input carrying an
   /// active camera wins.
   ossia::small_vector<const std::pair<std::pair<int32_t, const void*>, ossia::scene_spec>*, 4>
@@ -240,6 +255,15 @@ public:
   /// Per-(port, source) scene storage. See m_portGeometries comment.
   ossia::small_flat_map<PortSourceKey, ossia::scene_spec, 4> m_portScenes;
 
+  /// The scene state and version each (port, source) last extracted its
+  /// legacy geometry from, so an unchanged scene is not walked again.
+  struct ExtractedFrom
+  {
+    std::shared_ptr<const ossia::scene_state> state;
+    int64_t version{};
+  };
+  ossia::small_flat_map<PortSourceKey, ExtractedFrom, 4> m_portExtracted;
+
   /// Merge cache: the set of (scene_state pointer, version) pairs we
   /// last merged, and the resulting merged scene_spec. Keyed on BOTH
   /// pointer and version because halp-style producers (Camera,
@@ -256,9 +280,15 @@ public:
   /// geometry source re-pushing the same geometry_spec every frame
   /// produces a stable wrapped-scene shared_ptr (otherwise every frame
   /// produces a new wrapper → merge cache miss → full re-upload).
-  ossia::small_flat_map<
-      PortSourceKey, std::pair<ossia::geometry_spec, ossia::scene_spec>, 4>
-      m_wrapCache;
+  struct WrappedGeometry
+  {
+    ossia::geometry_spec geometry;
+    ossia::scene_spec scene;
+    /// Of the buffers the meshes had when they were wrapped: a producer may
+    /// replace them in the mesh_list it published.
+    uint64_t buffers{};
+  };
+  ossia::small_flat_map<PortSourceKey, WrappedGeometry, 4> m_wrapCache;
 
   int32_t nodeId{-1};
   bool materialChanged{false};

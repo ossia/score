@@ -276,6 +276,11 @@ endif()
 # produces is undefined, and the drivers that answer NaN lit them fully.
 score_add_gfx_test(soft_edge_blend SoftEdgeBlend.cpp)
 
+# The analytic albedo of the sheen lobe against the lobe integrated in a shader.
+score_add_gfx_test(sheen_albedo GfxSheenAlbedo.cpp)
+target_compile_definitions(test_gfx_sheen_albedo PRIVATE
+  SCORE_PBR_BRDF_FILE="${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/shaderlib/include/score_pbr_brdf.glsl")
+
 # MRT correctness against a closed-form pattern: GfxOrientation only reads
 # attachment 0 of a shader whose ramp is constant along X, so the horizontal axis,
 # the remaining attachments and per-attachment identity are all unpinned there.
@@ -902,6 +907,9 @@ score_gfx_test_offset_allocator(test_gfx_dynamic_slot)
 # GfxDynamicSlot leaves inert (it calls sweepMeshSlabs but never
 # acquireMeshSlab). Same OffsetAllocator inclusion as above, for the same reason.
 score_add_gfx_test(mesh_slabs GfxMeshSlabs.cpp)
+# More indices than the arena starts with: the buffer that replaces it, in the
+# picture and for another preprocessor of the output.
+score_add_gfx_test(mesh_index_growth GfxMeshIndexGrowth.cpp)
 
 # A material texture swapped live changes the frame WITHOUT a graph
 # rebuild, and a layer-growth change legitimately reallocates the
@@ -913,14 +921,20 @@ score_add_gfx_test(material_texture_swap GfxMaterialTextureSwap.cpp)
 score_add_gfx_test(material_presets_compile GfxMaterialPresetsCompile.cpp)
 score_add_gfx_test(material_preset_wrap GfxMaterialPresetWrap.cpp)
 score_gfx_test_offset_allocator(test_gfx_material_preset_wrap)
+score_add_gfx_test(material_preset_faces GfxMaterialPresetFaces.cpp)
+score_gfx_test_offset_allocator(test_gfx_material_preset_faces)
 score_add_gfx_test(scene_gpu_attribute_swap GfxScenePreprocessorGpuAttributeSwap.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_gpu_attribute_swap)
 score_add_gfx_test(scene_gpu_indices GfxScenePreprocessorGpuIndices.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_gpu_indices)
 score_add_gfx_test(scene_gpu_color_uv1 GfxScenePreprocessorGpuColorUv1.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_gpu_color_uv1)
+# A box of zeros in per_draw_bounds is no box: scene_filter_aabb_cull keeps it.
+score_add_gfx_test(scene_unset_bounds GfxSceneUnsetBounds.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_unset_bounds)
 score_gfx_test_offset_allocator(test_gfx_material_texture_swap)
 score_gfx_test_offset_allocator(test_gfx_mesh_slabs)
+score_gfx_test_offset_allocator(test_gfx_mesh_index_growth)
 
 # The GfxContext incremental edge-to-not-yet-present-node case is a DOCUMENTED
 # GAP: the two-channel GfxContext baseline-diff bug is not reproducible through
@@ -1621,6 +1635,13 @@ score_add_test(test_gfx_merge_geometries_transform
   LIBS test_gfx_engine_glue)
 score_link_plugins_for_static(test_gfx_merge_geometries_transform)
 
+# A node walks a published scene for its first mesh only when it changed.
+score_add_test(test_gfx_node_renderer_legacy_geometry
+  SOURCES NodeRendererLegacyGeometry.cpp
+  PLUGINS score_plugin_gfx score_lib_process
+  LIBS test_gfx_engine_glue)
+score_link_plugins_for_static(test_gfx_node_renderer_legacy_geometry)
+
 # Academy Texture Loader cubemaps (equirect faces + orientation, cross/strip
 # slicing and the over-read guard), driven directly on a QRhi.
 if(TARGET score_addon_academy AND TARGET score_plugin_avnd)
@@ -1712,6 +1733,11 @@ score_add_gfx_test(scene_library_shaders GfxSceneLibraryShaders.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_library_shaders)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)
 
+# A Scene Preprocessor with several inputs walks the one that changed, and a
+# camera move leaves its published geometry alone.
+score_add_gfx_test(scene_preprocessor_inputs GfxScenePreprocessorInputs.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_inputs)
+
 # A raw raster OUTPUTS.WIDTH / HEIGHT expression reading an input sizes the
 # target and follows the input, in 2D and cube outputs.
 score_add_gfx_test(raster_output_size_expression GfxRasterOutputSizeExpression.cpp)
@@ -1724,6 +1750,8 @@ score_add_gfx_test(raw_raster_cull_distances GfxRawRasterCullDistances.cpp)
 score_add_gfx_test(raster_aux_offset GfxRasterAuxOffset.cpp)
 score_add_gfx_test(raster_ubo_extent GfxRasterUboExtent.cpp)
 score_add_gfx_test(csf_uniform_input_range GfxCsfUniformInputRange.cpp)
+# $COUNT_ of a port-fed block follows the producer on the frame it resizes.
+score_add_gfx_test(csf_port_extent_resize GfxCsfPortExtentResize.cpp)
 score_add_gfx_test(isf_output_size_expression GfxIsfOutputSizeExpression.cpp)
 score_add_gfx_test(isf_last_pass_settings GfxIsfLastPassSettings.cpp)
 score_add_gfx_test(isf_depth_travel GfxIsfDepthTravel.cpp)
@@ -1779,6 +1807,10 @@ endif()
 # and then dropped with one warning, instead of re-entering the edge diff on
 # every tick. Drives the real document GfxContext.
 score_add_gfx_process_test(edge_retry_bound GfxEdgeRetryBound.cpp)
+
+# A node made again while the graph runs comes back in its place among those
+# that feed the same input.
+score_add_gfx_process_test(node_place GfxNodePlace.cpp)
 
 # Extract buffer picks up a CSF geometry's buffers created after its init.
 if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
@@ -2325,6 +2357,9 @@ score_add_gfx_test(csf_empty_target_count GfxCsfEmptyTargetCount.cpp)
 
 # A feedback receiver's geometry auxiliary keeps its contents (C45).
 score_add_gfx_test(csf_aux_feedback_counter GfxCsfAuxFeedbackCounter.cpp)
+
+# A 3D_IMAGE pass targeting a geometry auxiliary is sized from it.
+score_add_gfx_test(csf_aux_image_dispatch GfxCsfAuxImageDispatch.cpp)
 
 # An image input samples with the sampler its JSON declares (U34).
 score_add_gfx_test(isf_sampler_json GfxIsfSamplerJson.cpp)

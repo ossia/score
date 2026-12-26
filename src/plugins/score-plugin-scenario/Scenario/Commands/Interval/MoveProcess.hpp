@@ -41,5 +41,6 @@ private:
   Scenario::FullRack m_oldFull;
   int m_oldPos{};
   bool m_addedSlot{};
+  std::vector<Id<Process::ProcessModel>> m_following;
 };
 }

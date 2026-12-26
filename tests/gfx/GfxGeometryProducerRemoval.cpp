@@ -135,6 +135,301 @@ bool solid_clear(const ReadbackImage& img)
     }
   return true;
 }
+
+// Forwards its geometry, and publishes it again when it loses its input, as
+// the scene preprocessor does to take back the textures it had borrowed.
+struct RelayNode final : score::gfx::ProcessNode
+{
+  RelayNode()
+  {
+    input.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+  }
+  score::gfx::NodeRenderer* createRenderer(score::gfx::RenderList&) const
+      noexcept override;
+};
+
+struct RelayRenderer final : score::gfx::NodeRenderer
+{
+  using NodeRenderer::NodeRenderer;
+  ossia::geometry_spec last;
+
+  void publish(score::gfx::RenderList& rl)
+  {
+    for(auto* e : node.output[0]->edges)
+      if(auto it = e->sink->node->renderedNodes.find(&rl);
+         it != e->sink->node->renderedNodes.end())
+        it->second->process(
+            int(ossia::index_in_container(e->sink->node->input, e->sink)), last,
+            e->source);
+  }
+  void init(score::gfx::RenderList&, QRhiResourceUpdateBatch&) override
+  {
+    m_initialized = true;
+  }
+  void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*)
+      override
+  {
+  }
+  void runInitialPasses(
+      score::gfx::RenderList& rl, QRhiCommandBuffer&, QRhiResourceUpdateBatch*&,
+      score::gfx::Edge&) override
+  {
+    last = this->geometry;
+    if(last.meshes)
+      publish(rl);
+  }
+  void removeInputEdge(score::gfx::RenderList& rl, score::gfx::Edge& e) override
+  {
+    NodeRenderer::removeInputEdge(rl, e);
+    publish(rl);
+  }
+  void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
+  void runRenderPass(score::gfx::RenderList&, QRhiCommandBuffer&, score::gfx::Edge&)
+      override
+  {
+  }
+  void release(score::gfx::RenderList&) override
+  {
+    last = {};
+    m_initialized = false;
+  }
+};
+
+score::gfx::NodeRenderer* RelayNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new RelayRenderer{*this};
+}
+}
+
+TEST_CASE(
+    "a node that publishes again when it loses an input leaves nothing behind",
+    "[gfx][l3][incremental][removal][raster]")
+{
+  // The shadow maps of a deleted Scene Preprocessor: the pipeline was told
+  // that the preprocessor leaves, then the preprocessor that its textures do,
+  // and published once more. The pipeline went on drawing from freed buffers
+  // (tiers/variants-shadows-alpha-mask.score, SIGSEGV in the driver).
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+  const bool outputFirst = GENERATE(true, false);
+  CAPTURE(outputFirst);
+
+  Shot out;
+  bool ran = false, hadGeometry = false, keepsGeometry = true;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int a = p.addIsf(corpus("syn-geo-producer.cs"));
+    const int m = p.addNode(std::make_unique<RelayNode>());
+    const int r
+        = p.addRaster(corpus("syn-raster-single.vs"), corpus("syn-raster-single.fs"));
+    const int s0 = p.addSink({64, 64});
+    // Edges are visited in the order they are made
+    if(outputFirst)
+      p.wire(p.nodeGeometryOut(m), p.geometryIn(r, 0));
+    p.wire(p.geometryOut(a, 0), p.nodeGeometryIn(m));
+    if(!outputFirst)
+      p.wire(p.nodeGeometryOut(m), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    p.render(4);
+    out.a = p.readback(s0);
+
+    const auto geometry = [&] {
+      const auto& rn = p.isf(r)->renderedNodes;
+      return !rn.empty() && bool(rn.begin()->second->geometry.meshes);
+    };
+    hadGeometry = geometry();
+    p.graph().removeNodeAndEdges(p.node(m));
+    p.graph().removeNode(p.node(m));
+    keepsGeometry = geometry();
+    p.render(8);
+    out.b = p.readback(s0);
+    out.error = p.error();
+    ran = true;
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  REQUIRE(out.error.empty());
+  REQUIRE(ran);
+  CHECK(solid_green(out.a));
+  CHECK(hadGeometry);
+  CHECK_FALSE(keepsGeometry);
+  REQUIRE(out.b.valid());
+  CHECK(uniform_frame(out.b));
+}
+
+TEST_CASE(
+    "a stream copied from another geometry follows its producer",
+    "[gfx][l3][incremental][removal][raster]")
+{
+  // A compute shader that publishes a stream of its input as it is (COPY_FROM)
+  // next to its own: the producer is replaced by one with the same counts,
+  // which is what an undone deletion does. The consumer went on drawing from
+  // the buffers of the first one, freed since
+  // (_engine-repros/custom-semantic-face-mask.score, SIGSEGV in the driver).
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  Shot out;
+  bool ran = false, namesReplaced = true, namesRemoved = true;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int a = p.addCsf(corpus("csf-copyfrom-colour-source.cs"));
+    const int b = p.addCsf(corpus("csf-copyfrom-colour-source.cs"));
+    const int c = p.addCsf(corpus("csf-copyfrom-colour.cs"));
+    const int r
+        = p.addRaster(corpus("raw-raster-basic.vs"), corpus("raw-raster-basic.fs"));
+    const int s0 = p.addSink({64, 64});
+    if(a < 0 || b < 0 || c < 0 || r < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    p.wire(p.geometryOut(a, 0), p.geometryIn(c, 0));
+    p.wire(p.geometryOut(c, 0), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    setControl(*p.isf(b), nth_control_input(*p.isf(b), 0), 1.f);
+
+    const auto buffers = [](const ossia::geometry_spec& spec) {
+      std::vector<void*> res;
+      if(spec.meshes)
+        for(const auto& mesh : spec.meshes->meshes)
+          for(const auto& buf : mesh.buffers)
+            if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&buf.data))
+              if(gpu->handle)
+                res.push_back(gpu->handle);
+      return res;
+    };
+    const auto names = [&](int node, const std::vector<void*>& freed) {
+      const auto& rn = p.isf(node)->renderedNodes;
+      if(rn.empty())
+        return false;
+      for(auto* handle : buffers(rn.begin()->second->geometry))
+        if(ossia::contains(freed, handle))
+          return true;
+      return false;
+    };
+    const auto received = [&](int node) {
+      const auto& rn = p.isf(node)->renderedNodes;
+      return rn.empty() ? std::vector<void*>{} : buffers(rn.begin()->second->geometry);
+    };
+
+    p.render(4);
+    out.a = p.readback(s0);
+
+    const auto ofA = received(c);
+    p.removeNodeIncremental(a);
+    p.addEdgeIncremental(
+        p.geometryOut(b, 0), p.geometryIn(c, 0), Process::CableType::ImmediateGlutton);
+    p.render(1);
+    // Allocated while those of A wait to be freed: at other addresses
+    namesReplaced = ofA.empty() || names(r, ofA);
+    p.render(8);
+    out.b = p.readback(s0);
+
+    const auto ofB = received(c);
+    p.removeNodeIncremental(b);
+    p.render(1);
+    namesRemoved = ofB.empty() || names(r, ofB);
+    p.render(8);
+    out.c = p.readback(s0);
+    out.error = p.error();
+    ran = true;
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  INFO(out.error);
+  REQUIRE(out.error.empty());
+  REQUIRE(ran);
+  CHECK(solid_green(out.a));
+  CHECK_FALSE(namesReplaced);
+  REQUIRE(out.b.valid());
+  CHECK(near(out.b.at(32, 32), {0, 0, 255, 255}, 6));
+  CHECK(uniform_frame(out.b));
+  CHECK_FALSE(namesRemoved);
+  REQUIRE(out.c.valid());
+  CHECK(uniform_frame(out.c));
+}
+
+TEST_CASE(
+    "a vertex attribute that arrives with a later geometry is drawn",
+    "[gfx][l3][incremental][raster]")
+{
+  // Played without its producer, a compute shader that modifies a geometry
+  // publishes what it writes itself. The producer brought back adds a colour,
+  // which the shader forwards: the consumer, for which the colour is
+  // optional, went on drawing in white
+  // (points/superformula-points.score, deleted, played, undone).
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  Shot out;
+  bool ran = false, colourPublished = false;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int a = p.addCsf(corpus("csf-copyfrom-colour-source.cs"));
+    const int c = p.addCsf(corpus("csf-position-modifier.cs"));
+    const int r = p.addRaster(
+        corpus("raw-raster-optional-colour.vs"), corpus("raw-raster-optional-colour.fs"));
+    const int s0 = p.addSink({64, 64});
+    if(a < 0 || c < 0 || r < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    p.wire(p.geometryOut(c, 0), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    p.render(4);
+    out.a = p.readback(s0);
+    p.addEdgeIncremental(
+        p.geometryOut(a, 0), p.geometryIn(c, 0), Process::CableType::ImmediateGlutton);
+    p.render(6);
+    out.b = p.readback(s0);
+    if(const auto& rn = p.isf(r)->renderedNodes; !rn.empty())
+      if(const auto& g = rn.begin()->second->geometry.meshes; g && !g->meshes.empty())
+        colourPublished = g->meshes[0].find(ossia::attribute_semantic::color0) != nullptr;
+    out.error = p.error();
+    ran = true;
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  INFO(out.error);
+  REQUIRE(out.error.empty());
+  REQUIRE(ran);
+  REQUIRE(out.a.valid());
+  CHECK(near(out.a.at(32, 32), {255, 255, 255, 255}, 6));
+  CHECK(colourPublished);
+  CHECK(solid_green(out.b));
 }
 
 TEST_CASE(
