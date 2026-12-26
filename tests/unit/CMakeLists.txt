@@ -3949,6 +3949,14 @@ if(TARGET score_plugin_audio)
     PLUGINS score_plugin_audio score_plugin_deviceexplorer score_lib_device)
 endif()
 
+if(TARGET score_plugin_audio)
+  score_add_test(test_unit_audio_routing
+    SOURCES AudioRoutingTest.cpp
+    APP
+    PLUGINS score_plugin_audio score_plugin_deviceexplorer score_plugin_scenario
+            score_lib_process score_lib_device)
+endif()
+
 # They measure time: nothing runs beside them
 foreach(_t test_unit_step_gate_release test_unit_patternist_robustness test_unit_musical_grid
            test_unit_timers test_unit_audio_tick_handshake)

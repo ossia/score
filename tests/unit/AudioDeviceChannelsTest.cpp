@@ -21,6 +21,7 @@
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioInterface.hpp>
 #include <Audio/PipeWireInterface.hpp>
+#include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -33,7 +34,7 @@
 
 #include <QApplication>
 #include <QComboBox>
-#include <QTableWidget>
+#include <QTableView>
 
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
@@ -75,19 +76,17 @@ Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& 
   std::unique_ptr<Device::AddressDialog> dialog{
       proto->makeAddAddressDialog(*dev, doc.context(), nullptr)};
   REQUIRE(dialog);
-  auto* matrix = dialog->findChild<QTableWidget*>();
+  auto* matrix = static_cast<Audio::RoutingMatrix*>(dialog->findChild<QTableView*>());
   auto* type = dialog->findChild<QComboBox*>();
   REQUIRE(matrix);
   REQUIRE(type);
 
   Columns res;
   REQUIRE(type->currentIndex() == 0); // In
-  res.in = matrix->columnCount();
+  res.in = matrix->cardChannels();
 
-  type->setCurrentIndex(1); // Out: updated through a queued connection
-  QApplication::processEvents();
-  QApplication::processEvents();
-  res.out = matrix->columnCount();
+  type->setCurrentIndex(1); // Out
+  res.out = matrix->cardChannels();
   return res;
 }
 }
