@@ -1,22 +1,42 @@
 #include "ScriptableScenarioComponent.hpp"
 
-#include <ossia/editor/scenario/time_sync.hpp>
-
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
 
+#include <Transport/DocumentPlugin.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/ComponentUtils.hpp>
 #include <score/tools/Bind.hpp>
 
+#include <core/document/Document.hpp>
+#include <core/presenter/DocumentManager.hpp>
+
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/editor/scenario/time_sync.hpp>
 #include <ossia/network/base/parameter.hpp>
 
 #include <ossia-qt/invoke.hpp>
 
 #include <QApplication>
 #include <QPointer>
+#include <QTimer>
 
 namespace LocalTree
 {
+namespace
+{
+void runInGui(ScriptableTreeBase* tree, Execution::ExecutionCommand cmd)
+{
+  if(tree)
+    tree->runInGui(std::move(cmd));
+  else
+    ossia::qt::run_async(qApp, [cmd = std::move(cmd)]() mutable { cmd(); });
+}
+}
+
 ScriptableTimeSync::ScriptableTimeSync(
     ScriptableRoots roots, Scenario::TimeSyncModel& sync,
     const score::DocumentContext& ctx, QObject* parent)
@@ -66,10 +86,10 @@ void ScriptableTimeSync::refresh()
     m_trigger = std::make_unique<ParameterBinding>(*param);
     m_trigger->callback = param->add_callback(
         [s = QPointer{&m_sync}, alive = m_trigger->alive,
-         exec = m_execution](const ossia::value&) {
+         exec = m_execution, tree = m_roots.tree](const ossia::value&) {
       if(exec->trigger())
         return;
-      ossia::qt::run_async(qApp, [s, alive] {
+      runInGui(tree, [s, alive] {
         if(*alive && s)
           s->triggeredByGui();
       });
@@ -155,10 +175,268 @@ ScriptableInterval::ScriptableInterval(
     add(proc);
   interval.processes.mutable_added.connect<&ScriptableInterval::add>(this);
   interval.processes.removing.connect<&ScriptableInterval::remove>(this);
+
+  if(!roots.intervals)
+    return;
+  con(interval, &Scenario::IntervalModel::scriptableChanged, this, [this] { refresh(); });
+  con(interval.metadata(), &score::ModelMetadata::NameChanged, this,
+      [this](const QString& name) {
+    if(!m_node || m_node->get_name() == name.toStdString())
+      return;
+    m_given.follow(name);
+    renameScriptableNode(*m_node, name, [this, name](const QString& n) {
+      giveName(m_given, this->interval().metadata(), name, n);
+    });
+  });
+  con(interval, &Scenario::IntervalModel::executionEvent, this, [this] { publishState(); });
+  con(interval, &Scenario::IntervalModel::executingChanged, this, [this] { publishState(); });
+  con(interval, &Scenario::IntervalModel::runCountChanged, this, [this] { publishState(); });
+  con(interval.duration, &Scenario::IntervalDurations::playPercentageChanged, this,
+      [this] { publishState(); });
+  refresh();
+}
+
+namespace
+{
+//! A play waiting for its scenario to execute.
+struct WaitingPlay
+{
+  QMetaObject::Connection scenarioStarted, documentStopped, launchDropped;
+};
+//! At most one per interval.
+ossia::hash_map<const Scenario::IntervalModel*, std::shared_ptr<WaitingPlay>>&
+waitingPlays()
+{
+  static ossia::hash_map<const Scenario::IntervalModel*, std::shared_ptr<WaitingPlay>> w;
+  return w;
+}
+//! Forgets the play waiting for @p itv. False if it was not @p play.
+bool forgetPlay(const Scenario::IntervalModel* itv, const std::shared_ptr<WaitingPlay>& play)
+{
+  auto& w = waitingPlays();
+  auto it = w.find(itv);
+  if(it == w.end() || it->second != play)
+    return false;
+  for(auto& c :
+      {it->second->scenarioStarted, it->second->documentStopped,
+       it->second->launchDropped})
+    QObject::disconnect(c);
+  w.erase(it);
+  return true;
+}
+
+Execution::ScenarioComponentBase* executionOf(const Scenario::IntervalModel& itv)
+{
+  auto sc = qobject_cast<Scenario::ProcessModel*>(itv.parent());
+  return sc ? score::findComponent<Execution::ScenarioComponentBase>(sc->components())
+            : nullptr;
+}
+
+//! Plays (or stops) an interval as its header buttons do. A play while the
+//! document is stopped starts the document, then launches the interval once
+//! its scenario executes, if it does within a few seconds. A stop meanwhile,
+//! of the interval or of the document, drops it. The root interval plays and
+//! stops as the document.
+void launchInterval(
+    Scenario::IntervalModel* itv, bool play, const std::function<bool()>& playing)
+{
+  if(!itv)
+    return;
+  auto plug = score::GUIAppContext()
+                  .findGuiApplicationPlugin<Scenario::ScenarioApplicationPlugin>();
+  if(!play && plug)
+    plug->execution().launchDropped(itv);
+  auto sc = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  if(auto comp = executionOf(*itv))
+  {
+    if(play)
+      comp->launchInterval(*itv, {});
+    else
+      comp->stopInterval(*itv, Execution::ScenarioComponentBase::StopOptions{});
+    return;
+  }
+  if(!plug)
+    return;
+  const bool root = !sc && !Scenario::closestParentInterval(itv->parent());
+  // The transport acts on the document shown.
+  if(score::IDocument::try_documentFromObject(*itv)
+     != score::GUIAppContext().documents.currentDocument())
+  {
+    qDebug() << "score:/intervals:" << itv->metadata().getName()
+             << "is not in the document shown, the one that plays";
+    return;
+  }
+  if(!play)
+  {
+    if(root)
+      plug->execution().stopDocument();
+    return;
+  }
+  if(root)
+  {
+    plug->execution().playDocument();
+    return;
+  }
+  if(!sc)
+    return;
+  if(playing && playing())
+  {
+    // Its scenario is not part of what plays: nothing would launch it, and
+    // what plays is left where it is.
+    static bool logged = false;
+    if(!std::exchange(logged, true))
+      qDebug() << "score:/intervals: play ignored, the scenario of"
+               << itv->metadata().getName() << "is not part of what plays";
+    return;
+  }
+  // Several plays before it executes launch it once.
+  if(waitingPlays().contains(itv))
+    return;
+  auto waiting = std::make_shared<WaitingPlay>();
+  waitingPlays().emplace(itv, waiting);
+  // After the components of the scenario are all set up.
+  auto launch = [itv = QPointer{itv}, w = std::weak_ptr{waiting}] {
+    QTimer::singleShot(0, [itv, w] {
+      auto waiting = w.lock();
+      if(!itv || !waiting)
+        return;
+      auto comp = executionOf(*itv);
+      if(!comp)
+        return;
+      if(forgetPlay(itv.data(), waiting))
+        comp->launchInterval(*itv, {});
+    });
+  };
+  waiting->scenarioStarted
+      = QObject::connect(sc, &Process::ProcessModel::startExecution, itv, launch);
+  auto forget = [itv, w = std::weak_ptr{waiting}] {
+    if(auto waiting = w.lock())
+      forgetPlay(itv, waiting);
+  };
+  if(auto transport = score::IDocument::documentContext(*itv)
+                          .findPlugin<Transport::DocumentPlugin>())
+    waiting->documentStopped = QObject::connect(
+        transport, &Transport::DocumentPlugin::stop, itv, forget);
+  waiting->launchDropped = QObject::connect(
+      &plug->execution(), &Scenario::ScenarioExecution::launchDropped, itv,
+      [itv, forget](Scenario::IntervalModel* dropped) {
+    if(dropped == itv)
+      forget();
+  });
+  // The play started elsewhere, or the box is not reached soon: no launch
+  // much later, in a play that did not ask for it.
+  QTimer::singleShot(5000, itv, forget);
+  QObject::connect(itv, &QObject::destroyed, forget);
+  plug->execution().playDocument();
+}
+}
+
+void ScriptableInterval::refresh()
+{
+  auto& itv = interval();
+  if(itv.scriptable() && !m_node)
+  {
+    const auto own = itv.metadata().getName();
+    m_given.follow(own);
+    m_node = createScriptableNode(
+        m_roots, *m_roots.intervals, own,
+        [this, own](const QString& n) { giveName(m_given, interval().metadata(), own, n); });
+    if(!m_node)
+      return;
+    tagNode(m_roots, *m_node, itv);
+
+    // A node retired while the execution holds it comes back with its
+    // children: they are taken as they are. Each stands for the interval, so
+    // that what uses its address follows a rename.
+    auto child = [this](const char* name) {
+      auto n = m_node->find_child(std::string_view{name});
+      if(!n)
+        n = m_node->create_child(name);
+      tagNode(m_roots, *n, interval(), QString::fromLatin1(name));
+      return n;
+    };
+    // Shared so that a write, possibly on the audio thread, copies no function
+    struct Target
+    {
+      QPointer<Scenario::IntervalModel> itv;
+      std::shared_ptr<bool> alive;
+      std::function<bool()> playing;
+    };
+    auto impulse = [this, child](const char* name, bool play) {
+      auto n = child(name);
+      auto param = n->create_parameter(ossia::val_type::IMPULSE);
+      param->set_access(ossia::access_mode::SET);
+      auto b = std::make_unique<ParameterBinding>(*param);
+      auto target = std::make_shared<const Target>(
+          Target{&interval(), b->alive, m_roots.playing});
+      b->callback = param->add_callback(
+          [target, play, tree = m_roots.tree](const ossia::value&) {
+        const bool executing = ScriptableTreeBase::onExecutionThread();
+        runInGui(tree, [target, play, executing] {
+          auto& [itv, alive, playing] = *target;
+          if(!*alive || !itv)
+            return;
+          // Asked by an execution that has ended since: it starts no other
+          if(executing && !(playing && playing()))
+            return;
+          launchInterval(itv.data(), play, playing);
+        });
+      });
+      m_bindings.push_back(std::move(b));
+    };
+    impulse("play", true);
+    impulse("stop", false);
+
+    auto readOnly = [child](const char* name, ossia::val_type t) {
+      auto param = child(name)->create_parameter(t);
+      param->set_access(ossia::access_mode::GET);
+      return param;
+    };
+    m_running = readOnly("running", ossia::val_type::BOOL);
+    // From 0 at the start to 1 at the end: Self's position is a date in ms.
+    m_position = readOnly("progress", ossia::val_type::FLOAT);
+    m_runs = readOnly("runs", ossia::val_type::INT);
+    m_published = false;
+    publishState();
+  }
+  else if(!itv.scriptable() && m_node)
+  {
+    m_bindings.clear();
+    m_running = m_position = m_runs = nullptr;
+    retireNode(m_roots, *m_node);
+    m_node = nullptr;
+    m_given();
+  }
+}
+
+void ScriptableInterval::publishState()
+{
+  if(!m_node || !m_running)
+    return;
+  auto& itv = interval();
+  // Each when it changes: the progress moves every frame, the others rarely.
+  const bool running = itv.executing();
+  const float position = float(std::max(0., itv.duration.playPercentage()));
+  const int runs = itv.runCount();
+  if(running != m_lastRunning || !m_published)
+    m_running->push_value(running);
+  if(position != m_lastPosition || !m_published)
+    m_position->push_value(position);
+  if(runs != m_lastRuns || !m_published)
+    m_runs->push_value(runs);
+  m_lastRunning = running;
+  m_lastPosition = position;
+  m_lastRuns = runs;
+  m_published = true;
 }
 
 ScriptableInterval::~ScriptableInterval()
 {
+  if(m_node)
+  {
+    m_bindings.clear();
+    retireNode(m_roots, *m_node);
+  }
   for(auto& [proc, comp] : m_children)
     proc->components().remove(comp);
 }
@@ -241,6 +519,14 @@ ScriptableScenarioBase::make<ScriptableState, Scenario::StateModel>(Scenario::St
 ::State::Address scriptableAddress(const Scenario::TimeSyncModel& sync)
 {
   if(auto c = findComponent<ScriptableTimeSync>(sync.components()))
+    if(auto n = c->node())
+      return addressOfNode(*n);
+  return {};
+}
+
+::State::Address scriptableAddress(const Scenario::IntervalModel& itv)
+{
+  if(auto c = findComponent<ScriptableInterval>(itv.components()))
     if(auto n = c->node())
       return addressOfNode(*n);
   return {};

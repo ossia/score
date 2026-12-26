@@ -20,6 +20,11 @@
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
@@ -691,3 +696,84 @@ TEST_CASE("the addresses of a document made before the namespace are read as the
   });
 }
 
+
+TEST_CASE("what uses the play address of an interval follows its name")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    CommandDispatcher<> disp{dctx.commandStack};
+    auto box = [&](const QString& name, double y) -> Scenario::IntervalModel& {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+      auto& itv = m.createBox(
+          score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+          TimeVal::fromMsecs(2000), y);
+      m.commit();
+      disp.submit<Scenario::Command::ChangeElementName<Scenario::IntervalModel>>(itv, name);
+      return itv;
+    };
+    auto& clip = box("clip", 0.2);
+    disp.submit<Scenario::Command::SetIntervalScriptable>(clip, true);
+    QApplication::processEvents();
+
+    auto& state = some_state(*doc);
+    disp.submit<Scenario::Command::AddMessagesToState>(
+        state, State::MessageList{State::Message{
+                   *State::parseAddressAccessor("score:/intervals/clip/play"), true}});
+    auto proc = score::test::add_process(*doc, smooth_uuid, {});
+    REQUIRE(proc);
+    auto& port = control_named(*proc, QStringLiteral("Amount"));
+    disp.submit<Process::ChangePortAddress>(
+        port, *State::parseAddressAccessor("score:/intervals/clip/progress"));
+
+    auto check = [](score::Document& d, const Process::ControlInlet& in,
+                    const QString& name) {
+      const auto msgs = Process::flatten(some_state(d).messages().rootNode());
+      REQUIRE(msgs.size() == 1);
+      REQUIRE(msgs[0].address.address.path == QStringList{"intervals", name, "play"});
+      REQUIRE(in.address().address.path == QStringList{"intervals", name, "progress"});
+      for(auto* a : {&msgs[0].address.address, &in.address().address})
+      {
+        REQUIRE(a->anchored());
+        auto itv = qobject_cast<Scenario::IntervalModel*>(a->anchor->resolve(d.context()));
+        REQUIRE(itv);
+        REQUIRE(itv->metadata().getName() == name);
+      }
+    };
+    check(*doc, port, "clip");
+
+    disp.submit<Scenario::Command::ChangeElementName<Scenario::IntervalModel>>(
+        clip, QStringLiteral("verse"));
+    check(*doc, port, "verse");
+    doc->commandStack().undo();
+    check(*doc, port, "clip");
+    doc->commandStack().redo();
+    check(*doc, port, "verse");
+
+    // Another interval takes the old name
+    auto& other = box("clip", 0.6);
+    disp.submit<Scenario::Command::SetIntervalScriptable>(other, true);
+    QApplication::processEvents();
+    check(*doc, port, "verse");
+
+    for(auto reload : {&score::test::reload_via_json, &score::test::reload_via_bytes})
+    {
+      auto reloaded = reload(ctx, *doc, QStringLiteral("again"));
+      REQUIRE(reloaded);
+      Process::ProcessModel* p{};
+      for(auto& c : score::test::base_interval(*reloaded).processes)
+        if(c.concreteKey() == proc->concreteKey())
+          p = &c;
+      REQUIRE(p);
+      auto& in = control_named(*p, QStringLiteral("Amount"));
+      check(*reloaded, in, "verse");
+
+      const auto id = clip.id();
+      auto& again = score::test::base_scenario(*reloaded).intervals.at(id);
+      CommandDispatcher<>{reloaded->context().commandStack}
+          .submit<Scenario::Command::ChangeElementName<Scenario::IntervalModel>>(
+              again, QStringLiteral("chorus"));
+      check(*reloaded, in, "chorus");
+    }
+  });
+}

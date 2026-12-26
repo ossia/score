@@ -231,6 +231,21 @@ public:
   ossia::musical_sync quantizationRate() const noexcept;
   void setQuantizationRate(ossia::musical_sync b);
 
+  //! In a scenario playing its exclusive groups, starting this interval stops
+  //! the running intervals of the same group. -1: in no group.
+  static constexpr int maxExclusiveGroup = 999;
+  int exclusiveGroup() const noexcept { return m_exclusiveGroup; }
+  void setExclusiveGroup(int g);
+
+  //! How many times the interval started since the document started playing.
+  //! Execution feedback, not saved.
+  int runCount() const noexcept { return m_runCount; }
+  void setRunCount(int c);
+
+  //! Published under score:/intervals/<name> to play and stop it remotely.
+  bool scriptable() const noexcept { return m_scriptable; }
+  void setScriptable(bool b);
+
   void setStartMarker(TimeVal t);
   TimeVal startMarker() const noexcept;
   double startMarkerInFlicks() const noexcept { return startMarker().impl; }
@@ -242,6 +257,11 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, timeSignaturesChanged, arg_1)
   void quantizationRateChanged(ossia::musical_sync arg)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, quantizationRateChanged, arg)
+  void exclusiveGroupChanged(int arg)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, exclusiveGroupChanged, arg)
+  void runCountChanged(int arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, runCountChanged, arg)
+  void scriptableChanged(bool arg)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scriptableChanged, arg)
 
   void requestHeightChange(double y)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, requestHeightChange, y)
@@ -312,6 +332,11 @@ public:
   PROPERTY(
       ossia::musical_sync, quantizationRate READ quantizationRate WRITE
                                setQuantizationRate NOTIFY quantizationRateChanged)
+  PROPERTY(
+      int, exclusiveGroup READ exclusiveGroup WRITE setExclusiveGroup NOTIFY
+               exclusiveGroupChanged)
+  PROPERTY(int, runCount READ runCount NOTIFY runCountChanged)
+  PROPERTY(bool, scriptable READ scriptable WRITE setScriptable NOTIFY scriptableChanged)
   W_PROPERTY(IntervalDurations*, durations READ getDurations CONSTANT)
 
   PROPERTY(double, date READ dateInFlicks NOTIFY dateChanged)
@@ -344,6 +369,9 @@ private:
   //! tall as the small view's, where the nodes were fitted
   double m_nodalFullViewSlotHeight{0};
   double m_quantRate{-1.0};
+  int m_exclusiveGroup{-1};
+  int m_runCount{};
+  bool m_scriptable{};
 
   ::ZoomRatio m_zoom{-1};
   TimeVal m_center{};
@@ -443,6 +471,12 @@ IntervalModel* closestParentInterval(const QObject*) noexcept;
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 ParentTimeInfo closestParentWithMusicalMetrics(const IntervalModel*);
+
+//! The quantization a launch or stop of `itv` by hand uses: its own, else the
+//! one of the closest parent with musical metrics, else the root's; 0 when
+//! none is set.
+SCORE_PLUGIN_SCENARIO_EXPORT
+double launchQuantization(const IntervalModel& itv);
 SCORE_PLUGIN_SCENARIO_EXPORT
 ParentTimeInfo closestParentWithTempo(const IntervalModel*);
 SCORE_PLUGIN_SCENARIO_EXPORT

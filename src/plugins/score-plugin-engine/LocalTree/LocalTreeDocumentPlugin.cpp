@@ -74,6 +74,7 @@ LocalTree::DocumentPlugin::DocumentPlugin(
   m_controls = root.create_child("controls");
   m_triggers = root.create_child("triggers");
   m_conditions = root.create_child("conditions");
+  m_intervals = root.create_child("intervals");
   rebuildSnapshot();
 
   m_localDevice->on_node_created.connect<&DocumentPlugin::onNodeChanged>(this);
@@ -252,6 +253,7 @@ void LocalTree::DocumentPlugin::createScriptable()
 
   auto& cstr = scenar->baseInterval();
   ScriptableRoots roots{*m_controls, *m_triggers, *m_conditions};
+  roots.intervals = m_intervals;
   roots.retire = [this](ossia::net::node_base& n) { retire(n); };
   roots.hide = [this](ossia::net::node_base& n) {
     untag(n);
@@ -262,6 +264,12 @@ void LocalTree::DocumentPlugin::createScriptable()
   };
   roots.referrer = [this](QObject& o) { m_references.add(o); };
   roots.tree = this;
+  roots.playing = [this] {
+    // Asked before a play: its start is then notified.
+    connectToStop();
+    auto exec = context().findPlugin<Execution::DocumentPlugin>();
+    return exec && exec->isPlaying();
+  };
   roots.revive = [this](ossia::net::node_base& parent, const std::string& name) {
     return revive(parent, name);
   };
@@ -373,13 +381,15 @@ void LocalTree::DocumentPlugin::connectToStop()
   if(!exec)
     return;
   connect(exec, &Execution::DocumentPlugin::cleared, this, [this] {
+    setEditionQueue({});
     m_runsEnded.fetch_add(1, std::memory_order_acq_rel);
     executionStopped();
     // At stop, after the end state has been taken
     if(recall() == Recall::None)
       commitRecorded(Recall::None);
   });
-  connect(exec, &Execution::DocumentPlugin::started, this, [this] {
+  connect(exec, &Execution::DocumentPlugin::started, this, [this, exec] {
+    setEditionQueue(exec->context().acquireEditionQueue());
     executionStarted();
     if(std::exchange(m_played, {}).empty())
       return;
