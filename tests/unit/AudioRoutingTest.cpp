@@ -714,6 +714,103 @@ TEST_CASE("Each routing edit is one undo step", "[audio][routing]")
       dev->reconnect();
     }
 
+    SECTION("an undo finds where a bus was on a card with less channels")
+    {
+      auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+      const auto running = audio;
+      audio = std::make_shared<OpenedEngine>(2, 8);
+      dev->reconnect();
+      const auto bus = Audio::addBus(dctx);
+      auto out = Device::try_getNodeFromAddress(
+          plug.rootNode(), State::Address{"audio", {"out"}});
+      REQUIRE(out);
+      Device::AddressSettings nested;
+      nested.name = "fx";
+      Audio::describeBus(nested, {});
+      CommandDispatcher<>{dctx.commandStack}.submit(new Explorer::Command::AddAddress{
+          plug, Device::NodePath{*out}, InsertMode::AsChild, nested});
+      const State::Address fx{"audio", {"out", "fx"}};
+      REQUIRE(findBus(*dev, "/out/fx"));
+
+      auto device = Device::try_getNodeFromAddress(
+          plug.rootNode(), State::Address{"audio", {}});
+      REQUIRE(device);
+      CommandDispatcher<>{dctx.commandStack}.submit(
+          new Explorer::Command::Remove{plug, *device});
+      Audio::removeBus(dctx, fx);
+      stack.undo();
+      REQUIRE(findBus(*dev, "/out/fx"));
+
+      audio = std::make_shared<OpenedEngine>(2, 2);
+      dev->reconnect();
+      stack.redo();
+      CHECK(!findBus(*dev, "/out/fx"));
+      stack.undo();
+      CHECK(findBus(*dev, "/out/fx"));
+      CHECK(findBus(*dev, "/bus"));
+      audio = running;
+      dev->reconnect();
+    }
+
+    SECTION("an undo in a device that has less addresses than before")
+    {
+      auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+      const auto running = audio;
+      audio = std::make_shared<OpenedEngine>(2, 8);
+      dev->reconnect();
+      Audio::addBus(dctx);
+      const auto out = [&] {
+        return Device::try_getNodeFromAddress(
+            plug.rootNode(), State::Address{"audio", {"out"}});
+      };
+      REQUIRE(out());
+      const auto names = [&] {
+        QStringList res;
+        for(const auto& child : *out())
+          res << child.get<Device::AddressSettings>().name;
+        return res;
+      };
+      const auto before = names();
+      REQUIRE(before.size() > 4);
+      const auto last = before.back();
+
+      CommandDispatcher<>{dctx.commandStack}.submit(
+          new Explorer::Command::Remove{
+              plug, Device::NodePath{out()->childAt(int(before.size()) - 1)}});
+      REQUIRE(names() == before.mid(0, before.size() - 1));
+      stack.undo();
+      REQUIRE(names() == before);
+
+      // Not a command: the device itself has less of them
+      while(out()->childCount() > 3)
+        plug.updateProxy.removeNode(
+            Device::NodePath{*out()},
+            out()->childAt(2).get<Device::AddressSettings>());
+      const QStringList less{before[0], before[1], last};
+      REQUIRE(names() == less);
+      stack.redo();
+      CHECK(names() == less.mid(0, 2));
+      stack.undo();
+      CHECK(names() == less);
+
+      // And its other addresses have moved
+      const auto device = Device::try_getNodeFromAddress(
+          plug.rootNode(), State::Address{"audio", {}});
+      REQUIRE(device);
+      const auto position = Device::NodePath{*out()};
+      REQUIRE(&device->childAt(0) != out());
+      plug.updateProxy.removeNode(
+          Device::NodePath{*device},
+          device->childAt(0).get<Device::AddressSettings>());
+      REQUIRE(!(Device::NodePath{*out()} == position));
+      stack.redo();
+      CHECK(names() == less.mid(0, 2));
+      stack.undo();
+      CHECK(names() == less);
+      audio = running;
+      dev->reconnect();
+    }
+
     SECTION("the buses of a device that is not in the explorer")
     {
       const auto bus = Audio::addBus(dctx);

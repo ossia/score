@@ -35,7 +35,7 @@ protected:
   void deserializeImpl(DataStreamOutput&) override;
 
 private:
-  Device::NodePath m_parentNodePath;
+  State::Address m_parent;
   Device::AddressSettings m_addressSettings;
   int m_createdLevels{};
 };
