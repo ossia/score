@@ -41,7 +41,6 @@ printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)" >
   rm -rf 3rdparty/libossia/3rdparty/unordered_dense/data/fuzz
   rm -rf 3rdparty/libossia/3rdparty/exprtk/*test*
   rm -rf 3rdparty/libossia/3rdparty/purr-data
-  rm -rf 3rdparty/libossia/3rdparty/websocketpp/test
   rm -rf 3rdparty/libossia/3rdparty/boost*
 
   rm -rf 3rdparty/libossia/src/ossia-max

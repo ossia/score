@@ -1623,7 +1623,6 @@ INCLUDE_PATH           = \
    ../../3rdparty/libossia/3rdparty/rapidjson/include \
    ../../3rdparty/libossia/3rdparty/rnd/include \
    ../../3rdparty/libossia/3rdparty/oscpack \
-   ../../3rdparty/libossia/3rdparty/websocketpp \
    ../../3rdparty/libossia/3rdparty/verdigris/src \
    ../../3rdparty/libossia/3rdparty/spdlog/include \
    ../../3rdparty/libossia/3rdparty/variant/include \

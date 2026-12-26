@@ -248,10 +248,6 @@ deps:
     upstream: Tencent/rapidjson
     upstream_version: "v1.1.0"
 
-  - name: websocketpp
-    upstream: zaphoyd/websocketpp
-    upstream_version: "0.8.2"
-
   - name: Servus
     upstream: HBPVIS/Servus
     upstream_version: "1.5.2"

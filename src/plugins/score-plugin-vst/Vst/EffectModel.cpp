@@ -19,6 +19,7 @@
 #include <score/tools/DeleteAll.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <ossia/detail/base64.hpp>
 #include <ossia/detail/math.hpp>
 #include <ossia/detail/pod_vector.hpp>
 
@@ -29,8 +30,6 @@
 #include <QGuiApplication>
 #include <QInputDialog>
 #include <QTimer>
-
-#include <websocketpp/base64/base64.hpp>
 
 #include <cmath>
 #include <wobjectimpl.h>
@@ -952,7 +951,7 @@ static void loadVstChunkFromDatastream(DataStreamOutput& stream, vst::Model& eff
       else
       {
         // Same encoding as the JSON "Data" the backup is written back to
-        eff.m_backup_chunk = websocketpp::base64_encode(
+        eff.m_backup_chunk = ossia::base64_encode(
             (const unsigned char*)chunk.data(), chunk.size());
       }
     }
@@ -966,7 +965,7 @@ static void loadVstChunkFromDatastream(DataStreamOutput& stream, vst::Model& eff
     {
       if(!chunk.empty() && (eff.fx->fx->flags & effFlagsProgramChunks))
       {
-        auto data = websocketpp::base64_decode(chunk);
+        auto data = ossia::base64_decode(chunk);
         eff.fx->dispatch(effSetChunk, 0, data.size(), data.data(), 0.f);
       }
       for(std::size_t i = 0; i < params.size(); i++)
@@ -1144,7 +1143,7 @@ void JSONReader::read(const vst::Model& eff)
       auto res = eff.fx->dispatch(effGetChunk, 0, 0, &ptr, 0.f);
       if(ptr && res > 0)
       {
-        obj["Data"] = websocketpp::base64_encode((const unsigned char*)ptr, res);
+        obj["Data"] = ossia::base64_encode((const unsigned char*)ptr, res);
       }
     }
     else
@@ -1215,7 +1214,7 @@ void JSONWriter::write(vst::Model& eff)
     {
       if(data_it != base.MemberEnd())
       {
-        auto b64 = websocketpp::base64_decode(JsonValue{data_it->value}.toStdString());
+        auto b64 = ossia::base64_decode(JsonValue{data_it->value}.toStdString());
         eff.fx->dispatch(effSetChunk, 0, b64.size(), b64.data(), 0.f);
       }
     }
