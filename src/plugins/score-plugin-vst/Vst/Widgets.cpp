@@ -129,6 +129,8 @@ QWidget* VSTFloatSlider::make_widget(
   sl->min = 0.;
   sl->max = 1.;
   sl->setValue(ossia::convert<double>(inlet.value()));
+  // Not installed, the plug-in gets its own saved state back once it is
+  sl->setEnabled(fx != nullptr);
 
   QObject::connect(
       sl, &score::ValueDoubleSlider::sliderMoved, context, [=, &inlet, &ctx] {
@@ -154,6 +156,7 @@ QGraphicsItem* VSTFloatSlider::make_item(
 {
   auto sl = new GraphicsSlider{fx, inlet.fxNum, parent};
   sl->setValue(ossia::convert<double>(inlet.value()));
+  sl->setEnabled(fx != nullptr);
 
   QObject::connect(sl, &GraphicsSlider::sliderMoved, context, [=, &inlet, &ctx] {
     sl->moving = true;

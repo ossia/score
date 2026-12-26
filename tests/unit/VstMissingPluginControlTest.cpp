@@ -1,11 +1,12 @@
 // A document can reference a VST that is not installed on this machine: the
 // process loads with its saved control ports and no plug-in behind them. Its
-// controls still get a slider, which shows and edits the saved value. The
+// controls still get a slider, which shows the saved value. The
 // factory returned no item there, which PortFactory::makeFullItem treats as a
 // bug (SCORE_SOFT_ASSERT): a debug build stopped on every such score
 // (score-corpus 2026/piranesi).
 //
-// The state the plug-in was saved with is written back as it is.
+// The slider does not edit it: the state the plug-in was saved with is written
+// back as it is, and replaces the controls once the plug-in is installed.
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
@@ -110,6 +111,7 @@ TEST_CASE("a control of a VST that is not installed gets a slider", "[vst][gui]"
       for(int x = 0; x < img.width() && !drawn; x++)
         drawn = qAlpha(img.pixel(x, y)) != 0;
     CHECK(drawn);
+    CHECK_FALSE(item->isEnabled());
   });
 }
 
@@ -131,6 +133,7 @@ TEST_CASE(
     const auto slider = window.findChild<score::DoubleSlider*>();
     REQUIRE(slider != nullptr);
     CHECK(slider->value() == 0.25);
+    CHECK_FALSE(slider->isEnabled());
     control->setValue(0.75f);
     CHECK(slider->value() == 0.75);
   });
