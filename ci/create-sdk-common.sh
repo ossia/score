@@ -38,6 +38,11 @@ cp -rf "$SCORE_DIR/3rdparty/eigen/Eigen" "$INCLUDE/"
 cp -rf "$SCORE_DIR/3rdparty/Gamma/Gamma" "$INCLUDE/"
 cp -rf "$SCORE_DIR/3rdparty/vcglib/vcg" "$INCLUDE/"
 cp -rf "$SCORE_DIR/3rdparty/vcglib/wrap" "$INCLUDE/"
+# r8brain, which score links statically without exporting it: the add-ons that
+# resample with it (score-addon-hdf5) build its r8bbase.cpp themselves.
+R8BRAIN="$SCORE_DIR/3rdparty/libossia/3rdparty/r8brain-free-src"
+mkdir -p "$INCLUDE/r8brain-free-src"
+cp -f "$R8BRAIN"/*.h "$R8BRAIN"/*.inc "$R8BRAIN/r8bbase.cpp" "$R8BRAIN/LICENSE" "$INCLUDE/r8brain-free-src/"
 
 
 BOOST=$(find "$SCORE_DIR/3rdparty/libossia/3rdparty/" -maxdepth 2 -name boost -type d | sort | tail -1)

@@ -11,9 +11,13 @@
 
 #include <nano_observer.hpp>
 class QMimeData;
-namespace Midi
+namespace Scenario
 {
 class BarGrid;
+}
+namespace Midi
+{
+using BarGrid = Scenario::BarGrid;
 class NoteView;
 class View;
 class Note;

@@ -142,6 +142,10 @@ void LayerView::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
     m_dropPresetOverlay = true;
     update();
   }
+  else if(takesFileDrop && takesFileDrop(*event->mimeData()))
+  {
+    event->accept();
+  }
   else
   {
     // Anything else is for what is under the view: the node, the interval
@@ -164,6 +168,11 @@ void LayerView::dropEvent(QGraphicsSceneDragDropEvent* event)
     presetDropReceived(event->pos(), *event->mimeData());
     m_dropPresetOverlay = false;
     update();
+  }
+  else if(takesFileDrop && takesFileDrop(*event->mimeData()))
+  {
+    event->accept();
+    fileDropReceived(*event->mimeData());
   }
   else
   {

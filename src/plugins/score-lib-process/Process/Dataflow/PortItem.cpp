@@ -11,6 +11,8 @@
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/DocumentPlugin.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
 
@@ -1189,6 +1191,28 @@ void PortItem::hoverLeaveEvent(QGraphicsSceneHoverEvent* event)
 
 void PortItem::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 {
+  if(Process::isPlainFileDrag(*event->mimeData()))
+  {
+    // Only a file control takes a file: elsewhere, the node under the port
+    // decides
+    auto* file = qobject_cast<const Process::FileChooserBase*>(&this->port());
+    if(!file)
+    {
+      event->ignore();
+      return;
+    }
+    // Taken even when refused, which the move that follows shows
+    if(const auto path = Process::singleDroppedFile(*event->mimeData());
+       !path.isEmpty() && Process::fileInletAccepts(*file, path))
+    {
+      prepareGeometryChange();
+      m_diam = 12.;
+      update();
+    }
+    event->accept();
+    return;
+  }
+
   if(portDragType && *portDragType == this->port().type())
   {
     if((portDragDirection == DragSourceIsInlet && !this->m_inlet)
@@ -1214,6 +1238,14 @@ void PortItem::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 
 void PortItem::dragMoveEvent(QGraphicsSceneDragDropEvent* event)
 {
+  if(Process::isPlainFileDrag(*event->mimeData()))
+  {
+    auto* file = qobject_cast<const Process::FileChooserBase*>(&this->port());
+    const auto path = Process::singleDroppedFile(*event->mimeData());
+    event->setAccepted(
+        file && !path.isEmpty() && Process::fileInletAccepts(*file, path));
+    return;
+  }
   event->accept();
 }
 

@@ -20,6 +20,7 @@ set(SCORE_PLUGIN_API_TARGETS
   score_plugin_avnd
   score_plugin_curve
   score_plugin_dataflow
+  score_plugin_dataset
   score_plugin_deviceexplorer
   score_plugin_engine
   score_plugin_gfx

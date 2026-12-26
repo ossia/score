@@ -16,6 +16,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/CollapsibleSection.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/TextLabel.hpp>
@@ -29,6 +30,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
+
+#include <algorithm>
 namespace Process
 {
 InspectorWidgetDelegateFactory::~InspectorWidgetDelegateFactory() = default;
@@ -73,6 +76,57 @@ bool InspectorWidgetDelegateFactory::matches(const InspectedObjects& objects) co
 }
 namespace
 {
+/**
+ * The inspector of a process is one column that scrolls as a whole: each of
+ * its sections, the process's own and the list of its ports, keeps the
+ * height it asks for. Sections given less than that overlap their rows.
+ */
+class InspectorColumn final : public QScrollArea
+{
+public:
+  explicit InspectorColumn(QWidget* content)
+  {
+    setObjectName(QStringLiteral("ProcessInspectorColumn"));
+    setFrameShape(QFrame::NoFrame);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setWidgetResizable(true);
+    setWidget(content);
+    content->installEventFilter(this);
+    // While it scrolls, its bar keeps apart from the fields
+    const int right = content->layout() ? content->layout()->contentsMargins().right() : 0;
+    connect(
+        verticalScrollBar(), &QScrollBar::rangeChanged, this, [this, right](int min, int max) {
+      if(auto l = widget() ? widget()->layout() : nullptr)
+      {
+        QMargins m = l->contentsMargins();
+        m.setRight(right + (max > min ? score::scaledPixels(4) : 0));
+        if(m != l->contentsMargins())
+          l->setContentsMargins(m);
+      }
+    });
+  }
+
+  //! Without a horizontal scroll bar, a narrower column would cut its rows
+  QSize minimumSizeHint() const override
+  {
+    QSize s = QScrollArea::minimumSizeHint();
+    if(auto w = widget())
+      s.setWidth(std::max(
+          s.width(), w->minimumSizeHint().width()
+                         + verticalScrollBar()->sizeHint().width() + 2 * frameWidth()));
+    return s;
+  }
+
+private:
+  bool eventFilter(QObject* o, QEvent* e) override
+  {
+    if(o == widget() && e->type() == QEvent::LayoutRequest)
+      updateGeometry();
+    return QScrollArea::eventFilter(o, e);
+  }
+};
+
 class InspectorWidget : public QWidget
 {
   QPointer<ProcessModel> m_proc;
@@ -86,7 +140,9 @@ public:
       , m_proc{&process}
   {
     setObjectName("Process::InspectorWidget");
-    auto lay = new Inspector::VBoxLayout{this};
+    auto outer = new Inspector::VBoxLayout{this};
+    auto content = new QWidget;
+    auto lay = new Inspector::VBoxLayout{content};
 
     const auto& process_factories = doc.app.interfaces<Process::ProcessFactoryList>();
     const auto fact = process_factories.get(process.concreteKey());
@@ -101,7 +157,8 @@ public:
     score::onSkinChange(label, [label] {
       label->setFont(score::Skin::instance().SectionTitleFont);
     });
-    lay->addWidget(label);
+    outer->addWidget(label);
+    outer->addWidget(new InspectorColumn{content});
 
     QWidget* loop_w{};
     QFormLayout* loop_lay{};
@@ -113,7 +170,8 @@ public:
 
       loop_w = new QWidget;
       loop_lay = new QFormLayout(loop_w);
-      loop_lay->setContentsMargins(1, 1, 1, 1);
+      // Indented as the rows of the sections below, under their triangle
+      loop_lay->setContentsMargins(score::FlatHeaderButton::arrowX, 1, 1, 1);
       loop_lay->setSpacing(2);
       lay->addWidget(loop_w);
     };
@@ -420,31 +478,8 @@ public:
       lay->addWidget(w);
 
     // List of ports
-    auto scroll = new QScrollArea{};
-    scroll->setObjectName("PortListWidgetScrollArea");
-    scroll->setFrameShape(QFrame::NoFrame);
-    QSizePolicy sz;
-    sz.setHorizontalPolicy(QSizePolicy::MinimumExpanding);
-    sz.setVerticalPolicy(QSizePolicy::MinimumExpanding);
-    sz.setVerticalStretch(255);
-    scroll->setSizePolicy(sz);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    scroll->setWidgetResizable(true);
-    scroll->setWidget(new PortListWidget{process, doc, this});
-    // While the list scrolls, its bar keeps apart from the fields
-    connect(
-        scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll,
-        [scroll](int min, int max) {
-      if(auto l = scroll->widget() ? scroll->widget()->layout() : nullptr)
-      {
-        QMargins m = l->contentsMargins();
-        m.setRight(max > min ? score::scaledPixels(4) : 0);
-        if(m != l->contentsMargins())
-          l->setContentsMargins(m);
-      }
-    });
-    lay->addWidget(scroll);
+    lay->addWidget(new PortListWidget{process, doc, content});
+    lay->addStretch(1);
   }
 
   ~InspectorWidget()

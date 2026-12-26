@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <optional>
+#include <utility>
 
 namespace avnd_tools
 {
@@ -367,11 +369,17 @@ struct Table
   halp_meta(c_name, "avnd_table_nd")
   halp_meta(uuid, "98418d3a-58c3-4d1f-b716-83c0988174c3")
   halp_meta(manual_url, "https://ossia.io/score-docs/processes/table.html")
+  halp_flag(process_exec);
 
   using value_type = ossia::value;
   using ops = detail::table_operations<value_type>;
   using dim_changer = detail::dimension_changer<value_type>;
 
+  // Edits (Set cell to Fill, Dimensions, Clear) are ignored while Lock is
+  // held; a change of Dimensions is applied once it is released. Shape and
+  // Size are sent when they change, when the process starts and on Dump;
+  // Output when a Read finds a cell, and on Dump. The content is kept when
+  // the process restarts, and is not saved in the document.
   struct
   {
     struct : halp::val_port<"Read", std::optional<index_vec_type>>
@@ -379,11 +387,7 @@ struct Table
       void update(Table& t)
       {
         if(value)
-        {
-          if(ops::read(t.buffer, *value, t.outputs.output))
-            return;
-        }
-        t.outputs.output.value = ossia::value{};
+          t.read(*value);
       }
     } read;
 
@@ -392,7 +396,7 @@ struct Table
       void update(Table& t)
       {
         // Need at least indices + value
-        if(value.size() < 2)
+        if(value.size() < 2 || t.inputs.lock)
           return;
 
         const std::size_t dims = dim_changer::current_dimensions(t.buffer);
@@ -409,51 +413,79 @@ struct Table
 
     struct : halp::val_port<"Clear cell", index_vec_type>
     {
-      void update(Table& t) { t.clear_cell(value); }
+      void update(Table& t)
+      {
+        if(!t.inputs.lock)
+          t.clear_cell(value);
+      }
     } clear_cell;
 
     struct : halp::val_port<"Resize", extent_vec_type>
     {
-      void update(Table& t) { t.resize(value); }
+      void update(Table& t)
+      {
+        if(!t.inputs.lock)
+          t.resize(value);
+      }
     } resize;
 
     struct : halp::val_port<"Fill", ossia::value>
     {
-      void update(Table& t) { ops::fill(t.buffer, value); }
+      void update(Table& t)
+      {
+        if(!t.inputs.lock)
+          ops::fill(t.buffer, value);
+      }
     } fill;
 
     struct : halp::spinbox_i32<"Dimensions", halp::range{1, 16, 1}>
     {
-      void update(Table& t)
-      {
-        if(value >= 1 && value <= 16)
-        {
-          const std::size_t current = dim_changer::current_dimensions(t.buffer);
-          if(static_cast<std::size_t>(value) != current)
-          {
-            dim_changer::change_dimensions(t.buffer, value);
-          }
-        }
-      }
+      void update(Table& t) { t.apply_dimensions(); }
     } dims;
     halp::maintained_button<"Clear"> clear;
     halp::maintained_button<"Lock"> lock;
     struct : halp::impulse_button<"Dump">
     {
-      void update(Table& t) { t.outputs.output.value = ops::dump(t.buffer); }
+      void update(Table& t)
+      {
+        t.read_result = ops::dump(t.buffer);
+        t.resend = true;
+      }
     } dump;
-    halp::toggle<"Preserve"> preserve;
-
   } inputs;
 
   struct
   {
-    halp::val_port<"Output", ossia::value> output;
-    halp::val_port<"Shape", extent_vec_type> shape;
-    halp::val_port<"Size", int64_t> size;
+    halp::val_port<"Output", std::optional<ossia::value>> output;
+    halp::val_port<"Shape", std::optional<extent_vec_type>> shape;
+    halp::val_port<"Size", std::optional<int64_t>> size;
   } outputs;
 
   detail::multi_array_variant_t<value_type, g_table_max_dimensions> buffer;
+  std::optional<ossia::value> read_result;
+  extent_vec_type sent_shape;
+  bool resend{true};
+
+  void start() { resend = true; }
+
+  void read(const index_vec_type& cursor)
+  {
+    struct
+    {
+      ossia::value value;
+    } cell;
+    if(ops::read(buffer, cursor, cell))
+      read_result = std::move(cell.value);
+  }
+
+  void apply_dimensions()
+  {
+    const int dims = inputs.dims.value;
+    if(inputs.lock || dims < 1 || dims > int(g_table_max_dimensions))
+      return;
+    if(static_cast<std::size_t>(dims) != dim_changer::current_dimensions(buffer))
+      dim_changer::change_dimensions(buffer, dims);
+  }
 
   void clear_cell(const index_vec_type& indices)
   {
@@ -470,18 +502,27 @@ struct Table
 
   void operator()()
   {
-    if(inputs.clear)
+    outputs.output.value = std::exchange(read_result, std::nullopt);
+
+    if(!inputs.lock)
     {
-      ops::clear(buffer);
+      apply_dimensions();
+      if(inputs.clear)
+        ops::clear(buffer);
     }
 
-    // Update output ports with current state
     auto shape = ops::get_shape(buffer);
-    outputs.shape.value.clear();
-    for(auto s : shape)
-      outputs.shape.value.push_back(static_cast<int64_t>(s));
-
-    outputs.size.value = static_cast<int64_t>(ops::num_elements(buffer));
+    if(std::exchange(resend, false) || shape != sent_shape)
+    {
+      sent_shape = shape;
+      outputs.shape.value = std::move(shape);
+      outputs.size.value = static_cast<int64_t>(ops::num_elements(buffer));
+    }
+    else
+    {
+      outputs.shape.value.reset();
+      outputs.size.value.reset();
+    }
   }
 };
 

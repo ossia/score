@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "JSONVisitor.hpp"
 
+#include <score/serialization/JSONParseFlags.hpp>
+
 #include <score/application/ApplicationComponents.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 
@@ -21,7 +23,7 @@ rapidjson::Document clone(const rapidjson::Value& val) noexcept
 rapidjson::Document readJson(const QByteArray& arr)
 {
   rapidjson::Document doc;
-  doc.Parse(arr.data(), arr.size());
+  doc.Parse<score::jsonParseFlags>(arr.data(), arr.size());
   if(doc.HasParseError())
   {
     qDebug() << "Invalid JSON document ! \n" << arr;
@@ -32,7 +34,7 @@ rapidjson::Document readJson(const QByteArray& arr)
 rapidjson::Document toValue(const JSONReader& r) noexcept
 {
   rapidjson::Document doc;
-  doc.Parse(r.buffer.GetString(), r.buffer.GetLength());
+  doc.Parse<score::jsonParseFlags>(r.buffer.GetString(), r.buffer.GetLength());
   return doc;
 }
 
@@ -67,5 +69,5 @@ void TSerializer<DataStream, rapidjson::Document>::writeTo(
 {
   QByteArray arr;
   s.stream() >> arr;
-  obj.Parse(arr.data(), arr.size());
+  obj.Parse<score::jsonParseFlags>(arr.data(), arr.size());
 }

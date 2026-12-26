@@ -4,6 +4,7 @@
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/DocumentPlugin.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ExecutionAction.hpp>
 #include <Process/LayerPresenter.hpp>
@@ -90,7 +91,8 @@ score_lib_process::factoryFamilies()
       score::InterfaceListBase, Process::ProcessFactoryList, Process::PortFactoryList,
       LocalTree::ScriptableProcessFactoryList,
       Process::LayerFactoryList, Process::ProcessFactoryList,
-      Process::ProcessDropHandlerList, Process::MagnetismAdjuster,
+      Process::ProcessDropHandlerList, Process::FileDropOnProcessHandlerList,
+      Process::MagnetismAdjuster,
       Process::OfflineActionList, Process::MediaTrimmerList,
       Execution::ExecutionActionList, Process::PortProbeFactoryList,
       Process::PortContextMenuFactoryList, Process::NodalViewMenuFactoryList,

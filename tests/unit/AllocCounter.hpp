@@ -20,6 +20,8 @@ namespace alloc_counter
 inline constinit thread_local bool counting = false;
 inline std::atomic<int> count{0};
 inline std::atomic<int> free_count{0};
+inline std::atomic<std::size_t> bytes{0};
+inline std::atomic<std::size_t> largest{0};
 
 //! Counts the allocations of the current thread from construction to
 //! destruction. Starts from zero; scopes do not nest.
@@ -29,6 +31,8 @@ struct scope
   {
     count.store(0, std::memory_order_relaxed);
     free_count.store(0, std::memory_order_relaxed);
+    bytes.store(0, std::memory_order_relaxed);
+    largest.store(0, std::memory_order_relaxed);
     counting = true;
   }
   ~scope() { counting = false; }
@@ -40,25 +44,39 @@ struct scope
 
   //! Frees made so far in this scope, of memory allocated anywhere.
   int frees() const noexcept { return free_count.load(std::memory_order_relaxed); }
+
+  //! Bytes asked for so far in this scope, frees not deducted.
+  std::size_t allocatedBytes() const noexcept { return bytes.load(std::memory_order_relaxed); }
+
+  //! The largest single allocation made so far in this scope.
+  std::size_t largestAllocation() const noexcept
+  {
+    return largest.load(std::memory_order_relaxed);
+  }
 };
 
 namespace detail
 {
-inline void note() noexcept
+inline void note(std::size_t n) noexcept
 {
   if(counting)
+  {
     count.fetch_add(1, std::memory_order_relaxed);
+    bytes.fetch_add(n, std::memory_order_relaxed);
+    if(n > largest.load(std::memory_order_relaxed))
+      largest.store(n, std::memory_order_relaxed);
+  }
 }
 
 inline void* allocate(std::size_t n) noexcept
 {
-  note();
+  note(n);
   return std::malloc(n ? n : 1);
 }
 
 inline void* allocate(std::size_t n, std::align_val_t al) noexcept
 {
-  note();
+  note(n);
   auto a = static_cast<std::size_t>(al);
   if(a < sizeof(void*))
     a = sizeof(void*);

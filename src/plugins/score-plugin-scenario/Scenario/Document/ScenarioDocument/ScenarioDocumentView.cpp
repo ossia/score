@@ -459,6 +459,13 @@ void ProcessGraphicsView::mouseReleaseEvent(QMouseEvent* event)
   m_press_release_chain.erase(event->button());
 }
 
+//! Drops on the timebars of the full view go to the view, as in empty space
+static bool isViewDropTarget(const QGraphicsItem& item) noexcept
+{
+  const auto t = item.type();
+  return t >= 90076 && t <= 90078;
+}
+
 void ProcessGraphicsView::dragEnterEvent(QDragEnterEvent* event)
 {
   QGraphicsView::dragEnterEvent(event);
@@ -468,7 +475,14 @@ void ProcessGraphicsView::dragEnterEvent(QDragEnterEvent* event)
 void ProcessGraphicsView::dragMoveEvent(QDragMoveEvent* event)
 {
   QGraphicsView::dragMoveEvent(event);
-  event->accept();
+  if(event->isAccepted())
+    return;
+  // Over nothing or a timebar, dropEvent takes the drop itself. Over an item,
+  // the scene's answer stands: the drop would go to the item that refused it,
+  // and the cursor has to show that.
+  auto item = itemAt(event->position().toPoint());
+  if(!item || isViewDropTarget(*item))
+    event->accept();
 }
 
 void ProcessGraphicsView::dragLeaveEvent(QDragLeaveEvent* event)
@@ -486,7 +500,7 @@ void ProcessGraphicsView::dropEvent(QDropEvent* event)
     dropRequested(event->position().toPoint(), event->mimeData());
     event->accept();
   }
-  else if(auto t = item->type(); t >= 90076 && t <= 90078)
+  else if(isViewDropTarget(*item))
   {
     // Drop on timebars in full view
     dropRequested(event->position().toPoint(), event->mimeData());

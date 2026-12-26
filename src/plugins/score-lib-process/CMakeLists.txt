@@ -14,6 +14,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/Monitor.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/MonitorLink.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/ModeSwitch.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/Paint.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/SampleRing.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/EditPort.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/SetControlValue.hpp"
@@ -89,6 +90,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Dataflow/MinMaxFloatPort.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/OfflineAction/OfflineAction.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Drop/ClipMetadata.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/Drop/FileDrop.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Drop/ProcessDropHandler.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Drop/TakeDrop.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/State/MessageNode.hpp"
@@ -215,6 +217,7 @@ set(PROCESS_SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Dataflow/PortFactory.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Dataflow/WidgetInlets.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Dataflow/MinMaxFloatPort.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/Drop/FileDrop.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Drop/ProcessDropHandler.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Layer/LayerContextMenu.cpp"
 

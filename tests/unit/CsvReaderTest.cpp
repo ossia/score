@@ -1,28 +1,24 @@
 // The CSV object's reader on files that are easy to misread: each file is
-// mapped and parsed by the player as the object does it, and the values it
-// plays are checked.
+// mapped and parsed by the player as the object's worker does it, and the
+// values of the table it gives the execution thread are checked.
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
 #include <core/document/Document.hpp>
 
-#include <ossia/network/base/parameter_data.hpp>
-#include <ossia/network/common/complex_type.hpp>
-#include <ossia/network/generic/generic_device.hpp>
-#include <ossia/network/local/local.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <score/tools/ProjectFiles.hpp>
+
 #include <AvndProcesses/DeviceRecorder.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
 #include <cstring>
 #include <memory>
-#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,27 +35,6 @@ namespace
 {
 using Obj = avnd_tools::DeviceRecorder;
 
-struct Device
-{
-  ossia::net::generic_device dev{
-      std::make_unique<ossia::net::multiplex_protocol>(), "dev"};
-  ossia::net::parameter_base* a
-      = ossia::create_parameter(dev.get_root_node(), "/foo/a", "float");
-  ossia::net::parameter_base* b
-      = ossia::create_parameter(dev.get_root_node(), "/foo/b", "int");
-  ossia::net::parameter_base* s
-      = ossia::create_parameter(dev.get_root_node(), "/foo/s", "string");
-  std::vector<ossia::net::node_base*> roots{
-      &a->get_node(), &b->get_node(), &s->get_node()};
-
-  void reset()
-  {
-    a->push_value(-1.f);
-    b->push_value(-1);
-    s->push_value(std::string{"unset"});
-  }
-};
-
 QString write_file(QTemporaryDir& dir, std::string_view text)
 {
   const QString path = dir.filePath("in.csv");
@@ -70,22 +45,41 @@ QString write_file(QTemporaryDir& dir, std::string_view text)
 }
 
 //! The file mapped and parsed, as the object's worker does on activation
-std::unique_ptr<Obj::player_thread> open_player(
-    const score::DocumentContext& ctx, const Device& d, const QString& path,
-    bool timestamped)
+std::unique_ptr<Obj::table>
+read_table(const score::DocumentContext& ctx, const QString& path, bool timestamped)
 {
-  auto p = std::make_unique<Obj::player_thread>(ctx);
-  p->filename = path.toStdString();
-  p->roots = d.roots;
-  p->first_is_timestamp = timestamped;
-  p->setSeparator(Obj::Colon);
-  p->setActive(true);
-  return p;
+  Obj::player_thread p{score::pathRoots(ctx)};
+  p.filename = path.toStdString();
+  p.first_is_timestamp = timestamped;
+  p.setSeparator(Obj::Comma);
+  auto t = p.reopen(0);
+  REQUIRE(t);
+  return t;
 }
 
-std::size_t rows_of(const Obj::player_thread& p)
+std::size_t rows_of(const Obj::table& t)
 {
-  return p.first_is_timestamp ? p.m_vec_ts.size() : p.m_vec_no_ts.size();
+  return t.timestamped ? t.timed.size() : t.untimed.size();
+}
+
+//! The n-th row, in the order the object plays them
+const std::vector<ossia::value>& row_of(const Obj::table& t, std::size_t n)
+{
+  return t.timestamped ? t.timed.nth(n)->second : t.untimed[n];
+}
+
+int values_in(const Obj::table& t)
+{
+  int n = 0;
+  auto count = [&](const std::vector<ossia::value>& row) {
+    for(auto& v : row)
+      n += v.valid();
+  };
+  for(auto& [_, row] : t.timed)
+    count(row);
+  for(auto& row : t.untimed)
+    count(row);
+  return n;
 }
 
 //! size readable bytes, then a page that cannot be read
@@ -128,44 +122,66 @@ struct GuardedBuffer
   GuardedBuffer(const GuardedBuffer&) = delete;
   GuardedBuffer& operator=(const GuardedBuffer&) = delete;
 };
-
-//! The values a player has pushed to the device after one tick
-struct Played
-{
-  float a;
-  int b;
-  std::string s;
-  bool operator==(const Played&) const = default;
-  friend std::ostream& operator<<(std::ostream& s, const Played& p)
-  {
-    return s << '{' << p.a << ", " << p.b << ", \"" << p.s << "\"}";
-  }
-};
 }
 
-// With Timestamped on, the header's first cell is skipped: an empty header
-// has none, and the reader must not run past the line.
+// A file with no row under its header, or no header: nothing is read past
+// the header line, whether the first column is the time or not. With
+// Timestamped on, the header's first cell is skipped: an empty header has
+// none, and the reader must not run past the line.
 TEST_CASE("CSV: a file of one line, or whose first line is empty", "[csv]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Device d;
     QTemporaryDir dir;
     for(bool timestamped : {true, false})
     {
       CAPTURE(timestamped);
-      for(std::string_view text :
-          {"timestamp,/foo/a,/foo/b", "\n0,1\n", "\n0,1\n30,2\n", "\n"})
+
+      // The header and its newline
+      {
+        auto t = read_table(
+            doc->context(), write_file(dir, "timestamp,/a,/b\n"), timestamped);
+        CHECK(
+            t->columns
+            == (timestamped ? std::vector<std::string>{"/a", "/b"}
+                            : std::vector<std::string>{"timestamp", "/a", "/b"}));
+        CHECK(t->timed.empty());
+        CHECK(t->untimed.empty());
+      }
+
+      // Only the time column
+      {
+        auto t
+            = read_table(doc->context(), write_file(dir, "timestamp\n0\n"), timestamped);
+        if(timestamped)
+        {
+          CHECK(t->columns.empty());
+          CHECK(values_in(*t) == 0);
+        }
+        else
+        {
+          CHECK(t->columns == std::vector<std::string>{"timestamp"});
+          REQUIRE(t->untimed.size() == 1);
+          CHECK(ossia::convert<int>(t->untimed[0][0]) == 0);
+        }
+      }
+
+      // One line without its newline: the header line is no row of values
+      {
+        auto t = read_table(
+            doc->context(), write_file(dir, "timestamp,/foo/a,/foo/b"), timestamped);
+        CHECK(t->timed.empty());
+        CHECK(values_in(*t) == 0);
+      }
+
+      // The first line is empty: there is no column to give a value to
+      for(std::string_view text : {"\n0,1\n", "\n0,1\n30,2\n", "\n"})
       {
         INFO("file: " << std::string(text));
-        d.reset();
-        auto p = open_player(doc->context(), d, write_file(dir, text), timestamped);
-        CHECK(std::ranges::none_of(p->m_map, [](auto& m) { return m.second; }));
-        p->read();
-        p->read();
-        CHECK(ossia::convert<float>(d.a->value()) == -1.f);
-        CHECK(ossia::convert<int>(d.b->value()) == -1);
+        auto t = read_table(doc->context(), write_file(dir, text), timestamped);
+        CHECK(t->columns.empty());
+        CHECK(values_in(*t) == 0);
       }
     }
   });
@@ -178,48 +194,42 @@ TEST_CASE("CSV: a recorded string with a newline plays back", "[csv]")
   score::test::run_in_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Device d;
     QTemporaryDir dir;
-    const std::string path = dir.filePath("rec.csv").toStdString();
+    const QString path = dir.filePath("rec.csv");
     {
-      Obj::recorder_thread r{doc->context()};
-      r.filename = path;
-      r.roots = d.roots;
-      r.setSeparator(Obj::Colon);
+      Obj::recorder_thread r{score::pathRoots(doc->context())};
+      r.filename = path.toStdString();
+      r.columns = {"/foo/a", "/foo/b", "/foo/s"};
+      r.setSeparator(Obj::Comma);
       r.setActive(true);
-      d.a->push_value(1.5f);
-      d.b->push_value(3);
-      d.s->push_value(std::string{"line1\nline2"});
-      r.write(0);
-      d.s->push_value(std::string{"say \"hi\",\nbye"});
-      r.write(30'000);
-      d.a->push_value(2.5f);
-      d.b->push_value(4);
-      d.s->push_value(std::string{"x"});
-      r.write(60'000);
+      r.write(0, {1.5f, 3, std::string{"line1\nline2"}});
+      r.write(30'000'000, {1.5f, 3, std::string{"say \"hi\",\nbye"}});
+      r.write(60'000'000, {2.5f, 4, std::string{"x"}});
       r.setActive(false);
     }
 
     for(bool timestamped : {true, false})
     {
       CAPTURE(timestamped);
-      d.reset();
-      auto p = open_player(
-          doc->context(), d, QString::fromStdString(path), timestamped);
-      REQUIRE(rows_of(*p) == 3);
-      p->read();
-      CHECK(ossia::convert<std::string>(d.s->value()) == "line1\nline2");
-      CHECK(ossia::convert<float>(d.a->value()) == 1.5f);
-      CHECK(ossia::convert<int>(d.b->value()) == 3);
+      auto t = read_table(doc->context(), path, timestamped);
+      REQUIRE(rows_of(*t) == 3);
 
       // Untimed, the timestamp column is read as a column of its own.
-      const std::size_t s_column = timestamped ? 2 : 3;
-      const auto& row1 = timestamped ? p->m_vec_ts.nth(1)->second : p->m_vec_no_ts[1];
-      REQUIRE(row1.size() == s_column + 1);
-      CHECK(ossia::convert<std::string>(row1[s_column]) == "say \"hi\",\nbye");
-      const auto& row2 = timestamped ? p->m_vec_ts.nth(2)->second : p->m_vec_no_ts[2];
-      REQUIRE(row2.size() == s_column + 1);
-      CHECK(ossia::convert<std::string>(row2[s_column]) == "x");
+      const std::size_t first = timestamped ? 0 : 1;
+      const auto& row0 = row_of(*t, 0);
+      REQUIRE(row0.size() == first + 3);
+      CHECK(ossia::convert<float>(row0[first]) == 1.5f);
+      CHECK(ossia::convert<int>(row0[first + 1]) == 3);
+      CHECK(ossia::convert<std::string>(row0[first + 2]) == "line1\nline2");
+
+      const auto& row1 = row_of(*t, 1);
+      REQUIRE(row1.size() == first + 3);
+      CHECK(ossia::convert<std::string>(row1[first + 2]) == "say \"hi\",\nbye");
+
+      const auto& row2 = row_of(*t, 2);
+      REQUIRE(row2.size() == first + 3);
+      CHECK(ossia::convert<float>(row2[first]) == 2.5f);
+      CHECK(ossia::convert<std::string>(row2[first + 2]) == "x");
     }
   });
 }
@@ -231,113 +241,110 @@ TEST_CASE("CSV: a stray quote in a cell does not swallow the next rows", "[csv]"
   score::test::run_in_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Device d;
     QTemporaryDir dir;
+    using Row = std::pair<std::string, int>;
     auto cells = [](const std::vector<ossia::value>& row) {
       REQUIRE(row.size() == 2);
-      return std::pair{ossia::convert<std::string>(row[0]), ossia::convert<int>(row[1])};
+      return Row{ossia::convert<std::string>(row[0]), ossia::convert<int>(row[1])};
     };
-    using Row = std::pair<std::string, int>;
 
     {
-      d.reset();
-      auto p = open_player(
-          doc->context(), d,
-          write_file(dir, "/foo/s,/foo/b\nx\"y,2\nz,3\n\"w\",4\n"), false);
-      REQUIRE(rows_of(*p) == 3);
-      CHECK(cells(p->m_vec_no_ts[0]) == Row{"x\"y", 2});
-      CHECK(cells(p->m_vec_no_ts[1]) == Row{"z", 3});
-      CHECK(cells(p->m_vec_no_ts[2]) == Row{"w", 4});
-      p->read();
-      CHECK(ossia::convert<std::string>(d.s->value()) == "x\"y");
-      CHECK(ossia::convert<int>(d.b->value()) == 2);
-      p->read();
-      CHECK(ossia::convert<std::string>(d.s->value()) == "z");
-      CHECK(ossia::convert<int>(d.b->value()) == 3);
+      auto t = read_table(
+          doc->context(), write_file(dir, "/foo/s,/foo/b\nx\"y,2\nz,3\n\"w\",4\n"),
+          false);
+      REQUIRE(rows_of(*t) == 3);
+      CHECK(cells(t->untimed[0]) == Row{"x\"y", 2});
+      CHECK(cells(t->untimed[1]) == Row{"z", 3});
+      CHECK(cells(t->untimed[2]) == Row{"w", 4});
     }
 
     {
-      d.reset();
-      auto p = open_player(
-          doc->context(), d,
+      auto t = read_table(
+          doc->context(),
           write_file(dir, "timestamp,/foo/s,/foo/b\n0,x\"y,2\n30,z,3\n60,w\",4\n"),
           true);
-      REQUIRE(rows_of(*p) == 3);
-      CHECK(cells(p->m_vec_ts.at(0)) == Row{"x\"y", 2});
-      CHECK(cells(p->m_vec_ts.at(30)) == Row{"z", 3});
-      CHECK(cells(p->m_vec_ts.at(60)) == Row{"w\"", 4});
+      REQUIRE(rows_of(*t) == 3);
+      CHECK(cells(t->timed.at(0)) == Row{"x\"y", 2});
+      CHECK(cells(t->timed.at(30)) == Row{"z", 3});
+      CHECK(cells(t->timed.at(60)) == Row{"w\"", 4});
     }
   });
 }
 
 // "" is an empty cell, as the recorder writes a value it cannot print: the
-// next cell is still its own.
+// next cell is still its own, and nothing is played for the empty one.
 TEST_CASE("CSV: an empty quoted cell is empty", "[csv]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Device d;
     QTemporaryDir dir;
     for(bool timestamped : {true, false})
     {
       CAPTURE(timestamped);
-      d.reset();
-      auto p = open_player(
-          doc->context(), d,
+      auto t = read_table(
+          doc->context(),
           write_file(
               dir, timestamped ? "timestamp,/foo/a,/foo/b,/foo/s\n0,\"\",3,z\n"
                                : "/foo/a,/foo/b,/foo/s\n\"\",3,z\n"),
           timestamped);
-      CHECK(rows_of(*p) == 1);
-      p->read();
-      CHECK(ossia::convert<float>(d.a->value()) == -1.f);
-      CHECK(ossia::convert<int>(d.b->value()) == 3);
-      CHECK(ossia::convert<std::string>(d.s->value()) == "z");
+      REQUIRE(rows_of(*t) == 1);
+      const auto& row = row_of(*t, 0);
+      REQUIRE(row.size() == 3);
+      CHECK(!row[0].valid());
+      CHECK(ossia::convert<int>(row[1]) == 3);
+      CHECK(ossia::convert<std::string>(row[2]) == "z");
     }
   });
 }
 
-// Windows line ends: every row plays the values of the same file with Unix
+// Windows line ends: every row has the values of the same file with Unix
 // ones, a blank line included.
 TEST_CASE("CSV: a file with CRLF line ends plays as with LF", "[csv]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Device d;
     QTemporaryDir dir;
-    auto play_all = [&](std::string_view text) {
-      d.reset();
-      auto p = open_player(doc->context(), d, write_file(dir, text), false);
-      std::vector<Played> out;
-      for(std::size_t i = 0; i < p->m_vec_no_ts.size(); i++)
+    for(bool timestamped : {true, false})
+    {
+      CAPTURE(timestamped);
+      const auto lf = read_table(
+          doc->context(),
+          write_file(
+              dir, timestamped ? "timestamp,/foo/a,/foo/b,/foo/s\n0,1.5,3,x\n\n30,2.5,4,y\n"
+                               : "/foo/a,/foo/b,/foo/s\n1.5,3,x\n\n2.5,4,y\n"),
+          timestamped);
+      const auto crlf = read_table(
+          doc->context(),
+          write_file(
+              dir, timestamped
+                       ? "timestamp,/foo/a,/foo/b,/foo/s\r\n0,1.5,3,x\r\n\r\n30,2.5,4,y\r\n"
+                       : "/foo/a,/foo/b,/foo/s\r\n1.5,3,x\r\n\r\n2.5,4,y\r\n"),
+          timestamped);
+
+      CHECK(lf->columns == std::vector<std::string>{"/foo/a", "/foo/b", "/foo/s"});
+      CHECK(crlf->columns == lf->columns);
+      REQUIRE(rows_of(*lf) == 2);
+      REQUIRE(rows_of(*crlf) == 2);
+      for(std::size_t r = 0; r < 2; r++)
       {
-        p->read();
-        out.push_back(
-            {ossia::convert<float>(d.a->value()), ossia::convert<int>(d.b->value()),
-             ossia::convert<std::string>(d.s->value())});
+        CAPTURE(r);
+        const auto& a = row_of(*lf, r);
+        const auto& b = row_of(*crlf, r);
+        REQUIRE(a.size() == 3);
+        REQUIRE(b.size() == 3);
+        CHECK(ossia::convert<float>(a[0]) == (r == 0 ? 1.5f : 2.5f));
+        CHECK(ossia::convert<int>(a[1]) == (r == 0 ? 3 : 4));
+        CHECK(ossia::convert<std::string>(a[2]) == (r == 0 ? "x" : "y"));
+        CHECK(a == b);
       }
-      return out;
-    };
-
-    const auto lf = play_all("/foo/a,/foo/b,/foo/s\n1.5,3,x\n\n2.5,4,y\n");
-    const auto crlf
-        = play_all("/foo/a,/foo/b,/foo/s\r\n1.5,3,x\r\n\r\n2.5,4,y\r\n");
-    REQUIRE(!lf.empty());
-    CHECK(lf.front() == Played{1.5f, 3, "x"});
-    CHECK(lf.back() == Played{2.5f, 4, "y"});
-    CHECK(crlf == lf);
-
-    d.reset();
-    auto p = open_player(
-        doc->context(), d,
-        write_file(dir, "timestamp,/foo/a,/foo/b,/foo/s\r\n0,1.5,3,x\r\n"), true);
-    CHECK(rows_of(*p) == 1);
-    p->read();
-    CHECK(ossia::convert<float>(d.a->value()) == 1.5f);
-    CHECK(ossia::convert<int>(d.b->value()) == 3);
-    CHECK(ossia::convert<std::string>(d.s->value()) == "x");
+      if(timestamped)
+      {
+        CHECK(lf->timed.nth(1)->first == 30);
+        CHECK(crlf->timed.nth(1)->first == 30);
+      }
+    }
   });
 }
 
@@ -351,7 +358,6 @@ TEST_CASE("CSV: a quoted last cell at the end of a page-sized file", "[csv]")
   score::test::run_in_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Device d;
     QTemporaryDir dir;
     // A multiple of every page size in use (4, 16 and 64 KiB)
     constexpr std::size_t size = 65536;
@@ -362,14 +368,19 @@ TEST_CASE("CSV: a quoted last cell at the end of a page-sized file", "[csv]")
     REQUIRE(text.size() == size);
     const std::string expected(size - prefix - 1, 'x');
 
+    auto check = [&](const Obj::table& t, bool timestamped) {
+      REQUIRE(rows_of(t) == 1);
+      const auto& row = row_of(t, 0);
+      const std::size_t col = timestamped ? 0 : 1;
+      REQUIRE(row.size() == col + 1);
+      CHECK(ossia::convert<std::string>(row[col]) == expected);
+    };
+
     for(bool timestamped : {true, false})
     {
       CAPTURE(timestamped);
-      d.reset();
-      auto p = open_player(doc->context(), d, write_file(dir, text), timestamped);
-      CHECK(rows_of(*p) == 1);
-      p->read();
-      CHECK(ossia::convert<std::string>(d.s->value()) == expected);
+      auto t = read_table(doc->context(), write_file(dir, text), timestamped);
+      check(*t, timestamped);
     }
 
     GuardedBuffer buf{size};
@@ -377,14 +388,12 @@ TEST_CASE("CSV: a quoted last cell at the end of a page-sized file", "[csv]")
     for(bool timestamped : {true, false})
     {
       CAPTURE(timestamped);
-      d.reset();
-      Obj::player_thread p{doc->context()};
-      p.roots = d.roots;
+      Obj::player_thread p{score::pathRoots(doc->context())};
       p.first_is_timestamp = timestamped;
-      p.read<csv2::Reader<>>({buf.data, size});
-      CHECK(rows_of(p) == 1);
-      p.read();
-      CHECK(ossia::convert<std::string>(d.s->value()) == expected);
+      Obj::table t;
+      t.timestamped = timestamped;
+      p.read<csv2::Reader<>>({buf.data, size}, t);
+      check(t, timestamped);
     }
   });
 }

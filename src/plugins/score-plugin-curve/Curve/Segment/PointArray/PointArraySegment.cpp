@@ -22,14 +22,18 @@
 #include <ossia/math/safe_math.hpp>
 
 #include <QIODevice>
+#include <QtEndian>
 
 #include <wobjectimpl.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <functional>
 #include <memory>
 #include <type_traits>
@@ -816,6 +820,62 @@ static_assert(sizeof(Curve::PointArraySamples::value_type) == 2 * sizeof(double)
 static_assert(std::is_standard_layout_v<Curve::PointArraySamples::value_type>);
 static_assert(offsetof(Curve::PointArraySamples::value_type, second) == sizeof(double));
 
+//! From this many samples on, they are saved in base64 rather than as numbers.
+constexpr std::size_t pointsAsBase64Min = 256;
+
+constexpr auto base64Values = [] {
+  std::array<std::uint8_t, 256> t{};
+  t.fill(0xFF);
+  for(int i = 0; i < 26; i++)
+  {
+    t['A' + i] = std::uint8_t(i);
+    t['a' + i] = std::uint8_t(26 + i);
+  }
+  for(int i = 0; i < 10; i++)
+    t['0' + i] = std::uint8_t(52 + i);
+  t['+'] = 62;
+  t['/'] = 63;
+  return t;
+}();
+
+//! Padded standard base64, as QByteArray::toBase64 writes it, into `out`;
+//! false for anything else. Qt's decoder is about ten times slower on samples.
+bool decodeBase64(std::string_view in, std::vector<char>& out)
+{
+  if(in.size() % 4 != 0)
+    return false;
+  std::size_t pad = 0;
+  if(!in.empty() && in.back() == '=')
+    pad = in[in.size() - 2] == '=' ? 2 : 1;
+
+  out.resize(in.size() / 4 * 3 - pad);
+  const auto* s = reinterpret_cast<const std::uint8_t*>(in.data());
+  const auto* const full_end = s + in.size() - (pad ? 4 : 0);
+  char* o = out.data();
+  std::uint32_t invalid = 0;
+  for(; s != full_end; s += 4, o += 3)
+  {
+    const std::uint32_t a = base64Values[s[0]], b = base64Values[s[1]],
+                        c = base64Values[s[2]], d = base64Values[s[3]];
+    invalid |= a | b | c | d;
+    const std::uint32_t n = (a << 18) | (b << 12) | (c << 6) | d;
+    o[0] = char(n >> 16);
+    o[1] = char(n >> 8);
+    o[2] = char(n);
+  }
+  if(pad)
+  {
+    const std::uint32_t a = base64Values[s[0]], b = base64Values[s[1]],
+                        c = pad == 1 ? base64Values[s[2]] : 0;
+    invalid |= a | b | c;
+    const std::uint32_t n = (a << 18) | (b << 12) | (c << 6);
+    o[0] = char(n >> 16);
+    if(pad == 1)
+      o[1] = char(n >> 8);
+  }
+  return !(invalid & 0x80);
+}
+
 //! Samples come back sorted: anything else is sorted, keeping the first of
 //! duplicate abscissas.
 std::shared_ptr<const Curve::PointArraySamples>
@@ -872,18 +932,36 @@ void JSONReader::read(const Curve::PointArraySegmentData& segmt)
   obj["MinY"] = segmt.min_y;
   obj["MaxY"] = segmt.max_y;
 
-  // [x0, y0, x1, y1, ...]
+  // [x0, y0, x1, y1, ...]: as JSON numbers when few, else as the base64 of
+  // these doubles in little-endian, smaller and much faster to read and write.
   stream.Key("Points");
-  stream.StartArray();
-  if(segmt.points)
+  const std::size_t n = segmt.points ? segmt.points->size() : 0;
+  if(n < pointsAsBase64Min)
   {
+    stream.StartArray();
+    if(segmt.points)
+    {
+      for(const auto& [x, y] : *segmt.points)
+      {
+        stream.Double(x);
+        stream.Double(y);
+      }
+    }
+    stream.EndArray();
+  }
+  else
+  {
+    QByteArray raw(qsizetype(n * 2 * sizeof(double)), Qt::Uninitialized);
+    auto* out = raw.data();
     for(const auto& [x, y] : *segmt.points)
     {
-      stream.Double(x);
-      stream.Double(y);
+      qToLittleEndian(x, out);
+      qToLittleEndian(y, out + sizeof(double));
+      out += 2 * sizeof(double);
     }
+    const QByteArray b64 = raw.toBase64();
+    stream.String(b64.constData(), rapidjson::SizeType(b64.size()));
   }
-  stream.EndArray();
 }
 
 template <>
@@ -900,13 +978,31 @@ void JSONWriter::write(Curve::PointArraySegmentData& segmt)
   segmt.max_y = get("MaxY", 1.);
 
   std::vector<std::pair<double, double>> pts;
-  if(auto it = base.FindMember("Points"); it != base.MemberEnd() && it->value.IsArray())
+  const auto it = base.FindMember("Points");
+  const bool has = it != base.MemberEnd();
+  if(has && it->value.IsArray())
   {
+    // All the documents of 3.9 and the small curves since
     const auto& arr = it->value.GetArray();
     pts.reserve(arr.Size() / 2);
     for(rapidjson::SizeType i = 0; i + 1 < arr.Size(); i += 2)
       if(arr[i].IsNumber() && arr[i + 1].IsNumber())
         pts.emplace_back(arr[i].GetDouble(), arr[i + 1].GetDouble());
+  }
+  else if(has && it->value.IsString())
+  {
+    std::vector<char> raw;
+    if(decodeBase64({it->value.GetString(), it->value.GetStringLength()}, raw))
+    {
+      const char* in = raw.data();
+      pts.resize(raw.size() / (2 * sizeof(double)));
+      for(auto& [x, y] : pts)
+      {
+        x = qFromLittleEndian<double>(in);
+        y = qFromLittleEndian<double>(in + sizeof(double));
+        in += 2 * sizeof(double);
+      }
+    }
   }
   segmt.points = samplesFrom(std::move(pts));
 }

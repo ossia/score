@@ -1,5 +1,7 @@
 #include <score/tools/ProjectFiles.hpp>
 
+#include <score/serialization/JSONParseFlags.hpp>
+
 #include <core/document/Document.hpp>
 
 #include <QDir>
@@ -89,7 +91,7 @@ FileKind guessFileKind(const QString& path) noexcept
   static const QSet<QString> script{
       "js", "mjs", "qml", "pd", "py", "lua", "dsp", "jsfx", "sh", "cpp", "hpp", "c", "h"};
   static const QSet<QString> data{
-      "json", "xml", "csv", "tsv", "txt", "yaml", "yml", "h5",  "hdf5",
+      "json", "jsonl", "ndjson", "xml", "csv", "tsv", "txt", "yaml", "yml", "h5", "hdf5",
       "npy",  "sofa", "ttf", "otf", "srt", "gdtf", "ies", "mtl"};
 
   if(audio.contains(ext))
@@ -336,7 +338,7 @@ template <typename F>
 QByteArray rewritePresetStrings(const QByteArray& data, const F& f)
 {
   rapidjson::Document doc;
-  doc.Parse<rapidjson::kParseNanAndInfFlag>(data.constData(), std::size_t(data.size()));
+  doc.Parse<score::jsonParseFlags>(data.constData(), std::size_t(data.size()));
   if(doc.HasParseError())
     return data;
 

@@ -843,6 +843,15 @@ if(TARGET score_plugin_ui)
     PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
 endif()
 
+# The GPU buffer of a Dataset read back by a Buffer view while playing.
+if(TARGET score_plugin_dataset AND TARGET score_plugin_ui AND TARGET score_plugin_gfx)
+  score_add_test(test_integration_dataset_gpu_buffer_view
+    SOURCES DatasetGpuBufferViewTest.cpp
+    GUI
+    PLUGINS score_plugin_dataset score_plugin_ui score_plugin_gfx score_plugin_engine
+            score_plugin_scenario score_lib_process)
+endif()
+
 # The orbit handle of the Geometry viewer: a drag sends only where it is, and
 # is one undo step.
 if(TARGET score_plugin_threedim)
@@ -2018,6 +2027,17 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process score_plugin_dataflow)
 endif()
 
+# A file dragged onto a node, its port or its file control: refused when the
+# process does not take it or two file controls could, else in the process in
+# one undo step; a node that takes no file is still replaced as before.
+if(TARGET score_plugin_media)
+  score_add_test(test_integration_file_drop_on_node
+    SOURCES FileDropOnNodeTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_media score_plugin_dataflow
+            score_lib_process)
+endif()
+
 # Dragging the start of an interval moves it whole, or resizes it with Shift
 # held: the modifiers held decide, whichever widget got their key events.
 score_add_test(test_integration_scenario_lock_modifier
@@ -2092,6 +2112,18 @@ score_add_test(test_integration_port_inspector
   SOURCES PortInspectorTest.cpp
   GUI
   PLUGINS ${_port_inspector_plugins})
+
+# Process inspectors at narrow to wide and short to tall sizes: no row overlaps
+# another or is stretched, and the list of ports stays reachable.
+if(TARGET score_plugin_dataset AND TARGET score_plugin_automation
+   AND TARGET score_plugin_fx AND TARGET score_plugin_js AND TARGET score_plugin_faust)
+  score_add_test(test_integration_process_inspector_layout
+    SOURCES ProcessInspectorLayoutTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_lib_inspector
+            score_plugin_dataset score_plugin_automation score_plugin_fx
+            score_plugin_avnd score_plugin_js score_plugin_faust)
+endif()
 
 # score's video output against gstreamer consumers of several shapes. Needs the
 # PipewirePublish tool, which only exists when the pipewire tester is built.
@@ -2481,6 +2513,18 @@ if(TARGET score_plugin_lv2 OR TARGET score_test_vst3_edited_gain)
     target_compile_definitions(test_integration_external_effect_temporal_slot PRIVATE
       SCORE_VST3_EDITED_GAIN="${SCORE_ROOT_BINARY_DIR}/tests/unit/score-test-edited-gain.vst3")
   endif()
+endif()
+
+# A box made by Score.createBox gets the trigger of a double-clicked one: it
+# waits for it when played, and plays once triggered.
+if(TARGET score AND TARGET score_plugin_js AND NOT EMSCRIPTEN)
+  score_add_test(test_integration_scripted_box_trigger
+    SOURCES ScriptedBoxTriggerTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_js
+    LIBS ${QT_PREFIX}::Network)
+  target_compile_definitions(test_integration_scripted_box_trigger PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
 endif()
 
 # Triggers and conditions on an absent or disconnected device do not hold.

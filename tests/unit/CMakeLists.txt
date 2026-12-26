@@ -761,6 +761,16 @@ score_add_test(test_unit_automation_values
   APP
   PLUGINS score_plugin_automation score_plugin_curve score_lib_process)
 
+score_add_test(test_unit_json_double_roundtrip
+  SOURCES JsonDoubleRoundtripTest.cpp
+  APP
+  PLUGINS score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+
+score_add_test(test_unit_point_array_serialization
+  SOURCES PointArraySerializationTest.cpp
+  APP
+  PLUGINS score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+
 if(TARGET score_plugin_mapping)
   score_add_test(test_unit_mapping_values
     SOURCES MappingTest.cpp
@@ -1833,6 +1843,11 @@ score_add_test(test_unit_add_remove_list
   SOURCES AddRemoveListTest.cpp
   GUI)
 
+# The foldable section of the Multi-Window settings and the process inspectors.
+score_add_test(test_unit_collapsible_section
+  SOURCES CollapsibleSectionTest.cpp
+  GUI)
+
 # The explorer listens to exactly what it shows, across device tree swaps and
 # settings edits. GUI: needs the device explorer panel and its view.
 score_add_test(test_unit_device_listening
@@ -2276,6 +2291,8 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
   target_include_directories(test_unit_avnd_utilities_exec PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
+  target_compile_definitions(test_unit_avnd_utilities_exec PRIVATE
+    SCORE_TEST_DATA_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/testdata")
 endif()
 # AssetTable is pure CPU logic; TextureLoader upload paths run on QRhi's Null
 # backend (score_plugin_gfx links Qt::GuiPrivate PUBLIC, providing qrhi_p.h).
@@ -2911,7 +2928,7 @@ if(TARGET score_plugin_avnd)
   score_add_test(test_unit_csv_player
     SOURCES CsvPlayerTest.cpp CsvReaderTest.cpp
     APP
-    PLUGINS score_plugin_avnd score_lib_process)
+    PLUGINS score_plugin_avnd score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_csv_player PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")

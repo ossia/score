@@ -3,6 +3,8 @@
 #include <Media/MediaFileHandle.hpp>
 #include <Media/Sound/WaveformRenderer.hpp>
 
+#include <score/tools/FileDrag.hpp>
+
 #include <QGraphicsView>
 #include <QMimeData>
 #include <QPainter>
@@ -71,12 +73,13 @@ void QGraphicsWaveformButton::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 
 void QGraphicsWaveformButton::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 {
+  // Taken even when refused, which the move that follows shows
   event->accept();
 }
 
 void QGraphicsWaveformButton::dragMoveEvent(QGraphicsSceneDragDropEvent* event)
 {
-  event->accept();
+  event->setAccepted(!score::refusesFileDrag(*this, *event->mimeData()));
 }
 
 void QGraphicsWaveformButton::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
@@ -87,7 +90,12 @@ void QGraphicsWaveformButton::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 void QGraphicsWaveformButton::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
   auto m = event->mimeData();
-  if(m->hasUrls())
+  if(score::refusesFileDrag(*this, *m))
+  {
+    event->ignore();
+    return;
+  }
+  if(score::isPlainFileDrag(*m))
   {
     auto url = m->urls().front().toLocalFile();
     if(QFileInfo::exists(url))
