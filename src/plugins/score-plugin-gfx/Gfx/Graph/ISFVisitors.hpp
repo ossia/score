@@ -9,6 +9,14 @@
 
 namespace score::gfx
 {
+//! The raw pipeline modes (raster, ray tracing) share their port layout: port 0
+//! is the Geometry input, then the ports of the shader's INPUTS.
+inline bool isRawPipeline(const isf::descriptor& desc) noexcept
+{
+  return desc.mode == isf::descriptor::RawRaster
+         || desc.mode == isf::descriptor::RawRaytrace;
+}
+
 // ---------------------------------------------------------------------------
 // Descriptor port walker
 // ---------------------------------------------------------------------------
@@ -142,7 +150,7 @@ inline void walk_descriptor_inputs(
   for(const auto& inp : desc.inputs)
   {
     port_counts delta = ossia::visit(
-        isf_input_port_count_vis{desc.mode == isf::descriptor::RawRaster}, inp.data);
+        isf_input_port_count_vis{isRawPipeline(desc)}, inp.data);
     fn(inp, cur, delta);
     cur += delta;
   }

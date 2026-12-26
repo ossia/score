@@ -27,6 +27,7 @@
 
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QPainter>
 #include <QSpinBox>
 #include <QTimer>
@@ -150,6 +151,12 @@ public:
     m_rhiWidget->setMaximumHeight(200);
     layout()->addWidget(m_rhiWidget);
 
+    m_error = new QLabel{this};
+    m_error->setTextFormat(Qt::PlainText);
+    m_error->setWordWrap(true);
+    m_error->hide();
+    layout()->addWidget(m_error);
+
     m_enabled = Process::PreviewSettings::instance().enabled() && !m_ctx.isNull();
     if(m_enabled)
       m_rhiWidget->useContext(m_ctx, outlet.graphicsPort());
@@ -212,6 +219,12 @@ public:
 
     if(m_enabled)
       m_rhiWidget->setProducer(outlet_p->graphicsPort());
+
+    if(const QString& error = outlet_p->nodeError; error != m_error->text())
+    {
+      m_error->setText(error);
+      m_error->setVisible(!error.isEmpty());
+    }
   }
 
   ~GraphPreviewWidget() override = default;
@@ -220,6 +233,7 @@ private:
   QPointer<const TextureOutlet> outlet_p;
   QPointer<GfxContext> m_ctx;
   RhiPreviewWidget* m_rhiWidget{};
+  QLabel* m_error{};
   bool m_enabled{};
   int m_timer{};
 };

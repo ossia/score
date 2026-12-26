@@ -2,9 +2,8 @@
   <PackageFamily ID="ossia-score" FlatBundle="false" ManifestPath=".\manifests\Package.appxmanifest" ResourceManager="false">
     <Package ID="x64" ProcessorArchitecture="x64">
       <Files>
-        <File DestinationPath="score.exe" SourcePath="score.exe"/>
-        <File DestinationPath="ossia-score-vstpuppet.exe" SourcePath="ossia-score-vstpuppet.exe"/>
-        <File DestinationPath="ossia-score-vst3puppet.exe" SourcePath="ossia-score-vst3puppet.exe"/>
+        <!-- score, the plug-in puppets, and the GLSL compiler of the ray tracing shaders -->
+        <File DestinationPath="*.exe" SourcePath="*.exe"/>
         <File DestinationPath="*.manifest" SourcePath="*.manifest"/>
         <File DestinationPath="*.dll" SourcePath="*.dll"/>
         <File DestinationPath="*.conf" SourcePath="*.conf"/>

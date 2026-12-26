@@ -379,9 +379,9 @@ ossia::material_component_ptr solidTextured(QColor color, uint64_t id)
 }
 
 std::shared_ptr<ossia::scene_state>
-texturedQuad(ossia::material_component_ptr mat, uint64_t id, int64_t version)
+texturedQuad(
+    ossia::material_component_ptr mat, uint64_t id, int64_t version, float e = 0.8f)
 {
-  constexpr float e = 0.8f;
   auto pos = cpuBuffer(
       {-e, -e, 0, e, -e, 0, e, e, 0, -e, -e, 0, e, e, 0, -e, e, 0},
       ossia::buffer_data::usage::vertex_buffer);
@@ -1615,6 +1615,215 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a preprocessor keeps its meshes when another one on the same output changes "
+    "its scene",
+    "[gfx][scene][slab]")
+{
+  // The one whose scene does not change draws from its slabs without marking
+  // them. The sweep of the other freed them, and its next mesh was written
+  // there (gallery-gfx/configure-primitive.score, a node deleted and undone).
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const QString kFrag = QStringLiteral("presets/rasterizers/classic_pbr.frag");
+  if(library::root().isEmpty())
+    SKIP(library::skip_reason(kFrag));
+  const QString presetDir = library::dir_of(kFrag);
+  INFO(library::skip_reason(kFrag));
+  REQUIRE(!presetDir.isEmpty());
+  const QDir presets(presetDir);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString combine = writeText(dir, "scenepp_side.fs", kSideBySide);
+  const QString vs = presets.filePath(QStringLiteral("classic_pbr.vert"));
+  const QString fs = presets.filePath(QStringLiteral("classic_pbr.frag"));
+
+  constexpr uint64_t meshA = 0xF1A0062u, meshB = 0xF1A0070u;
+  Result before, after;
+  bool keptA = false, freedB = false;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    const library::RootGuard libraryRoot{ctx};
+    const auto unlit = [](uint64_t id) {
+      auto m = std::make_shared<ossia::material_component>();
+      m->stable_id = id;
+      m->unlit = true;
+      return m;
+    };
+
+    GfxPipeline p;
+    auto nodeA = std::make_unique<StaticSceneNode>(
+        texturedQuad(unlit(0xF1A0061u), meshA, 1));
+    auto nodeB = std::make_unique<StaticSceneNode>();
+    const auto matB = unlit(0xF1A0063u);
+    nodeB->state = texturedQuad(matB, meshB, 1);
+    auto* sceneB = nodeB.get();
+
+    const int ha = p.addNode(std::move(nodeA));
+    const int hb = p.addNode(std::move(nodeB));
+    const int fa = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int fb = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int ra = p.addRaster(vs, fs);
+    const int rb = p.addRaster(vs, fs);
+    const int side = p.addIsf(combine);
+    p.wire(p.nodeSceneOut(ha, 0), p.nodeSceneIn(fa, 0));
+    p.wire(p.nodeSceneOut(hb, 0), p.nodeSceneIn(fb, 0));
+    p.wire(p.nodeGeometryOut(fa, 0), p.geometryIn(ra, 0));
+    p.wire(p.nodeGeometryOut(fb, 0), p.geometryIn(rb, 0));
+    p.wire(p.imageOut(ra, 0), p.imageIn(side, 0));
+    p.wire(p.imageOut(rb, 0), p.imageIn(side, 1));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(side, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      before.skipped = p.skipped();
+      before.err = before.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    before.img = p.readback(sink);
+
+    // Meshes come and go in B. They are small: written over A's, they show.
+    for(int i = 1; i <= 6; i++)
+    {
+      sceneB->state = texturedQuad(matB, meshB + i, 1 + i, 0.1f);
+      p.render(5);
+    }
+    after.img = p.readback(sink);
+    const auto& reg = p.sink(sink)->renderer()->registry();
+    keptA = reg.hasMeshSlab(meshA);
+    freedB = !reg.hasMeshSlab(meshB);
+  });
+  if(before.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(before.err.empty());
+  REQUIRE(before.img.valid());
+  REQUIRE(after.img.valid());
+  CHECK(keptA);
+  CHECK(freedB);
+
+  // Left half: A, the same all along.
+  int lit = 0, changed = 0;
+  for(int y = 0; y < kSize; y++)
+    for(int x = 0; x < kSize / 2; x++)
+    {
+      lit += before.img.at(x, y)[0] > 200;
+      changed += !near(before.img.at(x, y), after.img.at(x, y), 4);
+    }
+  CHECK(lit > kSize * kSize / 8);
+  CHECK(changed == 0);
+}
+
+TEST_CASE(
+    "a live texture keeps its slot when another preprocessor on the same output "
+    "changes its scene",
+    "[gfx][scene][material][dynamic-slot]")
+{
+  // The material was written with the number of the slot. The sweep of the
+  // other preprocessor gave the slot to another texture, and the one whose
+  // scene stays the same went on publishing the former table
+  // (gallery-threedim/pbr-mesh.score, nodes deleted and undone).
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const QString kFrag = QStringLiteral("presets/rasterizers/classic_pbr.frag");
+  if(library::root().isEmpty())
+    SKIP(library::skip_reason(kFrag));
+  const QString presetDir = library::dir_of(kFrag);
+  INFO(library::skip_reason(kFrag));
+  REQUIRE(!presetDir.isEmpty());
+  const QDir presets(presetDir);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString combine = writeText(dir, "scenepp_side.fs", kSideBySide);
+  const QString vs = presets.filePath(QStringLiteral("classic_pbr.vert"));
+  const QString fs = presets.filePath(QStringLiteral("classic_pbr.frag"));
+
+  Result r;
+  bool ran = false, resolved = false, kept = true;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    const library::RootGuard libraryRoot{ctx};
+    const auto live = [](uint64_t id, QRhiTexture* t) {
+      auto m = std::make_shared<ossia::material_component>();
+      m->stable_id = id;
+      m->unlit = true;
+      m->base_color_texture.texture.native_handle = t;
+      return m;
+    };
+
+    GfxPipeline p;
+    auto nodeA = std::make_unique<StaticSceneNode>(
+        texturedQuad(live(0xF1A0081u, nullptr), 0xF1A0082u, 1));
+    auto nodeB = std::make_unique<StaticSceneNode>(
+        texturedQuad(live(0xF1A0083u, nullptr), 0xF1A0084u, 1));
+    auto *sceneA = nodeA.get(), *sceneB = nodeB.get();
+
+    const int ha = p.addNode(std::move(nodeA));
+    const int hb = p.addNode(std::move(nodeB));
+    const int fa = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int fb = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int ra = p.addRaster(vs, fs);
+    const int rb = p.addRaster(vs, fs);
+    const int side = p.addIsf(combine);
+    p.wire(p.nodeSceneOut(ha, 0), p.nodeSceneIn(fa, 0));
+    p.wire(p.nodeSceneOut(hb, 0), p.nodeSceneIn(fb, 0));
+    p.wire(p.nodeGeometryOut(fa, 0), p.geometryIn(ra, 0));
+    p.wire(p.nodeGeometryOut(fb, 0), p.geometryIn(rb, 0));
+    p.wire(p.imageOut(ra, 0), p.imageIn(side, 0));
+    p.wire(p.imageOut(rb, 0), p.imageIn(side, 1));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(side, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(2);
+
+    auto* renderer = p.sink(sink)->renderer();
+    std::vector<QRhiTexture*> textures;
+    for(int i = 0; i < 3; i++)
+    {
+      textures.push_back(
+          renderer->state.rhi->newTexture(QRhiTexture::RGBA8, QSize{16, 16}));
+      textures.back()->create();
+    }
+
+    sceneA->state = texturedQuad(live(0xF1A0085u, textures[0]), 0xF1A0082u, 2);
+    p.render(2);
+    const auto& pool = renderer->registry().texturePool();
+    const auto slotOfA = [&] {
+      auto it = pool.dynamicSlotMap.find(textures[0]->globalResourceId());
+      return it != pool.dynamicSlotMap.end() ? it->second : -1;
+    };
+    const int slot = slotOfA();
+    resolved = slot >= 0;
+    for(int i = 0; i < 6; i++)
+    {
+      sceneB->state = texturedQuad(
+          live(0xF1A0090u + i, textures[1 + i % 2]), 0xF1A00A0u + i, 2 + i);
+      p.render(3);
+      kept &= slotOfA() == slot && pool.dynamicTextures[slot] == textures[0];
+    }
+
+    // Let go of before they are freed.
+    sceneA->state = texturedQuad(live(0xF1A0086u, nullptr), 0xF1A0082u, 3);
+    sceneB->state = texturedQuad(live(0xF1A0087u, nullptr), 0xF1A0084u, 20);
+    p.render(6);
+    for(auto* t : textures)
+    {
+      renderer->registry().forgetDynamicTexture(t);
+      t->deleteLater();
+    }
+    ran = true;
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(r.err.empty());
+  REQUIRE(ran);
+  CHECK(resolved);
+  CHECK(kept);
+}
+
+TEST_CASE(
     "a scene parsed again from the same file keeps its textures",
     "[gfx][scene][material][texture]")
 {
@@ -2316,4 +2525,247 @@ TEST_CASE(
   CHECK(recoloured.filterKeys == blended.filterKeys);
   CHECK(recoloured.blendFirst == 1);
   CHECK(recoloured.blendCount == 1);
+}
+
+// A draw the mesh arena has no room for gets no row, and the rows of the
+// draws after it move up by one. The frames that follow rebuilt the rows from
+// the scene, where that draw still is, and uploaded them over the ones in
+// place: every draw after it got the row of its predecessor.
+//
+// The first mesh has more indices than the arena holds; the second is a
+// full-view quad with a green material, the first one's is red.
+TEST_CASE(
+    "a draw the mesh arena refused does not shift the rows of the draws after it",
+    "[gfx][scene][per-draws]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp_refused.vert", kVert);
+  const QString fs = writeText(dir, "scenepp_refused.frag", kMaterialFrag);
+
+  const auto solid = [](float r, float g, float b, uint64_t id) {
+    auto m = std::make_shared<ossia::material_component>();
+    m->stable_id = id;
+    m->unlit = true;
+    m->base_color_factor[0] = r;
+    m->base_color_factor[1] = g;
+    m->base_color_factor[2] = b;
+    m->base_color_factor[3] = 1.f;
+    return m;
+  };
+  const auto red = solid(1.f, 0.f, 0.f, 0xF1A0A01u);
+  const auto green = solid(0.f, 1.f, 0.f, 0xF1A0A02u);
+
+  // One index more than the arena's index stream holds.
+  const uint32_t tooMany
+      = score::gfx::GpuResourceRegistry::kMeshCapBytes
+            [(std::size_t)score::gfx::GpuResourceRegistry::MeshStream::Indices]
+        / sizeof(uint32_t)
+        + 1;
+  auto refused = std::make_shared<ossia::mesh_component>(*quad(-1, 1, 0xF1A0A11u));
+  {
+    auto owned = std::make_shared<std::vector<uint32_t>>(tooMany, 0u);
+    auto res = std::make_shared<ossia::buffer_resource>();
+    ossia::buffer_data bd;
+    bd.data = std::shared_ptr<const void>(owned, owned->data());
+    bd.byte_size = int64_t(owned->size() * sizeof(uint32_t));
+    bd.usage_hint = ossia::buffer_data::usage::index_buffer;
+    res->resource = bd;
+    res->dirty_index = 1;
+    res->content_hash = 0xF1A0A12u;
+    auto& prim = refused->primitives[0];
+    prim.index_buffer = res;
+    prim.index_type = ossia::index_format::uint32;
+    prim.index_count = tooMany;
+    prim.material = red;
+  }
+  auto kept = std::make_shared<ossia::mesh_component>(*quad(-1, 1, 0xF1A0A21u));
+  kept->primitives[0].material = green;
+
+  auto root = std::make_shared<ossia::scene_node>();
+  root->id.value = 0xF1A0A30u;
+  {
+    auto children = std::make_shared<std::vector<ossia::scene_payload>>();
+    children->push_back(nodeWith(ossia::mesh_component_ptr(refused), 0xF1A0A31u));
+    children->push_back(nodeWith(ossia::mesh_component_ptr(kept), 0xF1A0A32u));
+    root->children = std::move(children);
+  }
+  auto st = stateWith({root});
+  st->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
+      std::vector<ossia::material_component_ptr>{red, green});
+
+  Result r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto source = std::make_unique<StaticSceneNode>(st);
+    auto* scene = source.get();
+    const int hn = p.addNode(std::move(source));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(hn < 0 || flat < 0 || raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(1);
+    r.img = p.readback(sink);
+    // The same scene published again: its meshes are the same, the rows of
+    // its draws are brought up to date without emitting the draws again.
+    auto again = std::make_shared<ossia::scene_state>(*st);
+    again->version = 2;
+    again->dirty_index = 2;
+    scene->state = again;
+    p.render(4);
+    r.after = p.readback(sink);
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  REQUIRE(r.after.valid());
+  const auto first = r.img.center();
+  const auto later = r.after.center();
+  INFO(
+      "first frame " << scene::rgba_string(first) << ", four frames later "
+                     << scene::rgba_string(later));
+  // The quad that was kept is drawn with its own material, in the frame that
+  // emits it and in the ones after.
+  CHECK(first[0] < 20);
+  CHECK(first[1] > 235);
+  CHECK(later[0] < 20);
+  CHECK(later[1] > 235);
+}
+
+// A primitive without a stable id is known by its address, and the Scene
+// Preprocessor holds its component for as long as a slab of the mesh arena
+// answers to that address. Releasing the preprocessor (its cable is removed;
+// the arena, which belongs to the output, stays) let go of the components and
+// left their slabs: the next mesh to come to be at that address, with the
+// cable back, was drawn with the vertices of the one before.
+//
+// The component is held with its slab: it is let go of when the slab is, a
+// few frames after nothing draws it.
+//
+// The two components are built in the same storage, one after the other: a
+// quad on the left half, then one on the right half.
+TEST_CASE(
+    "a released Scene Preprocessor leaves no slab to the address of a mesh it let go of",
+    "[gfx][scene][stable-id]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp_address.vert", kVert);
+  const QString fs = writeText(dir, "scenepp_address.frag", kSolidFrag);
+
+  struct Storage
+  {
+    alignas(ossia::mesh_component) unsigned char bytes[sizeof(ossia::mesh_component)];
+  };
+  auto storage = std::make_unique<Storage>();
+  const auto quadAt = [&](float x0, float x1) {
+    // No stable id: the draw is known by the address of the primitive, which
+    // is inside the component.
+    auto* m = new(storage->bytes) ossia::mesh_component(*quad(x0, x1, 0));
+    return std::shared_ptr<ossia::mesh_component>(
+        m, [](ossia::mesh_component* p) { p->~mesh_component(); });
+  };
+
+  Result r;
+  bool heldWithItsSlab = false;
+  bool letGo = false;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    std::weak_ptr<ossia::mesh_component> first;
+    std::shared_ptr<ossia::scene_state> st;
+    {
+      auto mesh = quadAt(-1, 0);
+      first = mesh;
+      st = stateWith({nodeWith(ossia::mesh_component_ptr(std::move(mesh)), 0xF1A0B01u)});
+    }
+    auto source = std::make_unique<StaticSceneNode>(st);
+    auto* scene = source.get();
+    const int hn = p.addNode(std::move(source));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(hn < 0 || flat < 0 || raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    r.img = p.readback(sink);
+
+    // The cable goes, and the preprocessor's renderer with it, then the
+    // scene: nothing of the graph holds the first mesh.
+    p.removeEdgeIncremental(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    scene->state = stateWith({});
+    st.reset();
+    heldWithItsSlab = !first.expired();
+
+    // The cable is back. While the first mesh is held, nothing can be built
+    // where it is: the frames of an empty scene let its slab go, and it with
+    // the slab.
+    p.addEdgeIncremental(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    for(int i = 0; i < 16 && !first.expired(); i++)
+      p.render(1);
+    letGo = first.expired();
+    if(!letGo)
+      return;
+
+    scene->state = stateWith(
+        {nodeWith(ossia::mesh_component_ptr(quadAt(0, 1)), 0xF1A0B02u)});
+    p.render(3);
+    r.after = p.readback(sink);
+    scene->state = stateWith({});
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  {
+    const auto left = r.img.at(kSize / 4, kSize / 2);
+    const auto right = r.img.at(3 * kSize / 4, kSize / 2);
+    INFO(
+        "first mesh: left " << scene::rgba_string(left) << " right "
+                            << scene::rgba_string(right));
+    CHECK(left[0] > 240);
+    CHECK(right[0] < 20);
+  }
+  // The mesh is let go of, at the latest when its slab is.
+  CAPTURE(heldWithItsSlab);
+  REQUIRE(letGo);
+  REQUIRE(r.after.valid());
+  {
+    const auto left = r.after.at(r.after.width / 4, r.after.height / 2);
+    const auto right = r.after.at(3 * r.after.width / 4, r.after.height / 2);
+    INFO(
+        "second mesh, at the address of the first: left "
+        << scene::rgba_string(left) << " right " << scene::rgba_string(right));
+    CHECK(left[0] < 20);
+    CHECK(right[0] > 240);
+  }
 }

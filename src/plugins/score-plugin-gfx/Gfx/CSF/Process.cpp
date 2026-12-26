@@ -463,7 +463,7 @@ void Model::setupCSF(const isf::descriptor& desc)
           auto size_inl = new Process::IntSpinBox{
               1,
               536870911,
-              1024,
+              v.default_count,
               QString::fromStdString(input.name) + " size",
               Id<Process::Port>(input_i++),
               &self};

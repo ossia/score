@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -793,4 +794,13 @@ TEST_CASE("packMaterialExtensions: the volume's thickness is published", "[scene
   const auto gpu = packMaterialExtensions(mc);
   CHECK(gpu.transmission_scatter[3] == Approx(0.75f));
   CHECK(gpu.transmission[1] == Approx(2.f));
+}
+
+TEST_CASE("packMaterialExtensions: an infinite attenuation distance is no absorption", "[scene][flatten]")
+{
+  // The default of KHR_materials_volume. The shaders read 0 as "none", and
+  // std::isfinite is always true in a build with -ffast-math.
+  ossia::material_component mc;
+  mc.volume.attenuation_distance = std::numeric_limits<float>::infinity();
+  CHECK(packMaterialExtensions(mc).transmission[1] == 0.f);
 }

@@ -107,6 +107,9 @@ public:
   }
 
   int nodeId{-1};
+  //! Why the node renders nothing, for the views of the outlet; empty when it
+  //! renders. Set with nodeId, while the process runs.
+  QString nodeError;
   // Model outlet order includes value ports; unregistered outlets return {-1, -1}.
   ossia::gfx::port_index graphicsPort() const noexcept;
 };

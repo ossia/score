@@ -3,6 +3,9 @@
 
 #include <ossia/dataflow/node_process.hpp>
 
+#include <functional>
+#include <string>
+
 #include <score_plugin_gfx_export.h>
 namespace isf
 {
@@ -28,5 +31,16 @@ public:
 
   Process::Inlets m_oldInlets;
   Process::Outlets m_oldOutlets;
+
+protected:
+  //! The node renders nothing, and why; empty when it renders again. Keeps it
+  //! in the texture outlets, whose previews show it.
+  virtual void on_refused(const QString& why);
+
+private:
+  //! What the node made next tells its refusals to: brings them here. Those of
+  //! the nodes before it are not listened to any more.
+  std::function<void(const std::string&)> refusalCallback();
+  int m_nodeSerial{};
 };
 }

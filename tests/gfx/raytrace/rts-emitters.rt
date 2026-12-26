@@ -1,0 +1,147 @@
+/*{
+  "DESCRIPTION": "The light a point receives from the scene's emissive geometry, estimated three ways with the helpers of SCENE_EMITTERS. The point is the origin, facing +z, and what is estimated is the irradiance over pi: the sum over the emitters of their radiance times their form factor. Each pixel is one estimate of 256 samples with its own random numbers. Rows of the first third: points of the emitters picked through the tables (isf_sample_emitter) and a shadow ray. Second third: cosine-distributed rays, which find the emitters or not. Last third: one of each, weighted against each other with isf_hit_emitter_pdf (balance heuristic). The radiance of an emitter is 1 for draw 0 and 4 for any other. A value v is written as the 24-bit number v / 8 * 2^24, low byte in red.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "SCENE_GEOMETRY": true,
+  "SCENE_EMITTERS": true,
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+const float PI = 3.14159265358979;
+const int samples = 256;
+
+uint pcg(inout uint state)
+{
+  state = state * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+float rnd(inout uint state)
+{
+  // 24 bits: strictly below 1.
+  return float(pcg(state) >> 8u) / 16777216.0;
+}
+
+float radianceOf(uint draw)
+{
+  return draw == 0u ? 1.0 : 4.0;
+}
+
+const vec3 P = vec3(0.0);
+const vec3 N = vec3(0.0, 0.0, 1.0);
+
+// A point of an emitter, and whether the origin sees it: the sample's
+// contribution. `pdfW`: its density per solid angle; `pdfSurface`: the
+// density with which surfaceSample would have taken its direction.
+float lightSample(inout uint rng, out float pdfW, out float pdfSurface)
+{
+  pdfW = 0.0;
+  pdfSurface = 0.0;
+  vec4 u = vec4(rnd(rng), rnd(rng), rnd(rng), rnd(rng));
+  IsfEmitterSample s;
+  if(!isf_sample_emitter(u, s))
+    return 0.0;
+  vec3 w = s.position - P;
+  float d2 = dot(w, w);
+  float d = sqrt(d2);
+  w /= d;
+  float cosR = dot(N, w);
+  float cosL = dot(s.normal, -w);
+  if(cosR <= 0.0 || cosL <= 0.0)
+    return 0.0;
+  pdfW = s.pdf * d2 / cosL;
+  pdfSurface = cosR / PI;
+  prd = vec4(0.0);
+  traceRayEXT(
+      scene_tlas,
+      gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+      ISF_RT_MASK_ALL, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT, MISS_NOTHING, P, 1e-4, w,
+      d * (1.0 - 1e-4), PAYLOAD_PRD);
+  // The miss stage ran: nothing between the origin and the point.
+  if(prd.x < 0.5)
+    return 0.0;
+  return radianceOf(s.draw) * cosR / (PI * pdfW);
+}
+
+// A cosine-distributed direction, and what it finds. `pdfLight`: the density
+// per solid angle with which lightSample would have picked what it found.
+float surfaceSample(inout uint rng, out float pdfW, out float pdfLight)
+{
+  float u1 = rnd(rng);
+  float u2 = rnd(rng);
+  float r = sqrt(u1);
+  float phi = 2.0 * PI * u2;
+  vec3 w = vec3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u1)));
+  pdfW = w.z / PI;
+  pdfLight = 0.0;
+  if(w.z <= 0.0)
+    return 0.0;
+  prd = vec4(0.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, ISF_RT_MASK_ALL, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_NOTHING, P, 1e-4, w, 1000.0, PAYLOAD_PRD);
+  // x: radiance towards the origin; y: density per area; z: cosine at the
+  // emitter; w: distance.
+  if(prd.x <= 0.0 || prd.z <= 0.0)
+    return 0.0;
+  pdfLight = prd.y * prd.w * prd.w / prd.z;
+  return prd.x;
+}
+
+void main()
+{
+  ivec2 px = ivec2(gl_LaunchIDEXT.xy);
+  uint rng = uint(px.x) * 1973u + uint(px.y) * 9277u + 26699u;
+  pcg(rng);
+  int band = (px.y * 3) / int(gl_LaunchSizeEXT.y);
+
+  float sum = 0.0;
+  for(int i = 0; i < samples; i++)
+  {
+    float pdfW, pdfOther;
+    if(band == 0)
+    {
+      sum += lightSample(rng, pdfW, pdfOther);
+    }
+    else if(band == 1)
+    {
+      sum += surfaceSample(rng, pdfW, pdfOther);
+    }
+    else
+    {
+      // One sample of each, each weighted by its share of the two densities.
+      float l = lightSample(rng, pdfW, pdfOther);
+      if(l > 0.0)
+        sum += l * pdfW / (pdfW + pdfOther);
+      float b = surfaceSample(rng, pdfW, pdfOther);
+      if(b > 0.0)
+        sum += b * pdfW / (pdfW + pdfOther);
+    }
+  }
+  float v = clamp(sum / float(samples) / 8.0, 0.0, 0.99999994);
+  uint q = uint(v * 16777216.0);
+  imageStore(
+      outputImage, px,
+      vec4(float(q & 255u), float((q >> 8u) & 255u), float((q >> 16u) & 255u), 255.0) / 255.0);
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = vec4(1.0, 0.0, 0.0, 0.0);
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  float radiance = 0.0;
+  uint e = isf_hit_emitter();
+  // An emitter emits from its front.
+  if(e != ISF_RT_NO_EMITTER && isf_hit_front_facing())
+    radiance = scene_emitters.data[e].draw == 0u ? 1.0 : 4.0;
+  prd = vec4(
+      radiance, isf_hit_emitter_pdf(), dot(isf_hit_geometric_normal(), -gl_WorldRayDirectionEXT),
+      gl_HitTEXT);
+}

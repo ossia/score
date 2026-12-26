@@ -47,6 +47,13 @@ struct ScenePreprocessorStats
 SCORE_PLUGIN_GFX_TEST_EXPORT ScenePreprocessorStats scenePreprocessorStats() noexcept;
 
 /**
+ * @brief Issue the GPU copies of GPU-resident meshes into the arena in every
+ *        frame, as when no producer says when it writes its buffers
+ *        (RenderList::bufferContentVersion), so that tests can compare.
+ */
+SCORE_PLUGIN_GFX_TEST_EXPORT void forceGpuMeshCopies(bool force) noexcept;
+
+/**
  * @brief Bridge from `scene_spec` (hierarchical, CPU) to `geometry_spec`
  *        (flat, GPU-resident).
  *

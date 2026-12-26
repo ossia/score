@@ -17,11 +17,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <algorithm>
 #include <vector>
 
 namespace score::gfx
 {
 class RenderList;
+class RtBlasCache;
+struct RtDevice;
+class RtRetireQueue;
 
 /**
  * @brief Per-RenderList arena store for GPU-resident scene data.
@@ -228,12 +232,68 @@ public:
    *
    * Thin wrapper around `QRhiResourceUpdateBatch::updateDynamicBuffer`
    * (for Dynamic-usage arenas) or `uploadStaticBuffer` (Static).
-   * Called by source nodes in their `update()` when their content
-   * changes — never per frame for unchanged data.
+   * Source nodes call it in every `update()`: bytes equal to those of the
+   * slot's previous upload are not uploaded again (compared by hash).
    */
   void updateSlot(
       QRhiResourceUpdateBatch& res, const Slot& slot, const void* data,
       uint32_t size) noexcept;
+
+  /**
+   * @brief The slots may not hold what was last uploaded: upload them again.
+   *
+   * For whoever drops an update batch updateSlot() may have recorded into.
+   */
+  void forgetSlotUploads() noexcept;
+  /// The same for the arena @p buf is the buffer of, if it is one: a shader
+  /// wrote it in place.
+  void forgetSlotUploads(const QRhiBuffer* buf) noexcept;
+  /// The same for one slot.
+  void forgetSlotUpload(const ossia::gpu_slot_ref& ref) noexcept;
+  /// Slot uploads recorded so far. For tests and diagnostics.
+  uint64_t slotUploads() const noexcept { return m_slotUploads; }
+
+  /**
+   * @brief Whether the bytes written into the slots are watched for change.
+   *
+   * Producers write their slot every frame, changed or not (a Light, a PBR
+   * Mesh's material), so a write says nothing. Once this is on,
+   * contentSerial() moves when a slot is given other bytes than before. A renderer that
+   * accumulates over frames (a path tracer behind the Scene Preprocessor)
+   * restarts on it. Off by default, until a preprocessor with a ray tracing
+   * consumer turns it on.
+   */
+  void setContentTracking(bool on) noexcept { m_contentTracking = on; }
+  bool contentTracking() const noexcept { return m_contentTracking; }
+  //! Moves each time a tracked slot write carried other bytes than the last.
+  uint64_t contentSerial() const noexcept { return m_contentSerial; }
+
+  /// GPU copies of producers' buffers into mesh slabs issued so far by the
+  /// preprocessors of this registry. For tests and diagnostics.
+  void noteMeshGpuCopies(uint64_t n) noexcept { m_meshGpuCopies += n; }
+  uint64_t meshGpuCopies() const noexcept { return m_meshGpuCopies; }
+  /// The same for the copies into the per-instance array and the cloud rows.
+  void noteInstanceGpuCopies(uint64_t n) noexcept { m_instanceGpuCopies += n; }
+  uint64_t instanceGpuCopies() const noexcept { return m_instanceGpuCopies; }
+
+  /// What the preprocessors of this registry did so far when their scene
+  /// changed. For tests and diagnostics: a scene in which one thing moves
+  /// leaves all of them but `drawRowsUploaded` where they are.
+  struct SceneWorkStats
+  {
+    uint64_t rebuilds{};            //!< full rebuilds of the draw commands
+    uint64_t fastUpdates{};         //!< scene changes followed without one
+    uint64_t drawRowsUploaded{};    //!< rows of `scene_rt_draws` written by those
+    uint64_t materialsResolved{};   //!< draws whose material was resolved for ray tracing
+    uint64_t emitterRebuilds{};     //!< emitter tables made from scratch
+    uint64_t emitterRefreshes{};    //!< emitter rows and alias table written again
+    uint64_t emitterCdfFloats{};    //!< floats of the triangle tables written after a rebuild
+    uint64_t emitterTriangles{};    //!< triangles whose area was computed
+    uint64_t volumeBytesUploaded{}; //!< bytes of volume grids uploaded
+    uint64_t cameraFlattens{};      //!< walks of the scene made for its cameras
+  };
+  SceneWorkStats& sceneWork() noexcept { return m_sceneWork; }
+  const SceneWorkStats& sceneWork() const noexcept { return m_sceneWork; }
 
   /**
    * @brief Produce an ossia::gpu_slot_ref that can be stamped on a
@@ -426,6 +486,16 @@ public:
     // live material since, so its stored QRhiTexture* is orphaned and must be
     // cleared before it can be bound.
     uint64_t                      dynamicSweepCheckpoint{0};
+    // Per renderer, the ids of the live textures its materials name
+    // (claimDynamicTextures).
+    ossia::hash_map<const void*, std::vector<quint64>> dynamicClaims;
+    bool dynamicClaimed(quint64 id) const noexcept
+    {
+      for(const auto& [who, ids] : dynamicClaims)
+        if(std::find(ids.begin(), ids.end(), id) != ids.end())
+          return true;
+      return false;
+    }
 
     // Single-bucket accessors for callers that do not loop over buckets[].
     // Return null / 0 when no bucket has been allocated yet.
@@ -567,6 +637,13 @@ public:
    */
   int resolveDynamicSlot(TextureChannel channel, void* native_handle) noexcept;
 
+  /// The live textures the materials of @p claimant name, in the slots of
+  /// @p slots (one bit per slot), in place of those it claimed before. Their
+  /// slots are not swept: a renderer whose scene does not change goes on
+  /// naming them without resolving them, while others of the same registry
+  /// rebuild and sweep.
+  void claimDynamicTextures(const void* claimant, uint64_t slots);
+
   // ─── Mesh arena manager ───────────────────────────────────────────
   //
   // Per-mesh slab allocator over the attribute streams of the MDI concatenated
@@ -657,6 +734,16 @@ public:
     uint32_t index_count{};
     uint32_t last_seen_frame{};
     bool freshly_allocated{};  // true on the frame the slab was created
+    //! Of this allocation, never given twice: tells a renderer that keeps a
+    //! stream of its own next to the registry's whether it wrote this slab.
+    uint64_t serial{};
+    //! What keeps the mesh alive when stable_id is its address and the
+    //! renderer that held it is released before the slab goes
+    //! (holdMeshSlabOwner).
+    std::shared_ptr<const void> owner;
+    //! How many draws of the renderers sharing the registry are made from it
+    //! (claimMeshSlabs).
+    uint32_t claims{};
   };
 
   /// Acquire a slab for a mesh: an existing slab on stable_id hit, a fresh
@@ -675,6 +762,24 @@ public:
 
   /// Mark a slab as seen this frame so sweep() doesn't reclaim it.
   void markMeshSlabSeen(uint64_t stable_id, uint32_t current_frame) noexcept;
+
+  /// The slabs the draws of @p claimant are made from, by stable_id and serial,
+  /// in place of those it claimed before. A claimed slab is never swept: a
+  /// renderer whose scene does not change goes on drawing from its slabs
+  /// without marking them, while another one of the same registry rebuilds and
+  /// sweeps.
+  using MeshSlabClaims = std::vector<std::pair<uint64_t, uint64_t>>;
+  void claimMeshSlabs(const void* claimant, MeshSlabClaims claims);
+
+  /// Keeps @p owner for as long as the slab of @p stable_id exists. For a
+  /// stable_id that is an address: while the slab answers to it, no other
+  /// mesh may come to be at that address, whoever acquires the slab next.
+  void
+  holdMeshSlabOwner(uint64_t stable_id, std::shared_ptr<const void> owner) noexcept
+  {
+    if(auto it = m_meshSlabs.find(stable_id); it != m_meshSlabs.end())
+      it->second.owner = std::move(owner);
+  }
 
   /// Whether a slab is still held for @p stable_id: the id is then not free
   /// to name another mesh.
@@ -714,7 +819,8 @@ public:
   /// refused in this frame. Walks every slab.
   bool expectsMeshRoom(uint32_t current_frame) const noexcept;
 
-  /// Explicit release of a slab by stable_id (used on scene teardown).
+  /// Explicit release of a slab by stable_id (used on scene teardown), unless
+  /// it is claimed.
   /// The release is enqueued into the pending-releases grace queue and freed
   /// from the OffsetAllocator only after `grace` frames have elapsed, matching
   /// the same contract as sweepMeshSlabs. Pass the current render-frame counter
@@ -779,6 +885,56 @@ public:
   uint32_t meshStreamUsedBytes(MeshStream s) const noexcept;
   uint32_t meshStreamFreeBytes(MeshStream s) const noexcept;
 
+  // ─── Ray tracing: bottom-level structures of the mesh slabs ──────────
+  //
+  // One bottom level per slab, by stable id, made by the Scene Preprocessors
+  // that have a ray tracing consumer (rt/RtSceneAccel.hpp, RtBlasCache). It
+  // is here for the reason the slabs are: every preprocessor of the QRhi
+  // shares it, and it survives the rebuild of a render list. It does not
+  // exist until a preprocessor asks for it, and a slab that is freed takes
+  // its bottom level with it.
+
+  /// What the cache holds and has done; all zero, `exists` false, when there
+  /// is none (always, without ray tracing support).
+  struct RtSceneStats
+  {
+    bool exists{};
+    //! Which cache this is: changes when the registry makes a new one.
+    uint64_t generation{};
+    uint64_t blasBuilds{};    //!< full builds queued so far
+    uint64_t blasRefits{};    //!< refits queued so far
+    uint64_t blasEvictions{}; //!< structures dropped or replaced so far
+    uint64_t copies{};        //!< buffer copy regions recorded so far
+    uint32_t blasCount{};     //!< structures alive
+    uint64_t blasBytes{};     //!< their storage
+    uint64_t stagingBytes{};  //!< the staging buffer of the builds
+    uint64_t compactions{};      //!< structures replaced by their compacted copy
+    uint64_t compactedFrom{};    //!< bytes they took before
+    uint64_t compactedTo{};      //!< bytes they take now
+    uint64_t deferredBuilds{};   //!< builds put off by the build budget, over all frames
+    uint64_t refusedForMemory{}; //!< structures the memory budget had no room for
+    uint32_t poolBlocks{};       //!< device allocations holding the structures
+    uint64_t poolReserved{};     //!< their bytes
+    uint64_t poolBlocksOpened{}; //!< ever
+    uint64_t poolBlocksClosed{}; //!< ever
+  };
+  RtSceneStats rtSceneStats() const noexcept;
+
+  /// The cache, null when no preprocessor ever needed it.
+  RtBlasCache* rtBlasCache() const noexcept { return m_rtBlas; }
+  /// The cache, made on first use for the device behind this registry's
+  /// QRhi. Only in a build with ray tracing support.
+  RtBlasCache& rtBlasCacheFor(const RtDevice& device);
+  /// A preprocessor starts / stops building from the cache. When the last one
+  /// stops because its consumer went away, the cache is emptied into
+  /// @p retire and deleted. A null @p retire keeps it: the preprocessor is
+  /// only being released with its render list, and the next one finds the
+  /// structures built.
+  void rtBlasCacheAddUser(const RtDevice& device);
+  void rtBlasCacheRemoveUser(RtRetireQueue* retire);
+  /// Empties and deletes the cache, whoever uses it.
+  void rtDropBlasCache(RtRetireQueue& retire);
+
 private:
   struct ArenaState
   {
@@ -798,7 +954,21 @@ private:
     // Consumers check the stamped generation in their gpu_slot_ref via
     // isLive().
     std::vector<uint32_t> slot_generations;
+
+    // Hash of the last bytes given for each slot, and the upload epoch they
+    // were uploaded in: the GPU holds them while it is the arena's. Sized on
+    // the first write.
+    std::vector<uint64_t> slot_content;
+    std::vector<uint32_t> slot_uploaded;
+    uint32_t upload_epoch{1};
   };
+
+  bool m_contentTracking{false};
+  uint64_t m_contentSerial{0};
+  uint64_t m_slotUploads{0};
+  uint64_t m_meshGpuCopies{0};
+  uint64_t m_instanceGpuCopies{0};
+  SceneWorkStats m_sceneWork{};
 
   std::array<ArenaState, (std::size_t)Arena::Count_> m_arenas{};
 
@@ -886,6 +1056,7 @@ private:
   bool m_warnedIndexLimit{};
 
   ossia::hash_map<uint64_t, MeshSlab> m_meshSlabs;
+  ossia::hash_map<const void*, MeshSlabClaims> m_meshSlabClaims;
 
   // Slabs whose `released_frame` is set are waiting out the grace
   // period before their OffsetAllocator allocations return to the
@@ -906,8 +1077,16 @@ private:
   // grace is served from now.
   void followFrameCounter(uint32_t current_frame) noexcept;
   uint32_t m_lastMeshFrame{};
+  uint64_t m_lastSlabSerial{};
 
   QRhi* m_rhi{};
+
+  // Null until a preprocessor with a ray tracing consumer asks for it.
+  RtBlasCache* m_rtBlas{};
+  uint64_t m_rtBlasGeneration{};
+  void rtEvictBlas(uint64_t stable_id) noexcept;
+  // The QRhi is alive: wait for the device and destroy the cache's objects.
+  void rtDestroyBlasCache() noexcept;
 
   // Set by seedDefaults() after writing the default-MaterialGPU bytes
   // into Material arena slot 0. Idempotent guard so repeated calls are

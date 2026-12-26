@@ -125,7 +125,17 @@ reloadPortsInNewProcess(
     Process::PortLoadDataFlags, const score::DocumentContext& ctx,
     std::span<const int> oldInletIds, std::span<const int> oldOutletIds);
 
-//! Same but without the cables.
+//! Gives back to the ports of a process the state they had when it ran the
+//! script or preset it has again now. A script that does not load leaves the
+//! process with the ports of the one before it: these are then matched as
+//! above.
+[[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT ossia::small_vector<Process::Cable*, 4>
+restorePortsOfProcess(
+    const std::vector<SavedPort>& inlets, const std::vector<SavedPort>& outlets,
+    const Dataflow::SerializedCables& cables, Process::ProcessModel& process,
+    const score::DocumentContext& ctx);
+
+//! Same as reloadPortsInNewProcess but without the cables.
 //! \returns the names of the saved ports which found no port of the same
 //! name and type in the new process: those are the ones whose data is lost.
 //! `inletMatches` and `outletMatches`, when given, receive for each port of

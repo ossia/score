@@ -1,0 +1,41 @@
+/*{
+  "DESCRIPTION": "A storage buffer the shader owns: its element count comes from DEFAULT (3000), it is not PERSISTENT so it is one buffer that keeps its content from frame to frame, and every ray of the first invocation adds 1 to cell 7 with atomicAdd. The second invocation shows it: red = the buffer has 3000 cells, green = (cell 7 / rays per frame) / 255, the number of frames so far, blue = cell 7 is a whole number of frames, which it only is when no addition was lost. Nothing is traced.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "cells", "TYPE": "storage", "ACCESS": "read_write", "DEFAULT": 3000,
+      "LAYOUT": [ { "NAME": "v", "TYPE": "uint[]" } ] }
+  ],
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba8" } ],
+  "EXECUTION_MODEL": { "TYPE": "MANUAL", "COUNT": 2 },
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  if(PASSINDEX == 0)
+  {
+    atomicAdd(cells.v[7], 1u);
+    return;
+  }
+  uint rays = gl_LaunchSizeEXT.x * gl_LaunchSizeEXT.y;
+  uint n = cells.v[7];
+  imageStore(
+      color, ivec2(gl_LaunchIDEXT.xy),
+      vec4(cells_size == 3000 ? 1.0 : 0.5, float(n / rays) / 255.0,
+           n % rays == 0u ? 1.0 : 0.0, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

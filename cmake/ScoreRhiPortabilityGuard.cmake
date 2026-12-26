@@ -235,9 +235,14 @@ function(score_check_rhi_portability)
         list(APPEND _ids "${_x}")
       endforeach()
 
-      # QRhi-prefixed type names.
-      string(REGEX MATCHALL "QRhi[A-Za-z0-9_]*" _m "${_code}")
-      list(APPEND _ids ${_m})
+      # QRhi-prefixed type names. The character before is part of the match so
+      # that a project identifier which merely contains "QRhi" (RtQRhiBinding)
+      # is not taken for a Qt name.
+      string(REGEX MATCHALL "(^|[^A-Za-z0-9_])QRhi[A-Za-z0-9_]*" _m "${_code}")
+      foreach(_x IN LISTS _m)
+        string(REGEX REPLACE "^[^Q]?(QRhi.*)$" "\\1" _x "${_x}")
+        list(APPEND _ids "${_x}")
+      endforeach()
 
       if(_ids)
         list(REMOVE_DUPLICATES _ids)

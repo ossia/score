@@ -143,6 +143,7 @@
 #include <Threedim/CameraSwitch.hpp>
 #include <Threedim/Primitive.hpp>
 
+#include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Gfx/Graph/GpuResourceRegistry.hpp>
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
@@ -1032,6 +1033,153 @@ TEST_CASE(
   CHECK(std::abs(r.arrived.r - encByte(kEyeB[0])) <= 2);
   CHECK(std::abs(r.arrived.g - encByte(kEyeB[1])) <= 2);
   CHECK(std::abs(r.arrived.b - encByte(kEyeB[2])) <= 2);
+}
+
+// =============================================================================
+// THE CAMERA BUFFERS ARE WRITTEN WHEN A CAMERA CHANGES.
+//
+// A consumer that follows the content of a buffer (RenderList::
+// bufferContentVersion) takes one written in every frame for one that changes
+// in every frame: an accumulation that restarts when the camera moves never
+// converged. `camera_prev` follows one frame later, then both are left alone.
+// =============================================================================
+namespace
+{
+//! Content versions of the `camera` and `camera_prev` a node receives.
+struct CameraVersions
+{
+  uint64_t now{}, prev{};
+  bool found{};
+};
+
+CameraVersions cameraVersions(const score::gfx::Node& consumer)
+{
+  using RL = score::gfx::RenderList;
+  CameraVersions ret;
+  for(const auto& [list, renderer] : consumer.renderedNodes)
+  {
+    if(!renderer || !renderer->geometry.meshes || renderer->geometry.meshes->meshes.empty())
+      continue;
+    const auto& g = renderer->geometry.meshes->meshes[0];
+    const auto buffer = [&](std::string_view name) -> const QRhiBuffer* {
+      const auto* aux = g.find_auxiliary(name);
+      if(!aux || aux->buffer < 0 || aux->buffer >= std::ssize(g.buffers))
+        return nullptr;
+      const auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&g.buffers[aux->buffer].data);
+      return gpu ? static_cast<const QRhiBuffer*>(gpu->handle) : nullptr;
+    };
+    const auto* now = buffer("camera");
+    const auto* prev = buffer("camera_prev");
+    if(now && prev)
+      ret = {RL::bufferContentVersion(now), RL::bufferContentVersion(prev), true};
+  }
+  return ret;
+}
+
+struct CameraWrites
+{
+  bool skipped = false;
+  std::string skip_reason, error, backend;
+  CameraVersions start, still, moved, after, stillAgain;
+};
+
+CameraWrites run_camera_writes(score::gfx::GraphicsApi api)
+{
+  CameraWrites out;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    QTemporaryDir shaderDir;
+    if(!doc || !shaderDir.isValid())
+    {
+      out.error = "cannot create a document or a temporary directory";
+      return;
+    }
+    const QString vsPath = shaderDir.filePath("cam-writes-probe.vs");
+    const QString fsPath = shaderDir.filePath("cam-writes-probe.fs");
+    if(!writeFile(vsPath, kProbeVS) || !writeFile(fsPath, kProbeFS))
+    {
+      out.error = "cannot write the probe shaders";
+      return;
+    }
+
+    Threedim::Camera cam;
+    const auto first = tickCamera(cam, kEyeA);
+    if(!first || !first->roots)
+    {
+      out.error = "Camera did not publish a scene_state with roots";
+      return;
+    }
+
+    HalpProcesses procs;
+    GfxPipeline p;
+    const int cube = p.addNode(procs.make<Threedim::Cube>(doc->context()));
+    auto pub_uptr = std::make_unique<CamPublisherNode>();
+    auto* pub = pub_uptr.get();
+    pub->pendingState = makeSwitchedState(first->roots, cam.m_id, /*version=*/1);
+    const int pubIdx = p.addNode(std::move(pub_uptr));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vsPath, fsPath);
+    if(cube < 0 || pubIdx < 0 || flat < 0 || raster < 0)
+    {
+      out.error = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(cube, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeSceneOut(pubIdx, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      out.backend = p.backend();
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    out.backend = p.backend();
+
+    const auto& consumer = *p.geometryIn(raster, 0)->node;
+    p.render(4);
+    out.start = cameraVersions(consumer);
+    p.render(10);
+    out.still = cameraVersions(consumer);
+
+    const auto second = tickCamera(cam, kEyeB);
+    pub->pendingState = makeSwitchedState(second->roots, cam.m_id, /*version=*/2);
+    p.render(1);
+    out.moved = cameraVersions(consumer);
+    p.render(1);
+    out.after = cameraVersions(consumer);
+    p.render(10);
+    out.stillAgain = cameraVersions(consumer);
+  });
+  return out;
+}
+}
+
+TEST_CASE(
+    "the camera buffers are written when a camera changes, not in every frame",
+    "[gfx][threedim][camera][scene]")
+{
+  if(!score::gfx::qrhiHasBufferWriteSerial<>)
+    SKIP("this Qt does not track the writes of a buffer");
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const auto r = run_camera_writes(api);
+  if(r.skipped)
+    SKIP(r.backend + ": " + r.skip_reason);
+  INFO("backend=" << r.backend << " error=" << r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.start.found);
+  REQUIRE(r.start.now != 0);
+  REQUIRE(r.start.prev != 0);
+  CHECK(r.still.now == r.start.now);
+  CHECK(r.still.prev == r.start.prev);
+  CHECK(r.moved.now != r.still.now);
+  CHECK(r.after.prev != r.moved.prev);
+  CHECK(r.stillAgain.now == r.after.now);
+  CHECK(r.stillAgain.prev == r.after.prev);
 }
 
 // =============================================================================

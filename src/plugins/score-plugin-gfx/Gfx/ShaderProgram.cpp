@@ -1,6 +1,7 @@
 #include "ShaderProgram.hpp"
 
 #include <Gfx/Graph/ShaderCache.hpp>
+#include <Gfx/Graph/rt/RtShaderCompiler.hpp>
 #include <Gfx/Settings/Model.hpp>
 #include <Library/LibrarySettings.hpp>
 
@@ -21,12 +22,45 @@
 #include <QRegularExpression>
 
 #include <cctype>
+#include <exception>
 
 namespace Gfx
 {
 
 namespace
 {
+
+qsizetype sourceChars(const ShaderSource& s) noexcept
+{
+  return s.vertex.size() + s.fragment.size();
+}
+
+// The cache is a memo: an entry is made again from its key. A ray tracing
+// entry holds its source with every include resolved, several hundred
+// thousand characters, and each applied edit adds one: past this many
+// characters (64 MB of UTF-16) the cache starts over.
+void storeProgram(
+    ProgramCache& cache, const ProgramCacheKey& key, const ProcessedProgram& processed,
+    const QStringList& included)
+{
+  static constexpr qsizetype max_chars = 32 * 1024 * 1024;
+  const qsizetype chars = sourceChars(key.source) + sourceChars(processed);
+  if(cache.storedChars + chars > max_chars)
+  {
+    cache.programs.clear();
+    cache.includes.clear();
+    cache.storedChars = 0;
+  }
+  cache.programs[key] = processed;
+  cache.storedChars += chars;
+  auto& files = cache.includes[key];
+  files.clear();
+  for(const QString& path : included)
+  {
+    const QFileInfo fi{path};
+    files.push_back({path, fi.lastModified(), fi.size()});
+  }
+}
 
 QStringList shaderIncludePaths()
 {
@@ -520,7 +554,15 @@ ProgramCache::get(const ShaderSource& program, const QString& originPath) noexce
         }
       }
     if(!includesChanged)
-      return {it->second, QString{}};
+    {
+      // The key has the folder, not the file: two files of one folder with
+      // the same text share the entry, and each is told its own file.
+      std::optional<ProcessedProgram> hit{it->second};
+      if(program.type == ProcessedProgram::ProgramType::RawRaytracePipeline)
+        hit->file = originPath;
+      return {std::move(hit), QString{}};
+    }
+    storedChars -= sourceChars(it->first.source) + sourceChars(it->second);
     programs.erase(it);
     includes.erase(cacheKey);
   }
@@ -550,6 +592,30 @@ ProgramCache::get(const ShaderSource& program, const QString& originPath) noexce
 
     switch(program.type)
     {
+      case ProcessedProgram::ProgramType::RawRaytracePipeline:
+      {
+        // One source: header, common code, `#pragma stage` sections. The
+        // parser checks it and describes the pipeline; the stages are turned
+        // into SPIR-V by the renderer, once it knows what the device can do.
+        // The processed program keeps the source with its includes resolved,
+        // which is what the renderer parses again.
+        isf::parser parser{source_frag.toStdString(), program.type};
+        if(parser.data().mode != isf::descriptor::RawRaytrace)
+          return {std::nullopt, "Not a RAW_RAYTRACE_PIPELINE shader"};
+        if(qEnvironmentVariableIsSet("SCORE_DUMP_SHADERS"))
+        {
+          const auto& stages = parser.raytrace_stages();
+          for(std::size_t i = 0; i < stages.size(); i++)
+            qDebug().noquote() << "\n\n ======= RAY TRACING STAGE" << i << "======== \n\n"
+                               << QByteArray::fromStdString(stages[i]);
+        }
+
+        ProcessedProgram processed{
+            ShaderSource{program.type, QString{}, QString::fromUtf8(source_frag)},
+            parser.data(), originPath};
+        storeProgram(*this, cacheKey, processed, ctx.included);
+        return {processed, {}};
+      }
       default:
       case ProcessedProgram::ProgramType::ISF:
       case ProcessedProgram::ProgramType::
@@ -614,14 +680,7 @@ ProgramCache::get(const ShaderSource& program, const QString& originPath) noexce
 
           if(vertexS.isValid() && fragmentS.isValid())
           {
-            programs[cacheKey] = processed;
-            auto& files = includes[cacheKey];
-            files.clear();
-            for(const QString& path : ctx.included)
-            {
-              const QFileInfo fi{path};
-              files.push_back({path, fi.lastModified(), fi.size()});
-            }
+            storeProgram(*this, cacheKey, processed, ctx.included);
             return {processed, {}};
           }
         }
@@ -680,6 +739,7 @@ ShaderFamily shaderFileFamily(const QString& path) noexcept
     ShaderFamily family;
   } static constexpr markers[]{
       {"\"RAW_RASTER_PIPELINE\"", ShaderFamily::RawRaster},
+      {"\"RAW_RAYTRACE_PIPELINE\"", ShaderFamily::RawRaytrace},
       {"\"GEOMETRY_FILTER\"", ShaderFamily::GeometryFilter},
       {"\"COMPUTE_SHADER\"", ShaderFamily::Compute},
       {"\"VERTEX_SHADER_ART\"", ShaderFamily::VertexShaderArt},
@@ -728,6 +788,19 @@ QString locateShaderPath(const QString& path, const QObject& process) noexcept
       return score::locateFilePath(path, doc->context());
 
   return path;
+}
+
+QString relativizeShaderPath(const QString& path, const QObject& process) noexcept
+{
+  if(path.isEmpty())
+    return path;
+
+  // Walked as in locateShaderPath.
+  for(const QObject* obj = &process; obj; obj = obj->parent())
+    if(auto* doc = qobject_cast<const score::Document*>(obj))
+      return score::relativizeFilePath(path, doc->context());
+
+  return score::relativizeFilePath(path);
 }
 
 ShaderSource
@@ -798,6 +871,82 @@ preprocessShaderIncludes(QByteArray source, const QString& originPath) noexcept
   if(!ctx.error.isEmpty())
     return {{}, ctx.error};
   return {std::move(expanded), {}};
+}
+
+RaytraceCompileReport
+compileRaytraceStages(
+    const ProcessedProgram& program, const QString& cacheDir,
+    const std::atomic_bool* cancel) noexcept
+{
+  RaytraceCompileReport report;
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+  using namespace score::gfx;
+  try
+  {
+    isf::parser parser{program.fragment.toStdString(), program.type};
+    const isf::descriptor desc = parser.data();
+    const auto& stages = desc.raytrace.stages;
+    const auto& glsl = parser.raytrace_stages();
+    if(desc.mode != isf::descriptor::RawRaytrace || glsl.size() != stages.size())
+      return report;
+
+    // What a precompiled module is compiled with: no capability define,
+    // Vulkan 1.3. A current module next to the file answers for its stage,
+    // as it will for the renderer.
+    std::vector<RtStageRequest> requests(stages.size());
+    for(std::size_t i = 0; i < stages.size(); i++)
+    {
+      RtStageRequest& req = requests[i];
+      req.shaderFile = program.file;
+      req.kind = stages[i].kind;
+      req.name = stages[i].name;
+      req.glsl = glsl[i];
+    }
+    const std::vector<RtSpirvResult> results = rtAcquireSpirvAll(
+        requests, 0, QProcessEnvironment::systemEnvironment(), cacheDir, cancel);
+
+    for(const RtSpirvResult& result : results)
+    {
+      if(result)
+        continue;
+      if(result.noCompiler)
+      {
+        report.errors.clear();
+        report.note = QStringLiteral(
+            "The stages of this shader are not compiled here: no glslang executable "
+            "was found (SCORE_GLSLANG, next to score, $VULKAN_SDK/bin, PATH). Without one, and "
+            "without precompiled SPIR-V next to the shader file, the process "
+            "renders nothing.");
+        return report;
+      }
+      std::string why = result.error;
+      while(!why.empty() && (why.back() == '\n' || why.back() == '\r' || why.back() == ' '))
+        why.pop_back();
+      if(why.empty())
+        why = "the stage could not be compiled";
+      if(!report.errors.isEmpty())
+        report.errors += QLatin1Char('\n');
+      report.errors += QString::fromStdString(why);
+    }
+  }
+  catch(const std::exception& e)
+  {
+    report.errors = QString::fromUtf8(e.what());
+  }
+  catch(...)
+  {
+    report.errors = QStringLiteral("Unknown error");
+  }
+#else
+  (void)program;
+  (void)cacheDir;
+  (void)cancel;
+  report.note = QStringLiteral(
+      "This build of score has no ray tracing support (it needs Qt 6.6 and Vulkan "
+      "headers 1.4.304, or newer, at build time): the shader is checked, and "
+      "renders nothing.");
+#endif
+  return report;
 }
 
 void logShaderError(const QObject& process, const QString& error) noexcept

@@ -2,6 +2,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/PresetHelpers.hpp>
 
 #include <Gfx/Graph/ISFNode.hpp>
 #include <Gfx/Graph/Node.hpp>
@@ -13,6 +14,8 @@
 #include <QImageReader>
 
 #include <wobjectimpl.h>
+
+#include <optional>
 
 W_OBJECT_IMPL(Gfx::RenderPipeline::Model)
 namespace Gfx::RenderPipeline
@@ -63,7 +66,9 @@ void Model::addCameraInlet()
 
 void Model::init()
 {
-  if(m_inlets.empty() && m_outlets.empty())
+  // (Saved shaders that do not parse any more leave no ports: they stay.)
+  if(m_inlets.empty() && m_outlets.empty() && m_program.vertex.isEmpty()
+     && m_program.fragment.isEmpty())
   {
     const auto defaultVert = QStringLiteral(R"_(
 void main()
@@ -195,6 +200,73 @@ Process::ScriptChangeResult Model::setProgram(ShaderSource f)
     Gfx::logShaderError(*this, error);
   }
   return {};
+}
+
+//! The shaders a preset loads, if it has them
+static std::optional<ShaderSource> presetProgram(const rapidjson::Value& obj)
+{
+  const auto vert = Process::presetString(obj, "Vertex");
+  const auto frag = Process::presetString(obj, "Fragment");
+  if(!vert || !frag)
+    return {};
+  return ShaderSource{ShaderSource::ProgramType::RawRasterPipeline, *vert, *frag};
+}
+
+static bool sameShaders(const ShaderSource& a, const ShaderSource& b) noexcept
+{
+  return a.vertex == b.vertex && a.fragment == b.fragment;
+}
+
+void Model::loadPreset(const Process::Preset& preset)
+{
+  const rapidjson::Document doc = readJson(preset.data);
+  // A preset of the controls alone, without their shaders
+  if(doc.IsArray())
+  {
+    Process::loadFixedControls(doc.GetArray(), *this);
+    return;
+  }
+  const auto program = presetProgram(doc);
+  if(!program)
+    return;
+
+  // The same shaders keep their ports: only the controls change
+  const bool changed = !sameShaders(*program, m_program);
+  if(changed)
+    (void)setProgram(*program);
+
+  Process::loadPresetControls(doc, *this);
+
+  // The executor makes its node and ports again on programChanged only
+  if(changed)
+    programChanged();
+}
+
+bool Model::presetChangesPorts(const Process::Preset& preset) const noexcept
+{
+  const auto program = presetProgram(readJson(preset.data));
+  return program && !sameShaders(*program, m_program);
+}
+
+Process::Preset Model::savePreset() const noexcept
+{
+  Process::Preset p;
+  p.name = this->metadata().getName();
+  p.key.key = this->concreteKey();
+
+  JSONReader r;
+  {
+    r.stream.StartObject();
+    r.obj["Vertex"] = m_program.vertex;
+    r.obj["Fragment"] = m_program.fragment;
+
+    r.stream.Key("Controls");
+    Process::saveFixedControls(r, *this);
+    r.stream.EndObject();
+  }
+
+  p.data = r.toByteArray();
+  return p;
 }
 
 Process::Descriptor ProcessFactory::descriptor(QString path) const noexcept

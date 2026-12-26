@@ -45,25 +45,9 @@ protected:
     Process::ScriptChangeResult res = (cmt.*Property_T::set)(m_oldScript);
     cmt.programChanged();
 
-    // We expect the inputs / outputs to revert back to the
-    // exact same state
-    SCORE_ASSERT(m_oldInlets.size() == cmt.inlets().size());
-    SCORE_ASSERT(m_oldOutlets.size() == cmt.outlets().size());
-
-    // So we can reload their data identically
-    for(std::size_t i = 0; i < m_oldInlets.size(); i++)
-    {
-      cmt.inlets()[i]->loadData(m_oldInlets[i].data);
-    }
-    for(std::size_t i = 0; i < m_oldOutlets.size(); i++)
-    {
-      cmt.outlets()[i]->loadData(m_oldOutlets[i].data);
-    }
-
-    // Recreate the old cables; the ports at the other end lost them too
-    auto cables = Dataflow::restoreCablesWithoutTouchingPorts(
-        Dataflow::retargetCablesToPorts(m_oldCables, cmt, ctx), ctx);
-    Dataflow::reattachCablesToPorts(cables, ctx);
+    // The inputs / outputs revert back to the state they had
+    auto cables = Dataflow::restorePortsOfProcess(
+        m_oldInlets, m_oldOutlets, m_oldCables, cmt, ctx);
     cmt.inletsChanged();
     cmt.outletsChanged();
     cmt.programChanged();

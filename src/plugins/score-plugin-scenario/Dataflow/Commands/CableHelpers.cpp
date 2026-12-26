@@ -425,6 +425,29 @@ ossia::small_vector<Process::Cable*, 4> reloadPortsInNewProcess(
   return ret;
 }
 
+ossia::small_vector<Process::Cable*, 4> restorePortsOfProcess(
+    const std::vector<SavedPort>& inlets, const std::vector<SavedPort>& outlets,
+    const SerializedCables& cables, Process::ProcessModel& process,
+    const score::DocumentContext& ctx)
+{
+  if(inlets.size() != process.inlets().size()
+     || outlets.size() != process.outlets().size())
+    return reloadPortsInNewProcess(
+        inlets, outlets, cables, process, Process::PortLoadDataFlags{}, ctx, {}, {});
+
+  // The same ports: their data is reloaded identically
+  for(std::size_t i = 0; i < inlets.size(); i++)
+    process.inlets()[i]->loadData(inlets[i].data);
+  for(std::size_t i = 0; i < outlets.size(); i++)
+    process.outlets()[i]->loadData(outlets[i].data);
+
+  // Recreate the old cables; the ports at the other end lost them too
+  auto ret = restoreCablesWithoutTouchingPorts(
+      retargetCablesToPorts(cables, process, ctx), ctx);
+  reattachCablesToPorts(ret, ctx);
+  return ret;
+}
+
 QStringList reloadPortsInNewProcess(
     const std::vector<SavedPort>& oldInlets, const std::vector<SavedPort>& oldOutlets,
     Process::ProcessModel& process, std::vector<int>* inletMatches,

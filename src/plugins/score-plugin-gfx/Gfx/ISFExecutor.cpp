@@ -14,6 +14,9 @@
 
 #include <ossia/dataflow/graph_edge_helpers.hpp>
 #include <ossia/dataflow/port.hpp>
+
+#include <QCoreApplication>
+#include <QPointer>
 namespace Gfx
 {
 void ISFExecutorComponent::init(
@@ -24,7 +27,7 @@ try
 
   auto n = ossia::make_node<filter_node>(
       *ctx.execState, desc, shader.vertex, shader.fragment,
-      ctx.doc.plugin<DocumentPlugin>().exec);
+      ctx.doc.plugin<DocumentPlugin>().exec, shader.file, refusalCallback());
   n->m_label = process().metadata().getName().toStdString();
 
   for(auto* outlet : process().outlets())
@@ -81,8 +84,31 @@ catch(...)
 {
 }
 
+std::function<void(const std::string&)> ISFExecutorComponent::refusalCallback()
+{
+  on_refused({});
+  return [self = QPointer{this}, serial = ++m_nodeSerial](const std::string& why) {
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [self, serial, text = QString::fromStdString(why)] {
+      if(self && self->m_nodeSerial == serial)
+        self->on_refused(text);
+    },
+        Qt::QueuedConnection);
+  };
+}
+
+void ISFExecutorComponent::on_refused(const QString& why)
+{
+  for(auto* outlet : this->process().outlets())
+    if(auto out = qobject_cast<TextureOutlet*>(outlet))
+      out->nodeError = why;
+}
+
 void ISFExecutorComponent::cleanup()
 {
+  ++m_nodeSerial;
+  ISFExecutorComponent::on_refused({});
   for(auto* outlet : this->process().outlets())
   {
     if(auto out = qobject_cast<TextureOutlet*>(outlet))
@@ -106,8 +132,11 @@ void ISFExecutorComponent::on_shaderChanged(const Gfx::ProcessedProgram& shader)
   auto [inls, outls] = setup_node(shader.descriptor, commands);
 
   // 2. Change the script
-  commands.push_back([n, shader = std::make_unique<ProcessedProgram>(shader)] {
-    n->set_script(shader->descriptor, shader->vertex, shader->fragment);
+  commands.push_back([n, shader = std::make_unique<ProcessedProgram>(shader),
+                      refused = refusalCallback()]() mutable {
+    n->set_script(
+        shader->descriptor, shader->vertex, shader->fragment, shader->file,
+        std::move(refused));
   });
 
   // 3. Register the inlets / outlets

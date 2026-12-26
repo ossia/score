@@ -1,0 +1,60 @@
+/*{
+  "DESCRIPTION": "One of two ray tracing consumers of one scene whose hit groups differ. Hit groups plain (red) then second (green), one ray type. The left half of the picture is this pipeline's; the right half shows `other`, the picture of rts-profile-b.rt.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [ { "NAME": "other", "TYPE": "image" } ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "MISS": [ "background" ],
+  "HIT_GROUPS": [
+    { "NAME": "plain", "CLOSEST_HIT": "red" },
+    { "NAME": "second", "CLOSEST_HIT": "green" }
+  ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  // Both halves show the whole view, each squeezed into its half.
+  const bool right = gl_LaunchIDEXT.x >= gl_LaunchSizeEXT.x / 2u;
+  vec2 uv = vec2(
+      (float(gl_LaunchIDEXT.x % (gl_LaunchSizeEXT.x / 2u)) + 0.5)
+          / float(gl_LaunchSizeEXT.x / 2u),
+      (float(gl_LaunchIDEXT.y) + 0.5) / float(gl_LaunchSizeEXT.y));
+  if(right)
+  {
+    imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), vec4(textureLod(other, uv, 0.0).rgb, 1.0));
+    return;
+  }
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  mat4 inv = inverse(VIEWPROJECTION_MATRIX);
+  vec4 a = inv * vec4(ndc, 0.25, 1.0);
+  vec4 b = inv * vec4(ndc, 0.75, 1.0);
+  vec3 pa = a.xyz / a.w;
+  vec3 pb = b.xyz / b.w;
+  vec3 eye = CAMERA_POSITION;
+  vec3 dir = normalize(pb - pa);
+  if(dot(dir, pa - eye) < 0.0)
+    dir = -dir;
+  prd = vec4(1.0, 0.0, 1.0, 1.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_BACKGROUND, eye, 0.01, dir, 1000.0, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss background
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.5, 1.0);
+}
+
+#pragma stage closest_hit red
+void main()
+{
+  prd = vec4(1.0, 0.0, 0.0, 1.0);
+}
+
+#pragma stage closest_hit green
+void main()
+{
+  prd = vec4(0.0, 1.0, 0.0, 1.0);
+}

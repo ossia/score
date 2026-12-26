@@ -68,6 +68,10 @@ public:
 
   void errorMessage(const QString& arg_2) const W_SIGNAL(errorMessage, arg_2);
 
+  void loadPreset(const Process::Preset& preset) override;
+  Process::Preset savePreset() const noexcept override;
+  bool presetChangesPorts(const Process::Preset& preset) const noexcept override;
+
 private:
   void init();
   void initDefaultPorts();

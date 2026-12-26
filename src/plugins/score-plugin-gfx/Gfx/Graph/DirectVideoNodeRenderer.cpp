@@ -1599,6 +1599,7 @@ void DirectVideoNodeRenderer::update(
         {
           m_gpu->exec(renderer, res, *m_decodedFrame);
           m_gpu->hasFrame = true;
+          m_framesShown++;
 
           // If the GPU decoder flagged failure (e.g. incompatible VTB
           // pixel format, CVMetalTextureCache error), fall back to
