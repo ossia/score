@@ -63,7 +63,7 @@ PKGS="clang-${LLVM_VERSION} lld-${LLVM_VERSION} llvm-${LLVM_VERSION} \
 # ctest suite, GUI-labelled tests included, can run.
 $SUDO apt-get install -y --no-install-recommends \
   libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb \
-  qml6-module-qtqml-workerscript
+  qml6-module-qtqml-workerscript qml6-module-qtquick3d
 
 # V4L2 loader tests dlopen libv4l2.so.0, including with no capture hardware.
 $SUDO apt-get install -y --no-install-recommends libv4l-0t64
