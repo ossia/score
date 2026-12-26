@@ -25,6 +25,7 @@ QGraphicsXYChooser::QGraphicsXYChooser(QGraphicsItem* parent)
 
 QGraphicsXYChooser::~QGraphicsXYChooser()
 {
+  closeTypeInBox(m_typeIn);
   if(m_grab)
     sliderReleased();
 }
@@ -162,7 +163,7 @@ void QGraphicsXYChooser::showTypeIn(QPointF scenePos)
   if(!sc)
     return;
 
-  showTypeInBox(
+  m_typeIn = showTypeInBox(
       *sc, scenePos,
       {TypeInField{QStringLiteral("x"), m_min[0], m_max[0], m_value[0]},
        TypeInField{QStringLiteral("y"), m_min[1], m_max[1], m_value[1]}},
@@ -170,8 +171,10 @@ void QGraphicsXYChooser::showTypeIn(QPointF scenePos)
       // sliders' type-in box does.
       [this](int i, double v) {
     m_value[i] = v;
+    const QPointer self{this};
     sliderMoved();
-    update();
+    if(self)
+      update();
   }, [this] { sliderReleased(); });
 }
 

@@ -982,7 +982,7 @@ endif()
 score_add_test(test_integration_nodal_type_in
   SOURCES NodalTypeInTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_dataflow score_lib_process)
 
 # A process's preset button opens the library at that process, whose presets
 # then load into it, auditioned as the user moves through them.

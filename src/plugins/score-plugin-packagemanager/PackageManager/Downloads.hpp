@@ -4,6 +4,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <score_plugin_packagemanager_export.h>
+
 #include <functional>
 #include <optional>
 #include <vector>
@@ -38,7 +40,7 @@ struct Download
  * @brief The archives being downloaded and extracted, with the notification
  * that shows them: a single one, whatever their number.
  */
-class Downloads final : public QObject
+class SCORE_PLUGIN_PACKAGEMANAGER_EXPORT Downloads final : public QObject
 {
   W_OBJECT(Downloads)
 public:

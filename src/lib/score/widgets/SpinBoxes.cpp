@@ -724,6 +724,7 @@ SpeedSlider::~SpeedSlider()
 void SpeedSlider::mouseDoubleClickEvent(QMouseEvent* event)
 {
   // The speed slider has no declared domain -- its default is simply x1.
+  m_grab = false;
   setSpeed(1.0);
   sliderMoved(value());
   sliderReleased();

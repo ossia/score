@@ -21,15 +21,33 @@ namespace
 class TypeInGuard final : public QObject
 {
 public:
-  TypeInGuard(QGraphicsProxyWidget& proxy, std::function<void()> onFinished)
+  TypeInGuard(
+      QGraphicsProxyWidget& proxy, std::function<void(int, double)> onChanged,
+      std::function<void()> onFinished)
       : QObject{&proxy}
       , m_proxy{proxy}
+      , m_onChanged{std::move(onChanged)}
       , m_onFinished{std::move(onFinished)}
   {
   }
 
-  //! An edit is pending: the release at the end of it is worth emitting.
-  void touch() noexcept { m_dirty = true; }
+  void change(int field, double value)
+  {
+    // Enter has QAbstractSpinBox set the value once more, changed or not,
+    // after the box has reported the end of the edit
+    if(m_released || m_closing)
+      return;
+    m_dirty = true;
+    if(m_onChanged)
+      m_onChanged(field, value);
+  }
+
+  //! The control goes away.
+  void release()
+  {
+    finish();
+    m_released = true;
+  }
 
   /**
    * @brief One field is done being typed into.
@@ -40,16 +58,10 @@ public:
    */
   void finish()
   {
-    // Enter is three editingFinished in a row -- the box's own handler, the
-    // fall-through in it, and QAbstractSpinBox re-interpreting the text -- and
-    // the re-interpretation sets the value again in between, so an edit being
-    // pending does not tell them apart. Once a close has been asked for, the
-    // first of them is the last release this box reports.
-    if(m_done || !m_dirty)
+    if(m_released || !m_dirty)
       return;
 
     m_dirty = false;
-    m_done = m_closing;
     if(m_onFinished)
       m_onFinished();
   }
@@ -102,10 +114,12 @@ private:
   }
 
   QGraphicsProxyWidget& m_proxy;
+  std::function<void(int, double)> m_onChanged;
   std::function<void()> m_onFinished;
+  bool m_released{};
+  //! An edit is pending: the release at the end of it is worth emitting.
   bool m_dirty{};
   bool m_closing{};
-  bool m_done{};
 };
 }
 
@@ -143,7 +157,7 @@ QGraphicsProxyWidget* showTypeInBox(
   proxy->setPos(scenePos);
   currentRightClickWidget() = proxy;
 
-  auto* guard = new TypeInGuard{*proxy, std::move(onFinished)};
+  auto* guard = new TypeInGuard{*proxy, std::move(onChanged), std::move(onFinished)};
 
   for(std::size_t i = 0; i < boxes.size(); i++)
   {
@@ -152,11 +166,7 @@ QGraphicsProxyWidget* showTypeInBox(
 
     QObject::connect(
         b, SignalUtils::QDoubleSpinBox_valueChanged_double(), guard,
-        [guard, changed = onChanged, i](double v) {
-      guard->touch();
-      if(changed)
-        changed(int(i), v);
-    });
+        [guard, i](double v) { guard->change(int(i), v); });
 
     QObject::connect(b, &DoubleSpinboxWithEnter::editingFinished, guard, [guard] {
       guard->finish();
@@ -170,5 +180,21 @@ QGraphicsProxyWidget* showTypeInBox(
   });
 
   return proxy;
+}
+
+void closeTypeInBox(QGraphicsProxyWidget* box)
+{
+  if(!box)
+    return;
+  for(auto* child : box->children())
+    if(auto* guard = dynamic_cast<TypeInGuard*>(child))
+      guard->release();
+
+  // The control can go because of what is being typed in it.
+  if(currentRightClickWidget() == box)
+    currentRightClickWidget() = nullptr;
+  if(auto* sc = box->scene())
+    sc->removeItem(box);
+  box->deleteLater();
 }
 }

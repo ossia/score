@@ -550,16 +550,9 @@ void QGraphicsGridChooser::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
   // double-click ended its own.
   if(m_grab)
   {
-    const double v = snap(
+    dragTo(
         InfiniteScroller::move(event),
         event->modifiers() & (Qt::AltModifier | Qt::ShiftModifier));
-    if(v != m_value)
-    {
-      m_value = v;
-      if(m_unit != Free && m_unit != Parent)
-        m_values[slotOf(m_unit)] = valueAt(m_unit, v);
-      update();
-    }
     InfiniteScroller::stop(*this, event);
     m_grab = false;
     sliderReleased();
@@ -604,13 +597,17 @@ void QGraphicsGridChooser::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event
     return;
   }
 
+  event->accept();
+  const auto before = value();
   setValue(init);
+  if(value() == before)
+    return;
+
   m_grab = true;
   sliderMoved();
   sliderReleased();
   m_grab = false;
 
   update();
-  event->accept();
 }
 }
