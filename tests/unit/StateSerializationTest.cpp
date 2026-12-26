@@ -386,6 +386,67 @@ TEST_CASE("Random garbage buffers do not crash Address deserialization", "[state
   }
 }
 
+namespace
+{
+//! A value or domain as DataStream writes it, with no content: its type
+//! number, then the delimiter.
+QByteArray contentlessVariant(quint64 which)
+{
+  QByteArray bytes;
+  DataStream::Serializer s{&bytes};
+  s.stream() << which;
+  s.insertDelimiter();
+  return bytes;
+}
+}
+
+// A backup damaged by a crash can hold any type number. The stored number is
+// a quint64: one past the 8 bits of the variant's type must not wrap around
+// to a type that exists.
+TEST_CASE(
+    "A value or domain of an unknown type is refused", "[state][serialization]")
+{
+  SECTION("value")
+  {
+    const ossia::value impulse{ossia::impulse{}};
+    REQUIRE(score::marshall<DataStream>(impulse) == contentlessVariant(impulse.v.which()));
+    CHECK(score::unmarshall<ossia::value>(contentlessVariant(impulse.v.which())) == impulse);
+    CHECK(!score::unmarshall<ossia::value>(contentlessVariant(impulse.v.npos)).valid());
+
+    for(const quint64 which :
+        {quint64{10}, quint64{42}, quint64{126}, quint64{128}, quint64{256},
+         quint64{256} + quint64(impulse.v.which()), quint64{1} << 40})
+    {
+      INFO(which);
+      CHECK_THROWS_AS(
+          score::unmarshall<ossia::value>(contentlessVariant(which)),
+          std::runtime_error);
+    }
+  }
+
+  SECTION("domain")
+  {
+    const ossia::domain impulse{ossia::domain_base<ossia::impulse>{}};
+    REQUIRE(score::marshall<DataStream>(impulse) == contentlessVariant(impulse.v.which()));
+    CHECK(
+        score::unmarshall<ossia::domain>(contentlessVariant(impulse.v.which())).v.which()
+        == impulse.v.which());
+    CHECK(!score::unmarshall<ossia::domain>(contentlessVariant(impulse.v.npos)).v);
+
+    // 4 is a type of the variant that score does not read; 256 and 257 wrap
+    // around to the impulse and bool domains, which have no content either.
+    for(const quint64 which :
+        {quint64{4}, quint64{11} + 1, quint64{42}, quint64{256}, quint64{257},
+         quint64{1} << 40})
+    {
+      INFO(which);
+      CHECK_THROWS_AS(
+          score::unmarshall<ossia::domain>(contentlessVariant(which)),
+          std::runtime_error);
+    }
+  }
+}
+
 // The address map of a control surface process (ControlSurface/Process.hpp),
 // serialized through the MapSerializer specialization for ossia::hash_map,
 // whose template parameters depend on the unordered_dense version.
