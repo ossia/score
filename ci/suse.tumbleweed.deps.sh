@@ -19,6 +19,7 @@ $SUDO zypper -n install \
    lv2-devel liblilv-0-devel suil-devel \
    libavahi-devel \
    fftw3-devel fftw3-threads-devel \
+   libzstd-devel \
    bluez-devel \
    dbus-1-devel \
    libX11-devel libXext-devel libXcomposite-devel libXrandr-devel \

@@ -25,6 +25,7 @@ $SUDO apt-get install -qq --force-yes \
      ninja-build \
      libclang-$CLANG_VERSION-dev llvm-$CLANG_VERSION-dev \
      libfftw3-dev \
+     libzstd-dev \
      libsuil-dev liblilv-dev lv2-dev \
      libdbus-1-dev \
      libdrm-dev libgbm-dev \

@@ -343,7 +343,11 @@ set(_t "${3RDPARTY_FOLDER}")
 score_register_license(fastgltf URL "https://github.com/spnda/fastgltf" FILES "${_t}/fastgltf/LICENSE.md")
 score_register_license(simdjson URL "https://github.com/simdjson/simdjson" FILES "${_t}/simdjson/LICENSE")
 score_register_license(spz URL "https://github.com/nianticlabs/spz" FILES "${_t}/spz/LICENSE")
-score_register_license(zstd URL "https://github.com/facebook/zstd" FILES "${_t}/zstd/LICENSE")
+# zstd is not vendored: its license comes from a copy of the LICENSE of the
+# release the SDK ships, as zstd.h only refers to it.
+score_register_license(zstd URL "https://github.com/facebook/zstd"
+  HEADER "BSD License (zstd is dual-licensed BSD / GPLv2)"
+  FILES "${SCORE_ROOT_SOURCE_DIR}/cmake/zstd/LICENSE")
 score_register_license(ufbx URL "https://github.com/ufbx/ufbx" FILES "${_t}/ufbx/LICENSE")
 score_register_license(miniply URL "https://github.com/vilya/miniply" FILES "${_t}/miniply/LICENSE.md")
 score_register_license(mikktspace URL "https://github.com/mmikk/MikkTSpace" NOTICES "${_t}/mikktspace/mikktspace.h")
