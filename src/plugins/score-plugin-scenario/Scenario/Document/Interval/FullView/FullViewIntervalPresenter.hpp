@@ -78,7 +78,7 @@ private:
   setupSlot(LayerSlotPresenter& slot, const Process::ProcessModel& proc, int slot_i);
   void setupSlot(NodalSlotPresenter& slot, int slot_i);
   void updateProcessShape(int slot);
-  void updateProcessShape(const LayerData& layer, const LayerSlotPresenter& pres);
+  void updateProcessShape(LayerData& layer, const LayerSlotPresenter& pres);
   void updateProcessShape(LayerSlotPresenter& slot, int idx);
   void updateProcessShape(NodalSlotPresenter& slot, int idx);
   void on_slotRemoved(int);

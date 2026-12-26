@@ -376,7 +376,7 @@ void FullViewIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
 }
 
 void FullViewIntervalPresenter::updateProcessShape(
-    const LayerData& ld, const LayerSlotPresenter& slot)
+    LayerData& ld, const LayerSlotPresenter& slot)
 {
   const auto h = ld.model().getSlotHeight();
   ld.setHeight(h);

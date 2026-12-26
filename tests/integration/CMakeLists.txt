@@ -2951,6 +2951,15 @@ score_add_test(test_integration_fullview_slots
   PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
     score_plugin_curve)
 
+if(TARGET score_plugin_midi)
+  # The layers of the processes that have a start offset
+  score_add_test(test_integration_layer_start_offset
+    SOURCES LayerStartOffsetTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
+      score_plugin_curve score_plugin_midi)
+endif()
+
 # Many processes added to a box in one step: laid out and played as when
 # they are added one at a time
 score_add_test(test_integration_many_layers

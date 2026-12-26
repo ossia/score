@@ -24,10 +24,10 @@ LayerView::LayerView(QGraphicsItem* parent)
 
 void LayerView::paint_impl(QPainter* painter) const { }
 
-QPixmap LayerView::pixmap() noexcept
+QPixmap LayerView::pixmap(const QRectF& area) noexcept
 {
   if(m_curveView)
-    return m_curveView->pixmap();
+    return m_curveView->pixmap(area);
   else
     return QPixmap();
 }

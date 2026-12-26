@@ -3798,9 +3798,9 @@ TEST_CASE("The curve view forwards clicks, keys and context menus, and draws its
     ui.scene.sendEvent(&view, &menu);
     CHECK(menus == 1);
 
-    CHECK(!view.pixmap().isNull());
+    CHECK(!view.pixmap(view.boundingRect()).isNull());
     view.setRect({});
-    CHECK(view.pixmap().isNull());
+    CHECK(view.pixmap(view.boundingRect()).isNull());
   });
 }
 
