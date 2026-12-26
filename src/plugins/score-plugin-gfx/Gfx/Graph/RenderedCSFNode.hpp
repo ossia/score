@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Graph/CsfExpressionCache.hpp>
 #include <Gfx/Graph/GPUBufferScatter.hpp>
 #include <Gfx/Graph/ISFNode.hpp>
 #include <Gfx/Graph/InputTextureIdentity.hpp>
@@ -98,9 +99,21 @@ private:
   void bindInputSampler(std::size_t samplerIndex, QRhiTexture* tex);
   void prepareSelfFeedbackInputs(RenderList& renderer, QRhiResourceUpdateBatch& res);
 
-  // Expression evaluation helper
+  // Expression evaluation helper. Sink: ossia::math_expression, or the one of
+  // CsfExpressionCache that only gathers the values.
+  template <typename Sink>
   void registerCommonExpressionVariables(
-      ossia::math_expression& e, ossia::small_pod_vector<double, 16>& data) const;
+      Sink& e, ossia::small_pod_vector<double, 16>& data) const;
+
+  //! Value of a size / dispatch expression, see CsfExpressionCache.
+  std::optional<double> evaluateCached(const std::string& expr) const;
+  //! The same with `$USER`, the control of this input port (-1: none).
+  std::optional<double> evaluateCached(const std::string& expr, int userPort) const;
+  mutable CsfExpressionCache m_expressionCache;
+  //! By input port: several resources may be sized by the same text, each with
+  //! its own `$USER`.
+  mutable ossia::hash_map<int, CsfExpressionCache> m_userExpressionCache;
+  mutable uint64_t m_expressionsCompiled{0};
 
   // Upper bound on the number of doubles registerCommonExpressionVariables (+
   // the small extra a caller adds, e.g. $USER) will emplace into the backing
@@ -707,6 +720,8 @@ public:
   //! Frames in which a "RUN_ONCE" shader did not run its passes. For tests.
   uint64_t runOnceSkippedFrames() const noexcept { return m_runOnceSkipped; }
   uint64_t pictureVersion() const noexcept override { return m_runOnceRuns; }
+  //! How many times a size / count / dispatch expression was compiled.
+  uint64_t expressionsCompiled() const noexcept { return m_expressionsCompiled; }
 
 private:
 

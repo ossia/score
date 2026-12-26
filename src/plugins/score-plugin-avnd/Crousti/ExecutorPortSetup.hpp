@@ -555,7 +555,8 @@ struct setup_control_for_exec<Node, Field, N, NField>
     // FIXME handle dynamic ports correctly
 
     // First we can load it directly since execution hasn't started yet
-    if(auto hdl = loadRawfile(inlet->value(), this->ctx.doc, has_text, has_mmap))
+    if(auto hdl = loadRawfile(
+           inlet->value(), this->ctx.doc, has_text, has_mmap, rawFilePredicate<Field>()))
     {
       if constexpr(avnd::port_can_process<Field>)
       {
@@ -586,7 +587,8 @@ struct setup_control_for_exec<Node, Field, N, NField>
         inlet, &Process::ControlInlet::valueChanged, this->parent,
         [inlet, &ctx = this->ctx, weak_node = std::move(weak_node)] {
       if(auto n = weak_node.lock())
-        if(auto file = loadRawfile(inlet->value(), ctx.doc, has_text, has_mmap))
+        if(auto file = loadRawfile(
+               inlet->value(), ctx.doc, has_text, has_mmap, rawFilePredicate<Field>()))
         {
           if constexpr(avnd::port_can_process<Field>)
           {

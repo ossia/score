@@ -6,7 +6,10 @@
 #include <score_lib_base_export.h>
 #include <smallfun.hpp>
 
+#include <array>
+#include <atomic>
 #include <memory>
+#include <string_view>
 #include <thread>
 namespace score
 {
@@ -33,8 +36,18 @@ class SCORE_LIB_BASE_EXPORT TaskPool
 {
 public:
   TaskPool();
+  TaskPool(int threads, std::string_view name);
   ~TaskPool();
+
+  //! For jobs that are over in a moment: everything in the program that has
+  //! something to do off its thread waits on this one, down to the writing of
+  //! audio recordings.
   static TaskPool& instance();
+
+  //! For jobs that keep their thread for seconds, such as decoding a volume
+  //! file: they only wait for each other.
+  static TaskPool& longTasks();
+  static int longTaskThreads() noexcept;
 
   template <typename F>
   void post(F&& func)

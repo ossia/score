@@ -315,6 +315,7 @@ include(ScoreFunctions)
 include(GenerateLicense)
 include(ScoreAvndHelper)
 include(ScoreConfiguration)
+include(ScoreVdb)
 
 set(3RDPARTY_FOLDER "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/")
 set(OSSIA_3RDPARTY_FOLDER "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/libossia/3rdparty/")

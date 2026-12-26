@@ -15,6 +15,8 @@
 #include <avnd/binding/ossia/soundfiles.hpp>
 #include <libremidi/reader.hpp>
 
+#include <string_view>
+
 namespace oscr
 {
 
@@ -90,9 +92,28 @@ loadMidifile(const ossia::value& value, const score::DocumentContext& ctx)
   return {};
 }
 
+//! Whether the contents of the file `filename` are to be read for a port.
+using raw_file_predicate = bool (*)(std::string_view filename);
+
+//! A file port reads the whole file on the thread that sets it. One whose
+//! object opens some files by itself, on its worker, says for which ones it
+//! has a use for the bytes:
+//!   static bool reads_contents(std::string_view filename);
+//! The others are only checked to be there and readable: the object gets the
+//! name, and no bytes.
+template <typename Field>
+[[nodiscard]] static constexpr raw_file_predicate rawFilePredicate() noexcept
+{
+  if constexpr(requires { Field::reads_contents(std::string_view{}); })
+    return &Field::reads_contents;
+  else
+    return nullptr;
+}
+
 using raw_file_handle = std::shared_ptr<raw_file_data>;
 [[nodiscard]] inline raw_file_handle loadRawfile(
-    const ossia::value& value, const score::DocumentContext& ctx, bool text, bool mmap)
+    const ossia::value& value, const score::DocumentContext& ctx, bool text, bool mmap,
+    raw_file_predicate reads_contents = nullptr)
 {
   // A file port whose control holds no path at all is unset: that is
   // not a failure and must stay silent. Everything below IS a failure, and
@@ -132,7 +153,12 @@ using raw_file_handle = std::shared_ptr<raw_file_data>;
       return {};
     }
 
-    if(mmap)
+    hdl->filename = filename.toStdString();
+    if(reads_contents && !reads_contents(hdl->filename))
+    {
+      hdl->file.close();
+    }
+    else if(mmap)
     {
       auto map = (char*)hdl->file.map(0, hdl->file.size());
       hdl->data = QByteArray::fromRawData(map, hdl->file.size());
@@ -144,7 +170,6 @@ using raw_file_handle = std::shared_ptr<raw_file_data>;
 
       hdl->data = hdl->file.readAll();
     }
-    hdl->filename = filename.toStdString();
     return hdl;
   }
   return {};

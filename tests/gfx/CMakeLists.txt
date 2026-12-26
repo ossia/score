@@ -294,6 +294,12 @@ score_add_gfx_test(mrt_pattern GfxMrtPattern.cpp)
 # accepts ANY two non-identical non-blank images, so an attachment-order or
 # Y-flip regression in the MRT blit was invisible until this one.
 score_add_gfx_test(raw_raster_mrt_pattern GfxRawRasterMrtPattern.cpp)
+score_add_gfx_test(raw_raster_run_once GfxRawRasterRunOnce.cpp)
+# Its shaders fill their target with one colour: outside the corpus, where the
+# raster and CSF geometry sweeps would draw each of them alone and find it blank.
+target_compile_definitions(test_gfx_raw_raster_run_once PRIVATE
+  GFX_TEST_RUN_ONCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/run-once")
+score_add_gfx_test(per_layer_count GfxPerLayerCount.cpp)
 # The topology of 2026/crash-renderpipeline-mrt.score -- a raw-raster
 # feeding a second, MRT raw-raster (raster#1 image out -> raster#2 sampler),
 # both attachments closed-form, then a sink resize the graph must survive.
@@ -676,6 +682,10 @@ if(SCORE_TEST_GLSLANG_OK)
   target_compile_definitions(test_gfx_raytrace_node_refusal PRIVATE
     RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
 endif()
+# SCORE_GFX_GPU_PROFILE, read once per process: a test of its own.
+score_add_gfx_test(gpu_profile     GfxGpuProfile.cpp)
+target_compile_definitions(test_gfx_gpu_profile PRIVATE
+  GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
 score_add_gfx_test(depth_sampler   GfxDepthSampler.cpp)
 score_add_gfx_test(storage_visibility GfxStorageVisibility.cpp)
 score_add_gfx_test(multiview       GfxMultiview.cpp)
@@ -1699,7 +1709,13 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
       "${_splat_3d}/PrimitiveCloud/SplatBinary.cpp"
       "${_splat_3d}/PrimitiveCloud/SpzCodec.cpp"
       "${_splat_3d}/PrimitiveCloud/SceneFromCloud.cpp"
-      "${_splat_3d}/PrimitiveCloud/FormatOverride.cpp")
+      "${_splat_3d}/PrimitiveCloud/FormatOverride.cpp"
+      "${_splat_3d}/Vdb/Blosc.cpp" "${_splat_3d}/Vdb/VdbReader.cpp"
+      "${_splat_3d}/Vdb/NanoVdb.cpp" "${_splat_3d}/Vdb/SceneFromVolume.cpp")
+  # The volume readers the Asset Loader calls: NanoVDB's headers.
+  set_source_files_properties(
+      "${_splat_3d}/Vdb/NanoVdb.cpp" "${_splat_3d}/Vdb/SceneFromVolume.cpp" "${_splat_3d}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
   score_add_test(test_gfx_splat_render
     SOURCES GfxSplatRender.cpp ${_splat_hidden}
     GUI
@@ -1718,6 +1734,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen"
     $<TARGET_PROPERTY:score_plugin_threedim,INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
+  score_vdb_use_zlib(test_gfx_splat_render)
 
   # Every gaussian column layout (INRIA, no normals, SH 0-2, double,
   # reordered, .splat, .spz) read by name through COLUMNS, compared with the
@@ -1740,6 +1757,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen"
     $<TARGET_PROPERTY:score_plugin_threedim,INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
+  score_vdb_use_zlib(test_gfx_splat_columns)
 endif()
 
 # The panel's edge-blend overlay is a QPainter gradient, and stopped one pixel
@@ -2376,6 +2394,14 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/CubemapLoader.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim)
+
+  # A Cubemap Composer whose last face is disconnected shows nothing of it.
+  score_add_gfx_plugin_test(cubemap_composer_disconnect
+    SOURCES GfxCubemapComposerDisconnect.cpp
+    HIDDEN
+      "${_threedim}/CubemapComposer.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
 endif()
 
 # A STATIC, cube, 3D or array input whose source stops publishing its texture,
@@ -2549,6 +2575,27 @@ score_add_gfx_test(library_feedback_shaders GfxLibraryFeedbackShaders.cpp)
 # The library's 3D viewers fed a 3D generator's volume, on every backend.
 # Skips without SCORE_TEST_LIBRARY_ROOT.
 score_add_gfx_test(library_volume_viewers GfxLibraryVolumeViewers.cpp)
+
+# The library's volume shaders (presets/volumes) draw an OpenVDB file loaded
+# as the Asset Loader loads it. The readers are hidden-visibility inside the
+# plug-in: they are compiled straight in. Skips without SCORE_TEST_LIBRARY_ROOT.
+if(TARGET score_plugin_threedim)
+  set(_vdb_3d "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
+  set(_vdb_sources
+      "${_vdb_3d}/Vdb/Blosc.cpp" "${_vdb_3d}/Vdb/VdbReader.cpp"
+      "${_vdb_3d}/Vdb/NanoVdb.cpp" "${_vdb_3d}/Vdb/SceneFromVolume.cpp")
+  set_source_files_properties(
+      "${_vdb_3d}/Vdb/NanoVdb.cpp" "${_vdb_3d}/Vdb/SceneFromVolume.cpp" "${_vdb_3d}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
+  score_add_gfx_plugin_test(library_vdb_raymarch
+    SOURCES GfxLibraryVdbRaymarch.cpp
+    HIDDEN ${_vdb_sources}
+    PLUGINS score_plugin_threedim score_plugin_avnd)
+  score_vdb_use_zlib(test_gfx_library_vdb_raymarch)
+  target_compile_definitions(test_gfx_library_vdb_raymarch PRIVATE
+    THREEDIM_TEST_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/threedim")
+  score_gfx_test_offset_allocator(test_gfx_library_vdb_raymarch)
+endif()
 
 # A particle chain built entirely on the GPU (live count, indirect dispatch,
 # indirect count draw, geometry and texture feedback) reads no buffer back;

@@ -267,6 +267,7 @@ Application::~Application()
 
   auto& svc = score::AppServices();
   svc.filewatch.reset();
+  svc.longtaskpool.reset();
   svc.taskpool.reset();
   svc.threadpool.reset();
 

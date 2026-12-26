@@ -14,6 +14,7 @@
 
 #include <Crousti/File.hpp>
 #include <Threedim/AssetLoader.hpp>
+#include <Threedim/AssetSequence.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
 #include <ossia/network/value/value.hpp>
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 
 namespace
 {
@@ -52,7 +54,8 @@ std::unique_ptr<Threedim::AssetLoader>
 loadThroughPort(const std::string& path, const score::DocumentContext& ctx)
 {
   auto hdl = oscr::loadRawfile(
-      ossia::value{path}, ctx, port_has_text, port_has_mmap);
+      ossia::value{path}, ctx, port_has_text, port_has_mmap,
+      oscr::rawFilePredicate<asset_port>());
   if(!hdl)
     return nullptr;
   auto apply = oscr::executePortPreprocess<asset_port>(*hdl);
@@ -132,6 +135,60 @@ TEST_CASE(
     REQUIRE(data);
     REQUIRE(data->byte_size == int64_t(bytes.size()));
     CHECK(std::memcmp(data->data.get(), bytes.data(), bytes.size()) == 0);
+  });
+}
+
+TEST_CASE(
+    "the file ports read nothing of the files a worker opens",
+    "[threedim][assetloader][fileport]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    score::Document* doc = score::test::new_document(app);
+    REQUIRE(doc != nullptr);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto sized = [&](const char* name) {
+      const std::string path = writeFile(dir, name, "x");
+      REQUIRE(QFile::resize(QString::fromStdString(path), qint64(64) << 20));
+      return path;
+    };
+
+    const auto load = [&]<typename Field>(std::type_identity<Field>, const std::string& path) {
+      return oscr::loadRawfile(
+          ossia::value{path}, doc->context(), field_has_text<Field>, field_has_mmap<Field>,
+          oscr::rawFilePredicate<Field>());
+    };
+    constexpr std::type_identity<asset_port> loader;
+    constexpr std::type_identity<Threedim::AssetSequence::ins::file_t> sequence;
+
+    // The render thread gets the names: 64 MiB are not read for them.
+    for(const char* name : {"smoke_1.vdb", "smoke_1.NVDB"})
+    {
+      CAPTURE(name);
+      const std::string path = sized(name);
+      const auto volume = load(loader, path);
+      REQUIRE(volume);
+      CHECK(volume->filename == path);
+      CHECK(volume->data.isEmpty());
+      CHECK_FALSE(volume->file.isOpen());
+      const auto frame = load(sequence, path);
+      REQUIRE(frame);
+      CHECK(frame->filename == path);
+      CHECK(frame->data.isEmpty());
+    }
+
+    // The same port reads the files that are parsed where it runs; those of a
+    // sequence never are.
+    const std::string cloud = sized("cloud_1.splat");
+    const auto read = load(loader, cloud);
+    REQUIRE(read);
+    CHECK(read->data.size() == qsizetype(64) << 20);
+    const auto frame = load(sequence, cloud);
+    REQUIRE(frame);
+    CHECK(frame->data.isEmpty());
+
+    // A file that is not there is still said not to be.
+    CHECK_FALSE(load(sequence, "/no/such/folder/smoke_1.vdb"));
   });
 }
 
