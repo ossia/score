@@ -2,6 +2,8 @@
 #include <Dataset/Readers/MappedFile.hpp>
 
 #include <ossia/detail/from_chars.hpp>
+
+#include <Dataset/NumberText.hpp>
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -861,10 +863,13 @@ void appendNumber(std::string& out, double v, bool integral)
     return;
   }
   char buf[64];
-  auto res = integral ? std::to_chars(buf, buf + sizeof(buf), int64_t(v))
-                      : std::to_chars(buf, buf + sizeof(buf), float(v));
-  if(res.ec == std::errc{})
-    out.append(buf, res.ptr);
+  if(integral)
+  {
+    if(auto res = std::to_chars(buf, buf + sizeof(buf), int64_t(v)); res.ec == std::errc{})
+      out.append(buf, res.ptr);
+  }
+  else
+    out.append(buf, detail::shortestText(buf, float(v)));
 }
 
 void appendValue(std::string& out, const ossia::value& v)

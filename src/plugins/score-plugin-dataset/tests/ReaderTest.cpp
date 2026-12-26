@@ -1,3 +1,4 @@
+#include <Dataset/NumberText.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Readers/JSONDataReader.hpp>
@@ -11,12 +12,15 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <ossia/detail/from_chars.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <random>
 #include <limits>
 #include <string>
 
@@ -1193,11 +1197,9 @@ TEST_CASE("JSON times with a fraction are exact", "[dataset][json]")
   for(int i = 0; i < 2000; i++)
   {
     const double v = 1'700'000'000. + i * 0.123456789012345;
-    const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), v);
-    REQUIRE(ec == std::errc{});
-    const std::string_view s{buf, std::size_t(end - buf)};
+    const std::string_view s{buf, std::size_t(detail::shortestText(buf, v) - buf)};
     double back{};
-    std::from_chars(s.data(), s.data() + s.size(), back);
+    (void)ossia::from_chars(s.data(), s.data() + s.size(), back);
     REQUIRE(back == v);
     expected.push_back(*toNanoseconds(back, TimeUnit::EpochSeconds));
     text += (i ? "," : "") + std::string(R"({"t":)") + std::string(s) + R"(,"x":1})";
@@ -2808,4 +2810,64 @@ TEST_CASE("JSON: a document past the budget once parsed is refused before it is"
     REQUIRE(t);
     CHECK(t->rows == 1);
   }
+}
+
+// A float or a double as text: as std::to_chars writes it, which Apple's
+// library does not have before macOS 13.3.
+TEST_CASE("Numbers are written as std::to_chars writes them", "[dataset][text]")
+{
+  const auto text = [](auto v) {
+    char buf[32];
+    return std::string(buf, detail::shortestText(buf, v));
+  };
+  CHECK(text(0.f) == "0");
+  CHECK(text(-0.f) == "-0");
+  CHECK(text(0.1f) == "0.1");
+  CHECK(text(1.5f) == "1.5");
+  CHECK(text(-2.25f) == "-2.25");
+  CHECK(text(100.f) == "100");
+  // The digits of its exact value, 123456792
+  CHECK(text(123456789.f) == "123456792");
+  CHECK(text(1e10f) == "1e+10");
+  CHECK(text(1e-5f) == "1e-05");
+  CHECK(text(0.00012f) == "0.00012");
+  CHECK(text(3.4028235e38f) == "3.4028235e+38");
+  CHECK(text(1e-45f) == "1e-45");
+  CHECK(text(0.1) == "0.1");
+  CHECK(text(1e100) == "1e+100");
+  CHECK(text(1.7976931348623157e308) == "1.7976931348623157e+308");
+  CHECK(text(5e-324) == "5e-324");
+  CHECK(text(1'700'000'000.123456789) == "1700000000.1234567");
+
+#if defined(__GLIBCXX__)
+  // Against the standard library where it has them, over random bits
+  std::mt19937_64 rng{20261226};
+  const auto same = [&](auto v) {
+    char a[64], b[64];
+    const auto r = std::to_chars(a, a + sizeof(a), v);
+    const std::string_view std{a, std::size_t(r.ptr - a)};
+    const std::string_view ours{b, std::size_t(detail::shortestText(b, v) - b)};
+    if(std != ours)
+    {
+      UNSCOPED_INFO(std << " / " << ours);
+      return false;
+    }
+    return true;
+  };
+  int differ = 0;
+  for(int i = 0; i < 1'000'000; i++)
+  {
+    const uint64_t r = rng();
+    const auto r32 = uint32_t(r);
+    float f;
+    std::memcpy(&f, &r32, sizeof(f));
+    double d;
+    std::memcpy(&d, &r, sizeof(d));
+    if(ossia::safe_isfinite(f))
+      differ += !same(f);
+    if(ossia::safe_isfinite(d))
+      differ += !same(d);
+  }
+  CHECK(differ == 0);
+#endif
 }
