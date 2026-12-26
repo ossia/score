@@ -5,8 +5,10 @@
 
 #include <ossia/detail/math.hpp>
 #include <ossia/network/domain/domain.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <QDoubleSpinBox>
+#include <QSignalBlocker>
 #include <QSpinBox>
 
 #include <type_traits>
@@ -310,13 +312,24 @@ static void bindFloatDomain(const T& slider, Control_T& inlet, Widget_T& widget)
   if constexpr(std::is_base_of_v<Process::ControlInlet, T>)
   {
     SCORE_ASSERT(&slider == &inlet);
-    QObject::connect(&inlet, &Control_T::domainChanged, &widget, [&slider, &widget] {
+    QObject::connect(&inlet, &Control_T::domainChanged, &widget,
+        [&slider, &inlet, &widget] {
       auto min = getMin<float>(slider);
       auto max = getMax<float>(slider);
       if(max - min == 0)
         max = min + 1;
 
-      setRange(widget, min, max, getInit<float>(slider));
+      if constexpr(std::is_base_of_v<QAbstractSpinBox, Widget_T>)
+      {
+        // A value out of the range is clamped in the spin box, not in the port
+        const QSignalBlocker block{widget};
+        setRange(widget, min, max, getInit<float>(slider));
+        widget.setValue(ossia::convert<float>(inlet.value()));
+      }
+      else
+      {
+        setRange(widget, min, max, getInit<float>(slider));
+      }
     });
   }
 }
@@ -334,13 +347,24 @@ static void bindIntDomain(const T& slider, Control_T& inlet, Widget_T& widget)
   if constexpr(std::is_base_of_v<Process::ControlInlet, T>)
   {
     SCORE_ASSERT(&slider == &inlet);
-    QObject::connect(&inlet, &Control_T::domainChanged, &widget, [&slider, &widget] {
+    QObject::connect(&inlet, &Control_T::domainChanged, &widget,
+        [&slider, &inlet, &widget] {
       auto min = getMin<int>(slider);
       auto max = getMax<int>(slider);
       if(max - min == 0)
         max = min + 1;
 
-      setRange(widget, min, max, getInit<int>(slider));
+      if constexpr(std::is_base_of_v<QAbstractSpinBox, Widget_T>)
+      {
+        // A value out of the range is clamped in the spin box, not in the port
+        const QSignalBlocker block{widget};
+        setRange(widget, min, max, getInit<int>(slider));
+        widget.setValue(ossia::convert<int>(inlet.value()));
+      }
+      else
+      {
+        setRange(widget, min, max, getInit<int>(slider));
+      }
     });
   }
 }
