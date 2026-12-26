@@ -184,6 +184,7 @@ add_library(
   Avnd/Logger.hpp
 
   AvndDevices/AvndDevice.hpp
+  AvndDevices/RunPublisher.hpp
   Crousti/Attributes.hpp
   Crousti/Concepts.hpp
   Crousti/CpuAnalysisNode.hpp

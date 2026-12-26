@@ -26,6 +26,11 @@
 
 #include <wobjectimpl.h>
 
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -54,6 +59,8 @@ public:
     }
     m_buffer.output_data = &m_audio_data;
   }
+
+  std::vector<ossia::float_vector>& output() noexcept { return m_audio_data; }
 
   virtual ~libav_input_audio_parameter() { m_buffer.output_data = nullptr; }
 
@@ -97,6 +104,56 @@ class libav_input_protocol : public ossia::net::protocol_base
 public:
   std::shared_ptr<Video::LibavStreamInput> stream;
   ossia::net::parameter_base* path_param{};
+  std::mutex m_stream_mutex;
+  std::atomic_bool m_stop_requested{};
+  // Each start_execution() is a new playback; a deferred stop only stops the
+  // playback it was asked for
+  std::atomic<uint64_t> m_playback{};
+  std::atomic<uint64_t> m_stop_for{};
+  // pre_tick() reads the audio ring without waiting; a reload changes it
+  std::atomic_bool m_reloading{};
+  std::atomic_bool m_audio_reading{};
+  std::vector<ossia::float_vector>* m_audio_out{};
+
+  struct audio_excluded
+  {
+    libav_input_protocol& self;
+    explicit audio_excluded(libav_input_protocol& p)
+        : self{p}
+    {
+      self.m_reloading = true;
+      while(self.m_audio_reading)
+        std::this_thread::yield();
+    }
+    ~audio_excluded() { self.m_reloading = false; }
+  };
+
+  void reload(const std::string& path)
+  {
+    {
+      std::lock_guard lck{m_stream_mutex};
+      audio_excluded excluded{*this};
+      stream->stop();
+      if(!path.empty())
+      {
+        load_and_probe(resolvePath(path));
+        stream->start();
+      }
+    }
+    stop_if_requested();
+  }
+
+  // stop_execution() does not wait for a reload, which may wait for a network
+  // source: it leaves the stop to the thread that holds the stream
+  void stop_if_requested()
+  {
+    if(m_stop_requested.exchange(false))
+    {
+      std::lock_guard lck{m_stream_mutex};
+      if(m_stop_for == m_playback)
+        stream->stop();
+    }
+  }
 
   // Stored so we can reload with the same options when the path changes at runtime
   ossia::hash_map<QString, QString> m_opts;
@@ -145,6 +202,7 @@ public:
 
   void start_execution() override
   {
+    m_playback++;
     // Read the current path from the parameter (user may have changed it
     // in the device explorer before hitting play)
     if(path_param)
@@ -156,6 +214,8 @@ public:
         {
           if(!s->empty())
           {
+            std::lock_guard lck{m_stream_mutex};
+            audio_excluded excluded{*this};
             stream->stop();
             load_and_probe(resolvePath(*s));
           }
@@ -166,14 +226,38 @@ public:
       }
     }
 
-    stream->start();
+    {
+      std::lock_guard lck{m_stream_mutex};
+      stream->start();
+    }
+    stop_if_requested();
   }
-  void stop_execution() override { stream->stop(); }
+  void stop_execution() override
+  {
+    m_stop_for = m_playback.load();
+    m_stop_requested = true;
+    std::unique_lock lck{m_stream_mutex, std::try_to_lock};
+    if(lck.owns_lock())
+    {
+      m_stop_requested = false;
+      stream->stop();
+    }
+  }
 
   void pre_tick(std::size_t buffer_size) override
   {
-    if(stream->has_audio())
-      stream->audio_buffer().read_into_output(buffer_size);
+    m_audio_reading = true;
+    if(!m_reloading)
+    {
+      if(stream->has_audio())
+        stream->audio_buffer().read_into_output(buffer_size);
+    }
+    else if(m_audio_out)
+    {
+      for(auto& channel : *m_audio_out)
+        std::fill(channel.begin(), channel.end(), 0.f);
+    }
+    m_audio_reading = false;
   }
 };
 
@@ -206,10 +290,11 @@ public:
     {
       auto& audio_stgs = score::AppContext().settings<Audio::Settings::Model>();
       auto audio_node = std::make_unique<ossia::net::generic_node>("Audio", *this, root);
-      audio_node->set_parameter(
-          std::make_unique<libav_input_audio_parameter>(
-              input->audio_buffer(), input->audio_buffer().num_channels,
-              audio_stgs.getBufferSize(), *audio_node));
+      auto param = std::make_unique<libav_input_audio_parameter>(
+          input->audio_buffer(), input->audio_buffer().num_channels,
+          audio_stgs.getBufferSize(), *audio_node);
+      p->m_audio_out = &param->output();
+      audio_node->set_parameter(std::move(param));
       root.add_child(std::move(audio_node));
     }
 
@@ -227,16 +312,7 @@ public:
 
         param->add_callback([p](const ossia::value& v) {
           if(auto val = v.target<std::string>())
-          {
-            // Stop current stream and reload with the new path
-            p->stream->stop();
-
-            if(!val->empty())
-            {
-              p->load_and_probe(p->resolvePath(*val));
-              p->stream->start();
-            }
-          }
+            p->reload(*val);
         });
       }
       root.add_child(std::move(path_node));

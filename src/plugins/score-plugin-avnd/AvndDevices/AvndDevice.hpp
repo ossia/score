@@ -5,10 +5,16 @@
 
 #include <Crousti/Concepts.hpp>
 
+#include <AvndDevices/RunPublisher.hpp>
+
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 
 #include <QFormLayout>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
 
 #include <avnd/concepts/generic.hpp>
 
@@ -53,9 +59,16 @@ public:
 
   void set_field_value(auto& f, const ossia::value& v)
   {
-    oscr::from_ossia_value(f, v, f.value);
-    if_possible(f.update(impl));
-    process_on_input();
+    {
+      std::lock_guard lck{m_impl_mutex};
+      oscr::from_ossia_value(f, v, f.value);
+      if_possible(f.update(impl));
+      m_runs.add(process_on_input());
+    }
+    m_runs.publish(m_impl_mutex, [this](std::vector<ossia::value>& values) {
+      for(std::size_t i = 0; i < values.size(); i++)
+        outputs[i]->set_value(std::move(values[i]));
+    });
   }
 
   void set_device(ossia::net::device_base& dev) override
@@ -94,15 +107,17 @@ public:
     return false;
   }
 
-  void process_on_input()
+  std::vector<ossia::value> process_on_input()
   {
     impl();
 
+    std::vector<ossia::value> results(outputs.size());
     avnd::output_introspection<Node>::for_all_n(
         avnd::get_outputs(impl), [&]<std::size_t I>(auto& f, avnd::field_index<I>) {
       SCORE_ASSERT(outputs[I]);
-      outputs[I]->set_value(oscr::to_ossia_value(f, f.value));
+      results[I] = oscr::to_ossia_value(f, f.value);
     });
+    return results;
   }
 
   bool pull(ossia::net::parameter_base&) override { return false; }
@@ -110,6 +125,8 @@ public:
   bool observe(ossia::net::parameter_base&, bool) override { return false; }
   bool update(ossia::net::node_base& node_base) override { return false; }
 
+  std::mutex m_impl_mutex;
+  run_publisher<std::vector<ossia::value>> m_runs;
   Node impl;
   std::vector<ossia::net::parameter_base*> inputs;
   std::vector<ossia::net::parameter_base*> outputs;
