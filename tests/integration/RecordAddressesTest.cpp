@@ -955,6 +955,86 @@ TEST_CASE("A sound card input is recorded earlier by the latency set", "[recordi
   });
 }
 
+TEST_CASE(
+    "What plays in a bus with card inputs is recorded without their latency",
+    "[recording][sound][latency]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    const QString file = dir.filePath("played.wav");
+    write_dc(file, rate, rate * 20, 0.25f);
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* audio
+        = doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+    REQUIRE(audio);
+    Device::FullAddressSettings bus;
+    bus.address = State::Address{audio->name(), {"mon"}};
+    bus.extendedAttributes["audio-kind"] = std::string{"in"};
+    bus.extendedAttributes["audio-channels"] = 2;
+    bus.extendedAttributes["audio-mapping"] = ossia::audio_mapping{0, 1};
+    audio->addAddress(bus);
+    const auto monitored = [&] {
+      auto* odev = audio->getDevice();
+      auto* node = odev ? ossia::net::find_node(odev->get_root_node(), "/mon") : nullptr;
+      auto* p = node ? dynamic_cast<ossia::virtual_audio_parameter*>(node->get_parameter())
+                     : nullptr;
+      return p && !p->input_mapping.empty();
+    };
+
+    auto& scenar = score::test::base_scenario(*doc);
+    Media::Sound::ProcessModel* sound{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      auto& box = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(10000), 0.1});
+      sound = static_cast<Media::Sound::ProcessModel*>(m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), file));
+      m.commit();
+    }
+    REQUIRE(sound);
+    sound->outlet->setAddress(State::AddressAccessor{bus.address});
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    for(const int latency : {0, 100})
+    {
+      INFO("latency: " << latency);
+      // The first playback of a test app is stopped by the audio engine starting
+      for(int i = 0; i < 5 && !exec.isPlaying(); i++)
+      {
+        engine.execution().request_play_global(true);
+        spin(1500);
+      }
+      REQUIRE(exec.isPlaying());
+      REQUIRE(monitored());
+
+      Recording::RecordOptions opt;
+      opt.inputLatencyMs = latency;
+      Recording::RecordSession session{doc->context(), opt};
+      REQUIRE(session.addSource(*sound->outlet));
+      bool finished = false;
+      QObject::connect(
+          &session, &Recording::RecordSession::finished, [&] { finished = true; });
+      REQUIRE(session.start());
+      spin(1200);
+      session.stop();
+      REQUIRE(spin_until([&] { return finished; }));
+      engine.execution().request_stop();
+      spin(300);
+
+      REQUIRE(session.takes().size() == 1);
+      const auto& take = session.takes()[0];
+      REQUIRE(take.placed);
+      CHECK(take.placed->startOffset().impl + take.startDate == 0);
+      doc->commandStack().undo();
+    }
+  });
+}
+
 namespace
 {
 //! "client:port" of an ALSA sequencer port whose name contains `name`

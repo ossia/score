@@ -36,7 +36,6 @@ public:
   explicit RoutingMatrix(Direction d, QWidget* parent = nullptr);
   ~RoutingMatrix() override;
 
-  void setDirection(Direction d);
   void setCardChannels(int count);
   int cardChannels() const noexcept;
 

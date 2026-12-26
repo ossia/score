@@ -1,16 +1,31 @@
 // GUI test: the strips of the mixer panel, driven through their widgets. A
 // port's name shows the port in the device explorer; the gain readout under a
-// fader takes a typed value.
+// fader takes a typed value; the metronome's cue bus says what it is for and
+// cannot be removed.
 
 #include <Device/Node/DeviceNode.hpp>
 
+#include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 #include <Explorer/Explorer/DeviceExplorerView.hpp>
 #include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 
+#include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/Port.hpp>
+
+#include <Scenario/Commands/Interval/MakeBus.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/model/Skin.hpp>
+#include <score/widgets/DoubleSlider.hpp>
+#include <score/widgets/LevelMeter.hpp>
 
 #include <score/plugins/panel/PanelDelegate.hpp>
 
@@ -21,19 +36,25 @@
 #include <ossia/network/base/node_functions.hpp>
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QThread>
+#include <QTimer>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <cmath>
+#include <limits>
 
 namespace
 {
@@ -210,5 +231,250 @@ TEST_CASE("The gain readout under a fader takes a typed value", "[mixer][gui]")
     settle();
     CHECK(!openPopup());
     CHECK(master.gain() == Catch::Approx(1.));
+  });
+}
+
+namespace
+{
+void mouse(QWidget& w, QEvent::Type type, QPointF pos)
+{
+  const bool release = type == QEvent::MouseButtonRelease;
+  QMouseEvent e{
+      type,
+      pos,
+      w.mapToGlobal(pos),
+      type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+      release ? Qt::NoButton : Qt::LeftButton,
+      Qt::NoModifier};
+  QApplication::sendEvent(&w, &e);
+}
+
+score::DoubleSlider* slider(QWidget& strip, bool vertical)
+{
+  for(auto w : strip.findChildren<QWidget*>())
+    if(auto s = qobject_cast<score::DoubleSlider*>(w);
+       s && (s->min == -96.) == vertical)
+      return s;
+  return nullptr;
+}
+
+QWidget* groupStrip(QWidget& mixer, const QString& name)
+{
+  for(auto title : mixer.findChildren<QAbstractButton*>())
+    if(title->toolTip() == name)
+      return title->parentWidget();
+  return nullptr;
+}
+}
+
+TEST_CASE("A fader moves with the mouse, from where it is", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& root = score::test::base_interval(*doc);
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::SetBus>(
+            doc->context().model<Scenario::ScenarioDocumentModel>(), root, true);
+    settle();
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = groupStrip(*mixer, root.metadata().getName());
+    REQUIRE(strip);
+    auto& outlet = *root.outlet;
+    auto& stack = doc->commandStack();
+
+    SECTION("the gain")
+    {
+      auto fader = slider(*strip, true);
+      REQUIRE(fader);
+      fader->resize(20, 208);
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(
+          outlet, 0.125);
+      REQUIRE(fader->value() == Catch::Approx(0.5));
+      const int start = stack.currentIndex();
+
+      // A click changes nothing.
+      mouse(*fader, QEvent::MouseButtonPress, {5., 10.});
+      mouse(*fader, QEvent::MouseButtonRelease, {5., 10.});
+      CHECK(outlet.gain() == Catch::Approx(0.125));
+      CHECK(stack.currentIndex() == start);
+
+      // The cap follows the mouse pixel for pixel.
+      const double travel = fader->height() - score::scaledPixels(8);
+      mouse(*fader, QEvent::MouseButtonPress, {5., 100.});
+      mouse(*fader, QEvent::MouseMove, {5., 90.});
+      mouse(*fader, QEvent::MouseMove, {5., 80.});
+      mouse(*fader, QEvent::MouseButtonRelease, {5., 80.});
+      CHECK(fader->value() == Catch::Approx(0.5 + 20. / travel));
+      CHECK(stack.currentIndex() == start + 1);
+      const double dragged = outlet.gain();
+
+      // A double click goes to the default, in one step.
+      mouse(*fader, QEvent::MouseButtonPress, {5., 10.});
+      mouse(*fader, QEvent::MouseButtonRelease, {5., 10.});
+      mouse(*fader, QEvent::MouseButtonDblClick, {5., 10.});
+      mouse(*fader, QEvent::MouseButtonRelease, {5., 10.});
+      CHECK(outlet.gain() == Catch::Approx(1.));
+      CHECK(stack.currentIndex() == start + 2);
+      stack.undo();
+      CHECK(outlet.gain() == Catch::Approx(dragged));
+    }
+
+    SECTION("the balance keeps the level of the channel gains")
+    {
+      auto pan = slider(*strip, false);
+      REQUIRE(pan);
+      pan->resize(100, 14);
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetPan>(
+          outlet, ossia::pan_weight{0.5, 0.5, 0.7});
+      mouse(*pan, QEvent::MouseButtonPress, {50., 5.});
+      mouse(*pan, QEvent::MouseMove, {75., 5.});
+      mouse(*pan, QEvent::MouseButtonRelease, {75., 5.});
+      const auto w = outlet.pan();
+      REQUIRE(w.size() == 3);
+      CHECK(w[0] == Catch::Approx(0.25));
+      CHECK(w[1] == Catch::Approx(0.5));
+      CHECK(w[2] == Catch::Approx(0.7));
+
+      // Silent, it stays so.
+      const ossia::pan_weight silent{0., 0., 0.7};
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetPan>(
+          outlet, silent);
+      const int start = stack.currentIndex();
+      mouse(*pan, QEvent::MouseButtonPress, {50., 5.});
+      mouse(*pan, QEvent::MouseMove, {75., 5.});
+      mouse(*pan, QEvent::MouseButtonRelease, {75., 5.});
+      CHECK(outlet.pan() == silent);
+      CHECK(stack.currentIndex() == start);
+    }
+  });
+}
+
+TEST_CASE("A level meter recovers from any value", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    score::LevelMeter meter;
+    meter.resize(40, 200);
+    meter.setScaleVisible(false);
+    auto top_lit = [&] {
+      const auto img = meter.grab().toImage();
+      const auto c = img.pixelColor(img.width() / 2, img.height() / 8);
+      return c.red() > 150;
+    };
+    using Channel = score::LevelMeter::Channel;
+    const Channel loud{.peak = std::numeric_limits<float>::infinity(), .rms = 1.f};
+    const Channel silence{};
+    meter.setLevels({&loud, 1});
+    CHECK(meter.anyClipped());
+    CHECK(top_lit());
+    for(int i = 0; i < 12; i++)
+    {
+      QThread::msleep(100);
+      meter.setLevels({&silence, 1});
+    }
+    // 20 dB per second: the bar left the top of the scale.
+    CHECK(!top_lit());
+
+    auto press = [&](Qt::MouseButton b) {
+      QMouseEvent e{QEvent::MouseButtonPress, QPointF{5., 50.}, QPointF{5., 50.}, b, b,
+                    Qt::NoModifier};
+      QApplication::sendEvent(&meter, &e);
+    };
+    press(Qt::RightButton);
+    CHECK(meter.anyClipped());
+    press(Qt::LeftButton);
+    CHECK(!meter.anyClipped());
+  });
+}
+
+TEST_CASE("Reconnecting an audio device that is connected changes nothing", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+    const State::Address bus{"audio", {"gone"}};
+    Device::FullAddressSettings s;
+    s.address = bus;
+    s.extendedAttributes["audio-kind"] = std::string{"virtual"};
+    s.extendedAttributes["audio-channels"] = 2;
+    dev->addAddress(s);
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::LoadDevice{plug, dev->settings()});
+    settle();
+    REQUIRE(Device::try_getNodeFromAddress(plug.rootNode(), bus));
+
+    auto w = Explorer::findDeviceExplorerWidgetInstance(ctx);
+    REQUIRE(w);
+    Device::Node* node{};
+    for(auto& n : plug.rootNode())
+      if(n.is<Device::DeviceSettings>()
+         && n.get<Device::DeviceSettings>().name == "audio")
+        node = &n;
+    REQUIRE(node);
+    w->view()->setSelectedIndex(w->model()->modelIndexFromNode(*node, 0));
+    settle();
+    QAction* reconnect{};
+    for(auto act : w->findChildren<QAction*>())
+      if(act->text() == QObject::tr("Reconnect"))
+        reconnect = act;
+    REQUIRE(reconnect);
+    reconnect->setEnabled(true);
+    REQUIRE(w->view()->selectedIndexes().size() == 1);
+    reconnect->trigger();
+    CHECK(ossia::net::find_node(dev->getDevice()->get_root_node(), "/gone"));
+
+    // The nodes of that time do not come back with a later reconnection.
+    dev->removeNode(bus);
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+    const auto running = audio;
+    audio.reset();
+    dev->reconnect();
+    audio = running;
+    dev->reconnect();
+    CHECK(!ossia::net::find_node(dev->getDevice()->get_root_node(), "/gone"));
+  });
+}
+
+TEST_CASE("The cue bus says what it is for and cannot be removed", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = portStrip(*mixer, "/out/cue");
+    REQUIRE(strip);
+    auto title = titleOf(*strip, "/out/cue");
+    REQUIRE(title);
+    CHECK(title->whatsThis().contains("metronome"));
+
+    bool seen = false;
+    bool removable = true;
+    QTimer::singleShot(0, [&] {
+      if(auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+      {
+        for(auto act : menu->actions())
+          if(act->text() == QObject::tr("Remove the bus"))
+          {
+            seen = true;
+            removable = act->isEnabled();
+          }
+        menu->close();
+      }
+    });
+    QContextMenuEvent ev{QContextMenuEvent::Mouse, QPoint{5, 5}, strip->mapToGlobal(QPoint{5, 5})};
+    QApplication::sendEvent(strip, &ev);
+    settle();
+
+    CHECK(seen);
+    CHECK(!removable);
   });
 }
