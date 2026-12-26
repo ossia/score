@@ -11,6 +11,7 @@
 #include <Video/VideoDecoder.hpp>
 
 #include <score/command/PropertyCommand.hpp>
+#include <score/model/path/Path.hpp>
 
 #include <score_plugin_gfx_export.h>
 namespace Gfx::Video
@@ -40,7 +41,10 @@ public:
 
   QString absolutePath() const noexcept;
   QString path() const noexcept { return m_path; }
+  //! The loop becomes as long as the file, which is read for it.
   void setPath(const QString& f);
+  //! Sets the file with a loop length known already: nothing is read.
+  void setFile(const QString& f, TimeVal loop);
   void pathChanged(const QString& f) W_SIGNAL(pathChanged, f);
 
   void mapExternalFiles(Process::ExternalFileMap& map) override;
@@ -129,8 +133,57 @@ bool acceptsDrop(const QMimeData& mime) noexcept;
 
 }
 
-PROPERTY_COMMAND_T(Gfx, ChangeVideo, Video::Model::p_path, "Change video")
-SCORE_COMMAND_DECL_T(Gfx::ChangeVideo)
+namespace Gfx
+{
+//! The loop follows the new file; undone, it gets its former length back.
+class SCORE_PLUGIN_GFX_EXPORT ChangeVideo : public score::Command
+{
+  SCORE_COMMAND_DECL(Gfx::CommandFactoryName(), ChangeVideo, "Change video")
+public:
+  ChangeVideo(const Video::Model& model, QString path);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+  void update(const Video::Model& model, QString path);
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Video::Model> m_model;
+  QString m_old, m_new;
+  TimeVal m_oldLoop{};
+};
+
+//! The same video in another place: the loop stays as it is.
+class SCORE_PLUGIN_GFX_EXPORT RelocateVideo final : public score::Command
+{
+  SCORE_COMMAND_DECL(Gfx::CommandFactoryName(), RelocateVideo, "Relocate video")
+public:
+  RelocateVideo(const Video::Model& model, QString path);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Video::Model> m_model;
+  QString m_old, m_new;
+};
+}
+namespace score
+{
+template <>
+template <>
+struct PropertyCommand_T<Gfx::Video::Model::p_path>::command<void>
+{
+  using type = Gfx::ChangeVideo;
+};
+}
 PROPERTY_COMMAND_T(Gfx, ChangeTempo, Video::Model::p_nativeTempo, "Change video tempo")
 SCORE_COMMAND_DECL_T(Gfx::ChangeTempo)
 PROPERTY_COMMAND_T(

@@ -22,7 +22,11 @@
 #include <Gfx/Text/Process.hpp>
 #include <Gfx/Video/Process.hpp>
 
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/ExternalFiles.hpp>
+
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 
 #include <QDateTime>
 #include <QFileInfo>
@@ -227,6 +231,104 @@ double loopOf(score::Document& doc, const QString& path)
       &base_interval(doc)};
   return proc.loopDuration().msec();
 }
+
+const Gfx::Video::Model& videoOf(score::Document& doc)
+{
+  for(auto& p : base_interval(doc).processes)
+    if(auto video = qobject_cast<Gfx::Video::Model*>(&p))
+      return *video;
+  FAIL("no video in the document");
+  throw;
+}
+}
+
+TEST_CASE("The loop length a person set survives loading and undo", "[gfx][video][gui]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = new_document(ctx);
+    REQUIRE(doc != nullptr);
+    const QString dir = scratch_dir("video-loop");
+    const QString clip = dir + "/two.y4m", other = dir + "/three.y4m";
+    write(clip, y4m(50));
+    write(other, y4m(75));
+
+    auto* proc = add_process(ctx, *doc, UUID_VIDEO, clip);
+    REQUIRE(proc != nullptr);
+    auto& m = static_cast<Gfx::Video::Model&>(*proc);
+    CHECK(m.loopDuration().msec() == 2000.);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new Process::SetLoopDuration{m, TimeVal::fromMsecs(500)});
+
+    SECTION("Undo and redo of another file")
+    {
+      disp.submit(new Gfx::ChangeVideo{m, other});
+      CHECK(m.loopDuration().msec() == 3000.);
+      doc->commandStack().undo();
+      CHECK(m.path() == clip);
+      CHECK(m.loopDuration().msec() == 500.);
+      doc->commandStack().redo();
+      CHECK(m.path() == other);
+      CHECK(m.loopDuration().msec() == 3000.);
+    }
+
+    SECTION("The same file in another place")
+    {
+      Process::ExternalFileMap map{[&](const Process::ExternalFileRef& ref) {
+        CHECK(ref.path == clip);
+        CHECK(ref.kind == score::FileKind::Video);
+        return other;
+      }};
+      m.mapExternalFiles(map);
+      const auto commands = map.takeCommands();
+      REQUIRE(commands.size() == 1);
+      disp.submit(commands[0]);
+      CHECK(m.path() == other);
+      CHECK(m.loopDuration().msec() == 500.);
+      doc->commandStack().undo();
+      CHECK(m.path() == clip);
+      CHECK(m.loopDuration().msec() == 500.);
+    }
+
+    SECTION("Undo of a removal")
+    {
+      auto& itv = base_interval(*doc);
+      disp.submit(new Scenario::Command::RemoveProcessFromInterval{itv, m.id()});
+      doc->commandStack().undo();
+      CHECK(videoOf(*doc).path() == clip);
+      CHECK(videoOf(*doc).loopDuration().msec() == 500.);
+    }
+
+    SECTION("Saved and loaded")
+    {
+      const QString path = dir + "/saved.score";
+      QFile::remove(path);
+      REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+      // What was chosen stays, also when the file is another one since
+      write(clip, y4m(100));
+      auto* loaded = ctx.docManager.loadFile(ctx, path);
+      REQUIRE(loaded != nullptr);
+      CHECK(videoOf(*loaded).path().endsWith("two.y4m"));
+      CHECK(videoOf(*loaded).loopDuration().msec() == 500.);
+    }
+
+    SECTION("Saved before the loop length was")
+    {
+      const QString path = dir + "/old.score";
+      QFile::remove(path);
+      REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+      QByteArray json;
+      {
+        QFile f{path};
+        REQUIRE(f.open(QIODevice::ReadOnly));
+        json = f.readAll();
+      }
+      REQUIRE(json.contains("\"LoopDuration\""));
+      write(path, json.replace("\"LoopDuration\"", "\"NotThereYet\""));
+      auto* loaded = ctx.docManager.loadFile(ctx, path);
+      REQUIRE(loaded != nullptr);
+      CHECK(videoOf(*loaded).loopDuration().msec() == 2000.);
+    }
+  });
 }
 
 TEST_CASE("The length of a video follows what its path leads to", "[gfx][video][gui]")

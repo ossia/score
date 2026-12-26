@@ -5,6 +5,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ExternalFiles.hpp>
+#include <Process/TimeValueSerialization.hpp>
 
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Settings/Model.hpp>
@@ -260,10 +261,31 @@ void Model::setPath(const QString& f)
   pathChanged(f);
 }
 
+void Model::setFile(const QString& f, TimeVal loop)
+{
+  const bool changed = f != m_path;
+  m_path = f;
+  setLoopDuration(loop);
+  if(changed)
+    pathChanged(f);
+}
+
 void Model::mapExternalFiles(Process::ExternalFileMap& map)
 {
   Process::ProcessModel::mapExternalFiles(map);
-  map.property(*this, "path", score::FileKind::Video);
+  const QString path = m_path.trimmed();
+  if(path.isEmpty())
+    return;
+
+  const QString next = map.map(
+      {.path = path,
+       .kind = score::FileKind::Video,
+       .usage = Process::FileUsage::Input,
+       .directory = false,
+       .rewritable = true,
+       .owner = map.owner});
+  if(!next.isEmpty() && next != path)
+    map.addCommand(new RelocateVideo{*this, next});
 }
 
 score::gfx::ScaleMode Model::scaleMode() const noexcept
@@ -428,6 +450,72 @@ void DropHandler::dropPath(
 }
 
 }
+
+namespace Gfx
+{
+ChangeVideo::ChangeVideo(const Video::Model& model, QString path)
+    : m_model{model}
+    , m_old{model.path()}
+    , m_new{std::move(path)}
+    , m_oldLoop{model.loopDuration()}
+{
+}
+
+void ChangeVideo::undo(const score::DocumentContext& ctx) const
+{
+  m_model.find(ctx).setFile(m_old, m_oldLoop);
+}
+
+void ChangeVideo::redo(const score::DocumentContext& ctx) const
+{
+  m_model.find(ctx).setPath(m_new);
+}
+
+void ChangeVideo::update(const Video::Model&, QString path)
+{
+  m_new = std::move(path);
+}
+
+void ChangeVideo::serializeImpl(DataStreamInput& s) const
+{
+  s << m_model << m_old << m_new << m_oldLoop;
+}
+
+void ChangeVideo::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_model >> m_old >> m_new >> m_oldLoop;
+}
+
+RelocateVideo::RelocateVideo(const Video::Model& model, QString path)
+    : m_model{model}
+    , m_old{model.path()}
+    , m_new{std::move(path)}
+{
+}
+
+void RelocateVideo::undo(const score::DocumentContext& ctx) const
+{
+  auto& video = m_model.find(ctx);
+  video.setFile(m_old, video.loopDuration());
+}
+
+void RelocateVideo::redo(const score::DocumentContext& ctx) const
+{
+  auto& video = m_model.find(ctx);
+  video.setFile(m_new, video.loopDuration());
+}
+
+void RelocateVideo::serializeImpl(DataStreamInput& s) const
+{
+  s << m_model << m_old << m_new;
+}
+
+void RelocateVideo::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_model >> m_old >> m_new;
+}
+}
+
 template <>
 void DataStreamReader::read(const Gfx::Video::Model& proc)
 {
@@ -446,10 +534,9 @@ void DataStreamWriter::write(Gfx::Video::Model& proc)
       *this, components.interfaces<Process::PortFactoryList>(), proc.m_inlets,
       proc.m_outlets, &proc);
 
-  QString path;
-  m_stream >> path >> proc.m_scaleMode >> proc.m_nativeTempo >> proc.m_ignoreTempo
+  // Not setPath: the loop length that was saved is the one to keep.
+  m_stream >> proc.m_path >> proc.m_scaleMode >> proc.m_nativeTempo >> proc.m_ignoreTempo
       >> proc.m_playbackMode >> proc.m_outputFormat >> proc.m_tonemap;
-  proc.setPath(path);
   checkDelimiter();
 }
 
@@ -472,7 +559,11 @@ void JSONWriter::write(Gfx::Video::Model& proc)
   writePorts(
       *this, components.interfaces<Process::PortFactoryList>(), proc.m_inlets,
       proc.m_outlets, &proc);
-  proc.setPath(obj["FilePath"].toString());
+  // Documents from before the loop length was saved take the file's.
+  if(obj.tryGet("LoopDuration"))
+    proc.m_path = obj["FilePath"].toString();
+  else
+    proc.setPath(obj["FilePath"].toString());
 
   if(auto sc = obj.tryGet("Scale"))
     proc.m_scaleMode = static_cast<score::gfx::ScaleMode>(sc->toInt());
