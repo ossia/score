@@ -38,7 +38,7 @@ AddAddress::AddAddress(
   }
 
   SCORE_ASSERT(parentNode);
-  m_parentNodePath = Device::NodePath{*parentNode};
+  m_parent = Device::address(*parentNode).address;
 
   int i = 0;
   if(m_addressSettings.name.contains('/'))
@@ -71,7 +71,11 @@ void AddAddress::undo(const score::DocumentContext& ctx) const
 {
   auto& devplug = ctx.plugin<DeviceDocumentPlugin>();
 
-  devplug.updateProxy.removeNode(m_parentNodePath, m_addressSettings);
+  auto parent = Device::try_getNodeFromAddress(devplug.rootNode(), m_parent);
+  if(!parent)
+    return;
+  const Device::NodePath parentPath{*parent};
+  devplug.updateProxy.removeNode(parentPath, m_addressSettings);
   if(m_createdLevels > 1)
   {
     auto split = m_addressSettings.name.split('/');
@@ -81,7 +85,7 @@ void AddAddress::undo(const score::DocumentContext& ctx) const
     {
       split.pop_back();
       set.name = split.join('/');
-      devplug.updateProxy.removeNode(m_parentNodePath, set);
+      devplug.updateProxy.removeNode(parentPath, set);
       levels--;
     }
   }
@@ -90,17 +94,18 @@ void AddAddress::undo(const score::DocumentContext& ctx) const
 void AddAddress::redo(const score::DocumentContext& ctx) const
 {
   auto& devplug = ctx.plugin<DeviceDocumentPlugin>();
-  devplug.updateProxy.addAddress(m_parentNodePath, m_addressSettings, 0);
+  if(auto parent = Device::try_getNodeFromAddress(devplug.rootNode(), m_parent))
+    devplug.updateProxy.addAddress(Device::NodePath{*parent}, m_addressSettings, 0);
 }
 
 void AddAddress::serializeImpl(DataStreamInput& s) const
 {
-  s << m_parentNodePath << m_addressSettings << m_createdLevels;
+  s << m_parent << m_addressSettings << m_createdLevels;
 }
 
 void AddAddress::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_parentNodePath >> m_addressSettings >> m_createdLevels;
+  s >> m_parent >> m_addressSettings >> m_createdLevels;
 }
 
 AddWholeAddress::AddWholeAddress(

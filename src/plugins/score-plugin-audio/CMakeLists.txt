@@ -61,6 +61,8 @@ if(OSSIA_PROTOCOL_AUDIO)
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioBus.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioDevice.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioDevice.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/BusDialog.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/BusDialog.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/PortGain.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/PortGain.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/RoutingMatrix.hpp"

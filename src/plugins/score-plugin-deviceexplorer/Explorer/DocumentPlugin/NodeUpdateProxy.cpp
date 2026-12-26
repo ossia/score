@@ -21,6 +21,7 @@
 
 #include <QDebug>
 
+#include <algorithm>
 #include <vector>
 
 namespace Explorer
@@ -130,6 +131,8 @@ void NodeUpdateProxy::addAddress(const Device::FullAddressSettings& full)
 void NodeUpdateProxy::rec_addNode(
     Device::NodePath parentPath, const Device::Node& n, int row)
 {
+  if(auto parent = parentPath.toNode(&devModel.rootNode()))
+    row = std::clamp(row, 0, int(parent->childCount()));
   addAddress(parentPath, n.template get<Device::AddressSettings>(), row);
 
   parentPath.push_back(row);

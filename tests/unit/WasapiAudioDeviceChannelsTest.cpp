@@ -21,7 +21,6 @@
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
-#include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Audio/WASAPIMiniAudioInterface.hpp>
 
@@ -35,7 +34,7 @@
 #include <ossia/network/base/node_functions.hpp>
 
 #include <QApplication>
-#include <QTableView>
+#include <QListView>
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -93,12 +92,12 @@ TEST_CASE(
     std::unique_ptr<Device::AddressDialog> dialog{
         proto->makeAddAddressDialog(*dev, doc->context(), nullptr)};
     REQUIRE(dialog);
-    const auto matrices = dialog->findChildren<QTableView*>();
-    REQUIRE(matrices.size() == 2);
-    auto* from_card = static_cast<Audio::RoutingMatrix*>(matrices[0]);
-    auto* to_card = static_cast<Audio::RoutingMatrix*>(matrices[1]);
-    CHECK(from_card->cardChannels() == 0); // "No device"
-    CHECK(to_card->cardChannels() == system_outputs);
+    auto in = dialog->findChild<QListView*>("inputs");
+    auto out = dialog->findChild<QListView*>("outputs");
+    REQUIRE(in);
+    REQUIRE(out);
+    CHECK(in->model()->rowCount() == 0); // "No device"
+    CHECK(out->model()->rowCount() == system_outputs);
 
     // The count saved for the other backends is left alone
     CHECK(set.getDefaultOut() == 0);

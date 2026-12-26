@@ -1,16 +1,5 @@
 #include "MixerStrips.hpp"
 
-#include <Device/Node/DeviceNode.hpp>
-#include <Device/Protocol/ProtocolFactoryInterface.hpp>
-#include <Device/Protocol/ProtocolList.hpp>
-#include <Device/Protocol/ProtocolSettingsWidget.hpp>
-
-#include <Explorer/Commands/Remove.hpp>
-#include <Explorer/Commands/Update/UpdateAddressSettings.hpp>
-#include <Explorer/DeviceList.hpp>
-#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
-#include <Explorer/Explorer/DeviceExplorerModel.hpp>
-
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -22,13 +11,11 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Audio/AudioBus.hpp>
-#include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
 #include <Audio/PortGain.hpp>
 #include <Execution/DocumentPlugin.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
-#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -38,16 +25,17 @@
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/dataflow/telemetry.hpp>
 #include <ossia/network/base/node.hpp>
+#include <ossia/network/dataspace/gain.hpp>
 
-#include <QActionGroup>
+#include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPushButton>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
@@ -63,17 +51,11 @@ namespace
 {
 constexpr double floor_db = -96.;
 
-Device::ProtocolFactory*
-protocolOf(const score::DocumentContext& ctx, const Device::DeviceInterface& dev)
-{
-  return ctx.app.interfaces<Device::ProtocolFactoryList>().get(dev.settings().protocol);
-}
-
 QString dbText(double gain)
 {
   if(gain <= 0.)
     return QStringLiteral("-inf dB");
-  return QString::number(20. * std::log10(gain), 'f', 1) + QStringLiteral(" dB");
+  return QString::number(ossia::detail::LinearGainToDecibels(gain), 'f', 1) + QStringLiteral(" dB");
 }
 
 // Every row keeps its place when empty, so that strips line up.
@@ -95,6 +77,14 @@ void setSkinHeight(QWidget* w, int h)
   score::onSkinChange(w, [w, h] { w->setFixedHeight(score::scaledPixels(h)); });
 }
 
+void drawFocus(QPainter& p, const QWidget& w)
+{
+  p.setRenderHint(QPainter::Antialiasing, false);
+  p.setPen(w.palette().color(QPalette::Highlight));
+  p.setBrush(Qt::NoBrush);
+  p.drawRect(w.rect().adjusted(0, 0, -1, -1));
+}
+
 class GainReadout final : public QLabel
 {
 public:
@@ -103,9 +93,29 @@ public:
       , m_fader{fader}
   {
     setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::TabFocus);
+    setAccessibleName(QObject::tr("Gain"));
   }
 
 protected:
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    if(e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)
+      m_fader.createPopup(mapToGlobal(rect().bottomLeft()));
+    else
+      QLabel::keyPressEvent(e);
+  }
+
+  void paintEvent(QPaintEvent* e) override
+  {
+    QLabel::paintEvent(e);
+    if(hasFocus())
+    {
+      QPainter p{this};
+      drawFocus(p, *this);
+    }
+  }
+
   void mousePressEvent(QMouseEvent* e) override
   {
     if(e->button() != Qt::LeftButton)
@@ -129,6 +139,8 @@ QToolButton* makeToggle(
   b->setCheckable(true);
   b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   setSkinHeight(b, toggle_h);
+  b->setFocusPolicy(Qt::TabFocus);
+  b->setAccessibleName(help.section(':', 0, 0));
   score::setHelp(b, help);
   return b;
 }
@@ -136,13 +148,12 @@ QToolButton* makeToggle(
 
 DragSlider::DragSlider(Qt::Orientation ort, QWidget* parent)
     : score::DoubleSlider{ort, parent}
-    , m_orientation{ort}
 {
 }
 
 double DragSlider::along(const QMouseEvent& e) const
 {
-  return m_orientation == Qt::Horizontal ? e.position().x() : -e.position().y();
+  return orientation() == Qt::Horizontal ? e.position().x() : -e.position().y();
 }
 
 void DragSlider::mousePressEvent(QMouseEvent* e)
@@ -415,7 +426,7 @@ Strip::Strip(const score::DocumentContext& ctx, QWidget* parent)
   m_badge->setAlignment(Qt::AlignCenter);
   m_badge->setFont(skin.SansFontSmall);
   keepPlace(m_badge);
-  score::setHelp(m_badge, tr("Channels the signal carries."));
+  score::setHelp(m_badge, tr("Channels, and the CPU its processes take when the benchmark is on."));
   m_layout->addWidget(m_badge);
 
   // The meter spans the travel of the fader's cap, so that both have the
@@ -479,6 +490,7 @@ void Strip::updateMetrics()
 void Strip::setTitle(const QString& t)
 {
   m_titleText = t;
+  m_title->setAccessibleName(t);
   elideTitle();
 }
 
@@ -486,7 +498,7 @@ void Strip::elideTitle()
 {
   // The colour bar and the margins take 8 pixels.
   m_title->setText(m_title->fontMetrics().elidedText(
-      m_titleText, Qt::ElideRight, std::max(0, m_title->width() - 8)));
+      m_titleText, Qt::ElideMiddle, std::max(0, m_title->width() - 8)));
 }
 
 void Strip::resizeEvent(QResizeEvent* e)
@@ -531,6 +543,8 @@ void StripTitle::paintEvent(QPaintEvent*)
     p.fillRect(QRect{0, 0, 4, height()}, m_color);
   p.setPen(pal.color(QPalette::WindowText));
   p.drawText(rect().adjusted(4, 0, -4, 0), Qt::AlignCenter, text());
+  if(hasFocus())
+    drawFocus(p, *this);
 }
 
 ColorToggle::ColorToggle(const QColor& on, QWidget* parent)
@@ -552,6 +566,8 @@ void ColorToggle::paintEvent(QPaintEvent*)
   p.drawRoundedRect(r, 2, 2);
   p.setPen(on ? QColor{Qt::black} : pal.color(QPalette::ButtonText));
   p.drawText(rect(), Qt::AlignCenter, text());
+  if(hasFocus())
+    drawFocus(p, *this);
 }
 
 Strip::~Strip()
@@ -614,7 +630,7 @@ void Strip::setMeter(
   m_meter->setVisible(bool(m_subscribe));
   // A single channel needs no count.
   m_badge->setVisible(m_subscribe && m_channels.size() != 1);
-  m_badge->setText(tr("off"));
+  m_badge->clear();
   if(isVisible())
     this->subscribe();
 }
@@ -628,7 +644,7 @@ void Strip::updateMeter(const Execution::Telemetry& t)
   if(!levels)
   {
     m_meter->setInactive();
-    m_badge->setText(tr("off"));
+    m_badge->clear();
     return;
   }
 
@@ -652,7 +668,10 @@ void Strip::updateMeter(const Execution::Telemetry& t)
 
   m_meter->setLevels(m_levels);
   const int shown = int(m_levels.size());
-  m_badge->setText(shown == 0 ? tr("silent") : tr("%n ch", nullptr, shown));
+  auto text = shown == 0 ? QString{} : tr("%n ch", nullptr, shown);
+  if(const auto load = loadText(t); !load.isEmpty())
+    text += (text.isEmpty() ? QString{} : QStringLiteral(" · ")) + load;
+  m_badge->setText(text);
 }
 
 void Strip::setGainReadout(double gain)
@@ -682,25 +701,14 @@ void Strip::paintEvent(QPaintEvent*)
 void Strip::contextMenuEvent(QContextMenuEvent* e)
 {
   QMenu menu;
-  auto widths = menu.addMenu(tr("Width"));
-  auto group = new QActionGroup{&menu};
-  for(auto [w, name] :
-      {std::pair{StripWidth::Narrow, tr("Narrow")},
-       std::pair{StripWidth::Normal, tr("Normal")},
-       std::pair{StripWidth::Wide, tr("Wide")}})
-  {
-    auto act = widths->addAction(name);
-    act->setCheckable(true);
-    act->setChecked(m_width == w);
-    group->addAction(act);
-    connect(act, &QAction::triggered, this, [this, w = w] { setStripWidth(w); });
-  }
+  fillContextMenu(menu);
   if(m_meter->isVisible())
   {
-    auto clear = menu.addAction(tr("Clear clip marks"));
+    auto clear = menu.addAction(tr("Reset clipping"));
     connect(clear, &QAction::triggered, m_meter, &score::LevelMeter::resetClips);
   }
-  fillContextMenu(menu);
+  if(fillPanelMenu)
+    fillPanelMenu(menu);
   menu.exec(e->globalPos());
 }
 
@@ -721,12 +729,11 @@ BusStrip::BusStrip(
   auto buttons = static_cast<QHBoxLayout*>(m_buttons->layout());
   m_mute = makeToggle("M", tr("Mute"), QColor{230, 120, 50}, m_buttons);
   m_solo = makeToggle(
-      "S", tr("Solo: silence the groups that neither contain this one nor are in it"),
+      "S", tr("Solo: mute the other groups"),
       QColor{226, 196, 64}, m_buttons);
   m_propagate = makeToggle(
       "P",
-      tr("Propagate: send the sound to the parent interval rather than to the "
-         "output address"),
+      tr("Propagate: send to the parent interval instead of the output address"),
       QColor{90, 160, 220}, m_buttons);
   buttons->addWidget(m_mute);
   buttons->addWidget(m_solo);
@@ -844,15 +851,14 @@ void BusStrip::syncTitle()
   f.setItalic(m_model.soloMuted());
   m_title->setFont(f);
   m_title->setToolTip(
-      m_model.soloMuted() ? tr("%1\nSilenced: another group is soloed").arg(name)
+      m_model.soloMuted() ? tr("%1\nMuted: another group is soloed").arg(name)
                           : name);
 }
 
-void BusStrip::updateMeter(const Execution::Telemetry& t)
+QString BusStrip::loadText(const Execution::Telemetry& t)
 {
-  Strip::updateMeter(t);
   if(!t.benchEnabled())
-    return;
+    return {};
 
   // Every process under the bus, looked up again now and then rather than at
   // each update: a whole score may be under it.
@@ -870,14 +876,7 @@ void BusStrip::updateMeter(const Execution::Telemetry& t)
       if(const double l = t.cpuLoad(*proc); l >= 0.)
         load = std::max(load, 0.) + l;
 
-  if(load >= 0.)
-  {
-    m_badge->setText(
-        m_badge->text() + QStringLiteral(" · ") + QString::number(100. * load, 'f', 1)
-        + QStringLiteral("%"));
-    m_badge->setToolTip(tr("Channels the group carries, and the share of the real time "
-                           "its processes take to run."));
-  }
+  return load >= 0. ? QString::number(100. * load, 'f', 1) + '%' : QString{};
 }
 
 namespace
@@ -888,34 +887,28 @@ class ChannelGains final : public QWidget
 public:
   ChannelGains(
       const Process::AudioOutlet& outlet, int channels,
-      const score::DocumentContext& ctx)
-      : QWidget{nullptr, Qt::Popup}
+      const score::DocumentContext& ctx, QWidget* parent)
+      // Not a popup: it would close as soon as a value is typed.
+      : QWidget{parent, Qt::Tool}
       , m_outlet{outlet}
       , m_context{ctx}
   {
     setAttribute(Qt::WA_DeleteOnClose);
+    setWindowTitle(tr("Channel gains"));
     // Its bus may be removed while it is open, e.g. by a remote control.
     connect(&outlet, &QObject::destroyed, this, &QObject::deleteLater);
-    setAutoFillBackground(true);
-    auto pal = palette();
-    pal.setColor(QPalette::Window, score::Skin::instance().Background2.color());
-    setPalette(pal);
     auto lay = new QHBoxLayout{this};
     lay->setContentsMargins(4, 4, 4, 4);
     lay->setSpacing(2);
 
-    const auto& pan = outlet.pan();
     for(int c = 0; c < channels; c++)
     {
       auto col = new QVBoxLayout;
       auto fader = new GainFader{this};
       fader->setFixedHeight(score::scaledPixels(120));
-      {
-        QSignalBlocker b{fader};
-        fader->setValue(
-            GainFader::gainToPosition(c < int(pan.size()) ? pan[c] : 1.));
-      }
+      m_faders.push_back(fader);
       connect(fader, &GainFader::valueChanged, this, [this, c](double p) {
+        m_editing = true;
         auto w = m_outlet.pan();
         while(int(w.size()) <= c)
           w.push_back(1.);
@@ -923,6 +916,7 @@ public:
         m_context.dispatcher.submit<Process::SetPan>(m_outlet, w);
       });
       connect(fader, &GainFader::sliderReleased, this, [this] {
+        m_editing = false;
         m_context.dispatcher.commit();
       });
       auto label = new QLabel{QString::number(c + 1), this};
@@ -932,11 +926,41 @@ public:
       col->addWidget(label);
       lay->addLayout(col);
     }
+    connect(&outlet, &Process::AudioOutlet::panChanged, this, [this] { sync(); });
+    sync();
   }
 
 private:
+  void closeEvent(QCloseEvent* e) override
+  {
+    // A fader that is still held will not say it is released.
+    if(std::exchange(m_editing, false))
+      m_context.dispatcher.commit();
+    QWidget::closeEvent(e);
+  }
+
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    if(e->key() == Qt::Key_Escape)
+      close();
+    else
+      QWidget::keyPressEvent(e);
+  }
+
+  void sync()
+  {
+    const auto pan = m_outlet.pan();
+    for(std::size_t c = 0; c < m_faders.size(); c++)
+    {
+      QSignalBlocker b{m_faders[c]};
+      m_faders[c]->setValue(GainFader::gainToPosition(c < pan.size() ? pan[c] : 1.));
+    }
+  }
+
+  std::vector<GainFader*> m_faders;
   const Process::AudioOutlet& m_outlet;
   const score::DocumentContext& m_context;
+  bool m_editing{};
 };
 }
 
@@ -948,9 +972,9 @@ void BusStrip::fillContextMenu(QMenu& menu)
     const int channels = std::max(
         {m_meter->channelCount(), int(out.pan().size()),
          out.upmixMode() != 0 ? int(out.upmixChannels()) : 0, 2});
-    auto popup = new ChannelGains{*m_model.outlet, channels, m_context};
-    popup->move(mapToGlobal(rect().topRight()));
-    popup->show();
+    auto w = new ChannelGains{*m_model.outlet, channels, m_context, window()};
+    w->move(mapToGlobal(rect().topRight()));
+    w->show();
   });
 
   // How a narrower signal is widened before the gain and pan.
@@ -967,8 +991,8 @@ void BusStrip::fillContextMenu(QMenu& menu)
     connect(off, &QAction::triggered, this, [set_upmix] { set_upmix(0, 0); });
   }
   for(auto [mode, title] :
-      {std::pair{1, tr("Repeat the channels up to")},
-       std::pair{2, tr("Add silent channels up to")}})
+      {std::pair{1, tr("Repeat channels")},
+       std::pair{2, tr("Pad with silence")}})
   {
     auto sub = upmix->addMenu(title);
     for(int n : {2, 4, 6, 8, 16, 32, 64})
@@ -982,7 +1006,7 @@ void BusStrip::fillContextMenu(QMenu& menu)
     }
   }
 
-  auto remove = menu.addAction(tr("Remove from the groups"));
+  auto remove = menu.addAction(tr("Remove group"));
   connect(remove, &QAction::triggered, this, [this] {
     auto& doc = m_context.model<Scenario::ScenarioDocumentModel>();
     CommandDispatcher<>{m_context.commandStack}.submit<Scenario::Command::SetBus>(
@@ -996,26 +1020,19 @@ PortStrip::PortStrip(
     : Strip{ctx, parent}
     , m_param{&param}
 {
-  const auto address = QString::fromStdString(param.get_node().osc_address());
-  setTitle(address);
-  if(param.get_node().osc_address() == Audio::cueBus)
-    score::setHelp(
-        m_title, tr("audio:%1").arg(address),
-        tr("audio:%1. The metronome and the count-in click on this bus while the "
-           "score plays. Route it to the channels of your headphones to keep the "
-           "clicks out of the main outputs. Double-click to show it in the device "
-           "explorer.")
-            .arg(address));
-  else
-    score::setHelp(
-        m_title, tr("audio:%1").arg(address),
-        tr("audio:%1. Double-click to show it in the device explorer.").arg(address));
+  const auto address = Audio::portAddress(param);
+  setTitle(address.path.join('/'));
+  const bool cue = Audio::isCue(address);
+  score::setHelp(
+      m_title, address.toString(),
+      cue ? tr("%1\nThe metronome and the count-in play here. Double-click to show it in "
+               "the device explorer.")
+                .arg(address.toString())
+          : tr("%1\nDouble-click to show it in the device explorer.")
+                .arg(address.toString()));
   m_title->doubleClicked = [this] {
-    if(!m_param)
-      return;
-    if(auto addr = State::Address::fromString(
-           "audio:" + QString::fromStdString(m_param->get_node().osc_address())))
-      Audio::revealPort(m_context, *addr);
+    if(m_param)
+      Audio::revealPort(m_context, Audio::portAddress(*m_param));
   };
   // No controls: the meter and the fader take their room.
   m_controls->hide();
@@ -1045,32 +1062,23 @@ PortStrip::PortStrip(
     }
   }
 
+  // Only the user moves the fader: poll() sets it with signals blocked. The
+  // gesture lasts until released, even before the first move.
   connect(m_fader, &GainFader::valueChanged, this, [this](double p) {
-    // Only the user moves the fader: poll() sets it with signals blocked. The
-    // gesture lasts until released, even before the first move.
-    m_dragging = true;
     const double g = GainFader::positionToGain(p);
     if(m_param)
-      m_param->push_value(float(g));
+      m_gesture.change(*m_param, g);
     setGainReadout(g);
+    m_shownGain = g;
   });
-
-  connect(m_fader, &GainFader::sliderMoved, this, [this] { m_dragging = true; });
-  // The gain changes live while dragging; the change is recorded, undoable and
-  // saved, once released.
+  connect(m_fader, &GainFader::sliderMoved, this, [this] {
+    if(m_param)
+      m_gesture.begin(*m_param);
+  });
   connect(m_fader, &GainFader::sliderReleased, this, [this] {
-    m_dragging = false;
-    if(!m_param)
-      return;
-    const double after = m_param->gain();
-    const double before = m_committedGain;
-    m_committedGain = after;
-    auto address = State::Address::fromString(
-        "audio:" + QString::fromStdString(m_param->get_node().osc_address()));
-    if(address)
-      Audio::commitPortGain(m_context, *address, before, after);
+    if(m_param)
+      m_gesture.end(m_context, *m_param);
   });
-  m_committedGain = param.gain();
 
   param.get_node().about_to_be_deleted.connect<&PortStrip::onNodeRemoved>(*this);
   poll();
@@ -1089,14 +1097,13 @@ double PortStrip::meterGain(int channel) const noexcept
 
 void PortStrip::poll()
 {
-  if(!m_param || m_dragging)
+  if(!m_param || m_gesture.active())
     return;
   // Called often: the widgets only change, and repaint, when the value does.
   const double g = m_param->gain();
   if(g == m_shownGain)
     return;
   m_shownGain = g;
-  m_committedGain = g;
   QSignalBlocker b{m_fader};
   m_fader->setValue(GainFader::gainToPosition(g));
   setGainReadout(g);
@@ -1110,63 +1117,21 @@ void PortStrip::onNodeRemoved(const ossia::net::node_base&)
 
 void PortStrip::fillContextMenu(QMenu& menu)
 {
-  // Only the buses can be edited: the channels of the card come with it.
+  // The channels of the card come with it.
   if(!m_param || !dynamic_cast<ossia::virtual_audio_parameter*>(m_param))
     return;
 
-  auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
-  auto dev = plug.list().audioDevice();
-  if(!dev)
-    return;
-  auto address = State::Address::fromString(
-      "audio:" + QString::fromStdString(m_param->get_node().osc_address()));
-  if(!address)
-    return;
-
-  auto edit = menu.addAction(tr("Edit the bus..."));
-  connect(edit, &QAction::triggered, this, [this, dev, addr = *address] {
-    // The strips are rebuilt when the ports change, which may happen while the
-    // dialog is open: past this point, nothing of this strip is used.
-    auto& ctx = m_context;
-    QWidget* window = this->window();
-    auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
-    auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr);
-    auto proto = protocolOf(ctx, *dev);
-    if(!node || !node->is<Device::AddressSettings>() || !proto)
-      return;
-    std::unique_ptr<Device::AddressDialog> dial{proto->makeEditAddressDialog(
-        node->get<Device::AddressSettings>(), *dev, ctx, window)};
-    if(!dial || dial->exec() != QDialog::Accepted)
-      return;
-    // The node may be gone with the dialog open.
-    node = Device::try_getNodeFromAddress(plug.rootNode(), addr);
-    if(!node || !node->parent())
-      return;
-    const auto stgs = dial->getSettings();
-    if(!plug.explorer().checkAddressEditable(
-           *node->parent(), node->get<Device::AddressSettings>(), stgs))
-      return;
-    CommandDispatcher<>{ctx.commandStack}.submit<Explorer::Command::UpdateAddressSettings>(
-        plug, Device::NodePath{*node}, stgs);
+  auto address = Audio::portAddress(*m_param);
+  auto routing = menu.addAction(tr("Routing..."));
+  connect(routing, &QAction::triggered, this, [this, address] {
+    Audio::showAudioRouting(m_context, address);
   });
 
-  auto routing = menu.addAction(tr("Audio routing..."));
-  connect(routing, &QAction::triggered, this, [&ctx = m_context] {
-    Audio::showAudioRouting(ctx);
-  });
-
-  auto remove = menu.addAction(tr("Remove the bus"));
+  auto remove = menu.addAction(tr("Remove"));
   // The device creates the cue bus again when it reconnects.
-  if(m_param->get_node().osc_address() == Audio::cueBus)
-  {
-    remove->setEnabled(false);
-    return;
-  }
-  connect(remove, &QAction::triggered, this, [this, addr = *address] {
-    auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
-    if(auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr))
-      CommandDispatcher<>{m_context.commandStack}.submit(
-          new Explorer::Command::Remove{plug, Device::NodePath{*node}});
+  remove->setEnabled(m_param->get_node().osc_address() != Audio::cueBus);
+  connect(remove, &QAction::triggered, this, [this, address] {
+    Audio::removeBus(m_context, address);
   });
 }
 }

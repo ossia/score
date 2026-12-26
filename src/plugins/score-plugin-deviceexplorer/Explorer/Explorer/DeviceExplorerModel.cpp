@@ -309,6 +309,9 @@ QString DeviceExplorerModel::deviceValidationError(
      != DeviceDocumentPlugin::isLocalProtocol(n.protocol))
     return tr("The name “%1” is reserved for the local device.")
         .arg(DeviceDocumentPlugin::localName());
+  if(const auto* audio = m_devicePlugin.list().audioDevice();
+     audio && n.name == audio->name() && n.protocol != audio->settings().protocol)
+    return tr("The name “%1” is reserved for the audio device.").arg(n.name);
 
   auto& context = m_devicePlugin.context().app;
   auto* protocol = context.interfaces<Device::ProtocolFactoryList>().get(n.protocol);
@@ -369,6 +372,15 @@ bool DeviceExplorerModel::checkAddressEditable(
 
   if(after.name.isEmpty())
     return false;
+
+  if(after.name != before.name)
+  {
+    auto addr = Device::address(parent).address;
+    addr.path.push_back(before.name);
+    if(auto dev = m_devicePlugin.list().findDevice(addr.device);
+       dev && !dev->canRenameNode(addr))
+      return false;
+  }
 
   auto it = std::find_if(parent.begin(), parent.end(), [&](const Device::Node& n) {
     return n.get<Device::AddressSettings>().name == after.name;
@@ -621,8 +633,8 @@ bool DeviceExplorerModel::setData(
       if(settings != n.get<Device::AddressSettings>())
       {
         // We changed
-        m_cmdQ.redoAndPush(new Explorer::Command::UpdateAddressSettings{
-            this->deviceModel(), Device::NodePath{n}, settings});
+        m_cmdQ.redoAndPush(
+            Explorer::Command::updateAddress(this->deviceModel(), n, settings));
         return true;
       }
     }

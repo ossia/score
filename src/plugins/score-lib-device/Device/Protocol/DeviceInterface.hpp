@@ -120,6 +120,8 @@ public:
   const QString& name() const noexcept;
 
   virtual void addNode(const Device::Node& n);
+  //! Adds the children of a node.
+  virtual void addNodes(const Device::Node& parent);
 
   DeviceCapas capabilities() const noexcept;
   virtual DeviceResources usedResources() const noexcept;
@@ -155,7 +157,7 @@ public:
   void setListening(const State::Address&, bool, bool reportCurrentValue = true);
   void addToListening(const std::vector<State::Address>&);
   //! The addresses actually being listened to right now.
-  std::vector<State::Address> listening() const;
+  virtual std::vector<State::Address> listening() const;
   //! The addresses listening was requested for, whether or not they exist yet.
   std::vector<State::Address> listeningRequests() const;
   //! Re-installs the value callbacks for every requested address that exists.
@@ -165,8 +167,12 @@ public:
   virtual void updateAddress(
       const State::Address& currentAddr, const Device::FullAddressSettings& newAddr);
   virtual void removeNode(const State::Address&);
+  //! Whether the user can remove that node; some may belong to the device.
+  virtual bool canRemoveNode(const State::Address&) const;
+  //! False for the nodes that the device needs under the name they have.
+  virtual bool canRenameNode(const State::Address&) const;
 
-  void sendMessage(const State::Address& addr, const ossia::value& v);
+  virtual void sendMessage(const State::Address& addr, const ossia::value& v);
 
   // Make a node from an inside path, if it has been added for instance.
   Device::Node getNode(const State::Address&) const;
@@ -182,6 +188,8 @@ public:
 
   virtual QMimeData* mimeData() const;
   virtual void setupContextMenu(QMenu&) const;
+  //! What the explorer calls adding a node to the device.
+  virtual QString addNodeText() const;
 
   void nodeCreated(const ossia::net::node_base&);
   void nodeRemoving(const ossia::net::node_base&);
@@ -246,6 +254,9 @@ public:
 
   // In case the whole namespace changed?
   void namespaceUpdated() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, namespaceUpdated)
+  //! Addresses were added, renamed or removed by the document, whose tree has
+  //! them already: only for what lists the addresses of the device.
+  void addressesChanged() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, addressesChanged)
 
   // In case the device changed
   void deviceChanged(ossia::net::device_base* old_dev, ossia::net::device_base* new_dev)
@@ -300,12 +311,15 @@ protected:
   // Refresh without handling callbacks
   Device::Node simple_refresh();
 
-private:
-  bool listen_impl(const State::Address& addr, bool b, bool report = true);
+  //! Starts or stops reporting the value of an address through valueUpdated.
+  virtual bool listen_impl(const State::Address& addr, bool b, bool report = true);
   void valueUpdated(const State::Address& addr, const ossia::value& v)
   {
     m_valueListeners(addr, v);
   }
+
+private:
+  void renameListeningRequests(const State::Address& parent, const QString& newName);
 
   using ValueListeners = ListenerList<const State::Address&, const ossia::value&>;
   ValueListeners m_valueListeners;
@@ -340,6 +354,10 @@ getNodeFromPath(const QStringList& path, ossia::net::device_base& dev);
 
 SCORE_LIB_DEVICE_EXPORT ossia::net::node_base*
 createNodeFromPath(const QStringList& path, ossia::net::device_base& dev);
+
+//! Whether child is at or under parent, in the same device.
+SCORE_LIB_DEVICE_EXPORT bool
+is_parent(const State::Address& parent, const State::Address& child);
 
 //! Whether a parameter of that kind carries a value the explorer can show and edit.
 inline bool hasEditableValue(ossia::parameter_type t) noexcept
