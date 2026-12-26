@@ -39,6 +39,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
 #include <core/document/Document.hpp>
+#include <core/document/DocumentBackups.hpp>
 
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
@@ -1193,6 +1194,35 @@ TEST_CASE(
     closeWhileHeld(ctx, 4000, deferred);
     CHECK(deferred);
     CHECK(ctx.docManager.documents().empty());
+  });
+}
+
+TEST_CASE(
+    "A document whose close waits for the audio thread is not restored after a "
+    "restart",
+    "[recording][values][close][execution][restore]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    // As above: another document keeps the engine running
+    auto* other = score::test::new_document(ctx);
+    REQUIRE(other);
+    // The backups a restart would offer to restore
+    const auto backups = [] { return score::DocumentBackups::restorableDocuments().size(); };
+    const auto before = backups();
+    REQUIRE(before >= 1);
+
+    bool deferred{};
+    bool checkedMeanwhile{};
+    closeWhileHeld(ctx, 60'000, deferred, [&](score::Document&) {
+      checkedMeanwhile = true;
+      // Closed: score quitting now would leave nothing of it to restore, and
+      // the other document is kept
+      CHECK(backups() == before);
+    });
+    CHECK(checkedMeanwhile);
+    CHECK(deferred);
+    CHECK(backups() == before);
+    ctx.docManager.forceCloseDocument(ctx, *other);
   });
 }
 

@@ -81,6 +81,8 @@ public:
   DocumentView* view() const noexcept { return m_view; }
 
   DocumentBackupManager* backupManager() const noexcept { return m_backupMgr; }
+  //! Closed, but deleted later: it has nothing to restore after a crash.
+  void discardBackups();
 
   void saveDocumentModelAsJson(JSONObject::Serializer& writer);
   QByteArray saveDocumentModelAsByteArray();
