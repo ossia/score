@@ -11,9 +11,13 @@
 
 #include <nano_observer.hpp>
 class QMimeData;
-namespace Midi
+namespace Scenario
 {
 class BarGrid;
+}
+namespace Midi
+{
+using BarGrid = Scenario::BarGrid;
 class NoteView;
 class View;
 class Note;
@@ -29,6 +33,7 @@ public:
   ~Presenter() override;
 
   void setWidth(qreal width, qreal defaultWidth) override;
+  bool goesOnAfterEnd() const noexcept override { return true; }
   void setHeight(qreal height) override;
 
   void putToFront() override;

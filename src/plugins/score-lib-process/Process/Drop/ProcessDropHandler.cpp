@@ -64,7 +64,7 @@ void ProcessDropHandler::getFileDrops(
   // Check for handling through paths
   auto old_sz = drops.size();
   dropPath(drops, path, ctx);
-  if(drops.size() != old_sz)
+  if(drops.size() != old_sz || onlyDropsPaths())
     return;
 
   // Fall back to manual handling
@@ -93,6 +93,11 @@ std::vector<ProcessDropHandler::ConcreteKey>
 ProcessDropHandler::supersedes() const noexcept
 {
   return {};
+}
+
+bool ProcessDropHandler::onlyDropsPaths() const noexcept
+{
+  return false;
 }
 
 UuidKey<Process::ProcessModel> ProcessDropHandler::processKey() const noexcept
@@ -128,6 +133,12 @@ bool byKey(const ProcessDropHandler* lhs, const ProcessDropHandler* rhs) noexcep
 }
 }
 
+bool ProcessDropHandlerList::supportsFileExtension(const QString& suffix) const
+{
+  initCaches();
+  return m_perFileExtension.find(suffix.toLower().toStdString())
+         != m_perFileExtension.end();
+}
 
 std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
     const QMimeData& originalMime, const score::DocumentContext& ctx,
@@ -335,6 +346,9 @@ std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
     }
   }
 
+  if(cancelled && res.empty())
+    *cancelled = ossia::any_of(
+        tried, [](const Tried& t) { return t.handler->onlyDropsPaths(); });
   return res;
 }
 

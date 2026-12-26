@@ -48,10 +48,10 @@ void LayerView::dropEvent(QGraphicsSceneDragDropEvent* event)
     Process::LayerView::dropEvent(event);
 }
 
-QPixmap LayerView::pixmap() noexcept
+QPixmap LayerView::pixmap(const QRectF& area) noexcept
 {
   if(m_curveView)
-    return m_curveView->pixmap();
+    return m_curveView->pixmap(area);
   else
     return QPixmap();
 }

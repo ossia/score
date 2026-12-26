@@ -50,6 +50,7 @@ public:
   QPointF fromScenarioPoint(const Scenario::Point& pt) const noexcept;
 
   void setWidth(qreal width, qreal defaultWidth) override;
+  bool goesOnAfterEnd() const noexcept override { return true; }
   void setHeight(qreal height) override;
   void putToFront() override;
   void putBehind() override;

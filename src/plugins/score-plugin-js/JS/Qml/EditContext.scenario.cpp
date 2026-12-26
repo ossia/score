@@ -5,6 +5,7 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Event/SetCondition.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementComments.hpp>
@@ -567,9 +568,7 @@ EditJsContext::createBox(QObject* obj, QString startTime, QString duration, doub
   auto t0 = parseDuration("createBox", startTime);
   auto tdur = parseDuration("createBox", duration);
 
-  auto [m, _] = macro(*doc);
-  auto& itv = m->createBox(*scenar, t0, t0 + tdur, y);
-  return &itv;
+  return createBoxAt(*doc, *scenar, t0, tdur, y);
 }
 
 QObject* EditJsContext::createBox(
@@ -582,11 +581,18 @@ QObject* EditJsContext::createBox(
   if(!scenar)
     return nullptr;
 
-  auto t0 = TimeVal(startTimeFlicks);
-  auto tdur = TimeVal(durationFlicks);
+  return createBoxAt(*doc, *scenar, TimeVal(startTimeFlicks), TimeVal(durationFlicks), y);
+}
 
-  auto [m, _] = macro(*doc);
-  auto& itv = m->createBox(*scenar, t0, t0 + tdur, y);
+QObject* EditJsContext::createBoxAt(
+    const score::DocumentContext& doc, const Scenario::ProcessModel& scenar, TimeVal start,
+    TimeVal duration, double y)
+{
+  // As a box drawn from a double-click in the scenario: its time sync is a
+  // start point with a trigger, in the same undo step.
+  auto [m, _] = macro(doc);
+  auto& itv = m->createBox(scenar, start, start + duration, y);
+  Scenario::addStartOnPlayTrigger(*m, Scenario::startTimeSync(itv, scenar));
   return &itv;
 }
 

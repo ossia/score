@@ -89,7 +89,7 @@ public:
 
   void setFullView() const;
 
-  void setWidth(qreal width, qreal defaultWidth) const;
+  void setWidth(qreal width, qreal defaultWidth);
   void setHeight(qreal height) const;
 
   void putToFront() const;
@@ -126,12 +126,14 @@ public:
   void updateContainerHeights(qreal h) const;
 
   void updateStartOffset(double x) const;
+  void updateLayerWidth(const Layer& layer) const;
 
   void update() const;
 
   void setZValue(qreal z) const;
 
-  QPixmap pixmap() const noexcept;
+  //! What is seen of the process in its slot; of a long slot, in the window
+  SCORE_PLUGIN_SCENARIO_TEST_EXPORT QPixmap pixmap() const noexcept;
 
   const Process::ProcessModel& model() const noexcept { return *m_model; }
 
@@ -144,6 +146,8 @@ private:
 
   std::vector<Layer> m_layers;
   qreal m_slotY{};
+  qreal m_width{};
+  qreal m_defaultWidth{};
 };
 
 }

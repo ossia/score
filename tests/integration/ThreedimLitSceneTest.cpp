@@ -49,12 +49,9 @@
 // =============================================================================
 // THE SCENE, AND WHY IT IS BUILT THE WAY IT IS
 // =============================================================================
-// Processes go on Score.rootInterval(). A FLOATING BOX NEVER EXECUTES: it is
-// `ossia::scenario::get_roots()` (3rdparty/libossia/src/ossia/editor/scenario/
-// detail/scenario_execution.cpp:25-39) collecting only syncs with is_start(),
-// and only the scenario's own initial sync is ever marked one
-// (Scenario/Process/ScenarioModel.cpp:64) — so a Score.createBox box is
-// unreachable and is never ticked. This is written up at
+// Processes go on Score.rootInterval(). A Score.createBox box waits for its
+// trigger: its start sync is a start point with a trigger, as a double-clicked
+// one, and is not ticked before it is triggered. This is written up at
 // GfxNestedIntervalTest.cpp:12-34.
 // The alternative that does execute is Score.startState(scen) +
 // Score.createIntervalAfter(...); this case needs no time structure at all, so

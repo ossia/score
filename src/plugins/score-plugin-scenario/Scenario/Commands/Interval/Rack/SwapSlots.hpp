@@ -34,7 +34,7 @@ private:
   int m_first{}, m_second{};
 };
 
-class SlotCommand : public score::Command
+class SCORE_PLUGIN_SCENARIO_EXPORT SlotCommand : public score::Command
 {
 public:
   SlotCommand() = default;
@@ -51,7 +51,7 @@ protected:
   Scenario::Rack m_new{};
 };
 
-class MoveLayerInNewSlot final : public SlotCommand
+class SCORE_PLUGIN_SCENARIO_EXPORT MoveLayerInNewSlot final : public SlotCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), MoveLayerInNewSlot, "Move layer in new slot")
 public:

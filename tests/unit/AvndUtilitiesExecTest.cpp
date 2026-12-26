@@ -4,6 +4,7 @@
 // execution queue). The unit tests of Utilities_Test.cpp call the objects
 // directly and miss what the binding does around them.
 
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ExecutionSetup.hpp>
 
@@ -24,6 +25,7 @@
 #include <ossia/detail/thread.hpp>
 
 #include <QApplication>
+#include <QFile>
 
 #include <Avnd/Factories.hpp>
 #include <Crousti/Executor.hpp>
@@ -39,6 +41,9 @@
 #include <examples/Advanced/Utilities/Trigger.hpp>
 #include <examples/Advanced/Synth/Wavecycle.hpp>
 #include <AvndProcesses/Queue.hpp>
+#include <AvndProcesses/Table.hpp>
+#include <AvndProcesses/Table1D.hpp>
+#include <AvndProcesses/Table2D.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Execution.hpp>
@@ -46,10 +51,20 @@
 
 #include <ossia/network/value/format_value.hpp>
 
+#include "AllocCounter.hpp"
+
 template <>
 struct Catch::StringMaker<ossia::value>
 {
   static std::string convert(const ossia::value& v) { return fmt::format("{}", v); }
+};
+template <>
+struct Catch::StringMaker<std::optional<ossia::value>>
+{
+  static std::string convert(const std::optional<ossia::value>& v)
+  {
+    return v ? fmt::format("{}", *v) : "nothing";
+  }
 };
 
 namespace
@@ -118,6 +133,19 @@ struct exec
   //! Runs one tick; returns the last value of outlet `o`, if any (none for -1).
   std::optional<ossia::value> tick(int o = 0, int frames = 64)
   {
+    auto all = tick_all(frames);
+    if(o < 0)
+      return std::nullopt;
+    REQUIRE(std::size_t(o) < all.size());
+    return all[o];
+  }
+
+  //! Heap allocations made by the object and its binding in the last tick.
+  int run_allocations{};
+
+  //! Runs one tick; returns the last value of each value outlet, if any.
+  std::vector<std::optional<ossia::value>> tick_all(int frames = 64)
+  {
     // Dates are in flicks: a tick of 0 samples does not run the object
     const double rate = plug.context().execState->sampleRate;
     const auto to_flicks = [&](int64_t samples) {
@@ -131,24 +159,28 @@ struct exec
     date += frames;
 
     ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
-    node.run(tk, ossia::exec_state_facade{plug.context().execState.get()});
+    {
+      alloc_counter::scope allocs;
+      node.run(tk, ossia::exec_state_facade{plug.context().execState.get()});
+      run_allocations = allocs.allocations();
+    }
     ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
 
     for(auto* in : node.root_inputs())
       if(auto* vi = in->template target<ossia::value_port>())
         vi->clear();
 
-    std::optional<ossia::value> res;
-    if(o >= 0)
-    {
-      auto* out = node.root_outputs()[o]->template target<ossia::value_port>();
-      REQUIRE(out);
-      if(!out->get_data().empty())
-        res = out->get_data().back().value;
-    }
+    std::vector<std::optional<ossia::value>> res;
     for(auto* outlet : node.root_outputs())
+    {
+      auto& r = res.emplace_back();
       if(auto* vo = outlet->template target<ossia::value_port>())
+      {
+        if(!vo->get_data().empty())
+          r = vo->get_data().back().value;
         vo->clear();
+      }
+    }
     return res;
   }
 };
@@ -711,5 +743,334 @@ TEST_CASE("Trigger through the binding: the state follows the zone", "[avnd][tri
     CHECK(e.tick(2) == ossia::value{false});
     e.port(0, 0.3f);
     CHECK(e.tick(2) == ossia::value{true});
+  });
+}
+
+namespace
+{
+const QString table1d_uuid = QStringLiteral("a7b3c1d2-4e5f-6789-abcd-ef0123456781");
+const QString table2d_uuid = QStringLiteral("b8c4d2e3-5f60-7890-bcde-f01234567892");
+const QString table_nd_uuid = QStringLiteral("98418d3a-58c3-4d1f-b716-83c0988174c3");
+
+ossia::value list_of(std::initializer_list<ossia::value> v)
+{
+  return ossia::value{std::vector<ossia::value>(v)};
+}
+
+bool nothing_sent(const std::vector<std::optional<ossia::value>>& outs)
+{
+  return std::ranges::none_of(outs, [](const auto& o) { return o.has_value(); });
+}
+
+//! The process stops and starts again, as in a loop.
+template <typename E>
+void restart(E& e)
+{
+  e.comp->OSSIAProcess().stop();
+  e.comp->OSSIAProcess().start();
+}
+
+enum Table1DOutlet
+{
+  Output,
+  Front,
+  Back,
+  Size,
+  All
+};
+}
+
+TEST_CASE("Table (1D) through the binding: sends its content when it changes", "[avnd][table][execution]")
+{
+  with<avnd_tools::Table1D>(table1d_uuid, [](auto& e) {
+    REQUIRE(
+        inlet_names(e)
+        == "Read | Set | Prepend | Append | Insert | Erase | Pop front | Pop back | "
+           "Resize | Fill | Clear | Lock | Dump");
+
+    // The first tick sends the state the table starts with
+    auto outs = e.tick_all();
+    CHECK(outs[Size] == ossia::value{0});
+    CHECK(outs[All] == list_of({}));
+
+    // Then nothing, and without allocating, as long as nothing changes
+    e.port(3, ossia::value{std::string(100, 'x')});
+    e.tick_all();
+    for(int i = 0; i < 3; i++)
+    {
+      INFO("tick " << i);
+      CHECK(nothing_sent(e.tick_all()));
+      CHECK(e.run_allocations == 0);
+    }
+
+    e.port(3, ossia::value{2});
+    outs = e.tick_all();
+    CHECK(outs[Output] == std::nullopt);
+    CHECK(outs[Size] == ossia::value{2});
+    CHECK(outs[Front] == ossia::value{std::string(100, 'x')});
+    CHECK(outs[Back] == ossia::value{2});
+    CHECK(outs[All] == list_of({std::string(100, 'x'), 2}));
+    CHECK(nothing_sent(e.tick_all()));
+
+    // A read sends the cell, and only it
+    e.port(0, ossia::value{1});
+    outs = e.tick_all();
+    CHECK(outs[Output] == ossia::value{2});
+    CHECK(outs[All] == std::nullopt);
+    CHECK(nothing_sent(e.tick_all()));
+    // Outside of the table: nothing
+    e.port(0, ossia::value{7});
+    CHECK(nothing_sent(e.tick_all()));
+
+    // An edit that changes nothing sends nothing
+    e.port(8, ossia::value{2}); // Resize to the same size
+    CHECK(nothing_sent(e.tick_all()));
+
+    // Dump sends the table again
+    e.gui_bang(12);
+    outs = e.tick_all();
+    CHECK(outs[Output] == list_of({std::string(100, 'x'), 2}));
+    CHECK(outs[All] == list_of({std::string(100, 'x'), 2}));
+    CHECK(outs[Size] == ossia::value{2});
+
+    e.port(1, list_of({0, 5})); // Set
+    outs = e.tick_all();
+    CHECK(outs[All] == list_of({5, 2}));
+  });
+}
+
+TEST_CASE("Table (1D) through the binding: Lock ignores the edits", "[avnd][table][execution]")
+{
+  with<avnd_tools::Table1D>(table1d_uuid, [](auto& e) {
+    e.port(3, ossia::value{1});
+    e.tick_all();
+
+    e.gui(11, true); // Lock
+    e.port(1, list_of({0, 5}));         // Set
+    e.port(2, ossia::value{0});         // Prepend
+    e.port(3, ossia::value{2});         // Append
+    e.port(4, list_of({0, 3}));         // Insert
+    e.port(5, ossia::value{0});         // Erase
+    e.port(6, ossia::value{true});      // Pop front
+    e.port(7, ossia::value{true});      // Pop back
+    e.port(8, ossia::value{10});        // Resize
+    e.port(9, ossia::value{4});         // Fill
+    CHECK(nothing_sent(e.tick_all()));
+    e.gui(10, true); // Clear, held
+    CHECK(nothing_sent(e.tick_all()));
+    e.gui(10, false);
+    CHECK(e.object().buffer == std::vector<ossia::value>{1});
+
+    // Reads still work
+    e.port(0, ossia::value{0});
+    CHECK(e.tick_all()[Output] == ossia::value{1});
+
+    e.gui(11, false);
+    e.port(3, ossia::value{2});
+    CHECK(e.tick_all()[All] == list_of({1, 2}));
+  });
+}
+
+TEST_CASE("Table (1D) through the binding: a restart keeps the content and sends it", "[avnd][table][execution]")
+{
+  with<avnd_tools::Table1D>(table1d_uuid, [](auto& e) {
+    e.port(3, ossia::value{1});
+    e.tick_all();
+    CHECK(nothing_sent(e.tick_all()));
+
+    restart(e);
+    auto outs = e.tick_all();
+    CHECK(outs[Size] == ossia::value{1});
+    CHECK(outs[All] == list_of({1}));
+  });
+}
+
+TEST_CASE("Table (2D) through the binding: sends its shape when it changes, Lock, restart", "[avnd][table][execution]")
+{
+  with<avnd_tools::Table2D>(table2d_uuid, [](auto& e) {
+    REQUIRE(
+        inlet_names(e)
+        == "Read | Read row | Read column | Set cell | Set row | Set column | Clear cell | "
+           "Clear row | Clear column | Insert row | Insert column | Erase row | Erase column | "
+           "Append row | Append column | Resize | Fill | Transpose | Clear | Lock | Dump");
+    enum
+    {
+      Output,
+      Row,
+      Column,
+      Rows,
+      Columns,
+      Size
+    };
+    auto outs = e.tick_all();
+    CHECK(outs[Rows] == ossia::value{0});
+    CHECK(outs[Size] == ossia::value{0});
+
+    e.port(3, list_of({1, 2, std::string(100, 'x')}));
+    outs = e.tick_all();
+    CHECK(outs[Rows] == ossia::value{2});
+    CHECK(outs[Columns] == ossia::value{3});
+    CHECK(outs[Size] == ossia::value{6});
+
+    for(int i = 0; i < 3; i++)
+    {
+      INFO("tick " << i);
+      CHECK(nothing_sent(e.tick_all()));
+      CHECK(e.run_allocations == 0);
+    }
+
+    // A read sends once
+    e.port(1, ossia::value{1});
+    outs = e.tick_all();
+    REQUIRE(outs[Row]);
+    const auto row = ossia::convert<std::vector<ossia::value>>(*outs[Row]);
+    REQUIRE(row.size() == 3);
+    CHECK(!row[0].valid());
+    CHECK(row[2] == ossia::value{std::string(100, 'x')});
+    CHECK(nothing_sent(e.tick_all()));
+
+    // Locked: no edit
+    e.gui(19, true);
+    e.port(13, ossia::value{1});      // Append row
+    e.port(17, ossia::value{true});   // Transpose
+    e.port(15, list_of({5, 5}));      // Resize
+    e.gui(18, true);                  // Clear
+    CHECK(nothing_sent(e.tick_all()));
+    e.gui(18, false);
+    e.gui(19, false);
+    CHECK(e.object().num_rows() == 2);
+    CHECK(e.object().num_cols() == 3);
+
+    // A restart keeps the content and sends it again
+    restart(e);
+    CHECK(e.tick_all()[Size] == ossia::value{6});
+  });
+}
+
+TEST_CASE("Table (N-D) through the binding: sends its shape when it changes, Lock, restart", "[avnd][table][execution]")
+{
+  with<avnd_tools::Table>(table_nd_uuid, [](auto& e) {
+    REQUIRE(
+        inlet_names(e)
+        == "Read | Set cell | Clear cell | Resize | Fill | Dimensions | Clear | Lock | Dump");
+    enum
+    {
+      Output,
+      Shape,
+      Size
+    };
+    e.gui(5, 2); // Dimensions
+    auto outs = e.tick_all();
+    CHECK(outs[Size] == ossia::value{0});
+
+    e.port(1, list_of({1, 2, 7}));
+    outs = e.tick_all();
+    CHECK(outs[Shape] == list_of({2, 3}));
+    CHECK(outs[Size] == ossia::value{6});
+    for(int i = 0; i < 3; i++)
+    {
+      INFO("tick " << i);
+      CHECK(nothing_sent(e.tick_all()));
+      CHECK(e.run_allocations == 0);
+    }
+
+    e.port(0, list_of({1, 2}));
+    CHECK(e.tick_all()[Output] == ossia::value{7});
+
+    // Locked: no edit, and Dimensions waits for the release
+    e.gui(7, true);
+    e.port(1, list_of({4, 4, 1}));
+    e.gui(5, 3);
+    e.gui(6, true); // Clear
+    CHECK(nothing_sent(e.tick_all()));
+    e.gui(6, false);
+    CHECK(e.object().outputs.shape.value == std::nullopt);
+    e.gui(7, false);
+    outs = e.tick_all();
+    CHECK(outs[Shape] == list_of({0, 0, 0}));
+
+    e.port(1, list_of({0, 0, 0, 1}));
+    e.tick_all();
+    // A restart keeps the content and sends it again
+    restart(e);
+    CHECK(e.tick_all()[Size] == ossia::value{1});
+  });
+}
+
+// tests/testdata/tables-with-preserve.score: the three tables of a document
+// saved by score 3.7 with the Preserve control they had then (on for the 2D
+// table), with cables into and out of them.
+TEST_CASE("A document saved with the tables' Preserve control loads without it", "[avnd][table][upgrade]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QFile f{QStringLiteral(SCORE_TEST_DATA_DIR "/tables-with-preserve.score")};
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    auto& delegates = ctx.interfaces<score::DocumentDelegateList>();
+    auto* doc = ctx.docManager.loadDocument(
+        ctx, QStringLiteral("tables-with-preserve"), f.readAll(), JSONObject::type(),
+        *delegates.begin());
+    QApplication::processEvents();
+    REQUIRE(doc);
+
+    auto& itv = score::test::base_interval(*doc);
+    const auto find = [&](const QString& uuid) -> Process::ProcessModel& {
+      const auto key = UuidKey<Process::ProcessModel>::fromString(uuid);
+      auto it = ossia::find_if(itv.processes, [&](auto& p) { return p.concreteKey() == key; });
+      REQUIRE(it != itv.processes.end());
+      return *it;
+    };
+    const auto names = [](const Process::ProcessModel& p) {
+      std::string n;
+      for(auto* i : p.inlets())
+        n += (n.empty() ? "" : " | ") + i->name().toStdString();
+      return n;
+    };
+    auto& t1 = find(table1d_uuid);
+    auto& t2 = find(table2d_uuid);
+    auto& tn = find(table_nd_uuid);
+    CHECK(
+        names(t1)
+        == "Read | Set | Prepend | Append | Insert | Erase | Pop front | Pop back | "
+           "Resize | Fill | Clear | Lock | Dump");
+    CHECK(
+        names(t2)
+        == "Read | Read row | Read column | Set cell | Set row | Set column | Clear cell | "
+           "Clear row | Clear column | Insert row | Insert column | Erase row | Erase column | "
+           "Append row | Append column | Resize | Fill | Transpose | Clear | Lock | Dump");
+    CHECK(
+        names(tn)
+        == "Read | Set cell | Clear cell | Resize | Fill | Dimensions | Clear | Lock | Dump");
+
+    // The saved values of the other controls stay
+    auto* dims = qobject_cast<Process::ControlInlet*>(tn.inlets()[5]);
+    REQUIRE(dims);
+    CHECK(dims->value() == ossia::value{4});
+
+    // Every cable keeps its two ends
+    auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    REQUIRE(model.cables.size() == 4);
+    std::vector<std::string> ends;
+    for(auto& c : model.cables)
+    {
+      auto& src = c.source().find(doc->context());
+      auto& snk = c.sink().find(doc->context());
+      auto* sp = static_cast<Process::ProcessModel*>(src.parent());
+      auto* kp = static_cast<Process::ProcessModel*>(snk.parent());
+      ends.push_back(QString{
+          sp->metadata().getName() + "." + src.name() + " -> " + kp->metadata().getName()
+          + "." + snk.name()}
+                         .toStdString());
+    }
+    std::ranges::sort(ends);
+    CHECK(
+        ends
+        == std::vector<std::string>{
+            "Array Flattener.Value Out -> Table.Set cell",
+            "Combine inlets.18.Output -> Table (1D).Set",
+            "Combine inlets.19.Output -> Table (2D).Set cell",
+            "Table (2D).Output -> Array Flattener.32.Value In"});
+
+    // Saved again, without it
+    CHECK(!score::test::save_as_json(*doc).contains("\"Preserve\""));
   });
 }

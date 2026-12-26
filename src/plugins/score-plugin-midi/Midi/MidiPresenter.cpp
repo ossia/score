@@ -210,7 +210,10 @@ static double exactWidth(const Midi::ProcessModel& model, ZoomRatio zr, double r
 void Presenter::setWidth(qreal val, qreal defaultWidth)
 {
   m_view->setWidth(val);
-  m_view->setDefaultWidth(exactWidth(model(), m_zr, defaultWidth));
+  const double exact = exactWidth(model(), m_zr, defaultWidth);
+  if(exact == m_view->defaultWidth())
+    return;
+  m_view->setDefaultWidth(exact);
   for(auto [_, note] : m_notes)
     updateNote(*note);
 }

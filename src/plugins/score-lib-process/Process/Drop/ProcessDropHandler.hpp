@@ -72,6 +72,12 @@ public:
   //! accept the file.
   virtual std::vector<ConcreteKey> supersedes() const noexcept;
 
+  //! All it makes of a file is made by dropPath: when that makes nothing (the
+  //! user cancelled its dialog, the file cannot be read), the drop is over.
+  //! The file is not read for dropData, and no other handler of the drop asks
+  //! again. By default a file goes to dropData then.
+  virtual bool onlyDropsPaths() const noexcept;
+
   //! The kind of process made from a file: its name and icon are what the
   //! user chooses from when several handlers accept the file.
   virtual UuidKey<Process::ProcessModel> processKey() const noexcept;
@@ -121,6 +127,9 @@ class SCORE_LIB_PROCESS_EXPORT ProcessDropHandlerList final
 public:
   ~ProcessDropHandlerList() override;
 
+  //! Whether a handler takes files with this extension, without reading one
+  bool supportsFileExtension(const QString& suffix) const;
+
   /**
    * @brief The processes a drop makes.
    *
@@ -136,7 +145,8 @@ public:
    * order of the files.
    *
    * `cancelled`, when given, says whether an empty result is the user's
-   * cancellation, which ends the drop, rather than files nobody takes.
+   * cancellation, or that of a handler that decided on its files
+   * (onlyDropsPaths), which ends the drop, rather than files nobody takes.
    */
   std::vector<ProcessDropHandler::ProcessDrop> getDrop(
       const QMimeData& mime, const score::DocumentContext& ctx,

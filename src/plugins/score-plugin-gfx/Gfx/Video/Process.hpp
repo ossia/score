@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/GenericProcessFactory.hpp>
 #include <Process/Process.hpp>
@@ -122,6 +123,18 @@ public:
   void dropPath(
       std::vector<ProcessDrop>& vec, const score::FilePath& filename,
       const score::DocumentContext& ctx) const noexcept override;
+};
+
+//! A video file dropped on the node of a video: the video it plays
+class NodeDropHandler final : public Process::FileDropOnProcessHandler
+{
+  SCORE_CONCRETE("7e413f5c-f61f-4fda-a539-3dca7774a665")
+
+public:
+  bool accepts(const Process::ProcessModel& proc, const QString& path) const noexcept override;
+  void drop(
+      const Process::ProcessModel& proc, const score::FilePath& path,
+      const score::DocumentContext& ctx) const override;
 };
 
 //! Whether a drag carries what Presenter::on_drop reads: a video file first.

@@ -159,6 +159,7 @@ void ProjectFilesApplicationPlugin::archive()
 
   // The score always goes in: it may be all this document has.
   const QString scorePath = tmp.filePath(name + QStringLiteral(".score"));
+  context.docManager.documentAboutToBeSaved(doc);
   {
     JSONReader w;
     w.buffer.Reserve(1024 * 1024 * 16);
