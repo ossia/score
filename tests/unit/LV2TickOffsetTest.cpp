@@ -195,6 +195,170 @@ TEST_CASE("LV2 patch:Set messages are at the sample of their value", "[lv2]")
   });
 }
 
+TEST_CASE("What an LV2 plug-in only tells is at the sample it says it", "[lv2]")
+{
+  qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
+  qputenv("LV2_PATH", bundlePath().toUtf8());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    plug.lv2_context->loadPlugins();
+    fixture_plugin p{plug, "urn:score:test:patch"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+    // By URI, without the one that is writable too
+    REQUIRE(data.patch_reports.size() == 3);
+    CHECK(data.patch_reports[0].name == "Load");
+    CHECK(data.patch_reports[1].name == "Runs");
+    CHECK(data.patch_reports[2].name == "Status");
+
+    ossia::execution_state st;
+    st.bufferSize = 64;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::per_channel, 2}, {}, {}};
+      const auto out = [&](std::size_t i) -> auto& {
+        const auto first = node.root_outputs().size() - data.patch_reports.size();
+        return node.root_outputs()[first + i]->cast<ossia::value_port>().get_data();
+      };
+      const auto clear = [&] {
+        for(auto* o : node.root_outputs())
+          if(auto* v = o->target<ossia::value_port>())
+            v->clear();
+      };
+      auto& in_text = node.root_inputs().back()->cast<ossia::value_port>();
+      node.root_outputs().back()->address = ossia::traversal::path{};
+
+      // Asked for in the first run, a text in a run of its own
+      node.begin_execution();
+      run_span(node, st, 0, 64);
+      CHECK(out(2).empty());
+      node.begin_execution();
+      run_span(node, st, 0, 64);
+      REQUIRE(out(0).size() == 1);
+      CHECK(out(0)[0].value == ossia::value{0.f});
+      REQUIRE(out(1).size() == 1);
+      CHECK(out(1)[0].value == ossia::value{1});
+      REQUIRE(out(2).size() == 1);
+      CHECK(out(2)[0].value == ossia::value{std::string("ready")});
+
+      // Once
+      clear();
+      for(int run = 0; run < 100; run++)
+      {
+        node.begin_execution();
+        run_span(node, st, 0, 64);
+      }
+      for(int i = 0; i < 3; i++)
+        CHECK(out(i).empty());
+
+      // At sample 7 of a tick that starts at 16
+      in_text.write_value(std::string("report"), 16);
+      node.begin_execution();
+      run_span(node, st, 16, 32);
+      REQUIRE(out(0).size() == 1);
+      CHECK(out(0)[0].value == ossia::value{25.f});
+      CHECK(out(0)[0].timestamp == 23);
+      CHECK(out(1).empty());
+      REQUIRE(out(2).size() == 1);
+      CHECK(out(2)[0].value == ossia::value{std::string("first line\nsecond line")});
+      CHECK(out(2)[0].timestamp == 23);
+
+      // The same again: a number is said again, a text is not
+      clear();
+      in_text.clear();
+      in_text.write_value(std::string("other"), 0);
+      node.begin_execution();
+      run_span(node, st, 0, 64);
+      in_text.clear();
+      in_text.write_value(std::string("report"), 0);
+      node.begin_execution();
+      run_span(node, st, 0, 64);
+      CHECK(out(0).size() == 1);
+      CHECK(out(2).empty());
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
+TEST_CASE("An LV2 plug-in is asked again for what it did not tell", "[lv2]")
+{
+  qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
+  qputenv("LV2_PATH", bundlePath().toUtf8());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    plug.lv2_context->loadPlugins();
+    fixture_plugin p{plug, "urn:score:test:patch"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+    REQUIRE(data.patch_reports.size() == 3);
+
+    QLibrary lib{bundlePath() + "/score_test_gain"};
+    auto gets = reinterpret_cast<int (*)()>(lib.resolve("score_test_patch_gets"));
+    auto deaf = reinterpret_cast<void (*)(int)>(lib.resolve("score_test_patch_deaf"));
+    REQUIRE(gets);
+    REQUIRE(deaf);
+
+    ossia::execution_state st;
+    st.bufferSize = 64;
+    const auto run = [&](test_node& node, int runs) {
+      for(int i = 0; i < runs; i++)
+      {
+        node.begin_execution();
+        run_span(node, st, 0, 64);
+      }
+    };
+    const auto told = [](const test_node& node) {
+      return std::ranges::count_if(
+          node.m_reports, [](const auto& r) { return r.message.version() > 0; });
+    };
+    const LV2::voice_strategy single{LV2::voice_routing::single, 1};
+    const int before = gets();
+
+    SECTION("one that answers later")
+    {
+      deaf(4);
+      test_node node{data, 48000, single, {}, {}};
+      run(node, 10);
+      CHECK(told(node) == 0);
+      run(node, 200);
+      CHECK(told(node) == 3);
+      CHECK(gets() - before == 3 + 3 + 1);
+    }
+
+    SECTION("not for ever")
+    {
+      deaf(1000);
+      test_node node{data, 48000, single, {}, {}};
+      run(node, 1000);
+      CHECK(told(node) == 0);
+      CHECK(gets() - before == 3 * test_node::report_rounds);
+      deaf(0);
+    }
+
+    SECTION("its answers have room, up to the longest text")
+    {
+      test_node node{data, 48000, single, {}, {}};
+      node.root_inputs().back()->cast<ossia::value_port>().write_value(
+          std::string("largest"), 0);
+      auto& out = *node.root_outputs().back();
+      const bool connected = GENERATE(true, false);
+      if(connected)
+        out.address = ossia::traversal::path{};
+      run(node, 10);
+      CHECK(told(node) == 3);
+      const auto& text = node.m_reports.back().message;
+      const auto capacity = data.atomBufferSize(data.midi_out_ports.empty()
+                                                    ? data.atom_out_ports.at(0)
+                                                    : data.midi_out_ports.at(0));
+      // With its final zero, behind a sequence body, an event and a patch:Set
+      CHECK(text.value_size() == capacity - 8 - 16 - 48);
+      // A text is only made for a port something reads
+      auto& values = out.cast<ossia::value_port>().get_data();
+      REQUIRE(values.size() == (connected ? 1 : 0));
+      if(connected)
+        CHECK(values[0].value == ossia::value{std::string(text.value_size() - 1, 'x')});
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
 TEST_CASE("Each instance of a mono LV2 plug-in is sent the values it lacks", "[lv2]")
 {
   qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");

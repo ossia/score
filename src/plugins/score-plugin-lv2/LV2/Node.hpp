@@ -224,6 +224,23 @@ struct lv2_node final : public ossia::graph_node
   //! By frame
   std::vector<uint32_t> m_patchOrder;
   std::size_t m_patchInput{};
+  //! What the plug-in told the parameters it only tells are, for the last
+  //! outlets of the node, in their order
+  struct report
+  {
+    patch_message message;
+    //! The version the main thread knows
+    uint32_t told{};
+  };
+  std::vector<report> m_reports;
+  //! Voice 0 is asked for those it has not told yet, in some rounds with a pause
+  //! between them: the next one to look at, the same once it has run, the runs
+  //! until the next round
+  static constexpr int report_rounds = 4, report_pause = 16;
+  std::size_t m_reportNext{}, m_reportWritten{};
+  int m_reportRound{}, m_reportPause{};
+  //! What it has room for in one run to answer
+  uint32_t m_reportRoom{};
   uint32_t m_patchTick{};
   //! The plug-in has run with what is in the inlets up to this frame of the
   //! buffer: all of it stays there for the next ticks of the same buffer
@@ -286,6 +303,8 @@ struct lv2_node final : public ossia::graph_node
       m_outlets.push_back(new ossia::value_outlet);
     for(std::size_t i = 0; i < data.cv_out_ports.size(); i++)
       m_outlets.push_back(new ossia::audio_outlet);
+    for(std::size_t i = 0; i < data.patch_reports.size(); i++)
+      m_outlets.push_back(new ossia::value_outlet);
 
     data.portRanges(fParamMin, fParamMax, fParamInit);
     fInScale.resize(control_in_size);
@@ -351,12 +370,12 @@ struct lv2_node final : public ossia::graph_node
     for(int port : data.atom_in_ports)
       add_ui_input(port);
 
+    m_patchInput = std::distance(
+        m_uiInputs.begin(), ossia::find_if(m_uiInputs, [this](const auto& in) {
+      return in.port == data.patch_port;
+    }));
     if(!data.patch_parameters.empty())
     {
-      m_patchInput = std::distance(
-          m_uiInputs.begin(), ossia::find_if(m_uiInputs, [this](const auto& in) {
-        return in.port == data.patch_port;
-      }));
       m_patches.reserve(data.patch_parameters.size());
       m_patchOrder.reserve(data.patch_parameters.size());
       const auto room = UiChannel::patch_room(data);
@@ -365,6 +384,15 @@ struct lv2_node final : public ossia::graph_node
         m_patchOrder.push_back(m_patches.size());
         m_patches.push_back({.message{data.host, p, room}});
       }
+    }
+
+    if(!data.patch_reports.empty())
+    {
+      m_reports.reserve(data.patch_reports.size());
+      const auto room = UiChannel::report_room(data);
+      m_reportRoom = UiChannel::answer_room(data);
+      for(const auto& p : data.patch_reports)
+        m_reports.push_back({.message{data.host, p, room}});
     }
 
     requested_voices.store(voices.size(), std::memory_order_relaxed);
@@ -841,6 +869,64 @@ struct lv2_node final : public ossia::graph_node
     }
   }
 
+  //! Asks voice 0 for what it only tells, when `k` is the input that takes
+  //! messages: many plug-ins say it only when it changes. After everything
+  //! else of the run, and no more than its answers have room for: a text, which
+  //! may take all of it, is asked for alone. The next runs ask for the rest.
+  void ask_reports(const voice& v, Iterator& it, std::size_t k) noexcept
+  {
+    if(k != m_patchInput || &v != voices[0].get() || m_reportRound == report_rounds
+       || m_reportPause > 0)
+      return;
+    struct
+    {
+      LV2_Atom_Object_Body object;
+      LV2_Atom_Property_Body property;
+      LV2_URID key, pad;
+    } get{
+        {0, data.host.patch_Get_id},
+        {data.host.patch_property_id, 0, {sizeof(LV2_URID), data.host.atom_URID_id}},
+        0,
+        0};
+    static_assert(sizeof(get) == 32);
+    const int64_t frame = m_span.samples > 0 ? m_span.samples - 1 : 0;
+    constexpr uint32_t number = UiChannel::event_size(
+        sizeof(LV2_Atom) + UiChannel::patch_set_header + sizeof(int64_t));
+    uint32_t used = 0;
+    for(auto i = m_reportNext; i < m_reports.size(); i++)
+    {
+      if(const auto& msg = m_reports[i].message; msg.version() == 0)
+      {
+        const uint32_t answer = msg.is_text() ? m_reportRoom : number;
+        if(used > 0 && used + answer > m_reportRoom)
+          return;
+        get.key = msg.key();
+        if(!it.write(
+               frame, 0, data.host.atom_object_id, sizeof(get),
+               reinterpret_cast<const uint8_t*>(&get)))
+          return;
+        used += answer;
+      }
+      m_reportWritten = i + 1;
+    }
+  }
+
+  //! Voice 0 has run with what ask_reports() wrote
+  void reports_asked() noexcept
+  {
+    if(m_reportPause > 0)
+    {
+      m_reportPause--;
+      return;
+    }
+    m_reportNext = m_reportWritten;
+    if(m_reportNext < m_reports.size() || m_reportRound == report_rounds)
+      return;
+    m_reportNext = m_reportWritten = 0;
+    m_reportRound++;
+    m_reportPause = report_pause;
+  }
+
   //! Parameter `k` is set to the value it has already: the instances that may
   //! have another one are given it.
   void send_to_unsure(std::size_t k) noexcept
@@ -857,6 +943,8 @@ struct lv2_node final : public ossia::graph_node
   //! After a run: what was written has been given
   void patches_given(voice& v) noexcept
   {
+    if(v.ran && &v == voices[0].get())
+      reports_asked();
     for(std::size_t i = 0; i < m_patches.size(); i++)
     {
       const auto written = std::exchange(v.patch_written[i], 0);
@@ -879,6 +967,52 @@ struct lv2_node final : public ossia::graph_node
          && ui->from_patch.try_write(i, p.origin, msg.value(), msg.value_size()))
         p.told = msg.version();
     }
+    for(std::size_t i = 0; i < m_reports.size(); i++)
+    {
+      auto& r = m_reports[i];
+      const auto& msg = r.message;
+      if(r.told != msg.version()
+         && ui->from_patch.try_write(
+             m_patches.size() + i, UiChannel::told_by_plugin, msg.value(),
+             msg.value_size()))
+        r.told = msg.version();
+    }
+  }
+
+  //! What voice 0 says of the parameters it only tells goes to their outlets,
+  //! at the sample it says it. A text allocates, as in every value port: only
+  //! when it changes, and when something is connected.
+  void read_reports(int64_t offset) noexcept
+  {
+    if(m_reports.empty() || voices.empty())
+      return;
+    const auto read = [&](const LV2_Atom_Event& ev) {
+      const auto set = patch_set::read(data.host, ev.body);
+      if(!set)
+        return;
+      const auto it = ossia::find_if(
+          m_reports, [&](const auto& r) { return r.message.key() == set->key; });
+      if(it == m_reports.end())
+        return;
+      const auto i = it - m_reports.begin();
+      const auto change = it->message.set(data.host, *set->value);
+      if(change == patch_change::none
+         || (change == patch_change::same && it->message.is_text()))
+        return;
+      auto& out = *m_outlets[m_outlets.size() - m_reports.size() + i];
+      if(it->message.is_text() && out.targets.empty() && !out.address)
+        return;
+      const auto type = data.patch_reports[i].type;
+      const auto* body = reinterpret_cast<const uint8_t*>(set->value + 1);
+      if(auto v = patchValue(type, body, set->value->size))
+        out.template cast<ossia::value_port>().write_value(
+            std::move(*v), offset + ev.time.frames);
+    };
+    const auto& v0 = *voices[0];
+    for(const auto& port : v0.midi_atom_outs)
+      port.buf->for_each_output_event(read);
+    for(const auto& port : v0.atom_outs)
+      port.buf->for_each_output_event(read);
   }
 
   //! What voice 0 says it has set its parameters to. An echo of what it was
@@ -1149,6 +1283,7 @@ struct lv2_node final : public ossia::graph_node
         });
       }
       write_patches(v, it, i, next_patch);
+      ask_reports(v, it, i);
     }
 
     writeAtomIns(v);
@@ -1269,6 +1404,7 @@ struct lv2_node final : public ossia::graph_node
       write_late_patches(v, it, data.midi_in_ports.size() + i);
       std::size_t next_patch = 0;
       write_patches(v, it, data.midi_in_ports.size() + i, next_patch);
+      ask_reports(v, it, data.midi_in_ports.size() + i);
     }
   }
 
@@ -1448,7 +1584,9 @@ struct lv2_node final : public ossia::graph_node
       }
     }
 
-    surfaceVoiceZeroOutputs(tk.physical_start(st.modelToSamples()));
+    const int64_t offset = tk.physical_start(st.modelToSamples());
+    surfaceVoiceZeroOutputs(offset);
+    read_reports(offset);
     send_ui_messages();
     read_patch_outputs();
     on_finished();

@@ -712,7 +712,7 @@ float Model::fromPlugin(uint32_t port_index, float v) const noexcept
 
 namespace
 {
-//! The id of the inlet of a parameter comes from its URI: a new version of the
+//! The id of the port of a parameter comes from its URI: a new version of the
 //! plug-in with more ports or parameters leaves the values, addresses and
 //! cables of a document where they were. Apart from the ids of the ports,
 //! which count from 0. FNV-1a, as this is saved: it can never change.
@@ -722,6 +722,15 @@ int32_t patchPortId(std::string_view uri) noexcept
   for(unsigned char c : uri)
     hash = (hash ^ c) * 16777619u;
   return int32_t(0x40000000u | (hash & 0x3fffffffu));
+}
+
+//! The same, when it is not in `used`, which it is then
+Id<Process::Port> patchPortId(std::string_view uri, ossia::hash_set<int32_t>& used)
+{
+  int32_t id = patchPortId(uri);
+  while(!used.insert(id).second)
+    id = 0x40000000 | ((id + 1) & 0x3fffffff);
+  return Id<Process::Port>{id};
 }
 
 //! The filter of a file dialog from mod:fileTypes: extensions, or the kinds of
@@ -815,16 +824,41 @@ void Model::makePatchControls(const LV2Data& data)
   ossia::hash_set<int32_t> used;
   for(const auto& p : data.patch_parameters)
   {
-    int32_t id = patchPortId(p.uri);
-    while(!used.insert(id).second)
-      id = 0x40000000 | ((id + 1) & 0x3fffffff);
-
-    auto* inlet = makePatchInlet(p, Id<Process::Port>{id}, this);
+    auto* inlet = makePatchInlet(p, patchPortId(p.uri, used), this);
     SCORE_ASSERT(inlet);
     inlet->hiddenInBody = p.not_on_gui;
     inlet->setValueSuffix(data.parameterUnitSuffix(p));
     m_inlets.push_back(inlet);
     patch_controls.push_back({inlet, std::nullopt, p.uri, p.type});
+  }
+}
+
+void Model::makePatchReports(const LV2Data& data)
+{
+  patch_reports.reserve(data.patch_reports.size());
+  ossia::hash_set<int32_t> used;
+  for(const auto& p : data.patch_reports)
+  {
+    const auto id = patchPortId(p.uri, used);
+    const bool real = p.type == patch_type::Float || p.type == patch_type::Double;
+    Process::ControlOutlet* outlet{};
+    if(real && p.minimum && p.maximum && *p.minimum < *p.maximum)
+      outlet = new Process::Bargraph{
+          float(*p.minimum), float(*p.maximum), float(p.init.value_or(*p.minimum)),
+          p.name, id, this};
+    else
+      outlet = new Process::ValueDisplay{p.name, id, this};
+    // What it is published as has the type of its first value
+    if(p.type == patch_type::Path || p.type == patch_type::String)
+      outlet->setValue(p.init_text);
+    else if(!outlet->value().valid())
+      if(const auto v = patchValue(p.type, ossia::value{float(p.init.value_or(0.))}))
+        outlet->setValue(*v);
+    outlet->valueNotSaved = true;
+    outlet->hiddenInBody = p.not_on_gui;
+    outlet->setValueSuffix(data.parameterUnitSuffix(p));
+    m_outlets.push_back(outlet);
+    patch_reports.push_back({outlet, p.type});
   }
 }
 
@@ -893,13 +927,19 @@ void Model::readPatchState(const LilvState* state)
 
 void Model::readPatchFeedback()
 {
-  if(patch_controls.empty() || !uiChannel)
+  if((patch_controls.empty() && patch_reports.empty()) || !uiChannel)
     return;
   m_readingFeedback = true;
   uiChannel->read_patches(
       [this](uint32_t i, uint32_t origin, uint32_t size, const void* body) {
     if(i >= patch_controls.size())
+    {
+      const auto k = i - patch_controls.size();
+      if(k < patch_reports.size())
+        if(const auto v = patchValue(patch_reports[k].type, body, size))
+          patch_reports[k].outlet->setValue(*v);
       return;
+    }
     auto& c = patch_controls[i];
     auto v = patchValue(c.type, body, size);
     if(!v)
@@ -946,6 +986,7 @@ void Model::readPlugin()
   sample_rate_ports.clear();
   trigger_ports.clear();
   patch_controls.clear();
+  patch_reports.clear();
 
   int in_id = 0;
   int out_id = 0;
@@ -1158,6 +1199,8 @@ void Model::readPlugin()
     m_outlets.push_back(
         new Process::AudioOutlet{portName(port_id), Id<Process::Port>{out_id++}, this});
   }
+
+  makePatchReports(data);
 
   auto sr = app_plug.context.settings<Audio::Settings::Model>().getRate();
   if(auto inst = app_plug.lv2_context->instantiate(effectContext.plugin.me, sr))
