@@ -1684,6 +1684,12 @@ if(TARGET score_plugin_vst3)
 endif()
 
 if(TARGET score_plugin_clap)
+  # The state of a CLAP plug-in that is not installed.
+  score_add_test(test_unit_clap_missing_plugin
+    SOURCES ClapMissingPluginTest.cpp
+    APP
+    PLUGINS score_plugin_clap score_plugin_scenario score_lib_process)
+
   # The healing case boots the app: a legacy cache polluted with hundreds of
   # cross-instance duplicates must come out deduplicated and migrated to the
   # versioned format.
