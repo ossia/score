@@ -265,6 +265,68 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "what an edit of the ports causes is undone with it",
+    "[integration][scriptable][dynamic][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    Composer f{app};
+    auto other = score::test::add_process(*f.doc, composer_uuid, {});
+    REQUIRE(other);
+    const auto otherId = other->id();
+    auto& commands = f.ctx().commandStack;
+    CommandDispatcher<>{commands}.submit<Process::RenameProcess>(
+        *other, QStringLiteral("old"));
+    process_events();
+    auto& stack = f.doc->commandStack();
+    const int before = stack.currentIndex();
+
+    const auto connection = QObject::connect(
+        keywords(*f.proc), &Process::ControlInlet::valueChanged, other, [&] {
+      if(!stack.isReplaying())
+        CommandDispatcher<>{commands}.submit<Process::RenameProcess>(
+            *other, QStringLiteral("new"));
+    });
+    auto kw = find_published(f.ctx(), LocalTree::scriptableAddress(*keywords(*f.proc)));
+    REQUIRE(kw);
+    push_from_thread(*kw, rows({{12000, "a"}, {12001, "b"}, {12002, "c"}, {12003, "d"}}));
+    REQUIRE(knobs(*f.proc).size() == 4);
+    CHECK(other->metadata().getName() == "new");
+    CHECK(stack.currentIndex() == before);
+
+    int steps = 1;
+    SECTION("at the end of the writes")
+    {
+      REQUIRE(wait_until([&] { return stack.currentIndex() == before + 1; }));
+      wait_past_burst();
+    }
+    SECTION("when what they caused is about a process removed before")
+    {
+      CommandDispatcher<>{commands}.submit(
+          new Scenario::Command::RemoveProcessFromInterval{
+              score::test::base_interval(*f.doc), other->id()});
+      steps = 2;
+      wait_past_burst();
+    }
+    REQUIRE(stack.currentIndex() == before + steps);
+    QObject::disconnect(connection);
+
+    const auto name = [&] {
+      auto& processes = score::test::base_interval(*f.doc).processes;
+      const auto it = processes.find(otherId);
+      return it != processes.end() ? it->metadata().getName() : QString{};
+    };
+    stack.setIndex(before);
+    REQUIRE(stack.currentIndex() == before);
+    CHECK(knobs(*f.proc).size() == 3);
+    CHECK(name() == "old");
+    stack.setIndex(before + 1);
+    REQUIRE(stack.currentIndex() == before + 1);
+    CHECK(knobs(*f.proc).size() == 4);
+    CHECK(name() == "new");
+  });
+}
+
+TEST_CASE(
     "a state restores the controls of ports that follow a count",
     "[integration][scriptable][dynamic]")
 {

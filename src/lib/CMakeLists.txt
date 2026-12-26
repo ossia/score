@@ -126,6 +126,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/MacroCommandDispatcher.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/MultiOngoingCommandDispatcher.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/OngoingCommandDispatcher.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/OpenGesture.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/RuntimeDispatcher.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/SendStrategy.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/SettingsCommandDispatcher.hpp"
@@ -437,6 +438,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/score/plugins/SerializableInterface.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/score/command/AggregateCommand.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/command/Dispatchers/OpenGesture.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/command/Command.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/command/CommandData.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/command/CommandGeneratorMap.cpp"

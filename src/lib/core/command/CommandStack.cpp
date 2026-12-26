@@ -5,6 +5,7 @@
 #include <score/command/Dispatchers/SendStrategy.hpp>
 #include <score/command/Validity/ValidityCheckerList.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/model/IdentifiedObjectAbstract.hpp>
 #include <score/selection/SelectionStack.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -28,8 +29,51 @@ CommandStack::CommandStack(const score::Document& ctx, QObject* parent)
 
 CommandStack::~CommandStack()
 {
+  for(auto& gesture : m_gestures)
+  {
+    gesture->stack = nullptr;
+    gesture->edits.clear();
+  }
   qDeleteAll(m_undoable);
   qDeleteAll(m_redoable);
+}
+
+void CommandStack::opened(std::shared_ptr<OpenGesture::State> gesture)
+{
+  gesture->stack = this;
+  std::erase_if(m_gestures, [&](const auto& other) {
+    return other == gesture || other->edits.empty();
+  });
+  m_gestures.push_back(std::move(gesture));
+}
+
+const void* CommandStack::currentCause() const noexcept
+{
+  if(m_applying)
+    return m_applying;
+  return m_replaying ? &m_replaying : nullptr;
+}
+
+void CommandStack::settle(Gestures which)
+{
+  if(m_gestures.empty())
+    return;
+  const auto destroyed = IdentifiedObjectAbstract::destroyedCount();
+  const auto cause = currentCause();
+  // Pushing them calls this again
+  const auto gestures = m_gestures;
+  for(const auto& gesture : gestures)
+  {
+    if(gesture->edits.empty() || gesture->applying())
+      continue;
+    const bool ends
+        = which == Gestures::All || (which == Gestures::Caused && gesture->cause == cause)
+          || (which == Gestures::Outdated
+              && (gesture->abandoned || gesture->destroyedObjects != destroyed));
+    if(ends)
+      gesture->push();
+  }
+  std::erase_if(m_gestures, [](const auto& gesture) { return gesture->edits.empty(); });
 }
 
 void CommandStack::enableActions()
@@ -107,6 +151,8 @@ int CommandStack::currentIndex() const
 
 void CommandStack::markCurrentIndexAsSaved()
 {
+  if(!changing())
+    settle(Gestures::All);
   aboutToChange();
   m_pendingEdits = 0;
   setSavedIndex(currentIndex());
@@ -170,6 +216,9 @@ void CommandStack::endPendingStep()
 
 void CommandStack::setIndexQuiet(int index)
 {
+  if(changing())
+    return;
+  settle(Gestures::All);
   aboutToChange();
   // What commits on aboutToChange pushes a command, which replaces the redo
   // history: the index may be out of reach
@@ -230,6 +279,9 @@ void CommandStack::revert(const Command& cmd)
 
 void CommandStack::undoQuiet()
 {
+  if(changing())
+    return;
+  settle(Gestures::All);
   aboutToChange();
   if(historyLocked() || m_undoable.empty())
     return;
@@ -239,6 +291,7 @@ void CommandStack::undoQuiet()
       Replaying r{m_replaying};
       SelectionStack::Batch b{m_ctx.selectionStack};
       cmd->undo(m_ctx);
+      settle(Gestures::Caused);
     }
     m_redoable.push(cmd);
 
@@ -249,6 +302,9 @@ void CommandStack::undoQuiet()
 
 void CommandStack::redoQuiet()
 {
+  if(changing())
+    return;
+  settle(Gestures::All);
   aboutToChange();
   // An edit committed on aboutToChange replaces the redo history
   if(historyLocked() || m_redoable.empty())
@@ -259,6 +315,7 @@ void CommandStack::redoQuiet()
       Replaying r{m_replaying};
       SelectionStack::Batch b{m_ctx.selectionStack};
       cmd->redo(m_ctx);
+      settle(Gestures::Caused);
     }
 
     m_undoable.push(cmd);
@@ -282,14 +339,30 @@ void CommandStack::apply(const Command& cmd, const NestedSink& nested)
   if(!m_replaying)
     aboutToChange();
 
-  Applying a{*this, nested};
+  const auto settleOutdated = [this] {
+    if(!changing())
+      settle(Gestures::Outdated);
+  };
+  try
   {
-    SelectionStack::Batch b{m_ctx.selectionStack};
-    cmd.redo(m_ctx);
+    Applying a{*this, nested};
+    {
+      SelectionStack::Batch b{m_ctx.selectionStack};
+      cmd.redo(m_ctx);
+    }
+    // What it caused is after
+    if(!m_replaying)
+    {
+      settle(Gestures::Caused);
+      aboutToChange();
+    }
   }
-  // What it caused is after
-  if(!m_replaying)
-    aboutToChange();
+  catch(...)
+  {
+    settleOutdated();
+    throw;
+  }
+  settleOutdated();
 }
 
 void CommandStack::apply(const Command& cmd, NestedCommands& nested)
@@ -323,10 +396,11 @@ void CommandStack::revert(NestedCommands&& nested, const std::function<void()>& 
   {
     const auto last = std::move(nested.commands.back());
     nested.commands.pop_back();
-    last->undo(m_ctx);
+    ifStillThere([&] { last->undo(m_ctx); });
   }
   nested = {};
   undo();
+  settle(Gestures::Caused);
 }
 
 bool CommandStack::pushNested(Command* cmd)
@@ -340,7 +414,7 @@ bool CommandStack::pushNested(Command* cmd)
       m_discarding = true;
       const auto restore = qScopeGuard([&] { m_discarding = false; });
       SelectionStack::Batch b{m_ctx.selectionStack};
-      cmd->undo(m_ctx);
+      ifStillThere([&] { cmd->undo(m_ctx); });
     }
     return true;
   }
@@ -415,6 +489,7 @@ void CommandStack::pushStep(Command* cmd, bool local)
   aboutToChange();
   if(pushNested(cmd))
     return;
+  settle(Gestures::Outdated);
 
   updateStack([&]() {
     if(local)
