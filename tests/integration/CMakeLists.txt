@@ -1056,6 +1056,15 @@ score_add_test(test_integration_preset_button_library
   PLUGINS score_plugin_scenario score_plugin_library score_plugin_fx score_plugin_avnd
           score_lib_process)
 
+# A slider of several values shows and sends them in the range of its port.
+score_add_test(test_integration_multi_slider_range
+  SOURCES MultiSliderRangeTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_dataflow score_plugin_controlsurface
+          score_lib_process score_lib_inspector score_lib_device)
+target_include_directories(test_integration_multi_slider_range PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-controlsurface")
+
 # A folder of the process library describes no process, even with one
 # registered under the nil uuid.
 score_add_test(test_integration_library_category_info

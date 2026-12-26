@@ -24,31 +24,42 @@ namespace score
 template <typename T>
 struct ValueAssigner;
 
+//! The position, from 0 to 1, of a value in the range of the slider
 template <>
 struct ValueAssigner<float>
 {
   float& value;
-  operator double() { return value; }
-  float& operator=(double d) { return value = d; }
+  double min{0.};
+  double range{1.};
+
+  float at(double position) const noexcept { return min + position * range; }
+  operator double() const noexcept { return (value - min) / range; }
+  float& operator=(double position) { return value = at(position); }
+
+  // Without what going to the range and back rounds
+  friend bool operator==(float position, const ValueAssigner& self) noexcept
+  {
+    return self.at(position) == self.value;
+  }
 };
 template <>
 struct ValueAssigner<int>
 {
   int& value;
-  operator double() { return value; }
+  operator double() const { return value; }
   int& operator=(double d) { return value = d; }
 };
 template <>
 struct ValueAssigner<ossia::value>
 {
   ossia::value& value;
-  operator double() { return ossia::convert<float>(value); }
+  operator double() const { return ossia::convert<float>(value); }
   ossia::value& operator=(double d) { return value = float(d); }
 };
 template <typename T>
 double operator*(double lhs, const ValueAssigner<T>& rhs) noexcept
 {
-  return lhs * rhs.value;
+  return lhs * double(rhs);
 }
 
 template <typename T>
@@ -117,11 +128,11 @@ struct PaintVisitor
     for(std::size_t i = 0; i < N; i++)
     {
       // FIXME: exec Value isn't handled properly here.
-      SliderWrapper<float> slider{self, {v[i]}, {v[i]}};
+      SliderWrapper<float> slider{
+          self, {v[i], self.min, self.range()}, {v[i], self.min, self.range()}};
       slider.rect.moveTop(i * (defaultSliderSize.height() + 4));
       DefaultGraphicsSliderImpl::paint(
-          slider, skin, score::toNumber(self.min + v[i] * (self.max - self.min)),
-          &painter, &widget);
+          slider, skin, score::toNumber(v[i]), &painter, &widget);
     }
   }
 
@@ -189,7 +200,8 @@ struct EventVisitor
     for(int64_t i = 0; i < int64_t(N); i++)
     {
       // FIXME: exec Value isn't handled properly here.
-      SliderWrapper<float> slider{self, {v[i]}, {v[i]}};
+      SliderWrapper<float> slider{
+          self, {v[i], self.min, self.range()}, {v[i], self.min, self.range()}};
       slider.m_grab = (self.m_grab == i);
       bool had_grab{slider.m_grab};
       slider.rect.moveTop(i * (defaultSliderSize.height() + 4));
@@ -308,7 +320,7 @@ void QGraphicsMultiSlider::showTypeIn(QPointF scenePos)
   m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
     fields.reserve(v.size());
     for(std::size_t i = 0; i < v.size(); i++)
-      fields.push_back({names[i], min, max, min + v[i] * (max - min)});
+      fields.push_back({names[i], min, max, v[i]});
   }});
 
   m_typeIn = showTypeInBox(
@@ -316,7 +328,7 @@ void QGraphicsMultiSlider::showTypeIn(QPointF scenePos)
       [this](int i, double typed) {
     m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
       if(ossia::valid_index(i, v))
-        v[i] = (typed - min) / (max - min);
+        v[i] = typed;
     }});
     const QPointer self{this};
     sliderMoved();

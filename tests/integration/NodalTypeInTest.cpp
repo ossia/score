@@ -608,7 +608,7 @@ TEST_CASE(
     score::test::mouseClick(*view.viewport(), at(0.7));
     spin(20);
     const float dragged = sent();
-    REQUIRE(dragged != 0.2f);
+    REQUIRE(dragged == Catch::Approx(7.f));
 
     score::test::mouseClick(*view.viewport(), at(0.3));
     spin(20);
