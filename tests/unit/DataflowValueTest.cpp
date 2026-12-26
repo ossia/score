@@ -50,6 +50,7 @@
 #endif
 
 #include <csignal>
+#include <limits>
 
 namespace
 {
@@ -305,6 +306,55 @@ TEST_CASE("polymorphic port load through the dataflow factories", "[dataflow][po
     CHECK(audio->gain() == 0.7);
     CHECK(audio->pan() == Process::pan_weight{0.25, 0.75});
     CHECK(audio->propagate() == true);
+  }
+
+  SECTION("AudioOutlet: the channel count of an upmix that is off is kept in JSON")
+  {
+    Process::AudioOutlet src{"Out", Id<Process::Port>{2}, nullptr};
+    src.setUpmix(0, 8);
+
+    JSONReader r;
+    r.readFrom(src);
+    const rapidjson::Document doc = readJson(r.toByteArray());
+    JSONObject::Deserializer des{doc};
+    auto loaded = Process::load_outlet(des, nullptr);
+    auto audio = dynamic_cast<Process::AudioOutlet*>(loaded.get());
+    REQUIRE(audio);
+    CHECK(audio->upmixMode() == 0);
+    CHECK(audio->upmixChannels() == 8);
+  }
+
+  SECTION("AudioOutlet: an upmix out of range in binary data is brought back")
+  {
+    Process::AudioOutlet src{"Out", Id<Process::Port>{2}, nullptr};
+    src.setUpmixMode(2);
+    src.setUpmixChannels(1000);
+    const auto bytes = [](int mode, int channels) {
+      QByteArray b;
+      QDataStream{&b, QIODevice::WriteOnly} << mode << channels;
+      return b;
+    };
+    const auto valid = bytes(2, 1000);
+    const auto invalid = bytes(99, std::numeric_limits<int>::max());
+
+    QByteArray arr;
+    {
+      DataStream::Serializer s{&arr};
+      s.stream() << src;
+    }
+    REQUIRE(arr.count(valid) == 1);
+    DataStream::Deserializer des{arr.replace(valid, invalid)};
+    auto loaded = Process::load_outlet(des, nullptr);
+    auto audio = dynamic_cast<Process::AudioOutlet*>(loaded.get());
+    REQUIRE(audio);
+    CHECK(audio->upmixMode() == 0);
+    CHECK(audio->upmixChannels() == 1024);
+
+    auto data = src.saveData();
+    REQUIRE(data.count(valid) == 1);
+    src.loadData(data.replace(valid, invalid), {});
+    CHECK(src.upmixMode() == 0);
+    CHECK(src.upmixChannels() == 1024);
   }
 }
 

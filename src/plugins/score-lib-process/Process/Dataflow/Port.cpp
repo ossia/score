@@ -35,6 +35,9 @@
 #include <QSignalBlocker>
 
 #include <wobjectimpl.h>
+
+#include <algorithm>
+#include <utility>
 W_OBJECT_IMPL(Process::Port)
 W_OBJECT_IMPL(Process::Inlet)
 W_OBJECT_IMPL(Process::Outlet)
@@ -594,13 +597,25 @@ void AudioOutlet::mapExecution(
   f(*panInlet, audio_exec->pan_inlet);
 }
 
+// The values also come from files and scripts, and the audio thread makes as many
+// channels as it is asked.
+static int validUpmixMode(int m) noexcept
+{
+  return m == 1 || m == 2 ? m : 0;
+}
+static int validUpmixChannels(int c) noexcept
+{
+  return std::clamp(c, 0, 1024);
+}
+
 QByteArray AudioOutlet::saveData() const noexcept
 {
   QByteArray arr;
   {
     QDataStream p{&arr, QIODevice::WriteOnly};
     DataStreamInput ip{p};
-    ip << Port::saveData() << m_gain << m_pan << m_propagate;
+    ip << Port::saveData() << m_gain << m_pan << m_propagate << m_upmixMode
+       << m_upmixChannels;
   }
   return arr;
 }
@@ -611,6 +626,11 @@ void AudioOutlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexc
   QDataStream p{arr};
   DataStreamOutput op{p};
   op >> pdata >> m_gain >> m_pan >> m_propagate;
+  // Data saved before the upmix existed ends here.
+  if(!p.atEnd())
+    op >> m_upmixMode >> m_upmixChannels;
+  m_upmixMode = validUpmixMode(m_upmixMode);
+  m_upmixChannels = validUpmixChannels(m_upmixChannels);
   Port::loadData(pdata, flags);
   propagateChanged(m_propagate);
 }
@@ -655,6 +675,31 @@ void AudioOutlet::setPan(Process::pan_weight pan)
 
   m_pan = pan;
   panChanged(m_pan);
+}
+
+void AudioOutlet::setUpmixMode(int m)
+{
+  setUpmix(m, m_upmixChannels);
+}
+
+void AudioOutlet::setUpmixChannels(int c)
+{
+  setUpmix(m_upmixMode, c);
+}
+
+void AudioOutlet::setUpmix(int mode, int channels)
+{
+  const int old_mode = std::exchange(m_upmixMode, validUpmixMode(mode));
+  const int old_channels = std::exchange(m_upmixChannels, validUpmixChannels(channels));
+  const bool mode_changed = m_upmixMode != old_mode;
+  const bool channels_changed = m_upmixChannels != old_channels;
+
+  if(mode_changed)
+    upmixModeChanged(m_upmixMode);
+  if(channels_changed)
+    upmixChannelsChanged(m_upmixChannels);
+  if(mode_changed || channels_changed)
+    upmixChanged();
 }
 
 MidiInlet::~MidiInlet() { }
@@ -1728,7 +1773,7 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::AudioOutlet&
   // read((Process::Outlet&)p);
   m_stream << *p.gainInlet << *p.panInlet << p.m_gain
            << static_cast<const ossia::small_vector<double, 2>&>(p.m_pan)
-           << p.m_propagate;
+           << p.m_propagate << p.m_upmixMode << p.m_upmixChannels;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::AudioOutlet& p)
@@ -1736,7 +1781,9 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::AudioOutlet& p)
   p.gainInlet = Process::load_control_inlet(*this, &p);
   p.panInlet = Process::load_control_inlet(*this, &p);
   m_stream >> p.m_gain >> static_cast<ossia::small_vector<double, 2>&>(p.m_pan)
-      >> p.m_propagate;
+      >> p.m_propagate >> p.m_upmixMode >> p.m_upmixChannels;
+  p.m_upmixMode = Process::validUpmixMode(p.m_upmixMode);
+  p.m_upmixChannels = Process::validUpmixChannels(p.m_upmixChannels);
 }
 
 template <>
@@ -1749,6 +1796,10 @@ SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::AudioOutlet& p)
   obj["Gain"] = p.m_gain;
   obj["Pan"] = static_cast<const ossia::small_vector<double, 2>&>(p.m_pan);
   obj["Propagate"] = p.m_propagate;
+  if(p.m_upmixMode != 0)
+    obj["Upmix"] = p.m_upmixMode;
+  if(p.m_upmixChannels != 0)
+    obj["UpmixChannels"] = p.m_upmixChannels;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::AudioOutlet& p)
@@ -1778,6 +1829,10 @@ SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::AudioOutlet& p)
   p.m_gain = obj["Gain"].toDouble();
   static_cast<ossia::small_vector<double, 2>&>(p.m_pan) <<= obj["Pan"];
   p.m_propagate = obj["Propagate"].toBool();
+  if(auto it = obj.tryGet("Upmix"))
+    p.m_upmixMode = Process::validUpmixMode(it->toInt());
+  if(auto it = obj.tryGet("UpmixChannels"))
+    p.m_upmixChannels = Process::validUpmixChannels(it->toInt());
 }
 
 template <>
