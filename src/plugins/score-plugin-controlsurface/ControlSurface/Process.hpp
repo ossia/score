@@ -12,6 +12,8 @@
 
 #include <score_plugin_controlsurface_export.h>
 
+#include <vector>
+
 namespace Device
 {
 struct FullAddressAccessorSettings;
@@ -38,9 +40,8 @@ struct NodeObserver : public QObject
         &explorer, &Explorer::DeviceExplorerModel::nodeChanged, this,
         [this](Device::Node* n) {
       if(auto it = available.find(n); it != available.end())
-      {
-        f(n, it->second.id);
-      }
+        for(const auto& id : it->second)
+          f(n, id);
         });
   }
 
@@ -49,7 +50,7 @@ struct NodeObserver : public QObject
     auto node = Device::try_getNodeFromAddress(model.rootNode(), addr);
     if(node)
     {
-      available[node] = {std::move(addr), std::move(identifier)};
+      available[node].push_back(std::move(identifier));
     }
     else
     {
@@ -57,31 +58,22 @@ struct NodeObserver : public QObject
     }
   }
 
-  void unlisten(const State::Address& addr)
+  void unlisten(const Identifier& identifier)
   {
-    auto it = ossia::find_if(
-        available, [&](const auto& pair) { return pair.second.accessor == addr; });
-    if(it != available.end())
-    {
-      available.erase(it);
-    }
-    else
-    {
-      auto it
-          = ossia::find_if(missing, [&](const auto& p) { return p.accessor == addr; });
-      if(it != missing.end())
-        missing.erase(it);
-    }
+    for(auto& [node, ids] : available)
+      std::erase(ids, identifier);
+    std::erase_if(missing, [&](const auto& p) { return p.id == identifier; });
   }
 
-  struct AvailableNode
+  struct MissingNode
   {
     State::Address accessor;
     Identifier id;
   };
 
-  ossia::hash_map<Device::Node*, AvailableNode> available;
-  std::vector<AvailableNode> missing;
+  //! Several controls can be on the same address
+  ossia::hash_map<Device::Node*, std::vector<Identifier>> available;
+  std::vector<MissingNode> missing;
 };
 
 //! The control that best fits what the device says about a parameter.
@@ -90,7 +82,7 @@ Process::ControlInlet* makeControlFromType(
     const Id<Process::Port>& id, const Device::FullAddressAccessorSettings& addr,
     QObject* parent);
 
-class Model final : public Process::ProcessModel
+class SCORE_PLUGIN_CONTROLSURFACE_TEST_EXPORT Model final : public Process::ProcessModel
 {
   SCORE_SERIALIZE_FRIENDS
   PROCESS_METADATA_IMPL(ControlSurface::Model)

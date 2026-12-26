@@ -1,12 +1,18 @@
 #include "Executor.hpp"
 
 #include <Process/ExecutionFunctions.hpp>
+#include <Process/ExecutionTransaction.hpp>
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/common/path.hpp>
+
+#include <array>
+#include <memory>
+#include <utility>
+
 namespace ossia
 {
 template <typename T>
@@ -201,6 +207,7 @@ ProcessExecutorComponent::ProcessExecutorComponent(
     });
 
     std::weak_ptr<ossia::control_surface_node> weak_node = node;
+    followDomain(*ctrl, m_currentIndex);
     QObject::connect(
         ctrl, &Process::ControlInlet::valueChanged, this,
         con_unvalidated{ctx, m_currentIndex++, weak_node});
@@ -254,9 +261,38 @@ void ProcessExecutorComponent::inletAdded(Process::ControlInlet& inl)
 
   // Note: we cannot remove inlets in the exec as this would shift all the indices.
   // We cannot use pointers / refs in con_unvalidated as they may be invalidated upon reallocation.
+  followDomain(inl, m_currentIndex);
   QObject::connect(
       &inl, &Process::ControlInlet::valueChanged, this,
       con_unvalidated{ctx, m_currentIndex++, weak_node});
+}
+
+void ProcessExecutorComponent::followDomain(Process::ControlInlet& inl, int i)
+{
+  std::weak_ptr<ossia::control_surface_node> weak_node
+      = std::dynamic_pointer_cast<ossia::control_surface_node>(this->node);
+  QObject::connect(
+      &inl, &Process::ControlInlet::domainChanged, this, [this, &inl, i, weak_node] {
+    // What the control gives to a port: for the inlet and for the outlet
+    auto next = std::make_shared<std::array<ossia::domain, 2>>();
+    {
+      ossia::value_inlet port;
+      inl.setupExecution(port, this);
+      next->fill(port->domain);
+    }
+    in_exec([i, weak_node, next = std::move(next),
+             gcq = weak_gc]() mutable {
+      if(auto node = weak_node.lock(); node && i < std::ssize(node->root_inputs()))
+      {
+        std::swap(
+            node->root_inputs()[i]->target<ossia::value_port>()->domain, (*next)[0]);
+        std::swap(
+            node->root_outputs()[i]->target<ossia::value_port>()->domain, (*next)[1]);
+      }
+      if(auto gc_queue = gcq.lock())
+        gc_queue->enqueue(Execution::gc(std::move(next)));
+    });
+  });
 }
 
 ProcessExecutorComponent::~ProcessExecutorComponent() { }

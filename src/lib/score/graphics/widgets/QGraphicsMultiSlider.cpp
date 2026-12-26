@@ -6,13 +6,16 @@
 #include <score/tools/Debug.hpp>
 
 #include <ossia/detail/math.hpp>
+#include <ossia/network/domain/domain.hpp>
 #include <ossia/network/domain/domain_functions.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QGraphicsSceneMouseEvent>
 #include <QPainter>
 
+#include <algorithm>
 #include <array>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -29,11 +32,17 @@ template <>
 struct ValueAssigner<float>
 {
   float& value;
-  double min{0.};
-  double range{1.};
+  QGraphicsMultiSlider::Range range{};
 
-  float at(double position) const noexcept { return min + position * range; }
-  operator double() const noexcept { return (value - min) / range; }
+  float at(double position) const noexcept
+  {
+    return range.min + position * (range.max - range.min);
+  }
+  operator double() const noexcept
+  {
+    const double span = range.max - range.min;
+    return span == 0. ? 0. : (value - range.min) / span;
+  }
   float& operator=(double position) { return value = at(position); }
 
   // Without what going to the range and back rounds
@@ -57,12 +66,6 @@ struct ValueAssigner<ossia::value>
   ossia::value& operator=(double d) { return value = float(d); }
 };
 template <typename T>
-double operator*(double lhs, const ValueAssigner<T>& rhs) noexcept
-{
-  return lhs * double(rhs);
-}
-
-template <typename T>
 struct SliderWrapper
 {
   QGraphicsMultiSlider& parent;
@@ -73,8 +76,8 @@ struct SliderWrapper
 
   RightClickImpl* impl{};
 
-  double& min = parent.min;
-  double& max = parent.max;
+  double min = m_value.range.min;
+  double max = m_value.range.max;
 
   bool& m_hasExec{parent.m_hasExec};
 
@@ -87,8 +90,15 @@ struct SliderWrapper
 
   bool m_grab{};
   // TODO refactor with QGraphicsSliderBase
-  double getHandleX() const noexcept { return sliderRect().width() * m_value; }
-  double getExecHandleX() const noexcept { return sliderRect().width() * m_execValue; }
+  // A value can be out of the range: the handle is not
+  double getHandleX() const noexcept
+  {
+    return sliderRect().width() * std::clamp(double(m_value), 0., 1.);
+  }
+  double getExecHandleX() const noexcept
+  {
+    return sliderRect().width() * std::clamp(double(m_execValue), 0., 1.);
+  }
   QRectF sliderRect() const noexcept
   {
     return QRectF{rect.x(), rect.y(), rect.width(), 8};
@@ -129,7 +139,7 @@ struct PaintVisitor
     {
       // FIXME: exec Value isn't handled properly here.
       SliderWrapper<float> slider{
-          self, {v[i], self.min, self.range()}, {v[i], self.min, self.range()}};
+          self, {v[i], self.ranges[i]}, {v[i], self.ranges[i]}};
       slider.rect.moveTop(i * (defaultSliderSize.height() + 4));
       DefaultGraphicsSliderImpl::paint(
           slider, skin, score::toNumber(v[i]), &painter, &widget);
@@ -201,7 +211,7 @@ struct EventVisitor
     {
       // FIXME: exec Value isn't handled properly here.
       SliderWrapper<float> slider{
-          self, {v[i], self.min, self.range()}, {v[i], self.min, self.range()}};
+          self, {v[i], self.ranges[i]}, {v[i], self.ranges[i]}};
       slider.m_grab = (self.m_grab == i);
       bool had_grab{slider.m_grab};
       slider.rect.moveTop(i * (defaultSliderSize.height() + 4));
@@ -260,18 +270,56 @@ ossia::value QGraphicsMultiSlider::value() const
 
 void QGraphicsMultiSlider::setRange(const ossia::value& min, const ossia::value& max)
 {
-  this->min = ossia::convert<float>(min);
-  this->max = ossia::convert<float>(max);
+  setRange(ossia::make_domain(min, max));
 }
 
 void QGraphicsMultiSlider::setRange(const ossia::domain& dom)
 {
-  auto [min, max] = ossia::get_float_minmax(dom);
+  std::array<std::optional<float>, std::tuple_size_v<decltype(ranges)>> min, max;
 
-  if(min)
-    this->min = *min;
-  if(max)
-    this->max = *max;
+  const auto per_component = [&]<std::size_t N>(const ossia::vecf_domain<N>* d) {
+    if(d)
+    {
+      std::copy(d->min.begin(), d->min.end(), min.begin());
+      std::copy(d->max.begin(), d->max.end(), max.begin());
+    }
+    return d != nullptr;
+  };
+  const auto from_list = [](const std::vector<ossia::value>& list, auto& bounds) {
+    for(std::size_t i = 0; i < std::min(list.size(), bounds.size()); i++)
+      if(list[i].valid())
+        bounds[i] = ossia::convert<float>(list[i]);
+  };
+
+  if(auto list = dom.v.target<ossia::vector_domain>())
+  {
+    from_list(list->min, min);
+    from_list(list->max, max);
+  }
+  else if(
+      !per_component(dom.v.target<ossia::vecf_domain<2>>())
+      && !per_component(dom.v.target<ossia::vecf_domain<3>>())
+      && !per_component(dom.v.target<ossia::vecf_domain<4>>()))
+  {
+    const auto [lo, hi] = ossia::get_float_minmax(dom);
+    min.fill(lo);
+    max.fill(hi);
+  }
+
+  for(std::size_t i = 0; i < ranges.size(); i++)
+  {
+    auto& r = ranges[i];
+    r = {};
+    if(min[i])
+      r.min = *min[i];
+    if(max[i])
+      r.max = *max[i];
+    if(min[i] && !max[i] && r.min >= r.max)
+      r.max = r.min + 1.;
+    if(max[i] && !min[i] && r.max <= r.min)
+      r.min = r.max - 1.;
+  }
+  update();
 }
 
 void QGraphicsMultiSlider::setValue(ossia::value v)
@@ -320,15 +368,18 @@ void QGraphicsMultiSlider::showTypeIn(QPointF scenePos)
   m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
     fields.reserve(v.size());
     for(std::size_t i = 0; i < v.size(); i++)
-      fields.push_back({names[i], min, max, v[i]});
+      fields.push_back({names[i], ranges[i].min, ranges[i].max, v[i]});
   }});
 
   m_typeIn = showTypeInBox(
       *sc, scenePos, fields,
       [this](int i, double typed) {
     m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
-      if(ossia::valid_index(i, v))
-        v[i] = typed;
+      if(!ossia::valid_index(i, v))
+        return;
+      // The box has the bounds of when it was opened, rounded
+      const auto [min, max] = std::minmax(ranges[i].min, ranges[i].max);
+      v[i] = std::clamp(typed, min, max);
     }});
     const QPointer self{this};
     sliderMoved();

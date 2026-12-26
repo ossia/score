@@ -16,6 +16,11 @@
 #include <ossia/network/domain/domain.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <score/graphics/RightClickWidget.hpp>
+#include <score/graphics/widgets/Constants.hpp>
+
+#include <QDoubleSpinBox>
+#include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QPaintDevice>
@@ -88,15 +93,16 @@ QGraphicsItem* nodeItem(
   return item;
 }
 
-//! Keeps the texts painted on it
+//! Keeps the texts and the bars painted on it
 class TextRecorder final : public QPaintDevice
 {
   class Engine final : public QPaintEngine
   {
   public:
-    explicit Engine(QStringList& t)
+    Engine(QStringList& t, std::vector<QRectF>& r)
         : QPaintEngine{QPaintEngine::AllFeatures}
         , texts{t}
+        , rects{r}
     {
     }
     bool begin(QPaintDevice*) override { return true; }
@@ -104,15 +110,25 @@ class TextRecorder final : public QPaintDevice
     void updateState(const QPaintEngineState&) override { }
     void drawPixmap(const QRectF&, const QPixmap&, const QRectF&) override { }
     void drawPath(const QPainterPath&) override { }
+    void drawRects(const QRectF* r, int count) override
+    {
+      rects.insert(rects.end(), r, r + count);
+    }
+    void drawRects(const QRect* r, int count) override
+    {
+      rects.insert(rects.end(), r, r + count);
+    }
     void drawPolygon(const QPointF*, int, PolygonDrawMode) override { }
     void drawTextItem(const QPointF&, const QTextItem& t) override { texts << t.text(); }
     Type type() const override { return QPaintEngine::User; }
 
     QStringList& texts;
+    std::vector<QRectF>& rects;
   };
 
 public:
   QStringList texts;
+  std::vector<QRectF> rects;
 
   QPaintEngine* paintEngine() const override { return &m_engine; }
   int metric(PaintDeviceMetric m) const override
@@ -133,20 +149,34 @@ public:
   }
 
 private:
-  mutable Engine m_engine{texts};
+  mutable Engine m_engine{texts, rects};
 };
+
+void paintOn(TextRecorder& device, QGraphicsItem& item, QWidget& widget)
+{
+  QPainter p{&device};
+  QStyleOptionGraphicsItem opt;
+  item.paint(&p, &opt, &widget);
+}
 
 std::vector<double> shownBy(QGraphicsItem& item, QWidget& widget)
 {
   TextRecorder device;
-  {
-    QPainter p{&device};
-    QStyleOptionGraphicsItem opt;
-    item.paint(&p, &opt, &widget);
-  }
+  paintOn(device, item, widget);
   std::vector<double> res;
   for(const auto& t : device.texts)
     res.push_back(t.toDouble());
+  return res;
+}
+
+//! The width of the bar of each row
+std::vector<double> barsOf(QGraphicsItem& item, QWidget& widget)
+{
+  TextRecorder device;
+  paintOn(device, item, widget);
+  std::vector<double> res;
+  for(const auto& r : device.rects)
+    res.push_back(r.width());
   return res;
 }
 
@@ -250,4 +280,159 @@ TEST_CASE("a multi slider shows and sends the value of its port", "[integration]
   const auto& [name, make]
       = multi_sliders[GENERATE(range(std::size_t{0}, multi_sliders.size()))];
   checkShownIsSent(name, make, GENERATE(false, true));
+}
+
+namespace
+{
+//! A slider of two values in a view, and where a position in a row is
+struct Shown
+{
+  score::Document& doc;
+  OneControlProcess proc;
+  Process::ControlInlet& inlet{proc.control()};
+  QObject context;
+  QGraphicsScene scene;
+  QGraphicsView view{&scene};
+  QGraphicsItem* item{};
+
+  Shown(
+      const score::GUIApplicationContext& ctx, score::Document& d,
+      const State::Domain& domain)
+      : doc{d}
+      , proc{&baseInterval(d), [](QObject* parent) -> Process::ControlInlet* {
+    return new Process::MultiSlider{
+        ossia::vec2f{0.5f, 0.5f}, "Control", Id<Process::Port>{0}, parent};
+  }}
+  {
+    inlet.setDomain(domain);
+    item = nodeItem(ctx, d, inlet, context);
+    scene.addItem(item);
+    scene.setSceneRect(0, 0, 200, 100);
+    view.resize(300, 200);
+    view.show();
+    QApplication::processEvents();
+  }
+
+  ossia::vec2f value() const { return ossia::convert<ossia::vec2f>(inlet.value()); }
+
+  QPoint at(double position, int row) const
+  {
+    const auto size = score::defaultSliderSize;
+    return view.mapFromScene(item->mapToScene(
+        QPointF{position * size.width(), row * (size.height() + 4.) + 4.}));
+  }
+
+  void mouse(QEvent::Type type, QPoint pos)
+  {
+    const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+    const auto held
+        = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+    score::test::mouseEvent(
+        *view.viewport(), type, pos, button, held, Qt::NoModifier);
+    QApplication::processEvents();
+  }
+};
+
+template <typename F>
+void withSlider(const State::Domain& domain, F&& f)
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Shown s{ctx, *doc, domain};
+    f(s);
+  });
+}
+}
+
+TEST_CASE("each row of a multi slider has its own range", "[integration][gui]")
+{
+  // The cursor of the window device
+  const State::Domain cursor{
+      ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280.f, 270.f})};
+  withSlider(cursor, [](Shown& s) {
+    s.inlet.setValue(ossia::vec2f{640.f, 27.f});
+    const auto bars = barsOf(*s.item, *s.view.viewport());
+    REQUIRE(bars.size() == 2);
+    CHECK(bars[0] == Catch::Approx(30.));
+    CHECK(bars[1] == Catch::Approx(6.));
+
+    const auto steps = s.doc.commandStack().size();
+    const auto y = [](double v) { return Catch::Approx(v).margin(270. / 60.); };
+    s.mouse(QEvent::MouseButtonPress, s.at(0.2, 1));
+    CHECK(s.value()[1] == y(54.));
+    s.mouse(QEvent::MouseMove, s.at(0.8, 1));
+    CHECK(s.value()[1] == y(216.));
+    s.mouse(QEvent::MouseMove, s.at(0.5, 1));
+    s.mouse(QEvent::MouseButtonRelease, s.at(0.5, 1));
+    CHECK(s.value()[0] == 640.f);
+    CHECK(s.value()[1] == y(135.));
+
+    CHECK(s.doc.commandStack().size() == steps + 1);
+    s.doc.commandStack().undo();
+    CHECK(s.value() == ossia::vec2f{640.f, 27.f});
+  });
+}
+
+TEST_CASE("a multi slider follows the range of its port", "[integration][gui]")
+{
+  withSlider(State::Domain{}, [](Shown& s) {
+    const auto click = [&] {
+      s.mouse(QEvent::MouseButtonPress, s.at(0.7, 0));
+      s.mouse(QEvent::MouseButtonRelease, s.at(0.7, 0));
+      return s.value()[0];
+    };
+    s.inlet.setDomain(ossia::make_domain(0.f, 10.f));
+    CHECK(click() == Catch::Approx(7.).margin(0.2));
+
+    // The value is now out of the range: it stays, its bar does not go out
+    s.inlet.setDomain(ossia::make_domain(0.f, 1.f));
+    CHECK(shownBy(*s.item, *s.view.viewport())[0] == Catch::Approx(7.).margin(0.2));
+    CHECK(barsOf(*s.item, *s.view.viewport())[0] == Catch::Approx(60.));
+    CHECK(click() == Catch::Approx(0.7).margin(0.02));
+
+    // A single value
+    s.inlet.setDomain(ossia::make_domain(5.f, 5.f));
+    CHECK(click() == 5.f);
+
+    // One bound: never past it
+    ossia::domain_base<float> bound;
+    bound.min = 10.f;
+    s.inlet.setDomain(ossia::domain{bound});
+    CHECK(click() >= 10.f);
+    bound.min.reset();
+    bound.max = -10.f;
+    s.inlet.setDomain(ossia::domain{bound});
+    CHECK(click() <= -10.f);
+
+    // No range
+    s.inlet.setDomain(State::Domain{});
+    CHECK(click() == Catch::Approx(0.7).margin(0.02));
+  });
+}
+
+TEST_CASE("a value typed in a multi slider is in the range of its row", "[integration][gui]")
+{
+  const State::Domain cursor{
+      ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280.f, 270.f})};
+  withSlider(cursor, [](Shown& s) {
+    s.inlet.setValue(ossia::vec2f{640.f, 27.f});
+    score::test::mouseClick(*s.view.viewport(), s.at(0.5, 0), Qt::RightButton);
+    auto* proxy = score::currentRightClickWidget().data();
+    REQUIRE(proxy);
+    REQUIRE(proxy->widget());
+    const auto boxes = proxy->widget()->findChildren<QDoubleSpinBox*>();
+    REQUIRE(boxes.size() == 2);
+
+    boxes[1]->setValue(200.);
+    CHECK(s.value() == ossia::vec2f{640.f, 200.f});
+
+    // The range changes while the box is open
+    s.inlet.setDomain(
+        ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{100.f, 1.f / 6.f}));
+    boxes[1]->setValue(150.);
+    CHECK(s.value() == ossia::vec2f{640.f, 1.f / 6.f});
+    score::closeRightClickWidget();
+    QApplication::processEvents();
+  });
 }
