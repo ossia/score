@@ -343,6 +343,21 @@ void DocumentManager::forceCloseDocument(
   }
 }
 
+//! Cancels the save when not everything is written, on a full disk for example:
+//! neither write() nor commit() reports a part of a large file as an error, nor
+//! older versions of commit() one of a small file, which is buffered
+//! (QTBUG-132332). The part would replace the previous file.
+static void writeToFile(QSaveFile& f, const char* data, qint64 size)
+{
+  if(f.write(data, size) != size || !f.flush())
+    f.cancelWriting();
+}
+
+static void writeToFile(QSaveFile& f, const QByteArray& data)
+{
+  writeToFile(f, data.constData(), data.size());
+}
+
 static void writeJsonToFile(QSaveFile& f, const rapidjson::StringBuffer& buffer)
 {
   if(qEnvironmentVariableIsSet("SCORE_PRETTIFY_JSON"))
@@ -350,12 +365,12 @@ static void writeJsonToFile(QSaveFile& f, const rapidjson::StringBuffer& buffer)
     [[unlikely]];
     QJsonDocument doc = QJsonDocument::fromJson(
         QByteArray::fromRawData(buffer.GetString(), buffer.GetSize()));
-    f.write(doc.toJson(QJsonDocument::JsonFormat::Indented));
+    writeToFile(f, doc.toJson(QJsonDocument::JsonFormat::Indented));
   }
   else
   {
     [[likely]];
-    f.write(buffer.GetString(), buffer.GetSize());
+    writeToFile(f, buffer.GetString(), buffer.GetSize());
   }
 }
 
@@ -444,7 +459,7 @@ bool DocumentManager::saveDocument(Document& doc)
 
     if(savename.indexOf(".scorebin") != -1)
     {
-      f.write(doc.saveAsByteArray());
+      writeToFile(f, doc.saveAsByteArray());
     }
     else
     {
@@ -560,7 +575,7 @@ bool DocumentManager::saveDocumentAs(Document& doc, const QString& savename)
   updateProjectInfoBeforeSave(doc);
 
   if(savename.indexOf(".scorebin") != -1)
-    f.write(doc.saveAsByteArray());
+    writeToFile(f, doc.saveAsByteArray());
   else
   {
     JSONReader w;

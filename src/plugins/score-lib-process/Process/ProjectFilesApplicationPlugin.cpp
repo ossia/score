@@ -212,7 +212,6 @@ void ProjectFilesApplicationPlugin::archive()
   }
   QFileDialog::saveFileContent(
       zf.readAll(), name + QStringLiteral(".zip"), context.mainWindow);
-  doc->commandStack().markCurrentIndexAsSaved();
 #else
   auto doc = documentWithFolder(QObject::tr("Archiving"));
   if(!doc)
