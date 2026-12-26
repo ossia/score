@@ -4,7 +4,6 @@
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
-#include <Scenario/Commands/Interval/MakeBus.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
@@ -12,7 +11,7 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/Telemetry.hpp>
 
-#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/model/Skin.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/Bind.hpp>
@@ -23,12 +22,14 @@
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/network/base/node.hpp>
 
-#include <QComboBox>
 #include <QFrame>
+#include <QAbstractButton>
 #include <QHBoxLayout>
-#include <QLabel>
+#include <QMenu>
+#include <QPainter>
 #include <QPointer>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QTimer>
 #include <QToolButton>
@@ -73,9 +74,13 @@ QString sectionHelp(Section s)
     case Section::Buses:
       return QObject::tr("Intervals marked as buses in their inspector.");
     case Section::Inputs:
-      return QObject::tr("The sound card's inputs, one per channel.");
+      return QObject::tr(
+          "The sound card's inputs, one per channel. A fader trims its channel for "
+          "everything that reads it: the main input and the mapped ports too.");
     case Section::Outputs:
-      return QObject::tr("The sound card's outputs, one per channel.");
+      return QObject::tr(
+          "The sound card's outputs, one per channel. A fader sets the level of "
+          "everything its channel gets: the main output and the mapped ports too.");
     case Section::Mapped:
       return QObject::tr(
           "The main input, and the ports mapped onto some channels of the card.");
@@ -87,6 +92,78 @@ QString sectionHelp(Section s)
 
 const QString settings_sections = QStringLiteral("Mixer/HiddenSections");
 const QString settings_width = QStringLiteral("Mixer/StripWidth");
+
+//! The side of a folding section: its name, written downwards, under a
+//! triangle that points to where the strips go. Checked while unfolded.
+class SectionTab final : public QAbstractButton
+{
+public:
+  SectionTab(const QString& text, QWidget* parent)
+      : QAbstractButton{parent}
+  {
+    setText(text);
+    setCheckable(true);
+    setFocusPolicy(Qt::TabFocus);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+  }
+
+  static int thickness(const QFontMetrics& fm)
+  {
+    return fm.height() + score::scaledPixels(8);
+  }
+
+  QSize sizeHint() const override
+  {
+    return {thickness(fontMetrics()), fontMetrics().horizontalAdvance(text()) + score::scaledPixels(28)};
+  }
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    p.setRenderHint(QPainter::Antialiasing);
+    const auto& pal = palette();
+
+    p.fillRect(rect(), underMouse() ? pal.color(QPalette::Midlight) : pal.color(QPalette::Button));
+    if(hasFocus())
+    {
+      p.setPen(pal.color(QPalette::Highlight));
+      p.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+
+    // Unfolded, the triangle points to the strips; folded, along the tab.
+    const double a = score::scaledPixels(6);
+    const double x = (width() - a) / 2.;
+    const double y = score::scaledPixels(8);
+    QPolygonF arrow;
+    if(isChecked())
+      arrow << QPointF{x, y} << QPointF{x + a, y + a / 2.} << QPointF{x, y + a};
+    else
+      arrow << QPointF{x, y} << QPointF{x + a, y} << QPointF{x + a / 2., y + a};
+    p.setPen(Qt::NoPen);
+    p.setBrush(pal.color(QPalette::WindowText));
+    p.drawPolygon(arrow);
+
+    p.setPen(pal.color(QPalette::WindowText));
+    p.translate(width(), y + a + 6.);
+    p.rotate(90.);
+    p.drawText(
+        QRectF{0., 0., double(height()) - (y + a + 6.), double(width())},
+        Qt::AlignLeft | Qt::AlignVCenter, text());
+  }
+
+  void enterEvent(QEnterEvent* e) override
+  {
+    QAbstractButton::enterEvent(e);
+    update();
+  }
+  void leaveEvent(QEvent* e) override
+  {
+    QAbstractButton::leaveEvent(e);
+    update();
+  }
+};
 }
 
 class MixerPanel final : public QWidget
@@ -97,70 +174,80 @@ public:
       , m_context{ctx}
   {
     auto lay = new score::MarginLess<QVBoxLayout>{this};
-
-    // Which sections show, and how wide the strips are.
-    auto bar = new QWidget{this};
-    auto bar_lay = new score::MarginLess<QHBoxLayout>{bar};
-    bar_lay->setSpacing(2);
     QSettings s;
     const int hidden = s.value(settings_sections, 0).toInt();
-    for(int i = 0; i < section_count; i++)
-    {
-      auto sec = Section(i);
-      auto b = new QToolButton{bar};
-      b->setText(sectionName(sec));
-      b->setCheckable(true);
-      b->setChecked(!(hidden & (1 << i)));
-      b->setAutoRaise(true);
-      score::setHelp(b, sectionHelp(sec));
-      bar_lay->addWidget(b);
-      connect(b, &QToolButton::toggled, this, [this, i](bool shown) {
-        m_sections[i]->setVisible(shown);
-        QSettings s;
-        int hidden = s.value(settings_sections, 0).toInt();
-        hidden = shown ? (hidden & ~(1 << i)) : (hidden | (1 << i));
-        s.setValue(settings_sections, hidden);
-      });
-    }
-    bar_lay->addStretch(1);
-
-    m_widthCombo = new QComboBox{bar};
-    m_widthCombo->addItems({tr("Narrow"), tr("Normal"), tr("Wide")});
-    m_widthCombo->setCurrentIndex(
+    m_width = StripWidth(
         std::clamp(s.value(settings_width, int(StripWidth::Normal)).toInt(), 0, 2));
-    score::setHelp(m_widthCombo, tr("Width of every strip"));
-    bar_lay->addWidget(m_widthCombo);
-    connect(m_widthCombo, &QComboBox::currentIndexChanged, this, [this](int w) {
-      QSettings{}.setValue(settings_width, w);
-      forEachStrip([w](Strip& s) { s.setStripWidth(StripWidth(w)); });
-    });
-    lay->addWidget(bar);
 
     // The sections scroll; the master stays on the right.
     auto body = new QWidget{this};
     auto body_lay = new score::MarginLess<QHBoxLayout>{body};
     m_scroll = new QScrollArea{body};
     m_scroll->setWidgetResizable(true);
+    m_scroll->setFrameShape(QFrame::NoFrame);
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto content = new QWidget{m_scroll};
     auto content_lay = new score::MarginLess<QHBoxLayout>{content};
     content_lay->setSpacing(6);
+    auto setTabSize = [this](QToolButton* b) {
+      score::onSkinChange(b, [this, b] {
+        const int w = SectionTab::thickness(fontMetrics());
+        b->setFixedSize(w, w);
+      });
+    };
     for(int i = 0; i < section_count; i++)
     {
-      auto sec = new QFrame{content};
-      auto sec_lay = new score::MarginLess<QVBoxLayout>{sec};
-      auto title = new QLabel{sectionName(Section(i)), sec};
-      title->setAlignment(Qt::AlignLeft);
-      sec_lay->addWidget(title);
+      // A tab on the left folds the section's strips away.
+      auto sec = new QWidget{content};
+      auto sec_lay = new score::MarginLess<QHBoxLayout>{sec};
+      sec_lay->setSpacing(4);
+
+      auto side = new QWidget{sec};
+      auto side_lay = new score::MarginLess<QVBoxLayout>{side};
+      side_lay->setSpacing(1);
+      auto tab = new SectionTab{sectionName(Section(i)), side};
+      tab->setChecked(!(hidden & (1 << i)));
+      score::setHelp(tab, sectionHelp(Section(i)));
+      side_lay->addWidget(tab, 1);
+      if(Section(i) == Section::Mapped || Section(i) == Section::Virtual)
+      {
+        auto add = new QToolButton{side};
+        add->setText(QStringLiteral("+"));
+        add->setAutoRaise(true);
+        setTabSize(add);
+        score::setHelp(
+            add, tr("Add a port to the audio device: some channels of the sound "
+                    "card, or a virtual port."));
+        const std::string kind = Section(i) == Section::Virtual ? "virtual" : "in";
+        connect(add, &QToolButton::clicked, this, [this, kind] {
+          if(m_device)
+            addAudioPort(m_context, *m_device, this, kind);
+        });
+        side_lay->addWidget(add);
+      }
+      sec_lay->addWidget(side);
+
       auto strips = new QWidget{sec};
       auto strips_lay = new score::MarginLess<QHBoxLayout>{strips};
-      strips_lay->setSpacing(1);
+      strips_lay->setSpacing(2);
       strips_lay->setAlignment(Qt::AlignLeft);
+      strips->setVisible(tab->isChecked());
       sec_lay->addWidget(strips, 1);
       content_lay->addWidget(sec);
-      sec->setVisible(!(hidden & (1 << i)));
-      m_sections[i] = sec;
+
+      connect(tab, &SectionTab::toggled, this, [strips, i](bool shown) {
+        strips->setVisible(shown);
+        QSettings s;
+        int hidden = s.value(settings_sections, 0).toInt();
+        hidden = shown ? (hidden & ~(1 << i)) : (hidden | (1 << i));
+        s.setValue(settings_sections, hidden);
+      });
+      tab->setContextMenuPolicy(Qt::CustomContextMenu);
+      connect(tab, &QWidget::customContextMenuRequested, this, [this, tab](QPoint pos) {
+        widthMenu(tab->mapToGlobal(pos));
+      });
+
       m_strips[i] = strips;
     }
     content_lay->addStretch(1);
@@ -168,26 +255,21 @@ public:
     body_lay->addWidget(m_scroll, 1);
 
     m_master = new QWidget{body};
-    new score::MarginLess<QHBoxLayout>{m_master};
+    new score::MarginLess<QVBoxLayout>{m_master};
+    body_lay->addSpacing(12);
     body_lay->addWidget(m_master);
-    lay->addWidget(body, 1);
 
-    // An empty Buses section says how to fill it.
-    m_emptyBuses = new QWidget{m_strips[int(Section::Buses)]};
-    {
-      auto l = new QVBoxLayout{m_emptyBuses};
-      auto label = new QLabel{
-          tr("No bus yet.\nMark an interval as a bus in its inspector,\nor select "
-             "intervals and add them:"),
-          m_emptyBuses};
-      label->setWordWrap(true);
-      l->addWidget(label);
-      auto add = new QToolButton{m_emptyBuses};
-      add->setText(tr("Add the selected intervals"));
-      l->addWidget(add);
-      l->addStretch(1);
-      connect(add, &QToolButton::clicked, this, &MixerPanel::addSelectedAsBuses);
-    }
+    // The strips never get shorter than they can be; while the sections
+    // scroll, the master leaves the scroll bar's room too, so that both end
+    // at the same height.
+    auto bar_h = m_scroll->horizontalScrollBar()->sizeHint().height();
+    updateMinimumHeight();
+    connect(
+        m_scroll->horizontalScrollBar(), &QScrollBar::rangeChanged, this,
+        [this, bar_h](int, int max) {
+      m_master->layout()->setContentsMargins(0, 0, 0, max > 0 ? bar_h : 0);
+    });
+    lay->addWidget(body, 1);
 
     auto& devices = ctx.plugin<Explorer::DeviceDocumentPlugin>();
     if(auto audio = devices.list().audioDevice())
@@ -211,7 +293,10 @@ public:
     con(telemetry, &Execution::Telemetry::updated, this, update_meters);
     con(telemetry, &Execution::Telemetry::cleared, this, update_meters);
     con(ctx.coarseUpdateTimer, &QTimer::timeout, this,
-        [this] { forEachStrip([](Strip& s) { s.poll(); }); });
+        [this] {
+      if(isVisible())
+        forEachStrip([](Strip& s) { s.poll(); });
+    });
 
     setSelection(ctx.selectionStack.currentSelection());
   }
@@ -223,7 +308,42 @@ public:
   }
 
 private:
-  StripWidth width() const noexcept { return StripWidth(m_widthCombo->currentIndex()); }
+  StripWidth width() const noexcept { return m_width; }
+
+  //! The strips never get shorter than they can be, with room for the scroll
+  //! bar; this changes with the strips shown.
+  void updateMinimumHeight()
+  {
+    // New strips are shown, and counted, once the event loop runs.
+    QTimer::singleShot(0, this, [this] {
+      const int bar_h = m_scroll->horizontalScrollBar()->sizeHint().height();
+      m_scroll->widget()->layout()->activate();
+      m_scroll->setMinimumHeight(
+          m_scroll->widget()->minimumSizeHint().height() + bar_h);
+    });
+  }
+
+  //! The width of every strip.
+  void widthMenu(QPoint at)
+  {
+    QMenu menu;
+    auto widths = menu.addMenu(tr("Width of every strip"));
+    for(auto [w, name] :
+        {std::pair{StripWidth::Narrow, tr("Narrow")},
+         std::pair{StripWidth::Normal, tr("Normal")},
+         std::pair{StripWidth::Wide, tr("Wide")}})
+    {
+      auto act = widths->addAction(name);
+      act->setCheckable(true);
+      act->setChecked(m_width == w);
+      connect(act, &QAction::triggered, this, [this, w = w] {
+        m_width = w;
+        QSettings{}.setValue(settings_width, int(w));
+        forEachStrip([w](Strip& s) { s.setStripWidth(w); });
+      });
+    }
+    menu.exec(at);
+  }
 
   template <typename F>
   void forEachStrip(F&& f)
@@ -276,10 +396,8 @@ private:
       lay->addWidget(s);
       m_busStrips.push_back(s);
     }
-    lay->removeWidget(m_emptyBuses);
-    lay->addWidget(m_emptyBuses);
-    m_emptyBuses->setVisible(m_busStrips.empty());
     setSelection(m_context.selectionStack.currentSelection());
+    updateMinimumHeight();
   }
 
   void setupDevice()
@@ -321,7 +439,7 @@ private:
     for(auto p : proto.out_mappings)
       add(Section::Mapped, p, PortStrip::Meter::HardwareOutputs, mapping(*p));
     for(auto p : proto.virtaudio)
-      add(Section::Virtual, p, PortStrip::Meter::None);
+      add(Section::Virtual, p, PortStrip::Meter::Virtual);
 
     // The master: every output, after the master gain.
     if(auto p = proto.main_audio_out)
@@ -329,29 +447,18 @@ private:
       auto s = new PortStrip{*p, PortStrip::Meter::HardwareOutputs, {}, m_context, m_master};
       s->setStripWidth(StripWidth::Wide);
       score::setHelp(s, tr("The master: its gain applies to every output."));
-      m_master->layout()->addWidget(s);
+      static_cast<QVBoxLayout*>(m_master->layout())->addWidget(s, 1);
       m_portStrips.push_back(s);
     }
-  }
-
-  void addSelectedAsBuses()
-  {
-    auto& doc = m_context.model<Scenario::ScenarioDocumentModel>();
-    CommandDispatcher<> disp{m_context.commandStack};
-    for(auto& obj : m_context.selectionStack.currentSelection())
-      if(auto itv = qobject_cast<const Scenario::IntervalModel*>(obj.data());
-         itv && !itv->graphal() && !ossia::contains(doc.busIntervals, itv))
-        disp.submit<Scenario::Command::SetBus>(doc, *itv, true);
+    updateMinimumHeight();
   }
 
   const score::DocumentContext& m_context;
   QPointer<Dataflow::AudioDevice> m_device;
   QScrollArea* m_scroll{};
-  QComboBox* m_widthCombo{};
-  std::array<QWidget*, section_count> m_sections{};
+  StripWidth m_width{StripWidth::Normal};
   std::array<QWidget*, section_count> m_strips{};
   QWidget* m_master{};
-  QWidget* m_emptyBuses{};
   std::vector<BusStrip*> m_busStrips;
   std::vector<PortStrip*> m_portStrips;
   bool m_devicePending{};
@@ -365,7 +472,8 @@ PanelDelegate::PanelDelegate(const score::GUIApplicationContext& ctx)
   score::setHelp(
       m_widget,
       QObject::tr("The audio mixer: the buses of the score, and the ports of the audio "
-                  "device.\nRight-click a strip to change its width."));
+                  "device.\nRight-click a strip, or a section's side, to change the "
+                  "width of the strips."));
 }
 
 QWidget* PanelDelegate::widget()
