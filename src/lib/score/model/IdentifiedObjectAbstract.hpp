@@ -19,6 +19,9 @@ public:
   virtual int32_t id_val() const noexcept = 0;
   ~IdentifiedObjectAbstract() override;
 
+  //! How many were deleted since the start
+  static int64_t destroyedCount() noexcept;
+
   //! To be called by subclasses
   void identified_object_destroying(IdentifiedObjectAbstract* o)
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, identified_object_destroying, o)

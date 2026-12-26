@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -402,10 +403,30 @@ TEST_CASE("What a command submitted before it failed can be undone", "[unit][com
 TEST_CASE("An edit with others in it can be read from a backup", "[unit][command]")
 {
   withNesting([](NestingFixture& f) {
-    score::NestedEdits edits{new score::NestedEdits, {}};
+    const auto group = [](int count) {
+      auto cmd = std::make_unique<score::NestedEdits>();
+      for(int i = 0; i < count; i++)
+        cmd->addCommand(new score::NestedEdits);
+      return cmd;
+    };
+    score::NestedCommands nested;
+    nested.commands.push_back(group(2));
+    nested.commands.push_back(group(3));
+    nested.before = 1;
+    score::NestedEdits edits{group(1).release(), std::move(nested)};
     const score::CommandData data{edits};
     const std::unique_ptr<score::Command> read{
         f.doc.context().app.components.instantiateUndoCommand(data)};
-    CHECK(dynamic_cast<score::NestedEdits*>(read.get()));
+    const auto same = dynamic_cast<score::NestedEdits*>(read.get());
+    REQUIRE(same);
+    std::vector<int> counts;
+    for(const auto* cmd : same->commands())
+    {
+      const auto child = dynamic_cast<const score::NestedEdits*>(cmd);
+      REQUIRE(child);
+      counts.push_back(child->count());
+    }
+    CHECK(counts == std::vector{1, 2, 3});
+    CHECK(score::CommandData{*same}.data == data.data);
   });
 }

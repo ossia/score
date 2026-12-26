@@ -29,6 +29,7 @@ class Selection;
 OngoingCommandDispatcher::OngoingCommandDispatcher(
     const score::CommandStackFacade& stack)
     : ICommandDispatcher{stack}
+    , m_gesture{stack}
 {
 }
 OngoingCommandDispatcher::~OngoingCommandDispatcher() { }
@@ -68,11 +69,7 @@ void OngoingCommandDispatcher::watch(const QObject* obj)
 void OngoingCommandDispatcher::commit()
 {
   // What is submitted while the command is applied does not end it
-  if(m_cmd && !m_nested.applying)
-  {
-    stack().push(m_cmd.release(), std::move(m_nested));
-    stack().enableActions();
-  }
+  m_gesture.commit();
 
   // m_watched is kept: it makes the next edit of the same object reuse the
   // connection watch() already made. Nothing else reads it while no command is
@@ -85,29 +82,19 @@ void OngoingCommandDispatcher::rollback()
   if(m_watched)
     unwatch(m_watched);
   // What the undo causes may submit here
-  if(const auto cmd = std::exchange(m_cmd, {}))
-  {
-    stack().revert(std::move(m_nested), [&] { cmd->undo(stack().context()); });
-    stack().enableActions();
-  }
+  auto edits = m_gesture.take();
+  if(edits.empty())
+    return;
+  auto& [cmd, nested] = edits.front();
+  stack().revert(std::move(nested), [&] { cmd->undo(stack().context()); });
+  stack().enableActions();
 }
 
 void OngoingCommandDispatcher::rollback_without_undo()
 {
   if(m_watched)
     unwatch(m_watched);
-  // An edit that the command caused: undoing it brings the object back
-  if(m_nested.applying)
-    return;
-  if(m_cmd)
-  {
-    // The object went away, not those the other edits are about
-    for(auto& cmd : std::exchange(m_nested, {}).commands)
-      stack().push(cmd.release());
-    stack().enableActions();
-  }
-  m_cmd.reset();
-  m_watched = nullptr;
+  m_gesture.targetDestroyed();
 }
 
 namespace score

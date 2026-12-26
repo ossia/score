@@ -204,7 +204,6 @@ QObject* ObjectPath::find_impl(const score::DocumentContext& ctx) const
     }
     else
     {
-      SCORE_BREAKPOINT;
       throw std::runtime_error(QString("findById : id %1 not found")
                                    .arg(currentObjIdentifier.id())
                                    .toUtf8()

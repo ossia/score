@@ -1,5 +1,6 @@
 #pragma once
 #include <score/command/Dispatchers/ICommandDispatcher.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
 #include <score/command/Dispatchers/SendStrategy.hpp>
 #include <score/selection/SelectionStack.hpp>
 
@@ -43,65 +44,44 @@ class MultiOngoingCommandDispatcher final : public ICommandDispatcher
 public:
   MultiOngoingCommandDispatcher(const score::CommandStackFacade& stack)
       : ICommandDispatcher{stack}
+      , m_gesture{stack}
   {
   }
 
-  ~MultiOngoingCommandDispatcher() { cleanup(m_cmds); }
-
-  void submit(score::Command* cmd)
-  {
-    stack().disableActions();
-    submitNew(cmd);
-  }
+  void submit(score::Command* cmd) { submitNew(cmd); }
 
   void submitQuiet(score::Command* cmd)
   {
-    if(applying())
+    if(m_gesture.applying())
     {
       stack().push(cmd);
       return;
     }
     stack().disableActions();
-    m_cmds.push_back({cmd, {}});
+    m_gesture.begin(std::unique_ptr<score::Command>{cmd});
   }
 
   template <typename TheCommand, typename... Args>
   void submit(Args&&... args)
   {
-    if(m_cmds.empty())
+    const auto last = m_gesture.last();
+    if(!last || last->key() != TheCommand::static_key())
     {
-      stack().disableActions();
       submitNew(new TheCommand(std::forward<Args>(args)...));
+      return;
     }
-    else
+
+    auto cmd = safe_cast<TheCommand*>(last);
+    if constexpr(requires { bool(cmd->compatible(std::forward<Args>(args)...)); })
     {
-      auto& [last, nested] = m_cmds.back();
-      if(last->key() == TheCommand::static_key())
-      {
-        auto cmd = safe_cast<TheCommand*>(last);
-        if constexpr(requires { bool(cmd->compatible(std::forward<Args>(args)...)); })
-        {
-          if(cmd->compatible(std::forward<Args>(args)...))
-          {
-            cmd->update(std::forward<Args>(args)...);
-            stack().apply(*cmd, nested);
-          }
-          else
-          {
-            submitNew(new TheCommand(std::forward<Args>(args)...));
-          }
-        }
-        else
-        {
-          cmd->update(std::forward<Args>(args)...);
-          stack().apply(*cmd, nested);
-        }
-      }
-      else
+      if(!cmd->compatible(std::forward<Args>(args)...))
       {
         submitNew(new TheCommand(std::forward<Args>(args)...));
+        return;
       }
     }
+    cmd->update(std::forward<Args>(args)...);
+    m_gesture.apply();
   }
 
   // Give it something that behaves like AggregateCommand
@@ -109,17 +89,16 @@ public:
   void commit()
   {
     // What is submitted while a command is applied does not end the edition
-    if(!m_cmds.empty() && !applying())
+    if(m_gesture.last() && !m_gesture.applying())
     {
       auto theCmd = new CommitCommand;
-      for(auto& [cmd, nested] : m_cmds)
+      for(auto& [cmd, nested] : m_gesture.take())
       {
         if(nested.commands.empty())
-          theCmd->addCommand(cmd);
+          theCmd->addCommand(cmd.release());
         else
-          theCmd->addCommand(new score::NestedEdits{cmd, std::move(nested)});
+          theCmd->addCommand(new score::NestedEdits{cmd.release(), std::move(nested)});
       }
-      m_cmds.clear();
 
       stack().push(theCmd, {});
 
@@ -131,62 +110,33 @@ public:
   void rollback()
   {
     // What the undo causes may submit here
-    auto cmds = std::exchange(m_cmds, {});
+    auto cmds = m_gesture.take();
     stack().revert({}, [&] {
       for(auto it = cmds.rbegin(); it != cmds.rend(); ++it)
       {
         stack().revert(std::move(it->nested), [&] {
-          RollbackStrategy::rollback(stack().context(), {it->cmd});
+          RollbackStrategy::rollback(stack().context(), {it->cmd.get()});
         });
       }
     });
-
-    cleanup(cmds);
 
     stack().enableActions();
   }
 
 private:
-  struct Edit
-  {
-    score::Command* cmd{};
-    score::NestedCommands nested;
-  };
-
-  bool applying() const noexcept
-  {
-    return !m_cmds.empty() && m_cmds.back().nested.applying;
-  }
-
   void submitNew(score::Command* cmd)
   {
     // Submitted while the last one is applied: an edit that this one causes
-    if(applying())
+    if(m_gesture.applying())
     {
       stack().redoAndPush(cmd);
       return;
     }
 
-    m_cmds.push_back({cmd, {}});
-    try
-    {
-      stack().apply(*cmd, m_cmds.back().nested);
-    }
-    catch(...)
-    {
-      const std::unique_ptr<score::Command> failed{cmd};
-      auto made = std::move(m_cmds.back().nested.commands);
-      m_cmds.pop_back();
-      for(auto& edit : made)
-        m_cmds.push_back({edit.release(), {}});
-      throw;
-    }
+    stack().disableActions();
+    m_gesture.begin(std::unique_ptr<score::Command>{cmd});
+    m_gesture.applyNew();
   }
 
-  static void cleanup(std::vector<Edit>& cmds)
-  {
-    std::for_each(cmds.rbegin(), cmds.rend(), [](auto& e) { delete e.cmd; });
-  }
-
-  std::vector<Edit> m_cmds;
+  score::OpenGesture m_gesture;
 };

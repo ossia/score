@@ -1,6 +1,7 @@
 #pragma once
 #include <score/command/CommandStackFacade.hpp>
 #include <score/command/Dispatchers/ICommandDispatcher.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
 #include <score/command/Dispatchers/SendStrategy.hpp>
 #include <score/selection/SelectionStack.hpp>
 
@@ -20,47 +21,43 @@ class SingleOngoingCommandDispatcher : public ICommandDispatcher
 public:
   SingleOngoingCommandDispatcher(const score::CommandStackFacade& stack)
       : ICommandDispatcher{stack}
+      , m_gesture{stack}
   {
   }
 
   template <typename... Args>
   void submit(Args&&... args)
   {
-    if(!m_cmd)
+    if(const auto cmd = m_gesture.last())
     {
-      stack().disableActions();
-      m_cmd = std::make_unique<TheCommand>(std::forward<Args>(args)...);
+      static_cast<TheCommand*>(cmd)->update(std::forward<Args>(args)...);
     }
     else
     {
-      m_cmd->update(std::forward<Args>(args)...);
+      stack().disableActions();
+      m_gesture.begin(std::make_unique<TheCommand>(std::forward<Args>(args)...));
     }
 
-    stack().apply(*m_cmd, m_nested);
+    m_gesture.apply();
   }
 
   void commit()
   {
     // What is submitted while the command is applied does not end it
-    if(m_cmd && !m_nested.applying)
-    {
-      stack().push(m_cmd.release(), std::move(m_nested));
-      stack().enableActions();
-    }
+    m_gesture.commit();
   }
 
   void rollback()
   {
     // What the undo causes may submit here
-    if(const auto cmd = std::exchange(m_cmd, {}))
-    {
-      stack().revert(
-          std::move(m_nested), [&] { cmd->undo(stack().context()); });
-      stack().enableActions();
-    }
+    auto edits = m_gesture.take();
+    if(edits.empty())
+      return;
+    auto& [cmd, nested] = edits.front();
+    stack().revert(std::move(nested), [&] { cmd->undo(stack().context()); });
+    stack().enableActions();
   }
 
-protected:
-  std::unique_ptr<TheCommand> m_cmd;
-  score::NestedCommands m_nested;
+private:
+  score::OpenGesture m_gesture;
 };

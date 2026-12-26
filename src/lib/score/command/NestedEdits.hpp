@@ -2,6 +2,9 @@
 #include <score/command/AggregateCommand.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 
+#include <QDebug>
+
+#include <exception>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -25,6 +28,21 @@ struct NestedCommands
   bool applied{};
   bool applying{};
 };
+
+//! What an edit caused may be about an object that this edit deleted afterwards.
+//! It has nothing to restore then: undoing the edit brings back the object of before.
+template <typename F>
+void ifStillThere(F&& f)
+{
+  try
+  {
+    f();
+  }
+  catch(const std::exception& e)
+  {
+    qDebug() << "Nested edit skipped:" << e.what();
+  }
+}
 
 //! Takes each command as it is pushed
 using NestedSink = std::function<void(Command*)>;
@@ -51,12 +69,26 @@ public:
     nested = {};
   }
 
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    for(auto it = m_cmds.rbegin(); it != m_cmds.rend(); ++it)
+    {
+      if(*it == m_cmds.front())
+        (*it)->undo(ctx);
+      else
+        ifStillThere([&] { (*it)->undo(ctx); });
+    }
+  }
+
   void redo(const score::DocumentContext& ctx) const override
   {
     int done = 0;
     for(const auto* cmd : m_cmds)
     {
-      cmd->redo(ctx);
+      if(done == 0)
+        cmd->redo(ctx);
+      else
+        ifStillThere([&] { cmd->redo(ctx); });
       if(done > 0 && done == m_before)
         m_cmds.front()->redo(ctx);
       done++;
