@@ -43,6 +43,8 @@
 #include <score/tools/Bind.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/ssize.hpp>
 
 #include <QApplication>
@@ -222,7 +224,7 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
   con(m_model, &IntervalModel::layerRemoved, this,
       [this](SlotId s, const Id<Process::ProcessModel>& proc) {
     if(s.smallView())
-      removeLayer(m_model.processes.at(proc));
+      removeLayer(s.index, m_model.processes.at(proc));
   });
   con(m_model, &IntervalModel::frontLayerChanged, this,
       [this](int pos, OptionalId<Process::ProcessModel> proc) {
@@ -672,10 +674,8 @@ void TemporalIntervalPresenter::createLayer(
         m_context, m_zoomRatio, def_width, def_width, slot_height, m_view, this);
     // TODO on_layerModelPutToFront(i, slot.layers.front().model());
 
-    // TODO we should remove the connection when the layer is removed.
-    // Maybe put the QMetaObject::Connection in a small struct - or just
-    // call QObject::disconnect(process, *, this, *); if it does not break
-    // other things ?
+    // Once per process: they update all its layers
+    LayerData::disconnect(proc, *this);
     const auto updateLoops = [this, &proc] {
       forEachLayer(proc, [&](int slot, LayerData& ld) {
         if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
@@ -755,9 +755,9 @@ void TemporalIntervalPresenter::forEachLayer(const Process::ProcessModel& proc, 
   if(m_model.smallViewVisible())
     for(int i = 0; i < std::ssize(m_slots); i++)
       if(auto slot = m_slots[i].getLayerSlot())
-        if(auto ld = ossia::ptr_find_if(
-               slot->layers, [&](const LayerData& ld) { return &ld.model() == &proc; }))
-          f(i, *ld);
+        for(auto& ld : slot->layers)
+          if(&ld.model() == &proc)
+            f(i, ld);
 }
 
 void TemporalIntervalPresenter::updateProcessShape(int slot, LayerData& ld)
@@ -794,28 +794,31 @@ void TemporalIntervalPresenter::on_processRemoving(const Process::ProcessModel& 
   }
 }
 
-void TemporalIntervalPresenter::removeLayer(const Process::ProcessModel& proc)
+void TemporalIntervalPresenter::removeLayer(int slot, const Process::ProcessModel& proc)
 {
-  if(m_model.smallViewVisible())
+  if(!m_model.smallViewVisible() || !ossia::valid_index(slot, m_slots))
+    return;
+
+  if(auto lay_slt = m_slots[slot].getLayerSlot())
   {
-    for(SlotPresenter& slot : m_slots)
-    {
-      if(auto lay_slt = slot.getLayerSlot())
-      {
-        ossia::remove_erase_if(lay_slt->layers, [&](LayerData& ld) {
-          bool to_delete = ld.model().id() == proc.id();
+    ossia::remove_erase_if(lay_slt->layers, [&](LayerData& ld) {
+      bool to_delete = ld.model().id() == proc.id();
 
-          if(to_delete)
-          {
-            LayerData::disconnect(ld.model(), *this);
-            ld.cleanup();
-          }
+      if(to_delete)
+        ld.cleanup();
 
-          return to_delete;
-        });
-      }
-    }
+      return to_delete;
+    });
+    disconnectIfNotShown(proc);
   }
+}
+
+void TemporalIntervalPresenter::disconnectIfNotShown(const Process::ProcessModel& proc)
+{
+  bool shown = false;
+  forEachLayer(proc, [&](int, LayerData&) { shown = true; });
+  if(!shown)
+    LayerData::disconnect(proc, *this);
 }
 
 void TemporalIntervalPresenter::on_slotRemoved(int pos)
@@ -823,15 +826,18 @@ void TemporalIntervalPresenter::on_slotRemoved(int pos)
   if(pos < std::ssize(m_slots))
   {
     SlotPresenter& slot = m_slots[pos];
+    ossia::small_vector<const Process::ProcessModel*, 4> removed;
     if(auto lay_slt = slot.getLayerSlot())
     {
+      removed.reserve(lay_slt->layers.size());
       for(auto& layer : lay_slt->layers)
-      {
-        LayerData::disconnect(layer.model(), *this);
-      }
+        removed.push_back(&layer.model());
     }
     slot.cleanup(this->view()->scene());
     m_slots.erase(m_slots.begin() + pos);
+
+    for(auto* proc : removed)
+      disconnectIfNotShown(*proc);
 
     updatePositionsSoon();
   }
@@ -973,6 +979,9 @@ void TemporalIntervalPresenter::on_layerModelPutToFront(
                 = m_context.processList.findDefaultFactory(ld.model().concreteKey());
             ld.putToFront();
             ld.setZValue(2);
+            // One of each for the slot, which can have the process twice
+            if(slt->headerDelegate)
+              continue;
             {
               slt->headerDelegate
                   = factory->makeHeaderDelegate(ld.model(), m_context, slt->header);

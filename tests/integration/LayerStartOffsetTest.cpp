@@ -8,7 +8,9 @@
 #include <Midi/Commands/AddNote.hpp>
 #include <Midi/MidiProcess.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddLayerInNewSlot.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalView.hpp>
@@ -38,6 +40,8 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace
@@ -320,6 +324,19 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! How many slots are connected to a signal of an object
+int receivers(const QObject& object, const char* signal)
+{
+  struct Access : QObject
+  {
+    using QObject::receivers;
+  };
+  return (object.*(&Access::receivers))(signal);
+}
+}
+
 TEST_CASE(
     "A process shown in two slots follows its offset and its loops in both",
     "[scenario][smallview][offset]")
@@ -337,15 +354,15 @@ TEST_CASE(
           TimeVal::fromMsecs(9000), 0.1);
       proc = &m.createProcess<Automation::ProcessModel>(*box, {}, {});
       m.addLayerInNewSlot(*box, *proc);
-      // What a drop of the process from the Objects panel onto its interval does
-      m.addLayerInNewSlot(*box, *proc);
       m.showRack(*box);
       m.commit();
     }
+    // The loops are whole pixels long: 8 s are 800 pixels
+    presenterOf(*doc).setZoomRatio(TimeVal::fromMsecs(10).impl);
     settle();
     REQUIRE(box->smallViewVisible());
 
-    // Where the layer of each slot is and how many times it is repeated
+    // Where each layer of the process is and how many times it is repeated
     using State = std::pair<double, std::size_t>;
     const auto layers = [&] {
       std::vector<State> r;
@@ -356,24 +373,135 @@ TEST_CASE(
               r.emplace_back(ld.mainView()->pos().x(), ld.count());
       return r;
     };
-    REQUIRE(layers() == std::vector<State>(2, {0., 1}));
+    // Every layer follows; the process is then as before
+    const auto check = [&](const char* step, std::size_t count) {
+      INFO(step);
+      const auto all = [&](double x, std::size_t repeated) {
+        return std::vector<State>(count, {x, repeated});
+      };
+      REQUIRE(layers() == all(0., 1));
+      proc->setStartOffset(TimeVal::fromMsecs(500));
+      CHECK(layers() == all(-50., 1));
+      proc->setLoopDuration(TimeVal::fromMsecs(2000));
+      proc->setLoops(true);
+      CHECK(layers() == all(-50., 4));
+      proc->setLoopDuration(TimeVal::fromMsecs(4000));
+      CHECK(layers() == all(-50., 2));
+      proc->setLoops(false);
+      proc->setStartOffset(TimeVal::zero());
+      CHECK(layers() == all(0., 1));
+    };
+    check("one slot", 1);
+    const auto connected = [&] {
+      return std::array{
+          receivers(*proc, SIGNAL(startOffsetChanged(TimeVal))),
+          receivers(*proc, SIGNAL(loopsChanged(bool))),
+          receivers(*proc, SIGNAL(loopDurationChanged(TimeVal)))};
+    };
+    const auto one_slot = connected();
+    REQUIRE(std::ranges::all_of(one_slot, [](int n) { return n > 0; }));
 
-    setOffset(*doc, *proc, TimeVal::fromMsecs(500));
-    REQUIRE(layers().size() == 2);
-    CHECK(layers()[0].first < -1.);
-    CHECK(layers()[1] == layers()[0]);
+    // What a drop of the process from the Objects panel onto its interval does
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddLayerInNewSlot{*box, proc->id()});
+    settle();
+    check("two slots", 2);
+    // Once for the process, not for each of its layers
+    CHECK(connected() == one_slot);
 
-    CommandDispatcher<> disp{doc->context().commandStack};
-    disp.submit(new Process::SetLoopDuration{*proc, TimeVal::fromMsecs(2000)});
-    disp.submit(new Process::SetLoop{*proc, true});
-    CHECK(layers()[0].second == 4);
-    CHECK(layers()[1] == layers()[0]);
-    disp.submit(new Process::SetLoopDuration{*proc, TimeVal::fromMsecs(4000)});
-    CHECK(layers()[0].second == 2);
-    CHECK(layers()[1] == layers()[0]);
+    for(int i = 0; i < 3; i++)
+    {
+      box->swapSlots(0, 1, Scenario::Slot::SmallView);
+      settle();
+    }
+    CHECK(connected() == one_slot);
+    check("two slots made again", 2);
 
-    disp.submit(new Process::SetLoop{*proc, false});
-    setOffset(*doc, *proc, TimeVal::zero());
-    CHECK(layers() == std::vector<State>(2, {0., 1}));
+    doc->commandStack().undo();
+    settle();
+    check("the drop undone", 1);
+    doc->commandStack().redo();
+    settle();
+    check("the drop redone", 2);
+    CHECK(connected() == one_slot);
+
+    // What dragging a slot onto the other does: a slot with the process twice
+    auto rack = box->smallView();
+    REQUIRE(rack.size() == 2);
+    rack[1].processes.push_back(proc->id());
+    rack.erase(rack.begin());
+    box->replaceSmallView(rack);
+    settle();
+    check("the slots merged", 2);
+    CHECK(connected() == one_slot);
+
+    // Its ports are in the footer of the slot, once
+    const auto id = proc->id();
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::RemoveProcessFromInterval{*box, id});
+    settle();
+    CHECK(box->processes.find(id) == box->processes.end());
+    doc->commandStack().undo();
+    settle();
+    proc = &box->processes.at(id);
+    check("deleted from the merged slot, then undone", 2);
+  });
+}
+
+TEST_CASE(
+    "A layer removed from a slot stays in the others",
+    "[scenario][smallview][offset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Scenario::IntervalModel* box{};
+    Process::ProcessModel* proc{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(
+          score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+          TimeVal::fromMsecs(9000), 0.1);
+      proc = &m.createProcess<Automation::ProcessModel>(*box, {}, {});
+      m.addLayerInNewSlot(*box, *proc);
+      m.addLayerInNewSlot(*box, m.createProcess<Automation::ProcessModel>(*box, {}, {}));
+      m.showRack(*box);
+      m.commit();
+    }
+    settle();
+
+    // In which slots the process is seen, all moved by its offset
+    const auto shown = [&] {
+      proc->setStartOffset(TimeVal::fromMsecs(500));
+      std::vector<std::size_t> r;
+      const auto& slots = shownBox(*doc, *box).getSlots();
+      for(std::size_t i = 0; i < slots.size(); i++)
+        if(auto* s = ossia::get_if<Scenario::LayerSlotPresenter>(&slots[i]))
+          for(const auto& ld : s->layers)
+            if(&ld.model() == proc)
+            {
+              r.push_back(i);
+              CHECK(ld.mainView()->pos().x() < -1.);
+            }
+      proc->setStartOffset(TimeVal::zero());
+      return r;
+    };
+    using Slots = std::vector<std::size_t>;
+    REQUIRE(shown() == Slots{0});
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      m.addLayer(*box, 1, *proc);
+      m.commit();
+    }
+    settle();
+    CHECK(shown() == Slots{0, 1});
+    doc->commandStack().undo();
+    settle();
+    CHECK(shown() == Slots{0});
+    doc->commandStack().redo();
+    settle();
+    CHECK(shown() == Slots{0, 1});
   });
 }
