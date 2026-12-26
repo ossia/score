@@ -244,6 +244,12 @@ score_add_test(test_integration_scenario_roundtrip
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# What a script edits while another edit is applied is undone with it.
+score_add_test(test_integration_nested_edit_undo
+  SOURCES NestedEditUndoTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
+
 # The File > Project files submenu: present, placed, and unambiguous.
 score_add_test(test_integration_project_files_menu
   SOURCES ProjectFilesMenuTest.cpp

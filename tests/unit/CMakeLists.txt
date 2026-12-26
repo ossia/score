@@ -3238,6 +3238,12 @@ if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
   set_target_properties(test_unit_opengl_without_shaders PROPERTIES ENABLE_EXPORTS 1)
 endif()
 
+# What a command submits while it is applied is a part of it.
+score_add_test(test_unit_command_nesting
+  SOURCES CommandNestingTest.cpp
+  APP
+  PLUGINS score_lib_base)
+
 # The selection stack keeps its empty bottom selection through the capped
 # history and object pruning.
 score_add_test(test_unit_selection_stack_bottom

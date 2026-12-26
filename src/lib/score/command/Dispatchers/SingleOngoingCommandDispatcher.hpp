@@ -1,10 +1,12 @@
 #pragma once
 #include <score/command/CommandStackFacade.hpp>
 #include <score/command/Dispatchers/ICommandDispatcher.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
 #include <score/command/Dispatchers/SendStrategy.hpp>
 #include <score/selection/SelectionStack.hpp>
 
 #include <memory>
+#include <utility>
 
 /**
  * @brief The SingleOngoingCommandDispatcher class
@@ -19,48 +21,43 @@ class SingleOngoingCommandDispatcher : public ICommandDispatcher
 public:
   SingleOngoingCommandDispatcher(const score::CommandStackFacade& stack)
       : ICommandDispatcher{stack}
+      , m_gesture{stack}
   {
   }
 
   template <typename... Args>
   void submit(Args&&... args)
   {
-    if(!m_cmd)
+    if(const auto cmd = m_gesture.last())
     {
-      stack().disableActions();
-      m_cmd = std::make_unique<TheCommand>(std::forward<Args>(args)...);
+      static_cast<TheCommand*>(cmd)->update(std::forward<Args>(args)...);
     }
     else
     {
-      m_cmd->update(std::forward<Args>(args)...);
+      stack().disableActions();
+      m_gesture.begin(std::make_unique<TheCommand>(std::forward<Args>(args)...));
     }
 
-    score::SelectionStack::Batch b{stack().selectionStack()};
-    m_cmd->redo(stack().context());
+    m_gesture.apply();
   }
 
   void commit()
   {
-    if(m_cmd)
-    {
-      SendStrategy::Quiet::send(stack(), m_cmd.release());
-      stack().enableActions();
-    }
+    // What is submitted while the command is applied does not end it
+    m_gesture.commit();
   }
 
   void rollback()
   {
-    if(m_cmd)
-    {
-      {
-        score::SelectionStack::Batch b{stack().selectionStack()};
-        m_cmd->undo(stack().context());
-      }
-      stack().enableActions();
-    }
-    m_cmd.reset();
+    // What the undo causes may submit here
+    auto edits = m_gesture.take();
+    if(edits.empty())
+      return;
+    auto& [cmd, nested] = edits.front();
+    stack().revert(std::move(nested), [&] { cmd->undo(stack().context()); });
+    stack().enableActions();
   }
 
-protected:
-  std::unique_ptr<TheCommand> m_cmd;
+private:
+  score::OpenGesture m_gesture;
 };
