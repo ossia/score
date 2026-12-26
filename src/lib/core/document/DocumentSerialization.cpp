@@ -95,8 +95,6 @@ void Document::saveAsJson(JSONObject::Serializer& writer)
   writer.stream.String(SCORE_TAG_NO_V);
 
   writer.stream.EndObject();
-  // Indicate in the stack that the current position is saved
-  m_commandStack.markCurrentIndexAsSaved();
 }
 
 QByteArray Document::saveAsByteArray()
@@ -138,9 +136,6 @@ QByteArray Document::saveAsByteArray()
 
   auto hash = QCryptographicHash::hash(global, QCryptographicHash::Algorithm::Sha512);
   writer << hash;
-
-  // Indicate in the stack that the current position is saved
-  m_commandStack.markCurrentIndexAsSaved();
   return global;
 }
 

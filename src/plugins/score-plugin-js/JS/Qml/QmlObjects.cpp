@@ -3,6 +3,7 @@
 #include <limits>
 #include <Process/Process.hpp>
 
+#include <JS/Qml/Handle.hpp>
 #include <JS/Qml/Metatypes.hpp>
 #if defined(SCORE_HAS_GPU_JS)
 #include <JS/Qml/QmlRhiObjects.hpp>
@@ -10,6 +11,7 @@
 
 #include <ossia/math/safe_math.hpp>
 
+#include <QQmlEngine>
 #include <QVector2D>
 #include <QVector3D>
 #include <QVector4D>
@@ -308,6 +310,27 @@ void AudioOutlet::setChannel(int i, const QJSValue& v)
       data[s] = 0.;
     }
   }
+}
+
+void ScriptUI::setProcess(Process::ProcessModel* v)
+{
+  m_process = v;
+  delete m_processHandle;
+  m_processHandle = nullptr;
+  if(v)
+  {
+    if(auto h = Handle::make(v))
+    {
+      h->setParent(this);
+      QQmlEngine::setObjectOwnership(h, QQmlEngine::CppOwnership);
+      m_processHandle = h;
+    }
+  }
+}
+
+QObject* ScriptUI::processHandle() const noexcept
+{
+  return m_processHandle;
 }
 
 Process::Inlet* ScriptUI::inlet(int i) const noexcept

@@ -15,6 +15,10 @@
 #include <verdigris>
 namespace score
 {
+//! Whether two tag values, or two maps of tags, are the same JSON. The ==
+//! of QVariant converts: for it true, 1 and "1" are equal.
+SCORE_LIB_BASE_EXPORT bool sameTagValue(const QVariant& a, const QVariant& b);
+
 /**
  * @brief The ModelMetadata class
  */
@@ -50,6 +54,11 @@ public:
   void setColorName(const QString&) noexcept;
   void setLabel(const QString&) noexcept;
 
+  //! Free key / value annotations. Values are JSON-compatible: null, bool,
+  //! number, string, and lists or maps of those.
+  const QVariantMap& getTags() const noexcept;
+  void setTags(const QVariantMap&) noexcept;
+
   void NameChanged(const QString& arg) E_SIGNAL(SCORE_LIB_BASE_EXPORT, NameChanged, arg)
   void CommentChanged(const QString& arg)
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, CommentChanged, arg)
@@ -57,6 +66,8 @@ public:
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, ColorChanged, arg)
   void LabelChanged(const QString& arg)
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, LabelChanged, arg)
+  void TagsChanged(const QVariantMap& arg)
+      E_SIGNAL(SCORE_LIB_BASE_EXPORT, TagsChanged, arg)
   void metadataChanged() E_SIGNAL(SCORE_LIB_BASE_EXPORT, metadataChanged)
 
   PROPERTY(QString, name READ getName WRITE setName NOTIFY NameChanged)
@@ -65,12 +76,14 @@ public:
   PROPERTY(
       QString, colorName READ getColorName WRITE setColorName NOTIFY ColorChanged)
   PROPERTY(QString, label READ getLabel WRITE setLabel NOTIFY LabelChanged)
+  PROPERTY(QVariantMap, tags READ getTags NOTIFY TagsChanged)
 
 private:
   QString m_scriptingName;
   QString m_comment;
   ColorRef m_color;
   QString m_label;
+  QVariantMap m_tags;
   bool m_touchedName{};
 };
 }

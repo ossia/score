@@ -9,6 +9,7 @@
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
+#include <Scenario/Process/Algorithms/StandardCreationPolicy.hpp>
 #include <Scenario/Process/Algorithms/StandardRemovalPolicy.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -24,6 +25,8 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 #include <score/tools/MapCopy.hpp>
+
+#include <ossia/detail/hash_map.hpp>
 
 #include <QList>
 #include <QSet>
@@ -180,6 +183,22 @@ RemoveSelection::RemoveSelection(const Scenario::ProcessModel& scenar, Selection
       m_removedIntervals.push_back({interval->id(), arr});
     }
   }
+
+  ossia::hash_set<const QObject*> seen;
+  for(const auto& [id, data] : m_removedStates)
+  {
+    const auto& ev = scenar.events.at(scenar.states.at(id).eventId());
+    if(ev.states().size() > 1 && seen.insert(&ev).second)
+      m_statesBefore.emplace_back(
+          ev.id(), std::vector<Id<StateModel>>(ev.states().begin(), ev.states().end()));
+  }
+  for(const auto& [id, data] : m_cleanedEvents)
+  {
+    const auto& ts = scenar.timeSyncs.at(scenar.events.at(id).timeSync());
+    if(ts.events().size() > 1 && seen.insert(&ts).second)
+      m_eventsBefore.emplace_back(
+          ts.id(), std::vector<Id<EventModel>>(ts.events().begin(), ts.events().end()));
+  }
 }
 
 void RemoveSelection::undo(const score::DocumentContext& ctx) const
@@ -294,6 +313,13 @@ void RemoveSelection::undo(const score::DocumentContext& ctx) const
     }
   }
 
+  for(const auto& [id, order] : m_eventsBefore)
+    if(auto ts = scenar.findTimeSync(id))
+      restoreOrder(*ts, order);
+  for(const auto& [id, order] : m_statesBefore)
+    if(auto ev = scenar.findEvent(id))
+      restoreOrder(*ev, order);
+
   for(const auto& cmt : comments)
   {
     scenar.comments.add(cmt);
@@ -405,7 +431,7 @@ void RemoveSelection::serializeImpl(DataStreamInput& s) const
     s << cmd.serialize();
   }
 
-  s << m_cables;
+  s << m_cables << m_eventsBefore << m_statesBefore;
 }
 
 void RemoveSelection::deserializeImpl(DataStreamOutput& s)
@@ -422,7 +448,7 @@ void RemoveSelection::deserializeImpl(DataStreamOutput& s)
     m_cmds_set_rigidity[i].deserialize(a);
   }
 
-  s >> m_cables;
+  s >> m_cables >> m_eventsBefore >> m_statesBefore;
 }
 }
 }

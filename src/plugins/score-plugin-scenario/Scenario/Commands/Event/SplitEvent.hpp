@@ -22,7 +22,7 @@ class StateModel;
 
 namespace Command
 {
-class SplitEvent final : public score::Command
+class SCORE_PLUGIN_SCENARIO_EXPORT SplitEvent final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), SplitEvent, "Split an event")
 
@@ -50,6 +50,7 @@ private:
   Id<EventModel> m_newEvent;
   QString m_createdName;
   std::vector<Id<StateModel>> m_movingStates;
+  std::vector<Id<StateModel>> m_statesBefore;
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT SplitWholeEvent final : public score::Command

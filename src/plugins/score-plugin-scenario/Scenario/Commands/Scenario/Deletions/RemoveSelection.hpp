@@ -56,6 +56,9 @@ private:
   std::vector<std::pair<Id<TimeSyncModel>, QByteArray>> m_cleanedTimeSyncs;
   std::vector<std::pair<Id<IntervalModel>, QByteArray>> m_removedIntervals;
   std::vector<SetRigidity> m_cmds_set_rigidity;
+  //! The order of the events, or states, where some are removed.
+  std::vector<std::pair<Id<TimeSyncModel>, std::vector<Id<EventModel>>>> m_eventsBefore;
+  std::vector<std::pair<Id<EventModel>, std::vector<Id<StateModel>>>> m_statesBefore;
   Dataflow::SerializedCables m_cables;
 };
 }

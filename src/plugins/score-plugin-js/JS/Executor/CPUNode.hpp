@@ -3,6 +3,7 @@
 #include <JS/Executor/JSAPIWrapper.hpp>
 #include <JS/JSProcessMetadata.hpp>
 #include <JS/Qml/Metatypes.hpp>
+#include <JS/Qml/ExecutionEditor.hpp>
 #include <JS/Qml/QmlObjects.hpp>
 #include <JS/Qml/ValueTypes.Qt6.hpp>
 
@@ -23,6 +24,8 @@
 #include <ossia-qt/time.hpp>
 #include <ossia-qt/token_request.hpp>
 #include <JS/Qml/VariantToJs.hpp>
+
+#include <score/tools/ProjectFiles.hpp>
 namespace ossia::qt
 {
 class qml_engine_functions;
@@ -78,11 +81,20 @@ public:
   std::size_t m_gcIndex{};
 
   JS::JSState m_modelState;
+  //! What Editor.locateFilePath resolves against in this script.
+  score::PathRoots m_pathRoots;
+  ExecutionEditor::Forward m_forwardEdit;
 
   bool triggerStart{};
   bool triggerStop{};
   bool triggerPause{};
   bool triggerResume{};
+  //! Where in this cycle's requested tokens the start and stop happened: the
+  //! start before token `startBefore`, the stop after token `stopAfter` (-1:
+  //! before any). A relaunch inside a buffer stops after the old run's token
+  //! and starts before the new one's.
+  int startBefore{};
+  int stopAfter{-1};
 
   void setControl(std::size_t index, const QVariant& val)
   {
@@ -101,45 +113,26 @@ public:
       v->impulse();
   }
 
-  void uiMessage(const QVariant& v)
-  {
-    if(!m_object)
-      return;
+  void uiMessage(const QVariant& v);
 
-    const auto& on_ui = this->m_object->uiEvent();
-    if(!on_ui.isCallable())
-      return;
-
-    on_ui.call({JS::variantToJs(*m_engine, v)});
-  }
-
-  void stateElementChanged(const QString& k, const ossia::value& v)
-  {
-    if(!m_object)
-      return;
-
-    const auto& on_stateUpdated = this->m_object->stateUpdated();
-    if(!on_stateUpdated.isCallable())
-      return;
-
-    if(v.valid())
-    {
-      if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
-        on_stateUpdated.call({k, JS::variantToJs(*m_engine, res)});
-      else
-        on_stateUpdated.call({k, QJSValue{}});
-    }
-    else
-      on_stateUpdated.call({k, QJSValue{}});
-  }
+  //! @p origin is a JS::ProcessModel::StateOrigin
+  void stateElementChanged(const QString& k, const ossia::value& v, int origin);
 };
 
 struct js_process final : public ossia::node_process
 {
   using node_process::node_process;
   js_node& js() const { return static_cast<js_node&>(*node); }
-  void start() override { js().triggerStart = true; }
-  void stop() override { js().triggerStop = true; }
+  void start() override
+  {
+    js().triggerStart = true;
+    js().startBefore = int(js().requested_tokens.size());
+  }
+  void stop() override
+  {
+    js().triggerStop = true;
+    js().stopAfter = int(js().requested_tokens.size()) - 1;
+  }
   void pause() override { js().triggerPause = true; }
   void resume() override { js().triggerResume = true; }
   void transport_impl(ossia::time_value date) override

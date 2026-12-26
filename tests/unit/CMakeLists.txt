@@ -3240,6 +3240,18 @@ score_add_test(test_unit_selection_stack_batch
   SOURCES SelectionStackBatchTest.cpp
   PLUGINS score_lib_base)
 
+# A command submitted in the redo of another goes after it in a macro.
+score_add_test(test_unit_macro_command_order
+  SOURCES MacroCommandOrderTest.cpp
+  APP
+  PLUGINS score_lib_base)
+
+# Edits applied before the command that holds them is pushed.
+score_add_test(test_unit_command_stack_pending_step
+  SOURCES CommandStackPendingStepTest.cpp
+  APP
+  PLUGINS score_lib_base)
+
 # libisf's raw raster Mode control and CSF geometry TOPOLOGY (parser only).
 if(TARGET score_plugin_gfx)
   score_add_test(test_unit_isf_raw_raster_mode

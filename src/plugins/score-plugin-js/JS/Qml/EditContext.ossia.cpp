@@ -8,10 +8,12 @@
 
 #include <Engine/ApplicationPlugin.hpp>
 #include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/ParseDuration.hpp>
 
 #include <Transport/DocumentPlugin.hpp>
 
 #include <ossia/editor/scenario/time_value.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +24,7 @@ namespace JS
 
 QString EditJsContext::portName(QObject* obj)
 {
+  obj = unwrap(obj);
   if(auto p = qobject_cast<Process::Port*>(obj))
     return p->name();
   return {};
@@ -29,10 +32,11 @@ QString EditJsContext::portName(QObject* obj)
 
 QString EditJsContext::valueType(QObject* obj)
 {
+  obj = unwrap(obj);
   auto doc = ctx();
   if(!doc)
     return {};
-  auto port = qobject_cast<Process::ControlInlet*>(obj);
+  auto port = expect<Process::ControlInlet>(obj, "valueType", "a control inlet");
   if(!port)
     return {};
 
@@ -56,32 +60,48 @@ void EditJsContext::play()
     plug->execution().request_play_global(true);
 }
 
+void EditJsContext::playFromHere(QString date)
+{
+  if(auto t = timeArgument(date, "playFromHere", "the date"))
+    playFromHere(t->msec());
+}
+
+void EditJsContext::playIntervalFromHere(QObject* interval, QString date)
+{
+  if(auto t = timeArgument(date, "playIntervalFromHere", "the date"))
+    playIntervalFromHere(interval, t->msec());
+}
+
 void EditJsContext::playFromHere(double ms)
 {
-  if(!std::isfinite(ms) || ms < 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!time)
   {
-    qWarning() << "Score.playFromHere: not a finite, positive number of milliseconds";
+    fail(QStringLiteral(
+        "Editor.playFromHere: not a finite, positive number of milliseconds"));
     return;
   }
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
-    plug->execution().request_play_from_here(TimeVal::fromMsecs(ms));
+    plug->execution().request_play_from_here(*time);
 }
 
 void EditJsContext::playIntervalFromHere(QObject* interval, double ms)
 {
+  interval = unwrap(interval);
   auto itv = qobject_cast<Scenario::IntervalModel*>(interval);
-  if(!itv || !std::isfinite(ms) || ms < 0.)
+  const auto time = timeFromMsecs(ms);
+  if(!itv || !time)
   {
-    qWarning() << "Score.playIntervalFromHere: needs an interval and a finite, "
-                  "positive number of milliseconds";
+    fail(QStringLiteral("Editor.playIntervalFromHere: needs an interval and a finite, "
+                        "positive number of milliseconds"));
     return;
   }
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
-    plug->execution().request_play_from_here(*itv, TimeVal::fromMsecs(ms));
+    plug->execution().request_play_from_here(*itv, *time);
 }
 
 void EditJsContext::pause()
@@ -99,6 +119,7 @@ void EditJsContext::resume()
 
 void EditJsContext::play(QObject* obj)
 {
+  obj = unwrap(obj);
   if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
   {
     // Same path as the interval's play button; works without a GUI.
@@ -112,23 +133,32 @@ void EditJsContext::play(QObject* obj)
                        .findGuiApplicationPlugin<Scenario::ScenarioApplicationPlugin>())
       plug->execution().playState(&Scenario::parentScenario(*state), state->id());
   }
+  else
+  {
+    fail(QStringLiteral("Editor.play: expected an interval or a state, got %1")
+             .arg(describeObject(obj)));
+  }
 }
 
-void EditJsContext::stop()
+QJSValue EditJsContext::stop()
 {
+  if(!ctx())
+    return {};
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
     plug->execution().request_stop();
+  return whenStopped();
 }
 
 void EditJsContext::stop(QObject* obj)
 {
+  obj = unwrap(obj);
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(!plug)
     return;
-  if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+  if(auto itv = expect<Scenario::IntervalModel>(obj, "stop", "an interval"))
     plug->execution().request_stop_interval(*itv);
 }
 
@@ -144,9 +174,9 @@ void EditJsContext::scrub(double dx)
 {
   // TimeVal::fromMsecs converts to int64 flicks: NaN, infinities and values
   // past that range are undefined behaviour there.
-  if(!std::isfinite(dx))
+  if(!ossia::safe_isfinite(dx))
   {
-    qWarning() << "Score.scrub: not a finite number of milliseconds";
+    fail(QStringLiteral("Editor.scrub: not a finite number of milliseconds"));
     return;
   }
   constexpr double max_ms

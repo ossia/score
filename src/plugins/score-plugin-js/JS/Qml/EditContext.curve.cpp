@@ -16,7 +16,8 @@
 #include <Spline3D/Commands.hpp>
 #include <Spline3D/Model.hpp>
 #endif
-#include <cmath>
+
+#include <ossia/math/safe_math.hpp>
 
 namespace JS
 {
@@ -32,7 +33,7 @@ static bool finitePoints(const QVector<QVariantList>& points)
     {
       bool ok{};
       const double v = pt[i].toDouble(&ok);
-      if(!ok || !std::isfinite(v))
+      if(!ok || !ossia::safe_isfinite(v))
         return false;
     }
   }
@@ -41,6 +42,7 @@ static bool finitePoints(const QVector<QVariantList>& points)
 
 void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> points)
 {
+  process = unwrap(process);
   if(points.size() < 2)
     return;
 
@@ -48,7 +50,7 @@ void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> point
   if(!doc)
     return;
 
-  auto proc = qobject_cast<Process::ProcessModel*>(process);
+  auto proc = expect<Process::ProcessModel>(process, "setCurvePoints", "a process");
   if(!proc)
     return;
 
@@ -93,7 +95,7 @@ void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> point
   {
     if(pt.size() < 2)
       return;
-    if(!std::isfinite(pt[0].toDouble()) || !std::isfinite(pt[1].toDouble()))
+    if(!ossia::safe_isfinite(pt[0].toDouble()) || !ossia::safe_isfinite(pt[1].toDouble()))
       return;
   }
 
@@ -133,6 +135,7 @@ void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> point
 
 void EditJsContext::setSteps(QObject* process, QVector<double> points)
 {
+  process = unwrap(process);
 #if SCORE_PLUGIN_MEDIA
   if(points.empty())
     return;

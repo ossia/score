@@ -1,5 +1,7 @@
 #include "ImportedUi.hpp"
 
+#include <ossia/math/safe_math.hpp>
+
 #include <QDir>
 #include <QFileInfo>
 #include <QJSValue>
@@ -402,7 +404,7 @@ void ImportedUi::finishLoading()
   m_root->setParent(m_viewport);
   const qreal w = m_root->width() > 0. ? m_root->width() : m_root->implicitWidth();
   const qreal h = m_root->height() > 0. ? m_root->height() : m_root->implicitHeight();
-  if(!std::isfinite(w) || !std::isfinite(h) || w <= 0. || h <= 0.)
+  if(!ossia::safe_isfinite(w) || !ossia::safe_isfinite(h) || w <= 0. || h <= 0.)
   {
     setState(
         QStringLiteral("error"),

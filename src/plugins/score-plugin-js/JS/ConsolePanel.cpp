@@ -1,6 +1,7 @@
 #include "ConsolePanel.hpp"
 
 #include <JS/ApplicationPlugin.hpp>
+#include <JS/Qml/Handle.hpp>
 
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/PromptLineEdit.hpp>
@@ -86,6 +87,7 @@ void PanelDelegate::evaluate(const QString& txt)
   if(res.isError())
   {
     m_edit->appendPlainText("ERROR: " + res.toString() + "\n");
+    DocumentEdits::instance().scriptFailed(&m_engine);
   }
   else if(!res.isUndefined())
   {
@@ -100,6 +102,7 @@ void PanelDelegate::compute(const QString& txt, std::function<void(QVariant)> r)
   if(res.isError())
   {
     m_edit->appendPlainText("ERROR: " + res.toString() + "\n");
+    DocumentEdits::instance().scriptFailed(&m_engine);
   }
   else if(!res.isUndefined())
   {
@@ -180,13 +183,15 @@ void PanelDelegate::importModule(const QString& path)
             act->setShortcut(QKeySequence::fromString(str));
           }
           connect(
-              act, &QAction::triggered, this, [action = std::move(action)]() mutable {
-                auto res = action.call();
-                if(res.isError())
-                {
-                  qDebug() << "Script error: " << res.errorType() << res.toString();
-                }
-              });
+              act, &QAction::triggered, this,
+              [this, action = std::move(action)]() mutable {
+            auto res = action.call();
+            if(res.isError())
+            {
+              qDebug() << "Script error: " << res.errorType() << res.toString();
+              DocumentEdits::instance().scriptFailed(&m_engine);
+            }
+          });
           menu->addAction(act);
         }
       }

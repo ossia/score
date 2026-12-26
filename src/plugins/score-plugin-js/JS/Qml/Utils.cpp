@@ -1,5 +1,6 @@
 
 #include <JS/Qml/Utils.hpp>
+#include <JS/Qml/ParseDuration.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/plugins/settingsdelegate/SettingsDelegateModel.hpp>
@@ -18,6 +19,7 @@
 #include <QFileDialog>
 #include <QFontMetrics>
 #include <QImageReader>
+#include <QJSEngine>
 #include <QMainWindow>
 #include <QProcess>
 #include <QTemporaryFile>
@@ -71,6 +73,24 @@ bool JsUtils::canReadFile(QString path)
 bool JsUtils::canWriteFile(QString path)
 {
   return QFile(path).open(QIODevice::ReadOnly);
+}
+
+QJSValue JsUtils::include(QString path)
+{
+  auto engine = qjsEngine(this);
+  if(!engine)
+    return {};
+  const auto source = readFile(path);
+  if(source.isNull())
+  {
+    engine->throwError(
+        QJSValue::URIError, QStringLiteral("Util.include: cannot read %1").arg(path));
+    return {};
+  }
+  auto res = engine->evaluate(QString::fromUtf8(source), path);
+  if(res.isError())
+    engine->throwError(res);
+  return res;
 }
 
 QByteArray JsUtils::readFile(QString path)
@@ -490,7 +510,7 @@ bool JsUtils::isInfinite(TimeVal v)
 
 TimeVal JsUtils::timevalFromMilliseconds(double ms)
 {
-  return TimeVal::fromMsecs(ms);
+  return saturatedTime(ms * ossia::flicks_per_millisecond<double>);
 }
 
 double JsUtils::timestamp() const noexcept

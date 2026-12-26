@@ -1,14 +1,41 @@
 #pragma once
 #include <Process/TimeValue.hpp>
 
+#include <ossia/math/safe_math.hpp>
+
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 
 namespace JS
 {
+//! The time of a number of flicks, to the closest one. Nothing for a number
+//! that is negative, not finite, or that a score reads as an infinite time.
+inline std::optional<TimeVal> timeFromFlicks(double flicks) noexcept
+{
+  if(!ossia::safe_isfinite(flicks) || flicks < 0.
+     || flicks >= double(ossia::time_value::infinite_min))
+    return std::nullopt;
+  return TimeVal{int64_t(std::llround(flicks))};
+}
+
+inline std::optional<TimeVal> timeFromMsecs(double ms) noexcept
+{
+  return timeFromFlicks(ms * ossia::flicks_per_millisecond<double>);
+}
+
+//! For the conversions that cannot fail: the closest time, 0 for NaN.
+inline TimeVal saturatedTime(double flicks) noexcept
+{
+  if(ossia::safe_isnan(flicks))
+    return {};
+  constexpr double max = double(ossia::time_value::infinity);
+  return TimeVal{int64_t(std::clamp(flicks, -max, max))};
+}
+
 //! Duration arguments of the scripting API:
 //! - a number: flicks, as setIntervalDuration and the numeric createBox take;
 //! - a number with a unit: "500ms", "2s", "1.5 min", "1h";
@@ -23,7 +50,7 @@ inline std::optional<TimeVal> parseDuration(const QString& text)
 
   // llround is undefined past the int64 range
   const auto fromFlicks = [](double flicks) -> std::optional<TimeVal> {
-    if(!(flicks >= 0. && flicks < 0x1p63))
+    if(!ossia::safe_isfinite(flicks) || flicks < 0. || flicks >= 0x1p63)
       return std::nullopt;
     return TimeVal{int64_t(std::llround(flicks))};
   };
