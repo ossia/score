@@ -26,6 +26,7 @@
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DeviceAddresses.hpp>
 #include <Execution/Settings/ExecutorModel.hpp>
+#include <Execution/Telemetry.hpp>
 
 #include <score/actions/ActionManager.hpp>
 #include <score/model/ComponentUtils.hpp>
@@ -37,7 +38,7 @@
 #include <core/document/DocumentModel.hpp>
 
 #include <ossia/audio/audio_protocol.hpp>
-#include <ossia/dataflow/bench_map.hpp>
+#include <ossia/dataflow/bench_state.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/for_each_port.hpp>
@@ -57,7 +58,6 @@
 #include <thread>
 
 #include <wobjectimpl.h>
-W_REGISTER_ARGTYPE(ossia::bench_map)
 W_OBJECT_IMPL(Execution::DocumentPlugin)
 namespace Execution
 {
@@ -66,7 +66,7 @@ DocumentPlugin::ContextData::ContextData(const score::DocumentContext& ctx)
     , context
 {
   {}, ctx, m_created, {}, {}, m_execQueue, m_editionQueue, m_gcQueue, setupContext,
-      execGraph, execState
+      execGraph, execState, nullptr
 #if(__cplusplus > 201703L) && !defined(_MSC_VER)
       ,
   {
@@ -80,8 +80,10 @@ DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* paren
     : score::DocumentPlugin{ctx, "OSSIADocumentPlugin", parent}
     , settings{ctx.app.settings<Execution::Settings::Model>()}
     , m_ctxData{std::make_shared<ContextData>(ctx)}
+    , m_telemetry{std::make_unique<Telemetry>(ctx, *this)}
 {
   m_ctxData->context.alias = m_ctxData;
+  m_ctxData->context.telemetry = m_telemetry.get();
   makeGraph();
   auto& devs = ctx.plugin<Explorer::DeviceDocumentPlugin>();
   local_device = devs.list().localDevice();
@@ -384,9 +386,9 @@ void DocumentPlugin::makeGraph()
     opt.log = ossia::logger_ptr();
   if(settings.getBench())
   {
-    bench = std::make_shared<bench_map>();
+    bench = std::make_shared<bench_state>();
+    bench->measure = true;
     opt.bench = bench;
-    opt.bench->clear();
   }
 
   if(sched == sched_t.StaticFixed)
@@ -444,12 +446,17 @@ void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
   }
   t.run_all();
 
+  m_telemetry->executionStarted();
+
   m_tid = startTimer(32);
   started();
 }
 
 void DocumentPlugin::clear()
 {
+  if(m_telemetry)
+    m_telemetry->executionStopped();
+
   if(m_ctxData)
   {
     m_ctxData->setupContext.inlets.clear();
@@ -491,6 +498,7 @@ void DocumentPlugin::clear()
   m_ctxData.reset();
   m_ctxData = std::make_shared<ContextData>(this->m_context);
   m_ctxData->context.alias = m_ctxData;
+  m_ctxData->context.telemetry = m_telemetry.get();
 
   auto& model = this->m_context.model<Scenario::ScenarioDocumentModel>();
   model.cables.mutable_added.connect<&SetupContext::on_cableCreated>(
@@ -599,25 +607,6 @@ void DocumentPlugin::runAllCommands() const
 void DocumentPlugin::registerAction(ExecutionAction& act)
 {
   m_actions.push_back(&act);
-}
-
-void DocumentPlugin::slot_bench(ossia::bench_map b, int64_t ns)
-{
-  for(const auto& p : b)
-  {
-    if(p.second)
-    {
-      auto proc = m_ctxData->setupContext.proc_map.find(p.first);
-      if(proc != m_ctxData->setupContext.proc_map.end())
-      {
-        if(proc->second)
-        {
-          const_cast<Process::ProcessModel*>(proc->second)
-              ->benchmark(100. * *p.second / (double)ns);
-        }
-      }
-    }
-  }
 }
 
 void DocumentPlugin::on_deviceAdded(Device::DeviceInterface* dev)

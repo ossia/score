@@ -17,6 +17,7 @@
 #include <Execution/ExecutionTick.hpp>
 #include <Execution/Settings/ExecutorModel.hpp>
 
+#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/dataflow/execution_state.hpp>
@@ -67,14 +68,7 @@ void Clock::play_impl(const TimeVal& t)
   else if(commit == Execution::Settings::CommitPolicies{}.DirectThreaded)
     opt.commit = ossia::tick_setup_options::DirectThreaded;
 
-  if(m_plug.settings.getBench() && m_plug.contextData()->bench)
-  {
-    m_play_tick = Execution::makeBenchmarkTick(opt, m_plug, this->scenario);
-  }
-  else
-  {
-    m_play_tick = Execution::makeExecutionTick(opt, m_plug, this->scenario);
-  }
+  m_play_tick = Execution::makeExecutionTick(opt, m_plug, this->scenario);
 
   auto& app = this->context.doc.app;
   std::vector<Execution::ExecutionAction*> actions;
@@ -109,18 +103,10 @@ void Clock::play_impl(const TimeVal& t)
     // Run some commands if they have been submitted.
     if(auto context = ctx.lock())
     {
-      Execution::ExecutionCommand c;
-      while(context->m_execQueue.try_dequeue(c))
-      {
-        try
-        {
-          c();
-          context->m_gcQueue.enqueue(Execution::gc(std::move(c)));
-        }
-        catch(...)
-        {
-        }
-      }
+      context->runAudioCommands();
+      // The position moves without a tick when it is changed while paused.
+      if(auto* telemetry = context->telemetry.get())
+        telemetry->tick(t.frames, context->execState->sampleRate);
 
       context->m_gcQueue.enqueue(Execution::gc(std::move(context)));
     }

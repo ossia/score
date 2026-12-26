@@ -198,3 +198,31 @@ TEST_CASE(
     CHECK_FALSE(playRoot.statusTip().contains(QObject::tr("Pause")));
   });
 }
+
+TEST_CASE("Seeking while paused shows the new position", "[integration][execution][transport]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = root(*doc);
+    itv.duration.setDefaultDuration(TimeVal::fromMsecs(20000.));
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    const auto playedMs = [&] {
+      return itv.duration.playPercentage() * itv.duration.defaultDuration().msec();
+    };
+
+    exec.request_play_global(true);
+    spin(400);
+    exec.request_play_global(false);
+    spin(300);
+    CHECK(playedMs() < 3000.);
+
+    exec.on_transport(TimeVal::fromMsecs(12000.));
+    spin(400);
+    CHECK(playedMs() >= 11900.);
+    CHECK(playedMs() < 12500.);
+
+    exec.request_stop();
+    spin(300);
+  });
+}
