@@ -26,6 +26,7 @@
 
 #include <wobjectimpl.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -58,6 +59,8 @@ public:
     }
     m_buffer.output_data = &m_audio_data;
   }
+
+  std::vector<ossia::float_vector>& output() noexcept { return m_audio_data; }
 
   virtual ~libav_input_audio_parameter() { m_buffer.output_data = nullptr; }
 
@@ -110,6 +113,7 @@ public:
   // pre_tick() reads the audio ring without waiting; a reload changes it
   std::atomic_bool m_reloading{};
   std::atomic_bool m_audio_reading{};
+  std::vector<ossia::float_vector>* m_audio_out{};
 
   struct audio_excluded
   {
@@ -243,8 +247,16 @@ public:
   void pre_tick(std::size_t buffer_size) override
   {
     m_audio_reading = true;
-    if(!m_reloading && stream->has_audio())
-      stream->audio_buffer().read_into_output(buffer_size);
+    if(!m_reloading)
+    {
+      if(stream->has_audio())
+        stream->audio_buffer().read_into_output(buffer_size);
+    }
+    else if(m_audio_out)
+    {
+      for(auto& channel : *m_audio_out)
+        std::fill(channel.begin(), channel.end(), 0.f);
+    }
     m_audio_reading = false;
   }
 };
@@ -278,10 +290,11 @@ public:
     {
       auto& audio_stgs = score::AppContext().settings<Audio::Settings::Model>();
       auto audio_node = std::make_unique<ossia::net::generic_node>("Audio", *this, root);
-      audio_node->set_parameter(
-          std::make_unique<libav_input_audio_parameter>(
-              input->audio_buffer(), input->audio_buffer().num_channels,
-              audio_stgs.getBufferSize(), *audio_node));
+      auto param = std::make_unique<libav_input_audio_parameter>(
+          input->audio_buffer(), input->audio_buffer().num_channels,
+          audio_stgs.getBufferSize(), *audio_node);
+      p->m_audio_out = &param->output();
+      audio_node->set_parameter(std::move(param));
       root.add_child(std::move(audio_node));
     }
 
