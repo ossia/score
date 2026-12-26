@@ -139,25 +139,18 @@ IntervalComponentBase::IntervalComponentBase(
       });
   });
 
-  con(interval(), &Scenario::IntervalModel::busChanged, this, [&](bool b) {
-    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-    if(m_ossia_interval)
-      in_exec([b, itv = m_ossia_interval] {
-        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        auto& audio_out
-            = static_cast<ossia::nodes::interval*>(itv->node.get())->audio_out;
-        audio_out.has_gain = b;
-      });
-  });
   con(*interval().outlet, &Process::AudioOutlet::panChanged, this,
-      [&](ossia::pan_weight pan) {
+      [&](const Process::pan_weight& w) {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
     if(m_ossia_interval)
-      in_exec([pan = std::move(pan), itv = m_ossia_interval] {
+      in_exec([pan = ossia::double_vector(w.begin(), w.end()),
+               itv = m_ossia_interval]() mutable {
         OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
         auto& audio_out
             = static_cast<ossia::nodes::interval*>(itv->node.get())->audio_out;
-        audio_out.pan = pan;
+        // A swap: the previous weights are freed with this closure, off the
+        // audio thread.
+        audio_out.swap_pan(pan);
       });
   });
 
@@ -377,8 +370,8 @@ void IntervalComponent::onSetup(
   {
     auto& audio_out
         = static_cast<ossia::nodes::interval*>(m_ossia_interval->node.get())->audio_out;
-    audio_out.has_gain = Scenario::isBus(*m_interval, context().doc);
-    audio_out.pan = m_interval->outlet->pan();
+    const auto weights = m_interval->outlet->pan();
+    audio_out.set_pan({weights.begin(), weights.end()});
 
     m_ossia_interval->set_min_duration(dur.minDuration);
     m_ossia_interval->set_max_duration(dur.maxDuration);

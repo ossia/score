@@ -77,6 +77,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <vector>
+
 namespace
 {
 // Media::Merger: one audio outlet, eight audio inlets
@@ -952,6 +954,22 @@ bool allEqual(const ossia::audio_outlet& port, double v)
   return port.data.channels() > 0;
 }
 
+//! Plays one buffer in which the gain must go in a straight line from `from` to
+//! `to`, reached on the last frame.
+void checkRampBuffer(ossia::audio_outlet& port, double from, double to)
+{
+  fillOnes(port);
+  port.post_process();
+  REQUIRE(port.data.channels() == 2);
+  for(std::size_t c = 0; c < port.data.channels(); c++)
+  {
+    const auto& chan = port.data.channel(c);
+    REQUIRE(chan.size() == 16);
+    for(std::size_t i = 0; i < chan.size(); i++)
+      CHECK(chan[i] == from + (to - from) * double(i + 1) / 16.);
+  }
+}
+
 //! Runs the pending execution commands and says how many there were
 int drain(Execution::DocumentPlugin& plug)
 {
@@ -1002,12 +1020,14 @@ TEST_CASE("the gain of a process output is applied by the engine", "[integration
     CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(out, 0.5);
     score::test::run_exec(plug);
     CHECK(exec.gain == 0.5);
+    checkRampBuffer(exec, 0.25, 0.5);
     fillOnes(exec);
     exec.post_process();
     CHECK(allEqual(exec, 0.5));
     doc->commandStack().undo();
     score::test::run_exec(plug);
     CHECK(exec.gain == 0.25);
+    checkRampBuffer(exec, 0.5, 0.25);
 
     // A value reaching the Gain port, from a cable or an automation, sets the
     // gain while it plays without editing the model
@@ -1016,15 +1036,18 @@ TEST_CASE("the gain of a process output is applied by the engine", "[integration
     REQUIRE(gainIn != setup.inlets.end());
     CHECK(gainIn->second.second == &exec.gain_inlet);
     exec.gain_inlet.data.write_value(0.125f, 0);
+    checkRampBuffer(exec, 0.25, 0.125);
+    // Held once the message is gone
+    exec.gain_inlet.data.clear();
     fillOnes(exec);
     exec.post_process();
     CHECK(allEqual(exec, 0.125));
     CHECK(out.gain() == 0.25);
-    exec.gain_inlet.data.clear();
 
     // The next edit of the trim takes over again
     CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetGain>(out, 1.);
     score::test::run_exec(plug);
+    checkRampBuffer(exec, 0.125, 1.);
     fillOnes(exec);
     exec.post_process();
     CHECK(allEqual(exec, 1.));
