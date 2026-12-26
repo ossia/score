@@ -677,35 +677,31 @@ void TemporalIntervalPresenter::createLayer(
     // call QObject::disconnect(process, *, this, *); if it does not break
     // other things ?
     const auto updateLoops = [this, &proc] {
-      const auto [slot, ld] = findLayer(proc);
-      if(!ld)
-        return;
-
-      if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
-      {
-        const auto def_width
-            = m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio);
-        const auto slot_height = m_model.smallView().at(slot).height;
-        ld->updateLoops(
-            m_context, m_zoomRatio, def_width, def_width, slot_height, m_view, this);
-      }
-      else
-      {
-        ld->parentGeometryChanged();
-      }
+      forEachLayer(proc, [&](int slot, LayerData& ld) {
+        if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
+        {
+          const auto def_width
+              = m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio);
+          const auto slot_height = m_model.smallView().at(slot).height;
+          ld.updateLoops(
+              m_context, m_zoomRatio, def_width, def_width, slot_height, m_view, this);
+        }
+        else
+        {
+          ld.parentGeometryChanged();
+        }
+      });
     };
     con(proc, &Process::ProcessModel::loopsChanged, this, updateLoops);
     con(proc, &Process::ProcessModel::loopDurationChanged, this, updateLoops);
 
     con(proc, &Process::ProcessModel::startOffsetChanged, this, [this, &proc] {
-      const auto ld = findLayer(proc).second;
-      if(!ld)
-        return;
-
-      if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
-        ld->updateStartOffset(-proc.startOffset().toPixelsRaw(m_zoomRatio));
-      else
-        ld->parentGeometryChanged();
+      forEachLayer(proc, [&](int, LayerData& ld) {
+        if(!(proc.flags() & Process::ProcessFlags::HandlesLooping))
+          ld.updateStartOffset(-proc.startOffset().toPixelsRaw(m_zoomRatio));
+        else
+          ld.parentGeometryChanged();
+      });
     });
     /*
         auto con_id = con(
@@ -754,16 +750,14 @@ void TemporalIntervalPresenter::createLayer(
   }
 }
 
-std::pair<int, LayerData*>
-TemporalIntervalPresenter::findLayer(const Process::ProcessModel& proc)
+void TemporalIntervalPresenter::forEachLayer(const Process::ProcessModel& proc, auto&& f)
 {
   if(m_model.smallViewVisible())
     for(int i = 0; i < std::ssize(m_slots); i++)
       if(auto slot = m_slots[i].getLayerSlot())
         if(auto ld = ossia::ptr_find_if(
                slot->layers, [&](const LayerData& ld) { return &ld.model() == &proc; }))
-          return {i, ld};
-  return {};
+          f(i, *ld);
 }
 
 void TemporalIntervalPresenter::updateProcessShape(int slot, LayerData& ld)

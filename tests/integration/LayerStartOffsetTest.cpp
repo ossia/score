@@ -319,3 +319,61 @@ TEST_CASE(
     check("the slot that two processes share is the only one left");
   });
 }
+
+TEST_CASE(
+    "A process shown in two slots follows its offset and its loops in both",
+    "[scenario][smallview][offset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Scenario::IntervalModel* box{};
+    Process::ProcessModel* proc{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(
+          score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+          TimeVal::fromMsecs(9000), 0.1);
+      proc = &m.createProcess<Automation::ProcessModel>(*box, {}, {});
+      m.addLayerInNewSlot(*box, *proc);
+      // What a drop of the process from the Objects panel onto its interval does
+      m.addLayerInNewSlot(*box, *proc);
+      m.showRack(*box);
+      m.commit();
+    }
+    settle();
+    REQUIRE(box->smallViewVisible());
+
+    // Where the layer of each slot is and how many times it is repeated
+    using State = std::pair<double, std::size_t>;
+    const auto layers = [&] {
+      std::vector<State> r;
+      for(const auto& slot : shownBox(*doc, *box).getSlots())
+        if(auto* s = ossia::get_if<Scenario::LayerSlotPresenter>(&slot))
+          for(const auto& ld : s->layers)
+            if(&ld.model() == proc)
+              r.emplace_back(ld.mainView()->pos().x(), ld.count());
+      return r;
+    };
+    REQUIRE(layers() == std::vector<State>(2, {0., 1}));
+
+    setOffset(*doc, *proc, TimeVal::fromMsecs(500));
+    REQUIRE(layers().size() == 2);
+    CHECK(layers()[0].first < -1.);
+    CHECK(layers()[1] == layers()[0]);
+
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new Process::SetLoopDuration{*proc, TimeVal::fromMsecs(2000)});
+    disp.submit(new Process::SetLoop{*proc, true});
+    CHECK(layers()[0].second == 4);
+    CHECK(layers()[1] == layers()[0]);
+    disp.submit(new Process::SetLoopDuration{*proc, TimeVal::fromMsecs(4000)});
+    CHECK(layers()[0].second == 2);
+    CHECK(layers()[1] == layers()[0]);
+
+    disp.submit(new Process::SetLoop{*proc, false});
+    setOffset(*doc, *proc, TimeVal::zero());
+    CHECK(layers() == std::vector<State>(2, {0., 1}));
+  });
+}
