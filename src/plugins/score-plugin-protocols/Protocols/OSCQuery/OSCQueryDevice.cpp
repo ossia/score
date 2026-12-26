@@ -181,6 +181,17 @@ void OSCQueryDevice::slot_createDevice()
   const auto& stgs
       = cur_settings.deviceSpecificSettings.value<OSCQuerySpecificSettings>();
 
+  const auto host = stgs.host.trimmed();
+  if(host.startsWith("wss://", Qt::CaseInsensitive)
+     || host.startsWith("https://", Qt::CaseInsensitive))
+  {
+    qDebug() << "Could not connect:" << host
+             << "needs TLS, which the OSCQuery client does not implement";
+    m_connected = false;
+    connectionChanged(m_connected);
+    return;
+  }
+
   try
   {
     std::unique_ptr<ossia::net::protocol_base> ossia_settings;
