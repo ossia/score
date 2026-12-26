@@ -1058,6 +1058,12 @@ score_add_test(test_integration_nodal_type_in
   GUI
   PLUGINS score_plugin_scenario score_plugin_dataflow score_lib_process)
 
+# The controls of several numbers use the range of their port.
+score_add_test(test_integration_control_ranges
+  SOURCES ControlRangesTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_dataflow score_lib_process)
+
 # A process's preset button opens the library at that process, whose presets
 # then load into it, auditioned as the user moves through them.
 score_add_test(test_integration_preset_button_library

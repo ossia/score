@@ -233,7 +233,7 @@ void QGraphicsIntXYSpinboxChooser::setValue(std::array<double, 2> v)
 }
 
 void QGraphicsIntXYSpinboxChooser::setRange(
-    ossia::vec2f min, ossia::vec2f max, ossia::vec2f init)
+    std::array<double, 2> min, std::array<double, 2> max, std::array<double, 2> init)
 {
   m_x.setRange(min[0], max[0], init[0]);
   m_y.setRange(min[1], max[1], init[1]);

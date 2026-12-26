@@ -79,8 +79,8 @@ public:
   void setValue(std::array<float, 2> v);
   void setValue(std::array<double, 2> v);
   void setRange(
-      ossia::vec2f min = {0.f, 0.f}, ossia::vec2f max = {1.f, 1.f},
-      ossia::vec2f init = {0.f, 0.f});
+      std::array<double, 2> min = {0., 0.}, std::array<double, 2> max = {1., 1.},
+      std::array<double, 2> init = {0., 0.});
 
   std::array<double, 2> value() const noexcept;
   std::array<double, 2> getMin() const noexcept;
