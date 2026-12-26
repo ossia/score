@@ -256,8 +256,10 @@ void Model::setPath(const QString& f)
 
   m_path = f;
 
-  if(auto prop = guessVideoProps(absolutePath()); prop && prop->duration.impl > 0)
-    setLoopDuration(prop->duration);
+  // A stream has no length to look for, and may never answer.
+  if(!score::isRemoteUrl(f))
+    if(auto prop = guessVideoProps(absolutePath()); prop && prop->duration.impl > 0)
+      setLoopDuration(prop->duration);
   pathChanged(f);
 }
 

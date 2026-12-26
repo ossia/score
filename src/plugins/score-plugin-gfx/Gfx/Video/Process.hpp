@@ -41,7 +41,8 @@ public:
 
   QString absolutePath() const noexcept;
   QString path() const noexcept { return m_path; }
-  //! The loop becomes as long as the file, which is read for it.
+  //! The loop becomes as long as the file, which is read for it. A stream is
+  //! not read and leaves the loop as it is.
   void setPath(const QString& f);
   //! Sets the file with a loop length known already: nothing is read.
   void setFile(const QString& f, TimeVal loop);
