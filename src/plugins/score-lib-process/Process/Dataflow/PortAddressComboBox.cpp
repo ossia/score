@@ -13,17 +13,23 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/ValidationPalette.hpp>
 
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node.hpp>
+#include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QTimer>
+
+#include <algorithm>
 
 #include <wobjectimpl.h>
 
@@ -163,6 +169,33 @@ listPortAddresses(Device::DeviceList& devices, PortType type, bool inlet)
   return out;
 }
 
+bool acceptsAudioAddress(
+    Device::DeviceList& devices, const State::Address& address, bool inlet)
+{
+  auto dev = devices.findDevice(address.device);
+  auto ossia_dev = dev ? dev->getDevice() : nullptr;
+  if(!ossia_dev)
+    return true;
+  auto node = ossia::net::find_node(
+      ossia_dev->get_root_node(), '/' + address.path.join('/').toStdString());
+  auto p = node ? node->get_parameter() : nullptr;
+  return !p || p->get_type() != ossia::parameter_type::AUDIO
+         || audioMatches(*node, *p, inlet);
+}
+
+namespace
+{
+//! Whether the device is there without this address.
+bool isMissing(Device::DeviceList& devices, const State::Address& address)
+{
+  auto dev = devices.findDevice(address.device);
+  auto ossia_dev = dev && dev->connected() ? dev->getDevice() : nullptr;
+  return ossia_dev
+         && !ossia::net::find_node(
+             ossia_dev->get_root_node(), '/' + address.path.join('/').toStdString());
+}
+}
+
 PortAddressComboBox::PortAddressComboBox(
     Device::DeviceList& devices, PortType type, bool inlet, QWidget* parent)
     : QComboBox{parent}
@@ -207,6 +240,7 @@ void PortAddressComboBox::watch(Device::DeviceInterface& dev)
   auto reload = [this] { scheduleReload(); };
   connect(&dev, &Device::DeviceInterface::deviceChanged, this, reload);
   connect(&dev, &Device::DeviceInterface::namespaceUpdated, this, reload);
+  connect(&dev, &Device::DeviceInterface::addressesChanged, this, reload);
   connect(&dev, &Device::DeviceInterface::connectionChanged, this, reload);
 
   if(Device::carries(dev.capabilities().nodeKinds, nodeKindOf(m_type, m_inlet)))
@@ -236,7 +270,17 @@ void PortAddressComboBox::reload()
   const QSignalBlocker block{this};
   clear();
   addItem(QString{});
-  for(const auto& addr : listPortAddresses(*m_devices, m_type, m_inlet))
+  auto addresses = listPortAddresses(*m_devices, m_type, m_inlet);
+  // The buses and the main output, before the hundreds of channels a card can have
+  if(m_type == PortType::Audio)
+    std::stable_partition(
+        addresses.begin(), addresses.end(), [](const State::Address& addr) {
+      bool channel{};
+      if(addr.path.size() == 2 && (addr.path[0] == "in" || addr.path[0] == "out"))
+        addr.path[1].toInt(&channel);
+      return !channel;
+    });
+  for(const auto& addr : addresses)
     addItem(addr.toString());
   showAddress();
 }
@@ -251,7 +295,68 @@ void PortAddressComboBox::showAddress()
   else
     setCurrentIndex(0);
   // Still shown when it is not in the list (device down, typed by hand...)
-  setEditText(txt);
+  setEditText(shownText());
+  lineEdit()->setCursorPosition(0);
+
+  const bool missing = !txt.isEmpty() && m_type == PortType::Audio && m_devices
+                       && isMissing(*m_devices, m_address.address);
+  score::setInputValidity(
+      *this, missing ? score::InputValidity::Invalid : score::InputValidity::Valid);
+  setToolTip(missing ? tr("%1 does not exist").arg(txt) : txt);
+}
+
+void PortAddressComboBox::showPopup()
+{
+  // A device does not always announce that an address has a new name.
+  reload();
+  QComboBox::showPopup();
+}
+
+void PortAddressComboBox::setShort(bool b)
+{
+  m_short = b;
+  showAddress();
+}
+
+QString PortAddressComboBox::shownText() const
+{
+  if(m_address.address.device.isEmpty())
+    return {};
+  auto txt = m_address.toString_unsafe();
+  if(m_short && !lineEdit()->hasFocus())
+    txt = txt.section(QStringLiteral(":/"), 1);
+  return txt;
+}
+
+// QComboBox gives these to its line edit without an event filter seeing them.
+bool PortAddressComboBox::event(QEvent* e)
+{
+  switch(e->type())
+  {
+    case QEvent::FocusIn:
+    case QEvent::FocusOut:
+      // The whole address is there to be edited. What was typed is read first.
+      QTimer::singleShot(0, this, [this] {
+        if(currentText() != shownText())
+          showAddress();
+      });
+      break;
+    case QEvent::ShortcutOverride: {
+      // With nothing typed, undo is that of the document: the address just
+      // chosen, for instance.
+      auto& key = *static_cast<QKeyEvent*>(e);
+      if((key.matches(QKeySequence::Undo) || key.matches(QKeySequence::Redo))
+         && currentText() == shownText())
+      {
+        key.ignore();
+        return true;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return QComboBox::event(e);
 }
 
 void PortAddressComboBox::setAddress(const State::AddressAccessor& addr)
@@ -263,16 +368,19 @@ void PortAddressComboBox::setAddress(const State::AddressAccessor& addr)
 void PortAddressComboBox::commitText()
 {
   const auto txt = currentText().trimmed();
+  if(m_short && txt == m_address.toString_unsafe().section(QStringLiteral(":/"), 1))
+    return;
   if(txt.isEmpty())
   {
     commit({});
     return;
   }
 
-  if(auto addr = State::parseAddressAccessor(txt))
+  if(auto addr = State::parseAddressAccessor(txt);
+     addr && (*addr == m_address || accepts(*addr)))
     commit(std::move(*addr));
   else
-    showAddress(); // not an address: back to what the port has
+    showAddress(); // not an address for this port: back to what it has
 }
 
 void PortAddressComboBox::commit(State::AddressAccessor addr)
@@ -295,13 +403,20 @@ void PortAddressComboBox::dragEnterEvent(QDragEnterEvent* event)
     event->acceptProposedAction();
 }
 
+bool PortAddressComboBox::accepts(const State::AddressAccessor& addr) const
+{
+  return m_type != PortType::Audio || !m_devices
+         || acceptsAudioAddress(*m_devices, addr.address, m_inlet);
+}
+
 void PortAddressComboBox::dropEvent(QDropEvent* event)
 {
   auto& mime = *event->mimeData();
   if(mime.hasFormat(score::mime::nodelist()))
   {
     Mime<Device::FreeNodeList>::Deserializer des{mime};
-    if(auto res = Device::addressOfDroppedNodes(des.deserialize(), m_address))
+    if(auto res = Device::addressOfDroppedNodes(des.deserialize(), m_address);
+       res && accepts(res->address))
       commit(std::move(res->address));
     event->acceptProposedAction();
   }
@@ -309,7 +424,7 @@ void PortAddressComboBox::dropEvent(QDropEvent* event)
   {
     Mime<State::MessageList>::Deserializer des{mime};
     auto ml = des.deserialize();
-    if(!ml.empty())
+    if(!ml.empty() && accepts(ml.front().address))
       commit(ml.front().address);
     event->acceptProposedAction();
   }

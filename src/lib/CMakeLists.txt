@@ -249,6 +249,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/IdentifierGeneration.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/MapCopy.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Metadata.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/GainScale.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/NaturalSort.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/PointerLock.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/QMapHelper.hpp"

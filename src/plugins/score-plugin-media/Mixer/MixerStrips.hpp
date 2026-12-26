@@ -1,12 +1,15 @@
 #pragma once
-#include <score/widgets/DoubleSlider.hpp>
-#include <score/widgets/LevelMeter.hpp>
+#include <State/Address.hpp>
 
 #include <Audio/PortGain.hpp>
 #include <Execution/Telemetry.hpp>
 
+#include <score/widgets/DoubleSlider.hpp>
+#include <score/widgets/LevelMeter.hpp>
+
 #include <QAbstractButton>
 #include <QElapsedTimer>
+#include <QPoint>
 #include <QPointer>
 #include <QToolButton>
 #include <QWidget>
@@ -19,6 +22,7 @@
 
 class QLabel;
 class QMenu;
+class QMimeData;
 class QVBoxLayout;
 namespace ossia
 {
@@ -55,13 +59,21 @@ public:
   void setColor(const QColor& c);
 
   std::function<void()> doubleClicked;
+  //! What dragging the name carries: without it, the name is not dragged.
+  std::function<QMimeData*()> dragData;
 
 protected:
   void paintEvent(QPaintEvent*) override;
+  void mousePressEvent(QMouseEvent*) override;
+  void mouseMoveEvent(QMouseEvent*) override;
+  void mouseReleaseEvent(QMouseEvent*) override;
   void mouseDoubleClickEvent(QMouseEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
 
 private:
+  QPoint m_pressedAt;
   QColor m_color{Qt::transparent};
+  bool m_pressed{};
 };
 
 //! A toggle whose checked state stands out in its own colour.
@@ -84,28 +96,48 @@ class DragSlider : public score::DoubleSlider
 public:
   DragSlider(Qt::Orientation ort, QWidget* parent);
 
+  //! Escape during a drag, or a drag that is back where it started: what it
+  //! changed goes back, with nothing to undo.
+  std::function<void()> cancelled;
+
 protected:
   //! Pixels between the two ends of what is painted.
   virtual double travel() const = 0;
+  //! The value some keyboard steps away, or tenths of steps.
+  virtual double stepped(int steps, bool fine) const = 0;
+
+  bool event(QEvent*) override;
+  void focusOutEvent(QFocusEvent*) override;
+  void keyReleaseEvent(QKeyEvent*) override;
 
   void mousePressEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void mouseReleaseEvent(QMouseEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
+  //! A right click types a value: the strip's menu stays closed.
+  void contextMenuEvent(QContextMenuEvent*) override;
 
 private:
   double along(const QMouseEvent& e) const;
+  bool handles(const QKeyEvent& e) const;
+  void endKeys();
 
   double m_grabbedAt{};
   double m_grabbedValue{};
   bool m_held{};
   bool m_moved{};
+  bool m_keys{};
 };
 
-//! A vertical fader in dB: position p gives a gain of p³, 0 dB at the top.
+//! A vertical fader on the scale of the meters: 0 dB at the top, silence just
+//! under -60 dB at the bottom.
 class GainFader final : public DragSlider
 {
 public:
   explicit GainFader(QWidget* parent);
+
+  //! The gain that the fader is for, which can be under its scale.
+  std::function<double()> gain;
 
   //! Height of the cap: its centre travels from half of it to the height less
   //! half of it.
@@ -121,9 +153,8 @@ public:
 
 protected:
   double travel() const override;
+  double stepped(int steps, bool fine) const override;
   void paintEvent(QPaintEvent*) override;
-  //! A right click types a value: the strip's menu stays closed.
-  void contextMenuEvent(QContextMenuEvent*) override;
 };
 
 //! Balance between the first two channels: centre is unity on both.
@@ -137,6 +168,7 @@ public:
 
 protected:
   double travel() const override;
+  double stepped(int steps, bool fine) const override;
   void paintEvent(QPaintEvent*) override;
 };
 
@@ -234,6 +266,8 @@ private:
   QToolButton* m_solo{};
   QToolButton* m_propagate{};
   PanSlider* m_pan{};
+  QObject* m_cableWatch{};
+  QPointer<QWidget> m_channelGains;
 
   std::vector<QPointer<const Process::ProcessModel>> m_processes;
   QElapsedTimer m_processesAge;
@@ -248,7 +282,6 @@ class PortStrip final
 public:
   enum class Meter
   {
-    None,
     HardwareInputs,
     HardwareOutputs,
     //! What a bus carries.
@@ -261,6 +294,13 @@ public:
       const score::DocumentContext& ctx, QWidget* parent);
   ~PortStrip() override;
 
+  //! None once its node is removed.
+  const ossia::audio_parameter* param() const noexcept { return m_param; }
+  //! Whether a strip made for that would be the same as this one.
+  bool shows(
+      const ossia::audio_parameter& param, Meter meter,
+      const std::vector<int>& channels) const;
+
   void poll() override;
 
 private:
@@ -270,8 +310,10 @@ private:
   double meterGain(int channel) const noexcept override;
 
   ossia::audio_parameter* m_param{};
+  State::Address m_address;
+  std::vector<int> m_portChannels;
   double m_shownGain{-1.};
   Audio::PortGainGesture m_gesture;
-  Meter m_meterKind{Meter::None};
+  Meter m_meterKind{};
 };
 }

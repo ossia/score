@@ -401,6 +401,10 @@ score_add_test(test_unit_monitor_interaction
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_fx score_plugin_avnd)
 
+# Gains: position on a scale in decibels, text.
+score_add_test(test_unit_gain_scale
+  SOURCES GainScaleTest.cpp)
+
 # Audio meter: ballistics per standard, scales, no allocation while running.
 score_add_test(test_unit_audio_meter
   SOURCES AudioMeterTest.cpp

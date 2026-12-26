@@ -1062,6 +1062,87 @@ TEST_CASE("A channel of a bus that is not routed is silent", "[audio][routing]")
   });
 }
 
+TEST_CASE("Explorer nodes dropped on an audio port go its way", "[audio][routing][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dctx = doc->context();
+    auto& stack = doc->commandStack();
+    auto& plug = dctx.plugin<Explorer::DeviceDocumentPlugin>();
+    REQUIRE(plug.list().audioDevice());
+    CommandDispatcher<>{dctx.commandStack}.submit(new Explorer::Command::LoadDevice{
+        plug, plug.list().audioDevice()->settings()});
+
+    auto& root = score::test::base_interval(*doc);
+    auto presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    auto& ports = ctx.interfaces<Process::PortFactoryList>();
+    QWidget parent;
+    QGraphicsScene scene;
+
+    const auto check = [&](Process::Port& port, const QString& refused,
+                           const QString& accepted, auto drop) {
+      const auto dropNode = [&](const QString& name) {
+        auto node = Device::try_getNodeFromAddress(
+            plug.rootNode(), State::Address{"audio", {name, "main"}});
+        REQUIRE(node);
+        QMimeData mime;
+        Mime<Device::NodeList>::Serializer s{mime};
+        s.serialize({node});
+        drop(mime);
+      };
+      port.setAddress({});
+      const int start = stack.currentIndex();
+      dropNode(refused);
+      CHECK(port.address().address == State::Address{});
+      CHECK(stack.currentIndex() == start);
+      dropNode(accepted);
+      CHECK(port.address().address == State::Address{"audio", {accepted, "main"}});
+      CHECK(stack.currentIndex() == start + 1);
+      stack.undo();
+      REQUIRE(port.address().address == State::Address{});
+    };
+
+    const auto onCombo = [&](Process::Port& port) {
+      return [combo = Process::makePortAddressCombo(port, dctx, &parent)](
+                 const QMimeData& mime) {
+        QDragEnterEvent enter{
+            QPoint{5, 5}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(combo, &enter);
+        CHECK(enter.isAccepted());
+        QDropEvent e{{5., 5.}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(combo, &e);
+      };
+    };
+    const auto onItem = [&](auto& port) {
+      auto item = ports.get(port.concreteKey())
+                      ->makePortItem(port, presenter->context(), nullptr, &scene);
+      scene.addItem(item);
+      return [&scene, item](const QMimeData& mime) {
+        QGraphicsSceneDragDropEvent e{QEvent::GraphicsSceneDrop};
+        e.setMimeData(&mime);
+        e.setPossibleActions(Qt::CopyAction);
+        e.setDropAction(Qt::CopyAction);
+        scene.sendEvent(item, &e);
+      };
+    };
+
+    {
+      INFO("inspector");
+      check(*root.outlet, "in", "out", onCombo(*root.outlet));
+      check(*root.inlet, "out", "in", onCombo(*root.inlet));
+    }
+    {
+      INFO("port item");
+      check(*root.outlet, "in", "out", onItem(*root.outlet));
+      check(*root.inlet, "out", "in", onItem(*root.inlet));
+    }
+  });
+}
+
 TEST_CASE(
     "The explorer's address dialogs apply to the address they were opened for",
     "[audio][explorer][gui]")

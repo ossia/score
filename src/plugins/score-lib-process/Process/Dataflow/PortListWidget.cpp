@@ -175,7 +175,8 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
   const bool inlet = qobject_cast<const Inlet*>(&port) != nullptr;
   bool propagated = false;
   if(auto audio = qobject_cast<const AudioOutlet*>(&port))
-    propagated = audio->propagate();
+    // There is nothing to propagate to above the top interval
+    propagated = audio->propagate() && parentProcess(&port);
 
   if(glutton == 0 && other == 0 && !propagated)
     return st;
