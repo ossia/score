@@ -9,17 +9,6 @@
 # remove it.
 #
 # ---------------------------------------------------------------------------
-# libossia's websocket_server::stop() deliberately leaks a shared_ptr copy of
-# the websocketpp endpoint (workaround for websocketpp handler lifetime bugs).
-# LSan matches the allocation stack, so these name the leaked copy (stop) and
-# the members that allocate what it keeps alive. Remove once libossia is off
-# websocketpp.
-leak:ossia::net::websocket_server::stop
-leak:ossia::net::websocket_server::websocket_server
-leak:ossia::net::websocket_server::listen
-leak:ossia::net::websocket_server::start_accept
-
-# ---------------------------------------------------------------------------
 # Third-party libraries that keep allocations for the life of the process.
 #
 # Khronos Vulkan validation layer internal state; alsa-lib's global config

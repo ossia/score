@@ -937,7 +937,6 @@ score_register_license(tuplet URL "https://github.com/jcelerier/tuplet" FILES "$
 score_register_license(unordered_dense URL "https://github.com/martinus/unordered_dense" FILES "${_l}/unordered_dense/LICENSE")
 score_register_license(verdigris URL "https://github.com/jcelerier/verdigris" FILES "${_l}/verdigris/LICENSE.LGPLv3")
 score_register_license(weakjack URL "https://github.com/jcelerier/weakjack" HEADER "Based on https://github.com/x42/weakjack" NOTICES "${_l}/weakjack/weak_libjack.h")
-score_register_license(websocketpp URL "https://github.com/jcelerier/websocketpp" FILES "${_l}/websocketpp/COPYING")
 score_register_license(whereami URL "https://github.com/gpakosz/whereami" FILES "${_l}/whereami/LICENSE.MIT")
 score_register_license(xsimd URL "https://github.com/xtensor-stack/xsimd" FILES "${_t}/xsimd/LICENSE")
 score_register_license(xtensor URL "https://github.com/xtensor-stack/xtensor" FILES "${_t}/xtensor/LICENSE")

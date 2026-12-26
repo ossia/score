@@ -108,8 +108,8 @@ TEST_CASE("The VST 2 puppet still scans a plain plug-in", "[pluginscan][vst]")
   CHECK(!infos[0].inShell);
 }
 
-// Longer than the 5 s that websocketpp gives each step of a connection: the scan
-// must not hold one up. The LV2, VST 3 and CLAP puppets share this code (PuppetClient.hpp).
+// Longer than the 5 s that websocketpp, the puppets' former client, gave each step
+// of a connection: the scan must not hold one up. The LV2, VST 3 and CLAP puppets share this code (PuppetClient.hpp).
 TEST_CASE("A plug-in that is slow to load is scanned", "[pluginscan][vst]")
 {
   Scan scan{QStringLiteral(SCORE_VST_PLAIN), 6000};

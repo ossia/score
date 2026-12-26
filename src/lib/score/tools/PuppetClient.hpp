@@ -6,10 +6,10 @@
 //
 // Behaviour (aligned on the battle-tested lv2puppet implementation):
 //  * scan, then connect to ws://127.0.0.1:<port> and send the payload. The
-//    scan blocks the thread that runs the socket, and websocketpp gives each
-//    step of the connection, resolving the address first, 5 seconds;
+//    scan blocks the thread that runs the socket; the connection has no time
+//    limit until its handshake, which has 30 seconds;
 //  * wait 500ms before exiting so the (async) send actually flushes,
-//    then _Exit: websocketpp/asio destructors can throw from internals
+//    then _Exit: asio destructors can throw from internals
 //    when the server closes the connection first, which would turn a
 //    perfectly successful scan into a non-zero exit;
 //  * a watchdog kills the process if the socket never becomes ready.
