@@ -180,6 +180,7 @@ private:
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};
+  QGraphicsItem* m_fullViewButton{};
   score::SimpleTextItem* m_label{};
 
   QSizeF m_contentSize{};

@@ -146,7 +146,10 @@ std::optional<double> ProcessGraphicsView::timebarX() const noexcept
 {
   if(!(timebarVisible && currentView && currentTimebar))
     return std::nullopt;
-  const double pctg = currentTimebar->playPercentage();
+  double pctg = currentTimebar->playPercentage();
+  if(timebarPercentage)
+    if(auto p = timebarPercentage())
+      pctg = *p;
 
   // A fraction of the longest the interval can last when that is known,
   // else of its nominal duration: IntervalPresenter::on_playPercentageChanged
@@ -763,7 +766,7 @@ ScenarioDocumentView::ScenarioDocumentView(
   m_zoom = makeBar(tr("Zoom"), "ZoomTools");
   columnLayout->addStretch(1);
   row->addWidget(column);
-  auto lay = new score::MarginLess<QVBoxLayout>;
+  auto lay = m_mainColumn = new score::MarginLess<QVBoxLayout>;
   row->addLayout(lay, 1);
 
   m_minimapScene.addItem(m_minimap);
@@ -781,11 +784,11 @@ ScenarioDocumentView::ScenarioDocumentView(
       return fac->makeMiniLayer(proc, nullptr);
     return nullptr;
   }};
-  auto timelineRow = new score::MarginLess<QHBoxLayout>;
-  timelineRow->setSpacing(0);
-  timelineRow->addWidget(m_view, 1);
-  timelineRow->addWidget(m_verticalMinimap);
-  lay->addLayout(timelineRow, 1);
+  m_viewRow = new score::MarginLess<QHBoxLayout>;
+  m_viewRow->setSpacing(0);
+  m_viewRow->addWidget(m_view, 1);
+  m_viewRow->addWidget(m_verticalMinimap);
+  lay->addLayout(m_viewRow, 1);
 
   lay->setSpacing(1);
 
@@ -1001,6 +1004,21 @@ void ScenarioDocumentView::showRulers(bool b)
   m_minimapView->setVisible(b);
   m_timeRulerView->setVisible(b);
   m_verticalMinimap->setActive(b);
+}
+
+void ScenarioDocumentView::setFullViewWidgets(QWidget* top, QWidget* side)
+{
+  // The top one first: it may update the side one until it goes.
+  delete m_fullViewTop.data();
+  delete m_fullViewSide.data();
+  m_fullViewTop = top;
+  m_fullViewSide = side;
+  if(!m_widget)
+    return;
+  if(top && m_mainColumn)
+    m_mainColumn->insertWidget(0, top);
+  if(side && m_viewRow)
+    m_viewRow->addWidget(side);
 }
 
 void ScenarioDocumentView::ready()

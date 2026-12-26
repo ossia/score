@@ -1,6 +1,8 @@
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessFactory.hpp>
+#include <Process/ProcessList.hpp>
 
 #include <Scenario/Document/Interval/LayerData.hpp>
 
@@ -10,6 +12,7 @@
 
 #include <ossia/detail/ssize.hpp>
 
+#include <QMenu>
 #include <QPainter>
 
 namespace Scenario
@@ -43,7 +46,8 @@ void LayerData::addView(
   auto container = new LayerRectItem{parentItem};
   container->setFlag(QGraphicsItem::ItemClipsChildrenToShape);
   container->setY(m_slotY);
-  auto view = factory.makeLayerView(*m_model, context, container);
+  auto view = m_processFullView ? factory.makeFullView(*m_model, context, container)
+                                : factory.makeLayerView(*m_model, context, container);
   view->loopIndex = int(m_layers.size());
   if(view->toolTip().isEmpty())
   {
@@ -57,7 +61,10 @@ void LayerData::addView(
                       : -m_model->startOffset().toPixels(zoomRatio);
   view->setPos(startX, 0.);
 
-  auto presenter = factory.makeLayerPresenter(*m_model, view, context, parent);
+  auto presenter
+      = m_processFullView
+            ? factory.makeFullViewPresenter(*m_model, view, context, parent)
+            : factory.makeLayerPresenter(*m_model, view, context, parent);
   presenter->putToFront();
   presenter->on_zoomRatioChanged(zoomRatio);
   presenter->setFullView();
@@ -263,6 +270,15 @@ void LayerData::fillContextMenu(
     QMenu& m, QPoint pos, QPointF scenepos,
     const Process::LayerContextMenuManager& mgr) const
 {
+  auto factory
+      = score::GUIAppContext().interfaces<Process::LayerFactoryList>().findDefaultFactory(
+          *m_model);
+  if(!m_processFullView && factory && factory->hasFullView(*m_model))
+  {
+    auto proc = m_model;
+    m.addAction(QObject::tr("Full view"), [proc] { Process::showFullView(*proc); });
+    m.addSeparator();
+  }
   if(auto p = mainPresenter())
     return p->fillContextMenu(m, pos, scenepos, mgr);
 }

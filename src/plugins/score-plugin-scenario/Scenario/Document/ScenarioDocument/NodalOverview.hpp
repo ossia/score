@@ -10,7 +10,7 @@
 class QGraphicsView;
 namespace Scenario
 {
-class NodalIntervalView;
+class NodeCanvas;
 
 /**
  * In a corner of the Nodes view: all of its nodes, small, with the part of
@@ -33,7 +33,7 @@ public:
   static Mode mode();
   static void setMode(Mode);
 
-  NodalOverview(NodalIntervalView& canvas, QGraphicsView& view);
+  NodalOverview(NodeCanvas& canvas, QGraphicsView& view);
   ~NodalOverview() override;
 
   //! Shown or not, from the mode and whether nodes are out of the view
@@ -61,7 +61,10 @@ private:
   void wheelEvent(QWheelEvent*) override;
   void contextMenuEvent(QContextMenuEvent*) override;
 
-  QPointer<NodalIntervalView> m_canvas;
+  NodeCanvas* canvas() const noexcept { return m_alive ? m_canvas : nullptr; }
+
+  NodeCanvas* m_canvas{};
+  QPointer<QObject> m_alive;
   QPointer<QGraphicsView> m_view;
   //! While dragging, what the overview maps stays put: the view moving under
   //! the pointer must not move the map too

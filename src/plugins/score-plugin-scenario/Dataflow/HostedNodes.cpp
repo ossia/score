@@ -12,6 +12,7 @@
 
 #include <score/tools/Bind.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 
 #include <QTimer>
@@ -39,17 +40,17 @@ HostedNodes::HostedNodes(
     // Each child plays in its own time, from when it started, over its own
     // duration (the node loops it when the child loops).
     con(ctx.execTimer, &QTimer::timeout, this, [this, h] {
-      for(Process::NodeItem& node : m_nodes)
+      for(auto* node : m_nodes)
       {
-        const auto whole = node.model().duration();
-        const auto date = h->childDate(node.model());
+        const auto whole = node->model().duration();
+        const auto date = h->childDate(node->model());
         const float p = date && whole > TimeVal::zero() ? float(*date / whole) : 0.f;
-        node.setPlayPercentage(p, whole);
+        node->setPlayPercentage(p, whole);
       }
     });
     auto reset = [this] {
-      for(Process::NodeItem& node : m_nodes)
-        node.setPlayPercentage(0.f, TimeVal{});
+      for(auto* node : m_nodes)
+        node->setPlayPercentage(0.f, TimeVal{});
     };
     connect(&host, &Process::ProcessModel::stopExecution, this, reset);
     connect(&host, &Process::ProcessModel::resetExecution, this, reset);
@@ -58,13 +59,13 @@ HostedNodes::HostedNodes(
 
 HostedNodes::~HostedNodes()
 {
-  m_nodes.remove_all();
+  qDeleteAll(m_nodes);
 }
 
 void HostedNodes::setParentDuration(const TimeVal& d)
 {
-  for(Process::NodeItem& node : m_nodes)
-    node.setParentDuration(d);
+  for(auto* node : m_nodes)
+    node->setParentDuration(d);
 }
 
 void HostedNodes::on_created(Process::ProcessModel& n)
@@ -92,11 +93,24 @@ void HostedNodes::on_created(Process::ProcessModel& n)
     drop->drop(mime);
     drop->deleteLater();
   });
-  m_nodes.insert(item);
+  connect(item, &Process::NodeItem::geometryChanged, this, [this] {
+    if(onGeometryChanged)
+      onGeometryChanged();
+  });
+  m_nodes.push_back(item);
+  if(onGeometryChanged)
+    onGeometryChanged();
 }
 
 void HostedNodes::on_removing(const Process::ProcessModel& n)
 {
-  m_nodes.erase(n.id());
+  const auto it
+      = ossia::find_if(m_nodes, [&](auto* node) { return &node->model() == &n; });
+  if(it == m_nodes.end())
+    return;
+  delete *it;
+  m_nodes.erase(it);
+  if(onGeometryChanged)
+    onGeometryChanged();
 }
 }

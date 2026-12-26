@@ -24,6 +24,8 @@ public:
   ~HeaderDelegate() override;
 
   virtual void updateText() = 0;
+  //! The header is above the process shown alone in the main view
+  virtual void setFullView() { }
 
   const Process::ProcessModel& model() const noexcept { return m_model; }
 
@@ -38,6 +40,7 @@ public:
   ~DefaultHeaderDelegate() override;
 
   void updateText() override;
+  void setFullView() override;
   const QPen&
   textPen(Process::Style&, const Process::ProcessModel& model) const noexcept;
 
@@ -52,6 +55,7 @@ protected:
 
   QPixmap m_line, m_bench;
   QGraphicsItem* m_ui{};
+  QGraphicsItem* m_fullView{};
   QGraphicsItem* m_record{};
   QGraphicsItem* m_snapshot{};
   ossia::small_vector<Dataflow::PortItem*, 3> m_inPorts;

@@ -25,7 +25,7 @@ IntervalDurations& IntervalDurations::operator=(const IntervalDurations& other)
   m_defaultDuration = other.m_defaultDuration;
   m_minDuration = other.m_minDuration;
   m_maxDuration = other.m_maxDuration;
-  m_guiDuration = other.m_guiDuration;
+  m_guiDuration = other.m_guiDurationToSave.value_or(other.m_guiDuration);
 
   m_playPercentage = other.m_playPercentage;
   m_speed = other.m_speed;
@@ -291,8 +291,8 @@ template <>
 void DataStreamReader::read(const Scenario::IntervalDurations& durs)
 {
   m_stream << durs.m_defaultDuration << durs.m_minDuration << durs.m_maxDuration
-           << durs.m_guiDuration << durs.m_speed << durs.m_rigidity << durs.m_isMinNull
-           << durs.m_isMaxInfinite;
+           << durs.m_guiDurationToSave.value_or(durs.m_guiDuration) << durs.m_speed
+           << durs.m_rigidity << durs.m_isMinNull << durs.m_isMaxInfinite;
 }
 
 template <>
@@ -309,7 +309,7 @@ void JSONReader::read(const Scenario::IntervalDurations& durs)
   obj[strings.DefaultDuration] = durs.m_defaultDuration;
   obj[strings.MinDuration] = durs.m_minDuration;
   obj[strings.MaxDuration] = durs.m_maxDuration;
-  obj[strings.GuiDuration] = durs.m_guiDuration;
+  obj[strings.GuiDuration] = durs.m_guiDurationToSave.value_or(durs.m_guiDuration);
   obj["Speed"] = durs.m_speed;
   obj[strings.Rigidity] = durs.m_rigidity;
   obj[strings.MinNull] = durs.m_isMinNull;

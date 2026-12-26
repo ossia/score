@@ -18,12 +18,15 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Scenario/Process/ScenarioView.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -350,11 +353,18 @@ bool insertSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& pa
 
 namespace
 {
-//! Loads the processes of all the boxes of the snippet at `path` in
-//! `interval`, and the cables between them; the paths of the new processes.
+//! Adds the "Processes" of a copy to where they go, without the cables; their
+//! paths, and in the second argument their old and new identifiers
+using LoadCopied = std::function<std::vector<ObjectPath>(
+    const rapidjson::Value&, std::vector<std::pair<int32_t, int32_t>>&)>;
+
+//! Loads the processes of all the boxes of the snippet at `path` in `parent`,
+//! an interval or a host, and the cables between them; the paths of the new
+//! processes.
 std::vector<ObjectPath> loadSnippet(
-    Command::Macro& m, const score::DocumentContext& ctx, const IntervalModel& interval,
-    QPointF nodePos, const QString& path)
+    Command::Macro& m, const score::DocumentContext& ctx,
+    const IdentifiedObjectAbstract& parent, const LoadCopied& load, QPointF nodePos,
+    const QString& path)
 {
   QFile f{path};
   if(!f.open(QIODevice::ReadOnly))
@@ -431,7 +441,7 @@ std::vector<ObjectPath> loadSnippet(
     x += bounds.width() + groupSpacing;
   }
 
-  // (box, process) in the snippet -> process in `interval`; the box is -1 for
+  // (box, process) in the snippet -> process in `parent`; the box is -1 for
   // processes saved without one.
   std::map<std::pair<int32_t, int32_t>, int32_t> ids;
   std::vector<ObjectPath> pasted;
@@ -447,7 +457,8 @@ std::vector<ObjectPath> loadSnippet(
       ObjectPath from = origin;
       from.vec().push_back(ObjectIdentifier{"Scenario::IntervalModel", group.box});
       std::vector<std::pair<int32_t, int32_t>> map;
-      auto paths = loadIntervalProcesses(m, interval, *group.processes, from, map, ctx);
+      auto copy = copyOfProcesses(*group.processes, from);
+      auto paths = load(copy, map);
       pasted.insert(pasted.end(), paths.begin(), paths.end());
       for(auto [old_id, new_id] : map)
         ids[{group.box, old_id}] = new_id;
@@ -456,7 +467,7 @@ std::vector<ObjectPath> loadSnippet(
   else
   {
     std::vector<std::pair<int32_t, int32_t>> map;
-    pasted = loadCopiedProcesses(m, interval, json, map, ctx);
+    pasted = load(json, map);
     for(auto [old_id, new_id] : map)
       ids[{-1, old_id}] = new_id;
   }
@@ -464,7 +475,7 @@ std::vector<ObjectPath> loadSnippet(
     return {};
 
   // The cables between them: their ends start at the box in the snippet, and
-  // in `interval` at the copy of the process.
+  // in `parent` at the copy of the process.
   if(auto cables_it = json.FindMember("Cables");
      cables_it != json.MemberEnd() && cables_it->value.IsArray())
   {
@@ -492,11 +503,57 @@ std::vector<ObjectPath> loadSnippet(
     auto cables = Dataflow::keepCopiedCables(
         cableDataFromCablesJson(cables_it->value.GetArray()), relocate, document.cables);
     if(!cables.empty())
-      m.loadCables(score::IDocument::path(interval).unsafePath(), cables);
+      m.loadCables(score::IDocument::unsafe_path(parent), cables);
   }
 
   return pasted;
 }
+
+std::vector<ObjectPath> loadSnippet(
+    Command::Macro& m, const score::DocumentContext& ctx, const IntervalModel& interval,
+    QPointF nodePos, const QString& path)
+{
+  return loadSnippet(
+      m, ctx, interval,
+      [&](const rapidjson::Value& copy, auto& ids) {
+    return loadCopiedProcesses(m, interval, copy, ids, ctx);
+  }, nodePos, path);
+}
+}
+
+bool insertSnippetInHost(
+    const score::DocumentContext& ctx, const Process::ProcessModel& host,
+    QPointF nodePos, const QString& path)
+{
+  const auto h = host.asHost();
+  if(!h)
+    return false;
+  Command::Macro m{new Command::DropChildProcesses, ctx};
+  auto pasted = loadSnippet(
+      m, ctx, host,
+      [&](const rapidjson::Value& loaded, auto& ids) {
+    std::vector<ObjectPath> paths;
+    // loadSnippet adds the cables, between the boxes too
+    rapidjson::Document copy;
+    copy.CopyFrom(loaded, copy.GetAllocator());
+    copy.RemoveMember("Cables");
+    // Where they are
+    const auto center
+        = Command::copiedProcessesRect(copy["Processes"].GetArray()).center();
+    auto paste = new Command::PasteChildProcesses{copy, host, center};
+    ids = paste->copiedIds();
+    m.submit(paste);
+    for(const auto& [old_id, new_id] : ids)
+      if(auto it = h->childProcesses().find(Id<Process::ProcessModel>{new_id});
+         it != h->childProcesses().end())
+        paths.push_back(score::IDocument::unsafe_path(*it));
+    return paths;
+  }, nodePos, path);
+  if(pasted.empty())
+    return false;
+  m.submit(new Command::FollowPasted{std::move(pasted)});
+  m.commit();
+  return true;
 }
 
 bool insertSnippetInInterval(

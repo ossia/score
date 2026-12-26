@@ -49,6 +49,15 @@ public:
 
   void copy() const;
   void paste();
+  //! Copies what is selected in `view`: steps, else lanes. False when
+  //! nothing is.
+  bool copySelection(const View& view) const;
+  //! Pastes copied steps on the step under the mouse in `view`, copied lanes
+  //! over the lanes picked or from the lane under the mouse, a copied pattern
+  //! over this one. False when the clipboard holds none of them.
+  bool pasteInto(const View& view);
+  //! Clears what is selected in `view`. False when nothing is.
+  bool clearSelection(const View& view);
   //! Copies steps, to paste at another place.
   void copySteps(const StepSelection& s) const;
   //! Pastes copied steps from `lane` on, each lane from its step in `starts`.

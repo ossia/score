@@ -2,6 +2,9 @@
 
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/PortFactory.hpp>
+#include <Process/Dataflow/PortItem.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
@@ -13,8 +16,15 @@
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Library/Snippets.hpp>
 
 #include <Dataflow/HostedNodes.hpp>
+#include <Effect/EffectLayer.hpp>
+
+#include <score/graphics/FirstUserInput.hpp>
+#include <score/graphics/GraphicsItem.hpp>
+#include <score/graphics/RectItem.hpp>
+#include <score/graphics/TextItem.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -29,6 +39,7 @@
 #include <QApplication>
 #include <QGraphicsRectItem>
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsView>
 #include <QPointer>
 #include <QTimer>
 
@@ -53,7 +64,8 @@ HostView::HostView(QGraphicsItem* parent)
     : LayerView{parent}
 {
   setFlag(ItemClipsChildrenToShape);
-  m_content = new HostContent{this};
+  m_clip = new score::EmptyRectItem{this};
+  m_content = new HostContent{m_clip};
 
   m_selectionRect = new QGraphicsRectItem(this);
   m_selectionRect->setZValue(1000.);
@@ -66,6 +78,17 @@ HostView::HostView(QGraphicsItem* parent)
 }
 
 HostView::~HostView() { }
+
+void HostView::setContentRect(QRectF r)
+{
+  m_clip->setFlag(ItemClipsChildrenToShape);
+  m_clip->setRect(r);
+}
+
+QRectF HostView::contentRect() const
+{
+  return m_clip->flags() & ItemClipsChildrenToShape ? m_clip->rect() : boundingRect();
+}
 
 void HostView::updateSelectionRectStyle()
 {
@@ -92,7 +115,8 @@ void HostView::mousePressEvent(QGraphicsSceneMouseEvent* event)
   }
   else
   {
-    if(event->button() == Qt::LeftButton && m_pannable)
+    if(m_pannable
+       && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton))
     {
       m_panning = true;
       m_panOrigin = event->pos();
@@ -109,10 +133,9 @@ void HostView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
     m_selectionRect->setRect(m_rubberBandRect);
     event->accept();
   }
-  else if(m_panning && (event->buttons() & Qt::LeftButton))
+  else if(m_panning && (event->buttons() & (Qt::LeftButton | Qt::MiddleButton)))
   {
-    m_content->moveBy(
-        event->pos().x() - m_panOrigin.x(), event->pos().y() - m_panOrigin.y());
+    panned(event->pos() - m_panOrigin);
     m_panOrigin = event->pos();
     event->accept();
   }
@@ -153,6 +176,28 @@ void HostView::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
   doubleClicked(m_content->mapFromParent(event->pos()));
 }
 
+void HostView::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
+{
+  if(!m_pannable)
+  {
+    LayerView::contextMenuEvent(event);
+    return;
+  }
+  event->accept();
+  canvasMenuRequested(event->scenePos(), event->screenPos());
+}
+
+void HostView::wheelEvent(QGraphicsSceneWheelEvent* event)
+{
+  if(!m_pannable || event->delta() == 0)
+  {
+    event->ignore();
+    return;
+  }
+  event->accept();
+  wheelZoomed(event->pos(), event->delta() / 120.);
+}
+
 void HostView::dragEnterEvent(QGraphicsSceneDragDropEvent*) { }
 void HostView::dragLeaveEvent(QGraphicsSceneDragDropEvent*) { }
 void HostView::dragMoveEvent(QGraphicsSceneDragDropEvent*) { }
@@ -166,6 +211,7 @@ HostPresenter::HostPresenter(
     const Process::ProcessModel& host, HostView* view, const Process::Context& ctx,
     QObject* parent)
     : Process::LayerPresenter{host, view, ctx, parent}
+    , NodeCanvas{*view, *view->content(), ctx}
     , m_host{host}
     , m_view{view}
 {
@@ -174,6 +220,15 @@ HostPresenter::HostPresenter(
   connect(view, &HostView::dropReceived, this, &HostPresenter::on_drop);
   connect(view, &HostView::areaSelectRequested, this, &HostPresenter::on_areaSelect);
   connect(view, &HostView::doubleClicked, this, &HostPresenter::openProcessPicker);
+  connect(view, &HostView::panned, this, [this](QPointF delta) { panBy(delta); });
+  connect(view, &HostView::wheelZoomed, this, [this](QPointF pos, double steps) {
+    zoomAround(pos, steps);
+  });
+  connect(
+      view, &HostView::canvasMenuRequested, this,
+      [this](QPointF scenePos, QPoint screenPos) {
+    openContextMenu(scenePos, screenPos);
+  });
 }
 
 HostPresenter::~HostPresenter() { }
@@ -182,11 +237,13 @@ void HostPresenter::setWidth(qreal val, qreal)
 {
   m_view->setWidth(val);
   m_nodes->setParentDuration(m_host.duration());
+  layoutOwnPorts();
 }
 
 void HostPresenter::setHeight(qreal val)
 {
   m_view->setHeight(val);
+  layoutOwnPorts();
 }
 
 void HostPresenter::putToFront()
@@ -205,6 +262,177 @@ void HostPresenter::on_zoomRatioChanged(ZoomRatio)
 }
 
 void HostPresenter::parentGeometryChanged() { }
+
+const std::vector<Process::NodeItem*>& HostPresenter::nodeItems() const noexcept
+{
+  return m_nodes->nodes();
+}
+
+const IdentifiedObjectAbstract& HostPresenter::nodesParent() const noexcept
+{
+  return m_host;
+}
+
+bool HostPresenter::holdsCable(
+    const Process::Port& src, const Process::Port& snk) const
+{
+  const auto from = Process::parentProcess(&src);
+  const auto to = Process::parentProcess(&snk);
+  return from && to && from->parent() == &m_host && to->parent() == &m_host;
+}
+
+void HostPresenter::insertSnippet(QPointF nodePos, const QString& path)
+{
+  Scenario::insertSnippetInHost(context().context, m_host, nodePos, path);
+}
+
+QRectF HostPresenter::canvasRect() const
+{
+  return m_view->contentRect();
+}
+
+QPointF HostPresenter::viewportCenter() const
+{
+  return m_view->contentRect().center();
+}
+
+void HostPresenter::userMoved()
+{
+  m_followNodes = false;
+}
+
+void HostPresenter::viewportChanged()
+{
+  m_center = shownCenter();
+}
+
+void HostPresenter::placeNodes()
+{
+  if(!m_alone || canvasRect().isEmpty())
+    return;
+  if(m_followNodes)
+    recenter();
+  else
+    placeContainer(m_center);
+}
+
+void HostPresenter::setAlone()
+{
+  m_view->setPannable(true);
+  if(m_alone)
+    return;
+  m_alone = true;
+
+  auto& host = const_cast<Process::ProcessModel&>(m_host);
+  const auto& ctx = context().context;
+  qreal x = 6.;
+  for(auto button :
+      {Process::makeScriptButton(host, ctx, this, m_view),
+       Process::makeExternalUIButton(host, ctx, this, m_view)})
+  {
+    if(!button)
+      continue;
+    button->setPos(x, 6.);
+    button->setZValue(20.);
+    x += 16.;
+  }
+
+  for(auto sig :
+      {&Process::ProcessModel::inletsChanged, &Process::ProcessModel::outletsChanged})
+    con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  for(auto sig :
+      {&Process::ProcessModel::controlAdded, &Process::ProcessModel::controlOutletAdded})
+    con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  for(auto sig :
+      {&Process::ProcessModel::controlRemoved,
+       &Process::ProcessModel::controlOutletRemoved})
+    con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  resetOwnPorts();
+
+  m_nodes->onGeometryChanged = [this] {
+    if(m_followNodes)
+      placeNodes();
+  };
+  if(auto v = getView(*m_view))
+    new score::FirstUserInput{v->viewport(), this, [this] { m_followNodes = false; }};
+}
+
+void HostPresenter::resetOwnPorts()
+{
+  if(!m_alone)
+    return;
+  for(auto* ports : {&m_inlets, &m_outlets})
+  {
+    for(auto& p : *ports)
+    {
+      delete p.item;
+      delete p.label;
+    }
+    ports->clear();
+  }
+
+  const auto& ctx = context().context;
+  auto& factories = ctx.app.interfaces<Process::PortFactoryList>();
+  auto& skin = score::Skin::instance();
+  auto add = [&](auto& port, std::vector<OwnPort>& to) {
+    if(port.displayHandledExplicitly)
+      return;
+    auto fact = factories.get(port.concreteKey());
+    if(!fact)
+      return;
+    auto item = fact->makePortItem(port, ctx, m_view, this);
+    if(!item)
+      return;
+    item->setZValue(20.);
+    auto label = new score::SimpleTextItem{skin.Light.main, m_view};
+    label->setFont(skin.Medium8Pt);
+    label->setText(port.visualName());
+    label->setZValue(20.);
+    to.push_back({item, label});
+  };
+  for(auto port : m_host.inlets())
+    add(*port, m_inlets);
+  for(auto port : m_host.outlets())
+    add(*port, m_outlets);
+  layoutOwnPorts();
+}
+
+void HostPresenter::layoutOwnPorts()
+{
+  if(!m_alone)
+    return;
+  constexpr qreal margin = 8., top = 28., spacing = 16., gap = 6.;
+  // The nodes are between the names, not under them
+  constexpr qreal narrowest = 24., widest = 160.;
+
+  // Each in a strip along an edge: the circle against the edge, and the name
+  // beside it, centred on it.
+  const auto layout = [&](std::vector<OwnPort>& ports, bool left) -> qreal {
+    qreal width = narrowest;
+    qreal y = top;
+    for(auto& [item, label] : ports)
+    {
+      const QRectF circle = item->drawnRect();
+      label->setMaximumWidth(widest - margin - circle.width() - 2. * gap);
+      const QRectF text = label->boundingRect();
+      const qreal x = left ? margin - circle.left()
+                           : m_view->width() - margin - circle.right();
+      item->setPos(x, y - circle.center().y());
+      label->setPos(
+          left ? margin + circle.width() + gap - text.left()
+               : m_view->width() - margin - circle.width() - gap - text.right(),
+          std::round(y - text.center().y()));
+      width = std::max(width, margin + circle.width() + text.width() + 2. * gap);
+      y += spacing;
+    }
+    return width;
+  };
+  const qreal left = layout(m_inlets, true);
+  const qreal right = layout(m_outlets, false);
+  m_view->setContentRect(
+      {left, 0., std::max(0., m_view->width() - left - right), m_view->height()});
+  placeNodes();
+}
 
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
 {
@@ -339,11 +567,12 @@ void HostPresenter::openProcessPicker(QPointF pos)
 void HostPresenter::on_areaSelect(QRectF rect, bool cumulation)
 {
   Selection sel;
-  m_nodes->forEach([&](Process::NodeItem& node) {
-    const QRectF nodeRect = m_view->mapRectFromScene(node.sceneBoundingRect());
+  for(const auto* node : m_nodes->nodes())
+  {
+    const QRectF nodeRect = m_view->mapRectFromScene(node->sceneBoundingRect());
     if(rect.intersects(nodeRect))
-      sel.append(node.model());
-  });
+      sel.append(node->model());
+  }
   sel = filterSelections(
       sel, m_context.context.selectionStack.currentSelection(), cumulation);
   score::SelectionDispatcher{m_context.context.selectionStack}.select(sel);

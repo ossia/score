@@ -60,7 +60,8 @@ public:
   const std::vector<int>& selectedLanes() const noexcept { return m_selectedLanes; }
   void setSelectedLanes(std::vector<int> lanes);
   //! Both the steps and the lanes.
-  void clearSelection();
+  //! Whether something was selected
+  bool clearSelection();
   void selectAll();
   void setSelectMode(bool b);
   //! In the editor: the lanes as concentric rings, each its own loop.
