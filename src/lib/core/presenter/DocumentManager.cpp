@@ -1175,22 +1175,15 @@ void DocumentManager::saveRecentFilesState()
 
 void DocumentManager::restoreDocuments(const score::GUIApplicationContext& ctx)
 {
-  auto prev_docs = DocumentBackups::restorableDocuments();
-  std::erase_if(prev_docs, [&](const RestorableDocument& backup) {
-    return !restoreDocument(
-        ctx, backup, *ctx.interfaces<DocumentDelegateList>().begin());
-  });
+  for(const RestorableDocument& backup : DocumentBackups::restorableDocuments())
+    restoreDocument(ctx, backup, *ctx.interfaces<DocumentDelegateList>().begin());
 
-  // Remove the ancient files of what has been restored
+  // The files of a restored document are removed once its edits are replayed
+  // (DocumentBuilder::restoreDocument).
   {
 #if defined(__EMSCRIPTEN__)
     score::DocumentBackups::clear();
 #else
-    for(auto& doc : prev_docs)
-    {
-      QFile{doc.docPath}.remove();
-      QFile{doc.commandsPath}.remove();
-    }
     QSettings s{score::OpenDocumentsFile::path(), QSettings::IniFormat};
     s.setValue("score/docs", QMap<QString, QVariant>{});
     s.sync();
