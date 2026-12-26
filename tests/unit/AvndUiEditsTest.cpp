@@ -127,6 +127,33 @@ struct Object
   };
 };
 
+//! A control that only has a value in the ticks where it is set
+struct OptionalObject
+{
+  halp_meta(name, "Ui optional test")
+  halp_meta(c_name, "avnd_ui_optional_test")
+  halp_meta(category, "Test")
+  halp_meta(author, "ossia score")
+  halp_meta(description, "A button without a value beside a slider")
+  halp_meta(uuid, "5e7c21d9-3b84-4a6f-9f02-c1d86ba4e713")
+
+  struct ins
+  {
+    halp::impulse_button<"Go"> go;
+    halp::hslider_f32<"Level", halp::range{0., 1., 0.}> level;
+  } inputs;
+  struct
+  {
+  } outputs;
+  void operator()() { }
+
+  struct ui
+  {
+    halp_meta(layout, halp::layouts::vbox)
+    halp::item<&ins::level> level;
+  };
+};
+
 //! A ui laid out with presentations, on controls that are only shown
 struct PresentationObject
 {
@@ -1863,8 +1890,10 @@ TEST_CASE("Execution values reach the ui from the queue only", "[avnd][ui][execu
       get<1>(ins) = 0.5f;
       get<0>(outs) = 0.75f;
     }
-    node->control.ins_queue.enqueue(ins);
-    node->control.outs_queue.enqueue(outs);
+    node->control.ins_buffer.write_buffer() = ins;
+    node->control.ins_buffer.publish();
+    node->control.outs_buffer.write_buffer() = outs;
+    node->control.outs_buffer.publish();
 
     std::vector<float> a, b;
     QObject::connect(
@@ -1881,6 +1910,51 @@ TEST_CASE("Execution values reach the ui from the queue only", "[avnd][ui][execu
     // Execution is not an edit
     spin();
     CHECK(f.steps() == before);
+  });
+}
+
+TEST_CASE(
+    "An optional control is shown in the ticks where it is set only",
+    "[avnd][ui][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Fixture<OptionalObject> f{*doc};
+    using Node = oscr::safe_node<OptionalObject>;
+    auto node = std::make_shared<Node>(64, 48000., 1);
+
+    int pressed = 0;
+    std::vector<float> level;
+    QObject::connect(
+        &f.inlet(0), &Process::ControlInlet::executionValueChanged, &f.inlet(0),
+        [&](const ossia::value& v) {
+      CHECK(v.valid());
+      pressed++;
+    });
+    QObject::connect(
+        &f.inlet(1), &Process::ControlInlet::executionValueChanged, &f.inlet(1),
+        [&](const ossia::value& v) { level.push_back(ossia::convert<float>(v)); });
+
+    const oscr::update_control_value_in_ui<OptionalObject> update{node, f.proc};
+    const auto tick = [&](bool press, float v) {
+      typename Node::control_input_values_type ins{};
+      using std::get;
+      if(press)
+        get<0>(ins).emplace();
+      get<1>(ins) = v;
+      node->control.ins_buffer.write_buffer() = ins;
+      node->control.ins_buffer.publish();
+      update();
+    };
+
+    tick(false, 0.25f);
+    CHECK(pressed == 0);
+    tick(true, 0.5f);
+    CHECK(pressed == 1);
+    tick(false, 0.75f);
+    CHECK(pressed == 1);
+    CHECK(level == std::vector<float>{0.25f, 0.5f, 0.75f});
   });
 }
 

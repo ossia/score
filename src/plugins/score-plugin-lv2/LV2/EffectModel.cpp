@@ -3,6 +3,9 @@
 #include "lv2_atom_helpers.hpp"
 
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Execution/TelemetryInterface.hpp>
+
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <Audio/Settings/Model.hpp>
 #include <Execution/DocumentPlugin.hpp>
@@ -11,6 +14,7 @@
 #include <LV2/Node.hpp>
 #include <LV2/Window.hpp>
 
+#include <score/application/ApplicationContext.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/DeleteAll.hpp>
@@ -895,9 +899,12 @@ void Model::readPatchFeedback()
 {
   if(patch_controls.empty() || !uiChannel)
     return;
+  const bool show = score::AppContext()
+                        .settings<Scenario::Settings::Model>()
+                        .getExecutionUpdate();
   m_readingFeedback = true;
   uiChannel->read_patches(
-      [this](uint32_t i, uint32_t origin, uint32_t size, const void* body) {
+      [this, show](uint32_t i, uint32_t origin, uint32_t size, const void* body) {
     if(i >= patch_controls.size())
       return;
     auto& c = patch_controls[i];
@@ -909,7 +916,7 @@ void Model::readPatchFeedback()
       if(effectContext.ui_instance && c.inlet->cables().empty()
          && c.inlet->address() == State::AddressAccessor{})
         setPatchValue(c, *v);
-      else
+      else if(show)
         c.inlet->setExecutionValue(*v);
     }
     c.in_plugin = std::move(v);
@@ -1447,44 +1454,8 @@ struct on_start
 
 struct on_finish
 {
-  std::weak_ptr<LV2EffectComponent> self;
-  std::weak_ptr<Execution::EditionCommandQueue> q;
-  void operator()();
+  void operator()() const noexcept { }
 };
-void on_finish::operator()()
-{
-  auto p = self.lock();
-  if(!p)
-    return;
-  auto q = this->q.lock();
-  if(!q)
-    return;
-
-  q->enqueue([s = self] {
-    auto p = s.lock();
-
-    if(!p)
-      return;
-    static_cast<Model&>(p->process()).readPatchFeedback();
-    auto nn = p->node;
-    if(!nn)
-      return;
-    auto& node = *static_cast<lv2_node_t*>(nn.get());
-    if(node.voices.empty())
-      return;
-    auto& v0 = *node.voices[0];
-
-    for(std::size_t k = 0; k < node.data.control_out_ports.size(); k++)
-    {
-      auto port = (uint32_t)node.data.control_out_ports[k];
-      float val = v0.fOutControls[k] / node.fOutScale[k];
-
-      auto cport = static_cast<Model&>(p->process()).control_out_map[port];
-      SCORE_ASSERT(cport);
-      cport->setValue(val);
-    }
-  });
-}
 
 void lv2_node_process::stop()
 {
@@ -1517,8 +1488,6 @@ void LV2EffectComponent::lazy_init()
 
   on_start os;
   on_finish of;
-  of.self = std::dynamic_pointer_cast<LV2EffectComponent>(shared_from_this());
-  of.q = ctx.weakEditionQueue();
 
   LV2::LV2Data lv2data{host.lv2_host_context, proc.effectContext};
   auto strategy = LV2::choose_voice_strategy(lv2data);
@@ -1585,6 +1554,37 @@ void LV2EffectComponent::lazy_init()
   connect(
       &proc, &LV2::Model::patchStateLoaded, this, &LV2EffectComponent::syncPatches);
 
+  // Not with the execution feedback: what the user does in the window of the
+  // plug-in is an edit, whether that feedback is shown or not.
+  connect(
+      &ctx.doc.coarseUpdateTimer, &QTimer::timeout, this, [this, proc = QPointer{&proc}] {
+    if(this->node && proc)
+      proc->readPatchFeedback();
+  });
+
+  // The control outputs of the latest tick, at the rate and under the setting
+  // of every execution feedback.
+  if(auto* telemetry = ctx.telemetry)
+  {
+    connect(
+        telemetry, &Execution::TelemetryInterface::updated, this,
+        [weak_node = std::weak_ptr{node}, proc = QPointer{&proc}] {
+      // The component goes with the GC queue, after the process.
+      auto node = weak_node.lock();
+      if(!node || !proc)
+        return;
+      if(!node->ui_controls.consume())
+        return;
+      const auto& values = node->ui_controls.read_buffer();
+      for(std::size_t k = 0; k < node->data.control_out_ports.size() && k < values.size(); k++)
+      {
+        auto port = uint32_t(node->data.control_out_ports[k]);
+        if(auto it = proc->control_out_map.find(port); it != proc->control_out_map.end())
+          it->second->setValue(values[k]);
+      }
+    });
+  }
+
   // Grow voice pool on main thread (lilv_plugin_instantiate can dlopen / preload samples)
   if(strategy.routing == LV2::voice_routing::per_channel)
   {
@@ -1597,6 +1597,13 @@ void LV2EffectComponent::lazy_init()
     connect(m_grow_timer, &QTimer::timeout, this, [this] { growVoicePoolTick(); });
     m_grow_timer->start();
   }
+}
+
+void LV2EffectComponent::stop()
+{
+  // Before the controls go back to the values of the document
+  process().readPatchFeedback();
+  ProcessComponent_T::stop();
 }
 
 template <typename Node>
