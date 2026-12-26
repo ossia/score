@@ -34,8 +34,10 @@ protected:
   void deserializeImpl(DataStreamOutput&) override;
 
 private:
-  Device::NodePath m_nodePath;
+  // The rows change without commands, e.g. with the channels of the sound card
+  State::Address m_parent;
   Device::Node m_savedNode;
+  int m_row{};
 };
 }
 }

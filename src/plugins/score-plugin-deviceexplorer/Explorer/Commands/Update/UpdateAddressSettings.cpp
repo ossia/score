@@ -39,35 +39,44 @@ score::Command* updateAddress(
 UpdateAddressSettings::UpdateAddressSettings(
     const DeviceDocumentPlugin& devplug, const Device::NodePath& node,
     const Device::AddressSettings& parameters)
-    : m_node(node)
-    , m_newParameters(parameters)
+    : m_newParameters(parameters)
 {
-  auto n = m_node.toNode(&devplug.rootNode());
+  auto n = node.toNode(&devplug.rootNode());
   SCORE_ASSERT(n);
 
+  m_address = Device::address(*n).address;
   m_oldParameters = n->get<Device::AddressSettings>();
+}
+
+void UpdateAddressSettings::apply(
+    const score::DocumentContext& ctx, const QString& current,
+    const Device::AddressSettings& settings) const
+{
+  auto& devplug = ctx.plugin<DeviceDocumentPlugin>();
+  auto address = m_address;
+  address.path.back() = current;
+  if(auto node = Device::try_getNodeFromAddress(devplug.rootNode(), address))
+    devplug.updateProxy.updateAddress(Device::NodePath{*node}, settings);
 }
 
 void UpdateAddressSettings::undo(const score::DocumentContext& ctx) const
 {
-  auto& devplug = ctx.plugin<DeviceDocumentPlugin>();
-  devplug.updateProxy.updateAddress(m_node, m_oldParameters);
+  apply(ctx, m_newParameters.name, m_oldParameters);
 }
 
 void UpdateAddressSettings::redo(const score::DocumentContext& ctx) const
 {
-  auto& devplug = ctx.plugin<DeviceDocumentPlugin>();
-  devplug.updateProxy.updateAddress(m_node, m_newParameters);
+  apply(ctx, m_oldParameters.name, m_newParameters);
 }
 
 void UpdateAddressSettings::serializeImpl(DataStreamInput& d) const
 {
-  d << m_node << m_oldParameters << m_newParameters;
+  d << m_address << m_oldParameters << m_newParameters;
 }
 
 void UpdateAddressSettings::deserializeImpl(DataStreamOutput& d)
 {
-  d >> m_node >> m_oldParameters >> m_newParameters;
+  d >> m_address >> m_oldParameters >> m_newParameters;
 }
 }
 }
