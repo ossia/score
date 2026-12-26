@@ -12,6 +12,9 @@
 #include <ossia/network/base/node.hpp>
 
 #include <QApplication>
+
+#include <atomic>
+#include <thread>
 namespace LocalTree
 {
 template <typename T>
@@ -26,9 +29,15 @@ struct PropertyWrapper final : public BaseCallbackWrapper
   model_t& m_model;
   struct shared_state
   {
-    bool active{};
+    std::atomic_bool active{true};
+    //! Of the thread this was made on, the only one that pushes from Qt: the
+    //! callback also runs on those of the protocols, which are not echoes.
     bool in_push_from_qt{};
-    bool in_push_from_ossia{};
+    const std::thread::id qt_thread{std::this_thread::get_id()};
+    bool is_echo() const noexcept
+    {
+      return std::this_thread::get_id() == qt_thread && in_push_from_qt;
+    }
     auto push_from_qt() noexcept
     {
       struct res
@@ -43,24 +52,9 @@ struct PropertyWrapper final : public BaseCallbackWrapper
       };
       return res{*this};
     }
-    auto push_from_ossia() noexcept
-    {
-      struct res
-      {
-        shared_state& self;
-        res(shared_state& self)
-            : self{self}
-        {
-          self.in_push_from_ossia = true;
-        }
-        ~res() { self.in_push_from_ossia = false; }
-      };
-      return res{*this};
-    }
   };
 
-  std::shared_ptr<shared_state> state
-      = std::make_shared<shared_state>(shared_state{.active = true});
+  std::shared_ptr<shared_state> state = std::make_shared<shared_state>();
   using converter_t = ossia::qt_property_converter<typename Property::param_type>;
   PropertyWrapper(ossia::net::parameter_base& param_addr, model_t& obj, QObject* context)
       : BaseCallbackWrapper{param_addr}
@@ -71,8 +65,6 @@ struct PropertyWrapper final : public BaseCallbackWrapper
       if(!state->active)
         return;
       if(state->in_push_from_qt)
-        return;
-      if(state->in_push_from_ossia)
         return;
       auto push = state->push_from_qt();
 
@@ -96,11 +88,8 @@ struct PropertyWrapper final : public BaseCallbackWrapper
         [=, m = QPointer<model_t>{&m_model}, state = state](const ossia::value& v) {
       if(!state->active)
         return;
-      if(state->in_push_from_qt)
+      if(state->is_echo())
         return;
-      if(state->in_push_from_ossia)
-        return;
-      auto push = state->push_from_ossia();
       ossia::qt::run_async(qApp, [m, v] {
         if(m)
           ((*m).*Property::set)(::State::convert::value<param_t>(v));
