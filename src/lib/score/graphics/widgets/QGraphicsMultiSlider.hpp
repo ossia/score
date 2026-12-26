@@ -47,6 +47,8 @@ public:
 
   void setRange(const ossia::value& min, const ossia::value& max);
   void setRange(const ossia::domain& dom);
+  //! Never 0: a range of a single value has that value at its start
+  double range() const noexcept { return max == min ? 1. : max - min; }
 
 public:
   void sliderMoved() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sliderMoved)
