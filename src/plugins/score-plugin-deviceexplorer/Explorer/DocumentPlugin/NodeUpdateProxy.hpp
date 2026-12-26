@@ -98,6 +98,9 @@ public:
 
   ossia::value refreshRemoteValue(const State::Address&) const;
   std::optional<ossia::value> try_refreshRemoteValue(const State::Address&) const;
+  //! The part that an address with a unit or indices names, as a message to it
+  //! has it. Nothing when the value has no such part, or not a finite one.
+  std::optional<ossia::value> try_refreshRemotePart(const State::AddressAccessor&) const;
   void refreshRemoteValues(const Device::NodeList&);
 
 private:

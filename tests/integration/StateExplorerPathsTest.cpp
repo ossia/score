@@ -64,6 +64,7 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
+#include <limits>
 #include <memory>
 
 namespace
@@ -215,6 +216,75 @@ struct AutoSequence
   }
   ~AutoSequence() { settings.setAutoSequence(before); }
 };
+}
+
+TEST_CASE(
+    "refreshing a state reads the part of a value it has",
+    "[integration][state][explorer]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto xy = parameter("xy", ossia::vec2f{0.8f, 0.f});
+    auto color = parameter("color", ossia::vec3f{0.1f, 0.2f, 0.3f});
+    color.unit = ossia::unit_t{ossia::rgb_u{}};
+    for(const auto& p : {xy, color})
+      f.devices->explorer().addAddress(f.deviceNode(), p, 0);
+    auto& state = f.startState();
+    f.submit(new Scenario::Command::AddMessagesToState{
+        state, State::MessageList{
+                   {acc("testdev:/xy@[1]"), 0.5f},
+                   {acc("testdev:/color@[color.bgr.b]"), 0.5f},
+                   {acc("testdev:/level@[2]"), 0.5f}}});
+    Scenario::Command::RefreshStates({&state}, *f.dctx);
+    const auto ml = messages(state);
+    REQUIRE(ml.size() == 3);
+    CHECK(find(ml, acc("testdev:/xy").address)->value == ossia::value{0.f});
+    CHECK(find(ml, acc("testdev:/color").address)->value == ossia::value{0.3f});
+    CHECK(find(ml, acc("testdev:/level").address)->value == ossia::value{0.5f});
+  });
+}
+
+TEST_CASE(
+    "refreshing a state keeps what it has instead of no value or one that is not finite",
+    "[integration][state][explorer]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    auto period = parameter("period", 0.f);
+    period.unit = ossia::unit_t{ossia::second_u{}};
+    const auto list = parameter("list", std::vector<ossia::value>{1.f, inf, 2});
+    const auto vec = parameter("vec", ossia::vec3f{1.f, 2.f, -inf});
+    // It has no parameter
+    const auto container = parameter("container", ossia::value{});
+    for(const auto& p : {period, list, vec, container})
+      f.devices->explorer().addAddress(f.deviceNode(), p, 0);
+
+    auto& state = f.startState();
+    const std::vector<ossia::value> kept{0.5f, 0.5f, 0.5f};
+    f.submit(new Scenario::Command::AddMessagesToState{
+        state, State::MessageList{
+                   {acc("testdev:/period@[time.hz]"), 0.5f},
+                   {acc("testdev:/list"), kept},
+                   {acc("testdev:/list@[0]"), 0.5f},
+                   {acc("testdev:/list@[1]"), 0.5f},
+                   {acc("testdev:/vec"), ossia::vec3f{0.5f, 0.5f, 0.5f}},
+                   {acc("testdev:/container"), 0.5f}}});
+    Scenario::Command::RefreshStates({&state}, *f.dctx);
+    const auto ml = messages(state);
+    REQUIRE(ml.size() == 6);
+    const auto valueOf = [&](const QString& a) {
+      const auto it = ossia::find_if(ml, [&](auto& m) { return m.address == acc(a); });
+      REQUIRE(it != ml.end());
+      return it->value;
+    };
+    CHECK(valueOf("testdev:/period@[time.hz]") == ossia::value{0.5f});
+    CHECK(valueOf("testdev:/list") == ossia::value{kept});
+    CHECK(valueOf("testdev:/list@[0]") == ossia::value{1.f});
+    CHECK(valueOf("testdev:/list@[1]") == ossia::value{0.5f});
+    CHECK(valueOf("testdev:/vec") == ossia::value{ossia::vec3f{0.5f, 0.5f, 0.5f}});
+    CHECK(valueOf("testdev:/container") == ossia::value{0.5f});
+  });
 }
 
 TEST_CASE(
