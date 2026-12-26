@@ -2770,6 +2770,22 @@ if(TARGET score AND TARGET score_plugin_js AND NOT EMSCRIPTEN
   score_test_app_libpath(test_integration_scripted_warning)
 endif()
 
+# A device that could not be created stays listed in the explorer, is saved
+# as it was loaded, and is skipped by what needs its interface.
+score_add_test(test_integration_unloadable_device
+  SOURCES UnloadableDeviceTest.cpp
+  GUI
+  PLUGINS score_plugin_deviceexplorer score_plugin_protocols score_lib_device)
+
+# ... also by the scripts, and not taken for the audio device of the document
+if(TARGET score_plugin_js AND TARGET score_plugin_engine)
+  score_add_test(test_integration_unloadable_device_scripted
+    SOURCES UnloadableDeviceScriptedTest.cpp
+    GUI
+    PLUGINS score_plugin_deviceexplorer score_plugin_protocols score_plugin_engine
+            score_plugin_js score_lib_device)
+endif()
+
 # Score.pushCommand(): script edits replayed exactly by their handler on undo
 # and redo, whatever the JSON type of their payloads.
 if(TARGET score AND NOT EMSCRIPTEN)

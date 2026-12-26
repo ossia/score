@@ -90,6 +90,10 @@ bool AddressItemModel::setData(const QModelIndex& index, const QVariant& value, 
   if(!node || !node->is<Device::AddressSettings>() || !node->parent())
     return false;
 
+  // Every row but the value edits the parameter in its device
+  if(index.row() != Rows::Value && !device())
+    return false;
+
   const auto address = Device::address(*node).address;
 
   const bool checked = (role == Qt::CheckStateRole)
@@ -773,12 +777,14 @@ bool AddressItemModel::paste(const QModelIndex& idx, const QMimeData* mime)
   return setData(cell, mime->text().trimmed(), Qt::EditRole);
 }
 
-bool AddressItemModel::editableProperties() const
+Device::DeviceInterface* AddressItemModel::device() const
 {
   if(!m_model)
-    return false;
-  auto* dev = m_model->deviceModel().list().findDevice(m_settings.address.device);
-  return dev && dev->capabilities().canSetProperties;
+    return nullptr;
+
+  auto* node = static_cast<Device::Node*>(
+      m_model->convertPathToIndex(m_path).internalPointer());
+  return node ? m_model->deviceModel().list().findDeviceOf(*node) : nullptr;
 }
 
 bool AddressItemModel::editableName() const
@@ -851,8 +857,14 @@ Qt::ItemFlags AddressItemModel::flags(const QModelIndex& index) const
     f |= Qt::ItemIsEditable;
 
   // Every row but the value describes the parameter rather than holding it.
-  if(index.row() != Rows::Value && !editableProperties())
-    f &= ~Qt::ItemIsEditable;
+  if(index.row() != Rows::Value)
+  {
+    const auto* dev = device();
+    if(!dev)
+      f &= ~(Qt::ItemIsEditable | Qt::ItemIsUserCheckable);
+    else if(!dev->capabilities().canSetProperties)
+      f &= ~Qt::ItemIsEditable;
+  }
 
   if(index.row() == Rows::Name && !editableName())
     f &= ~Qt::ItemIsEditable;

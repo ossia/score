@@ -30,9 +30,9 @@ NodeUpdateProxy::NodeUpdateProxy(DeviceDocumentPlugin& root)
 {
 }
 
-void NodeUpdateProxy::addDevice(const Device::Node& node)
+void NodeUpdateProxy::addDevice(const Device::Node& node, int row)
 {
-  devModel.explorer().addDevice(devModel.createDeviceFromNode(node));
+  devModel.explorer().addDevice(devModel.createDeviceFromNode(node), row);
 }
 
 void NodeUpdateProxy::loadDevice(const Device::Node& node)
@@ -51,16 +51,22 @@ void NodeUpdateProxy::loadDevice(const Device::Node& node)
 void NodeUpdateProxy::updateDevice(
     const QString& name, const Device::DeviceSettings& dev)
 {
-  auto& device = devModel.list().device(name);
+  auto device = devModel.list().findDevice(name);
+  if(!device)
+  {
+    // It could not be created: only the explorer has it
+    devModel.explorer().updateDevice(name, dev);
+    return;
+  }
 
   // The device reconnects with its new settings - synchronously or not,
   // depending on the protocol, hence hooking before applying them; once it
   // has, its namespace is explored again so that the explorer shows the tree
   // of e.g. the new OSCQuery host, and not the one of the previous host
   // replayed into it.
-  devModel.refreshDeviceTreeOnReconnect(device);
+  devModel.refreshDeviceTreeOnReconnect(*device);
 
-  device.updateSettings(dev);
+  device->updateSettings(dev);
   devModel.explorer().updateDevice(name, dev);
 }
 
@@ -72,13 +78,16 @@ void NodeUpdateProxy::removeDevice(const Device::DeviceSettings& dev)
            && val.get<Device::DeviceSettings>().name == dev.name;
   });
   SCORE_ASSERT(it != rootNode.end());
-  auto dev_i = devModel.list().findDevice(dev.name);
-  SCORE_ASSERT(dev_i);
-  devModel.setupConnections(*dev_i, false);
+
+  // A device that could not be created is only a node of the tree
+  auto dev_i = devModel.list().findDevice(it->get<Device::DeviceSettings>());
+  if(dev_i)
+    devModel.setupConnections(*dev_i, false);
 
   devModel.explorer().removeNode(it);
 
-  devModel.list().removeDevice(dev.name);
+  if(dev_i)
+    devModel.list().removeDevice(*dev_i);
 }
 
 void NodeUpdateProxy::addAddress(
@@ -99,10 +108,10 @@ void NodeUpdateProxy::addAddress(
       = Device::FullAddressSettings::make<Device::FullAddressSettings::as_parent>(
           settings, Device::address(*parentnode));
 
-  // Add in the device implementation
-  devModel.list()
-      .device(dev_node.template get<Device::DeviceSettings>().name)
-      .addAddress(full);
+  // Add in the device implementation: there is none if the device could not be
+  // created, which undoing its removal may find out
+  if(auto dev = devModel.list().findDeviceOf(dev_node))
+    dev->addAddress(full);
 
   // Add in the device explorer
   if(settings.name.contains('/'))
@@ -118,7 +127,10 @@ void NodeUpdateProxy::addAddress(
 void NodeUpdateProxy::addAddress(const Device::FullAddressSettings& full)
 {
   // Add in the device implementation
-  auto& dev = devModel.list().device(full.address.device);
+  auto pdev = devModel.list().findDevice(full.address.device);
+  if(!pdev)
+    return;
+  auto& dev = *pdev;
   bool learning = dev.isLearning();
   dev.setLearning(true);
   dev.addAddress(full);
@@ -164,7 +176,8 @@ void NodeUpdateProxy::updateAddress(
   full.address.path.last() = settings.name;
 
   // Update in the device implementation
-  devModel.list().device(addr.address.device).updateAddress(addr.address, full);
+  if(auto dev = devModel.list().findDeviceOf(*node))
+    dev->updateAddress(addr.address, full);
 
   // Update in the device explorer
   devModel.explorer().updateAddress(node, settings);
@@ -201,9 +214,8 @@ void NodeUpdateProxy::removeNode(
 
       // Remove from the device implementation
       const auto& dev_node = devModel.rootNode().childAt(parentPath.at(0));
-      devModel.list()
-          .device(dev_node.template get<Device::DeviceSettings>().name)
-          .removeNode(addr.address);
+      if(auto dev = devModel.list().findDeviceOf(dev_node))
+        dev->removeNode(addr.address);
 
       // Remove from the device explorer
       auto it = findChildNode_it(*lastparentnode, lastnode->displayName());
@@ -223,9 +235,8 @@ void NodeUpdateProxy::removeNode(
 
     // Remove from the device implementation
     const auto& dev_node = devModel.rootNode().childAt(parentPath.at(0));
-    devModel.list()
-        .device(dev_node.template get<Device::DeviceSettings>().name)
-        .removeNode(addr);
+    if(auto dev = devModel.list().findDeviceOf(dev_node))
+      dev->removeNode(addr);
 
     // Remove from the device explorer
     auto it = std::find_if(
@@ -419,24 +430,23 @@ void NodeUpdateProxy::refreshRemoteValues(const Device::NodeList& nodes)
   {
     if(n->template is<Device::DeviceSettings>())
     {
-      auto dev_name = n->template get<Device::DeviceSettings>().name;
-      auto& dev = devModel.list().device(dev_name);
-      if(!dev.capabilities().canRefreshValue)
+      // A device that could not be created has the values it was saved with
+      auto dev = devModel.list().findDevice(n->template get<Device::DeviceSettings>());
+      if(!dev || !dev->capabilities().canRefreshValue)
         continue;
 
       for(auto& child : *n)
       {
-        rec_refreshRemoteValues(child, dev);
+        rec_refreshRemoteValues(child, *dev);
       }
     }
     else
     {
-      auto addr = Device::address(*n);
-      auto& dev = devModel.list().device(addr.address.device);
-      if(!dev.capabilities().canRefreshValue)
+      auto dev = devModel.list().findDeviceOf(*n);
+      if(!dev || !dev->capabilities().canRefreshValue)
         continue;
 
-      rec_refreshRemoteValues(*n, dev);
+      rec_refreshRemoteValues(*n, *dev);
     }
   }
 }

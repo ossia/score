@@ -51,6 +51,31 @@ DeviceInterface* DeviceList::findDevice(const QString& name) const
   return it != m_devices.cend() ? *it : nullptr;
 }
 
+DeviceInterface* DeviceList::findDevice(const Device::DeviceSettings& node) const
+{
+  // Two devices may have the same name: the audio device a document gets when
+  // it has none, and one of another protocol
+  const auto matches = [&](const DeviceInterface* d) {
+    return d && d->settings().name == node.name
+           && d->settings().protocol == node.protocol;
+  };
+  if(matches(m_localDevice))
+    return m_localDevice;
+  if(matches(m_audioDevice))
+    return m_audioDevice;
+
+  auto it = ossia::find_if(m_devices, matches);
+  return it != m_devices.cend() ? *it : nullptr;
+}
+
+DeviceInterface* DeviceList::findDeviceOf(const Device::Node& node) const
+{
+  const Device::Node* root = &node;
+  while(root && !root->is<Device::DeviceSettings>())
+    root = root->parent();
+  return root ? findDevice(root->get<Device::DeviceSettings>()) : nullptr;
+}
+
 void DeviceList::addDevice(DeviceInterface* dev)
 {
   if(!dev)
@@ -87,14 +112,19 @@ void DeviceList::addDevice(DeviceInterface* dev)
 
 void DeviceList::removeDevice(const QString& name)
 {
-  if(m_localDevice && name == m_localDevice->name())
+  removeDevice(device(name));
+}
+
+void DeviceList::removeDevice(DeviceInterface& dev)
+{
+  if(&dev == m_localDevice)
   {
     m_localDevice->setLogging(get_cur_logging(false));
     auto vec = m_localDevice->listening();
     for(const auto& elt : vec)
       m_localDevice->setListening(elt, false);
   }
-  else if(m_audioDevice && name == m_audioDevice->name())
+  else if(&dev == m_audioDevice)
   {
     m_audioDevice->setLogging(get_cur_logging(false));
     auto vec = m_audioDevice->listening();
@@ -103,13 +133,12 @@ void DeviceList::removeDevice(const QString& name)
   }
   else
   {
-    auto it = get_device_iterator_by_name(name, m_devices);
+    auto it = ossia::find(m_devices, &dev);
     SCORE_ASSERT(it != m_devices.end());
 
-    auto ptr = *it;
-    deviceRemoved(*it);
+    deviceRemoved(&dev);
     m_devices.erase(it);
-    delete ptr;
+    delete &dev;
   }
 }
 
