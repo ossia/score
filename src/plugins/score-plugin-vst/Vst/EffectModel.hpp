@@ -198,7 +198,8 @@ public:
   //void addControl(int idx, float v) W_SIGNAL(addControl, idx, v);
   void on_addControl(int idx, float v);
   W_SLOT(on_addControl);
-  void on_addControl_impl(ControlInlet* inl);
+  //! `at`: its place in the inlets, the last one by default
+  void on_addControl_impl(ControlInlet* inl, std::size_t at = -1);
   void on_controlChangedFromScore(int num, float newval);
 
   void reloadControls();

@@ -6,6 +6,9 @@
 #include <Vst/EffectModel.hpp>
 
 #include <score/model/path/PathSerialization.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+
 namespace vst
 {
 const CommandGroupKey& CommandFactoryName()
@@ -86,6 +89,7 @@ RemoveControl::RemoveControl(const Model& obj, Id<Process::Port> id)
     auto vst_inlet = qobject_cast<vst::ControlInlet*>(&inlet);
     SCORE_ASSERT(vst_inlet);
   }
+  m_index = ossia::find(obj.inlets(), &inlet) - obj.inlets().begin();
   m_control = score::marshall<DataStream>(inlet);
   m_cables = Dataflow::saveCables({&inlet}, score::IDocument::documentContext(obj));
 }
@@ -95,6 +99,8 @@ RemoveControl::~RemoveControl() { }
 void RemoveControl::undo(const score::DocumentContext& ctx) const
 {
   auto& vst = m_path.find(ctx);
+  if(vst.inlets().empty())
+    return;
   DataStreamWriter wr{m_control};
 
   auto inlet = Process::load_inlet(wr, &vst).release();
@@ -102,7 +108,7 @@ void RemoveControl::undo(const score::DocumentContext& ctx) const
 
   auto vst_inlet = qobject_cast<vst::ControlInlet*>(inlet);
   SCORE_ASSERT(vst_inlet);
-  vst.on_addControl_impl(vst_inlet);
+  vst.on_addControl_impl(vst_inlet, m_index);
 
   Dataflow::restoreCables(m_cables, ctx);
 }
@@ -116,11 +122,11 @@ void RemoveControl::redo(const score::DocumentContext& ctx) const
 
 void RemoveControl::serializeImpl(DataStreamInput& stream) const
 {
-  stream << m_path << m_id << m_control << m_cables;
+  stream << m_path << m_id << m_index << m_control << m_cables;
 }
 
 void RemoveControl::deserializeImpl(DataStreamOutput& stream)
 {
-  stream >> m_path >> m_id >> m_control >> m_cables;
+  stream >> m_path >> m_id >> m_index >> m_control >> m_cables;
 }
 }
