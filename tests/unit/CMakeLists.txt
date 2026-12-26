@@ -3945,7 +3945,7 @@ endif()
 if(TARGET score_plugin_recording)
   score_add_test(test_unit_audio_record_engine
     SOURCES AudioRecordEngineTest.cpp
-    PLUGINS score_plugin_recording)
+    PLUGINS score_plugin_recording score_plugin_media)
 
   # The MIDI recorder: messages dated in the box, start on the bar or on the
   # first message, length, notes paired.

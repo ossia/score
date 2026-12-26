@@ -50,6 +50,11 @@ struct TakeSpan
  */
 class TakeClock
 {
+  struct NothingAfter
+  {
+    bool operator()() const noexcept { return false; }
+  };
+
 public:
   /**
    * One tick of the recorder's node.
@@ -57,12 +62,16 @@ public:
    *   `span.length` when it has none; only asked when `startOnFirstEvent`.
    * - `record(span)`: records the samples [from, until) of the span.
    * - `ended()`: the take is over, before it is said to be.
+   * - `goesOn()`: the take ends by itself, not asked to, after what was
+   *   recorded. When true, the recorder goes on alone, and says when it is over.
    */
-  template <typename FirstEvent, typename Record, typename Ended>
+  template <
+      typename FirstEvent, typename Record, typename Ended,
+      typename GoesOn = NothingAfter>
   void run(
       TakeState& take, const ossia::graph_node* clock, double ratio,
       bool startOnFirstEvent, FirstEvent&& firstEvent, Record&& record,
-      Ended&& ended) noexcept
+      Ended&& ended, GoesOn&& goesOn = {}) noexcept
   {
     int st = take.state.load(std::memory_order_acquire);
     const auto done = [&] {
@@ -95,7 +104,7 @@ public:
     if(!clock || clock->requested_tokens.empty())
     {
       // Its box stopped (its end, a trigger): the take ends where it was
-      if(st == TakeState::Recording && ++m_idleTicks >= 2)
+      if(st == TakeState::Recording && ++m_idleTicks >= 2 && !goesOn())
         done();
       return;
     }
@@ -112,7 +121,8 @@ public:
          && std::abs(tk.prev_date.impl - take.endDate.load(std::memory_order_relaxed))
                 > seek_tolerance)
       {
-        done();
+        if(!goesOn())
+          done();
         return;
       }
       TakeSpan span{
@@ -162,7 +172,8 @@ public:
       if(ends)
       {
         take.endDate.store(end_date, std::memory_order_relaxed);
-        done();
+        if(!goesOn())
+          done();
         return;
       }
       // The tempo is how fast the box goes through its music, its speed

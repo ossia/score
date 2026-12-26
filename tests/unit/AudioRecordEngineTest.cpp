@@ -15,6 +15,8 @@
 #include <chrono>
 #include <thread>
 #include <Recording/Engine/AudioRecorder.hpp>
+#include <Recording/Takes/Passes.hpp>
+#include <Recording/Takes/WavStreamWriter.hpp>
 
 #include <ossia/dataflow/audio_port.hpp>
 #include <ossia/dataflow/exec_state_facade.hpp>
@@ -26,7 +28,12 @@
 #include <span>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <score_test/Recording.hpp>
 
+#include <QTemporaryDir>
+
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -80,17 +87,18 @@ struct Rig
   //! The meter the box plays in
   ossia::time_signature signature{4, 4};
 
-  //! One buffer; the box plays during it when `plays`
-  void tick(bool plays)
+  //! One buffer; the box plays during it when `plays`, for its first `frames`
+  void tick(bool plays, int frames = buffer)
   {
+    const int64_t flicks = frames * flicks_per_second / rate;
     auto& in = *node->root_inputs()[0]->target<ossia::audio_port>();
     in.set_channels(channels);
     for(int c = 0; c < channels; c++)
     {
-      const int frames
+      const int size
           = (c == channels - 1 && lastChannelFrames >= 0) ? lastChannelFrames : buffer;
-      in.channel(c).resize(frames);
-      for(int k = 0; k < frames; k++)
+      in.channel(c).resize(size);
+      for(int k = 0; k < size; k++)
         in.channel(c)[k] = value(sample + k, c);
     }
 
@@ -99,18 +107,18 @@ struct Rig
     {
       ossia::token_request tk;
       tk.prev_date = ossia::time_value{boxDate};
-      tk.date = ossia::time_value{boxDate + tick_flicks};
+      tk.date = ossia::time_value{boxDate + flicks};
       tk.speed = speed;
       tk.tempo = tempo * speed;
       tk.signature = signature;
       tk.start_sample = 0;
-      tk.length_sample = buffer;
+      tk.length_sample = frames;
       tk.musical_start_position = quarters(boxDate);
-      tk.musical_end_position = quarters(boxDate + tick_flicks);
+      tk.musical_end_position = quarters(boxDate + flicks);
       tk.musical_start_last_bar = std::floor(tk.musical_start_position / 4.) * 4.;
       tk.musical_end_last_bar = std::floor(tk.musical_end_position / 4.) * 4.;
       clock->requested_tokens.push_back(tk);
-      boxDate += tick_flicks;
+      boxDate += flicks;
     }
 
     node->run(ossia::token_request{}, ossia::exec_state_facade{&st});
@@ -240,6 +248,240 @@ TEST_CASE("A recorder whose blocks are all in use counts what it loses", "[recor
     r.tick(true);
   CHECK(r.take->frames == 2 * 512);
   CHECK(r.take->frames + r.take->droppedFrames == 10 * buffer);
+}
+
+TEST_CASE("What a recorder loses is silence where it was", "[recording][audio]")
+{
+  Rig r{4}; // blocks of 512 frames
+  r.take->startRequested = true;
+  // The writer is away twice in the take, and at its end. A block is not a
+  // buffer long: what is lost starts and ends within buffers.
+  for(int i = 0; i < 40; i++)
+  {
+    r.tick(true);
+    const bool away = (i >= 5 && i < 15) || (i >= 22 && i < 28) || i >= 33;
+    if(!away)
+      r.drain();
+  }
+  r.drain();
+  r.take->stopRequested = true;
+  r.tick(true);
+  r.drain();
+
+  CHECK(r.take->state == AudioTake::Done);
+  const int64_t lost = r.take->droppedFrames;
+  CHECK(lost > 3000);
+  CHECK(r.take->frames + lost == 40 * buffer);
+  REQUIRE(r.recorded[0].size() == std::size_t(40 * buffer));
+  // Each frame is its own or silent, on both channels, and as many are silent
+  // as were lost (the input is 0 on its first sample only)
+  int wrong = 0;
+  int64_t silent = 0;
+  for(std::size_t i = 1; i < r.recorded[0].size(); i++)
+  {
+    const float x = r.recorded[0][i];
+    const float y = r.recorded[1][i];
+    if(x == 0.f && y == 0.f)
+      silent++;
+    else
+      wrong += x != value(int64_t(i), 0) || y != value(int64_t(i), 1);
+  }
+  CHECK(wrong == 0);
+  CHECK(silent == lost);
+}
+
+TEST_CASE(
+    "A take of a length goes on for what its input gives late",
+    "[recording][audio][latency]")
+{
+  // It ends in the middle of a buffer; what follows is in that buffer, or in
+  // several, the box playing or not
+  constexpr int64_t frames = 1234;
+  const int64_t late = GENERATE(0, 10, 206, 1000);
+  const bool plays = GENERATE(true, false);
+  CAPTURE(late, plays);
+  Rig r;
+  r.take->length = frames * flicks_per_second / rate;
+  r.node->recordAfterEnd(late, buffer);
+  r.take->startRequested = true;
+  for(int i = 0; i < 10; i++)
+  {
+    r.tick(i < 3 || plays);
+    r.drain();
+    CHECK((r.take->state == AudioTake::Done) == ((i + 1) * buffer >= frames + late));
+  }
+  // Its dates are those of its length
+  CHECK(r.take->startDate == 0);
+  CHECK(r.take->endDate == frames * flicks_per_second / rate);
+  REQUIRE(r.recorded[0].size() == std::size_t(frames + late));
+
+  // Cut as the session cuts a loop: heard late, it has its whole length
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString whole = dir.filePath("take.wav");
+  const QString loop = dir.filePath("loop.wav");
+  {
+    WavStreamWriter w;
+    REQUIRE(w.open(whole.toStdString(), 2, rate, WavStreamWriter::Format::Float32));
+    const float* channels[]{r.recorded[0].data(), r.recorded[1].data()};
+    REQUIRE(w.write(channels, int64_t(r.recorded[0].size())));
+    REQUIRE(w.close());
+  }
+  REQUIRE(writeWavSegment(
+      whole, loop, late, frames, 0, WavStreamWriter::Format::Float32));
+  int channels{};
+  const auto cut = score::test::read_wav(loop, channels);
+  REQUIRE(channels == 2);
+  REQUIRE(cut.size() == std::size_t(2 * frames));
+  int wrong = 0;
+  for(int64_t i = 0; i < frames; i++)
+    for(int c = 0; c < 2; c++)
+      wrong += cut[2 * i + c] != value(late + i, c);
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("What is lost at the very end is silence, no block being free", "[recording][audio]")
+{
+  Rig r{2}; // blocks of 512 frames
+  r.take->startRequested = true;
+  for(int i = 0; i < 10; i++)
+    r.tick(true);
+  if(GENERATE(true, false))
+  {
+    r.take->stopRequested = true;
+    r.tick(true);
+  }
+  else
+  {
+    REQUIRE(r.node->flushStopped());
+  }
+  // The writer comes only now
+  r.drain();
+  r.drain();
+  CHECK(r.take->droppedFrames == 10 * buffer - 2 * 512);
+  REQUIRE(r.recorded[0].size() == std::size_t(10 * buffer));
+  CHECK(r.recorded[1][2 * 512 - 1] == value(2 * 512 - 1, 1));
+  CHECK(std::all_of(r.recorded[1].begin() + 2 * 512, r.recorded[1].end(), [](float x) {
+    return x == 0.f;
+  }));
+}
+
+TEST_CASE(
+    "A take whose box ends goes on for what its input gives late",
+    "[recording][audio][latency][idle]")
+{
+  // The box ends with a buffer or within it, and may not play for a tick before
+  const int last = GENERATE(buffer, 100);
+  const int64_t late = GENERATE(10, 700, 2000);
+  const bool gap = GENERATE(false, true);
+  CAPTURE(last, late, gap);
+  Rig r;
+  r.node->recordAfterEnd(late, buffer);
+  r.take->startRequested = true;
+  r.tick(true);
+  if(gap)
+    r.tick(false);
+  r.tick(true);
+  r.tick(true, last);
+  const int64_t end = r.sample - buffer + last;
+  for(int i = 0; i < 10; i++)
+  {
+    r.tick(false);
+    r.drain();
+  }
+  CHECK(r.take->state == AudioTake::Done);
+  CHECK(r.take->endDate == 2 * tick_flicks + last * flicks_per_second / rate);
+  // The gap is not the take's, as without what is late
+  const int64_t in_box = 2 * buffer + last;
+  REQUIRE(r.recorded[0].size() == std::size_t(in_box + late));
+  int wrong = 0;
+  for(int64_t i = 0; i < in_box + late; i++)
+  {
+    const int64_t from = i < buffer || !gap ? i : i + buffer;
+    wrong += r.recorded[1][i] != value(from, 1);
+  }
+  CHECK(wrong == 0);
+  CHECK(r.sampleOf(std::size_t(in_box)) == end);
+}
+
+TEST_CASE("A take whose box goes back round has what its input gives late", "[recording][audio][latency][seek]")
+{
+  // It jumps at the next tick, or after one it did not play in; at the end of a
+  // buffer or within it
+  const int last = GENERATE(buffer, 100);
+  const bool gap = GENERATE(false, true);
+  const int64_t late = GENERATE(10, 700, 2000);
+  CAPTURE(last, gap, late);
+  Rig r;
+  r.node->recordAfterEnd(late, buffer);
+  r.take->startRequested = true;
+  r.tick(true);
+  r.tick(true);
+  r.tick(true, last);
+  if(gap)
+    r.tick(false);
+  r.boxDate = 0;
+  for(int i = 0; i < 8; i++)
+    r.tick(true);
+  r.drain();
+  CHECK(r.take->state == AudioTake::Done);
+  CHECK(r.take->endDate == 2 * tick_flicks + last * flicks_per_second / rate);
+  // The input goes on from the last frame of the take, whatever the box does
+  const int64_t frames = 2 * buffer + last + late;
+  REQUIRE(r.recorded[0].size() == std::size_t(frames));
+  int wrong = 0;
+  for(int64_t i = 0; i < frames; i++)
+    wrong += r.recorded[1][i] != value(i, 1);
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("Bars that are not a whole number of frames are recorded to their last one", "[recording][audio][latency][tempo]")
+{
+  const double tempo = GENERATE(140., 133., 97.3);
+  const int64_t latency = GENERATE(0, 4800);
+  const int bars = GENERATE(1, 3);
+  // At once, or from the next bar line, which may not be on a frame either
+  const double from_line = GENERATE(0., 1.);
+  CAPTURE(tempo, latency, bars, from_line);
+  Rig r;
+  r.tempo = tempo;
+  r.node->recordAfterEnd(latency + 2, buffer);
+  r.take->startRate = from_line;
+  r.take->lengthBars = bars;
+  r.tick(true);
+  r.take->startRequested = true;
+  for(int i = 0; i < 2000 && r.take->state != AudioTake::Done; i++)
+  {
+    r.tick(true);
+    r.drain();
+  }
+  REQUIRE(r.take->state == AudioTake::Done);
+  // The frames the session cuts the last pass of a bar at
+  const auto frame_of
+      = [&](double b) { return std::llround(b * 4. * 60. / tempo * rate); };
+  CHECK(
+      int64_t(r.recorded[0].size()) >= frame_of(bars - 1) + latency + frame_of(1.));
+}
+
+TEST_CASE("Asked to stop, a take ends at once whatever its input gives late", "[recording][audio][latency]")
+{
+  Rig r;
+  r.take->length = 10 * tick_flicks;
+  r.node->recordAfterEnd(5 * buffer, buffer);
+  r.take->startRequested = true;
+  // Within its length, or after it
+  const int ticks = GENERATE(4, 12);
+  CAPTURE(ticks);
+  for(int i = 0; i < ticks; i++)
+    r.tick(true);
+  CHECK(r.take->state == AudioTake::Recording);
+  r.take->stopRequested = true;
+  r.tick(true);
+  r.tick(true);
+  r.drain();
+  CHECK(r.take->state == AudioTake::Done);
+  CHECK(r.take->endDate == std::min(ticks, 10) * tick_flicks);
+  CHECK(r.recorded[0].size() == std::size_t(ticks * buffer));
 }
 
 TEST_CASE("A seek of the box ends the take where it was", "[recording][audio][seek]")

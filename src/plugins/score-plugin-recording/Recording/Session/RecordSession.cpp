@@ -1007,7 +1007,16 @@ void RecordSession::createRecorders(bool atStart)
                    ? ectx.execState->inputLatency + ectx.execState->outputLatency
                    : 0);
     if(s->audio)
-      s->node = std::make_shared<audio_record_node>(s->audio, clock);
+    {
+      auto node = std::make_shared<audio_record_node>(s->audio, clock);
+      // The passes are cut that much later in the file, and to the nearest
+      // frame: their start and their length can each be one further than where
+      // the take stops
+      if(inPasses())
+        node->recordAfterEnd(
+            s->latencyFrames + 2, ectx.execState ? ectx.execState->bufferSize : 4096);
+      s->node = std::move(node);
+    }
     else if(s->midi)
       s->node = std::make_shared<midi_record_node>(s->midi, clock);
     else

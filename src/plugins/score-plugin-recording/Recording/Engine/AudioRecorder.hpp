@@ -8,9 +8,11 @@
 
 #include <score_plugin_recording_export.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace Recording
@@ -30,6 +32,8 @@ struct SCORE_PLUGIN_RECORDING_EXPORT AudioTake : TakeState
     //! One channel after the other, `capacity` frames each
     std::vector<float> data;
     int64_t frames{};
+    //! Frames lost just before its own, when no block was free
+    int64_t lostBefore{};
     //! Frames of a channel the block holds: its samples shared between the
     //! channels recorded
     int64_t capacity{};
@@ -64,6 +68,8 @@ struct SCORE_PLUGIN_RECORDING_EXPORT AudioTake : TakeState
   std::atomic<int> lostChannels{0};
   //! Frames that could not be recorded: no free block. Never silent.
   std::atomic<int64_t> droppedFrames{0};
+  //! Those after the last block, once the take is over: read by drain()
+  std::atomic<int64_t> lostAtEnd{0};
 
   // Audio thread
   ossia::spsc_queue<Block*> freeBlocks;
@@ -71,24 +77,44 @@ struct SCORE_PLUGIN_RECORDING_EXPORT AudioTake : TakeState
   ossia::spsc_queue<Block*> filledBlocks;
 
   //! Called by the writer thread for every filled block, in order; the block
-  //! goes back to the pool afterwards. Returns how many blocks it handled.
+  //! goes back to the pool afterwards. Silent ones come where frames were lost:
+  //! what follows stays in time. Returns how many blocks it handled.
   template <typename F>
   int drain(F&& write)
   {
+    const auto silence = [&](int64_t frames, int channels, int64_t capacity) {
+      m_silence.channels = channels;
+      m_silence.capacity = capacity;
+      for(; frames > 0; frames -= m_silence.frames)
+      {
+        m_silence.frames = std::min(frames, capacity);
+        write(m_silence);
+      }
+    };
+    // Before the blocks: once it is said, all of them are in the queue
+    const int64_t at_end = lostAtEnd.exchange(0, std::memory_order_acquire);
     int n = 0;
     Block* b{};
     while(filledBlocks.try_dequeue(b))
     {
+      silence(std::exchange(b->lostBefore, 0), b->channels, b->capacity);
       write(*b);
       b->frames = 0;
       freeBlocks.try_enqueue(b);
       n++;
+    }
+    if(at_end > 0)
+    {
+      const int c = std::max(1, activeChannels.load(std::memory_order_relaxed));
+      silence(at_end, c, int64_t(channels) * blockFrames / c);
     }
     return n;
   }
 
 private:
   std::vector<std::unique_ptr<Block>> m_pool;
+  //! Writer thread
+  Block m_silence;
 };
 
 /**
@@ -105,6 +131,14 @@ public:
   audio_record_node(std::shared_ptr<AudioTake> take, std::shared_ptr<ossia::graph_node> clock);
   ~audio_record_node() override;
 
+  /**
+   * The frames recorded once the take ended by itself (its length, its box):
+   * a sound card input gives late what was played before. Its dates do not
+   * count them, and a stop that is asked for is at once. Called before it runs;
+   * `bufferSize` is the most frames of a run().
+   */
+  void recordAfterEnd(int64_t frames, int bufferSize);
+
   std::string label() const noexcept override { return "audio recorder"; }
   /**
    * Stops the node and hands the block being filled to the writer, from the
@@ -120,12 +154,26 @@ public:
 
 private:
   void record(const ossia::audio_port& in, int64_t from, int64_t count) noexcept;
+  //! Records [from, until) of the buffer after the end of the take, which is
+  //! over once it has all it needs or is asked to stop
+  void recordLate(const ossia::audio_port& in, int64_t from, int64_t until) noexcept;
+  //! Keeps [from, until) of the buffer: recorded if the box turns out over
+  void hold(const ossia::audio_port& in, int64_t from, int64_t until) noexcept;
+  bool nextBlock() noexcept;
   void flush() noexcept;
 
   std::shared_ptr<AudioTake> m_take;
   std::shared_ptr<ossia::graph_node> m_clock;
   AudioTake::Block* m_current{};
   TakeClock m_clockRun;
+  //! Frames lost since the last block
+  int64_t m_lost{};
+  //! Frames to record after the end of the take, and those left to
+  int64_t m_afterEnd{};
+  int64_t m_late{};
+  //! What came since the last frame recorded, while the box may be over
+  ossia::audio_port m_held;
+  int64_t m_heldFrames{};
   //! Set by flushStopped(): run() does nothing more
   std::atomic<bool> m_stopped{false};
   //! run() calls in progress, for flushStopped() to wait for
