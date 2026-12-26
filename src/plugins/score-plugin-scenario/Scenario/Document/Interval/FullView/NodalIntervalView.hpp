@@ -126,6 +126,8 @@ private:
   //! what is shown for the nodal display; for a slot, the middle of the part
   //! of its width that the view spans, at half its height.
   QPointF viewportCenter() const;
+  //! The part of its width that is in sight; at an edge when it is out of it.
+  std::pair<double, double> shownSpan() const;
   //! Chooses and stores the model's nodal center (and scale) the first time
   //! the canvas is shown.
   void pickInitialViewport();

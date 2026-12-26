@@ -7,6 +7,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
+#include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
@@ -29,15 +30,26 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/graphics/ZoomItem.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QGraphicsSceneWheelEvent>
+#include <QMenu>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <cmath>
+#include <optional>
 
 using Catch::Approx;
 
@@ -737,5 +749,160 @@ TEST_CASE(
     auto node = nodeOf(*nodal, *second);
     REQUIRE(node);
     CHECK(visibleSlot(*doc, *nodal).adjusted(-1, -1, 1, 1).contains(node->sceneBoundingRect()));
+  });
+}
+
+TEST_CASE("Fit shows all the nodes of a slot wider than the view", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto a = dropEffect(*doc, itv, effect_key);
+    if(!a)
+      SKIP("avnd Counter not built");
+    auto b = dropEffect(*doc, itv, effect_key);
+    REQUIRE(b);
+    b->setPosition(a->position() + QPointF{3000., 0.});
+    run_events_for(100);
+    auto nodal = nodalViewOf(*doc, *a);
+    REQUIRE(nodal);
+    REQUIRE(nodal->sceneBoundingRect().width() > 1.5 * visibleSlot(*doc, *nodal).width());
+    const auto inSight = [&](const Process::ProcessModel& p) {
+      return visibleSlot(*doc, *nodal).contains(nodeOf(*nodal, p)->sceneBoundingRect());
+    };
+    REQUIRE_FALSE((inSight(*a) && inSight(*b)));
+    for(auto item : nodal->childItems())
+      if(auto zoom = dynamic_cast<score::ZoomItem*>(item))
+        zoom->recenter();
+    for(auto p : {a, b})
+    {
+      const QRectF node = nodeOf(*nodal, *p)->sceneBoundingRect();
+      const QRectF slot = visibleSlot(*doc, *nodal);
+      CAPTURE(node.left(), node.right(), slot.left(), slot.right());
+      CHECK(slot.contains(node));
+    }
+    // No smaller than needed
+    const QRectF nodes = nodal->enclosingRect();
+    const double fit = std::min(
+        {visibleSlot(*doc, *nodal).width() / nodes.width(),
+         nodal->boundingRect().height() / nodes.height(), 1.});
+    CHECK(nodal->zoom() == Approx(fit).epsilon(0.03));
+  });
+}
+
+TEST_CASE("Zooming out after a fit never zooms in", "[integration][nodal][gui]")
+{
+  const bool slot = GENERATE(true, false);
+  CAPTURE(slot);
+  score::test::run_in_gui_app([slot](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto a = dropEffect(*doc, itv, effect_key);
+    if(!a)
+      SKIP("avnd Counter not built");
+    auto b = dropEffect(*doc, itv, effect_key);
+    REQUIRE(b);
+    b->setPosition(a->position() + QPointF{20000., 0.});
+    if(!slot)
+    {
+      auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+          *doc);
+      REQUIRE(pr);
+      pr->setDisplayedInterval(&itv);
+      pr->setNodalMode(true);
+    }
+    run_events_for(200);
+    auto nodal = nodalViewOf(*doc, *a);
+    REQUIRE(nodal);
+
+    nodal->recenter();
+    const double fit = nodal->zoom();
+    REQUIRE(fit < std::pow(1.2, -10.));
+    REQUIRE(fit > 0.02);
+    nodal->zoomMinus();
+    CHECK(nodal->zoom() == Approx(fit / 1.2));
+
+    if(!slot)
+    {
+      nodal->recenter();
+      REQUIRE(nodal->zoom() == Approx(fit));
+      QGraphicsSceneWheelEvent wheel{QEvent::GraphicsSceneWheel};
+      wheel.setPos(nodal->boundingRect().center());
+      wheel.setDelta(-120);
+      nodal->scene()->sendEvent(nodal, &wheel);
+      CHECK(nodal->zoom() == Approx(fit / 1.2));
+    }
+
+    // One limit, that of the fit too
+    for(int i = 0; i < 40; i++)
+      nodal->zoomMinus();
+    CHECK(nodal->zoom() == Approx(0.01));
+    nodal->zoomPlus();
+    CHECK(nodal->zoom() == Approx(0.012));
+  });
+}
+
+TEST_CASE("The menu of a slot recenters its nodes", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto a = dropEffect(*doc, itv, effect_key);
+    if(!a)
+      SKIP("avnd Counter not built");
+    auto b = dropEffect(*doc, itv, effect_key);
+    REQUIRE(b);
+    b->setPosition(a->position() + QPointF{3000., 0.});
+    auto nodal = nodalViewOf(*doc, *a);
+    REQUIRE(nodal);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(pr);
+    auto& gv = pr->view().view();
+
+    // The left end of the slot, where its buttons are, is out of sight
+    const QRectF all = nodal->sceneBoundingRect();
+    gv.centerOn(QPointF{all.center().x(), all.center().y()});
+    run_events_for(100);
+    const QRectF visible = visibleSlot(*doc, *nodal);
+    for(auto item : nodal->childItems())
+      if(auto buttons = dynamic_cast<score::ZoomItem*>(item))
+        REQUIRE(buttons->sceneBoundingRect().right() < visible.left());
+
+    std::optional<QPoint> background;
+    for(double x = visible.left() + 5.; x < visible.right() && !background; x += 10.)
+      for(double y = visible.top() + 5.; y < visible.bottom() && !background; y += 10.)
+        if(auto items = nodal->scene()->items(QPointF{x, y});
+           ossia::none_of(items, [](QGraphicsItem* item) {
+             return dynamic_cast<Process::NodeItem*>(item);
+           }))
+          background = gv.mapFromScene(QPointF{x, y});
+    REQUIRE(background);
+
+    bool found = false;
+    QTimer::singleShot(50, [&] {
+      auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if(!menu)
+        return;
+      for(auto act : menu->actions())
+        if(act->text() == Scenario::NodalIntervalView::tr("Recenter"))
+        {
+          found = true;
+          act->trigger();
+        }
+      menu->close();
+    });
+    QContextMenuEvent ev{
+        QContextMenuEvent::Mouse, *background, gv.viewport()->mapToGlobal(*background)};
+    QApplication::sendEvent(gv.viewport(), &ev);
+    run_events_for(100);
+    CHECK(found);
+    for(auto p : {a, b})
+      CHECK(visibleSlot(*doc, *nodal).contains(nodeOf(*nodal, *p)->sceneBoundingRect()));
   });
 }
