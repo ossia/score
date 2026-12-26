@@ -1,16 +1,22 @@
 #pragma once
 #include <Process/Dataflow/Port.hpp>
 
+#include <score/graphics/widgets/QGraphicsXYSpinbox.hpp>
+#include <score/graphics/widgets/QGraphicsXYZSpinbox.hpp>
 #include <score/tools/Debug.hpp>
 
 #include <ossia/detail/math.hpp>
 #include <ossia/network/domain/domain.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QDoubleSpinBox>
 #include <QSignalBlocker>
 #include <QSpinBox>
 
+#include <algorithm>
+#include <array>
+#include <optional>
 #include <type_traits>
 
 namespace WidgetFactory
@@ -369,39 +375,69 @@ static void bindIntDomain(const T& slider, Control_T& inlet, Widget_T& widget)
   }
 }
 
-template <typename T, typename Control_T, typename Widget_T>
-static void bindVec2Domain(const T& slider, Control_T& inlet, Widget_T& widget)
+//! The bound of each component: they all have the same one if it is a single number
+template <std::size_t N>
+static std::optional<std::array<double, N>> vecBound(const ossia::value& v)
 {
-  auto update_range = [&widget, &inlet, &slider] {
-    auto min = ossia::get_min(inlet.domain());
-    auto max = ossia::get_max(inlet.domain());
-    auto min_float = min.template target<float>();
-    auto max_float = max.template target<float>();
-    if(min_float && max_float)
-    {
-      if(*max_float - *min_float == 0)
-        *max_float = *min_float + 1;
-      widget.setRange(
-          {*min_float, *min_float}, {*max_float, *max_float}, {*min_float, *min_float});
-    }
-    else
-    {
-      auto min_vec2 = min.template target<ossia::vec2f>();
-      auto max_vec2 = max.template target<ossia::vec2f>();
-      if(min_vec2 && max_vec2)
-      {
-        auto& min = *min_vec2;
-        auto& max = *max_vec2;
-        for(std::size_t i = 0; i < min.size(); i++)
-        {
-          if(max[i] - min[i] == 0)
-            max[i] = min[i] + 1;
-        }
+  std::array<double, N> res;
+  if(auto f = v.target<float>())
+    res.fill(*f);
+  else if(auto i = v.target<int>())
+    res.fill(*i);
+  else if(auto vec = v.target<std::array<float, N>>())
+    std::copy(vec->begin(), vec->end(), res.begin());
+  else
+    return std::nullopt;
+  return res;
+}
 
-        auto init_vec2 = getInit<ossia::vec2f>(slider);
-        widget.setRange(min, max, init_vec2);
-      }
-    }
+template <std::size_t N, typename Widget_T>
+static void setVecRange(
+    Widget_T& widget, const std::array<double, N>& min, const std::array<double, N>& max,
+    const std::array<float, N>& init)
+{
+  // The integer spin boxes take doubles: a float does not hold every integer
+  using Bound = std::conditional_t<
+      requires { widget.setRange(min, max, min); }, double, float>;
+
+  std::array<Bound, N> lo, hi, def;
+  for(std::size_t i = 0; i < N; i++)
+  {
+    lo[i] = min[i];
+    hi[i] = max[i];
+    if(hi[i] - lo[i] == 0)
+      hi[i] = lo[i] + 1;
+    // A double-click goes there, the port accepts any value
+    def[i] = std::max(lo[i], std::min(Bound(init[i]), hi[i]));
+  }
+  widget.setRange(lo, hi, def);
+}
+
+template <std::size_t N, typename Widget_T>
+static void showVecValue(Widget_T& widget, const std::array<float, N>& value)
+{
+  if constexpr(
+      std::is_same_v<Widget_T, score::QGraphicsXYSpinboxChooser>
+      || std::is_same_v<Widget_T, score::QGraphicsXYZSpinboxChooser>)
+    widget.setValue(LinearNormalizer::to01(widget, value));
+  else
+    widget.setValue(value);
+}
+
+template <std::size_t N, typename T, typename Control_T, typename Widget_T>
+static void bindVecDomain(const T& slider, Control_T& inlet, Widget_T& widget)
+{
+  using vec = std::array<float, N>;
+  auto update_range = [&widget, &inlet, &slider] {
+    const auto min = vecBound<N>(ossia::get_min(inlet.domain()));
+    const auto max = vecBound<N>(ossia::get_max(inlet.domain()));
+    if(min && max)
+      setVecRange<N>(widget, *min, *max, getInit<vec>(slider));
+
+    // The spin boxes hold a position in the range: with another range, it is
+    // another value, which an edit of one component would send for the others
+    if(!widget.moving)
+      showVecValue<N>(widget, ossia::convert<vec>(inlet.value()));
   };
 
   update_range();
@@ -414,46 +450,14 @@ static void bindVec2Domain(const T& slider, Control_T& inlet, Widget_T& widget)
 }
 
 template <typename T, typename Control_T, typename Widget_T>
+static void bindVec2Domain(const T& slider, Control_T& inlet, Widget_T& widget)
+{
+  bindVecDomain<2>(slider, inlet, widget);
+}
+
+template <typename T, typename Control_T, typename Widget_T>
 static void bindVec3Domain(const T& slider, Control_T& inlet, Widget_T& widget)
 {
-  auto update_range = [&widget, &inlet, &slider] {
-    auto min = ossia::get_min(inlet.domain());
-    auto max = ossia::get_max(inlet.domain());
-    auto min_float = min.template target<float>();
-    auto max_float = max.template target<float>();
-    if(min_float && max_float)
-    {
-      if(*max_float - *min_float == 0)
-        *max_float = *min_float + 1;
-      widget.setRange(
-          {*min_float, *min_float, *min_float}, {*max_float, *max_float, *max_float});
-    }
-    else
-    {
-      auto min_vec3 = min.template target<ossia::vec3f>();
-      auto max_vec3 = max.template target<ossia::vec3f>();
-      if(min_vec3 && max_vec3)
-      {
-        auto& min = *min_vec3;
-        auto& max = *max_vec3;
-        for(std::size_t i = 0; i < min.size(); i++)
-        {
-          if(max[i] - min[i] == 0)
-            max[i] = min[i] + 1;
-        }
-
-        auto init_vec3 = getInit<ossia::vec3f>(slider);
-        widget.setRange(min, max, init_vec3);
-      }
-    }
-  };
-
-  update_range();
-
-  if constexpr(std::is_base_of_v<Process::ControlInlet, T>)
-  {
-    SCORE_ASSERT(&slider == &inlet);
-    QObject::connect(&inlet, &Control_T::domainChanged, &widget, update_range);
-  }
+  bindVecDomain<3>(slider, inlet, widget);
 }
 }

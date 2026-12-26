@@ -12,6 +12,8 @@
 
 #include <QFontMetricsF>
 
+#include <algorithm>
+#include <limits>
 #include <type_traits>
 
 #include <wobjectimpl.h>
@@ -237,7 +239,9 @@ int QGraphicsIntSpinbox::value() const
 {
   // Rounded: the value is stored normalized, and map() gives e.g. 100.99999
   // for 101 on a 0-100000 range, which truncation would turn into 100.
-  return int(std::lround(map(m_value)));
+  // Clamped: a value that comes as a float can be just past the largest integer.
+  using lim = std::numeric_limits<int>;
+  return int(std::lround(std::clamp(map(m_value), double(lim::min()), double(lim::max()))));
 }
 
 void QGraphicsIntSpinbox::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
