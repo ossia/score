@@ -332,6 +332,13 @@ score_add_test(test_unit_preset_step
   APP
   PLUGINS score_plugin_fx score_plugin_scenario score_lib_process)
 
+# The runs of an Avendish device, from several threads, are published in
+# order with all their outputs.
+score_add_test(test_unit_avnd_run_publisher
+  SOURCES AvndRunPublisherTest.cpp)
+target_include_directories(test_unit_avnd_run_publisher PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
+
 # <PRESET>: paths: a preset saved next to its sound by the library stores it
 # relative to the preset file, and the library finds it again wherever the
 # folder has been moved or copied.
