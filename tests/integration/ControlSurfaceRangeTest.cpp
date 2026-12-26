@@ -140,11 +140,7 @@ TEST_CASE(
     exec.request_play_global(true);
     score::test::run_events_for(300);
     if(added_while_playing)
-    {
       id = s.add(1);
-      // The audio thread takes it at its next tick
-      score::test::run_events_for(300);
-    }
 
     const auto send = [&](ossia::vec2f v) {
       s.submit(new Process::SetControlValue{s.control(id), v});
@@ -157,6 +153,37 @@ TEST_CASE(
     send({0.7f, 0.2f});
     s.setRange(-20.f, 20.f);
     send({-14.f, 3.f});
+
+    exec.request_stop();
+    score::test::run_events_for(300);
+  });
+}
+
+TEST_CASE(
+    "a value set right after its control is added while playing is sent",
+    "[controlsurface][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Surface s{ctx, *doc};
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    exec.request_play_global(true);
+    score::test::run_events_for(300);
+
+    // Without an event between the two, nor a tick most of the time. As they are
+    // added, the list of the controls is moved in memory.
+    for(int i = 1; i <= 20; i++)
+    {
+      const auto id = s.add(i);
+      const ossia::vec2f v{i / 4.f, 10.f - i / 4.f};
+      s.control(id).setValue(v);
+      if(i % 5 == 0)
+      {
+        INFO("control " << i);
+        CHECK(s.receives(v));
+      }
+    }
 
     exec.request_stop();
     score::test::run_events_for(300);
