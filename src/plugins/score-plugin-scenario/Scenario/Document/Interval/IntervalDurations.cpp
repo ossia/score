@@ -195,6 +195,12 @@ IntervalDurations::Algorithms::fixAllDurations(IntervalModel& cstr, const TimeVa
 SCORE_PLUGIN_SCENARIO_EXPORT void IntervalDurations::Algorithms::changeAllDurations(
     IntervalModel& cstr, const TimeVal& time)
 {
+  changeAllDurations(cstr, time, cstr.duration.bounds());
+}
+
+SCORE_PLUGIN_SCENARIO_EXPORT void IntervalDurations::Algorithms::changeAllDurations(
+    IntervalModel& cstr, const TimeVal& time, const Bounds& from)
+{
   SCORE_ASSERT(time.impl >= 0);
   auto& d = cstr.duration;
   if(d.isRigid())
@@ -205,8 +211,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT void IntervalDurations::Algorithms::changeAllDurati
 
   if(d.defaultDuration() != time)
   {
-    const auto delta = time - d.defaultDuration();
+    const auto delta = time - from.defaultDuration;
     d.m_defaultDuration = time;
+    d.m_minDuration = from.min;
+    d.m_maxDuration = from.max;
     if(auto new_gui_dur = time * 1.1; new_gui_dur > d.m_guiDuration)
       d.m_guiDuration = new_gui_dur;
 
@@ -220,7 +228,8 @@ SCORE_PLUGIN_SCENARIO_EXPORT void IntervalDurations::Algorithms::changeAllDurati
     if(d.m_minDuration < TimeVal::zero())
       d.m_minDuration = TimeVal::zero();
 
-    if(d.m_maxDuration <= d.m_defaultDuration && !d.m_isMaxInfinite)
+    if(d.m_maxDuration <= d.m_defaultDuration && !d.m_isMaxInfinite
+       && delta != TimeVal::zero())
       //      d.m_maxDuration =
       //      TimeVal{std::nextafter(d.m_defaultDuration.msec(),
       //      d.m_defaultDuration.msec() * 2.)};

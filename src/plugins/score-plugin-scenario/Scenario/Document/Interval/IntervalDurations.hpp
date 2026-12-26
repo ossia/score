@@ -64,6 +64,19 @@ public:
 
   bool isMaxInfinite() const { return m_isMaxInfinite; }
 
+  //! What a resize changes. The minimum and the maximum are there even when
+  //! isMinNull() and isMaxInfinite() hide them.
+  struct Bounds
+  {
+    TimeVal defaultDuration{};
+    TimeVal min{};
+    TimeVal max{};
+  };
+  Bounds bounds() const noexcept
+  {
+    return {m_defaultDuration, m_minDuration, m_maxDuration};
+  }
+
   void setDefaultDuration(const TimeVal& arg);
   void setMinDuration(const TimeVal& arg);
   void setMaxDuration(const TimeVal& arg);
@@ -91,6 +104,9 @@ public:
     static void setDurationInBounds(IntervalModel& cstr, const TimeVal& time);
     static void fixAllDurations(IntervalModel& cstr, const TimeVal& time);
     static void changeAllDurations(IntervalModel& cstr, const TimeVal& time);
+    //! From what the interval was, whatever was made of it since.
+    static void
+    changeAllDurations(IntervalModel& cstr, const TimeVal& time, const Bounds& from);
     static void scaleAllDurations(IntervalModel& cstr, const TimeVal& time);
   };
 
