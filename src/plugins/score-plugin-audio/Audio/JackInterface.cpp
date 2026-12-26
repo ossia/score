@@ -1,6 +1,7 @@
 #include <Audio/AudioTick.hpp>
 #include <Audio/JackInterface.hpp>
 #include <Audio/Settings/Model.hpp>
+#include <Audio/Settings/PortNames.hpp>
 #include <Audio/Settings/View.hpp>
 
 #include <score/tools/Bind.hpp>
@@ -52,6 +53,12 @@ catch(...)
   return {};
 }
 
+std::pair<int, int> JackFactory::engineChannels(const Audio::Settings::Model& set)
+{
+  const auto [inputs, outputs] = Settings::openedPortNames(set);
+  return {int(inputs.size()), int(outputs.size())};
+}
+
 std::shared_ptr<ossia::audio_engine> JackFactory::make_engine(
     const Audio::Settings::Model& set, const score::ApplicationContext& ctx)
 {
@@ -62,19 +69,13 @@ std::shared_ptr<ossia::audio_engine> JackFactory::make_engine(
   ossia::jack_settings settings;
   settings.autoconnect = set.getAutoConnect();
   settings.transport = static_cast<ossia::transport_mode>(set.getJackTransport());
-  for(auto& name : set.getInputNames())
+  const auto [input_names, output_names] = Settings::openedPortNames(set);
+  settings.inputs.reserve(input_names.size());
+  for(const auto& name : input_names)
     settings.inputs.push_back(name.toStdString());
-  for(auto& name : set.getOutputNames())
+  settings.outputs.reserve(output_names.size());
+  for(const auto& name : output_names)
     settings.outputs.push_back(name.toStdString());
-
-  while(int64_t(settings.inputs.size()) < set.getDefaultIn())
-  {
-    settings.inputs.push_back("in_" + std::to_string(settings.inputs.size()));
-  }
-  while(int64_t(settings.outputs.size()) < set.getDefaultOut())
-  {
-    settings.outputs.push_back("out_" + std::to_string(settings.outputs.size()));
-  }
 
   // ! Warning ! these functions are executed in the audio thread
   settings.sync_function
@@ -152,7 +153,7 @@ std::shared_ptr<ossia::audio_engine> JackFactory::make_engine(
   };
 
   return std::make_shared<ossia::jack_engine>(
-      clt, set.getDefaultIn(), set.getDefaultOut(), settings);
+      clt, int(input_names.size()), int(output_names.size()), settings);
 }
 
 void JackFactory::setupSettingsWidget(
@@ -232,8 +233,16 @@ void JackFactory::setupSettingsWidget(
         });
   }
 
-  auto in_ports = new score::AddRemoveList{"in_", m.getInputNames(), w};
-  auto out_ports = new score::AddRemoveList{"out_", m.getOutputNames(), w};
+  // Both lists at once, with the names that the engine opens: no name is in both.
+  const auto loadPorts = [&m](score::AddRemoveList& in, score::AddRemoveList& out) {
+    const auto [inputs, outputs] = Settings::openedPortNames(m);
+    in.load(inputs, inputs.size());
+    out.load(outputs, outputs.size());
+  };
+  auto in_ports = new score::AddRemoveList{
+      Settings::inputPortPrefix() + QLatin1Char(' '), m.getInputNames(), w};
+  auto out_ports = new score::AddRemoveList{
+      Settings::outputPortPrefix() + QLatin1Char(' '), m.getOutputNames(), w};
   {
     QObject::connect(in_ports, &score::AddRemoveList::changed, w, [=, &m, &m_disp]() {
       score::AddRemoveList::sanitize(in_ports, out_ports);
@@ -251,26 +260,21 @@ void JackFactory::setupSettingsWidget(
 
   auto in_count = new QSpinBox{w};
   {
-    in_count->setRange(0, 1024);
+    in_ports->setCountField(*in_count);
     QObject::connect(
         in_count, SignalUtils::QSpinBox_valueChanged_int(), w, [=, &m, &m_disp](int i) {
-          in_ports->setCount(i);
           m_disp.submitDeferredCommand<Audio::Settings::SetModelDefaultIn>(m, i);
         });
-
-    in_count->setValue(m.getDefaultIn());
   }
 
   auto out_count = new QSpinBox{w};
   {
-    out_count->setRange(0, 1024);
+    out_ports->setCountField(*out_count);
+    loadPorts(*in_ports, *out_ports);
     QObject::connect(
         out_count, SignalUtils::QSpinBox_valueChanged_int(), w, [=, &m, &m_disp](int i) {
-          out_ports->setCount(i);
           m_disp.submitDeferredCommand<Audio::Settings::SetModelDefaultOut>(m, i);
         });
-
-    out_count->setValue(m.getDefaultOut());
   }
 
   {
@@ -297,26 +301,7 @@ void JackFactory::setupSettingsWidget(
       if(val != autoconnect->isChecked())
         autoconnect->setChecked(val);
     }
-    {
-      auto ports = m.getInputNames();
-      if(!in_ports->sameContent(ports))
-        in_ports->replaceContent(ports);
-    }
-    {
-      auto ports = m.getOutputNames();
-      if(!out_ports->sameContent(ports))
-        out_ports->replaceContent(ports);
-    }
-    {
-      auto val = m.getDefaultIn();
-      if(val != in_count->value())
-        in_count->setValue(val);
-    }
-    {
-      auto val = m.getDefaultOut();
-      if(val != out_count->value())
-        out_count->setValue(val);
-    }
+    loadPorts(*in_ports, *out_ports);
   });
 }
 

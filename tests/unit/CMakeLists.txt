@@ -1837,6 +1837,15 @@ score_add_test(test_unit_add_remove_list
   SOURCES AddRemoveListTest.cpp
   GUI)
 
+# The JACK and PipeWire ports are named from 1, and the names saved by older
+# versions are renamed when the settings load.
+if(TARGET score_plugin_audio)
+  score_add_test(test_unit_audio_port_names
+    SOURCES AudioPortNamesTest.cpp
+    APP
+    PLUGINS score_plugin_audio)
+endif()
+
 # The explorer listens to exactly what it shows, across device tree swaps and
 # settings edits. GUI: needs the device explorer panel and its view.
 score_add_test(test_unit_device_listening

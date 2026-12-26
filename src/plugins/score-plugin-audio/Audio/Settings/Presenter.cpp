@@ -39,7 +39,7 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
       v.setDriverWidget(nullptr);
       m_disp.discardDeferred<
           SetModelCardIn, SetModelCardOut, SetModelDefaultIn, SetModelDefaultOut,
-          SetModelRate, SetModelBufferSize>();
+          SetModelRate, SetModelBufferSize, SetModelInputNames, SetModelOutputNames>();
       m_disp.submit<SetModelDriver>(m, val);
       loadDriver(val);
     }

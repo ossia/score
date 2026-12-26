@@ -1,9 +1,11 @@
 #include <Audio/DummyInterface.hpp>
 #include <Audio/Settings/Model.hpp>
+#include <Audio/Settings/PortNames.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 
 #include <optional>
+#include <tuple>
 namespace Audio::Settings
 {
 namespace Parameters
@@ -105,6 +107,15 @@ Model::Model(
     : score::SettingsDelegateModel{k, nullptr}
 {
   score::setupDefaultSettings(set, Parameters::list(), *this);
+  // Once: later, an old name is one the user typed, e.g. for a saved patchbay
+  // link. Both lists are stored, as the names of one depend on the other's.
+  if(const auto key = QStringLiteral("Audio/PortsNamedFrom1"); !set.contains(key))
+  {
+    std::tie(m_InputNames, m_OutputNames) = upgradePortNames(m_InputNames, m_OutputNames);
+    set.setValue(Parameters::InputNames.key, m_InputNames);
+    set.setValue(Parameters::OutputNames.key, m_OutputNames);
+    set.setValue(key, true);
+  }
   using namespace std::literals;
   if(m_Driver
      == Audio::AudioFactory::ConcreteKey::fromString(

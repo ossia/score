@@ -1,5 +1,8 @@
 #include "AddRemoveList.hpp"
 
+#include <QSignalBlocker>
+#include <QSpinBox>
+
 #include <wobjectimpl.h>
 
 W_OBJECT_IMPL(score::AddRemoveList)
@@ -83,15 +86,6 @@ bool AddRemoveList::sameContent(const QStringList& values)
   return true;
 }
 
-void AddRemoveList::on_add(const QString& name)
-{
-  auto item = new QListWidgetItem{name};
-  item->setFlags(item->flags() | Qt::ItemFlag::ItemIsEditable);
-  addItem(item);
-  editItem(item);
-  changed();
-}
-
 void AddRemoveList::on_remove()
 {
   const auto& selection = selectedItems();
@@ -104,15 +98,43 @@ void AddRemoveList::on_remove()
 
 void AddRemoveList::setCount(int i)
 {
-  while(count() < i)
+  if(i == count())
+    return;
+  grow(i);
+  while(count() > i)
+    delete takeItem(count() - 1);
+  changed();
+}
+
+void AddRemoveList::grow(int size)
+{
+  while(count() < size)
   {
-    on_add(m_root + QString::number(count()));
+    auto item = new QListWidgetItem{m_root + QString::number(count() + 1)};
+    item->setFlags(item->flags() | Qt::ItemFlag::ItemIsEditable);
+    addItem(item);
+    on_itemChanged(item);
   }
-  if(count() > i)
+}
+
+void AddRemoveList::setCountField(QSpinBox& field)
+{
+  m_countField = &field;
+  field.setRange(0, 1024);
+  // Typing 64 over 16 does not go through 6, which would drop names.
+  field.setKeyboardTracking(false);
+  connect(&field, qOverload<int>(&QSpinBox::valueChanged), this, &AddRemoveList::setCount);
+}
+
+void AddRemoveList::load(const QStringList& names, int size)
+{
+  if(!sameContent(names))
+    replaceContent(names);
+  grow(size);
+  if(m_countField)
   {
-    while(count() > i)
-      delete takeItem(count() - 1);
-    changed();
+    const QSignalBlocker block{*m_countField};
+    m_countField->setValue(count());
   }
 }
 
