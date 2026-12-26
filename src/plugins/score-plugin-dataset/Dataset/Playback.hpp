@@ -317,8 +317,8 @@ struct InternalClock
   void shiftLoops(int64_t count, int64_t loopNs) noexcept
   {
     ns -= count * loopNs;
-    constexpr int64_t far = int64_t(1) << 40;
-    if(ns > far || ns < -far)
+    constexpr int64_t reanchorPast = int64_t(1) << 40;
+    if(ns > reanchorPast || ns < -reanchorPast)
       reanchorAtData(0);
   }
 };

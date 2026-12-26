@@ -2906,8 +2906,8 @@ TEST_CASE("Dataset settings: the table of a file of several", "[dataset][setting
       REQUIRE(waitFor([&] { return data.status() == ProcessModel::Status::Ready; }));
       disp.submit(new SetSelectedColumns{data, std::vector<int>{0}, dc});
     }
-    const ColumnSelection small = data.selection();
-    REQUIRE(small.size() == 1);
+    const ColumnSelection fewer = data.selection();
+    REQUIRE(fewer.size() == 1);
 
     SettingsTabs tabs{data, dc, nullptr};
     REQUIRE(waitFor([&] { return !tabs.busy(); }));
@@ -2941,7 +2941,7 @@ TEST_CASE("Dataset settings: the table of a file of several", "[dataset][setting
     // Undone: the first table and its column
     stack.undo();
     CHECK(data.recipe().sheetOrDataset == "/small");
-    CHECK(data.selection() == small);
+    CHECK(data.selection() == fewer);
     REQUIRE(waitFor([&] { return !tabs.busy(); }));
     CHECK(part->currentData().toString() == "/small");
     stack.redo();

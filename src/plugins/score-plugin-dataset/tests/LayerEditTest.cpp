@@ -1180,11 +1180,11 @@ TEST_CASE(
       tl.pr->view().scene().render(&p, QRectF{QPointF{}, img.size()}, r);
       return img;
     };
-    const auto near = [](QPointF a, QPointF b) {
+    const auto closeTo = [](QPointF a, QPointF b) {
       return std::abs(a.x() - b.x()) < 0.5 && std::abs(a.y() - b.y()) < 0.5;
     };
     const auto nearRect = [&](QRectF a, QRectF b) {
-      return near(a.topLeft(), b.topLeft()) && near(a.bottomRight(), b.bottomRight());
+      return closeTo(a.topLeft(), b.topLeft()) && closeTo(a.bottomRight(), b.bottomRight());
     };
 
     for(const auto mode : {ViewMode::Curves, ViewMode::Strip, ViewMode::Rows})
@@ -1236,7 +1236,7 @@ TEST_CASE(
       CHECK(after.origin.x() < before.origin.x() - 50.);
       CHECK(after.pxPerNs == before.pxPerNs);
       CHECK(after.switchShown);
-      CHECK(near(after.modeSwitch, before.modeSwitch));
+      CHECK(closeTo(after.modeSwitch, before.modeSwitch));
       CHECK(nearRect(after.visible, before.visible));
       // The lanes, under the data, at the same heights; their labels in the
       // visible part
@@ -1254,7 +1254,7 @@ TEST_CASE(
 
       doc->commandStack().undo();
       score::test::run_events_for(100);
-      CHECK(near(tl.layer().mapToScene(QPointF{}), before.origin));
+      CHECK(closeTo(tl.layer().mapToScene(QPointF{}), before.origin));
     }
 
     // A node shows the process from its start: nothing moves
@@ -1269,8 +1269,8 @@ TEST_CASE(
     const double width = node.width();
     disp.submit<Process::SetStartOffset>(*tl.proc, TimeVal::fromMsecs(2000.));
     score::test::run_events_for(100);
-    CHECK(near(tl.layer().mapToScene(QPointF{}), origin));
-    CHECK(near(tl.layer().modeSwitch()->scenePos(), modeSwitch));
+    CHECK(closeTo(tl.layer().mapToScene(QPointF{}), origin));
+    CHECK(closeTo(tl.layer().modeSwitch()->scenePos(), modeSwitch));
     CHECK(tl.layer().width() == width);
   });
 }

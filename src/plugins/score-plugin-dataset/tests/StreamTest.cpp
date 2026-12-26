@@ -3118,7 +3118,7 @@ TEST_CASE("Dataset stream: a Parquet row group larger than the budget streams in
   REQUIRE(full);
 
   constexpr int64_t budget = int64_t(4) << 20;
-  StreamBudget small{budget};
+  StreamBudget budgetScope{budget};
   const bool measured = resetPeakResident();
   const int64_t before = peakResident();
   auto s = reader.openStream(path, parquetRecipe(), progress, error);
@@ -3179,7 +3179,7 @@ TEST_CASE("Dataset stream: a Parquet row group of lists larger than the budget i
   Progress progress;
   QString error;
   {
-    StreamBudget small{int64_t(4) << 20};
+    StreamBudget budgetScope{int64_t(4) << 20};
     CHECK(!reader.openStream(path, parquetRecipe(), progress, error));
     INFO(error.toStdString());
     CHECK(error.contains("memory budget"));

@@ -496,8 +496,8 @@ TEST_CASE("Dataset: stepped rows play each value from its row", "[dataset][autom
       TableBuilder b{1};
       b.setName(0, "v");
       const auto valueOf = [&](int r) {
-        constexpr double small[]{0., 1., 2., 2., 1.};
-        return rows == 5 ? small[r] : double(r % 3);
+        constexpr double five[]{0., 1., 2., 2., 1.};
+        return rows == 5 ? five[r] : double(r % 3);
       };
       for(int r = 0; r < rows; r++)
       {

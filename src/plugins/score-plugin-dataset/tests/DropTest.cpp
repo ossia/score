@@ -2128,10 +2128,10 @@ TEST_CASE("Dataset drop: a file plays by time whatever its size, unasked", "[dat
     const QString big = canonical(dir.path()) + "/big.csv";
     write_file(big, text);
     REQUIRE(QFileInfo{big}.size() > (int64_t(1) << 20));
-    const QString small = canonical(dir.path()) + "/small.csv";
-    write_file(small, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
+    const QString smallFile = canonical(dir.path()) + "/small.csv";
+    write_file(smallFile, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
 
-    for(const auto& file : {big, small})
+    for(const auto& file : {big, smallFile})
     {
       INFO(file.toStdString());
       bool asked = false;
@@ -2173,8 +2173,8 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
     const QString big = canonical(dir.path()) + "/big.csv";
     write_file(big, text);
     REQUIRE(QFileInfo{big}.size() > (int64_t(1) << 20));
-    const QString small = canonical(dir.path()) + "/small.csv";
-    write_file(small, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
+    const QString smallFile = canonical(dir.path()) + "/small.csv";
+    write_file(smallFile, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
 
     // Every window a drop opens; the dialog answered with @p order, or left
     // as it opens when nullopt
@@ -2266,7 +2266,7 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
 
     // A small file: by time too
     Windows windows{std::nullopt};
-    const auto res = drop(*doc, small);
+    const auto res = drop(*doc, smallFile);
     score::test::run_events_for(50);
     CHECK(windows.seen.size() == 1);
     CHECK(windows.questions == 0);

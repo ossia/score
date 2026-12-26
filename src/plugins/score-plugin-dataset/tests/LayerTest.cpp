@@ -141,7 +141,7 @@ int painted(const QImage& img, QRect r)
 }
 
 //! Whether two colours are within `tol` on each channel
-bool near(QRgb a, QColor b, int tol = 40)
+bool closeTo(QRgb a, QColor b, int tol = 40)
 {
   return std::abs(qRed(a) - b.red()) <= tol && std::abs(qGreen(a) - b.green()) <= tol
          && std::abs(qBlue(a) - b.blue()) <= tol && qAlpha(a) > 128;
@@ -154,7 +154,7 @@ std::pair<int, int> traceExtent(const QImage& img, int x0, int x1, int y0, int y
   int top = -1, bottom = -1;
   for(int y = std::max(0, y0); y <= std::min(img.height() - 1, y1); y++)
     for(int x = x0; x <= x1; x++)
-      if(near(img.pixel(x, y), c))
+      if(closeTo(img.pixel(x, y), c))
       {
         if(top < 0)
           top = y;
@@ -533,7 +533,7 @@ std::vector<PaintedCell> paintedCells(const QImage& img, const QRectF& row, int 
   {
     const QRgb px = img.pixel(x, y);
     // The background between cells, the line right of the names
-    const bool sep = qAlpha(px) == 0 || near(px, bg, 6) || near(px, lineOver, 6);
+    const bool sep = qAlpha(px) == 0 || closeTo(px, bg, 6) || closeTo(px, lineOver, 6);
     if(!sep && start < 0)
     {
       start = x;

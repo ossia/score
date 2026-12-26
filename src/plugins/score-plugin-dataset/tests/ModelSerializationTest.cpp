@@ -246,9 +246,9 @@ TEST_CASE("Dataset table encodings round trip bit for bit", "[dataset][serializa
       JSONReader r;
       serializeTable(r, *t);
       const QByteArray json = r.toByteArray();
-      const bool small = rows * 5 < jsonArrayCellLimit;
-      CHECK(json.contains("\"Numeric\":[[") == small);
-      CHECK(json.contains("\"Numeric\":[\"") == !small);
+      const bool asArrays = rows * 5 < jsonArrayCellLimit;
+      CHECK(json.contains("\"Numeric\":[[") == asArrays);
+      CHECK(json.contains("\"Numeric\":[\"") == !asArrays);
 
       const auto doc = readJson(json);
       auto back = deserializeTable(doc);

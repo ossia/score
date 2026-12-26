@@ -647,11 +647,11 @@ TEST_CASE("CSV time span from the ends of the file", "[dataset][csv]")
   CHECK_FALSE(reader.timeSpan(path, r));
 
   // A small file, by the default of a reader: read whole
-  const auto small = writeFile(dir, "small.json", R"([{"t":1,"v":2},{"t":4,"v":3}])");
+  const auto smallFile = writeFile(dir, "small.json", R"([{"t":1,"v":2},{"t":4,"v":3}])");
   JSONDataReader json;
   Recipe rj;
   rj.timeColumn = 0;
-  span = json.timeSpan(small, rj);
+  span = json.timeSpan(smallFile, rj);
   REQUIRE(span);
   CHECK(*span == 3'000'000'000);
 }
@@ -678,16 +678,16 @@ TEST_CASE("CSV time span of the rows read", "[dataset][csv]")
   r.timeUnit = TimeUnit::Seconds;
   r.header = true;
   r.delimiter = ',';
-  const auto small = writeFile(dir, "header.csv", "1000,v\n0,1\n1,2\n2,3\n");
-  CHECK(spanOfRead(small, r) == 2'000'000'000);
-  CHECK(reader.timeSpan(small, r) == 2'000'000'000);
+  const auto smallFile = writeFile(dir, "header.csv", "1000,v\n0,1\n1,2\n2,3\n");
+  CHECK(spanOfRead(smallFile, r) == 2'000'000'000);
+  CHECK(reader.timeSpan(smallFile, r) == 2'000'000'000);
   r.maxRows = 2;
-  CHECK(spanOfRead(small, r) == 1'000'000'000);
-  CHECK(reader.timeSpan(small, r) == 1'000'000'000);
+  CHECK(spanOfRead(smallFile, r) == 1'000'000'000);
+  CHECK(reader.timeSpan(smallFile, r) == 1'000'000'000);
   r.maxRows = -1;
   r.skipRows = 1;
   r.header = false;
-  CHECK(reader.timeSpan(small, r) == spanOfRead(small, r));
+  CHECK(reader.timeSpan(smallFile, r) == spanOfRead(smallFile, r));
 
   // 10000 rows of 10 bytes after a header of 14: the first window of 64 KiB
   // ends with the first two digits of a time, "10"
