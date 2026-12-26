@@ -27,6 +27,11 @@ using port_index = ossia::gfx::port_index;
 SCORE_PLUGIN_GFX_EXPORT
 QImage previewImage(const QRhiReadbackResult& rb);
 
+//! The same, with the grey drawn in `grey`: its memory is used again when the
+//! size is the same and no other image shares it.
+SCORE_PLUGIN_GFX_EXPORT
+QImage previewImage(const QRhiReadbackResult& rb, QImage& grey);
+
 /**
  * @brief What a texture outlet produces, as an image any view can paint: an
  *        inspector widget, an item of the scene.
@@ -82,5 +87,7 @@ private:
   port_index m_producer{-1, -1};
   int32_t m_id{-1};
   std::shared_ptr<QRhiReadbackResult> m_readback;
+  //! What image() draws one float channel in, at each repaint
+  mutable QImage m_grey;
 };
 }
