@@ -46,6 +46,8 @@ SCORE_PLUGIN_GFX_EXPORT
 QByteArray renameMslReservedIdentifiers(const QByteArray& src);
 SCORE_PLUGIN_GFX_EXPORT
 QByteArray renameGlslReservedIdentifiers(const QByteArray& src);
+SCORE_PLUGIN_GFX_EXPORT
+QByteArray renameGlslBuiltinShadows(const QByteArray& src);
 
 /**
  * @brief Cache of baked QShader instances
