@@ -25,9 +25,14 @@
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Commands/TimeSync/SetAutoTrigger.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -46,6 +51,7 @@
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/thread.hpp>
+#include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node.hpp>
@@ -54,6 +60,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Execution.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
@@ -87,6 +94,26 @@ struct Playback
     run();
   }
   void run() { score::test::run_exec(plug); }
+
+  ossia::time_interval& root()
+  {
+    return *plug.baseScenario()->baseInterval().OSSIAInterval();
+  }
+  //! Plays `ms` in buffers of 10 ms, without an audio engine.
+  void play(int ms)
+  {
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    if(!root().running())
+      root().start_and_tick();
+    for(; ms > 0; ms -= 10)
+    {
+      plug.runAllCommands();
+      root().tick(
+          ossia::time_value{int64_t(10 * ossia::flicks_per_millisecond<double>)},
+          ossia::token_request{});
+    }
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  }
   void stop()
   {
     plug.clear();
@@ -98,6 +125,61 @@ Scenario::EditionSettings& editionSettings(const score::GUIApplicationContext& c
 {
   return ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().editionSettings();
 }
+
+//! The audio engine the application starts with is up: its start resets what
+//! executes.
+void wait_for_engine()
+{
+  wait_until([] { return false; }, 1000);
+}
+
+//! Long enough for the interface to show what the execution did
+void let_show()
+{
+  wait_until([] { return false; }, 100);
+}
+
+//! A box from the start of the scenario, that lasts a second or more, then one
+//! that waits for the latched trigger between them.
+struct LatchedFixture
+{
+  score::Document* doc{};
+  Scenario::ProcessModel* scenario{};
+  Scenario::IntervalModel* before{};
+  Scenario::IntervalModel* after{};
+  Scenario::TimeSyncModel* sync{};
+
+  explicit LatchedFixture(const score::GUIApplicationContext& ctx)
+      : doc{score::test::new_document(ctx)}
+      , scenario{&score::test::base_scenario(*doc)}
+  {
+    const auto& dctx = doc->context();
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    before = &m.createIntervalAfter(
+        *scenario, scenario->startEvent().states().front(),
+        Scenario::Point{TimeVal::fromMsecs(1000), 0.2});
+    after = &m.createIntervalAfter(
+        *scenario, before->endState(), Scenario::Point{TimeVal::fromMsecs(9000), 0.2});
+    m.commit();
+    sync = &Scenario::startTimeSync(*after, *scenario);
+
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetTimeSyncIsActive>(*sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(*sync, true);
+    before->duration.setMaxInfinite(true);
+    score::test::base_interval(*doc).setQuantizationRate(0.);
+    wait_for_engine();
+  }
+
+  static bool running(const Scenario::ProcessModel& s, const Scenario::IntervalModel& itv)
+  {
+    auto comp = score::findComponent<Execution::ScenarioComponent>(s.components());
+    REQUIRE(comp);
+    return comp->intervals().at(itv.id())->OSSIAInterval()->running();
+  }
+  bool afterRuns() const { return running(*scenario, *after); }
+  bool pending() const { return sync->pendingTrigger(); }
+};
 
 struct Fixture
 {
@@ -689,6 +771,177 @@ TEST_CASE(
     process_events();
     REQUIRE(viaInterface == 1);
     QObject::disconnect(counting);
+  });
+}
+
+TEST_CASE(
+    "a trigger asked of a latched sync that is not reached is shown pending until it goes",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(4000), 0.2);
+    m.commit();
+    auto& sync = Scenario::startTimeSync(itv, scenario);
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetTimeSyncIsActive>(sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, true);
+    wait_for_engine();
+
+    // Stopped, there is nothing to keep it for.
+    sync.triggeredByGui();
+    REQUIRE(!sync.pendingTrigger());
+
+    Playback play{*doc};
+    process_events();
+    REQUIRE(!sync.pendingTrigger());
+
+    const auto pending = [&] { return sync.pendingTrigger(); };
+    const auto shownLater = [&] {
+      play.run();
+      let_show();
+      return pending();
+    };
+
+    // As a click on its trigger in the timeline.
+    sync.triggeredByGui();
+    play.run();
+    REQUIRE(wait_until(pending));
+
+    // Without its latch nothing keeps the request.
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, false);
+    REQUIRE(!pending());
+    sync.triggeredByGui();
+    REQUIRE(!shownLater());
+
+    doc->commandStack().undo();
+    REQUIRE(!shownLater());
+    sync.triggeredByGui();
+    play.run();
+    REQUIRE(wait_until(pending));
+
+    play.stop();
+    REQUIRE(!sync.pendingTrigger());
+  });
+}
+
+TEST_CASE(
+    "a trigger kept by a latch is shown until the sync uses it",
+    "[integration][scriptable][playback][latch]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    LatchedFixture f{ctx};
+    Playback play{*f.doc};
+    play.play(200);
+
+    f.sync->triggeredByGui();
+    play.play(200);
+    REQUIRE(wait_until([&] { return f.pending(); }));
+    REQUIRE(!f.afterRuns());
+
+    play.play(1000);
+    CHECK(f.afterRuns());
+    CHECK(wait_until([&] { return !f.pending(); }));
+    play.stop();
+  });
+}
+
+TEST_CASE(
+    "a trigger kept by a latch is dropped when the latch is switched off and on again",
+    "[integration][scriptable][playback][latch]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    LatchedFixture f{ctx};
+    Playback play{*f.doc};
+    play.play(200);
+
+    f.sync->triggeredByGui();
+    play.play(100);
+    REQUIRE(wait_until([&] { return f.pending(); }));
+
+    CommandDispatcher<> disp{f.doc->context().commandStack};
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(*f.sync, false);
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(*f.sync, true);
+    play.play(100);
+    let_show();
+    CHECK(!f.pending());
+
+    // Past the date of the sync: it waits for a trigger
+    play.play(1500);
+    CHECK(!f.afterRuns());
+
+    f.sync->triggeredByGui();
+    play.play(100);
+    CHECK(f.afterRuns());
+    play.stop();
+  });
+}
+
+TEST_CASE(
+    "a trigger fired early through the namespace is shown as kept by the latch",
+    "[integration][scriptable][playback][latch]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    LatchedFixture f{ctx};
+    const auto& dctx = f.doc->context();
+    CommandDispatcher<>{dctx.commandStack}.submit<Scenario::Command::SetTimeSyncScriptable>(
+        *f.sync, true);
+    process_events();
+    auto& trigger = published(dctx, LocalTree::scriptableAddress(*f.sync));
+
+    Playback play{*f.doc};
+    play.play(200);
+    std::thread{[&] { trigger.push_value(ossia::impulse{}); }}.join();
+    CHECK(wait_until([&] { return f.pending(); }));
+
+    play.play(1500);
+    CHECK(f.afterRuns());
+    CHECK(wait_until([&] { return !f.pending(); }));
+    play.stop();
+  });
+}
+
+TEST_CASE(
+    "a latched start point keeps nothing: its trigger starts and stops what follows",
+    "[integration][scriptable][playback][latch]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& box = m.createBox(
+        scenario, TimeVal::fromMsecs(1000), TimeVal::fromMsecs(60000), 0.2);
+    m.commit();
+    auto& sync = Scenario::startTimeSync(box, scenario);
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetTimeSyncIsActive>(sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncIsStartPoint>(sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, true);
+    score::test::base_interval(*doc).setQuantizationRate(0.);
+    wait_for_engine();
+
+    int shown = 0;
+    auto c = QObject::connect(
+        &sync, &Scenario::TimeSyncModel::pendingTriggerChanged, &sync,
+        [&](bool b) { shown += b; });
+
+    Playback play{*doc};
+    play.play(200);
+    for(bool runs : {true, false, true})
+    {
+      sync.triggeredByGui();
+      play.play(100);
+      let_show();
+      CHECK(LatchedFixture::running(scenario, box) == runs);
+      CHECK(!sync.pendingTrigger());
+    }
+    CHECK(shown == 0);
+    QObject::disconnect(c);
+    play.stop();
   });
 }
 

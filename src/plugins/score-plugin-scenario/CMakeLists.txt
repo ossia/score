@@ -231,6 +231,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeSync/TimeSyncModel.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeSync/TimeSyncPresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeSync/TimeSyncView.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeSync/KeptTrigger.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeSync/TimeSyncExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeSync/TriggerView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/TimeRuler/TimeRuler.hpp"

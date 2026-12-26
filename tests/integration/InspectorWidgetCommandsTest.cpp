@@ -262,3 +262,41 @@ TEST_CASE(
     CHECK(offset->time().impl == months);
   });
 }
+
+#include <Scenario/Document/BaseScenario/BaseScenario.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
+
+TEST_CASE("The help of a sync's latch starts with its name", "[integration][inspector]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& sync = root.baseScenario().endTimeSync();
+
+    QWidget parent;
+    const Inspector::InspectorWidgetFactory::InspectedObjects objs{&sync};
+    QWidget* w{};
+    for(auto& f : ctx.interfaces<Inspector::InspectorWidgetList>())
+      if(f.matches(objs))
+        if((w = f.make(objs, dc, &parent)))
+          break;
+    REQUIRE(w);
+
+    // The help panel shows the first line as a title
+    int latches = 0;
+    for(auto btn : w->findChildren<QToolButton*>())
+      if(btn->toolTip() == "Latch trigger")
+      {
+        latches++;
+        CHECK(btn->statusTip().section('\n', 0, 0).toStdString() == "Latch trigger");
+        CHECK(btn->statusTip().count('\n') == 1);
+        CHECK(!btn->statusTip().contains("timesync"));
+      }
+    CHECK(latches == 1);
+  });
+}

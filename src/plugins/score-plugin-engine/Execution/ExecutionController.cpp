@@ -206,20 +206,69 @@ void ExecutionController::request_play_local(bool b)
 }
 
 void ExecutionController::request_play_interval(
-    Scenario::IntervalModel& itv, exec_setup_fun setup, TimeVal t)
+    Scenario::IntervalModel& itv, exec_setup_fun setup, TimeVal t, const QObject* needed)
 {
-  m_intervalsToPlay.push_back({&itv, std::move(setup), t});
+  m_intervalsToPlay.push_back(
+      {&itv, std::move(setup), t, needed ? needed : static_cast<const QObject*>(&itv)});
   m_transport->requestPlay();
 }
 
 void ExecutionController::request_stop_interval(Scenario::IntervalModel& itv)
 {
+  // After a play of the interval asked in the same transition
+  if(deferIfInTransition([this, itv = QPointer<Scenario::IntervalModel>{&itv}] {
+       if(itv)
+         stop_interval(*itv);
+     }))
+    return;
   stop_interval(itv);
 }
 
 void ExecutionController::request_stop()
 {
   m_transport->requestStop();
+}
+
+struct ExecutionController::TransitionScope
+{
+  explicit TransitionScope(ExecutionController& c) noexcept
+      : self{c}
+  {
+    ++self.m_transition;
+  }
+  ~TransitionScope()
+  {
+    if(--self.m_transition == 0 && !self.m_deferred.empty()
+       && !std::exchange(self.m_deferredPosted, true))
+      QMetaObject::invokeMethod(
+          &self, &ExecutionController::runDeferred, Qt::QueuedConnection);
+  }
+  ExecutionController& self;
+};
+
+bool ExecutionController::deferIfInTransition(std::function<void()> fun)
+{
+  // Starting, stopping or reloading the execution notifies observers (scripts
+  // watching "playing" among them) before it is done; a request they make
+  // then runs once the transition is over, not inside it. The end of the
+  // transition schedules them: an event loop running inside the transition
+  // (a dialog) has nothing to deliver meanwhile.
+  if(m_transition == 0)
+    return false;
+  m_deferred.push_back({currentDocument(), std::move(fun)});
+  return true;
+}
+
+void ExecutionController::runDeferred()
+{
+  m_deferredPosted = false;
+  // Inside another transition: its end schedules them again.
+  if(m_transition != 0)
+    return;
+  auto deferred = std::exchange(m_deferred, {});
+  for(auto& [document, fun] : deferred)
+    if(document && document == currentDocument() && !closing())
+      fun();
 }
 
 void ExecutionController::trigger_play()
@@ -233,18 +282,32 @@ void ExecutionController::trigger_play()
     return;
   }
 
+  if(m_transition != 0)
+  {
+    // The transition under way ends by making the next play a global one, and
+    // another play asked in it would take the intervals of this one.
+    deferIfInTransition([this, local = m_requestLocalPlay,
+                         intervals = std::exchange(m_intervalsToPlay, {})]() mutable {
+      m_requestLocalPlay = local;
+      m_intervalsToPlay = std::move(intervals);
+      trigger_play();
+    });
+    return;
+  }
+  TransitionScope scope{*this};
+
   if(!m_intervalsToPlay.empty())
   {
     // The transport may answer once their document is closed
     auto intervals = std::exchange(m_intervalsToPlay, {});
     ossia::remove_erase_if(intervals, [](const IntervalToPlay& p) {
-      return !p.interval
+      return !p.interval || !p.needed
              || score::IDocument::documentContext(*p.interval).document.closing();
     });
     if(!intervals.empty())
       m_actions.onPlayLocal();
     for(auto& to_play : intervals)
-      if(to_play.interval)
+      if(to_play.interval && to_play.needed)
         play_interval(*to_play.interval, std::move(to_play.setup), to_play.t);
   }
   else if(this->m_requestLocalPlay)
@@ -267,12 +330,23 @@ void ExecutionController::trigger_play()
 
 void ExecutionController::trigger_pause()
 {
+  if(deferIfInTransition([this] { trigger_pause(); }))
+    return;
+  TransitionScope scope{*this};
   m_actions.onPause();
   on_pause();
 }
 
 void ExecutionController::trigger_stop()
 {
+  if(deferIfInTransition([this] { trigger_stop(); }))
+    return;
+  stop_now();
+}
+
+void ExecutionController::stop_now()
+{
+  TransitionScope scope{*this};
   m_actions.onStop();
   on_stop();
 
@@ -282,6 +356,9 @@ void ExecutionController::trigger_stop()
 
 void ExecutionController::trigger_reinitialize()
 {
+  if(deferIfInTransition([this] { trigger_reinitialize(); }))
+    return;
+  TransitionScope scope{*this};
   m_actions.onStop();
   on_reinitialize();
 
@@ -471,17 +548,29 @@ void ExecutionController::request_reinitialize_from_localtree()
   trigger_reinitialize();
 }
 
+//! An interval only tells its own processes that they execute. One held by
+//! another process (a Nodal) runs with it.
+static bool runsInInterval(const Process::ProcessModel& process) noexcept
+{
+  auto top = &process;
+  while(auto host = qobject_cast<const Process::ProcessModel*>(top->parent()))
+    top = host;
+  return top->executing();
+}
+
 void ExecutionController::request_play_from_here(TimeVal t)
 {
   if(closing())
     return;
-
+  if(deferIfInTransition([this, t] { request_play_from_here(t); }))
+    return;
   if(m_clock)
   {
     m_transport->requestTransport(t);
   }
   else
   {
+    TransitionScope scope{*this};
     on_play_local(true, t);
 
     // Syncs the transport buttons; actions only exist with a GUI.
@@ -497,6 +586,14 @@ void ExecutionController::request_play_from_here(TimeVal t)
 void ExecutionController::request_play_from_here(
     Scenario::IntervalModel& itv, TimeVal t)
 {
+  if(closing())
+    return;
+  if(deferIfInTransition([this, itv = QPointer<Scenario::IntervalModel>{&itv}, t] {
+       if(itv)
+         request_play_from_here(*itv, t);
+     }))
+    return;
+
   auto model = currentScenarioModel();
   const Scenario::IntervalModel* root = model ? &model->baseInterval() : nullptr;
   if(&itv == root)
@@ -520,9 +617,11 @@ void ExecutionController::request_play_from_here(
   // The parent interval is running: restart only this interval at t.
   if(auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent()))
   {
-    auto parent = qobject_cast<Scenario::IntervalModel*>(scenar->parent());
+    auto parent = Scenario::closestParentInterval(scenar);
     auto comp = score::findComponent<Execution::ScenarioComponentBase>(scenar->components());
-    if(parent && parent->executing() && comp)
+    // The played interval is only told that it executes after its first buffer
+    const bool running = parent && (parent == played || parent->executing());
+    if(running && runsInInterval(*scenar) && comp)
     {
       comp->playIntervalFrom(itv, t);
       return;
@@ -545,13 +644,15 @@ void ExecutionController::request_begin_scrub(TimeVal t)
 {
   if(closing())
     return;
-
+  if(deferIfInTransition([this, t] { request_begin_scrub(t); }))
+    return;
   if(m_clock)
   {
     m_transport->requestBeginScrub(t);
   }
   else
   {
+    TransitionScope scope{*this};
     on_play_local(true, t);
 
     // FIXME this ends up calling play_interval again...
@@ -631,7 +732,7 @@ void ExecutionController::play_interval(
             scenar->components());
         if(exec_comp)
         {
-          exec_comp->playInterval(cst);
+          exec_comp->playInterval(cst, t);
         }
         return;
       }
@@ -756,9 +857,12 @@ const Scenario::IntervalModel* ExecutionController::execution_interval() const
 
 void ExecutionController::on_record(::TimeVal t)
 {
+  if(deferIfInTransition([this, t] { on_record(t); }))
+    return;
   // Playback can start while a recording waits for its first message.
   if(m_playing)
     return;
+  TransitionScope scope{*this};
 
   // TODO have a on_exit handler to properly stop the scenario.
   if(auto scenar = currentScenarioModel(); scenar && !scenar->closing())
@@ -910,7 +1014,7 @@ void ExecutionController::on_reinitialize()
 {
   // TODO to be more precise, we should stop the execution, but keep
   // the execution_state alive until the last message is sent
-  if(auto scenar = currentScenarioModel())
+  if(auto scenar = currentScenarioModel(); scenar && !scenar->closing())
   {
     auto& ctx = scenar->context();
     auto& doc = ctx.document;
@@ -989,9 +1093,9 @@ void ExecutionController::on_audioSettingsChanged()
 {
   // The engine is about to be restarted, which tears the audio device tree
   // down under the graph. Stopping here is synchronous, hence done before the
-  // audio plug-in's queued restart.
+  // audio plug-in's queued restart, also when asked during a transition.
   if(m_playing)
-    trigger_stop();
+    stop_now();
 }
 
 Scenario::ScenarioDocumentModel* ExecutionController::currentScenarioModel()
@@ -1037,8 +1141,8 @@ ExecutionController::makeClock(const Execution::Context& ctx)
       [this, &itv] {
     // Not the one of an earlier execution
     if(m_playedInterval.data() == &itv)
-      trigger_stop();
-      });
+      stop_now();
+  });
   return clk;
 }
 

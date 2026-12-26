@@ -44,6 +44,7 @@ private:
   MetadataWidget* m_metadata{};
   QLabel* m_date{};
   QToolButton* m_autotrigger{};
+  QToolButton* m_latch{};
   QToolButton* m_isStart{};
   TriggerInspectorWidget* m_trigwidg{};
   score::MarginLess<QHBoxLayout> m_btnLayout;

@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 namespace Scenario
 {
 class IntervalModel;
@@ -78,9 +79,11 @@ public:
   void request_play_from_here(Scenario::IntervalModel& itv, TimeVal t);
   void request_play_global(bool);
   void request_play_local(bool);
+  //! `needed`: what `setup` works on, the request is dropped if it is deleted
+  //! before the playback starts.
   void request_play_interval(
       Scenario::IntervalModel&, exec_setup_fun setup = {},
-      ::TimeVal t = ::TimeVal::zero());
+      ::TimeVal t = ::TimeVal::zero(), const QObject* needed = nullptr);
   void request_stop_interval(Scenario::IntervalModel&);
   void request_stop();
 
@@ -146,6 +149,8 @@ private:
     QPointer<Scenario::IntervalModel> interval;
     exec_setup_fun setup;
     ::TimeVal t;
+    //! What the setup works on; the interval itself when it needs nothing else
+    QPointer<const QObject> needed;
   };
   std::vector<IntervalToPlay> m_intervalsToPlay;
 
@@ -157,5 +162,24 @@ private:
   //! The interval the clock plays, from its start until it is stopped
   QPointer<Scenario::IntervalModel> m_playedInterval;
   bool m_requestLocalPlay{};
+  int m_transition{};
+
+  //! Counts the transport transitions in progress.
+  struct TransitionScope;
+  friend struct TransitionScope;
+  //! Keeps `fun` when called from inside a transport transition: it runs
+  //! once, after the transition is over, if its document is still the current
+  //! one and is not being closed.
+  bool deferIfInTransition(std::function<void()> fun);
+  void runDeferred();
+  //! Stops at once, even from inside a transition.
+  void stop_now();
+  struct DeferredRequest
+  {
+    QPointer<score::Document> document;
+    std::function<void()> fun;
+  };
+  std::vector<DeferredRequest> m_deferred;
+  bool m_deferredPosted{};
 };
 }
