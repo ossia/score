@@ -927,6 +927,29 @@ TEST_CASE("Dataset GPU: integers float32 does not hold are packed exactly", "[da
   CHECK(at<uint32_t>(u32.bytes, 0, 4) == std::vector<uint32_t>{1539435366u, 1539435367u, 4000000000u, 0u});
 }
 
+// Rows past 2^24, which a float32 does not tell apart: an I32 or U32 field of
+// the row index holds each exactly.
+TEST_CASE("Dataset GPU: row indices past 2^24 are packed exactly", "[dataset][gpu][exact]")
+{
+  constexpr int64_t first = (int64_t(1) << 24) - 1;
+  const auto t = namedTable({"x"}, 4);
+  const PackRows rows{&t->columns, t.get(), first, {}, 1., first + 4};
+  const GpuSource index{GpuSource::Index, {}, -1, 0, 0.f};
+  for(const auto type : {GpuScalar::I32, GpuScalar::U32})
+  {
+    INFO(int(type));
+    const auto o = bufferOf({field("i", {index}, type)}, GpuPacking::Tight);
+    const auto r = resolveOutput(o, rows);
+    const auto b = packOutput(rows, first, 4, r);
+    REQUIRE(b.bytes.size() == 16);
+    CHECK(at<uint32_t>(b.bytes, 0, 4) == std::vector<uint32_t>{16777215u, 16777216u, 16777217u, 16777218u});
+  }
+  // A float field: the float of the row
+  const auto f = bufferOf({field("i", {index})}, GpuPacking::Tight);
+  const auto b = packOutput(rows, first, 4, resolveOutput(f, rows));
+  CHECK(at<float>(b.bytes, 2 * 4, 1)[0] == float(first + 2));
+}
+
 TEST_CASE("Dataset GPU: rows starting from the row playing", "[dataset][gpu]")
 {
   SECTION("extents: the row playing first, fewer rows at the end")
