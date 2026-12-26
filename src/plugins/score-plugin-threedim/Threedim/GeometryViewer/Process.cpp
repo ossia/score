@@ -37,6 +37,7 @@ void Model::init()
       std::vector<std::pair<QString, ossia::value>>{
           {"Shaded", int(Mode::Shaded)},
           {"Wireframe", int(Mode::Wireframe)},
+          {"Solid", int(Mode::Solid)},
           {"Points", int(Mode::Points)},
           {"Vertex colours", int(Mode::VertexColors)},
           {"Texture coordinates", int(Mode::TextureCoordinates)}},

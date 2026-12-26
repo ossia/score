@@ -11,6 +11,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -115,6 +116,15 @@ struct Walker
   SceneDescription& out;
   const ossia::scene_state& state;
   ossia::hash_set<const void*> materials;
+
+  //! The primitive clouds met, drawn once the walk is over
+  struct FoundCloud
+  {
+    ossia::primitive_cloud_component_ptr cloud;
+    int32_t row{-1};
+    QMatrix4x4 world;
+  };
+  std::vector<FoundCloud> clouds;
 
   int32_t addRow(int32_t parent, SceneRow::Kind kind, std::string name, std::string details)
   {
@@ -410,9 +420,74 @@ struct Walker
     else if(auto* prc = ossia::get_if<ossia::primitive_cloud_component_ptr>(&p))
     {
       if(*prc)
-        addRow(
+      {
+        const int32_t row = addRow(
             parent, K::PrimitiveCloud, "Primitive cloud",
             plural((*prc)->primitive_count, "primitive", "primitives"));
+        clouds.push_back({.cloud = *prc, .row = row, .world = world});
+      }
+    }
+  }
+
+  /**
+   * Primitive clouds are drawn as points: where each primitive is, with its
+   * colour, and for gaussian splats its size.
+   *
+   * `previous`: the clouds of the scene described before. The one that was at
+   * the same place in the walk is what shows until the points of a new cloud
+   * are made, and a conversion under way is finished before another one starts
+   * for that place: a sequence of clouds that changes faster than they convert
+   * shows those it can rather than none.
+   */
+  void drawClouds(const std::vector<SceneCloud>& previous)
+  {
+    if(const std::size_t left
+       = SceneDescription::max_draws - std::min(out.draws.size(), SceneDescription::max_draws);
+       clouds.size() > left)
+      clouds.resize(left);
+    out.clouds.reserve(clouds.size());
+    for(std::size_t i = 0; i < clouds.size(); i++)
+    {
+      const SceneCloud* before = i < previous.size() ? &previous[i] : nullptr;
+      const bool busy = before && before->waiting && !before->request->ready();
+      SceneCloud c;
+      c.request = requestCloudPoints(clouds[i].cloud, !busy);
+      if(c.request && c.request->ready())
+      {
+        c.points = c.request->points;
+      }
+      else if(c.request || busy)
+      {
+        c.waiting = true;
+        if(busy)
+          c.request = before->request;
+      }
+      out.clouds.push_back(std::move(c));
+    }
+
+    for(std::size_t i = 0; i < clouds.size(); i++)
+    {
+      auto& c = out.clouds[i];
+      if(c.waiting && i < previous.size())
+      {
+        const SceneCloud& before = previous[i];
+        const auto& stand_in = before.waiting && before.request->ready() && before.request->points
+                                   ? before.request->points
+                                   : before.points;
+        // Unless that cloud is only somewhere else in the scene now
+        if(ossia::none_of(out.clouds, [&](const SceneCloud& other) {
+             return !other.waiting && other.points == stand_in;
+           }))
+          c.points = stand_in;
+      }
+      if(!c.points || !c.points->primitive)
+        continue;
+      out.draws.push_back(
+          {.primitive = c.points->primitive.get(), .world = clouds[i].world,
+           .material = nullptr});
+      const ossia::aabb box = transformBounds(c.points->bounds, clouds[i].world);
+      unite(out.summary.rows[clouds[i].row].bounds, box);
+      unite(out.bounds, box);
     }
   }
 
@@ -527,12 +602,23 @@ std::string materialName(
 
 void describeScene(const ossia::scene_spec& scene, SceneDescription& out)
 {
+  // The points of the clouds are converted once and shared for as long as
+  // somebody holds them: held across the walk, a scene that only moves keeps
+  // the ones it had
+  const auto previous = std::move(out.clouds);
   out.clear();
   if(!scene.state || !scene.state->roots)
     return;
-  Walker w{out, *scene.state, {}};
+  Walker w{out, *scene.state, {}, {}};
   for(const auto& root : *scene.state->roots)
     if(root)
       w.node(*root, -1, QMatrix4x4{});
+  w.drawClouds(previous);
+}
+
+bool cloudsArrived(const SceneDescription& d) noexcept
+{
+  return ossia::any_of(
+      d.clouds, [](const SceneCloud& c) { return c.waiting && c.request->ready(); });
 }
 }

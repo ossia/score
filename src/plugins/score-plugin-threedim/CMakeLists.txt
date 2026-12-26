@@ -302,8 +302,38 @@ Threedim/GeometryViewer/Inspector.cpp
 Threedim/GeometryViewer/SceneDrawer.hpp
 Threedim/GeometryViewer/SceneDrawer.cpp
 Threedim/GeometryViewer/SceneMonitor.hpp
+Threedim/GeometryViewer/OrbitHandle.hpp
 Threedim/GeometryViewer/SceneSummary.hpp
+Threedim/GeometryViewer/CloudPoints.hpp
+Threedim/GeometryViewer/CloudPoints.cpp
 Threedim/GeometryViewer/SceneSummary.cpp
+
+  Threedim/SceneEditor/Metadata.hpp
+  Threedim/SceneEditor/SceneData.hpp
+  Threedim/SceneEditor/SceneData.cpp
+  Threedim/SceneEditor/AssetCache.hpp
+  Threedim/SceneEditor/AssetCache.cpp
+  Threedim/SceneEditor/SceneBuilder.hpp
+  Threedim/SceneEditor/SceneGraft.hpp
+  Threedim/SceneEditor/SceneBuilder.cpp
+  Threedim/SceneEditor/Process.hpp
+  Threedim/SceneEditor/Process.cpp
+  Threedim/SceneEditor/Commands.hpp
+  Threedim/SceneEditor/Commands.cpp
+  Threedim/SceneEditor/Node.hpp
+  Threedim/SceneEditor/Node.cpp
+  Threedim/SceneEditor/Executor.hpp
+  Threedim/SceneEditor/Executor.cpp
+  Threedim/SceneEditor/ViewGeometry.hpp
+  Threedim/SceneEditor/ViewGeometry.cpp
+  Threedim/SceneEditor/SceneView.hpp
+  Threedim/SceneEditor/SceneView.cpp
+  Threedim/SceneEditor/Viewport.hpp
+  Threedim/SceneEditor/Viewport.cpp
+  Threedim/SceneEditor/Editor.hpp
+  Threedim/SceneEditor/Editor.cpp
+  Threedim/SceneEditor/Layer.hpp
+  Threedim/SceneEditor/Layer.cpp
 Threedim/ModelDisplay/Executor.hpp
   Threedim/ModelDisplay/Executor.cpp
   Threedim/ModelDisplay/Metadata.hpp
@@ -357,7 +387,7 @@ set_property(TARGET score_plugin_threedim PROPERTY SCORE_CUSTOM_PCH 1)
 setup_score_plugin(score_plugin_threedim)
 
 score_generate_command_list_file(score_plugin_threedim
-  "Threedim/RenderPipeline/Process.hpp;Threedim/RaytracePipeline/Process.hpp;Threedim/GeometryViewer/Commands.hpp")
+  "Threedim/RenderPipeline/Process.hpp;Threedim/RaytracePipeline/Process.hpp;Threedim/GeometryViewer/Commands.hpp;Threedim/SceneEditor/Commands.hpp")
 
 set(_t "${3RDPARTY_FOLDER}")
 score_register_license(fastgltf URL "https://github.com/spnda/fastgltf" FILES "${_t}/fastgltf/LICENSE.md")

@@ -72,6 +72,9 @@ public:
   //! The direction of the top of the image
   ossia::vec3f up{0.f, 1.f, 0.f};
   float fov{90.f}, near{0.001f}, far{1000.f};
+  //! Above 0, with the perspective camera mode: an orthographic view instead,
+  //! this many units of the world from the bottom of the image to its top
+  float ortho_height{};
 
   int texture_projection{};
   int draw_mode{};
@@ -86,6 +89,8 @@ public:
   //! What an unconnected texture inlet shows: 0 white, 1 a checker for
   //! texture coordinates, 2 the edges of each triangle (barycentric)
   int fallback_pattern{};
+  //! Show it whether the texture inlet is connected or not: the shape alone
+  bool force_fallback{};
   //! Use the colours of the vertices whenever the geometry has them
   bool prefer_vertex_colors{};
   //! Raised to have the renderers measure the geometry again
@@ -105,6 +110,9 @@ public:
     ossia::vec3f origin{};
     //! Size of a cell of the grid, in world units
     float spacing{1.f};
+    //! A larger plane whose lines fade out towards its edge: for a view that
+    //! travels over it, where the edge of a small patch would be seen moving
+    bool fade{};
 
     bool operator==(const Guides&) const noexcept = default;
     bool any() const noexcept { return top[3] > 0.f || bottom[3] > 0.f || plane || axes; }

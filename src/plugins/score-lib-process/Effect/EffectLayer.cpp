@@ -378,6 +378,14 @@ void placeProcessUI(
   auto state = new PlacedUI{win, placement, kind};
   state->host = win;
 
+  // Where the UI wants the keyboard first: a tab gives it to the first field
+  // that takes it with the Tab key.
+  const QPointer<QWidget> firstFocus = win->focusWidget();
+  const auto focusFirst = [win, firstFocus] {
+    if(firstFocus && win->isAncestorOf(firstFocus))
+      firstFocus->setFocus();
+  };
+
   win->setWindowTitle(title());
   if(kind == ProcessUIKind::ScriptEditor)
     addPlacementButton(win, proc, ctx, kind);
@@ -408,6 +416,7 @@ void placeProcessUI(
               QStringLiteral(":/icons/%1_off.png").arg(icon),
               QStringLiteral(":/icons/%1_off.png").arg(icon)));
       views->showView(host);
+      focusFirst();
 
       state->connections.push_back(
           QObject::connect(
@@ -436,6 +445,7 @@ void placeProcessUI(
                    false, true, Qt::RightDockWidgetArea, -100000, title(), icon,
                    QKeySequence{}});
       view->showRightPanel(win);
+      focusFirst();
 
       state->connections.push_back(
           QObject::connect(

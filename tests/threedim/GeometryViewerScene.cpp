@@ -1,17 +1,24 @@
 // What the Geometry viewer takes from a scene before drawing it: the draws,
 // the world bounds it frames, the gizmos of lights and cameras, and the
 // summary its views show. GPU-free: describeScene is the walk the viewer's
-// renderer does when the scene changes.
+// renderer does when the scene changes. The points of a cloud come from a
+// worker thread, and the scene is described again once they are there.
 
 #include <Threedim/GeometryViewer/SceneSummary.hpp>
 
+#include <score/tools/ThreadPool.hpp>
+
 #include <ossia/dataflow/geometry_port.hpp>
+#include <ossia/detail/algorithms.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace Gfx::GeometryViewer;
@@ -181,4 +188,225 @@ TEST_CASE("A plain geometry is a single draw where it is", "[threedim][viewer]")
   CHECK(d.draws[0].legacy != nullptr);
   CHECK(d.draws[0].world.isIdentity());
   CHECK(d.gizmos.empty());
+}
+
+namespace
+{
+//! Rows of x y z and a colour: a point cloud as the PLY parser gives it.
+struct CloudRow
+{
+  float x, y, z;
+  uint8_t r, g, b, pad;
+};
+
+//! `rows` stays with whoever `owner` keeps it for.
+ossia::primitive_cloud_component_ptr
+cloudOf(std::shared_ptr<const void> owner, const CloudRow* rows, std::size_t count)
+{
+  using C = ossia::primitive_cloud_component::column;
+  auto cloud = std::make_shared<ossia::primitive_cloud_component>();
+  auto buf = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(std::move(owner), rows);
+  bd.byte_size = int64_t(count * sizeof(CloudRow));
+  buf->resource = std::move(bd);
+  buf->dirty_index = 1;
+  cloud->raw_data = buf;
+  cloud->row_stride = sizeof(CloudRow);
+  cloud->primitive_count = count;
+  cloud->columns = {{"x", C::f32, 0}, {"y", C::f32, 4}, {"z", C::f32, 8},
+                    {"red", C::u8, 12}, {"green", C::u8, 13}, {"blue", C::u8, 14}};
+  cloud->columns_hash
+      = ossia::primitive_cloud_component::column_layout_hash(cloud->columns, cloud->row_stride);
+  return cloud;
+}
+
+//! A plane of `count` points, 50 on a line, at the height `z`.
+ossia::primitive_cloud_component_ptr plane(int count, float z = 0.f)
+{
+  auto rows = std::make_shared<std::vector<CloudRow>>();
+  for(int i = 0; i < count; i++)
+    rows->push_back({float(i % 50), float(i / 50), z, 255, 128, 0, 0});
+  return cloudOf(rows, rows->data(), rows->size());
+}
+
+ossia::scene_spec cloudScene(ossia::primitive_cloud_component_ptr cloud)
+{
+  return scene({node("cloud", {translate(100.f, 0.f, 0.f), std::move(cloud)})});
+}
+
+//! Describes the scene again when points arrive, as the renderer does at each
+//! frame, until it waits for none.
+bool describeUntilDone(const ossia::scene_spec& s, SceneDescription& d)
+{
+  using clock = std::chrono::steady_clock;
+  const auto end = clock::now() + std::chrono::seconds(60);
+  while(ossia::any_of(d.clouds, [](const SceneCloud& c) { return c.waiting; }))
+  {
+    if(clock::now() > end)
+      return false;
+    if(cloudsArrived(d))
+      describeScene(s, d);
+    else
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+//! Keeps every thread of the task pool busy: what is posted meanwhile does
+//! not run before this is gone.
+struct BusyPool
+{
+  std::shared_ptr<std::atomic_bool> released = std::make_shared<std::atomic_bool>();
+  BusyPool()
+  {
+    // The pool has four threads at most, and runs what one thread posts in
+    // the order it was posted
+    for(int i = 0; i < 4; i++)
+      score::TaskPool::instance().post([r = released] {
+        while(!*r)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      });
+  }
+  ~BusyPool() { *released = true; }
+};
+}
+
+TEST_CASE("A primitive cloud is drawn as points, inside its bulk", "[threedim][viewer]")
+{
+  Gfx::GeometryViewer::SceneDescription d;
+  const auto sc = cloudScene(plane(2000));
+  describeScene(sc, d);
+  REQUIRE(describeUntilDone(sc, d));
+  REQUIRE(d.draws.size() == 1);
+  REQUIRE(d.clouds.size() == 1);
+  REQUIRE(d.draws[0].primitive);
+  REQUIRE(d.draws[0].primitive->topology == ossia::primitive_topology::points);
+  REQUIRE(d.draws[0].primitive->vertex_count == 2000);
+  REQUIRE(d.draws[0].world.column(3).x() == Catch::Approx(100.f));
+  // Framed where the points are, once moved.
+  REQUIRE_FALSE(d.bounds.empty());
+  REQUIRE(d.bounds.min[0] >= 100.f);
+  REQUIRE(d.bounds.max[0] <= 149.f);
+  REQUIRE(d.bounds.max[1] <= 39.f);
+
+  // The same scene walked again draws the same points: nothing to upload.
+  const auto* first = d.draws[0].primitive;
+  describeScene(sc, d);
+  REQUIRE_FALSE(d.clouds[0].waiting);
+  REQUIRE(d.draws.size() == 1);
+  REQUIRE(d.draws[0].primitive == first);
+}
+
+TEST_CASE("A primitive cloud is listed before its points are made", "[threedim][viewer]")
+{
+  const auto sc = cloudScene(plane(2000));
+  SceneDescription d;
+  {
+    BusyPool busy;
+    describeScene(sc, d);
+    // Described without waiting for the worker threads, which are all taken.
+    REQUIRE(d.summary.rows.size() == 2);
+    CHECK(d.summary.rows[1].kind == SceneRow::Kind::PrimitiveCloud);
+    CHECK(d.summary.rows[1].details == "2000 primitives");
+    REQUIRE(d.clouds.size() == 1);
+    CHECK(d.clouds[0].waiting);
+    CHECK(d.draws.empty());
+    CHECK(d.bounds.empty());
+    CHECK_FALSE(cloudsArrived(d));
+
+    // Described again meanwhile (the scene moves): still the same request.
+    const auto request = d.clouds[0].request;
+    describeScene(sc, d);
+    CHECK(d.clouds[0].request == request);
+  }
+  REQUIRE(describeUntilDone(sc, d));
+  REQUIRE(d.draws.size() == 1);
+  CHECK(d.draws[0].primitive->vertex_count == 2000);
+  CHECK(d.bounds.min[0] >= 100.f);
+}
+
+TEST_CASE("A cloud shows until the points of the next one are made", "[threedim][viewer]")
+{
+  const auto first = cloudScene(plane(2000));
+  const auto second = cloudScene(plane(3000, 1.f));
+  const auto third = cloudScene(plane(4000, 2.f));
+  SceneDescription d;
+  describeScene(first, d);
+  REQUIRE(describeUntilDone(first, d));
+  {
+    BusyPool busy;
+    describeScene(second, d);
+    REQUIRE(d.draws.size() == 1);
+    CHECK(d.clouds[0].waiting);
+    CHECK(d.draws[0].primitive->vertex_count == 2000);
+    CHECK(d.summary.rows[1].details == "3000 primitives");
+
+    // Another one before the second is made: the conversion under way goes on.
+    const auto request = d.clouds[0].request;
+    describeScene(third, d);
+    CHECK(d.clouds[0].request == request);
+    REQUIRE(d.draws.size() == 1);
+    CHECK(d.draws[0].primitive->vertex_count == 2000);
+  }
+  // The second shows while the third is made, then the third.
+  for(int i = 0; i < 60'000 && !cloudsArrived(d); i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  REQUIRE(cloudsArrived(d));
+  {
+    BusyPool busy;
+    describeScene(third, d);
+    REQUIRE(d.draws.size() == 1);
+    CHECK(d.clouds[0].waiting);
+    CHECK(d.draws[0].primitive->vertex_count == 3000);
+  }
+  REQUIRE(describeUntilDone(third, d));
+  REQUIRE(d.draws.size() == 1);
+  CHECK(d.draws[0].primitive->vertex_count == 4000);
+}
+
+TEST_CASE("A cloud does not show at the place of a new one as well", "[threedim][viewer]")
+{
+  const auto old = plane(2000);
+  const auto before = scene({node("old", {old})});
+  SceneDescription d;
+  describeScene(before, d);
+  REQUIRE(describeUntilDone(before, d));
+
+  const auto after = scene(
+      {node("new", {translate(10.f, 0.f, 0.f), plane(3000)}),
+       node("old", {translate(20.f, 0.f, 0.f), old})});
+  {
+    BusyPool busy;
+    describeScene(after, d);
+    REQUIRE(d.clouds.size() == 2);
+    CHECK(d.clouds[0].waiting);
+    CHECK_FALSE(d.clouds[1].waiting);
+    REQUIRE(d.draws.size() == 1);
+    CHECK(d.draws[0].world.column(3).x() == Approx(20.f));
+  }
+  REQUIRE(describeUntilDone(after, d));
+  CHECK(d.draws.size() == 2);
+}
+
+TEST_CASE("Rows at the address of a freed cloud are not taken for its own", "[threedim][viewer]")
+{
+  // The same memory, given to one cloud then to another, as an allocator does.
+  std::vector<CloudRow> memory(100, CloudRow{1.f, 0.f, 0.f, 255, 255, 255, 0});
+  auto cloud = cloudOf(std::make_shared<int>(), memory.data(), memory.size());
+  const auto first = cloudPoints(*cloud);
+  REQUIRE(first);
+  CHECK(first->points->front().position[0] == 1.f);
+  // While the rows live they are converted once.
+  CHECK(cloudPoints(*cloud) == first);
+
+  // Its points stay, somebody shows them; its rows go.
+  cloud.reset();
+  for(auto& row : memory)
+    row.x = 2.f;
+  cloud = cloudOf(std::make_shared<int>(), memory.data(), memory.size());
+  const auto second = cloudPoints(*cloud);
+  REQUIRE(second);
+  CHECK(second != first);
+  CHECK(second->points->front().position[0] == 2.f);
 }
