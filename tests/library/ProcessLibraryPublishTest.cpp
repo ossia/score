@@ -14,6 +14,7 @@
 
 #include <Process/ProcessList.hpp>
 
+#include <Library/LibraryInterface.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/ProcessesItemModel.hpp>
 #include <Library/RecursiveFilterProxy.hpp>
@@ -341,17 +342,23 @@ TEST_CASE("replaceChildren: exact ranges, proxy stays consistent", "[library]")
 TEST_CASE("end-to-end: a real scan publishes through the handlers", "[library]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    // A real library on disk: two files whose handlers accept without
-    // content checks (Faust .dsp, Patternist .pat), in one folder.
+    // The scripts and the patterns: a build can be without one or the other
+    auto& handlers = ctx.interfaces<Library::LibraryInterfaceList>();
+    using Handler = Library::LibraryInterface::ConcreteKey;
+    if(!handlers.get(Handler{"5231ea8b-da66-4c6f-9e34-d9a79cbc494a"})
+       || !handlers.get(Handler{"81375b6a-2172-49e5-bbf9-0d2eecc30677"}))
+      SKIP("no JS or no Patternist plug-in in this build");
+
+    // A real library on disk: a script and a pattern, in one folder.
     auto& set = ctx.settings<Library::Settings::Model>();
     const QString tmp = QDir::tempPath() + "/score-tests/library-scan";
     QDir{tmp}.removeRecursively();
     QDir{}.mkpath(tmp + "/packages/testpack");
-    for(const char* f : {"packages/testpack/alpha.dsp", "packages/testpack/beta.pat"})
+    for(const char* f : {"packages/testpack/alpha.qml", "packages/testpack/beta.pat"})
     {
       QFile file{tmp + "/" + f};
       REQUIRE(file.open(QIODevice::WriteOnly));
-      file.write("x");
+      file.write("import Score 1.0\nScript { }\n");
     }
     set.setRootPath(tmp);
 
