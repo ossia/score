@@ -768,6 +768,14 @@ if(TARGET score_plugin_mapping)
     PLUGINS score_plugin_mapping score_plugin_curve score_lib_process)
 endif()
 
+if(TARGET score_plugin_mapping AND TARGET score_plugin_automation)
+  score_add_test(test_unit_resize_undo
+    SOURCES ResizeUndoTest.cpp
+    APP
+    PLUGINS score_plugin_scenario score_plugin_automation score_plugin_mapping
+            score_plugin_curve score_plugin_engine score_lib_process)
+endif()
+
 score_add_test(test_unit_spline_values
   SOURCES SplineValueTest.cpp
   PLUGINS score_plugin_spline)

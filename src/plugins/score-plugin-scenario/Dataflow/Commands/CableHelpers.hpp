@@ -65,6 +65,18 @@ void removeCables(const SerializedCables& cbls, const score::DocumentContext& ct
 //! for undo operations.
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT ossia::small_vector<Process::Cable*, 4>
 restoreCables(const SerializedCables& cbls, const score::DocumentContext& ctx);
+
+//! The cables of the document, in the order in which execution connects them:
+//! it decides which one wins when several go to the same control.
+SCORE_PLUGIN_SCENARIO_EXPORT
+std::vector<Id<Process::Cable>> cableOrder(const score::DocumentContext& ctx);
+
+//! restoreCables(), then puts all the cables of the document back in `order`.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void restoreCablesInOrder(
+    const SerializedCables& cbls, std::span<const Id<Process::Cable>> order,
+    const score::DocumentContext& ctx);
+
 //! Same thing but does not re-add cables to ports as they have been added just before by
 //! another operation
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT ossia::small_vector<Process::Cable*, 4>

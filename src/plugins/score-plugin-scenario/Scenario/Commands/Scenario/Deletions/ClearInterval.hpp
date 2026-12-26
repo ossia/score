@@ -31,6 +31,8 @@ public:
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
 
+  const Dataflow::SerializedCables& cables() const noexcept { return m_cables; }
+
 protected:
   void serializeImpl(DataStreamInput&) const override;
   void deserializeImpl(DataStreamOutput&) override;

@@ -9,9 +9,12 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/IdentifierDebug.hpp>
 
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/ptr_set.hpp>
 
 #include <QDebug>
+
+#include <algorithm>
 
 namespace Dataflow
 {
@@ -221,6 +224,43 @@ restoreCables(const SerializedCables& cables, const score::DocumentContext& ctx)
     }
   }
   return ret;
+}
+
+std::vector<Id<Process::Cable>> cableOrder(const score::DocumentContext& ctx)
+{
+  const auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+  std::vector<Id<Process::Cable>> order;
+  order.reserve(doc.cables.size());
+  for(const auto& cable : doc.cables)
+    order.push_back(cable.id());
+  return order;
+}
+
+void restoreCablesInOrder(
+    const SerializedCables& cables, std::span<const Id<Process::Cable>> order,
+    const score::DocumentContext& ctx)
+{
+  ossia::hash_map<Id<Process::Cable>, std::size_t> ranks;
+  ranks.reserve(order.size());
+  for(const auto& id : order)
+    ranks.emplace(id, ranks.size());
+  const auto rank = [&](const Id<Process::Cable>& id) {
+    const auto it = ranks.find(id);
+    return it != ranks.end() ? it->second : order.size();
+  };
+
+  auto sorted = cables;
+  std::ranges::stable_sort(sorted, {}, [&](const auto& c) { return rank(c.first); });
+  (void)restoreCables(sorted, ctx);
+
+  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+  auto all = doc.cables.map().as_vec();
+  std::ranges::stable_sort(all, {}, [&](const auto* c) { return rank(c->id()); });
+
+  auto& map = doc.cables.unsafe_map();
+  map.clear();
+  for(auto* cable : all)
+    map.insert(cable);
 }
 
 static bool portListsCable(const Process::Port& port, int32_t id)
