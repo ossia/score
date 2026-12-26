@@ -30,6 +30,7 @@
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -186,18 +187,12 @@ invalidIntervals(const Scenario::ProcessModel& scenar)
   return res;
 }
 
-double medianCheckMs(const Scenario::ProcessModel& scenar)
+double checkMs(const Scenario::ProcessModel& scenar)
 {
-  std::array<double, 7> t{};
-  for(auto& v : t)
-  {
-    QElapsedTimer timer;
-    timer.start();
-    Scenario::ScenarioValidityChecker::checkValidity(scenar);
-    v = timer.nsecsElapsed() / 1e6;
-  }
-  std::ranges::sort(t);
-  return t[t.size() / 2];
+  QElapsedTimer timer;
+  timer.start();
+  Scenario::ScenarioValidityChecker::checkValidity(scenar);
+  return timer.nsecsElapsed() / 1e6;
 }
 }
 
@@ -213,32 +208,46 @@ TEST_CASE(
     addIntervalsFromStart(ctx, scenar, 1);
     auto& tiny = addNestedScenario(ctx, *scenar.intervals.begin(), 0);
 
-    // The check of the tiny scenario, over and over: what it costs on its own.
-    // A check takes less than the resolution of some clocks: they are timed
-    // by hundreds.
-    auto tinyCheckMs = [&] {
-      std::array<double, 31> t{};
-      for(auto& v : t)
+    // What the check of the tiny scenario costs on its own, compared to a work of
+    // the same kind done right after, on the same core: the cores of a machine
+    // are not all as fast, and a busy one moves the test between them.
+    // They take less than the resolution of some clocks: they are timed by hundreds.
+    auto tinyCheckCost = [&] {
+      std::array<double, 31> ratios{};
+      for(auto& ratio : ratios)
       {
         QElapsedTimer timer;
         timer.start();
         for(int i = 0; i < 200; i++)
           Scenario::ScenarioValidityChecker::checkValidity(tiny);
-        v = timer.nsecsElapsed() / 1e6 / 200;
+        const double check = timer.nsecsElapsed();
+
+        timer.restart();
+        std::size_t sum = 0;
+        for(int i = 0; i < 2000; i++)
+        {
+          ossia::hash_map<int, int> map;
+          map.reserve(4);
+          for(int k = 0; k < 4; k++)
+            map[i + k] = k;
+          sum += map.size();
+        }
+        REQUIRE(sum == 8000);
+        ratio = check / std::max(double(timer.nsecsElapsed()), 1.);
       }
-      std::ranges::sort(t);
-      return t[t.size() / 2];
+      std::ranges::sort(ratios);
+      return ratios[ratios.size() / 2];
     };
-    const double before = tinyCheckMs();
+    const double before = tinyCheckCost();
 
     // One check of a large scenario in between: it must leave nothing the
     // following checks of small ones would pay for.
     addIntervalsFromStart(ctx, scenar, 1000);
     REQUIRE_NOTHROW(Scenario::ScenarioValidityChecker::checkValidity(scenar));
-    const double after = tinyCheckMs();
+    const double after = tinyCheckCost();
 
-    WARN("tiny scenario: " << before << " ms, after a large one: " << after << " ms");
-    CHECK(after < 3 * std::max(before, 1e-6));
+    WARN("tiny scenario: " << after / before << " times as long after a large one");
+    CHECK(after < 3 * before);
   });
 }
 
@@ -520,19 +529,29 @@ TEST_CASE("The scenario check grows linearly with the scenario", "[scenario][val
     auto& ctx = doc->context();
     auto& scenar = score::test::base_scenario(*doc);
 
-    addIntervalsFromStart(ctx, scenar, 125);
-    REQUIRE_NOTHROW(Scenario::ScenarioValidityChecker::checkValidity(scenar));
-    const double small = medianCheckMs(scenar);
+    addIntervalsFromStart(ctx, scenar, 1);
+    auto& itv = *scenar.intervals.begin();
+    auto& small = addNestedScenario(ctx, itv, 125);
+    auto& large = addNestedScenario(ctx, itv, 1000);
+    REQUIRE(large.startEvent().states().size() >= 1000);
+    REQUIRE_NOTHROW(Scenario::ScenarioValidityChecker::checkValidity(small));
+    REQUIRE_NOTHROW(Scenario::ScenarioValidityChecker::checkValidity(large));
 
-    addIntervalsFromStart(ctx, scenar, 875);
-    REQUIRE(scenar.startEvent().states().size() >= 1000);
-    REQUIRE_NOTHROW(Scenario::ScenarioValidityChecker::checkValidity(scenar));
-    const double large = medianCheckMs(scenar);
+    // Timed one right after the other, on the same core: the cores of a machine
+    // are not all as fast, and a busy one moves the test between them.
+    std::array<double, 31> ratios{};
+    for(auto& ratio : ratios)
+    {
+      const double ms = checkMs(small);
+      ratio = checkMs(large) / std::max(ms, 0.01);
+    }
+    std::ranges::sort(ratios);
 
     // 8 times the intervals: 8 times the work when linear, 64 times when
     // quadratic. The margin is for the noise of a shared machine.
-    WARN("125 intervals: " << small << " ms, 1000 intervals: " << large << " ms");
-    CHECK(large < 24 * std::max(small, 0.01));
+    const double ratio = ratios[ratios.size() / 2];
+    WARN("1000 intervals take " << ratio << " times as long as 125");
+    CHECK(ratio < 24);
   });
 }
 
