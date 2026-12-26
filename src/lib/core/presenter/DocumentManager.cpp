@@ -365,7 +365,9 @@ void DocumentManager::forceCloseDocument(
       // plug-ins waited for it. The document is gone from the application;
       // it is closed and deleted once that thread is done with it, or never
       // if the thread does not come back. Not a child of the presenter any
-      // more, which would delete it after the application plug-ins.
+      // more, which would delete it after the application plug-ins. It was
+      // closed: a restart does not offer to restore it.
+      doc.discardBackups();
       doc.setParent(nullptr);
       auto* poll = new QTimer{this};
       poll->setObjectName(deferredCloseName);

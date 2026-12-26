@@ -243,6 +243,12 @@ Document::~Document()
   delete m_model;
 }
 
+void Document::discardBackups()
+{
+  delete m_backupMgr;
+  m_backupMgr = nullptr;
+}
+
 void Document::blockAllSignals()
 {
   m_commandStack.blockSignals(true);
