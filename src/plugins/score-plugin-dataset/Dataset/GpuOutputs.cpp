@@ -800,6 +800,11 @@ void writeField(const PackRows& t, const FieldPlan& p, int64_t row, char* elt) n
         writeInteger(elt + p.offsets[k], e, f.type);
         continue;
       }
+    if(integer && r.kind == GpuSource::Index)
+    {
+      writeInteger(elt + p.offsets[k], row, f.type);
+      continue;
+    }
     writeScalar(elt + p.offsets[k], r(t, row), f.type, c.min, c.max);
   }
 }
