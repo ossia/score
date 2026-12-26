@@ -8,11 +8,13 @@
 //  * scan, then connect to ws://127.0.0.1:<port> and send the payload. The
 //    scan blocks the thread that runs the socket; the connection has no time
 //    limit until its handshake, which has 30 seconds;
-//  * wait 500ms before exiting so the (async) send actually flushes,
-//    then _Exit: asio destructors can throw from internals
-//    when the server closes the connection first, which would turn a
-//    perfectly successful scan into a non-zero exit;
-//  * a watchdog kills the process if the socket never becomes ready.
+//  * the send is a blocking write, watched by a deadline on a thread of its
+//    own; once it returns the payload is in the kernel's buffer, and the
+//    process waits 500ms for it to go out, then _Exits: asio destructors can
+//    throw from internals when the server closes the connection first, which
+//    would turn a perfectly successful scan into a non-zero exit;
+//  * a watchdog kills the process if the socket never becomes ready, and the
+//    deadline if the host stops reading during the write.
 
 #include <score/tools/PuppetJson.hpp>
 
@@ -27,6 +29,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -58,6 +61,7 @@ struct client
   ossia::net::websocket_simple_client socket;
 
   bool socket_ready{}, payload_ready{};
+  std::chrono::seconds write_deadline{30};
   std::string payload;
   std::string log_name;
   bool echo_stdout{};
@@ -89,17 +93,27 @@ struct client
   {
     if(socket_ready && payload_ready)
     {
+      std::thread{[deadline = write_deadline, name = log_name] {
+        std::this_thread::sleep_for(deadline);
+        auto line = fmt::format("[{}] the host did not read the reply\n", name);
+        std::fwrite(line.data(), 1, line.size(), stderr);
+        std::fflush(stderr);
+        std::_Exit(1);
+      }}.detach();
+
+      bool written = false;
       try
       {
-        socket.send_message(payload);
+        written = socket.send_message(payload);
       }
       catch(...)
       {
-        on_error();
-        return;
       }
+      if(!written)
+        on_error();
 
-      // Flush delay: send_message is async; large payloads (~MB) need time
+      // The payload is in the kernel's buffer: leave it the time to go out
+      // before the process ends
       auto delay = std::make_shared<boost::asio::steady_timer>(ctx);
       delay->expires_after(std::chrono::milliseconds(500));
       delay->async_wait(
@@ -138,7 +152,8 @@ struct client
 //! watchdog_seconds guards against a host that never becomes reachable; it
 //! should match the host-side scan timeout. It must never abort a scan that
 //! already produced a payload: it only starts once the scan is over, and once
-//! the payload is on its way out only the 500ms flush timer remains.
+//! the payload is on its way out only the write deadline remains, of as many
+//! seconds.
 template <typename ScanFn>
 int puppet_main(
     int argc, char** argv, int default_port, const char* name, bool echo_stdout,
@@ -159,6 +174,7 @@ int puppet_main(
   client c{args.port};
   c.log_name = name;
   c.echo_stdout = echo_stdout && args.token.empty();
+  c.write_deadline = std::chrono::seconds(watchdog_seconds);
   c.set_payload(std::move(payload));
 
   boost::asio::steady_timer watchdog{c.ctx};
@@ -166,7 +182,7 @@ int puppet_main(
   watchdog.async_wait([&](auto ec) {
     if(ec)
       return;
-    // The send is already in flight: let the flush timer finish the exit
+    // The send is already in flight: its deadline ends the process
     if(c.socket_ready && c.payload_ready)
       return;
     std::fprintf(stderr, "[%s] timeout\n", name);
