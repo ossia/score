@@ -9,6 +9,13 @@
 #include <Gfx/Widgets/TexturePreview.hpp>
 
 #include <QImage>
+#include <QtGui/qtguiglobal.h>
+
+#if QT_CONFIG(opengl)
+#include <score/gfx/QRhiGles2.hpp>
+
+#include <QOpenGLContext>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -22,12 +29,31 @@ QString corpus(const char* file)
   return QString{GFX_TEST_CORPUS_DIR "/"} + file;
 }
 
+//! Not on GLES, which only has to read RGBA back, nor on OpenGL before Qt 6.8
+bool floatReadback(QRhi& rhi)
+{
+#if QT_CONFIG(opengl)
+  if(rhi.backend() == QRhi::OpenGLES2)
+  {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    auto native = static_cast<const QRhiGles2NativeHandles*>(rhi.nativeHandles());
+    return !native->context->isOpenGLES();
+#else
+    return false;
+#endif
+  }
+#endif
+  return true;
+}
+
 struct TapRun
 {
   bool skipped{};
   std::string skip_reason;
   std::string error;
   QRhiTexture::Format format{};
+  //! Whether one float channel can be read back, else it is clamped to 8 bits
+  bool float_readback{};
   QImage shown;
 };
 
@@ -108,6 +134,7 @@ TapRun run(score::gfx::GraphicsApi api, const char* shader, int tapped)
       }
       out->renderState()->rhi->finish();
 
+      r.float_readback = floatReadback(*out->renderState()->rhi);
       r.format = tap->readback->format;
       // Copied: the readback goes with the graph
       r.shown = Gfx::previewImage(*tap->readback).copy();
@@ -149,6 +176,14 @@ void checkRamp(const QImage& img)
   CHECK(greyAt(img, 0.) <= 16);
   CHECK(greyAt(img, 1.) >= 239);
 }
+
+//! The values as they are, clamped to [0, 1]
+void checkClamped(const TapRun& r, int left, int right)
+{
+  CHECK(r.format == QRhiTexture::RGBA8);
+  CHECK(std::abs(greyAt(r.shown, 0.) - left) <= 2);
+  CHECK(std::abs(greyAt(r.shown, 1.) - right) <= 2);
+}
 }
 
 TEST_CASE(
@@ -160,9 +195,16 @@ TEST_CASE(
   // From 2 to 10, left to right
   const auto r = run(api, "csf-image-r32f-ramp.cs", 0);
   SKIP_OR_REQUIRE(r);
-  CHECK((r.format == QRhiTexture::R32F || r.format == QRhiTexture::R16F));
   CHECK(r.shown.size() == QSize(64, 32));
-  checkRamp(r.shown);
+  if(r.float_readback)
+  {
+    CHECK((r.format == QRhiTexture::R32F || r.format == QRhiTexture::R16F));
+    checkRamp(r.shown);
+  }
+  else
+  {
+    checkClamped(r, 255, 255);
+  }
 }
 
 TEST_CASE("a tap on a depth output shows it over its range", "[gfx][preview_tap][values]")
@@ -172,8 +214,15 @@ TEST_CASE("a tap on a depth output shows it over its range", "[gfx][preview_tap]
   // From 0.95 to 1, left to right
   const auto r = run(api, "depth-ramp.fs", 1);
   SKIP_OR_REQUIRE(r);
-  CHECK((r.format == QRhiTexture::R32F || r.format == QRhiTexture::R16F));
-  checkRamp(r.shown);
+  if(r.float_readback)
+  {
+    CHECK((r.format == QRhiTexture::R32F || r.format == QRhiTexture::R16F));
+    checkRamp(r.shown);
+  }
+  else
+  {
+    checkClamped(r, 242, 255);
+  }
 }
 
 TEST_CASE("a tap on colour still reads back colour", "[gfx][preview_tap][values]")
@@ -213,4 +262,28 @@ TEST_CASE("a float readback of one value is shown as it is", "[gfx][preview_tap]
   CHECK(spread.pixelColor(0, 0).red() == 0);
   CHECK(spread.pixelColor(1, 0).red() == 255);
   CHECK(std::abs(spread.pixelColor(2, 1).red() - 128) <= 1);
+}
+
+TEST_CASE("the grey of a preview is drawn in the same memory", "[gfx][preview_tap][values]")
+{
+  QRhiReadbackResult rb;
+  rb.format = QRhiTexture::R32F;
+  rb.pixelSize = {4, 1};
+  const float up[4]{0.f, 1.f, 2.f, 3.f};
+  rb.data = QByteArray(reinterpret_cast<const char*>(up), sizeof(up));
+
+  QImage grey;
+  const uchar* memory = Gfx::previewImage(rb, grey).constBits();
+  const QImage held = Gfx::previewImage(rb, grey);
+  CHECK(held.constBits() == memory);
+  CHECK(held.pixelColor(0, 0).red() == 0);
+
+  // Not over an image still in use
+  const float down[4]{3.f, 2.f, 1.f, 0.f};
+  rb.data = QByteArray(reinterpret_cast<const char*>(down), sizeof(down));
+  CHECK(Gfx::previewImage(rb, grey).pixelColor(0, 0).red() == 255);
+  CHECK(held.pixelColor(0, 0).red() == 0);
+
+  rb.pixelSize = {2, 2};
+  CHECK(Gfx::previewImage(rb, grey).size() == QSize(2, 2));
 }

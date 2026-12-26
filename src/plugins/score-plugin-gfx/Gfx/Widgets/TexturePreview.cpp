@@ -19,7 +19,7 @@ namespace
 //! map in metres, or a depth buffer all close to 1, would else be flat.
 //! Constant, it is shown as it is, within [0, 1].
 template <typename T>
-QImage rangedGrey(const QByteArray& data, int w, int h)
+QImage rangedGrey(const QByteArray& data, int w, int h, QImage& img)
 {
   const qsizetype n = qsizetype(w) * h;
   if(data.size() < n * qsizetype(sizeof(T)))
@@ -40,7 +40,10 @@ QImage rangedGrey(const QByteArray& data, int w, int h)
   const float offset = spread ? lo : 0.f;
   const float scale = spread ? 255.f / (hi - lo) : 255.f;
 
-  QImage img{w, h, QImage::Format_Grayscale8};
+  // An image that the caller still holds is not written over
+  if(img.size() != QSize{w, h} || img.format() != QImage::Format_Grayscale8
+     || !img.isDetached())
+    img = QImage{w, h, QImage::Format_Grayscale8};
   for(int y = 0; y < h; y++)
   {
     auto* line = img.scanLine(y);
@@ -59,6 +62,12 @@ QImage rangedGrey(const QByteArray& data, int w, int h)
 
 QImage previewImage(const QRhiReadbackResult& rb)
 {
+  QImage grey;
+  return previewImage(rb, grey);
+}
+
+QImage previewImage(const QRhiReadbackResult& rb, QImage& grey)
+{
   const int w = rb.pixelSize.width(), h = rb.pixelSize.height();
   if(w <= 0 || h <= 0)
     return {};
@@ -69,9 +78,9 @@ QImage previewImage(const QRhiReadbackResult& rb)
   switch(rb.format)
   {
     case QRhiTexture::R32F:
-      return rangedGrey<float>(rb.data, w, h);
+      return rangedGrey<float>(rb.data, w, h, grey);
     case QRhiTexture::R16F:
-      return rangedGrey<qfloat16>(rb.data, w, h);
+      return rangedGrey<qfloat16>(rb.data, w, h, grey);
     case QRhiTexture::UnknownFormat:
     case QRhiTexture::RGBA8:
       fmt = QImage::Format_RGBA8888;
@@ -157,6 +166,7 @@ void TexturePreview::detach()
   m_ctx = nullptr;
   m_producer = {-1, -1};
   m_readback.reset();
+  m_grey = {};
 }
 
 QImage TexturePreview::image() const
@@ -167,6 +177,6 @@ QImage TexturePreview::image() const
   if(attached())
     m_ctx->want_preview_frame(m_id);
 
-  return previewImage(*m_readback);
+  return previewImage(*m_readback, m_grey);
 }
 }
