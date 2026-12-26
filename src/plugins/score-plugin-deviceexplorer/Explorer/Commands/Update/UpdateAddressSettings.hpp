@@ -42,7 +42,11 @@ protected:
   void deserializeImpl(DataStreamOutput&) override;
 
 private:
-  Device::NodePath m_node;
+  void apply(
+      const score::DocumentContext& ctx, const QString& current,
+      const Device::AddressSettings& settings) const;
+
+  State::Address m_address;
 
   Device::AddressSettings m_oldParameters;
   Device::AddressSettings m_newParameters;
