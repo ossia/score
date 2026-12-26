@@ -2,6 +2,8 @@
 #include <Process/ProcessList.hpp>
 #include <Process/TimeValue.hpp>
 
+#include <Dataflow/Commands/CableHelpers.hpp>
+
 #include <Scenario/Commands/Scenario/Deletions/ClearInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -105,6 +107,16 @@ public:
       }
     }
 
+    // The processes that are replaced below come back without their cables
+    QObjectList replaced;
+    for(const auto& [id, _] : propsToUpdate.intervals)
+      for(auto& process : scenario.intervals.at(id).processes)
+        if(!(process.flags() & Process::ProcessFlags::TimeIndependent))
+          replaced.push_back(&process);
+    const auto order = Dataflow::cableOrder(ctx);
+    const auto cables = Dataflow::saveCables(std::move(replaced), ctx);
+    Dataflow::removeCables(cables, ctx);
+
     // update affected intervals with old values and restore processes
     for(auto& e : propsToUpdate.intervals)
     {
@@ -158,6 +170,7 @@ public:
 
       scenario.intervalMoved(&curInterval);
     }
+    Dataflow::restoreCablesInOrder(cables, order, ctx);
   }
 };
 }

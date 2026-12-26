@@ -99,12 +99,14 @@ public:
     // during this command.
 
     // 1. Clear the interval
-    ClearInterval clearCmd{scenar.interval()};
+    const auto order = Dataflow::cableOrder(ctx);
+    const ClearInterval clearCmd{scenar.interval()};
     clearCmd.redo(ctx);
 
     // 2. Restore
     auto& interval = scenar.interval();
     m_saveData.reload(interval);
+    Dataflow::restoreCablesInOrder(clearCmd.cables(), order, ctx);
   }
 
   void redo(const score::DocumentContext& ctx) const override
