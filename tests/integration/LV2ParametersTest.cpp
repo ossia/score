@@ -15,6 +15,7 @@
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/LoadPresetCommand.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -40,6 +41,7 @@
 #include <score/graphics/widgets/QGraphicsTextButton.hpp>
 #include <score/graphics/widgets/Stepper.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <core/command/CommandStack.hpp>
 
@@ -1420,4 +1422,262 @@ TEST_CASE(
     REQUIRE(fx2->patch_controls.size() == 1);
     CHECK(text(*fx2->patch_controls[0].inlet) == file.toStdString());
   });
+}
+
+namespace
+{
+//! The document as saved with the plug-in at another URI
+QJsonValue with_effect(const QJsonValue& v, const QString& from, const QString& to)
+{
+  if(v.isArray())
+  {
+    QJsonArray res;
+    for(const auto& e : v.toArray())
+      res.push_back(with_effect(e, from, to));
+    return res;
+  }
+  if(v.isObject())
+  {
+    auto o = v.toObject();
+    for(auto it = o.begin(); it != o.end(); ++it)
+      *it = it.key() == "Effect" && it->toString() == from ? QJsonValue{to}
+                                                           : with_effect(*it, from, to);
+    return o;
+  }
+  return v;
+}
+
+QJsonObject saved_effect(const QJsonValue& v, const QString& uri)
+{
+  if(v.isArray())
+  {
+    for(const auto& e : v.toArray())
+      if(auto o = saved_effect(e, uri); !o.isEmpty())
+        return o;
+  }
+  else if(v.isObject())
+  {
+    const auto o = v.toObject();
+    if(o["Effect"].toString() == uri)
+      return o;
+    for(const auto& e : o)
+      if(auto r = saved_effect(e, uri); !r.isEmpty())
+        return r;
+  }
+  return {};
+}
+}
+
+namespace
+{
+//! A score with the plug-in, everything set in it, and a cable to its Level
+QByteArray score_with_plugin(const score::GUIApplicationContext& ctx, plugin_probe& probe)
+{
+  using P = plugin_probe;
+  auto* doc = score::test::new_document(ctx);
+  auto& fx = add_plugin(*doc);
+  control(fx, "Level").setValue(-12.f);
+  control(fx, "Text").setValue(std::string("kept"));
+  control(fx, "Hidden").setAddress(State::parseAddressAccessor("foo:/bar").value());
+  control(fx, "Custom").setExposed("mine");
+  fx.metadata().setName("My amp");
+  fx.metadata().setLabel("My label");
+
+  auto* autom
+      = score::test::add_process(*doc, "d2a67bd8-5d3f-404e-b6e9-e350cf2a833f", {});
+  REQUIRE(autom);
+  REQUIRE(autom->outlets().size() == 1);
+  auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+  CommandDispatcher<>{doc->context().commandStack}.submit(new Dataflow::CreateCable{
+      sm, Id<Process::Cable>{1}, Process::CableType::ImmediateGlutton,
+      *autom->outlets()[0], control(fx, "Level")});
+  {
+    player play{ctx};
+    // It has the text in its own state
+    REQUIRE(spin_until([&] { return probe.all_have(P::Text, "kept"); }));
+  }
+  return score::test::save_as_json(*doc);
+}
+
+score::Document*
+load_score(const score::GUIApplicationContext& ctx, const QJsonValue& v, const QString& name)
+{
+  auto* d = ctx.docManager.loadDocument(
+      ctx, name, QJsonDocument{v.toObject()}.toJson(), JSONObject::type(),
+      *ctx.interfaces<score::DocumentDelegateList>().begin());
+  REQUIRE(d);
+  return d;
+}
+
+QJsonObject json_of(score::Document& d)
+{
+  return QJsonDocument::fromJson(score::test::save_as_json(d)).object();
+}
+
+//! What the plug-in saved as `before` has in d, where its URI is `uri`
+void check_kept(
+    const char* step, score::Document& d, const QJsonObject& before, const QString& uri,
+    bool missing)
+{
+  INFO(step);
+  auto* fx = find_plugin(d);
+  REQUIRE(fx);
+  CHECK(fx->missing() == missing);
+  const auto again = saved_effect(json_of(d), uri);
+  CHECK(again["Inlets"].toArray().size() == before["Inlets"].toArray().size());
+  CHECK((again["Inlets"] == before["Inlets"]));
+  CHECK((again["Outlets"] == before["Outlets"]));
+  CHECK((again["Metadata"] == before["Metadata"]));
+  // Written back as is; a plug-in writes its own again
+  if(missing)
+    CHECK((again["State"] == before["State"]));
+
+  auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(d);
+  REQUIRE(sm.cables.size() == 1);
+  const auto& cable = *sm.cables.begin();
+  CHECK(cable.sink().try_find(d.context()) == &control(*fx, "Level"));
+  auto* source = cable.source().try_find(d.context());
+  REQUIRE(source);
+  CHECK(source->parent() != fx);
+  CHECK(source->parent()->parent() == fx->parent());
+}
+
+//! The titles and texts of the notices of missing plug-ins
+std::vector<std::pair<QString, QString>> missing_told()
+{
+  std::vector<std::pair<QString, QString>> r;
+  for(const auto& n : score::Notifications::instance().history())
+    if(n.id.startsWith("lv2.missing"))
+      for(int i = 0; i < n.count; i++)
+        r.emplace_back(n.title, n.text);
+  return r;
+}
+}
+
+TEST_CASE(
+    "a score with an LV2 plug-in that is not installed is saved back as it was",
+    "[integration][lv2][save]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    const QString gone = "urn:score:test:gone";
+    const auto here
+        = QJsonDocument::fromJson(score_with_plugin(ctx, probe)).object();
+    const auto before = saved_effect(here, uri);
+    REQUIRE(before["State"].toString().contains("kept"));
+    REQUIRE(before["Inlets"].toArray().size() > 5);
+
+    check_kept("installed", *load_score(ctx, here, "here.score"), before, uri, false);
+    spin(50);
+
+    // Told once for each score, with the names of both
+    const auto told = missing_told().size();
+    auto* doc = load_score(ctx, with_effect(here, uri, gone), "first.score");
+    load_score(ctx, with_effect(here, uri, "urn:score:test:other"), "second.score");
+    REQUIRE(spin_until([&] { return missing_told().size() >= told + 2; }));
+    spin(50);
+    REQUIRE(missing_told().size() == told + 2);
+    for(auto [name, id] : {std::pair{"first", "gone"}, std::pair{"second", "other"}})
+    {
+      INFO(name);
+      CHECK(ossia::any_of(missing_told(), [&](const auto& n) {
+        return n.first.contains(name)
+               && n.second.endsWith(QString{"\nMy label (urn:score:test:%1)"}.arg(id));
+      }));
+    }
+    check_kept("missing", *doc, before, gone, true);
+
+    // An undo loads it again: nothing to say
+    {
+      auto& interval = score::test::base_interval(*doc);
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new Scenario::Command::RemoveProcessFromInterval{
+              interval, find_plugin(*doc)->id()});
+      REQUIRE(!find_plugin(*doc));
+      doc->commandStack().undo();
+      spin(50);
+      check_kept("missing, after an undo", *doc, before, gone, true);
+      CHECK(missing_told().size() == told + 2);
+    }
+
+    // The crash recovery and the copies
+    auto* bytes = score::test::reload_via_bytes(ctx, *doc);
+    REQUIRE(bytes);
+    check_kept("missing, by its bytes", *bytes, before, gone, true);
+
+    const auto saved = with_effect(json_of(*bytes), gone, uri);
+    auto* back = load_score(ctx, saved, "back.score");
+    check_kept("installed again", *back, before, uri, false);
+
+    // Without the controls that also have it, the text comes from the state
+    int removed = 0;
+    const auto state_only = without_parameters(saved, removed);
+    REQUIRE(removed > 0);
+    auto* own = load_score(ctx, state_only, "own.score");
+    CHECK(text(control(*find_plugin(*own), "Text")) == "kept");
+  });
+}
+
+TEST_CASE(
+    "a score keeps what it has of an LV2 plug-in whose binary is gone",
+    "[integration][lv2][save]")
+{
+  QByteArray json;
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    plugin_probe probe;
+    json = score_with_plugin(ctx, probe);
+  });
+  const auto here = QJsonDocument::fromJson(json).object();
+  const auto before = saved_effect(here, uri);
+  REQUIRE(before["State"].toString().contains("kept"));
+
+  // Its description only, of another version that does not have the text
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString broken = dir.filePath("broken.lv2");
+  REQUIRE(QDir{}.mkpath(broken));
+  for(const char* name : {"manifest.ttl", "score_test_gain.ttl"})
+  {
+    QFile in{bundle() + '/' + name};
+    REQUIRE(in.open(QIODevice::ReadOnly));
+    auto content = in.readAll();
+    content.replace("<urn:score:test:patch#file> , <urn:score:test:patch#text> ,",
+                    "<urn:score:test:patch#file> ,");
+    QFile out{broken + '/' + name};
+    REQUIRE(out.open(QIODevice::WriteOnly));
+    out.write(content);
+  }
+
+  qputenv("LV2_PATH", broken.toUtf8());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    setup(ctx, broken);
+    REQUIRE(LV2::find_lv2_plugin(
+        ctx.applicationPlugin<LV2::ApplicationPlugin>().lilv, uri));
+    const auto told = missing_told().size();
+    auto* doc = load_score(ctx, here, "broken.score");
+    CHECK(spin_until([&] { return missing_told().size() == told + 1; }));
+    check_kept("without its binary", *doc, before, uri, true);
+    CHECK(!find_plugin(*doc)->hasExternalUI());
+    {
+      player play{ctx};
+    }
+    auto* bytes = score::test::reload_via_bytes(ctx, *doc);
+    REQUIRE(bytes);
+    check_kept("without its binary, by its bytes", *bytes, before, uri, true);
+  });
+
+  // One with a window, where the test plug-in has it
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    const QString x11 = "urn:score:test:x11ui";
+    setup(ctx, broken, x11);
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc, x11);
+    CHECK(fx.missing());
+    CHECK(!fx.hasExternalUI());
+  });
+  qputenv("LV2_PATH", bundle().toUtf8());
 }

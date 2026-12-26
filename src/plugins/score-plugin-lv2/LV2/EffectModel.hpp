@@ -77,6 +77,12 @@ public:
   std::vector<Process::Preset> builtinPresets() const noexcept override;
 
   const LilvPlugin* plugin{};
+  //! Neither found nor, when its description is, instantiated: its binary can
+  //! be gone, or one it needs
+  bool missing() const noexcept { return !plugin || !effectContext.instance; }
+  //! The state it was saved with, while the plug-in cannot be loaded: it is
+  //! written back as is, as are the ports, which are then those of the document
+  QByteArray savedState;
   mutable LV2::EffectContext effectContext;
   LV2::HostContext* hostContext{};
 
@@ -150,6 +156,9 @@ public:
   //! A control value as the plug-in, its UI and its state have it
   float toPlugin(uint32_t port_index, float v) const noexcept;
   float fromPlugin(uint32_t port_index, float v) const noexcept;
+
+  //! The ports of the document instead of those of the description, if any
+  void keepSavedPorts(Process::Inlets&& ins, Process::Outlets&& outs);
 
 private:
   void reload();
