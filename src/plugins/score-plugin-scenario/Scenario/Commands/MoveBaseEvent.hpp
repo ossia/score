@@ -30,14 +30,14 @@ class MoveBaseEvent final : public score::Command
 {
 private:
   template <typename ScaleFun>
-  static void updateDuration(
-      SimpleScenario_T& scenar, const TimeVal& newDuration, ScaleFun&& scaleMethod)
+  void updateDuration(
+      SimpleScenario_T& scenar, const TimeVal& newDuration, ScaleFun&& scaleMethod) const
   {
     scenar.endEvent().setDate(newDuration);
     scenar.endTimeSync().setDate(newDuration);
 
     auto& interval = scenar.interval();
-    IntervalDurations::Algorithms::changeAllDurations(interval, newDuration);
+    IntervalDurations::Algorithms::changeAllDurations(interval, newDuration, m_oldBounds);
     for(auto& process : interval.processes)
     {
       scaleMethod(process, newDuration);
@@ -73,6 +73,7 @@ public:
   {
     const Scenario::IntervalModel& interval = scenar.interval();
     m_oldDate = interval.duration.defaultDuration();
+    m_oldBounds = interval.duration.bounds();
     m_saveData = IntervalSaveData{interval, true}; // TODO fix the "clear" under this
   }
 
@@ -132,12 +133,14 @@ public:
 protected:
   void serializeImpl(DataStreamInput& s) const override
   {
-    s << m_path << m_oldDate << m_newDate << (int)m_mode << m_saveData;
+    s << m_path << m_oldDate << m_newDate << (int)m_mode << m_saveData
+      << m_oldBounds.defaultDuration << m_oldBounds.min << m_oldBounds.max;
   }
   void deserializeImpl(DataStreamOutput& s) override
   {
     int mode;
-    s >> m_path >> m_oldDate >> m_newDate >> mode >> m_saveData;
+    s >> m_path >> m_oldDate >> m_newDate >> mode >> m_saveData
+        >> m_oldBounds.defaultDuration >> m_oldBounds.min >> m_oldBounds.max;
     m_mode = static_cast<ExpandMode>(mode);
   }
 
@@ -146,6 +149,7 @@ private:
 
   TimeVal m_oldDate{};
   TimeVal m_newDate{};
+  IntervalDurations::Bounds m_oldBounds;
 
   ExpandMode m_mode{ExpandMode::Scale};
 

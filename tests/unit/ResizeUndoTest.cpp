@@ -199,3 +199,69 @@ TEST_CASE("Undoing a resize gives back the cables", "[unit][undo][cables]")
     CHECK(Fixture{*loaded, score::test::base_interval(*loaded)}.cables() == before);
   });
 }
+
+TEST_CASE("Undoing a resize gives back the bounds of the duration", "[unit][undo]")
+{
+  on_intervals([](const auto& ctx, Fixture f) {
+    f.resize(sec(10));
+    const auto& durations = f.interval.duration;
+    f.submit<SetRigidity>(f.interval, false);
+    f.submit<SetMinDuration>(f.interval, sec(2), false);
+    f.submit<SetMaxDuration>(f.interval, sec(12), false);
+    const Bounds before{durations};
+    REQUIRE(before.min == sec(2));
+    REQUIRE(before.max == sec(12));
+
+    f.resize(sec(5));
+    const Bounds shorter{durations};
+    CHECK(shorter.min <= shorter.length);
+    CHECK(shorter.max >= shorter.length);
+    f.undo();
+    CHECK(Bounds{durations} == before);
+    f.redo();
+    CHECK(Bounds{durations} == shorter);
+    score::test::replay_last_command(f.doc);
+    CHECK(Bounds{durations} == shorter);
+    f.undo();
+    CHECK(Bounds{durations} == before);
+
+    f.submit<SetMaxDuration>(f.interval, sec(12), true);
+    const Bounds infinite{durations};
+    f.resize(sec(5));
+    f.undo();
+    CHECK(Bounds{durations} == infinite);
+    f.submit<SetMinDuration>(f.interval, sec(2), true);
+    const Bounds none{durations};
+    f.resize(sec(5));
+    f.undo();
+    CHECK(Bounds{durations} == none);
+  });
+}
+
+TEST_CASE("A resize that comes back under the mouse changes no bound", "[unit][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Fixture f{*doc, score::test::base_interval(*doc)};
+    f.resize(sec(10));
+    f.submit<SetRigidity>(f.interval, false);
+    f.submit<SetMinDuration>(f.interval, sec(2), false);
+    f.submit<SetMaxDuration>(f.interval, sec(12), false);
+    const Bounds before{f.interval.duration};
+
+    const auto& resizers = ctx.interfaces<Scenario::IntervalResizerList>();
+    const auto resizer = resizers.find(f.interval);
+    REQUIRE(resizer);
+    const std::unique_ptr<score::Command> drag{f.resized(sec(9))};
+    drag->redo(doc->context());
+    for(const double t : {5., 1., 8., 10.})
+    {
+      resizer->update(*drag, f.interval, sec(t), ExpandMode::Scale, LockMode::Free);
+      drag->redo(doc->context());
+    }
+    CHECK(Bounds{f.interval.duration} == before);
+    drag->undo(doc->context());
+    CHECK(Bounds{f.interval.duration} == before);
+  });
+}
