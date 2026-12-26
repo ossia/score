@@ -32,11 +32,12 @@ using namespace Steinberg::Vst;
 namespace
 {
 const FUID processor_uid(0x6F737361, 0x45646974, 0x47616950, 0x726F6331);
+const FUID lone_uid(0x6F737361, 0x45646974, 0x47616950, 0x726F6332);
 const FUID controller_uid(0x6F737361, 0x45646974, 0x47616943, 0x74726C31);
 constexpr ParamID gain_id = 0;
 constexpr ParamID level_id = 1;
 
-class Processor final : public AudioEffect
+class Processor : public AudioEffect
 {
 public:
   Processor() { setControllerClass(controller_uid); }
@@ -220,11 +221,38 @@ public:
 };
 }
 
+namespace
+{
+//! Without a controller, and with a MIDI input
+class LoneProcessor final : public Processor
+{
+public:
+  static FUnknown* create(void*)
+  {
+    return static_cast<IAudioProcessor*>(new LoneProcessor);
+  }
+
+  tresult PLUGIN_API getControllerClassId(TUID) override { return kNotImplemented; }
+
+  tresult PLUGIN_API initialize(FUnknown* context) override
+  {
+    if(auto r = Processor::initialize(context); r != kResultOk)
+      return r;
+    addEventInput(STR16("Events"), 1);
+    return kResultOk;
+  }
+};
+}
+
 BEGIN_FACTORY_DEF("ossia", "https://ossia.io", "mailto:contact@ossia.io")
 DEF_CLASS2(
     INLINE_UID_FROM_FUID(processor_uid), PClassInfo::kManyInstances, kVstAudioEffectClass,
     "Edited gain", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString,
     Processor::create)
+DEF_CLASS2(
+    INLINE_UID_FROM_FUID(lone_uid), PClassInfo::kManyInstances, kVstAudioEffectClass,
+    "Lone gain", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString,
+    LoneProcessor::create)
 DEF_CLASS2(
     INLINE_UID_FROM_FUID(controller_uid), PClassInfo::kManyInstances,
     kVstComponentControllerClass, "Edited gain controller", 0, "", "1.0.0",

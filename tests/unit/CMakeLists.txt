@@ -1506,7 +1506,10 @@ if(TARGET score_plugin_vst)
   score_add_test(test_unit_vst_missing_plugin_control
     SOURCES VstMissingPluginControlTest.cpp
     GUI
-    PLUGINS score_plugin_scenario score_lib_process score_plugin_vst)
+    PLUGINS score_plugin_scenario score_plugin_automation score_plugin_dataflow
+            score_lib_process score_plugin_media score_plugin_vst)
+  target_include_directories(test_unit_vst_missing_plugin_control PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst")
 
   # A tick longer than a VST 2 plug-in's block size reaches it in blocks.
   score_add_test(test_unit_vst_node_blocks
@@ -1639,6 +1642,15 @@ if(TARGET score_plugin_vst)
 endif()
 
 if(TARGET score_plugin_vst3)
+  # The controls and the state of a VST3 that is not installed.
+  score_add_test(test_unit_vst3_missing_plugin
+    SOURCES Vst3MissingPluginTest.cpp
+    APP
+    PLUGINS score_plugin_vst3 score_plugin_scenario score_lib_process
+    LIBS sdk_common sdk_hosting)
+  target_include_directories(test_unit_vst3_missing_plugin PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst3")
+
   score_add_test(test_unit_vst3_scan_reply
     SOURCES Vst3ScanReplyTest.cpp
     PLUGINS score_plugin_vst3
@@ -1672,6 +1684,12 @@ if(TARGET score_plugin_vst3)
 endif()
 
 if(TARGET score_plugin_clap)
+  # The state of a CLAP plug-in that is not installed.
+  score_add_test(test_unit_clap_missing_plugin
+    SOURCES ClapMissingPluginTest.cpp
+    APP
+    PLUGINS score_plugin_clap score_plugin_scenario score_lib_process)
+
   # The healing case boots the app: a legacy cache polluted with hundreds of
   # cross-instance duplicates must come out deduplicated and migrated to the
   # versioned format.

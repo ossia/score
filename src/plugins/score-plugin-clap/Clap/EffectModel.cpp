@@ -2447,6 +2447,10 @@ void DataStreamReader::read(const Clap::Model& proc)
   {
     state = Clap::readCLAPState(*proc.m_plugin->plugin);
   }
+  else
+  {
+    state = proc.m_loadedState;
+  }
 
   m_stream << proc.m_pluginPath << proc.m_pluginId << state;
 
@@ -2478,6 +2482,10 @@ void JSONReader::read(const Clap::Model& proc)
   if(proc.m_plugin && proc.m_plugin->plugin)
   {
     state = Clap::readCLAPState(*proc.m_plugin->plugin);
+  }
+  else
+  {
+    state = proc.m_loadedState;
   }
   obj["State"] = state.toBase64();
 

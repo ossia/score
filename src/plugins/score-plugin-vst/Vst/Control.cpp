@@ -106,8 +106,8 @@ QGraphicsItem* ControlPortFactory::makeControlItem(
   auto inl = safe_cast<vst::ControlInlet*>(&port);
   // A document can reference a VST whose .so/.dll is not installed on this
   // machine: the Model then exists with its serialized control ports but
-  // `fx` is an empty shared_ptr. The slider then shows and edits the saved
-  // value without the plug-in.
+  // `fx` is an empty shared_ptr. The slider then only shows the saved
+  // value.
   AEffect* fx = proc->fx ? proc->fx->fx : nullptr;
   return VSTFloatSlider::make_item(fx, *inl, ctx, parent, context);
 }
@@ -155,7 +155,8 @@ void ControlPortFactory::setupInletInspector(
 {
   auto& inl = safe_cast<const ControlInlet&>(port);
   auto proc = safe_cast<Model*>(port.parent());
-  auto widg = VSTFloatSlider::make_widget(proc->fx->fx, inl, ctx, parent, context);
+  AEffect* fx = proc->fx ? proc->fx->fx : nullptr;
+  auto widg = VSTFloatSlider::make_widget(fx, inl, ctx, parent, context);
 
   setupVSTControl(inl, widg, ctx, lay, parent);
 }
