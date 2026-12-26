@@ -7,11 +7,15 @@
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 
 #include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/Profiler/Profiler.hpp>
+#include <Execution/Settings/ExecutorModel.hpp>
 #include <JS/Qml/EditContext.hpp>
 
 #include <Transport/DocumentPlugin.hpp>
 
 #include <ossia/editor/scenario/time_value.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +50,42 @@ QString EditJsContext::valueType(QObject* obj)
     ret = Metadata<Json_k, type>::get();
   }, v);
   return ret;
+}
+
+QVariantMap EditJsContext::profile()
+{
+  auto doc = ctx();
+  if(!doc)
+    return {};
+  auto& plug = doc->plugin<Execution::DocumentPlugin>();
+  plug.flushBenchmark();
+  return plug.profiler().toJson().toVariantMap();
+}
+
+bool EditJsContext::profiling()
+{
+  return score::GUIAppContext().settings<Execution::Settings::Model>().getBench();
+}
+
+void EditJsContext::setProfiling(bool enabled)
+{
+  score::GUIAppContext().settings<Execution::Settings::Model>().setBench(enabled);
+}
+
+void EditJsContext::clearProfile()
+{
+  if(auto doc = ctx())
+    doc->plugin<Execution::DocumentPlugin>().profiler().clear();
+}
+
+void EditJsContext::setProfileSpikes(double audioPercent, double renderMs)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto& p = doc->plugin<Execution::DocumentPlugin>().profiler();
+  p.setAudioSpikePercent(ossia::safe_isfinite(audioPercent) ? audioPercent : 0.);
+  p.setRenderSpikeMs(ossia::safe_isfinite(renderMs) ? renderMs : 0.);
 }
 
 void EditJsContext::play()

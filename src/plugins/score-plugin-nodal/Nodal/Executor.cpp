@@ -169,7 +169,7 @@ struct AddNode
 void NodalExecutorBase::reg(const RegisteredNode& fx, Execution::Transaction& vec)
 {
   auto& proc = fx.comp->process();
-  system().setup.register_node(proc.inlets(), proc.outlets(), fx.comp->node, vec);
+  system().setup.register_node(proc, fx.comp->node, vec);
 
   auto reconnectOutlets = Execution::ReconnectOutlets<NodalExecutorBase>{
       *this, this->node, proc, fx.comp->OSSIAProcessPtr(), system().execGraph};

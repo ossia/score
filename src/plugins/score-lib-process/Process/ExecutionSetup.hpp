@@ -9,6 +9,7 @@
 #include <ossia/detail/small_vector.hpp>
 
 #include <QMetaObject>
+#include <QPointer>
 
 #include <nano_observer.hpp>
 
@@ -130,7 +131,9 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
 
   score::hash_map<std::shared_ptr<ossia::graph_node>, RegisteredPorts>
       runtime_connections;
-  score::hash_map<const ossia::graph_node*, const Process::ProcessModel*> proc_map;
+  //! The process each node runs, for as long as the node is registered.
+  score::hash_map<const ossia::graph_node*, QPointer<const Process::ProcessModel>>
+      proc_map;
 
 private:
   template <typename Impl>
