@@ -130,7 +130,8 @@ var ids = (l) => l.map(o => o.id).join();
 
     for(const char* edit :
         {"Score.detachState(sync.events[0].states[0])", "Score.detachState(event.states[0])",
-         "Score.detachState(event.states[1])"})
+         "Score.detachState(event.states[1])", "Score.remove(boxes[0])",
+         "Score.remove(event.states[1])"})
     {
       INFO(edit);
       js.eval(edit);
