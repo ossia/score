@@ -1423,7 +1423,8 @@ set_tests_properties(test_regression_headless_close_modified PROPERTIES TIMEOUT 
 if(NOT EMSCRIPTEN)
   score_add_test(test_integration_save_on_close
     SOURCES SaveOnCloseTest.cpp
-    GUI)
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process)
   # A question which nothing answers has to be a failure, not a stuck job
   set_tests_properties(test_integration_save_on_close PROPERTIES TIMEOUT 120)
 endif()

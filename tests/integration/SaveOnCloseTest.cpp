@@ -1,7 +1,11 @@
 // Closing a modified document that was never saved: "Save" asks for a file, and
 // the document only goes away once it is written there.
 
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
 #include <score/command/Command.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
@@ -24,6 +28,12 @@
 #include <score_test/Document.hpp>
 
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+
+#include <csignal>
+#endif
 
 namespace
 {
@@ -200,6 +210,11 @@ TEST_CASE("A close after a failed save asks again", "[document][close][gui]")
       CHECK(!manager.saveDocument(doc));
       QObject::disconnect(hook);
       CHECK(!doc.commandStack().isAtSavedIndex());
+      // The document is still the saved one before the last edit
+      doc.commandStack().undo();
+      CHECK(doc.commandStack().isAtSavedIndex());
+      doc.commandStack().redo();
+      CHECK(!doc.commandStack().isAtSavedIndex());
 
       {
         Answers answers{{QMessageBox::Cancel}, {}};
@@ -216,6 +231,79 @@ TEST_CASE("A close after a failed save asks again", "[document][close][gui]")
     }
   });
 }
+
+#if defined(__unix__) || defined(__APPLE__)
+namespace
+{
+//! As a full disk: nothing is written to a file past some bytes
+class WriteLimit
+{
+public:
+  explicit WriteLimit(rlim_t bytes)
+      : m_handler{std::signal(SIGXFSZ, SIG_IGN)}
+  {
+    REQUIRE(getrlimit(RLIMIT_FSIZE, &m_old) == 0);
+    rlimit limited = m_old;
+    limited.rlim_cur = bytes;
+    REQUIRE(setrlimit(RLIMIT_FSIZE, &limited) == 0);
+  }
+  ~WriteLimit()
+  {
+    setrlimit(RLIMIT_FSIZE, &m_old);
+    std::signal(SIGXFSZ, m_handler);
+  }
+
+private:
+  rlimit m_old{};
+  void (*m_handler)(int);
+};
+}
+
+TEST_CASE("A save that writes only a part keeps the previous file", "[document][close][gui]")
+{
+  withDialogs([](const score::GUIApplicationContext& ctx, const QString& score) {
+    auto& manager = ctx.docManager;
+    const auto content = [](const QString& file) {
+      QFile f{file};
+      REQUIRE(f.open(QIODevice::ReadOnly));
+      return f.readAll();
+    };
+    // Qt buffers up to 16 KB, and writes more at once
+    for(const auto& [file, comment] :
+        {std::pair{score, 0}, std::pair{QString{score + "bin"}, 0},
+         std::pair{score, 100000}, std::pair{QString{score + "bin"}, 100000}})
+    {
+      CAPTURE(file.toStdString(), comment);
+      auto& doc = modified(ctx);
+      score::IDocument::get<Scenario::ScenarioDocumentModel>(doc)
+          .baseInterval()
+          .metadata()
+          .setComment(QString(comment, 'x'));
+      REQUIRE(manager.saveDocumentAs(doc, file));
+      const auto saved = content(file);
+      const rlim_t limit = rlim_t(saved.size()) / 2;
+      INFO("size " << saved.size());
+      REQUIRE(limit > rlim_t(comment ? 16384 : 0));
+
+      for(bool as : {false, true})
+      {
+        CAPTURE(as);
+        doc.commandStack().redoAndPush(new MarkDirty);
+        bool res{};
+        {
+          const WriteLimit full{limit};
+          res = as ? manager.saveDocumentAs(doc, file) : manager.saveDocument(doc);
+        }
+        CHECK(!res);
+        CHECK(!doc.commandStack().isAtSavedIndex());
+        CHECK((content(file) == saved));
+      }
+      CHECK(manager.saveDocument(doc));
+      CHECK(manager.closeDocument(ctx, doc));
+    }
+  });
+}
+#endif
 
 TEST_CASE("A copy of a document in memory does not save it", "[document][close][gui]")
 {
