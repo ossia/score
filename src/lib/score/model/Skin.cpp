@@ -629,13 +629,42 @@ void Skin::setupColors()
   fixupColors();
 }
 
+bool Skin::isLight() const noexcept
+{
+  return Background1.color().lightness() >= 128;
+}
+
+void Skin::setColor(Brush& brush, const QColor& color)
+{
+  brush.reload(color);
+  fixupColors();
+}
+
 void Skin::fixupColors()
 {
   // make the "lighter" of black more light.
+  Transparent1.reload(Transparent1.color());
   Transparent1.darker = Transparent1.lighter180;
   Transparent1.darker300 = Transparent1.lighter;
   Transparent1.lighter = Gray.main;
   Transparent1.lighter180 = HalfLight.main;
+
+  // The values under the controls are read on the background.
+  const bool onLight = isLight();
+  for(auto brush : {&Base1, &Base4})
+  {
+    const auto color = brush->color();
+    brush->lighter180
+        = BrushSet{QBrush{onLight ? color.darker(180) : color.lighter(180)}};
+  }
+
+  BeatPen = DarkGray.darker300.pen_cosmetic;
+  if(onLight)
+  {
+    auto color = DarkGray.color();
+    color.setAlphaF(color.alphaF() / 2.);
+    BeatPen.setColor(color);
+  }
 }
 
 void Skin::loadPalette(const QJsonObject& spec)

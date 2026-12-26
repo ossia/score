@@ -118,6 +118,13 @@ public:
 
   void load(const QJsonObject& style, int parts = Everything);
 
+  //! Whether what is drawn on the background has to be darker than it.
+  bool isLight() const noexcept;
+
+  //! The color of one brush, as if the skin was loaded with it: what is derived from
+  //! it follows. The caller emits changed().
+  void setColor(Brush& brush, const QColor& color);
+
   //! In the form load() reads back: anything added here needs a load()
   //! counterpart.
   QJsonObject toJson() const;
@@ -250,6 +257,9 @@ public:
 
   QPen TextItemPen;
 
+  //! The lines of the beats, less visible than DarkGray, that of the bars
+  QPen BeatPen;
+
   QBrush SliderBrush;
   QPen SliderPen;
   QBrush SliderInteriorBrush;
@@ -321,7 +331,7 @@ private:
   //! block.
   void setupColors();
 
-  //! The derived brushes a colour cannot generate on its own.
+  //! The derived brushes a colour cannot generate on its own. Can be called again.
   void fixupColors();
 
   //! Applies the "palette" object of a skin file over that.

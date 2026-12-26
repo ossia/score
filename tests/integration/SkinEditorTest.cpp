@@ -16,6 +16,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QTabWidget>
 
 #include <catch2/catch_test_macros.hpp>
@@ -155,5 +157,60 @@ TEST_CASE("Saving a skin keeps every colour it loaded", "[integration][skin]")
       checked++;
     }
     CHECK(checked == 50);
+  });
+}
+
+TEST_CASE("A color changed in the editor is as if it was loaded", "[integration][skin]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto& skin = score::Skin::instance();
+    const auto derived = [&] {
+      QStringList res;
+      for(auto brush : {&skin.Base1, &skin.Base4, &skin.Transparent1, &skin.DarkGray})
+        for(auto set :
+            {&brush->main, &brush->darker, &brush->darker300, &brush->lighter,
+             &brush->lighter180})
+          res << set->brush.color().name(QColor::HexArgb)
+              << set->pen1.color().name(QColor::HexArgb);
+      return res << skin.BeatPen.color().name(QColor::HexArgb);
+    };
+    for(const char* name : {"SolarizedLight", "Default"})
+    {
+      CAPTURE(name);
+      QFile f{QStringLiteral(":/skin/%1Skin.json").arg(name)};
+      REQUIRE(f.open(QFile::ReadOnly));
+      skin.load(QJsonDocument::fromJson(f.readAll()).object());
+
+      Scenario::Settings::SkinEditorWidget editor;
+      QListWidget* colors{};
+      for(auto list : editor.findChildren<QListWidget*>())
+        if(!list->findItems("Base4", Qt::MatchExactly).empty())
+          colors = list;
+      REQUIRE(colors);
+      colors->setCurrentItem(colors->findItems("Base4", Qt::MatchExactly).front());
+      QLineEdit* hex{};
+      for(auto edit : editor.findChildren<QLineEdit*>())
+        if(edit->text() == skin.Base4.color().name(QColor::HexRgb))
+          hex = edit;
+      REQUIRE(hex);
+
+      // The background last: a light one becomes dark, and the opposite
+      const bool light = skin.isLight();
+      for(auto [key, color] :
+          {std::pair{"Base4", "#3070c0"}, std::pair{"Base1", "#a05020"},
+           std::pair{"Transparent1", "#404850"}, std::pair{"DarkGray", "#707880"},
+           std::pair{"Background1", light ? "#101418" : "#f8f8f0"}})
+      {
+        CAPTURE(key);
+        colors->setCurrentItem(colors->findItems(key, Qt::MatchExactly).front());
+        hex->setText(color);
+        hex->editingFinished();
+        const auto edited = derived();
+        skin.load(skin.toJson());
+        CHECK(edited == derived());
+      }
+      CHECK(skin.isLight() != light);
+    }
+    skin.load({});
   });
 }

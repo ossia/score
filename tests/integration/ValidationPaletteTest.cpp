@@ -4,11 +4,13 @@
 #include <score_test/App.hpp>
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/ValidationPalette.hpp>
 
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPalette>
@@ -26,6 +28,63 @@ int setRoles(const QPalette& p)
       n++;
   return n;
 }
+}
+
+TEST_CASE("The values and the addresses can be read on light skins", "[integration][skin]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto& skin = score::Skin::instance();
+    for(const char* name : {"SolarizedLight", "CatppuccinLatte", "IEEE", "Default"})
+    {
+      CAPTURE(name);
+      QFile f{QStringLiteral(":/skin/%1Skin.json").arg(name)};
+      REQUIRE(f.open(QFile::ReadOnly));
+      skin.load(QJsonDocument::fromJson(f.readAll()).object());
+
+      if(!skin.isLight())
+      {
+        CHECK(skin.Base4.lighter180.brush.color() == skin.Base4.color().lighter(180));
+        CHECK(skin.Base1.lighter180.brush.color() == skin.Base1.color().lighter(180));
+        continue;
+      }
+      for(auto brush : {&skin.Base1, &skin.Base4})
+        CHECK(score::contrast(brush->lighter180.brush.color(), skin.Background1.color()) > 4.);
+      for(auto v : {score::InputValidity::Unknown, score::InputValidity::Invalid})
+      {
+        QWidget w;
+        score::setInputValidity(w, v);
+        const auto base = w.palette().color(QPalette::Base);
+        CHECK(score::contrast(w.palette().color(QPalette::Text), base) > 4.5);
+        CHECK(base != skin.Background1.color());
+      }
+    }
+  });
+}
+
+TEST_CASE("A field is tinted for its own background, not for that of the canvas", "[integration][skin]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto& skin = score::Skin::instance();
+    const auto check = [] {
+      for(auto v : {score::InputValidity::Unknown, score::InputValidity::Invalid})
+      {
+        QWidget w;
+        const auto text = w.palette().color(QPalette::Text);
+        const auto base = w.palette().color(QPalette::Base);
+        score::setInputValidity(w, v);
+        CHECK(w.palette().color(QPalette::Base) != base);
+        CHECK(score::contrast(text, w.palette().color(QPalette::Base)) > 4.5);
+      }
+    };
+    // Dark widgets around a light canvas, then the opposite
+    skin.load(QJsonObject{{"Background1", QJsonArray{255, 255, 255}}});
+    check();
+    skin.load(QJsonObject{
+        {"Background1", QJsonArray{20, 20, 20}},
+        {"palette", QJsonObject{{"Base", "#ffffff"}, {"Text", "#101010"}}}});
+    check();
+    skin.load({});
+  });
 }
 
 TEST_CASE("A validity tint pins only the roles it sets", "[integration][skin]")
