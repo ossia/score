@@ -3,12 +3,15 @@
 
 #include <score/command/Command.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
+#include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
 #include <QApplication>
+#include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMainWindow>
@@ -172,5 +175,59 @@ TEST_CASE("A save cancelled at exit keeps score open", "[document][close][gui]")
     CHECK(ctx.mainWindow->close());
     CHECK(ctx.docManager.documents().empty());
     CHECK(QFileInfo{file}.size() > 0);
+  });
+}
+
+TEST_CASE("A close after a failed save asks again", "[document][close][gui]")
+{
+  withDialogs([](const score::GUIApplicationContext& ctx, const QString& score) {
+    auto& manager = ctx.docManager;
+    for(const QString& file : {score, QString{score + "bin"}})
+    {
+      CAPTURE(file.toStdString());
+      auto& doc = modified(ctx);
+      const auto count = manager.documents().size();
+      REQUIRE(manager.saveDocumentAs(doc, file));
+      REQUIRE(doc.commandStack().isAtSavedIndex());
+      doc.commandStack().redoAndPush(new MarkDirty);
+
+      // The file cannot be replaced once it is written: a folder has its name
+      const auto hook = QObject::connect(
+          &manager, &score::DocumentManager::documentAboutToBeSaved, &doc, [&] {
+        CHECK(QFile::remove(file));
+        CHECK(QDir{}.mkdir(file));
+      });
+      CHECK(!manager.saveDocument(doc));
+      QObject::disconnect(hook);
+      CHECK(!doc.commandStack().isAtSavedIndex());
+
+      {
+        Answers answers{{QMessageBox::Cancel}, {}};
+        CHECK(!manager.closeDocument(ctx, doc));
+        CHECK(answers.asked == 1);
+      }
+      REQUIRE(manager.documents().size() == count);
+
+      REQUIRE(QDir{}.rmdir(file));
+      CHECK(manager.saveDocument(doc));
+      CHECK(doc.commandStack().isAtSavedIndex());
+      CHECK(QFileInfo{file}.size() > 0);
+      CHECK(manager.closeDocument(ctx, doc));
+    }
+  });
+}
+
+TEST_CASE("A copy of a document in memory does not save it", "[document][close][gui]")
+{
+  withDialogs([](const score::GUIApplicationContext& ctx, const QString&) {
+    auto& doc = modified(ctx);
+    CHECK(!doc.saveAsByteArray().isEmpty());
+    CHECK(!doc.commandStack().isAtSavedIndex());
+    JSONReader w;
+    doc.saveAsJson(w);
+    CHECK(!doc.commandStack().isAtSavedIndex());
+    Answers answers{{QMessageBox::Discard}, {}};
+    CHECK(ctx.docManager.closeDocument(ctx, doc));
+    CHECK(answers.asked == 1);
   });
 }

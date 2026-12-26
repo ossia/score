@@ -456,6 +456,7 @@ bool DocumentManager::saveDocument(Document& doc)
 
     if(f.commit())
     {
+      doc.commandStack().markCurrentIndexAsSaved();
       if(m_recentFiles)
       {
         m_recentFiles->addRecentFile(savename);
@@ -496,6 +497,7 @@ bool DocumentManager::saveDocumentAs(Document& doc)
   if(hint.isEmpty() || QFileInfo{hint}.fileName().startsWith(tr("Untitled")))
     hint = "untitled.score";
   QFileDialog::saveFileContent(data, hint, m_view);
+  doc.commandStack().markCurrentIndexAsSaved();
   return true;
 #else
   QFileDialog d{m_view, tr("Save Document As")};
@@ -570,6 +572,7 @@ bool DocumentManager::saveDocumentAs(Document& doc, const QString& savename)
 
   if(f.commit())
   {
+    doc.commandStack().markCurrentIndexAsSaved();
     if(m_recentFiles)
     {
       m_recentFiles->addRecentFile(savename);
