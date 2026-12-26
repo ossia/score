@@ -91,6 +91,7 @@ struct Graph
     state.samplesToModelRatio = flicks / rate;
     sd = std::make_shared<oscr::safe_node<SD>>(frames, rate, 1);
     sd->finish_init();
+    sd->audio_configuration_changed(ossia::exec_state_facade{&state});
     sd->impl.effect.monitor->viewers = 1;
     graph->add_node(src);
     graph->add_node(sd);

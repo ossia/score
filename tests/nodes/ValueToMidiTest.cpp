@@ -75,6 +75,7 @@ struct Graph
     state.samples_since_start = 16;
     source = std::make_shared<oscr::safe_node<Node>>(16, 1000., 1);
     source->finish_init();
+    source->audio_configuration_changed(ossia::exec_state_facade{&state});
     graph->add_node(source);
     graph->add_node(consumer);
     graph->connect(graph->allocate_edge(
