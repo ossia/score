@@ -1642,6 +1642,15 @@ if(TARGET score_plugin_vst)
 endif()
 
 if(TARGET score_plugin_vst3)
+  # The controls and the state of a VST3 that is not installed.
+  score_add_test(test_unit_vst3_missing_plugin
+    SOURCES Vst3MissingPluginTest.cpp
+    APP
+    PLUGINS score_plugin_vst3 score_plugin_scenario score_lib_process
+    LIBS sdk_common sdk_hosting)
+  target_include_directories(test_unit_vst3_missing_plugin PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst3")
+
   score_add_test(test_unit_vst3_scan_reply
     SOURCES Vst3ScanReplyTest.cpp
     PLUGINS score_plugin_vst3

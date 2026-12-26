@@ -23,6 +23,7 @@
 #include <score/tools/DeleteAll.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 #include <score/tools/std/String.hpp>
+#include <score/widgets/Notifications.hpp>
 
 #include <ossia/detail/math.hpp>
 #include <ossia/detail/pod_vector.hpp>
@@ -180,7 +181,8 @@ bool Model::hasExternalUI() const noexcept
 void Model::removeControl(Steinberg::Vst::ParamID fxNum)
 {
   auto it = controls.find(fxNum);
-  SCORE_ASSERT(it != controls.end());
+  if(it == controls.end())
+    return;
   auto ctrl = it->second;
   controls.erase(it);
   for(auto it = m_inlets.begin(); it != m_inlets.end(); ++it)
@@ -232,8 +234,8 @@ void Model::on_addControl(const Steinberg::Vst::ParameterInfo& v)
 void Model::removeControl(const Id<Process::Port>& id)
 {
   auto it = ossia::find_if(m_inlets, [&](const auto& inl) { return inl->id() == id; });
-
-  SCORE_ASSERT(it != m_inlets.end());
+  if(it == m_inlets.end())
+    return;
   auto ctrl = safe_cast<ControlInlet*>(*it);
 
   controls.erase(ctrl->fxNum);
@@ -281,13 +283,16 @@ void Model::initControl(ControlInlet* ctrl, const Steinberg::Vst::ParameterInfo*
     }
   }
 
-  ctrl->setValue(fx.controller->getParamNormalized(ctrl->fxNum));
+  if(fx.controller)
+    ctrl->setValue(fx.controller->getParamNormalized(ctrl->fxNum));
   if(info)
     ctrl->setInit(info->defaultNormalizedValue);
 
   connect(
       ctrl, &vst3::ControlInlet::valueChanged, this,
       [this, i = ctrl->fxNum](const ossia::value& vv) {
+    if(!fx.controller)
+      return;
     auto newval = ossia::convert<float>(vv);
     auto& c = *fx.controller;
     // A value the controller already has came from the plug-in, which
@@ -432,9 +437,10 @@ struct PortCreationVisitor
 
     // MIDI input: check controls
     Steinberg::Vst::IMidiMapping* midi_map{};
-    if(this->fx.controller->queryInterface(
-           Steinberg::Vst::IMidiMapping::iid, (void**)&midi_map)
-       == Steinberg::kResultTrue)
+    if(this->fx.controller
+       && this->fx.controller->queryInterface(
+              Steinberg::Vst::IMidiMapping::iid, (void**)&midi_map)
+              == Steinberg::kResultTrue)
     {
       // Every channel, not just channel 0: a plug-in may map the same
       // controller to a different parameter per channel, and that is exactly
@@ -534,6 +540,9 @@ void Model::load()
   if(!fx)
   {
     qDebug() << "not loading (no fx)";
+    for(auto* inlet : this->m_inlets)
+      if(auto ctl = qobject_cast<ControlInlet*>(inlet))
+        initControl(ctl, nullptr);
     return;
   }
 
@@ -541,7 +550,8 @@ void Model::load()
 
   // fx.loadProcessorStateToController();
 
-  mapAllControls(fx.controller->getParameterCount());
+  if(fx.controller)
+    mapAllControls(fx.controller->getParameterCount());
 
   for(auto* inlet : this->m_inlets)
   {
@@ -634,6 +644,18 @@ void Model::writeState()
 
 void Model::loadPreset(const Process::Preset& preset)
 {
+  if(!fx)
+  {
+    // The controls would keep their values, and replace those of the preset once
+    // the plug-in is back
+    score::notify(
+        {.id = QStringLiteral("vst3.preset.") + effect(),
+         .title = QObject::tr("The preset is not loaded"),
+         .text = QObject::tr("%1 is not installed.").arg(prettyName()),
+         .kind = score::NotificationKind::Warning});
+    return;
+  }
+
   const rapidjson::Document doc = readJson(preset.data);
   if(!doc.IsObject())
     return;
@@ -654,6 +676,8 @@ void Model::loadPreset(const Process::Preset& preset)
 
     writeState();
   }
+  if(!fx.controller)
+    return;
   for(auto* inlet : this->m_inlets)
   {
     if(auto ctl = qobject_cast<ControlInlet*>(inlet))
