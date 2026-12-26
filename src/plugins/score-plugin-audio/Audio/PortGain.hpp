@@ -50,4 +50,9 @@ SCORE_PLUGIN_AUDIO_TEST_EXPORT
 void commitPortGain(
     const score::DocumentContext& ctx, const State::Address& address, double before,
     double after);
+
+//! Selects a port of the audio device in the device explorer, showing the
+//! device there first if needed.
+SCORE_PLUGIN_AUDIO_EXPORT
+void revealPort(const score::DocumentContext& ctx, const State::Address& address);
 }

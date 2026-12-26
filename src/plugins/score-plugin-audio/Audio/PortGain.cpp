@@ -5,6 +5,7 @@
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 
 #include <Audio/AudioDevice.hpp>
 
@@ -58,6 +59,18 @@ void SetPortGain::deserializeImpl(DataStreamOutput& s)
   s >> m_address >> m_before >> m_after;
 }
 
+namespace
+{
+bool shownInExplorer(
+    const Explorer::DeviceDocumentPlugin& plug, const Device::DeviceInterface& dev)
+{
+  return ossia::any_of(plug.rootNode(), [&](const Device::Node& n) {
+    return n.is<Device::DeviceSettings>()
+           && n.get<Device::DeviceSettings>().name == dev.settings().name;
+  });
+}
+}
+
 void commitPortGain(
     const score::DocumentContext& ctx, const State::Address& address, double before,
     double after)
@@ -69,11 +82,7 @@ void commitPortGain(
   if(!dev)
     return;
 
-  const bool shown = ossia::any_of(plug.rootNode(), [&](const Device::Node& n) {
-    return n.is<Device::DeviceSettings>()
-           && n.get<Device::DeviceSettings>().name == dev->settings().name;
-  });
-  if(shown)
+  if(shownInExplorer(plug, *dev))
   {
     CommandDispatcher<>{ctx.commandStack}.submit(
         new SetPortGain{address, before, after});
@@ -84,5 +93,17 @@ void commitPortGain(
   disp.submit(new Explorer::Command::LoadDevice{plug, dev->settings()});
   disp.submit(new SetPortGain{address, before, after});
   disp.commit();
+}
+
+void revealPort(const score::DocumentContext& ctx, const State::Address& address)
+{
+  auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+  auto dev = plug.list().audioDevice();
+  if(!dev)
+    return;
+  if(!shownInExplorer(plug, *dev))
+    CommandDispatcher<>{ctx.commandStack}.submit(
+        new Explorer::Command::LoadDevice{plug, dev->settings()});
+  Explorer::revealInDeviceExplorer(ctx.app, address);
 }
 }
