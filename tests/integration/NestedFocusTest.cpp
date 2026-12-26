@@ -1,5 +1,5 @@
 // Entering and leaving a sub-interval in the nodal view keeps the play bar on
-// the interval view currently shown. A paste goes in the last focused or
+// the interval view currently shown, where that interval plays. A paste goes in the last focused or
 // selected object if it can take what was copied, else in its first parent
 // that can.
 
@@ -18,6 +18,7 @@
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
+#include <Scenario/Document/Interval/IntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -41,6 +42,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
 #include <memory>
 
 namespace
@@ -217,6 +219,38 @@ TEST_CASE(
 
     Nested::settle();
     CHECK(gv.currentView == n.pres.displayedIntervalPresenter()->view());
+    n.pres.stopTimeBar();
+  });
+}
+
+TEST_CASE(
+    "the play line of an interval that can last longer is where it plays",
+    "[integration][scenario][timebar][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Nested n{*doc};
+    auto& dur = n.b2->duration;
+    dur.setRigid(false);
+    dur.setMinDuration(dur.defaultDuration() * 0.5);
+    dur.setMaxDuration(dur.defaultDuration() * 2.);
+    dur.setMaxInfinite(false);
+
+    n.pres.setDisplayedInterval(n.b2);
+    Nested::settle();
+    auto& gv = n.pres.view().view();
+    n.pres.startTimeBar();
+    Nested::settle();
+    REQUIRE(gv.currentView);
+
+    // The play position is a fraction of the longest the interval can last:
+    // half of it is as far in as its nominal duration.
+    dur.setPlayPercentage(0.5);
+    const auto line = gv.timebarX();
+    REQUIRE(line);
+    const double end = gv.currentView->mapToScene(gv.currentView->defaultWidth(), 0.).x();
+    CHECK(std::abs(*line - end) < 1.);
     n.pres.stopTimeBar();
   });
 }

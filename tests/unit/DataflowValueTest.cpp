@@ -631,3 +631,23 @@ TEST_CASE("A port's declared unit", "[dataflow][port][unit]")
     CHECK(inl.unit() == State::Unit{ossia::unit_t{ossia::decibel_u{}}});
   }
 }
+
+TEST_CASE("A value or a domain of an unknown type is refused", "[serialization]")
+{
+  QByteArray arr;
+  {
+    QDataStream s{&arr, QIODevice::WriteOnly};
+    s << quint64{42};
+  }
+
+  {
+    DataStream::Deserializer des{arr};
+    ossia::value v;
+    CHECK_THROWS_AS(des.writeTo(v), std::runtime_error);
+  }
+  {
+    DataStream::Deserializer des{arr};
+    State::Domain d;
+    CHECK_THROWS_AS(des.writeTo(d), std::runtime_error);
+  }
+}

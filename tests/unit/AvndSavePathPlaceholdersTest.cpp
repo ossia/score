@@ -8,6 +8,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QPointer>
 #include <QTemporaryDir>
 
 #include <AvndProcesses/Utils.hpp>
@@ -17,6 +18,7 @@
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
 #include <core/document/DocumentModel.hpp>
+#include <core/presenter/DocumentManager.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -48,6 +50,30 @@ TEST_CASE("Save paths: %n counts the files next to the document", "[avnd][files]
     CHECK(
         QString::fromUtf8(avnd_tools::filter_filename("take_%n.wav", doc->context()))
         == expected);
+  });
+}
+
+TEST_CASE("Save paths: a worker knows where the document was saved", "[avnd][files]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const avnd_tools::document_location where{doc->context()};
+    const auto file = [&] {
+      return QString::fromUtf8(avnd_tools::filter_filename("take_%n.wav", where.roots()));
+    };
+
+    // "Save as" while it plays, then the document is closed
+    doc->metadata().setFileName(dir.filePath("show.score"));
+    const auto expected = QDir::cleanPath(dir.filePath("take_0000.wav"));
+    CHECK(file() == expected);
+    const QPointer<score::Document> open{doc};
+    ctx.docManager.forceCloseDocument(ctx, *doc);
+    score::test::flush_deferred_deletes();
+    REQUIRE(!open);
+    CHECK(file() == expected);
   });
 }
 

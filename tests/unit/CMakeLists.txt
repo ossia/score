@@ -3360,6 +3360,9 @@ if(TARGET score_plugin_avnd)
     PLUGINS score_plugin_avnd score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_avnd_save_path_placeholders PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
+  # glibc overwrites what is freed: a worker that reads a closed document fails.
+  set_property(TEST test_unit_avnd_save_path_placeholders APPEND PROPERTY ENVIRONMENT_MODIFICATION
+    "GLIBC_TUNABLES=set:glibc.malloc.tcache_count=0:glibc.malloc.perturb=165")
 endif()
 
 # The Audio recorder's ticks: no allocation, a buffer pool the worker gives
@@ -3372,6 +3375,9 @@ if(TARGET score_plugin_avnd)
   target_include_directories(test_unit_avnd_audio_recorder PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
+  # glibc overwrites what is freed: a worker that reads a closed document fails.
+  set_property(TEST test_unit_avnd_audio_recorder APPEND PROPERTY ENVIRONMENT_MODIFICATION
+    "GLIBC_TUNABLES=set:glibc.malloc.tcache_count=0:glibc.malloc.perturb=165")
 endif()
 
 # LV2 plug-ins run for part of the audio buffer read and write at the tick's

@@ -43,6 +43,8 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
 
   m_smallView = interval.smallView();
   m_smallViewVisible = interval.smallViewVisible();
+  m_nodalCenter = interval.nodalCenter();
+  m_nodalScale = interval.nodalScale();
 }
 
 void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
@@ -52,11 +54,23 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   auto& fact = ctx.app.interfaces<Process::ProcessFactoryList>();
   auto proc = deserialize_interface(fact, s, ctx, &interval);
   SCORE_ASSERT(proc);
+  const bool hadCanvas = interval.hasNodalSlot();
   AddProcess(interval, proc);
 
   Dataflow::restoreCables(m_cables, ctx);
 
-  interval.restoreSmallView(m_smallView);
+  if(!hadCanvas && interval.hasNodalSlot())
+  {
+    interval.setNodalCenter(m_nodalCenter);
+    interval.setNodalScale(m_nodalScale);
+    // The views of the canvas read it when they are made.
+    interval.replaceSmallView(m_smallView);
+    interval.replaceFullView(interval.fullView());
+  }
+  else
+  {
+    interval.restoreSmallView(m_smallView);
+  }
   interval.setSmallViewVisible(m_smallViewVisible);
 }
 
@@ -84,13 +98,13 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
 void RemoveProcessFromInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_path << m_processId << m_serializedProcessData << m_cables << m_smallView
-    << m_smallViewVisible;
+    << m_smallViewVisible << m_nodalCenter << m_nodalScale;
 }
 
 void RemoveProcessFromInterval::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_path >> m_processId >> m_serializedProcessData >> m_cables >> m_smallView
-      >> m_smallViewVisible;
+      >> m_smallViewVisible >> m_nodalCenter >> m_nodalScale;
 }
 }
 }

@@ -30,8 +30,16 @@ MoveProcess::MoveProcess(
     , m_oldId{processId}
     , m_newId{getStrongId(tgt.processes)}
     , m_oldSmall{src.smallView()}
+    , m_tgtSmall{tgt.smallView()}
     , m_oldFull{src.fullView()}
+    , m_tgtFull{tgt.fullView()}
+    , m_oldCenter{src.nodalCenter()}
+    , m_tgtCenter{tgt.nodalCenter()}
+    , m_oldScale{src.nodalScale()}
+    , m_tgtScale{tgt.nodalScale()}
     , m_addedSlot{addSlot}
+    , m_oldVisible{src.smallViewVisible()}
+    , m_tgtVisible{tgt.smallViewVisible()}
 {
   int i = 0;
   for(auto& e : src.fullView())
@@ -101,17 +109,31 @@ void MoveProcess::undo(const score::DocumentContext& ctx) const
   auto& tgt = m_tgt.find(ctx);
 
   Process::ProcessModel& proc = tgt.processes.at(m_newId);
+  const bool newCanvas = !src.hasNodalSlot();
   moveProcess(tgt, src, proc, m_newId, m_oldId, ctx);
 
-  const bool nodal = proc.flags() & Process::ProcessFlags::TimeIndependent;
-  if(!nodal)
+  // The part of a nodal canvas in view, where the canvas comes back or goes
+  // away: one that stays may have been moved since. Before the slots, whose
+  // views read it.
+  if(newCanvas)
   {
-    src.replaceSmallView(m_oldSmall);
-    src.replaceFullView(m_oldFull);
-    src.setSmallViewVisible(true);
+    src.setNodalCenter(m_oldCenter);
+    src.setNodalScale(m_oldScale);
+  }
+  if(!tgt.hasNodalSlot())
+  {
+    tgt.setNodalCenter(m_tgtCenter);
+    tgt.setNodalScale(m_tgtScale);
   }
 
-  // slot will be removed if it is empty
+  // Both intervals as they were: their slots, the nodal one included, its
+  // place and height, and whether they showed them.
+  src.replaceSmallView(m_oldSmall);
+  src.replaceFullView(m_oldFull);
+  src.setSmallViewVisible(m_oldVisible);
+  tgt.replaceSmallView(m_tgtSmall);
+  tgt.replaceFullView(m_tgtFull);
+  tgt.setSmallViewVisible(m_tgtVisible);
 }
 
 void MoveProcess::redo(const score::DocumentContext& ctx) const
@@ -137,12 +159,14 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
 void MoveProcess::serializeImpl(DataStreamInput& s) const
 {
   s << m_src << m_tgt << m_oldId << m_newId << m_oldSmall << m_oldFull << m_oldPos
-    << m_addedSlot;
+    << m_addedSlot << m_tgtSmall << m_tgtFull << m_oldVisible << m_tgtVisible
+    << m_oldCenter << m_tgtCenter << m_oldScale << m_tgtScale;
 }
 
 void MoveProcess::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldSmall >> m_oldFull >> m_oldPos
-      >> m_addedSlot;
+      >> m_addedSlot >> m_tgtSmall >> m_tgtFull >> m_oldVisible >> m_tgtVisible
+      >> m_oldCenter >> m_tgtCenter >> m_oldScale >> m_tgtScale;
 }
 }

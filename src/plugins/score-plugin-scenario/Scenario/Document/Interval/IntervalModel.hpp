@@ -131,12 +131,17 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, viewModeChanged, v)
 
   // Node view properties (both small and full view)
+  //! Whether it has a nodal canvas, in its small or its full view. Adding the
+  //! first process without a time axis makes one, with a new viewport.
+  bool hasNodalSlot() const noexcept;
+
   //! The point of the node canvas shown at the center of the view, in canvas
   //! coordinates. Unset until the canvas has been shown once: the view then
   //! picks one (the center of the nodes, or what an older document's pan
   //! offset amounts to) and stores it here.
   std::optional<QPointF> nodalCenter() const noexcept;
-  void setNodalCenter(QPointF center);
+  //! None: the canvas centers on its nodes when it is shown.
+  void setNodalCenter(std::optional<QPointF> center);
   //! Pan offset relative to the nodes' center, the only thing documents saved
   //! before nodalCenter() existed stored. Read-only, for its conversion.
   QPointF legacyNodalOffset() const noexcept;
