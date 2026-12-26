@@ -20,8 +20,37 @@
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/std/Optional.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <algorithm>
+
 namespace Scenario
 {
+//! What is not in the order, which can only be older, stays first
+template <typename Ids, typename Id_T>
+static Ids inOrder(const Ids& ids, const std::vector<Id_T>& order)
+{
+  Ids res;
+  res.reserve(ids.size());
+  for(const auto& id : ids)
+    if(!ossia::contains(order, id))
+      res.push_back(id);
+  for(const auto& id : order)
+    if(ossia::contains(ids, id))
+      res.push_back(id);
+  return res;
+}
+
+void restoreOrder(TimeSyncModel& ts, const std::vector<Id<EventModel>>& order)
+{
+  ts.reorderEvents(inOrder(ts.events(), order));
+}
+
+void restoreOrder(EventModel& ev, const std::vector<Id<StateModel>>& order)
+{
+  ev.reorderStates(inOrder(ev.states(), order));
+}
+
 void ScenarioCreate<CommentBlockModel>::undo(
     const Id<CommentBlockModel>& id, Scenario::ProcessModel& s)
 {

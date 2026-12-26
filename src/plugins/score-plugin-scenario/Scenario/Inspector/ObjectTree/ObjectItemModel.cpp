@@ -317,6 +317,8 @@ void ObjectItemModel::setupConnections()
           connect(tn, &TimeSyncModel::newEvent, this, [this] { recompute(); }));
       m_itemCon.push_back(
           connect(tn, &TimeSyncModel::eventRemoved, this, [this] { recompute(); }));
+      m_itemCon.push_back(
+          connect(tn, &TimeSyncModel::eventsReordered, this, [this] { recompute(); }));
 
       for(const auto& ev : tn->events())
       {

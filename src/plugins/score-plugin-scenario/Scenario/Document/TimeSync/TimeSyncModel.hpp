@@ -64,6 +64,8 @@ public:
   using EventIdVec = ossia::small_vector<Id<EventModel>, 2>;
   const EventIdVec& events() const noexcept;
   void setEvents(const TimeSyncModel::EventIdVec& events);
+  //! The same events in another order, told once
+  void reorderEvents(EventIdVec events);
 
   State::Expression expression() const noexcept { return m_expression; }
   void setExpression(const State::Expression& expression);
@@ -111,6 +113,8 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, newEvent, eventId)
   void eventRemoved(const Id<Scenario::EventModel>& eventId)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, eventRemoved, eventId)
+
+  void eventsReordered() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, eventsReordered)
 
   void triggerChanged(const State::Expression& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, triggerChanged, arg_1)
