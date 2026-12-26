@@ -240,6 +240,9 @@ private:
   //! `beforeLinks`: the device had it before the recorders were linked, which
   //! will not get it
   void firstValue(const State::Address& addr, const ossia::value& v, bool beforeLinks);
+  //! The user starts playback: the impulses received before are not part of the
+  //! take. A number received before is what its address holds.
+  void forgetImpulses();
 
   const score::DocumentContext& m_ctx;
   RecordOptions m_options;

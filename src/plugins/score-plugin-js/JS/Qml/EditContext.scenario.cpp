@@ -828,12 +828,38 @@ QVariantList EditJsContext::messages(QObject* obj)
   auto msgs = Process::flatten(s->messages().rootNode());
   for(const auto& msg : msgs)
   {
+    // Not undefined for an impulse: JSON leaves such keys out
     ret.push_back(
         QVariantMap{
             {"address", msg.address.toString()},
-            {"value", msg.value.apply(ossia::qt::ossia_to_qvariant{})}});
+            {"value", msg.value.target<ossia::impulse>()
+                          ? QVariant::fromValue(nullptr)
+                          : msg.value.apply(ossia::qt::ossia_to_qvariant{})}});
   }
   return ret;
+}
+
+static void nullsToImpulses(ossia::value& v)
+{
+  if(!v.valid())
+    v = ossia::impulse{};
+  else if(auto* list = v.target<std::vector<ossia::value>>())
+    for(auto& e : *list)
+      nullsToImpulses(e);
+  else if(auto* map = v.target<ossia::value_map_type>())
+    for(auto& [k, e] : *map)
+      nullsToImpulses(e);
+}
+
+//! The value of a message from a script: messages() gives null for an impulse
+static ossia::value messageValue(const QVariantMap& msg)
+{
+  const auto it = msg.find("value");
+  if(it == msg.end())
+    return {};
+  auto v = ossia::qt::qt_to_ossia{}(*it);
+  nullsToImpulses(v);
+  return v;
 }
 
 void EditJsContext::setMessages(QObject* obj, QVariantList msgs)
@@ -854,7 +880,7 @@ void EditJsContext::setMessages(QObject* obj, QVariantList msgs)
   {
     const QVariantMap& obj = msg.toMap();
     if(auto addr = State::parseAddressAccessor(obj["address"].toString()))
-      if(auto val = ossia::qt::qt_to_ossia{}(obj["value"]); val.valid())
+      if(auto val = messageValue(obj); val.valid())
         state_msgs.push_back(State::Message{std::move(*addr), std::move(val)});
   }
 
