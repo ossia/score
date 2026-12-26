@@ -431,7 +431,7 @@ bool DocumentManager::saveDocument(Document& doc)
 
   if(QFileInfo{savename}.fileName().startsWith(tr("Untitled")))
   {
-    saveDocumentAs(doc);
+    return saveDocumentAs(doc);
   }
   else if(savename.size() != 0)
   {
