@@ -388,6 +388,8 @@ void ApplicationPlugin::watchPlayback(score::Document& doc)
   const QPointer<score::Document> d = &doc;
   // Capture keeps what plays from the moment it plays
   connect(exec, &Execution::DocumentPlugin::started, this, [this, d] {
+    if(m_captureBlocked == d.data())
+      m_captureBlocked = nullptr;
     QMetaObject::invokeMethod(this, [this, d] {
       if(d)
         startCapture(*d);
@@ -431,8 +433,17 @@ void ApplicationPlugin::startCapture(const score::Document& doc)
   auto session = std::make_unique<RecordSession>(doc.context(), opt);
   for(auto* port : armed)
     session->addSource(*port);
-  if(session->sources() == 0 || !session->start())
+  if(session->sources() == 0)
     return;
+  if(!session->start())
+  {
+    if(!session->error().isEmpty())
+    {
+      m_captureBlocked = &doc;
+      m_captureError = session->error();
+    }
+    return;
+  }
   m_capture = std::move(session);
   m_captureDocument = &doc;
   // Ended by Capture or by playback: done with, out of its own signal
@@ -443,7 +454,10 @@ void ApplicationPlugin::startCapture(const score::Document& doc)
         report(m_captureDocument, m_capture->warnings());
         auto* doc = m_captureDocument;
         if(!m_capture->linkedAny())
+        {
           m_captureBlocked = doc;
+          m_captureError.clear();
+        }
         m_capture.reset();
         m_captureDocument = nullptr;
         // Still playing: what comes next is kept too
@@ -469,7 +483,10 @@ void ApplicationPlugin::capture()
 {
   if(!m_capture)
   {
-    tell(tr("Arm processes and play: Capture places the last bars they played"));
+    if(m_captureBlocked && !m_captureError.isEmpty())
+      report(m_captureBlocked, {m_captureError});
+    else
+      tell(tr("Arm processes and play: Capture places the last bars they played"));
     return;
   }
   m_capture->capture();

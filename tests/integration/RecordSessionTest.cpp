@@ -56,6 +56,7 @@
 #include <QFile>
 #include <QDir>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 
 #include <catch2/catch_approx.hpp>
@@ -1929,6 +1930,18 @@ TEST_CASE("A source deleted while it records ends its take, which is kept", "[re
 
 TEST_CASE("A recording does not start on a disk too full for it, and says why", "[recording][session][disk]")
 {
+#if defined(__linux__)
+  // As before the first recording: no folder of takes, nor its parent
+  QTemporaryDir data;
+  REQUIRE(data.isValid());
+  const auto usual = qgetenv("XDG_DATA_HOME");
+  qputenv("XDG_DATA_HOME", (data.path() + "/new").toLocal8Bit());
+  struct Restore
+  {
+    const QByteArray& usual;
+    ~Restore() { usual.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", usual); }
+  } restore{usual};
+#endif
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
@@ -1955,6 +1968,70 @@ TEST_CASE("A recording does not start on a disk too full for it, and says why", 
     CHECK(doc->commandStack().canUndo());
   });
 }
+
+#if defined(__linux__)
+TEST_CASE("Capture on a full disk is tried once per playback, and says why", "[recording][capture][disk]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PlaceAtStart atStart{ctx};
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Process::ProcessModel* proc{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      proc = m.createProcessInNewSlot(
+          score::test::base_interval(*doc),
+          Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {});
+      m.commit();
+    }
+    REQUIRE(proc);
+    auto* lt = doc->context().findPlugin<LocalTree::DocumentPlugin>();
+    REQUIRE(lt);
+    auto* message
+        = ossia::net::find_node(lt->device().get_root_node(), "/recording/message");
+    REQUIRE(message);
+    const auto said = [&] {
+      const auto v = message->get_parameter()->value();
+      const auto* str = v.target<std::string>();
+      return str ? QString::fromStdString(*str) : QString{};
+    };
+
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    {
+      const auto usual = qgetenv("XDG_DATA_HOME");
+      const auto restore = qScopeGuard([&] {
+        usual.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", usual);
+      });
+      // Has no free space
+      qputenv("XDG_DATA_HOME", "/proc/none");
+      REQUIRE(Process::takesFolder(doc->context()).startsWith("/proc/"));
+      Process::RecordArm::instance().setArmed(*proc, true);
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }, 5000));
+      spin(800);
+      CHECK(!plug.captureSession());
+      plug.capture();
+      CHECK(said().contains("disk"));
+    }
+
+    // It would start now, if it was tried again and again
+    spin(1500);
+    REQUIRE(exec.isPlaying());
+    CHECK(!plug.captureSession());
+
+    // The next playback does
+    engine.execution().request_stop();
+    REQUIRE(spin_until([&] { return !exec.isPlaying(); }, 5000));
+    engine.execution().request_play_global(true);
+    CHECK(spin_until([&] { return exec.isPlaying() && plug.captureSession(); }, 5000));
+    engine.execution().request_stop();
+    CHECK(spin_until([&] { return !plug.captureSession(); }, 5000));
+    Process::RecordArm::instance().setArmed(*proc, false);
+  });
+}
+#endif
 
 TEST_CASE("Capture places the last whole bars the armed processes played, as loops", "[recording][capture]")
 {
