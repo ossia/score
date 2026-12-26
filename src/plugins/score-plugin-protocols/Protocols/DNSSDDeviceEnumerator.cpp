@@ -193,6 +193,5 @@ void DNSSDEnumerator::enumerate(
     std::function<void(const QString&, const Device::DeviceSettings&)> f) const
 {
 }
-
-#endif
 }
+#endif
