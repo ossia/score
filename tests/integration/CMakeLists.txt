@@ -1347,6 +1347,14 @@ score_add_test(test_regression_headless_close_modified
 # failure rather than a stuck job.
 set_tests_properties(test_regression_headless_close_modified PROPERTIES TIMEOUT 120)
 
+if(NOT EMSCRIPTEN)
+  score_add_test(test_integration_save_on_close
+    SOURCES SaveOnCloseTest.cpp
+    GUI)
+  # A question which nothing answers has to be a failure, not a stuck job
+  set_tests_properties(test_integration_save_on_close PROPERTIES TIMEOUT 120)
+endif()
+
 # A throwing dropCustom handler is contained by the
 # noexcept getCustomDrops API.
 score_add_test(test_regression_throwing_drop_handler
