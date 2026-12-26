@@ -151,3 +151,13 @@ score_add_test(test_protocol_pixlite_discovery
   LIBS ${QT_PREFIX}::Network)
 target_include_directories(test_protocol_pixlite_discovery
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+score_add_test(test_protocol_pixlite_playback
+  SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/PixLitePlaybackTest.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../Protocols/PixLite/Client.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../Protocols/PixLite/Transport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../Protocols/PixLite/DiscoveryProtocol.cpp"
+  LIBS ${QT_PREFIX}::Network)
+target_include_directories(test_protocol_pixlite_playback
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
