@@ -28,6 +28,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <thread>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -106,11 +107,28 @@ public:
   // playback it was asked for
   std::atomic<uint64_t> m_playback{};
   std::atomic<uint64_t> m_stop_for{};
+  // pre_tick() reads the audio ring without waiting; a reload changes it
+  std::atomic_bool m_reloading{};
+  std::atomic_bool m_audio_reading{};
+
+  struct audio_excluded
+  {
+    libav_input_protocol& self;
+    explicit audio_excluded(libav_input_protocol& p)
+        : self{p}
+    {
+      self.m_reloading = true;
+      while(self.m_audio_reading)
+        std::this_thread::yield();
+    }
+    ~audio_excluded() { self.m_reloading = false; }
+  };
 
   void reload(const std::string& path)
   {
     {
       std::lock_guard lck{m_stream_mutex};
+      audio_excluded excluded{*this};
       stream->stop();
       if(!path.empty())
       {
@@ -193,6 +211,7 @@ public:
           if(!s->empty())
           {
             std::lock_guard lck{m_stream_mutex};
+            audio_excluded excluded{*this};
             stream->stop();
             load_and_probe(resolvePath(*s));
           }
@@ -223,8 +242,10 @@ public:
 
   void pre_tick(std::size_t buffer_size) override
   {
-    if(stream->has_audio())
+    m_audio_reading = true;
+    if(!m_reloading && stream->has_audio())
       stream->audio_buffer().read_into_output(buffer_size);
+    m_audio_reading = false;
   }
 };
 
