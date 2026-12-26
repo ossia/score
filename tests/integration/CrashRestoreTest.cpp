@@ -7,7 +7,12 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Process/Commands/SetControlValue.hpp>
+#include <Process/Dataflow/Port.hpp>
+
+#include <score/command/CommandData.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/path/PathSerialization.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateFactory.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 
@@ -190,6 +195,107 @@ TEST_CASE(
     CHECK(QFile::exists(badModel));
     CHECK(QFile::exists(badCommands));
     CHECK_FALSE(QFile::exists(good->docPath));
+  });
+}
+
+namespace
+{
+QString replayWarnings;
+void collectReplayWarning(
+    QtMsgType type, const QMessageLogContext& ctx, const QString& message)
+{
+  if(message.contains(QStringLiteral("could not be replayed")))
+    replayWarnings += message;
+  if(previousHandler)
+    previousHandler(type, ctx, message);
+}
+
+//! The edits of a backup: one control set to a value whose type number is
+//! unknown, 261, which wraps around to an impulse in 8 bits.
+QByteArray editsWithAnUnknownValue()
+{
+  QByteArray data;
+  {
+    QDataStream s(&data, QIODevice::Append);
+    s.setVersion(QDataStream::Qt_DefaultCompiledVersion);
+    DataStreamInput inp{s};
+    inp << Path<Process::ControlInlet>{} << ossia::value{};
+    s << quint64{261} << int32_t(0xDEADBEEF);
+  }
+
+  score::CommandData cmd;
+  cmd.parentKey = Process::CommandFactoryName();
+  cmd.commandKey = Process::SetControlValue::static_key();
+  cmd.data = data;
+
+  QByteArray res;
+  DataStream::Serializer s{&res};
+  s.readFrom(std::vector<score::CommandData>{cmd});
+  s.readFrom(std::vector<score::CommandData>{});
+  s.insertDelimiter();
+  return res;
+}
+}
+
+TEST_CASE(
+    "a backup whose edits cannot all be replayed is kept",
+    "[integration][document][restore][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const QString path = dir.filePath("good.score");
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+
+    const auto backups = score::DocumentBackups::restorableDocuments();
+    const auto good
+        = ossia::find_if(backups, [&](auto& b) { return b.filePath == path; });
+    REQUIRE(good != backups.end());
+
+    const QString badModel = dir.filePath("bad.model");
+    const QString badCommands = dir.filePath("bad.commands");
+    for(const auto& [name, content] :
+        {std::pair{badModel, good->doc}, std::pair{badCommands, editsWithAnUnknownValue()}})
+    {
+      QFile f{name};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(content);
+    }
+    {
+      QSettings s{score::OpenDocumentsFile::path(), QSettings::IniFormat};
+      auto docs = s.value("score/docs").toMap();
+      docs[badModel] = QStringList{"bad.score", badCommands, "bad.score"};
+      s.setValue("score/docs", docs);
+    }
+
+    const auto before = ctx.docManager.documents();
+    replayWarnings.clear();
+    previousHandler = qInstallMessageHandler(collectReplayWarning);
+    ctx.docManager.restoreDocuments(ctx);
+    // The edits are replayed once the restored documents are shown
+    QApplication::processEvents();
+    qInstallMessageHandler(previousHandler);
+
+    INFO(replayWarnings.toStdString());
+    CHECK(replayWarnings.contains(QStringLiteral("bad.score")));
+    CHECK(!replayWarnings.contains(path));
+
+    // Restored, without the edit
+    CHECK(ctx.docManager.documents().size() == before.size() + backups.size() + 1);
+    score::Document* restored{};
+    for(auto* d : ctx.docManager.documents())
+      if(d->metadata().fileName() == QStringLiteral("bad.score"))
+        restored = d;
+    REQUIRE(restored);
+    CHECK(restored->commandStack().size() == 0);
+
+    // and what it had is kept, while the good backup is removed
+    CHECK(QFile::exists(badModel));
+    CHECK(QFile::exists(badCommands));
+    CHECK_FALSE(QFile::exists(good->docPath));
+    CHECK_FALSE(QFile::exists(good->commandsPath));
   });
 }
 

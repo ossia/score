@@ -241,26 +241,50 @@ Document* DocumentBuilder::restoreDocument(
 
     doclist.push_back(doc);
 
-    QMetaObject::invokeMethod(doc, [doc, restore] {
+    QMetaObject::invokeMethod(doc, [doc, restore, view = m_parentView] {
       // We restore the pre-crash command stack.
       doc->m_loaded = false;
-      DataStream::Deserializer writer(restore.commands);
-      loadCommandStack(
-          doc->context().app.components, writer, doc->commandStack(),
-          [doc](score::Command* cmd) {
-        try
-        {
-          cmd->redo(doc->context());
-          return true;
-        }
-        catch(...)
-        {
-          qDebug() << "Error while replaying: " << cmd->key().toString().c_str()
-                   << cmd->description();
-          return false;
-        }
-      });
+      bool complete = false;
+      try
+      {
+        DataStream::Deserializer writer(restore.commands);
+        complete = loadCommandStack(
+            doc->context().app.components, writer, doc->commandStack(),
+            [doc](score::Command* cmd) {
+          try
+          {
+            cmd->redo(doc->context());
+            return true;
+          }
+          catch(...)
+          {
+            qDebug() << "Error while replaying: " << cmd->key().toString().c_str()
+                     << cmd->description();
+            return false;
+          }
+        });
+      }
+      catch(const std::exception& e)
+      {
+        qDebug() << "Error while reading the edits of" << restore.filePath << ":"
+                 << e.what();
+      }
       doc->m_loaded = true;
+
+      // The backup is removed only once all it had is in the document again.
+      if(complete)
+      {
+        QFile{restore.docPath}.remove();
+        QFile{restore.commandsPath}.remove();
+      }
+      else
+      {
+        score::warning(
+            view, QObject::tr("Error"),
+            QObject::tr("%1 was restored without some of its last edits, which could not "
+                        "be replayed. What it had is kept in %2 and %3.")
+                .arg(restore.filePath, restore.docPath, restore.commandsPath));
+      }
     }, Qt::QueuedConnection);
 
     return doc;

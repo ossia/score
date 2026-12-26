@@ -7,8 +7,10 @@
 #include <core/command/CommandStack.hpp>
 namespace score
 {
+//! Returns false if a command could not be made or replayed: the stack then
+//! stops before it.
 template <typename RedoFun>
-void loadCommandStack(
+bool loadCommandStack(
     const score::ApplicationComponents& components, DataStreamWriter& writer,
     score::CommandStack& stack, RedoFun redo_fun)
 {
@@ -24,6 +26,7 @@ void loadCommandStack(
   qDeleteAll(stack.redoable());
   stack.redoable().clear();
 
+  bool ok = true;
   stack.updateStack([&]() {
     stack.setSavedIndex(-1);
 
@@ -39,7 +42,6 @@ void loadCommandStack(
       }
     };
 
-    bool ok = true;
     for(const auto& elt : undoStack)
     {
       auto cmd = make(elt);
@@ -61,10 +63,14 @@ void loadCommandStack(
       {
         auto cmd = make(elt);
         if(!cmd)
+        {
+          ok = false;
           break;
+        }
         stack.redoable().push(cmd);
       }
     }
   });
+  return ok;
 }
 }
