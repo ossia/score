@@ -47,6 +47,8 @@ public:
 
   //! A new frame came back from the execution.
   void updated() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, updated)
+  //! There is nothing to show any more: it stopped, or its updates are off.
+  void cleared() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cleared)
   //! New positions of the playheads came back, whatever the setting.
   void playheadsUpdated() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, playheadsUpdated)
 };

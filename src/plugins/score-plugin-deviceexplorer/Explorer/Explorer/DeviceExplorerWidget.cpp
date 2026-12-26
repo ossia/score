@@ -1207,9 +1207,11 @@ void DeviceExplorerWidget::reconnect()
       auto& dev
           = m->deviceModel().list().device(select.get<Device::DeviceSettings>().name);
       auto con_handle = std::make_shared<QMetaObject::Connection>();
+      auto changed = std::make_shared<bool>(false);
       *con_handle = con(
           dev, &Device::DeviceInterface::deviceChanged, this,
-          [&dev, con_handle, select](auto oldd, auto newd) {
+          [&dev, con_handle, changed, select](auto oldd, auto newd) {
+        *changed = true;
         if(newd)
         {
           dev.recreate(select);
@@ -1217,7 +1219,9 @@ void DeviceExplorerWidget::reconnect()
           QObject::disconnect(*con_handle);
         }
           });
-      dev.reconnect();
+      // Some had nothing to do: the next change is not an answer to this.
+      if(dev.reconnect() && !*changed)
+        QObject::disconnect(*con_handle);
     }
   }
 }

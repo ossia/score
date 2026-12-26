@@ -367,6 +367,7 @@ void set_destination_impl(
   auto& g = plug.execGraph;
   if(!g)
     return;
+  plug.portsPending = true;
 
   if(address.address.device.isEmpty())
   {
@@ -585,46 +586,6 @@ void SetupContext::removeCable(const Process::Cable& c, Transaction& vec)
   disconnect_cable_impl(c, enqueue_in_vector(vec));
 }
 
-// What a process sends goes through its outlet's pan and upmix, which follow
-// the model. Its gain is registered with the outlet, below.
-template <typename Impl>
-void SetupContext::register_mixing_impl(
-    Process::AudioOutlet& proc_port, ossia::audio_outlet& out,
-    const std::shared_ptr<ossia::graph_node>& node, Impl&& impl)
-{
-  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  auto* o = &out;
-  const auto weights = proc_port.pan();
-  impl([node, o, pan = ossia::double_vector(weights.begin(), weights.end()),
-        mode = proc_port.upmixMode(), chans = proc_port.upmixChannels()]() mutable {
-    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-    // A swap: the previous weights are freed with this closure, off the audio
-    // thread.
-    o->swap_pan(pan);
-    o->upmix = ossia::audio_outlet::upmix_mode(mode);
-    o->upmix_channels = chans;
-  });
-
-  auto& ports = runtime_connections[node];
-  ports.disconnectMixing(proc_port.id());
-  auto& cons = ports.mixing[proc_port.id()];
-  auto& q = context.executionQueue;
-  cons[0] = connect(
-      &proc_port, &Process::AudioOutlet::panChanged, this,
-      [&q, node, o](const auto& w) {
-    q.enqueue([node, o, pan = ossia::double_vector(w.begin(), w.end())]() mutable {
-      o->swap_pan(pan);
-    });
-  });
-  auto upmix = [&q, node, o, port = &proc_port] {
-    q.enqueue([node, o, mode = port->upmixMode(), chans = port->upmixChannels()] {
-      o->upmix = ossia::audio_outlet::upmix_mode(mode);
-      o->upmix_channels = chans;
-    });
-  };
-  cons[1] = connect(&proc_port, &Process::AudioOutlet::upmixChanged, this, upmix);
-}
-
 template <typename Impl>
 void SetupContext::register_outlet_impl(
     Process::Outlet& proc_port, const ossia::outlet_ptr& ossia_port,
@@ -636,43 +597,62 @@ void SetupContext::register_outlet_impl(
   auto& cons = runtime_connections[node].outlets[proc_port.id()];
   bind_address(proc_port, ossia_port, node, cons, impl);
 
-  if(auto audio = qobject_cast<Process::AudioOutlet*>(&proc_port);
-     audio && ossia_port->which() == ossia::audio_port::which)
-    register_mixing_impl(
-        *audio, *static_cast<ossia::audio_outlet*>(ossia_port), node, impl);
-
   outlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
 
-  // The gain trim of every audio output, process or interval, scales what it
-  // sends. The commands hold the node weakly and check that it still owns the
-  // port when they run, as in set_destination_impl.
+  // What every audio output sends, process or interval, goes through its upmix,
+  // gain and pan, which follow the model. The commands hold the node weakly and
+  // check that it still owns the port when they run, as in set_destination_impl.
   if(auto audio = qobject_cast<Process::AudioOutlet*>(&proc_port);
      audio && ossia_port->which() == ossia::audio_port::which)
   {
+    auto command = [](ossia::audio_outlet* exec, const auto& node, auto f) {
+      return [exec, wn = std::weak_ptr{node}, f = std::move(f)]() mutable noexcept {
+        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+        if(auto n = wn.lock(); n && hasPort(*n, exec))
+          f(*exec);
+      };
+    };
+    // Swapped: the previous weights are freed with the closure, off the audio
+    // thread.
+    auto setPan = [](const Process::pan_weight& w) {
+      return [pan = ossia::double_vector(w.begin(), w.end())](
+                 ossia::audio_outlet& o) mutable { o.swap_pan(pan); };
+    };
+    auto setUpmix = [](const Process::AudioOutlet& p) {
+      return [mode = p.upmixMode(), chans = p.upmixChannels()](ossia::audio_outlet& o) {
+        o.upmix = ossia::audio_outlet::upmix_mode(mode);
+        o.upmix_channels = chans;
+      };
+    };
+    auto setGain
+        = [](double g) { return [g](ossia::audio_outlet& o) { o.gain = g; }; };
+
     auto exec = static_cast<ossia::audio_outlet*>(ossia_port);
-    impl([exec, wn = std::weak_ptr{node}, g = audio->gain()]() noexcept {
-      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      if(auto n = wn.lock(); n && hasPort(*n, exec))
-        exec->gain = g;
-    });
-    cons.push_back(connect(
-        audio, &Process::AudioOutlet::gainChanged, this, [this, audio](double g) {
+    impl(command(exec, node, setPan(audio->pan())));
+    impl(command(exec, node, setUpmix(*audio)));
+    impl(command(exec, node, setGain(audio->gain())));
+
+    // The ossia port is looked up when a change comes, as in rebind()
+    auto send = [this, audio, command](auto f) {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
       if(context.retired)
         return;
-      // The ossia port is looked up when this runs, as in rebind()
       auto it = outlets.find(audio);
       if(it == outlets.end() || !it->second.second
          || it->second.second->which() != ossia::audio_port::which)
         return;
       auto exec = static_cast<ossia::audio_outlet*>(it->second.second);
-      context.executionQueue.enqueue(
-          [exec, wn = std::weak_ptr{it->second.first}, g]() noexcept {
-        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        if(auto n = wn.lock(); n && hasPort(*n, exec))
-          exec->gain = g;
-      });
-    }));
+      context.executionQueue.enqueue(command(exec, it->second.first, std::move(f)));
+    };
+    auto sendUpmix = [send, setUpmix, audio] { send(setUpmix(*audio)); };
+    cons.push_back(connect(
+        audio, &Process::AudioOutlet::gainChanged, this,
+        [send, setGain](double g) { send(setGain(g)); }));
+    cons.push_back(connect(
+        audio, &Process::AudioOutlet::panChanged, this,
+        [send, setPan](const Process::pan_weight& w) { send(setPan(w)); }));
+    cons.push_back(
+        connect(audio, &Process::AudioOutlet::upmixChanged, this, sendUpmix));
   }
 
   proc_port.mapExecution(
@@ -708,6 +688,7 @@ void SetupContext::unregister_inlet(
     auto ossia_port_it = inlets.find(const_cast<Process::Inlet*>(&proc_port));
     if(ossia_port_it != inlets.end())
     {
+      context.portsPending = true;
       std::weak_ptr<ossia::execution_state> ws = context.execState;
       context.executionQueue.enqueue([ws, ossia_port = ossia_port_it->second.second] {
         OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
@@ -738,7 +719,6 @@ void SetupContext::unregister_outlet(
         QObject::disconnect(con);
       runtime_connection.erase(it);
     }
-    runtime_connections[node].disconnectMixing(proc_port.id());
   }
 
   proc_port.forChildInlets(
@@ -766,6 +746,7 @@ void SetupContext::unregister_inlet(
     auto ossia_port_it = inlets.find(const_cast<Process::Inlet*>(&proc_port));
     if(ossia_port_it != inlets.end())
     {
+      context.portsPending = true;
       std::weak_ptr<ossia::execution_state> ws = context.execState;
       commands.push_back([ws, ossia_port = ossia_port_it->second.second] {
         OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
@@ -797,7 +778,6 @@ void SetupContext::unregister_outlet(
         QObject::disconnect(con);
       runtime_connection.erase(it);
     }
-    runtime_connections[node].disconnectMixing(proc_port.id());
   }
 
   proc_port.forChildInlets(
@@ -859,6 +839,7 @@ void SetupContext::unregister_node(
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   if(node)
   {
+    context.portsPending = true;
     std::weak_ptr<ossia::graph_interface> wg = context.execGraph;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
     context.executionQueue.enqueue([wg, ws, node = node] mutable {
@@ -891,6 +872,7 @@ void SetupContext::unregister_node(
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   if(node)
   {
+    context.portsPending = true;
     std::weak_ptr<ossia::graph_interface> wg = context.execGraph;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
     vec.push_back([wg, ws, node] {
@@ -922,6 +904,7 @@ void SetupContext::unregister_node_soft(
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   if(node)
   {
+    context.portsPending = true;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
     vec.push_back([ws, node] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);

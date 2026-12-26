@@ -1580,7 +1580,7 @@ void LV2EffectComponent::lazy_init()
       {
         auto port = uint32_t(node->data.control_out_ports[k]);
         if(auto it = proc->control_out_map.find(port); it != proc->control_out_map.end())
-          it->second->setValue(values[k]);
+          it->second->setExecutionValue(values[k]);
       }
     });
   }
