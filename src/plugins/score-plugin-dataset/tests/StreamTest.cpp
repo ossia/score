@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <Dataset/NumberText.hpp>
 #include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/Editor.hpp>
 #include <Dataset/GpuOutputs.hpp>
@@ -121,8 +122,10 @@ void writeCsv(const QString& path, int64_t rows)
   for(int64_t r = 0; r < rows; r++)
   {
     auto put = [&](auto v) {
-      auto [p, ec] = std::to_chars(tmp, tmp + sizeof(tmp), v);
-      buf.append(tmp, p);
+      if constexpr(std::is_floating_point_v<decltype(v)>)
+        buf.append(tmp, detail::shortestText(tmp, v));
+      else
+        buf.append(tmp, std::to_chars(tmp, tmp + sizeof(tmp), v).ptr);
     };
     put(r);
     buf += ',';

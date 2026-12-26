@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QMimeData>
 
+#include <Dataset/NumberText.hpp>
 #include <Dataset/Reader.hpp>
 
 #include <ctre.hpp>
@@ -475,8 +476,7 @@ QString cellEditText(const Table& t, int column, int component, int64_t row)
         if(!ossia::safe_isfinite(f))
           return ossia::safe_isinf(f) ? QString(f > 0.f ? "inf" : "-inf") : QString{};
         char buf[32];
-        const auto res = std::to_chars(buf, buf + sizeof(buf), f);
-        return QString::fromLatin1(buf, res.ptr - buf);
+        return QString::fromLatin1(buf, detail::shortestText(buf, f) - buf);
       }
       return QString::fromStdString(detail::cellText(t, column, row));
     case Storage::Ragged:

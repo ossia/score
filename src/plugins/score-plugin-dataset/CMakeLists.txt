@@ -14,6 +14,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Rows.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/NumberText.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Reader.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/MappedFile.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/CSVReader.hpp"
