@@ -6,6 +6,7 @@
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/common/path.hpp>
 
@@ -116,13 +117,20 @@ public:
     return controls.back();
   }
 
+  //! Runs in the audio thread: a control added while playing is in the node once
+  //! the commands before this one have run, and its place in memory can change
   struct control_updater
   {
-    std::pair<ossia::value*, bool>& control;
+    std::weak_ptr<control_surface_node> weak_node;
+    int index{};
     ossia::value v;
 
     void operator()() noexcept
     {
+      auto node = weak_node.lock();
+      if(!node || !ossia::valid_index(index, node->controls))
+        return;
+      auto& control = node->controls[index];
       *control.first = std::move(v);
       control.second = true;
     }
@@ -158,11 +166,8 @@ struct con_unvalidated
   std::weak_ptr<ossia::control_surface_node> weak_node;
   void operator()(const ossia::value& val)
   {
-    if(auto node = weak_node.lock())
-    {
-      ctx.executionQueue.enqueue(
-          ossia::control_surface_node::control_updater{node->controls[i], val});
-    }
+    ctx.executionQueue.enqueue(
+        ossia::control_surface_node::control_updater{weak_node, i, val});
   }
 };
 
