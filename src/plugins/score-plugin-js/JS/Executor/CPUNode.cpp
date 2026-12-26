@@ -4,6 +4,7 @@
 
 #include <JS/ConsolePanel.hpp>
 #include <JS/ThreadLocalQmlEngine.hpp>
+#include <JS/Executor/ExecTree.hpp>
 #include <JS/Executor/ExecutionHelpers.hpp>
 #include <JS/Qml/ExecutionEditor.hpp>
 #include <JS/Qml/Utils.hpp>
@@ -18,6 +19,8 @@
 #include <ossia-qt/qml_engine_functions.hpp>
 
 #include <QCoreApplication>
+
+#include <cstring>
 #include <QDir>
 #include <QEventLoop>
 #include <QQmlContext>
@@ -50,6 +53,19 @@ void js_node::clear() noexcept
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
   m_tickCall.reset();
+
+  // The tree holds the nodes of every script: its last reference must go on
+  // the GUI thread, never with the context here.
+  auto release = [this](std::shared_ptr<const ExecTree> t) {
+    if(!t)
+      return;
+    if(auto q = m_gc.lock())
+      q->enqueue(Execution::gc(std::move(t)));
+  };
+  if(m_tree)
+    release(m_tree->update(nullptr));
+  release(std::exchange(m_pendingTree, nullptr));
+  m_tree = nullptr;
 
   // The script and its ports are children of the context.
   m_object = nullptr;
@@ -115,6 +131,13 @@ void js_node::setupComponent()
     if(!m_uiContext)
       return;
     auto vv = v.toVariant();
+    if(holdsExecObject(vv))
+    {
+      m_engine->throwError(QStringLiteral(
+          "uiSend: objects from Self only work in the execution script; send their "
+          "name or their values instead"));
+      return;
+    }
     QMetaObject::invokeMethod(qApp, [ctx=m_uiContext, func = m_messageToUi, vv = std::move(vv)] {
       if(!ctx)
         return;
@@ -189,6 +212,29 @@ static const QString& currentNamespacesKey()
   return key;
 }
 
+std::shared_ptr<const ExecTree> js_node::setTree(std::shared_ptr<const ExecTree> t)
+{
+  OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
+  if(m_tree)
+    return m_tree->update(std::move(t));
+  std::swap(m_pendingTree, t);
+  return t;
+}
+
+void js_node::holdDate(const char* callback, ossia::time_value date)
+{
+  // Of the jumps of one kind, the script only needs the last one.
+  for(auto& held : m_heldDates)
+  {
+    if(std::strcmp(held.callback, callback) == 0)
+    {
+      held.date = date;
+      return;
+    }
+  }
+  m_heldDates.push_back({callback, date});
+}
+
 void js_node::callDate(const char* callback, ossia::time_value date)
 {
   if(!m_object)
@@ -235,6 +281,11 @@ void js_node::setScript(const QString& rootPath, const QString& val)
     auto names = m_engine->newQObject(new ScriptableNames{&m_names, m_context});
     m_namespaces = ScriptableNames::makeNamespaces(*m_engine, device, names);
     m_context->setContextProperty("Score", QVariant::fromValue(m_namespaces));
+
+    m_tree = new ExecTreeView{*m_engine, m_selfKey, m_edition, m_context};
+    m_context->setContextProperty("Self", m_tree->self());
+    if(m_pendingTree)
+      m_pendingTree = m_tree->update(std::move(m_pendingTree));
   }
   // The engine is shared by the processes of this thread
   m_engine->globalObject().setProperty(currentNamespacesKey(), m_namespaces);
@@ -266,6 +317,8 @@ void js_node::run(
   if(!m_engine || !m_object)
     return;
   lastDate = tk.date;
+  if(waitsForTree())
+    return;
 
   // A Script without tick still gets its inputs (onImpulse, onValueChanged)
   // and its start / stop callbacks.
@@ -299,6 +352,14 @@ void js_node::run(
       startBefore = 0;
     if(triggerStop && stopAfter >= n)
       stopAfter = -1;
+  }
+  if(m_tree)
+    m_tree->beginTick();
+  if(!m_heldDates.empty())
+  {
+    for(const auto& held : m_heldDates)
+      callDate(held.callback, held.date);
+    m_heldDates.clear();
   }
   // The empty token a process stopped with is only there for its stop.
   const bool onlyStop = triggerStop && stopAfter < token_index && tk.date == tk.prev_date;

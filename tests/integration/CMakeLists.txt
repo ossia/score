@@ -429,6 +429,14 @@ if(TARGET score_plugin_gfx)
   target_link_libraries(test_integration_js_process_host PRIVATE score_plugin_gfx)
 endif()
 
+# How long a video process says its file plays, read off the GUI thread.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_integration_video_content_duration
+    SOURCES VideoContentDurationTest.cpp
+    GUI
+    PLUGINS score_plugin_gfx score_plugin_media score_plugin_scenario score_lib_process)
+endif()
+
 # Editing what a process hosts: removal with and without relinking, copy and
 # paste of a host and of its children, script edits and presets, and the
 # cables of the children through each.
@@ -2890,6 +2898,17 @@ if(TARGET score AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_js_launch_api PROPERTIES
     TIMEOUT 900 RUN_SERIAL TRUE)
   score_test_app_libpath(test_integration_js_launch_api)
+
+  # Self, the document an execution script reads and drives: the tree, its
+  # values and events, launches and triggers from it, the tree following
+  # edits while playing, the length of sound and video files.
+  score_add_test(test_integration_js_self_api
+    SOURCES JsSelfApiTest.cpp)
+  target_compile_definitions(test_integration_js_self_api PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_js_self_api PROPERTIES
+    TIMEOUT 900 RUN_SERIAL TRUE)
+  score_test_app_libpath(test_integration_js_self_api)
 endif()
 
 # A state played by the execution leaves out the addresses a tween automation

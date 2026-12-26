@@ -1,5 +1,6 @@
 #include <JS/ApplicationPlugin.hpp>
 #include <JS/JSProcessModel.hpp>
+#include <JS/Executor/ExecTree.hpp>
 #include <JS/Qml/EditContext.hpp>
 #include <JS/Qml/DeviceContext.hpp>
 #include <JS/Qml/ExecutionEditor.hpp>
@@ -86,6 +87,15 @@ void ExecutionEditor::forward(QString name, QVariantList args)
     qWarning().noquote()
         << "Editor.withMacro: not available in a Script, whose functions cannot run on "
            "the GUI thread. Use startMacro and endMacro, or edit from the ScriptUI.";
+    return;
+  }
+  if(holdsExecObject(QVariant{args}))
+  {
+    if(auto engine = qjsEngine(this))
+      engine->throwError(
+          "Editor." + name
+          + ": objects from Self only work in the execution script; pass the "
+            "editor's object for it (Editor.find, a handle) instead");
     return;
   }
   if(!std::exchange(m_warned, true))
