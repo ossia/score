@@ -6,13 +6,16 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExecutionSetup.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Execution/ProcessHostExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -393,6 +396,240 @@ TEST_CASE(
           QApplication::processEvents();
         }
       });
+    }
+  }
+}
+
+namespace
+{
+const QString nodal_uuid = QStringLiteral("f5678806-c431-45c5-ae3a-fae5183380fb");
+const QString js_uuid = QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0");
+// Passes its notes on, and does nothing of its own when it stops: what it
+// leaves sounding is only stopped by the graph.
+const QString scale_uuid = QStringLiteral("06b33b83-bb67-4f7a-9980-f5d66e4266c5");
+
+enum class HostAction
+{
+  RemoveChild,
+  HostEnds,
+  Transport,
+  Offset,
+  Mute,
+  ChildStopped
+};
+
+const char* name(HostAction a)
+{
+  switch(a)
+  {
+    case HostAction::RemoveChild: return "the process is deleted";
+    case HostAction::HostEnds: return "the interval of its host ends";
+    case HostAction::Transport: return "the score is moved elsewhere (transport)";
+    case HostAction::Offset: return "the score is moved elsewhere (offset)";
+    case HostAction::Mute: return "the interval of its host is muted";
+    case HostAction::ChildStopped: return "its host stops it alone";
+  }
+  return "";
+}
+
+Execution::ProcessComponent* exec_component(Process::ProcessModel& p)
+{
+  for(auto* cmp : p.components())
+    if(auto c = dynamic_cast<Execution::ProcessComponent*>(cmp))
+      return c;
+  return nullptr;
+}
+}
+
+TEST_CASE(
+    "A MIDI process hosted by another process leaves nothing sounding when it goes away",
+    "[midi][exec][release][host][app]")
+{
+  for(const QString& host_uuid : {nodal_uuid, js_uuid})
+  {
+    for(const HostAction action :
+        {HostAction::RemoveChild, HostAction::HostEnds, HostAction::Transport,
+         HostAction::Offset, HostAction::Mute, HostAction::ChildStopped})
+    {
+      DYNAMIC_SECTION(
+          "in a " << (host_uuid == nodal_uuid ? "Nodal" : "Javascript") << " process, when "
+                  << name(action))
+      {
+        // Outlives the execution, which sends to it until its last command.
+        auto proto_ptr = std::make_unique<fake_midi_protocol>();
+        auto& proto = *proto_ptr;
+        ossia::net::generic_device dev{std::move(proto_ptr), "midi"};
+
+        score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+          auto* doc = score::test::new_document(ctx);
+          REQUIRE(doc);
+          auto& scenario = score::test::base_scenario(*doc);
+
+          // An interval of two seconds from the start of the score, with a
+          // process that hosts two others: one cabled to a process that plays
+          // for the whole score, the other one sending to a MIDI device.
+          Scenario::IntervalModel* box{};
+          Process::ProcessModel* host{};
+          {
+            Scenario::Command::Macro m{
+                new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+            auto& from = m.createState(scenario, scenario.startEvent().id(), 0.6);
+            box = &m.createIntervalAfter(
+                scenario, from.id(), Scenario::Point{TimeVal::fromMsecs(2000), 0.6});
+            host = m.createProcessInNewSlot(
+                *box, UuidKey<Process::ProcessModel>::fromString(host_uuid), QString{});
+            m.commit();
+          }
+          REQUIRE(host);
+          auto hosted = Process::asHost(host);
+          REQUIRE(hosted);
+          CommandDispatcher<> disp{doc->context().commandStack};
+          const auto key = UuidKey<Process::ProcessModel>::fromString(scale_uuid);
+          auto add_child = [&]() -> Process::ProcessModel* {
+            auto add = new Scenario::Command::AddChildProcess{*host, key, {}, QPointF{}};
+            disp.submit(add);
+            return &hosted->childProcesses().at(add->processId());
+          };
+          auto* to_cable = add_child();
+          auto* to_device = add_child();
+          auto* sink = score::test::add_process(*doc, chord_uuid, {});
+          REQUIRE(sink);
+
+          auto* cable_out = first_port<Process::MidiOutlet>(to_cable->outlets());
+          auto* cable_in = first_port<Process::MidiInlet>(sink->inlets());
+          REQUIRE(cable_out);
+          REQUIRE(cable_in);
+          auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+          disp.submit<Dataflow::CreateCable>(
+              model, Id<Process::Cable>{1}, Process::CableType::ImmediateGlutton,
+              *cable_out, *cable_in);
+
+          auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+          plug.reload(true, score::test::base_interval(*doc));
+          score::test::run_exec(plug);
+          REQUIRE(plug.baseScenario());
+          auto& base = *plug.baseScenario();
+
+          auto* host_comp = exec_component(*host);
+          REQUIRE(host_comp);
+          auto* cable_comp = exec_component(*to_cable);
+          auto* device_comp = exec_component(*to_device);
+          REQUIRE(cable_comp);
+          REQUIRE(device_comp);
+          // Kept alive: they are looked at after their processes are gone.
+          const auto cable_node = cable_comp->node;
+          const auto device_node = device_comp->node;
+          const auto cable_proc = cable_comp->OSSIAProcessPtr();
+          const auto device_proc = device_comp->OSSIAProcessPtr();
+          const auto sink_node
+              = base.baseInterval().processes().find(sink->id())->second->node;
+          ossia::child_processes* children{};
+          if(auto p = dynamic_cast<ossia::node_graph_process*>(&host_comp->OSSIAProcess()))
+            children = &p->children;
+          else if(
+              auto p = dynamic_cast<ossia::hosting_node_process*>(&host_comp->OSSIAProcess()))
+            children = &p->children;
+          REQUIRE(children);
+
+          auto& ectx = plug.context();
+          auto& st = *ectx.execState;
+          auto& itv = *base.baseInterval().OSSIAInterval();
+
+          ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+          st.register_device(&dev);
+          st.apply_device_changes();
+          auto& device_out = midi_out(*device_node);
+          device_out.address = &dev.get_root_node();
+          st.register_port(device_out);
+
+          // A host stops one of its children alone when it starts them itself.
+          const bool by_host = action == HostAction::ChildStopped;
+          children->set_auto_start(!by_host);
+          if(by_host)
+          {
+            REQUIRE(children->start_child(*cable_proc));
+            REQUIRE(children->start_child(*device_proc));
+          }
+
+          const ossia::time_value end{int64_t(1e5 * ossia::flicks_per_second<double>)};
+          itv.set_min_duration(end);
+          itv.set_nominal_duration(end);
+          itv.set_max_duration(end);
+          itv.start_and_tick();
+          ossia::buffer_tick tick{st, *ectx.execGraph, base.baseScenario(), {}};
+
+          const int buffer = st.bufferSize;
+          int64_t frames = 0;
+          auto run = [&](double seconds) {
+            const int64_t n = int64_t(seconds * st.sampleRate);
+            for(int64_t i = 0; i < n; i += buffer)
+            {
+              tick(buffer, double(frames) / st.sampleRate);
+              frames += buffer;
+            }
+          };
+          auto sink_sounding = [&] { return midi_out(*sink_node).held.count(); };
+
+          // Half a second in, a key goes down on both processes.
+          run(0.5);
+          const auto on
+              = libremidi::ump_from_midi1(libremidi::channel_events::note_on(1, 60, 100));
+          midi_in(*cable_node).messages.push_back(on);
+          midi_in(*device_node).messages.push_back(on);
+          run(0.25);
+          REQUIRE(sink_sounding() > 0);
+          REQUIRE(proto.sounding() > 0);
+
+          auto as_ui = [&](auto f) {
+            ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+            f();
+            QApplication::processEvents();
+            score::test::run_exec(plug);
+            ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+          };
+
+          switch(action)
+          {
+            case HostAction::RemoveChild:
+              as_ui([&] {
+                disp.submit(new Scenario::Command::RemoveChildProcess{*host, *to_cable});
+                disp.submit(new Scenario::Command::RemoveChildProcess{*host, *to_device});
+              });
+              run(0.1);
+              break;
+            case HostAction::HostEnds:
+              run(1.5);
+              break;
+            case HostAction::Transport:
+              itv.transport(
+                  ossia::time_value{int64_t(1.5 * ossia::flicks_per_second<double>)});
+              run(0.1);
+              break;
+            case HostAction::Offset:
+              itv.offset(
+                  ossia::time_value{int64_t(1.5 * ossia::flicks_per_second<double>)});
+              st.commit();
+              run(0.1);
+              break;
+            case HostAction::Mute:
+              as_ui([&] { box->setMuted(true); });
+              run(0.1);
+              break;
+            case HostAction::ChildStopped:
+              REQUIRE(children->stop_child(*cable_proc));
+              REQUIRE(children->stop_child(*device_proc));
+              run(0.1);
+              break;
+          }
+          ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+
+          CHECK(sink_sounding() == 0);
+          CHECK(proto.sounding() == 0);
+
+          plug.clear();
+          QApplication::processEvents();
+        });
+      }
     }
   }
 }

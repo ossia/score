@@ -300,6 +300,34 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A preset dropped on a Nodal process in its slot adds a node",
+    "[drop][layer][preset][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const UuidKey<Process::ProcessModel> nodal{"f5678806-c431-45c5-ae3a-fae5183380fb"};
+    QByteArray preset;
+    {
+      rig source{ctx, Metadata<ConcreteKey_k, Automation::ProcessModel>::get()};
+      preset = source.proc->savePreset().toJson();
+    }
+
+    rig r{ctx, nodal};
+    const auto nodes = [&] {
+      return r.proc->findChildren<Process::ProcessModel*>(Qt::FindDirectChildrenOnly);
+    };
+    REQUIRE(nodes().empty());
+    QMimeData mime;
+    mime.setData(score::mime::processpreset(), preset);
+    CHECK(r.entered(mime));
+    r.drop(mime);
+    REQUIRE(nodes().size() == 1);
+    CHECK(
+        nodes().front()->concreteKey()
+        == Metadata<ConcreteKey_k, Automation::ProcessModel>::get());
+  });
+}
+
+TEST_CASE(
     "Another process dragged on a layer view with drops of its own is left to what is under it",
     "[drop][layer][process][gui]")
 {

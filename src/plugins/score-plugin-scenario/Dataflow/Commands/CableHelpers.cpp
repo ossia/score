@@ -38,16 +38,9 @@ getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx)
   for(auto obj : objs)
   {
     if(auto p = qobject_cast<Process::Port*>(obj))
-    {
       ports.insert(p);
-    }
-    else
-    {
-      for(auto p : obj->findChildren<Process::Port*>())
-      {
-        ports.insert(p);
-      }
-    }
+    for(auto p : obj->findChildren<Process::Port*>())
+      ports.insert(p);
   }
 
   cables.reserve(0.05 * ports.size()); // totally empiric
@@ -71,16 +64,9 @@ SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx)
   for(auto obj : objs)
   {
     if(auto p = qobject_cast<Process::Port*>(obj))
-    {
       ports.insert(p);
-    }
-    else
-    {
-      for(auto p : obj->findChildren<Process::Port*>())
-      {
-        ports.insert(p);
-      }
-    }
+    for(auto p : obj->findChildren<Process::Port*>())
+      ports.insert(p);
   }
 
   cables.reserve(0.05 * ports.size()); // totally empiric
@@ -99,6 +85,23 @@ SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx)
   }
 
   return cables;
+}
+
+SerializedCables
+saveOwnCables(const Process::ProcessModel& process, const score::DocumentContext& ctx)
+{
+  QObjectList ports;
+  for(auto port : process.findChildren<Process::Port*>())
+  {
+    // A port of a port (the gain of an audio outlet) is the process's own; a
+    // port of a process inside this one is not.
+    const QObject* owner = port->parent();
+    while(owner && !qobject_cast<const Process::ProcessModel*>(owner))
+      owner = owner->parent();
+    if(owner == &process)
+      ports.push_back(port);
+  }
+  return saveCables(ports, ctx);
 }
 
 SerializedCables serializedCablesFromCableJson(
@@ -327,6 +330,12 @@ SerializedCables retargetCablesToPorts(
   auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
   const ObjectPath processPath = score::IDocument::path(process).unsafePath();
 
+  auto inlets = process.inlets();
+  const auto& outlets = process.outlets();
+  // The gain and the pan of an audio outlet
+  for(const auto* outlet : outlets)
+    for(auto inlet : outlet->findChildren<Process::Inlet*>())
+      inlets.push_back(inlet);
   const auto holder = [](const auto& ports, int32_t id) -> Process::Port* {
     for(auto* p : ports)
       if(portListsCable(*p, id))
@@ -338,15 +347,25 @@ SerializedCables retargetCablesToPorts(
   ret.reserve(cables.size());
   for(const auto& [id, data] : cables)
   {
-    Process::Port* src = holder(process.outlets(), id.val());
-    Process::Port* snk = holder(process.inlets(), id.val());
+    Process::Port* src = holder(outlets, id.val());
+    Process::Port* snk = holder(inlets, id.val());
     if(!src && !snk)
       continue;
 
     // An end that was on this process and that no port of it holds any more
     // has nothing left to connect to.
-    const bool srcHere = startsWith(data.source.unsafePath(), processPath);
-    const bool snkHere = startsWith(data.sink.unsafePath(), processPath);
+    // A port of a process hosted by this one is under its path too, but was
+    // not rebuilt: it resolves, to a port of that other process.
+    const auto here = [&](const Path<Process::Port>& port) {
+      if(!startsWith(port.unsafePath(), processPath))
+        return false;
+      const QObject* owner = port.try_find(ctx);
+      while(owner && !qobject_cast<const Process::ProcessModel*>(owner))
+        owner = owner->parent();
+      return !owner || owner == &process;
+    };
+    const bool srcHere = here(data.source);
+    const bool snkHere = here(data.sink);
     if((srcHere && !src) || (snkHere && !snk))
     {
       const auto path = Path<Scenario::ScenarioDocumentModel>{doc}.extend(id);

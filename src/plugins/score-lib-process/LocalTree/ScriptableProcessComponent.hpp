@@ -287,7 +287,7 @@ class SCORE_LIB_PROCESS_EXPORT ScriptableProcessGroup final
 public:
   ScriptableProcessGroup(
       ScriptableRoots roots, Process::ProcessModel& proc,
-      score::EntityMap<Process::ProcessModel>& children,
+      score::EntityMap<Process::ProcessModel, true>& children,
       const score::DocumentContext& ctx, QObject* parent);
   ~ScriptableProcessGroup();
 

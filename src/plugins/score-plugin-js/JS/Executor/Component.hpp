@@ -7,6 +7,8 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 
+#include <Scenario/Execution/ProcessHostExecution.hpp>
+
 #include <ossia/dataflow/node_process.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/editor/scenario/time_value.hpp>
@@ -19,22 +21,40 @@ class ProcessModel;
 namespace Executor
 {
 class Component final
-    : public ::Execution::ProcessComponent_T<JS::ProcessModel, ossia::node_process>
+    : public ::Execution::ProcessComponent_T<
+          JS::ProcessModel, ossia::hosting_node_process>
 {
   COMPONENT_METADATA("c2737929-231e-4d57-9088-a2a3a8d3c24e")
 public:
   Component(JS::ProcessModel& element, const Execution::Context& ctx, QObject* parent);
   ~Component() override;
+  void lazy_init() override;
+  void stop() override;
   void cleanup() override;
+  void setPropagationTarget(const std::shared_ptr<ossia::graph_node>& target) override;
+
+  Execution::HostedProcesses& hostedProcesses() noexcept { return *m_children; }
 
 private:
   void on_scriptChange();
+  //! Whether what this process hosts starts with it: what its script says.
+  bool startsChildren() const noexcept;
+  //! A node for a script that executes (CPU) or renders (GPU), with what
+  //! follows the document on its behalf.
+  std::shared_ptr<ossia::graph_node> makeNode(bool gpu);
+  std::vector<QMetaObject::Connection> m_nodeConnections;
   std::tuple<ossia::inlets, ossia::outlets, std::vector<Execution::ExecutionCommand>>
   on_cpuScriptChange(const QString& script, Execution::Transaction& trans);
   std::tuple<ossia::inlets, ossia::outlets, std::vector<Execution::ExecutionCommand>>
   on_gpuScriptChange(const QString& script, Execution::Transaction& trans);
   Process::Inlets m_oldInlets;
   Process::Outlets m_oldOutlets;
+
+  //! Where the audio propagated by the hosted processes goes; forwarded to the
+  //! node this process plays into.
+  std::shared_ptr<ossia::graph_node> m_childBus;
+  std::unique_ptr<Execution::HostedProcesses> m_children;
+
 };
 
 using ComponentFactory = ::Execution::ProcessComponentFactory_T<Component>;

@@ -98,6 +98,13 @@ public:
       const IntervalModel& interval, const Process::Preset& preset,
       QPointF pos = QPointF{});
 
+  //! A child of a process host (Nodal, Javascript).
+  Process::ProcessModel* createChildProcess(
+      const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
+      const QString& data, QPointF pos);
+  Process::ProcessModel* loadChildProcessFromPreset(
+      const Process::ProcessModel& host, const Process::Preset& preset, QPointF pos);
+
   void createViewForNewProcess(
       const IntervalModel& interval, const Process::ProcessModel& proc);
 

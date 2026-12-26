@@ -1,0 +1,100 @@
+#pragma once
+#include <Process/LayerPresenter.hpp>
+#include <Process/LayerView.hpp>
+#include <Process/ZoomHelper.hpp>
+
+#include <QPointF>
+#include <QRectF>
+
+#include <nano_observer.hpp>
+#include <score_plugin_scenario_export.h>
+
+#include <verdigris>
+
+class QGraphicsRectItem;
+namespace Dataflow
+{
+class HostedNodes;
+
+/**
+ * @brief The layer of a process hosting others (Process::ProcessHost): its
+ * children as nodes.
+ *
+ * Nodal's layer. Ctrl-dragging the background selects an area; processes
+ * dropped there become children; a double click on it asks for one to add.
+ * Where the view is pannable, dragging the background pans the nodes.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT HostView final : public Process::LayerView
+{
+  W_OBJECT(HostView)
+public:
+  explicit HostView(QGraphicsItem* parent);
+  ~HostView() override;
+
+  //! What holds the nodes; moved by panning.
+  QGraphicsItem* content() const noexcept { return m_content; }
+  //! In a slot the nodes stay where they are saved; a full view pans them.
+  void setPannable(bool b) noexcept { m_pannable = b; }
+  bool pannable() const noexcept { return m_pannable; }
+
+  void areaSelectRequested(QRectF area, bool cumulation)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, areaSelectRequested, area, cumulation)
+  //! A double click on the background, in the coordinates of the nodes.
+  void doubleClicked(QPointF pos)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, doubleClicked, pos)
+
+private:
+  void paint_impl(QPainter*) const override;
+
+  void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
+  void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
+  void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
+  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
+
+  void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
+  void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
+  void dragMoveEvent(QGraphicsSceneDragDropEvent* event) override;
+  void dropEvent(QGraphicsSceneDragDropEvent* event) override;
+
+  void updateSelectionRectStyle();
+
+  QGraphicsItem* m_content{};
+  QGraphicsRectItem* m_selectionRect{};
+  QPointF m_rubberBandOrigin{};
+  QRectF m_rubberBandRect{};
+  bool m_rubberBanding{false};
+  bool m_panning{false};
+  bool m_pannable{false};
+  QPointF m_panOrigin{};
+};
+
+class SCORE_PLUGIN_SCENARIO_EXPORT HostPresenter final
+    : public Process::LayerPresenter
+    , public Nano::Observer
+{
+public:
+  HostPresenter(
+      const Process::ProcessModel& host, HostView* view, const Process::Context& ctx,
+      QObject* parent);
+  ~HostPresenter() override;
+
+  void setWidth(qreal width, qreal defaultWidth) override;
+  void setHeight(qreal height) override;
+
+  void putToFront() override;
+  void putBehind() override;
+
+  void on_zoomRatioChanged(ZoomRatio) override;
+  void parentGeometryChanged() override;
+
+  void on_drop(const QPointF& pos, const QMimeData& mime);
+  //! Asks which process to add, and adds it as a child at `pos`
+  void openProcessPicker(QPointF pos);
+  void on_areaSelect(QRectF rect, bool cumulation);
+
+private:
+  HostedNodes* m_nodes{};
+  const Process::ProcessModel& m_host;
+  HostView* m_view{};
+};
+}

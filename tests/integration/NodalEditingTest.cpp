@@ -927,7 +927,7 @@ TEST_CASE(
 }
 
 #include <Nodal/Process.hpp>
-#include <Nodal/View.hpp>
+#include <Dataflow/HostLayer.hpp>
 
 TEST_CASE(
     "Double-clicking a Nodal process's background asks for a process to add there",
@@ -953,9 +953,9 @@ TEST_CASE(
     pr->setDisplayedInterval(&itv);
     run_events_for(200);
 
-    Nodal::View* view{};
+    Dataflow::HostView* view{};
     for(auto* item : documentScene(*doc).items())
-      if(auto* v = dynamic_cast<Nodal::View*>(item))
+      if(auto* v = dynamic_cast<Dataflow::HostView*>(item))
         view = v;
     REQUIRE(view);
 
@@ -967,9 +967,106 @@ TEST_CASE(
     run_events_for(50);
     REQUIRE(nodal.nodes.size() == 1);
     CHECK(QLineF{nodal.nodes.begin()->position(), at}.length() < 1.);
+    const auto& sel = doc->context().selectionStack.currentSelection();
+    REQUIRE(sel.size() == 1);
+    CHECK(sel.at(0) == &*nodal.nodes.begin());
 
     doc->commandStack().undo();
     CHECK(nodal.nodes.size() == 0);
+  });
+}
+
+TEST_CASE(
+    "What is dropped on a node of a Nodal process takes its place and its cables",
+    "[integration][nodal][gui][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& itv = newInterval(*doc);
+    const auto merger
+        = UuidKey<Process::ProcessModel>{"fa02fc21-80ab-41e7-a3c9-5d2fa34ecda7"};
+    Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, dc};
+    auto* proc = m.createProcessInNewSlot(
+        itv, UuidKey<Process::ProcessModel>{"f5678806-c431-45c5-ae3a-fae5183380fb"}, {}, QPointF{});
+    REQUIRE(proc);
+    auto* a = m.createChildProcess(*proc, merger, {}, QPointF{20., 20.});
+    auto* b = m.createChildProcess(*proc, merger, {}, QPointF{20., 140.});
+    auto* c = m.createChildProcess(*proc, merger, {}, QPointF{260., 20.});
+    REQUIRE(a);
+    REQUIRE(b);
+    REQUIRE(c);
+    m.commit();
+    auto& nodal = static_cast<Nodal::Model&>(*proc);
+    connect(*doc, *a, *b);
+    connect(*doc, *b, *c);
+
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    pr->setDisplayedInterval(&itv);
+    run_events_for(200);
+
+    Process::NodeItem* node{};
+    for(auto* item : documentScene(*doc).items())
+      if(auto* n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == b)
+        node = n;
+    REQUIRE(node);
+
+    QMimeData mime;
+    SECTION("A process")
+    {
+      Process::ProcessData data;
+      data.key = merger;
+      Mime<Process::ProcessData>::Serializer{mime}.serialize(data);
+    }
+    SECTION("A preset")
+    {
+      mime.setData(score::mime::processpreset(), b->savePreset().toJson());
+    }
+
+    const auto old = b->id();
+    const auto at = b->position();
+    const auto before = stack.currentIndex();
+    auto& scene = documentScene(*doc);
+    auto& gv = pr->view().view();
+    const QPointF pos = static_cast<QGraphicsItem*>(node)->mapToScene(
+        static_cast<QGraphicsItem*>(node)->boundingRect().topLeft() + QPointF{3., 3.});
+    for(auto type : {QEvent::GraphicsSceneDragEnter, QEvent::GraphicsSceneDragMove,
+                     QEvent::GraphicsSceneDrop})
+    {
+      QGraphicsSceneDragDropEvent ev{type};
+      ev.setScenePos(pos);
+      ev.setScreenPos(gv.viewport()->mapToGlobal(gv.mapFromScene(pos)));
+      ev.setWidget(gv.viewport());
+      ev.setMimeData(&mime);
+      ev.setPossibleActions(Qt::CopyAction | Qt::MoveAction);
+      ev.setProposedAction(Qt::CopyAction);
+      ev.setDropAction(Qt::CopyAction);
+      QApplication::sendEvent(&scene, &ev);
+    }
+    run_events_for(100);
+
+    CHECK(stack.currentIndex() == before + 1);
+    REQUIRE(nodal.nodes.size() == 3);
+    CHECK(nodal.nodes.find(old) == nodal.nodes.end());
+    const Process::ProcessModel* made{};
+    for(auto& p : nodal.nodes)
+      if(&p != a && &p != c)
+        made = &p;
+    REQUIRE(made);
+    CHECK(made->position() == at);
+    CHECK(cableBetween(*doc, *a, *made));
+    CHECK(cableBetween(*doc, *made, *c));
+    CHECK(docModel(*doc).cables.size() == 2);
+
+    stack.undo();
+    run_events_for(50);
+    REQUIRE(nodal.nodes.size() == 3);
+    REQUIRE(nodal.nodes.find(old) != nodal.nodes.end());
+    CHECK(cableBetween(*doc, *a, nodal.nodes.at(old)));
+    CHECK(cableBetween(*doc, nodal.nodes.at(old), *c));
   });
 }
 

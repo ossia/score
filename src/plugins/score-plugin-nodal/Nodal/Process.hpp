@@ -3,15 +3,17 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/GenericProcessFactory.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Nodal/Metadata.hpp>
 
-#include <score/model/ObjectEditor.hpp>
 
 namespace Nodal
 {
 
-class SCORE_PLUGIN_NODAL_EXPORT Model final : public Process::ProcessModel
+class SCORE_PLUGIN_NODAL_EXPORT Model final
+    : public Process::ProcessModel
+    , public Process::ProcessHost
 {
   SCORE_SERIALIZE_FRIENDS
   PROCESS_METADATA_IMPL(Nodal::Model)
@@ -42,11 +44,19 @@ public:
 
   ~Model() override;
 
-  score::EntityMap<Process::ProcessModel> nodes;
+  score::EntityMap<Process::ProcessModel, true> nodes;
+
+  Process::ProcessHost* asHost() noexcept override { return this; }
+  score::EntityMap<Process::ProcessModel, true>& childProcesses() noexcept override
+  {
+    return nodes;
+  }
+  Process::ProcessModel& hostProcess() noexcept override { return *this; }
 
 private:
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
+  bool presetChangesPorts(const Process::Preset& preset) const noexcept override;
 
   QString prettyName() const noexcept override;
 
@@ -62,17 +72,4 @@ private:
 
 using ProcessFactory = Process::ProcessFactory_T<Nodal::Model>;
 
-class NodeEditor : public score::ObjectEditor
-{
-  SCORE_CONCRETE("5e1c7e92-5beb-4313-92c8-f690089ff340")
-
-  bool
-  copy(JSONReader& r, const Selection& s, const score::DocumentContext& ctx) override;
-  bool paste(
-      QPoint pos, QObject* focusedObject, const QMimeData& mime,
-      const score::DocumentContext& ctx) override;
-  bool remove(
-      const Selection& s, const score::DocumentContext& ctx,
-      score::RemovalLinks) override;
-};
 }

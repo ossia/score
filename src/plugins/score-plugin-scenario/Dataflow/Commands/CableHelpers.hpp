@@ -26,7 +26,7 @@ namespace Dataflow
 {
 using SerializedCables = std::vector<std::pair<Id<Process::Cable>, Process::CableData>>;
 
-//! Get the cables connected between objects
+//! Get the cables connected to objects, ports or not, and to the ports in them
 SCORE_PLUGIN_SCENARIO_EXPORT
 std::vector<Process::Cable*>
 getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx);
@@ -34,6 +34,13 @@ getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx);
 //! Saves cables connected to objects in objs
 SCORE_PLUGIN_SCENARIO_EXPORT
 SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx);
+
+//! Saves the cables on the ports of `process` itself. Those of the processes
+//! it contains (the children of a Process::ProcessHost) are left out: a change
+//! of the ports of `process` does not concern them.
+SCORE_PLUGIN_SCENARIO_EXPORT
+SerializedCables
+saveOwnCables(const Process::ProcessModel& process, const score::DocumentContext& ctx);
 
 //! Converts a cable array loaded directly from a .score to a SerializedCables array,
 //! used for dropping a .score in another
@@ -102,7 +109,7 @@ void loadCables(
 
 //! Add a prefix to a set of cables.
 //! This case is for when the cables's "prefix" path is empty.
-//! This is used for instance in LoadCables, ReplaceAllNodes, when dropping
+//! This is used for instance in LoadCables, ReplaceAllChildProcesses, when dropping
 //! presets...
 SCORE_PLUGIN_SCENARIO_EXPORT
 void unstripCables(const ObjectPath& new_path, Dataflow::SerializedCables& cables);

@@ -411,6 +411,27 @@ score_add_test(test_integration_js_process_preset
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
 
+# A Javascript process hosting other processes: commands, saving, presets,
+# execution.
+score_add_test(test_integration_js_process_host
+  SOURCES JsProcessHostTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js score_plugin_nodal)
+if(TARGET score_plugin_gfx)
+  target_link_libraries(test_integration_js_process_host PRIVATE score_plugin_gfx)
+endif()
+
+# Editing what a process hosts: removal with and without relinking, copy and
+# paste of a host and of its children, script edits and presets, and the
+# cables of the children through each.
+if(TARGET score_plugin_nodal)
+  score_add_test(test_integration_js_process_host_editing
+    SOURCES JsProcessHostEditingTest.cpp
+    GUI
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+            score_plugin_nodal)
+endif()
+
 # The CPU executor of the Javascript process (JS::js_node), driven port by port
 # and tick by tick: audio in and out asserted by sample value, value messages
 # with their timestamps, MIDI, buffer-size and channel-count changes, a
@@ -797,6 +818,15 @@ if(TARGET score_plugin_ysfx)
 endif()
 
 if(TARGET score_plugin_fx)
+  # The cables of the gain and of the pan of an outlet go where it goes.
+  if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+    score_add_test(test_integration_sub_port_cables
+      SOURCES SubPortCablesTest.cpp
+      APP
+      PLUGINS score_plugin_fx score_plugin_js score_plugin_nodal score_plugin_scenario
+        score_lib_process)
+  endif()
+
   # A preset loads into a process whose presets keep its ports without
   # touching its ports or cables; only a load that can move them does.
   score_add_test(test_integration_preset_ports

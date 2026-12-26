@@ -56,7 +56,7 @@ private:
   ExpandMode m_mode{};
 };
 
-class MoveNodes final : public score::Command
+class SCORE_LIB_PROCESS_EXPORT MoveNodes final : public score::Command
 {
   SCORE_COMMAND_DECL(Process::CommandFactoryName(), MoveNodes, "Move nodes")
 public:

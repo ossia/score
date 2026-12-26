@@ -201,7 +201,8 @@ namespace
 //! A play waiting for its scenario to execute.
 struct WaitingPlay
 {
-  QMetaObject::Connection scenarioStarted, documentStopped, launchDropped;
+  QMetaObject::Connection scenarioStarted, documentStarted, documentStopped,
+      launchDropped;
 };
 //! At most one per interval.
 ossia::hash_map<const Scenario::IntervalModel*, std::shared_ptr<WaitingPlay>>&
@@ -218,8 +219,8 @@ bool forgetPlay(const Scenario::IntervalModel* itv, const std::shared_ptr<Waitin
   if(it == w.end() || it->second != play)
     return false;
   for(auto& c :
-      {it->second->scenarioStarted, it->second->documentStopped,
-       it->second->launchDropped})
+      {it->second->scenarioStarted, it->second->documentStarted,
+       it->second->documentStopped, it->second->launchDropped})
     QObject::disconnect(c);
   w.erase(it);
   return true;
@@ -233,12 +234,14 @@ Execution::ScenarioComponentBase* executionOf(const Scenario::IntervalModel& itv
 }
 
 //! Plays (or stops) an interval as its header buttons do. A play while the
-//! document is stopped starts the document, then launches the interval once
-//! its scenario executes, if it does within a few seconds. A stop meanwhile,
-//! of the interval or of the document, drops it. The root interval plays and
-//! stops as the document.
+//! document is stopped starts the document, then launches the interval: at
+//! once in a scenario held by a process, which the launch starts; otherwise
+//! once its scenario executes, if it does within a few seconds. A stop
+//! meanwhile, of the interval or of the document, drops it. The root interval
+//! plays and stops as the document.
 void launchInterval(
-    Scenario::IntervalModel* itv, bool play, const std::function<bool()>& playing)
+    Scenario::IntervalModel* itv, bool play, const std::function<bool()>& playing,
+    ScriptableTreeBase* tree)
 {
   if(!itv)
     return;
@@ -295,20 +298,23 @@ void launchInterval(
   auto waiting = std::make_shared<WaitingPlay>();
   waitingPlays().emplace(itv, waiting);
   // After the components of the scenario are all set up.
-  auto launch = [itv = QPointer{itv}, w = std::weak_ptr{waiting}] {
-    QTimer::singleShot(0, [itv, w] {
+  auto launch = [itv = QPointer{itv}, w = std::weak_ptr{waiting}](bool hostedOnly) {
+    QTimer::singleShot(0, [itv, w, hostedOnly] {
       auto waiting = w.lock();
       if(!itv || !waiting)
         return;
       auto comp = executionOf(*itv);
-      if(!comp)
+      if(!comp || (hostedOnly && !comp->hosted()))
         return;
       if(forgetPlay(itv.data(), waiting))
         comp->launchInterval(*itv, {});
     });
   };
-  waiting->scenarioStarted
-      = QObject::connect(sc, &Process::ProcessModel::startExecution, itv, launch);
+  waiting->scenarioStarted = QObject::connect(
+      sc, &Process::ProcessModel::startExecution, itv, [launch] { launch(false); });
+  if(tree)
+    waiting->documentStarted = QObject::connect(
+        tree, &ScriptableTreeBase::executionStarted, itv, [launch] { launch(true); });
   auto forget = [itv, w = std::weak_ptr{waiting}] {
     if(auto waiting = w.lock())
       forgetPlay(itv, waiting);
@@ -361,6 +367,7 @@ void ScriptableInterval::refresh()
       QPointer<Scenario::IntervalModel> itv;
       std::shared_ptr<bool> alive;
       std::function<bool()> playing;
+      QPointer<ScriptableTreeBase> tree;
     };
     auto impulse = [this, child](const char* name, bool play) {
       auto n = child(name);
@@ -368,18 +375,18 @@ void ScriptableInterval::refresh()
       param->set_access(ossia::access_mode::SET);
       auto b = std::make_unique<ParameterBinding>(*param);
       auto target = std::make_shared<const Target>(
-          Target{&interval(), b->alive, m_roots.playing});
+          Target{&interval(), b->alive, m_roots.playing, m_roots.tree});
       b->callback = param->add_callback(
           [target, play, tree = m_roots.tree](const ossia::value&) {
         const bool executing = ScriptableTreeBase::onExecutionThread();
         runInGui(tree, [target, play, executing] {
-          auto& [itv, alive, playing] = *target;
+          auto& [itv, alive, playing, tree] = *target;
           if(!*alive || !itv)
             return;
           // Asked by an execution that has ended since: it starts no other
           if(executing && !(playing && playing()))
             return;
-          launchInterval(itv.data(), play, playing);
+          launchInterval(itv.data(), play, playing, tree.data());
         });
       });
       m_bindings.push_back(std::move(b));

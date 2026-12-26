@@ -51,6 +51,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Comment/SetCommentText.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/AddLayerInNewSlot.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/ProcessHost/ChildProcessCommands.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/AddProcessToInterval.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/CreateProcessInExistingSlot.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/CreateProcessInNewSlot.hpp"
@@ -243,6 +244,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/ExecutionChecker/CSPCoherencyCheckerList.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ScenarioExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/CommentEdit.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorWidget.hpp"
@@ -359,6 +361,8 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/EditConnection.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/LoadCables.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CableHelpers.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostedNodes.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostLayer.hpp"
 
 )
 
@@ -399,6 +403,7 @@ set(SRCS ${SRCS}
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/Rack/RemoveSlotFromRack.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/Rack/SwapSlots.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/AddOnlyProcessToInterval.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/ProcessHost/ChildProcessCommands.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/AddLayerInNewSlot.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/InsertContentInInterval.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/RemoveProcessFromInterval.cpp"
@@ -469,6 +474,7 @@ set(SRCS ${SRCS}
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/ViewCommands/PutLayerModelToFront.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Application/Menus/ToolMenuActions.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Application/Menus/ScenarioCopy.cpp"
@@ -665,6 +671,8 @@ set(SRCS ${SRCS}
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/EditConnection.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CableHelpers.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostedNodes.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostLayer.cpp"
 
 )
 

@@ -89,10 +89,6 @@ enum ProcessFlags : int64_t
   //! See ProcessModel::externalSourceOutOfDate().
   ExternalSourceRefreshable = SCORE_FLAG(22),
 
-  //! Other processes live in it, as nodes: what is pasted in it goes in it,
-  //! not in the interval holding it. Per-type flag.
-  HoldsProcesses = SCORE_FLAG(23),
-
   //! Execution publishes loop edits atomically with the material they refer to.
   OwnsLoopUpdates = SCORE_FLAG(24),
 

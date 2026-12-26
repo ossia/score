@@ -7,6 +7,8 @@
 
 #include <score_plugin_scenario_export.h>
 
+#include <QSizeF>
+
 #include <functional>
 #include <optional>
 
@@ -22,6 +24,7 @@ class Cable;
 class Inlet;
 class Outlet;
 class Port;
+class ProcessHost;
 class ProcessModel;
 struct Preset;
 struct Context;
@@ -48,6 +51,14 @@ const Process::Outlet*
 firstOutletOfType(const Process::ProcessModel& proc, Process::PortType type) noexcept;
 SCORE_PLUGIN_SCENARIO_EXPORT
 const Process::Outlet* firstSignalOutlet(const Process::ProcessModel& proc) noexcept;
+
+//! What AddChildProcess gives a child, until its node is laid out
+inline constexpr QSizeF newChildSize{100., 100.};
+
+//! Where a process added to a host without a place goes: in a row, right of
+//! those it has.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newChildPosition(const Process::ProcessHost& host) noexcept;
 
 //! What an outlet says about where its signal goes once it leaves the chain.
 //! Gain and pan are not part of it: outlets chained in series both apply theirs,
@@ -87,6 +98,14 @@ void createProcessInCable(
     const Process::ProcessData& dat, std::optional<TimeVal>,
     std::function<void(Process::ProcessModel&, score::Dispatcher&)>,
     const Process::Cable& cbl);
+
+//! Moves `proc`, an existing process, next to the cable's source (into its
+//! host or interval) and inserts it in the cable. Nothing happens when it
+//! cannot be inserted there (canInsertProcessInCable).
+SCORE_PLUGIN_SCENARIO_EXPORT
+void moveProcessInCable(
+    const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
+    const Process::ProcessModel& proc, const Process::Cable& cbl);
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 void loadPresetInCable(

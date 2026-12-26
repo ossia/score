@@ -18,5 +18,4 @@ PROCESS_METADATA(
     {std::vector<Process::PortType>{Process::PortType::Audio}}, // Inputs
     {std::vector<Process::PortType>{Process::PortType::Audio}}, // Outputs
     QUrl(""),                                    // Documentation link (if existing)
-    Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::PutInNewSlot
-        | Process::ProcessFlags::HoldsProcesses)
+    Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::PutInNewSlot)

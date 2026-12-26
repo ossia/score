@@ -7,6 +7,8 @@
 #include <JS/Qml/QmlObjects.hpp>
 #include <JS/Qml/ValueTypes.Qt6.hpp>
 
+#include <Scenario/Execution/ProcessHostExecution.hpp>
+
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/graph_edge_helpers.hpp>
@@ -74,6 +76,11 @@ public:
   bool m_namesChanged{};
   //! Score.Controls, Triggers and Conditions of this process
   QJSValue m_namespaces;
+  //! What the process of this script hosts: the script says whether they
+  //! start with it.
+  std::weak_ptr<ossia::child_processes> m_children;
+  //! Calls the script's `callback(date)` if it has one.
+  void callDate(const char* callback, ossia::time_value date);
   std::optional<QJSValueList> m_tickCall;
   QPointer<QObject> m_uiContext;
   QPointer<JS::ProcessModel> m_modelContext;
@@ -95,6 +102,9 @@ public:
   //! and starts before the new one's.
   int startBefore{};
   int stopAfter{-1};
+  //! Where the last token ended: a process stopped before its node got a
+  //! token in the cycle is given an empty one there, to run its stop.
+  ossia::time_value lastDate{};
 
   void setControl(std::size_t index, const QVariant& val)
   {
@@ -119,33 +129,76 @@ public:
   void stateElementChanged(const QString& k, const ossia::value& v, int origin);
 };
 
-struct js_process final : public ossia::node_process
+struct js_process final : public ossia::hosting_node_process
 {
-  using node_process::node_process;
-  js_node& js() const { return static_cast<js_node&>(*node); }
+  using hosting_node_process::hosting_node_process;
+  //! The node of a script that executes; none while the script renders.
+  js_node* js() const noexcept { return dynamic_cast<js_node*>(node.get()); }
   void start() override
   {
-    js().triggerStart = true;
-    js().startBefore = int(js().requested_tokens.size());
+    m_started = true;
+    if(auto n = js())
+    {
+      n->triggerStart = true;
+      n->startBefore = int(n->requested_tokens.size());
+    }
+    hosting_node_process::start();
   }
   void stop() override
   {
-    js().triggerStop = true;
-    js().stopAfter = int(js().requested_tokens.size()) - 1;
+    // A script that did not start has nothing to stop: its stop handler runs
+    // once, for a start.
+    const bool started = std::exchange(m_started, false);
+    if(auto n = js(); n && started)
+    {
+      n->triggerStop = true;
+      n->stopAfter = int(n->requested_tokens.size()) - 1;
+      if(n->requested_tokens.empty())
+      {
+        ossia::token_request tk;
+        tk.prev_date = n->lastDate;
+        tk.date = n->lastDate;
+        n->request(tk);
+      }
+    }
+    hosting_node_process::stop();
   }
-  void pause() override { js().triggerPause = true; }
-  void resume() override { js().triggerResume = true; }
+  void pause() override
+  {
+    if(auto n = js())
+      n->triggerPause = true;
+    hosting_node_process::pause();
+  }
+  void resume() override
+  {
+    if(auto n = js())
+      n->triggerResume = true;
+    hosting_node_process::resume();
+  }
+  //! Calls the script's `name(date)` if it has one.
+  void callDate(const char* name, ossia::time_value date)
+  {
+    if(auto n = js())
+      n->callDate(name, date);
+  }
   void transport_impl(ossia::time_value date) override
   {
-    QMetaObject::invokeMethod(
-        js().m_object, "transport", Qt::DirectConnection,
-        Q_ARG(QVariant, double(date.impl)));
+    callDate("transport", date);
+    hosting_node_process::transport_impl(date);
   }
+  //! The script is told where its loop wraps to, as for any other jump.
+  void loop_impl(ossia::time_value date) override
+  {
+    callDate("transport", date);
+    hosting_node_process::loop_impl(date);
+  }
+
+private:
+  bool m_started{};
   void offset_impl(ossia::time_value date) override
   {
-    QMetaObject::invokeMethod(
-        js().m_object, "offset", Qt::DirectConnection,
-        Q_ARG(QVariant, double(date.impl)));
+    callDate("offset", date);
+    hosting_node_process::offset_impl(date);
   }
 };
 
