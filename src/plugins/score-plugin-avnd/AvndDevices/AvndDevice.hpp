@@ -5,6 +5,8 @@
 
 #include <Crousti/Concepts.hpp>
 
+#include <AvndDevices/RunPublisher.hpp>
+
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 
@@ -61,40 +63,12 @@ public:
       std::lock_guard lck{m_impl_mutex};
       oscr::from_ossia_value(f, v, f.value);
       if_possible(f.update(impl));
-      m_latest = process_on_input();
-      m_latest_run++;
+      m_runs.add(process_on_input());
     }
-    publish();
-  }
-
-  // One thread at a time writes the outputs, always those of the latest run,
-  // with no lock held: a listener of an output may write an input again. A run
-  // that finds another thread publishing leaves its results to it.
-  void publish()
-  {
-    for(;;)
-    {
-      if(m_publishing.exchange(true))
-        return;
-      for(;;)
-      {
-        std::vector<ossia::value> values;
-        uint64_t run{};
-        {
-          std::lock_guard lck{m_impl_mutex};
-          if(m_latest_run == m_published_run)
-            break;
-          values = m_latest;
-          run = m_published_run = m_latest_run;
-        }
-        for(std::size_t i = 0; i < values.size() && m_latest_run == run; i++)
-          outputs[i]->set_value(std::move(values[i]));
-      }
-      m_publishing = false;
-      std::lock_guard lck{m_impl_mutex};
-      if(m_latest_run == m_published_run)
-        return;
-    }
+    m_runs.publish(m_impl_mutex, [this](std::vector<ossia::value>& values) {
+      for(std::size_t i = 0; i < values.size(); i++)
+        outputs[i]->set_value(std::move(values[i]));
+    });
   }
 
   void set_device(ossia::net::device_base& dev) override
@@ -152,10 +126,7 @@ public:
   bool update(ossia::net::node_base& node_base) override { return false; }
 
   std::mutex m_impl_mutex;
-  std::vector<ossia::value> m_latest;
-  std::atomic<uint64_t> m_latest_run{};
-  uint64_t m_published_run{};
-  std::atomic_bool m_publishing{};
+  run_publisher<std::vector<ossia::value>> m_runs;
   Node impl;
   std::vector<ossia::net::parameter_base*> inputs;
   std::vector<ossia::net::parameter_base*> outputs;
