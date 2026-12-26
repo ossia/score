@@ -68,7 +68,9 @@ private:
   //! removed and moved, and several can show the same process.
   void forEachLayer(const Process::ProcessModel& proc, auto&& f);
   void updateProcessShape(int slot, LayerData& data);
-  void removeLayer(const Process::ProcessModel& proc);
+  void removeLayer(int slot, const Process::ProcessModel& proc);
+  //! After layers of the process were removed: another slot can still show it
+  void disconnectIfNotShown(const Process::ProcessModel& proc);
   void on_slotRemoved(int pos);
   void updateProcessesShape();
   void updatePositions();

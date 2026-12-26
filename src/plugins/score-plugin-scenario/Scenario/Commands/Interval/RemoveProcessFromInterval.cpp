@@ -25,6 +25,8 @@
 
 #include <boost/range/adaptor/reversed.hpp>
 
+#include <algorithm>
+
 namespace Scenario
 {
 namespace Command
@@ -75,7 +77,10 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
   int i = 0;
   for(const Slot& slot : interval.smallView())
   {
-    if(!slot.nodal && slot.processes.size() == 1 && slot.processes[0] == m_processId)
+    // A slot made by a merge of two can have it twice
+    if(!slot.nodal && !slot.processes.empty()
+       && std::ranges::all_of(
+           slot.processes, [&](const auto& id) { return id == m_processId; }))
       slots_to_remove.push_back(i);
     i++;
   }

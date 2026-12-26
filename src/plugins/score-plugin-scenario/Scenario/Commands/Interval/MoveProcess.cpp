@@ -20,6 +20,8 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/pod_vector.hpp>
 
+#include <algorithm>
+
 namespace Scenario::Command
 {
 
@@ -66,7 +68,9 @@ static void moveProcess(
     {
       for(const Slot& slot : src.smallView())
       {
-        if(slot.processes.size() == 1 && slot.processes[0] == proc.id())
+        if(!slot.processes.empty()
+           && std::ranges::all_of(
+               slot.processes, [&](const auto& id) { return id == proc.id(); }))
           slots_to_remove.push_back(i);
         i++;
       }
