@@ -23,6 +23,7 @@
 #include <core/presenter/CoreApplicationPlugin.hpp>
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QJSEngine>
 #include <LocalTree/ScriptableProcessComponent.hpp>
