@@ -10,9 +10,13 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <JS/Commands/EditScript.hpp>
 #include <JS/Executor/ExecutionHelpers.hpp>
 #include <JS/JSProcessModel.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
 #include <QFile>
@@ -311,5 +315,49 @@ TEST_CASE("An edited script keeps the imports of the folder it came from",
       CHECK(js->followsRootFile());
       CHECK(js->currentExecutionObject() != nullptr);
     }
+  });
+}
+
+TEST_CASE("A process keeps the name that the user gave when it runs another script file",
+          "[integration][js][gui][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir lib;
+    REQUIRE(lib.isValid());
+    for(const char* name : {"first", "second", "third"})
+      write(lib.filePath(QStringLiteral("%1.js").arg(name)), script_with(1));
+
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto* proc = add_js_from(*doc, {});
+    REQUIRE(proc != nullptr);
+    auto& meta = proc->metadata();
+    auto& stack = doc->commandStack();
+    const auto run = [&](const char* name) {
+      CommandDispatcher<>{doc->context().commandStack}.submit(new JS::EditScript{
+          *proc, JS::QmlSource{lib.filePath(QStringLiteral("%1.js").arg(name)), {}},
+          doc->context()});
+    };
+    const QString created = meta.getName();
+    REQUIRE(!meta.touchedName());
+
+    run("first");
+    CHECK(meta.getName() == "first");
+    run("second");
+    CHECK(meta.getName() == "second");
+    CHECK(meta.getLabel() == "second");
+    stack.undo();
+    stack.undo();
+    CHECK(meta.getName() == created);
+    CHECK(!meta.touchedName());
+
+    meta.setName("Kick");
+    meta.setLabel("The kick");
+    run("third");
+    CHECK(meta.getName() == "Kick");
+    CHECK(meta.getLabel() == "The kick");
+    stack.undo();
+    CHECK(meta.getName() == "Kick");
+    CHECK(meta.getLabel() == "The kick");
   });
 }

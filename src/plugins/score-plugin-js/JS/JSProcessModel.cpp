@@ -7,6 +7,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExternalFiles.hpp>
+#include <Process/LoadedName.hpp>
 #include <Process/PresetHelpers.hpp>
 
 #include <JS/ApplicationPlugin.hpp>
@@ -687,6 +688,7 @@ Process::ScriptChangeResult ProcessModel::setQmlData(const QByteArray& data, boo
   if(!script)
     return res;
 
+  const auto previousName = m_isFile ? QFileInfo{m_qmlData}.baseName() : QString{};
   m_isFile = isFile;
   m_qmlData = data;
 
@@ -737,8 +739,8 @@ Process::ScriptChangeResult ProcessModel::setQmlData(const QByteArray& data, boo
   if(m_isFile)
   {
     const auto name = QFileInfo{data}.baseName();
-    metadata().setName(name);
-    metadata().setLabel(name);
+    Process::nameAfterScript(metadata(), previousName, name);
+    Process::labelAfterScript(metadata(), previousName, name);
   }
   else if(metadata().getName().isEmpty())
   {

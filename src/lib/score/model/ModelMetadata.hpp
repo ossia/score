@@ -44,6 +44,8 @@ public:
 
   bool touchedName() const noexcept;
   void setName(const QString&) noexcept;
+  //! The name with what touchedName() said of it.
+  void restoreName(const QString& name, bool touched) noexcept;
   void setComment(const QString&) noexcept;
   void setColor(ColorRef) noexcept;
   //! Ignores a name the skin does not know, rather than clearing the colour.
@@ -67,6 +69,8 @@ public:
   PROPERTY(QString, label READ getLabel WRITE setLabel NOTIFY LabelChanged)
 
 private:
+  void changeName(const QString& name, bool touched) noexcept;
+
   QString m_scriptingName;
   QString m_comment;
   ColorRef m_color;

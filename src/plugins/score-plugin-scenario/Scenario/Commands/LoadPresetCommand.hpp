@@ -4,6 +4,7 @@
 
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/LoadedName.hpp>
 #include <Process/Process.hpp>
 
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
@@ -118,6 +119,7 @@ public:
       : m_path{model}
       , m_old{model.savePreset()}
       , m_new{std::move(newval)}
+      , m_oldName{model.metadata()}
   {
     m_oldCables
         = Dataflow::saveCables({const_cast<Process::ProcessModel*>(&model)}, ctx);
@@ -140,6 +142,7 @@ private:
 
     // Set the old preset
     cmt.loadPreset(m_old);
+    m_oldName.restore(cmt.metadata());
 
     // We expect the inputs / outputs to revert back to the
     // exact same state
@@ -192,16 +195,19 @@ private:
 
   void serializeImpl(DataStreamInput& stream) const final override
   {
-    stream << m_path << m_old << m_new << m_oldInlets << m_oldOutlets << m_oldCables;
+    stream << m_path << m_old << m_new << m_oldInlets << m_oldOutlets << m_oldCables
+           << m_oldName.name << m_oldName.label << m_oldName.touched;
   }
   void deserializeImpl(DataStreamOutput& stream) final override
   {
-    stream >> m_path >> m_old >> m_new >> m_oldInlets >> m_oldOutlets >> m_oldCables;
+    stream >> m_path >> m_old >> m_new >> m_oldInlets >> m_oldOutlets >> m_oldCables
+        >> m_oldName.name >> m_oldName.label >> m_oldName.touched;
   }
 
   Path<Process::ProcessModel> m_path;
   Process::Preset m_old;
   Process::Preset m_new;
+  Process::SavedName m_oldName;
 
   std::vector<Dataflow::SavedPort> m_oldInlets, m_oldOutlets;
 
