@@ -2196,6 +2196,9 @@ struct MultiSlider
     initWidgetProperties(inlet, *sl);
     sl->setValue(inlet.value());
     sl->setRange(inlet.domain());
+    QObject::connect(&inlet, &Control_T::domainChanged, sl, [sl, &inlet] {
+      sl->setRange(inlet.domain());
+    });
 
     QObject::connect(
         sl, &score::QGraphicsMultiSlider::sliderMoved, context, [=, &inlet, &ctx] {

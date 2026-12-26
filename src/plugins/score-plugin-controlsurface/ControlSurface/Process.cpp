@@ -92,6 +92,7 @@ void Model::setupControl(Process::ControlInlet* ctl, const State::AddressAccesso
 {
   int32_t id = ctl->id().val();
   m_outputAddresses[id] = addr;
+  m_observer.listen(addr.address, id);
   ctl->displayHandledExplicitly = true;
 
   inlets().push_back(ctl);
@@ -105,8 +106,6 @@ void Model::addControl(
   // ctl->setAddress(msg.address);
   ctl->setValue(msg.value);
   ctl->setDomain(msg.domain);
-
-  m_observer.listen(msg.address.address, id.val());
 
   if(auto desc = ossia::net::get_description(msg.extendedAttributes))
   {
@@ -162,6 +161,7 @@ void Model::addControl(
 
 void Model::removeControl(const Id<Process::Port>& m_id)
 {
+  m_observer.unlisten(m_id.val());
   m_outputAddresses.erase(m_id.val());
 
   auto it
@@ -186,12 +186,14 @@ void Model::setDurationAndShrink(const TimeVal& newDuration) noexcept { }
 
 void Model::Apply::operator()(Device::Node* n, int id)
 {
-  auto& ctl
-      = *static_cast<Process::ControlInlet*>(this->model.inlet(Id<Process::Port>{id}));
+  auto* ctl
+      = static_cast<Process::ControlInlet*>(this->model.inlet(Id<Process::Port>{id}));
+  if(!ctl)
+    return;
 
   if(auto addr = n->target<Device::AddressSettings>())
   {
-    ctl.setDomain(addr->domain);
+    ctl->setDomain(addr->domain);
   }
 }
 

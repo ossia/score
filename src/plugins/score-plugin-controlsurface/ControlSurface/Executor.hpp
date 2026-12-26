@@ -25,6 +25,9 @@ public:
       ControlSurface::Model& element, const ::Execution::Context& ctx, QObject* parent);
 
   void inletAdded(Process::ControlInlet& inl);
+  //! The range of the control goes to the ports of index i when it changes: the
+  //! values sent are scaled from it to the one of the parameter
+  void followDomain(Process::ControlInlet& inl, int i);
 
   ~ProcessExecutorComponent();
 

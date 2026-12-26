@@ -1065,6 +1065,15 @@ score_add_test(test_integration_multi_slider_range
 target_include_directories(test_integration_multi_slider_range PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-controlsurface")
 
+# The controls of a Control surface follow the range of their address.
+score_add_test(test_integration_control_surface_range
+  SOURCES ControlSurfaceRangeTest.cpp
+  APP
+  PLUGINS score_plugin_controlsurface score_plugin_engine score_plugin_scenario
+          score_plugin_deviceexplorer score_lib_process score_lib_device)
+target_include_directories(test_integration_control_surface_range PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-controlsurface")
+
 # A folder of the process library describes no process, even with one
 # registered under the nil uuid.
 score_add_test(test_integration_library_category_info

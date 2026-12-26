@@ -9,6 +9,8 @@
 
 #include <score_lib_base_export.h>
 
+#include <array>
+
 #include <verdigris>
 namespace ossia
 {
@@ -28,7 +30,12 @@ class SCORE_LIB_BASE_EXPORT QGraphicsMultiSlider final
 public:
   template <typename T>
   friend struct SliderWrapper;
-  double min{0.}, max{1.};
+  //! The bounds of one of the values
+  struct Range
+  {
+    double min{0.}, max{1.};
+  };
+  std::array<Range, 4> ranges{};
   int m_grab{-1};
   ossia::value m_value{};
   ossia::value m_execValue{};
@@ -46,9 +53,9 @@ public:
   void resetExecution();
 
   void setRange(const ossia::value& min, const ossia::value& max);
+  //! The values that `dom` gives no bound for go from 0 to 1, or on the side of
+  //! their only bound
   void setRange(const ossia::domain& dom);
-  //! Never 0: a range of a single value has that value at its start
-  double range() const noexcept { return max == min ? 1. : max - min; }
 
 public:
   void sliderMoved() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sliderMoved)
