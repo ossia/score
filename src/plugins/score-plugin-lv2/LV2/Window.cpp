@@ -282,7 +282,7 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
     : PluginWindow{ctx.app.settings<Media::Settings::Model>().getVstAlwaysOnTop(), parent}
     , m_model{fx}
 {
-  if(!fx.plugin)
+  if(!fx.plugin || !fx.effectContext.instance)
     throw std::runtime_error("Cannot create UI");
 
   auto& p = score::GUIAppContext().applicationPlugin<LV2::ApplicationPlugin>();

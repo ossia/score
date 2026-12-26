@@ -686,7 +686,7 @@ Process::Preset Model::savePreset() const noexcept
 
 bool Model::hasExternalUI() const noexcept
 {
-  if(!plugin)
+  if(missing())
     return false;
 
   auto& p = score::GUIAppContext().applicationPlugin<LV2::ApplicationPlugin>();
@@ -1314,11 +1314,28 @@ static LilvState* state_from_instance(const LV2::Model& ctx)
       nullptr, nullptr, nullptr, nullptr, nullptr, LV2_STATE_IS_PORTABLE, nullptr);
 }
 
+void LV2::Model::keepSavedPorts(Process::Inlets&& ins, Process::Outlets&& outs)
+{
+  plugin = nullptr;
+  m_controlInStart = 0;
+  m_controlOutStart = 0;
+  control_map.clear();
+  control_out_map.clear();
+  sample_rate_ports.clear();
+  trigger_ports.clear();
+  patch_controls.clear();
+  patch_reports.clear();
+  (void)score::clearAndDeleteLater(m_inlets);
+  (void)score::clearAndDeleteLater(m_outlets);
+  m_inlets = std::move(ins);
+  m_outlets = std::move(outs);
+}
+
 static QByteArray readLV2State(const LV2::Model& eff)
 {
   if(!eff.plugin || !eff.effectContext.instance || !eff.hostContext
      || !eff.hostContext->global)
-    return {};
+    return eff.savedState;
 
   auto& global = *eff.hostContext->global;
   const auto state = state_from_instance(eff);
@@ -1341,7 +1358,12 @@ static QByteArray readLV2State(const LV2::Model& eff)
 
 static void restoreLV2State(LV2::Model& eff, const QByteArray& str)
 {
-  if(!eff.plugin || str.isEmpty())
+  if(!eff.plugin || !eff.effectContext.instance_holder)
+  {
+    eff.savedState = str;
+    return;
+  }
+  if(str.isEmpty())
     return;
 
   auto& global = *eff.hostContext->global;
@@ -1352,11 +1374,6 @@ static void restoreLV2State(LV2::Model& eff, const QByteArray& str)
   if(!state)
     return;
 
-  if(!eff.effectContext.instance_holder)
-  {
-    lilv_state_free(state);
-    return;
-  }
   {
     std::lock_guard l{eff.effectContext.instance_holder->instantiation_lock};
     lilv_state_restore(
@@ -1409,6 +1426,24 @@ static void restore_ports(const T& src, const T& dst_ports)
   }
 }
 
+//! The ports as saved: those of the plug-in take their values. Without it,
+//! they are the ports, and keep the values, the addresses and the cables.
+static void
+restoreLV2Ports(LV2::Model& eff, Process::Inlets& inls, Process::Outlets& outls)
+{
+  if(eff.missing() && !eff.effect().isEmpty())
+  {
+    eff.keepSavedPorts(std::move(inls), std::move(outls));
+    score::AppComponents().applicationPlugin<LV2::ApplicationPlugin>().reportMissing(eff);
+    return;
+  }
+
+  restore_ports(inls, eff.inlets());
+  restore_ports(outls, eff.outlets());
+  (void)score::clearAndDeleteLater(inls);
+  (void)score::clearAndDeleteLater(outls);
+}
+
 template <>
 void DataStreamReader::read(const LV2::Model& eff)
 {
@@ -1441,12 +1476,7 @@ void DataStreamWriter::write(LV2::Model& eff)
     restoreLV2State(eff, str);
   }
 
-  {
-    restore_ports(inls, eff.inlets());
-    restore_ports(outls, eff.outlets());
-    (void)score::clearAndDeleteLater(inls);
-    (void)score::clearAndDeleteLater(outls);
-  }
+  restoreLV2Ports(eff, inls, outls);
 
   checkDelimiter();
 }
@@ -1475,12 +1505,7 @@ void JSONWriter::write(LV2::Model& eff)
   if(auto st = obj.tryGet("State"))
     restoreLV2State(eff, st->toByteArray());
 
-  {
-    restore_ports(inls, eff.inlets());
-    restore_ports(outls, eff.outlets());
-    (void)score::clearAndDeleteLater(inls);
-    (void)score::clearAndDeleteLater(outls);
-  }
+  restoreLV2Ports(eff, inls, outls);
 }
 
 namespace LV2

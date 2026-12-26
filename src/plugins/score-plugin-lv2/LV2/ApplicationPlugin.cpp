@@ -12,11 +12,16 @@
 #include <Media/Effect/Settings/Model.hpp>
 #include <Media/PluginScanner.hpp>
 
+#include <score/document/DocumentInterface.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/ThreadPool.hpp>
+#include <score/widgets/Notifications.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/detail/algorithms.hpp>
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -31,6 +36,8 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
+
+#include <utility>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(LV2::ApplicationPlugin)
@@ -264,6 +271,42 @@ ApplicationPlugin::findDescriptor(const QString& uri_or_bundle) const noexcept
       return &p;
   }
   return nullptr;
+}
+
+void ApplicationPlugin::reportMissing(const Model& effect)
+{
+  // Not for an undo or a paste, which load the process as well
+  auto* doc = score::IDocument::try_documentFromObject(effect);
+  if(!doc || doc->loaded())
+    return;
+
+  if(m_missing.empty())
+    QTimer::singleShot(0, this, [this] {
+      for(const auto& [document, names] : std::exchange(m_missing, {}))
+      {
+        // Its load can have failed
+        auto* doc = static_cast<score::Document*>(document.data());
+        if(!doc)
+          continue;
+        score::notify(
+            {.id = QStringLiteral("lv2.missing.%1").arg(quintptr(doc), 0, 16),
+             .title = tr("LV2 plug-ins not found in %1").arg(doc->metadata().documentName()),
+             .text = tr("They are silent. Their ports and settings stay in the score:")
+                     + '\n' + names.join('\n'),
+             .kind = score::NotificationKind::Warning});
+      }
+    });
+
+  auto it = ossia::find_if(m_missing, [&](const auto& m) { return m.document == doc; });
+  if(it == m_missing.end())
+    it = m_missing.insert(it, {doc, {}});
+
+  const QString& label = effect.metadata().getLabel();
+  const QString name = label.isEmpty() || label == effect.effect()
+                           ? effect.effect()
+                           : label + " (" + effect.effect() + ')';
+  if(!it->names.contains(name))
+    it->names.push_back(name);
 }
 
 void ApplicationPlugin::setCachedDescriptors(std::vector<PluginInfo> descriptors)

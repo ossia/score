@@ -7,6 +7,7 @@
 
 #include <ossia/detail/hash_map.hpp>
 
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -27,6 +28,7 @@ class PluginScanner;
 
 namespace LV2
 {
+class Model;
 struct HostContext;
 struct GlobalContext;
 
@@ -92,6 +94,9 @@ public:
   // Idempotent; main thread only.
   void ensureBundleLoaded(const QString& uri_or_bundle);
 
+  //! Tells once for a loaded document which of its plug-ins cannot be found
+  void reportMissing(const Model& effect);
+
   // Replace the descriptor cache wholesale (cache import, tests). Main thread only.
   void setCachedDescriptors(std::vector<PluginInfo> descriptors);
 
@@ -130,6 +135,14 @@ private:
   ossia::hash_set<QString> m_loaded_bundles;
 
   QStringList m_spec_bundles;
+
+  //! The plug-ins that each document being loaded does not find
+  struct MissingPlugins
+  {
+    QPointer<QObject> document;
+    QStringList names;
+  };
+  std::vector<MissingPlugins> m_missing;
 
   // Coalesces persistCache + descriptorsChanged into one fire per burst
   class QTimer* m_persistTimer{};
