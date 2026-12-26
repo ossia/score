@@ -16,7 +16,8 @@
 #include <Spline3D/Commands.hpp>
 #include <Spline3D/Model.hpp>
 #endif
-#include <cmath>
+
+#include <ossia/math/safe_math.hpp>
 
 namespace JS
 {
@@ -32,7 +33,7 @@ static bool finitePoints(const QVector<QVariantList>& points)
     {
       bool ok{};
       const double v = pt[i].toDouble(&ok);
-      if(!ok || !std::isfinite(v))
+      if(!ok || !ossia::safe_isfinite(v))
         return false;
     }
   }
@@ -94,7 +95,7 @@ void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> point
   {
     if(pt.size() < 2)
       return;
-    if(!std::isfinite(pt[0].toDouble()) || !std::isfinite(pt[1].toDouble()))
+    if(!ossia::safe_isfinite(pt[0].toDouble()) || !ossia::safe_isfinite(pt[1].toDouble()))
       return;
   }
 
