@@ -33,6 +33,7 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include <QStandardPaths>
+#include <QTcpServer>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -328,6 +329,23 @@ TEST_CASE("The loop length a person set survives loading and undo", "[gfx][video
       REQUIRE(loaded != nullptr);
       CHECK(videoOf(*loaded).loopDuration().msec() == 2000.);
     }
+  });
+}
+
+TEST_CASE("The interface does not wait for a video stream", "[gfx][video][gui]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = new_document(ctx);
+    REQUIRE(doc != nullptr);
+
+    // A server nobody answers from: whoever connects waits.
+    QTcpServer server;
+    REQUIRE(server.listen(QHostAddress::LocalHost));
+    const auto url
+        = QStringLiteral("tcp://127.0.0.1:%1?timeout=3000000").arg(server.serverPort());
+
+    CHECK(loopOf(*doc, url) == 777.);
+    CHECK_FALSE(server.waitForNewConnection(200));
   });
 }
 
