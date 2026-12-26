@@ -163,7 +163,7 @@ bool readRaw(QDataStream& s, SharedVector<T>& out)
 
 void serializeTable(JSONReader& r, const Table& t)
 {
-  const bool small = t.rows * int64_t(std::max<std::size_t>(t.columns.size(), 1))
+  const bool asArrays = t.rows * int64_t(std::max<std::size_t>(t.columns.size(), 1))
                      < jsonArrayCellLimit;
 
   r.stream.StartObject();
@@ -172,7 +172,7 @@ void serializeTable(JSONReader& r, const Table& t)
   if(!t.time.empty())
   {
     r.stream.Key("Time");
-    writeBlock(r, t.time.get(), small);
+    writeBlock(r, t.time.get(), asArrays);
   }
 
   r.stream.Key("Columns");
@@ -195,7 +195,7 @@ void serializeTable(JSONReader& r, const Table& t)
   r.stream.Key("Numeric");
   r.stream.StartArray();
   for(const auto& b : t.numericBlocks)
-    writeBlock(r, b.get(), small);
+    writeBlock(r, b.get(), asArrays);
   r.stream.EndArray();
 
   r.stream.Key("Ragged");
@@ -204,9 +204,9 @@ void serializeTable(JSONReader& r, const Table& t)
   {
     r.stream.StartObject();
     r.stream.Key("Values");
-    writeBlock(r, rc.values.get(), small);
+    writeBlock(r, rc.values.get(), asArrays);
     r.stream.Key("Offsets");
-    writeBlock(r, rc.offsets.get(), small);
+    writeBlock(r, rc.offsets.get(), asArrays);
     r.stream.EndObject();
   }
   r.stream.EndArray();
@@ -227,7 +227,7 @@ void serializeTable(JSONReader& r, const Table& t)
     r.stream.Key("Exact");
     r.stream.StartArray();
     for(const auto& e : t.exactBlocks)
-      writeBlock(r, e.get(), small);
+      writeBlock(r, e.get(), asArrays);
     r.stream.EndArray();
   }
   r.stream.EndObject();

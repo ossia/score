@@ -98,7 +98,7 @@ struct Render
   }
 };
 
-bool near(QRgb a, QColor b, int tol = 30)
+bool closeTo(QRgb a, QColor b, int tol = 30)
 {
   return qAlpha(a) > 128 && std::abs(qRed(a) - b.red()) <= tol
          && std::abs(qGreen(a) - b.green()) <= tol && std::abs(qBlue(a) - b.blue()) <= tol;
@@ -110,7 +110,7 @@ int count(const QImage& img, QRect r, QColor c, int tol = 30)
   int n = 0;
   for(int y = r.top(); y <= r.bottom(); y++)
     for(int x = r.left(); x <= r.right(); x++)
-      n += near(img.pixel(x, y), c, tol);
+      n += closeTo(img.pixel(x, y), c, tol);
   return n;
 }
 
@@ -121,7 +121,7 @@ std::pair<int, int> extent(const QImage& img, QRect r, QColor c)
   int top = -1, bottom = -1;
   for(int y = r.top(); y <= r.bottom(); y++)
     for(int x = r.left(); x <= r.right(); x++)
-      if(near(img.pixel(x, y), c))
+      if(closeTo(img.pixel(x, y), c))
       {
         if(top < 0)
           top = y;
@@ -349,7 +349,7 @@ TEST_CASE("Dataset view: Curves, the names left and the ticks right of what is s
         int n = 0, rightmost = -1;
         for(int y = int(box.top()); y < int(box.top()) + 12; y++)
           for(int x = int(right) - 80; x < std::min(1200, int(right) + 20); x++)
-            if(near(img.pixel(x, y), M::textColor(), 35))
+            if(closeTo(img.pixel(x, y), M::textColor(), 35))
             {
               n++;
               rightmost = std::max(rightmost, x);
@@ -714,7 +714,7 @@ TEST_CASE("Dataset view: Rows follows the rows played", "[dataset][view]")
     int first = -1, last = -1, marked = 0;
     const int x = int(l.body.left());
     for(int y = int(y0); y < int(l.body.bottom()); y++)
-      if(near(img.pixel(x, y), mark, 40))
+      if(closeTo(img.pixel(x, y), mark, 40))
       {
         if(first < 0)
           first = y;
