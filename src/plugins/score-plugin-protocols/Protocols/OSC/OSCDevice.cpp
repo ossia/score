@@ -13,6 +13,7 @@
 #include <score/application/ApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 
+#include <ossia/detail/logger.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/local/local.hpp>
@@ -233,14 +234,16 @@ void OSCDevice::setLearning(bool b)
 }
 
 void OSCDevice::setup_zeroconf(const OSCSpecificSettings& stgs, const std::string& name)
+try
 {
   if(stgs.bonjour)
   {
     if(auto udp = ossia_variant_alias::get_if<ossia::net::udp_configuration>(
            &stgs.configuration.transport))
     {
-      m_zeroconf
-          = ossia::net::make_zeroconf_server(name, "_osc._udp", "", udp->local->port, 0);
+      if(udp->local)
+        m_zeroconf = ossia::net::make_zeroconf_server(
+            name, "_osc._udp", "", udp->local->port, 0);
     }
     else if(
         auto tcp = ossia_variant_alias::get_if<ossia::net::tcp_client_configuration>(
@@ -255,5 +258,10 @@ void OSCDevice::setup_zeroconf(const OSCSpecificSettings& stgs, const std::strin
       m_zeroconf = ossia::net::make_zeroconf_server(name, "_osc._ws", "", ws->port, 0);
     }
   }
+}
+catch(const std::exception& e)
+{
+  // The device works all the same, but others do not find it by themselves
+  ossia::logger().error("Cannot announce {} on the network: {}", name, e.what());
 }
 }

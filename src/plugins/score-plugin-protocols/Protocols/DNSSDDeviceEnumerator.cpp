@@ -1,6 +1,7 @@
 #include "DNSSDDeviceEnumerator.hpp"
 
 #if defined(OSSIA_DNSSD)
+#include <ossia/detail/logger.hpp>
 #include <ossia/network/resolve.hpp>
 
 #include <boost/asio/io_context.hpp>
@@ -12,6 +13,8 @@
 
 #include <wobjectimpl.h>
 
+#include <atomic>
+#include <optional>
 #include <thread>
 
 namespace Protocols
@@ -23,10 +26,9 @@ class DNSSDWorker
 {
   W_OBJECT(DNSSDWorker)
 public:
-  explicit DNSSDWorker(const std::string& service)
-      : m_serv{service}
+  explicit DNSSDWorker(std::string service)
+      : m_service{std::move(service)}
   {
-    m_serv.addListener(static_cast<servus::Listener*>(this));
   }
 
   void instanceResolved(
@@ -34,8 +36,8 @@ public:
   {
     QMap<QString, QString> keys;
 
-    for(auto& k : m_serv.getKeys(instance))
-      keys[QString::fromStdString(k)] = QString::fromStdString(m_serv.get(instance, k));
+    for(auto& k : m_serv->getKeys(instance))
+      keys[QString::fromStdString(k)] = QString::fromStdString(m_serv->get(instance, k));
 
     on_newHost(
         QString::fromStdString(instance), QString::fromStdString(ip),
@@ -58,8 +60,8 @@ public:
 
     m_instances.insert(instance);
 
-    std::string ip = m_serv.get(instance, "servus_ip");
-    std::string port = m_serv.get(instance, "servus_port");
+    std::string ip = m_serv->get(instance, "servus_ip");
+    std::string port = m_serv->get(instance, "servus_port");
     if(!ip.empty() && is_num_port(port))
     {
       return instanceResolved(instance, ip, port);
@@ -67,7 +69,7 @@ public:
 
     std::string host = ip;
     if(host.empty())
-      host = m_serv.get(instance, "servus_host");
+      host = m_serv->get(instance, "servus_host");
 
 #if defined(_WIN32)
     if(!host.empty() && host.back() == '.')
@@ -101,29 +103,50 @@ public:
 
   void start()
   {
-    m_serv.beginBrowsing(servus::Interface::IF_ALL);
-    m_serv.browse(100);
-    m_timer = startTimer(250);
+    if(m_cancelled.load(std::memory_order_relaxed))
+      return;
+
+    try
+    {
+      m_serv.emplace(m_service);
+      m_serv->addListener(this);
+      m_serv->beginBrowsing(servus::Interface::IF_ALL);
+      m_serv->browse(100);
+      m_timer = startTimer(250);
+    }
+    catch(const std::exception& e)
+    {
+      ossia::logger().error(
+          "Cannot look for {} on the network: {}", m_service, e.what());
+    }
   }
+
+  void cancel() { m_cancelled.store(true, std::memory_order_relaxed); }
 
   void stop()
   {
-    killTimer(m_timer);
-    m_serv.removeListener(this);
-    m_serv.endBrowsing();
+    if(m_timer != -1)
+      killTimer(m_timer);
+    if(m_serv)
+    {
+      m_serv->removeListener(this);
+      m_serv->endBrowsing();
+    }
     this->deleteLater();
   }
 
-  void timerEvent(QTimerEvent* ev) override { m_serv.browse(10); }
+  void timerEvent(QTimerEvent* ev) override { m_serv->browse(10); }
 
   void on_newHost(
       const QString& name, const QString& ip, const QString& port,
       const QMap<QString, QString>& keys) W_SIGNAL(on_newHost, name, ip, port, keys);
   void on_removedHost(QString name) W_SIGNAL(on_removedHost, name);
 
-  servus::Servus m_serv;
+  const std::string m_service;
+  std::optional<servus::Servus> m_serv;
   ossia::flat_set<std::string> m_instances;
   int m_timer{-1};
+  std::atomic_bool m_cancelled{};
 };
 }
 
@@ -162,6 +185,7 @@ void DNSSDEnumerator::start()
 
 void DNSSDEnumerator::stop()
 {
+  m_worker->cancel();
   QMetaObject::invokeMethod(m_worker, &DNSSDWorker::stop, Qt::QueuedConnection);
 }
 
@@ -169,6 +193,5 @@ void DNSSDEnumerator::enumerate(
     std::function<void(const QString&, const Device::DeviceSettings&)> f) const
 {
 }
-
-#endif
 }
+#endif

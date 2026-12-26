@@ -923,6 +923,13 @@ if(TARGET score_plugin_protocols)
     SOURCES DeviceExplorerDialogPlacementTest.cpp
     GUI
     PLUGINS score_plugin_deviceexplorer score_plugin_protocols score_lib_device)
+  if(OSSIA_DNSSD AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+    score_add_test(test_integration_avahi_unreachable
+      SOURCES AvahiUnreachableTest.cpp
+      GUI
+      PLUGINS score_plugin_deviceexplorer score_plugin_protocols score_lib_device)
+    set_tests_properties(test_integration_avahi_unreachable PROPERTIES SKIP_RETURN_CODE 4)
+  endif()
 endif()
 
 # Writes into a published control while stopped, while playing, and while
