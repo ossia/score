@@ -36,6 +36,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -199,8 +200,9 @@ TEST_CASE(
     {
       const auto before = p->value();
       gv.resize(gv.width() + 37, gv.height() + 23);
-      pump_for(100);
+      // Before the window's layout may give the view its size back
       o.sizeFollowedView = p->value() != before;
+      pump_for(100);
     }
 
     if(render)
@@ -386,6 +388,19 @@ void show_laid_out(Scenario::ScenarioDocumentView& view)
   pump_for(200);
 }
 
+//! The size of the view as its window's layout gives it: set on the view itself, the
+//! layout may take it back
+void resize_laid_out(Scenario::ScenarioDocumentView& view, int dw, int dh)
+{
+  auto& gv = view.view();
+  auto* w = gv.window();
+  REQUIRE(w);
+  const auto before = gv.size();
+  w->resize(w->width() + dw, w->height() + dh);
+  REQUIRE(score::test::wait_until([&] { return gv.size() != before; }, 10000));
+  pump_for(100);
+}
+
 std::string to_string(QSize s)
 {
   return std::to_string(s.width()) + "x" + std::to_string(s.height());
@@ -424,7 +439,6 @@ TEST_CASE(
       return;
     }
     auto& view = *scenario_view(*doc);
-    auto& gv = view.view();
     auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
     show_laid_out(view);
 
@@ -440,8 +454,7 @@ TEST_CASE(
       auto* dev = add_background_device(doc->context(), QStringLiteral("Win"));
       REQUIRE(dev);
       pump_for(100);
-      gv.resize(gv.width() + 37, gv.height() + 23);
-      pump_for(100);
+      resize_laid_out(view, 37, 23);
 
       auto* node = device_node(doc->context(), QStringLiteral("Win"));
       REQUIRE(node);
@@ -449,8 +462,7 @@ TEST_CASE(
       disp.submit(new Explorer::Command::Remove{plug, *node});
       pump_for(100);
 
-      gv.resize(gv.width() - 61, gv.height() - 41);
-      pump_for(100);
+      resize_laid_out(view, -61, -41);
       doc->commandStack().undo();
     }
     pump_for(100);
@@ -460,8 +472,7 @@ TEST_CASE(
     REQUIRE(dynamic_cast<background_device*>(dev->getDevice()));
     loaded = device_sizes(view, *dev);
 
-    gv.resize(gv.width() + 53, gv.height() + 29);
-    pump_for(100);
+    resize_laid_out(view, 53, 29);
     resized = device_sizes(view, *dev);
 
     ctx.docManager.forceCloseDocument(ctx, *doc);
