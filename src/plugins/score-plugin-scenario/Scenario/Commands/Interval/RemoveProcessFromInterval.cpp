@@ -6,6 +6,7 @@
 #include <Process/ProcessList.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -39,7 +40,9 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
   auto& proc = interval.processes.at(m_processId);
   s1.readFrom(proc);
 
-  m_cables = Dataflow::saveCables({&proc}, score::IDocument::documentContext(interval));
+  auto& ctx = score::IDocument::documentContext(interval);
+  m_buses = Scenario::saveBuses({&proc}, ctx);
+  m_cables = Dataflow::saveCables({&proc}, ctx);
 
   m_smallView = interval.smallView();
   m_smallViewVisible = interval.smallViewVisible();
@@ -47,6 +50,7 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
 
 void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
 {
+  const SoloMuteScope solos{ctx, &m_buses};
   auto& interval = m_path.find(ctx);
   DataStream::Deserializer s{m_serializedProcessData};
   auto& fact = ctx.app.interfaces<Process::ProcessFactoryList>();
@@ -55,6 +59,7 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   AddProcess(interval, proc);
 
   Dataflow::restoreCables(m_cables, ctx);
+  Scenario::restoreBuses(m_buses, ctx);
 
   interval.restoreSmallView(m_smallView);
   interval.setSmallViewVisible(m_smallViewVisible);
@@ -84,13 +89,13 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
 void RemoveProcessFromInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_path << m_processId << m_serializedProcessData << m_cables << m_smallView
-    << m_smallViewVisible;
+    << m_smallViewVisible << m_buses;
 }
 
 void RemoveProcessFromInterval::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_path >> m_processId >> m_serializedProcessData >> m_cables >> m_smallView
-      >> m_smallViewVisible;
+      >> m_smallViewVisible >> m_buses;
 }
 }
 }

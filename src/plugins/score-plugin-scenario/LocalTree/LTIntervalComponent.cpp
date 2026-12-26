@@ -142,7 +142,8 @@ IntervalBase::IntervalBase(
   add_get<IntervalDurations::p_percentage>(interval.duration);
 
   add<IntervalDurations::p_speed>(interval.duration);
-  add<IntervalModel::p_muted>(interval);
+  m_properties.push_back(
+      add_property<IntervalModel::p_liveMuted>(node(), interval, "muted", this));
 }
 
 ProcessComponent*

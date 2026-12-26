@@ -1,6 +1,7 @@
 #pragma once
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 #include <Scenario/Document/Interval/Slot.hpp>
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -43,6 +44,7 @@ private:
   Id<Process::ProcessModel> m_processId;
   QByteArray m_serializedProcessData;
   Dataflow::SerializedCables m_cables;
+  SavedBuses m_buses;
 
   Rack m_smallView;
   bool m_smallViewVisible{};

@@ -9,11 +9,13 @@
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/Interval/SetMuteSolo.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
 
 #include <score/application/ApplicationContext.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/graphics/GraphicsSliderBaseImpl.hpp>
 #include <score/graphics/ItemBounder.hpp>
@@ -105,7 +107,7 @@ void TemporalIntervalHeader::paint(
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setPen(style.NoPen());
     painter->setBrush(
-        itv.muted() ? style.MutedIntervalHeaderBackground() : style.SlotHeader());
+        itv.liveMuted() ? style.MutedIntervalHeaderBackground() : style.SlotHeader());
 
     painter->drawPolygon(m_poly);
     painter->setRenderHint(QPainter::Antialiasing, false);
@@ -245,12 +247,14 @@ void TemporalIntervalHeader::updateOverlay()
         tr("Mute\nMute the audio output of this interval. Processes will still execute "
            "but will not produce output."));
 
-    if(itv.muted())
+    if(itv.liveMuted())
       m_mute->toggle();
     connect(
         m_mute, &score::QGraphicsPixmapToggle::toggled, &m_presenter,
-        [&itv](bool b) { ((IntervalModel&)itv).setMuted(b); });
-    con(itv, &IntervalModel::mutedChanged, m_mute,
+        [this, &itv](bool b) {
+      toggleMute(itv, b, m_presenter.context().commandStack);
+    });
+    con(itv, &IntervalModel::liveMutedChanged, m_mute,
         [this](bool b) { m_mute->setState(b); });
   }
 

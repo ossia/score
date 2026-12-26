@@ -2,8 +2,10 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 #include <Scenario/Instantiations.hpp>
 
+#include <score/model/path/Path.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateModel.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/serialization/VisitorInterface.hpp>
@@ -54,9 +56,18 @@ public:
 
   score::EntityMap<Process::Cable> cables;
 
-  void addBus(const IntervalModel*);
+  //! At the end, or at the given place.
+  void addBus(const IntervalModel*, int index = -1);
   void removeBus(const IntervalModel*);
   void busDeleted(const IdentifiedObjectAbstract* itv);
+
+  //! Silences every bus that neither is soloed nor contains or is contained in
+  //! a soloed bus, as soon as one bus is soloed.
+  void updateSoloMutes();
+
+  //! Mutes an interval that is about to play if it is a silenced bus which the
+  //! running undo has recreated but not made a bus again yet.
+  void silenceRestored(IntervalModel& itv) const;
 
   std::vector<const IntervalModel*> busIntervals;
 
@@ -65,10 +76,16 @@ public:
   const score::DocumentContext& context() const noexcept { return m_context; }
 
 private:
+  friend class SoloMuteScope;
   void init();
   const score::DocumentContext& m_context;
   BaseScenario* m_baseScenario{};
   std::vector<QByteArray> m_savedCables;
   rapidjson::Document m_savedCablesJson;
+
+  const SavedBuses* m_restoredBuses{};
+  int m_soloMuteScopes{};
+  bool m_soloMutesChanged{};
 };
+
 }

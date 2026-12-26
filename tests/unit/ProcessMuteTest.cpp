@@ -7,7 +7,8 @@
 //    documents (without the key) load unmuted;
 //  * it reaches the running process, and its undo too;
 //  * a muted box mutes every process, and unmuting it keeps the processes
-//    muted on their own muted (ossia unmutes them all).
+//    muted on their own muted (ossia unmutes them all);
+//  * a muted process is muted before the audio thread can have its node.
 //
 // The execution queue is drained by hand (runAllCommands): nothing plays.
 
@@ -15,6 +16,7 @@
 #include <Process/Process.hpp>
 
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -24,6 +26,7 @@
 #include <Execution/DocumentPlugin.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/model/EntityMap.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -40,6 +43,8 @@
 #include <score_test/Document.hpp>
 #include <score_test/Execution.hpp>
 #include <score_test/Project.hpp>
+
+#include <optional>
 
 namespace
 {
@@ -77,6 +82,28 @@ bool runs(const ossia::time_process& p)
 {
   return p.unmuted() && !(p.node && p.node->muted());
 }
+
+//! Looks at the node of a process that comes back while its interval plays when
+//! the process is told to start: its node was just registered.
+struct StartObserver : Nano::Observer
+{
+  explicit StartObserver(Execution::DocumentPlugin& plug)
+      : plug{plug}
+  {
+  }
+
+  void added(Process::ProcessModel& p)
+  {
+    QObject::connect(&p, &Process::ProcessModel::startExecution, &p, [this, &p] {
+      for(const auto& [node, proc] : plug.context().setup.proc_map)
+        if(proc == &p)
+          muted_at_start = node->muted();
+    });
+  }
+
+  Execution::DocumentPlugin& plug;
+  std::optional<bool> muted_at_start;
+};
 }
 
 TEST_CASE(
@@ -176,6 +203,41 @@ TEST_CASE("A process mute reaches the running process", "[process][mute][exec]")
     score::test::run_exec(plug);
     CHECK(runs(*pb));
 
+    plug.clear();
+  });
+}
+
+TEST_CASE("A muted process is muted before its node is published", "[process][mute][exec]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::test::base_interval(*doc);
+    auto& proc = add_automation(*doc, itv);
+    set_muted(*doc, proc, true);
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    // One of them sees the process before the execution does, whatever the
+    // order in which the signal calls its observers.
+    StartObserver before{plug}, after{plug};
+    itv.processes.mutable_added.connect<&StartObserver::added>(before);
+    plug.reload(true, itv);
+    score::test::run_exec(plug);
+    itv.processes.mutable_added.connect<&StartObserver::added>(after);
+
+    itv.setExecuting(true);
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::RemoveProcessFromInterval>(itv, proc.id());
+    score::test::run_exec(plug);
+    doc->commandStack().undo();
+
+    const auto muted
+        = before.muted_at_start ? before.muted_at_start : after.muted_at_start;
+    REQUIRE(muted.has_value());
+    CHECK(*muted);
+
+    score::test::run_exec(plug);
+    itv.setExecuting(false);
     plug.clear();
   });
 }

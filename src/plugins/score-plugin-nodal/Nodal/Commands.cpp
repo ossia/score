@@ -175,12 +175,14 @@ RemoveNode::RemoveNode(const Model& p, const Process::ProcessModel& n)
   DataStream::Serializer s1{&m_block};
   s1.readFrom(n);
 
-  m_cables = Dataflow::saveCables(
-      {const_cast<Process::ProcessModel*>(&n)}, score::IDocument::documentContext(p));
+  auto& ctx = score::IDocument::documentContext(p);
+  m_cables = Dataflow::saveCables({const_cast<Process::ProcessModel*>(&n)}, ctx);
+  m_buses = Scenario::saveBuses({const_cast<Process::ProcessModel*>(&n)}, ctx);
 }
 
 void RemoveNode::undo(const score::DocumentContext& ctx) const
 {
+  const Scenario::SoloMuteScope solos{ctx, &m_buses};
   DataStream::Deserializer s{m_block};
   auto& proc = m_path.find(ctx);
 
@@ -190,6 +192,7 @@ void RemoveNode::undo(const score::DocumentContext& ctx) const
   proc.nodes.add(node);
 
   Dataflow::restoreCables(m_cables, ctx);
+  Scenario::restoreBuses(m_buses, ctx);
 }
 
 void RemoveNode::redo(const score::DocumentContext& ctx) const
@@ -205,12 +208,12 @@ void RemoveNode::redo(const score::DocumentContext& ctx) const
 
 void RemoveNode::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_id << m_block << m_cables;
+  s << m_path << m_id << m_block << m_cables << m_buses;
 }
 
 void RemoveNode::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_id >> m_block >> m_cables;
+  s >> m_path >> m_id >> m_block >> m_cables >> m_buses;
 }
 
 

@@ -198,8 +198,26 @@ public:
   const FullSlot& getFullViewSlot(int slot) const;
   FullSlot& getFullViewSlot(int slot);
 
+  //! The saved mute: only commands and scripts change it. Setting it also sets
+  //! the live one.
   bool muted() const noexcept { return m_muted; }
   void setMuted(bool m);
+
+  //! The mute that plays, never saved: goes back to muted() at the end of the
+  //! execution, as the live speed.
+  bool liveMuted() const noexcept { return m_liveMuted; }
+  void setLiveMuted(bool m);
+
+  bool soloed() const noexcept { return m_soloed; }
+  void setSoloed(bool m);
+
+  //! Silenced because another bus is soloed. Computed by the document from
+  //! the buses' solo states, never saved.
+  bool soloMuted() const noexcept { return m_soloMuted; }
+  void setSoloMuted(bool m);
+
+  //! What the execution hears: muted, or silenced by another bus's solo.
+  bool effectivelyMuted() const noexcept { return m_liveMuted || m_soloMuted; }
 
   bool graphal() const noexcept { return m_graphal; }
   void setGraphal(bool m);
@@ -281,6 +299,12 @@ public:
 
   void mutedChanged(bool arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, mutedChanged, arg_1)
+  void liveMutedChanged(bool arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, liveMutedChanged, arg_1)
+  void soloedChanged(bool arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, soloedChanged, arg_1)
+  void soloMutedChanged(bool arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, soloMutedChanged, arg_1)
   void executingChanged(bool arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, executingChanged, arg_1)
 
@@ -295,6 +319,9 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, nodalScaleChanged, arg_1)
 
   PROPERTY(bool, muted READ muted WRITE setMuted NOTIFY mutedChanged)
+  PROPERTY(
+      bool, liveMuted READ liveMuted WRITE setLiveMuted NOTIFY liveMutedChanged)
+  PROPERTY(bool, soloed READ soloed WRITE setSoloed NOTIFY soloedChanged)
   PROPERTY(bool, graphal READ graphal WRITE setGraphal NOTIFY graphalChanged)
   PROPERTY(
       double, heightPercentage READ heightPercentage WRITE setHeightPercentage NOTIFY
@@ -349,6 +376,9 @@ private:
   ViewMode m_viewMode : 1;
   bool m_smallViewShown : 1;
   bool m_muted : 1;
+  bool m_liveMuted : 1;
+  bool m_soloed : 1;
+  bool m_soloMuted : 1;
   bool m_executing : 1;
 
   bool m_hasSignature : 1;

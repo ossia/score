@@ -13,8 +13,13 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/model/IdentifierDebug.hpp>
+#include <score/model/tree/TreeNode.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
+#include <ossia/detail/small_vector.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -22,6 +27,8 @@
 #include <QFileInfo>
 
 #include <wobjectimpl.h>
+
+#include <utility>
 
 W_OBJECT_IMPL(Scenario::ScenarioDocumentModel)
 
@@ -177,7 +184,11 @@ void ScenarioDocumentModel::finishLoading()
     connect(
         itv, &Scenario::IntervalModel::identified_object_destroying, this,
         &ScenarioDocumentModel::busDeleted, Qt::UniqueConnection);
+    connect(
+        itv, &Scenario::IntervalModel::soloedChanged, this,
+        &ScenarioDocumentModel::updateSoloMutes, Qt::UniqueConnection);
   }
+  updateSoloMutes();
 }
 
 ScenarioDocumentModel::~ScenarioDocumentModel() { }
@@ -187,15 +198,22 @@ IntervalModel& ScenarioDocumentModel::baseInterval() const
   return m_baseScenario->interval();
 }
 
-void ScenarioDocumentModel::addBus(const Scenario::IntervalModel* itv)
+void ScenarioDocumentModel::addBus(const Scenario::IntervalModel* itv, int index)
 {
   if(!ossia::contains(busIntervals, itv))
   {
-    busIntervals.push_back(itv);
+    if(ossia::valid_index(index, busIntervals))
+      busIntervals.insert(busIntervals.begin() + index, itv);
+    else
+      busIntervals.push_back(itv);
     const_cast<IntervalModel*>(itv)->busChanged(true);
     connect(
         itv, &Scenario::IntervalModel::identified_object_destroying, this,
         [this, itv] { removeBus(itv); });
+    connect(
+        itv, &Scenario::IntervalModel::soloedChanged, this,
+        &ScenarioDocumentModel::updateSoloMutes, Qt::UniqueConnection);
+    updateSoloMutes();
     busesChanged();
   }
 }
@@ -205,7 +223,12 @@ void ScenarioDocumentModel::removeBus(const Scenario::IntervalModel* itv)
   if(ossia::contains(busIntervals, itv))
   {
     ossia::remove_erase(busIntervals, itv);
+    disconnect(
+        itv, &Scenario::IntervalModel::soloedChanged, this,
+        &ScenarioDocumentModel::updateSoloMutes);
+    const_cast<IntervalModel*>(itv)->setSoloMuted(false);
     const_cast<IntervalModel*>(itv)->busChanged(false);
+    updateSoloMutes();
     busesChanged();
   }
 }
@@ -215,6 +238,7 @@ void ScenarioDocumentModel::busDeleted(const IdentifiedObjectAbstract* itv)
   if(ossia::contains(busIntervals, itv))
   {
     ossia::remove_erase(busIntervals, itv);
+    updateSoloMutes();
     busesChanged();
   }
 }
@@ -222,6 +246,102 @@ void ScenarioDocumentModel::busDeleted(const IdentifiedObjectAbstract* itv)
 bool ScenarioDocumentModel::closing() const noexcept
 {
   return !m_baseScenario || m_context.document.closing();
+}
+
+void ScenarioDocumentModel::updateSoloMutes()
+{
+  if(m_soloMuteScopes > 0)
+  {
+    m_soloMutesChanged = true;
+    return;
+  }
+
+  ossia::small_vector<const IntervalModel*, 8> soloed;
+  for(auto bus : busIntervals)
+    if(bus->soloed())
+      soloed.push_back(bus);
+
+  for(auto bus : busIntervals)
+  {
+    bool heard = soloed.empty() || bus->soloed();
+    for(auto s : soloed)
+    {
+      if(heard)
+        break;
+      heard = isAncestor<QObject>(*s, bus) || isAncestor<QObject>(*bus, s);
+    }
+    const_cast<IntervalModel*>(bus)->setSoloMuted(!heard);
+  }
+}
+
+void ScenarioDocumentModel::silenceRestored(IntervalModel& itv) const
+{
+  if(!m_restoredBuses)
+    return;
+
+  for(const auto& bus : *m_restoredBuses)
+  {
+    if(bus.removed && bus.silenced && bus.path.try_find(m_context) == &itv)
+    {
+      itv.setSoloMuted(true);
+      return;
+    }
+  }
+}
+
+SoloMuteScope::SoloMuteScope(
+    const score::DocumentContext& ctx, const SavedBuses* restored)
+    : m_doc{ctx.model<ScenarioDocumentModel>()}
+    , m_outer{m_doc.m_restoredBuses}
+{
+  m_doc.m_soloMuteScopes++;
+  if(restored)
+    m_doc.m_restoredBuses = restored;
+}
+
+SoloMuteScope::~SoloMuteScope()
+{
+  m_doc.m_restoredBuses = m_outer;
+  if(--m_doc.m_soloMuteScopes == 0 && std::exchange(m_doc.m_soloMutesChanged, false))
+    m_doc.updateSoloMutes();
+}
+
+SavedBuses saveBuses(const QObjectList& objs, const score::DocumentContext& ctx)
+{
+  const auto& buses = ctx.model<ScenarioDocumentModel>().busIntervals;
+  const auto inside = [&objs](const IntervalModel* bus) {
+    for(const QObject* o = bus; o; o = o->parent())
+      if(objs.contains(o))
+        return true;
+    return false;
+  };
+  if(objs.empty() || ossia::none_of(buses, inside))
+    return {};
+
+  SavedBuses saved;
+  saved.reserve(buses.size());
+  for(auto bus : buses)
+    saved.push_back(
+        {.path = *bus, .removed = inside(bus), .silenced = bus->soloMuted()});
+  return saved;
+}
+
+void restoreBuses(const SavedBuses& buses, const score::DocumentContext& ctx)
+{
+  auto& doc = ctx.model<ScenarioDocumentModel>();
+  // After the bus that came before it: another command of the same macro may
+  // not have put its own back yet.
+  int index = 0;
+  for(const auto& [path, removed, silenced] : buses)
+  {
+    auto itv = path.try_find(ctx);
+    if(!itv)
+      continue;
+    if(removed)
+      doc.addBus(itv, index);
+    if(auto it = ossia::find(doc.busIntervals, itv); it != doc.busIntervals.end())
+      index = int(it - doc.busIntervals.begin()) + 1;
+  }
 }
 
 void ScenarioDocumentModel::close()

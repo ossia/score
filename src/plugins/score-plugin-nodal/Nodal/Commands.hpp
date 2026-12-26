@@ -1,7 +1,7 @@
 #pragma once
-#include <score_plugin_nodal_export.h>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
@@ -16,6 +16,7 @@
 #include <score/tools/IdentifierGeneration.hpp>
 
 #include <score_plugin_deviceexplorer_export.h>
+#include <score_plugin_nodal_export.h>
 
 namespace Nodal
 {
@@ -72,11 +73,18 @@ private:
   Id<Process::ProcessModel> m_id;
   QByteArray m_block;
   Dataflow::SerializedCables m_cables;
+  Scenario::SavedBuses m_buses;
 };
 
 class RemoveNodes final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), RemoveNodes, "Remove nodes")
+public:
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    const Scenario::SoloMuteScope solos{ctx};
+    AggregateCommand::undo(ctx);
+  }
 };
 
 class ReplaceAllNodes final : public score::Command

@@ -6,6 +6,7 @@
 #include <Process/TimeValueSerialization.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 
@@ -26,29 +27,21 @@ IntervalSaveData::IntervalSaveData(
     : intervalPath{interval}
 {
   processes.reserve(interval.processes.size());
-  if(saveIntemporal)
+  QObjectList saved;
+  saved.reserve(interval.processes.size());
+  for(auto& process : interval.processes)
   {
-    for(const auto& process : interval.processes)
-    {
-      QByteArray arr;
-      DataStream::Serializer s{&arr};
-      s.readFrom(process);
-      processes.push_back(std::move(arr));
-    }
+    if(!saveIntemporal && (process.flags() & Process::ProcessFlags::TimeIndependent))
+      continue;
+
+    QByteArray arr;
+    DataStream::Serializer s{&arr};
+    s.readFrom(process);
+    processes.push_back(std::move(arr));
+    saved.push_back(&process);
   }
-  else
-  {
-    for(const auto& process : interval.processes)
-    {
-      if(!(process.flags() & Process::ProcessFlags::TimeIndependent))
-      {
-        QByteArray arr;
-        DataStream::Serializer s{&arr};
-        s.readFrom(process);
-        processes.push_back(std::move(arr));
-      }
-    }
-  }
+  buses = saveBuses(saved, score::IDocument::documentContext(interval));
+
   racks.reserve(2);
 
   {
@@ -70,6 +63,8 @@ IntervalSaveData::IntervalSaveData(
 
 void IntervalSaveData::reload(Scenario::IntervalModel& interval) const
 {
+  const SoloMuteScope solos{score::IDocument::documentContext(interval), &buses};
+
   auto& comps = score::AppComponents();
   auto& procsfactories = comps.interfaces<Process::ProcessFactoryList>();
   for(auto& sourceproc : processes)
@@ -96,6 +91,8 @@ void IntervalSaveData::reload(Scenario::IntervalModel& interval) const
     des.writeTo(r);
     interval.replaceFullView(std::move(r));
   }
+
+  restoreBuses(buses, score::IDocument::documentContext(interval));
 }
 }
 
@@ -125,7 +122,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamReader::read(const Scenario::IntervalSaveData& intervalProperties)
 {
   m_stream << intervalProperties.intervalPath << intervalProperties.processes
-           << intervalProperties.racks;
+           << intervalProperties.racks << intervalProperties.buses;
   insertDelimiter();
 }
 
@@ -134,7 +131,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamWriter::write(Scenario::IntervalSaveData& intervalProperties)
 {
   m_stream >> intervalProperties.intervalPath >> intervalProperties.processes
-      >> intervalProperties.racks;
+      >> intervalProperties.racks >> intervalProperties.buses;
 
   checkDelimiter();
 }
