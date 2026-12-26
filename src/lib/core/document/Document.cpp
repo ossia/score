@@ -219,6 +219,8 @@ void Document::ready()
   else
   {
     m_backupMgr = new DocumentBackupManager{saveAsByteArray(), *this};
+    // Nothing was edited in it yet
+    m_commandStack.markCurrentIndexAsSaved();
     m_backupMgr->updateBackupData();
   }
 
