@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <vector>
 
 #include <Gfx/Graph/IdleInhibitor.hpp>
@@ -17,6 +18,34 @@
 namespace score::gfx
 {
 struct ScreenNode;
+struct SwapIntervalControl;
+
+/**
+ * @brief Decides which OpenGL window waits for its display when several are shown.
+ *
+ * The windows are presented one after the other on the same thread. A driver may
+ * make each buffer swap wait for its own refresh (NVIDIA on X11 does): with n
+ * waiting windows, the rate is divided by n. So only one of them waits, the first
+ * one in this order:
+ * 1. a window whose frames are driven by the display itself;
+ * 2. top-level windows before windows embedded in the interface;
+ * 3. the display with the highest refresh rate: it holds the others up the least;
+ * 4. the primary display;
+ * 5. the window created first.
+ *
+ * Only windows that are on screen count, and the choice is made at each frame: when
+ * the waiting window is hidden or closed, the next one in the order takes over.
+ */
+struct SCORE_PLUGIN_GFX_EXPORT DisplayWaitPriority
+{
+  double refreshRate{};
+  int64_t creationIndex{};
+  bool drivenByDisplay{};
+  bool topLevel{};
+  bool primaryScreen{};
+
+  bool before(const DisplayWaitPriority& other) const noexcept;
+};
 
 /**
  * @brief A platform window in which the content is going to be rendered
@@ -81,6 +110,14 @@ public:
   std::function<void()> onDeviceLost;
 
   bool deviceLost() const noexcept { return m_deviceLost; }
+
+  //! Whether presenting this window waits for its display: VSync is on and, for
+  //! OpenGL, this window is the one that waits (see DisplayWaitPriority).
+  bool waitsForDisplay() const;
+  //! Swap interval given to the driver, with the last frame for OpenGL and with the
+  //! swap chain for the other APIs; -1 before that, or where the platform decides.
+  int swapInterval() const noexcept { return m_swapInterval; }
+
   //! Held while the window is a shown top-level window: an output, not a preview.
   bool inhibitsIdle() const noexcept { return m_idleInhibitor.held(); }
 
@@ -97,12 +134,19 @@ public:
   void fps(float v) W_SIGNAL(fps, v);
 
 private:
+  int present();
+  bool canWaitForDisplay() const;
+  DisplayWaitPriority displayWaitPriority() const;
+
   std::shared_ptr<RenderState> state;
   GraphicsApi m_api{};
   QRhiSwapChain* m_swapChain{};
   QElapsedTimer m_timer;
   QElapsedTimer m_fpsPushTimer;
   double m_fps{0.};
+  int64_t m_creationIndex{};
+  std::unique_ptr<SwapIntervalControl> m_swapIntervalControl;
+  int m_swapInterval{-1};
 
   bool m_closed = false;
   IdleInhibitor m_idleInhibitor;
