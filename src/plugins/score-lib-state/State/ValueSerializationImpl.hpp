@@ -4,6 +4,8 @@
 #include <ossia/detail/size.hpp>
 #include <ossia/detail/typelist.hpp>
 
+#include <stdexcept>
+
 template <>
 struct TSerializer<JSONObject, ossia::value_variant_type>
 {
@@ -34,7 +36,7 @@ struct TSerializer<JSONObject, ossia::value_variant_type>
 //////////// Value Variant serialization /////////////
 template <typename Functor>
 void apply_typeonly(
-    Functor&& functor, ossia::value_variant_type::Type type,
+    Functor&& functor, quint64 type,
     ossia::value_variant_type& var)
 {
   using namespace ossia;
@@ -61,7 +63,7 @@ void apply_typeonly(
     case value_variant_type::Type::Type9:
       return functor(typeholder<value_map_type>{}, var);
     default:
-      throw;
+      throw std::runtime_error("Corrupt save file: unknown value type.");
   }
 }
 
@@ -104,7 +106,7 @@ struct TSerializer<DataStream, ossia::value_variant_type>
         s.stream() >> value;
         var = std::move(value);
           },
-          (var_t::Type)which, var);
+          which, var);
     }
     s.checkDelimiter();
   }

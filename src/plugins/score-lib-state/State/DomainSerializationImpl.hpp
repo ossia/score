@@ -4,6 +4,8 @@
 
 #include <ossia/detail/typelist.hpp>
 
+#include <stdexcept>
+
 //////////// Domain Variant serialization /////////////
 
 template <>
@@ -307,7 +309,7 @@ struct TSerializer<DataStream, ossia::domain_base<bool>>
 
 template <typename Functor>
 void apply_typeonly(
-    Functor&& functor, ossia::domain_base_variant::Type type,
+    Functor&& functor, quint64 type,
     ossia::domain_base_variant& var)
 {
   using namespace ossia;
@@ -334,7 +336,7 @@ void apply_typeonly(
     case domain_base_variant::Type::Type10:
       return functor(typeholder<ossia::domain_base<ossia::value>>{}, var);
     default:
-      throw;
+      throw std::runtime_error("Corrupt save file: unknown domain type.");
   }
 }
 
@@ -367,7 +369,7 @@ struct TSerializer<DataStream, ossia::domain_base_variant>
         s.stream() >> value;
         var = std::move(value);
           },
-          (var_t::Type)which, var);
+          which, var);
     }
     s.checkDelimiter();
   }
