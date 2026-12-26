@@ -5,6 +5,7 @@
 
 #include <Device/Protocol/ProtocolFactoryInterface.hpp>
 
+#include <Protocols/PixLite/ProtocolFactory.hpp>
 #include <Protocols/ProtocolLibrary.hpp>
 #include <Protocols/Settings/Factory.hpp>
 
@@ -100,7 +101,7 @@ std::vector<score::InterfaceBase*> score_plugin_protocols::factories(
 {
   return instantiate_factories<
       score::ApplicationContext,
-      FW<Device::ProtocolFactory
+      FW<Device::ProtocolFactory, PixLite::ProtocolFactory
 
 #if defined(OSSIA_PROTOCOL_BITFOCUS)
          ,

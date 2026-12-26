@@ -351,6 +351,23 @@ set(LIBMAPPER_CLIENT_SRCS
 
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
 
+target_sources(${PROJECT_NAME} PRIVATE
+  Protocols/PixLite/Client.cpp
+  Protocols/PixLite/Client.hpp
+  Protocols/PixLite/Device.cpp
+  Protocols/PixLite/Device.hpp
+  Protocols/PixLite/ProtocolFactory.cpp
+  Protocols/PixLite/ProtocolFactory.hpp
+  Protocols/PixLite/Settings.hpp
+  Protocols/PixLite/Transport.cpp
+  Protocols/PixLite/Transport.hpp
+  Protocols/PixLite/Discovery.cpp
+  Protocols/PixLite/Discovery.hpp
+  Protocols/PixLite/DiscoveryProtocol.cpp
+  Protocols/PixLite/DiscoveryProtocol.hpp
+)
+score_declare_feature(protocol_pixlite)
+
 if(OSSIA_PROTOCOL_OSC)
     target_sources(${PROJECT_NAME} PRIVATE ${OSC_HDRS} ${OSC_SRCS})
     score_declare_feature(protocol_osc)
