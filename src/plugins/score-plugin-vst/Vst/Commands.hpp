@@ -4,6 +4,8 @@
 
 #include <score/command/Command.hpp>
 
+#include <score_plugin_vst_export.h>
+
 namespace Process
 {
 class Port;
@@ -37,7 +39,7 @@ private:
   float m_old, m_new;
 };
 
-class CreateControl final : public score::Command
+class SCORE_PLUGIN_VST_TEST_EXPORT CreateControl final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), CreateControl, "Create a control")
 
@@ -57,7 +59,7 @@ private:
   float m_val{};
 };
 
-class RemoveControl final : public score::Command
+class SCORE_PLUGIN_VST_TEST_EXPORT RemoveControl final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), RemoveControl, "Remove a control")
 
@@ -74,6 +76,7 @@ protected:
 private:
   Path<Model> m_path;
   Id<Process::Port> m_id;
+  uint32_t m_index{};
   QByteArray m_control;
   Dataflow::SerializedCables m_cables;
 };

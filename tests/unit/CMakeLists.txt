@@ -1506,7 +1506,10 @@ if(TARGET score_plugin_vst)
   score_add_test(test_unit_vst_missing_plugin_control
     SOURCES VstMissingPluginControlTest.cpp
     GUI
-    PLUGINS score_plugin_scenario score_lib_process score_plugin_vst)
+    PLUGINS score_plugin_scenario score_plugin_automation score_plugin_dataflow
+            score_lib_process score_plugin_media score_plugin_vst)
+  target_include_directories(test_unit_vst_missing_plugin_control PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst")
 
   # A tick longer than a VST 2 plug-in's block size reaches it in blocks.
   score_add_test(test_unit_vst_node_blocks

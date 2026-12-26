@@ -5,20 +5,34 @@
 // bug (SCORE_SOFT_ASSERT): a debug build stopped on every such score
 // (score-corpus 2026/piranesi).
 //
-// Through the factory lists: the plug-in's classes are not exported.
+// The state the plug-in was saved with is written back as it is.
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Process/Preset.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
-#include <Inspector/InspectorLayout.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Automation/AutomationModel.hpp>
+#include <Dataflow/Commands/EditConnection.hpp>
+#include <Inspector/InspectorLayout.hpp>
+#include <Vst/Commands.hpp>
+#include <Vst/Control.hpp>
+#include <Vst/EffectModel.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/EntitySerialization.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
@@ -29,8 +43,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Process.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace
 {
@@ -117,5 +133,203 @@ TEST_CASE(
     CHECK(slider->value() == 0.25);
     control->setValue(0.75f);
     CHECK(slider->value() == 0.75);
+  });
+}
+
+TEST_CASE(
+    "a control of a VST that is not installed is removed and put back",
+    "[vst][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& dctx = doc->context();
+    auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& interval = root.baseInterval();
+
+    auto* vst = qobject_cast<vst::Model*>(loadMissingVst(ctx, *doc).release());
+    REQUIRE(vst != nullptr);
+    vst->setParent(&interval);
+    interval.processes.add(vst);
+
+    const CommandDispatcher<> disp{dctx.commandStack};
+    auto* automation = static_cast<Automation::ProcessModel*>(score::test::add_process(
+        *doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {}));
+    REQUIRE(automation != nullptr);
+    disp.submit<Dataflow::CreateCable>(
+        root, Id<Process::Cable>{1}, Process::CableType::ImmediateGlutton,
+        *automation->outlet, *controlOf(*vst));
+
+    const auto saved = [&] {
+      return score::marshall<JSONObject>(static_cast<const Process::ProcessModel&>(*vst))
+          .toByteArray();
+    };
+    const auto before = saved();
+    const auto id = controlOf(*vst)->id();
+
+    const auto check = [&] {
+      auto* control = controlOf(*vst);
+      REQUIRE(control != nullptr);
+      CHECK(control->id() == id);
+      REQUIRE(root.cables.size() == 1);
+      CHECK(root.cables.begin()->sink().try_find(dctx) == control);
+      CHECK(control->cables().size() == 1);
+      CHECK(saved() == before);
+    };
+    check();
+
+    disp.submit<vst::RemoveControl>(*vst, id);
+    for(int i = 0; i < 2; i++)
+    {
+      CHECK(controlOf(*vst) == nullptr);
+      CHECK(root.cables.empty());
+      doc->commandStack().undo();
+      check();
+
+      // Its slider, a remote control, the end of the execution
+      auto* control = controlOf(*vst);
+      control->setValue(0.75f);
+      CHECK(ossia::convert<float>(control->value()) == 0.75f);
+      control->setValue(0.25f);
+      vst->resetExecution();
+      if(i == 0)
+        doc->commandStack().redo();
+    }
+
+    // As made while the editor of the plug-in was open, before a crash
+    disp.submit<vst::CreateControl>(*vst, 7, 0.5f);
+    CHECK(vst->inlets().size() == 3);
+    doc->commandStack().undo();
+    check();
+  });
+}
+
+TEST_CASE(
+    "the control made before its VST was missing can be undone", "[vst][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto proc = loadMissingVst(ctx, *doc);
+    auto* vst = qobject_cast<vst::Model*>(proc.get());
+    REQUIRE(vst != nullptr);
+
+    // CreateControl::undo
+    vst->removeControl(1);
+    CHECK(controlOf(*vst) == nullptr);
+  });
+}
+
+TEST_CASE(
+    "the state of a VST that is not installed is saved back as it was", "[vst][save]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+
+    for(const char* state :
+        {R"_(, "Program": 5, "Data": "AQIDBAU="})_",
+         R"_(, "Program": 5, "Params": [0.125, 0.5, 0.75]})_"})
+    {
+      INFO(state);
+      QByteArray json{k_saved_vst};
+      json.chop(1);
+      json += state;
+      const auto parsed = readJson(json);
+
+      const auto check = [&](const Process::ProcessModel& p) {
+        const auto again = readJson(score::marshall<JSONObject>(p).toByteArray());
+        for(const char* key : {"Program", "Data", "Params", "EffectId"})
+        {
+          INFO(key);
+          REQUIRE(parsed.HasMember(key) == again.HasMember(key));
+          if(parsed.HasMember(key))
+            CHECK(parsed[key] == again[key]);
+        }
+        CHECK(p.inlets().size() == 2);
+      };
+
+      auto& factories = ctx.interfaces<Process::ProcessFactoryList>();
+      JSONObject::Deserializer des{parsed};
+      std::unique_ptr<Process::ProcessModel> proc{
+          deserialize_interface(factories, des, doc->context(), &doc->model())};
+      REQUIRE(proc != nullptr);
+      check(*proc);
+
+      proc->loadPreset(proc->savePreset());
+      check(*proc);
+
+      DataStream::Deserializer bytes{score::marshall<DataStream>(*proc)};
+      std::unique_ptr<Process::ProcessModel> copy{
+          deserialize_interface(factories, bytes, doc->context(), &doc->model())};
+      REQUIRE(copy != nullptr);
+      check(*copy);
+    }
+  });
+}
+
+TEST_CASE(
+    "a VST made again from its command after a crash, without its plug-in, takes no "
+    "control",
+    "[vst][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto* vst = qobject_cast<vst::Model*>(score::test::add_process(
+        *doc,
+        QString::fromLatin1(
+            score::uuids::toByteArray(Metadata<ConcreteKey_k, vst::Model>::get().impl())),
+        "1"));
+    REQUIRE(vst != nullptr);
+    REQUIRE(vst->inlets().empty());
+
+    const auto size = doc->commandStack().size();
+    CommandDispatcher<>{doc->context().commandStack}.submit<vst::CreateControl>(
+        *vst, 7, 0.5f);
+    CHECK(vst->inlets().empty());
+    CHECK(doc->commandStack().size() == size + 1);
+    doc->commandStack().undo();
+    CHECK(vst->inlets().empty());
+    doc->commandStack().redo();
+    CHECK(vst->inlets().empty());
+  });
+}
+
+TEST_CASE("a VST control put back takes its place", "[vst][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto proc = loadMissingVst(ctx, *doc);
+    auto* vst = qobject_cast<vst::Model*>(proc.release());
+    REQUIRE(vst != nullptr);
+    auto& interval
+        = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).baseInterval();
+    vst->setParent(&interval);
+    interval.processes.add(vst);
+
+    vst->on_addControl(7, 0.5f);
+    vst->on_addControl(9, 0.75f);
+    const auto order = [&] {
+      std::vector<int> res;
+      for(auto* in : vst->inlets())
+        res.push_back(in->id().val());
+      return res;
+    };
+    const auto before = order();
+    REQUIRE(before.size() == 4);
+
+    const CommandDispatcher<> disp{doc->context().commandStack};
+    for(std::size_t i = 1; i < before.size(); i++)
+    {
+      disp.submit<vst::RemoveControl>(*vst, Id<Process::Port>{before[i]});
+      CHECK(vst->inlets().size() == 3);
+      doc->commandStack().undo();
+      CHECK(order() == before);
+    }
   });
 }

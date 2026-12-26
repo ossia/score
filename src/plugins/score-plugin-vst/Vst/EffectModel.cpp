@@ -220,7 +220,8 @@ bool Model::hasExternalUI() const noexcept
 void Model::removeControl(int fxNum)
 {
   auto it = controls.find(fxNum);
-  SCORE_ASSERT(it != controls.end());
+  if(it == controls.end())
+    return;
   auto ctrl = it->second;
   controls.erase(it);
   for(auto it = m_inlets.begin(); it != m_inlets.end(); ++it)
@@ -238,8 +239,8 @@ void Model::removeControl(int fxNum)
 void Model::removeControl(const Id<Process::Port>& id)
 {
   auto it = ossia::find_if(m_inlets, [&](const auto& inl) { return inl->id() == id; });
-
-  SCORE_ASSERT(it != m_inlets.end());
+  if(it == m_inlets.end())
+    return;
   auto ctrl = safe_cast<ControlInlet*>(*it);
 
   controls.erase(ctrl->fxNum);
@@ -267,6 +268,8 @@ void Model::init()
   //  connect(this, &Model::addControl, this, &Model::on_addControl);
 
   connect(this, &Model::resetExecution, this, [this] {
+    if(!fx)
+      return;
     for(auto [index, ctl] : this->controls)
     {
       fx->setParameter(index, ctl->value());
@@ -290,24 +293,24 @@ void Model::setControlName(int fxnum, ControlInlet* ctrl)
 
 void Model::on_addControl(int i, float v)
 {
-  if(controls.find(i) != controls.end())
-  {
+  // Made again after a crash without the plug-in, the process has no ports: a
+  // control would take the place of the audio inlet
+  if(m_inlets.empty() || controls.find(i) != controls.end())
     return;
-  }
 
-  SCORE_ASSERT(controls.find(i) == controls.end());
   auto ctrl = new ControlInlet{Id<Process::Port>(getStrongId(inlets()).val()), this};
   ctrl->displayHandledExplicitly = true;
   ctrl->fxNum = i;
   ctrl->setValue(v);
 
   // Metadata
-  setControlName(i, ctrl);
+  if(fx)
+    setControlName(i, ctrl);
 
   on_addControl_impl(ctrl);
 }
 
-void Model::on_addControl_impl(ControlInlet* ctrl)
+void Model::on_addControl_impl(ControlInlet* ctrl, std::size_t at)
 {
   connect(
       ctrl, &ControlInlet::valueChanged, this,
@@ -327,7 +330,7 @@ void Model::on_addControl_impl(ControlInlet* ctrl)
     }
     */
   }
-  m_inlets.push_back(ctrl);
+  m_inlets.insert(m_inlets.begin() + std::min<std::size_t>(at, m_inlets.size()), ctrl);
   SCORE_ASSERT(controls.find(ctrl->fxNum) == controls.end());
   controls.insert({ctrl->fxNum, ctrl});
   SCORE_ASSERT(controls.find(ctrl->fxNum) != controls.end());
@@ -337,7 +340,7 @@ void Model::on_addControl_impl(ControlInlet* ctrl)
 
 void Model::on_controlChangedFromScore(int i, float newval)
 {
-  if(m_updatingFromPlugin)
+  if(!fx || m_updatingFromPlugin)
     return;
   if(std::abs(newval - fx->getParameter(i)) > 0.0001)
     fx->setParameter(i, newval);
@@ -832,10 +835,7 @@ void Model::load()
   SCORE_ASSERT(!fx);
   initFx();
   if(!fx)
-  {
     qDebug() << "not loading (no fx)";
-    return;
-  }
 
   for(std::size_t i = VST_FIRST_CONTROL_INDEX(takesMidi()); i < m_inlets.size(); i++)
   {
