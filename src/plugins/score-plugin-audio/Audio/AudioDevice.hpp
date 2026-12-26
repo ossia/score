@@ -78,6 +78,7 @@ public:
     return m_dev;
   }
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
+
   ossia::audio_protocol* getProtocol() const { return m_protocol; }
 
   //! Sets the gain of a port, which the document keeps: it is restored when

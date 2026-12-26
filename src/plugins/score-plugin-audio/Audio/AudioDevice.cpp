@@ -19,9 +19,12 @@
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/generic/generic_device.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <ossia-qt/js_utilities.hpp>
 
+#include <algorithm>
+#include <array>
 #include <functional>
 #include <limits>
 
@@ -52,7 +55,7 @@ AudioDevice::AudioDevice(const Device::DeviceSettings& settings)
   m_capas.canRefreshTree = true;
   m_capas.canRefreshValue = false;
   m_capas.hasCallbacks = false;
-  m_capas.canListen = false;
+  m_capas.canListen = true;
   m_capas.canSerialize = true;
   m_capas.buildsOwnTree = true;
   m_capas.nodeKinds = Device::NodeKind::AudioIn | Device::NodeKind::AudioOut;
