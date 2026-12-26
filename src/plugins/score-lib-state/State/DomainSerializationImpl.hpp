@@ -4,6 +4,8 @@
 
 #include <ossia/detail/typelist.hpp>
 
+#include <stdexcept>
+
 //////////// Domain Variant serialization /////////////
 
 template <>
@@ -334,7 +336,7 @@ void apply_typeonly(
     case domain_base_variant::Type::Type10:
       return functor(typeholder<ossia::domain_base<ossia::value>>{}, var);
     default:
-      throw;
+      throw std::runtime_error("Corrupt save file: unknown domain type.");
   }
 }
 
