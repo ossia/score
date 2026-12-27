@@ -70,6 +70,10 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
+#include <QScreen>
+#include <QWindow>
+
+#include <qpa/qwindowsysteminterface.h>
 
 #include <Messages/MessagesCommands.hpp>
 #include <Messages/MessagesPresenter.hpp>
@@ -80,7 +84,6 @@
 #include <score_test/Events.hpp>
 #include <score_test/Explorer.hpp>
 #include <score_test/Process.hpp>
-#include <score_test/Repaints.hpp>
 
 #include <array>
 
@@ -1174,23 +1177,81 @@ TEST_CASE("the inspector lists the addresses and edits them", "[messages][inspec
     REQUIRE(r.proc->lanes().size() == 3);
     CHECK(r.proc->lanes()[2].address == address("dev:/added"));
     CHECK(line->text().isEmpty());
-
-    // The row of an address that goes away is painted over
-    tree->window()->resize(400, 800);
-    tree->window()->show();
-    score::test::settle();
-    const auto gone = tree->visualItemRect(tree->topLevelItem(2));
-    REQUIRE(tree->viewport()->isVisible());
-    REQUIRE(tree->viewport()->rect().contains(gone.center()));
-    {
-      score::test::Repaints painted{*tree->viewport()};
-      r.doc->commandStack().undo();
-      score::test::settle();
-      REQUIRE(tree->topLevelItemCount() == 2);
-      CHECK(painted.contains(gone.center()));
-    }
     for(auto* w : widgets)
       delete w;
+  });
+}
+
+TEST_CASE("an address removed in the inspector is not drawn any more", "[messages][inspector][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Rig r{ctx};
+    r.fill();
+    auto widgets = ctx.interfaces<Inspector::InspectorWidgetList>().make(
+        r.doc->context(), {r.proc}, nullptr);
+    REQUIRE(widgets.size() == 1);
+    const std::unique_ptr<QWidget> panel{widgets[0]};
+    auto* list = panel->findChild<QWidget*>("MessagesInspectorWidget");
+    REQUIRE(list);
+    auto* tree = list->findChild<QTreeWidget*>();
+    REQUIRE(tree);
+    panel->resize(400, 800);
+    panel->show();
+    REQUIRE(score::test::wait_until([&] { return panel->windowHandle()->isExposed(); }));
+    score::test::settle();
+    REQUIRE(tree->topLevelItemCount() == 2);
+
+    const auto click = [&](QWidget& w, QPoint at) {
+      const QPointF in = w.mapTo(panel.get(), at);
+      const QPointF global = panel->mapToGlobal(in);
+      auto window = panel->windowHandle();
+      for(auto [type, buttons] :
+          {std::pair{QEvent::MouseMove, Qt::NoButton},
+           std::pair{QEvent::MouseButtonPress, Qt::LeftButton},
+           std::pair{QEvent::MouseButtonRelease, Qt::NoButton}})
+      {
+        QWindowSystemInterface::handleMouseEvent(
+            window, in, global, buttons,
+            type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type);
+        QWindowSystemInterface::flushWindowSystemEvents();
+      }
+      score::test::settle();
+    };
+
+    // What is on the screen: painting the list again would hide what stays
+    const auto drawn = [&](const QRect& place) {
+      const QRect at{tree->viewport()->mapTo(panel.get(), place.topLeft()), place.size()};
+      const auto img = panel->screen()
+                           ->grabWindow(
+                               panel->winId(), at.x(), at.y(), at.width(), at.height())
+                           .toImage();
+      REQUIRE(!img.isNull());
+      const auto back = img.pixel(img.width() - 1, img.height() - 1);
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+          if(img.pixel(x, y) != back)
+            return true;
+      return false;
+    };
+    const auto rect = [&](int row) {
+      return tree->visualItemRect(tree->topLevelItem(row)).adjusted(2, 2, -2, -2);
+    };
+    const QRect first = rect(0), second = rect(1);
+    REQUIRE(drawn(first));
+    REQUIRE(drawn(second));
+
+    click(*tree->viewport(), {20, first.center().y()});
+    REQUIRE(tree->selectedItems().size() == 1);
+    QPushButton* remove{};
+    for(auto* b : list->findChildren<QPushButton*>())
+      if(b->text() == "Remove")
+        remove = b;
+    REQUIRE(remove);
+    click(*remove, remove->rect().center());
+    score::test::run_events_for(300);
+    REQUIRE(tree->topLevelItemCount() == 1);
+    CHECK(drawn(first));
+    CHECK_FALSE(drawn(second));
   });
 }
 

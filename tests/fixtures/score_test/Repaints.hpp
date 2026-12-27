@@ -29,7 +29,6 @@ struct Repaints final : QObject
       UNSCOPED_INFO(r.x() << " " << r.y() << " " << r.width() << "x" << r.height());
     return areaOf(m_region);
   }
-  bool contains(QPoint p) const { return m_region.contains(p); }
   //! With what is painted several times
   double total() const { return m_total; }
 
