@@ -2792,3 +2792,48 @@ TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][
     CHECK(headerTips().contains("Back"));
   });
 }
+TEST_CASE("A state that is selected already is shown so when its box is opened", "[integration][ui][gui][select]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(1000), 0.2});
+    auto& box = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(5000), 0.2});
+    m.commit();
+    auto& pres = presenterOf(*doc);
+    auto& around = pres.displayedInterval();
+    auto& selection = doc->context().selectionStack;
+    const auto dot = [&](const Scenario::StateModel& state) {
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Scenario::StateView*>(item);
+           v && &v->presenter().model() == &state)
+          return v->boundingRect().width();
+      FAIL("no state");
+      return 0.;
+    };
+    for(auto* state : {&scenar.states.at(box.startState()), &scenar.states.at(box.endState())})
+    {
+      selection.pushNewSelection({&around});
+      pres.setDisplayedInterval(&box);
+      spin(100);
+      const auto rest = dot(*state);
+      selection.pushNewSelection(Selection{state});
+      spin(20);
+      const auto selected = dot(*state);
+      REQUIRE(selected > rest);
+
+      pres.setDisplayedInterval(&around);
+      spin(100);
+      selection.pushNewSelection(Selection{state});
+      pres.setDisplayedInterval(&box);
+      selection.pushNewSelection(Selection{state});
+      spin(100);
+      REQUIRE(state->selection.get());
+      CHECK(dot(*state) == selected);
+      pres.setDisplayedInterval(&around);
+      spin(100);
+    }
+  });
+}

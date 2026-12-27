@@ -52,6 +52,7 @@ protected:
 private:
   Path<IntervalModel> m_src, m_tgt;
   Id<Process::ProcessModel> m_oldId, m_newId;
+  score::ColorRef m_oldColor;
   Scenario::Rack m_oldSmall, m_tgtSmall;
   Scenario::FullRack m_oldFull, m_tgtFull;
   std::optional<QPointF> m_oldCenter, m_tgtCenter;
