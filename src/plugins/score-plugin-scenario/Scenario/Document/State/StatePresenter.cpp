@@ -61,6 +61,9 @@ StatePresenter::StatePresenter(
 {
   // The scenario catches this :
   con(m_model.selection, &Selectable::changed, m_view, &StateView::setSelected);
+  // It may be made anew while its state is selected
+  if(m_model.selection.get())
+    m_view->setSelected(true);
 
   con(m_model, &StateModel::sig_statesUpdated, this, &StatePresenter::updateStateView);
 

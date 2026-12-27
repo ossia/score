@@ -300,6 +300,8 @@ void StateView::setStatus(ExecutionStatus status)
 void StateView::disableOverlay()
 {
   m_hasOverlay = false;
+  delete m_overlays;
+  m_overlays = nullptr;
 }
 
 void StateView::mousePressEvent(QGraphicsSceneMouseEvent* event)

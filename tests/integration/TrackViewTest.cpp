@@ -7455,3 +7455,43 @@ TEST_CASE("Dashes are around the clip that a drop on its title replaces", "[clip
     view.setDrop(std::nullopt);
   });
 }
+
+TEST_CASE("The state of a clip that is selected shows it when it is opened again", "[clips][gui][select]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 1000);
+    auto& pres
+        = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            f.doc);
+    auto& around = pres.displayedInterval();
+    const auto dot = [&](const Scenario::StateModel& state) {
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Scenario::StateView*>(item))
+          if(&v->presenter().model() == &state)
+            return v->boundingRect().width();
+      FAIL("no state");
+      return 0.;
+    };
+    for(auto* state : {&c.clip().startState(), &c.clip().endState()})
+    {
+      f.ctx.selectionStack.pushNewSelection({&f.track});
+      pres.setDisplayedInterval(&c.content());
+      score::test::spin(200);
+      const auto rest = dot(*state);
+      f.ctx.selectionStack.pushNewSelection(Selection{state});
+      QApplication::processEvents();
+      const auto selected = dot(*state);
+      REQUIRE(selected > rest);
+      pres.setDisplayedInterval(&around);
+      score::test::spin(100);
+      f.ctx.selectionStack.pushNewSelection(Selection{state});
+      pres.setDisplayedInterval(&c.content());
+      f.ctx.selectionStack.pushNewSelection(Selection{state});
+      score::test::spin(200);
+      REQUIRE(state->selection.get());
+      CHECK(dot(*state) == selected);
+      pres.setDisplayedInterval(&around);
+      score::test::spin(100);
+    }
+  });
+}
