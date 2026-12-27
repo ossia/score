@@ -107,6 +107,14 @@ PluginSettingsPresenter::PluginSettingsPresenter(
       &ps_model, &PluginSettingsModel::warning, &ps_view,
       [&ps_view](const QString&, const QString& d) { ps_view.show_message(d); });
 
+  for(auto* view : {ps_view.localView(), ps_view.remoteView()})
+    connect(
+        view->selectionModel(), &QItemSelectionModel::currentRowChanged, &ps_view,
+        [&ps_view](const QModelIndex& current) {
+      if(current.isValid())
+        ps_view.hide_message();
+    });
+
   connect(
       &ps_view, &PluginSettingsView::refresh, &ps_model, &PluginSettingsModel::refresh);
   connect(
