@@ -10,6 +10,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
+#include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/NodeLayout.hpp>
@@ -68,6 +69,12 @@ W_OBJECT_IMPL(Scenario::NodalIntervalView)
 W_OBJECT_IMPL(Scenario::NodalContainer)
 namespace Scenario
 {
+//! Width that the zoom buttons take on the left of a view.
+static double zoomButtonsWidth(const score::ZoomItem* buttons) noexcept
+{
+  return buttons ? buttons->reach() : 0.;
+}
+
 void NodalIntervalView::addLiveTake(Process::LiveTake* t)
 {
   if(t->interval != &m_model || t->scenarioY || !t->newProcess)
@@ -95,6 +102,7 @@ void NodalIntervalView::addLiveTake(Process::LiveTake* t)
       pos.ry() += Process::LiveTakeNode::height + 20.;
   item->setPos(pos);
   m_liveTakes.push_back(item);
+  updateEmptyPlace();
 }
 
 NodalIntervalView::NodalIntervalView(
@@ -181,8 +189,21 @@ NodalIntervalView::NodalIntervalView(
         auto gv = static_cast<Scenario::ProcessGraphicsView*>(v);
         connect(gv, &ProcessGraphicsView::visibleRectChanged, this, [this] {
           recenterRelativeToView();
+          updateEmptyPlace();
           placeZoomControls();
         }, Qt::DirectConnection);
+        m_emptyPlace = new EmptyPlace{
+            *gv,
+            [this](const QMimeData& mime) {
+          return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+              m_context, m_model, mime);
+            },
+            [this](QPointF at) { openProcessPicker(m_container->mapFromScene(at)); },
+            this};
+        connect(
+            this, &score::EmptyRectItem::sizeChanged, this,
+            &NodalIntervalView::updateEmptyPlace);
+        updateEmptyPlace();
         if(m_autoCenter)
           new score::FirstUserInput{gv->viewport(), this, [this] {
             // Pinned where it is now: from here on it moves only when asked.
@@ -247,6 +268,16 @@ void NodalIntervalView::placeZoomControls()
   m_zoomItem->keepIn(boundingRect(), visibleRect());
 }
 
+void NodalIntervalView::updateEmptyPlace()
+{
+  if(!m_emptyPlace)
+    return;
+  m_emptyPlace->setVisible(
+      m_nodeItems.empty()
+      && ossia::none_of(m_liveTakes, [](const auto& take) { return bool(take); }));
+  m_emptyPlace->setRect(visibleRect());
+}
+
 QRectF NodalIntervalView::visibleRect() const
 {
   const auto parentRect = boundingRect();
@@ -309,12 +340,27 @@ void NodalIntervalView::pickInitialViewport()
   // in the view. Either way the viewport is pinned from now on: it no longer
   // moves when nodes do.
   const QPointF offset = m_model.legacyNodalOffset();
-  if(offset.isNull() && m_model.nodalScale() == 1.0 && m_itemsToShow == AllItems)
+  if(offset.isNull() && m_itemsToShow == AllItems
+     && (m_model.nodalScale() == 1.0 || (m_autoCenter && m_fitted)))
   {
+    // The view may get its size, and the nodes theirs, after this
+    m_fitted = true;
     recenter();
     return;
   }
-  const QPointF center = enclosingRect().center() - offset / zoom();
+  QPointF center = enclosingRect().center() - offset / zoom();
+  if(offset.isNull() && m_itemsToShow != AllItems)
+  {
+    // Nodes larger than the slot: their start is what shows, with their inlets
+    // and titles, right of the zoom buttons.
+    const QRectF nodes = nodesRect();
+    const QRectF slot = boundingRect();
+    const QPointF middle = viewportCenter();
+    if(const double w = visibleRect().width(); w > 0. && nodes.width() * zoom() > w)
+      center.setX(nodes.left() + (w / 2. - zoomButtonsWidth(m_zoomItem)) / zoom());
+    if(nodes.height() * zoom() > slot.height())
+      center.setY(nodes.top() + (middle.y() - slot.top()) / zoom());
+  }
   const_cast<IntervalModel&>(m_model).setNodalCenter(center);
   placeContainer(center);
 }
@@ -333,6 +379,7 @@ void NodalIntervalView::viewportChanged()
 void NodalIntervalView::userMoved()
 {
   m_autoCenter = false;
+  m_keepInSight = false;
   m_nodeToShow = nullptr;
 }
 
@@ -438,6 +485,7 @@ void NodalIntervalView::on_processAdded(const Process::ProcessModel& proc)
   auto item = new Process::NodeItem{
       proc, m_context, m_model.duration.defaultDuration(), m_container};
   setupNode(item);
+  updateEmptyPlace();
 
   // A canvas still following its nodes (m_autoCenter) recenters by itself
   if(!m_autoCenter && !m_dropping)
@@ -580,6 +628,7 @@ void NodalIntervalView::on_processRemoving(const Process::ProcessModel& model)
     {
       delete(*it);
       m_nodeItems.erase(it);
+      updateEmptyPlace();
       return;
     }
   }

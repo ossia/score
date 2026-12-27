@@ -97,6 +97,9 @@ enum ProcessFlags : int64_t
   //! material it refers to: the hosts do not set it.
   OwnsLoopUpdates = SCORE_FLAG(24),
 
+  //! Nothing in its layer is placed in time: shown alone, no playhead goes over it.
+  NoTimeAxis = SCORE_FLAG(25),
+
   // clang-format off
   SupportsLasting = SupportsTemporal | TimeIndependent,
   ExternalEffect  = SupportsTemporal | TimeIndependent | RequiresCustomData | ControlSurface,

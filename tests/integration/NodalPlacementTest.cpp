@@ -18,6 +18,7 @@
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
+#include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
@@ -37,6 +38,7 @@
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
@@ -47,6 +49,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QLineF>
+#include <QMimeData>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -708,7 +711,7 @@ TEST_CASE(
     REQUIRE(firstNode);
 
     // Zoomed in, the folded node on the left of the view, with room after it
-    view->zoomTo(1.5);
+    view->zoomTo(1.1);
     spin(50);
     const QRectF shown = shownPart(*doc, *view);
     REQUIRE(!shown.isEmpty());
@@ -747,7 +750,8 @@ TEST_CASE(
     const QRectF shownAfter = shownPart(*doc, *view);
     INFO("first " << drawnFirst.x() << " " << drawnFirst.y() << " " << drawnFirst.width()
                   << "x" << drawnFirst.height() << ", added " << drawnAdded.x() << " "
-                  << drawnAdded.y() << ", shown " << shownAfter.x() << " "
+                  << drawnAdded.y() << " " << drawnAdded.width() << "x"
+                  << drawnAdded.height() << ", shown " << shownAfter.x() << " "
                   << shownAfter.y() << " " << shownAfter.width() << "x"
                   << shownAfter.height());
 

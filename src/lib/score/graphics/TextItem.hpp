@@ -6,6 +6,7 @@
 
 #include <score_lib_base_export.h>
 
+#include <optional>
 #include <verdigris>
 namespace score
 {
@@ -45,6 +46,10 @@ public:
   //! Wider text is drawn elided; text() stays whole. 0: no limit.
   void setMaximumWidth(qreal w);
   bool elided() const noexcept { return m_elided; }
+  //! What it is drawn with, where other fonts can take the place of the one given
+  const QFont& paintFont() const noexcept { return m_paintFont; }
+  //! How low the letters stand, when they are drawn each time and not from an image
+  std::optional<qreal> baseline() const noexcept;
 
 private:
   SimpleTextItem() = delete;

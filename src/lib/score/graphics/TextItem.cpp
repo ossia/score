@@ -55,18 +55,25 @@ QRectF SimpleTextItem::boundingRect() const
   return m_rect;
 }
 
+std::optional<qreal> SimpleTextItem::baseline() const noexcept
+{
+  static const bool vector_gui = score::AppContext().applicationSettings.vector_gui;
+  if(!vector_gui)
+    return std::nullopt;
+  return (float)m_rect.height() - 2.;
+}
+
 void SimpleTextItem::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  static const bool vector_gui = score::AppContext().applicationSettings.vector_gui;
-  if(vector_gui)
+  if(const auto y = baseline())
   {
     static const auto& skin = score::Skin::instance();
     if(m_color)
       painter->setPen(m_color->pen1);
     painter->setFont(m_paintFont);
     painter->setBrush(skin.NoBrush);
-    painter->drawText(QPointF{0, (float)m_rect.height() - 2.}, m_shown);
+    painter->drawText(QPointF{0, *y}, m_shown);
   }
   else if(!m_string.isEmpty())
   {

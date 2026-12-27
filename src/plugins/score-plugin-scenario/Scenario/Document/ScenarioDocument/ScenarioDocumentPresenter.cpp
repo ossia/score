@@ -908,9 +908,17 @@ IntervalPresenter* ScenarioDocumentPresenter::displayedIntervalPresenter() const
   return nullptr;
 }
 
+Process::LayerPresenter* ScenarioDocumentPresenter::editedLayer() const noexcept
+{
+  if(auto v = dynamic_cast<Process::LayerView*>(view().scene().focusItem()))
+    if(auto layer = v->editor())
+      return layer;
+  return m_focusManager.focusedPresenter();
+}
+
 void ScenarioDocumentPresenter::selectAll()
 {
-  if(auto layer = focusManager().focusedPresenter(); layer && layer->selectAll())
+  if(auto layer = editedLayer(); layer && layer->selectAll())
     return;
   auto processmodel = focusManager().focusedModel();
   if(processmodel)
@@ -921,7 +929,7 @@ void ScenarioDocumentPresenter::selectAll()
 
 void ScenarioDocumentPresenter::deselectAll()
 {
-  if(auto layer = focusManager().focusedPresenter(); layer && layer->deselectAll())
+  if(auto layer = editedLayer(); layer && layer->deselectAll())
     return;
   m_selectionDispatcher.deselect();
 }
@@ -1526,11 +1534,35 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
   QPointer<const IntervalModel> itv = target;
   pickProcess(
       ctx.app, Process::ProcessFlags::SupportsTemporal,
-      [itv, &ctx](const Library::PickedProcess& p) {
-    if(!itv)
+      [itv, &ctx, self = QPointer{this}](const Library::PickedProcess& p) {
+    if(!itv || !self)
       return;
-    addPickedProcessAndSelect(ctx, new Command::AddProcessInNewSlot, *itv, p);
+    self->addInSight([&] {
+      addPickedProcessAndSelect(ctx, new Command::AddProcessInNewSlot, *itv, p);
+    });
   });
+}
+
+template <typename F>
+void ScenarioDocumentPresenter::addInSight(F&& add)
+{
+  const auto& processes = displayedInterval().processes;
+  std::vector<Id<Process::ProcessModel>> had;
+  had.reserve(processes.size());
+  for(const auto& proc : processes)
+    had.push_back(proc.id());
+  add();
+  const auto shown
+      = qobject_cast<const FullViewIntervalPresenter*>(displayedIntervalPresenter());
+  const auto added = ossia::find_if(
+      processes, [&](const auto& proc) { return !ossia::contains(had, proc.id()); });
+  if(!shown || added == processes.end())
+    return;
+  if(const auto slot = shown->slotRect(*added); !slot.isEmpty())
+  {
+    const auto x = view().visibleSceneRect().center().x();
+    view().view().ensureVisible(QRectF{x, slot.top(), 1., slot.height()}, 0, 0);
+  }
 }
 
 void ScenarioDocumentPresenter::on_addProcessFromLibrary(const Library::ProcessData& dat)
@@ -1567,7 +1599,7 @@ void ScenarioDocumentPresenter::on_addProcessFromLibrary(const Library::ProcessD
       addToShownHost(&dat, nullptr);
     return;
   }
-  ossia::visit(vis, m_centralDisplay);
+  addInSight([&] { ossia::visit(vis, m_centralDisplay); });
 }
 
 void ScenarioDocumentPresenter::insertSnippetInShownProcess(const QString& path)
@@ -1655,7 +1687,7 @@ void ScenarioDocumentPresenter::on_addPresetFromLibrary(const Process::Preset& d
       addToShownHost(nullptr, &dat);
     return;
   }
-  ossia::visit(vis, m_centralDisplay);
+  addInSight([&] { ossia::visit(vis, m_centralDisplay); });
 }
 
 void ScenarioDocumentPresenter::on_cableItemCreated(Dataflow::CableItem* item)
@@ -2107,8 +2139,13 @@ void ScenarioDocumentPresenter::updateTimeBar()
       return fv->soloPlayPercentage();
     return std::nullopt;
   };
-  gv.timebarVisible = gv.timebarPlaying && set.getTimeBar() && gv.currentView
-                      && (&displayedInterval().duration == gv.currentTimebar);
+  const bool visible = gv.timebarPlaying && set.getTimeBar() && gv.currentView
+                       && (&displayedInterval().duration == gv.currentTimebar)
+                       && !(m_displayedProcess
+                            && m_displayedProcess->flags()
+                                   & Process::ProcessFlags::NoTimeAxis);
+  if(std::exchange(gv.timebarVisible, visible) != visible)
+    view().updateBackgroundMode();
 }
 
 void ScenarioDocumentPresenter::updateMinimap()
@@ -2524,7 +2561,8 @@ void ScenarioDocumentPresenter::on_viewModelDefocused(const Process::ProcessMode
   // Deselect
   // Note : why these two lines ?
   // selectionStack.clear() should clear the selection everywhere anyway.
-  if(vm)
+  // What is selected in several processes stays when the focus goes between them.
+  if(vm && m_selectedIn.size() <= 1)
     vm->setSelection({});
 
   score::IDocument::documentContext(*this).selectionStack.clearAllButLast();
@@ -2594,15 +2632,10 @@ void ScenarioDocumentPresenter::updateBackButton()
                         .action()
                         ->shortcut()
                         .toString(QKeySequence::NativeText);
-  if(m_displayedProcess)
-    score::setHelp(
-        back, tr("Back (%1)").arg(keys),
-        tr("Back\nShow the interval or the process that holds this one. Escape does "
-           "the same when nothing is selected."));
-  else
-    score::setHelp(
-        back, tr("Back (%1)").arg(keys),
-        tr("Back\nShow the interval or the process that holds this one."));
+  score::setHelp(
+      back, tr("Back (%1)").arg(keys),
+      tr("Back\nShow the interval or the process that holds this one. Escape does "
+         "the same when nothing is selected."));
   back->setVisible(m_displayedProcess || &displayedInterval() != &model().baseInterval());
 }
 
@@ -2646,14 +2679,31 @@ void ScenarioDocumentPresenter::on_escape()
             && ((focus->flags() & QGraphicsItem::ItemAcceptsInputMethod)
                 || focus->type() == QGraphicsProxyWidget::Type));
 
-  if(auto layer = focusManager().focusedPresenter(); layer && layer->deselectAll())
+  if(auto layer = editedLayer(); layer && layer->deselectAll())
     return;
-  if(!m_displayedProcess || busy)
+  if(busy)
     return;
 
+  const QObject* shown = m_displayedProcess.data();
+  if(!shown)
+  {
+    if(&displayedInterval() == &model().baseInterval())
+      return;
+    shown = &displayedInterval();
+
+    auto& tools = m_context.app.guiApplicationPlugin<ScenarioApplicationPlugin>()
+                      .editionSettings();
+    if(const auto tool = tools.tool(); isCreationTool(tool) || tool == Tool::Play)
+    {
+      tools.setTool(Tool::Select);
+      if(tools.tool() != tool)
+        return;
+    }
+  }
+
   const auto selection = m_context.selectionStack.currentSelection();
-  if(ossia::any_of(selection, [this](const auto& obj) {
-    return obj && obj.data() != m_displayedProcess.data();
+  if(ossia::any_of(selection, [shown](const auto& obj) {
+    return obj && obj.data() != shown;
   }))
   {
     m_selectionDispatcher.deselect();
@@ -2661,8 +2711,8 @@ void ScenarioDocumentPresenter::on_escape()
   }
 
   // Not from inside the key event: the items that hear it next are gone then
-  QTimer::singleShot(0, this, [this, shown = m_displayGeneration] {
-    if(shown == m_displayGeneration)
+  QTimer::singleShot(0, this, [this, generation = m_displayGeneration] {
+    if(generation == m_displayGeneration)
       goUpALevel();
   });
 }

@@ -124,6 +124,13 @@ void setHeaderIcon(Button& btn, QPixmap Pixmaps::*pressed, QPixmap Pixmaps::*rel
 }
 }
 
+score::QGraphicsPixmapToggle* makeFoldButton(QGraphicsItem* root)
+{
+  auto btn = new score::QGraphicsPixmapToggle{{}, {}, root};
+  setHeaderIcon(*btn, &Pixmaps::unroll_small, &Pixmaps::roll_small);
+  return btn;
+}
+
 QGraphicsItem* makeScriptButton(
     ProcessModel& effect, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)
@@ -870,6 +877,23 @@ QGraphicsItem* makeFullViewButton(
   return btn;
 }
 
+bool hasFullView(const ProcessModel& proc, const score::DocumentContext& ctx) noexcept
+{
+  const auto fact
+      = ctx.app.interfaces<Process::LayerFactoryList>().findDefaultFactory(proc);
+  return fact && fact->hasFullView(proc);
+}
+
+score::QGraphicsPixmapButton* makeFullViewButton(QGraphicsItem* root)
+{
+  auto btn = new score::QGraphicsPixmapButton{{}, {}, root};
+  setHeaderIcon(*btn, &Pixmaps::full_view, &Pixmaps::full_view);
+  // The right button is for the menu of what it sits on.
+  btn->setAcceptedMouseButtons(Qt::LeftButton);
+  btn->setToolTip(QObject::tr("Full view\nShow it alone in the main view."));
+  return btn;
+}
+
 QGraphicsItem* makeLeaveFullViewButton(
     const ProcessModel& proc, QObject* self, QGraphicsItem* root)
 {
@@ -891,9 +915,8 @@ score::QGraphicsDraggablePixmap* makePresetButton(
     const ProcessModel& proc, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
-  auto ui_btn
-      = new score::QGraphicsDraggablePixmap{pixmaps.preset_on, pixmaps.preset_off, root};
+  auto ui_btn = new score::QGraphicsDraggablePixmap{{}, {}, root};
+  setHeaderIcon(*ui_btn, &Pixmaps::preset, &Pixmaps::preset);
   ui_btn->setToolTip(
       QObject::tr(
           "Presets\nClick to browse them in the library, where they load into "

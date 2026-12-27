@@ -119,9 +119,7 @@ void NodeItem::createWithDecorations()
   m_folded = process.folded();
 
   // Title
-  const auto& pixmaps = Process::Pixmaps::instance();
-  m_fold
-      = new score::QGraphicsPixmapToggle{pixmaps.unroll_small, pixmaps.roll_small, this};
+  m_fold = Process::makeFoldButton(this);
   m_fold->setState(!m_folded);
 
   m_scriptButton = Process::makeScriptButton(

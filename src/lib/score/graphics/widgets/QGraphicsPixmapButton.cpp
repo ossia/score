@@ -58,7 +58,8 @@ void QGraphicsPixmapButton::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 void QGraphicsPixmapButton::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
   setPixmap(m_released);
-  clicked();
+  if(!m_releasedInside || boundingRect().contains(event->pos()))
+    clicked();
   event->accept();
 }
 

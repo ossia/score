@@ -151,20 +151,22 @@ TEST_CASE("The full view keeps the slots it has when one is added or removed", "
     for(std::size_t i = 0; i < all.size(); i++)
       if(i != n0 + 10)
         kept.push_back(all[i].second);
+    const auto removed = all[n0 + 10].first->id();
     CommandDispatcher<>{doc->context().commandStack}.submit(
-        new Scenario::Command::RemoveProcessFromInterval{box, all[n0 + 10].first->id()});
+        new Scenario::Command::RemoveProcessFromInterval{box, removed});
     spin(50);
     checkLayout(*full, box);
     CHECK(slotsOf(*full).size() == n0 + 50);
     for(auto& k : kept)
       CHECK(k);
 
-    // Back in the box (put at the end of its full view: removing a process
-    // does not keep its place there), and gone again
+    // Back in the box, at its place, and gone again
     doc->commandStack().undo();
     spin(50);
     checkLayout(*full, box);
-    CHECK(slotsOf(*full).size() == n0 + 51);
+    const auto back = slotsOf(*full);
+    REQUIRE(back.size() == n0 + 51);
+    CHECK(back[n0 + 10].first->id() == removed);
     doc->commandStack().redo();
     spin(50);
     checkLayout(*full, box);

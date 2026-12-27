@@ -128,6 +128,7 @@ public:
   //! has in its header, go on the edges of the view.
   void setAlone() override;
 
+  bool canDrop(const QMimeData& mime) const;
   void on_drop(const QPointF& pos, const QMimeData& mime);
   void openProcessPicker(QPointF pos) override;
   void on_areaSelect(QRectF rect, bool cumulation);
@@ -145,6 +146,7 @@ private:
   void viewportChanged() override;
   void placeNodes();
   void updateEmptyPlace();
+  void setZoomControlsVisible(bool visible) override;
   void placeZoomControls();
   void placeNodesLater();
 

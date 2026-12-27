@@ -14,6 +14,7 @@
 
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/thread.hpp>
 
 #include <QApplication>

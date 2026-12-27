@@ -97,6 +97,8 @@ public:
   bool timebarVisible{};
   //! Where the play line is in the scene, when there is one.
   std::optional<double> timebarX() const noexcept;
+  //! Moves the line that is drawn there, and has both places painted again.
+  void updateTimebar();
 
 public:
   void drawForeground(QPainter* painter, const QRectF& rect) override;
@@ -161,6 +163,7 @@ private:
   std::chrono::steady_clock::time_point m_lastwheel;
   ossia::flat_set<Qt::MouseButton> m_press_release_chain{};
   std::vector<score::BackgroundRenderer*> m_globalRenderers;
+  std::optional<double> m_drawnTimebar;
   bool m_opengl{false};
 
   friend class ScenarioDocumentView;

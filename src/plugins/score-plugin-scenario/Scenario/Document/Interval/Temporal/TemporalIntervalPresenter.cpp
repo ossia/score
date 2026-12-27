@@ -23,6 +23,7 @@
 #include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/AddLayerZone.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
@@ -136,6 +137,7 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
     v.setSelected(b);
 
     head->setSelected(b);
+    updateAddLayer();
   });
   // con(m_model, &IntervalModel::focusChanged, this, [&](bool b) {
   //  qDebug() << "focus changed: " << m_model.metadata().getName() << b;
@@ -143,10 +145,7 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
 
   // Drop
   con(v, &TemporalIntervalView::dropReceived, this,
-      [this](const QPointF& pos, const QMimeData& mime) {
-    m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-        m_context, m_model, {}, mime);
-  });
+      &TemporalIntervalPresenter::on_drop);
 
   // Time
   con(interval.duration, &IntervalDurations::defaultDurationChanged, this,
@@ -299,6 +298,37 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
   });
 }
 
+void TemporalIntervalPresenter::on_drop(QPointF, const QMimeData& mime)
+{
+  m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+      m_context, m_model, {}, mime);
+}
+
+void TemporalIntervalPresenter::updateAddLayer()
+{
+  const bool shown
+      = m_model.selection.get() && m_model.smallViewVisible() && !m_slots.empty();
+  if(!shown)
+  {
+    if(m_addLayer)
+      m_addLayer->setVisible(false);
+    return;
+  }
+  if(!m_addLayer)
+    m_addLayer = new AddLayerZone{
+        {.takes = [this](const QMimeData& mime) {
+      return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+          m_context, m_model, mime);
+    },
+         .clicked = [this] { on_requestOverlayMenu({}); },
+         .dropped = [this](QPointF pos, const QMimeData& mime) { on_drop(pos, mime); }},
+        m_view};
+  m_addLayer->setRect(
+      {0., 1. + rackHeight(), m_model.duration.defaultDuration().toPixels(m_zoomRatio),
+       IntervalHeader::headerHeight() - 1.});
+  m_addLayer->setVisible(true);
+}
+
 double TemporalIntervalPresenter::boxWidth() const
 {
   const auto start = m_model.date();
@@ -365,6 +395,7 @@ void TemporalIntervalPresenter::updateHeight()
     m_view->setHeight(8);
   }
 
+  updateAddLayer();
   updateChildren();
   heightChanged();
 }
@@ -1280,6 +1311,7 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
 {
   const auto w = val.toPixelsRaw(m_zoomRatio);
   m_view->setDefaultWidth(boxWidth());
+  updateAddLayer();
   m_view->updateCounterPos();
   m_header->setWidth(w - 20.);
   ((TemporalIntervalHeader*)m_header)->updateButtons();

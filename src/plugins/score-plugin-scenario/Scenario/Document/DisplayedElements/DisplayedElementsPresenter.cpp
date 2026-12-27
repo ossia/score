@@ -48,6 +48,7 @@
 #include <wobjectimpl.h>
 
 #include <tuple>
+#include <utility>
 #include <type_traits>
 W_OBJECT_IMPL(Scenario::DisplayedElementsPresenter)
 namespace Scenario
@@ -301,7 +302,7 @@ void DisplayedElementsPresenter::setSnapLine(TimeVal t, bool enabled) { }
 
 void DisplayedElementsPresenter::updateLength(double length)
 {
-  const double Y = deltaY;
+  const double Y = m_model.isNodal() ? FullViewTopMargin : m_intervalPresenter->topMargin();
   // TODO why isn't rect updated here.
   m_endStatePresenter->view()->setPos({deltaX + length, Y});
   m_endEventPresenter->view()->setPos({deltaX + length, Y});

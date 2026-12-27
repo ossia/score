@@ -20,6 +20,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
+#include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Library/Snippets.hpp>
@@ -301,12 +302,16 @@ void HostPresenter::insertSnippet(QPointF nodePos, const QString& path)
 
 QRectF HostPresenter::canvasRect() const
 {
-  return m_view->contentRect();
+  const QRectF r = m_view->contentRect();
+  if(!m_zoomItem || !m_zoomItem->isVisibleTo(m_view))
+    return r;
+  // Right of its buttons
+  return r.adjusted(std::min(m_zoomItem->reach(), r.width()), 0., 0., 0.);
 }
 
 QPointF HostPresenter::viewportCenter() const
 {
-  return m_view->contentRect().center();
+  return canvasRect().center();
 }
 
 void HostPresenter::userMoved()
@@ -319,6 +324,14 @@ void HostPresenter::viewportChanged()
   m_center = shownCenter();
 }
 
+void HostPresenter::setZoomControlsVisible(bool visible)
+{
+  if(!m_zoomItem)
+    return;
+  m_zoomItem->setVisible(visible);
+  placeNodes();
+}
+
 void HostPresenter::placeZoomControls()
 {
   QRectF shown = m_view->boundingRect();
@@ -328,8 +341,17 @@ void HostPresenter::placeZoomControls()
   m_zoomItem->keepIn(m_view->contentRect(), shown);
 }
 
+void HostPresenter::updateEmptyPlace()
+{
+  if(!m_emptyPlace)
+    return;
+  m_emptyPlace->setVisible(nodeItems().empty());
+  m_emptyPlace->setRect(canvasRect());
+}
+
 void HostPresenter::placeNodes()
 {
+  updateEmptyPlace();
   if(!m_alone || canvasRect().isEmpty())
     return;
   if(m_followNodes)
@@ -380,11 +402,27 @@ void HostPresenter::setAlone()
       {&Process::ProcessModel::controlRemoved,
        &Process::ProcessModel::controlOutletRemoved})
     con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  m_zoomItem = new score::ZoomItem{m_view};
+  m_zoomItem->setZValue(20.);
+  connect(m_zoomItem, &score::ZoomItem::zoom, this, [this] { zoomPlus(); });
+  connect(m_zoomItem, &score::ZoomItem::dezoom, this, [this] { zoomMinus(); });
+  connect(m_zoomItem, &score::ZoomItem::recenter, this, [this] {
+    userMoved();
+    recenter();
+  });
+  connect(m_zoomItem, &score::ZoomItem::rescale, this, [this] { rescale(); });
+
+  if(auto v = getView(*m_view))
+    m_emptyPlace = new Scenario::EmptyPlace{
+        *v, [this](const QMimeData& mime) { return canDrop(mime); },
+        [this](QPointF at) { openProcessPicker(m_view->content()->mapFromScene(at)); },
+        m_view};
+
   resetOwnPorts();
 
   m_nodes->onGeometryChanged = [this] {
-    if(m_followNodes)
-      placeNodes();
+    updateEmptyPlace();
+    placeNodesLater();
   };
   if(auto v = getView(*m_view))
     new score::FirstUserInput{v->viewport(), this, [this] { m_followNodes = false; }};
@@ -464,6 +502,7 @@ void HostPresenter::layoutOwnPorts()
   const qreal right = layout(m_outlets, false);
   m_view->setContentRect(
       {left, 0., std::max(0., m_view->width() - left - right), m_view->height()});
+  placeZoomControls();
   placeNodes();
 }
 
@@ -472,6 +511,27 @@ void HostPresenter::addChild(
     const Process::Preset* preset)
 {
   Scenario::addChildProcess(context().context, m_host, key, data, pos, preset);
+}
+
+bool HostPresenter::canDrop(const QMimeData& mime) const
+{
+  const auto& ctx = context().context;
+  if(!Process::asHost(&m_host))
+    return false;
+  if(mime.hasFormat(score::mime::layerdata()))
+  {
+    auto json = readJson(mime.data(score::mime::layerdata()));
+    if(Scenario::draggedCopy(json))
+      return true;
+    if(const auto proc = Scenario::draggedFromHere(json, ctx))
+      return proc->parent() == &m_host
+             || Scenario::Command::ReparentProcess::canMove(*proc, m_host);
+    return Scenario::draggedAsCopy(json).IsObject();
+  }
+  return mime.hasFormat(score::mime::processdata())
+         || mime.hasFormat(score::mime::processpreset())
+         || !Scenario::draggedSnippet(mime).isEmpty()
+         || ctx.app.interfaces<Process::ProcessDropHandlerList>().canDrop(mime, ctx);
 }
 
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)

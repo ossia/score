@@ -92,6 +92,21 @@ struct CyanTint
 };
 }
 
+//! In the middle of the place of an icon
+static QPixmap headerIcon(const QPixmap& icon)
+{
+  const double dpr = icon.devicePixelRatio();
+  QPixmap res{(QSizeF{headerIconSize, headerIconSize} * dpr).toSize()};
+  res.setDevicePixelRatio(dpr);
+  res.fill(Qt::transparent);
+  const auto size = icon.deviceIndependentSize();
+  QPainter p{&res};
+  p.drawPixmap(
+      QPointF{(headerIconSize - size.width()) / 2., (headerIconSize - size.height()) / 2.},
+      icon);
+  return res;
+}
+
 QColor iconColor(IconState state, const QColor& ground) noexcept
 {
   const auto& pixmaps = Pixmaps::instance();
@@ -173,6 +188,7 @@ void Pixmaps::reloadIcons()
   show_ui_off = score::get_pixmap(":/icons/undock_on.png");
   show_ui_on = score::get_pixmap(":/icons/undock_off.png");
 
+  full_view = score::get_pixmap(":/icons/full_view.png");
   full_view_off = score::get_pixmap(":/icons/full_view_off.png");
   full_view_on = score::get_pixmap(":/icons/full_view_on.png");
 
@@ -191,8 +207,7 @@ void Pixmaps::reloadIcons()
   show_script_off = score::get_pixmap(":/icons/process_script_on_16.png");
   show_script_on = score::get_pixmap(":/icons/process_script_off_16.png");
 
-  preset_off = score::get_pixmap(":/icons/process_preset_icon.png");
-  preset_on = score::get_pixmap(":/icons/process_preset_icon.png");
+  preset = score::get_pixmap(":/icons/process_preset_icon.png");
 
   record_off = score::get_pixmap(":/icons/process_record_off.png");
   record_on = score::get_pixmap(":/icons/process_record_on.png");
@@ -229,8 +244,8 @@ void Pixmaps::reloadIcons()
 
   const CyanTint tint;
   for(QPixmap* pix :
-      {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset_off,
-       &preset_on, &close_off, &close_on, &unroll_small, &roll_small})
+      {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset,
+       &full_view, &close_off, &close_on, &unroll_small, &roll_small})
     *pix = tint(*pix);
 
   on = tint.on();

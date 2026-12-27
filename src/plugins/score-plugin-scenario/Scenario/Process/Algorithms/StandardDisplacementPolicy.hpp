@@ -113,7 +113,6 @@ public:
       for(auto& process : scenario.intervals.at(id).processes)
         if(!(process.flags() & Process::ProcessFlags::TimeIndependent))
           replaced.push_back(&process);
-    const auto order = Dataflow::cableOrder(ctx);
     const auto cables = Dataflow::saveCables(std::move(replaced), ctx);
     Dataflow::removeCables(cables, ctx);
 
@@ -170,7 +169,7 @@ public:
 
       scenario.intervalMoved(&curInterval);
     }
-    Dataflow::restoreCablesInOrder(cables, order, ctx);
+    (void)Dataflow::restoreCables(cables, ctx);
   }
 };
 }

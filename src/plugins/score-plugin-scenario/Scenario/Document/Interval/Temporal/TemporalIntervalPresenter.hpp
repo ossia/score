@@ -11,6 +11,7 @@ namespace Process
 class ProcessModel;
 class GraphicsShapeItem;
 }
+class QMimeData;
 namespace Scenario
 {
 class EventModel;
@@ -59,6 +60,9 @@ public:
 private:
   double boxWidth() const;
   double innerWidth() const;
+  void updateAddLayer();
+  void on_drop(QPointF pos, const QMimeData& mime);
+  AddLayerZone* m_addLayer{};
   void updateInnerWidth();
   double rackHeight() const;
   double collapsedRackHeight() const;

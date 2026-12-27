@@ -336,9 +336,9 @@ static bool pasteInInterval(
 
     // As the toolbar's Scale mode says: scaled to the box, or keeping its
     // length and its content's dates (a shorter one grows to the box)
-    auto cmd = new Scenario::Command::PasteProcessesInInterval{
-        obj, itv, pasteExpandMode(ctx), item_pt};
-    CommandDispatcher<>{ctx.commandStack}.submit(cmd);
+    Command::Macro m{new Command::PasteProcessesMacro, ctx};
+    m.pasteProcesses(itv, obj, pasteExpandMode(ctx), item_pt);
+    m.commit();
 
     // FIXME paste all cables recursively ! e.g. check copy-pasting a scenario
     return true;
@@ -1007,12 +1007,14 @@ bool ScenarioEditor::remove(
         only_removable_processes = false;
         break;
       }
-      procs.push_back(proc);
+      if(!Process::ownedByHost(*proc))
+        procs.push_back(proc);
     }
 
-    if(only_removable_processes && !procs.empty())
+    if(only_removable_processes)
     {
-      removeIntervalProcesses(procs, links, ctx);
+      if(!procs.empty())
+        removeIntervalProcesses(procs, links, ctx);
       return true;
     }
   }
@@ -1031,6 +1033,8 @@ bool ScenarioEditor::remove(
     {
       using namespace Command;
       auto p = proc->parent();
+      if(Process::ownedByHost(*proc))
+        return false;
       if(qobject_cast<IntervalModel*>(p) || Process::asHost(p))
       {
         removeIntervalProcesses({proc}, links, ctx);

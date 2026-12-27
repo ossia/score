@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
+#include <QPointer>
 #include <QUrl>
 
 namespace Scenario
@@ -152,7 +153,12 @@ bool DropProcessOnState::drop(
     return true;
   }
 
-  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx)); !res.empty())
+  // The menu runs its own event loop: the state can go away meanwhile
+  const QPointer alive{&st};
+  auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx));
+  if(!alive)
+    return true;
+  if(!res.empty())
   {
     bool in_state = true;
     if(res.size() != 1)
