@@ -61,6 +61,7 @@
 #include <Clips/Track/TrackModel.hpp>
 #include <Clips/Track/TrackView.hpp>
 #include <Explorer/Commands/Remove.hpp>
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
 #include <Library/ProcessPicker.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
@@ -2320,9 +2321,9 @@ TEST_CASE("The inspector of several clips says what differs", "[launcher][gui][i
     CommandDispatcher<>{f.ctx.commandStack}.submit(
         new Scenario::Command::ChangeElementName<Scenario::IntervalModel>{
             a.content(), QString{"renamed"}});
-    CHECK(ossia::any_of(w->findChildren<QLabel*>(), [](QLabel* l) {
-      return l->text() == "Clip (renamed)";
-    }));
+    const auto header = w->findChild<Inspector::Header*>();
+    REQUIRE(header);
+    CHECK(header->detail() == "renamed");
   });
 }
 
@@ -2339,7 +2340,7 @@ TEST_CASE("The inspector of a launcher keeps its rows when it is low", "[launche
     w->show();
     score::test::spin(50);
     CHECK(w->height() <= 250);
-    const auto page = w->findChild<QScrollArea*>("ProcessInspectorScrollArea");
+    const auto page = w->findChild<QScrollArea*>("ProcessInspectorColumn");
     REQUIRE(page);
     int bottom = 0;
     for(auto name : {"SceneStart", "SceneLateTolerance", "FirstNote", "LaneName"})
@@ -4107,6 +4108,12 @@ TEST_CASE("A new launcher has lanes and scenes", "[launcher][gui][undo]")
     CHECK(score::test::save_as_json(*doc) == before);
     stack.redo();
     CHECK(score::test::save_as_json(*doc) == after);
+    // Made again
+    one = nullptr;
+    for(auto& p : itv.processes)
+      if(auto launcher = qobject_cast<Launcher::Model*>(&p))
+        one = launcher;
+    REQUIRE(one);
 
     // Another one on play is the one at the start too
     CommandDispatcher<>{doc->context().commandStack}.submit(

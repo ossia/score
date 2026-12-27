@@ -730,6 +730,15 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
       throw;
     };
 
+    // One of those that are shown, to have the focus
+    const auto shown = [&]() -> QToolButton& {
+      for(auto b : editor->findChildren<QToolButton*>())
+        if(b->isVisible() && b->isEnabled() && !b->visibleRegion().isEmpty())
+          return *b;
+      FAIL("no button is shown");
+      throw;
+    };
+
     // The lane added is the one selected: the keys move it
     const auto first = notes();
     REQUIRE(first.size() >= 2);
@@ -747,7 +756,7 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
     auto field = editor->lanePanel()->findChild<QPushButton*>();
     REQUIRE(field);
     for(QWidget* w :
-        std::initializer_list<QWidget*>{&pres.view().view(), &button("Add lane"), field})
+        std::initializer_list<QWidget*>{&pres.view().view(), &shown(), field})
     {
       INFO(w->metaObject()->className());
       grid->setSelectedLane(0);
@@ -762,10 +771,10 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
     // Escape from a tool: the selection, then the full view
     grid->selectAll();
     REQUIRE(grid->selection().valid());
-    press(button("Add lane"), Qt::Key_Escape, Qt::NoModifier);
+    press(shown(), Qt::Key_Escape, Qt::NoModifier);
     CHECK(!grid->selection().valid());
     CHECK(pres.displayedProcess() == &pattern);
-    press(button("Add lane"), Qt::Key_Escape, Qt::NoModifier);
+    press(shown(), Qt::Key_Escape, Qt::NoModifier);
     CHECK(pres.displayedProcess() == nullptr);
 
     // Its keys go with it

@@ -2782,10 +2782,7 @@ TEST_CASE("a comment is kept with the mouse elsewhere", "[integration][scenes][g
 
     const auto ofScene = scenes->findChild<QTextEdit*>("SceneComment");
     REQUIRE(ofScene);
-    QTextEdit* ofInterval{};
-    for(auto edit : metadata->findChildren<QTextEdit*>())
-      if(edit->placeholderText() == "Comments")
-        ofInterval = edit;
+    const auto ofInterval = metadata->findChild<QTextEdit*>("ObjectComment");
     REQUIRE(ofInterval);
     const std::pair<QTextEdit*, std::function<QString()>> boxes[]{
         {ofScene, [&] { return verse().comment; }},
