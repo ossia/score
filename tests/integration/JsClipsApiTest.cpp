@@ -1708,13 +1708,117 @@ TEST_CASE("A box that is still to come is waited for by its scenes and its clips
     b.ask(way);
     // Longer than what a wait without an end is shown for
     score::test::spin(700);
-    if(!b.ofClip(way))
-      CHECK(b.waits(way));
+    CHECK(b.waits(way));
     const auto at = b.starts(3000.);
     CHECK(at > 1250.);
     CHECK(at < 1700.);
     // At the next bar in it, as when it plays
     CHECK(score::test::spin_until([&] { return b.playsIt(way); }, 1500));
+    b.stop();
+  });
+}
+
+TEST_CASE("Stop takes back what waits for a box", "[js][clips][scenes]")
+{
+  using enum Way;
+  using Clips::Launcher::Request;
+  // Before the bar at 2 s, up to right before it: the box may start meanwhile
+  const auto way = GENERATE(Row, Launcher, Clip);
+  const auto [asked, stopped]
+      = GENERATE(std::pair{700., 0.}, std::pair{700., 1200.}, std::pair{1500., 1985.});
+  const auto kind = GENERATE(Request::StopAll, Request::StopLane);
+  const bool later = GENERATE(false, true);
+  if(kind == Request::StopLane && (way != Clip || later))
+    return;
+  if(later && asked > 1000.)
+    return;
+  CAPTURE(int(way), asked, stopped, int(kind), later);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
+    BoxOfScenes b{ctx, later};
+    // What starts anyway
+    b.run("var d = Score.createClip(l, 0, 0, 5000); Score.addSceneMarker(box, 0, 0);");
+    const auto other = [&] {
+      for(auto& c : b.launcher->clips)
+        if(&c != b.clip)
+          return c.id();
+      FAIL("no other clip");
+      return Id<Clips::LauncherClip>{};
+    }();
+    b.play();
+    REQUIRE(score::test::spin_until([&] { return b.now() > asked; }));
+    REQUIRE(!b.box->executing());
+    b.ask(way);
+    while(b.now() < stopped)
+      score::test::spin(1);
+    Clips::Launcher::launch(
+        *b.launcher, {.lane = kind == Request::StopLane ? std::optional{b.clip->lane()}
+                                                        : std::nullopt,
+                      .kind = kind});
+    CHECK(!b.waits(way));
+    if(later)
+    {
+      // It comes as if nothing had been asked
+      CHECK(b.starts(3000.) > 1250.);
+      CHECK(score::test::spin_until(
+          [&] { return b.launcher->status(b.clip->lane()).playing == other; }, 400));
+      CHECK(!b.box->sceneStatus().pending);
+    }
+    else if(stopped < 1900.)
+    {
+      CHECK(b.starts(2700.) == 0.);
+    }
+    else
+    {
+      score::test::spin(800);
+    }
+    CHECK(!b.waits(way));
+    CHECK(!b.playsIt(way));
+    b.stop();
+  });
+}
+
+TEST_CASE("What is removed takes back what waits for a box", "[js][clips][scenes]")
+{
+  using enum Way;
+  const bool later = GENERATE(false, true);
+  const QString removes = GENERATE(
+      "Score.removeScene(box, 1);", "Score.remove(c);", "Score.removeLane(l, 0);",
+      "Score.remove(l);");
+  const bool both = GENERATE(false, true);
+  CAPTURE(removes.toStdString(), later, both);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
+    BoxOfScenes b{ctx, later};
+    b.run("Score.addLane(l, 'Bass'); var d = Score.createClip(l, 1, 0, 5000);");
+    b.play();
+    REQUIRE(score::test::spin_until([&] { return b.now() > 700.; }));
+    const auto way = removes.contains("Scene") ? Row : Clip;
+    b.ask(way);
+    // Something else waits too
+    const bool launched = both && !removes.contains("remove(l)");
+    if(launched)
+      b.run("Score.launch(d);");
+    score::test::spin(100);
+    CHECK(b.waits(way));
+    b.run(removes);
+    score::test::spin(100);
+    if(way == Row)
+      CHECK(!b.box->sceneStatus().pending);
+    const double at = b.starts(2700.);
+    if(later)
+      CHECK(at > 1250.);
+    else if(launched)
+      CHECK(at > 1900.);
+    else
+      CHECK(at == 0.);
+    if(launched)
+      CHECK(score::test::spin_until(
+          [&] {
+      for(const auto& lane : b.launcher->lanes())
+        if(b.launcher->status(lane.id).playing)
+          return true;
+      return false;
+          },
+          1500));
     b.stop();
   });
 }

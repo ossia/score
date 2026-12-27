@@ -11,16 +11,22 @@ namespace Execution
 class SCORE_PLUGIN_SCENARIO_EXPORT WaitedStart
 {
 public:
+  WaitedStart() = default;
+  WaitedStart(const WaitedStart&) = delete;
+  WaitedStart& operator=(const WaitedStart&) = delete;
+  ~WaitedStart();
+
   //! `rate`, `late`: as for the launches
   void ask(Scenario::IntervalModel& interval, double rate, double late);
-  //! Does nothing if it is not asked
+  //! The interval does not start any more, unless something else was asked of it.
   void cancel(const Scenario::IntervalModel& interval);
-  bool asked() const noexcept { return m_asked; }
   //! To be called often: what waits for the interval to start waits for nothing.
   bool isLost(const Scenario::IntervalModel& interval);
 
 private:
+  void forget();
+
   QElapsedTimer m_lost;
-  bool m_asked{};
+  const Scenario::IntervalModel* m_asked{};
 };
 }
