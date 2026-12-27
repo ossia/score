@@ -24,6 +24,8 @@
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QImage>
+#include <QPainter>
 #include <QGraphicsSceneMouseEvent>
 #include <QKeyEvent>
 
@@ -296,5 +298,33 @@ TEST_CASE("piano roll: the rows are tints, black keys darker than white ones",
     CHECK(s.octavePen.color().alpha() < 128);
     CHECK(s.semitonePen.color().alpha() < s.octavePen.color().alpha());
     CHECK(s.whiteKeyBrush.color().lightness() > s.blackKeyBrush.color().lightness());
+  });
+}
+
+TEST_CASE("piano roll: the C keys say their octave", "[midi][pianoroll]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *newPianoRoll(*doc);
+    PianoRoll roll{*doc, proc};
+    const auto column = [&](int low, int high, double x = 0.) {
+      proc.setRange(low, high);
+      QApplication::processEvents();
+      QImage img{22, 600, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      roll.scene.render(&p, img.rect(), QRectF{x, 0., 22., 600.});
+      return img;
+    };
+    // Rows of 50 px, the C at the bottom
+    const auto middle = column(60, 71), above = column(72, 83);
+    const QRect others{0, 0, 22, 548}, c{0, 552, 22, 48};
+    CHECK(middle.copy(others) == above.copy(others));
+    CHECK(middle.copy(c) != above.copy(c));
+
+    // No names over rows that are lower than a line of text
+    CHECK(middle != column(60, 71, 200.));
+    CHECK(column(0, 127) == column(0, 127, 200.));
   });
 }

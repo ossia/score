@@ -247,7 +247,9 @@ void View::updateBackground(double h)
               QRectF{
                   4., rect.height() + note_height * (m_min - i - 1) - 1, width,
                   note_height},
-              texts[i % 12], QTextOption{Qt::AlignVCenter});
+              i % 12 == 0 ? QStringLiteral("C%1").arg(i / 12 - 1)
+                          : QString::fromLatin1(texts[i % 12]),
+              QTextOption{Qt::AlignVCenter});
         };
 
         text_painter.setPen(style().darkerBrush.color());
