@@ -1044,7 +1044,7 @@ TEST_CASE("A performance becomes tracks which play the same", "[launcher][record
     // The first play sets the address of the main output.
     { score::test::OfflinePlayback p{*f.doc}; }
 
-    enum { Propagated, Cabled, Addressed };
+    enum Way { Propagated, Cabled, Addressed };
     const int route = GENERATE(Propagated, Cabled, Addressed);
     CAPTURE(route);
     REQUIRE(l.outlets().size() == 2);
