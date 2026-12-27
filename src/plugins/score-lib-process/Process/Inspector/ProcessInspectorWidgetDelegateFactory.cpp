@@ -124,7 +124,6 @@ class InspectorWidget : public QWidget
 
 public:
   QHBoxLayout* m_buttons{};
-  Inspector::CheckedField* nameField{};
   InspectorWidget(
       ProcessModel& process, const score::DocumentContext& doc, QWidget* w,
       QWidget* parent)
@@ -286,18 +285,15 @@ public:
         if(txt.isEmpty())
         {
           name->setText(process.metadata().getName());
-          nameField->refuse(tr("An object always has a name."));
         }
         else
         {
-          nameField->accept();
           if(txt != process.metadata().getName())
             CommandDispatcher<>{doc.commandStack}.submit<RenameProcess>(process, txt);
         }
       });
       con(process.metadata(), &score::ModelMetadata::NameChanged, this,
           [this, name, showAddress](const QString& n) {
-        nameField->accept();
         if(n != name->text())
         {
           name->setText(n);
@@ -307,8 +303,7 @@ public:
       });
       con(process, &ProcessModel::scriptableChanged, this,
           [showAddress](bool) { showAddress(); });
-      nameField = new Inspector::CheckedField{name};
-      top->rows().addRow(tr("Name"), nameField);
+      top->rows().addRow(tr("Name"), name);
     }
 
     auto& layer_factories = doc.app.interfaces<Process::LayerFactoryList>();
