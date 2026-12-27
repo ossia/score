@@ -5,6 +5,8 @@
 
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 namespace Scenario
 {
 namespace Command
@@ -46,7 +48,10 @@ MergeEvents::MergeEvents(
   s.readFrom(mergedEvent);
   m_serializedEvent = arr;
 
-  if(m_movingEventId != m_destinationEventId)
+  const auto& events = scenario.timeSync(mergedEvent.timeSync()).events();
+  m_eventIndex = std::distance(events.begin(), ossia::find(events, m_movingEventId));
+
+  if(mergedEvent.timeSync() != destEvent.timeSync())
   {
     m_mergeTimeSyncsCommand
         = new MergeTimeSyncs{scenario, mergedEvent.timeSync(), destEvent.timeSync()};
@@ -91,7 +96,7 @@ void MergeEvents::undo(const score::DocumentContext& ctx) const
   }
   else
   {
-    tn.addEvent(m_movingEventId);
+    tn.addEvent(m_movingEventId, m_eventIndex);
   }
 }
 
@@ -124,7 +129,7 @@ void MergeEvents::update(unused_t, const Id<EventModel>&, const Id<EventModel>&)
 void MergeEvents::serializeImpl(DataStreamInput& s) const
 {
   s << m_scenarioPath << m_movingEventId << m_destinationEventId << m_serializedEvent
-    << bool(m_mergeTimeSyncsCommand);
+    << m_eventIndex << bool(m_mergeTimeSyncsCommand);
   if(m_mergeTimeSyncsCommand)
     s << m_mergeTimeSyncsCommand->serialize();
 }
@@ -134,7 +139,7 @@ void MergeEvents::deserializeImpl(DataStreamOutput& s)
   bool hasCmd{};
 
   s >> m_scenarioPath >> m_movingEventId >> m_destinationEventId >> m_serializedEvent
-      >> hasCmd;
+      >> m_eventIndex >> hasCmd;
 
   if(hasCmd)
   {

@@ -258,7 +258,7 @@ void mergeEvents(
       auto& t1 = Scenario::parentTimeSync(*ev1, scenario);
       auto& t2 = Scenario::parentTimeSync(*ev2, scenario);
 
-      return tg.hasPath(t1, t2);
+      return &t1 != &t2 && tg.hasPath(t1, t2);
     };
 
     for(auto* ev1 : sel)
