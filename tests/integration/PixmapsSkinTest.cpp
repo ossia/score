@@ -10,6 +10,7 @@
 #include <score/widgets/SetIcons.hpp>
 
 #include <Process/Style/Pixmaps.hpp>
+#include <Process/Style/ScenarioStyle.hpp>
 
 #include <QFile>
 #include <QImage>
@@ -32,7 +33,7 @@ TEST_CASE("The skin-drawn pixmaps follow the skin", "[integration][skin]")
     const QImage dark = Process::Pixmaps::instance().metricHandle.toImage();
     REQUIRE(!dark.isNull());
 
-    // Solarized Light's Gray is (141,155,155) against Default's (127,127,127).
+    // Solarized Light's Gray is (96,112,114) against Default's (127,127,127).
     skin.load(read(":/skin/SolarizedLightSkin.json"));
     const QImage light = Process::Pixmaps::instance().metricHandle.toImage();
 
