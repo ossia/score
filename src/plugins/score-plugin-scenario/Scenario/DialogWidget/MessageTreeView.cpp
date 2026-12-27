@@ -42,6 +42,7 @@ public:
       , m_header{header}
   {
     header.setStretchLastSection(false);
+    header.setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     header.setSectionResizeMode(0, QHeaderView::Interactive);
     header.setSectionResizeMode(1, QHeaderView::Stretch);
     connect(&header, &QHeaderView::sectionResized, this, [this](int section) {

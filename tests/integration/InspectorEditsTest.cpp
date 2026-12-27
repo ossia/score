@@ -1591,6 +1591,7 @@ TEST_CASE("The columns of the messages can be resized", "[integration][inspector
         view = tree;
       }
       REQUIRE(header->isVisible());
+      CHECK(header->defaultAlignment() == (Qt::AlignLeft | Qt::AlignVCenter));
 
       // As wide as the addresses, and all of it is used
       const int first = header->sectionSize(0);
