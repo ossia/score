@@ -895,6 +895,25 @@ TEST_CASE("The points of the line of a clip", "[clips][fades]")
   CHECK(line.slope({450., 90.}) == OutBend);
   CHECK(line.slope({250., 60.}) == None);
 
+  // Short, in a tall view: each pixel of the slope is far below the one before
+  {
+    ClipSettings steep{.length = at(400)};
+    steep.fadeIn = at(9);
+    steep.fadeOut = at(5);
+    const FadeLine tall{steep, {100., 20., 400., 900.}, zoom};
+    for(double y = 40.; y < 900.; y += 7.)
+    {
+      const double t = (920. - y) / 900.;
+      for(const double beside : {-4., 0., 4.})
+      {
+        CAPTURE(y, beside);
+        CHECK(tall.slope({100. + 9. * t + beside, y}) == (beside + 9. * t < 0. || beside + 9. * t > 9. ? None : InBend));
+        CHECK(tall.slope({500. - 5. * t + beside, y}) == (beside - 5. * t > 0. || beside - 5. * t < -5. ? None : OutBend));
+      }
+    }
+    CHECK(tall.slope({140., 470.}) == None);
+  }
+
   // As much as the segment of an automation, up for higher
   for(const auto slope : {InBend, OutBend})
   {

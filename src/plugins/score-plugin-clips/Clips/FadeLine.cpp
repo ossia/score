@@ -140,11 +140,23 @@ FadePoint FadeLine::slope(QPointF pos) const noexcept
   const bool out = m_out > 1. && pos.x() >= outStart() && pos.x() <= m_area.right();
   if(!in && !out)
     return FadePoint::None;
-  for(double x = pos.x() - line_reach; x <= pos.x() + line_reach; x += 1.)
+  // Between the points of the line too: a short fade over a tall clip is steep
+  const double first = in ? m_area.left() : outStart();
+  const double last = in ? inEnd() : m_area.right();
+  const auto on = [&](double x) { return at(std::clamp(x, first, last)); };
+  auto a = on(pos.x() - line_reach);
+  for(double x = pos.x() - line_reach + 1.; x <= pos.x() + line_reach; x += 1.)
   {
-    const auto d = at(std::clamp(x, m_area.left(), m_area.right())) - pos;
+    const auto b = on(x);
+    const auto along = b - a;
+    const double length = QPointF::dotProduct(along, along);
+    const double t = length > 0. ? std::clamp(
+                                       QPointF::dotProduct(pos - a, along) / length, 0., 1.)
+                                 : 0.;
+    const auto d = a + t * along - pos;
     if(std::hypot(d.x(), d.y()) <= line_reach)
       return in ? FadePoint::InBend : FadePoint::OutBend;
+    a = b;
   }
   return FadePoint::None;
 }
