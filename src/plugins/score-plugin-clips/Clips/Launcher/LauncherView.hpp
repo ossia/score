@@ -229,6 +229,8 @@ private:
   [[nodiscard]] bool hasNote(int index) const noexcept;
 
   [[nodiscard]] bool hasStop(const LauncherClip& clip, const QRectF& cell) const;
+  //! Of its name, after what is at its left
+  [[nodiscard]] QRectF titleIn(const LauncherClip& clip, const QRectF& cell) const;
   [[nodiscard]] Sides sidesOf(const LauncherClip* clip) const;
   //! The cell of a clip, without its sides
   [[nodiscard]] QRectF inside(const LauncherClip* clip, const QRectF& cell) const;

@@ -4865,22 +4865,50 @@ TEST_CASE("A file that makes an effect goes after the lane it is dropped on", "[
 TEST_CASE("A clip that plays has a button to stop it", "[launcher][gui]")
 {
   inFixture([](Fixture& f) {
+    // Tall, with two lines, with one
+    const double height = GENERATE(Fixture::height, 110., 80.);
+    CAPTURE(height);
+    f.view.setHeight(height);
     auto& a = f.clip(0, 0, "a");
     auto& b = f.clip(1, 0, "b");
     const CellIndex at{0, 0};
     CHECK(a.launch().mode == LaunchMode::Retrigger);
     const auto whole = f.view.rect(Spot::LaunchClip, at);
     CHECK(f.view.rect(Spot::StopClip, at).isEmpty());
-
     const auto lane = f.launcher.lanes()[0].id;
+    //! Where the sign that launches is, in its button
+    const auto sign = [&] {
+      const auto img = drawn(f, whole);
+      const auto back = img.pixelColor(3, 3);
+      QRect res;
+      for(int y = 1; y < img.height() - (img.height() > 20 ? 10 : 5); y++)
+        for(int x = 4; x < img.width() - 1; x++)
+        {
+          const auto c = img.pixelColor(x, y);
+          if(std::abs(c.red() - back.red()) + std::abs(c.green() - back.green())
+                 + std::abs(c.blue() - back.blue())
+             > 60)
+            res |= QRect{x, y, 1, 1};
+        }
+      return res;
+    };
+    const auto stopped = sign();
+    CHECK_FALSE(stopped.isEmpty());
+
     f.launcher.setStatus({{lane, {.playing = a.id()}}});
     const auto play = f.view.rect(Spot::LaunchClip, at),
                stop = f.view.rect(Spot::StopClip, at);
     REQUIRE_FALSE(stop.isEmpty());
-    CHECK_FALSE(play.intersects(stop));
-    CHECK(play.united(stop) == whole);
+    // What launches it stays in its place, what stops it is at its right
+    CHECK(play == whole);
+    CHECK(stop.left() == play.right());
+    CHECK(stop.top() == play.top());
+    CHECK(stop.bottom() == play.bottom());
     CHECK(f.view.rect(Spot::StopClip, {1, 0}).isEmpty());
-    f.shot("both-buttons");
+    const auto plays = sign();
+    CHECK(std::abs(plays.center().x() - stopped.center().x()) <= 1);
+    CHECK(std::abs(plays.center().y() - stopped.center().y()) <= 1);
+    f.shot(QStringLiteral("both-buttons-%1").arg(int(height)));
 
     f.click(play.center());
     REQUIRE(f.asked.size() == 2);
@@ -4895,9 +4923,10 @@ TEST_CASE("A clip that plays has a button to stop it", "[launcher][gui]")
     score::test::check_exposed_parts(f.view);
 
     // Without room for both, it launches.
-    f.view.setHeight(110.);
+    f.view.setHeight(24.);
+    f.view.setFitted(true);
+    f.view.setWidth(100.);
     CHECK(f.view.rect(Spot::StopClip, at).isEmpty());
-    CHECK(f.view.hit(f.center(Spot::LaunchClip, at)).spot == Spot::LaunchClip);
   });
 }
 

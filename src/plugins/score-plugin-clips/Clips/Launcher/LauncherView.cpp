@@ -268,17 +268,14 @@ QRectF buttonOf(const QRectF& cell)
   return r;
 }
 
-//! The height for a sign that launches, and one that stops
-constexpr double two_buttons = 26.;
-
-//! Of the button of a clip that also has one to stop
-QRectF launchOf(const QRectF& button)
+//! What stops a clip that plays, at the right of what launches it
+constexpr double stop_width = 17.;
+//! What a name needs after it, in a low cell
+constexpr double name_after_stop = 30.;
+QRectF stopOf(const QRectF& cell)
 {
-  return {button.x(), button.y(), button.width(), std::floor(button.height() / 2.)};
-}
-QRectF stopOf(const QRectF& button)
-{
-  return {QPointF{button.x(), launchOf(button).bottom()}, button.bottomRight()};
+  const auto button = buttonOf(cell);
+  return {button.right(), button.y(), stop_width, button.height()};
 }
 
 //! The picture of a clip, empty in a low cell
@@ -698,12 +695,11 @@ QRectF View::rect(Spot spot, CellIndex i) const
     case Spot::StopClip: {
       const auto clip = m_cells.at(i);
       const auto cell = inside(clip, rect(l, i));
-      const auto button = buttonOf(cell);
-      const bool both
-          = clip && hasStop(*clip, inside(clip, rect(l, i).adjusted(1., 1., -1., -1.)));
-      if(spot == Spot::StopClip)
-        return both ? stopOf(button) : QRectF{};
-      return both ? launchOf(button) : button;
+      if(spot == Spot::LaunchClip)
+        return buttonOf(cell);
+      return clip && hasStop(*clip, inside(clip, rect(l, i).adjusted(1., 1., -1., -1.)))
+                 ? stopOf(cell)
+                 : QRectF{};
     }
     case Spot::StopHere: {
       auto r = rect(l, i);
@@ -1059,8 +1055,18 @@ Scenario::TriggerLook View::trigger(CellIndex cell) const
 
 bool View::hasStop(const LauncherClip& clip, const QRectF& cell) const
 {
-  return isTall(cell) && buttonOf(cell).height() >= two_buttons
+  return !isSmall(cell)
+         && cell.width()
+                >= button_width + stop_width + (isTall(cell) ? 0. : name_after_stop)
          && m_launcher.status(clip.lane()).playing == clip.id();
+}
+
+QRectF View::titleIn(const LauncherClip& clip, const QRectF& cell) const
+{
+  auto title = titleOf(cell);
+  if(!isTall(cell) && hasStop(clip, cell))
+    title.setLeft(title.left() + stop_width);
+  return title;
 }
 
 View::Sides View::sidesOf(const LauncherClip* clip) const
@@ -1165,7 +1171,7 @@ QRectF View::nameRect(CellIndex cell) const
     return laneLine(cell.lane).first;
   const auto clip = m_cells.at(cell);
   const auto in = inside(clip, rect(cell).adjusted(1., 1., -1., -1.));
-  auto r = titleOf(in);
+  auto r = clip ? titleIn(*clip, in) : titleOf(in);
   if(clip)
     if(const auto picture = pictureOf(*clip, in); !picture.isEmpty())
       r.setRight(picture.left() - 3.);
@@ -1494,12 +1500,16 @@ void View::paintClip(
   paintSide(p, {r.topLeft(), in.bottomLeft()}, start, ground, color);
   paintSide(p, {in.topRight(), r.bottomRight()}, end, ground, color);
 
+  const bool stops = hasStop(clip, in);
+  const auto stop = stops ? stopOf(in) : QRectF{};
   const auto picture = pictureOf(clip, in);
   if(!picture.isEmpty())
     paintPicture(p, clip, picture);
   else if(const auto content = contentOf(in); !content.isEmpty())
   {
     const bool overTime = paintContent(p, clip, tint, content);
+    if(stops)
+      p.fillRect(stop & content, ground);
     if(playing && overTime)
       p.fillRect(
           QRectF{
@@ -1544,22 +1554,20 @@ void View::paintClip(
   }
 
   // The button
-  const bool both = hasStop(clip, in);
-  const auto button = both ? launchOf(buttonOf(in)) : buttonOf(in);
+  const auto button = buttonOf(in);
   const double sign = tall ? 11. : 8.;
   const QPointF c{
       // With its outline
       button.x() + cell_margin + 0.45 * sign + 0.6,
       std::floor(tall ? button.center().y() : titleOf(in).center().y()) + 0.5};
   score::paintButtonTile(
-      p, tileAt({c.x() + 0.075 * sign, c.y()}) & (both ? button : r), skin.WidgetPalette,
+      p, tileAt({c.x() + 0.075 * sign, c.y()}) & r, skin.WidgetPalette,
       tile(m_hovered.spot == Spot::LaunchClip && m_hovered.clip == &clip));
-  if(both)
+  if(stops)
   {
-    const auto stop = stopOf(buttonOf(in));
-    const QPointF at{std::round(c.x() + 0.075 * sign - 0.5) + 0.5, stop.center().y()};
+    const QPointF at{std::floor(stop.center().x()) + 0.5, c.y()};
     score::paintButtonTile(
-        p, tileAt(at) & stop, skin.WidgetPalette,
+        p, tileAt(at) & r, skin.WidgetPalette,
         tile(m_hovered.spot == Spot::StopClip && m_hovered.clip == &clip));
     launchSign(p, c, ground, false, waiting, sign);
     square(
@@ -1576,7 +1584,7 @@ void View::paintClip(
   }
 
   // The name, and what is about to happen
-  QRectF title = titleOf(in);
+  QRectF title = titleIn(clip, in);
   const bool typed = isTyped(m_cells.indexOf(clip.id()));
   if(!picture.isEmpty())
     title.setRight(picture.left() - 3.);
@@ -1589,7 +1597,7 @@ void View::paintClip(
   {
     // Next to the button, where a picture is at the right
     const bool alone = !picture.isEmpty();
-    const double left = button.right() + 4.;
+    const double left = (stops ? stop.right() : button.right()) + 4.;
     const auto where
         = alone ? QRectF{left, button.y(), picture.left() - 3. - left, button.height()}
                 : title;
@@ -1725,7 +1733,7 @@ QRectF View::nameIn(
     const QFontMetrics& font) const
 {
   const auto in = inside(&clip, cell);
-  auto title = titleOf(in);
+  auto title = titleIn(clip, in);
   const auto picture = pictureOf(clip, in);
   if(!picture.isEmpty())
     title.setRight(picture.left() - 3.);
