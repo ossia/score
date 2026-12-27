@@ -570,6 +570,13 @@ bool ScenarioEditor::paste(
     return host && pasteInHost(*host);
   };
 
+  // The clip whose content is shown: it is not next to it that it is pasted.
+  if(start && kind == PasteKind::Processes && pres)
+    for(auto p = pres->displayedInterval().parent();
+        p && !qobject_cast<Process::ProcessModel*>(p); p = p->parent())
+      if(p == start)
+        return pasteInDisplayed();
+
   // The first ancestor that can take what was copied receives it, next to the
   // child it was reached from.
   QObject* child{};
