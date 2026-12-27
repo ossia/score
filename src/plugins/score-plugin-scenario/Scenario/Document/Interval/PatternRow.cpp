@@ -369,10 +369,27 @@ void addSceneActions(
   const auto submit = [&ctx](score::Command* cmd) {
     CommandDispatcher<>{ctx.commandStack}.submit(cmd);
   };
+  // The tab of the scene stays the one that is shown, with the pattern it has now
+  const auto change = [submit](
+                          const Process::ControlInlet& in, const Id<Process::Scene>& scene,
+                          const Process::PatternsEdit& edit, int shared) {
+    const QPointer alive{&in};
+    auto& h = *dynamic_cast<Process::PatternHolder*>(in.parent());
+    const int before = patternOfScene(in, scene, false);
+    const bool shown = before >= 0 && h.shownPattern() == before;
+    if(shown && shared >= 0)
+      h.showPatternOnceGone(shared);
+    submit(h.makeEdit(edit));
+    if(!shown || !alive)
+      return;
+    if(const int now = patternOfScene(in, scene, false);
+       now >= 0 && now != h.shownPattern())
+      h.showAddedPattern(now);
+  };
   const auto share = [&](QMenu& in, const QString& text, Id<Process::Scene> scene,
                          int pattern) {
     return in.addAction(
-        text, &menu, [to = QPointer{&inlet}, submit, scene, pattern] {
+        text, &menu, [to = QPointer{&inlet}, change, scene, pattern] {
       const auto now = to ? closestParentWithScenes(*to) : SceneSource{};
       if(!now)
         return;
@@ -380,7 +397,7 @@ void addSceneActions(
       if(const auto edit = Process::sharePattern(
              *to, h->currentPattern(), score::IDocument::unsafe_path(*now.interval),
              *now.settings, scene, pattern))
-        submit(h->makeEdit(*edit));
+        change(*to, scene, *edit, pattern);
     });
   };
   const auto& scenes = src.settings->scenes;
@@ -406,11 +423,11 @@ void addSceneActions(
   same->setEnabled(!same->isEmpty());
   if(tab.pattern >= 0 && std::ranges::count(played, tab.pattern) > 1)
     act(PatternRow::tr("Make separate"),
-        [submit, scene](const auto& in, const auto& h, const SceneSource& now) {
+        [change, scene](const auto& in, const auto& h, const SceneSource& now) {
       if(const auto edit = Process::separatePattern(
              in, h.currentPattern(), score::IDocument::unsafe_path(*now.interval),
              *now.settings, scene))
-        submit(h.makeEdit(*edit));
+        change(in, scene, *edit, -1);
     });
   menu.addSeparator();
   act(PatternRow::tr("Duplicate the scene"),

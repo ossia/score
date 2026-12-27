@@ -290,6 +290,58 @@ TEST_CASE("step fields: read, written and shown within their range", "[step]")
   }
 }
 
+TEST_CASE("the pattern that is shown stays the same when the others change", "[step]")
+{
+  struct pattern
+  {
+    Id<Process::StepPattern> id;
+  };
+  const auto list = [](std::initializer_list<int> ids) {
+    std::vector<pattern> res;
+    for(int i : ids)
+      res.push_back({Id<Process::StepPattern>{i}});
+    return res;
+  };
+  int told = 0;
+  ShownPattern p{[&](int) { told++; }};
+  p.setPatterns(list({1, 2, 3}));
+  p.show(2);
+  CHECK(told == 1);
+  p.setPatterns(list({2, 3}));
+  CHECK(p.index() == 1);
+  p.setPatterns(list({3, 4, 2}));
+  CHECK(p.index() == 0);
+
+  // Gone, then back
+  p.setPatterns(list({4, 2}));
+  CHECK(p.index() == 0);
+  p.setPatterns(list({4, 2, 3}));
+  CHECK(p.index() == 2);
+
+  // Another one takes its place, or was there before it was added
+  p.showOnceGone(1);
+  p.setPatterns(list({4, 2}));
+  CHECK(p.index() == 1);
+  p.setPatterns(list({4, 2, 3}));
+  CHECK(p.index() == 2);
+  p.show(0);
+  p.setPatterns(list({4, 2, 3, 5}));
+  p.showAdded(3);
+  p.setPatterns(list({2, 4, 3}));
+  CHECK(p.index() == 1);
+  p.setPatterns(list({2, 4, 3, 5}));
+  CHECK(p.index() == 3);
+
+  // What waits for the end of a gesture is the same one too
+  {
+    const auto held = p.hold();
+    p.follow(0);
+    p.setPatterns(list({4, 3, 5, 2}));
+    CHECK(p.index() == 2);
+  }
+  CHECK(p.index() == 3);
+}
+
 TEST_CASE("the pattern that is shown stays the same while it is held", "[step]")
 {
   std::vector<int> told;

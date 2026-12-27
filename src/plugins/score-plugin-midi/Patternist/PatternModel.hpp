@@ -228,6 +228,7 @@ public:
   int shownPattern() const noexcept override;
   void showPattern(int n) override;
   void showAddedPattern(int n) override;
+  void showPatternOnceGone(int n) override;
   const Process::ControlInlet& patternInlet() const noexcept override
   {
     return *patternSelect;

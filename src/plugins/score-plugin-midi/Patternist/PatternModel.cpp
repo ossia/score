@@ -13,6 +13,7 @@
 #include <ossia/detail/ssize.hpp>
 
 #include <Scenario/Document/Interval/PatternRow.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternModel.hpp>
@@ -254,6 +255,7 @@ void ProcessModel::sanitize()
   m_channel = std::clamp(m_channel, 1, 16);
   m_currentPattern = std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1);
   m_shown.reset(m_currentPattern);
+  m_shown.setPatterns(m_patterns);
 }
 
 void ProcessModel::setChannel(int n)
@@ -321,14 +323,19 @@ void ProcessModel::setCurrentPattern(int n)
     }
   }
   if(changed)
+  {
+    m_shown.setPatterns(m_patterns);
     patternsChanged();
+  }
 
   n = std::clamp(n, 0, int(std::ssize(m_patterns)) - 1);
   if(n != m_currentPattern)
   {
     m_currentPattern = n;
     currentPatternChanged(n);
-    showPattern(n);
+    // With the scenes nobody chose it: only its place in the list is another
+    if(!Scenario::followsScenes(*patternSelect))
+      showPattern(n);
   }
 
   // Keep the port on the pattern that is actually current, so that what is
@@ -399,6 +406,11 @@ void ProcessModel::showAddedPattern(int n)
     m_shown.showAdded(n);
 }
 
+void ProcessModel::showPatternOnceGone(int n)
+{
+  m_shown.showOnceGone(n);
+}
+
 void ProcessModel::askPattern(int n)
 {
   showPattern(n);
@@ -449,6 +461,7 @@ void ProcessModel::setPatterns(const std::vector<Pattern>& n)
         m_patterns, Process::loadedPatternIds(
                         Process::patternRefs(m_patterns),
                         patternSelect->savedSceneFollow()));
+    m_shown.setPatterns(m_patterns);
     m_grown.clear();
     if(m_currentPattern >= std::ssize(m_patterns))
       setCurrentPattern(int(m_patterns.size()) - 1);

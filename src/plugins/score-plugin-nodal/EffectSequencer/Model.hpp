@@ -171,6 +171,7 @@ public:
   }
   void showPattern(int n) override;
   void showAddedPattern(int n) override;
+  void showPatternOnceGone(int n) override;
   //! Shows it and has it played, the document keeps what it selects.
   void askPattern(int n);
   const Process::ShownPattern& shown() const noexcept { return m_shown; }

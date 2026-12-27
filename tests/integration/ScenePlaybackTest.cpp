@@ -61,6 +61,7 @@
 
 #include <QGraphicsItem>
 #include <QImage>
+#include <QMenu>
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 
@@ -2797,6 +2798,85 @@ Id<Process::Scene> paste(Piece& p, const QByteArray& copy, int index = -1)
   REQUIRE(id);
   return *id;
 }
+}
+
+TEMPLATE_TEST_CASE(
+    "the row of patterns stays on its scene", "[integration][scenes][follow][sequencers]",
+    Patternist::ProcessModel, EffectSequencer::Model)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    const auto intro = p.scene(itv, "Intro");
+    const auto verse = p.scene(itv, "Verse");
+    p.scene(itv, "Chorus");
+    auto list = m.patterns();
+    REQUIRE(list.size() == 3);
+    for(int i = 0; i < 3; i++)
+      list[i].length = 3 + 2 * i;
+    editPatterns(p, m, list);
+    const auto& inlet = *m.patternSelect;
+    const auto shown = [&] { return m.patterns()[m.shownPattern()].length; };
+    const auto choose = [&](const Id<Process::Scene>& scene, const QString& entry,
+                            const QString& in = {}) {
+      const auto tabs = Scenario::patternTabs(inlet);
+      const auto tab = ossia::find_if(tabs, [&](auto& t) { return t.scene == scene; });
+      REQUIRE(tab != tabs.end());
+      QMenu menu;
+      Scenario::addSceneActions(menu, inlet, *tab, [] {}, p.ctx());
+      for(const auto action : menu.actions())
+      {
+        if(action->text() == entry && !action->menu())
+          return action->trigger();
+        if(action->text() == entry)
+          for(const auto sub : action->menu()->actions())
+            if(sub->text() == in)
+              return sub->trigger();
+      }
+      FAIL("no " << entry.toStdString());
+    };
+
+    // The last one is what would play without scenes
+    m.setCurrentPattern(2);
+    m.showPattern(1);
+    REQUIRE(shown() == 5);
+    choose(verse, "Same as", "0: Intro");
+    CHECK(played(p, m) == lengths{3, 3, 7});
+    CHECK(shown() == 3);
+    CHECK(m.shownPattern() == Scenario::patternOfScene(inlet, verse, false));
+    stack.undo();
+    CHECK(shown() == 5);
+    stack.redo();
+    CHECK(shown() == 3);
+
+    choose(verse, "Make separate");
+    CHECK(m.shownPattern() == Scenario::patternOfScene(inlet, verse, true));
+    stack.undo();
+    CHECK(shown() == 3);
+    stack.undo();
+    CHECK(shown() == 5);
+
+    // Another one goes
+    for(int pattern : {1, 2})
+    {
+      m.showPattern(pattern);
+      const int length = shown();
+      p.submit<RemoveScene>(itv, intro);
+      CHECK(played(p, m) == lengths{5, 7});
+      CHECK(shown() == length);
+      stack.undo();
+      CHECK(shown() == length);
+    }
+
+    // This one: another, and it is back with it
+    m.showPattern(1);
+    p.submit<RemoveScene>(itv, verse);
+    CHECK(shown() != 5);
+    stack.undo();
+    CHECK(shown() == 5);
+  });
 }
 
 TEMPLATE_TEST_CASE(

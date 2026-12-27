@@ -73,6 +73,8 @@ public:
   virtual void showPattern(int index) = 0;
   //! See ShownPattern::showAdded
   virtual void showAddedPattern(int index) = 0;
+  //! See ShownPattern::showOnceGone
+  virtual void showPatternOnceGone(int index) = 0;
   //! Whether nothing plays in a pattern
   virtual bool isPatternEmpty(int index) const noexcept = 0;
   virtual score::Command* makeEdit(const PatternsEdit& edit) const = 0;

@@ -13,6 +13,7 @@
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/PatternRow.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <score/document/DocumentContext.hpp>
 #include <score/model/EntityMapSerialization.hpp>
@@ -393,6 +394,7 @@ void Model::sanitize()
     patternSelect->setSceneFollow(*follow);
   m_currentPattern = std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1);
   m_shown.reset(m_currentPattern);
+  m_shown.setPatterns(m_patterns);
 }
 
 const Lane* Model::lane(int32_t id) const noexcept
@@ -506,6 +508,7 @@ void Model::setPatterns(std::vector<Pattern> p, int grown)
       p, Process::loadedPatternIds(
              Process::patternRefs(p), patternSelect->savedSceneFollow()));
   m_patterns = std::move(p);
+  m_shown.setPatterns(m_patterns);
   m_grown = grown;
   if(m_currentPattern >= std::ssize(m_patterns))
     setCurrentPattern(int(m_patterns.size()) - 1);
@@ -543,11 +546,16 @@ void Model::setCurrentPattern(int n)
 
   const bool moved = std::exchange(m_currentPattern, n) != n;
   if(changed)
+  {
+    m_shown.setPatterns(m_patterns);
     patternsChanged();
+  }
   if(moved)
   {
     currentPatternChanged(n);
-    showPattern(n);
+    // With the scenes nobody chose it: only its place in the list is another
+    if(!Scenario::followsScenes(*patternSelect))
+      showPattern(n);
   }
   if(ossia::convert<int>(patternSelect->value()) != m_currentPattern)
     patternSelect->setValue(m_currentPattern);
@@ -668,6 +676,11 @@ void Model::showAddedPattern(int n)
 {
   if(ossia::valid_index(n, m_patterns))
     m_shown.showAdded(n);
+}
+
+void Model::showPatternOnceGone(int n)
+{
+  m_shown.showOnceGone(n);
 }
 
 void Model::askPattern(int n)
