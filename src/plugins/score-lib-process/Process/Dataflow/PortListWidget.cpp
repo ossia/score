@@ -26,7 +26,12 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortType.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
+#include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/ExecutionContext.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -45,6 +50,17 @@
 
 #include <functional>
 #include <utility>
+#include <State/ValueConversion.hpp>
+#include <core/application/ApplicationSettings.hpp>
+#include <QCursor>
+#include <QLabel>
+#include <QGridLayout>
+#include <QStyleOptionComboBox>
+#include <QWheelEvent>
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/math.hpp>
+#include <algorithm>
 namespace Process
 {
 namespace
@@ -426,6 +442,15 @@ protected:
   QObject* m_watch{};
   bool m_pending{};
 };
+
+//! The width of the panel is never decided by a name.
+void takeWidthLeft(QWidget& text)
+{
+  auto policy = text.sizePolicy();
+  policy.setHorizontalPolicy(QSizePolicy::Ignored);
+  text.setSizePolicy(policy);
+  text.setMinimumWidth(text.fontMetrics().averageCharWidth() * 7);
+}
 
 class PortCablesWidget final : public PortCableWatcher
 {

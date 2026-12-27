@@ -2,13 +2,16 @@
 #include "TexturePort.hpp"
 
 #include "GfxDevice.hpp"
+#include "WindowDevice.hpp"
 
 #include <Device/Protocol/DeviceInterface.hpp>
 
+#include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 #include <Process/Process.hpp>
 
+#include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Gfx/GfxApplicationPlugin.hpp>
@@ -19,7 +22,9 @@
 #include <isf.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/command/Dispatchers/SingleOngoingCommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -31,8 +36,12 @@
 #include <QSpinBox>
 #include <QTimer>
 
+#include <ossia/detail/small_vector.hpp>
+#include <ossia/network/base/name_validation.hpp>
+
 #include <wobjectimpl.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -737,6 +746,19 @@ void TextureInletFactory::setupInletInspector(
   drawer.setOpen(
       inlet.renderSize() || inlet.textureFormat() || inlet.textureFilter()
       || inlet.textureAddressMode() || inlet.textureMipmapMode());
+}
+
+static bool hasBackgroundWindow(const score::DocumentContext& ctx)
+{
+  bool res = false;
+  ctx.plugin<Explorer::DeviceDocumentPlugin>().list().apply(
+      [&](Device::DeviceInterface& dev) {
+    const auto& set = dev.settings();
+    res |= set.protocol == WindowProtocolFactory::static_concreteKey()
+           && set.deviceSpecificSettings.value<WindowSettings>().mode
+                  == WindowMode::Background;
+  });
+  return res;
 }
 
 void TextureOutletFactory::setupOutletInspector(

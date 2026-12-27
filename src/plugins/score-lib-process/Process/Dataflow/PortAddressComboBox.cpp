@@ -16,20 +16,25 @@
 #include <score/widgets/ValidationPalette.hpp>
 
 #include <ossia/audio/audio_parameter.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 
+#include <QAbstractItemView>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMimeData>
+#include <QMouseEvent>
+#include <QStandardItemModel>
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 
 #include <wobjectimpl.h>
 
