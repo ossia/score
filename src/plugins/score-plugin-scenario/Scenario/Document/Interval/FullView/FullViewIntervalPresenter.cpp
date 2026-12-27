@@ -219,6 +219,46 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
   on_rackChanged();
 }
 
+double FullViewIntervalPresenter::topMargin() const noexcept
+{
+  return FullViewTopMargin;
+}
+
+void FullViewIntervalPresenter::updateSharedHeight()
+{
+  if(m_heightToShare <= 0.)
+    return;
+  double left = m_heightToShare - slotsTop();
+  int count = 0;
+  const auto& slts = m_model.fullView();
+  for(int i = 0; i < std::ssize(slts); i++)
+  {
+    const SlotId slot{std::size_t(i), Slot::FullView};
+    left -= SlotHeader::headerHeight() + SlotFooter::footerHeight();
+    if(m_model.sharesHeight(slot))
+      count++;
+    else
+      left -= m_model.getSlotHeight(slot);
+  }
+  constexpr double least = 80.;
+  if(count > 0)
+    const_cast<IntervalModel&>(m_model).setSharedSlotHeight(
+        std::max(least, std::floor(left / count)));
+}
+
+void FullViewIntervalPresenter::pickProcessToAdd()
+{
+  // The document may be closed before a process is picked.
+  const QPointer self{this};
+  pickProcess(
+      m_context.app, Process::ProcessFlags::SupportsTemporal,
+      [self](const Library::PickedProcess& p) {
+    if(self)
+      addPickedProcessAndSelect(
+          self->context(), new Command::AddProcessInNewSlot, self->model(), p);
+  });
+}
+
 FullViewIntervalPresenter::~FullViewIntervalPresenter()
 {
   delete m_grid;

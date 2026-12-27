@@ -43,6 +43,7 @@ class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
 
 public:
   using view_type = FullViewIntervalView;
+  double topMargin() const noexcept;
 
   FullViewIntervalPresenter(
       ZoomRatio zoom, const IntervalModel& viewModel, const Process::Context& ctx,
@@ -80,6 +81,7 @@ public:
 private:
   void updateTimeBars();
   void updateSharedHeight();
+  void pickProcessToAdd();
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
