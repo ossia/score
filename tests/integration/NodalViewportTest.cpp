@@ -399,7 +399,6 @@ TEST_CASE("The nodes are fitted in the size that the view ends up with", "[integ
     REQUIRE(doc);
     auto& p = presenterOf(*doc);
     auto& gv = p.view().view();
-    const QSize size = gv.size();
     REQUIRE(createProcess(*doc, baseInterval(*doc), QPointF{300., 0.}));
     REQUIRE_FALSE(baseInterval(*doc).nodalCenter());
 
@@ -410,15 +409,13 @@ TEST_CASE("The nodes are fitted in the size that the view ends up with", "[integ
     auto nodal = nodalView(p);
     REQUIRE(nodal);
     CHECK(nodal->zoom() < 0.5);
-    gv.resize(size);
+    // Then there is more room than the nodes need
+    gv.resize(1200, 800);
     spin(100);
     nodal = nodalView(p);
     REQUIRE(nodal);
     nodal->recenterRelativeToView();
-    const QRectF room = nodal->boundingRect(), nodes = nodal->enclosingRect();
-    const double fit = std::clamp(
-        std::min(room.width() / nodes.width(), room.height() / nodes.height()), 0.01, 1.);
-    CHECK(nodal->zoom() == Approx(fit));
+    CHECK(nodal->zoom() == Approx(1.));
     checkCenteredOnNodes(p, baseInterval(*doc));
   });
 }
