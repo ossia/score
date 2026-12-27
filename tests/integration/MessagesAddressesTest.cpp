@@ -681,7 +681,7 @@ TEST_CASE(
     "An address goes away under what plays, and comes back",
     "[messages][addresses][devices]")
 {
-  enum
+  enum Where
   {
     process,
     states,

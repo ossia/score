@@ -2770,7 +2770,7 @@ TEST_CASE("A drag that comes back moves only what it took", "[launcher][gui][dro
     auto& a = f.clip(0, 0, "a");
     f.clip(0, 1, "b");
     const auto id = a.id();
-    enum
+    enum Change
     {
       Nothing,
       Replaced,
