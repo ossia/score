@@ -80,6 +80,19 @@ void ExternalFileMap::readOnly(const QString& path, score::FileKind kind)
        .owner = owner});
 }
 
+void ExternalFileMap::script(
+    const QString& path, FileUsage usage,
+    std::function<std::vector<QString>()> companions)
+{
+  map({.path = path,
+       .kind = score::FileKind::Script,
+       .usage = usage,
+       .directory = false,
+       .rewritable = false,
+       .owner = owner,
+       .scriptCompanions = std::move(companions)});
+}
+
 //! Rewrite a single path held in an ossia::value, in place.
 static bool mapStringValue(
     ExternalFileMap& self, ossia::value& v, const ExternalFileRef& proto,

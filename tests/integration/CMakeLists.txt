@@ -2125,6 +2125,14 @@ if(TARGET score_plugin_fx)
     SOURCES PresetFileDropTest.cpp
     GUI
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process score_plugin_dataflow)
+
+  # What a preset does with the files it uses: copied with it or named where they
+  # are, and the question asked for it.
+  score_add_test(test_integration_preset_files
+    SOURCES PresetFilesTest.cpp
+    GUI
+    PLUGINS score_plugin_library score_plugin_nodal score_plugin_scenario
+            score_plugin_avnd score_plugin_fx score_lib_process)
 endif()
 
 # A file dragged onto a node, its port or its file control: refused when the

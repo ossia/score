@@ -3,6 +3,7 @@
 #include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/ExternalFiles.hpp>
 #include <Process/PresetHelpers.hpp>
 
 #include <Gfx/Graph/Node.hpp>
@@ -110,6 +111,13 @@ Model::Model(
 }
 
 Model::~Model() { }
+
+void Model::mapExternalFiles(Process::ExternalFileMap& map)
+{
+  Process::ProcessModel::mapExternalFiles(map);
+  if(!m_scriptPath.isEmpty())
+    map.script(m_scriptPath, Process::FileUsage::Origin);
+}
 
 bool Model::validate(const ShaderSource& txt) const noexcept
 {

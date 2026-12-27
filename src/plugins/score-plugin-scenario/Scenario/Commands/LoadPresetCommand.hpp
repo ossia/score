@@ -14,6 +14,7 @@
 
 #include <score/model/path/PathSerialization.hpp>
 #include <score/tools/Debug.hpp>
+#include <score/tools/ProjectFiles.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
@@ -239,6 +240,7 @@ public:
       const Process::ProcessModel& obj, Process::Preset newval,
       const score::DocumentContext& ctx) const override
   {
+    newval.enterProject(score::pathRoots(ctx));
     // Cables are taken off and matched again only around a load that can
     // move the ports they are on
     if(obj.presetChangesPorts(newval))

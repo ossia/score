@@ -8,6 +8,7 @@
 #include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Library/Snippets.hpp>
 
 #include <Process/ProcessMimeSerialization.hpp>
 
@@ -270,10 +271,12 @@ bool DropLayerInInterval::drop(
     for(const QUrl& u : mime.urls())
     {
       auto path = u.toLocalFile();
-      if(QFile f{path}; QFileInfo{f}.suffix() == "layer" && f.open(QIODevice::ReadOnly))
+      if(QFileInfo{path}.suffix() != "layer")
+        continue;
+      if(const auto json = readContentFile(path, ctx); json.IsObject())
       {
         ok = true;
-        dropLayer(interval, ctx, m, readJson(f.readAll()), p);
+        dropLayer(interval, ctx, m, json, p);
       }
     }
 
