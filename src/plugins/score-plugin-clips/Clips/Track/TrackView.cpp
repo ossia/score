@@ -674,7 +674,7 @@ void View::paint_impl(QPainter* painter) const
 
   if(m_area)
   {
-    p.setPen(skin.Base2.main.pen1_dotted);
+    p.setPen(skin.Base2.main.pen_cosmetic);
     p.drawRect(*m_area);
   }
 }

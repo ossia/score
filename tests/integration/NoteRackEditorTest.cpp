@@ -4264,3 +4264,33 @@ TEST_CASE("Note rack editor: a process is pasted in the graph that is shown", "[
     CHECK(nodes(b) == second);
   });
 }
+
+TEST_CASE("Note rack editor: the place of the keyboard has the border of what is selected", "[noterack][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    addPad(m, -1, 36, js_key, bell(0.5), doc.context());
+    Editor e{doc, m};
+    e.view->actions.newPad = [](std::optional<uint8_t>) {};
+    const auto count = [&](int note, const QColor& c) {
+      const auto img = e.picture(e.view->rect({Part::Pad, note}));
+      int n = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+          n += img.pixel(x, y) == c.rgb();
+      return n;
+    };
+    const auto& skin = score::Skin::instance();
+    const auto blue = skin.Base2.main.brush.color(), light = skin.Light.main.brush.color();
+    const auto r = e.view->rect({Part::Pad, 41});
+    const int before = count(41, light);
+    CHECK(count(41, blue) == 0);
+    e.click({Part::Pad, 41});
+    e.view->setFocus();
+    QKeyEvent right{QEvent::KeyPress, Qt::Key_Right, {}};
+    e.view->scene()->sendEvent(e.view, &right);
+    QKeyEvent left{QEvent::KeyPress, Qt::Key_Left, {}};
+    e.view->scene()->sendEvent(e.view, &left);
+    CHECK(count(41, blue) > r.width() + r.height());
+    CHECK(count(41, light) <= before);
+  });
+}

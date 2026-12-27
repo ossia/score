@@ -985,7 +985,10 @@ void View::paint_impl(QPainter* painter) const
       paintMixer(p, i);
     }
     if(seen.right() > headerWidth())
+    {
       paintSteps(p, i);
+      paintSelectedSteps(p, i);
+    }
   }
   {
     const bool lands = m_dropPlace == LanePlace{};
@@ -1278,7 +1281,10 @@ void View::paintHeader(QPainter& p, int i) const
   p.setRenderHint(QPainter::Antialiasing, false);
   p.fillRect(card, selected ? style().selectedHeader : style().header);
   if(selected)
-    p.fillRect(QRectF{0., card.y(), 3., card.height()}, style().accent);
+  {
+    p.fillRect(QRectF{0., card.y(), 3., card.height()}, style().selection);
+    Process::GridStyle::selected(p, card);
+  }
   p.setRenderHint(QPainter::Antialiasing, true);
 
   const auto toggle = [&](Part part, const QString& text, bool on) {
@@ -1373,6 +1379,19 @@ void View::paintDry(QPainter& p) const
   }
   p.setRenderHint(QPainter::Antialiasing, true);
   paintInputLevel(p);
+}
+
+void View::paintSelectedSteps(QPainter& p, int i) const
+{
+  const auto cells = cellsOf(i);
+  const auto selected = selectedSteps(i);
+  const auto seen = exposedRect();
+  const double gap = Process::stepGap(cells.width, p.deviceTransform().m11());
+  for(int k = 0; k < cells.shown; k++)
+    if(selected.contains(k % cells.length, cells.length))
+      if(const auto r = rect({Part::Step, i, k}).adjusted(0., 0., -gap, 0.);
+         r.intersects(seen))
+        Process::GridStyle::selected(p, r);
 }
 
 void View::paintSteps(QPainter& p, int i) const

@@ -5621,3 +5621,33 @@ TEST_CASE("The rings of a clip have the color of the messages of its states", "[
     CHECK(count(warning) == 0);
   });
 }
+
+TEST_CASE("The place of the keyboard has the border of what is selected", "[launcher][gui][selection]")
+{
+  inFixture([](Fixture& f) {
+    f.clip(0, 0, "a");
+    const auto light = score::Skin::instance().Light.main.brush.color().rgb();
+    const auto edge = [&](CellIndex i) {
+      const auto img = drawn(f, f.view.rect(i));
+      int n = 0;
+      for(int x = 0; x < img.width(); x++)
+        for(int y = 0; y < 4; y++)
+          n += img.pixel(x, y) == light;
+      return n;
+    };
+    const CellIndex clip{0, 0}, empty{1, 1};
+    f.click(f.view.rect(empty).center());
+    REQUIRE(f.view.hasFocus());
+    CHECK(bordered(f, f.view.rect(empty)));
+    CHECK(edge(empty) == 0);
+    CHECK_FALSE(bordered(f, f.view.rect(clip)));
+
+    // Its content is shown, and it is not among what is selected
+    f.click(f.view.rect(clip).center());
+    CHECK(bordered(f, f.view.rect(clip)));
+    f.ctx.selectionStack.pushNewSelection({});
+    CHECK(bordered(f, f.view.rect(clip)));
+    CHECK(edge(clip) == 0);
+    CHECK_FALSE(bordered(f, f.view.rect(empty)));
+  });
+}

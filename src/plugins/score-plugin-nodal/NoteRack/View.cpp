@@ -995,7 +995,7 @@ void View::paintPad(QPainter& p, int note) const
     p.setRenderHint(QPainter::Antialiasing, true);
 
     if(selected && pad.id == m_selected)
-      outline(r, style().selection, 2.);
+      Process::GridStyle::selected(p, r, 3.);
     else if(selected && m_alone && ossia::contains(selected->cuts, pad.id))
       outline(r, color(sk.Warn3.main), 1.);
     buttons.paintMarks(p, r, pad.mute, pad.solo);
@@ -1015,7 +1015,7 @@ void View::paintPad(QPainter& p, int note) const
         : hovered ? Process::Place::Hovered
                   : Process::Place::Rest);
     if(m_alone && selectedPlace() == note)
-      outline(whole, style().selection, 2.);
+      Process::GridStyle::selected(p, whole, 3.);
     if(whole.height() >= (hovered ? name_and_add : 9.))
     {
       p.setFont(sk.Medium7Pt);
@@ -1033,9 +1033,7 @@ void View::paintPad(QPainter& p, int note) const
      && (selected ? selected->note == note : m_cursor == note))
   {
     const auto at = selected ? rect({Part::Pad, note, m_selected}) : whole;
-    p.setBrush(Qt::NoBrush);
-    p.setPen(sk.Light.main.pen1_dotted);
-    p.drawRect(at.adjusted(2.5, 2.5, -2.5, -2.5));
+    Process::GridStyle::selected(p, at, 3.);
   }
   if(target && any)
     outline(whole, color(sk.Base4.main), 2.);

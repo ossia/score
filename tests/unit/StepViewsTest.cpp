@@ -561,3 +561,70 @@ TEST_CASE("The corners of a place are whole at every zoom", "[ui]")
       }
   });
 }
+
+TEST_CASE("Steps drawn: what is selected has the one border", "[step][ui][selection]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const auto blue = Process::GridStyle::instance().selection.rgb();
+    const auto orange = accent().rgb();
+    //! Of its edges, how many pixels are of the color
+    const auto edges = [](const QImage& img, const QRectF& r, QRgb color) {
+      int n = 0;
+      for(int x = int(r.left()); x < int(r.right()); x++)
+        for(int y : {int(r.top()), int(r.bottom()) - 1})
+          n += img.pixel(x, y) == color;
+      return n;
+    };
+    SECTION("effect sequencer")
+    {
+      using namespace score::test::effects;
+      using Part = EffectSequencer::View::Part;
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& m = make(*doc);
+      for(int i : {0, 1})
+        addLane(m, -1, laneGraphKey(), {}, doc->context());
+      setPattern(m, doc->context(), pattern(m, {"1---1---", "--------"}, 8));
+      EffectSequencer::View v{m, nullptr};
+      v.setHeight(size.height());
+      v.setWidth(size.width());
+      const auto lane = [&](int i) {
+        const auto cell = v.rect({Part::Step, i, 0});
+        return QRectF{0., cell.y(), cell.x() - 4., cell.height()};
+      };
+      const auto img = paint(v);
+      const int shown = v.selectedIndex();
+      const int other = 1 - shown;
+      CHECK(edges(img, lane(shown), blue) > lane(shown).width() * 1.9);
+      CHECK(edges(img, lane(other), blue) == 0);
+      CHECK(img.pixel(1, int(lane(shown).center().y())) == blue);
+      CHECK(img.pixel(1, int(lane(shown).center().y())) != orange);
+
+      v.selectAll();
+      const auto all = paint(v);
+      for(int step : {0, 1, 7})
+        for(int i : {0, 1})
+        {
+          CAPTURE(step, i);
+          const auto r = v.rect({Part::Step, i, step});
+          CHECK(edges(img, r, blue) == 0);
+          CHECK(edges(all, r, blue) > r.width() * 1.7);
+        }
+    }
+    SECTION("pattern sequencer")
+    {
+      PatternView v{8, {pattern_lane("1---1---", {}), pattern_lane("--------", {})}};
+      int y = 0;
+      while(v.view->headerLaneAt({2., double(y)}) != 0)
+        y++;
+      const auto img = paint(*v.view);
+      CHECK(img.pixel(1, y + 5) == blue);
+      const auto row = [&](const QImage& i) {
+        return edges(i, QRectF{v.header, double(y), size.width() - 2. - v.header, 2.}, blue);
+      };
+      CHECK(row(img) == 0);
+      v.view->selectAll();
+      CHECK(row(paint(*v.view)) > size.width() / 2);
+    }
+  });
+}

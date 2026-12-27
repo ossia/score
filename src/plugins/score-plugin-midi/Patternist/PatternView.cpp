@@ -1066,6 +1066,15 @@ void View::paintCells(QPainter* painter, const Pattern& p) const
       painter->setOpacity(opacity);
     }
     painter->setOpacity(1.);
+
+    for(const StepSlot& sl : s)
+      if(sl.x1 >= seen.left() && sl.x0 <= seen.right()
+         && selection().contains(lane, sl.step))
+      {
+        const double w = sl.x1 - sl.x0;
+        Process::GridStyle::selected(
+            *painter, {sl.x0, lr.y(), w - Process::stepGap(w, scale), cellH});
+      }
   }
 
   if(m_draggingHeights)
@@ -1412,7 +1421,7 @@ void View::paintHeader(QPainter* painter, const Pattern& p) const
     {
       const QRectF r = headerCard(lane);
       painter->fillRect(r, mix(style.selectedHeader, style.selection, 0.3));
-      painter->fillRect(QRectF{r.x(), r.y(), 3., r.height()}, style.accent);
+      Process::GridStyle::selected(*painter, r);
     }
     painter->setFont(smallFont());
     for(int lane = 0; lane < int(p.lanes.size()); lane++)
@@ -1448,7 +1457,9 @@ void View::paintHeader(QPainter* painter, const Pattern& p) const
       card = mix(card, colors.selection, 0.3);
     painter->fillRect(headerCard(lane), card);
     if(selected)
-      painter->fillRect(QRectF{0., lr.y(), 3., ch}, skin.Base4.main.brush);
+      painter->fillRect(QRectF{0., lr.y(), 3., ch}, colors.selection);
+    if(selected || picked)
+      Process::GridStyle::selected(*painter, headerCard(lane));
 
     // Too low to aim at: those that are off stay in the lane's menu.
     paintMuteSolo(*painter, lane);

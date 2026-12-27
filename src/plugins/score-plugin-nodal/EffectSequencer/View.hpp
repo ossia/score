@@ -296,6 +296,7 @@ private:
   std::optional<Process::TitleLine> title() const;
   bool hasSignals() const noexcept;
   void paintSteps(QPainter&, int lane) const;
+  void paintSelectedSteps(QPainter&, int lane) const;
   void paintDry(QPainter&) const;
   //! How much of the effect is heard in a step.
   double heightOf(int lane, const Process::StepTrig& block) const noexcept;

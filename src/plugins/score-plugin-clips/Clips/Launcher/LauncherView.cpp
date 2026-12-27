@@ -1275,16 +1275,6 @@ void View::paint_impl(QPainter* painter) const
 
   const QRectF seen = exposedRect();
 
-  const auto cursor = [&](CellIndex i) {
-    p.setBrush(Qt::NoBrush);
-    p.setPen(skin.Light.main.pen1_dotted);
-    p.drawRect(rect(l, i).adjusted(1., 1., -2., -2.));
-  };
-  const auto border = [&](const QRectF& r) {
-    p.setBrush(Qt::NoBrush);
-    p.setPen(skin.Base2.main.pen2);
-    p.drawRect(r.adjusted(1., 1., -1., -1.));
-  };
   const auto lands = [&](CellIndex i) {
     style.emptyPlace(p, rect(l, i).adjusted(1., 1., -1., -1.), Process::Place::Lands);
   };
@@ -1332,8 +1322,8 @@ void View::paint_impl(QPainter* painter) const
     if(g.lane >= 0 && g.row >= 0)
       lands(g);
   if(m_cursor && hasFocus() && m_cursor->lane >= 0 && m_cursor->row >= 0
-     && !isSelected(*m_cursor))
-    cursor(*m_cursor);
+     && ossia::none_of(m_launcher.clips, [](auto& clip) { return clip.selection.get(); }))
+    Process::GridStyle::selected(p, rect(l, *m_cursor).adjusted(1., 1., -1., -1.));
   p.restore();
 
   // The scenes
@@ -1349,7 +1339,7 @@ void View::paint_impl(QPainter* painter) const
     if(g.lane < 0)
       lands(g);
   if(m_headerSelected && m_cursor && m_cursor->lane < 0 && m_cursor->row >= 0)
-    border(sceneRect(m_cursor->row));
+    Process::GridStyle::selected(p, sceneRect(m_cursor->row));
   p.restore();
 
   // The lanes
@@ -1362,7 +1352,7 @@ void View::paint_impl(QPainter* painter) const
       continue;
     paintLane(p, lanes[i], i, r.adjusted(0., 1., -1., -1.));
     if(m_headerSelected && m_cursor == CellIndex{i, -1})
-      border(r.adjusted(0., 1., -1., -1.));
+      Process::GridStyle::selected(p, r.adjusted(0., 1., -1., -1.));
   }
   for(const auto& g : m_ghosts)
     if(g.row < 0)
@@ -1410,7 +1400,7 @@ void View::paint_impl(QPainter* painter) const
   if(m_area)
   {
     p.setBrush(Qt::NoBrush);
-    p.setPen(skin.Base2.main.pen1_dotted);
+    p.setPen(skin.Base2.main.pen_cosmetic);
     p.drawRect(*m_area);
   }
 
@@ -1473,11 +1463,7 @@ void View::paintClip(
   const auto tint = grid.tint(colorOf(clip, lane).color(), playing);
   const QColor ground = missing.isEmpty() ? tint.body : grid.cell[1];
   p.fillRect(r, ground);
-  const auto border = [&] {
-    p.setBrush(Qt::NoBrush);
-    p.setPen(skin.Base2.main.pen2);
-    p.drawRect(r.adjusted(1., 1., -1., -1.));
-  };
+  const auto border = [&] { Process::GridStyle::selected(p, r); };
   if(isSmall(r))
   {
     // Its color, and whether it plays
