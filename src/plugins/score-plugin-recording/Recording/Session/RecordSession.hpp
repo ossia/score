@@ -184,6 +184,8 @@ private:
   //! Frames of audio a peak of the live view covers
   static constexpr int peakFrames = 256;
   void place();
+  //! The view goes to what place() made, if it does not show it
+  void showPlaced() const;
   //! Where playback starts for a recording into a new box of a scenario
   TimeVal playDate() const;
   //! With playFromHere: where in the document playback starts when it does
@@ -351,6 +353,10 @@ public:
 private:
   //! Every process the takes were placed as, passes included
   std::vector<QPointer<Process::ProcessModel>> m_placed;
+  //! The clips that place() made
+  std::vector<QPointer<const Scenario::IntervalModel>> m_madeForHosts;
+  //! Of the box that the takes go in, before place()
+  std::vector<Id<Process::ProcessModel>> m_hadProcesses;
   int m_countInBeats{};
   //! The boxes the takes are timed on, ticked while recording even empty
   std::vector<std::shared_ptr<ossia::time_interval>> m_observed;

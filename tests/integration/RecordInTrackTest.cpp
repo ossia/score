@@ -39,7 +39,10 @@
 #include <Automation/AutomationModel.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Edit.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
 #include <Clips/Track/TrackModel.hpp>
+#include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Process/Commands/Properties.hpp>
 #include <Clips/Track/TrackView.hpp>
@@ -619,19 +622,23 @@ TEST_CASE("What records in a track is shown in it, on the row and at the date of
     CHECK(last.right() > view->width());
     CHECK(last.top() == first.top());
 
+    // The clip is where it was shown, until the view goes to all of it
+    QObject::connect(f.plug.session(), &Recording::RecordSession::finished, [&] {
+      CHECK(!span());
+      const Clips::TrackClip* made{};
+      for(const auto& clip : f.track->clips)
+        if(clip.start() > TimeVal::zero())
+          made = &clip;
+      REQUIRE(made);
+      const auto rect = view->rect(*made);
+      CHECK(std::abs(rect.left() - last.left()) <= 1.5);
+      CHECK(std::abs(rect.top() - last.top()) <= 1.);
+      CHECK(std::abs(rect.height() - last.height()) <= 1.);
+    });
     f.plug.stopSession();
     REQUIRE(spin_until([&] { return !f.plug.session(); }));
-    CHECK(!span());
-    // The clip is where it was shown
-    const Clips::TrackClip* made{};
-    for(const auto& clip : f.track->clips)
-      if(clip.start() > TimeVal::zero())
-        made = &clip;
-    REQUIRE(made);
-    const auto rect = view->rect(*made);
-    CHECK(std::abs(rect.left() - last.left()) <= 1.5);
-    CHECK(std::abs(rect.top() - last.top()) <= 1.);
-    CHECK(std::abs(rect.height() - last.height()) <= 1.);
+    REQUIRE(f.track->clips.size() == (covers ? 2 : 1));
+    REQUIRE(spin_until([&] { return &pres->displayedInterval() == f.box; }));
     Process::RecordArm::instance().setArmed(sound, false);
     f.engine.execution().request_stop();
     spin(100);
@@ -969,5 +976,235 @@ TEST_CASE("An armed track is in the recording panel", "[recording][clips][gui][u
     CHECK(settled() == 0);
     panel.setDocument(&f.ctx);
     CHECK(settled() == 1);
+  });
+}
+
+namespace
+{
+//! Whether the view shows this of the interval displayed
+bool isInSight(
+    const Scenario::ScenarioDocumentPresenter& pres, const TimeVal& start,
+    const TimeVal& end)
+{
+  const auto shown = pres.view().visibleSceneRect();
+  return start.toPixels(pres.zoomRatio()) >= shown.left() - 1.
+         && end.toPixels(pres.zoomRatio()) <= shown.right() + 1.;
+}
+
+struct Shown
+{
+  Fixture f;
+  QTemporaryDir dir;
+  Media::Sound::ProcessModel* sound{};
+  Scenario::ScenarioDocumentPresenter& pres;
+
+  Shown(const score::GUIApplicationContext& app, score::Document& doc)
+      : f{app, doc}
+      , pres{*score::IDocument::get<Scenario::ScenarioDocumentPresenter>(doc)}
+  {
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, 48000, 48000 * 20);
+    sound = &f.add<Media::Sound::ProcessModel>(ramp);
+    spin(100);
+  }
+  ~Shown()
+  {
+    auto& arm = Process::RecordArm::instance();
+    arm.setArmed(*sound, false);
+    arm.setArmed(*f.track, false);
+  }
+  const Clips::TrackClip& record(int ms)
+  {
+    f.track->setArmed(true);
+    f.play();
+    REQUIRE(f.plug.startSession(f.ctx, {sound->outlets()[0]}, {}));
+    spin(ms);
+    f.plug.stopSession();
+    REQUIRE(spin_until([&] { return !f.plug.session(); }));
+    f.engine.execution().request_stop();
+    spin(300);
+    REQUIRE(f.track->clips.size() == 1);
+    return *f.track->clips.begin();
+  }
+};
+}
+
+TEST_CASE("The view goes to what was recorded, if it is not all in sight", "[recording][clips][view][gui]")
+{
+  enum Before
+  {
+    InSight,
+    Nodes,
+    Further,
+    TooClose
+  };
+  const auto before = GENERATE(InSight, Nodes, Further, TooClose);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& app) {
+    CAPTURE(int(before));
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Shown s{app, *doc};
+    auto& pres = s.pres;
+    auto& root = score::test::base_interval(*doc);
+    REQUIRE(&pres.displayedInterval() == &root);
+    const auto ms = before == TooClose ? 100 : 6000;
+    pres.reveal({{&root, nullptr, TimeVal::zero(), root.duration.defaultDuration()}});
+    auto& map = pres.view().minimap();
+    const double whole = root.duration.guiDuration().msec();
+    const double from = before == Further ? 12000. : 0.;
+    map.restoreHandles(
+        from / whole * map.width(), (from + ms) / whole * map.width());
+    spin(100);
+    if(before == Nodes)
+      pres.setNodalMode(true);
+    spin(100);
+    const auto zoom = pres.zoomRatio();
+    const auto rect = pres.view().visibleSceneRect();
+
+    const auto step = doc->commandStack().currentIndex();
+    const auto& clip = s.record(700);
+    CHECK(doc->commandStack().currentIndex() == step + 1);
+    CHECK(&pres.displayedInterval() == &root);
+    CHECK(!pres.isNodal());
+    const auto date = s.f.box->date();
+    CHECK(isInSight(pres, date + clip.start(), date + clip.end()));
+    if(before == InSight)
+    {
+      const auto now = pres.view().visibleSceneRect();
+      INFO(rect.x() << " " << rect.y() << " " << rect.width() << " " << rect.height() << " -> "
+           << now.x() << " " << now.y() << " " << now.width() << " " << now.height());
+      CHECK(now == rect);
+    }
+    if(before == InSight || before == Further)
+      CHECK(std::abs(pres.zoomRatio() / zoom - 1.) < 1e-3);
+    if(before == TooClose)
+    {
+      CHECK(pres.zoomRatio() > zoom);
+      // And no further than it takes
+      CHECK(
+          (clip.end() - clip.start()).toPixels(pres.zoomRatio())
+          > 0.85 * pres.view().visibleSceneRect().width());
+    }
+
+    // An undo leaves the view alone
+    const auto after = pres.view().visibleSceneRect();
+    const auto at = pres.zoomRatio();
+    doc->commandStack().undo();
+    spin(100);
+    CHECK(s.f.track->clips.size() == 0);
+    CHECK(&pres.displayedInterval() == &root);
+    CHECK(pres.zoomRatio() == at);
+    CHECK(pres.view().visibleSceneRect() == after);
+  });
+}
+
+TEST_CASE("What was recorded in a folded box is shown in it", "[recording][clips][view][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Shown s{app, *doc};
+    s.f.box->setSmallViewVisible(false);
+    spin(50);
+    const auto& clip = s.record(700);
+    CHECK(&s.pres.displayedInterval() == s.f.box);
+    CHECK(!s.pres.isNodal());
+    CHECK(isInSight(s.pres, clip.start(), clip.end()));
+  });
+}
+
+TEST_CASE("The view goes to the box or the curves recorded from addresses", "[recording][addresses][view][gui]")
+{
+  const bool intoBox = GENERATE(false, true);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& app) {
+    CAPTURE(intoBox);
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    // In the box: past its end
+    Fixture f{app, *doc, intoBox ? 1000. : 20000.};
+    f.addAddresses();
+    f.box->duration.setMinDuration(TimeVal::zero());
+    f.box->duration.setMaxInfinite(true);
+    f.box->duration.setRigid(false);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::endTimeSync(*f.box, scenar).setActive(true);
+    auto& pres = *score::IDocument::get<Scenario::ScenarioDocumentPresenter>(*doc);
+    auto& root = score::test::base_interval(*doc);
+    if(!intoBox)
+      pres.setNodalMode(true);
+    spin(100);
+
+    f.play();
+    const auto addresses = f.plug.selectedAddresses(f.ctx);
+    Recording::RecordOptions options;
+    const auto session
+        = intoBox ? f.plug.recordAddressesInto(
+                        *f.box, addresses, Recording::AddressPlacement::Automations, {},
+                        options)
+                  : f.plug.recordAddresses(
+                        scenar, {TimeVal::fromMsecs(1000), 0.6}, addresses,
+                        Recording::AddressPlacement::Automations, options);
+    REQUIRE(session);
+    for(int i = 0; i < 15; i++)
+    {
+      f.push("x", float(i % 5) / 5.f);
+      spin(100);
+    }
+    const QPointer ended{session};
+    Scenario::IntervalModel* made{};
+    int64_t start{}, end{};
+    QObject::connect(session, &Recording::RecordSession::finished, [&] {
+      made = ended->placedBox();
+      REQUIRE(!ended->takes().empty());
+      start = ended->takes()[0].startDate;
+      end = ended->takes()[0].endDate;
+    });
+    f.plug.stopSession();
+    REQUIRE(spin_until([&] { return !f.plug.session(); }));
+    f.engine.execution().request_stop();
+    spin(300);
+    CHECK(!pres.isNodal());
+    if(intoBox)
+    {
+      CHECK(f.box->duration.defaultDuration() == TimeVal::fromMsecs(1000));
+      CHECK(TimeVal{end}.msec() > 1500.);
+      CHECK(&pres.displayedInterval() == f.box);
+      CHECK(isInSight(pres, TimeVal{start}, TimeVal{end}));
+    }
+    else
+    {
+      REQUIRE(made);
+      CHECK(&pres.displayedInterval() == &root);
+      CHECK(isInSight(pres, made->date(), made->date() + made->duration.defaultDuration()));
+    }
+  });
+}
+
+TEST_CASE("What a launcher plays is not looked for from outside of it", "[recording][clips][view][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Shown s{app, *doc};
+    auto& launcher = s.f.add<Clips::Launcher::Model>();
+    Clips::EditBuilder edit{s.f.ctx};
+    const auto lane = addLane(edit, launcher);
+    const auto id = edit.create(
+        launcher, lane, Id<Process::Scene>{1}, TimeVal::fromMsecs(1000));
+    CommandDispatcher<>{s.f.ctx.commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    auto& content = launcher.clips.at(id).content();
+    const auto shown = &s.pres.displayedInterval();
+    s.pres.reveal({{&content, nullptr, TimeVal::zero(), TimeVal::fromMsecs(100)}});
+    spin(100);
+    CHECK(&s.pres.displayedInterval() == shown);
+    // From inside, as anywhere else
+    s.pres.setDisplayedInterval(&content);
+    spin(100);
+    s.pres.setNodalMode(true);
+    s.pres.reveal({{&content, nullptr, TimeVal::zero(), TimeVal::fromMsecs(100)}});
+    spin(100);
+    CHECK(&s.pres.displayedInterval() == &content);
+    CHECK(!s.pres.isNodal());
   });
 }
