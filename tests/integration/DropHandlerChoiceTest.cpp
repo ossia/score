@@ -11,12 +11,18 @@
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/ProcessMimeSerialization.hpp>
 
 #include <Gfx/Video/Process.hpp>
+#include <Dataflow/HostLayer.hpp>
+#include <Effect/EffectLayer.hpp>
 #include <Media/Sound/Drop/SoundDrop.hpp>
 #include <Media/Sound/SoundModel.hpp>
+#include <Nodal/Process.hpp>
 #include <Patternist/PatternModel.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -26,6 +32,9 @@
 #include <Scenario/Process/ScenarioView.hpp>
 #include <Scenario/Document/State/StatePresenter.hpp>
 #include <Scenario/Document/State/StateView.hpp>
+
+#include <score/model/path/PathSerialization.hpp>
+#include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -55,6 +64,7 @@
 #include <score_test/Document.hpp>
 #include <score_test/DropChooser.hpp>
 #include <score_test/Events.hpp>
+#include <score_test/Process.hpp>
 
 #include <cstdio>
 #include <typeinfo>
@@ -70,7 +80,7 @@ namespace
 using Handler = Process::ProcessDropHandler;
 using Key = Handler::ConcreteKey;
 
-QString write_file(const QString& path, const QByteArray& data)
+QString make_file(const QString& path, const QByteArray& data)
 {
   QFile f{path};
   REQUIRE(f.open(QIODevice::WriteOnly));
@@ -277,7 +287,7 @@ void write_wav(const QString& path)
   u32(n * 2);
   for(uint32_t i = 0; i < n; i++)
     u16(uint16_t(int16_t((i % 40) * 500 - 10000)));
-  write_file(path, d);
+  make_file(path, d);
 }
 
 Scenario::ScenarioPresenter& rootScenarioPresenter(
@@ -326,11 +336,11 @@ TEST_CASE("Drop handlers: who is asked for a file", "[drop][choice]")
     REQUIRE(doc);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
-    const QString a = write_file(dir.filePath("a.zzq"), "a");
-    const QString b = write_file(dir.filePath("b.zzq"), "b");
-    const QString c = write_file(dir.filePath("c.zzq"), "c");
-    const QString r = write_file(dir.filePath("r.zzr"), "r");
-    const QString u = write_file(dir.filePath("u.ZZQ"), "u");
+    const QString a = make_file(dir.filePath("a.zzq"), "a");
+    const QString b = make_file(dir.filePath("b.zzq"), "b");
+    const QString c = make_file(dir.filePath("c.zzq"), "c");
+    const QString r = make_file(dir.filePath("r.zzr"), "r");
+    const QString u = make_file(dir.filePath("u.ZZQ"), "u");
 
     Process::ProcessDropHandlerList list;
 
@@ -480,7 +490,7 @@ TEST_CASE("Drop handlers: who is asked for a file", "[drop][choice]")
       CHECK(drops.empty());
       CHECK(cancelled);
 
-      const QString none = write_file(dir.filePath("n.zzn"), "n");
+      const QString none = make_file(dir.filePath("n.zzn"), "n");
       QMimeData other;
       drops = list.getDrop(
           with_files(other, {none}), doc->context(),
@@ -663,9 +673,9 @@ TEST_CASE(
 
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
-    const QString one = write_file(dir.filePath("one.zzq"), "1");
-    const QString two = write_file(dir.filePath("two.zzq"), "2");
-    const QString other = write_file(dir.filePath("x.zzq"), "x");
+    const QString one = make_file(dir.filePath("one.zzq"), "1");
+    const QString two = make_file(dir.filePath("two.zzq"), "2");
+    const QString other = make_file(dir.filePath("x.zzq"), "x");
 
     const auto& factories = ctx.interfaces<Process::ProcessFactoryList>();
     const QString patternName = factories.get(patternKey)->prettyName();
@@ -824,11 +834,11 @@ TEST_CASE(
     REQUIRE(doc);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
-    const QString groove = write_file(
+    const QString groove = make_file(
         dir.filePath("groove.txt"),
         "BD x---x---x---x---\nSD ----x-------x---\nCH x-x-x-x-x-x-x-x-\n");
     const QString data
-        = write_file(dir.filePath("gait.txt"), "0\t1.5\t2\n0.01\t1.6\t2.1\n0.02\t1.7\t2.2\n");
+        = make_file(dir.filePath("gait.txt"), "0\t1.5\t2\n0.01\t1.6\t2.1\n0.02\t1.7\t2.2\n");
 
     const auto& handlers = ctx.interfaces<Process::ProcessDropHandlerList>();
     const auto patternKey = Metadata<ConcreteKey_k, Patternist::ProcessModel>::get();

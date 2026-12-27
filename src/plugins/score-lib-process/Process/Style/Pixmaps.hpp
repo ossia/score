@@ -57,8 +57,7 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap record_off;
   QPixmap record_on;
 
-  QPixmap snapshot_off;
-  QPixmap snapshot_on;
+  QPixmap snapshot;
 
   QPixmap close_off;
   QPixmap close_on;
@@ -71,6 +70,11 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 
   QPixmap unmuted;
   QPixmap muted;
+
+  //! The states of a process
+  QPixmap node_on;
+  QPixmap node_muted;
+  QPixmap node_bypassed;
 
   //! What a slot is dragged by
   QPixmap grip;

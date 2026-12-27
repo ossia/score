@@ -34,7 +34,7 @@
 
 #include <QApplication>
 #include <QMimeData>
-
+#include <qpa/qwindowsysteminterface.h>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -140,6 +140,9 @@ TEST_CASE("A process moved to another interval has the color of that one only", 
     b.doc->commandStack().undo();
     b.root->metadata().setColor(here);
     CHECK(color() == here);
+    b.root->metadata().setColor(there);
+    CHECK(color() == there);
+    b.root->metadata().setColor(here);
     b.box->metadata().setColor(next);
     CHECK(color() == here);
   });
@@ -218,6 +221,60 @@ TEST_CASE("A process dropped on what it holds stays where it is", "[drop][proces
         b.doc->context(), *b.box, {}, mime);
     score::test::settle();
 
+    CHECK(b.doc->commandStack().currentIndex() == index);
+    CHECK(b.box->processes.empty());
+    const bool same = score::test::save_as_json(*b.doc) == before;
+    CHECK(same);
+  });
+}
+
+TEST_CASE("A slot dragged with Alt stays where it is when it is dropped on what it holds", "[drop][process][move]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto b = make(ctx);
+    auto& scenar = score::test::base_scenario(*b.doc);
+    CommandDispatcher<> disp{b.doc->context().commandStack};
+    const auto slotOf = [&](const Process::ProcessModel& p) {
+      const auto& slots = b.root->smallView();
+      for(int i = 0; i < std::ssize(slots); i++)
+        if(ossia::contains(slots[i].processes, p.id()))
+          return i;
+      return -1;
+    };
+    const auto alt = [](bool down) {
+      QWindowSystemInterface::handleKeyEvent(
+          nullptr, down ? QEvent::KeyPress : QEvent::KeyRelease, Qt::Key_Alt,
+          down ? Qt::AltModifier : Qt::NoModifier);
+      QWindowSystemInterface::flushWindowSystemEvents();
+      REQUIRE(bool(qApp->keyboardModifiers() & Qt::ALT) == down);
+    };
+    const auto drop = [&] {
+      auto json = readJson(slotHeaderDrag(*b.root, *b.roll));
+      json["View"].SetString("Small");
+      json["SlotIndex"].SetInt(slotOf(*b.roll));
+      QMimeData mime;
+      mime.setData(score::mime::layerdata(), jsonToByteArray(json));
+      alt(true);
+      ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(
+          b.doc->context(), *b.box, {}, mime);
+      alt(false);
+      score::test::settle();
+    };
+
+    REQUIRE(slotOf(*b.roll) >= 0);
+    REQUIRE(slotOf(scenar) != slotOf(*b.roll));
+    const int apart = b.doc->commandStack().currentIndex();
+    drop();
+    CHECK(b.box->processes.size() == 1);
+    CHECK(b.doc->commandStack().currentIndex() == apart + 1);
+    b.doc->commandStack().undo();
+
+    // The scenario of the box is a layer of the slot too
+    disp.submit(new Scenario::Command::AddLayerModelToSlot{
+        Scenario::SlotPath{*b.root, slotOf(*b.roll)}, scenar.id()});
+    const auto before = score::test::save_as_json(*b.doc);
+    const int index = b.doc->commandStack().currentIndex();
+    drop();
     CHECK(b.doc->commandStack().currentIndex() == index);
     CHECK(b.box->processes.empty());
     const bool same = score::test::save_as_json(*b.doc) == before;

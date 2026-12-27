@@ -1,10 +1,13 @@
 #include "ProcessCreation.hpp"
 
+#include <Scenario/DialogWidget/PickProcess.hpp>
+
 #include <Process/ProcessHost.hpp>
 
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/Properties.hpp>
 
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
@@ -16,6 +19,7 @@
 
 #include <Dataflow/Commands/EditConnection.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/RuntimeDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
@@ -412,6 +416,7 @@ void loadPresetInCable(
     {
       score::Dispatcher_T<Scenario::Command::Macro> disp{m};
       insertProcessInCable(disp, context, model, *proc, cbl);
+      makeRoom(m, *proc, context);
       context.selectionStack.pushNewSelection({proc});
     }
     m.commit();
@@ -560,6 +565,7 @@ void loadPresetBeforePort(
     {
       if(auto new_outlet = firstOutletOfType(*proc, p.type()))
         chainBeforeInlet(m, parent.model(), *new_outlet, p, *proc);
+      makeRoom(m, *proc, parent.context());
       parent.context().selectionStack.pushNewSelection({proc});
     }
     m.commit();
@@ -601,6 +607,7 @@ void loadPresetAfterPort(
           = matchOutletToNewProcess(parentProcess, p, *proc, tryOtherOutlets);
       if(new_inlet)
         chainAfterOutlet(m, parent.model(), *src, *new_inlet, *proc);
+      makeRoom(m, *proc, parent.context());
       parent.context().selectionStack.pushNewSelection({proc});
     }
     m.commit();

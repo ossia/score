@@ -34,6 +34,7 @@ struct TimenodeGraph;
 class SCORE_PLUGIN_SCENARIO_EXPORT ProcessModel final
     : public Process::ProcessModel
     , public ScenarioInterface
+    , public Process::PictureStack
 {
   W_OBJECT(ProcessModel)
 
@@ -58,6 +59,9 @@ public:
   }
 
   const score::DocumentContext& context() const noexcept { return m_context; }
+
+  //! The intervals higher on the screen are above.
+  std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
   void init();
   bool hasCycles() const noexcept;
 
@@ -197,6 +201,7 @@ private:
   bool m_exclusive{};
   bool m_exclusiveGroups{};
 
+  //! Beside what is there; without content in the preset, its ports only.
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
 

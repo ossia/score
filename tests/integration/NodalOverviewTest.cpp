@@ -4,16 +4,22 @@
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
+#include <Dataflow/Commands/EditConnection.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortType.hpp>
 #include <Process/Process.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 
@@ -159,6 +165,38 @@ TEST_CASE(
       score::test::settle();
       CHECK(pixelNear(at, accent));
       CHECK(pixelNear(at, type));
+    }
+
+    SECTION("The cables are drawn between the nodes")
+    {
+      const auto shot = [&] {
+        QImage img{overview->size(), QImage::Format_RGB32};
+        // Seen through the panel
+        img.fill(Qt::black);
+        overview->render(&img);
+        return img;
+      };
+      const auto before = shot();
+      auto& model = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(*doc);
+      CommandDispatcher<>{doc->context().commandStack}.submit(new Dataflow::CreateCable{
+          model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
+          *near->outlets().front(), *far->inlets().front()});
+      score::test::settle();
+      const auto after = shot();
+      // Half way, where there is no node
+      const int x = (overview->toOverview(nodeRect(*near).center()).x()
+                     + overview->toOverview(nodeRect(*far).center()).x())
+                    / 2.;
+      const auto line = [&](const QImage& img) {
+        int res = 0;
+        for(int y = 0; y < img.height(); y++)
+          res += img.pixel(x, y) != before.pixel(x, y);
+        return res;
+      };
+      CHECK(line(after) > 0);
+      doc->commandStack().undo();
+      score::test::settle();
+      CHECK(shot() == before);
     }
 
     SECTION("The view getting another viewport, as OpenGL does on play, keeps it")

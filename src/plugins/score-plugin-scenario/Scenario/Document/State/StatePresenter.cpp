@@ -79,7 +79,10 @@ StatePresenter::StatePresenter(
     con(*tree, &LocalTree::ScriptableTreeBase::referencesChanged, this,
         [this, model = QPointer<const StateModel>{&model}](QObject* referrer) {
       if(model && (!referrer || referrer == model.data()))
+      {
         updateBrokenReferences();
+        updateScene();
+      }
     });
   }
   m_view->setStatus(m_model.status());
@@ -245,6 +248,7 @@ void StatePresenter::updateStateView()
 {
   m_view->setContainMessage(m_model.messages().rootNode().hasChildren());
   updateBrokenReferences();
+  updateScene();
   m_view->setContainProcess(!m_model.stateProcesses.empty());
 }
 

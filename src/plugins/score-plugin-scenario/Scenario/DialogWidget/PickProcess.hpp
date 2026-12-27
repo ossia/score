@@ -32,6 +32,16 @@ namespace Command
 class Macro;
 }
 
+//! A layer view with places of its own for processes: Tab over one of them asks
+//! which process goes there.
+class SCORE_PLUGIN_SCENARIO_EXPORT AddsProcesses
+{
+public:
+  virtual ~AddsProcesses();
+  //! False when there is no such place there.
+  virtual bool addProcessAt(QPointF scenePos) = 0;
+};
+
 //! Opens the process picker at the mouse, for the processes with one of the
 //! `acceptable` flags: `picked` gets the choice, if one is made.
 SCORE_PLUGIN_SCENARIO_EXPORT

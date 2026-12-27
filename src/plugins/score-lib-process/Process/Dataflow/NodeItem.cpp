@@ -118,9 +118,7 @@ void NodeItem::createWithDecorations()
   m_folded = process.folded();
 
   // Title
-  const auto& pixmaps = Process::Pixmaps::instance();
-  m_fold
-      = new score::QGraphicsPixmapToggle{pixmaps.unroll_small, pixmaps.roll_small, this};
+  m_fold = Process::makeFoldButton(this);
   m_fold->setState(!m_folded);
 
   m_scriptButton = Process::makeScriptButton(
@@ -428,7 +426,8 @@ void NodeItem::updateTitlePos()
     x += Process::headerIconPitch;
   }
 
-  m_label->setPos({x0, TitleY0});
+  m_label->setPos({x + SpacingIcon, TitleY0});
+  updateTitleZone();
 }
 
 QSizeF NodeItem::size() const noexcept

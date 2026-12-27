@@ -70,6 +70,8 @@ public:
     txt += "  Max: ";
     txt += QString::number(model.max());
     m_line = Process::makeGlyphs(txt, pen);
+    m_lastText = txt;
+    m_lastPen = &pen;
     update();
     updatePorts();
   }

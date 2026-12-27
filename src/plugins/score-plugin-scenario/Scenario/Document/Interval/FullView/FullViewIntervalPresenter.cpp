@@ -25,6 +25,7 @@
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/AddLayerZone.hpp>
+#include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/SnapLine.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
@@ -237,6 +238,17 @@ void FullViewIntervalPresenter::placeRows()
   placePlayedRow();
 }
 
+void FullViewIntervalPresenter::placePlayedRow()
+{
+  if(!m_playedRow)
+    return;
+  constexpr double inRuler = -2. - IntervalRow::Height;
+  const double top
+      = m_sceneRect.isEmpty() ? inRuler : m_view->mapFromScene(m_sceneRect.topLeft()).y();
+  m_playedRow->setPos(0., std::max(inRuler, std::round(top)));
+  m_playedRow->setFloating(top > inRuler);
+}
+
 void FullViewIntervalPresenter::updateSharedHeight()
 {
   if(m_heightToShare <= 0.)
@@ -287,6 +299,52 @@ void FullViewIntervalPresenter::updateSceneRow()
   }
   placeRows();
   updateSlotPositions();
+}
+
+void FullViewIntervalPresenter::updateEmptyPlace()
+{
+  const bool shown = m_slots.empty() && !m_solo;
+  if(shown && !m_emptyPlace)
+    if(auto v = ::getView(*m_view))
+    {
+      m_emptyPlace = new EmptyPlace{
+          *v,
+          [this](const QMimeData& mime) {
+        return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+            m_context, m_model, mime);
+          },
+          [this](QPointF) { pickProcessToAdd(); }, m_view};
+      m_emptyPlace->onPlaceChanged = [this](Process::Place place) {
+        m_view->setContentDropTarget(place == Process::Place::Lands);
+      };
+    }
+  if(m_emptyPlace)
+  {
+    m_emptyPlace->setVisible(shown);
+    auto r = shownPart();
+    r.setTop(std::max(r.top(), slotsTop()) + 4.);
+    m_emptyPlace->setRect(r.isValid() ? r : QRectF{});
+  }
+
+  const bool more = !m_slots.empty() && !m_solo;
+  if(more && !m_addLayer)
+    m_addLayer = new AddLayerZone{
+        {.takes = [this](const QMimeData& mime) {
+      return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+          m_context, m_model, mime);
+    },
+         .clicked = [this] { pickProcessToAdd(); },
+         .dropped = [this](QPointF pos, const QMimeData& mime) { on_drop(pos, mime); }},
+        m_view};
+  if(m_addLayer)
+  {
+    m_addLayer->setVisible(more);
+    // After the last line of the last layer
+    const auto r = shownPart();
+    m_addLayer->setRect(
+        {r.x(), 2. + rackHeight(), std::max(0., r.width()),
+         IntervalHeader::headerHeight() - 2.});
+  }
 }
 
 void FullViewIntervalPresenter::pickProcessToAdd()

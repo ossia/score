@@ -120,7 +120,7 @@ public:
     const int64_t tick_start = tk.physical_start(ratio);
     const bool rewinding = tk.backward();
 
-    if(tk.prev_date.impl != next_date)
+    if(tk.discontinuity || tk.prev_date.impl != next_date)
       follow_jump(tk);
     next_date = tk.date.impl;
 

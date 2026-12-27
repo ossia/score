@@ -65,6 +65,8 @@ public:
 
   /** Properties of the class **/
   score::EntityMap<Process::ProcessModel, true> processes;
+  //! The processes added last are above.
+  std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
 
   Selectable selection{this};
   ModelConsistency consistency{nullptr};
@@ -175,6 +177,9 @@ public:
   //! instead of rebuilding every slot of the interval.
   void restoreSmallView(const Rack& other);
   void replaceFullView(const FullRack& other);
+  //! Same result as replaceFullView; when only the last slot changes places,
+  //! the others keep their presenters.
+  void restoreFullView(const FullRack& other);
 
   // Adding and removing slots and layers is only for the small view
   void addSlot(Slot s);
@@ -282,6 +287,22 @@ public:
   //! Published under score:/intervals/<name> to play and stop it remotely.
   bool scriptable() const noexcept { return m_scriptable; }
   void setScriptable(bool b);
+
+  //! The scenes this interval has, null if it plays those of its parents.
+  const Process::SceneSettings* scenes() const noexcept;
+  const Process::SceneSettings* heldScenes() const noexcept override { return scenes(); }
+  void onHeldScenesChanged(
+      const QObject& receiver, std::function<void()> f) const override;
+  TimeVal latestEnd() const noexcept override;
+  //! Whether it can play this date
+  bool reaches(const TimeVal& date) const noexcept;
+  void onLatestEndChanged(
+      const QObject& receiver, std::function<void()> f) const override;
+  //! What was last set, even without any scene in it.
+  const Process::SceneSettings* sceneSettings() const noexcept { return m_scenes.get(); }
+  void setScenes(const std::optional<Process::SceneSettings>& s);
+  const std::vector<Process::SceneMarker>& sceneMarkers() const noexcept;
+  void setSceneMarkers(const std::vector<Process::SceneMarker>& markers);
 
   void setStartMarker(TimeVal t);
   TimeVal startMarker() const noexcept;

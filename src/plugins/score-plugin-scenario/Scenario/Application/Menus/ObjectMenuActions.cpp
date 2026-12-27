@@ -53,6 +53,7 @@
 #include <score/model/path/PathSerialization.hpp>
 #include <score/selection/Selectable.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
+#include <score/tools/ProjectClipboard.hpp>
 #include <score/tools/std/Optional.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
@@ -110,8 +111,9 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
     if(r.empty())
       return;
 
-    auto clippy = QApplication::clipboard();
-    clippy->setText(r.toString());
+    auto mime = std::make_unique<QMimeData>();
+    mime->setText(r.toString());
+    score::copyToClipboard(std::move(mime), m_parent->currentDocument()->context());
   });
 
   m_cutContent = new QAction{tr("Cut"), this};
@@ -128,8 +130,9 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
     if(r.empty())
       return;
 
-    auto clippy = QApplication::clipboard();
-    clippy->setText(r.toString());
+    auto mime = std::make_unique<QMimeData>();
+    mime->setText(r.toString());
+    score::copyToClipboard(std::move(mime), m_parent->currentDocument()->context());
   });
 
   m_pasteElements = new QAction{tr("Paste elements"), this};
@@ -162,7 +165,8 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
     {
       sv_pt = sv.mapToScene(sv.boundingRect().center());
     }
-    pasteElementsAfter(readJson(QApplication::clipboard()->text().toUtf8()));
+    const score::CopiedObjects copied{m_parent->currentDocument()->context()};
+    pasteElementsAfter(readJson(copied->text().toUtf8()));
   });
 
   // DISPLAY JSON
@@ -566,10 +570,10 @@ void ObjectMenuActions::pasteElements(QPoint pos)
   }
 
   auto& rm = ctx.app.interfaces<score::ObjectEditorList>();
-  const auto& md = *qApp->clipboard()->mimeData();
+  const score::CopiedObjects copied{ctx};
   for(auto& iface : rm)
   {
-    if(iface.paste(pos, layer, md, ctx))
+    if(iface.paste(pos, layer, *copied, ctx))
       break;
   }
 }

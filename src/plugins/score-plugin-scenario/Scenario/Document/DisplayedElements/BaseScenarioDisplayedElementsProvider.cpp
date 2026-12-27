@@ -15,13 +15,13 @@ namespace Scenario
 {
 bool BaseScenarioDisplayedElementsProvider::matches(const IntervalModel& cst) const
 {
-  return dynamic_cast<BaseScenario*>(cst.parent());
+  return dynamic_cast<BaseScenarioContainer*>(cst.parent());
 }
 
 DisplayedElementsContainer
 BaseScenarioDisplayedElementsProvider::make(IntervalModel& cst) const
 {
-  if(auto parent_base = dynamic_cast<BaseScenario*>(cst.parent()))
+  if(auto parent_base = dynamic_cast<BaseScenarioContainer*>(cst.parent()))
   {
     return DisplayedElementsContainer{
         cst,
@@ -43,7 +43,7 @@ BaseScenarioDisplayedElementsProvider::make_presenters(
     ZoomRatio zoom, const IntervalModel& m, const Process::Context& ctx,
     QGraphicsItem* view_parent, QObject* parent) const
 {
-  if(auto bs = dynamic_cast<BaseScenario*>(m.parent()))
+  if(auto bs = dynamic_cast<BaseScenarioContainer*>(m.parent()))
   {
     return DisplayedElementsPresenterContainer{
         new FullViewIntervalPresenter{zoom, m, ctx, view_parent, parent},

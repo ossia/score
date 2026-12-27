@@ -3,6 +3,7 @@
 
 #include <QGraphicsItem>
 #include <QGraphicsSceneDragDropEvent>
+#include <QPointer>
 #include <QRect>
 
 #include <score_lib_process_export.h>
@@ -16,6 +17,7 @@ class QWidget;
 class QMimeData;
 namespace Process
 {
+class LayerPresenter;
 class SCORE_LIB_PROCESS_EXPORT LayerView
     : public QObject
     , public QGraphicsItem
@@ -89,6 +91,12 @@ public:
 
 protected:
   virtual void paint_impl(QPainter*) const = 0;
+  //! What paint_impl has to draw: during playback, often only the strip under
+  //! the play head.
+  QRectF exposedRect() const noexcept
+  {
+    return m_exposed.isEmpty() ? boundingRect() : m_exposed;
+  }
   virtual void heightChanged(qreal);
   virtual void widthChanged(qreal);
 
@@ -102,6 +110,8 @@ protected:
   void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
+  QRectF m_exposed;
+  QPointer<QObject> m_editor;
   qreal m_height{};
   qreal m_width{};
   bool m_dropPresetOverlay{false};

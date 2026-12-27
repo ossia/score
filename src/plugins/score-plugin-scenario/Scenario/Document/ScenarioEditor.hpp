@@ -16,7 +16,13 @@
 #include <vector>
 namespace Process
 {
+class Inlet;
+class Outlet;
 class ProcessModel;
+}
+namespace score
+{
+class Command;
 }
 namespace Scenario
 {
@@ -120,6 +126,28 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 bool insertInChain(
     Command::Macro& m, const Process::ProcessModel& added,
     const score::DocumentContext& ctx, ChainPlace place = ChainPlace::IfFree);
+
+//! The port of this type through which a process is in the chain of its host:
+//! the one that is cabled, else the first one. Never a control. Outside of such
+//! a host its first ports, if both are of this type.
+//! @{
+SCORE_PLUGIN_SCENARIO_EXPORT
+const Process::Inlet*
+chainInlet(const Process::ProcessModel& p, Process::PortType type) noexcept;
+SCORE_PLUGIN_SCENARIO_EXPORT
+const Process::Outlet*
+chainOutlet(const Process::ProcessModel& p, Process::PortType type) noexcept;
+//! @}
+
+//! What the node of a process that was just added covers, from its position:
+//! the size in the model is only known once a node was shown. An estimate for a
+//! document without a view.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QRectF nodeRect(const Process::ProcessModel& added, const score::DocumentContext& ctx);
+
+//! What Process::ProcessModel::size() is from its constructor on, until its node
+//! is shown
+inline constexpr QSizeF constructedSize{200., 100.};
 
 //! Moves the nodes of the ports, which their parent made, away from the
 //! processes that were just added beside them: they cover none and none covers

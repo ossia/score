@@ -9,6 +9,7 @@
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/LayeredLayout.hpp>
+#include <Scenario/Document/Interval/NodeDiagram.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>

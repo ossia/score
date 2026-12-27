@@ -92,6 +92,21 @@ struct CyanTint
 };
 }
 
+//! In the middle of the place of an icon
+static QPixmap headerIcon(const QPixmap& icon)
+{
+  const double dpr = icon.devicePixelRatio();
+  QPixmap res{(QSizeF{headerIconSize, headerIconSize} * dpr).toSize()};
+  res.setDevicePixelRatio(dpr);
+  res.fill(Qt::transparent);
+  const auto size = icon.deviceIndependentSize();
+  QPainter p{&res};
+  p.drawPixmap(
+      QPointF{(headerIconSize - size.width()) / 2., (headerIconSize - size.height()) / 2.},
+      icon);
+  return res;
+}
+
 QColor iconColor(IconState state, const QColor& ground) noexcept
 {
   const auto& pixmaps = Pixmaps::instance();

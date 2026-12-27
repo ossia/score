@@ -53,6 +53,8 @@ void CentralProcessDisplay::init()
   canvas = dynamic_cast<NodeCanvas*>(presenter);
   if(canvas)
   {
+    // Its zoom buttons are in the document's tool column
+    canvas->setZoomControlsVisible(false);
     auto& gv = view.view();
     // As in the node view of an interval
     gv.autoScrollHandler = [this](QPoint delta) {

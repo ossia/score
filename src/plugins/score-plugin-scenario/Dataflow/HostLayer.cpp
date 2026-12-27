@@ -20,6 +20,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
+#include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Library/Snippets.hpp>
@@ -482,6 +483,27 @@ void HostPresenter::addChild(
 {
   Scenario::addChildProcess(
       context().context, m_host, key, data, pos, preset, pickedName);
+}
+
+bool HostPresenter::canDrop(const QMimeData& mime) const
+{
+  const auto& ctx = context().context;
+  if(!Process::asHost(&m_host))
+    return false;
+  if(mime.hasFormat(score::mime::layerdata()))
+  {
+    auto json = readJson(mime.data(score::mime::layerdata()));
+    if(Scenario::draggedCopy(json))
+      return true;
+    if(const auto proc = Scenario::draggedFromHere(json, ctx))
+      return proc->parent() == &m_host
+             || Scenario::Command::ReparentProcess::canMove(*proc, m_host);
+    return Scenario::draggedAsCopy(json).IsObject();
+  }
+  return mime.hasFormat(score::mime::processdata())
+         || mime.hasFormat(score::mime::processpreset())
+         || !Scenario::draggedSnippet(mime).isEmpty()
+         || ctx.app.interfaces<Process::ProcessDropHandlerList>().canDrop(mime, ctx);
 }
 
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)

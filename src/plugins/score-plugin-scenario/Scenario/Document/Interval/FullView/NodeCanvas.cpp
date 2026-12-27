@@ -5,9 +5,11 @@
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
+#include <Scenario/Document/Interval/NodeDiagram.hpp>
 #include <Scenario/Document/Interval/NodeLayout.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -16,6 +18,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/GraphicsItem.hpp>
+#include <score/graphics/RectItem.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
 
@@ -83,6 +86,7 @@ QPointF NodeCanvas::viewCenter() const
 
 void NodeCanvas::placeContainer(QPointF center)
 {
+  center = inSight(center);
   // No rotation: mapToParent(p) == pos() + zoom() * p
   m_container.setPos(viewportCenter() - center * zoom());
 }
@@ -284,6 +288,15 @@ void NodeCanvas::openReplacePicker(const Process::NodeItem& node)
     else
       replace.createProcess({Process::ProcessData{p.key, p.name, p.customData}, {}, {}});
   }, std::move(options));
+}
+
+std::vector<NodeLink> NodeCanvas::links() const
+{
+  std::vector<const Process::ProcessModel*> nodes;
+  nodes.reserve(nodeItems().size());
+  for(const auto* item : nodeItems())
+    nodes.push_back(&item->model());
+  return linksBetween(nodes, nodesParent(), m_canvasContext);
 }
 
 NodeGeometry NodeCanvas::nodeGeometry() const

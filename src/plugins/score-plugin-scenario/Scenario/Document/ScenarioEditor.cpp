@@ -337,9 +337,9 @@ static bool pasteInInterval(
 
     // As the toolbar's Scale mode says: scaled to the box, or keeping its
     // length and its content's dates (a shorter one grows to the box)
-    auto cmd = new Scenario::Command::PasteProcessesInInterval{
-        obj, itv, pasteExpandMode(ctx), item_pt};
-    CommandDispatcher<>{ctx.commandStack}.submit(cmd);
+    Command::Macro m{new Command::PasteProcessesMacro, ctx};
+    m.pasteProcesses(itv, obj, pasteExpandMode(ctx), item_pt);
+    m.commit();
 
     // FIXME paste all cables recursively ! e.g. check copy-pasting a scenario
     return true;
@@ -658,6 +658,13 @@ bool ScenarioEditor::paste(
   return false;
 }
 
+static bool hasFirstPorts(const Process::ProcessModel& p, Process::PortType type) noexcept
+{
+  const auto& is = p.inlets();
+  const auto& os = p.outlets();
+  return !is.empty() && !os.empty() && is[0]->type() == type && os[0]->type() == type;
+}
+
 namespace
 {
 //! The ports through which a process sits in a chain: its first inlet and
@@ -704,13 +711,13 @@ struct RemovalGraph
   const Process::ProcessModel* removedThroughInlet(const Process::Port& port) const noexcept
   {
     auto p = qobject_cast<const Process::ProcessModel*>(port.parent());
-    return p && isRemoved(p) && chainInlet(*p) == &port ? p : nullptr;
+    return p && isRemoved(p) && chainInlet(*p, port.type()) == &port ? p : nullptr;
   }
 
   const Process::ProcessModel* removedThroughOutlet(const Process::Port& port) const noexcept
   {
     auto p = qobject_cast<const Process::ProcessModel*>(port.parent());
-    return p && isRemoved(p) && chainOutlet(*p) == &port ? p : nullptr;
+    return p && isRemoved(p) && chainOutlet(*p, port.type()) == &port ? p : nullptr;
   }
 
   struct Sink
@@ -722,10 +729,13 @@ struct RemovalGraph
   //! The inlets that stay and that `p` fed, through the removed processes
   //! chained after it.
   void sinksAfter(
-      const Process::ProcessModel& p, std::vector<const Process::ProcessModel*>& visited,
-      std::vector<Sink>& out) const
+      const Process::ProcessModel& p, Process::PortType type,
+      std::vector<const Process::ProcessModel*>& visited, std::vector<Sink>& out) const
   {
-    for(auto& path : chainOutlet(p)->cables())
+    const auto outlet = chainOutlet(p, type);
+    if(!outlet)
+      return;
+    for(auto& path : outlet->cables())
     {
       auto& cbl = path.find(ctx);
       auto& sink = cbl.sink().find(ctx);
@@ -734,7 +744,7 @@ struct RemovalGraph
         if(!ossia::contains(visited, next))
         {
           visited.push_back(next);
-          sinksAfter(*next, visited, out);
+          sinksAfter(*next, type, visited, out);
         }
       }
       else if(!goesAway(&sink))
@@ -749,10 +759,14 @@ struct RemovalGraph
   //! The outlets that stay and that fed `p`, through the removed processes
   //! chained before it.
   void sourcesBefore(
-      const Process::ProcessModel& p, std::vector<const Process::ProcessModel*>& visited,
+      const Process::ProcessModel& p, Process::PortType type,
+      std::vector<const Process::ProcessModel*>& visited,
       std::vector<const Process::Outlet*>& out) const
   {
-    for(auto& path : chainInlet(p)->cables())
+    const auto inlet = chainInlet(p, type);
+    if(!inlet)
+      return;
+    for(auto& path : inlet->cables())
     {
       auto& src = path.find(ctx).source().find(ctx);
       if(auto prev = removedThroughOutlet(src))
@@ -760,7 +774,7 @@ struct RemovalGraph
         if(!ossia::contains(visited, prev))
         {
           visited.push_back(prev);
-          sourcesBefore(*prev, visited, out);
+          sourcesBefore(*prev, type, visited, out);
         }
       }
       else if(!goesAway(&src))
@@ -948,12 +962,14 @@ bool ScenarioEditor::remove(
         only_removable_processes = false;
         break;
       }
-      procs.push_back(proc);
+      if(!Process::ownedByHost(*proc))
+        procs.push_back(proc);
     }
 
-    if(only_removable_processes && !procs.empty())
+    if(only_removable_processes)
     {
-      removeIntervalProcesses(procs, links, ctx);
+      if(!procs.empty())
+        removeIntervalProcesses(procs, links, ctx);
       return true;
     }
   }
@@ -972,6 +988,8 @@ bool ScenarioEditor::remove(
     {
       using namespace Command;
       auto p = proc->parent();
+      if(Process::ownedByHost(*proc))
+        return false;
       if(qobject_cast<IntervalModel*>(p) || Process::asHost(p))
       {
         removeIntervalProcesses({proc}, links, ctx);

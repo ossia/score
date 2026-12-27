@@ -254,8 +254,9 @@ TEST_CASE("removing a selected message takes it out of the state")
 
     Scenario::MessageTreeView view{st, nullptr};
     view.selectionModel()->select(
-        firstValued(model), QItemSelectionModel::Select | QItemSelectionModel::Rows);
-    view.removeNodes();
+        view.rows().mapFromSource(firstValued(model)),
+        QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view.removeSelected();
 
     CHECK_FALSE(firstValued(model).isValid());
   });
@@ -511,6 +512,89 @@ TEST_CASE("Any name of a row can be edited", "[messages]")
     }
     CHECK(f.steps() == steps);
     CHECK(textOf(tree.rows()) == before);
+  });
+}
+
+TEST_CASE("A row is removed with what is below it, or only its value", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    MessageTreeView view{f.state, nullptr};
+    MessageTreeView list{f.state, nullptr, MessageTreeView::Look::List};
+    const auto before = textOf(view.rows());
+    const int steps = f.steps();
+    const auto undone = [&] {
+      CHECK(f.steps() == steps + 1);
+      f.undo();
+      CHECK(textOf(view.rows()) == before);
+    };
+
+    select(view, {"spot.1"});
+    view.removeSelected();
+    CHECK(textOf(view.rows()).first() == "lights:/stage/front/spot.0/intensity = 1");
+    undone();
+
+    select(view, {"spot.1"});
+    view.removeValues();
+    CHECK(
+        textOf(view.rows()).mid(0, 3)
+        == QStringList{
+            "lights:/stage/front", "  spot.0/intensity = 1", "  spot.1/intensity = 2"});
+    undone();
+
+    // Several, one under another
+    select(view, {"spot.1", "intensity", "bus/main/volume"});
+    view.removeSelected();
+    CHECK(
+        textOf(view.rows())
+        == QStringList{
+            "lights:/stage/front/spot.0/intensity = 1", "sound:/mixer = 4",
+            "video:/a/b/c/d/e/f/g/h/i/j = 6"});
+    undone();
+
+    // There a row is one message: those below it stay
+    select(list, {"sound:/mixer", "video:/a/b/c/d/e/f/g/h/i/j"});
+    list.removeSelected();
+    CHECK(
+        textOf(list.rows())
+        == QStringList{
+            "lights:/stage/front/spot.0/intensity = 1", "lights:/stage/front/spot.1 = 3",
+            "lights:/stage/front/spot.1/intensity = 2",
+            "sound:/mixer/bus/main/volume = 5"});
+    undone();
+
+    view.selectionModel()->clear();
+    view.removeSelected();
+    view.removeValues();
+    CHECK(f.steps() == steps);
+  });
+}
+
+TEST_CASE("Rows are dragged with what is below them, and dropped", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    MessageTreeView view{f.state, nullptr};
+    auto& rows = view.rows();
+    const auto before = textOf(rows);
+    const std::unique_ptr<QMimeData> mime{rows.mimeData(
+        {rowOf(rows, "spot.1"), rowOf(rows, "spot.1").siblingAtColumn(1),
+         rowOf(rows, "bus/main/volume")})};
+    REQUIRE(mime);
+    const State::MessageList messages
+        = Mime<State::MessageList>::Deserializer{*mime}.deserialize();
+    CHECK(messages.size() == 3);
+
+    select(view, {"lights:/stage/front", "sound:/mixer"});
+    view.removeSelected();
+    CHECK(textOf(rows).size() == 1);
+    CHECK(rows.canDropMimeData(mime.get(), Qt::CopyAction, -1, -1, {}));
+    view.model()->dropMimeData(mime.get(), Qt::CopyAction, -1, -1, rows.index(0, 0, {}));
+    CHECK(
+        textOf(rows)
+        == QStringList{
+            "video:/a/b/c/d/e/f/g/h/i/j = 6", "lights:/stage/front/spot.1 = 3",
+            "  intensity = 2", "sound:/mixer/bus/main/volume = 5"});
   });
 }
 

@@ -52,6 +52,12 @@ MessageItemModel::MessageItemModel(const StateModel& sm, QObject* parent)
   this->setObjectName("Scenario::MessageItemModel");
 }
 
+static bool sameName(
+    const MessageItemModel::node_type& lhs, const MessageItemModel::node_type& rhs)
+{
+  return lhs.name.name == rhs.name.name && lhs.name.qualifiers == rhs.name.qualifiers;
+}
+
 MessageItemModel& MessageItemModel::operator=(const MessageItemModel& other)
 {
   setTree(other.m_rootNode);
@@ -73,6 +79,19 @@ MessageItemModel& MessageItemModel::operator=(node_type&& n)
 int MessageItemModel::columnCount(const QModelIndex& parent) const
 {
   return (int)Column::Count;
+}
+
+QVariant
+addressData(const State::Address& address, int role, const score::DocumentContext& ctx)
+{
+  if(role != Qt::ForegroundRole && role != Qt::ToolTipRole)
+    return {};
+  const auto status = LocalTree::addressStatus(address, ctx);
+  if(status == LocalTree::AddressStatus::Found)
+    return {};
+  if(role == Qt::ForegroundRole)
+    return QBrush{score::Skin::instance().Warn2.color()};
+  return LocalTree::describe(status);
 }
 
 static QVariant nameColumnData(
@@ -101,11 +120,12 @@ static QVariant nameColumnData(
 
 QVariant valueColumnData(const MessageItemModel::node_type& node, int role)
 {
-  const auto& opt_val = node.value();
-  if(!opt_val)
-    return {};
+  const auto& value = node.value();
+  return value ? valueData(*value, role) : QVariant{};
+}
 
-  const auto& val = *opt_val;
+QVariant valueData(const ossia::value& val, int role)
+{
   if(role == Qt::DisplayRole || role == Qt::EditRole)
   {
     if(ossia::is_array(val))

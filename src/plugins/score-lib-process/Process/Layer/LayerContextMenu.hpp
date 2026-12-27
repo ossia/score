@@ -59,6 +59,24 @@ public:
     return m_container.find(meta_t::static_key())->second;
   }
 
+  //! The menu of a layer that other plug-ins add entries to
+  template <typename T>
+  LayerContextMenu& extensionMenu()
+  {
+    using meta_t = MetaContextMenu<T>;
+    return m_container.try_emplace(meta_t::static_key(), meta_t::make()).first->second;
+  }
+
+  //! The entries other plug-ins gave, if any
+  template <typename T>
+  void
+  buildExtensions(QMenu& m, QPoint pt, QPointF ptf, const Process::LayerContext& ctx) const
+  {
+    using meta_t = MetaContextMenu<T>;
+    if(auto it = m_container.find(meta_t::static_key()); it != m_container.end())
+      it->second.build(m, pt, ptf, ctx);
+  }
+
   auto& get() { return m_container; }
   auto& get() const { return m_container; }
 

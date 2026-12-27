@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/FullViewIcon.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
