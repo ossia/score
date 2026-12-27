@@ -37,22 +37,24 @@ ZoomPolicy::zoomRatioToSliderPos(ZoomRatio& z, double cstrMaxTime, int cstrMaxWi
 
 TimeVal ZoomPolicy::longestShown(TimeVal shown, TimeVal content) noexcept
 {
-  constexpr double hour = 3600. * 1000.;
-  const auto end = std::clamp(
-      TimeVal{content * 10.}, TimeVal::fromMsecs(hour), TimeVal::fromMsecs(24. * hour));
-  return std::max(shown, end);
+  constexpr double day = 24. * 3600. * 1000.;
+  return std::max({shown, TimeVal::fromMsecs(day), TimeVal{content * 2.}});
 }
 
 TimeVal ZoomPolicy::pulledPastEnd(
     TimeVal shown, TimeVal content, double pixels, double seconds) noexcept
 {
-  // Pixels per second from which it does not get faster, and where it starts to slow down
-  constexpr double fastest = 1000., knee = 100.;
+  // Pixels from which it does not get faster, and where it starts to slow down. Near
+  // the border of the screen there are only some to pull it by.
+  constexpr double fastest = 200., knee = 20., slowest = 0.25;
   if(pixels <= 0. || seconds <= 0.)
     return shown;
   // A pause between two moves is not a long pull
   seconds = std::min(seconds, 0.1);
   const double doublings
-      = seconds * std::min(1., std::log1p(pixels / seconds / knee) / std::log1p(fastest / knee));
+      = seconds
+        * std::lerp(
+            slowest, 1.,
+            std::min(1., std::log1p(pixels / knee) / std::log1p(fastest / knee)));
   return std::min(TimeVal{shown * std::exp2(doublings)}, longestShown(shown, content));
 }

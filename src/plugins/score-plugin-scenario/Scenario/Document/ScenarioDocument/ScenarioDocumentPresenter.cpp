@@ -1019,19 +1019,20 @@ void ScenarioDocumentPresenter::on_horizontalZoom(QPointF zoom, QPointF scenePoi
   lh += 0.01 * (rh - lh) * x_view_percent * zoom.y() / 2.;
   rh -= 0.01 * (rh - lh) * (1. - x_view_percent) * zoom.y() / 2.;
 
-  if(lh < 0 && rh > 0)
+  // At either end: past both, there is more to show than the interval has
+  const double width = map.width();
+  if(width > 0. && lh <= 0. && rh >= width && (lh < 0. || rh > width))
   {
     // 0.3 to make sure that we don't "dezoom" too fast.
-    lh *= -1. * 0.3;
-    double ratio = 1. + lh / rh;
+    const double ratio = 1. + 0.3 * (rh - width - lh) / width;
     auto& c = displayedInterval();
 
     const TimeVal cur = c.duration.guiDuration();
     const TimeVal grown = cur * ratio;
     c.duration.setGuiDuration(
         std::min(grown, ZoomPolicy::longestShown(cur, c.contentDuration())));
-    lh = 0;
-    rh += lh;
+    lh = 0.;
+    rh = width;
   }
   view().minimap().modifyHandles(lh, rh);
 }

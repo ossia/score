@@ -23,6 +23,8 @@ namespace Scenario
 Minimap::Minimap()
 {
   this->setAcceptHoverEvents(true);
+  m_pulling.setInterval(16);
+  connect(&m_pulling, &QTimer::timeout, this, [this] { pulledPastEnd(m_past); });
 }
 
 void Minimap::setWidth(double d)
@@ -51,9 +53,52 @@ void Minimap::setRightHandle(double r)
 
 void Minimap::setHandles(double l, double r)
 {
-  m_leftHandle = ossia::clamp(l, 0., m_rightHandle - m_minDist);
-  m_rightHandle = ossia::clamp(r, m_leftHandle + m_minDist, m_width);
+  const double least = std::min(m_minDist, m_width);
+  m_rightHandle = ossia::clamp(r, least, m_width);
+  m_leftHandle = ossia::clamp(l, 0., m_rightHandle - least);
   update();
+}
+
+void Minimap::pull(double past)
+{
+  // Not further: it would take as much to come back
+  constexpr double furthest = 200.;
+  m_past = ossia::clamp(past, 0., furthest);
+  if(m_past <= 0.)
+  {
+    m_pulling.stop();
+  }
+  else if(!m_pulling.isActive())
+  {
+    m_pulling.start();
+    pulledPastEnd(m_past);
+  }
+}
+
+void Minimap::letGo()
+{
+  pull(0.);
+  // Put back the shape the hover had chosen, without touching the depth of the stack
+  if(m_hidCursor)
+  {
+    QApplication::changeOverrideCursor(cursorFor(m_leftHandle));
+    m_hidCursor = false;
+  }
+  m_gripLeft = false;
+  m_gripRight = false;
+  m_gripMid = false;
+  m_gripEither = false;
+}
+
+bool Minimap::sceneEvent(QEvent* event)
+{
+  // A window or a menu can take the mouse: there is no release then
+  if(event->type() == QEvent::UngrabMouse && (m_gripLeft || m_gripRight || m_gripMid))
+  {
+    score::InfiniteScroller::abort(*this);
+    letGo();
+  }
+  return QGraphicsItem::sceneEvent(event);
 }
 
 void Minimap::modifyHandles(double l, double r)
@@ -134,9 +179,13 @@ void Minimap::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 
   const auto pos_x = ev->pos().x();
 
-  if(std::abs(pos_x - m_leftHandle) < 3.)
+  const bool left = std::abs(pos_x - m_leftHandle) < 3.;
+  const bool right = std::abs(pos_x - m_rightHandle) < 3.;
+  // So close to each other that the first move tells which one
+  m_gripEither = left && right;
+  if(left)
     m_gripLeft = true;
-  else if(std::abs(pos_x - m_rightHandle) < 3.)
+  else if(right)
     m_gripRight = true;
   else if(pos_x > m_leftHandle && pos_x < m_rightHandle)
     m_gripMid = true;
@@ -167,6 +216,13 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
       m_hidCursor = true;
     }
 
+    if(m_gripEither && delta.x() != 0.)
+    {
+      m_gripEither = false;
+      m_gripLeft = delta.x() < 0.;
+      m_gripRight = !m_gripLeft;
+    }
+
     double past = 0.;
     if(m_gripLeft)
     {
@@ -174,8 +230,9 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
     }
     else if(m_gripRight)
     {
-      past = m_rightHandle + delta.x() - m_width;
-      setRightHandle(m_rightHandle + delta.x());
+      const double to = m_rightHandle + m_past + delta.x();
+      past = to - m_width;
+      setRightHandle(to);
     }
     else if(m_gripMid)
     {
@@ -183,14 +240,13 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
       const auto dy = delta.y();
       // Everything is shown already
       if(m_leftHandle < 0.5 && m_rightHandle > m_width - 0.5)
-        past = dy;
+        past = m_past + dy;
 
-      auto newLeftHandle = std::max(m_leftHandle + dx - dy, 0.);
-      auto newRightHandle = std::min(m_rightHandle + dx + dy, m_width);
-      if(m_leftHandle <= 5. && newLeftHandle <= 5.)
-        newRightHandle = m_rightHandle;
-      if(m_rightHandle >= m_width - 5. && newRightHandle >= m_width - 5.)
-        newLeftHandle = m_leftHandle;
+      // Moved with its length, up to either end, then made longer or shorter
+      const double length = m_rightHandle - m_leftHandle;
+      const double left = ossia::clamp(m_leftHandle + dx, 0., m_width - length);
+      const auto newLeftHandle = std::max(left - dy, 0.);
+      const auto newRightHandle = std::min(left + length + dy, m_width);
 
       if(newLeftHandle != m_leftHandle || newRightHandle != m_rightHandle)
       {
@@ -198,9 +254,8 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
       }
     }
 
-    if(past > 0.)
-      pulledPastEnd(past);
-    else
+    pull(past);
+    if(past <= 0.)
       visibleRectChanged(m_leftHandle, m_rightHandle);
   }
   ev->accept();
@@ -209,20 +264,8 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
 void Minimap::mouseReleaseEvent(QGraphicsSceneMouseEvent* ev)
 {
   if(m_gripLeft || m_gripRight || m_gripMid)
-  {
     score::InfiniteScroller::stop(*this, ev);
-
-    // Put back the shape the hover had chosen, again without touching depth.
-    if(m_hidCursor)
-    {
-      QApplication::changeOverrideCursor(cursorFor(ev->pos().x()));
-      m_hidCursor = false;
-    }
-  }
-
-  m_gripLeft = false;
-  m_gripRight = false;
-  m_gripMid = false;
+  letGo();
 
   ev->accept();
 }

@@ -5,6 +5,8 @@
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/MoveBaseEvent.hpp>
+#include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
@@ -243,29 +245,30 @@ TEST_CASE(
 TEST_CASE("Pulling the overview past its end gets to a sensible length", "[minimap][zoom]")
 {
   const auto s = [](double v) { return TimeVal::fromMsecs(1000. * v); };
-  const auto pull = [&](TimeVal shown, TimeVal content, double speed, double seconds) {
+  const auto pull = [&](TimeVal shown, TimeVal content, double pixels, double seconds) {
     constexpr double frame = 1. / 60.;
     for(double t = 0.; t < seconds - frame / 2.; t += frame)
-      shown = ZoomPolicy::pulledPastEnd(shown, content, speed * frame, frame);
+      shown = ZoomPolicy::pulledPastEnd(shown, content, pixels, frame);
     return shown.msec() / 1000.;
   };
-  // Faster when it is pulled faster, up to twice as long after a second
-  CHECK(pull(s(10), s(10), 50., 1.) > 11.);
-  CHECK(pull(s(10), s(10), 200., 1.) > pull(s(10), s(10), 50., 1.));
-  CHECK(pull(s(10), s(10), 1000., 1.) == Approx(20.).epsilon(0.02));
+  // By some pixels, it already goes on; faster when it is further, up to twice as long
+  // after a second
+  CHECK(pull(s(10), s(10), 1., 1.) > 11.5);
+  CHECK(pull(s(10), s(10), 50., 1.) > pull(s(10), s(10), 10., 1.));
+  CHECK(pull(s(10), s(10), 200., 1.) == Approx(20.).epsilon(0.02));
   CHECK(pull(s(10), s(10), 100000., 1.) == Approx(20.).epsilon(0.02));
-  // The same whatever the rate of the moves
+  // The same whatever the rate of the frames
   auto slow = s(10);
   for(int i = 0; i < 20; i++)
-    slow = ZoomPolicy::pulledPastEnd(slow, s(10), 20., 0.05);
-  CHECK(slow.msec() / 1000. == Approx(pull(s(10), s(10), 400., 1.)).epsilon(0.02));
+    slow = ZoomPolicy::pulledPastEnd(slow, s(10), 40., 0.05);
+  CHECK(slow.msec() / 1000. == Approx(pull(s(10), s(10), 40., 1.)).epsilon(0.02));
   // Five seconds, then a minute
   CHECK(pull(s(10), s(10), 3000., 5.) <= 325.);
-  CHECK(pull(s(10), s(10), 3000., 60.) == Approx(3600.));
-  CHECK(pull(s(3600), s(3600), 3000., 60.) == Approx(36000.));
+  CHECK(pull(s(10), s(10), 3000., 60.) == Approx(86400.));
   CHECK(pull(s(36000), s(36000), 3000., 60.) == Approx(86400.));
-  // Longer already: it stays
-  CHECK(pull(s(100000), s(100000), 3000., 1.) == Approx(100000.));
+  // As long as a day already: up to twice what the score holds
+  CHECK(pull(s(100000), s(100000), 3000., 60.) == Approx(200000.));
+  CHECK(pull(s(300000), s(100000), 3000., 1.) == Approx(300000.));
   // A pause is no pull
   CHECK(ZoomPolicy::pulledPastEnd(s(10), s(10), 5., 30.).msec() / 1000. <= 10.8);
 }
@@ -337,6 +340,240 @@ TEST_CASE(
         map.leftHandle() / map.width() * itv.duration.guiDuration().impl
         == Approx(start).epsilon(0.01));
     CHECK(doc->commandStack().size() == steps);
+  });
+}
+
+namespace
+{
+//! The mouse on the overview, held until release()
+struct Pull
+{
+  Scenario::Minimap& map;
+  QPointF at{};
+  QPointF from{};
+
+  void send(QEvent::Type type, QPointF pos)
+  {
+    QGraphicsSceneMouseEvent ev{type};
+    const auto screen = [](QPointF p) { return (QPointF{500., 500.} + p).toPoint(); };
+    ev.setPos(pos);
+    ev.setScenePos(map.mapToScene(pos));
+    ev.setScreenPos(screen(pos));
+    ev.setLastScreenPos(screen(at));
+    ev.setButtonDownScreenPos(Qt::LeftButton, screen(from));
+    ev.setButton(Qt::LeftButton);
+    ev.setButtons(Qt::LeftButton);
+    at = pos;
+    map.scene()->sendEvent(&map, &ev);
+  }
+  void press(double x)
+  {
+    at = from = QPointF{x, 10.};
+    send(QEvent::GraphicsSceneMousePress, at);
+  }
+  void move(double dx, double dy = 0.)
+  {
+    send(QEvent::GraphicsSceneMouseMove, at + QPointF{dx, dy});
+  }
+  void release()
+  {
+    send(QEvent::GraphicsSceneMouseRelease, at);
+    score::test::settle();
+  }
+};
+}
+
+TEST_CASE("The end of the overview can always be pulled", "[integration][gui][minimap][zoom]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& map = p.view().minimap();
+    const auto length = [&] {
+      return p.displayedInterval().duration.guiDuration().msec();
+    };
+    Pull mouse{map};
+    const auto goesOn = [&](int ms = 300) {
+      const double before = length();
+      score::test::run_events_for(ms);
+      return length() > before * 1.02;
+    };
+
+    SECTION("held still, by some pixels only")
+    {
+      map.setLargeView();
+      mouse.press(map.rightHandle() - 1.);
+      mouse.move(3.);
+      CHECK(goesOn());
+      CHECK(goesOn());
+      // It comes back at once, wherever it was pulled to
+      mouse.move(5000.);
+      CHECK(goesOn());
+      mouse.move(-230.);
+      const double right = map.rightHandle();
+      CHECK(right < map.width() - 10.);
+      CHECK(!goesOn());
+      // And goes on again
+      mouse.move(400.);
+      CHECK(goesOn());
+      mouse.release();
+      CHECK(!goesOn());
+      CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+    }
+
+    SECTION("the mouse taken by something else")
+    {
+      map.setLargeView();
+      mouse.press(map.rightHandle() - 1.);
+      mouse.move(50.);
+      CHECK(goesOn());
+      QEvent taken{QEvent::UngrabMouse};
+      map.scene()->sendEvent(&map, &taken);
+      CHECK(!goesOn());
+      mouse.press(map.rightHandle() - 1.);
+      mouse.move(50.);
+      CHECK(goesOn());
+      mouse.release();
+    }
+
+    SECTION("zoomed in")
+    {
+      for(const double part : {0.5, 0.05, 0.0005})
+      {
+        CAPTURE(part);
+        map.setLargeView();
+        map.modifyHandles(map.width() * (1. - part), map.width());
+        score::test::settle();
+        mouse.press(map.rightHandle() - 0.5);
+        mouse.move(60.);
+        CHECK(goesOn());
+        CHECK(goesOn());
+        mouse.release();
+      }
+    }
+
+    SECTION("both ends of what is shown at the same place")
+    {
+      for(const double at : {0., 0.4, 1.})
+        for(const double by : {-40., 40.})
+        {
+          CAPTURE(at, by);
+          map.setLargeView();
+          map.setHandles(at * map.width() - 1., at * map.width() + 1.);
+          score::test::settle();
+          const double l = map.leftHandle(), r = map.rightHandle();
+          mouse.press((l + r) / 2.);
+          mouse.move(by);
+          if(by < 0. && at > 0.)
+            CHECK(map.leftHandle() == Approx(l + by).margin(2.));
+          if(by > 0. && at < 1.)
+            CHECK(map.rightHandle() == Approx(r + by).margin(2.));
+          if(by > 0. && at == 1.)
+            CHECK(goesOn());
+          mouse.release();
+        }
+    }
+
+    SECTION("by its middle, up and down")
+    {
+      // From the start, from the end, then of everything
+      for(const auto& [l, r] : {std::pair{0., 0.5}, {0.5, 1.}, {0.25, 0.75}})
+      {
+        CAPTURE(l, r);
+        map.setLargeView();
+        map.modifyHandles(l * map.width(), r * map.width());
+        score::test::settle();
+        const double before = map.rightHandle() - map.leftHandle();
+        mouse.press((map.leftHandle() + map.rightHandle()) / 2.);
+        mouse.move(0., 100.);
+        CHECK(map.rightHandle() - map.leftHandle() > before + 90.);
+        for(int i = 0; i < 10; i++)
+          mouse.move(0., 100.);
+        CHECK(map.leftHandle() == Approx(0.).margin(1.));
+        CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+        CHECK(goesOn());
+        mouse.move(0., -400.);
+        CHECK(!goesOn());
+        CHECK(map.rightHandle() - map.leftHandle() < map.width() - 100.);
+        mouse.release();
+      }
+      // Moved against an end, it keeps its length
+      map.setLargeView();
+      map.modifyHandles(100., 300.);
+      score::test::settle();
+      const double before = map.rightHandle() - map.leftHandle();
+      mouse.press((map.leftHandle() + map.rightHandle()) / 2.);
+      for(int i = 0; i < 5; i++)
+        mouse.move(-100.);
+      CHECK(map.leftHandle() == Approx(0.).margin(1.));
+      CHECK(map.rightHandle() - map.leftHandle() == Approx(before).margin(2.));
+      for(int i = 0; i < 20; i++)
+        mouse.move(100.);
+      CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+      CHECK(map.rightHandle() - map.leftHandle() == Approx(before).margin(2.));
+      mouse.release();
+    }
+
+    SECTION("short and long scores, in a box, and after an undo")
+    {
+      auto& base = p.displayedInterval();
+      CommandDispatcher<> disp{doc->context().commandStack};
+      const auto check = [&] {
+        score::test::settle();
+        map.setLargeView();
+        score::test::settle();
+        mouse.press(map.rightHandle() - 1.);
+        mouse.move(80.);
+        // Up to a day, or twice what it holds
+        if(length() < 24. * 3600. * 1000. * 0.9
+           || length() < 1.8 * base.duration.defaultDuration().msec())
+        {
+          CHECK(goesOn());
+          CHECK(goesOn());
+        }
+        mouse.release();
+      };
+      for(const double seconds : {0.1, 5., 7200., 200000.})
+      {
+        CAPTURE(seconds);
+        disp.submit(new Scenario::Command::MoveBaseEvent<Scenario::BaseScenario>{
+            static_cast<Scenario::BaseScenario&>(*base.parent()),
+            static_cast<Scenario::BaseScenario&>(*base.parent()).endEvent().id(),
+            TimeVal::fromMsecs(1000. * seconds), 0.2, ExpandMode::GrowShrink,
+            LockMode::Free});
+        check();
+        doc->commandStack().undo();
+        check();
+      }
+      auto& scenar = score::test::base_scenario(*doc);
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(100), 0.2});
+      auto& box = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(3000), 0.2});
+      m.commit();
+      p.setDisplayedInterval(&box);
+      check();
+    }
+
+    SECTION("with the wheel, at its left border too")
+    {
+      map.setLargeView();
+      score::test::settle();
+      const auto visible = p.view().visibleSceneRect();
+      for(const double x : {visible.left(), visible.center().x(), visible.right()})
+      {
+        CAPTURE(x);
+        const double before = length();
+        for(int i = 0; i < 5; i++)
+          p.view().view().horizontalZoom({0., -120.}, {x, 0.});
+        CHECK(length() > before * 1.02);
+      }
+    }
   });
 }
 

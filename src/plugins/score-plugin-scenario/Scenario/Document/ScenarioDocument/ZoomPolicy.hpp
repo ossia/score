@@ -25,13 +25,13 @@ constexpr ZoomRatio minZoomRatio(double extent) noexcept
 }
 
 //! How long zooming out may make the displayed interval, which has this content and
-//! is this long: ten times the content, from an hour to a day.
+//! is this long: a day, or twice the content.
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_TEST_EXPORT TimeVal
 longestShown(TimeVal shown, TimeVal content) noexcept;
 
-//! How long it gets when its overview is pulled by some pixels past its end, in some
-//! seconds. Faster when it is pulled faster, but less and less so: at most twice as
-//! long after a second.
+//! How long it gets when its overview is held some pixels past its end, for some
+//! seconds. Faster when it is further, but less and less so: at most twice as long
+//! after a second.
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_TEST_EXPORT TimeVal
 pulledPastEnd(TimeVal shown, TimeVal content, double pixels, double seconds) noexcept;
 
