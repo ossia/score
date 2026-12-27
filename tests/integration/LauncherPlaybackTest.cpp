@@ -63,6 +63,14 @@
 #include <malloc.h>
 #endif
 
+#include <score/model/EntitySerialization.hpp>
+
+#include <score/plugins/SerializableHelpers.hpp>
+
+#include <libremidi/cmidi2.hpp>
+
+#include <QFile>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <score_test/PlayedBy.hpp>
@@ -496,7 +504,7 @@ TEST_CASE(
       CHECK(waiting() == first);
       Launcher::launchScene(p.launcher, second);
       CHECK(waiting() == second);
-      CHECK(Scenario::sceneStatusText(box) == "> Scene 1");
+      CHECK(Scenario::sceneStatusText(box) == "> 1 - Scene 1");
       play.tick();
       play.gui();
       CHECK(waiting() == second);
@@ -560,7 +568,7 @@ TEST_CASE(
       REQUIRE(!box.sceneStatus().running);
       Launcher::launchScene(p.launcher, first);
       CHECK(waiting() == first);
-      CHECK(Scenario::sceneStatusText(box) == "> Scene 0");
+      CHECK(Scenario::sceneStatusText(box) == "> 0 - Scene 0");
       play.plug.finished();
       process_events();
       CHECK(!waiting());
@@ -2028,5 +2036,175 @@ TEST_CASE("Cost of moving a lane while it plays", "[.benchmark][launcher]")
     }
     std::fflush(stdout);
     CHECK(p.launcher.status(p.launcher.lanes()[0].id).playing);
+  });
+}
+
+namespace
+{
+score::Document& openPatterns39(const score::GUIApplicationContext& ctx)
+{
+  QFile f{QStringLiteral(SCORE_TEST_PATTERNS_39)};
+  REQUIRE(f.open(QIODevice::ReadOnly));
+  auto doc = score::test::load_json(ctx, f.readAll(), QStringLiteral("patterns39"));
+  REQUIRE(doc);
+  process_events();
+  return *doc;
+}
+Patternist::ProcessModel& patterns39(score::Document& doc, int id)
+{
+  return safe_cast<Patternist::ProcessModel&>(
+      score::test::base_interval(doc).processes.at(Id<Process::ProcessModel>{id}));
+}
+
+//! {buffer, note} of the notes that start, a value sent to the inlets halfway
+std::vector<std::pair<int, int>>
+played39(score::Document& doc, std::vector<int> sequencers, int buffers)
+{
+  Stepper play{doc};
+  std::vector<std::pair<int, int>> res;
+  for(int i = 0; i < buffers; i++)
+  {
+    play.commands();
+    play.temporal();
+    if(i == buffers / 2)
+      for(int id : sequencers)
+        play.port(*patterns39(doc, id).patternSelect).write_value(ossia::value{0}, 0);
+    auto& ctx = play.plug.context();
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    play.graph();
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    for(int id : sequencers)
+    {
+      const auto it = ctx.setup.outlets.find(patterns39(doc, id).outlet.get());
+      REQUIRE(it != ctx.setup.outlets.end());
+      for(const auto& m : it->second.second->target<ossia::midi_port>()->messages)
+        if(cmidi2_ump_get_status_code(m.data) == CMIDI2_STATUS_NOTE_ON)
+          res.emplace_back(i, cmidi2_ump_get_midi2_note_note(m.data) + 1000 * id);
+    }
+  }
+  return res;
+}
+}
+
+TEST_CASE(
+    "the pattern sequencers of a score of 3.9 play as they did, with scenes too",
+    "[integration][launcher][scenes][follow][compat]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    constexpr int several = 9, one = 30, addressed = 31, cabled = 32;
+    const std::vector<int> all{several, one, addressed, cabled};
+    const auto content = [](score::Document& doc) {
+      return toJson(score::test::base_interval(doc));
+    };
+    auto& doc = openPatterns39(ctx);
+    auto& root = score::test::base_interval(doc);
+    auto& stack = doc.commandStack();
+    const auto opened = content(doc);
+    const auto unchanged = [&](score::Document& in) {
+      for(int id : all)
+      {
+        CAPTURE(id);
+        auto& m = patterns39(in, id);
+        CHECK(std::ssize(m.patterns()) == (id == one ? 1 : 2));
+        CHECK(m.patterns()[0].length == 16);
+        CHECK(m.patterns().back().length == (id == one ? 16 : 32));
+        CHECK(m.currentPattern() == (id == several || id == addressed ? 1 : 0));
+        CHECK(!Scenario::followsScenes(*m.patternSelect));
+      }
+      CHECK(
+          patterns39(in, addressed).patternSelect->address().toString()
+          == "pads:/pattern");
+      CHECK(patterns39(in, cabled).patternSelect->cables().size() == 1);
+    };
+
+    // Nothing is added at the opening
+    unchanged(doc);
+    CHECK(!root.scenes());
+    CHECK(stack.currentIndex() == 0);
+    CHECK(stack.isAtSavedIndex());
+    // What 3.9 did not have yet does nothing
+    for(auto inlet : patterns39(doc, several).inlets())
+      if(auto c = qobject_cast<Process::ControlInlet*>(inlet);
+         c && c != patterns39(doc, several).patternSelect.get())
+        CHECK(c->value() == c->init());
+
+    constexpr int buffers = 1000;
+    const std::vector<int> heard{several, one, addressed};
+    const auto before = played39(doc, heard, buffers);
+    REQUIRE(before.size() > 20);
+    // From the pattern that was chosen: 26 is in the second only at the first step
+    CHECK(ossia::contains(before, std::pair{before.front().first, several * 1000 + 26}));
+    CHECK(!ossia::contains(before, std::pair{before.front().first, several * 1000 + 43}));
+    CHECK(ossia::contains(before, std::pair{before.front().first, one * 1000 + 43}));
+    CHECK(content(doc) == opened);
+
+    const auto add = [](Scenario::IntervalModel& itv, const QString& uuid) {
+      Macro m{new AddProcessInNewBoxMacro, score::IDocument::documentContext(itv)};
+      REQUIRE(m.createProcess(
+          itv,
+          Process::ProcessData{UuidKey<Process::ProcessModel>::fromString(uuid), {}, {}},
+          QPointF{}));
+      m.commit();
+      process_events();
+    };
+    for(const auto& uuid :
+        {score::uuids::toByteArray(Metadata<ConcreteKey_k, Clips::Launcher::Model>::get().impl()),
+         score::uuids::toByteArray(
+             Metadata<ConcreteKey_k, Patternist::ProcessModel>::get().impl()),
+         QByteArray{"9d3e5b1c-7a42-4c0f-8e6b-2f1a6c94d7e5"}})
+    {
+      CAPTURE(uuid.toStdString());
+      const int from = stack.currentIndex();
+      add(root, QString::fromUtf8(uuid));
+      // The same scenes as in a new score
+      auto fresh = score::test::new_document(ctx);
+      auto& in_new = score::test::base_interval(*fresh);
+      add(in_new, QString::fromUtf8(uuid));
+      REQUIRE(root.scenes());
+      REQUIRE(in_new.scenes());
+      const auto told = [](const Scenario::IntervalModel& itv) {
+        const auto& s = *itv.scenes();
+        QStringList res;
+        for(const auto& scene : s.scenes)
+          res += scene.name;
+        for(const auto& m : s.markers)
+          res += QStringLiteral("%1 at %2").arg(s.indexOf(m.scene)).arg(m.date.msec());
+        res += QString::number(s.onPlay ? s.indexOf(*s.onPlay) : -1);
+        return res;
+      };
+      CHECK(told(root) == told(in_new));
+      unchanged(doc);
+      CHECK(played39(doc, heard, buffers) == before);
+
+      CommandDispatcher<>{doc.context().commandStack}.submit(
+          new AddScene{root, QStringLiteral("Verse")});
+      process_events();
+      unchanged(doc);
+      CHECK(played39(doc, heard, buffers) == before);
+
+      // Only when it is asked
+      const auto off = content(doc);
+      auto& m = patterns39(doc, several);
+      Scenario::toggleFollowsScenes(*m.patternSelect, doc.context());
+      process_events();
+      CHECK(Scenario::followsScenes(*m.patternSelect));
+      CHECK(m.patterns().size() >= 2);
+      CHECK(m.patterns()[0].length == 16);
+      CHECK(m.patterns()[1].length == 32);
+      stack.undo();
+      process_events();
+      CHECK(content(doc) == off);
+      while(stack.currentIndex() > from)
+        stack.undo();
+      process_events();
+      CHECK(content(doc) == opened);
+    }
+
+    // Saved and opened again
+    auto again = score::test::load_json(ctx, score::test::save_as_json(doc));
+    REQUIRE(again);
+    process_events();
+    unchanged(*again);
+    CHECK(content(*again) == opened);
   });
 }

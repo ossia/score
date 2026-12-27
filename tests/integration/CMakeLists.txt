@@ -3399,6 +3399,8 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       PLUGINS score_plugin_clips score_plugin_automation score_plugin_curve score_plugin_midi score_plugin_fx score_plugin_engine
         score_plugin_scenario score_plugin_audio score_plugin_dataflow score_lib_process
         score_plugin_deviceexplorer score_plugin_protocols)
+    target_compile_definitions(test_integration_launcher_playback PRIVATE
+      SCORE_TEST_PATTERNS_39="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/pattern-sequencers-3.9.score")
 
     # Presets of hosts which hold tracks, launchers and scenarios, while playing.
     if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
