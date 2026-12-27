@@ -10,7 +10,7 @@
 //               rebuild (Camera.hpp), stamps it on its emitted scene_node
 //               (Camera.hpp) and sets active_camera_id = that id on every
 //               rebuild (Camera.hpp) -- each Camera nominates ITSELF.
-//   merge       ossia::merge_scenes keeps the FIRST non-zero active_camera_id
+//   merge       ossia::merge_scenes keeps the LAST non-zero active_camera_id
 //               in contributor order (geometry_port.cpp) and stamps it
 //               on the merged state (geometry_port.cpp).
 //   flatten     flattenScene collects tree-payload cameras with the enclosing
@@ -50,7 +50,7 @@
 //     (all four cam inputs would see the same union). The Select contract is
 //     therefore pinned at the halp level (CPU case below).
 //   * Merge ORDER: with two Cameras wired straight into one preprocessor,
-//     the merged active_camera_id is the first contributor's
+//     the merged active_camera_id is the last contributor's
 //     (geometry_port.cpp) -- real, pinned below at CPU level, but the
 //     per-(port,source) map order is not a per-frame user knob, so it cannot
 //     drive the render leg.
@@ -99,7 +99,7 @@
 // lost state would not reproduce phase A exactly.
 //
 // CPU-ONLY CASES (run on GPU-less boxes): distinct self-nominating ids
-// (Camera.hpp), merge-order first-non-zero-wins
+// (Camera.hpp), merge-order last-non-zero-wins
 // (geometry_port.cpp), CameraSwitch Select forwarding with exact
 // pointer return (CameraSwitch.hpp), and flattenScene's id-to-index
 // resolution incl. the fallback (SceneGPUState.cpp; flattenScene is
@@ -605,7 +605,7 @@ Outcome run_camera_switch(score::gfx::GraphicsApi api)
     // ---- Phase A: active_camera_id = camA. Cube's state carries no
     // active_camera_id (grep: Primitive.cpp never sets it), so the merged
     // scene's id is the publisher's regardless of the per-(port,source)
-    // iteration order: first NON-ZERO wins (geometry_port.cpp).
+    // iteration order: last NON-ZERO wins (geometry_port.cpp).
     p.render(6);
     const auto imgA = p.readback(sink);
     out.pA = analyze(imgA);
@@ -676,7 +676,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "merge_scenes resolves active_camera_id to the first non-zero "
+    "merge_scenes resolves active_camera_id to the last non-zero "
     "contributor, so the publish ORDER of two Cameras picks the camera",
     "[gfx][threedim][camera][p1-3]")
 {
@@ -684,7 +684,7 @@ TEST_CASE(
   const auto sa = tickCamera(a, kEyeA);
   const auto sb = tickCamera(b, kEyeB);
 
-  // geometry_port.cpp: first non-zero wins, and it is stamped on the merged
+  // geometry_port.cpp: last non-zero wins, and it is stamped on the merged
   // state. Both cameras stay present either way.
   {
     std::array<ossia::scene_spec, 2> ab;
@@ -693,7 +693,7 @@ TEST_CASE(
     const auto merged
         = ossia::merge_scenes(std::span<const ossia::scene_spec>{ab});
     REQUIRE(merged.state);
-    CHECK(merged.state->active_camera_id.value == a.m_id.value);
+    CHECK(merged.state->active_camera_id.value == b.m_id.value);
     REQUIRE(merged.state->roots);
     CHECK(merged.state->roots->size() == 2);
   }
@@ -704,7 +704,7 @@ TEST_CASE(
     const auto merged
         = ossia::merge_scenes(std::span<const ossia::scene_spec>{ba});
     REQUIRE(merged.state);
-    CHECK(merged.state->active_camera_id.value == b.m_id.value);
+    CHECK(merged.state->active_camera_id.value == a.m_id.value);
     REQUIRE(merged.state->roots);
     CHECK(merged.state->roots->size() == 2);
   }
