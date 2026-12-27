@@ -3176,6 +3176,23 @@ TEST_CASE("a line says that a scene holds a point", "[integration][scenes][marke
     m.drag(beside->scenePos(), m.pixels(2013 - 1750) - 4., [&] { CHECK(m.lines() == 1); });
     CHECK(middle() == Catch::Approx(2013.).margin(0.5));
     doc->commandStack().undo();
+    // From further than a scene attracts, but not the grid
+    for(double by : {-13., -11., 11., 13.})
+    {
+      CAPTURE(by);
+      const auto point = m.item<Curve::PointView>([&](auto& v) {
+        return v.model().parent() == &curve->curve() && v.model().pos().x() > 0.01
+               && v.model().pos().x() < 0.99;
+      });
+      REQUIRE(point);
+      int lines = -1;
+      m.drag(point->scenePos(), m.pixels(2013 - 1750) + by, [&] { lines = m.lines(); });
+      const bool onScene = std::abs(middle() - 2013.) < 0.5;
+      // The last one is nearer to the next line of the grid
+      CHECK(onScene == (by < 13.));
+      CHECK(lines == (onScene ? 1 : 0));
+      doc->commandStack().undo();
+    }
     settings.setMeasureBars(bars);
     settings.setMagneticMeasures(grid);
   });

@@ -995,8 +995,16 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   TimeVal closestTimeSyncT = TimeVal::fromMsecs(std::numeric_limits<int32_t>::max());
   bool snapToScenario{};
   bool foundMagnetism = false;
-  // The last one that was the closest
   std::optional<TimeVal> closestSceneT;
+  const auto isCloser = [&](const TimeVal& date, const TimeVal& than) {
+    return std::abs(date.impl - t.impl) < std::abs(than.impl - t.impl);
+  };
+  const auto towardsScene = [&](const TimeVal& date) {
+    if(!closestSceneT || isCloser(date, *closestSceneT))
+      closestSceneT = date;
+    if(isCloser(date, closestTimeSyncT))
+      closestTimeSyncT = date;
+  };
 
   // Priority order:
   // 1. In the object's parent process
@@ -1014,9 +1022,8 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
           closestTimeSyncT = ts.date();
         }
       }
-      if(const auto scene = scenario->closestScene(o, t);
-         scene && std::abs(scene->impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
-        closestSceneT = closestTimeSyncT = *scene;
+      if(const auto scene = scenario->closestScene(o, t))
+        towardsScene(*scene);
       double delta = std::abs((closestTimeSyncT - t).toPixels(m_zoomRatio));
       if(delta < 10)
       {
@@ -1056,9 +1063,7 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
       if(SceneRow::placesMarkerIn(itv))
         return;
       for(const auto& marker : itv.sceneMarkers())
-        if(const auto date = marker.date - shift;
-           std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
-          closestSceneT = closestTimeSyncT = date;
+        towardsScene(marker.date - shift);
     };
     if(ownItv && ownItv != &this->model())
       towardsScenes(*ownItv, TimeVal::zero());
@@ -1093,9 +1098,7 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
       const auto origin
           = ownItv && ownItv->parent() == scenario ? ownItv->date() : TimeVal::zero();
       if(const auto scene = scenario->closestScene(o, t + origin))
-        if(const auto date = *scene - origin;
-           std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
-          closestSceneT = closestTimeSyncT = date;
+        towardsScene(*scene - origin);
     }
 
     if(shift)
@@ -1108,19 +1111,14 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
         // With a process shown alone the others are not there to snap to.
         if(m_solo && &proc != m_solo)
           continue;
+        if(const auto scenario = qobject_cast<const Scenario::ProcessModel*>(&proc))
+          if(const auto scene = scenario->closestScene(o, t + *shift))
+            towardsScene(*scene - *shift);
         if(auto pos = proc.magneticPosition(o, t + *shift))
         {
-          const auto scenario = qobject_cast<const Scenario::ProcessModel*>(&proc);
-          const bool scene
-              = scenario && scenario->closestScene(o, t + *shift) == pos->time;
           pos->time -= *shift;
-          if(std::abs(pos->time.impl - t.impl)
-             < std::abs(closestTimeSyncT.impl - t.impl))
-          {
+          if(isCloser(pos->time, closestTimeSyncT))
             closestTimeSyncT = pos->time;
-            if(scene)
-              closestSceneT = closestTimeSyncT;
-          }
         }
       }
     }
@@ -1212,25 +1210,20 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   if(m_timebars->magneticTimings.empty())
     return {scenarioT, snapToScenario};
 
-  const TimeVal& closestBar
-      = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref);
+  const TimeVal bar
+      = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref)
+        - timeDelta;
 
-  if(!snapToScenario)
+  // A scene on a bar or beside it, with no room to choose between them: the grid
+  // attracts from further, and leads to the scene
+  if((!snapToScenario || closestSceneT == scenarioT) && closestSceneT
+     && std::abs((bar - *closestSceneT).toPixels(m_zoomRatio)) < 4.)
   {
-    return {closestBar - timeDelta, snapToScenario};
+    return {*closestSceneT, true};
   }
-  // A scene beside a bar, with no room to choose between them
-  else if(
-      closestSceneT == scenarioT
-      && std::abs((closestBar - timeDelta - scenarioT).toPixels(m_zoomRatio)) < 4.)
+  else if(!snapToScenario || isCloser(bar, scenarioT))
   {
-    return {scenarioT, snapToScenario};
-  }
-  else if(
-      std::abs((closestBar - timeDelta).impl - t.impl)
-      < std::abs(scenarioT.impl - t.impl))
-  {
-    return {closestBar - timeDelta, false};
+    return {bar, false};
   }
   else
   {
