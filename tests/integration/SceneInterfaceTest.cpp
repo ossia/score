@@ -862,7 +862,7 @@ void controlKey(bool held)
 }
 }
 
-TEST_CASE("the audio ports of an interval are in the header of its nodes", "[integration][nodal][ports][gui]")
+TEST_CASE("the audio input of an interval is in the header of its nodes, its output in the footer", "[integration][nodal][ports][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
@@ -883,16 +883,19 @@ TEST_CASE("the audio ports of an interval are in the header of its nodes", "[int
            port && port->port().parent() == &box)
           items.push_back(port);
       REQUIRE(items.size() == 2);
-      std::ranges::sort(items, {}, [](auto i) { return i->scenePos().x(); });
+      std::ranges::sort(items, {}, [](auto i) { return i->scenePos().y(); });
       CHECK(&items[0]->port() == box.inlet.get());
       CHECK(&items[1]->port() == box.outlet.get());
       for(auto item : items)
       {
         CHECK(item->isVisible());
-        bool inHeader = false;
-        for(auto p = item->parentItem(); p; p = p->parentItem())
-          inHeader |= p->type() == Scenario::SlotHeader::Type;
-        CHECK(inHeader);
+        const int type = item == items[0] ? int(Scenario::SlotHeader::Type)
+                                          : int(Scenario::SlotFooter::Type);
+        const QGraphicsItem* in = item->parentItem();
+        while(in && in->type() != type)
+          in = in->parentItem();
+        REQUIRE(in);
+        CHECK(in->mapRectToScene(in->boundingRect()).contains(item->sceneCenter()));
       }
     };
     check();
