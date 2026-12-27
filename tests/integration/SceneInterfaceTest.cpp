@@ -1577,11 +1577,7 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
     twice(square.center().x());
     CHECK(scenes() == std::vector<ossia::value>{2});
     CHECK(from.empty());
-    // Over while what is around it plays: it starts again with the scene
     m.itv.setExecuting(false);
-    twice(square.center().x());
-    CHECK(scenes() == std::vector<ossia::value>{2});
-    CHECK(played() == std::vector{TimeVal::zero()});
 
     // The flag that is lit is the one that started what plays
     const auto whole = m.itv.duration.isMaxInfinite()

@@ -90,7 +90,8 @@ TimeVal playDate(const IntervalModel& interval);
 SCORE_PLUGIN_SCENARIO_EXPORT
 void launchScene(const IntervalModel& interval, int index);
 
-//! Same, and an interval that does not play starts with it, from its beginning.
+//! Same, and an interval that is over, or in what does not play, starts with it, from its
+//! beginning. One that is still to come starts with it when it does.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void launchOrStartScene(const IntervalModel& interval, int index);
 
@@ -98,6 +99,8 @@ void launchOrStartScene(const IntervalModel& interval, int index);
 //! was paused.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void playAround(const QObject& object);
+//! It has played, or was left out, in a scenario that still plays.
+SCORE_PLUGIN_SCENARIO_EXPORT bool isOver(const IntervalModel& interval);
 
 //! The interval plays from a marker, once it gets to what a launch of its scene waits
 //! for, or to this `rate`.

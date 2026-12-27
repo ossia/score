@@ -2004,6 +2004,51 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "a scene of a box that is still to come waits for it",
+    "[integration][scenes][quantization][controller]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Marked p{ctx};
+    auto& scenar = score::test::base_scenario(*p.doc);
+    auto& from = p.state(1.3 * p.rate, 0.3, {});
+    Macro m{new AddProcessInNewBoxMacro, p.ctx()};
+    auto& box = m.createIntervalAfter(
+        scenar, from.id(), {Stepper::samples(5. * p.rate, p.rate), 0.3});
+    m.commit();
+    p.submit<SetSceneSettings>(box, std::optional{1.}, std::chrono::milliseconds{});
+    const auto [verse, chorus, bridge] = p.scenes(box);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    const auto now = [&] {
+      const auto& d = p.root().duration;
+      return d.playPercentage() * d.defaultDuration().msec();
+    };
+    exec.request_play_global(true);
+    REQUIRE(score::test::spin_until([&] { return now() > 300.; }));
+    REQUIRE(!box.executing());
+    CHECK(!Scenario::isOver(box));
+    Scenario::launchOrStartScene(box, 1);
+    CHECK(box.sceneStatus().pending == chorus);
+
+    // When it comes, neither at once nor at a bar
+    REQUIRE(score::test::spin_until([&] {
+      CHECK(!box.sceneStatus().current);
+      return box.executing();
+    }));
+    CHECK(now() > 1250.);
+    CHECK(now() < 1700.);
+    std::optional<Id<Process::Scene>> first;
+    REQUIRE(score::test::spin_until([&] {
+      first = box.sceneStatus().current;
+      return first.has_value();
+    }));
+    CHECK(first == chorus);
+    CHECK(!box.sceneStatus().pending);
+    exec.request_stop();
+    score::test::spin(100);
+  });
+}
+
 TEST_CASE("what waits to be played from a marker is told, and can be told not to", "[integration][scenes][markers][quantization]")
 {
   const bool fires = GENERATE(true, false);

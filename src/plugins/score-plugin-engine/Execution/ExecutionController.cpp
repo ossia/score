@@ -12,6 +12,7 @@
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
@@ -704,7 +705,7 @@ void ExecutionController::request_jump(
   const auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent());
   // An external transport decides when it moves
   if(!(rate > 0.) || closing() || m_transition != 0 || !m_clock || m_clock->paused()
-     || !m_clock->scenario || !(itv.executing() || (scenar && scenar->executing()))
+     || !m_clock->scenario || !(itv.executing() || Scenario::isOver(itv))
      || !m_transport->isLocal())
     return request_play_from_here(itv, t);
 

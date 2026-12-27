@@ -22,6 +22,7 @@
 #include <Scenario/Document/ScenarioDocument/MusicalGrid.hpp>
 #include <Scenario/Execution/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <LocalTree/ScriptableScenarioComponent.hpp>
@@ -199,13 +200,22 @@ void launchScene(const IntervalModel& interval, int index)
     plug->execution().resumeDocument();
 }
 
+bool isOver(const IntervalModel& interval)
+{
+  const auto scenario = qobject_cast<const ProcessModel*>(interval.parent());
+  if(!scenario || !scenario->executing() || interval.executing())
+    return false;
+  const auto status = startEvent(interval, *scenario).status();
+  return status == ExecutionStatus::Happened || status == ExecutionStatus::Disposed;
+}
+
 void launchOrStartScene(const IntervalModel& interval, int index)
 {
   const auto s = interval.scenes();
   if(!s || !ossia::valid_index(index, s->scenes))
     return;
   const bool running = interval.sceneStatus().running;
-  if(running && interval.executing())
+  if(running && !isOver(interval))
     return launchScene(interval, index);
   auto& itv = const_cast<IntervalModel&>(interval);
   // Its execution takes it when it starts
@@ -331,7 +341,7 @@ void addLaunchAndMove(
 
 void cancelScene(const IntervalModel& interval)
 {
-  if(!interval.executing())
+  if(!interval.sceneStatus().running || isOver(interval))
   {
     const_cast<IntervalModel&>(interval).forgetWaitingScene();
     // The interval itself waits to start with it
