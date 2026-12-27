@@ -24,6 +24,8 @@
 #include <score/tools/Bind.hpp>
 #include <score/tools/std/Optional.hpp>
 
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
 #include <QDebug>
 #include <qnamespace.h>
 
