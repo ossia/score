@@ -34,6 +34,7 @@
 #include <score/model/ComponentUtils.hpp>
 #include <score_test/Recording.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -283,5 +284,59 @@ TEST_CASE("Undoing the load of a preset gives the name back", "[integration][fau
     CHECK(meta.getName() == name);
     CHECK(meta.getLabel() == label);
     CHECK(!meta.touchedName());
+  });
+}
+
+TEST_CASE(
+    "A control moved while its process is bypassed is as set once it runs",
+    "[integration][faust][bypass]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* fx = score::test::add_process(
+        *doc, faust_uuid,
+        QStringLiteral("process = _ * hslider(\"gain\", 0.5, 0, 1, 0.01);"));
+    if(!fx)
+      SKIP("the Faust plug-in is not in this build");
+    REQUIRE(fx->inlets().size() == 2);
+    auto& gain = *qobject_cast<Process::ControlInlet*>(fx->inlets()[1]);
+    CommandDispatcher<> disp{doc->context().commandStack};
+
+    score::test::Played play{*doc};
+    auto src = play.add<score::test::source_node>();
+    src->level = 0.8;
+    play.feed(src, *fx->inlets()[0]);
+    auto out = play.probe(*fx->outlets()[0]);
+    const auto level = [&](int buffers = 20) {
+      play.sync();
+      play.buffers(buffers);
+      return out->samples.back();
+    };
+    using Catch::Approx;
+    CHECK(level() == Approx(0.4));
+    disp.submit(new Process::SetNodeState{*fx, Process::NodeState::Bypassed});
+    CHECK(level() == Approx(0.8));
+    gain.setValue(0.75f);
+    CHECK(level() == Approx(0.8));
+    gain.setValue(0.25f);
+    CHECK(level() == Approx(0.8));
+    disp.submit(new Process::SetNodeState{*fx, Process::NodeState::On});
+    CHECK(level() == Approx(0.2));
+
+    // Moved while it fades
+    disp.submit(new Process::SetNodeState{*fx, Process::NodeState::Bypassed});
+    level(1);
+    gain.setValue(0.5f);
+    CHECK(level() == Approx(0.8));
+    disp.submit(new Process::SetNodeState{*fx, Process::NodeState::On});
+    level(1);
+    CHECK(level() == Approx(0.4));
+    disp.submit(new Process::SetNodeState{*fx, Process::NodeState::Bypassed});
+    level();
+    disp.submit(new Process::SetNodeState{*fx, Process::NodeState::On});
+    level(1);
+    gain.setValue(1.f);
+    CHECK(level() == Approx(0.8));
   });
 }

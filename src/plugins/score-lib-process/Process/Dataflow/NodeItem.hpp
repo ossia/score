@@ -108,6 +108,7 @@ private:
   void updateTooltip();
 
   void createWithoutDecorations();
+  void createNodeState();
 
   void updateZoomRatio() const noexcept;
   //! Lays the layer out over the content's size, at the zoom of what it

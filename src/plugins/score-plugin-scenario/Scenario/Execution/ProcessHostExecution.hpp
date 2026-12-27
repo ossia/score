@@ -4,6 +4,7 @@
 #include <score/model/Identifier.hpp>
 
 #include <ossia/dataflow/graph_node.hpp>
+#include <ossia/dataflow/node_process.hpp>
 #include <ossia/detail/flat_set.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
@@ -15,6 +16,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Process
@@ -52,6 +54,10 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! wrap with it, those started by a script go on in their own time.
   void loop(ossia::time_value date);
   void mute(bool b);
+  //! The host is bypassed: its children fade out and no longer run, but for
+  //! its own inputs and outputs. With \p silent they do so too.
+  void bypass(bool b, bool silent);
+
 
   //! @p gui_date receives the child's date in its own time, in flicks, as it
   //! plays, and -1 when it stops: what the GUI shows of where the child is.
@@ -179,6 +185,7 @@ public:
   //! The loop of this process wraps back to `date`.
   virtual void loop_impl(ossia::time_value date) { children.loop(date); }
   void mute_impl(bool b) override;
+  void bypass_impl(bool b) override;
 
   child_processes children;
   //! Where the children's propagated audio is gathered, forwarded to where
@@ -201,8 +208,32 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT node_graph_process final
   void transport_impl(ossia::time_value date) override;
   void loop_impl(ossia::time_value date) { children.loop(date); }
   void mute_impl(bool b) override;
+  void bypass_impl(bool b) override;
 
   child_processes children;
+};
+
+/**
+ * @brief The inputs or the outputs of a host, among its children.
+ *
+ * They are not silent when their host is bypassed. The outputs then have what
+ * comes in the host instead of what its other children send them: this is the
+ * route of their own node.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT ports_process final : public ossia::node_process
+{
+public:
+  using node_process::node_process;
+
+  void bypass_host(bool b);
+  //! Null for the inputs.
+  void set_through(std::optional<ossia::bypass_route> route);
+
+private:
+  void bypass_impl(bool b) override;
+  void apply_host();
+  std::optional<ossia::bypass_route> m_through;
+  bool m_host_bypassed{};
 };
 }
 

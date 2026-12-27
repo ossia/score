@@ -5,6 +5,7 @@
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/ProcessHost.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
@@ -419,10 +420,14 @@ void NodeCanvas::openContextMenu(QPointF scenePos, QPoint screenPos)
     addCableEntries(menu, *cable);
   }
 
-  // On a node: what a process or preset dropped on it does
+  // On a node: whether it runs, what a process or preset dropped on it does
   auto node = nodeAt(scenePos);
-  if(node)
+  if(node && !Process::ownedByHost(node->model()))
   {
+    menu.addSeparator();
+    Process::fillNodeStateMenu(
+        menu, node->model(), m_canvasContext, Process::NodeStateTarget::Selection);
+    menu.addSeparator();
     QPointer<Process::NodeItem> target = node;
     QObject::connect(
         menu.addAction(QObject::tr("Replace")), &QAction::triggered, self,
@@ -450,7 +455,7 @@ void NodeCanvas::openContextMenu(QPointF scenePos, QPoint screenPos)
   if(ossia::any_of(
          m_canvasContext.selectionStack.currentSelection(), [this](const auto& obj) {
     auto proc = qobject_cast<const Process::ProcessModel*>(obj.data());
-    return proc && proc != &nodesParent();
+    return proc && proc->parent() == &nodesParent() && !Process::ownedByHost(*proc);
   }))
   {
     menu.addSeparator();

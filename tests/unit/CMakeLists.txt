@@ -1048,6 +1048,15 @@ score_add_test(test_unit_scenario_launch
   SOURCES ScenarioLaunchTest.cpp
   PLUGINS score_lib_process)
 
+
+# --- a bypassed node gives its input, without a jump nor an allocation ------
+score_add_test(test_unit_node_bypass
+  SOURCES NodeBypassTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_node_bypass PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
 # --- loops and jumps through graphal intervals ------------------------------
 score_add_test(test_unit_scenario_graphal_loop
   SOURCES ScenarioGraphalLoopTest.cpp
@@ -2390,6 +2399,15 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     APP
     PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_avnd_cv_control PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
+
+  # The ports a processor says go through when it is bypassed.
+  score_add_test(test_unit_avnd_bypass
+    SOURCES AvndBypassTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_bypass PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
 

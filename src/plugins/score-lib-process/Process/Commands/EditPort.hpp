@@ -39,14 +39,13 @@ private:
 }
 
 PROPERTY_COMMAND_T(
-    Process, SetPropagate, AudioOutlet::p_propagate, "Set port propagation")
+    Process, SetPropagate, Outlet::p_propagate, "Set port propagation")
 SCORE_COMMAND_DECL_T(Process::SetPropagate)
 
 namespace Process
 {
 //! The address is re-anchored to what its name publishes on construction
-class SCORE_LIB_PROCESS_EXPORT ChangePortAddress final
-    : public score::PropertyCommand_T<Port::p_address>
+class SCORE_LIB_PROCESS_EXPORT ChangePortAddress final : public score::Command
 {
   SCORE_COMMAND_DECL(Process::CommandFactoryName(), ChangePortAddress, "Set port address")
 public:
@@ -106,3 +105,6 @@ private:
 PROPERTY_COMMAND_T(Process, RenamePort, Port::p_name, "Rename a port")
 SCORE_COMMAND_DECL_T(Process::RenamePort)
 
+PROPERTY_COMMAND_T(
+    Process, SetCableEnabled, Cable::p_enabled, "Turn a cable on or off")
+SCORE_COMMAND_DECL_T(Process::SetCableEnabled)

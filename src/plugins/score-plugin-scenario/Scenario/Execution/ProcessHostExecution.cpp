@@ -1,10 +1,13 @@
 #include "ProcessHostExecution.hpp"
 
+#include <Process/Execution/LoopUpdates.hpp>
+#include <Process/Execution/NodeStateUpdates.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
 #include <Process/ProcessHost.hpp>
 
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -17,8 +20,12 @@
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/dataflow/step_gate.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
+#include <ossia/editor/scenario/scene_clock.hpp>
+
+#include <utility>
 
 namespace ossia
 {
@@ -303,6 +310,20 @@ void child_processes::mute(bool b)
     process->mute_from_parent(b);
 }
 
+static void
+bypass_child(ossia::time_process& process, bool bypassed, bool silent)
+{
+  if(auto ports = dynamic_cast<ports_process*>(&process))
+  {
+    ports->bypass_host(bypassed && !silent);
+    ports->bypass_from_parent(silent);
+  }
+  else
+  {
+    process.bypass_from_parent(bypassed);
+  }
+}
+
 void child_processes::replace_node(
     const std::shared_ptr<ossia::graph_node>& old_node,
     std::shared_ptr<ossia::graph_node> new_node)
@@ -481,6 +502,11 @@ void hosting_node_process::mute_impl(bool b)
     bus->set_mute(b);
 }
 
+void hosting_node_process::bypass_impl(bool b)
+{
+  children.bypass(b, b);
+}
+
 node_graph_process::node_graph_process()
 {
   node = std::make_shared<ossia::nodes::forward_node>();
@@ -526,6 +552,36 @@ void node_graph_process::mute_impl(bool b)
 {
   node->set_mute(b);
   children.mute(b);
+}
+
+void node_graph_process::bypass_impl(bool b)
+{
+  children.bypass(b, parent_bypassed());
+}
+
+void ports_process::bypass_host(bool b)
+{
+  if(std::exchange(m_host_bypassed, b) != b)
+    apply_host();
+}
+
+void ports_process::set_through(std::optional<ossia::bypass_route> route)
+{
+  m_through = route;
+  if(m_host_bypassed)
+    apply_host();
+}
+
+void ports_process::apply_host()
+{
+  if(m_through && !bypassed())
+    node->set_bypass(m_host_bypassed, *m_through);
+}
+
+void ports_process::bypass_impl(bool b)
+{
+  if(!b && m_host_bypassed)
+    apply_host();
 }
 }
 

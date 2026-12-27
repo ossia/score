@@ -8,6 +8,7 @@
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LiveTake.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessHost.hpp>
@@ -227,6 +228,7 @@ void NodeItem::createWithoutDecorations()
   m_selected = process.selection.get();
 
   createContentItem();
+  createNodeState();
 
   // The item shows the inlets it wants; the outlets go on the right side
   ossia::qt::run_async(this, [this] {

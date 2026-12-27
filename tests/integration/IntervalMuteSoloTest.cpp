@@ -715,7 +715,9 @@ TEST_CASE(
         &Process::LoadPresetCommandFactory::make, patch, preset, doc->context());
     REQUIRE(load);
     CommandDispatcher<>{doc->context().commandStack}.submit(load);
-    CHECK(sdoc.busIntervals.size() == 1);
+    // The child that the preset has too is kept
+    CHECK(patch.nodes.size() == 1);
+    CHECK(sdoc.busIntervals.size() == 2);
 
     doc->commandStack().undo();
     REQUIRE(sdoc.busIntervals.size() == 2);

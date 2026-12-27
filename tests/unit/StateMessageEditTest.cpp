@@ -416,6 +416,55 @@ TEST_CASE("Messages as a tree: parents with nothing of their own share a row", "
   });
 }
 
+TEST_CASE("Only the values that change are told to the views", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    MessageTreeView tree{f.state, nullptr};
+    MessageTreeView list{f.state, nullptr, MessageTreeView::Look::List};
+    int resets = 0, updated = 0;
+    QStringList changed;
+    QObject::connect(
+        &f.state, &Scenario::StateModel::sig_statesUpdated, &tree, [&] { updated++; });
+    for(auto* view : {&tree, &list})
+    {
+      QObject::connect(
+          &view->rows(), &QAbstractItemModel::modelReset, view, [&] { resets++; });
+      QObject::connect(
+          &view->rows(), &QAbstractItemModel::dataChanged, view,
+          [&](const QModelIndex& from, const QModelIndex& to) {
+        for(int i = from.row(); i <= to.row(); i++)
+          changed += from.sibling(i, 0).data().toString();
+      });
+    }
+
+    // Edited in place, where the row has several names and where it has a tree below
+    const QPersistentModelIndex value
+        = rowOf(tree.rows(), "bus/main/volume").siblingAtColumn(1);
+    const int steps = f.steps();
+    REQUIRE(tree.model()->setData(value, QVariant::fromValue(ossia::value{50}), Qt::EditRole));
+    CHECK(f.steps() == steps + 1);
+    CHECK(value.data().toInt() == 50);
+    CHECK(changed == QStringList{"bus/main/volume", "sound:/mixer/bus/main/volume"});
+    CHECK(updated == 1);
+
+    changed.clear();
+    f.add({{"lights:/stage/front/spot.1", 30}, {"lights:/stage/front/spot.0/intensity", 1}});
+    CHECK(changed == QStringList{"spot.1", "lights:/stage/front/spot.1"});
+    CHECK(updated == 2);
+    f.undo();
+    f.undo();
+    CHECK(value.data().toInt() == 5);
+    CHECK(resets == 0);
+    CHECK(updated == 4);
+
+    // Another address
+    f.add({{"sound:/mixer/mute", true}});
+    CHECK(resets == 2);
+    CHECK(rowOf(tree.rows(), "bus/main/volume").isValid());
+  });
+}
+
 TEST_CASE("Folding, selection and place are kept when addresses come and go", "[messages]")
 {
   withMessages([](MessagesFixture& f) {
