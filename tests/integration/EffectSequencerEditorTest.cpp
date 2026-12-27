@@ -101,6 +101,7 @@
 #include <score_test/Platform.hpp>
 #include <score_test/Mouse.hpp>
 #include <score_test/Movie.hpp>
+#include <score_test/Clipboard.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Signals.hpp>
@@ -4569,5 +4570,35 @@ TEST_CASE("Effect sequencer editor: an effect pasted in another project keeps it
     e.click(Part::Name, 0);
     REQUIRE(e.presenter->paste());
     CHECK(TwoProjects::files(other) == QStringList{projects.file("a")});
+  });
+}
+
+TEST_CASE("Effect sequencer editor: a process is pasted in the graph that is shown", "[effects][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& m = make(*doc);
+    addLane(m, -1, expression_fx, {}, dc);
+    addLane(m, -1, expression_fx, {}, dc);
+    Editor e{*doc, m};
+    QMimeData mime;
+    score::test::copy(mime, Selection{&effect_in(m, m.lanes()[0])}, dc);
+
+    const auto nodes = [&](int lane) {
+      return m.graph(m.lanes()[lane])->asHost()->childProcesses().size();
+    };
+    const auto first = nodes(0), second = nodes(1), all = m.nodes.size();
+    e.click(Part::Name, 1);
+    spin(100);
+    // As after a click beside the nodes
+    dc.selectionStack.pushNewSelection({&m});
+    REQUIRE(score::test::paste(mime, dc));
+    CHECK(m.nodes.size() == all);
+    CHECK(nodes(0) == first);
+    CHECK(nodes(1) == second + 1);
+    doc->commandStack().undo();
+    CHECK(nodes(1) == second);
   });
 }

@@ -462,6 +462,18 @@ Process::ProcessHost* hostOfAll(const Selection& sel)
   return host;
 }
 
+//! For a host whose children are graphs, the one whose nodes are shown
+Process::ProcessHost*
+shownGraph(const QGraphicsView& view, const Process::ProcessHost& host)
+{
+  for(QGraphicsItem* item : view.scene()->items())
+    if(item->type() == Process::NodeItem::Type && item->isVisible())
+      if(QObject* graph = static_cast<const Process::NodeItem*>(item)->model().parent();
+         graph && graph->parent() == &host.hostProcess())
+        return Process::asHost(graph);
+  return nullptr;
+}
+
 //! An empty process that is only there to hold others. The type says it,
 //! whatever an older document saved.
 bool isEmptyPatch(const Process::ProcessHost& host, const score::DocumentContext& ctx)
@@ -524,7 +536,14 @@ bool ScenarioEditor::paste(
 
   QObject* const start = pasteStart(focusedObject, ctx);
 
-  auto pasteInHost = [&](Process::ProcessHost& host) {
+  auto pasteInHost = [&](Process::ProcessHost& to) {
+    // A lane or a pad: beside the graphs, nobody would see it nor hear it
+    const auto target = !to.mixesGraphs() ? &to
+                        : pres            ? shownGraph(pres->view().view(), to)
+                                          : nullptr;
+    if(!target)
+      return false;
+    auto& host = *target;
     auto json = readJson(mime.data("text/plain"));
     if(!json.IsObject() || !json.HasMember("Processes") || !json["Processes"].IsArray())
       return false;
@@ -534,7 +553,7 @@ bool ScenarioEditor::paste(
     if(cmd->processIds().empty())
       return false;
     const auto ids = cmd->processIds();
-    Command::Macro m{new Command::DropChildProcesses, ctx};
+    Command::Macro m{new Command::PasteProcessesMacro, ctx};
     m.submit(cmd.release());
 
     // The pasted processes are selected, as in the timeline

@@ -163,6 +163,7 @@
 #include <Nodal/Process.hpp>
 #include <score_test/PlayedBy.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Clipboard.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/DropChooser.hpp>
 #include <score_test/ExposedPaint.hpp>
@@ -6995,5 +6996,97 @@ TEST_CASE("The nodes of the ports are not under what is added", "[nodal][clips][
       stack.undo();
       CHECK((score::test::save_as_json(f.doc) == before));
     }
+  });
+}
+
+TEST_CASE("What is dropped or pasted in a clip that is shown goes in it", "[clips][nodal][gui]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 1000);
+    const auto& content = c.content();
+    const auto& interval = *qobject_cast<Scenario::IntervalModel*>(f.track.parent());
+    auto& stack = f.doc.commandStack();
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        f.track.userPorts()->makeAdd(false, Process::PortType::Audio, "a"));
+    auto& pres
+        = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            f.doc);
+    pres.setDisplayedInterval(&const_cast<Scenario::IntervalModel&>(content));
+    pres.setNodalMode(true);
+    score::test::spin(300);
+
+    const auto outputs = [&] { return Nodal::portsNode(content.processes, false); };
+    REQUIRE(outputs());
+    const auto ports = outputs()->inlets().size();
+    const auto inside = content.processes.size(), around = interval.processes.size();
+    const auto index = stack.currentIndex();
+
+    SECTION("dropped on the outputs")
+    {
+      auto& scene = *pres.view().view().scene();
+      QPointF at;
+      bool found = false;
+      for(auto item : scene.items())
+        if(auto n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == outputs())
+        {
+          at = n->mapToScene(n->contentRect().center());
+          found = true;
+        }
+      REQUIRE(found);
+      Process::ProcessData data;
+      data.key = Metadata<ConcreteKey_k, Nodal::Model>::get();
+      QMimeData mime;
+      Mime<Process::ProcessData>::Serializer{mime}.serialize(data);
+      // The one that a drag of the mouse would find
+      QGraphicsItem* on{};
+      for(auto item : scene.items(at))
+        if(item->isVisible() && item->acceptDrops())
+        {
+          on = item;
+          break;
+        }
+      REQUIRE(on);
+      for(auto type :
+          {QEvent::GraphicsSceneDragEnter, QEvent::GraphicsSceneDragMove,
+           QEvent::GraphicsSceneDrop})
+      {
+        QGraphicsSceneDragDropEvent ev{type};
+        ev.setPos(on->mapFromScene(at));
+        ev.setScenePos(at);
+        ev.setMimeData(&mime);
+        ev.setPossibleActions(Qt::CopyAction);
+        ev.setProposedAction(Qt::CopyAction);
+        ev.setDropAction(Qt::CopyAction);
+        scene.sendEvent(on, &ev);
+      }
+      score::test::spin(200);
+    }
+    SECTION("pasted with the clip selected")
+    {
+      Process::ProcessModel* proc{};
+      {
+        Scenario::Command::Macro m{
+            new Scenario::Command::DropProcessInIntervalMacro, f.ctx};
+        proc = m.createProcessInNewSlot(
+            content, Metadata<ConcreteKey_k, Nodal::Model>::get(), {});
+        m.commit();
+      }
+      REQUIRE(proc);
+      QMimeData mime;
+      score::test::copy(mime, Selection{proc}, f.ctx);
+      stack.undo();
+      REQUIRE(content.processes.size() == inside);
+      f.ctx.selectionStack.pushNewSelection({&c});
+      REQUIRE(score::test::paste(mime, f.ctx));
+    }
+
+    CHECK(stack.currentIndex() == index + 1);
+    CHECK(content.processes.size() == inside + 1);
+    CHECK(interval.processes.size() == around);
+    REQUIRE(outputs());
+    CHECK(outputs()->inlets().size() == ports);
+    stack.undo();
+    CHECK(content.processes.size() == inside);
+    pres.setDisplayedInterval(&const_cast<Scenario::IntervalModel&>(interval));
   });
 }

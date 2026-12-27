@@ -86,6 +86,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Box.hpp>
+#include <score_test/Clipboard.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Mouse.hpp>
@@ -4167,5 +4168,33 @@ TEST_CASE("Note rack editor: a pad pasted in another project keeps its sound", "
     e.click({Part::Pad, 40, there});
     REQUIRE(e.presenter->paste());
     CHECK(TwoProjects::files(other) == QStringList{projects.file("a")});
+  });
+}
+
+TEST_CASE("Note rack editor: a process is pasted in the graph that is shown", "[noterack][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 38, js_key, bell(0.5), dc);
+    Editor e{doc, m};
+    QMimeData mime;
+    score::test::copy(
+        mime, Selection{const_cast<Process::ProcessModel*>(sourceOf(m, a))}, dc);
+
+    const auto nodes = [&](int32_t pad) {
+      return m.graph(*m.pad(pad))->asHost()->childProcesses().size();
+    };
+    const auto first = nodes(a), second = nodes(b), all = m.nodes.size();
+    e.click({Part::Pad, 38, b});
+    settle();
+    // As after a click beside the nodes
+    dc.selectionStack.pushNewSelection({&m});
+    REQUIRE(score::test::paste(mime, dc));
+    CHECK(m.nodes.size() == all);
+    CHECK(nodes(a) == first);
+    CHECK(nodes(b) == second + 1);
+    doc.commandStack().undo();
+    CHECK(nodes(b) == second);
   });
 }
