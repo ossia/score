@@ -2263,6 +2263,10 @@ score_add_test(test_integration_process_move_drop_gui
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
+score_add_test(test_integration_magnetism_button
+  SOURCES MagnetismButtonTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_engine)
 score_add_test(test_integration_slot_header_zoom
   SOURCES SlotHeaderZoomTest.cpp
   GUI

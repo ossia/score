@@ -64,6 +64,7 @@ SETTINGS_PARAMETER_IMPL(TimeBar)
 SETTINGS_PARAMETER_IMPL(MeasureBars){QStringLiteral("Scenario/MeasureBars"), true};
 SETTINGS_PARAMETER_IMPL(MagneticMeasures){
     QStringLiteral("Scenario/MagneticMeasures"), true};
+SETTINGS_PARAMETER_IMPL(Magnetism){QStringLiteral("Scenario/Magnetism"), true};
 SETTINGS_PARAMETER_IMPL(UpdateRate){QStringLiteral("Scenario/UpdateRate"), 16};
 SETTINGS_PARAMETER_IMPL(ExecutionRefreshRate){
     QStringLiteral("Scenario/ExecutionRefreshRate"), 60};
@@ -77,7 +78,7 @@ static auto list()
   return std::tie(
       Skin, GraphicZoom, DefaultEditor, ScriptEditorPlacement, ProcessUIPlacement, ScriptEditorPreview,
       SlotHeight, DefaultDuration, SnapshotOnCreate, AutoSequence, TimeBar,
-      MeasureBars, MagneticMeasures, UpdateRate, ExecutionRefreshRate,
+      MeasureBars, MagneticMeasures, Magnetism, UpdateRate, ExecutionRefreshRate,
       ExecutionUpdate, SystemTitleBar);
 }
 }
@@ -231,6 +232,7 @@ SCORE_SETTINGS_PARAMETER_CPP(bool, Model, AutoSequence)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, TimeBar)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, MeasureBars)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, MagneticMeasures)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, Magnetism)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, UpdateRate)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, ExecutionRefreshRate)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ExecutionUpdate)

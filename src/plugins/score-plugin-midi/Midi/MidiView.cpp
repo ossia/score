@@ -190,6 +190,8 @@ void View::updateBackground(double h)
 
   p.setPen(Qt::NoPen);
 
+  // NoteNames paints independently, even when the rows are too small to edit.
+  m_textCache = QPixmap{};
   if(canEdit())
   {
     if(auto v = getView(*this))
@@ -247,20 +249,15 @@ void View::updateBackground(double h)
               QRectF{
                   4., rect.height() + note_height * (m_min - i - 1) - 1, width,
                   note_height},
-              texts[i % 12], QTextOption{Qt::AlignVCenter});
+              i % 12 == 0 ? QStringLiteral("C%1").arg(i / 12 - 1)
+                          : QString::fromLatin1(texts[i % 12]),
+              QTextOption{Qt::AlignVCenter});
         };
 
         text_painter.setPen(style().darkerBrush.color());
         for_white_notes(draw_text);
         for_black_notes(draw_text);
         m_textCache = std::move(text);
-      }
-      else
-      {
-        if(!m_textCache.isNull())
-        {
-          m_textCache = QPixmap{};
-        }
       }
     }
   }

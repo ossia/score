@@ -23,6 +23,13 @@ namespace ossia
 {
 class time_process;
 struct audio_outlet;
+namespace nodes
+{
+struct graphics_forward;
+}
+class scene_clock;
+struct scene_follower;
+class value;
 }
 
 namespace Process
@@ -41,6 +48,14 @@ struct AddressAccessor;
 namespace Execution
 {
 struct Transaction;
+//! The scenes of a running interval
+struct RunningScenes
+{
+  std::shared_ptr<ossia::scene_clock> clock;
+  const Process::SceneSettings* settings{};
+  const QObject* interval{};
+};
+
 struct SCORE_LIB_PROCESS_EXPORT SetupContext final
     : public QObject
     , public Nano::Observer

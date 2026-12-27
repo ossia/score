@@ -121,7 +121,7 @@ public:
           if(this->m_pressedPrevious)
             m_lastDate = std::max(m_lastDate, *this->m_pressedPrevious);
 
-          m_lastDate = stateMachine.magnetic().getPosition(&sts, m_lastDate);
+          m_lastDate = stateMachine.magnetic().follow(&sts, m_lastDate);
           m_lastDate = std::max(m_lastDate, TimeVal{});
         }
         else

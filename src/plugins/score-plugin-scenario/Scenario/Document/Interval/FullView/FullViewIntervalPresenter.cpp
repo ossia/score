@@ -25,6 +25,7 @@
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Interval/FullView/SnapLine.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
 #include <Scenario/Document/Interval/FullView/Timebar.hpp>
@@ -842,22 +843,55 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   if(m_timebars->magneticTimings.empty())
     return {scenarioT, snapToScenario};
 
-  const TimeVal& closestBar
-      = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref);
+  const TimeVal bar
+      = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref)
+        - timeDelta;
 
   if(!snapToScenario)
   {
-    return {closestBar - timeDelta, snapToScenario};
+    return {bar, snapToScenario};
   }
   else if(
-      std::abs((closestBar - timeDelta).impl - t.impl)
+      std::abs(bar.impl - t.impl)
       < std::abs(scenarioT.impl - t.impl))
   {
-    return {closestBar - timeDelta, false};
+    return {bar, false};
   }
   else
   {
     return {scenarioT, snapToScenario};
+  }
+}
+
+void FullViewIntervalPresenter::showMagnetism(
+    const QObject* o, const Process::MagneticInfo& at)
+{
+  const auto date = [&]() -> std::optional<TimeVal> {
+    if(!at.snapLine)
+      return {};
+    auto t = at.time;
+    auto itv = Scenario::closestParentInterval(o);
+    while(itv && itv != &m_model)
+    {
+      const auto scenario = qobject_cast<const Scenario::ProcessModel*>(itv->parent());
+      if(!scenario)
+        return {};
+      t = t + itv->date();
+      itv = Scenario::closestParentInterval(scenario);
+    }
+    return itv ? std::optional{t} : std::nullopt;
+  }();
+  // What asks without the mouse holding it is a menu, a drop or a pointer that passes
+  const auto held = view()->scene() && view()->scene()->mouseGrabberItem();
+  if(date && held)
+  {
+    if(!m_snapLine)
+      m_snapLine = new SnapLine{*view()};
+    m_snapLine->show(date->toPixels(m_zoomRatio));
+  }
+  else if(m_snapLine)
+  {
+    m_snapLine->hide();
   }
 }
 
