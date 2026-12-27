@@ -288,7 +288,7 @@ public:
       });
       m_buttons->addWidget(check);
 
-      auto name = new QLineEdit{process.metadata().getName()};
+      auto name = new QLineEdit{nameInHost(process)};
       name->setObjectName(QStringLiteral("ProcessName"));
       // A long name shows its beginning
       name->setCursorPosition(0);
@@ -311,17 +311,17 @@ public:
         const auto txt = name->text();
         if(txt.isEmpty())
         {
-          name->setText(process.metadata().getName());
+          name->setText(nameInHost(process));
         }
         else
         {
-          if(txt != process.metadata().getName())
+          if(txt != nameInHost(process))
             CommandDispatcher<>{doc.commandStack}.submit<RenameProcess>(process, txt);
         }
       });
-      con(process.metadata(), &score::ModelMetadata::NameChanged, this,
-          [this, name, showAddress](const QString& n) {
-        if(n != name->text())
+      con(process, &ProcessModel::prettyNameChanged, this,
+          [this, name, showAddress, &process] {
+        if(const auto n = nameInHost(process); n != name->text())
         {
           name->setText(n);
           name->setCursorPosition(0);

@@ -7,6 +7,7 @@ score_common_setup()
 set(HDRS
     Nodal/Executor.hpp
     Nodal/Metadata.hpp
+    Nodal/GraphName.hpp
     Nodal/Mix.hpp
     Nodal/Ports.hpp
     Nodal/PortsBlock.hpp
@@ -50,6 +51,7 @@ set(HDRS
 )
 set(SRCS
     Nodal/Executor.cpp
+    Nodal/GraphName.cpp
     Nodal/Mix.cpp
     Nodal/Ports.cpp
     Nodal/PortsBlock.cpp

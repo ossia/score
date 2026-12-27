@@ -12,6 +12,7 @@
 
 #include <EffectSequencer/Lane.hpp>
 #include <EffectSequencer/LaneSeam.hpp>
+#include <Nodal/GraphName.hpp>
 #include <Nodal/Propagation.hpp>
 
 #include <nano_observer.hpp>
@@ -249,6 +250,8 @@ private:
   void makeSignalPorts();
   void watch(Process::Port& port);
   void watch(Process::ProcessModel& child);
+  void lanesRenamed(const std::vector<Lane>& before);
+  void graphRenamed(const Process::ProcessModel& graph);
   void childAdded(Process::ProcessModel& child);
   void childRemoved(const Process::ProcessModel& child);
   std::vector<LaneSignals> allSignals() const;
@@ -285,6 +288,8 @@ private:
   std::vector<LaneSignals> m_signals;
   //! Of the graphs of the lanes.
   std::vector<std::unique_ptr<Nodal::PropagationWatch>> m_propagation;
+  Nodal::GraphNames m_names;
+  bool m_naming{};
   Playing m_playing;
   mutable int32_t m_shownLane{};
   Process::ShownPattern m_shown{[this](int n) { shownPatternChanged(n); }};

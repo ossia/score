@@ -18,14 +18,18 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/model/EntityMapSerialization.hpp>
 #include <score/model/EntitySerialization.hpp>
+#include <score/tools/Bind.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <QScopedValueRollback>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(EffectSequencer::Model)
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <Nodal/GraphName.hpp>
 #include <Nodal/Process.hpp>
 #include <Nodal/SavedEnum.hpp>
 
@@ -140,6 +144,12 @@ void Model::init()
       watch(*port);
   nodes.mutable_added.connect<&Model::childAdded>(this);
   nodes.removed.connect<&Model::childRemoved>(this);
+  for(auto& l : m_lanes)
+    if(const auto g = graph(l))
+    {
+      l.name = Nodal::GraphNames::loaded(*g, l.name);
+      m_names.keep(*g, l.name);
+    }
   for(Process::ProcessModel& child : nodes)
     watch(child);
   // The cables of a document come after its processes: until then, the ports are
@@ -250,7 +260,12 @@ void Model::watch(Process::ProcessModel& child)
 {
   if(child.asHost())
     m_propagation.push_back(
-        std::make_unique<Nodal::PropagationWatch>(child, [this] { updateSignals(); }));
+        std::make_unique<Nodal::PropagationWatch>(child, [this, &child] {
+          updateSignals();
+          child.prettyNameChanged();
+        }, [&child] { child.prettyNameChanged(); }));
+  con(child.metadata(), &score::ModelMetadata::NameChanged, this,
+      [this, &child] { graphRenamed(child); });
   if(auto nodal = qobject_cast<Nodal::Model*>(&child))
   {
     connect(nodal, &Nodal::Model::innerCablesChanged, this, &Model::updateSignals);
@@ -260,6 +275,45 @@ void Model::watch(Process::ProcessModel& child)
     connect(&child, &Process::ProcessModel::inletsChanged, this, &Model::updateSignals);
     connect(&child, &Process::ProcessModel::outletsChanged, this, &Model::updateSignals);
   }
+}
+
+void Model::lanesRenamed(const std::vector<Lane>& before)
+{
+  for(const auto& l : m_lanes)
+  {
+    const auto g = graph(l);
+    if(!g)
+      continue;
+    // One that comes back has its graph as it was
+    const auto old = ossia::find_if(before, [&](auto& o) { return o.id == l.id; });
+    if(old != before.end() && old->name != l.name)
+    {
+      {
+        const QScopedValueRollback naming{m_naming, true};
+        m_names.give(*g, l.name);
+      }
+      g->prettyNameChanged();
+    }
+    m_names.keep(*g, l.name);
+  }
+}
+
+void Model::graphRenamed(const Process::ProcessModel& graph)
+{
+  if(m_naming)
+    return;
+  const auto it = ossia::find_if(m_lanes, [&](auto& l) { return l.graph == graph.id(); });
+  if(it == m_lanes.end())
+    return;
+  auto name = m_names.own(graph);
+  m_names.keep(graph, name);
+  if(name == it->name)
+    return;
+  it->name = std::move(name);
+  // What listened to it asked before the lane had it
+  if(const auto g = this->graph(*it))
+    g->prettyNameChanged();
+  lanesChanged();
 }
 
 void Model::childAdded(Process::ProcessModel& child)
@@ -491,7 +545,8 @@ void Model::setLanes(std::vector<Lane> l)
     normalize(lane);
   if(l == m_lanes)
     return;
-  m_lanes = std::move(l);
+  const auto before = std::exchange(m_lanes, std::move(l));
+  lanesRenamed(before);
   updateSignals();
   lanesChanged();
 }

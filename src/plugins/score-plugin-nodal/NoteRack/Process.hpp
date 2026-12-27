@@ -7,6 +7,7 @@
 
 #include <Scenario/Document/Interval/NodeDiagram.hpp>
 
+#include <Nodal/GraphName.hpp>
 #include <Nodal/Propagation.hpp>
 #include <NoteRack/Outlets.hpp>
 #include <NoteRack/Pad.hpp>
@@ -175,6 +176,8 @@ private:
   void watch(Process::ProcessModel& child);
   void updateOutlets();
   void updateNames();
+  void padsRenamed(const std::vector<Pad>& before);
+  void graphRenamed(const Process::ProcessModel& graph);
   void updatePropagation();
   void updatePorts() override;
   const Process::Port*
@@ -188,6 +191,7 @@ private:
 
   const score::DocumentContext& m_context;
   std::vector<Pad> m_pads;
+  Nodal::GraphNames m_names;
   Lights m_lights;
   //! Of the graphs of the pads.
   std::vector<std::unique_ptr<Nodal::PropagationWatch>> m_propagation;
@@ -197,6 +201,7 @@ private:
   mutable std::optional<int> m_shownBank;
   Gate m_gate{Gate::Hold};
   bool m_isPlaying{};
+  bool m_naming{};
 };
 
 class ProcessFactory final : public Process::ProcessFactory_T<Model>

@@ -166,6 +166,14 @@ QString ProcessModel::prettyName() const noexcept
   return metadata().getName();
 }
 
+QString nameInHost(const ProcessModel& process)
+{
+  if(const auto host = asHost(static_cast<const QObject*>(process.parent())))
+    if(auto name = host->childName(process); !name.isEmpty())
+      return name;
+  return process.metadata().getName();
+}
+
 QString titleOf(const ProcessModel& process)
 {
   const auto& meta = process.metadata();

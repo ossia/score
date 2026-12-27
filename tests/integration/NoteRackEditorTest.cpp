@@ -4386,3 +4386,158 @@ TEST_CASE("Note rack editor: only the pad that is selected in the document has t
     }
   });
 }
+
+TEST_CASE("Note rack: a pad and what it plays have one name", "[noterack][undo][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    auto& stack = doc.commandStack();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 38, js_key, bell(0.5), dc);
+    const auto graph = [&](int32_t id) { return m.graph(*m.pad(id)); };
+    const auto name = [&](int32_t id) { return graph(id)->metadata().getName(); };
+    const auto source = [&](int32_t id) { return sourceOf(m, id); };
+    const auto rename = [&](const Process::ProcessModel& p, const QString& to) {
+      CommandDispatcher<>{dc.commandStack}.submit(
+          new Scenario::Command::ChangeElementName<Process::ProcessModel>{p, to});
+    };
+    const auto seen = [&](int32_t id) { return Process::nameInHost(*graph(id)); };
+    int told = 0;
+    QString heard;
+    QObject::connect(
+        graph(a), &Process::ProcessModel::prettyNameChanged, graph(a), [&] {
+      told++;
+      heard = seen(a);
+    });
+    // Nobody named it: it is seen by what plays in it, and its address stays
+    const auto first = m.padName(*m.pad(a));
+    const auto plain = name(a), other = name(b);
+    CHECK(seen(a) == first);
+    rename(*source(a), "Bell");
+    CHECK(m.padName(*m.pad(a)) == "Bell");
+    CHECK(seen(a) == "Bell");
+    CHECK(told > 0);
+    CHECK(name(a) == plain);
+    CHECK(m.pad(a)->name.isEmpty());
+
+    // From the pad
+    int steps = stack.currentIndex();
+    auto pads = m.pads();
+    pads[0].name = "Kick";
+    CommandDispatcher<>{dc.commandStack}.submit(new EditPads{m, pads});
+    CHECK(stack.currentIndex() == steps + 1);
+    CHECK(name(a) == "Kick");
+    CHECK(graph(a)->metadata().touchedName());
+    stack.undo();
+    CHECK(name(a) == plain);
+    CHECK(seen(a) == "Bell");
+    CHECK_FALSE(graph(a)->metadata().touchedName());
+    stack.redo();
+    CHECK(name(a) == "Kick");
+
+    // From the inspector
+    steps = stack.currentIndex();
+    rename(*graph(a), "Tom");
+    CHECK(stack.currentIndex() == steps + 1);
+    CHECK(m.pad(a)->name == "Tom");
+    CHECK(heard == "Tom");
+    stack.undo();
+    CHECK(m.pad(a)->name == "Kick");
+    CHECK(name(a) == "Kick");
+    CHECK(heard == "Kick");
+    rename(*graph(b), "Snare");
+    CHECK(m.pad(b)->name == "Snare");
+    stack.undo();
+    CHECK(m.pad(b)->name.isEmpty());
+    CHECK(name(b) == other);
+    CHECK(m.padName(*m.pad(b)) == first);
+    stack.redo();
+    CHECK(m.pad(b)->name == "Snare");
+
+    // Saved, and as it was when each had its own
+    const bool before = GENERATE(false, true);
+    if(before)
+    {
+      const QSignalBlocker no_a{graph(a)->metadata()}, no_b{graph(b)->metadata()};
+      graph(a)->metadata().restoreName("Nodal.7", false);
+      auto& old = const_cast<Pad&>(*m.pad(b));
+      old.name.clear();
+    }
+    else
+    {
+      // Two of one name: that of the second graph has a number, which is not seen
+      auto two = m.pads();
+      two[1].name = "Kick";
+      CommandDispatcher<>{dc.commandStack}.submit(new EditPads{m, two});
+      CHECK(seen(a) == "Kick");
+      CHECK(seen(b) == "Kick");
+      CHECK(m.pad(b)->name == "Kick");
+      CHECK(name(b) != name(a));
+      const auto copy = score::test::reload_via_json(dc.app, doc);
+      REQUIRE(copy);
+      const auto& n = *copy->findChildren<Model*>().front();
+      CHECK(n.pads()[0].name == "Kick");
+      CHECK(n.pads()[1].name == "Kick");
+      stack.undo();
+      CHECK(m.pad(b)->name == "Snare");
+      CHECK(name(b) == "Snare");
+    }
+    for(const auto copy :
+        {score::test::reload_via_bytes(dc.app, doc),
+         score::test::reload_via_json(dc.app, doc)})
+    {
+      REQUIRE(copy);
+      const auto rack = copy->findChildren<Model*>();
+      REQUIRE(rack.size() == 1);
+      const auto& n = *rack.front();
+      REQUIRE(n.pads().size() == 2);
+      CHECK(n.pads()[0].name == "Kick");
+      CHECK(Process::nameInHost(*n.graph(n.pads()[0])) == "Kick");
+      // What is addressed in a document stays where it is
+      CHECK(n.graph(n.pads()[0])->metadata().getName() == (before ? "Nodal.7" : "Kick"));
+      CHECK(n.pads()[1].name == "Snare");
+      CHECK(n.graph(n.pads()[1])->metadata().getName() == "Snare");
+    }
+  });
+}
+
+TEST_CASE("Note rack: the cables of a pad stay when it is renamed", "[noterack][undo][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto source = sourceOf(m, a);
+    REQUIRE(source);
+    const auto cables = [&] {
+      std::size_t n = 0;
+      for(const auto* p : source->outlets())
+        n += p->cables().size();
+      for(const auto* p : source->inlets())
+        n += p->cables().size();
+      return n;
+    };
+    const auto before = cables();
+    CHECK(before > 0);
+    for(const auto text : {"Kick", "Tom"})
+    {
+      CommandDispatcher<>{dc.commandStack}.submit(
+          new Scenario::Command::ChangeElementName<Process::ProcessModel>{
+              *m.graph(*m.pad(a)), text});
+      CHECK(cables() == before);
+      CHECK(m.pad(a)->name == text);
+    }
+    const auto copy = score::test::reload_via_json(dc.app, doc);
+    REQUIRE(copy);
+    const auto& n = *copy->findChildren<Model*>().front();
+    std::size_t loaded = 0;
+    for(const auto* p : sourceOf(n, a)->outlets())
+      loaded += p->cables().size();
+    for(const auto* p : sourceOf(n, a)->inlets())
+      loaded += p->cables().size();
+    CHECK(loaded == before);
+    doc.commandStack().undo();
+    doc.commandStack().undo();
+    CHECK(m.pad(a)->name.isEmpty());
+    CHECK(cables() == before);
+  });
+}

@@ -27,6 +27,7 @@
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -4652,5 +4653,59 @@ TEST_CASE("Effect sequencer editor: a click on the name of a lane selects its ef
     }
     e.click(Part::Step, 0, 2);
     CHECK(stack.currentSelection().contains(&m));
+  });
+}
+
+TEST_CASE("Effect sequencer: a lane and its effect have one name", "[effects][undo][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& m = make(*doc);
+    for(int i : {0, 1})
+      addLane(m, -1, laneGraphKey(), {}, dc);
+    const auto graph = [&](int i) { return m.graph(m.lanes()[i]); };
+    const auto name = [&](int i) { return graph(i)->metadata().getName(); };
+    const auto first = name(0);
+    QString heard;
+    QObject::connect(
+        graph(1), &Process::ProcessModel::prettyNameChanged, graph(1),
+        [&] { heard = Process::nameInHost(*graph(1)); });
+
+    int steps = stack.currentIndex();
+    auto lanes = m.lanes();
+    lanes[0].name = "Echo";
+    CommandDispatcher<>{dc.commandStack}.submit(new EditLanes{m, lanes});
+    CHECK(stack.currentIndex() == steps + 1);
+    CHECK(name(0) == "Echo");
+    stack.undo();
+    CHECK(name(0) == first);
+    stack.redo();
+
+    CommandDispatcher<>{dc.commandStack}.submit(
+        new Scenario::Command::ChangeElementName<Process::ProcessModel>{
+            *graph(1), "Drive"});
+    CHECK(heard == "Drive");
+    CHECK(stack.currentIndex() == steps + 2);
+    CHECK(m.lanes()[1].name == "Drive");
+    CHECK(m.laneName(m.lanes()[1]) == "Drive");
+    stack.undo();
+    CHECK(m.lanes()[1].name.isEmpty());
+    stack.redo();
+    for(const auto copy :
+        {score::test::reload_via_bytes(ctx, *doc), score::test::reload_via_json(ctx, *doc)})
+    {
+      REQUIRE(copy);
+      const auto all = copy->findChildren<Model*>();
+      REQUIRE(all.size() == 1);
+      const auto& n = *all.front();
+      REQUIRE(n.lanes().size() == 2);
+      CHECK(n.lanes()[0].name == "Echo");
+      CHECK(n.graph(n.lanes()[0])->metadata().getName() == "Echo");
+      CHECK(n.lanes()[1].name == "Drive");
+      CHECK(n.graph(n.lanes()[1])->metadata().getName() == "Drive");
+    }
   });
 }

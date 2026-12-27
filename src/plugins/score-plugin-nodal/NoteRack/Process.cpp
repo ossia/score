@@ -9,6 +9,7 @@
 
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 
+#include <Nodal/GraphName.hpp>
 #include <Nodal/Process.hpp>
 
 #include <score/document/DocumentContext.hpp>
@@ -23,6 +24,8 @@
 #include <Nodal/SavedEnum.hpp>
 #include <NoteRack/PadEvents.hpp>
 #include <NoteRack/PadPorts.hpp>
+
+#include <QScopedValueRollback>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(NoteRack::Model)
@@ -102,6 +105,12 @@ void Model::init()
   m_ports.attach();
   nodes.mutable_added.connect<&Model::childAdded>(this);
   nodes.removed.connect<&Model::childRemoved>(this);
+  for(auto& p : m_pads)
+    if(const auto g = graph(p))
+    {
+      p.name = Nodal::GraphNames::loaded(*g, p.name);
+      m_names.keep(*g, p.name);
+    }
   for(auto& child : nodes)
     watch(child);
   m_ports.readNames();
@@ -116,9 +125,16 @@ void Model::watch(Process::ProcessModel& child)
   connect(&child, &Process::ProcessModel::outletsChanged, this, &Model::updateOutlets);
   connect(
       &child, &Process::ProcessModel::prettyNameChanged, this, &Model::updateNames);
+  con(child.metadata(), &score::ModelMetadata::NameChanged, this,
+      [this, &child] { graphRenamed(child); });
   if(child.asHost())
     m_propagation.push_back(std::make_unique<Nodal::PropagationWatch>(
-        child, [this] { updatePropagation(); }, [this] { updateNames(); }));
+        child,
+        [this, &child] {
+          updatePropagation();
+          child.prettyNameChanged();
+        },
+        [&child] { child.prettyNameChanged(); }));
 }
 
 void Model::updatePropagation()
@@ -154,6 +170,45 @@ void Model::updateOutlets()
     return;
   m_ports.updateMain();
   m_ports.updateNames();
+}
+
+void Model::padsRenamed(const std::vector<Pad>& before)
+{
+  for(const auto& p : m_pads)
+  {
+    const auto g = graph(p);
+    if(!g)
+      continue;
+    // One that comes back has its graph as it was
+    const auto old = ossia::find_if(before, [&](auto& o) { return o.id == p.id; });
+    if(old != before.end() && old->name != p.name)
+    {
+      {
+        const QScopedValueRollback naming{m_naming, true};
+        m_names.give(*g, p.name);
+      }
+      g->prettyNameChanged();
+    }
+    m_names.keep(*g, p.name);
+  }
+}
+
+void Model::graphRenamed(const Process::ProcessModel& graph)
+{
+  if(m_naming)
+    return;
+  const auto it = ossia::find_if(m_pads, [&](auto& p) { return p.graph == graph.id(); });
+  if(it == m_pads.end())
+    return;
+  auto name = m_names.own(graph);
+  m_names.keep(graph, name);
+  if(name == it->name)
+    return;
+  it->name = std::move(name);
+  // What listened to it asked before the pad had it
+  if(const auto g = this->graph(*it))
+    g->prettyNameChanged();
+  padsChanged();
 }
 
 void Model::updateNames()
@@ -337,7 +392,8 @@ void Model::setPads(std::vector<Pad> pads)
     normalize(p);
   if(pads == m_pads)
     return;
-  m_pads = std::move(pads);
+  const auto before = std::exchange(m_pads, std::move(pads));
+  padsRenamed(before);
   if(!holdsPorts())
   {
     m_ports.sort();
