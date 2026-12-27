@@ -75,6 +75,10 @@ enum class AddressPlacement
   Messages
 };
 
+//! The height of a new box after `state`: its own, or under the states of its
+//! event when something follows it
+double heightAfter(const Scenario::ProcessModel& scenario, const Scenario::StateModel& state);
+
 /**
  * A new box that playing `scenario` gets to, as that of a dropped process:
  * after the state before `start` that is the nearest in time, from a new state

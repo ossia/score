@@ -51,9 +51,10 @@ public:
   QString name;
   //! Where it will be in the node view, if it was asked for
   std::optional<QPointF> nodePosition;
-  //! For a take placed in a new box of a scenario of `interval`: where that
-  //! box goes, its height in the scenario between 0 and 1
+  //! For a take placed in a new box of `scenario`, a process of `interval`:
+  //! where that box goes, its height in the scenario between 0 and 1
   std::optional<double> scenarioY;
+  QPointer<const QObject> scenario;
   //! It becomes a new process (not merged into one), which the node view shows
   bool newProcess{true};
   //! Merged into this process: shown over it

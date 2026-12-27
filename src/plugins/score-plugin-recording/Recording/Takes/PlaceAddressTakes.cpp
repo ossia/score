@@ -217,6 +217,17 @@ void placeInto(
 }
 }
 
+double heightAfter(const Scenario::ProcessModel& scenario, const Scenario::StateModel& state)
+{
+  double y = state.heightPercentage();
+  if(!state.nextInterval())
+    return y;
+  for(const auto& id : Scenario::parentEvent(state, scenario).states())
+    if(auto it = scenario.states.find(id); it != scenario.states.end())
+      y = std::max(y, it->heightPercentage());
+  return std::min(0.95, y + 0.1);
+}
+
 namespace
 {
 //! Whether playing the scenario gets to the event by itself or by a trigger
@@ -312,13 +323,7 @@ Scenario::IntervalModel* placeAddressTakesAfter(
   // From the state, or from a new one of its event under its states
   const Scenario::StateModel* first = &state;
   if(state.nextInterval())
-  {
-    double y = state.heightPercentage();
-    for(const auto& id : ev->states())
-      if(auto it = scenario.states.find(id); it != scenario.states.end())
-        y = std::max(y, it->heightPercentage());
-    first = &macro.createState(scenario, ev->id(), std::min(0.95, y + 0.1));
-  }
+    first = &macro.createState(scenario, ev->id(), heightAfter(scenario, state));
   auto& box = macro.createIntervalAfter(
       scenario, first->id(), {TimeVal{end}, first->heightPercentage()});
   // Dated in the scenario: what starts after the state starts that far in.

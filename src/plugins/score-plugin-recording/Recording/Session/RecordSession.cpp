@@ -805,6 +805,12 @@ void RecordSession::showLiveTakes()
     Scenario::IntervalModel* box = s->box.data();
     s->liveShift = 0;
     const auto host = hostOf(*s).process;
+    // A port recorded into a new box: at a point of a scenario, or after a state
+    const auto* after = s->port ? m_options.takesAfter.data() : m_afterState.data();
+    const Scenario::ProcessModel* newBoxIn{};
+    if(s->port && m_options.target == RecordOptions::Target::ThisBox)
+      newBoxIn = after ? qobject_cast<const Scenario::ProcessModel*>(after->parent())
+                       : m_options.takesIn.data();
     if(m_options.target == RecordOptions::Target::ThisBox && m_options.takesInto)
     {
       box = const_cast<Scenario::IntervalModel*>(m_options.takesInto.data());
@@ -819,11 +825,9 @@ void RecordSession::showLiveTakes()
       }
     }
     // In a new box of a scenario: shown there, in the box the scenario is in
-    else if(
-        m_options.target == RecordOptions::Target::ThisBox && m_options.takesIn
-        && s->port)
+    else if(newBoxIn)
     {
-      if(auto* parent = Scenario::closestParentInterval(m_options.takesIn.data()))
+      if(auto* parent = Scenario::closestParentInterval(newBoxIn))
       {
         box = const_cast<Scenario::IntervalModel*>(parent);
         s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
@@ -851,10 +855,16 @@ void RecordSession::showLiveTakes()
         live->range = std::make_pair(autom->min(), autom->max());
     }
     // Addresses into a new box: where that box goes
-    if(!s->port && m_scenario && !m_intoBox)
-      live->scenarioY = m_point.y;
-    else if(s->port && m_options.takesIn && m_options.target == RecordOptions::Target::ThisBox)
-      live->scenarioY = m_options.takesY;
+    const auto* scenario = s->port      ? newBoxIn
+                           : !m_intoBox ? m_scenario.data()
+                                        : nullptr;
+    if(scenario)
+    {
+      live->scenario = scenario;
+      live->scenarioY = after     ? heightAfter(*scenario, *after)
+                        : s->port ? m_options.takesY
+                                  : m_point.y;
+    }
     live->peakPeriod = std::max<int64_t>(
         1, int64_t(double(peakFrames) / std::max(1, s->rate) * ossia::flicks_per_second<double>));
     Process::LiveTakes::instance().add(live.get());
@@ -2247,13 +2257,7 @@ const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro&
   // From the state, or from a new one of its event under its states
   const Scenario::StateModel* first = state;
   if(state->nextInterval())
-  {
-    double y = state->heightPercentage();
-    for(const auto& id : ev->states())
-      if(auto it = scenario->states.find(id); it != scenario->states.end())
-        y = std::max(y, it->heightPercentage());
-    first = &macro.createState(*scenario, ev->id(), std::min(0.95, y + 0.1));
-  }
+    first = &macro.createState(*scenario, ev->id(), heightAfter(*scenario, *state));
   m_takesBox = &macro.createIntervalAfter(
       *scenario, first->id(), {TimeVal{end}, first->heightPercentage()});
   m_placedBox = m_takesBox->id();

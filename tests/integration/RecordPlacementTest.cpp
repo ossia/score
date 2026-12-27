@@ -379,6 +379,7 @@ TEST_CASE(
               }
               REQUIRE(spin_until(isPlaying));
               spin(700);
+              const auto preview = f.previewTop();
               switch(how)
               {
                 case Button:
@@ -401,6 +402,8 @@ TEST_CASE(
               CHECK(std::abs(box->heightPercentage() - y) < 1e-3);
               if(address && !playing && !onPlay)
                 CHECK(std::abs(box->date().msec() - 12000.) < 100.);
+              REQUIRE(preview);
+              CHECK(std::abs(*preview - f.boxTop(*box)) <= 1.);
               CHECK(f.boxTop(*f.mine) == mineTop);
               const auto after = f.objects();
               CHECK(after.size() > before.size());
@@ -479,6 +482,58 @@ TEST_CASE(
       CHECK(onState.after == &end);
       CHECK(target(3000, 0.1).after == &start);
     }
+  });
+}
+
+TEST_CASE(
+    "A take recorded after a state is shown where its box will be",
+    "[recording][placement][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    for(const bool address : {false, true})
+      for(const bool followed : {false, true})
+      {
+        CAPTURE(address, followed);
+        Fixture f{ctx};
+        auto& state = followed ? Scenario::startState(*f.mine, f.scenario)
+                               : Scenario::endState(*f.mine, f.scenario);
+        QTimer sends;
+        float value = 0.f;
+        auto dev
+            = f.ctx.plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(device);
+        REQUIRE(dev);
+        auto node = ossia::net::find_node(dev->getDevice()->get_root_node(), "/x");
+        REQUIRE(node);
+        QObject::connect(&sends, &QTimer::timeout, [&] {
+          node->get_parameter()->push_value(value += 0.01f);
+        });
+        sends.start(20);
+        score::SelectionDispatcher{f.ctx.selectionStack}.select(*f.sound);
+        const double mineTop = f.boxTop(*f.mine);
+        f.exec.request_play_from_here(TimeVal::fromMsecs(7500));
+        spin(500);
+        QMenu menu;
+        f.open(menu, f.at(followed ? 3000 : 7000, 0.1));
+        Fixture::press(menu, address ? "addresses" : "processes", "rec-start-now");
+        const QPointer session = f.rec.session();
+        REQUIRE(session);
+        QPointer<Scenario::IntervalModel> box;
+        QObject::connect(session, &Recording::RecordSession::finished, session, [&] {
+          box = session->placedBox();
+        });
+        spin(700);
+        const auto preview = f.previewTop();
+        f.rec.stopSession();
+        REQUIRE(spin_until([&] { return !f.rec.session(); }, 5000));
+        f.exec.request_stop();
+        spin(200);
+        REQUIRE(box);
+        CHECK(Scenario::startState(*box, f.scenario).eventId() == state.eventId());
+        CHECK((&Scenario::startState(*box, f.scenario) == &state) == !followed);
+        REQUIRE(preview);
+        CHECK(std::abs(*preview - f.boxTop(*box)) <= 1.);
+        CHECK(f.boxTop(*f.mine) == mineTop);
+      }
   });
 }
 
