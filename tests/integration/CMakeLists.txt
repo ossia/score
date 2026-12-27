@@ -1186,7 +1186,7 @@ if(TARGET score_plugin_fx AND TARGET score_plugin_nodal)
   score_add_test(test_integration_scene_interface
     SOURCES SceneInterfaceTest.cpp
     APP
-    PLUGINS score_plugin_fx score_plugin_engine score_plugin_scenario score_plugin_dataflow
+    PLUGINS score_plugin_automation score_plugin_curve score_plugin_fx score_plugin_engine score_plugin_scenario score_plugin_dataflow
             score_lib_process score_plugin_deviceexplorer score_plugin_protocols)
   target_link_libraries(test_integration_scene_interface PRIVATE ${QT_PREFIX}::GuiPrivate)
 endif()

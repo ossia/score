@@ -17,6 +17,9 @@
 #include <Magnetism/MagnetismAdjuster.hpp>
 #include <State/MessageListSerialization.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
+#include <Automation/AutomationModel.hpp>
+#include <Curve/CurveModel.hpp>
+#include <Curve/Segment/Power/PowerSegment.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -2861,12 +2864,29 @@ TEST_CASE("the markers of a box go to what is around it", "[integration][scenes]
     auto& box = macro.createBox(scenar, ms(1013), ms(9000), 0.1);
     auto& first = macro.createBox(scenar, ms(2000), ms(3017), 0.4);
     auto& second = macro.createIntervalAfter(scenar, first.endState(), {ms(8000), 0.4});
+    auto automation = dynamic_cast<Automation::ProcessModel*>(macro.createProcessInNewSlot(
+        second, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {}));
+    REQUIRE(automation);
     macro.commit();
     CommandDispatcher<> disp{doc->context().commandStack};
     disp.submit(new AddScene{box, QStringLiteral("Verse")});
     disp.submit(new AddSceneMarker{box, ms(4500), box.scenes()->scenes[0].id});
     disp.submit(new AddScene{second, QStringLiteral("In")});
     disp.submit(new AddSceneMarker{second, ms(3111), second.scenes()->scenes[0].id});
+    {
+      std::vector<Curve::SegmentData> segments(2);
+      for(int i = 0; i < 2; i++)
+      {
+        segments[i].id = Id<Curve::SegmentModel>{i};
+        segments[i].start = {i * 0.25, i * 0.5};
+        segments[i].end = {i ? 1. : 0.25, i ? 1. : 0.5};
+        segments[i].type = Metadata<ConcreteKey_k, Curve::PowerSegment>::get();
+        segments[i].specificSegmentData = QVariant::fromValue(Curve::PowerSegmentData{1.});
+      }
+      segments[0].following = segments[1].id;
+      segments[1].previous = segments[0].id;
+      automation->curve().fromCurveData(segments);
+    }
     auto pres = score::IDocument::get<Scenario::ScenarioDocumentPresenter>(*doc);
     auto& settings = app.settings<Scenario::Settings::Model>();
     const bool grid = settings.getMagneticMeasures();
@@ -2912,6 +2932,9 @@ TEST_CASE("the markers of a box go to what is around it", "[integration][scenes]
     CHECK(place(8040) == ms(8000));
     // The scenes of another box
     CHECK(place(3017 + 3111 + 60) == ms(3017) + ms(3111));
+    // A point of its automation
+    const auto point = ms(3017) + TimeVal(int64_t(automation->duration().impl * 0.25));
+    CHECK(std::abs((place(point.msec() - 60) - point).msec()) < 0.01);
     // Far from all
     CHECK(std::abs(pixels(place(5000) - ms(5000))) <= 1.);
     settings.setMagneticMeasures(grid);
