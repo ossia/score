@@ -464,6 +464,8 @@ void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)
 
   releasePlayhead();
   executionStopped();
+  // This can live on for some time in the commands above
+  removeAll();
   clear();
   m_processes.clear();
   m_ossia_interval.reset();
