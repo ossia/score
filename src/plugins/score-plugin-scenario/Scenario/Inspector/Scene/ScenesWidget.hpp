@@ -9,7 +9,7 @@
 
 class QListWidgetItem;
 class QMenu;
-class QTableView;
+class QAbstractItemView;
 class QCheckBox;
 class QToolButton;
 namespace score
@@ -62,7 +62,7 @@ private:
   SceneList* m_list{};
   SceneSettingsWidget* m_launch{};
   TriggerExpressionWidget* m_trigger{};
-  QTableView* m_messages{};
+  QAbstractItemView* m_messages{};
   SceneMessagesModel* m_model{};
   ElidedLabel* m_status{};
   //! The name of the scene that what is below is about

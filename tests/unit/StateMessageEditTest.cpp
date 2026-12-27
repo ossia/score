@@ -178,8 +178,10 @@ TEST_CASE("renaming a state message keeps its resets balanced")
     WarningCatcher warnings;
     REQUIRE(model.setData(idx, QStringLiteral("c"), Qt::EditRole));
 
-    CHECK(aboutTo == 1);
-    CHECK(done == 1);
+    // The node is the same one
+    CHECK(aboutTo == 0);
+    CHECK(done == 0);
+    CHECK(idx.data().toString() == "c");
     CHECK_FALSE(
         WarningCatcher::messages.filter("without calling endResetModel").size() > 0);
   });
@@ -254,7 +256,7 @@ TEST_CASE("removing a selected message takes it out of the state")
     view.selectionModel()->select(
         view.rows().mapFromSource(firstValued(model)),
         QItemSelectionModel::Select | QItemSelectionModel::Rows);
-    view.removeNodes();
+    view.removeSelected();
 
     CHECK_FALSE(firstValued(model).isValid());
   });
@@ -475,7 +477,7 @@ TEST_CASE("Only the values that change are told to the views", "[messages]")
           &view->rows(), &QAbstractItemModel::dataChanged, view,
           [&](const QModelIndex& from, const QModelIndex& to) {
         for(int i = from.row(); i <= to.row(); i++)
-          changed += from.siblingAtRow(i).data().toString();
+          changed += from.sibling(i, 0).data().toString();
       });
     }
 
@@ -573,6 +575,19 @@ TEST_CASE("Any name of a row can be edited", "[messages]")
     f.undo();
     CHECK(textOf(tree.rows()) == before);
 
+    // The rows stay the same ones: selected, and folded
+    select(tree, {"spot.1"});
+    select(list, {"lights:/stage/front/spot.1"});
+    tree.collapse(rowOf(tree.rows(), "spot.1"));
+    CHECK(edit(tree, "spot.1", "spot.9"));
+    CHECK(selectedIn(tree) == QStringList{"spot.9"});
+    CHECK(selectedIn(list) == QStringList{"lights:/stage/front/spot.9"});
+    CHECK_FALSE(tree.isExpanded(rowOf(tree.rows(), "spot.9")));
+    f.undo();
+    CHECK(selectedIn(tree) == QStringList{"spot.1"});
+    CHECK(selectedIn(list) == QStringList{"lights:/stage/front/spot.1"});
+    CHECK_FALSE(tree.isExpanded(rowOf(tree.rows(), "spot.1")));
+
     CHECK(edit(tree, "bus/main/volume", "bus/main/gain"));
     CHECK(rowOf(list.rows(), "sound:/mixer/bus/main/gain").isValid());
     f.undo();
@@ -607,7 +622,7 @@ TEST_CASE("A row is removed with what is below it, or only its value", "[message
     };
 
     select(view, {"spot.1"});
-    view.removeNodes();
+    view.removeSelected();
     CHECK(textOf(view.rows()).first() == "lights:/stage/front/spot.0/intensity = 1");
     undone();
 
@@ -621,7 +636,7 @@ TEST_CASE("A row is removed with what is below it, or only its value", "[message
 
     // Several, one under another
     select(view, {"spot.1", "intensity", "bus/main/volume"});
-    view.removeNodes();
+    view.removeSelected();
     CHECK(
         textOf(view.rows())
         == QStringList{
@@ -629,13 +644,19 @@ TEST_CASE("A row is removed with what is below it, or only its value", "[message
             "video:/a/b/c/d/e/f/g/h/i/j = 6"});
     undone();
 
+    // There a row is one message: those below it stay
     select(list, {"sound:/mixer", "video:/a/b/c/d/e/f/g/h/i/j"});
-    list.removeValues();
-    CHECK(textOf(list.rows()).size() == 4);
+    list.removeSelected();
+    CHECK(
+        textOf(list.rows())
+        == QStringList{
+            "lights:/stage/front/spot.0/intensity = 1", "lights:/stage/front/spot.1 = 3",
+            "lights:/stage/front/spot.1/intensity = 2",
+            "sound:/mixer/bus/main/volume = 5"});
     undone();
 
     view.selectionModel()->clear();
-    view.removeNodes();
+    view.removeSelected();
     view.removeValues();
     CHECK(f.steps() == steps);
   });
@@ -657,7 +678,7 @@ TEST_CASE("Rows are dragged with what is below them, and dropped", "[messages]")
     CHECK(messages.size() == 3);
 
     select(view, {"lights:/stage/front", "sound:/mixer"});
-    view.removeNodes();
+    view.removeSelected();
     CHECK(textOf(rows).size() == 1);
     CHECK(rows.canDropMimeData(mime.get(), Qt::CopyAction, -1, -1, {}));
     view.model()->dropMimeData(mime.get(), Qt::CopyAction, -1, -1, rows.index(0, 0, {}));

@@ -12,6 +12,7 @@
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <Scenario/DialogWidget/MessageTreeView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/SceneButton.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
@@ -66,26 +67,34 @@ private:
 
 namespace
 {
-class MessagesView final : public QTableView
+class MessagesView final : public MessageView
 {
 public:
-  using QTableView::QTableView;
+  using MessageView::MessageView;
+
+  void removeSelected() override
+  {
+    std::vector<int> rows;
+    for(const auto& index : selectionModel()->selectedRows())
+      rows.push_back(index.row());
+    static_cast<SceneMessagesModel*>(model())->remove(std::move(rows));
+  }
 
   void refreshSize()
   {
     const bool empty = model()->rowCount() == 0;
-    horizontalHeader()->setVisible(!empty);
+    header()->setVisible(!empty);
     const int rows = std::clamp(model()->rowCount(), 2, 8);
     setFixedHeight(
-        rows * verticalHeader()->defaultSectionSize() + 2 * frameWidth()
-        + (empty ? 0 : horizontalHeader()->sizeHint().height()));
+        rows * (fontMetrics().height() + MessageItemDelegate::padding) + 2 * frameWidth()
+        + (empty ? 0 : header()->sizeHint().height()));
     viewport()->update();
   }
 
 private:
   void paintEvent(QPaintEvent* event) override
   {
-    QTableView::paintEvent(event);
+    MessageView::paintEvent(event);
     if(model()->rowCount() > 0)
       return;
     QPainter p{viewport()};
@@ -210,17 +219,8 @@ ScenesWidget::ScenesWidget(
   auto messages = new MessagesView{m_details};
   m_messages = messages;
   m_messages->setObjectName(QStringLiteral("SceneMessages"));
-  m_messages->setModel(m_model);
-  m_messages->setItemDelegate(new MessageItemDelegate{1, m_messages});
-  m_messages->verticalHeader()->hide();
-  m_messages->horizontalHeader()->setMinimumSectionSize(40);
-  m_messages->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-  m_messages->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
-  m_messages->horizontalHeader()->resizeSection(1, 64);
-  m_messages->setTextElideMode(Qt::ElideLeft);
-  m_messages->setWordWrap(false);
+  messages->setMessages(*m_model);
   m_messages->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  m_messages->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_messages->setDragDropMode(QAbstractItemView::DropOnly);
   m_messages->setDropIndicatorShown(false);
   score::setHelp(
@@ -301,12 +301,7 @@ ScenesWidget::ScenesWidget(
   connect(m_update, &QToolButton::clicked, this, [this] {
     updateValues(m_list->currentRow());
   });
-  connect(m_forget, &QToolButton::clicked, this, [this] {
-    std::vector<int> rows;
-    for(const auto& i : m_messages->selectionModel()->selectedRows())
-      rows.push_back(i.row());
-    m_model->remove(std::move(rows));
-  });
+  connect(m_forget, &QToolButton::clicked, messages, &MessageView::removeSelected);
   const auto messagesChanged = [this, messages] {
     messages->refreshSize();
     m_update->setEnabled(m_model->rowCount() > 0);

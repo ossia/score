@@ -58,6 +58,15 @@ public:
         m_chosen = true;
     });
     connect(view.model(), &QAbstractItemModel::modelReset, this, [this] { fit(); });
+    connect(
+        view.model(), &QAbstractItemModel::dataChanged, this,
+        [this](const QModelIndex& from) {
+      if(from.column() != 0)
+        return;
+      fit();
+      // Whether they are found, for all that is below a name
+      m_view.viewport()->update();
+    });
     header.viewport()->installEventFilter(this);
     fit();
   }
@@ -108,11 +117,8 @@ MessageRows& makeRows(const StateModel& model, MessageTreeView::Look look, QObje
 }
 }
 
-MessageTreeView::MessageTreeView(const StateModel& model, QWidget* parent, Look look)
+MessageView::MessageView(QWidget* parent)
     : QTreeView{parent}
-    , m_model{model}
-    , m_rows{makeRows(model, look, this)}
-    , m_dispatcher{score::IDocument::documentContext(model).commandStack}
 {
   setAllColumnsShowFocus(true);
   setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -121,59 +127,95 @@ MessageTreeView::MessageTreeView(const StateModel& model, QWidget* parent, Look 
       QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed
       | QAbstractItemView::AnyKeyPressed);
   setExpandsOnDoubleClick(false);
+  setUniformRowHeights(true);
+  setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+  setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  setIndentation(0);
+  setRootIsDecorated(false);
+  setItemDelegate(
+      new MessageItemDelegate{int(MessageItemModel::Column::Value), this});
 
+  m_remove = new QAction(tr("Remove"), this);
+  // Del is what every other tree in the application answers to; Backspace is
+  // kept because that is what this one has always used.
+  m_remove->setShortcuts({QKeySequence{Qt::Key_Backspace}, QKeySequence{Qt::Key_Delete}});
+  m_remove->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+  connect(m_remove, &QAction::triggered, this, [this] { removeSelected(); });
+  addAction(m_remove);
+  showTitles();
+}
+
+MessageView::~MessageView() = default;
+
+void MessageView::setMessages(QAbstractItemModel& model)
+{
+  setModel(&model);
+  setupMessageColumns(*this, *header());
+}
+
+void MessageView::fillMenu(QMenu& menu)
+{
+  menu.addAction(m_remove);
+}
+
+void MessageView::contextMenuEvent(QContextMenuEvent* event)
+{
+  if(!selectionModel() || !selectionModel()->hasSelection())
+    return;
+  QMenu menu{this};
+  fillMenu(menu);
+  menu.exec(event->globalPos());
+}
+
+void MessageView::changeEvent(QEvent* event)
+{
+  QTreeView::changeEvent(event);
+  if(event->type() == QEvent::PaletteChange)
+    showTitles();
+}
+
+//! As strong as the ends of the addresses under them
+void MessageView::showTitles()
+{
+  auto pal = header()->palette();
+  const QColor ink = palette().color(QPalette::ButtonText);
+  if(pal.color(QPalette::WindowText) == ink)
+    return;
+  pal.setColor(QPalette::WindowText, ink);
+  header()->setPalette(pal);
+}
+
+MessageTreeView::MessageTreeView(const StateModel& model, QWidget* parent, Look look)
+    : MessageView{parent}
+    , m_model{model}
+    , m_rows{makeRows(model, look, this)}
+    , m_look{look}
+    , m_dispatcher{score::IDocument::documentContext(model).commandStack}
+{
   setDragEnabled(true);
   setAcceptDrops(true);
   setDragDropMode(QAbstractItemView::DragDrop);
   setDropIndicatorShown(true);
   setDefaultDropAction(Qt::CopyAction);
   setDragDropOverwriteMode(false);
-  setUniformRowHeights(true);
-  setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-  setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   setRootIsDecorated(look == Look::Tree);
   score::onSkinChange(this, [this, look] {
-    setIndentation(look == Look::Tree ? score::scaledPixels(step) : 0);
+    if(look == Look::Tree)
+      setIndentation(score::scaledPixels(step));
+    // Something can be dropped on a list that has nothing yet
+    setMinimumHeight(score::scaledPixels(180));
   });
 
-  setModel(&m_rows);
-  setItemDelegate(
-      new MessageItemDelegate{int(MessageItemModel::Column::Value), this});
+  setMessages(m_rows);
 
-  m_removeNodesAction = new QAction(tr("Remove Nodes"), this);
-  // Del is what every other tree in the application answers to; Backspace is
-  // kept because that is what this one has always used.
-  m_removeNodesAction->setShortcuts(
-      {QKeySequence{Qt::Key_Backspace}, QKeySequence{Qt::Key_Delete}});
-  m_removeNodesAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-  connect(m_removeNodesAction, &QAction::triggered, this, &MessageTreeView::removeNodes);
-  addAction(m_removeNodesAction);
   m_removeValuesAction = new QAction(tr("Remove the value only"), this);
   connect(
       m_removeValuesAction, &QAction::triggered, this, &MessageTreeView::removeValues);
 
   expandAll();
-  const auto folded = [this](const QModelIndex& index, bool b) {
-    if(m_restoring)
-      return;
-    const auto address = Process::address(*MessageRows::nodeOf(index)).toString();
-    if(b)
-      m_folded.insert(address);
-    else
-      m_folded.erase(address);
-  };
-  connect(this, &QTreeView::collapsed, this, [folded](const QModelIndex& index) {
-    folded(index, true);
-  });
-  connect(this, &QTreeView::expanded, this, [folded](const QModelIndex& index) {
-    folded(index, false);
-  });
   con(m_rows, &QAbstractItemModel::modelAboutToBeReset, this,
       &MessageTreeView::saveState);
   con(m_rows, &QAbstractItemModel::modelReset, this, &MessageTreeView::restoreState);
-
-  setupMessageColumns(*this, *header());
-  showTitles();
 
   setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
   setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
@@ -191,8 +233,10 @@ std::vector<const Process::MessageNode*> MessageTreeView::selected() const
   return nodes;
 }
 
-void MessageTreeView::removeNodes()
+void MessageTreeView::removeSelected()
 {
+  if(m_look == Look::List)
+    return removeValues();
   if(const auto nodes = selected(); !nodes.empty())
     m_dispatcher.submit(
         new Command::RemoveMessageNodes{m_model, filterUniqueParents(nodes)});
@@ -207,20 +251,14 @@ void MessageTreeView::removeValues()
         m_model, nodes, Command::RemoveMessageNodes::KeepBelow});
 }
 
-void MessageTreeView::contextMenuEvent(QContextMenuEvent* event)
+void MessageTreeView::fillMenu(QMenu& menu)
 {
-  const auto nodes = selected();
-  m_removeNodesAction->setEnabled(!nodes.empty());
-
-  QMenu contextMenu{this};
-  contextMenu.addAction(m_removeNodesAction);
+  MessageView::fillMenu(menu);
   // Where it is not the same as the other one
-  if(ossia::any_of(nodes, [](const auto* node) {
+  if(m_look == Look::Tree && ossia::any_of(selected(), [](const auto* node) {
        return node->hasValue() && node->hasChildren();
      }))
-    contextMenu.addAction(m_removeValuesAction);
-  contextMenu.exec(event->globalPos());
-  m_removeNodesAction->setEnabled(true);
+    menu.addAction(m_removeValuesAction);
 }
 
 void MessageTreeView::drawBranches(
@@ -257,24 +295,6 @@ void MessageTreeView::drawBranches(
   style()->drawPrimitive(QStyle::PE_IndicatorBranch, &opt, painter, this);
 }
 
-void MessageTreeView::changeEvent(QEvent* event)
-{
-  QTreeView::changeEvent(event);
-  if(event->type() == QEvent::PaletteChange)
-    showTitles();
-}
-
-//! As strong as the ends of the addresses under them
-void MessageTreeView::showTitles()
-{
-  auto pal = header()->palette();
-  const QColor ink = palette().color(QPalette::ButtonText);
-  if(pal.color(QPalette::WindowText) == ink)
-    return;
-  pal.setColor(QPalette::WindowText, ink);
-  header()->setPalette(pal);
-}
-
 void MessageTreeView::saveState()
 {
   m_selected.clear();
@@ -284,11 +304,25 @@ void MessageTreeView::saveState()
   if(const auto index = currentIndex(); index.isValid())
     m_current = Process::address(*MessageRows::nodeOf(index));
   m_scroll = verticalScrollBar()->value();
+
+  m_folded.clear();
+  const auto find = [&](auto& self, const QModelIndex& parent) -> void {
+    for(int i = 0, n = m_rows.rowCount(parent); i < n; i++)
+    {
+      const auto index = m_rows.index(i, 0, parent);
+      if(m_rows.rowCount(index) == 0)
+        continue;
+      if(!isExpanded(index))
+        m_folded.insert(Process::address(*MessageRows::nodeOf(index)).toString());
+      self(self, index);
+    }
+  };
+  if(m_look == Look::Tree)
+    find(find, {});
 }
 
 void MessageTreeView::restoreState()
 {
-  const QScopedValueRollback restoring{m_restoring, true};
   expandAll();
 
   auto& root = m_model.messages().rootNode();

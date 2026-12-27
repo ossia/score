@@ -1521,6 +1521,8 @@ TEST_CASE("The list of messages follows the state", "[integration][inspector]")
       list->grab();
       return list->model()->rowCount();
     };
+    // There is room to drop something on it
+    CHECK(list->viewport()->height() > 100);
     const auto text = [&](int row) {
       return list->model()->index(row, 0).data().toString();
     };

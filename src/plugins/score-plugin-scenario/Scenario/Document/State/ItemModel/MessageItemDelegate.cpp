@@ -93,6 +93,6 @@ QSize MessageItemDelegate::sizeHint(
   const QString text = displayText(index.data(), option.locale);
   return {
       QFontMetrics{strong(option.font)}.horizontalAdvance(text) + 2 * margin + 2,
-      option.fontMetrics.height() + 6};
+      option.fontMetrics.height() + padding};
 }
 }

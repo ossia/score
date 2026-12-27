@@ -51,8 +51,17 @@ protected:
   [[nodiscard]] virtual int names(const Node& node) const = 0;
   //! The nodes are other ones
   virtual void renew() { }
+  struct Changed
+  {
+    const Node& first;
+    int from{};
+    const Node& last;
+    int to{};
+    int column{};
+    int lastColumn{};
+  };
   //! Of children of one node, both included
-  virtual void valuesChanged(const Node& first, int from, const Node& last, int to) = 0;
+  virtual void nodesChanged(const Changed& changed) = 0;
 };
 
 /**
@@ -75,7 +84,7 @@ public:
 private:
   QString text(const Node& node) const override;
   int names(const Node& node) const override;
-  void valuesChanged(const Node& first, int from, const Node& last, int to) override;
+  void nodesChanged(const Changed& changed) override;
 };
 
 //! The messages by themselves, with their whole addresses
@@ -93,7 +102,7 @@ private:
   QString text(const Node& node) const override;
   int names(const Node& node) const override;
   void renew() override;
-  void valuesChanged(const Node& first, int from, const Node& last, int to) override;
+  void nodesChanged(const Changed& changed) override;
 
   std::vector<const Node*> m_messages;
 };

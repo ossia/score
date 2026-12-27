@@ -15,6 +15,9 @@ public:
   using ValueItemDelegate::ValueItemDelegate;
   ~MessageItemDelegate() override;
 
+  //! Of a row, around the height of its text
+  static constexpr int padding = 6;
+
   void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index)
       const override;
   QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index)

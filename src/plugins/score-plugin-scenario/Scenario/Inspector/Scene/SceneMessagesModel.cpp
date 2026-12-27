@@ -10,6 +10,7 @@
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
+#include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/ItemModel/ValueItemDelegate.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -21,6 +22,8 @@
 #include <ossia-qt/metatypes.hpp>
 
 #include <QMimeData>
+
+#include <algorithm>
 
 namespace Scenario
 {
@@ -34,7 +37,13 @@ SceneMessagesModel::SceneMessagesModel(
 
 void SceneMessagesModel::setScene(std::optional<Id<Process::Scene>> scene)
 {
-  m_scene = scene;
+  if(m_scene != scene)
+  {
+    beginResetModel();
+    m_scene = scene;
+    m_messages.clear();
+    endResetModel();
+  }
   refresh();
 }
 
@@ -45,6 +54,18 @@ void SceneMessagesModel::refresh()
   auto messages = scene ? scene->messages : State::MessageList{};
   if(messages == m_messages)
     return;
+  // Only values: the rows stay, with what is selected
+  if(std::ranges::equal(
+         messages, m_messages, {}, &State::Message::address, &State::Message::address))
+  {
+    for(int row = 0; row < std::ssize(messages); row++)
+      if(auto& value = m_messages[row].value; messages[row].value != value)
+      {
+        value = std::move(messages[row].value);
+        dataChanged(index(row, 1), index(row, 1));
+      }
+    return;
+  }
   beginResetModel();
   m_messages = std::move(messages);
   endResetModel();
@@ -78,26 +99,28 @@ QVariant SceneMessagesModel::data(const QModelIndex& index, int role) const
   if(!ossia::valid_index(index.row(), m_messages))
     return {};
   const auto& m = m_messages[index.row()];
-  switch(role)
+  if(role == OssiaValueRole)
+    return index.column() == 1 ? QVariant::fromValue(m.value) : QVariant{};
+  if(index.column() == 1)
+    return valueData(m.value, role);
+  if(role == Qt::DisplayRole || role == Qt::EditRole)
+    return m.address.toString();
+
+  if(launchedInterval(m.address.address, m_ctx) == &m_interval)
   {
-    case Qt::DisplayRole:
-    case Qt::EditRole:
-      return index.column() == 0 ? m.address.toString()
-                                 : State::convert::toPrettyString(m.value);
-    case OssiaValueRole:
-      return index.column() == 1 ? QVariant::fromValue(m.value) : QVariant{};
-    case Qt::ForegroundRole:
-      if(launchedInterval(m.address.address, m_ctx) == &m_interval)
-        return score::Skin::instance().Warn2.main.brush;
-      return {};
-    case Qt::ToolTipRole:
-      if(launchedInterval(m.address.address, m_ctx) == &m_interval)
-        return tr("Not sent: a scene does not launch the scenes of its own interval");
-      return index.column() == 0 ? m.address.toString()
-                                 : State::convert::toPrettyString(m.value);
-    default:
-      return {};
+    if(role == Qt::ForegroundRole)
+      return score::Skin::instance().Warn2.main.brush;
+    if(role == Qt::ToolTipRole)
+      return tr("Not sent: a scene does not launch the scenes of its own interval");
   }
+  const auto status = addressData(m.address.address, role, m_ctx);
+  if(role == Qt::ToolTipRole)
+  {
+    const auto text = status.toString();
+    return text.isEmpty() ? m.address.toString()
+                          : m.address.toString() + QLatin1Char('\n') + text;
+  }
+  return status;
 }
 
 QVariant SceneMessagesModel::headerData(int section, Qt::Orientation o, int role) const

@@ -55,7 +55,13 @@ MessageRows::MessageRows(MessageItemModel& messages, QObject* parent)
   con(messages, &QAbstractItemModel::dataChanged, this,
       [this](const QModelIndex& from, const QModelIndex& to) {
     if(from.isValid() && to.isValid())
-      valuesChanged(*nodeOf(from), from.row(), *nodeOf(to), to.row());
+      nodesChanged(
+          {.first = *nodeOf(from),
+           .from = from.row(),
+           .last = *nodeOf(to),
+           .to = to.row(),
+           .column = from.column(),
+           .lastColumn = to.column()});
   });
 }
 
@@ -209,15 +215,15 @@ int MessageTreeRows::names(const Node& node) const
   return res;
 }
 
-void MessageTreeRows::valuesChanged(const Node& first, int from, const Node& last, int to)
+void MessageTreeRows::nodesChanged(const Changed& c)
 {
-  const int end = columnCount({}) - 1;
   // Those in the row of their only child are not under a row of their own
-  if(isInChild(*first.parent()))
-    dataChanged(indexOf(first, 0), indexOf(first, end));
+  if(&c.first == &c.last)
+    dataChanged(indexOf(c.first, c.column), indexOf(c.first, c.lastColumn));
   else
     dataChanged(
-        createIndex(from, 0, &shownWith(first)), createIndex(to, end, &shownWith(last)));
+        createIndex(c.from, c.column, &shownWith(c.first)),
+        createIndex(c.to, c.lastColumn, &shownWith(c.last)));
 }
 
 MessageListRows::MessageListRows(MessageItemModel& messages, QObject* parent)
@@ -272,17 +278,20 @@ int MessageListRows::names(const Node&) const
   return 1;
 }
 
-void MessageListRows::valuesChanged(const Node& first, int, const Node& last, int)
+void MessageListRows::nodesChanged(const Changed& c)
 {
-  const int end = columnCount({}) - 1;
-  if(&first == &last)
+  if(m_messages.empty())
+    return;
+  // A name is in the addresses of all that is below
+  if(&c.first == &c.last && c.column != int(MessageItemModel::Column::Name))
   {
-    if(const auto idx = indexOf(first, 0); idx.isValid())
-      dataChanged(idx, idx.siblingAtColumn(end));
+    if(const auto index = indexOf(c.first, c.column); index.isValid())
+      dataChanged(index, index.siblingAtColumn(c.lastColumn));
   }
-  else if(!m_messages.empty())
+  else
   {
-    dataChanged(index(0, 0, {}), index(int(m_messages.size()) - 1, end, {}));
+    dataChanged(
+        index(0, c.column, {}), index(int(m_messages.size()) - 1, c.lastColumn, {}));
   }
 }
 }

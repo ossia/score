@@ -3655,7 +3655,7 @@ TEST_CASE("the state of a scene is edited as a table", "[integration][scenes][gu
     REQUIRE(m.setData(m.index(0, 1), QVariant::fromValue(ossia::value{2.f}), Qt::EditRole));
     REQUIRE(itv.scenes()->scenes[0].messages[0].value == ossia::value{2.f});
     // It is refused by the execution, and marked here
-    REQUIRE(m.data(m.index(0, 0), Qt::ToolTipRole) == "dev:/foo");
+    REQUIRE(m.data(m.index(0, 0), Qt::ToolTipRole).toString().startsWith("dev:/foo\n"));
     REQUIRE(m.data(m.index(1, 0), Qt::ToolTipRole).toString().startsWith("Not sent"));
     m.refresh();
     m.remove({1});
@@ -4013,7 +4013,7 @@ TEST_CASE("the trigger of a scene in the inspector", "[integration][scenes][gui]
     drop(*list->viewport(), message, row(1));
     CHECK(itv.scenes()->scenes[1].messages.size() == 1);
     CHECK(trigger(1) == parsed("{ %dev:/pad% > 5 }"));
-    auto table = w.findChild<QTableView*>("SceneMessages");
+    auto table = w.findChild<QAbstractItemView*>("SceneMessages");
     drop(*table->viewport(), *osc.drag({{"on"}}), {10, 10});
     CHECK(itv.scenes()->scenes[1].messages.size() == 2);
     CHECK(trigger(1) == parsed("{ %dev:/pad% > 5 }"));
@@ -4104,6 +4104,85 @@ TEST_CASE("the trigger of a scene in the inspector", "[integration][scenes][gui]
     CHECK_FALSE(itv.scenes()->scenes[0].triggerActive);
     CHECK(itv.scenes()->scenes[1].triggerActive);
     CHECK(trigger(1) == parsed("{ %dev:/pad% > 5 }"));
+  });
+}
+
+TEST_CASE("the messages of a scene are edited as those of a state", "[integration][scenes][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    score::test::OscExplorer osc{doc->context()};
+    auto& itv = base_interval(*doc);
+    auto& stack = doc->commandStack();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto* add = new AddScene{itv, QStringLiteral("Verse")};
+    const Id<Process::Scene> id{add->scene()};
+    disp.submit(add);
+    const auto message = [](const char* address, ossia::value v) {
+      return State::Message{State::parseAddressAccessor(QString{address}).value(), v};
+    };
+    disp.submit(new Scenario::Command::SetSceneMessages{
+        itv, id,
+        {message("dev:/pad", 0.f), message("dev:/gone", 1.f), message("dev:/on", true)}});
+
+    Scenario::ScenesWidget w{itv, doc->context(), nullptr};
+    w.resize(300, 700);
+    w.show();
+    w.findChild<QListWidget*>()->setCurrentRow(0);
+    process_events();
+    auto* view = w.findChild<QAbstractItemView*>("SceneMessages");
+    REQUIRE(view);
+    auto& model = *view->model();
+    REQUIRE(model.rowCount() == 3);
+
+    // Written as there, with those that are not found in another color
+    CHECK(model.index(0, 1).data().toString() == "0");
+    CHECK_FALSE(model.index(0, 0).data(Qt::ForegroundRole).isValid());
+    CHECK(model.index(1, 0).data(Qt::ForegroundRole).isValid());
+    CHECK(model.index(1, 0).data(Qt::ToolTipRole).toString().startsWith("dev:/gone\n"));
+
+    // A value: the row stays selected
+    view->setCurrentIndex(model.index(1, 0));
+    const int steps = stack.currentIndex();
+    REQUIRE(model.setData(
+        model.index(1, 1), QVariant::fromValue(ossia::value{2.f}), Qt::EditRole));
+    CHECK(stack.currentIndex() == steps + 1);
+    CHECK(model.index(1, 1).data().toString() == "2");
+    CHECK(view->selectionModel()->isRowSelected(1, {}));
+
+    // Another scene with the same addresses has nothing selected
+    auto* other = new AddScene{itv, QStringLiteral("Chorus")};
+    const Id<Process::Scene> chorus{other->scene()};
+    disp.submit(other);
+    disp.submit(new Scenario::Command::SetSceneMessages{
+        itv, chorus,
+        {message("dev:/pad", 3.f), message("dev:/gone", 4.f), message("dev:/on", true)}});
+    process_events();
+    auto* scenes = w.findChild<QListWidget*>();
+    scenes->setCurrentRow(1);
+    process_events();
+    CHECK(model.index(0, 1).data().toString() == "3");
+    CHECK_FALSE(view->selectionModel()->hasSelection());
+    stack.undo();
+    stack.undo();
+    process_events();
+    scenes->setCurrentRow(0);
+    process_events();
+    REQUIRE(stack.currentIndex() == steps + 1);
+    REQUIRE(model.rowCount() == 3);
+    view->setCurrentIndex(model.index(1, 0));
+
+    // Del
+    view->window()->activateWindow();
+    view->setFocus();
+    REQUIRE(score::test::wait_until([&] { return view->hasFocus(); }));
+    score::test::keyClick(*view, Qt::Key_Delete);
+    process_events();
+    CHECK(stack.currentIndex() == steps + 2);
+    CHECK(model.rowCount() == 2);
+    stack.undo();
+    process_events();
+    CHECK(model.rowCount() == 3);
   });
 }
 

@@ -52,19 +52,32 @@ MessageItemModel::MessageItemModel(const StateModel& sm, QObject* parent)
   this->setObjectName("Scenario::MessageItemModel");
 }
 
-// The same addresses, with a value or not: the rows of the views stay
-static bool sameRows(
+static bool sameName(
     const MessageItemModel::node_type& lhs, const MessageItemModel::node_type& rhs)
 {
-  return lhs.childCount() == rhs.childCount() && lhs.hasValue() == rhs.hasValue()
-         && lhs.name.name == rhs.name.name && lhs.name.qualifiers == rhs.name.qualifiers
-         && std::equal(lhs.begin(), lhs.end(), rhs.begin(), sameRows);
+  return lhs.name.name == rhs.name.name && lhs.name.qualifiers == rhs.name.qualifiers;
+}
+
+// The same nodes, with a value or not, but for one that can be renamed: the rows of
+// the views stay
+static bool sameRows(
+    const MessageItemModel::node_type& lhs, const MessageItemModel::node_type& rhs,
+    int& renamed)
+{
+  if(lhs.childCount() != rhs.childCount() || lhs.hasValue() != rhs.hasValue())
+    return false;
+  if(!sameName(lhs, rhs) && ++renamed > 1)
+    return false;
+  return std::equal(
+      lhs.begin(), lhs.end(), rhs.begin(),
+      [&](const auto& l, const auto& r) { return sameRows(l, r, renamed); });
 }
 
 template <typename Tree>
 void MessageItemModel::setTree(Tree&& tree)
 {
-  if(sameRows(m_rootNode, tree))
+  int renamed = 0;
+  if(sameRows(m_rootNode, tree, renamed))
   {
     replaceValues(m_rootNode, tree);
     valuesReplaced();
@@ -82,7 +95,7 @@ void MessageItemModel::replaceValues(node_type& current, const node_type& tree)
   const auto tell = [&] {
     if(first.first)
       dataChanged(
-          createIndex(first.second, 0, first.first),
+          createIndex(first.second, int(Column::Value), first.first),
           createIndex(last.second, int(Column::Count) - 1, last.first));
     first.first = nullptr;
   };
@@ -90,6 +103,12 @@ void MessageItemModel::replaceValues(node_type& current, const node_type& tree)
   int row = 0;
   for(auto& child : current)
   {
+    if(!sameName(child, *from))
+    {
+      child.name = from->name;
+      const auto index = createIndex(row, int(Column::Name), &child);
+      dataChanged(index, index);
+    }
     const bool changed = child.value() != from->value();
     child.values = from->values;
     child.anchor = from->anchor;
@@ -136,37 +155,37 @@ int MessageItemModel::columnCount(const QModelIndex& parent) const
   return (int)Column::Count;
 }
 
+QVariant
+addressData(const State::Address& address, int role, const score::DocumentContext& ctx)
+{
+  if(role != Qt::ForegroundRole && role != Qt::ToolTipRole)
+    return {};
+  const auto status = LocalTree::addressStatus(address, ctx);
+  if(status == LocalTree::AddressStatus::Found)
+    return {};
+  if(role == Qt::ForegroundRole)
+    return QBrush{score::Skin::instance().Warn2.color()};
+  return LocalTree::describe(status);
+}
+
 static QVariant nameColumnData(
     const MessageItemModel::node_type& node, int role, const score::DocumentContext& ctx)
 {
   if(role == Qt::DisplayRole || role == Qt::EditRole)
-  {
     return node.displayName();
-  }
-  else if(role == Qt::ForegroundRole || role == Qt::ToolTipRole)
-  {
-    if(node.hasValue())
-    {
-      auto status = LocalTree::addressStatus(Process::address(node).address, ctx);
-      if(status != LocalTree::AddressStatus::Found)
-      {
-        if(role == Qt::ForegroundRole)
-          return QBrush{score::Skin::instance().Warn2.color()};
-        return LocalTree::describe(status);
-      }
-    }
-  }
-
+  if(node.hasValue())
+    return addressData(Process::address(node).address, role, ctx);
   return {};
 }
 
 QVariant valueColumnData(const MessageItemModel::node_type& node, int role)
 {
-  const auto& opt_val = node.value();
-  if(!opt_val)
-    return {};
+  const auto& value = node.value();
+  return value ? valueData(*value, role) : QVariant{};
+}
 
-  const auto& val = *opt_val;
+QVariant valueData(const ossia::value& val, int role)
+{
   if(role == Qt::DisplayRole || role == Qt::EditRole)
   {
     if(ossia::is_array(val))
