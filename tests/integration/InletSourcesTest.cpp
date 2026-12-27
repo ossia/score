@@ -11,6 +11,9 @@
 #include <Process/Scene/SceneFollow.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
+#if defined(SCORE_TEST_HAS_JS)
+#include <JS/Qml/EditContext.hpp>
+#endif
 #include <LocalTree/ScriptableProcessComponent.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -28,6 +31,9 @@
 #include <core/presenter/DocumentManager.hpp>
 
 #include <QComboBox>
+#if defined(SCORE_TEST_HAS_JS)
+#include <QJSEngine>
+#endif
 #include <QThread>
 #include <QWidget>
 
@@ -562,3 +568,57 @@ TEST_CASE("A score saved before the choice plays as it did", "[integration][inle
     }
   });
 }
+
+#if defined(SCORE_TEST_HAS_JS)
+TEST_CASE("Scripts turn the sources of an inlet off and on", "[integration][inlet_sources]")
+{
+  run([](Piece& p) {
+    auto& c = p.cable(*p.a);
+    QJSEngine engine;
+    engine.globalObject().setProperty("Editor", engine.newQObject(new JS::EditJsContext));
+    const auto expose = [&](const char* name, QObject* o) {
+      QJSEngine::setObjectOwnership(o, QJSEngine::CppOwnership);
+      engine.globalObject().setProperty(name, engine.newQObject(o));
+    };
+    expose("cable", &c);
+    expose("inlet", &p.in());
+    const auto js = [&](const char* code) {
+      const auto r = engine.evaluate(QString::fromUtf8(code));
+      INFO(r.toString().toStdString());
+      CHECK(!r.isError());
+      return r.toBool();
+    };
+    const auto index = [&] { return p.doc->commandStack().currentIndex(); };
+
+    CHECK(js("Editor.cableEnabled(cable)"));
+    CHECK(!js("Editor.addressEnabled(inlet)"));
+    CHECK(!js("Editor.scenesEnabled(inlet)"));
+    // Nothing to turn off
+    int n = index();
+    js("Editor.setAddressEnabled(inlet, false)");
+    js("Editor.setScenesEnabled(inlet, false)");
+    CHECK(engine.evaluate("Editor.setAddressEnabled(inlet, true)").isError());
+    CHECK(engine.evaluate("Editor.setScenesEnabled(inlet, true)").isError());
+    js("Editor.setCableEnabled(cable, true)");
+    CHECK(index() == n);
+
+    p.address();
+    p.scenes({{"Verse", 0.25f}});
+    CHECK(js("Editor.addressEnabled(inlet)"));
+    CHECK(js("Editor.scenesEnabled(inlet)"));
+    n = index();
+    js("Editor.setCableEnabled(cable, false)");
+    js("Editor.setAddressEnabled(inlet, false)");
+    js("Editor.setScenesEnabled(inlet, false)");
+    CHECK(index() == n + 3);
+    CHECK(!c.enabled());
+    CHECK(p.in().addressUse() == AddressUse::Off);
+    CHECK(!p.in().sceneFollow());
+    CHECK(!js("Editor.cableEnabled(cable)"));
+    CHECK(!js("Editor.addressEnabled(inlet)"));
+    CHECK(!js("Editor.scenesEnabled(inlet)"));
+    p.undo();
+    CHECK(js("Editor.scenesEnabled(inlet)"));
+  });
+}
+#endif

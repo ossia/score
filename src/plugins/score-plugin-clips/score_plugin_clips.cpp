@@ -13,6 +13,7 @@
 #include <Clips/Inspector/LauncherInspector.hpp>
 #include <Clips/Launcher/LauncherLayer.hpp>
 #include <Clips/Launcher/TimelineDrop.hpp>
+#include <Clips/LocalTree/ScriptableClips.hpp>
 #include <Clips/Recording/TrackTakes.hpp>
 #include <Clips/Settings/ClipsSettings.hpp>
 #include <Clips/Track/TrackColor.hpp>
@@ -45,6 +46,7 @@ std::vector<score::InterfaceBase*> score_plugin_clips::factories(
       FW<Scenario::IntervalFileDrop, Clips::DropFilesInTracks>,
       FW<Scenario::DropHandler, Clips::DropClipsInScenario>,
       FW<score::SettingsDelegateFactory, Clips::Settings::Factory>,
+      FW<LocalTree::ScriptableProcessFactory, Clips::ScriptableClipsFactory>,
       FW<Scenario::TakeHost, Clips::TrackTakes>,
       FW<Scenario::ProcessAddedHandler, Clips::ForwardAdded, Clips::ColorAdded>,
       FW<Scenario::IntervalResizer, Clips::ClipResizer>,

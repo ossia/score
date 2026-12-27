@@ -9,6 +9,12 @@
 
 #include <Execution/DocumentPlugin.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
+#include <Messages/MessagesCommands.hpp>
+#include <Messages/MessagesEdit.hpp>
+#if defined(SCORE_JS_HAS_CLIPS)
+#include <Clips/Launcher/LauncherClip.hpp>
+#include <Clips/Track/TrackClip.hpp>
+#endif
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Event/SplitEvent.hpp>
 #include <Scenario/Commands/TimeSync/SplitTimeSync.hpp>
@@ -18,8 +24,7 @@
 #include <Scenario/Commands/Metadata/ChangeElementComments.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
-#include <Scenario/Commands/TimeSync/AddTrigger.hpp>
-#include <Scenario/Commands/TimeSync/RemoveTrigger.hpp>
+#include <Scenario/Commands/TimeSync/TriggerCommandFactory/TriggerCommandFactoryList.hpp>
 #include <Scenario/Commands/TimeSync/SetAutoTrigger.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventMeta.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementTags.hpp>
@@ -44,6 +49,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -201,6 +207,27 @@ boxDuration(const EditJsContext& self, const char* function, const QString& dur)
   return TimeVal{ossia::flicks_per_second<int64_t> * 2};
 }
 
+Process::ProcessModelFactory*
+findProcess(const score::DocumentContext& ctx, const QString& name)
+{
+  auto& factories = ctx.app.interfaces<Process::ProcessFactoryList>();
+  if(name.trimmed().length() == 36)
+  {
+    try
+    {
+      if(auto f = factories.get(UuidKey<Process::ProcessModel>::fromString(name.trimmed())))
+        return f;
+    }
+    catch(...)
+    {
+    }
+  }
+  auto it = ossia::find_if(factories, [&](const Process::ProcessModelFactory& f) {
+    return f.prettyName().compare(name, Qt::CaseInsensitive) == 0;
+  });
+  return it != factories.end() ? &*it : nullptr;
+}
+
 QObject* EditJsContext::createProcess(QObject* interval, QString name, QString data)
 {
   interval = unwrap(interval);
@@ -214,50 +241,7 @@ QObject* EditJsContext::createProcess(QObject* interval, QString name, QString d
   if(data.startsWith('<'))
     data = locateFilePath(data);
 
-  std::optional<score::uuids::uuid> maybe_uid;
-  {
-    if(name.trimmed().length() == 36)
-    {
-      try
-      {
-        auto uid_str = name.toLatin1();
-        maybe_uid = score::uuids::string_generator::compute(
-            uid_str.data(), uid_str.data() + uid_str.length());
-      }
-      catch(...)
-      {
-      }
-    }
-    else
-    {
-    }
-  }
-
-  auto& factories = doc->app.interfaces<Process::ProcessFactoryList>();
-  Process::ProcessModelFactory* f{};
-  if(maybe_uid)
-  {
-    const auto k = UuidKey<Process::ProcessModel>{*maybe_uid};
-    for(auto& fact : factories)
-    {
-      if(fact.concreteKey() == k)
-      {
-        f = &fact;
-        break;
-      }
-    }
-  }
-  else
-  {
-    for(auto& fact : factories)
-    {
-      if(fact.prettyName().compare(name, Qt::CaseInsensitive) == 0)
-      {
-        f = &fact;
-        break;
-      }
-    }
-  }
+  const auto f = findProcess(*doc, name);
   if(!f)
   {
     fail(QStringLiteral("Editor.createProcess: there is no process named \"%1\"; "
@@ -276,6 +260,13 @@ QObject* EditJsContext::createProcess(QObject* interval, QString name, QString d
   {
     auto [m, _] = macro(*doc);
     created = m->createProcess(*st, f->concreteKey(), data);
+  }
+  else if(holdsLanesOrPads(interval))
+  {
+    auto [m, _] = macro(*doc);
+    created = createInLaneOrPad(*m, *interval, *f, data, *doc);
+    if(!created)
+      _.rollback();
   }
   else if(auto host = Process::asHost(interval))
   {
@@ -447,14 +438,23 @@ void EditJsContext::setComment(QObject* sel, QString comment)
   auto doc = ctx();
   if(!doc)
     return;
+
+#if defined(SCORE_JS_HAS_CLIPS)
+  // A clip has the comment of what it plays
+  if(auto placed = qobject_cast<Clips::TrackClip*>(sel))
+    sel = &placed->content();
+  else if(auto launched = qobject_cast<Clips::LauncherClip*>(sel))
+    sel = &launched->content();
+#endif
+
   if(!qobject_cast<Scenario::IntervalModel*>(sel) && !qobject_cast<Scenario::EventModel*>(sel)
      && !qobject_cast<Scenario::StateModel*>(sel)
      && !qobject_cast<Scenario::TimeSyncModel*>(sel)
      && !qobject_cast<Process::ProcessModel*>(sel))
   {
     fail(QStringLiteral(
-             "Editor.setComment: expected an interval, event, state, sync or "
-             "process, got %1")
+             "Editor.setComment: expected an interval, event, state, sync, "
+             "process or clip, got %1")
              .arg(describeObject(sel)));
     return;
   }
@@ -547,16 +547,29 @@ void EditJsContext::setName(QObject* sel, QString new_name)
   using namespace Scenario;
   using namespace Scenario::Command;
   auto doc = ctx();
-  if(!doc)
+  if(!doc || renamePort(sel, new_name))
     return;
+
+#if defined(SCORE_JS_HAS_CLIPS)
+  // A clip has the name of what it plays
+  auto placed = qobject_cast<Clips::TrackClip*>(sel);
+  auto launched = qobject_cast<Clips::LauncherClip*>(sel);
+  if(placed)
+    sel = &placed->content();
+  else if(launched)
+    sel = &launched->content();
+  if((placed || launched) && new_name.isEmpty())
+    new_name = QStringLiteral("%1.0").arg(Metadata<PrettyName_k, Clips::TrackClip>::get());
+#endif
+
   if(!qobject_cast<Scenario::IntervalModel*>(sel) && !qobject_cast<Scenario::EventModel*>(sel)
      && !qobject_cast<Scenario::StateModel*>(sel)
      && !qobject_cast<Scenario::TimeSyncModel*>(sel)
      && !qobject_cast<Process::ProcessModel*>(sel))
   {
     fail(QStringLiteral(
-             "Editor.setName: expected an interval, event, state, sync or process, "
-             "got %1")
+             "Editor.setName: expected an interval, event, state, sync, process, "
+             "clip or port added by the user, got %1")
              .arg(describeObject(sel)));
     return;
   }
@@ -860,7 +873,7 @@ QObject* EditJsContext::startState(QObject* obj)
     return ret(&scenar->states.at(*ev.states().begin()));
   }
 
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -886,7 +899,7 @@ QObject* EditJsContext::startEvent(QObject* obj)
     return ret(&scenar->startEvent());
   }
 
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -911,7 +924,7 @@ QObject* EditJsContext::startSync(QObject* obj)
       return ret(nullptr);
     return ret(&scenar->startTimeSync());
   }
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -930,7 +943,7 @@ QObject* EditJsContext::endState(QObject* obj)
   auto itv = expect<Scenario::IntervalModel>(obj, "endState", "an interval");
   if(!itv)
     return ret(nullptr);
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -949,7 +962,7 @@ QObject* EditJsContext::endEvent(QObject* obj)
   auto itv = expect<Scenario::IntervalModel>(obj, "endEvent", "an interval");
   if(!itv)
     return ret(nullptr);
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -968,7 +981,7 @@ QObject* EditJsContext::endSync(QObject* obj)
   auto itv = expect<Scenario::IntervalModel>(obj, "endSync", "an interval");
   if(!itv)
     return ret(nullptr);
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -1004,7 +1017,14 @@ void EditJsContext::remove(QObject* obj)
     }
     else if(auto host = Process::asHost(proc->parent()))
     {
+      if(host->ownsChild(*proc))
+      {
+        fail(QStringLiteral("Editor.remove: remove the ports of the process instead"));
+        return;
+      }
       auto [m, _] = macro(*doc);
+      while(auto link = Scenario::closeChain(*proc, *doc))
+        submit(*m, link);
       submit(*m, new Scenario::Command::RemoveChildProcess{host->hostProcess(), *proc});
     }
     else
@@ -1024,6 +1044,9 @@ void EditJsContext::remove(QObject* obj)
     auto [m, _] = macro(*doc);
     m->removeCable(root, *cable);
   }
+  else if(removeClip(obj) || removePort(obj))
+  {
+  }
   else if(auto scenar = qobject_cast<Scenario::ProcessModel*>(obj->parent());
           scenar && qobject_cast<IdentifiedObjectAbstract*>(obj))
   {
@@ -1034,6 +1057,92 @@ void EditJsContext::remove(QObject* obj)
   {
     fail(QStringLiteral("Editor.remove: cannot remove %1").arg(describeObject(obj)));
   }
+}
+
+static QVariant messageToJs(const ossia::value& v)
+{
+  if(v.get_type() == ossia::val_type::IMPULSE)
+    return QVariant::fromValue(nullptr);
+  return v.apply(ossia::qt::ossia_to_qvariant{});
+}
+
+//! The value of a message from a script: messages() gives null for an impulse
+static ossia::value messageValue(const QVariantMap& msg)
+{
+  const auto it = msg.find("value");
+  if(it == msg.end())
+    return {};
+  if(!it->isValid() || it->isNull())
+    return ossia::impulse{};
+  return ossia::qt::qt_to_ossia{}(*it);
+}
+
+//! The messages of a list from a script; those that are not are left out
+static Messages::DatedMessages datedMessages(const QVariantList& msgs, bool withValues)
+{
+  Messages::DatedMessages r;
+  r.reserve(msgs.size());
+  for(const QVariant& msg : msgs)
+  {
+    const QVariantMap obj = msg.toMap();
+    bool ok{};
+    const double date = obj["date"].toDouble(&ok);
+    if(!ok || !ossia::safe_isfinite(date) || date < 0. || date > 1e12)
+      continue;
+    auto addr = State::parseAddressAccessor(obj["address"].toString());
+    if(!addr)
+      continue;
+    auto val = messageValue(obj);
+    if(withValues && !val.valid())
+      continue;
+    std::optional<Messages::Kind> kind;
+    if(const auto it = obj.find("event"); it != obj.end())
+      kind = it->toBool() ? Messages::Kind::Event : Messages::Kind::State;
+    r.push_back(
+        {TimeVal{int64_t(std::llround(date * ossia::flicks_per_millisecond<double>))},
+         State::Message{std::move(*addr), std::move(val)}, kind});
+  }
+  return r;
+}
+
+QVariantList messagesToJs(const State::MessageList& messages)
+{
+  QVariantList ret;
+  ret.reserve(messages.size());
+  for(const auto& msg : messages)
+  {
+    ret.push_back(
+        QVariantMap{
+            {"address", msg.address.toString()},
+            {"value", messageToJs(msg.value)}});
+  }
+  return ret;
+}
+
+State::MessageList messagesFromJs(const QVariantList& messages)
+{
+  State::MessageList res;
+  res.reserve(messages.size());
+  for(const QVariant& msg : messages)
+  {
+    const QVariantMap& obj = msg.toMap();
+    if(auto addr = State::parseAddressAccessor(obj["address"].toString()))
+      if(auto val = messageValue(obj); val.valid())
+        res.push_back(State::Message{std::move(*addr), std::move(val)});
+  }
+  return res;
+}
+
+int firstNotMessage(const QVariantList& messages)
+{
+  for(qsizetype i = 0; i < messages.size(); i++)
+  {
+    const QVariantMap obj = messages[i].toMap();
+    if(!obj["value"].isValid() || !messageValue(obj).valid()
+       || !State::parseAddressAccessor(obj["address"].toString()))
+      return int(i);
+  }
+  return -1;
 }
 
 QVariantList EditJsContext::messages(QObject* obj)
@@ -1047,19 +1156,25 @@ QVariantList EditJsContext::messages(QObject* obj)
   if(!doc)
     return ret;
 
-  auto s = expect<Scenario::StateModel>(obj, "messages", "a state");
+  if(auto p = qobject_cast<Messages::ProcessModel*>(obj))
+  {
+    ret.reserve(p->messages().size());
+    for(const auto& m : p->messages())
+      if(const auto* lane = p->lane(m.lane))
+        ret.push_back(
+            QVariantMap{
+                {"address", lane->address.toString()},
+                {"value", messageToJs(m.value)},
+                {"date", m.date.msec()},
+                {"event", lane->kind == Messages::Kind::Event}});
+    return ret;
+  }
+
+  auto s = expect<Scenario::StateModel>(obj, "messages", "a state or a Messages process");
   if(!s)
     return ret;
 
-  auto msgs = Process::flatten(s->messages().rootNode());
-  for(const auto& msg : msgs)
-  {
-    ret.push_back(
-        QVariantMap{
-            {"address", msg.address.toString()},
-            {"value", msg.value.apply(ossia::qt::ossia_to_qvariant{})}});
-  }
-  return ret;
+  return messagesToJs(Process::flatten(s->messages().rootNode()));
 }
 
 void EditJsContext::setMessages(QObject* obj, QVariantList msgs)
@@ -1072,21 +1187,64 @@ void EditJsContext::setMessages(QObject* obj, QVariantList msgs)
   if(!doc)
     return;
 
-  auto s = expect<Scenario::StateModel>(obj, "setMessages", "a state");
+  if(auto p = qobject_cast<Messages::ProcessModel*>(obj))
+  {
+    if(auto c = Messages::replaceMessages(*p, datedMessages(msgs, true)); !c.empty())
+    {
+      auto [m, _] = macro(*doc);
+      submit(*m, new Messages::EditMessages{*p, std::move(c)});
+    }
+    return;
+  }
+
+  auto s
+      = expect<Scenario::StateModel>(obj, "setMessages", "a state or a Messages process");
   if(!s)
     return;
 
-  State::MessageList state_msgs;
-  for(const QVariant& msg : msgs)
-  {
-    const QVariantMap& obj = msg.toMap();
-    if(auto addr = State::parseAddressAccessor(obj["address"].toString()))
-      if(auto val = ossia::qt::qt_to_ossia{}(obj["value"]); val.valid())
-        state_msgs.push_back(State::Message{std::move(*addr), std::move(val)});
-  }
-
   auto [m, _] = macro(*doc);
-  submit(*m, new Scenario::Command::ReplaceState{*s, state_msgs});
+  submit(*m, new Scenario::Command::ReplaceState{*s, messagesFromJs(msgs)});
+}
+
+void EditJsContext::addMessages(QObject* obj, QVariantList msgs)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto p = require<Messages::ProcessModel>(
+      unwrap(obj), "addMessages", "a Messages process");
+  if(!p)
+    return;
+  if(auto c = Messages::addMessages(*p, datedMessages(msgs, true)); !c.empty())
+  {
+    auto [m, _] = macro(*doc);
+    submit(*m, new Messages::EditMessages{*p, std::move(c)});
+  }
+}
+
+void EditJsContext::removeMessages(QObject* obj, QVariantList msgs)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto p = require<Messages::ProcessModel>(
+      unwrap(obj), "removeMessages", "a Messages process");
+  if(!p)
+    return;
+
+  std::vector<int64_t> removed;
+  for(const auto& m : datedMessages(msgs, false))
+    if(const auto* lane = p->lane(m.message.address))
+      for(auto i = p->firstAt(m.date);
+          i < std::ssize(p->messages()) && p->messages()[i].date == m.date; i++)
+        if(p->messages()[i].lane == lane->id)
+          removed.push_back(i);
+  std::ranges::sort(removed);
+  removed.erase(std::ranges::unique(removed).begin(), removed.end());
+  if(removed.empty())
+    return;
+  auto [m, _] = macro(*doc);
+  submit(*m, new Messages::EditMessages{*p, Messages::removeMessages(*p, removed)});
 }
 
 void EditJsContext::replaceAddress(QObjectList objects, QString before, QString after)
@@ -1134,42 +1292,16 @@ static const Scenario::TimeSyncModel* resolveTimeSync(QObject* obj)
 {
   if(auto t = qobject_cast<Scenario::TimeSyncModel*>(obj))
     return t;
+  auto scenar = obj ? dynamic_cast<Scenario::ScenarioInterface*>(obj->parent()) : nullptr;
+  if(!scenar)
+    return nullptr;
   if(auto ev = qobject_cast<Scenario::EventModel*>(obj))
-  {
-    if(auto scenar = qobject_cast<Scenario::ProcessModel*>(ev->parent()))
-      return &Scenario::parentTimeSync(*ev, *scenar);
-  }
-  else if(auto st = qobject_cast<Scenario::StateModel*>(obj))
-  {
-    if(auto scenar = qobject_cast<Scenario::ProcessModel*>(st->parent()))
-      return &Scenario::parentTimeSync(*st, *scenar);
-  }
-  else if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
-  {
-    if(auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent()))
-      return &Scenario::endTimeSync(*itv, *scenar);
-    if(auto base = qobject_cast<Scenario::BaseScenario*>(itv->parent()))
-      return &base->endTimeSync();
-  }
+    return &Scenario::parentTimeSync(*ev, *scenar);
+  if(auto st = qobject_cast<Scenario::StateModel*>(obj))
+    return &Scenario::parentTimeSync(*st, *scenar);
+  if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+    return &Scenario::endTimeSync(*itv, *scenar);
   return nullptr;
-}
-
-// Triggers are added and removed with the command matching the time sync's
-// container, as the scenario's own trigger actions do
-template <typename F>
-static bool withTriggerCommand(const Scenario::TimeSyncModel& ts, F&& f)
-{
-  if(auto scenar = qobject_cast<Scenario::ProcessModel*>(ts.parent()))
-  {
-    f(*scenar);
-    return true;
-  }
-  if(auto base = qobject_cast<Scenario::BaseScenario*>(ts.parent()))
-  {
-    f(*base);
-    return true;
-  }
-  return false;
 }
 
 // A condition belongs to an event; a state means the event it sits on.
@@ -1178,7 +1310,7 @@ static const Scenario::EventModel* resolveEvent(QObject* obj)
   if(auto e = qobject_cast<Scenario::EventModel*>(obj))
     return e;
   if(auto st = qobject_cast<Scenario::StateModel*>(obj))
-    if(auto scenar = qobject_cast<Scenario::ProcessModel*>(st->parent()))
+    if(auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(st->parent()))
       return &Scenario::parentEvent(*st, *scenar);
   return nullptr;
 }
@@ -1200,10 +1332,13 @@ void EditJsContext::enableTrigger(QObject* obj)
   if(ts->active())
     return;
 
-  auto [m, _] = macro(*doc);
-  withTriggerCommand(*ts, [&]<typename Scenar>(Scenar&) {
-    submit(*m, new Scenario::Command::AddTrigger<Scenar>{*ts});
-  });
+  using namespace Scenario::Command;
+  if(auto cmd = doc->app.interfaces<TriggerCommandFactoryList>().make(
+         &TriggerCommandFactory::make_addTriggerCommand, *ts))
+  {
+    auto [m, _] = macro(*doc);
+    submit(*m, cmd);
+  }
 }
 
 void EditJsContext::setScriptable(QObject* obj, bool scriptable)
@@ -1333,10 +1468,13 @@ void EditJsContext::disableTrigger(QObject* obj)
   if(!ts->active())
     return;
 
-  auto [m, _] = macro(*doc);
-  withTriggerCommand(*ts, [&]<typename Scenar>(Scenar&) {
-    submit(*m, new Scenario::Command::RemoveTrigger<Scenar>{*ts});
-  });
+  using namespace Scenario::Command;
+  if(auto cmd = doc->app.interfaces<TriggerCommandFactoryList>().make(
+         &TriggerCommandFactory::make_removeTriggerCommand, *ts))
+  {
+    auto [m, _] = macro(*doc);
+    submit(*m, cmd);
+  }
 }
 
 void EditJsContext::enableCondition(QObject* obj)

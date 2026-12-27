@@ -126,6 +126,12 @@ void EditJsContext::fail(const QString& message) const
     qWarning().noquote() << message;
 }
 
+void EditJsContext::unavailable(const char* function, const char* what) const
+{
+  raise(QStringLiteral("Editor.%1: this score has no %2")
+            .arg(QLatin1String(function), QLatin1String(what)));
+}
+
 bool EditJsContext::checkOptions(
     const QJSValue& options, const char* function,
     std::initializer_list<const char*> keys) const

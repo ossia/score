@@ -51,6 +51,8 @@
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
+#include <LocalTree/LocalTreeDocumentPlugin.hpp>
+#include <LocalTree/ScriptableScenarioComponent.hpp>
 #include <Media/Merger/Model.hpp>
 #include <Media/Sound/SoundComponent.hpp>
 #include <Media/Sound/SoundModel.hpp>
@@ -2847,6 +2849,67 @@ TEST_CASE("The triggers of a clip are saved, and cut with it", "[clips][trigger]
     f.doc->commandStack().undo();
     f.doc->commandStack().undo();
     CHECK(f.json() == rigid);
+  });
+}
+
+TEST_CASE("The trigger of a clip has an address", "[clips][execution][trigger]")
+{
+  inApp([](Fixture& f) {
+    auto& t = f.track();
+    auto& sync = f.sound(t, 1000, 3000).clip().startTimeSync();
+    using fac = Scenario::Command::TriggerCommandFactory;
+    CommandDispatcher<> disp{f.ctx.commandStack};
+    disp.submit(f.ctx.app.interfaces<Scenario::Command::TriggerCommandFactoryList>().make(
+        &fac::make_addTriggerCommand, sync));
+    disp.submit<Scenario::Command::SetTimeSyncScriptable>(sync, true);
+    sync.setMusicalSync(0.);
+    auto node = ossia::net::find_node(
+        f.ctx.plugin<LocalTree::DocumentPlugin>().device().get_root_node(),
+        "/triggers/" + sync.metadata().getName().toStdString());
+    REQUIRE(node);
+    score::test::OfflinePlayback p{*f.doc};
+    const auto sounds = [](const std::vector<float>& v) {
+      return ossia::any_of(v, [](float s) { return s != 0.f; });
+    };
+    CHECK(!sounds(p.play(12)));
+    node->get_parameter()->push_value(ossia::impulse{});
+    CHECK(sounds(p.play(4)));
+  });
+}
+
+TEST_CASE("The condition of a clip has an address", "[clips][execution][condition]")
+{
+  inApp([](Fixture& f) {
+    auto& t = f.track();
+    auto& c = f.sound(t, 1000, 3000);
+    auto& event = c.clip().startEvent();
+    CommandDispatcher<> disp{f.ctx.commandStack};
+    const auto name = event.metadata().getName();
+    const auto node = [&] {
+      auto& device = f.ctx.plugin<LocalTree::DocumentPlugin>().device();
+      return ossia::net::find_node(
+          device.get_root_node(), "/conditions/" + name.toStdString());
+    };
+    CHECK(!node());
+    disp.submit<Scenario::Command::SetEventScriptable>(event, true);
+    REQUIRE(node());
+
+    const auto expression = State::parseExpression(
+        QStringLiteral("{ %%1% == true }")
+            .arg(LocalTree::scriptableAddress(event).toString()));
+    REQUIRE(expression);
+    disp.submit<Scenario::Command::SetCondition>(event, State::Expression{*expression});
+    const auto heard = [&](bool go) {
+      score::test::OfflinePlayback p{*f.doc};
+      node()->get_parameter()->push_value(go);
+      return ossia::any_of(p.play(10), [](float s) { return s != 0.f; });
+    };
+    CHECK(!heard(false));
+    CHECK(heard(true));
+
+    f.doc->commandStack().undo();
+    f.doc->commandStack().undo();
+    CHECK(!node());
   });
 }
 

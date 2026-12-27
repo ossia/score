@@ -21,6 +21,11 @@
 
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
+#if defined(SCORE_TEST_HAS_JS)
+#include <JS/Qml/EditContext.hpp>
+
+#include <QJSEngine>
+#endif
 #include <Nodal/Process.hpp>
 
 #include <score/tools/GainScale.hpp>
@@ -40,6 +45,9 @@
 
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
 #include <EffectSequencer/LaneSeam.hpp>
+#if defined(SCORE_TEST_HAS_JS)
+#include <NoteRack/Process.hpp>
+#endif
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -392,6 +400,14 @@ TEST_CASE("Effect sequencer: an effect goes into the signal of its lane", "[effe
         cables(*doc, nodal) == sorted({{in, b}, {b, a}, {a, out}, {inner, out}}));
     remove_processes(*doc, {inner});
     CHECK(cables(*doc, nodal).size() == 3);
+#if defined(SCORE_TEST_HAS_JS)
+    // By a script as well
+    JS::EditJsContext js;
+    js.remove(const_cast<Process::ProcessModel*>(effects_of(nodal).front()));
+    CHECK(cables(*doc, nodal).size() == 2);
+    stack.undo();
+    CHECK(cables(*doc, nodal).size() == 3);
+#endif
     while(stack.canUndo())
       stack.undo();
     while(stack.canRedo())
@@ -399,6 +415,161 @@ TEST_CASE("Effect sequencer: an effect goes into the signal of its lane", "[effe
   });
 }
 
+#if defined(SCORE_TEST_HAS_JS)
+TEST_CASE("Effect sequencer: scripts edit the lanes", "[effects][js][app]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    auto& m = make(*doc);
+    QJSEngine engine;
+    engine.globalObject().setProperty("Editor", engine.newQObject(new JS::EditJsContext));
+    QJSEngine::setObjectOwnership(&m, QJSEngine::CppOwnership);
+    engine.globalObject().setProperty("seq", engine.newQObject(&m));
+    const auto run = [&](const char* code) {
+      const auto r = engine.evaluate(QString::fromUtf8(code));
+      INFO(code << ": " << r.toString().toStdString());
+      CHECK_FALSE(r.isError());
+      return r;
+    };
+    const auto json = [&](const char* code) {
+      return run((std::string{"JSON.stringify("} + code + ")").c_str())
+          .toString()
+          .toStdString();
+    };
+    const auto names = [&] { return json("Editor.lanes(seq).map(l => l.name)"); };
+    const auto before = stack.currentIndex();
+
+    CHECK(run("Editor.addLane(seq, {process: '13e1f4b0-1c2c-40e6-93ad-dfc91aac5335'})").toInt() == 0);
+    CHECK(stack.currentIndex() == before + 1);
+    const auto name = m.laneName(m.lanes()[0]);
+    CHECK(effect_in(m, m.lanes()[0]).inlets().front()->cables().size() == 1);
+    CHECK(json("Editor.lanes(seq)[0].hears") == "[\"Audio\"]");
+    CHECK(json("Editor.lanes(seq)[0].bypassed") == "false");
+    CHECK(json("Editor.lanes(seq)[0].gives") == "[\"Audio\"]");
+    CHECK(run("Editor.addLane(seq)").toInt() == 1);
+    CHECK(run("Editor.addLane(seq, {}, 0)").toInt() == 0);
+    REQUIRE(m.lanes().size() == 3);
+
+    run("Editor.setLane(seq, 0, {name: 'first'})");
+    run("Editor.setLane(seq, 2, {name: 'last'})");
+    CHECK(m.lanes()[0].name == "first");
+    run("Editor.moveLane(seq, 'last', 0)");
+    CHECK(
+        names() == "[\"last\",\"first\",\"" + name.toStdString() + "\"]");
+
+    // As it is given; what cannot go on with anything starts.
+    run("Editor.setLaneSteps(seq, 'first', [2, 2, 0, true])");
+    CHECK(json("Editor.laneSteps(seq, 'first').slice(0, 5)") == "[1,2,0,1,0]");
+    CHECK(m.pattern().length == 16);
+    CHECK(json("Editor.laneSteps(seq, 'last').length") == "16");
+    run("Editor.setLaneSteps(seq, 'last', Array(20).fill(1), 0)");
+    CHECK(m.pattern().length == 20);
+    stack.undo();
+    CHECK(m.pattern().length == 16);
+
+    // A lane with a length of its own
+    auto patterns = m.patterns();
+    patterns[0].lane(m.lanes()[0].id).length = 4;
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new EditPatterns{m, std::move(patterns)});
+    CHECK(json("Editor.laneSteps(seq, 'last').length") == "4");
+    run("Editor.setLaneSteps(seq, 'last', [0, 1, 0, 0, 1, 2])");
+    CHECK(json("Editor.laneSteps(seq, 'last')") == "[0,1,0,0,1,2]");
+    CHECK(m.pattern().length == 16);
+    run("Editor.setLaneSteps(seq, 'last', [1])");
+    CHECK(json("Editor.laneSteps(seq, 'last')") == "[1,0,0,0,0,0]");
+
+    engine.globalObject().setProperty("graph", run("Editor.laneContent(seq, 'first')"));
+    CHECK(engine.globalObject().property("graph").toQObject() == m.graph(m.lanes()[1]));
+
+    // All of it in the step of the macro
+    const auto at = stack.currentIndex();
+    run("Editor.startMacro(); Editor.addLane(seq); Editor.removeLane(seq, 'first');"
+        "Editor.endMacro();");
+    CHECK(stack.currentIndex() == at + 1);
+    CHECK(m.lanes().size() == 3);
+    stack.undo();
+    CHECK(m.lanes()[1].name == "first");
+    CHECK(json("Editor.laneSteps(seq, 'first').slice(0, 5)") == "[1,2,0,1,0]");
+
+    // Nothing is made
+    for(auto wrong :
+        {"Editor.addLane(seq, {process: 'no such process'})", "Editor.removeLane(seq, 'nobody')",
+         "Editor.setLaneSteps(seq, 7, [1])", "Editor.laneSteps(seq, 0, 9)",
+         "Editor.setLaneSteps(seq, 0, Array(500).fill(1))", "Editor.lanes(graph)"})
+    {
+      INFO(wrong);
+      CHECK(engine.evaluate(wrong).isError());
+    }
+    CHECK(stack.currentIndex() == at);
+    while(stack.currentIndex() > before)
+      stack.undo();
+    CHECK(m.lanes().empty());
+    CHECK(m.nodes.empty());
+  });
+}
+
+TEST_CASE("Editor.createProcess makes a lane or a pad", "[effects][noterack][js][app]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    auto& m = make(*doc);
+    QJSEngine engine;
+    engine.globalObject().setProperty(
+        "Editor", engine.newQObject(new JS::EditJsContext));
+    QJSEngine::setObjectOwnership(&m, QJSEngine::CppOwnership);
+    engine.globalObject().setProperty("seq", engine.newQObject(&m));
+    const auto run = [&](const char* code) {
+      const auto r = engine.evaluate(QString::fromUtf8(code));
+      INFO(code << ": " << r.toString().toStdString());
+      CHECK_FALSE(r.isError());
+      return r.toQObject();
+    };
+
+    const auto before = stack.currentIndex();
+    const auto effect
+        = run("Editor.createProcess(seq, '13e1f4b0-1c2c-40e6-93ad-dfc91aac5335', '')");
+    REQUIRE(effect);
+    CHECK(stack.currentIndex() == before + 1);
+    REQUIRE(m.lanes().size() == 1);
+    CHECK(m.nodes.size() == 1);
+    CHECK(effect == &effect_in(m, m.lanes()[0]));
+    CHECK(effect_in(m, m.lanes()[0]).inlets().front()->cables().size() == 1);
+
+    const auto graph = run("Editor.createProcess(seq, 'Nodal', '')");
+    REQUIRE(m.lanes().size() == 2);
+    REQUIRE(graph);
+    CHECK(graph == m.graph(m.lanes()[1]));
+
+    const auto rack = qobject_cast<NoteRack::Model*>(
+        run("var rack = Editor.createProcess(Editor.rootInterval(), 'Note rack', ''); "
+            "rack"));
+    REQUIRE(rack);
+    const auto at = stack.currentIndex();
+    for(int i = 1; i < 3; i++)
+    {
+      const auto source = run(
+          "Editor.createProcess(rack, '13e1f4b0-1c2c-40e6-93ad-dfc91aac5335', '')");
+      REQUIRE(source);
+      CHECK(stack.currentIndex() == at + i);
+      REQUIRE(int(rack->pads().size()) == i);
+      CHECK(int(rack->nodes.size()) == i);
+      CHECK(source->parent() == rack->graph(rack->pads().back()));
+    }
+    CHECK(rack->pads()[0].note != rack->pads()[1].note);
+
+    while(stack.currentIndex() > before)
+      stack.undo();
+    CHECK(m.lanes().empty());
+    CHECK(m.nodes.empty());
+  });
+}
+
+#endif
 TEST_CASE("Effect sequencer: a new lane passes the signal", "[effects][exec][app]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

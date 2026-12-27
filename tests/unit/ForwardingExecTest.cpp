@@ -27,7 +27,11 @@
 
 #include <core/command/CommandStack.hpp>
 
+#if defined(SCORE_TEST_HAS_JS)
+#include <JS/Qml/EditContext.hpp>
 
+#include <QJSEngine>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -790,6 +794,68 @@ TEST_CASE("A preset of a scenario carries its outputs", "[forward][preset][app]"
     CHECK(to.forwardedPorts().outlets()[0]->cables() == in.cables());
   });
 }
+
+#if defined(SCORE_TEST_HAS_JS)
+TEST_CASE("Scripts add, rename and remove ports and order cables", "[nodal][js][app]")
+{
+  run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto& doc = *new_document(ctx);
+    auto& stack = doc.context().document.commandStack();
+    auto& nodal = add_nodal(doc);
+
+    QJSEngine engine;
+    engine.globalObject().setProperty("Editor", engine.newQObject(new JS::EditJsContext));
+    QJSEngine::setObjectOwnership(&nodal, QJSEngine::CppOwnership);
+    engine.globalObject().setProperty("nodal", engine.newQObject(&nodal));
+    auto run = [&](const char* code) {
+      const auto r = engine.evaluate(QString::fromUtf8(code));
+      INFO(r.toString().toStdString());
+      CHECK_FALSE(r.isError());
+      return r;
+    };
+
+    run("var keys = Editor.addPort(nodal, true, 'midi', 'keys');");
+    REQUIRE(nodal.inlets().size() == 2);
+    CHECK(nodal.inlets()[1]->name() == "keys");
+    CHECK(nodal.inlets()[1]->type() == PortType::Midi);
+    run("Editor.setName(keys, 'notes');");
+    CHECK(nodal.inlets()[1]->name() == "notes");
+    stack.undo();
+    CHECK(nodal.inlets()[1]->name() == "keys");
+    run("Editor.remove(keys);");
+    CHECK(nodal.inlets().size() == 1);
+    stack.undo();
+    CHECK(nodal.inlets().size() == 2);
+
+    // The port of the process itself, an unknown type
+    QJSEngine::setObjectOwnership(nodal.inlets()[0], QJSEngine::CppOwnership);
+    engine.globalObject().setProperty("audio", engine.newQObject(nodal.inlets()[0]));
+    (void)engine.evaluate("Editor.remove(audio);");
+    (void)engine.evaluate("Editor.addPort(nodal, true, 'smell', 'x');");
+    CHECK(nodal.inlets().size() == 2);
+
+    auto& a = *add_port(doc, nodal, false, PortType::Midi, "a");
+    auto& b = *add_port(doc, nodal, false, PortType::Midi, "b");
+    auto& other = add_nodal(doc);
+    auto& in = *add_port(doc, other, true, PortType::Midi, "in");
+    auto& ca = cable(doc, a, in);
+    auto& cb = cable(doc, b, in);
+    auto expose = [&](const char* name, QObject* o) {
+      QJSEngine::setObjectOwnership(o, QJSEngine::CppOwnership);
+      engine.globalObject().setProperty(name, engine.newQObject(o));
+    };
+    expose("inlet", &in);
+    expose("ca", &ca);
+    expose("cb", &cb);
+    run("Editor.orderCables(inlet, [cb, ca]);");
+    CHECK(cb.order() < ca.order());
+    CHECK(ca.order() < 0);
+    stack.undo();
+    CHECK(ca.order() == 0);
+    CHECK(cb.order() == 0);
+  });
+}
+#endif
 
 TEST_CASE("Bypassing a Nodal process lets its ports through by type", "[nodal][bypass][exec][app]")
 {
