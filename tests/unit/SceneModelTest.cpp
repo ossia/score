@@ -5,6 +5,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Scene/Scene.hpp>
 #include <Process/Scene/SceneFollow.hpp>
+#include <Process/Style/GridStyle.hpp>
 #include <Process/Style/NumberedLabel.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
@@ -712,6 +713,20 @@ TEST_CASE("A number comes before its name, or is alone", "[scenes][text]")
     const NumberedLabel alone{12, {}};
     CHECK(alone.name.isEmpty());
     CHECK(alone.width == NumberedLabel::numberWidth(12));
+
+    // On what is lit, the number is as the name
+    {
+      const auto& style = Process::GridStyle::instance();
+      const auto draw = [&](const QColor& ground, const QColor& color) {
+        QImage img{100, 20, QImage::Format_RGB32};
+        img.fill(ground);
+        QPainter p{&img};
+        whole.paint(p, {4., 0., 90., 20.}, ground, color, style.buttonText(true));
+        return img;
+      };
+      CHECK(draw(style.on, Qt::red) == draw(style.on, Qt::yellow));
+      CHECK(draw(style.cell[0], Qt::red) != draw(style.cell[0], Qt::yellow));
+    }
 
     // Each has its color, at any scale and place
     for(const double scale : {1., 2., 1.5})

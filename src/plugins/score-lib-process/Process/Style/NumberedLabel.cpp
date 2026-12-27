@@ -1,5 +1,7 @@
 #include "NumberedLabel.hpp"
 
+#include <Process/Style/GridStyle.hpp>
+
 #include <score/graphics/TextInBox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
@@ -86,7 +88,10 @@ void NumberedLabel::paintNumber(
   if(number.isEmpty())
     return;
   p.setFont(numberFont());
-  p.setPen(score::readable(color, ground, 4.5));
+  // As the name on what is lit, where few colors read
+  const auto& style = GridStyle::instance();
+  p.setPen(
+      ground == style.on ? style.buttonText(true) : score::readable(color, ground, 4.5));
   p.drawText(base(p, in), number);
 }
 
