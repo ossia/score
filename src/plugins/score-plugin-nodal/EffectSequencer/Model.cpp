@@ -394,7 +394,7 @@ void Model::sanitize()
     patternSelect->setSceneFollow(*follow);
   m_currentPattern = std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1);
   m_shown.reset(m_currentPattern);
-  m_shown.setPatterns(m_patterns);
+  m_shown.setPatterns(m_patterns, false);
 }
 
 const Lane* Model::lane(int32_t id) const noexcept
@@ -508,7 +508,7 @@ void Model::setPatterns(std::vector<Pattern> p, int grown)
       p, Process::loadedPatternIds(
              Process::patternRefs(p), patternSelect->savedSceneFollow()));
   m_patterns = std::move(p);
-  m_shown.setPatterns(m_patterns);
+  m_shown.setPatterns(m_patterns, Scenario::followsScenes(*patternSelect));
   m_grown = grown;
   if(m_currentPattern >= std::ssize(m_patterns))
     setCurrentPattern(int(m_patterns.size()) - 1);
@@ -547,7 +547,7 @@ void Model::setCurrentPattern(int n)
   const bool moved = std::exchange(m_currentPattern, n) != n;
   if(changed)
   {
-    m_shown.setPatterns(m_patterns);
+    m_shown.setPatterns(m_patterns, Scenario::followsScenes(*patternSelect));
     patternsChanged();
   }
   if(moved)

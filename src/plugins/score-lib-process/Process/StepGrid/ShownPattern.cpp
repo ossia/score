@@ -16,6 +16,7 @@ struct ShownPattern::State
   std::weak_ptr<void> held;
   int index{};
   int later{-1};
+  int before{-1};
   std::vector<Id<StepPattern>> ids;
   //! The first of them that is there is shown
   std::vector<Id<StepPattern>> wanted;
@@ -29,6 +30,7 @@ struct ShownPattern::State
   void set(int n)
   {
     later = -1;
+    before = -1;
     wanted.clear();
     if(std::exchange(index, n) != n)
       changed(n);
@@ -51,13 +53,16 @@ ShownPattern::~ShownPattern() = default;
 
 int ShownPattern::index(int count) const noexcept
 {
-  return std::min(m_state->index, count - 1);
+  const auto& s = *m_state;
+  return s.index >= count && s.before >= 0 ? std::min(s.before, count - 1)
+                                           : std::min(s.index, count - 1);
 }
 
 void ShownPattern::reset(int n) noexcept
 {
   m_state->index = n;
   m_state->later = -1;
+  m_state->before = -1;
   m_state->wanted.clear();
   m_state->ids.clear();
 }
@@ -72,8 +77,10 @@ void ShownPattern::showAdded(int n)
   static constexpr std::size_t remembered = 8;
   auto& s = *m_state;
   s.want();
+  const int place = index(n);
   auto before = std::move(s.wanted);
   s.set(n);
+  s.before = place;
   s.want();
   s.wanted.insert(
       s.wanted.end(), before.begin(),
@@ -93,9 +100,15 @@ const std::vector<Id<StepPattern>>& ShownPattern::ids() const noexcept
   return m_state->ids;
 }
 
-void ShownPattern::setIds(std::vector<Id<StepPattern>> ids)
+void ShownPattern::setIds(std::vector<Id<StepPattern>> ids, bool followsScenes)
 {
   auto& s = *m_state;
+  if(!followsScenes)
+  {
+    s.ids = std::move(ids);
+    s.wanted.clear();
+    return;
+  }
   s.want();
   const auto later
       = ossia::valid_index(s.later, s.ids) ? s.ids[s.later] : Id<StepPattern>{};
@@ -107,7 +120,7 @@ void ShownPattern::setIds(std::vector<Id<StepPattern>> ids)
       s.index = n;
       return;
     }
-  s.index = std::clamp(s.index, 0, std::max(int(s.ids.size()) - 1, 0));
+  s.index = std::max(index(int(s.ids.size())), 0);
 }
 
 void ShownPattern::follow(int n)

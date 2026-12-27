@@ -38,10 +38,11 @@ public:
   void showAdded(int n);
   //! The one to show once the present one is gone, which comes back with an undo
   void showOnceGone(int n);
-  //! The patterns are others, or in another order: the one that is shown stays. Without
-  //! telling it: that the patterns changed is told.
+  //! The patterns are others, or in another order. With the scenes the one that is shown
+  //! stays, in a list of its own its place does. Without telling it: that the patterns
+  //! changed is told.
   template <typename Pattern>
-  void setPatterns(const std::vector<Pattern>& patterns)
+  void setPatterns(const std::vector<Pattern>& patterns, bool followsScenes)
   {
     if(std::ranges::equal(patterns, ids(), {}, &Pattern::id))
       return;
@@ -49,7 +50,7 @@ public:
     now.reserve(patterns.size());
     for(const auto& p : patterns)
       now.push_back(p.id);
-    setIds(std::move(now));
+    setIds(std::move(now), followsScenes);
   }
   //! It started to play: shown now, or when nothing holds it anymore
   void follow(int n);
@@ -60,7 +61,7 @@ public:
 
 private:
   const std::vector<Id<StepPattern>>& ids() const noexcept;
-  void setIds(std::vector<Id<StepPattern>> ids);
+  void setIds(std::vector<Id<StepPattern>> ids, bool followsScenes);
 
   struct State;
   std::shared_ptr<State> m_state;

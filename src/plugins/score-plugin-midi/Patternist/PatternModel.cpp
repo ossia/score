@@ -255,7 +255,7 @@ void ProcessModel::sanitize()
   m_channel = std::clamp(m_channel, 1, 16);
   m_currentPattern = std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1);
   m_shown.reset(m_currentPattern);
-  m_shown.setPatterns(m_patterns);
+  m_shown.setPatterns(m_patterns, false);
 }
 
 void ProcessModel::setChannel(int n)
@@ -324,7 +324,7 @@ void ProcessModel::setCurrentPattern(int n)
   }
   if(changed)
   {
-    m_shown.setPatterns(m_patterns);
+    m_shown.setPatterns(m_patterns, Scenario::followsScenes(*patternSelect));
     patternsChanged();
   }
 
@@ -461,7 +461,7 @@ void ProcessModel::setPatterns(const std::vector<Pattern>& n)
         m_patterns, Process::loadedPatternIds(
                         Process::patternRefs(m_patterns),
                         patternSelect->savedSceneFollow()));
-    m_shown.setPatterns(m_patterns);
+    m_shown.setPatterns(m_patterns, Scenario::followsScenes(*patternSelect));
     m_grown.clear();
     if(m_currentPattern >= std::ssize(m_patterns))
       setCurrentPattern(int(m_patterns.size()) - 1);

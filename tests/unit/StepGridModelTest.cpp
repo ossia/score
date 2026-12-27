@@ -290,7 +290,7 @@ TEST_CASE("step fields: read, written and shown within their range", "[step]")
   }
 }
 
-TEST_CASE("the pattern that is shown stays the same when the others change", "[step]")
+TEST_CASE("the pattern that is shown stays the same when the others change, with scenes", "[step]")
 {
   struct pattern
   {
@@ -304,42 +304,59 @@ TEST_CASE("the pattern that is shown stays the same when the others change", "[s
   };
   int told = 0;
   ShownPattern p{[&](int) { told++; }};
-  p.setPatterns(list({1, 2, 3}));
+  p.setPatterns(list({1, 2, 3}), true);
   p.show(2);
   CHECK(told == 1);
-  p.setPatterns(list({2, 3}));
+  p.setPatterns(list({2, 3}), true);
   CHECK(p.index() == 1);
-  p.setPatterns(list({3, 4, 2}));
+  p.setPatterns(list({3, 4, 2}), true);
   CHECK(p.index() == 0);
 
   // Gone, then back
-  p.setPatterns(list({4, 2}));
+  p.setPatterns(list({4, 2}), true);
   CHECK(p.index() == 0);
-  p.setPatterns(list({4, 2, 3}));
+  p.setPatterns(list({4, 2, 3}), true);
   CHECK(p.index() == 2);
 
   // Another one takes its place, or was there before it was added
   p.showOnceGone(1);
-  p.setPatterns(list({4, 2}));
+  p.setPatterns(list({4, 2}), true);
   CHECK(p.index() == 1);
-  p.setPatterns(list({4, 2, 3}));
+  p.setPatterns(list({4, 2, 3}), true);
   CHECK(p.index() == 2);
   p.show(0);
-  p.setPatterns(list({4, 2, 3, 5}));
+  p.setPatterns(list({4, 2, 3, 5}), true);
   p.showAdded(3);
-  p.setPatterns(list({2, 4, 3}));
+  p.setPatterns(list({2, 4, 3}), true);
   CHECK(p.index() == 1);
-  p.setPatterns(list({2, 4, 3, 5}));
+  p.setPatterns(list({2, 4, 3, 5}), true);
   CHECK(p.index() == 3);
 
   // What waits for the end of a gesture is the same one too
   {
     const auto held = p.hold();
     p.follow(0);
-    p.setPatterns(list({4, 3, 5, 2}));
+    p.setPatterns(list({4, 3, 5, 2}), true);
     CHECK(p.index() == 2);
   }
   CHECK(p.index() == 3);
+
+  // A list of its own: the place stays
+  p.show(1);
+  p.setPatterns(list({4, 6, 3, 5, 2}), false);
+  CHECK(p.index() == 1);
+  p.setPatterns(list({3, 5, 2}), false);
+  CHECK(p.index() == 1);
+  // The one shown before an addition, once it is undone
+  p.show(0);
+  p.setPatterns(list({3, 5, 2, 7}), false);
+  p.showAdded(3);
+  p.setPatterns(list({3, 5, 2}), false);
+  CHECK(p.index(3) == 0);
+  // Scenes since then
+  p.show(2);
+  p.setPatterns(list({5, 2}), true);
+  CHECK(p.index() == 1);
 }
 
 TEST_CASE("the pattern that is shown stays the same while it is held", "[step]")
