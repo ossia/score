@@ -21,6 +21,7 @@ struct WavSource
   uint32_t rate{};
   WavWriter writer{};
   bool hasBeatMap{};
+  bool hasAppleWaveform{};
 };
 
 //! Derives the clip defaults from the tags already read into the metadata.

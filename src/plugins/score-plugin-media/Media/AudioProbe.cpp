@@ -111,7 +111,9 @@ std::optional<double>
 AudioProbe::importTempo(bool preferStored, bool preferFilename) const noexcept
 {
   const auto* tags = musicalMetadata();
-  if(preferStored && tags && tags->tempoSource == AudioLoopMetadata::TempoSource::Beats
+  using Source = AudioLoopMetadata::TempoSource;
+  if(preferStored && tags
+     && (tags->tempoSource == Source::Beats || tags->tempoSource == Source::Filename)
      && tags->storedTempo && AudioLoopMetadata::validTempo(*tags->storedTempo))
     return tags->storedTempo;
   if(preferFilename && filenameTempo)

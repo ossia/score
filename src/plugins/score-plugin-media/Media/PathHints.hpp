@@ -28,6 +28,9 @@ estimatePathTempo(const QString& path, int64_t frames, int rate, StemEvidence ev
 // otherwise ambiguous render marker. Never infer them from take numbers.
 std::optional<double> localLoopTempo(const QString& path);
 
+// Both the file and its immediate parent must explicitly agree.
+std::optional<double> matchingPhraseTempo(const QString& path);
+
 bool keyedPhrase(const QString& path);
 
 std::optional<double> filenameOctave(

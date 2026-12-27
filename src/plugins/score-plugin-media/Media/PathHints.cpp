@@ -731,6 +731,15 @@ std::optional<double> localLoopTempo(const QString& path)
   return tempo;
 }
 
+std::optional<double> matchingPhraseTempo(const QString& path)
+{
+  SplitPath split{path};
+  const auto bpm = bpmToken(split.name);
+  if(!bpm || bpm != bpmToken(takeName(split.folders)))
+    return {};
+  return localLoopTempo(path);
+}
+
 bool keyedPhrase(const QString& path)
 {
   SplitPath split{path};
