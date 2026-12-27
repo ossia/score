@@ -36,6 +36,16 @@ public:
   bool goesOnAfterEnd() const noexcept override { return true; }
   void setHeight(qreal height) override;
 
+  struct Picked
+  {
+    NoteView* note{};
+    //! What is taken is where it ends.
+    bool end{};
+  };
+  //! In a clip, the note which is taken at this position of the view
+  [[nodiscard]] Picked pick(QPointF pos) const;
+  bool takesMouse(QPointF scenePos) const override;
+
   void putToFront() override;
   void putBehind() override;
 

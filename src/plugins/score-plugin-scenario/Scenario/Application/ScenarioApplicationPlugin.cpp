@@ -130,6 +130,9 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
       std::make_shared<EnableWhenFocusedProcessIs<ProcessModel>>());
   ctx.actions.onFocusChange(
       std::make_shared<EnableWhenFocusedProcessIs<ScenarioInterface>>());
+  ctx.actions.onFocusChange(
+      std::make_shared<EnableWhenFocusedProcessIs<SplittableProcess>>());
+  ctx.actions.onFocusChange(std::make_shared<EnableWhenFocusHasTools>());
   ctx.actions.onDocumentChange(
       std::make_shared<EnableWhenDocumentIs<ScenarioDocumentModel>>());
 
@@ -402,8 +405,10 @@ ScenarioApplicationPlugin::~ScenarioApplicationPlugin() = default;
 void ScenarioApplicationPlugin::on_presenterDefocused(Process::LayerPresenter* pres)
 {
   // We set the currently focused view model to a "select" state
-  // to prevent problems.
-  editionSettings().setDefault();
+  // to prevent problems. The Split tool goes from a track to another one: it is
+  // left when what has the focus cannot be split.
+  if(editionSettings().tool() != Scenario::Tool::Split)
+    editionSettings().setDefault();
 
   disconnect(m_contextMenuConnection);
   disconnect(m_keyPressConnection);

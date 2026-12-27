@@ -94,7 +94,8 @@ void ScenarioViewInterface::on_intervalMoved(TemporalIntervalPresenter& pres)
     cstr_view.setY(std::round(rect.height() * cstr_model.heightPercentage()));
   }
 
-  cstr_view.setDefaultWidth(cstr_model.duration.defaultDuration().toPixels(msPerPixel));
+  cstr_view.setDefaultWidth(pres.boxWidth());
+  pres.updateInnerWidth();
   cstr_view.setMinWidth(cstr_model.duration.minDuration().toPixels(msPerPixel));
   cstr_view.setMaxWidth(
       cstr_model.duration.isMaxInfinite(),

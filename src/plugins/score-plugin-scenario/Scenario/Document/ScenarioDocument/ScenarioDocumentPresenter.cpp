@@ -716,6 +716,9 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
   */
   view().sceneBar().setInterval(nodal ? &displayedInterval() : nullptr);
   view().showRulers(!nodal);
+  if(auto nodes = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
+     nodes && nodes->playedRow())
+    view().showTimeRuler(true);
 
   if(auto docView = m_context.document.view())
     docView->centralViews().setMainViewMode(nodal ? 1 : 0);
@@ -969,7 +972,7 @@ void ScenarioDocumentPresenter::setZoomRatio(ZoomRatio newRatio)
     {
       disp.presenter.on_zoomRatioChanged(zoomRatio);
     }
-    void operator()(CentralNodalDisplay& disp) const noexcept { }
+    void operator()(CentralNodalDisplay& disp) const noexcept { disp.fitRow(); }
     void operator()(ossia::monostate) const noexcept { }
     void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{m_zoomRatio};
@@ -990,14 +993,17 @@ void ScenarioDocumentPresenter::on_dropInEmptyFullView(
   if(m_displayedProcess)
     return;
   auto& ctx = m_context;
+  auto date = TimeVal::zero();
   if(auto itv = qobject_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
   {
     const auto pos = view().view().mapToScene(viewPos);
     if(itv->dropOnRuler(pos, *data))
       return;
+    date = dateOfDrop(
+        ctx, displayedInterval(), itv->view()->mapFromScene(pos).x(), m_zoomRatio);
   }
   ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-      ctx, this->displayedInterval(), QPointF{}, *data);
+      ctx, this->displayedInterval(), QPointF{}, *data, date);
 }
 
 void ScenarioDocumentPresenter::on_horizontalZoom(QPointF zoom, QPointF scenePoint)
@@ -1884,7 +1890,7 @@ void ScenarioDocumentPresenter::on_timeRulerChanged()
         p->on_zoomRatioChanged(p->zoomRatio());
       }
     }
-    void operator()(CentralNodalDisplay& disp) const noexcept { }
+    void operator()(CentralNodalDisplay& disp) const noexcept { disp.useRuler(tr); }
     void operator()(ossia::monostate) const noexcept { }
     void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{tr};
@@ -2048,6 +2054,8 @@ TimeVal ScenarioDocumentPresenter::timeRulerClickTime(QPointF pt) const noexcept
   const QRectF visible_scene_rect = view().visibleSceneRect();
 
   // 10: timeruler pixel delta
+  if(auto nodes = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay))
+    return TimeVal::fromPixels(pt.x() - 10, nodes->zoomRatio());
   return TimeVal::fromPixels(visible_scene_rect.x() + pt.x() - 10, m_zoomRatio);
 }
 

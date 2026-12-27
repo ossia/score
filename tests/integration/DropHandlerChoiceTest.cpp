@@ -63,6 +63,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/DropChooser.hpp>
+#include <score_test/DroppedFiles.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Process.hpp>
 
@@ -651,6 +652,7 @@ TEST_CASE(
     "[drop][choice][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& root

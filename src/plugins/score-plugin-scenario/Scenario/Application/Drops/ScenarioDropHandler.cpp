@@ -292,6 +292,14 @@ bool IntervalDropHandler::canDrop(
 
 IntervalDropHandlerList::~IntervalDropHandlerList() { }
 
+IntervalFileDrop::~IntervalFileDrop() = default;
+std::optional<IntervalFileDrop::BoxContent> IntervalFileDrop::inNewBox(
+    const score::DocumentContext&, const QObject&, const QMimeData&) const
+{
+  return std::nullopt;
+}
+IntervalFileDropList::~IntervalFileDropList() = default;
+
 bool IntervalDropHandlerList::canDrop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& cst,
     const QMimeData& mime) const
@@ -304,8 +312,14 @@ bool IntervalDropHandlerList::canDrop(
 
 bool IntervalDropHandlerList::drop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& cst, QPointF pos,
-    const QMimeData& mime) const
+    const QMimeData& mime, TimeVal date) const
 {
+  // Their menus run their own event loop: the interval can go away meanwhile
+  const QPointer alive{&cst};
+  for(const auto& other : ctx.app.interfaces<IntervalFileDropList>())
+    if(other.drop(ctx, cst, mime, date) || !alive)
+      return true;
+
   for(auto& fact : *this)
   {
     if(fact.drop(ctx, cst, pos, mime))
@@ -313,5 +327,15 @@ bool IntervalDropHandlerList::drop(
   }
 
   return false;
+}
+
+TimeVal dateOfDrop(
+    const score::DocumentContext& ctx, const IntervalModel& interval, double x,
+    ZoomRatio zoom)
+{
+  auto& magnetism
+      = (Process::MagnetismAdjuster&)ctx.app.interfaces<Process::MagnetismAdjuster>();
+  const auto date = magnetism.getPosition(&interval, TimeVal::fromPixels(x, zoom)).time;
+  return std::max(TimeVal::zero(), date);
 }
 }

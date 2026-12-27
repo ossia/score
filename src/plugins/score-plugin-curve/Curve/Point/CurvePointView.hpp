@@ -39,6 +39,9 @@ public:
       override;
 
   void setSelected(bool selected);
+  //! A click would take it.
+  void setLit(bool lit);
+  bool lit() const noexcept { return m_lit; }
 
   void enable();
   void disable();
@@ -55,6 +58,7 @@ private:
   const PointModel* m_model{};
   const Curve::Style& m_style;
   bool m_selected{};
+  bool m_lit{};
 };
 }
 

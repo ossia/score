@@ -1045,6 +1045,11 @@ void ScenarioDocumentView::showRulers(bool b)
   m_verticalMinimap->setActive(b);
 }
 
+void ScenarioDocumentView::showTimeRuler(bool b)
+{
+  m_timeRulerView->setVisible(b);
+}
+
 void ScenarioDocumentView::setFullViewWidgets(QWidget* top, QWidget* side)
 {
   // The top one first: it may update the side one until it goes.

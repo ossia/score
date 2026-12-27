@@ -100,6 +100,12 @@ bool ProcessDropHandler::onlyDropsPaths() const noexcept
   return false;
 }
 
+int ProcessDropHandler::tracksIn(
+    const score::FilePath&, const score::DocumentContext&) const noexcept
+{
+  return 1;
+}
+
 UuidKey<Process::ProcessModel> ProcessDropHandler::processKey() const noexcept
 {
   return {};

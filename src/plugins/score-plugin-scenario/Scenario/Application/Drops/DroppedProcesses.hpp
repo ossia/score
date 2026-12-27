@@ -27,6 +27,8 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT DroppedProcesses
   std::shared_ptr<rapidjson::Document> layer;
 
   [[nodiscard]] TimeVal length() const noexcept;
+  //! In a clip
+  [[nodiscard]] TimeVal clipLength() const noexcept;
 };
 
 //! Files, processes, presets

@@ -518,6 +518,13 @@ void IntervalComponent::onSetup(
   if(interval().effectivelyMuted())
     m_ossia_interval->mute(true);
 
+  m_restartable = m_restartable || (interval().parent() && isRestartable(*interval().parent()));
+  if(interval().parent())
+    m_requestsRoom
+        = std::max(m_requestsRoom, Execution::requestsRoom(*interval().parent()));
+  if(m_restartable || m_requestsRoom > 0)
+    m_ossia_interval->node->reserve_requests(
+        std::max(m_requestsRoom, ossia::graph_node::split_requests));
   Transaction t{context()};
 
 #if defined(OSSIA_EXECUTION_LOG)
@@ -816,6 +823,15 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       });
 
       setupLoopUpdates(proc, oproc, ctx, this);
+      if(m_restartable)
+        plug->setRestartable(true, m_restartsFrom);
+      const auto reserve = [this, plug = plug.get(), &proc, &ctx] {
+        if(const auto room = m_requestsRoom + loopRequests(proc, ctx); room > 0)
+          plug->reserveRequests(room);
+      };
+      reserve();
+      con(proc, &Process::ProcessModel::loopsChanged, plug.get(), reserve);
+      con(proc, &Process::ProcessModel::loopDurationChanged, plug.get(), reserve);
 
       // The process's own mute; its box's is applied by the interval.
       setupNodeStateUpdates(proc, *plug, ctx, this);
@@ -830,13 +846,20 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
 
       // Logging
       if(oproc->node)
-        oproc->node->set_logging(proc.selection.get());
+        in_exec([n = oproc->node, ok = proc.selection.get()] { n->set_logging(ok); });
 
       in_exec(AddProcess{
           m_ossia_interval, m_ossia_interval.get(), oproc, system().execGraph,
           propagatedOutlets(proc),
           ForwardStock::makeFor(proc, system()), stackingOrder(proc)});
 
+      connect(
+          plug.get(), &ProcessComponent::nodeChanged, this,
+          [this, &proc, &ctx](const ossia::node_ptr&, const ossia::node_ptr& node) {
+        // Nothing runs it yet
+        if(node)
+          node->reserve_requests(m_requestsRoom + loopRequests(proc, ctx));
+      });
       connect(
           plug.get(), &ProcessComponent::nodeChanged, this,
           HandleNodeChange{

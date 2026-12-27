@@ -99,14 +99,19 @@ bool DropProcessInInterval::drop(
 
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
 
+  // The menus run their own event loop: the interval can go away meanwhile
+  const QPointer alive{&cst};
   bool cancelled{};
-  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
-     !res.empty())
+  auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
+  if(!alive)
+    return true;
+  if(!res.empty())
   {
     auto t = handlers.getMaxDuration(res);
     DropProcessInIntervalHelper dropper(cst, t);
 
     score::Dispatcher_T disp{dropper.macro()};
+    Selection dropped;
     for(const auto& proc : res)
     {
       auto p = dropper.addProcess(
@@ -118,10 +123,25 @@ bool DropProcessInInterval::drop(
         auto* const created = m.createProcessInNewSlot(itv, proc.creation, at);
         // There, or as close to it as the nodes already there allow
         if(created)
+        {
+          // It has no size before it is drawn
+          const QRectF drawn = nodeRect(*created, ctx);
+          const QSizeF size
+              = nodeFootprint(*created).expandedTo({drawn.right(), drawn.bottom()});
+          // The inputs and the outputs of a clip go out of its way
+          std::vector<const Process::ProcessModel*> ignored{created};
+          for(const auto& other : itv.processes)
+            if(other.madeByParent())
+              ignored.push_back(&other);
           m.setProperty<Process::ProcessModel::p_position>(
-              *created, freeProcessPositionNear(itv, at, nodeFootprint(*created), created));
+              *created, freeProcessPositionNear(
+                            itv, at, size, ignored,
+                            Process::NodeItemGeometry::TitleHeight));
+        }
         return created;
           });
+      if(p)
+        dropped.append(*p);
       if(p && proc.setup)
       {
         proc.setup(*p, disp);
@@ -129,6 +149,7 @@ bool DropProcessInInterval::drop(
     }
 
     dropper.commit();
+    score::SelectionDispatcher{ctx.selectionStack}.select(dropped);
     return true;
   }
   // Cancelled in the chooser: the drop is over, no other handler asks again

@@ -26,6 +26,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DroppedFiles.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Recording.hpp>
 
@@ -112,6 +113,7 @@ TEST_CASE(
     "[integration][media][sound][drop]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto hit = writeClip(dir.filePath("hit.wav"), Tag::OneShot);
@@ -245,6 +247,7 @@ TEST_CASE(
     "[integration][sound][drop]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto path = writeClip(dir.filePath("riff 120bpm.wav"), Tag::Octave);
@@ -284,6 +287,7 @@ TEST_CASE(
 TEST_CASE("A multi-file drop reuses its initial metadata", "[integration][sound][drop]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     auto* doc = score::test::new_document(ctx);
@@ -600,6 +604,7 @@ TEST_CASE(
     "[integration][media][sound][drop][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto hit = writeClip(dir.filePath("hit.wav"), Tag::OneShot);
@@ -798,6 +803,7 @@ TEST_CASE(
     "[nodal][sound][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto path = writeClip(dir.filePath("source.wav"), Tag::Region);

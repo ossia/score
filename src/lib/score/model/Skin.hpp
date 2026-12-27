@@ -280,6 +280,8 @@ public:
 
   QCursor CursorPlayFromHere;
   QCursor CursorCreationMode;
+  QCursor CursorFadeIn;
+  QCursor CursorFadeOut;
 
   //! The cursor score shows in place of a standard shape (see CursorTheme).
   QCursor cursor(Qt::CursorShape shape) const noexcept;

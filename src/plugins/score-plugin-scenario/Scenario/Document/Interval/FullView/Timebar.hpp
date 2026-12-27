@@ -100,7 +100,8 @@ public:
     prepareGeometryChange();
     update();
   }
-  int type() const override { return 90077; }
+  static constexpr int Type = 90077;
+  int type() const override { return Type; }
 };
 
 class LighterBars : public QGraphicsItem
@@ -188,7 +189,8 @@ public:
     prepareGeometryChange();
     update();
   }
-  int type() const override { return 90078; }
+  static constexpr int Type = 90078;
+  int type() const override { return Type; }
 };
 
 }

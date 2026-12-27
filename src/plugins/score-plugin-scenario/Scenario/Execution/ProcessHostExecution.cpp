@@ -1148,6 +1148,18 @@ void HostedProcesses::add(Process::ProcessModel& proc)
     });
   }));
 
+  const auto requests = [this, &proc] {
+    return std::max(
+        requestsRoom(proc), m_requestsRoom + loopRequests(proc, m_owner.system()));
+  };
+  connections.push_back(QObject::connect(
+      comp.get(), &ProcessComponent::nodeChanged, &m_owner,
+      [requests](const ossia::node_ptr&, const ossia::node_ptr& node) {
+    // Nothing runs it yet
+    if(node)
+      node->reserve_requests(requests());
+  }));
+
   // Selection
   connections.push_back(QObject::connect(
       &proc.selection, &Selectable::changed, comp.get(),
@@ -1155,7 +1167,8 @@ void HostedProcesses::add(Process::ProcessModel& proc)
     if(auto qex = qex_ptr.lock())
       qex->enqueue([n, ok] { n->set_logging(ok); });
   }));
-  onode->set_logging(proc.selection.get());
+  ctx.executionQueue.enqueue(
+      [n = onode, ok = proc.selection.get()] { n->set_logging(ok); });
 
   // Looping
   // Sound publishes its bounds together with the corresponding PCM.
@@ -1164,17 +1177,24 @@ void HostedProcesses::add(Process::ProcessModel& proc)
     oproc->set_loops(proc.loops());
     oproc->set_loop_duration(ctx.time(proc.loopDuration()));
     oproc->set_start_offset(ctx.time(proc.startOffset()));
+    Execution::reserveLoopRequests(proc, *oproc, ctx);
     connections.push_back(QObject::connect(
         &proc, &Process::ProcessModel::loopsChanged, comp.get(),
-        [qex_ptr = ctx.weakExecutionQueue(), p = oproc](bool b) {
-      if(auto qex = qex_ptr.lock())
-        qex->enqueue([p, b] { p->set_loops(b); });
+        [ctx_ptr = ctx.weakSelf(), p = oproc, &proc](bool b) {
+      if(auto ctx = ctx_ptr.lock())
+      {
+        Execution::reserveLoopRequests(proc, *p, *ctx);
+        ctx->executionQueue.enqueue([p, b] { p->set_loops(b); });
+      }
     }));
     connections.push_back(QObject::connect(
         &proc, &Process::ProcessModel::loopDurationChanged, comp.get(),
-        [ctx_ptr = ctx.weakSelf(), p = oproc](TimeVal t) {
+        [ctx_ptr = ctx.weakSelf(), p = oproc, &proc](TimeVal t) {
       if(auto ctx = ctx_ptr.lock())
+      {
+        Execution::reserveLoopRequests(proc, *p, *ctx);
         ctx->executionQueue.enqueue([p, t = ctx->time(t)] { p->set_loop_duration(t); });
+      }
     }));
     connections.push_back(QObject::connect(
         &proc, &Process::ProcessModel::startOffsetChanged, comp.get(),
@@ -1183,6 +1203,18 @@ void HostedProcesses::add(Process::ProcessModel& proc)
         ctx->executionQueue.enqueue([p, t = ctx->time(t)] { p->set_start_offset(t); });
     }));
   }
+
+  if(isRestartable(proc))
+    comp->setRestartable(true);
+  const auto reserve = [requests, comp = comp.get()] {
+    if(const auto count = requests(); count > 0)
+      comp->reserveRequests(count);
+  };
+  reserve();
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::loopsChanged, comp.get(), reserve));
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::loopDurationChanged, comp.get(), reserve));
 
   // The child's own mute; its host's is applied by the host.
   for(auto& c : setupNodeStateUpdates(proc, *comp, ctx, comp.get()))

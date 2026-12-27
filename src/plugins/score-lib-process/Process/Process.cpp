@@ -103,7 +103,7 @@ ProcessModel::ProcessModel(
     TimeVal duration, const Id<ProcessModel>& id, const QString& name, QObject* parent)
     : Entity{id, name, parent}
     , m_duration{std::move(duration)}
-    , m_slotHeight{300}
+    , m_slotHeight{DefaultSlotHeight}
     , m_loopDuration{m_duration}
     , m_size{200, 100}
     , m_loops{false}

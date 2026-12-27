@@ -380,6 +380,11 @@ if(TARGET score_plugin_nodal AND TARGET score_plugin_fx)
   target_compile_definitions(
     test_integration_process_full_view PRIVATE SCORE_TEST_HAS_FX)
 endif()
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_integration_process_full_view PRIVATE score_plugin_clips)
+  target_compile_definitions(
+    test_integration_process_full_view PRIVATE SCORE_TEST_HAS_CLIPS)
+endif()
 
 set(_effect_sequencer_plugins)
 if(TARGET score_plugin_faust)
@@ -394,6 +399,12 @@ score_add_test(test_integration_effect_sequencer_editor
   PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_fx
           score_plugin_avnd score_plugin_library score_lib_process
           ${_effect_sequencer_plugins})
+if(TARGET score_plugin_midi)
+  score_add_test(test_integration_grid_delete
+    SOURCES GridDeleteTest.cpp
+    GUI
+    PLUGINS score_plugin_nodal score_plugin_midi score_plugin_scenario score_lib_process)
+endif()
 if(TARGET score_plugin_js AND TARGET score_plugin_media)
   score_add_test(test_integration_note_rack_editor
     SOURCES NoteRackEditorTest.cpp
@@ -3255,6 +3266,10 @@ if(TARGET score_plugin_protocols AND TARGET score_plugin_fx)
     PLUGINS score_plugin_engine score_plugin_scenario score_plugin_automation
             score_plugin_protocols score_plugin_deviceexplorer score_lib_device
             score_plugin_audio score_plugin_curve score_lib_process)
+  if(TARGET score_plugin_clips)
+    target_link_libraries(test_integration_messages_addresses PRIVATE score_plugin_clips)
+    target_compile_definitions(test_integration_messages_addresses PRIVATE SCORE_TEST_HAS_CLIPS)
+  endif()
 endif()
 
 score_add_test(test_integration_messages_layer
@@ -3337,6 +3352,17 @@ if(TARGET score_plugin_avnd)
     APP
     PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine
             score_plugin_scenario score_lib_process)
+endif()
+
+if(TARGET score_plugin_clips)
+  # The view of a track: what the mouse and the keyboard do to clips.
+  score_add_test(test_integration_track_view
+    SOURCES TrackViewTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_gfx score_plugin_media score_plugin_midi score_plugin_nodal
+      score_plugin_engine score_plugin_audio
+      score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process
+      score_lib_inspector)
 endif()
 
 # A recording session on a document that plays: a port of a box recorded to a
@@ -3486,6 +3512,13 @@ if(TARGET test_integration_sound_file_control AND TARGET score_plugin_engine)
   target_sources(test_integration_sound_file_control PRIVATE NodalSoundImportTest.cpp)
   target_link_libraries(test_integration_sound_file_control PRIVATE score_plugin_engine score_plugin_audio)
   target_compile_definitions(test_integration_sound_file_control PRIVATE SCORE_TEST_AUDIO_IMPORT_ENGINE=1)
+endif()
+
+if(TARGET score_plugin_engine)
+  score_add_test(test_integration_restartable_sound
+    SOURCES RestartableSoundTest.cpp
+    APP
+    PLUGINS score_plugin_media score_plugin_scenario score_plugin_engine score_plugin_audio score_lib_process)
 endif()
 
 # They measure time, or place a take by the time they wait: nothing runs beside

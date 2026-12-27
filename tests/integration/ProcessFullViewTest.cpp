@@ -1,6 +1,7 @@
 // A process alone in the main view: LayerFactory::makeFullView, shown by
 // ScenarioDocumentPresenter::setDisplayedProcess.
 
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/Process.hpp>
@@ -2531,6 +2532,9 @@ TEST_CASE(
 #if defined(SCORE_TEST_HAS_FX)
     names.push_back("Effect sequencer");
 #endif
+#if defined(SCORE_TEST_HAS_CLIPS)
+    names.push_back("Track");
+#endif
     for(const char* name : names)
     {
       INFO(name);
@@ -2563,6 +2567,9 @@ TEST_CASE(
 #endif
       // The view of the scenario cuts what is taller
       box.setSlotHeight({0, Scenario::Slot::SmallView}, 60.);
+      // That of a track comes with its clips.
+      if(proc->outlets().empty() && proc->userPorts())
+        disp.submit(proc->userPorts()->makeAdd(false, Process::PortType::Audio, {}));
       REQUIRE(!proc->outlets().empty());
       auto& outlet = *proc->outlets().front();
       auto& dm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);

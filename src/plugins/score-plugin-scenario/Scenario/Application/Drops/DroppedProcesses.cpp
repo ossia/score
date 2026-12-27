@@ -139,6 +139,15 @@ TimeVal DroppedProcesses::length() const noexcept
   return duration && *duration > TimeVal::zero() ? *duration : default_length;
 }
 
+TimeVal DroppedProcesses::clipLength() const noexcept
+{
+  auto res = length();
+  for(const auto& p : processes)
+    if(p.clipDuration)
+      res = std::max(res, *p.clipDuration);
+  return res;
+}
+
 bool canDropProcesses(const QMimeData& mime, const score::DocumentContext& ctx)
 {
   if(mime.hasUrls() || mime.hasFormat(score::mime::processpreset())

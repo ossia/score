@@ -106,16 +106,35 @@ public:
   void state(const ossia::token_request& tok) override
   {
     if(!this->m_loops)
+    {
+      m_wraps = false;
       return node_process::state(tok);
+    }
+    if(const auto held = held_at_loop_end(tok))
+    {
+      // A seek there is to the start of the loop
+      if(!m_wraps)
+        seek(this->m_start_offset + this->m_loop_duration);
+      m_wraps = true;
+      return state_impl(*held);
+    }
     tok.loop(
         this->m_start_offset, this->m_loop_duration,
         [this](const ossia::token_request& tr) {
+      if(m_wraps)
+        seek(this->m_start_offset);
       // A negative start offset delays the media: nothing plays before 0.
       if(this->m_start_offset >= ossia::time_value{})
         state_impl(tr);
       else if(ossia::token_request clipped; tr.clip_before_zero(clipped))
         state_impl(clipped);
-    }, [this](ossia::time_value t) { seek(t); });
+    }, [this, forward = tok.forward()](ossia::time_value t) {
+      // Playing may stay there: the last frame is shown until it goes on.
+      if(forward)
+        m_wraps = true;
+      else
+        seek(t);
+    });
   }
 
   void offset_impl(ossia::time_value date) override { seek(mediaTime(date)); }
@@ -149,9 +168,12 @@ private:
   //! first frame.
   void seek(ossia::time_value media)
   {
+    m_wraps = false;
     if(auto dec = static_cast<video_node&>(*node).decoder())
       dec->seek(std::max<int64_t>(media.impl, 0));
   }
+
+  bool m_wraps{};
 };
 
 ProcessExecutorComponent::ProcessExecutorComponent(

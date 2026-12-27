@@ -528,7 +528,9 @@ void TemporalIntervalHeader::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 
 void TemporalIntervalHeader::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  m_view->dropEvent(event);
+  const double x = m_view->mapFromScene(event->scenePos()).x();
+  event->setAccepted(m_view->drop(
+      {std::clamp(x, 0., std::max(0., m_view->defaultWidth())), 0.}, *event->mimeData()));
 }
 }
 

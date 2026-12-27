@@ -86,6 +86,7 @@ SlotHeader::SlotHeader(
     , m_width{slotView.view()->boundingRect().width()}
     , m_slotIndex{slotIndex}
 {
+  this->setZValue(ZPos::Header);
   this->setToolTip(
       QObject::tr("Slot header\nDrag the symbol to move the slot elsewhere."));
   this->setCacheMode(QGraphicsItem::NoCache);
@@ -93,6 +94,8 @@ SlotHeader::SlotHeader(
   this->setFlag(ItemClipsToShape);
   this->setFlag(ItemClipsChildrenToShape);
   this->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+  m_grip = new SlotGrip{*this};
+  m_grip->setVisible(m_width > 20);
 }
 
 int SlotHeader::slotIndex() const
@@ -114,26 +117,9 @@ void SlotHeader::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   painter->setRenderHint(QPainter::Antialiasing, false);
-  const auto& style = Process::Style::instance();
 
   auto& brush = m_presenter.model().metadata().getColor().getBrush().darker300.brush;
   painter->fillRect(QRectF{0., 0., m_width, headerHeight() - 1}, brush);
-  if(m_width > 20)
-  {
-    painter->setPen(style.SlotHeaderPen());
-    painter->setBrush(style.NoBrush());
-    // Grip
-    double r = 4.5;
-    double centerX = 9.;
-    const double centerY = 7.5;
-
-    painter->setRenderHint(QPainter::Antialiasing, false);
-    painter->drawLine(centerX - r, centerY + 0, centerX + r, centerY + 0);
-    painter->drawLine(centerX - r, centerY - 3, centerX + r, centerY - 3);
-    painter->drawLine(centerX - r, centerY + 3, centerX + r, centerY + 3);
-
-    painter->setRenderHint(QPainter::Antialiasing, true);
-  }
 }
 
 void SlotHeader::setWidth(qreal width)
@@ -603,7 +589,6 @@ void SlotDragOverlay::dropEvent(QGraphicsSceneDragDropEvent* event)
     // Once the drag is over: moving the process rebuilds the slots, the
     // views of the scenario of one of them among them, which must not happen
     // while they handle the drop. The drag's data goes away with it.
-    const QPointF pos = below->mapFromScene(event->scenePos());
     auto mime = std::make_shared<QMimeData>();
     for(const auto& f : event->mimeData()->formats())
       mime->setData(f, event->mimeData()->data(f));
@@ -614,7 +599,7 @@ void SlotDragOverlay::dropEvent(QGraphicsSceneDragDropEvent* event)
   const auto y = pos.y();
   const auto rect = interval.view()->boundingRect();
   const auto& itv = interval.model();
-  double height = 0.;
+  double height = interval.slotsTop();
   const int N
       = int(view == Slot::SmallView ? itv.smallView().size() : itv.fullView().size());
 

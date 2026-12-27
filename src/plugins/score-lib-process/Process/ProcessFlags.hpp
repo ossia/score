@@ -100,6 +100,10 @@ enum ProcessFlags : int64_t
   //! Nothing in its layer is placed in time: shown alone, no playhead goes over it.
   NoTimeAxis = SCORE_FLAG(25),
 
+  //! Its color stays when it is made, copied or moved to another interval: it is
+  //! only that of its interval once that one is given another.
+  KeepsColor = SCORE_FLAG(26),
+
   // clang-format off
   SupportsLasting = SupportsTemporal | TimeIndependent,
   ExternalEffect  = SupportsTemporal | TimeIndependent | RequiresCustomData | ControlSurface,

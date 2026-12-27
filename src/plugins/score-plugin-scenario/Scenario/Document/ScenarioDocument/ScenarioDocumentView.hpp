@@ -207,6 +207,8 @@ public:
   QRectF visibleSceneRect() const;
 
   void showRulers(bool);
+  //! Without the overviews
+  void showTimeRuler(bool);
   //! The column of the timeline's tools, on the left of the score
   QToolBar& timelineTools() { return *m_tools; }
   //! Over the nodes of an interval
