@@ -434,6 +434,41 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("What is written over a take while it records stays in its frame", "[recording][live][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    Process::LiveTake take{nullptr, Process::LiveTake::Audio, "Sound_file.2-Audio_Out"};
+    take.recording = true;
+    take.end = 5 * ossia::flicks_per_second<int64_t>;
+    take.passLength = 2 * ossia::flicks_per_second<int64_t>;
+    QFont font;
+    font.setPointSizeF(8.5);
+    auto bold = font;
+    bold.setBold(true);
+    bool full = true;
+    for(double width = 400.; width >= 20.; width--)
+    {
+      CAPTURE(width);
+      const Process::LiveTakeTitle title{take, font, width};
+      CHECK(title.statusWidth <= width);
+      CHECK(QFontMetrics{font}.horizontalAdvance(title.status) <= width);
+      if(!title.name.isEmpty())
+        CHECK(
+            18. + QFontMetrics{bold}.horizontalAdvance(title.name) + title.statusWidth
+            <= width);
+      // The name goes first, then the word; they do not come back
+      const bool word = title.status == take.status();
+      CHECK((full || !word));
+      full = word;
+      if(width >= 70.)
+        CHECK(title.status.endsWith("0:05 x3"));
+      if(width > 350.)
+        CHECK(title.name == take.name);
+    }
+    CHECK(!full);
+  });
+}
+
 TEST_CASE("What records says which pass it is in", "[recording][live]")
 {
   using Process::LiveTake;

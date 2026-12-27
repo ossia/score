@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+class QFont;
 class QPainter;
 class QRectF;
 namespace Process
@@ -141,6 +142,8 @@ public:
   //! "Recording 0:03", "Recording 0:03 x2" in the second pass, "Counting in" or
   //! "Waiting"
   QString status() const;
+  //! The same without the word, once it records: "0:03 x2"
+  QString elapsed() const;
 };
 
 }
@@ -154,6 +157,19 @@ namespace Process
 {
 //! Of what records, or is about to
 [[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor recordRed() noexcept;
+
+//! What is written over a take while it records, in this width: its name shortens
+//! first, then only the time is left.
+struct SCORE_LIB_PROCESS_EXPORT LiveTakeTitle
+{
+  LiveTakeTitle(const LiveTake& take, const QFont& font, double width);
+
+  QString name;
+  QString status;
+  double statusWidth{};
+  //! Room for the sign of what records
+  bool sign{};
+};
 
 /**
  * The takes being recorded, of every document; views of a box show those
