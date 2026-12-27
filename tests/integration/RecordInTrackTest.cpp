@@ -31,18 +31,25 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 
 #include <Audio/Settings/Model.hpp>
 #include <Automation/AutomationModel.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Edit.hpp>
 #include <Clips/Track/TrackModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Process/Commands/Properties.hpp>
+#include <Clips/Track/TrackView.hpp>
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
 #include <Media/Sound/SoundModel.hpp>
 #include <Messages/MessagesModel.hpp>
+#include <Midi/Commands/AddNote.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Midi/MidiNote.hpp>
 #include <Midi/MidiProcess.hpp>
 #include <Recording/ApplicationPlugin.hpp>
@@ -108,7 +115,8 @@ struct Fixture
   Recording::ApplicationPlugin& plug{app.guiApplicationPlugin<Recording::ApplicationPlugin>()};
   Engine::ApplicationPlugin& engine{app.guiApplicationPlugin<Engine::ApplicationPlugin>()};
 
-  Fixture(const score::GUIApplicationContext& a, score::Document& d)
+  Fixture(
+      const score::GUIApplicationContext& a, score::Document& d, double length = 20000.)
       : app{a}
       , doc{d}
   {
@@ -134,7 +142,7 @@ struct Fixture
     auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
     auto& wait = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(300), 0.1});
     box = &m.createIntervalAfter(
-        scenar, wait.endState(), {TimeVal::fromMsecs(20300), 0.1});
+        scenar, wait.endState(), {TimeVal::fromMsecs(300. + length), 0.1});
     track = qobject_cast<Clips::Track::Model*>(m.createProcessInNewSlot(
         *box, Metadata<ConcreteKey_k, Clips::Track::Model>::get(), {}));
     m.commit();
@@ -266,13 +274,14 @@ struct Fixture
   }
 };
 
+//! `length`: of the interval of the track, in ms
 template <typename F>
-void inApp(F&& f)
+void inApp(F&& f, double length = 20000.)
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
-    Fixture fix{app, *doc};
+    Fixture fix{app, *doc, length};
     f(fix);
   });
 }
@@ -461,6 +470,174 @@ TEST_CASE("Sounds are recorded in a clip from the menu of its track", "[recordin
   });
 }
 
+TEST_CASE("A take goes on past the default duration of an interval that still runs", "[recording][clips][audio][flexible]")
+{
+  const bool armed = GENERATE(false, true);
+  const bool loops = GENERATE(false, true);
+  inApp([=](Fixture& f) {
+    CAPTURE(armed, loops);
+    QTemporaryDir dir;
+    const int rate = f.app.settings<Audio::Settings::Model>().getRate();
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, rate, rate * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(sound);
+    // A second, then until its trigger
+    f.box->duration.setMinDuration(TimeVal::zero());
+    f.box->duration.setMaxInfinite(true);
+    f.box->duration.setRigid(false);
+    auto& scenar = score::test::base_scenario(f.doc);
+    Scenario::endTimeSync(*f.box, scenar).setActive(true);
+    auto& set = f.app.settings<Recording::Settings::Model>();
+    if(loops)
+    {
+      set.setLengthBars(1.);
+      set.setPasses(Recording::Settings::PassKinds{}.last);
+    }
+    if(armed)
+      f.track->setArmed(true);
+
+    f.play();
+    std::vector<Recording::RecordSession::Take> takes;
+    if(armed)
+    {
+      f.plug.recordSelection(f.ctx);
+      REQUIRE(f.plug.session());
+      QObject::connect(f.plug.session(), &Recording::RecordSession::finished, [&] {
+        takes = f.plug.session()->takes();
+      });
+      spin(3500);
+      CHECK(f.plug.session());
+      f.plug.stopSession();
+      REQUIRE(spin_until([&] { return !f.plug.session(); }));
+      f.engine.execution().request_stop();
+      spin(200);
+    }
+    else
+    {
+      takes = f.record("processes", {}, [] { spin(3500); });
+    }
+    REQUIRE(takes.size() == 1);
+    REQUIRE(f.track->clips.size() == 1);
+    const auto& clip = *f.track->clips.begin();
+    const auto all = takes[0].endDate - takes[0].startDate;
+    CHECK(TimeVal{all}.msec() > 3000.);
+    // The whole of it, past the end of the interval, which keeps its duration
+    CHECK(clip.end().msec() > 2000.);
+    CHECK(f.box->duration.defaultDuration() == TimeVal::fromMsecs(1500));
+    if(loops)
+      return;
+    CHECK((clip.end() - clip.start()).impl == all);
+    CHECK(clip.content().duration.defaultDuration().impl == all);
+
+    // Heard there when it plays again
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Process::SetProcessMuted{sound, true});
+    f.track->setArmed(false);
+    const auto out = Process::RecordArm::mainOutput(*f.track);
+    REQUIRE(out);
+    f.play();
+    const auto session = f.plug.startSession(f.ctx, {out}, {});
+    REQUIRE(session);
+    QString file;
+    QObject::connect(session, &Recording::RecordSession::finished, session, [&, session] {
+      REQUIRE(session->takes().size() == 1);
+      file = session->takes()[0].file;
+    });
+    spin(2500);
+    f.plug.stopSession();
+    REQUIRE(spin_until([&] { return !f.plug.session(); }));
+    f.engine.execution().request_stop();
+    spin(100);
+    Process::RecordArm::instance().setArmed(*f.track, false);
+    Process::RecordArm::instance().setArmed(sound, false);
+    int channels{};
+    const auto heard = score::test::read_wav(file, channels);
+    const auto at = std::size_t(rate * 1.8) * channels;
+    REQUIRE(heard.size() > at);
+    CHECK(heard[at] > heard[0]);
+  }, 1500.);
+}
+
+TEST_CASE("What records in a track is shown in it, on the row and at the date of its clip", "[recording][clips][live][gui]")
+{
+  const bool covers = GENERATE(false, true);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& app) {
+    CAPTURE(covers);
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Fixture f{app, *doc, 1500.};
+    QTemporaryDir dir;
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, 48000, 48000 * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    f.box->duration.setMinDuration(TimeVal::zero());
+    f.box->duration.setMaxInfinite(true);
+    f.box->duration.setRigid(false);
+    Scenario::endTimeSync(*f.box, score::test::base_scenario(f.doc)).setActive(true);
+    if(covers)
+    {
+      Clips::EditBuilder edit{f.ctx};
+      edit.create(*f.track, TimeVal::zero(), TimeVal::fromMsecs(6000));
+      CommandDispatcher<>{f.ctx.commandStack}.submit(
+          new Clips::Command::AddClips{edit.finish()});
+    }
+    f.track->setArmed(true);
+    auto pres = score::IDocument::get<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pres);
+    pres->setZoomRatio(TimeVal::fromMsecs(10).impl);
+    spin(50);
+    Clips::Track::View* view{};
+    for(auto item : pres->view().scene().items())
+      if(auto v = dynamic_cast<Clips::Track::View*>(item))
+        view = v;
+    REQUIRE(view);
+
+    f.play();
+    REQUIRE(f.plug.startSession(f.ctx, {sound.outlets()[0]}, {}));
+    const auto span = [&]() -> Process::LiveTakeSpan* {
+      for(auto item : pres->view().scene().items())
+        if(auto v = dynamic_cast<Process::LiveTakeSpan*>(item);
+           v && v->take()->host == f.track)
+          return v;
+      return nullptr;
+    };
+    REQUIRE(spin_until([&] { return span() && span()->take()->recording; }));
+    spin(300);
+    const auto drawn
+        = [&] { return view->mapRectFromItem(span(), span()->drawnRect()); };
+    const auto first = drawn();
+    const double x = TimeVal{span()->take()->start}.toPixels(view->zoomRatio());
+    CHECK(std::abs(first.left() - x) <= 1.5);
+    CHECK(std::abs(first.top()) <= 1.);
+    CHECK(std::abs(first.height() - (covers ? view->height() / 2. : view->height())) <= 1.);
+    // Over the end of the interval too, as it still plays
+    spin(1500);
+    const auto last = drawn();
+    CHECK(last.left() == first.left());
+    CHECK(last.width() > first.width() + 100.);
+    CHECK(last.right() > view->width());
+    CHECK(last.top() == first.top());
+
+    f.plug.stopSession();
+    REQUIRE(spin_until([&] { return !f.plug.session(); }));
+    CHECK(!span());
+    // The clip is where it was shown
+    const Clips::TrackClip* made{};
+    for(const auto& clip : f.track->clips)
+      if(clip.start() > TimeVal::zero())
+        made = &clip;
+    REQUIRE(made);
+    const auto rect = view->rect(*made);
+    CHECK(std::abs(rect.left() - last.left()) <= 1.5);
+    CHECK(std::abs(rect.top() - last.top()) <= 1.);
+    CHECK(std::abs(rect.height() - last.height()) <= 1.);
+    Process::RecordArm::instance().setArmed(sound, false);
+    f.engine.execution().request_stop();
+    spin(100);
+  });
+}
+
 TEST_CASE("The takes of an armed track have the names of their sources", "[recording][clips][audio]")
 {
   inApp([](Fixture& f) {
@@ -529,6 +706,75 @@ TEST_CASE("Notes are recorded in a clip from the menu of its track", "[recording
     CHECK(note.pitch() == 64);
     const double at = clip.start().msec() + note.start() * roll->duration().msec();
     CHECK(std::abs(at - 2000.) < 15.);
+  });
+}
+
+TEST_CASE("Notes are recorded past the default duration of an interval that still runs", "[recording][clips][midi][flexible]")
+{
+  inApp([](Fixture& f) {
+    auto& notes = f.add<Midi::ProcessModel>();
+    for(int i = 0; i < 5; i++)
+      CommandDispatcher<>{f.ctx.commandStack}.submit(new Midi::AddNote{
+          notes, Midi::NoteData{i * 0.2, 0.1, Midi::midi_size_t(60 + i), 100}});
+    CommandDispatcher<>{f.ctx.commandStack}.submit(new Process::SetLoop{notes, true});
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(notes);
+    f.box->duration.setMinDuration(TimeVal::zero());
+    f.box->duration.setMaxInfinite(true);
+    f.box->duration.setRigid(false);
+    Scenario::endTimeSync(*f.box, score::test::base_scenario(f.doc)).setActive(true);
+    f.play();
+    const auto takes = f.record("processes", {}, [] { spin(3500); });
+    REQUIRE(takes.size() == 1);
+    REQUIRE(f.track->clips.size() == 1);
+    const auto& clip = *f.track->clips.begin();
+    CHECK((clip.end() - clip.start()).msec() > 3000.);
+    const auto played = score::test::played_by(clip.content());
+    REQUIRE(played.size() == 1);
+    const auto recorded = qobject_cast<const Midi::ProcessModel*>(played.front());
+    REQUIRE(recorded);
+    double last = 0.;
+    for(const auto& note : recorded->notes)
+      last = std::max(last, note.start() * recorded->duration().msec());
+    CHECK(clip.start().msec() + last > 2500.);
+  }, 1500.);
+}
+
+TEST_CASE("What is recorded from an inlet in a track goes back to it from the track", "[recording][clips][cables]")
+{
+  inApp([](Fixture& f) {
+    QTemporaryDir dir;
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, 48000, 48000 * 20);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, f.ctx};
+    auto gain = m.createProcessInNewSlot(
+        *f.box,
+        UuidKey<Process::ProcessModel>::fromString(
+            QStringLiteral("6c158669-0f81-41c9-8cc6-45820dcda867")),
+        QString{});
+    m.commit();
+    REQUIRE(gain);
+    auto& inlet = *gain->inlets()[0];
+    f.track->setArmed(true);
+    f.play();
+    REQUIRE(f.plug.startSession(f.ctx, {&inlet}, {}));
+    spin(500);
+    f.plug.stopSession();
+    REQUIRE(spin_until([&] { return !f.plug.session(); }));
+    REQUIRE(f.track->clips.size() == 1);
+    REQUIRE(inlet.cables().size() == 1);
+    const auto cable = inlet.cables().front().try_find(f.ctx);
+    REQUIRE(cable);
+    const auto source = cable->source().try_find(f.ctx);
+    REQUIRE(source);
+    CHECK(Process::parentProcess(source) == f.track);
+    f.doc.commandStack().undo();
+    CHECK(inlet.cables().empty());
+    CHECK(f.track->clips.size() == 0);
+    f.doc.commandStack().redo();
+    CHECK(inlet.cables().size() == 1);
+    Process::RecordArm::instance().setArmed(inlet, false);
+    f.engine.execution().request_stop();
+    spin(100);
   });
 }
 

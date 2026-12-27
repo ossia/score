@@ -90,6 +90,8 @@ public:
   void showHelp();
   //! Where a clip is drawn. Those which overlap share the height of the track.
   [[nodiscard]] QRectF rect(const TrackClip& clip) const;
+  //! The top and the height of one that would be made there, above the others
+  [[nodiscard]] std::pair<double, double> rowOfNew(TimeVal start, TimeVal end) const;
   //! What toggles its loop, in its title. Empty when there is no room.
   [[nodiscard]] QRectF loopRect(const TrackClip& clip) const;
   //! The part of a clip which can be grabbed at that point
@@ -232,6 +234,8 @@ private:
   int m_movingUp{};
   mutable std::optional<Drop> m_drop;
   mutable std::vector<RowItem> m_items;
+  //! Reused while something records in the track
+  mutable std::vector<RowItem> m_withNew;
   mutable RowLayout m_layout;
   std::optional<QRectF> m_area;
   std::optional<QPointF> m_mouse;

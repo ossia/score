@@ -3,7 +3,9 @@
 #include "LiveTake.hpp"
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
+#include <QApplication>
 #include <QFontMetrics>
 #include <QPainter>
 
@@ -423,7 +425,7 @@ void paintHeader(QPainter& p, const LiveTake& t, const QRectF& r)
   f.setPointSizeF(8.5);
   f.setBold(true);
   p.setFont(f);
-  p.setPen(Qt::white);
+  p.setPen(score::inkOn(QApplication::palette(), takeFill(255, 0.15)));
   const QString st = t.status();
   const double sw = QFontMetrics{f}.horizontalAdvance(st) + 6.;
   const QRectF text{r.left() + d + 9., r.top(), r.width() - d - 12. - sw, r.height()};
@@ -509,6 +511,8 @@ void LiveTakeSpan::setGeometry(double zoom, double top, double height)
 {
   zoom = zoom > 0. ? zoom : 1.;
   height = std::max(24., height);
+  if(zoom == m_zoom && top == m_top && height == m_height)
+    return;
   m_zoom = zoom;
   m_top = top;
   m_height = height;

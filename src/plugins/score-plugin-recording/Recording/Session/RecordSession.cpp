@@ -803,14 +803,15 @@ void RecordSession::showLiveTakes()
     // Shown where the take goes: the box the menu was opened on, else its own
     Scenario::IntervalModel* box = s->box.data();
     s->liveShift = 0;
+    const auto host = hostOf(*s).process;
     if(m_options.target == RecordOptions::Target::ThisBox && m_options.takesInto)
     {
       box = const_cast<Scenario::IntervalModel*>(m_options.takesInto.data());
       s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
     }
-    else if(m_options.target == RecordOptions::Target::ThisBox && m_options.takesHost)
+    else if(host)
     {
-      if(auto* parent = Scenario::closestParentInterval(m_options.takesHost->parent()))
+      if(auto* parent = Scenario::closestParentInterval(host->parent()))
       {
         box = const_cast<Scenario::IntervalModel*>(parent);
         s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
@@ -838,7 +839,7 @@ void RecordSession::showLiveTakes()
       live->nodePosition = it->second;
       it->second.ry() += takeNodeSize.height() + 20.;
     }
-    live->host = hostOf(*s).process;
+    live->host = host;
     // Merged into a process of the box: no new node, shown over it
     live->newProcess = m_options.target != RecordOptions::Target::Into;
     if(m_options.target == RecordOptions::Target::Into)

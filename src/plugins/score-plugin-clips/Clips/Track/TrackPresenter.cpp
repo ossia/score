@@ -1,5 +1,6 @@
 #include "TrackPresenter.hpp"
 
+#include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Process.hpp>
 
 #include <Scenario/Application/Menus/MusicalPosition.hpp>
@@ -189,6 +190,22 @@ Presenter::Presenter(
   });
   con(ctx.selectionStack, &score::SelectionStack::currentSelectionChanged, view,
       [view] { view->update(); });
+
+  // In a slot, the interval shows them, as they can go over its end
+  if(const auto node = view->parentItem(); node && node->type() == Process::NodeItem::Type)
+  {
+    auto& live = Process::LiveTakes::instance();
+    con(live, &Process::LiveTakes::added, this, &Presenter::showTake);
+    con(live, &Process::LiveTakes::removed, this, [this](const Process::LiveTake* take) {
+      std::erase_if(m_takes, [take](const auto& span) {
+        if(span && span->take() != take)
+          return false;
+        delete span.data();
+        return true;
+      });
+    });
+    std::ranges::for_each(live.takes(), [this](auto* take) { showTake(take); });
+  }
 }
 
 Presenter::~Presenter()
@@ -209,6 +226,34 @@ void Presenter::setWidth(qreal width, qreal)
 void Presenter::setHeight(qreal height)
 {
   m_view->setHeight(height);
+  layoutTakes();
+}
+
+std::optional<std::pair<double, double>>
+Presenter::takeRow(const TimeVal& start, const TimeVal& end) const
+{
+  return m_view->rowOfNew(start, end);
+}
+
+void Presenter::showTake(Process::LiveTake* take)
+{
+  if(take->host != &m_track)
+    return;
+  auto span = new Process::LiveTakeSpan{*take, m_view};
+  m_takes.push_back(span);
+  connect(take, &Process::LiveTake::changed, this, [this] { layoutTakes(); });
+  layoutTakes();
+}
+
+void Presenter::layoutTakes()
+{
+  for(const auto& span : m_takes)
+    if(const auto take = span ? span->take() : nullptr)
+    {
+      const auto [top, height]
+          = m_view->rowOfNew(TimeVal{take->start}, TimeVal{take->end});
+      span->setGeometry(m_view->zoomRatio(), top, height);
+    }
 }
 
 void Presenter::putToFront()
@@ -224,6 +269,7 @@ void Presenter::putBehind()
 void Presenter::on_zoomRatioChanged(ZoomRatio ratio)
 {
   m_view->setZoomRatio(ratio);
+  layoutTakes();
 }
 
 void Presenter::parentGeometryChanged() { }

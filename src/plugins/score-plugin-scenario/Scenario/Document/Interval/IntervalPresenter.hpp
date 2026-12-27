@@ -95,6 +95,8 @@ protected:
   virtual double rackBottom() const;
   //! Where a process shows in this box, if it does
   std::optional<QRectF> layerRect(const QObject& process) const;
+  //! Where a take which goes in a process is shown, if this process is
+  std::optional<QRectF> hostRect(const Process::LiveTake& take) const;
   void layoutLiveTakes();
   //! Once for all the takes added or removed in one pass of the event loop:
   //! a session adds all of its takes at once

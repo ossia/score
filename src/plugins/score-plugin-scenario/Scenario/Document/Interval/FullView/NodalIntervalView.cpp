@@ -82,6 +82,11 @@ void NodalIntervalView::addLiveTake(Process::LiveTake* t)
   // A take is no effect: a view of the effects of a box does not show it
   if(m_itemsToShow == ItemsToShow::OnlyEffects)
     return;
+  // In the node of the process it goes in
+  if(t->host && ossia::any_of(m_nodeItems, [t](const auto* n) {
+       return &n->model() == t->host && !n->model().folded();
+     }))
+    return;
   auto* item = new Process::LiveTakeNode{*t, m_container};
   QPointF pos;
   if(t->nodePosition)

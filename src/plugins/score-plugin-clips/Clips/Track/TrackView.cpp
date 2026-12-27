@@ -304,6 +304,27 @@ QRectF View::rect(const TrackClip& clip) const
   return {};
 }
 
+std::pair<double, double> View::rowOfNew(TimeVal start, TimeVal end) const
+{
+  constexpr int32_t id = std::numeric_limits<int32_t>::max();
+  RowItem made{.start = start, .end = end, .id = id};
+  for(const auto& item : items())
+    if(item.start < end && start < item.end)
+      made.layer = std::max(made.layer, item.layer + 1);
+  if(made.layer == 0)
+    return {0., height()};
+  m_withNew.assign(items().begin(), items().end());
+  m_withNew.push_back(made);
+  RowLayout{}(m_withNew);
+  for(const auto& item : m_withNew)
+    if(item.id == id)
+    {
+      const auto r = rect(item);
+      return {r.top(), r.height()};
+    }
+  return {0., height()};
+}
+
 QRectF View::loopRect(const TrackClip& clip) const
 {
   for(const auto& item : items())

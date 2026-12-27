@@ -61,7 +61,11 @@ IntervalPresenter::IntervalPresenter(
     const auto add = [this](Process::LiveTake* t) {
       if(t->interval != &m_model)
         return false;
-      m_liveTakes.push_back(new Process::LiveTakeSpan{*t, m_view});
+      auto span = new Process::LiveTakeSpan{*t, m_view};
+      m_liveTakes.push_back(span);
+      // Its row among what is there depends on how far it goes
+      if(t->host)
+        connect(t, &Process::LiveTake::changed, this, [this] { layoutLiveTakes(); });
       return true;
     };
     for(auto* t : live.takes())
@@ -149,6 +153,22 @@ std::optional<QRectF> IntervalPresenter::layerRect(const QObject& process) const
   return std::nullopt;
 }
 
+std::optional<QRectF> IntervalPresenter::hostRect(const Process::LiveTake& take) const
+{
+  for(const auto& slot : m_slots)
+    if(auto* s = ossia::get_if<LayerSlotPresenter>(&slot))
+      for(const auto& layer : s->layers)
+        if(&layer.model() == take.host)
+          if(auto* view = layer.mainView(); view && view->isVisible())
+          {
+            const auto row = layer.mainPresenter()->takeRow(
+                TimeVal{take.start}, TimeVal{take.end});
+            const auto [top, height] = row.value_or(std::pair{0., view->height()});
+            return m_view->mapRectFromItem(view, QRectF{0., top, view->width(), height});
+          }
+  return std::nullopt;
+}
+
 void IntervalPresenter::layoutLiveTakes()
 {
   constexpr double band = 56.;
@@ -166,6 +186,15 @@ void IntervalPresenter::layoutLiveTakes()
       if(auto r = layerRect(*t->process))
       {
         span->setOverlay(true);
+        span->setGeometry(m_zoomRatio, r->top(), r->height());
+        continue;
+      }
+    }
+    if(t && t->host)
+    {
+      // In the process it goes in; over the end of the box if it goes on after it
+      if(const auto r = hostRect(*t))
+      {
         span->setGeometry(m_zoomRatio, r->top(), r->height());
         continue;
       }
