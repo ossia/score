@@ -11,6 +11,7 @@
 #include <Scenario/Application/Menus/TransportActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Minimap/OverviewButton.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
 #include <Scenario/Document/ScenarioDocument/SnapshotAction.hpp>
@@ -1016,6 +1017,8 @@ VerticalMinimap& ScenarioDocumentView::verticalMinimap()
 void ScenarioDocumentView::showRulers(bool b)
 {
   m_minimapView->setVisible(b);
+  m_extendButton->setVisible(b);
+  m_fitButton->setVisible(b);
   m_timeRulerView->setVisible(b);
   m_verticalMinimap->setActive(b);
 }

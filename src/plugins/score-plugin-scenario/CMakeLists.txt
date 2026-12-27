@@ -206,6 +206,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Event/ExecutionStatus.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Event/EventExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Metatypes.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Minimap/OverviewButton.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Minimap/Minimap.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Minimap/VerticalMinimap.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Document/Graph.hpp"
