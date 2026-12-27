@@ -103,7 +103,15 @@ ClipRow::ClipRow(const ClipModel& clip, QGraphicsItem* parent)
   for(const Selectable* s :
       std::initializer_list<const Selectable*>{&clip.content().selection, selectionOf(clip)})
     if(s)
-      con(*s, &Selectable::changed, this, [this] { m_over->updateLine(); });
+      con(*s, &Selectable::changed, this, [this] {
+        m_over->updateLine();
+        // Once all of the selection has changed
+        QMetaObject::invokeMethod(this, [this] {
+          const auto own = selectionOf(m_clip);
+          if(!m_clip.content().selection.get() && !(own && own->get()))
+            m_over->setPicked(FadePoint::None);
+        }, Qt::QueuedConnection);
+      });
   con(clip.content().metadata(), &score::ModelMetadata::ColorChanged, this,
       [this] { update(); });
 }
@@ -144,6 +152,7 @@ bool ClipRow::eventFilter(QObject* watched, QEvent* event)
     case QEvent::GraphicsSceneMousePress: {
       const auto mouse = static_cast<QGraphicsSceneMouseEvent*>(event);
       m_pressed.reset();
+      m_over->setPicked(FadePoint::None);
       if(mouse->button() == Qt::LeftButton && !mouse->modifiers()
          && isBackground(mouse->scenePos()))
         m_pressed = mouse->screenPos();
@@ -841,7 +850,7 @@ void ClipOverSlots::updateLine()
     const auto own = selectionOf(m_row.m_clip);
     const bool selected
         = m_row.m_clip.content().selection.get() || (own && own->get());
-    return pointed || (selected && !line().flat());
+    return pointed || m_picked != FadePoint::None || (selected && !line().flat());
   }();
   if(std::exchange(m_shown, shown) != shown)
     update();
@@ -861,6 +870,8 @@ FadePoint ClipOverSlots::pick(QPointF pos, bool bends) const
           : res == FadePoint::Out && l.point(FadePoint::Out)->x() < l.area().right() - 8.
               ? FadePoint::OutBend
               : l.slope(pos);
+  else if(res == FadePoint::None)
+    res = l.slope(pos);
   return res != FadePoint::None && contentAt(mapToScene(pos)) ? FadePoint::None : res;
 }
 
@@ -888,6 +899,14 @@ bool ClipOverSlots::collidesWithPath(
   // The mouse, for the scene, is a square of one pixel
   const auto r = path.controlPointRect();
   return r.width() <= 2. && r.height() <= 2. && contains(r.center());
+}
+
+void ClipOverSlots::setPicked(FadePoint point)
+{
+  if(std::exchange(m_picked, point) == point)
+    return;
+  updateLine();
+  update();
 }
 
 void ClipOverSlots::light(FadePoint point)
@@ -977,10 +996,12 @@ void ClipOverSlots::paint(
     fades.paintSilence(p, from, to);
     fades.paintLine(p, from, to);
     fades.paintLit(p, m_lit, from, to);
+    if(m_picked != m_lit)
+      fades.paintLit(p, m_picked, from, to);
     for(const auto point : {FadePoint::In, FadePoint::Out, FadePoint::Volume})
       if(point != FadePoint::Out || qobject_cast<const TrackClip*>(m_row.m_clip.parent()))
         if(const auto at = fades.point(point, fadePoints(fades.area().size())))
-          FadeLine::paintPoint(p, *at, m_lit == point);
+          FadeLine::paintPoint(p, *at, m_lit == point || m_picked == point);
     p.restore();
   }
 }
@@ -1002,6 +1023,12 @@ void ClipOverSlots::mousePressEvent(QGraphicsSceneMouseEvent* event)
   }
   event->accept();
   light(point);
+  setPicked(point);
+  // As in the track. The views deselect it first
+  QMetaObject::invokeMethod(&m_row, [this, point] {
+    m_row.selectClip();
+    setPicked(point);
+  }, Qt::QueuedConnection);
   m_row.press(ClipRow::Part::Fade, event->pos(), point);
   updateLine();
 }
@@ -1032,10 +1059,14 @@ void ClipOverSlots::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 void ClipOverSlots::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 {
   const auto point = pick(event->pos(), event->modifiers() & Qt::ShiftModifier);
-  if(point == FadePoint::None || point == FadePoint::InBend || point == FadePoint::OutBend)
+  const auto& skin = score::Skin::instance();
+  if(point == FadePoint::None)
     unsetCursor();
+  else if(point == FadePoint::InBend || point == FadePoint::OutBend)
+    setCursor(skin.CursorScaleV);
   else
-    setCursor(score::Skin::instance().cursor(Qt::CrossCursor));
+    setCursor(skin.cursor(Qt::CrossCursor));
+  setToolTip(helpOf(point));
   light(point);
 }
 

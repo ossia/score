@@ -95,7 +95,7 @@ public:
   //! What toggles its loop, in its title. Empty when there is no room.
   [[nodiscard]] QRectF loopRect(const TrackClip& clip) const;
   //! The part of a clip which can be grabbed at that point
-  //! `bends`: a slope and its point are what bends them.
+  //! `bends`: a slope is taken before the edges of the clip, and its point bends it.
   [[nodiscard]] Hit hit(QPointF pos, bool bends = false) const;
   //! The gain of a clip as it is drawn, with these settings. None when it has none.
   [[nodiscard]] std::optional<FadeLine>
@@ -139,6 +139,15 @@ public:
     QString value;
   };
   void setFading(std::optional<Fading> fading);
+  //! The fade that was clicked last, or its slope: lit as long as its clip is
+  //! selected, as the segment of an automation
+  struct Picked
+  {
+    QPointer<const TrackClip> clip;
+    FadePoint point{};
+  };
+  void setPicked(Picked picked);
+  [[nodiscard]] const Picked& picked() const noexcept { return m_picked; }
   //! Where a click would cut: this clip, or without one those selected
   struct Cut
   {
@@ -239,6 +248,7 @@ private:
   //! Reused while something records in the track
   mutable std::vector<RowItem> m_withNew;
   mutable RowLayout m_layout;
+  Picked m_picked;
   std::optional<QRectF> m_area;
   std::optional<QPointF> m_mouse;
   //! As of the last time it was painted: the names stay in it.

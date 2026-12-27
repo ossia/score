@@ -1179,6 +1179,48 @@ TEST_CASE("What is dragged is as long wherever it is over the track", "[clips][g
   });
 }
 
+TEST_CASE("The slope of a fade is taken as the segment of an automation", "[clips][gui][fades]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 400);
+    auto& view = *static_cast<Track::View*>(f.a.view);
+    {
+      EditBuilder edit{f.ctx};
+      auto p = c.placement();
+      p.settings.setFadeIn(ms(100));
+      edit.place(c, p);
+      CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::FadeClips{edit.finish()});
+    }
+    const auto line = view.fadeLine(c, c.clip().settings());
+    REQUIRE(line);
+    const auto on = line->at(250.);
+    f.hover(on);
+    CHECK(view.hit(on).part == Track::Part::FadeInBend);
+    CHECK(view.cursor().shape() == score::Skin::instance().CursorScaleV.shape());
+    // Beside it, the clip
+    CHECK(view.hit(on + QPointF{0., 25.}).part == Track::Part::Body);
+    // The edge is still to trim
+    CHECK(view.hit(line->at(202.) - QPointF{0., 1.}).part == Track::Part::Start);
+
+    f.step("bent without Shift", [&] { f.drag(on, on + QPointF{0., -15.}); }, [&] {
+      CHECK(c.clip().settings().fadeInBend > 0.1);
+      CHECK(c.clip().settings().fadeIn == ms(100));
+      CHECK(c.start() == ms(200));
+    });
+
+    const auto index = f.doc.commandStack().currentIndex();
+    f.click(on);
+    CHECK(f.doc.commandStack().currentIndex() == index);
+    CHECK(c.selection.get());
+    CHECK(view.picked().clip == &c);
+    CHECK(view.picked().point == FadePoint::InBend);
+    f.leave();
+    CHECK(view.picked().point == FadePoint::InBend);
+    f.click({400, 60});
+    CHECK(view.picked().point == FadePoint::None);
+    f.click(on);
+    f.ctx.selectionStack.deselect();
+    CHECK(view.picked().point == FadePoint::None);
   });
 }
 
@@ -3816,10 +3858,28 @@ TEST_CASE("The fade of an open clip is over its slots", "[clips][gui][fullview][
       CHECK(now.fadeInBend == Catch::Approx(60. / line.area().height()).margin(0.02));
       CHECK(now.fadeIn == ms(1000));
     });
-    // Without it, the slope is not taken
-    drag(onMedia, {0., -30.});
-    CHECK(c.clip().settings() == s);
+    once(onMedia, {0., -30.}, Qt::NoModifier, [&](const ClipSettings& now) {
+      CHECK(now.fadeInBend == Catch::Approx(60. / line.area().height()).margin(0.02));
+      CHECK(now.fadeIn == ms(1000));
+    });
+
+    // A slope is pointed at, clicked, and stays as it is taken
+    hover(onMedia);
+    CHECK(over.lit() == FadePoint::InBend);
+    CHECK(over.cursor().shape() == score::Skin::instance().CursorScaleV.shape());
+    CHECK_FALSE(over.toolTip().isEmpty());
+    f.ctx.selectionStack.deselect();
+    drag(onMedia, {});
     CHECK(stack.currentIndex() == index);
+    score::test::spin(50);
+    CHECK(c.selection.get());
+    hover(onMedia + QPointF{0., 40.});
+    CHECK(over.lit() == FadePoint::None);
+    CHECK(over.picked() == FadePoint::InBend);
+    CHECK(over.showsLine());
+    f.ctx.selectionStack.deselect();
+    score::test::spin(50);
+    CHECK(over.picked() == FadePoint::None);
 
     // Where the automation has something, it is the one which is taken
     QPointF crossing;

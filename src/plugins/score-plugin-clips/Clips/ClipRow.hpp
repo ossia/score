@@ -30,9 +30,12 @@ public:
 
   [[nodiscard]] FadeLine line() const;
   [[nodiscard]] bool showsLine() const noexcept { return m_shown; }
-  //! What is taken at this position. With \p bends, the slopes.
+  //! What is taken at this position. With \p bends, a point bends its slope.
   [[nodiscard]] FadePoint pick(QPointF pos, bool bends) const;
   [[nodiscard]] FadePoint lit() const noexcept { return m_lit; }
+  //! What was clicked last: lit until something else is
+  void setPicked(FadePoint point);
+  [[nodiscard]] FadePoint picked() const noexcept { return m_picked; }
   //! From where the loop is repeated after the content
   [[nodiscard]] std::optional<double> turnsFrom() const;
 
@@ -66,6 +69,7 @@ private:
   QRectF m_rect;
   std::optional<QPointF> m_mouse;
   FadePoint m_lit{};
+  FadePoint m_picked{};
   bool m_shown{};
   //! While the scene is asked what is there, this item is not
   mutable bool m_looking{};

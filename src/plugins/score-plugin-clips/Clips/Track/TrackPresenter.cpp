@@ -197,8 +197,11 @@ Presenter::Presenter(
     view->update();
     view->showHelp();
   });
-  con(ctx.selectionStack, &score::SelectionStack::currentSelectionChanged, view,
-      [view] { view->update(); });
+  con(ctx.selectionStack, &score::SelectionStack::currentSelectionChanged, view, [view] {
+    if(const auto& clip = view->picked().clip; clip && !clip->selection.get())
+      view->setPicked({});
+    view->update();
+  });
 
   // In a slot, the interval shows them, as they can go over its end
   if(const auto node = view->parentItem(); node && node->type() == Process::NodeItem::Type)
@@ -506,8 +509,10 @@ void Presenter::on_pressed(QPointF pos)
   m_part = part;
   m_other = other;
   m_shiftBends = false;
+  m_view->setPicked({clip, clip ? fadePoint(part) : FadePoint::None});
   if(clip && splitsOnClick())
   {
+    m_view->setPicked({});
     m_main = nullptr;
     if(!clip->selection.get())
       select(std::vector{clip});

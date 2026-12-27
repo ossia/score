@@ -52,6 +52,25 @@ FadePoints fadePoints(QSizeF clip) noexcept
   return clip.height() < 48. ? FadePoints::Ends : FadePoints::All;
 }
 
+QString helpOf(FadePoint point)
+{
+  switch(point)
+  {
+    case FadePoint::None:
+      break;
+    case FadePoint::In:
+      return QObject::tr("Drag to fade in, with Shift to bend the fade");
+    case FadePoint::Out:
+      return QObject::tr("Drag to fade out, with Shift to bend the fade");
+    case FadePoint::InBend:
+    case FadePoint::OutBend:
+      return QObject::tr("Drag up or down to bend the fade. Double-click for a straight one");
+    case FadePoint::Volume:
+      return QObject::tr("Drag up or down to change the volume");
+  }
+  return {};
+}
+
 FadeLine::FadeLine(const ClipSettings& s, const QRectF& area, ZoomRatio zoom) noexcept
     : m_settings{s}
     , m_area{area}

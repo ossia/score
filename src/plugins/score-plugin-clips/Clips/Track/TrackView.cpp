@@ -364,6 +364,15 @@ Hit View::hit(QPointF pos, bool bends) const
            other ? const_cast<TrackClip*>(other->clip) : nullptr};
     });
     const bool point = h.part != Part::Body;
+    const auto slope = [&] {
+      if(fadePoints(r.size()) == FadePoints::Nothing)
+        return Part::Body;
+      const auto line = fadeLine(item);
+      const auto on = line ? line->slope(pos) : FadePoint::None;
+      return on == FadePoint::InBend    ? Part::FadeInBend
+             : on == FadePoint::OutBend ? Part::FadeOutBend
+                                        : Part::Body;
+    };
     if(bends)
     {
       using enum Part;
@@ -383,15 +392,7 @@ Hit View::hit(QPointF pos, bool bends) const
           h = {h.clip, FadeInBend};
           break;
         case Body:
-          if(fadePoints(r.size()) != FadePoints::Nothing)
-            if(const auto line = fadeLine(item))
-            {
-              const auto slope = line->slope(pos);
-              if(slope == FadePoint::InBend)
-                h.part = FadeInBend;
-              else if(slope == FadePoint::OutBend)
-                h.part = FadeOutBend;
-            }
+          h.part = slope();
           break;
         default:
           break;
@@ -405,6 +406,8 @@ Hit View::hit(QPointF pos, bool bends) const
         h.part = Part::End;
       else if(loop.contains(pos))
         h.part = Part::Loop;
+      else
+        h.part = slope();
     }
 
     const bool handle = h.part != Part::Body;
@@ -1047,6 +1050,14 @@ void View::setFading(std::optional<Fading> fading)
   update();
 }
 
+void View::setPicked(Picked picked)
+{
+  if(picked.clip == m_picked.clip && picked.point == m_picked.point)
+    return;
+  m_picked = std::move(picked);
+  update();
+}
+
 void View::paintSilence(QPainter& p, const RowItem& item, const QRectF& seen) const
 {
   const auto& s = item.clip->clip().settings();
@@ -1082,7 +1093,9 @@ void View::paintFades(QPainter& p, const RowItem& item, const QRectF& seen) cons
   const auto& clip = *item.clip;
   const bool hovered = m_hovered == &clip || m_hoveredToo == &clip;
   const bool dragged = m_fading && (m_fading->clip == &clip || clip.selection.get());
-  if(!hovered && !dragged)
+  const bool picked = !m_fading && m_picked.point != FadePoint::None
+                      && m_picked.clip == &clip && clip.selection.get();
+  if(!hovered && !dragged && !picked)
     return;
   const auto r = rect(item);
   if(fadePoints(r.size()) == FadePoints::Nothing)
@@ -1098,11 +1111,14 @@ void View::paintFades(QPainter& p, const RowItem& item, const QRectF& seen) cons
   const auto lit = m_fading ? m_fading->part : m_hoveredPart;
   if(m_hovered == &clip || m_fading)
     line->paintLit(p, fadePoint(lit), from, to);
+  if(picked)
+    line->paintLit(p, m_picked.point, from, to);
 
   eachPoint(item, [&](Part part, QPointF at, const RowItem& of, const RowItem*) {
     const bool on = part == lit && (m_fading ? dragged : of.clip == m_hovered);
-    if(hovered || on)
-      FadeLine::paintPoint(p, at, on);
+    const bool taken = picked && of.clip == &clip && fadePoint(part) == m_picked.point;
+    if(hovered || on || picked)
+      FadeLine::paintPoint(p, at, on || taken);
     if(on && m_fading && m_fading->clip == of.clip && !m_fading->value.isEmpty())
     {
       const auto& skin = score::Skin::instance();
@@ -1196,14 +1212,11 @@ QString View::tip(const Hit& h) const
     case Part::End:
       return tr("Drag to trim. Ctrl does not snap. L loops the content until the end.");
     case Part::FadeIn:
-      return tr("Drag to fade in, with Shift to bend the fade");
     case Part::FadeOut:
-      return tr("Drag to fade out, with Shift to bend the fade");
     case Part::FadeInBend:
     case Part::FadeOutBend:
-      return tr("Drag up or down to bend the fade");
     case Part::Volume:
-      return tr("Drag up or down to change the volume");
+      return helpOf(fadePoint(h.part));
     case Part::CrossStart:
     case Part::CrossEnd:
       return tr("Drag to change how long the crossfade is");
@@ -1229,9 +1242,11 @@ void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
   switch(h.part)
   {
     case Part::Nothing:
+      unsetCursor();
+      break;
     case Part::FadeInBend:
     case Part::FadeOutBend:
-      unsetCursor();
+      setCursor(skin.CursorScaleV);
       break;
     case Part::Body:
       setCursor(skin.CursorOpenHand);

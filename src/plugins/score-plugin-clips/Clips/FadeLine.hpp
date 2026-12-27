@@ -4,6 +4,7 @@
 #include <QPointF>
 #include <QRectF>
 #include <QSizeF>
+#include <QString>
 
 #include <score_plugin_clips_export.h>
 
@@ -36,6 +37,8 @@ enum class FadePoints : int8_t
   All
 };
 [[nodiscard]] SCORE_PLUGIN_CLIPS_EXPORT FadePoints fadePoints(QSizeF clip) noexcept;
+//! What dragging it does
+[[nodiscard]] QString helpOf(FadePoint point);
 
 /**
  * @brief The gain of a clip as one line: fade in, volume, fade out.
