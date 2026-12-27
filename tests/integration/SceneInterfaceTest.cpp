@@ -1468,7 +1468,8 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
     m.disp.submit(new AddSceneMarker{m.itv, at(100.), m.verse});
     m.disp.submit(new AddSceneMarker{m.itv, at(250.), m.chorus});
     m.disp.submit(new AddSceneMarker{m.itv, at(400.), m.verse});
-    process_events();
+    // A new document stops the transport, which resets the positions 50 ms later
+    score::test::wait_until([] { return false; }, 100);
     auto& row = m.row();
     auto& stack = doc->commandStack();
     const int steps = stack.currentIndex();
