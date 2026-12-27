@@ -157,15 +157,11 @@ ReplaceState::ReplaceState(
 
 namespace
 {
-//! The automations that a message to one of the addresses can change from a state
+//! The automations that a value of one of the addresses can change from a state
 std::vector<Automation::ProcessModel*>
-automationsAround(const Scenario::StateModel& state, const State::MessageList& messages)
+automationsAround(
+    const Scenario::StateModel& state, const ossia::hash_set<State::Address>& addresses)
 {
-  ossia::hash_set<State::Address> addresses;
-  addresses.reserve(messages.size());
-  for(const auto& m : messages)
-    addresses.insert(m.address.address);
-
   std::vector<Automation::ProcessModel*> res;
   ossia::hash_set<const void*> seen{&state};
   std::vector<const Scenario::StateModel*> states{&state};
@@ -322,7 +318,11 @@ void ReplaceStateBase::updateProcessMessages(
 
   // FIXME only difference with the one below is the lack of "newstate", this can be refactored
 
-  const auto automations = automationsAround(state, messages);
+  ossia::hash_set<State::Address> addresses;
+  addresses.reserve(messages.size());
+  for(const auto& m : messages)
+    addresses.insert(m.address.address);
+  const auto automations = automationsAround(state, addresses);
   m_automations.reserve(automations.size());
   for(auto* autom : automations)
     m_automations.push_back({*autom, AutomationShape::of(*autom), {}});
@@ -374,6 +374,23 @@ void ReplaceStateBase::updateProcessMessages(
 
   updateTreeWithMessageList(m_newState, messages);
 }
+
+KeepStateValues::KeepStateValues(
+    const Scenario::StateModel& state, std::span<const State::Address> addresses)
+{
+  m_path = state;
+  m_oldState = state.messages().rootNode();
+  ossia::hash_set<State::Address> set;
+  set.reserve(addresses.size());
+  for(const auto& address : addresses)
+    set.insert(address);
+  const auto automations = automationsAround(state, set);
+  m_automations.reserve(automations.size());
+  for(auto* autom : automations)
+    m_automations.push_back({*autom, AutomationShape::of(*autom), {}});
+}
+
+void KeepStateValues::redo(const score::DocumentContext&) const { }
 
 AddMessagesToState::AddMessagesToState(
     const Scenario::StateModel& state, const State::MessageList& messages)

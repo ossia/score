@@ -488,6 +488,12 @@ QPointF freeProcessPositionBelow(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
 
+//! In a column from the top left of the processes of `model`, under them: what
+//! is made there without being asked where, one under the other.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionInColumn(
+    const Scenario::IntervalModel& model, QSizeF size) noexcept;
+
 //! The position closest to `desired` where a node of that size does not
 //! overlap any process of `model`, whichever side of them it is on: what a
 //! drop at `desired` gets when something is already there.
@@ -528,6 +534,16 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPositionBefore(
     const Scenario::IntervalModel& model, const Process::ProcessModel& next,
     const Process::ProcessModel* created = nullptr) noexcept;
+
+//! The same for a node of a known size, which is not made yet
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionAfter(
+    const Scenario::IntervalModel& model, const Process::ProcessModel& previous,
+    QSizeF size) noexcept;
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionBefore(
+    const Scenario::IntervalModel& model, const Process::ProcessModel& next,
+    QSizeF size) noexcept;
 
 struct ParentTimeInfo
 {

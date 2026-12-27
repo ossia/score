@@ -183,6 +183,8 @@ private:
   //! Frames of audio a peak of the live view covers
   static constexpr int peakFrames = 256;
   void place();
+  //! The view goes to what place() made, if it does not show it
+  void showPlaced() const;
   //! Where playback starts for a recording into a new box of a scenario
   TimeVal playDate() const;
   //! With playFromHere: where in the document playback starts when it does
@@ -212,9 +214,9 @@ private:
   int m_liveTick{};
   //! A process of a take, in a new slot, at its place in the node view
   Process::ProcessModel* createTake(
-      Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
-      const Process::ProcessData& data);
-  //! A take of an inlet plays into it
+      Scenario::Command::Macro& macro, const Source& s,
+      const Scenario::IntervalModel& box, const Process::ProcessData& data);
+  //! A take of an inlet plays into it: its process, or what holds it
   void connectToInlet(
       Scenario::Command::Macro& macro, const Process::ProcessModel& take,
       const Process::Port& port);
@@ -228,6 +230,17 @@ private:
   //! What an address got, from the value it had when its take started
   static std::vector<ValueTake::Event> addressValues(const Source& s);
   bool inPasses() const noexcept;
+  //! A loop starts with the box it goes in, turned to play in time. Else it gets a
+  //! box of its own from where it was played.
+  bool loopsFromStart(const Source& s, const Scenario::IntervalModel& into) const noexcept;
+  //! Where its node goes in the node view: next to the port it was recorded from if
+  //! it is a loop, in front of an inlet, after an outlet
+  QPointF nodePosition(
+      const Source& s, const Scenario::IntervalModel& box,
+      const Process::ProcessModel* take = nullptr) const;
+  Process::ProcessModel* createNode(
+      Scenario::Command::Macro& macro, const Source& s,
+      const Scenario::IntervalModel& box, const Process::ProcessData& data);
   //! Audio or texture inputs among the addresses: they wait for no message
   bool hasStreamAddresses() const noexcept;
   void listenToDevices();
@@ -280,6 +293,22 @@ private:
   const Scenario::IntervalModel* m_takesBox{};
   //! Where the takes of ports go when not in their own box; null for there
   const Scenario::IntervalModel* takesBox(Scenario::Command::Macro& macro);
+  //! The closest process around the source which was asked to hold takes
+  [[nodiscard]] Scenario::TakeHostList::Found hostOf(const Source& s) const;
+  //! In the closest process around the source which was asked to hold takes
+  //! (Scenario::TakeHost): an interval made for this one; null without any
+  const Scenario::IntervalModel* hostedBox(
+      const Source& s, std::optional<Scenario::Command::Macro>& macro, int64_t start,
+      int64_t length, int64_t content);
+  //! Those of addresses, in RecordOptions::takesHost: one interval for all
+  bool placeInHost(
+      Scenario::Command::Macro& macro, std::vector<AddressTake>& takes,
+      std::vector<FileTake>& files);
+  //! The intervals made by the last placement
+  std::vector<std::pair<const Scenario::TakeHost*, const Scenario::IntervalModel*>>
+      m_hosted;
+  //! The inlets they were recorded from, for the processes that hold them to play in
+  std::vector<std::pair<const Process::ProcessModel*, const Process::Port*>> m_hostedInlets;
   Scenario::Point m_point{};
   AddressPlacement m_placement{AddressPlacement::Automations};
   CurveOptions m_curves{};
@@ -323,6 +352,10 @@ public:
 private:
   //! Every process the takes were placed as, passes included
   std::vector<QPointer<Process::ProcessModel>> m_placed;
+  //! The clips that place() made
+  std::vector<QPointer<const Scenario::IntervalModel>> m_madeForHosts;
+  //! Of the box that the takes go in, before place()
+  std::vector<Id<Process::ProcessModel>> m_hadProcesses;
   int m_countInBeats{};
   //! The boxes the takes are timed on, ticked while recording even empty
   std::vector<std::shared_ptr<ossia::time_interval>> m_observed;

@@ -60,6 +60,8 @@ public:
 
   const std::vector<SlotPresenter>& getSlots() const { return m_slots; }
   double on_playPercentageChanged(double t);
+  //! Where the slot of a process is in the scene. Empty if it has none.
+  [[nodiscard]] QRectF slotRect(const Process::ProcessModel& proc) const;
 
   MusicalGrid& grid() const noexcept;
 

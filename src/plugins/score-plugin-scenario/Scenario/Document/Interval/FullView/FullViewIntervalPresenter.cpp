@@ -242,6 +242,15 @@ void FullViewIntervalPresenter::updateSharedHeight()
         std::max(least, std::floor(left / count)));
 }
 
+QRectF FullViewIntervalPresenter::slotRect(const Process::ProcessModel& proc) const
+{
+  const auto slot = const_cast<FullViewIntervalPresenter&>(*this).layerSlotOf(proc);
+  if(!slot || !slot->header || !slot->footer)
+    return {};
+  return slot->header->mapRectToScene(slot->header->boundingRect())
+         | slot->footer->mapRectToScene(slot->footer->boundingRect());
+}
+
 void FullViewIntervalPresenter::updateEmptyPlace()
 {
   const bool shown = m_slots.empty() && !m_solo;

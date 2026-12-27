@@ -8,9 +8,11 @@
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
@@ -28,6 +30,7 @@
 #include <ossia/network/dataspace/dataspace.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace Recording
@@ -115,21 +118,20 @@ QPointF takeNodePosition(const Scenario::IntervalModel& box, std::optional<QPoin
 {
   if(asked)
     return freeNodePosition(box, *asked);
-  QPointF anchor{};
-  bool first = true;
-  for(const auto& p : box.processes)
-  {
-    const auto pos = p.position();
-    anchor = first ? pos : QPointF{std::min(anchor.x(), pos.x()), std::min(anchor.y(), pos.y())};
-    first = false;
-  }
-  return freeNodePosition(box, anchor);
+  return freeNodePosition(box, Scenario::newProcessPositionInColumn(box, takeNodeSize));
 }
 
-QPointF freeNodePosition(const Scenario::IntervalModel& box, QPointF wanted)
+QPointF freeNodePosition(
+    const Scenario::IntervalModel& box, QPointF wanted, QSizeF size,
+    const Process::ProcessModel* ignore)
 {
-  // As any process created in the node view: below what is in the way
-  return Scenario::freeProcessPositionBelow(box, wanted, takeNodeSize);
+  // As any process created in the node view: below what is in the way. The
+  // title and the frame are drawn above the position of a node.
+  constexpr double above = Process::NodeItemGeometry::TitleHeight + 4.;
+  const auto top = Scenario::freeProcessPositionBelow(
+      box, {wanted.x(), wanted.y() - above}, {size.width(), size.height() + above},
+      ignore);
+  return {top.x(), top.y() + above};
 }
 namespace
 {
@@ -254,6 +256,15 @@ void placeInto(
     CurveOptions curves, const std::vector<FileTake>& files, int64_t origin,
     int64_t span, int64_t offset, std::optional<QPointF> nodePosition)
 {
+  if(placement == AddressPlacement::Automations)
+  {
+    std::vector<State::Address> addresses;
+    addresses.reserve(takes.size());
+    for(const auto& t : takes)
+      addresses.push_back(t.address);
+    macro.keepValuesAround(box, addresses);
+  }
+
   Placer place{nodePosition};
   std::vector<const AddressTake*> as_messages;
   for(const auto& t : takes)
@@ -295,6 +306,17 @@ void placeInto(
 }
 }
 
+double heightAfter(const Scenario::ProcessModel& scenario, const Scenario::StateModel& state)
+{
+  double y = state.heightPercentage();
+  if(!state.nextInterval())
+    return y;
+  for(const auto& id : Scenario::parentEvent(state, scenario).states())
+    if(auto it = scenario.states.find(id); it != scenario.states.end())
+      y = std::max(y, it->heightPercentage());
+  return std::min(0.95, y + 0.1);
+}
+
 Scenario::IntervalModel* placeAddressTakes(
     Scenario::Command::Macro& macro, const Scenario::ProcessModel& scenario, double y,
     const std::vector<AddressTake>& takes, AddressPlacement placement,
@@ -324,13 +346,7 @@ Scenario::IntervalModel* placeAddressTakesAfter(
   // From the state, or from a new one of its event under its states
   const Scenario::StateModel* first = &state;
   if(state.nextInterval())
-  {
-    double y = state.heightPercentage();
-    for(const auto& id : ev->states())
-      if(auto it = scenario.states.find(id); it != scenario.states.end())
-        y = std::max(y, it->heightPercentage());
-    first = &macro.createState(scenario, ev->id(), std::min(0.95, y + 0.1));
-  }
+    first = &macro.createState(scenario, ev->id(), heightAfter(scenario, state));
   auto& box = macro.createIntervalAfter(
       scenario, first->id(), {TimeVal{end}, first->heightPercentage()});
   // Dated in the scenario: what starts after the state starts that far in.

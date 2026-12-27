@@ -1286,6 +1286,20 @@ QPointF freeProcessPositionBelow(
   return rect.topLeft();
 }
 
+QPointF newProcessPositionInColumn(const IntervalModel& model, QSizeF size) noexcept
+{
+  QPointF anchor{};
+  bool first = true;
+  for(const Process::ProcessModel& p : model.processes)
+  {
+    const auto pos = p.position();
+    anchor = std::exchange(first, false)
+                 ? pos
+                 : QPointF{std::min(anchor.x(), pos.x()), std::min(anchor.y(), pos.y())};
+  }
+  return freeProcessPositionBelow(model, anchor, size, nullptr);
+}
+
 QPointF freeProcessPositionNear(
     const IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore) noexcept
@@ -1429,8 +1443,10 @@ QPointF newProcessPositionAround(const IntervalModel& model, QPointF center) noe
   return newProcessPositionNear(model, center);
 }
 
-QPointF newProcessPositionAfter(
-    const IntervalModel& model, const Process::ProcessModel& previous,
+namespace
+{
+QPointF positionAfter(
+    const IntervalModel& model, const Process::ProcessModel& previous, QSizeF size,
     const Process::ProcessModel* created) noexcept
 {
   // Anchored to the node it is chained after, and never pushed further right
@@ -1440,19 +1456,50 @@ QPointF newProcessPositionAfter(
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
-  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
   return freeProcessPositionBelow(model, desired, size, created);
+}
+}
+
+QPointF newProcessPositionAfter(
+    const IntervalModel& model, const Process::ProcessModel& previous,
+    const Process::ProcessModel* created) noexcept
+{
+  return positionAfter(
+      model, previous, created ? nodeFootprint(*created) : minimumNodeFootprint, created);
+}
+
+QPointF newProcessPositionAfter(
+    const IntervalModel& model, const Process::ProcessModel& previous,
+    QSizeF size) noexcept
+{
+  return positionAfter(model, previous, size, nullptr);
+}
+
+namespace
+{
+QPointF positionBefore(
+    const IntervalModel& model, const Process::ProcessModel& next, QSizeF size,
+    const Process::ProcessModel* created) noexcept
+{
+  // See positionAfter: the X belongs to the node it is chained to.
+  const QPointF desired{
+      next.position().x() - size.width() - nodeHorizontalMargin, next.position().y()};
+  return freeProcessPositionBelow(model, desired, size, created);
+}
 }
 
 QPointF newProcessPositionBefore(
     const IntervalModel& model, const Process::ProcessModel& next,
     const Process::ProcessModel* created) noexcept
 {
-  // See newProcessPositionAfter: the X belongs to the node it is chained to.
-  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
-  const QPointF desired{
-      next.position().x() - size.width() - nodeHorizontalMargin, next.position().y()};
-  return freeProcessPositionBelow(model, desired, size, created);
+  return positionBefore(
+      model, next, created ? nodeFootprint(*created) : minimumNodeFootprint, created);
+}
+
+QPointF newProcessPositionBefore(
+    const IntervalModel& model, const Process::ProcessModel& next, QSizeF size) noexcept
+{
+  return positionBefore(model, next, size, nullptr);
 }
 
 // TODO refactor by grepping for _cast.*IntervalModel
