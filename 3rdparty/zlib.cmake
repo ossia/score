@@ -27,6 +27,31 @@ if(_score_zlib_system)
   if(TARGET ZLIB::ZLIB)
     add_library(score_zlib INTERFACE)
     target_link_libraries(score_zlib INTERFACE ZLIB::ZLIB)
+
+    # The MSVC SDK's zlib is the MinGW SDK's, as Threedim's SPZ uses it: its
+    # zconf.h includes <unistd.h> always, and its crc32 calls MinGW's stack
+    # probe ___chkstk_ms, which MSVC's runtime names __chkstk (on x86_64 both
+    # probe the pages below rsp - rax and leave rsp alone).
+    if(OSSIA_SDK AND MSVC)
+      set(_unistd "${CMAKE_BINARY_DIR}/3rdparty/zlib-msvc-compat")
+      file(CONFIGURE OUTPUT "${_unistd}/unistd.h" CONTENT [=[
+/* What the zconf.h of a zlib configured where unistd.h exists takes of it */
+#ifndef SCORE_ZLIB_UNISTD_H
+#define SCORE_ZLIB_UNISTD_H
+#include <io.h>
+#include <stdio.h>
+#include <sys/types.h>
+#if defined(__STDC__) && __STDC__
+/* Strict C: <sys/types.h> leaves off_t out */
+typedef _off_t off_t;
+#endif
+#endif
+]=] @ONLY)
+      target_include_directories(score_zlib SYSTEM INTERFACE "${_unistd}")
+      if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+        target_link_options(score_zlib INTERFACE "LINKER:/alternatename:___chkstk_ms=__chkstk")
+      endif()
+    endif()
   endif()
 endif()
 
