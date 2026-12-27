@@ -16,6 +16,7 @@
 #include <score/model/Skin.hpp>
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/FormColumns.hpp>
@@ -33,6 +34,9 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <memory>
+#include <optional>
+#include <utility>
 namespace Process
 {
 InspectorWidgetDelegateFactory::~InspectorWidgetDelegateFactory() = default;
@@ -118,6 +122,38 @@ private:
   }
 };
 
+//! The process follows the field; an edit is one step, or none if it ends as it began
+template <typename Command>
+void editTime(
+    score::TimeSpinBox& field, ProcessModel& process,
+    TimeVal (ProcessModel::*value)() const noexcept, const score::DocumentContext& doc)
+{
+  const auto before = std::make_shared<std::optional<TimeVal>>();
+  const auto submit = [&field, &process, value, &doc, before] {
+    const TimeVal now = (process.*value)();
+    const TimeVal t = field.time();
+    if(t == now)
+      return;
+    if(!*before)
+      *before = now;
+    doc.dispatcher.submit<Command>(process, t);
+  };
+  QObject::connect(&field, &score::TimeSpinBox::timeChanged, &field, submit);
+  QObject::connect(
+      &field, &score::TimeSpinBox::editingFinished, &field,
+      [submit, before, &process, value, &doc] {
+    // The button can be released further than the last move
+    submit();
+    const auto start = std::exchange(*before, std::nullopt);
+    if(!start)
+      return;
+    if((process.*value)() == *start)
+      doc.dispatcher.rollback();
+    else
+      doc.dispatcher.commit();
+  });
+}
+
 class InspectorWidget : public QWidget
 {
   QPointer<ProcessModel> m_proc;
@@ -193,11 +229,7 @@ public:
         // Negative: the content starts that long after the process.
         so->setMinimumTime(ossia::time_value{-ossia::time_value::infinite_min});
         so->setTime(process.startOffset());
-        connect(
-            so, &score::TimeSpinBox::timeChanged, this, [&](const ossia::time_value& t) {
-              if(t != process.startOffset())
-                CommandDispatcher<>{doc.commandStack}.submit<SetStartOffset>(process, t);
-            });
+        editTime<SetStartOffset>(*so, process, &ProcessModel::startOffset, doc);
         con(process, &ProcessModel::startOffsetChanged, this, [so](TimeVal t) {
           if(t != so->time())
             so->setTime(t);
@@ -214,12 +246,7 @@ public:
         auto so = new score::TimeSpinBox;
         so->setMinimumTime(TimeVal::fromMsecs(10));
         so->setTime(process.loopDuration());
-        connect(
-            so, &score::TimeSpinBox::timeChanged, this,
-            [&](const ossia::time_value& t) {
-          if(t != process.loopDuration())
-            CommandDispatcher<>{doc.commandStack}.submit<SetLoopDuration>(process, t);
-            });
+        editTime<SetLoopDuration>(*so, process, &ProcessModel::loopDuration, doc);
         con(process, &ProcessModel::loopDurationChanged, this, [so](TimeVal t) {
           if(t != so->time())
             so->setTime(t);

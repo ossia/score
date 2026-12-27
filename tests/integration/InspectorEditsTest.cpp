@@ -119,6 +119,24 @@ score::InlineEdit* editTime(score::TimeSpinBox& time)
   return edit;
 }
 
+//! Drags a time by its first number; the button is released by what this returns
+auto drag(score::TimeSpinBox& field, std::initializer_list<int> moves)
+{
+  const auto send = [&field, pos = QPointF{10., field.height() / 2.}](
+                        QEvent::Type type, double y, Qt::MouseButton b) {
+    const QPointF to = pos + QPointF{0., y};
+    QMouseEvent e{type, to, field.mapToGlobal(to), b, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&field, &e);
+  };
+  send(QEvent::MouseButtonPress, 0., Qt::LeftButton);
+  for(const int y : moves)
+    send(QEvent::MouseMove, y, Qt::NoButton);
+  return [send, last = *(moves.end() - 1)](int further = 0) {
+    send(QEvent::MouseButtonRelease, last + further, Qt::LeftButton);
+    score::test::settle(3);
+  };
+}
+
 //! A box from the start of the score, and its end
 struct Fixture
 {
@@ -385,21 +403,6 @@ TEST_CASE("The durations shown are those of the interval", "[integration][inspec
     CHECK(min->time() == oldMin);
 
     // Dragged, it stops there for as long as the mouse is further
-    const auto drag = [](score::TimeSpinBox& field, std::initializer_list<int> moves) {
-      const QPointF pos{10., field.height() / 2.};
-      const auto send = [&](QEvent::Type type, double y, Qt::MouseButton b) {
-        const QPointF to = pos + QPointF{0., y};
-        QMouseEvent e{type, to, field.mapToGlobal(to), b, Qt::LeftButton, Qt::NoModifier};
-        QApplication::sendEvent(&field, &e);
-      };
-      send(QEvent::MouseButtonPress, 0., Qt::LeftButton);
-      for(const int y : moves)
-        send(QEvent::MouseMove, y, Qt::NoButton);
-      return [send, last = *(moves.end() - 1)] {
-        send(QEvent::MouseButtonRelease, last, Qt::LeftButton);
-        score::test::settle(3);
-      };
-    };
     type(*min, "0 . 1 . 0 . 00");
     const int d = f.steps();
     {
@@ -637,6 +640,65 @@ TEST_CASE("The bounds of a step sequencer are kept as they are", "[integration][
       press(*b, Qt::Key_Return);
     CHECK(f.steps() == n);
     CHECK(proc->property("min").toDouble() == 0.125);
+  });
+}
+
+TEST_CASE("Dragging a time of a process makes one step", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto* proc = score::test::add_process(
+        f.doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {});
+    REQUIRE(proc);
+    f.inspect(*proc);
+
+    const auto check = [&](const QString& row, const auto& value) {
+      INFO(row.toStdString());
+      auto* field = f.field<score::TimeSpinBox>(row);
+      const TimeVal before = value();
+      const int n = f.steps();
+
+      // The process follows during the drag, up to where the button is released
+      auto release = drag(*field, {-6, -12, -30});
+      CHECK(value() > before);
+      CHECK(value() == field->time());
+      CHECK(f.steps() == n);
+      const TimeVal during = value();
+      release(-12);
+      CHECK(value() > during);
+      CHECK(value() == field->time());
+      CHECK(f.steps() == n + 1);
+      const TimeVal after = value();
+      f.undo();
+      CHECK(value() == before);
+      CHECK(field->time() == before);
+      CHECK(f.steps() == n);
+
+      // Brought back where it was, there is nothing to undo
+      drag(*field, {-6, -30, 0})();
+      CHECK(value() == before);
+      CHECK(f.steps() == n);
+      REQUIRE(f.doc.commandStack().canRedo());
+      f.doc.commandStack().redo();
+      score::test::settle(3);
+      CHECK(value() == after);
+      f.undo();
+
+      auto* edit = editTime(*field);
+      edit->setText("3 . 0 . 0 . 00");
+      press(*edit, Qt::Key_Return);
+      score::test::settle(3);
+      CHECK(value() == field->time());
+      CHECK(value() != before);
+      CHECK(f.steps() == n + 1);
+      f.undo();
+      CHECK(value() == before);
+    };
+    check("Start offset", [&] { return proc->startOffset(); });
+    check("Loop length", [&] { return proc->loopDuration(); });
   });
 }
 
