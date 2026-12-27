@@ -1718,6 +1718,11 @@ score_add_test(test_integration_nodal_slot_placement
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# What the inspector shows for a process never shows as a window of its own
+score_add_test(test_integration_inspector_no_window
+  SOURCES InspectorNoWindowTest.cpp
+  GUI
+  PLUGINS score_plugin_nodal score_plugin_scenario score_lib_process)
 # Beside the timeline, its overview scrolls it up and down
 score_add_test(test_integration_timeline_minimap
   SOURCES TimelineMinimapTest.cpp
