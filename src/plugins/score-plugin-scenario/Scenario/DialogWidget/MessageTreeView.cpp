@@ -23,12 +23,69 @@
 #include <QContextMenuEvent>
 #include <QHeaderView>
 #include <QMenu>
-#include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <qnamespace.h>
+
+#include <algorithm>
 
 class QWidget;
 namespace Scenario
 {
+namespace
+{
+class MessageColumns final : public QObject
+{
+public:
+  MessageColumns(QAbstractItemView& view, QHeaderView& header)
+      : QObject{&header}
+      , m_view{view}
+      , m_header{header}
+  {
+    header.setStretchLastSection(false);
+    header.setSectionResizeMode(0, QHeaderView::Interactive);
+    header.setSectionResizeMode(1, QHeaderView::Stretch);
+    connect(&header, &QHeaderView::sectionResized, this, [this](int section) {
+      if(section == 0 && !m_fitting)
+        m_chosen = true;
+    });
+    connect(view.model(), &QAbstractItemModel::modelReset, this, [this] { fit(); });
+    header.viewport()->installEventFilter(this);
+    fit();
+  }
+
+private:
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if(event->type() == QEvent::Resize || event->type() == QEvent::Show)
+      fit();
+    return QObject::eventFilter(watched, event);
+  }
+
+  void fit()
+  {
+    if(m_chosen || m_fitting)
+      return;
+    const QScopedValueRollback fitting{m_fitting, true};
+    const int wanted
+        = std::max(m_view.sizeHintForColumn(0), m_header.sectionSizeHint(0));
+    const int least = m_header.minimumSectionSize();
+    const int room = m_header.viewport()->width()
+                     - std::max(least, m_header.viewport()->width() / 4);
+    m_header.resizeSection(0, std::max(least, std::min(wanted, room)));
+  }
+
+  QAbstractItemView& m_view;
+  QHeaderView& m_header;
+  bool m_fitting{};
+  bool m_chosen{};
+};
+}
+
+void setupMessageColumns(QAbstractItemView& view, QHeaderView& header)
+{
+  new MessageColumns{view, header};
+}
+
 MessageTreeView::MessageTreeView(const StateModel& model, QWidget* parent)
     : QTreeView{parent}
     , m_model{model}
@@ -64,11 +121,7 @@ MessageTreeView::MessageTreeView(const StateModel& model, QWidget* parent)
   expandAll();
   con(m_model.messages(), &MessageItemModel::modelReset, this, &QTreeView::expandAll);
 
-  header()->resizeSection(
-      (int)MessageItemModel::Column::Name,
-      (1 - m_valueColumnSize - 0.1) * this->width());
-  header()->resizeSection(
-      (int)MessageItemModel::Column::Value, m_valueColumnSize * this->width());
+  setupMessageColumns(*this, *header());
 
   this->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
   this->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
@@ -96,16 +149,6 @@ void MessageTreeView::removeNodes()
   CommandDispatcher<> dispatcher{
       score::IDocument::documentContext(m_model).commandStack};
   dispatcher.submit(cmd);
-}
-
-void MessageTreeView::resizeEvent(QResizeEvent* ev)
-{
-  ev->ignore();
-  header()->resizeSection(
-      (int)MessageItemModel::Column::Name,
-      (1 - m_valueColumnSize - 0.1) * this->width());
-  header()->resizeSection(
-      (int)MessageItemModel::Column::Value, m_valueColumnSize * this->width());
 }
 
 void MessageTreeView::contextMenuEvent(QContextMenuEvent* event)
