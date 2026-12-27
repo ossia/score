@@ -28,6 +28,13 @@ QGraphicsPixmapButton::QGraphicsPixmapButton(
     this->setTransformationMode(Qt::SmoothTransformation);
 }
 
+void QGraphicsPixmapButton::setPixmaps(QPixmap pressed, QPixmap released)
+{
+  m_pressed = std::move(pressed);
+  m_released = std::move(released);
+  setPixmap(m_released);
+}
+
 void QGraphicsPixmapButton::setBlinking(bool b)
 {
   if(b == m_blinking.isActive())

@@ -681,6 +681,47 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("The zoom buttons of a slot stay in what is shown of it", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc, 200000.);
+    auto proc = dropEffect(*doc, itv, effect_key);
+    if(!proc)
+      SKIP("avnd Counter not built");
+    run_events_for(100);
+    auto nodal = nodalViewOf(*doc, *proc);
+    REQUIRE(nodal);
+    score::ZoomItem* zoom{};
+    for(auto item : nodal->childItems())
+      if(auto z = dynamic_cast<score::ZoomItem*>(item))
+        zoom = z;
+    REQUIRE(zoom);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(pr);
+    auto& gv = pr->view().view();
+    REQUIRE(nodal->sceneBoundingRect().width() > 1.5 * visibleSlot(*doc, *nodal).width());
+    const QPointF before = zoom->scenePos();
+    auto bar = gv.horizontalScrollBar();
+    REQUIRE(bar->maximum() > 0);
+    bar->setValue(bar->maximum() / 2);
+    run_events_for(50);
+    CHECK(zoom->scenePos().x() > before.x());
+    for(auto button : zoom->childItems())
+    {
+      const QRectF r = button->sceneBoundingRect();
+      const QRectF slot = visibleSlot(*doc, *nodal);
+      CAPTURE(r.left(), r.top(), slot.left(), slot.top());
+      CHECK(slot.contains(r));
+    }
+    // Where the view starts, not in the middle of it
+    CHECK(
+        zoom->scenePos().x() - visibleSlot(*doc, *nodal).left() < 20.);
+  });
+}
+
 TEST_CASE(
     "Nodes dropped together on a box wider than the view are shown in the part the view shows",
     "[integration][nodal][gui]")
