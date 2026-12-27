@@ -107,6 +107,23 @@ std::optional<State::Expression> draggedTrigger(const QMimeData& mime)
   return std::nullopt;
 }
 
+bool canDropExpression(const QMimeData& mime)
+{
+  return mime.hasFormat(score::mime::messagelist());
+}
+
+std::optional<State::Expression> droppedExpression(const QMimeData& mime)
+{
+  if(auto e = draggedTrigger(mime))
+    return e;
+  Mime<State::MessageList>::Deserializer des{mime};
+  const State::MessageList messages = des.deserialize();
+  if(messages.empty())
+    return std::nullopt;
+  return State::parseExpression(
+      "{" + State::toString(State::Pulse{messages[0].address.address}) + "}");
+}
+
 static State::MessageList draggedMessages(const QMimeData& mime)
 {
   Mime<State::MessageList>::Deserializer des{mime};

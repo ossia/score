@@ -36,6 +36,11 @@ triggerFor(const State::Address& address, const Device::AddressSettingsCommon& s
 SCORE_PLUGIN_SCENARIO_EXPORT std::optional<State::Expression>
 draggedTrigger(const QMimeData& mime);
 
+//! The same, or for messages an impulse of the address of the first one.
+SCORE_PLUGIN_SCENARIO_EXPORT std::optional<State::Expression>
+droppedExpression(const QMimeData& mime);
+SCORE_PLUGIN_SCENARIO_EXPORT bool canDropExpression(const QMimeData& mime);
+
 //! Whether these are messages, a control or processes that a scene can send.
 SCORE_PLUGIN_SCENARIO_EXPORT bool canDropInSceneState(const QMimeData& mime);
 //! Adds them to what the scene sends: an undo step. False if nothing was added.

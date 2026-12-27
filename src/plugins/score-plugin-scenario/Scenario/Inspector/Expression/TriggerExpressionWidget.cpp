@@ -1,7 +1,5 @@
 #include "TriggerExpressionWidget.hpp"
 
-#include <State/MessageListSerialization.hpp>
-
 #include <Scenario/Application/Drops/DropAddress.hpp>
 #include <Scenario/Inspector/Expression/ExpressionEditorWidget.hpp>
 
@@ -13,7 +11,6 @@
 
 #include <QDragEnterEvent>
 #include <QHBoxLayout>
-#include <QMimeData>
 #include <QToolButton>
 
 #include <wobjectimpl.h>
@@ -91,25 +88,16 @@ void TriggerExpressionWidget::edit(State::Expression e)
 
 void TriggerExpressionWidget::dragEnterEvent(QDragEnterEvent* event)
 {
-  if(event->mimeData()->hasFormat(score::mime::messagelist()))
+  if(canDropExpression(*event->mimeData()))
     event->accept();
 }
 
 void TriggerExpressionWidget::dropEvent(QDropEvent* event)
 {
-  if(auto e = draggedTrigger(*event->mimeData()))
+  if(auto e = droppedExpression(*event->mimeData()))
   {
     edit(*std::move(e));
     event->accept();
-    return;
   }
-  Mime<State::MessageList>::Deserializer des{*event->mimeData()};
-  const State::MessageList messages = des.deserialize();
-  if(messages.empty())
-    return;
-  if(auto e = State::parseExpression(
-         "{" + State::toString(State::Pulse{messages[0].address.address}) + "}"))
-    edit(*std::move(e));
-  event->accept();
 }
 }
