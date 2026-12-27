@@ -41,6 +41,9 @@ public:
   //! Execution thread: takes the id attachAndRegister returned, unless a newer
   //! script change superseded it in the meantime (then that node is dropped).
   void adoptId(int32_t new_id, int expected_script_index);
+  //! Execution thread: drops the running node; nothing is drawn until the next
+  //! prepareScript().
+  void removeScript();
   void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override;
 
 private:

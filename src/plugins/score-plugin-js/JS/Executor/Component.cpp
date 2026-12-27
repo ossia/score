@@ -24,7 +24,10 @@
 
 #include <score/tools/Bind.hpp>
 
+#include <ossia/detail/logger.hpp>
+
 #include <stdexcept>
+#include <utility>
 
 namespace JS
 {
@@ -144,6 +147,10 @@ void Component::on_scriptChange()
     cur_type = Gpu;
   }
 
+  // The script was removed already: an edit notifies its change more than once
+  if(cur_type != next_type && m_waitsForNextPlay)
+    return;
+
   Execution::Transaction commands{system()};
 
   // 0. Unregister all the previous inlets / outlets
@@ -163,23 +170,26 @@ void Component::on_scriptChange()
   for(auto ctrl : process().outlets())
     disconnect(ctrl, nullptr, this, nullptr);
 
+  // The two kinds of script run in different nodes, and the node is not replaced
+  // while playing: the one there stays, without script nor ports.
+  if(cur_type != next_type)
+  {
+    removeScript(commands);
+    commands.run_all();
+    m_waitsForNextPlay = true;
+    ossia::logger().warn(
+        "{}: the script {}. It will run the next time the score is played.",
+        process().metadata().getName().toStdString(),
+        next_type == Gpu ? "now has texture ports" : "has no texture ports anymore");
+    return;
+  }
+
   const auto& script = process().qmlData();
   // 1. Recreate ports & change the script
-  if(cur_type == next_type)
-  {
-    if(next_type == Cpu)
-      new_ports = on_cpuScriptChange(script, commands);
-    else if(next_type == Gpu)
-      new_ports = on_gpuScriptChange(script, commands);
-  }
-  else
-  {
-    // FIXME destroy the node
-    if(next_type == Cpu)
-      new_ports = on_cpuScriptChange(script, commands);
-    else if(next_type == Gpu)
-      new_ports = on_gpuScriptChange(script, commands);
-  }
+  if(next_type == Cpu)
+    new_ports = on_cpuScriptChange(script, commands);
+  else if(next_type == Gpu)
+    new_ports = on_gpuScriptChange(script, commands);
 
   // 3. Register the inlets / outlets
   auto& [inls, outls, controlSetups] = new_ports;
@@ -200,10 +210,38 @@ void Component::on_scriptChange()
     commands.commands.push_back(std::move(cmd));
   controlSetups.clear();
 
+  // The interval's edges went away with the ports
+  if(std::exchange(m_waitsForNextPlay, false))
+    portsReplaced(&commands);
+
   commands.run_all();
 
   m_oldInlets = process().inlets();
   m_oldOutlets = process().outlets();
+}
+
+void Component::removeScript(Execution::Transaction& commands)
+{
+  auto recable = std::shared_ptr<ossia::recabler>(
+      new ossia::recabler{node, system().execGraph, {}, {}});
+  if(auto cpu = std::dynamic_pointer_cast<js_node>(node))
+  {
+    commands.push_back([cpu, recable] {
+      cpu->removeScript();
+      (*recable)();
+    });
+  }
+#if defined(SCORE_HAS_GPU_JS)
+  else if(auto gpu = std::dynamic_pointer_cast<gpu_exec_node>(node))
+  {
+    // What was on its way to this script is dropped
+    ++gpu->script_index;
+    commands.push_back([gpu, recable] {
+      gpu->removeScript();
+      (*recable)();
+    });
+  }
+#endif
 }
 
 std::tuple<ossia::inlets, ossia::outlets, std::vector<Execution::ExecutionCommand>>

@@ -29,12 +29,14 @@ public:
 
 private:
   void on_scriptChange();
+  void removeScript(Execution::Transaction& commands);
   std::tuple<ossia::inlets, ossia::outlets, std::vector<Execution::ExecutionCommand>>
   on_cpuScriptChange(const QString& script, Execution::Transaction& trans);
   std::tuple<ossia::inlets, ossia::outlets, std::vector<Execution::ExecutionCommand>>
   on_gpuScriptChange(const QString& script, Execution::Transaction& trans);
   Process::Inlets m_oldInlets;
   Process::Outlets m_oldOutlets;
+  bool m_waitsForNextPlay{};
 };
 
 using ComponentFactory = ::Execution::ProcessComponentFactory_T<Component>;
