@@ -24,6 +24,7 @@
 #include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
 #include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -1225,6 +1226,31 @@ TEST_CASE("An event deleted while its panel waits to refresh", "[integration][in
       }
       score::test::settle(3);
     }
+  });
+}
+
+TEST_CASE("Two events of one sync are merged by the command", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    auto* create
+        = new Scenario::Command::CreateEvent_State{f.scenario, f.sync->id(), 0.8};
+    const auto eventId = create->createdEvent();
+    const auto stateId = create->createdState();
+    disp.submit(create);
+    const auto events = f.sync->events();
+    REQUIRE(events.size() == 2);
+
+    // As when an interval is dropped on a state beside its own
+    CHECK_NOTHROW(disp.submit(
+        new Scenario::Command::MergeEvents{f.scenario, f.event->id(), eventId}));
+    CHECK(f.sync->events().size() == 1);
+    CHECK(f.scenario.findEvent(eventId) == nullptr);
+    CHECK(f.scenario.states.at(stateId).eventId() == f.event->id());
+    f.undo();
+    CHECK(f.sync->events() == events);
+    CHECK(f.scenario.states.at(stateId).eventId() == eventId);
   });
 }
 
