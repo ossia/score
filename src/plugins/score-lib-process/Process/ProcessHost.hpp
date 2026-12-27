@@ -46,6 +46,10 @@ public:
     return const_cast<ProcessHost*>(this)->childProcesses();
   }
 
+  //! Whether the host made this child itself and removes it itself: the user
+  //! can neither remove it nor move it elsewhere.
+  virtual bool ownsChild(const ProcessModel&) const noexcept { return false; }
+
   //! The process implementing this interface.
   virtual ProcessModel& hostProcess() noexcept = 0;
   const ProcessModel& hostProcess() const noexcept
