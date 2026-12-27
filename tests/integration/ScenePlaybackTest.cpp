@@ -2060,7 +2060,7 @@ TEST_CASE(
     exec.request_play_global(true);
     REQUIRE(score::test::spin_until([&] { return now() > 300.; }));
     REQUIRE(!box.executing());
-    CHECK(!Scenario::isOver(box));
+    CHECK(Scenario::coming(box) == Scenario::Coming::Later);
     Scenario::launchOrStartScene(box, 1);
     CHECK(box.sceneStatus().pending == chorus);
 

@@ -12,6 +12,8 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Scene/SceneFollow.hpp>
+#include <Scenario/Execution/ScenarioExecution.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -920,12 +922,20 @@ TEST_CASE("What is launched after the end of the interval is played with it", "[
     run(8);
     REQUIRE_FALSE(box->executing());
 
+    // It asks for the box, which nothing plays here but this test
+    auto& exec = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    QObject::disconnect(&exec, nullptr, nullptr, nullptr);
+    int asked = 0;
+    QObject::connect(
+        &exec, &Scenario::ScenarioExecution::jumpInInterval, box,
+        [&](Scenario::IntervalModel* itv) { asked += itv == box; });
     if(scene)
       Launcher::launchScene(*launcher, launcher->rows()[0].scene);
     else
       Launcher::launch(*launcher, {.clip = clip.id()});
     run(4);
     CHECK(count == 0);
+    CHECK(asked == 1);
 
     auto comp
         = score::findComponent<Execution::ScenarioComponentBase>(scenar.components());

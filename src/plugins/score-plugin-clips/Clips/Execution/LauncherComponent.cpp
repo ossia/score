@@ -744,6 +744,24 @@ void Component::on_request(const Request& r)
 {
   if(m_stopped)
     return;
+  const auto interval = Scenario::closestParentInterval(&process());
+  const auto when
+      = interval ? Scenario::coming(*interval) : Scenario::Coming::Playing;
+  if(r.clip && (r.kind == Request::Press || r.kind == Request::Start))
+  {
+    const auto it = process().clips.find(*r.clip);
+    if(when == Scenario::Coming::Never || it == process().clips.end())
+      return;
+    if(when == Scenario::Coming::Over)
+      return startWith(*it, r);
+  }
+  else if(when == Scenario::Coming::Over && r.kind != Request::Release && !m_asked.empty())
+  {
+    if(r.clip)
+      if(const auto it = process().clips.find(*r.clip); it != process().clips.end())
+        return forgetAsked(it->lane());
+    return forgetAsked(r.lane);
+  }
   ossia::launcher_request req;
   req.kind = static_cast<ossia::launcher_request::kind_t>(r.kind);
   req.rate = r.quantization.value_or(-1.);
@@ -760,6 +778,87 @@ void Component::on_request(const Request& r)
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     launcher->request(req);
   });
+}
+
+void Component::startWith(const LauncherClip& clip, const Request& r)
+{
+  auto& interval = *Scenario::closestParentInterval(&process());
+  const auto it = m_players.find(clip.id().val());
+  if(it == m_players.end())
+    return;
+  // The interval waits, and not the clip once it has started
+  in_exec([launcher = engine(), clip = it->second.engineId] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    launcher->request(
+        {.rate = 0., .clip = clip, .kind = ossia::launcher_request::start});
+  });
+  std::erase_if(m_asked, [&](const auto& a) { return a.first == clip.lane(); });
+  m_asked.emplace_back(clip.lane(), clip.id());
+  showAsked();
+  const auto scenes = process().scenesInterval();
+  const auto rate = r.quantization ? r.quantization : clip.launch().quantization;
+  m_start.ask(
+      interval, rate.value_or(scenes ? Scenario::sceneQuantization(*scenes) : 0.), 0.);
+}
+
+void Component::forgetAsked(const std::optional<Id<Lane>>& lane)
+{
+  std::erase_if(m_asked, [&](const auto& a) { return !lane || a.first == *lane; });
+  std::vector<ossia::launcher_request> left;
+  left.reserve(m_asked.size());
+  for(const auto& [l, clip] : m_asked)
+    if(const auto it = m_players.find(clip.val()); it != m_players.end())
+      left.push_back(
+          {.rate = 0.,
+           .clip = it->second.engineId,
+           .kind = ossia::launcher_request::start});
+  if(const auto interval = Scenario::closestParentInterval(&process());
+     interval && m_asked.empty() && !interval->sceneStatus().pending)
+    m_start.cancel(*interval);
+  in_exec([launcher = engine(), left = std::move(left)] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    // Stopped already: it forgets what it was asked
+    launcher->stop();
+    for(const auto& r : left)
+      launcher->request(r);
+  });
+  showAsked();
+}
+
+void Component::showAsked()
+{
+  std::vector<std::pair<Id<Lane>, LaneStatus>> res;
+  res.reserve(process().lanes().size());
+  for(const auto& lane : process().lanes())
+  {
+    LaneStatus status;
+    if(const auto it = ossia::find_if(
+           m_asked, [&](const auto& a) { return a.first == lane.id; });
+       it != m_asked.end())
+    {
+      status.waiting = it->second;
+      status.waits = LaneStatus::Start;
+    }
+    res.emplace_back(lane.id, status);
+  }
+  process().setStatus(std::move(res));
+}
+
+void Component::pollAsked()
+{
+  if(m_asked.empty())
+    return;
+  const auto interval = Scenario::closestParentInterval(&process());
+  if(interval && interval->executing())
+  {
+    // From there on the engine tells what the lanes do
+    m_asked.clear();
+    (void)m_start.isLost(*interval);
+  }
+  else if(!interval || m_start.isLost(*interval))
+  {
+    forgetAsked({});
+  }
 }
 
 void Component::takePending()
@@ -795,6 +894,7 @@ void Component::on_timer()
   showTriggers();
   takeOver(true);
   watchOutgoing();
+  pollAsked();
 
   bool changed = false;
   for(auto& [id, lane] : m_lanes)

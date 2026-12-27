@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/ExecutionSetup.hpp>
+#include <Scenario/Execution/WaitedStart.hpp>
 #include <Process/Scene/Scene.hpp>
 
 #include <Scenario/Execution/TriggerMonitor.hpp>
@@ -48,6 +49,8 @@ private:
   void followMarkers();
   void cancelMove();
   void showWaiting(const Process::SceneRequest& r);
+  //! The interval is over: it starts again with the scene.
+  void startWith(Process::SceneRequest r);
 
   struct SceneState
   {
@@ -81,5 +84,6 @@ private:
   //! The clock has told that it waits to be moved
   bool m_moveSeen{};
   uint32_t m_refused{};
+  WaitedStart m_start;
 };
 }

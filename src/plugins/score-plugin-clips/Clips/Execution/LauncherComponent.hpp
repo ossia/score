@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/Execution/ProcessComponent.hpp>
+#include <Scenario/Execution/WaitedStart.hpp>
 #include <Process/ExecutionSetup.hpp>
 
 #include <Scenario/Execution/TriggerMonitor.hpp>
@@ -147,6 +148,12 @@ private:
   void publishLater();
   void updateClock();
   void on_request(const Request& r);
+  //! The interval is over, and starts again for a clip.
+  void startWith(const LauncherClip& clip, const Request& r);
+  //! Those that wait for that, but for the ones of this lane, or for all of them
+  void forgetAsked(const std::optional<Id<Lane>>& lane);
+  void showAsked();
+  void pollAsked();
   void takePending();
   void on_timer();
   void showTriggers();
@@ -175,6 +182,8 @@ private:
   bool m_recording{};
   bool m_publishing{};
   bool m_stopped{};
+  Execution::WaitedStart m_start;
+  std::vector<std::pair<Id<Lane>, Id<LauncherClip>>> m_asked;
 };
 
 using ComponentFactory = Execution::ProcessComponentFactory_T<Component>;

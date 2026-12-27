@@ -299,6 +299,18 @@ void IntervalScenes::request(const Process::SceneRequest& r)
   if(r.kind == Process::SceneRequest::Back)
     m_interval->setFollowsMarkers(true);
   const bool moves = r.kind == Process::SceneRequest::Move;
+  if(r.kind == Process::SceneRequest::Cancel)
+    m_start.cancel(*m_interval);
+  else if(r.kind != Process::SceneRequest::Back)
+    switch(Scenario::coming(*m_interval))
+    {
+      case Scenario::Coming::Never:
+        return;
+      case Scenario::Coming::Over:
+        return startWith(r);
+      default:
+        break;
+    }
   // One thing waits at a time
   if(!moves && m_interval->waitingMarker())
     cancelMove();
@@ -324,6 +336,29 @@ void IntervalScenes::request(const Process::SceneRequest& r)
   });
   if(!m_interval->executing())
     showWaiting(r);
+}
+
+void IntervalScenes::startWith(Process::SceneRequest r)
+{
+  r.kind = r.kind == Process::SceneRequest::Move ? Process::SceneRequest::Launch : r.kind;
+  if(r.kind == Process::SceneRequest::Launch && !m_interval->scenes()->find(r.scene))
+    return;
+  showWaiting(r);
+  const auto& asked = m_interval->sceneStatus().pending;
+  const auto scene = asked ? m_interval->scenes()->find(*asked) : nullptr;
+  if(!scene)
+    return;
+  // The interval waits, and not its scene once it has started
+  const ossia::scene_request req{
+      .rate = 0., .scene = scene->id.val(), .source = ossia::scene_source(r.asker)};
+  m_ctx.executionQueue.enqueue([clock = m_clock, req] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    clock->request(req);
+  });
+  m_start.ask(
+      *m_interval,
+      r.quantization.value_or(Scenario::sceneQuantization(*m_interval, *scene)),
+      Scenario::sceneLateTolerance(*m_interval, *scene));
 }
 
 void IntervalScenes::showWaiting(const Process::SceneRequest& r)
@@ -365,6 +400,8 @@ void IntervalScenes::poll()
   if(!m_interval)
     return;
   pollTriggers();
+  if(m_start.isLost(*m_interval) && m_interval->sceneStatus().pending)
+    request({.kind = Process::SceneRequest::Cancel});
   ossia::scene_snapshot snap;
   if(!m_clock->read(snap))
     return;

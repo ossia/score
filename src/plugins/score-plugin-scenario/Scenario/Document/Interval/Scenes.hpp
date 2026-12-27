@@ -85,13 +85,12 @@ QString sceneMarkerText(const IntervalModel& interval, const TimeVal& from);
 SCORE_PLUGIN_SCENARIO_EXPORT
 TimeVal playDate(const IntervalModel& interval);
 
-//! Asks for a scene as someone does with the mouse. Nothing if the interval
-//! does not play.
+//! Asks for a scene as someone does with the mouse. An interval that is over starts again
+//! with it, when a launch of the scene would happen. Nothing if the document does not play.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void launchScene(const IntervalModel& interval, int index);
 
-//! Same, and an interval that is over, or in what does not play, starts with it, from its
-//! beginning. One that is still to come starts with it when it does.
+//! Same, and if the document does not play, the interval starts with it, from its beginning.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void launchOrStartScene(const IntervalModel& interval, int index);
 
@@ -99,8 +98,19 @@ void launchOrStartScene(const IntervalModel& interval, int index);
 //! was paused.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void playAround(const QObject& object);
-//! It has played, or was left out, in a scenario that still plays.
-SCORE_PLUGIN_SCENARIO_EXPORT bool isOver(const IntervalModel& interval);
+enum class Coming : uint8_t
+{
+  Playing,
+  //! It is still to come, or can be launched
+  Later,
+  //! It has played, or was left out, in a scenario that still plays: it can start again.
+  Over,
+  //! What it is in is over
+  Never
+};
+//! While the document plays. What waits for the interval to start is only shown as long as
+//! that can happen.
+SCORE_PLUGIN_SCENARIO_EXPORT Coming coming(const IntervalModel& interval);
 
 //! The interval plays from a marker, once it gets to what a launch of its scene waits
 //! for, or to this `rate`.

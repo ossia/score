@@ -971,7 +971,9 @@ public:
   // `interval` is one that has scenes, or any interval inside it. `scene` is a
   // name or an index. Two scenes never have the same name: "Verse" becomes "Verse 2".
 
-  //! Launches a scene of a playing interval, never through the undo stack.
+  //! Launches a scene of a playing interval, never through the undo stack. While the
+  //! score plays: an interval that is over starts again with it, one that is still to
+  //! come starts with it when it does.
   //! `options`: `quantize`, as launch's. Default: what the
   //! scenes of the interval say. `moveTo`: "first", "previous", "next" or "nearest", the
   //! interval also goes to that marker of the scene, from where it plays.

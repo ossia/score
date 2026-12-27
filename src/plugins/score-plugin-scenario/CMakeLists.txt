@@ -283,6 +283,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/StateSender.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/IntervalScenes.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/WaitedStart.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/TriggerMonitor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ForwardedPorts.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.hpp"
@@ -531,6 +532,7 @@ set(SRCS ${SRCS}
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/StateSender.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/IntervalScenes.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/WaitedStart.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ForwardedPorts.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.cpp"
 

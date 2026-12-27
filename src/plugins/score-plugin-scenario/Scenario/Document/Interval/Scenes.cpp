@@ -11,7 +11,6 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
-#include <score/model/ComponentUtils.hpp>
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 
@@ -21,7 +20,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/MusicalGrid.hpp>
 #include <Scenario/Execution/ScenarioExecution.hpp>
-#include <Scenario/Process/ScenarioExecution.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -200,13 +199,35 @@ void launchScene(const IntervalModel& interval, int index)
     plug->execution().resumeDocument();
 }
 
-bool isOver(const IntervalModel& interval)
+Coming coming(const IntervalModel& interval)
 {
-  const auto scenario = qobject_cast<const ProcessModel*>(interval.parent());
-  if(!scenario || !scenario->executing() || interval.executing())
-    return false;
-  const auto status = startEvent(interval, *scenario).status();
-  return status == ExecutionStatus::Happened || status == ExecutionStatus::Disposed;
+  if(interval.executing())
+    return Coming::Playing;
+  const auto around = interval.parent() ? closestParentInterval(interval.parent()) : nullptr;
+  if(!around)
+    return Coming::Later;
+  const bool gone = [&] {
+    const auto c = coming(*around);
+    return c == Coming::Over || c == Coming::Never;
+  }();
+
+  if(const auto scenario = qobject_cast<const ProcessModel*>(interval.parent()))
+  {
+    if(!scenario->executing())
+      return gone ? Coming::Never : Coming::Later;
+    const auto status = startEvent(interval, *scenario).status();
+    return status == ExecutionStatus::Happened || status == ExecutionStatus::Disposed
+               ? Coming::Over
+               : Coming::Later;
+  }
+
+  // The content of a clip: without a date it is launched, which starts what is around
+  const auto in = dynamic_cast<const ScenarioInterface*>(interval.parent());
+  const auto end = in ? in->dateAround(interval.duration.defaultDuration()) : std::nullopt;
+  if(!end)
+    return coming(*around) == Coming::Never ? Coming::Never : Coming::Later;
+  return gone || (around->executing() && playDate(*around) > *end) ? Coming::Never
+                                                                   : Coming::Later;
 }
 
 void launchOrStartScene(const IntervalModel& interval, int index)
@@ -214,26 +235,13 @@ void launchOrStartScene(const IntervalModel& interval, int index)
   const auto s = interval.scenes();
   if(!s || !ossia::valid_index(index, s->scenes))
     return;
-  const bool running = interval.sceneStatus().running;
-  if(running && !isOver(interval))
+  if(interval.sceneStatus().running)
     return launchScene(interval, index);
   auto& itv = const_cast<IntervalModel&>(interval);
   // Its execution takes it when it starts
-  if(running)
-  {
-    Process::SceneRequest r;
-    r.scene = index;
-    r.quantization = 0.;
-    r.asker = Process::SceneAsker::Interface;
-    itv.sceneRequested(r);
-  }
-  else
-  {
-    itv.setSceneStatus(
-        {.pending = s->scenes[index].id,
-         .pendingAsker = Process::SceneAsker::Interface});
-  }
-  // While what is around it plays, at the date a launch would wait for
+  itv.setSceneStatus(
+      {.pending = s->scenes[index].id,
+       .pendingAsker = Process::SceneAsker::Interface});
   if(const auto plug
      = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>())
     plug->execution().jumpInInterval(
@@ -277,10 +285,14 @@ void playFromMarker(
          .kind = Process::SceneRequest::Move,
          .asker = asker});
   }
-  else if(!interval.followsMarkers() && !interval.sceneStatus().running)
+  else if(!interval.followsMarkers())
   {
     // What is pressed plays, even if the markers are off
-    itv.setSceneStatus({.pending = scene->id, .pendingAsker = asker});
+    if(interval.sceneStatus().running)
+      itv.sceneRequested(
+          {.scene = s->indexOf(scene->id), .quantization = rate, .asker = asker});
+    else
+      itv.setSceneStatus({.pending = scene->id, .pendingAsker = asker});
   }
   exec.jumpInInterval(&itv, marker.date, rate, sceneLateTolerance(interval, *scene));
   exec.resumeDocument();
@@ -341,15 +353,7 @@ void addLaunchAndMove(
 
 void cancelScene(const IntervalModel& interval)
 {
-  if(!interval.sceneStatus().running || isOver(interval))
-  {
-    const_cast<IntervalModel&>(interval).forgetWaitingScene();
-    // The interval itself waits to start with it
-    if(const auto scenario = qobject_cast<const ProcessModel*>(interval.parent()))
-      if(const auto comp = score::findComponent<Execution::ScenarioComponentBase>(
-             scenario->components()))
-        comp->cancelInterval(interval);
-  }
+  const_cast<IntervalModel&>(interval).forgetWaitingScene();
   Process::SceneRequest r;
   r.kind = Process::SceneRequest::Cancel;
   r.asker = Process::SceneAsker::Interface;

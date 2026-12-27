@@ -102,7 +102,7 @@ void EditJsContext::requestScene(
   if(!checkOptions(options, function, {"quantize", "quantization"})
      || !quantizeOption(options, function, request.quantization))
     return;
-  if(!itv->sceneStatus().running)
+  if(!itv->sceneStatus().running || Scenario::coming(*itv) == Scenario::Coming::Never)
   {
     raise(QStringLiteral("Editor.%1: %2 is not playing")
               .arg(QLatin1String(function), describeObject(itv)));

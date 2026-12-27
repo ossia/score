@@ -3,8 +3,11 @@
 
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SceneButton.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Inspector/Scene/SceneList.hpp>
+#include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Clips/Launcher/LauncherModel.hpp>
@@ -18,6 +21,8 @@
 #include <core/document/Document.hpp>
 
 #include <QJSEngine>
+#include <QListWidget>
+#include <QMenu>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 
@@ -1503,5 +1508,253 @@ var of = [Score.content(Score.createClip(Score.createTrack(root), 0, 1000)),
         CHECK(run("Score.messages(%1).length").toInt() == 0);
       }
     CHECK(js.run("Score.startState(of[0]) !== Score.endState(of[0])").toBool());
+  });
+}
+
+namespace
+{
+enum class Way
+{
+  Row,
+  Inspector,
+  Menu,
+  Launcher,
+  Remote,
+  Next,
+  Script,
+  Clip,
+  ScriptClip
+};
+
+//! A box with a launcher: the second scene has a clip in the first lane.
+struct BoxOfScenes : Script
+{
+  Scenario::IntervalModel* box{};
+  Clips::Launcher::Model* launcher{};
+  Clips::LauncherClip* clip{};
+  Engine::ApplicationPlugin& engine_plug;
+
+  BoxOfScenes(const score::GUIApplicationContext& ctx, bool later)
+      : Script{score::test::new_document(ctx)}
+      , engine_plug{ctx.guiApplicationPlugin<Engine::ApplicationPlugin>()}
+  {
+    run(QStringLiteral(R"JS(
+Score.setDuration(root, 60000);
+var from = Score.startState(Score.find("Scenario.1"));
+if(%1)
+  from = Score.endState(Score.createIntervalAfter(from, "1300ms", 0.1));
+var box = Score.createIntervalAfter(from, %1 ? "3000ms" : "500ms", 0.1);
+Score.setName(box, "Box");
+var l = Score.createLauncher(box);
+Score.addLane(l, "Drums");
+Score.addScene(box, "One");
+Score.addScene(box, "Two");
+var c = Score.createClip(l, 0, 1, 2000);
+Score.setName(c, "Clip");
+)JS")
+            .arg(later ? "true" : "false"));
+    for(auto itv : doc->model().findChildren<Scenario::IntervalModel*>())
+      if(itv->metadata().getName() == "Box")
+        box = itv;
+    REQUIRE(box);
+    launcher = box->findChild<Clips::Launcher::Model*>();
+    REQUIRE(launcher);
+    REQUIRE(launcher->clips.size() == 1);
+    clip = &*launcher->clips.begin();
+    REQUIRE(box->scenes()->scenes.size() >= 2);
+    REQUIRE(box->sceneMarkers().empty());
+  }
+
+  double now() const
+  {
+    const auto& d = score::test::base_interval(*doc).duration;
+    return d.playPercentage() * d.defaultDuration().msec();
+  }
+  void play()
+  {
+    engine_plug.execution().request_play_global(true);
+    REQUIRE(score::test::spin_until([&] { return now() > 100.; }));
+  }
+  void stop()
+  {
+    engine_plug.execution().request_stop();
+    score::test::spin(200);
+  }
+
+  static bool ofClip(Way way) { return way == Way::Clip || way == Way::ScriptClip; }
+  void ask(Way way)
+  {
+    const auto scene = box->scenes()->scenes[1].id;
+    switch(way)
+    {
+      case Way::Row:
+        return Scenario::launchOrStartScene(*box, 1);
+      case Way::Inspector: {
+        Scenario::ScenesWidget w{*box, doc->context(), nullptr};
+        const auto list = dynamic_cast<Scenario::SceneList*>(w.findChild<QListWidget*>());
+        REQUIRE(list);
+        return list->launch(1);
+      }
+      case Way::Menu: {
+        QMenu m;
+        Scenario::addScenesToMenu(m, *box, false);
+        for(auto a : m.actions())
+          if(a->text().startsWith("1 - "))
+            return a->trigger();
+        FAIL("not in the menu");
+        return;
+      }
+      case Way::Launcher:
+        return Clips::Launcher::launchScene(*launcher, scene);
+      case Way::Remote:
+        return box->sceneRequested(
+            {.scene = 1, .asker = Process::SceneAsker::Remote});
+      case Way::Next:
+        box->sceneRequested(
+            {.kind = Process::SceneRequest::Next, .asker = Process::SceneAsker::Remote});
+        return box->sceneRequested(
+            {.kind = Process::SceneRequest::Next, .asker = Process::SceneAsker::Remote});
+      case Way::Script:
+        run("Score.launchScene(box, 1);");
+        return;
+      case Way::Clip:
+        return Clips::Launcher::launch(*launcher, {.clip = clip->id()});
+      case Way::ScriptClip:
+        run("Score.launch(c);");
+        return;
+    }
+  }
+  bool waits(Way way) const
+  {
+    if(!ofClip(way))
+      return box->sceneStatus().pending == box->scenes()->scenes[1].id;
+    const auto s = launcher->status(clip->lane());
+    return s.waits == Clips::Launcher::LaneStatus::Start && s.waiting == clip->id();
+  }
+  bool playsIt(Way way) const
+  {
+    const auto s = launcher->status(clip->lane());
+    const auto scene = box->sceneStatus().current;
+    return s.playing == clip->id()
+           && (ofClip(way) ? !scene : scene == box->scenes()->scenes[1].id);
+  }
+  //! In ms, or 0
+  double starts(double until)
+  {
+    while(now() < until)
+    {
+      score::test::spin(2);
+      if(box->executing())
+        return now();
+    }
+    return 0.;
+  }
+};
+}
+
+TEST_CASE("A box that is over starts again for its scenes and its clips", "[js][clips][scenes][quantization]")
+{
+  using enum Way;
+  const auto way
+      = GENERATE(Row, Inspector, Menu, Launcher, Remote, Next, Script, Clip, ScriptClip);
+  CAPTURE(int(way));
+  score::test::run_in_gui_app([way](const score::GUIApplicationContext& ctx) {
+    BoxOfScenes b{ctx, false};
+    b.play();
+    REQUIRE(score::test::spin_until([&] { return b.now() > 700. && !b.box->executing(); }));
+    CHECK(Scenario::coming(*b.box) == Scenario::Coming::Over);
+
+    // Told not to
+    b.ask(way);
+    score::test::spin(100);
+    CHECK(b.waits(way));
+    if(b.ofClip(way))
+      Clips::Launcher::launch(
+          *b.launcher,
+          {.lane = b.clip->lane(), .kind = Clips::Launcher::Request::StopLane});
+    else
+      Scenario::cancelScene(*b.box);
+    CHECK(!b.waits(way));
+    CHECK(b.starts(2300.) == 0.);
+    CHECK(!b.waits(way));
+
+    b.ask(way);
+    score::test::spin(100);
+    CHECK(b.waits(way));
+    // 120 bpm: the next bar
+    const auto at = b.starts(5000.);
+    CHECK(at > 3950.);
+    CHECK(at < 4300.);
+    CHECK(score::test::spin_until([&] { return b.playsIt(way); }, 400));
+    CHECK(!b.waits(way));
+    REQUIRE(score::test::spin_until([&] { return !b.box->executing(); }));
+    score::test::spin(700);
+    CHECK(!b.waits(way));
+    CHECK(!b.box->sceneStatus().pending);
+    b.stop();
+  });
+}
+
+TEST_CASE("A box that is still to come is waited for by its scenes and its clips", "[js][clips][scenes]")
+{
+  using enum Way;
+  const auto way
+      = GENERATE(Row, Inspector, Menu, Launcher, Remote, Next, Script, Clip, ScriptClip);
+  CAPTURE(int(way));
+  score::test::run_in_gui_app([way](const score::GUIApplicationContext& ctx) {
+    BoxOfScenes b{ctx, true};
+    b.play();
+    CHECK(Scenario::coming(*b.box) == Scenario::Coming::Later);
+    b.ask(way);
+    // Longer than what a wait without an end is shown for
+    score::test::spin(700);
+    if(!b.ofClip(way))
+      CHECK(b.waits(way));
+    const auto at = b.starts(3000.);
+    CHECK(at > 1250.);
+    CHECK(at < 1700.);
+    // At the next bar in it, as when it plays
+    CHECK(score::test::spin_until([&] { return b.playsIt(way); }, 1500));
+    b.stop();
+  });
+}
+
+TEST_CASE("What cannot start is not shown as waiting", "[js][clips][scenes]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    BoxOfScenes b{ctx, false};
+    using enum Way;
+    b.run(R"JS(
+var s = Score.createProcess(box, "Scenario", "");
+var inner = Score.createIntervalAfter(Score.startState(s), "200ms", 0.1);
+Score.setName(inner, "Inner");
+Score.addScene(inner, "One");
+)JS");
+    Scenario::IntervalModel* inner{};
+    for(auto itv : b.doc->model().findChildren<Scenario::IntervalModel*>())
+      if(itv->metadata().getName() == "Inner")
+        inner = itv;
+    REQUIRE(inner);
+    b.play();
+    REQUIRE(score::test::spin_until([&] { return b.now() > 700. && !b.box->executing(); }));
+    score::test::spin(100);
+
+    // What it is in is over
+    CHECK(Scenario::coming(*inner) == Scenario::Coming::Never);
+    Scenario::launchOrStartScene(*inner, 0);
+    CHECK(!inner->sceneStatus().pending);
+    CHECK(b.throws("Score.launchScene(inner, 0)"));
+
+    // The start of the box is taken back by something else
+    for(const auto way : {Row, Clip})
+    {
+      b.ask(way);
+      score::test::spin(100);
+      CHECK(b.waits(way));
+      b.run("Score.cancel(box);");
+      CHECK(score::test::spin_until([&] { return !b.waits(way); }, 1500));
+      CHECK(!b.box->executing());
+    }
+    b.stop();
   });
 }
