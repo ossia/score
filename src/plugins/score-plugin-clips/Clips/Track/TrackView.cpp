@@ -176,8 +176,8 @@ void View::setPlayed(TimeVal date)
 {
   if(date == m_played)
     return;
-  const auto [from, to] = std::minmax(
-      m_played.toPixelsRaw(m_zoom), date.toPixelsRaw(m_zoom));
+  const auto [from, to]
+      = std::minmax({m_played.toPixelsRaw(m_zoom), date.toPixelsRaw(m_zoom)});
   m_played = date;
   update(QRectF{from - 2., 0., to - from + 4., height()});
 }
