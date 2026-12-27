@@ -18,7 +18,7 @@ class EventModel;
 class TimeSyncModel;
 namespace Command
 {
-class SplitTimeSync final : public score::Command
+class SCORE_PLUGIN_SCENARIO_TEST_EXPORT SplitTimeSync final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), SplitTimeSync, "Desynchronize")
 public:

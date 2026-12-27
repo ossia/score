@@ -26,6 +26,7 @@
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Effect/EffectFactory.hpp>
 #include <score/model/path/PathSerialization.hpp>
@@ -49,6 +50,10 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/TextLabel.hpp>
 
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node.hpp>
 
@@ -73,9 +78,12 @@ ObjectItemModel::ObjectItemModel(const score::DocumentContext& ctx, QObject* par
     : QAbstractItemModel{parent}
     , m_ctx{ctx}
 {
+  con(ctx.document.commandStack(), &score::CommandStack::stackChanged, this,
+      [this] { refreshLater(); });
 }
 
-void ObjectItemModel::setSelected(QList<const IdentifiedObjectAbstract*> objs)
+QList<const QObject*>
+ObjectItemModel::rootsOf(const QList<const IdentifiedObjectAbstract*>& objs)
 {
   QList<const QObject*> root{};
   for(const QObject* sel : objs)
@@ -136,17 +144,49 @@ void ObjectItemModel::setSelected(QList<const IdentifiedObjectAbstract*> objs)
     }
   }
 
-  root = QSet<const QObject*>{root.begin(), root.end()}.values();
-  if(root != m_root)
-  {
-    cleanConnections();
+  ossia::hash_set<const QObject*> seen;
+  root.removeIf([&](const QObject* obj) { return !seen.insert(obj).second; });
+  return root;
+}
 
-    beginResetModel();
-    m_root = root;
-    endResetModel();
+void ObjectItemModel::setSelected(const QList<const IdentifiedObjectAbstract*>& objs)
+{
+  m_selected.assign(objs.begin(), objs.end());
+  if(auto roots = rootsOf(objs); roots != m_root)
+    reset(std::move(roots));
+}
 
-    setupConnections();
-  }
+void ObjectItemModel::reset(QList<const QObject*> roots)
+{
+  beginResetModel();
+  cleanConnections();
+  m_root = std::move(roots);
+  setupConnections();
+  m_rows = makeRows(m_root);
+  endResetModel();
+}
+
+void ObjectItemModel::refreshLater()
+{
+  if(std::exchange(m_refreshing, true))
+    return;
+  QMetaObject::invokeMethod(this, [this] { refresh(); }, Qt::QueuedConnection);
+}
+
+void ObjectItemModel::refresh()
+{
+  m_refreshing = false;
+  QList<const IdentifiedObjectAbstract*> selected;
+  selected.reserve(m_selected.size());
+  for(const auto& obj : m_selected)
+    if(obj)
+      selected.push_back(obj);
+
+  auto roots = rootsOf(selected);
+  if(roots == m_root && makeRows(roots).list == m_rows.list)
+    return;
+  reset(std::move(roots));
+  changed();
 }
 
 template <typename Processes>
@@ -162,16 +202,111 @@ void ObjectItemModel::followProcesses(const Processes& processes)
     m_aliveMap.insert(&proc, &proc);
 }
 
+ossia::hash_set<const QObject*> ObjectItemModel::nestedRoots(const QList<const QObject*>& roots)
+{
+  ossia::hash_set<const QObject*> nested;
+  const auto addStates = [&](const EventModel& ev, const ScenarioInterface& scenar) {
+    for(const auto& id : ev.states())
+      if(const auto* st = scenar.findState(id))
+        nested.insert(st);
+  };
+  for(const auto* obj : roots)
+  {
+    if(auto ts = qobject_cast<const Scenario::TimeSyncModel*>(obj))
+    {
+      const auto& scenar = Scenario::parentScenario(*ts);
+      for(const auto& id : ts->events())
+        if(const auto* ev = scenar.findEvent(id))
+        {
+          nested.insert(ev);
+          addStates(*ev, scenar);
+        }
+    }
+    else if(auto ev = qobject_cast<const Scenario::EventModel*>(obj))
+    {
+      addStates(*ev, Scenario::parentScenario(*ev));
+    }
+  }
+  return nested;
+}
+
+ObjectItemModel::Rows ObjectItemModel::makeRows(const QList<const QObject*>& roots)
+{
+  Rows rows;
+  // The first one has no object: its children are the roots
+  rows.list.emplace_back();
+  const auto nested = nestedRoots(roots);
+  for(const auto* obj : roots)
+    if(!nested.contains(obj))
+      rows.add(*obj, 0);
+  return rows;
+}
+
+void ObjectItemModel::Rows::add(const QObject& object, int parent)
+{
+  const int index = std::ssize(list);
+  if(!of.try_emplace(&object, index).second)
+    return;
+  list.push_back(
+      {.object = &object,
+       .parent = parent,
+       .row = int(list[parent].children.size())});
+  list[parent].children.push_back(index);
+
+  const auto addAll = [&](const auto& children) {
+    for(const auto& child : children)
+      add(child, index);
+  };
+  if(auto itv = qobject_cast<const Scenario::IntervalModel*>(&object))
+  {
+    addAll(itv->processes);
+  }
+  else if(auto ts = qobject_cast<const Scenario::TimeSyncModel*>(&object))
+  {
+    const auto& scenar = Scenario::parentScenario(*ts);
+    for(const auto& id : ts->events())
+      if(const auto* ev = scenar.findEvent(id))
+        add(*ev, index);
+  }
+  else if(auto ev = qobject_cast<const Scenario::EventModel*>(&object))
+  {
+    const auto& scenar = Scenario::parentScenario(*ev);
+    for(const auto& id : ev->states())
+      if(const auto* st = scenar.findState(id))
+        add(*st, index);
+  }
+  else if(auto st = qobject_cast<const Scenario::StateModel*>(&object))
+  {
+    addAll(st->stateProcesses);
+  }
+}
+
+const ObjectItemModel::Row* ObjectItemModel::rowOf(const QModelIndex& index) const
+{
+  if(m_rows.list.empty())
+    return nullptr;
+  if(!index.isValid())
+    return &m_rows.list.front();
+  const auto it = m_rows.of.find(static_cast<const QObject*>(index.internalPointer()));
+  return it != m_rows.of.end() ? &m_rows.list[it->second] : nullptr;
+}
+
 void ObjectItemModel::setupConnections()
 {
   if(m_root.empty())
     return;
   m_aliveMap.clear();
 
+  const auto nested = nestedRoots(m_root);
+  ossia::hash_set<const QObject*> scenarios;
   for(auto obj : m_root)
   {
     m_aliveMap.insert(obj, obj);
-    if(auto cst = qobject_cast<const Scenario::IntervalModel*>(obj))
+    if(nested.contains(obj))
+    {
+      // Followed with the root it is under, until it leaves it
+    }
+    else if(auto cst = qobject_cast<const Scenario::IntervalModel*>(obj))
     {
       followProcesses(cst->processes);
     }
@@ -225,14 +360,26 @@ void ObjectItemModel::setupConnections()
       followProcesses(s.stateProcesses);
     }
 
+    // An event or a state can be in the lists of its parents before it is there itself
+    if(const auto* scenar = qobject_cast<const Scenario::ProcessModel*>(obj->parent());
+       scenar && !qobject_cast<const Scenario::IntervalModel*>(obj)
+       && scenarios.insert(scenar).second)
+    {
+      const auto follow = [this]<typename T>(const score::EntityMap<T>& objects) {
+        objects.added.template connect<&ObjectItemModel::onAdded<T>>(*this);
+        objects.removed.template connect<&ObjectItemModel::onRemoved<T>>(*this);
+      };
+      follow(scenar->events);
+      follow(scenar->states);
+    }
+
     m_itemCon.push_back(connect(obj, &QObject::destroyed, this, [this, obj] {
-      m_root.removeOne(obj);
-      cleanConnections();
+      auto roots = m_root;
+      roots.removeOne(obj);
+      reset(std::move(roots));
 
-      beginResetModel();
-      endResetModel();
-
-      setupConnections();
+      changed();
+      refreshLater();
     }));
   }
 }
@@ -248,96 +395,11 @@ void ObjectItemModel::cleanConnections()
 
 QModelIndex ObjectItemModel::index(int row, int column, const QModelIndex& parent) const
 {
-  auto sel = (QObject*)parent.internalPointer();
-  if(isAlive(sel))
-  {
-    if(auto cst = qobject_cast<Scenario::IntervalModel*>(sel))
-    {
-      if(row < (int)cst->processes.size())
-      {
-        auto it = cst->processes.begin();
-        std::advance(it, row);
-        SCORE_ASSERT(row < rowCount(parent));
-        return createIndex(row, column, &*(it));
-      }
-      else
-      {
-        qWarning("Interval: wrong size! ");
-      }
-    }
-    else if(auto ev = qobject_cast<Scenario::EventModel*>(sel))
-    {
-      Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*ev);
-      if(row < (int)ev->states().size())
-      {
-        auto it = ev->states().begin();
-        std::advance(it, row);
-
-        if(auto st = scenar.findState(*it))
-        {
-          SCORE_ASSERT(row < rowCount(parent));
-          return createIndex(row, column, st);
-        }
-      }
-      else
-      {
-        qWarning() << "Event: wrong size! " << row;
-      }
-    }
-    else if(auto tn = qobject_cast<Scenario::TimeSyncModel*>(sel))
-    {
-      Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*tn);
-      if(row < (int)tn->events().size())
-      {
-        auto it = tn->events().begin();
-        std::advance(it, row);
-
-        if(auto ev = scenar.findEvent(*it))
-        {
-          SCORE_ASSERT(row < rowCount(parent));
-          return createIndex(row, column, ev);
-        }
-      }
-      else
-      {
-        qWarning("TN: wrong size! ");
-      }
-    }
-    else if(auto st = qobject_cast<Scenario::StateModel*>(sel))
-    {
-      if(row < (int)st->stateProcesses.size())
-      {
-        auto it = st->stateProcesses.begin();
-        std::advance(it, row);
-        auto& proc = *it;
-
-        SCORE_ASSERT(row < rowCount(parent));
-        return createIndex(row, column, &proc);
-      }
-      else
-      {
-        qWarning() << "State: wrong size! " << row;
-      }
-    }
-    else
-    {
-      return QModelIndex{};
-    }
-  }
-  else if(!m_root.empty() && row >= 0)
-  {
-    if(row >= rowCount(parent))
-    {
-      qWarning("FIXME");
-      return QModelIndex{};
-    }
-    return createIndex(row, column, (void*)m_root[row]);
-  }
-  else
-  {
-    return QModelIndex{};
-  }
-  return QModelIndex{};
+  const auto* above = rowOf(parent);
+  if(!above || column != 0 || !ossia::valid_index(row, above->children))
+    return {};
+  return createIndex(
+      row, column, const_cast<QObject*>(m_rows.list[above->children[row]].object));
 }
 
 bool ObjectItemModel::isAlive(QObject* obj) const
@@ -360,76 +422,11 @@ bool ObjectItemModel::isAlive(QObject* obj) const
 
 QModelIndex ObjectItemModel::parent(const QModelIndex& child) const
 {
-  auto sel = (QObject*)child.internalPointer();
-  if(!isAlive(sel))
-    return QModelIndex{};
-
-  if(qobject_cast<Scenario::IntervalModel*>(sel))
-  {
-    return QModelIndex{};
-  }
-  else if(auto ev = qobject_cast<Scenario::EventModel*>(sel))
-  {
-    Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*ev);
-    auto& tn = Scenario::parentTimeSync(*ev, scenar);
-    auto idx = m_root.indexOf(&tn);
-    if(idx >= 0)
-      return createIndex(idx, 0, (void*)m_root[idx]);
-    else
-      return QModelIndex{};
-  }
-  else if(qobject_cast<Scenario::TimeSyncModel*>(sel))
-  {
-    return QModelIndex{};
-  }
-  else if(auto st = qobject_cast<Scenario::StateModel*>(sel))
-  {
-    Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*st);
-    auto& tn = Scenario::parentTimeSync(*st, scenar);
-    auto it = ossia::find(tn.events(), st->eventId());
-    SCORE_ASSERT(it != tn.events().end());
-    auto idx = std::distance(tn.events().begin(), it);
-    if(idx >= 0)
-    {
-      if(ossia::contains(m_root, st))
-      {
-        return QModelIndex{};
-      }
-      else
-      {
-        auto& parent_event = Scenario::parentEvent(*st, scenar);
-        return createIndex(idx, 0, (void*)&parent_event);
-      }
-    }
-    else
-      return QModelIndex{};
-  }
-  else if(auto stp = qobject_cast<Process::ProcessModel*>(sel))
-  {
-    if(auto state = qobject_cast<Scenario::StateModel*>(stp->parent()))
-    {
-      Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*state);
-      auto& ev = Scenario::parentEvent(*state, scenar);
-      auto it = ossia::find(ev.states(), state->id());
-      SCORE_ASSERT(it != ev.states().end());
-      auto idx = std::distance(ev.states().begin(), it);
-
-      if(idx >= 0)
-        return createIndex(idx, 0, state);
-      else
-        return QModelIndex{};
-    }
-    else if(auto cst = qobject_cast<Scenario::IntervalModel*>(stp->parent()))
-    {
-      auto idx = m_root.indexOf(cst);
-      if(idx >= 0)
-        return createIndex(idx, 0, (void*)m_root[idx]);
-      else
-        return QModelIndex{};
-    }
-  }
-
-  return QModelIndex{};
+  const auto* row = child.isValid() ? rowOf(child) : nullptr;
+  if(!row || row->parent <= 0)
+    return {};
+  const auto& parent = m_rows.list[row->parent];
+  return createIndex(parent.row, 0, const_cast<QObject*>(parent.object));
 }
 
 QVariant
@@ -451,38 +448,8 @@ ObjectItemModel::headerData(int section, Qt::Orientation orientation, int role) 
 
 int ObjectItemModel::rowCount(const QModelIndex& parent) const
 {
-  auto sel = (QObject*)parent.internalPointer();
-  if(isAlive(sel))
-  {
-    if(auto cst = qobject_cast<Scenario::IntervalModel*>(sel))
-    {
-      return cst->processes.size();
-    }
-    else if(auto ev = qobject_cast<Scenario::EventModel*>(sel))
-    {
-      return ev->states().size();
-    }
-    else if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(sel))
-    {
-      return ts->events().size();
-    }
-    else if(auto st = qobject_cast<Scenario::StateModel*>(sel))
-    {
-      return st->stateProcesses.size();
-    }
-    else
-    {
-      return 0;
-    }
-  }
-  else if(parent == QModelIndex())
-  {
-    return m_root.size();
-  }
-  else
-  {
-    return 0;
-  }
+  const auto* row = rowOf(parent);
+  return row ? int(row->children.size()) : 0;
 }
 
 int ObjectItemModel::columnCount(const QModelIndex& parent) const
@@ -629,7 +596,7 @@ Qt::ItemFlags ObjectItemModel::flags(const QModelIndex& index) const
   f |= Qt::ItemIsDropEnabled;
 
   auto p = (QObject*)index.internalPointer();
-  if(qobject_cast<Process::ProcessModel*>(p))
+  if(isAlive(p) && qobject_cast<Process::ProcessModel*>(p))
   {
     f |= Qt::ItemIsDragEnabled;
   }
@@ -1117,16 +1084,27 @@ void ObjectWidget::unfoldAll()
   expandAll();
 }
 
+//! Each row once
+template <typename F>
+static void forEachRow(const QAbstractItemModel& model, const QModelIndex& parent, const F& f)
+{
+  for(int i = 0, n = model.rowCount(parent); i < n; i++)
+  {
+    const auto idx = model.index(i, 0, parent);
+    f(idx);
+    forEachRow(model, idx, f);
+  }
+}
+
 void ObjectWidget::showSelection()
 {
   const auto cur_sel = m_ctx.selectionStack.currentSelection();
   QItemSelection toSelect, toDeselect;
-  for(auto idx = model.index(0, 0, {}); idx.isValid(); idx = indexBelow(idx))
-  {
+  forEachRow(model, {}, [&](const QModelIndex& idx) {
     const auto ptr = static_cast<IdentifiedObjectAbstract*>(idx.internalPointer());
     (cur_sel.contains(ptr) ? toSelect : toDeselect)
         .append(QItemSelectionRange{idx, idx});
-  }
+  });
 
   updatingSelection = true;
   selectionModel()->select(
@@ -1144,13 +1122,12 @@ void ObjectWidget::restoreState()
 
   QModelIndex current;
   std::vector<QModelIndex> toFold;
-  for(auto idx = model.index(0, 0, {}); idx.isValid(); idx = indexBelow(idx))
-  {
+  forEachRow(model, {}, [&](const QModelIndex& idx) {
     if(idx.internalPointer() == m_current)
       current = idx;
     if(folded.contains(idx.internalPointer()))
       toFold.push_back(idx);
-  }
+  });
   if(current.isValid())
     selectionModel()->setCurrentIndex(current, QItemSelectionModel::NoUpdate);
 
