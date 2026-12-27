@@ -2,8 +2,9 @@
 #include <Process/TimeValueSerialization.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
-#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
-#include <Scenario/Inspector/MetadataWidget.hpp>
+#include <Scenario/Inspector/Expression/ExpressionSection.hpp>
+#include <Scenario/Inspector/Interval/IntervalInspectorParts.hpp>
+#include <Scenario/Inspector/Interval/IntervalInspectorWidget.hpp>
 
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Operations.hpp>
@@ -13,9 +14,11 @@
 #include <Inspector/InspectorLayout.hpp>
 #include <Inspector/InspectorWidgetBase.hpp>
 #include <Inspector/InspectorWidgetFactoryInterface.hpp>
+#include <Inspector/InspectorWidgetList.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
-#include <score/document/DocumentInterface.hpp>
+#include <score/document/DocumentContext.hpp>
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -99,52 +102,32 @@ private:
 };
 
 /**
- * @brief The inspector of a clip, or of all those which are selected.
+ * @brief The fields of a clip, or of all those which are selected.
  *
- * It shows what they have in common, and changes them all.
+ * It shows what they have in common, and changes them all. The sections go in the
+ * inspector of the interval of the clip, or in one of their own for several clips.
  */
 template <typename Clip>
-class ClipsInspector : public Inspector::InspectorWidgetBase
+class ClipFields : public QObject
 {
-protected:
-  using Place = std::decay_t<decltype(std::declval<const Clip&>().placement())>;
+public:
   using Clips = std::vector<QPointer<const Clip>>;
 
-  ClipsInspector(Clips clips, const score::DocumentContext& ctx, QWidget* parent)
-      : InspectorWidgetBase{
-            *clips.front(), ctx, parent,
-            clips.size() == 1 ? tr("Clip") : tr("%1 clips").arg(clips.size())}
+protected:
+  using Place = std::decay_t<decltype(std::declval<const Clip&>().placement())>;
+
+  ClipFields(Clips clips, const Scenario::IntervalInspectorParts& parts)
+      : QObject{&parts.inspector}
       , m_clips{std::move(clips)}
+      , m_context{parts.context}
+      , m_inspector{parts.inspector}
+      , m_output{parts.output}
   {
-    header().setIcon(QIcon{QStringLiteral(":/icons/interval.png")});
-    if(m_clips.size() > 1)
-      return;
+  }
 
-    auto& content = m_clips.front()->content();
-    const auto showName = [this](const QString& name) { header().setDetail(name); };
-    showName(content.metadata().getName());
-    connect(&content.metadata(), &score::ModelMetadata::NameChanged, this, showName);
-    auto meta = new Scenario::MetadataWidget{
-        content.metadata(), ctx.commandStack, &content, this};
-    meta->setupConnections(content);
-    addHeader(meta);
-
-    auto open = button(
-        QStringLiteral("Open"),
-        makeIcons(
-            QStringLiteral(":/icons/fullview_on.png"),
-            QStringLiteral(":/icons/fullview_hover.png"),
-            QStringLiteral(":/icons/fullview_off.png"),
-            QStringLiteral(":/icons/fullview_off.png")),
-        tr("Full view\nShow and edit what the clip plays"));
-    connect(open, &QToolButton::clicked, this, [this] {
-      using namespace Scenario;
-      const auto clip = m_clips.front();
-      if(auto doc
-         = score::IDocument::try_get<ScenarioDocumentPresenter>(context().document);
-         doc && clip)
-        doc->setDisplayedInterval(&clip->content());
-    });
+  [[nodiscard]] const score::DocumentContext& context() const noexcept
+  {
+    return m_context;
   }
 
   //! Null once it is removed
@@ -250,7 +233,7 @@ protected:
 
   QComboBox* choiceRow(const QString& name, const QString& help)
   {
-    auto box = row(name, new QComboBox{this}, help);
+    auto box = row(name, new QComboBox{&m_inspector}, help);
     box->setPlaceholderText(tr("Mixed"));
     return box;
   }
@@ -270,23 +253,25 @@ protected:
   }
 
   //! The rows that are added go in it from now on.
-  void addSection(const QString& title)
+  Inspector::Section*
+  addSection(const QString& title, std::vector<QWidget*>& sections)
   {
-    auto section = new Inspector::Section{title, this};
+    auto section = new Inspector::Section{title, &m_inspector};
     m_lay = &section->rows();
-    m_sections.push_back(section);
+    sections.push_back(section);
+    return section;
   }
 
   //! In the header
   QToolButton* button(const QString& name, const QIcon& icon, const QString& help)
   {
-    auto b = new QToolButton{this};
+    auto b = new QToolButton{&m_inspector};
     b->setObjectName(name);
     b->setIcon(icon);
     b->setAutoRaise(true);
     score::setSkinIconSize(b, 28);
     score::setHelp(b, help);
-    header().buttons()->addWidget(b);
+    m_inspector.header().buttons()->addWidget(b);
     return b;
   }
 
@@ -303,20 +288,17 @@ protected:
 
   QCheckBox* checkRow(const QString& name, const QString& help)
   {
-    auto box = row(name, new QCheckBox{this}, help);
+    auto box = row(name, new QCheckBox{&m_inspector}, help);
     box->setMinimumHeight(checkHeight);
     return box;
   }
 
   //! Only what does something
-  void showRow(QWidget* widget, bool shown)
+  static void showRow(QWidget* widget, bool shown)
   {
-    widget->setVisible(shown);
-    const auto form = widget->parentWidget()
-                          ? qobject_cast<QFormLayout*>(widget->parentWidget()->layout())
-                          : nullptr;
-    if(auto label = form ? form->labelForField(widget) : nullptr)
-      label->setVisible(shown);
+    if(const auto parent = widget->parentWidget())
+      if(const auto form = qobject_cast<QFormLayout*>(parent->layout()))
+        form->setRowVisible(widget, shown);
   }
 
   template <typename Cmd>
@@ -343,7 +325,8 @@ protected:
     return box;
   }
 
-  void addContentRows()
+  //! Start is the first one for a clip of a track.
+  void addTimingRows()
   {
     m_length = timeRow<Command::TrimClips>(
         tr("Length"), tr("How much of its content is played, or loops"), 0,
@@ -358,25 +341,6 @@ protected:
         std::numeric_limits<int64_t>::min() / 4,
         [](const Place& p) { return p.settings.contentStart; },
         [](Place& p, TimeVal t) { p.settings.contentStart = t; });
-    m_fadeIn = timeRow<Command::FadeClips>(
-        tr("Fade in"), tr("When the clip starts"), 0,
-        [](const Place& p) { return p.settings.fadeIn; },
-        [](Place& p, TimeVal t) { p.settings.setFadeIn(t); });
-    m_fadeOut = timeRow<Command::FadeClips>(
-        tr("Fade out"),
-        std::is_same_v<Clip, TrackClip> ? tr("Before the clip ends")
-                                        : tr("Once the clip is stopped or replaced"),
-        0, [](const Place& p) { return p.settings.fadeOut; },
-        [](Place& p, TimeVal t) { p.settings.setFadeOut(t); });
-
-    m_gain = row(
-        tr("Volume"), new SharedSpinBox<VolumeSpinBox>{
-                          VolumeSpinBox::silence, VolumeSpinBox::loudest, this},
-        tr("The level of the clip"));
-    m_gain->onEdited(context(), this, [this](double db) {
-      const double gain = VolumeSpinBox::toGain(db);
-      change<Command::SetClipsGain>([=](Place& p) { p.settings.gain = gain; });
-    });
 
     m_end = choiceRow(
         tr("At the end"), tr("When its content ends, whether the clip stops, starts "
@@ -402,15 +366,56 @@ protected:
         &ContentLoop::length, [](ContentLoop l, TimeVal t) {
       return ContentLoop{l.start, l.start + t};
     });
+  }
 
+  void addFades(std::vector<QWidget*>& sections)
+  {
+    m_fades = addSection(tr("Fades"), sections);
+    timeRow<Command::FadeClips>(
+        tr("Fade in"), tr("When the clip starts"), 0,
+        [](const Place& p) { return p.settings.fadeIn; },
+        [](Place& p, TimeVal t) { p.settings.setFadeIn(t); });
+    timeRow<Command::FadeClips>(
+        tr("Fade out"),
+        std::is_same_v<Clip, TrackClip> ? tr("Before the clip ends")
+                                        : tr("Once the clip is stopped or replaced"),
+        0, [](const Place& p) { return p.settings.fadeOut; },
+        [](Place& p, TimeVal t) { p.settings.setFadeOut(t); });
+  }
+
+  void addVolume()
+  {
+    m_lay = &m_output.rows();
+    m_gain = row(
+        tr("Volume"), new SharedSpinBox<VolumeSpinBox>{
+                          VolumeSpinBox::silence, VolumeSpinBox::loudest, &m_inspector},
+        tr("The level of the clip"));
+    m_gain->onEdited(context(), this, [this](double db) {
+      const double gain = VolumeSpinBox::toGain(db);
+      change<Command::SetClipsGain>([=](Place& p) { p.settings.gain = gain; });
+    });
     for(const auto& clip : m_clips)
-      con(clip->clip(), &ClipModel::contentChanged, this, &ClipsInspector::showFades);
+      con(clip->clip(), &ClipModel::contentChanged, this, &ClipFields::showFades);
     showFades();
   }
 
+  //! Of what the clip starts with
+  void addCondition(std::vector<QWidget*>& sections)
+  {
+    if(m_clips.size() == 1)
+      sections.push_back(Scenario::makeConditionSection(
+          first()->clip().startEvent(),
+          tr("The clip only plays if this is true when it starts."), context(),
+          &m_inspector));
+  }
+
   Clips m_clips;
+  const score::DocumentContext& m_context;
+  Inspector::InspectorWidgetBase& m_inspector;
+  Inspector::Section& m_output;
   Inspector::Layout* m_lay{};
-  std::vector<QWidget*> m_sections;
+  //! Of the clips that are there, in their order
+  std::vector<Place> m_places;
   QToolButton* m_mute{};
 
 private:
@@ -462,22 +467,56 @@ private:
   {
     const bool shown = ossia::any_of(
         m_clips, [](const auto& clip) { return clip && clip->clip().canFade(); });
-    for(QWidget* widget : std::initializer_list<QWidget*>{m_fadeIn, m_fadeOut, m_gain})
-      showRow(widget, shown);
+    m_fades->setVisible(shown);
+    showRow(m_gain, shown);
+    // Several clips have nothing else there
+    if(m_clips.size() > 1)
+      m_output.setVisible(shown);
   }
 
   std::vector<std::pair<score::TimeSpinBox*, TimeVal (*)(const Place&)>> m_times;
-  std::vector<Place> m_places;
   SharedSpinBox<VolumeSpinBox>* m_gain{};
   QComboBox* m_end{};
   score::TimeSpinBox* m_length{};
   score::TimeSpinBox* m_loopStart{};
   score::TimeSpinBox* m_loopLength{};
-  score::TimeSpinBox* m_fadeIn{};
-  score::TimeSpinBox* m_fadeOut{};
+  Inspector::Section* m_fades{};
   bool m_showing{};
   bool m_mixedLoops{};
 };
+
+//! Of several clips
+template <typename Fields>
+class ClipsInspector final : public Inspector::InspectorWidgetBase
+{
+public:
+  ClipsInspector(
+      typename Fields::Clips clips, const score::DocumentContext& ctx, QWidget* parent)
+      : InspectorWidgetBase{
+            *clips.front(), ctx, parent, tr("%1 clips").arg(clips.size())}
+  {
+    setObjectName("Clips");
+    header().setIcon(QIcon{QStringLiteral(":/icons/interval.png")});
+    auto timing = new Inspector::Section{tr("Timing"), this};
+    auto output = new Inspector::Section{tr("Output"), this};
+    std::vector<QWidget*> sections{timing};
+    new Fields{std::move(clips), {ctx, *this, *timing, sections, *output, {}}};
+    sections.push_back(output);
+    updateAreaLayout(sections);
+  }
+};
+
+//! The inspector of the interval of a clip has the fields of the clip too.
+template <typename Fields>
+QWidget* makeClipsInspector(
+    typename Fields::Clips clips, const score::DocumentContext& ctx, QWidget* parent)
+{
+  if(clips.size() == 1)
+    return new Scenario::IntervalInspectorWidget{
+        ctx.app.interfaces<Inspector::InspectorWidgetList>(), clips.front()->content(),
+        ctx, parent};
+  return new ClipsInspector<Fields>{std::move(clips), ctx, parent};
+}
 
 template <typename Clip>
 std::vector<QPointer<const Clip>>

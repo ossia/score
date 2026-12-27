@@ -36,7 +36,7 @@
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Inspector/Expression/ExpressionEditorWidget.hpp>
-#include <Scenario/Inspector/Expression/TriggerExpressionWidget.hpp>
+#include <Scenario/Inspector/Expression/ExpressionSection.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
@@ -1291,6 +1291,7 @@ TEST_CASE("The inspectors of a launcher have one column of fields", "[launcher][
     CHECK(addresses > 0);
 
     const auto clip = widget(c);
+    CHECK(widget(c.content())->findChild<QWidget*>("Launch"));
     check(
         *clip, {"When pressed", "Quantization", "Tolerance", "Legato", "Trigger",
                 "Follow action", "Length", "Content start", "Volume", "At the end"});
@@ -2382,9 +2383,9 @@ TEST_CASE("The inspector of several clips says what differs", "[launcher][gui][i
     CommandDispatcher<>{f.ctx.commandStack}.submit(
         new Scenario::Command::ChangeElementName<Scenario::IntervalModel>{
             a.content(), QString{"renamed"}});
-    const auto header = w->findChild<Inspector::Header*>();
-    REQUIRE(header);
-    CHECK(header->detail() == "renamed");
+    CHECK(ossia::any_of(w->findChildren<QLineEdit*>(), [](auto edit) {
+      return edit->text() == "renamed";
+    }));
   });
 }
 
@@ -3550,21 +3551,24 @@ TEST_CASE("The trigger of a clip is edited as the one of a sync", "[launcher][gu
         w.grab().save(to + "/" + name + ".png");
     };
 
-    auto trigger = w.findChild<Scenario::TriggerExpressionWidget*>();
+    auto trigger = w.findChild<Scenario::ExpressionSection*>("TriggerSection");
     REQUIRE(trigger);
-    auto enable = trigger->findChild<QToolButton*>();
+    auto enable = trigger->findChild<QCheckBox*>("ExpressionEnabled");
     REQUIRE(enable);
-    CHECK(enable->accessibleName() == "Enable trigger");
+    auto state = trigger->findChild<QLabel*>("TriggerState");
+    REQUIRE(state);
     auto editor = trigger->findChild<Scenario::ExpressionEditorWidget*>();
     REQUIRE(enable);
     REQUIRE(editor);
-    CHECK(enable->isVisible());
+    CHECK_FALSE(enable->isChecked());
+    CHECK(state->text() == "Off");
     CHECK_FALSE(editor->isVisible());
     shot("trigger-none");
 
     enable->click();
     score::test::spin(20);
-    CHECK_FALSE(enable->isVisible());
+    CHECK(enable->isChecked());
+    CHECK(state->text() == "Armed");
     CHECK(editor->isVisible());
     for(int i : {0, 1})
       CHECK_FALSE(clips[i]->launch().trigger.empty());
@@ -3591,9 +3595,9 @@ TEST_CASE("The trigger of a clip is edited as the one of a sync", "[launcher][gu
     score::test::spin(20);
 
     // The release is there for a gate
-    const auto all = w.findChildren<Scenario::TriggerExpressionWidget*>();
-    REQUIRE(all.size() == 2);
-    CHECK_FALSE(all[1]->isVisible());
+    const auto release = w.findChild<Scenario::ExpressionSection*>("ReleaseSection");
+    REQUIRE(release);
+    CHECK_FALSE(release->isVisible());
     {
       EditBuilder e{f.ctx};
       for(auto c : clips)
@@ -3605,16 +3609,16 @@ TEST_CASE("The trigger of a clip is edited as the one of a sync", "[launcher][gu
       CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::SetClipsLaunch{e.finish()});
     }
     score::test::spin(20);
-    CHECK(all[1]->isVisible());
-    all[1]->findChild<QToolButton*>()->click();
+    CHECK(release->isVisible());
+    release->findChild<QCheckBox*>("ExpressionEnabled")->click();
     score::test::spin(20);
     QMimeData offMime;
     Mime<State::MessageList>::Serializer{offMime}.serialize(State::MessageList{State::Message{
         State::parseAddressAccessor(QStringLiteral("keys:/1/off/36")).value(), ossia::value{0}}});
     QDragEnterEvent offEnter{QPoint{5, 5}, Qt::CopyAction, &offMime, Qt::LeftButton, {}};
-    QApplication::sendEvent(all[1], &offEnter);
+    QApplication::sendEvent(release, &offEnter);
     QDropEvent offDrop{QPointF{5, 5}, Qt::CopyAction, &offMime, Qt::LeftButton, {}};
-    QApplication::sendEvent(all[1], &offDrop);
+    QApplication::sendEvent(release, &offDrop);
     score::test::spin(20);
     for(int i : {0, 1})
     {
@@ -3630,13 +3634,7 @@ TEST_CASE("The trigger of a clip is edited as the one of a sync", "[launcher][gu
     (*it)->trigger();
     score::test::spin(20);
     CHECK(expression(0).childCount() == 0);
-    CHECK(enable->isVisible());
-
-    const auto label = [&](const QString& text) {
-      return ossia::any_of(
-          w.findChildren<QLabel*>(), [&](QLabel* l) { return l->text() == text; });
-    };
-    CHECK(label("Trigger"));
+    CHECK_FALSE(enable->isChecked());
 
     // A script can give more terms than the editor adds
     for(int i : {0, 1})
@@ -3649,7 +3647,8 @@ TEST_CASE("The trigger of a clip is edited as the one of a sync", "[launcher][gu
       CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::SetClipsLaunch{e.finish()});
       score::test::spin(20);
       CHECK(editor->isVisible() == (i == 1));
-      CHECK(label("Trigger: mixed") == (i == 0));
+      CHECK((state->text() == "Mixed") == (i == 0));
+      CHECK(enable->checkState() == (i == 0 ? Qt::PartiallyChecked : Qt::Checked));
     }
     CHECK(editor->expression() == expression(0));
     shot("trigger-three");

@@ -2,6 +2,8 @@
 #include <Process/Inspector/ProcessInspectorWidgetDelegate.hpp>
 #include <Process/Inspector/ProcessInspectorWidgetDelegateFactory.hpp>
 
+#include <Scenario/Inspector/Interval/IntervalInspectorParts.hpp>
+
 #include <Clips/Launcher/LauncherModel.hpp>
 
 #include <Inspector/InspectorLayout.hpp>
@@ -30,6 +32,18 @@ class ClipInspectorFactory final : public Inspector::InspectorWidgetFactory
       const InspectedObjects& objects, const score::DocumentContext& ctx,
       QWidget* parent) const override;
   bool matches(const InspectedObjects& objects) const override;
+};
+
+//! The fields of a clip of a launcher, in the inspector of its interval
+class ClipInspectorExtension final : public Scenario::IntervalInspectorExtension
+{
+  SCORE_CONCRETE("d2f0c1b4-7a0e-4b3a-9d1c-5e2b8a7c4f22")
+
+  bool matches(const Scenario::IntervalModel& interval) const override;
+  QString kind() const override;
+  void setup(
+      const Scenario::IntervalModel& interval,
+      const Scenario::IntervalInspectorParts& parts) const override;
 };
 
 //! The lanes

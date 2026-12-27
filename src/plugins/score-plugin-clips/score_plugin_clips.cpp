@@ -38,6 +38,8 @@ std::vector<score::InterfaceBase*> score_plugin_clips::factories(
          Clips::Launcher::LayerFactory>,
       FW<Inspector::InspectorWidgetFactory, Clips::ClipInspectorFactory,
          Clips::Launcher::ClipInspectorFactory, Clips::Launcher::InspectorFactory>,
+      FW<Scenario::IntervalInspectorExtension, Clips::ClipInspectorExtension,
+         Clips::Launcher::ClipInspectorExtension>,
       FW<Process::LoadPresetCommandFactory, Clips::TrackPresetFactory,
          Clips::LauncherPresetFactory>,
       FW<Scenario::IntervalDropHandler, Clips::DropClipsInInterval>,

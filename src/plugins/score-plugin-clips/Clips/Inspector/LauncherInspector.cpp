@@ -2,7 +2,6 @@
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
-#include <Scenario/Inspector/Expression/TriggerExpressionWidget.hpp>
 #include <Scenario/Inspector/Scene/SceneSettingsWidget.hpp>
 
 #include <Clips/Commands/ClipCommands.hpp>
@@ -79,23 +78,28 @@ private:
   }
 };
 
-class ClipInspector final : public ClipsInspector<LauncherClip>
+class LauncherClipFields final : public ClipFields<LauncherClip>
 {
 public:
-  ClipInspector(Clips clips, const score::DocumentContext& ctx, QWidget* parent)
-      : ClipsInspector{std::move(clips), ctx, parent}
+  LauncherClipFields(Clips clips, const Scenario::IntervalInspectorParts& parts)
+      : ClipFields{std::move(clips), parts}
   {
-    setObjectName("LauncherClip");
-    addSection(tr("Launch"));
+    m_lay = &parts.timing.rows();
+    addTimingRows();
+    if(parts.addIntervalRows)
+      parts.addIntervalRows();
+    addSection(tr("Launch"), parts.sections)->setObjectName(QStringLiteral("Launch"));
     addLaunch();
-    addSection(tr("Content"));
-    addContentRows();
+    addExpressions(parts.sections);
+    addCondition(parts.sections);
+    addFades(parts.sections);
+    addVolume();
     addMuteButton(tr("Mute\nThe clip is launched, but silent"));
 
     con(launcher(), &Model::clipsChanged, this, [this] { showClip(); });
     Scenario::onScenesChanged(launcher(), *this, [this] { showClip(); });
+    con(launcher(), &Model::triggerStatesChanged, this, [this] { showStates(); });
     showClip();
-    updateAreaLayout(m_sections);
   }
 
 private:
@@ -159,7 +163,7 @@ private:
     });
 
     m_late = row(
-        tr("Tolerance"), new SharedSpinBox<QSpinBox>{-1, 2000, this},
+        tr("Tolerance"), new SharedSpinBox<QSpinBox>{-1, 2000, &m_inspector},
         tr("A launch this late after its time starts at once, already in position, "
            "instead of waiting for the next one"));
     m_late->setLowestText(tr("Parent"));
@@ -179,37 +183,6 @@ private:
       change<Launch>([=](auto& p) { p.launch.legato = b; });
     });
 
-    const auto expression
-        = [&](QLabel* label, const QString& enable, const QString& help,
-              LaunchTrigger LaunchSettings::*member) {
-      using Widget = Scenario::TriggerExpressionWidget;
-      auto w = new Widget{context(), this, enable};
-      w->setAcceptDrops(true);
-      score::setHelp(w, help);
-      m_lay->addRow(label);
-      m_lay->addRow(w);
-      const auto set = [this, member](const State::Expression& e) {
-        change<Launch>([&](auto& p) { (p.launch.*member).expression = e; });
-      };
-      connect(w, &Widget::enabled, this, [=] { set(State::defaultFalseExpression()); });
-      connect(w, &Widget::disabled, this, [=] { set({}); });
-      connect(w, &Widget::edited, this, set);
-      return w;
-    };
-    m_triggerLabel = new TextLabel{tr("Trigger")};
-    m_trigger = expression(
-        m_triggerLabel, tr("Enable trigger"),
-        tr("Launches the clip when it becomes true, as pressing it does. An address "
-           "can be dropped here."),
-        &LaunchSettings::trigger);
-    m_releaseLabel = new TextLabel{tr("Release")};
-    m_release = expression(
-        m_releaseLabel, tr("Enable release"),
-        tr("Ends a gate which the trigger began. Without it, the gate ends when the "
-           "trigger is false again. The end of a MIDI note is another address: "
-           "%keys:/1/on/36% impulse is released by %keys:/1/off/36% impulse."),
-        &LaunchSettings::release);
-
     m_follow = choiceRow(
         tr("Follow action"), tr("What starts by itself once the clip has played"));
     for(const auto& [name, kind] : followKinds())
@@ -228,19 +201,74 @@ private:
       });
     });
     m_loops = row(
-        tr("After"), new SharedSpinBox<QSpinBox>{1, 9999, this},
+        tr("After"), new SharedSpinBox<QSpinBox>{1, 9999, &m_inspector},
         tr("How many times the clip plays before what follows"));
     m_loops->onEdited(context(), this, [this](int v) {
       change<Launch>([=](auto& p) { p.launch.follow.loops = v; });
     });
     m_chance = row(
-        tr("Chance"), new SharedSpinBox<QDoubleSpinBox>{0., 100., this},
+        tr("Chance"), new SharedSpinBox<QDoubleSpinBox>{0., 100., &m_inspector},
         tr("How likely what follows is; otherwise the clip goes on"));
     m_chance->setDecimals(0);
     m_chance->setSuffix(QStringLiteral(" %"));
     m_chance->onEdited(context(), this, [this](double v) {
       change<Launch>([=](auto& p) { p.launch.follow.chance = v / 100.; });
     });
+  }
+
+  void addExpressions(std::vector<QWidget*>& sections)
+  {
+    using Launch = Command::SetClipsLaunch;
+    const auto expression
+        = [&](const QString& title, const QString& name, const QString& help,
+              LaunchTrigger LaunchSettings::*member) {
+      using Widget = Scenario::ExpressionSection;
+      auto w = new Widget{title, help, context(), &m_inspector};
+      w->setObjectName(name);
+      w->setAcceptDrops(true);
+      sections.push_back(w);
+      const auto set = [this, member](const State::Expression& e) {
+        change<Launch>([&](auto& p) { (p.launch.*member).expression = e; });
+      };
+      connect(w, &Widget::enabled, this, [=] { set(State::defaultFalseExpression()); });
+      connect(w, &Widget::disabled, this, [=] { set({}); });
+      connect(w, &Widget::edited, this, set);
+      return w;
+    };
+    m_trigger = expression(
+        tr("Trigger"), QStringLiteral("TriggerSection"),
+        tr("Launches the clip when it becomes true, as pressing it does. An address "
+           "can be dropped here."),
+        &LaunchSettings::trigger);
+    m_release = expression(
+        tr("Release"), QStringLiteral("ReleaseSection"),
+        tr("Ends a gate which the trigger began. Without it, the gate ends when the "
+           "trigger is false again. The end of a MIDI note is another address: "
+           "%keys:/1/on/36% impulse is released by %keys:/1/off/36% impulse."),
+        &LaunchSettings::release);
+  }
+
+  //! What the execution does with the trigger
+  void showStates()
+  {
+    if(!first())
+      return;
+    using enum Process::TriggerState;
+    const auto& states = launcher().triggerStates();
+    const auto it = states.find(first()->id().val());
+    const auto state
+        = m_clips.size() == 1 && it != states.end() ? it->second : Idle;
+    switch(state)
+    {
+      case Idle:
+        return m_trigger->setState(tr("Armed"));
+      case Armed:
+        return m_trigger->setState(tr("Waiting"), true);
+      case Fired:
+        return m_trigger->setState(tr("Launched"), true);
+      case Broken:
+        return m_trigger->setState(tr("No such address"));
+    }
   }
 
   void show(const CellPlacement& p) override
@@ -264,25 +292,18 @@ private:
     m_late->setShared(late(p), same(late));
     showCheck(m_legato, launch.legato, same([](const P& p) { return p.launch.legato; }));
 
-    const auto showExpression
-        = [this](
-              QLabel* label, const QString& name, Scenario::TriggerExpressionWidget* w,
-              const LaunchTrigger& first, auto of) {
-      const bool common = same(of);
-      const auto& e = first.expression;
-      label->setText(common ? name : tr("%1: mixed").arg(name));
-      w->setExpression(common ? e : State::Expression{});
-      w->setActive(common && e.hasChildren());
+    const auto showExpression = [this](Scenario::ExpressionSection* w, auto of) {
+      if(same(of))
+        w->setExpression(of(m_places.front()).expression);
+      else
+        w->setMixed();
     };
-    showExpression(m_triggerLabel, tr("Trigger"), m_trigger, launch.trigger,
-                   [](const P& p) -> auto& { return p.launch.trigger; });
-    showExpression(m_releaseLabel, tr("Release"), m_release, launch.release,
-                   [](const P& p) -> auto& { return p.launch.release; });
-    const bool gate = any([](const P& p) {
+    showExpression(m_trigger, [](const P& p) -> auto& { return p.launch.trigger; });
+    showExpression(m_release, [](const P& p) -> auto& { return p.launch.release; });
+    m_release->setVisible(any([](const P& p) {
       return p.launch.mode == LaunchMode::Gate && !p.launch.trigger.empty();
-    });
-    m_release->setVisible(gate);
-    m_releaseLabel->setVisible(gate);
+    }));
+    showStates();
 
     const auto& follow = launch.follow;
     showChoice(
@@ -318,21 +339,26 @@ private:
   QComboBox* m_follow{};
   QComboBox* m_target{};
   SharedSpinBox<QSpinBox>* m_late{};
-  QLabel* m_triggerLabel{};
-  Scenario::TriggerExpressionWidget* m_trigger{};
-  Scenario::TriggerExpressionWidget* m_release{};
-  QLabel* m_releaseLabel{};
+  Scenario::ExpressionSection* m_trigger{};
+  Scenario::ExpressionSection* m_release{};
   SharedSpinBox<QSpinBox>* m_loops{};
   SharedSpinBox<QDoubleSpinBox>* m_chance{};
   QCheckBox* m_legato{};
 };
+
+const LauncherClip* launcherClipOf(const Scenario::IntervalModel& interval)
+{
+  const auto clip = qobject_cast<const ClipModel*>(interval.parent());
+  return clip ? qobject_cast<const LauncherClip*>(clip->parent()) : nullptr;
+}
 }
 
 QWidget* ClipInspectorFactory::make(
     const InspectedObjects& objects, const score::DocumentContext& ctx,
     QWidget* parent) const
 {
-  return new ClipInspector{clipsIn<LauncherClip>(objects), ctx, parent};
+  return makeClipsInspector<LauncherClipFields>(
+      clipsIn<LauncherClip>(objects), ctx, parent);
 }
 
 bool ClipInspectorFactory::matches(const InspectedObjects& objects) const
@@ -341,6 +367,23 @@ bool ClipInspectorFactory::matches(const InspectedObjects& objects) const
     return qobject_cast<const LauncherClip*>(obj)
            && obj->parent() == objects.front()->parent();
   });
+}
+
+bool ClipInspectorExtension::matches(const Scenario::IntervalModel& interval) const
+{
+  return launcherClipOf(interval);
+}
+
+QString ClipInspectorExtension::kind() const
+{
+  return QObject::tr("Clip");
+}
+
+void ClipInspectorExtension::setup(
+    const Scenario::IntervalModel& interval,
+    const Scenario::IntervalInspectorParts& parts) const
+{
+  new LauncherClipFields{{launcherClipOf(interval)}, parts};
 }
 
 InspectorWidget::InspectorWidget(

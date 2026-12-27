@@ -29,6 +29,7 @@
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Document/Event/EventPresenter.hpp>
 #include <Scenario/Document/Event/EventView.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
@@ -68,7 +69,10 @@
 #include <Clips/Track/Copy.hpp>
 #include <Clips/Track/Drop.hpp>
 #include <Gfx/Video/Metadata.hpp>
+#include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
+#include <score/widgets/CollapsibleSection.hpp>
+#include <score/widgets/FormColumns.hpp>
 #include <Clips/Track/TrackLayer.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
@@ -546,7 +550,7 @@ TEST_CASE("A clip of values alone has no fade", "[clips][gui][fades]")
     const auto labels = [](const QWidget& w) {
       int n = 0;
       for(auto label : w.findChildren<QLabel*>())
-        n += !label->isHidden()
+        n += label->isVisibleTo(&w)
              && QStringList{"Fade in", "Fade out", "Volume"}.contains(label->text());
       return n;
     };
@@ -2146,6 +2150,76 @@ TEST_CASE("The inspector of a clip fits in the narrowest panel", "[clips][gui][i
     REQUIRE(area->widget());
     // As InspectorPanelDelegate
     CHECK(area->widget()->minimumSizeHint().width() <= 200);
+  });
+}
+
+TEST_CASE("A clip has one inspector, from wherever it is reached", "[clips][gui][inspector]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 300);
+    const auto make = [&](const IdentifiedObjectAbstract& o) {
+      auto ws = f.ctx.app.interfaces<Inspector::InspectorWidgetList>().make(
+          f.ctx, {&o}, nullptr);
+      REQUIRE(ws.size() == 1);
+      std::unique_ptr<QWidget> w{ws[0]};
+      w->resize(260, 900);
+      w->show();
+      score::test::spin(50);
+      return w;
+    };
+    const auto rows = [](QWidget& w) {
+      QStringList res;
+      for(auto section : w.findChildren<score::CollapsibleSection*>())
+        if(section->isVisible())
+          res += "[" + section->header()->text() + "]";
+      for(auto label : w.findChildren<Inspector::RowLabel*>())
+        if(label->isVisible())
+        {
+          INFO(label->text().toStdString());
+          CHECK_FALSE(label->isElided());
+          res += label->text();
+        }
+      for(auto b : w.findChild<Inspector::Header*>()->findChildren<QToolButton*>())
+        res += b->toolTip();
+      return res;
+    };
+    const auto clip = make(c), interval = make(c.content());
+    CHECK(rows(*clip) == rows(*interval));
+    // Those of the clip, and those of its interval
+    for(auto name : {"Start", "Length", "Content start", "At the end", "Speed", "Layer",
+                     "Full length", "Fade in", "Fade out", "Volume", "[Trigger]",
+                     "[Condition]", "[Output]", "[Scenes]"})
+    {
+      INFO(name);
+      CHECK(rows(*clip).contains(name));
+    }
+    CHECK(interval->findChild<QToolButton*>("Muted"));
+
+    // In the full view, from its background too
+    auto& pres
+        = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(f.doc);
+    pres.setDisplayedInterval(&c.content());
+    score::test::spin(200);
+    CHECK(rows(*make(c)) == rows(*clip));
+    CHECK(rows(*make(c.content())) == rows(*clip));
+    pres.setDisplayedInterval(qobject_cast<Scenario::IntervalModel*>(f.track.parent()));
+
+    // One writes, the other follows
+    f.step("start", [&] {
+      auto box = interval->findChildren<score::TimeSpinBox*>().front();
+      box->setTime(ms(350));
+      box->editingFinished();
+    }, [&] { CHECK(c.start() == ms(350)); });
+    f.step("condition", [&] {
+      clip->findChild<QWidget*>("ConditionSection")
+          ->findChild<QCheckBox*>("ExpressionEnabled")
+          ->click();
+    }, [&] { CHECK(c.clip().startEvent().active()); });
+    f.step("trigger", [&] {
+      clip->findChild<QWidget*>("TriggerSection")
+          ->findChild<QCheckBox*>("TriggerEnabled")
+          ->click();
+    }, [&] { CHECK(c.clip().startTimeSync().active()); });
   });
 }
 
