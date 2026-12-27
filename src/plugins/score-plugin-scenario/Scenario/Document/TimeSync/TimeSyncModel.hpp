@@ -21,6 +21,8 @@
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
+
+#include <optional>
 class DataStream;
 class JSONObject;
 
@@ -57,7 +59,8 @@ public:
   double dateInFlicks() const noexcept { return date().impl; }
   void setDate(const TimeVal&);
 
-  void addEvent(const Id<EventModel>&);
+  //! At the end, unless its place is given
+  void addEvent(const Id<EventModel>&, std::optional<int> index = {});
   bool removeEvent(const Id<EventModel>&);
   void clearEvents();
 
