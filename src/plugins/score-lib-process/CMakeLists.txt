@@ -181,6 +181,7 @@ set(PROCESS_HDRS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/LocalTree/ProcessComponent.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/LocalTree/ScriptableProcessComponent.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/LocalTree/AddressHolder.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/LocalTree/ScriptableReference.hpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/RemoteControl/RemoteControlProvider.hpp"

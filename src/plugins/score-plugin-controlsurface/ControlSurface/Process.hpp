@@ -7,6 +7,7 @@
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <ControlSurface/Metadata.hpp>
+#include <LocalTree/AddressHolder.hpp>
 
 #include <ossia/detail/hash_map.hpp>
 

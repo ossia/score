@@ -14,6 +14,8 @@
 #include <Scenario/Document/Metatypes.hpp>
 #include <Scenario/Document/ModelConsistency.hpp>
 
+#include <LocalTree/AddressHolder.hpp>
+
 #include <score/model/Component.hpp>
 #include <score/model/EntityImpl.hpp>
 #include <score/model/EntityMap.hpp>

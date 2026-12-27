@@ -302,6 +302,12 @@ bool broken(const ::State::Address& a, const score::DocumentContext& ctx)
 
 AddressHolder::~AddressHolder() = default;
 
+void AddressHolder::forEachValue(
+    const std::function<
+        void(int64_t, const ::State::AddressAccessor&, const ossia::value&)>&) const
+{
+}
+
 void AddressHolder::setValues(const PlacedValues&) { }
 
 void forEachAddress(

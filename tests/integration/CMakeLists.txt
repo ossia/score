@@ -3210,6 +3210,29 @@ endif()
 
 # A state played by the execution leaves out the addresses a tween automation
 # of the interval it starts takes over, with many automations too.
+score_add_test(test_integration_messages_process
+  SOURCES MessagesProcessTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_plugin_automation
+          score_plugin_curve score_lib_process)
+
+# What it sends to every kind of address, at the receiver, against a State.
+if(TARGET score_plugin_protocols AND TARGET score_plugin_fx)
+  score_add_test(test_integration_messages_addresses
+    SOURCES MessagesAddressesTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_engine score_plugin_scenario score_plugin_automation
+            score_plugin_protocols score_plugin_deviceexplorer score_lib_device
+            score_plugin_audio score_plugin_curve score_lib_process)
+endif()
+
+score_add_test(test_integration_messages_layer
+  SOURCES MessagesLayerTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_automation score_lib_process
+          score_plugin_deviceexplorer score_lib_inspector
+          score_plugin_protocols)
+
 score_add_test(test_integration_state_taken_over
   SOURCES StateTakenOverTest.cpp
   APP
@@ -3371,6 +3394,13 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
       score_plugin_engine score_plugin_scenario score_lib_process
       score_plugin_deviceexplorer score_plugin_protocols score_plugin_media score_plugin_midi)
   set_tests_properties(test_integration_record_many_addresses PROPERTIES TIMEOUT 600)
+
+  # Messages converted to automations and back
+  score_add_test(test_integration_messages_conversion
+    SOURCES MessagesConversionTest.cpp
+    GUI
+    PLUGINS score_plugin_recording score_plugin_automation score_plugin_curve
+      score_plugin_scenario score_lib_process)
 
   # The values a session records from addresses: the memory their queues
   # share, and what reaches them as recording starts

@@ -10,6 +10,7 @@
 
 #include <Curve/Process/CurveProcessPresenter.hpp>
 
+#include <Automation/AutomationContextMenus.hpp>
 #include <Automation/AutomationModel.hpp>
 #include <Automation/AutomationView.hpp>
 #include <Automation/Commands/ChangeAddress.hpp>

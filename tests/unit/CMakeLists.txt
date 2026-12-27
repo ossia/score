@@ -2103,6 +2103,14 @@ if(TARGET score_plugin_engine)
     SOURCES ExecutionStateStateTickTest.cpp
     LIBS ossia)
 
+  # Messages at their dates: seeks, loops and windows (libossia's own test),
+  # and what they allocate.
+  score_add_test(test_unit_timed_messages
+    SOURCES TimedMessagesAllocTest.cpp
+            "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/TimedMessagesTest.cpp"
+    LIBS ossia)
+  target_include_directories(test_unit_timed_messages PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
   # A seek against playing up to there (libossia's own test).
   score_add_test(test_unit_seek

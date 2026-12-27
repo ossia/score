@@ -18,6 +18,10 @@ class ScenarioApplicationPlugin;
 class IntervalModel;
 class ScenarioPresenter;
 }
+namespace Messages
+{
+class ProcessModel;
+}
 namespace Engine
 {
 class ApplicationPlugin;
@@ -38,11 +42,11 @@ private:
   const score::GUIApplicationContext& m_ctx;
 
   QAction* m_playStates{};
+  QAction* m_playMessages{};
   QAction* m_playEvents{};
   QAction* m_playIntervals{};
 
-  QAction* m_playFromHere{};
-  //! The interval the play-from-here date is relative to (scenarios may be nested).
-  QPointer<Scenario::IntervalModel> m_playFromHereInterval;
+  //! What the menu was opened on
+  QPointer<const Messages::ProcessModel> m_playedMessages;
 };
 }

@@ -5,6 +5,8 @@
 #include <Process/ExecutionCommand.hpp>
 #include <Process/State/MessageNode.hpp>
 
+#include <LocalTree/AddressHolder.hpp>
+
 #include <score/plugins/documentdelegate/plugin/DocumentPlugin.hpp>
 
 #include <score_lib_process_export.h>
