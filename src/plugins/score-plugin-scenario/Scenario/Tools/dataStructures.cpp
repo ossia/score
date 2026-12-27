@@ -73,7 +73,7 @@ void IntervalSaveData::reload(Scenario::IntervalModel& interval) const
     auto proc
         = deserialize_interface(procsfactories, des, interval.context(), &interval);
     if(proc)
-      AddProcess(interval, proc);
+      RestoreProcess(interval, proc);
     else
       SCORE_TODO;
   }

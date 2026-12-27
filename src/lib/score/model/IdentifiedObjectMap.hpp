@@ -138,6 +138,33 @@ public:
 
   void remove(const Id<Model>& id) INLINE_EXPORT { remove(m_map.find(id)); }
 
+  //! Where the element is in the order, or -1
+  int position(const Id<Model>& id) const INLINE_EXPORT
+  {
+    int i = 0;
+    for(const Element* elt : m_order)
+    {
+      if(elt->id() == id)
+        return i;
+      i++;
+    }
+    return -1;
+  }
+
+  //! Puts it at this place in the order, or at the end if there is none such
+  void setPosition(const Id<Model>& id, int position) INLINE_EXPORT
+  {
+    const auto it = m_map.find(id);
+    SCORE_ASSERT(it != m_map.end());
+    const auto elt = it->second.second;
+    order_t moved;
+    moved.splice(moved.begin(), m_order, elt);
+    const auto to = position >= 0 && position < std::ssize(m_order)
+                        ? std::next(m_order.begin(), position)
+                        : m_order.end();
+    m_order.splice(to, moved);
+  }
+
   void clear() INLINE_EXPORT
   {
     m_map.clear();

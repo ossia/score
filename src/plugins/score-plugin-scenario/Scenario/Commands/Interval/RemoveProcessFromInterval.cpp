@@ -36,6 +36,7 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
     const IntervalModel& interval, Id<Process::ProcessModel> processId)
     : m_path{interval}
     , m_processId{std::move(processId)}
+    , m_position{interval.processes.map().position(m_processId)}
 {
   // Save the process
   DataStream::Serializer s1{&m_serializedProcessData};
@@ -61,7 +62,7 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   auto proc = deserialize_interface(fact, s, ctx, &interval);
   SCORE_ASSERT(proc);
   const bool hadCanvas = interval.hasNodalSlot();
-  AddProcess(interval, proc);
+  RestoreProcess(interval, proc, m_position);
 
   Dataflow::restoreCables(m_cables, ctx);
   Scenario::restoreBuses(m_buses, ctx);
@@ -108,13 +109,15 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
 void RemoveProcessFromInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_path << m_processId << m_serializedProcessData << m_cables << m_smallView
-    << m_smallViewVisible << m_nodalCenter << m_nodalScale << m_buses;
+    << m_smallViewVisible << m_nodalCenter << m_nodalScale << m_buses
+    << m_position;
 }
 
 void RemoveProcessFromInterval::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_path >> m_processId >> m_serializedProcessData >> m_cables >> m_smallView
-      >> m_smallViewVisible >> m_nodalCenter >> m_nodalScale >> m_buses;
+      >> m_smallViewVisible >> m_nodalCenter >> m_nodalScale >> m_buses
+      >> m_position;
 }
 }
 }

@@ -21,6 +21,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
@@ -33,15 +34,19 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <JS/Commands/EditScript.hpp>
 #include <JS/JSProcessModel.hpp>
 
+#include <score/command/CommandData.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/ColorReference.hpp>
 #include <score/model/ObjectEditor.hpp>
 #include <score/selection/SelectionStack.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -54,6 +59,7 @@
 #include <QPointer>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Box.hpp>
 #include <score_test/Document.hpp>
@@ -62,8 +68,10 @@
 #include <score_test/Project.hpp>
 
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <set>
+#include <utility>
 
 using namespace std::literals;
 
@@ -768,6 +776,136 @@ TEST_CASE(
       if(p.asHost())
         loaded.push_back(order(p));
     CHECK(loaded == orders);
+  });
+}
+
+namespace
+{
+struct ProcessRow
+{
+  Id<Process::ProcessModel> id;
+  QString name;
+  score::ColorRef color;
+};
+
+ProcessRow namedRow(Process::ProcessModel& proc, const QString& name, score::ColorRef color)
+{
+  proc.metadata().setName(name);
+  proc.metadata().setColor(color);
+  return {proc.id(), name, color};
+}
+
+//! Read the object tree anew: removal and undo replace the process, not its id.
+void checkRows(
+    const Doc& d, const Process::ProcessModel* host, int first,
+    std::initializer_list<ProcessRow> expected)
+{
+  Scenario::ObjectItemModel tree{d.ctx, nullptr};
+  tree.setSelected({&d.base});
+  auto parent = tree.index(0, 0, {});
+  REQUIRE(parent.isValid());
+  if(host)
+  {
+    parent = tree.index(d.base.processes.map().position(host->id()), 0, parent);
+    REQUIRE(parent.isValid());
+  }
+  const auto& group = host ? host->asHost()->childProcesses() : d.base.processes;
+  REQUIRE(tree.rowCount(parent) == first + int(expected.size()));
+  REQUIRE(int(group.size()) == tree.rowCount(parent));
+  for(const auto& row : expected)
+  {
+    CAPTURE(first, row.name);
+    REQUIRE(group.find(row.id) != group.end());
+    const auto& proc = group.at(row.id);
+    const auto index = tree.index(first, 0, parent);
+    CHECK(group.map().position(row.id) == first);
+    CHECK(index.internalPointer() == static_cast<const QObject*>(&proc));
+    CHECK(index.data(Qt::DisplayRole).toString() == row.name);
+    CHECK(proc.metadata().getName() == row.name);
+    CHECK(proc.metadata().getColor() == row.color);
+    ++first;
+  }
+}
+
+void exerciseCommand(
+    Doc& d, std::unique_ptr<score::Command> cmd, bool replay, const auto& check)
+{
+  check(false);
+  if(replay)
+  {
+    const auto bytes = DataStreamReader::marshall(score::CommandData{*cmd});
+    const auto saved = DataStreamWriter::unmarshall<score::CommandData>(bytes);
+    cmd.reset(d.ctx.app.instantiateUndoCommand(saved));
+    REQUIRE(cmd);
+  }
+  auto& stack = d.doc.commandStack();
+  const int before = stack.currentIndex();
+  d.disp.submit(std::move(cmd));
+  REQUIRE(stack.currentIndex() == before + 1);
+  check(true);
+  stack.undo();
+  REQUIRE(stack.currentIndex() == before);
+  check(false);
+  stack.redo();
+  REQUIRE(stack.currentIndex() == before + 1);
+  check(true);
+}
+}
+
+TEST_CASE(
+    "Moving a child out and back restores its color and row from command bytes",
+    "[integration][js][host][undo][command-bytes]")
+{
+  const bool replay = GENERATE(false, true);
+  CAPTURE(replay);
+  score::test::run_in_gui_app([replay](const score::GUIApplicationContext& app) {
+    Doc d{*score::test::new_document(app)};
+    d.base.metadata().setColor(&score::Skin::Base4);
+    const int first = int(d.base.processes.size());
+    auto& host = d.js(passThrough);
+    const auto rack = namedRow(host, "Rack", &score::Skin::Base4);
+    const auto left = namedRow(d.child(host, passThrough), "Left", &score::Skin::Emphasis1);
+    auto& child = d.child(host, passThrough);
+    const auto middle = namedRow(child, "Middle", &score::Skin::Warn1);
+    const auto right = namedRow(d.child(host, passThrough), "Right", &score::Skin::Emphasis3);
+    auto cmd = std::make_unique<Scenario::Command::ReparentProcess>(child, d.base, std::nullopt);
+    const ProcessRow moved{cmd->newProcessId(), middle.name, &score::Skin::Base4};
+    exerciseCommand(d, std::move(cmd), replay, [&](bool out) {
+      if(out)
+      {
+        checkRows(d, &host, 0, {left, right});
+        checkRows(d, nullptr, first, {rack, moved});
+      }
+      else
+      {
+        checkRows(d, &host, 0, {left, middle, right});
+        checkRows(d, nullptr, first, {rack});
+      }
+    });
+  });
+}
+
+TEST_CASE(
+    "Removing a process from an interval restores its middle row from command bytes",
+    "[integration][js][host][undo][command-bytes]")
+{
+  const bool replay = GENERATE(false, true);
+  CAPTURE(replay);
+  score::test::run_in_gui_app([replay](const score::GUIApplicationContext& app) {
+    Doc d{*score::test::new_document(app)};
+    d.base.metadata().setColor(&score::Skin::Base4);
+    const int first = int(d.base.processes.size());
+    const auto left = namedRow(d.js(passThrough), "Left", &score::Skin::Emphasis1);
+    const auto middle = namedRow(d.js(passThrough), "Middle", &score::Skin::Warn1);
+    const auto right = namedRow(d.js(passThrough), "Right", &score::Skin::Emphasis3);
+    auto cmd = std::make_unique<Scenario::Command::RemoveProcessFromInterval>(
+        d.base, middle.id);
+    exerciseCommand(d, std::move(cmd), replay, [&](bool removed) {
+      if(removed)
+        checkRows(d, nullptr, first, {left, right});
+      else
+        checkRows(d, nullptr, first, {left, middle, right});
+    });
   });
 }
 

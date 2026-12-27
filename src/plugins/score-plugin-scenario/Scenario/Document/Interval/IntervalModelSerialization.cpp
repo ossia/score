@@ -25,6 +25,14 @@
 
 static_assert(is_template<Scenario::Rack>::value);
 static_assert(is_template<Scenario::FullRack>::value);
+
+static void addLoaded(Scenario::IntervalModel& interval, Process::ProcessModel* proc)
+{
+  const auto color = proc->metadata().getColor();
+  interval.processes.add(proc);
+  proc->metadata().setColor(color);
+}
+
 template <>
 SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamReader::read(const ossia::time_signature& slot)
@@ -197,7 +205,7 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
     auto proc = deserialize_interface(pl, *this, interval.context(), &interval);
     // TODO why isn't AddProcess used here ?!
     if(proc)
-      interval.processes.add(proc);
+      addLoaded(interval, proc);
     else
       SCORE_TODO;
   }
@@ -347,7 +355,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     JSONObject::Deserializer deserializer{json_vref};
     auto proc = deserialize_interface(pl, deserializer, interval.context(), &interval);
     if(proc)
-      interval.processes.add(proc);
+      addLoaded(interval, proc);
     else
       SCORE_TODO;
   }
