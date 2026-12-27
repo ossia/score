@@ -176,8 +176,16 @@ TEST_CASE("The ports of a script change while it is bypassed", "[bypass][ports][
       const auto sides = l.ports.split('>');
       REQUIRE(int(js->inlets().size()) == sides[0].split(',', Qt::SkipEmptyParts).size());
       REQUIRE(int(js->outlets().size()) == sides[1].split(',', Qt::SkipEmptyParts).size());
-      r.all = {l};
       r.play->sync();
+      // For another kind of node: the script waits for the next play
+      if(l.ports.contains("texture"))
+      {
+        r.buffers(8);
+        const auto& setup = r.play->plug.context().setup;
+        CHECK(!setup.outlets.contains(js->outlets()[0]));
+        return;
+      }
+      r.all = {l};
       r.buffers(1);
       r.connect();
       r.buffers(8);
