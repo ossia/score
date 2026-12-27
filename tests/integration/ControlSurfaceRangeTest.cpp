@@ -104,7 +104,8 @@ struct Surface
   ossia::vec2f received()
   {
     auto* dev = plug.list().findDevice("dev")->getDevice();
-    auto* n = ossia::net::find_node(dev->get_root_node(), "/v");
+    auto* n = ossia::net::find_node(
+        dev->get_root_node(), "/" + address.path.front().toStdString());
     REQUIRE(n);
     REQUIRE(n->get_parameter());
     return ossia::convert<ossia::vec2f>(n->get_parameter()->value());
@@ -153,6 +154,56 @@ TEST_CASE(
     send({0.7f, 0.2f});
     s.setRange(-20.f, 20.f);
     send({-14.f, 3.f});
+
+    exec.request_stop();
+    score::test::run_events_for(300);
+  });
+}
+
+TEST_CASE(
+    "an address changed while playing is the one that receives",
+    "[controlsurface][execution]")
+{
+  const bool added_while_playing = GENERATE(false, true);
+  CAPTURE(added_while_playing);
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Surface s{ctx, *doc};
+    Device::AddressSettings as;
+    as.name = "w";
+    as.value = ossia::vec2f{1.f, 1.f};
+    as.domain = ossia::make_domain(0.f, 10.f);
+    as.ioType = ossia::access_mode::BI;
+    s.plug.updateProxy.addAddress(
+        Device::NodePath{*s.plug.rootNode().begin()}, as, 0);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+
+    Id<Process::Port> id;
+    if(!added_while_playing)
+      id = s.add(1);
+    exec.request_play_global(true);
+    score::test::run_events_for(300);
+    if(added_while_playing)
+      id = s.add(1);
+
+    const State::Address v{"dev", {"v"}}, w{"dev", {"w"}};
+    const auto send = [&](ossia::vec2f x) {
+      s.submit(new Process::SetControlValue{s.control(id), x});
+      CHECK(s.receives(x));
+    };
+    send({7.f, 2.f});
+    auto* change = s.surface->changeAddresses(
+        [&](const State::AddressAccessor&) { return State::AddressAccessor{w}; });
+    REQUIRE(change);
+    s.submit(change);
+    s.address = w;
+    send({3.f, 4.f});
+    s.address = v;
+    CHECK(s.receives({7.f, 2.f}));
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    send({5.f, 6.f});
 
     exec.request_stop();
     score::test::run_events_for(300);
