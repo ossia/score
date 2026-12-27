@@ -1009,6 +1009,19 @@ static int qt_to_ysfx_key(const QKeyEvent& event)
   return c > 0 ? int(c) : -1;
 }
 
+bool Window::event(QEvent* event)
+{
+  // The script has its own undo: the one of the score is not for this window
+  if(event->type() == QEvent::ShortcutOverride)
+    if(auto key = static_cast<QKeyEvent*>(event);
+       key->matches(QKeySequence::Undo) || key->matches(QKeySequence::Redo))
+    {
+      key->accept();
+      return true;
+    }
+  return score::PluginWindow::event(event);
+}
+
 void Window::keyPressEvent(QKeyEvent* event)
 {
   if(this->fx)
