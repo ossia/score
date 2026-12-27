@@ -924,6 +924,63 @@ TEST_CASE("Sample indices: a time column counting samples at a rate", "[dataset]
   CHECK(!toNanoseconds(std::numeric_limits<int64_t>::max(), at10));
   CHECK(!isAbsolute(TimeUnit::SampleIndex));
 
+  // Halves away from zero, before and after the first sample
+  const auto at = [](int64_t v, double rate) {
+    return toNanoseconds(v, TimeFormat{TimeUnit::SampleIndex, rate});
+  };
+  CHECK(at(-13, 10.) == -1'300'000'000);
+  CHECK(at(-1, 48000.) == -20'833);
+  CHECK(at(-2, 48000.) == -41'667);
+  CHECK(at(2, 3.) == 666'666'667);
+  CHECK(at(-2, 3.) == -666'666'667);
+  CHECK(at(1, 2e9) == 1);
+  CHECK(at(-1, 2e9) == -1);
+  CHECK(at(3, 2e9) == 2);
+  // Rates at which the rest of a second, in nanoseconds, does not fit 64 bits
+  CHECK(at(int64_t(9e18) - 1, 9e18) == 1'000'000'000);
+  CHECK(at(int64_t(45e17), 9e18) == 500'000'000);
+  CHECK(at(-int64_t(45e17), 9e18) == -500'000'000);
+  CHECK(at(std::numeric_limits<int64_t>::max(), 9.2e18) == 1'002'540'439);
+  CHECK(at(std::numeric_limits<int64_t>::min(), 9.2e18) == -1'002'540'439);
+  CHECK(!at(std::numeric_limits<int64_t>::min(), 1.));
+  CHECK(at(std::numeric_limits<int64_t>::min() / 1'000'000'000, 1.)
+        == std::numeric_limits<int64_t>::min() / 1'000'000'000 * 1'000'000'000);
+
+#if defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
+  // The same as 128-bit integers give, where they link
+  {
+    uint64_t seed = 0x9e3779b97f4a7c15u;
+    const auto next = [&] {
+      seed ^= seed << 13;
+      seed ^= seed >> 7;
+      seed ^= seed << 17;
+      return seed;
+    };
+    for(double rate : {1., 3., 7., 10., 44100., 48000., 96000., 1'000'000'007., 2e9,
+                       18'446'744'074., 123'456'789'012'345., 9e18, 9.2e18})
+    {
+      const __int128 r = int64_t(rate);
+      for(int i = 0; i < 20000; i++)
+      {
+        int64_t v = int64_t(next());
+        if(i % 4 == 1)
+          v %= int64_t(1) << 40;
+        else if(i % 4 == 2)
+          v = i - 10000;
+        const __int128 n = __int128(v) * 1'000'000'000;
+        const __int128 q = (n >= 0 ? n + r / 2 : n - r / 2) / r;
+        const bool fits = q <= std::numeric_limits<int64_t>::max()
+                          && q >= std::numeric_limits<int64_t>::min();
+        INFO(v << " at " << rate);
+        const auto got = at(v, rate);
+        REQUIRE(bool(got) == fits);
+        if(fits)
+          REQUIRE(*got == int64_t(q));
+      }
+    }
+  }
+#endif
+
   // Irregular indices: the holes are time where nothing was recorded, not
   // missing rows
   const std::string_view text = "t,x\n0,0\n1,1\n2,2\n3,3\n13,13\n14,14\n18,18\n22,22\n";
