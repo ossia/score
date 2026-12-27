@@ -30,6 +30,8 @@
 #include <score/widgets/ApplicationStyle.hpp>
 
 #include <QApplication>
+#include <QCursor>
+#include <QGraphicsView>
 #include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
@@ -767,6 +769,11 @@ void ClipOverSlots::setSlots(std::vector<Scenario::IntervalRow::SlotArea> areas)
 {
   m_areas = std::move(areas);
   changed();
+  // Opened under a mouse that did not move yet
+  if(!m_mouse && scene())
+    for(const auto view : scene()->views())
+      if(const auto at = QCursor::pos(); QApplication::widgetAt(at) == view->viewport())
+        m_mouse = view->mapToScene(view->viewport()->mapFromGlobal(at));
   updateLine();
 }
 

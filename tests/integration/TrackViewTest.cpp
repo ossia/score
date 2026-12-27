@@ -7506,3 +7506,51 @@ TEST_CASE("The state of a clip that is selected shows it when it is opened again
     }
   });
 }
+
+TEST_CASE("The fades of a clip are there when it is opened under the mouse", "[clips][gui][fades]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 1000);
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, f.ctx};
+      REQUIRE(m.createProcessInNewSlot(
+          c.content(),
+          UuidKey<Process::ProcessModel>::fromString(score::test::sound_process_uuid), {}));
+      m.commit();
+    }
+    auto s = c.clip().settings();
+    s.fadeIn = ms(100);
+    c.clip().setSettings(s);
+    auto& pres
+        = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            f.doc);
+    auto& around = pres.displayedInterval();
+    auto& viewport = *pres.view().view().viewport();
+    viewport.window()->show();
+    viewport.window()->raise();
+    score::test::spin(200);
+    for(const bool over : {true, false})
+    {
+      CAPTURE(over);
+      QCursor::setPos(viewport.mapToGlobal(
+          over ? viewport.rect().center() : QPoint{viewport.width() / 2, -40}));
+      score::test::spin(50);
+      const auto under = QApplication::widgetAt(QCursor::pos());
+      UNSCOPED_INFO("cursor " << QCursor::pos().x() << " " << QCursor::pos().y() << " over "
+                     << (under ? under->metaObject()->className() : "nothing"));
+      REQUIRE((under == &viewport) == over);
+      pres.setDisplayedInterval(&c.content());
+      f.ctx.selectionStack.deselect();
+      score::test::spin(200);
+      const auto row = dynamic_cast<ClipRow*>(
+          dynamic_cast<Scenario::FullViewIntervalPresenter&>(
+              *pres.displayedIntervalPresenter())
+              .playedRow());
+      REQUIRE(row);
+      CHECK(row->overSlots().showsLine() == over);
+      pres.setDisplayedInterval(&around);
+      score::test::spin(50);
+    }
+  });
+}
