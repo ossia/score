@@ -161,6 +161,8 @@ private:
   bool pasteWhole();
   //! @}
   void addCopyActions(QMenu& menu, CellIndex at);
+  //! Of the scene or of the lane that was cut: where it is pasted if none is selected
+  CellIndex m_cut;
   //! Of its header
   [[nodiscard]] bool isScene(CellIndex cell) const;
   void duplicateAndSelect(const Id<Process::Scene>& scene);

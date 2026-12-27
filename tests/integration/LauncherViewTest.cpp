@@ -5118,6 +5118,38 @@ TEST_CASE("Scenes are copied, cut and pasted whole", "[launcher][gui][keys][scen
   });
 }
 
+TEST_CASE("What is cut from the grid is pasted where it was", "[launcher][gui][keys][undo]")
+{
+  inFixture([](Fixture& f) {
+    for(int i = 0; i < 3; i++)
+      f.clip(i, i, "clip");
+    const auto lanes = [&] {
+      std::vector<QString> res;
+      for(const auto& l : f.launcher.lanes())
+        res.push_back(l.name);
+      return res;
+    };
+    const auto scenes = [&] {
+      std::vector<QString> res;
+      for(const auto& r : f.launcher.rows())
+        res.push_back(r.name);
+      return res;
+    };
+    const auto lanesBefore = lanes();
+    const auto scenesBefore = scenes();
+    f.click(f.view.rect({1, -1}).topLeft() + QPointF{40., 10.});
+    REQUIRE(f.grid.presenter->cut());
+    REQUIRE(lanes().size() == 2);
+    REQUIRE(f.grid.presenter->paste());
+    CHECK(lanes() == lanesBefore);
+    f.click(f.cell(-1, 0) - QPointF{20., 0.});
+    REQUIRE(f.grid.presenter->cut());
+    REQUIRE(scenes().size() == 2);
+    REQUIRE(f.grid.presenter->paste());
+    CHECK(scenes() == scenesBefore);
+  });
+}
+
 TEST_CASE("Lanes are copied, cut and pasted whole", "[launcher][gui][keys][ports][undo]")
 {
   inFixture([](Fixture& f) {

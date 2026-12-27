@@ -1562,7 +1562,8 @@ bool Presenter::pasteWhole()
   {
     const auto json = readJson(mime.data(laneMimeType));
     const int after = isScene(m_cursor) ? -1 : m_cursor.lane;
-    const int at = ossia::valid_index(after, m_launcher.lanes()) ? after + 1 : -1;
+    const int cut = std::exchange(m_cut, {}).lane;
+    const int at = ossia::valid_index(after, m_launcher.lanes()) ? after + 1 : cut;
     std::optional<Id<Lane>> id;
     inMacro([&](auto& macro) -> void { id = pasteLane(macro, m_launcher, json, at); });
     if(!id)
@@ -1576,7 +1577,8 @@ bool Presenter::pasteWhole()
   const auto json = readJson(mime.data(score::mime::scene()));
   const auto& itv = *m_launcher.scenesInterval();
   std::optional<Id<Process::Scene>> id;
-  const int at = isScene(m_cursor) ? m_cursor.row + 1 : -1;
+  const int cut = std::exchange(m_cut, {}).row;
+  const int at = isScene(m_cursor) ? m_cursor.row + 1 : cut;
   inMacro([&](auto& macro) -> void {
     id = Scenario::Command::pasteScene(macro, itv, json, at);
   });
@@ -1609,6 +1611,7 @@ bool Presenter::cut()
   if(const auto scene = selectedScene())
   {
     copy();
+    m_cut = {-1, m_cursor.row};
     cancel();
     m_cursor = {};
     m_view->setCursorCell({});
@@ -1621,6 +1624,7 @@ bool Presenter::cut()
   if(const auto lane = selectedLane())
   {
     copy();
+    m_cut = {m_cursor.lane, -1};
     leaveLane();
     editLanes([&](EditBuilder& e) { removeLane(e, m_launcher, *lane); });
     return true;
