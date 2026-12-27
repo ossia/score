@@ -2,10 +2,10 @@
 
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
-#include <Process/Style/Volume.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
 #include <Clips/Commands/Edit.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Track/TrackModel.hpp>
 
 #include <Scenario/Commands/SameContent.hpp>
@@ -22,58 +22,6 @@
 #include <ossia/detail/algorithms.hpp>
 
 #include <algorithm>
-
-SCORE_SERALIZE_DATASTREAM_DEFINE(Clips::Lane)
-
-template <>
-void DataStreamReader::read(const Clips::Lane& l)
-{
-  m_stream << l.id << l.name << l.color << l.gain << l.kept << l.track
-           << l.ignoresScenes;
-}
-
-template <>
-void DataStreamWriter::write(Clips::Lane& l)
-{
-  m_stream >> l.id >> l.name >> l.color >> l.gain >> l.kept >> l.track
-      >> l.ignoresScenes;
-}
-
-template <>
-void JSONReader::read(const Clips::Lane& l)
-{
-  stream.StartObject();
-  obj[strings.id] = l.id;
-  obj[strings.Name] = l.name;
-  obj[strings.Color] = l.color.name();
-  if(l.gain != 1.)
-    obj["Gain"] = l.gain;
-  if(!l.kept.empty())
-    obj["Kept"] = l.kept;
-  if(!l.track.isEmpty())
-    obj["Track"] = l.track;
-  if(l.ignoresScenes)
-    obj["IgnoresScenes"] = l.ignoresScenes;
-  stream.EndObject();
-}
-
-template <>
-void JSONWriter::write(Clips::Lane& l)
-{
-  l.id <<= obj[strings.id];
-  l.name = obj[strings.Name].toString();
-  if(auto v = obj.tryGet(strings.Color))
-    if(auto ref = score::ColorRef::ColorFromString(v->toString()))
-      l.color = *ref;
-  if(auto v = obj.tryGet("Gain"))
-    l.gain = Process::boundedVolume(v->toDouble());
-  if(auto v = obj.tryGet("Kept"))
-    l.kept <<= *v;
-  if(auto v = obj.tryGet("Track"))
-    l.track = v->toString();
-  if(auto v = obj.tryGet("IgnoresScenes"))
-    l.ignoresScenes = v->toBool();
-}
 
 namespace Clips
 {
@@ -288,6 +236,8 @@ rapidjson::Document keepSame(
 
 template rapidjson::Document
 keepSame(EditBuilder&, const Track::Model&, const rapidjson::Value&, PresetCables);
+template rapidjson::Document
+keepSame(EditBuilder&, const Launcher::Model&, const rapidjson::Value&, PresetCables);
 
 bool isCopy(const rapidjson::Value& copy)
 {

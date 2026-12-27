@@ -1,7 +1,9 @@
 #pragma once
 #include <Process/Dataflow/CableData.hpp>
 #include <Process/Dataflow/PortType.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 
+#include <Clips/Launcher/LauncherClip.hpp>
 #include <Clips/Track/TrackClip.hpp>
 
 #include <score/model/Identifier.hpp>
@@ -40,6 +42,10 @@ namespace Track
 {
 class Model;
 }
+namespace Launcher
+{
+class Model;
+}
 
 //! What the processes which have clips have, and where.
 template <typename Owner>
@@ -49,6 +55,12 @@ struct ClipsOf<Track::Model>
 {
   using Clip = TrackClip;
   using Place = Placement;
+};
+template <>
+struct ClipsOf<Launcher::Model>
+{
+  using Clip = LauncherClip;
+  using Place = CellPlacement;
 };
 template <typename Owner>
 using ClipOf = typename ClipsOf<Owner>::Clip;
@@ -87,6 +99,52 @@ struct TrackEdit : ClipsEdit<Track::Model>
   };
   std::vector<Port> ports;
 };
+struct LauncherEdit : ClipsEdit<Launcher::Model>
+{
+  struct Lanes
+  {
+    std::vector<Lane> before;
+    std::vector<Lane> after;
+  };
+  std::optional<Lanes> lanes;
+
+  //! The scenes the clips are for, when they all come from somewhere else
+  struct SceneNames
+  {
+    Process::SceneFollow before;
+    Process::SceneFollow after;
+  };
+  std::optional<SceneNames> scenes;
+
+  struct FirstNote
+  {
+    int32_t before;
+    int32_t after;
+  };
+  std::optional<FirstNote> firstNote;
+
+  struct Port
+  {
+    Id<Process::Port> id;
+    Id<Lane> lane;
+    QByteArray saved;
+    bool input{};
+  };
+  std::vector<Port> removedPorts;
+  std::vector<Port> addedPorts;
+
+  //! Those which are called like their lane
+  struct PortName
+  {
+    Id<Process::Port> id;
+    QString before;
+    QString after;
+  };
+  std::vector<PortName> portNames;
+
+  //! It loads a preset: see Launcher::Model::Recall
+  bool recalls{};
+};
 
 /**
  * @brief The difference between two states of some tracks and launchers.
@@ -99,6 +157,7 @@ struct SCORE_PLUGIN_CLIPS_EXPORT Edit
   using Cables = std::vector<std::pair<Id<Process::Cable>, Process::CableData>>;
 
   std::vector<TrackEdit> tracks;
+  std::vector<LauncherEdit> launchers;
   Cables removedCables;
   Cables addedCables;
 
@@ -181,6 +240,10 @@ public:
   Id<TrackClip> create(
       const Track::Model& track, TimeVal start, TimeVal contentDuration,
       const Fill<Track::Model>& fill = {});
+  Id<LauncherClip> create(
+      const Launcher::Model& launcher, const Id<Lane>& lane,
+      const Id<Process::Scene>& scene, TimeVal contentDuration,
+      const Fill<Launcher::Model>& fill = {});
   //! A clip from its JSON. `from` is the path it had. It gets a new identifier,
   //! unless `keepId` and nothing in the owner has the one it had.
   template <typename Owner>
@@ -205,6 +268,35 @@ public:
   //! refers to is in this document.
   void addCopied(const rapidjson::Value& copy);
 
+  [[nodiscard]] const std::vector<Lane>& lanes(const Launcher::Model& launcher) const;
+  void setLanes(const Launcher::Model& launcher, std::vector<Lane> lanes);
+  //! When all the clips are loaded: their scenes are matched by name.
+  void setSceneNames(const Launcher::Model& launcher, Process::SceneFollow names);
+  void setFirstNote(const Launcher::Model& launcher, int note);
+
+  //! The outlets that clips need are made when they come in a lane, and leave
+  //! with the lane. This is for the others.
+  //! @{
+  //! For what was put in a clip which is there already
+  void forward(const LauncherClip& clip);
+  //! Without a name, it is called like the lane.
+  void addOutlet(
+      const Launcher::Model& launcher, const Id<Lane>& lane, Process::PortType type,
+      QString name = {});
+  void addInlet(
+      const Launcher::Model& launcher, const Id<Lane>& lane, Process::PortType type,
+      QString name = {});
+  //! Lane \p to gets the same ports as \p from, which are cabled to the same
+  //! places.
+  void copyPorts(
+      const Launcher::Model& launcher, const Id<Lane>& from, const Id<Lane>& to);
+  //! Those of the copy of a lane called `name`. In the same launcher, with the cables
+  //! they had to what is still there. What has none left plays as in a new lane.
+  void addPorts(
+      const Launcher::Model& launcher, const Id<Lane>& lane,
+      const rapidjson::Value& copy, const QString& name);
+  //! @}
+
   //! Nothing more can be done with the builder.
   [[nodiscard]] Edit finish();
 
@@ -226,6 +318,7 @@ private:
   template <typename T>
   [[nodiscard]] Origin originOf(const T& clip) const;
   static const Track::Model& owner(const TrackClip& clip);
+  static const Launcher::Model& owner(const LauncherClip& clip);
   template <typename Owner>
   Plans<Owner>& plans() const;
   template <typename Owner>
@@ -247,9 +340,19 @@ private:
   void matchPorts(
       const PlannedOwner<Owner>& plan, E& edit, Edit::Cables& cables,
       std::vector<Process::CableData>& created, bool input) const;
+  //! The clips which change lanes are made again if one of these has ports that
+  //! come in its clips.
+  void changePortsWithLanes();
+  //! Copies follow each other, and nothing follows what is removed.
+  void linkFollowers();
+  //! `cables` are those of the ports which are copies.
+  void planPorts(
+      const PlannedOwner<Launcher::Model>& plan, LauncherEdit& edit,
+      std::vector<Process::CableData>& cables) const;
 
   const score::DocumentContext& m_ctx;
   mutable Plans<Track::Model> m_tracks;
+  mutable Plans<Launcher::Model> m_launchers;
   //! Where what was copied was, and where the copy is
   struct Copied
   {

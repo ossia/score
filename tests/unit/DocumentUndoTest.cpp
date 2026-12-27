@@ -1,3 +1,8 @@
+// What undo and redo give back, to the byte of the file: presets loaded on
+// hosts that have content and cables, the places of the cables and of the
+// processes, the scenes of a launcher; and random edits, all undone.
+//
+//   SCORE_TEST_SEEDS=200 test_unit_document_undo "[random]"
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/UserPorts.hpp>
 
@@ -21,6 +26,9 @@
 #include <Nodal/Process.hpp>
 
 #include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#include <Clips/Track/Copy.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <NoteRack/Commands/NoteRackCommands.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -103,6 +111,34 @@ add_child(score::Document& doc, const Process::ProcessModel& host, const Key& ke
   const auto id = cmd->processId();
   submit(doc, cmd);
   return host.asHost()->childProcesses().at(id);
+}
+
+//! In the base scenario
+Scenario::IntervalModel& box(score::Document& doc, double y)
+{
+  auto& scenario = base_scenario(doc);
+  auto cmd = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+      scenario, scenario.states.begin()->id(), TimeVal::fromMsecs(2000), y, false};
+  const auto id = cmd->createdInterval();
+  submit(doc, cmd);
+  return scenario.interval(id);
+}
+
+void add_scenes(
+    score::Document& doc, const Scenario::IntervalModel& interval,
+    std::initializer_list<const char*> names)
+{
+  for(auto name : names)
+    submit(doc, new Scenario::Command::AddScene{interval, name});
+}
+
+//! One or more steps, that are one for the user
+template <typename F>
+void macro(score::Document& doc, F&& f)
+{
+  Scenario::Command::Macro m{new Clips::Command::EditLauncher, doc.context()};
+  f(m);
+  m.commit();
 }
 
 const Clips::TrackClip&
@@ -682,6 +718,128 @@ TEST_CASE("Patterns made by selecting far away go with it", "[undo][patterns]")
   });
 }
 
+TEST_CASE(
+    "A launcher moved to other scenes keeps the names of its own", "[undo][scenes]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& root = base_interval(doc);
+    auto& itv = box(doc, 0.3);
+    add_scenes(doc, root, {"Intro", "Verse", "Chorus"});
+    const bool less = GENERATE(false, true);
+    CAPTURE(less);
+    if(less)
+      add_scenes(doc, itv, {"Chorus"});
+    else
+      add_scenes(doc, itv, {"Chorus", "Verse", "Intro"});
+
+    auto& l = added<Clips::Launcher::Model>(doc);
+    for(int i = 0; i < 3; i++)
+      macro(doc, [&](auto& m) { Clips::Launcher::addEmptyClip(m, l, {0, i}); });
+    const auto scenes = [](const Clips::Launcher::Model& l) {
+      std::vector<std::pair<int, QString>> res;
+      const auto rows = l.rows();
+      for(const auto& c : l.clips)
+        for(const auto& r : rows)
+          if(r.scene == c.scene())
+            res.emplace_back(c.id().val(), r.name);
+      std::ranges::sort(res);
+      return res;
+    };
+    const auto before = scenes(l);
+    REQUIRE(before.size() == 3);
+
+    const bool inside = GENERATE(false, true);
+    CAPTURE(inside);
+    if(inside)
+    {
+      auto& graph = added<Nodal::Model>(doc);
+      submit(doc, new Scenario::Command::ReparentProcess{l, graph, {}});
+      auto& moved = *qobject_cast<Clips::Launcher::Model*>(&*graph.nodes.begin());
+      CHECK(scenes(moved) == before);
+      check_undo(doc, [&] {
+        submit(doc, new Scenario::Command::ReparentProcess{graph, itv, {}});
+      });
+    }
+    else
+    {
+      check_undo(
+          doc, [&] { macro(doc, [&](auto& m) { m.moveProcess(root, itv, l.id()); }); });
+    }
+    auto moved = itv.findChild<Clips::Launcher::Model*>();
+    REQUIRE(moved);
+    CHECK(scenes(*moved) == before);
+  });
+}
+
+TEST_CASE("Processes come back at their place", "[undo][order]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& root = base_interval(doc);
+    auto& itv = box(doc, 0.3);
+    auto& a = sequencer(doc, 1);
+    auto& b = sequencer(doc, 1);
+    auto& graph = added<Nodal::Model>(doc);
+    connect(doc, *a.outlets()[0], *b.inlets()[0]);
+    sequencer(doc, 1);
+    const auto undone = [&](auto&& edit) {
+      const int from = doc.commandStack().currentIndex();
+      check_undo(doc, edit);
+      while(doc.commandStack().currentIndex() > from)
+        doc.commandStack().undoQuiet();
+    };
+    const auto ida = a.id(), idb = b.id();
+    const auto proc = [&](const auto& id) -> auto& { return root.processes.at(id); };
+    undone([&] {
+      submit(doc, new Scenario::Command::RemoveProcessFromInterval{root, ida});
+    });
+    undone([&] { macro(doc, [&](auto& m) { m.moveProcess(root, itv, ida); }); });
+    undone([&] {
+      submit(doc, new Scenario::Command::ReparentProcess{proc(ida), graph, {}});
+    });
+    undone(
+        [&] { submit(doc, new Scenario::Command::PutProcessBefore{root, ida, idb}); });
+    undone(
+        [&] { submit(doc, new Scenario::Command::PutProcessBefore{root, idb, ida}); });
+    undone([&] { submit(doc, new Scenario::Command::PutProcessBefore{root, {}, ida}); });
+  });
+}
+
+TEST_CASE("Clips pasted in another document do not refer to it", "[clips][paste]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& from = *new_document(ctx);
+    const auto key = QString::fromUtf8(score::uuids::toByteArray(value_filter.impl()));
+    auto& other = *add_process(from, key, {});
+    auto& t = added<Clips::Track::Model>(from);
+    auto& clip = add_clip(from, t, 0, 1000);
+    Process::ProcessModel* p{};
+    macro(from, [&](auto& m) {
+      p = m.createProcess(clip.content(), value_filter, {}, {});
+    });
+    REQUIRE(p);
+    auto address = somewhere;
+    address.address.anchor = std::make_shared<const State::Anchor>(
+        State::Anchor{score::IDocument::unsafe_path(*other.inlets()[0]), {}});
+    p->outlets()[0]->setAddress(address);
+    JSONReader r;
+    Clips::copyClips(r, {&t.clips.at(clip.id())}, TimeVal::zero());
+    const auto copy = readJson(r.toByteArray());
+
+    const auto pasted = [&](score::Document& doc, const Clips::Track::Model& track) {
+      Clips::EditBuilder edit{doc.context()};
+      const auto ids
+          = Clips::loadCopy(edit, track, copy, TimeVal::fromMsecs(5000), false);
+      submit(doc, new Clips::Command::PasteClips{edit.finish()});
+      auto& proc = *score::test::played_by(track.clips.at(ids.at(0)).content()).front();
+      return bool(proc.outlets()[0]->address().address.anchor);
+    };
+    CHECK(pasted(from, t));
+    auto& to = *new_document(ctx);
+    add_process(to, key, {});
+    CHECK(!pasted(to, added<Clips::Track::Model>(to)));
+  });
+}
+
 TEST_CASE("A preset that is not one leaves the clips", "[clips][preset]")
 {
   in_document([](auto&, score::Document& doc) {
@@ -691,6 +849,376 @@ TEST_CASE("A preset that is not one leaves the clips", "[clips][preset]")
     preset.data = R"({"Clips": 3})";
     load_preset(doc, t, preset);
     CHECK(t.clips.size() == 1);
+  });
+}
+
+namespace
+{
+//! Edits a document with a bit of everything, at random.
+struct RandomEdits
+{
+  score::Document& doc;
+  std::mt19937 rng;
+  const score::DocumentContext& ctx{doc.context()};
+  Scenario::IntervalModel& root{base_interval(doc)};
+  Scenario::IntervalModel& itv{box(doc, 0.3)};
+
+  RandomEdits(score::Document& d, unsigned seed)
+      : doc{d}
+      , rng{seed}
+  {
+    add_scenes(doc, root, {"Intro", "Verse", "Chorus"});
+    add_scenes(doc, itv, {"Verse", "Coda"});
+    sequencer(doc, 2);
+    sequencer(doc, 1);
+    note_rack(doc, 2);
+    added<Nodal::Model>(doc);
+    add_clip(doc, added<Clips::Track::Model>(doc), 0, 1000);
+    auto& l = added<Clips::Launcher::Model>(doc);
+    macro(doc, [&](auto& m) { Clips::Launcher::addEmptyClip(m, l, {0, 1}); });
+    for(int i = 0; i < 6; i++)
+      cable();
+  }
+
+  int below(int n) { return n > 0 ? int(rng() % unsigned(n)) : 0; }
+
+  template <typename T>
+  T* any(std::vector<T*> v)
+  {
+    std::erase(v, nullptr);
+    return v.empty() ? nullptr : v[below(int(v.size()))];
+  }
+  template <typename T>
+  T* process()
+  {
+    std::vector<T*> all;
+    for(auto i : {&root, &itv})
+      for(auto& p : i->processes)
+        if(auto t = qobject_cast<T*>(&p))
+          all.push_back(t);
+    return any(std::move(all));
+  }
+  Process::ProcessModel* withPorts()
+  {
+    Process::ProcessModel* graph = below(2) ? process<Nodal::Model>() : nullptr;
+    return graph ? graph : process<Process::ProcessModel>();
+  }
+  //! Not the scenario with the box
+  Process::ProcessModel* movable()
+  {
+    auto p = process<Process::ProcessModel>();
+    return qobject_cast<Scenario::ProcessModel*>(p) ? nullptr : p;
+  }
+  Scenario::IntervalModel& interval() { return below(2) ? root : itv; }
+  Id<Process::Scene> scene(const Scenario::IntervalModel& i)
+  {
+    const auto s = i.scenes();
+    return s && !s->scenes.empty() ? s->scenes[below(int(s->scenes.size()))].id
+                                   : Id<Process::Scene>{};
+  }
+
+  void cable()
+  {
+    auto a = process<Process::ProcessModel>(), b = process<Process::ProcessModel>();
+    if(!a || !b || a == b || a->outlets().empty() || b->inlets().empty())
+      return;
+    auto out = a->outlets()[below(int(a->outlets().size()))];
+    std::vector<Process::Inlet*> ins;
+    for(auto in : b->inlets())
+      if(in->type() == out->type())
+        ins.push_back(in);
+    if(auto in = any(std::move(ins)))
+      connect(doc, *out, *in);
+  }
+
+  std::vector<std::pair<const char*, std::function<void()>>> edits{
+      {"cable", [this] { cable(); }},
+      {"remove a cable",
+       [this] {
+    auto& model = scenario_document(doc);
+    std::vector<Process::Cable*> all;
+    for(auto& c : model.cables)
+      all.push_back(&c);
+    if(auto c = any(std::move(all)))
+      submit(doc, new Dataflow::RemoveCable{model, *c});
+  }},
+      {"add a process",
+       [this] {
+    macro(doc, [&](auto& m) {
+      m.createProcess(interval(), below(2) ? audio_filter : value_filter, {}, {});
+    });
+  }},
+      {"remove a process",
+       [this] {
+    if(auto p = movable())
+      submit(
+          doc, new Scenario::Command::RemoveProcessFromInterval{
+                   *safe_cast<Scenario::IntervalModel*>(p->parent()), p->id()});
+  }},
+      {"move a process",
+       [this] {
+    if(auto p = movable())
+    {
+      auto& from = *safe_cast<Scenario::IntervalModel*>(p->parent());
+      macro(doc, [&](auto& m) {
+        m.moveProcess(from, &from == &root ? itv : root, p->id());
+      });
+    }
+  }},
+      {"put in a graph",
+       [this] {
+    auto graph = process<Nodal::Model>();
+    auto p = movable();
+    if(graph && p && Scenario::Command::ReparentProcess::canMove(*p, *graph))
+      submit(doc, new Scenario::Command::ReparentProcess{*p, *graph, QPointF{10., 20.}});
+  }},
+      {"take out of a graph",
+       [this] {
+    auto graph = process<Nodal::Model>();
+    if(!graph || graph->nodes.empty())
+      return;
+    auto& p = *graph->nodes.begin();
+    auto& to = interval();
+    if(Scenario::Command::ReparentProcess::canMove(p, to))
+      submit(doc, new Scenario::Command::ReparentProcess{p, to, {}});
+  }},
+      {"order of the processes",
+       [this] {
+    auto a = process<Process::ProcessModel>(), b = process<Process::ProcessModel>();
+    if(a && b && a->parent() == b->parent())
+      submit(
+          doc, new Scenario::Command::PutProcessBefore{
+                   *safe_cast<Scenario::IntervalModel*>(a->parent()), a->id(), b->id()});
+  }},
+      {"add a port",
+       [this] {
+    auto p = withPorts();
+    const auto type = std::array{
+        Process::PortType::Audio, Process::PortType::Midi,
+        Process::PortType::Message}[below(3)];
+    const bool input = below(2);
+    if(auto ports = p->userPorts(); ports && ports->canAdd(input, type))
+      if(auto cmd = ports->makeAdd(input, type, "Port"))
+        submit(doc, cmd);
+  }},
+      {"remove a port",
+       [this] {
+    auto p = withPorts();
+    auto ports = p->userPorts();
+    if(!ports)
+      return;
+    std::vector<Process::Port*> all{p->inlets().begin(), p->inlets().end()};
+    all.insert(all.end(), p->outlets().begin(), p->outlets().end());
+    std::erase_if(all, [&](auto* port) { return !ports->contains(*port); });
+    if(auto port = any(std::move(all)))
+      if(auto cmd = ports->makeRemove(*port))
+        submit(doc, cmd);
+  }},
+      {"address of a port",
+       [this] {
+    auto p = process<Process::ProcessModel>();
+    std::vector<Process::Port*> all{p->inlets().begin(), p->inlets().end()};
+    all.insert(all.end(), p->outlets().begin(), p->outlets().end());
+    if(auto port = any(std::move(all)))
+      submit(
+          doc, new Process::ChangePortAddress{
+                   *port, below(3) ? somewhere : State::AddressAccessor{}});
+  }},
+      {"add a lane",
+       [this] {
+    if(auto m = process<fx::Model>())
+      fx::addLane(*m, below(3) - 1, below(3) ? audio_filter : value_filter, {}, ctx);
+  }},
+      {"remove a lane",
+       [this] {
+    if(auto m = process<fx::Model>(); m && !m->lanes().empty())
+      fx::removeLane(*m, m->lanes()[below(int(m->lanes().size()))].id, ctx);
+  }},
+      {"move a lane",
+       [this] {
+    if(auto m = process<fx::Model>(); m && !m->lanes().empty())
+      fx::moveLane(
+          *m, m->lanes()[below(int(m->lanes().size()))].id,
+          below(int(m->lanes().size())), ctx);
+  }},
+      {"ports of the lanes",
+       [this] {
+    if(auto m = process<fx::Model>())
+      fx::addLanePorts(
+          *m, below(2) ? Process::PortType::Message : Process::PortType::Midi, ctx);
+  }},
+      {"select a pattern",
+       [this] {
+    if(auto m = process<fx::Model>())
+      submit(doc, new fx::SetCurrentPattern{*m, below(6)});
+  }},
+      {"edit a pattern",
+       [this] {
+    if(auto m = process<fx::Model>())
+    {
+      auto patterns = m->patterns();
+      patterns[below(int(patterns.size()))].length = 1 + below(8);
+      submit(doc, new fx::EditPatterns{*m, std::move(patterns)});
+    }
+  }},
+      {"add a pad",
+       [this] {
+    if(auto m = process<NoteRack::Model>())
+      NoteRack::addPad(
+          *m, below(3) - 1, 30 + below(50), rack::js_key, rack::bell(0.5), ctx);
+  }},
+      {"remove a pad",
+       [this] { pad([&](auto& m, int32_t id) { NoteRack::removePad(m, id, ctx); }); }},
+      {"outlet of a pad",
+       [this] {
+    pad([&](auto& m, int32_t id) {
+      NoteRack::addPadOutlet(m, id, Process::PortType::Audio, ctx);
+    });
+  }},
+      {"no outlet of a pad",
+       [this] {
+    pad([&](auto& m, int32_t id) {
+      NoteRack::removePadOutlet(m, id, Process::PortType::Audio, ctx);
+    });
+  }},
+      {"paste pads",
+       [this] {
+    pad([&](auto& m, int32_t id) {
+      NoteRack::pastePads(m, -1, NoteRack::copyPads(m, {id}, ctx), ctx);
+    });
+  }},
+      {"preset of a sequencer", [this] { preset<fx::Model>(); }},
+      {"preset of a rack", [this] { preset<NoteRack::Model>(); }},
+      {"preset of a launcher", [this] { preset<Clips::Launcher::Model>(); }},
+      {"preset of a track", [this] { preset<Clips::Track::Model>(); }},
+      {"add a scene",
+       [this] {
+    submit(
+        doc, new Scenario::Command::AddScene{
+                 interval(), QStringLiteral("Scene %1").arg(below(4)), below(4) - 1});
+  }},
+      {"remove a scene",
+       [this] {
+    auto& i = interval();
+    if(const auto s = scene(i); s.val() != Id<Process::Scene>{}.val())
+      submit(doc, new Scenario::Command::RemoveScene{i, s});
+  }},
+      {"rename a scene",
+       [this] {
+    auto& i = interval();
+    if(const auto s = scene(i); s.val() != Id<Process::Scene>{}.val())
+      submit(
+          doc, new Scenario::Command::RenameScene{
+                   i, s, QStringLiteral("Name %1").arg(below(4))});
+  }},
+      {"clip in a launcher",
+       [this] {
+    if(auto l = process<Clips::Launcher::Model>())
+      macro(doc, [&](auto& m) {
+        Clips::Launcher::addEmptyClip(m, *l, {below(3), below(4)});
+      });
+  }},
+      {"no clip in a launcher",
+       [this] {
+    if(auto l = process<Clips::Launcher::Model>(); l && !l->clips.empty())
+      clips<Clips::Command::RemoveClips>([&](auto& e) { e.remove(*l->clips.begin()); });
+  }},
+      {"clip on a track",
+       [this] {
+    if(auto t = process<Clips::Track::Model>())
+      add_clip(doc, *t, below(5000), 100 + below(2000));
+  }},
+      {"process in a clip",
+       [this] {
+    if(auto t = process<Clips::Track::Model>(); t && !t->clips.empty())
+      macro(doc, [&](auto& m) {
+        m.createProcess(t->clips.begin()->content(), audio_filter, {}, {});
+      });
+  }},
+      {"no clip on a track",
+       [this] {
+    if(auto t = process<Clips::Track::Model>(); t && !t->clips.empty())
+      clips<Clips::Command::RemoveClips>([&](auto& e) { e.remove(*t->clips.begin()); });
+  }},
+      {"from a track to a launcher",
+       [this] {
+    auto t = process<Clips::Track::Model>();
+    auto l = process<Clips::Launcher::Model>();
+    if(t && l && !t->clips.empty() && !l->clips.empty())
+    {
+      const auto& to = *l->clips.begin();
+      auto place = to.placement();
+      clips<Clips::Command::MoveClips>([&](auto& e) {
+        e.remove(to);
+        e.move(*t->clips.begin(), *l, place);
+      });
+    }
+  }},
+  };
+
+  template <typename F>
+  void pad(F&& f)
+  {
+    if(auto m = process<NoteRack::Model>(); m && !m->pads().empty())
+      f(*m, m->pads()[below(int(m->pads().size()))].id);
+  }
+  template <typename Cmd, typename F>
+  void clips(F&& f)
+  {
+    Clips::EditBuilder edit{ctx};
+    f(edit);
+    submit(doc, new Cmd{edit.finish()});
+  }
+  template <typename T>
+  void preset()
+  {
+    auto from = process<T>(), to = process<T>();
+    if(from && to)
+      load_preset(doc, *to, static_cast<Process::ProcessModel*>(from)->savePreset());
+  }
+};
+}
+
+TEST_CASE("Random edits are undone, and saved", "[undo][random]")
+{
+  const int asked = qEnvironmentVariableIntValue("SCORE_TEST_SEEDS");
+  const int seeds = asked > 0 ? asked : 3;
+  const int first = qEnvironmentVariableIntValue("SCORE_TEST_FIRST_SEED");
+  constexpr int steps = 40;
+  run_in_app([&](const score::GUIApplicationContext& ctx) {
+    for(int seed = first; seed < first + seeds; seed++)
+    {
+      auto& doc = *new_document(ctx);
+      const auto empty = save_as_json(doc);
+      const int start = doc.commandStack().currentIndex();
+      {
+        RandomEdits edits{doc, unsigned(seed)};
+        std::string done;
+        for(int i = 0; i < steps; i++)
+        {
+          const auto& [name, edit] = edits.edits[edits.below(int(edits.edits.size()))];
+          done = done + "\n" + std::to_string(i) + " " + name;
+          INFO("seed " << seed << done);
+          check_undo(doc, edit);
+          if(i % 10 == 9)
+          {
+            const auto file = save_as_json(doc);
+            for(auto load : {&reload_via_json, &reload_via_bytes})
+            {
+              auto copy = load(ctx, doc, "copy");
+              REQUIRE(copy);
+              CHECK(difference(file, save_as_json(*copy)) == "");
+              ctx.docManager.forceCloseDocument(ctx, *copy);
+            }
+          }
+        }
+      }
+      while(doc.commandStack().currentIndex() > start)
+        REQUIRE(doc.commandStack().undoQuiet());
+      INFO("seed " << seed);
+      CHECK(difference(empty, save_as_json(doc)) == "");
+      ctx.docManager.forceCloseDocument(ctx, doc);
+    }
   });
 }
 

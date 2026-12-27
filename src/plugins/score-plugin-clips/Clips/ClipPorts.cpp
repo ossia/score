@@ -13,6 +13,7 @@
 
 #include <Clips/ClipModel.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LanePorts.hpp>
 #include <Dataflow/UserPorts.hpp>
 #include <Nodal/Ports.hpp>
 
@@ -29,7 +30,7 @@ static bool isOutput(const Process::Port& port) noexcept
 
 static Id<Process::Port> outputId(Process::PortType type) noexcept
 {
-  const auto& types = clipOutputTypes;
+  const auto& types = Launcher::LanePorts::types;
   return Id<Process::Port>{
       firstOutput + int32_t(std::ranges::find(types, type) - std::begin(types))};
 }

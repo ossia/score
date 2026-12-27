@@ -23,10 +23,24 @@ set(HDRS
     Clips/Execution/ClipFade.hpp
     Clips/Execution/ClipInputs.hpp
     Clips/Execution/EndsComponent.hpp
+    Clips/Execution/LauncherComponent.hpp
     Clips/Execution/TrackComponent.hpp
     Clips/Inspector/ClipInspector.hpp
     Clips/Inspector/ClipsInspector.hpp
+    Clips/Inspector/LauncherInspector.hpp
     Clips/Inspector/VolumeSpinBox.hpp
+    Clips/Launcher/LanePorts.hpp
+    Clips/Launcher/Launch.hpp
+    Clips/Launcher/LauncherClip.hpp
+    Clips/Launcher/LauncherCopy.hpp
+    Clips/Launcher/LauncherLayer.hpp
+    Clips/Launcher/LauncherModel.hpp
+    Clips/Launcher/LauncherPresenter.hpp
+    Clips/Launcher/LauncherView.hpp
+    Clips/Launcher/Metadata.hpp
+    Clips/Launcher/Operations.hpp
+    Clips/Launcher/Performance.hpp
+    Clips/Launcher/TimelineDrop.hpp
     Clips/Recording/TrackTakes.hpp
     Clips/Settings/ClipsSettings.hpp
     Clips/Thumbnail.hpp
@@ -64,9 +78,22 @@ set(SRCS
     Clips/Execution/ClipFade.cpp
     Clips/Execution/ClipInputs.cpp
     Clips/Execution/EndsComponent.cpp
+    Clips/Execution/LauncherComponent.cpp
     Clips/Execution/TrackComponent.cpp
     Clips/Inspector/ClipInspector.cpp
+    Clips/Inspector/LauncherInspector.cpp
     Clips/Inspector/VolumeSpinBox.cpp
+    Clips/Launcher/LanePorts.cpp
+    Clips/Launcher/Launch.cpp
+    Clips/Launcher/LauncherClip.cpp
+    Clips/Launcher/LauncherCopy.cpp
+    Clips/Launcher/LauncherModel.cpp
+    Clips/Launcher/LauncherPresenter.cpp
+    Clips/Launcher/LauncherView.cpp
+    Clips/Launcher/Operations.cpp
+    Clips/Launcher/Performance.cpp
+    Clips/Launcher/Play.cpp
+    Clips/Launcher/TimelineDrop.cpp
     Clips/Recording/TrackTakes.cpp
     Clips/Settings/ClipsSettings.cpp
     Clips/Thumbnail.cpp

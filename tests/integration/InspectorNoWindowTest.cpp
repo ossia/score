@@ -9,6 +9,13 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#endif
+
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 
@@ -109,3 +116,126 @@ TEST_CASE(
     CHECK(tried > 10);
   });
 }
+
+#if defined(SCORE_TEST_HAS_CLIPS)
+TEST_CASE(
+    "Selecting any object of a score shows no window of its own",
+    "[integration][gui][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& root = score::test::base_interval(*doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    const auto add = [&](const auto& key) -> Process::ProcessModel& {
+      auto* p = score::test::add_process(
+          *doc, QString::fromLatin1(score::uuids::toByteArray(key.impl())), {});
+      REQUIRE(p);
+      return *p;
+    };
+
+    // Boxes, a trigger, a condition, messages
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, dc};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.2);
+      auto& box
+          = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(2000), 0.2});
+      const auto end = box.endState();
+      m.createIntervalAfter(scenar, end, {TimeVal::fromMsecs(4000), 0.2});
+      m.addMessages(
+          scenar.state(end),
+          {State::Message{State::AddressAccessor{State::Address{"dev", {"a"}}}, 1.f}});
+      m.commit();
+      const_cast<Scenario::TimeSyncModel&>(
+          Scenario::parentTimeSync(scenar.state(end), scenar))
+          .setActive(true);
+    }
+    // Clips and scenes, a lane, a pad, a port, a cable
+    auto& track = static_cast<Clips::Track::Model&>(
+        add(Metadata<ConcreteKey_k, Clips::Track::Model>::get()));
+    {
+      Clips::EditBuilder edit{dc};
+      edit.create(track, TimeVal::zero(), TimeVal::fromMsecs(1000.));
+      edit.create(track, TimeVal::fromMsecs(2000.), TimeVal::fromMsecs(1000.));
+      CommandDispatcher<>{dc.commandStack}.submit(
+          new Clips::Command::AddClips{edit.finish()});
+    }
+    auto& launcher = static_cast<Clips::Launcher::Model&>(
+        add(Metadata<ConcreteKey_k, Clips::Launcher::Model>::get()));
+    {
+      Scenario::Command::Macro m{new Clips::Command::EditLauncher, dc};
+      Clips::Launcher::Grid g{m, launcher};
+      for(int i = 0; i < 2; i++)
+      {
+        const auto [lane, scene] = g.cell({i, i});
+        g.edit.create(launcher, lane, scene, TimeVal::fromMsecs(2000.));
+      }
+      m.submit(new Clips::Command::AddClips{g.edit.finish()});
+      m.commit();
+    }
+    auto& seq = static_cast<EffectSequencer::Model&>(
+        add(Metadata<ConcreteKey_k, EffectSequencer::Model>::get()));
+    REQUIRE(EffectSequencer::addLane(
+        seq, -1, EffectSequencer::laneGraphKey(), {}, dc));
+    auto& rack = static_cast<NoteRack::Model&>(
+        add(Metadata<ConcreteKey_k, NoteRack::Model>::get()));
+    REQUIRE(NoteRack::addPad(rack, -1, 36, dc));
+    {
+      auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, dc};
+      REQUIRE(!scenar.outlets().empty());
+      REQUIRE(!scenar.inlets().empty());
+      m.createCable(
+          sm, *scenar.outlets().front(), *scenar.inlets().front(),
+          Process::CableType::ImmediateGlutton);
+      m.commit();
+    }
+    score::test::settle();
+
+    auto& stack = dc.selectionStack;
+    ossia::flat_map<QString, int> kinds;
+    QStringList windows;
+    const auto objects = doc->model().findChildren<IdentifiedObjectAbstract*>();
+    for(const QPointer<IdentifiedObjectAbstract> obj : objects)
+    {
+      if(!obj
+         || !obj->findChild<Selectable*>(QString{}, Qt::FindDirectChildrenOnly))
+        continue;
+      const QString kind = obj->metaObject()->className();
+      // Some of each are enough
+      if(kinds[kind]++ >= 4)
+        continue;
+      WindowWatcher watcher;
+      stack.pushNewSelection({obj.data()});
+      score::test::settle();
+      stack.pushNewSelection({});
+      score::test::settle();
+      if(!watcher.shown.empty())
+        windows.push_back(kind + ": " + watcher.shown.join(", "));
+    }
+    // Several at once have an inspector of their own
+    {
+      WindowWatcher watcher;
+      Selection sel;
+      for(auto& c : track.clips)
+        sel.append(c);
+      stack.pushNewSelection(sel);
+      score::test::settle();
+      if(!watcher.shown.empty())
+        windows.push_back("clips: " + watcher.shown.join(", "));
+    }
+    for(const char* kind :
+        {"Scenario::IntervalModel", "Scenario::StateModel", "Scenario::EventModel",
+         "Scenario::TimeSyncModel", "Clips::TrackClip",
+         "Clips::LauncherClip", "Process::Cable"})
+    {
+      CAPTURE(kind);
+      CHECK(kinds[kind] > 0);
+    }
+    CHECK(windows.join("\n").toStdString() == "");
+  });
+}
+#endif
