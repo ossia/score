@@ -43,6 +43,8 @@ public:
   bool cut() override;
   bool paste() override;
   bool remove() override;
+  //! On the name of a lane: its effect, as in the object tree
+  [[nodiscard]] const Process::ProcessModel& selectedAt(QPointF pos) const override;
   bool selectAll() override;
   bool deselectAll() override;
 

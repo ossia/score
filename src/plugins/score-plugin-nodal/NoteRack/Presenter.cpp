@@ -174,6 +174,15 @@ Presenter::~Presenter()
   hideGraph();
 }
 
+const Process::ProcessModel& Presenter::selectedAt(QPointF pos) const
+{
+  const auto h = m_view->hit(pos);
+  const auto pad
+      = m_model.pad(h.part >= View::Part::Color ? m_view->selectedPad() : h.pad);
+  const auto graph = pad ? m_model.graph(*pad) : nullptr;
+  return graph ? *graph : m_process;
+}
+
 void Presenter::watch(Process::ProcessModel& graph)
 {
   const auto update = [view = m_view] { view->update(); };

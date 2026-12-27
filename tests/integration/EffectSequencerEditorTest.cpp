@@ -4632,3 +4632,25 @@ TEST_CASE("Effect sequencer editor: a process is pasted in the graph that is sho
     CHECK(nodes(1) == second);
   });
 }
+
+TEST_CASE("Effect sequencer editor: a click on the name of a lane selects its effect", "[effects][ui][gui][selection]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& m = make(*doc);
+    for(int i : {0, 1})
+      addLane(m, -1, laneGraphKey(), {}, doc->context());
+    Editor e{*doc, m};
+    const auto& stack = doc->context().selectionStack;
+    for(int i : {1, 0})
+    {
+      e.click(Part::Name, i);
+      const auto s = stack.currentSelection();
+      REQUIRE(s.size() == 1);
+      CHECK(s.contains(m.graph(m.lanes()[i])));
+    }
+    e.click(Part::Step, 0, 2);
+    CHECK(stack.currentSelection().contains(&m));
+  });
+}

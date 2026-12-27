@@ -138,6 +138,16 @@ Presenter::~Presenter()
   hideGraph();
 }
 
+const Process::ProcessModel& Presenter::selectedAt(QPointF pos) const
+{
+  const auto h = m_view->hit(pos);
+  const auto graph
+      = h.part == View::Part::Name && ossia::valid_index(h.index, m_model.lanes())
+            ? m_model.graph(m_model.lanes()[h.index])
+            : nullptr;
+  return graph ? *graph : m_process;
+}
+
 void Presenter::watchEffects(Process::ProcessModel& graph)
 {
   if(auto host = graph.asHost())

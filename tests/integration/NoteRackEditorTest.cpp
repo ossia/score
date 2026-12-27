@@ -4290,3 +4290,51 @@ TEST_CASE("Note rack editor: the place of the keyboard has the border of what is
     CHECK(count(41, light) <= before);
   });
 }
+
+TEST_CASE("Note rack editor: a click on a pad selects what it plays", "[noterack][ui][gui][selection]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 38, js_key, bell(0.5), dc);
+    Editor e{doc, m};
+    e.view->actions.newPad = [](std::optional<uint8_t>) {};
+    const auto selected = [&](const QObject& o) {
+      const auto s = dc.selectionStack.currentSelection();
+      return s.size() == 1 && s.contains(dynamic_cast<const IdentifiedObjectAbstract*>(&o));
+    };
+    for(const auto id : {a, b})
+    {
+      e.click({Part::Pad, m.pad(id)->note, id});
+      CHECK(selected(*m.graph(*m.pad(id))));
+      CHECK(e.view->selectedPad() == id);
+      e.click({Part::Name});
+      CHECK(selected(*m.graph(*m.pad(id))));
+    }
+    // Nothing plays there
+    e.click({Part::Pad, 41});
+    CHECK(selected(m));
+
+    // What is pasted goes in it
+    QMimeData mime;
+    score::test::copy(
+        mime, Selection{const_cast<Process::ProcessModel*>(sourceOf(m, a))}, dc);
+    const auto nodes = [&] {
+      return m.graph(*m.pad(b))->asHost()->childProcesses().size();
+    };
+    const auto before = nodes();
+    e.click({Part::Pad, 38, b});
+    settle();
+    REQUIRE(score::test::paste(mime, dc));
+    CHECK(nodes() == before + 1);
+    doc.commandStack().undo();
+
+    // The keys are still for the pad
+    e.click({Part::Pad, 36, a});
+    CHECK(e.presenter->copy());
+    CHECK(e.presenter->remove());
+    CHECK_FALSE(m.pad(a));
+    doc.commandStack().undo();
+    CHECK(m.pad(a));
+  });
+}

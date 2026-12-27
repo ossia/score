@@ -44,6 +44,8 @@ public:
   bool cut() override;
   bool paste() override;
   bool remove() override;
+  //! On a pad, or on its name in the bar: what it plays, as in the object tree
+  [[nodiscard]] const Process::ProcessModel& selectedAt(QPointF pos) const override;
   bool selectAll() override;
   bool deselectAll() override;
 
