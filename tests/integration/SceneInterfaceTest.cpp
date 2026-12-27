@@ -2658,6 +2658,32 @@ TEST_CASE("scenes are edited in their row", "[integration][scenes][markers][gui]
     CHECK(plain != selected);
     editor()->finish(false);
     process_events();
+
+    // From the keyboard, with or without a date
+    const auto f2 = [&] {
+      for(auto type : {QEvent::ShortcutOverride, QEvent::KeyPress})
+      {
+        QKeyEvent e{type, Qt::Key_F2, Qt::NoModifier};
+        e.ignore();
+        m.scene.sendEvent(&row, &e);
+        CHECK(e.isAccepted());
+      }
+      process_events();
+    };
+    for(const double x : {m.name(0), row.squareRect(0).center().x()})
+    {
+      m.selectNothing();
+      m.click(x);
+      CHECK(!editor());
+      f2();
+      REQUIRE(editor());
+      CHECK(editor()->line().text() == (x == m.name(0) ? "A & B" : "Verse"));
+      editor()->finish(false);
+      process_events();
+    }
+    CHECK(stack.currentIndex() == steps);
+    m.selectNothing();
+    doc->context().selectionStack.deselect();
     CHECK(stack.currentIndex() == steps);
     CHECK(names(m.itv)[1] == "A & B");
     {

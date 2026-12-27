@@ -1151,6 +1151,11 @@ static bool canPaste()
   return mime && mime->hasFormat(scene_mime);
 }
 
+static bool isRename(const QKeyEvent& event) noexcept
+{
+  return !event.modifiers() && event.key() == Qt::Key_F2;
+}
+
 static bool isDelete(const QKeyEvent& event) noexcept
 {
   return !(event.modifiers() & ~Qt::KeypadModifier)
@@ -1163,7 +1168,7 @@ bool SceneRow::takes(const QKeyEvent& event) const
     return canPaste();
   // Also once it is gone: a key held down is not for what holds it
   return (m_selected || m_open)
-         && (isDelete(event) || event.matches(QKeySequence::Copy)
+         && (isDelete(event) || isRename(event) || event.matches(QKeySequence::Copy)
              || event.matches(QKeySequence::Cut));
 }
 
@@ -1174,8 +1179,11 @@ void SceneRow::keyPressEvent(QKeyEvent* event)
     return;
   if(event->matches(QKeySequence::Paste))
     return paste();
-  if(!selectedScene())
+  const auto scene = selectedScene();
+  if(!scene)
     return;
+  if(isRename(*event))
+    return typeName(*scene, selectedMarker() >= 0 ? m_selected : std::nullopt);
   if(!isDelete(*event))
     copySelected();
   if(!event->matches(QKeySequence::Copy))
@@ -1455,7 +1463,7 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
   };
   const auto sceneActions = [&](const Id<Process::Scene>& id, std::optional<TimeVal> date) {
     connect(
-        menu->addAction(tr("Rename")), &QAction::triggered, this,
+        menu->addAction(tr("Rename"), Qt::Key_F2), &QAction::triggered, this,
         [this, id, date] { typeName(id, date); });
     if(m_waiting == id)
       connect(
