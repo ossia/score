@@ -67,6 +67,7 @@ private:
     Path<Automation::ProcessModel> path;
     AutomationShape before, after;
   };
+  friend class KeepStateValues;
   void restoreAutomations(
       const score::DocumentContext& ctx, AutomationShape AutomationChange::*shape) const;
 
@@ -91,6 +92,20 @@ class SCORE_PLUGIN_SCENARIO_EXPORT AddMessagesToState final : public ReplaceStat
 public:
   AddMessagesToState(
       const Scenario::StateModel& state, const State::MessageList& messages);
+};
+
+/**
+ * Changes nothing: before commands of the same macro that make or change
+ * automations next to a state. They send their values to the state and to the
+ * automations of the addresses around it, which are given back when it is undone.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT KeepStateValues final : public ReplaceStateBase
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), KeepStateValues, "Keep the values of a state")
+public:
+  KeepStateValues(
+      const Scenario::StateModel& state, std::span<const State::Address> addresses);
+  void redo(const score::DocumentContext& ctx) const override;
 };
 
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT RenameAddressInState final : public score::Command

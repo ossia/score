@@ -34,6 +34,7 @@
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Execution/Clock/ClockFactory.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -97,6 +98,7 @@
 #include <QFileInfo>
 #include <QMimeData>
 
+#include <algorithm>
 #include <limits>
 #include <QRegularExpression>
 #include <QUrl>
@@ -806,8 +808,7 @@ void RecordSession::showLiveTakes()
         return n.first == box;
       });
       if(it == next.end())
-        it = next.insert(
-            next.end(), {box, takeNodePosition(*box, m_options.nodePosition)});
+        it = next.insert(next.end(), {box, nodePosition(*s, *box)});
       live->nodePosition = it->second;
       it->second.ry() += takeNodeSize.height() + 20.;
     }
@@ -866,16 +867,22 @@ void RecordSession::updateLiveTakes()
     }
     live->start = s->startDate() + s->liveShift;
     live->end = std::max(live->start, s->endDate() + s->liveShift);
-    // A take of a number of bars: shown that long, where it will be placed
-    if(m_options.lengthBars > 0. && m_options.passes == RecordOptions::Passes::One
-       && m_options.target == RecordOptions::Target::ThisBox)
-    {
+    const auto bars = [&](double count) {
       const auto* t = s->take();
       const int num = t ? t->meterNumerator.load() : 4;
       const int den = t ? t->meterDenominator.load() : 4;
       const double qpb = (num > 0 && den > 0) ? 4. * num / den : 4.;
-      live->length = int64_t(std::llround(
-          m_options.lengthBars * qpb * ossia::quarter_duration<int64_t>));
+      return int64_t(std::llround(count * qpb * ossia::quarter_duration<int64_t>));
+    };
+    if(m_options.passes != RecordOptions::Passes::One
+       && m_options.target == RecordOptions::Target::ThisBox
+       && s->type != Process::PortType::Texture)
+      live->passLength = bars(m_options.passBars);
+    // A take of a number of bars: shown that long, where it will be placed
+    if(m_options.lengthBars > 0. && m_options.passes == RecordOptions::Passes::One
+       && m_options.target == RecordOptions::Target::ThisBox)
+    {
+      live->length = bars(m_options.lengthBars);
       // At the start of its box, it plays in time from there
       live->turned = m_options.loopFixedLength
                      && m_options.placement == RecordOptions::Placement::AtStart;
@@ -1679,6 +1686,7 @@ void RecordSession::finish()
   else
   {
     place();
+    showPlaced();
     // Capture keeps the loops cut from what played, not all of it
     if(m_options.capture)
       for(auto& s : m_sources)
@@ -1689,13 +1697,43 @@ void RecordSession::finish()
   finished();
 }
 
+QPointF RecordSession::nodePosition(
+    const Source& s, const Scenario::IntervalModel& box,
+    const Process::ProcessModel* take) const
+{
+  const auto* proc = s.port ? Process::parentProcess(s.port.data()) : nullptr;
+  if(m_options.nodePosition || !inPasses() || !proc || proc->parent() != &box)
+    return take ? take->position() : takeNodePosition(box, m_options.nodePosition);
+  // As large as what is shown while it records, then as it is
+  constexpr QSizeF shown{Process::LiveTakeNode::width, takeNodeSize.height()};
+  const bool before = qobject_cast<const Process::Inlet*>(s.port.data());
+  const QPointF beside
+      = take ? (before ? Scenario::newProcessPositionBefore(box, *proc, take)
+                       : Scenario::newProcessPositionAfter(box, *proc, take))
+             : (before ? Scenario::newProcessPositionBefore(box, *proc, shown)
+                       : Scenario::newProcessPositionAfter(box, *proc, shown));
+  return freeNodePosition(
+      box, beside, take ? Scenario::nodeFootprint(*take) : shown, take);
+}
+
+Process::ProcessModel* RecordSession::createNode(
+    Scenario::Command::Macro& macro, const Source& s, const Scenario::IntervalModel& box,
+    const Process::ProcessData& data)
+{
+  auto* p = macro.createProcess(box, data, nodePosition(s, box));
+  if(p)
+    if(const auto pos = nodePosition(s, box, p); pos != p->position())
+      macro.setProperty<Process::ProcessModel::p_position>(*p, pos);
+  return p;
+}
+
 Process::ProcessModel* RecordSession::createTake(
-    Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
+    Scenario::Command::Macro& macro, const Source& s, const Scenario::IntervalModel& box,
     const Process::ProcessData& data)
 {
   // A slot of its own, whatever the kind of process: an automation would
   // otherwise go over the first one
-  auto* p = macro.createProcess(box, data, takeNodePosition(box, m_options.nodePosition));
+  auto* p = createNode(macro, s, box, data);
   if(p && !(p->flags() & Process::ProcessFlags::TimeIndependent))
     macro.addLayerInNewSlot(box, *p);
   return p;
@@ -1967,6 +2005,8 @@ bool RecordSession::placePasses(
       auto& wait = macro->createIntervalAfter(*scenario, from.id(), {TimeVal{start}, y});
       into = &macro->createIntervalAfter(*scenario, wait.endState(), {TimeVal{end}, y});
     }
+    if(!s.port && !s.fromPort)
+      macro->keepValuesAround(*into, {&s.address, 1});
     for(std::size_t di = 0; di < drops.size(); di++)
     {
       auto& d = drops[di];
@@ -1975,14 +2015,13 @@ bool RecordSession::placePasses(
       if(loops && !first)
       {
         // Under the passes before it
-        proc = macro->createProcess(
-            *into, d.creation, takeNodePosition(*into, m_options.nodePosition));
+        proc = createNode(*macro, s, *into, d.creation);
         if(proc)
           macro->addLayerToLastSlot(*into, *proc);
       }
       else
       {
-        proc = createTake(*macro, *into, d.creation);
+        proc = createTake(*macro, s, *into, d.creation);
       }
       if(!proc)
         continue;
@@ -2110,13 +2149,7 @@ const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro&
   // From the state, or from a new one of its event under its states
   const Scenario::StateModel* first = state;
   if(state->nextInterval())
-  {
-    double y = state->heightPercentage();
-    for(const auto& id : ev->states())
-      if(auto it = scenario->states.find(id); it != scenario->states.end())
-        y = std::max(y, it->heightPercentage());
-    first = &macro.createState(*scenario, ev->id(), std::min(0.95, y + 0.1));
-  }
+    first = &macro.createState(*scenario, ev->id(), heightAfter(*scenario, *state));
   m_takesBox = &macro.createIntervalAfter(
       *scenario, first->id(), {TimeVal{end}, first->heightPercentage()});
   m_placedBox = m_takesBox->id();
@@ -2125,8 +2158,78 @@ const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro&
   return m_takesBox;
 }
 
+void RecordSession::showPlaced() const
+{
+  const auto view
+      = score::IDocument::get<Scenario::ScenarioDocumentPresenter>(m_ctx.document);
+  if(!view)
+    return;
+
+  std::vector<Scenario::RevealedPlace> places;
+  // A box or a clip made for them is seen whole
+  const auto addBox = [&](const Scenario::IntervalModel& box) {
+    places.push_back({&box, nullptr, TimeVal::zero(), box.duration.defaultDuration()});
+  };
+  const auto wasThere = [&](const Scenario::IntervalModel* box) {
+    return box == m_intoBox || box == m_options.takesInto
+           || ossia::any_of(m_sources, [=](const auto& s) { return s->box == box; });
+  };
+  const auto add = [&](const Process::ProcessModel& process) {
+    const auto box = qobject_cast<const Scenario::IntervalModel*>(process.parent());
+    if(!box)
+      return;
+    if(!wasThere(box))
+      return addBox(*box);
+    if(process.loops())
+    {
+      places.push_back({box, &process, TimeVal::zero(), process.loopDuration()});
+      return;
+    }
+    auto start = std::numeric_limits<int64_t>::max();
+    auto end = std::numeric_limits<int64_t>::lowest();
+    for(const auto& t : m_takes)
+      if(t.box == box && (!t.placed || t.placed == &process))
+      {
+        start = std::min(start, t.startDate);
+        end = std::max(end, t.endDate);
+      }
+    if(end <= start)
+      return;
+    if(m_options.placement == RecordOptions::Placement::AtStart
+       && m_options.target != RecordOptions::Target::Into)
+      end -= std::exchange(start, 0);
+    places.push_back({box, &process, TimeVal{start}, TimeVal{end}});
+  };
+
+  for(const auto& process : m_placed)
+    if(process)
+      add(*process);
+  for(const auto& t : m_takes)
+    if(t.placed && !ossia::contains(m_placed, t.placed))
+      add(*t.placed);
+  if(m_intoBox && !m_options.takesHost)
+    for(const auto& process : m_intoBox->processes)
+      if(!ossia::contains(m_hadProcesses, process.id())
+         && !ossia::contains(m_placed, &process))
+        add(process);
+  for(const auto& box : m_madeForHosts)
+    if(box)
+      addBox(*box);
+  if(const auto box = placedBox(); box && !wasThere(box))
+    addBox(*box);
+  if(places.empty())
+    return;
+  // Once what was made is laid out
+  QTimer::singleShot(
+      0, view, [view, places = std::move(places)] { view->reveal(places); });
+}
+
 void RecordSession::place()
 {
+  m_hadProcesses.clear();
+  if(m_intoBox)
+    for(const auto& process : m_intoBox->processes)
+      m_hadProcesses.push_back(process.id());
   m_takesBox = nullptr;
   m_takes.clear();
   const auto& handlers = m_ctx.app.interfaces<Process::ProcessDropHandlerList>();
@@ -2208,6 +2311,8 @@ void RecordSession::place()
             if(!macro)
               macro.emplace(new PlaceTakes, m_ctx);
             auto& autom = const_cast<Automation::ProcessModel&>(*into);
+            if(auto* box = qobject_cast<const Scenario::IntervalModel*>(autom.parent()))
+              macro->keepValuesAround(*box, {&autom.address().address, 1});
             macro->submit(new Automation::SetMin{autom, c->min});
             macro->submit(new Automation::SetMax{autom, c->max});
             macro->submit(new Curve::UpdateCurve{autom.curve(), std::move(c->segments)});
@@ -2303,7 +2408,7 @@ void RecordSession::place()
           // A sound alone in its box sizes it to its file: the box the take
           // goes in keeps its length
           const TimeVal length = dest->duration.defaultDuration();
-          auto* p = createTake(*macro, *dest, d.creation);
+          auto* p = createTake(*macro, *s, *dest, d.creation);
           if(!p)
             continue;
           if(d.setup)

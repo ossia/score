@@ -174,8 +174,10 @@ void IntervalPresenter::layoutLiveTakes()
     if(t && t->scenarioY)
     {
       // In a new box of the scenario the box shows
-      const double rack = std::max(band, bottom - 2.);
-      span->setGeometry(m_zoomRatio, 2. + *t->scenarioY * rack, band);
+      const auto r = t->scenario ? layerRect(*t->scenario) : std::nullopt;
+      const double top = r ? r->top() : 2.;
+      const double rack = r ? r->height() : std::max(band, bottom - 2.);
+      span->setGeometry(m_zoomRatio, top + std::round(*t->scenarioY * rack), band);
     }
     else
     {

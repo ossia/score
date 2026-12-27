@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/TimeValue.hpp>
+
 #include <State/Address.hpp>
 #include <State/Message.hpp>
 #include <State/Unit.hpp>
@@ -19,6 +21,10 @@
 
 #include <vector>
 
+namespace Process
+{
+class ProcessModel;
+}
 namespace Scenario
 {
 class StateModel;
@@ -35,10 +41,12 @@ namespace Recording
 //! Room a take's node takes in the node view
 constexpr QSizeF takeNodeSize{320., 160.};
 
-//! The first place from `wanted` down where a take's node covers no node of
-//! the box
+//! The first place from `wanted` down where a take's node, its title included,
+//! covers no node of the box but `ignore`
 SCORE_PLUGIN_RECORDING_EXPORT
-QPointF freeNodePosition(const Scenario::IntervalModel& box, QPointF wanted);
+QPointF freeNodePosition(
+    const Scenario::IntervalModel& box, QPointF wanted, QSizeF size = takeNodeSize,
+    const Process::ProcessModel* ignore = nullptr);
 
 //! Where a take's node goes when no place was asked: in a column from the
 //! top left of the box's nodes, under them, one take under the other
@@ -93,6 +101,10 @@ enum class AddressPlacement
   //! A scenario whose states send the values, each at its date
   Messages
 };
+
+//! The height of a new box after `state`: its own, or under the states of its
+//! event when something follows it
+double heightAfter(const Scenario::ProcessModel& scenario, const Scenario::StateModel& state);
 
 /**
  * Places takes of addresses in a new box of `scenario`, from the first take's
