@@ -86,7 +86,7 @@ void paintFrame(QPainter& p, const QRectF& r, const QColor& color)
 }
 
 const SceneTag::Style SceneTag::row{
-    .height = 14., .lead = 3., .launch = 10., .margin = 4., .playing = 0.34};
+    .height = 15., .lead = 3., .launch = 10., .margin = 4., .playing = 0.34};
 const SceneTag::Style SceneTag::button{
     .height = 20., .lead = 5., .launch = 11., .margin = 5., .playing = 0.4};
 
@@ -171,7 +171,10 @@ void SceneTag::paint(
   const auto& skin = score::Skin::instance();
   const auto palette = QApplication::palette();
   const double content = rect.height() - tag_line;
-  const double middle = rect.y() + std::floor((content - 1.) / 2.) + 0.5;
+  // In a row the line is under all, and what is on it in the middle, as its signs
+  const double middle = style == &row
+                            ? rect.center().y()
+                            : rect.y() + std::floor((content - 1.) / 2.) + 0.5;
   const bool plays = look == SceneLook::Playing;
   const bool waits = look == SceneLook::Waiting;
   const auto fill = plays ? score::mix(ground, color, style->playing) : ground;

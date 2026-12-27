@@ -1782,6 +1782,100 @@ TEST_CASE("a marker that is played from says so while it waits", "[integration][
   });
 }
 
+TEST_CASE("the signs of the row of scenes stay in their place", "[integration][scenes][markers][paint][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    Markers m{*doc};
+    const double zoom = m.pres.zoomRatio();
+    const auto at = [&](double x) { return TimeVal::fromPixels(x, zoom); };
+    m.disp.submit(new AddSceneMarker{m.itv, at(200.), m.verse});
+    process_events();
+    auto& row = m.row();
+    // In the middle of the row, to the pixel
+    for(const int scale : {1, 2})
+    {
+      QImage img{QSize{int(row.reach()) * scale, int(row.Height) * scale}, QImage::Format_RGB32};
+      img.setDevicePixelRatio(scale);
+      img.fill(Qt::black);
+      QPainter p{&img};
+      m.scene.render(
+          &p, QRectF{0., 0., row.reach(), row.Height},
+          row.mapRectToScene(QRectF{0., 0., row.reach(), row.Height}));
+      p.end();
+      const auto middle = [&](const QRectF& r) {
+        const auto back = img.pixelColor(int(r.left() + 0.5) * scale, scale);
+        int first = -1, last = -1;
+        for(int y = 0; y < img.height(); y++)
+          for(int x = int(r.left() + 1.) * scale; x < int(r.right() - 1.) * scale; x++)
+            if(score::contrast(img.pixelColor(x, y), back) > 1.6)
+            {
+              first = first < 0 ? y : first;
+              last = y;
+            }
+        return first + last + 1;
+      };
+      CAPTURE(scale);
+      CHECK(middle(row.newSceneRect()) == img.height());
+      CHECK(std::abs(middle(row.powerRect()) - img.height()) <= 1);
+    }
+
+    // What starts before the view is still told at its left, whatever is scrolled
+    m.disp.submit(new MoveSceneMarker{m.itv, at(200.), TimeVal::zero()});
+    m.pres.setZoomRatio(zoom / 6.);
+    process_events();
+    auto& bar = *m.pres.view().view().horizontalScrollBar();
+    REQUIRE(bar.maximum() > 300);
+    double last_x = -1.;
+    for(int v = 0; v <= 300; v += 3)
+    {
+      bar.setValue(v);
+      const auto launch = m.row().launchRect(0);
+      REQUIRE(!launch.isEmpty());
+      const double x = m.row().mapToScene(launch.topLeft()).x()
+                       - m.pres.view().view().mapToScene(0, 0).x();
+      CAPTURE(v, x);
+      if(v > 60)
+        CHECK(std::abs(x - last_x) <= 1.);
+      last_x = x;
+    }
+  });
+}
+
+TEST_CASE("no marker is before the start of its interval", "[integration][scenes][markers][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    Markers m{*doc};
+    const double zoom = m.pres.zoomRatio();
+    const auto at = [&](double x) { return TimeVal::fromPixels(x, zoom); };
+    m.disp.submit(new AddSceneMarker{m.itv, at(200.), m.verse});
+    m.disp.submit(new AddSceneMarker{m.itv, at(400.), m.chorus});
+    process_events();
+    m.drag(m.name(0), {150., 40., 5., -10., -80., -400.});
+    CHECK(m.dates() == std::vector{TimeVal::zero(), at(400.)});
+    // Never over the one before
+    m.drag(m.name(1), {100., 10., -50., -400.});
+    REQUIRE(m.dates().size() == 2);
+    CHECK(m.dates()[0] == TimeVal::zero());
+    CHECK(m.dates()[1] > TimeVal::zero());
+    CHECK(m.itv.sceneMarkers()[1].scene == m.chorus);
+    doc->commandStack().undo();
+    CHECK(m.dates() == std::vector{TimeVal::zero(), at(400.)});
+
+    // From a file
+    auto saved = *m.itv.scenes();
+    saved.markers[0].date = TimeVal::fromMsecs(-3000);
+    const auto json = readJson(toJson(saved));
+    Process::SceneSettings loaded;
+    JSONWriter{json}.write(loaded);
+    REQUIRE(loaded.markers.size() == 2);
+    CHECK(loaded.markers[0].date == TimeVal::zero());
+    CHECK(loaded.markers[0].scene == m.verse);
+    CHECK(loaded.markers[1].date == at(400.));
+  });
+}
+
 TEST_CASE("markers are copied, cut and pasted", "[integration][scenes][markers][clipboard][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {

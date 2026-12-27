@@ -52,6 +52,8 @@ namespace
 {
 constexpr double grab_width = 5.;
 constexpr double power_width = 14.;
+//! Of the signs, as of the texts
+constexpr double row_middle = SceneRow::Height / 2.;
 constexpr double add_width = 14.;
 constexpr double least_square = 14.;
 const QString scene_mime = QStringLiteral("application/x-score-scene");
@@ -511,9 +513,9 @@ SceneTag SceneRow::tag(int i) const
   const auto& scene = s.scenes[index];
   const double x = leftOf(i);
   const auto power = powerRect();
-  const double covered = power.isEmpty() || x < power.x() - 3.
-                             ? 0.
-                             : std::max(0., power.right() + 1. - x);
+  // What starts before the left of the view stays readable there
+  const double covered
+      = power.isEmpty() ? 0. : std::max(0., power.right() + 1. - x);
   SceneTag t{
       .index = index,
       .color = scene.color.getBrush().color(),
@@ -744,17 +746,15 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     if(t.rect.x() > exposed.right() || (i > 0 && t.rect.x() >= m_room))
       break;
     t.paint(*painter, back, hovered(i), score::buttonTile(*this, true));
-    if(!power.isEmpty() && t.rect.x() < power.x() - 3. && t.rect.right() > power.x())
-      painter->fillRect(power, back);
   }
   if(!power.isEmpty())
     paintScenePower(
-        *painter, {power.x() + 7.5, 5.5}, m_interval.followsMarkers(), back,
+        *painter, {power.x() + 7.5, row_middle}, m_interval.followsMarkers(), back,
         score::buttonTile(*this, m_hovered.part == Part::Power));
 
   if(m_offered)
     paintSceneAdd(
-        *painter, {std::round(m_offered->toPixels(m_ratio)) + 0.5, 5.5}, back,
+        *painter, {std::round(m_offered->toPixels(m_ratio)) + 0.5, row_middle}, back,
         score::ButtonTile::None);
 
   const auto& u = undated();
@@ -789,7 +789,7 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
   }
   if(!u.add.isEmpty())
     paintSceneAdd(
-        *painter, {std::floor(u.add.center().x()) + 0.5, 5.5}, back,
+        *painter, {std::floor(u.add.center().x()) + 0.5, row_middle}, back,
         score::buttonTile(*this, m_hovered.part == Part::New));
 }
 
@@ -875,7 +875,9 @@ void SceneRow::hover(QPointF pos)
       now.part == Part::Band && !m_dragged
           ? std::optional{dateAt(pos.x()).time}
           : std::nullopt);
-  if(now == m_hovered)
+  // What the mouse goes over while a marker is moved does nothing
+  const auto lit = m_dragged && m_dragged->moved ? Hit{} : now;
+  if(lit == m_hovered)
     return;
   const auto redraw = [this] {
     using enum Part;
@@ -889,7 +891,7 @@ void SceneRow::hover(QPointF pos)
       repaint(powerRect());
   };
   redraw();
-  m_hovered = now;
+  m_hovered = lit;
   redraw();
 }
 

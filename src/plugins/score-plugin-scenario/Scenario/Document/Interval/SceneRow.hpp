@@ -37,7 +37,7 @@ class SCORE_PLUGIN_SCENARIO_TEST_EXPORT SceneRow final
 {
 public:
   static constexpr int Type = 90079;
-  static constexpr double Height = 14.;
+  static constexpr double Height = 15.;
 
   SceneRow(const IntervalModel& interval, QGraphicsItem* parent);
   ~SceneRow() override;
