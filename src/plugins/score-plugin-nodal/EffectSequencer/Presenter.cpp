@@ -331,11 +331,14 @@ void Presenter::launchTab(int index)
      || Scenario::launchTab(*m_model.patternSelect, tabs[index]))
     return;
   const int n = tabs[index].pattern;
-  if(Scenario::followsScenes(*m_model.patternSelect) || n == m_model.currentPattern())
+  const bool follows = Scenario::followsScenes(*m_model.patternSelect);
+  if(follows || n == m_model.currentPattern())
     const_cast<Model&>(m_model).askPattern(n);
   else
     CommandDispatcher<>{m_context.context.commandStack}.submit(
         new SetCurrentPattern{m_model, n});
+  if(!follows)
+    Scenario::playAround(m_model);
 }
 
 void Presenter::addTab()

@@ -213,6 +213,19 @@ void launchOrStartScene(const IntervalModel& interval, int index)
     plug->execution().playIntervalAtDate(&itv, TimeVal::zero());
 }
 
+void playAround(const QObject& object)
+{
+  const auto interval = closestParentInterval(&object);
+  const auto plug
+      = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>();
+  if(!interval || !plug)
+    return;
+  if(interval->executing())
+    plug->execution().resumeDocument();
+  else
+    plug->execution().playIntervalAtDate(interval, TimeVal::zero());
+}
+
 void playFromMarker(
     const IntervalModel& interval, const Process::SceneMarker& marker,
     std::optional<double> asked, Process::SceneAsker asker)

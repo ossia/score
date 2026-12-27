@@ -7,6 +7,8 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Execution/ScenarioExecution.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <score_test/Events.hpp>
@@ -2550,8 +2552,25 @@ TEST_CASE(
     proc->execPattern(-1, -1);
     CHECK(tab(1) == rest);
 
-    // What launches it is in the tab: its pattern, and a click on it does not edit
+    // What launches it is in the tab: it plays, as a scene does
     {
+      auto& exec
+          = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+      auto& around = score::test::base_interval(*doc);
+      int current = -1;
+      QObject player;
+      QObject::connect(
+          proc, &Patternist::ProcessModel::execPattern, &player,
+          [&](int p, int) { current = p; });
+      const auto plays = [&](int n) {
+        for(int i = 0; i < 100 && current != n; i++)
+          score::test::run_events_for(20);
+        const bool res = current == n && around.executing();
+        exec.stopDocument();
+        score::test::run_events_for(200);
+        REQUIRE(!around.executing());
+        return res;
+      };
       const auto launch = Scenario::PatternTab::launchRect(view->patternRect(1)).center();
       std::vector<int> asked;
       QObject receiver;
@@ -2560,8 +2579,10 @@ TEST_CASE(
           [&](int p) { asked.push_back(p); });
       send(launch);
       CHECK(proc->currentPattern() == 1);
+      CHECK(plays(1));
       send(launch);
       CHECK(asked == std::vector{1});
+      CHECK(plays(1));
       stack.undo();
       CHECK(proc->currentPattern() == 0);
     }

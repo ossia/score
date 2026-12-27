@@ -94,6 +94,11 @@ void launchScene(const IntervalModel& interval, int index);
 SCORE_PLUGIN_SCENARIO_EXPORT
 void launchOrStartScene(const IntervalModel& interval, int index);
 
+//! What is around an object plays: from its beginning if it was stopped, or on if it
+//! was paused.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void playAround(const QObject& object);
+
 //! The interval plays from a marker, once it gets to what a launch of its scene waits
 //! for, or to this `rate`.
 SCORE_PLUGIN_SCENARIO_EXPORT

@@ -23,6 +23,8 @@
 #include <Process/Style/GridStyle.hpp>
 #include <Process/Style/NumberedLabel.hpp>
 
+#include <Scenario/Execution/ScenarioExecution.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/PatternRow.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
@@ -4398,10 +4400,32 @@ TEST_CASE("Effect sequencer: a tab launches its scene, or its pattern", "[effect
       CHECK(e.view->hit(e.view->rect(h).center()) == h);
       CHECK(e.view->rect({Part::PatternTab, i}).contains(e.view->rect(h)));
     }
+    // The name only shows it, the sign plays it
+    auto& exec
+        = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    auto& around = score::test::base_interval(*doc);
+    const auto plays = [&](int n) {
+      for(int i = 0; i < 100 && m.playing().pattern != n; i++)
+        spin(20);
+      return m.playing().pattern == n && around.executing();
+    };
+    e.click(Part::PatternTab, 0);
+    spin(200);
+    CHECK(!around.executing());
     e.click(Part::PatternLaunch, 1);
     CHECK(m.currentPattern() == 1);
+    CHECK(plays(1));
+    exec.stopDocument();
+    spin(200);
+    REQUIRE(!around.executing());
+    asked.clear();
+    // The one that is current already
     e.click(Part::PatternLaunch, 1);
     CHECK(asked == std::vector{1});
+    CHECK(plays(1));
+    exec.stopDocument();
+    spin(200);
+    REQUIRE(!around.executing());
     m.setPlaying({.pattern = 0, .pending = 1});
     CHECK(look(0) == Playing);
     CHECK(look(1) == Waiting);

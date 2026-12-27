@@ -655,9 +655,9 @@ void Controller::launchTab(int index)
      || Scenario::launchTab(*m_model.patternSelect, all[index]))
     return;
   if(Scenario::followsScenes(*m_model.patternSelect))
-    const_cast<ProcessModel&>(m_model).askPattern(all[index].pattern);
-  else
-    selectPattern(all[index].pattern);
+    return const_cast<ProcessModel&>(m_model).askPattern(all[index].pattern);
+  selectPattern(all[index].pattern);
+  Scenario::playAround(m_model);
 }
 
 void Controller::renameTab(int index, const QString& name)
