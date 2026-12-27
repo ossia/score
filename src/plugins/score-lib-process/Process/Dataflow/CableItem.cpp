@@ -21,6 +21,9 @@
 #include <QApplication>
 #include <QCursor>
 #include <Process/Dataflow/PortProbe.hpp>
+#include <Device/Node/NodeListMimeSerialization.hpp>
+#include <State/MessageListSerialization.hpp>
+#include <QGraphicsScene>
 
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>

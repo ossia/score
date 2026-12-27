@@ -35,6 +35,7 @@
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/dataspace/gain.hpp>
 
+#include <QLineEdit>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QContextMenuEvent>
