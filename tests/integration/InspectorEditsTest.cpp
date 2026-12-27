@@ -31,6 +31,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Mapping/MappingModel.hpp>
@@ -1506,5 +1507,67 @@ TEST_CASE("The columns of the messages can be resized", "[integration][inspector
       f.undo();
       CHECK(header->sectionSize(0) == chosen);
     }
+  });
+}
+
+TEST_CASE("The panel of a state shows its event and its sync", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    const int start = f.steps();
+    auto* create = new Scenario::Command::CreateState{f.scenario, f.event->id(), 0.8};
+    const auto id = create->createdState();
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    disp.submit(create);
+    auto& state = f.scenario.states.at(id);
+    f.inspect(state);
+
+    auto& selection = f.doc.context().selectionStack;
+    const auto check = [&] {
+      score::test::settle(3);
+      const auto& event = f.scenario.events.at(state.eventId());
+      const auto& sync = f.scenario.timeSyncs.at(event.timeSync());
+      const auto follow = [&](const char* name, const auto& object) {
+        INFO(name);
+        const auto links = f.window.findChildren<Inspector::ObjectLink*>(name);
+        REQUIRE(links.size() == 1);
+        CHECK(links[0]->text().contains(object.metadata().getName()));
+        Q_EMIT links[0]->linkActivated({});
+        score::test::settle(3);
+        CHECK(selection.currentSelection().contains(
+            const_cast<IdentifiedObjectAbstract*>(
+                static_cast<const IdentifiedObjectAbstract*>(&object))));
+      };
+      follow("ParentEvent", event);
+      follow("ParentSync", sync);
+    };
+    check();
+
+    // On an event of its own, then on a sync of its own, and back
+    f.button("Split")->click();
+    REQUIRE(state.eventId() != f.event->id());
+    check();
+    f.button("Desynchronize")->click();
+    REQUIRE(&Scenario::parentTimeSync(state, f.scenario) != f.sync);
+    check();
+    f.undo();
+    REQUIRE(&Scenario::parentTimeSync(state, f.scenario) == f.sync);
+    check();
+    f.undo();
+    REQUIRE(state.eventId() == f.event->id());
+    check();
+    f.doc.commandStack().redo();
+    check();
+    f.doc.commandStack().redo();
+    REQUIRE(&Scenario::parentTimeSync(state, f.scenario) != f.sync);
+    check();
+    disp.submit(
+        new Scenario::Command::MergeEvents{f.scenario, f.event->id(), state.eventId()});
+    check();
+
+    // Before the state is there, in one go
+    f.doc.commandStack().setIndex(start);
+    score::test::settle(5);
+    CHECK(f.scenario.states.find(id) == f.scenario.states.end());
   });
 }

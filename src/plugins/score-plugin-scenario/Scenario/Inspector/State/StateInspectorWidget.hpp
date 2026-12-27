@@ -13,6 +13,7 @@ class QToolButton;
 
 namespace Scenario
 {
+class ParentLink;
 class StateModel;
 class StateInspectorWidget final : public Inspector::InspectorWidgetBase
 {
@@ -35,6 +36,8 @@ private:
   QToolButton* m_splitEvent{};
   QToolButton* m_trigger{};
   QToolButton* m_condition{};
+  ParentLink* m_event{};
+  ParentLink* m_sync{};
   //! Receives the changes of the current event and sync of the state
   QObject* m_parents{};
 };
