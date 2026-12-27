@@ -9,6 +9,8 @@
 #include <Gfx/Images/ImageListChooser.hpp>
 #include <Gfx/TexturePort.hpp>
 
+#include <score/tools/ProjectFiles.hpp>
+
 #include <ossia/detail/logger.hpp>
 #include <span>
 #include <ossia/network/value/format_value.hpp>
@@ -154,6 +156,29 @@ void Model::on_imagesChanged(const ossia::value& v)
     spinbox->setDomain(ossia::make_domain(int(0), int(count) - 1));
   else
     spinbox->setDomain(ossia::make_domain(int(0), int(0)));
+
+  watchMissingImage();
+  contentDurationChanged();
+}
+
+void Model::watchMissingImage()
+{
+  const auto& list = safe_cast<ImageListChooser*>(m_inlets[5])->value();
+  const auto& ctx = score::IDocument::documentContext(*this);
+  m_missingImage.clear();
+  QString missing;
+  for(const auto& image : ossia::convert<std::vector<ossia::value>>(list))
+  {
+    auto path = QString::fromStdString(ossia::convert<std::string>(image));
+    const auto absolute = score::locateFilePath(path, ctx);
+    if(absolute.isEmpty() || score::isRemoteUrl(path) || QFileInfo::exists(absolute))
+      continue;
+    m_missingImage = std::move(path);
+    missing = absolute;
+    break;
+  }
+  m_missing.watch(
+      missing, [this] { on_imagesChanged(safe_cast<ImageListChooser*>(m_inlets[5])->value()); });
 }
 
 void Model::finishLoad()
