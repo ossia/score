@@ -19,6 +19,7 @@
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 
@@ -108,6 +109,8 @@ void SetupContext::disconnect_cable_impl(const Process::Cable& c, Impl&& impl)
   }
 }
 
+static bool hasPort(const ossia::graph_node& node, const ossia::inlet* port) noexcept;
+
 template <typename Impl>
 void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
 {
@@ -127,7 +130,8 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
       source_port = it->second.second;
     }
   }
-  if(auto port_snk = cable.sink().try_find(context.doc))
+  auto* const port_snk = cable.sink().try_find(context.doc);
+  if(port_snk)
   {
     auto it = inlets.find(port_snk);
     if(it != inlets.end())
@@ -139,6 +143,23 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
 
   if(source_node && sink_node && source_port && sink_port)
   {
+    std::optional<ossia::midi_merge_rooms> merges;
+    if(sink_port->which() == ossia::midi_port::which)
+    {
+      // A live edit reaches us before addCable on the inlet. On reload it is
+      // already in the list. Count it once, without reading the running graph.
+      const auto& cables = port_snk->cables();
+      const bool known = ossia::any_of(cables, [&](const Path<Process::Cable>& c) {
+        return c.valid() && c.unsafePath().vec().back().id() == cable.id().val();
+      });
+      const auto streams = cables.size() + !known + port_snk->address().isSet();
+      if(streams >= 2)
+      {
+        merges.emplace().add_cables(sink_port, streams);
+        merges->make();
+      }
+    }
+
     ossia::edge_ptr edge;
     switch(cable.type())
     {
@@ -169,8 +190,10 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
     }
 
     m_cables[cable.id()] = edge;
-    impl([edge, graph = context.execGraph]() mutable {
+    impl([edge, graph = context.execGraph, merges = std::move(merges)]() mutable {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      if(merges && hasPort(*edge->in_node, edge->in))
+        merges->install();
       graph->connect(std::move(edge));
     });
   }
