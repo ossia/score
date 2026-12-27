@@ -299,6 +299,37 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
   });
 }
 
+double TemporalIntervalPresenter::boxWidth() const
+{
+  const auto start = m_model.date();
+  return (start + m_model.duration.defaultDuration()).toPixels(m_zoomRatio)
+         - start.toPixels(m_zoomRatio);
+}
+
+double TemporalIntervalPresenter::innerWidth() const
+{
+  return std::max(0., boxWidth() - 1.);
+}
+
+void TemporalIntervalPresenter::updateInnerWidth()
+{
+  const double w = innerWidth();
+  int i = 0;
+  for(SlotPresenter& slot : m_slots)
+  {
+    slot.visit([this, w](const auto& s) { setHeaderWidth(s, w); });
+    slot.visit(
+        [w](LayerSlotPresenter& s) {
+      for(LayerData& ld : s.layers)
+        ld.setVisibleWidth(w);
+        },
+        [w, h = m_model.smallView()[i].height](const NodalSlotPresenter& s) {
+      s.view->setRect({0., 0., w, h});
+    });
+    i++;
+  }
+}
+
 double TemporalIntervalPresenter::rackHeight() const
 {
   qreal height = 1.
@@ -1191,7 +1222,8 @@ void TemporalIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
   }
 }
 
-void TemporalIntervalPresenter::setHeaderWidth(const LayerSlotPresenter& slot, double w)
+void TemporalIntervalPresenter::setHeaderWidth(
+    const LayerSlotPresenter& slot, double w) const
 {
   w -= 1.;
 
@@ -1213,7 +1245,8 @@ void TemporalIntervalPresenter::setHeaderWidth(const LayerSlotPresenter& slot, d
   }
 }
 
-void TemporalIntervalPresenter::setHeaderWidth(const NodalSlotPresenter& slot, double w)
+void TemporalIntervalPresenter::setHeaderWidth(
+    const NodalSlotPresenter& slot, double w) const
 {
   slot.header->setWidth(w);
   slot.footer->setWidth(w);
@@ -1246,7 +1279,7 @@ void TemporalIntervalPresenter::requestProcessSelectorMenu(
 void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
 {
   const auto w = val.toPixelsRaw(m_zoomRatio);
-  m_view->setDefaultWidth(w);
+  m_view->setDefaultWidth(boxWidth());
   m_view->updateCounterPos();
   m_header->setWidth(w - 20.);
   ((TemporalIntervalHeader*)m_header)->updateButtons();
@@ -1256,8 +1289,6 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
   int i = 0;
   for(SlotPresenter& slot : m_slots)
   {
-    slot.visit([this, w](const auto& slot) { setHeaderWidth(slot, w); });
-
     const auto slot_height = m_model.smallView()[i].height;
 
     slot.visit(
@@ -1273,12 +1304,11 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
         on_layerModelPutToFront(i, slot.layers.front().model());
       }
         },
-        [w, slot_height](const NodalSlotPresenter& slot) {
-      slot.view->setRect({0, 0, w, slot_height});
-    });
+        [](const NodalSlotPresenter&) {});
 
     i++;
   }
+  updateInnerWidth();
 }
 
 void TemporalIntervalPresenter::on_processesChanged(const Process::ProcessModel& proc)
