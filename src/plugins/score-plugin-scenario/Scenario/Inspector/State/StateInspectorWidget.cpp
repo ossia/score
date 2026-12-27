@@ -67,6 +67,24 @@ public:
   {
     return static_cast<MessageItemModel*>(sourceModel());
   }
+  void setSourceModel(QAbstractItemModel* model) override
+  {
+    beginResetModel();
+    if(auto* old = sourceModel())
+      old->disconnect(this);
+    QAbstractProxyModel::setSourceModel(model);
+    if(model)
+    {
+      // The messages only change all at once
+      connect(
+          model, &QAbstractItemModel::modelAboutToBeReset, this,
+          [this] { beginResetModel(); });
+      connect(
+          model, &QAbstractItemModel::modelReset, this, [this] { endResetModel(); });
+    }
+    endResetModel();
+  }
+
   QModelIndex index(int row, int column, const QModelIndex& parent) const override
   {
     if(parent == QModelIndex{})

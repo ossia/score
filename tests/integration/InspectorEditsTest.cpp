@@ -25,6 +25,7 @@
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -61,12 +62,14 @@
 #include <QDoubleSpinBox>
 #include <QFocusEvent>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QStyle>
 #include <QStyleOptionSpinBox>
+#include <QTableView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
@@ -1271,5 +1274,70 @@ TEST_CASE("The rows stay at the top after an empty panel", "[integration][inspec
     REQUIRE(score::test::wait_until([&] { return color() != nullptr; }));
     score::test::settle(3);
     CHECK(color()->mapTo(panel, QPoint{}).y() == top);
+  });
+}
+
+namespace
+{
+State::MessageList messages(const char* device, int count)
+{
+  State::MessageList res;
+  for(int i = 0; i < count; i++)
+    res.push_back(
+        {State::AddressAccessor{State::Address{
+             QString::fromLatin1(device), {QStringLiteral("a_parameter_%1").arg(i)}}},
+         ossia::value{float(i)}});
+  return res;
+}
+}
+
+TEST_CASE("The list of messages follows the state", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    f.inspect(*f.end);
+    f.window.findChild<QAbstractButton*>("MessageList")->click();
+    auto* list = f.window.findChild<QTableView*>();
+    REQUIRE(list);
+    REQUIRE(list->isVisible());
+    const auto rows = [&] {
+      score::test::settle(3);
+      // What the view has, as it draws and measures it
+      list->grab();
+      return list->verticalHeader()->count();
+    };
+    const auto text = [&](int row) {
+      return list->model()->index(row, 0).data().toString();
+    };
+    CHECK(rows() == 0);
+
+    auto& stack = f.doc.commandStack();
+    const auto add = [&](State::MessageList m) {
+      CommandDispatcher<>{f.doc.context().commandStack}.submit(
+          new Scenario::Command::AddMessagesToState{*f.end, std::move(m)});
+    };
+    add(messages("first", 3));
+    CHECK(rows() == 3);
+    list->selectAll();
+    list->setCurrentIndex(list->model()->index(2, 1));
+    add(messages("second", 4));
+    CHECK(rows() == 7);
+    CHECK(text(0) == "first:/a_parameter_0");
+
+    // An edited value
+    auto changed = messages("first", 1);
+    changed[0].value = 12.f;
+    add(changed);
+    CHECK(rows() == 7);
+    CHECK(list->model()->index(0, 1).data().toString().startsWith("12"));
+
+    list->setCurrentIndex(list->model()->index(6, 1));
+    stack.undo();
+    stack.undo();
+    CHECK(rows() == 3);
+    stack.undo();
+    CHECK(rows() == 0);
+    stack.redo();
+    CHECK(rows() == 3);
   });
 }
