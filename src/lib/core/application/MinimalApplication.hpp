@@ -1,5 +1,7 @@
 #pragma once
 
+#include <score/application/ApplicationServices.hpp>
+
 #include <core/application/ApplicationInterface.hpp>
 #include <core/application/ApplicationSettings.hpp>
 #include <core/presenter/Presenter.hpp>
@@ -78,6 +80,7 @@ public:
     // members destruct after this body, i.e. after the QApplication is gone,
     // which Qt >= 6.11 does not survive. Take them down while the app lives.
     m_settings.teardownModels();
+    score::AppServices().filewatch.reset();
     m_app.reset();
   }
 
@@ -149,6 +152,7 @@ public:
     // See ~MinimalApplication: QObject settings models must not outlive the
     // QApplication.
     m_settings.teardownModels();
+    score::AppServices().filewatch.reset();
     m_app.reset();
   }
 
