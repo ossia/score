@@ -112,6 +112,7 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
 
   con(interval.selection, &Selectable::changed, (FullViewIntervalView*)m_view,
       &FullViewIntervalView::setSelected);
+  ((FullViewIntervalView*)m_view)->setSelected(interval.selection.get());
 
   // Time
   con(interval.duration, &IntervalDurations::defaultDurationChanged, this,
