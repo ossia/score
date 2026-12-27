@@ -43,8 +43,10 @@ public:
   void update_progress(double);
   void reset_progress();
   void progress_from_bytes(qint64 bytesReceived, qint64 bytesTotal);
-  //! How the last download ended, under the list
+  //! How the last download ended, under the list: until another one is started, or
+  //! another package selected
   void show_message(const QString& text);
+  void hide_message();
   void updateCategoryFilter();
 
   // To model
