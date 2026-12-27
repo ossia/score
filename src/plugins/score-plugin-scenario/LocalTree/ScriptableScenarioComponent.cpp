@@ -469,6 +469,72 @@ void ScriptableInterval::publishTransport()
   publishState();
 }
 
+void ScriptableInterval::publishScenes()
+{
+  auto& root = child(*m_node, "scene");
+  auto request = [&](const char* name, ossia::val_type t, Process::SceneRequest::Kind kind) {
+    auto& node = child(root, name);
+    tagNode(m_roots, node, interval(), QStringLiteral("scene/") + QLatin1String{name});
+    auto param = node.create_parameter(t);
+    param->set_access(ossia::access_mode::SET);
+    auto b = std::make_unique<ParameterBinding>(*param);
+    b->callback = param->add_callback(
+        [itv = QPointer{&interval()}, alive = b->alive, kind](const ossia::value& v) {
+      ossia::qt::run_async(qApp, [itv, alive, kind, v] {
+        if(!*alive || !itv)
+          return;
+        Process::SceneRequest r;
+        r.scene = v;
+        r.kind = kind;
+        r.asker = Process::SceneAsker::Remote;
+        if(kind == Process::SceneRequest::Back)
+          itv->setFollowsMarkers(true);
+        itv->sceneRequested(r);
+      });
+    });
+    m_sceneBindings.push_back(std::move(b));
+  };
+  request("launch", ossia::val_type::STRING, Process::SceneRequest::Launch);
+  request("next", ossia::val_type::IMPULSE, Process::SceneRequest::Next);
+  request("previous", ossia::val_type::IMPULSE, Process::SceneRequest::Previous);
+  request("back", ossia::val_type::IMPULSE, Process::SceneRequest::Back);
+  {
+    m_heldScenes = child(root, "hold").create_parameter(ossia::val_type::BOOL);
+    auto b = std::make_unique<ParameterBinding>(*m_heldScenes);
+    b->callback = m_heldScenes->add_callback(
+        [itv = QPointer{&interval()}, alive = b->alive](const ossia::value& v) {
+      ossia::qt::run_async(qApp, [itv, alive, hold = ossia::convert<bool>(v)] {
+        if(*alive && itv)
+          itv->setFollowsMarkers(!hold);
+      });
+    });
+    m_sceneBindings.push_back(std::move(b));
+  }
+
+  m_scene = readOnly(child(root, "current"), ossia::val_type::STRING);
+  m_pendingScene = readOnly(child(root, "pending"), ossia::val_type::STRING);
+  publishSceneStatus();
+}
+
+void ScriptableInterval::publishSceneStatus()
+{
+  if(!m_scene)
+    return;
+  auto& itv = interval();
+  const auto& status = itv.sceneStatus();
+  auto push = [&](ossia::net::parameter_base& p, const std::optional<Id<Process::Scene>>& id) {
+    auto scenes = itv.scenes();
+    const std::string name
+        = id && scenes ? scenes->nameOf(*id).toStdString() : std::string{};
+    if(p.value() != ossia::value{name})
+      p.push_value(name);
+  };
+  push(*m_scene, status.current);
+  push(*m_pendingScene, status.pending);
+  if(const bool held = !itv.followsMarkers(); m_heldScenes->value() != ossia::value{held})
+    m_heldScenes->push_value(held);
+}
+
 void ScriptableInterval::publishState()
 {
   if(!m_node || !m_running)

@@ -256,6 +256,11 @@ LayerFactoryList::findDefaultFactory(const UuidKey<ProcessModel>& proc) const
   return nullptr;
 }
 
+void ProcessModelFactory::begin(
+    const ProcessModel&, const std::function<void(score::Command*)>&) const
+{
+}
+
 QString ProcessModelFactory::customConstructionData() const noexcept
 {
   return {};

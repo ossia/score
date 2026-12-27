@@ -21,6 +21,7 @@
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Commands/Scenario/Deletions/RemoveSelection.hpp>
@@ -103,6 +104,16 @@
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QElapsedTimer>
+
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#endif
+
+#if defined(SCORE_TEST_HAS_FX)
+#include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <EffectSequencer/Model.hpp>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -782,6 +793,15 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
       throw;
     };
 
+    // One of those that are shown, to have the focus
+    const auto shown = [&]() -> QToolButton& {
+      for(auto b : editor->findChildren<QToolButton*>())
+        if(b->isVisible() && b->isEnabled() && !b->visibleRegion().isEmpty())
+          return *b;
+      FAIL("no button is shown");
+      throw;
+    };
+
     // The lane added is the one selected: the keys move it
     const auto first = notes();
     REQUIRE(first.size() >= 2);
@@ -804,7 +824,7 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
     REQUIRE(field);
     REQUIRE(field->isVisible());
     for(QWidget* w :
-        std::initializer_list<QWidget*>{&pres.view().view(), &button("Random"), field})
+        std::initializer_list<QWidget*>{&pres.view().view(), &shown(), field})
     {
       INFO(w->metaObject()->className());
       grid->setSelectedLane(0);
@@ -819,10 +839,10 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
     // Escape from a tool: the selection, then the full view
     grid->selectAll();
     REQUIRE(grid->selection().valid());
-    press(button("Random"), Qt::Key_Escape, Qt::NoModifier);
+    press(shown(), Qt::Key_Escape, Qt::NoModifier);
     CHECK(!grid->selection().valid());
     CHECK(pres.displayedProcess() == &pattern);
-    press(button("Random"), Qt::Key_Escape, Qt::NoModifier);
+    press(shown(), Qt::Key_Escape, Qt::NoModifier);
     CHECK(pres.displayedProcess() == nullptr);
 
     // Its keys go with it
@@ -1460,6 +1480,43 @@ TEST_CASE(
     CHECK(base.midTime() == mid);
   });
 }
+
+#if defined(SCORE_TEST_HAS_CLIPS)
+TEST_CASE(
+    "The path of an opened clip goes through what holds it",
+    "[integration][ui][gui][clips]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& launcher
+        = static_cast<Clips::Launcher::Model&>(addProcess(*doc, "Clip launcher"));
+    Clips::EditBuilder edit{doc->context()};
+    const Id<Clips::Lane> lane{1};
+    edit.setLanes(launcher, {Clips::Lane{.id = lane, .name = "A"}});
+    const auto id = edit.create(launcher, lane, Id<Process::Scene>{1}, TimeVal::fromMsecs(1000));
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    spin();
+    auto& content = launcher.clips.at(id).content();
+    pres.setDisplayedInterval(&content);
+    spin(200);
+    REQUIRE(&pres.displayedInterval() == &content);
+    // The root, the launcher, the clip
+    CHECK(barItems(*doc) == 5);
+
+    auto bar = doc->view()->centralViews().navigationWidget();
+    QWidget* step{};
+    for(auto w : bar->findChildren<QWidget*>())
+      if(w->toolTip() == launcher.metadata().getName())
+        step = w;
+    REQUIRE(step);
+    score::test::mouseClick(*step, step->rect().center());
+    spin(200);
+    CHECK(pres.displayedProcess() == &launcher);
+  });
+}
+#endif
 
 TEST_CASE(
     "A library double-click adds to what is selected in a process shown alone",
@@ -2175,6 +2232,56 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "The pattern of the scene that waits for Play is marked",
+    "[integration][scenes][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern
+        = safe_cast<Patternist::ProcessModel&>(addProcess(*doc, "Pattern sequencer"));
+    const CommandDispatcher<> disp{doc->context().commandStack};
+    auto patterns = pattern.patterns();
+    patterns.resize(2, patterns[0]);
+    disp.submit<Patternist::UpdatePatterns>(pattern, patterns);
+    auto& itv = score::test::base_interval(*doc);
+    for(auto name : {"Verse", "Chorus"})
+      disp.submit(new Scenario::Command::AddScene{itv, QString{name}});
+    Scenario::toggleFollowsScenes(*pattern.patternSelect, doc->context());
+    pres.view().view().window()->resize(1400, 800);
+    pres.view().view().window()->show();
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    auto editor = findEditor(pres.view().getWidget());
+    REQUIRE(editor);
+    const auto shot = [&] {
+      spin();
+      QImage img{
+          grid->boundingRect().size().toSize(), QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      grid->paint(&p, nullptr, nullptr);
+      p.end();
+      return std::pair{img, editor->grab().toImage()};
+    };
+    const auto before = shot();
+    REQUIRE(shot() == before);
+    itv.setSceneStatus({.pending = itv.scenes()->scenes[1].id});
+    const auto waiting = shot();
+    CHECK(waiting.first != before.first);
+    CHECK(waiting.second != before.second);
+    itv.setSceneStatus({});
+    CHECK(shot() == before);
+  });
+}
+
+TEST_CASE(
     "The play line of an interval that can last longer is where it plays",
     "[integration][ui][gui]")
 {
@@ -2458,8 +2565,16 @@ TEST_CASE(
     "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
-    for(const char* name :
-        {"Pattern sequencer", "Sound file", "Automation (float)", "Step sequencer"})
+    std::vector<const char*> names{
+        "Pattern sequencer", "Sound file", "Automation (float)", "Step sequencer"};
+#if defined(SCORE_TEST_HAS_FX)
+    names.push_back("Effect sequencer");
+#endif
+#if defined(SCORE_TEST_HAS_CLIPS)
+    names.push_back("Track");
+    names.push_back("Clip launcher");
+#endif
+    for(const char* name : names)
     {
       INFO(name);
       auto doc = score::test::new_document(ctx);
@@ -2480,8 +2595,30 @@ TEST_CASE(
       m.commit();
       REQUIRE(proc);
       REQUIRE(after);
+#if defined(SCORE_TEST_HAS_FX)
+      // It gets its ports with its lanes: an audio filter
+      if(auto sequencer = qobject_cast<EffectSequencer::Model*>(proc))
+        REQUIRE(EffectSequencer::addLane(
+            *sequencer, -1,
+            UuidKey<Process::ProcessModel>::fromString(
+                QStringLiteral("13e1f4b0-1c2c-40e6-93ad-dfc91aac5335")),
+            {}, doc->context()));
+#endif
       // The view of the scenario cuts what is taller
       box.setSlotHeight({0, Scenario::Slot::SmallView}, 60.);
+#if defined(SCORE_TEST_HAS_CLIPS)
+      if(auto launcher = qobject_cast<Clips::Launcher::Model*>(proc))
+      {
+        Clips::EditBuilder edit{doc->context()};
+        const Id<Clips::Lane> lane{1};
+        edit.setLanes(*launcher, {Clips::Lane{.id = lane, .name = "A"}});
+        edit.addOutlet(*launcher, lane, Process::PortType::Audio);
+        disp.submit(new Clips::Command::EditLanes{edit.finish()});
+      }
+#endif
+      // That of a track comes with its clips.
+      if(proc->outlets().empty() && proc->userPorts())
+        disp.submit(proc->userPorts()->makeAdd(false, Process::PortType::Audio, {}));
       REQUIRE(!proc->outlets().empty());
       auto& outlet = *proc->outlets().front();
       auto& dm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);

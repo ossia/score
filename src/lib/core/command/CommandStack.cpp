@@ -60,6 +60,8 @@ const void* CommandStack::currentCause() const noexcept
 
 void CommandStack::settle(Gestures which)
 {
+  if(which == Gestures::All)
+    aboutToSettle();
   if(m_gestures.empty())
     return;
   const auto destroyed = IdentifiedObjectAbstract::destroyedCount();

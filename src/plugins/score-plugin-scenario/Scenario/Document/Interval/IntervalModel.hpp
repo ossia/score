@@ -314,6 +314,19 @@ public:
   const std::vector<Process::SceneMarker>& sceneMarkers() const noexcept;
   void setSceneMarkers(const std::vector<Process::SceneMarker>& markers);
 
+  //! What the execution plays
+  const Process::SceneStatus& sceneStatus() const noexcept;
+  void setSceneStatus(const Process::SceneStatus& s);
+  //! The one launched before the interval plays
+  void forgetWaitingScene();
+  //! Whether the markers of the scenes start them: a performance control, neither
+  //! saved nor undone. It stays so whatever the interval does.
+  bool followsMarkers() const noexcept { return m_followsMarkers; }
+  void setFollowsMarkers(bool follows);
+  //! The marker it is asked to play from, as long as it waits for the grid
+  const std::optional<TimeVal>& waitingMarker() const noexcept { return m_waitingMarker; }
+  void setWaitingMarker(std::optional<TimeVal> date);
+
   //! What the execution does with the triggers of the scenes
   const Process::TriggerStates& triggerStates() const noexcept;
   void setTriggerStates(Process::TriggerStates s);

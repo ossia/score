@@ -207,7 +207,10 @@ private:
   void displayInterval(IntervalModel& interval);
   void showProcessDisplay();
   void leaveProcess();
-  void updateSoloHeight();
+  //! What is shown alone, or the child that it shows as its current one
+  const Process::ProcessModel* shownProcess() const noexcept;
+  void showProcessPath();
+  void updateSlotHeights();
   void restoreZoom();
   void autoScroll();
 

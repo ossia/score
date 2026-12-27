@@ -308,6 +308,22 @@ TimeVal IntervalModel::latestEnd() const noexcept
   return std::max(duration.defaultDuration(), duration.maxDuration());
 }
 
+void IntervalModel::setWaitingMarker(std::optional<TimeVal> date)
+{
+  if(date == m_waitingMarker)
+    return;
+  m_waitingMarker = date;
+  waitingMarkerChanged();
+}
+
+void IntervalModel::setFollowsMarkers(bool follows)
+{
+  if(follows == m_followsMarkers)
+    return;
+  m_followsMarkers = follows;
+  followsMarkersChanged();
+}
+
 bool IntervalModel::reaches(const TimeVal& date) const noexcept
 {
   const auto end = latestEnd();
@@ -349,6 +365,37 @@ void IntervalModel::setSceneMarkers(const std::vector<Process::SceneMarker>& mar
   m_scenes->markers = markers;
   showSceneMarkers();
   scenesChanged();
+}
+
+const Process::SceneStatus& IntervalModel::sceneStatus() const noexcept
+{
+  static const Process::SceneStatus none;
+  return m_sceneStatus ? *m_sceneStatus : none;
+}
+
+void IntervalModel::setSceneStatus(const Process::SceneStatus& s)
+{
+  if(sceneStatus() == s)
+    return;
+  auto before = sceneStatus();
+  before.wait = s.wait;
+  const bool same = before == s;
+  if(s == Process::SceneStatus{})
+    m_sceneStatus.reset();
+  else if(m_sceneStatus)
+    *m_sceneStatus = s;
+  else
+    m_sceneStatus = std::make_unique<Process::SceneStatus>(s);
+  if(same)
+    sceneWaitChanged();
+  else
+    sceneStatusChanged();
+}
+
+void IntervalModel::forgetWaitingScene()
+{
+  if(!sceneStatus().running)
+    setSceneStatus({});
 }
 
 const Process::TriggerStates& IntervalModel::triggerStates() const noexcept
@@ -1442,6 +1489,20 @@ QPointF freeProcessPositionBelow(
   return rect.topLeft();
 }
 
+QPointF newProcessPositionInColumn(const IntervalModel& model, QSizeF size) noexcept
+{
+  QPointF anchor{};
+  bool first = true;
+  for(const Process::ProcessModel& p : model.processes)
+  {
+    const auto pos = p.position();
+    anchor = std::exchange(first, false)
+                 ? pos
+                 : QPointF{std::min(anchor.x(), pos.x()), std::min(anchor.y(), pos.y())};
+  }
+  return freeProcessPositionBelow(model, anchor, size, nullptr);
+}
+
 QPointF freeProcessPositionNear(
     const IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore) noexcept
@@ -1594,11 +1655,10 @@ QPointF positionAfter(
   // Anchored to the node it is chained after, and never pushed further right
   // by what is drawn beyond it: sliding horizontally past every process in the
   // way sent a node added at the head of a long chain out past the tail of it.
-  const auto prevSize = nodeFootprint(previous);
+  const auto prevSize = occupiedBy(previous);
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
-  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
   return freeProcessPositionBelow(model, desired, size, created);
 }
 }

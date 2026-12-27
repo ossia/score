@@ -238,6 +238,11 @@ score_add_test(test_unit_short_loops
   LIBS ${_sound_rate_libs})
 target_include_directories(test_unit_short_loops PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
+score_add_test(test_unit_launcher
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/LauncherTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
 # What plays in an interval whose speed is anything.
 score_add_test(test_unit_speeds
   SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SpeedTest.cpp"
@@ -248,6 +253,44 @@ score_add_test(test_unit_interval_ramps
   LIBS ${_sound_rate_libs})
 target_include_directories(test_unit_interval_ramps PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# Tracks in a document: saving, commands and undo, playback of the whole.
+if(TARGET score_plugin_clips AND TARGET score_plugin_media)
+  score_add_test(test_unit_clips
+    SOURCES ClipsTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_media score_plugin_engine score_plugin_scenario
+            score_plugin_audio score_plugin_curve score_lib_process)
+  if(TARGET score_plugin_nodal)
+    score_add_test(test_unit_clip_inputs
+      SOURCES ClipInputsTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_nodal score_plugin_media score_plugin_engine
+              score_plugin_scenario score_plugin_audio score_plugin_curve score_lib_process)
+  endif()
+  if(TARGET score_plugin_nodal AND TARGET score_plugin_gfx)
+    score_add_test(test_unit_clip_ports
+      SOURCES ClipPortsTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_nodal score_plugin_media score_plugin_engine
+              score_plugin_scenario score_plugin_audio score_plugin_automation score_plugin_curve
+              score_plugin_gfx
+              score_lib_process)
+  endif()
+  if(TARGET score_plugin_nodal AND TARGET score_plugin_js)
+    score_add_test(test_unit_clip_seek
+      SOURCES ClipSeekTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_media score_plugin_engine score_plugin_scenario
+              score_plugin_audio score_plugin_curve score_plugin_nodal score_plugin_js
+              score_lib_process)
+  endif()
+  score_add_test(test_unit_clip_launcher
+    SOURCES ClipLauncherTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_media score_plugin_midi score_plugin_engine score_plugin_scenario
+            score_plugin_audio score_plugin_curve score_lib_process)
+endif()
 # What enters and leaves clips: notes, scenes, states.
 if(TARGET score_plugin_clips AND TARGET score_plugin_fx)
   score_add_test(test_unit_clips_forwarding

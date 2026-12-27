@@ -253,13 +253,72 @@ void StatePresenter::updateStateView()
   m_view->setContainProcess(!m_model.stateProcesses.empty());
 }
 
-void StatePresenter::updateBrokenReferences()
+namespace
 {
-  auto broken = [this](auto& self, const Process::MessageNode& n) -> bool {
-    if(n.values.userValue && LocalTree::broken(Process::address(n).address, m_ctx))
+struct LaunchedScene
+{
+  const IntervalModel* interval{};
+  const Process::Scene* scene{};
+};
+
+//! By the first of its messages which goes to the scenes of an interval
+LaunchedScene launchedScene(const StateModel& state, const score::DocumentContext& ctx)
+{
+  LaunchedScene res;
+  const auto look = [&](const auto& self, const Process::MessageNode& n) -> bool {
+    if(n.values.userValue)
+      if(auto itv = launchedInterval(Process::address(n).address, ctx))
+        if(auto s = itv->scenes())
+        {
+          res = {itv, s->find(*n.values.userValue)};
+          return true;
+        }
+    return ossia::any_of(n, [&](const Process::MessageNode& c) { return self(self, c); });
+  };
+  look(look, state.messages().rootNode());
+  return res;
+}
+
+bool hasBrokenReferences(const StateModel& state, const score::DocumentContext& ctx)
+{
+  const auto broken = [&](const auto& self, const Process::MessageNode& n) -> bool {
+    if(n.values.userValue && LocalTree::broken(Process::address(n).address, ctx))
       return true;
     return ossia::any_of(n, [&](const Process::MessageNode& c) { return self(self, c); });
   };
-  m_view->setBrokenReferences(broken(broken, m_model.messages().rootNode()));
+  return broken(broken, state.messages().rootNode());
+}
+}
+
+QColor messagesColor(const StateModel& state, const score::DocumentContext& ctx)
+{
+  if(hasBrokenReferences(state, ctx))
+    return score::Skin::instance().Warn2.color();
+  if(const auto scene = launchedScene(state, ctx).scene)
+    return scene->color.getBrush().color();
+  return Process::Style::instance().StateOutline().color();
+}
+
+void StatePresenter::updateScene()
+{
+  QObject::disconnect(m_scenes);
+  const auto [itv, scene] = launchedScene(m_model, m_ctx);
+  if(itv)
+    m_scenes = connect(
+        itv, &IntervalModel::scenesChanged, this,
+        [this, model = QPointer<const StateModel>{&m_model}] {
+      if(model)
+        updateScene();
+    });
+  if(scene)
+    m_view->setScene(
+        Process::sceneText(*itv->scenes(), scene->id), &scene->color.getBrush().main);
+  else
+    m_view->setScene({}, nullptr);
+}
+
+void StatePresenter::updateBrokenReferences()
+{
+  m_view->setBrokenReferences(hasBrokenReferences(m_model, m_ctx));
 }
 }

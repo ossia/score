@@ -97,6 +97,10 @@ public:
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, dragLeave, pos, arg_2)
 
 protected:
+  //! The tooltip of what is under the mouse, when it changes without the mouse:
+  //! the help panel is only told of what the mouse enters.
+  void changeHelp(const QString& text);
+
   virtual void paint_impl(QPainter*) const = 0;
   //! What paint_impl has to draw: during playback, often only the strip under
   //! the play head.

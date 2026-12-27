@@ -218,14 +218,11 @@ private:
   //! Position in slots(lane) of the step that plays, or -1.
   int playingSlot(int lane) const noexcept;
 
-  double headerWidth() const noexcept;
   double measureHeader() const noexcept;
   double fieldButtonHeight() const noexcept;
   bool laneButtons() const noexcept;
   double gridTop() const noexcept;
   double gridBottom() const noexcept;
-  double laneHeight() const noexcept;
-  QRectF laneRect(int lane) const noexcept;
   QRectF muteRect(int lane) const noexcept;
   QRectF soloRect(int lane) const noexcept;
   QRectF headerCard(int lane) const noexcept;
@@ -301,6 +298,7 @@ private:
   Scenario::PatternRow::Hit m_hoverTab;
   int m_execPattern{-1};
   int m_pendingPattern{-1};
+  int m_waitingPattern{-1};
 
   Cell m_hover;
   int m_hoverButton{-1};

@@ -169,6 +169,9 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::Images::ProcessExecutorComponentFactory,
          Gfx::VSA::ProcessExecutorComponentFactory,
          Gfx::CSF::ProcessExecutorComponentFactory>,
+      FW<Process::ThumbnailPainter, Gfx::VideoThumbnailPainter,
+         Gfx::ImagesThumbnailPainter>,
+      FW<Execution::OutputMixFactory, Gfx::Nodal::RenderedMixFactory>,
       FW<Inspector::InspectorWidgetFactory, Gfx::Video::InspectorFactory>,
       FW<Process::PortFactory,
          Dataflow::WidgetInletFactory<
