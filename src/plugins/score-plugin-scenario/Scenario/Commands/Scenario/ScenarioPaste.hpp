@@ -215,6 +215,18 @@ struct ScenarioBeingCopied
       remapCopiedAnchors(*o, paths);
   }
 
+  void clear()
+  {
+    qDeleteAll(intervals);
+    qDeleteAll(timesyncs);
+    qDeleteAll(events);
+    qDeleteAll(states);
+    intervals.clear();
+    timesyncs.clear();
+    events.clear();
+    states.clear();
+  }
+
   std::vector<TimeSyncModel*> timesyncs;
   std::vector<IntervalModel*> intervals;
   std::vector<EventModel*> events;

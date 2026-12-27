@@ -22,7 +22,7 @@ class DropPresetInInterval final : public IntervalDropHandler
       const QMimeData& mime) override;
 
 public:
-  static void perform(
+  static Process::ProcessModel* perform(
       const IntervalModel& interval, const score::DocumentContext& doc,
       Scenario::Command::Macro& m, const QByteArray& presetData, QPointF pos);
 };

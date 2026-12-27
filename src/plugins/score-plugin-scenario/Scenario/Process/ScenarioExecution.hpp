@@ -187,6 +187,10 @@ protected:
   void forgetRequests();
   void requestsWait(const Id<Scenario::IntervalModel>& id, bool start, bool stop);
 
+  //! Starts the intervals made since the content is being replaced where they
+  //! would be: where the one they replace was, or from the current date.
+  void playReplaced();
+
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,
       ossia::time_event::status newStatus);
