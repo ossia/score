@@ -96,8 +96,8 @@ void SceneLaunchBar::layOut()
       double w = (count - 1) * bar_gap;
       for(int i = 0; i < count; i++)
       {
-        const double text = SceneTag::textWidth(
-            names ? sceneShortText(i, scenes[i].name) : QString::number(i));
+        const double text
+            = Process::NumberedLabel{i, names ? scenes[i].name : QString{}}.width;
         w += triangles ? style.lead + style.launch + text + style.margin
                        : std::max(least_button, text + 2. * style.margin);
       }
@@ -114,16 +114,15 @@ void SceneLaunchBar::layOut()
           .index = i,
           .color = scenes[i].color.getBrush().color(),
           .onPlay = s->onPlay == scenes[i].id};
-      const auto text = names ? sceneShortText(i, scenes[i].name) : QString::number(i);
+      Process::NumberedLabel label{i, names ? scenes[i].name : QString{}};
       if(triangles)
         t.layOut(style, {x, bar_top}, room, scenes[i].name);
       else
         t.layOutPlain(
             style,
             {x, bar_top,
-             std::max(least_button, SceneTag::textWidth(text) + 2. * style.margin),
-             style.height},
-            text);
+             std::max(least_button, label.width + 2. * style.margin), style.height},
+            std::move(label));
       const bool last = i + 1 == count;
       if(t.rect.right() + (last ? 0. : bar_gap + more_button) > width() - bar_left)
       {

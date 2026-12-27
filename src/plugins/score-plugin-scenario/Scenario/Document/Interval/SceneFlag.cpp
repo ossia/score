@@ -39,11 +39,6 @@ QColor signColor(SceneLook look, const QColor& ground)
 }
 }
 
-QString sceneShortText(int index, const QString& name)
-{
-  return Process::sceneText(index, name) == name ? name : patternTabText(index, name);
-}
-
 void drawSceneText(QPainter& p, const QRectF& in, const QString& text, bool centred)
 {
   score::drawTextIn(p, in, centred ? Qt::AlignHCenter : Qt::AlignLeft, text);
@@ -110,16 +105,12 @@ SceneFlag::SceneFlag(
     , index{i}
     , look{l}
 {
-  const QFontMetricsF font{score::Skin::instance().Medium8Pt};
-  const auto widthOf
-      = [&](const QString& s) { return std::ceil(font.horizontalAdvance(s)); };
   const double room = place.width() - pole_width;
-  const auto number = QString::number(index);
-  const double number_width = widthOf(number);
+  const double number_width = Process::NumberedLabel::numberWidth(index);
   if(room < number_width + 2.)
     return;
 
-  text = number;
+  label = Process::NumberedLabel{index, {}};
   width = pole_width + std::min(room, number_width + 2. * scene_text_margin);
   double left = room - scene_launch_width - scene_text_margin;
   if(left < number_width)
@@ -136,12 +127,8 @@ SceneFlag::SceneFlag(
     wait = w;
     left -= wait_width;
   }
-  if(const auto whole = sceneShortText(index, name); widthOf(whole) <= left)
-    text = whole;
-  else if(const auto part = font.elidedText(whole, Qt::ElideRight, left);
-          part.size() > number.size() + 3)
-    text = part;
-  width = pole_width + scene_launch_width + widthOf(text) + scene_text_margin;
+  label = Process::NumberedLabel{index, name, left};
+  width = pole_width + scene_launch_width + label.width + scene_text_margin;
 }
 
 QRectF SceneFlag::nameRect() const noexcept
@@ -173,13 +160,10 @@ QColor SceneFlag::ground() const
 
 QRectF SceneFlag::editRect() const
 {
-  const QFontMetricsF font{score::Skin::instance().Medium8Pt};
   // Inside the border of what is selected
   auto r = place.adjusted(
       launches ? launchRect().width() : pole_width, 2., -2., -band_height - 2.);
-  r.setLeft(
-      r.left() + font.horizontalAdvance(sceneShortText(index, QStringLiteral("a")))
-      - font.horizontalAdvance('a'));
+  r.setLeft(r.left() + Process::NumberedLabel::nameLeft(index));
   if(trigger != TriggerLook::None)
     r.setRight(r.right() - trigger_mark_width);
   if(!wait.isEmpty())
@@ -199,10 +183,9 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile) const
       QRectF{place.x(), place.bottom() - band_height, place.width(), band_height},
       score::mix(back, color, 0.65));
   p.fillRect(QRectF{place.x(), place.y(), pole_width, place.height()}, color);
-  if(text.isEmpty())
+  if(label.number.isEmpty())
     return;
 
-  p.setFont(skin.Medium8Pt);
   // In the middle of a pixel, as capitals of 7 pixels are
   const double middle
       = place.y() + std::floor((place.height() - band_height) / 2.) + 0.5;
@@ -211,15 +194,15 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile) const
   const auto ink = score::inkOn(palette, fill);
   if(!launches)
   {
-    p.setPen(lit(look) ? signColor(look, fill) : ink);
-    drawSceneText(p, line, text, true);
+    label.paint(
+        p, line, fill, lit(look) ? signColor(look, fill) : color, ink, Qt::AlignHCenter);
     return;
   }
   paintSceneLaunch(
       p, {place.x() + pole_width + scene_launch_width / 2. - 0.5, middle}, fill, look,
       tile);
-  p.setPen(ink);
-  drawSceneText(p, line.adjusted(scene_launch_width, 0., 0., 0.), text);
+  label.paint(p, line.adjusted(scene_launch_width, 0., 0., 0.), fill, color, ink);
+  p.setFont(skin.Medium8Pt);
   double right = place.right();
   if(trigger != TriggerLook::None)
   {

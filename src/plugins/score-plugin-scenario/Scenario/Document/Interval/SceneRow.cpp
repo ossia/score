@@ -58,7 +58,7 @@ const QString scene_mime = QStringLiteral("application/x-score-scene");
 
 double squareWidth(int scene)
 {
-  return std::max(least_square, SceneTag::textWidth(QString::number(scene)) + 5.);
+  return std::max(least_square, Process::NumberedLabel::numberWidth(scene) + 5.);
 }
 
 const IntervalModel* marker_interval{};
@@ -487,7 +487,7 @@ double SceneRow::leftOf(int i) const
   const auto& style = SceneTag::row;
   const int scene = m_interval.scenes()->indexOf(markers[i].scene);
   const double whole = style.lead + style.launch + style.margin
-                       + SceneTag::textWidth(QString::number(scene));
+                       + Process::NumberedLabel::numberWidth(scene);
   const double least
       = i > 0 ? std::round(markers[i - 1].date.toPixels(m_ratio)) + 2. * grab_width : 0.;
   return std::min(x, std::max(std::floor(reach() - whole - 1.), least));
@@ -589,8 +589,8 @@ const SceneRow::Undated& SceneRow::undated() const
     const auto& style = SceneTag::row;
     from = std::max(
         left, x + style.lead + style.launch + style.margin
-                  + SceneTag::textWidth(
-                      QString::number(s->indexOf(s->markers[i].scene))));
+                  + Process::NumberedLabel::numberWidth(
+                      s->indexOf(s->markers[i].scene)));
     if(right - from >= least_square)
       break;
     right = x - grab_width;
@@ -778,7 +778,7 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
         .trigger = trigger(i),
         .muted = !m_interval.followsMarkers(),
         .onPlay = s->onPlay == scene.id};
-    t.layOutPlain(SceneTag::row, rect, QString::number(i));
+    t.layOutPlain(SceneTag::row, rect, Process::NumberedLabel{i, {}});
     t.paint(*painter, back);
   }
   if(!u.more.isEmpty())

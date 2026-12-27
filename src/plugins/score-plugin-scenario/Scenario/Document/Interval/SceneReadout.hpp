@@ -64,7 +64,7 @@ private:
   struct Chip
   {
     QRectF rect;
-    QString text;
+    Process::NumberedLabel label;
     //! The beats left
     QString wait;
     QColor color;

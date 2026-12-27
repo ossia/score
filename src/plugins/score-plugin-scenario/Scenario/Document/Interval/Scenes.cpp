@@ -320,12 +320,6 @@ std::vector<std::vector<PatternScene>> patternScenes(const Process::ControlInlet
   return res;
 }
 
-QString patternTabText(int index, const QString& name)
-{
-  return name.isEmpty() ? QString::number(index)
-                        : QStringLiteral("%1 %2").arg(QString::number(index), name);
-}
-
 QString patternTabToolTip(int index, const QString& name)
 {
   return name.isEmpty()

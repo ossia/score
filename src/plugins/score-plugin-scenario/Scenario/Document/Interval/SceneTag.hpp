@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/Style/NumberedLabel.hpp>
+
 #include <Scenario/Document/Interval/SceneFlag.hpp>
 
 #include <score/widgets/ApplicationStyle.hpp>
@@ -59,13 +61,13 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneTag
   void
   layOut(const Style& style, QPointF topLeft, double room, const QString& name,
          double covered = 0., const QString& quantization = {});
-  //! The number, or the name, in the middle of this width, without a triangle
-  void layOutPlain(const Style& style, const QRectF& rect, const QString& text);
+  //! In the middle of this width, without a triangle
+  void layOutPlain(const Style& style, const QRectF& rect, Process::NumberedLabel label);
 
   //! As wide as it is, with what it has of the color
   QRectF rect;
-  //! Empty when there is no room
-  QString text;
+  //! Without a number when there is no room
+  Process::NumberedLabel label;
   QString wait;
   //! Empty when there is no room for them
   QRectF launchRect;

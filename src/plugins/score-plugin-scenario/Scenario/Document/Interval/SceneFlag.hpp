@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/Style/NumberedLabel.hpp>
+
 #include <Scenario/Document/Interval/TriggerMark.hpp>
 
 #include <score/widgets/ApplicationStyle.hpp>
@@ -25,10 +27,6 @@ enum class SceneLook : uint8_t
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool sceneBlink();
 inline constexpr int scene_blink_period = 250;
-
-//! In place of the name of a scene: "1 Verse"
-SCORE_PLUGIN_SCENARIO_EXPORT
-QString sceneShortText(int index, const QString& name);
 
 //! Behind the scenes
 SCORE_PLUGIN_SCENARIO_EXPORT
@@ -68,7 +66,8 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneFlag
   void paint(QPainter& p, score::ButtonTile tile) const;
 
   QRectF place;
-  QString text;
+  //! Without a number when there is no room
+  Process::NumberedLabel label;
   //! Empty when there is no room for it
   QString wait;
   double width{};

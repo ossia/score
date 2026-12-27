@@ -74,26 +74,27 @@ NumberedLabel::NumberedLabel(int n, const QString& text, double room)
   }
 }
 
-void NumberedLabel::paint(
-    QPainter& p, const QRectF& in, const QColor& ground, const QColor& color,
-    const QColor& ink, Qt::Alignment align) const
+//! Both on the line that the name has
+static QPointF base(const QPainter& p, const QRectF& in)
+{
+  return score::textIn(nameFont(), p.deviceTransform(), in, Qt::AlignLeft, {});
+}
+
+void NumberedLabel::paintNumber(
+    QPainter& p, const QRectF& in, const QColor& ground, const QColor& color) const
 {
   if(number.isEmpty())
     return;
-  double x = in.x();
-  if(align & Qt::AlignHCenter)
-    x += std::round((in.width() - width) / 2.);
-  else if(align & Qt::AlignRight)
-    x = in.right() - width;
-  // Both on the line that the name has
-  const QRectF line{x, in.y(), width, in.height()};
-  const auto at
-      = score::textIn(nameFont(), p.deviceTransform(), line, Qt::AlignLeft, number);
   p.setFont(numberFont());
   p.setPen(score::readable(color, ground, 4.5));
-  p.drawText(at, number);
+  p.drawText(base(p, in), number);
+}
+
+void NumberedLabel::paintName(QPainter& p, const QRectF& in, const QColor& ink) const
+{
   if(name.isEmpty())
     return;
+  const auto at = base(p, in);
   p.setFont(nameFont());
   p.setPen(ink);
   p.drawText(
@@ -102,5 +103,19 @@ void NumberedLabel::paint(
               + number_gap,
           at.y()},
       name);
+}
+
+void NumberedLabel::paint(
+    QPainter& p, const QRectF& in, const QColor& ground, const QColor& color,
+    const QColor& ink, Qt::Alignment align) const
+{
+  double x = in.x();
+  if(align & Qt::AlignHCenter)
+    x += std::round((in.width() - width) / 2.);
+  else if(align & Qt::AlignRight)
+    x = in.right() - width;
+  const QRectF line{x, in.y(), width, in.height()};
+  paintNumber(p, line, ground, color);
+  paintName(p, line, ink);
 }
 }

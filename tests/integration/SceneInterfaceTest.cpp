@@ -1065,7 +1065,7 @@ TEST_CASE("a scene is painted and hit the same way anywhere", "[integration][sce
     const QRectF place{30., 40., 200., 18.};
     const SceneFlag f{place, 2, "Chorus", Qt::green, Scenario::SceneLook::Playing};
     CHECK(f.launches);
-    CHECK(f.text == "2 Chorus");
+    CHECK(f.label == Process::NumberedLabel{2, "Chorus"});
     CHECK(f.hit(f.launchRect().center()) == Part::Launch);
     CHECK(f.hit({f.nameRect().right() - 2., 49.}) == Part::Name);
     CHECK(f.hit({225., 49.}) == Part::Band);
@@ -1074,9 +1074,9 @@ TEST_CASE("a scene is painted and hit the same way anywhere", "[integration][sce
 
     const SceneFlag small{{30., 40., 20., 18.}, 2, "Chorus", Qt::green};
     CHECK(!small.launches);
-    CHECK(small.text == "2");
+    CHECK(small.label == Process::NumberedLabel{2, {}});
     CHECK(small.hit({40., 49.}) == Part::Name);
-    CHECK(SceneFlag{{30., 40., 4., 18.}, 2, "Chorus", Qt::green}.text.isEmpty());
+    CHECK(SceneFlag{{30., 40., 4., 18.}, 2, "Chorus", Qt::green}.label.number.isEmpty());
 
     const auto painted = [&](const SceneFlag& flag) {
       QImage img{300, 100, QImage::Format_ARGB32_Premultiplied};
@@ -1890,7 +1890,7 @@ TEST_CASE("the scenes are launched over the nodes of their interval", "[integrat
     resize(900);
     REQUIRE(bar.tags().size() == 2);
     CHECK(!bar.tags()[0].launchRect.isEmpty());
-    CHECK(bar.tags()[1].text == "1 A & B");
+    CHECK(bar.tags()[1].label == Process::NumberedLabel{1, "A & B"});
 
     Process::SceneStatus status;
     status.running = true;
@@ -1915,14 +1915,18 @@ TEST_CASE("the scenes are launched over the nodes of their interval", "[integrat
     for(int i = 0; i < 18; i++)
       m.disp.submit(new AddScene{m.itv, QStringLiteral("Another")});
     double last = 1e9;
-    for(int w : {2500, 1400, 500, 120})
+    int names = 2500;
+    do
+      resize(names -= 10);
+    while(!bar.tags().front().launchRect.isEmpty());
+    for(int w : {2500, names, 500, 120})
     {
       resize(w);
       CAPTURE(w);
       REQUIRE(!bar.tags().empty());
       const auto& t = bar.tags().front();
-      CHECK(t.launchRect.isEmpty() == (w < 2000));
-      CHECK(t.text == (w > 1000 ? "0 Verse" : "0"));
+      CHECK(t.launchRect.isEmpty() == (w < 2500));
+      CHECK(t.label == Process::NumberedLabel{0, w > 1000 ? "Verse" : ""});
       CHECK(bar.more().isEmpty() == (w > 200));
       for(const auto& tag : bar.tags())
         CHECK(tag.rect.right() <= w);
@@ -2033,7 +2037,7 @@ TEST_CASE("the header tells what plays, what waits and the next marker", "[integ
       wide.refresh(600.);
       return wide.text();
     };
-    CHECK(text() == "0 Verse | 1 \u00b7 5.2");
+    CHECK(text() == "0 - Verse | 1 \u00b7 5.2");
     CHECK(!readout.displaced());
     press(Part::Timeline);
     CHECK(asked.empty());
@@ -2053,7 +2057,7 @@ TEST_CASE("the header tells what plays, what waits and the next marker", "[integ
     status.pending = m.verse;
     status.wait = TimeVal::fromMsecs(1000);
     m.itv.setSceneStatus(status);
-    CHECK(text() == "1 A & B | > 0 Verse 2.0 | 1 \u00b7 5.2");
+    CHECK(text() == "1 - A & B | > 0 - Verse 2.0 | 1 \u00b7 5.2");
     status.wait = TimeVal::fromMsecs(500);
     m.itv.setSceneStatus(status);
     CHECK(text().contains("Verse 1.0"));
@@ -2065,7 +2069,7 @@ TEST_CASE("the header tells what plays, what waits and the next marker", "[integ
     status.wait = {};
     m.itv.setSceneStatus(status);
     m.itv.setFollowsMarkers(false);
-    CHECK(text() == "1 A & B");
+    CHECK(text() == "1 - A & B");
     CHECK(readout.displaced());
 
     // In the menu of the scenes
@@ -2096,13 +2100,13 @@ TEST_CASE("the header tells what plays, what waits and the next marker", "[integ
                            ? m.itv.duration.defaultDuration()
                            : m.itv.duration.maxDuration();
     m.itv.duration.setPlayPercentage(TimeVal::fromMsecs(9000) / whole);
-    CHECK(text() == "1 A & B");
+    CHECK(text() == "1 - A & B");
 
     // The nodes have the same, with another interval it goes
     m.pres.setNodalMode(true);
     process_events();
     CHECK(!bar->isHidden());
-    CHECK(shown.readout()->text() == "1 A & B");
+    CHECK(shown.readout()->text() == "1 - A & B");
     m.pres.setNodalMode(false);
 
     // Less room: the names go first

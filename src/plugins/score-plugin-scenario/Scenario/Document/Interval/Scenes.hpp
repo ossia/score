@@ -148,10 +148,7 @@ struct PatternScene
 //! For each pattern an inlet chooses among, the scenes that play it now.
 SCORE_PLUGIN_SCENARIO_EXPORT
 std::vector<std::vector<PatternScene>> patternScenes(const Process::ControlInlet& inlet);
-//! On the tab of a pattern: "1 Fills"
-SCORE_PLUGIN_SCENARIO_EXPORT
-QString patternTabText(int index, const QString& name);
-//! "Pattern 1: Fills"
+//! "Pattern 1 - Fills"
 SCORE_PLUGIN_SCENARIO_EXPORT
 QString patternTabToolTip(int index, const QString& name);
 

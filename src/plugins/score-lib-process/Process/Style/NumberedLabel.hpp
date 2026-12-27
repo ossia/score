@@ -37,6 +37,11 @@ struct SCORE_LIB_PROCESS_EXPORT NumberedLabel
       QPainter& p, const QRectF& in, const QColor& ground, const QColor& color,
       const QColor& ink, Qt::Alignment align = Qt::AlignLeft) const;
 
+  //! At the left of `in`, one and the other
+  void paintNumber(
+      QPainter& p, const QRectF& in, const QColor& ground, const QColor& color) const;
+  void paintName(QPainter& p, const QRectF& in, const QColor& ink) const;
+
   QString number;
   //! Shortened if it has to be
   QString name;

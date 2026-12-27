@@ -128,7 +128,7 @@ bool SceneReadout::refresh(double room)
       if(c.scene < 0)
         return c;
       c.color = s->scenes[c.scene].color.getBrush().color();
-      c.text = sceneShortText(c.scene, s->scenes[c.scene].name);
+      c.label = Process::NumberedLabel{c.scene, s->scenes[c.scene].name};
       c.sign = asker == Marker || asker == None               ? Chip::Marker
                : asker == Interface || asker == Launcher      ? Chip::Hand
                                                               : Chip::Outside;
@@ -172,14 +172,13 @@ bool SceneReadout::refresh(double room)
       double w = 0.;
       for(const auto c : chips)
         if(c->scene >= 0)
-          w += textWidth(QString::number(c->scene));
+          w += Process::NumberedLabel::numberWidth(c->scene);
       return w;
     };
     if(fixed() + numbers() > room)
       m_next.clear();
     if(fixed() + numbers() > room)
       m_waiting.wait.clear();
-    const QFontMetricsF font{score::Skin::instance().Medium8Pt};
     double left = room - fixed();
     int count = (m_playing.scene >= 0) + (m_waiting.scene >= 0);
     double x = 0.;
@@ -187,16 +186,11 @@ bool SceneReadout::refresh(double room)
     {
       if(c->scene < 0)
         continue;
-      const auto number = QString::number(c->scene);
-      const double most
-          = std::clamp(left / count, textWidth(number), longest_name);
-      if(textWidth(c->text) > most)
-      {
-        c->text = font.elidedText(c->text, Qt::ElideRight, most);
-        if(c->text.size() < number.size() + 4)
-          c->text = number;
-      }
-      const double w = textWidth(c->text);
+      const double number = Process::NumberedLabel::numberWidth(c->scene);
+      const double most = std::clamp(left / count, number, longest_name);
+      if(c->label.width > most)
+        c->label = Process::NumberedLabel{c->scene, s->scenes[c->scene].name, most};
+      const double w = c->label.width;
       left -= w;
       count--;
       if(x + margins(*c) + w > room)
@@ -227,9 +221,10 @@ QString SceneReadout::text() const
 {
   QStringList res;
   if(m_playing.scene >= 0)
-    res << m_playing.text;
+    res << Process::numberedText(m_playing.scene, m_playing.label.name);
   if(m_waiting.scene >= 0)
-    res << QStringLiteral("> ") + m_waiting.text
+    res << QStringLiteral("> ")
+               + Process::numberedText(m_waiting.scene, m_waiting.label.name)
                + (m_waiting.wait.isEmpty() ? QString{} : ' ' + m_waiting.wait);
   if(!m_next.isEmpty())
     res << m_next;
@@ -318,10 +313,9 @@ void SceneReadout::paint(
   }
   paintSceneLaunch(p, {x + scene_launch_width / 2. - 0.5, middle}, fill, look, tile);
   x += scene_launch_width;
+  c.label.paint(
+      p, {x, c.rect.y(), c.label.width, c.rect.height()}, fill, c.color, ink);
   p.setFont(skin.Medium8Pt);
-  p.setPen(ink);
-  const double text = textWidth(c.text);
-  drawSceneText(p, {x, c.rect.y(), text, c.rect.height()}, c.text);
   if(!c.wait.isEmpty())
   {
     const QRectF where{

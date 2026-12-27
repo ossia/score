@@ -1,5 +1,6 @@
 #include "SceneTag.hpp"
 
+#include <Process/Style/GridStyle.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
 #include <score/graphics/GraphicsItem.hpp>
@@ -101,29 +102,25 @@ void SceneTag::layOut(
 {
   style = &s;
   reserved = covered;
-  text.clear();
+  label = {};
   wait.clear();
   launchRect = waitRect = removeRect = {};
 
-  const auto number = QString::number(index);
-  const auto whole = sceneShortText(index, name);
+  const double number = Process::NumberedLabel::numberWidth(index);
   const double content = s.height - tag_line;
   const double mark = trigger != TriggerLook::None ? trigger_mark_width : 0.;
   double x = at.x() + reserved + s.lead;
   const double least = reserved + s.lead + s.launch;
   double width = 0.;
-  if(least + textWidth(whole) + mark + s.margin <= room)
-    text = whole;
-  else if(least + textWidth(number) + number_margin <= room)
-    text = number;
-  if(!text.isEmpty())
+  if(least + number + number_margin <= room)
   {
+    label = Process::NumberedLabel{index, name, room - least - mark - s.margin};
     launchRect = {x - s.lead, at.y(), s.lead + s.launch, content};
     x += s.launch;
-    const double after = text == whole ? mark : 0.;
-    width = least + textWidth(text) + after + s.margin;
+    const double after = label.name.isEmpty() ? 0. : mark;
+    width = std::min(room, least + label.width + after + s.margin);
     textX = x;
-    x += textWidth(text) + after;
+    x += label.width + after;
     if(const double w = textWidth(quantization);
        selected && !quantization.isEmpty() && width + w + 8. + cross_width + 3. <= room)
     {
@@ -133,11 +130,11 @@ void SceneTag::layOut(
       width += w + 8. + cross_width + 3.;
     }
   }
-  else if(reserved + number_margin + textWidth(number) + 1. <= room)
+  else if(reserved + number_margin + number + 1. <= room)
   {
-    text = number;
+    label = Process::NumberedLabel{index, {}};
     textX = at.x() + reserved + number_margin;
-    width = std::min(room, reserved + textWidth(number) + 2. * number_margin);
+    width = std::min(room, reserved + number + 2. * number_margin);
   }
   else
   {
@@ -146,16 +143,15 @@ void SceneTag::layOut(
   rect = {at.x(), at.y(), width, s.height};
 }
 
-void SceneTag::layOutPlain(const Style& s, const QRectF& r, const QString& t)
+void SceneTag::layOutPlain(const Style& s, const QRectF& r, Process::NumberedLabel l)
 {
   style = &s;
-  text = t;
+  label = std::move(l);
   reserved = 0.;
   wait.clear();
   launchRect = waitRect = removeRect = {};
   rect = r;
-  const QFontMetricsF font{score::Skin::instance().Medium8Pt};
-  textX = r.x() + std::round((r.width() - font.horizontalAdvance(t)) / 2.);
+  textX = r.x() + std::round((r.width() - label.width) / 2.);
 }
 
 SceneTag::Part SceneTag::hit(QPointF pos) const noexcept
@@ -192,7 +188,7 @@ void SceneTag::paint(
       QRectF{rect.x(), rect.bottom() - tag_line, rect.width(), tag_line},
       muted ? score::mix(ground, color, 0.45) : color);
 
-  if(!text.isEmpty())
+  if(!label.number.isEmpty())
   {
     if(!launchRect.isEmpty())
     {
@@ -215,16 +211,19 @@ void SceneTag::paint(
       p.fillRect(
           QRectF{launchRect.isEmpty() ? textX : launchRect.x() + style->lead, rect.y(), 6., 1.},
           quiet(skin.Light.color()));
-    p.setFont(skin.Medium8Pt);
-    p.setPen(
-        trigger == TriggerLook::Broken ? skin.Warn3.color()
-                                       : quiet(score::inkOn(palette, fill)));
     const QRectF line{textX, middle - 8., rect.right() - textX, 16.};
-    drawSceneText(p, line, text);
+    const auto ink = trigger == TriggerLook::Broken ? skin.Warn3.color()
+                                                    : quiet(score::inkOn(palette, fill));
+    p.save();
+    if(muted)
+      p.setOpacity(0.5 * p.opacity());
+    label.paintNumber(p, line, fill, color);
+    p.restore();
+    label.paintName(p, line, ink);
     if(trigger != TriggerLook::None && !launchRect.isEmpty()
-       && textX + textWidth(text) + trigger_mark_width + style->margin <= rect.right() + 0.5)
+       && textX + label.width + trigger_mark_width + style->margin <= rect.right() + 0.5)
       paintTriggerMark(
-          p, {textX + textWidth(text) + trigger_mark_width / 2., middle}, trigger);
+          p, {textX + label.width + trigger_mark_width / 2., middle}, trigger);
     if(!wait.isEmpty())
     {
       const QPointF cross{std::floor(removeRect.center().x()) + 0.5, middle};
@@ -233,13 +232,14 @@ void SceneTag::paint(
       else if(hovered == Part::Remove)
         paintSignTile(p, cross, 13., tile);
       const auto color = signColor(true, fill);
+      p.setFont(skin.Medium8Pt);
       p.setPen(color);
       drawSceneText(p, {waitRect.x() + 3., middle - 8., waitRect.width(), 16.}, wait);
       paintCross(p, cross, color);
     }
   }
   if(selected)
-    paintFrame(p, rect, skin.Base2.color());
+    Process::GridStyle::selected(p, rect);
 }
 
 void paintScenePower(
