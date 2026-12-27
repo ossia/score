@@ -22,6 +22,7 @@ class QuantificationWidget;
 }
 class QCheckBox;
 class QLabel;
+class QLineEdit;
 namespace Inspector
 {
 class Section;
@@ -79,9 +80,6 @@ private:
 
   void showSelection();
 
-  //! What was refused no longer matters
-  void modelChanged();
-
   //! Reads the shared properties again, once per turn of the event loop
   void schedule();
   void refresh();
@@ -106,6 +104,7 @@ private:
 
   ColorButton* m_color{};
   QLabel* m_colorText{};
+  QLineEdit* m_label{};
   SharedTime* m_duration{};
   SharedTime* m_min{};
   SharedTime* m_max{};
