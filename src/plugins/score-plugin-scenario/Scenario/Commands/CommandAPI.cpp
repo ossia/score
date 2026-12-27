@@ -129,6 +129,14 @@ Process::ProcessModel* Macro::createProcess(
   return nullptr;
 }
 
+void Macro::keepValuesAround(
+    const IntervalModel& interval, std::span<const State::Address> addresses)
+{
+  const auto& scenario = *dynamic_cast<ScenarioInterface*>(interval.parent());
+  submit(new KeepStateValues{startState(interval, scenario), addresses});
+  submit(new KeepStateValues{endState(interval, scenario), addresses});
+}
+
 Process::ProcessModel* Macro::createProcessInNewSlot(
     const IntervalModel& interval, const UuidKey<Process::ProcessModel>& key,
     const QString& data)

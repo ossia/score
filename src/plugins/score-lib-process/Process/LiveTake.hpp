@@ -11,12 +11,14 @@
 
 #include <verdigris>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
 
+class QFont;
 class QPainter;
 class QRectF;
 namespace Process
@@ -49,9 +51,10 @@ public:
   QString name;
   //! Where it will be in the node view, if it was asked for
   std::optional<QPointF> nodePosition;
-  //! For a take placed in a new box of a scenario of `interval`: where that
-  //! box goes, its height in the scenario between 0 and 1
+  //! For a take placed in a new box of `scenario`, a process of `interval`:
+  //! where that box goes, its height in the scenario between 0 and 1
   std::optional<double> scenarioY;
+  QPointer<const QObject> scenario;
   //! It becomes a new process (not merged into one), which the node view shows
   bool newProcess{true};
   //! Merged into this process: shown over it
@@ -75,6 +78,13 @@ public:
   //! shown where it will play
   bool turned{};
   int64_t loopOrigin{};
+  //! Recorded pass after pass, each this long; 0: in one go
+  int64_t passLength{};
+  //! Which one records, from 1; 0 without passes
+  int64_t pass() const noexcept
+  {
+    return passLength > 0 ? std::max<int64_t>(0, end - start - 1) / passLength + 1 : 0;
+  }
 
   //! Audio: the loudest sample of each `peakPeriod` flicks from `start`, 0 to 1
   std::vector<float> peaks;
@@ -128,8 +138,11 @@ public:
 
   //! Draws what was recorded between box dates `from` and `to` in `rect`
   void paintContent(QPainter& p, const QRectF& rect, int64_t from, int64_t to) const;
-  //! "Recording 0:03", "Counting in" or "Waiting"
+  //! "Recording 0:03", "Recording 0:03 x2" in the second pass, "Counting in" or
+  //! "Waiting"
   QString status() const;
+  //! The same without the word, once it records: "0:03 x2"
+  QString elapsed() const;
 };
 
 }
@@ -141,6 +154,19 @@ W_REGISTER_ARGTYPE(Process::LiveTake*)
 W_REGISTER_ARGTYPE(const Process::Port*)
 namespace Process
 {
+//! What is written over a take while it records, in this width: its name shortens
+//! first, then only the time is left.
+struct SCORE_LIB_PROCESS_EXPORT LiveTakeTitle
+{
+  LiveTakeTitle(const LiveTake& take, const QFont& font, double width);
+
+  QString name;
+  QString status;
+  double statusWidth{};
+  //! Room for the sign of what records
+  bool sign{};
+};
+
 /**
  * The takes being recorded, of every document; views of a box show those
  * recorded into it.

@@ -24,6 +24,7 @@ namespace Scenario
 class StateModel;
 class IntervalModel;
 class ProcessModel;
+class ScenarioPresenter;
 }
 namespace Recording
 {
@@ -92,15 +93,9 @@ void addRecordChoices(
     std::vector<RecordInto> intos = {}, const QString& section = {});
 
 /**
- * The Record menu of every background a recording starts from: a scenario, a
- * node view, the device explorer. The same entries everywhere: the selected
- * (or armed) processes, the addresses selected in the explorer, each with the
- * timing entries, and Capture. Stop recording instead while one runs.
- */
-/**
- * What a menu opened on the selected element of `scenario` records into: a box
- * selected, that box; a state, after it; an event or a time sync, after its
- * first state. Nothing changes when the selection is not one of them.
+ * What a menu opened at `scenePoint` in a scenario records into: the box
+ * there; after the state there, or the first one of the event or time sync
+ * there; else a new box at that point. Whatever is selected.
  */
 SCORE_PLUGIN_RECORDING_EXPORT
 void targetOfSelection(
@@ -115,6 +110,12 @@ void targetOfSelection(
 SCORE_PLUGIN_RECORDING_EXPORT
 void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx);
 
+/**
+ * The Record menu of every background a recording starts from: a scenario, a
+ * node view, the device explorer. The same entries everywhere: the selected
+ * (or armed) processes, the addresses selected in the explorer, each with the
+ * timing entries, and Capture. Stop recording instead while one runs.
+ */
 SCORE_PLUGIN_RECORDING_EXPORT
 void addRecordEntries(
     QMenu& menu, ApplicationPlugin& plug, const score::DocumentContext& ctx,
