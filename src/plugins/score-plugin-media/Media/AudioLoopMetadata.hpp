@@ -20,7 +20,8 @@ struct SCORE_PLUGIN_MEDIA_EXPORT AudioLoopMetadata
     Beats,
     Stored,
     Cue,
-    Ixml
+    Ixml,
+    Filename
   };
 
   std::vector<uint64_t> transients;

@@ -51,6 +51,7 @@ struct WavImport
   const uint32_t rate{};
   const WavWriter writer{};
   const bool hasBeatMap{};
+  const bool hasAppleWaveform{};
 
   void resolve()
   {
@@ -66,11 +67,17 @@ struct WavImport
     applyBeatMap();
     applyIxml();
     applyCollection();
+    const auto phraseTempo = applyApplePhrase();
 
     // ACID bit 2 is a stretch flag, not a stored-tempo priority flag.
     meta.chooseTempo(meta.renderTailStart.value_or(frames), rate);
 
-    if(isShortHit())
+    if(phraseTempo)
+    {
+      meta.tempo = phraseTempo;
+      meta.tempoSource = AudioLoopMetadata::TempoSource::Filename;
+    }
+    else if(isShortHit())
     {
       meta.loop = false;
       useStoredTempo();
@@ -165,6 +172,49 @@ struct WavImport
     meta.denominator = acid->meterDenominator;
     if(AudioLoopMetadata::validTempo(acid->tempo))
       meta.storedTempo = acid->tempo;
+  }
+
+  // Some Apple waveform exports stamp every stem as a four-beat hit.
+  // Require two matching labels and a full phrase at the stored pulse.
+  // AFAn alone is a waveform preview, not evidence of loop intent.
+  std::optional<double> applyApplePhrase()
+  {
+    const auto* acid = meta.acid;
+    if(!hasAppleWaveform || !acid || acid->flags != drwav_acid_flag_one_shot
+       || acid->midiUnityNote != 48 || acid->reserved1 != 0x8000
+       || acid->reserved2 != 0.f || meta.beats != 4 || !meta.storedTempo
+       || !validLength() || hasSamplerLoops() || meta.cueTempo || meta.ixmlTempo
+       || hasBeatMap)
+      return {};
+
+    const auto bpm = matchingPhraseTempo(path);
+    if(!bpm)
+      return {};
+    const double stored = *meta.storedTempo;
+    auto beats = beatsAt(stored);
+    if(inFourFour())
+    {
+      if(stored == 2. * *bpm && beats % 2 == 0)
+        beats /= 2;
+      else if(stored != *bpm)
+        return {};
+    }
+    else
+    {
+      // These exports write 3/4 with reversed meter fields. The named
+      // pulse is two thirds of the stored pulse, rounded to whole BPM.
+      if(meta.numerator != 4 || meta.denominator != 3 || beats % 3
+         || std::round(stored * 2. / 3.) != *bpm)
+        return {};
+      beats = beats / 3 * 2;
+      // Do not let rounding accumulate beyond a sixteenth of a beat.
+      if(std::abs(*bpm * frames / (60. * rate) - beats) > 1. / 16.)
+        return {};
+    }
+    if(beats < 8 || beats % 4)
+      return {};
+    setGrid(beats);
+    return bpm;
   }
 
   bool hasDefaultGrid() const noexcept
@@ -442,7 +492,8 @@ void resolveWavImport(WavMetadata& meta, const WavSource& source, const QString&
       .frames = source.frames,
       .rate = source.rate,
       .writer = source.writer,
-      .hasBeatMap = source.hasBeatMap}
+      .hasBeatMap = source.hasBeatMap,
+      .hasAppleWaveform = source.hasAppleWaveform}
       .resolve();
 }
 }

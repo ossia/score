@@ -391,6 +391,12 @@ void readUnknownChunk(
     readTransients(meta, ext, source.frames);
   else if(id == "iXML")
     readIxml(meta, ext);
+  else if(id == "AFAn")
+  {
+    const std::string_view bytes{
+        reinterpret_cast<const char*>(ext.pData), ext.dataSizeInBytes};
+    source.hasAppleWaveform = bytes.starts_with("\x04\x0bstreamtyped");
+  }
   else if(id == "AFmd")
     readAppleTags(meta, {reinterpret_cast<const char*>(ext.pData), ext.dataSizeInBytes});
   else if(id == "BWBM")

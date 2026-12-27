@@ -65,6 +65,70 @@ QByteArray sampler(int first, int last, int mode = 0, int count = 0)
 }
 }
 
+TEST_CASE(
+    "Apple waveform exports with a default one-shot grid and named phrases",
+    "[media][wav]")
+{
+  const auto waveform = chunk("AFAn", "\x04\x0bstreamtyped");
+  const auto tag = [](float bpm, int denominator = 4) {
+    return chunk(
+        "acid", word(1) + word(0x80000030) + word(0) + word(4)
+                    + word(0x00040000 | denominator)
+                    + word(std::bit_cast<quint32>(bpm)));
+  };
+  // The Bunker Sessions: four beats in the tag, but 24 at 206 BPM over
+  // the source. Both labels give the slower, rounded 3:2 pulse.
+  const auto name = QStringLiteral("137bpm F ThreeFour 2/137bpm Outro FullBand.wav");
+  const auto tags = waveform + tag(206, 3);
+  const auto file = probeWav(tags, name, 55928);
+  REQUIRE(file);
+  REQUIRE(file->wav);
+  REQUIRE(file->wav->acid);
+  CHECK(file->wav->acid->flags == 1);
+  CHECK(file->wav->acid->numBeats == 4);
+  CHECK(file->wav->storedTempo == 206.);
+  CHECK(file->wav->beats == 16);
+  CHECK(file->wav->countedTempo == 60. * 16 * 8000 / 55928);
+  CHECK(file->wav->loop == true);
+  CHECK(file->tempo == 137.);
+  CHECK(file->importTempo(false, true) == 137.);
+  CHECK(file->importTempo(true) == 206.);
+  CHECK(file->importFrames() == 55928);
+  CHECK(file->timelineDuration(false) == TimeVal::fromMsecs(6991. * 137. / 120.));
+
+  for(const int bpm : {60, 72, 109})
+  {
+    const auto path = QStringLiteral("%1bpm Take/%1bpm Intro BassOnly.wav").arg(bpm);
+    const auto stem
+        = probeWav(waveform + tag(bpm == 72 ? 144 : bpm), path, 480000 * 8 / bpm + 6);
+    REQUIRE(stem);
+    REQUIRE(stem->wav);
+    CHECK(stem->wav->loop == true);
+    CHECK(stem->wav->beats == 8);
+    CHECK(stem->tempo == bpm);
+  }
+
+  for(const auto& hit :
+      {probeWav(tag(206, 3), name, 55928),
+       probeWav(chunk("AFAn", "other") + tag(206, 3), name, 55928),
+       probeWav(tags + chunk("BWBM", "invalid"), name, 55928),
+       probeWav(tags, name, 111856), // 48 stored beats, but the label drifts too far
+       probeWav(tags, "137bpm Outro FullBand.wav", 55928),
+       probeWav(tags, "137bpm Take/Outro.wav", 55928),
+       probeWav(tags, "120bpm Take/137bpm Outro.wav", 55928),
+       probeWav(tags, "137bpm One Shots/137bpm Outro.wav", 55928),
+       probeWav(tags, name, 55200), probeWav(tags, name, 13982),
+       probeWav(tags + sampler(100, 599), name, 55928),
+       probeWav(waveform + tag(206), name, 55928),
+       probeWav(tags, "120bpm Take/120bpm Outro.wav", 55928)})
+  {
+    REQUIRE(hit);
+    REQUIRE(hit->wav);
+    CHECK(hit->wav->loop == false);
+    CHECK(hit->tempo == 206.);
+  }
+}
+
 TEST_CASE("WAV probe retains the tags independently of the mapping", "[media][wav]")
 {
   const auto tags = QByteArray::fromHex("040b747970656473747265616d84012b12")
