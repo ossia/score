@@ -753,8 +753,13 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
 
     auto swapped = first;
     std::swap(swapped[0], swapped[1]);
+    // In a narrow window the lane panel is asked for
+    if(auto b = editor->findChild<QToolButton*>("ShowLanePanel"); b && b->isVisible())
+      b->setChecked(true);
+    spin(100);
     auto field = editor->lanePanel()->findChild<QPushButton*>();
     REQUIRE(field);
+    REQUIRE(field->isVisible());
     for(QWidget* w :
         std::initializer_list<QWidget*>{&pres.view().view(), &shown(), field})
     {
