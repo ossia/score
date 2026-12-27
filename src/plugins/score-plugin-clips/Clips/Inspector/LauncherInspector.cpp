@@ -1,5 +1,7 @@
 #include "LauncherInspector.hpp"
 
+#include <Process/Style/Pixmaps.hpp>
+
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Inspector/Scene/SceneSettingsWidget.hpp>
@@ -393,7 +395,8 @@ InspectorWidget::InspectorWidget(
 {
   m_form = new Inspector::Layout{this};
 
-  auto add = new QPushButton{tr("Add a lane")};
+  auto add = new QPushButton{tr("+ Lane")};
+  Process::showAsAdd(*add);
   connect(add, &QPushButton::clicked, this, [this] {
     EditBuilder e{m_context};
     addLane(e, process());

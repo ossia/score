@@ -408,7 +408,7 @@ void paintAdd(
     QPainter& p, const QRectF& r, const QString& what, score::ButtonTile tile, bool lane)
 {
   const auto& style = Process::GridStyle::instance();
-  const auto ink = Process::iconColor(Process::IconState::On, style.cell[0]);
+  const auto ink = Process::addColor(style.cell[0]);
   p.fillRect(r, style.cell[0]);
   p.fillRect(
       lane ? QRectF{r.x(), r.y(), 3., r.height()}

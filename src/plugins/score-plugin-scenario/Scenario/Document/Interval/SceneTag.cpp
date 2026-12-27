@@ -267,7 +267,7 @@ void paintSceneAdd(
     QPainter& p, QPointF c, const QColor& ground, score::ButtonTile tile)
 {
   paintSignTile(p, c, 13., tile);
-  const auto color = signColor(true, ground);
+  const auto color = Process::addColor(ground);
   p.fillRect(QRectF{c.x() - 3.5, c.y() - 0.5, 7., 1.}, color);
   p.fillRect(QRectF{c.x() - 0.5, c.y() - 3.5, 1., 7.}, color);
 }

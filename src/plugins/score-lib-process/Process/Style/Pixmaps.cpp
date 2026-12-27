@@ -4,6 +4,7 @@
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Pixmap.hpp>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QPainter>
 #include <QPainterPath>
@@ -108,6 +109,25 @@ QColor iconColor(IconState state, const QColor& ground) noexcept
   return score::readable(state == IconState::On ? pixmaps.on : pixmaps.off, ground, 2.);
 }
 
+QColor addColor(const QColor& ground) noexcept
+{
+  return score::readable(Pixmaps::instance().plus, ground, 2.);
+}
+
+void showAsAdd(QAbstractButton& button)
+{
+  const auto apply = [&button] {
+    auto palette = button.palette();
+    const auto color = addColor(QApplication::palette().color(QPalette::Window));
+    for(auto group : {QPalette::Active, QPalette::Inactive})
+      for(auto role : {QPalette::ButtonText, QPalette::WindowText})
+        palette.setColor(group, role, color);
+    button.setPalette(palette);
+  };
+  apply();
+  QObject::connect(&score::Skin::instance(), &score::Skin::changed, &button, apply);
+}
+
 Pixmaps::Pixmaps() noexcept { }
 
 void Pixmaps::reloadIcons()
@@ -170,12 +190,18 @@ void Pixmaps::reloadIcons()
   off = score::readable(
       score::Skin::instance().LightGray.color(), tint.background, 3.);
   for(QPixmap* pix :
-      {&node_on, &unmuted, &record_on, &recording, &add,
+      {&node_on, &unmuted, &record_on, &recording,
        &interval_play, &interval_stop})
     *pix = score::inked(*pix, on);
   for(QPixmap* pix :
       {&node_muted, &node_bypassed, &record_off, &muted})
     *pix = score::inked(*pix, off);
+
+  // That of the "+" of the toolbars
+  plus = score::readable(
+      score::readable(QColor{246, 160, 25}, tint.background, 3.),
+      score::Skin::instance().Background1.color(), 3.);
+  add = score::inked(add, plus);
 }
 
 void Pixmaps::reloadSkin()

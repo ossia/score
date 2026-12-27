@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <score_lib_process_export.h>
 
+class QAbstractButton;
+
 namespace Process
 {
 //! The icons of the headers of nodes and slots are 16x16, centred in it
@@ -22,6 +24,11 @@ enum class IconState : uint8_t
 //! Of the buttons on the score: the same everywhere, unless it does not read there
 [[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor
 iconColor(IconState state, const QColor& ground) noexcept;
+
+//! Of every "+" that adds something, and of its text: that of what can be dropped
+[[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor addColor(const QColor& ground) noexcept;
+//! The same for the text of a button in a panel, whatever the skin becomes
+SCORE_LIB_PROCESS_EXPORT void showAsAdd(QAbstractButton& button);
 
 // TODO consider to change them into images,
 // since it is a tiny bit more efficient on the raster paint backend
@@ -82,6 +89,8 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   //! Of the buttons that are on, and off: see iconColor
   QColor on;
   QColor off;
+  //! Of what adds something: see addColor
+  QColor plus;
 
   QPixmap add;
   QPixmap interval_play;

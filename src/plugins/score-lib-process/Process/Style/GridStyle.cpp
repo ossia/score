@@ -180,7 +180,7 @@ QRectF GridStyle::emptyPlaceRect(const QRectF& r) noexcept
 void GridStyle::emptyArea(
     QPainter& p, const QRectF& r, const QString& text, Place place) const
 {
-  const auto color = frame(p, r, place);
+  frame(p, r, place);
   const auto font = score::Skin::instance().Medium10Pt;
   const QFontMetricsF metrics{font};
   constexpr double icon = 16., gap = 4.;
@@ -192,7 +192,7 @@ void GridStyle::emptyArea(
       icon};
   add(p, {all.topLeft(), QSizeF{icon, icon}}, score::ButtonTile::None);
   p.setFont(font);
-  p.setPen(place == Place::Rest ? label : place == Place::Lands ? light : color);
+  p.setPen(addColor(background));
   score::drawTextIn(p, all.adjusted(icon + gap, 0., 8., 0.), Qt::AlignLeft, text);
 }
 
@@ -257,12 +257,12 @@ QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const
 {
   const QColor color = place == Place::Rest      ? mix(background, light, 0.35)
                        : place == Place::Hovered ? light
-                                                 : accent;
+                                                 : addColor(background);
   const bool antialiased = p.testRenderHint(QPainter::Antialiasing);
   p.setRenderHint(QPainter::Antialiasing, false);
   if(place == Place::Lands)
   {
-    p.fillRect(r, mix(background, accent, 0.3));
+    p.fillRect(r, mix(background, color, 0.3));
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen{color, 2., Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin});
     p.drawRect(r.adjusted(1., 1., -1., -1.));

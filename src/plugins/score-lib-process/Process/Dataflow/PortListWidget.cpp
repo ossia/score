@@ -27,6 +27,7 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortType.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/Commands/ReorderCables.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
@@ -383,6 +384,7 @@ QToolButton* PortListWidget::makeAddButton(bool input)
   button->setObjectName(
       input ? QStringLiteral("AddInput") : QStringLiteral("AddOutput"));
   button->setText(QStringLiteral("+"));
+  Process::showAsAdd(*button);
   button->setAutoRaise(true);
   button->setPopupMode(QToolButton::InstantPopup);
   score::setHelp(button, input ? tr("Add an input") : tr("Add an output"));

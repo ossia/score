@@ -6,6 +6,8 @@
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
+#include <Process/Style/Pixmaps.hpp>
+
 #include <Scenario/Application/Drops/DropAddress.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -131,6 +133,7 @@ ScenesWidget::ScenesWidget(
       tr("Add a scene to this interval: a named set of values that starts on "
          "demand, on time"));
   add->setText(tr("+ Scene"));
+  Process::showAsAdd(*add);
   m_remove = button("RemoveScene", *buttons, tr("Remove the selected scene (Delete)"));
   m_remove->setText(QStringLiteral("-"));
   m_status = new ElidedLabel{this};

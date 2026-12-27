@@ -131,9 +131,13 @@ private:
                       : None);
     if(sign != Sign::None)
     {
-      const auto ink = Process::iconColor(
-          isEnabled() ? Process::IconState::On : Process::IconState::Off,
-          palette().color(QPalette::Window));
+      const auto ground = palette().color(QPalette::Window);
+      const auto ink = isEnabled() && sign == Sign::Plus
+                           ? Process::addColor(ground)
+                           : Process::iconColor(
+                                 isEnabled() ? Process::IconState::On
+                                             : Process::IconState::Off,
+                                 ground);
       const double x = std::round(width() / 2.), y = std::round(height() / 2.);
       p.fillRect(QRectF{x - 5.5, y - 1., 11., 2.}, ink);
       if(sign == Sign::Plus)
