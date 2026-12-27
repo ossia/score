@@ -66,7 +66,7 @@ constexpr TestedProcess processes[]{
     {"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f", "Lock between points", true},  // Automation
     {"12a5d9b8-823e-4303-99f8-34db37c448b4", "Lock between points", true},  // Mapping
     {"c189e507-3afa-4a53-9369-e38860e6bb2d", "Rescale midi", true},         // Piano roll
-    {"49047204-5c1e-4b54-9f43-2b583f664b2e", "Randomize lane", true}, // Pattern sequencer
+    {"49047204-5c1e-4b54-9f43-2b583f664b2e", "Random steps", true}, // Pattern sequencer
     {"c953fa55-65f0-4b93-8bfc-54780250d2b8", "Randomize", false},     // Step sequencer
 };
 

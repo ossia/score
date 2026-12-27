@@ -9,6 +9,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <libremidi/writer.hpp>
 
+#include <Process/StepGrid/StepEdits.hpp>
+
 #include <QByteArray>
 #include <QFile>
 #include <QMimeData>
@@ -1171,4 +1173,35 @@ TEST_CASE("patternist: a MIDI file among what is dropped", "[midi][pattern][impo
   QMimeData other;
   other.setUrls({write("loop.wav", midi_file(drum_loop(), 1920))});
   CHECK(!midiFromMime(other));
+}
+
+TEST_CASE("patternist: several lanes are removed, all of them are emptied", "[midi][pattern]")
+{
+  const auto p = pattern({lane(36, {N, R}), lane(38, {R, N}), lane(40, {N, N})}, 2);
+  auto some = p;
+  removeLanes(some, {0, 2});
+  REQUIRE(some.lanes.size() == 1);
+  CHECK(some.lanes[0] == p.lanes[1]);
+  auto all = p;
+  removeLanes(all, {0, 1, 2});
+  REQUIRE(all.lanes.size() == 3);
+  for(auto& l : all.lanes)
+    CHECK(std::ranges::all_of(l.pattern, [](Note n) { return n == R; }));
+}
+
+TEST_CASE("patternist: the history says what was done to the steps", "[midi][pattern]")
+{
+  const auto p = pattern({lane(36, {N, R}), lane(38, {R, N})}, 2);
+  const auto text = [&](auto change) {
+    std::vector<Pattern> after{p};
+    change(after);
+    return Process::stepEditsText(std::vector<Pattern>{p}, after).toStdString();
+  };
+  CHECK(text([](auto& ps) { ps[0].lanes[0].pattern[1] = N; }) == "Draw steps");
+  CHECK(text([](auto& ps) { ps[0].lanes[0].pattern[0] = R; }) == "Erase steps");
+  CHECK(text([](auto& ps) { ps[0].lanes[1].mute = true; }) == "Mute a lane");
+  CHECK(text([](auto& ps) { removeLane(ps[0], 0); }) == "Remove a lane");
+  CHECK(text([](auto& ps) { ps[0].name = "Verse"; }) == "Rename a pattern");
+  CHECK(text([](auto& ps) { ps.push_back(ps[0]); }) == "Duplicate a pattern");
+  CHECK(text([](auto& ps) { ps.insert(ps.begin(), Pattern{}); }) == "Add a pattern");
 }

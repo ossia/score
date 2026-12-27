@@ -1,6 +1,9 @@
 #include "PatternGrid.hpp"
 
+#include <Process/StepGrid/StepLayout.hpp>
+
 #include <ossia/detail/flicks.hpp>
+#include <ossia/detail/math.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -132,19 +135,6 @@ std::vector<StepSlot> timelineSlots(
   return res;
 }
 
-ossia::time_signature signatureAt(const TimeGrid& grid, TimeVal date) noexcept
-{
-  ossia::time_signature sig{4, 4};
-  for(const auto& [t, s] : grid.signatures)
-  {
-    if(t > date)
-      break;
-    if(s.upper > 0 && s.lower > 0)
-      sig = s;
-  }
-  return sig;
-}
-
 std::vector<StepSlot>
 fitSlots(const Pattern& p, ossia::time_signature sig, double x0, double x1)
 {
@@ -153,24 +143,12 @@ fitSlots(const Pattern& p, ossia::time_signature sig, double x0, double x1)
     return res;
   const double w = (x1 - x0) / p.length;
 
-  // Steps per beat, when a beat is a whole number of steps: a beat is a
-  // 1/lower note, a step a 1/division note.
-  const int stepsPerBeat
-      = (sig.lower > 0 && p.division % sig.lower == 0) ? p.division / sig.lower : 0;
-  const int stepsPerBar = stepsPerBeat * sig.upper;
-
+  const auto beats = Process::StepBeats::of(p.division, sig.upper, sig.lower);
   res.reserve(p.length);
   for(int i = 0; i < p.length; i++)
-  {
-    const bool beat = stepsPerBeat > 0 && i % stepsPerBeat == 0;
-    const bool bar = stepsPerBar > 0 && i % stepsPerBar == 0;
-    const int beatIndex = stepsPerBeat > 0 ? (i % stepsPerBar) / stepsPerBeat : 0;
-    const int shade = stepsPerBeat > 1 ? beatIndex % 2
-                      : stepsPerBar > 0 ? (i / stepsPerBar) % 2
-                                        : 0;
     res.push_back(
-        {x0 + i * w, x0 + (i + 1) * w, i, false, bar, beat, beatIndex, i, shade});
-  }
+        {x0 + i * w, x0 + (i + 1) * w, i, false, beats.startsBar(i), beats.startsBeat(i),
+         beats.beat(i), i, beats.shade(i)});
   return res;
 }
 
@@ -197,24 +175,13 @@ std::vector<StepSlot> fitLaneSlots(
   if(w <= 0.)
     return res;
 
-  const int stepsPerBeat
-      = (sig.lower > 0 && division % sig.lower == 0) ? division / sig.lower : 0;
-  const int stepsPerBar = stepsPerBeat * sig.upper;
-
-  const int count = int(std::ceil((x1 - x0) / w - 1e-6));
+  const auto beats = Process::StepBeats::of(division, sig.upper, sig.lower);
+  const int count = Process::StepLoop{length, division}.stepsIn(span);
   res.reserve(count);
   for(int i = 0; i < count; i++)
-  {
-    const bool beat = stepsPerBeat > 0 && i % stepsPerBeat == 0;
-    const bool bar = stepsPerBar > 0 && i % stepsPerBar == 0;
-    const int beatIndex = stepsPerBeat > 0 ? (i % stepsPerBar) / stepsPerBeat : 0;
-    const int shade = stepsPerBeat > 1 ? beatIndex % 2
-                      : stepsPerBar > 0 ? (i / stepsPerBar) % 2
-                                        : 0;
     res.push_back(
-        {x0 + i * w, std::min(x1, x0 + (i + 1) * w), i % length, i >= length, bar, beat,
-         beatIndex, i, shade});
-  }
+        {x0 + i * w, std::min(x1, x0 + (i + 1) * w), i % length, i >= length,
+         beats.startsBar(i), beats.startsBeat(i), beats.beat(i), i, beats.shade(i)});
   return res;
 }
 
@@ -223,13 +190,11 @@ FitLayout fitLayout(
 {
   FitLayout res;
   const double span = longestLoop(p);
-  bool aligned = span > 0.;
+  std::vector<Process::StepLoop> loops;
+  loops.reserve(p.lanes.size());
   for(const Lane& l : p.lanes)
-  {
-    const int div = laneDivision(p, l);
-    if(div <= 0 || (x1 - x0) * (4. / div) / span < minStep)
-      aligned = false;
-  }
+    loops.push_back({laneLength(p, l), laneDivision(p, l)});
+  const bool aligned = Process::linesUp(loops, span, x1 - x0, minStep);
 
   res.span = aligned ? span : 0.;
   res.lanes.reserve(p.lanes.size());
@@ -247,20 +212,8 @@ int playingSlot(
     const std::vector<StepSlot>& slots, int64_t played, int length, int division,
     double span) noexcept
 {
-  if(played < 0 || length <= 0 || division <= 0 || slots.empty())
-    return -1;
-  const int step = int(played % length);
-  if(span > 0.)
-  {
-    const double unit = 4. / division;
-    const auto at = int64_t(std::floor(std::fmod(played * unit, span) / unit + 1e-6));
-    if(at < int64_t(slots.size()) && slots[at].step == step)
-      return int(at);
-  }
-  for(std::size_t i = 0; i < slots.size(); i++)
-    if(slots[i].step == step)
-      return int(i);
-  return -1;
+  const int at = Process::playedCell(played, {length, division}, span);
+  return ossia::valid_index(at, slots) ? at : -1;
 }
 
 int slotWithIndex(const std::vector<StepSlot>& slots, int64_t index) noexcept

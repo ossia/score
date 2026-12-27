@@ -20,6 +20,7 @@
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Commands/Scenario/Deletions/RemoveSelection.hpp>
@@ -110,6 +111,7 @@
 #include <score_test/Events.hpp>
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/PatternTabs.hpp>
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
@@ -781,6 +783,15 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
       throw;
     };
 
+    // One of those that are shown, to have the focus
+    const auto shown = [&]() -> QToolButton& {
+      for(auto b : editor->findChildren<QToolButton*>())
+        if(b->isVisible() && b->isEnabled() && !b->visibleRegion().isEmpty())
+          return *b;
+      FAIL("no button is shown");
+      throw;
+    };
+
     // The lane added is the one selected: the keys move it
     const auto first = notes();
     REQUIRE(first.size() >= 2);
@@ -803,7 +814,7 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
     REQUIRE(field);
     REQUIRE(field->isVisible());
     for(QWidget* w :
-        std::initializer_list<QWidget*>{&pres.view().view(), &button("Random"), field})
+        std::initializer_list<QWidget*>{&pres.view().view(), &shown(), field})
     {
       INFO(w->metaObject()->className());
       grid->setSelectedLane(0);
@@ -818,10 +829,10 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
     // Escape from a tool: the selection, then the full view
     grid->selectAll();
     REQUIRE(grid->selection().valid());
-    press(button("Random"), Qt::Key_Escape, Qt::NoModifier);
+    press(shown(), Qt::Key_Escape, Qt::NoModifier);
     CHECK(!grid->selection().valid());
     CHECK(pres.displayedProcess() == &pattern);
-    press(button("Random"), Qt::Key_Escape, Qt::NoModifier);
+    press(shown(), Qt::Key_Escape, Qt::NoModifier);
     CHECK(pres.displayedProcess() == nullptr);
 
     // Its keys go with it
@@ -1695,6 +1706,94 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A click in a step grid takes the edit actions from what was selected elsewhere",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    auto& js = addProcess(*doc, "Javascript");
+    spin(200);
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    auto& stack = doc->context().selectionStack;
+    stack.pushNewSelection(Selection{&js});
+    REQUIRE(!stack.currentSelection().empty());
+    for(auto type : {QEvent::GraphicsSceneMousePress, QEvent::GraphicsSceneMouseRelease})
+    {
+      QGraphicsSceneMouseEvent ev{type};
+      ev.setPos({200., 30.});
+      ev.setScenePos(grid->mapToScene(ev.pos()));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      grid->scene()->sendEvent(grid, &ev);
+    }
+    spin();
+    CHECK(stack.currentSelection() == Selection{&pattern});
+  });
+}
+
+TEST_CASE(
+    "Another edit ends a drag of velocities in a step grid, and is kept",
+    "[integration][ui][gui][gesture]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = safe_cast<Patternist::ProcessModel&>(
+        addProcess(*doc, "Pattern sequencer"));
+    auto& stack = doc->commandStack();
+    const auto submit = [&](Patternist::Pattern p) {
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new Patternist::UpdatePattern{pattern, 0, std::move(p)});
+    };
+    auto notes = pattern.patterns()[0];
+    for(auto& l : notes.lanes)
+      std::ranges::fill(l.pattern, Patternist::Note::Note);
+    submit(notes);
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    const auto send = [&](QEvent::Type type, QPointF pos) {
+      QGraphicsSceneMouseEvent ev{type};
+      ev.setPos(pos);
+      ev.setScenePos(grid->mapToScene(pos));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      grid->scene()->sendEvent(grid, &ev);
+    };
+    const auto before = pattern.patterns();
+    const int index = stack.currentIndex();
+    const QPointF from{grid->width() * 0.5, 30.};
+    send(QEvent::GraphicsSceneMousePress, from);
+    send(QEvent::GraphicsSceneMouseMove, from + QPointF{0., 8.});
+    REQUIRE(!(pattern.patterns() == before));
+    auto p = pattern.patterns()[0];
+    p.lanes[0].params[0].velocity = 0.125f;
+    submit(p);
+    const auto after = pattern.patterns();
+    CHECK(stack.currentIndex() == index + 2);
+    send(QEvent::GraphicsSceneMouseMove, from + QPointF{0., 16.});
+    send(QEvent::GraphicsSceneMouseRelease, from + QPointF{0., 16.});
+    CHECK(pattern.patterns() == after);
+    CHECK(stack.currentIndex() == index + 2);
+    stack.undo();
+    stack.undo();
+    CHECK(pattern.patterns() == before);
+  });
+}
+
+TEST_CASE(
     "Going up from a box of a hosted scenario shows the scenario, then its host",
     "[integration][ui][gui]")
 {
@@ -2082,6 +2181,59 @@ TEST_CASE(
     spin(200);
     CHECK(vsb->maximum() == 0);
     CHECK(std::abs(grid->height() - gv.visibleRect().height()) <= 2.);
+  });
+}
+
+TEST_CASE(
+    "The pattern of the scene that waits for Play is marked",
+    "[integration][scenes][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern
+        = safe_cast<Patternist::ProcessModel&>(addProcess(*doc, "Pattern sequencer"));
+    const CommandDispatcher<> disp{doc->context().commandStack};
+    auto patterns = pattern.patterns();
+    patterns.resize(2, patterns[0]);
+    disp.submit<Patternist::UpdatePatterns>(pattern, patterns);
+    auto& itv = score::test::base_interval(*doc);
+    for(auto name : {"Verse", "Chorus"})
+      disp.submit(new Scenario::Command::AddScene{itv, QString{name}});
+    Scenario::toggleFollowsScenes(*pattern.patternSelect, doc->context());
+    pres.view().view().window()->resize(1400, 800);
+    pres.view().view().window()->show();
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    const QPointer<Patternist::Editor> editor = findEditor(pres.view().getWidget());
+    REQUIRE(editor);
+    const auto shot = [&] {
+      spin();
+      REQUIRE(editor);
+      QImage img{
+          grid->boundingRect().size().toSize(), QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      grid->paint(&p, nullptr, nullptr);
+      p.end();
+      return std::pair{img, editor->grab().toImage()};
+    };
+    const auto before = shot();
+    REQUIRE(shot() == before);
+    itv.setSceneStatus({.pending = itv.scenes()->scenes[1].id});
+    const auto waiting = shot();
+    CHECK(waiting.first != before.first);
+    CHECK(waiting.second != before.second);
+    itv.setSceneStatus({});
+    CHECK(shot() == before);
+    CHECK(grid->patternRect(0).isEmpty());
+    score::test::check_pattern_bank(*editor, pattern, itv, doc->commandStack());
   });
 }
 
@@ -2980,6 +3132,144 @@ TEST_CASE("Escape leaves a sub-interval when there is nothing to cancel", "[inte
       delete text;
       CHECK(leaves());
     }
+  });
+}
+
+TEST_CASE("What is dropped on a host shown alone is where it was dropped", "[integration][ui][gui][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddChildProcess{
+            js, keyNamed(*doc, "Javascript"), {}, QPointF{}});
+    auto& children = js.asHost()->childProcesses();
+    const auto own = js.savePreset().toJson();
+    auto preset = addProcess(*doc, "Nodal").savePreset();
+    preset.name = "Mine";
+
+    pres.setDisplayedProcess(&js);
+    spin(300);
+    auto view = hostViewOf(pres);
+    REQUIRE(view);
+    auto canvas = pres.nodeCanvas();
+    REQUIRE(canvas);
+
+    QMimeData process, saved;
+    {
+      Mime<Process::ProcessData>::Serializer s{process};
+      s.serialize({keyNamed(*doc, "Javascript"), "Javascript", {}});
+      saved.setData(score::mime::processpreset(), preset.toJson());
+    }
+    int named = 0;
+    const auto drop = [&](const QMimeData* mime, QPointF pos) {
+      QGraphicsSceneDragDropEvent ev{QEvent::GraphicsSceneDrop};
+      ev.setPos(pos);
+      ev.setScenePos(view->mapToScene(pos));
+      ev.setMimeData(mime);
+      ev.setPossibleActions(Qt::CopyAction);
+      ev.setProposedAction(Qt::CopyAction);
+      ev.setDropAction(Qt::CopyAction);
+      view->scene()->sendEvent(view, &ev);
+      spin(200);
+    };
+    for(const auto* mime : {&process, &saved})
+    {
+      const auto n = children.size();
+      const QPointF pos
+          = view->contentRect().bottomRight() - QPointF{60. + 200. * named, 60.};
+      const QPointF scenePos = view->mapToScene(pos);
+      const QPointF nodePos = view->content()->mapFromScene(scenePos);
+      drop(mime, pos);
+
+      REQUIRE(children.size() == n + 1);
+      const auto sel = doc->context().selectionStack.currentSelection();
+      REQUIRE(sel.size() == 1);
+      auto added = qobject_cast<Process::ProcessModel*>(sel.at(0).data());
+      REQUIRE(added);
+      CHECK(added->parent() == &js);
+      CHECK(QLineF{added->position(), nodePos}.length() < 0.01);
+      // The view does not go elsewhere under it
+      CHECK(QLineF{view->content()->mapToScene(added->position()), scenePos}.length() < 1.);
+      if(mime == &saved)
+        CHECK(added->metadata().getName() == "Mine");
+      named++;
+    }
+
+    // One of its own kind goes there too
+    QMimeData mine;
+    mine.setData(score::mime::processpreset(), own);
+    auto& stack = doc->commandStack();
+    const auto before = stack.currentIndex();
+    REQUIRE(children.size() == 3);
+    drop(&mine, view->contentRect().bottomRight() - QPointF{60., 60.});
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(pres.displayedProcess() == &js);
+    CHECK(children.size() == 4);
+    stack.undo();
+    spin(100);
+    CHECK(children.size() == 3);
+  });
+}
+
+TEST_CASE("The lane panel of the pattern sequencer leaves room for the steps", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    spin();
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    auto widget = pres.view().getWidget();
+    auto editor = findEditor(widget);
+    REQUIRE(editor);
+    auto panel = editor->lanePanel();
+    REQUIRE(panel);
+    widget->window()->show();
+    spin(100);
+    const auto show = [&](int width) {
+      editor->setFixedWidth(width);
+      spin(100);
+      REQUIRE(editor->width() == width);
+    };
+    const auto button = [&] {
+      auto b = editor->findChild<QToolButton*>("ShowLanePanel");
+      REQUIRE(b);
+      return b;
+    };
+
+    show(1000);
+    CHECK(panel->isVisible());
+    CHECK(panel->width() == 190);
+    CHECK(button()->isHidden());
+
+    show(480);
+    CHECK(panel->isHidden());
+    REQUIRE(button()->isVisible());
+    CHECK(widget->rect().contains(QRect{button()->mapTo(widget, QPoint{}), button()->size()}));
+    button()->click();
+    spin(50);
+    CHECK(panel->isVisible());
+    button()->click();
+    spin(50);
+    CHECK(panel->isHidden());
+
+    show(1000);
+    CHECK(panel->isVisible());
+    CHECK(button()->isHidden());
+
+    // In a window that is too small for both
+    show(340);
+    REQUIRE(button()->isVisible());
+    const auto least = [&] { return editor->minimumSizeHint().width(); };
+    const int before = least();
+    button()->click();
+    CHECK(panel->isVisible());
+    CHECK(least() - panel->width() >= 200);
+    button()->click();
+    CHECK(least() == before);
   });
 }
 

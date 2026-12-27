@@ -2,6 +2,8 @@
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/node_process.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/dataflow/step_grid.hpp>
+#include <ossia/dataflow/step_pattern_switch.hpp>
 #include <ossia/detail/math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -23,7 +25,53 @@ inline uint8_t to_midi_channel(int c) noexcept
   return std::clamp(c - 1, 0, 15);
 }
 
-class pattern_node : public ossia::nonowning_graph_node
+//! What the step walker reads of a pattern.
+struct pattern_grid
+{
+  const Pattern& pattern;
+
+  int length() const noexcept { return pattern.length; }
+  int division() const noexcept { return pattern.division; }
+  int lane_count() const noexcept { return int(pattern.lanes.size()); }
+  int lane_length(int i) const noexcept { return laneLength(pattern, pattern.lanes[i]); }
+  int lane_division(int i) const noexcept
+  {
+    return laneDivision(pattern, pattern.lanes[i]);
+  }
+  //! The accent and slide lanes first, so that the notes they act on find them
+  //! on their step.
+  bool leads(int i) const noexcept { return isControlLane(pattern.lanes[i]); }
+};
+
+struct pattern_lane_state
+    : ossia::step_lane_counter
+    , ossia::step_timing
+{
+  //! Note the lane holds until its next step, or -1.
+  int16_t held{-1};
+  //! The one written in the step that struck it, before anything drawn.
+  int16_t held_written{-1};
+  //! Position of the note-on of `held`: its release goes after it, even when
+  //! the next step lands before it - a late step followed by an early one.
+  double held_on{-std::numeric_limits<double>::infinity()};
+  //! The note held is slid into the next step: it strikes before the
+  //! release, and the same note carries on.
+  bool slid{};
+  //! A control lane's last steps: whether each is on, and its value, drawn
+  //! once so that its outlet and the notes it acts on agree.
+  struct decided
+  {
+    int64_t n{-1};
+    float value{};
+  };
+  std::array<decided, 2> decisions{};
+};
+
+class pattern_node
+    : public ossia::nonowning_graph_node
+    , public ossia::step_pattern_switch
+    , public ossia::step_walker<pattern_lane_state>
+    , public ossia::step_controls
 {
 public:
   ossia::value_inlet pattern_select;
@@ -46,90 +94,19 @@ public:
   //! lanes on one note share a single voice, released by the last of them.
   std::array<uint8_t, 128> in_flight{};
 
-  int current_pattern{};
-  //! Pattern the next quantification point switches to; -1 when nothing waits.
-  int pending_pattern{-1};
-  //! A token_request rate: 0 switches at the beginning of the tick.
-  double switch_rate{1.};
+  static constexpr int max_ratchet = ossia::max_step_hits;
 
-  bool fill{};
-  float density{1.f};
-  float velocity_scale{1.f};
-  float swing{0.f};
-  //! Multiplies every step's ratchet, 1 - 8, fractions included.
-  float ratchet_scale{1.f};
-  //! Added to every step's pace, -1 - 1.
-  float pace_offset{0.f};
-  //! When above 0, the steps that ratchet repeat every so many quarters
-  //! instead of dividing the step by their ratchet.
-  double repeat_time{0.};
-  //! The time chooser's value: {seconds, 0} or {whole notes, synced}.
-  ossia::vec2f repeat_time_value{0.f, 0.f};
-  double tempo{120.};
-  //! A step's hits once multiplied, held to what a step can still tell apart.
-  static constexpr int max_ratchet = 16;
-
-  //! Musical position the step counters count from: where the pattern started
-  //! playing, or switched. NaN until the first tick with musical time.
-  double origin = std::numeric_limits<double>::quiet_NaN();
-  //! Set by a transport: the next tick moves the step counters to where the
-  //! playhead landed.
-  bool transport_requested{};
-
-  //! Step of the pattern's own grid, which the lanes without a length or a
-  //! division of their own follow.
-  int current = 0;
-  //! Points of the pattern's own grid since the origin: `current` before the
-  //! modulo, so that a new length starts from where the pattern is.
-  int64_t main_played{};
-  //! Set when the list changes under a playing pattern: lanes that are new or
-  //! changed rate, and the pattern's own counter when its length or rate
-  //! changed, join on the next tick where they would be had they always played.
-  std::array<bool, Pattern::maxLanes> resync_lane{};
-  bool resync_main{};
-  int last = -1;
   uint8_t channel{1};
   // Channel the notes currently in flight were started on: a channel change
   // must not leave them stranded on the previous one.
   uint8_t in_flight_channel{1};
   bool release_pending{};
   bool mustStop{};
+  //! The inlets are read by the first tick of a buffer.
+  bool m_reads{true};
 
   static constexpr int max_lanes = Pattern::maxLanes;
-  struct lane_state
-  {
-    //! Steps the lane has started since the pattern started playing.
-    int64_t played{};
-    //! A step scheduled ahead because it plays early, or -1.
-    int64_t early{-1};
-    //! Note the lane holds until its next step, or -1.
-    int16_t held{-1};
-    //! Position of the note-on of `held`: its release goes after it, even when
-    //! the next step lands before it - a late step followed by an early one.
-    double held_on{-std::numeric_limits<double>::infinity()};
-    //! Index of the step playing now, counted like `played`, or -1.
-    int64_t last{-1};
-    //! Timing random of the note at step `shift_for`, drawn a step ahead: a
-    //! note it moves early is scheduled from the step before.
-    int64_t shift_for{-1};
-    double shift{};
-    //! Where on its grid the step `last` is, in quarters.
-    double last_at{};
-    //! The note held is slid into the next step: it strikes before the
-    //! release, and the same note carries on.
-    bool slid{};
-    //! A control lane's last steps: whether each is on, and its value, drawn
-    //! once so that its outlet and the notes it acts on agree.
-    struct decided
-    {
-      int64_t n{-1};
-      float value{};
-    };
-    std::array<decided, 2> decisions{};
-  };
-  std::array<lane_state, max_lanes> lanes{};
-  //! Where follow_lanes reads the states from while it moves them.
-  std::array<lane_state, max_lanes> lane_scratch{};
+  using lane_state = pattern_lane_state;
 
   //! At the same position, in this order: an accent is set before the notes
   //! it acts on, a slide changes once the note it glides into is struck.
@@ -165,18 +142,6 @@ public:
   std::array<event, 2 * max_lanes> immediate{};
   int immediate_size{};
 
-  //! The grid points of a tick, across the divisions the lanes walk.
-  struct grid_point
-  {
-    double position{};
-    int64_t offset{};
-    int division{};
-    //! A point of the pattern's own grid, which moves `current`.
-    bool main{};
-  };
-  static constexpr int max_points = 2048;
-  std::array<grid_point, max_points> points{};
-
   std::minstd_rand rng{0x5eed};
 
   //! The accent and slide lanes of the pattern playing.
@@ -197,6 +162,7 @@ public:
 
   pattern_node()
   {
+    reserve_requests(split_requests);
     for(auto& l : shown.lanes)
       l.store(-1, std::memory_order_relaxed);
     m_inlets.push_back(&pattern_select);
@@ -220,10 +186,7 @@ public:
   //! Ask for a pattern: it takes effect at the next quantification point.
   void request_pattern(int idx) noexcept
   {
-    if(patterns.empty())
-      return;
-    idx = std::clamp(idx, 0, int(patterns.size()) - 1);
-    pending_pattern = (idx == current_pattern) ? -1 : idx;
+    ossia::step_pattern_switch::request_pattern(idx, int(patterns.size()));
   }
 
   void release_all(int64_t timestamp) noexcept
@@ -249,114 +212,20 @@ public:
     }
   }
 
-  void reset_lanes() noexcept
-  {
-    for(auto& l : lanes)
-      l = lane_state{};
-    main_played = 0;
-    resync_lane.fill(false);
-    resync_main = false;
-  }
-
   //! Takes a new list, swapped in so that the old one is freed elsewhere.
   void replace_patterns(std::vector<Pattern>& list) noexcept
   {
     if(ossia::valid_index(current_pattern, patterns)
        && ossia::valid_index(current_pattern, list))
     {
-      const Pattern& before = patterns[current_pattern];
-      const Pattern& after = list[current_pattern];
-      const int count_before = std::min(int(before.lanes.size()), max_lanes);
-      const int count_after = std::min(int(after.lanes.size()), max_lanes);
-      if(!follow_lanes(before, after, count_before, count_after))
-        for(int i = 0; i < count_after; i++)
-          if(laneDivision(before, before.lanes[i]) != laneDivision(after, after.lanes[i]))
-            resync_lane[i] = true;
-      if(before.length != after.length || before.division != after.division)
-        resync_main = true;
+      // Lanes are told apart by their note: a tie carries on with its own, and
+      // a step already scheduled is not played again. What a lane that is gone
+      // holds is left past the last one, where release_removed_lanes ends it.
+      follow(
+          pattern_grid{patterns[current_pattern]}, pattern_grid{list[current_pattern]},
+          [](const pattern_grid& g, int i) { return g.pattern.lanes[i].note; });
     }
     std::swap(patterns, list);
-  }
-
-  //! What a lane holds and where it is in its loop is kept by its place in the
-  //! list: when lanes are moved, added or removed, each state goes to the
-  //! place its lane now has, so that a tie carries on with its own note and a
-  //! step already scheduled is not played again. Lanes are told apart by
-  //! their note. A lane that is new starts fresh; the state of one that is
-  //! gone is left past the last lane, where release_removed_lanes ends the
-  //! note it holds. False when the lanes are the ones there were, in the
-  //! same order.
-  bool follow_lanes(
-      const Pattern& before, const Pattern& after, int count_before,
-      int count_after) noexcept
-  {
-    bool same = count_before == count_after;
-    for(int i = 0; same && i < count_after; i++)
-      same = before.lanes[i].note == after.lanes[i].note;
-    if(same)
-      return false;
-
-    std::array<int16_t, max_lanes> source;
-    source.fill(-1);
-    std::array<bool, max_lanes> taken{};
-    const int common = std::min(count_before, count_after);
-    for(int i = 0; i < common; i++)
-    {
-      if(before.lanes[i].note == after.lanes[i].note)
-      {
-        source[i] = int16_t(i);
-        taken[i] = true;
-      }
-    }
-    for(int i = 0; i < count_after; i++)
-    {
-      if(source[i] >= 0)
-        continue;
-      for(int j = 0; j < count_before; j++)
-      {
-        if(!taken[j] && before.lanes[j].note == after.lanes[i].note)
-        {
-          source[i] = int16_t(j);
-          taken[j] = true;
-          break;
-        }
-      }
-    }
-    // A lane whose note was changed stays where it is.
-    for(int i = 0; i < common; i++)
-    {
-      if(source[i] < 0 && !taken[i])
-      {
-        source[i] = int16_t(i);
-        taken[i] = true;
-      }
-    }
-
-    lane_scratch = lanes;
-    int next = count_after;
-    for(int i = 0; i < count_after; i++)
-    {
-      if(source[i] >= 0)
-      {
-        lanes[i] = lane_scratch[source[i]];
-        if(laneDivision(before, before.lanes[source[i]]) != laneDivision(after, after.lanes[i]))
-          resync_lane[i] = true;
-      }
-      else
-      {
-        lanes[i] = lane_state{};
-        // When there is no musical time to resync on, every lane counts the
-        // same steps.
-        lanes[i].played = main_played;
-        resync_lane[i] = true;
-      }
-    }
-    for(int j = 0; j < count_before && next < max_lanes; j++)
-      if(!taken[j])
-        lanes[next++] = lane_scratch[j];
-    for(; next < max_lanes; next++)
-      lanes[next] = lane_state{};
-    return true;
   }
 
   void set_channel(uint8_t c) noexcept
@@ -371,47 +240,16 @@ public:
   //! The controls, from the inlets or from the GUI: each one keeps its value
   //! when given something that is not a finite number, and is held to its
   //! range otherwise.
-  static bool finite(float v) noexcept { return std::isfinite(v); }
+  static bool finite(float v) noexcept { return ossia::safe_isfinite(v); }
   void set_switch_rate(float v) noexcept
   {
     if(finite(v))
       switch_rate = std::clamp(v, 0.f, 64.f);
   }
-  void set_density(float v) noexcept
-  {
-    if(finite(v))
-      density = std::clamp(v, 0.f, 1.f);
-  }
-  void set_velocity_scale(float v) noexcept
-  {
-    if(finite(v))
-      velocity_scale = std::clamp(v, 0.f, 1.f);
-  }
-  void set_swing(float v) noexcept
-  {
-    if(finite(v))
-      swing = std::clamp(v, 0.f, 1.f);
-  }
-  void set_ratchet_scale(float v) noexcept
-  {
-    if(finite(v))
-      ratchet_scale = std::clamp(v, 1.f, 8.f);
-  }
-  void set_pace_offset(float v) noexcept
-  {
-    if(finite(v))
-      pace_offset = std::clamp(v, -1.f, 1.f);
-  }
-  void set_repeat_time(ossia::vec2f v) noexcept
-  {
-    if(finite(v[0]) && finite(v[1]))
-      repeat_time_value = {std::clamp(v[0], 0.f, 60.f), v[1]};
-  }
 
   void read_controls() noexcept
   {
-    if(auto& d = pattern_select->get_data(); !d.empty())
-      request_pattern(ossia::convert<int>(d.back().value));
+    read_patterns(*pattern_select, int(patterns.size()));
     if(auto& d = switch_quantification->get_data(); !d.empty())
       set_switch_rate(ossia::convert<float>(d.back().value));
     if(auto& d = fill_in->get_data(); !d.empty())
@@ -433,31 +271,20 @@ public:
   //! The playhead moved somewhere else: the next tick follows it.
   void transport() noexcept { transport_requested = true; }
 
+  void begin_execution() noexcept override { m_reads = true; }
   void run(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept override
   {
     using namespace ossia;
 
     // Before every early return below: the inlets are cleared once the node has
     // run, so a request read later than this is a request lost.
-    read_controls();
-    if(tk.tempo > 0. && std::isfinite(tk.tempo))
-      tempo = tk.tempo;
-    update_repeat_time();
+    if(std::exchange(m_reads, false))
+      read_controls();
+    update_tempo(tk.tempo);
 
     const double samplesratio = st.modelToSamples();
-    // The magnitude of the speed: dividing by a negative speed while rewinding
-    // turns the tick offset into a negative timestamp, which every consumer
-    // that windows on [tick_start; tick_start + frames[ drops - and a dropped
-    // note-off is a note stuck forever.
-    const double speed = tk.speed != 0. ? std::abs(tk.speed) : 1.;
-    // The span the producer handed us wins over reconstructing it from the
-    // offset, which the flick rounding can miss by a sample. Reconstruction
-    // stays for the tokens that carry no span - and for a null speed, where
-    // the model -> sample map is undefined and token_request asserts.
-    const int64_t tick_start
-        = tk.start_sample >= 0
-              ? int64_t(tk.start_sample)
-              : int64_t(std::floor(tk.offset.impl * samplesratio / speed));
+    const ossia::step_tick tick{tk, samplesratio};
+    const int64_t tick_start = tick.start;
 
     // Before the empty-tick check: the token requested by stop() is empty.
     if(mustStop)
@@ -465,21 +292,42 @@ public:
       release_all(tick_start);
       mustStop = false;
       transport_requested = false;
+      settle(tick_start, int(patterns.size()));
       return;
     }
 
     if(tk.model_read_duration() == 0_tv)
-      return;
-
-    if(tk.end_discontinuous)
     {
-      // Stamping at 0 puts the message before the beginning of the tick as soon
-      // as the interval does not start on a buffer boundary; every consumer
-      // that windows on [tick_start; tick_start + frames[ then drops it, and
-      // since in_flight is cleared here the note is never released again.
-      release_all(tick_start);
+      settle(tick_start, int(patterns.size()));
       return;
     }
+
+    play(tk, tick);
+
+    // The run is cut at the end of the tick. A message outside of
+    // [tick_start; tick_start + frames[ is dropped by the consumers that window
+    // on it, and since in_flight is cleared here the note would never be
+    // released again.
+    if(tk.end_discontinuous)
+    {
+      const int64_t frames = std::abs(tk.physical_write_duration(samplesratio));
+      release_all(tick_start + std::max<int64_t>(frames - 1, 0));
+    }
+  }
+
+  void play(const ossia::token_request& tk, const ossia::step_tick& tick) noexcept
+  {
+    const double samplesratio = tick.ratio;
+    const int64_t tick_start = tick.start;
+
+    if(tk.restarts)
+    {
+      // The steps count from the bar in which this run starts.
+      release_all(tick_start);
+      restart(std::numeric_limits<double>::quiet_NaN());
+    }
+    if(tk.discontinuity)
+      transport_requested = true;
 
     if(release_pending)
     {
@@ -492,71 +340,50 @@ public:
     if(patterns.empty())
       return;
     current_pattern = std::clamp(current_pattern, 0, int(patterns.size()) - 1);
-    if(pending_pattern >= int(patterns.size()))
-      pending_pattern = -1;
+    begin_tick(tk, tick_start, samplesratio, int(patterns.size()));
     release_removed_lanes(tick_start);
-
-    const bool rewinding = tk.backward();
-    // Without musical time (no tempo anywhere) or going backwards, every lane
-    // takes one step per point of the pattern's grid and plays it at once:
-    // there is no musical position to schedule gates, ratchets or offsets at.
-    const bool timed = !rewinding
-                       && tk.musical_end_position > tk.musical_start_position;
 
     // Wherever the pattern joins - dropped or added while the document plays,
     // or played from the middle of its box - it plays what it would had it
     // been playing from the start of its process. Before the transport below,
     // which a process added to a running interval receives ahead of its first
     // tick.
-    const bool joining
-        = !std::isfinite(origin) && std::isfinite(tk.musical_start_position);
+    const bool joining = join(tk);
     if(joining)
-      origin = start_bar_line(tk);
+      start_on_request(int(patterns.size()));
+
+    if(turn(pattern_grid{pattern()}, tk))
+      for(auto& l : lanes)
+        l.early = -1;
 
     if(transport_requested)
     {
       transport_requested = false;
       release_all(tick_start);
-      reposition(tk);
+      reposition(pattern_grid{pattern()}, tk);
     }
-    else if(joining && timed)
+    else if(joining && tick.timed)
     {
-      reposition(tk);
+      reposition(pattern_grid{pattern()}, tk);
     }
-    if(timed)
-      resync(tk);
+    if(tick.timed)
+      resync(pattern_grid{pattern()}, tk, [this](int i) { lanes[i].early = -1; });
 
     constexpr auto never = std::numeric_limits<int64_t>::max();
-    int64_t switch_at = -1;
-    double switch_position{};
-    if(pending_pattern >= 0)
+    // Two patterns can have different divisions, so the steps around a switch
+    // are walked on their own grids rather than on a single one.
+    int64_t from = 0;
+    while(const auto at = next_switch(tk, samplesratio, int(patterns.size())))
     {
-      const auto points = tk.get_quantification_dates(switch_rate);
-      // Points come in tick order in both directions, so the first one is the
-      // earliest the switch can happen in this tick.
-      if(!points.empty())
-      {
-        switch_at = tk.physical_position(points.front().position, samplesratio);
-        switch_position = points.front().position;
-      }
+      play_steps(tk, tick, from, at->offset);
+      if(tick.timed)
+        emit_until(tk, tick_start, samplesratio, at->position);
+      apply_switch(tick_start + at->offset, at->position);
+      from = at->offset;
     }
+    play_steps(tk, tick, from, never);
 
-    // The two patterns can have different divisions, so the steps around the
-    // switch are walked on their own grids rather than on a single one.
-    play_steps(
-        tk, tick_start, samplesratio, rewinding, timed, 0,
-        switch_at < 0 ? never : switch_at);
-
-    if(switch_at >= 0)
-    {
-      if(timed)
-        emit_until(tk, tick_start, samplesratio, switch_position);
-      apply_switch(tick_start + switch_at);
-      origin = switch_position;
-      play_steps(tk, tick_start, samplesratio, rewinding, timed, switch_at, never);
-    }
-
-    if(timed)
+    if(tick.timed)
       emit_until(tk, tick_start, samplesratio, tk.musical_end_position);
     publish();
   }
@@ -573,234 +400,45 @@ public:
   }
 
   //! Plays the steps of the current pattern whose offset in the tick falls in
-  //! [from_offset; to_offset[.
+  //! [from; to[.
   void play_steps(
-      const ossia::token_request& tk, int64_t tick_start, double samplesratio,
-      bool rewinding, bool timed, int64_t from_offset, int64_t to_offset) noexcept
+      const ossia::token_request& tk, const ossia::step_tick& tick, int64_t from,
+      int64_t to) noexcept
   {
     const Pattern& pat = pattern();
-    // The model keeps divisions within range; anything past it would walk a
-    // thousand points a tick.
-    if(pat.length <= 0 || pat.division <= 0 || pat.division > Pattern::maxDivision)
-      return;
-    if(current < 0 || current >= pat.length)
-      current = 0;
     const int lane_count = std::min(int(pat.lanes.size()), max_lanes);
     control_lane_count = 0;
     for(int i = 0; i < lane_count; i++)
       if(isControlLane(pat.lanes[i]))
         control_lanes[control_lane_count++] = int16_t(i);
 
-    // Every point of the tick, not just the first: a tick covers more than one
-    // step as soon as the division is small, the buffer large or the tempo
-    // high. Rewinding, the points come in decreasing musical order, and the
-    // pattern walks back the same way. Lanes with a division of their own walk
-    // their own grid, but in time order with the others: what is due goes out
-    // before each point, so nothing pushed later can fall before it.
-    int count = 0;
-    const auto collect = [&](int division, bool main) {
-      tk.for_each_quantification_date(division, [&](const auto& q) {
-        // Through the tick's one musical-position -> sample map, not through
-        // the point's date: the date is truncated to a whole flick, so
-        // flooring it into a sample rounds twice and puts the step a sample
-        // before the metronome click on the same bar line.
-        const int64_t offset = tk.physical_position(q.position, samplesratio);
-        if(offset >= from_offset && offset < to_offset && count < max_points)
-          points[count++] = {q.position, offset, division, main};
-      });
-    };
-    collect(pat.division, true);
-    if(timed)
+    struct visitor
     {
-      std::array<bool, Pattern::maxDivision + 1> walked{};
-      walked[std::min(pat.division, Pattern::maxDivision)] = true;
-      for(int i = 0; i < lane_count; i++)
-      {
-        const int div = laneDivision(pat, pat.lanes[i]);
-        if(div > 0 && div <= Pattern::maxDivision && !walked[div])
-        {
-          walked[div] = true;
-          collect(div, false);
-        }
-      }
-      std::sort(
-          points.begin(), points.begin() + count,
-          [](const grid_point& a, const grid_point& b) {
-        if(a.position != b.position)
-          return a.position < b.position;
-        return a.main > b.main;
-      });
-    }
+      pattern_node& self;
+      const Pattern& pat;
+      const ossia::token_request& tk;
+      const ossia::step_tick& tick;
+      bool solo;
 
-    const bool solo = anySolo(pat);
-    for(int k = 0; k < count; k++)
-    {
-      const grid_point& q = points[k];
       // The points come in time order, so what goes out here can never be
       // later than what the points still to come push.
-      if(timed && queue_size >= max_events / 2)
-        emit_until(tk, tick_start, samplesratio, q.position);
-
-      // The accent and slide lanes first, so that the notes they act on
-      // find them on this step.
-      if(!q.main)
+      void before(double position) const noexcept
       {
-        for(int first = 1; first >= 0; first--)
-          for(int i = 0; i < lane_count; i++)
-            if(isControlLane(pat.lanes[i]) == bool(first)
-               && laneDivision(pat, pat.lanes[i]) == q.division)
-              play_lane(
-                  pat, i, q.position, 4. / q.division, false, true, solo,
-                  tick_start + q.offset);
-        continue;
+        if(tick.timed && self.queue_size >= max_events / 2)
+          self.emit_until(tk, tick.start, tick.ratio, position);
       }
-
-      // Forward, the step about to play is the current one and the next tick
-      // plays the one after. Rewinding mirrors that: step back first, so going
-      // out and back over the same ground crosses the same steps.
-      if(rewinding)
+      void main_point() const noexcept { self.in_flight_channel = self.channel; }
+      void step(
+          int i, int64_t n, double position, double unit, int64_t offset) const noexcept
       {
-        current = (current + pat.length - 1) % pat.length;
-        main_played = std::max<int64_t>(0, main_played - 1);
+        self.play_lane(pat, i, n, position, unit, tick.timed, solo, tick.start + offset);
       }
-      last = current;
-      in_flight_channel = channel;
-
-      for(int first = 1; first >= 0; first--)
-        for(int i = 0; i < lane_count; i++)
-        {
-          if(isControlLane(pat.lanes[i]) != bool(first))
-            continue;
-          if(timed && laneDivision(pat, pat.lanes[i]) != pat.division)
-            continue;
-          play_lane(
-              pat, i, q.position, 4. / pat.division, rewinding, timed, solo,
-              tick_start + q.offset);
-        }
-      flush_immediate(tick_start + q.offset);
-
-      if(!rewinding)
+      void after_point(int64_t offset) const noexcept
       {
-        current = (current + 1) % pat.length;
-        main_played++;
+        self.flush_immediate(tick.start + offset);
       }
-    }
-  }
-
-  //! Points of a grid of `division` per whole note in [from; to[, the grid
-  //! starting again at every bar line: bars of `bar` quarters, one of them at
-  //! `bar_line`. The same points get_quantification_dates() walks.
-  static int64_t points_between(
-      double from, double to, double bar_line, double bar, int division) noexcept
-  {
-    if(!(bar > 0.) || division <= 0 || !(to > from))
-      return 0;
-    const double unit = 4. / division;
-    const auto per_bar = int64_t(std::ceil(bar / unit - 1e-9));
-    const auto before = [&](double x) {
-      const double rel = x - bar_line;
-      const double bars = std::floor(rel / bar + 1e-12);
-      const double within = std::max(0., rel - bars * bar);
-      return int64_t(bars) * per_bar
-             + std::min(per_bar, int64_t(std::ceil(within / unit - 1e-9)));
     };
-    return before(to) - before(from);
-  }
-
-  //! The bar line at or before the musical position the process starts at,
-  //! date 0 of its tokens, which the steps count from. That position is not
-  //! in the token: it is worked back from this tick's quarters per date unit,
-  //! so it holds as long as the tempo and the signature have not changed
-  //! since the process started.
-  static double start_bar_line(const ossia::token_request& tk) noexcept
-  {
-    const double at = tk.musical_start_position;
-    const double last_bar
-        = std::isfinite(tk.musical_start_last_bar) && tk.musical_start_last_bar <= at
-              ? tk.musical_start_last_bar
-              : at;
-    const double span = double(tk.date.impl - tk.prev_date.impl);
-    const double quarters = tk.musical_end_position - tk.musical_start_position;
-    if(span == 0. || !std::isfinite(quarters))
-      return last_bar;
-    const double per_unit = quarters / span;
-    if(!(per_unit > 0.) || !std::isfinite(per_unit))
-      return last_bar;
-    const double start = at - double(tk.prev_date.impl) * per_unit;
-    const auto& sig = tk.signature;
-    const double bar = (sig.upper > 0 && sig.lower > 0)
-                           ? 4. * sig.upper / sig.lower
-                           : 4.;
-    if(!std::isfinite(start) || start >= last_bar)
-      return last_bar;
-    return last_bar + std::floor((start - last_bar) / bar + 1e-9) * bar;
-  }
-
-  //! After a transport: the counters as if the pattern had played from its
-  //! origin up to where the tick starts.
-  void reposition(const ossia::token_request& tk) noexcept
-  {
-    reset_lanes();
-    current = 0;
-    const double at = tk.musical_start_position;
-    if(!std::isfinite(origin) || !std::isfinite(at) || patterns.empty())
-    {
-      origin = std::numeric_limits<double>::quiet_NaN();
-      return;
-    }
-    const auto& sig = tk.signature;
-    const double bar = (sig.upper > 0 && sig.lower > 0)
-                           ? 4. * sig.upper / sig.lower
-                           : 4.;
-    const Pattern& pat = pattern();
-    if(pat.length <= 0 || pat.division <= 0)
-      return;
-    const double bar_line = tk.musical_start_last_bar;
-    const int64_t steps = points_between(origin, at, bar_line, bar, pat.division);
-    main_played = steps;
-    current = int(steps % pat.length);
-    const int lane_count = std::min(int(pat.lanes.size()), max_lanes);
-    for(int i = 0; i < lane_count; i++)
-      lanes[i].played
-          = points_between(origin, at, bar_line, bar, laneDivision(pat, pat.lanes[i]));
-  }
-
-  //! Puts the lanes flagged by replace_patterns where they would be had they
-  //! always played: a lane on the pattern's grid on its count, another on the
-  //! points of its own grid since the origin. What they hold carries on.
-  void resync(const ossia::token_request& tk) noexcept
-  {
-    if(patterns.empty())
-      return;
-    const Pattern& pat = pattern();
-    if(pat.length <= 0 || pat.division <= 0)
-      return;
-    if(resync_main)
-    {
-      resync_main = false;
-      current = int(main_played % pat.length);
-    }
-    const auto& sig = tk.signature;
-    const double bar = (sig.upper > 0 && sig.lower > 0)
-                           ? 4. * sig.upper / sig.lower
-                           : 4.;
-    const int lane_count = std::min(int(pat.lanes.size()), max_lanes);
-    for(int i = 0; i < lane_count; i++)
-    {
-      if(!resync_lane[i])
-        continue;
-      resync_lane[i] = false;
-      const int div = laneDivision(pat, pat.lanes[i]);
-      auto& ls = lanes[i];
-      ls.played = div == pat.division || !std::isfinite(origin)
-                      ? main_played
-                      : points_between(
-                          origin, tk.musical_start_position, tk.musical_start_last_bar,
-                          bar, div);
-      ls.early = -1;
-    }
-    for(int i = lane_count; i < max_lanes; i++)
-      resync_lane[i] = false;
+    walk(pattern_grid{pat}, tk, tick, from, to, visitor{*this, pat, tk, tick, anySolo(pat)});
   }
 
   //! A lane that is gone cannot release what it held: release it here.
@@ -817,25 +455,16 @@ public:
   }
 
   //! Lane `i` reaches a point of its grid at musical position `position`, in
-  //! quarters; `unit` is the length of its step in quarters.
+  //! quarters, and starts its n-th step; `unit` is the length of its step in
+  //! quarters.
   void play_lane(
-      const Pattern& pat, int i, double position, double unit, bool rewinding,
-      bool timed, bool solo, int64_t date) noexcept
+      const Pattern& pat, int i, int64_t n, double position, double unit, bool timed,
+      bool solo, int64_t date) noexcept
   {
     const Lane& l = pat.lanes[i];
     auto& ls = lanes[i];
     const int len = laneLength(pat, l);
-    if(len <= 0)
-      return;
-
-    if(rewinding)
-      ls.played = std::max<int64_t>(0, ls.played - 1);
-    const int64_t n = ls.played;
     const int step = int(n % len);
-    ls.last = n;
-    ls.last_at = position;
-    if(!rewinding)
-      ls.played++;
 
     if(!timed)
     {
@@ -843,30 +472,13 @@ public:
       return;
     }
 
-    // Scheduled from the step before, because it plays early.
-    if(ls.early != n)
-    {
-      const double shift = ls.shift_for == n ? ls.shift : note_shift(l, step);
-      play_step(
-          pat, i, step, n / len, position,
-          position + (std::max(0., timing(l, step, shift)) + swing_delay(step)) * unit,
-          unit, true, solo, date);
-    }
-    ls.early = -1;
-
-    // The next step, if it plays early, has to be scheduled now: by the time
-    // its own grid point comes, its notes are already due.
-    const int64_t next = n + 1;
-    const int next_step = int(next % len);
-    ls.shift = note_shift(l, next_step);
-    ls.shift_for = next;
-    if(const double t = timing(l, next_step, ls.shift); t < 0.)
-    {
-      play_step(
-          pat, i, next_step, next / len, position + unit,
-          position + (1. + t + swing_delay(next_step)) * unit, unit, true, solo, date);
-      ls.early = next;
-    }
+    play_in_time(
+        ls, n, len, position, unit,
+        [&](int s) { return stepParams(l, s).offset; },
+        [&](int s) { return note_shift(l, s); },
+        [&](int64_t k, double grid, double at) {
+      play_step(pat, i, int(k % len), k / len, grid, at, unit, true, solo, date);
+    });
   }
 
   //! The timing random a whole note moves by, in steps: none when each hit
@@ -879,86 +491,16 @@ public:
     return std::uniform_real_distribution<double>{-r, r}(rng);
   }
 
-  //! Where a step's note starts, in steps from its grid point.
-  static double timing(const Lane& l, int step, double shift) noexcept
-  {
-    return std::clamp(stepParams(l, step).offset + shift, -0.5, 0.5);
-  }
-
-  void update_repeat_time() noexcept
-  {
-    const auto [x, mode] = repeat_time_value;
-    if(!(x > 0.f))
-      repeat_time = 0.;
-    else if(mode != 0.f)
-      repeat_time = 4. * x;
-    else
-      repeat_time = x * tempo / 60.;
-  }
-
-  //! Where a step's hits start and end, in fractions of the step. Its
-  //! ratchet, times the Ratchet input, divides the step; with a repeat time,
-  //! the steps that ratchet repeat at that interval instead, divided by the
-  //! Ratchet input. The last gap may be cut short by the next step. The pace
-  //! then bends the spacing: positive starts wide and tightens, negative the
-  //! other way round. `gate_of(k)` is the gate of hit k.
-  struct hit
-  {
-    double on, off;
-  };
+  using hit = ossia::step_hit;
   template <typename Gate>
   int hits(
       const StepParams& p, double unit, bool scheduled, std::array<hit, max_ratchet>& out,
       Gate&& gate_of) const noexcept
   {
-    const auto gate = [&](int k) { return std::clamp(gate_of(k), 0.05f, 1.f); };
-    if(!scheduled || unit <= 0.)
-    {
-      out[0] = {0., scheduled ? gate(0) : 1.};
-      return 1;
-    }
-
-    double gap = 1. / (std::max<int>(1, p.ratchet) * ratchet_scale);
-    if(repeat_time > 0. && p.ratchet > 1)
-      gap = repeat_time / ratchet_scale / unit;
-    const int n = std::clamp(int(std::ceil(1. / gap - 1e-6)), 1, max_ratchet);
-
-    const double pace = std::clamp(p.pace + pace_offset, -1.f, 1.f);
-    const double exponent = std::exp2(-2. * pace);
-    const auto bend = [&](double x) { return std::pow(std::min(x, 1.), exponent); };
-    for(int k = 0; k < n; k++)
-    {
-      const double on = bend(k * gap);
-      const double next = k + 1 < n ? bend((k + 1) * gap) : 1.;
-      out[k] = {on, on + gate(k) * (next - on)};
-    }
-    return n;
-  }
-
-  //! Every other step is delayed, by up to half a step.
-  double swing_delay(int step) const noexcept
-  {
-    return (step % 2 == 1) ? swing * 0.5 : 0.;
-  }
-
-  bool condition_holds(const StepParams& p, int64_t pass) const noexcept
-  {
-    switch(p.condition)
-    {
-      case Condition::Always:
-        return true;
-      case Condition::Fill:
-        return fill;
-      case Condition::NotFill:
-        return !fill;
-      case Condition::First:
-        return pass == 0;
-      case Condition::NotFirst:
-        return pass != 0;
-      case Condition::Cycle:
-        return p.cycleB > 0 && (pass % p.cycleB) == (p.cycleA - 1);
-    }
-    return true;
+    if(scheduled && unit > 0.)
+      return step_controls::hits(p.ratchet, p.pace, unit, out, gate_of);
+    out[0] = {0., scheduled ? std::clamp(gate_of(0), 0.05f, 1.f) : 1.};
+    return 1;
   }
 
   //! Step `n` of control lane `i`: 0 when it does not play, otherwise its
@@ -978,7 +520,7 @@ public:
     const StepParams& p = stepParams(l, step);
     float v = 0.f;
     // The solo of a note lane leaves the accents and slides on it.
-    if(audibleNote(pat, l, step, false) != Note::Rest && condition_holds(p, n / len))
+    if(audibleNote(pat, l, step, false) != Note::Rest && condition_holds(p.condition, p.cycleA, p.cycleB, n / len))
     {
       const float chance = p.chance * density;
       if(chance >= 1.f || std::uniform_real_distribution<float>{0.f, 1.f}(rng) < chance)
@@ -1005,29 +547,29 @@ public:
 
   //! What the control lanes do to a note on the grid at `grid`: the steps of
   //! theirs it falls in.
-  struct step_controls
+  struct accent_and_slide
   {
     float accent{};
     bool slide{};
   };
-  step_controls controls_at(const Pattern& pat, double grid, bool scheduled) noexcept
+  accent_and_slide controls_at(const Pattern& pat, double grid, bool scheduled) noexcept
   {
-    step_controls c;
+    accent_and_slide c;
     for(int k = 0; k < control_lane_count; k++)
     {
       const int i = control_lanes[k];
       const Lane& l = pat.lanes[i];
-      const auto& ls = lanes[i];
+      const auto& at = lanes[i];
       // Played before the note lanes on every point: without a position, the
       // step it played last is the one.
-      int64_t n = ls.last;
-      if(scheduled && ls.last >= 0)
+      int64_t n = at.last;
+      if(scheduled && at.last >= 0)
       {
         const double unit = 4. / laneDivision(pat, l);
-        n += int64_t(std::floor((grid - ls.last_at) / unit + 1e-6));
+        n += int64_t(std::floor((grid - at.last_at) / unit + 1e-6));
       }
-      else if(ls.last < 0)
-        n = ls.played;
+      else if(at.last < 0)
+        n = at.played;
       const float v = control_value(pat, i, n);
       if(l.note == accentLane)
         c.accent = std::max(c.accent, v);
@@ -1070,15 +612,15 @@ public:
     Note kind = audibleNote(pat, l, step, solo);
     if(kind != Note::Rest)
     {
-      if(!condition_holds(p, pass))
+      if(!condition_holds(p.condition, p.cycleA, p.cycleB, pass))
         kind = Note::Rest;
       else if(const float chance = p.chance * density; chance < 1.f)
         if(std::uniform_real_distribution<float>{0.f, 1.f}(rng) >= chance)
           kind = Note::Rest;
     }
-    const step_controls controls = control_lane_count > 0 && kind != Note::Rest
+    const accent_and_slide controls = control_lane_count > 0 && kind != Note::Rest
                                        ? controls_at(pat, grid, scheduled)
-                                       : step_controls{};
+                                       : accent_and_slide{};
 
     // Pitch and velocity spreads: drawn once for the whole note, or by each
     // hit for itself when the lane says so.
@@ -1177,14 +719,17 @@ public:
         // next step unless the gate ends it first.
         std::array<hit, max_ratchet> h;
         const int n = hits(p, unit, scheduled, h, gate_of);
-        // With a pitch drawn by each hit, the tie holds whatever was struck.
+        // With a pitch drawn by each hit, the tie holds whatever was struck,
+        // unless another one is written.
         if(slid)
           glide_to(at, note, strike(0).second);
-        else if(ls.held < 0 || (ls.held != note && !pitch_per_hit))
+        else if(ls.held < 0 || (pitch_per_hit ? ls.held_written : ls.held) != note)
         {
+          const bool other = ls.held >= 0;
           release_held();
-          push(at, event_kind::note_on, note, strike(0).second);
-          ls.held = note;
+          const auto [hit_note, hit_velocity] = strike(0);
+          ls.held = pitch_per_hit && other ? hit_note : note;
+          push(at, event_kind::note_on, ls.held, hit_velocity);
           ls.held_on = at;
         }
         int sounding = ls.held;
@@ -1242,6 +787,7 @@ public:
       }
     }
     ls.slid = controls.slide && ls.held >= 0;
+    ls.held_written = int16_t(to_note(0));
   }
 
   //! The queue keeps room for releases: when it is that full, a note that
@@ -1257,7 +803,7 @@ public:
       return;
     }
     // A position that is not a number would never come due.
-    if(!std::isfinite(e.position))
+    if(!ossia::safe_isfinite(e.position))
       return;
     if(e.kind == event_kind::note_on && queue_size >= max_events - release_reserve)
       return;
@@ -1347,7 +893,7 @@ public:
     }
   }
 
-  void apply_switch(int64_t date) noexcept
+  void apply_switch(int64_t date, double position) noexcept
   {
     // Everything in flight belongs to the pattern going away: the new one only
     // ever releases the notes its own lanes carry, so the rest would hang.
@@ -1356,8 +902,7 @@ public:
 
     current_pattern = pending_pattern;
     pending_pattern = -1;
-    current = 0;
-    reset_lanes();
+    restart(position);
   }
 
   // Writing to the outlet from here would be pointless: this runs outside of a
@@ -1373,16 +918,25 @@ class pattern_node_process final : public ossia::node_process
 public:
   using ossia::node_process::node_process;
 
+  void start() override
+  {
+    node_process::start();
+    node->request_restart();
+  }
+
   void stop() override
   {
     auto& n = *static_cast<pattern_node*>(node.get());
-    n.request(ossia::token_request{});
-    n.mustStop = true;
+    node_process::stop();
+    n.request_stop_token();
   }
 
   void transport_impl(ossia::time_value date) override
   {
-    static_cast<pattern_node*>(node.get())->transport();
+    // What was requested before the jump plays first, and the next token
+    // carries it.
+    if(node->requested_tokens.empty())
+      static_cast<pattern_node*>(node.get())->transport();
   }
 };
 }

@@ -9,6 +9,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/ProcessContext.hpp>
+#include <Process/StepGrid/StepGrid.hpp>
 
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
@@ -127,6 +128,11 @@ bool setupAutomationOf(
   if(!ossia::safe_isfinite(min) || !ossia::safe_isfinite(max)
      || !ossia::safe_isfinite(val))
     return false;
+
+  // The selector can grow the list. A new curve spans only the current patterns;
+  // the width check below keeps a single pattern editable.
+  if(const auto patterns = ctrl.patterns(); !patterns.empty())
+    max = static_cast<float>(patterns.size() - 1);
 
   // An empty or reversed range is given a width, relative to its magnitude:
   // min + 1 is min for large floats. Up, or down where up overflows.
