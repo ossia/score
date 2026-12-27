@@ -67,6 +67,9 @@ struct SCORE_LIB_PROCESS_EXPORT GridStyle
   //! drawn by hand: a pixel of the screen at any zoom. `radius`: of its corners
   static void
   selected(QPainter& p, const QRectF& r, double radius = 0.);
+  //! Around what goes away for what is dropped on it: dashes, which stand for
+  //! nothing else
+  void replaced(QPainter& p, const QRectF& r) const;
 
   //! A cell among the selected ones
   [[nodiscard]] QColor selectedCell(const QColor& c) const noexcept;

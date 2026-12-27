@@ -4497,9 +4497,10 @@ TEST_CASE("While something is dragged over a clip, the track shows what it would
     CHECK(near(ms(shown().left()), 500));
     CHECK(near(ms(shown().width()), 200));
 
+    // On its title: it goes away, and all of it is surrounded
     send(QEvent::GraphicsSceneDragMove, {500, 5});
     CHECK(near(ms(shown().left()), 300));
-    CHECK(near(ms(shown().width()), 200));
+    CHECK(near(ms(shown().width()), 600));
 
     send(QEvent::GraphicsSceneDragMove, {500, 20});
     CHECK(shown().top() == 0);
@@ -7420,5 +7421,37 @@ TEST_CASE("The name of a clip shows its first letters, whatever its width", "[cl
     CHECK(view.loopRect(c).isEmpty());
     width(140);
     CHECK(!view.loopRect(c).isEmpty());
+  });
+}
+
+TEST_CASE("Dashes are around the clip that a drop on its title replaces", "[clips][gui][drop][paint]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(100, 200);
+    f.leave();
+    auto& view = static_cast<Track::View&>(*f.a.view);
+    // Of the border that there is: how many times it begins, along the top
+    const auto parts = [&](DropMode mode) {
+      const auto img = [&] {
+        view.setDrop(Track::View::Drop{
+            .place = {mode, c.id()}, .start = ms(100), .length = ms(120)});
+        return f.draw();
+      }();
+      const auto accent = Process::GridStyle::instance().accent.rgb();
+      int res = 0, last = 0;
+      for(int x = 1; x < 400; x++)
+        if(img.pixel(x, 0) == accent)
+        {
+          res += img.pixel(x - 1, 0) != accent;
+          last = x;
+        }
+      return std::pair{res, last};
+    };
+    const auto [dashes, end] = parts(DropMode::Replace);
+    CHECK(dashes > 10);
+    // As wide as what goes away, not as what comes
+    CHECK(end == 298);
+    CHECK(parts(DropMode::Above).first == 1);
+    view.setDrop(std::nullopt);
   });
 }

@@ -196,6 +196,26 @@ void GridStyle::emptyArea(
   score::drawTextIn(p, all.adjusted(icon + gap, 0., 8., 0.), Qt::AlignLeft, text);
 }
 
+void GridStyle::replaced(QPainter& p, const QRectF& r) const
+{
+  constexpr double line = 2., dash = 6., gap = 4.;
+  // Whole ones at both ends of each side
+  const auto side = [&](double length, const auto& fill) {
+    const int gaps = std::max(0, int(std::round((length - dash) / (dash + gap))));
+    const double period = gaps > 0 ? (length - dash) / gaps : length;
+    for(int i = 0; i <= gaps; i++)
+      fill(std::round(i * period), std::min(dash, length));
+  };
+  side(r.width(), [&](double at, double length) {
+    p.fillRect(QRectF{r.left() + at, r.top(), length, line}, accent);
+    p.fillRect(QRectF{r.left() + at, r.bottom() - line, length, line}, accent);
+  });
+  side(r.height(), [&](double at, double length) {
+    p.fillRect(QRectF{r.left(), r.top() + at, line, length}, accent);
+    p.fillRect(QRectF{r.right() - line, r.top() + at, line, length}, accent);
+  });
+}
+
 void GridStyle::selected(QPainter& p, const QRectF& r, double radius)
 {
   const auto toPixels = p.deviceTransform();

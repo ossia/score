@@ -551,13 +551,20 @@ void View::paintDrop(QPainter& p, const QRectF& view) const
       from + 4., m_pixels.x((m_drop->start + m_drop->length).toPixelsRaw(m_zoom)));
   paintZones(p, view);
   // The clips stay where they are
+  QRectF replaced;
   if(place.mode == DropMode::Replace)
     for(const auto& item : items())
       if(item.clip && item.clip->id() == place.clip)
-        p.fillRect(rect(item), style.background);
+        replaced = rect(item).adjusted(0., 0., -m_pixels.one(), 0.);
+  p.fillRect(replaced, style.background);
   const auto [first, last] = zone(place);
   const QRectF r{from, first, to - from, last - first};
   p.fillRect(r, Process::mix(style.background, style.accent, 0.3));
+  if(place.mode == DropMode::Replace)
+  {
+    style.replaced(p, replaced);
+    return;
+  }
   p.setBrush(Qt::NoBrush);
   p.setPen(QPen{style.accent, 2., Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin});
   p.drawRect(r.adjusted(1., 1., -1., -1.));
