@@ -17,8 +17,9 @@ PROCESS_METADATA(
     (QStringList{"Data", "CSV", "JSON", "Parquet", "Arrow", "Table", "Time series"}),
     (std::vector<Process::PortType>{
         Process::PortType::Message, Process::PortType::Message,
-        Process::PortType::Message}),
-    {std::vector<Process::PortType>{Process::PortType::Message}},
+        Process::PortType::Message, Process::PortType::Message}),
+    // Its outlets come from the columns of its file: none without one
+    {std::vector<Process::PortType>{}},
     QUrl("https://ossia.io/score-docs/processes/dataset.html"),
     Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::DynamicPorts
         | Process::ProcessFlags::ExternalUIAvailable
