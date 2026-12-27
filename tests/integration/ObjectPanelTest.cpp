@@ -437,3 +437,38 @@ TEST_CASE("The Objects panel shows the new name of an object", "[integration][ob
     QObject::disconnect(con);
   });
 }
+
+TEST_CASE("The Objects panel scrolls to what is selected elsewhere", "[integration][objects][gui][selection]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& interval = score::test::base_interval(*doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    while(interval.processes.size() < 60)
+      disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+          interval, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), QString{},
+          QPointF{});
+    auto& tree = objectsOf(ctx);
+    auto& stack = doc->context().selectionStack;
+    // In the panel of the tests there is no room for one row
+    tree.setFixedSize(300, 200);
+    stack.pushNewSelection({&interval});
+    score::test::settle();
+    const auto processes = orderOf(interval.processes);
+    for(const auto p : {processes.back(), processes.front(), processes[40]})
+    {
+      stack.pushNewSelection({const_cast<Process::ProcessModel*>(p)});
+      score::test::settle();
+      const auto rows = rowsOf(tree);
+      const auto row = std::ranges::find(rows, p, &processOf);
+      REQUIRE(row != rows.end());
+      const auto view = tree.viewport()->rect();
+      const auto place = tree.visualRect(*row);
+      CAPTURE(view.width(), view.height(), place.x(), place.y(), place.width());
+      REQUIRE(view.height() > place.height());
+      CHECK(place.top() >= 0);
+      CHECK(place.bottom() <= view.bottom());
+    }
+  });
+}
