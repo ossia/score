@@ -1,8 +1,17 @@
 #include "ZoomItem.hpp"
 
 #include <score/graphics/GraphicWidgets.hpp>
+#include <score/model/Skin.hpp>
+#include <score/tools/Bind.hpp>
+#include <score/widgets/SetIcons.hpp>
+
+#include <QGuiApplication>
+#include <QIcon>
 
 #include <wobjectimpl.h>
+
+#include <algorithm>
+#include <utility>
 W_OBJECT_IMPL(score::ZoomItem)
 namespace score
 {
@@ -35,6 +44,7 @@ ZoomItem::ZoomItem(QGraphicsItem* parent)
   connect(zminus, &score::QGraphicsPixmapButton::clicked, this, &ZoomItem::dezoom);
   connect(zcenter, &score::QGraphicsPixmapButton::clicked, this, &ZoomItem::recenter);
   connect(zscale, &score::QGraphicsPixmapButton::clicked, this, &ZoomItem::rescale);
+  con(score::Skin::instance(), &score::Skin::changed, this, &ZoomItem::loadIcons);
 }
 
 ZoomItem::~ZoomItem() { }

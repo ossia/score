@@ -319,6 +319,15 @@ void HostPresenter::viewportChanged()
   m_center = shownCenter();
 }
 
+void HostPresenter::placeZoomControls()
+{
+  QRectF shown = m_view->boundingRect();
+  if(auto v = getView(*m_view))
+    shown = m_view->mapRectFromScene(
+        v->mapToScene(v->viewport()->rect()).boundingRect());
+  m_zoomItem->keepIn(m_view->contentRect(), shown);
+}
+
 void HostPresenter::updateEmptyPlace()
 {
   if(!m_emptyPlace)
@@ -463,6 +472,7 @@ void HostPresenter::layoutOwnPorts()
   const qreal right = layout(m_outlets, false);
   m_view->setContentRect(
       {left, 0., std::max(0., m_view->width() - left - right), m_view->height()});
+  placeZoomControls();
   placeNodes();
 }
 

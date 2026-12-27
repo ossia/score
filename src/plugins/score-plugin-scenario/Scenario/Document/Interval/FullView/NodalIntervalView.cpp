@@ -158,6 +158,7 @@ NodalIntervalView::NodalIntervalView(
     auto item = new score::ZoomItem{this};
     item->setPos(10, 10);
     m_zoomItem = item;
+    placeZoomControls();
 
     connect(item, &score::ZoomItem::zoom, this, [this] { zoomPlus(); });
     connect(item, &score::ZoomItem::dezoom, this, [this] { zoomMinus(); });
@@ -236,6 +237,11 @@ void NodalIntervalView::setZoomControlsVisible(bool visible)
 {
   if(m_zoomItem)
     m_zoomItem->setVisible(visible);
+}
+
+void NodalIntervalView::placeZoomControls()
+{
+  m_zoomItem->keepIn(boundingRect(), visibleRect());
 }
 
 void NodalIntervalView::updateEmptyPlace()
