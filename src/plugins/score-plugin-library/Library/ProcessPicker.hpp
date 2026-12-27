@@ -5,6 +5,7 @@
 #include <Process/ProcessFlags.hpp>
 
 #include <QFrame>
+#include <QIcon>
 
 #include <score_plugin_library_export.h>
 
@@ -44,6 +45,15 @@ struct PortFilter
   bool first{};
 };
 
+//! A choice that is not a process of the library: "Sound file..."
+struct OtherChoice
+{
+  QString name;
+  QIcon icon{};
+  //! Called once the picker closed
+  std::function<void()> chosen;
+};
+
 //! What the picker offers, besides the processes with the acceptable flags
 struct PickerOptions
 {
@@ -60,6 +70,8 @@ struct PickerOptions
   //! How well a kind of process suits, by what it says of itself: those with the
   //! highest are listed first. What is typed finds them as usual.
   std::function<int(const Process::Descriptor&)> first{};
+  //! Before all the processes; a search leaves it out unless it is named so.
+  std::optional<OtherChoice> other{};
 };
 
 /**
@@ -97,6 +109,7 @@ public:
 
   //! The names in each column, as shown: for tests.
   QStringList categories() const;
+  //! With the other choice, where it is listed
   QStringList processes() const;
   QStringList presets() const;
 

@@ -1099,6 +1099,26 @@ target_include_directories(test_unit_sequencer_speeds PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
+# --- note rack ---------------------------------------------------------------
+score_add_test(test_unit_note_rack_engine
+  SOURCES
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/NoteRackTest.cpp"
+    NoteRackAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_note_rack_engine PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# Its pads: commands, files, presets, and played in a document.
+score_add_test(test_unit_note_rack
+  SOURCES NoteRackTest.cpp
+  APP
+  PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_js score_lib_process)
+if(TARGET score_plugin_fx AND TARGET score_plugin_avnd)
+  target_link_libraries(test_unit_note_rack PRIVATE score_plugin_fx score_plugin_avnd)
+  target_compile_definitions(test_unit_note_rack PRIVATE SCORE_TEST_FX=1)
+endif()
+
 # --- what several cables bring to an inlet, and what leaves an interval -------
 score_add_test(test_unit_forward_node
   SOURCES ForwardNodeAllocTest.cpp

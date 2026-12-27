@@ -1407,6 +1407,16 @@ score_add_gfx_process_test(insert_keeps_state GfxInsertKeepsState.cpp)
 score_add_gfx_test(effect_lane GfxEffectLane.cpp)
 score_add_gfx_process_test(effect_sequencer GfxEffectSequencer.cpp
   score_plugin_nodal score_plugin_engine)
+
+# A pad of a note rack that makes sound, values, images and geometries at once.
+score_add_gfx_process_test(note_rack GfxNoteRack.cpp
+  score_plugin_nodal score_plugin_engine score_plugin_js)
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  target_link_libraries(test_gfx_process_note_rack PRIVATE
+    score_plugin_threedim score_plugin_avnd)
+  target_compile_definitions(test_gfx_process_note_rack PRIVATE SCORE_TEST_THREEDIM=1)
+endif()
+
 # ... and a resize of the output still rebuilds what follows the output size.
 score_add_gfx_test(resize_follows_render_size GfxResizeFollowsRenderSize.cpp)
 

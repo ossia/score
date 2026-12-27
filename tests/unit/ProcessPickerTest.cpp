@@ -278,6 +278,34 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("What is not a process is listed before them", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QSettings{}.remove("Library/RecentProcesses");
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    int chosen = 0;
+    Library::PickerOptions options;
+    options.first = [](const Process::Descriptor&) { return 0; };
+    options.other = Library::OtherChoice{"Sound file...", {}, [&] { chosen++; }};
+    Picker p{ctx, lib, Process::ProcessFlags::SupportsTemporal, options};
+    CHECK(p.categories->currentItem()->text(0) == "All");
+    REQUIRE(p.picker->processes().size() > 1);
+    CHECK(p.picker->processes().front() == "Sound file...");
+    CHECK(p.picker->processes().count("Sound file...") == 1);
+    CHECK(p.picker->presets().isEmpty());
+
+    p.picker->setSearch(nameOf(ctx, automation));
+    CHECK_FALSE(p.picker->processes().contains("Sound file..."));
+    p.picker->setSearch("sound fi");
+    CHECK(p.picker->processes().front() == "Sound file...");
+    p.picker->setSearch({});
+    CHECK(p.picker->processes().front() == "Sound file...");
+    press(p.search, Qt::Key_Return);
+    CHECK(chosen == 1);
+    CHECK_FALSE(p.got);
+  });
+}
+
 TEST_CASE("The last ones picked open the list only when they suit", "[library][picker]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -376,6 +404,36 @@ TEST_CASE("From a port, only the processes that can be cabled to it", "[library]
     CHECK(clear->parentWidget()->isHidden());
     picker.setSearch(without->prettyName());
     CHECK(picker.processes().contains(without->prettyName()));
+  });
+}
+
+TEST_CASE("The picker offers what makes its outlets on demand", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    int found = 0;
+    for(auto& f : ctx.interfaces<Process::ProcessFactoryList>())
+    {
+      const auto d = f.descriptor({});
+      if(d.outletsOnDemand.empty())
+        continue;
+      found++;
+      REQUIRE(d.outlets);
+      using enum Process::PortType;
+      for(auto t : {Audio, Midi, Message, Texture, Geometry})
+      {
+        Picker p{
+            ctx, lib, Process::ProcessFlags::SupportsTemporal,
+            Library::PickerOptions{Library::PortFilter{t, false}}};
+        p.picker->setSearch(f.prettyName());
+        CAPTURE(f.prettyName().toStdString(), int(t));
+        CHECK(
+            p.picker->processes().contains(f.prettyName())
+            == (ossia::contains(*d.outlets, t)
+                || ossia::contains(d.outletsOnDemand, t)));
+      }
+    }
+    CHECK(found > 0);
   });
 }
 
@@ -800,6 +858,28 @@ TEST_CASE(
         == (QStringList{"Dynamic Zzyzx", "Zzyzx", "Zzyzx plus", "Bazzyzxer"}));
   });
 }
+
+TEST_CASE("A process is found by what it is for", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QSettings{}.remove("Library/RecentProcesses");
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    Picker p{ctx, lib};
+    const auto key = UuidKey<Process::ProcessModel>::fromString(
+        QStringLiteral("7a2b4c36-5a0e-4a8b-9f3e-3a1d9f0c6b55"));
+    if(!ctx.interfaces<Process::ProcessFactoryList>().get(key))
+      SKIP("no note rack here");
+    const auto rack = nameOf(ctx, key);
+    for(auto word : {"drum", "pad", "MPC", "kit"})
+    {
+      INFO(word);
+      p.picker->setSearch(word);
+      const auto found = p.picker->processes();
+      CHECK(found.mid(0, 3).contains(rack));
+    }
+  });
+}
+
 TEST_CASE("The picker fits in the screen", "[library][picker][popup]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -828,4 +908,3 @@ TEST_CASE("The picker fits in the screen", "[library][picker][popup]")
     delete picker.data();
   });
 }
-

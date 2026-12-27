@@ -105,6 +105,8 @@ Process::ProcessModel* addPickedProcess(
   const auto proc = m.createProcessInNewSlot(interval, p.key, p.customData, at);
   if(proc)
   {
+    score::Dispatcher_T disp{m};
+    keepPickedName(*proc, p.name, interval.context().app, disp);
     m.begin(*proc);
   }
   return proc;
