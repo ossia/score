@@ -386,9 +386,9 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       auto back = new BackButton;
       back->setObjectName("BackButton");
       back->setIcon(makeIcons(
-          QStringLiteral(":/icons/arrow_left_on.png"),
-          QStringLiteral(":/icons/arrow_left_off.png"),
-          QStringLiteral(":/icons/arrow_left_disabled.png")));
+          QStringLiteral(":/icons/arrow_up_on.png"),
+          QStringLiteral(":/icons/arrow_up_off.png"),
+          QStringLiteral(":/icons/arrow_up_disabled.png")));
       back->setAutoRaise(true);
       back->setFocusPolicy(Qt::TabFocus);
       score::setSkinIconSize(back, 16);

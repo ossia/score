@@ -343,6 +343,12 @@
         <file>icons/gfx.png</file>
         <file>icons/console_on.png</file>
         <file>icons/console_on@2x.png</file>
+        <file>icons/scriptable_hover.png</file>
+        <file>icons/scriptable_hover@2x.png</file>
+        <file>icons/scriptable_off.png</file>
+        <file>icons/scriptable_off@2x.png</file>
+        <file>icons/scriptable_on.png</file>
+        <file>icons/scriptable_on@2x.png</file>
         <file>icons/script_on.png</file>
         <file>icons/script_on@2x.png</file>
         <file>icons/script_off.png</file>
