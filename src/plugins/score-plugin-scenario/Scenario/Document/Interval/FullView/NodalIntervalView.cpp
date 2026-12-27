@@ -1,6 +1,7 @@
 #include "NodalIntervalView.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
@@ -805,8 +806,12 @@ void NodalIntervalView::setupNode(Process::NodeItem* item)
     else if(m_nodeToShow == item)
       showNode(*item);
   });
-  connect(
-      item, &Process::NodeItem::dropReceived, this, &NodalIntervalView::on_dropOnNode);
+  // On the inputs or the outputs of a clip, it is dropped in the clip.
+  if(Process::ownedByHost(item->model()))
+    item->setAcceptDrops(false);
+  else
+    connect(
+        item, &Process::NodeItem::dropReceived, this, &NodalIntervalView::on_dropOnNode);
   item->dropOnCableHandler
       = [this](
             const Process::ProcessModel& proc, const Process::Cable& cbl,
