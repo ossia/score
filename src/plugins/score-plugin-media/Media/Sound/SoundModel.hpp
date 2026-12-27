@@ -10,6 +10,7 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/serialization/VisitorCommon.hpp>
+#include <score/tools/FileWatch.hpp>
 
 #include <ossia/dataflow/audio_stretch_mode.hpp>
 
