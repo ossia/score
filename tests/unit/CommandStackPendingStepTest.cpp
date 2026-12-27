@@ -12,12 +12,15 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
+#include <stdexcept>
+
 namespace
 {
 struct State
 {
   int value{};
   bool replaying{};
+  bool throws{};
 };
 
 class Add final : public score::Command
@@ -43,10 +46,17 @@ public:
   QString description() const override { return QStringLiteral("Add"); }
   void undo(const score::DocumentContext&) const override
   {
+    if(m_state.throws)
+      throw std::runtime_error("no");
     m_state.replaying = m_stack.isReplaying();
     m_state.value -= m_by;
   }
-  void redo(const score::DocumentContext&) const override { m_state.value += m_by; }
+  void redo(const score::DocumentContext&) const override
+  {
+    if(m_state.throws)
+      throw std::runtime_error("no");
+    m_state.value += m_by;
+  }
 
 protected:
   void serializeImpl(DataStreamInput&) const override { }
@@ -170,5 +180,47 @@ TEST_CASE("Commands that were never pushed are reverted as an undo", "[unit][com
       ;
     CHECK(all.count() == 0);
     CHECK(s.value == 11);
+  });
+}
+
+TEST_CASE("A command that throws stays in the history", "[unit][command]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    State s;
+    stack.redoAndPush(new Add{s, stack, 1});
+    stack.redoAndPush(new Add{s, stack, 10});
+    const int top = stack.currentIndex();
+    int said{};
+    const auto say = [&] { said++; };
+    QObject::connect(&stack, &score::CommandStack::localUndo, &stack, say);
+    QObject::connect(&stack, &score::CommandStack::localRedo, &stack, say);
+    QObject::connect(&stack, &score::CommandStack::sig_undo, &stack, say);
+    QObject::connect(&stack, &score::CommandStack::sig_redo, &stack, say);
+
+    s.throws = true;
+    stack.undo();
+    CHECK(stack.currentIndex() == top);
+    CHECK(stack.canUndo());
+    CHECK(!stack.canRedo());
+    stack.setIndex(top - 2);
+    CHECK(stack.currentIndex() == top);
+    CHECK(said == 0);
+    CHECK(!stack.isReplaying());
+
+    s.throws = false;
+    stack.undo();
+    CHECK(s.value == 1);
+    CHECK(said == 2);
+    s.throws = true;
+    stack.redo();
+    CHECK(stack.currentIndex() == top - 1);
+    CHECK(stack.canRedo());
+    s.throws = false;
+    stack.redo();
+    CHECK(s.value == 11);
+    CHECK(stack.currentIndex() == top);
   });
 }
