@@ -109,6 +109,21 @@ void EffectLayerPresenter::fillContextMenu(
 {
 }
 
+namespace
+{
+//! An icon of a header, in the colours of the skin
+template <typename Button>
+void setHeaderIcon(Button& btn, QPixmap Pixmaps::*pressed, QPixmap Pixmaps::*released)
+{
+  const auto load = [&btn, pressed, released] {
+    const auto& pixmaps = Pixmaps::instance();
+    btn.setPixmaps(pixmaps.*pressed, pixmaps.*released);
+  };
+  load();
+  QObject::connect(&score::Skin::instance(), &score::Skin::changed, &btn, load);
+}
+}
+
 QGraphicsItem* makeScriptButton(
     ProcessModel& effect, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)

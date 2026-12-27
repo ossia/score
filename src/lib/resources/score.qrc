@@ -99,6 +99,18 @@
         <file>icons/prev_off@2x.png</file>
         <file>icons/process_interval_off.png</file>
         <file>icons/process_interval_off@2x.png</file>
+        <file>icons/process_bypass_on.png</file>
+        <file>icons/process_bypass_on@2x.png</file>
+        <file>icons/process_mute_on.png</file>
+        <file>icons/process_mute_on@2x.png</file>
+        <file>icons/process_run_28_on.png</file>
+        <file>icons/process_run_28_on@2x.png</file>
+        <file>icons/process_bypass_28_on.png</file>
+        <file>icons/process_bypass_28_on@2x.png</file>
+        <file>icons/process_mute_28_on.png</file>
+        <file>icons/process_mute_28_on@2x.png</file>
+        <file>icons/process_run_on.png</file>
+        <file>icons/process_run_on@2x.png</file>
         <file>icons/process_interval_on.png</file>
         <file>icons/process_interval_on@2x.png</file>
         <file>icons/refresh_off.png</file>
@@ -137,10 +149,12 @@
         <file>icons/trigger_off@2x.png</file>
         <file>icons/trigger_on.png</file>
         <file>icons/trigger_on@2x.png</file>
-        <file>icons/full_view_off.png</file>
-        <file>icons/full_view_off@2x.png</file>
-        <file>icons/full_view_on.png</file>
-        <file>icons/full_view_on@2x.png</file>
+        <file>icons/full_view.png</file>
+        <file>icons/full_view@2x.png</file>
+        <file>icons/leave_full_view.png</file>
+        <file>icons/leave_full_view@2x.png</file>
+        <file>icons/slot_grip.png</file>
+        <file>icons/slot_grip@2x.png</file>
         <file>icons/undock_off.png</file>
         <file>icons/undock_off@2x.png</file>
         <file>icons/undock_on.png</file>
@@ -249,10 +263,6 @@
         <file>icons/rack_button_off.png</file>
         <file>icons/rack_button_off@2x.png</file>
         <file>icons/rack_button_on.png</file>
-        <file>icons/rack_button_off_selected.png</file>
-        <file>icons/rack_button_off_selected@2x.png</file>
-        <file>icons/rack_button_on_selected.png</file>
-        <file>icons/rack_button_on_selected@2x.png</file>
         <file>icons/nodal_off.png</file>
         <file>icons/nodal_off@2x.png</file>
         <file>icons/nodal_on.png</file>
@@ -1320,12 +1330,22 @@
         <file>icons_svg/icons_16/rack_button_small_off.svg</file>
         <file>icons_svg/icons_16/rack_button_small_on.svg</file>
         <file>icons_svg/icons_16/search.svg</file>
-        <file>icons_svg/icons_16/full_view_off.svg</file>
-        <file>icons_svg/icons_16/full_view_on.svg</file>
+        <file>icons_svg/icons_16/full_view.svg</file>
+        <file>icons_svg/icons_16/leave_full_view.svg</file>
+        <file>icons_svg/icons_16/slot_grip.svg</file>
         <file>icons_svg/icons_16/undock_off.svg</file>
         <file>icons_svg/icons_16/undock_on.svg</file>
         <file>icons_svg/icons_16/process_script_off_16.svg</file>
         <file>icons_svg/icons_16/process_script_on_16.svg</file>
+        <file>icons_svg/process_header_icons/process_bypass_on.svg</file>
+        <file>icons_svg/process_header_icons/process_mute_on.svg</file>
+        <file>icons_svg/toolbutton_28/process_run_28_on.svg</file>
+        <file>icons_svg/toolbutton_28/scriptable_hover.svg</file>
+        <file>icons_svg/toolbutton_28/scriptable_off.svg</file>
+        <file>icons_svg/toolbutton_28/scriptable_on.svg</file>
+        <file>icons_svg/toolbutton_28/process_bypass_28_on.svg</file>
+        <file>icons_svg/toolbutton_28/process_mute_28_on.svg</file>
+        <file>icons_svg/process_header_icons/process_run_on.svg</file>
         <file>icons_svg/process_header_icons/process_record_off.svg</file>
         <file>icons_svg/process_header_icons/process_record_on.svg</file>
         <file>icons_svg/process_header_icons/preset_snapshot_off.svg</file>

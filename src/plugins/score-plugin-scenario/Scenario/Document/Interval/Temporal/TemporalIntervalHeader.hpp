@@ -67,7 +67,7 @@ private:
   QPixmap m_line;
   QPolygonF m_poly;
 
-  score::QGraphicsSelectablePixmapToggle* m_rackButton{};
+  score::QGraphicsPixmapToggle* m_rackButton{};
   score::QGraphicsPixmapToggle* m_mute{};
   score::QGraphicsPixmapButton* m_play{};
   score::QGraphicsPixmapButton* m_stop{};

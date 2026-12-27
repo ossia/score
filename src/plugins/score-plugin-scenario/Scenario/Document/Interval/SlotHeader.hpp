@@ -1,6 +1,7 @@
 #pragma once
 #include <score_plugin_scenario_export.h>
 #include <QEvent>
+#include <Process/Style/Pixmaps.hpp>
 #include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
 
@@ -23,7 +24,7 @@ public:
   SCORE_PLUGIN_SCENARIO_TEST_EXPORT int slotIndex() const;
   void setSlotIndex(int);
   static constexpr double headerHeight() { return 16.; }
-  static constexpr double handleWidth() { return 16.; }
+  static constexpr double handleWidth() { return Process::headerIconPitch; }
   static constexpr double menuWidth() { return 16.; }
 
   QRectF boundingRect() const override;

@@ -8,6 +8,11 @@
 
 namespace Process
 {
+//! The icons of the headers of nodes and slots are 16x16, centred in it
+inline constexpr double headerIconSize = 16.;
+//! From one to the next
+inline constexpr double headerIconPitch = 17.;
+
 enum class IconState : uint8_t
 {
   //! Also what is not available

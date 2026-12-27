@@ -211,20 +211,6 @@ QSize ApplicationStyle::sizeFromContents(
   return sz;
 }
 
-namespace
-{
-//! A button that picks one of several (the current tool, the panel shown),
-//! rather than one that toggles a setting: those sit on the stronger tile.
-bool isChoice(const QWidget* widget) noexcept
-{
-  auto btn = qobject_cast<const QToolButton*>(widget);
-  if(!btn || !btn->defaultAction())
-    return false;
-  auto group = btn->defaultAction()->actionGroup();
-  return group && group->isExclusive();
-}
-}
-
 void paintButtonTile(
     QPainter& p, const QRectF& r, const QPalette& palette, ButtonTile tile)
 {
@@ -747,42 +733,14 @@ void ApplicationStyle::drawPrimitive(
   }
   if(element == PE_PanelButtonTool && option && (option->state & State_AutoRaise))
   {
-    // Chosen: on the accent's tile; a toggle that is on and can be switched
-    // off, on a quieter one.
-    // Pressed, then under the mouse: on a neutral one, quieter than the
-    // chosen tile.
+    using enum ButtonTile;
     const bool enabled = option->state & State_Enabled;
-    const bool hover = enabled && (option->state & State_MouseOver);
-    QColor tile;
-    if((option->state & State_On) && isChoice(widget))
-    {
-      tile = accent(option->palette);
-      tile.setAlphaF(0.24);
-    }
-    else if(enabled && (option->state & State_On) && !(option->state & State_Sunken))
-    {
-      tile = accent(option->palette);
-      tile.setAlphaF(hover ? 0.16 : 0.11);
-    }
-    else if(enabled && (option->state & State_Sunken))
-    {
-      tile = option->palette.color(QPalette::ButtonText);
-      tile.setAlphaF(0.18);
-    }
-    else if(hover)
-    {
-      tile = option->palette.color(QPalette::ButtonText);
-      tile.setAlphaF(0.09);
-    }
-    if(tile.isValid())
-    {
-      painter->save();
-      painter->setRenderHint(QPainter::Antialiasing);
-      painter->setPen(Qt::NoPen);
-      painter->setBrush(tile);
-      painter->drawRoundedRect(QRectF(option->rect).adjusted(1, 1, -1, -1), 4, 4);
-      painter->restore();
-    }
+    const auto tile = enabled && (option->state & State_Sunken)      ? Pressed
+                      : (option->state & State_On)                   ? On
+                      : enabled && (option->state & State_MouseOver) ? Hovered
+                                                                     : None;
+    paintButtonTile(
+        *painter, QRectF(option->rect).adjusted(1, 1, -1, -1), option->palette, tile);
     return;
   }
   QProxyStyle::drawPrimitive(element, option, painter, widget);

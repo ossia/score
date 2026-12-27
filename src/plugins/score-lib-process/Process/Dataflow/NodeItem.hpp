@@ -13,6 +13,8 @@
 #include <score_lib_process_export.h>
 
 #include <functional>
+#include <memory>
+#include <optional>
 
 #include <verdigris>
 namespace score
@@ -180,6 +182,7 @@ private:
   static void paintNode(QPainter* painter, bool selected, bool hovered, QRectF rect);
 
   // Title
+  QGraphicsItem* m_stateButton{};
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};

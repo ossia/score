@@ -1,11 +1,15 @@
 #include "PatternEditor.hpp"
 
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/ProcessFactory.hpp>
 
 #include <score/document/DocumentContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 
 #include <QApplication>
@@ -19,8 +23,10 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
@@ -160,11 +166,11 @@ Editor::Editor(
     auto layout = new QButtonGroup{this};
     for(bool rings : {false, true})
     {
-      auto b = toolButton(
+      auto b = new Button{
           rings ? tr("Rings") : tr("Grid"),
           rings ? tr("The lanes as concentric rings, each its own loop")
                 : tr("The lanes as rows, lined up in time"),
-          this);
+          true, this};
       b->setCheckable(true);
       b->setChecked(!rings);
       layout->addButton(b);
