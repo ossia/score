@@ -18,6 +18,8 @@
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Application/ScenarioEditionSettings.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/ReplaceAddresses.hpp>
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsPresenter.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -34,6 +36,7 @@
 #include <Scenario/Palette/Tool.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
+#include <Scenario/Process/ScenarioSelection.hpp>
 
 #include <Inspector/InspectorWidgetList.hpp>
 
@@ -72,6 +75,24 @@ namespace Scenario
 {
 ScenarioExecution::ScenarioExecution() { }
 ScenarioExecution::~ScenarioExecution() { }
+
+void addPlayFromHereActions(QMenu& menu, const IntervalModel& interval, TimeVal date)
+{
+  auto& ctx = score::IDocument::documentContext(interval);
+  auto& exec = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>().execution();
+  const auto add = [&](const QString& text, const IntervalModel& itv, TimeVal t) {
+    return menu.addAction(text, &itv, [&exec, &itv, t = std::max(t, TimeVal::zero())] {
+      exec.playIntervalAtDate(const_cast<IntervalModel*>(&itv), t);
+    });
+  };
+  add(QObject::tr("Play from here"), interval, date);
+  auto& root = score::IDocument::get<ScenarioDocumentModel>(ctx.document).baseInterval();
+  if(&interval == &root)
+    return;
+  const auto there = dateInParent(interval, date, root);
+  add(QObject::tr("Play the score from here"), root, there.value_or(TimeVal::zero()))
+      ->setEnabled(there.has_value());
+}
 void test_parse_expr_full();
 
 ScenarioApplicationPlugin::ScenarioApplicationPlugin(

@@ -1487,3 +1487,59 @@ TEST_CASE(
     again.stop();
   });
 }
+
+TEST_CASE(
+    "Play from here queues a date, its grid and the tolerance of a late click",
+    "[integration][scenario][playback][playIntervalFrom]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& box = m.createIntervalAfter(
+        scenario, scenario.startEvent().states().front(),
+        Scenario::Point{TimeVal::fromMsecs(9000), 0.2});
+    m.commit();
+    wait_for_engine();
+    Playback play{*doc};
+    auto comp = score::findComponent<Execution::ScenarioComponent>(scenario.components());
+    REQUIRE(comp);
+    auto& interval = *comp->intervals().at(box.id())->OSSIAInterval();
+    const auto date = [&] { return interval.get_date().impl; };
+    constexpr int64_t ms = ossia::flicks_per_millisecond<int64_t>;
+    const auto from = TimeVal::fromMsecs(500);
+
+    SECTION("Without a grid a running box jumps on the execution thread")
+    {
+      play.play(1990);
+      REQUIRE(date() == 1990 * ms);
+      comp->playIntervalFrom(box, from);
+      CHECK(date() == 1990 * ms);
+      play.run();
+      CHECK(date() == 500 * ms);
+    }
+    SECTION("The next bar is ten milliseconds into a thirty millisecond tick")
+    {
+      play.play(1990);
+      REQUIRE(date() == 1990 * ms);
+      comp->playIntervalFrom(box, from, 1., 0.05);
+      play.run();
+      CHECK(date() == 1990 * ms);
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      play.root().tick(ossia::time_value{30 * ms}, ossia::token_request{});
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+      CHECK(date() == 520 * ms);
+    }
+    SECTION("Twenty milliseconds late is within the fifty millisecond tolerance")
+    {
+      play.play(2020);
+      REQUIRE(date() == 2020 * ms);
+      comp->playIntervalFrom(box, from, 1., 0.05);
+      CHECK(date() == 2020 * ms);
+      play.run();
+      CHECK(date() == 520 * ms);
+    }
+    play.stop();
+  });
+}
