@@ -1506,8 +1506,11 @@ void View::paintClip(
   const auto picture = pictureOf(clip, in);
   if(!picture.isEmpty())
     paintPicture(p, clip, picture);
-  else if(const auto content = contentOf(in); !content.isEmpty())
+  else if(auto content = contentOf(in); !content.isEmpty())
   {
+    // A picture of the sound keeps its place, under what stops it
+    if(stops && !hasThumbnail(m_painters, clip.clip()))
+      content.setLeft(std::max(content.left(), stop.right() + 2.));
     const bool overTime = paintContent(p, clip, tint, content);
     if(stops)
       p.fillRect(stop & content, ground);
