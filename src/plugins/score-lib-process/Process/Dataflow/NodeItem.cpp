@@ -11,6 +11,7 @@
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/Pixmaps.hpp>
@@ -41,6 +42,7 @@
 
 #include <ossia-qt/invoke.hpp>
 
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDrag>
 #include <QMimeData>
@@ -1188,7 +1190,7 @@ void NodeItem::paint(
     {
       painter->setPen(style.IntervalPlayFill().main.pen1_solid_flat_miter);
       painter->drawLine(
-          QPointF{12., 0.}, QPointF{12. + (width() - 24.) * m_playPercentage, 0.});
+          QPointF{12., -0.5}, QPointF{12. + (width() - 24.) * m_playPercentage, -0.5});
     }
 
   // Resizing handle, in the right strip; NodeResizeCorner draws it otherwise
