@@ -294,6 +294,10 @@ public:
   //! The patterns, the channel and the lane labels, with the controls. A
   //! preset without controls leaves them as they are and starts on its first
   //! pattern.
+  std::vector<std::pair<QString, ossia::value>>
+  namedValues(const Process::ControlInlet& inlet) const override;
+  std::vector<Process::PatternRef>
+  patternsOf(const Process::ControlInlet& inlet) const override;
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
 

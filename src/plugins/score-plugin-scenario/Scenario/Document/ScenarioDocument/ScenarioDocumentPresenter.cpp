@@ -36,6 +36,8 @@
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SceneLaunchBar.hpp>
+#include <Scenario/Document/Interval/SceneReadoutBar.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
 #include <Scenario/Document/Minimap/OverviewButton.hpp>
@@ -712,6 +714,7 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
     cable.second->check();
   }
   */
+  view().sceneBar().setInterval(nodal ? &displayedInterval() : nullptr);
   view().showRulers(!nodal);
 
   if(auto docView = m_context.document.view())
@@ -736,6 +739,8 @@ void ScenarioDocumentPresenter::setupDocumentTools()
   header->setObjectName("DocumentTools");
   auto lay = new score::MarginLess<QHBoxLayout>{header};
   lay->setSpacing(2);
+  m_sceneReadout = new SceneReadoutBar{header};
+  lay->addWidget(m_sceneReadout);
   auto& column = view().timelineTools();
   for(auto tb : bars)
   {
@@ -888,6 +893,9 @@ ScenarioDocumentPresenter::~ScenarioDocumentPresenter()
   // The view outlives this presenter: nothing of it may still point here.
   view().setFullViewWidgets(nullptr, nullptr);
   view().view().timebarPercentage = {};
+  if(m_sceneReadout)
+    m_sceneReadout->setInterval(nullptr);
+  view().sceneBar().setInterval(nullptr);
   m_centralDisplay.emplace<ossia::monostate>();
 
   for(auto& [cable, item] : m_dataflow.cables())
@@ -982,6 +990,12 @@ void ScenarioDocumentPresenter::on_dropInEmptyFullView(
   if(m_displayedProcess)
     return;
   auto& ctx = m_context;
+  if(auto itv = qobject_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
+  {
+    const auto pos = view().view().mapToScene(viewPos);
+    if(itv->dropOnRuler(pos, *data))
+      return;
+  }
   ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
       ctx, this->displayedInterval(), QPointF{}, *data);
 }
@@ -2382,6 +2396,7 @@ void ScenarioDocumentPresenter::showProcessDisplay()
   gv.setContextMenuPolicy(Qt::DefaultContextMenu);
 
   view().setFullViewWidgets(nullptr, nullptr);
+  view().sceneBar().setInterval(nullptr);
   m_centralDisplay.emplace<ossia::monostate>();
 
   if(temporal)
@@ -2484,6 +2499,10 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
   view().addressBar().setTargetObject(score::IDocument::unsafe_path(interval));
   updateBackButton();
   updateViewSelector();
+  if(m_sceneReadout)
+    m_sceneReadout->setInterval(&interval);
+  if(ossia::get_if<CentralNodalDisplay>(&m_centralDisplay))
+    view().sceneBar().setInterval(&interval);
 
   if(auto cur = ctx.app.currentDocument();
      ctx.app.mainWindow && cur && &cur->document == &ctx.document)
@@ -2573,12 +2592,16 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
   // The interval keeps, in the document, whether that was decided.
   if(!interval.viewModeSettled() && !interval.processes.empty())
   {
-    if(&interval != &model().baseInterval()
-       && interval.viewMode() == IntervalModel::ViewMode::Temporal
-       && !interval.smallView().empty()
-       && ossia::all_of(interval.smallView(), [](const Slot& s) { return s.nodal; }))
-      interval.setViewMode(IntervalModel::ViewMode::Nodal);
-    interval.setViewModeSettled();
+    const auto& slots = interval.smallView();
+    const bool onlyNodes
+        = !slots.empty() && ossia::all_of(slots, [](const Slot& s) { return s.nodal; });
+    const bool inTime
+        = ossia::any_of(interval.processes, [](const Process::ProcessModel& p) {
+      return !(p.flags() & Process::ProcessFlags::TimeIndependent);
+    });
+    interval.setViewMode(
+        inTime && !onlyNodes ? IntervalModel::ViewMode::Temporal
+                             : IntervalModel::ViewMode::Nodal);
   }
   switchMode(interval.viewMode() == IntervalModel::ViewMode::Nodal);
 

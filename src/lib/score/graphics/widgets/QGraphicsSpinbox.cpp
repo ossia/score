@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <score/graphics/InfiniteScroller.hpp>
+#include <score/graphics/WidgetPresentation.hpp>
 #include <score/graphics/widgets/QGraphicsSpinbox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/serialization/StringConstants.hpp>
@@ -166,7 +167,7 @@ QRectF QGraphicsSpinbox::boundingRect() const
 void QGraphicsSpinbox::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  const double val = map(m_value);
+  const double val = map(shownNumber(*this, m_value, m_execValue, m_hasExec, m_grab));
 
   DefaultGraphicsSpinboxImpl::paint(
       *this, score::Skin::instance(), withSuffix(score::toNumber(val), m_suffix), painter,
@@ -338,7 +339,8 @@ QRectF QGraphicsIntSpinbox::boundingRect() const
 void QGraphicsIntSpinbox::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  const int val = value();
+  const int val
+      = std::lround(shownNumber(*this, map(m_value), m_execValue, m_hasExec, m_grab));
   auto& skin = score::Skin::instance();
   if(!score::Stepper::visible(m_rect))
   {

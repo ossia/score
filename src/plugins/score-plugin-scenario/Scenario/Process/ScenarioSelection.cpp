@@ -100,6 +100,15 @@ findByAddress(const score::DocumentContext& ctx, const State::Address& root)
             matches.push_back(port);
           }
         }
+        else if(auto holder = dynamic_cast<LocalTree::AddressHolder*>(obj))
+        {
+          bool found = false;
+          holder->forEachAddress([&](const State::AddressAccessor& a) {
+            found |= State::addressIsChildOf(root, a.address);
+          });
+          if(found)
+            matches.push_back(obj);
+        }
         /*
         else if(auto cmt = qobject_cast<const CommentBlockModel*>(obj))
         {

@@ -8,6 +8,7 @@
 #include <Process/Dataflow/CableItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
+#include <Scenario/Document/Interval/SceneLaunchBar.hpp>
 #include <Scenario/Application/Menus/TransportActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
@@ -804,6 +805,8 @@ ScenarioDocumentView::ScenarioDocumentView(
 
   m_timeRulerScene.setItemIndexMethod(QGraphicsScene::NoIndex);
 
+  m_sceneBar = new SceneLaunchBar{m_widget};
+  lay->addWidget(m_sceneBar);
   auto overview = new score::MarginLess<QHBoxLayout>;
   overview->setSpacing(0);
   overview->addWidget(m_minimapView, 1);

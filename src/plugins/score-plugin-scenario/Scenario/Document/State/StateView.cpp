@@ -164,6 +164,8 @@ void StateView::paint(
   {
     if(m_brokenReferences)
       painter->setBrush(score::Skin::instance().Warn2.main.brush);
+    else if(m_sceneColor)
+      painter->setBrush(m_sceneColor->brush);
     else
       painter->setBrush(skin.StateOutline());
     if(m_dilated)
@@ -237,6 +239,30 @@ void StateView::setEmphasized(bool arg)
   if(m_emphasized == arg)
     return;
   m_emphasized = arg;
+  update();
+}
+
+void StateView::setScene(const QString& name, const score::BrushSet* color)
+{
+  if(name.isEmpty() || !color)
+  {
+    delete m_sceneName;
+    m_sceneName = nullptr;
+    m_sceneColor = nullptr;
+  }
+  else
+  {
+    if(!m_sceneName)
+    {
+      m_sceneName = new score::SimpleTextItem{*color, this};
+      m_sceneName->setFont(score::Skin::instance().Medium8Pt);
+      m_sceneName->setPos(-fullRadius, fullRadius * dilated);
+      m_sceneName->setAcceptedMouseButtons(Qt::NoButton);
+    }
+    m_sceneColor = color;
+    m_sceneName->setColor(*color);
+    m_sceneName->setText(name);
+  }
   update();
 }
 

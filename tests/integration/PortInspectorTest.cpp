@@ -717,6 +717,21 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     CHECK(out.gain() == 0.25);
     out.setGain(gainBefore);
 
+    // Speed and duration come first; no group in a scenario that plays all
+    const auto top = [&](const QString& text) {
+      for(auto l : window.findChildren<QLabel*>())
+        if(l->text() == text && l->isVisibleTo(&window))
+          return l->mapTo(&window, QPoint{}).y();
+      return -1;
+    };
+    CHECK(top("Speed") > 0);
+    CHECK(top("Duration") > top("Speed"));
+    const auto scenes = window.findChild<QWidget*>("ScenesSection");
+    REQUIRE(scenes);
+    CHECK(scenes->isVisibleTo(&window));
+    CHECK(scenes->mapTo(&window, QPoint{}).y() > top("Duration"));
+    CHECK(top("Exclusive group") == -1);
+
     // The address: one command, undoable
     Q_EMIT combos.front()->addressChanged(someAddress);
     CHECK(out.address() == someAddress);

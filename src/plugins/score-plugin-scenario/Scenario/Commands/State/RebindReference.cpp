@@ -82,6 +82,11 @@ static void submitRebind(
     if(changed)
       submit(new SetTrigger{*ts, std::move(e)});
   }
+  else if(auto holder = dynamic_cast<LocalTree::AddressHolder*>(&referrer))
+  {
+    if(auto cmd = holder->changeAddresses(mapping))
+      submit(cmd);
+  }
 }
 
 void rebindReference(

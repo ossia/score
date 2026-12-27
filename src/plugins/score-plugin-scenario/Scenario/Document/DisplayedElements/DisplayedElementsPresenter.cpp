@@ -230,7 +230,7 @@ void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
 void DisplayedElementsPresenter::recomputeHeight()
 {
   const double rightX = m_endStatePresenter->view()->x();
-  const double Y = deltaY;
+  const double Y = m_intervalPresenter->topMargin();
 
   m_startEventPresenter->view()->setPos(deltaX, Y);
   m_startNodePresenter->view()->setPos(deltaX, Y);

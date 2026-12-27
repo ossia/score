@@ -153,6 +153,10 @@ QString SearchReplaceWidget::getObjectName(const QObject* o)
     res += " - Output)";
     return res;
   }
+  else if(auto holder = dynamic_cast<const LocalTree::AddressHolder*>(o))
+  {
+    return holder->holderName();
+  }
   return {};
 }
 

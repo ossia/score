@@ -445,7 +445,7 @@ void SlotDragOverlay::onDrag(QPointF pos)
   const auto& itv = interval.model();
   const auto rect = interval.view()->boundingRect();
 
-  double height = 0.;
+  double height = interval.slotsTop();
 
   if(y <= height)
   {

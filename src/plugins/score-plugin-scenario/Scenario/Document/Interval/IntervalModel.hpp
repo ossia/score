@@ -3,6 +3,9 @@
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
+#include <Process/DurationHolder.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/TriggerState.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Scenario/Document/Interval/ExecutionState.hpp>
@@ -11,6 +14,8 @@
 #include <Scenario/Document/Interval/TimeSignatureMap.hpp>
 #include <Scenario/Document/Metatypes.hpp>
 #include <Scenario/Document/ModelConsistency.hpp>
+
+#include <LocalTree/AddressHolder.hpp>
 
 #include <score/model/Component.hpp>
 #include <score/model/EntityImpl.hpp>
@@ -36,6 +41,10 @@ namespace Process
 {
 class AudioInlet;
 class AudioOutlet;
+struct SceneMarker;
+struct SceneSettings;
+struct SceneStatus;
+struct SceneRequest;
 }
 namespace Curve
 {
@@ -48,8 +57,11 @@ class TempoProcess;
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
     : public score::Entity<IntervalModel>
-    , public Process::PictureStack
     , public Nano::Observer
+    , public LocalTree::AddressHolder
+    , public Process::PictureStack
+    , public Process::SceneHolder
+    , public Process::DurationHolder
 {
   W_OBJECT(IntervalModel)
 
@@ -286,6 +298,47 @@ public:
   bool scriptable() const noexcept { return m_scriptable; }
   void setScriptable(bool b);
 
+  //! The scenes this interval has, null if it plays those of its parents.
+  const Process::SceneSettings* scenes() const noexcept;
+  const Process::SceneSettings* heldScenes() const noexcept override { return scenes(); }
+  void onHeldScenesChanged(
+      const QObject& receiver, std::function<void()> f) const override;
+  TimeVal latestEnd() const noexcept override;
+  //! Whether it can play this date
+  bool reaches(const TimeVal& date) const noexcept;
+  void onLatestEndChanged(
+      const QObject& receiver, std::function<void()> f) const override;
+  //! What was last set, even without any scene in it.
+  const Process::SceneSettings* sceneSettings() const noexcept { return m_scenes.get(); }
+  void setScenes(const std::optional<Process::SceneSettings>& s);
+  const std::vector<Process::SceneMarker>& sceneMarkers() const noexcept;
+  void setSceneMarkers(const std::vector<Process::SceneMarker>& markers);
+
+  //! What the execution plays
+  const Process::SceneStatus& sceneStatus() const noexcept;
+  void setSceneStatus(const Process::SceneStatus& s);
+  //! The one launched before the interval plays
+  void forgetWaitingScene();
+  //! Whether the markers of the scenes start them: a performance control, neither
+  //! saved nor undone. It stays so whatever the interval does.
+  bool followsMarkers() const noexcept { return m_followsMarkers; }
+  void setFollowsMarkers(bool follows);
+  //! The marker it is asked to play from, as long as it waits for the grid
+  const std::optional<TimeVal>& waitingMarker() const noexcept { return m_waitingMarker; }
+  void setWaitingMarker(std::optional<TimeVal> date);
+
+  //! What the execution does with the triggers of the scenes
+  const Process::TriggerStates& triggerStates() const noexcept;
+  void setTriggerStates(Process::TriggerStates s);
+
+  //! Those of the scenes: their triggers and what they send
+  void forEachAddress(
+      const std::function<void(const State::AddressAccessor&)>& f) const override;
+  void mapAddresses(const LocalTree::AddressMapping& map) override;
+  void onAddressesChanged(QObject& receiver, std::function<void()> f) override;
+  score::Command* changeAddresses(const LocalTree::AddressMapping& map) const override;
+  QString holderName() const override;
+
   void setStartMarker(TimeVal t);
   TimeVal startMarker() const noexcept;
   double startMarkerInFlicks() const noexcept { return startMarker().impl; }
@@ -302,6 +355,22 @@ public:
   void runCountChanged(int arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, runCountChanged, arg)
   void scriptableChanged(bool arg)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scriptableChanged, arg)
+
+  void waitingMarkerChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingMarkerChanged)
+  void followsMarkersChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, followsMarkersChanged)
+  void scenesChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scenesChanged)
+  void sceneStatusChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneStatusChanged)
+  //! Many times per second: how long the pending scene waits, and nothing else
+  void sceneWaitChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneWaitChanged)
+  //! What contains it plays other parts of it: ScenarioInterface::unplayed
+  void unplayedChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, unplayedChanged)
+  void triggerStatesChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, triggerStatesChanged)
+  //! To the execution: ignored when the interval is not part of what plays
+  void sceneRequested(const Process::SceneRequest& r)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneRequested, r)
 
   void requestHeightChange(double y)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, requestHeightChange, y)
@@ -397,6 +466,8 @@ private:
   void on_addProcess(Process::ProcessModel&);
   void on_removingProcess(const Process::ProcessModel&);
   void initConnections();
+  //! The full view goes as far as them
+  void showSceneMarkers();
 
   // Model for the full view.
   // Note : it is also present in m_intervalViewModels.
@@ -406,11 +477,15 @@ private:
   FullRack m_fullView;
 
   TimeSignatureMap m_signatures;
+  std::unique_ptr<Process::SceneSettings> m_scenes;
+  std::unique_ptr<Process::SceneStatus> m_sceneStatus;
+  std::unique_ptr<Process::TriggerStates> m_triggerStates;
 
   Id<StateModel> m_startState;
   Id<StateModel> m_endState;
 
   TimeVal m_startMarker;
+  std::optional<TimeVal> m_waitingMarker;
 
   TimeVal m_date;
   double m_heightPercentage{0.5};

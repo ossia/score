@@ -342,3 +342,71 @@ TEST_CASE("Each document keeps its own view", "[integration][gui][views]")
     CHECK(action<Actions::NodesView>(ctx).isChecked());
   });
 }
+
+TEST_CASE(
+    "An interval opens in time when something in it is, as nodes otherwise, and then as "
+    "it was left",
+    "[integration][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    show(*doc);
+    auto& p = presenter(*doc);
+    auto& root = p.displayedInterval();
+    auto& scenar = score::test::base_scenario(*doc);
+    // An automation, and a filter of values
+    const UuidKey<Process::ProcessModel> automation{
+        "d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"};
+    const UuidKey<Process::ProcessModel> filter{"ae84e8b6-74ff-4259-aeeb-305d95cdfcab"};
+    if(!ctx.interfaces<Process::ProcessFactoryList>().get(filter))
+      SKIP("not built");
+    const auto box = [&](std::initializer_list<UuidKey<Process::ProcessModel>> keys) -> auto& {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.2);
+      auto& itv
+          = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.2});
+      for(const auto& key : keys)
+        REQUIRE(m.createProcessInNewSlot(itv, key, {}));
+      m.commit();
+      return itv;
+    };
+    const auto opens = [&](Scenario::IntervalModel& itv) {
+      p.setDisplayedInterval(&itv);
+      score::test::settle();
+      const bool res = p.isNodal();
+      p.setDisplayedInterval(&root);
+      score::test::settle();
+      return res;
+    };
+    auto& inTime = box({automation});
+    auto& both = box({filter, automation});
+    auto& effects = box({filter});
+    CHECK(!opens(inTime));
+    CHECK(!opens(both));
+    CHECK(opens(effects));
+    CHECK(!opens(root));
+
+    // Opened, it is not decided yet
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      REQUIRE(m.createProcessInNewSlot(effects, automation, {}));
+      m.commit();
+    }
+    CHECK(!opens(effects));
+
+    // Chosen, it is
+    p.setDisplayedInterval(&inTime);
+    p.setNodalMode(true);
+    score::test::settle();
+    p.setDisplayedInterval(&root);
+    CHECK(opens(inTime));
+    p.setDisplayedInterval(&inTime);
+    p.setNodalMode(false);
+    score::test::settle();
+    p.setDisplayedInterval(&root);
+    CHECK(!opens(inTime));
+  });
+}

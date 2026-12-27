@@ -12,6 +12,11 @@ struct Timebars;
 class LightBars;
 class LighterBars;
 
+//! Where a date is, as the ruler says it: "33.1", with the semiquaver off the beat.
+//! In seconds for an interval without bars.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QString positionText(const IntervalModel& interval, const TimeVal& date);
+
 class SCORE_PLUGIN_SCENARIO_EXPORT MusicalGrid : public QObject
 {
   W_OBJECT(MusicalGrid)

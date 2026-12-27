@@ -6,6 +6,7 @@
 #include <Scenario/Commands/TimeSync/TriggerCommandFactory/TriggerCommandFactoryList.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/Expression/ExpressionEditorWidget.hpp>
+#include <Scenario/Inspector/Expression/TriggerStateLabel.hpp>
 
 #include <Inspector/InspectorWidgetBase.hpp>
 
@@ -16,46 +17,11 @@
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <QCheckBox>
-#include <QLabel>
-#include <QPainter>
 #include <QSignalBlocker>
+#include <QToolButton>
 
 namespace Scenario
 {
-
-namespace
-{
-//! Off, armed, or waiting for its expression to be true during playback
-class TriggerState final : public QLabel
-{
-public:
-  using QLabel::QLabel;
-
-  void setWaiting(bool b)
-  {
-    m_waiting = b;
-    update();
-  }
-
-private:
-  void paintEvent(QPaintEvent* event) override
-  {
-    {
-      QPainter p{this};
-      p.setRenderHint(QPainter::Antialiasing);
-      QColor back = palette().color(m_waiting ? QPalette::Highlight : QPalette::Base);
-      if(m_waiting)
-        back.setAlphaF(0.22);
-      p.setBrush(back);
-      p.setPen(Inspector::raised(*this, 0.12));
-      p.drawRoundedRect(QRectF{rect()}.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
-    }
-    QLabel::paintEvent(event);
-  }
-
-  bool m_waiting{};
-};
-}
 
 TriggerInspectorWidget::TriggerInspectorWidget(
     const score::DocumentContext& doc, const Command::TriggerCommandFactoryList& fact,
@@ -82,10 +48,7 @@ TriggerInspectorWidget::TriggerInspectorWidget(
     on_triggerActiveChanged();
   });
 
-  m_state = new TriggerState;
-  m_state->setObjectName(QStringLiteral("TriggerState"));
-  m_state->setFixedHeight(score::scaledPixels(22));
-  m_state->setContentsMargins(score::scaledPixels(6), 0, 0, 0);
+  m_state = new TriggerStateLabel;
   rows().addRow(tr("Enabled"), m_enabled, m_state);
 
   m_exprEditor = new ExpressionEditorWidget{doc, this};
@@ -169,7 +132,7 @@ void TriggerInspectorWidget::showState()
   const bool waiting = active && m_model.waiting();
   m_state->setEnabled(active);
   m_state->setText(waiting ? tr("Waiting") : active ? tr("Armed") : tr("Off"));
-  static_cast<TriggerState*>(m_state)->setWaiting(waiting);
+  m_state->setWaiting(waiting);
 }
 
 void TriggerInspectorWidget::updateExpression(const State::Expression& expr)

@@ -17,6 +17,7 @@
 #include <ossia/dataflow/nodes/state.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/editor/scenario/scene_clock.hpp>
 #include <ossia/editor/state/state.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/value/value_conversion.hpp>
@@ -138,6 +139,21 @@ StateSender::Content StateSender::prepare()
     if(route.other)
     {
       c.others.push_back({route.other, m.value});
+      continue;
+    }
+    if(route.scenes)
+    {
+      ossia::scene_request r;
+      r.kind = route.request;
+      r.source = ossia::scene_source::state;
+      if(r.kind == ossia::scene_request::launch)
+      {
+        const auto scene = route.convert(m.value);
+        if(!scene.valid())
+          continue;
+        r.scene = ossia::convert<int>(scene);
+      }
+      c.scenes.push_back({route.scenes->clock, r});
       continue;
     }
     Engine::score_to_ossia::addMessage(c.data, m, *m_ctx.execState, &m_ctx.doc);

@@ -97,6 +97,18 @@ void OngoingCommandDispatcher::rollback_without_undo()
   m_gesture.targetDestroyed();
 }
 
+void OngoingCommandDispatcher::beforeOtherEdits(
+    const QObject& receiver, std::function<void()> f)
+{
+  const auto& commands = stack().context().document.commandStack();
+  QObject::connect(
+      &commands, &score::CommandStack::aboutToChange, &receiver,
+      [this, &commands, f = std::move(f)] {
+    if(!commands.changing() && !m_gesture.applying())
+      f();
+  });
+}
+
 namespace score
 {
 DocumentContext::DocumentContext(Document& d)

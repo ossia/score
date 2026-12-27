@@ -12,6 +12,10 @@
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
 #include <Process/Process.hpp>
+#include <Process/Scene/Scene.hpp>
+#include <Process/Scene/SceneFollow.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/ScenePatterns.hpp>
 
 #include <score/document/DocumentInterface.hpp>
 
@@ -33,6 +37,7 @@
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/editor/scenario/scene_clock.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/value/value_conversion.hpp>
@@ -327,13 +332,14 @@ uint8_t SetupContext::sourceFlags(const Process::Inlet& inlet) const
     return ossia::inlet::address_default;
 
   const auto use = inlet.addressUse();
-  if(use == WhenIdle)
+  const bool scenes = followsScenes(inlet);
+  if(use == WhenIdle && !scenes)
     return ossia::inlet::address_default;
 
   uint8_t res = use == Off ? ossia::inlet::address_off : ossia::inlet::address_default;
-  if(!inlet.cables().empty())
+  if(!inlet.cables().empty() || inlet.savedSceneFollow())
     res |= ossia::inlet::address_listened;
-  if(Process::hasCableOn(inlet))
+  if(scenes || Process::hasCableOn(inlet))
     res |= ossia::inlet::address_mixed;
   return res;
 }
@@ -422,8 +428,16 @@ void SetupContext::register_inlet_impl(
       &proc_port, &QObject::destroyed, this,
       [this, inlet = &proc_port] { forgetPort(inlets, inlet); }));
   runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &Process::Inlet::sceneFollowChanged, this,
+      [this, inlet = &proc_port] {
+    updateFollower(*inlet);
+    updateSources(*inlet);
+  }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
       &proc_port, &Process::Port::cablesChanged, this,
       [this, inlet = &proc_port] {
+    if(inlet->savedSceneFollow() && Process::choosesPattern(*inlet))
+      updateFollower(*inlet);
     updateSources(*inlet);
   }));
   runtime_connections[node].inlets[&proc_port].push_back(connect(
@@ -431,6 +445,7 @@ void SetupContext::register_inlet_impl(
       [this, inlet = &proc_port] { useChanged(*inlet); }));
   m_sourceFlags.erase(&proc_port);
   update_sources_impl(proc_port, impl);
+  updateFollower(proc_port);
   targetChanged(proc_port);
 }
 
@@ -1320,6 +1335,35 @@ void SetupContext::removeDirectTargets(const Process::ProcessModel& process)
   directTargets.erase(&process);
 }
 
+void SetupContext::setScenes(const QObject& interval, RunningScenes s)
+{
+  scenes.insert_or_assign(&interval, std::move(s));
+  scheduleFollowers();
+  targetChanged(interval);
+}
+
+void SetupContext::removeScenes(const QObject& interval)
+{
+  if(!scenes.erase(&interval))
+    return;
+  scheduleFollowers();
+  targetChanged(interval);
+}
+
+const RunningScenes* SetupContext::findScenes(const QObject& object) const noexcept
+{
+  if(scenes.empty())
+    return nullptr;
+  const auto inlet = qobject_cast<const Process::Inlet*>(&object);
+  if(inlet && Process::isPatternSet(*inlet))
+    return nullptr;
+  const QObject* o = &object;
+  while(o && !dynamic_cast<const Process::SceneHolder*>(o))
+    o = o->parent();
+  const auto it = scenes.find(o);
+  return it != scenes.end() ? &it->second : nullptr;
+}
+
 void SetupContext::watch(const QObject& target, DirectUser& user)
 {
   auto& users = m_users[&target];
@@ -1368,6 +1412,10 @@ ossia::value DirectRoute::convert(const ossia::value& v) const
     return ossia::convert(v, target.parameter->value());
   if(other)
     return v;
+  if(request != ossia::scene_request::launch)
+    return ossia::impulse{};
+  if(const auto scene = scenes->settings->find(v))
+    return scene->id.val();
   return {};
 }
 
@@ -1384,42 +1432,56 @@ SetupContext::directRoute(const State::AddressAccessor& address, DirectUser& use
     return res;
   }
 
-  const auto& qualifiers = address.qualifiers.get();
-  auto inlet = qobject_cast<Process::ControlInlet*>(object);
-  if(!inlet)
+  if(member == QStringLiteral("scene/launch"))
+    res.request = ossia::scene_request::launch;
+  else if(member == QStringLiteral("scene/next"))
+    res.request = ossia::scene_request::next;
+  else if(member == QStringLiteral("scene/previous"))
+    res.request = ossia::scene_request::previous;
+  else
   {
-    watch(*object, user);
-    for(const QObject* o = object; o && !directTargets.empty(); o = o->parent())
-      if(auto it = directTargets.find(o); it != directTargets.end())
-      {
-        res.other = it->second->directTarget(*object, member);
-        break;
-      }
+    const auto& qualifiers = address.qualifiers.get();
+    auto inlet = qobject_cast<Process::ControlInlet*>(object);
+    if(!inlet)
+    {
+      watch(*object, user);
+      for(const QObject* o = object; o && !directTargets.empty(); o = o->parent())
+        if(auto it = directTargets.find(o); it != directTargets.end())
+        {
+          res.other = it->second->directTarget(*object, member);
+          break;
+        }
+      return res;
+    }
+
+    // One that changes the ports of its process is an edit
+    if(!member.isEmpty() || inlet->changesPorts
+       || !qualifiers.accessors.empty() || qualifiers.unit)
+      return res;
+
+    watch(*inlet, user);
+    if(Process::isFed(*inlet))
+      return res;
+    auto it = inlets.find(inlet);
+    if(it == inlets.end())
+      return res;
+    const auto& [node, port] = it->second;
+    // Not looked for in the node, which may only get it with a command that is
+    // queued. Those of an outlet are not inlets of the node.
+    if(!node || !port || port->which() != ossia::value_port::which
+       || qobject_cast<const Process::Outlet*>(inlet->parent()))
+      return res;
+    auto n = findNode(*context.execState, address.address);
+    if(!n || !n->get_parameter())
+      return res;
+    res.inlet = inlet;
+    res.target = {node, static_cast<ossia::value_inlet*>(port), n->get_parameter()};
     return res;
   }
 
-  // One that changes the ports of its process is an edit
-  if(!member.isEmpty() || inlet->changesPorts
-     || !qualifiers.accessors.empty() || qualifiers.unit)
-    return res;
-
-  watch(*inlet, user);
-  if(Process::isFed(*inlet))
-    return res;
-  auto it = inlets.find(inlet);
-  if(it == inlets.end())
-    return res;
-  const auto& [node, port] = it->second;
-  // Not looked for in the node, which may only get it with a command that is
-  // queued. Those of an outlet are not inlets of the node.
-  if(!node || !port || port->which() != ossia::value_port::which
-     || qobject_cast<const Process::Outlet*>(inlet->parent()))
-    return res;
-  auto n = findNode(*context.execState, address.address);
-  if(!n || !n->get_parameter())
-    return res;
-  res.inlet = inlet;
-  res.target = {node, static_cast<ossia::value_inlet*>(port), n->get_parameter()};
+  watch(*object, user);
+  if(auto it = scenes.find(object); it != scenes.end() && it->second.settings)
+    res.scenes = &it->second;
   return res;
 }
 
@@ -1433,6 +1495,8 @@ void SetupContext::applyChanges()
         all.push_back(user);
   for(auto user : all)
     user->applyChanges();
+  if(m_followersPending)
+    updateFollowers();
   if(m_stackingPending)
     updateStacking();
 }
@@ -1508,6 +1572,150 @@ void showExecuted(
   LocalTree::executed(inlet, v, event);
 }
 
+struct SetupContext::Follower
+{
+  struct Shown
+  {
+    QPointer<Process::Inlet> inlet;
+    std::shared_ptr<const ossia::scene_values> table;
+    std::weak_ptr<ossia::scene_follower> exec;
+    bool event{};
+  };
+  std::shared_ptr<ossia::scene_follower> exec;
+  std::shared_ptr<ossia::scene_clock> clock;
+  std::shared_ptr<const Shown> shown;
+};
+
+void SetupContext::updateFollower(const Process::Inlet& inlet)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(context.retired)
+    return;
+  const auto follow = inlet.sceneFollow();
+  const auto running = follow ? findScenes(inlet) : nullptr;
+  const auto it = running && running->settings
+                      ? inlets.find(const_cast<Process::Inlet*>(&inlet))
+                      : inlets.end();
+  if(it == inlets.end() || !it->second.first || !it->second.second
+     || it->second.second->which() != ossia::value_port::which
+     || !Process::canFollowScenes(inlet))
+  {
+    removeFollower(inlet);
+    return;
+  }
+
+  auto control
+      = qobject_cast<Process::ControlInlet*>(const_cast<Process::Inlet*>(&inlet));
+  const auto converted = [&](const ossia::value& v) {
+    return control && control->value().valid() ? ossia::convert(v, control->value()) : v;
+  };
+  const auto path = score::IDocument::unsafe_path(*running->interval);
+  const auto known = Process::matchFollow(*follow, path, *running->settings);
+  const auto matched
+      = Process::resolveFollow(inlet, known, path, *running->settings);
+  if(known.values.size() + known.patterns.size()
+     < follow->values.size() + follow->patterns.size())
+    qWarning() << inlet.name()
+               << "follows scenes that its interval does not have: their values are not "
+                  "used";
+  auto table = std::make_shared<ossia::scene_values>();
+  table->values.reserve(matched.values.size());
+  for(const auto& [id, v] : matched.values)
+    table->values.insert({id.val(), converted(v)});
+  if(matched.otherwise)
+    table->otherwise = converted(*matched.otherwise);
+
+  ossia::inlet_target target{
+      it->second.first, static_cast<ossia::value_inlet*>(it->second.second), nullptr};
+  if(const auto a = LocalTree::scriptableAddress(inlet); a.isSet())
+    if(auto n = findNode(*context.execState, a))
+      target.parameter = n->get_parameter();
+
+  auto& current = m_followers[&inlet];
+  if(current)
+  {
+    const auto& e = *current->exec;
+    // Another edit: the inlet keeps what it has, e.g. moved by hand since
+    if(current->clock == running->clock && e.target.node == target.node
+       && e.target.inlet == target.inlet && e.target.parameter == target.parameter
+       && e.table->values == table->values && e.table->otherwise == table->otherwise)
+      return;
+  }
+
+  auto next = std::make_unique<Follower>();
+  next->clock = running->clock;
+  next->exec = std::make_shared<ossia::scene_follower>();
+  next->exec->target = target;
+  next->exec->table = table;
+  next->exec->prepare();
+  if(control || target.parameter)
+  {
+    next->shown = std::make_shared<const Follower::Shown>(
+        const_cast<Process::Inlet*>(&inlet), table, next->exec,
+        target.inlet->data.is_event);
+    next->exec->written
+        = [&ctx = context, edit = context.weakEditionQueue(),
+           w = std::weak_ptr{next->shown}](int32_t scene, uint32_t count) {
+      auto queue = edit.lock();
+      return !queue || queue->try_enqueue([&ctx, w, scene, count] {
+          OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+          const auto s = w.lock();
+          const auto v = s && s->inlet ? s->table->find(scene) : nullptr;
+          if(!v)
+            return;
+          const auto exec = s->exec.lock();
+          // Not done by the audio thread, as it would allocate
+          if(ctx.execState && ossia::value_loans::memory(*v)
+             && exec && !exec->superseded(count))
+            if(const auto a = LocalTree::scriptableAddress(*s->inlet); a.isSet())
+              if(auto n = findNode(*ctx.execState, a); n && n->get_parameter())
+                n->get_parameter()->set_value_quiet(*v);
+          if(exec)
+            exec->mirrored(count);
+          if(auto control = qobject_cast<Process::ControlInlet*>(s->inlet.data()))
+            showExecuted(ctx, *control, *v, s->event);
+      });
+    };
+  }
+
+  ossia::scene_clock::follower_list room;
+  if(m_followers.size() > ossia::scene_clock::reserved_followers)
+    room.reserve(std::bit_ceil(m_followers.size()));
+
+  // The previous one goes with the command, freed off the audio thread
+  auto prev = std::exchange(current, std::move(next));
+  context.executionQueue.enqueue(
+      [clock = current->clock, exec = current->exec,
+       prev_clock = prev ? prev->clock : nullptr,
+       prev_exec = prev ? prev->exec : nullptr, room = std::move(room)]() mutable {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(prev_clock)
+      prev_clock->remove_follower(prev_exec.get());
+    clock->add_follower(exec, room);
+  });
+}
+
+bool SetupContext::followsScenes(const Process::Inlet& inlet) const noexcept
+{
+  if(!inlet.sceneFollow())
+    return false;
+  const auto running = findScenes(inlet);
+  return running && running->settings;
+}
+
+void SetupContext::removeFollower(const Process::Inlet& inlet)
+{
+  auto it = m_followers.find(&inlet);
+  if(it == m_followers.end())
+    return;
+  if(it->second && !context.retired)
+    context.executionQueue.enqueue([clock = it->second->clock, exec = it->second->exec] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      clock->remove_follower(exec.get());
+    });
+  m_followers.erase(it);
+}
+
 void SetupContext::pruneFollowers()
 {
   for(auto it = m_sourceFlags.begin(); it != m_sourceFlags.end();)
@@ -1517,6 +1725,35 @@ void SetupContext::pruneFollowers()
     else
       it = m_sourceFlags.erase(it);
   }
+  if(m_followers.empty())
+    return;
+  ossia::small_vector<const Process::Inlet*, 8> gone;
+  for(const auto& [inlet, f] : m_followers)
+    if(!inlets.contains(const_cast<Process::Inlet*>(inlet)))
+      gone.push_back(inlet);
+  for(auto inlet : gone)
+    removeFollower(*inlet);
+}
+
+void SetupContext::scheduleFollowers()
+{
+  // Once a command has changed both the scenes and the inlets that follow them
+  if(inlets.empty() || std::exchange(m_followersPending, true))
+    return;
+  QTimer::singleShot(0, this, [this] {
+    m_followersPending = false;
+    updateFollowers();
+  });
+}
+
+void SetupContext::updateFollowers()
+{
+  for(const auto& [inlet, exec] : inlets)
+    if(inlet->savedSceneFollow() || m_followers.contains(inlet))
+    {
+      updateFollower(*inlet);
+      updateSources(*inlet);
+    }
 }
 
 SetupContext::SetupContext(Context& other) noexcept
@@ -1545,6 +1782,7 @@ void SetupContext::rebind(QObject* port)
     return;
   if(auto in = qobject_cast<Process::Inlet*>(port))
   {
+    updateFollower(*in);
     targetChanged(*in);
     if(auto it = inlets.find(in); it != inlets.end())
       set_destination_impl(

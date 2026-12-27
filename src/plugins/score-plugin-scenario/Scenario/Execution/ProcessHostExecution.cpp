@@ -62,6 +62,20 @@ bool child_processes::follows_host(const child_state& st) const noexcept
   return st.running ? st.with_host : (auto_start && !m_host_running);
 }
 
+void child_processes::run(ossia::time_process& p, const ossia::token_request& req)
+{
+  if(auto scenes = p.followed_scenes())
+    scenes->defer(p, req);
+  else
+    p.state(req);
+}
+
+void child_processes::flush(const ossia::time_process& p) noexcept
+{
+  if(auto scenes = p.followed_scenes())
+    scenes->flush_deferred(p);
+}
+
 void child_processes::state(const ossia::token_request& req)
 {
   m_host_date = req.date;
@@ -116,7 +130,7 @@ void child_processes::state(const ossia::token_request& req)
     {
       st->date = req.date;
       st->show(req.date.impl);
-      process->state(req);
+      run(*process, req);
       continue;
     }
     if(req.date < st->start)
@@ -128,7 +142,7 @@ void child_processes::state(const ossia::token_request& req)
     tk.date = req.date - st->start;
     st->date = tk.date;
     st->show(tk.date.impl);
-    process->state(tk);
+    run(*process, tk);
   }
 }
 
@@ -195,20 +209,28 @@ void child_processes::stop()
     auto st = find(*process);
     if(!st)
       continue;
+    flush(*process);
     // A last empty token, for the node of a child in its own time to see
     // its stop.
     if(st->running && !st->with_host && process->node)
     {
-      ossia::token_request tk;
-      tk.prev_date = st->date;
-      tk.date = st->date;
-      process->node->request(tk);
+      if(process->node->requested_tokens.empty())
+      {
+        ossia::token_request tk;
+        tk.prev_date = st->date;
+        tk.date = st->date;
+        process->node->request(tk);
+      }
+      else
+      {
+        process->node->request_stop_token();
+      }
     }
     stop_one(process, *st);
   }
   for(auto& node : nodes)
   {
-    node->all_notes_off();
+    node->request_all_notes_off();
     node->request_note_release();
   }
 }

@@ -6,7 +6,18 @@
 #include <Device/Address/AddressSettings.hpp>
 #include <Device/Node/NodeListMimeSerialization.hpp>
 
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/PortItem.hpp>
+#include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Scene/Scene.hpp>
+
+#include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <Scenario/Commands/State/SnapshotProcess.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/serialization/MimeVisitor.hpp>
@@ -111,6 +122,91 @@ std::optional<State::Expression> droppedExpression(const QMimeData& mime)
     return std::nullopt;
   return State::parseExpression(
       "{" + State::toString(State::Pulse{messages[0].address.address}) + "}");
+}
+
+static State::MessageList draggedMessages(const QMimeData& mime)
+{
+  Mime<State::MessageList>::Deserializer des{mime};
+  State::MessageList res = des.deserialize();
+  // Some devices give their name alone
+  ossia::remove_erase_if(res, [](const State::Message& m) {
+    return m.address.address.path.isEmpty() || !m.value.valid();
+  });
+  return res;
+}
+
+bool canDropInSceneState(const QMimeData& mime)
+{
+  if(mime.hasFormat(score::mime::messagelist()))
+    return !draggedMessages(mime).empty();
+  return mime.hasFormat(score::mime::port()) || mime.hasFormat(score::mime::layerdata());
+}
+
+bool dropInSceneState(
+    const IntervalModel& interval, const Id<Process::Scene>& id, const QMimeData& mime,
+    const score::DocumentContext& ctx)
+{
+  const auto scenes = interval.scenes();
+  const auto scene = scenes ? scenes->find(id) : nullptr;
+  if(!scene)
+    return false;
+  if(mime.hasFormat(score::mime::messagelist()))
+  {
+    const auto added = draggedMessages(mime);
+    if(added.empty())
+      return false;
+    auto messages = scene->messages;
+    for(const auto& m : added)
+    {
+      auto it = ossia::find_if(
+          messages, [&](const State::Message& r) { return r.address == m.address; });
+      if(it != messages.end())
+        it->value = m.value;
+      else
+        messages.push_back(m);
+    }
+    CommandDispatcher<>{ctx.commandStack}.submit(
+        new Command::SetSceneMessages{interval, id, std::move(messages)});
+    return true;
+  }
+
+  // The controls that are not published yet become so in the same undo step
+  if(mime.hasFormat(score::mime::port()))
+  {
+    auto item = Dataflow::PortItem::clickedPort;
+    auto control
+        = item ? qobject_cast<const Process::ControlInlet*>(&item->port()) : nullptr;
+    if(!control || score::IDocument::try_documentFromObject(*control) != &ctx.document)
+      return false;
+    Command::snapshotControlInScene(interval, id, *control, ctx);
+    return true;
+  }
+  if(mime.hasFormat(score::mime::layerdata()))
+  {
+    const auto processes
+        = draggedProcesses(readJson(mime.data(score::mime::layerdata())), ctx);
+    if(processes.empty())
+      return false;
+    Command::snapshotProcessesInScene(interval, id, processes, ctx);
+    return true;
+  }
+  return false;
+}
+
+void setSceneTrigger(
+    const IntervalModel& interval, const Id<Process::Scene>& id,
+    State::Expression trigger)
+{
+  const auto scenes = interval.scenes();
+  const auto scene = scenes ? scenes->find(id) : nullptr;
+  if(!scene || (scene->triggerActive && State::identical(scene->trigger, trigger)))
+    return;
+  const auto& ctx = interval.context();
+  const auto name = Process::sceneText(*scenes, id);
+  const auto before = scene->trigger;
+  CommandDispatcher<>{ctx.commandStack}.submit(
+      new Command::SetSceneTrigger{interval, id, trigger});
+  showTriggerSet(name, before, trigger, ctx);
 }
 
 void showTriggerSet(

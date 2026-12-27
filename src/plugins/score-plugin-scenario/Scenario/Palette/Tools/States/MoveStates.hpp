@@ -184,7 +184,8 @@ public:
         const auto& ev_id = tn.events().front();
         auto date = this->currentPoint.date;
 
-        date = stateMachine.magnetic().getPosition(&stateMachine.model(), date);
+        // The event: what comes after it is moved too, and does not attract it
+        date = stateMachine.magnetic().follow(&scenar.event(ev_id), date);
 
         if(this->m_pressedPrevious)
         {

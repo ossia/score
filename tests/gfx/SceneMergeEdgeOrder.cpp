@@ -1,6 +1,6 @@
 // Several producers into one Scene In merge in the order the sink port keeps
 // its edges: by source node id, then output index (Edge::Edge). merge_scenes
-// is order-sensitive -- the first contributor carrying an active camera wins
+// is order-sensitive -- the last contributor carrying an active camera wins
 // -- and NodeRenderer stores the deliveries in a map keyed by the source
 // Port's address. Merging in map order made the winner depend on where the
 // allocator happened to put the two Ports: on macOS a Camera Array and a
@@ -10,8 +10,8 @@
 //
 // Two producers, each with its own active camera; the one created first
 // (lower node id) is given the Port at the HIGHER address, so address order
-// and node order disagree. Its camera must win, for the merged scene and for
-// forEachSceneOnPort, whichever order the deliveries arrive in.
+// and node order disagree. The camera of the other one must win, whichever
+// order the deliveries arrive in, and again after the cables are reordered.
 //
 // NO GPU: only the CPU process()/merge path is used, as in SceneMergeMemo.cpp.
 
@@ -100,10 +100,23 @@ TEST_CASE(
   }
 
   REQUIRE(r.scene.state);
-  CHECK(r.scene.state->active_camera_id.value == 101);
+  CHECK(r.scene.state->active_camera_id.value == 202);
 
-  std::vector<uint64_t> order;
-  r.forEachSceneOnPort(
-      0, [&](const ossia::scene_spec& s) { order.push_back(s.state->active_camera_id.value); });
-  CHECK(order == std::vector<uint64_t>{101, 202});
+  const auto order = [&] {
+    std::vector<uint64_t> ids;
+    r.forEachSceneOnPort(0, [&](const ossia::scene_spec& s) {
+      ids.push_back(s.state->active_camera_id.value);
+    });
+    return ids;
+  };
+  CHECK(order() == std::vector<uint64_t>{101, 202});
+
+  e1.setOrder(1);
+  r.inputsReordered();
+  CHECK(r.scene.state->active_camera_id.value == 101);
+  CHECK(order() == std::vector<uint64_t>{202, 101});
+
+  e1.setOrder(-1);
+  r.inputsReordered();
+  CHECK(r.scene.state->active_camera_id.value == 202);
 }

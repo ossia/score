@@ -48,6 +48,28 @@ inline constexpr int ValueAlignmentDataKey = 0x5C0F;
 //! left edge. No-op for widgets other than knobs.
 SCORE_LIB_BASE_EXPORT void setValueAlignment(QGraphicsItem& control, Qt::Alignment align);
 
+//! data() key: the number is the value that plays, not the edited one
+inline constexpr int ExecutedNumberDataKey = 0x5C11;
+
+inline void setExecutedNumber(QGraphicsItem& control, bool executed)
+{
+  if(control.data(ExecutedNumberDataKey).toBool() == executed)
+    return;
+  control.setData(ExecutedNumberDataKey, executed);
+  control.update();
+}
+
+//! The value to write under a control: the edited one while it is dragged.
+template <typename T>
+T shownNumber(
+    const QGraphicsItem& control, T value, T executed, bool hasExecuted,
+    bool grabbed) noexcept
+{
+  return hasExecuted && !grabbed && control.data(ExecutedNumberDataKey).toBool()
+             ? executed
+             : value;
+}
+
 //! No-op for widgets other than knobs and sliders
 SCORE_LIB_BASE_EXPORT void setValueOnHover(QGraphicsItem& control, bool onHover);
 

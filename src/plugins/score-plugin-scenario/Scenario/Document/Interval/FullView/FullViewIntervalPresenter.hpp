@@ -35,6 +35,7 @@ class SlotHandle;
 class AddLayerZone;
 class EmptyPlace;
 class NodalIntervalView;
+class SceneRow;
 class SnapLine;
 struct Timebars;
 class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
@@ -44,7 +45,6 @@ class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
 
 public:
   using view_type = FullViewIntervalView;
-  double topMargin() const noexcept;
 
   FullViewIntervalPresenter(
       ZoomRatio zoom, const IntervalModel& viewModel, const Process::Context& ctx,
@@ -68,6 +68,16 @@ public:
   void on_visibleRectChanged(QRectF);
 
   void setSnapLine(TimeVal t, bool enabled);
+  //! Also when the view is moved: the row of what plays the interval stays in sight
+  void placeRows();
+
+  //! Above the interval's view: the ruler
+  double topMargin() const noexcept;
+  double slotsTop() const noexcept override;
+  //! Null without scenes
+  SceneRow* sceneRow() const noexcept { return m_sceneRow; }
+  //! Something dropped on the ruler, in the scene. Returns whether it is taken.
+  bool dropOnRuler(QPointF scenePos, const QMimeData& mime);
 
   /**
    * Shows only @p proc, as its full view (LayerFactory::makeFullView), its
@@ -83,14 +93,9 @@ public:
 
 private:
   void updateTimeBars();
+  void updateSceneRow();
+  void updateSceneRowWidth();
   void updateSharedHeight();
-  void updateEmptyPlace();
-  //! What is seen of the interval
-  [[nodiscard]] QRectF shownPart() const;
-  void on_drop(QPointF pos, const QMimeData& mime);
-  void pickProcessToAdd();
-  EmptyPlace* m_emptyPlace{};
-  AddLayerZone* m_addLayer{};
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
@@ -131,6 +136,7 @@ private:
   QRectF m_sceneRect{};
 
   Timebars* m_timebars{};
+  SceneRow* m_sceneRow{};
   SnapLine* m_snapLine{};
 
   MusicalGrid* m_grid{};
@@ -140,6 +146,14 @@ private:
   QMetaObject::Connection m_metricsConnection;
 
   const Scenario::Settings::Model& m_settings;
+
+  void updateEmptyPlace();
+  //! What is seen of the interval
+  [[nodiscard]] QRectF shownPart() const;
+  void on_drop(QPointF pos, const QMimeData& mime);
+  void pickProcessToAdd();
+  EmptyPlace* m_emptyPlace{};
+  AddLayerZone* m_addLayer{};
 
   double slotHeight(const LayerData& ld) const noexcept;
   void createSoloSlot();

@@ -60,6 +60,8 @@ public:
   void setContainMessage(bool);
   void setBrokenReferences(bool);
   void setEmphasized(bool);
+  //! The scene it launches. Empty name: none
+  void setScene(const QString& name, const score::BrushSet* color);
   void setContainProcess(bool);
   void setSelected(bool arg);
   void setStatus(ExecutionStatus);
@@ -88,6 +90,8 @@ private:
   void updateOverlay();
   StatePresenter& m_presenter;
   StateOverlays* m_overlays{};
+  score::SimpleTextItem* m_sceneName{};
+  const score::BrushSet* m_sceneColor{};
   ExecutionStatusProperty m_status{};
   score::ColorBang m_execPing;
 
