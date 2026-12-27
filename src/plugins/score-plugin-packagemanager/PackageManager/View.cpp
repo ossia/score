@@ -104,11 +104,11 @@ PluginSettingsView::PluginSettingsView()
 
   auto tab_widget = new QTabWidget;
   grid->addWidget(tab_widget, 0, 0);
-  grid->addWidget(m_progress, 1, 0);
+  grid->addWidget(m_progress, 2, 0);
   m_message->setWordWrap(true);
   m_message->setTextFormat(Qt::PlainText);
   m_message->hide();
-  grid->addWidget(m_message, 2, 0);
+  grid->addWidget(m_message, 1, 0);
 
   {
     auto local_widget = new QWidget;
@@ -285,6 +285,7 @@ void PluginSettingsView::install()
       static_cast<PackagesModel*>(m_remoteAddons->model()),
       getCurrentRow(m_remoteAddons));
 
+  hide_message();
   m_progress->setVisible(true);
 
   install_package(addon);
@@ -348,6 +349,7 @@ void PluginSettingsView::update()
     return;
   }
 
+  hide_message();
   m_progress->setVisible(true);
   install_package(*it);
 }
@@ -357,6 +359,7 @@ void PluginSettingsView::updateAll()
   auto local_model = static_cast<PackagesModel*>(m_addonsOnSystem->model());
   auto remote_model = static_cast<PackagesModel*>(m_remoteAddons->model());
 
+  hide_message();
   for(auto& addon : local_model->addons())
   {
     auto key = addon.key;
@@ -389,6 +392,11 @@ void PluginSettingsView::show_message(const QString& text)
   m_message->show();
 }
 
+void PluginSettingsView::hide_message()
+{
+  m_message->hide();
+}
+
 void PluginSettingsView::reset_progress()
 {
   m_progress->setHidden(true);
@@ -397,7 +405,6 @@ void PluginSettingsView::reset_progress()
 
 void PluginSettingsView::progress_from_bytes(qint64 bytesReceived, qint64 bytesTotal)
 {
-  m_message->hide();
   m_progress->show();
   m_progress->setValue(((bytesReceived / 1024.) / (bytesTotal / 1024.)) * 100);
 }

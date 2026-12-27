@@ -6,6 +6,7 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/plugins/Addon.hpp>
+#include <score/plugins/settingsdelegate/SettingsDelegateFactory.hpp>
 #include <score/tools/Zip.hpp>
 #include <score/widgets/Notifications.hpp>
 
@@ -17,6 +18,10 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonObject>
+#include <QLabel>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QTableView>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -170,6 +175,75 @@ TEST_CASE("The archive of the platform is the last one", "[packagemanager]")
     REQUIRE(package->files.size() == 3);
     CHECK(package->files.back().toString() == QString{platform} + ".zip");
   }
+}
+
+TEST_CASE("An error stays while another package downloads", "[packagemanager]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Setup s{ctx};
+    s.package("A", 1, QUrl{"http://127.0.0.1:1/a.zip"});
+    s.package("B", 2, QUrl{"http://127.0.0.1:1/b.zip"});
+
+    score::SettingsDelegateFactory* factory{};
+    const auto key = UuidKey<score::SettingsDelegateFactory>::fromString(
+        std::string{"96d1d318-76d3-4313-87d8-0e80ba18ac28"});
+    for(auto& f : ctx.interfaces<score::SettingsDelegateFactoryList>())
+      if(f.concreteKey() == key)
+        factory = &f;
+    REQUIRE(factory);
+    auto* view = factory->makeView();
+    REQUIRE(view);
+    QWidget page;
+    view->setParent(&page);
+    auto* presenter = factory->makePresenter(s.pm, *view, &page);
+    REQUIRE(presenter);
+    auto* widget = view->getWidget();
+    widget->setParent(&page);
+    page.resize(700, 500);
+    page.show();
+    score::test::settle();
+
+    auto* bar = widget->findChild<QProgressBar*>();
+    REQUIRE(bar);
+    QTableView* remote{};
+    for(auto* table : widget->findChildren<QTableView*>())
+      if(table->model() == &s.pm.remotePlugins)
+        remote = table;
+    REQUIRE(remote);
+    const auto error = [&]() -> const QLabel* {
+      for(const auto* label : widget->findChildren<QLabel*>())
+        if(label->isVisible() && label->text() == "Nothing there")
+          return label;
+      return nullptr;
+    };
+
+    remote->selectRow(0);
+    CHECK(!error());
+    s.pm.warning("A", "Nothing there");
+    REQUIRE(error());
+    // The other one goes on
+    s.pm.progress_from_bytes(100, 1000);
+    score::test::settle();
+    REQUIRE(error());
+    CHECK(bar->isVisible());
+    CHECK(bar->value() == 10);
+    CHECK(bar->y() > error()->y());
+
+    remote->selectRow(1);
+    CHECK(!error());
+
+    // Another one started
+    s.pm.warning("A", "Nothing there");
+    REQUIRE(error());
+    for(auto* button : widget->findChildren<QPushButton*>())
+      if(button->text() == "Install")
+      {
+        button->setVisible(true);
+        button->setEnabled(true);
+        Q_EMIT button->pressed();
+      }
+    CHECK(!error());
+  });
 }
 
 TEST_CASE("Package downloads", "[packagemanager]")
