@@ -13,6 +13,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <ossia/dataflow/bypass.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/for_each_port.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
@@ -278,6 +279,24 @@ void SetupContext::register_inlet_impl(
 
   // Assigned: an entry left at this address must not win over the port
   inlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
+}
+
+std::size_t portKind(Process::PortType t) noexcept
+{
+  switch(t)
+  {
+    case Process::PortType::Audio:
+      return ossia::audio_port::which;
+    case Process::PortType::Midi:
+      return ossia::midi_port::which;
+    case Process::PortType::Texture:
+      return ossia::texture_port::which;
+    case Process::PortType::Geometry:
+      return ossia::geometry_port::which;
+    case Process::PortType::Message:
+      break;
+  }
+  return ossia::value_port::which;
 }
 
 template <typename Impl>
@@ -849,9 +868,18 @@ void SetupContext::replace_node(
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     using namespace std;
     swap(p->node, n);
-    // The graph reads the mute from the node: the new one is as muted
+    // The graph reads the state from the node: the new one has the same, and
+    // what the old one had to fade with.
     if(p->node)
-      p->node->set_mute(!p->unmuted());
+    {
+      if(n && n != p->node)
+      {
+        std::unique_ptr<ossia::bypass_buffers> buffers;
+        n->set_bypass_buffers(buffers);
+        p->node->set_bypass_buffers(buffers);
+      }
+      p->apply_state(*p->node);
+    }
   });
 }
 

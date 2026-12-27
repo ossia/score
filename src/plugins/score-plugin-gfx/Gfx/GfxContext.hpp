@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <span>
 #include <Process/Dataflow/CableData.hpp>
@@ -17,6 +18,7 @@
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/detail/small_flat_map.hpp>
+#include <ossia/detail/triple_buffer.hpp>
 #include <ossia/detail/variant.hpp>
 #include <ossia/gfx/port_index.hpp>
 #include <ossia/network/value/value.hpp>
@@ -67,6 +69,22 @@ struct EdgeSpec
     if(second != other.second)
       return second < other.second;
     return type < other.type;
+  }
+};
+
+//! What the execution wants connected, as one coherent set.
+struct GfxConnections
+{
+  //! Sorted, without duplicates
+  std::vector<EdgeSpec> edges;
+
+  //! Nodes which are bypassed: not drawn, but not forgotten. Sorted.
+  std::vector<int32_t> kept;
+
+  void reserve(std::size_t n)
+  {
+    edges.reserve(n);
+    kept.reserve(n);
   }
 };
 

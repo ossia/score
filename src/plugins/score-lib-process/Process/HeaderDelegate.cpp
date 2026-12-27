@@ -4,6 +4,7 @@
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LiveTake.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/Style/Pixmaps.hpp>

@@ -356,7 +356,19 @@ public:
       ossia::outlet&,
       const smallfun::function<void(Inlet&, ossia::inlet&)>&) const noexcept;
 
+  //! Whether what the outlet sends also goes to the parent: to the interval the
+  //! process is in, then up the hierarchy. For audio, MIDI, textures and
+  //! geometries; false unless a process or the user says otherwise.
+  bool propagate() const noexcept { return m_propagate; }
+  void setPropagate(bool propagate);
+  void propagateChanged(bool propagate)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, propagateChanged, propagate)
+  PROPERTY(
+      bool, propagate W_READ propagate W_WRITE setPropagate W_NOTIFY propagateChanged)
+
 protected:
+  bool m_propagate{false};
+
   Outlet() = delete;
   Outlet(const Outlet&) = delete;
   Outlet(const QString& name, Id<Process::Port> c, QObject* parent);
@@ -420,11 +432,6 @@ public:
   QByteArray saveData() const noexcept override;
   void loadData(const QByteArray& arr, PortLoadDataFlags = {}) noexcept override;
 
-  bool propagate() const;
-  void setPropagate(bool propagate);
-  void propagateChanged(bool propagate)
-      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, propagateChanged, propagate)
-
   double gain() const;
   void setGain(double g);
   void gainChanged(double g) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, gainChanged, g)
@@ -453,8 +460,6 @@ public:
   std::unique_ptr<Process::ControlInlet> gainInlet;
   std::unique_ptr<Process::ControlInlet> panInlet;
 
-  PROPERTY(
-      bool, propagate W_READ propagate W_WRITE setPropagate W_NOTIFY propagateChanged)
   PROPERTY(double, gain W_READ gain W_WRITE setGain W_NOTIFY gainChanged)
   PROPERTY(pan_weight, pan W_READ pan W_WRITE setPan W_NOTIFY panChanged)
   PROPERTY(
@@ -467,7 +472,6 @@ private:
   pan_weight m_pan;
   int m_upmixMode{};
   int m_upmixChannels{};
-  bool m_propagate{false};
 };
 
 class SCORE_LIB_PROCESS_EXPORT MidiInlet : public Inlet

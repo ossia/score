@@ -48,6 +48,8 @@ struct AddressAccessor;
 namespace Execution
 {
 struct Transaction;
+//! ossia::audio_port::which... for a type of port
+SCORE_LIB_PROCESS_EXPORT std::size_t portKind(Process::PortType t) noexcept;
 //! The scenes of a running interval
 struct RunningScenes
 {

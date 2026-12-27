@@ -463,6 +463,13 @@ if(TARGET score_plugin_gfx)
     PLUGINS score_plugin_gfx score_plugin_media score_plugin_scenario score_lib_process)
 endif()
 
+# The bypass and the mute of a process, as used: buttons, old documents, a
+# Nodal process with its content.
+score_add_test(test_integration_process_bypass
+  SOURCES ProcessBypassTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
+          score_plugin_media score_plugin_fx)
 
 # The icons of the headers of nodes and slots, as they are painted
 if(TARGET score_plugin_nodal)
@@ -1723,6 +1730,14 @@ score_add_test(test_integration_inspector_no_window
   SOURCES InspectorNoWindowTest.cpp
   GUI
   PLUGINS score_plugin_nodal score_plugin_scenario score_lib_process)
+
+# The header of a node: propagation, host ports, double click on the name
+score_add_test(test_integration_node_header
+  SOURCES NodeHeaderTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_dataflow score_lib_process)
+target_link_libraries(test_integration_node_header PRIVATE ${QT_PREFIX}::GuiPrivate)
+
 # Beside the timeline, its overview scrolls it up and down
 score_add_test(test_integration_timeline_minimap
   SOURCES TimelineMinimapTest.cpp

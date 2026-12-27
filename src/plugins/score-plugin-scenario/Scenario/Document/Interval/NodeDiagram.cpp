@@ -167,7 +167,7 @@ NodeDiagram::NodeDiagram(
     const QRectF rect = estimatedNodeBounds(*proc).translated(proc->position());
     largest = largest.expandedTo(rect.size());
     nodes.push_back(
-        {rect, nodeType(*proc), !proc->muted()});
+        {rect, nodeType(*proc), proc->nodeState() == Process::NodeState::On});
     bounds = bounds.united(rect);
   }
 

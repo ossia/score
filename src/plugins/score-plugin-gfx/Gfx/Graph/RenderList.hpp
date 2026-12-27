@@ -320,6 +320,18 @@ public:
    */
   std::vector<score::gfx::NodeRenderer*> renderers;
 
+  struct KeptRenderer
+  {
+    score::gfx::Node* node{};
+    score::gfx::NodeRenderer* renderer{};
+    //! Of the output, when it was last drawn
+    QSize renderSize;
+  };
+  /**
+   * @brief Renderers of the bypassed nodes: not drawn, in neither list above.
+   */
+  std::vector<KeptRenderer> keptRenderers;
+
   /** @brief Clear the renderers so that they get reinitialized on the next frame */
   void clearRenderers();
 
