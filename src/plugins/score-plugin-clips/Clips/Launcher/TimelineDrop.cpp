@@ -64,7 +64,8 @@ bool DropClipsInInterval::drop(
 
 namespace
 {
-//! Whether all of it has a course, thus a place on a track
+//! Whether all of it has a course, thus a place on a track. Not what is imported
+//! with a dialog of its own.
 bool isMedia(const QMimeData& mime, const score::DocumentContext& ctx)
 {
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
@@ -77,6 +78,8 @@ bool isMedia(const QMimeData& mime, const score::DocumentContext& ctx)
       return false;
     const auto all = handlers.candidates({path, path, file.fileName(), file.baseName()});
     return !all.empty() && ossia::all_of(all, [&](const auto handler) {
+      if(handler->onlyDropsPaths())
+        return false;
       const auto factory = factories.get(handler->processKey());
       if(!factory)
         return false;
