@@ -5114,6 +5114,17 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
       CHECK(contrast < 2.5);
       CHECK(contrast < 0.75 * contrastCell);
     }
+    // Not after what adds a scene, dragged or not
+    const auto beyond = [&] {
+      for(int lane : {0, 1, 2})
+      {
+        CAPTURE(lane);
+        REQUIRE(!f.view.rect({lane, 3}).isEmpty());
+        CHECK(strongest({lane, 3}).first < 1.05);
+      }
+    };
+    REQUIRE(f.launcher.rows().size() == 2);
+    beyond();
 
     const QPoint at = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 0)));
     QDragEnterEvent enter{at, Qt::CopyAction, &file, Qt::LeftButton, {}};
@@ -5126,6 +5137,7 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     CAPTURE(contrastThere, there, contrastLater, later);
     CHECK(contrastLater >= 4.5);
     CHECK(later < 0.8 * there);
+    beyond();
     QDragLeaveEvent leave;
     QApplication::sendEvent(f.gv.viewport(), &leave);
   });

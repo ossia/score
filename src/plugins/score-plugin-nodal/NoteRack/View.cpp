@@ -891,6 +891,14 @@ void View::paintBorder(QPainter& p, const QRectF& r) const
   (selected ? Process::GridStyle::selected : Process::GridStyle::current)(p, r, 3.);
 }
 
+int View::nextNote() const noexcept
+{
+  int res = -1;
+  for(const auto& pad : m_model.pads())
+    res = std::max(res, pad.note + 1);
+  return res >= 0 ? res : noteOf(m_bank, 0);
+}
+
 void View::paintPad(QPainter& p, int note) const
 {
   const auto& sk = skin();
@@ -1037,11 +1045,12 @@ void View::paintPad(QPainter& p, int note) const
         mix(mix(style().background, style().cell[0], hovered ? 0.6 : 0.25),
             style().accent, 0.75 * unanswered / 255.));
     p.drawRoundedRect(whole, 3., 3.);
-    style().emptyPlace(
-        p, whole,
-        target    ? Process::Place::Lands
-        : hovered ? Process::Place::Hovered
-                  : Process::Place::RestLater);
+    if(target || hovered || note <= nextNote())
+      style().emptyPlace(
+          p, whole,
+          target    ? Process::Place::Lands
+          : hovered ? Process::Place::Hovered
+                    : Process::Place::RestLater);
     if(m_alone && selectedPlace() == note)
       paintBorder(p, whole);
     if(whole.height() >= (hovered ? name_and_add : 9.))

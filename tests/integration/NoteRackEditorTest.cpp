@@ -3138,6 +3138,32 @@ TEST_CASE("Note rack editor: a move says nothing", "[noterack][ui][gui]")
   });
 }
 
+TEST_CASE("Note rack editor: the places at rest go up to the one after the last pad", "[noterack][ui][gui][paint]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    Editor e{doc, m};
+    // At the top right, where there is no name
+    const auto corner = [&](int note) {
+      const auto r = e.view->rect({Part::Pad, note});
+      const auto at = Process::GridStyle::emptyPlaceRect(r);
+      return e.picture({at.right() - 9., at.y() - 1., 7., 7.});
+    };
+    // The first one of an empty rack
+    CHECK(corner(36) != corner(37));
+    CHECK(corner(37) == corner(38));
+
+    addPad(m, -1, 36, dc);
+    addPad(m, -1, 39, dc);
+    for(int note : {37, 38, 40})
+    {
+      CAPTURE(note);
+      CHECK(corner(note) != corner(41));
+    }
+    CHECK(corner(41) == corner(42));
+  });
+}
+
 TEST_CASE(
     "Note rack editor: the plus of a small place is alone in it", "[noterack][ui][gui]")
 {

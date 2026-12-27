@@ -207,6 +207,8 @@ private:
   void followHelp();
   void paintBanks(QPainter&) const;
   void paintPad(QPainter&, int note) const;
+  //! After the last pad
+  [[nodiscard]] int nextNote() const noexcept;
   //! Of the pad or of the place that the keys are for
   void paintBorder(QPainter& p, const QRectF& r) const;
   //! The line of the name of a pad that is high enough for two

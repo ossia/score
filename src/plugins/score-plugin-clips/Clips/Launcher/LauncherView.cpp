@@ -1330,7 +1330,8 @@ void View::paint_impl(QPainter* painter) const
         // Nothing is there yet: only what can be done in it is shown.
         const bool first = (l.lanes == 0 && i == 0 && j < std::max(l.scenes, 1))
                            || (l.scenes == 0 && j == 0 && i < l.lanes);
-        if(l.lanes == 0 && l.scenes == 0 && !first && !m_fits && !hovered)
+        // Up to the next scene and the next lane
+        if(!hovered && (j > l.scenes || (l.lanes == 0 && l.scenes == 0 && !first && !m_fits)))
           continue;
         style.emptyPlace(
             p, cell,
