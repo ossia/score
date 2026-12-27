@@ -29,6 +29,7 @@
 #include <score/widgets/TimeSpinBox.hpp>
 
 #include <Process/ApplicationPlugin.hpp>
+#include <Magnetism/MagnetismAdjuster.hpp>
 #include <core/application/ApplicationInterface.hpp>
 #include <core/application/ApplicationSettings.hpp>
 #include <core/presenter/DocumentManager.hpp>
@@ -304,7 +305,7 @@ void ApplicationPlugin::on_documentChanged(
     if(context.applicationSettings.gui)
     {
       if(m_speedSlider)
-        m_speedSlider->setInterval(root.baseInterval());
+        m_speedSlider->setInterval(root.baseInterval(), newdoc->context());
     }
 
     // Setup audio & devices

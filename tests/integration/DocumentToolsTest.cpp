@@ -19,6 +19,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 #include <core/view/CentralViewStack.hpp>
@@ -426,6 +427,37 @@ TEST_CASE(
       slider->setSpeed(1.);
       score::test::settle();
       CHECK(root.duration.speed() == 1.);
+      slider->sliderReleased();
+
+      // One undo step a gesture
+      auto& stack = doc->commandStack();
+      const int index = stack.currentIndex();
+      const auto mouse = [&](QEvent::Type type, double at, Qt::MouseButton button) {
+        const QPointF pos{slider->width() * at, slider->height() / 2.};
+        QMouseEvent e{
+            type, pos, slider->mapToGlobal(pos), button,
+            type == QEvent::MouseButtonRelease ? Qt::NoButton : button, Qt::NoModifier};
+        QApplication::sendEvent(slider, &e);
+      };
+      mouse(QEvent::MouseButtonPress, 0.5, Qt::LeftButton);
+      for(double at : {0.55, 0.6, 0.65, 0.7})
+        mouse(QEvent::MouseMove, at, Qt::LeftButton);
+      mouse(QEvent::MouseButtonRelease, 0.7, Qt::LeftButton);
+      const double dragged = root.duration.speed();
+      CHECK(dragged > 1.5);
+      CHECK(stack.currentIndex() == index + 1);
+      stack.undo();
+      CHECK(root.duration.speed() == 1.);
+      CHECK(slider->speed() == 1.);
+      stack.redo();
+      CHECK(root.duration.speed() == dragged);
+
+      mouse(QEvent::MouseButtonDblClick, 0.7, Qt::LeftButton);
+      CHECK(root.duration.speed() == 1.);
+      CHECK(stack.currentIndex() == index + 2);
+      stack.undo();
+      CHECK(root.duration.speed() == dragged);
+      stack.undo();
     }
   });
 }
