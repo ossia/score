@@ -136,11 +136,22 @@ private:
       name.setRight(mark.left() - 2);
       paintTriggerMark(*p, QRectF{mark}.center(), look);
     }
+    {
+      auto bold = font;
+      bold.setBold(true);
+      const auto number = QString::number(index.row());
+      p->setFont(bold);
+      p->setPen(
+          selected ? text
+                   : score::readable(scene->color.getBrush().color(), ground, 4.5));
+      p->drawText(name, Qt::AlignVCenter | Qt::AlignLeft, number);
+      name.setLeft(name.left() + QFontMetrics{bold}.horizontalAdvance(number) + 6);
+      p->setFont(font);
+      p->setPen(text);
+    }
     p->drawText(
         name, Qt::AlignVCenter | Qt::AlignLeft,
-        QFontMetrics{font}.elidedText(
-            Process::sceneText(index.row(), scene->name), Qt::ElideRight,
-            name.width() - 2));
+        QFontMetrics{font}.elidedText(scene->name, Qt::ElideRight, name.width() - 2));
 
     p->setRenderHint(QPainter::Antialiasing, true);
     const QRectF button = partIn(o.rect, Part::Launch);
