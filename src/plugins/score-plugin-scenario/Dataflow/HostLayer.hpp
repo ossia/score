@@ -148,6 +148,10 @@ private:
   void placeZoomControls();
   void placeNodesLater();
 
+  //! And selects it. @p preset is loaded in it, and names it.
+  void addChild(
+      const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+      const Process::Preset* preset = nullptr);
   void resetOwnPorts();
   void layoutOwnPorts();
 

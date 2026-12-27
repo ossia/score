@@ -467,6 +467,13 @@ void HostPresenter::layoutOwnPorts()
   placeNodes();
 }
 
+void HostPresenter::addChild(
+    const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+    const Process::Preset* preset)
+{
+  Scenario::addChildProcess(context().context, m_host, key, data, pos, preset);
+}
+
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
 {
   QPointF pos = dropPos;
@@ -557,6 +564,10 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
       m.commit();
       ctx.selectionStack.pushNewSelection({child});
     }
+  }
+  else if(const auto snippet = Scenario::draggedSnippet(mime); !snippet.isEmpty())
+  {
+    Scenario::dropSnippetInHost(ctx, m_host, pos, snippet);
   }
   else
   {

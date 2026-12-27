@@ -526,4 +526,13 @@ const ProcessHost* asHost(const QObject* obj) noexcept
 {
   return asHost(const_cast<QObject*>(obj));
 }
+
+bool ownedByHost(const ProcessModel& proc) noexcept
+{
+  if(proc.madeByParent())
+    return true;
+  const auto host = asHost(static_cast<const QObject*>(proc.parent()));
+  return host && host->ownsChild(proc);
+}
+
 }
