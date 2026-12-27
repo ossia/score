@@ -577,6 +577,12 @@ if(TARGET score_plugin_fx)
       SCORE_TEST_HAS_GFX=1)
   endif()
 
+  # The speed of an interval: played with, not edited.
+  score_add_test(test_integration_interval_speed
+    SOURCES IntervalSpeedTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process)
+
   # The expression of the Expression processes takes the width of its node.
   score_add_test(test_integration_expression_editor_width
     SOURCES ExpressionEditorWidthTest.cpp
