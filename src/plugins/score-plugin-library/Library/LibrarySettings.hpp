@@ -40,12 +40,14 @@ namespace score
 class FormWidget;
 }
 class QCheckBox;
+class QComboBox;
 namespace Library::Settings
 {
 class SCORE_PLUGIN_LIBRARY_EXPORT Model final : public score::SettingsDelegateModel
 {
   W_OBJECT(Model)
   QString m_RootPath;
+  QString m_PresetFiles;
 
 public:
   Model(
@@ -65,10 +67,14 @@ public:
   QStringList getIncludePaths() const noexcept;
 
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_LIBRARY_EXPORT, QString, RootPath)
+  //! What a preset saved does with the files it uses out of the library: "Ask",
+  //! "Copy" or "Keep"
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_LIBRARY_EXPORT, QString, PresetFiles)
 private:
 };
 
 SCORE_SETTINGS_PARAMETER(Model, RootPath)
+SCORE_SETTINGS_PARAMETER(Model, PresetFiles)
 
 class View : public score::GlobalSettingsView
 {
@@ -77,6 +83,7 @@ public:
   View();
 
   SETTINGS_UI_PATH_HPP(RootPath)
+  SETTINGS_UI_COMBOBOX_HPP(PresetFiles)
 
 private:
   QWidget* getWidget() override;

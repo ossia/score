@@ -100,6 +100,9 @@ FileReport runFileOperation(
   FileReport report;
 
   ExternalFileMap map{[&](const ExternalFileRef& ref) -> QString {
+    if(ref.usage == FileUsage::Script || ref.usage == FileUsage::Origin)
+      return {};
+
     FileEntry entry;
     entry.storedPath = ref.path;
     entry.kind = ref.kind;
