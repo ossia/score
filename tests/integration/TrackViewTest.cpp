@@ -2195,6 +2195,22 @@ TEST_CASE("A clip has one inspector, from wherever it is reached", "[clips][gui]
     }
     CHECK(interval->findChild<QToolButton*>("Muted"));
 
+    // The speeds have their room, down to the narrowest panel
+    for(int width : {200, 230, 260, 400})
+    {
+      clip->resize(width, 900);
+      score::test::spin(30);
+      const auto speeds
+          = clip->findChild<QWidget*>("SpeedSlider")->findChildren<Inspector::ChoiceButton*>();
+      REQUIRE(speeds.size() == 5);
+      for(auto b : speeds)
+      {
+        INFO(width << ": " << b->accessibleName().toStdString() << ", " << b->width());
+        const auto number = b->accessibleName().section(' ', -1);
+        CHECK(b->fontMetrics().horizontalAdvance(number) + 4 <= b->width());
+      }
+    }
+
     // In the full view, from its background too
     auto& pres
         = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(f.doc);

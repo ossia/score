@@ -65,7 +65,11 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
           QStringLiteral("× ") + QString::number(factor), QString::number(factor), this};
       pb->setAccessibleName(QObject::tr("Speed × %1").arg(factor));
       pb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-      pb->setMinimumWidth(score::scaledPixels(17));
+      score::onSkinChange(pb, [pb, factor] {
+        pb->setMinimumWidth(
+            pb->fontMetrics().horizontalAdvance(QString::number(factor))
+            + score::scaledPixels(6));
+      });
 
       connect(pb, &QToolButton::clicked, this, [this, factor] {
         m_slider->setSpeed(factor);
