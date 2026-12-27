@@ -274,9 +274,12 @@ void EventActions::removeTriggerFromTimeSync()
     }
   }
 
+  const auto& sync = *selectedTimeSyncs.front();
+  if(!sync.active())
+    return;
+
   auto cmd = m_triggerCommandFactory.make(
-      &Scenario::Command::TriggerCommandFactory::make_removeTriggerCommand,
-      **selectedTimeSyncs.begin());
+      &Scenario::Command::TriggerCommandFactory::make_removeTriggerCommand, sync);
 
   if(cmd)
     dispatcher().submit(cmd);

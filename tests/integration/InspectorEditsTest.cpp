@@ -317,6 +317,15 @@ TEST_CASE("Removing a trigger without a focused score", "[integration][inspector
     action->setEnabled(true);
     action->trigger();
     CHECK(f.steps() == n);
+
+    auto* add = ctx.actions.action<Actions::AddTrigger>().action();
+    add->setEnabled(true);
+    add->trigger();
+    REQUIRE(f.sync->active());
+    action->setEnabled(true);
+    action->trigger();
+    CHECK(!f.sync->active());
+    CHECK(f.steps() == n + 2);
   });
 }
 
