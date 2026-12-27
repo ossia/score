@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/StepGrid/ShownPattern.hpp>
+
 #include <score_plugin_midi_export.h>
 #include <QPointer>
 #include <QTimer>
@@ -16,6 +18,8 @@ class QFormLayout;
 class QHBoxLayout;
 class QPushButton;
 class QLabel;
+class QLineEdit;
+class QSpacerItem;
 class QSpinBox;
 class QToolButton;
 namespace score
@@ -47,9 +51,12 @@ public:
   QWidget* lanePanel() const noexcept { return m_lanePanel; }
 
 private:
+  void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   bool eventFilter(QObject* watched, QEvent* event) override;
   QWidget* makeLanePanel();
+  void fitLanePanel();
   void updateLanePanel();
   void showStepMenu(int lane, int step, QPoint screen);
   void updateBank();
@@ -67,7 +74,10 @@ private:
 
   QHBoxLayout* m_bank{};
   std::vector<QToolButton*> m_bankButtons;
+  QToolButton* m_addPattern{};
   QToolButton* m_removePattern{};
+  //! Whether the scenes choose the pattern
+  QToolButton* m_follow{};
   QToolButton* m_paste{};
   QLabel* m_status{};
   QToolButton* m_select{};
@@ -83,6 +93,9 @@ private:
   QSpinBox* m_pulses{};
   QSpinBox* m_rotation{};
   QComboBox* m_combine{};
+  QLineEdit* m_name{};
+  //! What plays does not replace the pattern in an editor that is seen
+  Process::ShownPattern::Hold m_held;
   QSpinBox* m_steps{};
   QSpinBox* m_rate{};
   int m_playing{-1};
@@ -91,6 +104,10 @@ private:
   QTimer m_blinking;
 
   QWidget* m_lanePanel{};
+  QToolButton* m_showLanePanel{};
+  //! As wide as the grid and the panel need, once it is asked for
+  QSpacerItem* m_room{};
+  QLabel* m_bankLabel{};
   QGraphicsScene* m_scene{};
   QGraphicsView* m_graphics{};
   View* m_view{};

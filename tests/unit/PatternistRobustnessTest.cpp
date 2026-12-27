@@ -3,13 +3,21 @@
 // of painting. The [.][measure] cases print numbers and the [.][shots] ones
 // render images into $PATTERNIST_SHOTS; both run on demand only.
 
+#include <Process/Style/GridStyle.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Execution/ScenarioExecution.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <score_test/Events.hpp>
+#include <Scenario/Document/Interval/PatternRow.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
+#include <score/graphics/InfiniteScroller.hpp>
+#include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
@@ -25,21 +33,28 @@
 
 #include <score/model/Skin.hpp>
 
+#include <ossia/detail/flat_map.hpp>
 #include <ossia/detail/flicks.hpp>
 
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QGraphicsScene>
+#include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
+#include <QShortcut>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QPainter>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 
@@ -51,10 +66,14 @@
 #include <Patternist/PatternModel.hpp>
 #include <Patternist/PatternNode.hpp>
 #include <Patternist/PatternView.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <libremidi/writer.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Mouse.hpp>
+#include <score_test/PatternTabs.hpp>
 #include <score_test/Project.hpp>
 
 #include <atomic>
@@ -265,6 +284,7 @@ struct fixture
   {
     port.messages.clear();
     ossia::exec_state_facade fac{&st};
+    static_cast<ossia::graph_node&>(node).begin_execution();
     static_cast<ossia::graph_node&>(node).run(tk, fac);
   }
 
@@ -327,6 +347,7 @@ TEST_CASE(
     {
       f.port.messages.clear();
       ossia::exec_state_facade fac{&f.st};
+      static_cast<ossia::graph_node&>(f.node).begin_execution();
       static_cast<ossia::graph_node&>(f.node).run(f.musical(t, t + 250), fac);
     }
     allocs = a.count();
@@ -355,6 +376,7 @@ TEST_CASE(
       ossia::token_request tk{
           ossia::time_value{0}, ossia::time_value{100}, ossia::time_value{100000},
           ossia::time_value{0}, 1., ossia::time_signature{4, 4}, 120.};
+      static_cast<ossia::graph_node&>(f.node).begin_execution();
       static_cast<ossia::graph_node&>(f.node).run(tk, fac);
     }
     allocs = a.count();
@@ -378,6 +400,7 @@ TEST_CASE(
     alloc_scope a;
     ossia::exec_state_facade fac{&f.st};
     f.port.messages.clear();
+    static_cast<ossia::graph_node&>(f.node).begin_execution();
     static_cast<ossia::graph_node&>(f.node).run(f.musical(0, 250), fac);
     allocs = a.count();
   }
@@ -647,6 +670,7 @@ TEST_CASE(
   const auto struck = [&](int64_t a, int64_t b) {
     port.messages.clear();
     ossia::exec_state_facade fac{&f.st};
+    static_cast<ossia::graph_node&>(*node).begin_execution();
     static_cast<ossia::graph_node&>(*node).run(f.musical(a, b), fac);
     int n = -1;
     for(auto& m : port.messages)
@@ -688,6 +712,7 @@ TEST_CASE(
   const auto struck = [&](int64_t a, int64_t b) {
     port.messages.clear();
     ossia::exec_state_facade fac{&f.st};
+    static_cast<ossia::graph_node&>(*node).begin_execution();
     static_cast<ossia::graph_node&>(*node).run(f.musical(a, b), fac);
     std::set<int> notes;
     for(auto& m : port.messages)
@@ -748,6 +773,7 @@ TEST_CASE(
     auto& out = *n.out.target<ossia::midi_port>();
     out.messages.clear();
     ossia::exec_state_facade fac{&f.st};
+    static_cast<ossia::graph_node&>(n).begin_execution();
     static_cast<ossia::graph_node&>(n).run(f.musical(a, b, start), fac);
     int step = 0;
     for(auto& m : out.messages)
@@ -880,6 +906,7 @@ TEST_CASE("patternist: worst-case run() cost", "[.][midi][pattern][measure]")
       auto t0 = clk::now();
       f.port.messages.clear();
       ossia::exec_state_facade fac{&f.st};
+      static_cast<ossia::graph_node&>(f.node).begin_execution();
       static_cast<ossia::graph_node&>(f.node).run(f.musical(t, t + span), fac);
       const double us = std::chrono::duration<double, std::micro>(clk::now() - t0).count();
       worst = std::max(worst, us);
@@ -926,6 +953,7 @@ TEST_CASE(
     alloc_scope a;
     f.port.messages.clear();
     ossia::exec_state_facade fac{&f.st};
+    static_cast<ossia::graph_node&>(f.node).begin_execution();
     static_cast<ossia::graph_node&>(f.node).run(f.musical(t, t + 250), fac);
     allocs += a.count();
     total += std::chrono::duration<double, std::micro>(clk::now() - t0).count();
@@ -1094,6 +1122,51 @@ TEST_CASE(
                                    << int(proc->patterns()[1].lanes[0].note));
     CHECK(proc->patterns()[0].lanes[0].note == original0.lanes[0].note);
     CHECK(proc->patterns()[1] == p1);
+  });
+}
+
+TEST_CASE(
+    "patternist: a drag keeps what is edited in the other patterns",
+    "[midi][pattern][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto proc = add_pattern_process(*doc);
+    REQUIRE(proc);
+    auto list = proc->patterns();
+    list.push_back(list[0]);
+    proc->setPatterns(list);
+    const auto before = proc->patterns();
+
+    // A script that changes another pattern once
+    bool reacted{};
+    QObject::connect(proc, &ProcessModel::patternsChanged, proc, [&] {
+      if(std::exchange(reacted, true))
+        return;
+      auto other = proc->patterns()[1];
+      other.lanes[0].note = 77;
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new UpdatePattern{*proc, 1, other});
+    });
+
+    auto& disp = doc->context().dispatcher;
+    const auto index = doc->commandStack().currentIndex();
+    for(int note : {40, 41})
+    {
+      auto p = proc->patterns()[0];
+      p.lanes[0].note = note;
+      disp.submit<UpdatePattern>(*proc, 0, p);
+    }
+    disp.commit();
+    const auto after = proc->patterns();
+    CHECK(after[0].lanes[0].note == 41);
+    CHECK(after[1].lanes[0].note == 77);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    doc->commandStack().undo();
+    CHECK(proc->patterns() == before);
+    doc->commandStack().redo();
+    CHECK(proc->patterns() == after);
   });
 }
 
@@ -1282,6 +1355,189 @@ TEST_CASE("patternist: the layer follows a skin change", "[midi][pattern][ui]")
   });
 }
 
+TEST_CASE(
+    "patternist: a mute or a solo that is on is seen in a lane of any size",
+    "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto model = add_pattern_process(*doc);
+    REQUIRE(model);
+    auto& proc = *model;
+    QGraphicsScene scene;
+    auto v = new Patternist::View{proc, nullptr};
+    scene.addItem(v);
+    const auto set = [&](bool mute, bool solo) {
+      auto p = proc.patterns()[0];
+      p.lanes.resize(1);
+      std::ranges::fill(p.lanes[0].pattern, Note::Rest);
+      p.lanes[0].mute = mute;
+      p.lanes[0].solo = solo;
+      proc.setPattern(0, p);
+    };
+    Patternist::Controller controller{proc, doc->context(), nullptr};
+    controller.attach(*v);
+    const auto on = Process::GridStyle::instance().on.rgb();
+
+    for(const bool advanced : {false, true})
+    {
+      v->setAdvanced(advanced);
+      for(const double lane : {60., 24., 16., 13., 9., 5., 3.})
+      {
+        CAPTURE(advanced, lane);
+        set(false, false);
+        v->setWidth(400);
+        v->setHeight(100.);
+        const auto below = v->height() - v->laneHeight();
+        v->setHeight(below + lane);
+        for(int i = 0; i < 20 && v->laneHeight() != lane; i++)
+          v->setHeight(v->height() + lane - v->laneHeight());
+        REQUIRE(v->laneHeight() == Catch::Approx(lane));
+
+        std::vector<QImage> seen;
+        for(const auto& [mute, solo] :
+            {std::pair{false, false}, {true, false}, {false, true}, {true, true}})
+        {
+          CAPTURE(mute, solo);
+          set(mute, solo);
+          const auto r = v->laneRect(0);
+          // Without the accent of the lane that is selected
+          const QRectF header{4., r.y(), v->headerWidth() - 4., r.height()};
+          QImage img{400, int(std::ceil(v->height())), QImage::Format_ARGB32_Premultiplied};
+          img.fill(Qt::black);
+          {
+            QPainter painter{&img};
+            scene.render(&painter, img.rect(), QRectF{img.rect()}, Qt::IgnoreAspectRatio);
+          }
+          img = img.copy(header.toAlignedRect() & img.rect());
+          int lit = 0;
+          for(int y = 0; y < img.height(); y++)
+            for(int x = 0; x < img.width(); x++)
+              lit += img.pixel(x, y) == on;
+          CHECK((lit > 0) == (mute || solo));
+          CHECK(!ossia::contains(seen, img));
+          seen.push_back(img);
+
+          // A click on what is lit
+          const auto shown = v->muteSolo(0);
+          if(lane >= 13.)
+          {
+            CHECK((!mute || !shown.mute.isEmpty()));
+            CHECK((!solo || !shown.solo.isEmpty()));
+          }
+          const auto before = proc.patterns();
+          for(const auto& [at, on, member] :
+              {std::tuple{shown.mute, mute, &Lane::mute},
+               {shown.solo, solo, &Lane::solo}})
+          {
+            if(at.isEmpty() || !on)
+              continue;
+            CHECK(header.contains(at));
+            QGraphicsSceneMouseEvent ev{QEvent::GraphicsSceneMousePress};
+            ev.setPos(at.center());
+            ev.setScenePos(v->mapToScene(at.center()));
+            ev.setButton(Qt::LeftButton);
+            ev.setButtons(Qt::LeftButton);
+            scene.sendEvent(v, &ev);
+            auto expected = before;
+            expected[0].lanes[0].*member = false;
+            CHECK(proc.patterns() == expected);
+            doc->commandStack().undo();
+            CHECK(proc.patterns() == before);
+          }
+        }
+      }
+    }
+
+    // The name stays beside the button when the header narrows with the view
+    v->setAdvanced(false);
+    set(true, false);
+    v->setHeight(v->height() + 24. - v->laneHeight());
+    for(const double width : {400., 60., 400.})
+    {
+      CAPTURE(width);
+      v->setWidth(width);
+      const auto button = v->muteSolo(0).mute;
+      REQUIRE(!button.isEmpty());
+      int names = 0;
+      for(auto child : v->childItems())
+      {
+        if(auto name = dynamic_cast<score::QGraphicsNoteChooser*>(child))
+        {
+          names++;
+          CHECK(name->isVisible());
+          CHECK(child->mapRectToParent(child->boundingRect()).right() <= button.left());
+        }
+      }
+      CHECK(names == 1);
+    }
+  });
+}
+
+TEST_CASE("patternist: Ctrl+D duplicates the lane that was clicked in a small view too", "[midi][pattern][ui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto model = add_pattern_process(*doc);
+    REQUIRE(model);
+    auto& proc = *model;
+    auto p = proc.patterns()[0];
+    p.lanes.resize(2);
+    p.lanes[1].pattern[3] = Note::Note;
+    proc.setPattern(0, p);
+    QGraphicsScene scene;
+    auto v = new Patternist::View{proc, nullptr};
+    scene.addItem(v);
+    v->setMode(Patternist::View::Mode::Fit);
+    v->setWidth(400);
+    v->setHeight(120);
+    Patternist::Controller controller{proc, doc->context(), nullptr};
+    controller.attach(*v);
+    REQUIRE(!v->advanced());
+
+    const auto press = [&](QEvent::Type t, QPointF at, Qt::KeyboardModifiers mods = {}) {
+      QGraphicsSceneMouseEvent ev{t};
+      ev.setPos(at);
+      ev.setScenePos(v->mapToScene(at));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(t == QEvent::GraphicsSceneMousePress ? Qt::LeftButton : Qt::NoButton);
+      ev.setModifiers(mods);
+      scene.sendEvent(v, &ev);
+    };
+    const auto duplicate = [&] {
+      for(const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress})
+      {
+        QKeyEvent ev{type, Qt::Key_D, Qt::ControlModifier};
+        ev.setAccepted(false);
+        scene.sendEvent(v, &ev);
+        CHECK(ev.isAccepted());
+      }
+    };
+    auto& stack = doc->commandStack();
+
+    // Its name, then one of its steps
+    for(const double x : {2., 390.})
+    {
+      CAPTURE(x);
+      const QPointF at{x, v->laneRect(1).center().y()};
+      press(QEvent::GraphicsSceneMousePress, at, Qt::ShiftModifier);
+      press(QEvent::GraphicsSceneMouseRelease, at, Qt::ShiftModifier);
+      const auto before = proc.patterns()[0];
+      const int n = stack.currentIndex();
+      duplicate();
+      CHECK(stack.currentIndex() == n + 1);
+      REQUIRE(proc.patterns()[0].lanes.size() == 3);
+      CHECK(proc.patterns()[0].lanes[2].pattern == before.lanes[1].pattern);
+      CHECK(v->selectedLanes() == std::vector{2});
+      stack.undo();
+      CHECK(proc.patterns()[0] == before);
+      v->setSelectedLanes({});
+    }
+  });
+}
+
 TEST_CASE("patternist: what is added during playback joins in time", "[midi][pattern][notes]")
 {
   fixture f;
@@ -1355,6 +1611,7 @@ TEST_CASE("patternist: random spreads, for the whole note or each hit", "[midi][
     {
       f.port.messages.clear();
       ossia::exec_state_facade fac{&f.st};
+      static_cast<ossia::graph_node&>(f.node).begin_execution();
       static_cast<ossia::graph_node&>(f.node).run(f.musical(t, t + 1000), fac);
       s.hear(f.collect());
       // On the absolute timeline, each hit with the pass whose step it
@@ -1585,6 +1842,316 @@ QByteArray two_bar_drums()
 }
 }
 
+namespace
+{
+//! The velocity of each note-on of a loop of 8 sixteenths, by note.
+ossia::flat_map<int, std::vector<double>> heard(const Pattern& p)
+{
+  fixture f;
+  f.node.patterns = {p};
+  f.node.current_pattern = 0;
+  f.node.velocity_scale = 1.f;
+  ossia::flat_map<int, std::vector<double>> res;
+  for(int64_t t = 0; t < 2000; t += 250)
+  {
+    f.run(f.musical(t, t + 250));
+    for(const auto& m : f.port.messages)
+      if(cmidi2_ump_get_status_code(m.data) == note_on)
+        res[cmidi2_ump_get_midi2_note_note(m.data)].push_back(
+            cmidi2_ump_get_midi2_note_velocity(m.data) / 65535.);
+  }
+  return res;
+}
+}
+
+namespace
+{
+QImage paintedTab(const Scenario::PatternTab& tab, bool shown)
+{
+  QImage img{60, 20, QImage::Format_ARGB32_Premultiplied};
+  img.fill(Process::GridStyle::instance().background);
+  QPainter p{&img};
+  tab.paint(p, {0., 0., 60., 20.}, shown, false, score::ButtonTile::None);
+  return img;
+}
+}
+
+TEST_CASE(
+    "patternist: the sign that plays a pattern is light blue at rest",
+    "[midi][pattern][ui][tabs]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const auto& style = Process::GridStyle::instance();
+    Scenario::PatternTab tab{.pattern = 0, .number = 0};
+    const auto sign = Scenario::PatternTab::launchRect({0., 0., 60., 20.}).center();
+    const QPoint inside{int(sign.x()) - 1, int(sign.y())};
+    CHECK(paintedTab(tab, false).pixelColor(inside) == style.playing(style.cell[0]));
+    CHECK(paintedTab(tab, true).pixelColor(inside) == score::Skin::instance().Light.color());
+    tab.look = Scenario::SceneLook::Waiting;
+    CHECK(paintedTab(tab, false) != paintedTab({.pattern = 0, .number = 0}, false));
+  });
+}
+
+TEST_CASE(
+    "patternist: the tab of the pattern that plays has a border",
+    "[midi][pattern][ui][tabs]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    for(const bool shown : {false, true})
+    {
+      CAPTURE(shown);
+      const auto rest = paintedTab({.pattern = 0, .number = 0}, shown);
+      const auto plays = paintedTab(
+          {.pattern = 0, .number = 0, .look = Scenario::SceneLook::Playing}, shown);
+      for(const QPoint p : {QPoint{30, 0}, QPoint{30, 19}, QPoint{0, 10}, QPoint{59, 10}})
+      {
+        CHECK(plays.pixelColor(p) != rest.pixelColor(p));
+        CHECK(plays.pixelColor(p).green() > plays.pixelColor(p).blue());
+      }
+      CHECK(plays.pixelColor(56, 3) == rest.pixelColor(56, 3));
+    }
+  });
+}
+
+TEST_CASE(
+    "patternist: a name that is typed goes to the pattern it was typed for",
+    "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    Pattern a = r.pattern(), b = a;
+    a.name = "A";
+    b.name = "B";
+    CommandDispatcher<>{r.doc->context().commandStack}.submit<Patternist::ReplacePatterns>(
+        *r.proc, std::vector{a, b}, 0);
+    r.settle();
+    QLineEdit* name{};
+    for(auto line : r.editor->findChildren<QLineEdit*>())
+      if(line->text() == "A")
+        name = line;
+    REQUIRE(name);
+
+    name->setText("Intro");
+    name->textEdited("Intro");
+    r.proc->setExecPattern(1, -1);
+    CHECK(name->text() == "Intro");
+    name->editingFinished();
+    CHECK(r.proc->patterns()[0].name == "Intro");
+    CHECK(r.proc->patterns()[1].name == "B");
+    CHECK(r.proc->shownPattern() == 0);
+    CHECK(name->text() == "Intro");
+    // Once the editor is not seen, the others follow what plays
+    r.editor->hide();
+    CHECK(r.proc->shownPattern() == 1);
+    r.editor->show();
+    CHECK(name->text() == "B");
+  });
+}
+
+TEST_CASE(
+    "patternist: a drag up or down on a note sets its velocity",
+    "[midi][pattern][ui][velocity]")
+{
+  using Catch::Approx;
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    constexpr auto N = Note::Note, o = Note::Rest, T = Note::Legato;
+    Pattern p;
+    p.length = 8;
+    p.division = 16;
+    p.lanes
+        = {lane(40, {N, o, N, T, N, o, o, o}), lane(41, {N, N, o, o, o, o, o, o}),
+           lane(accentLane, {o, o, o, o, o, o, N, o}),
+           lane(slideLane, {o, N, o, o, o, o, o, o})};
+    for(auto& l : p.lanes)
+      for(auto& sp : l.params)
+        sp.velocity = 0.5f;
+    CommandDispatcher<>{r.doc->context().commandStack}
+        .submit<Patternist::UpdatePattern>(*r.proc, r.proc->currentPattern(), p);
+    r.settle();
+    p = r.pattern();
+    auto& stack = r.doc->commandStack();
+    const auto start = stack.currentIndex();
+    auto& vp = *r.graphics->viewport();
+
+    double header = 0.;
+    const auto y_of = [&](int lane) {
+      double from = 0.;
+      while(r.view->headerLaneAt({2., from}) != lane)
+        REQUIRE((from += 1.) < 2000.);
+      double to = from;
+      while(r.view->headerLaneAt({2., to}) == lane)
+        to += 1.;
+      return (from + to) / 2.;
+    };
+    while(r.view->headerLaneAt({header, y_of(0)}) == 0)
+      header += 1.;
+    // Left of the middle: away from the ends of the blocks
+    const auto at = [&](int lane, int step, double part = 0.3) {
+      const double w = (r.view->width() - 2. - header) / 8.;
+      return QPointF{header + (step + part) * w, y_of(lane)};
+    };
+    const auto send
+        = [&](QEvent::Type t, QPointF on, Qt::MouseButtons b, Qt::KeyboardModifiers mods) {
+      score::test::mouseEvent(
+          vp, t, r.graphics->mapFromScene(r.view->mapToScene(on)),
+          t == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, b, mods);
+    };
+    const auto press = [&](QPointF on, Qt::KeyboardModifiers mods = {}) {
+      send(QEvent::MouseButtonPress, on, Qt::LeftButton, mods);
+    };
+    const auto move = [&](QPointF on, Qt::KeyboardModifiers mods = {}) {
+      send(QEvent::MouseMove, on, Qt::LeftButton, mods);
+    };
+    const auto release = [&](QPointF on) {
+      send(QEvent::MouseButtonRelease, on, Qt::NoButton, {});
+      r.settle();
+    };
+    const auto drag = [&](QPointF from, QPointF by, Qt::KeyboardModifiers mods = {}) {
+      press(from, mods);
+      for(double k : {0.25, 0.5, 1.})
+        move(from + k * by, mods);
+      release(from + by);
+    };
+    const auto vel = [&](int lane, int step) {
+      return r.pattern().lanes[lane].params[step].velocity;
+    };
+    const auto notes = [&](int lane) { return r.pattern().lanes[lane].pattern; };
+    const QPointF up{0., -15.}, down{0., 15.};
+
+    SECTION("the note stays, and is heard louder: one undo")
+    {
+      const auto before = heard(r.pattern());
+      REQUIRE(before.at(41).size() == 2);
+      CHECK(before.at(41)[0] == Approx(before.at(41)[1]));
+      drag(at(1, 0), up);
+      CHECK(vel(1, 0) > 0.6f);
+      CHECK(vel(1, 1) == 0.5f);
+      CHECK(notes(1) == p.lanes[1].pattern);
+      CHECK(stack.currentIndex() == start + 1);
+      const auto after = heard(r.pattern());
+      CHECK(after.at(41)[0] == Approx(before.at(41)[0] * vel(1, 0) / 0.5).margin(0.01));
+      CHECK(after.at(41)[1] == Approx(before.at(41)[1]));
+      stack.undo();
+      CHECK(r.pattern() == p);
+      stack.redo();
+      CHECK(vel(1, 0) > 0.6f);
+    }
+    SECTION("the value is shown meanwhile, and to where it was is nothing")
+    {
+      const auto image = [&] {
+        QImage img{r.view->boundingRect().size().toSize(),
+                   QImage::Format_ARGB32_Premultiplied};
+        img.fill(Qt::black);
+        QPainter painter{&img};
+        r.view->paint(&painter, nullptr, nullptr);
+        return img;
+      };
+      press(at(1, 0));
+      const auto pressed = image();
+      CHECK(r.pattern() == p);
+      move(at(1, 0) + 2. * up);
+      move(at(1, 0));
+      CHECK(r.pattern() == p);
+      CHECK(image() != pressed);
+      release(at(1, 0));
+      CHECK(r.pattern() == p);
+      CHECK(stack.currentIndex() == start);
+    }
+    SECTION("Alt: the whole lane")
+    {
+      drag(at(0, 0), down, Qt::AltModifier);
+      for(int step : {0, 2, 4})
+        CHECK(vel(0, step) < 0.4f);
+      CHECK(vel(0, 1) == 0.5f);
+      // It holds the note before
+      CHECK(vel(0, 3) == 0.5f);
+      CHECK(vel(1, 0) == 0.5f);
+      CHECK(stack.currentIndex() == start + 1);
+    }
+    SECTION("the selected steps go together")
+    {
+      drag(at(0, 0), at(0, 2) - at(0, 0), Qt::ControlModifier);
+      REQUIRE(r.view->selection().valid());
+      CHECK(stack.currentIndex() == start);
+      drag(at(0, 2), up);
+      CHECK(vel(0, 0) > 0.6f);
+      CHECK(vel(0, 2) == vel(0, 0));
+      CHECK(vel(0, 4) == 0.5f);
+      CHECK(r.view->selection().valid());
+      CHECK(stack.currentIndex() == start + 1);
+    }
+    SECTION("sideways, clicks and empty steps are as before")
+    {
+      drag(at(1, 0), at(1, 1) - at(1, 0));
+      CHECK(notes(1) == std::vector<Note>(8, o));
+      CHECK(stack.currentIndex() == start + 1);
+      stack.undo();
+      press(at(1, 0));
+      release(at(1, 0));
+      CHECK(notes(1)[0] == o);
+      CHECK(notes(1)[1] == N);
+      press(at(1, 0));
+      release(at(1, 0));
+      CHECK(r.pattern() == p);
+      drag(at(1, 4), up);
+      CHECK(notes(1)[4] == N);
+      CHECK(vel(1, 4) == 0.5f);
+    }
+    SECTION("the end of a block still moves, and goes up as the rest of it")
+    {
+      drag(at(1, 1, 0.98), at(1, 3, 0.98) - at(1, 1, 0.98));
+      CHECK(notes(1) == std::vector<Note>{N, N, T, T, o, o, o, o});
+      stack.undo();
+      drag(at(1, 1, 0.98), up);
+      CHECK(notes(1) == p.lanes[1].pattern);
+      CHECK(vel(1, 1) > 0.6f);
+    }
+    SECTION("a tie which only holds, a slide: none; an accent: how much")
+    {
+      drag(at(0, 3), up);
+      CHECK(notes(0)[3] == o);
+      CHECK(vel(0, 2) == 0.5f);
+      stack.undo();
+      drag(at(3, 1), {0., -8.});
+      CHECK(vel(3, 1) == 0.5f);
+      CHECK(notes(3)[1] == o);
+      stack.undo();
+      drag(at(2, 6), up);
+      CHECK(vel(2, 6) > 0.6f);
+      CHECK(notes(2)[6] == N);
+    }
+    SECTION("the name of a lane still changes its note")
+    {
+      score::QGraphicsNoteChooser* name{};
+      for(auto item : r.view->childItems())
+        if(auto n = dynamic_cast<score::QGraphicsNoteChooser*>(item))
+          if(r.view->headerLaneAt(n->mapToParent(QPointF{2., 2.})) == 0)
+            name = n;
+      REQUIRE(name);
+      score::InfiniteScroller::cancel();
+      const auto send_name = [&](QEvent::Type t, QPoint last, QPoint to) {
+        QGraphicsSceneMouseEvent ev{t};
+        ev.setScreenPos(to);
+        ev.setLastScreenPos(last);
+        ev.setButton(Qt::LeftButton);
+        ev.setButtons(Qt::LeftButton);
+        ev.setPos({1., 1.});
+        ev.setScenePos(name->mapToScene(QPointF{1., 1.}));
+        r.view->scene()->sendEvent(name, &ev);
+      };
+      send_name(QEvent::GraphicsSceneMousePress, {500, 500}, {500, 500});
+      const auto from = score::InfiniteScroller::currentGeometry.center().toPoint();
+      send_name(QEvent::GraphicsSceneMouseMove, from, from - QPoint{0, 30});
+      send_name(
+          QEvent::GraphicsSceneMouseRelease, from - QPoint{0, 30}, from - QPoint{0, 30});
+      r.settle();
+      CHECK(r.pattern().lanes[0].note == 43);
+      CHECK(vel(0, 0) == 0.5f);
+    }
+  });
+}
+
 TEST_CASE(
     "patternist: Add lane puts an empty lane under the selected one",
     "[midi][pattern][ui][lanes]")
@@ -1751,5 +2318,848 @@ TEST_CASE(
     r.click(QStringLiteral("▲"));
     r.shot("4_editor_after_moving_the_new_lane_to_the_top");
     CHECK(lane_notes(r.pattern()) == std::vector<int>{41, 46, 42, 38, 36});
+  });
+}
+
+TEST_CASE(
+    "patternist: a parameter is reset for the selected steps only",
+    "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    auto p = r.pattern();
+    for(Lane& l : p.lanes)
+      for(StepParams& s : l.params)
+        s.chance = 0.3f;
+    CommandDispatcher<>{r.doc->context().commandStack}.submit(
+        new Patternist::UpdatePattern{*r.proc, r.proc->currentPattern(), p});
+    r.settle();
+    const int field = int(StepField::Chance);
+    const auto steps = [&](int lane, auto f) {
+      std::vector<int> res;
+      const auto& params = r.pattern().lanes[lane].params;
+      for(int i = 0; i < std::ssize(params); i++)
+        if(f(params[i].chance))
+          res.push_back(i);
+      return res;
+    };
+    const auto isReset = [](float v) { return v == 1.f; };
+    const auto changed = [](float v) { return v != 0.3f; };
+
+    r.view->setSelectedLane(0);
+    const auto cell = [&](double k) {
+      const double x0 = r.view->width() - 16. * (r.view->width() / 20.);
+      return QPointF{x0 + k * (r.view->width() - x0) / 16., 30.};
+    };
+    const auto mouse = [&](QEvent::Type t, QPointF pos) {
+      QGraphicsSceneMouseEvent ev{t};
+      ev.setPos(pos);
+      ev.setScenePos(r.view->mapToScene(pos));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      ev.setModifiers(Qt::ControlModifier);
+      r.view->scene()->sendEvent(r.view, &ev);
+    };
+    mouse(QEvent::GraphicsSceneMousePress, cell(8.));
+    mouse(QEvent::GraphicsSceneMouseMove, cell(11.));
+    mouse(QEvent::GraphicsSceneMouseRelease, cell(11.));
+    const auto& sel = r.view->selection();
+    REQUIRE(sel.valid());
+    REQUIRE(sel.lane0 == 0);
+    const auto selected = sel.steps[0];
+    REQUIRE(!selected.empty());
+    REQUIRE(selected.size() < 16);
+
+    r.view->fieldReset(0, field);
+    CHECK(steps(0, isReset) == selected);
+    CHECK(steps(1, isReset).empty());
+    r.doc->commandStack().undo();
+    r.view->fieldRandomized(0, field);
+    for(int i : steps(0, changed))
+      CHECK(ossia::contains(selected, i));
+    CHECK(steps(1, changed).empty());
+    r.doc->commandStack().undo();
+
+    // With Shift, all the steps of all the lanes
+    r.view->fieldReset(-1, field);
+    CHECK(steps(0, isReset).size() == r.pattern().lanes[0].params.size());
+    CHECK(steps(1, isReset).size() == r.pattern().lanes[1].params.size());
+    r.doc->commandStack().undo();
+    r.view->clearSelection();
+    r.view->fieldReset(0, field);
+    CHECK(steps(0, isReset).size() == r.pattern().lanes[0].params.size());
+    CHECK(steps(1, isReset).empty());
+  });
+}
+
+TEST_CASE(
+    "patternist: the tools that have no room are in a menu", "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto proc = add_pattern_process(*doc);
+    REQUIRE(proc);
+    Patternist::View grid{*proc, nullptr};
+    QWidget parent;
+    auto tools = new Patternist::Editor{*proc, doc->context(), &parent, &grid};
+    CHECK(tools->minimumSizeHint().width() <= 340);
+    parent.show();
+    const auto button = [&](const QString& text) -> QToolButton* {
+      for(auto b : tools->findChildren<QToolButton*>())
+        if(b->text() == text)
+          return b;
+      return nullptr;
+    };
+    const auto settle = [] {
+      for(int i = 0; i < 20; i++)
+        QApplication::processEvents();
+    };
+    parent.resize(2000, 200);
+    tools->resize(2000, 100);
+    settle();
+    REQUIRE(button("Select"));
+    REQUIRE(button("Add lane"));
+    CHECK(button("Select")->isVisible());
+    CHECK(button("Add lane")->isVisible());
+    auto more = tools->findChild<QToolButton*>("MoreTools");
+    REQUIRE(more);
+    CHECK_FALSE(more->isVisible());
+
+    tools->resize(340, 100);
+    settle();
+    CHECK_FALSE(button("Add lane")->isVisible());
+    CHECK(more->isVisible());
+    for(auto child : tools->findChildren<QWidget*>())
+      if(child->isVisible() && child->parentWidget() == more->parentWidget())
+        CHECK(child->geometry().right() <= 340);
+    const auto lanes = proc->patterns()[0].lanes.size();
+    REQUIRE(more->menu());
+    more->menu()->aboutToShow();
+    QAction* add{};
+    for(auto act : more->menu()->actions())
+      if(act->text() == "Add lane")
+        add = act;
+    REQUIRE(add);
+    add->trigger();
+    CHECK(proc->patterns()[0].lanes.size() == lanes + 1);
+    tools->resize(2000, 100);
+    settle();
+    CHECK(button("Add lane")->isVisible());
+    CHECK_FALSE(more->isVisible());
+  });
+}
+
+TEST_CASE(
+    "patternist: the height of the step that is dragged is said in thin steps",
+    "[midi][pattern][ui][velocity]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto proc = add_pattern_process(*doc);
+    REQUIRE(proc);
+    Pattern p;
+    p.length = 32;
+    p.division = 16;
+    std::vector<Note> steps(32, Note::Rest);
+    steps[8] = Note::Note;
+    p.lanes = {lane(40, steps)};
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Patternist::UpdatePattern>(*proc, 0, p);
+
+    QGraphicsScene scene;
+    auto view = new Patternist::View{*proc, nullptr};
+    scene.addItem(view);
+    view->setWidth(400.);
+    view->setHeight(120.);
+    Patternist::Controller controller{*proc, doc->context(), nullptr};
+    controller.attach(*view);
+    const double w = (view->width() - 2. - view->headerWidth()) / 32.;
+    REQUIRE(w < 14.);
+    const QPointF at{view->headerWidth() + 8.3 * w, view->laneRect(0).center().y()};
+    const auto send = [&](QEvent::Type t, QPointF on) {
+      QGraphicsSceneMouseEvent ev{t};
+      ev.setPos(on);
+      ev.setScenePos(view->mapToScene(on));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      scene.sendEvent(view, &ev);
+    };
+    // Beside the step: only the text goes there
+    const auto beside = [&] {
+      const QRectF r{at.x() + w, view->laneRect(0).y(), 12., 12.};
+      QImage img{r.size().toSize(), QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      scene.render(&p, img.rect(), view->mapRectToScene(r));
+      return img;
+    };
+    const auto rest = beside();
+    send(QEvent::GraphicsSceneMousePress, at);
+    send(QEvent::GraphicsSceneMouseMove, at + QPointF{0., 10.});
+    send(QEvent::GraphicsSceneMouseMove, at + QPointF{0., 20.});
+    CHECK(proc->patterns()[0].lanes[0].params[8].velocity < 1.f);
+    CHECK(beside() != rest);
+    send(QEvent::GraphicsSceneMouseRelease, at + QPointF{0., 20.});
+    CHECK(beside() == rest);
+  });
+}
+
+TEST_CASE(
+    "patternist: the patterns are over the lanes, scenes or not", "[midi][pattern][scenes][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    const CommandDispatcher<> disp{r.doc->context().commandStack};
+    auto list = r.proc->patterns();
+    list.resize(2, list[0]);
+    list[1].name = "Fill";
+    disp.submit(new Patternist::UpdatePatterns{*r.proc, list});
+    r.settle();
+    const auto button = [&](const QString& text) {
+      for(auto b : r.editor->findChildren<QToolButton*>())
+        if(b->text() == text)
+          return b;
+      FAIL("no tab " << text.toStdString());
+      return (QToolButton*)nullptr;
+    };
+    const int width = button("0")->width();
+    CHECK(button("0")->toolTip() == "Pattern 0");
+    CHECK(button("1 - Fill")->toolTip() == "Pattern 1 - Fill");
+    const double height = r.view->minimumHeight();
+
+    auto& itv = score::test::base_interval(*r.doc);
+    for(auto name : {"Verse", "Outro"})
+      disp.submit(new Scenario::Command::AddScene{itv, QString{name}});
+    r.settle();
+    CHECK(button("0")->width() == width);
+    CHECK(button("0")->toolTip() == "Pattern 0");
+    Scenario::toggleFollowsScenes(*r.proc->patternSelect, r.doc->context());
+    r.settle();
+    CHECK(button("0 - Verse")->toolTip() == "0 - Verse");
+    CHECK(button("1 - Outro")->toolTip() == "1 - Outro");
+    CHECK(r.view->minimumHeight() == height);
+    CHECK(Scenario::scenePatterns(*r.proc->patternSelect) == std::vector{0, 1});
+    // Over the steps and the rate
+    CHECK(
+        button("0 - Verse")->mapTo(r.editor, QPoint{}).y()
+        < button("Copy")->mapTo(r.editor, QPoint{}).y());
+
+    // As in the bar of the effect sequencer
+    const auto& style = Process::GridStyle::instance();
+    const auto fill = [&](const QString& text) {
+      return button(text)->grab().toImage().pixelColor(3, 3).rgb();
+    };
+    const auto looks = Scenario::patternTabs(*r.proc->patternSelect);
+    CHECK(fill("0 - Verse") == looks[0].ground(true, false).rgb());
+    CHECK(looks[0].ground(true, false) != style.on);
+    CHECK(fill("1 - Outro") == style.cell[0].rgb());
+    CHECK(fill("Rings") == style.cell[0].rgb());
+
+    CHECK(r.view->patternRect(0).isEmpty());
+    score::test::check_pattern_bank(*r.editor, *r.proc, itv, r.doc->commandStack());
+    CHECK(button("Rings")->grab().toImage().pixelColor(3, 3).rgb()
+          == Process::GridStyle::instance().cell[0].rgb());
+  });
+}
+
+TEST_CASE(
+    "patternist: a layer has its patterns over its lanes", "[midi][pattern][scenes][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto proc = add_pattern_process(*doc);
+    REQUIRE(proc);
+    auto& stack = doc->commandStack();
+    const CommandDispatcher<> disp{doc->context().commandStack};
+    auto list = proc->patterns();
+    list.resize(2, list[0]);
+    list[1].name = "Fill";
+    disp.submit(new Patternist::UpdatePatterns{*proc, list});
+
+    QGraphicsScene scene;
+    auto view = new Patternist::View{*proc, nullptr};
+    scene.addItem(view);
+    view->setWidth(600.);
+    view->setHeight(200.);
+    Patternist::Controller controller{*proc, doc->context(), nullptr};
+    controller.attach(*view);
+    const auto send = [&](QPointF at) {
+      for(auto t : {QEvent::GraphicsSceneMousePress, QEvent::GraphicsSceneMouseRelease})
+      {
+        QGraphicsSceneMouseEvent ev{t};
+        ev.setPos(at);
+        ev.setScenePos(view->mapToScene(at));
+        ev.setButton(Qt::LeftButton);
+        ev.setButtons(Qt::LeftButton);
+        scene.sendEvent(view, &ev);
+      }
+    };
+
+    REQUIRE(!view->patternRect(1).isEmpty());
+    CHECK(view->patternRect(0).x() == 0.);
+    CHECK(view->patternRect(1).bottom() < view->laneRect(0).y());
+    CHECK(view->patternAt(view->patternRect(1).center()) == 1);
+    CHECK(view->patternAt(view->laneRect(0).center()) == -1);
+
+    const int n = stack.currentIndex();
+    send(view->patternRect(1).center());
+    CHECK(proc->currentPattern() == 1);
+    CHECK(stack.currentIndex() == n + 1);
+    // The + is after the last one: a copy of the one that is shown
+    send(view->patternRect(1).center() + QPointF{view->patternRect(1).width() / 2. + 12., 0.});
+    REQUIRE(proc->patterns().size() == 3);
+    CHECK(proc->currentPattern() == 2);
+    CHECK(proc->patterns()[2].lanes == proc->patterns()[1].lanes);
+    CHECK(stack.currentIndex() == n + 2);
+    stack.undo();
+    stack.undo();
+    CHECK(proc->patterns().size() == 2);
+    CHECK(proc->currentPattern() == 0);
+
+    // In time too
+    const auto place = view->patternRect(1);
+    view->setMode(Patternist::View::Mode::Timeline);
+    CHECK(view->patternRect(1) == place);
+    view->setMode(Patternist::View::Mode::Fit);
+
+    // What plays, and what comes next
+    const auto tab = [&](int i) {
+      QImage img{view->patternRect(i).size().toSize(), QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      scene.render(&p, img.rect(), view->mapRectToScene(view->patternRect(i)));
+      return img;
+    };
+    const auto rest = tab(1);
+    proc->execPattern(1, -1);
+    const auto playing = tab(1);
+    CHECK(playing != rest);
+    proc->execPattern(0, 1);
+    while(Scenario::sceneBlink())
+      score::test::run_events_for(10);
+    CHECK(tab(1) != rest);
+    CHECK(tab(1) != playing);
+    proc->execPattern(-1, -1);
+    CHECK(tab(1) == rest);
+
+    // What launches it is in the tab: it plays, as a scene does
+    {
+      auto& exec
+          = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+      auto& around = score::test::base_interval(*doc);
+      int current = -1;
+      QObject player;
+      QObject::connect(
+          proc, &Patternist::ProcessModel::execPattern, &player,
+          [&](int p, int) { current = p; });
+      const auto plays = [&](int n) {
+        for(int i = 0; i < 100 && current != n; i++)
+          score::test::run_events_for(20);
+        const bool res = current == n && around.executing();
+        exec.stopDocument();
+        score::test::run_events_for(200);
+        REQUIRE(!around.executing());
+        return res;
+      };
+      const auto launch = Scenario::PatternTab::launchRect(view->patternRect(1)).center();
+      std::vector<int> asked;
+      QObject receiver;
+      QObject::connect(
+          proc, &Patternist::ProcessModel::patternAsked, &receiver,
+          [&](int p) { asked.push_back(p); });
+      send(launch);
+      CHECK(proc->currentPattern() == 1);
+      CHECK(plays(1));
+      send(launch);
+      CHECK(asked == std::vector{1});
+      CHECK(plays(1));
+      stack.undo();
+      CHECK(proc->currentPattern() == 0);
+    }
+
+    // The menu of a tab, as in the effect sequencer
+    auto& itv = score::test::base_interval(*doc);
+    disp.submit(new Scenario::Command::AddScene{itv, QStringLiteral("Verse")});
+    disp.submit(new Scenario::Command::AddScene{itv, QStringLiteral("Chorus")});
+    Scenario::toggleFollowsScenes(*proc->patternSelect, doc->context());
+    constexpr double limit = 3. * Scenario::PatternRow::Height;
+    for(double height : {200., limit})
+    {
+      CAPTURE(height);
+      view->setHeight(height);
+      REQUIRE(!view->patternRect(1).isEmpty());
+      score::test::check_scene_tabs(*proc, itv, stack, tab, [&](int i) {
+        send(view->patternRect(i).center());
+      });
+    }
+    // A pattern playing without its scene really does have a bottom mark.
+    const auto stopped = tab(0);
+    proc->execPattern(0, 1);
+    const auto marked = tab(0);
+    const auto ink = Process::GridStyle::instance().buttonText(true).rgb();
+    CHECK(marked.pixel(8, marked.height() - 1) == ink);
+    CHECK(marked.pixel(8, marked.height() - 2) == ink);
+    CHECK(marked.pixel(1, marked.height() - 1) == stopped.pixel(1, stopped.height() - 1));
+    const auto next = tab(1);
+    CHECK(next.pixel(3, next.height() - 1) != next.pixel(6, next.height() - 1));
+    proc->execPattern(-1, -1);
+    CHECK(tab(0) == stopped);
+    const auto where = view->patternRect(1).center();
+    view->setHeight(limit - 1.);
+    CHECK(view->patternRect(1).isEmpty());
+    CHECK(view->patternAt(where) == -1);
+    view->setHeight(200.);
+    stack.undo(); // Follow the scenes
+    stack.undo(); // Chorus
+
+    controller.typeName = [&](int i) { controller.renameTab(i, "Break"); };
+    const auto entry = [&](int tab, const QString& text, auto f) {
+      QMenu menu;
+      controller.fillPatternMenu(menu, tab);
+      QStringList texts;
+      QAction* found{};
+      for(auto act : menu.actions())
+        if(!act->isSeparator())
+        {
+          texts << act->text();
+          if(act->text() == text)
+            found = act;
+        }
+      if(!text.isEmpty())
+      {
+        REQUIRE(found);
+        f(*found);
+      }
+      return texts;
+    };
+    const auto trigger = [](QAction& act) { act.trigger(); };
+    CHECK(
+        entry(1, {}, trigger)
+        == QStringList{
+            "Step length of the pattern", "Rename the pattern", "Copy the pattern",
+            "Paste the pattern", "Duplicate the pattern", "Add an empty pattern",
+            "Remove the pattern", "Follow the scenes"});
+    entry(1, "Rename the pattern", trigger);
+    CHECK(proc->patterns()[1].name == "Break");
+    CHECK(proc->patterns()[0].name.isEmpty());
+
+    entry(1, "Follow the scenes", trigger);
+    CHECK(Scenario::scenePatterns(*proc->patternSelect) == std::vector{0});
+    // The second one has no scene
+    REQUIRE(controller.tabs().size() == 2);
+    CHECK(controller.tabs()[1].text == "(1 - Break)");
+    entry(1, "Give to", [](QAction& act) { act.menu()->actions()[0]->trigger(); });
+    CHECK(proc->patterns().size() == 1);
+    CHECK(proc->patterns()[0].name == "Break");
+    stack.undo();
+    CHECK(
+        entry(0, {}, trigger)
+        == QStringList{
+            "Same as", "Duplicate the scene", "Rename the scene", "Remove the scene",
+            "Step length of the pattern", "Copy the pattern", "Paste the pattern",
+            "Clear the pattern", "Launch only this one", "Follow the scenes"});
+    entry(0, "Rename the scene", trigger);
+    CHECK(itv.scenes()->scenes[0].name == "Break");
+    entry(0, "Duplicate the scene", trigger);
+    CHECK(itv.scenes()->scenes.size() == 2);
+    CHECK(proc->patterns().size() == 3);
+    entry(1, "Remove the scene", trigger);
+    CHECK(itv.scenes()->scenes.size() == 1);
+    CHECK(proc->patterns().size() == 2);
+
+    // "+", then undo: the one shown before
+    stack.undo();
+    controller.selectTab(0);
+    const int shown = proc->shownPattern();
+    controller.addTab();
+    CHECK(itv.scenes()->scenes.size() == 3);
+    CHECK(proc->shownPattern() != shown);
+    stack.undo();
+    CHECK(proc->shownPattern() == shown);
+    CHECK(controller.shownTab() == 0);
+
+    // Where the lanes need all the room
+    view->setHeight(40.);
+    CHECK(view->patternRect(0).isEmpty());
+    CHECK(view->laneRect(0).y() < 5.);
+  });
+}
+
+TEST_CASE(
+    "patternist: a fast drag draws the steps it goes over", "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    auto p = r.pattern();
+    p.lanes.resize(4, p.lanes[0]);
+    for(Lane& l : p.lanes)
+      std::ranges::fill(l.pattern, Note::Rest);
+    CommandDispatcher<>{r.doc->context().commandStack}.submit(
+        new Patternist::UpdatePattern{*r.proc, r.proc->currentPattern(), p});
+    r.settle();
+    auto& stack = r.doc->commandStack();
+    const auto mouse = [&](QEvent::Type t, QPointF pos, Qt::KeyboardModifiers mods) {
+      QGraphicsSceneMouseEvent ev{t};
+      ev.setPos(pos);
+      ev.setScenePos(r.view->mapToScene(pos));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      ev.setModifiers(mods);
+      r.view->scene()->sendEvent(r.view, &ev);
+    };
+    const auto drag = [&](auto path, int moves, Qt::KeyboardModifiers mods) {
+      mouse(QEvent::GraphicsSceneMousePress, path(0.), mods);
+      for(int i = 1; i <= moves; i++)
+        mouse(QEvent::GraphicsSceneMouseMove, path(double(i) / moves), mods);
+      mouse(QEvent::GraphicsSceneMouseRelease, path(1.), mods);
+    };
+    const auto changed = [&](const Pattern& before) {
+      int n = 0;
+      const auto& now = r.pattern();
+      for(std::size_t l = 0; l < now.lanes.size(); l++)
+        for(std::size_t i = 0; i < now.lanes[l].pattern.size(); i++)
+          n += now.lanes[l].pattern[i] != before.lanes[l].pattern[i];
+      return n;
+    };
+    // What a mouse that stops everywhere draws, and a single move
+    const auto same = [&](auto path, int least, Qt::KeyboardModifiers mods) {
+      const auto before = r.pattern();
+      drag(path, 3000, mods);
+      const auto expected = r.pattern();
+      stack.undo();
+      REQUIRE(r.pattern() == before);
+      const int n = stack.currentIndex();
+      drag(path, 1, mods);
+      CHECK(r.pattern() == expected);
+      CHECK(changed(before) >= least);
+      CHECK(stack.currentIndex() == n + 1);
+    };
+
+    const double w = r.view->width();
+    const auto line = [](QPointF a, QPointF b) {
+      return [=](double t) { return a + (b - a) * t; };
+    };
+    const double top = 30.;
+    same(line({w * 0.4, top}, {w * 0.9, top}), 5, {});
+    same(line({w * 0.8, top}, {w * 0.5, top}), 3, {});
+    same(line({w * 0.4, top}, {w * 0.9, top}), 5, Qt::ShiftModifier);
+    same(line({w * 0.3, top}, {w * 0.95, top + 80.}), 12, {});
+
+    // The values under the steps, along the line
+    for(int i = 0; i < 4; i++)
+      stack.undo();
+    REQUIRE(r.pattern() == p);
+    const auto bars = [&](QPointF from, QPointF to) {
+      const auto before = r.pattern();
+      drag(line(from, to), 3000, {});
+      const auto expected = r.pattern();
+      stack.undo();
+      const int n = stack.currentIndex();
+      drag(line(from, to), 1, {});
+      CHECK(stack.currentIndex() == n + 1);
+      const auto& values = r.pattern().lanes[0].params;
+      int edited = 0;
+      for(std::size_t i = 0; i < values.size(); i++)
+      {
+        CHECK(std::abs(values[i].velocity - expected.lanes[0].params[i].velocity) < 0.06);
+        edited += values[i].velocity != before.lanes[0].params[i].velocity;
+      }
+      CHECK(edited >= 5);
+      stack.undo();
+    };
+    r.view->setSelectedLane(0);
+    const double low = r.view->height() - 12., high = r.view->height() - 70.;
+    bars({w * 0.4, low}, {w * 0.9, high});
+    bars({w * 0.9, low}, {w * 0.4, high});
+
+    // Around the rings, on the same one
+    r.editor->resize(1100, 700);
+    r.settle();
+    REQUIRE(r.view->height() * 0.3 < 200.);
+    r.view->setRings(true);
+    double header = 0.;
+    while(r.view->headerLaneAt({header, 30.}) == 0)
+      header += 1.;
+    const QRectF area{
+        header + 6., 18., r.view->width() - 2. - header - 6.,
+        r.view->height() * 0.7 - 2. - 8. - 18.};
+    const double radius = std::min(area.width(), area.height()) / 2. - 26.;
+    const auto before = r.pattern();
+    same(
+        [&](double t) {
+      const double a = 2. * M_PI * (0.03 + 0.4 * t);
+      return area.center() + radius * QPointF{std::sin(a), -std::cos(a)};
+    }, 5, {});
+    for(std::size_t l = 1; l < before.lanes.size(); l++)
+      CHECK(r.pattern().lanes[l].pattern == before.lanes[l].pattern);
+  });
+}
+
+TEST_CASE(
+    "patternist: the tab of a pattern has a menu for it", "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    auto& stack = r.doc->commandStack();
+    const auto tab = [&](int i) -> QToolButton* {
+      for(auto b : r.editor->findChildren<QToolButton*>())
+        if(b->text() == QString::number(i))
+          return b;
+      return nullptr;
+    };
+    const auto choose = [&](int i, const QString& text) {
+      REQUIRE(tab(i));
+      bool found = false;
+      QTimer::singleShot(0, r.editor, [&] {
+        const auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if(!menu)
+          return;
+        for(auto act : menu->actions())
+          if(act->text() == text)
+          {
+            found = true;
+            act->trigger();
+            break;
+          }
+        menu->close();
+      });
+      const QPoint pos = tab(i)->rect().center();
+      QContextMenuEvent ev{QContextMenuEvent::Mouse, pos, tab(i)->mapToGlobal(pos)};
+      QApplication::sendEvent(tab(i), &ev);
+      r.settle();
+      REQUIRE(found);
+    };
+    const auto lit = [&](int i) {
+      int n = 0;
+      for(const auto& l : r.proc->patterns()[i].lanes)
+        n += std::ranges::count_if(l.pattern, [](Note s) { return s != Note::Rest; });
+      return n;
+    };
+    r.click("Random steps");
+    REQUIRE(lit(0) > 0);
+
+    // The button keeps what it did
+    r.click("+");
+    REQUIRE(r.proc->patterns().size() == 2);
+    CHECK(r.proc->patterns()[1].lanes == r.proc->patterns()[0].lanes);
+
+    const int n = stack.currentIndex();
+    choose(0, "Add an empty pattern");
+    CHECK(stack.currentIndex() == n + 1);
+    REQUIRE(r.proc->patterns().size() == 3);
+    CHECK(r.proc->currentPattern() == 1);
+    CHECK(lit(1) == 0);
+    CHECK(r.proc->patterns()[1].lanes.size() == r.proc->patterns()[0].lanes.size());
+    CHECK(lit(2) == lit(0));
+
+    // The one clicked, not the one shown
+    choose(0, "Duplicate the pattern");
+    REQUIRE(r.proc->patterns().size() == 4);
+    CHECK(lit(1) == lit(0));
+    CHECK(lit(2) == 0);
+    choose(2, "Remove the pattern");
+    REQUIRE(r.proc->patterns().size() == 3);
+    CHECK(r.proc->currentPattern() == 1);
+    CHECK(lit(2) > 0);
+    for(int i = 0; i < 3; i++)
+      stack.undo();
+    CHECK(r.proc->patterns().size() == 2);
+  });
+}
+
+TEST_CASE("patternist: a lane is duplicated and the pattern renamed with the keys of the other grids", "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    auto& stack = r.doc->commandStack();
+    {
+      auto p = r.pattern();
+      while(p.lanes.size() < 3)
+        REQUIRE(Patternist::addLane(p, -1) >= 0);
+      CommandDispatcher<>{r.doc->context().commandStack}
+          .submit<Patternist::UpdatePattern>(*r.proc, r.proc->currentPattern(), p);
+    }
+    r.click("Random steps");
+    r.view->setSelectedLane(1);
+    r.view->setFocus();
+    const auto press = [&](int key, Qt::KeyboardModifiers mods = {}) {
+      QKeyEvent ask{QEvent::ShortcutOverride, key, mods};
+      ask.setAccepted(false);
+      r.view->scene()->sendEvent(r.view, &ask);
+      QKeyEvent ev{QEvent::KeyPress, key, mods};
+      ev.setAccepted(false);
+      r.view->scene()->sendEvent(r.view, &ev);
+      CHECK(ask.isAccepted() == ev.isAccepted());
+      return ev.isAccepted();
+    };
+    const auto before = r.pattern();
+    REQUIRE(before.lanes.size() > 2);
+    const int n = stack.currentIndex();
+    CHECK(press(Qt::Key_D, Qt::ControlModifier));
+    CHECK(stack.currentIndex() == n + 1);
+    REQUIRE(r.pattern().lanes.size() == before.lanes.size() + 1);
+    CHECK(r.view->selectedLane() == 2);
+    const auto &from = r.pattern().lanes[1], &copy = r.pattern().lanes[2];
+    CHECK(from == before.lanes[1]);
+    CHECK(copy.pattern == from.pattern);
+    CHECK(copy.params == from.params);
+    CHECK(copy.note != from.note);
+    stack.undo();
+    CHECK(r.pattern() == before);
+
+    // Those of master stay as they are: M chooses a tool, the arrows scroll
+    for(int k : {Qt::Key_M, Qt::Key_Up, Qt::Key_Down, Qt::Key_D})
+      CHECK_FALSE(press(k));
+    CHECK(stack.currentIndex() == n);
+
+    // Several of them, from the window
+    r.view->setSelectedLanes({0, 2});
+    for(auto s : r.editor->findChildren<QShortcut*>())
+      if(s->key() == QKeySequence{Qt::CTRL | Qt::Key_D})
+        s->activated();
+    CHECK(stack.currentIndex() == n + 1);
+    REQUIRE(r.pattern().lanes.size() == before.lanes.size() + 2);
+    CHECK(r.view->selectedLanes() == std::vector{1, 4});
+    CHECK(r.pattern().lanes[1].pattern == before.lanes[0].pattern);
+    CHECK(r.pattern().lanes[4].pattern == before.lanes[2].pattern);
+
+    r.editor->activateWindow();
+    r.settle();
+    CHECK(press(Qt::Key_F2));
+    const auto name = qobject_cast<QLineEdit*>(r.editor->focusWidget());
+    REQUIRE(name);
+    CHECK(name->placeholderText() == "Name");
+  });
+}
+
+TEST_CASE("patternist: the steps are there beside the lane panel, in a small window too", "[midi][pattern][ui]")
+{
+  const bool rings = GENERATE(false, true);
+  const int lanes = GENERATE(1, 3, 8);
+  const QSize size = GENERATE(QSize{430, 470}, QSize{336, 450}, QSize{320, 421}, QSize{900, 600});
+  CAPTURE(rings, lanes, size.width());
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    Pattern p = r.pattern();
+    p.length = 16;
+    p.lanes.clear();
+    for(int i = 0; i < lanes; i++)
+    {
+      p.lanes.push_back(lane(36 + i, std::vector<Note>(16, Note::Rest)));
+      for(int k = 0; k < 16; k += 4)
+        p.lanes.back().pattern[k] = Note::Note;
+    }
+    CommandDispatcher<>{r.doc->context().commandStack}
+        .submit<Patternist::UpdatePattern>(*r.proc, r.proc->currentPattern(), p);
+    r.view->setSelectedLane(0);
+    r.view->setRings(rings);
+    r.editor->resize(size);
+    r.settle();
+    const auto button = r.editor->findChild<QToolButton*>("ShowLanePanel");
+    REQUIRE(button);
+    if(size.width() < 900)
+      button->click();
+    r.settle();
+    REQUIRE(r.editor->lanePanel()->isVisible());
+
+    // The hits of the first lane, over its bars
+    const auto img = r.graphics->grab().toImage();
+    const auto note = Process::GridStyle::instance().accent;
+    const int left = int(r.view->headerWidth()) + 2;
+    const int bottom = int(r.view->height() * 0.65);
+    int hits = 0;
+    for(int y = 0; y < std::min(bottom, img.height()); y++)
+      for(int x = left; x < img.width(); x++)
+      {
+        const auto c = img.pixelColor(x, y);
+        hits += std::abs(c.red() - note.red()) + std::abs(c.green() - note.green())
+                    + std::abs(c.blue() - note.blue())
+                < 40;
+      }
+    CHECK(hits > 60);
+    // And room for each of the sixteen
+    CHECK((r.view->width() - r.view->headerWidth()) / 16. > 6.);
+
+    // The window can be as small as before without it
+    if(size.width() < 900)
+    {
+      button->click();
+      r.settle();
+      r.editor->resize(size);
+      r.settle();
+      CHECK(r.editor->width() == size.width());
+    }
+  });
+}
+
+TEST_CASE("patternist: a pattern is copied from its tab", "[midi][pattern][ui][copy]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto proc = add_pattern_process(*doc);
+    REQUIRE(proc);
+    Pattern a;
+    a.length = 4;
+    a.division = 16;
+    a.name = "Intro";
+    a.lanes = {lane(40, {Note::Note, Note::Rest, Note::Rest, Note::Rest})};
+    auto b = a;
+    b.name = "Fill";
+    b.lanes = {lane(41, {Note::Rest, Note::Note, Note::Note, Note::Rest})};
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit<Patternist::ReplacePatterns>(*proc, std::vector{a, b}, 0);
+
+    QGraphicsScene scene;
+    auto view = new Patternist::View{*proc, nullptr};
+    scene.addItem(view);
+    view->setWidth(400.);
+    view->setHeight(120.);
+    Patternist::Controller controller{*proc, doc->context(), nullptr};
+    controller.attach(*view);
+    const auto click = [&](QPointF on) {
+      for(auto t : {QEvent::GraphicsSceneMousePress, QEvent::GraphicsSceneMouseRelease})
+      {
+        QGraphicsSceneMouseEvent ev{t};
+        ev.setPos(on);
+        ev.setScenePos(view->mapToScene(on));
+        ev.setButton(Qt::LeftButton);
+        scene.sendEvent(view, &ev);
+      }
+    };
+    const auto names = [&] {
+      QStringList res;
+      for(auto& p : proc->patterns())
+        res.push_back(p.name);
+      return res;
+    };
+    auto& stack = doc->commandStack();
+    const int n = stack.currentIndex();
+    click(view->patternRect(0).center());
+    REQUIRE(controller.copySelection(*view));
+    REQUIRE(controller.pasteInto(*view));
+    CHECK(stack.currentIndex() == n + 1);
+    CHECK(names() == QStringList{"Intro", "", "Fill"});
+    CHECK(proc->patterns()[1].lanes == proc->patterns()[0].lanes);
+    CHECK(proc->patterns()[1].id != proc->patterns()[0].id);
+    CHECK(proc->shownPattern() == 1);
+    stack.undo();
+
+    click(view->patternRect(0).center());
+    REQUIRE(controller.copySelection(*view));
+    REQUIRE(controller.cutSelection(*view));
+    CHECK(names() == QStringList{"Fill"});
+    click(view->patternRect(0).center());
+    REQUIRE(controller.pasteInto(*view));
+    CHECK(names() == QStringList{"Fill", "Intro"});
+
+    // Once a lane is clicked, the edit actions are for it
+    click({2., view->laneRect(0).center().y()});
+    REQUIRE(controller.copySelection(*view));
+    REQUIRE(controller.cutSelection(*view));
+    CHECK(proc->patterns().size() == 2);
   });
 }

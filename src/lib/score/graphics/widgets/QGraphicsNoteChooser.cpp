@@ -204,9 +204,12 @@ void QGraphicsNoteChooser::paint(
   if(m_format)
   {
     const QRectF r = boundingRect();
-    const QString text = painter->fontMetrics().elidedText(
-        m_format(m_value), Qt::ElideRight, r.width());
-    painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, text);
+    // With dots only where enough is left to read
+    static constexpr double min_elided = 40.;
+    QString text = m_format(m_value);
+    if(r.width() >= min_elided)
+      text = painter->fontMetrics().elidedText(text, Qt::ElideRight, r.width());
+    drawTextIn(*painter, r, Qt::AlignLeft, text);
   }
   else
   {

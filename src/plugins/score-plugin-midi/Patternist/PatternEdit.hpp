@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/StepGrid/StepFields.hpp>
+
 #include <Patternist/PatternModel.hpp>
 
 #include <score_plugin_midi_export.h>
@@ -6,6 +8,7 @@
 #include <algorithm>
 #include <optional>
 #include <random>
+#include <span>
 
 class QMimeData;
 namespace Patternist
@@ -29,15 +32,7 @@ SCORE_PLUGIN_MIDI_TEST_EXPORT void rotate(Pattern& p, int steps) noexcept;
 SCORE_PLUGIN_MIDI_TEST_EXPORT void
 randomize(Pattern& p, std::mt19937& rng, int lane = -1) noexcept;
 
-//! How generated steps combine with those already written.
-enum class Combine : uint8_t
-{
-  Replace,
-  //! Keeps the written notes and adds the generated ones.
-  Add,
-  //! Keeps the written notes that fall on a generated one.
-  Mask
-};
+using Combine = Process::StepCombine;
 
 //! Writes `hits` notes spread as evenly as possible over the steps the lane
 //! plays, turned `rotation` steps later.
@@ -58,7 +53,13 @@ SCORE_PLUGIN_MIDI_TEST_EXPORT int moveLane(Pattern& p, int lane, int delta) noex
 //! The accent or slide lane, at the bottom: false when the pattern has it.
 SCORE_PLUGIN_MIDI_TEST_EXPORT bool addControlLane(Pattern& p, uint8_t note) noexcept;
 SCORE_PLUGIN_MIDI_TEST_EXPORT bool hasLane(const Pattern& p, uint8_t note) noexcept;
+//! A lane under it with the same steps, and a note of its own. Its index, or -1:
+//! there is one accent and one slide lane at most.
+SCORE_PLUGIN_MIDI_TEST_EXPORT int duplicateLane(Pattern& p, int lane);
 SCORE_PLUGIN_MIDI_TEST_EXPORT void removeLane(Pattern& p, int lane);
+//! In increasing order. A pattern has one lane at least: when these are all of
+//! them, they are only cleared.
+SCORE_PLUGIN_MIDI_TEST_EXPORT void removeLanes(Pattern& p, const std::vector<int>& lanes);
 SCORE_PLUGIN_MIDI_TEST_EXPORT void setLength(Pattern& p, int length);
 
 SCORE_PLUGIN_MIDI_TEST_EXPORT
@@ -107,47 +108,26 @@ SCORE_PLUGIN_MIDI_TEST_EXPORT void clearLanes(Pattern& p, const std::vector<int>
 SCORE_PLUGIN_MIDI_EXPORT QMimeData* lanesToMime(const Pattern& lanes);
 SCORE_PLUGIN_MIDI_EXPORT std::optional<Pattern> lanesFromMime(const QMimeData& mime);
 
-//! The step parameters the editor draws as bars.
-enum class StepField : uint8_t
-{
-  Velocity,
-  VelocityRandom,
-  Chance,
-  Offset,
-  OffsetRandom,
-  Gate,
-  Ratchet,
-  Pace,
-  Pitch,
-  PitchRandom,
-  GateRandom
-};
-
-struct FieldRange
-{
-  float min, max;
-  //! Bars start from this value: 0 for most, the middle for offsets and pitch.
-  float origin;
-};
-SCORE_PLUGIN_MIDI_TEST_EXPORT FieldRange fieldRange(StepField f) noexcept;
-SCORE_PLUGIN_MIDI_EXPORT QString fieldName(StepField f);
+using Process::anyFieldValue;
+using Process::fieldName;
+using Process::fieldRange;
+using Process::FieldRange;
+using Process::fieldText;
+using Process::randomFieldValue;
+using Process::StepField;
 SCORE_PLUGIN_MIDI_TEST_EXPORT float stepField(const StepParams& p, StepField f) noexcept;
 SCORE_PLUGIN_MIDI_TEST_EXPORT void setStepField(StepParams& p, StepField f, float v) noexcept;
-//! The value as the editor writes it next to its bar.
-SCORE_PLUGIN_MIDI_EXPORT QString fieldText(StepField f, float v);
 
 //! Sets one parameter of the steps of `lane`, or of every lane when it is -1,
 //! to random values in a musical range: humanized velocities and timings,
-//! mostly single hits with a few ratchets.
+//! mostly single hits with a few ratchets. With @p steps, only those.
 SCORE_PLUGIN_MIDI_TEST_EXPORT void
-randomizeField(Pattern& p, std::mt19937& rng, StepField f, int lane = -1) noexcept;
-//! A random value of one parameter, in the range randomizeField uses.
-SCORE_PLUGIN_MIDI_EXPORT float randomFieldValue(StepField f, std::mt19937& rng) noexcept;
-//! A random value anywhere in a parameter's range: what an Alt-drag in the
-//! parameter bars heads for when dragged all the way.
-SCORE_PLUGIN_MIDI_TEST_EXPORT float anyFieldValue(StepField f, std::mt19937& rng) noexcept;
+randomizeField(
+    Pattern& p, std::mt19937& rng, StepField f, int lane = -1,
+    std::span<const int> steps = {}) noexcept;
 //! Puts one parameter back to its default.
-SCORE_PLUGIN_MIDI_TEST_EXPORT void resetField(Pattern& p, StepField f, int lane = -1) noexcept;
+SCORE_PLUGIN_MIDI_TEST_EXPORT void
+resetField(Pattern& p, StepField f, int lane = -1, std::span<const int> steps = {}) noexcept;
 
 //! What a lane header shows for a note.
 SCORE_PLUGIN_MIDI_TEST_EXPORT QString laneLabel(int note, LaneLabels mode);

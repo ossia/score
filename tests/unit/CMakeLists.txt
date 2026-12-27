@@ -233,6 +233,17 @@ score_add_test(test_unit_short_loops
   SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/ShortLoopTest.cpp"
   LIBS ${_sound_rate_libs})
 target_include_directories(test_unit_short_loops PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# What plays in an interval whose speed is anything.
+score_add_test(test_unit_speeds
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SpeedTest.cpp"
+  LIBS ${_sound_rate_libs})
+
+score_add_test(test_unit_interval_ramps
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/ScenarioLaunchTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_interval_ramps PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 # The waveform a soundfile control draws for a file that is already decoded.
 if(TARGET score_plugin_media)
   score_add_test(test_unit_waveform_button
@@ -859,6 +870,12 @@ score_add_test(test_unit_midi_message
     PLUGINS score_plugin_midi score_lib_process
     LIBS ${QT_PREFIX}::Gui)
 
+  # Where in the tick the pattern changes, and the patterns' names.
+  score_add_test(test_unit_patternist_switch
+    SOURCES PatternistSwitchTest.cpp
+    APP
+    PLUGINS score_plugin_midi score_lib_process score_plugin_scenario)
+
   score_add_test(test_unit_patternist_port
     SOURCES PatternistPortTest.cpp
     APP
@@ -1063,6 +1080,14 @@ score_add_test(test_unit_step_grid
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/StepGridTest.cpp"
   APP
   PLUGINS score_lib_process)
+
+score_add_test(test_unit_sequencer_speeds
+  SOURCES
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/SequencerSpeedTest.cpp"
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_sequencer_speeds PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
 # --- what several cables bring to an inlet, and what leaves an interval -------
 score_add_test(test_unit_forward_node
@@ -1529,6 +1554,14 @@ score_add_test(test_unit_nodal_copy_paste
   APP
   PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_automation score_plugin_media)
 
+
+# What the views of the effect and of the pattern sequencers have in common.
+if(TARGET score_plugin_midi)
+  score_add_test(test_unit_step_views
+    SOURCES StepViewsTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_midi score_plugin_engine score_plugin_scenario score_lib_process)
+endif()
 # The process picker: search, keyboard navigation, presets.
 score_add_test(test_unit_process_picker
   SOURCES ProcessPickerTest.cpp

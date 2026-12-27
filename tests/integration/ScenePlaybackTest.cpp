@@ -14,6 +14,9 @@
 #include <JS/JSProcessModel.hpp>
 #include <LocalTree/ScriptableProcessComponent.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
+#include <Patternist/Commands/PatternProperties.hpp>
+#include <Patternist/PatternModel.hpp>
+#include <Patternist/PatternNode.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -26,6 +29,7 @@
 #include <Scenario/Commands/State/SnapshotProcess.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/PatternRow.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -961,6 +965,158 @@ TEST_CASE("the table and the scenes are edited while playing", "[integration][sc
     play.tick();
     play.gui();
     REQUIRE(p.root().sceneStatus().current == p.root().scenes()->scenes[0].id);
+  });
+}
+
+namespace
+{
+template <typename T>
+T& sequencer(Piece& p)
+{
+  auto proc = score::test::add_process(
+      *p.doc,
+      QString::fromUtf8(
+          score::uuids::toByteArray(Metadata<ConcreteKey_k, T>::get().impl())),
+      {});
+  REQUIRE(proc);
+  return static_cast<T&>(*proc);
+}
+
+template <typename T>
+void followThem(Piece& p, const T& m)
+{
+  REQUIRE(!Scenario::followsScenes(*m.patternSelect));
+  Scenario::toggleFollowsScenes(*m.patternSelect, p.ctx());
+  REQUIRE(Scenario::followsScenes(*m.patternSelect));
+}
+
+//! Two patterns named as the scenes, in the other order
+Patternist::ProcessModel& patterns(Piece& p)
+{
+  auto& m = sequencer<Patternist::ProcessModel>(p);
+  auto list = m.patterns();
+  list.resize(2, list[0]);
+  list[0].name = "Chorus";
+  list[1].name = "Verse";
+  m.setPatterns(list);
+  return m;
+}
+//! The table the menu proposes
+void followAsOffered(Piece& p, const Process::Inlet& inlet)
+{
+  auto& itv = p.root();
+  p.submit<Process::SetSceneFollow>(
+      inlet,
+      Process::makeFollow(inlet, score::IDocument::unsafe_path(itv), *itv.scenes()));
+}
+
+}
+
+TEMPLATE_TEST_CASE(
+    "a sequencer as it is made shows the pattern of the scene that plays",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    for(auto name : {"A", "B"})
+      p.scene(p.root(), name);
+    REQUIRE(Scenario::followsScenes(*m.patternSelect));
+    REQUIRE(m.patterns().size() == 2);
+    REQUIRE(Scenario::scenePatterns(*m.patternSelect) == std::vector{0, 1});
+    m.showPattern(1);
+    {
+      Stepper play{*p.doc};
+      play.tick();
+      play.gui();
+      for(int scene : {0, 1, 0, 1})
+      {
+        CAPTURE(scene);
+        launch(p.root(), scene);
+        play.tick();
+        play.tick();
+        play.gui();
+        CHECK(m.shownPattern() == scene);
+      }
+      play.plug.baseScenario()->baseInterval().stop();
+    }
+    process_events();
+    CHECK(m.shownPattern() == m.currentPattern());
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "a sequencer whose box is over shows that nothing plays, while the score goes on",
+    "[integration][scenes][sequencers][controller]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& scenar = score::test::base_scenario(*p.doc);
+    auto& end = p.state(1. * p.rate, 0.3, {});
+    auto& box = scenar.interval(*end.previousInterval());
+    Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+    auto proc = macro.createProcessInNewSlot(
+        box, Metadata<ConcreteKey_k, TestType>::get(), QString{});
+    macro.commit();
+    REQUIRE(proc);
+    auto& m = static_cast<TestType&>(*proc);
+    auto list = m.patterns();
+    list.resize(2, list[0]);
+    editPatterns(p, m, list);
+    int playing = -1;
+    {
+      m.switchQuantification->setValue(0.f);
+      QObject::connect(
+          &m, &TestType::execPattern, &m, [&](int current, int) { playing = current; });
+    }
+
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    // The second time as well
+    for(int run : {0, 1})
+    {
+      CAPTURE(run);
+      exec.request_play_global(true);
+      REQUIRE(score::test::spin_until([&] { return box.executing() && playing == 0; }));
+      m.askPattern(1);
+      REQUIRE(score::test::spin_until([&] { return playing == 1; }, 900));
+      CHECK(m.shownPattern() == 1);
+      REQUIRE(score::test::spin_until([&] { return !box.executing(); }));
+      score::test::spin(200);
+      CHECK(p.root().executing());
+      CHECK(playing == -1);
+      CHECK(m.shownPattern() == m.currentPattern());
+      exec.request_stop();
+      REQUIRE(score::test::spin_until([&] { return !p.root().executing(); }));
+      score::test::spin(100);
+    }
+  });
+}
+
+TEST_CASE("following the scenes is saved, and off in older documents", "[integration][scenes][follow]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& notes = patterns(p);
+    auto& factories = ctx.interfaces<Process::ProcessFactoryList>();
+    const auto load = [&](const QByteArray& json) {
+      const auto doc = readJson(json);
+      auto copy = deserialize_interface(
+          factories, JSONObject::Deserializer{doc}, p.ctx(), p.doc);
+      REQUIRE(copy);
+      return std::unique_ptr<Patternist::ProcessModel>{
+          safe_cast<Patternist::ProcessModel*>(copy)};
+    };
+    QByteArray json = toJson(static_cast<const Process::ProcessModel&>(notes));
+    {
+      const auto copy = load(json);
+      REQUIRE(copy->patternSelect->savedSceneFollow());
+      CHECK(copy->patternSelect->savedSceneFollow()->automatic);
+    }
+    const QByteArray follow = "\"SceneFollow\":{\"Automatic\":true}";
+    REQUIRE(json.contains(follow));
+    json.replace(QByteArray{"," + follow}, QByteArray{});
+    CHECK(!json.contains(follow));
+    CHECK(!load(json)->patternSelect->savedSceneFollow());
   });
 }
 
@@ -2143,5 +2299,670 @@ TEST_CASE(
       CHECK(State::identical(
           itv.scenes()->scenes[1].trigger, itv.scenes()->scenes[0].trigger));
     }
+  });
+}
+
+namespace
+{
+using StepId = Id<Process::StepPattern>;
+
+void editPatterns(
+    Piece& p, Patternist::ProcessModel& m, std::vector<Patternist::Pattern> list)
+{
+  p.submit<Patternist::UpdatePatterns>(m, std::move(list));
+}
+
+//! Patterns without a name, told apart by their length: 2, 3, 4...
+template <typename T>
+T& numbered(Piece& p, int count)
+{
+  auto& m = sequencer<T>(p);
+  auto list = m.patterns();
+  list.resize(count, list[0]);
+  for(int i = 0; i < count; i++)
+    list[i].length = 2 + i;
+  editPatterns(p, m, list);
+  REQUIRE(std::ssize(m.patterns()) == count);
+  return m;
+}
+
+//! The length of the pattern that each scene plays, 0 if none
+template <typename T>
+std::vector<int> played(Piece& p, const T& m)
+{
+  auto& itv = p.root();
+  const auto table = Process::resolveFollow(
+      *m.patternSelect, *m.patternSelect->savedSceneFollow(),
+      score::IDocument::unsafe_path(itv), *itv.scenes());
+  std::vector<int> res;
+  for(const auto& s : itv.scenes()->scenes)
+  {
+    const auto it = table.values.find(s.id);
+    res.push_back(
+        it == table.values.end() ? 0
+                                 : m.patterns()[ossia::convert<int>(it->second)].length);
+  }
+  return res;
+}
+
+template <typename T>
+std::unique_ptr<T> reloaded(Piece& p, const QByteArray& json)
+{
+  auto& factories = p.app.interfaces<Process::ProcessFactoryList>();
+  const auto doc = readJson(json);
+  auto copy = deserialize_interface(
+      factories, JSONObject::Deserializer{doc}, p.ctx(), &p.root());
+  REQUIRE(copy);
+  return std::unique_ptr<T>{safe_cast<T*>(copy)};
+}
+
+using lengths = std::vector<int>;
+}
+
+TEMPLATE_TEST_CASE(
+    "a scene that is added, moved or removed changes no other",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    p.scene(itv, "Intro");
+    const auto verse = p.scene(itv, "Verse");
+    const auto chorus = p.scene(itv, "Chorus");
+    const auto sized = [&](std::vector<int> sizes) {
+      auto list = m.patterns();
+      list.resize(sizes.size(), list[0]);
+      for(std::size_t i = 0; i < sizes.size(); i++)
+        list[i].length = sizes[i];
+      editPatterns(p, m, list);
+    };
+    sized({2, 3, 4});
+    REQUIRE(played(p, m) == lengths{2, 3, 4});
+
+    p.submit<AddScene>(itv, QStringLiteral("Break"), 1);
+    CHECK(played(p, m) == lengths{2, 2, 3, 4});
+    stack.undo();
+    CHECK(played(p, m) == lengths{2, 3, 4});
+    p.submit<MoveScene>(itv, chorus, 0);
+    CHECK(played(p, m) == lengths{4, 2, 3});
+    p.submit<RemoveScene>(itv, verse);
+    CHECK(played(p, m) == lengths{4, 2});
+    stack.undo();
+    CHECK(played(p, m) == lengths{4, 2, 3});
+    p.submit<RenameScene>(itv, verse, QStringLiteral("Other"));
+    CHECK(played(p, m) == lengths{4, 2, 3});
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "a new scene has a copy of the pattern of the one before it",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& other = sequencer<TestType>(p);
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    const auto single = m.patterns();
+    const auto intro = p.scene(itv, "Intro");
+    // The pattern that was there is the one of the first scene
+    CHECK(Scenario::followsScenes(*m.patternSelect));
+    CHECK(m.patterns() == single);
+
+    const auto verse = p.scene(itv, "Verse");
+    REQUIRE(m.patterns().size() == 2);
+    REQUIRE(other.patterns().size() == 2);
+    CHECK(m.patterns()[0].id != m.patterns()[1].id);
+    auto list = m.patterns();
+    list[1].length = 9;
+    editPatterns(p, m, list);
+    CHECK(m.patterns()[0].length == single[0].length);
+
+    // The one that is duplicated, not the last
+    const int first = m.patterns()[0].length;
+    const int commands = p.commands();
+    {
+      Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+      REQUIRE(duplicateScene(macro, itv, intro));
+      macro.commit();
+    }
+    CHECK(p.commands() == commands + 1);
+    CHECK(played(p, m) == lengths{first, first, 9});
+    CHECK(other.patterns().size() == 3);
+    const auto after = m.patterns();
+    stack.undo();
+    CHECK(played(p, m) == lengths{first, 9});
+    CHECK(other.patterns().size() == 2);
+    stack.redo();
+    CHECK(m.patterns() == after);
+
+    // Saved commands, as after a crash
+    {
+      AddScene cmd{itv, QStringLiteral("Saved"), 1};
+      AddScene read;
+      read.deserialize(cmd.serialize());
+      const auto before = m.patterns();
+      read.redo(p.ctx());
+      CHECK(played(p, m) == lengths{first, first, first, 9});
+      read.undo(p.ctx());
+      CHECK(m.patterns() == before);
+    }
+
+    // Without scenes: a list, in their order
+    p.submit<MoveScene>(itv, verse, 0);
+    CHECK(played(p, m) == lengths{9, first, first});
+    std::vector<Id<Process::Scene>> all;
+    for(const auto& s : itv.scenes()->scenes)
+      all.push_back(s.id);
+    p.submit<RemoveScene>(itv, all[1]);
+    p.submit<RemoveScene>(itv, all[2]);
+    CHECK(m.patterns().size() == 1);
+    CHECK(m.patterns()[0].length == 9);
+    p.submit<RemoveScene>(itv, all[0]);
+    CHECK(m.patterns().size() == 1);
+    CHECK(!Scenario::followsScenes(*m.patternSelect));
+    stack.undo();
+    stack.undo();
+    stack.undo();
+    CHECK(played(p, m) == lengths{9, first, first});
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "a sequencer has the scenes of its own interval, unless something sets its pattern",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    p.scene(p.root(), "Intro");
+    REQUIRE(Scenario::followsScenes(*m.patternSelect));
+    p.submit<Process::ChangePortAddress>(
+        *m.patternSelect, State::AddressAccessor{address("dev:/pattern")});
+    CHECK(!Scenario::followsScenes(*m.patternSelect));
+    p.doc->commandStack().undo();
+    CHECK(Scenario::followsScenes(*m.patternSelect));
+
+    // In a box: not those around it
+    auto scenario = score::test::add_process(
+        *p.doc, QStringLiteral("de035912-5b03-49a8-bc4d-b2cba68e21d9"), {});
+    REQUIRE(scenario);
+    auto& sc = static_cast<Scenario::ProcessModel&>(*scenario);
+    Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+    auto& box = macro.createBox(
+        sc, TimeVal::zero(), TimeVal::fromMsecs(1000.), 0.3);
+    auto in = macro.createProcessInNewSlot(
+        box, Metadata<ConcreteKey_k, TestType>::get(), QString{});
+    macro.commit();
+    REQUIRE(in);
+    auto& inside = static_cast<TestType&>(*in);
+    CHECK(!Scenario::followsScenes(*inside.patternSelect));
+    p.scene(p.root(), "Outro");
+    CHECK(inside.patterns().size() == 1);
+    CHECK(m.patterns().size() == 2);
+    p.scene(box, "Own");
+    CHECK(Scenario::followsScenes(*inside.patternSelect));
+    p.scene(box, "Own 2");
+    CHECK(inside.patterns().size() == 2);
+    CHECK(m.patterns().size() == 2);
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "scenes get their pattern while something else chooses it",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  const bool cable = GENERATE(false, true);
+  score::test::run_in_app([=](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    const auto intro = p.scene(itv, "Intro");
+    p.scene(itv, "Verse");
+    auto list = m.patterns();
+    REQUIRE(list.size() == 2);
+    list[0].length = 3;
+    list[1].length = 5;
+    editPatterns(p, m, list);
+
+    if(cable)
+    {
+      auto& source = sequencer<Patternist::ProcessModel>(p);
+      Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+      macro.createCable(
+          p.ctx().model<Scenario::ScenarioDocumentModel>(), *source.accent,
+          *m.patternSelect, Process::CableType::ImmediateGlutton);
+      macro.commit();
+    }
+    else
+    {
+      p.submit<Process::ChangePortAddress>(
+          *m.patternSelect, State::AddressAccessor{address("dev:/pattern")});
+    }
+    REQUIRE(!Scenario::followsScenes(*m.patternSelect));
+    const int set = p.commands();
+    const auto before = m.patterns();
+
+    // At the end: the numbers of the others are the same
+    p.submit<AddScene>(itv, QStringLiteral("Break"), 1);
+    CHECK(p.commands() == set + 1);
+    REQUIRE(m.patterns().size() == 3);
+    CHECK(m.patterns()[0] == before[0]);
+    CHECK(m.patterns()[1] == before[1]);
+    CHECK(m.patterns()[2].length == 3);
+    CHECK(played(p, m) == lengths{3, 3, 5});
+    stack.undo();
+    CHECK(m.patterns() == before);
+    stack.redo();
+
+    // So it is when a scene goes
+    p.submit<RemoveScene>(itv, intro);
+    CHECK(m.patterns().size() == 3);
+    CHECK(played(p, m) == lengths{3, 5});
+    stack.undo();
+    CHECK(played(p, m) == lengths{3, 3, 5});
+
+    if(cable)
+    {
+      Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+      macro.removeCable(
+          p.ctx().model<Scenario::ScenarioDocumentModel>(),
+          m.patternSelect->cables().front().find(p.ctx()));
+      macro.commit();
+    }
+    else
+      p.submit<Process::ChangePortAddress>(*m.patternSelect, State::AddressAccessor{});
+    CHECK(Scenario::followsScenes(*m.patternSelect));
+    CHECK(Scenario::scenePatterns(*m.patternSelect) == std::vector{0, 2, 1});
+  });
+}
+
+namespace
+{
+QByteArray copied(const Scenario::IntervalModel& itv, const Id<Process::Scene>& scene)
+{
+  JSONReader r;
+  copyScene(r, itv, scene);
+  return r.toByteArray();
+}
+
+Id<Process::Scene> paste(Piece& p, const QByteArray& copy, int index = -1)
+{
+  Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+  const auto id = pasteScene(macro, p.root(), readJson(copy), index);
+  macro.commit();
+  REQUIRE(id);
+  return *id;
+}
+}
+
+TEMPLATE_TEST_CASE(
+    "the row of patterns stays on its scene", "[integration][scenes][follow][sequencers]",
+    Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    const auto intro = p.scene(itv, "Intro");
+    const auto verse = p.scene(itv, "Verse");
+    p.scene(itv, "Chorus");
+    auto list = m.patterns();
+    REQUIRE(list.size() == 3);
+    for(int i = 0; i < 3; i++)
+      list[i].length = 3 + 2 * i;
+    editPatterns(p, m, list);
+    const auto& inlet = *m.patternSelect;
+    const auto shown = [&] { return m.patterns()[m.shownPattern()].length; };
+    const auto choose = [&](const Id<Process::Scene>& scene, const QString& entry,
+                            const QString& in = {}) {
+      const auto tabs = Scenario::patternTabs(inlet);
+      const auto tab = ossia::find_if(tabs, [&](auto& t) { return t.scene == scene; });
+      REQUIRE(tab != tabs.end());
+      QMenu menu;
+      Scenario::addSceneActions(menu, inlet, *tab, [] {}, p.ctx());
+      for(const auto action : menu.actions())
+      {
+        if(action->text() == entry && !action->menu())
+          return action->trigger();
+        if(action->text() == entry)
+          for(const auto sub : action->menu()->actions())
+            if(sub->text() == in)
+              return sub->trigger();
+      }
+      FAIL("no " << entry.toStdString());
+    };
+
+    // The last one is what would play without scenes
+    m.setCurrentPattern(2);
+    m.showPattern(1);
+    REQUIRE(shown() == 5);
+    choose(verse, "Same as", "0 - Intro");
+    CHECK(played(p, m) == lengths{3, 3, 7});
+    CHECK(shown() == 3);
+    CHECK(m.shownPattern() == Scenario::patternOfScene(inlet, verse, false));
+    stack.undo();
+    CHECK(shown() == 5);
+    stack.redo();
+    CHECK(shown() == 3);
+
+    choose(verse, "Make separate");
+    CHECK(m.shownPattern() == Scenario::patternOfScene(inlet, verse, true));
+    stack.undo();
+    CHECK(shown() == 3);
+    stack.undo();
+    CHECK(shown() == 5);
+
+    // Another one goes
+    for(int pattern : {1, 2})
+    {
+      m.showPattern(pattern);
+      const int length = shown();
+      p.submit<RemoveScene>(itv, intro);
+      CHECK(played(p, m) == lengths{5, 7});
+      CHECK(shown() == length);
+      stack.undo();
+      CHECK(shown() == length);
+    }
+
+    // This one: another, and it is back with it
+    m.showPattern(1);
+    p.submit<RemoveScene>(itv, verse);
+    CHECK(shown() != 5);
+    stack.undo();
+    CHECK(shown() == 5);
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "a scene that is pasted gets its own pattern",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  const bool marker = GENERATE(false, true);
+  const bool set = GENERATE(false, true);
+  score::test::run_in_app([=](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& itv = p.root();
+    p.scene(itv, "Intro");
+    p.scene(itv, "Verse");
+    auto list = m.patterns();
+    REQUIRE(list.size() == 2);
+    list[0].length = 3;
+    list[1].length = 5;
+    editPatterns(p, m, list);
+    if(set)
+      p.submit<Process::ChangePortAddress>(
+          *m.patternSelect, State::AddressAccessor{address("dev:/pattern")});
+    const auto before = m.patterns();
+
+    Process::Scene copied;
+    copied.id = Id<Process::Scene>{77};
+    copied.name = QStringLiteral("Break");
+    const int commands = p.commands();
+    if(marker)
+      p.submit<PasteSceneMarker>(itv, TimeVal::fromMsecs(1000), copied);
+    else
+      p.submit<PasteScene>(itv, copied, -1, false);
+    CHECK(p.commands() == commands + 1);
+    REQUIRE(itv.scenes()->scenes.size() == 3);
+    REQUIRE(m.patterns().size() == 3);
+    CHECK(played(p, m) == lengths{3, 5, 5});
+    list = m.patterns();
+    list[2].length = 9;
+    editPatterns(p, m, list);
+    CHECK(played(p, m) == lengths{3, 5, 9});
+    p.doc->commandStack().undo();
+    p.doc->commandStack().undo();
+    CHECK(m.patterns() == before);
+
+    // Another marker of a scene that is there
+    if(marker)
+    {
+      copied.name = QStringLiteral("Verse");
+      p.submit<PasteSceneMarker>(itv, TimeVal::fromMsecs(1000), copied);
+      CHECK(m.patterns() == before);
+    }
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "a sequencer added by hand gives its interval a first scene",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& itv = p.root();
+    const auto json = toJson(itv);
+    const auto add = [&] {
+      Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+      const auto proc = macro.createProcessInNewSlot(
+          itv,
+          Process::ProcessData{Metadata<ConcreteKey_k, TestType>::get(), QString{}, {}});
+      macro.commit();
+      REQUIRE(proc);
+      return static_cast<TestType*>(proc);
+    };
+    const auto m = add();
+    REQUIRE(itv.scenes());
+    REQUIRE(itv.scenes()->scenes.size() == 1);
+    CHECK(itv.scenes()->markerAt(TimeVal::zero()));
+    CHECK(Scenario::followsScenes(*m->patternSelect));
+    p.scene(itv, "Verse");
+    CHECK(m->patterns().size() == 2);
+    // It finds two of them
+    const auto n = add();
+    CHECK(itv.scenes()->scenes.size() == 2);
+    CHECK(n->patterns().size() == 2);
+    for(int i = 0; i < 3; i++)
+      p.doc->commandStack().undo();
+    CHECK(toJson(itv) == json);
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "scenes keep their pattern when the patterns are edited",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = numbered<TestType>(p, 3);
+    p.scene(p.root(), "Intro");
+    p.scene(p.root(), "Verse");
+    p.scene(p.root(), "Chorus");
+    auto& select = *m.patternSelect;
+    auto& stack = p.doc->commandStack();
+    const auto follow = [&] { return *select.savedSceneFollow(); };
+    const auto before = m.patterns();
+    followThem(p, m);
+    const Process::SceneFollow automatic = follow();
+    REQUIRE(automatic.automatic);
+    REQUIRE(m.patterns() == before);
+    REQUIRE(played(p, m) == lengths{2, 3, 4});
+
+    // One more at the end: nothing to write
+    auto list = before;
+    list.push_back(before[0]);
+    list.back().length = 9;
+    editPatterns(p, m, list);
+    CHECK(follow() == automatic);
+    CHECK(played(p, m) == lengths{2, 3, 4});
+    // A new scene is a copy of the one before it
+    p.scene(p.root(), "Bridge");
+    CHECK(played(p, m) == lengths{2, 3, 4, 4});
+    CHECK(m.patterns().size() == 5);
+    stack.undo();
+    stack.undo();
+    REQUIRE(m.patterns() == before);
+
+    // The first one, duplicated
+    list = before;
+    list.insert(list.begin() + 1, before[0]);
+    list[1].length = 8;
+    editPatterns(p, m, list);
+    CHECK(played(p, m) == lengths{2, 3, 4});
+    CHECK(follow().automatic);
+    const auto duplicated = m.patterns();
+    const auto held = follow();
+    CHECK(duplicated[0].id == before[0].id);
+    CHECK(duplicated[2].id == before[1].id);
+    CHECK(duplicated[1].id != StepId{});
+    CHECK(!ossia::contains(before, duplicated[1]));
+    stack.undo();
+    CHECK(m.patterns() == before);
+    CHECK(follow() == automatic);
+    stack.redo();
+    CHECK(m.patterns() == duplicated);
+    CHECK(follow() == held);
+
+    // Moved
+    list = m.patterns();
+    std::rotate(list.begin(), list.begin() + 3, list.end());
+    editPatterns(p, m, list);
+    CHECK(played(p, m) == lengths{2, 3, 4});
+
+    p.scene(p.root(), "Bridge");
+    CHECK(played(p, m) == lengths{2, 3, 4, 4});
+    stack.undo();
+
+    // Removed: its scene has none, and has it again after an undo
+    list = m.patterns();
+    std::erase_if(list, [](const auto& pat) { return pat.length == 3; });
+    editPatterns(p, m, list);
+    CHECK(played(p, m) == lengths{2, 0, 4});
+
+    // A new one does not take the id of the one that is gone
+    list = m.patterns();
+    list.push_back(list[0]);
+    list.back().length = 7;
+    editPatterns(p, m, list);
+    CHECK(played(p, m) == lengths{2, 0, 4});
+
+    const auto json = toJson(static_cast<const Process::ProcessModel&>(m));
+    const auto copy = reloaded<TestType>(p, json);
+    CHECK(copy->patterns() == m.patterns());
+    CHECK(played(p, *copy) == lengths{2, 0, 4});
+    CHECK(toJson(static_cast<const Process::ProcessModel&>(*copy)) == json);
+
+    stack.undo();
+    stack.undo();
+    CHECK(played(p, m) == lengths{2, 3, 4});
+
+    // The other edits keep the ids
+    list = m.patterns();
+    for(auto& pat : list)
+      pat.division = 8;
+    list[2].name = "Chorus";
+    list[1].id = StepId{};
+    const auto ids = Process::patternRefs(m.patterns());
+    editPatterns(p, m, list);
+    for(int i = 0; i < std::ssize(ids); i++)
+      CHECK(m.patterns()[i].id == ids[i].id);
+    CHECK(played(p, m) == lengths{2, 3, 4});
+
+    // And so does not following the scenes for a while
+    const auto chosen = follow();
+    Scenario::toggleFollowsScenes(select, p.ctx());
+    CHECK_FALSE(Scenario::followsScenes(select));
+    Scenario::toggleFollowsScenes(select, p.ctx());
+    process_events();
+    CHECK(follow() == chosen);
+    CHECK(played(p, m) == lengths{2, 3, 4});
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "a table that was made by hand goes on with its patterns",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = numbered<TestType>(p, 3);
+    p.scene(p.root(), "Intro");
+    p.scene(p.root(), "Verse");
+    p.scene(p.root(), "Chorus");
+    auto& itv = p.root();
+    auto& select = *m.patternSelect;
+    const auto& scenes = itv.scenes()->scenes;
+
+    Process::SceneFollow table;
+    table.values = {{scenes[0].id, ossia::value{2}}, {scenes[1].id, ossia::value{0}}};
+    table.otherwise = ossia::value{1};
+    table.setScenes(score::IDocument::unsafe_path(itv), *itv.scenes());
+    p.submit<Process::SetSceneFollow>(select, table);
+    CHECK(select.savedSceneFollow()->values.empty());
+    CHECK(!select.savedSceneFollow()->otherwise);
+    CHECK(!select.savedSceneFollow()->automatic);
+    CHECK(select.savedSceneFollow()->patterns.at(scenes[0].id) == m.patterns()[2].id);
+    const auto shown = [&] {
+      const auto res = Process::resolveFollow(
+          select, *select.savedSceneFollow(), table.owner, *itv.scenes());
+      return std::pair{res.values, res.otherwise};
+    };
+    CHECK(shown() == std::pair{table.values, table.otherwise});
+
+    auto list = m.patterns();
+    list.insert(list.begin(), list[0]);
+    list[0].id = StepId{};
+    list[0].length = 9;
+    editPatterns(p, m, list);
+    CHECK(shown().first.at(scenes[0].id) == ossia::value{3});
+    CHECK(shown().first.at(scenes[1].id) == ossia::value{1});
+    CHECK(shown().second == ossia::value{2});
+
+    // Without its pattern a scene keeps the last one, not that of the others
+    list = m.patterns();
+    list.erase(list.begin() + 1);
+    editPatterns(p, m, list);
+    CHECK(played(p, m) == lengths{4, 0, 3});
+    p.doc->commandStack().undo();
+    CHECK(shown().first.at(scenes[1].id) == ossia::value{1});
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "the numbers of patterns in a saved table become the patterns",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = numbered<TestType>(p, 3);
+    p.scene(p.root(), "Intro");
+    p.scene(p.root(), "Verse");
+    const auto& scenes = p.root().scenes()->scenes;
+    m.patternSelect->setSceneFollow(Process::automaticFollow());
+
+    // As it was before the patterns had ids
+    auto json = toJson(static_cast<const Process::ProcessModel&>(m));
+    json.replace(QByteArray{"\"SceneFollow\":{\"Automatic\":true}"},
+                 QStringLiteral("\"SceneFollow\":{\"Scenes\":["
+                                "{\"id\":%1,\"Name\":\"Intro\",\"Value\":{\"Int\":2}},"
+                                "{\"id\":%2,\"Name\":\"Verse\",\"Value\":{\"Int\":7}}]}")
+                     .arg(scenes[0].id.val())
+                     .arg(scenes[1].id.val())
+                     .toUtf8());
+    for(const auto& pat : m.patterns())
+      json.replace(
+          QByteArray{"\"Id\":" + QByteArray::number(pat.id.val()) + ",\"Le"},
+          QByteArray{"\"Le"});
+    REQUIRE(json.contains("\"Int\":2"));
+
+    const auto old = reloaded<TestType>(p, json);
+    REQUIRE(std::ssize(old->patterns()) == 3);
+    for(int i = 0; i < 3; i++)
+    {
+      CHECK(old->patterns()[i].id != StepId{});
+      CHECK(old->patterns()[i].length == 2 + i);
+    }
+    const auto& follow = *old->patternSelect->savedSceneFollow();
+    CHECK(follow.patterns.at(scenes[0].id) == old->patterns()[2].id);
+    // Not a pattern that is there: as it was
+    CHECK(follow.values.at(scenes[1].id) == ossia::value{7});
+    CHECK(follow.values.size() == 1);
   });
 }

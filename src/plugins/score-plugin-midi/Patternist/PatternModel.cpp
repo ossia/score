@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <Process/Scene/SceneFollow.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
@@ -11,6 +12,8 @@
 #include <ossia/detail/math.hpp>
 #include <ossia/detail/ssize.hpp>
 
+#include <Scenario/Document/Interval/PatternRow.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternModel.hpp>
@@ -34,11 +37,9 @@ static float sane(float v, float def, float lo, float hi) noexcept
 
 void normalize(Pattern& p) noexcept
 {
-  p.length = std::clamp(p.length, 1, Pattern::maxLength);
-  p.division = std::clamp(p.division, 1, Pattern::maxDivision);
+  normalize(static_cast<Process::StepGridShape&>(p));
   if(std::ssize(p.lanes) > Pattern::maxLanes)
     p.lanes.resize(Pattern::maxLanes);
-  const StepParams def;
   for(Lane& lane : p.lanes)
   {
     lane.length = std::clamp(lane.length, 0, Pattern::maxLength);
@@ -55,93 +56,56 @@ void normalize(Pattern& p) noexcept
     lane.params.resize(lane.pattern.size());
     for(StepParams& s : lane.params)
     {
-      s.velocity = sane(s.velocity, def.velocity, 0.f, 1.f);
-      s.chance = sane(s.chance, def.chance, 0.f, 1.f);
-      s.offset = sane(s.offset, def.offset, -0.5f, 0.5f);
-      s.offsetRandom = sane(s.offsetRandom, def.offsetRandom, 0.f, 0.5f);
-      s.gate = sane(s.gate, def.gate, 0.f, 1.f);
-      s.gateRandom = sane(s.gateRandom, def.gateRandom, 0.f, 1.f);
-      s.ratchet = std::clamp<uint8_t>(s.ratchet, 1, 8);
-      s.pace = sane(s.pace, def.pace, -1.f, 1.f);
-      s.velocityRandom = sane(s.velocityRandom, def.velocityRandom, 0.f, 1.f);
-      s.condition = std::min(s.condition, Condition::Cycle);
+      normalize(static_cast<Process::StepTrig&>(s));
       s.pitch = std::clamp<int8_t>(s.pitch, -48, 48);
       s.pitchRandom = std::clamp<uint8_t>(s.pitchRandom, 0, 24);
-      s.cycleB = std::clamp<uint8_t>(s.cycleB, 1, 16);
-      s.cycleA = std::clamp<uint8_t>(s.cycleA, 1, s.cycleB);
     }
   }
 }
 
 static std::unique_ptr<Process::ControlInlet> makeFill(QObject* parent)
 {
-  return std::make_unique<Process::Toggle>(
-      false, QObject::tr("Fill"), Id<Process::Port>(2), parent);
+  return Process::StepGridInlets::makeFill(Id<Process::Port>(2), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makeDensity(QObject* parent)
 {
-  return std::make_unique<Process::FloatSlider>(
-      0.f, 1.f, 1.f, QObject::tr("Density"), Id<Process::Port>(3), parent);
+  return Process::StepGridInlets::makeDensity(Id<Process::Port>(3), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makeVelocity(QObject* parent)
 {
-  return std::make_unique<Process::FloatSlider>(
-      0.f, 1.f, 1.f, QObject::tr("Velocity"), Id<Process::Port>(4), parent);
+  return Process::StepGridInlets::makeVelocity(Id<Process::Port>(4), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makeSwing(QObject* parent)
 {
-  return std::make_unique<Process::FloatSlider>(
-      0.f, 1.f, 0.f, QObject::tr("Swing"), Id<Process::Port>(5), parent);
+  return Process::StepGridInlets::makeSwing(Id<Process::Port>(5), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makeRatchet(QObject* parent)
 {
-  return std::make_unique<Process::FloatSlider>(
-      1.f, 8.f, 1.f, QObject::tr("Ratchet"), Id<Process::Port>(6), parent);
+  return Process::StepGridInlets::makeRatchet(Id<Process::Port>(6), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makePace(QObject* parent)
 {
-  return std::make_unique<Process::FloatSlider>(
-      -1.f, 1.f, 0.f, QObject::tr("Pace"), Id<Process::Port>(7), parent);
+  return Process::StepGridInlets::makePace(Id<Process::Port>(7), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makeRepeatTime(QObject* parent)
 {
-  // 0 leaves the steps' ratchets dividing their step.
-  return std::make_unique<Process::TimeChooser>(
-      0.f, 2.f, 0.f, QObject::tr("Repeat time"), Id<Process::Port>(8), parent);
+  return Process::StepGridInlets::makeRepeatTime(Id<Process::Port>(8), parent);
 }
 
-//! Rates, in the convention ossia::token_request::get_quantification_dates
-//! consumes: above 1 subdivides the whole note, 1 and below counts bars, and
-//! 0 does not quantize at all.
-static std::vector<std::pair<QString, ossia::value>> quantificationChoices()
-{
-  return {{QObject::tr("Free"), 0.},     {QObject::tr("8 bars"), 0.125},
-          {QObject::tr("4 bars"), 0.25}, {QObject::tr("2 bars"), 0.5},
-          {QObject::tr("1 bar"), 1.},    {QObject::tr("1/2"), 2.},
-          {QObject::tr("1/4"), 4.},      {QObject::tr("1/8"), 8.},
-          {QObject::tr("1/16"), 16.},    {QObject::tr("1/32"), 32.}};
-}
-
-//! The pattern list grows on demand, so the port is a plain index rather than
-//! a list of the patterns that happen to exist right now.
 static std::unique_ptr<Process::ControlInlet> makePatternSelect(QObject* parent)
 {
-  return std::make_unique<Process::IntSpinBox>(
-      0, ProcessModel::maxPatterns - 1, 0, QObject::tr("Pattern"), Id<Process::Port>(0),
-      parent);
+  return Process::StepGridInlets::makePattern(Id<Process::Port>(0), parent);
 }
 
 static std::unique_ptr<Process::ControlInlet> makeSwitchQuantification(QObject* parent)
 {
-  return std::make_unique<Process::ComboBox>(
-      quantificationChoices(), 1., QObject::tr("Quantization"), Id<Process::Port>(1),
-      parent);
+  return Process::StepGridInlets::makeQuantization(Id<Process::Port>(1), parent);
 }
 
 static std::vector<Patternist::Note> fromInts(std::initializer_list<int> e)
@@ -166,7 +130,7 @@ ProcessModel::ProcessModel(
     const TimeVal& duration, const Id<Process::ProcessModel>& id, QObject* parent)
     : Process::ProcessModel{
           duration, id, Metadata<ObjectKey_k, ProcessModel>::get(), parent}
-    , patternSelect{makePatternSelect(this)}
+    , patternSelect{Process::StepGridInlets::makeFollowingPattern(Id<Process::Port>(0), this)}
     , switchQuantification{makeSwitchQuantification(this)}
     , fill{makeFill(this)}
     , density{makeDensity(this)}
@@ -227,6 +191,13 @@ void ProcessModel::init()
         repeatTime.get()})
     port->displayHandledExplicitly = false;
 
+  connect(
+      this, &ProcessModel::patternsChanged, this,
+      &Process::ProcessModel::contentDurationChanged);
+  connect(this, &ProcessModel::shownPatternChanged, this, [this] {
+    contentDurationChanged();
+  });
+
   // The pattern grid is the whole body: no widget shows these controls there,
   // so the node shows them as ports, folded or not (documents saved before
   // carry them as "Hidden").
@@ -246,7 +217,7 @@ void ProcessModel::init()
   // automated value never comes back through here to grow the list.
   connect(
       patternSelect.get(), &Process::ControlInlet::valueChanged, this,
-      [this](const ossia::value& v) { setCurrentPattern(ossia::convert<int>(v)); });
+      [this](const ossia::value& v) { selectPattern(ossia::convert<int>(v), false); });
   m_outlets.push_back(outlet.get());
   m_outlets.push_back(accent.get());
   m_outlets.push_back(slide.get());
@@ -275,8 +246,16 @@ void ProcessModel::sanitize()
     m_patterns.resize(maxPatterns);
   for(auto& p : m_patterns)
     normalize(p);
+  const auto follow = patternSelect->savedSceneFollow();
+  Process::setPatternIds(
+      m_patterns,
+      Process::loadedPatternIds(Process::patternRefs(m_patterns), follow));
+  if(follow)
+    patternSelect->setSceneFollow(*follow);
   m_channel = std::clamp(m_channel, 1, 16);
   m_currentPattern = std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1);
+  m_shown.reset(m_currentPattern);
+  m_shown.setPatterns(m_patterns, false);
 }
 
 void ProcessModel::setChannel(int n)
@@ -294,7 +273,21 @@ int ProcessModel::channel() const noexcept
   return m_channel;
 }
 
+Pattern emptied(Pattern p)
+{
+  p.name.clear();
+  p.id = Id<Process::StepPattern>{};
+  for(auto& lane : p.lanes)
+    std::fill(lane.pattern.begin(), lane.pattern.end(), Note::Rest);
+  return p;
+}
+
 void ProcessModel::setCurrentPattern(int n)
+{
+  selectPattern(n, true);
+}
+
+void ProcessModel::selectPattern(int n, bool asked)
 {
   // The port's own range: a remote-control write reaches setValue without any
   // clamp, and growing the list to meet it would allocate without bound.
@@ -303,12 +296,11 @@ void ProcessModel::setCurrentPattern(int n)
     return;
 
   bool changed = false;
+  const auto follow = patternSelect->savedSceneFollow();
   if(n >= std::ssize(m_patterns))
   {
-    auto pattern
-        = m_patterns[std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1)];
-    for(auto& lane : pattern.lanes)
-      std::fill(lane.pattern.begin(), lane.pattern.end(), Note::Rest);
+    const auto pattern = emptied(
+        m_patterns[std::clamp(m_currentPattern, 0, int(m_patterns.size()) - 1)]);
 
     m_grown.resize(m_patterns.size(), false);
     while(n >= std::ssize(m_patterns))
@@ -316,6 +308,9 @@ void ProcessModel::setCurrentPattern(int n)
       m_patterns.push_back(pattern);
       m_grown.push_back(true);
     }
+    Process::setPatternIds(
+        m_patterns,
+        Process::loadedPatternIds(Process::patternRefs(m_patterns), follow));
     changed = true;
   }
   else
@@ -324,7 +319,8 @@ void ProcessModel::setCurrentPattern(int n)
     // when the selection comes back below them: undoing a selection then
     // gives the list back as it was.
     m_grown.resize(m_patterns.size(), false);
-    while(std::ssize(m_patterns) - 1 > std::max(n, 0) && m_grown.back())
+    while(std::ssize(m_patterns) - 1 > std::max(n, 0) && m_grown.back()
+          && !(follow && follow->plays(m_patterns.back().id)))
     {
       m_patterns.pop_back();
       m_grown.pop_back();
@@ -332,13 +328,19 @@ void ProcessModel::setCurrentPattern(int n)
     }
   }
   if(changed)
+  {
+    m_shown.setPatterns(m_patterns, Scenario::followsScenes(*patternSelect));
     patternsChanged();
+  }
 
   n = std::clamp(n, 0, int(std::ssize(m_patterns)) - 1);
   if(n != m_currentPattern)
   {
     m_currentPattern = n;
     currentPatternChanged(n);
+    // With the scenes nobody chose it: only its place in the list is another
+    if(!Scenario::followsScenes(*patternSelect))
+      asked ? showPattern(n) : m_shown.follow(n);
   }
 
   // Keep the port on the pattern that is actually current, so that what is
@@ -351,6 +353,80 @@ void ProcessModel::setCurrentPattern(int n)
 int ProcessModel::currentPattern() const noexcept
 {
   return m_currentPattern;
+}
+
+int ProcessModel::shownPattern() const noexcept
+{
+  return m_shown.index(int(m_patterns.size()));
+}
+
+bool ProcessModel::isPatternEmpty(int index) const noexcept
+{
+  return !ossia::valid_index(index, m_patterns)
+         || ossia::all_of(m_patterns[index].lanes, [](const Lane& l) {
+              return ossia::all_of(l.pattern, [](Note n) { return n == Note::Rest; });
+            });
+}
+
+score::Command* ProcessModel::makeEdit(const Process::PatternsEdit& edit) const
+{
+  return new ReplacePatterns{*this, edit};
+}
+
+void ProcessModel::saveScene(JSONReader& r, const Id<Process::Scene>& scene) const
+{
+  r.stream.StartObject();
+  if(const int n = Scenario::patternOfScene(*patternSelect, scene, false);
+     ossia::valid_index(n, m_patterns))
+    r.obj["Pattern"] = m_patterns[n];
+  r.stream.EndObject();
+}
+
+score::Command* ProcessModel::loadScene(
+    const rapidjson::Value& saved, const Id<Process::Scene>& to) const
+{
+  const int n = Scenario::patternOfScene(*patternSelect, to, true);
+  if(!saved.IsObject() || !ossia::valid_index(n, m_patterns))
+    return nullptr;
+  const JSONWriter w{saved};
+  const auto pattern = w.obj.tryGet("Pattern");
+  if(!pattern || !pattern->obj.IsObject())
+    return nullptr;
+  Pattern p;
+  p <<= *pattern;
+  p.id = m_patterns[n].id;
+  p.name = m_patterns[n].name;
+  return new UpdatePattern{*this, n, p};
+}
+
+void ProcessModel::showPattern(int n)
+{
+  if(ossia::valid_index(n, m_patterns))
+    m_shown.show(n);
+}
+
+void ProcessModel::showAddedPattern(int n)
+{
+  if(ossia::valid_index(n, m_patterns))
+    m_shown.showAdded(n);
+}
+
+void ProcessModel::showPatternOnceGone(int n)
+{
+  m_shown.showOnceGone(n);
+}
+
+void ProcessModel::askPattern(int n)
+{
+  showPattern(n);
+  patternAsked(n);
+}
+
+void ProcessModel::setExecPattern(int current, int pending)
+{
+  if(std::exchange(m_execPattern, current) != current)
+    m_shown.follow(current >= 0 ? current : m_currentPattern);
+  execPattern(current, pending);
 }
 
 void ProcessModel::setLaneLabels(LaneLabels l)
@@ -372,6 +448,7 @@ void ProcessModel::setPattern(int n, Pattern p)
   if(!ossia::valid_index(n, m_patterns))
     return;
   normalize(p);
+  p.id = m_patterns[n].id;
   m_patterns[n] = std::move(p);
   if(n < std::ssize(m_grown))
     m_grown[n] = false;
@@ -385,6 +462,11 @@ void ProcessModel::setPatterns(const std::vector<Pattern>& n)
     m_patterns = n;
     for(auto& p : m_patterns)
       normalize(p);
+    Process::setPatternIds(
+        m_patterns, Process::loadedPatternIds(
+                        Process::patternRefs(m_patterns),
+                        patternSelect->savedSceneFollow()));
+    m_shown.setPatterns(m_patterns, Scenario::followsScenes(*patternSelect));
     m_grown.clear();
     if(m_currentPattern >= std::ssize(m_patterns))
       setCurrentPattern(int(m_patterns.size()) - 1);
@@ -507,34 +589,11 @@ void JSONReader::read(const Patternist::Lane& proc)
         continue;
       stream.StartObject();
       obj["Step"] = (int)i;
-      if(s.velocity != def.velocity)
-        obj["Velocity"] = s.velocity;
-      if(s.velocityRandom != def.velocityRandom)
-        obj["VelocityRandom"] = s.velocityRandom;
-      if(s.chance != def.chance)
-        obj["Chance"] = s.chance;
-      if(s.offset != def.offset)
-        obj["Offset"] = s.offset;
-      if(s.offsetRandom != def.offsetRandom)
-        obj["OffsetRandom"] = s.offsetRandom;
-      if(s.gate != def.gate)
-        obj["Gate"] = s.gate;
-      if(s.gateRandom != def.gateRandom)
-        obj["GateRandom"] = s.gateRandom;
-      if(s.ratchet != def.ratchet)
-        obj["Ratchet"] = (int)s.ratchet;
-      if(s.pace != def.pace)
-        obj["Pace"] = s.pace;
+      Process::writeStep(*this, s);
       if(s.pitch != def.pitch)
         obj["Pitch"] = (int)s.pitch;
       if(s.pitchRandom != def.pitchRandom)
         obj["PitchRandom"] = (int)s.pitchRandom;
-      if(s.condition != def.condition)
-      {
-        obj["Condition"] = (int)s.condition;
-        obj["CycleA"] = (int)s.cycleA;
-        obj["CycleB"] = (int)s.cycleB;
-      }
       stream.EndObject();
     }
     stream.EndArray();
@@ -594,35 +653,14 @@ void JSONWriter::write(Patternist::Lane& proc)
       if(i >= std::ssize(proc.params))
         proc.params.resize(i + 1);
       auto& s = proc.params[i];
-      const auto num = [&](const char* key, auto& field) {
-        if(auto it = v.FindMember(key); it != v.MemberEnd() && it->value.IsNumber())
-          field = it->value.GetDouble();
+      Process::readStep(v, s);
+      const auto num = [&](const char* key, int field) {
+        auto it = v.FindMember(key);
+        return it != v.MemberEnd() && it->value.IsNumber() ? int(it->value.GetDouble())
+                                                           : field;
       };
-      num("Velocity", s.velocity);
-      num("VelocityRandom", s.velocityRandom);
-      num("Chance", s.chance);
-      num("Offset", s.offset);
-      num("OffsetRandom", s.offsetRandom);
-      num("Gate", s.gate);
-      num("GateRandom", s.gateRandom);
-      num("Pace", s.pace);
-      int ratchet = s.ratchet, pitch = s.pitch, pitchRandom = s.pitchRandom, cond = 0,
-          a = s.cycleA, b = s.cycleB;
-      num("Ratchet", ratchet);
-      num("Pitch", pitch);
-      num("PitchRandom", pitchRandom);
-      num("Condition", cond);
-      num("CycleA", a);
-      num("CycleB", b);
-      s.ratchet = std::clamp(ratchet, 1, 8);
-      s.pitch = std::clamp(pitch, -48, 48);
-      s.pitchRandom = std::clamp(pitchRandom, 0, 24);
-      s.velocityRandom = std::clamp(s.velocityRandom, 0.f, 1.f);
-      s.pace = std::clamp(s.pace, -1.f, 1.f);
-      s.condition = (Patternist::Condition)std::clamp(
-          cond, 0, (int)Patternist::Condition::Cycle);
-      s.cycleA = std::clamp(a, 1, 16);
-      s.cycleB = std::clamp(b, 1, 16);
+      s.pitch = std::clamp(num("Pitch", s.pitch), -48, 48);
+      s.pitchRandom = std::clamp(num("PitchRandom", s.pitchRandom), 0, 24);
     }
   }
 }
@@ -630,31 +668,39 @@ void JSONWriter::write(Patternist::Lane& proc)
 template <>
 SCORE_PLUGIN_MIDI_TEST_EXPORT void DataStreamReader::read(const Patternist::Pattern& proc)
 {
-  m_stream << proc.length << proc.division << proc.lanes;
+  m_stream << proc.id << proc.length << proc.division << proc.lanes << proc.name;
 }
 
 template <>
 SCORE_PLUGIN_MIDI_TEST_EXPORT void DataStreamWriter::write(Patternist::Pattern& proc)
 {
-  m_stream >> proc.length >> proc.division >> proc.lanes;
+  m_stream >> proc.id >> proc.length >> proc.division >> proc.lanes >> proc.name;
 }
 
 template <>
 void JSONReader::read(const Patternist::Pattern& proc)
 {
   stream.StartObject();
+  if(proc.id != Id<Process::StepPattern>{})
+    obj["Id"] = proc.id.val();
   obj["Length"] = proc.length;
   obj["Division"] = proc.division;
   obj["Lanes"] = proc.lanes;
+  if(!proc.name.isEmpty())
+    obj["Name"] = proc.name;
   stream.EndObject();
 }
 
 template <>
 void JSONWriter::write(Patternist::Pattern& proc)
 {
+  if(auto v = obj.tryGet("Id"))
+    proc.id = Id<Process::StepPattern>{v->toInt()};
   proc.length = obj["Length"].toInt();
   proc.division = obj["Division"].toInt();
   proc.lanes <<= obj["Lanes"];
+  if(auto v = obj.tryGet("Name"))
+    proc.name = v->toString();
   Patternist::normalize(proc);
 }
 
@@ -822,6 +868,10 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
     pats <<= *v;
     if(std::ssize(pats) > maxPatterns)
       pats.resize(maxPatterns);
+    Process::setPatternIds(
+        pats, Process::presetPatternIds(
+                  Process::patternRefs(pats), Process::patternRefs(m_patterns),
+                  patternSelect->savedSceneFollow()));
     setPatterns(pats);
   }
   if(auto v = w.obj.tryGet("Channel"))

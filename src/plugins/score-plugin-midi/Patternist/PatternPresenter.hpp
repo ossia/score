@@ -33,7 +33,8 @@ public:
       QMenu&, QPoint pos, QPointF scenepos,
       const Process::LayerContextMenuManager&) override;
 
-  //! The selected steps or lanes; the whole process when there are none.
+  //! The selected steps or lanes. Without any, the whole process is copied, but
+  //! not removed after a click in the grid.
   bool copy() override;
   bool cut() override;
   bool paste() override;

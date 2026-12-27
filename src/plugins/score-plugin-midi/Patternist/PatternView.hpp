@@ -1,7 +1,11 @@
 #pragma once
 #include <score_plugin_midi_export.h>
 #include <Process/LayerView.hpp>
+#include <Process/StepGrid/StepLayout.hpp>
+#include <Process/Style/MuteSolo.hpp>
 #include <Process/ZoomHelper.hpp>
+
+#include <Scenario/Document/Interval/PatternRow.hpp>
 
 #include <score/tools/BarsDrag.hpp>
 
@@ -9,6 +13,7 @@
 #include <Patternist/PatternGrid.hpp>
 #include <Patternist/PatternModel.hpp>
 
+#include <functional>
 #include <optional>
 
 namespace score
@@ -31,12 +36,19 @@ public:
   };
 
   explicit View(const Patternist::ProcessModel& model, QGraphicsItem* parent);
+  //! The pattern whose tab is there, or -1.
+  int patternAt(QPointF pos) const noexcept;
+  QRectF patternRect(int index) const noexcept;
+  void typePatternName(int index, std::function<void(QString)> done);
   ~View() override;
 
   void setMode(Mode m);
   //! Mute and solo buttons, step numbers, the selected lane and its parameter
   //! bars, a step menu on right-click.
   void setAdvanced(bool b);
+  bool advanced() const noexcept { return m_advanced; }
+  //! Set by what has a field for the name of the pattern
+  std::function<void()> rename;
   void setTimeGrid(const TimeGrid& g);
   void setZoom(ZoomRatio z);
   void setField(StepField f);
@@ -54,6 +66,9 @@ public:
   //! Steps selected by dragging in the select mode, or with Ctrl: in every
   //! lane, those under the stretch of time dragged over.
   const StepSelection& selection() const;
+  //! What an edit of a parameter of the whole selected lane is for: its steps
+  //! that are selected, all of them when none is.
+  std::vector<int> editedSteps() const;
   //! Lanes picked whole, with Ctrl-click on their header or the All lanes
   //! button: what Copy, Paste and Clear act on when no step is selected.
   //! Picking lanes drops the steps selected, and the other way round.
@@ -84,15 +99,23 @@ public:
   double minimumHeight() const noexcept;
   //! What a Shift- or Alt-drag in the parameter bars sets, for every step.
   const std::vector<float>& draggedValues() const noexcept { return m_dragValues; }
+  //! What the mouse changes stays as it is now, and is no click
+  void finishEdit();
 
   //! Set a step while painting: emitted for every step the mouse enters.
   void paintStep(int lane, int step, Patternist::Note n)
       W_SIGNAL(paintStep, lane, step, n);
   void paintFinished() W_SIGNAL(paintFinished);
+  void paintCancelled() W_SIGNAL(paintCancelled);
   void noteChanged(int lane, int note) W_SIGNAL(noteChanged, lane, note);
   void noteChangeFinished() W_SIGNAL(noteChangeFinished);
   void muteToggled(int lane) W_SIGNAL(muteToggled, lane);
   void soloToggled(int lane) W_SIGNAL(soloToggled, lane);
+  void duplicateAsked() W_SIGNAL(duplicateAsked);
+  //! From the tabs over the lanes
+  void patternSelected(int index) W_SIGNAL(patternSelected, index);
+  void patternLaunched(int index) W_SIGNAL(patternLaunched, index);
+  void patternDuplicated() W_SIGNAL(patternDuplicated);
   void laneSelected(int lane) W_SIGNAL(laneSelected, lane);
   //! A bar of the parameter lane was dragged to `value`.
   void fieldEdited(int lane, int step, int field, float value)
@@ -114,6 +137,12 @@ public:
   void laneValueEdited(int lane, int which, int value)
       W_SIGNAL(laneValueEdited, lane, which, value);
   void laneValueEditFinished() W_SIGNAL(laneValueEditFinished);
+
+  double headerWidth() const noexcept;
+  double laneHeight() const noexcept;
+  QRectF laneRect(int lane) const noexcept;
+  //! Those that are shown: all of them, or only the ones that are on
+  Process::MuteSolo muteSolo(int lane) const noexcept;
 
 private:
   static constexpr StepField allFields[]
@@ -172,6 +201,7 @@ private:
   QRectF fieldButtonRect(int i) const noexcept;
   QRectF allButtonRect() const noexcept;
   void toggleLane(int lane);
+  void pickLane(int lane, Qt::KeyboardModifiers mods);
   int buttonAt(QPointF pos) const noexcept;
   void pressButton(int id, Qt::KeyboardModifiers mods);
   void paintButton(
@@ -181,23 +211,24 @@ private:
   const Pattern* pattern() const noexcept;
   void updateLanes();
   void layoutLanes();
+  //! The editor has them beside its tools.
+  bool hasPatternRow() const noexcept;
   void invalidateSlots();
   const std::vector<StepSlot>& slots(int lane) const;
   //! Position in slots(lane) of the step that plays, or -1.
   int playingSlot(int lane) const noexcept;
 
-  double headerWidth() const noexcept;
   double measureHeader() const noexcept;
   double fieldButtonHeight() const noexcept;
   bool laneButtons() const noexcept;
   double gridTop() const noexcept;
   double gridBottom() const noexcept;
-  double laneHeight() const noexcept;
-  QRectF laneRect(int lane) const noexcept;
   QRectF muteRect(int lane) const noexcept;
   QRectF soloRect(int lane) const noexcept;
+  QRectF headerCard(int lane) const noexcept;
   double fieldHeight() const noexcept;
   QRectF fieldRect() const noexcept;
+  QRectF barsRect() const noexcept;
   bool canEdit() const noexcept;
   Cell cellAt(QPointF pos) const noexcept;
   int fieldStepAt(QPointF pos) const noexcept;
@@ -205,6 +236,7 @@ private:
   void paint_impl(QPainter*) const override;
   void paintCells(QPainter*, const Pattern&) const;
   void paintHeader(QPainter*, const Pattern&) const;
+  void paintMuteSolo(QPainter&, int lane) const;
   void paintField(QPainter*, const Pattern&) const;
   void paintStatus(QPainter*) const;
 
@@ -219,12 +251,21 @@ private:
   void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override;
   void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
   bool sceneEvent(QEvent* event) override;
+  bool isKey(const QKeyEvent& event) const noexcept;
+  void keyPressEvent(QKeyEvent* event) override;
   bool sceneEventFilter(QGraphicsItem* watched, QEvent* event) override;
   QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
   void paintAt(QPointF pos);
+  //! Null unless this is on the right edge of a note, with the ties after it.
+  Process::BlockEndDrag<Note> blockEndAt(QPointF pos) const;
+  void dragBlockEnd(QPointF pos);
+  void startHeights(Cell c, Qt::KeyboardModifiers mods);
+  void dragHeights(QPointF pos);
+  void paintHeights(QPainter*, const Pattern&) const;
+  std::vector<Note> writtenNotes(int lane) const;
   void startFieldDrag(QPointF pos, Qt::KeyboardModifiers mods);
   void dragField(QPointF pos);
   void selectOver(QPointF pos);
@@ -241,6 +282,7 @@ private:
   const Patternist::ProcessModel& m_model;
 
   std::vector<score::QGraphicsNoteChooser*> m_lanes;
+  Scenario::PatternRow* m_patterns{};
   Mode m_mode{Mode::Fit};
   bool m_advanced{};
   StepField m_field{StepField::Velocity};
@@ -253,8 +295,10 @@ private:
   //! Quarters across the width when the lanes line up in a fit layout.
   mutable double m_span{};
 
+  Scenario::PatternRow::Hit m_hoverTab;
   int m_execPattern{-1};
   int m_pendingPattern{-1};
+  int m_waitingPattern{-1};
 
   Cell m_hover;
   int m_hoverButton{-1};
@@ -278,10 +322,22 @@ private:
   bool m_rings{};
   //! What the press started painting, until the release.
   std::optional<Note> m_painting;
+  //! The pattern stays the same during a gesture
+  Process::ShownPattern::Hold m_held;
   Cell m_lastPainted;
+  QPointF m_paintedTo;
+  Process::BlockEndDrag<Note> m_blockEnd;
+  Process::StepHeightDrag m_heights;
+  QPointF m_pressedAt;
+  //! The press is on a note: until it is known where the mouse goes, and once
+  //! it goes up or down.
+  bool m_onNote{};
+  bool m_draggingHeights{};
   bool m_editingField{};
   score::BarsDrag m_fieldDrag;
   std::vector<float> m_dragValues;
+  std::vector<float> m_valuesBefore;
   bool m_swallowContextMenu{};
+  bool m_resizeCursor{};
 };
 }
