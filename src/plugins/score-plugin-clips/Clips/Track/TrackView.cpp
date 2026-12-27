@@ -535,11 +535,10 @@ DropPlace View::dropPlace(QPointF pos) const
 void View::paintZones(QPainter& p, const QRectF& view) const
 {
   auto guide = Process::GridStyle::instance().accent;
-  guide.setAlphaF(0.5f);
+  guide.setAlphaF(0.3f);
   const auto [top, bottom] = dropEdges(QRectF{0., 0., 1., height()});
   for(const double y : {top, bottom - 1.})
-    for(double x = 8. * std::floor(view.left() / 8.); x < view.right(); x += 8.)
-      p.fillRect(QRectF{x, y, 4., 1.}, guide);
+    p.fillRect(QRectF{view.left(), y, view.width(), 1.}, guide);
 }
 
 void View::paintDrop(QPainter& p, const QRectF& view) const
@@ -659,15 +658,13 @@ void View::paint_impl(QPainter* painter) const
     paintZones(p, view);
   if(!m_ghosts.empty())
   {
-    p.setPen(skin.Base2.main.pen1_dotted);
     const auto [top, bottom] = zone(m_ghostsPlace);
     for(const auto& ghost : m_ghosts)
     {
       const auto item = rowItem(ghost, 0);
-      const double x = m_pixels.x(item.start.toPixelsRaw(m_zoom));
-      p.drawRect(
-          QRectF{x, top, m_pixels.x(item.end.toPixelsRaw(m_zoom)) - x, bottom - top}
-              .adjusted(0.5, 0.5, -0.5, -0.5));
+      Process::GridStyle::selected(
+          p, {QPointF{m_pixels.x(item.start.toPixelsRaw(m_zoom)), top},
+              QPointF{m_pixels.x(item.end.toPixelsRaw(m_zoom)), bottom}});
     }
   }
   if(m_drop)
