@@ -429,7 +429,8 @@ void Component::publish()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   m_publishing = false;
-  if(process().recall() == Model::Recall::Ongoing)
+  // Stopped because the launcher was removed: it is no more
+  if(!m_stopped && process().recall() == Model::Recall::Ongoing)
     return;
   auto replaced = std::exchange(m_replaced, {});
   const auto forget = [&] {
