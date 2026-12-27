@@ -218,6 +218,34 @@ void ObjectItemModel::followProcesses(const Processes& processes)
     watchProcess(proc);
 }
 
+void ObjectItemModel::removeNestedRoots()
+{
+  ossia::hash_set<const QObject*> nested;
+  const auto addStates = [&](const EventModel& ev, const ScenarioInterface& scenar) {
+    for(const auto& id : ev.states())
+      if(const auto* st = scenar.findState(id))
+        nested.insert(st);
+  };
+  for(const auto* obj : std::as_const(m_root))
+  {
+    if(auto ts = qobject_cast<const Scenario::TimeSyncModel*>(obj))
+    {
+      const auto& scenar = Scenario::parentScenario(*ts);
+      for(const auto& id : ts->events())
+        if(const auto* ev = scenar.findEvent(id))
+        {
+          nested.insert(ev);
+          addStates(*ev, scenar);
+        }
+    }
+    else if(auto ev = qobject_cast<const Scenario::EventModel*>(obj))
+    {
+      addStates(*ev, Scenario::parentScenario(*ev));
+    }
+  }
+  m_root.removeIf([&](const QObject* obj) { return nested.contains(obj); });
+}
+
 void ObjectItemModel::setupConnections()
 {
   if(m_root.empty())

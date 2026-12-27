@@ -68,6 +68,8 @@ public:
 private:
   template <typename Processes>
   void followProcesses(const Processes& processes);
+  //! What came under another root, as a merged event, is only shown there
+  void removeNestedRoots();
   void setupConnections();
   void cleanConnections();
   void watchProcess(const Process::ProcessModel& proc);
@@ -80,6 +82,7 @@ private:
     beginResetModel();
     cleanConnections();
 
+    removeNestedRoots();
     setupConnections();
     endResetModel();
 

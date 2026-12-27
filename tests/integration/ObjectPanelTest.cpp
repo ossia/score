@@ -3,10 +3,14 @@
 
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/SetProcessPosition.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
+#include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -31,6 +35,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -315,5 +320,55 @@ TEST_CASE(
     REQUIRE(first);
     CHECK(!model.canDropMimeData(
         first.get(), Qt::MoveAction, 0, 0, rowsOf(tree)[0].parent()));
+  });
+}
+
+TEST_CASE("The Objects panel shows merged objects once", "[integration][objects][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& scenario = score::test::base_scenario(*doc);
+    auto& tree = objectsOf(ctx);
+
+    // Two events on a sync, and one on another
+    const auto create = [&](int seconds, double y) {
+      auto* cmd = new Scenario::Command::CreateTimeSync_Event_State{
+          scenario, TimeVal::fromMsecs(1000 * seconds), y};
+      const auto id = cmd->createdEvent();
+      disp.submit(cmd);
+      return id;
+    };
+    const auto first = create(1, 0.2);
+    disp.submit(new Scenario::Command::CreateEvent_State{
+        scenario, scenario.events.at(first).timeSync(), 0.4});
+    const auto other = create(3, 0.8);
+    auto& state = scenario.state(scenario.events.at(other).states().front());
+
+    // The other one selected by its event, then by its state
+    for(const bool byState : {false, true})
+    {
+      INFO(byState);
+      Selection sel{&scenario.events.at(first)};
+      if(byState)
+        sel.append(&state);
+      else
+        sel.append(&scenario.events.at(other));
+      doc->context().selectionStack.pushNewSelection(sel);
+      score::test::settle();
+      disp.submit(new Scenario::Command::MergeEvents{scenario, first, other});
+      score::test::settle();
+
+      std::vector<const void*> rows;
+      for(auto idx = tree.model()->index(0, 0, {}); idx.isValid() && rows.size() < 20;
+          idx = tree.indexBelow(idx))
+        rows.push_back(idx.internalPointer());
+      // The sync, its two events and the three states
+      CHECK(rows.size() == 6);
+      CHECK(std::ranges::count(rows, static_cast<const void*>(&state)) == 1);
+      doc->commandStack().undo();
+      score::test::settle();
+    }
   });
 }
