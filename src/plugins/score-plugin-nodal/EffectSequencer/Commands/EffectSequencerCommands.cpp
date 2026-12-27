@@ -19,6 +19,7 @@
 #include <score/model/EntitySerialization.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
+#include <score/tools/ProjectFiles.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
@@ -610,7 +611,10 @@ int32_t dropLane(
   if(preset.key.key != model.concreteKey()
      || (!replace && std::ssize(model.lanes()) >= Model::maxLanes))
     return 0;
-  auto doc = readJson(preset.data);
+  auto entered = preset;
+  entered.enterProject(
+      score::pathRoots(score::IDocument::documentContext(model)));
+  auto doc = readJson(entered.data);
   if(!doc.IsObject())
     return 0;
   const JSONWriter w{doc};

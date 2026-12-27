@@ -818,8 +818,7 @@ void Presenter::fillPadMenu(QMenu& menu, int32_t id)
       [this, id] { duplicate(id); });
   menu.addAction(tr("Save the pad in the library"), this, [this, id] {
     const auto& ctx = m_context.context;
-    EffectSequencer::saveToLibrary(
-        savePad(m_model, id, ctx), m_model, tr("The pad is not saved"), ctx);
+    EffectSequencer::saveToLibrary(savePad(m_model, id, ctx), m_model, ctx);
   });
   menu.addAction(tr("Remove the pad"), QKeySequence::Delete, this, [this, id] {
     removePad(m_model, id, m_context.context);

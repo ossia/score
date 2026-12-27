@@ -6,6 +6,7 @@
 #include <Clips/Track/TrackModel.hpp>
 
 #include <score/document/DocumentInterface.hpp>
+#include <score/tools/ProjectFiles.hpp>
 
 namespace Clips
 {
@@ -37,8 +38,9 @@ bool TrackPresetFactory::matches(
 
 score::Command* TrackPresetFactory::make(
     const Process::ProcessModel& obj, Process::Preset preset,
-    const score::DocumentContext&) const
+    const score::DocumentContext& ctx) const
 {
+  preset.enterProject(score::pathRoots(ctx));
   return new Command::LoadTrackPreset{
       safe_cast<const Track::Model&>(obj).presetEdit(preset)};
 }
@@ -64,8 +66,9 @@ bool LauncherPresetFactory::matches(
 
 score::Command* LauncherPresetFactory::make(
     const Process::ProcessModel& obj, Process::Preset preset,
-    const score::DocumentContext&) const
+    const score::DocumentContext& ctx) const
 {
+  preset.enterProject(score::pathRoots(ctx));
   return new Command::LoadLauncherPreset{
       safe_cast<const Launcher::Model&>(obj).presetEdit(preset)};
 }

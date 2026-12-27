@@ -3454,6 +3454,15 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
         APP
         PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
           score_plugin_engine score_lib_process)
+      # The sounds of clips, pads and lanes, in the presets of what has them.
+      if(TARGET score_plugin_nodal AND TARGET score_plugin_media)
+        score_add_test(test_integration_container_preset_files
+          SOURCES ContainerPresetFilesTest.cpp
+          APP
+          PLUGINS score_plugin_js score_plugin_clips score_plugin_nodal
+            score_plugin_library score_plugin_media score_plugin_scenario
+            score_lib_process)
+      endif()
     endif()
   endif()
 

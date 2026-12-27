@@ -23,6 +23,7 @@
 #include <score/model/EntitySerialization.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
+#include <score/tools/ProjectFiles.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/value/value_conversion.hpp>
@@ -783,7 +784,10 @@ int32_t loadPad(
     Scenario::Command::Macro& m, const Model& model, int32_t id,
     std::optional<uint8_t> note, const Process::Preset& preset)
 {
-  const auto doc = readJson(preset.data);
+  auto entered = preset;
+  entered.enterProject(
+      score::pathRoots(score::IDocument::documentContext(model)));
+  const auto doc = readJson(entered.data);
   std::vector<Pad> saved;
   if(doc.IsObject())
     if(const auto v = JSONWriter{doc}.obj.tryGet("Pads"); v && v->obj.IsArray())

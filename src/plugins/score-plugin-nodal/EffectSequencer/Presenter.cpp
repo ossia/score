@@ -353,8 +353,7 @@ void Presenter::renameTab(int index)
 void Presenter::saveLaneToLibrary(int32_t id)
 {
   const auto& ctx = m_context.context;
-  saveToLibrary(
-      saveLane(m_model, id, ctx), m_model, tr("The effect is not saved"), ctx);
+  saveToLibrary(saveLane(m_model, id, ctx), m_model, ctx);
 }
 
 void Presenter::copyLane(int32_t id)
