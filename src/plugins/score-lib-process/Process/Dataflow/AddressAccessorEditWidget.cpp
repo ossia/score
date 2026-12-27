@@ -34,6 +34,12 @@
 W_OBJECT_IMPL(Process::AddressAccessorEditWidget)
 namespace Process
 {
+//! Nothing without an address: the placeholder is seen
+static QString shownAddress(const State::AddressAccessor& a)
+{
+  return a == State::AddressAccessor{} ? QString{} : a.toString_unsafe();
+}
+
 AddressAccessorEditWidget::AddressAccessorEditWidget(
     const score::DocumentContext& ctx, QWidget* parent)
     : QWidget{parent}
@@ -62,11 +68,11 @@ AddressAccessorEditWidget::AddressAccessorEditWidget(
     if(m_address.address.qualifiers != qual)
     {
       m_address.address.qualifiers = qual;
-      m_lineEdit->setText(m_address.address.toString_unsafe());
+      m_lineEdit->setText(shownAddress(m_address.address));
       m_lineEdit->updatePalette(m_lineEdit->text());
       addressChanged(m_address);
     }
-    const auto ad = m_address.address.toString_unsafe();
+    const auto ad = shownAddress(m_address.address);
     if(m_lineEdit->text() != ad)
     {
       m_lineEdit->blockSignals(true);
@@ -120,13 +126,13 @@ void AddressAccessorEditWidget::setAddress(const State::AddressAccessor& addr)
 {
   m_address = Device::FullAddressAccessorSettings{};
   m_address.address = addr;
-  m_lineEdit->setText(m_address.address.toString_unsafe());
+  m_lineEdit->setText(shownAddress(m_address.address));
 }
 void AddressAccessorEditWidget::setFullAddress(
     Device::FullAddressAccessorSettings&& addr)
 {
   m_address = std::move(addr);
-  m_lineEdit->setText(m_address.address.toString_unsafe());
+  m_lineEdit->setText(shownAddress(m_address.address));
 }
 
 const Device::FullAddressAccessorSettings& AddressAccessorEditWidget::address() const
@@ -137,6 +143,11 @@ const Device::FullAddressAccessorSettings& AddressAccessorEditWidget::address() 
 QString AddressAccessorEditWidget::addressString() const
 {
   return m_address.address.toString();
+}
+
+void AddressAccessorEditWidget::setPlaceholderText(const QString& text)
+{
+  m_lineEdit->setPlaceholderText(text);
 }
 
 void AddressAccessorEditWidget::dragEnterEvent(QDragEnterEvent* event)

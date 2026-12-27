@@ -27,6 +27,7 @@
 #include <Gfx/SharedOutputSettings.hpp>
 #include <Gfx/Sink/Executor.hpp>
 #include <Gfx/Sink/Process.hpp>
+#include <Gfx/Nodal/Mix.hpp>
 #include <Gfx/Text/Executor.hpp>
 #include <Gfx/Text/Process.hpp>
 #include <Gfx/TexturePort.hpp>

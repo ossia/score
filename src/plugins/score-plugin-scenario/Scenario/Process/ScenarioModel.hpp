@@ -1,6 +1,9 @@
 #pragma once
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Process.hpp>
 #include <Process/TimeValue.hpp>
+
+#include <Dataflow/UserPorts.hpp>
 
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -45,6 +48,15 @@ class SCORE_PLUGIN_SCENARIO_EXPORT ProcessModel final
 public:
   std::unique_ptr<Process::AudioInlet> inlet;
   std::unique_ptr<Process::AudioOutlet> outlet;
+
+  //! At most one outlet for each of MIDI, textures and geometries: what the
+  //! intervals propagate, to cable it or give it an address here. It also
+  //! goes to the parent if the outlet propagates, or if there is none.
+  Process::UserPorts* userPorts() noexcept override { return &m_userPorts; }
+  const Dataflow::UserPortList& forwardedPorts() const noexcept { return m_userPorts; }
+  //! A preset with nothing but the ports of this one
+  static QByteArray portsOfPreset(const rapidjson::Value& preset);
+  bool presetChangesPorts(const Process::Preset& preset) const noexcept override;
 
   ProcessModel(
       const TimeVal& duration, const Id<Process::ProcessModel>& id,
@@ -233,6 +245,8 @@ private:
     fun(&ProcessModel::timeSyncs);
     fun(&ProcessModel::comments);
   }
+  Dataflow::ForwardedOutlets m_userPorts{*this, m_inlets, m_outlets};
+
   const score::DocumentContext& m_context;
 
   Id<TimeSyncModel> m_startTimeSyncId{};

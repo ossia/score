@@ -109,6 +109,16 @@ void removeIntervalProcesses(
     const std::vector<const Process::ProcessModel*>& procs, RemovalLinks links,
     const score::DocumentContext& ctx);
 
+//! What to submit before the removal of a process that is alone between two
+//! others in the way of what comes to its host (ProcessHost::chainedSignals), so
+//! that these are linked: one cable, for one type of port. To be asked again once
+//! it is submitted, null when there is nothing more to do. Only for one type if
+//! there is one.
+SCORE_PLUGIN_SCENARIO_EXPORT
+score::Command* closeChain(
+    const Process::ProcessModel& removed, const score::DocumentContext& ctx,
+    std::optional<Process::PortType> only = {});
+
 enum class ChainPlace
 {
   //! Cabled to the input and to the output of its host, each only when it

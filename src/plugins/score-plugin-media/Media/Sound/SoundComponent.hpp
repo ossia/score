@@ -64,7 +64,9 @@ private:
   std::weak_ptr<Media::AudioFile> m_pendingFile;
   std::shared_ptr<Media::AudioFile> m_liveFile;
   std::optional<Media::Sound::PlaybackState> m_livePlayback;
+  ossia::time_value m_startsFrom{};
   bool m_waitingForFile{};
+  bool m_restartable{};
 };
 
 using SoundComponentFactory = ::Execution::ProcessComponentFactory_T<SoundComponent>;

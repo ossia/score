@@ -5,6 +5,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/PresetTree.hpp>
@@ -221,6 +222,16 @@ void HostView::dropEvent(QGraphicsSceneDragDropEvent* event)
   dropReceived(m_content->mapFromParent(event->pos()), *event->mimeData());
 }
 
+HostPresenter* HostView::presenter() const noexcept
+{
+  return static_cast<HostPresenter*>(m_presenter.data());
+}
+
+void HostView::setPresenter(HostPresenter* p)
+{
+  m_presenter = p;
+}
+
 HostPresenter::HostPresenter(
     const Process::ProcessModel& host, HostView* view, const Process::Context& ctx,
     QObject* parent)
@@ -231,6 +242,7 @@ HostPresenter::HostPresenter(
 {
   m_nodes = new HostedNodes{host, ctx, view->content(), this};
 
+  view->setPresenter(this);
   connect(view, &HostView::dropReceived, this, &HostPresenter::on_drop);
   connect(view, &HostView::areaSelectRequested, this, &HostPresenter::on_areaSelect);
   connect(view, &HostView::doubleClicked, this, &HostPresenter::openProcessPicker);
@@ -302,12 +314,30 @@ void HostPresenter::insertSnippet(QPointF nodePos, const QString& path)
 
 QRectF HostPresenter::canvasRect() const
 {
-  return m_view->contentRect();
+  const QRectF r = m_view->contentRect();
+  if(!m_zoomItem || !m_zoomItem->isVisibleTo(m_view))
+    return r;
+  // Right of its buttons
+  return r.adjusted(std::min(m_zoomItem->reach(), r.width()), 0., 0., 0.);
 }
 
 QPointF HostPresenter::viewportCenter() const
 {
-  return m_view->contentRect().center();
+  return canvasRect().center();
+}
+
+void HostPresenter::setZoomControlsVisible(bool visible)
+{
+  if(!m_zoomItem)
+    return;
+  m_zoomItem->setVisible(visible);
+  placeNodes();
+}
+
+bool HostPresenter::chains() const noexcept
+{
+  const auto host = Process::asHost(&m_host);
+  return host && !host->chainedSignals().empty();
 }
 
 void HostPresenter::userMoved()
@@ -339,10 +369,12 @@ void HostPresenter::updateEmptyPlace()
 
 void HostPresenter::placeNodes()
 {
+  updateEmptyPlace();
   if(!m_alone || canvasRect().isEmpty())
     return;
+  // A chain is read from its start: smaller, nothing of it could be
   if(m_followNodes)
-    recenter();
+    fitNodes(chains() ? 0.4 : 0.01);
   else
     placeContainer(m_center);
 }
@@ -376,7 +408,8 @@ void HostPresenter::setAlone()
       continue;
     button->setPos(x, 6.);
     button->setZValue(20.);
-    x += 16.;
+    x += Process::headerIconPitch;
+    m_buttonsWidth = x;
   }
 
   for(auto sig :
@@ -389,14 +422,46 @@ void HostPresenter::setAlone()
       {&Process::ProcessModel::controlRemoved,
        &Process::ProcessModel::controlOutletRemoved})
     con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+
+  m_zoomItem = new score::ZoomItem{m_view};
+  m_zoomItem->setZValue(20.);
+  connect(m_zoomItem, &score::ZoomItem::zoom, this, [this] { zoomPlus(); });
+  connect(m_zoomItem, &score::ZoomItem::dezoom, this, [this] { zoomMinus(); });
+  connect(m_zoomItem, &score::ZoomItem::recenter, this, [this] {
+    userMoved();
+    recenter();
+  });
+  connect(m_zoomItem, &score::ZoomItem::rescale, this, [this] { rescale(); });
+
+  if(auto v = getView(*m_view))
+    m_emptyPlace = new Scenario::EmptyPlace{
+        *v, [this](const QMimeData& mime) { return canDrop(mime); },
+        [this](QPointF at) { openProcessPicker(m_view->content()->mapFromScene(at)); },
+        m_view};
+
   resetOwnPorts();
+  updateBlocks();
+  // Once the nodes are made or gone
+  const auto blocks = [this] {
+    QMetaObject::invokeMethod(this, [this] {
+      updateBlocks();
+      placeNodesLater();
+    }, Qt::QueuedConnection);
+  };
+  for(auto sig :
+      {&Process::ProcessModel::inletsChanged, &Process::ProcessModel::outletsChanged})
+    con(m_host, sig, this, blocks);
 
   m_nodes->onGeometryChanged = [this] {
-    if(m_followNodes)
-      placeNodes();
+    updateEmptyPlace();
+    placeNodesLater();
   };
-  if(auto v = getView(*m_view))
-    new score::FirstUserInput{v->viewport(), this, [this] { m_followNodes = false; }};
+  if(auto v = qobject_cast<Scenario::ProcessGraphicsView*>(getView(*m_view)))
+    connect(
+        v, &Scenario::ProcessGraphicsView::visibleRectChanged, this,
+        &HostPresenter::placeZoomControls);
+  if(auto v = getView(*m_view); v && !chains())
+    new score::FirstUserInput{v->viewport(), this, [this] { userMoved(); }};
 }
 
 void HostPresenter::resetOwnPorts()
@@ -416,8 +481,12 @@ void HostPresenter::resetOwnPorts()
   const auto& ctx = context().context;
   auto& factories = ctx.app.interfaces<Process::PortFactoryList>();
   auto& skin = score::Skin::instance();
+  const auto host = Process::asHost(&m_host);
   auto add = [&](auto& port, std::vector<OwnPort>& to) {
     if(port.displayHandledExplicitly)
+      return;
+    // A child has it already; the others of a chain have nothing through them.
+    if(host && (!host->usesOwnPorts() || host->innerPort(port)))
       return;
     auto fact = factories.get(port.concreteKey());
     if(!fact)
@@ -445,12 +514,12 @@ void HostPresenter::layoutOwnPorts()
     return;
   constexpr qreal margin = 8., top = 28., spacing = 16., gap = 6.;
   // The nodes are between the names, not under them
-  constexpr qreal narrowest = 24., widest = 160.;
+  constexpr qreal widest = 160.;
 
   // Each in a strip along an edge: the circle against the edge, and the name
   // beside it, centred on it.
   const auto layout = [&](std::vector<OwnPort>& ports, bool left) -> qreal {
-    qreal width = narrowest;
+    qreal width = 0.;
     qreal y = top;
     for(auto& [item, label] : ports)
     {
@@ -469,7 +538,7 @@ void HostPresenter::layoutOwnPorts()
     }
     return width;
   };
-  const qreal left = layout(m_inlets, true);
+  const qreal left = std::max(layout(m_inlets, true), m_buttonsWidth);
   const qreal right = layout(m_outlets, false);
   m_view->setContentRect(
       {left, 0., std::max(0., m_view->width() - left - right), m_view->height()});
@@ -506,9 +575,30 @@ bool HostPresenter::canDrop(const QMimeData& mime) const
          || ctx.app.interfaces<Process::ProcessDropHandlerList>().canDrop(mime, ctx);
 }
 
+static void pasteChildren(
+    const score::DocumentContext& ctx, rapidjson::Value& copy,
+    const Process::ProcessModel& host, QPointF pos)
+{
+  Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, ctx};
+  const auto paste = new Scenario::Command::PasteChildProcesses{copy, host, pos};
+  const auto ids = paste->processIds();
+  m.submit(paste);
+  const auto& children = Process::asHost(&host)->childProcesses();
+  std::vector<const Process::ProcessModel*> added;
+  added.reserve(ids.size());
+  for(const auto& id : ids)
+    if(const auto it = children.find(id); it != children.end())
+      added.push_back(&*it);
+  Scenario::clearPortNodes(m, children, added, ctx);
+  m.commit();
+}
+
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
 {
   QPointF pos = dropPos;
+  // What is dropped stays under the mouse
+  if(!chains())
+    userMoved();
   const auto& ctx = context().context;
   auto host = Process::asHost(&m_host);
   if(!host)
@@ -520,7 +610,7 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
     if(auto copy = Scenario::draggedCopy(json))
     {
       // A preset button's drag: copies of the processes and their cables.
-      d.submit(new Scenario::Command::PasteChildProcesses{*copy, m_host, pos});
+      pasteChildren(ctx, *copy, m_host, pos);
     }
     else if(auto proc = Scenario::draggedFromHere(json, ctx))
     {
@@ -559,7 +649,7 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
     else if(auto copy = Scenario::draggedAsCopy(json); copy.IsObject())
     {
       // From another document: pasted, with the cables inside it.
-      d.submit(new Scenario::Command::PasteChildProcesses{copy, m_host, pos});
+      pasteChildren(ctx, copy, m_host, pos);
     }
   }
   else if(mime.hasFormat(score::mime::processdata()))
@@ -567,56 +657,60 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
     Mime<Process::ProcessData>::Deserializer des{mime};
     Process::ProcessData p = des.deserialize();
 
-    CommandDispatcher<> d{ctx.commandStack};
-    d.submit(new Scenario::Command::AddChildProcess(m_host, p.key, p.customData, pos));
+    addChild(p.key, p.customData, pos);
   }
   else if(mime.hasFormat(score::mime::processpreset()))
   {
-    const auto preset = Process::Preset::fromJson(
-        ctx.app.interfaces<Process::ProcessFactoryList>(),
-        mime.data(score::mime::processpreset()));
-    if(!preset)
-      return;
-    if(preset->key.key == m_host.concreteKey())
+    if(const auto preset = Process::Preset::fromJson(
+           ctx.app.interfaces<Process::ProcessFactoryList>(),
+           mime.data(score::mime::processpreset())))
     {
-      const QPointer self{this};
-      const auto drop = Scenario::chooseSameKindDrop(
-          {Scenario::SameKindDrop::AddInside, Scenario::SameKindDrop::ReplaceContent});
-      if(!self || !drop)
-        return;
-      if(drop == Scenario::SameKindDrop::ReplaceContent)
+      if(preset->key.key == m_host.concreteKey())
       {
-        Process::loadPreset(m_host, *preset, ctx);
-        return;
+        const QPointer self{this};
+        const auto drop = Scenario::chooseSameKindDrop(
+            {Scenario::SameKindDrop::AddInside, Scenario::SameKindDrop::ReplaceContent});
+        if(!self || !drop)
+          return;
+        if(drop == Scenario::SameKindDrop::ReplaceContent)
+        {
+          Process::loadPreset(m_host, *preset, ctx);
+          return;
+        }
       }
+      addChild(preset->key.key, preset->key.effect, pos, preset.get());
     }
-    Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, ctx};
-    if(auto child = m.loadChildProcessFromPreset(m_host, *preset, pos))
-    {
-      m.commit();
-      ctx.selectionStack.pushNewSelection({child});
-    }
+  }
+  else if(const auto snippet = Scenario::draggedSnippet(mime); !snippet.isEmpty())
+  {
+    Scenario::dropSnippetInHost(ctx, m_host, pos, snippet);
   }
   else
   {
     const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
-    if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx)); !res.empty())
+    // The menu runs its own event loop: this layer can go away meanwhile
+    const QPointer self{this};
+    if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx));
+       self && !res.empty())
     {
-      RedoMacroCommandDispatcher<Scenario::Command::DropChildProcesses> cmd{
-          ctx.commandStack};
-      score::Dispatcher_T disp{cmd};
+      Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, ctx};
+      score::Dispatcher_T disp{m};
+      Selection added;
       for(const auto& proc : res)
       {
-        auto& p = proc.creation;
-        auto create
-            = new Scenario::Command::AddChildProcess(m_host, p.key, p.customData, pos);
-        cmd.submit(create);
-        auto& children = const_cast<Process::ProcessHost*>(host)->childProcesses();
-        if(auto fx = children.find(create->processId()); fx != children.end())
+        if(auto fx = m.createChildProcess(m_host, proc.creation, pos))
+        {
           if(proc.setup)
             proc.setup(*fx, disp);
+          Scenario::insertInChain(m, *fx, ctx);
+          Scenario::makeRoom(m, *fx, ctx);
+          // The next file goes after it
+          pos.setX(fx->position().x() + Scenario::nodeRect(*fx, ctx).right() + 40.);
+          added.append(*fx);
+        }
       }
-      cmd.commit();
+      m.commit();
+      ctx.selectionStack.pushNewSelection(added);
     }
   }
 }

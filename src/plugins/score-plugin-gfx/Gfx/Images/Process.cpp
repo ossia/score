@@ -317,6 +317,8 @@ void DropHandler::dropCustom(
 
   Process::ProcessDropHandler::ProcessDrop p;
   p.creation.key = Metadata<ConcreteKey_k, Gfx::Images::Model>::get();
+  if(const auto file = data.urls().value(0).toLocalFile(); !file.isEmpty())
+    p.creation.prettyName = QFileInfo{file}.baseName();
   p.setup = [files = data.urls()](Process::ProcessModel& m, score::Dispatcher& disp) {
     auto& proc = static_cast<Model&>(m);
     std::vector<score::gfx::Image> images;

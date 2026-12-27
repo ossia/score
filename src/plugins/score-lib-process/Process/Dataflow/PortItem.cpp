@@ -756,7 +756,7 @@ void PortItem::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   const bool small = m_diam == 8.;
-  const bool addr = m_port.address().isSet();
+  const bool addr = m_address->has_address;
   static const bool vector_gui = score::AppContext().applicationSettings.vector_gui;
   if(vector_gui)
   {

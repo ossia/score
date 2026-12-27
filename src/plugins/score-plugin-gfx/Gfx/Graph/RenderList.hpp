@@ -332,6 +332,13 @@ public:
    */
   std::vector<KeptRenderer> keptRenderers;
 
+  //! Drawn or kept
+  bool holds(const score::gfx::Node* node) const noexcept;
+
+  //! The output was resized since: they would come back with the wrong sizes
+  void dropOutdatedKeptRenderers();
+  void dropKeptRenderer(const KeptRenderer& kept);
+
   /** @brief Clear the renderers so that they get reinitialized on the next frame */
   void clearRenderers();
 

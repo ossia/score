@@ -1,5 +1,6 @@
 #include "MoveProcess.hpp"
 
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
@@ -149,19 +150,7 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
   auto& src = m_src.find(ctx);
   auto& tgt = m_tgt.find(ctx);
 
-  Process::ProcessModel& proc = src.processes.at(m_oldId);
-  moveProcess(src, tgt, proc, m_oldId, m_newId, ctx);
-
-  const bool nodal = proc.flags() & Process::ProcessFlags::TimeIndependent;
-  if(!nodal)
-  {
-    if(m_addedSlot)
-    {
-      auto h = ctx.app.settings<Scenario::Settings::Model>().getSlotHeight();
-      tgt.addSlot(Slot{{m_newId}, m_newId, h});
-      tgt.setSmallViewVisible(true);
-    }
-  }
+  moveProcess(src, tgt, src.processes.at(m_oldId), m_newId, {}, m_addedSlot, ctx);
 }
 
 void MoveProcess::serializeImpl(DataStreamInput& s) const

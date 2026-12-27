@@ -71,6 +71,13 @@ struct interval_duration_data
   double speed;
 };
 
+//! Whether what is in this object, whatever the depth, is started again while it
+//! plays: see ProcessComponent::setRestartable.
+SCORE_PLUGIN_SCENARIO_EXPORT bool isRestartable(const QObject& object);
+//! The room its nodes need, with the loops of the processes around: see
+//! ProcessComponent::reserveRequests. Zero when nothing particular was asked.
+SCORE_PLUGIN_SCENARIO_EXPORT std::size_t requestsRoom(const QObject& object);
+
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalComponentBase
     : public Scenario::GenericIntervalComponent<const Context>
 {
@@ -85,6 +92,7 @@ public:
   IntervalComponentBase(
       Scenario::IntervalModel& score_cst, const std::shared_ptr<ossia::scenario>& scenar,
       const Context& ctx, QObject* parent);
+  ~IntervalComponentBase();
   IntervalComponentBase() = delete;
   IntervalComponentBase(const IntervalComponentBase&) = delete;
   IntervalComponentBase(IntervalComponentBase&&) = delete;
@@ -168,6 +176,9 @@ public:
       std::shared_ptr<IntervalComponent>,
       std::shared_ptr<ossia::time_interval> ossia_cst, interval_duration_data dur,
       bool executionRoot = false);
+
+  //! The textures and geometries of its processes are stacked in their order.
+  void processesReordered();
 
 public:
   void slot_callback(bool running, ossia::time_value date);

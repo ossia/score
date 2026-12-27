@@ -38,6 +38,10 @@ namespace Process
 class ProcessModel;
 }
 class QObject;
+namespace ossia::nodes
+{
+struct forward_ports;
+}
 namespace ossia
 {
 class time_process;
@@ -118,6 +122,9 @@ public:
     TimeVal fade{};
   };
   void launchInterval(const Scenario::IntervalModel& itv, const LaunchOptions& opt);
+
+  void aboutToSeek(ossia::time_value date) override;
+  void reserveRequests(std::size_t count) override;
 
   enum class StopMode
   {
@@ -219,6 +226,18 @@ protected:
   //! The intervals whose requests are followed, and whether others were made
   //! since they were last looked at.
   score::hash_map<Id<Scenario::IntervalModel>, bool> m_followed;
+
+  //! Where an interval that is replaced was. On the execution thread.
+  struct Place
+  {
+    ossia::time_value date{};
+    //! Of the scenario then
+    ossia::time_value seen{ossia::Infinite};
+    bool playing{};
+  };
+  score::hash_map<Id<Scenario::IntervalModel>, std::shared_ptr<Place>> m_places;
+  std::vector<Id<Scenario::IntervalModel>> m_replaced;
+  bool m_replacing{};
 
   const Context& m_ctx;
 

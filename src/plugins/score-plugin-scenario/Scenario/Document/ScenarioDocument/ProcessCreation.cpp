@@ -241,7 +241,9 @@ static QPointF positionAfterChild(const Process::ProcessModel& proc) noexcept
   // Its node was never laid out: room for most of them
   constexpr double room = 320.;
   const double width
-      = proc.size() == newChildSize ? room : nodeFootprint(proc).width();
+      = proc.size() == Command::AddChildProcess::unshownSize()
+            ? room
+            : nodeFootprint(proc).width();
   return proc.position() + QPointF{width + nodeHorizontalMargin, 0.};
 }
 

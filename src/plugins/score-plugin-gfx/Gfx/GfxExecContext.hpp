@@ -4,6 +4,7 @@
 
 #include <Gfx/GfxContext.hpp>
 
+#include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/detail/flat_set.hpp>
 
 #include <memory>
@@ -16,6 +17,7 @@ namespace Gfx
 
 class SCORE_PLUGIN_GFX_EXPORT GfxExecutionAction final
     : public Execution::ExecutionAction
+    , public ossia::nodes::graphics_forward
 {
   SCORE_CONCRETE("06f48270-35a4-44d2-929a-e67b8e2904f5")
 public:
@@ -36,6 +38,10 @@ public:
   GfxContext* ui{};
   //! Completed ticks, playing or paused. Read by the GUI thread.
   std::atomic<uint64_t> ticks{0};
+
+  //! Number of the current search for what feeds a port, see gfx_exec_node.
+  //! Execution thread.
+  uint64_t current_search{};
 
   std::vector<EdgeSpec> prev_edges;
   std::vector<EdgeSpec> edges_cache;

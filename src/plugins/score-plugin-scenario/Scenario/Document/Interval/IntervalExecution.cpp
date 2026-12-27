@@ -19,6 +19,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/ComponentUtils.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
@@ -31,6 +32,7 @@
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/dataflow/telemetry.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
+#include <ossia/editor/scenario/scene_clock.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_value.hpp>
 
@@ -46,6 +48,22 @@ namespace Execution
 {
 namespace
 {
+//! f(port of the model, port of the node) for each of the ports of an interval.
+template <typename F>
+static void forEachPort(const Scenario::IntervalModel& itv, ossia::nodes::interval& node, F&& f)
+{
+  if(itv.inlet)
+    f(*itv.inlet, node.audio_in);
+  if(auto tempo = itv.tempoCurve(); tempo && node.clock_in)
+  {
+    f(*tempo->tempo_inlet, node.clock_in->tempo);
+    f(*tempo->speed_inlet, node.clock_in->speed);
+    f(*tempo->position_inlet, node.clock_in->position);
+  }
+  if(itv.outlet)
+    f(*itv.outlet, node.audio_out);
+}
+
 static std::pair<Process::Inlets, Process::Outlets>
 portsToRegister(const Scenario::IntervalModel& itv)
 {
@@ -72,6 +90,11 @@ portsToRegister(const Scenario::IntervalModel& itv)
 
   return {std::move(inputs), std::move(outputs)};
 }
+}
+
+static ossia::nodes::forward_node& forwardNode(const ossia::time_interval& itv) noexcept
+{
+  return static_cast<ossia::nodes::forward_node&>(*itv.node);
 }
 
 IntervalComponentBase::IntervalComponentBase(
@@ -159,16 +182,9 @@ IntervalComponentBase::IntervalComponentBase(
             OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
             if(auto graph = g.lock())
             {
-              // The outlet may also carry user cables: only the edge into the
-              // parent scenario is the propagation one.
-              auto& cables = cst->node->root_outputs()[0]->cables();
-              for(auto* c : cables)
-                if(c->in_node == scenar->node)
-                  return;
-              auto cable = graph->allocate_edge(
-                  ossia::immediate_glutton_connection{}, cst->node->root_outputs()[0],
-                  scenar->node->root_inputs()[0], cst->node, scenar->node);
-              graph->connect(cable);
+              ossia::nodes::connect_forward(
+                  *graph, cst->node, forwardNode(*cst).audio_out,
+                  std::static_pointer_cast<ossia::nodes::forward_node>(scenar->node));
             }
           });
         }
@@ -178,21 +194,28 @@ IntervalComponentBase::IntervalComponentBase(
             OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
             if(auto graph = g.lock())
             {
-              auto& cables = cst->node->root_outputs()[0]->cables();
-              for(auto* c : cables)
-              {
-                if(c->in_node == scenar->node)
-                {
-                  graph->disconnect(c);
-                  break;
-                }
-              }
+              ossia::nodes::disconnect_forward(
+                  *graph, forwardNode(*cst).audio_out,
+                  static_cast<ossia::nodes::forward_node&>(*scenar->node));
             }
           });
         }
       }
     });
   }
+  con(interval(), &Scenario::IntervalModel::heightPercentageChanged, this, [this] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+    if(m_ossia_interval)
+      in_exec([g_weak = std::weak_ptr{system().execGraph}, cst = m_ossia_interval,
+               order = stackingOrder(interval())] {
+        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+        auto node = std::static_pointer_cast<ossia::nodes::forward_node>(cst->node);
+        auto parent = node->parent.lock();
+        if(auto g = g_weak.lock(); g && parent)
+          ossia::nodes::set_forward_parent(*g, node, parent, order);
+      });
+    system().setup.stackingChanged();
+  });
   // TODO tempo, etc
 }
 
@@ -206,6 +229,8 @@ struct IntervalComponent::CallbackState
   bool running{};
   bool graphal{};
 };
+IntervalComponentBase::~IntervalComponentBase() = default;
+
 
 IntervalComponent::~IntervalComponent()
 {
@@ -248,6 +273,7 @@ void IntervalComponent::init()
           ->audio_in.sources.reserve(safe_ins);
     }
     init_hierarchy();
+    interval().processes.orderChanged.connect<&IntervalComponent::processesReordered>(this);
 
     /* TODO put the include at the right place
     if (context().doc.app.settings<Settings::Model>().getScoreOrder())
@@ -291,6 +317,31 @@ void IntervalComponent::init()
       }
     }*/
   }
+}
+
+void IntervalComponent::processesReordered()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(!m_interval || !m_ossia_interval)
+    return;
+
+  int32_t order = 0;
+  for(auto& proc : interval().processes)
+  {
+    if(auto it = m_processes.find(proc.id());
+       it != m_processes.end() && it->second->OSSIAProcessPtr())
+    {
+      in_exec([g_weak = std::weak_ptr{system().execGraph}, cst = m_ossia_interval,
+               oproc = it->second->OSSIAProcessPtr(), order] {
+        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+        if(auto g = g_weak.lock(); g && oproc->node)
+          reorderPropagated(oproc->node, cst->node, *g, order);
+      });
+      it->second->setPropagationTarget(m_ossia_interval->node);
+    }
+    order++;
+  }
+  system().setup.stackingChanged();
 }
 
 void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)

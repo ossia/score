@@ -157,6 +157,7 @@ private:
   {
     const SoloMuteScope solos{ctx, &m_buses};
     auto& cmt = m_path.find(ctx);
+    const auto hold = holdPorts(cmt);
     // Remove all the cables that could have been added during
     // the creation
     Dataflow::removeCables(m_oldCables, ctx);
@@ -170,7 +171,6 @@ private:
     // Recreate the old cables; the ports at the other end lost them too
     auto cables = Dataflow::restoreCablesQuietly(
         Dataflow::retargetCablesToPorts(m_oldCables, cmt, ctx), ctx);
-    Dataflow::reattachCablesToPorts(cables, ctx);
     cmt.inletsChanged();
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
@@ -180,9 +180,11 @@ private:
 
   void redo(const score::DocumentContext& ctx) const final override
   {
+    auto& cmt = m_path.find(ctx);
+    // A port may only be there for its cable.
+    const auto hold = holdPorts(cmt);
     Dataflow::removeCables(m_oldCables, ctx);
 
-    auto& cmt = m_path.find(ctx);
     std::vector<int> inletIds, outletIds;
     inletIds.reserve(cmt.inlets().size());
     outletIds.reserve(cmt.outlets().size());
@@ -202,6 +204,14 @@ private:
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
     loadChildren(cmt, m_new);
+  }
+
+  static std::optional<Process::ProcessHost::HoldPorts>
+  holdPorts(Process::ProcessModel& proc)
+  {
+    auto host = proc.asHost();
+    return host ? std::optional<Process::ProcessHost::HoldPorts>{std::in_place, *host}
+                : std::nullopt;
   }
 
   // What a host hosts is given its values once the host has its cables

@@ -168,6 +168,8 @@ set(HDRS
     Gfx/Widgets/OutletPreviewLayer.hpp
 
 
+    Gfx/Nodal/Mix.hpp
+    Gfx/Nodal/Opacity.hpp
 
     Gfx/GeometryFilter/Executor.hpp
     Gfx/GeometryFilter/Metadata.hpp
@@ -251,6 +253,7 @@ set(HDRS
     Gfx/Graph/CameraMath.hpp
     Gfx/Graph/SceneFilterNode.hpp
     Gfx/Graph/FlattenedSceneFilterNode.hpp
+    Gfx/Graph/HandOverNode.hpp
     Gfx/Graph/MergeGeometriesNode.hpp
     Gfx/Graph/Quirks.hpp
     Gfx/Graph/ReadbackStats.hpp
@@ -487,6 +490,7 @@ set(SRCS
     Gfx/Widgets/OutletPreviewLayer.cpp
 
 
+    Gfx/Nodal/Mix.cpp
 
     Gfx/GeometryFilter/Executor.cpp
     Gfx/GeometryFilter/Process.cpp
@@ -561,6 +565,7 @@ set(SRCS
     Gfx/Graph/CameraMath.cpp
     Gfx/Graph/SceneFilterNode.cpp
     Gfx/Graph/FlattenedSceneFilterNode.cpp
+    Gfx/Graph/HandOverNode.cpp
     Gfx/Graph/MergeGeometriesNode.cpp
     Gfx/Graph/Quirks.cpp
     Gfx/Graph/ReadbackStats.cpp

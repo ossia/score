@@ -1333,9 +1333,10 @@ QPointF freeProcessPositionNear(
 
 QPointF freeProcessPositionNear(
     const IntervalModel& model, QPointF desired, QSizeF size,
-    std::span<const Process::ProcessModel* const> ignore) noexcept
+    std::span<const Process::ProcessModel* const> ignore, double title) noexcept
 {
-  if(!firstOverlappingProcess(model, QRectF{desired, size}, ignore))
+  if(!firstOverlappingProcess(
+         model, QRectF{desired, size}.adjusted(0., -title, 0., title), ignore))
     return desired;
 
   // The closest free position has each coordinate either the desired one or
@@ -1351,7 +1352,7 @@ QPointF freeProcessPositionNear(
   {
     if(ossia::contains(ignore, &proc))
       continue;
-    const QRectF r{proc.position(), nodeFootprint(proc)};
+    const QRectF r{proc.position(), occupiedBy(proc)};
     nodes.push_back(r);
     // Right and below first: at equal distance, where nodes went so far
     xs.push_back(r.right() + nodeHorizontalMargin);
@@ -1397,7 +1398,7 @@ QPointF freeProcessPositionNear(
     covered.clear();
     for(const QRectF& r : nodes)
       if(col.value < r.right() && col.value + size.width() > r.left())
-        covered.emplace_back(r.top() - size.height(), r.bottom());
+        covered.emplace_back(r.top() - title - size.height(), r.bottom() + title);
     std::ranges::sort(covered);
     // Without overlaps: a top is in one range at most
     std::size_t last = 0;

@@ -7,6 +7,7 @@
 #include <Process/Dataflow/PortVisibility.hpp>
 
 #include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/InletSources.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/PresetHelpers.hpp>
@@ -560,6 +561,18 @@ QString processLocalTreeAddress(const ProcessModel& proc)
 namespace Process
 {
 ProcessHost::~ProcessHost() = default;
+
+ProcessHost::HoldPorts::HoldPorts(ProcessHost& host) noexcept
+    : m_host{host}
+{
+  m_host.m_portHolds++;
+}
+
+ProcessHost::HoldPorts::~HoldPorts()
+{
+  if(--m_host.m_portHolds == 0)
+    m_host.updatePorts();
+}
 
 ProcessHost* asHost(QObject* obj) noexcept
 {

@@ -1,20 +1,15 @@
 #include "NodeLayout.hpp"
 
 #include <Process/Commands/Properties.hpp>
-#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
-#include <Process/ProcessHost.hpp>
 
-#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/LayeredLayout.hpp>
 #include <Scenario/Document/Interval/NodeDiagram.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
-
-#include <ossia/detail/hash_map.hpp>
 
 #include <algorithm>
 
@@ -48,14 +43,6 @@ int displayedPortCount(const auto& ports)
   return int(std::count_if(
       ports.begin(), ports.end(), [](auto* p) { return !p->displayHandledExplicitly; }));
 }
-
-const Process::ProcessModel* owningProcess(const QObject* obj, const IdentifiedObjectAbstract& parent)
-{
-  for(; obj; obj = obj->parent())
-    if(obj->parent() == &parent)
-      return qobject_cast<const Process::ProcessModel*>(obj);
-  return nullptr;
-}
 }
 
 QRectF estimatedNodeBounds(const Process::ProcessModel& proc)
@@ -79,16 +66,7 @@ std::vector<NodePlacement> layoutNodes(
   if(subset)
     std::erase_if(procs, [&](auto* p) { return !p || p->parent() != &parent; });
   else
-  {
-    const auto addAll = [&](const auto& processes) {
-      for(const Process::ProcessModel& p : processes)
-        procs.push_back(&p);
-    };
-    if(auto itv = qobject_cast<const IntervalModel*>(&parent))
-      addAll(itv->processes);
-    else if(auto host = Process::asHost(&parent))
-      addAll(host->childProcesses());
-  }
+    procs = nodesOf(parent);
   std::sort(procs.begin(), procs.end(), [](auto* a, auto* b) { return a->id() < b->id(); });
   procs.erase(std::unique(procs.begin(), procs.end()), procs.end());
   if(procs.empty())
@@ -96,14 +74,12 @@ std::vector<NodePlacement> layoutNodes(
 
   std::vector<QSizeF> sizes;
   std::vector<QPointF> origins;
-  ossia::hash_map<const Process::ProcessModel*, int> index;
   QRectF previousBounds;
   sizes.reserve(procs.size());
   origins.reserve(procs.size());
   for(std::size_t i = 0; i < procs.size(); i++)
   {
     auto* p = procs[i];
-    index[p] = int(i);
     std::optional<QRectF> bounds;
     if(geometry.bounds)
       bounds = geometry.bounds(*p);
@@ -122,24 +98,11 @@ std::vector<NodePlacement> layoutNodes(
   };
 
   std::vector<LayoutEdge> edges;
-  for(std::size_t i = 0; i < procs.size(); i++)
-    for(auto* outlet : procs[i]->outlets())
-      for(const auto& path : outlet->cables())
-      {
-        auto* cable = path.try_find(ctx);
-        if(!cable)
-          continue;
-        auto* inlet = cable->sink().try_find(ctx);
-        if(!inlet)
-          continue;
-        auto it = index.find(owningProcess(inlet, parent));
-        if(it == index.end() || it->second == int(i))
-          continue;
-        const int to = it->second;
-        edges.push_back(
-            {int(i), to, portY(int(i), procs[i]->outlets(), outlet),
-             portY(to, procs[to]->inlets(), inlet)});
-      }
+  for(const auto& link : linksBetween(procs, parent, ctx))
+    edges.push_back(
+        {link.from, link.to,
+         portY(link.from, procs[link.from]->outlets(), &link.outlet),
+         portY(link.to, procs[link.to]->inlets(), &link.inlet)});
 
   const auto positions = layeredLayout(sizes, edges);
   const QPointF origin = subset ? previousBounds.topLeft() : layoutOrigin;

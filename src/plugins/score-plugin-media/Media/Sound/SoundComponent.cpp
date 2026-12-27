@@ -9,9 +9,11 @@
 #include <Media/AudioDecoder.hpp>
 #include <Media/Libav.hpp>
 #include <Media/MediaFileHandle.hpp>
+#include <Media/Tempo.hpp>
 
 #include <score/tools/Bind.hpp>
 #include <score/tools/File.hpp>
+#include <score/tools/ThreadPool.hpp>
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/nodes/dummy.hpp>
@@ -533,7 +535,8 @@ SoundComponent::SoundComponent(
       return;
     node_action([r = make_resampler(
                      element.stretchMode(), *currentFile(),
-                     this->system().execState->sampleRate)](auto& node) mutable {
+                     this->system().execState->sampleRate,
+                     m_restartable)](auto& node) mutable {
       node.swap_resampler(*r);
     });
   });

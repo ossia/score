@@ -34,6 +34,7 @@ private:
   Path<Process::Port> m_model;
 
   Device::FullAddressAccessorSettings m_old, m_new;
+  AddressUse m_use{};
 };
 
 }

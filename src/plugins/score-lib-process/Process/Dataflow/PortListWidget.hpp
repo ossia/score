@@ -30,6 +30,7 @@ class Inlet;
 class Outlet;
 class ControlInlet;
 class ControlOutlet;
+class PortAddressComboBox;
 }
 namespace score
 {
@@ -42,9 +43,10 @@ class ProcessModel;
 /**
  * @brief Whether the cables of a port keep its address from taking effect.
  *
- * The execution engine reads the address of an inlet only when it has no
- * cable, or when the process at the other end of one of its immediate glutton
- * cables is not playing. An outlet writes to its address under the same
+ * In the scores where an inlet has no choice of what it reads
+ * (AddressUse::WhenIdle), the execution engine reads its address only when it
+ * has no cable, or when the process at the other end of one of its immediate
+ * glutton cables is not playing. An outlet writes to its address under the same
  * condition on its outgoing cables; a propagated audio outlet has a cable to
  * its parent interval, which plays whenever the process does. Texture and
  * geometry ports use their address next to their cables.
@@ -96,7 +98,7 @@ public:
       Inspector::Layout& lay, QWidget* parent);
 
   //! The row of a port whose only setting is the address picker, and its cables.
-  static void setupAddressPort(
+  static PortAddressComboBox* setupAddressPort(
       const Process::Port& port, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
 
@@ -172,6 +174,15 @@ private:
     std::optional<Inspector::FormRows> form;
     bool expanded{true};
   };
+
+  //! `any`: whether the process has some, listed or not
+  void update(
+      List& list, bool input, bool any, const std::vector<const Process::Port*>& ports);
+  QToolButton* makeAddButton(bool input);
+  QWidget*
+  makeUserPortEditor(const Process::Port& port, QPointer<QToolButton>& remove);
+  void follow(List& list, const Process::Port& port, QWidget& rows);
+  void showWhyKept(QToolButton& remove, const Process::Port& port) const;
 
   const Process::ProcessModel& m_process;
   const score::DocumentContext& m_ctx;

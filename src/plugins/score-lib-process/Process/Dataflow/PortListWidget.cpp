@@ -29,8 +29,11 @@
 #include <Process/Dataflow/PortType.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
+#include <Process/Commands/ReorderCables.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Execution/SourcesWatch.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ProcessHost.hpp>
 
@@ -103,8 +106,8 @@ public:
     connect(&port, &Port::exposedChanged, this, &PortButton::describe);
     connect(&port, &Port::cablesChanged, this, &PortButton::describe);
     connect(&port, &Port::addressChanged, this, &PortButton::describe);
-    if(auto audio = qobject_cast<const AudioOutlet*>(&port))
-      connect(audio, &AudioOutlet::propagateChanged, this, &PortButton::describe);
+    if(auto outlet = qobject_cast<const Outlet*>(&port))
+      connect(outlet, &Outlet::propagateChanged, this, &PortButton::describe);
     describe();
   }
 
@@ -117,8 +120,8 @@ public:
 private:
   bool propagated() const
   {
-    auto audio = qobject_cast<const AudioOutlet*>(m_port.data());
-    return audio && audio->propagate();
+    auto outlet = qobject_cast<const Outlet*>(m_port.data());
+    return outlet && outlet->propagate();
   }
 
   void describe()
@@ -481,6 +484,40 @@ protected:
   bool m_pending{};
 };
 
+QString countText(int values)
+{
+  return values == 1 ? QObject::tr("1 value") : QObject::tr("%1 values").arg(values);
+}
+
+//! What the row of a cable shows of its other end
+struct CableEnd
+{
+  const IdentifiedObjectAbstract* target{};
+  QString text;
+  QString rich;
+};
+
+QToolButton*
+makeSelectButton(const Cable& cable, const score::DocumentContext& ctx, QWidget* parent)
+{
+  auto sel = new QToolButton{parent};
+  sel->setObjectName(QStringLiteral("SelectCable"));
+  sel->setIcon(makeIcons(
+      QStringLiteral(":/icons/show_cables_on.png"),
+      QStringLiteral(":/icons/show_cables_hover.png"),
+      QStringLiteral(":/icons/show_cables_off.png"),
+      QStringLiteral(":/icons/show_cables_disabled.png")));
+  sel->setIconSize(QSize{16, 16});
+  sel->setAutoRaise(true);
+  score::setHelp(sel, QObject::tr("Select the cable"));
+  QObject::connect(
+      sel, &QToolButton::clicked, sel,
+      [&ctx, c = QPointer<const IdentifiedObjectAbstract>{&cable}] {
+    selectLater(ctx, c);
+  });
+  return sel;
+}
+
 //! The width of the panel is never decided by a name.
 void takeWidthLeft(QWidget& text)
 {
@@ -488,6 +525,34 @@ void takeWidthLeft(QWidget& text)
   policy.setHorizontalPolicy(QSizePolicy::Ignored);
   text.setSizePolicy(policy);
   text.setMinimumWidth(text.fontMetrics().averageCharWidth() * 7);
+}
+
+QLabel*
+makeEndLabel(const CableEnd& end, const score::DocumentContext& ctx, QWidget* parent)
+{
+  auto text = new QLabel{parent};
+  text->setObjectName(QStringLiteral("PortCable"));
+  text->setTextFormat(Qt::RichText);
+  text->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+  text->setText(end.rich);
+  text->setToolTip(end.text);
+  text->setWordWrap(true);
+  takeWidthLeft(*text);
+  QObject::connect(
+      text, &QLabel::linkActivated, text,
+      [&ctx, o = QPointer<const IdentifiedObjectAbstract>{end.target}] {
+    selectLater(ctx, o);
+  });
+  return text;
+}
+
+void clearLayout(QLayout& lay)
+{
+  while(auto item = lay.takeAt(0))
+  {
+    delete item->widget();
+    delete item;
+  }
 }
 
 class PortCablesWidget final : public PortCableWatcher
@@ -865,6 +930,7 @@ QWidget* PortWidgetSetup::makeScriptableWidget(
   QObject::connect(&port, &Port::scriptableChanged, check, showPublished);
 
   auto name = new QLineEdit{port.exposed(), widg};
+  name->setObjectName(QStringLiteral("ScriptName"));
   name->setPlaceholderText(QObject::tr("Scripting name"));
   auto showAddress = [name, guard] {
     if(guard)

@@ -22,6 +22,10 @@
 #include <score_lib_process_export.h>
 #include <smallfun.hpp>
 
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 #include <verdigris>
 
 #if __cpp_constexpr >= 201907
@@ -129,7 +133,8 @@ public:
   //! ports; not saved.
   bool valueNotSaved{};
 
-  void addCable(const Process::Cable& c);
+  //! At this place among the others, or at the end if there is none such.
+  void addCable(const Process::Cable& c, int position = -1);
   void removeCable(const Path<Process::Cable>& c);
   void takeCables(Process::Port&& c);
 
@@ -186,6 +191,8 @@ public:
   void descriptionChanged(const QString& txt)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, descriptionChanged, txt)
   void cablesChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cablesChanged)
+  //! One of them was turned on or off
+  void cableSwitched() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cableSwitched)
   void addressChanged(const State::AddressAccessor& address)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressChanged, address)
   void executionReset() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, executionReset)
@@ -356,7 +363,19 @@ public:
       ossia::outlet&,
       const smallfun::function<void(Inlet&, ossia::inlet&)>&) const noexcept;
 
+  //! Whether what the outlet sends also goes to the parent: to the interval the
+  //! process is in, then up the hierarchy. For audio, MIDI, textures and
+  //! geometries; false unless a process or the user says otherwise.
+  bool propagate() const noexcept { return m_propagate; }
+  void setPropagate(bool propagate);
+  void propagateChanged(bool propagate)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, propagateChanged, propagate)
+  PROPERTY(
+      bool, propagate W_READ propagate W_WRITE setPropagate W_NOTIFY propagateChanged)
+
 protected:
+  bool m_propagate{false};
+
   Outlet() = delete;
   Outlet(const Outlet&) = delete;
   Outlet(const QString& name, Id<Process::Port> c, QObject* parent);

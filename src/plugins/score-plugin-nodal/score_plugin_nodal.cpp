@@ -8,6 +8,9 @@
 
 #include <Nodal/Executor.hpp>
 #include <Nodal/Layer.hpp>
+#include <Nodal/Mix.hpp>
+#include <Nodal/Ports.hpp>
+#include <Nodal/PortsItem.hpp>
 #include <Nodal/Process.hpp>
 
 

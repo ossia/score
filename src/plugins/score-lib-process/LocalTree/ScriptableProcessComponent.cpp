@@ -6,6 +6,7 @@
 
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/Dataflow/InletSources.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessState.hpp>
@@ -29,6 +30,7 @@
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_attributes.hpp>
 #include <ossia/network/base/parameter.hpp>
+#include <ossia/network/base/protocol.hpp>
 
 #include <ossia-qt/invoke.hpp>
 
@@ -329,7 +331,7 @@ struct ValueBinding final : ParameterBinding
     if(mode == ControlWrites::Execution)
     {
       // A cable or an address of its own drives the execution instead
-      if(model->cables().empty() && !model->address().isSet())
+      if(!Process::isFed(*model))
       {
         busy->from_param = true;
         model->setExecutionValue(v);
@@ -491,6 +493,20 @@ ossia::net::node_base* ScriptableProcessBase::node(const Process::Port& port) co
   return nullptr;
 }
 
+void ScriptableProcessBase::executed(
+    const Process::Port& port, const ossia::value& v, bool event)
+{
+  auto it = m_byPort.find(&port);
+  if(it == m_byPort.end() || !it->second->value)
+    return;
+  auto& binding = *it->second->value;
+  if(event)
+    binding.write(v);
+  else
+    binding.param.send(v);
+  binding.param.get_node().get_device().get_protocol().push(binding.param, v);
+}
+
 ossia::net::node_base* ScriptableProcessBase::stateNode() const noexcept
 {
   return m_state ? &m_state->param.get_node() : nullptr;
@@ -625,8 +641,12 @@ void ScriptableProcessBase::renameNode()
   });
 }
 
+void ScriptableProcessBase::published() { }
+void ScriptableProcessBase::unpublishing() { }
+
 void ScriptableProcessBase::removeNode(bool restoreNames)
 {
+  unpublishing();
   for(auto& e : m_ports)
     unpublish(*e, restoreNames);
   for(auto& k : m_kept)

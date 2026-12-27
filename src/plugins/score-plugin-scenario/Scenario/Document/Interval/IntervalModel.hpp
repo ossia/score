@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
@@ -535,11 +536,13 @@ QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
 
-//! The same for several nodes that are placed together
+//! The same for several nodes that are placed together. `title`: what is above
+//! each node, and not covered either.
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
-    std::span<const Process::ProcessModel* const> ignore) noexcept;
+    std::span<const Process::ProcessModel* const> ignore,
+    double title = 0.) noexcept;
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPosition(const Scenario::IntervalModel& model) noexcept;

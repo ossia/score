@@ -398,7 +398,9 @@ void FullViewIntervalPresenter::createSlot(int slot_i, const FullSlot& s)
         NodalIntervalView::OnlyEffects, this->model(), this->context(), this->view()};
     nodal->setFlag(QGraphicsItem::ItemClipsChildrenToShape, true);
     p.view = nodal;
+    IntervalPorts::inHeader(m_model, m_context, p.header);
     p.footer = new AmovibleSlotFooter{*this, slot_i, m_view};
+    IntervalPorts::inFooter(m_model, m_context, p.footer, 30.);
     auto it = m_slots.emplace(m_slots.begin() + slot_i, std::move(p));
 
     setupSlot(*it->getNodalSlot(), slot_i);

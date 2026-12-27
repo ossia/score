@@ -21,6 +21,10 @@ class NodeItem;
 class Port;
 struct Context;
 }
+namespace score
+{
+class EmptyRectItem;
+}
 namespace Scenario
 {
 struct NodeGeometry;
@@ -117,7 +121,15 @@ protected:
   //! What the view shows of canvasRect()
   QRectF shownRect() const;
   void setZoom(double z);
-  //! Places the container so that `center` (container coordinates) is at viewportCenter().
+  //! The places for the first input and the first output (NodeBlockFactory), once
+  //! the nodes changed
+  void updateBlocks();
+  [[nodiscard]] bool hasBlocks() const noexcept;
+  //! Fits all the nodes in the view, but no smaller than `least`: of what does
+  //! not fit, the start is shown
+  void fitNodes(double least);
+  //! Places the container so that inSight(`center`) (container coordinates) is at
+  //! viewportCenter().
   void placeContainer(QPointF center);
   //! What placeContainer() was given
   QPointF shownCenter() const;
@@ -140,6 +152,7 @@ private:
   QGraphicsItem& m_canvas;
   QGraphicsItem& m_container;
   const Process::Context& m_canvasContext;
+  std::array<QPointer<score::EmptyRectItem>, 2> m_blocks;
   double m_zoomLevel{};
 };
 }

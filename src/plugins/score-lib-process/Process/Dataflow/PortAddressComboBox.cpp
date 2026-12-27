@@ -216,8 +216,13 @@ PortAddressComboBox::PortAddressComboBox(
   setMinimumContentsLength(8);
   lineEdit()->setPlaceholderText(tr("None"));
 
-  connect(this, qOverload<int>(&QComboBox::activated), this, [this](int) {
-    commitText();
+  connect(this, qOverload<int>(&QComboBox::activated), this, [this](int i) {
+    const int action = actionAt(i);
+    if(action < 0)
+      return commitText();
+    showAddress();
+    if(std::exchange(m_clickedAction, -1) == action)
+      std::function{m_actions[action].run}();
   });
   connect(lineEdit(), &QLineEdit::editingFinished, this, &PortAddressComboBox::commitText);
 
@@ -274,7 +279,7 @@ void PortAddressComboBox::reload()
 
   const QSignalBlocker block{this};
   clear();
-  addItem(QString{});
+  addItem(tr("None"));
   auto addresses = listPortAddresses(*m_devices, m_type, m_inlet);
   // The buses and the main output, before the hundreds of channels a card can have
   if(m_type == PortType::Audio)
@@ -287,7 +292,77 @@ void PortAddressComboBox::reload()
     });
   for(const auto& addr : addresses)
     addItem(addr.toString());
+  m_shownActions = availableActions();
+  for(const int action : m_shownActions)
+    addItem(m_actions[action].name);
+  enableActions(view()->isVisible());
   showAddress();
+}
+
+std::vector<int> PortAddressComboBox::availableActions() const
+{
+  std::vector<int> res;
+  res.reserve(m_actions.size());
+  for(int i = 0; i < std::ssize(m_actions); i++)
+    if(const auto& a = m_actions[i]; !a.available || a.available())
+      res.push_back(i);
+  return res;
+}
+
+int PortAddressComboBox::actionAt(int row) const
+{
+  const int i = row - (count() - int(m_shownActions.size()));
+  return row >= 0 && ossia::valid_index(i, m_shownActions) ? m_shownActions[i] : -1;
+}
+
+void PortAddressComboBox::enableActions(bool enabled)
+{
+  if(auto items = qobject_cast<QStandardItemModel*>(model()))
+    for(int i = count() - int(m_shownActions.size()); i < count(); i++)
+      if(auto item = items->item(i))
+        item->setEnabled(enabled);
+}
+
+void PortAddressComboBox::showPopup()
+{
+  m_clickedAction = -1;
+  // A device does not always announce that an address has a new name.
+  reload();
+  // The wheel and the arrows go over what is disabled
+  enableActions(true);
+  QComboBox::showPopup();
+}
+
+void PortAddressComboBox::hidePopup()
+{
+  QComboBox::hidePopup();
+  enableActions(false);
+}
+
+bool PortAddressComboBox::eventFilter(QObject* obj, QEvent* event)
+{
+  if(event->type() == QEvent::KeyPress)
+    m_clickedAction = -1;
+  else if(event->type() == QEvent::MouseButtonRelease && obj == view()->viewport())
+  {
+    const auto e = static_cast<QMouseEvent*>(event);
+    m_clickedAction = e->button() == Qt::LeftButton
+                          ? actionAt(view()->indexAt(e->position().toPoint()).row())
+                          : -1;
+  }
+  return QComboBox::eventFilter(obj, event);
+}
+
+void PortAddressComboBox::addAction(
+    const QString& name, std::function<void()> action, std::function<bool()> available)
+{
+  if(m_actions.empty())
+  {
+    view()->installEventFilter(this);
+    view()->viewport()->installEventFilter(this);
+  }
+  m_actions.push_back({name, std::move(action), std::move(available)});
+  reload();
 }
 
 void PortAddressComboBox::showAddress()
@@ -308,13 +383,6 @@ void PortAddressComboBox::showAddress()
   score::setInputValidity(
       *this, missing ? score::InputValidity::Invalid : score::InputValidity::Valid);
   setToolTip(missing ? tr("%1 does not exist").arg(txt) : txt);
-}
-
-void PortAddressComboBox::showPopup()
-{
-  // A device does not always announce that an address has a new name.
-  reload();
-  QComboBox::showPopup();
 }
 
 void PortAddressComboBox::setShort(bool b)
@@ -375,7 +443,7 @@ void PortAddressComboBox::commitText()
   const auto txt = currentText().trimmed();
   if(m_short && txt == m_address.toString_unsafe().section(QStringLiteral(":/"), 1))
     return;
-  if(txt.isEmpty())
+  if(txt.isEmpty() || txt == itemText(0))
   {
     commit({});
     return;
@@ -435,7 +503,7 @@ void PortAddressComboBox::dropEvent(QDropEvent* event)
   }
 }
 
-QComboBox* makePortAddressCombo(
+PortAddressComboBox* makePortAddressCombo(
     const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent)
 {
   auto& devices = ctx.plugin<Explorer::DeviceDocumentPlugin>().list();

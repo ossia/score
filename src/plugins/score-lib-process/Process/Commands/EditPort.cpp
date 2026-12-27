@@ -46,7 +46,7 @@ void ChangePortSettings::redo(const score::DocumentContext& ctx) const
 
 void ChangePortSettings::serializeImpl(DataStreamInput& s) const
 {
-  s << m_model << m_old << m_new;
+  s << m_model << m_old << m_new << m_use;
 }
 
 void ChangePortSettings::deserializeImpl(DataStreamOutput& s)

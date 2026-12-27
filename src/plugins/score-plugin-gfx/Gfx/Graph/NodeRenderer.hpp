@@ -1,5 +1,6 @@
 #pragma once
 #include <Gfx/Graph/Node.hpp>
+#include <Gfx/Graph/TextureKind.hpp>
 
 namespace score::gfx
 {
@@ -165,6 +166,9 @@ public:
   virtual void
   process(int32_t port, const ossia::geometry_spec& v, const void* source_key);
   void process(int32_t port, const ossia::scene_spec& v, const void* source_key);
+  /// The edges of an input port changed places: what was merged from them is
+  /// merged again.
+  void inputsReordered();
 
   /// Find the first geometry stored on the given sink port (across all
   /// sources). For single-producer-per-port consumers, which do not care
@@ -197,7 +201,7 @@ private:
   void rebuildMergedScene();
 
   /// The m_portScenes entries in the order each input port keeps its edges:
-  /// by source node id, then output index (see Edge::Edge). The map itself
+  /// by their order, then source node id and output index (see Edge). The map itself
   /// is sorted by the source Port's address, which changes from run to run,
   /// and merge_scenes is order-sensitive: the first input carrying an
   /// active camera wins.

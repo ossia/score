@@ -4,9 +4,13 @@
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 
+#include <Process/Dataflow/UserPorts.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/selection/SelectionStack.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
 #include <score/model/EntityMapSerialization.hpp>
 #include <score/model/EntitySerialization.hpp>
 
@@ -35,6 +39,10 @@ Model::~Model() { }
 
 QString Model::prettyName() const noexcept
 {
+  if(const auto parent = Process::parentProcess(this))
+    if(const auto host = parent->asHost())
+      if(auto name = host->childName(*this); !name.isEmpty())
+        return name;
   return tr("Nodal Process");
 }
 

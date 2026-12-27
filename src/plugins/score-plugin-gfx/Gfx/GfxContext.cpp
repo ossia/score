@@ -2,6 +2,7 @@
 
 #include <Gfx/GfxContext.hpp>
 #include <Gfx/Graph/Graph.hpp>
+#include <Gfx/Graph/HandOverNode.hpp>
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/BackgroundNode.hpp>
 #include <Gfx/Graph/OutputNode.hpp>
@@ -17,6 +18,7 @@
 #include <score/tools/Timers.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/small_vector.hpp>
 
 #include <Execution/Clock/ClockFactory.hpp>
 
@@ -24,6 +26,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
+#include <optional>
+#include <tuple>
 #include <ossia/detail/logger.hpp>
 #include <ossia/detail/thread.hpp>
 
@@ -344,6 +349,23 @@ bool GfxContext::preview_is_on_hub(int32_t id) const noexcept
   return it != m_previews.end() && it->second.hubInput >= 0 && it->second.tap->active;
 }
 
+bool GfxContext::plays(const score::gfx::Node& n) const noexcept
+{
+  // Those that end and start again right away do not blink
+  constexpr uint64_t tolerance = 4;
+  const auto played = m_playedTick.load(std::memory_order_acquire);
+  return played == 0 || (n.ranAt > 0 && n.ranAt + tolerance > played);
+}
+
+bool GfxContext::preview_is_drawn(int32_t id) const noexcept
+{
+  const auto it = m_previews.find(id);
+  if(it == m_previews.end())
+    return false;
+  const auto node = nodes.find(it->second.producer.node);
+  return node != nodes.end() && plays(*node->second);
+}
+
 bool GfxContext::joinPreviewHub(Preview& p)
 {
   if(!m_previewHub)
@@ -579,7 +601,7 @@ void GfxContext::add_edge(EdgeSpec edge)
     return;
 
   m_graph->addEdge(source_ports[edge.first.port], sink_ports[edge.second.port],
-                   edge.type);
+                   edge.type, edge.order);
 }
 
 void GfxContext::remove_edge(EdgeSpec edge)

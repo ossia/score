@@ -54,6 +54,9 @@ public:
 
   const Id<Process::ProcessModel>& processId() const noexcept { return m_id; }
 
+  //! Until a node shows it.
+  static constexpr QSizeF unshownSize() noexcept { return {100., 100.}; }
+
 protected:
   void serializeImpl(DataStreamInput&) const override;
   void deserializeImpl(DataStreamOutput&) override;
@@ -127,6 +130,13 @@ private:
   SavedBuses m_buses;
 };
 
+//! From and to an interval or a host, with its cables. The slots left empty go
+//! away.
+void moveProcess(
+    QObject& src, QObject& tgt, Process::ProcessModel& proc,
+    const Id<Process::ProcessModel>& newId, const ProcessPlacement& place, bool addSlot,
+    const score::DocumentContext& ctx);
+
 /**
  * @brief Moves a process to another parent: into a host, out of one, or
  * between an interval and a host. It keeps its cables and its content.
@@ -164,7 +174,7 @@ protected:
 private:
   ObjectPath m_src, m_tgt;
   Id<Process::ProcessModel> m_oldId, m_newId;
-  //! Among the children of the host it leaves; -1 out of an interval.
+  //! Among its siblings
   int m_oldIndex{-1};
   QString m_oldName;
   score::ColorRef m_oldColor;
@@ -304,7 +314,12 @@ private:
   Process::Preset m_old, m_new;
   Process::SavedName m_oldName;
   SavedBuses m_buses;
-  QByteArray m_oldChildren, m_newChildren;
+  bool m_ownChanges{};
+  //! Hosts before those they have
+  std::vector<Children> m_children;
+  std::vector<EditedProcess> m_edited;
+  std::vector<EditedCable> m_editedCables;
+  HostPresetContent m_content;
   std::vector<Dataflow::SavedPort> m_oldInlets, m_oldOutlets;
   //! Of what goes away or changes. On the host's own ports, to the rest of the
   //! document.

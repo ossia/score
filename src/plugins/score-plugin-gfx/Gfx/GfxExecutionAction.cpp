@@ -1,7 +1,12 @@
+#include <Audio/AudioTick.hpp>
 #include <Gfx/GfxExecContext.hpp>
 
 #include <ossia/dataflow/audio_port.hpp>
 #include <ossia/detail/algorithms.hpp>
+
+#include <algorithm>
+#include <limits>
+
 namespace Gfx
 {
 
@@ -13,8 +18,8 @@ GfxExecutionAction::~GfxExecutionAction()
 GfxExecutionAction::GfxExecutionAction(GfxContext& w)
     : ui{&w}
 {
-  prev_edges.reserve(100);
-  edges_cache.reserve(100);
+  prev_edges.reserve(1024);
+  edges_cache.reserve(1024);
 
   // Fixme: do the same for audio & geometry buffers
   for(int i = 0; i < 500; i++)

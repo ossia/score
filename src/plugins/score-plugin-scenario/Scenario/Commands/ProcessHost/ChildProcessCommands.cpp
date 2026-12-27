@@ -39,6 +39,57 @@
 #include <memory>
 #include <stdexcept>
 
+template <>
+void DataStreamReader::read(const Scenario::Command::LoadHostPreset::PortState& v)
+{
+  m_stream << v.id << v.name << v.address << v.data << v.gain << v.pan << v.inner;
+}
+template <>
+void DataStreamWriter::write(Scenario::Command::LoadHostPreset::PortState& v)
+{
+  m_stream >> v.id >> v.name >> v.address >> v.data >> v.gain >> v.pan >> v.inner;
+}
+template <>
+void DataStreamReader::read(const Scenario::Command::LoadHostPreset::ProcessState& v)
+{
+  m_stream << v.metadata << v.position << v.startOffset << v.loopDuration << v.nodeState << v.loops << v.scriptable << v.inlets << v.outlets << v.preset;
+}
+template <>
+void DataStreamWriter::write(Scenario::Command::LoadHostPreset::ProcessState& v)
+{
+  m_stream >> v.metadata >> v.position >> v.startOffset >> v.loopDuration >> v.nodeState >> v.loops >> v.scriptable >> v.inlets >> v.outlets >> v.preset;
+}
+template <>
+void DataStreamReader::read(const Scenario::Command::LoadHostPreset::EditedProcess& v)
+{
+  m_stream << v.process << v.before << v.after;
+}
+template <>
+void DataStreamWriter::write(Scenario::Command::LoadHostPreset::EditedProcess& v)
+{
+  m_stream >> v.process >> v.before >> v.after;
+}
+template <>
+void DataStreamReader::read(const Scenario::Command::LoadHostPreset::EditedCable& v)
+{
+  m_stream << v.id << v.orderBefore << v.orderAfter << v.enabledBefore << v.enabledAfter;
+}
+template <>
+void DataStreamWriter::write(Scenario::Command::LoadHostPreset::EditedCable& v)
+{
+  m_stream >> v.id >> v.orderBefore >> v.orderAfter >> v.enabledBefore >> v.enabledAfter;
+}
+template <>
+void DataStreamReader::read(const Scenario::Command::LoadHostPreset::Children& v)
+{
+  m_stream << v.host << v.removed << v.added << v.before << v.after;
+}
+template <>
+void DataStreamWriter::write(Scenario::Command::LoadHostPreset::Children& v)
+{
+  m_stream >> v.host >> v.removed >> v.added >> v.before >> v.after;
+}
+
 namespace Scenario::Command
 {
 namespace
@@ -135,15 +186,14 @@ void moveLastTo(Process::ProcessHost& host, int index)
 }
 
 //! In a preset of a host or in a saved host: its children, under "Children"
-//! or, for Nodal, "Nodes". None is as no list of children: such a preset is
-//! one of the host alone.
+//! or, for Nodal, "Nodes". Null for a preset that says nothing of children, one
+//! of the host alone; an empty list says that there are none.
 const rapidjson::Value* savedChildren(const rapidjson::Value& obj) noexcept
 {
   if(!obj.IsObject())
     return nullptr;
   for(const char* key : {"Children", "Nodes"})
-    if(auto it = obj.FindMember(key);
-       it != obj.MemberEnd() && it->value.IsArray() && !it->value.Empty())
+    if(auto it = obj.FindMember(key); it != obj.MemberEnd() && it->value.IsArray())
       return &it->value;
   return nullptr;
 }
@@ -436,26 +486,26 @@ void forgetCables(
     for(auto& [id, data] : cables)
       port->removeCable(Path<Scenario::ScenarioDocumentModel>{doc}.extend(id));
 }
-
-//! Those of @p cables that are in the document.
-Dataflow::SerializedCables
-existing(const Dataflow::SerializedCables& cables, const score::DocumentContext& ctx)
-{
-  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
-  Dataflow::SerializedCables ret;
-  for(auto& c : cables)
-    if(doc.cables.find(c.first) != doc.cables.end())
-      ret.push_back(c);
-  return ret;
 }
+
+//! Not after the ids of the children that the host makes itself: those are kept
+//! apart, and the id of a process is in its default name.
+static Id<Process::ProcessModel> newChildId(const Process::ProcessHost& host)
+{
+  std::vector<Id<Process::ProcessModel>> ids;
+  ids.reserve(host.childProcesses().size());
+  for(auto& child : host.childProcesses())
+    if(!host.ownsChild(child))
+      ids.push_back(child.id());
+  if(ids.empty())
+    return Id<Process::ProcessModel>{1};
+  return getStrongId(ids);
 }
 
 AddChildProcess::AddChildProcess(
     const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
     const QString& data, QPointF position)
-    : AddChildProcess{
-          host, key, data, position,
-          getStrongId(hostOf(host).childProcesses())}
+    : AddChildProcess{host, key, data, position, newChildId(hostOf(host))}
 {
 }
 
@@ -591,7 +641,7 @@ RemoveChildProcess::RemoveChildProcess(
     const Process::ProcessModel& host, const Process::ProcessModel& child)
     : m_path{host}
     , m_id{child.id()}
-    , m_index{indexOf(hostOf(host), child.id())}
+    , m_index{hostOf(host).childProcesses().map().position(child.id())}
 {
   DataStream::Serializer s{&m_block};
   s.readFrom(child);
@@ -609,7 +659,7 @@ void RemoveChildProcess::undo(const score::DocumentContext& ctx) const
   DataStream::Deserializer s{m_block};
   auto& pl = ctx.app.interfaces<Process::ProcessFactoryList>();
   addChild(host, deserialize_interface(pl, s, ctx, &host.hostProcess()));
-  moveLastTo(host, m_index);
+  host.childProcesses().setPosition(m_id, m_index);
 
   Dataflow::restoreCables(m_cables, ctx);
   restoreBuses(m_buses, ctx);
@@ -714,61 +764,419 @@ void ReplaceAllChildProcesses::redo(const score::DocumentContext& ctx) const
   Dataflow::restoreCables(m_newCables, ctx);
 }
 
+namespace
+{
+using PortState = LoadHostPreset::PortState;
+using ProcessState = LoadHostPreset::ProcessState;
+
+PortState stateOf(const Process::Port& port)
+{
+  PortState s;
+  s.id = port.id().val();
+  s.name = port.name();
+  s.address = port.address();
+  const auto audio = qobject_cast<const Process::AudioOutlet*>(&port);
+  const auto saved = audio ? audio->Process::Port::saveData() : port.saveData();
+  {
+    QDataStream p{saved};
+    DataStreamOutput op{p};
+    std::vector<Path<Process::Cable>> cables;
+    op >> cables;
+    s.data = saved.mid(p.device()->pos());
+  }
+  if(audio)
+  {
+    s.gain = audio->gain();
+    s.pan = audio->pan();
+    s.inner = {stateOf(*audio->gainInlet), stateOf(*audio->panInlet)};
+  }
+  return s;
+}
+
+template <typename Ports>
+std::vector<PortState> statesOf(const Ports& ports)
+{
+  std::vector<PortState> res;
+  res.reserve(ports.size());
+  for(const auto port : ports)
+    res.push_back(stateOf(*port));
+  return res;
+}
+
+void setState(Process::Port& port, const PortState& s)
+{
+  if(stateOf(port) == s)
+    return;
+  port.setName(s.name);
+  port.setAddress(s.address);
+
+  QByteArray data;
+  {
+    QDataStream p{&data, QIODevice::WriteOnly};
+    DataStreamInput ip{p};
+    ip << port.cables();
+  }
+  data += s.data;
+  if(auto audio = qobject_cast<Process::AudioOutlet*>(&port); audio && s.inner.size() == 2)
+  {
+    audio->Process::Port::loadData(data, Process::PortLoadDataFlags::ReloadValue);
+    audio->setGain(s.gain);
+    audio->setPan(s.pan);
+    setState(*audio->gainInlet, s.inner[0]);
+    setState(*audio->panInlet, s.inner[1]);
+  }
+  else
+  {
+    port.loadData(data, Process::PortLoadDataFlags::ReloadValue);
+  }
+}
+
+ProcessState stateOf(const Process::ProcessModel& proc)
+{
+  return {
+      .metadata = score::marshall<DataStream>(proc.metadata()),
+      .position = proc.position(),
+      .startOffset = proc.startOffset(),
+      .loopDuration = proc.loopDuration(),
+      .nodeState = int32_t(proc.nodeState()),
+      .loops = proc.loops(),
+      .scriptable = proc.scriptable(),
+      .inlets = statesOf(proc.inlets()),
+      .outlets = statesOf(proc.outlets()),
+      .preset = {}};
+}
+
+//! The preset last: its values are those of the ports too.
+void setState(Process::ProcessModel& proc, const ProcessState& s)
+{
+  {
+    score::ModelMetadata metadata;
+    DataStream::Deserializer des{s.metadata};
+    des.writeTo(metadata);
+    copyMetadata(proc.metadata(), metadata);
+  }
+  proc.setPosition(s.position);
+  proc.setLoops(s.loops);
+  proc.setStartOffset(s.startOffset);
+  proc.setLoopDuration(s.loopDuration);
+  proc.setScriptable(s.scriptable);
+  proc.setNodeState(Process::NodeState(s.nodeState));
+  if(s.preset)
+    proc.loadPreset(*s.preset);
+
+  const auto set = [](const auto& ports, const std::vector<PortState>& states) {
+    for(const auto port : ports)
+      if(const auto it = ossia::find_if(
+             states, [&](const PortState& p) { return p.id == port->id().val(); });
+         it != states.end())
+        setState(*port, *it);
+  };
+  set(proc.inlets(), s.inlets);
+  set(proc.outlets(), s.outlets);
+}
+
+bool isIn(const ObjectPath& path, const ObjectPath& parent) noexcept
+{
+  const auto& p = path.vec();
+  const auto& q = parent.vec();
+  return p.size() >= q.size() && std::equal(q.begin(), q.end(), p.begin());
+}
+
+void order(
+    Process::ProcessHost& host, const std::vector<Id<Process::ProcessModel>>& ids)
+{
+  auto& children = host.childProcesses();
+  for(std::size_t i = 0; i < ids.size(); i++)
+    if(children.find(ids[i]) != children.end())
+      children.setPosition(ids[i], int(i));
+}
+
+void removeChildren(
+    Process::ProcessHost& host, const LoadHostPreset::SavedProcesses& saved,
+    const score::DocumentContext& ctx)
+{
+  auto& children = host.childProcesses();
+  for(const auto& [id, data] : saved)
+  {
+    const auto it = children.find(id);
+    if(it == children.end())
+      continue;
+    ctx.selectionStack.pruneRecursively(&*it);
+    children.remove(id);
+  }
+}
+
+void addChildren(
+    Process::ProcessHost& host, const LoadHostPreset::SavedProcesses& saved,
+    const score::DocumentContext& ctx)
+{
+  auto& pl = ctx.app.interfaces<Process::ProcessFactoryList>();
+  for(const auto& [id, data] : saved)
+  {
+    DataStream::Deserializer des{data};
+    if(auto proc = deserialize_interface(pl, des, ctx, &host.hostProcess()))
+      addChild(host, proc);
+    else
+      SCORE_TODO;
+  }
+}
+
+std::vector<std::unique_ptr<Process::ProcessHost::HoldPorts>> holdPorts(
+    const std::vector<LoadHostPreset::Children>& hosts, const score::DocumentContext& ctx)
+{
+  std::vector<std::unique_ptr<Process::ProcessHost::HoldPorts>> res;
+  res.reserve(hosts.size());
+  for(const auto& h : hosts)
+    res.push_back(
+        std::make_unique<Process::ProcessHost::HoldPorts>(findHost(h.host, ctx)));
+  return res;
+}
+}
+
+struct LoadHostPreset::Plan
+{
+  LoadHostPreset& self;
+  const score::DocumentContext& ctx;
+  std::vector<ObjectPath> replaced{};
+
+  static QByteArray played(const Process::ProcessModel& p)
+  {
+    JSONReader r;
+    r.readFrom(p);
+    return playedContent(readJson(r.toByteArray()));
+  }
+
+  void children(
+      const Process::ProcessHost& host,
+      const std::vector<const Process::ProcessModel*>& preset)
+  {
+    const auto at = self.m_children.size();
+    self.m_children.push_back({.host = host.hostProcess()});
+    Children res{.host = host.hostProcess()};
+    const auto save = [](SavedProcesses& to, const Process::ProcessModel& p) {
+      to.emplace_back(p.id(), score::marshall<DataStream>(p));
+    };
+
+    for(const auto& child : host.childProcesses())
+    {
+      res.before.push_back(child.id());
+      const auto it = ossia::find_if(
+          preset, [&](const auto* p) { return p->id() == child.id(); });
+      if(it != preset.end() && edit(child, **it))
+        continue;
+      replaced.push_back(score::IDocument::unsafe_path(child));
+      save(res.removed, child);
+      if(it != preset.end())
+        save(res.added, **it);
+    }
+    for(const auto p : preset)
+    {
+      res.after.push_back(p->id());
+      if(host.childProcesses().find(p->id()) == host.childProcesses().end())
+        save(res.added, *p);
+    }
+    self.m_children[at] = std::move(res);
+  }
+
+  //! False if it has to be made again
+  bool edit(const Process::ProcessModel& child, const Process::ProcessModel& preset)
+  {
+    if(child.concreteKey() != preset.concreteKey() || portIds(child) != portIds(preset))
+      return false;
+    const auto wanted = played(preset);
+    if(played(child) == wanted)
+      return true;
+
+    EditedProcess e{.process = child, .before = stateOf(child), .after = stateOf(preset)};
+    const auto setPresets = [&](Process::Preset before, Process::Preset after) {
+      if(playedContent(readJson(before.data)) == playedContent(readJson(after.data)))
+        return;
+      e.before.preset = std::move(before);
+      e.after.preset = std::move(after);
+    };
+
+    if(const auto host = child.asHost())
+    {
+      const auto from = preset.asHost();
+      if(!from)
+        return false;
+      setPresets(
+          hostPresetOwnPart(child.savePreset()), hostPresetOwnPart(preset.savePreset()));
+      self.m_edited.push_back(std::move(e));
+      std::vector<const Process::ProcessModel*> all;
+      all.reserve(from->childProcesses().size());
+      for(const auto& p : from->childProcesses())
+        all.push_back(&p);
+      children(*host, all);
+      return true;
+    }
+
+    std::vector<std::string_view> content;
+    const Process::LoadPresetCommandFactory* factory{};
+    if(hasTimeline(child) || hasTimeline(preset))
+    {
+      for(const auto& f : ctx.app.interfaces<Process::LoadPresetCommandFactoryList>())
+        if(f.matches(child, unused_t{}, ctx))
+          if(content = f.contentKeys(); !content.empty())
+          {
+            factory = &f;
+            break;
+          }
+      if(!factory)
+        return false;
+    }
+    else
+    {
+      setPresets(child.savePreset(), preset.savePreset());
+    }
+
+    if(!gives(child, e.after, wanted, content))
+      return false;
+    if(factory)
+    {
+      auto made = factory->makeContent(child, preset.savePreset(), ctx);
+      if(!made.command)
+        return false;
+      self.m_content.addCommand(made.command.release());
+      replaced.insert(replaced.end(), made.replaced.begin(), made.replaced.end());
+    }
+    self.m_edited.push_back(std::move(e));
+    return true;
+  }
+
+  //! Whether a process with that state is the one of the preset, but for its
+  //! content: nothing else says what the preset of a process leaves out.
+  bool gives(
+      const Process::ProcessModel& child, const ProcessState& state,
+      const QByteArray& wanted, const std::vector<std::string_view>& content) const
+  {
+    PresetChildren::Holder holder{const_cast<Process::ProcessModel*>(&self.m_path.find(ctx))};
+    DataStream::Deserializer des{score::marshall<DataStream>(child)};
+    const auto copy = deserialize_interface(
+        ctx.app.interfaces<Process::ProcessFactoryList>(), des, ctx, &holder);
+    if(!copy)
+      return false;
+    // Its cables are those of the process it is a copy of
+    for(auto port : copy->findChildren<Process::Port*>())
+      while(!port->cables().empty())
+        port->removeCable(port->cables().back());
+    setState(*copy, state);
+    const auto without = [&](const QByteArray& saved) {
+      auto json = readJson(saved);
+      for(const auto key : content)
+        json.RemoveMember(std::string{key}.c_str());
+      return jsonToByteArray(json);
+    };
+    return without(played(*copy)) == without(wanted);
+  }
+};
+
 LoadHostPreset::LoadHostPreset(
     const Process::ProcessModel& proc, Process::Preset preset,
     const score::DocumentContext& ctx)
     : m_path{proc}
-    , m_old{proc.savePreset()}
+    , m_old{hostPresetOwnPart(proc.savePreset())}
     , m_new{std::move(preset)}
     , m_oldName{proc.metadata()}
     , m_buses{saveBuses({const_cast<Process::ProcessModel*>(&proc)}, ctx)}
 {
-  auto host = proc.asHost();
+  const auto host = proc.asHost();
   SCORE_ASSERT(host);
 
-  m_newChildren = m_new.data;
-  m_new.data = withoutChildren(m_new.data);
-  m_old.data = withoutChildren(m_old.data);
+  const auto json = readJson(m_new.data);
+  m_new = hostPresetOwnPart(std::move(m_new));
+  m_ownChanges = playedContent(readJson(m_old.data)) != playedContent(readJson(m_new.data));
+  if(m_ownChanges)
+  {
+    m_oldInlets = Dataflow::savePorts(proc.inlets());
+    m_oldOutlets = Dataflow::savePorts(proc.outlets());
+  }
 
-  DataStream::Serializer s{&m_oldChildren};
-  writeChildren(s, *host);
+  const auto saved = savedChildren(json);
+  if(!saved)
+    return;
+  Plan plan{*this, ctx};
+  {
+    const PresetChildren made{*saved, proc, ctx};
+    plan.children(*host, {made.processes.begin(), made.processes.end()});
+  }
 
   // Every cable of the host and of what it hosts, once.
-  auto inside = [&](const Path<Process::Port>& port) {
+  enum End
+  {
+    Outside,
+    Own,
+    Inside
+  };
+  const auto end = [&](const Path<Process::Port>& port) {
     const QObject* obj = port.try_find(ctx);
     while(obj && !qobject_cast<const Process::ProcessModel*>(obj))
       obj = obj->parent();
     if(obj == &proc)
-      return false;
+      return Own;
     for(; obj; obj = obj->parent())
       if(obj == &proc)
-        return true;
-    return false;
+        return Inside;
+    return Outside;
   };
-  for(auto& c : Dataflow::saveOwnCables(proc, ctx))
-  {
-    if(inside(c.second.source) || inside(c.second.sink))
-      m_oldInnerCables.push_back(std::move(c));
-    else
-      m_oldOwnCables.push_back(std::move(c));
-  }
+  const auto goes = [&](End e, const Path<Process::Port>& port) {
+    return (e == Own && m_ownChanges)
+           || (e == Inside && ossia::any_of(plan.replaced, [&](const ObjectPath& p) {
+                 return isIn(port.unsafePath(), p);
+               }));
+  };
+
+  auto wanted = presetCables(json, m_path, ctx);
+  std::vector<bool> there(wanted.size());
+  const bool same = sameChildren(*host, saved);
+
+  auto old = Dataflow::saveOwnCables(proc, ctx);
   for(auto& c : cablesOfChildren(*host, ctx))
-    if(!ossia::any_of(m_oldInnerCables, [&](auto& o) { return o.first == c.first; }))
-      m_oldChildCables.push_back(std::move(c));
-
-  for(auto& port : proc.inlets())
-    m_oldInlets.emplace_back(
-        Dataflow::SavedPort{port->name(), port->type(), port->saveData()});
-  for(auto& port : proc.outlets())
-    m_oldOutlets.emplace_back(
-        Dataflow::SavedPort{port->name(), port->type(), port->saveData()});
-
-  const auto json = readJson(m_newChildren);
-  m_newCables = presetCables(json, m_path, ctx);
-  if(sameChildren(*host, savedChildren(json)))
-    for(auto& c : m_oldChildCables)
-      if(!inside(c.second.source) || !inside(c.second.sink))
+    if(!ossia::any_of(old, [&](auto& o) { return o.first == c.first; }))
+      old.push_back(std::move(c));
+  for(auto& c : old)
+  {
+    const auto& cable = c.second;
+    const End from = end(cable.source), to = end(cable.sink);
+    const bool away = goes(from, cable.source) || goes(to, cable.sink);
+    if(from == Outside || to == Outside)
+    {
+      if(!away)
+        continue;
+      if(from == Own || to == Own)
+      {
+        m_oldOwnCables.push_back(std::move(c));
+        continue;
+      }
+      if(same)
         m_keptCables.push_back(c);
+      m_oldChildCables.push_back(std::move(c));
+      continue;
+    }
+    if(!away)
+    {
+      std::size_t i = 0;
+      while(i < wanted.size()
+            && (there[i] || wanted[i].second.source != cable.source
+                || wanted[i].second.sink != cable.sink
+                || wanted[i].second.type != cable.type))
+        i++;
+      if(i < wanted.size())
+      {
+        there[i] = true;
+        const auto& now = wanted[i].second;
+        if(now.order != cable.order || now.enabled != cable.enabled)
+          m_editedCables.push_back(
+              {c.first, cable.order, now.order, cable.enabled, now.enabled});
+        continue;
+      }
+    }
+    auto& cables = from == Own || to == Own ? m_oldInnerCables : m_oldChildCables;
+    cables.push_back(std::move(c));
+  }
+  for(std::size_t i = 0; i < wanted.size(); i++)
+    if(!there[i])
+      m_newCables.push_back(std::move(wanted[i]));
 }
 
 void LoadHostPreset::redo(const score::DocumentContext& ctx) const
@@ -776,35 +1184,53 @@ void LoadHostPreset::redo(const score::DocumentContext& ctx) const
   auto& proc = m_path.find(ctx);
   auto& host = *proc.asHost();
 
-  Dataflow::removeCables(m_oldChildCables, ctx);
-  Dataflow::removeCables(m_oldInnerCables, ctx);
-  Dataflow::removeCables(m_oldOwnCables, ctx);
-  pruneChildren(host, ctx);
-  host.childProcesses().clear();
+  ossia::small_vector<Process::Cable*, 4> cables;
+  {
+    // A port may only be there for its cable.
+    const Process::ProcessHost::HoldPorts hold{host};
+    const auto holdInside = holdPorts(m_children, ctx);
+    Dataflow::removeCables(m_oldChildCables, ctx);
+    Dataflow::removeCables(m_oldInnerCables, ctx);
+    Dataflow::removeCables(m_oldOwnCables, ctx);
+    for(const auto& c : m_children)
+      removeChildren(findHost(c.host, ctx), c.removed, ctx);
 
-  std::vector<int> inletIds, outletIds;
-  for(auto* port : proc.inlets())
-    inletIds.push_back(port->id().val());
-  for(auto* port : proc.outlets())
-    outletIds.push_back(port->id().val());
-  proc.loadPreset(m_new);
+    if(m_ownChanges)
+    {
+      std::vector<int> inletIds, outletIds;
+      for(auto* port : proc.inlets())
+        inletIds.push_back(port->id().val());
+      for(auto* port : proc.outlets())
+        outletIds.push_back(port->id().val());
+      proc.loadPreset(m_new);
 
-  // Cables and addresses only: the values are the preset's.
-  auto cables = Dataflow::reloadPortsInNewProcess(
-      m_oldInlets, m_oldOutlets, m_oldOwnCables, proc, Process::PortLoadDataFlags{}, ctx,
-      inletIds, outletIds);
-  // The ports got back the list of their cables: those to the children that
-  // went away are not there any more.
-  forgetCables(proc, m_oldInnerCables, ctx);
+      // Cables and addresses only: the values are the preset's.
+      cables = Dataflow::reloadPortsInNewProcess(
+          m_oldInlets, m_oldOutlets, m_oldOwnCables, proc, Process::PortLoadDataFlags{},
+          ctx, inletIds, outletIds);
+      // The ports got back the list of their cables: those to the children that
+      // went away are not there any more.
+      forgetCables(proc, m_oldInnerCables, ctx);
+    }
 
-  loadHostChildren(readJson(m_newChildren), proc, ctx);
-  auto added = m_newCables;
-  for(auto& c : m_keptCables)
-    if(Dataflow::isValidCable(c.second, ctx))
-      added.push_back(c);
-  for(auto cable : Dataflow::restoreCablesWithoutTouchingPorts(added, ctx))
-    cables.push_back(cable);
-  Dataflow::reattachCablesToPorts(cables, ctx);
+    for(const auto& e : m_edited)
+      setState(e.process.find(ctx), e.after);
+    for(const auto& c : m_children)
+    {
+      auto& h = findHost(c.host, ctx);
+      addChildren(h, c.added, ctx);
+      order(h, c.after);
+    }
+    m_content.redo(ctx);
+
+    setCables(ctx, true);
+    auto added = m_newCables;
+    for(auto& c : m_keptCables)
+      if(Dataflow::isValidCable(c.second, ctx))
+        added.push_back(c);
+    for(auto cable : Dataflow::restoreCablesQuietly(added, ctx))
+      cables.push_back(cable);
+  }
 
   proc.inletsChanged();
   proc.outletsChanged();
@@ -817,35 +1243,44 @@ void LoadHostPreset::undo(const score::DocumentContext& ctx) const
   auto& proc = m_path.find(ctx);
   auto& host = *proc.asHost();
 
-  // What the redo made, and what it matched again on the host's ports.
-  Dataflow::removeCables(existing(m_newCables, ctx), ctx);
-  Dataflow::removeCables(existing(m_keptCables, ctx), ctx);
-  Dataflow::removeCables(Dataflow::saveOwnCables(proc, ctx), ctx);
-  pruneChildren(host, ctx);
-  host.childProcesses().clear();
+  ossia::small_vector<Process::Cable*, 4> cables;
+  {
+    const Process::ProcessHost::HoldPorts hold{host};
+    const auto holdInside = holdPorts(m_children, ctx);
+    // What the redo made, and what it matched again on the host's ports.
+    Dataflow::removeCables(Dataflow::existingCables(m_newCables, ctx), ctx);
+    Dataflow::removeCables(Dataflow::existingCables(m_keptCables, ctx), ctx);
+    if(m_ownChanges)
+      Dataflow::removeCables(Dataflow::saveOwnCables(proc, ctx), ctx);
+    setCables(ctx, false);
 
-  proc.loadPreset(m_old);
-  m_oldName.restore(proc.metadata());
+    m_content.undo(ctx);
+    for(const auto& c : m_children)
+      removeChildren(findHost(c.host, ctx), c.added, ctx);
+    if(m_ownChanges)
+    {
+      proc.loadPreset(m_old);
+      m_oldName.restore(proc.metadata());
+    }
+    for(const auto& e : m_edited)
+      setState(e.process.find(ctx), e.before);
+    for(const auto& c : m_children)
+    {
+      auto& h = findHost(c.host, ctx);
+      addChildren(h, c.removed, ctx);
+      order(h, c.before);
+    }
+    if(m_ownChanges)
+      Dataflow::restorePorts(m_oldInlets, m_oldOutlets, proc);
 
-  // The ports are expected back as they were, and get their data back.
-  SCORE_ASSERT(m_oldInlets.size() == proc.inlets().size());
-  SCORE_ASSERT(m_oldOutlets.size() == proc.outlets().size());
-  for(std::size_t i = 0; i < m_oldInlets.size(); i++)
-    proc.inlets()[i]->loadData(m_oldInlets[i].data);
-  for(std::size_t i = 0; i < m_oldOutlets.size(); i++)
-    proc.outlets()[i]->loadData(m_oldOutlets[i].data);
-
-  DataStream::Deserializer s{m_oldChildren};
-  readChildren(s, host, ctx);
-
-  // The host's ports list their cables again; the other ends do not.
-  auto own = m_oldOwnCables;
-  own.insert(own.end(), m_oldInnerCables.begin(), m_oldInnerCables.end());
-  auto cables = Dataflow::restoreCablesWithoutTouchingPorts(
-      Dataflow::retargetCablesToPorts(own, proc, ctx), ctx);
-  for(auto cable : Dataflow::restoreCablesWithoutTouchingPorts(m_oldChildCables, ctx))
-    cables.push_back(cable);
-  Dataflow::reattachCablesToPorts(cables, ctx);
+    auto all = m_oldOwnCables;
+    all.insert(all.end(), m_oldInnerCables.begin(), m_oldInnerCables.end());
+    // The host's new ports list their cables again; the other ends do not.
+    if(m_ownChanges)
+      all = Dataflow::retargetCablesToPorts(all, proc, ctx);
+    all.insert(all.end(), m_oldChildCables.begin(), m_oldChildCables.end());
+    cables = Dataflow::restoreCablesQuietly(all, ctx);
+  }
 
   proc.inletsChanged();
   proc.outletsChanged();
@@ -853,20 +1288,34 @@ void LoadHostPreset::undo(const score::DocumentContext& ctx) const
   restoreBuses(m_buses, ctx);
 }
 
+void LoadHostPreset::setCables(const score::DocumentContext& ctx, bool after) const
+{
+  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+  for(const auto& c : m_editedCables)
+  {
+    auto& cable = doc.cables.at(c.id);
+    cable.setOrder(after ? c.orderAfter : c.orderBefore);
+    cable.setEnabled(after ? c.enabledAfter : c.enabledBefore);
+  }
+}
+
 void LoadHostPreset::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_old << m_new << m_oldChildren << m_newChildren << m_oldInlets
-    << m_oldOutlets << m_oldOwnCables << m_oldInnerCables << m_oldChildCables
-    << m_newCables << m_keptCables << m_oldName.name << m_oldName.label
-    << m_oldName.touched << m_buses;
+  s << m_path << m_old << m_new << m_ownChanges << m_children << m_edited
+    << m_editedCables << m_content.serialize() << m_oldInlets << m_oldOutlets
+    << m_oldOwnCables << m_oldInnerCables << m_oldChildCables << m_newCables
+    << m_keptCables << m_oldName.name << m_oldName.label << m_oldName.touched
+    << m_buses;
 }
 
 void LoadHostPreset::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_old >> m_new >> m_oldChildren >> m_newChildren >> m_oldInlets
-      >> m_oldOutlets >> m_oldOwnCables >> m_oldInnerCables >> m_oldChildCables
-      >> m_newCables >> m_keptCables >> m_oldName.name >> m_oldName.label
-      >> m_oldName.touched >> m_buses;
+  QByteArray content;
+  s >> m_path >> m_old >> m_new >> m_ownChanges >> m_children >> m_edited
+      >> m_editedCables >> content >> m_oldInlets >> m_oldOutlets >> m_oldOwnCables
+      >> m_oldInnerCables >> m_oldChildCables >> m_newCables >> m_keptCables
+      >> m_oldName.name >> m_oldName.label >> m_oldName.touched >> m_buses;
+  m_content.deserialize(content);
 }
 
 Process::Preset hostPresetOwnPart(Process::Preset preset)
@@ -951,15 +1400,13 @@ QList<Process::ProcessModel*> descendants(Process::ProcessModel& proc)
   return proc.findChildren<Process::ProcessModel*>();
 }
 
-//! Where a moved process goes in its new parent, and how big.
-struct Placement
+int indexAmongSiblings(const Process::ProcessModel& proc)
 {
-  //! In a host, or in an interval's node view; kept if empty.
-  std::optional<QPointF> position;
-  QSizeF size;
-  //! Kept if empty.
-  std::optional<TimeVal> duration;
-};
+  if(auto itv = qobject_cast<const IntervalModel*>(proc.parent()))
+    return itv->processes.map().position(proc.id());
+  return Process::asHost(proc.parent())->childProcesses().map().position(proc.id());
+}
+}
 
 void moveTo(
     QObject& src, QObject& tgt, Process::ProcessModel& proc,
@@ -1069,6 +1516,8 @@ bool ReparentProcess::canMove(
     return o && (qobject_cast<const IntervalModel*>(o) || Process::asHost(o));
   };
   if(!movable(proc.parent()) || !movable(&target))
+    return false;
+  if(Process::ownedByHost(proc))
     return false;
   return !isInside(target, proc);
 }

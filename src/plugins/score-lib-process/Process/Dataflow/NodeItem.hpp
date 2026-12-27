@@ -43,6 +43,7 @@ struct Context;
 
 namespace Process
 {
+class PassThroughItem;
 class TitleItem;
 class SCORE_LIB_PROCESS_EXPORT NodeItem
     : public QObject
@@ -58,6 +59,9 @@ public:
       QGraphicsItem* parent);
   const Id<Process::ProcessModel>& id() const noexcept;
   ~NodeItem();
+
+  //! contentRect() of the node of a process, which may not be shown.
+  static QRectF measure(const Process::ProcessModel& model, const Process::Context& ctx);
 
   void setParentDuration(TimeVal r);
   void setPlayPercentage(float f, TimeVal parent_dur);
@@ -191,7 +195,8 @@ private:
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};
-  QGraphicsItem* m_fullViewButton{};
+  std::unique_ptr<FullViewIcon> m_open;
+  TitleZone* m_title{};
   score::SimpleTextItem* m_label{};
 
   QSizeF m_contentSize{};
@@ -204,6 +209,7 @@ private:
   score::QGraphicsPixmapToggle* m_fold{};
   Process::LayerPresenter* m_presenter{};
   QGraphicsItem* m_resizeCorner{};
+  Process::PassThroughItem* m_passThrough{};
   bool m_resizeFromCorner{};
 
   std::vector<Dataflow::PortItem*> m_inlets, m_outlets;

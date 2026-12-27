@@ -4,9 +4,15 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
+
 class QMenu;
 class QObject;
 class QPointF;
+namespace score
+{
+struct DocumentContext;
+}
 namespace Process
 {
 class Port;

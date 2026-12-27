@@ -193,6 +193,13 @@ void copyWholeScenario(JSONReader& r, const Scenario::ProcessModel& sm)
   r.obj["Comments"] = sm.comments;
   r.obj["Origin"] = score::IDocument::unsafe_path(sm);
   r.obj["OriginDocument"] = score::IDocument::copyOrigin(ctx.document);
+  if(!sm.forwardedPorts().empty())
+  {
+    r.stream.Key("Ports");
+    r.stream.StartObject();
+    sm.forwardedPorts().write(r);
+    r.stream.EndObject();
+  }
   r.stream.EndObject();
 }
 

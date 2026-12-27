@@ -5,8 +5,13 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessHost.hpp>
 
-#include <Nodal/Metadata.hpp>
+#include <Dataflow/UserPorts.hpp>
 
+#include <Nodal/Metadata.hpp>
+#include <Nodal/Ports.hpp>
+
+#include <span>
+#include <verdigris>
 
 namespace Nodal
 {
@@ -56,6 +61,21 @@ public:
     return nodes;
   }
   Process::ProcessModel& hostProcess() noexcept override { return *this; }
+  bool ownsChild(const Process::ProcessModel& p) const noexcept override
+  {
+    return qobject_cast<const PortsModel*>(&p);
+  }
+
+  //! Those of a lane of an effect sequencer, none elsewhere.
+  std::span<const Process::PortType> chainedSignals() const noexcept override;
+  const Process::Port* chainEnd(Process::PortType, bool input) const noexcept override;
+  score::Command* makeChainPort(Process::PortType) const override;
+  score::Command* chainStarted() const override;
+  const Process::Port* innerPort(const Process::Port& port) const noexcept override;
+  bool usesOwnPorts() const noexcept override;
+
+  //! Of the ports of the nodes of the ports.
+  void innerCablesChanged() E_SIGNAL(SCORE_PLUGIN_NODAL_EXPORT, innerCablesChanged)
 
 private:
   void loadPreset(const Process::Preset& preset) override;

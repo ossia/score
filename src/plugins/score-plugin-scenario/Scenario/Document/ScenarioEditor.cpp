@@ -8,6 +8,7 @@
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/ProcessHost.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
@@ -658,6 +659,38 @@ bool ScenarioEditor::paste(
   return false;
 }
 
+static std::span<const Process::PortType>
+chainedSignals(const Process::ProcessModel& p) noexcept
+{
+  const auto host = Process::asHost(static_cast<const QObject*>(p.parent()));
+  return host ? host->chainedSignals() : std::span<const Process::PortType>{};
+}
+
+//! The cabled one, else the first. A process that can be given inlets hears
+//! nothing by those it has by itself: the given ones come first.
+template <typename Control, typename Ports>
+static auto chainPort(
+    const Process::ProcessModel& p, const Ports& ports, Process::PortType type) noexcept
+    -> typename Ports::value_type
+{
+  constexpr bool input = std::is_same_v<Control, Process::ControlInlet>;
+  const auto user = p.userPorts();
+  const auto given = user && user->canAdd(true, type) ? user : nullptr;
+  typename Ports::value_type first{}, first_given{};
+  for(auto* port : ports)
+  {
+    if(port->type() != type || qobject_cast<const Control*>(port))
+      continue;
+    if(!port->cables().empty())
+      return port;
+    if(given && given->contains(*port))
+      first_given = first_given ? first_given : port;
+    else if(!first && !(input && given))
+      first = port;
+  }
+  return first_given ? first_given : first;
+}
+
 static bool hasFirstPorts(const Process::ProcessModel& p, Process::PortType type) noexcept
 {
   const auto& is = p.inlets();
@@ -665,26 +698,35 @@ static bool hasFirstPorts(const Process::ProcessModel& p, Process::PortType type
   return !is.empty() && !os.empty() && is[0]->type() == type && os[0]->type() == type;
 }
 
-namespace
+const Process::Inlet*
+chainInlet(const Process::ProcessModel& p, Process::PortType type) noexcept
 {
-//! The ports through which a process sits in a chain: its first inlet and
-//! first outlet, when they carry the same kind of data.
-const Process::Inlet* chainInlet(const Process::ProcessModel& p) noexcept
-{
-  auto& is = p.inlets();
-  auto& os = p.outlets();
-  if(is.empty() || os.empty() || is[0]->type() != os[0]->type())
-    return nullptr;
-  return is[0];
+  if(!chainedSignals(p).empty())
+    return chainPort<Process::ControlInlet>(p, p.inlets(), type);
+  return hasFirstPorts(p, type) ? p.inlets()[0] : nullptr;
 }
 
-const Process::Outlet* chainOutlet(const Process::ProcessModel& p) noexcept
+const Process::Outlet*
+chainOutlet(const Process::ProcessModel& p, Process::PortType type) noexcept
 {
-  auto& is = p.inlets();
-  auto& os = p.outlets();
-  if(is.empty() || os.empty() || is[0]->type() != os[0]->type())
-    return nullptr;
-  return os[0];
+  if(!chainedSignals(p).empty())
+    return chainPort<Process::ControlOutlet>(p, p.outlets(), type);
+  return hasFirstPorts(p, type) ? p.outlets()[0] : nullptr;
+}
+
+namespace
+{
+//! The types of ports through which a process is in a chain, whether it is in
+//! the one of its host or cabled by its first ports.
+ossia::small_vector<Process::PortType, 5>
+chainTypes(const Process::ProcessModel& p) noexcept
+{
+  const auto signals = chainedSignals(p);
+  if(!signals.empty())
+    return {signals.begin(), signals.end()};
+  if(!p.inlets().empty() && hasFirstPorts(p, p.inlets()[0]->type()))
+    return {p.inlets()[0]->type()};
+  return {};
 }
 
 struct RemovalGraph
@@ -839,17 +881,16 @@ void removeIntervalProcesses(
 
   if(reconnect)
   {
-    for(auto* p : procs)
-    {
-      auto* in = chainInlet(*p);
+    const auto reconnectType = [&](const Process::ProcessModel* p, Process::PortType type) {
+      auto* in = chainInlet(*p, type);
       if(!in)
-        continue;
+        return;
 
       std::vector<const Process::ProcessModel*> visited{p};
       std::vector<RemovalGraph::Sink> sinks;
-      g.sinksAfter(*p, visited, sinks);
+      g.sinksAfter(*p, type, visited, sinks);
       if(sinks.empty())
-        continue;
+        return;
 
       if(in->cables().empty())
       {
@@ -858,7 +899,7 @@ void removeIntervalProcesses(
           for(auto& s : sinks)
             if(!ossia::any_of(addresses, [&](auto& a) { return a.first == s.inlet; }))
               addresses.emplace_back(s.inlet, in->address());
-        continue;
+        return;
       }
 
       // What fed the removed sub-chain now feeds what it fed
@@ -879,25 +920,27 @@ void removeIntervalProcesses(
           cables.push_back({src, s.inlet, s.type});
         }
       }
-    }
+    };
+    for(auto* p : procs)
+      for(const auto type : chainTypes(*p))
+        reconnectType(p, type);
   }
 
   // The tail of a chain going away hands its routing back to what fed it.
-  for(auto* p : procs)
-  {
-    auto* out = chainOutlet(*p);
+  const auto handRouting = [&](const Process::ProcessModel* p, Process::PortType type) {
+    auto* out = chainOutlet(*p, type);
     if(!out || !out->cables().empty())
-      continue;
+      return;
 
     auto routing = outletRouting(*out);
     if(!reconnect)
       routing.address = State::AddressAccessor{};
     if(routing.address == State::AddressAccessor{} && !routing.propagate)
-      continue;
+      return;
 
     std::vector<const Process::ProcessModel*> visited{p};
     std::vector<const Process::Outlet*> sources;
-    g.sourcesBefore(*p, visited, sources);
+    g.sourcesBefore(*p, type, visited, sources);
     for(auto* src : sources)
     {
       if(g.keepsACable(*src))
@@ -908,7 +951,10 @@ void removeIntervalProcesses(
         continue;
       routings.emplace_back(src, routing);
     }
-  }
+  };
+  for(auto* p : procs)
+    for(const auto type : chainTypes(*p))
+      handRouting(p, type);
 
   // From its interval, or from the process that hosts it.
   auto removal = [](const Process::ProcessModel& p) -> score::Command* {

@@ -46,7 +46,13 @@ public:
   }
 
 private:
-  void silence() noexcept { static_cast<metronome_node*>(node.get())->reset(); }
+  // What was requested before the change is yet to play: the next run then
+  // starts by a token that says so, and the node is silenced there.
+  void silence() noexcept
+  {
+    if(node->requested_tokens.empty())
+      static_cast<metronome_node*>(node.get())->reset();
+  }
 };
 
 constexpr Media::Metro::sound_kind file_kinds[]

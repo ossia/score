@@ -79,6 +79,7 @@ class ProcessModelFactory;
 class LayerFactory;
 class ProcessModel;
 class ProcessHost;
+class UserPorts;
 class LayerFactory;
 class ExternalFileMap;
 struct Inlets;

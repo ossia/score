@@ -2,12 +2,18 @@
 #include <Gfx/GfxExecNode.hpp>
 
 #include <Gfx/GfxParameter.hpp>
+#include <Gfx/Nodal/Opacity.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/ssize.hpp>
 #include <ossia/network/value/format_value.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <utility>
 namespace Gfx
 {
 gfx_exec_node::~gfx_exec_node()

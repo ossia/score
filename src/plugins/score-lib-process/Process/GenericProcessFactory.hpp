@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/ProcessFactory.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <score/serialization/VisitorCommon.hpp>
 #include <score/tools/SafeCast.hpp>
@@ -35,6 +36,10 @@ public:
   ProcessFlags flags() const noexcept override
   {
     return Metadata<ProcessFlags_k, Model_T>::get();
+  }
+  bool makesHosts() const noexcept override
+  {
+    return std::is_base_of_v<Process::ProcessHost, Model_T>;
   }
 
   Model_T* make(

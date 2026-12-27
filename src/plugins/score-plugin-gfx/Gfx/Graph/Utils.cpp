@@ -1343,23 +1343,40 @@ void warnOrphanVertexBindings(
                  << ") has no attribute reading it; Metal rejects such a layout";
 }
 
-Edge::Edge(Port* source, Port* sink, Process::CableType t)
+Edge::Edge(Port* source, Port* sink, Process::CableType t, int32_t order)
     : source{source}
     , sink{sink}
     , type{t}
+    , order{order}
 {
   generation.fetch_add(1, std::memory_order_relaxed);
   source->edges.push_back(this);
+  insertInSink();
+}
 
+void Edge::setOrder(int32_t o)
+{
+  if(order == o)
+    return;
+  generation.fetch_add(1, std::memory_order_relaxed);
+  order = o;
+  if(auto it = std::find(sink->edges.begin(), sink->edges.end(), this);
+     it != sink->edges.end())
+    sink->edges.erase(it);
+  insertInSink();
+}
+
+void Edge::insertInSink()
+{
   const auto order = [](const Edge* e) {
     const Node* node = e->source->node;
     if(!node)
-      return std::tuple<bool, int32_t, int>{false, invalid_node_index, 0};
+      return std::tuple<int32_t, bool, int32_t, int>{e->order, false, invalid_node_index, 0};
     const auto* isf = dynamic_cast<const ISFNode*>(node);
     const bool transparent = isf && isf::draws_transparent(isf->descriptor());
     const auto it = std::find(node->output.begin(), node->output.end(), e->source);
-    return std::tuple<bool, int32_t, int>{
-        transparent, node->nodeId, int(std::distance(node->output.begin(), it))};
+    return std::tuple<int32_t, bool, int32_t, int>{
+        e->order, transparent, node->nodeId, int(std::distance(node->output.begin(), it))};
   };
   auto pos = std::upper_bound(
       sink->edges.begin(), sink->edges.end(), this,

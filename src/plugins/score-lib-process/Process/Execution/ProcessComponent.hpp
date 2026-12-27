@@ -74,6 +74,10 @@ public:
   //! their audio there as well.
   virtual void setPropagationTarget(const std::shared_ptr<ossia::graph_node>&) { }
 
+  //! What holds the process can cut a tick in that many parts, each one a
+  //! request for its nodes: room for them is made here. UI thread.
+  virtual void reserveRequests(std::size_t count);
+
   const std::shared_ptr<ossia::time_process>& OSSIAProcessPtr()
   {
     return m_ossia_process;
