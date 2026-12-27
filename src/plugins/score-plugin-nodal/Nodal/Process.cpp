@@ -8,6 +8,8 @@
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 
 #include <Process/Dataflow/UserPorts.hpp>
+
+#include <EffectSequencer/Model.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
@@ -43,6 +45,42 @@ const Process::Port* Model::innerPort(const Process::Port& port) const noexcept
     return nullptr;
   const auto block = portsNode(qobject_cast<const Process::Inlet*>(&port));
   return block ? block->find(port.id()) : nullptr;
+}
+
+std::span<const Process::PortType> Model::chainedSignals() const noexcept
+{
+  if(EffectSequencer::sequencerOf(*this))
+    return NoteRack::outputTypes;
+  return {};
+}
+
+bool Model::usesOwnPorts() const noexcept
+{
+  return !EffectSequencer::sequencerOf(*this);
+}
+
+const Process::Port* Model::chainEnd(Process::PortType type, bool input) const noexcept
+{
+  const auto k = NoteRack::outputIndex(type);
+  const auto ports = EffectSequencer::lanePorts(*this);
+  const Process::Port* port{};
+  if(input)
+    port = ports.in[k];
+  else
+    port = ports.out[k];
+  return port ? innerPort(*port) : nullptr;
+}
+
+score::Command* Model::makeChainPort(Process::PortType type) const
+{
+  const auto sequencer = EffectSequencer::sequencerOf(*this);
+  return sequencer ? EffectSequencer::nextLanePort(*sequencer, type) : nullptr;
+}
+
+score::Command* Model::chainStarted() const
+{
+  const auto sequencer = EffectSequencer::sequencerOf(*this);
+  return sequencer ? EffectSequencer::laneStarted(*sequencer, *this) : nullptr;
 }
 
 QString Model::prettyName() const noexcept
@@ -144,6 +182,8 @@ void Model::Ports::inserted(Process::Port& port)
     if(auto inner = counterpart(port))
       inner->setName(n);
   });
+  if(qobject_cast<Process::Inlet*>(&port))
+    EffectSequencer::renameFormerStepPort(port);
   if(self.m_loadingPreset || counterpart(port))
     return;
 
@@ -178,6 +218,12 @@ void Model::loadPreset(const Process::Preset& preset)
   m_userPorts.replaceFromPreset(json);
   m_loadingPreset = false;
   Scenario::Command::loadHostPresetChildren(*this, preset.data);
+  for(const auto port : m_userPorts.inlets())
+  {
+    EffectSequencer::renameFormerStepPort(*port);
+    if(const auto inner = m_userPorts.counterpart(*port))
+      EffectSequencer::renameFormerStepPort(*inner);
+  }
 }
 
 bool Model::presetChangesPorts(const Process::Preset& preset) const noexcept

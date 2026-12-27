@@ -18,12 +18,14 @@
 #include <QLineEdit>
 #include <QPainter>
 
+#include <EffectSequencer/View.hpp>
 #include <Patternist/PatternView.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/EffectSequencer.hpp>
 #include <score_test/Events.hpp>
 
 #include <cmath>
@@ -202,6 +204,29 @@ TEST_CASE("Steps drawn: a shorter gate leaves the hits of a ratchet where they a
           CHECK((0.3 * found[k] / n - 0.02) * 4. == Catch::Approx(start(k)).margin(0.04));
       }
     }
+    SECTION("effect sequencer")
+    {
+      using namespace score::test::effects;
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& m = make(*doc);
+      addLane(m, -1, laneGraphKey(), {}, doc->context());
+      auto p = pattern(m, {"-12-"});
+      p.lanes[0].trigs[1].gate = 0.5f;
+      p.lanes[0].trigs[2] = trig;
+      setPattern(m, doc->context(), p);
+      EffectSequencer::View v{m, nullptr};
+      v.setWidth(size.width());
+      v.setHeight(size.height());
+      const auto img = paint(v);
+      const auto r = v.rect({EffectSequencer::View::Part::Step, 0, 2});
+      const auto found = starts([&](int x) {
+        return img.pixelColor(int(r.x()) - 4 + x, int(r.bottom()) - 3);
+      }, int(r.width()));
+      REQUIRE(found.size() == hits);
+      for(int k = 0; k < hits; k++)
+        CHECK(std::abs(found[k] - 4 - start(k) * r.width()) <= 3.);
+    }
   });
 }
 
@@ -237,7 +262,102 @@ TEST_CASE("Steps drawn: the value of a bar is read whatever it is", "[step][ui]"
             .toRect();
       });
     }
+    SECTION("effect sequencer")
+    {
+      using namespace score::test::effects;
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& m = make(*doc);
+      addLane(m, -1, laneGraphKey(), {}, doc->context());
+      auto p = pattern(m, {"-111"});
+      for(int k = 0; k < 4; k++)
+        p.lanes[0].trigs[k].velocity = levels[k];
+      setPattern(m, doc->context(), p);
+      EffectSequencer::View v{m, nullptr};
+      v.setWidth(size.width());
+      v.setHeight(size.height());
+      v.showValues(true);
+      check(paint(v), [&](int k) {
+        const auto r = v.rect({EffectSequencer::View::Part::Bar, -1, k});
+        return QRectF{r.x() + 1., v.valuesTop() + 2., r.width() - 3., 12.}.toRect();
+      });
+    }
     load_skin("Default");
+  });
+}
+
+TEST_CASE("Steps drawn: lanes of several rates line up in time", "[step][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using namespace score::test::effects;
+    using View = EffectSequencer::View;
+    using Part = View::Part;
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& m = make(*doc);
+    for(int i = 0; i < 4; i++)
+      addLane(m, -1, laneGraphKey(), {}, doc->context());
+    // One bar each, but for the last one: a quarter of it
+    auto p = pattern(m, {"1---1---1---1---", "1222----", "1--", "1-"}, 16);
+    p.division = 16;
+    p.lanes[1].length = 8;
+    p.lanes[1].division = 8;
+    p.lanes[2].length = 3;
+    p.lanes[2].division = 3;
+    p.lanes[3].length = 2;
+    p.lanes[3].division = 8;
+    setPattern(m, doc->context(), p);
+    m.inputLevel->setValue(0.f);
+    View v{m, nullptr};
+    v.setHeight(size.height());
+    v.setWidth(size.width());
+    const auto cell = [&](int lane, int step) { return v.rect({Part::Step, lane, step}); };
+
+    CHECK(cell(1, 0).x() == cell(0, 0).x());
+    CHECK(cell(1, 1).x() == Catch::Approx(cell(0, 2).x()));
+    CHECK(cell(1, 7).right() == Catch::Approx(cell(0, 15).right()));
+    CHECK(cell(2, 2).right() == Catch::Approx(cell(0, 15).right()));
+    CHECK(v.hit(cell(1, 7).center()) == View::Hit{Part::Step, 1, 7});
+    CHECK(v.hit(cell(2, 2).center()) == View::Hit{Part::Step, 2, 2});
+
+    // A block of half a bar is there once, the short loop four times
+    const auto img = paint(v);
+    const auto drawn = [&](int lane, double from, double to) {
+      const auto background = score::Skin::instance().Background1.main.brush.color();
+      int n = 0;
+      bool before = false;
+      const double y = cell(lane, 0).bottom() - 3.;
+      for(double x = from; x < to; x += 1.)
+      {
+        const auto c = img.pixelColor(int(x), int(y));
+        const auto a = accent();
+        // Those that repeat are half as bright
+        const bool on = std::abs(c.redF() - background.redF())
+                        > 0.3 * std::abs(a.redF() - background.redF());
+        n += on && !before;
+        before = on;
+      }
+      return n;
+    };
+    const double x0 = cell(0, 0).x() - 1., half = cell(0, 8).x(), end = cell(0, 15).right();
+    CHECK(drawn(0, x0, end) == 4);
+    CHECK(drawn(1, x0, half) == 1);
+    CHECK(drawn(1, half + 1., end) == 0);
+    CHECK(drawn(2, x0, end) == 1);
+    CHECK(drawn(3, x0, end) == 4);
+
+    // Too narrow for that: each lane has all of the width
+    v.setWidth(200.);
+    v.setWidth(cell(0, 0).x() + 60.);
+    CHECK(cell(0, 15).right() == Catch::Approx(v.width()));
+    CHECK(cell(1, 7).right() == Catch::Approx(cell(0, 15).right()));
+    CHECK(cell(3, 1).right() == Catch::Approx(cell(0, 15).right()));
+
+    // No step wider than what is useful
+    p = pattern(m, {"1-", "1-", "1-", "1-"}, 2);
+    setPattern(m, doc->context(), p);
+    v.setWidth(size.width());
+    CHECK(cell(0, 0).width() == 56.);
   });
 }
 
@@ -280,6 +400,32 @@ TEST_CASE("Steps drawn: those next to each other are apart at every zoom", "[ste
         CHECK(blocks(img, v.header * scale, width * scale, 300. * scale) == length);
       });
     }
+    SECTION("effect sequencer")
+    {
+      using namespace score::test::effects;
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& m = make(*doc);
+      addLane(m, -1, laneGraphKey(), {}, doc->context());
+      auto p = pattern(m, {steps}, length);
+      for(auto& t : p.lanes[0].trigs)
+        t.offset = offset;
+      setPattern(m, doc->context(), p);
+      EffectSequencer::View v{m, nullptr};
+      v.setHeight(size.height());
+      each([&](double width, double scale) {
+        v.setWidth(width);
+        const auto r = v.rect({EffectSequencer::View::Part::Step, 0, 0});
+        if(r.width() * scale < 2.)
+          return;
+        // Those that do not fit are cut
+        const int seen = std::min(length, int((width - r.x()) / r.width()));
+        const auto img = paint(v, scale);
+        const int found
+            = blocks(img, r.x() * scale, width * scale, (r.bottom() - 3.) * scale);
+        CHECK(std::abs(found - seen) <= int(seen < length));
+      });
+    }
   });
 }
 
@@ -309,6 +455,22 @@ TEST_CASE("Mute and solo: what is on has the light blue of the icons", "[step][u
       CHECK(one > 40);
       CHECK(std::abs(in_header(false, true) - off - one) < 40);
       CHECK(in_header(true, true) - off > one + 40);
+    }
+    {
+      using namespace score::test::effects;
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& m = make(*doc);
+      addLane(m, -1, laneGraphKey(), {}, doc->context());
+      EffectSequencer::View v{m, nullptr};
+      v.setHeight(size.height());
+      v.setWidth(size.width());
+      const auto at = v.rect({EffectSequencer::View::Part::Solo, 0});
+      CHECK(count(paint(v), at) == 0);
+      auto lanes = m.lanes();
+      lanes[0].solo = true;
+      m.setLanes(std::move(lanes));
+      CHECK(count(paint(v), at) > at.width() * at.height() / 3.);
     }
   });
 }
@@ -416,6 +578,53 @@ TEST_CASE("Steps drawn: what is selected has the one border", "[step][ui][select
           n += img.pixel(x, y) == color;
       return n;
     };
+    SECTION("effect sequencer")
+    {
+      using namespace score::test::effects;
+      using Part = EffectSequencer::View::Part;
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& m = make(*doc);
+      for(int i : {0, 1})
+        addLane(m, -1, laneGraphKey(), {}, doc->context());
+      setPattern(m, doc->context(), pattern(m, {"1---1---", "--------"}, 8));
+      EffectSequencer::View v{m, nullptr};
+      v.setHeight(size.height());
+      v.setWidth(size.width());
+      const auto lane = [&](int i) {
+        const auto cell = v.rect({Part::Step, i, 0});
+        return QRectF{0., cell.y(), cell.x() - 4., cell.height()};
+      };
+      const int shown = v.selectedIndex();
+      const int other = 1 - shown;
+      // The one that the fields are about is not what is selected
+      {
+        const auto current = paint(v);
+        CHECK(edges(current, lane(shown), blue) == 0);
+        CHECK(edges(current, lane(other), blue) == 0);
+        const int y = int(lane(shown).center().y());
+        CHECK(current.pixel(1, y) != blue);
+        CHECK(current.pixel(1, y) != orange);
+        CHECK(current.pixel(5, y) != current.pixel(5, int(lane(other).center().y())));
+      }
+      m.graph(m.lanes()[shown])->selection.set(true);
+      const auto img = paint(v);
+      CHECK(edges(img, lane(shown), blue) > lane(shown).width() * 1.9);
+      CHECK(edges(img, lane(other), blue) == 0);
+      CHECK(img.pixel(1, int(lane(shown).center().y())) == blue);
+      CHECK(img.pixel(1, int(lane(shown).center().y())) != orange);
+
+      v.selectAll();
+      const auto all = paint(v);
+      for(int step : {0, 1, 7})
+        for(int i : {0, 1})
+        {
+          CAPTURE(step, i);
+          const auto r = v.rect({Part::Step, i, step});
+          CHECK(edges(img, r, blue) == 0);
+          CHECK(edges(all, r, blue) > r.width() * 1.7);
+        }
+    }
     SECTION("pattern sequencer")
     {
       PatternView v{8, {pattern_lane("1---1---", {}), pattern_lane("--------", {})}};
@@ -436,5 +645,55 @@ TEST_CASE("Steps drawn: what is selected has the one border", "[step][ui][select
       v.view->selectAll();
       CHECK(row(paint(*v.view)) > size.width() / 2);
     }
+  });
+}
+
+TEST_CASE("Steps drawn: the name of a pattern is typed in its tab", "[step][ui][text]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using namespace score::test::effects;
+    using Part = EffectSequencer::View::Part;
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& m = make(*doc);
+    addLane(m, -1, laneGraphKey(), {}, doc->context());
+    auto patterns = m.patterns();
+    patterns[0].name = "Verse";
+    patterns.push_back(patterns[0]);
+    patterns.back().name = "Chorus";
+    m.setPatterns(patterns);
+    QGraphicsScene scene;
+    auto v = new EffectSequencer::View{m, nullptr};
+    scene.addItem(v);
+    v->setHeight(size.height());
+    v->setWidth(size.width());
+    const auto draw = [&] {
+      QImage img{QSize{400, 44}, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      scene.render(&p, img.rect(), QRectF{0., 0., 200., 22.});
+      return img;
+    };
+    const auto before = draw();
+    const auto next = v->rect({Part::PatternTab, 1});
+    std::optional<QString> done;
+    v->editName({Part::PatternTab, 0}, "Verse", [&](const QString& t) { done = t; });
+    Process::TextEditor* editor{};
+    for(auto item : v->childItems())
+      if(auto e = dynamic_cast<Process::TextEditor*>(item))
+        editor = e;
+    REQUIRE(editor);
+    CHECK(editor->line().text() == "Verse");
+    editor->line().setText("A longer name than this");
+    // The tab has the room for it: nothing is over the next one
+    const auto typed = v->rect({Part::PatternTab, 0});
+    CHECK(typed.right() < v->rect({Part::PatternTab, 1}).left());
+    CHECK(v->rect({Part::PatternTab, 1}).left() > next.left());
+    CHECK(typed.contains(editor->place().center()));
+    editor->finish(false);
+    score::test::run_events_for(50);
+    CHECK_FALSE(done);
+    CHECK(v->rect({Part::PatternTab, 1}) == next);
+    CHECK(draw() == before);
   });
 }

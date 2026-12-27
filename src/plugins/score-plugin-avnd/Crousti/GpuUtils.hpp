@@ -763,12 +763,17 @@ constexpr score::gfx::Flag port_flags_for_field() noexcept
     static_assert(
         !(single_cable_port<Field> && (depth || nonD2)),
         "single_cable is only supported on 2D texture inputs without depth");
+    constexpr auto grabs
+        = score::gfx::Flag::GrabsFromSource
+          | (kind == halp::texture_kind::cubemap      ? score::gfx::Flag::Cubemap
+             : kind == halp::texture_kind::texture_3d ? score::gfx::Flag::ThreeDimensional
+                                                      : score::gfx::Flag::TextureArray);
     if constexpr(single_cable_port<Field>)
       return score::gfx::Flag::SingleCable;
     else if constexpr(nonD2 && depth)
-      return score::gfx::Flag::GrabsFromSource | score::gfx::Flag::SamplableDepth;
+      return grabs | score::gfx::Flag::SamplableDepth;
     else if constexpr(nonD2)
-      return score::gfx::Flag::GrabsFromSource;
+      return grabs;
     else if constexpr(depth)
       return score::gfx::Flag::SamplableDepth;
   }
@@ -820,22 +825,7 @@ inline void initGfxPorts(auto* self, auto& input, auto& output)
 static score::gfx::BufferView getInputBuffer(
     score::gfx::RenderList& renderer, const score::gfx::Node& parent, int port_index)
 {
-  const auto& inputs = parent.input;
-  // SCORE_ASSERT(port_index == 0);
-  {
-    score::gfx::Port* p = inputs[port_index];
-    for(auto& edge : p->edges)
-    {
-      auto src_node = edge->source->node;
-      score::gfx::NodeRenderer* src_renderer = src_node->renderedNodes.at(&renderer);
-      if(src_renderer)
-      {
-        return src_renderer->bufferForOutput(*edge->source);
-      }
-      break;
-    }
-  }
-  return {};
+  return renderer.bufferForInput(*parent.input[port_index]);
 }
 
 

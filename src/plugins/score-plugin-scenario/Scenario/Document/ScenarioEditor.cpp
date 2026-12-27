@@ -17,6 +17,7 @@
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Effect/EffectLayer.hpp>
 #include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
@@ -1389,7 +1390,7 @@ bool ScenarioEditor::remove(
 const Process::ProcessModel* addChildProcess(
     const score::DocumentContext& ctx, const Process::ProcessModel& parent,
     const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
-    const Process::Preset* preset)
+    const Process::Preset* preset, const QString& pickedName)
 {
   auto host = parent.asHost();
   if(!host)
@@ -1399,6 +1400,8 @@ const Process::ProcessModel* addChildProcess(
                               : m.createChildProcess(parent, key, data, pos);
   if(!created)
     return nullptr;
+  score::Dispatcher_T disp{m};
+  keepPickedName(*created, pickedName, ctx.app, disp);
   const auto id = created->id();
   auto& children = host->childProcesses();
   if(auto child = children.find(id); child != children.end())

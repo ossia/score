@@ -10,6 +10,9 @@
 
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Explorer/Commands/Remove.hpp>
+#include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <EffectSequencer/LaneSeam.hpp>
+#include <EffectSequencer/Model.hpp>
 #include <JS/Commands/EditScript.hpp>
 #include <JS/JSProcessModel.hpp>
 #include <LocalTree/ScriptableProcessComponent.hpp>
@@ -1002,6 +1005,18 @@ Patternist::ProcessModel& patterns(Piece& p)
   m.setPatterns(list);
   return m;
 }
+EffectSequencer::Model& effects(Piece& p)
+{
+  auto& m = sequencer<EffectSequencer::Model>(p);
+  addLane(m, -1, EffectSequencer::laneGraphKey(), {}, p.ctx());
+  auto list = m.patterns();
+  list.resize(2, list[0]);
+  list[0].name = "Chorus";
+  list[1].name = "Verse";
+  p.submit<EffectSequencer::EditPatterns>(m, list);
+  return m;
+}
+
 //! The table the menu proposes
 void followAsOffered(Piece& p, const Process::Inlet& inlet)
 {
@@ -1026,9 +1041,107 @@ Messages::ProcessModel& messages(
 }
 }
 
+TEST_CASE(
+    "a pattern, effects and a control change with the scene on one sample",
+    "[integration][scenes][follow][sequencers]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& notes = patterns(p);
+    auto& fx = effects(p);
+    auto& amount = control_named(p.published(), "Amount");
+    p.scene(p.root(), "Verse");
+    p.scene(p.root(), "Chorus");
+
+    // By the names of the patterns, not in order
+    followAsOffered(p, *notes.patternSelect);
+    followAsOffered(p, *fx.patternSelect);
+    const auto values_of = [&](const Process::Inlet& inlet) {
+      auto& itv = p.root();
+      return Process::resolveFollow(
+                 inlet, *inlet.sceneFollow(), score::IDocument::unsafe_path(itv),
+                 *itv.scenes())
+          .values;
+    };
+    const auto table = values_of(*notes.patternSelect);
+    REQUIRE(table.at(p.root().scenes()->scenes[0].id) == ossia::value{1});
+    REQUIRE(table.at(p.root().scenes()->scenes[1].id) == ossia::value{0});
+    REQUIRE(values_of(*fx.patternSelect) == table);
+    follow(p, amount, p.root(), {{"Verse", 0.1f}, {"Chorus", 0.2f}});
+    // They would wait for a bar
+    notes.switchQuantification->setValue(1.f);
+    fx.quantization->setValue(1.f);
+
+    p.state(1000, 0.2, {{p.sceneAddress(p.root(), "launch"), std::string{"Chorus"}}});
+    p.state(2000, 0.4, {{p.sceneAddress(p.root(), "launch"), std::string{"Verse"}}});
+
+    Stepper play{*p.doc};
+    const auto node = [&]<typename T>(const Process::Inlet& inlet, T*) {
+      auto& inlets = play.plug.context().setup.inlets;
+      auto n = dynamic_cast<T*>(
+          inlets.at(const_cast<Process::Inlet*>(&inlet)).first.get());
+      REQUIRE(n);
+      return n;
+    };
+    const auto& midi
+        = node(*notes.patternSelect, (Patternist::pattern_node*)nullptr)->shown;
+    const auto& grid
+        = node(*fx.patternSelect, (ossia::effect_grid_node*)nullptr)->shown;
+    values got[3];
+    play.between = [&] {
+      got[0] = play.received(*notes.patternSelect);
+      got[1] = play.received(*fx.patternSelect);
+      got[2] = play.received(amount);
+    };
+    play.tick();
+    play.tick();
+    constexpr int at = 1000 - 512;
+    CHECK(got[0] == values{{at, ossia::value{0}}});
+    CHECK(got[1] == values{{at, ossia::value{0}}});
+    CHECK(got[2] == values{{at, val(0.2f)}});
+    play.tick();
+    play.tick();
+    CHECK(got[0] == values{{2000 - 3 * 512, ossia::value{1}}});
+    CHECK(got[1] == values{{2000 - 3 * 512, ossia::value{1}}});
+    CHECK(got[2] == values{{2000 - 3 * 512, val(0.1f)}});
+    play.tick();
+    CHECK(midi.pattern == 1);
+    CHECK(midi.pending == -1);
+    CHECK(grid.pattern == 1);
+    CHECK(grid.pending == -1);
+
+    // While it plays: without following, Quantization is for the pattern again
+    p.submit<Process::SetSceneFollow>(*notes.patternSelect, std::nullopt);
+    p.submit<Process::SetSceneFollow>(*fx.patternSelect, std::nullopt);
+    play.tick();
+    for(int pattern : {1, 0})
+    {
+      notes.patternSelect->setValue(pattern);
+      fx.patternSelect->setValue(pattern);
+    }
+    play.tick();
+    play.tick();
+    CHECK(midi.pattern == 1);
+    CHECK(midi.pending == 0);
+    CHECK(grid.pattern == 1);
+    CHECK(grid.pending == 0);
+
+    // And with it, no more
+    p.doc->commandStack().undo();
+    p.doc->commandStack().undo();
+    process_events();
+    launch(p.root(), std::string{"Chorus"});
+    play.tick();
+    play.tick();
+    CHECK(midi.pattern == 0);
+    CHECK(grid.pattern == 0);
+  });
+}
+
 TEMPLATE_TEST_CASE(
     "a sequencer as it is made shows the pattern of the scene that plays",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -1061,7 +1174,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "a sequencer whose box is over shows that nothing plays, while the score goes on",
-    "[integration][scenes][sequencers][controller]", Patternist::ProcessModel)
+    "[integration][scenes][sequencers][controller]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -1078,6 +1192,14 @@ TEMPLATE_TEST_CASE(
     list.resize(2, list[0]);
     editPatterns(p, m, list);
     int playing = -1;
+    if constexpr(std::is_same_v<TestType, EffectSequencer::Model>)
+    {
+      m.quantization->setValue(0.f);
+      QObject::connect(&m, &TestType::playingChanged, &m, [&] {
+        playing = m.playing().pattern;
+      });
+    }
+    else
     {
       m.switchQuantification->setValue(0.f);
       QObject::connect(
@@ -1103,6 +1225,132 @@ TEMPLATE_TEST_CASE(
       REQUIRE(score::test::spin_until([&] { return !p.root().executing(); }));
       score::test::spin(100);
     }
+  });
+}
+
+TEST_CASE(
+    "new sequencers play the pattern of the scene",
+    "[integration][scenes][follow][sequencers]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& notes = patterns(p);
+    auto& fx = effects(p);
+    // They would wait for a bar
+    notes.switchQuantification->setValue(1.f);
+    fx.quantization->setValue(1.f);
+
+    using both = std::pair<int, int>;
+    both midi;
+    Stepper play{*p.doc};
+    const auto shown = [&] { return std::pair{notes.shownPattern(), fx.shownPattern()}; };
+    const auto plays = [&] { return fx.playing().pattern; };
+    QObject::connect(
+        &notes, &Patternist::ProcessModel::execPattern, &notes,
+        [&](int current, int pending) { midi = {current, pending}; });
+    play.tick();
+    play.gui();
+    CHECK(shown() == both{0, 0});
+    CHECK(!Scenario::followsScenes(*notes.patternSelect));
+
+    // Without scenes: the quantization of the sequencer
+    notes.setCurrentPattern(1);
+    fx.setCurrentPattern(1);
+    play.tick();
+    play.gui();
+    CHECK(plays() == 0);
+    CHECK(fx.playing().pending == 1);
+    CHECK(midi.first == 0);
+    CHECK(midi.second == 1);
+    notes.setCurrentPattern(0);
+    fx.setCurrentPattern(0);
+    play.tick();
+    play.gui();
+
+    // With some, added while it plays: with several patterns, only once it is asked
+    p.scene(p.root(), "Chorus");
+    p.scene(p.root(), "Verse");
+    CHECK(!Scenario::followsScenes(*notes.patternSelect));
+    CHECK(!Scenario::followsScenes(*fx.patternSelect));
+    followThem(p, notes);
+    followThem(p, fx);
+    play.gui();
+    const int commands = p.commands();
+    const auto json = toJson(p.root());
+    launch(p.root(), 1);
+    play.tick();
+    play.tick();
+    play.gui();
+    CHECK(plays() == 1);
+    CHECK(shown() == both{1, 1});
+    launch(p.root(), 0);
+    play.tick();
+    play.tick();
+    play.gui();
+    CHECK(plays() == 0);
+    CHECK(shown() == both{0, 0});
+
+    // What is looked at meanwhile is not what plays, nor in the document
+    launch(p.root(), 1);
+    play.tick();
+    play.tick();
+    play.gui();
+    notes.showPattern(0);
+    fx.showPattern(0);
+    play.tick();
+    play.gui();
+    CHECK(shown() == both{0, 0});
+    CHECK(plays() == 1);
+    CHECK(notes.currentPattern() == 0);
+    CHECK(fx.currentPattern() == 0);
+    CHECK(p.commands() == commands);
+    CHECK(toJson(p.root()) == json);
+
+    CHECK(midi.first == 1);
+    // A click on the pattern that the document selects asks for it too, and
+    // waits: only the scenes chose when
+    notes.askPattern(0);
+    fx.askPattern(0);
+    play.tick();
+    play.gui();
+    CHECK(plays() == 1);
+    CHECK(fx.playing().pending == 0);
+    CHECK(midi.first == 1);
+    CHECK(midi.second == 0);
+    notes.askPattern(1);
+    fx.askPattern(1);
+    play.tick();
+    play.gui();
+    CHECK(fx.playing().pending == -1);
+    CHECK(p.commands() == commands);
+    CHECK(toJson(p.root()) == json);
+
+    // The names of the patterns do not count
+    auto list = fx.patterns();
+    list[1].name = "Other";
+    list.push_back(list[0]);
+    list[2].name = "Verse";
+    p.submit<EffectSequencer::EditPatterns>(fx, list);
+    play.tick();
+    play.tick();
+    play.gui();
+    CHECK(plays() == 1);
+
+    // Not anymore
+    Scenario::toggleFollowsScenes(*fx.patternSelect, p.ctx());
+    CHECK(!Scenario::followsScenes(*fx.patternSelect));
+    process_events();
+    launch(p.root(), 0);
+    play.tick();
+    play.tick();
+    play.gui();
+    CHECK(plays() == 1);
+    Scenario::toggleFollowsScenes(*fx.patternSelect, p.ctx());
+    process_events();
+    play.tick();
+    play.tick();
+    play.gui();
+    CHECK(plays() == 0);
   });
 }
 
@@ -2442,6 +2690,11 @@ void editPatterns(
 {
   p.submit<Patternist::UpdatePatterns>(m, std::move(list));
 }
+void editPatterns(
+    Piece& p, EffectSequencer::Model& m, std::vector<EffectSequencer::Pattern> list)
+{
+  p.submit<EffectSequencer::EditPatterns>(m, std::move(list));
+}
 
 //! Patterns without a name, told apart by their length: 2, 3, 4...
 template <typename T>
@@ -2492,7 +2745,8 @@ using lengths = std::vector<int>;
 
 TEMPLATE_TEST_CASE(
     "a scene that is added, moved or removed changes no other",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -2529,7 +2783,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "a new scene has a copy of the pattern of the one before it",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -2604,7 +2859,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "a sequencer has the scenes of its own interval, unless something sets its pattern",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -2644,7 +2900,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "scenes get their pattern while something else chooses it",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   const bool cable = GENERATE(false, true);
   score::test::run_in_app([=](const score::GUIApplicationContext& ctx) {
@@ -2733,7 +2990,7 @@ Id<Process::Scene> paste(Piece& p, const QByteArray& copy, int index = -1)
 
 TEMPLATE_TEST_CASE(
     "the row of patterns stays on its scene", "[integration][scenes][follow][sequencers]",
-    Patternist::ProcessModel)
+    Patternist::ProcessModel, EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -2811,8 +3068,103 @@ TEMPLATE_TEST_CASE(
 }
 
 TEMPLATE_TEST_CASE(
+    "a scene that is copied or cut takes its patterns along",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
+{
+  using Other = std::conditional_t<
+      std::is_same_v<TestType, Patternist::ProcessModel>, EffectSequencer::Model,
+      Patternist::ProcessModel>;
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    auto& other = sequencer<Other>(p);
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    const auto intro = p.scene(itv, "Intro");
+    p.scene(itv, "Verse");
+    const auto sized = [&](Piece& p, auto& m, std::vector<int> sizes) {
+      auto list = m.patterns();
+      REQUIRE(list.size() == sizes.size());
+      for(std::size_t i = 0; i < sizes.size(); i++)
+        list[i].length = sizes[i];
+      editPatterns(p, m, list);
+    };
+    sized(p, m, {3, 5});
+    sized(p, other, {7, 9});
+    const auto before = m.patterns();
+
+    const auto copy = copied(itv, intro);
+    const int commands = p.commands();
+    paste(p, copy);
+    CHECK(p.commands() == commands + 1);
+    CHECK(played(p, m) == lengths{3, 5, 3});
+    CHECK(played(p, other) == lengths{7, 9, 7});
+    CHECK(m.patterns().size() == 3);
+    stack.undo();
+    CHECK(m.patterns() == before);
+    stack.redo();
+    CHECK(played(p, m) == lengths{3, 5, 3});
+    stack.undo();
+
+    // Cut, then put elsewhere
+    {
+      Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+      cutScene(macro, itv, intro);
+      macro.commit();
+    }
+    CHECK(played(p, m) == lengths{5});
+    paste(p, copy);
+    CHECK(played(p, m) == lengths{5, 3});
+    CHECK(played(p, other) == lengths{9, 7});
+    stack.undo();
+    stack.undo();
+    CHECK(m.patterns() == before);
+
+    // Also while something else chooses the pattern
+    p.submit<Process::ChangePortAddress>(
+        *m.patternSelect, State::AddressAccessor{address("dev:/pattern")});
+    paste(p, copied(itv, intro));
+    CHECK(played(p, m) == lengths{3, 5, 3});
+    stack.undo();
+    stack.undo();
+
+    // Nothing for one that has a list of its own
+    Scenario::toggleFollowsScenes(*m.patternSelect, p.ctx());
+    const auto own = m.patterns();
+    paste(p, copy);
+    CHECK(m.patterns() == own);
+    CHECK(played(p, other) == lengths{7, 9, 7});
+
+    // Another document: to the ones of the same kind, whatever their order
+    {
+      Piece q{ctx};
+      auto& other2 = sequencer<Other>(q);
+      auto& m2 = sequencer<TestType>(q);
+      auto& more = sequencer<TestType>(q);
+      q.scene(q.root(), "One");
+      sized(q, m2, {2});
+      sized(q, more, {4});
+      sized(q, other2, {6});
+      paste(q, copy);
+      CHECK(played(q, m2) == lengths{2, 3});
+      CHECK(played(q, other2) == lengths{6, 7});
+      // As any new scene
+      CHECK(played(q, more) == lengths{4, 4});
+    }
+    // And one without any of them
+    {
+      Piece q{ctx};
+      paste(q, copy);
+      CHECK(q.root().scenes()->scenes.size() == 1);
+    }
+  });
+}
+
+TEMPLATE_TEST_CASE(
     "a scene that is pasted gets its own pattern",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   const bool marker = GENERATE(false, true);
   const bool set = GENERATE(false, true);
@@ -2864,7 +3216,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "a sequencer added by hand gives its interval a first scene",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -2898,7 +3251,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "scenes keep their pattern when the patterns are edited",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -3009,7 +3363,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "a table that was made by hand goes on with its patterns",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -3058,7 +3413,8 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "the numbers of patterns in a saved table become the patterns",
-    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel)
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -3095,5 +3451,64 @@ TEMPLATE_TEST_CASE(
     // Not a pattern that is there: as it was
     CHECK(follow.values.at(scenes[1].id) == ossia::value{7});
     CHECK(follow.values.size() == 1);
+  });
+}
+
+TEST_CASE(
+    "the second scene does not play the copy of the first pattern",
+    "[integration][scenes][follow][sequencers]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& notes = numbered<Patternist::ProcessModel>(p, 3);
+    auto& fx = numbered<EffectSequencer::Model>(p, 3);
+    addLane(fx, -1, EffectSequencer::laneGraphKey(), {}, p.ctx());
+    notes.switchQuantification->setValue(1.f);
+    fx.quantization->setValue(1.f);
+    p.scene(p.root(), "Intro");
+    p.scene(p.root(), "Verse");
+    p.scene(p.root(), "Chorus");
+    followThem(p, notes);
+    followThem(p, fx);
+
+    Stepper play{*p.doc};
+    const auto run = [&] {
+      play.tick();
+      play.tick();
+      play.gui();
+    };
+    const auto shownLengths = [&] {
+      return lengths{
+          notes.patterns()[notes.shownPattern()].length,
+          fx.patterns()[fx.shownPattern()].length};
+    };
+    run();
+    launch(p.root(), 1);
+    run();
+    CHECK(shownLengths() == lengths{3, 3});
+
+    // While it plays
+    const auto duplicate = [&](auto& m) {
+      auto list = m.patterns();
+      list.insert(list.begin() + 1, list[0]);
+      editPatterns(p, m, list);
+    };
+    duplicate(notes);
+    duplicate(fx);
+    run();
+    launch(p.root(), 0);
+    run();
+    CHECK(shownLengths() == lengths{2, 2});
+    launch(p.root(), 1);
+    run();
+    CHECK(shownLengths() == lengths{3, 3});
+    launch(p.root(), 2);
+    run();
+    CHECK(shownLengths() == lengths{4, 4});
+    p.doc->commandStack().undo();
+    p.doc->commandStack().undo();
+    launch(p.root(), 1);
+    run();
+    CHECK(shownLengths() == lengths{3, 3});
   });
 }
