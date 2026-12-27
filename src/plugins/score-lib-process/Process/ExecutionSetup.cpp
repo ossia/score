@@ -425,6 +425,9 @@ void SetupContext::register_inlet_impl(
   // Assigned: an entry left at this address must not win over the port
   inlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
   runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &QObject::destroyed, this,
+      [this, inlet = &proc_port] { forgetPort(inlets, inlet); }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
       &proc_port, &Process::Inlet::sceneFollowChanged, this,
       [this, inlet = &proc_port] {
     updateFollower(*inlet);
@@ -538,6 +541,14 @@ static const Process::Outlets& nodeOutlets(const Process::ProcessModel& proc) no
                                                                     : proc.outlets();
 }
 
+//! Those that forward are registered beside the process, and go with it.
+static const Process::Outlets& leavingOutlets(const Process::ProcessModel& proc) noexcept
+{
+  static const Process::Outlets none;
+  const auto ports = proc.userPorts();
+  return ports && ports->haveOwnNodes() ? none : proc.outlets();
+}
+
 static const Process::Inlets& nodeInlets(const Process::ProcessModel& proc) noexcept
 {
   static const Process::Inlets none;
@@ -589,12 +600,12 @@ void SetupContext::unregister_node(
   if(auto in = inputNode(node))
   {
     unregister_node(proc.inlets(), {}, in);
-    unregister_node({}, nodeOutlets(proc), node);
+    unregister_node({}, leavingOutlets(proc), node);
     input_nodes.erase(node.get());
   }
   else
   {
-    unregister_node(nodeInlets(proc), nodeOutlets(proc), node);
+    unregister_node(nodeInlets(proc), leavingOutlets(proc), node);
   }
   proc_map.erase(node.get());
 }
@@ -624,12 +635,12 @@ void SetupContext::unregister_node(
   if(auto in = inputNode(node))
   {
     unregister_node(proc.inlets(), {}, in, vec);
-    unregister_node({}, nodeOutlets(proc), node, vec);
+    unregister_node({}, leavingOutlets(proc), node, vec);
     input_nodes.erase(node.get());
   }
   else
   {
-    unregister_node(nodeInlets(proc), nodeOutlets(proc), node, vec);
+    unregister_node(nodeInlets(proc), leavingOutlets(proc), node, vec);
   }
   proc_map.erase(node.get());
 }
@@ -941,6 +952,9 @@ void SetupContext::register_outlet_impl(
   bind_address(proc_port, ossia_port, node, cons, impl);
 
   outlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
+  cons.push_back(connect(
+      &proc_port, &QObject::destroyed, this,
+      [this, outlet = &proc_port] { forgetPort(outlets, outlet); }));
   if(ossia_port->which() == ossia::texture_port::which)
   {
     m_stacking.insert_or_assign(&proc_port, -1);
@@ -1156,17 +1170,45 @@ static void erase_ports(
   }
 }
 
-template <typename Ports>
-static void
-erase_ports_of(Ports& ports, const std::shared_ptr<ossia::graph_node>& node)
+void SetupContext::forgetPorts(const std::shared_ptr<ossia::graph_node>& node)
 {
-  for(auto it = ports.begin(); it != ports.end();)
+  const auto it = runtime_connections.find(node);
+  if(it == runtime_connections.end())
+    return;
+  const auto forget = [&](auto& ports, const auto& registered) {
+    for(const auto& [port, connections] : registered)
+      // Only their addresses are used, which another port may have since
+      if(const auto known = ports.find(
+             static_cast<typename std::decay_t<decltype(ports)>::key_type>(
+                 const_cast<Process::Port*>(port)));
+         known != ports.end() && known->second.first == node)
+        ports.erase(known);
+  };
+  forget(inlets, it->second.inlets);
+  forget(outlets, it->second.outlets);
+  it->second.clear();
+  runtime_connections.erase(it);
+}
+
+template <typename Port, typename Ports>
+void SetupContext::forgetPort(Ports& ports, Port* port)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto it = ports.find(port);
+  if(it == ports.end())
+    return;
+  if(!context.retired)
   {
-    if(it->second.first == node)
-      it = ports.erase(it);
-    else
-      ++it;
+    context.portsPending = true;
+    context.executionQueue.enqueue(
+        [ws = std::weak_ptr{context.execState}, exec = it->second] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      if(auto state = ws.lock(); state && exec.first && hasPort(*exec.first, exec.second))
+        state->unregister_port(*exec.second);
+    });
   }
+  ports.erase(it);
+  pruneFollowers();
 }
 
 void SetupContext::replace_node(
@@ -1219,8 +1261,7 @@ void SetupContext::unregister_node(
         node->clear();
     });
 
-    runtime_connections[node].clear();
-    runtime_connections.erase(node);
+    forgetPorts(node);
 
     proc_map.erase(node.get());
   }
@@ -1256,8 +1297,7 @@ void SetupContext::unregister_node(
         node->clear();
     });
 
-    runtime_connections[node].clear();
-    runtime_connections.erase(node);
+    forgetPorts(node);
 
     proc_map.erase(node.get());
   }
@@ -1285,15 +1325,9 @@ void SetupContext::unregister_node_soft(
         ossia::for_each_outlet(*node, [&](auto& p) { s->unregister_port(p); });
       }
     });
-    runtime_connections[node].clear();
-    runtime_connections.erase(node);
+    forgetPorts(node);
 
     proc_map.erase(node.get());
-
-    // The ports given here may be gone already (a process that rebuilt them):
-    // what they carried is found through the node instead.
-    erase_ports_of(inlets, node);
-    erase_ports_of(outlets, node);
   }
 
   // Only their addresses are used: they may be gone already

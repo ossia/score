@@ -10,11 +10,14 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/PresetTree.hpp>
 #include <Process/ProcessHost.hpp>
+#include <Process/ProcessList.hpp>
 #include <Process/Scene/SceneFollow.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Scenario/Deletions/RemoveSelection.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -26,6 +29,7 @@
 
 #include <Audio/Settings/Model.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Commands/Forwarding.hpp>
 #include <Clips/Launcher/LauncherCopy.hpp>
 #include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Launcher/Operations.hpp>
@@ -51,6 +55,7 @@
 
 #include <core/command/CommandStack.hpp>
 
+#include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
@@ -58,6 +63,7 @@
 #include <QKeyEvent>
 
 #include <QThread>
+#include <random>
 
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -2206,5 +2212,460 @@ TEST_CASE(
     process_events();
     unchanged(*again);
     CHECK(content(*again) == opened);
+  });
+}
+
+namespace
+{
+//! The ports which the execution knows and which are gone: read nowhere else
+struct KnownPorts
+{
+  Execution::SetupContext& setup;
+  const score::Document& doc;
+
+  int gone() const
+  {
+    ossia::hash_set<const void*> alive;
+    for(const Process::Port* port : doc.model().findChildren<Process::Port*>())
+      alive.insert(port);
+    const auto count = [&](const auto& ports) {
+      return ossia::count_if(ports, [&](const auto& p) {
+        return !alive.contains(static_cast<const Process::Port*>(p.first));
+      });
+    };
+    return int(count(setup.inlets) + count(setup.outlets));
+  }
+};
+}
+
+TEST_CASE(
+    "What plays knows no port of a lane, a clip or a process that is gone",
+    "[integration][launcher][edition][ports]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    const auto media = UuidKey<Process::ProcessModel>::fromString(smooth_uuid);
+    p.clip(p.launcher, 0, 0, "a", media);
+    p.clip(p.launcher, 1, 0, "b", media);
+    p.clip(p.launcher, 1, 1, "c", Metadata<ConcreteKey_k, Midi::ProcessModel>::get());
+    Stepper play{p.doc};
+    play.tick();
+    play.gui();
+    KnownPorts known{play.plug.context().setup, p.doc};
+    REQUIRE(known.gone() == 0);
+    auto& stack = p.doc.commandStack();
+    std::mt19937 random{1};
+    const auto pick = [&](std::size_t n) {
+      return int(std::uniform_int_distribution<std::size_t>{0, n - 1}(random));
+    };
+    using enum Process::PortType;
+    for(int i = 0; i < 400; i++)
+    {
+      const int op = pick(9);
+      const auto& lanes = p.launcher.lanes();
+      INFO("step " << i << " operation " << op);
+      switch(op)
+      {
+        case 0:
+          if(lanes.size() > 1)
+          {
+            EditBuilder e{p.ctx};
+            removeLane(e, p.launcher, lanes[pick(lanes.size())].id);
+            p.submit<Clips::Command::EditLanes>(e.finish());
+          }
+          break;
+        case 1:
+          if(lanes.size() < 5)
+          {
+            EditBuilder e{p.ctx};
+            addLane(e, p.launcher);
+            p.submit<Clips::Command::EditLanes>(e.finish());
+          }
+          break;
+        case 2:
+          if(!lanes.empty())
+            p.clip(p.launcher, pick(lanes.size()), pick(3), "x", media);
+          break;
+        case 3:
+          if(p.launcher.clips.size() > 0)
+          {
+            EditBuilder e{p.ctx};
+            e.remove(p.launcher, p.launcher.clips.begin()->id());
+            p.submit<Clips::Command::RemoveClips>(e.finish());
+          }
+          break;
+        case 4:
+          if(!lanes.empty())
+          {
+            const Process::PortType types[]{Audio, Midi, Texture};
+            CommandDispatcher<>{p.ctx.commandStack}.submit(p.launcher.lanePorts().makeAdd(
+                lanes[pick(lanes.size())].id, false, types[pick(3)], {}));
+          }
+          break;
+        case 5:
+          if(auto ports = p.launcher.lanePorts().outlets(); !ports.empty())
+            CommandDispatcher<>{p.ctx.commandStack}.submit(
+                p.launcher.lanePorts().makeRemove(*ports[pick(ports.size())]));
+          break;
+        case 6:
+        case 7:
+          if(stack.canUndo() && stack.currentIndex() > 4)
+          {
+            stack.undo();
+          }
+          break;
+        case 8:
+          if(stack.canRedo())
+            stack.redo();
+          break;
+      }
+      process_events();
+      CHECK(known.gone() == 0);
+      if(i % 5 == 0)
+      {
+        play.tick();
+        play.gui();
+        CHECK(known.gone() == 0);
+      }
+    }
+  });
+}
+
+TEST_CASE("What plays knows no port of a track that is gone", "[integration][launcher][edition][ports]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& track = static_cast<Track::Model&>(*score::test::add_process(
+        p.doc,
+        score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Track::Model>::get().impl()),
+        {}));
+    Stepper play{p.doc};
+    play.tick();
+    play.gui();
+    KnownPorts known{play.plug.context().setup, p.doc};
+    REQUIRE(known.gone() == 0);
+    auto& stack = p.doc.commandStack();
+    const int least = stack.currentIndex();
+    std::mt19937 random{1};
+    const auto pick = [&](std::size_t n) {
+      return int(std::uniform_int_distribution<std::size_t>{0, n - 1}(random));
+    };
+    using enum Process::PortType;
+    for(int i = 0; i < 500; i++)
+    {
+      const int op = pick(9);
+      INFO("step " << i << " operation " << op);
+      const auto ports = track.userPorts();
+      switch(op)
+      {
+        case 0:
+        case 1:
+        {
+          Macro m{new Clips::Command::DropInTrack, p.ctx};
+          EditBuilder e{p.ctx};
+          const auto id = e.create(
+              track, Stepper::samples(pick(20000), p.rate),
+              Stepper::samples(48000, p.rate));
+          m.submit(new Clips::Command::AddClips{e.finish()});
+          auto& clip = track.clips.at(id);
+          m.createProcess(
+              clip.content(),
+              UuidKey<Process::ProcessModel>::fromString(
+                  op ? smooth_uuid
+                     : QStringLiteral("6c158669-0f81-41c9-8cc6-45820dcda867")),
+              {}, {});
+          Clips::forwardOutlets(m, clip.content());
+          m.commit();
+          break;
+        }
+        case 2:
+          if(track.clips.size() > 0)
+          {
+            EditBuilder e{p.ctx};
+            e.remove(track, track.clips.begin()->id());
+            p.submit<Clips::Command::RemoveClips>(e.finish());
+          }
+          break;
+        case 3:
+        case 4:
+        {
+          const Process::PortType types[]{Audio, Midi, Texture, Message};
+          if(auto cmd = ports->makeAdd(op == 3, types[pick(4)], {}))
+            CommandDispatcher<>{p.ctx.commandStack}.submit(cmd);
+          break;
+        }
+        case 5:
+        {
+          std::vector<const Process::Port*> all;
+          for(auto o : track.outlets())
+            all.push_back(o);
+          for(auto o : track.inlets())
+            all.push_back(o);
+          if(!all.empty())
+            if(auto cmd = ports->makeRemove(*all[pick(all.size())]))
+              CommandDispatcher<>{p.ctx.commandStack}.submit(cmd);
+          break;
+        }
+        case 6:
+        case 7:
+          if(stack.currentIndex() > least)
+          {
+            stack.undo();
+          }
+          break;
+        case 8:
+          if(stack.canRedo())
+            stack.redo();
+          break;
+      }
+      process_events();
+      CHECK(known.gone() == 0);
+      if(i % 5 == 0)
+      {
+        play.tick();
+        play.gui();
+        CHECK(known.gone() == 0);
+      }
+    }
+  });
+}
+
+TEST_CASE("What plays knows no port of a launcher that is gone", "[integration][launcher][edition][ports]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    Stepper play{p.doc};
+    play.tick();
+    play.gui();
+    KnownPorts known{play.plug.context().setup, p.doc};
+    auto& stack = p.doc.commandStack();
+    const auto check = [&](const char* what) {
+      process_events();
+      INFO(what);
+      CHECK(known.gone() == 0);
+      play.tick();
+      play.gui();
+      CHECK(known.gone() == 0);
+    };
+    const auto key = Metadata<ConcreteKey_k, Launcher::Model>::get();
+    const auto gain = UuidKey<Process::ProcessModel>::fromString(
+        QStringLiteral("6c158669-0f81-41c9-8cc6-45820dcda867"));
+    const auto put = [&](Macro& m, Launcher::Model& l, int lane, int row) {
+      Id<LauncherClip> id;
+      {
+        Launcher::Grid g{m, l};
+        const auto [ln, sc] = g.cell({lane, row});
+        id = g.edit.create(l, ln, sc, Stepper::samples(48000, p.rate));
+        m.submit(new Clips::Command::AddClips{g.edit.finish()});
+      }
+      auto& clip = l.clips.at(id);
+      m.createProcess(clip.content(), gain, {}, {});
+      Clips::forwardOutlets(m, clip.content());
+    };
+    const int least = stack.currentIndex();
+    Launcher::Model* made{};
+    {
+      Macro m{new AddProcessInNewBoxMacro, p.ctx};
+      made = qobject_cast<Launcher::Model*>(
+          m.createProcess(p.root(), Process::ProcessData{key, {}, {}}, QPointF{}));
+      REQUIRE(made);
+      put(m, *made, 0, 0);
+      put(m, *made, 1, 0);
+      m.commit();
+    }
+    check("add");
+    for(int i = 0; i < 3; i++)
+    {
+      stack.undo();
+      check("undo add");
+      stack.redo();
+      check("redo add");
+    }
+    const auto id = Id<Process::ProcessModel>{[&] {
+      for(auto& proc : p.root().processes)
+        if(proc.concreteKey() == key && &proc != &p.launcher)
+          return proc.id().val();
+      return 0;
+    }()};
+    auto& again = safe_cast<Launcher::Model&>(p.root().processes.at(id));
+    {
+      Macro m{new Clips::Command::EditLauncher, p.ctx};
+      put(m, again, 0, 1);
+      put(m, again, 2, 1);
+      m.commit();
+    }
+    check("clips");
+    {
+      EditBuilder e{p.ctx};
+      removeLane(e, again, again.lanes()[0].id);
+      p.submit<Clips::Command::EditLanes>(e.finish());
+    }
+    check("remove lane");
+    stack.undo();
+    check("undo remove lane");
+    {
+      EditBuilder e{p.ctx};
+      std::vector<Id<LauncherClip>> ids;
+      for(auto& c : again.clips)
+        ids.push_back(c.id());
+      for(auto& c : ids)
+        e.remove(again, c);
+      p.submit<Clips::Command::RemoveClips>(e.finish());
+    }
+    check("remove clips");
+    stack.undo();
+    check("undo remove clips");
+    p.submit<RemoveProcessFromInterval>(p.root(), id);
+    check("remove");
+    stack.undo();
+    check("undo remove");
+    while(stack.currentIndex() > least)
+    {
+      stack.undo();
+      check("undo");
+    }
+  });
+}
+
+TEST_CASE("What plays knows no port of the hosts of a box that is gone", "[integration][launcher][edition][ports]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    Stepper play{p.doc};
+    play.tick();
+    play.gui();
+    KnownPorts known{play.plug.context().setup, p.doc};
+    auto& stack = p.doc.commandStack();
+    const auto check = [&](const QString& what) {
+      process_events();
+      INFO(what.toStdString());
+      CHECK(known.gone() == 0);
+      play.tick();
+      play.gui();
+      CHECK(known.gone() == 0);
+    };
+    auto& scenar = score::test::base_scenario(p.doc);
+    const auto gain = UuidKey<Process::ProcessModel>::fromString(
+        QStringLiteral("6c158669-0f81-41c9-8cc6-45820dcda867"));
+    for(const QString name : {"Clip launcher", "Track", "Nodal", "Note rack", "Effect sequencer"})
+    {
+      const int least = stack.currentIndex();
+      for(auto& factory : ctx.interfaces<Process::ProcessFactoryList>())
+      {
+        if(factory.prettyName() != name)
+          continue;
+        Id<Scenario::IntervalModel> box;
+        {
+          Macro m{new AddProcessInNewBoxMacro, p.ctx};
+          auto& itv = m.createIntervalAfter(
+              scenar, scenar.startEvent().states().front(),
+              {Stepper::samples(480000, p.rate), 0.3});
+          box = itv.id();
+          auto proc = m.createProcess(
+              itv, Process::ProcessData{factory.concreteKey(), {}, {}}, QPointF{});
+          REQUIRE(proc);
+          if(auto l = qobject_cast<Launcher::Model*>(proc))
+          {
+            for(int lane : {0, 1})
+            {
+              Id<LauncherClip> id;
+              {
+                Launcher::Grid g{m, *l};
+                const auto [ln, sc] = g.cell({lane, 0});
+                id = g.edit.create(*l, ln, sc, Stepper::samples(48000, p.rate));
+                m.submit(new Clips::Command::AddClips{g.edit.finish()});
+              }
+              auto& clip = l->clips.at(id);
+              m.createProcess(clip.content(), gain, {}, {});
+              Clips::forwardOutlets(m, clip.content());
+            }
+          }
+          else if(auto t = qobject_cast<Track::Model*>(proc))
+          {
+            EditBuilder e{p.ctx};
+            const auto id
+                = e.create(*t, TimeVal::zero(), Stepper::samples(48000, p.rate));
+            m.submit(new Clips::Command::AddClips{e.finish()});
+            auto& clip = t->clips.at(id);
+            m.createProcess(clip.content(), gain, {}, {});
+            Clips::forwardOutlets(m, clip.content());
+            REQUIRE(t->outlets().size() == 1);
+          }
+          m.createProcess(itv, gain, {}, {});
+          m.commit();
+        }
+        check("add " + name);
+        stack.undo();
+        check("undo add " + name);
+        stack.redo();
+        check("redo add " + name);
+        p.submit<RemoveSelection>(
+            scenar, Selection{&scenar.intervals.at(box)});
+        check("remove " + name);
+        stack.undo();
+        check("undo remove " + name);
+        while(stack.currentIndex() > least)
+          stack.undo();
+        check("undo all " + name);
+      }
+    }
+  });
+}
+
+TEST_CASE(
+    "A port that nothing unregistered is not known once it or its node is gone",
+    "[integration][edition][ports]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    p.submit<AddScene>(p.root(), QStringLiteral("Intro"));
+    Stepper play{p.doc};
+    play.tick();
+    auto& setup = play.plug.context().setup;
+    const auto inlets = setup.inlets.size(), outlets = setup.outlets.size();
+    const auto node = std::make_shared<ossia::nodes::forward_node>();
+    setup.register_node({}, {}, node);
+    const auto add = [&] {
+      auto port = std::make_unique<Process::AudioOutlet>(
+          QStringLiteral("Out"), Id<Process::Port>{1}, nullptr);
+      setup.register_outlet(*port, &node->audio_out, node);
+      REQUIRE(setup.outlets.size() == outlets + 1);
+      // With its gain and its pan
+      REQUIRE(setup.inlets.size() == inlets + 2);
+      return port;
+    };
+    const auto none = [&] {
+      CHECK(setup.outlets.size() == outlets);
+      CHECK(setup.inlets.size() == inlets);
+      // What goes through all of them
+      p.submit<AddScene>(p.root(), QStringLiteral("Verse"));
+      play.tick();
+      play.gui();
+    };
+    SECTION("the port")
+    {
+      auto port = add();
+      port.reset();
+      none();
+      setup.unregister_node({}, {}, node);
+    }
+    SECTION("the node, whose ports are not given")
+    {
+      auto port = add();
+      setup.unregister_node({}, {}, node);
+      CHECK(setup.inlets.size() == inlets);
+      port.reset();
+      none();
+    }
+    SECTION("the node, in one go with others")
+    {
+      auto port = add();
+      Execution::Transaction commands{play.plug.context()};
+      setup.unregister_node({}, {}, node, commands);
+      commands.run_all();
+      port.reset();
+      none();
+    }
   });
 }

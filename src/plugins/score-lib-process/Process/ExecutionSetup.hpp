@@ -296,6 +296,11 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   [[nodiscard]] bool followsScenes(const Process::Inlet& inlet) const noexcept;
 
 private:
+  //! Those registered for the node, whether or not its process still has them
+  void forgetPorts(const std::shared_ptr<ossia::graph_node>& node);
+  //! A port that is destroyed. It is not read.
+  template <typename Port, typename Ports>
+  void forgetPort(Ports& ports, Port* port);
   std::shared_ptr<ossia::graph_node>
   inputNode(const std::shared_ptr<ossia::graph_node>& node) const noexcept;
   //! An inlet that takes the value of the current scene
