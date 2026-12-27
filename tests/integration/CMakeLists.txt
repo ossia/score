@@ -2909,7 +2909,8 @@ score_add_test(test_integration_action_tooltips
 score_add_test(test_integration_action_keys
   SOURCES ActionKeysTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_automation score_plugin_mapping
+          score_plugin_curve score_lib_process)
 
 # Timeline | Nodes in each document's header
 score_add_test(test_integration_document_view_selector
