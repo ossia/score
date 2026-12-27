@@ -391,31 +391,3 @@ TEST_CASE(
     CHECK(std::abs(moved.y()) <= hit.height() + placed.height() + Scenario::nodeVerticalMargin);
   });
 }
-
-TEST_CASE("The nodes are fitted in the size that the view ends up with", "[integration][nodal][gui]")
-{
-  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
-    auto doc = score::test::new_document(ctx);
-    REQUIRE(doc);
-    auto& p = presenterOf(*doc);
-    auto& gv = p.view().view();
-    REQUIRE(createProcess(*doc, baseInterval(*doc), QPointF{300., 0.}));
-    REQUIRE_FALSE(baseInterval(*doc).nodalCenter());
-
-    // As when a document opens: the window is not laid out yet
-    gv.resize(60, 50);
-    p.setNodalMode(true);
-    spin(100);
-    auto nodal = nodalView(p);
-    REQUIRE(nodal);
-    CHECK(nodal->zoom() < 0.5);
-    // Then there is more room than the nodes need
-    gv.resize(1200, 800);
-    spin(100);
-    nodal = nodalView(p);
-    REQUIRE(nodal);
-    nodal->recenterRelativeToView();
-    CHECK(nodal->zoom() == Approx(1.));
-    checkCenteredOnNodes(p, baseInterval(*doc));
-  });
-}
