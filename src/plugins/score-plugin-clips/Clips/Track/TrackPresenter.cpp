@@ -1806,8 +1806,32 @@ std::vector<const Model*> Presenter::tracksFrom(const View& view) const
 
 bool Presenter::remove()
 {
-  if(editing())
-    return true;
+  return editing() || removePicked() || removeClips();
+}
+
+bool Presenter::removePicked()
+{
+  const auto picked = m_view->picked();
+  m_view->setPicked({});
+  if(!picked.clip || !picked.clip->selection.get())
+    return false;
+  auto p = picked.clip->placement();
+  const auto point = removedWith(picked.point);
+  p.settings = withFirstValue(p.settings, point);
+  if(p == picked.clip->placement())
+    return false;
+  EditBuilder edit{m_context.context};
+  edit.place(*picked.clip, p);
+  const CommandDispatcher<> disp{m_context.context.commandStack};
+  if(point == FadePoint::Volume)
+    disp.submit(new Command::SetClipsGain{edit.finish()});
+  else
+    disp.submit(new Command::FadeClips{edit.finish()});
+  return true;
+}
+
+bool Presenter::removeClips()
+{
   const auto clips = selectedClips();
   // Selected by a click where it is empty, the track is not what the key removes.
   if(clips.empty())
@@ -2003,7 +2027,7 @@ void Presenter::fillContextMenu(
     menu.addAction(tr("Copy"), QKeySequence::Copy, this, [this] { copy(); });
     paste();
     menu.addAction(
-        tr("Remove clips"), QKeySequence::Delete, this, [this] { remove(); });
+        tr("Remove clips"), QKeySequence::Delete, this, [this] { removeClips(); });
   }
   else
   {

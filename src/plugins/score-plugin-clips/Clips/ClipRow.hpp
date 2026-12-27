@@ -138,6 +138,8 @@ private:
   void ungrabbed();
   void drag(QPointF pos);
   void reset(FadePoint point);
+  //! What Delete takes of the fades: what is lit, if there is something of it
+  [[nodiscard]] FadePoint removable() const;
   void toggleLoop();
   //! Where nothing of the clip takes the mouse
   [[nodiscard]] bool isBackground(QPointF scenePos) const;

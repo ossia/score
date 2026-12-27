@@ -1218,7 +1218,44 @@ TEST_CASE("The slope of a fade is taken as the segment of an automation", "[clip
     CHECK(view.picked().point == FadePoint::InBend);
     f.click({400, 60});
     CHECK(view.picked().point == FadePoint::None);
+
+    // Delete is about what is lit: the fade, then its clip
+    {
+      EditBuilder edit{f.ctx};
+      auto p = c.placement();
+      p.settings.setFadeOut(ms(100));
+      p.settings.fadeInBend = p.settings.fadeOutBend = 0.5;
+      edit.place(c, p);
+      CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::FadeClips{edit.finish()});
+    }
+    const auto id = c.id();
+    const auto faded = c.clip().settings();
+    for(const bool in : {true, false})
+    {
+      CAPTURE(in);
+      const auto bent = view.fadeLine(c, faded)->at(in ? 250. : 550.);
+      f.step("the fade", [&] {
+        f.click(bent);
+        CHECK(view.picked().point == (in ? FadePoint::InBend : FadePoint::OutBend));
+        CHECK(f.a.presenter->remove());
+      }, [&] {
+        const auto& s = c.clip().settings();
+        CHECK(s.fadeIn == (in ? ms(0) : ms(100)));
+        CHECK(s.fadeInBend == (in ? 0. : 0.5));
+        CHECK(s.fadeOut == (in ? ms(100) : ms(0)));
+        CHECK(s.fadeOutBend == (in ? 0.5 : 0.));
+        CHECK(c.selection.get());
+        CHECK(view.picked().point == FadePoint::None);
+      });
+      CHECK(c.clip().settings() == faded);
+    }
+    CHECK(c.selection.get());
+    CHECK(f.a.presenter->remove());
+    CHECK(f.track.clips.find(id) == f.track.clips.end());
+    f.doc.commandStack().undo();
+    f.doc.commandStack().undo();
     f.click(on);
+    CHECK(view.picked().point == FadePoint::InBend);
     f.ctx.selectionStack.deselect();
     CHECK(view.picked().point == FadePoint::None);
   });
@@ -3880,6 +3917,30 @@ TEST_CASE("The fade of an open clip is over its slots", "[clips][gui][fullview][
     f.ctx.selectionStack.deselect();
     score::test::spin(50);
     CHECK(over.picked() == FadePoint::None);
+
+    // Delete is about the fade that is lit, as in the track
+    const auto pressDelete = [&] {
+      QKeyEvent override{QEvent::ShortcutOverride, Qt::Key_Delete, Qt::NoModifier};
+      override.ignore();
+      QApplication::sendEvent(&view, &override);
+      if(!override.isAccepted())
+        return false;
+      QKeyEvent press{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+      QApplication::sendEvent(&view, &press);
+      return true;
+    };
+    drag(onMedia, {});
+    score::test::spin(50);
+    CHECK(pressDelete());
+    CHECK(stack.currentIndex() == index + 1);
+    CHECK(c.clip().settings().fadeIn == TimeVal::zero());
+    CHECK(c.clip().settings().fadeInBend == 0.);
+    CHECK(over.picked() == FadePoint::None);
+    CHECK(c.selection.get());
+    // Not taken anymore: it is about the clip
+    CHECK_FALSE(pressDelete());
+    stack.undo();
+    CHECK(c.clip().settings() == s);
 
     // Where the automation has something, it is the one which is taken
     QPointF crossing;

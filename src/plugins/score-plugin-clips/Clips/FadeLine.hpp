@@ -121,6 +121,8 @@ dragged(ClipSettings s, const FadeDrag& drag) noexcept;
 //! The point is where it is in a new clip.
 [[nodiscard]] SCORE_PLUGIN_CLIPS_EXPORT ClipSettings
 withFirstValue(ClipSettings s, FadePoint point) noexcept;
+//! What Delete does to what is selected of the line: a slope goes with its fade
+[[nodiscard]] FadePoint removedWith(FadePoint point) noexcept;
 
 //! Whole fades which cross: `in` comes over `out`.
 [[nodiscard]] SCORE_PLUGIN_CLIPS_EXPORT bool

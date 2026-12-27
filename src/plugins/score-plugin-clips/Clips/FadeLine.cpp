@@ -374,6 +374,19 @@ ClipSettings withFirstValue(ClipSettings s, FadePoint point) noexcept
   return s.bounded();
 }
 
+FadePoint removedWith(FadePoint point) noexcept
+{
+  switch(point)
+  {
+    case FadePoint::InBend:
+      return FadePoint::In;
+    case FadePoint::OutBend:
+      return FadePoint::Out;
+    default:
+      return point;
+  }
+}
+
 bool crossfades(const Placement& out, const Placement& in) noexcept
 {
   constexpr auto zero = TimeVal::zero();

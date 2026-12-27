@@ -44,6 +44,9 @@ public:
   bool cut() override;
   bool paste() override;
   bool remove() override;
+  bool removeClips();
+  //! The fade which is lit, before its clip. False when there is nothing of it.
+  bool removePicked();
   bool selectAll() override;
   bool deselectAll() override;
   bool edits(const QObject& selected) const override;

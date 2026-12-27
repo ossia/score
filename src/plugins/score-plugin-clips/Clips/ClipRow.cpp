@@ -178,18 +178,34 @@ bool ClipRow::eventFilter(QObject* watched, QEvent* event)
         cancel();
         return true;
       }
-      if(key->key() != Qt::Key_L || (key->modifiers() & ~Qt::KeypadModifier) || m_dragged)
+      const bool removes
+          = (key->key() == Qt::Key_Delete || key->key() == Qt::Key_Backspace)
+            && removable() != FadePoint::None;
+      if((key->key() != Qt::Key_L && !removes)
+         || (key->modifiers() & ~Qt::KeypadModifier) || m_dragged)
         break;
       // Those have an L of their own, and something else is text
       const auto focus = scene()->focusItem();
-      if(focus
-         && (!dynamic_cast<const Process::LayerView*>(focus)
-             || dynamic_cast<const Track::View*>(focus)
-             || dynamic_cast<const Launcher::View*>(focus)))
+      const bool typed
+          = focus && (focus->flags() & QGraphicsItem::ItemAcceptsInputMethod);
+      // What is under the slope got the focus by the click on it
+      if(removes ? typed
+                 : focus
+                       && (!dynamic_cast<const Process::LayerView*>(focus)
+                           || dynamic_cast<const Track::View*>(focus)
+                           || dynamic_cast<const Launcher::View*>(focus)))
         break;
       key->accept();
       if(event->type() == QEvent::KeyPress && !key->isAutoRepeat())
-        toggleLoop();
+      {
+        if(removes)
+        {
+          reset(removable());
+          m_over->setPicked(FadePoint::None);
+        }
+        else
+          toggleLoop();
+      }
       return true;
     }
     default:
@@ -629,6 +645,13 @@ void ClipRow::reset(FadePoint point)
   else
     m_edit.update<Command::FadeClips>(edit);
   m_edit.commit();
+}
+
+FadePoint ClipRow::removable() const
+{
+  const auto point = removedWith(m_over->picked());
+  const auto& s = m_clip.settings();
+  return withFirstValue(s, point) == s ? FadePoint::None : point;
 }
 
 QString ClipRow::help(Part part) const
