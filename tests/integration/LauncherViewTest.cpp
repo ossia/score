@@ -4347,13 +4347,22 @@ TEST_CASE("A clip of a launcher opens as those of a track", "[launcher][gui][ful
     }
     auto& pres
         = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(f.doc);
-    pres.setDisplayedInterval(&c.content());
-    score::test::spin(200);
-    const auto row = dynamic_cast<ClipRow*>(
-        dynamic_cast<Scenario::FullViewIntervalPresenter&>(
-            *pres.displayedIntervalPresenter())
-            .playedRow());
-    REQUIRE(row);
+    // Again too: the view is already where it was
+    ClipRow* row{};
+    for(int i = 0; i < 2; i++)
+    {
+      pres.setDisplayedInterval(Scenario::closestParentInterval(&f.launcher));
+      score::test::spin(200);
+      pres.setDisplayedInterval(&c.content());
+      score::test::spin(200);
+      row = dynamic_cast<ClipRow*>(
+          dynamic_cast<Scenario::FullViewIntervalPresenter&>(
+              *pres.displayedIntervalPresenter())
+              .playedRow());
+      REQUIRE(row);
+      // In the ruler: under it is the row of the scenes
+      CHECK(row->y() == -2. - ClipRow::Height);
+    }
     for(const auto part : {Part::Start, Part::End, Part::Loop})
       CHECK_FALSE(row->marked(part));
 

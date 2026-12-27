@@ -212,6 +212,7 @@ void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
   m_startNodePresenter->view()->setPos(deltaX, Y);
   m_startStatePresenter->view()->setPos(deltaX, Y);
   m_intervalPresenter->view()->setPos(deltaX, Y);
+  m_intervalPresenter->placeRows();
   m_endStatePresenter->view()->setY(Y);
   m_endEventPresenter->view()->setY(Y);
   m_endNodePresenter->view()->setY(Y);

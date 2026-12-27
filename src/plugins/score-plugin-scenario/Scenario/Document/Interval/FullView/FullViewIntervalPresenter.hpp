@@ -68,6 +68,8 @@ public:
   void on_visibleRectChanged(QRectF);
 
   void setSnapLine(TimeVal t, bool enabled);
+  //! Also when the view is moved: the row of what plays the interval stays in sight
+  void placeRows();
 
   //! Above the interval's view: the ruler
   double topMargin() const noexcept;
@@ -98,7 +100,6 @@ private:
   void updateTimeBars();
   void updateSceneRow();
   void updateSceneRowWidth();
-  void placeRows();
   void placePlayedRow();
   void updateSharedHeight();
   void startSlotDrag(int slot, QPointF) const override;
