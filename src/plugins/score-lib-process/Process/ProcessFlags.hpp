@@ -93,7 +93,8 @@ enum ProcessFlags : int64_t
   //! and empty goes in it, not next to it. Per-type flag.
   HoldsProcesses = SCORE_FLAG(23),
 
-  //! Execution publishes loop edits atomically with the material they refer to.
+  //! Execution publishes the loop, from its creation on, atomically with the
+  //! material it refers to: the hosts do not set it.
   OwnsLoopUpdates = SCORE_FLAG(24),
 
   // clang-format off
