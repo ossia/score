@@ -25,6 +25,7 @@
 #include <QDir>
 #include <QMimeData>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 
@@ -34,6 +35,7 @@
 
 
 #include <algorithm>
+#include <bitset>
 
 namespace NoteRack
 {
@@ -121,14 +123,12 @@ struct Dropping
   Macro& m;
   const Model& model;
   const score::DocumentContext& ctx;
-  //! One for each thing, the next one first
-  std::vector<PadPlace> places;
+  PadPlace at;
   //! In the pad that is there, chosen before anything changes.
   PadSource source;
   std::vector<UuidKey<Process::ProcessModel>> inFile;
   int32_t first{};
   int32_t last{};
-  PadPlace at{places.back()};
 
   int32_t place(const NewEffect& made)
   {
@@ -164,13 +164,9 @@ struct Dropping
       source = nullptr;
   }
 
-  void nextFile()
+  void nextFile(PadPlace place)
   {
-    if(last == 0)
-      return;
-    places.pop_back();
-    if(!places.empty())
-      at = places.back();
+    at = place;
     source = {};
     inFile.clear();
     last = 0;
@@ -258,7 +254,7 @@ void moveHere(
       return;
     const auto box = qobject_cast<const Scenario::IntervalModel*>(from->parent());
     Macro m{new DropOnPadsMacro, ctx};
-    Dropping d{m, *to, ctx, {at}, source};
+    Dropping d{m, *to, ctx, at, source};
     const auto id = d.place(EffectSequencer::fromHere(*from, cabledPorts(*from), ctx));
     if(id == 0)
       return;
@@ -292,50 +288,97 @@ bool canDropOnPads(
             });
 }
 
-int droppedPads(const QMimeData& mime, const score::DocumentContext& ctx)
+std::vector<std::optional<uint8_t>> notesInNames(const QStringList& files)
+{
+  static const QRegularExpression named{
+      QStringLiteral("(?<![A-Za-z0-9#])([A-G])([#sb]?)(-?[0-9])(?![A-Za-z0-9])")};
+  static const QRegularExpression numbered{
+      QStringLiteral("(?<![A-Za-z0-9.])([0-9]{2,3})(?![A-Za-z0-9.]| ?[Bb][Pp][Mm])")};
+  // The lowest key of a piano: those before number the files
+  static constexpr int least = 21;
+
+  std::vector<std::optional<uint8_t>> res(files.size()), numbers(files.size());
+  std::bitset<notes> taken;
+  bool allNumbered = true;
+  for(qsizetype i = 0; i < files.size(); i++)
+  {
+    const auto name = QFileInfo{files[i]}.completeBaseName();
+    if(const auto m = named.match(name); m.hasMatch())
+    {
+      static constexpr int semitones[] = {9, 11, 0, 2, 4, 5, 7};
+      const auto sign = m.captured(2);
+      const int note = semitones[m.captured(1)[0].unicode() - u'A']
+                       + 12 * (m.captured(3).toInt() + 1)
+                       + (sign.isEmpty() ? 0 : sign == QLatin1Char('b') ? -1 : 1);
+      if(note >= 0 && note < notes)
+      {
+        if(!taken.test(note))
+          res[i] = uint8_t(note);
+        taken.set(note);
+        continue;
+      }
+    }
+    int found = 0;
+    for(auto it = numbered.globalMatch(name); it.hasNext();)
+      if(const int n = it.next().captured(1).toInt(); n >= least && n < notes)
+      {
+        numbers[i] = uint8_t(n);
+        found++;
+      }
+    allNumbered &= found == 1;
+  }
+  for(const auto& n : numbers)
+  {
+    if(!n)
+      continue;
+    allNumbered &= !taken.test(*n);
+    taken.set(*n);
+  }
+  if(allNumbered)
+    for(std::size_t i = 0; i < res.size(); i++)
+      if(numbers[i])
+        res[i] = numbers[i];
+  return res;
+}
+
+std::vector<std::optional<uint8_t>>
+droppedPads(const QMimeData& mime, const score::DocumentContext& ctx)
 {
   const auto urls = mime.urls();
   if(urls.isEmpty() || mime.hasFormat(score::mime::processpreset())
      || mime.hasFormat(score::mime::layerdata()))
-    return 1;
+    return {std::nullopt};
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
   const auto& samplers = ctx.app.interfaces<PadSamplerList>();
-  return ossia::count_if(openFolders(urls, notes, ctx), [&](const QUrl& url) {
+  // Without a name for what is no sound
+  QStringList files;
+  for(const auto& url : openFolders(urls, notes, ctx))
+  {
     const auto file = url.toLocalFile();
-    if(const auto suffix = QFileInfo{file}.suffix(); suffix == QStringLiteral("scp")
-                                                      || suffix == QStringLiteral("layer"))
-      return true;
-    return ossia::any_of(handlers.candidates(score::FilePath{file}), [&](auto handler) {
-      return handler->processKey() != soundFile() || samplers.find(file, ctx.app);
-    });
-  });
+    const auto suffix = QFileInfo{file}.suffix();
+    bool sound = false, other = suffix == QStringLiteral("scp")
+                                || suffix == QStringLiteral("layer");
+    if(!other)
+      for(const auto handler : handlers.candidates(score::FilePath{file}))
+        (handler->processKey() == soundFile() ? sound : other) = true;
+    if(other)
+      files.push_back(QString{});
+    else if(sound && samplers.find(file, ctx.app))
+      files.push_back(file);
+  }
+  return notesInNames(files);
 }
 
-std::vector<PadPlace>
-filledPads(const Model& model, PadPlace at, int count, DropFill fill)
+std::vector<std::optional<PadPlace>> filledPads(
+    const Model& model, PadPlace at, const std::vector<std::optional<uint8_t>>& asked,
+    DropFill fill)
 {
-  std::vector<PadPlace> res;
-  count = std::min(count, notes);
-  if(count <= 0)
+  const auto count = std::min(asked.size(), std::size_t(notes));
+  std::vector<std::optional<PadPlace>> res(count);
+  if(count == 0)
     return res;
-  res.reserve(count);
   const auto first = model.pad(at.pad);
-  if(count == 1)
-  {
-    if(first)
-      res.push_back({.pad = at.pad, .note = first->note});
-    else
-      res.push_back({.note = at.note.value_or(model.freeNote())});
-    return res;
-  }
-
-  if(!first && !at.note)
-    fill = DropFill::EmptyPads;
-  const int start = first ? first->note : at.note.value_or(36);
-  for(int i = 0; i < notes && std::ssize(res) < count; i++)
-  {
-    const auto note = uint8_t((start + i) % notes);
-    const Pad* there = i == 0 ? first : nullptr;
+  const auto find = [&](uint8_t note, const Pad* there) {
     bool full = false;
     for(const auto& pad : model.pads())
       if(pad.note == note)
@@ -344,9 +387,45 @@ filledPads(const Model& model, PadPlace at, int count, DropFill fill)
         if(!there)
           there = &pad;
       }
-    if(!full || fill == DropFill::Replace)
-      res.push_back({.pad = there ? there->id : 0, .note = note});
+    return std::pair{PadPlace{.pad = there ? there->id : 0, .note = note}, full};
+  };
+  const bool anywhere = !first && !at.note;
+  if(count == 1)
+  {
+    if(first)
+      res[0] = {.pad = at.pad, .note = first->note};
+    else if(anywhere && asked[0] && !find(*asked[0], nullptr).second)
+      res[0] = find(*asked[0], nullptr).first;
+    else
+      res[0] = {.note = at.note.value_or(model.freeNote())};
+    return res;
   }
+
+  if(anywhere)
+    fill = DropFill::EmptyPads;
+  std::bitset<notes> taken;
+  const auto place = [&](std::size_t i, uint8_t note, const Pad* there) {
+    if(taken.test(note))
+      return false;
+    const auto [found, full] = find(note, there);
+    if(full && fill == DropFill::EmptyPads)
+      return false;
+    res[i] = found;
+    taken.set(note);
+    return true;
+  };
+  for(std::size_t i = 0; i < count; i++)
+    if(asked[i])
+      place(i, *asked[i], first && first->note == *asked[i] ? first : nullptr);
+
+  const int start = first ? first->note : at.note.value_or(36);
+  int next = 0;
+  for(std::size_t i = 0; i < count; i++)
+    while(!res[i] && next < notes)
+    {
+      place(i, uint8_t((start + next) % notes), next == 0 ? first : nullptr);
+      next++;
+    }
   return res;
 }
 
@@ -407,25 +486,29 @@ void dropOnPads(
   if(ossia::all_of(dropped, nothingElse))
     return;
 
-  auto fill = DropFill::Replace;
-  const int count = int(ossia::count_if(dropped, [&](auto& d) { return !nothingElse(d); }));
-  auto places = filledPads(model, at, count, fill);
-  const auto full = ossia::count_if(places, [&](const PadPlace& p) {
-    const auto pad = model.pad(p.pad);
+  QStringList names;
+  for(const auto& d : dropped)
+    if(!nothingElse(d))
+      names.push_back(
+          !d.processes.empty() && ossia::all_of(d.processes, isSound) ? d.file
+                                                                      : QString{});
+  const auto asked = notesInNames(names);
+  auto places = filledPads(model, at, asked);
+  const auto full = ossia::count_if(places, [&](const auto& p) {
+    const auto pad = p ? model.pad(p->pad) : nullptr;
     return pad && !model.isEmpty(*pad);
   });
-  if(count > 1 && full > 0 && options.chooseFill)
+  if(asked.size() > 1 && full > 0 && options.chooseFill)
   {
     const auto chosen = options.chooseFill(int(full));
     if(!alive || !chosen)
       return;
-    fill = *chosen;
-    places = filledPads(model, at, count, fill);
+    places = filledPads(model, at, asked, *chosen);
   }
-  if(places.empty())
+  const auto placed = ossia::find_if(places, [](const auto& p) { return p.has_value(); });
+  if(placed == places.end())
     return;
-  at = places.front();
-  std::ranges::reverse(places);
+  at = **placed;
 
   // A pad takes the place of all of the other
   PadSource source;
@@ -433,11 +516,18 @@ void dropOnPads(
      && !chooseSource(model, at, ctx, options, source))
     return;
   Macro m{new DropOnPadsMacro, ctx};
-  Dropping to{m, model, ctx, std::move(places), source};
+  Dropping to{m, model, ctx, at, source};
+  std::size_t next = 0;
+  bool begun = false;
   for(const auto& d : dropped)
   {
-    if(to.places.empty())
-      break;
+    if(nothingElse(d))
+      continue;
+    const auto thing = next++;
+    if(thing >= places.size() || !places[thing])
+      continue;
+    if(std::exchange(begun, true))
+      to.nextFile(*places[thing]);
     if(d.preset)
     {
       if(isPadPreset(*d.preset))
@@ -461,7 +551,6 @@ void dropOnPads(
         heard = true;
       }
     }
-    to.nextFile();
   }
   if(to.first == 0)
   {

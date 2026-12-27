@@ -89,6 +89,8 @@ public:
   int32_t selectedPad() const noexcept { return m_selected; }
   //! And its bank.
   void selectPad(int32_t id);
+  //! Of a click at this height in a pad: the higher the louder
+  [[nodiscard]] static uint8_t velocityAt(const QRectF& pad, double y) noexcept;
 
   //! A press that may still change something, and its end without any change.
   bool inGesture() const noexcept { return m_drag != Drag::None; }
@@ -154,7 +156,7 @@ public:
     std::function<void()> split;
     std::function<bool(const QMimeData&)> canDrop;
     //! How many pads it fills
-    std::function<int(const QMimeData&)> droppedPads;
+    std::function<std::vector<std::optional<uint8_t>>(const QMimeData&)> droppedPads;
     std::function<void()> renameSelected;
     std::function<void()> muteSelected;
     std::function<void()> duplicateSelected;
@@ -252,7 +254,8 @@ private:
   std::optional<Hit> m_drop;
   //! What is dragged fills these ones.
   std::bitset<128> m_filled;
-  int m_dropped{};
+  //! What is dragged, with the notes that it asks for
+  std::vector<std::optional<uint8_t>> m_dropped;
   QPointF m_origin;
   QString m_message;
   QBasicTimer m_bankTimer;
@@ -275,6 +278,7 @@ private:
   //! Shown since the last key, until the mouse is used.
   bool m_showCursor{};
   bool m_alone{};
+  bool m_isPlaying{};
   mutable bool m_refreshing{};
 };
 }
