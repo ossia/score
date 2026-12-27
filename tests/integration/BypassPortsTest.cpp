@@ -218,31 +218,46 @@ TEST_CASE("A script edited in a bypassed or muted process stays silent", "[bypas
     REQUIRE(js);
     disp.submit(new JS::EditScript{*js, script("audio>audio"), doc.context()});
     disp.submit(new Process::SetNodeState{*nodal, state});
-    Played play{doc};
-    play.buffers(2);
-    const auto node = [&]() -> const ossia::graph_node& {
-      return *play.plug.context().setup.outlets.at(js->outlets()[0]).first;
-    };
     const auto expected = state == Muted ? ossia::node_state::muted
                                          : ossia::node_state::bypassed;
-    CHECK(node().state() == expected);
-#if defined(SCORE_HAS_GPU_JS)
-    for(const char* ports : {"texture>texture", "audio>audio", "value>texture"})
+    // Null while the script waits for the next play
+    const auto node_in = [&](Played& play) -> const ossia::graph_node* {
+      auto& outlets = play.plug.context().setup.outlets;
+      const auto it = outlets.find(js->outlets()[0]);
+      return it != outlets.end() ? it->second.first.get() : nullptr;
+    };
     {
-      CAPTURE(ports);
-      const auto* before = &node();
-      disp.submit(new JS::EditScript{*js, script(ports), doc.context()});
-      play.sync();
-      REQUIRE(&node() != before);
-      CHECK(node().state() == expected);
-      disp.submit(new Process::SetNodeState{*nodal, On});
-      play.sync();
-      CHECK(node().state() == ossia::node_state::active);
-      doc.commandStack().undo();
-      play.sync();
-      CHECK(node().state() == expected);
-    }
+      Played play{doc};
+      play.buffers(2);
+      REQUIRE(node_in(play));
+      CHECK(node_in(play)->state() == expected);
+#if defined(SCORE_HAS_GPU_JS)
+      // A script that gets or loses texture ports is for another kind of node
+      for(const auto& [ports, runs] :
+          {std::pair{"texture>texture", false}, {"audio>audio", true},
+           {"value>texture", false}})
+      {
+        CAPTURE(ports);
+        disp.submit(new JS::EditScript{*js, script(ports), doc.context()});
+        const auto is = [&](ossia::node_state s) {
+          play.sync();
+          const auto* node = node_in(play);
+          CHECK(bool(node) == runs);
+          if(node)
+            CHECK(node->state() == s);
+        };
+        is(expected);
+        disp.submit(new Process::SetNodeState{*nodal, On});
+        is(ossia::node_state::active);
+        doc.commandStack().undo();
+        is(expected);
+      }
 #endif
+    }
+    Played again{doc};
+    again.buffers(2);
+    REQUIRE(node_in(again));
+    CHECK(node_in(again)->state() == expected);
   });
 }
 
