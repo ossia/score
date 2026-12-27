@@ -28,19 +28,18 @@ char* shortestText(char* out, T value) noexcept
   bits_t bits{};
   static_assert(sizeof(bits) == sizeof(value));
   std::memcpy(&bits, &value, sizeof(bits));
-  // The sign bit, also of -0, which a comparison does not see
-  if(bits >> (8 * sizeof(bits) - 1))
+  // From the bits only: score runs with denormals flushed to zero, where a
+  // subnormal compares equal to 0. The sign bit is also that of -0.
+  constexpr bits_t sign = bits_t(1) << (8 * sizeof(bits) - 1);
+  if(bits & sign)
   {
     *out++ = '-';
-    value = -value;
-  }
-  if(value == T(0))
-  {
-    *out++ = '0';
-    return out;
+    bits &= ~sign;
+    std::memcpy(&value, &bits, sizeof(bits));
   }
 
-  // value = digits * 10^exponent, the fewest digits that read back as it
+  // value = digits * 10^exponent, the fewest digits that read back as it;
+  // 0 for zero
   const auto dec = fmt::detail::dragonbox::to_decimal(value);
   char digits[24];
   const int n = int(fmt::format_to(digits, "{}", dec.significand) - digits);

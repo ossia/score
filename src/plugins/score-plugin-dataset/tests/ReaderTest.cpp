@@ -12,14 +12,17 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <ossia/detail/disable_fpe.hpp>
 #include <ossia/detail/from_chars.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <array>
 
 #include <charconv>
 #include <chrono>
+#include <cfenv>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -2901,15 +2904,33 @@ TEST_CASE("JSON: a document past the budget once parsed is refused before it is"
 }
 
 // A float or a double as text: as std::to_chars writes it, which Apple's
-// library does not have before macOS 13.3.
+// library does not have before macOS 13.3. Also as score runs, with
+// denormals flushed to zero (ossia::disable_fpe()), where a subnormal
+// compares equal to 0.
 TEST_CASE("Numbers are written as std::to_chars writes them", "[dataset][text]")
 {
+  const bool flushed = GENERATE(false, true);
+  INFO((flushed ? "denormals flushed" : "default floating-point mode"));
+  struct Mode
+  {
+    std::fenv_t env{};
+    explicit Mode(bool flush)
+    {
+      std::fegetenv(&env);
+      if(flush)
+        ossia::disable_fpe();
+    }
+    ~Mode() { std::fesetenv(&env); }
+  } mode{flushed};
+
   const auto text = [](auto v) {
     char buf[32];
     return std::string(buf, detail::shortestText(buf, v));
   };
   CHECK(text(0.f) == "0");
   CHECK(text(-0.f) == "-0");
+  CHECK(text(0.0) == "0");
+  CHECK(text(-0.0) == "-0");
   CHECK(text(0.1f) == "0.1");
   CHECK(text(1.5f) == "1.5");
   CHECK(text(-2.25f) == "-2.25");
@@ -2920,15 +2941,25 @@ TEST_CASE("Numbers are written as std::to_chars writes them", "[dataset][text]")
   CHECK(text(1e-5f) == "1e-05");
   CHECK(text(0.00012f) == "0.00012");
   CHECK(text(3.4028235e38f) == "3.4028235e+38");
-  CHECK(text(1e-45f) == "1e-45");
   CHECK(text(0.1) == "0.1");
   CHECK(text(1e100) == "1e+100");
   CHECK(text(1.7976931348623157e308) == "1.7976931348623157e+308");
-  CHECK(text(5e-324) == "5e-324");
   CHECK(text(1'700'000'000.123456789) == "1700000000.1234567");
+  // Subnormal: from their bits, not 0 when flushed
+  const auto fromBits = [](auto bits) {
+    std::conditional_t<sizeof(bits) == 4, float, double> v;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+  };
+  CHECK(text(fromBits(uint32_t{1})) == "1e-45");
+  CHECK(text(fromBits(uint32_t{0x80000001})) == "-1e-45");
+  CHECK(text(fromBits(uint32_t{0x0001'16C2})) == "1e-40");
+  CHECK(text(fromBits(uint64_t{1})) == "5e-324");
+  CHECK(text(fromBits(uint64_t{0x8000'0000'0000'0001})) == "-5e-324");
 
 #if defined(__GLIBCXX__)
-  // Against the standard library where it has them, over random bits
+  // Against the standard library where it has them, over random bits; not
+  // subnormals, which it reads as 0 when they are flushed
   std::mt19937_64 rng{20261226};
   const auto same = [&](auto v) {
     char a[64], b[64];
@@ -2947,14 +2978,12 @@ TEST_CASE("Numbers are written as std::to_chars writes them", "[dataset][text]")
   {
     const uint64_t r = rng();
     const auto r32 = uint32_t(r);
-    float f;
-    std::memcpy(&f, &r32, sizeof(f));
-    double d;
-    std::memcpy(&d, &r, sizeof(d));
-    if(ossia::safe_isfinite(f))
-      differ += !same(f);
-    if(ossia::safe_isfinite(d))
-      differ += !same(d);
+    const bool fNormal = ((r32 >> 23) & 0xff) != 0 && ((r32 >> 23) & 0xff) != 0xff;
+    const bool dNormal = ((r >> 52) & 0x7ff) != 0 && ((r >> 52) & 0x7ff) != 0x7ff;
+    if(fNormal)
+      differ += !same(fromBits(r32));
+    if(dNormal)
+      differ += !same(fromBits(r));
   }
   CHECK(differ == 0);
 #endif
