@@ -3,6 +3,7 @@
 #include <Scenario/Document/Interval/Slot.hpp>
 
 #include <score/command/Command.hpp>
+#include <score/model/ColorReference.hpp>
 
 #include <QPointF>
 

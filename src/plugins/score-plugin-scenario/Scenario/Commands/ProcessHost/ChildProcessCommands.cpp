@@ -1,5 +1,6 @@
 #include "ChildProcessCommands.hpp"
 
+#include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessHost.hpp>
@@ -7,6 +8,7 @@
 #include <Process/TimeValueSerialization.hpp>
 
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
+#include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
@@ -30,8 +32,11 @@
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <QIODevice>
+
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 
 namespace Scenario::Command
 {
@@ -1030,6 +1035,7 @@ ReparentProcess::ReparentProcess(
     , m_oldId{proc.id()}
     , m_newId{idIn(const_cast<QObject&>(target))}
     , m_oldName{proc.metadata().getName()}
+    , m_oldColor{proc.metadata().getColor()}
     , m_oldPos{proc.position()}
     , m_newPos{position.value_or(proc.position())}
     , m_oldSize{proc.size()}
@@ -1088,6 +1094,7 @@ void ReparentProcess::undo(const score::DocumentContext& ctx) const
     moveLastTo(*host, m_oldIndex);
   // Changed there if another one had it.
   proc->metadata().setName(m_oldName);
+  proc->metadata().setColor(m_oldColor);
   // What it holds (a host's children) was resized with it.
   if(const auto inner = descendants(*proc); inner.size() == qsizetype(m_innerDurations.size()))
     for(qsizetype i = 0; i < inner.size(); i++)

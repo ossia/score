@@ -61,7 +61,7 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   auto proc = deserialize_interface(fact, s, ctx, &interval);
   SCORE_ASSERT(proc);
   const bool hadCanvas = interval.hasNodalSlot();
-  AddProcess(interval, proc);
+  RestoreProcess(interval, proc, m_position);
 
   Dataflow::restoreCables(m_cables, ctx);
   Scenario::restoreBuses(m_buses, ctx);

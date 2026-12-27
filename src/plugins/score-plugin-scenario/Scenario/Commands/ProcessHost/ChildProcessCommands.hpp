@@ -3,6 +3,8 @@
 #include <Process/LoadedName.hpp>
 #include <Process/Preset.hpp>
 #include <Process/Process.hpp>
+#include <Process/TimeValue.hpp>
+#include <State/Address.hpp>
 
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
@@ -13,6 +15,7 @@
 
 #include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
+#include <score/model/ColorReference.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/path/ObjectPath.hpp>
 #include <score/model/path/Path.hpp>
@@ -22,6 +25,7 @@
 #include <QByteArray>
 #include <QPointF>
 
+#include <optional>
 #include <vector>
 
 #include <score_plugin_scenario_export.h>
@@ -163,6 +167,7 @@ private:
   //! Among the children of the host it leaves; -1 out of an interval.
   int m_oldIndex{-1};
   QString m_oldName;
+  score::ColorRef m_oldColor;
   QPointF m_oldPos, m_newPos;
   QSizeF m_oldSize;
   TimeVal m_oldDuration;
