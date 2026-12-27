@@ -2399,7 +2399,8 @@ score_add_test(test_integration_magnetism_button
 score_add_test(test_integration_box_border
   SOURCES BoxBorderTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation)
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation score_plugin_fx
+          score_plugin_avnd)
 
 score_add_test(test_integration_empty_place
   SOURCES EmptyPlaceTest.cpp

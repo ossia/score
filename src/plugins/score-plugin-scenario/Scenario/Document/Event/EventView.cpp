@@ -23,12 +23,9 @@ W_OBJECT_IMPL(Scenario::EventView)
 
 namespace Scenario
 {
-//! What is under the slots of a box, after its height
-static constexpr double box_line = 2.;
-
 QRectF EventView::boundingRect() const
 {
-  return {-4., 0., 12., m_height + box_line};
+  return {-4., 0., 12., m_height};
 }
 
 EventView::EventView(EventPresenter& presenter, QGraphicsItem* parent)
@@ -91,7 +88,7 @@ void EventView::paint(
 
   // The last pixel before its date: what starts there has all of its own, and a box
   // that ends there leaves this one. Down to the last line of a box.
-  const QRectF rect{-1., 0., 1., m_height + box_line};
+  const QRectF rect{-1., 0., 1., m_height};
   if(Q_UNLIKELY(isSelected()))
   {
     painter->fillRect(rect, skin.EventSelected());

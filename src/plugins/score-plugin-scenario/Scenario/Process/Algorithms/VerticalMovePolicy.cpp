@@ -18,6 +18,7 @@
 
 #include <ossia/detail/flat_set.hpp>
 
+#include <cmath>
 #include <limits>
 
 namespace Scenario
@@ -62,6 +63,8 @@ void updateEventExtent(ScenarioPresenter& pres, EventPresenter& ev, double view_
     if(st.heightPercentage() > max)
       max = st.heightPercentage();
 
+    // The pixel its box is placed on
+    const double box = std::round(st.heightPercentage() * view_height) / view_height;
     if(const auto& itv_id = st.previousInterval())
     {
       auto itv = s.intervals.find(*itv_id);
@@ -69,9 +72,9 @@ void updateEventExtent(ScenarioPresenter& pres, EventPresenter& ev, double view_
         return;
 
       const double h = (1. + itv->getHeight()) / view_height;
-      if(st.heightPercentage() + h > max)
+      if(box + h > max)
       {
-        max = st.heightPercentage() + h;
+        max = box + h;
       }
     }
     if(const auto& itv_id = st.nextInterval())
@@ -80,9 +83,9 @@ void updateEventExtent(ScenarioPresenter& pres, EventPresenter& ev, double view_
       if(itv == s.intervals.end())
         return;
       const double h = (1. + itv->getHeight()) / view_height;
-      if(itv->smallViewVisible() && st.heightPercentage() + h > max)
+      if(box + h > max)
       {
-        max = st.heightPercentage() + h;
+        max = box + h;
       }
     }
   }

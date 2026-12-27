@@ -44,6 +44,10 @@ public:
   void updateScaling() override;
   double slotsTop() const noexcept override;
   void updateHeight();
+  //! From the event it starts at to the one it ends at, which are on whole pixels
+  double boxWidth() const;
+  //! After the box was moved, or got longer
+  void updateInnerWidth();
   //! Null without scenes, or folded
   SceneRow* sceneRow() const noexcept { return m_sceneRow; }
 
@@ -63,7 +67,8 @@ public:
 
 private:
   double rackHeight() const;
-  void updateSceneRowWidth();
+  //! Without the line of the event that ends it: for all that is in the box
+  double innerWidth() const;
   //! Returns whether it came or went.
   bool updateSceneRow();
   void updateAddLayer();
@@ -102,8 +107,8 @@ private:
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
-  void setHeaderWidth(const LayerSlotPresenter& slot, double w);
-  void setHeaderWidth(const NodalSlotPresenter& slot, double w);
+  void setHeaderWidth(const LayerSlotPresenter& slot, double w) const;
+  void setHeaderWidth(const NodalSlotPresenter& slot, double w) const;
   void createNodalSlot();
 
   SceneRow* m_sceneRow{};

@@ -1117,11 +1117,11 @@ void IntervalModel::setSlotHeight(const SlotId& slot, double height)
 
 double IntervalModel::getHeight() const noexcept
 {
-  double h = SceneRow::shownInBox(*this) ? SceneRow::Height : 0.;
-  const double slotSize = (this->smallViewVisible() ? 1. : 0.);
+  double h = SceneRow::shownInBox(*this) ? SceneRow::Height + 2. : 0.;
+  const bool shown = smallViewVisible();
   for(const auto& slot : m_smallView)
   {
-    h += slot.height * slotSize + SlotHeader::headerHeight()
+    h += (shown ? slot.height : -1.) + SlotHeader::headerHeight()
          + SlotFooter::footerHeight();
   }
   return h;

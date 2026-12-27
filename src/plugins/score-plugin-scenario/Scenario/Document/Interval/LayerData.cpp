@@ -272,15 +272,23 @@ void LayerData::updateLoops(
       SCORE_SOFT_ASSERT(!"Missing layer view !");
   }
 
-  if(!m_layers.empty())
-  {
-    auto& last = m_layers.back();
-    auto w = parent_width - last.container->x();
-    if(w > 0)
-    {
-      last.container->setWidth(w);
-    }
-  }
+  cutLast(parent_width);
+}
+
+void LayerData::cutLast(qreal width)
+{
+  if(m_layers.empty())
+    return;
+  auto& container = *m_layers.back().container;
+  if(const auto w = (m_visibleWidth >= 0. ? m_visibleWidth : width) - container.x();
+     w > 0.)
+    container.setWidth(w);
+}
+
+void LayerData::setVisibleWidth(qreal width)
+{
+  m_visibleWidth = width;
+  cutLast(width);
 }
 
 void LayerData::parentGeometryChanged() const

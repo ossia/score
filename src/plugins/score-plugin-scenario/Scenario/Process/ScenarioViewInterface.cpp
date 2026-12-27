@@ -31,9 +31,17 @@
 #include <score/model/Identifier.hpp>
 
 #include <cmath>
+#include <utility>
 
 namespace Scenario
 {
+//! Boxes are placed on whole pixels, but the height of their slots can end between
+//! two: kept, without what the percentages lose.
+static std::pair<double, double> onPixels(const VerticalExtent& e, double height)
+{
+  return {std::round(e.top() * height), std::round(e.bottom() * height * 64.) / 64.};
+}
+
 ScenarioViewInterface::ScenarioViewInterface(const ScenarioPresenter& presenter)
     : m_presenter{presenter}
 {
@@ -43,11 +51,12 @@ void ScenarioViewInterface::on_eventMoved(const EventPresenter& ev)
 {
   auto h = m_presenter.m_view->boundingRect().height();
 
-  ev.view()->setExtent(ev.extent() * h);
+  const auto [top, bottom] = onPixels(ev.extent(), h);
+  ev.view()->setExtent({top, bottom});
 
   ev.view()->setPos(
       {ev.model().date().toPixels(m_presenter.m_zoomRatio),
-       std::round(ev.extent().top() * h)});
+       top});
 
   // We also have to move all the relevant states
   for(const auto& state : ev.model().states())
@@ -61,7 +70,7 @@ void ScenarioViewInterface::on_eventMoved(const EventPresenter& ev)
   m_presenter.m_view->update();
 }
 
-void ScenarioViewInterface::on_intervalMoved(const TemporalIntervalPresenter& pres)
+void ScenarioViewInterface::on_intervalMoved(TemporalIntervalPresenter& pres)
 {
   auto rect = m_presenter.m_view->boundingRect();
   auto msPerPixel = m_presenter.m_zoomRatio;
@@ -85,7 +94,8 @@ void ScenarioViewInterface::on_intervalMoved(const TemporalIntervalPresenter& pr
     cstr_view.setY(std::round(rect.height() * cstr_model.heightPercentage()));
   }
 
-  cstr_view.setDefaultWidth(cstr_model.duration.defaultDuration().toPixels(msPerPixel));
+  cstr_view.setDefaultWidth(pres.boxWidth());
+  pres.updateInnerWidth();
   cstr_view.setMinWidth(cstr_model.duration.minDuration().toPixels(msPerPixel));
   cstr_view.setMaxWidth(
       cstr_model.duration.isMaxInfinite(),
@@ -101,11 +111,12 @@ void ScenarioViewInterface::on_intervalMoved(const TemporalIntervalPresenter& pr
 void ScenarioViewInterface::on_timeSyncMoved(const TimeSyncPresenter& timesync)
 {
   auto h = m_presenter.m_view->boundingRect().height();
-  timesync.view()->setExtent(timesync.extent() * h);
+  const auto [top, bottom] = onPixels(timesync.extent(), h);
+  timesync.view()->setExtent({top, bottom});
 
   timesync.view()->setPos(
       {timesync.model().date().toPixels(m_presenter.m_zoomRatio),
-       timesync.extent().top() * h});
+       top});
 
   m_presenter.m_view->update();
 }
