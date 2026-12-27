@@ -677,6 +677,14 @@ void NodeRenderer::rebuildMergedScene()
   m_mergeCacheOutput = this->scene;
 }
 
+void NodeRenderer::inputsReordered()
+{
+  if(m_portScenes.size() < 2)
+    return;
+  sceneChanged = true;
+  rebuildMergedScene();
+}
+
 void NodeRenderer::process(int32_t port, const ossia::geometry_spec& v)
 {
   process(port, v, nullptr);
@@ -759,13 +767,11 @@ void NodeRenderer::process(
   }
 }
 
-void NodeRenderer::process(int32_t port, const ossia::transform3d& v)
+ossia::scene_spec
+transformedScene(const ossia::scene_spec& in, const ossia::transform3d& v)
 {
-  // Apply the matrix transform to the last root node in the scene.
-  // Geometry is always pushed before transform for the same edge.
-  // We wrap the last root's children under a scene_transform payload.
-  if(!this->scene.state || this->scene.state->empty())
-    return;
+  if(!in.state || in.state->empty())
+    return in;
 
   // Convert matrix-based transform3d to TRS scene_transform.
   // The matrix is column-major (from QMatrix4x4::data()).
@@ -802,7 +808,7 @@ void NodeRenderer::process(int32_t port, const ossia::transform3d& v)
 
   // Rebuild: wrap the last root under a new parent with [transform, old_root]
   auto new_roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
-  for(auto& root : *this->scene.state->roots)
+  for(auto& root : *in.state->roots)
     new_roots->push_back(root);
 
   if(!new_roots->empty())
@@ -826,12 +832,25 @@ void NodeRenderer::process(int32_t port, const ossia::transform3d& v)
 
   auto new_state = std::make_shared<ossia::scene_state>();
   new_state->roots = std::move(new_roots);
-  if(this->scene.state->materials)
-    new_state->materials = this->scene.state->materials;
-  if(this->scene.state->animations)
-    new_state->animations = this->scene.state->animations;
+  if(in.state->materials)
+    new_state->materials = in.state->materials;
+  if(in.state->animations)
+    new_state->animations = in.state->animations;
 
-  this->scene.state = std::move(new_state);
+  auto out = in;
+  out.state = std::move(new_state);
+  return out;
+}
+
+void NodeRenderer::process(int32_t port, const ossia::transform3d& v)
+{
+  // Apply the matrix transform to the last root node in the scene.
+  // Geometry is always pushed before transform for the same edge.
+  // We wrap the last root's children under a scene_transform payload.
+  if(!this->scene.state || this->scene.state->empty())
+    return;
+
+  this->scene = transformedScene(this->scene, v);
   // transform3d mutates the merged scene in place; republish it on the
   // (port, nullptr) slot since there's no single upstream producer identity
   // for the transformed result.
@@ -923,6 +942,11 @@ BufferView NodeRenderer::bufferForOutput(const Port& output)
 QRhiTexture* NodeRenderer::textureForOutput(const Port& output)
 {
   return nullptr;
+}
+
+QRhiTexture* NodeRenderer::grabbedTexture(const Port& output, TextureKind)
+{
+  return textureForOutput(output);
 }
 
 void NodeRenderer::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)

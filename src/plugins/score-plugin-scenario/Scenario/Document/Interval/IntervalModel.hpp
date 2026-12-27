@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
@@ -47,6 +48,7 @@ class TempoProcess;
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
     : public score::Entity<IntervalModel>
+    , public Process::PictureStack
     , public Nano::Observer
 {
   W_OBJECT(IntervalModel)
@@ -61,6 +63,8 @@ public:
 
   /** Properties of the class **/
   score::EntityMap<Process::ProcessModel, true> processes;
+  //! The processes added last are above.
+  std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
 
   Selectable selection{this};
   ModelConsistency consistency{nullptr};
@@ -492,11 +496,13 @@ QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
 
-//! The same for several nodes that are placed together
+//! The same for several nodes that are placed together. `title`: what is above
+//! each node, and not covered either.
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
-    std::span<const Process::ProcessModel* const> ignore) noexcept;
+    std::span<const Process::ProcessModel* const> ignore,
+    double title = 0.) noexcept;
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPosition(const Scenario::IntervalModel& model) noexcept;

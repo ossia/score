@@ -271,6 +271,18 @@ Process::ProcessModel* Macro::createChildProcess(
   return it != children.end() ? &*it : nullptr;
 }
 
+Process::ProcessModel* Macro::createChildProcess(
+    const Process::ProcessModel& host, const Process::ProcessData& data, QPointF pos)
+{
+  auto p = createChildProcess(host, data.key, data.customData, pos);
+  if(p)
+  {
+    if(!data.prettyName.isEmpty())
+      m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+  }
+  return p;
+}
+
 Process::ProcessModel* Macro::loadChildProcessFromPreset(
     const Process::ProcessModel& host, const Process::Preset& preset, QPointF pos)
 {

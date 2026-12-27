@@ -100,7 +100,6 @@ public:
     // during this command.
 
     // 1. Clear the interval
-    const auto order = Dataflow::cableOrder(ctx);
     const ClearInterval clearCmd{scenar.interval()};
     clearCmd.redo(ctx);
 

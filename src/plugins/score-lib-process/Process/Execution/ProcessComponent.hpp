@@ -74,6 +74,11 @@ public:
   //! their audio there as well.
   virtual void setPropagationTarget(const std::shared_ptr<ossia::graph_node>&) { }
 
+  //! The interval of the process is about to be sent to this date of it. What
+  //! has to be there by then is made now: its commands go before the seek.
+  //! UI thread.
+  virtual void aboutToSeek(ossia::time_value date);
+
   const std::shared_ptr<ossia::time_process>& OSSIAProcessPtr()
   {
     return m_ossia_process;
@@ -97,6 +102,10 @@ public:
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, portsReplaced, commands)
 
 protected:
+  //! What the process plays at this date of its interval, once looped and
+  //! offset.
+  [[nodiscard]] ossia::time_value contentDate(ossia::time_value date) const;
+
   std::shared_ptr<ossia::time_process> m_ossia_process;
 };
 

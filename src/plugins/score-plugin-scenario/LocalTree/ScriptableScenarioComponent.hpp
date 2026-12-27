@@ -11,6 +11,7 @@
 #include <nano_observer.hpp>
 
 #include <atomic>
+#include <initializer_list>
 #include <thread>
 
 namespace ossia

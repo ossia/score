@@ -22,6 +22,7 @@
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
+#include <ossia/dataflow/graph_edge_helpers.hpp>
 #include <ossia/dataflow/node_process.hpp>
 #include <ossia/network/context.hpp>
 
@@ -158,28 +159,115 @@ concept stops_with_extra_tick = avnd::tag_process_exec<Node>
                                 && requires(Node& n) { n.stop(); };
 
 template <typename Node>
-struct node_with_deferred_stop : exec_base_node_t<Node>
+concept follows_process
+    = avnd::tag_process_exec<Node>
+      && (requires(Node& n) { n.start(); } || requires(Node& n) { n.stop(); }
+          || requires(Node& n, util::flicks f) { n.transport(f); });
+
+//! What happens to the process inside a buffer happens before the ticks of
+//! that buffer are run: the calls the object gets for it wait for the ticks
+//! requested until then.
+template <typename Node>
+struct node_with_process_calls : exec_base_node_t<Node>
 {
   using base = exec_base_node_t<Node>;
   using base::base;
 
-  //! Set by the process when it stops, from whichever thread stops it.
-  std::atomic_bool stop_pending{};
+  enum class call_kind : uint8_t
+  {
+    start,
+    stop,
+    transport
+  };
 
   //! The score stopping takes the node away without ticking it again: the
   //! object is stopped as it goes, nothing being processed then.
-  ~node_with_deferred_stop()
+  ~node_with_process_calls()
   {
-    if(stop_pending.exchange(false))
-      this->impl.effect.stop();
+    for(const auto& c : m_calls)
+      if(c.kind == call_kind::stop)
+        call(c);
+  }
+
+  void process_call(call_kind kind, int64_t date = 0) noexcept
+  {
+    const process_call_at c{this->requested_tokens.size(), date, kind};
+    const bool waits = !this->requested_tokens.empty() || !m_calls.empty()
+                       || (stops_with_extra_tick<Node> && kind == call_kind::stop);
+    if(!waits)
+      return call(c);
+    if(m_calls.empty())
+      m_token = 0;
+    m_calls.push_back(c);
   }
 
   void
   run(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept override
   {
-    if(tk.date == tk.prev_date && stop_pending.exchange(false))
-      this->impl.effect.stop();
+    if(m_calls.empty()) [[likely]]
+      return base::run(tk, st);
+    make_calls(m_token, tk.paused());
     base::run(tk, st);
+    if(++m_token >= this->requested_tokens.size())
+    {
+      m_token = 0;
+      if constexpr(!stops_with_extra_tick<Node>)
+        make_calls(this->requested_tokens.size(), true);
+      for(auto& c : m_calls)
+        c.token = 0;
+    }
+  }
+
+private:
+  struct process_call_at
+  {
+    //! The first token it applies to
+    std::size_t token{};
+    int64_t date{};
+    call_kind kind{};
+  };
+  // Eight runs in a buffer
+  std::vector<process_call_at> m_calls = [] {
+    std::vector<process_call_at> v;
+    v.reserve(24);
+    return v;
+  }();
+  std::size_t m_token{};
+
+  void make_calls(std::size_t token, bool empty_tick) noexcept
+  {
+    auto it = m_calls.begin();
+    for(; it != m_calls.end() && it->token <= token; ++it)
+    {
+      if(stops_with_extra_tick<Node> && it->kind == call_kind::stop)
+      {
+        // One stop for each empty tick
+        if(!empty_tick)
+          break;
+        empty_tick = false;
+      }
+      call(*it);
+    }
+    m_calls.erase(m_calls.begin(), it);
+  }
+
+  void call(const process_call_at& c) noexcept
+  {
+    auto& effect = this->impl.effect;
+    switch(c.kind)
+    {
+      case call_kind::start:
+        if_possible(effect.start());
+        break;
+      case call_kind::stop:
+        if_possible(effect.stop());
+        break;
+      case call_kind::transport: {
+        util::flicks f{c.date};
+        if_possible(effect.transport(f));
+        break;
+      }
+    }
   }
 };
 
@@ -187,7 +275,7 @@ struct node_with_deferred_stop : exec_base_node_t<Node>
 //! the object has a worker, the plain avendish node otherwise.
 template <typename Node>
 using exec_node_t = std::conditional_t<
-    stops_with_extra_tick<Node>, node_with_deferred_stop<Node>, exec_base_node_t<Node>>;
+    follows_process<Node>, node_with_process_calls<Node>, exec_base_node_t<Node>>;
 
 template <typename Node>
 class CustomNodeProcess : public ossia::node_process
@@ -196,8 +284,8 @@ class CustomNodeProcess : public ossia::node_process
   void start() override
   {
     node_process::start();
-    auto& n = static_cast<safe_node<Node>&>(*node);
-    if_possible(n.impl.effect.start());
+    if constexpr(follows_process<Node>)
+      process_node().process_call(process_node_t::call_kind::start);
   }
   void pause() override
   {
@@ -215,37 +303,34 @@ class CustomNodeProcess : public ossia::node_process
 
   void stop() override
   {
-    auto& n = static_cast<safe_node<Node>&>(*node);
+    if constexpr(follows_process<Node>)
+      process_node().process_call(process_node_t::call_kind::stop);
+    node_process::stop();
+    // A stopped node is not ticked again: one more, empty tick sends the
+    // note-offs, and stops the object at its start.
     if constexpr(stops_with_extra_tick<Node>)
-    {
-      // A stopped node is not ticked again: one more, empty tick sends the
-      // note-offs, and stops the object at its start.
-      static_cast<node_with_deferred_stop<Node>&>(*node).stop_pending = true;
-      node_process::stop();
-      n.request(ossia::token_request{});
-    }
-    else
-    {
-      if_possible(n.impl.effect.stop());
-      node_process::stop();
-    }
+      node->request_stop_token();
   }
 
   void offset_impl(ossia::time_value date) override
   {
     node_process::offset_impl(date);
-    auto& n = static_cast<safe_node<Node>&>(*node);
-    util::flicks f{date.impl};
-    if_possible(n.impl.effect.transport(f));
+    if constexpr(follows_process<Node>)
+      process_node().process_call(process_node_t::call_kind::transport, date.impl);
   }
 
   void transport_impl(ossia::time_value date) override
   {
     node_process::transport_impl(date);
-    auto& n = static_cast<safe_node<Node>&>(*node);
+    if constexpr(follows_process<Node>)
+      process_node().process_call(process_node_t::call_kind::transport, date.impl);
+  }
 
-    util::flicks f{date.impl};
-    if_possible(n.impl.effect.transport(f));
+private:
+  using process_node_t = node_with_process_calls<Node>;
+  process_node_t& process_node() const noexcept
+  {
+    return static_cast<process_node_t&>(*node);
   }
 };
 
@@ -326,6 +411,8 @@ public:
     node->root_outputs().reserve(element.outlets().size());
 
     node->prepare(*ctx.execState.get()); // Preparation of the ossia side
+    if constexpr(stops_with_extra_tick<Node>)
+      node->reserve_requests(ossia::graph_node::split_requests);
 
     if_possible(node->impl.effect.ossia_state = st);
     if_possible(node->impl.effect.io_context = &net_ctx.context);
@@ -689,6 +776,12 @@ public:
         {
           const auto& inbuf = port_st->new_inls_buffer;
           const auto& outbuf = port_st->new_outls_buffer;
+          ossia::disconnect_off(*g, *node, [&]<typename Port>(const Port* port) {
+            if constexpr(std::is_same_v<Port, ossia::inlet>)
+              return !ossia::contains(inbuf, port);
+            else
+              return !ossia::contains(outbuf, port);
+          });
           for(auto* p : node->root_inputs())
           {
             if(ossia::contains(inbuf, p))

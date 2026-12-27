@@ -44,6 +44,12 @@ public:
 
   void updatePalette(const QString& str)
   {
+    if(str.isEmpty())
+    {
+      score::setInputValidity(*this, score::InputValidity::Valid);
+      return;
+    }
+
     QString s = str;
     int i = 0;
     auto validity = score::InputValidity::Valid;

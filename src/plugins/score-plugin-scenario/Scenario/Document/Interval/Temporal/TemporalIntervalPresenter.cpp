@@ -29,6 +29,7 @@
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPorts.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
@@ -548,8 +549,10 @@ void TemporalIntervalPresenter::createSlot(int pos, const Slot& aSlt)
     {
       NodalSlotPresenter p;
       p.header = new SlotHeader{*this, (int)m_model.smallView().size(), this->view()};
+      IntervalPorts::inHeader(m_model, m_context, p.header);
       p.footer
           = new AmovibleSlotFooter{*this, (int)m_model.smallView().size(), this->view()};
+      IntervalPorts::inFooter(m_model, m_context, p.footer, 15.);
       auto nodal = new NodalIntervalView{
           NodalIntervalView::OnlyEffects, this->model(), this->context(), this->view()};
       nodal->setFlag(QGraphicsItem::ItemClipsChildrenToShape, true);

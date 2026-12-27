@@ -108,14 +108,26 @@ public:
   }
 
   int nodeId{-1};
+  //! Its place in the node, when it is not the one it has in the process.
+  int nodePort{-1};
   // Model outlet order includes value ports; unregistered outlets return {-1, -1}.
-  ossia::gfx::port_index graphicsPort() const noexcept;
+  // An outlet that forwards has no node: it is the one of what it forwards, the
+  // topmost if several play.
+  ossia::gfx::port_index graphicsPort() const;
 };
 
 struct SCORE_PLUGIN_GFX_TEST_EXPORT TextureInletFactory final
     : public Dataflow::AutomatablePortFactory
 {
   using Model_T = TextureInlet;
+  Process::Port* makePort(
+      bool input, Process::PortType type, const QString& name, Id<Process::Port> id,
+      QObject* parent) override
+  {
+    if(input != true || type != Process::PortType::Texture)
+      return nullptr;
+    return new Model_T{name, id, parent};
+  }
   UuidKey<Process::Port> concreteKey() const noexcept override
   {
     return Metadata<ConcreteKey_k, Model_T>::get();
@@ -136,6 +148,14 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT TextureInletFactory final
 struct TextureOutletFactory final : public Dataflow::AutomatablePortFactory
 {
   using Model_T = TextureOutlet;
+  Process::Port* makePort(
+      bool input, Process::PortType type, const QString& name, Id<Process::Port> id,
+      QObject* parent) override
+  {
+    if(input != false || type != Process::PortType::Texture)
+      return nullptr;
+    return new Model_T{name, id, parent};
+  }
   UuidKey<Process::Port> concreteKey() const noexcept override
   {
     return Metadata<ConcreteKey_k, Model_T>::get();
@@ -215,6 +235,14 @@ public:
 struct GeometryInletFactory final : public Dataflow::AutomatablePortFactory
 {
   using Model_T = GeometryInlet;
+  Process::Port* makePort(
+      bool input, Process::PortType type, const QString& name, Id<Process::Port> id,
+      QObject* parent) override
+  {
+    if(input != true || type != Process::PortType::Geometry)
+      return nullptr;
+    return new Model_T{name, id, parent};
+  }
   UuidKey<Process::Port> concreteKey() const noexcept override
   {
     return Metadata<ConcreteKey_k, Model_T>::get();
@@ -235,6 +263,14 @@ struct GeometryInletFactory final : public Dataflow::AutomatablePortFactory
 struct GeometryOutletFactory final : public Dataflow::AutomatablePortFactory
 {
   using Model_T = GeometryOutlet;
+  Process::Port* makePort(
+      bool input, Process::PortType type, const QString& name, Id<Process::Port> id,
+      QObject* parent) override
+  {
+    if(input != false || type != Process::PortType::Geometry)
+      return nullptr;
+    return new Model_T{name, id, parent};
+  }
   UuidKey<Process::Port> concreteKey() const noexcept override
   {
     return Metadata<ConcreteKey_k, Model_T>::get();

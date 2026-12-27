@@ -31,6 +31,7 @@
 #include <Execution/DeviceAddresses.hpp>
 #include <Execution/Settings/ExecutorModel.hpp>
 #include <Execution/Telemetry.hpp>
+#include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include <score/actions/ActionManager.hpp>
 #include <score/model/ComponentUtils.hpp>
@@ -116,6 +117,10 @@ DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* paren
     if(auto d = dev->getDevice())
       onDeviceChanged(d, nullptr);
   });
+  // Many devices do not tell of the addresses added by hand
+  connect(
+      &devs.explorer(), &QAbstractItemModel::rowsInserted, this,
+      &DocumentPlugin::requestExpressionUpdate);
 
   connect(
       this, &DocumentPlugin::finished, this, &DocumentPlugin::on_finished,
@@ -743,6 +748,7 @@ void DocumentPlugin::reload(TriggerPolicy triggers, Scenario::IntervalModel& cst
     m_ctxData->setupContext.connectCable(cable, t);
   }
   t.run_all();
+  m_ctxData->setupContext.applyChanges();
 
   m_telemetry->executionStarted();
 
@@ -886,6 +892,11 @@ void DocumentPlugin::playStopState()
     return;
   auto& sm = scenar->baseScenario().endState();
   Engine::score_to_ossia::play_state_from_ui(sm, this->context());
+}
+
+const Context* DocumentPlugin::runningContext() const noexcept
+{
+  return isPlaying() ? &m_ctxData->context : nullptr;
 }
 
 bool DocumentPlugin::isPlaying() const

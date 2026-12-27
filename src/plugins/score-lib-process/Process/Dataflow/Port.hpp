@@ -22,6 +22,10 @@
 #include <score_lib_process_export.h>
 #include <smallfun.hpp>
 
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 #include <verdigris>
 
 #if __cpp_constexpr >= 201907
@@ -129,7 +133,8 @@ public:
   //! ports; not saved.
   bool valueNotSaved{};
 
-  void addCable(const Process::Cable& c);
+  //! At this place among the others, or at the end if there is none such.
+  void addCable(const Process::Cable& c, int position = -1);
   void removeCable(const Path<Process::Cable>& c);
   void takeCables(Process::Port&& c);
 
@@ -186,6 +191,8 @@ public:
   void descriptionChanged(const QString& txt)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, descriptionChanged, txt)
   void cablesChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cablesChanged)
+  //! One of them was turned on or off
+  void cableSwitched() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cableSwitched)
   void addressChanged(const State::AddressAccessor& address)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressChanged, address)
   void executionReset() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, executionReset)
@@ -232,6 +239,17 @@ protected:
 //! port it is when it has no name at all (ports of some older documents)
 SCORE_LIB_PROCESS_EXPORT QString displayName(const Port& port);
 
+enum class AddressUse : uint8_t
+{
+  //! Read along with the cables and the scenes: the most recent value wins
+  On,
+  //! Kept, but not read
+  Off,
+  //! In the scores saved before there was a choice: read while the cables are
+  //! idle
+  WhenIdle
+};
+
 class SCORE_LIB_PROCESS_EXPORT Inlet : public Port
 {
   W_OBJECT(Inlet)
@@ -247,6 +265,11 @@ public:
       ossia::inlet&,
       const smallfun::function<void(Inlet&, ossia::inlet&)>&) const noexcept;
 
+  //! How the address is read. On when there is none; when it gets one, too.
+  AddressUse addressUse() const noexcept { return m_addressUse; }
+  void setAddressUse(AddressUse use);
+  void addressUseChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressUseChanged)
+
 protected:
   Inlet() = delete;
   Inlet(const Inlet&) = delete;
@@ -256,6 +279,10 @@ protected:
   Inlet(JSONObject::Deserializer& vis, QObject* parent);
   Inlet(DataStream::Deserializer&& vis, QObject* parent);
   Inlet(JSONObject::Deserializer&& vis, QObject* parent);
+
+private:
+  friend class Port;
+  AddressUse m_addressUse{};
 };
 
 class SCORE_LIB_PROCESS_EXPORT ControlInlet : public Inlet
@@ -287,6 +314,8 @@ public:
   QByteArray saveData() const noexcept override;
   void loadData(const QByteArray& arr, PortLoadDataFlags = {}) noexcept override;
 
+  //! What it lets choose, if it is a list of named values
+  virtual std::vector<std::pair<QString, ossia::value>> namedValues() const;
 public:
   void valueChanged(const ossia::value& v)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, valueChanged, v)

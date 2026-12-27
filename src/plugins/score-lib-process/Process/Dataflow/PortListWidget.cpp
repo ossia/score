@@ -29,8 +29,11 @@
 #include <Process/Dataflow/PortType.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
+#include <Process/Commands/ReorderCables.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Execution/SourcesWatch.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ProcessHost.hpp>
 
@@ -103,8 +106,8 @@ public:
     connect(&port, &Port::exposedChanged, this, &PortButton::describe);
     connect(&port, &Port::cablesChanged, this, &PortButton::describe);
     connect(&port, &Port::addressChanged, this, &PortButton::describe);
-    if(auto audio = qobject_cast<const AudioOutlet*>(&port))
-      connect(audio, &AudioOutlet::propagateChanged, this, &PortButton::describe);
+    if(auto outlet = qobject_cast<const Outlet*>(&port))
+      connect(outlet, &Outlet::propagateChanged, this, &PortButton::describe);
     describe();
   }
 
@@ -117,8 +120,8 @@ public:
 private:
   bool propagated() const
   {
-    auto audio = qobject_cast<const AudioOutlet*>(m_port.data());
-    return audio && audio->propagate();
+    auto outlet = qobject_cast<const Outlet*>(m_port.data());
+    return outlet && outlet->propagate();
   }
 
   void describe()
@@ -232,6 +235,7 @@ PortListWidget::PortListWidget(
     : QWidget{parent}
     , m_process{proc}
     , m_ctx{ctx}
+    , m_lists{List{.name = "PortListInputs"}, List{.name = "PortListOutputs"}}
 {
   auto lay = new Inspector::VBoxLayout{this};
   lay->setSpacing(0);
@@ -249,29 +253,191 @@ PortListWidget::~PortListWidget() = default;
 
 void PortListWidget::reload()
 {
-  // What was folded stays folded
-  const bool inputs = !m_inputs || m_inputs->isExpanded();
-  const bool outputs = !m_outputs || m_outputs->isExpanded();
-  // Without ports there is no new section to replace them
-  delete std::exchange(m_inputs, nullptr);
-  delete std::exchange(m_outputs, nullptr);
-
-  auto add = [this](
-                 const QString& title, const QString& name, const auto& ports,
-                 bool expanded) {
-    auto* section = new Inspector::Section{title, this};
-    section->setObjectName(name);
-    section->content()->setObjectName(name + QStringLiteral("Rows"));
-    for(auto port : ports)
-      PortWidgetSetup::setupInInspector(*port, m_ctx, section->rows(), section->form());
-    section->setExpanded(expanded);
-    layout()->addWidget(section);
-    return section;
+  // Some processes change both and only tell one: a list whose ports are the same
+  // is not touched
+  const auto host = m_process.asHost();
+  const auto listed = [&](const auto& all) {
+    std::vector<const Port*> ports;
+    ports.reserve(all.size());
+    for(const Port* port : all)
+      if(!host || host->usesOwnPorts() || host->innerPort(*port))
+        ports.push_back(port);
+    return ports;
   };
-  if(!m_process.inlets().empty())
-    m_inputs = add(tr("Inputs"), QStringLiteral("PortListInputs"), m_process.inlets(), inputs);
-  if(!m_process.outlets().empty())
-    m_outputs = add(tr("Outputs"), QStringLiteral("PortListOutputs"), m_process.outlets(), outputs);
+  update(m_lists[0], true, !m_process.inlets().empty(), listed(m_process.inlets()));
+  update(m_lists[1], false, !m_process.outlets().empty(), listed(m_process.outlets()));
+}
+
+void PortListWidget::update(
+    List& list, bool input, bool any, const std::vector<const Port*>& ports)
+{
+  const auto user_ports = m_process.userPorts();
+  const bool add = user_ports && !user_ports->newPorts(input).empty();
+  if(!add && !any)
+  {
+    if(list.section)
+      list.expanded = list.section->isExpanded();
+    delete std::exchange(list.section, nullptr);
+    list.rows.clear();
+    list.form.reset();
+    return;
+  }
+
+  if(!list.section)
+  {
+    // What was folded stays folded
+    list.section = new Inspector::Section{input ? tr("Inputs") : tr("Outputs"), this};
+    list.section->setObjectName(QLatin1String{list.name});
+    list.section->content()->setObjectName(
+        QLatin1String{list.name} + QStringLiteral("Rows"));
+    list.section->setExpanded(list.expanded);
+    list.form.emplace(list.section->rows(), *list.section->header());
+    static_cast<QBoxLayout*>(layout())->insertWidget(input ? 0 : -1, list.section);
+    if(const auto outputs = m_lists[1].section; input && outputs)
+      setTabOrder(outputs->header()->previousInFocusChain(), list.section->header());
+  }
+  if(add && !list.add)
+  {
+    list.add = makeAddButton(input);
+    list.section->addHeaderWidget(list.add);
+  }
+  else if(!add)
+  {
+    delete list.add;
+  }
+
+  ossia::hash_map<const Port*, int> places;
+  places.reserve(list.rows.size());
+  for(int k = 0; k < std::ssize(list.rows); k++)
+  {
+    // One that is not there anymore can be where a new one is
+    const auto& r = list.rows[k];
+    if(r.port && bool(r.remove) == (user_ports && user_ports->contains(*r.port))
+       && r.shown == Shown{*r.port})
+      places.emplace(r.port.data(), k);
+  }
+  std::vector<int> from;
+  from.reserve(ports.size());
+  std::vector<PortRows> rows;
+  rows.reserve(ports.size());
+  for(auto port : ports)
+  {
+    const auto it = places.find(port);
+    from.push_back(it != places.end() ? it->second : -1);
+    if(it != places.end())
+      rows.push_back(std::move(list.rows[it->second]));
+    else
+      rows.push_back({.port = port, .shown = Shown{*port}});
+  }
+  list.rows = std::move(rows);
+
+  auto& form = list.section->rows();
+  list.form->arrange(from, [&](int i) {
+    auto& row = list.rows[i];
+    const Port& port = *ports[i];
+    const int first = form.rowCount();
+    PortWidgetSetup::setupInInspector(port, m_ctx, form, list.section->form());
+    if(user_ports && user_ports->contains(port))
+      form.addRow(QString{}, makeUserPortEditor(port, row.remove));
+    if(first < form.rowCount())
+      for(auto role : {QFormLayout::LabelRole, QFormLayout::FieldRole})
+        if(auto item = form.itemAt(first, role); item && item->widget())
+          return follow(list, port, *item->widget());
+  });
+  if(list.add)
+    setTabOrder(list.section->header(), list.add);
+  // It can be that nothing keeps them anymore
+  for(auto& row : list.rows)
+    if(row.remove)
+      showWhyKept(*row.remove, *row.port);
+}
+
+void PortListWidget::follow(List& list, const Port& port, QWidget& rows)
+{
+  // All rows follow these by themselves, but not always a new domain
+  const auto changed = [&list, &port] {
+    const auto it
+        = ossia::find_if(list.rows, [&](const auto& r) { return r.port == &port; });
+    if(it != list.rows.end())
+      it->shown = Shown{port};
+  };
+  connect(&port, &Port::cablesChanged, &rows, changed);
+  connect(&port, &Port::addressChanged, &rows, changed);
+  if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+  {
+    connect(audio, &AudioOutlet::gainChanged, &rows, changed);
+    connect(audio, &AudioOutlet::panChanged, &rows, changed);
+  }
+}
+
+void PortListWidget::showWhyKept(QToolButton& remove, const Port& port) const
+{
+  const auto kept = m_process.userPorts()->whyKept(port);
+  remove.setEnabled(kept.isEmpty());
+  score::setHelp(&remove, kept.isEmpty() ? tr("Remove the port") : kept);
+}
+
+QToolButton* PortListWidget::makeAddButton(bool input)
+{
+  auto button = new QToolButton{this};
+  button->setObjectName(
+      input ? QStringLiteral("AddInput") : QStringLiteral("AddOutput"));
+  button->setText(QStringLiteral("+"));
+  Process::showAsAdd(*button);
+  button->setAutoRaise(true);
+  button->setPopupMode(QToolButton::InstantPopup);
+  score::setHelp(button, input ? tr("Add an input") : tr("Add an output"));
+
+  auto menu = new QMenu{button};
+  const auto fill = [this, menu, input] {
+    menu->clear();
+    // Queued: the list is made again by the command.
+    for(auto& port : m_process.userPorts()->newPorts(input))
+      connect(
+          menu->addAction(port.text), &QAction::triggered, this,
+          [this, make = std::move(port.make)] {
+        if(auto cmd = make())
+          CommandDispatcher<>{m_ctx.commandStack}.submit(cmd);
+      }, Qt::QueuedConnection);
+  };
+  fill();
+  connect(menu, &QMenu::aboutToShow, this, fill);
+  button->setMenu(menu);
+  return button;
+}
+
+QWidget*
+PortListWidget::makeUserPortEditor(const Port& port, QPointer<QToolButton>& remove)
+{
+  auto row = new QWidget{this};
+  auto hl = new score::MarginLess<QHBoxLayout>{row};
+  hl->setSpacing(4);
+
+  const QPointer<const Port> p{&port};
+  auto name = new QLineEdit{port.name(), row};
+  name->setObjectName(QStringLiteral("PortName"));
+  score::setHelp(name, tr("Name of the port"));
+  connect(&port, &Port::nameChanged, name, &QLineEdit::setText);
+  connect(name, &QLineEdit::editingFinished, this, [this, name, p] {
+    if(p && !name->text().isEmpty() && name->text() != p->name())
+      if(auto cmd = m_process.userPorts()->makeRename(*p, name->text()))
+        CommandDispatcher<>{m_ctx.commandStack}.submit(cmd);
+  });
+  hl->addWidget(name, 1);
+
+  remove = new QToolButton{row};
+  remove->setObjectName(QStringLiteral("RemovePort"));
+  remove->setText(QStringLiteral("\u2212"));
+  remove->setAutoRaise(true);
+  connect(
+      remove, &QToolButton::clicked, this,
+      [this, p] {
+    if(p)
+      if(auto cmd = m_process.userPorts()->makeRemove(*p))
+        CommandDispatcher<>{m_ctx.commandStack}.submit(cmd);
+  }, Qt::QueuedConnection);
+  hl->addWidget(remove);
+  return row;
 }
 
 AddressStatus
@@ -279,6 +445,16 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
 {
   AddressStatus st;
   if(!port.address().isSet())
+    return st;
+
+  const auto in = qobject_cast<const Inlet*>(&port);
+  if(in && in->addressUse() == AddressUse::Off)
+  {
+    st.kind = Unused;
+    st.reason = QObject::tr("The address is turned off, in the From list");
+    return st;
+  }
+  if(in && in->addressUse() == AddressUse::On)
     return st;
 
   // Graphics nodes pull their textures and geometries from the address and
@@ -296,7 +472,7 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
   int other = 0;
   for(const auto& path : port.cables())
   {
-    if(auto cable = path.try_find(ctx))
+    if(auto cable = path.try_find(ctx); cable && cable->enabled())
     {
       if(cable->type() == CableType::ImmediateGlutton)
         glutton++;
@@ -305,11 +481,12 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
     }
   }
 
-  const bool inlet = qobject_cast<const Inlet*>(&port) != nullptr;
+  const bool inlet = in != nullptr;
   bool propagated = false;
-  if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+  if(auto outlet = qobject_cast<const Outlet*>(&port);
+     outlet && (port.type() == PortType::Audio || port.type() == PortType::Midi))
     // There is nothing to propagate to above the top interval
-    propagated = audio->propagate() && parentProcess(&port);
+    propagated = isPropagated(*outlet) && parentProcess(&port);
 
   if(glutton == 0 && other == 0 && !propagated)
     return st;
@@ -346,6 +523,28 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
                     "The address is not written: the cables are strict or delayed");
   }
   return st;
+}
+
+static void
+showInspectorMenu(const Port& port, const score::DocumentContext& ctx, QPoint global)
+{
+  QMenu menu;
+  if(qobject_cast<const ControlInlet*>(&port) || qobject_cast<const ControlOutlet*>(&port))
+    addControlValueActions(menu, port, ctx);
+  for(auto& fac : ctx.app.interfaces<PortContextMenuFactoryList>())
+    fac.setupInspectorMenu(menu, port, ctx);
+  if(!menu.actions().empty())
+    menu.exec(global);
+}
+
+static QString shownValue(const ControlInlet& inlet, const ossia::value& v)
+{
+  if(auto box = qobject_cast<const ComboBox*>(&inlet))
+    if(auto it = ossia::find_if(
+           box->alternatives, [&](const auto& a) { return a.second == v; });
+       it != box->alternatives.end())
+      return it->first;
+  return State::convert::toPrettyString(v);
 }
 
 namespace
@@ -419,9 +618,14 @@ public:
       , m_ctx{ctx}
   {
     connect(&port, &Port::cablesChanged, this, &PortCableWatcher::schedule);
+    connect(&port, &Port::cableSwitched, this, &PortCableWatcher::schedule);
     connect(&port, &Port::addressChanged, this, &PortCableWatcher::schedule);
-    if(auto audio = qobject_cast<const AudioOutlet*>(&port))
-      connect(audio, &AudioOutlet::propagateChanged, this, &PortCableWatcher::schedule);
+    if(auto outlet = qobject_cast<const Outlet*>(&port))
+      connect(outlet, &Outlet::propagateChanged, this, &PortCableWatcher::schedule);
+    if(auto inlet = qobject_cast<const Inlet*>(&port))
+    {
+      connect(inlet, &Inlet::addressUseChanged, this, &PortCableWatcher::schedule);
+    }
   }
 
   void schedule()
@@ -450,13 +654,25 @@ protected:
   template <typename F>
   void forEachCable(const Process::Port& port, F&& f)
   {
-    const bool inlet = qobject_cast<const Inlet*>(&port) != nullptr;
-    for(const auto& path : port.cables())
+    const auto inlet = qobject_cast<const Inlet*>(&port);
+    std::vector<Cable*> cables;
+    if(inlet)
     {
-      auto cable = path.try_find(m_ctx);
-      if(!cable)
-        continue;
+      // The top one first
+      cables = orderedCables(*inlet, m_ctx);
+      std::reverse(cables.begin(), cables.end());
+    }
+    else
+    {
+      for(const auto& path : port.cables())
+        if(auto cable = path.try_find(m_ctx))
+          cables.push_back(cable);
+    }
+    for(auto cable : cables)
+    {
       connect(cable, &Cable::typeChanged, m_watch, [this] { schedule(); });
+      connect(cable, &Cable::orderChanged, m_watch, [this] { schedule(); });
+      connect(cable, &Cable::enabledChanged, m_watch, [this] { schedule(); });
 
       const Port* other = inlet
                               ? static_cast<const Port*>(cable->source().try_find(m_ctx))
@@ -481,6 +697,62 @@ protected:
   bool m_pending{};
 };
 
+QString countText(int values)
+{
+  return values == 1 ? QObject::tr("1 value") : QObject::tr("%1 values").arg(values);
+}
+
+//! What the row of a cable shows of its other end
+struct CableEnd
+{
+  const IdentifiedObjectAbstract* target{};
+  QString text;
+  QString rich;
+};
+
+CableEnd cableEnd(const Cable& cable, const Port& other)
+{
+  CableEnd res;
+  const auto owner = namedOwner(&other);
+  // A port inside another one, such as the gain of an output, is not in the
+  // panel of the process
+  res.target = other.parent() == owner ? owner : &other;
+  if(owner)
+  {
+    const auto name = ownerName(*owner);
+    res.text = name + QStringLiteral(": ");
+    res.rich
+        = QStringLiteral("<a href=\"owner\">%1</a>: ").arg(name.toHtmlEscaped());
+  }
+  QString port = displayName(other);
+  if(auto t = cableTypeName(cable.type()); !t.isEmpty())
+    port += QStringLiteral(" (%1)").arg(t);
+  res.text += port;
+  res.rich += port.toHtmlEscaped();
+  return res;
+}
+
+QToolButton*
+makeSelectButton(const Cable& cable, const score::DocumentContext& ctx, QWidget* parent)
+{
+  auto sel = new QToolButton{parent};
+  sel->setObjectName(QStringLiteral("SelectCable"));
+  sel->setIcon(makeIcons(
+      QStringLiteral(":/icons/show_cables_on.png"),
+      QStringLiteral(":/icons/show_cables_hover.png"),
+      QStringLiteral(":/icons/show_cables_off.png"),
+      QStringLiteral(":/icons/show_cables_disabled.png")));
+  sel->setIconSize(QSize{16, 16});
+  sel->setAutoRaise(true);
+  score::setHelp(sel, QObject::tr("Select the cable"));
+  QObject::connect(
+      sel, &QToolButton::clicked, sel,
+      [&ctx, c = QPointer<const IdentifiedObjectAbstract>{&cable}] {
+    selectLater(ctx, c);
+  });
+  return sel;
+}
+
 //! The width of the panel is never decided by a name.
 void takeWidthLeft(QWidget& text)
 {
@@ -488,6 +760,34 @@ void takeWidthLeft(QWidget& text)
   policy.setHorizontalPolicy(QSizePolicy::Ignored);
   text.setSizePolicy(policy);
   text.setMinimumWidth(text.fontMetrics().averageCharWidth() * 7);
+}
+
+QLabel*
+makeEndLabel(const CableEnd& end, const score::DocumentContext& ctx, QWidget* parent)
+{
+  auto text = new QLabel{parent};
+  text->setObjectName(QStringLiteral("PortCable"));
+  text->setTextFormat(Qt::RichText);
+  text->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+  text->setText(end.rich);
+  text->setToolTip(end.text);
+  text->setWordWrap(true);
+  takeWidthLeft(*text);
+  QObject::connect(
+      text, &QLabel::linkActivated, text,
+      [&ctx, o = QPointer<const IdentifiedObjectAbstract>{end.target}] {
+    selectLater(ctx, o);
+  });
+  return text;
+}
+
+void clearLayout(QLayout& lay)
+{
+  while(auto item = lay.takeAt(0))
+  {
+    delete item->widget();
+    delete item;
+  }
 }
 
 class PortCablesWidget final : public PortCableWatcher
@@ -509,63 +809,18 @@ public:
 private:
   void rebuild(const Process::Port& port) override
   {
-    while(auto item = m_layout->takeAt(0))
-    {
-      delete item->widget();
-      delete item;
-    }
+    clearLayout(*m_layout);
     int shown = 0;
     forEachCable(port, [&](const Cable& cable, const Port* other) {
       if(!other)
         return;
-      auto owner = namedOwner(other);
 
       auto row = new QWidget{this};
       auto hl = new score::MarginLess<QHBoxLayout>{row};
       hl->setSpacing(4);
-
-      auto sel = new QToolButton{row};
-      sel->setObjectName(QStringLiteral("SelectCable"));
-      sel->setIcon(makeIcons(
-          QStringLiteral(":/icons/show_cables_on.png"),
-          QStringLiteral(":/icons/show_cables_hover.png"),
-          QStringLiteral(":/icons/show_cables_off.png"),
-          QStringLiteral(":/icons/show_cables_disabled.png")));
-      sel->setIconSize(QSize{16, 16});
-      sel->setAutoRaise(true);
-      score::setHelp(sel, tr("Select the cable"));
-      connect(
-          sel, &QToolButton::clicked, sel,
-          [&ctx = m_ctx, c = QPointer<const IdentifiedObjectAbstract>{&cable}] {
-        selectLater(ctx, c);
-      });
-      hl->addWidget(sel);
-
-      auto text = new QLabel{row};
-      text->setObjectName(QStringLiteral("PortCable"));
-      text->setTextFormat(Qt::RichText);
-      text->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
-      // Cut, with the whole of it in the tip, rather than widening the panel
-      text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      QString str;
-      if(owner)
-        str = QStringLiteral("<a href=\"owner\">%1</a>: ")
-                  .arg(ownerName(*owner).toHtmlEscaped());
-      str += displayName(*other).toHtmlEscaped();
-      if(auto t = cableTypeName(cable.type()); !t.isEmpty())
-        str += QStringLiteral(" (%1)").arg(t);
-      text->setText(str);
-      text->setToolTip(
-          (owner ? ownerName(*owner) + QStringLiteral(": ") : QString{})
-          + displayName(*other));
-      // A port inside another one, such as the gain of an output, is not in
-      // the panel of the process
-      connect(
-          text, &QLabel::linkActivated, text,
-          [&ctx = m_ctx, o = QPointer<const IdentifiedObjectAbstract>{
-                             other->parent() == owner ? owner : other}] {
-        selectLater(ctx, o);
-      });
+      hl->addWidget(makeSelectButton(cable, m_ctx, row));
+      auto text = makeEndLabel(cableEnd(cable, *other), m_ctx, row);
+      text->setEnabled(cable.enabled());
       hl->addWidget(text, 1);
       m_layout->addWidget(row);
       shown++;
@@ -578,6 +833,540 @@ private:
   //! Told whether there is any cable, each time they are listed
   std::function<void(bool)> m_onShown;
   QVBoxLayout* m_layout{};
+};
+
+//! Shows as much of a text as there is room for.
+class ElidedLabel : public QWidget
+{
+public:
+  ElidedLabel(QString text, QString brief, QWidget* parent)
+      : QWidget{parent}
+      , m_text{std::move(text)}
+      , m_brief{std::move(brief)}
+  {
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+  }
+
+  const QString& text() const noexcept { return m_text; }
+  void setText(QString text)
+  {
+    if(text == m_text)
+      return;
+    m_text = std::move(text);
+    updateGeometry();
+    update();
+  }
+  void setElideMode(Qt::TextElideMode m) noexcept { m_elide = m; }
+  void setColor(QColor c)
+  {
+    m_color = c;
+    update();
+  }
+
+  QSize sizeHint() const override
+  {
+    return {fontMetrics().horizontalAdvance(m_text) + 2, fontMetrics().height() + 2};
+  }
+  QSize minimumSizeHint() const override
+  {
+    return {
+        fontMetrics().horizontalAdvance(m_brief) + (m_brief.isEmpty() ? 0 : 2),
+        fontMetrics().height() + 2};
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override
+  {
+    if(m_text.isEmpty())
+      return;
+    QPainter p{this};
+    p.setPen(m_color.isValid() && isEnabled() ? m_color
+                                              : palette().color(QPalette::WindowText));
+    const bool whole = fontMetrics().horizontalAdvance(m_text) <= width();
+    p.drawText(
+        rect(), Qt::AlignVCenter | Qt::AlignLeft,
+        whole || m_brief.isEmpty()
+            ? fontMetrics().elidedText(m_text, m_elide, width())
+            : m_brief);
+  }
+
+private:
+  QString m_text, m_brief;
+  QColor m_color;
+  Qt::TextElideMode m_elide{Qt::ElideRight};
+};
+
+/**
+ * @brief What can set an inlet: its cables and its address.
+ *
+ * While the list is shown and the inlet plays, it follows the values that each
+ * one brings.
+ */
+class InletSourcesWidget final : public PortCableWatcher
+{
+public:
+  InletSourcesWidget(
+      const Process::Inlet& inlet, const score::DocumentContext& ctx, QWidget* parent)
+      : PortCableWatcher{inlet, ctx, parent}
+      , m_layout{new score::MarginLess<QGridLayout>{this}}
+      , m_inlet{&inlet}
+  {
+    setObjectName(QStringLiteral("PortCables"));
+    m_layout->setContentsMargins(4, 0, 0, 4);
+    m_layout->setHorizontalSpacing(4);
+    m_layout->setVerticalSpacing(0);
+    m_layout->setColumnStretch(NameColumn, 1);
+    score::setHelp(this, help(inlet));
+    if(auto control = qobject_cast<const ControlInlet*>(&inlet))
+      connect(control, &ControlInlet::valueChanged, this, [this] { mark(-1); });
+    setVisible(false);
+    refresh();
+  }
+
+  static QString help(const Process::Inlet& inlet)
+  {
+    switch(inlet.type())
+    {
+      case PortType::Audio:
+        return QObject::tr(
+            "Checked: this source is heard. All those which are checked are mixed.\n"
+            "Unchecked: silent, but its cable or address is kept.");
+      case PortType::Midi:
+        return QObject::tr(
+            "Checked: the notes and messages of this source are received, along with "
+            "those of the others.\n"
+            "Unchecked: ignored, but its cable or address is kept.");
+      case PortType::Texture:
+      case PortType::Geometry:
+        return QObject::tr(
+            "Checked: this source is received.\n"
+            "Unchecked: ignored, but its cable or address is kept.");
+      case PortType::Message:
+        break;
+    }
+    auto text = QObject::tr(
+        "Checked: this source may set the value. The most recent value wins.\n"
+        "Unchecked: ignored, but its cable, address or table is kept.");
+    if(qobject_cast<const ControlInlet*>(&inlet))
+      text += '\n' + QObject::tr("Nothing checked: only the value you set by hand.");
+    return text;
+  }
+
+  //! Whether there is anything to list
+  bool any() const noexcept { return !m_rows.empty(); }
+  //! What is on
+  const QStringList& summary() const noexcept { return m_summary; }
+  QString help() const { return m_inlet ? help(*m_inlet) : QString{}; }
+
+  std::function<void()> changed;
+
+protected:
+  void showEvent(QShowEvent* e) override
+  {
+    PortCableWatcher::showEvent(e);
+    if(!m_timer && m_port && m_port->type() == PortType::Message)
+      m_timer = startTimer(
+          std::max(1, score::AppContext().applicationSettings.uiEventRate));
+  }
+
+  void resizeEvent(QResizeEvent* e) override
+  {
+    PortCableWatcher::resizeEvent(e);
+    const bool narrow = width() < fontMetrics().averageCharWidth() * 48;
+    if(std::exchange(m_narrow, narrow) == narrow)
+      return;
+    for(auto& row : m_rows)
+    {
+      m_layout->removeWidget(row.info);
+      place(row);
+    }
+  }
+
+  void hideEvent(QHideEvent* e) override
+  {
+    PortCableWatcher::hideEvent(e);
+    if(m_timer)
+      killTimer(std::exchange(m_timer, 0));
+    unfollow();
+  }
+
+  void timerEvent(QTimerEvent* e) override
+  {
+    if(e->timerId() != m_timer)
+      return PortCableWatcher::timerEvent(e);
+    if(!m_inlet || m_pending)
+      return;
+    if(const auto process = parentProcess(m_inlet.data());
+       process && !process->executing())
+      return unfollow();
+    if(m_values && !m_values->valid())
+      unfollow();
+    if(!m_values)
+    {
+      const auto running = Execution::runningContext(m_ctx);
+      if(!running || m_rows.empty())
+        return;
+      m_values
+          = std::make_unique<Execution::SourcesWatch>(*m_inlet, *running, m_cables);
+      if(!m_values->valid())
+        m_values.reset();
+      return;
+    }
+    if(m_values->read(m_state))
+      showValues();
+  }
+
+private:
+  enum Column
+  {
+    CheckColumn,
+    SelectColumn,
+    NameColumn,
+    InfoColumn,
+    MoveColumn
+  };
+  struct Row
+  {
+    ossia::inlet_watch::kind kind{};
+    int cable{-1};
+    bool on{};
+    QCheckBox* check{};
+    //! With the value and the mark: after the name, or below it
+    QWidget* info{};
+    ElidedLabel* value{};
+    ElidedLabel* mark{};
+  };
+
+  void place(const Row& row)
+  {
+    const int r = 2 * int(&row - m_rows.data());
+    if(m_narrow)
+      m_layout->addWidget(row.info, r + 1, NameColumn, 1, MoveColumn - NameColumn + 1);
+    else
+      m_layout->addWidget(row.info, r, InfoColumn);
+    row.info->setVisible(!m_narrow || !row.value->text().isEmpty());
+  }
+
+  void setValue(const Row& row, const QString& text)
+  {
+    row.value->setText(text);
+    row.value->setMinimumWidth(std::clamp(
+        row.value->sizeHint().width(),
+        fontMetrics().horizontalAdvance(QStringLiteral("0.000")) + 2,
+        fontMetrics().averageCharWidth() * 14));
+    if(m_narrow && row.info->isHidden() == !text.isEmpty())
+      row.info->setVisible(!text.isEmpty());
+  }
+
+  void unfollow()
+  {
+    if(!std::exchange(m_values, nullptr))
+      return;
+    for(auto& row : m_rows)
+      if(row.on)
+        setValue(row, {});
+    mark(-1);
+  }
+
+  void mark(int source)
+  {
+    for(auto& row : m_rows)
+      row.mark->setText(
+          row.on && source >= 0 && indexOf(row) == source
+              ? QObject::tr("< sets the value now")
+              : QString{});
+  }
+
+  //! In ossia::inlet_watch::state
+  int indexOf(const Row& row) const noexcept
+  {
+    switch(row.kind)
+    {
+      case ossia::inlet_watch::cable:
+        return row.cable;
+      case ossia::inlet_watch::address:
+        return int(m_cables.size());
+      case ossia::inlet_watch::direct:
+        break;
+    }
+    return int(m_cables.size()) + 1;
+  }
+
+  QString shown(const ossia::inlet_watch::source& s) const
+  {
+    if(!s.any)
+      return {};
+    switch(s.value.get_type())
+    {
+      case ossia::val_type::STRING: {
+        const auto str = s.short_text();
+        auto res = QString::fromUtf8(str.data(), str.size());
+        return s.size > str.size() ? res + QStringLiteral("\u2026") : res;
+      }
+      case ossia::val_type::LIST:
+      case ossia::val_type::MAP:
+        return countText(int(s.size));
+      case ossia::val_type::FLOAT:
+        return QString::number(s.value.get<float>(), 'f', 3);
+      default:
+        break;
+    }
+    if(auto control = qobject_cast<const ControlInlet*>(m_inlet.data()))
+      return shownValue(*control, s.value);
+    return State::convert::toPrettyString(s.value);
+  }
+
+  void showValues()
+  {
+    for(auto& row : m_rows)
+      if(const int i = indexOf(row); row.on && ossia::valid_index(i, m_state.sources))
+        setValue(row, shown(m_state.sources[i]));
+    mark(m_state.current);
+  }
+
+  Row& addRow(const QString& name, ossia::inlet_watch::kind kind, bool on)
+  {
+    const int r = 2 * int(m_rows.size());
+    auto& row = m_rows.emplace_back();
+    row.kind = kind;
+    row.on = on;
+    row.check = new QCheckBox{name, this};
+    row.check->setObjectName(QStringLiteral("SourceEnabled"));
+    row.check->setChecked(on);
+    score::setHelp(row.check, help(*m_inlet));
+    m_layout->addWidget(row.check, r, CheckColumn);
+
+    row.info = new QWidget{this};
+    auto info = new score::MarginLess<QHBoxLayout>{row.info};
+    info->setSpacing(8);
+    row.value = new ElidedLabel{on ? QString{} : QObject::tr("off, kept"), {}, row.info};
+    row.value->setMinimumWidth(fontMetrics().horizontalAdvance(QStringLiteral("0.000")));
+    row.value->setObjectName(QStringLiteral("SourceValue"));
+    row.value->setEnabled(on);
+    info->addWidget(row.value);
+
+    row.mark = new ElidedLabel{{}, QStringLiteral("<"), row.info};
+    row.mark->setObjectName(QStringLiteral("SourceMark"));
+    row.mark->setColor(score::Skin::instance().Base3.color());
+    score::setHelp(row.mark, QObject::tr("Sets the value now"));
+    info->addWidget(row.mark);
+    info->addStretch(1);
+    place(row);
+    return row;
+  }
+
+  void rebuild(const Process::Port&) override
+  {
+    int focused = -1;
+    for(int i = 0; i < std::ssize(m_rows); i++)
+      if(m_rows[i].check->hasFocus())
+        focused = i;
+
+    clearLayout(*m_layout);
+    m_rows.clear();
+    const auto before = std::exchange(m_cables, {});
+    const auto& inlet = *m_inlet;
+
+    int cables = 0;
+    QStringList on;
+    const bool movable = inlet.cables().size() > 1;
+    forEachCable(inlet, [&](const Cable& cable, const Port* other) {
+      if(!other)
+        return;
+      const auto end = cableEnd(cable, *other);
+      auto& row
+          = addRow(QObject::tr("Cable"), ossia::inlet_watch::cable, cable.enabled());
+      const int r = 2 * (int(m_rows.size()) - 1);
+      row.cable = int(m_cables.size());
+      m_cables.push_back(&cable);
+      connect(
+          row.check, &QCheckBox::toggled, this,
+          [this, c = QPointer<const Cable>{&cable}](bool b) {
+        if(c && c->enabled() != b)
+          CommandDispatcher<>{m_ctx.commandStack}.submit(new SetCableEnabled{*c, b});
+      });
+      m_layout->addWidget(makeSelectButton(cable, m_ctx, this), r, SelectColumn);
+      auto text = makeEndLabel(end, m_ctx, this);
+      addName(text, end.text);
+      if(movable)
+      {
+        auto move = new QWidget{this};
+        auto hl = new score::MarginLess<QHBoxLayout>{move};
+        hl->setSpacing(0);
+        hl->addWidget(makeMoveButton(inlet, cable, 1, move));
+        hl->addWidget(makeMoveButton(inlet, cable, -1, move));
+        m_layout->addWidget(move, r, MoveColumn);
+      }
+      if(cable.enabled() && ++cables == 1)
+        on.push_back(end.text);
+    });
+    if(cables > 1)
+      on = {QObject::tr("%1 cables").arg(cables)};
+
+    if(inlet.address().isSet())
+    {
+      const bool enabled = inlet.addressUse() != AddressUse::Off;
+      auto& row = addRow(QObject::tr("Address"), ossia::inlet_watch::address, enabled);
+      connect(row.check, &QCheckBox::toggled, this, [this](bool b) {
+        if(m_inlet && (m_inlet->addressUse() != AddressUse::Off) != b)
+          CommandDispatcher<>{m_ctx.commandStack}.submit(
+              new SetAddressEnabled{*m_inlet, b});
+      });
+      const auto address = inlet.address().toString();
+      const bool idle = enabled
+                        && AddressStatus::of(inlet, m_ctx).kind != AddressStatus::Used;
+      const auto shown
+          = idle ? QObject::tr("%1 (while the cables are idle)").arg(address) : address;
+      auto text = new ElidedLabel{shown, {}, this};
+      text->setObjectName(QStringLiteral("SourceAddress"));
+      text->setElideMode(idle ? Qt::ElideMiddle : Qt::ElideLeft);
+      addName(text, shown);
+      if(enabled)
+        on.push_back(cables ? QObject::tr("address") : address);
+    }
+
+    if(!on.empty())
+      m_summary = std::move(on);
+    else if(qobject_cast<const ControlInlet*>(&inlet))
+      m_summary = {QObject::tr("Set by hand")};
+    else
+      m_summary = {QObject::tr("Nothing")};
+
+    // What each one brought last is kept, unless they are not the same anymore
+    if(m_cables != before)
+      unfollow();
+    else if(m_values)
+      showValues();
+
+    if(ossia::valid_index(focused, m_rows))
+      m_rows[focused].check->setFocus();
+    if(changed)
+      changed();
+  }
+
+  void addName(QWidget* text, const QString& plain)
+  {
+    const int row = int(m_rows.size()) - 1;
+    takeWidthLeft(*text);
+    text->setEnabled(m_rows[row].on);
+    text->setToolTip(plain);
+    m_layout->addWidget(text, 2 * row, NameColumn);
+  }
+
+  //! Moves the cable above (1) or below (-1) its neighbour.
+  QToolButton*
+  makeMoveButton(const Inlet& inlet, const Cable& cable, int by, QWidget* parent)
+  {
+    auto b = new score::ArrowButton{by > 0 ? Qt::UpArrow : Qt::DownArrow, parent};
+    b->setObjectName(by > 0 ? QStringLiteral("RaiseCable") : QStringLiteral("LowerCable"));
+    score::setHelp(
+        b, by > 0 ? tr("Move the cable up: images are drawn over those below")
+                  : tr("Move the cable down: images are drawn under those above"));
+    connect(
+        b, &QToolButton::clicked, this,
+        [this, in = QPointer<const Inlet>{&inlet}, c = QPointer<const Cable>{&cable},
+         by] {
+      if(!in || !c)
+        return;
+      auto cables = orderedCables(*in, m_ctx);
+      const auto it = ossia::find(cables, c.data());
+      if(it == cables.end())
+        return;
+      const auto other = std::distance(cables.begin(), it) + by;
+      if(!ossia::valid_index(other, cables))
+        return;
+      std::iter_swap(it, cables.begin() + other);
+      CommandDispatcher<>{m_ctx.commandStack}.submit<ReorderCables>(*in, cables, m_ctx);
+    });
+    return b;
+  }
+
+  QGridLayout* m_layout{};
+  QPointer<const Inlet> m_inlet;
+  std::vector<Row> m_rows;
+  //! The ones of the rows: the cables that go refresh the list first
+  std::vector<const Cable*> m_cables;
+  QStringList m_summary;
+  std::unique_ptr<Execution::SourcesWatch> m_values;
+  ossia::inlet_watch::state m_state;
+  int m_timer{};
+  bool m_narrow{};
+};
+
+//! Its popup is the list of sources, in the inspector itself.
+class SourcesComboBox final : public QComboBox
+{
+public:
+  SourcesComboBox(InletSourcesWidget& list, QWidget* parent)
+      : QComboBox{parent}
+      , m_list{&list}
+  {
+    setObjectName(QStringLiteral("From"));
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    setMinimumContentsLength(4);
+    addItem({});
+    score::setHelp(this, list.help());
+  }
+
+  void setSummary(const QStringList& sources)
+  {
+    m_summary = sources;
+    if(m_list)
+      setToolTip(
+          sources.join(separator) + QStringLiteral("\n\n") + m_list->help());
+    elide();
+  }
+
+  void showPopup() override
+  {
+    if(m_list)
+      m_list->setVisible(m_list->isHidden() && m_list->any());
+  }
+
+protected:
+  void wheelEvent(QWheelEvent* e) override { e->ignore(); }
+  void resizeEvent(QResizeEvent* e) override
+  {
+    QComboBox::resizeEvent(e);
+    elide();
+  }
+  void showEvent(QShowEvent* e) override
+  {
+    QComboBox::showEvent(e);
+    elide();
+  }
+
+private:
+  void elide()
+  {
+    QStyleOptionComboBox opt;
+    initStyleOption(&opt);
+    const auto room = style()
+                          ->subControlRect(
+                              QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxEditField, this)
+                          .width();
+    setItemText(0, isVisible() ? fitted(room - 6) : m_summary.join(separator));
+  }
+
+  //! Only the name of the first source is cut: that there are others stays.
+  QString fitted(int room) const
+  {
+    const auto fm = fontMetrics();
+    const auto whole = m_summary.join(separator);
+    if(m_summary.size() < 2 || fm.horizontalAdvance(whole) <= room)
+      return fm.elidedText(whole, Qt::ElideRight, room);
+    const QString others = separator + m_summary.mid(1).join(separator);
+    if(const int left = room - fm.horizontalAdvance(others);
+       left >= 6 * fm.averageCharWidth())
+      return QString{
+          fm.elidedText(m_summary.front(), Qt::ElideRight, left) + others};
+    return fm.elidedText(
+        QObject::tr("%1 sources").arg(m_summary.size()), Qt::ElideRight, room);
+  }
+
+  static constexpr QLatin1String separator{", "};
+  QStringList m_summary;
+  QPointer<InletSourcesWidget> m_list;
 };
 
 class AddressStatusIndicator final : public PortCableWatcher
@@ -680,6 +1469,40 @@ static void showDisplayName(const Port& port, QLabel& label)
   QObject::connect(&port, &Port::exposedChanged, &label, update);
 }
 
+static void
+setupInspectorMenu(const Port& port, const score::DocumentContext& ctx, QWidget& header)
+{
+  if(!qobject_cast<const Inlet*>(&port) && !qobject_cast<const ControlOutlet*>(&port))
+    return;
+  header.setContextMenuPolicy(Qt::CustomContextMenu);
+  QObject::connect(
+      &header, &QWidget::customContextMenuRequested, &header,
+      [&header, &port, &ctx](const QPoint& pos) {
+    showInspectorMenu(port, ctx, header.mapToGlobal(pos));
+  });
+}
+
+void PortWidgetSetup::setupSources(
+    const Inlet& inlet, const score::DocumentContext& ctx, Inspector::Layout& lay,
+    QWidget* parent)
+{
+  auto list = new InletSourcesWidget{inlet, ctx, parent};
+  auto from = new SourcesComboBox{*list, parent};
+  auto label = lay.addRow(QObject::tr("From"), nullptr, from);
+  lay.addRow(list);
+
+  list->changed = [list, from, label] {
+    from->setSummary(list->summary());
+    const bool shown = list->any();
+    from->setVisible(shown);
+    label->setVisible(shown);
+    showRow(*from, shown);
+    if(!shown)
+      list->setVisible(false);
+  };
+  list->changed();
+}
+
 PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     const Process::Port& port, QWidget* main, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
@@ -705,18 +1528,7 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     Drawer{sw, nullptr, advBtn}.setOpen(!sw->isVisible());
   });
 
-  if(qobject_cast<const Process::ControlInlet*>(&port)
-     || qobject_cast<const Process::ControlOutlet*>(&port))
-  {
-    label->setContextMenuPolicy(Qt::CustomContextMenu);
-    QObject::connect(
-        label, &QWidget::customContextMenuRequested, label,
-        [label, &port, &ctx](const QPoint& pos) {
-      QMenu menu;
-      addControlValueActions(menu, port, ctx);
-      menu.exec(label->mapToGlobal(pos));
-    });
-  }
+  setupInspectorMenu(port, ctx, *label);
 
   // Closed or open once it is in the form, whose row it hides
   sw->setVisible(false);
@@ -738,6 +1550,17 @@ void PortWidgetSetup::Drawer::openWithCables(const Process::Port& port) const
   });
 }
 
+//! What feeds an inlet, or where an outlet goes
+static void addConnections(
+    const Port& port, const score::DocumentContext& ctx,
+    const PortWidgetSetup::Drawer& drawer)
+{
+  if(auto inlet = qobject_cast<const Inlet*>(&port))
+    PortWidgetSetup::setupSources(*inlet, ctx, *drawer.layout, drawer.widget);
+  else
+    PortWidgetSetup::addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+}
+
 PortAddressComboBox* PortWidgetSetup::setupAddressPort(
     const Process::Port& port, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
@@ -745,11 +1568,41 @@ PortAddressComboBox* PortWidgetSetup::setupAddressPort(
   auto combo = makePortAddressCombo(port, ctx, parent);
   auto drawer
       = setupWithDrawer(port, withAddressStatus(port, combo, ctx, parent), ctx, lay, parent);
-  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  auto outlet = qobject_cast<const Outlet*>(&port);
+  const bool propagates
+      = outlet && port.type() != PortType::Audio && port.type() != PortType::Message;
+  if(propagates)
+    setupPropagate(*outlet, ctx, *drawer.layout, drawer.widget);
+  addConnections(port, ctx, drawer);
   lay.addRow(drawer.widget);
-  drawer.setOpen(false);
+  drawer.setOpen(propagates && outlet->propagate());
   drawer.openWithCables(port);
   return combo;
+}
+
+QString PortWidgetSetup::propagateHelp(const Process::Outlet& outlet)
+{
+  if(isInMixedGraph(outlet))
+    return QObject::tr(
+        "Play this output in its lane or its pad, without a cable.\n"
+        "Once it has a cable, only the cable counts.");
+  return QObject::tr("Send this output to the parent interval");
+}
+
+void PortWidgetSetup::setupPropagate(
+    const Process::Outlet& outlet, const score::DocumentContext& ctx,
+    Inspector::Layout& lay, QWidget* parent)
+{
+  auto cb = new QCheckBox{parent};
+  cb->setObjectName(QStringLiteral("Propagate"));
+  score::setHelp(cb, QObject::tr("Propagate"), propagateHelp(outlet));
+  cb->setChecked(outlet.propagate());
+  lay.addRow(QObject::tr("Propagate"), cb, nullptr);
+  QObject::connect(cb, &QCheckBox::toggled, &outlet, [&ctx, &outlet](bool ok) {
+    if(ok != outlet.propagate())
+      CommandDispatcher<>{ctx.commandStack}.submit<SetPropagate>(outlet, ok);
+  });
+  QObject::connect(&outlet, &Outlet::propagateChanged, cb, &QCheckBox::setChecked);
 }
 
 void PortWidgetSetup::setupAlone(
@@ -758,7 +1611,7 @@ void PortWidgetSetup::setupAlone(
 {
   auto drawer = setupWithDrawer(
       port, makeAddressWidget(port, ctx, parent), ctx, lay, parent);
-  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  addConnections(port, ctx, drawer);
   lay.addRow(drawer.widget);
   drawer.setOpen(false);
   drawer.openWithCables(port);
@@ -794,8 +1647,12 @@ void PortWidgetSetup::setupControl(
     Inspector::Layout& vlay, QWidget* parent)
 {
   auto drawer = setupWithDrawer(port, control, ctx, vlay, parent);
+  auto inlet = qobject_cast<const Inlet*>(&port);
+  if(inlet)
+    setupSources(*inlet, ctx, vlay, parent);
   setupInLayout(port, ctx, *drawer.layout, drawer.widget);
-  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  if(!inlet)
+    addCablesRow(port, ctx, *drawer.layout, drawer.widget);
   drawer.layout->addRow(makeScriptableWidget(port, ctx, drawer.widget));
   vlay.addRow(drawer.widget);
   drawer.setOpen(port.address().isSet() || port.scriptable());
@@ -867,6 +1724,7 @@ QWidget* PortWidgetSetup::makeScriptableWidget(
   QObject::connect(&port, &Port::scriptableChanged, check, showPublished);
 
   auto name = new QLineEdit{port.exposed(), widg};
+  name->setObjectName(QStringLiteral("ScriptName"));
   name->setPlaceholderText(QObject::tr("Scripting name"));
   auto showAddress = [name, guard] {
     if(guard)

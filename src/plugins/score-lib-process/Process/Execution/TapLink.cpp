@@ -53,7 +53,7 @@ TapLink::TapLink(
   {
     // What the process receives: every cable, and its address below
     for(const auto& path : inlet->cables())
-      if(auto* cable = path.try_find(ctx.doc))
+      if(auto* cable = path.try_find(ctx.doc); cable && cable->enabled())
         if(auto* src = cable->source().try_find(ctx.doc))
           connect_from(src);
     if(auto it = setup.inlets.find(const_cast<Process::Inlet*>(inlet));
@@ -151,7 +151,10 @@ void TapLink::link(
       g->connect(e);
     auto& tap = *node->root_inputs().front();
     if(observed)
+    {
       tap.address = observed->address;
+      tap.flags = observed->flags & ~ossia::inlet::watched;
+    }
     else if(address)
       tap.address = address;
     else if(node_address)

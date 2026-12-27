@@ -79,6 +79,7 @@ class ProcessModelFactory;
 class LayerFactory;
 class ProcessModel;
 class ProcessHost;
+class UserPorts;
 class LayerFactory;
 class ExternalFileMap;
 struct Inlets;
@@ -191,8 +192,14 @@ public:
 
   //! Non-null when this process owns child processes (see ProcessHost).
   virtual ProcessHost* asHost() noexcept { return nullptr; }
+  //! Not null if the user can give ports to the process.
+  virtual UserPorts* userPorts() noexcept { return nullptr; }
   //! Made and removed by what it is in, not by the user.
   virtual bool madeByParent() const noexcept { return false; }
+  const UserPorts* userPorts() const noexcept
+  {
+    return const_cast<ProcessModel*>(this)->userPorts();
+  }
   const ProcessHost* asHost() const noexcept
   {
     return const_cast<ProcessModel*>(this)->asHost();
@@ -228,6 +235,10 @@ public:
    */
   virtual void mapExternalFiles(Process::ExternalFileMap& map);
 
+  //! What an input whose value is an index lets choose now, for those which do
+  //! not list it themselves
+  virtual std::vector<std::pair<QString, ossia::value>>
+  namedValues(const Process::ControlInlet& inlet) const;
   /** For a process carrying the ExternalSourceRefreshable flag: whether the
    * source it was copied from holds something else than what the document
    * does. The answer must be cheap -- callers may ask on every repaint -- so

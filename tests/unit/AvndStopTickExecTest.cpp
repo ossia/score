@@ -213,6 +213,69 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "A process restarted twice in a buffer ends the notes of each run where it is cut",
+    "[avnd][exec][stop][restart]")
+{
+  with_process<ChordNode>(chord_uuid, [](auto& r, auto& comp) {
+    r.tick(64, 48);
+    REQUIRE(r.still_sounding() == 3);
+
+    auto& node = static_cast<ossia::graph_node&>(r.node);
+    auto& st = *r.plug.context().execState;
+    const auto request = [&](int64_t start, int64_t length, bool jump) {
+      ossia::token_request tk;
+      tk.prev_date = ossia::time_value{jump ? 0 : 1000000};
+      tk.date = tk.prev_date + ossia::time_value{int64_t(length * st.samplesToModelRatio)};
+      tk.offset = ossia::time_value{int64_t(start * st.samplesToModelRatio)};
+      tk.start_sample = int32_t(start);
+      tk.length_sample = int32_t(length);
+      tk.discontinuity = jump;
+      node.request(tk);
+    };
+    auto& process = comp.OSSIAProcess();
+    request(0, 60, false);
+    process.stop();
+    process.start();
+    request(60, 40, true);
+    process.stop();
+    process.start();
+    request(100, 28, true);
+    REQUIRE(node.requested_tokens.size() == 5);
+
+    auto& in = *node.root_inputs()[0]->template target<ossia::midi_port>();
+    auto& out = *node.root_outputs()[0]->template target<ossia::midi_port>();
+    for(auto [pitch, date] : {std::pair{60, 10}, {72, 70}})
+    {
+      in.messages.push_back(
+          libremidi::ump_from_midi1(libremidi::channel_events::note_on(1, pitch, 100)));
+      in.messages.back().timestamp = date;
+    }
+    out.messages.clear();
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    node.begin_execution();
+    for(const auto& tk : node.requested_tokens)
+      node.run(tk, ossia::exec_state_facade{&st});
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    node.requested_tokens.clear();
+    in.messages.clear();
+
+    // The held chord and the one of the first run end on its last sample, the
+    // one of the second run on its own.
+    std::vector<std::pair<bool, int64_t>> got;
+    for(const auto& m : out.messages)
+      got.emplace_back(m.get_status_code() == 0x90, m.timestamp);
+    const auto many = [](std::vector<std::pair<bool, int64_t>>& v, int n, bool on,
+                         int64_t date) { v.insert(v.end(), n, {on, date}); };
+    std::vector<std::pair<bool, int64_t>> expected;
+    many(expected, 3, true, 10);
+    many(expected, 6, false, 59);
+    many(expected, 3, true, 70);
+    many(expected, 3, false, 99);
+    CHECK(got == expected);
+  });
+}
+
 TEMPLATE_TEST_CASE(
     "Notes held when a process stops end in the extra tick", "[avnd][exec][stop]",
     Nodes::Quantifier::v2::Node, Nodes::Arpeggiator::v2::Node)

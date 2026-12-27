@@ -4,9 +4,15 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
+
 class QMenu;
 class QObject;
 class QPointF;
+namespace score
+{
+struct DocumentContext;
+}
 namespace Process
 {
 class Port;
@@ -24,6 +30,9 @@ public:
   ~PortContextMenuFactory() override;
   virtual void
   setupMenu(QMenu& menu, const Process::Port& port, const Process::Context& ctx) = 0;
+  //! Same, on the name of the port in the inspector. Nothing by default
+  virtual void setupInspectorMenu(
+      QMenu& menu, const Process::Port& port, const score::DocumentContext& ctx);
 };
 
 class SCORE_LIB_PROCESS_EXPORT PortContextMenuFactoryList final

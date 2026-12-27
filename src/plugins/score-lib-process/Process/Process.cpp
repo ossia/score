@@ -7,6 +7,7 @@
 #include <Process/Dataflow/PortVisibility.hpp>
 
 #include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/InletSources.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/PresetHelpers.hpp>
@@ -498,6 +499,12 @@ ProcessModel::magneticPosition(const QObject* o, const TimeVal t) const noexcept
   return {};
 }
 
+std::vector<std::pair<QString, ossia::value>>
+ProcessModel::namedValues(const Process::ControlInlet&) const
+{
+  return {};
+}
+
 bool ProcessModel::externalSourceOutOfDate() const noexcept
 {
   return false;
@@ -561,6 +568,18 @@ namespace Process
 {
 ProcessHost::~ProcessHost() = default;
 
+ProcessHost::HoldPorts::HoldPorts(ProcessHost& host) noexcept
+    : m_host{host}
+{
+  m_host.m_portHolds++;
+}
+
+ProcessHost::HoldPorts::~HoldPorts()
+{
+  if(--m_host.m_portHolds == 0)
+    m_host.updatePorts();
+}
+
 ProcessHost* asHost(QObject* obj) noexcept
 {
   if(auto p = qobject_cast<ProcessModel*>(obj))
@@ -581,4 +600,39 @@ bool ownedByHost(const ProcessModel& proc) noexcept
   return host && host->ownsChild(proc);
 }
 
+bool isInMixedGraph(const Outlet& outlet) noexcept
+{
+  if(outlet.type() != PortType::Audio)
+    return false;
+  const auto process = qobject_cast<const ProcessModel*>(outlet.parent());
+  const auto graph = process ? asHost(process->parent()) : nullptr;
+  const auto mixer = graph ? asHost(graph->hostProcess().parent()) : nullptr;
+  return mixer && mixer->mixesGraphs();
+}
+
+static bool leavesClipByCable(const Outlet& outlet) noexcept
+{
+  if(outlet.type() == PortType::Message || outlet.cables().empty())
+    return false;
+  const auto doc = score::IDocument::try_documentFromObject(outlet);
+  return doc && ossia::any_of(outlet.cables(), [&](const Path<Cable>& path) {
+    const auto cable = path.try_find(doc->context());
+    const auto sink
+        = cable && cable->enabled() ? cable->sink().try_find(doc->context()) : nullptr;
+    const auto block
+        = sink ? qobject_cast<const ProcessModel*>(sink->parent()) : nullptr;
+    return block && block->madeByParent()
+           && !qobject_cast<const ProcessModel*>(block->parent());
+  });
+}
+
+bool isSentToParent(const Outlet& outlet) noexcept
+{
+  return outlet.propagate() && !leavesClipByCable(outlet);
+}
+
+bool isPropagated(const Outlet& outlet) noexcept
+{
+  return isSentToParent(outlet) && !(isInMixedGraph(outlet) && hasCableOn(outlet));
+}
 }

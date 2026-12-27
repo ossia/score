@@ -870,15 +870,14 @@ void ConnectionsWidget::goToEnd(int row, bool from)
 
   if(host)
   {
-    if(pres->displayedProcess() != host)
-    {
-      centerOnceSettled();
+    // The view of its own host can be the one that is shown
+    const auto before = pres->displayedProcess();
+    if(before != host)
       pres->setDisplayedProcess(host);
-    }
+    if(pres->displayedProcess() != before)
+      centerOnceSettled();
     else
-    {
       QTimer::singleShot(0, this, center);
-    }
   }
   else if(itv && (&pres->displayedInterval() != itv || pres->displayedProcess()))
   {

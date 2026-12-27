@@ -27,6 +27,7 @@
 #include <Gfx/SharedOutputSettings.hpp>
 #include <Gfx/Sink/Executor.hpp>
 #include <Gfx/Sink/Process.hpp>
+#include <Gfx/Nodal/Mix.hpp>
 #include <Gfx/Text/Executor.hpp>
 #include <Gfx/Text/Process.hpp>
 #include <Gfx/TexturePort.hpp>
@@ -156,7 +157,6 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::GeometryFilter::ProcessFactory, Gfx::Video::ProcessFactory,
          Gfx::Text::ProcessFactory, Gfx::Images::ProcessFactory, Gfx::Sink::ProcessFactory,
          Gfx::VSA::ProcessFactory, Gfx::CSF::ProcessFactory>,
-      FW<Process::ThumbnailPainter, Gfx::VideoThumbnailPainter, Gfx::ImagesThumbnailPainter>,
       FW<Process::LayerFactory, Gfx::Filter::LayerFactory,
          Gfx::GeometryFilter::LayerFactory, Gfx::Video::LayerFactory,
          Gfx::VSA::LayerFactory, Gfx::CSF::LayerFactory>,
@@ -169,6 +169,9 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::Images::ProcessExecutorComponentFactory,
          Gfx::VSA::ProcessExecutorComponentFactory,
          Gfx::CSF::ProcessExecutorComponentFactory>,
+      FW<Process::ThumbnailPainter, Gfx::VideoThumbnailPainter,
+         Gfx::ImagesThumbnailPainter>,
+      FW<Execution::OutputMixFactory, Gfx::Nodal::RenderedMixFactory>,
       FW<Inspector::InspectorWidgetFactory, Gfx::Video::InspectorFactory>,
       FW<Process::PortFactory,
          Dataflow::WidgetInletFactory<

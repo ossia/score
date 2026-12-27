@@ -256,6 +256,17 @@ public:
   //! takes the next one do not start the plug-in again. A start of its
   //! process clears it.
   bool m_stopped{};
+  //! Stops inside the buffer, each at the empty token it requested: what was
+  //! requested before plays first.
+  int m_stops{};
+  bool stops_at(const ossia::token_request& t) noexcept
+  {
+    if(m_stops <= 0 || !t.paused())
+      return false;
+    m_stops--;
+    stop_all();
+    return true;
+  }
   //! Where the main thread hears that an instance stopped processing
   std::weak_ptr<Execution::EditionCommandQueue> m_edit;
 
@@ -1048,7 +1059,7 @@ public:
   //! The prologue of every run: the plug-in processes this block
   [[nodiscard]] bool ready(const ossia::token_request& t, ossia::exec_state_facade e)
   {
-    if(!m_instance.plugin || m_stopped)
+    if(!m_instance.plugin || m_stopped || stops_at(t))
       return false;
     if(run_in_blocks(t, e))
       return false;
@@ -1783,7 +1794,7 @@ public:
   //! The prologue of every run, before the instances are processed
   [[nodiscard]] bool ready(const ossia::token_request& t, ossia::exec_state_facade e)
   {
-    if(!m_instance.plugin || m_stopped)
+    if(!m_instance.plugin || m_stopped || stops_at(t))
       return false;
     if(run_in_blocks(t, e))
       return false;
@@ -2169,8 +2180,16 @@ struct clap_process final : public ossia::node_process
   void stop() override
   {
     auto* clap = static_cast<clap_node_base*>(this->node.get());
-    clap->m_stopped = true;
-    clap->stop_all();
+    if(clap->requested_tokens.empty())
+    {
+      clap->m_stopped = true;
+      clap->stop_all();
+    }
+    else
+    {
+      clap->request_stop_token();
+      clap->m_stops++;
+    }
   }
   void pause() override { }
   void resume() override { }
@@ -2236,6 +2255,7 @@ Executor::Executor(Clap::Model& proc, const Execution::Context& ctx, QObject* pa
   SCORE_ASSERT(clap);
   clap->m_edit = weak_edit;
   this->node = clap;
+  clap->reserve_requests(ossia::graph_node::split_requests);
   m_ossia_process = std::make_shared<clap_process>(clap);
 
   // Active while this node holds it, at the engine's rate and block size;

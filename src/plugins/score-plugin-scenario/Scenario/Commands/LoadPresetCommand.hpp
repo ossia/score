@@ -6,10 +6,12 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/LoadedName.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 #include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -25,6 +27,7 @@
 #include <score_plugin_scenario_export.h>
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 namespace Scenario::Command
@@ -56,6 +59,16 @@ inline PortSignature portSignature(const Process::ProcessModel& proc)
   return sig;
 }
 
+//! What a preset command gives back on undo. The content of a scenario has a
+//! command of its own.
+inline Process::Preset savedPreset(const Process::ProcessModel& proc)
+{
+  auto res = proc.savePreset();
+  if(qobject_cast<const Scenario::ProcessModel*>(&proc))
+    res.data = Scenario::ProcessModel::portsOfPreset(readJson(res.data));
+  return res;
+}
+
 //! For a process whose presets do not change its ports: only the values
 //! change, the cables stay where they are
 class LoadPreset final : public score::Command
@@ -68,7 +81,7 @@ public:
       const Process::ProcessModel& obj, Process::Preset newval,
       const score::DocumentContext& ctx)
       : m_path{obj}
-      , m_old{obj.savePreset()}
+      , m_old{savedPreset(obj)}
       , m_new{std::move(newval)}
       , m_buses{saveBuses({const_cast<Process::ProcessModel*>(&obj)}, ctx)}
   {
@@ -127,7 +140,7 @@ public:
       const Process::ProcessModel& model, Process::Preset newval,
       const score::DocumentContext& ctx)
       : m_path{model}
-      , m_old{model.savePreset()}
+      , m_old{savedPreset(model)}
       , m_new{std::move(newval)}
       , m_oldName{model.metadata()}
       , m_buses{saveBuses({const_cast<Process::ProcessModel*>(&model)}, ctx)}
@@ -135,12 +148,8 @@ public:
     // The cables of the processes it hosts stay: only its own ports change.
     m_oldCables = Dataflow::saveOwnCables(model, ctx);
 
-    for(auto& port : model.inlets())
-      m_oldInlets.emplace_back(
-          Dataflow::SavedPort{port->name(), port->type(), port->saveData()});
-    for(auto& port : model.outlets())
-      m_oldOutlets.emplace_back(
-          Dataflow::SavedPort{port->name(), port->type(), port->saveData()});
+    m_oldInlets = Dataflow::savePorts(model.inlets());
+    m_oldOutlets = Dataflow::savePorts(model.outlets());
   }
 
 private:
@@ -148,6 +157,7 @@ private:
   {
     const SoloMuteScope solos{ctx, &m_buses};
     auto& cmt = m_path.find(ctx);
+    const auto hold = holdPorts(cmt);
     // Remove all the cables that could have been added during
     // the creation
     Dataflow::removeCables(m_oldCables, ctx);
@@ -156,25 +166,11 @@ private:
     loadOwnPart(cmt, m_old);
     m_oldName.restore(cmt.metadata());
 
-    // We expect the inputs / outputs to revert back to the
-    // exact same state
-    SCORE_ASSERT(m_oldInlets.size() == cmt.inlets().size());
-    SCORE_ASSERT(m_oldOutlets.size() == cmt.outlets().size());
-
-    // So we can reload their data identically
-    for(std::size_t i = 0; i < m_oldInlets.size(); i++)
-    {
-      cmt.inlets()[i]->loadData(m_oldInlets[i].data);
-    }
-    for(std::size_t i = 0; i < m_oldOutlets.size(); i++)
-    {
-      cmt.outlets()[i]->loadData(m_oldOutlets[i].data);
-    }
+    Dataflow::restorePorts(m_oldInlets, m_oldOutlets, cmt);
 
     // Recreate the old cables; the ports at the other end lost them too
-    auto cables = Dataflow::restoreCablesWithoutTouchingPorts(
+    auto cables = Dataflow::restoreCablesQuietly(
         Dataflow::retargetCablesToPorts(m_oldCables, cmt, ctx), ctx);
-    Dataflow::reattachCablesToPorts(cables, ctx);
     cmt.inletsChanged();
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
@@ -184,9 +180,11 @@ private:
 
   void redo(const score::DocumentContext& ctx) const final override
   {
+    auto& cmt = m_path.find(ctx);
+    // A port may only be there for its cable.
+    const auto hold = holdPorts(cmt);
     Dataflow::removeCables(m_oldCables, ctx);
 
-    auto& cmt = m_path.find(ctx);
     std::vector<int> inletIds, outletIds;
     inletIds.reserve(cmt.inlets().size());
     outletIds.reserve(cmt.outlets().size());
@@ -206,6 +204,14 @@ private:
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
     loadChildren(cmt, m_new);
+  }
+
+  static std::optional<Process::ProcessHost::HoldPorts>
+  holdPorts(Process::ProcessModel& proc)
+  {
+    if(auto* host = proc.asHost())
+      return std::optional<Process::ProcessHost::HoldPorts>{std::in_place, *host};
+    return std::nullopt;
   }
 
   // What a host hosts is given its values once the host has its cables

@@ -90,7 +90,7 @@ Port::Port(JSONObject::Deserializer&& vis, QObject* parent)
   vis.writeTo(*this);
 }
 
-void Port::addCable(const Cable& c)
+void Port::addCable(const Cable& c, int position)
 {
   for(auto& old_c : m_cables)
   {
@@ -105,7 +105,10 @@ void Port::addCable(const Cable& c)
   }
 
   c.resetCache();
-  m_cables.push_back(c);
+  m_cables.insert(
+      ossia::valid_index(position, m_cables) ? m_cables.begin() + position
+                                             : m_cables.end(),
+      c);
   cablesChanged();
 }
 
@@ -292,7 +295,10 @@ void Port::setAddress(const State::AddressAccessor& address)
      && (!a || (a->target == b->target && a->member == b->member)))
     return;
 
+  const bool had = m_address.isSet();
   m_address = std::move(next);
+  if(auto inlet = qobject_cast<Inlet*>(this); inlet && !(had && m_address.isSet()))
+    inlet->setAddressUse(AddressUse::On);
   addressChanged(m_address);
 }
 
@@ -328,17 +334,21 @@ void Port::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexcept
 // that data saved from one port type can be loaded into another.
 void Port::savePublication(DataStreamInput& s) const
 {
-  s << m_scriptable << m_exposed;
+  auto inlet = qobject_cast<const Inlet*>(this);
+  s << m_scriptable << m_exposed << (inlet ? inlet->addressUse() : AddressUse::On);
 }
 
 void Port::loadPublication(DataStreamOutput& s)
 {
   bool scriptable{};
   QString exposed;
-  s >> scriptable >> exposed;
+  AddressUse use{};
+  s >> scriptable >> exposed >> use;
   if(!exposed.isEmpty())
     setExposed(exposed);
   setScriptable(scriptable);
+  if(auto inlet = qobject_cast<Inlet*>(this))
+    inlet->setAddressUse(use);
 }
 
 ///////////////////////////////
@@ -374,6 +384,14 @@ Inlet::Inlet(JSONObject::Deserializer&& vis, QObject* parent)
     : Port{vis, parent}
 {
   vis.writeTo(*this);
+}
+
+void Inlet::setAddressUse(AddressUse use)
+{
+  if(m_addressUse == use)
+    return;
+  m_addressUse = use;
+  addressUseChanged();
 }
 
 void Inlet::forChildInlets(const smallfun::function<void(Inlet&)>& f) const noexcept { }
@@ -455,6 +473,13 @@ void ControlInlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noex
     }
     valueChanged(m_value);
   }
+}
+
+std::vector<std::pair<QString, ossia::value>> ControlInlet::namedValues() const
+{
+  if(auto process = qobject_cast<const ProcessModel*>(parent()))
+    return process->namedValues(*this);
+  return {};
 }
 
 void ControlInlet::setValue(const ossia::value& value)
@@ -876,6 +901,12 @@ ValueOutlet::ValueOutlet(JSONObject::Deserializer&& vis, QObject* parent)
 }
 
 PortFactory::~PortFactory() { }
+
+Process::Port* PortFactory::makePort(
+    bool, Process::PortType, const QString&, Id<Process::Port>, QObject*)
+{
+  return nullptr;
+}
 
 Dataflow::PortItem* PortFactory::makePortItem(
     Inlet& port, const Process::Context& ctx, QGraphicsItem* parent, QObject* context)
@@ -1412,6 +1443,14 @@ Port* PortFactoryList::loadMissing(const VisitorVariant& vis, QObject* parent) c
 
 PortFactoryList::~PortFactoryList() { }
 
+void save_port(DataStreamReader& s, const Port& port)
+{
+  if(const auto inlet = qobject_cast<const Inlet*>(&port))
+    s.readFrom(*inlet);
+  else
+    s.readFrom(*safe_cast<const Outlet*>(&port));
+}
+
 std::unique_ptr<Inlet> load_inlet(DataStreamWriter& wr, QObject* parent)
 {
   auto& il = wr.components.interfaces<Process::PortFactoryList>();
@@ -1446,6 +1485,9 @@ static auto copy_port(Port&& src, Port& dst)
   dst.singleCable = src.singleCable;
   dst.setName(src.name());
   dst.setAddress(src.address());
+  if(auto from = qobject_cast<Inlet*>(&src))
+    if(auto to = qobject_cast<Inlet*>(&dst))
+      to->setAddressUse(from->addressUse());
   dst.setExposed(src.exposed());
   dst.setScriptable(src.scriptable());
   dst.setDescription(src.description());
@@ -1658,20 +1700,33 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::Inlet& p)
 {
   read((Process::Port&)p);
+  m_stream << p.addressUse();
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::Inlet& p)
 {
+  Process::AddressUse use{};
+  m_stream >> use;
+  p.setAddressUse(use);
 }
 
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::Inlet& p)
 {
   read((Process::Port&)p);
+  if(p.address().isSet() && p.addressUse() != Process::AddressUse::WhenIdle)
+    obj["AddressEnabled"] = p.addressUse() == Process::AddressUse::On;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::Inlet& p)
 {
+  // Without the key, the address was saved before there was a choice
+  if(!p.address().isSet())
+    p.setAddressUse(Process::AddressUse::On);
+  else if(auto it = obj.tryGet("AddressEnabled"))
+    p.setAddressUse(it->toBool() ? Process::AddressUse::On : Process::AddressUse::Off);
+  else
+    p.setAddressUse(Process::AddressUse::WhenIdle);
 }
 
 template <>

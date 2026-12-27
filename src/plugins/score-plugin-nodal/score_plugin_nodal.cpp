@@ -8,6 +8,9 @@
 
 #include <Nodal/Executor.hpp>
 #include <Nodal/Layer.hpp>
+#include <Nodal/Mix.hpp>
+#include <Nodal/Ports.hpp>
+#include <Nodal/PortsItem.hpp>
 #include <Nodal/Process.hpp>
 
 
@@ -188,13 +191,23 @@ score_plugin_nodal::score_plugin_nodal() { }
 
 score_plugin_nodal::~score_plugin_nodal() { }
 
+std::vector<std::unique_ptr<score::InterfaceListBase>>
+score_plugin_nodal::factoryFamilies()
+{
+  return make_ptr_vector<score::InterfaceListBase, Execution::OutputMixFactoryList>();
+}
+
 std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
     const score::ApplicationContext& ctx, const score::InterfaceKey& key) const
 {
   return instantiate_factories<
-      score::ApplicationContext, FW<Process::ProcessModelFactory, Nodal::ProcessFactory>,
-      FW<Process::LayerFactory, Nodal::LayerFactory>,
-      FW<Execution::ProcessComponentFactory, Nodal::ProcessExecutorComponentFactory>
+      score::ApplicationContext,
+      FW<Process::ProcessModelFactory, Nodal::ProcessFactory, Nodal::PortsFactory>,
+      FW<Process::LayerFactory, Nodal::LayerFactory, Nodal::PortsLayerFactory>,
+      FW<Execution::ProcessComponentFactory, Nodal::ProcessExecutorComponentFactory,
+         Nodal::PortsExecutorFactory>,
+      FW<Scenario::NodeBlockFactory, Nodal::EmptyPortsFactory>,
+      FW<Execution::OutputMixFactory, Nodal::SignalMixFactory>
       //, FW<score::PanelDelegateFactory, Nodal::PanelDelegateFactory>
       //, FW<LocalTree::ProcessComponentFactory,
       //   Nodal::LocalTreeProcessComponentFactory>

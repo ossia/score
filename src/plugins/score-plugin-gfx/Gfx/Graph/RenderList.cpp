@@ -1,5 +1,6 @@
 
 #include <atomic>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flat_map.hpp>
 #include <mutex>
 #include <Gfx/Graph/CustomMesh.hpp>
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <ranges>
 
 //#define RENDERDOC_PROFILING 0
 #if defined(RENDERDOC_PROFILING)
@@ -580,6 +582,38 @@ void RenderList::releaseRendererState(NodeRenderer& r)
   r.releaseState(*this);
 }
 
+bool RenderList::holds(const score::gfx::Node* node) const noexcept
+{
+  return ossia::contains(nodes, node)
+         || ossia::any_of(
+             keptRenderers, [node](const KeptRenderer& k) { return k.node == node; });
+}
+
+void RenderList::dropKeptRenderer(const KeptRenderer& kept)
+{
+  releaseRendererState(*kept.renderer);
+  delete kept.renderer;
+  kept.node->renderedNodes.erase(this);
+  kept.node->renderedNodesChanged();
+  for(auto* in : kept.node->input)
+    removeInputRenderTarget(in);
+}
+
+void RenderList::dropOutdatedKeptRenderers()
+{
+  const auto outdated = [size = state.renderSize](const KeptRenderer& kept) {
+    return kept.renderSize != size;
+  };
+  if(ossia::none_of(keptRenderers, outdated))
+    return;
+
+  flushInitialBatch();
+  for(const auto& kept : keptRenderers)
+    if(outdated(kept))
+      dropKeptRenderer(kept);
+  std::erase_if(keptRenderers, outdated);
+}
+
 void RenderList::removeSelfFeedbackTarget(const Port* port)
 {
   auto it = m_selfFeedbackTargets.find(port);
@@ -977,6 +1011,9 @@ TextureRenderTarget RenderList::renderTargetForInputPort(const Port& p) const no
 void RenderList::release()
 {
   releasePreviewTaps();
+  for(const auto& kept : keptRenderers)
+    dropKeptRenderer(kept);
+  keptRenderers.clear();
   for(auto node : renderers)
   {
     node->release(*this);
@@ -2010,6 +2047,55 @@ BufferView RenderList::bufferForInput(const Edge& edge) const noexcept
 
   return {};
 }
+
+static TextureKind textureKindFor(const Port& input) noexcept
+{
+  const auto is = [&](Flag f) { return (input.flags & f) == f; };
+  return is(Flag::Cubemap)            ? TextureKind::Cube
+         : is(Flag::ThreeDimensional) ? TextureKind::Texture3D
+         : is(Flag::TextureArray)     ? TextureKind::Array
+                                      : TextureKind::Texture2D;
+}
+
+static NodeRenderer* sourceRenderer(const RenderList& list, const Edge& edge) noexcept
+{
+  if(!edge.source || !edge.source->node)
+    return nullptr;
+  const auto& rendered = edge.source->node->renderedNodes;
+  const auto it = rendered.find(const_cast<RenderList*>(&list));
+  return it != rendered.end() ? it->second : nullptr;
+}
+
+BufferView RenderList::bufferForInput(const Port& input) const noexcept
+{
+  for(const Edge* e : input.edges | std::views::reverse)
+    if(const auto view = bufferForInput(*e); view.handle)
+      return view;
+  return {};
+}
+
+QRhiTexture* RenderList::textureForInput(const Edge& edge) const noexcept
+{
+  const auto source = sourceRenderer(*this, edge);
+  return source ? source->textureForOutput(*edge.source) : nullptr;
+}
+
+QRhiTexture*
+RenderList::grabbedTexture(const Edge& edge, TextureKind kind) const noexcept
+{
+  const auto source = sourceRenderer(*this, edge);
+  return source ? source->grabbedTexture(*edge.source, kind) : nullptr;
+}
+
+QRhiTexture* RenderList::grabbedTexture(const Port& input) const noexcept
+{
+  const auto kind = textureKindFor(input);
+  for(const Edge* e : input.edges | std::views::reverse)
+    if(const auto tex = grabbedTexture(*e, kind))
+      return tex;
+  return nullptr;
+}
+
 BufferView RenderList::bufferForOutput(const Edge& edge) const noexcept
 {
   if(auto sink_node = edge.sink->node)
@@ -2241,6 +2327,8 @@ void RenderList::sweepMeshCache() noexcept
     const bool orphan = spec.meshes.use_count() == 1
                         && std::none_of(renderers.begin(), renderers.end(), [m = mesh](NodeRenderer* r) {
       return r && r->currentMesh() == m;
+    }) && std::none_of(keptRenderers.begin(), keptRenderers.end(), [m = mesh](const KeptRenderer& k) {
+      return k.renderer->currentMesh() == m;
     });
     if(!orphan)
     {
@@ -2899,7 +2987,8 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
             auto* srcTex = edge->source->node == node ? selfFeedbackGrab(*input)
                                                       : nullptr;
             if(!srcTex)
-              srcTex = prev_renderer->textureForOutput(*edge->source);
+              srcTex = prev_renderer->grabbedTexture(
+                  *edge->source, textureKindFor(*input));
             if(srcTex)
             {
               auto rt = renderTargetForInputPort(*input);

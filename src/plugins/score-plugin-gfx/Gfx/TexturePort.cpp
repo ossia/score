@@ -9,8 +9,10 @@
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Process.hpp>
 
+#include <Dataflow/UserPorts.hpp>
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
@@ -363,10 +365,12 @@ void TextureInlet::setupExecution(
   });
 }
 
-ossia::gfx::port_index TextureOutlet::graphicsPort() const noexcept
+ossia::gfx::port_index TextureOutlet::graphicsPort() const
 {
   if(nodeId >= 0)
   {
+    if(nodePort >= 0)
+      return {nodeId, nodePort};
     if(auto process = qobject_cast<const Process::ProcessModel*>(parent()))
     {
       const auto& outlets = process->outlets();
@@ -374,6 +378,27 @@ ossia::gfx::port_index TextureOutlet::graphicsPort() const noexcept
         if(outlets[i] == this)
           return {nodeId, i};
     }
+  }
+  else if(auto process = qobject_cast<const Process::ProcessModel*>(parent()))
+  {
+    const auto ports = dynamic_cast<const Dataflow::UserPortList*>(process->userPorts());
+    const auto leaving = ports ? ports->leavingBy(*this)
+                               : std::vector<const Process::Outlet*>{};
+    if(leaving.empty())
+      return {-1, -1};
+    const auto plug = score::IDocument::documentContext(*process).findPlugin<DocumentPlugin>();
+    if(!plug)
+      return {-1, -1};
+    ossia::small_vector<std::pair<Process::PicturePlace, port_index>, 8> placed;
+    for(auto outlet : leaving)
+      if(auto tex = qobject_cast<const TextureOutlet*>(outlet); tex && tex->nodeId >= 0)
+        placed.emplace_back(Process::picturePlace(*tex), tex->graphicsPort());
+    std::ranges::sort(placed, {}, [](const auto& p) -> auto& { return p.first; });
+    ossia::small_vector<port_index, 8> producers;
+    for(const auto& [place, port] : placed)
+      producers.push_back(port);
+    if(!producers.empty())
+      return plug->context.topmost(producers);
   }
   return {-1, -1};
 }
@@ -644,6 +669,7 @@ void TextureInletFactory::setupInletInspector(
       Process::PortWidgetSetup::withAddressStatus(
           port, Process::makePortAddressCombo(port, ctx, parent), ctx, parent),
       ctx, lay, parent);
+  Process::PortWidgetSetup::setupSources(inlet, ctx, lay, parent);
   parent = drawer.widget;
   auto& settings = *drawer.layout;
 
@@ -738,8 +764,6 @@ void TextureInletFactory::setupInletInspector(
     disableIfCompare(unset, combo);
     settings.addRow(QObject::tr("Mipmaps"), combo);
   }
-
-  Process::PortWidgetSetup::addCablesRow(port, ctx, settings, parent);
 
   lay.addRow(drawer.widget);
   // Open when the inlet does not leave everything to the shader
