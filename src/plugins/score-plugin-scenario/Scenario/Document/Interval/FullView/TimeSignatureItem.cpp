@@ -174,6 +174,7 @@ TimeSignatureHandle::TimeSignatureHandle(QGraphicsItem* parent)
   this->setToolTip(QObject::tr(
       "Time signature handle\nDrag to displace, double-click to change the signature."));
   setFlag(ItemIsSelectable, true);
+  con(score::Skin::instance(), &score::Skin::changed, this, [this] { updateImpl(); });
 }
 
 TimeSignatureHandle::~TimeSignatureHandle() { }
