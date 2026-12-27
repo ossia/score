@@ -22,6 +22,8 @@ mix(const QColor& a, const QColor& b, double t) noexcept;
 enum class Place : uint8_t
 {
   Rest,
+  //! What there is to put it in is not there yet: close to the background
+  RestLater,
   Hovered,
   //! What is dragged can go there,
   Fits,

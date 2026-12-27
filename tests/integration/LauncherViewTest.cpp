@@ -4800,7 +4800,7 @@ TEST_CASE("The next scene and the next lane have their places", "[launcher][gui]
     f.click(f.center(Spot::AddLane, {0, -1}));
     f.type("Bass");
     REQUIRE(f.launcher.lanes().size() == 1);
-    CHECK(f.view.rect(Spot::AddScene).width() == 70.);
+    CHECK(f.view.rect(Spot::AddScene).width() == f.view.rect({0, 0}).width());
     f.shot("one-of-each");
   });
 }
@@ -5123,6 +5123,19 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
         }
       return res;
     };
+    // At rest too they are there, close to what is behind them
+    f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
+    f.shot("places-at-rest");
+    const auto [contrastCell, cell] = strongest({1, 0});
+    for(const auto& i : {CellIndex{1, 2}, CellIndex{0, 2}, CellIndex{2, 0}})
+    {
+      const auto [contrast, bright] = strongest(i);
+      CAPTURE(i.lane, i.row, contrastCell, contrast);
+      CHECK(contrast > 1.15);
+      CHECK(contrast < 2.5);
+      CHECK(contrast < 0.75 * contrastCell);
+    }
+
     const QPoint at = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 0)));
     QDragEnterEvent enter{at, Qt::CopyAction, &file, Qt::LeftButton, {}};
     QApplication::sendEvent(f.gv.viewport(), &enter);
@@ -5853,5 +5866,26 @@ TEST_CASE("A drop that replaces a clip has a dashed border", "[launcher][gui][dr
     }
     QDragLeaveEvent leave;
     QApplication::sendEvent(f.gv.viewport(), &leave);
+  });
+}
+
+TEST_CASE("What adds a scene is as wide as the cells under it", "[launcher][gui]")
+{
+  inFixture([](Fixture& f) {
+    const int scenes = GENERATE(1, 3, 6, 14);
+    CAPTURE(scenes);
+    for(int i = 0; i < scenes; i++)
+      f.clip(0, i, QString::number(i));
+    for(const double width : {500., 900., 1600.})
+    {
+      CAPTURE(width);
+      f.view.setWidth(width);
+      f.view.scrollBy({1e6, 0.});
+      const auto add = f.view.rect(Spot::AddScene);
+      const auto below = f.view.rect({0, scenes});
+      CHECK(add.left() == below.left());
+      CHECK(add.width() == below.width());
+      CHECK(add.width() == f.view.rect({0, 0}).width());
+    }
   });
 }

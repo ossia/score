@@ -1040,7 +1040,7 @@ void View::paintPad(QPainter& p, int note) const
         p, whole,
         target    ? Process::Place::Lands
         : hovered ? Process::Place::Hovered
-                  : Process::Place::Rest);
+                  : Process::Place::RestLater);
     if(m_alone && selectedPlace() == note)
       paintBorder(p, whole);
     if(whole.height() >= (hovered ? name_and_add : 9.))

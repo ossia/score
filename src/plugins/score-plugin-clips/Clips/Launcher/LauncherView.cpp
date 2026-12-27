@@ -73,8 +73,6 @@ constexpr double button_width = 20.;
 //! Odd as the signs, to be around them
 constexpr double button_tile = 17.;
 constexpr double add_size = 26.;
-//! With its text
-constexpr double add_scene_width = 70.;
 constexpr double name_height = 16.;
 constexpr double line_height = 13.;
 //! At both sides of what is in a cell
@@ -563,15 +561,18 @@ View::Layout View::layout() const
 
   // What does not fit in a node is smaller, with less in it
   const double narrow = l.compact ? 70. : 104.;
-  l.addScene = m_fitted ? add_size : add_scene_width;
+  l.addScene = add_size;
   if(m_fitted && l.scenes > 0 && (seen - l.header - add_size) / l.scenes < narrow)
   {
     l.header = std::min(l.header, squeezed_header);
     l.addScene = squeezed_add;
   }
-  const double scene = (seen - l.header - l.addScene) / std::max(l.scenes, m_fitted ? 1 : 4);
+  // The place of the next one is a column as well
+  const double scene
+      = m_fitted ? (seen - l.header - l.addScene) / std::max(l.scenes, 1)
+                 : (seen - l.header) / std::max(l.scenes + 1, 4);
   l.scene = std::max(1., std::floor(std::clamp(scene, m_fitted ? 1. : narrow, 200.)));
-  if(l.scenes == 0)
+  if(l.scenes == 0 || !m_fitted)
     l.addScene = l.scene;
   const double content = l.header + l.scenes * l.scene + l.addScene;
   l.left = std::max(0., std::min(left, width() - content));
@@ -1318,16 +1319,16 @@ void View::paint_impl(QPainter* painter) const
       if(i >= l.lanes || j >= l.scenes)
       {
         // Nothing is there yet: only what can be done in it is shown.
-        if(m_fits)
-        {
-          style.emptyPlace(p, cell, Process::Place::FitsLater);
-        }
-        else if(hovered)
-          style.emptyPlace(p, cell, Process::Place::Hovered);
-        else if(
-            (l.lanes == 0 && i == 0 && j < std::max(l.scenes, 1))
-            || (l.scenes == 0 && j == 0 && i < l.lanes))
-          style.emptyPlace(p, cell, Process::Place::Rest);
+        const bool first = (l.lanes == 0 && i == 0 && j < std::max(l.scenes, 1))
+                           || (l.scenes == 0 && j == 0 && i < l.lanes);
+        if(l.lanes == 0 && l.scenes == 0 && !first && !m_fits && !hovered)
+          continue;
+        style.emptyPlace(
+            p, cell,
+            m_fits    ? Process::Place::FitsLater
+            : hovered ? Process::Place::Hovered
+            : first   ? Process::Place::Rest
+                      : Process::Place::RestLater);
         continue;
       }
       if(const auto clip = m_cells.at({i, j}))

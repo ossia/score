@@ -992,7 +992,8 @@ void View::paint_impl(QPainter* painter) const
         lands                            ? Process::Place::Lands
         : m_dropPlace                    ? Process::Place::Fits
         : m_hover.part == Part::NewLane ? Process::Place::Hovered
-                                         : Process::Place::Rest);
+        : m_model.lanes().empty()        ? Process::Place::Rest
+                                         : Process::Place::RestLater);
   }
   if(m_showsValues && seen.bottom() > valuesTop() && seen.top() < gridBottom())
     paintValues(p);

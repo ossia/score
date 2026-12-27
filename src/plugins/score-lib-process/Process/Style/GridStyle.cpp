@@ -266,6 +266,7 @@ void GridStyle::current(QPainter& p, const QRectF& r, double radius)
 QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const
 {
   const QColor color = place == Place::Rest      ? mix(background, light, 0.35)
+                       : place == Place::RestLater ? mix(background, light, 0.16)
                        : place == Place::Hovered ? light
                        : place == Place::FitsLater
                            ? mix(background, addColor(background), 0.75)
