@@ -2238,6 +2238,55 @@ TEST_CASE("A clip has one inspector, from wherever it is reached", "[clips][gui]
           ->findChild<QCheckBox*>("TriggerEnabled")
           ->click();
     }, [&] { CHECK(c.clip().startTimeSync().active()); });
+
+    // The same from the header, which the sections and the other inspector follow
+    for(int width : {200, 230, 400})
+    {
+      clip->resize(width, 900);
+      score::test::spin(30);
+      const auto header = clip->findChild<Inspector::Header*>();
+      for(auto b : header->findChildren<QToolButton*>())
+      {
+        INFO(width << ": " << b->toolTip().toStdString());
+        CHECK(b->mapTo(header, b->rect().bottomRight()).x() < header->width());
+      }
+    }
+    const auto toggle = [&](const char* button, const char* section, const char* box,
+                            auto active) {
+      INFO(button);
+      auto b = clip->findChild<Inspector::Header*>()->findChild<QToolButton*>(button);
+      REQUIRE(b);
+      const auto shown = [&](bool on) {
+        score::test::spin(30);
+        CHECK(active() == on);
+        for(auto w : {clip.get(), interval.get()})
+        {
+          CHECK(w->findChild<QToolButton*>(button)->isChecked() == on);
+          CHECK(
+              w->findChild<QWidget*>(section)->findChild<QCheckBox*>(box)->isChecked()
+              == on);
+        }
+      };
+      const auto steps = f.doc.commandStack().currentIndex();
+      const bool before = active();
+      shown(before);
+      b->click();
+      shown(!before);
+      CHECK(f.doc.commandStack().currentIndex() == steps + 1);
+      b->click();
+      shown(before);
+      CHECK(f.doc.commandStack().currentIndex() == steps + 2);
+      f.doc.commandStack().undo();
+      shown(!before);
+      f.doc.commandStack().undo();
+      shown(before);
+    };
+    toggle("ConditionButton", "ConditionSection", "ExpressionEnabled", [&] {
+      return c.clip().startEvent().active();
+    });
+    toggle("TriggerButton", "TriggerSection", "TriggerEnabled", [&] {
+      return c.clip().startTimeSync().active();
+    });
   });
 }
 

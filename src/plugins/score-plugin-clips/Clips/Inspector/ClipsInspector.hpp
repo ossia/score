@@ -275,6 +275,30 @@ protected:
     return b;
   }
 
+  //! The icons that the inspector of a state has in its header
+  void addTriggerButton(auto& section)
+  {
+    section.setButton(*button(
+        QStringLiteral("TriggerButton"),
+        makeIcons(
+            QStringLiteral(":/icons/trigger_on.png"),
+            QStringLiteral(":/icons/trigger_hover.png"),
+            QStringLiteral(":/icons/trigger_off.png"),
+            QStringLiteral(":/icons/trigger_disabled.png")),
+        tr("Trigger")));
+  }
+  void addConditionButton(Scenario::ExpressionSection& section)
+  {
+    section.setButton(*button(
+        QStringLiteral("ConditionButton"),
+        makeIcons(
+            QStringLiteral(":/icons/condition_on.png"),
+            QStringLiteral(":/icons/condition_hover.png"),
+            QStringLiteral(":/icons/condition_off.png"),
+            QStringLiteral(":/icons/condition_disabled.png")),
+        tr("Condition")));
+  }
+
   //! As the button of a process: on, or muted
   void addMuteButton(const QString& help)
   {
@@ -402,11 +426,14 @@ protected:
   //! Of what the clip starts with
   void addCondition(std::vector<QWidget*>& sections)
   {
-    if(m_clips.size() == 1)
-      sections.push_back(Scenario::makeConditionSection(
-          first()->clip().startEvent(),
-          tr("The clip only plays if this is true when it starts."), context(),
-          &m_inspector));
+    if(m_clips.size() != 1)
+      return;
+    auto section = Scenario::makeConditionSection(
+        first()->clip().startEvent(),
+        tr("The clip only plays if this is true when it starts."), context(),
+        &m_inspector);
+    addConditionButton(*section);
+    sections.push_back(section);
   }
 
   Clips m_clips;

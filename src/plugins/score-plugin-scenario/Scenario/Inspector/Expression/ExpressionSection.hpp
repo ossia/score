@@ -5,6 +5,8 @@
 
 #include <score/widgets/InspectorSection.hpp>
 
+#include <QPointer>
+
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
@@ -14,6 +16,7 @@ namespace score
 struct DocumentContext;
 }
 class QCheckBox;
+class QToolButton;
 
 namespace Scenario
 {
@@ -43,6 +46,9 @@ public:
   //! What is said of it while there is one
   void setState(const QString& text, bool waiting = false);
 
+  //! For the header of the inspector: does what the box "Enabled" does, and shows it
+  void setButton(QToolButton& button);
+
   [[nodiscard]] ExpressionEditorWidget& editor() const noexcept { return *m_editor; }
 
   void enabled() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, enabled)
@@ -60,6 +66,7 @@ private:
   QString m_text;
   ExpressionMenu m_menu;
   QCheckBox* m_enabled{};
+  QPointer<QToolButton> m_button;
   TriggerStateLabel* m_state{};
   ExpressionEditorWidget* m_editor{};
   QWidget* m_buttons{};

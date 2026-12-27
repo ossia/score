@@ -15,6 +15,7 @@
 #include <QDragEnterEvent>
 #include <QMimeData>
 #include <QSignalBlocker>
+#include <QToolButton>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::ExpressionSection)
@@ -88,9 +89,19 @@ void ExpressionSection::setState(const QString& text, bool waiting)
   refresh();
 }
 
+void ExpressionSection::setButton(QToolButton& button)
+{
+  m_button = &button;
+  button.setCheckable(true);
+  connect(&button, &QToolButton::clicked, m_enabled, &QCheckBox::click);
+  refresh();
+}
+
 void ExpressionSection::refresh()
 {
   const bool active = m_expression.hasChildren();
+  if(m_button)
+    m_button->setChecked(active);
   {
     const QSignalBlocker block{m_enabled};
     m_enabled->setTristate(m_mixed);

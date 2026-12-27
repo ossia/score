@@ -3631,6 +3631,54 @@ TEST_CASE("The trigger of a clip is edited as the one of a sync", "[launcher][gu
     CHECK_FALSE(editor->isVisible());
     shot("trigger-none");
 
+    // From the header too, for all of them
+    {
+      auto button = w.findChild<QToolButton*>("TriggerButton");
+      REQUIRE(button);
+      CHECK_FALSE(button->isChecked());
+      // They have no condition in common
+      CHECK_FALSE(w.findChild<QToolButton*>("ConditionButton"));
+      auto& stack = f.doc.commandStack();
+      const auto steps = stack.currentIndex();
+      button->click();
+      score::test::spin(20);
+      CHECK(button->isChecked());
+      CHECK(enable->isChecked());
+      CHECK(stack.currentIndex() == steps + 1);
+      for(int i : {0, 1})
+        CHECK_FALSE(clips[i]->launch().trigger.empty());
+
+      // Only one of them has a trigger: the click gives it to both
+      {
+        EditBuilder e{f.ctx};
+        auto p = clips[0]->placement();
+        p.launch.trigger = {};
+        e.place(*clips[0], p);
+        CommandDispatcher<>{f.ctx.commandStack}.submit(
+            new Command::SetClipsLaunch{e.finish()});
+      }
+      score::test::spin(20);
+      CHECK(enable->checkState() == Qt::PartiallyChecked);
+      CHECK_FALSE(button->isChecked());
+      button->click();
+      score::test::spin(20);
+      CHECK(button->isChecked());
+      for(int i : {0, 1})
+        CHECK_FALSE(clips[i]->launch().trigger.empty());
+      while(stack.currentIndex() > steps)
+        stack.undo();
+      score::test::spin(20);
+      CHECK_FALSE(button->isChecked());
+      CHECK_FALSE(enable->isChecked());
+
+      const auto one = f.ctx.app.interfaces<Inspector::InspectorWidgetList>().make(
+          f.ctx, {clips[0]}, nullptr);
+      REQUIRE(!one.isEmpty());
+      CHECK(one.first()->findChild<QToolButton*>("TriggerButton"));
+      CHECK(one.first()->findChild<QToolButton*>("ConditionButton"));
+      qDeleteAll(one);
+    }
+
     enable->click();
     score::test::spin(20);
     CHECK(enable->isChecked());

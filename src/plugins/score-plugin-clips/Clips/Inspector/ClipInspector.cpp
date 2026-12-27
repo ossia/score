@@ -47,6 +47,7 @@ public:
           &m_inspector};
       trigger->setObjectName(QStringLiteral("TriggerSection"));
       trigger->updateExpression(sync.expression());
+      addTriggerButton(*trigger);
       parts.sections.push_back(trigger);
     }
     addCondition(parts.sections);

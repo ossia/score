@@ -242,6 +242,7 @@ private:
         tr("Launches the clip when it becomes true, as pressing it does. An address "
            "can be dropped here."),
         &LaunchSettings::trigger);
+    addTriggerButton(*m_trigger);
     m_release = expression(
         tr("Release"), QStringLiteral("ReleaseSection"),
         tr("Ends a gate which the trigger began. Without it, the gate ends when the "
