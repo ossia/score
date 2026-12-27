@@ -46,7 +46,7 @@ public:
       const TimeVal dur = layer.duration();
       if(dur.impl <= 0)
         return x;
-      const auto info = magnetism.getPosition(
+      const auto info = magnetism.follow(
           &layer.curve(), TimeVal{int64_t(x * double(dur.impl))});
       return double(info.time.impl) / double(dur.impl);
     });

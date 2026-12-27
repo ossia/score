@@ -154,7 +154,7 @@ public:
 
       // What happens in each state.
       QObject::connect(pressed, &QState::entered, [&]() {
-        this->currentPoint.date = stateMachine.magnetic().getPosition(
+        this->currentPoint.date = stateMachine.magnetic().follow(
             &stateMachine.model(), this->currentPoint.date);
         this->m_clickedPoint = this->currentPoint;
 
@@ -169,7 +169,7 @@ public:
           return;
         }
 
-        this->currentPoint.date = stateMachine.magnetic().getPosition(
+        this->currentPoint.date = stateMachine.magnetic().follow(
             &stateMachine.model(), this->currentPoint.date);
 
         if(this->clickedEvent != this->m_parentSM.model().startEvent().id()

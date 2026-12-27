@@ -7,7 +7,9 @@
 #include <Process/ProcessList.hpp>
 
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -117,6 +119,9 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
 
     SECTION("A view's tab is whole while the header has room left of the modes")
     {
+      // Room for it, whatever the panels beside it have to say
+      doc->view()->widget()->window()->resize(1800, 900);
+      score::test::settle();
       auto code = new QWidget;
       views(*doc).addView(code, "A rather long editor's name");
       views(*doc).showView(code);

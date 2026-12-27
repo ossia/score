@@ -77,6 +77,7 @@ private:
   // deletes before this plug-in.
   QPointer<Scenario::SpeedWidget> m_speedSlider{};
   QAction* m_musicalAct{};
+  QAction* m_magnetismAct{};
   QPointer<LocalTree::ReferencesDialog> m_references;
 };
 }
