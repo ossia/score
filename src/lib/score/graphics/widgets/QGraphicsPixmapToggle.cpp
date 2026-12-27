@@ -1,14 +1,8 @@
-#include <score/application/ApplicationContext.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
-#include <score/model/Skin.hpp>
-
-#include <core/application/ApplicationSettings.hpp>
 
 #include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
-#include <QGuiApplication>
 
-#include <cmath>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::QGraphicsPixmapToggle);
 
@@ -16,25 +10,36 @@ namespace score
 {
 QGraphicsPixmapToggle::QGraphicsPixmapToggle(
     QPixmap pressed, QPixmap released, QGraphicsItem* parent)
-    : QGraphicsPixmapItem{released, parent}
+    : PixmapIconItem{released, parent}
     , m_pressed{std::move(pressed)}
     , m_released{std::move(released)}
 {
-  // TODO https://bugreports.qt.io/browse/QTBUG-77970
-  setShapeMode(QGraphicsPixmapItem::BoundingRectShape);
-  auto& skin = score::Skin::instance();
-  setCursor(skin.CursorPointingHand);
   this->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+}
 
-  static const bool vector_gui = score::AppContext().applicationSettings.vector_gui;
-  if(vector_gui || std::fmod(qGuiApp->devicePixelRatio(), 1.0f) != 0.f)
-    this->setTransformationMode(Qt::SmoothTransformation);
+void QGraphicsPixmapToggle::setPixmaps(QPixmap pressed, QPixmap released)
+{
+  m_pressed = std::move(pressed);
+  m_released = std::move(released);
+  showState();
+}
+
+void QGraphicsPixmapToggle::setOpens(bool opens)
+{
+  m_opens = opens;
+  showState();
+}
+
+void QGraphicsPixmapToggle::showState()
+{
+  setPixmap(m_toggled ? m_pressed : m_released);
+  setHeld(m_opens && m_toggled);
 }
 
 void QGraphicsPixmapToggle::toggle()
 {
   m_toggled = !m_toggled;
-  setPixmap(m_toggled ? m_pressed : m_released);
+  showState();
 }
 
 void QGraphicsPixmapToggle::setState(bool toggled)
@@ -42,7 +47,7 @@ void QGraphicsPixmapToggle::setState(bool toggled)
   if(toggled != m_toggled)
   {
     m_toggled = toggled;
-    setPixmap(m_toggled ? m_pressed : m_released);
+    showState();
   }
 }
 
@@ -60,7 +65,7 @@ void QGraphicsPixmapToggle::mousePressEvent(QGraphicsSceneMouseEvent* event)
     return;
   }
   m_toggled = !m_toggled;
-  setPixmap(m_toggled ? m_pressed : m_released);
+  showState();
   toggled(m_toggled);
   event->accept();
 }
@@ -73,5 +78,6 @@ void QGraphicsPixmapToggle::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 void QGraphicsPixmapToggle::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
   event->accept();
+  update();
 }
 }

@@ -56,7 +56,7 @@
      transform="translate(0,-290.64998)"
      style="display:inline">
     <path
-       style="fill:none;stroke:#b8b8b8;stroke-width:0.79374999;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1"
+       style="fill:none;stroke:#f0f0f0;stroke-width:0.79374999;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1"
        d="m 1.9928416,291.44373 v 4.7625"
        id="path826"
        inkscape:connector-curvature="0"
@@ -66,18 +66,18 @@
        inkscape:connector-curvature="0"
        id="path835"
        d="m 1.9928416,293.29582 v 1.05833"
-       style="fill:none;stroke:#b8b8b8;stroke-width:1.32291663;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
+       style="fill:none;stroke:#f0f0f0;stroke-width:1.32291663;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
     <path
        sodipodi:nodetypes="cc"
        inkscape:connector-curvature="0"
        id="path833"
        d="m 4.365625,291.44373 v 4.7625"
-       style="fill:none;stroke:#b8b8b8;stroke-width:0.79374999;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
+       style="fill:none;stroke:#f0f0f0;stroke-width:0.79374999;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
     <path
        sodipodi:nodetypes="cc"
        inkscape:connector-curvature="0"
        id="path835-3"
        d="m 4.365625,292.23748 v 1.05833"
-       style="display:inline;fill:none;stroke:#b8b8b8;stroke-width:1.32291666;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
+       style="display:inline;fill:none;stroke:#f0f0f0;stroke-width:1.32291666;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
   </g>
 </svg>

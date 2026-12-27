@@ -389,6 +389,11 @@ bool ToolMenuActions::eventFilter(QObject* watched, QEvent* event)
 
 void ToolMenuActions::setExpandMode(ExpandMode mode)
 {
+  setIcons(
+      m_scaleAction, QStringLiteral(":/icons/scale_content_on.png"),
+      QStringLiteral(":/icons/scale_content_hover.png"),
+      QStringLiteral(":/icons/scale_content_off.png"),
+      QStringLiteral(":/icons/scale_content_disabled.png"));
   switch(mode)
   {
     case ExpandMode::Scale: {
