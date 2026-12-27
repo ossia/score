@@ -9,6 +9,7 @@
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Operations.hpp>
 #include <Clips/Inspector/VolumeSpinBox.hpp>
+#include <Dataflow/UserPorts.hpp>
 
 #include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorLayout.hpp>
@@ -407,9 +408,14 @@ protected:
         [](Place& p, TimeVal t) { p.settings.setFadeOut(t); });
   }
 
-  void addVolume()
+  //! One clip has the gain of its audio output, unless it only plays pictures: then
+  //! there is this instead.
+  void addVolume(std::vector<QWidget*>& sections)
   {
-    m_lay = &m_output.rows();
+    if(m_clips.size() == 1)
+      m_level = addSection(tr("Output"), sections);
+    else
+      m_lay = &m_output.rows();
     m_gain = row(
         tr("Volume"), new SharedSpinBox<VolumeSpinBox>{
                           VolumeSpinBox::silence, VolumeSpinBox::loudest, &m_inspector},
@@ -495,14 +501,23 @@ private:
     const bool shown = ossia::any_of(
         m_clips, [](const auto& clip) { return clip && clip->clip().canFade(); });
     m_fades->setVisible(shown);
-    showRow(m_gain, shown);
-    // Several clips have nothing else there
-    if(m_clips.size() > 1)
-      m_output.setVisible(shown);
+    const bool pictures = m_level && first() && onlyPictures(first()->clip());
+    if(m_level)
+      m_level->setVisible(shown && pictures);
+    m_output.setVisible(shown && !pictures);
   }
 
   std::vector<std::pair<score::TimeSpinBox*, TimeVal (*)(const Place&)>> m_times;
+  [[nodiscard]] static bool onlyPictures(const ClipModel& clip)
+  {
+    const auto leaves = [&](Process::PortType type) {
+      return !Dataflow::outletsLeaving(clip.content(), type).empty();
+    };
+    return leaves(Process::PortType::Texture) && !leaves(Process::PortType::Audio);
+  }
+
   SharedSpinBox<VolumeSpinBox>* m_gain{};
+  Inspector::Section* m_level{};
   QComboBox* m_end{};
   score::TimeSpinBox* m_length{};
   score::TimeSpinBox* m_loopStart{};

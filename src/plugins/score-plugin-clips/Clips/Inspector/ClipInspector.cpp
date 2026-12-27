@@ -52,7 +52,7 @@ public:
     }
     addCondition(parts.sections);
     addFades(parts.sections);
-    addVolume();
+    addVolume(parts.sections);
     addMuteButton(tr("Mute\nThe clip is not played"));
 
     // One edit changes them all.

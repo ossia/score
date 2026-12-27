@@ -6,6 +6,8 @@
 #include <score_test/Movie.hpp>
 #include <score_test/PlayedBy.hpp>
 
+#include <Inspector/InspectorWidgetList.hpp>
+#include <Process/Dataflow/MinMaxFloatPort.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
 #include <Process/ProcessList.hpp>
@@ -42,6 +44,7 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
+#include <QLabel>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -710,6 +713,57 @@ TEST_CASE("The gain of a clip is its opacity, and costs nothing at one", "[gfx][
     CHECK(f.center() == black);
     f.doc.commandStack().undo();
     CHECK(f.center() == green);
+  });
+}
+
+TEST_CASE("A clip with pictures only has a volume", "[gfx][clips][gain][inspector]")
+{
+  with_document([](Fixture& f) {
+    auto& clip = colored(f, add_track(f), "0., 1., 0., 1.");
+    const auto& ctx = f.doc.context();
+    const auto& factories = ctx.app.interfaces<Inspector::InspectorWidgetList>();
+    const auto widgets = factories.make(
+        ctx, QList<const IdentifiedObjectAbstract*>{&clip}, nullptr);
+    REQUIRE(widgets.size() == 1);
+    const std::unique_ptr<QWidget> inspector{widgets[0]};
+    int volumes = 0;
+    for(auto label : inspector->findChildren<QLabel*>())
+      if(label->isVisibleTo(inspector.get()))
+      {
+        CHECK(label->text() != "Audio Out");
+        volumes += label->text() == "Volume";
+      }
+    CHECK(volumes == 1);
+  });
+}
+
+TEST_CASE("An automation of the gain of a clip dims its picture", "[gfx][clips][gain]")
+{
+  with_document([](Fixture& f) {
+    auto& track = add_track(f);
+    auto& clip = colored(f, track, "0., 1., 0., 1.");
+    // In a box of 50 seconds: from 0 to 50, so 1 after the first one
+    auto& automation
+        = *f.nested({{"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f", {}}}).processes.front();
+    auto& outlet = safe_cast<Process::MinMaxFloatOutlet&>(
+        of_type(automation.outlets(), PortType::Message));
+    outlet.maxInlet->setValue(50.f);
+    f.cable(
+        outlet,
+        *clip.content().outlet->gainInlet);
+    f.add_window();
+    f.to_window(of_type(track.outlets(), PortType::Texture));
+    f.start();
+
+    for(const double at : {0.2, 0.5, 0.8})
+    {
+      while(date(f) < at)
+        f.ticks(3);
+      const auto shown = f.center();
+      const double level = date(f);
+      CAPTURE(at, level, shown);
+      CHECK(std::abs(shown[1] - 255. * level) < 3.);
+    }
   });
 }
 

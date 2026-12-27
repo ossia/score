@@ -338,6 +338,16 @@ void changeLanes(const Launcher::Model& launcher, const LauncherEdit& e)
         launcher.lanePorts().changedLane(*it);
 }
 
+//! The gain can have changed since without a command, from a device: it is only set by
+//! what changed it.
+template <typename Clip, typename Place>
+void setPlacement(Clip& clip, Place to, const Place& from)
+{
+  if(to.settings.gain == from.settings.gain)
+    to.settings.gain = clip.clip().settings().gain;
+  clip.setPlacement(to);
+}
+
 template <typename Owner>
 void redoChanges(const ClipsEdit<Owner>& e, const score::DocumentContext& ctx)
 {
@@ -345,7 +355,7 @@ void redoChanges(const ClipsEdit<Owner>& e, const score::DocumentContext& ctx)
   // What follows a clip may remove another
   for(const auto& c : e.changed)
     if(const auto it = owner.clips.find(c.id); it != owner.clips.end())
-      it->setPlacement(c.after);
+      setPlacement(*it, c.after, c.before);
   removeClips(owner, e.removed);
 }
 
@@ -355,7 +365,7 @@ void undoChanges(const ClipsEdit<Owner>& e, const score::DocumentContext& ctx)
   auto& owner = e.owner.find(ctx);
   addClips(owner, e.removed, ctx);
   for(const auto& c : e.changed)
-    owner.clips.at(c.id).setPlacement(c.before);
+    setPlacement(owner.clips.at(c.id), c.before, c.after);
 }
 }
 

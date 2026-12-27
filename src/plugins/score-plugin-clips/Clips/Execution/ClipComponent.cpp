@@ -48,7 +48,6 @@ ClipComponent::convert(const ClipSettings& s, const Execution::Context& ctx)
       .fade_out_left = ctx.time(s.fadeOutAfter),
       .fade_in_power = ClipSettings::fadePower(s.fadeInBend),
       .fade_out_power = ClipSettings::fadePower(s.fadeOutBend),
-      .gain = s.gain,
       .end = static_cast<ossia::clip_end_mode>(s.end)};
 }
 
@@ -76,8 +75,13 @@ ClipComponent::ClipComponent(
   reservePasses();
   m_interval->onSetup(m_interval, m_clip->content(), m_interval->makeDurations());
 
-  con(*model.content().outlet, &Process::AudioOutlet::propagateChanged, this,
+  const auto& outlet = *model.content().outlet;
+  con(outlet, &Process::AudioOutlet::propagateChanged, this,
       &ClipComponent::connectOutput);
+  con(*outlet.gainInlet, &Process::Port::cablesChanged, this,
+      &ClipComponent::updateOpacity);
+  con(*outlet.gainInlet, &Process::Port::addressChanged, this,
+      &ClipComponent::updateOpacity);
   con(model, &ClipModel::settingsChanged, this, &ClipComponent::reservePasses);
   con(model.content().duration, &Scenario::IntervalDurations::defaultDurationChanged,
       this, &ClipComponent::reservePasses);
@@ -256,7 +260,9 @@ void ClipComponent::updateOpacity()
   if(!m_clip || !m_model)
     return;
   const auto& s = m_model->settings();
-  const bool fades = s.fadeIn + s.fadeInAfter > TimeVal::zero()
+  const auto& gain = *m_model->content().outlet->gainInlet;
+  const bool fades = !gain.cables().empty() || gain.address().isSet()
+                     || s.fadeIn + s.fadeInAfter > TimeVal::zero()
                      || s.fadeOut + s.fadeOutBefore > TimeVal::zero()
                      || s.gain * m_outerGain < 1.;
   const bool needed
@@ -332,7 +338,9 @@ void ClipComponent::cleanup()
 
   if(m_model)
   {
-    QObject::disconnect(m_model->content().outlet.get(), nullptr, this, nullptr);
+    const auto& outlet = *m_model->content().outlet;
+    QObject::disconnect(&outlet, nullptr, this, nullptr);
+    QObject::disconnect(outlet.gainInlet.get(), nullptr, this, nullptr);
     m_model->content().components().erase(m_interval.get());
   }
 

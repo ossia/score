@@ -553,7 +553,7 @@ TEST_CASE("A clip of values alone has no fade", "[clips][gui][fades]")
       int n = 0;
       for(auto label : w.findChildren<QLabel*>())
         n += label->isVisibleTo(&w)
-             && QStringList{"Fade in", "Fade out", "Volume"}.contains(label->text());
+             && QStringList{"Fade in", "Fade out", "Volume", "Audio Out"}.contains(label->text());
       return n;
     };
     const auto shown = inspector();
@@ -2275,7 +2275,7 @@ TEST_CASE("A clip has one inspector, from wherever it is reached", "[clips][gui]
     CHECK(rows(*clip) == rows(*interval));
     // Those of the clip, and those of its interval
     for(auto name : {"Start", "Length", "Content start", "At the end", "Speed", "Layer",
-                     "Full length", "Fade in", "Fade out", "Volume", "[Trigger]",
+                     "Full length", "Fade in", "Fade out", "Audio Out", "[Trigger]",
                      "[Condition]", "[Output]", "[Scenes]"})
     {
       INFO(name);

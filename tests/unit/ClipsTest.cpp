@@ -145,6 +145,115 @@ TEST_CASE("Tracks are saved with their clips", "[clips]")
   });
 }
 
+TEST_CASE("The gain of a clip is that of its audio output", "[clips][gain]")
+{
+  inApp([](Fixture& f) {
+    auto& t = f.track();
+    auto& u = f.track();
+    auto& a = f.sound(t, 1000, 10000);
+    auto& outlet = *a.content().outlet;
+    auto& stack = f.doc->commandStack();
+    const auto once = [](const TrackClip& clip) {
+      CHECK(clip.clip().settings().gain == 0.5);
+      CHECK(clip.content().outlet->gain() == 0.5);
+    };
+
+    int told = 0;
+    QObject::connect(&a, &TrackClip::placementChanged, &a, [&] { told++; });
+    outlet.setGain(0.25);
+    CHECK(a.clip().settings().gain == 0.25);
+    CHECK(told == 1);
+    outlet.setGain(1.);
+
+    auto p = a.placement();
+    p.settings.gain = 0.5;
+    {
+      EditBuilder e{f.ctx};
+      e.place(a, p);
+      f.submit<Command::SetClipsGain>(e);
+    }
+    once(a);
+    stack.undo();
+    CHECK(outlet.gain() == 1.);
+    CHECK(a.clip().settings().gain == 1.);
+    stack.redo();
+    once(a);
+
+    SECTION("saved once")
+    {
+      const auto saved = f.json();
+      CHECK(saved.count("\"Gain\":0.5") == 1);
+      for(auto doc :
+          {score::test::reload_via_json(f.ctx.app, *f.doc),
+           score::test::reload_via_bytes(f.ctx.app, *f.doc)})
+      {
+        REQUIRE(doc);
+        for(auto& proc : score::test::base_interval(*doc).processes)
+          if(auto track = qobject_cast<Track::Model*>(&proc); track && !track->clips.empty())
+            once(*track->clips.begin());
+      }
+    }
+    SECTION("copied, cut and moved with the clip")
+    {
+      const auto check = [&](const char* what, auto edit) {
+        INFO(what);
+        const auto before = f.json();
+        EditBuilder e{f.ctx};
+        edit(e);
+        f.submit<Command::AddClips>(e);
+        std::size_t count = 0;
+        for(const auto track : {&t, &u})
+          for(const auto& clip : track->clips)
+          {
+            once(clip);
+            count++;
+          }
+        stack.undo();
+        CHECK(f.json() == before);
+        return count;
+      };
+      CHECK(check("duplicate", [&](EditBuilder& e) {
+              (void)duplicate(e, t, {a.id()});
+            }) == 2);
+      CHECK(check("split", [&](EditBuilder& e) {
+              CHECK(split(e, t, a.id(), samples(4000)));
+            }) == 2);
+      CHECK(check("paste", [&](EditBuilder& e) {
+              JSONReader r;
+              copyClips(r, {&a}, samples(1000));
+              CHECK(loadCopy(e, u, readJson(r.toByteArray()), samples(2000)).size() == 1);
+            }) == 2);
+      const auto id = a.id();
+      CHECK(check("move", [&](EditBuilder& e) {
+              e.move(t.clips.at(id), u, t.clips.at(id).placement());
+            }) == 1);
+    }
+    SECTION("kept by the undo of something else")
+    {
+      p.start = samples(3000);
+      f.place(a, p);
+      outlet.setGain(0.75);
+      stack.undo();
+      CHECK(a.start() == samples(1000));
+      CHECK(outlet.gain() == 0.75);
+      stack.redo();
+      CHECK(outlet.gain() == 0.75);
+    }
+    SECTION("one that was saved apart is not read")
+    {
+      outlet.setGain(1.);
+      auto saved = f.json();
+      REQUIRE(saved.count("\"ContentStart\"") == 1);
+      saved.replace("\"ContentStart\"", "\"Gain\":0.25,\"ContentStart\"");
+      auto doc = score::test::load_json(f.ctx.app, saved);
+      REQUIRE(doc);
+      for(auto& proc : score::test::base_interval(*doc).processes)
+        if(auto track = qobject_cast<Track::Model*>(&proc); track && !track->clips.empty())
+          CHECK(track->clips.begin()->clip().settings().gain == 1.);
+    }
+  });
+}
+
 TEST_CASE("A track keeps its own color", "[clips][color]")
 {
   inApp([](Fixture& f) {

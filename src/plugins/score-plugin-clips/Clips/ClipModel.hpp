@@ -72,6 +72,7 @@ struct ClipSettings
   //! above it the sound is there sooner.
   double fadeInBend{};
   double fadeOutBend{};
+  //! In a clip, that of the audio outlet of its interval, which is where it is saved
   double gain{1.};
   EndMode end{EndMode::Stop};
   //! The fade in is one with the fade out of a clip that it overlaps, as long as

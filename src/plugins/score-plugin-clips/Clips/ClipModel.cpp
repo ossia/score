@@ -152,6 +152,16 @@ ClipModel::~ClipModel()
 
 void ClipModel::init()
 {
+  if(const auto outlet = content().outlet.get())
+  {
+    m_settings.gain = Process::boundedVolume(outlet->gain());
+    outlet->setGain(m_settings.gain);
+    con(*outlet, &Process::AudioOutlet::gainChanged, this, [this](double gain) {
+      gain = Process::boundedVolume(gain);
+      if(std::exchange(m_settings.gain, gain) != gain)
+        settingsChanged();
+    });
+  }
   auto& processes = content().processes;
   for(auto& proc : processes)
     watch(proc);
@@ -242,7 +252,10 @@ void ClipModel::setSettings(const ClipSettings& s)
     return;
 
   const bool shifted = n.contentStart != m_settings.contentStart;
+  const bool changedGain = n.gain != m_settings.gain;
   m_settings = n;
+  if(const auto outlet = content().outlet.get(); outlet && changedGain)
+    outlet->setGain(n.gain);
   settingsChanged();
   if(shifted)
     content().ancestorStartDateChanged();
@@ -383,8 +396,7 @@ void DataStreamReader::read(const Clips::ClipModel& clip)
   const auto& s = clip.m_settings;
   m_stream << s.contentStart << s.length << s.loopStart << s.loopLength << s.fadeIn << s.fadeOut << s.fadeInBefore
            << s.fadeInAfter << s.fadeOutBefore << s.fadeOutAfter << s.fadeInBend
-        << s.fadeOutBend << s.gain
-           << (int32_t)s.end << s.crossfade;
+           << s.fadeOutBend << (int32_t)s.end << s.crossfade;
   insertDelimiter();
 }
 
@@ -396,8 +408,7 @@ void DataStreamWriter::write(Clips::ClipModel& clip)
   int32_t end{};
   m_stream >> s.contentStart >> s.length >> s.loopStart >> s.loopLength >> s.fadeIn >> s.fadeOut >> s.fadeInBefore
       >> s.fadeInAfter >> s.fadeOutBefore >> s.fadeOutAfter >> s.fadeInBend
-        >> s.fadeOutBend >> s.gain >> end
-      >> s.crossfade;
+      >> s.fadeOutBend >> end >> s.crossfade;
   s.end = Clips::EndMode{end};
   checkDelimiter();
 }
@@ -425,8 +436,6 @@ void JSONReader::read(const Clips::ClipModel& clip)
     obj["FadeInBend"] = s.fadeInBend;
   if(s.fadeOutBend != 0.)
     obj["FadeOutBend"] = s.fadeOutBend;
-  if(s.gain != 1.)
-    obj["Gain"] = s.gain;
   if(s.end != Clips::EndMode::Stop)
     obj["End"] = (int)s.end;
   if(s.crossfade)
@@ -456,8 +465,6 @@ void JSONWriter::write(Clips::ClipModel& clip)
     s.fadeInBend = v->toDouble();
   if(auto v = obj.tryGet("FadeOutBend"))
     s.fadeOutBend = v->toDouble();
-  if(auto v = obj.tryGet("Gain"))
-    s.gain = v->toDouble();
   if(auto v = obj.tryGet("End"))
     if(const int end = v->toInt(); end >= 0 && end <= (int)Clips::EndMode::Hold)
       s.end = Clips::EndMode{end};

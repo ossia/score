@@ -1298,7 +1298,7 @@ TEST_CASE("The inspectors of a launcher have one column of fields", "[launcher][
     CHECK(widget(c.content())->findChild<QWidget*>("Launch"));
     check(
         *clip, {"When pressed", "Quantization", "Tolerance", "Legato", "Trigger",
-                "Follow action", "Length", "Content start", "Volume", "At the end"});
+                "Follow action", "Length", "Content start", "Audio Out", "At the end"});
   });
 }
 

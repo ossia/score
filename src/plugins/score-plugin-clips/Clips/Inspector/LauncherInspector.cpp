@@ -95,7 +95,7 @@ public:
     addExpressions(parts.sections);
     addCondition(parts.sections);
     addFades(parts.sections);
-    addVolume();
+    addVolume(parts.sections);
     addMuteButton(tr("Mute\nThe clip is launched, but silent"));
 
     con(launcher(), &Model::clipsChanged, this, [this] { showClip(); });
