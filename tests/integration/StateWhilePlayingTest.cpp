@@ -14,6 +14,8 @@
 
 #include <Protocols/OSC/OSCSpecificSettings.hpp>
 
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>

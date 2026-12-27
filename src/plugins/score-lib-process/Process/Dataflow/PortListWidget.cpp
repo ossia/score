@@ -18,6 +18,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ArrowButton.hpp>
+#include <score/widgets/FormRows.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -190,6 +191,41 @@ private:
 };
 }
 
+//! What the rows of a port are made from and can change without a signal, as when
+//! it is loaded again
+struct PortListWidget::Shown
+{
+  State::AddressAccessor address;
+  std::vector<Path<Process::Cable>> cables;
+  State::Domain domain;
+  double gain{};
+  Process::pan_weight pan;
+
+  explicit Shown(const Port& port)
+      : address{port.address()}
+      , cables{port.cables()}
+  {
+    if(auto control = qobject_cast<const ControlInlet*>(&port))
+      domain = control->domain();
+    else if(auto control = qobject_cast<const ControlOutlet*>(&port))
+      domain = control->domain();
+    else if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+    {
+      gain = audio->gain();
+      pan = audio->pan();
+    }
+  }
+  bool operator==(const Shown&) const = default;
+};
+
+struct PortListWidget::PortRows
+{
+  //! Null once it is deleted, even if another one is where it was
+  QPointer<const Port> port;
+  Shown shown;
+  QPointer<QToolButton> remove;
+};
+
 PortListWidget::PortListWidget(
     const Process::ProcessModel& proc, const score::DocumentContext& ctx,
     QWidget* parent)
@@ -208,6 +244,8 @@ PortListWidget::PortListWidget(
   con(proc, &Process::ProcessModel::inletsChanged, this, &PortListWidget::reload);
   con(proc, &Process::ProcessModel::outletsChanged, this, &PortListWidget::reload);
 }
+
+PortListWidget::~PortListWidget() = default;
 
 void PortListWidget::reload()
 {
