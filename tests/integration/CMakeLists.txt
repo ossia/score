@@ -3235,6 +3235,29 @@ if(TARGET score AND NOT EMSCRIPTEN)
   score_test_app_libpath(test_integration_js_self_api)
 endif()
 
+score_add_test(test_integration_messages_process
+  SOURCES MessagesProcessTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_plugin_automation
+          score_plugin_curve score_lib_process)
+
+# What it sends to every kind of address, at the receiver, against a State.
+if(TARGET score_plugin_protocols AND TARGET score_plugin_fx)
+  score_add_test(test_integration_messages_addresses
+    SOURCES MessagesAddressesTest.cpp
+    APP
+    PLUGINS score_plugin_engine score_plugin_scenario score_plugin_automation
+            score_plugin_protocols score_plugin_deviceexplorer score_lib_device
+            score_plugin_audio score_plugin_curve score_lib_process)
+endif()
+
+score_add_test(test_integration_messages_layer
+  SOURCES MessagesLayerTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_automation score_lib_process
+          score_plugin_deviceexplorer score_lib_inspector
+          score_plugin_protocols)
+
 # A state played by the execution leaves out the addresses a tween automation
 # of the interval it starts takes over, with many automations too.
 score_add_test(test_integration_state_taken_over

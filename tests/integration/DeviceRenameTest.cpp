@@ -17,6 +17,8 @@
 
 #include <Automation/AutomationModel.hpp>
 #include <ControlSurface/Commands.hpp>
+#include <Messages/MessagesCommands.hpp>
+#include <Messages/MessagesEdit.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
@@ -128,6 +130,19 @@ TEST_CASE("Everything that uses a device follows its new name", "[explorer][addr
         root, verse, {{address("dev:/count"), 4}}});
     uses_more("message of a scene");
 
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, ctx};
+      auto proc = m.createProcessInNewSlot(
+          root, Metadata<ConcreteKey_k, Messages::ProcessModel>::get(), {});
+      m.commit();
+      REQUIRE(proc);
+      auto& messages = static_cast<Messages::ProcessModel&>(*proc);
+      disp.submit(new Messages::EditMessages{
+          messages, Messages::addMessages(
+                        messages, {{TimeVal::zero(), {address("dev:/pad"), 1.f}, {}}})});
+      uses_more("Messages process");
+    }
     {
       auto proc = score::test::add_process(
           doc, "3e9672a5-e005-4392-b062-2b0b3b256d54", {});

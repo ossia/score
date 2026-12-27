@@ -14,6 +14,9 @@
 #include <JS/JSProcessModel.hpp>
 #include <LocalTree/ScriptableProcessComponent.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
+#include <Messages/MessagesCommands.hpp>
+#include <Messages/MessagesEdit.hpp>
+#include <Messages/MessagesModel.hpp>
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternModel.hpp>
 #include <Patternist/PatternNode.hpp>
@@ -1008,6 +1011,19 @@ void followAsOffered(Piece& p, const Process::Inlet& inlet)
       Process::makeFollow(inlet, score::IDocument::unsafe_path(itv), *itv.scenes()));
 }
 
+Messages::ProcessModel& messages(
+    Piece& p, std::vector<std::pair<double, State::Message>> content)
+{
+  auto proc = score::test::add_process(
+      *p.doc, QStringLiteral("6c1f2a0e-93f4-4d0b-8a57-51f0c7de8e2b"), {});
+  REQUIRE(proc);
+  auto& m = static_cast<Messages::ProcessModel&>(*proc);
+  Messages::DatedMessages all;
+  for(auto& [sample, msg] : content)
+    all.push_back({Stepper::samples(sample, p.rate), std::move(msg), {}});
+  p.submit<Messages::EditMessages>(m, Messages::addMessages(m, all));
+  return m;
+}
 }
 
 TEMPLATE_TEST_CASE(
@@ -1115,6 +1131,123 @@ TEST_CASE("following the scenes is saved, and off in older documents", "[integra
     json.replace(QByteArray{"," + follow}, QByteArray{});
     CHECK(!json.contains(follow));
     CHECK(!load(json)->patternSelect->savedSceneFollow());
+  });
+}
+
+TEST_CASE(
+    "messages launch a scene and set controls at their own sample",
+    "[integration][scenes][messages]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& proc = p.published();
+    auto& amount = control_named(proc, "Amount");
+    auto& beta = control_named(proc, "Beta (1e only)");
+    auto& freq = control_named(proc, "Freq (1e/LP)");
+    p.scene(p.root(), "Verse");
+    const auto chorus = p.scene(p.root(), "Chorus");
+    follow(p, amount, p.root(), {{"Verse", 0.1f}, {"Chorus", 0.2f}});
+    const auto launch = p.sceneAddress(p.root(), "launch");
+    auto& m = messages(
+        p, {{700, {p.of(beta), 5}},
+            {1000, {launch, std::string{"Chorus"}}},
+            {1010, {p.of(beta), 6}},
+            {1600, {p.sceneAddress(p.root(), "previous"), ossia::impulse{}}},
+            {1600, {launch, std::string{"Nothing"}}}});
+    const auto before = beta.value();
+    const int commands = p.commands();
+    std::vector<ossia::value> shown;
+    QObject::connect(
+        &beta, &Process::ControlInlet::executionValueChanged, &beta,
+        [&](const ossia::value& v) { shown.push_back(v); });
+
+    Stepper play{*p.doc};
+    values got, got_beta, got_freq;
+    play.between = [&] {
+      got = play.received(amount);
+      got_beta = play.received(beta);
+      got_freq = play.received(freq);
+    };
+    play.tick();
+    CHECK(got_beta.empty());
+    play.tick();
+    CHECK(got_beta == values{{700 - 512, val(5.f)}, {1010 - 512, val(6.f)}});
+    CHECK(got == values{{1000 - 512, val(0.2f)}});
+    CHECK(shown.empty());
+    play.gui();
+    CHECK(p.root().sceneStatus().current == chorus);
+    REQUIRE(!shown.empty());
+    CHECK(shown.back() == val(6.f));
+    CHECK(beta.value() == before);
+    play.tick();
+    CHECK(got_beta.empty());
+    play.tick();
+    CHECK(got == values{{1600 - 3 * 512, val(0.1f)}});
+    CHECK(p.commands() == commands);
+
+    // Edited while it plays
+    p.submit<Messages::EditMessages>(
+        m, Messages::addMessages(
+               m, {{Stepper::samples(4 * 512 + 100, p.rate), {p.of(freq), 10.f}, {}}}));
+    play.tick();
+    CHECK(got_freq == values{{100, val(10.f)}});
+  });
+}
+
+TEST_CASE("messages for an inlet with a cable go to the device", "[integration][scenes][messages]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& source = p.published();
+    auto& amount = control_named(p.published(), "Amount");
+    messages(p, {{100, {p.of(amount), 0.25f}}, {600, {p.of(amount), 0.5f}}});
+
+    Stepper play{*p.doc};
+    values got;
+    play.between = [&] { got = play.received(amount); };
+    play.tick();
+    CHECK(got == values{{100, val(0.25f)}});
+    auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*p.doc);
+    p.submit<Dataflow::CreateCable>(
+        model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
+        *source.outlets()[0], amount);
+    play.tick();
+    CHECK(got.empty());
+  });
+}
+
+TEST_CASE("messages to controls and scenes do not allocate", "[integration][scenes][messages]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& amount = control_named(p.published(), "Amount");
+    p.scene(p.root(), "Verse");
+    const auto launch = p.sceneAddress(p.root(), "launch");
+    std::vector<std::pair<double, State::Message>> all;
+    for(int i = 0; i < 10; i++)
+    {
+      all.push_back({i * 512 + 100, {p.of(amount), 0.1f * i}});
+      all.push_back({i * 512 + 200, {launch, std::string{"Verse"}}});
+    }
+    messages(p, all);
+
+    Stepper play{*p.doc};
+    for(int i = 0; i < 10; i++)
+    {
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      play.plug.runAllCommands();
+      int allocations = 0;
+      {
+        alloc_counter::scope scope;
+        play.temporal();
+        allocations = scope.allocations();
+      }
+      if(i >= 3)
+        CHECK(allocations == 0);
+      CHECK(play.received(amount) == values{{100, val(0.1f * i)}});
+      play.graph();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    }
   });
 }
 
