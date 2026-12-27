@@ -6,6 +6,7 @@
 #include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/scenario/time_event.hpp>
 
+#include <optional>
 #include <verdigris>
 namespace ossia
 {
@@ -41,11 +42,18 @@ public:
   void updateCondition();
   const Scenario::EventModel* scoreEvent() const { return m_score_event; }
 
+  //! The room to give to the event, on the audio thread, before things move to
+  //! it, if what it has may not suffice
+  std::optional<ossia::time_event::storage>
+  storageFor(std::size_t processes, std::size_t intervals);
+
 public:
   void happened() W_SIGNAL(happened);
 
 private:
   QPointer<const Scenario::EventModel> m_score_event;
   std::shared_ptr<ossia::time_event> m_ossia_event;
+  std::size_t m_processRoom{1};
+  std::size_t m_intervalRoom{4};
 };
 }

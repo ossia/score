@@ -90,6 +90,12 @@ void NodalExecutor::aboutToSeek(ossia::time_value date)
   m_children->aboutToSeek(contentDate(date));
 }
 
+void NodalExecutor::reserveRequests(std::size_t count)
+{
+  ProcessComponent::reserveRequests(count);
+  m_children->reserveRequests(count);
+}
+
 void NodalExecutor::cleanup()
 {
   auto& element = process();

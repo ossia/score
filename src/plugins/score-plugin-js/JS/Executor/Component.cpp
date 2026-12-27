@@ -28,6 +28,7 @@
 #include <ossia/detail/logger.hpp>
 
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -203,6 +204,25 @@ void Component::setPropagationTarget(const std::shared_ptr<ossia::graph_node>& t
         t->root_inputs()[0], b, t);
     graph->connect(cable);
   });
+}
+
+void Component::aboutToSeek(ossia::time_value date)
+{
+  m_children->aboutToSeek(contentDate(date));
+}
+
+void Component::reserveRequests(std::size_t count)
+{
+  ProcessComponent::reserveRequests(count);
+  reserveNodeRequests(m_childBus, count);
+  m_children->reserveRequests(count);
+}
+
+void Component::setRestartable(bool b, ossia::time_value from)
+{
+  ProcessComponent::setRestartable(b, from);
+  if(b)
+    reserveNodeRequests(m_childBus, ossia::graph_node::split_requests);
 }
 
 void Component::cleanup()

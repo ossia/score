@@ -824,6 +824,13 @@ void HostedProcesses::aboutToSeek(ossia::time_value date)
   }
 }
 
+void HostedProcesses::reserveRequests(std::size_t count)
+{
+  m_requestsRoom = std::max(m_requestsRoom, count);
+  for(auto& c : m_children)
+    c.component->reserveRequests(count + loopRequests(*c.model, m_owner.system()));
+}
+
 void HostedProcesses::setStartWithHost(bool b)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
