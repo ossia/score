@@ -1,6 +1,5 @@
 #include "FormColumns.hpp"
 
-#include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Layout.hpp>
 
@@ -15,7 +14,6 @@
 #include <QStyle>
 #include <QStyleOptionButton>
 #include <QToolTip>
-#include <QVBoxLayout>
 
 #include <algorithm>
 
@@ -23,7 +21,6 @@
 
 W_OBJECT_IMPL(Inspector::RowLabel)
 W_OBJECT_IMPL(Inspector::ChoiceButton)
-W_OBJECT_IMPL(Inspector::CheckedField)
 namespace Inspector
 {
 namespace
@@ -289,53 +286,6 @@ void ChoiceButton::paintEvent(QPaintEvent*)
   p.setPen(ink);
   const bool fits = fontMetrics().horizontalAdvance(text()) <= width() - 4;
   p.drawText(rect(), Qt::AlignCenter, fits || m_short.isEmpty() ? text() : m_short);
-}
-
-CheckedField::CheckedField(QWidget* field, QWidget* parent)
-    : QWidget{parent}
-{
-  class Reason final : public QLabel
-  {
-  public:
-    using QLabel::QLabel;
-
-  private:
-    void paintEvent(QPaintEvent* event) override
-    {
-      {
-        QPainter p{this};
-        p.fillRect(QRect{0, 0, 2, height()}, score::Skin::instance().Warn3.color());
-      }
-      QLabel::paintEvent(event);
-    }
-  };
-
-  auto* lay = new QVBoxLayout{this};
-  lay->setContentsMargins(0, 0, 0, 0);
-  lay->setSpacing(0);
-  lay->addWidget(field);
-  setFocusProxy(field);
-  m_reason = new Reason{this};
-  m_reason->setObjectName(QStringLiteral("RefusalReason"));
-  m_reason->setTextFormat(Qt::PlainText);
-  m_reason->setWordWrap(true);
-  m_reason->setContentsMargins(score::scaledPixels(7), 2, 0, 2);
-  m_reason->hide();
-  lay->addWidget(m_reason);
-}
-
-CheckedField::~CheckedField() = default;
-
-void CheckedField::refuse(const QString& reason)
-{
-  m_reason->setText(reason);
-  m_reason->show();
-}
-
-void CheckedField::accept()
-{
-  m_reason->hide();
-  m_reason->clear();
 }
 
 void setupColumns(QWidget& frame)

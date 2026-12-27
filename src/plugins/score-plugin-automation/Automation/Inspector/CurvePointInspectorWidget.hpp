@@ -2,8 +2,6 @@
 
 #include <Process/TimeValue.hpp>
 
-#include <Curve/Palette/CommandObjects/MovePointCommandObject.hpp>
-
 #include <Inspector/InspectorWidgetBase.hpp>
 
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
@@ -20,7 +18,6 @@ class TimeSpinBox;
 }
 namespace Inspector
 {
-class CheckedField;
 class Layout;
 }
 namespace Curve
@@ -42,7 +39,6 @@ protected:
 
   Inspector::Layout* m_layout{};
   score::TimeSpinBox* m_XBox{};
-  Inspector::CheckedField* m_timeField{};
   TimeVal m_duration{};
 };
 }
@@ -60,18 +56,19 @@ public:
 private:
   void updateDisplayedValues() override;
   void showRange();
+  void showLimits();
   void movePointTo(double x);
   void on_pointYChanged(double);
   void on_editXFinished();
   void on_editYFinished();
-  Curve::StateBase* m_moveState{};
-  Curve::MovePointCommandObject m_moveX;
   OngoingCommandDispatcher& m_dispatcher;
 
   QDoubleSpinBox* m_YBox{};
   const Automation::ProcessModel& m_automation;
   double m_yFactor{};
   double m_Ymin{};
-  bool m_startedEditing{};
+  //! Where the points beside it let it go
+  double m_least{};
+  double m_most{1.};
 };
 }
