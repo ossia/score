@@ -6,6 +6,7 @@
 #include <Scenario/Library/SlotLibraryHandler.hpp>
 
 #include <Library/FileSystemModel.hpp>
+#include <Library/PresetFile.hpp>
 #include <Library/ProcessesItemModel.hpp>
 #include <Library/Snippet.hpp>
 #include <Library/ProcessWidget.hpp>
@@ -41,13 +42,8 @@ bool SlotLibraryHandler::onDrop(
   const QString filename
       = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".layer");
 
-  if(QFile f(filename); f.open(QIODevice::WriteOnly))
-  {
-    json.RemoveMember("PID");
-    f.write(jsonToByteArray(json));
-  }
-
-  return true;
+  json.RemoveMember("PID");
+  return Library::writePresetData(filename, jsonToByteArray(json));
 }
 
 QSet<QString> SlotLibraryHandler::acceptedMimeTypes() const noexcept
@@ -79,7 +75,12 @@ bool ScenarioLibraryHandler::onDrop(
     if(!first_state && !first_interval)
       return false;
 
-    if(!first_interval && obj["States"].Size() == 1)
+    // A cue only has messages
+    const auto has_processes = [](const rapidjson::Value& state) {
+      const auto it = state.FindMember("StateProcesses");
+      return it != state.MemberEnd() && it->value.IsArray() && !it->value.Empty();
+    };
+    if(!first_interval && obj["States"].Size() == 1 && !has_processes(*first_state))
     {
       const auto& state = *first_state;
 
@@ -90,10 +91,8 @@ bool ScenarioLibraryHandler::onDrop(
       auto basename = JsonValue{state["Metadata"]["ScriptingName"]}.toString();
       QString filename
           = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".cues");
-      if(QFile f(filename); f.open(QIODevice::WriteOnly))
-      {
-        f.write(score::marshall<JSONObject>(flattened).toByteArray());
-      }
+      return Library::writePresetData(
+          filename, score::marshall<JSONObject>(flattened).toByteArray());
     }
     else
     {
@@ -102,23 +101,13 @@ bool ScenarioLibraryHandler::onDrop(
 
       QString filename
           = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".scenario");
-
-      if(QFile f(filename); f.open(QIODevice::WriteOnly))
-      {
-        f.write(mime.data(score::mime::scenariodata()));
-      }
+      return Library::writePresetData(filename, mime.data(score::mime::scenariodata()));
     }
-
-    return true;
   }
   else if(mime.hasFormat(score::mime::messagelist()))
   {
     QString filename = score::addUniqueSuffix(parent.absolutePath() + "/Messages.cues");
-    if(QFile f(filename); f.open(QIODevice::WriteOnly))
-    {
-      f.write(mime.data(score::mime::messagelist()));
-    }
-    return true;
+    return Library::writePresetData(filename, mime.data(score::mime::messagelist()));
   }
   return false;
 }
