@@ -80,6 +80,7 @@
 #include <score_test/Events.hpp>
 #include <score_test/Explorer.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/Repaints.hpp>
 
 #include <array>
 
@@ -1173,6 +1174,20 @@ TEST_CASE("the inspector lists the addresses and edits them", "[messages][inspec
     REQUIRE(r.proc->lanes().size() == 3);
     CHECK(r.proc->lanes()[2].address == address("dev:/added"));
     CHECK(line->text().isEmpty());
+
+    // The row of an address that goes away is painted over
+    tree->resize(300, 200);
+    tree->show();
+    score::test::settle();
+    const auto gone = tree->visualItemRect(tree->topLevelItem(2));
+    REQUIRE(!gone.isEmpty());
+    {
+      score::test::Repaints painted{*tree->viewport()};
+      r.doc->commandStack().undo();
+      score::test::settle();
+      REQUIRE(tree->topLevelItemCount() == 2);
+      CHECK(painted.contains(gone.center()));
+    }
     for(auto* w : widgets)
       delete w;
   });

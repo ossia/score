@@ -272,6 +272,8 @@ void InspectorWidget::refresh()
     item->setCheckState(Muted, l.muted ? Qt::Checked : Qt::Unchecked);
     item->setSelected(ossia::contains(selected, l.id));
   }
+  // The rows that are gone would stay drawn
+  m_lanes->viewport()->update();
   refreshCount();
   refreshProblems();
 }
