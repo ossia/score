@@ -12,6 +12,7 @@
 // edit made while playing reaches the engine.
 
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Commands/State/RemoveMessageNodes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -20,6 +21,9 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/tree/TreeNode.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -246,5 +250,47 @@ TEST_CASE("removing a selected message takes it out of the state")
     view.removeNodes();
 
     CHECK_FALSE(firstValued(model).isValid());
+  });
+}
+
+TEST_CASE("removing a message keeps a parent that has a value")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+
+    auto& st = some_state(*doc);
+    auto& model = st.messages();
+    addMessage(*doc, st, "dev:/a", 1.f);
+    addMessage(*doc, st, "dev:/a/b/c", 2.f);
+
+    const auto* c = Process::try_getNodeFromAddress(
+        model.rootNode(), State::parseAddressAccessor("dev:/a/b/c").value());
+    REQUIRE(c);
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::RemoveMessageNodes{st, {c}});
+    const auto left = Process::flatten(model.rootNode());
+    REQUIRE(left.size() == 1);
+    CHECK(left[0].address.toString() == "dev:/a");
+    doc->commandStack().undo();
+    CHECK(Process::flatten(model.rootNode()).size() == 2);
+  });
+}
+
+TEST_CASE("the device of the messages of a state can be renamed")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+
+    auto& st = some_state(*doc);
+    auto& model = st.messages();
+    addMessage(*doc, st, "dev:/a", 1.f);
+    REQUIRE(model.setData(model.index(0, 0, {}), QStringLiteral("other"), Qt::EditRole));
+    const auto messages = Process::flatten(model.rootNode());
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].address.toString() == "other:/a");
+    doc->commandStack().undo();
+    CHECK(Process::flatten(model.rootNode())[0].address.toString() == "dev:/a");
   });
 }
