@@ -3,13 +3,17 @@
 #include "TriggerView.hpp"
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Pixmap.hpp>
+
+#include <ossia/detail/flat_map.hpp>
 
 #include <QBitmap>
 #include <QCursor>
 #include <QGraphicsSceneMouseEvent>
 #include <QGuiApplication>
 #include <QPainter>
+#include <QPainterPath>
 
 #include <wobjectimpl.h>
 
@@ -48,6 +52,40 @@ static const QPixmap& triggerSpriteSheet()
   return p;
 }
 
+//! The colour of the bar of the icon
+static QColor inkOf(const QPixmap& pixmap)
+{
+  static const auto ink = [](const QPixmap& p) {
+    const auto sz = p.devicePixelRatio() * iconSize;
+    return p.toImage().pixelColor(sz / 2., sz / 10.);
+  };
+  static const QColor inks[]{
+      ink(triggerPixmap()), ink(selectedTriggerPixmap()), ink(hoveredTriggerPixmap()),
+      ink(triggerSpriteSheet())};
+  return &pixmap == &selectedTriggerPixmap()  ? inks[1]
+         : &pixmap == &hoveredTriggerPixmap() ? inks[2]
+         : &pixmap == &triggerSpriteSheet()   ? inks[3]
+                                              : inks[0];
+}
+
+static void drawLock(QPainter& p, const QColor& color)
+{
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setPen(QPen{color, 1.2});
+  p.setBrush(Qt::NoBrush);
+  QPainterPath shackle;
+  shackle.moveTo(14.6, 15.);
+  shackle.lineTo(14.6, 13.2);
+  shackle.arcTo(QRectF{14.6, 11.3, 3.8, 3.8}, 180., -180.);
+  shackle.lineTo(18.4, 15.);
+  p.drawPath(shackle);
+  p.setPen(Qt::NoPen);
+  p.setBrush(color);
+  p.drawRoundedRect(QRectF{13.2, 14.6, 6.6, 4.9}, 0.8, 0.8);
+  p.restore();
+}
+
 TriggerView::TriggerView(QGraphicsItem* parent)
     : QGraphicsItem{parent}
     , m_currentFrame{0}
@@ -56,6 +94,7 @@ TriggerView::TriggerView(QGraphicsItem* parent)
     , m_hovered{false}
     , m_waiting{false}
     , m_pending{false}
+    , m_latched{false}
 {
   auto& skin = score::Skin::instance();
   this->setToolTip(QObject::tr("Trigger\nUsed to introduce temporal interactions."));
@@ -93,6 +132,8 @@ void TriggerView::paint(
   {
     painter->drawPixmap(QPointF{}, pixmap);
   }
+  if(m_latched)
+    drawLock(*painter, inkOf(pixmap));
 }
 
 bool TriggerView::contains(const QPointF& point) const
@@ -163,7 +204,11 @@ void TriggerView::nextFrame()
 
 const QPixmap& TriggerView::currentPixmap() const noexcept
 {
-  if(m_selected)
+  if(m_pending)
+  {
+    return triggerSpriteSheet();
+  }
+  else if(m_selected)
   {
     return selectedTriggerPixmap();
   }
@@ -171,7 +216,7 @@ const QPixmap& TriggerView::currentPixmap() const noexcept
   {
     return hoveredTriggerPixmap();
   }
-  else if(m_waiting || m_pending)
+  else if(m_waiting)
   {
     return triggerSpriteSheet();
   }
@@ -186,6 +231,14 @@ void TriggerView::setPending(bool b)
   if(b == m_pending)
     return;
   m_pending = b;
+  update();
+}
+
+void TriggerView::setLatched(bool b)
+{
+  if(b == m_latched)
+    return;
+  m_latched = b;
   update();
 }
 
