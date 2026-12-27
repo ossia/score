@@ -4,6 +4,9 @@
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessHost.hpp>
 
@@ -788,6 +791,66 @@ struct RemovalGraph
 };
 }
 
+QRectF nodeRect(const Process::ProcessModel& added, const score::DocumentContext& ctx)
+{
+  if(auto p = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(
+         ctx.document))
+    return Process::NodeItem::measure(added, p->context());
+  // Enough for most
+  return {QPointF{}, added.size().expandedTo({280., 0.})};
+}
+
+void clearPortNodes(
+    Command::Macro& m, const score::EntityMap<Process::ProcessModel, true>& siblings,
+    std::span<const Process::ProcessModel* const> added, const score::DocumentContext& ctx)
+{
+  constexpr double gap = 50.;
+  if(ossia::none_of(siblings, [](auto& p) { return p.madeByParent(); }))
+    return;
+  std::vector<std::pair<const Process::ProcessModel*, QRectF>> nodes;
+  nodes.reserve(siblings.size());
+  const auto rectOf = [&](const Process::ProcessModel& p) {
+    if(ossia::contains(added, &p))
+      return nodeRect(p, ctx);
+    // About what the node of a few ports takes
+    const QSizeF size = p.madeByParent() && p.size() == constructedSize
+                            ? QSizeF{100., 40.}
+                            : p.size();
+    return QRectF{QPointF{}, size}.adjusted(
+        0., -Process::NodeItemGeometry::TitleHeight, Process::NodeItemGeometry::SideWidth,
+        0.);
+  };
+  for(auto& p : siblings)
+    nodes.emplace_back(&p, rectOf(p).translated(p.position()));
+
+  for(auto& [node, rect] : nodes)
+  {
+    if(!node->madeByParent() || ossia::contains(added, node))
+      continue;
+    if(ossia::none_of(nodes, [&](const auto& other) {
+         return ossia::contains(added, other.first) && other.second.intersects(rect);
+       }))
+      continue;
+    // The outputs go on the right, the inputs on the left
+    const bool right = !node->inlets().empty();
+    // Until there is nothing in the way: each time it goes past one more
+    for(std::size_t i = 0; i < nodes.size(); i++)
+    {
+      const auto in_way = ossia::find_if(nodes, [&](const auto& other) {
+        return other.first != node && other.second.intersects(rect);
+      });
+      if(in_way == nodes.end())
+        break;
+      if(right)
+        rect.moveLeft(in_way->second.right() + gap);
+      else
+        rect.moveRight(in_way->second.left() - gap);
+    }
+    m.setProperty<Process::ProcessModel::p_position>(
+        *node, QPointF{rect.left(), node->position().y()});
+  }
+}
+
 void removeIntervalProcesses(
     const std::vector<const Process::ProcessModel*>& selected, RemovalLinks links,
     const score::DocumentContext& ctx)
@@ -1012,5 +1075,29 @@ bool ScenarioEditor::remove(
   }
 
   return false;
+}
+
+const Process::ProcessModel* addChildProcess(
+    const score::DocumentContext& ctx, const Process::ProcessModel& parent,
+    const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+    const Process::Preset* preset)
+{
+  auto host = parent.asHost();
+  if(!host)
+    return nullptr;
+  Command::Macro m{new Command::DropChildProcesses, ctx};
+  const auto created = preset ? m.loadChildProcessFromPreset(parent, *preset, pos)
+                              : m.createChildProcess(parent, key, data, pos);
+  if(!created)
+    return nullptr;
+  const auto id = created->id();
+  auto& children = host->childProcesses();
+  m.commit();
+  // Looked up again: loading a preset may have remade the child
+  const auto it = children.find(id);
+  if(it == children.end())
+    return nullptr;
+  ctx.selectionStack.pushNewSelection({&*it});
+  return &*it;
 }
 }

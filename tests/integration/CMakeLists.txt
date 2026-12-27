@@ -2276,6 +2276,13 @@ score_add_test(test_integration_magnetism_button
   SOURCES MagnetismButtonTest.cpp
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_engine)
+
+score_add_test(test_integration_snippet_drop
+  SOURCES SnippetDropTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
+          score_plugin_library)
+
 score_add_test(test_integration_slot_header_zoom
   SOURCES SlotHeaderZoomTest.cpp
   GUI

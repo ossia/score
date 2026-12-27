@@ -58,6 +58,9 @@ public:
   const Id<Process::ProcessModel>& id() const noexcept;
   ~NodeItem();
 
+  //! contentRect() of the node of a process, which may not be shown.
+  static QRectF measure(const Process::ProcessModel& model, const Process::Context& ctx);
+
   void setParentDuration(TimeVal r);
   void setPlayPercentage(float f, TimeVal parent_dur);
 

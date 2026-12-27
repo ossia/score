@@ -175,6 +175,8 @@ public:
 
   //! Non-null when this process owns child processes (see ProcessHost).
   virtual ProcessHost* asHost() noexcept { return nullptr; }
+  //! Made and removed by what it is in, not by the user.
+  virtual bool madeByParent() const noexcept { return false; }
   const ProcessHost* asHost() const noexcept
   {
     return const_cast<ProcessModel*>(this)->asHost();

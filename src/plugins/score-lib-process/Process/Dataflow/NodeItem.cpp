@@ -995,6 +995,23 @@ const Id<Process::ProcessModel>& NodeItem::id() const noexcept
   return m_model.id();
 }
 
+QRectF NodeItem::measure(const Process::ProcessModel& model, const Process::Context& ctx)
+{
+  // Curves need a scene from the start
+  QGraphicsScene scene;
+  auto* const root = scene.addRect(QRectF{});
+  NodeItem item{model, ctx, model.duration(), root};
+  // The controls, then the ports, are made and laid out by queued calls.
+  for(int i = 0; i < 2; i++)
+  {
+    if(auto content = dynamic_cast<QObject*>(item.m_fx))
+      QCoreApplication::sendPostedEvents(content, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&item, QEvent::MetaCall);
+  }
+  item.updateSize();
+  return item.contentRect();
+}
+
 NodeItem::~NodeItem()
 {
   clearDropCableHighlight();
