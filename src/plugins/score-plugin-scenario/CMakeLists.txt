@@ -257,6 +257,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/ExpressionValidator.hpp"
   # "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interpolation/InterpolationInspectorWidget.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/MetadataWidget.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/ParentLink.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/ColorButton.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Commands/Interval/EditIntervals.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/ScenarioInspectorFactory.hpp"
