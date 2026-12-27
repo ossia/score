@@ -107,7 +107,8 @@ void TimeSyncView::paint(
 
   auto& pix = (isSelected()) ? pixmap(skin.TimenodeSelected()) : pixmap(*m_color);
 
-  painter->drawTiledPixmap(-1, -1, 4, height, pix);
+  // As the lines of its events
+  painter->drawTiledPixmap(QRectF{-1., -1., 1., double(height)}, pix);
 
 #if defined(SCORE_SCENARIO_DEBUG_RECTS)
   painter->setPen(Qt::darkMagenta);

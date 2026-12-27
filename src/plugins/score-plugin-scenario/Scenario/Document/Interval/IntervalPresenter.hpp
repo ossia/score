@@ -5,6 +5,7 @@
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
+#include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/Interval/SlotPresenter.hpp>
 
 #include <score/model/Identifier.hpp>
@@ -41,6 +42,8 @@ public:
       IntervalHeader* header, const Process::Context& ctx, QObject* parent);
   virtual ~IntervalPresenter();
   virtual void updateScaling();
+  //! Where the slots start in the view
+  virtual double slotsTop() const noexcept { return 0.; }
 
   bool isSelected() const;
 

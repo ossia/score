@@ -163,6 +163,7 @@ public:
   virtual Selection selectedChildren() const noexcept;
   virtual void setSelection(const Selection& s) const noexcept;
 
+  static constexpr double DefaultSlotHeight = 300.;
   double getSlotHeight() const noexcept;
   void setSlotHeight(double) noexcept;
 

@@ -817,10 +817,7 @@ double IntervalModel::getSlotHeight(const SlotId& slot) const
     else
     {
       auto it = processes.find(slt.process);
-      if(it != processes.end())
-        return it->getSlotHeight();
-      else
-        return 0.;
+      return it != processes.end() ? shownSlotHeight(*it) : 0.;
     }
   }
   else
@@ -845,9 +842,33 @@ double IntervalModel::getSlotHeightForProcess(const Id<Process::ProcessModel>& p
 
 double IntervalModel::storedSlotHeight(const SlotId& slot) const
 {
-  if(slot.fullView() && m_fullView.at(slot.index).nodal)
+  if(!slot.fullView())
+    return getSlotHeight(slot);
+  const auto& slt = m_fullView.at(slot.index);
+  if(slt.nodal)
     return m_nodalFullViewSlotHeight;
-  return getSlotHeight(slot);
+  const auto it = processes.find(slt.process);
+  return it != processes.end() ? it->getSlotHeight() : 0.;
+}
+
+bool IntervalModel::sharesHeight(const SlotId& slot) const
+{
+  if(!slot.fullView())
+    return false;
+  const auto& slt = m_fullView.at(slot.index);
+  if(slt.nodal)
+    return false;
+  const auto it = processes.find(slt.process);
+  return it != processes.end()
+         && it->getSlotHeight() == Process::ProcessModel::DefaultSlotHeight;
+}
+
+double IntervalModel::shownSlotHeight(const Process::ProcessModel& proc) const noexcept
+{
+  const double own = proc.getSlotHeight();
+  return m_sharedSlotHeight > 0. && own == Process::ProcessModel::DefaultSlotHeight
+             ? m_sharedSlotHeight
+             : own;
 }
 
 void IntervalModel::setSlotHeight(const SlotId& slot, double height)

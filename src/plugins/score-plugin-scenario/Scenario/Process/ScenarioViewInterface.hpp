@@ -17,7 +17,7 @@ public:
   ScenarioViewInterface(const ScenarioPresenter& presenter);
 
   void on_eventMoved(const EventPresenter& event);
-  void on_intervalMoved(const TemporalIntervalPresenter& interval);
+  void on_intervalMoved(TemporalIntervalPresenter& interval);
   void on_timeSyncMoved(const TimeSyncPresenter& timesync);
   void on_stateMoved(const StatePresenter& state);
   void on_commentMoved(const CommentBlockPresenter& comment);
