@@ -4276,18 +4276,20 @@ TEST_CASE("Note rack editor: the place of the keyboard has the border of what is
       return n;
     };
     const auto& skin = score::Skin::instance();
-    const auto blue = skin.Base2.main.brush.color(), light = skin.Light.main.brush.color();
+    const auto blue = skin.Base2.main.brush.color();
     const auto r = e.view->rect({Part::Pad, 41});
-    const int before = count(41, light);
     CHECK(count(41, blue) == 0);
     e.click({Part::Pad, 41});
     e.view->setFocus();
+    const auto place = [&] { return e.picture(r.adjusted(8., 2., -8., -2.)); };
+    const auto clicked = place();
     QKeyEvent right{QEvent::KeyPress, Qt::Key_Right, {}};
     e.view->scene()->sendEvent(e.view, &right);
     QKeyEvent left{QEvent::KeyPress, Qt::Key_Left, {}};
     e.view->scene()->sendEvent(e.view, &left);
     CHECK(count(41, blue) > r.width() + r.height());
-    CHECK(count(41, light) <= before);
+    // Nothing more than that one
+    CHECK(place() == clicked);
   });
 }
 
