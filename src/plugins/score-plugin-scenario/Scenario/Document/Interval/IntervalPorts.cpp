@@ -13,24 +13,40 @@
 
 namespace Scenario
 {
-IntervalPorts::IntervalPorts(
-    const IntervalModel& interval, const Process::Context& ctx, QGraphicsItem* header)
-    : QGraphicsItem{header}
+IntervalPorts::IntervalPorts(QGraphicsItem* parent)
+    : QGraphicsItem{parent}
 {
   setFlag(ItemHasNoContents);
-  const auto& factories = ctx.app.interfaces<Process::PortFactoryList>();
-  double x = SlotHeader::handleWidth();
-  const auto add = [&](auto& port) {
-    const auto factory = factories.get(port.concreteKey());
-    auto* item = factory ? factory->makePortItem(port, ctx, this, this) : nullptr;
-    if(!item)
-      return;
-    item->setPos(x, Process::headerIconSize / 2. - 6.);
-    x += static_cast<const QGraphicsItem*>(item)->boundingRect().width() - 2.;
-  };
+}
+
+template <typename Port>
+void IntervalPorts::add(const Port& port, const Process::Context& ctx, QPointF pos)
+{
+  const auto factory
+      = ctx.app.interfaces<Process::PortFactoryList>().get(port.concreteKey());
+  if(auto* item
+     = factory ? factory->makePortItem(const_cast<Port&>(port), ctx, this, this) : nullptr)
+    item->setPos(pos);
+}
+
+IntervalPorts* IntervalPorts::inHeader(
+    const IntervalModel& interval, const Process::Context& ctx, QGraphicsItem* header)
+{
+  const auto res = new IntervalPorts{header};
   if(interval.inlet)
-    add(*interval.inlet);
+    res->add(
+        *interval.inlet, ctx,
+        {SlotHeader::handleWidth(), Process::headerIconSize / 2. - 6.});
+  return res;
+}
+
+IntervalPorts* IntervalPorts::inFooter(
+    const IntervalModel& interval, const Process::Context& ctx, QGraphicsItem* footer,
+    double x)
+{
+  const auto res = new IntervalPorts{footer};
   if(interval.outlet)
-    add(*interval.outlet);
+    res->add(*interval.outlet, ctx, {x, 0.});
+  return res;
 }
 }

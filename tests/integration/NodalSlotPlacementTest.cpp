@@ -1094,6 +1094,39 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("The output of an interval is in the footer of the slot of its nodes", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    const bool alone = GENERATE(false, true);
+    CAPTURE(alone);
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    auto pr
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    if(alone)
+      pr->setDisplayedInterval(&itv);
+    if(!dropEffect(*doc, itv, effect_key))
+      SKIP("avnd Counter not built");
+    const auto around = [&](const Process::Port& port) {
+      std::vector<int> res;
+      for(auto item : pr->view().scene().items())
+        if(auto p = dynamic_cast<Dataflow::PortItem*>(item); p && &p->port() == &port)
+          for(auto i = item->parentItem(); i; i = i->parentItem())
+            if(i->type() == Scenario::ItemType::SlotHeader
+               || i->type() == Scenario::ItemType::SlotFooter)
+            {
+              res.push_back(i->type());
+              CHECK(i->mapRectToScene(i->boundingRect()).contains(p->sceneCenter()));
+            }
+      return res;
+    };
+    CHECK(around(*itv.inlet) == std::vector<int>{Scenario::ItemType::SlotHeader});
+    CHECK(around(*itv.outlet) == std::vector<int>{Scenario::ItemType::SlotFooter});
+  });
+}
+
 TEST_CASE("Fit shows all the nodes of a slot wider than the view", "[integration][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
