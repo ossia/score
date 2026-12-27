@@ -192,6 +192,8 @@ struct SceneRow::Undated
   std::pair<double, double> visible;
   QRectF rect;
   std::vector<std::pair<int, QRectF>> scenes;
+  //! Among them
+  std::optional<SceneTag> open;
   QRectF more;
   QRectF add;
 };
@@ -229,7 +231,10 @@ SceneRow::SceneRow(const IntervalModel& interval, QGraphicsItem* parent)
     m_layout.reset();
     update();
   });
-  con(interval, &IntervalModel::quantizationRateChanged, this, [this] { update(); });
+  con(interval, &IntervalModel::quantizationRateChanged, this, [this] {
+    m_layout.reset();
+    update();
+  });
   con(interval, &IntervalModel::triggerStatesChanged, this, [this] { refreshTriggers(); });
   con(interval.duration, &IntervalDurations::playPercentageChanged, this,
       [this] { on_positionChanged(); });
@@ -602,6 +607,24 @@ const SceneRow::Undated& SceneRow::undated() const
   if(room < least_square)
     return res;
 
+  if(const auto scene = m_open ? s->find(*m_open) : nullptr)
+  {
+    SceneTag t{
+        .index = s->indexOf(scene->id),
+        .color = scene->color.getBrush().color(),
+        .trigger = trigger(s->indexOf(scene->id)),
+        .selected = true,
+        .onPlay = s->onPlay == scene->id};
+    t.layOut(
+        SceneTag::row, {}, room - 1., scene->name, 0.,
+        sceneQuantizationName(m_interval, scene->id));
+    res.open = std::move(t);
+  }
+  const auto widthOf = [&](int i) {
+    return res.open && res.open->index == i ? res.open->rect.width()
+                                            : squareWidth(i, s->onPlay == s->scenes[i].id);
+  };
+
   std::vector<std::pair<int, double>> all;
   double width = add_width;
   for(int i = 0; i < std::ssize(s->scenes); i++)
@@ -610,18 +633,33 @@ const SceneRow::Undated& SceneRow::undated() const
              return m.scene == s->scenes[i].id && !isBeyond(m);
            }))
     {
-      all.emplace_back(i, squareWidth(i, s->onPlay == s->scenes[i].id));
+      all.emplace_back(i, widthOf(i));
       width += all.back().second + 1.;
     }
+  const auto isOpen = [&](const auto& square) {
+    return res.open && res.open->index == square.first;
+  };
+  if(!ossia::any_of(all, isOpen))
+    res.open.reset();
   const bool more = width > room;
-  const bool adds = !more || room >= 2. * least_square;
+  double left_for_signs = room;
+  if(more && res.open)
+    left_for_signs -= res.open->rect.width() + 1.;
+  const bool adds = !more || left_for_signs >= 2. * least_square;
   if(more)
   {
-    width = least_square + (adds ? add_width : 0.);
-    auto it = all.begin();
-    for(; it != all.end() && width + it->second + 1. <= room; ++it)
-      width += it->second + 1.;
-    all.erase(it, all.end());
+    // The one that is open comes first
+    width = (left_for_signs >= least_square ? least_square : 0.) + (adds ? add_width : 0.)
+            + (res.open ? res.open->rect.width() + 1. : 0.);
+    bool full = false;
+    ossia::remove_erase_if(all, [&](const auto& square) {
+      if(isOpen(square))
+        return false;
+      full = full || width + square.second + 1. > room;
+      if(!full)
+        width += square.second + 1.;
+      return full;
+    });
   }
 
   double x = std::floor(right - width);
@@ -629,10 +667,15 @@ const SceneRow::Undated& SceneRow::undated() const
   res.scenes.reserve(all.size());
   for(const auto& [scene, w] : all)
   {
-    res.scenes.emplace_back(scene, QRectF{x, 0., w, Height});
+    const QRectF place{x, 0., w, Height};
+    res.scenes.emplace_back(scene, place);
+    if(res.open && res.open->index == scene)
+      res.open->layOut(
+          SceneTag::row, place.topLeft(), w, s->scenes[scene].name, 0.,
+          sceneQuantizationName(m_interval, s->scenes[scene].id));
     x += w + 1.;
   }
-  if(more)
+  if(more && left_for_signs >= least_square)
   {
     res.more = {x, 0., least_square, Height};
     x += least_square;
@@ -663,7 +706,9 @@ SceneRow::Hit SceneRow::hit(QPointF pos) const
   {
     for(const auto& [scene, rect] : u.scenes)
       if(pos.x() <= rect.right())
-        return {Part::Square, scene};
+        return {
+            Part::Square, scene,
+            u.open && u.open->index == scene ? u.open->hit(pos) : SceneTag::Part::None};
     return {!u.more.isEmpty() && pos.x() < u.more.right() ? Part::More : Part::New};
   }
   if(powerRect().contains(pos))
@@ -771,6 +816,19 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
   for(const auto& [i, rect] : u.scenes)
   {
     const auto& scene = s->scenes[i];
+    if(u.open && u.open->index == i)
+    {
+      auto t = *u.open;
+      t.look = sceneLook(scene.id);
+      t.trigger = trigger(i);
+      t.muted = !m_interval.followsMarkers();
+      const bool over = m_hovered.part == Part::Square && m_hovered.index == i
+                        && m_hovered.of != SceneTag::Part::Name;
+      t.paint(
+          *painter, back, over ? m_hovered.of : SceneTag::Part::None,
+          score::buttonTile(*this, true));
+      continue;
+    }
     SceneTag t{
         .index = i,
         .color = scene.color.getBrush().color(),
@@ -844,6 +902,10 @@ QString SceneRow::help(const Hit& at) const
                  .arg(marker())
              + of(s->indexOf(s->markers[at.index].scene));
     case Part::Square: {
+      if(at.of == SceneTag::Part::Quantization)
+        return tr("What a launch of this scene waits for");
+      if(at.of == SceneTag::Part::Remove)
+        return tr("Remove the scene");
       auto name = Process::sceneText(at.index, s->scenes[at.index].name);
       // Its markers are after the end of the box
       if(const auto it = ossia::find_if(
@@ -851,9 +913,11 @@ QString SceneRow::help(const Hit& at) const
              [&](const auto& m) { return m.scene == s->scenes[at.index].id; });
          it != s->markers.end())
         name = sceneMarkerText(m_interval, it->date);
-      return tr("%1\nClick to launch it, drag it to where it has to start by itself.")
-                 .arg(name)
-             + of(at.index);
+      const auto what
+          = at.of == SceneTag::Part::Launch ? tr("%1\nClick to launch it.")
+            : tr("%1\nClick to open it, double-click to launch it, drag it to where it has "
+                 "to start by itself.");
+      return what.arg(name) + of(at.index);
     }
     case Part::More:
       return tr("Scenes\nClick to launch one.") + status;
@@ -867,6 +931,8 @@ QString SceneRow::help(const Hit& at) const
 void SceneRow::hover(QPointF pos)
 {
   m_mouse = pos.x();
+  if(m_openedAt && (pos - *m_openedAt).manhattanLength() > grab_width)
+    m_openedAt.reset();
   const auto now = hit(pos);
   const auto& skin = score::Skin::instance();
   const bool moves = m_dragged ? m_dragged->moved : now.part == Part::Name;
@@ -886,6 +952,8 @@ void SceneRow::hover(QPointF pos)
     if((part == Launch || part == Quantization || part == Remove)
        && ossia::valid_index(m_hovered.index, m_interval.sceneMarkers()))
       repaint(flagRect(m_hovered.index));
+    else if(part == Square)
+      repaint(squareRect(m_hovered.index));
     else if(part == New)
       repaint(newSceneRect());
     else if(part == Power)
@@ -951,11 +1019,11 @@ void SceneRow::removeMarker(TimeVal date)
 
 void SceneRow::copySelected()
 {
-  const int i = selectedMarker();
-  if(i < 0)
+  const auto id = selectedScene();
+  if(!id)
     return;
   JSONReader r;
-  r.read(*m_interval.scenes()->find(m_interval.sceneMarkers()[i].scene));
+  r.read(*m_interval.scenes()->find(*id));
   auto mime = new QMimeData;
   mime->setData(scene_mime, r.toByteArray());
   QApplication::clipboard()->setMimeData(mime);
@@ -993,6 +1061,8 @@ void SceneRow::mousePressEvent(QGraphicsSceneMouseEvent* event)
   const auto& markers = m_interval.sceneMarkers();
   if(m_pressed.part == Part::Quantization || m_pressed.part == Part::Remove)
     return;
+  if(m_pressed.part == Part::Square)
+    return setFocus(Qt::MouseFocusReason);
   selectMarker(
       m_pressed.part == Part::Name ? std::optional{markers[m_pressed.index].date}
                                    : std::nullopt);
@@ -1019,6 +1089,78 @@ void SceneRow::selectMarker(std::optional<TimeVal> date)
     setFocus(Qt::MouseFocusReason);
   if(std::exchange(m_selected, date) != date)
     update();
+  selectSquare({});
+}
+
+void SceneRow::selectSquare(std::optional<Id<Process::Scene>> scene)
+{
+  if(scene)
+  {
+    setFocus(Qt::MouseFocusReason);
+    m_selected.reset();
+  }
+  m_openedAt.reset();
+  if(std::exchange(m_open, scene) == scene)
+    return;
+  m_layout.reset();
+  prepareGeometryChange();
+  update();
+}
+
+std::optional<Id<Process::Scene>> SceneRow::selectedScene() const
+{
+  if(const int i = selectedMarker(); i >= 0)
+    return m_interval.sceneMarkers()[i].scene;
+  const auto s = m_interval.scenes();
+  return s && m_open && s->find(*m_open) ? m_open : std::nullopt;
+}
+
+void SceneRow::removeSelected()
+{
+  if(selectedMarker() >= 0)
+    removeMarker(*m_selected);
+  else if(const auto id = selectedScene())
+    submit(m_interval, new Command::RemoveScene{m_interval, *id});
+}
+
+void SceneRow::openQuantizationMenu(
+    const Id<Process::Scene>& scene, QPoint screenPos, QWidget* widget)
+{
+  auto menu = new QMenu{widget};
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->setObjectName(QStringLiteral("SceneQuantizationMenu"));
+  fillSceneQuantizationMenu(*menu, m_interval, m_interval.context(), scene);
+  menu->popup(screenPos);
+}
+
+void SceneRow::clickSquare(
+    const Hit& at, QPointF pos, QPoint screenPos, QWidget* widget)
+{
+  const auto id = m_interval.scenes()->scenes[at.index].id;
+  const bool again
+      = m_openedAt && (pos - *m_openedAt).manhattanLength() <= grab_width;
+  switch(at.of)
+  {
+    case SceneTag::Part::Launch:
+      m_openedAt.reset();
+      launch(at.index);
+      break;
+    case SceneTag::Part::Quantization:
+      if(!again)
+        openQuantizationMenu(id, screenPos, widget);
+      break;
+    case SceneTag::Part::Remove:
+      if(!again)
+        submit(m_interval, new Command::RemoveScene{m_interval, id});
+      break;
+    default:
+      if(m_open == id)
+        break;
+      selectSquare(id);
+      m_openedAt = pos;
+      hover(pos);
+      break;
+  }
 }
 
 int SceneRow::selectedMarker() const
@@ -1047,7 +1189,7 @@ bool SceneRow::takes(const QKeyEvent& event) const
   if(event.matches(QKeySequence::Paste))
     return canPaste();
   // Also once it is gone: a key held down is not for what holds it
-  return m_selected
+  return (m_selected || m_open)
          && (isDelete(event) || event.matches(QKeySequence::Copy)
              || event.matches(QKeySequence::Cut));
 }
@@ -1059,12 +1201,12 @@ void SceneRow::keyPressEvent(QKeyEvent* event)
     return;
   if(event->matches(QKeySequence::Paste))
     return paste();
-  if(selectedMarker() < 0)
+  if(!selectedScene())
     return;
   if(!isDelete(*event))
     copySelected();
   if(!event->matches(QKeySequence::Copy))
-    removeMarker(*m_selected);
+    removeSelected();
 }
 
 void SceneRow::focusOutEvent(QFocusEvent* event)
@@ -1229,18 +1371,13 @@ void SceneRow::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
     case Part::Remove:
       removeMarker(m_interval.sceneMarkers()[pressed.index].date);
       break;
-    case Part::Quantization: {
-      auto menu = new QMenu{event->widget()};
-      menu->setAttribute(Qt::WA_DeleteOnClose);
-      menu->setObjectName(QStringLiteral("SceneQuantizationMenu"));
-      fillSceneQuantizationMenu(
-          *menu, m_interval, m_interval.context(),
-          m_interval.sceneMarkers()[pressed.index].scene);
-      menu->popup(event->screenPos());
+    case Part::Quantization:
+      openQuantizationMenu(
+          m_interval.sceneMarkers()[pressed.index].scene, event->screenPos(),
+          event->widget());
       break;
-    }
     case Part::Square:
-      launch(pressed.index);
+      clickSquare(pressed, event->pos(), event->screenPos(), event->widget());
       break;
     case Part::Band:
       openMenu(event->pos(), event->screenPos(), event->widget());
@@ -1265,8 +1402,13 @@ void SceneRow::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 {
   const auto at = hit(event->pos());
   event->accept();
-  if(event->button() == Qt::LeftButton && at.part == Part::Name)
+  if(event->button() != Qt::LeftButton)
+    return;
+  if(at.part == Part::Name)
     askRename(m_interval, m_interval.sceneMarkers()[at.index].scene);
+  // Its triangle has launched it, unless the first click opened it there
+  else if(at.part == Part::Square && (at.of != SceneTag::Part::Launch || m_openedAt))
+    launch(at.index);
 }
 
 void SceneRow::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
@@ -1343,11 +1485,33 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
       removeScene(marker.scene);
       break;
     }
-    case Part::Square:
+    case Part::Square: {
+      const auto id = s->scenes[at.index].id;
+      selectSquare(id);
       section(Process::sceneText(at.index, s->scenes[at.index].name));
-      sceneActions(s->scenes[at.index].id);
-      removeScene(s->scenes[at.index].id);
+      connect(
+          menu->addAction(tr("Launch")), &QAction::triggered, &m_interval,
+          [&itv = m_interval, id] {
+        if(const auto s = itv.scenes())
+          launchOrStartScene(itv, s->indexOf(id));
+      });
+      sceneActions(id);
+      connect(
+          menu->addAction(tr("Cut"), QKeySequence::Cut), &QAction::triggered, this,
+          [this, id] {
+        selectSquare(id);
+        copySelected();
+        removeSelected();
+      });
+      connect(
+          menu->addAction(tr("Copy"), QKeySequence::Copy), &QAction::triggered, this,
+          [this, id] {
+        selectSquare(id);
+        copySelected();
+      });
+      removeScene(id);
       break;
+    }
     case Part::None:
     case Part::Power:
     case Part::More:

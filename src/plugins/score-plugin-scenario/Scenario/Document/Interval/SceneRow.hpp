@@ -82,6 +82,8 @@ public:
     Part part{};
     //! Among the markers, or among the scenes for a square
     int index{-1};
+    //! Of a square that is open
+    SceneTag::Part of{};
     friend bool operator==(const Hit&, const Hit&) noexcept = default;
   };
   Hit hit(QPointF pos) const;
@@ -145,6 +147,14 @@ private:
   void hover(QPointF pos);
   void drag(double x);
   void selectMarker(std::optional<TimeVal> date);
+  //! A scene without a date: it opens, with the same signs as a marker
+  void selectSquare(std::optional<Id<Process::Scene>> scene);
+  void clickSquare(const Hit& at, QPointF pos, QPoint screenPos, QWidget* widget);
+  void openQuantizationMenu(
+      const Id<Process::Scene>& scene, QPoint screenPos, QWidget* widget);
+  //! That of the marker or of the square that is selected
+  std::optional<Id<Process::Scene>> selectedScene() const;
+  void removeSelected();
   //! -1 if there is none anymore where it was
   int selectedMarker() const;
   void finishDrag();
@@ -200,6 +210,9 @@ private:
   Hit m_hovered;
   //! The one the keys are for, by its date: as long as the row has the keyboard
   std::optional<TimeVal> m_selected;
+  std::optional<Id<Process::Scene>> m_open;
+  //! Where the mouse was when it opened: a second click there removes nothing
+  std::optional<QPointF> m_openedAt;
   //! Where a click adds a marker
   std::optional<TimeVal> m_offered;
 

@@ -768,6 +768,12 @@ struct Markers
     mouse(QEvent::GraphicsSceneMouseRelease, x, x);
     process_events();
   }
+  void selectNothing()
+  {
+    QFocusEvent out{QEvent::FocusOut, Qt::MouseFocusReason};
+    scene.sendEvent(&row(), &out);
+    process_events();
+  }
   //! f(menu) for the one a click opens
   template <typename F>
   void clickMenu(double x, F f)
@@ -1508,10 +1514,15 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
       from.push_back(t);
     });
     const auto played = [&] { return std::exchange(from, {}); };
+    const auto twice = [&](double x) {
+      m.click(x);
+      m.mouse(QEvent::GraphicsSceneMouseDoubleClick, x, x);
+      m.mouse(QEvent::GraphicsSceneMouseRelease, x, x);
+    };
     m.click(row.launchRect(1).center().x());
     CHECK(played() == std::vector{at(250.)});
     // Without a date, from the start of the interval, once it plays
-    m.click(row.squareRect(2).center().x());
+    twice(row.squareRect(2).center().x());
     CHECK(played() == std::vector{TimeVal::zero()});
     CHECK(asked.empty());
     CHECK(m.itv.sceneStatus().pending == outro);
@@ -1532,24 +1543,20 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
     m.click(m.name(1));
     CHECK(played().empty());
     // Once for a double click
-    const auto twice = [&](double x) {
-      m.click(x);
-      m.mouse(QEvent::GraphicsSceneMouseDoubleClick, x, x);
-      m.mouse(QEvent::GraphicsSceneMouseRelease, x, x);
-    };
     twice(row.launchRect(1).center().x());
     CHECK(played() == std::vector{at(250.)});
     twice(row.squareRect(2).center().x());
     CHECK(scenes() == std::vector<ossia::value>{2});
 
     // Those without a date are at the right
+    m.selectNothing();
     CHECK(row.squareRect(0).isEmpty());
     CHECK(row.squareRect(1).isEmpty());
     const auto square = row.squareRect(2);
     REQUIRE(!square.isEmpty());
     CHECK(row.newSceneRect().left() >= square.right());
     CHECK(row.hit(square.center()) == Scenario::SceneRow::Hit{Square, 2});
-    m.click(square.center().x());
+    twice(square.center().x());
     CHECK(scenes() == std::vector<ossia::value>{2});
     CHECK(from.empty());
 
@@ -1779,6 +1786,114 @@ TEST_CASE("a marker that is played from says so while it waits", "[integration][
     m.itv.setWaitingMarker({});
     CHECK(m.row().look(0) == SceneLook::None);
     m.itv.setExecuting(false);
+  });
+}
+
+TEST_CASE("a scene without a date opens as a marker does", "[integration][scenes][markers][gui]")
+{
+  using enum Scenario::SceneRow::Part;
+  using Tag = Scenario::SceneTag::Part;
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    Markers m{*doc};
+    m.disp.submit(new AddScene{m.itv, QStringLiteral("Outro")});
+    process_events();
+    auto& row = m.row();
+    auto& stack = doc->commandStack();
+    const int steps = stack.currentIndex();
+    auto& exec = app.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    QObject::disconnect(&exec, nullptr, nullptr, nullptr);
+    int played = 0;
+    QObject::connect(
+        &exec, &Scenario::ScenarioExecution::playIntervalAtDate, &row, [&] { played++; });
+    const auto at = [&](int scene, Tag part) {
+      const auto r = row.squareRect(scene);
+      for(double x = r.left() + 0.5; x < r.right(); x++)
+        if(row.hit({x, 7.}) == Scenario::SceneRow::Hit{Square, scene, part})
+          return x + 2.;
+      FAIL("no part " << int(part));
+      return 0.;
+    };
+
+    const auto closed = row.squareRect(1);
+    const auto beside = row.squareRect(2);
+    REQUIRE(!closed.isEmpty());
+    m.click(closed.center().x());
+    CHECK(played == 0);
+    const auto open = row.squareRect(1);
+    CHECK(open.width() > closed.width() + 40.);
+    CHECK(open.right() == closed.right());
+    CHECK(row.squareRect(2) == beside);
+    CHECK(row.squareRect(0).right() <= open.left());
+
+    // Again at the same place, whatever is there now
+    m.click(closed.center().x());
+    CHECK(stack.currentIndex() == steps);
+    CHECK(!QApplication::activePopupWidget());
+
+    m.click(at(1, Tag::Launch));
+    CHECK(played == 1);
+    CHECK(m.itv.sceneStatus().pending == m.chorus);
+    m.itv.setSceneStatus({});
+    m.clickMenu(at(1, Tag::Quantization), [&](QMenu& menu) {
+      CHECK(menu.objectName() == "SceneQuantizationMenu");
+    });
+    m.click(at(1, Tag::Remove));
+    CHECK(names(m.itv) == QStringList{"Verse", "Outro"});
+    stack.undo();
+    CHECK(names(m.itv).size() == 3);
+
+    // Another one: only one is open
+    m.click(row.squareRect(2).center().x());
+    CHECK(row.squareRect(1).width() == closed.width());
+    CHECK(row.squareRect(2).width() > closed.width());
+    const auto press = [&](Qt::Key k, Qt::KeyboardModifiers mods) {
+      QKeyEvent e{QEvent::KeyPress, k, mods};
+      m.scene.sendEvent(&row, &e);
+      process_events();
+    };
+    press(Qt::Key_C, Qt::ControlModifier);
+    CHECK(QApplication::clipboard()->mimeData()->hasFormat("application/x-score-scene"));
+    press(Qt::Key_Delete, {});
+    CHECK(names(m.itv) == QStringList{"Verse", "A & B"});
+    stack.undo();
+
+    // Elsewhere closes it; a double click launches
+    m.click(row.squareRect(1).center().x());
+    m.selectNothing();
+    CHECK(row.squareRect(1) == closed);
+    played = 0;
+    const double x = closed.center().x();
+    m.click(x);
+    m.mouse(QEvent::GraphicsSceneMouseDoubleClick, x, x);
+    m.mouse(QEvent::GraphicsSceneMouseRelease, x, x);
+    CHECK(played == 1);
+    CHECK(stack.currentIndex() == steps);
+    // Wherever it is on the square, the triangle included
+    for(double to = closed.left() + 1.; to < closed.right() - 1.; to += 2.)
+    {
+      m.selectNothing();
+      played = 0;
+      m.click(to);
+      m.mouse(QEvent::GraphicsSceneMouseDoubleClick, to, to);
+      m.mouse(QEvent::GraphicsSceneMouseRelease, to, to);
+      CAPTURE(to);
+      CHECK(played == 1);
+    }
+    CHECK(names(m.itv).size() == 3);
+
+    // With little room it is still there
+    for(double room = 500.; room > 60.; room -= 7.)
+    {
+      row.setWidth(room, room);
+      CAPTURE(room);
+      const auto one = row.squareRect(1);
+      if(one.isEmpty())
+        continue;
+      CHECK(one.right() <= room);
+      for(int k : {0, 2})
+        CHECK(!row.squareRect(k).intersects(one));
+    }
   });
 }
 
