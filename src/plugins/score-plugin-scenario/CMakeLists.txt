@@ -264,6 +264,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/ExecutionChecker/CSPCoherencyCheckerList.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ScenarioExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/StateSender.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ForwardedPorts.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/CommentEdit.hpp"
@@ -501,6 +502,7 @@ set(SRCS ${SRCS}
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/ViewCommands/PutLayerModelToFront.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/StateSender.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ForwardedPorts.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.cpp"
 

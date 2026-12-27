@@ -40,6 +40,9 @@ public:
   void wire(ossia::sound_node& n);
   void playFile(const QString& path);
 
+  void setRestartable(bool, ossia::time_value from) override;
+  [[nodiscard]] bool isLoaded(ossia::time_value date) const override;
+
   ~SoundComponent() override;
 
 private:

@@ -356,6 +356,8 @@ private:
   std::vector<Child> m_children;
   //! How many children the execution side has room for.
   std::size_t m_capacity{};
+  //! See reserveRequests. The children that come later have it as well.
+  std::size_t m_requestsRoom{};
   bool m_initialized{};
   bool m_startWithHost{true};
 };

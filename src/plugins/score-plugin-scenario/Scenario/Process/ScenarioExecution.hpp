@@ -198,6 +198,10 @@ protected:
   //! would be: where the one they replace was, or from the current date.
   void playReplaced();
 
+  //! A state has gone to another event (an event is split, or merged): what it
+  //! runs and the intervals around it follow
+  void moveState(const Scenario::StateModel& st, const Id<Scenario::EventModel>& to);
+
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,
       ossia::time_event::status newStatus);

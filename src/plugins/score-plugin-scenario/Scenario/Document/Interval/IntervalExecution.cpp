@@ -393,6 +393,8 @@ void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)
 
   releasePlayhead();
   executionStopped();
+  // This can live on for some time in the commands above
+  removeAll();
   clear();
   m_processes.clear();
   m_ossia_interval.reset();
@@ -590,6 +592,21 @@ const std::shared_ptr<ossia::time_interval>& IntervalComponentBase::OSSIAInterva
 Scenario::IntervalModel& IntervalComponentBase::scoreInterval() const
 {
   return interval();
+}
+
+void IntervalComponentBase::aboutToSeek(ossia::time_value date)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  for(const auto& [id, process] : m_processes)
+    if(process)
+      process->aboutToSeek(date);
+}
+
+bool IntervalComponentBase::isLoaded(ossia::time_value date) const
+{
+  return ossia::all_of(m_processes, [&](const auto& p) {
+    return !p.second || p.second->isLoaded(date);
+  });
 }
 
 void IntervalComponentBase::pause()

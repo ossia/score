@@ -40,6 +40,7 @@ namespace Execution
 {
 class IntervalComponentBase;
 class IntervalComponent;
+class IntervalScenes;
 }
 
 namespace score
@@ -110,6 +111,10 @@ public:
   void pause();
   void resume();
   void stop();
+
+  //! See ProcessComponent::aboutToSeek.
+  void aboutToSeek(ossia::time_value date);
+  [[nodiscard]] bool isLoaded(ossia::time_value date) const;
 
   void executionStarted();
   void executionStopped();
