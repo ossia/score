@@ -8,6 +8,7 @@
 #include <Process/Process.hpp>
 #include <Process/TimeValue.hpp>
 
+#include <Dataflow/UserPorts.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
@@ -218,6 +219,36 @@ struct IntervalComponent::CallbackState
 };
 IntervalComponentBase::~IntervalComponentBase() = default;
 
+bool isRestartable(const QObject& object)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  for(auto o = &object; o; o = o->parent())
+    if(auto itv = qobject_cast<const Scenario::IntervalModel*>(o))
+      if(auto comp = score::findComponent<IntervalComponentBase>(itv->components()))
+        return comp->restartable();
+  return false;
+}
+
+std::size_t requestsRoom(const QObject& object)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  ossia::small_vector<const Process::ProcessModel*, 4> inside;
+  for(auto o = &object; o; o = o->parent())
+  {
+    if(auto proc = qobject_cast<const Process::ProcessModel*>(o))
+      inside.push_back(proc);
+    else if(auto itv = qobject_cast<const Scenario::IntervalModel*>(o))
+      if(auto comp = score::findComponent<IntervalComponentBase>(itv->components()))
+      {
+        auto room = comp->requestsRoom();
+        if(room > 0)
+          for(auto proc : inside)
+            room += loopRequests(*proc, comp->context());
+        return room;
+      }
+  }
+  return 0;
+}
 
 void IntervalComponentBase::reserveRequests(std::size_t count)
 {
@@ -418,6 +449,29 @@ interval_duration_data IntervalComponentBase::makeDurations() const
         context().time(interval().duration.defaultDuration()),
         context().time(interval().duration.minDuration()),
         context().time(interval().duration.maxDuration()), interval().duration.speed()};
+}
+
+void IntervalComponentBase::setOpacity(
+    std::shared_ptr<ossia::nodes::graphics_opacity> opacity)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  in_exec([node = m_ossia_interval->node, opacity, gcq_ptr = weak_gc]() mutable {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    static_cast<ossia::nodes::interval&>(*node).swap_opacity(opacity);
+    if(auto gcq = gcq_ptr.lock())
+      gcq->enqueue(gc(std::move(opacity)));
+  });
+  m_opacity = std::move(opacity);
+}
+
+void IntervalComponentBase::prepareFade()
+{
+  if(m_opacity || !m_ossia_interval || !m_interval
+     || Dataflow::outletsLeaving(*m_interval, Process::PortType::Texture).empty())
+    return;
+  if(const auto graphics = system().setup.graphicsForward())
+    if(auto opacity = graphics->make_opacity(false))
+      setOpacity(std::move(opacity));
 }
 
 void IntervalComponent::onSetup(

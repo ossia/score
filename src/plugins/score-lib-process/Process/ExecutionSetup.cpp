@@ -510,11 +510,50 @@ void SetupContext::register_node_impl(
   }
 }
 
+std::shared_ptr<ossia::graph_node>
+SetupContext::inputNode(const std::shared_ptr<ossia::graph_node>& node) const noexcept
+{
+  auto it = input_nodes.find(node.get());
+  return it != input_nodes.end() ? it->second : nullptr;
+}
+
+//! Those of the node of the process
+static const Process::Outlets& nodeOutlets(const Process::ProcessModel& proc) noexcept
+{
+  static const Process::Outlets none;
+  const auto ports = proc.userPorts();
+  return ports && (ports->haveOwnNodes() || ports->outletsForward()) ? none
+                                                                    : proc.outlets();
+}
+
+//! Those that forward are registered beside the process, and go with it.
+static const Process::Outlets& leavingOutlets(const Process::ProcessModel& proc) noexcept
+{
+  static const Process::Outlets none;
+  const auto ports = proc.userPorts();
+  return ports && ports->haveOwnNodes() ? none : proc.outlets();
+}
+
+static const Process::Inlets& nodeInlets(const Process::ProcessModel& proc) noexcept
+{
+  static const Process::Inlets none;
+  const auto ports = proc.userPorts();
+  return ports && ports->inletsHaveOwnNode() ? none : proc.inlets();
+}
+
 void SetupContext::register_node(
     const Process::ProcessModel& proc, const std::shared_ptr<ossia::graph_node>& node)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  register_node(proc.inlets(), proc.outlets(), node);
+  if(auto in = inputNode(node))
+  {
+    register_node(proc.inlets(), {}, in);
+    register_node({}, nodeOutlets(proc), node);
+  }
+  else
+  {
+    register_node(nodeInlets(proc), nodeOutlets(proc), node);
+  }
   proc_map[node.get()] = &proc;
 }
 
@@ -522,7 +561,16 @@ void SetupContext::unregister_node(
     const Process::ProcessModel& proc, const std::shared_ptr<ossia::graph_node>& node)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  unregister_node(proc.inlets(), proc.outlets(), node);
+  if(auto in = inputNode(node))
+  {
+    unregister_node(proc.inlets(), {}, in);
+    unregister_node({}, leavingOutlets(proc), node);
+    input_nodes.erase(node.get());
+  }
+  else
+  {
+    unregister_node(nodeInlets(proc), leavingOutlets(proc), node);
+  }
   proc_map.erase(node.get());
 }
 
@@ -531,7 +579,15 @@ void SetupContext::register_node(
     Transaction& vec)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  register_node(proc.inlets(), proc.outlets(), node, vec);
+  if(auto in = inputNode(node))
+  {
+    register_node(proc.inlets(), {}, in, vec);
+    register_node({}, nodeOutlets(proc), node, vec);
+  }
+  else
+  {
+    register_node(nodeInlets(proc), nodeOutlets(proc), node, vec);
+  }
   proc_map[node.get()] = &proc;
 }
 
@@ -540,7 +596,16 @@ void SetupContext::unregister_node(
     Transaction& vec)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  unregister_node(proc.inlets(), proc.outlets(), node, vec);
+  if(auto in = inputNode(node))
+  {
+    unregister_node(proc.inlets(), {}, in, vec);
+    unregister_node({}, leavingOutlets(proc), node, vec);
+    input_nodes.erase(node.get());
+  }
+  else
+  {
+    unregister_node(nodeInlets(proc), leavingOutlets(proc), node, vec);
+  }
   proc_map.erase(node.get());
 }
 
@@ -1493,6 +1558,8 @@ void SetupContext::rebind(QObject* port)
       set_destination_impl(
           context, effectiveAddress(*out), it->second.second, it->second.first,
           enqueue_in_context(*this));
+    if(out->type() == Process::PortType::Texture)
+      stackingChanged();
   }
 }
 

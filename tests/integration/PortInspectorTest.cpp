@@ -150,6 +150,11 @@ void openSources(QWidget& root)
     from->showPopup();
 }
 
+//! As in the scores saved before an inlet had a choice
+void asBefore(Process::Inlet& in)
+{
+  in.setAddressUse(Process::AddressUse::WhenIdle);
+}
 }
 
 TEST_CASE("cables keep an address from being used", "[integration][inspector]")
@@ -172,6 +177,7 @@ TEST_CASE("cables keep an address from being used", "[integration][inspector]")
     CHECK(S::of(out, dc).kind == S::Used);
     out.setAddress(someAddress);
     in.setAddress(someAddress);
+    asBefore(in);
     CHECK(S::of(out, dc).kind == S::Used);
     CHECK(S::of(in, dc).kind == S::Used);
 
@@ -186,6 +192,15 @@ TEST_CASE("cables keep an address from being used", "[integration][inspector]")
     CHECK(S::of(out, dc).kind == S::WhileCablesIdle);
     CHECK(S::of(in, dc).kind == S::WhileCablesIdle);
     CHECK(!S::of(in, dc).reason.isEmpty());
+    in.setAddressUse(Process::AddressUse::On);
+    CHECK(S::of(in, dc).kind == S::Used);
+    in.setAddressUse(Process::AddressUse::Off);
+    CHECK(S::of(in, dc).kind == S::Unused);
+    asBefore(in);
+    c.setEnabled(false);
+    CHECK(S::of(out, dc).kind == S::Used);
+    CHECK(S::of(in, dc).kind == S::Used);
+    c.setEnabled(true);
 
     // Strict or delayed cables only: never used
     c.setType(Process::CableType::ImmediateStrict);
@@ -217,6 +232,7 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     auto& out = *a->outlets().front();
     auto& in = *b->inlets().front();
     in.setAddress(someAddress);
+    asBefore(in);
 
     QWidget window;
     auto list = new Process::PortListWidget{*b, dc, &window};
@@ -916,30 +932,112 @@ TEST_CASE("the From line of a control lists what sets it", "[integration][inspec
     window.show();
     settle();
 
-    // The control's cable is in its drawer, closed with it
-    QWidget* drawer{};
-    for(auto d : list->findChildren<QWidget*>("PortDrawer"))
-      if(auto c = d->findChild<QWidget*>("PortCables"); c && c->isVisibleTo(d))
-        drawer = d;
-    REQUIRE(drawer);
-    CHECK(!drawer->isVisibleTo(list));
-    CHECK(visible<QLabel>(*list, "PortCable").empty());
+    auto from = window.findChild<QComboBox*>("From");
+    REQUIRE(from);
+    CHECK(!from->isVisibleTo(&window));
+    from->showPopup();
+    CHECK(visible<QWidget>(window, "PortCables").empty());
 
-    // Opening the drawer of that control shows the cable
-    for(auto btn : list->findChildren<score::ArrowButton*>("PortDrawerButton"))
-    {
-      if(!btn->isVisibleTo(list))
-        continue;
-      btn->click();
-      if(drawer->isVisibleTo(list))
-        break;
-      btn->click();
-    }
-    REQUIRE(drawer->isVisibleTo(list));
+    auto& c = cable(*doc, *out, *in);
     settle();
-    auto rows = visible<QLabel>(*list, "PortCable");
-    REQUIRE(rows.size() == 1);
-    CHECK(rows.front()->text().contains("Source"));
+    CHECK(from->isVisibleTo(&window));
+    CHECK(from->currentText() == "Source: " + out->visualName());
+    CHECK(visible<QLabel>(window, "PortCable").empty());
+    from->showPopup();
+    CHECK(visible<QWidget>(window, "PortCables").size() == 1);
+    CHECK(visible<QLabel>(window, "PortCable").size() == 1);
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Process::ChangePortAddress{*in, someAddress});
+    settle();
+    CHECK(from->currentText() == "Source: " + out->visualName() + ", address");
+
+    const auto boxes = [&] { return visible<QCheckBox>(window, "SourceEnabled"); };
+    REQUIRE(boxes().size() == 2);
+    CHECK(boxes()[0]->isChecked());
+    CHECK(boxes()[1]->isChecked());
+
+    const int before = doc->commandStack().currentIndex();
+    boxes()[0]->click();
+    settle();
+    CHECK(!c.enabled());
+    CHECK(doc->commandStack().currentIndex() == before + 1);
+    CHECK(from->currentText() == someAddress.toString());
+    boxes()[1]->click();
+    settle();
+    CHECK(in->addressUse() == Process::AddressUse::Off);
+    CHECK(in->address().isSet());
+    CHECK(doc->commandStack().currentIndex() == before + 2);
+    CHECK(from->currentText() == "Set by hand");
+    // Still listed, to be turned on again
+    REQUIRE(boxes().size() == 2);
+    CHECK(!boxes()[0]->isChecked());
+    CHECK(!boxes()[1]->isChecked());
+
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    settle();
+    CHECK(boxes()[0]->isChecked());
+    CHECK(boxes()[1]->isChecked());
+    CHECK(from->currentText() == "Source: " + out->visualName() + ", address");
+    from->showPopup();
+    CHECK(visible<QWidget>(window, "PortCables").empty());
+  });
+}
+
+TEST_CASE("a check box publishes a control under its script name", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, lfoUuid, {});
+    if(!p)
+      SKIP("the fx plug-in is not built");
+    Process::ControlInlet* in{};
+    for(auto i : p->inlets())
+      if(auto c = qobject_cast<Process::ControlInlet*>(i); c && !in)
+        in = c;
+    REQUIRE(in);
+    const auto old = in->exposed();
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*in, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto name = window.findChild<QLineEdit*>("ScriptName");
+    REQUIRE(name);
+    auto box = name->parentWidget()->findChild<QCheckBox*>();
+    REQUIRE(box);
+    CHECK(box->toolTip().contains("Publish"));
+    CHECK_FALSE(box->isChecked());
+    CHECK(name->text() == old);
+
+    const int before = doc->commandStack().currentIndex();
+    box->click();
+    CHECK(in->scriptable());
+    CHECK(in->exposed() == old);
+    CHECK(doc->commandStack().currentIndex() == before + 1);
+    name->setText("speed");
+    Q_EMIT name->editingFinished();
+    settle();
+    CHECK(in->scriptable());
+    CHECK(in->exposed() == "speed");
+    CHECK(doc->commandStack().currentIndex() == before + 2);
+
+    doc->commandStack().undo();
+    CHECK(name->text() == old);
+    CHECK(box->isChecked());
+    doc->commandStack().undo();
+    CHECK_FALSE(in->scriptable());
+    CHECK_FALSE(box->isChecked());
+    CHECK(doc->commandStack().currentIndex() == before);
+
+    // With its process, whatever the box says
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Process::SetProcessScriptable>(*p, true);
+    CHECK(box->isChecked());
+    CHECK_FALSE(box->isEnabled());
   });
 }
 
