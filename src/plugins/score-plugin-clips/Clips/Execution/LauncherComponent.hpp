@@ -167,12 +167,18 @@ private:
   void publishLater();
   void updateClock();
   void on_request(const Request& r);
-  //! The interval is over, and starts again for a clip.
-  void startWith(const LauncherClip& clip, const Request& r);
-  //! Those that wait for that, but for the ones of this lane, or for all of them
-  void forgetAsked(const std::optional<Id<Lane>>& lane);
-  void showAsked();
-  void pollAsked();
+  //! A clip waits for the interval, which starts again for it if it is over.
+  void waitFor(
+      const LauncherClip& clip, const Request& r, ossia::launcher_request asked,
+      bool over);
+  //! What waits for that in this lane, or in all of them. If the interval has just started,
+  //! the engine gets what was asked.
+  void takeBack(
+      const std::optional<Id<Lane>>& lane,
+      std::optional<ossia::launcher_request> asked = {});
+  //! Whether they are to be shown again
+  bool pollAsked();
+  void showLanes();
   void takePending();
   void on_timer();
   void showTriggers();
@@ -205,7 +211,15 @@ private:
   bool m_replaying{};
   bool m_stopped{};
   Execution::WaitedStart m_start;
-  std::vector<std::pair<Id<Lane>, Id<LauncherClip>>> m_asked;
+  struct Asked
+  {
+    Id<Lane> lane;
+    Id<LauncherClip> clip;
+    //! Below 0: that of the clip
+    double rate{};
+  };
+  //! While the interval does not play
+  std::vector<Asked> m_asked;
 };
 
 using ComponentFactory = Execution::ProcessComponentFactory_T<Component>;

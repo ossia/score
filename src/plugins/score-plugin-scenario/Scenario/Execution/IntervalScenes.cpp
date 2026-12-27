@@ -196,6 +196,11 @@ void IntervalScenes::update()
   if(!s)
     return;
 
+  // One that is removed takes back what waits for it
+  if(const auto& pending = m_interval->sceneStatus().pending;
+     pending && !m_interval->executing() && !s->find(*pending))
+    request({.kind = Process::SceneRequest::Cancel});
+
   // Tells what launches one of the scenes, by a name that may be another now
   m_ctx.setup.setScenes(*m_interval, {m_clock, s, m_interval});
 
@@ -442,6 +447,8 @@ void IntervalScenes::cleanup()
   if(!m_clock)
     return;
   disconnect(&m_ctx.doc.execTimer, nullptr, this, nullptr);
+  if(m_interval)
+    m_start.cancel(*m_interval);
   Transaction commands{m_ctx};
   for(auto& [id, state] : m_states)
     state.sender->cleanup(commands);

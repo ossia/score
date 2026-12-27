@@ -3,6 +3,7 @@
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
 
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
@@ -16,6 +17,7 @@
 #include <Clips/Launcher/Operations.hpp>
 #include <Execution/DocumentPlugin.hpp>
 
+#include <score/model/ComponentUtils.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
@@ -828,23 +830,10 @@ void Component::on_request(const Request& r)
   if(m_stopped)
     return;
   const auto interval = Scenario::closestParentInterval(&process());
-  const auto when
-      = interval ? Scenario::coming(*interval) : Scenario::Coming::Playing;
-  if(r.clip && (r.kind == Request::Press || r.kind == Request::Start))
-  {
-    const auto it = process().clips.find(*r.clip);
-    if(when == Scenario::Coming::Never || it == process().clips.end())
-      return;
-    if(when == Scenario::Coming::Over)
-      return startWith(*it, r);
-  }
-  else if(when == Scenario::Coming::Over && r.kind != Request::Release && !m_asked.empty())
-  {
-    if(r.clip)
-      if(const auto it = process().clips.find(*r.clip); it != process().clips.end())
-        return forgetAsked(it->lane());
-    return forgetAsked(r.lane);
-  }
+  // The whole score is not waited for: it plays, or is about to
+  const auto when = interval && Scenario::closestParentInterval(interval->parent())
+                        ? Scenario::coming(*interval)
+                        : Scenario::Coming::Playing;
   ossia::launcher_request req;
   req.kind = static_cast<ossia::launcher_request::kind_t>(r.kind);
   req.rate = r.quantization.value_or(-1.);
@@ -857,91 +846,143 @@ void Component::on_request(const Request& r)
   }
   if(r.lane)
     req.lane = r.lane->val();
+  if(when != Scenario::Coming::Playing)
+  {
+    const auto it = r.clip ? process().clips.find(*r.clip) : process().clips.end();
+    const auto clip = it != process().clips.end() ? &*it : nullptr;
+    const bool waits
+        = clip && ossia::any_of(m_asked, [&](const Asked& a) { return a.clip == *r.clip; });
+    const auto mode = clip ? clip->launch().mode : LaunchMode{};
+    switch(r.kind)
+    {
+      case Request::Press:
+        // As in a lane that plays
+        if(waits && mode == LaunchMode::Toggle)
+          return takeBack(clip->lane(), req);
+        [[fallthrough]];
+      case Request::Start:
+        if(clip && when != Scenario::Coming::Never)
+          waitFor(*clip, r, req, when == Scenario::Coming::Over);
+        return;
+      case Request::Release:
+        if(clip && mode == LaunchMode::Gate)
+          takeBack(waits ? clip->lane() : Id<Lane>{}, req);
+        return;
+      case Request::Stop:
+        if(clip)
+          takeBack(waits ? clip->lane() : Id<Lane>{}, req);
+        return;
+      case Request::StopLane:
+        if(r.lane)
+          takeBack(r.lane, req);
+        return;
+      case Request::StopAll:
+        if(const auto scenes = process().scenesInterval();
+           scenes && !scenes->executing() && scenes->sceneStatus().pending)
+          Scenario::cancelScene(*scenes);
+        return takeBack({}, req);
+    }
+  }
   in_exec([launcher = engine(), req] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     launcher->request(req);
   });
 }
 
-void Component::startWith(const LauncherClip& clip, const Request& r)
+void Component::waitFor(
+    const LauncherClip& clip, const Request& r, ossia::launcher_request req, bool over)
 {
-  auto& interval = *Scenario::closestParentInterval(&process());
-  const auto it = m_players.find(clip.id().val());
-  if(it == m_players.end())
-    return;
-  // The interval waits, and not the clip once it has started
-  in_exec([launcher = engine(), clip = it->second.engineId] {
+  // If the interval waits, the clip does not once it has started
+  if(over)
+  {
+    req.kind = ossia::launcher_request::start;
+    req.rate = 0.;
+  }
+  in_exec([launcher = engine(), req] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-    launcher->request(
-        {.rate = 0., .clip = clip, .kind = ossia::launcher_request::start});
+    launcher->request(req);
   });
-  std::erase_if(m_asked, [&](const auto& a) { return a.first == clip.lane(); });
-  m_asked.emplace_back(clip.lane(), clip.id());
-  showAsked();
+  std::erase_if(m_asked, [&](const Asked& a) { return a.lane == clip.lane(); });
+  m_asked.push_back({clip.lane(), clip.id(), req.rate});
+  showLanes();
+  if(!over)
+    return;
   const auto scenes = process().scenesInterval();
-  const auto rate = r.quantization ? r.quantization : clip.launch().quantization;
+  const auto asked = r.quantization ? r.quantization : clip.launch().quantization;
   m_start.ask(
-      interval, rate.value_or(scenes ? Scenario::sceneQuantization(*scenes) : 0.), 0.);
+      *Scenario::closestParentInterval(&process()),
+      asked.value_or(scenes ? Scenario::sceneQuantization(*scenes) : 0.), 0.);
 }
 
-void Component::forgetAsked(const std::optional<Id<Lane>>& lane)
+void Component::takeBack(
+    const std::optional<Id<Lane>>& lane, std::optional<ossia::launcher_request> asked)
 {
-  std::erase_if(m_asked, [&](const auto& a) { return !lane || a.first == *lane; });
+  std::erase_if(m_asked, [&](const Asked& a) { return !lane || a.lane == *lane; });
   std::vector<ossia::launcher_request> left;
   left.reserve(m_asked.size());
-  for(const auto& [l, clip] : m_asked)
-    if(const auto it = m_players.find(clip.val()); it != m_players.end())
+  for(const auto& a : m_asked)
+    if(const auto it = m_players.find(a.clip.val()); it != m_players.end())
       left.push_back(
-          {.rate = 0.,
+          {.rate = a.rate,
            .clip = it->second.engineId,
            .kind = ossia::launcher_request::start});
-  if(const auto interval = Scenario::closestParentInterval(&process());
-     interval && m_asked.empty() && !interval->sceneStatus().pending)
+  const auto interval = Scenario::closestParentInterval(&process());
+  if(interval && m_asked.empty())
     m_start.cancel(*interval);
-  in_exec([launcher = engine(), left = std::move(left)] {
+  const auto around = interval ? score::findComponent<Execution::IntervalComponent>(
+                                     interval->components())
+                               : nullptr;
+  in_exec([launcher = engine(), around = around ? around->OSSIAInterval() : nullptr, asked,
+           left = std::move(left)] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(around && around->running())
+    {
+      if(asked)
+        launcher->request(*asked);
+      return;
+    }
     // Stopped already: it forgets what it was asked
     launcher->stop();
     for(const auto& r : left)
       launcher->request(r);
   });
-  showAsked();
+  showLanes();
 }
 
-void Component::showAsked()
-{
-  std::vector<std::pair<Id<Lane>, LaneStatus>> res;
-  res.reserve(process().lanes().size());
-  for(const auto& lane : process().lanes())
-  {
-    LaneStatus status;
-    if(const auto it = ossia::find_if(
-           m_asked, [&](const auto& a) { return a.first == lane.id; });
-       it != m_asked.end())
-    {
-      status.waiting = it->second;
-      status.waits = LaneStatus::Start;
-    }
-    res.emplace_back(lane.id, status);
-  }
-  process().setStatus(std::move(res));
-}
-
-void Component::pollAsked()
+bool Component::pollAsked()
 {
   if(m_asked.empty())
-    return;
+    return false;
   const auto interval = Scenario::closestParentInterval(&process());
   if(interval && interval->executing())
   {
     // From there on the engine tells what the lanes do
     m_asked.clear();
     (void)m_start.isLost(*interval);
+    return true;
   }
-  else if(!interval || m_start.isLost(*interval))
+  if(!interval || m_start.isLost(*interval))
   {
-    forgetAsked({});
+    takeBack({});
+    return false;
   }
+  // Moved to another lane, or removed
+  bool moved = false;
+  for(auto& a : m_asked)
+  {
+    const auto it = process().clips.find(a.clip);
+    if(it == process().clips.end())
+    {
+      takeBack(a.lane);
+      return false;
+    }
+    if(const auto lane = it->lane(); lane != a.lane)
+    {
+      a.lane = lane;
+      moved = true;
+    }
+  }
+  return moved;
 }
 
 void Component::takePending()
@@ -977,18 +1018,20 @@ void Component::on_timer()
   showTriggers();
   takeOver(true);
   watchOutgoing();
-  pollAsked();
+  bool changed = pollAsked();
   for(auto& [id, p] : m_players)
     if(p.carried && m_lanes[p.lane].last.playing != p.engineId)
       p.carried = false;
 
-  bool changed = false;
   for(auto& [id, lane] : m_lanes)
     if(lane.buffer)
       changed |= lane.buffer->consume(lane.last);
-  if(!changed)
-    return;
+  if(changed)
+    showLanes();
+}
 
+void Component::showLanes()
+{
   const auto time = [&](int64_t t) {
     return system().reverseTime(ossia::time_value{t});
   };
@@ -1007,6 +1050,14 @@ void Component::on_timer()
       status.wait = time(s.wait);
     status.passes = s.passes;
     status.waits = static_cast<LaneStatus::Wait>(s.waits);
+    if(const auto it
+       = ossia::find_if(m_asked, [&](const Asked& a) { return a.lane == lane.id; });
+       it != m_asked.end() && status.playing != it->clip)
+    {
+      status.waiting = it->clip;
+      status.waits = LaneStatus::Start;
+      status.wait.reset();
+    }
     res.emplace_back(lane.id, status);
   }
   process().setStatus(std::move(res));
@@ -1207,6 +1258,9 @@ void Component::cleanup()
   if(std::exchange(m_recording, false))
     process().setRecording(false);
   m_stopped = true;
+  if(const auto interval = Scenario::closestParentInterval(&process()))
+    m_start.cancel(*interval);
+  m_asked.clear();
   system().setup.removeDirectTargets(process());
   process().clips.removing.disconnect<&Component::on_clipRemoving>(this);
   process().leaving.disconnect<&Component::on_clipLeaving>(this);
