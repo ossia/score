@@ -33,6 +33,8 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -734,11 +736,17 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       }
     }
 
-    // Synchronized: the one that stays is still unfolded and highlighted
+    // Two states, each under its sync: synchronized, the one that stays is still
+    // unfolded, and the states highlighted
     {
       auto& kept = s.syncOf(s.e);
-      doc->context().selectionStack.pushNewSelection({&kept, &s.syncOf(s.f)});
+      kept.setActive(true);
+      s.syncOf(s.f).setActive(true);
+      auto& state = s.scenario.states.at(s.stateOf(s.e, 0));
+      doc->context().selectionStack.pushNewSelection(
+          {&state, &s.scenario.states.at(s.stateOf(s.f, 0))});
       score::test::settle();
+      REQUIRE(tree.model()->rowCount() == 2);
       s.disp.submit(new Scenario::Command::MergeTimeSyncs{
           s.scenario, s.syncOf(s.f).id(), kept.id()});
       score::test::settle();
@@ -746,9 +754,14 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       const auto row = tree.model()->index(0, 0, {});
       REQUIRE(row.internalPointer() == &kept);
       CHECK(tree.isExpanded(row));
-      CHECK(tree.selectionModel()->isSelected(row));
+      const auto rows = tree.selectionModel()->selectedRows();
+      CHECK(rows.size() == 2);
+      CHECK(ossia::any_of(
+          rows, [&](const QModelIndex& idx) { return idx.internalPointer() == &state; }));
       stack.undo();
       score::test::settle();
+      kept.setActive(false);
+      s.syncOf(s.f).setActive(false);
     }
 
     // "Desynchronize" in the inspector of a state: an event of several states is split,
