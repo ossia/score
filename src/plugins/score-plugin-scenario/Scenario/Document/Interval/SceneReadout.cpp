@@ -41,16 +41,6 @@ double textWidth(const QString& s)
       QFontMetricsF{score::Skin::instance().Medium8Pt}.horizontalAdvance(s));
 }
 
-//! A hand which points up
-void paintHand(QPainter& p, QPointF c, const QColor& color)
-{
-  p.setPen(Qt::NoPen);
-  p.setBrush(color);
-  p.drawRoundedRect(QRectF{c.x() - 1.75, c.y() - 5.5, 2., 8.}, 1., 1.);
-  p.drawRoundedRect(QRectF{c.x() - 1.75, c.y() - 1., 6., 6.}, 1.5, 1.5);
-  p.drawRoundedRect(QRectF{c.x() - 4.25, c.y() + 0.5, 4., 2.}, 1., 1.);
-}
-
 //! An arrow that comes in
 void paintOutside(QPainter& p, QPointF c, const QColor& color)
 {
@@ -89,7 +79,7 @@ void paintTimeline(QPainter& p, QPointF c, const QColor& color)
 
 double SceneReadout::margins(const Chip& c) noexcept
 {
-  return scene_launch_width + scene_text_margin + (c.sign != Chip::Marker ? sign_width : 0.)
+  return scene_launch_width + scene_text_margin + (c.outside ? sign_width : 0.)
          + (c.wait.isEmpty() ? 0. : readout_wait_width);
 }
 
@@ -129,9 +119,8 @@ bool SceneReadout::refresh(double room)
         return c;
       c.color = s->scenes[c.scene].color.getBrush().color();
       c.label = Process::NumberedLabel{c.scene, s->scenes[c.scene].name};
-      c.sign = asker == Marker || asker == None               ? Chip::Marker
-               : asker == Interface || asker == Launcher      ? Chip::Hand
-                                                              : Chip::Outside;
+      c.outside = !(asker == Marker || asker == None || asker == Interface
+                    || asker == Launcher);
       return c;
     };
     if(status.running)
@@ -305,10 +294,11 @@ void SceneReadout::paint(
 
   double x = c.rect.x();
   const double middle = c.rect.center().y();
-  if(c.sign != Chip::Marker)
+  if(c.outside)
   {
-    const QPointF at{x + sign_width / 2. + 1., middle};
-    c.sign == Chip::Hand ? paintHand(p, at, ink) : paintOutside(p, at, ink);
+    paintOutside(
+        p, {x + sign_width / 2. + 1., middle},
+        Process::iconColor(Process::IconState::On, fill));
     x += sign_width;
   }
   paintSceneLaunch(p, {x + scene_launch_width / 2. - 0.5, middle}, fill, look, tile);

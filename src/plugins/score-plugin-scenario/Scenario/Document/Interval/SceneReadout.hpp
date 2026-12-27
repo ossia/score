@@ -69,13 +69,8 @@ private:
     QString wait;
     QColor color;
     int scene{-1};
-    //! Launched by hand, or from outside
-    enum Sign : uint8_t
-    {
-      Marker,
-      Hand,
-      Outside
-    } sign{};
+    //! Launched from outside: by a state, a script, an address
+    bool outside{};
 
     friend bool operator==(const Chip&, const Chip&) = default;
   };

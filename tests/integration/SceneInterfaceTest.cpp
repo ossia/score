@@ -2052,7 +2052,7 @@ TEST_CASE("the header tells what plays, what waits and the next marker", "[integ
     status.asker = Process::SceneAsker::Marker;
     m.itv.setSceneStatus(status);
     text();
-    CHECK(wide.rect(Part::Playing).width() < playing);
+    CHECK(wide.rect(Part::Playing).width() == playing);
     status.asker = Process::SceneAsker::Remote;
     status.pending = m.verse;
     status.wait = TimeVal::fromMsecs(1000);
