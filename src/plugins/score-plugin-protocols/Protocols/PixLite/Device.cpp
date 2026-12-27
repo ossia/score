@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Device.hpp"
 
+#include "CueMailbox.hpp"
 #include "Settings.hpp"
 
 #include <ossia/network/base/parameter.hpp>
@@ -14,46 +15,34 @@
 
 #include <wobjectimpl.h>
 
-#include <mutex>
-#include <tuple>
+#include <string_view>
 #include <vector>
 
 W_OBJECT_IMPL(PixLite::Device)
 
 namespace PixLite
 {
-// The engine thread reserves a cue under the mailbox lock. Only the editor
-// thread touches the client. Never replay a delayed cue in a new session.
-// The engine may retain an old ossia device after the editor removes it. An old
-// mailbox is deactivated before destroying its QObject receiver or rebuilding.
-struct Mailbox
-{
-  std::mutex mutex;
-  Device* receiver{};
-  bool queued{};
-  bool rejectionQueued{};
-  bool disconnectQueued{};
-  bool ready{};
-  bool busy{};
-  bool waitableRead{};
-  bool fresh{};
-  quint64 epoch{};
-  QString scene;
-  QString playlist;
-};
-
 namespace
 {
 class Protocol final : public ossia::net::protocol_base
 {
 public:
-  explicit Protocol(std::shared_ptr<Mailbox> mailbox)
+  explicit Protocol(std::shared_ptr<CueMailbox> mailbox)
       : m_mailbox{std::move(mailbox)}
   {
   }
-  void route(const ossia::net::parameter_base* parameter, QString path, bool output)
+  void route(
+      const ossia::net::parameter_base* parameter, const char* path,
+      ossia::val_type type, bool output)
   {
-    m_routes.emplace_back(parameter, std::move(path), output);
+    using Kind = CueMailbox::Kind;
+    const std::string_view address{path};
+    auto kind = Kind::Local;
+    if(address == "/connection/disconnect")
+      kind = Kind::Disconnect;
+    else if(output)
+      kind = address.starts_with("/shows/") ? Kind::Show : Kind::Output;
+    m_routes.push_back({parameter, path, type, kind});
   }
   bool pull(ossia::net::parameter_base&) override { return false; }
   bool push_raw(const ossia::net::full_parameter_data&) override { return false; }
@@ -62,114 +51,41 @@ public:
   bool
   push(const ossia::net::parameter_base& parameter, const ossia::value& value) override
   {
-    for(const auto& [target, path, output] : m_routes)
+    for(const auto& route : m_routes)
     {
-      if(target != &parameter)
+      if(route.target != &parameter)
         continue;
-      const auto mailbox = m_mailbox;
-      std::lock_guard lock{mailbox->mutex};
-      if(!mailbox->receiver)
+      if(value.get_type() != route.type)
         return false;
-      if(value.get_type() != parameter.get_value_type()
-         || ((path == "/shows/cue_scene" || path == "/shows/cue_playlist")
-             && value.get<std::string>().empty()))
-        return false;
-      const auto epoch = mailbox->epoch;
-      if(path == "/connection/disconnect" && mailbox->queued)
+      std::string_view file;
+      if(route.type == ossia::val_type::STRING)
       {
-        // Cancellation must remain reachable during the bounded read wait.
-        // Reserve at most one cancellation event, independently of the cue.
-        if(mailbox->disconnectQueued)
+        file = value.get<std::string>();
+        if(route.kind == CueMailbox::Kind::Show && file.empty())
           return false;
-        mailbox->disconnectQueued = true;
-        const bool accepted
-            = QMetaObject::invokeMethod(mailbox->receiver, [mailbox, epoch] {
-          Device* receiver{};
-          {
-            std::lock_guard guard{mailbox->mutex};
-            if(mailbox->epoch == epoch)
-              receiver = mailbox->receiver;
-          }
-          if(receiver)
-            receiver->dispatch(
-                "/connection/disconnect", ossia::impulse{}, epoch, {}, false, {});
-          std::lock_guard guard{mailbox->mutex};
-          mailbox->disconnectQueued = false;
-        }, Qt::QueuedConnection);
-        if(!accepted)
-          mailbox->disconnectQueued = false;
-        return accepted;
       }
-      const bool requiresMedia = output && path.startsWith("/shows/");
-      if(mailbox->queued
-         || (output && (!mailbox->ready || (mailbox->busy && !mailbox->waitableRead)))
-         || (requiresMedia && !mailbox->fresh))
-      {
-        // Bound rejection feedback as well as accepted work. A burst of cues
-        // must not create an unbounded GUI event queue.
-        if(!mailbox->rejectionQueued)
-        {
-          mailbox->rejectionQueued = true;
-          const auto reason
-              = output && !mailbox->ready
-                    ? QStringLiteral(
-                          "Command not sent. Connect to the controller first.")
-                : requiresMedia && !mailbox->fresh
-                    ? QStringLiteral("Show not sent. Refresh the show catalogue first.")
-                    : QStringLiteral(
-                          "Device busy. Message ignored; no command was queued.");
-          const bool notified
-              = QMetaObject::invokeMethod(mailbox->receiver, [mailbox, epoch, reason] {
-            Device* receiver{};
-            {
-              std::lock_guard guard{mailbox->mutex};
-              if(mailbox->epoch == epoch)
-                receiver = mailbox->receiver;
-              mailbox->rejectionQueued = false;
-            }
-            if(receiver)
-              receiver->reject(reason);
-          }, Qt::QueuedConnection);
-          if(!notified)
-            mailbox->rejectionQueued = false;
-        }
-        return false;
-      }
-      mailbox->queued = true;
-      const auto deadline = Device::CueClock::now() + Device::cueLifetime;
-      const auto prepared
-          = path == "/shows/play_playlist" ? mailbox->playlist : mailbox->scene;
-      const bool accepted = QMetaObject::invokeMethod(
-          mailbox->receiver, [mailbox, path, value, epoch, prepared, output, deadline] {
-        Device* receiver{};
-        {
-          std::lock_guard guard{mailbox->mutex};
-          receiver = mailbox->receiver;
-        }
-        if(receiver
-           && receiver->dispatch(path, value, epoch, prepared, output, deadline))
-          return; // The bounded read wait retains this reservation.
-        // Dispatch updates the mirrored busy state synchronously. Keep this
-        // reservation until then so another cue cannot slip into the gap.
-        std::lock_guard guard{mailbox->mutex};
-        mailbox->queued = false;
-      }, Qt::QueuedConnection);
-      if(!accepted)
-        mailbox->queued = false;
-      return accepted;
+      return m_mailbox->submit(route.path, route.kind, file);
     }
     return false;
   }
 
 private:
-  std::shared_ptr<Mailbox> m_mailbox;
-  std::vector<std::tuple<const ossia::net::parameter_base*, QString, bool>> m_routes;
+  struct Route
+  {
+    const ossia::net::parameter_base* target;
+    const char* path;
+    ossia::val_type type;
+    CueMailbox::Kind kind;
+  };
+  std::shared_ptr<CueMailbox> m_mailbox;
+  std::vector<Route> m_routes;
 };
 }
 
 Device::Device(const ::Device::DeviceSettings& settings)
     : OwningDeviceInterface{settings}
     , m_client{this}
+    , m_mailboxTimer{this}
     , m_waitTimer{this}
 {
   m_capas.canAddNode = false;
@@ -178,6 +94,9 @@ Device::Device(const ::Device::DeviceSettings& settings)
   m_capas.canSetProperties = false;
   m_capas.canRefreshTree = true;
   m_capas.canRefreshValue = false;
+  // Posting a Qt event from push() can lock or allocate on the audio thread.
+  // The editor drains at most one cue per tick, even after a stall.
+  connect(&m_mailboxTimer, &QTimer::timeout, this, &Device::drainMailbox);
   m_waitTimer.setSingleShot(true);
   m_waitTimer.setTimerType(Qt::PreciseTimer);
   connect(&m_waitTimer, &QTimer::timeout, this, &Device::tryWaitingCue);
@@ -211,39 +130,39 @@ void Device::disconnect()
 {
   m_waitTimer.stop();
   m_waiting.reset();
+  m_mailboxTimer.stop();
+  // The engine can retain an old protocol. It only owns its retired slot,
+  // never a pointer back to this device or to the new session.
   if(m_mailbox)
-  {
-    std::lock_guard lock{m_mailbox->mutex};
-    m_mailbox->receiver = nullptr;
-  }
+    m_mailbox->retire();
+  m_mailbox.reset();
   m_parameters.clear();
   m_client.disconnectFrom();
   OwningDeviceInterface::disconnect();
-  m_mailbox.reset();
 }
 
 bool Device::reconnect()
 {
   disconnect();
-  m_mailbox = std::make_shared<Mailbox>();
-  m_mailbox->receiver = this;
+  m_mailbox = std::make_shared<CueMailbox>();
   auto protocol = std::make_unique<Protocol>(m_mailbox);
   auto* routes = protocol.get();
   m_dev = std::make_shared<ossia::net::generic_device>(
       std::move(protocol), name().toStdString());
   const auto add
       = [this, routes](
-            const QString& path, ossia::val_type type, ossia::access_mode access,
+            const char* address, ossia::val_type type, ossia::access_mode access,
             const ossia::value& initial, bool output = false) {
+    const auto path = QString::fromLatin1(address);
     auto* node
         = ::Device::createNodeFromPath(path.split('/', Qt::SkipEmptyParts), *m_dev);
     auto* parameter = node->create_parameter(type);
     parameter->set_access(access);
     parameter->set_repetition_filter(ossia::repetition_filter::OFF);
     parameter->set_value(initial);
-    m_parameters.insert(path, parameter);
+    m_parameters.emplace(path, parameter);
     if(access != ossia::access_mode::GET)
-      routes->route(parameter, path, output);
+      routes->route(parameter, address, type, output);
   };
   add("/connection/connect", ossia::val_type::IMPULSE, ossia::access_mode::SET,
       ossia::impulse{});
@@ -305,6 +224,7 @@ bool Device::reconnect()
   add("/playback/playlist_available", ossia::val_type::BOOL, ossia::access_mode::GET,
       false);
   updateFeedback();
+  m_mailboxTimer.start(5);
   deviceChanged(nullptr, m_dev.get());
   enableCallbacks();
   restoreListening();
@@ -365,7 +285,7 @@ void Device::setupContextMenu(QMenu& menu) const
   if(!m_mailbox)
     return;
 
-  auto* device = m_mailbox->receiver;
+  auto* device = const_cast<Device*>(this);
   const auto epoch = m_client.sessionEpoch();
   if(m_client.ready() || m_client.busy())
   {
@@ -426,8 +346,11 @@ QString Device::endpoint() const
 
 bool Device::trigger(QString path)
 {
-  auto* parameter = m_parameters.value(path);
-  if(!m_dev || !parameter || parameter->get_value_type() != ossia::val_type::IMPULSE
+  const auto it = m_parameters.find(path);
+  if(it == m_parameters.end())
+    return false;
+  auto* parameter = it->second;
+  if(!m_dev || parameter->get_value_type() != ossia::val_type::IMPULSE
      || parameter->get_access() == ossia::access_mode::GET)
     return false;
   return m_dev->get_protocol().push(*parameter, ossia::impulse{});
@@ -447,23 +370,71 @@ void Device::clearCueValue(const QString& path)
   const QPointer<Device> alive{this};
   const State::Address address{
       name(), {"shows", path == "/shows/cue_scene" ? "cue_scene" : "cue_playlist"}};
-  if(auto* parameter = m_parameters.value(path))
-    parameter->set_value(std::string{});
+  if(auto it = m_parameters.find(path); it != m_parameters.end())
+    it->second->set_value(std::string{});
   if(alive)
     reportUnobservedValue(address, std::string{});
+}
+
+void Device::drainMailbox()
+{
+  const auto mailbox = m_mailbox;
+  if(!mailbox)
+    return;
+  const QPointer<Device> alive{this};
+  // Disconnect wins over an unsent cue in the same editor tick. Invalidate
+  // its session before dispatch can hand the request to the network.
+  if(mailbox->takeDisconnect(m_client.sessionEpoch()))
+  {
+    m_client.disconnectFrom();
+    if(!alive || mailbox != m_mailbox)
+      return;
+  }
+  if(const auto* cue = mailbox->take())
+  {
+    const auto path = QString::fromLatin1(cue->path);
+    const auto file = QString::fromUtf8(cue->file.data(), cue->length);
+    const auto prepared
+        = path == "/shows/play_playlist" ? m_preparedPlaylist : m_preparedScene;
+    const bool waiting
+        = dispatch(path, file, cue->epoch, prepared, cue->output, cue->deadline);
+    if(!alive || mailbox != m_mailbox)
+      return;
+    if(!waiting)
+      releaseReservation();
+  }
+  using Rejection = CueMailbox::Rejection;
+  switch(mailbox->takeRejection(m_client.sessionEpoch()))
+  {
+    case Rejection::Offline:
+      reject(QStringLiteral("Command not sent. Connect to the controller first."));
+      break;
+    case Rejection::Stale:
+      reject(QStringLiteral("Show not sent. Refresh the show catalogue first."));
+      break;
+    case Rejection::Busy:
+      reject(QStringLiteral("Device busy. Message ignored; no command was queued."));
+      break;
+    case Rejection::TooLong:
+      reject(QStringLiteral("Show names cannot exceed 63 ASCII characters."));
+      break;
+    case Rejection::None:
+      break;
+  }
 }
 
 void Device::releaseReservation()
 {
   if(m_mailbox)
   {
-    std::lock_guard guard{m_mailbox->mutex};
-    m_mailbox->queued = false;
+    m_preparedScene = m_client.preparedScene();
+    m_preparedPlaylist = m_client.preparedPlaylist();
+    m_mailbox->release();
   }
 }
 
 bool Device::dispatch(
-    const QString& path, const ossia::value& value, quint64 epoch,
+    const QString& path, const QString& value, quint64 epoch,
     const QString& preparedShow, bool output, CueClock::time_point deadline)
 {
   if(output && epoch == m_client.sessionEpoch())
@@ -491,6 +462,13 @@ void Device::tryWaitingCue()
 {
   if(!m_waiting)
     return;
+  // A read can finish before the next mailbox tick. Disconnect emits
+  // changed() synchronously, which discards the wait under the old epoch.
+  if(m_mailbox && m_mailbox->takeDisconnect(m_client.sessionEpoch()))
+  {
+    m_client.disconnectFrom();
+    return;
+  }
   const auto now = CueClock::now();
   const bool sessionChanged
       = m_waiting->epoch != m_client.sessionEpoch() || !m_client.ready();
@@ -534,26 +512,27 @@ void Device::tryWaitingCue()
 }
 
 void Device::perform(
-    const QString& path, const ossia::value& value, quint64 epoch,
+    const QString& path, const QString& value, quint64 epoch,
     const QString& preparedShow)
 {
-  if(value.get_type() == ossia::val_type::STRING
-     && (path == "/shows/scene" || path == "/shows/playlist"))
+  if(path == "/shows/scene" || path == "/shows/playlist")
   {
-    const auto text = QString::fromStdString(value.get<std::string>());
     if(path == "/shows/scene")
-      m_client.prepareScene(text);
+      m_client.prepareScene(value);
     else if(path == "/shows/playlist")
-      m_client.preparePlaylist(text);
+      m_client.preparePlaylist(value);
     return;
   }
   if(epoch != m_client.sessionEpoch())
   {
-    reject(QStringLiteral("Message discarded because the controller session changed."));
+    const QPointer<Device> alive{this};
+    clearCueValue(path);
+    if(alive)
+      reject(
+          QStringLiteral("Message discarded because the controller session changed."));
     return;
   }
-  if((path == "/shows/cue_scene" || path == "/shows/cue_playlist")
-     && value.get_type() == ossia::val_type::STRING)
+  if(path == "/shows/cue_scene" || path == "/shows/cue_playlist")
   {
     // This address is an event payload, not saved local preparation.
     const QPointer<Device> alive{this};
@@ -561,15 +540,12 @@ void Device::perform(
     if(!alive)
       return;
     const bool playlist = path == "/shows/cue_playlist";
-    const auto file = QString::fromStdString(value.get<std::string>());
     if(playlist)
-      m_client.playPlaylist(file);
+      m_client.playPlaylist(value);
     else
-      m_client.playScene(file);
+      m_client.playScene(value);
     return;
   }
-  if(value.get_type() != ossia::val_type::IMPULSE)
-    return;
   if(path == "/connection/connect")
     connectSession({});
   else if(path == "/connection/disconnect")
@@ -602,20 +578,17 @@ void Device::perform(
 
 void Device::updateFeedback()
 {
-  if(m_mailbox)
+  if(m_mailbox
+     && m_mailbox->publish(
+         m_client.sessionEpoch(), m_client.ready(),
+         m_client.busy() && !m_client.canWaitForStatus(), m_client.catalogueFresh()))
   {
-    std::lock_guard guard{m_mailbox->mutex};
-    m_mailbox->ready = m_client.ready();
-    m_mailbox->busy = m_client.busy();
-    m_mailbox->waitableRead = m_client.canWaitForStatus();
-    m_mailbox->fresh = m_client.catalogueFresh();
-    m_mailbox->epoch = m_client.sessionEpoch();
-    m_mailbox->scene = m_client.preparedScene();
-    m_mailbox->playlist = m_client.preparedPlaylist();
+    m_preparedScene = m_client.preparedScene();
+    m_preparedPlaylist = m_client.preparedPlaylist();
   }
   const auto set = [this](const QString& path, const ossia::value& value) {
-    if(auto* parameter = m_parameters.value(path))
-      parameter->set_value(value);
+    if(auto it = m_parameters.find(path); it != m_parameters.end())
+      it->second->set_value(value);
   };
   set("/connection/ready", m_client.ready());
   set("/connection/busy", m_client.busy());

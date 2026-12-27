@@ -4,7 +4,8 @@
 
 #include <Device/Protocol/DeviceInterface.hpp>
 
-#include <QHash>
+#include <ossia/detail/hash_map.hpp>
+
 #include <QTimer>
 
 #include <chrono>
@@ -13,7 +14,7 @@
 
 namespace PixLite
 {
-struct Mailbox;
+class CueMailbox;
 class Device final : public ::Device::OwningDeviceInterface
 {
   W_OBJECT(Device)
@@ -27,7 +28,6 @@ class Device final : public ::Device::OwningDeviceInterface
 
 public:
   using CueClock = std::chrono::steady_clock;
-  static constexpr auto cueLifetime = std::chrono::milliseconds{250};
   explicit Device(const ::Device::DeviceSettings& settings);
   ~Device() override;
   void setupContextMenu(QMenu& menu) const override;
@@ -46,30 +46,33 @@ public:
   W_SLOT(connectSession)
   bool trigger(QString path);
   W_SLOT(trigger)
+private:
+  void drainMailbox();
   bool dispatch(
-      const QString& path, const ossia::value& value, quint64 epoch,
+      const QString& path, const QString& value, quint64 epoch,
       const QString& preparedShow, bool output, CueClock::time_point deadline);
   void reject(const QString& reason);
-
-private:
   struct WaitingCue
   {
     QString path;
-    ossia::value value;
+    QString value;
     quint64 epoch;
     QString prepared;
     CueClock::time_point deadline;
     QString rejection;
   };
-  void perform(const QString&, const ossia::value&, quint64, const QString&);
+  void perform(const QString&, const QString&, quint64, const QString&);
   void tryWaitingCue();
   void releaseReservation();
   void clearCueValue(const QString&);
   void updateFeedback();
   Client m_client;
+  QTimer m_mailboxTimer;
   QTimer m_waitTimer;
   std::optional<WaitingCue> m_waiting;
-  std::shared_ptr<Mailbox> m_mailbox;
-  QHash<QString, ossia::net::parameter_base*> m_parameters;
+  std::shared_ptr<CueMailbox> m_mailbox;
+  QString m_preparedScene;
+  QString m_preparedPlaylist;
+  ossia::hash_map<QString, ossia::net::parameter_base*> m_parameters;
 };
 }

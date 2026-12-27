@@ -354,6 +354,7 @@ add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
 target_sources(${PROJECT_NAME} PRIVATE
   Protocols/PixLite/Client.cpp
   Protocols/PixLite/Client.hpp
+  Protocols/PixLite/CueMailbox.hpp
   Protocols/PixLite/Device.cpp
   Protocols/PixLite/Device.hpp
   Protocols/PixLite/ProtocolFactory.cpp

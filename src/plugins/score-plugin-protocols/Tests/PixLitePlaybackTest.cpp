@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <Protocols/PixLite/Client.hpp>
+#include <Protocols/PixLite/CueMailbox.hpp>
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -10,6 +11,96 @@
 #include <QTimer>
 
 #include <catch2/catch_all.hpp>
+
+#include <thread>
+
+TEST_CASE("PixLite holds one cue until the editor releases it", "[pixlite]")
+{
+  using Mailbox = PixLite::CueMailbox;
+  using Kind = Mailbox::Kind;
+  Mailbox box;
+  REQUIRE(box.publish(7, true, false, true));
+  std::string file(63, 'a');
+  const auto before = std::chrono::steady_clock::now();
+  REQUIRE(box.submit("/shows/cue_scene", Kind::Show, file));
+  const auto after = std::chrono::steady_clock::now();
+  file.clear();
+
+  // With the editor stalled, a burst must neither wait nor overwrite the cue.
+  int accepted{};
+  std::thread engine{[&] {
+    for(int i = 0; i < 10000; ++i)
+      accepted += box.submit("/mode/live", Kind::Output);
+  }};
+  engine.join();
+  CHECK(accepted == 0);
+  CHECK(box.takeRejection(7) == Mailbox::Rejection::Busy);
+  CHECK(box.takeRejection(7) == Mailbox::Rejection::None);
+  const auto* cue = box.take();
+  REQUIRE(cue);
+  CHECK(cue->epoch == 7);
+  CHECK(cue->deadline >= before + std::chrono::milliseconds{250});
+  CHECK(cue->deadline <= after + std::chrono::milliseconds{250});
+  CHECK(std::string(cue->file.data(), cue->length) == std::string(63, 'a'));
+  CHECK_FALSE(box.take());
+  CHECK_FALSE(box.publish(7, true, false, true));
+  CHECK_FALSE(box.submit("/mode/live", Kind::Output));
+  CHECK(box.submit("/connection/disconnect", Kind::Disconnect));
+  CHECK_FALSE(box.submit("/connection/disconnect", Kind::Disconnect));
+  CHECK(box.takeDisconnect(7));
+  CHECK_FALSE(box.takeDisconnect(7));
+  box.release();
+  CHECK(box.submit("/mode/live", Kind::Output));
+}
+
+TEST_CASE("PixLite can cancel a cue before the first editor tick", "[pixlite]")
+{
+  using Mailbox = PixLite::CueMailbox;
+  using Kind = Mailbox::Kind;
+  Mailbox box;
+  box.publish(1, true, false, true);
+  REQUIRE(box.submit("/shows/play_scene", Kind::Show));
+  REQUIRE(box.submit("/connection/disconnect", Kind::Disconnect));
+  CHECK_FALSE(box.submit("/connection/disconnect", Kind::Disconnect));
+
+  REQUIRE(box.takeDisconnect(1));
+  CHECK_FALSE(box.publish(2, false, false, false));
+  const auto* stale = box.take();
+  REQUIRE(stale);
+  CHECK(stale->epoch == 1);
+  box.release();
+  CHECK(box.publish(3, true, false, true));
+  CHECK_FALSE(box.take());
+  CHECK_FALSE(box.takeDisconnect(3));
+}
+
+TEST_CASE("PixLite admission and notices belong to one session", "[pixlite]")
+{
+  using Mailbox = PixLite::CueMailbox;
+  using Kind = Mailbox::Kind;
+  Mailbox box;
+  CHECK_FALSE(box.submit("/connection/connect", Kind::Local));
+  box.publish(0, false, false, false);
+  CHECK_FALSE(box.submit("/mode/live", Kind::Output));
+  CHECK(box.takeRejection(0) == Mailbox::Rejection::Offline);
+  box.publish(1, true, false, false);
+  CHECK_FALSE(box.submit("/shows/play_scene", Kind::Show));
+  CHECK(box.takeRejection(1) == Mailbox::Rejection::Stale);
+  box.publish(1, true, false, true);
+  CHECK_FALSE(box.submit("/shows/cue_scene", Kind::Show, std::string(64, 'b')));
+  CHECK(box.takeRejection(1) == Mailbox::Rejection::TooLong);
+  REQUIRE(box.submit("/mode/blank", Kind::Output));
+  CHECK(box.submit("/connection/disconnect", Kind::Disconnect));
+  CHECK_FALSE(box.submit("/mode/live", Kind::Output));
+  box.publish(2, true, true, true);
+  CHECK_FALSE(box.takeDisconnect(2));
+  CHECK(box.takeRejection(2) == Mailbox::Rejection::None);
+  REQUIRE(box.take());
+  box.release();
+  CHECK_FALSE(box.submit("/mode/live", Kind::Output));
+  box.retire();
+  CHECK_FALSE(box.submit("/connection/connect", Kind::Local));
+}
 
 TEST_CASE(
     "PixLite distinguishes playback acknowledgements from malformed replies",
