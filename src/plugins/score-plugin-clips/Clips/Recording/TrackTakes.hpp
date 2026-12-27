@@ -11,6 +11,8 @@ class TrackTakes final : public Scenario::TakeHost
   bool matches(const Process::ProcessModel& proc) const noexcept override;
   bool accepts(const Process::ProcessModel& proc, Process::PortType type)
       const noexcept override;
+  void arm(const Process::ProcessModel& proc, bool armed,
+           const score::DocumentContext& ctx) const override;
   const Scenario::IntervalModel* makeInterval(
       Scenario::Command::Macro& macro, const Process::ProcessModel& proc,
       Take take) const override;

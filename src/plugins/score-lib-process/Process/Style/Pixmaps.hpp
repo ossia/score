@@ -47,7 +47,7 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 
   QPixmap preset;
 
-  //! A track: whether it is armed, and it records
+  //! A track: whether it is armed, in the red of what records, and it records
   QPixmap record_off;
   QPixmap record_on;
   QPixmap recording;

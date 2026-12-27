@@ -143,6 +143,9 @@ W_REGISTER_ARGTYPE(Process::LiveTake*)
 W_REGISTER_ARGTYPE(const Process::Port*)
 namespace Process
 {
+//! Of what records, or is about to
+[[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor recordRed() noexcept;
+
 /**
  * The takes being recorded, of every document; views of a box show those
  * recorded into it.
@@ -171,6 +174,9 @@ class Port;
  * for the Record button and for Capture. An outlet records what its process
  * plays, an inlet what reaches it. UI state of the session: not in the
  * document, not undoable.
+ *
+ * And the processes that asked for the takes, such as tracks: that is in the
+ * document, they say it here.
  */
 class SCORE_LIB_PROCESS_EXPORT RecordArm final : public QObject
 {
@@ -197,12 +203,19 @@ public:
   //! The output the toggle of a process arms
   static const Port* mainOutput(const ProcessModel& p) noexcept;
 
+  //! Whether the takes recorded next to `p` go in it
+  void setHost(const ProcessModel& p, bool b);
+  //! In the order in which they were armed
+  std::vector<const ProcessModel*> hostsIn(const QObject& document) const;
+  void hostsChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, hostsChanged)
+
   //! `p` is null for a port deleted while armed
   void armedChanged(const Port* p, bool b)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, armedChanged, p, b)
 
 private:
   std::vector<QPointer<const Port>> m_armed;
+  std::vector<QPointer<const ProcessModel>> m_hosts;
 };
 
 /**

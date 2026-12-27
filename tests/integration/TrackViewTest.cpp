@@ -1,6 +1,7 @@
 // The view of a track, driven with the events of the mouse and the keyboard:
 // each gesture is one undo step, and gives back the document it started from.
 
+#include <Process/Dataflow/PortItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/DocumentPlugin.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
@@ -4747,11 +4748,28 @@ TEST_CASE("The tape of a track says that it is armed, then that it records", "[c
     CHECK(shown() == pix.record_on.cacheKey());
     take.recording = true;
     take.changed();
-    CHECK(shown() == pix.recording.cacheKey());
+    // It blinks
+    CHECK(score::test::wait_until([&] { return shown() == pix.recording.cacheKey(); }));
+    CHECK(score::test::wait_until([&] { return shown() == pix.record_off.cacheKey(); }));
+    CHECK(score::test::wait_until([&] { return shown() == pix.recording.cacheKey(); }));
     live.remove(&take);
     CHECK(shown() == pix.record_on.cacheKey());
     f.track.setArmed(false);
     CHECK(shown() == pix.record_off.cacheKey());
+
+    // Not against its inlets
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        f.track.userPorts()->makeAdd(true, Process::PortType::Midi, {}));
+    REQUIRE(f.track.inlets().size() == 1);
+    double tape = 0., inlet = 0.;
+    for(auto* c : header.childItems())
+      if(auto* arm = dynamic_cast<score::QGraphicsPixmapToggle*>(c);
+         arm && arm->toolTip().contains("Record"))
+        tape = c->mapRectToParent(c->boundingRect()).right();
+      else if(dynamic_cast<Dataflow::PortItem*>(c))
+        inlet = c->mapRectToParent(c->boundingRect()).left();
+    CHECK(tape > 0.);
+    CHECK(inlet - tape >= Process::headerIconPitch - 3.);
     header.setParentItem(nullptr);
     f.scene.removeItem(&header);
   });

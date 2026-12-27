@@ -1,3 +1,4 @@
+#include <Process/LiveTake.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
 #include <score/model/Skin.hpp>
@@ -190,12 +191,15 @@ void Pixmaps::reloadIcons()
   off = score::readable(
       score::Skin::instance().LightGray.color(), tint.background, 3.);
   for(QPixmap* pix :
-      {&node_on, &unmuted, &record_on, &recording,
+      {&node_on, &unmuted,
        &interval_play, &interval_stop})
     *pix = score::inked(*pix, on);
   for(QPixmap* pix :
       {&node_muted, &node_bypassed, &record_off, &muted})
     *pix = score::inked(*pix, off);
+  const QColor red = score::readable(recordRed(), tint.background, 3.);
+  for(QPixmap* pix : {&record_on, &recording})
+    *pix = score::inked(*pix, red);
 
   // That of the "+" of the toolbars
   plus = score::readable(

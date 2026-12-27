@@ -1,6 +1,7 @@
 #include "TrackLayer.hpp"
 
 #include <Process/LiveTake.hpp>
+#include <Process/Style/Blink.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/TextEditor.hpp>
@@ -30,6 +31,9 @@ HeaderDelegate::HeaderDelegate(
   const auto& track = safe_cast<const Model&>(proc);
 
   m_arm = new score::QGraphicsPixmapToggle{{}, {}, this};
+  m_portGap = Process::headerIconPitch;
+  m_blinking.setInterval(Process::blink_period);
+  connect(&m_blinking, &QTimer::timeout, this, &HeaderDelegate::showArm);
   showRecording();
   addButton(*m_arm);
   m_arm->setToolTip(QObject::tr("Record takes in this track"));
@@ -68,13 +72,22 @@ HeaderDelegate::~HeaderDelegate() = default;
 
 void HeaderDelegate::showRecording()
 {
+  const bool records = ossia::any_of(
+      Process::LiveTakes::instance().takes(),
+      [this](const auto* take) { return take->host == &m_model && take->recording; });
+  if(!records)
+    m_blinking.stop();
+  else if(!m_blinking.isActive())
+    m_blinking.start();
+  showArm();
+}
+
+void HeaderDelegate::showArm()
+{
   const auto& pixmaps = Process::Pixmaps::instance();
-  const auto& on
-      = ossia::any_of(
-            Process::LiveTakes::instance().takes(),
-            [this](const auto* take) { return take->host == &m_model && take->recording; })
-            ? pixmaps.recording
-            : pixmaps.record_on;
+  const auto& on = !m_blinking.isActive() ? pixmaps.record_on
+                   : Process::blink()     ? pixmaps.recording
+                                          : pixmaps.record_off;
   if(std::exchange(m_armIcon, on.cacheKey()) != on.cacheKey())
     m_arm->setPixmaps(on, pixmaps.record_off);
 }

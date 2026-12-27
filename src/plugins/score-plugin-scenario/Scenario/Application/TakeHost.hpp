@@ -12,6 +12,10 @@
 #include <score_plugin_scenario_export.h>
 
 class QMenu;
+namespace score
+{
+struct DocumentContext;
+}
 namespace Process
 {
 struct Context;
@@ -43,6 +47,10 @@ public:
   //! Whether the user asked for the takes of such ports to go in `proc`.
   [[nodiscard]] virtual bool
   accepts(const Process::ProcessModel& proc, Process::PortType type) const noexcept = 0;
+  //! As its own button does. Those that can say so to Process::RecordArm.
+  virtual void arm(
+      const Process::ProcessModel& proc, bool armed,
+      const score::DocumentContext& ctx) const;
 
   struct Take
   {

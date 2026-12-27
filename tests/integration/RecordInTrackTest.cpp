@@ -24,7 +24,9 @@
 
 #include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -44,6 +46,7 @@
 #include <Midi/MidiNote.hpp>
 #include <Midi/MidiProcess.hpp>
 #include <Recording/ApplicationPlugin.hpp>
+#include <Recording/Panel/RecordingPanelWidget.hpp>
 #include <Recording/Session/RecordSession.hpp>
 #include <Recording/Settings/RecordingSettings.hpp>
 
@@ -58,6 +61,7 @@
 #include <ossia/network/base/parameter.hpp>
 
 #include <QApplication>
+#include <QLabel>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
@@ -650,5 +654,74 @@ TEST_CASE("Playback starts at the date of the point in a clip which starts later
     spin(300);
     f.engine.execution().request_stop();
     REQUIRE(spin_until([&] { return finished; }));
+  });
+}
+
+TEST_CASE("An armed track is in the recording panel", "[recording][clips][gui][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Fixture f{app, *doc};
+    Recording::RecordingPanelWidget panel{app};
+    panel.setDocument(&f.ctx);
+    const auto& rows = panel.rows();
+    const auto settled = [&]() -> std::size_t {
+      spin(20);
+      return rows.size();
+    };
+    CHECK(settled() == 0);
+
+    CommandDispatcher<> disp{f.ctx.commandStack};
+    disp.submit(new Clips::SetTrackArmed{*f.track, true});
+    REQUIRE(settled() == 1);
+    CHECK(rows[0]->process == f.track);
+    CHECK(!rows[0]->port);
+    CHECK(rows[0]->where->text().contains(f.box->metadata().getName()));
+
+    auto& stack = doc->commandStack();
+    stack.undo();
+    CHECK(settled() == 0);
+    stack.redo();
+    REQUIRE(settled() == 1);
+
+    // From there too, as an edit of the document
+    rows[0]->arm->click();
+    CHECK(!f.track->armed());
+    CHECK(settled() == 0);
+    stack.undo();
+    CHECK(f.track->armed());
+    REQUIRE(settled() == 1);
+
+    // Beside what is recorded
+    disp.submit(new Scenario::Command::AddOnlyProcessToInterval{
+        *f.box, Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {}, QPointF{}});
+    Midi::ProcessModel* roll{};
+    for(auto& p : f.box->processes)
+      if(auto midi = qobject_cast<Midi::ProcessModel*>(&p))
+        roll = midi;
+    REQUIRE(roll);
+    auto& arm = Process::RecordArm::instance();
+    arm.setArmed(*roll, true);
+    REQUIRE(settled() == 2);
+    CHECK(rows[0]->process == f.track);
+    CHECK(rows[1]->process == roll);
+    arm.setArmed(*roll, false);
+    CHECK(settled() == 1);
+
+    // Gone with its track, and back with it
+    const auto id = f.track->id();
+    disp.submit(new Scenario::Command::RemoveProcessFromInterval{*f.box, id});
+    CHECK(settled() == 0);
+    stack.undo();
+    REQUIRE(settled() == 1);
+    CHECK(rows[0]->process == &f.box->processes.at(id));
+
+    // That of another document
+    auto* other = score::test::new_document(app);
+    panel.setDocument(&other->context());
+    CHECK(settled() == 0);
+    panel.setDocument(&f.ctx);
+    CHECK(settled() == 1);
   });
 }

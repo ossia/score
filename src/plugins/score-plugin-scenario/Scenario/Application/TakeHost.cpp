@@ -7,6 +7,10 @@ namespace Scenario
 {
 TakeHost::~TakeHost() = default;
 
+void TakeHost::arm(
+    const Process::ProcessModel&, bool, const score::DocumentContext&) const
+{
+}
 void TakeHost::filled(Command::Macro&, const IntervalModel&) const { }
 TakeHostList::~TakeHostList() = default;
 TakeHostMenu::~TakeHostMenu() = default;

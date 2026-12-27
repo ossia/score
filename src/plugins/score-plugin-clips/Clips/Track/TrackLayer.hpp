@@ -6,6 +6,8 @@
 #include <Clips/Track/TrackPresenter.hpp>
 #include <Clips/Track/TrackView.hpp>
 
+#include <QTimer>
+
 namespace score
 {
 class QGraphicsPixmapToggle;
@@ -27,9 +29,11 @@ public:
 
 private:
   void showRecording();
+  void showArm();
 
   score::QGraphicsPixmapToggle* m_arm{};
   qint64 m_armIcon{};
+  QTimer m_blinking;
   QPointer<QGraphicsProxyWidget> m_editor;
 };
 

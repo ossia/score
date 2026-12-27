@@ -9,6 +9,7 @@
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/SetIcons.hpp>
 
+#include <Process/LiveTake.hpp>
 #include <Process/Style/GridStyle.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -198,7 +199,7 @@ TEST_CASE("The buttons of the score have one color for on, one for off", "[integ
       const auto& grid = Process::GridStyle::instance();
       const auto node = skin.Emphasis5.color();
       for(const auto* icon :
-          {&pix.node_on, &pix.unmuted, &pix.record_on, &pix.recording,
+          {&pix.node_on, &pix.unmuted,
            &pix.interval_play, &pix.interval_stop, &pix.preset,
            &pix.full_view, &pix.grip, &pix.roll, &pix.unroll})
         CHECK(ink(*icon) == Process::iconColor(On, node));
@@ -206,6 +207,9 @@ TEST_CASE("The buttons of the score have one color for on, one for off", "[integ
           {&pix.node_muted, &pix.node_bypassed, &pix.muted,
            &pix.record_off})
         CHECK(ink(*icon) == Process::iconColor(Off, node));
+      // What is armed or records
+      for(const auto* icon : {&pix.record_on, &pix.recording})
+        CHECK(ink(*icon) == score::readable(Process::recordRed(), node, 3.));
       CHECK(grid.on == Process::iconColor(On, grid.background));
       CHECK(grid.playing(grid.header) == Process::iconColor(On, grid.header));
       CHECK(score::contrast(grid.on, grid.buttonText(true)) >= 3.);

@@ -7,6 +7,8 @@
 #include <Clips/Commands/Forwarding.hpp>
 #include <Clips/Track/TrackModel.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
 namespace Clips
 {
 bool TrackTakes::matches(const Process::ProcessModel& proc) const noexcept
@@ -19,6 +21,14 @@ bool TrackTakes::accepts(
 {
   auto track = qobject_cast<const Track::Model*>(&proc);
   return track && track->armed();
+}
+
+void TrackTakes::arm(
+    const Process::ProcessModel& proc, bool armed, const score::DocumentContext& ctx) const
+{
+  const auto track = qobject_cast<const Track::Model*>(&proc);
+  if(track && track->armed() != armed)
+    CommandDispatcher<>{ctx.commandStack}.submit(new SetTrackArmed{*track, armed});
 }
 
 const Scenario::IntervalModel* TrackTakes::makeInterval(

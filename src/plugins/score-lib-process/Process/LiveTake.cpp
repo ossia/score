@@ -29,10 +29,6 @@ W_OBJECT_IMPL(Process::RecordArm)
 namespace
 {
 //! What is recording: the skin's red
-QColor recordRed()
-{
-  return score::Skin::instance().Tender1.main.brush.color();
-}
 //! What was recorded, drawn over the dark fill of a take
 QColor recordedColor(int alpha = 255)
 {
@@ -44,7 +40,7 @@ QColor recordedColor(int alpha = 255)
 QColor takeFill(int alpha, double red)
 {
   const QColor bg = score::Skin::instance().Background1.main.brush.color();
-  const QColor r = recordRed();
+  const QColor r = Process::recordRed();
   return QColor::fromRgbF(
       float(bg.redF() * (1. - red) + r.redF() * red),
       float(bg.greenF() * (1. - red) + r.greenF() * red),
@@ -54,6 +50,11 @@ QColor takeFill(int alpha, double red)
 
 namespace Process
 {
+QColor recordRed() noexcept
+{
+  return score::Skin::instance().Tender1.main.brush.color();
+}
+
 namespace
 {
 constexpr int64_t flicksPerSecond = ossia::flicks_per_second<int64_t>;
@@ -342,6 +343,28 @@ std::vector<const Port*> RecordArm::armedIn(const QObject& document) const
     if(a && score::IDocument::documentFromObject(*a) == &document)
       r.push_back(a.data());
   return r;
+}
+
+void RecordArm::setHost(const ProcessModel& p, bool b)
+{
+  std::erase_if(m_hosts, [&](const auto& host) { return !host || host == &p; });
+  if(b)
+  {
+    m_hosts.emplace_back(&p);
+    connect(
+        &p, &QObject::destroyed, this, &RecordArm::hostsChanged,
+        Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+  }
+  hostsChanged();
+}
+
+std::vector<const ProcessModel*> RecordArm::hostsIn(const QObject& document) const
+{
+  std::vector<const ProcessModel*> res;
+  for(const auto& host : m_hosts)
+    if(host && score::IDocument::documentFromObject(*host) == &document)
+      res.push_back(host.data());
+  return res;
 }
 
 bool RecordArm::canArm(const Port& p) noexcept

@@ -274,7 +274,7 @@ void DefaultHeaderDelegate::layout()
 {
   constexpr double least_name = 40.;
   const double width = boundingRect().width();
-  double ports = 0.;
+  double ports = m_inPorts.empty() ? 0. : m_portGap;
   for(const auto* p : m_inPorts)
     ports += ((const QGraphicsItem*)p)->boundingRect().width() - 2.;
   const double name
@@ -308,6 +308,8 @@ void DefaultHeaderDelegate::layout()
     x += headerIconPitch;
   }
 
+  if(!m_inPorts.empty())
+    x += m_portGap;
   for(auto* p : m_inPorts)
   {
     p->setPos(x, portY());

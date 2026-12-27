@@ -72,6 +72,8 @@ protected:
   TitleZone* m_title{};
   std::size_t m_leaveAt{};
   double m_portEndX{};
+  //! Between the buttons and the inlets
+  double m_portGap{};
   bool m_sel{};
 
   QString m_lastText;
