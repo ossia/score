@@ -5690,3 +5690,46 @@ TEST_CASE("The place of the keyboard has the border of what is selected", "[laun
     CHECK_FALSE(bordered(f, f.view.rect(empty)));
   });
 }
+
+TEST_CASE("A drop that replaces a clip has a dashed border", "[launcher][gui][drop][paint]")
+{
+  inFixture([](Fixture& f) {
+    f.clip(0, 0, "a");
+    f.clip(1, 1, "b");
+    const auto path = f.dir.filePath("one.wav");
+    score::test::write_ramp_wav(path, 48000, 24000);
+    QMimeData file;
+    file.setUrls({QUrl::fromLocalFile(path)});
+    const auto at
+        = [&](CellIndex i) { return f.gv.mapFromScene(f.view.mapToScene(f.cell(i.lane, i.row))); };
+    //! How many times the top edge of the cell goes from its line to a gap
+    const auto dashes = [&](CellIndex i) {
+      const auto img = drawn(f, f.view.rect(i));
+      const auto line = img.pixel(2, 1);
+      int n = 0;
+      for(int x = 3; x < img.width() - 1; x++)
+        n += img.pixel(x, 1) != line && img.pixel(x - 1, 1) == line;
+      return n;
+    };
+    QDragEnterEvent enter{at({0, 0}), Qt::CopyAction, &file, Qt::LeftButton, {}};
+    QApplication::sendEvent(f.gv.viewport(), &enter);
+    for(const auto& [cell, replaces] :
+        {std::pair{CellIndex{0, 0}, true}, std::pair{CellIndex{1, 0}, false},
+         std::pair{CellIndex{1, 1}, true}})
+    {
+      CAPTURE(cell.lane, cell.row);
+      QDragMoveEvent move{at(cell), Qt::CopyAction, &file, Qt::LeftButton, {}};
+      QApplication::sendEvent(f.gv.viewport(), &move);
+      REQUIRE(f.view.ghosts() == std::vector<CellIndex>{cell});
+      if(replaces)
+      {
+        CHECK(dashes(cell) > 4);
+        f.shot("replaces");
+      }
+      else
+        CHECK(dashes(cell) <= 1);
+    }
+    QDragLeaveEvent leave;
+    QApplication::sendEvent(f.gv.viewport(), &leave);
+  });
+}

@@ -710,7 +710,7 @@ void Presenter::on_moved(QPointF pos)
   const int lanes = int(m_launcher.lanes().size());
   const int rows = int(m_view->cells().rows().size());
   const bool inside = m_view->boundingRect().contains(pos);
-  std::vector<CellIndex> ghosts;
+  std::vector<CellIndex> ghosts, replaced;
   switch(m_gesture)
   {
     case Gesture::Area:
@@ -726,6 +726,7 @@ void Presenter::on_moved(QPointF pos)
         ghosts.push_back(
             {std::max(0, i.lane + to.lane - m_from.lane),
              std::max(0, i.row + to.row - m_from.row)});
+      replaced = replacedBy(ghosts, m_copies ? std::vector<CellIndex>{} : m_moved);
       break;
     }
     case Gesture::MoveLane: {
@@ -753,7 +754,17 @@ void Presenter::on_moved(QPointF pos)
     default:
       return;
   }
-  m_view->setGhosts(std::move(ghosts));
+  m_view->setGhosts(std::move(ghosts), std::move(replaced));
+}
+
+std::vector<CellIndex> Presenter::replacedBy(
+    std::span<const CellIndex> landing, std::span<const CellIndex> leaving) const
+{
+  std::vector<CellIndex> res;
+  for(const auto& i : landing)
+    if(m_view->cells().at(i) && !ossia::contains(leaving, i))
+      res.push_back(i);
+  return res;
 }
 
 void Presenter::on_released(QPointF pos)
@@ -1162,7 +1173,7 @@ void Presenter::on_drag(QPointF pos, const QMimeData&)
   at.lane = std::clamp(at.lane, 0, int(m_launcher.lanes().size()));
   at.row = std::clamp(at.row, 0, int(m_view->cells().rows().size()));
 
-  std::vector<CellIndex> ghosts;
+  std::vector<CellIndex> ghosts, leaving;
   const auto& d = dragged();
   if(d.launcher == &m_launcher)
   {
@@ -1171,6 +1182,8 @@ void Presenter::on_drag(QPointF pos, const QMimeData&)
     for(const auto* clip : clips)
     {
       const auto i = indexOf(m_launcher, *clip);
+      if(!d.copies)
+        leaving.push_back(i);
       ghosts.push_back(
           {std::max(0, i.lane + at.lane - d.from.lane),
            std::max(0, i.row + at.row - d.from.row)});
@@ -1178,7 +1191,8 @@ void Presenter::on_drag(QPointF pos, const QMimeData&)
   }
   else
     ghosts.push_back(at);
-  m_view->setGhosts(std::move(ghosts));
+  auto replaced = replacedBy(ghosts, leaving);
+  m_view->setGhosts(std::move(ghosts), std::move(replaced));
 }
 
 void Presenter::on_drop(QPointF pos, const QMimeData& mime)

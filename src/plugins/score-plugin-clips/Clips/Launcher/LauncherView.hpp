@@ -134,7 +134,7 @@ public:
   //! Where the mark of a trigger is
   [[nodiscard]] QRectF triggerRect(CellIndex cell) const;
   //! A lane of -1 is a scene.
-  void setGhosts(std::vector<CellIndex> ghosts);
+  void setGhosts(std::vector<CellIndex> ghosts, std::vector<CellIndex> replaced = {});
   [[nodiscard]] const std::vector<CellIndex>& ghosts() const noexcept
   {
     return m_ghosts;
@@ -322,6 +322,8 @@ private:
   std::vector<Scenario::TriggerLook> m_sceneTriggers;
   ossia::flat_map<int32_t, Sides> m_clipSides;
   std::vector<CellIndex> m_ghosts;
+  //! Those whose clip goes away for what is dropped
+  std::vector<CellIndex> m_replaced;
   std::optional<QRectF> m_area;
   std::optional<CellIndex> m_cursor;
   std::optional<int> m_volume;

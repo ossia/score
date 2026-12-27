@@ -12,6 +12,7 @@
 
 #include <score_plugin_clips_export.h>
 #include <functional>
+#include <span>
 #include <vector>
 #include <verdigris>
 
@@ -52,6 +53,11 @@ public:
       const Process::LayerContextMenuManager&) override;
 
 private:
+  //! Of the cells where something lands, those whose clip it replaces. `leaving`: whose
+  //! clips go elsewhere at the same time
+  [[nodiscard]] std::vector<CellIndex> replacedBy(
+      std::span<const CellIndex> landing, std::span<const CellIndex> leaving) const;
+
   enum class Gesture : int8_t
   {
     None,

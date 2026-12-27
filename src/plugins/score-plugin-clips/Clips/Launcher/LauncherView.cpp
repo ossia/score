@@ -1095,11 +1095,12 @@ QRectF View::triggerRect(CellIndex i) const
                                     : QRectF{inner.topRight(), cell.bottomRight()};
 }
 
-void View::setGhosts(std::vector<CellIndex> ghosts)
+void View::setGhosts(std::vector<CellIndex> ghosts, std::vector<CellIndex> replaced)
 {
-  if(ghosts == m_ghosts)
+  if(ghosts == m_ghosts && replaced == m_replaced)
     return;
   m_ghosts = std::move(ghosts);
+  m_replaced = std::move(replaced);
   update();
 }
 
@@ -1291,7 +1292,11 @@ void View::paint_impl(QPainter* painter) const
   const QRectF seen = exposedRect();
 
   const auto lands = [&](CellIndex i) {
-    style.emptyPlace(p, rect(l, i).adjusted(1., 1., -1., -1.), Process::Place::Lands);
+    const auto r = rect(l, i).adjusted(1., 1., -1., -1.);
+    if(!ossia::contains(m_replaced, i))
+      return style.emptyPlace(p, r, Process::Place::Lands);
+    p.fillRect(r, Process::mix(style.background, style.accent, 0.3));
+    style.replaced(p, r);
   };
 
   // The grid
