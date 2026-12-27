@@ -23,11 +23,6 @@ namespace Clips
 {
 class ClipModel;
 
-//! What leaves the clips by itself, from bottom to top in the list of outlets
-inline constexpr Process::PortType clipOutputTypes[]{
-      Process::PortType::Audio, Process::PortType::Midi, Process::PortType::Texture,
-      Process::PortType::Geometry};
-
 /**
  * What comes in the inlets that the user gave to a track, or to the lane of a
  * launcher, is in each of their clips: the node of the inputs of the content has

@@ -1,14 +1,10 @@
 #pragma once
 #include <Process/Dataflow/CableData.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
-#include <Process/Scene/Scene.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Clips/Track/TrackClip.hpp>
 
-#include <score/model/ColorReference.hpp>
-#include <score/model/Identifier.hpp>
-#include <score/serialization/DataStreamFwd.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <score_plugin_clips_export.h>
@@ -21,26 +17,6 @@ class QObject;
 
 namespace Clips
 {
-//! A column of a launcher.
-struct Lane
-{
-  Id<Lane> id;
-  QString name;
-  score::ColorRef color;
-  double gain{1.};
-  //! The scenes for which the lane has no clip but plays on
-  std::vector<Id<Process::Scene>> kept;
-  //! Track::Model::lane() of the track its last record made
-  QString track;
-  bool ignoresScenes{};
-
-  friend bool operator==(const Lane& a, const Lane& b) noexcept
-  {
-    return a.id == b.id && a.name == b.name && a.color == b.color && a.gain == b.gain
-           && a.kept == b.kept && a.track == b.track && a.ignoresScenes == b.ignoresScenes;
-  }
-};
-
 //! The clips themselves when they are dragged, as written by copyClips and
 //! copyCells.
 inline constexpr auto clipsMimeType = score::mime::clips();
@@ -108,5 +84,3 @@ std::vector<std::pair<const Track::Model*, Id<TrackClip>>> loadCopy(
     EditBuilder& edit, std::span<const Track::Model* const> tracks,
     const rapidjson::Value& copy, TimeVal date);
 }
-
-SCORE_SERIALIZE_DATASTREAM_DECLARE(SCORE_PLUGIN_CLIPS_EXPORT, Clips::Lane)

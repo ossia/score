@@ -231,6 +231,11 @@ score_add_test(test_unit_short_loops
   LIBS ${_sound_rate_libs})
 target_include_directories(test_unit_short_loops PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
+score_add_test(test_unit_launcher
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/LauncherTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
 # What plays in an interval whose speed is anything.
 score_add_test(test_unit_speeds
   SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SpeedTest.cpp"
@@ -278,6 +283,12 @@ if(TARGET score_plugin_clips AND TARGET score_plugin_media)
       target_compile_definitions(test_unit_clip_seek PRIVATE SCORE_TEST_HAS_JS)
     endif()
   endif()
+  score_add_test(test_unit_clip_launcher
+    SOURCES ClipLauncherTest.cpp
+    LIBS ${_sound_rate_libs}
+    APP
+    PLUGINS score_plugin_clips score_plugin_media score_plugin_midi score_plugin_engine score_plugin_scenario
+            score_plugin_audio score_plugin_curve score_lib_process)
 endif()
 # What enters and leaves clips: notes, scenes, states.
 if(TARGET score_plugin_clips AND TARGET score_plugin_fx)
@@ -1689,6 +1700,10 @@ score_add_test(test_unit_process_picker
   SOURCES ProcessPickerTest.cpp
   APP
   PLUGINS score_plugin_library score_plugin_automation)
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_unit_process_picker PRIVATE score_plugin_clips)
+  target_compile_definitions(test_unit_process_picker PRIVATE SCORE_TEST_HAS_CLIPS)
+endif()
 
 # Snippets: timeline content saved in the library and listed with the processes.
 score_add_test(test_unit_snippet_library

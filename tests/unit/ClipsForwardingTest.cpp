@@ -26,6 +26,9 @@
 #include <Clips/Commands/Edit.hpp>
 #include <Clips/Commands/Forwarding.hpp>
 #include <Clips/Commands/Operations.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#include <Clips/Launcher/Performance.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 
@@ -333,6 +336,71 @@ TEST_CASE("An outlet that comes with a clip while it plays", "[clips][forward][e
     CHECK(here->notes[0].pitch == 72);
     CHECK(here->notes[0].on);
     CHECK_FALSE(here->notes[1].on);
+  });
+}
+
+TEST_CASE("What a launcher sends by a cable is sent by its record", "[clips][forward][exec]")
+{
+  inApp([](Fixture& f) {
+    auto& c = f.clip(ms(0), ms(1000));
+    f.notes(c, 64, 0.1, 0.4);
+    auto proc = add_process(f.doc, "6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", {});
+    REQUIRE(proc);
+    auto& launcher = static_cast<Launcher::Model&>(*proc);
+    {
+      Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+      Launcher::Grid grid{m, launcher};
+      const auto [lane, scene] = grid.cell({0, 0});
+      CellPlacement p;
+      p.lane = lane;
+      p.scene = scene;
+      p.settings.length = ms(1000);
+      p.launch.quantization = 0.;
+      grid.edit.copy(c, launcher, p);
+      m.submit(new Command::AddClips{grid.edit.finish()});
+      m.commit();
+    }
+    REQUIRE(launcher.outlets().size() == 1);
+    CHECK(launcher.outlets()[0]->type() == Process::PortType::Midi);
+
+    auto pitch = add_process(f.doc, "29ce484f-cb56-4501-af79-88768fa261c3", {});
+    REQUIRE(pitch);
+    auto& model = static_cast<Scenario::ScenarioDocumentModel&>(f.doc.model().modelDelegate());
+    f.submit<Dataflow::CreateCable>(
+        model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
+        *launcher.outlets()[0], *pitch->inlets()[0]);
+
+    const auto heard = [&](bool launched) {
+      Played play{f.doc};
+      auto here = play.probe(*pitch->outlets()[0]);
+      if(launched)
+      {
+        Launcher::launch(launcher, {.clip = launcher.clips.begin()->id()});
+        play.sync();
+      }
+      play.buffers(play.rate() / Played::buffer);
+      return here->values;
+    };
+    CHECK(heard(false).empty());
+    const auto live = heard(true);
+    REQUIRE(live.size() == 1);
+    CHECK(live[0].first == 64.f);
+
+    const auto before = save_as_json(f.doc);
+    Launcher::Performance p;
+    p.lanes = launcher.lanes();
+    const auto& clip = *launcher.clips.begin();
+    p.clips.push_back({clip.id(), clip.placement(), {}});
+    p.played.push_back({.clip = 0, .lane = clip.lane(), .length = ms(1000)});
+    REQUIRE(Launcher::writePerformance(launcher, p).size() == 1);
+    CHECK(model.cables.size() == 2);
+    const auto after = save_as_json(f.doc);
+    CHECK(heard(false) == live);
+
+    f.doc.commandStack().undo();
+    CHECK(save_as_json(f.doc) == before);
+    f.doc.commandStack().redo();
+    CHECK(save_as_json(f.doc) == after);
   });
 }
 

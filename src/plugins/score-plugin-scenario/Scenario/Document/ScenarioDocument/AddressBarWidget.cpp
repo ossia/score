@@ -358,11 +358,15 @@ void AddressBarWidget::setTargetObject(ObjectPath&& path)
     // Processes hosting others (Nodal, Javascript) are steps of the path too,
     // and so are the processes they host and the process shown alone at the
     // end of it: a click shows the process alone, which for a hosted one is
-    // the only place it shows.
+    // the only place it shows. So are those whose content is opened from them:
+    // a launcher, a track. The box of a scenario shows in its interval.
     const bool last = i + 1 == int(m_currentPath.vec().size());
     auto proc = interval ? nullptr : qobject_cast<Process::ProcessModel*>(obj);
     const bool hosted = proc && Process::asHost(proc->parent());
-    if(!interval && !(proc && (proc->asHost() || hosted || last)))
+    const bool step = proc
+                      && (proc->asHost() || hosted || last
+                          || !dynamic_cast<ScenarioInterface*>(proc));
+    if(!interval && !step)
       continue;
 
     if(!m_items.empty())

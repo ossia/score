@@ -30,7 +30,10 @@ enum class Place : uint8_t
   //! and what is not there yet is made for it,
   FitsLater,
   //! and would if it was dropped now.
-  Lands
+  Lands,
+  //! On a filled cell, next to places drawn directly on the canvas
+  RestCell,
+  FitsCell
 };
 
 /**
@@ -138,6 +141,9 @@ struct SCORE_LIB_PROCESS_EXPORT GridStyle
 private:
   QColor frame(QPainter& p, const QRectF& r, Place place) const;
   void reload(const score::Skin& skin);
+  QColor m_restCell;
+  QColor m_fitsCell;
+  QColor m_fitsLater;
   int m_loadIndex{-1};
 };
 }

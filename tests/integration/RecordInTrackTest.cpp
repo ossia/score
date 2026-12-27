@@ -42,6 +42,8 @@
 #include <Automation/AutomationModel.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Edit.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
@@ -1405,5 +1407,34 @@ TEST_CASE("The view goes to the box or the curves recorded from addresses", "[re
       CHECK(&pres.displayedInterval() == &root);
       CHECK(isInSight(pres, made->date(), made->date() + made->duration.defaultDuration()));
     }
+  });
+}
+
+TEST_CASE("What a launcher plays is not looked for from outside of it", "[recording][clips][view][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Shown s{app, *doc};
+    auto& launcher = s.f.add<Clips::Launcher::Model>();
+    Clips::EditBuilder edit{s.f.ctx};
+    const auto lane = addLane(edit, launcher);
+    const auto id = edit.create(
+        launcher, lane, Id<Process::Scene>{1}, TimeVal::fromMsecs(1000));
+    CommandDispatcher<>{s.f.ctx.commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    auto& content = launcher.clips.at(id).content();
+    const auto shown = &s.pres.displayedInterval();
+    s.pres.reveal({{&content, nullptr, TimeVal::zero(), TimeVal::fromMsecs(100)}});
+    spin(100);
+    CHECK(&s.pres.displayedInterval() == shown);
+    // From inside, as anywhere else
+    s.pres.setDisplayedInterval(&content);
+    spin(100);
+    s.pres.setNodalMode(true);
+    s.pres.reveal({{&content, nullptr, TimeVal::zero(), TimeVal::fromMsecs(100)}});
+    spin(100);
+    CHECK(&s.pres.displayedInterval() == &content);
+    CHECK(!s.pres.isNodal());
   });
 }

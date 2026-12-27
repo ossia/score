@@ -57,6 +57,17 @@ void GridStyle::reload(const score::Skin& skin)
   fieldOrigin = mix(fieldBackground, cell[0], 0.6);
   // It keeps its value, but it plays nothing: barely off the background.
   offBar = mix(fieldBackground, accent, 0.1);
+
+  // Future places sit on the canvas. Keep their corners quieter than those
+  // on filled cells, even when the ink has to get darker to stand out.
+  const auto later = mix(background, light, 0.16);
+  m_restCell = score::readable(
+      mix(background, light, 0.35), cell[1], 1.4 * score::contrast(later, background));
+  const auto add = addColor(background);
+  m_fitsLater = score::readable(mix(background, add, 0.75), background, 4.55);
+  const double contrast = score::contrast(m_fitsLater, background);
+  m_fitsCell = score::readable(
+      score::readable(add, cell[1], 1.05 * contrast), background, 1.3 * contrast);
 }
 
 QColor GridStyle::selectedCell(const QColor& c) const noexcept
@@ -267,10 +278,11 @@ QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const
 {
   const QColor color = place == Place::Rest      ? mix(background, light, 0.35)
                        : place == Place::RestLater ? mix(background, light, 0.16)
-                       : place == Place::Hovered ? light
-                       : place == Place::FitsLater
-                           ? mix(background, addColor(background), 0.75)
-                           : addColor(background);
+                       : place == Place::RestCell  ? m_restCell
+                       : place == Place::Hovered   ? light
+                       : place == Place::FitsCell  ? m_fitsCell
+                       : place == Place::FitsLater ? m_fitsLater
+                                                   : addColor(background);
   const bool antialiased = p.testRenderHint(QPainter::Antialiasing);
   p.setRenderHint(QPainter::Antialiasing, false);
   if(place == Place::Lands)

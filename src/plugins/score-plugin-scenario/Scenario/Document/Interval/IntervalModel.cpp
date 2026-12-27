@@ -1655,7 +1655,7 @@ QPointF positionAfter(
   // Anchored to the node it is chained after, and never pushed further right
   // by what is drawn beyond it: sliding horizontally past every process in the
   // way sent a node added at the head of a long chain out past the tail of it.
-  const auto prevSize = nodeFootprint(previous);
+  const auto prevSize = occupiedBy(previous);
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
