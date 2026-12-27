@@ -1,10 +1,17 @@
 #pragma once
+#include <QColor>
 #include <QPixmap>
 
+#include <cstdint>
 #include <score_lib_process_export.h>
 
 namespace Process
 {
+//! The icons of the headers of nodes and slots are 16x16, centred in it
+inline constexpr double headerIconSize = 16.;
+//! From one to the next
+inline constexpr double headerIconPitch = 17.;
+
 // TODO consider to change them into images,
 // since it is a tiny bit more efficient on the raster paint backend
 // TODO reconsider that with RHI in Qt6...

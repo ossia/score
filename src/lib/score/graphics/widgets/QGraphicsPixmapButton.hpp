@@ -1,5 +1,6 @@
 #pragma once
 #include <score/graphics/widgets/Constants.hpp>
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <score/widgets/Pixmap.hpp>
 
 #include <QBasicTimer>
@@ -14,7 +15,7 @@ namespace score
 {
 class SCORE_LIB_BASE_EXPORT QGraphicsPixmapButton final
     : public QObject
-    , public QGraphicsPixmapItem
+    , public PixmapIconItem
 {
   W_OBJECT(QGraphicsPixmapButton)
   SCORE_GRAPHICS_ITEM_TYPE(130)
@@ -24,6 +25,8 @@ class SCORE_LIB_BASE_EXPORT QGraphicsPixmapButton final
 
 public:
   QGraphicsPixmapButton(QPixmap pressed, QPixmap released, QGraphicsItem* parent);
+
+  void setPixmaps(QPixmap pressed, QPixmap released);
 
 public:
   void clicked() E_SIGNAL(SCORE_LIB_BASE_EXPORT, clicked)

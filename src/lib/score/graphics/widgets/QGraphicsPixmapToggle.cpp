@@ -16,7 +16,7 @@ namespace score
 {
 QGraphicsPixmapToggle::QGraphicsPixmapToggle(
     QPixmap pressed, QPixmap released, QGraphicsItem* parent)
-    : QGraphicsPixmapItem{released, parent}
+    : PixmapIconItem{released, parent}
     , m_pressed{std::move(pressed)}
     , m_released{std::move(released)}
 {
@@ -25,6 +25,7 @@ QGraphicsPixmapToggle::QGraphicsPixmapToggle(
   auto& skin = score::Skin::instance();
   setCursor(skin.CursorPointingHand);
   this->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+}
 
   static const bool vector_gui = score::AppContext().applicationSettings.vector_gui;
   if(vector_gui || std::fmod(qGuiApp->devicePixelRatio(), 1.0f) != 0.f)

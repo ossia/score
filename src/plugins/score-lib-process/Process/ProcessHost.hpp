@@ -77,6 +77,11 @@ private:
 //! The host of @p obj if it is a process hosting other processes.
 SCORE_LIB_PROCESS_EXPORT ProcessHost* asHost(QObject* obj) noexcept;
 SCORE_LIB_PROCESS_EXPORT const ProcessHost* asHost(const QObject* obj) noexcept;
+
+//! Whether the process was made by its host itself: ProcessHost::ownsChild, or
+//! ProcessModel::madeByParent.
+SCORE_LIB_PROCESS_EXPORT bool ownedByHost(const ProcessModel& proc) noexcept;
+
 //! Whether the outlet is of a process in a graph that is mixed
 //! (ProcessHost::mixesGraphs): its cables then replace its propagation.
 SCORE_LIB_PROCESS_EXPORT bool isInMixedGraph(const Outlet& outlet) noexcept;

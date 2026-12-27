@@ -224,14 +224,12 @@ void TemporalIntervalHeader::updateOverlay()
   }
   else if(!hadRackButton && needsRackButton)
   {
-    m_rackButton = new score::QGraphicsSelectablePixmapToggle{
-        pixmaps.roll, pixmaps.roll_selected, pixmaps.unroll, pixmaps.unroll_selected,
-        this};
+    m_rackButton = new score::QGraphicsPixmapToggle{pixmaps.roll, pixmaps.unroll, this};
     m_rackButton->setToolTip(
         tr("Rack folding\nUnroll or re-roll the processes in this interval."));
 
     connect(
-        m_rackButton, &score::QGraphicsSelectablePixmapToggle::toggled, &m_presenter,
+        m_rackButton, &score::QGraphicsPixmapToggle::toggled, &m_presenter,
         [this] { ((TemporalIntervalPresenter&)m_presenter).changeRackState(); });
 
     m_rackButton->setSelected(overlayVisible);

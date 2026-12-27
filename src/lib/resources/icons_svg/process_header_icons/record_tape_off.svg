@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" version="1.1">
+  <title>record_tape_off</title>
+  <path style="fill:#a3a3a3;fill-rule:evenodd;stroke:none" d="M 1,8 A 3,3 0 1 1 7,8 A 3,3 0 1 1 1,8 Z M 2.5,8 A 1.5,1.5 0 1 0 5.5,8 A 1.5,1.5 0 1 0 2.5,8 Z"/>
+  <path style="fill:#a3a3a3;fill-rule:evenodd;stroke:none" d="M 9,8 A 3,3 0 1 1 15,8 A 3,3 0 1 1 9,8 Z M 10.5,8 A 1.5,1.5 0 1 0 13.5,8 A 1.5,1.5 0 1 0 10.5,8 Z"/>
+  <path style="fill:#a3a3a3;stroke:none" d="M 4,9 H 12 V 11 H 4 Z"/>
+</svg>

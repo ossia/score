@@ -4,12 +4,16 @@
 
 #include <ossia/detail/small_vector.hpp>
 
+#include <memory>
+#include <optional>
+
 namespace Dataflow
 {
 class PortItem;
 }
 namespace Process
 {
+class NodeStateItem;
 class SCORE_LIB_PROCESS_EXPORT HeaderDelegate
     : public QObject
     , public Process::GraphicsShapeItem
@@ -50,6 +54,12 @@ public:
 
 protected:
   void updatePorts();
+  //! After the others; `layout()` puts it in its place
+  void addButton(QGraphicsItem& button);
+  //! The buttons which have room beside the name, the inlets, then the name
+  void layout();
+  //! While it is pointed at
+  [[nodiscard]] std::optional<TitleLine> title() const;
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       override;
 
@@ -61,6 +71,8 @@ protected:
   ossia::small_vector<Dataflow::PortItem*, 3> m_inPorts;
   double m_portStartX{};
   double m_portEndX{};
+  //! Between the buttons and the inlets
+  double m_portGap{};
   bool m_sel{};
 
   QString m_lastText;

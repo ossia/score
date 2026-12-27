@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" version="1.1">
+  <title>process_bypass_on</title>
+  <circle style="fill:none;stroke:#a0a0a0;stroke-width:1.2" cx="8" cy="8" r="4.4"/>
+  <path style="fill:none;stroke:#a0a0a0;stroke-width:1.2;stroke-linecap:butt;stroke-linejoin:miter" d="M 4.9,11.1 11.1,4.9"/>
+</svg>

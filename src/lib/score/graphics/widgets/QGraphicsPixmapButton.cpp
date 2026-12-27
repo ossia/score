@@ -2,7 +2,7 @@
 #include <score/model/Skin.hpp>
 
 #include <QGraphicsSceneMouseEvent>
-#include <QGuiApplication>
+#include <QTimerEvent>
 
 #include <cmath>
 #include <wobjectimpl.h>
@@ -13,7 +13,7 @@ namespace score
 
 QGraphicsPixmapButton::QGraphicsPixmapButton(
     QPixmap pressed, QPixmap released, QGraphicsItem* parent)
-    : QGraphicsPixmapItem{released, parent}
+    : PixmapIconItem{released, parent}
     , m_pressed{std::move(pressed)}
     , m_released{std::move(released)}
 {
@@ -22,6 +22,7 @@ QGraphicsPixmapButton::QGraphicsPixmapButton(
   auto& skin = score::Skin::instance();
   setCursor(skin.CursorPointingHand);
   this->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+}
 
   if(std::fmod(qGuiApp->devicePixelRatio(), 1.0f) != 0.f)
     this->setTransformationMode(Qt::SmoothTransformation);

@@ -5,6 +5,7 @@
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -18,6 +19,7 @@
 #include <score/tools/Bind.hpp>
 #include <score/tools/std/StringHash.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash_map.hpp>
 
 #include <QCursor>
@@ -38,6 +40,8 @@ struct hash<std::pair<QString, const QPen*>>
   }
 };
 }
+
+#include <algorithm>
 
 namespace Process
 {
@@ -100,7 +104,7 @@ QPixmap makeGlyphs(const QString& glyph, const QPen& pen)
 
 static double portY()
 {
-  return SCORE_YPOS(1., 1.);
+  return headerIconSize / 2. - 6.;
 }
 
 static double minPortWidth()
@@ -129,7 +133,7 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
     m_portStartX += 12;
   }
 
-  if(flags & Process::ProcessFlags::Snapshottable)
+  if(m.flags() & Process::ProcessFlags::Snapshottable)
   {
     auto rec_btn = new score::QGraphicsPixmapButton{
         pixmaps.snapshot_on, pixmaps.snapshot_off, this};
@@ -197,6 +201,7 @@ void DefaultHeaderDelegate::updateBench(double d)
   {
     m_bench = QPixmap{};
   }
+  layout();
   update();
 }
 
@@ -209,6 +214,7 @@ void DefaultHeaderDelegate::updateText()
     m_line = makeGlyphs(m_model.prettyName(), pen);
     m_lastPen = &pen;
     m_lastText = m_model.prettyName();
+    layout();
     update();
   }
 }
@@ -272,6 +278,7 @@ void DefaultHeaderDelegate::updatePorts()
       qWarning() << "Port factory for " << port << " not found !";
     }
   }
+  layout();
 }
 
 void DefaultHeaderDelegate::paint(
