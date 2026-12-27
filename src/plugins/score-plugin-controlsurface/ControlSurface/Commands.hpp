@@ -72,7 +72,6 @@ public:
       : m_model{proc}
       , m_id{p.id()}
       , m_addr{proc.outputAddresses().at(p.id().val())}
-      , m_data{DataStreamReader::marshall(p)}
   {
     DataStreamReader s{&m_data};
     Process::save_port(s, p);
@@ -108,4 +107,37 @@ private:
   QByteArray m_data;
 };
 
+class ChangeControlAddresses final : public score::Command
+{
+  SCORE_COMMAND_DECL(
+      CommandFactoryName(), ChangeControlAddresses, "Change the addresses of controls")
+public:
+  ChangeControlAddresses(const Model& proc, Model::address_map addresses)
+      : m_model{proc}
+      , m_old{proc.outputAddresses()}
+      , m_new{std::move(addresses)}
+  {
+  }
+
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    m_model.find(ctx).setOutputAddresses(m_old);
+  }
+
+  void redo(const score::DocumentContext& ctx) const override
+  {
+    m_model.find(ctx).setOutputAddresses(m_new);
+  }
+
+private:
+  void serializeImpl(DataStreamInput& s) const override
+  {
+    s << m_model << m_old << m_new;
+  }
+
+  void deserializeImpl(DataStreamOutput& s) override { s >> m_model >> m_old >> m_new; }
+
+  Path<Model> m_model;
+  Model::address_map m_old, m_new;
+};
 }

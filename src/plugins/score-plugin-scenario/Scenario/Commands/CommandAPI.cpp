@@ -487,13 +487,18 @@ void Macro::findAndReplace(
     objs.insert(cld.begin(), cld.end());
   }
 
+  // First, thus undone last: the processes write in the states around them when
+  // the addresses of their ports change.
+  for(auto* obj : objs)
+    if(auto state = qobject_cast<const StateModel*>(obj);
+       state && Scenario::usesAddresses(*state, m_oldAddress))
+      m.submit(new Command::RenameAddressesInState(*state, m_oldAddress, m_newAddress));
+
   for(auto* obj : objs)
   {
-    if(auto state = qobject_cast<const StateModel*>(obj))
-    {
-      m.submit(new Command::RenameAddressesInState(*state, m_oldAddress, m_newAddress));
-    }
-    else if(auto event = qobject_cast<EventModel*>(obj))
+    if(!Scenario::usesAddresses(*obj, m_oldAddress))
+      continue;
+    if(auto event = qobject_cast<EventModel*>(obj))
     {
       auto expr = event->condition();
       State::replaceAddress(expr, m_oldAddress, m_newAddress);
@@ -511,6 +516,19 @@ void Macro::findAndReplace(
       auto addr = port->address();
       State::rerootAddress(addr.address, m_oldAddress, m_newAddress);
       m.submit(new Process::ChangePortAddress(*port, addr));
+    }
+    else if(auto holder = dynamic_cast<LocalTree::AddressHolder*>(obj))
+    {
+      const auto map = [&](const State::AddressAccessor& a)
+          -> std::optional<State::AddressAccessor> {
+        if(!State::addressIsChildOf(m_oldAddress, a.address))
+          return std::nullopt;
+        auto res = a;
+        State::rerootAddress(res.address, m_oldAddress, m_newAddress);
+        return res;
+      };
+      if(auto cmd = holder->changeAddresses(map))
+        m.submit(cmd);
     }
   }
 

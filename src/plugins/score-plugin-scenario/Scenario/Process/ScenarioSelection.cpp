@@ -127,4 +127,32 @@ findByAddress(const score::DocumentContext& ctx, const State::Address& root)
   return matches;
 }
 
+bool usesAddresses(const QObject& object, const State::Address& root)
+{
+  const auto below = [&root](const State::AddressAccessor& a) {
+    return State::addressIsChildOf(root, a.address);
+  };
+  if(auto state = qobject_cast<const StateModel*>(&object))
+    return ossia::any_of(
+        Process::flatten(state->messages().rootNode()),
+        [&](const State::Message& m) { return below(m.address); });
+  if(auto event = qobject_cast<const EventModel*>(&object))
+    return State::findAddressInExpression(event->condition(), root);
+  if(auto sync = qobject_cast<const TimeSyncModel*>(&object))
+    return State::findAddressInExpression(sync->expression(), root);
+  if(auto port = qobject_cast<const Process::Port*>(&object))
+    return below(port->address());
+  bool found = false;
+  if(auto holder = dynamic_cast<const LocalTree::AddressHolder*>(&object))
+    holder->forEachAddress(
+        [&](const State::AddressAccessor& a) { found = found || below(a); });
+  return found;
+}
+
+bool usesAddresses(const score::DocumentContext& ctx, const State::Address& root)
+{
+  return ossia::any_of(ctx.document.findChildren<QObject*>(), [&](const QObject* o) {
+    return usesAddresses(*o, root);
+  });
+}
 }

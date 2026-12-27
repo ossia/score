@@ -19,6 +19,7 @@
 #include <Explorer/Commands/Update/UpdateAddressSettings.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/DocumentPlugin/MissingDevice.hpp>
 #include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 #include <Explorer/Explorer/DeviceExplorerMimeTypes.hpp>
 #include <Explorer/Explorer/DeviceExplorerView.hpp>
@@ -450,8 +451,10 @@ QVariant DeviceExplorerModel::data(const QModelIndex& index, int role) const
         else if(n.is<Device::DeviceSettings>())
         {
           auto& dev_set = n.get<Device::DeviceSettings>();
-          return Device::deviceNameColumnData(
-              n, deviceModel().list().device(dev_set.name).connected(), role);
+          const auto& dev = deviceModel().list().device(dev_set.name);
+          if(role == Qt::DisplayRole && dynamic_cast<const MissingDevice*>(&dev))
+            return tr("%1 (not available)").arg(dev_set.name);
+          return Device::deviceNameColumnData(n, dev.connected(), role);
         }
         return {};
       }

@@ -13,6 +13,7 @@
 #include <Process/Process.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+#include <Explorer/Commands/Update/RenameDevice.hpp>
 #include <Scenario/Application/Drops/AutomationDropHandler.hpp>
 #include <Scenario/Application/Menus/ObjectMenuActions.hpp>
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
@@ -106,6 +107,21 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
         guiapp, &QGuiApplication::applicationStateChanged, this,
         [&](Qt::ApplicationState st) { editionSettings().setDefault(); });
   }
+
+  auto& addresses = Explorer::DeviceAddresses::instance();
+  addresses.used = [](const score::DocumentContext& ctx, const QString& device) {
+    return usesAddresses(ctx, State::Address{device, {}});
+  };
+  addresses.replace = [](const score::DocumentContext& ctx, const QString& before,
+                         const QString& after,
+                         const Explorer::DeviceAddresses::Edit& rename) {
+    Command::Macro m{new Command::ReplaceAddresses, ctx};
+    rename([&](score::Command* cmd) { m.submit(cmd); });
+    auto all = ctx.document.findChildren<QObject*>();
+    m.findAndReplace(
+        {all.data(), std::size_t(all.size())}, State::Address{before, {}},
+        State::Address{after, {}});
+  };
 
   // Register conditions for the actions enablement
   using namespace score;

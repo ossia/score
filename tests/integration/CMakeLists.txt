@@ -2911,6 +2911,25 @@ score_add_test(test_integration_crash_restore
   GUI
   PLUGINS score_plugin_scenario score_plugin_deviceexplorer score_lib_process)
 
+if(TARGET score_plugin_protocols)
+  score_add_test(test_integration_missing_device
+    SOURCES MissingDeviceTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_engine score_plugin_deviceexplorer
+            score_plugin_protocols score_lib_device score_lib_process)
+endif()
+
+# What uses a device follows it when it is renamed.
+if(TARGET score_plugin_controlsurface
+   AND TARGET score_plugin_automation)
+  score_add_test(test_integration_device_rename
+    SOURCES DeviceRenameTest.cpp
+    APP
+    PLUGINS score_plugin_controlsurface score_plugin_automation
+      score_plugin_engine score_plugin_scenario score_lib_process
+      score_plugin_deviceexplorer score_plugin_protocols)
+endif()
+
 # Play from here while playing, and an interval's play button after it.
 if(TARGET score AND NOT EMSCRIPTEN)
   score_add_test(test_integration_play_from_here
