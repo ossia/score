@@ -66,6 +66,11 @@ public:
   void changed() W_SIGNAL(changed);
 
 private:
+  //! Keeps the object as a row, and its name up to date
+  template <typename T>
+  void follow(const T& object);
+  void nameChanged(const QObject* object);
+  QModelIndex indexOf(const QObject* object, const QModelIndex& parent) const;
   template <typename Processes>
   void followProcesses(const Processes& processes);
   //! What came under another root, as a merged event, is only shown there

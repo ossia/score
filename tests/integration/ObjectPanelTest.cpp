@@ -372,3 +372,68 @@ TEST_CASE("The Objects panel shows merged objects once", "[integration][objects]
     }
   });
 }
+
+TEST_CASE("The Objects panel shows the new name of an object", "[integration][objects][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    score::test::settle();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& scenario = score::test::base_scenario(*doc);
+    auto& tree = objectsOf(ctx);
+    const auto key = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
+
+    // The rows that are told to be painted again
+    std::vector<const void*> changed;
+    const auto con = QObject::connect(
+        tree.model(), &QAbstractItemModel::dataChanged, tree.model(),
+        [&](const QModelIndex& from, const QModelIndex& to) {
+      for(int i = from.row(); i <= to.row(); i++)
+        changed.push_back(from.siblingAtRow(i).internalPointer());
+    });
+
+    const auto rename = [&](auto& object, const QString& name) {
+      INFO(name.toStdString());
+      changed.clear();
+      object.metadata().setName(name);
+      score::test::settle();
+      CHECK(changed == std::vector<const void*>{&object});
+      QModelIndex row;
+      for(auto idx = tree.model()->index(0, 0, {}); idx.isValid();
+          idx = tree.indexBelow(idx))
+        if(idx.internalPointer() == &object)
+          row = idx;
+      REQUIRE(row.isValid());
+      CHECK(row.data().toString() == object.metadata().getName());
+      CHECK(object.metadata().getName() == name);
+    };
+
+    auto& interval = score::test::base_interval(*doc);
+    disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+        interval, key, QString{}, QPointF{});
+    doc->context().selectionStack.pushNewSelection({&interval});
+    score::test::settle();
+    rename(interval, "NewInterval");
+    for(auto& proc : interval.processes)
+      rename(proc, QStringLiteral("NewProcess%1").arg(proc.id().val()));
+
+    auto& event = scenario.startEvent();
+    auto& sync = scenario.timeSyncs.at(event.timeSync());
+    auto& state = scenario.state(event.states().front());
+    sync.setActive(true);
+    disp.submit<Scenario::Command::AddStateProcessToState>(state, key);
+    doc->context().selectionStack.pushNewSelection({&state});
+    score::test::settle();
+    rename(sync, "NewSync");
+    rename(event, "NewEvent");
+    rename(state, "NewState");
+    rename(*state.stateProcesses.begin(), "NewStateProcess");
+
+    // Not shown anymore
+    changed.clear();
+    interval.metadata().setName("Other");
+    CHECK(changed.empty());
+    QObject::disconnect(con);
+  });
+}
