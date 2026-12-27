@@ -11,6 +11,7 @@
 #include <Scenario/Commands/Interval/SetMaxDuration.hpp>
 #include <Scenario/Commands/Interval/SetMinDuration.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementColor.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -27,6 +28,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
@@ -275,6 +277,10 @@ void SummaryInspectorWidget::show(
 
   std::vector<QWidget*> parts;
   m_color = nullptr;
+  // What was being typed was for the objects before
+  if(m_label)
+    m_label->disconnect(this);
+  m_label = nullptr;
   if(!m_intervals.empty())
   {
     // Shared by the intervals. Speed is not there: it is for the performance,
@@ -290,6 +296,28 @@ void SummaryInspectorWidget::show(
           return nullptr;
         return new Command::ChangeElementColor<IntervalModel>{itv, c};
       });
+    });
+
+    m_label = new QLineEdit;
+    m_label->setObjectName(QStringLiteral("SharedLabel"));
+    score::setHelp(
+        m_label, tr("Label"), tr("Label\nA text shown with the object in the score."));
+    top->rows().addRow(tr("Label"), m_label);
+    auto setLabel = [this] {
+      const QString label = m_label->text();
+      m_label->setModified(false);
+      edit([&](const IntervalModel& itv) -> score::Command* {
+        if(itv.metadata().getLabel() == label)
+          return nullptr;
+        return new Command::ChangeElementLabel<IntervalModel>{itv, label};
+      });
+    };
+    connect(m_label, &QLineEdit::returnPressed, this, setLabel);
+    connect(m_label, &QLineEdit::editingFinished, this, [this, setLabel] {
+      // Left without a text, those that have several labels keep them
+      if(m_label->isModified()
+         && !(m_label->text().isEmpty() && !m_label->placeholderText().isEmpty()))
+        setLabel();
     });
     parts.push_back(top);
 
@@ -403,20 +431,22 @@ void SummaryInspectorWidget::show(
     for(const auto& itv : m_intervals)
     {
       con(itv->duration, &IntervalDurations::defaultDurationChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::minDurationChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::maxDurationChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::minNullChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::maxInfiniteChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::rigidityChanged, this,
-          [this] { modelChanged(); });
-      con(*itv, &IntervalModel::quantizationRateChanged, this, [this] { modelChanged(); });
+          [this] { schedule(); });
+      con(*itv, &IntervalModel::quantizationRateChanged, this, [this] { schedule(); });
       con(itv->metadata(), &score::ModelMetadata::ColorChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
+      con(itv->metadata(), &score::ModelMetadata::LabelChanged, this,
+          [this] { schedule(); });
     }
   }
 
@@ -525,11 +555,6 @@ void SummaryInspectorWidget::show(
   refresh();
 }
 
-void SummaryInspectorWidget::modelChanged()
-{
-  schedule();
-}
-
 void SummaryInspectorWidget::schedule()
 {
   if(m_pending)
@@ -568,6 +593,17 @@ void SummaryInspectorWidget::refresh()
           second = c;
     m_color->setColors(*first, second);
     m_colorText->setText(same ? QString{} : tr("Mixed"));
+  }
+
+  // Not under what is being typed
+  if(!m_label->isModified())
+  {
+    const auto [first, same] = shared(
+        m_intervals, [](const IntervalModel& i) { return i.metadata().getLabel(); });
+    const QString label = same ? *first : QString{};
+    if(m_label->text() != label)
+      m_label->setText(label);
+    m_label->setPlaceholderText(same ? QString{} : tr("Mixed"));
   }
 
   {
