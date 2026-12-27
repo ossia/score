@@ -44,6 +44,7 @@
 #include <QWidget>
 #include <qnamespace.h>
 
+#include <algorithm>
 #include <chrono>
 namespace Scenario
 {
@@ -170,32 +171,28 @@ public:
     score::setHelp(m_minNonNullBox, tr("Minimum"), tr("Have a minimum duration"));
     score::setHelp(m_maxFiniteBox, tr("Maximum"), tr("Have a maximum duration"));
 
-    m_valueField = new Inspector::CheckedField{m_valueSpin};
-    editableGrid->addRow(tr("Duration"), m_valueField);
+    editableGrid->addRow(tr("Duration"), m_valueSpin);
 
     auto minstack = m_minStack = new QStackedWidget;
     minstack->addWidget(m_minNull);
     minstack->addWidget(m_minSpin);
     minstack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_minField = new Inspector::CheckedField{minstack};
-    editableGrid->addRow(tr("Minimum"), m_minNonNullBox, m_minField);
+    editableGrid->addRow(tr("Minimum"), m_minNonNullBox, minstack);
 
     auto maxstack = m_maxStack = new QStackedWidget;
     maxstack->addWidget(m_maxInfinity);
     maxstack->addWidget(m_maxSpin);
     maxstack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_maxField = new Inspector::CheckedField{maxstack};
-    editableGrid->addRow(tr("Maximum"), m_maxFiniteBox, m_maxField);
+    editableGrid->addRow(tr("Maximum"), m_maxFiniteBox, maxstack);
 
     connect(
         m_valueSpin, &TimeSpinBox::editingFinished, this,
-        &EditionGrid::on_durationsChanged);
+        &EditionGrid::on_durationEdited);
     connect(
-        m_minSpin, &TimeSpinBox::editingFinished, this,
-        &EditionGrid::on_durationsChanged);
+        m_minSpin, &TimeSpinBox::editingFinished, this, &EditionGrid::on_minEdited);
     connect(
-        m_maxSpin, &TimeSpinBox::editingFinished, this,
-        &EditionGrid::on_durationsChanged);
+        m_maxSpin, &TimeSpinBox::editingFinished, this, &EditionGrid::on_maxEdited);
+    showLimits();
 
     m_min = m_model.duration.minDuration();
     m_max = m_model.duration.maxDuration();
@@ -244,8 +241,8 @@ public:
   //! A rigid interval has no Min and Max: their rows go, spacing included
   void on_modelRigidityChanged(bool b)
   {
-    m_form.setRowVisible(m_minField, !b);
-    m_form.setRowVisible(m_maxField, !b);
+    m_form.setRowVisible(m_minStack, !b);
+    m_form.setRowVisible(m_maxStack, !b);
     if(!b)
     {
       on_modelMinNullChanged(m_dur.isMinNull());
@@ -255,7 +252,6 @@ public:
 
   void on_modelMinNullChanged(bool b)
   {
-    m_minField->accept();
     {
       QSignalBlocker block{m_minNonNullBox};
       m_minNonNullBox->setChecked(!b);
@@ -265,7 +261,6 @@ public:
 
   void on_modelMaxInfiniteChanged(bool b)
   {
-    m_maxField->accept();
     {
       QSignalBlocker block{m_maxFiniteBox};
       m_maxFiniteBox->setChecked(!b);
@@ -275,18 +270,20 @@ public:
 
   void on_modelDefaultDurationChanged(const TimeVal& dur)
   {
-    m_valueField->accept();
-    m_minField->accept();
-    m_maxField->accept();
-    if(dur == m_valueSpin->time())
-      return;
+    if(dur != m_valueSpin->time())
+      m_valueSpin->setTime(dur);
+    showLimits();
+  }
 
-    m_valueSpin->setTime(dur);
+  //! The minimum and the maximum stop at the duration, also while they are dragged
+  void showLimits()
+  {
+    m_minSpin->setMaximumTime(m_dur.defaultDuration());
+    m_maxSpin->setMinimumTime(m_dur.defaultDuration());
   }
 
   void on_modelMinDurationChanged(const TimeVal& dur)
   {
-    m_minField->accept();
     if(dur == m_minSpin->time())
       return;
 
@@ -296,7 +293,6 @@ public:
 
   void on_modelMaxDurationChanged(const TimeVal& dur)
   {
-    m_maxField->accept();
     if(dur == m_maxSpin->time())
       return;
 
@@ -304,51 +300,42 @@ public:
     m_max = dur;
   }
 
-  void on_durationsChanged()
+  void on_durationEdited()
   {
-    // Each reads what it was given before a command changes the fields
     const auto value = m_valueSpin->time();
-    const auto min = m_minSpin->time();
-    const auto max = m_maxSpin->time();
     if(m_dur.defaultDuration() != value)
     {
       defaultDurationSpinboxChanged(value);
       if(m_resizeCommand)
         m_dispatcher.stack().push(m_resizeCommand);
       m_resizeCommand = nullptr;
-      check(
-          *m_valueField, m_dur.defaultDuration() == value,
-          tr("Limited by the objects around it."));
     }
-    else if(m_dur.minDuration() != min)
-    {
-      minDurationSpinboxChanged(min);
-      m_dispatcher.commit();
-      check(
-          *m_minField, m_dur.minDuration() == min,
-          tr("Refused: the duration has to be longer."));
-    }
-    else if(m_dur.maxDuration() != max)
-    {
-      maxDurationSpinboxChanged(max);
-      m_dispatcher.commit();
-      check(
-          *m_maxField, m_dur.maxDuration() == max,
-          tr("Refused: shorter than the duration."));
-    }
-
-    // What the interval did not take, such as a minimum above its duration
+    // The objects around can limit it
     m_valueSpin->setTime(m_dur.defaultDuration());
-    m_minSpin->setTime(m_dur.minDuration());
-    m_maxSpin->setTime(m_dur.maxDuration());
   }
 
-  static void check(Inspector::CheckedField& field, bool accepted, const QString& reason)
+  void on_minEdited()
   {
-    if(accepted)
-      field.accept();
-    else
-      field.refuse(reason);
+    using namespace Scenario::Command;
+    const TimeVal min = std::min<TimeVal>(m_minSpin->time(), m_dur.defaultDuration());
+    if(m_dur.minDuration() != min)
+    {
+      m_dispatcher.submit<SetMinDuration>(m_model, min, !m_minNonNullBox->isChecked());
+      m_dispatcher.commit();
+    }
+    m_minSpin->setTime(m_dur.minDuration());
+  }
+
+  void on_maxEdited()
+  {
+    using namespace Scenario::Command;
+    const TimeVal max = std::max<TimeVal>(m_maxSpin->time(), m_dur.defaultDuration());
+    if(m_dur.maxDuration() != max)
+    {
+      m_dispatcher.submit<SetMaxDuration>(m_model, max, !m_maxFiniteBox->isChecked());
+      m_dispatcher.commit();
+    }
+    m_maxSpin->setTime(m_dur.maxDuration());
   }
 
   void on_minNonNullToggled(bool val)
@@ -373,24 +360,6 @@ public:
     m_simpleDispatcher.submit(cmd);
   }
 
-  void minDurationSpinboxChanged(ossia::time_value val)
-  {
-    using namespace Scenario::Command;
-    if(val < m_model.duration.defaultDuration())
-    {
-      m_dispatcher.submit<SetMinDuration>(m_model, val, !m_minNonNullBox->isChecked());
-    }
-  }
-
-  void maxDurationSpinboxChanged(ossia::time_value val)
-  {
-    using namespace Scenario::Command;
-    if(val >= m_model.duration.defaultDuration())
-    {
-      m_dispatcher.submit<SetMaxDuration>(m_model, val, !m_maxFiniteBox->isChecked());
-    }
-  }
-
   const IntervalModel& m_model;
   Inspector::Layout& m_form;
   const IntervalDurations& m_dur;
@@ -400,7 +369,6 @@ public:
 
   score::TimeSpinBox* m_startSpin{};
   score::TimeSpinBox* m_valueSpin{};
-  Inspector::CheckedField* m_valueField{};
 
   QCheckBox* m_minNonNullBox{};
   QLineEdit* m_minNull{};
@@ -411,9 +379,7 @@ public:
   score::TimeSpinBox* m_maxSpin{};
 
   QStackedWidget* m_minStack{};
-  Inspector::CheckedField* m_minField{};
   QStackedWidget* m_maxStack{};
-  Inspector::CheckedField* m_maxField{};
 
   TimeVal m_max;
   TimeVal m_min;
