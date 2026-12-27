@@ -49,6 +49,7 @@ public:
     Waiting,
     Pending,
     Runs,
+    Scene,
     Triggered,
     Alive,
     UndoIndex,

@@ -16,8 +16,6 @@
 #include <QTimer>
 #include <QVarLengthArray>
 
-#include <cmath>
-
 #include <algorithm>
 #include <optional>
 #include <utility>
