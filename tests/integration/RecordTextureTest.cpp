@@ -8,7 +8,9 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Engine/ApplicationPlugin.hpp>
@@ -241,6 +243,57 @@ TEST_CASE("Whatever stops the recording of a texture keeps it", "[recording][tex
       exec.request_stop();
       spin(200);
     }
+  });
+}
+
+TEST_CASE(
+    "A video take recorded at a point of a scenario goes there and moves nothing",
+    "[recording][texture][placement][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& state = m.createState(scenario, scenario.startEvent().id(), 0.1);
+    const auto& mine
+        = m.createIntervalAfter(scenario, state.id(), {TimeVal::fromMsecs(100), 0.1});
+    auto shader = m.createProcessInNewSlot(
+        score::test::base_interval(*doc),
+        Metadata<ConcreteKey_k, Gfx::Filter::Model>::get(),
+        QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-time-uniforms.fs"));
+    m.commit();
+    REQUIRE(shader);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    for(int i = 0; i < 5 && !plug.isPlaying(); i++)
+    {
+      exec.request_play_global(true);
+      spin(1000);
+    }
+    REQUIRE(plug.isPlaying());
+    Recording::RecordOptions options;
+    options.takesIn = &scenario;
+    options.takesY = 0.6;
+    auto session = rec.startSession(doc->context(), {shader->outlets()[0]}, options);
+    REQUIRE(session);
+    QPointer<Scenario::IntervalModel> box;
+    QObject::connect(session, &Recording::RecordSession::finished, session, [&] {
+      box = session->placedBox();
+    });
+    spin(1500);
+    rec.stopSession();
+    REQUIRE(spin_until([&] { return !rec.session(); }));
+    exec.request_stop();
+    spin(200);
+    REQUIRE(box);
+    CHECK(box->heightPercentage() == 0.6);
+    CHECK(mine.heightPercentage() == 0.1);
+    CHECK(scenario.states.at(mine.endState()).heightPercentage() == 0.1);
+    CHECK(!scenario.states.at(mine.endState()).nextInterval());
+    score::test::close_all_documents(ctx);
   });
 }
 

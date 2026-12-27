@@ -77,7 +77,8 @@ enum class AddressPlacement
 
 /**
  * A new box that playing `scenario` gets to, as that of a dropped process:
- * after the state before `start` that is the nearest in time.
+ * after the state before `start` that is the nearest in time, from a new state
+ * of its event. What is there does not move.
  */
 SCORE_PLUGIN_RECORDING_EXPORT
 Scenario::IntervalModel& createLinkedBox(

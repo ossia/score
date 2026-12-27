@@ -272,8 +272,9 @@ Scenario::IntervalModel& createLinkedBox(
   if(!from)
     return macro.createBox(scenario, start, end, y);
 
-  if(from->nextInterval() || fromDate == start)
-    from = &macro.createState(scenario, from->eventId(), y);
+  // Of its event, not itself: an interval from it would bring what is before
+  // it to the height of the box
+  from = &macro.createState(scenario, from->eventId(), y);
   if(fromDate < start)
   {
     const auto& lead = macro.createIntervalAfter(scenario, from->id(), {start, y});

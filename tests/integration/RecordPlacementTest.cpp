@@ -290,6 +290,162 @@ enum Stop
 }
 
 TEST_CASE(
+    "A take recorded at an empty place of a scenario goes there and moves nothing",
+    "[recording][placement][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    enum Source
+    {
+      Automation,
+      Messages,
+      Sound,
+      Notes,
+      Sources
+    };
+    // The start of a new score is selected, or nothing
+    for(const bool selected : {true, false})
+      for(int source = 0; source < Sources; source++)
+        for(const bool playing : {false, true})
+          for(const bool onPlay : {false, true})
+            for(int how = 0; how < Stops; how++)
+            {
+              if(playing && onPlay)
+                continue;
+              if(!selected && source >= Sound)
+                continue;
+              CAPTURE(selected, source, playing, onPlay, how);
+              Fixture f{ctx};
+              const bool address = source < Sound;
+              // As a new score, and what is recorded
+              if(!selected)
+                score::SelectionDispatcher{f.ctx.selectionStack}.select(Selection{});
+              else if(address)
+                score::SelectionDispatcher{f.ctx.selectionStack}.select(
+                    f.scenario.startEvent());
+              else
+                score::SelectionDispatcher{f.ctx.selectionStack}.select(
+                    source == Sound ? *f.sound
+                                    : static_cast<Process::ProcessModel&>(*f.notes));
+              const auto isPlaying = [&] {
+                return f.ctx.plugin<Execution::DocumentPlugin>().isPlaying();
+              };
+              const auto play = [&] {
+                f.exec.request_play_global(true);
+                REQUIRE(spin_until(isPlaying));
+              };
+
+              QTimer sends;
+              float value = 0.f;
+              auto dev
+                  = f.ctx.plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(
+                      device);
+              REQUIRE(dev);
+              auto node = ossia::net::find_node(dev->getDevice()->get_root_node(), "/x");
+              REQUIRE(node);
+              QObject::connect(&sends, &QTimer::timeout, [&] {
+                node->get_parameter()->push_value(value += 0.01f);
+              });
+              sends.start(20);
+
+              if(playing)
+              {
+                play();
+                spin(300);
+              }
+              const auto before = f.objects();
+              std::vector<Id<Scenario::StateModel>> statesBefore;
+              for(const auto& st : f.scenario.states)
+                statesBefore.push_back(st.id());
+              const auto step = f.doc.commandStack().currentIndex();
+              const double y = 0.6, mineTop = f.boxTop(*f.mine);
+
+              QMenu menu;
+              f.open(menu, f.at(12000, y));
+              const QString section = address ? "addresses" : "processes";
+              if(address)
+                Fixture::press(
+                    menu, section, source == Messages ? "rec-into-1" : "rec-into-0");
+              Fixture::press(menu, section, onPlay ? "rec-start-play" : "rec-start-now");
+              const QPointer session = f.rec.session();
+              REQUIRE(session);
+              QPointer<Scenario::IntervalModel> box;
+              QObject::connect(
+                  session, &Recording::RecordSession::finished, session,
+                  [&] { box = session->placedBox(); });
+              if(onPlay)
+              {
+                spin(100);
+                play();
+              }
+              REQUIRE(spin_until(isPlaying));
+              spin(700);
+              switch(how)
+              {
+                case Button:
+                  f.rec.stopSession();
+                  break;
+                case Enter:
+                  ctx.actions.action<Actions::Stop>().action()->trigger();
+                  break;
+                case FromTransport:
+                  f.exec.request_stop();
+                  break;
+              }
+              REQUIRE(spin_until([&] { return !f.rec.session(); }, 5000));
+              sends.stop();
+              f.exec.request_stop();
+              spin(200);
+
+              REQUIRE(box);
+              CHECK(box != f.mine);
+              CHECK(std::abs(box->heightPercentage() - y) < 1e-3);
+              if(address && !playing && !onPlay)
+                CHECK(std::abs(box->date().msec() - 12000.) < 100.);
+              CHECK(f.boxTop(*f.mine) == mineTop);
+              const auto after = f.objects();
+              CHECK(after.size() > before.size());
+              // Playing gets to it, from a new state of an event that is there
+              const Scenario::StateModel* first
+                  = &Scenario::startState(*box, f.scenario);
+              if(const auto& lead = first->previousInterval())
+                first
+                    = &Scenario::startState(f.scenario.intervals.at(*lead), f.scenario);
+              const auto& from = Scenario::parentEvent(*first, f.scenario);
+              CHECK(
+                  &from
+                  == (box->date() > TimeVal::fromMsecs(7000)
+                          ? &Scenario::endEvent(*f.mine, f.scenario)
+                          : &f.scenario.startEvent()));
+              CHECK(!ossia::contains(statesBefore, first->id()));
+              for(const auto& object : before)
+              {
+                INFO(object.first.toStdString());
+                const auto now = ossia::find_if(
+                    after, [&](const auto& o) { return o.first == object.first; });
+                REQUIRE(now != after.end());
+                auto a = QJsonDocument::fromJson(object.second).object();
+                auto b = QJsonDocument::fromJson(now->second).object();
+                if(object.first == "event" + QString::number(from.id().val()))
+                {
+                  auto states = a["States"].toArray();
+                  states.push_back(QJsonValue{first->id().val()});
+                  a["States"] = states;
+                  CHECK(a == b);
+                }
+                else
+                {
+                  CHECK(object.second == now->second);
+                }
+              }
+
+              CHECK(f.doc.commandStack().currentIndex() == step + 1);
+              f.doc.commandStack().undo();
+              CHECK(f.objects() == before);
+            }
+  });
+}
+
+TEST_CASE(
     "The Record menu of a scenario is about what it was opened on, not about what is "
     "selected",
     "[recording][placement][menus][gui]")
@@ -323,5 +479,22 @@ TEST_CASE(
       CHECK(onState.after == &end);
       CHECK(target(3000, 0.1).after == &start);
     }
+  });
+}
+
+TEST_CASE("Only a box that something leads to is played", "[recording][placement][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, f.ctx};
+    const auto at = [](double ms) { return TimeVal::fromMsecs(ms); };
+    const auto& alone = m.createBox(f.scenario, at(500), at(2500), 0.5);
+    const auto& linked
+        = Recording::createLinkedBox(m, f.scenario, at(500), at(2500), 0.7);
+    m.commit();
+    f.exec.request_play_global(true);
+    CHECK(spin_until([&] { return linked.executing(); }, 5000));
+    spin(500);
+    CHECK(!alone.executing());
   });
 }
