@@ -7,6 +7,8 @@
 #include <score/actions/Action.hpp>
 #include <score/actions/ActionManager.hpp>
 
+#include <core/presenter/CoreActions.hpp>
+
 #include <QAction>
 
 #include <catch2/catch_test_macros.hpp>
@@ -66,6 +68,21 @@ TEST_CASE("Every action with a shortcut shows it in its tooltip", "[integration]
     REQUIRE(create);
     CHECK(create->shortcut() == QKeySequence{Qt::Key_A});
     CHECK(create->toolTip() == QStringLiteral("Create (A)"));
+
+    // The keys that are shown are those that work, once
+    for(const auto* act :
+        {ctx.actions.action<Actions::Undo>().action(),
+         ctx.actions.action<Actions::Redo>().action()})
+    {
+      REQUIRE(act);
+      INFO(act->toolTip().toStdString());
+      QStringList keys;
+      for(const auto& key : act->shortcuts())
+        keys.push_back(native(key));
+      REQUIRE(!keys.empty());
+      CHECK(shownKeys(act->toolTip()) == QStringList{keys.front()});
+      CHECK(nameLine(act->toolTip()).count(QLatin1Char('(')) == 1);
+    }
   });
 }
 
