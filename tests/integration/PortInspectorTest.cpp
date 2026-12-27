@@ -13,6 +13,7 @@
 #include <score_test/Project.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -63,7 +64,11 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QComboBox>
+#include <QDialog>
+#include <QKeyEvent>
+#include <QWheelEvent>
 #include <QDir>
 #include <QFocusEvent>
 #include <QFormLayout>
@@ -75,6 +80,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QLineEdit>
+#include <QScrollArea>
 #include <QTimer>
 #include <QToolButton>
 
@@ -94,6 +101,7 @@ namespace
 // Media::Merger: one audio outlet, eight audio inlets
 const QString mergerUuid = QStringLiteral("fa02fc21-80ab-41e7-a3c9-5d2fa34ecda7");
 // Gfx::Filter::Model, whose default shader has a texture input
+const QString midiPortsUuid = QStringLiteral("4df48c1c-f5f2-4ab1-9f37-3b0adba139ae");
 const QString isfUuid = QStringLiteral("74ca45ff-92c9-44a0-8f1a-754dea05ee1b");
 // Nodes::LFO v3: control inlets, a value outlet
 const QString lfoUuid = QStringLiteral("0b1b1816-c33e-4796-a16d-5aab27fe600f");
