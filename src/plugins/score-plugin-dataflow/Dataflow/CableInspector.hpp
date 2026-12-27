@@ -8,7 +8,6 @@
 #include <Process/Dataflow/Cable.hpp>
 
 class QComboBox;
-class QLabel;
 namespace Dataflow
 {
 class CableWidget final : public Inspector::InspectorWidgetBase
@@ -16,7 +15,6 @@ class CableWidget final : public Inspector::InspectorWidgetBase
   void showType(Process::CableType type);
 
   QComboBox* m_cableType{};
-  QLabel* m_hint{};
   score::SelectionDispatcher m_selectionDispatcher;
 
 public:
