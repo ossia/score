@@ -157,6 +157,9 @@ public:
   //! saved, while the stack is still as it was: what holds an uncommitted edit
   //! commits it there
   void aboutToChange() E_SIGNAL(SCORE_LIB_BASE_EXPORT, aboutToChange)
+  //! Before an undo, a redo or a save: what waits for the end of an edit to
+  //! make it makes it now
+  void aboutToSettle() E_SIGNAL(SCORE_LIB_BASE_EXPORT, aboutToSettle)
 
   void setIndex(int index);
   W_INVOKABLE(setIndex)
