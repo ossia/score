@@ -11,9 +11,11 @@
 #include <score/command/PropertyCommand.hpp>
 #include <score/document/DocumentContext.hpp>
 
-#include <span>
+#include <QPointer>
 
 #include <memory>
+#include <span>
+#include <vector>
 
 namespace Curve
 {
@@ -102,6 +104,9 @@ public:
   Process::ProcessModel* createChildProcess(
       const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
       const QString& data, QPointF pos);
+  //! With the name of what was dropped, if it has one.
+  Process::ProcessModel* createChildProcess(
+      const Process::ProcessModel& host, const Process::ProcessData& data, QPointF pos);
   Process::ProcessModel* loadChildProcessFromPreset(
       const Process::ProcessModel& host, const Process::Preset& preset, QPointF pos);
 
@@ -138,11 +143,19 @@ public:
   void resizeSlot(
       const Scenario::IntervalModel& interval, SlotPath&& slotPath, double newSize);
 
+  //! Its front process, in a slot of its own of the same height, before \p to.
+  void moveSlot(const Scenario::IntervalModel& interval, int from, int to);
+
   IntervalModel&
   duplicate(const Scenario::ProcessModel& scenario, const Scenario::IntervalModel& itv);
 
   Process::ProcessModel& duplicateProcess(
       const Scenario::IntervalModel& itv, const Process::ProcessModel& process);
+
+  //! `copy` holds "Processes" and "Cables", as copySelectedProcesses writes them
+  void pasteProcesses(
+      const Scenario::IntervalModel& interval, rapidjson::Value& copy, ExpandMode mode,
+      QPointF pos);
 
   void pasteElements(
       const Scenario::ProcessModel& scenario, const rapidjson::Value& objs,

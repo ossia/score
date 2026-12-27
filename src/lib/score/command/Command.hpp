@@ -72,6 +72,22 @@ protected:
  *
  */
 #define SCORE_COMMAND_DECL(parentNameFun, name, desc)        \
+  SCORE_COMMAND_DECL_KEY(parentNameFun, name)                \
+public:                                                      \
+  QString description() const override                       \
+  {                                                          \
+    return QObject::tr(desc);                                \
+  }                                                          \
+                                                             \
+private:
+
+/**
+ * \macro SCORE_COMMAND_DECL_KEY
+ * \brief The same for a command that writes its own description()
+ *
+ * As the templates, it is listed with SCORE_COMMAND_DECL_T.
+ */
+#define SCORE_COMMAND_DECL_KEY(parentNameFun, name)          \
 public:                                                      \
   name() noexcept { }                                        \
   const CommandGroupKey& parentKey() const noexcept override \
@@ -81,10 +97,6 @@ public:                                                      \
   const CommandKey& key() const noexcept override            \
   {                                                          \
     return static_key();                                     \
-  }                                                          \
-  QString description() const override                       \
-  {                                                          \
-    return QObject::tr(desc);                                \
   }                                                          \
   static const CommandKey& static_key() noexcept             \
   {                                                          \
