@@ -60,7 +60,7 @@ struct FinishCallback final : public ossia::time_sync_callback
   QPointer<BaseScenarioElement> self;
 };
 
-void BaseScenarioElement::init(bool forcePlay, BaseScenarioRefContainer element)
+void BaseScenarioElement::init(TriggerPolicy triggers, BaseScenarioRefContainer element)
 {
   if(element.interval().outlet && !element.interval().outlet->address().isSet())
   {
@@ -118,19 +118,14 @@ void BaseScenarioElement::init(bool forcePlay, BaseScenarioRefContainer element)
   m_ossia_interval = std::make_shared<IntervalComponent>(
       element.interval(), std::shared_ptr<ossia::scenario>{}, m_ctx, this);
 
-  if(forcePlay)
-  {
-    m_ossia_startTimeSync->onSetup(
-        main_start_node, ossia::expressions::make_expression_true());
-    m_ossia_endTimeSync->onSetup(
-        main_end_node, ossia::expressions::make_expression_false());
-  }
-  else
-  {
-    m_ossia_startTimeSync->onSetup(
-        main_start_node, m_ossia_startTimeSync->makeTrigger());
-    m_ossia_endTimeSync->onSetup(main_end_node, m_ossia_endTimeSync->makeTrigger());
-  }
+  m_ossia_startTimeSync->onSetup(
+      main_start_node, triggers == TriggerPolicy::Follow
+                           ? m_ossia_startTimeSync->makeTrigger()
+                           : ossia::expressions::make_expression_true());
+  m_ossia_endTimeSync->onSetup(
+      main_end_node, triggers == TriggerPolicy::ForcePlay
+                         ? ossia::expressions::make_expression_false()
+                         : m_ossia_endTimeSync->makeTrigger());
 
   m_ossia_startEvent->onSetup(
       main_start_event, m_ossia_startEvent->makeExpression(),
