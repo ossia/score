@@ -224,7 +224,7 @@ void Presenter::setAlone()
 {
   if(std::exchange(m_alone, true))
     return;
-  m_view->showValues(true);
+  m_view->setAlone();
   showGraph();
 }
 
@@ -239,6 +239,8 @@ void Presenter::showGraph()
 
   hideGraph();
   m_shown = graph;
+  m_model.setShownLane(m_view->selectedLane());
+  m_model.shownChildChanged();
   if(!graph)
   {
     m_view->setBottom(0.);
@@ -838,7 +840,7 @@ void Presenter::fillEffectMenu(QMenu& menu, int index)
 {
   const auto& lane = m_model.lanes()[index];
   const auto id = lane.id;
-  if(m_model.graph(lane))
+  if(!m_alone && m_model.graph(lane))
     menu.addAction(tr("Open the effect"), this, [this, id] { open(id); });
   menu.addAction(tr("Rename the effect"), QKeySequence{Qt::Key_F2}, this, [this, id] { rename(id); });
   {

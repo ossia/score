@@ -289,6 +289,7 @@ void Presenter::showGraph()
 
   hideGraph();
   m_shown = graph;
+  m_model.shownChildChanged();
   if(!graph)
     return;
 
@@ -796,7 +797,7 @@ void Presenter::fillPadMenu(QMenu& menu, int32_t id)
     act->setChecked(on);
   };
   menu.addAction(tr("Choose a process for the pad..."), this, [this, id] { pickTo(id); });
-  if(m_model.graph(*pad))
+  if(!m_alone && m_model.graph(*pad))
     menu.addAction(tr("Open the graph of the pad"), this, [this, id] { open(id); });
   menu.addAction(tr("Rename the pad"), QKeySequence{Qt::Key_F2}, this, [this, id] { rename(id); });
   fillColorMenu(*menu.addMenu(tr("Color")), id);

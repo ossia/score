@@ -470,6 +470,22 @@ QString Model::childName(const Process::ProcessModel& graph) const
   return it != m_lanes.end() ? laneName(*it) : QString{};
 }
 
+bool Model::showChild(const Process::ProcessModel& graph) const
+{
+  const auto it = ossia::find_if(
+      m_lanes, [&](const auto& l) { return this->graph(l) == &graph; });
+  if(it == m_lanes.end())
+    return false;
+  setShownLane(it->id);
+  return true;
+}
+
+const Process::ProcessModel* Model::shownChild() const noexcept
+{
+  const auto l = lane(m_shownLane);
+  return l ? graph(*l) : nullptr;
+}
+
 Scenario::CellGrid Model::cellGrid() const
 {
   using Cells = Scenario::CellGrid;

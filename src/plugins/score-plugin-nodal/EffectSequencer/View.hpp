@@ -105,6 +105,8 @@ public:
   int selectedLane() const noexcept { return m_selected; }
   int selectedIndex() const noexcept;
   void selectLane(int32_t id);
+  //! In a full view of its own
+  void setAlone();
 
   //! A stretch of time of consecutive lanes, picked with Ctrl: in quarters from
   //! the start of the steps drawn.
@@ -395,6 +397,9 @@ private:
   Process::StepState m_drawing{};
   bool m_edited{};
   bool m_patternPicked{};
+  bool m_alone{};
+  //! The selected lane stays in view when the size changes, until it is scrolled
+  bool m_keepsSelected{};
   bool m_showsValues{};
   bool m_showsMixer{};
 };

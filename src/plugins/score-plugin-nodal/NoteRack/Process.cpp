@@ -257,6 +257,22 @@ QString Model::childName(const Process::ProcessModel& graph) const
   return it != m_pads.end() ? padName(*it) : QString{};
 }
 
+bool Model::showChild(const Process::ProcessModel& graph) const
+{
+  const auto it = ossia::find_if(
+      m_pads, [&](const auto& p) { return this->graph(p) == &graph; });
+  if(it == m_pads.end())
+    return false;
+  setShownPad(it->id);
+  return true;
+}
+
+const Process::ProcessModel* Model::shownChild() const noexcept
+{
+  const auto p = pad(m_shownPad);
+  return p ? graph(*p) : nullptr;
+}
+
 bool Model::isEmpty(const Pad& p) const
 {
   const Process::ProcessModel* process = graph(p);

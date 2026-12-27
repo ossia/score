@@ -146,6 +146,8 @@ public:
   //! The one it was given, else that of the first effect in it.
   QString laneName(const Lane& l) const;
   QString childName(const Process::ProcessModel& graph) const override;
+  bool showChild(const Process::ProcessModel& graph) const override;
+  const Process::ProcessModel* shownChild() const noexcept override;
   //! An id no lane nor pattern uses.
   int32_t newLaneId() const noexcept;
 

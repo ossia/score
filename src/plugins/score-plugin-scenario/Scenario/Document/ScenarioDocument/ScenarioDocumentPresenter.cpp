@@ -1461,7 +1461,8 @@ Dataflow::HostPresenter* ScenarioDocumentPresenter::graphToAddIn() const
       if(auto host = dynamic_cast<Dataflow::HostView*>(item);
          host && host->presenter() && host->isVisible())
         if(auto model = &host->presenter()->model();
-           model == selected || (!selected && model == m_displayedProcess))
+           model == selected
+           || (!selected && (model == m_displayedProcess || model == shownProcess())))
           return host->presenter();
   return nullptr;
 }
@@ -2334,6 +2335,8 @@ void ScenarioDocumentPresenter::leaveProcess()
     }
     m_soloSavedView.reset();
   }
+  if(const auto host = m_displayedProcess ? m_displayedProcess->asHost() : nullptr)
+    host->shownChildChanged.disconnect<&ScenarioDocumentPresenter::showProcessPath>(this);
   m_displayedProcess = nullptr;
   disconnect(m_processConnection);
   for(auto removing : m_processContainers)
@@ -2344,7 +2347,24 @@ void ScenarioDocumentPresenter::leaveProcess()
 
 void ScenarioDocumentPresenter::setDisplayedProcess(const Process::ProcessModel* proc)
 {
-  if(!proc || proc == m_displayedProcess)
+  if(!proc)
+    return;
+  if(const auto host = Process::asHost(proc->parent()); host && host->showChild(*proc))
+  {
+    setDisplayedProcess(&host->hostProcess());
+    // What is added goes in it
+    const auto inIt = [&](const auto& selected) {
+      for(const QObject* o = selected.data(); o; o = o->parent())
+        if(o == proc)
+          return true;
+      return false;
+    };
+    if(shownProcess() == proc
+       && !ossia::any_of(m_context.selectionStack.currentSelection(), inIt))
+      score::SelectionDispatcher{m_context.selectionStack}.select(*proc);
+    return;
+  }
+  if(proc == m_displayedProcess)
     return;
   auto factory = m_context.processList.findDefaultFactory(*proc);
   if(!factory || !factory->hasFullView(*proc))
@@ -2398,9 +2418,25 @@ void ScenarioDocumentPresenter::setDisplayedProcess(const Process::ProcessModel*
   }
 
   displayInterval(*itv);
-  view().addressBar().setTargetObject(score::IDocument::unsafe_path(*proc));
+  if(const auto host = proc->asHost())
+    host->shownChildChanged.connect<&ScenarioDocumentPresenter::showProcessPath>(this);
+  showProcessPath();
   updateBackButton();
   updateViewSelector();
+}
+
+const Process::ProcessModel* ScenarioDocumentPresenter::shownProcess() const noexcept
+{
+  const auto shown = m_displayedProcess.data();
+  const auto host = shown ? shown->asHost() : nullptr;
+  const auto child = host ? host->shownChild() : nullptr;
+  return child ? child : shown;
+}
+
+void ScenarioDocumentPresenter::showProcessPath()
+{
+  if(const auto shown = shownProcess())
+    view().addressBar().setTargetObject(score::IDocument::unsafe_path(*shown));
 }
 
 void ScenarioDocumentPresenter::on_processRemoving(const Process::ProcessModel& p)

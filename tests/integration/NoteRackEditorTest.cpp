@@ -27,6 +27,9 @@
 #include <Scenario/Document/ScenarioEditor.hpp>
 
 #include <Dataflow/HostLayer.hpp>
+#include <Scenario/Document/ScenarioDocument/AddressBarWidget.hpp>
+#include <core/document/DocumentView.hpp>
+#include <core/view/CentralViewStack.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/ProcessPicker.hpp>
 #include <Media/Sound/SoundModel.hpp>
@@ -90,6 +93,7 @@
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/Keyboard.hpp>
 #include <score_test/Movie.hpp>
 #include <score_test/NoteRack.hpp>
 #include <score_test/Process.hpp>
@@ -3169,41 +3173,65 @@ TEST_CASE(
   });
 }
 
-TEST_CASE("Note rack editor: a double-click opens a pad", "[noterack][ui][gui]")
+//! The last one of the path in the title bar, by a click on it
+static const Process::ProcessModel* endOfPath(score::Document& doc)
+{
+  auto bar = qobject_cast<Scenario::AddressBarWidget*>(
+      doc.view()->centralViews().navigationWidget());
+  REQUIRE(bar);
+  QWidget* last{};
+  for(auto w : bar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+    if((w->focusPolicy() & Qt::TabFocus) && !w->isHidden())
+      last = w;
+  REQUIRE(last);
+  const Process::ProcessModel* res{};
+  auto c = QObject::connect(
+      bar, &Scenario::AddressBarWidget::processSelected, bar,
+      [&](Process::ProcessModel* p) { res = p; });
+  score::test::keyClick(*last, Qt::Key_Return);
+  QObject::disconnect(c);
+  return res;
+}
+
+TEST_CASE("Note rack editor: a pad opens in the view of its rack", "[noterack][ui][gui]")
 {
   in_editor([](score::Document& doc, Model& m) {
     auto& dc = doc.context();
     const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
-    const auto hollow = addPad(m, -1, 38, dc);
-    auto presenter
-        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
-            doc);
-    Editor e{doc, m};
-    const int n = e.commands();
-    const auto twice = [&](QPointF pos) {
-      e.click(e.view->hit(pos));
-      e.mouse(QEvent::GraphicsSceneMouseDoubleClick, pos);
-      e.mouse(QEvent::GraphicsSceneMouseRelease, pos);
-      score::test::run_events_for(200);
-    };
-    if(!m.graph(*m.pad(hollow)))
+    const auto b = addPad(m, -1, 60, js_key, bell(0.5), dc);
+    auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        doc);
+    const auto graph = [&](int32_t id) { return m.graph(*m.pad(id)); };
+    const int commands = doc.commandStack().size();
+
+    // As from its icon, a menu, the inspector or the list of the objects
+    Process::showFullView(*graph(b));
+    score::test::run_events_for(300);
+    CHECK(p->displayedProcess() == &m);
     {
-      twice(e.pad(hollow));
-      CHECK(presenter->displayedProcess() == &m);
-      CHECK(e.view->selectedPad() == hollow);
+      Editor e{doc, m};
+      CHECK(e.view->selectedPad() == b);
+      CHECK(e.view->bank() == bankOf(60));
+      CHECK(endOfPath(doc) == graph(b));
+      CHECK(dc.selectionStack.currentSelection().contains(graph(b)));
+
+      // Another one while the rack is shown, and by a click in it
+      Process::showFullView(*graph(a));
+      score::test::run_events_for(100);
+      CHECK(p->displayedProcess() == &m);
+      CHECK(e.view->selectedPad() == a);
+      CHECK(e.view->bank() == bankOf(36));
+      CHECK(endOfPath(doc) == graph(a));
+      e.view->selectPad(b);
+      score::test::run_events_for(100);
+      CHECK(endOfPath(doc) == graph(b));
     }
-    // The line of its title, as high as its buttons, and nothing under it
-    const auto mute = e.view->rect({Part::PadMute, 36, a});
-    REQUIRE(!mute.isEmpty());
-    const double x = e.view->rect({Part::Pad, 36, a}).x() + 10.;
-    for(const double y : {mute.top() - 1., mute.bottom() + 1.})
-    {
-      twice({x, y});
-      CHECK(presenter->displayedProcess() == &m);
-    }
-    twice({x, mute.bottom() - 1.});
-    CHECK(presenter->displayedProcess() == &e.graph(a));
-    CHECK(doc.commandStack().size() == n);
+
+    // Out of it in one step
+    p->goUpALevel();
+    score::test::run_events_for(100);
+    CHECK(!p->displayedProcess());
+    CHECK(doc.commandStack().size() == commands);
   });
 }
 
@@ -3408,7 +3436,8 @@ TEST_CASE("Note rack editor: from a pad to the next with the keyboard", "[notera
     score::test::run_events_for(200);
     auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
         doc);
-    CHECK(p->displayedProcess() == m.graph(*m.pad(a)));
+    CHECK(p->displayedProcess() == &m);
+    CHECK(m.shownChild() == m.graph(*m.pad(a)));
   });
 }
 

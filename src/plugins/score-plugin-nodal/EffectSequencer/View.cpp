@@ -431,6 +431,8 @@ void View::updateLayout()
   for(const auto& loop : loops)
     shortest = std::min(shortest, l.aligned ? loop.unit() : l.span / loop.length);
   l.quarter = std::clamp(steps / l.span, min_step / shortest, max_step / shortest);
+  if(const int selected = selectedIndex(); m_keepsSelected && selected >= 0)
+    m_first = std::clamp(m_first, selected - l.shown + 1, selected);
   m_first = std::clamp(m_first, 0, n - l.shown);
   m_patterns->setGeometry(0., width());
   findDry();
@@ -596,6 +598,7 @@ double View::lanesBottom() const noexcept
 
 void View::scrollTo(int lane)
 {
+  m_keepsSelected = false;
   lane = std::clamp(lane, 0, int(m_model.lanes().size()) - m_layout.shown);
   if(std::exchange(m_first, lane) != lane)
     update();
@@ -603,8 +606,17 @@ void View::scrollTo(int lane)
 
 void View::showLane(int lane)
 {
-  if(lane >= 0)
-    scrollTo(std::clamp(m_first, lane - m_layout.shown + 1, lane));
+  if(lane < 0)
+    return;
+  scrollTo(std::clamp(m_first, lane - m_layout.shown + 1, lane));
+  m_keepsSelected = m_alone && lane == selectedIndex();
+}
+
+void View::setAlone()
+{
+  m_alone = m_keepsSelected = true;
+  showValues(true);
+  relayout();
 }
 
 void View::scrollUnder(QPointF pos)
@@ -1251,7 +1263,7 @@ QRectF View::nameLine(int lane) const
 
 std::optional<Process::TitleLine> View::title() const
 {
-  if(!m_mouse || m_dropAt >= 0 || m_hover.part != Part::Name
+  if(!m_mouse || m_alone || m_dropAt >= 0 || m_hover.part != Part::Name
      || !ossia::valid_index(m_hover.index, m_model.lanes()))
     return std::nullopt;
   const auto& lane = m_model.lanes()[m_hover.index];
@@ -2369,7 +2381,10 @@ void View::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
   if(const auto h = hit(event->pos()); h.part == Part::Name)
   {
     event->accept();
-    actions.open(m_model.lanes()[h.index].id);
+    if(m_alone)
+      actions.renameSelected();
+    else
+      actions.open(m_model.lanes()[h.index].id);
     return;
   }
   else if(const auto level = levelOf(h.part))

@@ -95,12 +95,19 @@ public:
   //! The one it was given, else that of the first process in it.
   QString padName(const Pad& p) const;
   QString childName(const Process::ProcessModel& graph) const override;
+  bool showChild(const Process::ProcessModel& graph) const override;
+  const Process::ProcessModel* shownChild() const noexcept override;
   int32_t newPadId() const noexcept;
 
   //! The one last selected in a view, where the next one starts. Not in the
   //! document.
   int32_t shownPad() const noexcept { return m_shownPad; }
-  void setShownPad(int32_t id) const noexcept { m_shownPad = id; }
+  void setShownPad(int32_t id) const
+  {
+    if(std::exchange(m_shownPad, id) != id)
+      shownPadChanged(id);
+  }
+  mutable Nano::Signal<void(int32_t)> shownPadChanged;
   //! The bank last shown in a view.
   std::optional<int> shownBank() const noexcept { return m_shownBank; }
   void setShownBank(int bank) const noexcept { m_shownBank = bank; }

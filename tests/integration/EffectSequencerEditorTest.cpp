@@ -38,6 +38,9 @@
 
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Dataflow/HostLayer.hpp>
+#include <Scenario/Document/ScenarioDocument/AddressBarWidget.hpp>
+#include <core/document/DocumentView.hpp>
+#include <core/view/CentralViewStack.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/ProcessPicker.hpp>
 #include <Nodal/Process.hpp>
@@ -101,6 +104,7 @@
 #include <score_test/ExposedPaint.hpp>
 #include <score_test/Platform.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/Keyboard.hpp>
 #include <score_test/Movie.hpp>
 #include <score_test/Clipboard.hpp>
 #include <score_test/Events.hpp>
@@ -1310,12 +1314,14 @@ TEST_CASE("Effect sequencer editor: the menus", "[effects][ui][gui]")
          "Add an effect...", "Step length of the pattern", "Rename the pattern"});
     in_order(
         e.entries(e.at(Part::Name, 0)),
-        {"Open the effect", "Steps of the lane", "Add an effect...",
+        {"Rename the effect", "Steps of the lane", "Add an effect...",
          "Step length of the pattern"});
     in_order(
         e.entries(e.at(Part::PatternTab, 0)),
         {"Step length of the pattern", "Duplicate the pattern", "Add an empty pattern",
          "Add an effect..."});
+    // It is open already
+    CHECK(!e.entries(e.at(Part::Name, 0)).contains("Open the effect"));
     CHECK(!e.entries(e.at(Part::Step, 0, 3)).contains("Chance"));
     CHECK(!e.entries(e.at(Part::Name, 0)).contains("Paste the effect"));
 
@@ -2683,22 +2689,85 @@ TEST_CASE("Effect sequencer editor: the + of a lane makes a port for a cable", "
   });
 }
 
-TEST_CASE("Effect sequencer editor: a double click opens the graph of a lane", "[effects][ui][gui]")
+//! The last one of the path in the title bar, by a click on it
+static const Process::ProcessModel* endOfPath(score::Document& doc)
+{
+  auto bar = qobject_cast<Scenario::AddressBarWidget*>(
+      doc.view()->centralViews().navigationWidget());
+  REQUIRE(bar);
+  QWidget* last{};
+  for(auto w : bar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+    if((w->focusPolicy() & Qt::TabFocus) && !w->isHidden())
+      last = w;
+  REQUIRE(last);
+  const Process::ProcessModel* res{};
+  auto c = QObject::connect(
+      bar, &Scenario::AddressBarWidget::processSelected, bar,
+      [&](Process::ProcessModel* p) { res = p; });
+  score::test::keyClick(*last, Qt::Key_Return);
+  QObject::disconnect(c);
+  return res;
+}
+
+TEST_CASE("Effect sequencer editor: a lane opens in the view of its sequencer", "[effects][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& m = make(*doc);
     addLane(m, -1, expression_fx, {}, doc->context());
-    addLane(m, -1, expression_fx, {}, doc->context());
-    Editor e{*doc, m};
-    e.mouse(QEvent::GraphicsSceneMouseDoubleClick, e.at(Part::Name, 1));
-    spin(200);
+    for(int i = 0; i < 40; i++)
+      addLane(m, -1, expression_fx, {}, doc->context());
+    const auto graph = [&](int i) { return m.graph(m.lanes()[i]); };
     auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
         *doc);
-    auto shown = ossia::get_if<Scenario::CentralProcessDisplay>(&p->display());
+    const int commands = doc->commandStack().size();
+
+    // As from its icon, a menu, the inspector or the list of the objects
+    Process::showFullView(*graph(38));
+    spin(300);
+    CHECK(p->displayedProcess() == &m);
+    CHECK(m.shownChild() == graph(38));
+    const auto viewOf = [&] {
+      View* res{};
+      for(auto* item : p->view().scene().items())
+        if(auto v = dynamic_cast<View*>(item))
+          res = v;
+      REQUIRE(res);
+      return res;
+    };
+    const auto isSeen = [&](int lane) {
+      const auto v = viewOf();
+      const auto r = v->rect({Part::Name, lane});
+      return !r.isEmpty() && v->hit(r.center()) == View::Hit{Part::Name, lane}
+             && r.bottom() < v->gridBottom();
+    };
+    CHECK(viewOf()->selectedLane() == m.lanes()[38].id);
+    // Where they do not all fit
+    const auto shown = ossia::get_if<Scenario::CentralProcessDisplay>(&p->display());
     REQUIRE(shown);
-    CHECK(&shown->presenter->model() == m.graph(m.lanes()[1]));
+    shown->presenter->setHeight(400.);
+    CHECK(isSeen(38));
+    CHECK(!isSeen(0));
+    CHECK(endOfPath(*doc) == graph(38));
+    CHECK(p->displayedProcess() == &m);
+    CHECK(doc->context().selectionStack.currentSelection().contains(graph(38)));
+
+    // Another one while the sequencer is shown, and by a click in it
+    Process::showFullView(*graph(2));
+    spin(100);
+    CHECK(p->displayedProcess() == &m);
+    CHECK(isSeen(2));
+    CHECK(endOfPath(*doc) == graph(2));
+    viewOf()->selectLane(m.lanes()[3].id);
+    spin(100);
+    CHECK(endOfPath(*doc) == graph(3));
+
+    // Out of it in one step
+    p->goUpALevel();
+    spin(100);
+    CHECK(!p->displayedProcess());
+    CHECK(doc->commandStack().size() == commands);
   });
 }
 

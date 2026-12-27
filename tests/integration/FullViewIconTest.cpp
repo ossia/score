@@ -290,7 +290,10 @@ clipIn(score::Document& doc, Clips::Track::Model& track, double start, double le
 bool shows(score::Document& doc, const QObject& what)
 {
   auto& p = presenterOf(doc);
-  return p.displayedProcess() == &what || &p.displayedInterval() == &what;
+  const auto shown = p.displayedProcess();
+  const auto host = shown ? shown->asHost() : nullptr;
+  return shown == &what || &p.displayedInterval() == &what
+         || (host && host->shownChild() == &what);
 }
 
 void show(score::Document& doc)

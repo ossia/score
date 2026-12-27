@@ -34,6 +34,7 @@ namespace NoteRack
 class SCORE_PLUGIN_NODAL_EXPORT View final
     : public Process::LayerView
     , public Scenario::AddsProcesses
+    , public Nano::Observer
 {
   W_OBJECT(View)
 public:

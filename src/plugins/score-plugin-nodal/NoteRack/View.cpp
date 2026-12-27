@@ -202,6 +202,7 @@ View::View(const Model& model, QGraphicsItem* parent)
 
   const auto redraw = [this] { update(); };
   con(model, &Model::padsChanged, this, &View::padsChanged);
+  model.shownPadChanged.connect<&View::selectPad>(this);
   con(model, &Model::outletsChanged, this, redraw);
   con(model, &Model::propagationChanged, this, redraw);
   con(model, &Model::gateChanged, this, [this] {
@@ -844,7 +845,7 @@ bool View::isOnTitle(const NoteRack::Pad& pad, QPointF pos) const noexcept
 
 std::optional<Process::TitleLine> View::title() const
 {
-  if(!m_mouse || m_drag == Drag::Moving)
+  if(!m_mouse || m_alone || m_drag == Drag::Moving)
     return std::nullopt;
   const bool inBar = m_hover.part == Part::Name;
   const auto pad = m_model.pad(inBar ? m_selected : m_hover.pad);
@@ -1532,7 +1533,8 @@ void View::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
     if(h.part == Part::Name)
     {
       event->accept();
-      if(const auto pad = m_model.pad(m_selected); pad && m_model.graph(*pad))
+      if(const auto pad = m_model.pad(m_selected);
+         !m_alone && pad && m_model.graph(*pad))
         actions.open(m_selected);
       else
         actions.rename(m_selected);
@@ -1563,7 +1565,7 @@ void View::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
       return;
     }
     if(const auto pad = m_model.pad(h.pad);
-       h.part == Part::Pad && pad && m_model.graph(*pad)
+       !m_alone && h.part == Part::Pad && pad && m_model.graph(*pad)
        && isOnTitle(*pad, event->pos()))
     {
       event->accept();
