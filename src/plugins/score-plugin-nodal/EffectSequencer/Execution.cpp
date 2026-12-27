@@ -580,7 +580,7 @@ void Executor::rebuild()
   updateDry(commands);
 
   auto chain = makeChain();
-  if(leaving.empty() && chain == m_chain)
+  if(std::exchange(m_built, true) && leaving.empty() && chain == m_chain)
   {
     commands.run_all();
     updateSettings();

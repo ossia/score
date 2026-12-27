@@ -132,6 +132,8 @@ private:
   bool m_fadesInput{};
   bool m_rebuilding{};
   bool m_ready{};
+  //! Once the lanes and the patterns were given to the grid
+  bool m_built{};
 };
 
 using ExecutorFactory = Execution::ProcessComponentFactory_T<Executor>;

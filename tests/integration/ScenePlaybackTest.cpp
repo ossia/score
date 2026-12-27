@@ -1138,6 +1138,40 @@ TEST_CASE(
   });
 }
 
+TEMPLATE_TEST_CASE(
+    "a sequencer as it is made shows the pattern of the scene that plays",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    for(auto name : {"A", "B"})
+      p.scene(p.root(), name);
+    REQUIRE(Scenario::followsScenes(*m.patternSelect));
+    REQUIRE(m.patterns().size() == 2);
+    REQUIRE(Scenario::scenePatterns(*m.patternSelect) == std::vector{0, 1});
+    m.showPattern(1);
+    {
+      Stepper play{*p.doc};
+      play.tick();
+      play.gui();
+      for(int scene : {0, 1, 0, 1})
+      {
+        CAPTURE(scene);
+        launch(p.root(), scene);
+        play.tick();
+        play.tick();
+        play.gui();
+        CHECK(m.shownPattern() == scene);
+      }
+      play.plug.baseScenario()->baseInterval().stop();
+    }
+    process_events();
+    CHECK(m.shownPattern() == m.currentPattern());
+  });
+}
+
 TEST_CASE(
     "new sequencers play the pattern of the scene",
     "[integration][scenes][follow][sequencers]")
