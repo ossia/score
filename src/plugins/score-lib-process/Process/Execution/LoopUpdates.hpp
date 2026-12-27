@@ -12,13 +12,14 @@ inline void setupLoopUpdates(
     Process::ProcessModel& model, const std::shared_ptr<ossia::time_process>& process,
     const Context& context, QObject* receiver)
 {
+  // Sound publishes its bounds together with the corresponding PCM: the audio
+  // thread may have some to write already.
+  if(model.flags() & Process::ProcessFlags::OwnsLoopUpdates)
+    return;
+
   process->set_loops(model.loops());
   process->set_loop_duration(context.time(model.loopDuration()));
   process->set_start_offset(context.time(model.startOffset()));
-
-  // Sound publishes subsequent bounds together with the corresponding PCM.
-  if(model.flags() & Process::ProcessFlags::OwnsLoopUpdates)
-    return;
 
   const auto weak = context.weakSelf();
   con(model, &Process::ProcessModel::loopsChanged, receiver, [weak, process](bool b) {
