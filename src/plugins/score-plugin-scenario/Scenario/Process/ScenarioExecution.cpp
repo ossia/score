@@ -101,6 +101,13 @@ ScenarioComponentBase::~ScenarioComponentBase()
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
 }
 
+void ScenarioComponentBase::reserveRequests(std::size_t count)
+{
+  ProcessComponent::reserveRequests(count);
+  for(const auto& [id, comp] : m_ossia_intervals)
+    comp->reserveRequests(count);
+}
+
 void ScenarioComponentBase::aboutToSeek(ossia::time_value date)
 {
   date = contentDate(date);
@@ -826,7 +833,115 @@ StateComponent* ScenarioComponentBase::make<StateComponent, Scenario::StateModel
 
   m_ossia_states.insert({st.id(), elt});
 
+  connect(
+      &st, &Scenario::StateModel::eventChanged, this,
+      [this, &st](const Id<Scenario::EventModel>&, const Id<Scenario::EventModel>& to) {
+    moveState(st, to);
+  });
+
   return elt.get();
+}
+
+namespace
+{
+//! Made and freed off the audio thread
+struct StateMove
+{
+  std::shared_ptr<ossia::scenario> scenario;
+  std::shared_ptr<ossia::time_event> from, to;
+  std::vector<std::shared_ptr<ossia::time_process>> processes;
+  std::shared_ptr<ossia::time_interval> previous, next;
+  std::optional<ossia::time_event::storage> storage;
+
+  //! Returns true if the previous interval was playing towards an event that
+  //! has already happened: it stops
+  bool operator()()
+  {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(storage)
+      to->exchange_storage(*storage);
+
+    for(auto& proc : processes)
+    {
+      from->remove_time_process(proc.get());
+      to->add_time_process(std::move(proc));
+    }
+    if(next)
+      next->set_start_event(*to);
+    if(!previous)
+      return false;
+
+    previous->set_end_event(*to);
+    const auto happened = [](const ossia::time_event& ev) {
+      return (ev.get_status() & ossia::time_event::status::HAPPENED) != 0;
+    };
+    if(!previous->running() || !happened(*to) || happened(*from))
+      return false;
+    scenario->request_stop_interval(*previous, 0.);
+    return true;
+  }
+};
+}
+
+void ScenarioComponentBase::moveState(
+    const Scenario::StateModel& st, const Id<Scenario::EventModel>& to)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto state_it = m_ossia_states.find(st.id());
+  const auto event_it = m_ossia_timeevents.find(to);
+  if(state_it == m_ossia_states.end() || event_it == m_ossia_timeevents.end())
+    return;
+
+  auto& state = *state_it->second;
+  auto& event = *event_it->second;
+  if(!state.OSSIAEvent() || !event.OSSIAEvent()
+     || state.OSSIAEvent() == event.OSSIAEvent())
+    return;
+
+  const auto interval = [this](const OptionalId<Scenario::IntervalModel>& id) {
+    if(id)
+      if(auto it = m_ossia_intervals.find(*id); it != m_ossia_intervals.end())
+        return it->second->OSSIAInterval();
+    return std::shared_ptr<ossia::time_interval>{};
+  };
+
+  auto move = std::make_unique<StateMove>(StateMove{
+      .scenario = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process),
+      .from = state.OSSIAEvent(),
+      .to = event.OSSIAEvent(),
+      .processes = state.timeProcesses(),
+      .previous = interval(st.previousInterval()),
+      .next = interval(st.nextInterval()),
+      .storage = {}});
+
+  // With the state that moves, whether the event lists it already or not
+  std::size_t processes = move->processes.size();
+  std::size_t intervals = 1;
+  if(const auto* model = event.scoreEvent())
+  {
+    intervals += model->states().size();
+    for(const auto& id : model->states())
+      if(auto it = process().states.find(id); it != process().states.end())
+        processes += 1 + it->stateProcesses.size();
+  }
+  move->storage = event.storageFor(processes, intervals);
+  state.setOSSIAEvent(move->to);
+
+  std::weak_ptr<ScenarioComponentBase> self
+      = std::dynamic_pointer_cast<ScenarioComponentBase>(shared_from_this());
+  in_exec([move = std::move(move), gcq = weak_gc, edq = weak_edit, self,
+           previous = st.previousInterval()]() mutable {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if((*move)())
+      if(auto q = edq.lock())
+        q->enqueue([self, id = *previous] {
+          OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+          if(auto sc = self.lock())
+            sc->stopIntervalExecution(id);
+        });
+    if(auto q = gcq.lock())
+      q->enqueue(gc(std::move(move)));
+  });
 }
 
 template <>

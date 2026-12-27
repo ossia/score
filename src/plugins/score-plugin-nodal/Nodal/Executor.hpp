@@ -20,6 +20,7 @@ public:
   void stop() override;
   void cleanup() override;
   void aboutToSeek(ossia::time_value date) override;
+  void reserveRequests(std::size_t count) override;
 
 private:
   void childAdded(Process::ProcessModel& child);

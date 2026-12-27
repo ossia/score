@@ -32,6 +32,9 @@ public:
   void lazy_init() override;
   void stop() override;
   void cleanup() override;
+  void aboutToSeek(ossia::time_value date) override;
+  void setRestartable(bool b, ossia::time_value from) override;
+  void reserveRequests(std::size_t count) override;
   void setPropagationTarget(const std::shared_ptr<ossia::graph_node>& target) override;
 
   //! Hands the execution script the document as it now is (`Self`).

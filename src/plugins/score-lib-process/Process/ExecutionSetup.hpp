@@ -52,6 +52,28 @@ struct Transaction;
 SCORE_LIB_PROCESS_EXPORT std::size_t portKind(Process::PortType t) noexcept;
 struct SetupContext;
 
+//! What reaches inlets of the running document without going
+//! through a cable or an address.
+class SCORE_LIB_PROCESS_EXPORT DirectUser
+{
+public:
+  DirectUser() = default;
+  DirectUser(const DirectUser&) = delete;
+  DirectUser& operator=(const DirectUser&) = delete;
+  virtual ~DirectUser();
+
+protected:
+  //! Something it watches started or stopped running, or got a cable or an
+  //! address. UI thread.
+  virtual void targetChanged() = 0;
+  //! Applies now what targetChanged() may have left for later. UI thread.
+  virtual void applyChanges() = 0;
+
+private:
+  friend struct SetupContext;
+  std::vector<const QObject*> m_watched;
+};
+
 //! Shows in the interface, and tells the listeners of its address, that the
 //! execution wrote in a control: the last value it has, or this one. UI thread.
 SCORE_LIB_PROCESS_EXPORT void showExecuted(
@@ -76,6 +98,22 @@ public:
   //! thread.
   virtual std::shared_ptr<ossia::direct_target>
   directTarget(const QObject& object, const QString& member) = 0;
+};
+
+//! Where a message goes in the temporal pass: none of them when it is for a
+//! device.
+struct SCORE_LIB_PROCESS_EXPORT DirectRoute
+{
+  //! A control of a running process
+  Process::ControlInlet* inlet{};
+  ossia::inlet_target target;
+
+  //! Something in a running process, which takes the values as they are
+  std::shared_ptr<ossia::direct_target> other;
+
+  explicit operator bool() const noexcept { return inlet || other; }
+
+  ossia::value convert(const ossia::value& v) const;
 };
 
 struct SCORE_LIB_PROCESS_EXPORT SetupContext final
@@ -177,6 +215,14 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   void setDirectTargets(const Process::ProcessModel& process, DirectTargets& t);
   void removeDirectTargets(const Process::ProcessModel& process);
 
+  void watch(const QObject& target, DirectUser& user);
+  void unwatch(DirectUser& user);
+  void targetChanged(const QObject& target);
+  //! What is sent to devices has to look for its addresses again: some came, or
+  //! are about to be destroyed.
+  void devicesChanged();
+  //! The user is told when the answer may change.
+  DirectRoute directRoute(const State::AddressAccessor& address, DirectUser& user);
   void applyChanges();
 
   struct RegisteredPorts
@@ -235,8 +281,8 @@ private:
       const std::shared_ptr<ossia::graph_node>& node, Impl&&);
 
   void follow_published();
+  score::hash_map<const QObject*, ossia::small_vector<DirectUser*, 2>> m_users;
   bool m_followsPublished{};
-  bool m_followersPending{};
 
   template <typename Port_T, typename OssiaPort_T, typename Impl>
   void bind_address(

@@ -74,10 +74,25 @@ public:
   //! their audio there as well.
   virtual void setPropagationTarget(const std::shared_ptr<ossia::graph_node>&) { }
 
+  //! The process will be started again while it plays, at any sample, along with
+  //! many others: a clip, a cell of a launcher. What a start costs is then to be
+  //! prepared outside of the ticks. UI thread, best before the process plays.
+  //! It starts at `from`, and may then go back to its beginning.
+  virtual void setRestartable(bool, ossia::time_value from = {});
+
+  //! What holds the process can cut a tick in that many parts, each one a
+  //! request for its nodes: room for them is made here. UI thread.
+  virtual void reserveRequests(std::size_t count);
+
+  //! For the other nodes of a process, which it requests along with its own.
+  void reserveNodeRequests(const ossia::node_ptr& node, std::size_t count);
+
   //! The interval of the process is about to be sent to this date of it. What
   //! has to be there by then is made now: its commands go before the seek.
   //! UI thread.
   virtual void aboutToSeek(ossia::time_value date);
+  //! Whether what it plays from this date on is loaded. UI thread.
+  [[nodiscard]] virtual bool isLoaded(ossia::time_value date) const;
 
   const std::shared_ptr<ossia::time_process>& OSSIAProcessPtr()
   {

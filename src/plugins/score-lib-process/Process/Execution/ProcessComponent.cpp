@@ -31,6 +31,11 @@ void ProcessComponent::lazy_init() { }
 
 void ProcessComponent::aboutToSeek(ossia::time_value) { }
 
+bool ProcessComponent::isLoaded(ossia::time_value) const
+{
+  return true;
+}
+
 ossia::time_value ProcessComponent::contentDate(ossia::time_value date) const
 {
   const auto& model = process();
@@ -38,6 +43,26 @@ ossia::time_value ProcessComponent::contentDate(ossia::time_value date) const
      model.loops() && loop > 0)
     date.impl = ((date.impl % loop) + loop) % loop;
   return date + system().time(model.startOffset());
+}
+
+void ProcessComponent::setRestartable(bool b, ossia::time_value)
+{
+  if(b)
+    ProcessComponent::reserveRequests(ossia::graph_node::split_requests);
+}
+
+void ProcessComponent::reserveRequests(std::size_t count)
+{
+  reserveNodeRequests(node, count);
+}
+
+void ProcessComponent::reserveNodeRequests(const ossia::node_ptr& n, std::size_t count)
+{
+  if(!n)
+    return;
+  auto room = std::make_unique<ossia::token_request_vec>();
+  room->reserve(count);
+  in_exec([n, room = std::move(room)] { n->swap_requests_room(*room); });
 }
 
 ProcessComponent::ProcessComponent(
