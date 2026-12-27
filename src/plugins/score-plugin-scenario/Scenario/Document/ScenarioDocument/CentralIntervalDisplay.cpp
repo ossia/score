@@ -306,7 +306,12 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
 
 void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
 {
-  addPresetToSelection(parent, dat);
+  if(!addPresetToSelection(parent, dat))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    m.loadProcessFromPreset(parent.displayedInterval(), dat);
+    m.commit();
+  }
 }
 
 void CentralIntervalDisplay::on_visibleRectChanged(const QRectF&)

@@ -32,6 +32,7 @@
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <Library/ProcessesItemModel.hpp>
+#include <Library/Search.hpp>
 #include <Library/Snippet.hpp>
 
 #include <algorithm>
@@ -1218,10 +1219,15 @@ ProcessPicker* ProcessPicker::open(
     own->setParent(p);
 
   // Where it was asked, inside the screen
+  auto screen = QGuiApplication::screenAt(globalPos);
+  if(!screen)
+    screen = QGuiApplication::primaryScreen();
   QRect r{globalPos, p->size()};
-  if(auto screen = QGuiApplication::screenAt(globalPos))
+  if(screen)
   {
     const auto avail = screen->availableGeometry();
+    r.setSize(r.size().boundedTo(avail.size()));
+    p->resize(r.size());
     r.moveRight(std::min(r.right(), avail.right()));
     r.moveBottom(std::min(r.bottom(), avail.bottom()));
     r.moveLeft(std::max(r.left(), avail.left()));
@@ -1434,6 +1440,11 @@ ProcessPicker::ProcessPicker(
   }
   columns->addWidget(detailsPane, 4);
 
+  // On a small screen the list in the middle shrinks first
+  m->categories->setMinimumWidth(180);
+  m->processes->setMinimumWidth(160);
+  detailsPane->setMinimumWidth(300);
+
   auto footer = new QHBoxLayout;
   lay->addLayout(footer);
   footer->addWidget(new KeyHints{
@@ -1505,7 +1516,8 @@ ProcessPicker::ProcessPicker(
   setTabOrder(m->categories, m->processes);
   setTabOrder(m->processes, m->presets);
 
-  m->categories->setCurrentItem(first);
+  // What has the ports it was opened for is in any category
+  m->categories->setCurrentItem(m->options.requiredPorts.empty() ? first : m->all);
 }
 
 ProcessPicker::~ProcessPicker()

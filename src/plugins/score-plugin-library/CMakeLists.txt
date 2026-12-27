@@ -29,6 +29,7 @@ set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ProcessPicker.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ProjectLibraryWidget.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/RecursiveFilterProxy.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/Search.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/SystemLibraryWidget.hpp"
 
 )
@@ -53,6 +54,7 @@ set(SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ProcessPicker.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ProjectLibraryWidget.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/RecursiveFilterProxy.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/Search.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/SystemLibraryWidget.cpp"
 
 )

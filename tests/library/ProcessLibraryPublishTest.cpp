@@ -466,3 +466,70 @@ TEST_CASE("publish: 36k-entry storm, hot proxy mirrors the tree", "[library][ben
     REQUIRE(max_batch_ns / 1'000'000 < 200);
   });
 }
+
+TEST_CASE("search: the best answers come first", "[library][search]")
+{
+  using enum Library::SearchQuery::Kind;
+  const Library::SearchQuery drum{"drum"};
+  // In this order
+  const std::vector<std::optional<int>> ranks{
+      drum.rank(Process, "Drum"),
+      drum.rank(Process, "Drum machine"),
+      drum.rank(Process, "Big drum"),
+      drum.rank(Process, "Note rack", "pad drum kit"),
+      drum.rank(File, "drum"),
+      drum.rank(Preset, "drum"),
+      drum.rank(File, "drumkit"),
+      drum.rank(File, "a drum"),
+      drum.rank(File, "x", "drums"),
+      drum.rank(File, "humdrum"),
+      drum.rank(File, "kick", {}, "Drums/808")};
+  for(auto& rank : ranks)
+    REQUIRE(rank);
+  CHECK(std::ranges::is_sorted(ranks));
+  CHECK(std::ranges::adjacent_find(ranks) == ranks.end());
+  CHECK(!drum.rank(Process, "Automation", "curve"));
+
+  // Every word has to be somewhere
+  const Library::SearchQuery two{"  RACK drum "};
+  CHECK(two.rank(Process, "Note rack", "drum"));
+  CHECK(!two.rank(Process, "Note rack", "pad"));
+  CHECK(Library::SearchQuery{"   "}.empty());
+}
+
+TEST_CASE("search: the library shows the best answers first", "[library][search]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PrimedLibrarySettings primed{ctx};
+    Fixture f{ctx};
+    f.model.publish(f.entry({}, "a humwarble"));
+    f.model.publish(f.entry({"AAA"}, "warble two"));
+    f.model.publish(f.entry({"ZZZ"}, "warble"));
+    f.model.flushPending();
+
+    Library::ProcessFilterProxy proxy;
+    proxy.setSourceModel(&f.model);
+    QStringList before;
+    for(int i = 0; i < proxy.rowCount(); i++)
+      before.push_back(proxy.index(i, 0).data().toString());
+
+    proxy.setPattern("warble");
+    CHECK(proxy.bestMatch().data().toString() == "warble");
+    REQUIRE(proxy.rowCount() == 1);
+    QModelIndex under = proxy.index(0, 0);
+    while(proxy.rowCount(under) == 1)
+      under = proxy.index(0, 0, under);
+    CHECK(childNames(proxy, under) == QStringList{"ZZZ", "AAA", "a humwarble"});
+
+    // What comes while a word is there is sorted too
+    f.model.publish(f.entry({"MMM"}, "warbler"));
+    f.model.flushPending();
+    CHECK(
+        childNames(proxy, under) == QStringList{"ZZZ", "AAA", "MMM", "a humwarble"});
+    CHECK(proxy.bestMatch().data().toString() == "warble");
+
+    proxy.setPattern({});
+    CHECK(childNames(proxy, {}) == before);
+    checkMirror(f.model, proxy, {}, {});
+  });
+}
