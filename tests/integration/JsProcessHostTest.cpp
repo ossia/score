@@ -58,6 +58,7 @@
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/dataflow/nodes/midi.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
@@ -66,6 +67,7 @@
 #include <ossia/editor/scenario/time_sync.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Execution.hpp>
@@ -2410,4 +2412,121 @@ TEST_CASE("The time a document's tree takes to build", "[.benchmark][js]")
 
     plug.clear();
   });
+}
+
+TEST_CASE("A child is told where its run starts, not where its host jumps", "[unit][host][restart]")
+{
+  struct recording_process final : ossia::time_process
+  {
+    std::vector<ossia::token_request> seen;
+    void start() override { }
+    void state(const ossia::token_request& t) override { seen.push_back(t); }
+    void offset_impl(ossia::time_value) override { }
+    void transport_impl(ossia::time_value) override { }
+  };
+  const auto token = [](int64_t from, int64_t to, bool jump) {
+    ossia::token_request tk{};
+    tk.prev_date = ossia::time_value{from};
+    tk.date = ossia::time_value{to};
+    tk.discontinuity = jump;
+    return tk;
+  };
+
+  SECTION("one that plays with its host jumps with it")
+  {
+    ossia::child_processes children;
+    children.auto_start = true;
+    auto p = std::make_shared<recording_process>();
+    auto raw = p.get();
+    children.add_process(std::move(p), std::make_shared<ossia::nodes::forward_node>());
+    children.start();
+    children.state(token(0, 100, false));
+    children.state(token(100, 200, false));
+    children.state(token(0, 100, true));
+    REQUIRE(raw->seen.size() == 3);
+    CHECK(raw->seen[0].discontinuity);
+    CHECK_FALSE(raw->seen[1].discontinuity);
+    CHECK(raw->seen[2].discontinuity);
+  }
+  SECTION("one in its own time does not")
+  {
+    ossia::child_processes children;
+    children.auto_start = false;
+    auto p = std::make_shared<recording_process>();
+    auto raw = p.get();
+    children.add_process(std::move(p), std::make_shared<ossia::nodes::forward_node>());
+    children.start();
+    REQUIRE(children.start_child(*raw));
+    children.state(token(100, 200, false));
+    children.state(token(200, 300, true));
+    REQUIRE(raw->seen.size() == 2);
+    CHECK(raw->seen[0].discontinuity);
+    CHECK(raw->seen[0].prev_date == ossia::time_value{0});
+    CHECK_FALSE(raw->seen[1].discontinuity);
+
+    // Started again in one tick
+    children.stop_child(*raw);
+    REQUIRE(children.start_child(*raw));
+    raw->seen.clear();
+    children.state(token(300, 400, false));
+    REQUIRE(raw->seen.size() == 1);
+    CHECK(raw->seen[0].discontinuity);
+    CHECK(raw->seen[0].prev_date == ossia::time_value{0});
+    CHECK(raw->seen[0].date == ossia::time_value{100});
+  }
+}
+
+TEST_CASE("A hosted clip stopped and started in one tick plays from its start", "[unit][host][restart]")
+{
+  const bool restart = GENERATE(true, false);
+  const int offset = GENERATE(0, 100);
+  INFO((restart ? "restarted" : "stopped") << " in a tick that starts at " << offset);
+  ossia::execution_state st;
+  st.bufferSize = 512;
+  st.modelToSamplesRatio = 1.;
+  st.samplesToModelRatio = 1.;
+
+  auto node = std::make_shared<ossia::nodes::midi>(16);
+  ossia::nodes::midi::note_set notes;
+  notes.insert({ossia::time_value{0}, ossia::time_value{100000}, 60, 100});
+  node->set_notes(std::move(notes));
+  ossia::child_processes children;
+  children.auto_start = false;
+  auto process = std::make_shared<ossia::nodes::midi_node_process>(node);
+  auto raw = process.get();
+  children.add_process(std::move(process), node);
+  children.start();
+  REQUIRE(children.start_child(*raw));
+
+  using event = std::pair<int64_t, bool>;
+  int64_t date = 0;
+  const auto tick = [&](int start) {
+    ossia::token_request tk{};
+    tk.prev_date = ossia::time_value{date};
+    date += 512 - start;
+    tk.date = ossia::time_value{date};
+    tk.start_sample = start;
+    tk.length_sample = 512 - start;
+    children.state(tk);
+    ossia::graph_node& n = *node;
+    auto& out = static_cast<ossia::midi_outlet&>(*n.root_outputs()[0]).data.messages;
+    out.clear();
+    for(const auto& t : n.requested_tokens)
+      n.run(t, {&st});
+    n.requested_tokens.clear();
+    std::vector<event> res;
+    for(const auto& m : out)
+      res.emplace_back(m.timestamp, (m.get_status_code() & 0xF0) == 0x90);
+    return res;
+  };
+  CHECK(tick(0) == std::vector<event>{{0, true}});
+  CHECK(tick(0).empty());
+  children.stop_child(*raw);
+  if(restart)
+    REQUIRE(children.start_child(*raw));
+  std::vector<event> expected{{offset, false}};
+  if(restart)
+    expected.emplace_back(offset, true);
+  CHECK(tick(offset) == expected);
+  CHECK(tick(0).empty());
 }

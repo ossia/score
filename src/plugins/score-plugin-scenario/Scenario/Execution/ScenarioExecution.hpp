@@ -60,6 +60,8 @@ public:
 
   //! Plays the whole document from its start, unless it plays already.
   void playDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playDocument)
+  //! Goes on with what is paused, if anything is.
+  void resumeDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, resumeDocument)
   //! Stops what plays.
   void stopDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, stopDocument)
 

@@ -6,7 +6,14 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 
+#if defined(SCORE_JS_HAS_CLIPS)
+#include <Clips/ClipModel.hpp>
+#include <Clips/Launcher/LauncherClip.hpp>
+#include <Clips/Track/TrackClip.hpp>
+#endif
+
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 
 #include <Execution/DocumentPlugin.hpp>
@@ -57,6 +64,7 @@ constexpr Name names[]{
     {"waiting", Observation::What::Waiting},
     {"pending", Observation::What::Pending},
     {"runs", Observation::What::Runs},
+    {"scene", Observation::What::Scene},
     {"triggered", Observation::What::Triggered},
     {"alive", Observation::What::Alive},
     {"undoIndex", Observation::What::UndoIndex},
@@ -84,6 +92,18 @@ QStringList portKeys(const Process::ProcessModel& proc)
   for(auto p : proc.outlets())
     res.push_back(QStringLiteral("out:") + p->name());
   return res;
+}
+
+//! An interval, or what a clip plays
+Scenario::IntervalModel* playedBy(QObject* obj) noexcept
+{
+#if defined(SCORE_JS_HAS_CLIPS)
+  if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+    return &clip->content();
+  if(auto clip = qobject_cast<Clips::LauncherClip*>(obj))
+    return &clip->content();
+#endif
+  return qobject_cast<Scenario::IntervalModel*>(obj);
 }
 
 std::vector<Process::Port*> allPorts(QObject* obj)
@@ -310,7 +330,7 @@ void Observation::attach()
       }
       break;
     case What::Executing:
-      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+      if(auto itv = playedBy(obj))
         cons.push_back(
             connect(itv, &Scenario::IntervalModel::executingChanged, this, s));
       else if(auto proc = qobject_cast<Process::ProcessModel*>(obj))
@@ -320,7 +340,7 @@ void Observation::attach()
       }
       break;
     case What::Position:
-      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+      if(auto itv = playedBy(obj))
         cons.push_back(connect(
             &itv->duration, &Scenario::IntervalDurations::positionChanged, this,
             s));
@@ -330,12 +350,22 @@ void Observation::attach()
         cons.push_back(connect(itv, &Scenario::IntervalModel::dateChanged, this, s));
       else if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
         cons.push_back(connect(ts, &Scenario::TimeSyncModel::dateChanged, this, s));
+#if defined(SCORE_JS_HAS_CLIPS)
+      else if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+        cons.push_back(connect(clip, &Clips::TrackClip::placementChanged, this, s));
+#endif
       break;
     case What::Duration:
       if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
         cons.push_back(connect(
             &itv->duration, &Scenario::IntervalDurations::defaultDurationChanged, this,
             s));
+#if defined(SCORE_JS_HAS_CLIPS)
+      else if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+        cons.push_back(connect(clip, &Clips::TrackClip::placementChanged, this, s));
+      else if(auto clip = qobject_cast<Clips::LauncherClip*>(obj))
+        cons.push_back(connect(clip, &Clips::LauncherClip::placementChanged, this, s));
+#endif
       break;
     case What::Waiting:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
@@ -353,6 +383,22 @@ void Observation::attach()
     case What::Runs:
       if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
         cons.push_back(connect(itv, &Scenario::IntervalModel::runCountChanged, this, s));
+      break;
+    case What::Scene:
+      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+      {
+        // It has the scenes of the nearest one with some, which can change
+        for(QObject* p = itv; p; p = p->parent())
+        {
+          if(auto around = qobject_cast<Scenario::IntervalModel*>(p))
+          {
+            cons.push_back(connect(
+                around, &Scenario::IntervalModel::sceneStatusChanged, this, s));
+            cons.push_back(
+                connect(around, &Scenario::IntervalModel::scenesChanged, this, s));
+          }
+        }
+      }
       break;
     case What::Triggered:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
@@ -458,14 +504,14 @@ std::optional<QVariant> Observation::snapshot(QObject* obj) const
       return QVariant{keys};
     }
     case What::Executing:
-      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+      if(auto itv = playedBy(obj))
         return QVariant{itv->executing()};
       if(auto proc = qobject_cast<Process::ProcessModel*>(obj))
         return QVariant{proc->executing()};
       return QVariant{false};
     case What::Position:
       // The model keeps how far it played as a share of its nominal duration.
-      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+      if(auto itv = playedBy(obj))
         return QVariant{
             itv->duration.playPercentage() * itv->duration.defaultDuration().msec()};
       return QVariant{0.};
@@ -474,10 +520,20 @@ std::optional<QVariant> Observation::snapshot(QObject* obj) const
         return QVariant{itv->date().msec()};
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
         return QVariant{ts->date().msec()};
+#if defined(SCORE_JS_HAS_CLIPS)
+      if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+        return QVariant{clip->start().msec()};
+#endif
       return QVariant{0.};
     case What::Duration:
       if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
         return QVariant{itv->duration.defaultDuration().msec()};
+#if defined(SCORE_JS_HAS_CLIPS)
+      if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+        return QVariant{clip->clip().settings().length.msec()};
+      if(auto clip = qobject_cast<Clips::LauncherClip*>(obj))
+        return QVariant{clip->clip().settings().length.msec()};
+#endif
       return QVariant{0.};
     case What::Waiting:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
@@ -491,6 +547,12 @@ std::optional<QVariant> Observation::snapshot(QObject* obj) const
       if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
         return QVariant{itv->runCount()};
       return QVariant{0};
+    case What::Scene:
+      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+        if(auto src = Scenario::closestParentWithScenes(*itv))
+          if(const auto& scene = src.interval->sceneStatus().current)
+            return QVariant{src.settings->nameOf(*scene)};
+      return QVariant{};
     case What::Triggered:
       // How many times the sync fired since the observation started.
       return QVariant{m_fired};
@@ -572,7 +634,7 @@ void Observation::fire()
   if(m_last
      && (m_what == What::Tags ? score::sameTagValue(*m_last, *cur) : *m_last == *cur))
     return;
-  m_last = cur;
+  const auto previous = std::exchange(m_last, cur);
 
   if(!m_callback.isCallable())
     return;
@@ -580,7 +642,10 @@ void Observation::fire()
   // A copy: the callback may dispose this observation.
   auto cb = m_callback;
   const QPointer engine = qjsEngine(this);
-  auto res = cb.call({toJs(*cur)});
+  QJSValueList args{toJs(*cur)};
+  if(m_what == What::Scene)
+    args.push_back(toJs(previous.value_or(QVariant{})));
+  auto res = cb.call(args);
   if(res.isError())
   {
     qWarning().noquote() << "Editor.observe: the callback threw:" << res.toString()

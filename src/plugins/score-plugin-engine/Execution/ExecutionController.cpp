@@ -168,6 +168,12 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
         request_play_global(true);
     });
     connect(
+        &m_scenario.execution(), &Scenario::ScenarioExecution::resumeDocument, this,
+        [this] {
+      if(m_clock && m_clock->paused())
+        request_play_global(true);
+    });
+    connect(
         &m_scenario.execution(), &Scenario::ScenarioExecution::stopDocument, this,
         &ExecutionController::request_stop);
     connect(
@@ -175,6 +181,12 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
         this, [this](Scenario::IntervalModel* itv, const TimeVal& t) {
       if(itv)
         request_play_from_here(*itv, t);
+    });
+    connect(
+        &m_scenario.execution(), &Scenario::ScenarioExecution::jumpInInterval, this,
+        [this](Scenario::IntervalModel* itv, const TimeVal& t, double rate, double late) {
+      if(itv)
+        request_jump(*itv, t, rate, late);
     });
     connect(
         &m_scenario.execution(), &Scenario::ScenarioExecution::beginScrub, this,
@@ -626,18 +638,36 @@ void ExecutionController::request_play_from_here(
 
   auto model = currentScenarioModel();
   const Scenario::IntervalModel* root = model ? &model->baseInterval() : nullptr;
+  // The interval the clock plays; transport dates are relative to it.
+  const Scenario::IntervalModel* played
+      = m_clock && m_clock->scenario ? &m_clock->scenario->baseInterval().scoreInterval()
+                                     : root;
   if(&itv == root)
-    return request_play_from_here(t);
+  {
+    if(deferIfInTransition([this, itv = QPointer{&itv}, t] {
+         if(itv)
+           request_play_from_here(*itv, t);
+       }))
+      return;
+    // Stopped, the date would be one of the interval that is shown
+    const auto pres = currentScenarioPresenter();
+    const bool shown = !pres || !pres->displayedElements.initialized()
+                       || &pres->displayedInterval() == root;
+    if(m_clock ? played == root : shown)
+      return request_play_from_here(t);
+    if(m_clock)
+      request_stop();
+    request_play_interval(itv, {}, t);
+    return;
+  }
 
   if(!m_clock)
   {
     request_play_interval(itv, {}, t);
     return;
   }
-
-  // The interval the clock plays; transport dates are relative to it.
-  const Scenario::IntervalModel* played
-      = m_clock->scenario ? &m_clock->scenario->baseInterval().scoreInterval() : root;
+  if(!played)
+    return;
   if(&itv == played)
   {
     m_transport->requestTransport(t);
@@ -663,19 +693,40 @@ void ExecutionController::request_play_from_here(
   }
 
   // Otherwise transport the played interval to t, expressed in its time base.
-  TimeVal date = t;
-  const Scenario::IntervalModel* cur = &itv;
-  while(cur && cur != played)
+  // What a process hosts has none: there is nowhere to move it to.
+  if(const auto date = Scenario::dateInParent(itv, t, *played))
+    m_transport->requestTransport(*date);
+}
+
+void ExecutionController::request_jump(
+    Scenario::IntervalModel& itv, TimeVal t, double rate, double late)
+{
+  // One that is over starts again in the scenario that plays
+  const auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent());
+  // An external transport decides when it moves
+  const bool over = Scenario::coming(itv) == Scenario::Coming::Over;
+  if(!(rate > 0. || over) || closing() || m_transition != 0 || !m_clock || m_clock->paused()
+     || !m_clock->scenario || !(itv.executing() || over)
+     || !m_transport->isLocal())
+    return request_play_from_here(itv, t);
+
+  auto& base = m_clock->scenario->baseInterval();
+  if(&base.scoreInterval() == &itv)
   {
-    // What a process hosts has no date on the timeline of the played
-    // interval: there is nowhere to move it to.
-    if(auto scenar = cur->parent(); scenar && Process::asHost(scenar->parent()))
-      return;
-    date += cur->date();
-    cur = Scenario::closestParentInterval(cur->parent());
+    const auto& ctx = m_clock->context;
+    base.aboutToSeek(ctx.time(t));
+    ctx.executionQueue.enqueue(
+        [itv = base.OSSIAInterval(), time = ctx.time(t), rate, late] {
+      if(itv && !itv->transport_late(time, rate, late))
+        itv->request_transport(time, rate);
+    });
+    return;
   }
-  if(cur)
-    m_transport->requestTransport(date);
+  if(scenar)
+    if(auto comp
+       = score::findComponent<Execution::ScenarioComponentBase>(scenar->components()))
+      return comp->playIntervalFrom(itv, t, rate, late);
+  request_play_from_here(itv, t);
 }
 
 void ExecutionController::request_begin_scrub(TimeVal t)
