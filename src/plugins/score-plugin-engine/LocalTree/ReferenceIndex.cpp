@@ -300,7 +300,10 @@ void ReferenceIndex::schedule()
   m_scheduled = true;
   QTimer::singleShot(0, this, [this] {
     m_scheduled = false;
-    const bool all = std::exchange(m_pendingAll, false);
+    // Every listener hears of every referrer
+    constexpr std::size_t max_single_changes = 64;
+    const bool all = std::exchange(m_pendingAll, false)
+                     || m_pending.size() > max_single_changes;
     auto pending = std::move(m_pending);
     m_pending.clear();
     if(all)
