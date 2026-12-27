@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ScenarioInspectorWidgetFactoryWrapper.hpp"
 
+#include <Process/Process.hpp>
+
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -91,7 +93,10 @@ QWidget* ScenarioInspectorWidgetFactoryWrapper::make(
 bool ScenarioInspectorWidgetFactoryWrapper::update(
     QWidget* cur, const QList<const IdentifiedObjectAbstract*>& obj) const
 {
-  if(obj.size() <= 1 || !matches(obj))
+  if(obj.size() <= 1)
+    return false;
+  // Several clips have an inspector of their own; several processes, an empty one
+  if(!matches(obj) && !qobject_cast<const Process::ProcessModel*>(obj.front()))
     return false;
 
   auto w = qobject_cast<SummaryInspectorWidget*>(cur);
