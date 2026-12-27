@@ -18,6 +18,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ArrowButton.hpp>
+#include <score/widgets/FormRows.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -61,6 +62,7 @@
 #include <QStyleOptionComboBox>
 #include <QWheelEvent>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/math.hpp>
 #include <algorithm>
 namespace Process
@@ -192,12 +194,48 @@ private:
 };
 }
 
+//! What the rows of a port are made from and can change without a signal, as when
+//! it is loaded again
+struct PortListWidget::Shown
+{
+  State::AddressAccessor address;
+  std::vector<Path<Process::Cable>> cables;
+  State::Domain domain;
+  double gain{};
+  Process::pan_weight pan;
+
+  explicit Shown(const Port& port)
+      : address{port.address()}
+      , cables{port.cables()}
+  {
+    if(auto control = qobject_cast<const ControlInlet*>(&port))
+      domain = control->domain();
+    else if(auto control = qobject_cast<const ControlOutlet*>(&port))
+      domain = control->domain();
+    else if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+    {
+      gain = audio->gain();
+      pan = audio->pan();
+    }
+  }
+  bool operator==(const Shown&) const = default;
+};
+
+struct PortListWidget::PortRows
+{
+  //! Null once it is deleted, even if another one is where it was
+  QPointer<const Port> port;
+  Shown shown;
+  QPointer<QToolButton> remove;
+};
+
 PortListWidget::PortListWidget(
     const Process::ProcessModel& proc, const score::DocumentContext& ctx,
     QWidget* parent)
     : QWidget{parent}
     , m_process{proc}
     , m_ctx{ctx}
+    , m_lists{List{.name = "PortListInputs"}, List{.name = "PortListOutputs"}}
 {
   auto lay = new Inspector::VBoxLayout{this};
   lay->setSpacing(0);
@@ -211,53 +249,132 @@ PortListWidget::PortListWidget(
   con(proc, &Process::ProcessModel::outletsChanged, this, &PortListWidget::reload);
 }
 
+PortListWidget::~PortListWidget() = default;
+
 void PortListWidget::reload()
 {
-  // What was folded stays folded
-  const bool inputs = !m_inputs || m_inputs->isExpanded();
-  const bool outputs = !m_outputs || m_outputs->isExpanded();
-  // Without ports there is no new section to replace them
-  delete std::exchange(m_inputs, nullptr);
-  delete std::exchange(m_outputs, nullptr);
-
+  // Some processes change both and only tell one: a list whose ports are the same
+  // is not touched
   const auto host = m_process.asHost();
-  auto add = [this, host](
-                 const QString& title, const QString& name, const auto& ports,
-                 QWidget* button, bool expanded) {
-    auto* section = new Inspector::Section{title, this};
-    section->setObjectName(name);
-    section->content()->setObjectName(name + QStringLiteral("Rows"));
-    if(button)
-      section->addHeaderWidget(button);
-    const auto user_ports = m_process.userPorts();
-    for(auto port : ports)
-    {
-      if(host && !host->usesOwnPorts() && !host->innerPort(*port))
-        continue;
-      PortWidgetSetup::setupInInspector(*port, m_ctx, section->rows(), section->form());
-      if(user_ports && user_ports->contains(*port))
-        section->rows().addRow(QString{}, makeUserPortEditor(*port));
-    }
-    section->setExpanded(expanded);
-    layout()->addWidget(section);
-    return section;
+  const auto listed = [&](const auto& all) {
+    std::vector<const Port*> ports;
+    ports.reserve(all.size());
+    for(const Port* port : all)
+      if(!host || host->usesOwnPorts() || host->innerPort(*port))
+        ports.push_back(port);
+    return ports;
   };
-  if(auto button = makeAddButton(true); button || !m_process.inlets().empty())
-    m_inputs = add(
-        tr("Inputs"), QStringLiteral("PortListInputs"), m_process.inlets(), button,
-        inputs);
-  if(auto button = makeAddButton(false); button || !m_process.outlets().empty())
-    m_outputs = add(
-        tr("Outputs"), QStringLiteral("PortListOutputs"), m_process.outlets(), button,
-        outputs);
+  update(m_lists[0], true, !m_process.inlets().empty(), listed(m_process.inlets()));
+  update(m_lists[1], false, !m_process.outlets().empty(), listed(m_process.outlets()));
 }
 
-QWidget* PortListWidget::makeAddButton(bool input)
+void PortListWidget::update(
+    List& list, bool input, bool any, const std::vector<const Port*>& ports)
 {
-  const auto ports = m_process.userPorts();
-  if(!ports || ports->newPorts(input).empty())
-    return nullptr;
+  const auto user_ports = m_process.userPorts();
+  const bool add = user_ports && !user_ports->newPorts(input).empty();
+  if(!add && !any)
+  {
+    if(list.section)
+      list.expanded = list.section->isExpanded();
+    delete std::exchange(list.section, nullptr);
+    list.rows.clear();
+    list.form.reset();
+    return;
+  }
 
+  if(!list.section)
+  {
+    // What was folded stays folded
+    list.section = new Inspector::Section{input ? tr("Inputs") : tr("Outputs"), this};
+    list.section->setObjectName(QLatin1String{list.name});
+    list.section->content()->setObjectName(
+        QLatin1String{list.name} + QStringLiteral("Rows"));
+    list.section->setExpanded(list.expanded);
+    list.form.emplace(list.section->rows(), *list.section->header());
+    static_cast<QBoxLayout*>(layout())->insertWidget(input ? 0 : -1, list.section);
+  }
+  if(add && !list.add)
+  {
+    list.add = makeAddButton(input);
+    list.section->addHeaderWidget(list.add);
+  }
+  else if(!add)
+  {
+    delete list.add;
+  }
+
+  ossia::hash_map<const Port*, int> places;
+  places.reserve(list.rows.size());
+  for(int k = 0; k < std::ssize(list.rows); k++)
+  {
+    // One that is not there anymore can be where a new one is
+    const auto& r = list.rows[k];
+    if(r.port && bool(r.remove) == (user_ports && user_ports->contains(*r.port))
+       && r.shown == Shown{*r.port})
+      places.emplace(r.port.data(), k);
+  }
+  std::vector<int> from;
+  from.reserve(ports.size());
+  std::vector<PortRows> rows;
+  rows.reserve(ports.size());
+  for(auto port : ports)
+  {
+    const auto it = places.find(port);
+    from.push_back(it != places.end() ? it->second : -1);
+    if(it != places.end())
+      rows.push_back(std::move(list.rows[it->second]));
+    else
+      rows.push_back({.port = port, .shown = Shown{*port}});
+  }
+  list.rows = std::move(rows);
+
+  auto& form = list.section->rows();
+  list.form->arrange(from, [&](int i) {
+    auto& row = list.rows[i];
+    const Port& port = *ports[i];
+    const int first = form.rowCount();
+    PortWidgetSetup::setupInInspector(port, m_ctx, form, list.section->form());
+    if(user_ports && user_ports->contains(port))
+      form.addRow(QString{}, makeUserPortEditor(port, row.remove));
+    if(first < form.rowCount())
+      for(auto role : {QFormLayout::LabelRole, QFormLayout::FieldRole})
+        if(auto item = form.itemAt(first, role); item && item->widget())
+          return follow(list, port, *item->widget());
+  });
+  // It can be that nothing keeps them anymore
+  for(auto& row : list.rows)
+    if(row.remove)
+      showWhyKept(*row.remove, *row.port);
+}
+
+void PortListWidget::follow(List& list, const Port& port, QWidget& rows)
+{
+  // All rows follow these by themselves, but not always a new domain
+  const auto changed = [&list, &port] {
+    const auto it
+        = ossia::find_if(list.rows, [&](const auto& r) { return r.port == &port; });
+    if(it != list.rows.end())
+      it->shown = Shown{port};
+  };
+  connect(&port, &Port::cablesChanged, &rows, changed);
+  connect(&port, &Port::addressChanged, &rows, changed);
+  if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+  {
+    connect(audio, &AudioOutlet::gainChanged, &rows, changed);
+    connect(audio, &AudioOutlet::panChanged, &rows, changed);
+  }
+}
+
+void PortListWidget::showWhyKept(QToolButton& remove, const Port& port) const
+{
+  const auto kept = m_process.userPorts()->whyKept(port);
+  remove.setEnabled(kept.isEmpty());
+  score::setHelp(&remove, kept.isEmpty() ? tr("Remove the port") : kept);
+}
+
+QToolButton* PortListWidget::makeAddButton(bool input)
+{
   auto button = new QToolButton{this};
   button->setObjectName(
       input ? QStringLiteral("AddInput") : QStringLiteral("AddOutput"));
@@ -284,7 +401,8 @@ QWidget* PortListWidget::makeAddButton(bool input)
   return button;
 }
 
-QWidget* PortListWidget::makeUserPortEditor(const Port& port)
+QWidget*
+PortListWidget::makeUserPortEditor(const Port& port, QPointer<QToolButton>& remove)
 {
   auto row = new QWidget{this};
   auto hl = new score::MarginLess<QHBoxLayout>{row};
@@ -302,13 +420,10 @@ QWidget* PortListWidget::makeUserPortEditor(const Port& port)
   });
   hl->addWidget(name, 1);
 
-  auto remove = new QToolButton{row};
+  remove = new QToolButton{row};
   remove->setObjectName(QStringLiteral("RemovePort"));
   remove->setText(QStringLiteral("\u2212"));
   remove->setAutoRaise(true);
-  const auto kept = m_process.userPorts()->whyKept(port);
-  remove->setEnabled(kept.isEmpty());
-  score::setHelp(remove, kept.isEmpty() ? tr("Remove the port") : kept);
   connect(
       remove, &QToolButton::clicked, this,
       [this, p] {

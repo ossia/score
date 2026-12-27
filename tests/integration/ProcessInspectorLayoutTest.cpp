@@ -456,8 +456,8 @@ TEST_CASE(
 
     ports->reload();
     score::test::settle();
-    // Rebuilt: a new section, folded as the old one was
-    CHECK(!inputs);
+    // The same section, as folded as it was
+    CHECK(inputs);
     REQUIRE(sectionOf("PortListInputs"));
     REQUIRE(rowsOf("PortListInputs"));
     CHECK(!sectionOf("PortListInputs")->isExpanded());
