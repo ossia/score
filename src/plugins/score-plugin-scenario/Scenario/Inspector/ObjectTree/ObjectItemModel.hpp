@@ -14,6 +14,7 @@
 #include <QAbstractItemModel>
 #include <QContextMenuEvent>
 #include <QLabel>
+#include <QPointer>
 #include <QTreeView>
 #include <QVBoxLayout>
 
@@ -34,7 +35,7 @@ class SCORE_PLUGIN_SCENARIO_EXPORT ObjectItemModel final
   W_OBJECT(ObjectItemModel)
 public:
   ObjectItemModel(const score::DocumentContext& ctx, QObject* parent);
-  void setSelected(QList<const IdentifiedObjectAbstract*> sel);
+  void setSelected(const QList<const IdentifiedObjectAbstract*>& sel);
 
   QModelIndex index(int row, int column, const QModelIndex& parent) const override;
   QModelIndex parent(const QModelIndex& child) const override;
@@ -64,6 +65,11 @@ public:
 private:
   template <typename Processes>
   void followProcesses(const Processes& processes);
+  //! What is shown for a selection
+  static QList<const QObject*> rootsOf(const QList<const IdentifiedObjectAbstract*>& sel);
+  //! What is under another root, as a merged event: only shown there meanwhile
+  static ossia::hash_set<const QObject*> nestedRoots(const QList<const QObject*>& roots);
+  void reset(QList<const QObject*> roots);
   void setupConnections();
   void cleanConnections();
 
@@ -72,21 +78,55 @@ private:
   template <typename... Args>
   void recompute(Args&&...)
   {
-    beginResetModel();
-    cleanConnections();
-
-    setupConnections();
-    endResetModel();
-
+    reset(m_root);
     changed();
+    refreshLater();
   }
 
+  template <typename T>
+  void onAdded(const T&)
+  {
+    refreshLater();
+  }
+  template <typename T>
+  void onRemoved(const T& object)
+  {
+    if(m_rows.of.contains(&object))
+      recompute();
+  }
+
+  //! Once a command is over: as if what is selected was selected now
+  void refreshLater();
+  void refresh();
+
+  //! What the views are told until the next reset. In the middle of a command an
+  //! object can be in two others, or in none: here it is always once.
+  struct Row
+  {
+    const QObject* object{};
+    int parent{-1};
+    int row{};
+    std::vector<int> children;
+    bool operator==(const Row&) const = default;
+  };
+  struct Rows
+  {
+    std::vector<Row> list;
+    ossia::hash_map<const QObject*, int> of;
+    void add(const QObject& object, int parent);
+  };
+  static Rows makeRows(const QList<const QObject*>& roots);
+  const Row* rowOf(const QModelIndex& index) const;
+
+  Rows m_rows;
+  std::vector<QPointer<const IdentifiedObjectAbstract>> m_selected;
   QList<const QObject*> m_root;
   QMetaObject::Connection m_con;
   mutable QMap<const QObject*, QPointer<const QObject>> m_aliveMap;
 
   const score::DocumentContext& m_ctx;
   std::vector<QMetaObject::Connection> m_itemCon;
+  bool m_refreshing{};
 };
 
 class ObjectWidget final : public QTreeView
