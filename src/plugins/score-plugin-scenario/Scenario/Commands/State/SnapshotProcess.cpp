@@ -8,12 +8,15 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 
 #include <LocalTree/ScriptableProcessComponent.hpp>
 
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 namespace Scenario::Command
 {

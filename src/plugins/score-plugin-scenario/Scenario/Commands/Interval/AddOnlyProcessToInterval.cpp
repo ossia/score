@@ -29,6 +29,7 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <stdexcept>
 #include <vector>
 
 namespace Scenario
@@ -136,8 +137,8 @@ Process::ProcessModel& LoadOnlyLayerInInterval::redo(
   auto key = obj[score::StringConstant().uuid].to<UuidKey<Process::ProcessModel>>();
 
   auto fac = ctx.app.interfaces<Process::ProcessFactoryList>().get(key);
-  SCORE_ASSERT(fac);
-  // TODO handle missing process
+  if(!fac)
+    throw std::runtime_error("Unknown process");
   JSONObject::Deserializer des{obj};
   auto proc = fac->load(des.toVariant(), ctx, &interval);
   const auto ports = proc->findChildren<Process::Port*>();

@@ -7,12 +7,19 @@
 
 #include <Scenario/Commands/Cohesion/CreateCurves.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
+#include <Scenario/Process/ScenarioSelection.hpp>
 
 #include <Automation/AutomationModel.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <LocalTree/ScriptableReference.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 
@@ -310,6 +317,15 @@ void Macro::addLayer(const SlotPath& slotpath, const Process::ProcessModel& proc
 void Macro::showRack(const IntervalModel& interval)
 {
   m.submit(new ShowRack{interval});
+}
+
+void Macro::moveSlot(const Scenario::IntervalModel& interval, int from, int to)
+{
+  if(from == to)
+    return;
+  const auto height = interval.getSmallViewSlot(from).height;
+  m.submit(new MoveLayerInNewSlot{interval, from, to});
+  resizeSlot(interval, SlotPath{interval, from < to ? to - 1 : to}, height);
 }
 
 void Macro::resizeSlot(
