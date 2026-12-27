@@ -1,30 +1,47 @@
 // The rows of the Objects panel are the processes that they show.
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/Event/SplitEvent.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/SetProcessPosition.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
+#include <Scenario/Commands/Scenario/Deletions/RemoveSelection.hpp>
 #include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
+#include <Scenario/Commands/Scenario/Merge/MergeTimeSyncs.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>
+#include <Scenario/Commands/TimeSync/SplitTimeSync.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
 #include <score/selection/SelectionStack.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+#include <core/document/DocumentView.hpp>
 
+#include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QGraphicsView>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMimeData>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeView>
 
 #include <score_test/App.hpp>
@@ -38,6 +55,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace
@@ -469,6 +487,296 @@ TEST_CASE("The Objects panel scrolls to what is selected elsewhere", "[integrati
       REQUIRE(view.height() > place.height());
       CHECK(place.top() >= 0);
       CHECK(place.bottom() <= view.bottom());
+    }
+  });
+}
+
+namespace
+{
+//! Whether the rows are a tree: each object once, under the parent that it names.
+//! It ends whatever the model says.
+bool isTree(const QAbstractItemModel& model)
+{
+  std::set<const void*> seen;
+  const std::function<bool(const QModelIndex&)> check = [&](const QModelIndex& parent) {
+    for(int i = 0, n = model.rowCount(parent); i < n; i++)
+    {
+      const auto idx = model.index(i, 0, parent);
+      if(!idx.isValid() || idx.row() != i || idx.parent() != parent
+         || !seen.insert(idx.internalPointer()).second || !check(idx))
+        return false;
+    }
+    return true;
+  };
+  return check({});
+}
+
+//! Syncs with several events, events with several states, some of them linked
+struct Syncs
+{
+  score::Document& doc;
+  Scenario::ProcessModel& scenario = score::test::base_scenario(doc);
+  CommandDispatcher<> disp{doc.context().commandStack};
+  using EventId = Id<Scenario::EventModel>;
+  using StateId = Id<Scenario::StateModel>;
+
+  EventId sync(int seconds, double y)
+  {
+    auto* cmd = new Scenario::Command::CreateTimeSync_Event_State{
+        scenario, TimeVal::fromMsecs(1000 * seconds), y};
+    const auto id = cmd->createdEvent();
+    disp.submit(cmd);
+    return id;
+  }
+  EventId event(const EventId& beside, double y)
+  {
+    auto* cmd = new Scenario::Command::CreateEvent_State{
+        scenario, scenario.events.at(beside).timeSync(), y};
+    const auto id = cmd->createdEvent();
+    disp.submit(cmd);
+    return id;
+  }
+  void state(const EventId& ev, double y)
+  {
+    disp.submit(new Scenario::Command::CreateState{scenario, ev, y});
+  }
+  void link(const StateId& from, const StateId& to)
+  {
+    disp.submit(new Scenario::Command::CreateInterval{scenario, from, to});
+  }
+  StateId stateOf(const EventId& ev, int i) const
+  {
+    return scenario.events.at(ev).states()[i];
+  }
+  Scenario::TimeSyncModel& syncOf(const EventId& ev) const
+  {
+    return scenario.timeSyncs.at(scenario.events.at(ev).timeSync());
+  }
+
+  // a (3 states) and b on a sync, c and d (2 states) on another, e (2 states) and f alone
+  EventId a = sync(1, 0.1), b = event(a, 0.4);
+  EventId c = sync(3, 0.1), d = event(c, 0.4);
+  EventId e = sync(5, 0.6), f = sync(7, 0.8);
+
+  explicit Syncs(score::Document& d_)
+      : doc{d_}
+  {
+    state(a, 0.2);
+    state(a, 0.3);
+    state(d, 0.5);
+    state(e, 0.7);
+    link(stateOf(a, 1), stateOf(c, 0));
+    link(stateOf(d, 0), stateOf(e, 0));
+  }
+
+  QList<const IdentifiedObjectAbstract*> all() const
+  {
+    QList<const IdentifiedObjectAbstract*> res{
+        &syncOf(a), &syncOf(c), &scenario.events.at(e),
+        &scenario.states.at(stateOf(f, 0))};
+    for(auto& itv : scenario.intervals)
+      res.push_back(&itv);
+    return res;
+  }
+
+  //! Everything that takes children from an object to give them to another one
+  std::vector<std::pair<const char*, std::function<score::Command*()>>> commands()
+  {
+    using namespace Scenario::Command;
+    const auto remove = [this](const auto&... objects) {
+      Selection sel;
+      (sel.append(&objects), ...);
+      return new RemoveSelection{scenario, sel};
+    };
+    return {
+        {"split the first state",
+         [=, this] { return new SplitEvent{scenario, a, {stateOf(a, 0)}}; }},
+        {"split the middle state",
+         [=, this] { return new SplitEvent{scenario, a, {stateOf(a, 1)}}; }},
+        {"split the last states",
+         [=, this] { return new SplitEvent{scenario, a, {stateOf(a, 1), stateOf(a, 2)}}; }},
+        {"split the whole event",
+         [=, this] { return new SplitWholeEvent{scenario.events.at(a)}; }},
+        {"desynchronize the first event",
+         [=, this] { return new SplitTimeSync{syncOf(a), {a}}; }},
+        {"desynchronize the last event",
+         [=, this] { return new SplitTimeSync{syncOf(c), {d}}; }},
+        {"desynchronize all", [=, this] { return new SplitWholeSync{syncOf(c)}; }},
+        {"merge events of one sync", [=, this] { return new MergeEvents{scenario, a, b}; }},
+        {"merge them the other way", [=, this] { return new MergeEvents{scenario, b, a}; }},
+        {"merge events of two syncs", [=, this] { return new MergeEvents{scenario, b, f}; }},
+        {"merge syncs",
+         [=, this] { return new MergeTimeSyncs{scenario, syncOf(f).id(), syncOf(e).id()}; }},
+        {"merge syncs of several events",
+         [=, this] { return new MergeTimeSyncs{scenario, syncOf(f).id(), syncOf(c).id()}; }},
+        {"remove the first state",
+         [=, this] { return remove(scenario.states.at(stateOf(a, 0))); }},
+        {"remove an event", [=, this] { return remove(scenario.events.at(a)); }},
+        {"remove two events",
+         [=, this] { return remove(scenario.events.at(a), scenario.events.at(d)); }},
+        {"remove a sync", [=, this] { return remove(syncOf(c)); }},
+        {"remove intervals", [=, this] {
+      Selection sel;
+      for(auto& itv : scenario.intervals)
+        sel.append(&itv);
+      return new RemoveSelection{scenario, sel};
+    }}};
+  }
+};
+}
+
+TEST_CASE("The objects are a tree at every moment of a command", "[integration][objects][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Syncs s{*doc};
+    doc->context().selectionStack.pushNewSelection({});
+    score::test::settle();
+    auto& stack = doc->commandStack();
+
+    // Without the panel first: it could follow wrong rows for ever
+    bool broken = false;
+    for(const auto& [name, make] : s.commands())
+    {
+      INFO(name);
+      Scenario::ObjectItemModel model{doc->context(), nullptr};
+      int resets = 0, wrong = 0;
+      QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&] {
+        resets++;
+        wrong += !isTree(model);
+      });
+      model.setSelected(s.all());
+      const auto check = [&](const char* when) {
+        INFO(when);
+        CHECK(wrong == 0);
+        CHECK(isTree(model));
+        broken |= wrong > 0 || !isTree(model);
+        wrong = 0;
+      };
+      const auto rows = [&] {
+        std::vector<const void*> res;
+        const std::function<void(const QModelIndex&)> add = [&](const QModelIndex& p) {
+          for(int i = 0, n = model.rowCount(p); i < n && res.size() < 100; i++)
+          {
+            const auto idx = model.index(i, 0, p);
+            res.push_back(idx.internalPointer());
+            add(idx);
+          }
+        };
+        add({});
+        return res.size();
+      };
+      const auto before = rows();
+      check("before");
+      s.disp.submit(make());
+      check("done");
+      stack.undo();
+      check("undone");
+      // What was removed is another object once it is back: not a root anymore
+      if(!QString{name}.startsWith("remove") && !QString{name}.startsWith("merge")
+         && !QString{name}.startsWith("desynchronize"))
+        CHECK(rows() == before);
+      stack.redo();
+      check("redone");
+      stack.undo();
+      check("undone again");
+    }
+    REQUIRE_FALSE(broken);
+
+    // Then with it, and several objects selected
+    auto& tree = objectsOf(ctx);
+    for(const auto& [name, make] : s.commands())
+    {
+      INFO(name);
+      Selection sel;
+      for(auto* obj : s.all())
+        sel.append(obj);
+      sel.append(&s.scenario.states.at(s.stateOf(s.a, 1)));
+      doc->context().selectionStack.pushNewSelection(sel);
+      score::test::settle();
+      REQUIRE(tree.model()->rowCount() > 3);
+      s.disp.submit(make());
+      for(int i = 0; i < 2; i++)
+      {
+        score::test::settle();
+        CHECK(isTree(*tree.model()));
+        stack.undo();
+        score::test::settle();
+        CHECK(isTree(*tree.model()));
+        if(i == 0)
+          stack.redo();
+      }
+    }
+
+    // "Desynchronize" in the inspector of a state: an event of several states is split,
+    // then its sync; one of several events only leaves its sync; else both are created
+    std::vector<Id<Scenario::StateModel>> states;
+    for(const auto& ev : {s.a, s.b, s.d, s.e, s.f})
+      for(const auto& id : s.scenario.events.at(ev).states())
+        states.push_back(id);
+    for(const auto& id : states)
+    {
+      INFO("state " << id.val());
+      doc->context().selectionStack.pushNewSelection({&s.scenario.states.at(id)});
+      score::test::settle(5);
+      QToolButton* button{};
+      for(auto* b : ctx.mainWindow->findChildren<QToolButton*>())
+        if(b->toolTip().startsWith("Desynchronize"))
+          button = b;
+      REQUIRE(button);
+      const auto steps = stack.currentIndex();
+      button->click();
+      CHECK(stack.currentIndex() == steps + 1);
+      for(int i = 0; i < 2; i++)
+      {
+        score::test::settle();
+        CHECK(isTree(*tree.model()));
+        stack.undo();
+        score::test::settle();
+        CHECK(isTree(*tree.model()));
+        if(i == 0)
+          stack.redo();
+      }
+    }
+
+    // What is pasted, duplicated or put in another scenario
+    ctx.mainWindow->show();
+    auto& canvas
+        = static_cast<Scenario::ScenarioDocumentView&>(doc->view()->viewDelegate()).view();
+    Selection everything;
+    for(auto* obj : s.all())
+      everything.append(obj);
+    const Selection link{&*s.scenario.intervals.begin()};
+    const auto trigger = [&]<typename Action>(const char* name, const Selection& sel) {
+      INFO(name);
+      doc->context().selectionStack.pushNewSelection(sel);
+      score::test::settle();
+      auto& action = *ctx.actions.action<Action>().action();
+      // These act on the scenario that has the focus
+      score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc)
+          ->focusFrontProcess();
+      canvas.window()->activateWindow();
+      canvas.setFocus();
+      REQUIRE(score::test::wait_until([&] { return canvas.hasFocus(); }));
+      const auto steps = stack.currentIndex();
+      action.trigger();
+      score::test::settle();
+      CHECK(isTree(*tree.model()));
+      return stack.currentIndex() - steps;
+    };
+    trigger.operator()<Actions::CopyContent>("copy", everything);
+    const int pasted = trigger.operator()<Actions::PasteElementsAfter>("paste", everything);
+    const int duplicated = trigger.operator()<Actions::Duplicate>("duplicate", link);
+    const int encapsulated = trigger.operator()<Actions::Encapsulate>("encapsulate", link);
+    CHECK(pasted == 1);
+    CHECK(duplicated == 1);
+    CHECK(encapsulated == 1);
+    for(int i = pasted + duplicated + encapsulated; i > 0; i--)
+    {
+      stack.undo();
+      score::test::settle();
+      CHECK(isTree(*tree.model()));
     }
   });
 }

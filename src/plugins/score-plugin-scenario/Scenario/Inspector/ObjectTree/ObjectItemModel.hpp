@@ -70,12 +70,14 @@ private:
   template <typename T>
   void follow(const T& object);
   void nameChanged(const QObject* object);
-  QModelIndex indexOf(const QObject* object, const QModelIndex& parent) const;
+  QModelIndex indexOf(const QObject* object) const;
   template <typename Processes>
   void followProcesses(const Processes& processes);
   //! What came under another root, as a merged event, is only shown there
   void removeNestedRoots();
   void setupConnections();
+  void setupRows();
+  void addRow(const QObject& object, int parent);
   void cleanConnections();
   void watchProcess(const Process::ProcessModel& proc);
 
@@ -89,11 +91,25 @@ private:
 
     removeNestedRoots();
     setupConnections();
+    setupRows();
     endResetModel();
 
     changed();
   }
 
+  //! What the views are told until the next reset. In the middle of a command an
+  //! object can be in two others, or in none: here it is always once.
+  struct Row
+  {
+    const QObject* object{};
+    int parent{-1};
+    int row{};
+    std::vector<int> children;
+  };
+  const Row* rowOf(const QModelIndex& index) const;
+
+  std::vector<Row> m_rows;
+  ossia::hash_map<const QObject*, int> m_rowOf;
   QList<const QObject*> m_root;
   QMetaObject::Connection m_con;
   mutable QMap<const QObject*, QPointer<const QObject>> m_aliveMap;
