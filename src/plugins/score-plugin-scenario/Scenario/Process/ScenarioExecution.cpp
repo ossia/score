@@ -95,7 +95,7 @@ ScenarioComponentBase::~ScenarioComponentBase()
 }
 
 void ScenarioComponentBase::playIntervalFrom(
-    const Scenario::IntervalModel& itv, TimeVal t)
+    const Scenario::IntervalModel& itv, TimeVal t, double rate, double late)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   auto comp = this->m_ossia_intervals.find(itv.id());
@@ -111,10 +111,12 @@ void ScenarioComponentBase::playIntervalFrom(
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     if(host && !host->start())
       return;
-    if(ossia_c->running())
+    if(ossia_c->transport_late(time, rate, late))
+      return;
+    if(ossia_c->running() && rate <= 0.)
       ossia_c->transport(time);
     else if(host || proc->running())
-      proc->request_start_interval(*ossia_c, 0., time);
+      proc->request_start_interval(*ossia_c, rate, time);
   });
 }
 

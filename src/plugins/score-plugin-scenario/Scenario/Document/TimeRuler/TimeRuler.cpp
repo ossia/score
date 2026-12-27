@@ -266,6 +266,12 @@ void TimeRulerBase::mouseReleaseEvent(QGraphicsSceneMouseEvent* ev)
   ev->accept();
 }
 
+void TimeRulerBase::contextMenuEvent(QGraphicsSceneContextMenuEvent* ev)
+{
+  ev->accept();
+  menuRequested(ev->scenePos(), ev->screenPos());
+}
+
 TimeRuler::TimeRuler(QGraphicsView* v)
     : m_graduationsSpacing{10}
     , m_graduationDelta{10}
