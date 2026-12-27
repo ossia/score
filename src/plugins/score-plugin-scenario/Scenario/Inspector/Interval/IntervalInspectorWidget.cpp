@@ -41,7 +41,7 @@
 #include <score/widgets/StyleSheets.hpp>
 #include <score/widgets/TextLabel.hpp>
 
-#include <QCheckBox>
+#include <QLabel>
 #include <QToolBar>
 
 namespace Scenario

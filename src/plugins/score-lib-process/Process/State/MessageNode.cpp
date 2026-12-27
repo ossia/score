@@ -333,8 +333,12 @@ try_getNodeFromAddress(Process::MessageNode& root, const State::AddressAccessor&
 
   Process::MessageNode* node = &*first_node_it;
 
-  // The n-1 first elements are just checked against the name
+  // The device itself
   const int n = addr.address.path.size();
+  if(n == 0)
+    return node;
+
+  // The n-1 first elements are just checked against the name
   for(int i = 0; i < n - 1; i++)
   {
     const QString& node_name{addr.address.path[i]};
