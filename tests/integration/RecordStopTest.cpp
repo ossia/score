@@ -16,7 +16,13 @@
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
+#include <Device/Address/AddressSettings.hpp>
+#include <Device/Protocol/DeviceInterface.hpp>
+#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
+#include <LocalTree/LocalTreeDocumentPlugin.hpp>
 #include <Media/MediaFileHandle.hpp>
 #include <Media/Sound/SoundModel.hpp>
 #include <Midi/Commands/AddNote.hpp>
@@ -33,22 +39,29 @@
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/detail/flicks.hpp>
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/parameter.hpp>
 
 #include <QAction>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #include <vector>
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Recording.hpp>
+
+#include "../unit/FakeDeviceProtocol.hpp"
 
 using score::test::spin;
 using score::test::spin_until;
@@ -64,6 +77,13 @@ enum Stop
   Reinitialize,
   Transport,
   Elsewhere,
+  //! From the network, on /stop
+  Osc,
+  //! Space: playback is paused, the record button ends the take
+  Space,
+  //! By itself
+  EndOfScore,
+  Close,
   Stops
 };
 
@@ -118,6 +138,13 @@ struct Fixture
     spin(100);
   }
 
+  void endAfter(double ms)
+  {
+    root.duration.setMinDuration(TimeVal::fromMsecs(ms));
+    root.duration.setMaxInfinite(false);
+    root.duration.setMaxDuration(TimeVal::fromMsecs(ms));
+    root.duration.setDefaultDuration(TimeVal::fromMsecs(ms));
+  }
   bool playing() const
   {
     return doc.context().plugin<Execution::DocumentPlugin>().isPlaying();
@@ -149,6 +176,24 @@ struct Fixture
       case Transport:
         exec.request_stop();
         break;
+      case Osc: {
+        auto& device = doc.context().plugin<LocalTree::DocumentPlugin>().device();
+        auto node = ossia::net::find_node(device.get_root_node(), "/stop");
+        REQUIRE(node);
+        std::thread{[p = node->get_parameter()] { p->push_value(ossia::impulse{}); }}.join();
+        break;
+      }
+      case Space:
+        app.actions.action<Actions::Play>().action()->trigger();
+        spin(200);
+        REQUIRE(rec.session());
+        rec.recordSelection(doc.context());
+        break;
+      case EndOfScore:
+        break;
+      case Close:
+        rec.on_documentCloseRequested(doc);
+        break;
       default:
         exec.request_play_from_here(TimeVal::fromMsecs(6000));
         break;
@@ -158,7 +203,11 @@ struct Fixture
   std::vector<Recording::RecordSession::Take> record(
       const Process::Port& port, const RecordOptions& options, Stop how, int ms = 700)
   {
-    auto session = rec.startSession(doc.context(), {&port}, options);
+    return finish(rec.startSession(doc.context(), {&port}, options), how, ms);
+  }
+  std::vector<Recording::RecordSession::Take>
+  finish(Recording::RecordSession* session, Stop how, int ms = 700)
+  {
     REQUIRE(session);
     std::vector<Recording::RecordSession::Take> takes;
     QObject::connect(session, &Recording::RecordSession::finished, session, [&, session] {
@@ -184,6 +233,16 @@ struct Fixture
     }
   }
 };
+
+constexpr double score_length = 2000.;
+//! Up to when it was stopped
+void checkWhole(const Recording::RecordSession::Take& take, Stop how)
+{
+  if(how == EndOfScore)
+    CHECK(TimeVal{take.endDate}.msec() > score_length - 50.);
+  else
+    CHECK(TimeVal{take.endDate - take.startDate}.msec() > 400.);
+}
 
 RecordOptions optionsOf(int mode, int placement)
 {
@@ -211,6 +270,8 @@ TEST_CASE("Whatever stops a recording keeps it", "[recording][stop][gui]")
         {
           CAPTURE(source, mode, how);
           Fixture f{ctx};
+          if(how == EndOfScore)
+            f.endAfter(score_length);
           const auto step = f.doc.commandStack().currentIndex();
           f.play();
           const Process::Port& port
@@ -219,10 +280,66 @@ TEST_CASE("Whatever stops a recording keeps it", "[recording][stop][gui]")
           const auto takes = f.record(port, optionsOf(mode, mode % 2), Stop(how));
           REQUIRE(takes.size() == 1);
           CHECK(QFileInfo{takes[0].file}.size() > 40);
-          CHECK(TimeVal{takes[0].endDate - takes[0].startDate}.msec() > 400.);
+          checkWhole(takes[0], Stop(how));
           REQUIRE(takes[0].placed);
           CHECK(f.doc.commandStack().currentIndex() == step + 1);
           Fixture::checkCables(f.doc);
+        }
+  });
+}
+
+TEST_CASE("Whatever stops the recording of addresses keeps it", "[recording][stop][addresses][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    using enum Recording::AddressPlacement;
+    score::test::fake::registerFakeProtocol(ctx);
+    for(const auto placement : {Automations, Messages})
+      for(const bool loops : {false, true})
+        for(int how = 0; how < Stops; how++)
+        {
+          CAPTURE(int(placement), loops, how);
+          Fixture f{ctx};
+          if(how == EndOfScore)
+            f.endAfter(score_length);
+          auto& devices = f.doc.context().plugin<Explorer::DeviceDocumentPlugin>();
+          const auto name = QStringLiteral("rec");
+          CommandDispatcher<>{f.doc.context().commandStack}.submit(
+              new Explorer::Command::LoadDevice{
+                  devices,
+                  Device::Node{score::test::fake::fakeSettings(name, {}), nullptr}});
+          for(auto& n : devices.rootNode())
+            if(n.get<Device::DeviceSettings>().name == name)
+            {
+              Device::AddressSettings as;
+              as.name = "x";
+              as.value = 0.f;
+              as.ioType = ossia::access_mode::BI;
+              devices.updateProxy.addAddress(Device::NodePath{n}, as, 0);
+              break;
+            }
+          auto dev = devices.list().findDevice(name);
+          REQUIRE(dev);
+          auto node = ossia::net::find_node(dev->getDevice()->get_root_node(), "/x");
+          REQUIRE(node);
+          const auto step = f.doc.commandStack().currentIndex();
+          const auto processes = f.root.processes.size();
+          f.play();
+          QTimer sends;
+          float value = 0.f;
+          QObject::connect(&sends, &QTimer::timeout, [&] {
+            node->get_parameter()->push_value(value += 0.01f);
+          });
+          sends.start(20);
+          const auto takes = f.finish(
+              f.rec.recordAddressesInto(
+                  f.root, {State::Address{name, {"x"}}}, placement, {},
+                  loops ? optionsOf(3, 1) : RecordOptions{}),
+              Stop(how));
+          sends.stop();
+          REQUIRE(takes.size() == 1);
+          checkWhole(takes[0], Stop(how));
+          CHECK(f.root.processes.size() == processes + 1);
+          CHECK(f.doc.commandStack().currentIndex() == step + 1);
         }
   });
 }

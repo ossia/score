@@ -25,6 +25,9 @@
 #include <Process/ProcessContext.hpp>
 #include <Process/DocumentPlugin.hpp>
 
+#include <Scenario/Application/ScenarioActions.hpp>
+#include <score/actions/ActionManager.hpp>
+#include <QAction>
 #include <QMenu>
 #include <QToolButton>
 
@@ -166,6 +169,78 @@ TEST_CASE("A texture outlet is recorded to a video take", "[recording][texture][
     CHECK(box->processes.size() == processes_before + 1);
     doc->commandStack().undo();
     CHECK(box->processes.size() == processes_before);
+  });
+}
+
+TEST_CASE("Whatever stops the recording of a texture keeps it", "[recording][texture][stop][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    for(int how = 0; how < 6; how++)
+    {
+      CAPTURE(how);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& root = score::test::base_interval(*doc);
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto shader = m.createProcessInNewSlot(
+          root, Metadata<ConcreteKey_k, Gfx::Filter::Model>::get(),
+          QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-time-uniforms.fs"));
+      m.commit();
+      REQUIRE(shader);
+      if(how == 5)
+      {
+        const auto end = TimeVal::fromMsecs(6000);
+        root.duration.setMinDuration(end);
+        root.duration.setMaxInfinite(false);
+        root.duration.setMaxDuration(end);
+        root.duration.setDefaultDuration(end);
+      }
+      auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+      for(int i = 0; i < 5 && !plug.isPlaying(); i++)
+      {
+        exec.request_play_global(true);
+        spin(1000);
+      }
+      REQUIRE(plug.isPlaying());
+      auto session = rec.startSession(doc->context(), {shader->outlets()[0]}, {});
+      REQUIRE(session);
+      std::vector<Recording::RecordSession::Take> takes;
+      QObject::connect(session, &Recording::RecordSession::finished, session, [&, session] {
+        takes = session->takes();
+      });
+      spin(1500);
+      switch(how)
+      {
+        case 0:
+          rec.recordSelection(doc->context());
+          break;
+        case 1:
+          ctx.actions.action<Actions::Stop>().action()->trigger();
+          break;
+        case 2:
+          exec.request_play_global(false);
+          spin(200);
+          ctx.actions.action<Actions::Stop>().action()->trigger();
+          break;
+        case 3:
+          exec.request_stop_from_localtree();
+          break;
+        case 4:
+          rec.on_documentCloseRequested(*doc);
+          break;
+        default:
+          break;
+      }
+      REQUIRE(spin_until([&] { return !rec.session(); }));
+      REQUIRE(takes.size() == 1);
+      CHECK(takes[0].placed);
+      CHECK(probe(takes[0].file).seconds > 0.8);
+      exec.request_stop();
+      spin(200);
+    }
   });
 }
 
