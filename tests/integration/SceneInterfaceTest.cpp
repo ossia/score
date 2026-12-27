@@ -1250,9 +1250,10 @@ TEST_CASE("markers go as far as the interval can play", "[integration][scenes][m
     CHECK(m.row().bandRect(1).right() > 500.);
     CHECK(m.row().hit({m.name(1), 5.}) == Scenario::SceneRow::Hit{Part::Name, 1});
     const int steps = stack.currentIndex();
-    m.drag(m.name(1), {m.name(1) + 40., m.name(1) + 100.});
+    // Near the end of the view: no room after it for the squares of the scenes
+    m.drag(m.name(1), {m.name(1) + 40., m.name(1) + 115.});
     CHECK(stack.currentIndex() == steps + 1);
-    CHECK(std::abs(m.dates()[1].toPixels(zoom) - 500.) < 2.);
+    CHECK(std::abs(m.dates()[1].toPixels(zoom) - 515.) < 2.);
     stack.undo();
     CHECK(std::abs(m.dates()[1].toPixels(zoom) - 400.) < 2.);
     stack.redo();
@@ -1314,7 +1315,7 @@ TEST_CASE("markers go as far as the interval can play", "[integration][scenes][m
     m.itv.setSceneStatus({});
     // It is dragged back
     bounds(100., 300., 450.);
-    m.drag(m.name(1), {m.name(1) - 40., m.name(1) - 150.});
+    m.drag(m.name(1), {m.name(1) - 40., m.name(1) - 165.});
     CHECK(std::abs(m.dates()[1].toPixels(zoom) - 350.) < 2.);
     controlKey(false);
   });

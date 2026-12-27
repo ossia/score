@@ -3,7 +3,6 @@
 #include <Process/ZoomHelper.hpp>
 
 #include <algorithm>
-#include <score_plugin_scenario_export.h>
 
 namespace ZoomPolicy
 {
@@ -24,16 +23,10 @@ constexpr ZoomRatio minZoomRatio(double extent) noexcept
   return std::max(finestZoomRatio, extent / maxSceneWidth);
 }
 
-//! How long zooming out may make the displayed interval, which has this content and
-//! is this long: a day, or twice the content.
-[[nodiscard]] SCORE_PLUGIN_SCENARIO_TEST_EXPORT TimeVal
-longestShown(TimeVal shown, TimeVal content) noexcept;
-
-//! How long it gets when its overview is held some pixels past its end, for some
-//! seconds. Faster when it is further, but less and less so: at most twice as long
-//! after a second.
-[[nodiscard]] SCORE_PLUGIN_SCENARIO_TEST_EXPORT TimeVal
-pulledPastEnd(TimeVal shown, TimeVal content, double pixels, double seconds) noexcept;
+//! How long zooming out may make the displayed interval: past
+//! TimeVal::infinite_min, a duration counts as infinite and is drawn with no
+//! width at all.
+inline constexpr TimeVal maxGuiDuration{ossia::time_value::infinite_min / 2};
 
 ZoomRatio sliderPosToZoomRatio(double sliderPos, double cstrMaxTime, int cstrMaxWidth);
 double zoomRatioToSliderPos(ZoomRatio& z, double cstrMaxTime, int cstrMaxWidth);

@@ -12,11 +12,11 @@
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Minimap/OverviewButton.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
-#include <Scenario/Document/ScenarioDocument/ZoomPolicy.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Media/MediaFileHandle.hpp>
@@ -35,7 +35,6 @@
 #include <core/document/DocumentView.hpp>
 
 #include <QApplication>
-#include <QGraphicsSceneMouseEvent>
 #include <QImage>
 #include <QPainter>
 #include <QTemporaryDir>
@@ -242,40 +241,7 @@ TEST_CASE(
   });
 }
 
-TEST_CASE("Pulling the overview past its end gets to a sensible length", "[minimap][zoom]")
-{
-  const auto s = [](double v) { return TimeVal::fromMsecs(1000. * v); };
-  const auto pull = [&](TimeVal shown, TimeVal content, double pixels, double seconds) {
-    constexpr double frame = 1. / 60.;
-    for(double t = 0.; t < seconds - frame / 2.; t += frame)
-      shown = ZoomPolicy::pulledPastEnd(shown, content, pixels, frame);
-    return shown.msec() / 1000.;
-  };
-  // By some pixels, it already goes on; faster when it is further, up to twice as long
-  // after a second
-  CHECK(pull(s(10), s(10), 1., 1.) > 11.5);
-  CHECK(pull(s(10), s(10), 50., 1.) > pull(s(10), s(10), 10., 1.));
-  CHECK(pull(s(10), s(10), 200., 1.) == Approx(20.).epsilon(0.02));
-  CHECK(pull(s(10), s(10), 100000., 1.) == Approx(20.).epsilon(0.02));
-  // The same whatever the rate of the frames
-  auto slow = s(10);
-  for(int i = 0; i < 20; i++)
-    slow = ZoomPolicy::pulledPastEnd(slow, s(10), 40., 0.05);
-  CHECK(slow.msec() / 1000. == Approx(pull(s(10), s(10), 40., 1.)).epsilon(0.02));
-  // Five seconds, then a minute
-  CHECK(pull(s(10), s(10), 3000., 5.) <= 325.);
-  CHECK(pull(s(10), s(10), 3000., 60.) == Approx(86400.));
-  CHECK(pull(s(36000), s(36000), 3000., 60.) == Approx(86400.));
-  // As long as a day already: up to twice what the score holds
-  CHECK(pull(s(100000), s(100000), 3000., 60.) == Approx(200000.));
-  CHECK(pull(s(300000), s(100000), 3000., 1.) == Approx(300000.));
-  // A pause is no pull
-  CHECK(ZoomPolicy::pulledPastEnd(s(10), s(10), 5., 30.).msec() / 1000. <= 10.8);
-}
-
-TEST_CASE(
-    "Dragging the minimap past its end shows more than the score holds",
-    "[integration][gui][minimap]")
+TEST_CASE("The button after the overview shows half as much again", "[integration][gui][minimap][zoom]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
@@ -287,293 +253,76 @@ TEST_CASE(
     auto& p = presenterOf(*doc);
     auto& itv = p.displayedInterval();
     auto& map = p.view().minimap();
-    const auto drag = [&](QPointF from, QPointF by) {
-      const auto send = [&](QEvent::Type type, QPointF at, QPointF last) {
-        QGraphicsSceneMouseEvent ev{type};
-        ev.setPos(at);
-        ev.setScenePos(map.mapToScene(at));
-        ev.setScreenPos((QPointF{500., 500.} + at).toPoint());
-        ev.setLastScreenPos((QPointF{500., 500.} + last).toPoint());
-        ev.setButtonDownScreenPos(Qt::LeftButton, (QPointF{500., 500.} + from).toPoint());
-        ev.setButton(Qt::LeftButton);
-        ev.setButtons(Qt::LeftButton);
-        map.scene()->sendEvent(&map, &ev);
-      };
-      send(QEvent::GraphicsSceneMousePress, from, from);
-      send(QEvent::GraphicsSceneMouseMove, from + by, from);
-      send(QEvent::GraphicsSceneMouseRelease, from + by, from + by);
-      score::test::settle();
-    };
+    auto& button = p.view().extendButton();
+    const auto shown = [&] { return itv.duration.guiDuration().msec(); };
+    const auto steps = doc->commandStack().size();
+    const auto length = itv.duration.defaultDuration();
+
+    // After the end that can be dragged, on the line of the overview
+    REQUIRE(button.isVisible());
+    CHECK(button.mapTo(w, QPoint{}).x() >= p.view().verticalMinimap().mapTo(w, QPoint{}).x());
+    CHECK(
+        button.width() + p.view().fitButton().width() == p.view().verticalMinimap().width());
+    CHECK(button.height() == 20);
 
     map.setLargeView();
     score::test::settle();
-    const double steps = doc->commandStack().size();
-    auto shown = itv.duration.guiDuration();
-    auto zoom = p.zoomRatio();
+    for(int i = 0; i < 3; i++)
+    {
+      const double before = shown();
+      score::test::mouseClick(button, button.rect().center());
+      score::test::settle();
+      CHECK(shown() == Approx(1.5 * before));
+      CHECK(map.leftHandle() == Approx(0.).margin(1.));
+      CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+    }
 
-    // By its right end
-    drag({map.rightHandle() - 1., 10.}, {map.width() / 10., 0.});
-    const auto grown = [&] {
-      return itv.duration.guiDuration().impl / double(shown.impl);
-    };
-    CHECK(grown() > 1.);
-    // One move, however far, is not more than a tenth of a second of pulling
-    CHECK(grown() <= 1.08);
-    CHECK(p.zoomRatio() / zoom == Approx(grown()).margin(0.01));
-    CHECK(map.leftHandle() == Approx(0.).margin(1.));
+    // Zoomed in, from the same date to the new end
+    map.modifyHandles(map.width() / 2., map.width() * 0.75);
+    score::test::settle();
+    const double start = map.leftHandle() / map.width() * shown();
+    score::test::mouseClick(button, button.rect().center());
+    score::test::settle();
+    CHECK(map.leftHandle() / map.width() * shown() == Approx(start).epsilon(0.01));
     CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
 
-    // Or zooming out by its middle
-    shown = itv.duration.guiDuration();
-    drag({map.width() / 2., 10.}, {0., map.width() / 10.});
-    CHECK(grown() > 1.);
-    CHECK(grown() <= 1.08);
-
-    // Zoomed in, the start of what is shown stays
-    map.modifyHandles(map.width() / 2., map.width());
-    score::test::settle();
-    shown = itv.duration.guiDuration();
-    const double start = map.leftHandle() / map.width() * shown.impl;
-    drag({map.rightHandle() - 1., 10.}, {map.width() / 10., 0.});
-    CHECK(itv.duration.guiDuration() > shown);
-    CHECK(
-        map.leftHandle() / map.width() * itv.duration.guiDuration().impl
-        == Approx(start).epsilon(0.01));
+    // The score stays as it is
+    CHECK(itv.duration.defaultDuration() == length);
     CHECK(doc->commandStack().size() == steps);
-  });
-}
 
-namespace
-{
-//! The mouse on the overview, held until release()
-struct Pull
-{
-  Scenario::Minimap& map;
-  QPointF at{};
-  QPointF from{};
-
-  void send(QEvent::Type type, QPointF pos)
-  {
-    QGraphicsSceneMouseEvent ev{type};
-    const auto screen = [](QPointF p) { return (QPointF{500., 500.} + p).toPoint(); };
-    ev.setPos(pos);
-    ev.setScenePos(map.mapToScene(pos));
-    ev.setScreenPos(screen(pos));
-    ev.setLastScreenPos(screen(at));
-    ev.setButtonDownScreenPos(Qt::LeftButton, screen(from));
-    ev.setButton(Qt::LeftButton);
-    ev.setButtons(Qt::LeftButton);
-    at = pos;
-    map.scene()->sendEvent(&map, &ev);
-  }
-  void press(double x)
-  {
-    at = from = QPointF{x, 10.};
-    send(QEvent::GraphicsSceneMousePress, at);
-  }
-  void move(double dx, double dy = 0.)
-  {
-    send(QEvent::GraphicsSceneMouseMove, at + QPointF{dx, dy});
-  }
-  void release()
-  {
-    send(QEvent::GraphicsSceneMouseRelease, at);
-    score::test::settle();
-  }
-};
-}
-
-TEST_CASE("The end of the overview can always be pulled", "[integration][gui][minimap][zoom]")
-{
-  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
-    auto doc = score::test::new_document(app);
-    REQUIRE(doc);
-    QWidget* w = doc->view()->widget();
-    w->window()->resize(1400, 900);
-    w->window()->show();
-    score::test::settle();
-    auto& p = presenterOf(*doc);
-    auto& map = p.view().minimap();
-    const auto length = [&] {
-      return p.displayedInterval().duration.guiDuration().msec();
-    };
-    Pull mouse{map};
-    const auto goesOn = [&](int ms = 300) {
-      const double before = length();
-      score::test::run_events_for(ms);
-      return length() > before * 1.02;
-    };
-
-    SECTION("held still, by some pixels only")
-    {
-      map.setLargeView();
-      mouse.press(map.rightHandle() - 1.);
-      mouse.move(3.);
-      CHECK(goesOn());
-      CHECK(goesOn());
-      // It comes back at once, wherever it was pulled to
-      mouse.move(5000.);
-      CHECK(goesOn());
-      mouse.move(-230.);
-      const double right = map.rightHandle();
-      CHECK(right < map.width() - 10.);
-      CHECK(!goesOn());
-      // And goes on again
-      mouse.move(400.);
-      CHECK(goesOn());
-      mouse.release();
-      CHECK(!goesOn());
-      CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
-    }
-
-    SECTION("the mouse taken by something else")
-    {
-      map.setLargeView();
-      mouse.press(map.rightHandle() - 1.);
-      mouse.move(50.);
-      CHECK(goesOn());
-      QEvent taken{QEvent::UngrabMouse};
-      map.scene()->sendEvent(&map, &taken);
-      CHECK(!goesOn());
-      mouse.press(map.rightHandle() - 1.);
-      mouse.move(50.);
-      CHECK(goesOn());
-      mouse.release();
-    }
-
-    SECTION("zoomed in")
-    {
-      for(const double part : {0.5, 0.05, 0.0005})
-      {
-        CAPTURE(part);
-        map.setLargeView();
-        map.modifyHandles(map.width() * (1. - part), map.width());
-        score::test::settle();
-        mouse.press(map.rightHandle() - 0.5);
-        mouse.move(60.);
-        CHECK(goesOn());
-        CHECK(goesOn());
-        mouse.release();
-      }
-    }
-
-    SECTION("both ends of what is shown at the same place")
-    {
-      for(const double at : {0., 0.4, 1.})
-        for(const double by : {-40., 40.})
-        {
-          CAPTURE(at, by);
-          map.setLargeView();
-          map.setHandles(at * map.width() - 1., at * map.width() + 1.);
-          score::test::settle();
-          const double l = map.leftHandle(), r = map.rightHandle();
-          mouse.press((l + r) / 2.);
-          mouse.move(by);
-          if(by < 0. && at > 0.)
-            CHECK(map.leftHandle() == Approx(l + by).margin(2.));
-          if(by > 0. && at < 1.)
-            CHECK(map.rightHandle() == Approx(r + by).margin(2.));
-          if(by > 0. && at == 1.)
-            CHECK(goesOn());
-          mouse.release();
-        }
-    }
-
-    SECTION("by its middle, up and down")
-    {
-      // From the start, from the end, then of everything
-      for(const auto& [l, r] : {std::pair{0., 0.5}, {0.5, 1.}, {0.25, 0.75}})
-      {
-        CAPTURE(l, r);
-        map.setLargeView();
-        map.modifyHandles(l * map.width(), r * map.width());
-        score::test::settle();
-        const double before = map.rightHandle() - map.leftHandle();
-        mouse.press((map.leftHandle() + map.rightHandle()) / 2.);
-        mouse.move(0., 100.);
-        CHECK(map.rightHandle() - map.leftHandle() > before + 90.);
-        for(int i = 0; i < 10; i++)
-          mouse.move(0., 100.);
-        CHECK(map.leftHandle() == Approx(0.).margin(1.));
-        CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
-        CHECK(goesOn());
-        mouse.move(0., -400.);
-        CHECK(!goesOn());
-        CHECK(map.rightHandle() - map.leftHandle() < map.width() - 100.);
-        mouse.release();
-      }
-      // Moved against an end, it keeps its length
-      map.setLargeView();
-      map.modifyHandles(100., 300.);
+    // The other one goes back to the end of the score, or to that of what is after it
+    const auto fit = [&] {
+      score::test::mouseClick(p.view().fitButton(), p.view().fitButton().rect().center());
       score::test::settle();
-      const double before = map.rightHandle() - map.leftHandle();
-      mouse.press((map.leftHandle() + map.rightHandle()) / 2.);
-      for(int i = 0; i < 5; i++)
-        mouse.move(-100.);
       CHECK(map.leftHandle() == Approx(0.).margin(1.));
-      CHECK(map.rightHandle() - map.leftHandle() == Approx(before).margin(2.));
-      for(int i = 0; i < 20; i++)
-        mouse.move(100.);
       CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
-      CHECK(map.rightHandle() - map.leftHandle() == Approx(before).margin(2.));
-      mouse.release();
-    }
-
-    SECTION("short and long scores, in a box, and after an undo")
+    };
+    fit();
+    CHECK(shown() == Approx(1.1 * length.msec()));
+    CHECK(itv.duration.defaultDuration() == length);
+    CHECK(doc->commandStack().size() == steps);
     {
-      auto& base = p.displayedInterval();
-      CommandDispatcher<> disp{doc->context().commandStack};
-      const auto check = [&] {
-        score::test::settle();
-        map.setLargeView();
-        score::test::settle();
-        mouse.press(map.rightHandle() - 1.);
-        mouse.move(80.);
-        // Up to a day, or twice what it holds
-        if(length() < 24. * 3600. * 1000. * 0.9
-           || length() < 1.8 * base.duration.defaultDuration().msec())
-        {
-          CHECK(goesOn());
-          CHECK(goesOn());
-        }
-        mouse.release();
-      };
-      for(const double seconds : {0.1, 5., 7200., 200000.})
-      {
-        CAPTURE(seconds);
-        disp.submit(new Scenario::Command::MoveBaseEvent<Scenario::BaseScenario>{
-            static_cast<Scenario::BaseScenario&>(*base.parent()),
-            static_cast<Scenario::BaseScenario&>(*base.parent()).endEvent().id(),
-            TimeVal::fromMsecs(1000. * seconds), 0.2, ExpandMode::GrowShrink,
-            LockMode::Free});
-        check();
-        doc->commandStack().undo();
-        check();
-      }
       auto& scenar = score::test::base_scenario(*doc);
       Scenario::Command::Macro m{
           new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
-      auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(100), 0.2});
-      auto& box = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(3000), 0.2});
+      m.createDot(scenar, {TimeVal{length * 3.}, 0.2});
       m.commit();
-      p.setDisplayedInterval(&box);
-      check();
     }
+    fit();
+    CHECK(shown() == Approx(3.3 * length.msec()));
+    doc->commandStack().undo();
+    fit();
 
-    SECTION("with the wheel, at its left border too")
-    {
-      map.setLargeView();
-      score::test::settle();
-      const auto visible = p.view().visibleSceneRect();
-      for(const double x : {visible.left(), visible.center().x(), visible.right()})
-      {
-        CAPTURE(x);
-        const double before = length();
-        for(int i = 0; i < 5; i++)
-          p.view().view().horizontalZoom({0., -120.}, {x, 0.});
-        CHECK(length() > before * 1.02);
-      }
-    }
+    // Dragging the end does not go further
+    const double before = shown();
+    map.setHandles(0., map.width());
+    map.visibleRectChanged(0., map.width());
+    score::test::settle();
+    CHECK(shown() == before);
+
+    p.setNodalMode(true);
+    score::test::settle();
+    CHECK(!button.isVisible());
   });
 }
 

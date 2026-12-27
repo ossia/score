@@ -73,6 +73,7 @@ public:
   QRectF frameRect() const;
 
   QSize sizeHint() const override;
+  QSize minimumSizeHint() const override;
 
   //! The colour of the slots, a little apart from the space around them
   static QColor bandColor();

@@ -40,6 +40,7 @@
 #include <Scenario/Document/Interval/SceneReadoutBar.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
+#include <Scenario/Document/Minimap/OverviewButton.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
@@ -295,8 +296,10 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
 
   con(view().minimap(), &Minimap::visibleRectChanged, this,
       &ScenarioDocumentPresenter::on_minimapChanged);
-  con(view().minimap(), &Minimap::pulledPastEnd, this,
-      &ScenarioDocumentPresenter::on_minimapPulledPastEnd);
+  view().extendButton().setAction(
+      [this] { extendShownDuration(); }, [this] { return extendedDuration(); });
+  view().fitButton().setAction(
+      [this] { setLargeView(); }, [this] { return wholeDuration(); });
 
   con(view(), &ScenarioDocumentView::requestTransport, this,
       &ScenarioDocumentPresenter::on_requestTransport);
@@ -1019,20 +1022,19 @@ void ScenarioDocumentPresenter::on_horizontalZoom(QPointF zoom, QPointF scenePoi
   lh += 0.01 * (rh - lh) * x_view_percent * zoom.y() / 2.;
   rh -= 0.01 * (rh - lh) * (1. - x_view_percent) * zoom.y() / 2.;
 
-  // At either end: past both, there is more to show than the interval has
-  const double width = map.width();
-  if(width > 0. && lh <= 0. && rh >= width && (lh < 0. || rh > width))
+  if(lh < 0 && rh > 0)
   {
     // 0.3 to make sure that we don't "dezoom" too fast.
-    const double ratio = 1. + 0.3 * (rh - width - lh) / width;
+    lh *= -1. * 0.3;
+    double ratio = 1. + lh / rh;
     auto& c = displayedInterval();
 
     const TimeVal cur = c.duration.guiDuration();
     const TimeVal grown = cur * ratio;
-    c.duration.setGuiDuration(
-        std::min(grown, ZoomPolicy::longestShown(cur, c.contentDuration())));
-    lh = 0.;
-    rh = width;
+    const TimeVal limit = std::max(cur, ZoomPolicy::maxGuiDuration);
+    c.duration.setGuiDuration(std::min(grown, limit));
+    lh = 0;
+    rh += lh;
   }
   view().minimap().modifyHandles(lh, rh);
 }
@@ -1099,17 +1101,20 @@ bool ScenarioDocumentPresenter::showsNoTimeline() const noexcept
   return ossia::get_if<CentralProcessDisplay>(&m_centralDisplay);
 }
 
+TimeVal ScenarioDocumentPresenter::wholeDuration() const
+{
+  auto whole = displayedInterval().contentDuration();
+  // A process shown alone: its own whole length, hosted ones included.
+  if(auto proc = m_displayedProcess.data(); proc && m_soloSavedView)
+    whole = std::max(whole, TimeVal{proc->contentDuration() * 1.1});
+  return whole;
+}
+
 void ScenarioDocumentPresenter::setLargeView()
 {
   if(showsNoTimeline())
     return;
-  auto& c = displayedInterval();
-
-  // A process shown alone: its own whole length, hosted ones included.
-  auto whole = c.contentDuration();
-  if(auto proc = m_displayedProcess.data(); proc && m_soloSavedView)
-    whole = std::max(whole, TimeVal{proc->contentDuration() * 1.1});
-  c.duration.setGuiDuration(whole);
+  displayedInterval().duration.setGuiDuration(wholeDuration());
 
   updateMinimap();
   // updateMinimap only sizes the minimap once there is a zoom; the large
@@ -1957,7 +1962,13 @@ void ScenarioDocumentPresenter::on_timeRulerChanged()
   on_horizontalPositionChanged(0);
 }
 
-void ScenarioDocumentPresenter::on_minimapPulledPastEnd(double by)
+TimeVal ScenarioDocumentPresenter::extendedDuration() const
+{
+  const TimeVal cur = displayedInterval().duration.guiDuration();
+  return std::max(cur, std::min(TimeVal{cur * 1.5}, ZoomPolicy::maxGuiDuration));
+}
+
+void ScenarioDocumentPresenter::extendShownDuration()
 {
   auto& map = view().minimap();
   if(showsNoTimeline() || map.width() <= 0.)
@@ -1965,17 +1976,12 @@ void ScenarioDocumentPresenter::on_minimapPulledPastEnd(double by)
 
   auto& c = displayedInterval();
   const TimeVal cur = c.duration.guiDuration();
-  constexpr double frame = 1. / 60.;
-  const double seconds
-      = m_pulled.isValid() ? m_pulled.nsecsElapsed() / 1e9 : frame;
-  m_pulled.start();
-  const TimeVal grown
-      = ZoomPolicy::pulledPastEnd(cur, c.contentDuration(), by, seconds);
-
-  // The start of what is shown stays where it is
-  const double left
-      = grown > TimeVal::zero() ? map.leftHandle() * double(cur.impl) / grown.impl : 0.;
-  c.duration.setGuiDuration(grown);
+  const TimeVal longer = extendedDuration();
+  if(longer <= cur || cur <= TimeVal::zero())
+    return;
+  // From the date it starts at to the new end
+  const double left = map.leftHandle() * double(cur.impl) / longer.impl;
+  c.duration.setGuiDuration(longer);
   map.modifyHandles(left, map.width());
 }
 

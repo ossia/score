@@ -18,7 +18,6 @@
 
 #include <ossia/detail/variant.hpp>
 
-#include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
 #include <QPoint>
@@ -220,7 +219,12 @@ private:
   void on_visibleRectChanged(const QRectF& c);
   void on_horizontalPositionChanged(int dx);
   void on_minimapChanged(double l, double r);
-  void on_minimapPulledPastEnd(double by);
+  //! Half as long again as what the overview goes to now
+  TimeVal extendedDuration() const;
+  //! The view goes that far: the interval stays as it is
+  void extendShownDuration();
+  //! As far as what is shown and its content go, and a little further
+  TimeVal wholeDuration() const;
   void on_executionTimer();
   void on_requestTransport(QPointF pt);
   ZoomRatio computeZoom(double l, double r);
@@ -332,8 +336,6 @@ private:
   bool m_reloadingMinimap{false};
   //! The interval's saved zoom / center are being restored: view changes until
   //! then come from the layout and are not written back into the interval.
-  //! Since the overview was last pulled past its end
-  QElapsedTimer m_pulled;
   bool m_restoringView{false};
   //! The zoom was asked for while the view had no width yet
   bool m_zoomPending{false};

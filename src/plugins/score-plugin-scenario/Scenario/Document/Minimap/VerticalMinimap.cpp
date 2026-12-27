@@ -230,6 +230,12 @@ QSize VerticalMinimap::sizeHint() const
   return {score::scaledPixels(56), 200};
 }
 
+QSize VerticalMinimap::minimumSizeHint() const
+{
+  // Not the one of a view with scroll bars, which can be wider
+  return {sizeHint().width(), QGraphicsView::minimumSizeHint().height()};
+}
+
 void VerticalMinimap::resizeEvent(QResizeEvent* e)
 {
   QGraphicsView::resizeEvent(e);
