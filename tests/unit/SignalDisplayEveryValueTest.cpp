@@ -26,6 +26,7 @@
 #include <ossia/dataflow/graph/graph_interface.hpp>
 
 #include <avnd/binding/ossia/data_node.hpp>
+#include <avnd/wrappers/controls_storage.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -78,12 +79,14 @@ struct Graph
 {
   ossia::execution_state state;
   std::shared_ptr<Source> src = std::make_shared<Source>();
+  //! A second cable into the display, after the first
+  std::shared_ptr<Source> src2 = std::make_shared<Source>();
   std::shared_ptr<Sink> sink = std::make_shared<Sink>();
   std::shared_ptr<oscr::safe_node<SD>> sd;
   std::shared_ptr<ossia::graph_interface> graph = ossia::make_graph({});
   int64_t date{};
 
-  Graph()
+  explicit Graph(bool twoCables = false)
   {
     state.sampleRate = rate;
     state.bufferSize = frames;
@@ -98,6 +101,13 @@ struct Graph
     graph->add_node(sink);
     graph->connect(graph->allocate_edge(
         ossia::immediate_glutton_connection{}, &src->out, sd->root_inputs()[0], src, sd));
+    if(twoCables)
+    {
+      graph->add_node(src2);
+      graph->connect(graph->allocate_edge(
+          ossia::immediate_glutton_connection{}, &src2->out, sd->root_inputs()[0], src2,
+          sd));
+    }
     graph->connect(graph->allocate_edge(
         ossia::immediate_glutton_connection{}, sd->root_outputs()[0], &sink->in, sd,
         sink));
@@ -115,6 +125,7 @@ struct Graph
     tk.date.impl = date;
     tk.parent_duration.impl = parent;
     src->request(tk);
+    src2->request(tk);
     sd->request(tk);
     sink->request(tk);
     state.samples_since_start += frames;
@@ -301,7 +312,8 @@ TEST_CASE(
     const auto& values = view->m_values;
     CHECK(values.size() <= cap);
     CHECK(values.capacity() <= cap);
-    CHECK(values.size() > cap / 2);
+    // A bucket in each cell of positions 4 / cap wide, over [0, 1)
+    CHECK(values.size() >= cap / 2);
     // The readout counts what was merged: everything received is either kept
     // or counted
     CHECK(view->merged() == total - values.size());
@@ -311,9 +323,8 @@ TEST_CASE(
       return a.position < b.position;
     }));
 
-    // A bucket spans at most 4 * total / cap values: the timeline is reduced
-    // only once full, to at least cap / 2 values, two per bucket. Each
-    // extreme stays within its bucket, wherever it came in.
+    // A bucket spans at most a cell of 4 / cap: each extreme stays within its
+    // bucket, wherever it came in.
     const double bucket = 4. / cap;
     const auto where = [&](int component, float value) {
       for(const auto& s : values)
@@ -330,6 +341,175 @@ TEST_CASE(
     // Both ends of the timeline are still shown
     CHECK(values.front().position <= bucket);
     CHECK(values.back().position >= position(total - 1) - bucket);
+
+    delete view;
+  });
+}
+
+// Two cables: the messages of the first, then those of the second, whatever
+// their frames. They are shown in the order of their frames, not taken for a
+// jump back.
+TEST_CASE(
+    "Signal display: the values of several cables in the order of their frames",
+    "[ui][signal_display]")
+{
+  Graph g{true};
+  g.src->next = {{1.f, 400}};
+  g.src2->next = {{2.f, 32}, {3.f, 400}};
+  g.tick();
+
+  const auto got = g.drained();
+  REQUIRE(got.size() == 3);
+  CHECK(got[0].v[0] == 2.f);
+  CHECK(got[0].time == Catch::Approx(32 / rate).margin(1e-9));
+  // At the same frame, in the order they came: the first cable's first
+  CHECK(got[1].v[0] == 1.f);
+  CHECK(got[2].v[0] == 3.f);
+  CHECK(std::is_sorted(got.begin(), got.end(), [](const auto& a, const auto& b) {
+    return a.position < b.position;
+  }));
+}
+
+// As many messages as a tick holds, out of order: put in order in the room
+// reserved before playing, without growing it on the audio thread.
+TEST_CASE(
+    "Signal display: a full tick out of order is put in order in reserved room",
+    "[ui][signal_display]")
+{
+  Graph g{true};
+  const auto reserved = g.node().m_order.capacity();
+  CHECK(reserved >= avnd::span_timed_capacity(frames));
+  // Two messages a frame: the second half of the tick on the first cable,
+  // the first half on the second one
+  for(int f = frames / 2; f < frames; f++)
+    for(int k = 0; k < 2; k++)
+      g.src->next.emplace_back(float(2 * f + k), f);
+  for(int f = 0; f < frames / 2; f++)
+    for(int k = 0; k < 2; k++)
+      g.src2->next.emplace_back(float(2 * f + k), f);
+  REQUIRE(g.src->next.size() + g.src2->next.size() == avnd::span_timed_capacity(frames));
+  g.tick();
+
+  CHECK(g.node().m_order.capacity() == reserved);
+  const auto got = g.drained();
+  REQUIRE(got.size() == std::size_t(2 * frames));
+  for(std::size_t i = 0; i < got.size(); i++)
+    REQUIRE(got[i].v[0] == float(i));
+}
+
+// A component past the first that cannot be drawn: the message is not shown,
+// nor its array.
+TEST_CASE(
+    "Signal display: a value with one component that cannot be drawn is skipped",
+    "[ui][signal_display]")
+{
+  Graph g;
+  g.node().inputs.mode.value = Ui::SignalDisplay::Mode::Array;
+  g.src->next = {
+      {std::vector<ossia::value>{1.f, std::numeric_limits<float>::quiet_NaN()}, 0},
+      {std::vector<ossia::value>{1.f, 2.f, std::numeric_limits<float>::infinity()}, 100},
+      {std::numeric_limits<float>::infinity(), 300}};
+  g.tick();
+
+  CHECK(g.drained().empty());
+  Ui::SignalDisplay::ArrayFrame array;
+  CHECK_FALSE(g.node().monitor->arrays.consume(array));
+}
+
+// Values at an uneven rate, through two reductions: each bucket spans no more
+// than a cell of positions, a peak stays where it was, and a jump back is seen
+// from the last position received.
+TEST_CASE(
+    "Signal display: a reduced timeline keeps an uneven rate where it was, and sees a jump back",
+    "[ui][signal_display]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(
+        *doc, QStringLiteral("9906e563-ddeb-4ecd-908c-952baee2a0a5"), {});
+    REQUIRE(proc);
+
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc->context(), dfm, fd};
+    QGraphicsScene scene;
+    auto* root = new QGraphicsRectItem{QRectF{0., 0., 2000., 1000.}};
+    scene.addItem(root);
+    auto* lf = ctx.interfaces<Process::LayerFactoryList>().findDefaultFactory(*proc);
+    REQUIRE(lf);
+    auto* view = static_cast<SD::Layer*>(lf->makeLayerView(*proc, pctx, root));
+    REQUIRE(view);
+
+    Ui::SignalDisplay::SignalMonitor mon;
+    int queued = 0;
+    // A constant first component: only the second one tells the values apart
+    const auto push = [&](float position, float second, int count = 2) {
+      Ui::SignalDisplay::Sample s;
+      s.position = position;
+      s.count = count;
+      s.v[0] = 1.f;
+      s.v[1] = second;
+      REQUIRE(mon.samples.push(s));
+      if(++queued == 2000)
+      {
+        view->refresh(mon);
+        queued = 0;
+      }
+    };
+    const auto flush = [&] {
+      view->refresh(mon);
+      queued = 0;
+    };
+    constexpr int cap = 65536;
+    const auto& values = view->m_values;
+    constexpr std::array<float, 8> far{.6f, .7f, .8f, .9f, 1.f, 1.1f, 1.2f, 1.3f};
+    const auto peaksStay = [&] {
+      for(std::size_t i = 0; i < far.size(); i++)
+      {
+        INFO("peak " << i);
+        double at = -1.;
+        for(const auto& s : values)
+          if(s.count > 1 && s.v[1] == 10.f + float(i))
+            at = s.position;
+        CHECK(at == Catch::Approx(far[i]).margin(1e-6));
+      }
+    };
+
+    // A full timeline: dense over [0, 0.5), then eight peaks of the second
+    // component far apart. One value more reduces it.
+    for(int i = 0; i < cap - int(far.size()); i++)
+      push(0.5f * float(i) / float(cap), 0.f);
+    for(std::size_t i = 0; i < far.size(); i++)
+      push(far[i], 10.f + float(i));
+    push(1.4f, 0.f);
+    flush();
+    CHECK(view->m_bucket_width == Catch::Approx(4. / cap));
+    peaksStay();
+
+    // Dense again, two values a bucket, over [1.5, 3.5): a second reduction
+    const double cell = 4. / cap;
+    for(double p = 1.5; p < 3.5; p += cell / 2.)
+      push(float(p), 0.f);
+    flush();
+    CHECK(view->m_bucket_width == Catch::Approx(8. / cap));
+    CHECK(values.size() <= std::size_t(cap));
+    peaksStay();
+    for(std::size_t i = 1; i < values.size(); i++)
+      REQUIRE(values[i - 1].position <= values[i].position);
+
+    // Back by less than the last bucket: from the last position received, a
+    // jump back all the same. The first value of the new pass has two
+    // components, the next one: its rows are two.
+    for(float p : {3.95f, 3.95001f, 3.95002f})
+      push(p, 1.f);
+    flush();
+    push(3.950015f, 1.f);
+    push(3.96f, 1.f, 1);
+    flush();
+    REQUIRE(values.size() == 2);
+    CHECK(values.front().position == Catch::Approx(3.950015).margin(1e-6));
+    CHECK(view->num_rows == 2);
 
     delete view;
   });

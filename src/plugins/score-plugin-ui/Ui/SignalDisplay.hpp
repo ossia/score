@@ -33,6 +33,8 @@
 #include <halp/meta.hpp>
 #include <halp/sample_accurate_controls.hpp>
 
+#include <avnd/wrappers/controls_storage.hpp>
+
 
 namespace Ui
 {
@@ -324,8 +326,11 @@ struct Node
     float* out;
     int capacity;
     int count{};
+    //! Every component, also past `capacity`, is finite
+    bool finite{true};
     void push(float f) noexcept
     {
+      finite = finite && ossia::safe_isfinite(f);
       if(count < capacity)
         out[count++] = f;
     }
@@ -370,6 +375,11 @@ struct Node
   std::shared_ptr<SignalMonitor> monitor = std::make_shared<SignalMonitor>();
   double elapsed{};
   ArrayFrame array;
+  //! The messages of a tick by frame, then by arrival, when they do not come
+  //! in that order: as many as the timed input holds, reserved in prepare()
+  std::vector<std::pair<int64_t, uint32_t>> m_order;
+
+  void prepare(halp::setup s) { m_order.reserve(avnd::span_timed_capacity(s.frames)); }
 
   using tick = halp::tick_flicks;
   static bool drawable(const ossia::value& v) noexcept
@@ -396,6 +406,9 @@ struct Node
       s.time = start_time + duration * fraction;
       fixed_visitor vis{s.v.data(), max_components};
       v.apply(vis);
+      // One component that cannot be drawn: the message is not
+      if(!vis.finite)
+        return;
       s.count = vis.count;
       monitor->samples.push(s);
       latest = &v;
@@ -404,10 +417,28 @@ struct Node
     const auto& port = inputs.port;
     if(!port.values.empty())
     {
+      // In the order of their frames: the messages of several cables come
+      // cable after cable. The order of arrival stays between equal frames.
       const double frames = std::max<int64_t>(1, tk.frames);
-      for(const auto& tv : port.values)
-        if(tv.value)
-          push(*tv.value, std::clamp(tv.frame / frames, 0., 1.));
+      const bool ordered = std::is_sorted(
+          port.values.begin(), port.values.end(),
+          [](const auto& a, const auto& b) { return a.frame < b.frame; });
+      if(ordered)
+      {
+        for(const auto& tv : port.values)
+          if(tv.value)
+            push(*tv.value, std::clamp(tv.frame / frames, 0., 1.));
+      }
+      else
+      {
+        m_order.clear();
+        for(std::size_t i = 0; i < port.values.size(); i++)
+          if(port.values[i].value)
+            m_order.emplace_back(port.values[i].frame, uint32_t(i));
+        std::sort(m_order.begin(), m_order.end());
+        for(const auto& [frame, i] : m_order)
+          push(*port.values[i].value, std::clamp(frame / frames, 0., 1.));
+      }
     }
     else if(port.value)
     {
@@ -480,11 +511,15 @@ struct Node
     ArrayFrame m_array;
     QImage m_waterfall;
     int m_waterfall_row{};
+    //! Of the last value received, for the jumps back
+    float m_last_position{};
     uint64_t m_dropped{};
-    //! Past timeline_capacity, the timeline keeps buckets of m_bucket values
-    //! each, as two: the lowest and the highest. 1 while not reduced.
-    std::size_t m_bucket{1};
-    //! Values in the last bucket, which is still filling
+    //! Past timeline_capacity, the timeline keeps a bucket per cell of
+    //! positions m_bucket_width wide, as one value or two: the lowest and the
+    //! highest. 0 while not reduced.
+    double m_bucket_width{};
+    //! The cell of the last bucket, and its values, while it fills
+    int64_t m_bucket_cell{};
     std::size_t m_pending{};
     uint64_t m_received{};
     Sample m_bucket_lo, m_bucket_hi;
@@ -681,6 +716,16 @@ struct Node
 
     void addTimeline(const Sample& s)
     {
+      // Handle looping: clear when we jump back in time, from the last
+      // position received, which a bucket does not keep. First: the rows of
+      // this value are those of the new pass.
+      if(m_received > 0 && s.position < m_last_position)
+      {
+        clearTimeline();
+        this->num_rows = 0;
+      }
+      m_last_position = s.position;
+
       const int N = s.count + 1;
       this->num_rows = std::max(this->num_rows, N - 1);
       if(int(min.size()) < N)
@@ -695,19 +740,12 @@ struct Node
         max[i + 1] = std::max(max[i + 1], r);
       }
 
-      // Handle looping: clear when we jump back in time
-      if(!m_values.empty() && s.position < m_values.back().position)
-      {
-        clearTimeline();
-        this->num_rows = 0;
-      }
-
       // Allocated once, when the timeline first gets a value
       if(m_values.capacity() < timeline_capacity)
         m_values.reserve(timeline_capacity);
       m_received++;
 
-      if(m_bucket == 1)
+      if(m_bucket_width == 0.)
       {
         if(m_values.size() < timeline_capacity)
         {
@@ -717,15 +755,21 @@ struct Node
         reduceTimeline();
       }
 
-      if(m_pending >= m_bucket)
+      // One bucket per cell of positions: however uneven the rate, a bucket
+      // spans no more than its cell
+      if(cellOf(s.position) != m_bucket_cell)
       {
-        // A new bucket, after the last one filled
-        if(m_values.size() + 2 > timeline_capacity)
+        // A new bucket, after the last one
+        while(m_values.size() + 2 > timeline_capacity)
           reduceTimeline();
-        m_bucket_lo = m_bucket_hi = s;
-        m_pending = 1;
-        m_values.push_back(s);
-        return;
+        if(cellOf(s.position) != m_bucket_cell)
+        {
+          m_bucket_lo = m_bucket_hi = s;
+          m_bucket_cell = cellOf(s.position);
+          m_pending = 1;
+          m_values.push_back(s);
+          return;
+        }
       }
       extendBucket(m_bucket_lo, m_bucket_hi, s);
       if(m_pending++ == 1)
@@ -736,13 +780,20 @@ struct Node
     void clearTimeline() noexcept
     {
       m_values.clear();
-      m_bucket = 1;
+      m_bucket_width = 0.;
+      m_bucket_cell = 0;
       m_pending = 0;
       m_received = 0;
     }
 
     //! Values received and not shown as their own point
     uint64_t merged() const noexcept { return m_received - m_values.size(); }
+
+    //! The cell of positions of a bucket that @p position falls in
+    int64_t cellOf(float position) const noexcept
+    {
+      return int64_t(std::floor(double(position) / m_bucket_width));
+    }
 
     //! Widens the bucket from lo to hi with s: each component spans the lowest
     //! to the highest value, and the two stand where the first component had
@@ -778,24 +829,37 @@ struct Node
       m_values[at + 1] = swap ? lo : hi;
     }
 
-    //! The whole timeline at half its resolution, in place: every four values,
-    //! two buckets or four values not reduced yet, become one bucket. Called
-    //! with every bucket complete.
+    //! The whole timeline in cells twice as wide, in place: the values of a
+    //! cell become its bucket, one value or the lowest and the highest. The
+    //! first cells are four values of a full timeline over [0, 1] wide: at
+    //! most half of the storage holds every cell of the timeline.
     void reduceTimeline() noexcept
     {
+      m_bucket_width
+          = m_bucket_width == 0. ? 4. / double(timeline_capacity) : m_bucket_width * 2.;
       const std::size_t n = m_values.size();
       std::size_t w = 0;
-      for(std::size_t i = 0; i < n; i += 4)
+      for(std::size_t i = 0; i < n;)
       {
+        const int64_t cell = cellOf(m_values[i].position);
         Sample lo = m_values[i], hi = m_values[i];
-        for(std::size_t j = i + 1; j < std::min(i + 4, n); j++)
+        std::size_t j = i + 1;
+        for(; j < n && cellOf(m_values[j].position) == cell; j++)
           extendBucket(lo, hi, m_values[j]);
-        placeBucket(w, lo, hi);
-        w += 2;
+        if(j - i == 1)
+          m_values[w++] = lo;
+        else
+        {
+          placeBucket(w, lo, hi);
+          w += 2;
+        }
+        m_bucket_cell = cell;
+        m_bucket_lo = lo;
+        m_bucket_hi = hi;
+        m_pending = j - i;
+        i = j;
       }
       m_values.erase(m_values.begin() + w, m_values.end());
-      m_bucket = m_bucket == 1 ? 4 : m_bucket * 2;
-      m_pending = m_bucket;
     }
 
     void addRecent(const Sample& s)
