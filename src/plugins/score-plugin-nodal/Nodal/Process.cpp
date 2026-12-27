@@ -10,6 +10,8 @@
 #include <Process/Dataflow/UserPorts.hpp>
 
 #include <EffectSequencer/Model.hpp>
+#include <NoteRack/PadEvents.hpp>
+
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
@@ -56,7 +58,7 @@ std::span<const Process::PortType> Model::chainedSignals() const noexcept
 
 bool Model::usesOwnPorts() const noexcept
 {
-  return !EffectSequencer::sequencerOf(*this);
+  return !EffectSequencer::sequencerOf(*this) && !NoteRack::isPadGraph(*this);
 }
 
 const Process::Port* Model::chainEnd(Process::PortType type, bool input) const noexcept
@@ -141,6 +143,14 @@ PortsBlock Model::Ports::block(bool input) const noexcept
   return {self.nodes, self, input, self.m_context};
 }
 
+bool Model::Ports::canAdd(bool input, Process::PortType type) const noexcept
+{
+  return !input || type != Process::PortType::Midi || !NoteRack::isPadGraph(nodal())
+         || ossia::none_of(inlets(), [](const Process::Inlet* in) {
+              return in->type() == Process::PortType::Midi;
+            });
+}
+
 Process::Port*
 Model::Ports::counterpart(const Process::Port& port) const noexcept
 {
@@ -178,6 +188,9 @@ Model::Ports::leavingBy(const Process::Outlet& outlet) const
 void Model::Ports::inserted(Process::Port& port)
 {
   auto& self = nodal();
+  const auto event = NoteRack::isPadGraph(self) ? NoteRack::padEvent(port) : nullptr;
+  if(event)
+    port.setDescription(event->description);
   connect(&port, &Process::Port::nameChanged, &self, [this, &port](const QString& n) {
     if(auto inner = counterpart(port))
       inner->setName(n);

@@ -115,6 +115,19 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! play with their host.
   void set_idle(const ossia::time_process& p, bool idle) noexcept;
 
+  //! What the children that make pictures follow, and those of the graphs in
+  //! them: the others always follow the host.
+  enum class picture_time : uint8_t
+  {
+    host,
+    //! They wait at their start.
+    still,
+    //! The time since the last restart.
+    own
+  };
+  //! Before state(). With \p restart, their own time starts at the next request.
+  void set_picture_time(picture_time t, bool restart);
+
   //! Called on the execution thread when a child starts on its own (not with
   //! the host), and when it is asked to stop.
   std::function<void(const ossia::time_process*, bool)> on_child_running;
@@ -136,11 +149,11 @@ private:
     //! Started with the host, and ticked with its requests; otherwise in its
     //! own time, counted from `start`.
     bool with_host{};
+    //! Its next token does not continue the last: it started, or was moved.
+    bool jumped{};
     bool idle{};
     //! It was for the last request.
     bool was_idle{};
-    //! Its next token does not continue the last: it started, or was moved.
-    bool jumped{};
     //! The host's date at which the child started.
     ossia::time_value start{};
     ossia::time_value date{};
@@ -174,6 +187,10 @@ public:
 private:
   void run_from_starts(
       ossia::time_process& p, child_state& st, const ossia::token_request& req);
+  void run_picture(ossia::time_process& p, child_state& st, const ossia::token_request& req);
+  //! The host moved: their own time goes on.
+  void move_pictures(ossia::time_value date);
+  [[nodiscard]] bool has_own_time(const ossia::time_process& p) const noexcept;
   child_state* find(const ossia::time_process& p) noexcept;
   const child_state* find(const ossia::time_process& p) const noexcept;
   void begin(
@@ -195,6 +212,9 @@ private:
   bool m_muted{};
   bool m_bypassed{};
   bool m_silent{};
+  bool m_pictures_restart{};
+  picture_time m_pictures{picture_time::host};
+  ossia::time_value m_pictures_start{};
 };
 
 /**

@@ -103,6 +103,8 @@ private:
   struct Ports final : Dataflow::UserPortList
   {
     using UserPortList::UserPortList;
+    //! The graph of a pad has one MIDI input: only the first gets its notes.
+    bool canAdd(bool input, Process::PortType type) const noexcept override;
     Process::Port* counterpart(const Process::Port& port) const noexcept override;
     QByteArray saveCounterpart(const Process::Port& port) const override;
     void loadCounterpart(bool input, int position, const QByteArray& data) override;

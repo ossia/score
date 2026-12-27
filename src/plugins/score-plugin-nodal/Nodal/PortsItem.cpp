@@ -33,6 +33,7 @@
 #include <Nodal/Ports.hpp>
 #include <Nodal/PortsBlock.hpp>
 #include <Nodal/Process.hpp>
+#include <NoteRack/PadEvents.hpp>
 #include <nano_observer.hpp>
 
 namespace Nodal
@@ -109,6 +110,20 @@ void fillAddPortMenu(
     }, Qt::QueuedConnection);
   };
 
+  if(graph && node.inputs() && NoteRack::isPadGraph(*graph))
+  {
+    const auto there = NoteRack::eventPorts(*graph);
+    menu.setToolTipsVisible(true);
+    for(const auto& e : NoteRack::padEvents())
+    {
+      if(there[int(e.kind)])
+        continue;
+      add(e.name, [graph, &e] { return NoteRack::makeAddEvent(*graph, e); });
+      menu.actions().back()->setToolTip(e.description);
+    }
+    if(!menu.isEmpty())
+      menu.addSeparator();
+  }
   for(auto& port : node.inputs() ? owner->newInletsFor(node) : owner->newOutletsFor(node))
     add(port.text, std::move(port.make));
 }

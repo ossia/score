@@ -34,6 +34,10 @@ class SCORE_PLUGIN_LIBRARY_EXPORT PresetItemModel final : public QAbstractItemMo
 {
   W_OBJECT(PresetItemModel)
 public:
+  //! With a preset that can be dropped here to be saved: the path of the process it
+  //! was made from (see newPresetData)
+  static constexpr auto newPresetMime = "application/x-score-new-preset";
+
   PresetItemModel(const score::GUIApplicationContext& ctx, QObject* parent);
   ~PresetItemModel();
 

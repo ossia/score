@@ -664,24 +664,41 @@ bool PresetItemModel::setData(const QModelIndex& index, const QVariant& value, i
   return true;
 }
 
+//! A preset that is in no file yet: a pad of a rack...
+static bool isNewPreset(const QMimeData& data)
+{
+  return data.hasFormat(score::mime::processpreset())
+         && data.hasFormat(PresetItemModel::newPresetMime);
+}
+
 bool PresetItemModel::dropMimeData(
     const QMimeData* data, Qt::DropAction act, int row, int col,
     const QModelIndex& parent)
 {
+  const bool isNew = !data->hasFormat(score::mime::layerdata()) && isNewPreset(*data);
   // One of its presets, dragged to another folder
-  if(!data->hasFormat(score::mime::layerdata()))
+  if(!isNew && !data->hasFormat(score::mime::layerdata()))
   {
     const bool ok = canDropMimeData(data, act, row, col, parent);
     const int dragged = presetRowOf(std::exchange(m_dragged, {}));
     return ok && movePreset(dragged, folderPath(parent).join('/'));
   }
 
+  if(isBuiltin(parent))
+    return false;
   const auto* const proc = draggedProcess(*data);
   if(!proc)
     return false;
 
+  auto made = isNew ? Process::Preset::fromJson(
+                          score::GUIAppContext().interfaces<Process::ProcessFactoryList>(),
+                          data->data(score::mime::processpreset()))
+                    : std::make_shared<Process::Preset>(proc->savePreset());
+  if(!made)
+    return false;
+
   // Into the folder it is dropped on, or beside the preset
-  auto preset = newPreset(proc->savePreset(), *proc, folderPath(parent).join('/'));
+  auto preset = newPreset(std::move(*made), *proc, folderPath(parent).join('/'));
   if(!preset)
     return false;
   return saveDroppedPreset(
@@ -710,7 +727,7 @@ bool PresetItemModel::canDropMimeData(
 {
   if(isBuiltin(parent))
     return false;
-  if(data->hasFormat(score::mime::layerdata()))
+  if(data->hasFormat(score::mime::layerdata()) || isNewPreset(*data))
     return true;
   // The preset dragged out of this view, if that is what comes back: its
   // file says which, as the rows can have moved since

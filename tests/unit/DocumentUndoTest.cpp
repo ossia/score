@@ -20,9 +20,11 @@
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
 #include <Nodal/Process.hpp>
 
+#include <NoteRack/Commands/NoteRackCommands.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/EffectSequencer.hpp>
+#include <score_test/NoteRack.hpp>
 #include <score_test/Undo.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -59,6 +61,14 @@ fx::Model& sequencer(score::Document& doc, int lanes)
   auto& m = effects::make(doc);
   for(int i = 0; i < lanes; i++)
     fx::addLane(m, -1, audio_filter, {}, doc.context());
+  return m;
+}
+
+NoteRack::Model& note_rack(score::Document& doc, int pads)
+{
+  auto& m = rack::make_rack(doc);
+  for(int i = 0; i < pads; i++)
+    NoteRack::addPad(m, -1, 36 + i, rack::js_key, rack::bell(0.5), doc.context());
   return m;
 }
 
@@ -113,6 +123,34 @@ TEST_CASE(
     CHECK(m.inlets()[0]->cables().size() == 1);
     CHECK(before.outlets()[0]->cables().size() == 1);
     CHECK(m.outlets()[0]->cables().size() == 1);
+    CHECK(after.inlets()[0]->cables().size() == 1);
+  });
+}
+
+TEST_CASE("The preset of a rack loads on one with pads and cables", "[undo][preset]")
+{
+  in_document([](auto&, score::Document& doc) {
+    const int pads = GENERATE(0, 1, 2);
+    CAPTURE(pads);
+    auto preset = note_rack(doc, pads).savePreset();
+    auto& after = sequencer(doc, 1);
+    auto& m = note_rack(doc, 1);
+    NoteRack::addPadOutlet(m, m.pads()[0].id, Process::PortType::Audio, doc.context());
+    auto main = m.outletList().main(Process::PortType::Audio);
+    REQUIRE(main);
+    connect(doc, *main, *after.inlets()[0]);
+    REQUIRE(m.outlets().size() > 1);
+    m.outlets().back()->setAddress(somewhere);
+
+    check_undo(doc, [&] { load_preset(doc, m, preset); });
+    CHECK(int(m.pads().size()) == pads);
+    CHECK(int(m.nodes.size()) == pads);
+    main = m.outletList().main(Process::PortType::Audio);
+    // Without a pad, nothing goes out of the rack of the preset.
+    REQUIRE(bool(main) == (pads > 0));
+    if(!main)
+      return;
+    CHECK(main->cables().size() == 1);
     CHECK(after.inlets()[0]->cables().size() == 1);
   });
 }
@@ -370,6 +408,80 @@ TEST_CASE("The preset of a scenario replaces what is in one", "[undo][preset][sc
   });
 }
 
+TEST_CASE("What controls the gain of a removed port comes back", "[undo][cables]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& source = add_child(doc, added<Nodal::Model>(doc), value_filter);
+    auto& graph = added<Nodal::Model>(doc);
+    auto& ports = *graph.userPorts();
+    submit(doc, ports.makeAdd(false, Process::PortType::Audio, "Out"));
+    const auto gain = [&]() -> Process::Inlet& {
+      return *qobject_cast<Process::AudioOutlet*>(graph.outlets().back())->gainInlet;
+    };
+    connect(doc, *source.outlets()[0], gain());
+    check_undo(doc, [&] { submit(doc, ports.makeRemove(*graph.outlets().back())); });
+    CHECK(scenario_document(doc).cables.size() == 0);
+    CHECK(source.outlets()[0]->cables().empty());
+    doc.commandStack().undo();
+    CHECK(gain().cables().size() == 1);
+
+    auto& rack = note_rack(doc, 2);
+    const auto pad = rack.pads()[0].id;
+    NoteRack::addPadOutlet(rack, pad, Process::PortType::Audio, doc.context());
+    const auto own = [&] {
+      return qobject_cast<Process::AudioOutlet*>(
+          rack.outletList().own(pad, Process::PortType::Audio));
+    };
+    REQUIRE(own());
+    connect(doc, *source.outlets()[0], *own()->gainInlet);
+    check_undo(doc, [&] {
+      NoteRack::removePadOutlet(rack, pad, Process::PortType::Audio, doc.context());
+    });
+    CHECK(source.outlets()[0]->cables().size() == 1);
+    doc.commandStack().undo();
+    REQUIRE(own());
+    CHECK(own()->gainInlet->cables().size() == 1);
+  });
+}
+
+TEST_CASE("The outlet of a pad comes back as it was", "[undo][noterack]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& ctx = doc.context();
+    auto& m = note_rack(doc, 2);
+    const auto pad = m.pads()[0].id;
+    NoteRack::addPadOutlet(m, pad, Process::PortType::Audio, ctx);
+    check_undo(
+        doc, [&] { NoteRack::removePadOutlet(m, pad, Process::PortType::Audio, ctx); });
+    CHECK(!m.outletList().own(pad, Process::PortType::Audio));
+  });
+}
+
+TEST_CASE("An outlet that no pad uses is there for its cable", "[undo][noterack]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& ctx = doc.context();
+    auto& after = sequencer(doc, 1);
+    auto& m = note_rack(doc, 1);
+    const auto main = [&] { return m.outletList().main(Process::PortType::Audio); };
+    auto& cable = connect(doc, *main(), *after.inlets()[0]);
+    const auto id = cable.id();
+    NoteRack::removePad(m, m.pads()[0].id, ctx);
+    REQUIRE(main());
+    submit(doc, new Dataflow::RemoveCable{scenario_document(doc), cable});
+    REQUIRE(main());
+
+    check_undo(doc, [&] { load_preset(doc, m, m.savePreset()); });
+    check_undo(
+        doc, [&] { NoteRack::addPad(m, -1, 40, rack::js_key, rack::bell(0.5), ctx); });
+    const auto& cables = scenario_document(doc).cables;
+    while(m.pads().empty() || cables.find(id) == cables.end())
+      REQUIRE(doc.commandStack().undoQuiet());
+    CHECK(main()->cables().size() == 1);
+    CHECK(cables.at(id).source().try_find(ctx) == main());
+  });
+}
+
 TEST_CASE("A port of a graph comes back as it was", "[undo][nodal]")
 {
   in_document([](auto&, score::Document& doc) {
@@ -385,6 +497,50 @@ TEST_CASE("A port of a graph comes back as it was", "[undo][nodal]")
     in.setAddressUse(Process::AddressUse::Off);
     check_undo(doc, [&] { submit(doc, ports.makeRemove(out)); });
     check_undo(doc, [&] { submit(doc, ports.makeRemove(*graph.inlets().back())); });
+  });
+}
+
+TEST_CASE("Cables come back at their place", "[undo][cables]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& a = sequencer(doc, 1);
+    auto& b = sequencer(doc, 1);
+    auto& c = sequencer(doc, 3);
+    auto& d = sequencer(doc, 1);
+    auto& first = connect(doc, *a.outlets()[0], *c.inlets()[0]);
+    connect(doc, *b.outlets()[0], *c.inlets()[0]);
+    connect(doc, *c.outlets()[0], *d.inlets()[0]);
+    connect(doc, *a.outlets()[0], *d.inlets()[0]);
+    const auto cables = c.inlets()[0]->cables();
+    REQUIRE(cables.size() == 2);
+
+    auto& interval = base_interval(doc);
+    const auto remove = [&](Process::ProcessModel& p) {
+      submit(doc, new Scenario::Command::RemoveProcessFromInterval{interval, p.id()});
+    };
+    const auto undone = [&](auto&& edit) {
+      const int from = doc.commandStack().currentIndex();
+      check_undo(doc, edit);
+      while(doc.commandStack().currentIndex() > from)
+        doc.commandStack().undoQuiet();
+    };
+
+    undone(
+        [&] { submit(doc, new Dataflow::RemoveCable{scenario_document(doc), first}); });
+    CHECK(c.inlets()[0]->cables() == cables);
+    undone([&] { remove(a); });
+    CHECK(c.inlets()[0]->cables() == cables);
+    undone([&] { fx::removeLane(c, c.lanes()[1].id, doc.context()); });
+    undone([&] {
+      while(!c.lanes().empty())
+        fx::removeLane(c, c.lanes()[0].id, doc.context());
+    });
+    undone([&] { remove(c); });
+
+    auto& r = note_rack(doc, 3);
+    connect(doc, *r.outlets()[0], *d.inlets()[0]);
+    undone([&] { NoteRack::removePad(r, r.pads()[1].id, doc.context()); });
+    undone([&] { remove(r); });
   });
 }
 

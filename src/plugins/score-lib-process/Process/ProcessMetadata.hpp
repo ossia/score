@@ -43,6 +43,9 @@ struct Descriptor
   std::optional<std::vector<Process::PortType>> inlets;
   std::optional<std::vector<Process::PortType>> outlets;
   QUrl documentationLink;
+  //! Those that a new one does not have, and makes when a cable needs them: see
+  //! ProcessHost::portOnDemand
+  std::vector<Process::PortType> outletsOnDemand{};
 };
 class Descriptor_k;
 }
