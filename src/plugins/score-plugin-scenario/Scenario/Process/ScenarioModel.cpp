@@ -10,8 +10,7 @@
 
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventMeta.hpp>
-#include <Scenario/Commands/Scenario/Merge/MergeTimeSyncs.hpp>
-#include <Scenario/Commands/Scenario/ScenarioPasteElements.hpp>
+#include <Scenario/Commands/Scenario/ScenarioPreset.hpp>
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Graph.hpp>

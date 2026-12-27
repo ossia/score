@@ -165,6 +165,11 @@ public:
   void locked() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, locked)
   void unlocked() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, unlocked)
 
+  //! Around a change of the content as a whole: what is made in it while the
+  //! score plays goes on from the current date.
+  void replacingContent(bool b)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, replacingContent, b)
+
   void lock() { locked(); };
   W_SLOT(lock)
   void unlock() { unlocked(); };

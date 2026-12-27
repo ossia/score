@@ -11,6 +11,7 @@
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/LoadPresetCommand.hpp>
+#include <Scenario/Commands/Scenario/ScenarioPreset.hpp>
 #include <Scenario/Commands/SetControllerControlValue.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventClassicFactory.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventList.hpp>

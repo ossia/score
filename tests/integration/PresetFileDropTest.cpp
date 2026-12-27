@@ -135,6 +135,7 @@ TEST_CASE(
         for(auto* p : loopers(itv))
           dropped = p;
     REQUIRE(dropped);
+    CHECK(dropped->selection.get());
     CHECK(
         loopFile(*dropped, f.doc->context()).toStdString()
         == QString{f.kit + "/kick.wav"}.toStdString());
@@ -161,6 +162,7 @@ TEST_CASE(
     REQUIRE(handler->drop(f.doc->context(), *f.root, QPointF{}, mime));
     const auto dropped = loopers(*f.root);
     REQUIRE(dropped.size() == 1);
+    CHECK(dropped.front()->selection.get());
     CHECK(
         loopFile(*dropped.front(), f.doc->context()).toStdString()
         == QString{f.kit + "/kick.wav"}.toStdString());
