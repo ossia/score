@@ -1,4 +1,5 @@
 #include <score/graphics/InfiniteScroller.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
 #include <score/model/Skin.hpp>
 
