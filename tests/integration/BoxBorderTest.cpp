@@ -123,3 +123,37 @@ TEST_CASE("The sides of a box are one line", "[integration][gui][paint][border]"
     check(origin.x() + w, false);
   });
 }
+
+TEST_CASE("The line of a rigid interval is part of it", "[integration][gui][click]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(1000.), 0.2});
+    auto& itv = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(5000.), 0.2});
+    m.commit();
+    REQUIRE(itv.duration.isRigid());
+    auto* pres = score::IDocument::try_presenterDelegate<
+        Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pres);
+    score::test::run_events_for(200);
+    const Scenario::IntervalView* item{};
+    for(auto* i : pres->view().scene().items())
+      if(auto* v = dynamic_cast<Scenario::IntervalView*>(i);
+         v && &v->presenter().model() == &itv)
+        item = v;
+    REQUIRE(item);
+    REQUIRE(item->defaultWidth() > 40.);
+    const auto clicked = static_cast<const QGraphicsItem*>(item)->shape();
+    for(const double part : {0.1, 0.5, 0.9})
+      for(const double y : {-2., 0., 2.})
+      {
+        CAPTURE(part, y);
+        CHECK(clicked.contains(QPointF{item->defaultWidth() * part, y}));
+      }
+    CHECK_FALSE(clicked.contains(QPointF{item->defaultWidth() / 2., -20.}));
+  });
+}

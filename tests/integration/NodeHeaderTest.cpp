@@ -9,6 +9,7 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
@@ -19,6 +20,8 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
+#include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneMouseEvent>
@@ -35,6 +38,8 @@
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
+
+#include <cmath>
 
 namespace
 {
@@ -257,5 +262,74 @@ TEST_CASE(
 
     doubleClick(pres.view().scene(), *node, name.center());
     CHECK(pres.displayedProcess() == proc);
+  });
+}
+
+TEST_CASE("The progress line of a node is over its content", "[integration][gui][nodal][paint]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(*doc, midi_uuid, {});
+    REQUIRE(proc);
+    auto& pres = presenterOf(*doc);
+    pres.setNodalMode(true);
+    score::test::settle();
+    auto* node = nodeOf(pres, *proc);
+    REQUIRE(node);
+    // Views that fill their background cover what is drawn in their area
+    auto* content = new QGraphicsRectItem{QRectF{0., 0., node->width(), 40.}, node};
+    content->setBrush(Qt::black);
+    content->setPen(Qt::NoPen);
+
+    const auto played
+        = Process::Style::instance().IntervalPlayFill().main.brush.color().rgb();
+    for(const double y : {0., 0.3, 0.5, 0.7})
+    {
+      CAPTURE(y);
+      node->setPos(0., y);
+      const auto columns = [&] {
+        QImage img{int(node->width()) + 20, 40, QImage::Format_ARGB32_Premultiplied};
+        img.fill(Qt::black);
+        {
+          QPainter p{&img};
+          pres.view().scene().render(
+              &p, img.rect(),
+              QRectF{std::floor(node->scenePos().x()),
+                     std::floor(node->scenePos().y()) - 20., double(img.width()), 40.});
+        }
+        int n = 0;
+        for(int x = 0; x < img.width(); x++)
+          for(int row = 15; row < 25; row++)
+            if(img.pixel(x, row) == played)
+            {
+              n++;
+              break;
+            }
+        return n;
+      };
+      node->setPlayPercentage(0.f, TimeVal::fromMsecs(1000.));
+      const int none = columns();
+      node->setPlayPercentage(0.5f, TimeVal::fromMsecs(1000.));
+      CHECK(columns() - none > (node->width() - 24.) / 2. - 3.);
+    }
+  });
+}
+
+TEST_CASE("A node which shows a curve is measured before it is in a view", "[integration][gui][nodal]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(*doc, automation_uuid, {});
+    REQUIRE(proc);
+    auto& pres = presenterOf(*doc);
+    const auto size = Process::NodeItem::measure(*proc, pres.context());
+    pres.setNodalMode(true);
+    score::test::settle();
+    auto* node = nodeOf(pres, *proc);
+    REQUIRE(node);
+    CHECK(size.width() >= node->width());
+    CHECK(size.height() > 20.);
   });
 }

@@ -7,6 +7,9 @@
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/MoveProcess.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Interval/Rack/Slot/AddLayerModelToSlot.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
@@ -315,6 +318,47 @@ TEST_CASE("A track or a launcher dropped on itself stays where it is", "[drop][p
         CHECK(Clips::Launcher::drop(drop, launcher, {0, 0}, mime).empty());
       }
       stays();
+    }
+  });
+}
+
+TEST_CASE("A process with a color of its own keeps it", "[process][move][color]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto b = make(ctx);
+    const score::ColorRef own{&score::Skin::Emphasis3}, there{&score::Skin::Warn1};
+    b.box->metadata().setColor(there);
+    b.roll->metadata().setColor(own);
+    const auto id = b.roll->id();
+    auto& stack = b.doc->commandStack();
+    const auto color = [&](const Scenario::IntervalModel& itv, const auto& proc) {
+      return itv.processes.at(proc).metadata().getColor();
+    };
+
+    SECTION("when its move is undone")
+    {
+      const auto moved = [&](auto* cmd) {
+        const auto to = cmd->newProcessId();
+        CommandDispatcher<>{b.doc->context().commandStack}.submit(cmd);
+        CHECK(color(*b.box, to) == there);
+        stack.undo();
+        CHECK(color(*b.root, id) == own);
+      };
+      moved(new Scenario::Command::MoveProcess{*b.root, *b.box, id});
+      moved(new Scenario::Command::ReparentProcess{*b.roll, *b.box, std::nullopt});
+    }
+    SECTION("when its removal is undone")
+    {
+      CommandDispatcher<>{b.doc->context().commandStack}.submit(
+          new Scenario::Command::RemoveProcessFromInterval{*b.root, id});
+      stack.undo();
+      CHECK(color(*b.root, id) == own);
+    }
+    SECTION("when it is loaded")
+    {
+      auto other = score::test::reload_via_json(ctx, *b.doc);
+      REQUIRE(other);
+      CHECK(color(score::test::base_interval(*other), id) == own);
     }
   });
 }

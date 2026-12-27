@@ -29,6 +29,8 @@
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/State/StatePresenter.hpp>
+#include <Scenario/Document/State/StateView.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 #include <Process/Inspector/ProcessInspectorWidgetDelegateFactory.hpp>
@@ -121,6 +123,7 @@
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
 #include <score_test/Platform.hpp>
+#include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
 #include <optional>
@@ -3341,5 +3344,51 @@ TEST_CASE("The lane panel of the pattern sequencer leaves room for the steps", "
     CHECK(least() - panel->width() >= 200);
     button()->click();
     CHECK(least() == before);
+  });
+}
+
+TEST_CASE("A state that is selected already is shown so when its box is opened", "[integration][ui][gui][select]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(1000), 0.2});
+    auto& box = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(5000), 0.2});
+    m.commit();
+    auto& pres = presenterOf(*doc);
+    auto& around = pres.displayedInterval();
+    auto& selection = doc->context().selectionStack;
+    const auto dot = [&](const Scenario::StateModel& state) {
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Scenario::StateView*>(item);
+           v && &v->presenter().model() == &state)
+          return v->boundingRect().width();
+      FAIL("no state");
+      return 0.;
+    };
+    for(auto* state : {&scenar.states.at(box.startState()), &scenar.states.at(box.endState())})
+    {
+      selection.pushNewSelection({&around});
+      pres.setDisplayedInterval(&box);
+      spin(100);
+      const auto rest = dot(*state);
+      selection.pushNewSelection(Selection{state});
+      spin(20);
+      const auto selected = dot(*state);
+      REQUIRE(selected > rest);
+
+      pres.setDisplayedInterval(&around);
+      spin(100);
+      selection.pushNewSelection(Selection{state});
+      pres.setDisplayedInterval(&box);
+      selection.pushNewSelection(Selection{state});
+      spin(100);
+      REQUIRE(state->selection.get());
+      CHECK(dot(*state) == selected);
+      pres.setDisplayedInterval(&around);
+      spin(100);
+    }
   });
 }

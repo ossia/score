@@ -15,6 +15,8 @@
 #include <Protocols/OSC/OSCSpecificSettings.hpp>
 
 #include <Scenario/Commands/Event/SplitEvent.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
@@ -58,6 +60,7 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 #include <score_test/Recording.hpp>
+#include <score_test/Stepper.hpp>
 
 #include <bit>
 #include <vector>
@@ -733,5 +736,52 @@ TEST_CASE(
     CHECK(score::test::spin_until([&] { return value() == ossia::value{0.5f}; }));
     exec.request_stop();
     settle();
+  });
+}
+
+TEST_CASE(
+    "A box that plays is played from a date at the next beat",
+    "[integration][execution][quantization]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.4);
+    auto& box
+        = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(10000), 0.4});
+    m.commit();
+
+    score::test::Stepper play{*doc};
+    auto comp
+        = score::findComponent<Execution::ScenarioComponentBase>(scenar.components());
+    REQUIRE(comp);
+    const double rate = play.plug.context().execState->sampleRate;
+    const auto ticks = [&](double seconds) {
+      for(int i = 0; i < int(seconds * rate / play.frames); i++)
+        play.tick();
+    };
+    const auto date = [&] {
+      const auto it = comp->intervals().find(box.id());
+      REQUIRE(it != comp->intervals().end());
+      return double(it->second->OSSIAInterval()->get_date().impl)
+             / ossia::flicks_per_second<double>;
+    };
+    ticks(0.1);
+    comp->playIntervalFrom(box, TimeVal::fromMsecs(6000), 4.);
+    // 120 bpm: half a second
+    ticks(0.35);
+    CHECK(date() < 0.5);
+    ticks(0.1);
+    CHECK(date() > 6.);
+    CHECK(date() < 6.1);
+
+    // Without a grid, at once
+    comp->playIntervalFrom(box, TimeVal::fromMsecs(3000));
+    ticks(0.05);
+    CHECK(date() >= 3.);
+    CHECK(date() < 3.1);
   });
 }

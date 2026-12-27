@@ -21,6 +21,7 @@
 #include <Scenario/Commands/Interval/SetMinDuration.hpp>
 #include <Scenario/Commands/Interval/SetRigidity.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
@@ -1772,5 +1773,33 @@ TEST_CASE("Several intervals are given one label", "[integration][inspector]")
     CHECK(second->metadata().getLabel() == "second");
     CHECK(f.steps() == n);
     CHECK(f.window.findChild<QLineEdit*>("SharedLabel")->placeholderText() == "Mixed");
+  });
+}
+
+TEST_CASE("Undoing the first name typed gives back that none was", "[integration][inspector][undo]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto* proc = score::test::add_process(
+        f.doc, QStringLiteral("d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"), {});
+    REQUIRE(proc);
+    auto& metadata = proc->metadata();
+    const auto name = metadata.getName();
+    REQUIRE(!metadata.touchedName());
+    const auto rename = [&](const QString& to) {
+      CommandDispatcher<>{f.doc.context().commandStack}.submit(
+          new Scenario::Command::ChangeElementName<Process::ProcessModel>{*proc, to});
+    };
+    rename("Verse");
+    CHECK(metadata.touchedName());
+    rename("Chorus");
+    f.undo();
+    CHECK(metadata.getName() == "Verse");
+    CHECK(metadata.touchedName());
+    f.undo();
+    CHECK(metadata.getName() == name);
+    CHECK_FALSE(metadata.touchedName());
+    f.doc.commandStack().redo();
+    CHECK(metadata.touchedName());
   });
 }
