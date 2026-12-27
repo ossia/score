@@ -14,7 +14,9 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -128,6 +130,10 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
     , m_scenario{ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>()}
     , m_actions{m_scenario.transportActions()}
 {
+  m_resetTimer.setSingleShot(true);
+  m_resetTimer.setInterval(50);
+  connect(&m_resetTimer, &QTimer::timeout, this, &ExecutionController::finish_reset);
+
   if(ctx.applicationSettings.gui)
   {
     auto& acts = ctx.actions;
@@ -135,6 +141,24 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
     connect(
         acts.action<Play>().action(), &QAction::triggered, this,
         &ExecutionController::request_play_local, Qt::QueuedConnection);
+
+    // Keep the click tied to this interval even if the view changes before the
+    // queued request runs, or while waiting for the transport to answer.
+    connect(acts.action<PlayWithoutTrigger>().action(), &QAction::triggered, this, [this] {
+      const auto* pres = currentScenarioPresenter();
+      if(!pres || !pres->displayedElements.initialized())
+        return;
+      const QPointer<Scenario::IntervalModel> interval{&pres->displayedInterval()};
+      const auto play = [this, interval, request = ++m_skipStartRequest] {
+        if(interval && canSkipStart(*interval, request))
+        {
+          m_intervalsToPlay.push_back(
+              {interval, {}, interval->startMarker(), interval.data(), request});
+          m_transport->requestPlay();
+        }
+      };
+      QMetaObject::invokeMethod(this, play, Qt::QueuedConnection);
+    });
 
     connect(
         acts.action<PlayGlobal>().action(), &QAction::triggered, this,
@@ -193,8 +217,27 @@ TransportInterface& ExecutionController::transport() const noexcept
   return *m_transport;
 }
 
+bool ExecutionController::canSkipStart(
+    const Scenario::IntervalModel& itv, uint64_t request) const
+{
+  if(request != m_skipStartRequest || m_playing || closing())
+    return false;
+  const auto* pres = currentScenarioPresenter();
+  return pres && pres->displayedElements.initialized() && &pres->displayedInterval() == &itv
+         && pres->displayedElements.startTimeSync().active();
+}
+
+void ExecutionController::cancelSkipStart()
+{
+  // A click can still be queued on the GUI thread, waiting for transport,
+  // or already captured by a deferred transition.
+  ++m_skipStartRequest;
+  ossia::remove_erase_if(m_intervalsToPlay, [](const auto& p) { return p.skipStart; });
+}
+
 void ExecutionController::request_play_global(bool b)
 {
+  cancelSkipStart();
   if(b)
   {
     this->m_requestLocalPlay = false;
@@ -208,6 +251,7 @@ void ExecutionController::request_play_global(bool b)
 
 void ExecutionController::request_play_local(bool b)
 {
+  cancelSkipStart();
   if(b)
   {
     this->m_requestLocalPlay = true;
@@ -241,12 +285,13 @@ void ExecutionController::request_stop_interval(Scenario::IntervalModel& itv)
 
 void ExecutionController::request_stop()
 {
+  ++m_skipStartRequest;
   m_transport->requestStop();
 }
 
 void ExecutionController::request_stop_now()
 {
-  m_transport->requestStop();
+  request_stop();
   // Not trigger_stop(), which waits for the end of a transition
   if(has_execution())
     stop_now();
@@ -323,15 +368,17 @@ void ExecutionController::trigger_play()
   {
     // The transport may answer once their document is closed
     auto intervals = std::exchange(m_intervalsToPlay, {});
-    ossia::remove_erase_if(intervals, [](const IntervalToPlay& p) {
+    ossia::remove_erase_if(intervals, [this](const IntervalToPlay& p) {
       return !p.interval || !p.needed
+             || (p.skipStart && !canSkipStart(*p.interval, p.skipStart))
              || score::IDocument::documentContext(*p.interval).document.closing();
     });
     if(!intervals.empty())
       m_actions.onPlayLocal();
     for(auto& to_play : intervals)
       if(to_play.interval && to_play.needed)
-        play_interval(*to_play.interval, std::move(to_play.setup), to_play.t);
+        play_interval(
+            *to_play.interval, std::move(to_play.setup), to_play.t, to_play.skipStart != 0);
   }
   else if(this->m_requestLocalPlay)
   {
@@ -369,6 +416,7 @@ void ExecutionController::trigger_stop()
 
 void ExecutionController::stop_now()
 {
+  cancelSkipStart();
   TransitionScope scope{*this};
   m_actions.onStop();
   on_stop();
@@ -382,6 +430,7 @@ void ExecutionController::trigger_reinitialize()
   if(deferIfInTransition([this] { trigger_reinitialize(); }))
     return;
   TransitionScope scope{*this};
+  cancelSkipStart();
   m_actions.onStop();
   on_reinitialize();
 
@@ -732,7 +781,7 @@ void ExecutionController::ensure_audio_engine()
 }
 
 void ExecutionController::play_interval(
-    Scenario::IntervalModel& cst, exec_setup_fun setup_fun, TimeVal t)
+    Scenario::IntervalModel& cst, exec_setup_fun setup_fun, TimeVal t, bool skipStart)
 {
   auto doc = currentDocument();
   if(!doc || score::IDocument::documentContext(cst).document.closing())
@@ -771,6 +820,8 @@ void ExecutionController::play_interval(
   }
   else
   {
+    finish_reset();
+
     // Here we stop the listening when we start playing the scenario.
     // Get all the selected nodes
     if(auto explorer = Explorer::try_deviceExplorerFromObject(*doc))
@@ -790,13 +841,13 @@ void ExecutionController::play_interval(
       }
     }
 
-    // Ignores the top-level condition / triggers if any
-    bool forcePlay{};
-    if(this->context.applicationSettings.gui)
-    {
-      forcePlay = qApp->keyboardModifiers() & Qt::ControlModifier;
-    }
-    exec_plug->reload(forcePlay, cst);
+    auto triggers = TriggerPolicy::Follow;
+    if(skipStart)
+      triggers = TriggerPolicy::SkipStart;
+    else if(context.applicationSettings.gui
+            && (qApp->keyboardModifiers() & Qt::ControlModifier))
+      triggers = TriggerPolicy::ForcePlay;
+    exec_plug->reload(triggers, cst);
 
     auto& c = exec_plug->context();
     m_clock = makeClock(c);
@@ -900,6 +951,7 @@ void ExecutionController::on_record(::TimeVal t)
   {
     if(auto exec_plug = scenar->context().findPlugin<Execution::DocumentPlugin>())
     {
+      finish_reset();
       // Listening isn't stopped here.
       exec_plug->reload(false, scenar->baseInterval());
       m_clock = makeClock(exec_plug->context());
@@ -1016,14 +1068,22 @@ void ExecutionController::reset_after_stop()
   auto scenar = currentScenarioModel();
   if(!scenar || scenar->closing())
     return;
-  QTimer::singleShot(
-      50, this,
-      [this, itv = QPointer<Scenario::IntervalModel>{&scenar->baseInterval()},
-       exec = QPointer{scenar->context().findPlugin<Execution::DocumentPlugin>()}] {
-    // Playing again since: this would mark the new run as not executing.
-    if(itv && !(exec && exec->isPlaying()))
-      reset_edition(*itv);
-      });
+  if(m_stoppedInterval != &scenar->baseInterval())
+    finish_reset();
+  m_stoppedInterval = &scenar->baseInterval();
+  m_resetTimer.start();
+}
+
+void ExecutionController::finish_reset()
+{
+  m_resetTimer.stop();
+  const auto itv = std::exchange(m_stoppedInterval, nullptr);
+  if(!itv)
+    return;
+  const auto exec_plug = score::IDocument::documentContext(*itv)
+                             .findPlugin<Execution::DocumentPlugin>();
+  if(!exec_plug || !exec_plug->isPlaying())
+    reset_edition(*itv);
 }
 
 void ExecutionController::reset_edition(Scenario::IntervalModel& base)
@@ -1140,7 +1200,7 @@ Scenario::ScenarioDocumentModel* ExecutionController::currentScenarioModel()
   return nullptr;
 }
 
-Scenario::ScenarioDocumentPresenter* ExecutionController::currentScenarioPresenter()
+Scenario::ScenarioDocumentPresenter* ExecutionController::currentScenarioPresenter() const
 {
   if(auto doc = currentDocument())
   {

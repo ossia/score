@@ -4,13 +4,17 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
@@ -19,12 +23,20 @@
 #include <Execution/ExecutionController.hpp>
 
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/EntitySerialization.hpp>
+#include <score/serialization/JSONVisitor.hpp>
+
+#include <core/command/CommandStack.hpp>
 
 #include <core/document/Document.hpp>
+#include <core/presenter/DocumentManager.hpp>
 
 #include <QAction>
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QToolBar>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -196,6 +208,162 @@ TEST_CASE(
     CHECK(play.statusTip().contains(QObject::tr("Play the currently displayed interval.")));
     CHECK(playRoot.statusTip().contains(QObject::tr("Play the top-level score")));
     CHECK_FALSE(playRoot.statusTip().contains(QObject::tr("Pause")));
+  });
+}
+
+TEST_CASE(
+    "a button plays the displayed interval without waiting for its trigger",
+    "[integration][execution][transport]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = root(*doc);
+    itv.duration.setDefaultDuration(TimeVal::fromMsecs(20000.));
+    Scenario::ProcessModel* scenar{};
+    for(auto& p : itv.processes)
+      if(auto s = qobject_cast<Scenario::ProcessModel*>(&p))
+        scenar = s;
+    REQUIRE(scenar);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& box
+        = m.createBox(*scenar, TimeVal::fromMsecs(500), TimeVal::fromMsecs(6000), 0.4);
+    auto& nested = m.createProcessInNewSlot<Scenario::ProcessModel>(box, {});
+    auto& lead = m.createIntervalAfter(
+        nested, nested.startEvent().states().front(), {TimeVal::fromMsecs(150), 0.4});
+    auto& inner = m.createIntervalAfter(
+        nested, lead.endState(), {TimeVal::fromMsecs(5000), 0.4});
+    m.commit();
+    auto& inside = Scenario::startTimeSync(inner, nested);
+    inside.setActive(true);
+    lead.duration.setRigid(false);
+    lead.duration.setMinDuration(TimeVal::fromMsecs(150));
+    lead.duration.setMaxInfinite(true);
+    box.duration.setRigid(false);
+    box.duration.setMinDuration(TimeVal::fromMsecs(250));
+    box.duration.setMaxInfinite(true);
+    auto& start = Scenario::startTimeSync(box, *scenar);
+    auto& end = Scenario::endTimeSync(box, *scenar);
+    start.setActive(false);
+
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    auto& play = *ctx.actions.action<Actions::Play>().action();
+    ctx.mainWindow->resize(1400, 800);
+    ctx.mainWindow->show();
+    const auto& actions = ctx.actions.get();
+    const auto bypass = actions.find(score::ActionKey{"PlayWithoutTrigger"});
+    REQUIRE(bypass != actions.end());
+    auto& now = *bypass->second.action();
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    const auto button = [&](QAction& act) -> QToolButton* {
+      for(auto* bar : ctx.mainWindow->findChildren<QToolBar*>())
+        if(auto b = qobject_cast<QToolButton*>(bar->widgetForAction(&act)))
+          return b;
+      return nullptr;
+    };
+    const auto click = [&](QAction& act) {
+      score::test::settle();
+      auto* b = button(act);
+      REQUIRE(b);
+      REQUIRE(b->isVisible());
+      REQUIRE(b->isEnabled());
+      REQUIRE(!b->icon().isNull());
+      const QPointF c = b->rect().center();
+      for(auto t : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+      {
+        QMouseEvent ev{t, c, b->mapToGlobal(c), Qt::LeftButton,
+                       t == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, {}};
+        QApplication::sendEvent(b, &ev);
+      }
+      spin(700);
+    };
+    const auto played = [&] {
+      return box.duration.playPercentage() * box.duration.defaultDuration().msec();
+    };
+
+    // Only for an interval that has a trigger at its start
+    CHECK_FALSE(button(now));
+    CHECK_FALSE(now.isEnabled());
+    presenter->setDisplayedInterval(&box);
+    CHECK_FALSE(button(now));
+    end.setActive(true);
+    CHECK_FALSE(button(now));
+    start.setActive(true);
+    CHECK(button(now));
+
+    const auto& stack = doc->commandStack();
+    const auto count = stack.size();
+    const auto index = stack.currentIndex();
+    click(play);
+    REQUIRE(exec.execution_interval() == &box);
+    CHECK(start.awaitingTrigger());
+    CHECK(played() == 0.);
+    CHECK_FALSE(now.isEnabled());
+    ctx.actions.action<Actions::Stop>().action()->trigger();
+    spin(300);
+    CHECK(now.isEnabled());
+
+    const auto before = toJson(itv);
+    click(now);
+    REQUIRE(exec.execution_interval() == &box);
+    CHECK(played() > 100.);
+    CHECK(start.active());
+    CHECK_FALSE(start.awaitingTrigger());
+    // The other one pauses it, and this one has nothing to do until it stops
+    CHECK(play.isChecked());
+    CHECK_FALSE(now.isEnabled());
+    REQUIRE(inside.awaitingTrigger());
+    CHECK(inner.duration.playPercentage() == 0.);
+    REQUIRE(end.awaitingTrigger());
+    click(play);
+    CHECK_FALSE(play.isChecked());
+    CHECK_FALSE(now.isEnabled());
+    const auto paused = played();
+    spin(100);
+    CHECK(played() == paused);
+    click(play);
+    CHECK(play.isChecked());
+    CHECK(played() > paused);
+    CHECK_FALSE(now.isEnabled());
+    inside.triggeredByGui();
+    REQUIRE(score::test::wait_until([&] { return inner.duration.playPercentage() > 0.; }));
+    CHECK(end.awaitingTrigger());
+    end.triggeredByGui();
+    REQUIRE(score::test::wait_until([&] { return !exec.has_execution(); }));
+    ctx.actions.action<Actions::Stop>().action()->trigger();
+    spin(300);
+    CHECK(toJson(itv) == before);
+    CHECK(start.active());
+    CHECK(inside.active());
+    CHECK(end.active());
+    CHECK(stack.size() == count);
+    CHECK(stack.currentIndex() == index);
+
+    // The next one waits again
+    click(play);
+    CHECK(start.awaitingTrigger());
+    CHECK(played() == 0.);
+    ctx.actions.action<Actions::Stop>().action()->trigger();
+    spin(300);
+
+    presenter->setDisplayedInterval(&itv);
+    CHECK_FALSE(button(now));
+    CHECK_FALSE(now.isEnabled());
+    presenter->setDisplayedInterval(&box);
+    CHECK(button(now));
+    ctx.docManager.setCurrentDocument(ctx, nullptr);
+    CHECK_FALSE(button(now));
+    start.setActive(false);
+    start.setActive(true);
+    CHECK_FALSE(button(now));
+    ctx.docManager.setCurrentDocument(ctx, doc);
+    CHECK(button(now));
+    start.setActive(false);
+    CHECK_FALSE(button(now));
   });
 }
 
