@@ -25,6 +25,8 @@ class SCORE_LIB_BASE_EXPORT QGraphicsPixmapButton final
 public:
   QGraphicsPixmapButton(QPixmap pressed, QPixmap released, QGraphicsItem* parent);
 
+  void setPixmaps(QPixmap pressed, QPixmap released);
+
 public:
   void clicked() E_SIGNAL(SCORE_LIB_BASE_EXPORT, clicked)
 
