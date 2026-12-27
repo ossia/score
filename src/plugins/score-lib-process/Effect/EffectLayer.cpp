@@ -135,13 +135,13 @@ QGraphicsItem* makeScriptButton(
     ProcessModel& effect, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
   auto& facts = context.app.interfaces<Process::LayerFactoryList>();
   auto fact = facts.findDefaultFactory(effect);
   if(effect.flags() & Process::ProcessFlags::ScriptEditingSupported)
   {
-    auto ui_btn = new score::QGraphicsPixmapToggle{
-        pixmaps.show_script_on, pixmaps.show_script_off, root};
+    auto ui_btn = new score::QGraphicsPixmapToggle{{}, {}, root};
+    setHeaderIcon(*ui_btn, &Pixmaps::show_script, &Pixmaps::show_script);
+    ui_btn->setOpens(true);
     ui_btn->setToolTip(
         QObject::tr("Show/hide UI\nShow the process's script editor for JS, shaders, etc."));
     QObject::connect(
@@ -824,13 +824,13 @@ QGraphicsItem* makeExternalUIButton(
     ProcessModel& effect, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
   auto& facts = context.app.interfaces<Process::LayerFactoryList>();
   auto fact = facts.findDefaultFactory(effect);
   if(fact && fact->hasExternalUI(effect, context))
   {
-    auto ui_btn = new score::QGraphicsPixmapToggle{
-        pixmaps.show_ui_on, pixmaps.show_ui_off, root};
+    auto ui_btn = new score::QGraphicsPixmapToggle{{}, {}, root};
+    setHeaderIcon(*ui_btn, &Pixmaps::show_ui, &Pixmaps::show_ui);
+    ui_btn->setOpens(true);
     ui_btn->setToolTip(
         QObject::tr(
             "Show/hide UI\nShow the process's interface for instance for VSTs "
@@ -878,10 +878,8 @@ score::QGraphicsPixmapButton* makeFullViewButton(QGraphicsItem* root)
 QGraphicsItem* makeLeaveFullViewButton(
     const ProcessModel& proc, QObject* self, QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
-  auto btn = new score::QGraphicsPixmapButton{
-      pixmaps.leave_full_view_on, pixmaps.leave_full_view_off, root};
-  btn->setShapeMode(QGraphicsPixmapItem::BoundingRectShape);
+  auto btn = new score::QGraphicsPixmapButton{{}, {}, root};
+  setHeaderIcon(*btn, &Pixmaps::leave_full_view, &Pixmaps::leave_full_view);
   btn->setAcceptedMouseButtons(Qt::LeftButton);
   btn->setToolTip(
       QObject::tr("Back\nShow the interval or the process that holds this one."));

@@ -19,6 +19,10 @@ namespace score
 struct ApplicationContext;
 struct DocumentContext;
 }
+namespace Process
+{
+class ProcessModel;
+}
 namespace Scenario
 {
 class StateModel;
@@ -54,12 +58,16 @@ struct RecordMenuSources
 struct RecordMenuTarget
 {
   Scenario::IntervalModel* box{};
+  //! A process of `box` which can hold takes, opened at the date of `point`
+  const Process::ProcessModel* host{};
   //! A new box after this state of `scenario`
   const Scenario::StateModel* after{};
   Scenario::ProcessModel* scenario{};
   Scenario::Point point{};
   //! In the node view of `box`: where the take's node goes
   std::optional<QPointF> nodePosition;
+  //! What is recorded, when opening the menu changed what is selected
+  std::optional<Selection> selection;
 };
 
 //! A process a take can go into, instead of a new one
@@ -98,8 +106,7 @@ void addRecordChoices(
  * there; else a new box at that point. Whatever is selected.
  */
 SCORE_PLUGIN_RECORDING_EXPORT
-void targetOfSelection(
-    Scenario::ProcessModel& scenario, const Selection& selection, RecordMenuTarget& target);
+RecordMenuTarget targetAt(const Scenario::ScenarioPresenter& pres, QPointF scenePoint);
 
 /**
  * How the metronome and the count-in click, in `menu`: whether they play, the

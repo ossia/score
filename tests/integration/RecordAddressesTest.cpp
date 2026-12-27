@@ -8,16 +8,15 @@
 //  - as automations: an automation for every number of the addresses that
 //    moved (one for a float, one per axis of a vec2), bound to the address
 //    and its index, spanning the values it got; values an automation cannot
-//    play (strings) as the states of a scenario in the same box; an address
+//    play (strings) as a Messages process in the same box; an address
 //    that got nothing is not placed;
-//  - as messages: a scenario whose states send the values in order;
+//  - as messages: one process sends the values in order;
 //  - undo removes the box, redo puts it back; undo is off while recording.
 
 #include "../unit/FakeDeviceProtocol.hpp"
 
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/IntSlider.hpp>
-
 #include <State/Address.hpp>
 #include <State/Expression.hpp>
 
@@ -71,6 +70,7 @@
 #include <Media/Metro/MetroModel.hpp>
 #include <Media/Metro/MetroNode.hpp>
 #include <Media/Sound/SoundModel.hpp>
+#include <Messages/MessagesModel.hpp>
 #include <Midi/MidiNote.hpp>
 #include <Midi/MidiProcess.hpp>
 #include <Protocols/MIDI/MIDIProtocolFactory.hpp>
@@ -234,28 +234,20 @@ std::vector<Automation::ProcessModel*> automations(const Scenario::IntervalModel
   return r;
 }
 
-Scenario::ProcessModel* subScenario(const Scenario::IntervalModel& box)
+Messages::ProcessModel* messagesOf(const Scenario::IntervalModel& box)
 {
   for(auto& p : box.processes)
-    if(auto* s = qobject_cast<Scenario::ProcessModel*>(&p))
+    if(auto* s = qobject_cast<Messages::ProcessModel*>(&p))
       return s;
   return nullptr;
 }
 
-//! The values the states of a scenario send, in time order
-std::vector<ossia::value> sent(const Scenario::ProcessModel& sc)
+//! The values a process sends, in time order
+std::vector<ossia::value> sent(const Messages::ProcessModel& p)
 {
-  std::vector<std::pair<TimeVal, ossia::value>> v;
-  for(auto& st : sc.states)
-  {
-    const auto date = sc.event(st.eventId()).date();
-    for(const auto& m : Process::flatten(st.messages().rootNode()))
-      v.emplace_back(date, m.value);
-  }
-  std::stable_sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first < b.first; });
   std::vector<ossia::value> r;
-  for(auto& e : v)
-    r.push_back(e.second);
+  for(const auto& m : p.messages())
+    r.push_back(m.value);
   return r;
 }
 }
@@ -318,7 +310,8 @@ TEST_CASE(
     engine.execution().request_stop();
     spin(200);
 
-    REQUIRE(scenar.intervals.size() == boxes_before + 1);
+    // And the interval that leads to it
+    REQUIRE(scenar.intervals.size() == boxes_before + 2);
     auto* box = placed_box.data();
     REQUIRE(box);
     CHECK(box->parent() == &scenar);
@@ -350,7 +343,7 @@ TEST_CASE(
     CHECK(v1 == 1);
 
     // The strings, as messages, in order
-    auto* sc = subScenario(*box);
+    auto* sc = messagesOf(*box);
     REQUIRE(sc);
     const auto vals = sent(*sc);
     REQUIRE(vals.size() >= 2);
@@ -362,12 +355,12 @@ TEST_CASE(
     doc->commandStack().undo();
     CHECK(scenar.intervals.size() == boxes_before);
     doc->commandStack().redo();
-    CHECK(scenar.intervals.size() == boxes_before + 1);
+    CHECK(scenar.intervals.size() == boxes_before + 2);
   });
 }
 
 TEST_CASE(
-    "Recording addresses as messages places their values as states",
+    "Recording addresses as messages places a process which sends their values",
     "[recording][addresses]")
 {
   run_recording_test([](const score::GUIApplicationContext& ctx) {
@@ -411,7 +404,7 @@ TEST_CASE(
     auto* box = placed_box.data();
     REQUIRE(box);
     CHECK(automations(*box).empty());
-    auto* sc = subScenario(*box);
+    auto* sc = messagesOf(*box);
     REQUIRE(sc);
     const auto vals = sent(*sc);
     REQUIRE(vals.size() == 3);
@@ -498,7 +491,7 @@ TEST_CASE("An audio address is recorded to a sound in the new box", "[recording]
     engine.execution().request_stop();
     spin(200);
 
-    REQUIRE(scenar.intervals.size() == boxes_before + 1);
+    REQUIRE(scenar.intervals.size() == boxes_before + 2);
     auto* box = placed_box.data();
     REQUIRE(box);
     CHECK(std::abs((box->date() - TimeVal::fromMsecs(500)).msec()) < 60.);
@@ -2787,54 +2780,6 @@ TEST_CASE("A pattern in a box started by a trigger quantized to the bar plays it
   });
 }
 
-TEST_CASE("The Record menu of an element of a scenario records into it, or after it", "[recording][menus][target]")
-{
-  run_recording_test([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx);
-    REQUIRE(doc);
-    auto& scenar = score::test::base_scenario(*doc);
-    Scenario::IntervalModel* box{};
-    Scenario::StateModel* from{};
-    {
-      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
-      from = &m.createState(scenar, scenar.startEvent().id(), 0.3);
-      box = &m.createIntervalAfter(scenar, from->id(), {TimeVal::fromMsecs(2000), 0.3});
-      m.commit();
-    }
-    auto& end_state = Scenario::endState(*box, scenar);
-    auto& end_event = Scenario::parentEvent(end_state, scenar);
-    auto& end_sync = Scenario::parentTimeSync(end_event, scenar);
-
-    const auto target_of = [&](const IdentifiedObjectAbstract* obj) {
-      Recording::RecordMenuTarget t;
-      t.scenario = &scenar;
-      Selection sel;
-      sel.append(obj);
-      Recording::targetOfSelection(scenar, sel, t);
-      return t;
-    };
-    CHECK(target_of(box).box == box);
-    CHECK(target_of(box).after == nullptr);
-    CHECK(target_of(&end_state).after == &end_state);
-    CHECK(target_of(&end_event).after == &end_state);
-    CHECK(target_of(&end_sync).after == &end_state);
-    CHECK(target_of(&end_sync).box == nullptr);
-
-    // Nothing selected, or two things: the point where the menu opened
-    Recording::RecordMenuTarget none;
-    Recording::targetOfSelection(scenar, Selection{}, none);
-    CHECK(!none.box);
-    CHECK(!none.after);
-    Selection two;
-    two.append(box);
-    two.append(&end_state);
-    Recording::RecordMenuTarget both;
-    Recording::targetOfSelection(scenar, two, both);
-    CHECK(!both.box);
-    CHECK(!both.after);
-  });
-}
-
 TEST_CASE("Addresses recorded after a state go into a new box from it, or from a new state of its event", "[recording][addresses][after]")
 {
   run_recording_test([](const score::GUIApplicationContext& ctx) {
@@ -3154,7 +3099,7 @@ TEST_CASE("The takes of a process go into the box the menu was opened on, or int
       opt.takesY = 0.6;
       const auto r = record(opt);
       REQUIRE(r.box);
-      CHECK(scenar.intervals.size() == boxes + 1);
+      CHECK(scenar.intervals.size() == boxes + 2);
       CHECK(r.box != source);
       CHECK(std::abs(Scenario::startState(*r.box, scenar).heightPercentage() - 0.6) < 0.01);
       // It starts where the take starts, after the 1.5 s played
@@ -3609,7 +3554,7 @@ TEST_CASE("Addresses recorded from a scenario's menu for a bar, while playing, e
     REQUIRE(spin_until([&] { return finished; }, 3000));
     engine.execution().request_stop();
     spin(300);
-    CHECK(scenar.intervals.size() == boxes_before + 1);
+    CHECK(scenar.intervals.size() == boxes_before + 2);
     REQUIRE(placed);
     REQUIRE(automations(*placed).size() == 1);
     // One take of a bar, as a loop
@@ -4323,14 +4268,13 @@ TEST_CASE("Every entry of a scenario's Record menu records an OSC address fed fr
               automations++;
               points = std::max(points, int(a->curve().segments().size()));
             }
-      // As messages: in the states of a scenario in the new box
+      // As messages: in a process of the new box
       for(auto& itv : scenar.intervals)
         for(auto& p : itv.processes)
-          if(auto* sub = qobject_cast<Scenario::ProcessModel*>(&p))
-            for(auto& st : sub->states)
-              for(const auto& m : Process::flatten(st.messages().rootNode()))
-                if(m.address.address == x)
-                  messages++;
+          if(auto* sub = qobject_cast<Messages::ProcessModel*>(&p))
+            for(const auto& m : sub->messages())
+              if(const auto* l = sub->lane(m.lane); l && l->address.address == x)
+                messages++;
       INFO(automations << " automation(s) of osc:/x, " << points << " segments; "
                        << messages << " message(s)");
       if(asMessages)

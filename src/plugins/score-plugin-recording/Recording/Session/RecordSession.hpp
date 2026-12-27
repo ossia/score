@@ -8,6 +8,7 @@
 
 #include <State/Address.hpp>
 
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
 #include <ossia/detail/hash_map.hpp>

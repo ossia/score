@@ -193,3 +193,145 @@ TEST_CASE("Every plus has the color of what is dropped, and its text when it is 
   });
 }
 
+TEST_CASE("The buttons of the score have one color for on, one for off", "[integration][skin]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto& skin = score::Skin::instance();
+    const auto load = [&](const QString& name) {
+      QFile f{QStringLiteral(":/skin/%1Skin.json").arg(name)};
+      REQUIRE(f.open(QFile::ReadOnly));
+      skin.load(QJsonDocument::fromJson(f.readAll()).object());
+    };
+    const auto ink = [](const QPixmap& pix) {
+      const QImage img = pix.toImage().convertToFormat(QImage::Format_ARGB32);
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+          if(qAlpha(img.pixel(x, y)) == 255)
+            return QColor::fromRgb(img.pixel(x, y));
+      return QColor{};
+    };
+    using enum Process::IconState;
+    for(const char* name :
+        {"Default", "Dracula", "SolarizedLight", "CatppuccinLatte", "IEEE"})
+    {
+      CAPTURE(name);
+      load(name);
+      const auto& pix = Process::Pixmaps::instance();
+      const auto& grid = Process::GridStyle::instance();
+      const auto node = skin.Emphasis5.color();
+      for(const auto* icon :
+          {&pix.node_on, &pix.unmuted,
+           &pix.interval_play, &pix.interval_stop, &pix.preset,
+           &pix.full_view, &pix.grip, &pix.roll, &pix.unroll})
+        CHECK(ink(*icon) == Process::iconColor(On, node));
+      for(const auto* icon :
+          {&pix.node_muted, &pix.node_bypassed, &pix.muted,
+           &pix.record_off})
+        CHECK(ink(*icon) == Process::iconColor(Off, node));
+      // What is armed or records
+      for(const auto* icon : {&pix.record_on, &pix.recording})
+        CHECK(ink(*icon) == score::readable(Process::recordRed(), node, 3.));
+      CHECK(grid.on == Process::iconColor(On, grid.background));
+      CHECK(grid.playing(grid.header) == Process::iconColor(On, grid.header));
+      CHECK(score::contrast(grid.on, grid.buttonText(true)) >= 3.);
+
+      // What is on in the sequencers, and what is pointed at
+      const auto drawn = [&](auto draw) {
+        QImage img{60, 16, QImage::Format_ARGB32_Premultiplied};
+        img.fill(Qt::black);
+        QPainter p{&img};
+        draw(p, QRectF{0., 0., 60., 16.});
+        p.end();
+        return img.pixelColor(4, 8);
+      };
+      const auto toggle = [&](bool on, bool hovered) {
+        return drawn([&](QPainter& p, const QRectF& r) { grid.toggle(p, r, {}, on, hovered); });
+      };
+      const auto value = [&](bool hovered) {
+        return drawn([&](QPainter& p, const QRectF& r) { grid.value(p, r, {}, hovered); });
+      };
+      CHECK(toggle(true, false).rgb() == grid.on.rgb());
+      CHECK(toggle(false, false) == value(false));
+      CHECK(toggle(false, true) == value(true));
+      CHECK(value(true) != value(false));
+    }
+    load("Default");
+  });
+}
+
+TEST_CASE("A button that is not available is grey", "[integration][skin]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    const auto off = QStringLiteral(":/icons/fullview_off.png");
+    const auto on = QStringLiteral(":/icons/fullview_on.png");
+    for(const auto& icon : {makeIcons(on, on, off, off), makeIcons(on, off, off)})
+    {
+      const auto image = [&](QIcon::Mode mode, QIcon::State state = QIcon::Off) {
+        return icon.pixmap(QSize{28, 28}, 1., mode, state).toImage().convertToFormat(
+            QImage::Format_ARGB32);
+      };
+      const auto normal = image(QIcon::Normal), disabled = image(QIcon::Disabled);
+      // Also when it is on
+      CHECK(image(QIcon::Disabled, QIcon::On) == disabled);
+      int seen = 0;
+      for(int y = 0; y < normal.height(); y++)
+        for(int x = 0; x < normal.width(); x++)
+          if(qAlpha(normal.pixel(x, y)) == 255)
+          {
+            seen++;
+            CHECK(qAlpha(disabled.pixel(x, y)) == 255);
+            CHECK(qGray(disabled.pixel(x, y)) < qGray(normal.pixel(x, y)) - 60);
+          }
+      CHECK(seen > 0);
+    }
+  });
+}
+
+TEST_CASE("What is written with a light skin can be read", "[integration][skin]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto read = [](const QString& name) {
+      QFile f{QStringLiteral(":/skin/%1Skin.json").arg(name)};
+      REQUIRE(f.open(QFile::ReadOnly));
+      return QJsonDocument::fromJson(f.readAll()).object();
+    };
+    auto& skin = score::Skin::instance();
+    const auto& style = Process::Style::instance();
+    for(const char* name : {"CatppuccinLatte", "SolarizedLight", "IEEE"})
+    {
+      CAPTURE(name);
+      skin.load(read(name));
+      REQUIRE(skin.isLight());
+      const auto view = skin.Background1.color(), node = skin.Emphasis5.color();
+      for(const QColor& ground : {view, node})
+      {
+        // The names of notes, the entries of a list, and the chosen one
+        CHECK(score::contrast(skin.Gray.color(), ground) >= 3.);
+        CHECK(score::contrast(skin.Base4.color(), ground) >= 4.);
+        CHECK(score::contrast(skin.Base1.color(), ground) >= 3.4);
+        CHECK(score::contrast(skin.Warn1.color(), ground) >= 3.);
+        CHECK(score::contrast(skin.Port2.color(), ground) >= 3.);
+      }
+      // The chosen entry stands out, also without colours
+      CHECK(
+          score::contrast(skin.Base4.color(), node)
+          > score::contrast(skin.Gray.color(), node));
+      // The numbers of the time ruler
+      CHECK(
+          score::contrast(
+              style.TimeRulerSmallPen().color(), style.MinimapBackground().color())
+          >= 3.);
+      // The arrow that unfolds an interval, and the "+" of the grids
+      for(const auto* icon :
+          {&Process::Pixmaps::instance().roll, &Process::Pixmaps::instance().add})
+      {
+        const QImage img = icon->toImage().convertToFormat(QImage::Format_ARGB32);
+        for(int y = 0; y < img.height(); y++)
+          for(int x = 0; x < img.width(); x++)
+            if(qAlpha(img.pixel(x, y)) == 255)
+              CHECK(score::contrast(QColor::fromRgb(img.pixel(x, y)), node) >= 2.95);
+      }
+    }
+    skin.load(read(QStringLiteral("Default")));
+  });
+}

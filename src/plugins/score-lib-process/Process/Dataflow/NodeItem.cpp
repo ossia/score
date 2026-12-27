@@ -75,8 +75,6 @@ static const constexpr qreal InletX0 = -10.;
 static const constexpr qreal InletY0 = 0;
 static const constexpr qreal OutletX0 = -2.;
 static const constexpr qreal OutletY0 = InletY0; // Add to height
-static const constexpr qreal TopButtonX0 = -12.;
-static const constexpr qreal TopButtonY0 = TitleY0 + 2.;
 static const constexpr qreal LeftSideWidth = NodeItemGeometry::SideWidth;
 static const constexpr qreal RightSideWidth = LeftSideWidth;
 
@@ -228,6 +226,17 @@ void NodeItem::createWithDecorations()
 
   resizeAsync();
   updateTooltip();
+}
+
+// A process that does not run, e.g. a recording's alternative take, is drawn
+// dimmed.
+void NodeItem::createNodeState()
+{
+  m_passThrough = new Process::PassThroughItem{m_model, Qt::Horizontal, this};
+  m_passThrough->setRect(contentRect());
+  setOpacity(nodeStateOpacity(m_model.nodeState()));
+  con(m_model, &Process::ProcessModel::nodeStateChanged, this,
+      [this](Process::NodeState s) { setOpacity(nodeStateOpacity(s)); });
 }
 
 void NodeItem::createWithoutDecorations()
@@ -987,18 +996,10 @@ void NodeItem::setSize(QSizeF sz)
 
     resetInlets();
     resetOutlets();
-    auto cur_x = m_contentSize.width() + TopButtonX0;
     if(m_scriptButton)
-    {
       m_scriptButton->setParentItem(this);
-      m_scriptButton->setPos({cur_x, TopButtonY0});
-      cur_x += UiX0 + SpacingIcon;
-    }
     if(m_uiButton)
-    {
       m_uiButton->setParentItem(this);
-      m_uiButton->setPos({cur_x, TopButtonY0});
-    }
   }
   if(auto resizeable = dynamic_cast<score::ResizeableItem*>(m_fx))
   {

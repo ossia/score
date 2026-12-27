@@ -65,12 +65,12 @@ protected:
       override;
 
   QPixmap m_line, m_bench;
-  QGraphicsItem* m_ui{};
-  QGraphicsItem* m_fullView{};
-  QGraphicsItem* m_record{};
-  QGraphicsItem* m_snapshot{};
+  NodeStateItem* m_state{};
+  ossia::small_vector<QGraphicsItem*, 4> m_buttons;
   ossia::small_vector<Dataflow::PortItem*, 3> m_inPorts;
-  double m_portStartX{};
+  std::unique_ptr<FullViewIcon> m_open;
+  TitleZone* m_title{};
+  std::size_t m_leaveAt{};
   double m_portEndX{};
   //! Between the buttons and the inlets
   double m_portGap{};

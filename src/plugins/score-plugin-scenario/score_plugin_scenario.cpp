@@ -8,6 +8,7 @@
 #include <Scenario/Application/Drops/MessageDropHandler.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Application/ProcessAddedHandler.hpp>
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
@@ -232,7 +233,8 @@ score_plugin_scenario::factoryFamilies()
       score::InterfaceListBase, MoveEventList, CSPCoherencyCheckerList,
       DisplayedElementsToolPaletteFactoryList, TriggerCommandFactoryList,
       DisplayedElementsProviderList, DropHandlerList, IntervalDropHandlerList,
-      IntervalResizerList>();
+      IntervalFileDropList, IntervalResizerList, IntervalRowFactoryList, IntervalInspectorExtensionList, NodeBlockFactoryList, TakeHostList, TakeHostMenuList,
+      ProcessAddedHandlerList>();
 }
 
 template <>

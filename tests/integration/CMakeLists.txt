@@ -3352,6 +3352,24 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       score_plugin_engine score_plugin_scenario score_lib_process
       score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
       score_plugin_automation score_plugin_curve)
+  # Where a take goes, from the menu of a scenario, and what is there stays.
+  score_add_test(test_integration_record_placement
+    SOURCES RecordPlacementTest.cpp
+    APP
+    PLUGINS score_plugin_recording score_plugin_media score_plugin_audio
+      score_plugin_engine score_plugin_scenario score_lib_process
+      score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
+      score_plugin_automation score_plugin_curve)
+  set_tests_properties(test_integration_record_placement PROPERTIES TIMEOUT 600)
+  # Every way to stop a recording keeps it.
+  score_add_test(test_integration_record_stop
+    SOURCES RecordStopTest.cpp
+    APP
+    PLUGINS score_plugin_recording score_plugin_media score_plugin_audio
+      score_plugin_engine score_plugin_scenario score_lib_process
+      score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
+      score_plugin_automation score_plugin_curve)
+  set_tests_properties(test_integration_record_stop PROPERTIES TIMEOUT 1800)
 
   # What uses a device follows it when it is renamed.
   if(TARGET score_plugin_clips AND TARGET score_plugin_controlsurface
@@ -3362,6 +3380,17 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       PLUGINS score_plugin_clips score_plugin_controlsurface score_plugin_automation
         score_plugin_engine score_plugin_scenario score_lib_process
         score_plugin_deviceexplorer score_plugin_protocols)
+  endif()
+
+  # What the menu of a track records goes into a clip of it.
+  if(TARGET score_plugin_clips AND TARGET score_plugin_recording
+     AND TARGET score_plugin_automation)
+    score_add_test(test_integration_record_in_track
+      SOURCES RecordInTrackTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_recording score_plugin_automation
+        score_plugin_engine score_plugin_scenario score_lib_process
+        score_plugin_deviceexplorer score_plugin_media score_plugin_midi)
   endif()
 
   score_add_test(test_integration_live_take_overlay

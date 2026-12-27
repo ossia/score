@@ -185,35 +185,24 @@ Pixmaps::Pixmaps() noexcept { }
 
 void Pixmaps::reloadIcons()
 {
-  show_ui_off = score::get_pixmap(":/icons/undock_on.png");
-  show_ui_on = score::get_pixmap(":/icons/undock_off.png");
+  show_ui = score::get_pixmap(":/icons/undock_on.png");
 
-  full_view_off = score::get_pixmap(":/icons/full_view_off.png");
-  full_view_on = score::get_pixmap(":/icons/full_view_on.png");
+  full_view = score::get_pixmap(":/icons/full_view.png");
+  leave_full_view = score::get_pixmap(":/icons/leave_full_view.png");
+  grip = score::get_pixmap(":/icons/slot_grip.png");
 
-  // The arrow of the document's header, in the place of the button above
-  const auto centred = [this](const QPixmap& arrow) {
-    QPixmap res{full_view_on.size()};
-    res.setDevicePixelRatio(full_view_on.devicePixelRatio());
-    res.fill(Qt::transparent);
-    const auto room = res.deviceIndependentSize() - arrow.deviceIndependentSize();
-    QPainter{&res}.drawPixmap(QPointF{room.width() / 2., room.height() / 2.}, arrow);
-    return res;
-  };
-  leave_full_view_off = centred(score::get_pixmap(":/icons/arrow_left_off.png"));
-  leave_full_view_on = centred(score::get_pixmap(":/icons/arrow_left_on.png"));
+  loop_off = score::get_pixmap(":/icons/loop_off.png");
+  loop_on = score::get_pixmap(":/icons/loop_on.png");
 
-  show_script_off = score::get_pixmap(":/icons/process_script_on_16.png");
-  show_script_on = score::get_pixmap(":/icons/process_script_off_16.png");
+  show_script = score::get_pixmap(":/icons/process_script_on_16.png");
 
-  preset_off = score::get_pixmap(":/icons/process_preset_icon.png");
-  preset_on = score::get_pixmap(":/icons/process_preset_icon.png");
+  preset = score::get_pixmap(":/icons/process_preset_icon.png");
 
-  record_off = score::get_pixmap(":/icons/process_record_off.png");
-  record_on = score::get_pixmap(":/icons/process_record_on.png");
+  record_off = score::get_pixmap(":/icons/record_tape_off.png");
+  record_on = score::get_pixmap(":/icons/record_tape_on.png");
+  recording = score::get_pixmap(":/icons/record_tape_recording.png");
 
-  snapshot_off = score::get_pixmap(":/icons/preset_snapshot_off.png");
-  snapshot_on = score::get_pixmap(":/icons/preset_snapshot_on.png");
+  snapshot = headerIcon(score::get_pixmap(":/icons/preset_snapshot_on.png"));
 
   close_off = score::get_pixmap(":/icons/close_on.png");
   close_on = score::get_pixmap(":/icons/close_off.png");
@@ -226,14 +215,15 @@ void Pixmaps::reloadIcons()
 
   unmuted = score::get_pixmap(":/icons/process_interval_on.png");
   muted = score::get_pixmap(":/icons/process_interval_off.png");
+  node_on = score::get_pixmap(":/icons/process_run_on.png");
+  node_muted = score::get_pixmap(":/icons/process_mute_on.png");
+  node_bypassed = score::get_pixmap(":/icons/process_bypass_on.png");
 
   play = score::get_pixmap(":/icons/play_off.png").scaled(15, 15);
   stop = score::get_pixmap(":/icons/stop_off.png").scaled(15, 15);
 
   unroll = score::get_pixmap(":/icons/rack_button_off.png");
-  unroll_selected = score::get_pixmap(":/icons/rack_button_off_selected.png");
   roll = score::get_pixmap(":/icons/rack_button_on.png");
-  roll_selected = score::get_pixmap(":/icons/rack_button_on_selected.png");
 
   unroll_small = score::get_pixmap(":/icons/rack_button_small_off.png");
   roll_small = score::get_pixmap(":/icons/rack_button_small_on.png");
@@ -244,9 +234,30 @@ void Pixmaps::reloadIcons()
 
   const CyanTint tint;
   for(QPixmap* pix :
-      {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset_off,
-       &preset_on, &close_off, &close_on, &unroll_small, &roll_small})
+      {&show_ui, &show_script, &preset, &full_view,
+       &leave_full_view, &grip, &close_off, &close_on, &unroll, &roll, &unroll_small,
+       &roll_small, &snapshot})
     *pix = tint(*pix);
+
+  on = tint.on();
+  off = score::readable(
+      score::Skin::instance().LightGray.color(), tint.background, 3.);
+  for(QPixmap* pix :
+      {&node_on, &unmuted,
+       &interval_play, &interval_stop})
+    *pix = score::inked(*pix, on);
+  for(QPixmap* pix :
+      {&node_muted, &node_bypassed, &record_off, &muted})
+    *pix = score::inked(*pix, off);
+  const QColor red = score::readable(recordRed(), tint.background, 3.);
+  for(QPixmap* pix : {&record_on, &recording})
+    *pix = score::inked(*pix, red);
+
+  // That of the "+" of the toolbars
+  plus = score::readable(
+      score::readable(QColor{246, 160, 25}, tint.background, 3.),
+      score::Skin::instance().Background1.color(), 3.);
+  add = score::inked(add, plus);
 }
 
 void Pixmaps::reloadSkin()
