@@ -86,3 +86,41 @@ TEST_CASE("Text is in the middle of its box", "[text]")
     CHECK(draw(*font, box, Qt::AlignRight, "100 %", scale).bottom() == line.bottom());
   });
 }
+
+TEST_CASE("Text is shortened to its box, and shows at least its first letters", "[text]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    const auto& font = score::Skin::instance().Medium7Pt;
+    const QFontMetricsF metrics{font};
+    const QString name = "003_BT0A0D3";
+    CHECK(score::fittingText(font, name, metrics.horizontalAdvance(name)) == name);
+    CHECK(score::fittingText(font, "MC50", metrics.horizontalAdvance("MC50")) == "MC50");
+    qsizetype before = 0;
+    for(double width = 0.; width < metrics.horizontalAdvance(name) + 4.; width += 0.5)
+    {
+      CAPTURE(width);
+      const auto shown = score::fittingText(font, name, width);
+      CHECK(metrics.horizontalAdvance(shown) <= width + 0.5);
+      const bool cut = shown.endsWith(QChar{0x2026});
+      const auto letters = shown.size() - (cut ? 1 : 0);
+      CHECK(name.startsWith(shown.left(letters)));
+      if(width >= metrics.horizontalAdvance(name.left(1)))
+        CHECK(letters >= 1);
+      // An ellipsis takes the room of some of them
+      CHECK(letters >= before - 3);
+      before = std::max(before, letters);
+    }
+    CHECK(before == name.size());
+
+    for(const double scale : {1., 1.25, 1.5, 2.})
+      for(const auto align : {Qt::AlignLeft, Qt::AlignRight, Qt::AlignHCenter})
+      {
+        const QRectF box{20., 8., 31., 16.};
+        const auto ink = draw(font, box, align, name, scale);
+        CAPTURE(scale, int(align), ink.left(), ink.right());
+        CHECK(ink.width() > 10. * scale);
+        CHECK(ink.left() >= box.left() * scale - 1.);
+        CHECK(ink.right() <= box.right() * scale + 1.);
+      }
+  });
+}

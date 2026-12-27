@@ -62,6 +62,13 @@ constexpr double text_height = 10.;
 constexpr double icon_size = 16.;
 //! Of the arrows in the icon
 constexpr double loop_height = 12.;
+constexpr double short_name = 40.;
+
+double nameWidth(const TrackClip& clip)
+{
+  return QFontMetricsF{score::Skin::instance().Medium7Pt}.horizontalAdvance(
+      clip.metadata().getName());
+}
 //! Of the height of the track, at both ends
 constexpr double drop_beside = 0.15;
 
@@ -278,7 +285,13 @@ QRectF View::title(const RowItem& item) const noexcept
 QRectF View::loopRect(const RowItem& item) const noexcept
 {
   const auto r = title(item);
-  if(r.width() < 56. || r.height() < loop_height)
+  if(!item.clip || r.width() < 56. || r.height() < loop_height)
+    return {};
+  // Left to the name, when this would only leave some letters of it
+  double room = r.width() - 2. * side - icon_size - 2.;
+  if(item.clip->muted())
+    room -= icon_size - 3.;
+  if(room < short_name && nameWidth(*item.clip) > room)
     return {};
   return {r.left() + side - 3., r.top(), icon_size, r.height() - line_height};
 }
@@ -775,21 +788,19 @@ void View::paintClip(
 
   if(auto named = nameRect(item, view); !named.isEmpty())
   {
-    if(clip.muted() && named.width() > 3.)
+    if(clip.muted() && named.left() - r.left() >= icon_size)
       p.drawPixmap(
           QPointF{
               std::round(named.left() - icon_size),
               std::round((titled.top() + lineTop(r) - icon_size) / 2.)},
           Process::Pixmaps::instance().node_muted);
-    if(named.width() > 16.)
     {
       const auto open = hovered ? m_open.textWidth() : std::nullopt;
       const double left = named.left(), right = open ? left + *open : named.right();
       p.setOpacity(clip.muted() ? 0.6 * base : base);
       const auto text = [&](double top, double height, const QString& str) {
         score::drawTextIn(
-            p, QRectF{left, top, right - left, height}, Qt::AlignLeft,
-            open ? p.fontMetrics().elidedText(str, Qt::ElideRight, int(*open)) : str);
+            p, QRectF{left, top, right - left, height}, Qt::AlignLeft, str);
       };
       p.setPen((missing ? skin.Warn3 : skin.Light).main.pen_cosmetic);
       text(
@@ -828,13 +839,21 @@ QRectF View::nameRect(const RowItem& item, const QRectF& view) const
   // Next to where the handle of the fade shows up
   const auto titled = title(item);
   const auto loop = loopRect(item);
-  const double right = std::min(titled.right() - side - 3., view.right());
+  const double name = nameWidth(*item.clip);
+  double right = std::min(titled.right() - side - 3., view.right());
   double left
       = std::max(loop.isEmpty() ? r.left() + side : loop.right() - 1., view.left()) + 3.;
-  if(right - left <= 16.)
-    return {};
   if(item.clip->muted())
-    left += icon_size - 3.;
+    if(const double after = left + icon_size - 3.; right - after >= std::min(name, 24.))
+      left = after;
+  if(loop.isEmpty() && name > right - left)
+  {
+    // Without the space around it
+    left = std::max(r.left() + 2., view.left() + 3.);
+    right = std::min(titled.right() - m_pixels.one() - 1., view.right());
+  }
+  if(right - left < 3.)
+    return {};
   return {left, titled.top(), right - left, lineTop(r) - titled.top()};
 }
 

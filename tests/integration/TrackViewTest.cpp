@@ -7290,8 +7290,14 @@ TEST_CASE("A clip begins and ends on the same pixels in all that is drawn of it"
           sound));
       m.commit();
     }
-    // A short one has no title
+    // A short one, with some letters of its name
     auto& d = f.clip(1200.7, 27.3);
+    const auto name = [&](TrackClip& clip, const QString& to) {
+      CommandDispatcher<>{f.ctx.commandStack}.submit(
+          new Scenario::Command::ChangeElementName<TrackClip>{clip, to});
+    };
+    name(c, "003_BT0A0D3 and more than what its box can ever have of it");
+    name(d, "003_BT0A0D3");
     f.leave();
 
     for(const double scale : {1., 1.25, 1.5, 2.})
@@ -7356,5 +7362,63 @@ TEST_CASE("A clip begins and ends on the same pixels in all that is drawn of it"
             }
           }
     f.root.setPos(0., 0.);
+  });
+}
+
+TEST_CASE("The name of a clip shows its first letters, whatever its width", "[clips][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(100, 200);
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Scenario::Command::ChangeElementName<TrackClip>{c, "MC50"});
+    f.leave();
+    auto& view = static_cast<Track::View&>(*f.a.view);
+    const auto letters = [&] {
+      const auto img = f.draw();
+      const auto r = view.rect(c);
+      const auto light = score::Skin::instance().Light.color();
+      int left = 2000, right = 0;
+      for(int y = 2; y < 12; y++)
+        for(int x = int(r.left()); x < int(r.right()); x++)
+          if(qGray(img.pixel(x, y)) > qGray(light.rgb()) / 2)
+          {
+            left = std::min(left, x);
+            right = std::max(right, x);
+          }
+      return right - left + 1;
+    };
+    const auto width = [&](double w) {
+      EditBuilder edit{f.ctx};
+      auto p = c.placement();
+      p.settings.length = ms(w);
+      edit.place(c, p);
+      CommandDispatcher<>{f.ctx.commandStack}.submit(
+          new Command::TrimClips{edit.finish()});
+    };
+    const auto& font = score::Skin::instance().Medium7Pt;
+    const double whole = QFontMetricsF{font}.horizontalAdvance("MC50");
+    width(200);
+    CHECK(!view.loopRect(c).isEmpty());
+    // All of it as soon as there is room
+    for(double w = whole + 5.; w < 70.; w += 1.)
+    {
+      CAPTURE(w);
+      width(w);
+      CHECK(letters() >= whole - 3.);
+    }
+    for(double w = 14.; w < whole + 5.; w += 1.)
+    {
+      CAPTURE(w);
+      width(w);
+      CHECK(letters() >= 4);
+    }
+
+    // The sign of the loop leaves the room to a longer one, not to one that has it
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Scenario::Command::ChangeElementName<TrackClip>{c, "003_BT0A0D3"});
+    width(62);
+    CHECK(view.loopRect(c).isEmpty());
+    width(140);
+    CHECK(!view.loopRect(c).isEmpty());
   });
 }
