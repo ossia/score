@@ -1167,7 +1167,9 @@ TEST_CASE("Effect sequencer editor: the graph of a lane is a node view", "[effec
     {
       doc->context().selectionStack.pushNewSelection(
           {const_cast<Process::ProcessModel*>(&node->model())});
-      const auto entries = menuOn(node->mapToScene(node->contentRect().center()));
+      // On its title: elsewhere a cable may pass over it, and takes the selection
+      const auto entries
+          = menuOn(node->mapToScene(node->contentRect().topLeft() + QPointF{4., 4.}));
       CHECK(entries.contains("Add process"));
       CHECK(entries.contains("Replace") == (&node->model() == &effect));
       CHECK(entries.contains("Bypass") == (&node->model() == &effect));
