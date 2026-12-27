@@ -22,6 +22,7 @@
 #include <Scenario/Commands/State/RemoveStateProcess.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/BaseScenario/BaseScenarioContainer.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -1103,6 +1104,8 @@ void ObjectPanelDelegate::setNewSelection(const Selection& sel)
     m_objects->model.setSelected(sel.toList());
     m_objects->unfoldAll();
     m_objects->showSelection();
+    if(const auto rows = m_objects->selectionModel()->selectedRows(); !rows.empty())
+      m_objects->scrollTo(rows.front());
 
     m_objects->header()->resizeSection(1, QHeaderView::Stretch);
     m_objects->header()->resizeSection(0, QHeaderView::ResizeToContents);

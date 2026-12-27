@@ -1,6 +1,8 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 
+#include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
+#include <score/document/DocumentContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ControlWidgets.hpp>
@@ -140,9 +142,8 @@ void SpeedWidget::showPreset()
   const double speed = m_model->duration.speed();
   for(std::size_t i = 0; i < m_presets.size(); i++)
   {
-    // The slider stops at a hundredth, which is what × 0 gives
-    const double preset = std::max(speed_presets[i], speed >= 0. ? 0.01 : 0.);
-    m_presets[i]->setChecked(std::abs(std::max(speed, 0.01) - preset) < 1e-3);
+    // The slider stops at a hundredth
+    m_presets[i]->setChecked(std::abs(std::max(speed, 0.01) - speed_presets[i]) < 1e-3);
   }
 }
 

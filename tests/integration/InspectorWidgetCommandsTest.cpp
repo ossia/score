@@ -13,6 +13,12 @@
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Document/BaseScenario/BaseScenario.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
+
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
@@ -28,6 +34,7 @@
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QToolButton>
 
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/TimeMode.hpp>
@@ -36,6 +43,8 @@
 #include <ossia/detail/flicks.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
 
 #include <Inspector/InspectorWidgetList.hpp>
 
@@ -762,6 +771,7 @@ TEST_CASE(
 
     // What the user does is an edit
     group->setValue(3);
+    Q_EMIT group->editingFinished();
     CHECK(itv.exclusiveGroup() == 3);
     CHECK(doc->commandStack().size() == steps + 1);
   });

@@ -73,10 +73,12 @@ void Header::setDetail(const QString& detail)
 QToolButton* Header::makeScriptableButton(QWidget* parent)
 {
   auto* b = new QToolButton{parent};
+  b->setObjectName(QStringLiteral("Scriptable"));
   b->setIcon(makeIcons(
-      QStringLiteral(":/icons/script_on.png"), QStringLiteral(":/icons/script_on.png"),
-      QStringLiteral(":/icons/script_off.png"),
-      QStringLiteral(":/icons/script_off.png")));
+      QStringLiteral(":/icons/scriptable_on.png"),
+      QStringLiteral(":/icons/scriptable_hover.png"),
+      QStringLiteral(":/icons/scriptable_off.png"),
+      QStringLiteral(":/icons/scriptable_off.png")));
   b->setAutoRaise(true);
   b->setCheckable(true);
   score::setSkinIconSize(b, 28);

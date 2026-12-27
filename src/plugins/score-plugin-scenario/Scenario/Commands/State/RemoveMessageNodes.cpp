@@ -30,6 +30,17 @@ RemoveMessageNodes::RemoveMessageNodes(
   }
 }
 
+RemoveMessageNodes::RemoveMessageNodes(
+    const Scenario::StateModel& model,
+    const std::vector<const Process::MessageNode*>& nodes, ValuesOnly)
+    : m_path{model}
+{
+  m_oldState = model.messages().rootNode();
+  m_newState = m_oldState;
+  for(const auto& node : nodes)
+    updateTreeWithRemovedUserMessage(m_newState, address(*node));
+}
+
 void RemoveMessageNodes::undo(const score::DocumentContext& ctx) const
 {
   auto& model = m_path.find(ctx).messages();

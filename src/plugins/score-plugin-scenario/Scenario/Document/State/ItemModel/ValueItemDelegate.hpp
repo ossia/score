@@ -1,6 +1,10 @@
 #pragma once
+#include <Device/Address/AddressSettings.hpp>
+
 #include <QSet>
 #include <QStyledItemDelegate>
+
+#include <optional>
 
 #include <score_plugin_scenario_export.h>
 
@@ -23,13 +27,15 @@ inline constexpr int OssiaValueRole = Qt::UserRole + 41;
  * right-click. A state carries no unit, so the unit-led editors (colour
  * swatch, XY pad) do not appear here.
  */
-class SCORE_PLUGIN_SCENARIO_EXPORT ValueItemDelegate final : public QStyledItemDelegate
+class SCORE_PLUGIN_SCENARIO_EXPORT ValueItemDelegate : public QStyledItemDelegate
 {
 public:
   explicit ValueItemDelegate(int valueColumn, QObject* parent = nullptr);
   ~ValueItemDelegate();
 
-private:
+protected:
+  [[nodiscard]] int valueColumn() const noexcept { return m_column; }
+
   QWidget* createEditor(
       QWidget* parent, const QStyleOptionViewItem& option,
       const QModelIndex& index) const override;
@@ -40,6 +46,7 @@ private:
       QWidget* editor, const QStyleOptionViewItem& option,
       const QModelIndex& index) const override;
 
+private:
   //! The view has let this editor go: see DeviceExplorerDelegate, same story.
   void destroyEditor(QWidget* editor, const QModelIndex& index) const override;
 

@@ -201,9 +201,10 @@ static void updateNode(
   }
 }
 
+//! With the parents that have nothing left
 static void rec_delete(Process::MessageNode& node)
 {
-  if(node.childCount() == 0)
+  if(removable(node))
   {
     // kthxbai
     auto parent = node.parent();
