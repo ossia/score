@@ -86,7 +86,7 @@ public:
               = this->currentPoint.date - *m_initialDate + *m_initialDuration;
 
           // Magnetism operates on scenario dates, not interval durations.
-          const TimeVal date = stateMachine.magnetic().getPosition(
+          const TimeVal date = stateMachine.magnetic().follow(
               &stateMachine.model(), cstr.date() + duration);
 
           this->m_dispatcher.submit(cstr, date - cstr.date(), false);

@@ -55,6 +55,7 @@ public:
   void on_zoomRatioChanged(ZoomRatio val) override;
 
   Process::MagneticInfo magneticPosition(const QObject* obj, TimeVal t) const noexcept;
+  void showMagnetism(const QObject* obj, const Process::MagneticInfo& at);
 
   const std::vector<SlotPresenter>& getSlots() const { return m_slots; }
   double on_playPercentageChanged(double t);

@@ -410,6 +410,8 @@ private:
   void on_addProcess(Process::ProcessModel&);
   void on_removingProcess(const Process::ProcessModel&);
   void initConnections();
+  //! The full view goes as far as them
+  void showSceneMarkers();
 
   // Model for the full view.
   // Note : it is also present in m_intervalViewModels.
@@ -419,6 +421,9 @@ private:
   FullRack m_fullView;
 
   TimeSignatureMap m_signatures;
+  std::unique_ptr<Process::SceneSettings> m_scenes;
+  std::unique_ptr<Process::SceneStatus> m_sceneStatus;
+  std::unique_ptr<Process::TriggerStates> m_triggerStates;
 
   Id<StateModel> m_startState;
   Id<StateModel> m_endState;

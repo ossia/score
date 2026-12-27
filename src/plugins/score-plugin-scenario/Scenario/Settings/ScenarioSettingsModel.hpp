@@ -35,6 +35,7 @@ class SCORE_PLUGIN_SCENARIO_EXPORT Model final : public score::SettingsDelegateM
   bool m_TimeBar{false};
   bool m_MeasureBars{true};
   bool m_MagneticMeasures{true};
+  bool m_Magnetism{true};
   bool m_ExecutionUpdate{true};
   bool m_SystemTitleBar{};
 
@@ -63,6 +64,8 @@ public:
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, bool, TimeBar)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, bool, MeasureBars)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, bool, MagneticMeasures)
+  //! Whether anything attracts what is moved: the grid, but also the other objects
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, bool, Magnetism)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, int, UpdateRate)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, int, ExecutionRefreshRate)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_SCENARIO_EXPORT, bool, ExecutionUpdate)
@@ -86,6 +89,7 @@ SCORE_SETTINGS_PARAMETER(Model, AutoSequence)
 SCORE_SETTINGS_PARAMETER(Model, TimeBar)
 SCORE_SETTINGS_PARAMETER(Model, MeasureBars)
 SCORE_SETTINGS_PARAMETER(Model, MagneticMeasures)
+SCORE_SETTINGS_PARAMETER(Model, Magnetism)
 SCORE_SETTINGS_PARAMETER(Model, UpdateRate)
 SCORE_SETTINGS_PARAMETER(Model, ExecutionRefreshRate)
 SCORE_SETTINGS_PARAMETER(Model, ExecutionUpdate)
