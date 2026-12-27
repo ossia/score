@@ -796,6 +796,7 @@ TEST_CASE("Every inspector fits in the width of its panel", "[integration][inspe
         break;
       }
 
+    std::vector<QString> processes;
     for(const Process::ProcessModelFactory& factory :
         ctx.interfaces<Process::ProcessFactoryList>())
     {
@@ -806,8 +807,14 @@ TEST_CASE("Every inspector fits in the width of its panel", "[integration][inspe
           QString::fromLatin1(score::uuids::toByteArray(factory.concreteKey().impl())),
           {});
       if(proc)
+      {
         check(factory.prettyName(), *proc);
+        processes.push_back(factory.prettyName());
+      }
     }
+#if defined(SCORE_TEST_HAS_GFX)
+    CHECK(ossia::contains(processes, QStringLiteral("Images")));
+#endif
   });
 }
 
