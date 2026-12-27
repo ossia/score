@@ -11,6 +11,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/ComponentUtils.hpp>
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 
@@ -20,6 +21,8 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/MusicalGrid.hpp>
 #include <Scenario/Execution/ScenarioExecution.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 
@@ -201,16 +204,31 @@ void launchOrStartScene(const IntervalModel& interval, int index)
   const auto s = interval.scenes();
   if(!s || !ossia::valid_index(index, s->scenes))
     return;
-  if(interval.sceneStatus().running)
+  const bool running = interval.sceneStatus().running;
+  if(running && interval.executing())
     return launchScene(interval, index);
   auto& itv = const_cast<IntervalModel&>(interval);
   // Its execution takes it when it starts
-  itv.setSceneStatus(
-      {.pending = s->scenes[index].id,
-       .pendingAsker = Process::SceneAsker::Interface});
+  if(running)
+  {
+    Process::SceneRequest r;
+    r.scene = index;
+    r.quantization = 0.;
+    r.asker = Process::SceneAsker::Interface;
+    itv.sceneRequested(r);
+  }
+  else
+  {
+    itv.setSceneStatus(
+        {.pending = s->scenes[index].id,
+         .pendingAsker = Process::SceneAsker::Interface});
+  }
+  // While what is around it plays, at the date a launch would wait for
   if(const auto plug
      = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>())
-    plug->execution().playIntervalAtDate(&itv, TimeVal::zero());
+    plug->execution().jumpInInterval(
+        &itv, TimeVal::zero(), sceneQuantization(interval, s->scenes[index]),
+        sceneLateTolerance(interval, s->scenes[index]));
 }
 
 void playAround(const QObject& object)
@@ -313,8 +331,15 @@ void addLaunchAndMove(
 
 void cancelScene(const IntervalModel& interval)
 {
-  if(!interval.sceneStatus().running)
+  if(!interval.executing())
+  {
     const_cast<IntervalModel&>(interval).forgetWaitingScene();
+    // The interval itself waits to start with it
+    if(const auto scenario = qobject_cast<const ProcessModel*>(interval.parent()))
+      if(const auto comp = score::findComponent<Execution::ScenarioComponentBase>(
+             scenario->components()))
+        comp->cancelInterval(interval);
+  }
   Process::SceneRequest r;
   r.kind = Process::SceneRequest::Cancel;
   r.asker = Process::SceneAsker::Interface;

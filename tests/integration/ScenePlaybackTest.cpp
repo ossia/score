@@ -42,7 +42,9 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Audio/Settings/Model.hpp>
+#include <Engine/ApplicationPlugin.hpp>
 #include <Execution/Clock/DefaultClock.hpp>
+#include <Execution/ExecutionController.hpp>
 #include <Execution/Settings/ExecutorModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
@@ -84,6 +86,7 @@
 #include <score_test/Process.hpp>
 #include <score_test/Execution.hpp>
 #include <score_test/Explorer.hpp>
+#include <score_test/Recording.hpp>
 #include <score_test/Stepper.hpp>
 
 using namespace Scenario::Command;
@@ -1948,6 +1951,56 @@ TEST_CASE("a box is played again from a date at the next beat", "[integration][s
     REQUIRE(got.size() == 1);
     CHECK(std::abs(got[0].first - int64_t(0.5 * p.rate)) <= 1);
     CHECK(got[0].second == val(0.2f));
+  });
+}
+
+TEST_CASE(
+    "a scene of a box that is over waits for its quantization to start it again",
+    "[integration][scenes][quantization][controller]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Marked p{ctx};
+    auto& scenar = score::test::base_scenario(*p.doc);
+    auto& end = p.state(0.3 * p.rate, 0.3, {});
+    auto& box = scenar.interval(*end.previousInterval());
+    // What the interval says is not for its scenes
+    p.submit<SetSceneSettings>(box, std::optional{1.}, std::chrono::milliseconds{});
+    const auto [verse, chorus, bridge] = p.scenes(box);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    const auto now = [&] {
+      const auto& d = p.root().duration;
+      return d.playPercentage() * d.defaultDuration().msec();
+    };
+    exec.request_play_global(true);
+    REQUIRE(score::test::spin_until([&] { return box.executing(); }));
+    REQUIRE(score::test::spin_until([&] { return !box.executing() && now() > 600.; }));
+
+    // Not launched, once it is told not to
+    Scenario::launchOrStartScene(box, 2);
+    CHECK(box.sceneStatus().pending == bridge);
+    score::test::spin(100);
+    Scenario::cancelScene(box);
+    CHECK(!box.sceneStatus().pending);
+    REQUIRE(score::test::spin_until([&] {
+      CHECK(!box.executing());
+      return now() > 2200.;
+    }));
+
+    Scenario::launchOrStartScene(box, 1);
+    double started = 0.;
+    REQUIRE(score::test::spin_until([&] {
+      if(box.executing() && started == 0.)
+        started = now();
+      return started > 0.;
+    }));
+    // 120 bpm: the next bar
+    CHECK(started > 3950.);
+    CHECK(started < 4300.);
+    CHECK(score::test::spin_until(
+        [&] { return box.sceneStatus().current == chorus; }, 500));
+    CHECK(!box.sceneStatus().pending);
+    exec.request_stop();
+    score::test::spin(100);
   });
 }
 

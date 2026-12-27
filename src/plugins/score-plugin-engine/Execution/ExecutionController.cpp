@@ -700,9 +700,11 @@ void ExecutionController::request_play_from_here(
 void ExecutionController::request_jump(
     Scenario::IntervalModel& itv, TimeVal t, double rate, double late)
 {
+  // One that is over starts again in the scenario that plays
+  const auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent());
   // An external transport decides when it moves
   if(!(rate > 0.) || closing() || m_transition != 0 || !m_clock || m_clock->paused()
-     || !m_clock->scenario || !itv.executing()
+     || !m_clock->scenario || !(itv.executing() || (scenar && scenar->executing()))
      || !m_transport->isLocal())
     return request_play_from_here(itv, t);
 
@@ -718,7 +720,7 @@ void ExecutionController::request_jump(
     });
     return;
   }
-  if(auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent()))
+  if(scenar)
     if(auto comp
        = score::findComponent<Execution::ScenarioComponentBase>(scenar->components()))
       return comp->playIntervalFrom(itv, t, rate, late);

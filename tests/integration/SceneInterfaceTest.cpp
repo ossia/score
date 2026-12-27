@@ -1817,7 +1817,7 @@ TEST_CASE("a scene without a date opens as a marker does", "[integration][scenes
     QObject::disconnect(&exec, nullptr, nullptr, nullptr);
     int played = 0;
     QObject::connect(
-        &exec, &Scenario::ScenarioExecution::playIntervalAtDate, &row, [&] { played++; });
+        &exec, &Scenario::ScenarioExecution::jumpInInterval, &row, [&] { played++; });
     const auto at = [&](int scene, Tag part) {
       const auto r = row.squareRect(scene);
       for(double x = r.left() + 0.5; x < r.right(); x++)
