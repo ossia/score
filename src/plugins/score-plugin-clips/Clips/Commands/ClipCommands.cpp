@@ -46,16 +46,58 @@ static void leaveClips(const score::AggregateCommand& all, const score::Document
         }
 }
 
+namespace
+{
+struct LaunchersReplay
+{
+  LaunchersReplay(const score::AggregateCommand& all, const score::DocumentContext& ctx)
+      : all{all}
+      , ctx{ctx}
+  {
+    tell(true);
+  }
+  ~LaunchersReplay() { tell(false); }
+  LaunchersReplay(const LaunchersReplay&) = delete;
+  LaunchersReplay& operator=(const LaunchersReplay&) = delete;
+
+  void tell(bool b) const
+  {
+    for(const auto cmd : all.commands())
+      if(const auto clips = dynamic_cast<const ClipsCommand*>(cmd))
+        for(const auto& l : clips->edit().launchers)
+          if(const auto launcher = l.owner.try_find(ctx))
+            launcher->replaying(b);
+  }
+
+  const score::AggregateCommand& all;
+  const score::DocumentContext& ctx;
+};
+}
+
 void EditLauncher::undo(const score::DocumentContext& ctx) const
 {
+  const LaunchersReplay replay{*this, ctx};
   leaveClips(*this, ctx);
   AggregateCommand::undo(ctx);
 }
 
+void EditLauncher::redo(const score::DocumentContext& ctx) const
+{
+  const LaunchersReplay replay{*this, ctx};
+  AggregateCommand::redo(ctx);
+}
+
 void DropInLauncher::undo(const score::DocumentContext& ctx) const
 {
+  const LaunchersReplay replay{*this, ctx};
   leaveClips(*this, ctx);
   AggregateCommand::undo(ctx);
+}
+
+void DropInLauncher::redo(const score::DocumentContext& ctx) const
+{
+  const LaunchersReplay replay{*this, ctx};
+  AggregateCommand::redo(ctx);
 }
 
 void ClipsCommand::undo(const score::DocumentContext& ctx) const

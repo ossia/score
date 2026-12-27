@@ -206,6 +206,7 @@ void Component::lazy_init()
   launcher.clips.removing.connect<&Component::on_clipRemoving>(this);
   launcher.leaving.connect<&Component::on_clipLeaving>(this);
   launcher.returning.connect<&Component::on_clipReturning>(this);
+  launcher.replaying.connect<&Component::on_replaying>(this);
   con(launcher, &Launcher::Model::clipsChanged, this, [this] { publish(); });
   con(launcher, &Launcher::Model::requested, this, &Component::on_request);
   con(launcher, &Launcher::Model::recordingChanged, this, &Component::record);
@@ -248,6 +249,9 @@ Component::Player& Component::player(const LauncherClip& clip)
   if(added)
   {
     it->second.engineId = ++m_lastEngineId;
+    // The identifiers of what was undone are given again
+    if(!m_replaying)
+      m_places.erase(clip.id().val());
     it->second.component
         = std::make_unique<ClipComponent>(clip.clip(), system(), nullptr);
     it->second.ends = std::make_unique<EndsComponent>(
@@ -407,6 +411,7 @@ void Component::on_clipRemoving(const LauncherClip& clip)
   }
   else
   {
+    savePlace(clip, p);
     detach(p);
     publishLater();
   }
@@ -420,6 +425,7 @@ void Component::on_clipLeaving(const LauncherClip& clip)
   if(m_stopped || it == m_players.end())
     return;
   saveRecorded(clip, it->second);
+  savePlace(clip, it->second);
   auto& o = detach(it->second);
   o.model = clip.id();
   o.back = true;
@@ -440,6 +446,20 @@ void Component::on_clipReturning(const LauncherClip& clip)
                       m_outgoing, [&](const auto& o) { return o.by == p.engineId; }));
 }
 
+void Component::on_replaying(bool b)
+{
+  m_replaying = b;
+}
+
+void Component::savePlace(const LauncherClip& clip, const Player& p)
+{
+  const auto it = m_lanes.find(p.lane);
+  if(it == m_lanes.end())
+    return;
+  if(const auto& s = it->second.last; s.playing == p.engineId || s.over == p.engineId)
+    m_places.insert_or_assign(clip.id().val(), ossia::clip_place{s.since, s.launch});
+}
+
 void Component::giveBack()
 {
   const auto& clips = process().clips;
@@ -455,6 +475,7 @@ void Component::giveBack()
     if(!ossia::any_of(clips, inItsCell) || inItsCell(clip))
       continue;
     saveRecorded(clip, p);
+    savePlace(clip, p);
     detach(p).back = true;
     m_players.erase(it);
     system().setup.targetChanged(clip);
@@ -475,6 +496,7 @@ Component::Outgoing& Component::detach(Player& p)
   o.engineId = p.engineId;
   o.lane = p.lane;
   o.scene = p.scene;
+  o.replayed = m_replaying;
   if(p.trigger)
     p.trigger->listen({});
 
@@ -513,13 +535,16 @@ Component::takeOverDate(const Outgoing& o, const ClipSettings& by) const
   if(!plays && !(o.back && status.over == o.engineId))
     return std::nullopt;
 
+  int64_t date = plays ? status.position : status.elapsed;
+  if(o.place && o.place->launch == status.launch)
+    date = std::max<int64_t>(0, status.launch + status.elapsed - o.place->since);
+
   const auto length = system().time(by.length);
-  const bool bounded = length > ossia::time_value{} && !length.infinite();
-  if(by.end == EndMode::Loop)
-    return ossia::time_value{
-        bounded && !by.hasLoop() ? status.elapsed % length.impl : status.elapsed};
-  const auto date = o.back ? status.elapsed : status.position;
-  return ossia::time_value{bounded ? std::min(date, length.impl) : date};
+  if(length <= ossia::time_value{} || length.infinite())
+    return ossia::time_value{date};
+  if(by.end != EndMode::Loop)
+    return ossia::time_value{std::min(date, length.impl)};
+  return ossia::time_value{by.hasLoop() ? date : date % length.impl};
 }
 
 void Component::takeOver(bool made)
@@ -646,6 +671,10 @@ void Component::publish()
         continue;
       }
       o.by = player(*by).engineId;
+      o.place.reset();
+      if(o.replayed)
+        if(const auto was = m_places.find(by->id().val()); was != m_places.end())
+          o.place = was->second;
     }
     ++it;
   }
@@ -760,7 +789,7 @@ void Component::publish()
             .launch = {},
             .name = {},
             .id = o.engineId},
-        o.by, o.back);
+        o.by, o.place, o.back);
   content->finish();
   system().setup.stackingChanged();
 
@@ -1182,6 +1211,7 @@ void Component::cleanup()
   process().clips.removing.disconnect<&Component::on_clipRemoving>(this);
   process().leaving.disconnect<&Component::on_clipLeaving>(this);
   process().returning.disconnect<&Component::on_clipReturning>(this);
+  process().replaying.disconnect<&Component::on_replaying>(this);
   for(auto& o : m_outgoing)
     end(o);
   m_outgoing.clear();

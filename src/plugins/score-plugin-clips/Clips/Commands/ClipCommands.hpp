@@ -221,6 +221,7 @@ class SCORE_PLUGIN_CLIPS_EXPORT EditLauncher final : public score::AggregateComm
   SCORE_COMMAND_DECL(CommandFactoryName(), EditLauncher, "Edit a launcher")
 public:
   void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
 };
 
 class SCORE_PLUGIN_CLIPS_EXPORT DropInLauncher final : public score::AggregateCommand
@@ -228,6 +229,7 @@ class SCORE_PLUGIN_CLIPS_EXPORT DropInLauncher final : public score::AggregateCo
   SCORE_COMMAND_DECL(CommandFactoryName(), DropInLauncher, "Drop in a launcher")
 public:
   void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
 };
 
 class SCORE_PLUGIN_CLIPS_EXPORT WritePerformance final : public score::AggregateCommand

@@ -2646,14 +2646,14 @@ constexpr int64_t fade_in = 256;
 //! A clip of 3000 samples plays, then something else comes in its cell.
 struct Replaced
 {
-  explicit Replaced(Fixture& f)
+  explicit Replaced(Fixture& f, int64_t length = 3000)
       : f{f}
-      , first{(f.now(), f.sound(0, 0, 3000).id())}
+      , first{(f.now(), f.sound(0, 0, length).id())}
       , p{*f.doc}
   {
     Launcher::launch(f.launcher, {.clip = first});
     play(5);
-    CHECK(wrong(0, 1., 3000) == 0);
+    CHECK(wrong(0, 1., length) == 0);
   }
 
   void play(int buffers)
@@ -2808,6 +2808,66 @@ TEST_CASE("A file loops if the clip that it replaces does", "[launcher][executio
     stack.undo();
     r.checkPlace(launched, 1., 3000);
     CHECK(r.playing() == r.first);
+  });
+}
+
+TEST_CASE("The place of what is dropped in the second turn", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    constexpr int64_t bar = 1000;
+    const auto [length, other_length] = GENERATE(
+        std::pair{4 * bar, 8 * bar}, std::pair{8 * bar, 4 * bar},
+        std::pair{4 * bar, 3 * bar});
+    CAPTURE(length, other_length);
+    const auto other = writeRamp(f.dir, other_length, "other.wav", -1.f);
+    const auto third = writeRamp(f.dir, 5 * bar, "third.wav", 1.f);
+    Replaced r{f, length};
+    while(r.now() < length + 3 * bar / 2)
+      r.play(1);
+
+    // From the same place in its turn
+    auto from = r.now();
+    const auto id = r.drop(other);
+    r.play(3);
+    auto at = r.change(from, false);
+    const auto launched = at - at % length % other_length;
+    CHECK(at < length + 2 * bar);
+    r.checkPlace(launched, -1., other_length);
+    CHECK(r.playing() == id);
+
+    // The same on that one, which goes on from its own place
+    r.drop(third);
+    r.play(2);
+    auto& stack = f.doc->commandStack();
+    stack.undo();
+    r.checkPlace(launched, -1., other_length);
+    CHECK(r.playing() == id);
+
+    stack.undo();
+    r.checkPlace(0, 1., length);
+    CHECK(r.playing() == r.first);
+    stack.redo();
+    r.checkPlace(launched, -1., other_length);
+    stack.undo();
+    r.checkPlace(0, 1., length);
+
+    // Another one, once it was launched again
+    stack.redo();
+    r.play(2);
+    Launcher::launch(f.launcher, {.quantization = 0., .kind = Launcher::Request::StopAll});
+    r.play(3);
+    from = r.now();
+    Launcher::launch(f.launcher, {.clip = id, .quantization = 0.});
+    r.play(4);
+    // It starts without a fade
+    const auto again = r.change(from, false) + 1;
+    CHECK(r.heard[again] == -value(0));
+    stack.undo();
+    from = r.now();
+    r.play(3);
+    at = r.change(from, true);
+    INFO("launched again");
+    r.checkPlace(at - (at - again) % other_length % length, 1., length);
   });
 }
 

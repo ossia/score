@@ -120,10 +120,14 @@ private:
     int32_t lane{-1};
     int32_t scene{-1};
     int32_t by{-1};
+    //! Of the one that takes over, if it already played there
+    std::optional<ossia::clip_place> place;
     bool told{};
     bool asked{};
     //! The one that takes over is what it replaced
     bool back{};
+    //! It goes because of an undo or a redo
+    bool replayed{};
   };
   struct LaneFeedback
   {
@@ -142,6 +146,9 @@ private:
   void on_clipRemoving(const LauncherClip& clip);
   void on_clipLeaving(const LauncherClip& clip);
   void on_clipReturning(const LauncherClip& clip);
+  void on_replaying(bool b);
+  //! Before it goes: it may come back
+  void savePlace(const LauncherClip& clip, const Player& p);
   //! Those which leave their cell to what was there before
   void giveBack();
   void saveRecorded(const LauncherClip& clip, const Player& p);
@@ -187,12 +194,15 @@ private:
   int32_t m_lastEngineId{};
   std::vector<Cell> m_replaced;
   std::vector<Outgoing> m_outgoing;
+  //! Of the clips that played and went, by the identifier of their model
+  ossia::hash_map<int32_t, ossia::clip_place> m_places;
 
   //! The last one goes on if m_recording, the others wait for the engine.
   std::vector<std::shared_ptr<Record>> m_records;
 
   bool m_recording{};
   bool m_publishing{};
+  bool m_replaying{};
   bool m_stopped{};
   Execution::WaitedStart m_start;
   std::vector<std::pair<Id<Lane>, Id<LauncherClip>>> m_asked;

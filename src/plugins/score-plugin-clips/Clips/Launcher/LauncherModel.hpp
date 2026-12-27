@@ -192,6 +192,8 @@ public:
   Nano::Signal<void(const LauncherClip&)> leaving;
   //! It is about to go back to the cell that it had: what it replaced plays on instead.
   Nano::Signal<void(const LauncherClip&)> returning;
+  //! While a command is undone or redone: what comes in a cell was already there.
+  Nano::Signal<void(bool)> replaying;
 
   //! By lane, for its outlets as for its clips.
   std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
