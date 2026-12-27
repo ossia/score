@@ -608,6 +608,16 @@ QPointF newProcessPositionBefore(
     const Scenario::IntervalModel& model, const Process::ProcessModel& next,
     const Process::ProcessModel* created = nullptr) noexcept;
 
+//! The same for a node of a known size, which is not made yet
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionAfter(
+    const Scenario::IntervalModel& model, const Process::ProcessModel& previous,
+    QSizeF size) noexcept;
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionBefore(
+    const Scenario::IntervalModel& model, const Process::ProcessModel& next,
+    QSizeF size) noexcept;
+
 struct ParentTimeInfo
 {
   const IntervalModel* parent;

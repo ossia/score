@@ -834,8 +834,7 @@ void RecordSession::showLiveTakes()
         return n.first == box;
       });
       if(it == next.end())
-        it = next.insert(
-            next.end(), {box, takeNodePosition(*box, m_options.nodePosition)});
+        it = next.insert(next.end(), {box, nodePosition(*s, *box)});
       live->nodePosition = it->second;
       it->second.ry() += takeNodeSize.height() + 20.;
     }
@@ -895,19 +894,22 @@ void RecordSession::updateLiveTakes()
     }
     live->start = s->startDate() + s->liveShift;
     live->end = std::max(live->start, s->endDate() + s->liveShift);
-    // A take of a number of bars: shown that long, where it will be placed
-    if(m_options.lengthBars > 0. && m_options.passes == RecordOptions::Passes::One
-       && m_options.target == RecordOptions::Target::ThisBox)
-    {
+    const auto bars = [&](double count) {
       const auto* t = s->take();
       const int num = t ? t->meterNumerator.load() : 4;
       const int den = t ? t->meterDenominator.load() : 4;
       const double qpb = (num > 0 && den > 0) ? 4. * num / den : 4.;
-      live->length = int64_t(std::llround(
-          m_options.lengthBars * qpb * ossia::quarter_duration<int64_t>));
+      return int64_t(std::llround(count * qpb * ossia::quarter_duration<int64_t>));
+    };
+    // A take of a number of bars: shown that long, where it will be placed
+    if(m_options.lengthBars > 0. && m_options.passes == RecordOptions::Passes::One
+       && m_options.target == RecordOptions::Target::ThisBox)
+    {
+      live->length = bars(m_options.lengthBars);
       // At the start of its box, it plays in time from there
-      live->turned = m_options.loopFixedLength
-                     && m_options.placement == RecordOptions::Placement::AtStart;
+      const auto box = qobject_cast<const Scenario::IntervalModel*>(live->interval);
+      live->turned = m_options.loopFixedLength && !live->host && !live->scenarioY && box
+                     && loopsFromStart(*s, *box);
       // The start of the box it is shown in
       live->loopOrigin = s->liveShift;
     }
@@ -1718,13 +1720,50 @@ void RecordSession::finish()
   finished();
 }
 
+bool RecordSession::loopsFromStart(
+    const Source& s, const Scenario::IntervalModel& into) const noexcept
+{
+  // A box of its own is not in the node view it was recorded from, nor is the end
+  // of the cable from it to the inlet
+  return m_options.placement == RecordOptions::Placement::AtStart
+         || qobject_cast<const Process::Inlet*>(s.port.data())
+         || into.viewMode() == Scenario::IntervalModel::ViewMode::Nodal;
+}
+
+QPointF RecordSession::nodePosition(
+    const Source& s, const Scenario::IntervalModel& box,
+    const Process::ProcessModel* take) const
+{
+  const auto* proc = s.port ? Process::parentProcess(s.port.data()) : nullptr;
+  if(m_options.nodePosition || !inPasses() || !proc || proc->parent() != &box)
+    return take ? take->position() : takeNodePosition(box, m_options.nodePosition);
+  // As large as what is shown while it records, then as it is
+  constexpr QSizeF shown{Process::LiveTakeNode::width, takeNodeSize.height()};
+  if(qobject_cast<const Process::Inlet*>(s.port.data()))
+    return take ? Scenario::newProcessPositionBefore(box, *proc, take)
+                : Scenario::newProcessPositionBefore(box, *proc, shown);
+  return take ? Scenario::newProcessPositionAfter(box, *proc, take)
+              : Scenario::newProcessPositionAfter(box, *proc, shown);
+}
+
+Process::ProcessModel* RecordSession::createNode(
+    Scenario::Command::Macro& macro, const Source& s, const Scenario::IntervalModel& box,
+    const Process::ProcessData& data)
+{
+  auto* p = macro.createProcess(box, data, nodePosition(s, box));
+  if(p)
+    if(const auto pos = nodePosition(s, box, p); pos != p->position())
+      macro.setProperty<Process::ProcessModel::p_position>(*p, pos);
+  return p;
+}
+
 Process::ProcessModel* RecordSession::createTake(
-    Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
+    Scenario::Command::Macro& macro, const Source& s, const Scenario::IntervalModel& box,
     const Process::ProcessData& data)
 {
   // A slot of its own, whatever the kind of process: an automation would
   // otherwise go over the first one
-  auto* p = macro.createProcess(box, data, takeNodePosition(box, m_options.nodePosition));
+  auto* p = createNode(macro, s, box, data);
   if(p && !(p->flags() & Process::ProcessFlags::TimeIndependent))
     macro.addLayerInNewSlot(box, *p);
   return p;
@@ -1928,8 +1967,9 @@ bool RecordSession::placePasses(
   }
   const int64_t shift = dateInDocument(*s.box) - dateInDocument(*base);
   const Scenario::IntervalModel* into = base;
-  const bool atStart = m_options.placement == RecordOptions::Placement::AtStart;
-  const bool ownBox = loops && !atStart && passes.front().start + shift > 0;
+  const bool ownBox
+      = loops && !loopsFromStart(s, *base) && passes.front().start + shift > 0;
+  const bool hosted = !m_hosted.empty() && m_hosted.back().second == base;
   for(std::size_t k = 0; k < passes.size(); k++)
   {
     const Pass& p = passes[k];
@@ -2024,18 +2064,17 @@ bool RecordSession::placePasses(
       if(loops && !first)
       {
         // Under the passes before it
-        proc = macro->createProcess(
-            *into, d.creation, takeNodePosition(*into, m_options.nodePosition));
+        proc = createNode(*macro, s, *into, d.creation);
         if(proc)
           macro->addLayerToLastSlot(*into, *proc);
       }
       else
       {
-        proc = createTake(*macro, *into, d.creation);
+        proc = createTake(*macro, s, *into, d.creation);
       }
       if(!proc)
         continue;
-      if(s.port)
+      if(s.port && !hosted)
         connectToInlet(*macro, *proc, *s.port);
       if(d.setup)
         d.setup(*proc, disp);
@@ -2110,7 +2149,12 @@ const Scenario::IntervalModel* RecordSession::hostedBox(
       {TimeVal{std::max<int64_t>(0, start + shift)}, TimeVal{length}, TimeVal{content},
        s.name});
   if(made)
+  {
     m_hosted.emplace_back(host, made);
+    if(qobject_cast<const Process::Inlet*>(s.port.data()))
+      if(const std::pair to{process, s.port.data()}; !ossia::contains(m_hostedInlets, to))
+        m_hostedInlets.push_back(to);
+  }
   return made;
 }
 
@@ -2435,7 +2479,7 @@ void RecordSession::place()
           // A sound alone in its box sizes it to its file: the box the take
           // goes in keeps its length
           const TimeVal length = dest->duration.defaultDuration();
-          auto* p = createTake(*macro, *dest, d.creation);
+          auto* p = createTake(*macro, *s, *dest, d.creation);
           if(!p)
             continue;
           if(d.setup)
@@ -2444,7 +2488,7 @@ void RecordSession::place()
             if(auto* resize = m_ctx.app.interfaces<Scenario::IntervalResizerList>().make(
                    *dest, length))
               macro->submit(resize);
-          if(s->port)
+          if(s->port && (m_hosted.empty() || m_hosted.back().second != dest))
             connectToInlet(*macro, *p, *s->port);
           if(s->audio)
             setTiming(*macro, *p, s->audio->tempo.load(), false);
@@ -2637,10 +2681,13 @@ void RecordSession::place()
   }
 
   const auto hosted = std::exchange(m_hosted, {});
+  const auto inlets = std::exchange(m_hostedInlets, {});
   if(macro && placed_any)
   {
     for(const auto& [host, interval] : hosted)
       host->filled(*macro, *interval);
+    for(const auto& [process, inlet] : inlets)
+      connectToInlet(*macro, *process, *inlet);
     macro->commit();
   }
 }

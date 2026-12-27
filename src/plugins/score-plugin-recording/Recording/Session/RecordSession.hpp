@@ -213,9 +213,9 @@ private:
   int m_liveTick{};
   //! A process of a take, in a new slot, at its place in the node view
   Process::ProcessModel* createTake(
-      Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
-      const Process::ProcessData& data);
-  //! A take of an inlet plays into it
+      Scenario::Command::Macro& macro, const Source& s,
+      const Scenario::IntervalModel& box, const Process::ProcessData& data);
+  //! A take of an inlet plays into it: its process, or what holds it
   void connectToInlet(
       Scenario::Command::Macro& macro, const Process::ProcessModel& take,
       const Process::Port& port);
@@ -229,6 +229,17 @@ private:
   //! What an address got, from the value it had when its take started
   static std::vector<ValueTake::Event> addressValues(const Source& s);
   bool inPasses() const noexcept;
+  //! A loop starts with the box it goes in, turned to play in time. Else it gets a
+  //! box of its own from where it was played.
+  bool loopsFromStart(const Source& s, const Scenario::IntervalModel& into) const noexcept;
+  //! Where its node goes in the node view: next to the port it was recorded from if
+  //! it is a loop, in front of an inlet, after an outlet
+  QPointF nodePosition(
+      const Source& s, const Scenario::IntervalModel& box,
+      const Process::ProcessModel* take = nullptr) const;
+  Process::ProcessModel* createNode(
+      Scenario::Command::Macro& macro, const Source& s,
+      const Scenario::IntervalModel& box, const Process::ProcessData& data);
   //! Audio or texture inputs among the addresses: they wait for no message
   bool hasStreamAddresses() const noexcept;
   void listenToDevices();
@@ -295,6 +306,8 @@ private:
   //! The intervals made by the last placement
   std::vector<std::pair<const Scenario::TakeHost*, const Scenario::IntervalModel*>>
       m_hosted;
+  //! The inlets they were recorded from, for the processes that hold them to play in
+  std::vector<std::pair<const Process::ProcessModel*, const Process::Port*>> m_hostedInlets;
   Scenario::Point m_point{};
   AddressPlacement m_placement{AddressPlacement::Automations};
   CurveOptions m_curves{};
