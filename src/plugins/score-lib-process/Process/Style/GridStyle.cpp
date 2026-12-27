@@ -258,7 +258,7 @@ QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const
   const QColor color = place == Place::Rest      ? mix(background, light, 0.35)
                        : place == Place::Hovered ? light
                        : place == Place::FitsLater
-                           ? mix(background, addColor(background), 0.65)
+                           ? mix(background, addColor(background), 0.75)
                            : addColor(background);
   const bool antialiased = p.testRenderHint(QPainter::Antialiasing);
   p.setRenderHint(QPainter::Antialiasing, false);
