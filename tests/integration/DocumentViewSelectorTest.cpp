@@ -119,6 +119,9 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
 
     SECTION("A view's tab is whole while the header has room left of the modes")
     {
+      // Room for it, whatever the panels beside it have to say
+      doc->view()->widget()->window()->resize(1800, 900);
+      score::test::settle();
       auto code = new QWidget;
       views(*doc).addView(code, "A rather long editor's name");
       views(*doc).showView(code);
