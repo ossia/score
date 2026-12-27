@@ -117,7 +117,7 @@ protected:
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
 public:
-  //! What a drop at `pos` (in this item, or in its header) does
+  //! What a drop at `pos` does
   bool drop(QPointF pos, const QMimeData& mime);
 
 protected:
