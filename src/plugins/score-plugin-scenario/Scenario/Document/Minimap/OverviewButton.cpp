@@ -8,8 +8,10 @@
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
+#include <QCoreApplication>
 #include <QEvent>
 #include <QPainter>
+#include <QStatusTipEvent>
 
 #include <cmath>
 
@@ -20,8 +22,7 @@ OverviewButton::OverviewButton(Kind kind, QWidget* parent)
     , m_kind{kind}
 {
   setObjectName(
-      kind == Extend ? QStringLiteral("ExtendOverview")
-                     : QStringLiteral("FitOverview"));
+      kind == Extend ? QStringLiteral("ExtendOverview") : QStringLiteral("FitOverview"));
   setFocusPolicy(Qt::NoFocus);
   setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Ignored);
   setAttribute(Qt::WA_Hover);
@@ -53,12 +54,17 @@ void OverviewButton::updateHelp()
 {
   if(!m_length)
     return;
-  const auto text
-      = m_kind == Extend ? tr("The view goes half as far again: up to %1. The score "
-                              "stays as it is.")
-                         : tr("The view goes as far as the interval and what it holds: "
-                              "up to %1. The score stays as it is.");
+  const auto text = m_kind == Extend
+                        ? tr("The view goes half as far again: up to %1. The score "
+                             "stays as it is.")
+                        : tr("The view goes as far as the interval and what it holds: "
+                             "up to %1. The score stays as it is.");
   score::setHelp(this, accessibleName(), text.arg(m_length().toString()));
+  if(underMouse())
+  {
+    QStatusTipEvent shown{statusTip()};
+    QCoreApplication::sendEvent(this, &shown);
+  }
 }
 
 bool OverviewButton::event(QEvent* event)

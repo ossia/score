@@ -126,6 +126,14 @@ void Minimap::paint(
   painter->drawLine(bottom_right, bottom_right + QPointF{0., -line_length});
 }
 
+bool Minimap::onHandle(double handle, double x) const noexcept
+{
+  constexpr double reach = 3.;
+  // At an end, what cannot be reached outside is added inside
+  const double middle = std::max(reach, std::min(handle, m_width - reach));
+  return std::abs(x - middle) <= reach;
+}
+
 void Minimap::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 {
   m_gripLeft = false;
@@ -134,9 +142,9 @@ void Minimap::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 
   const auto pos_x = ev->pos().x();
 
-  if(std::abs(pos_x - m_leftHandle) < 3.)
+  if(onHandle(m_leftHandle, pos_x))
     m_gripLeft = true;
-  else if(std::abs(pos_x - m_rightHandle) < 3.)
+  else if(onHandle(m_rightHandle, pos_x))
     m_gripRight = true;
   else if(pos_x > m_leftHandle && pos_x < m_rightHandle)
     m_gripMid = true;
@@ -228,7 +236,7 @@ void Minimap::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* ev)
 QCursor Minimap::cursorFor(double pos_x) const
 {
   auto& skin = score::Skin::instance();
-  if(std::abs(pos_x - m_leftHandle) < 3. || std::abs(pos_x - m_rightHandle) < 3.)
+  if(onHandle(m_leftHandle, pos_x) || onHandle(m_rightHandle, pos_x))
     return skin.CursorScaleH;
   if(pos_x > m_leftHandle && pos_x < m_rightHandle)
     return skin.CursorMagnifier;
@@ -240,7 +248,7 @@ void Minimap::hoverEnterEvent(QGraphicsSceneHoverEvent* ev)
   auto& skin = score::Skin::instance();
 
   const auto pos_x = ev->pos().x();
-  if(std::abs(pos_x - m_leftHandle) < 3.)
+  if(onHandle(m_leftHandle, pos_x))
   {
     if(!m_setCursor)
     {
@@ -248,7 +256,7 @@ void Minimap::hoverEnterEvent(QGraphicsSceneHoverEvent* ev)
       m_setCursor = true;
     }
   }
-  else if(std::abs(pos_x - m_rightHandle) < 3.)
+  else if(onHandle(m_rightHandle, pos_x))
   {
     if(!m_setCursor)
     {

@@ -35,10 +35,12 @@
 #include <core/document/DocumentView.hpp>
 
 #include <QApplication>
+#include <QGraphicsSceneMouseEvent>
 #include <QImage>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QScrollBar>
+#include <QStatusTipEvent>
 #include <QWheelEvent>
 
 #include <catch2/catch_approx.hpp>
@@ -277,6 +279,27 @@ TEST_CASE("The button after the overview shows half as much again", "[integratio
       CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
     }
 
+    // Its help says the length of the next click, without leaving it
+    {
+      struct Tips final : QObject
+      {
+        QString last;
+        bool eventFilter(QObject*, QEvent* ev) override
+        {
+          if(ev->type() == QEvent::StatusTip)
+            last = static_cast<QStatusTipEvent*>(ev)->tip();
+          return false;
+        }
+      } tips;
+      button.installEventFilter(&tips);
+      button.setAttribute(Qt::WA_UnderMouse);
+      score::test::mouseClick(button, button.rect().center());
+      CHECK(tips.last.contains(TimeVal{itv.duration.guiDuration() * 1.5}.toString()));
+      button.setAttribute(Qt::WA_UnderMouse, false);
+      button.removeEventFilter(&tips);
+      score::test::settle();
+    }
+
     // Zoomed in, from the same date to the new end
     map.modifyHandles(map.width() / 2., map.width() * 0.75);
     score::test::settle();
@@ -323,6 +346,49 @@ TEST_CASE("The button after the overview shows half as much again", "[integratio
     p.setNodalMode(true);
     score::test::settle();
     CHECK(!button.isVisible());
+  });
+}
+
+TEST_CASE("Both ends of the overview are as easy to take", "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& map = presenterOf(*doc).view().minimap();
+    // By how much a press at x and a move inside make what is shown shorter
+    const auto moved = [&](double x, double by) {
+      map.setLargeView();
+      const double before = map.rightHandle() - map.leftHandle();
+      const auto send = [&](QEvent::Type type, double at) {
+        QGraphicsSceneMouseEvent ev{type};
+        ev.setButton(type == QEvent::GraphicsSceneMouseMove ? Qt::NoButton : Qt::LeftButton);
+        ev.setButtons(Qt::LeftButton);
+        ev.setPos({at, 10.});
+        ev.setLastPos({x, 10.});
+        ev.setScenePos(map.mapToScene(ev.pos()));
+        ev.setLastScenePos(map.mapToScene(ev.lastPos()));
+        ev.setScreenPos(QPoint(int(at), 10));
+        ev.setLastScreenPos(QPoint(int(x), 10));
+        map.scene()->sendEvent(&map, &ev);
+      };
+      send(QEvent::GraphicsSceneMousePress, x);
+      send(QEvent::GraphicsSceneMouseMove, x + by);
+      send(QEvent::GraphicsSceneMouseRelease, x + by);
+      return before - (map.rightHandle() - map.leftHandle());
+    };
+    // As many pixels as around a handle in the middle
+    for(int i = 0; i <= 6; i++)
+    {
+      CAPTURE(i);
+      CHECK(moved(i, 100.) > 50.);
+      CHECK(moved(map.width() - i, -100.) > 50.);
+    }
+    CHECK(moved(20., 100.) == Approx(0.).margin(1.));
+    CHECK(moved(map.width() - 20., -100.) == Approx(0.).margin(1.));
   });
 }
 
