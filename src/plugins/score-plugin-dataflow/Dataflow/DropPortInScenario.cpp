@@ -51,6 +51,13 @@ bool DropPortInScenario::drop(
   return true;
 }
 
+bool DropPortInInterval::canDrop(
+    const score::DocumentContext&, const Scenario::IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasFormat(score::mime::port()) && Dataflow::PortItem::clickedPort;
+}
+
 bool DropPortInInterval::drop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& interval,
     QPointF p, const QMimeData& mime)

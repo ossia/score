@@ -77,6 +77,9 @@ class DropScoreInInterval final : public IntervalDropHandler
 {
   SCORE_CONCRETE("46cb9918-fe25-4123-ab61-68ce3939b80a")
 
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const override;
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF p,
       const QMimeData& mime) override;
@@ -88,6 +91,9 @@ class DropSnippetInInterval final : public IntervalDropHandler
 {
   SCORE_CONCRETE("b3a9e4d1-6f27-4c58-9e0a-71d2c8f5a346")
 
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const override;
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF p,
       const QMimeData& mime) override;
@@ -101,6 +107,9 @@ class AutomationDropHandler final : public IntervalDropHandler
 {
   SCORE_CONCRETE("851c98e1-4bcb-407b-9a72-8288d83c9f38")
 
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const override;
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF p,
       const QMimeData& mime) override;

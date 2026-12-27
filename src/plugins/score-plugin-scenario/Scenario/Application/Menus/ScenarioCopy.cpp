@@ -6,6 +6,7 @@
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/CableCopy.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Effect/EffectLayer.hpp>
 
@@ -326,8 +327,12 @@ bool copySelectedProcesses(JSONReader& r, const score::DocumentContext& ctx)
     processes.reserve(sel.size());
     for(const ptr_t& item : sel)
     {
-      processes.push_back(static_cast<Process::ProcessModel*>(item.data()));
+      auto proc = static_cast<Process::ProcessModel*>(item.data());
+      if(!Process::ownedByHost(*proc))
+        processes.push_back(proc);
     }
+    if(processes.empty() && !sel.empty())
+      return false;
 
     r.stream.StartObject();
     Process::copyProcesses(r, processes, ctx);

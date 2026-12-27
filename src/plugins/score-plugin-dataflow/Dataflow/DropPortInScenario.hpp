@@ -25,6 +25,9 @@ class DropPortInInterval final : public Scenario::IntervalDropHandler
 {
   SCORE_CONCRETE("30147c87-2dfb-458d-9474-b0ee46897b51")
 
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const override;
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF p,
       const QMimeData& mime) override;

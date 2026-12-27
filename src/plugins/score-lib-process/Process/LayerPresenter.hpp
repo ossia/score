@@ -8,6 +8,10 @@
 
 #include <score_lib_process_export.h>
 
+#include <optional>
+#include <utility>
+#include <vector>
+
 #include <verdigris>
 class QMenu;
 class QPoint;
@@ -62,6 +66,9 @@ public:
   virtual bool cut();
   virtual bool paste();
   virtual bool remove();
+  //! Whether they act on this object when it is selected: it is in the process,
+  //! or in another one which is edited along with it.
+  [[nodiscard]] virtual bool edits(const QObject& selected) const;
   //! The main view's Select all and Escape, the same way.
   virtual bool selectAll();
   virtual bool deselectAll();

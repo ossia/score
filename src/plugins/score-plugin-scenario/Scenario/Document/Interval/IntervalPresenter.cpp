@@ -5,6 +5,7 @@
 #include "IntervalHeader.hpp"
 #include "IntervalView.hpp"
 
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/LiveTake.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
@@ -14,10 +15,15 @@
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/SlotPresenter.hpp>
 #include <Process/LayerView.hpp>
+#include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/Temporal/Braces/LeftBrace.hpp>
 #include <Scenario/Document/ModelConsistency.hpp>
 #include <Scenario/Document/ScenarioDocument/ZoomPolicy.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/graphics/FirstUserInput.hpp>
+#include <score/graphics/GraphicsItem.hpp>
 #include <score/model/EntityMap.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/selection/Selectable.hpp>
@@ -26,9 +32,15 @@
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+
 #include <QDebug>
+#include <QGraphicsView>
+#include <QTimer>
 #include <qnamespace.h>
 
+#include <cmath>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::IntervalPresenter)
 namespace Scenario
@@ -263,5 +275,149 @@ void IntervalPresenter::updateBraces()
 
   lb.setVisible(!dur.isMinNull() && !rigid);
   rb.setVisible(!dur.isMaxInfinite() && !rigid);
+}
+
+std::optional<SlotId> IntervalPresenter::nodalSlot(Slot::RackView view) const
+{
+  const auto find = [view](const auto& rack) -> std::optional<SlotId> {
+    const auto it = ossia::find_if(rack, [](const auto& s) { return s.nodal; });
+    if(it == rack.end())
+      return {};
+    return SlotId{std::size_t(it - rack.begin()), view};
+  };
+  return view == Slot::FullView ? find(m_model.fullView()) : find(m_model.smallView());
+}
+
+void IntervalPresenter::fitNewNodalSlot(const SlotId& slot)
+{
+  // Slots of a loaded document keep their height: only those added while the
+  // interval is shown are fitted
+  if(const auto added = nodalSlot(slot.view); !added || added->index != slot.index)
+    return;
+  // The full view keeps the height of its slot while there is none
+  m_fitNewSlot = slot.view == Slot::SmallView
+                 || !m_context.document.commandStack().isReplaying();
+  if(slot.view == Slot::SmallView)
+  {
+    const auto& shown = m_model.smallView()[slot.index].processes;
+    m_toFit.insert(m_toFit.end(), shown.begin(), shown.end());
+  }
+  else
+  {
+    for(const auto& p : m_model.processes)
+      if(p.flags() & Process::ProcessFlags::TimeIndependent)
+        m_toFit.push_back(p.id());
+  }
+  scheduleNodalFit(slot.view);
+}
+
+void IntervalPresenter::scheduleNodalFit(Slot::RackView view)
+{
+  if(std::exchange(m_fitScheduled, true))
+    return;
+  // After the command: a drop adds its processes one by one, a snippet many
+  QTimer::singleShot(0, this, [this, view] {
+    m_fitScheduled = false;
+    auto procs = std::exchange(m_toFit, {});
+    const bool newSlot = std::exchange(m_fitNewSlot, false);
+    if(!procs.empty())
+      fitNodalSlot(procs, view, newSlot);
+  });
+}
+
+void IntervalPresenter::fitNodalSlot(
+    const std::vector<Id<Process::ProcessModel>>& ids, Slot::RackView view, bool newSlot)
+{
+  // By their ids, looked up on each pass: one of them may be removed while
+  // the others are still being laid out.
+  struct Fit
+  {
+    std::vector<Id<Process::ProcessModel>> ids;
+    std::vector<QMetaObject::Connection> conns;
+    std::optional<double> fitted;
+    bool revealPending{};
+    bool stopped{};
+  };
+  auto state = std::make_shared<Fit>();
+  state->ids = ids;
+  const auto stop = [state] {
+    state->stopped = true;
+    for(auto& c : state->conns)
+      QObject::disconnect(c);
+    state->conns.clear();
+  };
+
+  // The size the processes have now (right for pasted ones), then each size
+  // their nodes compute (a new process only has a placeholder size, and the
+  // node goes through a few). It stops following once the slot is resized by
+  // something else, or at the user's first press in the view: a node the user
+  // resizes must not drag the slot, and the canvas in it, under the cursor.
+  // Only a slot the drop made is resized, which undoing the drop removes; in
+  // an existing slot the canvas zooms out to show the nodes instead.
+  const auto fit = [this, state, stop, view, newSlot] {
+    if(state->stopped)
+      return;
+    const auto slot = nodalSlot(view);
+    // Not laid out yet: the next pass. Gone, or resized since: done.
+    if(!slot ? state->fitted.has_value()
+             : state->fitted && m_model.getSlotHeight(*slot) != *state->fitted)
+    {
+      stop();
+      return;
+    }
+    if(!slot)
+      return;
+    QRectF nodes;
+    for(const auto& id : state->ids)
+      if(auto p = m_model.processes.find(id);
+         p != m_model.processes.end() && !p->size().isEmpty())
+        nodes = nodes.isNull() ? QRectF{p->position(), p->size()}
+                               : nodes.united(QRectF{p->position(), p->size()});
+    if(nodes.isEmpty())
+      return;
+
+    // At once, before the canvas is laid out for the node's new size
+    if(newSlot)
+    {
+      constexpr double titleHeight = Process::NodeItemGeometry::TitleHeight;
+      static constexpr double margin = 12.;
+      const double wanted = nodes.height() + titleHeight + 2. * margin;
+      // Not taller than most of the view: past that, the canvas zooms out
+      double tallest
+          = m_context.app.settings<Scenario::Settings::Model>().getSlotHeight();
+      if(auto v = getView(*m_view))
+        tallest = std::max(tallest, 0.6 * v->viewport()->height());
+      const double h = std::min(wanted, tallest);
+      if(h != m_model.getSlotHeight(*slot))
+        const_cast<IntervalModel&>(m_model).setSlotHeight(*slot, h);
+    }
+    state->fitted = m_model.getSlotHeight(*slot);
+
+    // The nodes in view, the canvas zoomed out if they do not fit. After the
+    // slot is laid out at its new height, and after each node asked to be
+    // shown on its own; once for the changes that come together, as a node
+    // signals its size and position several times as it is laid out.
+    if(std::exchange(state->revealPending, true))
+      return;
+    QTimer::singleShot(0, this, [this, state] {
+      state->revealPending = false;
+      if(state->stopped)
+        return;
+      for(const SlotPresenter& slot : m_slots)
+        if(auto nodal = slot.getNodalSlot(); nodal && nodal->view)
+          nodal->view->showProcesses(state->ids);
+    });
+  };
+  fit();
+  state->conns.reserve(2 * ids.size());
+  for(const auto& id : ids)
+    if(auto p = m_model.processes.find(id); p != m_model.processes.end())
+    {
+      state->conns.push_back(connect(&*p, &Process::ProcessModel::sizeChanged, this, fit));
+      state->conns.push_back(
+          connect(&*p, &Process::ProcessModel::positionChanged, this, fit));
+    }
+  if(auto v = getView(*m_view))
+    new score::FirstUserInput{v->viewport(), this, stop};
 }
 }

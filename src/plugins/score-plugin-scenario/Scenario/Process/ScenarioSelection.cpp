@@ -2,6 +2,8 @@
 
 #include <Process/Dataflow/Port.hpp>
 
+#include <LocalTree/ScriptableReference.hpp>
+
 #include <score/document/DocumentContext.hpp>
 
 #include <core/document/Document.hpp>

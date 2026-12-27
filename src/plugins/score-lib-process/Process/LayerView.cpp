@@ -2,13 +2,21 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "LayerView.hpp"
 
+#include <Process/LayerPresenter.hpp>
+
 #include <Process/Dataflow/CableItem.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
+
+#include <QCoreApplication>
+#include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
 #include <QPainter>
+#include <QMainWindow>
+#include <QStatusTipEvent>
 #include <QStyleOption>
 
 #include <wobjectimpl.h>
@@ -38,6 +46,7 @@ LayerView::LayerView(QGraphicsItem* parent)
 {
   this->setCacheMode(QGraphicsItem::NoCache);
   this->setFlag(ItemClipsChildrenToShape, false);
+  this->setFlag(ItemUsesExtendedStyleOption, true);
   this->setAcceptHoverEvents(true);
   this->setAcceptDrops(true);
 }
@@ -64,7 +73,12 @@ QRectF LayerView::boundingRect() const
 void LayerView::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
+  m_exposed = option ? option->exposedRect.adjusted(-1., -1., 1., 1.) & boundingRect()
+                     : QRectF{};
+  if(option && option->exposedRect.isEmpty())
+    m_exposed = {};
   paint_impl(painter);
+  m_exposed = {};
 #if defined(SCORE_SCENARIO_DEBUG_RECTS)
   painter->setPen(Qt::green);
   painter->setBrush(Qt::NoBrush);

@@ -17,6 +17,7 @@ namespace Process
 {
 class DefaultHeaderDelegate;
 }
+class QMimeData;
 namespace Scenario
 {
 //! Space kept above the full view interval, for the time signature bar.
@@ -81,7 +82,13 @@ public:
 private:
   void updateTimeBars();
   void updateSharedHeight();
+  void updateEmptyPlace();
+  //! What is seen of the interval
+  [[nodiscard]] QRectF shownPart() const;
+  void on_drop(QPointF pos, const QMimeData& mime);
   void pickProcessToAdd();
+  EmptyPlace* m_emptyPlace{};
+  AddLayerZone* m_addLayer{};
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 

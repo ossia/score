@@ -332,10 +332,6 @@ void VerticalMinimap::mouseMoveEvent(QMouseEvent* e)
 {
   if(!m_grab)
     return QGraphicsView::mouseMoveEvent(e);
-  const double ys = verticalScale();
-  if(ys <= 0.)
-    return;
-  const double top = e->position().y() - m_grab;
   auto vsb = m_timeline ? m_timeline->verticalScrollBar() : nullptr;
   const double length = travel().length;
   if(!vsb || length <= 0.)

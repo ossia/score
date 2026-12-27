@@ -18,6 +18,8 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPen>
+#include <QPointer>
+#include <QWidget>
 #include <qnamespace.h>
 
 #include <wobjectimpl.h>
@@ -129,11 +131,14 @@ void ScenarioView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
     copySelectedScenarioElements(r, m_scenario->model());
     if(!r.empty())
     {
-      QDrag d{this};
+      const QPointer self{this};
+      auto d = new QDrag{qApp->activeWindow()};
       auto m = new QMimeData;
       m->setData(score::mime::scenariodata(), r.toByteArray());
-      d.setMimeData(m);
-      d.exec();
+      d->setMimeData(m);
+      d->exec();
+      if(!self)
+        return;
     }
   }
   else

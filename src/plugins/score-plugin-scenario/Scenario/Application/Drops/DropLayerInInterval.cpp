@@ -328,6 +328,16 @@ pasteCenter(rapidjson::Value& copy, const IntervalModel& interval, QPointF pos)
   return freeProcessPositionNear(interval, pos - half, size) + half;
 }
 
+bool DropLayerInInterval::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasFormat(score::mime::layerdata())
+         || ossia::any_of(mime.urls(), [](const QUrl& u) {
+    return QFileInfo{u.toLocalFile()}.suffix() == "layer";
+  });
+}
+
 bool DropLayerInInterval::drop(
     const score::DocumentContext& ctx, const IntervalModel& interval, QPointF p,
     const QMimeData& mime)
@@ -337,9 +347,10 @@ bool DropLayerInInterval::drop(
     auto json = readJson(mime.data(score::mime::layerdata()));
     if(auto copy = draggedCopy(json))
     {
-      CommandDispatcher<>{ctx.commandStack}.submit(
-          new Command::PasteProcessesInInterval{
-              *copy, interval, pasteExpandMode(ctx), pasteCenter(*copy, interval, p)});
+      Command::Macro m{new Command::PasteProcessesMacro, ctx};
+      m.pasteProcesses(
+          interval, *copy, pasteExpandMode(ctx), pasteCenter(*copy, interval, p));
+      m.commit();
       return true;
     }
 

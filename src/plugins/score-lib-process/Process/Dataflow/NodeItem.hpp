@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/FullViewIcon.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
@@ -168,6 +169,9 @@ private:
   void setSelected(bool s);
 
   void updateTitlePos();
+  //! While it is pointed at
+  [[nodiscard]] std::optional<TitleLine> title() const;
+  void updateTitleZone();
   QRectF boundingRect() const final override;
 
 public:

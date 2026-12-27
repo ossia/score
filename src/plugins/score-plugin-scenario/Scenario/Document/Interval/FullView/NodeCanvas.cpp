@@ -5,9 +5,11 @@
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
+#include <Scenario/Document/Interval/NodeDiagram.hpp>
 #include <Scenario/Document/Interval/NodeLayout.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -16,6 +18,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/GraphicsItem.hpp>
+#include <score/graphics/RectItem.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
 
@@ -83,6 +86,7 @@ QPointF NodeCanvas::viewCenter() const
 
 void NodeCanvas::placeContainer(QPointF center)
 {
+  center = inSight(center);
   // No rotation: mapToParent(p) == pos() + zoom() * p
   m_container.setPos(viewportCenter() - center * zoom());
 }
@@ -171,6 +175,16 @@ QRectF NodeCanvas::enclosingRect() const noexcept
 {
   if(nodeItems().empty())
     return QRectF{-100., -100., 200., 200.};
+  // 5 % of margin on each side, so that the center is the nodes' center.
+  const QRectF r = nodesRect();
+  const double w = r.width(), h = r.height();
+  return r.adjusted(-0.05 * w, -0.05 * h, 0.05 * w, 0.05 * h);
+}
+
+QRectF NodeCanvas::nodesRect() const noexcept
+{
+  if(nodeItems().empty())
+    return {};
   double x0{std::numeric_limits<double>::max()}, y0{x0},
       x1{std::numeric_limits<double>::lowest()}, y1{x1};
 
@@ -185,10 +199,7 @@ QRectF NodeCanvas::enclosingRect() const noexcept
     y1 = std::max(y1, r.bottom());
   }
 
-  // 5 % of margin on each side, so that the center is the nodes' center.
-  const double w = x1 - x0;
-  const double h = y1 - y0;
-  return {x0 - 0.05 * w, y0 - 0.05 * h, 1.1 * w, 1.1 * h};
+  return {x0, y0, x1 - x0, y1 - y0};
 }
 
 Process::NodeItem* NodeCanvas::nodeAt(QPointF scenePos) const
@@ -284,6 +295,15 @@ void NodeCanvas::openReplacePicker(const Process::NodeItem& node)
     else
       replace.createProcess({Process::ProcessData{p.key, p.name, p.customData}, {}, {}});
   }, std::move(options));
+}
+
+std::vector<NodeLink> NodeCanvas::links() const
+{
+  std::vector<const Process::ProcessModel*> nodes;
+  nodes.reserve(nodeItems().size());
+  for(const auto* item : nodeItems())
+    nodes.push_back(&item->model());
+  return linksBetween(nodes, nodesParent(), m_canvasContext);
 }
 
 NodeGeometry NodeCanvas::nodeGeometry() const

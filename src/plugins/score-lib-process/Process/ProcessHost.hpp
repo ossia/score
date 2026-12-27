@@ -50,6 +50,15 @@ public:
   //! can neither remove it nor move it elsewhere.
   virtual bool ownsChild(const ProcessModel&) const noexcept { return false; }
 
+  //! For a host whose full view shows one of its children, the current one: makes
+  //! this child the current one, in the views too. False if it shows none, and the
+  //! child then has a full view of its own.
+  virtual bool showChild(const ProcessModel&) const { return false; }
+  //! Null if there is none
+  virtual const ProcessModel* shownChild() const noexcept { return nullptr; }
+  //! Its full view shows another one
+  mutable Nano::Signal<void()> shownChildChanged;
+
   //! The process implementing this interface.
   virtual ProcessModel& hostProcess() noexcept = 0;
   const ProcessModel& hostProcess() const noexcept

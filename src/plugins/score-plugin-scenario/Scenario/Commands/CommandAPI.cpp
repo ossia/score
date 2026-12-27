@@ -358,6 +358,13 @@ Macro::duplicateProcess(const IntervalModel& itv, const Process::ProcessModel& p
   return itv.processes.at(cmd->processId());
 }
 
+void Macro::pasteProcesses(
+    const IntervalModel& interval, rapidjson::Value& copy, ExpandMode mode, QPointF pos)
+{
+  auto cmd = new PasteProcessesInInterval{copy, interval, mode, pos};
+  m.submit(cmd);
+}
+
 void Macro::pasteElements(
     const ProcessModel& scenario, const rapidjson::Value& objs, Point pos)
 {

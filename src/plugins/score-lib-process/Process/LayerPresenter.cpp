@@ -5,6 +5,7 @@
 #include "LayerView.hpp"
 
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Preset.hpp>
@@ -171,6 +172,14 @@ bool LayerPresenter::paste()
 
 bool LayerPresenter::remove()
 {
+  return false;
+}
+
+bool LayerPresenter::edits(const QObject& selected) const
+{
+  for(const QObject* o = &selected; o; o = o->parent())
+    if(o == &m_process)
+      return true;
   return false;
 }
 

@@ -171,6 +171,9 @@ public:
   //! instead of rebuilding every slot of the interval.
   void restoreSmallView(const Rack& other);
   void replaceFullView(const FullRack& other);
+  //! Same result as replaceFullView; when only the last slot changes places,
+  //! the others keep their presenters.
+  void restoreFullView(const FullRack& other);
 
   // Adding and removing slots and layers is only for the small view
   void addSlot(Slot s);

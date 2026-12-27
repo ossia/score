@@ -1,12 +1,14 @@
 #include "NodalOverview.hpp"
 
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortType.hpp>
-#include <Process/Process.hpp>
+#include <Process/Style/GridStyle.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
+#include <Scenario/Document/Interval/NodeDiagram.hpp>
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -50,17 +52,6 @@ std::vector<NodalOverview*>& overviews()
 {
   static std::vector<NodalOverview*> v;
   return v;
-}
-
-//! The colour of the cables of its first outlet, else of its first inlet
-QColor nodeColor(const Process::ProcessModel& proc)
-{
-  auto type = Process::PortType::Message;
-  if(!proc.outlets().empty())
-    type = proc.outlets().front()->type();
-  else if(!proc.inlets().empty())
-    type = proc.inlets().front()->type();
-  return Process::portBrush(type).color();
 }
 }
 
@@ -270,6 +261,23 @@ void NodalOverview::paintEvent(QPaintEvent*)
     return QRectF{m.offset + (r.topLeft() - m.world.topLeft()) * m.scale, r.size() * m.scale};
   };
 
+  // The cables under the nodes
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const auto& nodes = m_canvas->nodeItems();
+  const auto nodeRect = [&](int i) {
+    const QGraphicsItem* item = nodes[i];
+    return map(item->mapRectToParent(item->boundingRect()));
+  };
+  for(const auto& link : m_canvas->links())
+  {
+    const auto from = nodeRect(link.from), to = nodeRect(link.to);
+    const auto type = Process::portBrush(link.outlet.type()).color();
+    paintSmallCable(
+        p, {from.right(), from.center().y()}, {to.left(), to.center().y()},
+        Process::mix(sk.MinimapBackground().color(), type, link.cable.enabled() ? 0.7 : 0.3));
+  }
+  p.setRenderHint(QPainter::Antialiasing, false);
+
   // The nodes, by what they output; the selected ones edged in the accent
   QColor accent = palette().color(QPalette::Highlight);
   accent.setAlphaF(1.);
@@ -278,8 +286,10 @@ void NodalOverview::paintEvent(QPaintEvent*)
     const QGraphicsItem* item = node;
     const QRectF r = map(item->mapRectToParent(item->boundingRect()));
     const QRectF drawn{r.topLeft(), r.size().expandedTo(QSizeF{2., 2.})};
-    QColor fill = nodeColor(node->model());
-    fill.setAlphaF(node->isNodeSelected() ? 1. : 0.6);
+    QColor fill = Process::portBrush(nodeType(node->model())).color();
+    // Opaque, so that no cable goes through the nodes
+    if(!node->isNodeSelected())
+      fill = Process::mix(sk.MinimapBackground().color(), fill, 0.6);
     p.fillRect(drawn, fill);
     if(node->isNodeSelected())
     {

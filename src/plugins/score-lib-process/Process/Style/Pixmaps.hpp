@@ -42,6 +42,7 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap show_ui_off;
   QPixmap show_ui_on;
 
+  QPixmap full_view;
   QPixmap full_view_off;
   QPixmap full_view_on;
 
@@ -51,8 +52,7 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap show_script_off;
   QPixmap show_script_on;
 
-  QPixmap preset_off;
-  QPixmap preset_on;
+  QPixmap preset;
 
   QPixmap record_off;
   QPixmap record_on;
@@ -71,6 +71,11 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 
   QPixmap unmuted;
   QPixmap muted;
+
+  //! The states of a process
+  QPixmap node_on;
+  QPixmap node_muted;
+  QPixmap node_bypassed;
 
   //! What a slot is dragged by
   QPixmap grip;

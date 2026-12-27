@@ -608,6 +608,27 @@ void IntervalModel::replaceFullView(const FullRack& other)
   rackChanged(Slot::FullView);
 }
 
+void IntervalModel::restoreFullView(const FullRack& other)
+{
+  if(m_fullView == other)
+    return;
+  if(m_fullView.empty() || m_fullView.size() != other.size())
+    return replaceFullView(other);
+
+  const int last = std::ssize(m_fullView) - 1;
+  const int pos = std::distance(other.begin(), ossia::find(other, m_fullView.back()));
+  auto moved = m_fullView;
+  if(pos < last)
+    std::rotate(moved.begin() + pos, moved.end() - 1, moved.end());
+  if(moved != other)
+    return replaceFullView(other);
+
+  m_fullView.pop_back();
+  slotRemoved({last, Slot::FullView});
+  m_fullView.insert(m_fullView.begin() + pos, other[pos]);
+  slotAdded({pos, Slot::FullView});
+}
+
 void IntervalModel::addLayer(int slot, Id<Process::ProcessModel> id)
 {
   auto& procs = m_smallView.at(slot).processes;
@@ -1163,6 +1184,10 @@ static ParentTimeInfo closestParentWhere(const IntervalModel* self, Pred pred)
         return {pi, pi, delta};
       delta += pi->date();
     }
+    else if(auto scenario = dynamic_cast<const ScenarioInterface*>(p))
+    {
+      delta += scenario->contentShift();
+    }
   }
   return {nullptr, lastFound, {}};
 }
@@ -1194,6 +1219,14 @@ QSizeF nodeFootprint(const Process::ProcessModel& process) noexcept
       std::max(sz.height(), minimumNodeFootprint.height())};
 }
 
+//! The room that is left to a process that is there. One that was not drawn yet will
+//! be larger than the smallest: as most are.
+static QSizeF occupiedBy(const Process::ProcessModel& process) noexcept
+{
+  constexpr QSizeF usual{200., 100.};
+  return !process.folded() && process.size().isEmpty() ? usual : nodeFootprint(process);
+}
+
 static const Process::ProcessModel* firstOverlappingProcess(
     const IntervalModel& model, QRectF rect,
     std::span<const Process::ProcessModel* const> ignore) noexcept
@@ -1202,7 +1235,7 @@ static const Process::ProcessModel* firstOverlappingProcess(
   {
     if(ossia::contains(ignore, &proc))
       continue;
-    if(rect.intersects(QRectF{proc.position(), nodeFootprint(proc)}))
+    if(rect.intersects(QRectF{proc.position(), occupiedBy(proc)}))
       return &proc;
   }
   return nullptr;
@@ -1222,7 +1255,7 @@ QPointF freeProcessPosition(
     if(!hit)
       break;
 
-    const auto hitSize = nodeFootprint(*hit);
+    const auto hitSize = occupiedBy(*hit);
     if(towardsRight)
       rect.moveLeft(hit->position().x() + hitSize.width() + nodeHorizontalMargin);
     else
@@ -1247,7 +1280,7 @@ QPointF freeProcessPositionBelow(
       break;
 
     rect.moveTop(
-        hit->position().y() + nodeFootprint(*hit).height() + nodeVerticalMargin);
+        hit->position().y() + occupiedBy(*hit).height() + nodeVerticalMargin);
   }
 
   return rect.topLeft();
