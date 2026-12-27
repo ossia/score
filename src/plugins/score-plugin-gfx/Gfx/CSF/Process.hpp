@@ -99,6 +99,7 @@ public:
   // the base for quoted #include resolution in ProgramCache::get. Empty
   // when the shader source is in-memory. Mirrors JS::ProcessModel::m_root.
   QString rootPath() const noexcept { return m_scriptPath; }
+  void mapExternalFiles(Process::ExternalFileMap& map) override;
 
 private:
   void loadPreset(const Process::Preset& preset) override;
