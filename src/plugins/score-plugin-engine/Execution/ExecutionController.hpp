@@ -85,6 +85,8 @@ public:
   void request_jump(Scenario::IntervalModel& itv, TimeVal t, double rate, double late);
   void request_play_global(bool);
   void request_play_local(bool);
+  //! Plays the displayed interval without waiting for the trigger that starts it
+  void request_play_without_trigger();
   //! `needed`: what `setup` works on, the request is dropped if it is deleted
   //! before the playback starts.
   void request_play_interval(
@@ -176,6 +178,7 @@ private:
   QPointer<Scenario::IntervalModel> m_stoppedInterval;
   QTimer m_resetTimer;
   bool m_requestLocalPlay{};
+  bool m_ignoreStartTrigger{};
   int m_transition{};
 
   //! Counts the transport transitions in progress.

@@ -60,7 +60,8 @@ struct FinishCallback final : public ossia::time_sync_callback
   QPointer<BaseScenarioElement> self;
 };
 
-void BaseScenarioElement::init(bool forcePlay, BaseScenarioRefContainer element)
+void BaseScenarioElement::init(
+    bool forcePlay, bool ignoreStart, BaseScenarioRefContainer element)
 {
   if(element.interval().outlet && !element.interval().outlet->address().isSet())
   {
@@ -128,7 +129,8 @@ void BaseScenarioElement::init(bool forcePlay, BaseScenarioRefContainer element)
   else
   {
     m_ossia_startTimeSync->onSetup(
-        main_start_node, m_ossia_startTimeSync->makeTrigger());
+        main_start_node, ignoreStart ? ossia::expressions::make_expression_true()
+                                     : m_ossia_startTimeSync->makeTrigger());
     m_ossia_endTimeSync->onSetup(main_end_node, m_ossia_endTimeSync->makeTrigger());
   }
 

@@ -725,7 +725,8 @@ void DocumentPlugin::makeGraph()
   m_ctxData->execParallel = opt.parallel;
 }
 
-void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
+void DocumentPlugin::reload(
+    bool forcePlay, Scenario::IntervalModel& cst, bool ignoreStart)
 {
   if(m_base)
   {
@@ -756,7 +757,8 @@ void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
   SCORE_ASSERT(parent);
 
   recreateBase();
-  m_base->init(forcePlay, BaseScenarioRefContainer{cst, *parent});
+  m_base->init(
+      forcePlay, ignoreStart, BaseScenarioRefContainer{cst, *parent});
   m_ctxData->m_created = true;
 
   auto& model = context().doc.model<Scenario::ScenarioDocumentModel>();

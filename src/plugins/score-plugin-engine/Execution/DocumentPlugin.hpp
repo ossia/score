@@ -85,7 +85,9 @@ public:
   DocumentPlugin(const score::DocumentContext& ctx, QObject* parent);
 
   ~DocumentPlugin() override;
-  void reload(bool forcePlay, Scenario::IntervalModel& doc);
+  //! See BaseScenarioElement::init
+  void reload(
+      bool forcePlay, Scenario::IntervalModel& doc, bool ignoreStart = false);
   void clear();
 
   void on_documentStopping() override;

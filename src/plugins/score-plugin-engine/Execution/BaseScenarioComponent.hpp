@@ -86,7 +86,9 @@ public:
   BaseScenarioElement(const Context&, QObject* parent);
   ~BaseScenarioElement();
 
-  void init(bool forcePlay, BaseScenarioRefContainer);
+  //! forcePlay: neither the trigger that starts the interval nor the one that ends
+  //! it are waited for; ignoreStart: only the first one is not
+  void init(bool forcePlay, bool ignoreStart, BaseScenarioRefContainer);
   void cleanup();
   bool active() const { return bool(m_ossia_interval); }
 

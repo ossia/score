@@ -6,6 +6,7 @@
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 
 #include <score/actions/ActionManager.hpp>
@@ -48,6 +49,18 @@ TransportActions::TransportActions(const score::GUIApplicationContext& context)
       m_play, QStringLiteral(":/icons/play_on.png"),
       QStringLiteral(":/icons/play_hover.png"), QStringLiteral(":/icons/play_off.png"),
       QStringLiteral(":/icons/play_disabled.png"));
+
+  m_playWithoutTrigger = new QAction{tr("Play Without the Trigger"), nullptr};
+  m_playWithoutTrigger->setObjectName("Play Without Trigger");
+  score::setHelp(
+      m_playWithoutTrigger, tr("Play Without the Trigger"),
+      tr("Play Without the Trigger\nPlay the currently displayed interval at once: the "
+         "trigger that starts it is not waited for. The triggers inside it still are."));
+  setIcons(
+      m_playWithoutTrigger, QStringLiteral(":/icons/play_trigger_on.png"),
+      QStringLiteral(":/icons/play_trigger_hover.png"),
+      QStringLiteral(":/icons/play_trigger_off.png"),
+      QStringLiteral(":/icons/play_trigger_disabled.png"));
 
   m_playGlobal = new QAction{tr("Play Root"), nullptr};
   m_playGlobal->setCheckable(true);
@@ -173,6 +186,7 @@ void TransportActions::makeGUIElements(score::GUIElements& ref)
   ref.actions.add<Actions::Play>(m_play);
 
   m_play->setShortcuts(QList<QKeySequence>{Qt::Key_Space, tr("Ctrl+Space")});
+  ref.actions.add<Actions::PlayWithoutTrigger>(m_playWithoutTrigger);
   ref.actions.add<Actions::PlayGlobal>(m_playGlobal);
   ref.actions.add<Actions::Stop>(m_stop);
   // ref.actions.add<Actions::GoToStart>(m_goToStart);
@@ -215,6 +229,7 @@ void TransportActions::updateEnabled()
 {
   if(!m_play || !m_playGlobal)
     return;
+  m_playWithoutTrigger->setEnabled(m_scope == Scope::Stopped);
 
   // The button that started the playback pauses and resumes it, wherever the
   // user navigates. The other is disabled, unless the one that started it is
@@ -245,23 +260,42 @@ void TransportActions::setLocalPlayShown(bool shown)
 
   // Taken out of the toolbar and the menu rather than hidden: an invisible
   // action has no shortcut, and Space is this one's.
-  if(shown)
-  {
-    if(m_bar)
-      m_bar->insertAction(m_playGlobal, m_play);
-    if(m_menu)
-      m_menu->insertAction(m_playGlobal, m_play);
-  }
-  else
-  {
-    if(m_bar)
-      m_bar->removeAction(m_play);
-    if(m_menu)
-      m_menu->removeAction(m_play);
-  }
+  showButtons();
   updateEnabled();
   if(m_scope != Scope::Stopped)
     onPlay(m_play->isChecked());
+}
+
+void TransportActions::setStartSync(const TimeSyncModel* sync)
+{
+  if(!m_playWithoutTrigger)
+    return;
+  disconnect(m_startSync);
+  const auto update = [this](bool trigger) {
+    if(std::exchange(m_startHasTrigger, trigger) != trigger)
+      showButtons();
+  };
+  if(sync)
+    m_startSync = connect(
+        sync, &TimeSyncModel::activeChanged, this,
+        [update, sync] { update(sync->active()); });
+  update(sync && sync->active());
+}
+
+void TransportActions::showButtons()
+{
+  const auto show = [this](auto* in) {
+    if(!in)
+      return;
+    in->removeAction(m_play);
+    in->removeAction(m_playWithoutTrigger);
+    if(m_localPlayShown)
+      in->insertAction(m_playGlobal, m_play);
+    if(m_startHasTrigger)
+      in->insertAction(m_localPlayShown ? m_playGlobal : m_stop, m_playWithoutTrigger);
+  };
+  show(m_bar);
+  show(m_menu);
 }
 
 void TransportActions::onPause()
@@ -368,6 +402,7 @@ void TransportActions::onStop()
       QStringLiteral(":/icons/play_glob_disabled.png"));
   m_playGlobal->setData(false);
   updateHelp(false, false);
+  m_playWithoutTrigger->setEnabled(true);
   //        m_record->setChecked(false);
 
   m_play->blockSignals(false);

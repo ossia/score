@@ -143,6 +143,10 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
         &ExecutionController::request_play_local, Qt::QueuedConnection);
 
     connect(
+        acts.action<PlayWithoutTrigger>().action(), &QAction::triggered, this,
+        &ExecutionController::request_play_without_trigger, Qt::QueuedConnection);
+
+    connect(
         acts.action<PlayGlobal>().action(), &QAction::triggered, this,
         &ExecutionController::request_play_global, Qt::QueuedConnection);
 
@@ -216,6 +220,7 @@ void ExecutionController::request_play_global(bool b)
   if(b)
   {
     this->m_requestLocalPlay = false;
+    this->m_ignoreStartTrigger = false;
     m_transport->requestPlay();
   }
   else
@@ -229,12 +234,22 @@ void ExecutionController::request_play_local(bool b)
   if(b)
   {
     this->m_requestLocalPlay = true;
+    this->m_ignoreStartTrigger = false;
     m_transport->requestPlay();
   }
   else
   {
     m_transport->requestPause();
   }
+}
+
+void ExecutionController::request_play_without_trigger()
+{
+  if(m_playing)
+    return;
+  m_requestLocalPlay = true;
+  m_ignoreStartTrigger = true;
+  m_transport->requestPlay();
 }
 
 void ExecutionController::request_play_interval(
@@ -320,6 +335,7 @@ void ExecutionController::trigger_play()
   {
     m_intervalsToPlay.clear();
     m_requestLocalPlay = false;
+    m_ignoreStartTrigger = false;
     return;
   }
 
@@ -328,8 +344,10 @@ void ExecutionController::trigger_play()
     // The transition under way ends by making the next play a global one, and
     // another play asked in it would take the intervals of this one.
     deferIfInTransition([this, local = m_requestLocalPlay,
+                         ignore = m_ignoreStartTrigger,
                          intervals = std::exchange(m_intervalsToPlay, {})]() mutable {
       m_requestLocalPlay = local;
+      m_ignoreStartTrigger = ignore;
       m_intervalsToPlay = std::move(intervals);
       trigger_play();
     });
@@ -367,6 +385,7 @@ void ExecutionController::trigger_play()
   // local play is just for checking a sub-part of the score, but the external tools's times will
   // always be relative to the whole general score
   this->m_requestLocalPlay = false;
+  this->m_ignoreStartTrigger = false;
 }
 
 void ExecutionController::trigger_pause()
@@ -393,6 +412,7 @@ void ExecutionController::stop_now()
 
   // See note above
   this->m_requestLocalPlay = false;
+  this->m_ignoreStartTrigger = false;
 }
 
 void ExecutionController::trigger_reinitialize()
@@ -405,6 +425,7 @@ void ExecutionController::trigger_reinitialize()
 
   // See note above
   this->m_requestLocalPlay = false;
+  this->m_ignoreStartTrigger = false;
 }
 
 void ExecutionController::on_play_global(bool b)
@@ -856,7 +877,7 @@ void ExecutionController::play_interval(
     {
       forcePlay = qApp->keyboardModifiers() & Qt::ControlModifier;
     }
-    exec_plug->reload(forcePlay, cst);
+    exec_plug->reload(forcePlay, cst, m_ignoreStartTrigger);
 
     auto& c = exec_plug->context();
     m_clock = makeClock(c);

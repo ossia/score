@@ -11,6 +11,8 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
@@ -25,6 +27,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QToolBar>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -196,6 +201,95 @@ TEST_CASE(
     CHECK(play.statusTip().contains(QObject::tr("Play the currently displayed interval.")));
     CHECK(playRoot.statusTip().contains(QObject::tr("Play the top-level score")));
     CHECK_FALSE(playRoot.statusTip().contains(QObject::tr("Pause")));
+  });
+}
+
+TEST_CASE(
+    "a button plays the displayed interval without waiting for its trigger",
+    "[integration][execution][transport]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = root(*doc);
+    itv.duration.setDefaultDuration(TimeVal::fromMsecs(20000.));
+    Scenario::ProcessModel* scenar{};
+    for(auto& p : itv.processes)
+      if(auto s = qobject_cast<Scenario::ProcessModel*>(&p))
+        scenar = s;
+    REQUIRE(scenar);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& box
+        = m.createBox(*scenar, TimeVal::fromMsecs(500), TimeVal::fromMsecs(6000), 0.4);
+    m.commit();
+    auto& start = Scenario::startTimeSync(box, *scenar);
+    auto& end = Scenario::endTimeSync(box, *scenar);
+    start.setActive(false);
+
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    auto& play = *ctx.actions.action<Actions::Play>().action();
+    auto& now = *ctx.actions.action<Actions::PlayWithoutTrigger>().action();
+    const auto button = [&](QAction& act) -> QToolButton* {
+      for(auto* bar : ctx.mainWindow->findChildren<QToolBar*>())
+        if(auto b = qobject_cast<QToolButton*>(bar->widgetForAction(&act)))
+          return b;
+      return nullptr;
+    };
+    const auto click = [&](QAction& act) {
+      auto* b = button(act);
+      REQUIRE(b);
+      const QPointF c = b->rect().center();
+      for(auto t : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+      {
+        QMouseEvent ev{t, c, b->mapToGlobal(c), Qt::LeftButton,
+                       t == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, {}};
+        QApplication::sendEvent(b, &ev);
+      }
+      spin(700);
+    };
+    const auto played
+        = [&] { return box.duration.playPercentage() * box.duration.defaultDuration().msec(); };
+
+    // Only for an interval that has a trigger at its start
+    CHECK_FALSE(button(now));
+    presenter->setDisplayedInterval(&box);
+    CHECK_FALSE(button(now));
+    end.setActive(true);
+    CHECK_FALSE(button(now));
+    start.setActive(true);
+    CHECK(button(now));
+
+    click(play);
+    CHECK(played() == 0.);
+    CHECK_FALSE(now.isEnabled());
+    ctx.actions.action<Actions::Stop>().action()->trigger();
+    spin(300);
+    CHECK(now.isEnabled());
+
+    click(now);
+    CHECK(played() > 100.);
+    // The other one pauses it, and this one has nothing to do until it stops
+    CHECK(play.isChecked());
+    CHECK_FALSE(now.isEnabled());
+    ctx.actions.action<Actions::Stop>().action()->trigger();
+    spin(300);
+
+    // The next one waits again
+    click(play);
+    CHECK(played() == 0.);
+    ctx.actions.action<Actions::Stop>().action()->trigger();
+    spin(300);
+
+    presenter->setDisplayedInterval(&itv);
+    CHECK_FALSE(button(now));
+    presenter->setDisplayedInterval(&box);
+    CHECK(button(now));
+    start.setActive(false);
+    CHECK_FALSE(button(now));
   });
 }
 
