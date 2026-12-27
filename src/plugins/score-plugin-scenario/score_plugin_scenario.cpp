@@ -62,6 +62,7 @@
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Inspector/ScenarioInspectorFactory.hpp>
 #include <Scenario/Inspector/ScenarioInspectorWidgetFactoryWrapper.hpp>
+#include <Scenario/Inspector/Scene/SceneFollowDialog.hpp>
 #include <Scenario/Library/SlotLibraryHandler.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioFactory.hpp>

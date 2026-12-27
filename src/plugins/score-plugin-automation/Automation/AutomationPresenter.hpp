@@ -53,6 +53,15 @@ public:
   }
 
 private:
+  void fillContextMenu(
+      QMenu& menu, QPoint pos, QPointF scenepos,
+      const Process::LayerContextMenuManager& mgr) override
+  {
+    CurveProcessPresenter::fillContextMenu(menu, pos, scenepos, mgr);
+    mgr.buildExtensions<ContextMenus::AutomationContextMenu>(
+        menu, pos, scenepos, m_context);
+  }
+
   void setFullView() override { m_curve.setBoundedMove(false); }
 
   void on_tweenChanges(bool b)

@@ -25,6 +25,21 @@ namespace Process
 {
 HeaderDelegate::~HeaderDelegate() { }
 
+LayerPresenter* LayerView::editor() const noexcept
+{
+  return static_cast<LayerPresenter*>(m_editor.data());
+}
+
+void LayerView::setEditor(LayerPresenter* p) noexcept
+{
+  m_editor = p;
+}
+
+bool LayerView::hasKeyboard() const noexcept
+{
+  return scene() && scene()->focusItem() == this;
+}
+
 LayerView::~LayerView()
 {
   const auto& items = childItems();

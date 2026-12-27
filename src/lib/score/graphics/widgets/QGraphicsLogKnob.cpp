@@ -117,7 +117,9 @@ void QGraphicsLogKnob::paint(
 {
   DefaultGraphicsKnobImpl::paint(
       *this, score::Skin::instance(),
-      score::toNumber(ossia::normalized_to_log(min, max - min, value())), painter,
+      score::toNumber(ossia::normalized_to_log(
+          min, max - min, shownNumber(*this, m_value, m_execValue, m_hasExec, m_grab))),
+      painter,
       widget, option);
 }
 }

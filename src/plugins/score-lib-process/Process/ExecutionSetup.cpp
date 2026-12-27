@@ -12,6 +12,10 @@
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
 #include <Process/Process.hpp>
+#include <Process/Scene/Scene.hpp>
+#include <Process/Scene/SceneFollow.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/ScenePatterns.hpp>
 
 #include <score/document/DocumentInterface.hpp>
 
@@ -321,6 +325,25 @@ static State::AddressAccessor effectiveAddress(const Process::Port& port)
   return State::AddressAccessor{LocalTree::scriptableAddress(port)};
 }
 
+uint8_t SetupContext::sourceFlags(const Process::Inlet& inlet) const
+{
+  using enum Process::AddressUse;
+  if(!inlet.address().isSet() || readsPublished(inlet))
+    return ossia::inlet::address_default;
+
+  const auto use = inlet.addressUse();
+  const bool scenes = followsScenes(inlet);
+  if(use == WhenIdle && !scenes)
+    return ossia::inlet::address_default;
+
+  uint8_t res = use == Off ? ossia::inlet::address_off : ossia::inlet::address_default;
+  if(!inlet.cables().empty() || inlet.savedSceneFollow())
+    res |= ossia::inlet::address_listened;
+  if(scenes || Process::hasCableOn(inlet))
+    res |= ossia::inlet::address_mixed;
+  return res;
+}
+
 template <typename Impl>
 void SetupContext::update_sources_impl(const Process::Inlet& inlet, Impl&& impl)
 {
@@ -401,6 +424,55 @@ void SetupContext::register_inlet_impl(
 
   // Assigned: an entry left at this address must not win over the port
   inlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &QObject::destroyed, this,
+      [this, inlet = &proc_port] { forgetPort(inlets, inlet); }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &Process::Inlet::sceneFollowChanged, this,
+      [this, inlet = &proc_port] {
+    updateFollower(*inlet);
+    updateSources(*inlet);
+  }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &Process::Port::cablesChanged, this,
+      [this, inlet = &proc_port] {
+    if(inlet->savedSceneFollow() && Process::choosesPattern(*inlet))
+      updateFollower(*inlet);
+    updateSources(*inlet);
+  }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &Process::Inlet::addressUseChanged, this,
+      [this, inlet = &proc_port] { useChanged(*inlet); }));
+  m_sourceFlags.erase(&proc_port);
+  update_sources_impl(proc_port, impl);
+  updateFollower(proc_port);
+  targetChanged(proc_port);
+}
+
+std::size_t portKind(Process::PortType t) noexcept
+{
+  switch(t)
+  {
+    case Process::PortType::Audio:
+      return ossia::audio_port::which;
+    case Process::PortType::Midi:
+      return ossia::midi_port::which;
+    case Process::PortType::Texture:
+      return ossia::texture_port::which;
+    case Process::PortType::Geometry:
+      return ossia::geometry_port::which;
+    case Process::PortType::Message:
+      break;
+  }
+  return ossia::value_port::which;
+}
+
+ossia::nodes::graphics_forward* SetupContext::graphicsForward() const
+{
+  for(auto plug : context.doc.pluginModels())
+    if(auto g = dynamic_cast<GraphicsForwarding*>(plug))
+      return &g->graphicsForward();
+  return nullptr;
 }
 
 template <typename Impl>

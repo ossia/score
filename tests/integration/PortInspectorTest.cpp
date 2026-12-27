@@ -717,6 +717,21 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     CHECK(out.gain() == 0.25);
     out.setGain(gainBefore);
 
+    // Speed and duration come first; no group in a scenario that plays all
+    const auto top = [&](const QString& text) {
+      for(auto l : window.findChildren<QLabel*>())
+        if(l->text() == text && l->isVisibleTo(&window))
+          return l->mapTo(&window, QPoint{}).y();
+      return -1;
+    };
+    CHECK(top("Speed") > 0);
+    CHECK(top("Duration") > top("Speed"));
+    const auto scenes = window.findChild<QWidget*>("ScenesSection");
+    REQUIRE(scenes);
+    CHECK(scenes->isVisibleTo(&window));
+    CHECK(scenes->mapTo(&window, QPoint{}).y() > top("Duration"));
+    CHECK(top("Exclusive group") == -1);
+
     // The address: one command, undoable
     Q_EMIT combos.front()->addressChanged(someAddress);
     CHECK(out.address() == someAddress);
@@ -923,7 +938,6 @@ TEST_CASE("the From line of a control lists what sets it", "[integration][inspec
         in = c;
     REQUIRE(out);
     REQUIRE(in);
-    cable(*doc, *out, *in);
 
     QWidget window;
     auto lay = new Inspector::Layout{&window};
@@ -1065,22 +1079,12 @@ TEST_CASE("a texture input lists its cables once", "[integration][inspector][gfx
     auto list = new Process::PortListWidget{*b, doc->context(), &window};
     window.show();
     settle();
-
-    // The cable is in the drawer of the texture input, after its settings
-    QWidget* drawer{};
-    for(auto d : list->findChildren<QWidget*>("PortDrawer"))
-      if(auto c = d->findChild<QWidget*>("PortCables"); c && c->isVisibleTo(d)
-         && d->findChildren<QComboBox*>().size() >= 4)
-        drawer = d;
-    REQUIRE(drawer);
-    CHECK(!drawer->isVisibleTo(list));
     CHECK(visible<QLabel>(*list, "PortCable").empty());
     openSources(*list);
     settle();
     auto rows = visible<QLabel>(*list, "PortCable");
     REQUIRE(rows.size() == 1);
     CHECK(rows.front()->text().contains("Source"));
-    CHECK(drawer->isAncestorOf(rows.front()));
   });
 }
 

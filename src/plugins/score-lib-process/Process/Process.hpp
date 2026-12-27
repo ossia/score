@@ -216,6 +216,13 @@ public:
   virtual void ancestorStartDateChanged();
   virtual void ancestorTempoChanged();
 
+  //! What it has in the scenes of the interval around it, by name, for it to be
+  //! moved to other scenes and back. Empty if nothing of it is in scenes.
+  virtual QByteArray scenePlacement() const;
+  //! Given what scenePlacement() was: as it was in these scenes, matched by the
+  //! names in others.
+  virtual void setScenePlacement(const QByteArray&);
+
   virtual void forEachControl(
       smallfun::function<void(Process::ControlInlet&, const ossia::value&)>) const;
 

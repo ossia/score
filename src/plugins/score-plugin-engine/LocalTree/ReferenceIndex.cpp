@@ -37,7 +37,7 @@ namespace LocalTree
 namespace
 {
 template <typename F>
-void forEachAddress(QObject& referrer, F&& f)
+void forEachAddressOf(QObject& referrer, F&& f)
 {
   if(auto state = qobject_cast<Scenario::StateModel*>(&referrer))
   {
@@ -53,6 +53,10 @@ void forEachAddress(QObject& referrer, F&& f)
   {
     f(port->address());
   }
+  else if(auto holder = dynamic_cast<AddressHolder*>(&referrer))
+  {
+    holder->forEachAddress(f);
+  }
   else
   {
     ::State::Expression expr;
@@ -63,24 +67,7 @@ void forEachAddress(QObject& referrer, F&& f)
     else
       return;
 
-    auto visit = [&](auto& self, const ::State::Expression& e) -> void {
-      auto member = [&](const ::State::RelationMember& m) {
-        if(auto a = m.target<::State::Address>())
-          f(::State::AddressAccessor{*a});
-        else if(auto a = m.target<::State::AddressAccessor>())
-          f(*a);
-      };
-      if(auto rel = e.target<::State::Relation>())
-      {
-        member(rel->lhs);
-        member(rel->rhs);
-      }
-      else if(auto pulse = e.target<::State::Pulse>())
-        f(::State::AddressAccessor{pulse->address});
-      for(auto& child : e)
-        self(self, child);
-    };
-    visit(visit, expr);
+    LocalTree::forEachAddress(expr, f);
   }
 }
 
@@ -144,6 +131,8 @@ void ReferenceIndex::add(QObject& referrer)
     con(*ev, &Scenario::EventModel::conditionChanged, this, changed);
   else if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(&referrer))
     con(*ts, &Scenario::TimeSyncModel::triggerChanged, this, changed);
+  else if(auto holder = dynamic_cast<AddressHolder*>(&referrer))
+    holder->onAddressesChanged(*this, changed);
   else
   {
     m_entries.erase(&referrer);
@@ -189,7 +178,7 @@ void ReferenceIndex::update(QObject& referrer)
 
   const auto local = QString::fromStdString(m_tree.device().get_name());
   std::vector<::State::Address> misanchored;
-  forEachAddress(referrer, [&](const ::State::AddressAccessor& acc) {
+  forEachAddressOf(referrer, [&](const ::State::AddressAccessor& acc) {
     Ref ref{acc.address, nullptr, nullptr, bool(acc.address.anchor), acc.address.device == local};
     if(ref.anchored && ref.local)
       ref.target = acc.address.anchor->resolve(ctx);
@@ -484,6 +473,10 @@ void ReferenceIndex::rewrite(QObject& referrer, const Mapping& map)
     mapAddresses(e, map, changed);
     if(changed)
       ts->setExpression(e);
+  }
+  else if(auto holder = dynamic_cast<AddressHolder*>(&referrer))
+  {
+    holder->mapAddresses(map);
   }
   (void)ctx;
 }

@@ -194,15 +194,13 @@ after(300, function() { console.log("B=" + b()); Score.stop(); Qt.exit(0); });
 }
 
 TEST_CASE(
-    "play from here past the end of an interval starts it on its last instant",
+    "play from here past the default duration of an interval starts it there",
     "[execution][transport]")
 {
   if(!app::binary_available())
     SKIP("no application binary");
 
-  // B lasts 3 s and its ruler extends past that: a date beyond its end starts
-  // it on its last instant, playing (its maximum is infinite) rather than
-  // stopped at once.
+  // B lasts 3 s by default and its maximum is infinite: it plays from 4.5 s
   const auto values = run(QStringLiteral(R"JS(
 Score.playIntervalFromHere(B, 4500);
 after(300, function() { console.log("B=" + b()); Score.stop(); Qt.exit(0); });

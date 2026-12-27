@@ -582,6 +582,8 @@ void ScriptableProcessBase::refresh()
       }));
     }
   };
+  if(dynamic_cast<AddressHolder*>(&proc))
+    announceReferrer(m_roots, proc);
   for(auto p : proc.inlets())
   {
     announceReferrer(m_roots, *p);
@@ -603,7 +605,8 @@ void ScriptableProcessBase::refresh()
     return;
   }
 
-  if(!m_node)
+  const bool created = !m_node;
+  if(created)
   {
     const auto own = proc.metadata().getName();
     m_given.follow(own);
@@ -617,6 +620,8 @@ void ScriptableProcessBase::refresh()
 
   // Before the ports, so that no port takes the "state" name
   syncState();
+  if(created)
+    published();
   for(auto& e : m_ports)
   {
     if(wantsPublished(*e->port) && !e->node)
@@ -865,6 +870,19 @@ static const ScriptableProcessBase* scriptableComponent(const Process::ProcessMo
       if(auto n = c->node(port))
         return addressOfNode(*n);
   return {};
+}
+
+void executed(Process::ControlInlet& port, const ossia::value& v, bool event)
+{
+  if(auto proc = Process::parentProcess(&port))
+    if(auto c = findComponent<ScriptableProcessBase>(proc->components()))
+      if(c->node(port))
+      {
+        c->executed(port, v, event);
+        return;
+      }
+  if(!Process::isFed(port) || port.sceneFollow())
+    port.setExecutionValue(v);
 }
 
 bool publishedWithProcess(const Process::Port& port) noexcept

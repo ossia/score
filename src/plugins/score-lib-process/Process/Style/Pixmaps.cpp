@@ -118,6 +118,69 @@ QColor addColor(const QColor& ground) noexcept
   return score::readable(Pixmaps::instance().plus, ground, 2.);
 }
 
+namespace
+{
+class AddButtonLook final : public QObject
+{
+public:
+  explicit AddButtonLook(QAbstractButton& button)
+      : QObject{&button}
+      , m_button{button}
+      , m_named{button.text().startsWith(QStringLiteral("+ "))}
+  {
+    if(m_named)
+    {
+      button.setAccessibleName(button.text());
+      button.setText(button.text().mid(2));
+      if(auto tool = qobject_cast<QToolButton*>(&button))
+        tool->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    }
+    connect(&score::Skin::instance(), &score::Skin::changed, this, [this] { apply(); });
+    button.installEventFilter(this);
+    apply();
+  }
+
+private:
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if(event->type() == QEvent::Enter || event->type() == QEvent::Leave)
+    {
+      m_hovered = event->type() == QEvent::Enter;
+      apply();
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+  void apply()
+  {
+    const auto base = QApplication::palette();
+    const auto color = addColor(base.color(QPalette::Window));
+    auto palette = m_button.palette();
+    for(auto group : {QPalette::Active, QPalette::Inactive})
+      for(auto role : {QPalette::ButtonText, QPalette::WindowText})
+        palette.setColor(
+            group, role, !m_named || m_hovered ? color : base.color(group, role));
+    m_button.setPalette(palette);
+    if(!m_named)
+      return;
+
+    // That of the grids, which has its own margin
+    const auto plus = score::inked(Pixmaps::instance().add, color);
+    m_button.setIconSize(plus.deviceIndependentSize().toSize());
+    m_button.setIcon(QIcon{plus});
+  }
+
+  QAbstractButton& m_button;
+  const bool m_named;
+  bool m_hovered{};
+};
+}
+
+void showAsAdd(QAbstractButton& button)
+{
+  new AddButtonLook{button};
+}
+
 Pixmaps::Pixmaps() noexcept { }
 
 void Pixmaps::reloadIcons()

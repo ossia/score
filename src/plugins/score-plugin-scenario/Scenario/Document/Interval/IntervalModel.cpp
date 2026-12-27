@@ -7,14 +7,17 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Scene/Scene.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Curve/CurveModel.hpp>
 #include <Curve/Segment/Linear/LinearSegment.hpp>
 
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -195,6 +198,8 @@ TimeVal IntervalModel::contentDuration() const noexcept
 {
   TimeVal min_time
       = (duration.isMaxInfinite() ? duration.defaultDuration() : duration.maxDuration());
+  if(!sceneMarkers().empty())
+    min_time = std::max(min_time, sceneMarkers().back().date);
 
   for(Process::ProcessModel& proc : processes)
   {
@@ -344,6 +349,88 @@ void IntervalModel::setSceneMarkers(const std::vector<Process::SceneMarker>& mar
   m_scenes->markers = markers;
   showSceneMarkers();
   scenesChanged();
+}
+
+const Process::TriggerStates& IntervalModel::triggerStates() const noexcept
+{
+  static const Process::TriggerStates none;
+  return m_triggerStates ? *m_triggerStates : none;
+}
+
+void IntervalModel::setTriggerStates(Process::TriggerStates s)
+{
+  if(triggerStates() == s)
+    return;
+  if(s.empty())
+    m_triggerStates.reset();
+  else if(m_triggerStates)
+    *m_triggerStates = std::move(s);
+  else
+    m_triggerStates = std::make_unique<Process::TriggerStates>(std::move(s));
+  triggerStatesChanged();
+}
+
+void IntervalModel::forEachAddress(
+    const std::function<void(const State::AddressAccessor&)>& f) const
+{
+  if(!m_scenes)
+    return;
+  for(const auto& s : m_scenes->scenes)
+  {
+    for(const auto& m : s.messages)
+      f(m.address);
+    LocalTree::forEachAddress(s.trigger, f);
+  }
+}
+
+static std::optional<Process::SceneSettings>
+mappedScenes(const Process::SceneSettings* scenes, const LocalTree::AddressMapping& map)
+{
+  if(!scenes || ossia::none_of(scenes->scenes, [](const Process::Scene& s) {
+       return !s.messages.empty() || s.trigger.hasChildren();
+     }))
+    return std::nullopt;
+  auto res = *scenes;
+  bool changed = false;
+  for(auto& s : res.scenes)
+  {
+    for(auto& m : s.messages)
+    {
+      if(auto next = map(m.address))
+      {
+        m.address = *std::move(next);
+        changed = true;
+      }
+    }
+    LocalTree::mapAddresses(s.trigger, map, changed);
+  }
+  if(!changed || res == *scenes)
+    return std::nullopt;
+  return res;
+}
+
+void IntervalModel::mapAddresses(const LocalTree::AddressMapping& map)
+{
+  if(auto next = mappedScenes(m_scenes.get(), map))
+    setScenes(next);
+}
+
+score::Command*
+IntervalModel::changeAddresses(const LocalTree::AddressMapping& map) const
+{
+  if(auto next = mappedScenes(m_scenes.get(), map))
+    return new Command::ChangeSceneAddresses{*this, *std::move(next)};
+  return nullptr;
+}
+
+void IntervalModel::onAddressesChanged(QObject& receiver, std::function<void()> f)
+{
+  con(*this, &IntervalModel::scenesChanged, &receiver, std::move(f));
+}
+
+QString IntervalModel::holderName() const
+{
+  return tr("Scenes of %1").arg(metadata().getName());
 }
 
 void IntervalModel::setScriptable(bool b)
@@ -962,11 +1049,11 @@ void IntervalModel::setSlotHeight(const SlotId& slot, double height)
 
 double IntervalModel::getHeight() const noexcept
 {
-  double h = 0.;
-  const double slotSize = (this->smallViewVisible() ? 1. : 0.);
+  double h = SceneRow::shownInBox(*this) ? SceneRow::Height + 2. : 0.;
+  const bool shown = smallViewVisible();
   for(const auto& slot : m_smallView)
   {
-    h += slot.height * slotSize + SlotHeader::headerHeight()
+    h += (shown ? slot.height : -1.) + SlotHeader::headerHeight()
          + SlotFooter::footerHeight();
   }
   return h;

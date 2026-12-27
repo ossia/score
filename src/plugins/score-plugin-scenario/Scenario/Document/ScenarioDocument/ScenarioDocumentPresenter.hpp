@@ -55,6 +55,7 @@ class ScenarioDocumentModel;
 class ScenarioDocumentPresenter;
 class ScenarioDocumentView;
 class NodeCanvas;
+class SceneReadoutBar;
 class TimeRulerPresenter;
 
 using CentralDisplay = ossia::slow_variant<
@@ -331,6 +332,7 @@ private:
   std::vector<std::pair<QPointer<QWidget>, unsigned>> m_headerTools;
   //! Only in the nodes. A child of the document view's zoom column.
   QPointer<QAction> m_centerNodes;
+  QPointer<SceneReadoutBar> m_sceneReadout;
   QPointer<QAction> m_nodesOverview;
 
   //! While a drop is handled: the scenarios of the displayed interval, and the

@@ -29,8 +29,10 @@
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPorts.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -122,6 +124,10 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
     }
   });
 
+  con(m_model, &IntervalModel::sceneStatusChanged, m_header,
+      &IntervalHeader::on_textChanged);
+  con(m_model, &IntervalModel::scenesChanged, m_header, &IntervalHeader::on_textChanged);
+
   m_header->on_textChanged();
   v.setExecutionState(m_model.executionState());
 
@@ -190,14 +196,7 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
     if(s.smallView())
     {
       createSlot(s.index, m_model.smallView()[s.index]);
-      if(const auto& slt = m_model.smallView()[s.index]; slt.nodal)
-      {
-        // Slots of a loaded document keep their height: only those added
-        // while the interval is shown are fitted
-        m_fitNewSlot = true;
-        m_toFit.insert(m_toFit.end(), slt.processes.begin(), slt.processes.end());
-        scheduleNodalFit();
-      }
+      fitNewNodalSlot(s);
     }
   });
 
@@ -254,6 +253,15 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
   m_model.processes.removed.connect<&TemporalIntervalPresenter::on_processesChanged>(
       this);
 
+  con(m_model, &IntervalModel::scenesChanged, this, [this] {
+    if(updateSceneRow())
+    {
+      updatePositions();
+      updateHeight();
+    }
+  });
+  updateSceneRow();
+
   on_defaultDurationChanged(m_model.duration.defaultDuration());
   on_rackVisibleChanged(m_model.smallViewVisible());
 }
@@ -300,7 +308,7 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
 
 double TemporalIntervalPresenter::rackHeight() const
 {
-  qreal height = 1.
+  qreal height = 1. + slotsTop()
                  + m_model.smallView().size()
                        * (SlotHeader::headerHeight() + SlotFooter::footerHeight());
   for(const auto& slot : m_model.smallView())
@@ -311,7 +319,7 @@ double TemporalIntervalPresenter::rackHeight() const
 }
 double TemporalIntervalPresenter::collapsedRackHeight() const
 {
-  qreal height = 1.
+  qreal height = 1. + slotsTop()
                  + m_model.smallView().size()
                        * (SlotHeader::headerHeight() + SlotFooter::footerHeight());
 
@@ -330,7 +338,7 @@ void TemporalIntervalPresenter::updateHeight()
   }
   else
   {
-    m_view->setHeight(8);
+    m_view->setHeight(8. + slotsTop());
   }
 
   updateAddLayer();
@@ -422,6 +430,7 @@ void TemporalIntervalPresenter::stopSlotDrag() const
 
 void TemporalIntervalPresenter::on_rackVisibleChanged(bool b)
 {
+  updateSceneRow();
   if(b)
   {
     if(!m_model.processes.empty())
@@ -894,7 +903,7 @@ void TemporalIntervalPresenter::updatePositions()
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
 
   // Set the slots position graphically in order.
-  qreal currentSlotY = 1.;
+  qreal currentSlotY = 1. + slotsTop();
 
   const bool sv = m_model.smallViewVisible();
   for(int i = 0; i < std::ssize(m_slots); i++)
@@ -1295,7 +1304,7 @@ void TemporalIntervalPresenter::on_processesChanged(const Process::ProcessModel&
      && !ossia::contains(m_toFit, proc.id()))
   {
     m_toFit.push_back(proc.id());
-    scheduleNodalFit();
+    scheduleNodalFit(Slot::SmallView);
   }
 
   if(m_model.smallViewVisible())
@@ -1310,6 +1319,8 @@ void TemporalIntervalPresenter::on_processesChanged(const Process::ProcessModel&
   {
     m_header->setState(IntervalHeader::State::Hidden);
   }
+  if(updateSceneRow())
+    updateHeight();
 }
 
 void NodalSlotPresenter::cleanup()

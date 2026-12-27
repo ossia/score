@@ -1408,11 +1408,31 @@ int indexAmongSiblings(const Process::ProcessModel& proc)
 }
 }
 
-void moveTo(
+ScenePlacements scenePlacements(const Process::ProcessModel& proc)
+{
+  ScenePlacements res;
+  const auto root = score::IDocument::unsafe_path(proc).vec().size();
+  const auto add = [&](const Process::ProcessModel& p) {
+    if(auto data = p.scenePlacement(); !data.isEmpty())
+    {
+      const auto path = score::IDocument::unsafe_path(p);
+      res.emplace_back(
+          std::vector<ObjectIdentifier>{path.vec().begin() + root, path.vec().end()},
+          std::move(data));
+    }
+  };
+  add(proc);
+  for(const auto* p : proc.findChildren<const Process::ProcessModel*>())
+    add(*p);
+  return res;
+}
+
+void moveProcess(
     QObject& src, QObject& tgt, Process::ProcessModel& proc,
-    const Id<Process::ProcessModel>& new_id, const Placement& place, bool addSlot,
+    const Id<Process::ProcessModel>& new_id, const ProcessPlacement& place, bool addSlot,
     const score::DocumentContext& ctx)
 {
+  const auto scenes = place.scenes ? *place.scenes : scenePlacements(proc);
   auto cables = Dataflow::saveCables({&proc}, ctx);
   Dataflow::removeCables(cables, ctx);
   const auto old_path = score::IDocument::unsafe_path(proc);
@@ -1453,11 +1473,21 @@ void moveTo(
     resize(proc, *place.duration);
   if(place.position)
     proc.setPosition(*place.position);
-  proc.setSize(place.size);
+  if(place.size)
+    proc.setSize(*place.size);
+
+  const auto new_path = score::IDocument::unsafe_path(proc);
+  for(const auto& [below, data] : scenes)
+  {
+    auto path = new_path.vec();
+    path.insert(path.end(), below.begin(), below.end());
+    if(auto p = ObjectPath{std::move(path)}.try_find<Process::ProcessModel>(ctx))
+      p->setScenePlacement(data);
+  }
 
   if(auto itv = qobject_cast<IntervalModel*>(&tgt))
   {
-    AddProcess(*itv, &proc);
+    AddProcess(*itv, &proc, place.index);
     if(addSlot && !nodal)
     {
       auto h = ctx.app.settings<Scenario::Settings::Model>().getSlotHeight();
@@ -1468,11 +1498,10 @@ void moveTo(
   else if(auto host = Process::asHost(&tgt))
   {
     host->childProcesses().add(&proc);
+    host->childProcesses().setPosition(new_id, place.index);
   }
 
-  Dataflow::loadCables(old_path, score::IDocument::unsafe_path(proc), cables, ctx);
-}
-
+  Dataflow::loadCables(old_path, new_path, cables, ctx);
 }
 
 ReparentProcess::ReparentProcess(
@@ -1539,9 +1568,9 @@ void ReparentProcess::undo(const score::DocumentContext& ctx) const
     if(child->id() == m_newId)
       proc = child;
   SCORE_ASSERT(proc);
-  moveTo(tgt, src, *proc, m_oldId, {m_oldPos, m_oldSize, m_oldDuration}, false, ctx);
-  if(auto host = Process::asHost(&src))
-    moveLastTo(*host, m_oldIndex);
+  moveProcess(
+      tgt, src, *proc, m_oldId,
+      {m_oldPos, m_oldSize, m_oldDuration, m_oldIndex, &m_oldScenes}, false, ctx);
   // Changed there if another one had it.
   proc->metadata().setName(m_oldName);
   proc->metadata().setColor(m_oldColor);
@@ -1574,7 +1603,7 @@ void ReparentProcess::redo(const score::DocumentContext& ctx) const
       proc = child;
   SCORE_ASSERT(proc);
 
-  Placement place{m_newPos, m_oldSize, {}};
+  ProcessPlacement place{.position = m_newPos, .size = m_oldSize};
   TimeVal d;
   if(auto itv = qobject_cast<IntervalModel*>(&tgt))
     d = itv->duration.defaultDuration();
@@ -1583,24 +1612,22 @@ void ReparentProcess::redo(const score::DocumentContext& ctx) const
   // A parent without a duration yet does not empty the content.
   if(d > TimeVal::zero())
     place.duration = d;
-  if(Process::asHost(&tgt) && place.size.isEmpty())
-    place.size = {100, 100};
-  moveTo(src, tgt, *proc, m_newId, place, true, ctx);
+  if(Process::asHost(&tgt) && m_oldSize.isEmpty())
+    place.size = QSizeF{100, 100};
+  moveProcess(src, tgt, *proc, m_newId, place, true, ctx);
 }
 
 void ReparentProcess::serializeImpl(DataStreamInput& s) const
 {
-  s << m_src << m_tgt << m_oldId << m_newId << m_oldIndex << m_oldName << m_oldPos
-    << m_newPos
-    << m_oldSize << m_oldDuration << m_innerDurations << m_oldSmall << m_oldFull << m_oldVisible << m_tgtSmall
-    << m_tgtFull << m_tgtVisible;
+  s << m_src << m_tgt << m_oldId << m_newId << m_oldIndex << m_oldScenes << m_oldName << m_oldColor << m_oldPos
+    << m_newPos << m_oldSize << m_oldDuration << m_innerDurations << m_oldSmall
+    << m_oldFull << m_oldVisible << m_tgtSmall << m_tgtFull << m_tgtVisible;
 }
 
 void ReparentProcess::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldIndex >> m_oldName >> m_oldPos
-      >> m_newPos
-      >> m_oldSize >> m_oldDuration >> m_innerDurations >> m_oldSmall >> m_oldFull >> m_oldVisible >> m_tgtSmall
-      >> m_tgtFull >> m_tgtVisible;
+  s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldIndex >> m_oldScenes >> m_oldName >> m_oldColor >> m_oldPos
+      >> m_newPos >> m_oldSize >> m_oldDuration >> m_innerDurations >> m_oldSmall
+      >> m_oldFull >> m_oldVisible >> m_tgtSmall >> m_tgtFull >> m_tgtVisible;
 }
 }

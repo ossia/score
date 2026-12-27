@@ -300,6 +300,10 @@ bool broken(const ::State::Address& a, const score::DocumentContext& ctx)
   return addressStatus(a, ctx) != AddressStatus::Found;
 }
 
+AddressHolder::~AddressHolder() = default;
+
+void AddressHolder::setValues(const PlacedValues&) { }
+
 void forEachAddress(
     const ::State::Expression& e,
     const std::function<void(const ::State::AddressAccessor&)>& f)

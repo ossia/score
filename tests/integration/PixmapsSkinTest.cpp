@@ -14,6 +14,7 @@
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+#include <Scenario/Document/Interval/SceneTag.hpp>
 
 #include <QApplication>
 #include <QFile>
@@ -100,3 +101,95 @@ TEST_CASE("The header buttons' cyan follows the skin", "[integration][skin]")
     skin.load(read(":/skin/DefaultSkin.json"));
   });
 }
+
+TEST_CASE("Every plus has the color of what is dropped, and its text when it is pointed at", "[integration][skin]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto& skin = score::Skin::instance();
+    const auto load = [&](const QString& name) {
+      QFile f{QStringLiteral(":/skin/%1Skin.json").arg(name)};
+      REQUIRE(f.open(QFile::ReadOnly));
+      skin.load(QJsonDocument::fromJson(f.readAll()).object());
+    };
+    QToolButton button;
+    button.setAutoRaise(true);
+    button.setText("+ Scene");
+    Process::showAsAdd(button);
+    button.resize(80, 24);
+    // How many pixels have this hue, and how many that of what is on
+    const auto count = [](const QImage& img, const QColor& c) {
+      int n = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+        {
+          const auto p = img.pixelColor(x, y);
+          n += std::abs(p.red() - c.red()) + std::abs(p.green() - c.green())
+                   + std::abs(p.blue() - c.blue())
+               < 40;
+        }
+      return n;
+    };
+    for(const char* name : {"Default", "Dracula", "SolarizedLight", "CatppuccinLatte"})
+    {
+      CAPTURE(name);
+      load(name);
+      const auto& grid = Process::GridStyle::instance();
+      const auto drawn = [&](auto draw) {
+        QImage img{160, 40, QImage::Format_ARGB32_Premultiplied};
+        img.fill(grid.background);
+        QPainter p{&img};
+        draw(p, QRectF{0., 0., 160., 40.});
+        p.end();
+        return img;
+      };
+      const auto check = [&](const QImage& img, const QColor& ground, int least) {
+        const auto add = Process::addColor(ground);
+        CHECK(score::contrast(add, ground) >= 1.95);
+        CHECK(count(img, add) >= least);
+        CHECK(count(img, grid.on) == 0);
+      };
+      using enum Process::Place;
+      const auto none = score::ButtonTile::None;
+      check(
+          drawn([&](QPainter& p, const QRectF& r) { grid.add(p, r, none); }),
+          grid.background, 12);
+      // Its text as the others, until it is pointed at or something is dragged
+      const auto area = [&](Process::Place place) {
+        return drawn([&, place](QPainter& p, const QRectF& r) {
+          grid.emptyArea(p, r, "Process", place);
+        });
+      };
+      const auto orange = Process::addColor(grid.background);
+      check(area(Rest), grid.background, 12);
+      CHECK(count(area(Rest), grid.light) >= 30);
+      for(const auto place : {Hovered, Fits, Lands})
+        CHECK(count(area(place), orange) >= count(area(Rest), orange) + 20);
+      check(
+          drawn([&](QPainter& p, const QRectF& r) { grid.emptyPlace(p, r, Hovered); }),
+          grid.background, 12);
+      check(
+          drawn([&](QPainter& p, const QRectF& r) {
+        Scenario::paintSceneAdd(p, r.center() + QPointF{0.5, 0.5}, grid.background, none);
+          }),
+          grid.background, 12);
+      {
+        const auto palette = QApplication::palette();
+        const auto window = palette.color(QPalette::Window);
+        const auto look = [&](QEvent::Type type) {
+          QEvent ev{type};
+          QApplication::sendEvent(&button, &ev);
+          return button.grab().toImage();
+        };
+        CHECK(button.text() == "Scene");
+        const auto rest = look(QEvent::Leave);
+        check(rest, window, 12);
+        CHECK(count(rest, palette.color(QPalette::ButtonText)) >= 12);
+        CHECK(count(look(QEvent::Enter), Process::addColor(window))
+              > count(rest, Process::addColor(window)) + 12);
+        look(QEvent::Leave);
+      }
+    }
+    load("Default");
+  });
+}
+

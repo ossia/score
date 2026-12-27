@@ -14,6 +14,7 @@
 #include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Execution/IntervalScenes.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -421,6 +422,13 @@ void IntervalComponent::processesReordered()
 void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(m_scenes)
+  {
+    m_scenes->cleanup();
+    m_scenes.reset();
+  }
+  if(m_opacity && m_ossia_interval)
+    setOpacity({});
   // itv has to be kept alive until end of this function
   if(auto itv = m_ossia_interval)
   {
@@ -437,7 +445,9 @@ void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)
 
     if(m_interval)
     {
-      auto [inputsToRegister, outputsToRegister] = portsToRegister(*m_interval);
+      auto [inputsToRegister, outputsToRegister] = modelPorts(
+          *m_interval,
+          static_cast<ossia::nodes::interval&>(*m_ossia_interval->node));
       system().setup.unregister_node(
           inputsToRegister, outputsToRegister, m_ossia_interval->node);
     }

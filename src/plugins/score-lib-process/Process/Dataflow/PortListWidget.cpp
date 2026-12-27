@@ -36,6 +36,7 @@
 #include <Process/Execution/SourcesWatch.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ProcessHost.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -284,6 +285,16 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
   if(!port.address().isSet())
     return st;
 
+  const auto in = qobject_cast<const Inlet*>(&port);
+  if(in && in->addressUse() == AddressUse::Off)
+  {
+    st.kind = Unused;
+    st.reason = QObject::tr("The address is turned off, in the From list");
+    return st;
+  }
+  if(in && (in->addressUse() == AddressUse::On || in->sceneFollow()))
+    return st;
+
   // Graphics nodes pull their textures and geometries from the address and
   // push them to it whatever the cables (Gfx::gfx_exec_node::run)
   switch(port.type())
@@ -299,7 +310,7 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
   int other = 0;
   for(const auto& path : port.cables())
   {
-    if(auto cable = path.try_find(ctx))
+    if(auto cable = path.try_find(ctx); cable && cable->enabled())
     {
       if(cable->type() == CableType::ImmediateGlutton)
         glutton++;
@@ -308,11 +319,12 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
     }
   }
 
-  const bool inlet = qobject_cast<const Inlet*>(&port) != nullptr;
+  const bool inlet = in != nullptr;
   bool propagated = false;
-  if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+  if(auto outlet = qobject_cast<const Outlet*>(&port);
+     outlet && (port.type() == PortType::Audio || port.type() == PortType::Midi))
     // There is nothing to propagate to above the top interval
-    propagated = audio->propagate() && parentProcess(&port);
+    propagated = isPropagated(*outlet) && parentProcess(&port);
 
   if(glutton == 0 && other == 0 && !propagated)
     return st;
@@ -349,6 +361,18 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
                     "The address is not written: the cables are strict or delayed");
   }
   return st;
+}
+
+static void
+showInspectorMenu(const Port& port, const score::DocumentContext& ctx, QPoint global)
+{
+  QMenu menu;
+  if(qobject_cast<const ControlInlet*>(&port) || qobject_cast<const ControlOutlet*>(&port))
+    addControlValueActions(menu, port, ctx);
+  for(auto& fac : ctx.app.interfaces<PortContextMenuFactoryList>())
+    fac.setupInspectorMenu(menu, port, ctx);
+  if(!menu.actions().empty())
+    menu.exec(global);
 }
 
 namespace
@@ -496,6 +520,28 @@ struct CableEnd
   QString text;
   QString rich;
 };
+
+CableEnd cableEnd(const Cable& cable, const Port& other)
+{
+  CableEnd res;
+  const auto owner = namedOwner(&other);
+  // A port inside another one, such as the gain of an output, is not in the
+  // panel of the process
+  res.target = other.parent() == owner ? owner : &other;
+  if(owner)
+  {
+    const auto name = ownerName(*owner);
+    res.text = name + QStringLiteral(": ");
+    res.rich
+        = QStringLiteral("<a href=\"owner\">%1</a>: ").arg(name.toHtmlEscaped());
+  }
+  QString port = displayName(other);
+  if(auto t = cableTypeName(cable.type()); !t.isEmpty())
+    port += QStringLiteral(" (%1)").arg(t);
+  res.text += port;
+  res.rich += port.toHtmlEscaped();
+  return res;
+}
 
 QToolButton*
 makeSelectButton(const Cable& cable, const score::DocumentContext& ctx, QWidget* parent)
@@ -645,6 +691,67 @@ private:
   QVBoxLayout* m_layout{};
 };
 
+//! Shows as much of a text as there is room for.
+class ElidedLabel : public QWidget
+{
+public:
+  ElidedLabel(QString text, QString brief, QWidget* parent)
+      : QWidget{parent}
+      , m_text{std::move(text)}
+      , m_brief{std::move(brief)}
+  {
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+  }
+
+  const QString& text() const noexcept { return m_text; }
+  void setText(QString text)
+  {
+    if(text == m_text)
+      return;
+    m_text = std::move(text);
+    updateGeometry();
+    update();
+  }
+  void setElideMode(Qt::TextElideMode m) noexcept { m_elide = m; }
+  void setColor(QColor c)
+  {
+    m_color = c;
+    update();
+  }
+
+  QSize sizeHint() const override
+  {
+    return {fontMetrics().horizontalAdvance(m_text) + 2, fontMetrics().height() + 2};
+  }
+  QSize minimumSizeHint() const override
+  {
+    return {
+        fontMetrics().horizontalAdvance(m_brief) + (m_brief.isEmpty() ? 0 : 2),
+        fontMetrics().height() + 2};
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override
+  {
+    if(m_text.isEmpty())
+      return;
+    QPainter p{this};
+    p.setPen(m_color.isValid() && isEnabled() ? m_color
+                                              : palette().color(QPalette::WindowText));
+    const bool whole = fontMetrics().horizontalAdvance(m_text) <= width();
+    p.drawText(
+        rect(), Qt::AlignVCenter | Qt::AlignLeft,
+        whole || m_brief.isEmpty()
+            ? fontMetrics().elidedText(m_text, m_elide, width())
+            : m_brief);
+  }
+
+private:
+  QString m_text, m_brief;
+  QColor m_color;
+  Qt::TextElideMode m_elide{Qt::ElideRight};
+};
+
 class AddressStatusIndicator final : public PortCableWatcher
 {
 public:
@@ -745,6 +852,19 @@ static void showDisplayName(const Port& port, QLabel& label)
   QObject::connect(&port, &Port::exposedChanged, &label, update);
 }
 
+static void
+setupInspectorMenu(const Port& port, const score::DocumentContext& ctx, QWidget& header)
+{
+  if(!qobject_cast<const Inlet*>(&port) && !qobject_cast<const ControlOutlet*>(&port))
+    return;
+  header.setContextMenuPolicy(Qt::CustomContextMenu);
+  QObject::connect(
+      &header, &QWidget::customContextMenuRequested, &header,
+      [&header, &port, &ctx](const QPoint& pos) {
+    showInspectorMenu(port, ctx, header.mapToGlobal(pos));
+  });
+}
+
 PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     const Process::Port& port, QWidget* main, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
@@ -770,18 +890,7 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     Drawer{sw, nullptr, advBtn}.setOpen(!sw->isVisible());
   });
 
-  if(qobject_cast<const Process::ControlInlet*>(&port)
-     || qobject_cast<const Process::ControlOutlet*>(&port))
-  {
-    label->setContextMenuPolicy(Qt::CustomContextMenu);
-    QObject::connect(
-        label, &QWidget::customContextMenuRequested, label,
-        [label, &port, &ctx](const QPoint& pos) {
-      QMenu menu;
-      addControlValueActions(menu, port, ctx);
-      menu.exec(label->mapToGlobal(pos));
-    });
-  }
+  setupInspectorMenu(port, ctx, *label);
 
   // Closed or open once it is in the form, whose row it hides
   sw->setVisible(false);
@@ -803,16 +912,59 @@ void PortWidgetSetup::Drawer::openWithCables(const Process::Port& port) const
   });
 }
 
-void PortWidgetSetup::setupAddressPort(
+//! What feeds an inlet, or where an outlet goes
+static void addConnections(
+    const Port& port, const score::DocumentContext& ctx,
+    const PortWidgetSetup::Drawer& drawer)
+{
+  if(auto inlet = qobject_cast<const Inlet*>(&port))
+    PortWidgetSetup::setupSources(*inlet, ctx, *drawer.layout, drawer.widget);
+  else
+    PortWidgetSetup::addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+}
+
+PortAddressComboBox* PortWidgetSetup::setupAddressPort(
     const Process::Port& port, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
 {
-  auto edit = withAddressStatus(port, makePortAddressCombo(port, ctx, parent), ctx, parent);
-  auto drawer = setupWithDrawer(port, edit, ctx, lay, parent);
-  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  auto combo = makePortAddressCombo(port, ctx, parent);
+  auto drawer
+      = setupWithDrawer(port, withAddressStatus(port, combo, ctx, parent), ctx, lay, parent);
+  auto outlet = qobject_cast<const Outlet*>(&port);
+  const bool propagates
+      = outlet && port.type() != PortType::Audio && port.type() != PortType::Message;
+  if(propagates)
+    setupPropagate(*outlet, ctx, *drawer.layout, drawer.widget);
+  addConnections(port, ctx, drawer);
   lay.addRow(drawer.widget);
-  drawer.setOpen(false);
+  drawer.setOpen(propagates && outlet->propagate());
   drawer.openWithCables(port);
+  return combo;
+}
+
+QString PortWidgetSetup::propagateHelp(const Process::Outlet& outlet)
+{
+  if(isInMixedGraph(outlet))
+    return QObject::tr(
+        "Play this output in its lane or its pad, without a cable.\n"
+        "Once it has a cable, only the cable counts.");
+  return QObject::tr("Send this output to the parent interval");
+}
+
+void PortWidgetSetup::setupPropagate(
+    const Process::Outlet& outlet, const score::DocumentContext& ctx,
+    Inspector::Layout& lay, QWidget* parent)
+{
+  auto cb = new QCheckBox{parent};
+  cb->setObjectName(QStringLiteral("Propagate"));
+  score::setHelp(cb, QObject::tr("Propagate"), propagateHelp(outlet));
+  cb->setChecked(outlet.propagate());
+  lay.addRow(QObject::tr("Propagate"), cb, nullptr);
+  QObject::connect(cb, &QCheckBox::toggled, &outlet, [&ctx, &outlet](bool ok) {
+    if(ok != outlet.propagate())
+      CommandDispatcher<>{ctx.commandStack}.submit<SetPropagate>(outlet, ok);
+  });
+  QObject::connect(&outlet, &Outlet::propagateChanged, cb, &QCheckBox::setChecked);
 }
 
 void PortWidgetSetup::setupAlone(
@@ -821,7 +973,7 @@ void PortWidgetSetup::setupAlone(
 {
   auto drawer = setupWithDrawer(
       port, makeAddressWidget(port, ctx, parent), ctx, lay, parent);
-  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  addConnections(port, ctx, drawer);
   lay.addRow(drawer.widget);
   drawer.setOpen(false);
   drawer.openWithCables(port);
@@ -857,8 +1009,12 @@ void PortWidgetSetup::setupControl(
     Inspector::Layout& vlay, QWidget* parent)
 {
   auto drawer = setupWithDrawer(port, control, ctx, vlay, parent);
+  auto inlet = qobject_cast<const Inlet*>(&port);
+  if(inlet)
+    setupSources(*inlet, ctx, vlay, parent);
   setupInLayout(port, ctx, *drawer.layout, drawer.widget);
-  addCablesRow(port, ctx, *drawer.layout, drawer.widget);
+  if(!inlet)
+    addCablesRow(port, ctx, *drawer.layout, drawer.widget);
   drawer.layout->addRow(makeScriptableWidget(port, ctx, drawer.widget));
   vlay.addRow(drawer.widget);
   drawer.setOpen(port.address().isSet() || port.scriptable());

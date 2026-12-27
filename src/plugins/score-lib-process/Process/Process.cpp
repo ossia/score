@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "Process.hpp"
 
+#include <Process/StepGrid/StepGrid.hpp>
 #include <Process/ProcessHost.hpp>
 
 #include <Process/Dataflow/PortVisibility.hpp>
@@ -304,6 +305,13 @@ bool ProcessModel::scriptPresetChangesPorts(const Preset& preset) const noexcept
 void ProcessModel::ancestorStartDateChanged() { }
 
 void ProcessModel::ancestorTempoChanged() { }
+
+QByteArray ProcessModel::scenePlacement() const
+{
+  return {};
+}
+
+void ProcessModel::setScenePlacement(const QByteArray&) { }
 
 void ProcessModel::forEachControl(
     smallfun::function<void(ControlInlet&, const ossia::value&)> f) const

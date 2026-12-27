@@ -350,51 +350,6 @@ void ObjectMenuActions::makeGUIElements(score::GUIElements& e)
   scenariodocument_cond.add<Actions::GoToParent>();
 }
 
-//! The state something added after what the menu was opened on starts from:
-//! that state, or one of that event, or of that time sync. A right click
-//! selects nothing in the timeline: what is under it is looked for.
-static const StateModel* startStateAt(const ScenarioPresenter& pres, QPointF scenePoint)
-{
-  const auto& scenario = pres.model();
-  auto scene = pres.view().scene();
-  if(!scene)
-    return nullptr;
-  const auto ofEvent = [&](const EventModel& ev) -> const StateModel* {
-    return ev.states().empty() ? nullptr : &scenario.state(ev.states().front());
-  };
-  for(QGraphicsItem* item : scene->items(scenePoint))
-  {
-    const QObject* model{};
-    const StateModel* state{};
-    switch(item->type())
-    {
-      case StateView::Type:
-        state = &static_cast<StateView*>(item)->presenter().model();
-        model = state;
-        break;
-      case EventView::Type: {
-        auto& ev = static_cast<EventView*>(item)->presenter().model();
-        model = &ev;
-        state = ofEvent(ev);
-        break;
-      }
-      case TimeSyncView::Type: {
-        auto& ts = static_cast<TimeSyncView*>(item)->presenter().model();
-        model = &ts;
-        if(!ts.events().empty())
-          state = ofEvent(scenario.event(ts.events().front()));
-        break;
-      }
-      default:
-        continue;
-    }
-    // Of this scenario, not of one inside one of its boxes
-    if(model->parent() == &scenario)
-      return state;
-  }
-  return nullptr;
-}
-
 void ObjectMenuActions::setupContextMenu(Process::LayerContextMenuManager& ctxm)
 {
   using namespace Process;
@@ -630,24 +585,18 @@ Process::LayerPresenter* ObjectMenuActions::focusedLayer() const noexcept
   auto doc = m_parent->currentDocument();
   if(!doc)
     return nullptr;
-  auto focus = Process::ProcessFocusManager::get(doc->context());
-  if(!focus)
+  auto pres = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*doc);
+  if(!pres)
     return nullptr;
-  auto layer = qobject_cast<Process::LayerPresenter*>(focus->focusedPresenter());
+  auto layer = pres->editedLayer();
   if(!layer)
     return nullptr;
 
   // A layer keeps the focus when another object is selected: what it has
   // selected of its own is then not what the action is about.
-  const QObject* process = &layer->model();
   for(const auto& obj : doc->context().selectionStack.currentSelection())
-  {
-    bool inside = false;
-    for(const QObject* o = obj.data(); o && !inside; o = o->parent())
-      inside = o == process;
-    if(!inside)
+    if(!obj || !layer->edits(*obj))
       return nullptr;
-  }
   return layer;
 }
 

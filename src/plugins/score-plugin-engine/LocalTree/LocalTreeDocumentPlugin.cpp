@@ -703,6 +703,7 @@ void LocalTree::DocumentPlugin::anchorDocument()
   std::vector<Process::Port*> ports;
   std::vector<Scenario::EventModel*> events;
   std::vector<Scenario::TimeSyncModel*> syncs;
+  std::vector<QObject*> holders;
   for(auto obj : root.findChildren<QObject*>())
   {
     if(auto state = qobject_cast<Scenario::StateModel*>(obj))
@@ -713,6 +714,8 @@ void LocalTree::DocumentPlugin::anchorDocument()
       events.push_back(event);
     else if(auto sync = qobject_cast<Scenario::TimeSyncModel*>(obj))
       syncs.push_back(sync);
+    else if(dynamic_cast<LocalTree::AddressHolder*>(obj))
+      holders.push_back(obj);
   }
 
   // Migrate legacy structural addresses
@@ -725,6 +728,8 @@ void LocalTree::DocumentPlugin::anchorDocument()
     m_references.rewrite(*event, migrate);
   for(auto sync : syncs)
     m_references.rewrite(*sync, migrate);
+  for(auto holder : holders)
+    m_references.rewrite(*holder, migrate);
 
   for(auto state : states)
   {
@@ -755,6 +760,16 @@ void LocalTree::DocumentPlugin::anchorDocument()
     LocalTree::settle(e, ctx);
     sync->setExpression(e);
     m_references.add(*sync);
+  }
+  for(auto holder : holders)
+  {
+    dynamic_cast<LocalTree::AddressHolder&>(*holder).mapAddresses(
+        [&](const ::State::AddressAccessor& a) {
+      auto next = a;
+      LocalTree::settle(next, ctx);
+      return std::optional{std::move(next)};
+    });
+    m_references.add(*holder);
   }
 }
 

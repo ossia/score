@@ -169,6 +169,14 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario)
 endif()
 
+# The scenes of an interval in the document: commands and files.
+score_add_test(test_unit_scene_model
+  SOURCES SceneModelTest.cpp
+  APP
+  PLUGINS score_plugin_scenario score_plugin_engine score_lib_process)
+target_compile_definitions(test_unit_scene_model PRIVATE
+  "SCORE_SOURCE_DIR=\"${SCORE_ROOT_SOURCE_DIR}\"")
+
 # A value on the clipboard: as score data and as text, and fitted to its target.
 score_add_test(test_unit_value_clipboard
   SOURCES ValueClipboardTest.cpp
@@ -1048,6 +1056,13 @@ score_add_test(test_unit_scenario_launch
   SOURCES ScenarioLaunchTest.cpp
   PLUGINS score_lib_process)
 
+# --- the step grid the sequencers share --------------------------------------
+score_add_test(test_unit_step_grid
+  SOURCES
+    StepGridModelTest.cpp
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/StepGridTest.cpp"
+  APP
+  PLUGINS score_lib_process)
 
 # --- what several cables bring to an inlet, and what leaves an interval -------
 score_add_test(test_unit_forward_node
@@ -1055,6 +1070,14 @@ score_add_test(test_unit_forward_node
           "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/ForwardNodeTest.cpp"
   PLUGINS score_lib_process)
 target_include_directories(test_unit_forward_node PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- the scenes of an interval, in the engine -------------------------------
+score_add_test(test_unit_scene_clock
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SceneClockTest.cpp"
+          SceneClockAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_scene_clock PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
 # --- what feeds an inlet, in the engine -------------------------------------

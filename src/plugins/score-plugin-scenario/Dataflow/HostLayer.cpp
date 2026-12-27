@@ -715,6 +715,14 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
   }
 }
 
+QPointF HostPresenter::nodePosition(QPointF scenePos) const
+{
+  const QRectF r = canvasRect();
+  const QPointF p = m_view->mapFromScene(scenePos);
+  return m_view->content()->mapFromParent(
+      r.contains(p) ? p : QPointF{r.left() + 20., r.center().y()});
+}
+
 void HostPresenter::openProcessPicker(QPointF pos)
 {
   // The document may be closed before a process is picked.

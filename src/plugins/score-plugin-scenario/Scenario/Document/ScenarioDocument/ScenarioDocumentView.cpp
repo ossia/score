@@ -8,6 +8,7 @@
 #include <Process/Dataflow/CableItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
+#include <Scenario/Document/Interval/SceneLaunchBar.hpp>
 #include <Scenario/Application/Menus/TransportActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
@@ -158,6 +159,21 @@ std::optional<double> ProcessGraphicsView::timebarX() const noexcept
   const double whole
       = currentView->infinite() ? currentView->defaultWidth() : currentView->maxWidth();
   return currentView->mapToScene(pctg * whole, 0.).x();
+}
+
+void ProcessGraphicsView::updateTimebar()
+{
+  const auto line = timebarX();
+  if(line == m_drawnTimebar)
+    return;
+
+  const auto* vp = viewport();
+  for(const auto& x : {m_drawnTimebar, line})
+    if(x)
+      viewport()->update(
+          mapFromScene(QPointF{*x, mapToScene(QPoint{}).y()}).x() - 2, 0, 5,
+          vp->height());
+  m_drawnTimebar = line;
 }
 
 void ProcessGraphicsView::drawForeground(QPainter* painter, const QRectF& rect)
@@ -789,7 +805,16 @@ ScenarioDocumentView::ScenarioDocumentView(
 
   m_timeRulerScene.setItemIndexMethod(QGraphicsScene::NoIndex);
 
-  lay->addWidget(m_minimapView);
+  m_sceneBar = new SceneLaunchBar{m_widget};
+  lay->addWidget(m_sceneBar);
+  auto overview = new score::MarginLess<QHBoxLayout>;
+  overview->setSpacing(0);
+  overview->addWidget(m_minimapView, 1);
+  m_extendButton = new OverviewButton{OverviewButton::Extend, m_widget};
+  overview->addWidget(m_extendButton);
+  m_fitButton = new OverviewButton{OverviewButton::FitContent, m_widget};
+  overview->addWidget(m_fitButton);
+  lay->addLayout(overview);
   lay->addWidget(m_timeRulerView);
   // The timeline, and its overview where its vertical scroll bar was
   m_verticalMinimap = new VerticalMinimap{

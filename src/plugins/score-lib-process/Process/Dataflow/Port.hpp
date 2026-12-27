@@ -241,6 +241,17 @@ protected:
 //! port it is when it has no name at all (ports of some older documents)
 SCORE_LIB_PROCESS_EXPORT QString displayName(const Port& port);
 
+enum class AddressUse : uint8_t
+{
+  //! Read along with the cables and the scenes: the most recent value wins
+  On,
+  //! Kept, but not read
+  Off,
+  //! In the scores saved before there was a choice: read while the cables are
+  //! idle
+  WhenIdle
+};
+
 class SCORE_LIB_PROCESS_EXPORT Inlet : public Port
 {
   W_OBJECT(Inlet)
@@ -464,11 +475,6 @@ public:
   QByteArray saveData() const noexcept override;
   void loadData(const QByteArray& arr, PortLoadDataFlags = {}) noexcept override;
 
-  bool propagate() const;
-  void setPropagate(bool propagate);
-  void propagateChanged(bool propagate)
-      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, propagateChanged, propagate)
-
   double gain() const;
   void setGain(double g);
   void gainChanged(double g) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, gainChanged, g)
@@ -497,8 +503,6 @@ public:
   std::unique_ptr<Process::ControlInlet> gainInlet;
   std::unique_ptr<Process::ControlInlet> panInlet;
 
-  PROPERTY(
-      bool, propagate W_READ propagate W_WRITE setPropagate W_NOTIFY propagateChanged)
   PROPERTY(double, gain W_READ gain W_WRITE setGain W_NOTIFY gainChanged)
   PROPERTY(pan_weight, pan W_READ pan W_WRITE setPan W_NOTIFY panChanged)
   PROPERTY(
@@ -511,7 +515,6 @@ private:
   pan_weight m_pan;
   int m_upmixMode{};
   int m_upmixChannels{};
-  bool m_propagate{false};
 };
 
 class SCORE_LIB_PROCESS_EXPORT MidiInlet : public Inlet

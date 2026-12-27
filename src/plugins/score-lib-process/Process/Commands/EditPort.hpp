@@ -7,6 +7,7 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 
 #include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
@@ -50,8 +51,67 @@ class SCORE_LIB_PROCESS_EXPORT ChangePortAddress final : public score::Command
 {
   SCORE_COMMAND_DECL(Process::CommandFactoryName(), ChangePortAddress, "Set port address")
 public:
-  using PropertyCommand_T::PropertyCommand_T;
   ChangePortAddress(const Port& port, State::AddressAccessor address);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+  void update(const Port& port, State::AddressAccessor address);
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::Port> m_port;
+  State::AddressAccessor m_old, m_new;
+  AddressUse m_use{};
+};
+
+//! A device, and the port that goes to it
+class SCORE_LIB_PROCESS_EXPORT AddPortDevice final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(
+      Process::CommandFactoryName(), AddPortDevice, "Add a device for a port")
+};
+
+//! Whether the address of an inlet is read
+class SCORE_LIB_PROCESS_EXPORT SetAddressEnabled final : public score::Command
+{
+  SCORE_COMMAND_DECL(
+      Process::CommandFactoryName(), SetAddressEnabled, "Turn an address on or off")
+public:
+  SetAddressEnabled(const Inlet& inlet, bool enabled);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::Inlet> m_inlet;
+  AddressUse m_old{}, m_new{};
+};
+
+class SCORE_LIB_PROCESS_EXPORT SetSceneFollow final : public score::Command
+{
+  SCORE_COMMAND_DECL(Process::CommandFactoryName(), SetSceneFollow, "Follow scene")
+public:
+  SetSceneFollow(const Inlet& inlet, std::optional<SceneFollow> follow);
+  ~SetSceneFollow() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+  void update(const Inlet& inlet, std::optional<SceneFollow> follow);
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::Inlet> m_inlet;
+  std::optional<SceneFollow> m_old, m_new;
 };
 }
 namespace score

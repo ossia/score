@@ -221,7 +221,8 @@ public:
 
     syncEnabled();
 
-    if(m_enabled)
+    // An outlet that forwards looks for its node among all there is inside
+    if(m_enabled && (outlet_p->nodeId >= 0 || ++m_ticks % 8 == 0))
       m_rhiWidget->setProducer(outlet_p->graphicsPort());
   }
 
@@ -231,8 +232,9 @@ private:
   QPointer<const TextureOutlet> outlet_p;
   QPointer<GfxContext> m_ctx;
   RhiPreviewWidget* m_rhiWidget{};
-  bool m_enabled{};
   int m_timer{};
+  uint32_t m_ticks{};
+  bool m_enabled{};
 };
 
 TextureInlet::~TextureInlet() { }
@@ -669,6 +671,7 @@ void TextureInletFactory::setupInletInspector(
       Process::PortWidgetSetup::withAddressStatus(
           port, Process::makePortAddressCombo(port, ctx, parent), ctx, parent),
       ctx, lay, parent);
+  Process::PortWidgetSetup::setupSources(inlet, ctx, lay, parent);
   parent = drawer.widget;
   auto& settings = *drawer.layout;
 
@@ -764,8 +767,6 @@ void TextureInletFactory::setupInletInspector(
     settings.addRow(QObject::tr("Mipmaps"), combo);
   }
 
-  Process::PortWidgetSetup::addCablesRow(port, ctx, settings, parent);
-
   lay.addRow(drawer.widget);
   // Open when the inlet does not leave everything to the shader
   drawer.setOpen(
@@ -814,9 +815,16 @@ void TextureOutletFactory::setupOutletInspector(
     const Process::Outlet& port, const score::DocumentContext& ctx, QWidget* parent,
     Inspector::Layout& lay, QObject* context)
 {
-  Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
-
   auto& outlet = safe_cast<const TextureOutlet&>(port);
+  auto address = Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
+  address->addAction(QObject::tr("Add a window"), [&outlet, &ctx] {
+    addWindow(outlet, ctx, WindowMode::Single);
+  });
+  address->addAction(
+      QObject::tr("Add the background window"),
+      [&outlet, &ctx] { addWindow(outlet, ctx, WindowMode::Background); },
+      [&ctx] { return !hasBackgroundWindow(ctx); });
+
   lay.addRow(new GraphPreviewWidget{outlet, ctx.plugin<Gfx::DocumentPlugin>()});
 }
 }

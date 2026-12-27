@@ -3,6 +3,8 @@
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/TriggerState.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Scenario/Document/Interval/ExecutionState.hpp>
@@ -53,6 +55,10 @@ class TempoProcess;
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
     : public score::Entity<IntervalModel>
     , public Nano::Observer
+    , public LocalTree::AddressHolder
+    , public Process::PictureStack
+    , public Process::SceneHolder
+    , public Process::DurationHolder
 {
   W_OBJECT(IntervalModel)
 
@@ -305,6 +311,18 @@ public:
   const std::vector<Process::SceneMarker>& sceneMarkers() const noexcept;
   void setSceneMarkers(const std::vector<Process::SceneMarker>& markers);
 
+  //! What the execution does with the triggers of the scenes
+  const Process::TriggerStates& triggerStates() const noexcept;
+  void setTriggerStates(Process::TriggerStates s);
+
+  //! Those of the scenes: their triggers and what they send
+  void forEachAddress(
+      const std::function<void(const State::AddressAccessor&)>& f) const override;
+  void mapAddresses(const LocalTree::AddressMapping& map) override;
+  void onAddressesChanged(QObject& receiver, std::function<void()> f) override;
+  score::Command* changeAddresses(const LocalTree::AddressMapping& map) const override;
+  QString holderName() const override;
+
   void setStartMarker(TimeVal t);
   TimeVal startMarker() const noexcept;
   double startMarkerInFlicks() const noexcept { return startMarker().impl; }
@@ -451,6 +469,7 @@ private:
   Id<StateModel> m_endState;
 
   TimeVal m_startMarker;
+  std::optional<TimeVal> m_waitingMarker;
 
   TimeVal m_date;
   double m_heightPercentage{0.5};

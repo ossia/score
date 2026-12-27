@@ -90,8 +90,8 @@ public:
    * `main` (the address picker, a control...).
    *
    * The drawer it returns is not added: the caller fills its layout, with
-   * addCablesRow for the cables of the port, and adds its widget where the
-   * settings go.
+   * addCablesRow for the cables of an outlet, and adds its widget where the
+   * settings go. For an inlet, see setupSources.
    */
   static Drawer setupWithDrawer(
       const Process::Port& port, QWidget* main, const score::DocumentContext& ctx,
@@ -100,6 +100,23 @@ public:
   //! The row of a port whose only setting is the address picker, and its cables.
   static PortAddressComboBox* setupAddressPort(
       const Process::Port& port, const score::DocumentContext& ctx,
+      Inspector::Layout& lay, QWidget* parent);
+
+  //! What Propagate does for this outlet, where it is.
+  static QString propagateHelp(const Process::Outlet& outlet);
+  //! The check box that sends what an outlet outputs to the parent interval too.
+  static void setupPropagate(
+      const Process::Outlet& outlet, const score::DocumentContext& ctx,
+      Inspector::Layout& lay, QWidget* parent);
+
+  /**
+   * @brief "From", after the row of an inlet: names what feeds it, and opens the
+   * list of its cables, its address and its scenes, each with a check box.
+   *
+   * Hidden when nothing can feed an inlet that is not a control.
+   */
+  static void setupSources(
+      const Process::Inlet& inlet, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
 
   //! The cables of a port, each with a link to the other end; hidden without cables.

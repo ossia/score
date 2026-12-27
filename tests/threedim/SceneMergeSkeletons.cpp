@@ -166,3 +166,25 @@ TEST_CASE(
   CHECK(m.state->variant_names[1] == "night");
   CHECK(m.state->active_camera_id.value == 77);
 }
+
+TEST_CASE(
+    "merge_scenes takes the variant and its names from the last scene with one",
+    "[threedim][scene][merge][variants]")
+{
+  auto a = withRoot(1);
+  a->variant_names = {"day", "night"};
+  a->active_variant_index = 1;
+  auto b = withRoot(2);
+  b->variant_names = {"red", "green", "blue"};
+  b->active_variant_index = 0;
+  auto c = withRoot(3);
+  c->variant_names = {"none"};
+
+  const auto names = [&](std::initializer_list<ossia::scene_spec> in) {
+    const auto m = merge(in);
+    return std::pair{m.state->active_variant_index, m.state->variant_names[0]};
+  };
+  CHECK(names({{a}, {b}, {c}}) == std::pair{0, std::string{"red"}});
+  CHECK(names({{b}, {c}, {a}}) == std::pair{1, std::string{"day"}});
+  CHECK(names({{c}, {a}}) == std::pair{1, std::string{"day"}});
+}

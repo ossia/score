@@ -130,6 +130,26 @@ private:
   SavedBuses m_buses;
 };
 
+//! What a process, and those inside of it, have in the scenes around it, by
+//! where they are below it: see Process::ProcessModel::scenePlacement
+using ScenePlacements
+    = std::vector<std::pair<std::vector<ObjectIdentifier>, QByteArray>>;
+[[nodiscard]] ScenePlacements scenePlacements(const Process::ProcessModel& proc);
+
+//! Where a moved process goes in its new parent, and how big. What is empty is
+//! kept.
+struct ProcessPlacement
+{
+  //! In a host, or in an interval's node view
+  std::optional<QPointF> position;
+  std::optional<QSizeF> size;
+  std::optional<TimeVal> duration;
+  //! Among its new siblings; the last one if -1.
+  int index{-1};
+  //! Those of now if null
+  const ScenePlacements* scenes{};
+};
+
 //! From and to an interval or a host, with its cables. The slots left empty go
 //! away.
 void moveProcess(
@@ -176,6 +196,7 @@ private:
   Id<Process::ProcessModel> m_oldId, m_newId;
   //! Among its siblings
   int m_oldIndex{-1};
+  ScenePlacements m_oldScenes;
   QString m_oldName;
   score::ColorRef m_oldColor;
   QPointF m_oldPos, m_newPos;
@@ -188,11 +209,6 @@ private:
   bool m_oldVisible{}, m_tgtVisible{};
 };
 
-class RemoveChildProcesses final : public score::AggregateCommand
-{
-  SCORE_COMMAND_DECL(CommandFactoryName(), RemoveChildProcesses, "Remove child processes")
-};
-
 class DropChildProcesses final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), DropChildProcesses, "Drop child processes")
@@ -203,7 +219,6 @@ class DropChildProcesses final : public score::AggregateCommand
  *
  * @p data is a JSON object: `"Children"` (an array of processes; `"Nodes"` in
  * Nodal presets) and `"Cables"` (as written by Process::cablesToCopy).
- * See hostPresetData().
  */
 class SCORE_PLUGIN_SCENARIO_EXPORT ReplaceAllChildProcesses final : public score::Command
 {
