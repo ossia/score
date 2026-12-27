@@ -49,6 +49,9 @@
 #include <Scenario/Inspector/Scene/SceneSettingsWidget.hpp>
 #include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
+
 #include <Clips/ClipRow.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Forwarding.hpp>
@@ -1169,6 +1172,29 @@ TEST_CASE("The volume of a lane is heard while it is dragged", "[launcher][gui][
     };
     f.step("typed", [&] { type("-6"); }, [&] { CHECK(std::abs(db() + 6.) < 1e-6); });
     f.step("typed too loud", [&] { type("12"); }, [&] { CHECK(gain() == 1.); });
+  });
+}
+
+TEST_CASE("Clips selected after other objects have their fields", "[launcher][gui][inspector]")
+{
+  inFixture([](Fixture& f) {
+    auto& a = f.clip(0, 0, "a");
+    auto& b = f.clip(0, 1, "b");
+    const auto& root = *Scenario::closestParentInterval(&f.launcher);
+    const auto& start = Scenario::startTimeSync(
+        root, dynamic_cast<const Scenario::ScenarioInterface&>(*root.parent()));
+    auto& list = f.ctx.app.interfaces<Inspector::InspectorWidgetList>();
+    const auto widgets = list.make(f.ctx, {&root, &start}, nullptr);
+    REQUIRE(widgets.size() == 1);
+    const std::unique_ptr<QWidget> summary{widgets[0]};
+    // It goes on with objects of a scenario, not with clips
+    CHECK(list.update(summary.get(), {&start, &root}));
+    CHECK_FALSE(list.update(summary.get(), {&a, &b}));
+
+    const auto clips = list.make(f.ctx, {&a, &b}, nullptr);
+    REQUIRE(clips.size() == 1);
+    const std::unique_ptr<QWidget> w{clips[0]};
+    CHECK(!w->findChildren<score::TimeSpinBox*>().empty());
   });
 }
 
