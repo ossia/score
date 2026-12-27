@@ -33,8 +33,10 @@
 #include <QImage>
 #include <QListView>
 #include <QPushButton>
+#include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
+#include <score_test/Recording.hpp>
 
 using namespace score::test;
 using namespace score::test::gfxproc;
@@ -339,5 +341,35 @@ TEST_CASE("The image-list editor writes back through an undoable command", "[gfx
     CHECK(view->model()->rowCount() == 3);
 
     delete w;
+  });
+}
+
+TEST_CASE("An image that is not found is loaded once it is there", "[gfx][images][gui][missing]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = new_document(ctx);
+    REQUIRE(doc != nullptr);
+    const QTemporaryDir dir;
+    const QString a = write_png(dir.path(), "a.png", qRgb(255, 0, 0));
+    const QString b = dir.filePath("b.png");
+
+    auto* proc = add_process(ctx, *doc, UUID_IMAGES);
+    REQUIRE(proc != nullptr);
+    auto& model = safe_cast<Gfx::Images::Model&>(*proc);
+    const auto last = [&] {
+      return ossia::convert<int>(ossia::get_max(index_port(*proc).domain().get()));
+    };
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit<Process::SetControlValue>(list_port(*proc), paths_value({a}));
+    CHECK(model.missingImage().isEmpty());
+    disp.submit<Process::SetControlValue>(list_port(*proc), paths_value({a, b}));
+    CHECK(model.missingImage() == b);
+    CHECK(last() == 0);
+
+    const int index = doc->commandStack().currentIndex();
+    write_png(dir.path(), "b.png", qRgb(0, 255, 0));
+    REQUIRE(score::test::spin_until([&] { return model.missingImage().isEmpty(); }));
+    CHECK(last() == 1);
+    CHECK(doc->commandStack().currentIndex() == index);
   });
 }

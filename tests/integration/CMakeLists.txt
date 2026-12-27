@@ -2338,6 +2338,12 @@ score_add_test(test_integration_port_inspector
   GUI
   PLUGINS ${_port_inspector_plugins})
 
+# A change of the ports of a process only touches their rows in its inspector.
+score_add_test(test_integration_port_list
+  SOURCES PortListTest.cpp
+  GUI
+  PLUGINS ${_port_inspector_plugins})
+
 # Process inspectors at narrow to wide and short to tall sizes: no row overlaps
 # another or is stretched, and the list of ports stays reachable.
 if(TARGET score_plugin_dataset AND TARGET score_plugin_automation
