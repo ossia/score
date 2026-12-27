@@ -152,6 +152,7 @@ public:
   int32_t newLaneId() const noexcept;
 
   int currentPattern() const noexcept override { return m_currentPattern; }
+  int patternCount() const noexcept override { return int(m_patterns.size()); }
   const Process::ControlInlet& patternInlet() const noexcept override
   {
     return *patternSelect;

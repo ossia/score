@@ -2326,7 +2326,8 @@ if(TARGET score_plugin_fx)
   score_add_test(test_integration_port_drop_in_interval
     SOURCES PortDropInIntervalTest.cpp
     APP
-    PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow score_plugin_fx)
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow score_plugin_automation
+            score_plugin_fx)
 endif()
 
 # Alt while dropping into a scenario gives the created interval a start-on-play

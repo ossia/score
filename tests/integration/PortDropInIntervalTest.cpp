@@ -3,9 +3,12 @@
 // it, and its node lands at the drop without covering the nodes there.
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/Scene/SceneHolder.hpp>
 
 #include <Process/ProcessMimeSerialization.hpp>
 
+#include <Automation/AutomationModel.hpp>
+#include <Dataflow/PortItem.hpp>
 #include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -225,5 +228,48 @@ TEST_CASE("A process dropped on a node goes beside it, as close as it can", "[dr
     for(const Process::ProcessModel& p : f.root->processes)
       found |= p.position() == QPointF{-800., -800.};
     CHECK(found);
+  });
+}
+
+TEST_CASE("An automation of the pattern goes up to the last one", "[port][automation]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::Command::Macro m{
+        new Scenario::Command::DropProcessInIntervalMacro, f.doc->context()};
+    for(const char* sequencer : {"49047204-5c1e-4b54-9f43-2b583f664b2e",
+                                 "9d3e5b1c-7a42-4c0f-8e6b-2f1a6c94d7e5"})
+    {
+      CAPTURE(sequencer);
+      auto proc = m.createProcessInNewSlot(
+          *f.root, UuidKey<Process::ProcessModel>::fromString(
+              QString{sequencer}), {}, QPointF{});
+      REQUIRE(proc);
+      auto holder = dynamic_cast<Process::PatternHolder*>(proc);
+      REQUIRE(holder);
+      auto& pattern = const_cast<Process::ControlInlet&>(holder->patternInlet());
+      pattern.setValue(4);
+      REQUIRE(holder->patternCount() == 5);
+
+      auto autom = qobject_cast<Automation::ProcessModel*>(m.createProcessInNewSlot(
+          *f.root, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {},
+          QPointF{}));
+      REQUIRE(autom);
+      const auto submit = [&](score::Command* cmd) { m.submit(cmd); };
+      REQUIRE(Dataflow::setupAutomationOf(pattern, *autom, submit));
+      CHECK(autom->min() == 0.);
+      CHECK(autom->max() == 4.);
+
+      // Another integer of the same process keeps its whole range
+      for(auto* in : proc->inlets())
+        if(auto c = qobject_cast<Process::ControlInlet*>(in); c && c != &pattern)
+          if(const auto max = c->domain().get().convert_max<float>();
+             max > 1. && max < 1000. && c->domain().get().convert_min<float>() < max)
+          {
+            REQUIRE(Dataflow::setupAutomationOf(*c, *autom, submit));
+            CHECK(autom->max() == max);
+          }
+    }
+    m.commit();
   });
 }

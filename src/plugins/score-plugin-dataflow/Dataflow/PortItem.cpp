@@ -9,6 +9,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/ProcessContext.hpp>
+#include <Process/Scene/SceneHolder.hpp>
 
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
@@ -123,6 +124,10 @@ bool setupAutomationOf(
   const auto dom = ctrl.domain();
   auto min = dom.get().convert_min<float>();
   auto max = dom.get().convert_max<float>();
+  // The port takes what is past the last pattern, to add some
+  if(const auto sequencer = dynamic_cast<const Process::PatternHolder*>(ctrl.parent());
+     sequencer && &sequencer->patternInlet() == &ctrl)
+    max = sequencer->patternCount() - 1;
   const auto val = ossia::convert<float>(ctrl.value());
   if(!ossia::safe_isfinite(min) || !ossia::safe_isfinite(max)
      || !ossia::safe_isfinite(val))

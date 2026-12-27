@@ -225,6 +225,7 @@ public:
 
   void setCurrentPattern(int n);
   int currentPattern() const noexcept override;
+  int patternCount() const noexcept override { return int(m_patterns.size()); }
   int shownPattern() const noexcept override;
   void showPattern(int n) override;
   void showAddedPattern(int n) override;

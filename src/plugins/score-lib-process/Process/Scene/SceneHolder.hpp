@@ -69,6 +69,7 @@ public:
   virtual const ControlInlet& patternInlet() const noexcept = 0;
   //! The one that is chosen in the document, and the one that the views show
   virtual int currentPattern() const noexcept = 0;
+  virtual int patternCount() const noexcept = 0;
   virtual int shownPattern() const noexcept = 0;
   virtual void showPattern(int index) = 0;
   //! See ShownPattern::showAdded
