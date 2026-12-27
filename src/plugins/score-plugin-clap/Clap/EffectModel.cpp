@@ -4,6 +4,7 @@
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ExternalFiles.hpp>
+#include <Process/PresetHelpers.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
@@ -1412,6 +1413,16 @@ make_param_value(const clap_param_info_t& info, double value)
 }
 } // namespace
 
+static void flushEvents(
+    const clap_plugin_t& plugin, const clap_plugin_params_t& params, ParamInputCtx& ctx)
+{
+  clap_input_events_t ip = make_input_events(ctx);
+  clap_output_events_t op{
+      .ctx = nullptr, .try_push = [](const struct clap_output_events*,
+                                     const clap_event_header_t*) { return false; }};
+  params.flush(&plugin, &ip, &op);
+}
+
 // clap/ext/params.h: a knob turned on the host's interface is a value sent
 // through process() or flush(). Gestures are the plug-in telling the host its
 // own editor is being used: they are not sent to it.
@@ -1431,17 +1442,54 @@ void Model::sendParamChange(const clap_param_info_t& info, double value)
   ParamInputCtx ctx;
   ctx.events.push_back(&value_ev.header);
 
-  clap_input_events_t ip = make_input_events(ctx);
-  clap_output_events_t op{
-      .ctx = this,
-      .try_push = [](const struct clap_output_events*,
-                     const clap_event_header_t*) { return false; }};
-  params->flush(plugin, &ip, &op);
+  flushEvents(*plugin, *params, ctx);
+}
+
+void Model::restoreValues()
+{
+  auto plugin = m_plugin->plugin;
+  auto params = m_plugin->ext_params;
+  if(!plugin || !params || !params->flush)
+    return;
+
+  std::vector<double> saved;
+  for(auto* inlet : m_inlets)
+    if(auto* control = qobject_cast<Process::ControlInlet*>(inlet))
+      saved.push_back(ossia::convert<double>(control->value()));
+
+  const auto send = [&] {
+    const auto& infos = m_plugin->m_parameters_ins;
+    const auto n = std::min(saved.size(), infos.size());
+    std::vector<clap_event_param_value_t> values;
+    values.reserve(n);
+    ParamInputCtx ctx;
+    ctx.events.reserve(n);
+    for(std::size_t i = 0; i < n; i++)
+    {
+      values.push_back(make_param_value(
+          infos[i], std::clamp(saved[i], infos[i].min_value, infos[i].max_value)));
+      // One value can make those of the next ones invalid
+      values.back().cookie = nullptr;
+      ctx.events.push_back(&values.back().header);
+    }
+    flushEvents(*plugin, *params, ctx);
+  };
+
+  // A rescan asked for meanwhile would read values that are not all there yet
+  m_restoringValues = true;
+  send();
+  // A mode can change the ranges of the others, and what they are
+  if(m_pendingRescanFlags & (CLAP_PARAM_RESCAN_ALL | CLAP_PARAM_RESCAN_INFO))
+    if(refreshParamInfoIfStable())
+      send();
+  m_restoringValues = false;
+  if(const auto flags = std::exchange(m_pendingRescanFlags, 0))
+    onParamRescan(flags);
 }
 
 void Model::setupControlInlet(
     const clap_plugin_params_t& params, const clap_param_info_t& info, int index,
-    Process::ControlInlet* inlet)
+    Process::ControlInlet* inlet, bool loading)
 {
   inlet->displayHandledExplicitly = true; //(info.flags & CLAP_PARAM_IS_HIDDEN) != 0;
 
@@ -1450,7 +1498,11 @@ void Model::setupControlInlet(
   // FIXME if we load we do not want to change the GUI inlet value, instead we
   // want to reapply it to the state (so that an inlet with a LFO as input does not
   // change its value randomly on every load
-  if(params.get_value && params.get_value(m_plugin->plugin, info.id, &val))
+  if(loading && m_loadedState.isEmpty())
+  {
+    // Only the control has what was saved: see restoreValues
+  }
+  else if(params.get_value && params.get_value(m_plugin->plugin, info.id, &val))
   {
     inlet->setValue(val);
   }
@@ -1654,7 +1706,7 @@ void Model::createControls(bool loading)
               inlet = new Process::FloatSlider(
                   param_name, Id<Process::Port>(getStrongId(m_inlets)), this);
 
-            setupControlInlet(*params, info, index, inlet);
+            setupControlInlet(*params, info, index, inlet, false);
 
             m_inlets.push_back(inlet);
           }
@@ -1662,7 +1714,7 @@ void Model::createControls(bool loading)
           {
             setupControlInlet(
                 *params, info, index,
-                qobject_cast<Process::ControlInlet*>(m_inlets[cur_inlet]));
+                qobject_cast<Process::ControlInlet*>(m_inlets[cur_inlet]), true);
           }
 
           // Store parameter info for executor
@@ -1703,6 +1755,9 @@ void Model::createControls(bool loading)
   for(std::size_t i = 0; i < m_plugin->m_parameters_outs.size(); ++i)
     m_plugin->param_outs_by_id.emplace(
         m_plugin->m_parameters_outs[i].id, static_cast<std::uint32_t>(i));
+
+  if(loading && m_loadedState.isEmpty())
+    restoreValues();
 
   inletsChanged();
   outletsChanged();
@@ -1784,6 +1839,24 @@ void Model::loadPreset(const Process::Preset& preset)
         }
       }
     }
+    else
+    {
+      // Without a state extension
+      if(m_plugin->state.load(std::memory_order_acquire) == PluginInstance::Inactive)
+      {
+        currentlyReadingValues = true;
+        Process::loadPresetControls(doc, *this);
+        currentlyReadingValues = false;
+        restoreValues();
+      }
+      else
+      {
+        // Its node sends what differs from the controls: first those have to be
+        // what the plug-in has now, which can have moved since they were read
+        refreshParamValues();
+        Process::loadPresetControls(doc, *this);
+      }
+    }
   }
   // Try preset load extension (for file-based and builtin presets)
   else if(auto loc_it = obj.FindMember("PresetLocation"); loc_it != obj.MemberEnd())
@@ -1854,6 +1927,11 @@ Process::Preset Model::savePreset() const noexcept
   JSONReader r;
   r.stream.StartObject();
   r.obj["State"] = data.toBase64();
+  if(data.isEmpty())
+  {
+    r.stream.Key("Controls");
+    Process::saveFixedControls(r, *this);
+  }
   r.stream.EndObject();
   p.data = r.toByteArray();
   return p;
@@ -2234,6 +2312,12 @@ void Model::onParamRescan(clap_param_rescan_flags flags)
 {
   if(!m_plugin || !m_plugin->plugin)
     return;
+
+  if(m_restoringValues)
+  {
+    m_pendingRescanFlags |= flags;
+    return;
+  }
 
   // RESCAN_ALL needs deactivation; defer if executing.
   if((flags & CLAP_PARAM_RESCAN_ALL) && executing())
