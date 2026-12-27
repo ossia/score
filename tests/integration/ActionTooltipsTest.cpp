@@ -28,7 +28,7 @@ QString native(const QKeySequence& keys)
   return keys.toString(QKeySequence::NativeText);
 }
 
-//! The keys at the end of the name: "Select and Move (S, M)" gives S and M
+//! The keys at the end of the name: "Do it (S, M)" gives S and M
 QStringList shownKeys(const QString& tip)
 {
   const QString name = nameLine(tip);
@@ -72,7 +72,8 @@ TEST_CASE("Every action with a shortcut shows it in its tooltip", "[integration]
     // The keys that are shown are those that work, once
     for(const auto* act :
         {ctx.actions.action<Actions::Undo>().action(),
-         ctx.actions.action<Actions::Redo>().action()})
+         ctx.actions.action<Actions::Redo>().action(),
+         ctx.actions.action<Actions::SelectTool>().action()})
     {
       REQUIRE(act);
       INFO(act->toolTip().toStdString());
@@ -83,6 +84,9 @@ TEST_CASE("Every action with a shortcut shows it in its tooltip", "[integration]
       CHECK(shownKeys(act->toolTip()) == QStringList{keys.front()});
       CHECK(nameLine(act->toolTip()).count(QLatin1Char('(')) == 1);
     }
+    CHECK(
+        ctx.actions.action<Actions::SelectTool>().action()->shortcuts()
+        == QList<QKeySequence>{Qt::Key_S});
   });
 }
 

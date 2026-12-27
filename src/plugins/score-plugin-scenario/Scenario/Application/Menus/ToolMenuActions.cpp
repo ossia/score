@@ -74,8 +74,7 @@ ToolMenuActions::ToolMenuActions(ScenarioApplicationPlugin* parent)
   // SELECT AND MOVE
   m_selecttool = makeToolbarAction(
       tr("Select and Move"), m_scenarioToolActionGroup, Scenario::Tool::Select, tr("S"));
-  m_selecttool->setShortcuts({Qt::Key_S, Qt::Key_M});
-  score::setHelp(m_selecttool, {"Select and Move (S, M)"});
+  score::setHelp(m_selecttool, tr("Select and Move"));
   m_selecttool->setObjectName("Select");
   m_selecttool->setChecked(true);
 
