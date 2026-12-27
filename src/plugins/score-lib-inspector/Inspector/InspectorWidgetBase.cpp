@@ -97,10 +97,9 @@ void InspectorWidgetBase::updateAreaLayout(const std::vector<QWidget*>& contents
 
 void InspectorWidgetBase::fillArea(QWidget* const* contents, std::size_t count)
 {
-  while(!m_scrollAreaLayout->isEmpty())
+  // Not isEmpty(), which ignores stretches and hidden widgets
+  while(auto* item = m_scrollAreaLayout->takeAt(0))
   {
-    auto item = m_scrollAreaLayout->takeAt(m_scrollAreaLayout->count() - 1);
-
     delete item->widget();
     delete item;
   }
