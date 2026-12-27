@@ -91,7 +91,7 @@ QWidget* ScenarioInspectorWidgetFactoryWrapper::make(
 bool ScenarioInspectorWidgetFactoryWrapper::update(
     QWidget* cur, const QList<const IdentifiedObjectAbstract*>& obj) const
 {
-  if(obj.size() <= 1)
+  if(obj.size() <= 1 || !matches(obj))
     return false;
 
   auto w = qobject_cast<SummaryInspectorWidget*>(cur);
