@@ -974,6 +974,14 @@ TEST_CASE("Scenes, lanes and pads are edited with the same words", "[js]")
            "Score.addLane(sequencer, {process: 'Smooth', bypassed: true});");
     CHECK(js.run("Score.pads(rack)[1].cuts[0]").toInt() == 0);
     CHECK(js.run("Score.pads(rack)[0].note").toInt() == 50);
+    CHECK(js.run("Score.pads(rack)[0].upTo === null").toBool());
+    js.run("Score.setPad(rack, 0, {upTo: 60})");
+    CHECK(js.run("Score.pads(rack)[0].upTo").toInt() == 60);
+    js.run("Score.setPad(rack, 0, {note: 52})");
+    CHECK(js.run("Score.pads(rack)[0].upTo").toInt() == 62);
+    js.refuses("Score.setPad(rack, 0, {upTo: 40})", "upTo");
+    js.run("Score.setPad(rack, 0, {note: 50, upTo: null})");
+    CHECK(js.run("Score.pads(rack)[0].upTo === null").toBool());
     CHECK(js.run("Score.lanes(sequencer)[0].bypassed").toBool());
     js.run("Score.createProcess(Score.padContent(rack, 0), 'Smooth', '');"
            "Score.createProcess(Score.laneContent(sequencer, 0), 'Smooth', '');");

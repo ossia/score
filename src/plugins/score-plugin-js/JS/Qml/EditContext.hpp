@@ -1146,10 +1146,11 @@ public:
   //////////
   // Of a note rack. `pad` is an index, or the name that the pad shows.
 
-  //! [{name, note, sends, color, volume, pan, muted, solo, gate, cuts, cutsItself,
-  //! runsFreely}]:
+  //! [{name, note, upTo, sends, color, volume, pan, muted, solo, gate, cuts,
+  //! cutsItself, runsFreely}]:
   //! the note it answers to and the one its processes receive, from 0 to 127, null
-  //! for the same one;
+  //! for the same one; upTo, the last of the notes that it answers to, null for that
+  //! one only: its processes receive notes as far apart as the keys;
   //! gate, "hold" or "toggle", until when it plays, null for that of the rack; the
   //! indices of the pads that a hit of this one cuts; runsFreely, whether its
   //! images follow the time of the score instead of starting at each hit.

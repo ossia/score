@@ -820,7 +820,7 @@ int32_t loadPad(
   else
   {
     pad.id = model.newPadId();
-    pad.note = model.freeNote(note.value_or(pad.note));
+    pad.note = model.freePlace(note.value_or(pad.note));
     pads.push_back(pad);
   }
   if(paste)

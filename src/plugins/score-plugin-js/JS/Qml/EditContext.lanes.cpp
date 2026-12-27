@@ -614,6 +614,8 @@ QVariantList EditJsContext::pads(QObject* obj)
         QVariantMap{
             {"name", rack->padName(p)},
             {"note", p.note},
+            {"upTo",
+             p.notesAbove > 0 ? QVariant{p.lastNote()} : QVariant::fromValue(nullptr)},
             {"sends", p.sends ? QVariant{*p.sends} : QVariant::fromValue(nullptr)},
             {"color", p.color.name()},
             {"volume", p.volume},
@@ -711,11 +713,11 @@ bool EditJsContext::editPad(
     const bool adding = std::string_view{function} == "addPad";
     if(!(adding ? checkOptions(
                       settings, function,
-                      {"name", "note", "sends", "color", "volume", "pan", "muted", "solo",
+                      {"name", "note", "upTo", "sends", "color", "volume", "pan", "muted", "solo",
                        "gate", "cuts", "cutsItself", "runsFreely", "process", "data"})
                 : checkOptions(
                       settings, function,
-                      {"name", "note", "sends", "color", "volume", "pan", "muted", "solo",
+                      {"name", "note", "upTo", "sends", "color", "volume", "pan", "muted", "solo",
                        "gate", "cuts", "cutsItself", "runsFreely"})))
       return false;
     SettingsReader r{*this, settings, function};
@@ -725,6 +727,19 @@ bool EditJsContext::editPad(
     if(name != p.rack->padName(res))
       res.name = std::move(name);
     r.read("note", res.note);
+    if(r.has("upTo") && r.at("upTo").isNull())
+    {
+      res.notesAbove = 0;
+    }
+    else if(r.has("upTo"))
+    {
+      uint8_t last = res.note;
+      r.read("upTo", last);
+      if(last < res.note)
+        r.wrong(QStringLiteral("\"upTo\" is below the note"));
+      else
+        res.notesAbove = last - res.note;
+    }
     if(r.has("sends") && r.at("sends").isNull())
     {
       res.sends.reset();

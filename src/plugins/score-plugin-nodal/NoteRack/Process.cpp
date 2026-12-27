@@ -39,6 +39,7 @@ void normalize(Pad& p) noexcept
   p.pan = sane(p.pan, 0.f, -1.f, 1.f);
   p.volume = Process::boundedVolume(p.volume);
   p.note &= 0x7F;
+  p.notesAbove &= 0x7F;
   if(p.sends)
     *p.sends &= 0x7F;
   if(p.gate)
@@ -50,6 +51,13 @@ QString noteName(int note)
   static constexpr const char* names[12]
       = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   return QString::fromLatin1(names[note % 12]) + QString::number(note / 12 - 1);
+}
+
+QString notesName(const Pad& p)
+{
+  return p.lastNote() > p.note
+             ? QStringLiteral("%1 - %2").arg(noteName(p.note), noteName(p.lastNote()))
+             : noteName(p.note);
 }
 
 QString gateName(Gate g)
@@ -236,15 +244,30 @@ int32_t Model::newPadId() const noexcept
   return id + 1;
 }
 
-uint8_t Model::freeNote(int from) const noexcept
+static uint8_t firstNote(int from, auto isFree) noexcept
 {
   for(int i = 0; i < 128; i++)
-  {
-    const auto n = uint8_t((from + i) & 0x7F);
-    if(!ossia::any_of(m_pads, [n](auto& p) { return p.note == n; }))
+    if(const auto n = uint8_t((from + i) & 0x7F); isFree(n))
       return n;
-  }
   return uint8_t(from & 0x7F);
+}
+
+uint8_t Model::freePlace(int from) const noexcept
+{
+  return firstNote(from, [this](uint8_t n) {
+    return !ossia::any_of(m_pads, [n](auto& p) { return p.note == n; });
+  });
+}
+
+uint8_t Model::freeNote() const noexcept
+{
+  constexpr int first = 36;
+  const auto n = firstNote(first, [this](uint8_t n) {
+    return !ossia::any_of(
+        m_pads, [n](auto& p) { return p.note <= n && n <= p.lastNote(); });
+  });
+  // They have them all: over one of them then
+  return n == first ? freePlace(first) : n;
 }
 
 Scenario::CellGrid Model::cellGrid() const
@@ -430,7 +453,7 @@ template <>
 SCORE_PLUGIN_NODAL_EXPORT void DataStreamReader::read(const NoteRack::Pad& p)
 {
   m_stream << p.id << p.pan << p.volume << p.graph << p.source << p.cuts << p.name
-           << p.color << p.backTo << p.note << p.sends << p.gate << p.mute << p.solo
+           << p.color << p.backTo << p.note << p.notesAbove << p.sends << p.gate << p.mute << p.solo
            << p.cutsItself << p.runsFreely;
 }
 
@@ -438,7 +461,7 @@ template <>
 SCORE_PLUGIN_NODAL_EXPORT void DataStreamWriter::write(NoteRack::Pad& p)
 {
   m_stream >> p.id >> p.pan >> p.volume >> p.graph >> p.source >> p.cuts >> p.name
-      >> p.color >> p.backTo >> p.note >> p.sends >> p.gate >> p.mute >> p.solo >> p.cutsItself
+      >> p.color >> p.backTo >> p.note >> p.notesAbove >> p.sends >> p.gate >> p.mute >> p.solo >> p.cutsItself
       >> p.runsFreely;
 }
 
@@ -460,6 +483,8 @@ SCORE_PLUGIN_NODAL_EXPORT void JSONReader::read(const NoteRack::Pad& p)
   if(p.backTo.valid())
     obj["BackTo"] = p.backTo;
   obj["Note"] = int(p.note);
+  if(p.notesAbove > 0)
+    obj["NotesAbove"] = int(p.notesAbove);
   if(p.sends)
     obj["Sends"] = int(*p.sends);
   obj["Pan"] = p.pan;
@@ -497,6 +522,7 @@ SCORE_PLUGIN_NODAL_EXPORT void JSONWriter::write(NoteRack::Pad& p)
   if(auto v = obj.tryGet("BackTo"))
     p.backTo <<= *v;
   p.note = number("Note", p.note);
+  p.notesAbove = number("NotesAbove", 0);
   if(obj.tryGet("Sends"))
     p.sends = number("Sends", p.note);
   if(auto v = obj.tryGet("Pan"))

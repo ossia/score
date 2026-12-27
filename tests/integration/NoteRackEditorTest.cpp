@@ -558,8 +558,8 @@ TEST_CASE("Note rack editor: pads and their settings", "[noterack][ui][gui]")
       const View::Hit mute{Part::PadMute, m.pad(id)->note, id};
       CHECK(e.view->hit(e.at(mute)) == mute);
     }
-    for(auto part : {Part::Split, Part::Color, Part::Name, Part::Note, Part::Cuts,
-                     Part::Sends, Part::Gate, Part::Outlets, Part::Menu})
+    for(auto part : {Part::Split, Part::Color, Part::Name, Part::Note, Part::UpTo,
+                     Part::Cuts, Part::Sends, Part::Gate, Part::Outlets, Part::Menu})
       CHECK(e.view->hit(e.at({part})) == View::Hit{part});
     // The lowest note at the bottom left
     CHECK(e.note(36).y() > e.note(48).y());
@@ -2287,6 +2287,62 @@ TEST_CASE("Note rack: a pad is named after its file", "[noterack][ui][gui]")
   });
 }
 
+TEST_CASE("Note rack editor: a pad on several notes", "[noterack][range][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    auto& stack = doc.commandStack();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 60, js_key, bell(0.5), dc);
+    Editor e{doc, m};
+    e.view->selectPad(a);
+    const auto one = score::test::save_as_json(doc);
+    CHECK(!one.contains("NotesAbove"));
+
+    int n = e.commands();
+    const auto last = e.at({Part::UpTo});
+    e.drag({last, last - QPointF{0., 30.}, last - QPointF{0., 72.}});
+    CHECK(e.commands() == n + 1);
+    CHECK(m.pad(a)->note == 36);
+    CHECK(m.pad(a)->lastNote() == 48);
+    CHECK(notesName(*m.pad(a)) == "C2 - C3");
+    CHECK(score::test::save_as_json(doc).contains("NotesAbove"));
+    stack.undo();
+    CHECK(score::test::save_as_json(doc) == one);
+    stack.redo();
+    // Not under the first one
+    e.drag({last, last + QPointF{0., 300.}});
+    CHECK(m.pad(a)->lastNote() == 36);
+    stack.undo();
+    CHECK(m.pad(a)->lastNote() == 48);
+
+    // They go with it, and are there again after the end of the keyboard
+    const auto note = e.at({Part::Note});
+    e.drag({note, note - QPointF{0., 24.}});
+    CHECK(m.pad(a)->note == 40);
+    CHECK(m.pad(a)->lastNote() == 52);
+    auto p = *m.pad(a);
+    p.note = 120;
+    setPad(m, p, dc);
+    CHECK(m.pad(a)->lastNote() == 127);
+    stack.undo();
+    swapNotes(m, a, b, dc);
+    CHECK(m.pad(a)->lastNote() == 72);
+    CHECK(m.pad(b)->lastNote() == 40);
+    stack.undo();
+    stack.undo();
+
+    // The first note without a pad, but the squares over the first one are free
+    CHECK(m.freeNote() == 49);
+    CHECK(m.freePlace(37) == 37);
+
+    e.twice({Part::UpTo});
+    CHECK(m.pad(a)->lastNote() == 36);
+    CHECK(m.freeNote() == 37);
+    stack.undo();
+  });
+}
+
 TEST_CASE("Note rack editor: the pads, their bar and the nodes share the height", "[noterack][ui][gui]")
 {
   in_editor([](score::Document& doc, Model& m) {
@@ -2295,7 +2351,8 @@ TEST_CASE("Note rack editor: the pads, their bar and the nodes share the height"
     addPad(m, -1, 38, js_key, bell(0.5), dc);
     Editor e{doc, m};
     e.view->selectPad(a);
-    const std::array fields{Part::Note, Part::Cuts, Part::Sends, Part::Gate};
+    const std::array fields{
+        Part::Note, Part::UpTo, Part::Cuts, Part::Sends, Part::Gate};
     for(double width : {120., 200., 280., 420., 760., 1500.})
       for(double height : {100., 154., 182., 183., 250., 278., 279., 400., 640., 1400.})
       {

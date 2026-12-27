@@ -57,6 +57,7 @@ public:
     Color,
     Name,
     Note,
+    UpTo,
     Cuts,
     Sends,
     Gate,

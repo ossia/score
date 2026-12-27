@@ -394,6 +394,7 @@ TEST_CASE("Note rack: everything is saved", "[noterack][app]")
     p.pan = -0.5f;
     p.volume = 0.25f;
     p.sends = 72;
+    p.notesAbove = 11;
     p.gate = Gate::Toggle;
     p.mute = p.solo = p.cutsItself = p.runsFreely = true;
     p.backTo = 3.5f;

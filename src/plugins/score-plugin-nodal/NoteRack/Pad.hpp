@@ -8,6 +8,7 @@
 
 #include <score_plugin_nodal_export.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -45,9 +46,12 @@ struct Pad
   score::ColorRef color{};
   //! What the values go back to when the pad closes; without one, they stay.
   ossia::value backTo;
-  //! The note it answers to.
+  //! The note it answers to, or the lowest of them.
   uint8_t note{36};
-  //! The one its graph receives; without one, the same.
+  //! How many it answers to over that one: they go with it wherever it goes.
+  uint8_t notesAbove{};
+  //! The one its graph receives for the lowest note; without one, the same. The
+  //! others are as far from it as their keys are.
   std::optional<uint8_t> sends;
   //! Without one, that of the rack.
   std::optional<Gate> gate;
@@ -58,6 +62,10 @@ struct Pad
   bool runsFreely{};
 
   uint8_t sentNote() const noexcept { return sends.value_or(note); }
+  uint8_t lastNote() const noexcept
+  {
+    return uint8_t(std::min(note + notesAbove, 127));
+  }
   bool operator==(const Pad&) const noexcept = default;
 };
 
@@ -76,6 +84,9 @@ constexpr int noteOf(int bank, int place) noexcept
 
 //! Middle C, 60, is C4.
 [[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT QString noteName(int note);
+
+//! "C2", or "C2 - B3" for several
+[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT QString notesName(const Pad& p);
 
 [[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT QString gateName(Gate g);
 

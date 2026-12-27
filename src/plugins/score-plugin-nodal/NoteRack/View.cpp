@@ -120,6 +120,13 @@ double widthOf(const QFont& font, const QString& text)
   return std::ceil(QFontMetricsF{font}.horizontalAdvance(text));
 }
 
+//! All of its notes where there is room for them
+QString notesText(const Pad& pad, double width)
+{
+  constexpr double wide = 110.;
+  return width >= wide ? notesName(pad) : noteName(pad.note);
+}
+
 Process::Signals signalsOf(const Model& model, const Pad& pad)
 {
   const auto graph = model.graph(pad);
@@ -142,10 +149,11 @@ struct Field
   QString label;
 };
 //! Of the bar, in the order in which they are kept when it gets narrow
-std::array<Field, 4> fields()
+std::array<Field, 5> fields()
 {
   return {
       {{View::Part::Note, 38., View::tr("Note")},
+       {View::Part::UpTo, 38., View::tr("Up to")},
        {View::Part::Cuts, 96., View::tr("Cuts")},
        {View::Part::Sends, 38., View::tr("Sends")},
        {View::Part::Gate, 52., {}}}};
@@ -595,7 +603,10 @@ QRectF View::rect(Hit h) const noexcept
         const double right = r.right() - 8.;
         if(h.part == Part::PadPan)
           return lastLine(r, right - pan_width, right);
-        return lastLine(r, r.x() + 34., right - (pan ? pan_width + 8. : 0.));
+        const double notes
+            = name_left + widthOf(skin().Medium7Pt, notesText(*pad, r.width())) + 8.;
+        return lastLine(
+            r, r.x() + std::max(34., notes), right - (pan ? pan_width + 8. : 0.));
       }
       // Those that are on go before the name, the others after it
       const auto all = Process::MuteSolo::place(r, tall, true, true);
@@ -627,7 +638,7 @@ View::Hit View::hit(QPointF pos) const noexcept
   if(pos.y() >= padsHeight())
   {
     for(auto part :
-        {Part::Split, Part::Color, Part::Name, Part::Note, Part::Cuts, Part::Sends,
+        {Part::Split, Part::Color, Part::Name, Part::Note, Part::UpTo, Part::Cuts, Part::Sends,
          Part::Gate, Part::Outlets, Part::Menu, Part::Nodes})
       if(rect({part}).contains(pos))
         return {part};
@@ -812,7 +823,7 @@ QRectF View::nameRect(const NoteRack::Pad& pad) const noexcept
   }
   if(!nameOf(m_model, pad).isEmpty() && line.width() >= 60.)
     line.setRight(
-        line.right() - widthOf(skin().Medium7Pt, noteName(pad.note)) - 4.);
+        line.right() - widthOf(skin().Medium7Pt, notesText(pad, r.width())) - 4.);
   return {line.x(), r.y(), line.width(), r.height()};
 }
 
@@ -947,7 +958,7 @@ void View::paintPad(QPainter& p, int note) const
       p.setFont(sk.Medium7Pt);
       p.setPen(empty ? pen : QPen{mix(style().label, style().light, light)});
       score::drawTextIn(
-          p, lastLine(r, text.left(), text.right()), Qt::AlignLeft, noteName(note));
+          p, lastLine(r, text.left(), text.right()), Qt::AlignLeft, notesText(pad, r.width()));
     }
     else if(r.height() >= 9.)
     {
@@ -959,7 +970,7 @@ void View::paintPad(QPainter& p, int note) const
         p.setPen(empty ? pen : QPen{mix(style().label, style().light, light)});
         score::drawTextIn(
             p, QRectF{text.x(), r.y(), line, r.height()},
-            name.isEmpty() ? Qt::AlignLeft : Qt::AlignRight, noteName(note));
+            name.isEmpty() ? Qt::AlignLeft : Qt::AlignRight, notesText(pad, r.width()));
       }
       p.setPen(pen);
       drawName(p, named, name, shortened.has_value());
@@ -1112,6 +1123,7 @@ void View::paintBar(QPainter& p) const
   p.setFont(sk.Medium8Pt);
 
   value(Part::Note, noteName(pad.note));
+  value(Part::UpTo, noteName(pad.lastNote()), pad.notesAbove > 0);
   value(Part::Sends, noteName(pad.sentNote()), pad.sends.has_value());
   value(Part::Gate, gateName(m_model.gateOf(pad)), pad.gate.has_value());
   QStringList cuts;
@@ -1187,6 +1199,8 @@ QString View::toolTipOf(Hit h) const
       return pad ? m_model.padName(*pad) : QString{};
     case Part::Note:
       return tr("Note that plays the pad");
+    case Part::UpTo:
+      return tr("Highest note that plays the pad");
     case Part::Sends:
       return pad && pad->sends ? tr("Note that its processes receive")
                                : tr("Note that its processes receive: that of the pad");
@@ -1221,7 +1235,7 @@ void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
   m_mouse = event->pos();
   const auto h = hit(event->pos());
   const bool moved = std::exchange(m_hover, h) != h;
-  if(h.part == Part::Note || h.part == Part::Sends)
+  if(h.part == Part::Note || h.part == Part::UpTo || h.part == Part::Sends)
     setCursor(Qt::SizeVerCursor);
   else if(h.part == Part::Split && canSplit())
     setCursor(Qt::SplitVCursor);
@@ -1311,9 +1325,12 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
       m_origin.ry() -= padsHeight();
       break;
     case Part::Note:
+    case Part::UpTo:
     case Part::Sends:
       m_drag = Drag::Value;
-      m_value = h.part == Part::Note ? pad->note : pad->sentNote();
+      m_value = h.part == Part::Note   ? pad->note
+                : h.part == Part::UpTo ? pad->lastNote()
+                                       : pad->sentNote();
       break;
     case Part::PadVolume:
     case Part::PadPan: {
@@ -1333,12 +1350,15 @@ void View::dragValue(QPointF pos)
 {
   const auto pad = m_model.pad(m_selected);
   const int v = std::clamp(
-      m_value + int(std::lround((m_origin.y() - pos.y()) / 6.)), 0, 127);
+      m_value + int(std::lround((m_origin.y() - pos.y()) / 6.)),
+      pad && m_pressed.part == Part::UpTo ? pad->note : 0, 127);
   if(!pad || (v == m_value && !m_edited))
     return;
   auto p = *pad;
   if(m_pressed.part == Part::Note)
     p.note = uint8_t(v);
+  else if(m_pressed.part == Part::UpTo)
+    p.notesAbove = uint8_t(v - p.note);
   else
     p.sends = uint8_t(v);
   m_edited = true;
@@ -1491,13 +1511,17 @@ void View::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
         actions.rename(m_selected);
       return;
     }
-    if(const auto pad = m_model.pad(m_selected); h.part == Part::Sends && pad)
+    if(const auto pad = m_model.pad(m_selected);
+       pad && (h.part == Part::Sends || h.part == Part::UpTo))
     {
       event->accept();
-      if(pad->sends)
-      {
-        auto p = *pad;
+      auto p = *pad;
+      if(h.part == Part::Sends)
         p.sends.reset();
+      else
+        p.notesAbove = 0;
+      if(p != *pad)
+      {
         actions.edit(std::move(p));
         actions.editFinished();
       }

@@ -108,8 +108,10 @@ public:
   //! usual one, 1 for all of it. Saved, but no edit of the document.
   double padsPart() const noexcept { return m_padsPart; }
   void setPadsPart(double part) const noexcept { m_padsPart = std::clamp(part, 0., 1.); }
-  //! The first one from there on that no pad answers to.
-  uint8_t freeNote(int from = 36) const noexcept;
+  //! The first one from the usual ones on that no pad answers to.
+  uint8_t freeNote() const noexcept;
+  //! The first one from there on where no pad is, though one can answer to it.
+  uint8_t freePlace(int from) const noexcept;
 
   //! Whether something of this type comes out of the graph.
   bool makes(const Pad& p, Process::PortType type) const;

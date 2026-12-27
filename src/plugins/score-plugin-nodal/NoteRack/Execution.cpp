@@ -505,6 +505,7 @@ ossia::note_rack_node::layout Executor::makeLayout() const
            .takes_notes = m_pads[i].takesNotes},
         .graph = m_pads[i].graph ? m_pads[i].generation : 0,
         .note = p.note,
+        .last_note = p.lastNote(),
         .enabled = isEnabled(pads, p)};
     for(int32_t c : p.cuts)
       if(auto it = ossia::find_if(pads, [c](auto& o) { return o.id == c; });
