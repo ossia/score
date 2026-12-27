@@ -9,6 +9,7 @@
 #include <Midi/MidiExecutor.hpp>
 #include <Midi/MidiFactory.hpp>
 #include <Midi/MidiNoteEditor.hpp>
+#include <Midi/MidiThumbnail.hpp>
 
 #include <score/plugins/FactorySetup.hpp>
 
@@ -28,6 +29,7 @@ std::vector<score::InterfaceBase*> score_plugin_midi::factories(
   return instantiate_factories<
       score::ApplicationContext,
       FW<Process::ProcessModelFactory, Midi::ProcessFactory, Patternist::ProcessFactory>,
+      FW<Process::ThumbnailPainter, Midi::ThumbnailPainter>,
       FW<Process::LayerFactory, Midi::LayerFactory, Patternist::LayerFactory>,
       FW<Execution::ProcessComponentFactory, Midi::Executor::ComponentFactory,
          Patternist::ExecutorFactory>,

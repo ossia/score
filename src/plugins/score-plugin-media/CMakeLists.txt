@@ -29,6 +29,7 @@ set(HDRS ${HDRS}
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Inspector/Factory.hpp"
 
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundFactory.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundThumbnail.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundMetadata.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundModel.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundPresenter.hpp"
@@ -91,6 +92,7 @@ set(HDRS ${HDRS}
 
     "${CMAKE_CURRENT_SOURCE_DIR}/Video/VideoInterface.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Video/VideoPixelFormat.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundThumbnail.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Video/VideoPixelFormat.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Video/VideoDecoder.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Video/CameraInput.hpp"
