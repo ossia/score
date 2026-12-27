@@ -4984,12 +4984,24 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     score::test::write_ramp_wav(path, 48000, 24000);
     QMimeData file;
     file.setUrls({QUrl::fromLocalFile(path)});
+    // Of the corners, on what is behind them
     const auto strongest = [&](CellIndex i) {
       const auto img = drawn(f, f.view.rect(i));
-      int res = 0;
+      const QColor back = img.pixelColor(img.width() / 2, 8);
+      const auto lum = [](QColor c) {
+        const auto lin = [](double v) {
+          return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF())
+               + 0.05;
+      };
+      double res = 1.;
       for(int y = 0; y < img.height(); y++)
-        for(int x = 0; x < img.width(); x++)
-          res = std::max(res, qGray(img.pixel(x, y)));
+        for(int x = 0; x < 12; x++)
+        {
+          const double a = lum(img.pixelColor(x, y)), b = lum(back);
+          res = std::max(res, std::max(a, b) / std::min(a, b));
+        }
       return res;
     };
     const QPoint at = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 0)));
@@ -4998,10 +5010,10 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     QDragMoveEvent move{at, Qt::CopyAction, &file, Qt::LeftButton, {}};
     QApplication::sendEvent(f.gv.viewport(), &move);
     f.shot("places");
-    const int there = strongest({1, 0}), later = strongest({1, 2});
+    const double there = strongest({1, 0}), later = strongest({1, 2});
     CAPTURE(there, later);
-    CHECK(later > 0);
-    CHECK(later * 3 < there * 2);
+    CHECK(later >= 3.);
+    CHECK(later < 0.8 * there);
     QDragLeaveEvent leave;
     QApplication::sendEvent(f.gv.viewport(), &leave);
   });

@@ -93,8 +93,6 @@ constexpr double muted_opacity = 0.35;
 constexpr double mark_width = 11.;
 //! Of paintQuantization
 constexpr double glyph_width = 16.;
-//! Of the places in a scene or a lane that does not exist
-constexpr double not_there_yet = 0.35;
 //! In a small view
 constexpr double squeezed_header = 64.;
 constexpr double squeezed_add = 14.;
@@ -1315,9 +1313,7 @@ void View::paint_impl(QPainter* painter) const
         // Nothing is there yet: only what can be done in it is shown.
         if(m_fits)
         {
-          p.setOpacity(not_there_yet);
-          style.emptyPlace(p, cell, Process::Place::Fits);
-          p.setOpacity(1.);
+          style.emptyPlace(p, cell, Process::Place::FitsLater);
         }
         else if(hovered)
           style.emptyPlace(p, cell, Process::Place::Hovered);

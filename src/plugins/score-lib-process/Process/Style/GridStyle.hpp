@@ -25,6 +25,8 @@ enum class Place : uint8_t
   Hovered,
   //! What is dragged can go there,
   Fits,
+  //! and what is not there yet is made for it,
+  FitsLater,
   //! and would if it was dropped now.
   Lands
 };
