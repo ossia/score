@@ -407,7 +407,7 @@ std::vector<float> renderClip(
     ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
     p.state(tick);
     node.run(tick, ossia::exec_state_facade{&state});
-    node.disable();
+    node.requested_tokens.clear();
     ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
     REQUIRE(audio->channels() > output);
     const auto& channel = audio->channel(output);
@@ -574,8 +574,8 @@ void checkRunningInterval(
       tempo = token.tempo;
       node->run(token, ossia::exec_state_facade{&state});
     }
-    node->disable();
-    interval.node->disable();
+    node->requested_tokens.clear();
+    interval.node->requested_tokens.clear();
     ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
     CAPTURE(n);
     REQUIRE(count == 1);
