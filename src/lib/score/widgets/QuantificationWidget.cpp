@@ -134,12 +134,23 @@ QIcon quantizationIcon(double rate)
 QuantificationWidget::QuantificationWidget(QWidget* parent)
     : QComboBox{parent}
 {
-  addItems(
-      {tr("Parent"), tr("Free"), tr("8 bars"), tr("4 bars"), tr("2 bars"), tr("1 bar "),
-       tr("1/2   "), tr("1/4   "), tr("1/8   "), tr("1/16  "), tr("1/32  ")});
+  for(const auto& [name, rate] : choices())
+    addItem(quantizationIcon(rate), name);
   connect(this, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     quantificationChanged(quantificationForIndex(idx));
   });
+}
+
+std::vector<std::pair<QString, double>> QuantificationWidget::choices()
+{
+  const QString names[]{
+      tr("Parent"), tr("Free"),   tr("8 bars"), tr("4 bars"), tr("2 bars"), tr("1 bar "),
+      tr("1/2   "), tr("1/4   "), tr("1/8   "), tr("1/16  "), tr("1/32  ")};
+  std::vector<std::pair<QString, double>> res;
+  res.reserve(std::size(names));
+  for(int i = 0; i < std::ssize(names); i++)
+    res.emplace_back(names[i], quantificationForIndex(i));
+  return res;
 }
 
 double QuantificationWidget::quantification() const noexcept

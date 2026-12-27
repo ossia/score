@@ -5,6 +5,8 @@
 // The fixture is a ramp, sample[i] == i / frames, so a sample read back names
 // the file frame it came from.
 
+#include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/nodes/sound_libav.hpp>
 #include <ossia/detail/flicks.hpp>
 #include <ossia/detail/libav.hpp>
@@ -328,5 +330,139 @@ TEST_CASE("sound_libav positions in the rate it outputs at", "[libav][seek]")
     const double want = double(s) * rate / graph_rate;
     INFO("output sample " << s);
     CHECK(frame_of(buf[0]) == Catch::Approx(want).margin(2.0));
+  }
+}
+
+TEST_CASE("sound_libav restarts inside a buffer", "[libav][restart]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.path() + "/ramp.wav";
+  make_ramp(path);
+  ossia::libav_handle h;
+  h.open(path.toStdString(), 0, 0);
+  REQUIRE(bool(h));
+  ossia::nodes::sound_libav snd;
+  snd.set_sound(std::move(h));
+
+  constexpr int buffer = 512;
+  const double per_sample = ossia::flicks_per_second<double> / rate;
+  ossia::execution_state e;
+  e.bufferSize = buffer;
+  e.sampleRate = rate;
+  e.modelToSamplesRatio = 1. / per_sample;
+  e.samplesToModelRatio = per_sample;
+
+  auto& out = *snd.root_outputs()[0]->target<ossia::audio_port>();
+  const auto play = [&](int64_t from, int start, int length, bool jump) {
+    ossia::token_request tk;
+    tk.prev_date = ossia::time_value{int64_t(from * per_sample)};
+    tk.date = ossia::time_value{int64_t((from + length) * per_sample)};
+    tk.offset = ossia::time_value{int64_t(start * per_sample)};
+    tk.speed = 1.;
+    tk.tempo = 120.;
+    tk.start_sample = start;
+    tk.length_sample = length;
+    tk.discontinuity = jump;
+    static_cast<ossia::graph_node&>(snd).run(tk, ossia::exec_state_facade{&e});
+  };
+  play(0, 0, buffer, true);
+  play(buffer, 0, buffer, false);
+  out.get().clear();
+  play(2 * buffer, 0, 300, false);
+  play(0, 300, 100, true);
+  play(100000, 400, 112, true);
+
+  REQUIRE(out.channels() == 1);
+  REQUIRE(out.channel(0).size() >= buffer);
+  const auto at = [&](int i) { return std::lround(frame_of(out.channel(0)[i])); };
+  for(int i = 0; i < 300; i++)
+    REQUIRE(std::abs(at(i) - (2 * buffer + i)) <= 1);
+  for(int i = 0; i < 100; i++)
+    REQUIRE(std::abs(at(300 + i) - i) <= 1);
+  for(int i = 0; i < 112; i++)
+    REQUIRE(std::abs(at(400 + i) - (100000 + i)) <= 1);
+}
+
+TEST_CASE("sound_libav goes back over its loops", "[libav][loop]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.path() + "/ramp.wav";
+  make_ramp(path);
+  ossia::libav_handle h;
+  h.open(path.toStdString(), 0, 0);
+  REQUIRE(bool(h));
+  ossia::nodes::sound_libav snd;
+  snd.set_sound(std::move(h));
+  snd.set_loop_info({}, {}, true);
+  snd.m_loop_duration_samples = 100;
+  snd.m_start_offset_samples = 5000;
+
+  std::vector<double> buf(512);
+  double* out[1] = {buf.data()};
+  snd.fetch_audio_backward(130, 512, out);
+  for(int i = 0; i < 512; i++)
+    REQUIRE(std::lround(frame_of(buf[i])) == 5000 + (((130 - i) % 100) + 100) % 100);
+}
+
+TEST_CASE("sound_libav repeats a few samples", "[libav][loop]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  const int loop = GENERATE(1, 10, 100, 230);
+  const bool backwards = GENERATE(false, true);
+  CAPTURE(loop, backwards);
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.path() + "/ramp.wav";
+  make_ramp(path);
+  ossia::libav_handle h;
+  h.open(path.toStdString(), 0, 0);
+  REQUIRE(bool(h));
+  auto snd = std::make_shared<ossia::nodes::sound_libav>();
+  snd->set_sound(std::move(h));
+
+  constexpr int buffer = 512;
+  constexpr int begin = 100000;
+  const auto at = [](int64_t n) {
+    return ossia::time_value{n * (ossia::flicks_per_second<int64_t> / rate)};
+  };
+  ossia::execution_state e;
+  e.bufferSize = buffer;
+  e.sampleRate = rate;
+  e.modelToSamplesRatio = double(rate) / ossia::flicks_per_second<double>;
+  e.samplesToModelRatio = ossia::flicks_per_second<double> / rate;
+
+  // As sound_process::set_repeat does
+  snd->m_repeat_start = at(begin);
+  snd->m_repeat_duration = at(loop);
+  auto& out = *snd->root_outputs()[0]->target<ossia::audio_port>();
+  // Back from the end of the third pass
+  int64_t date = backwards ? 3 * loop : 0;
+  for(int k = 0; k < 40; k++)
+  {
+    ossia::token_request tk;
+    tk.prev_date = at(begin + ((date % loop) + loop) % loop);
+    tk.date = tk.prev_date + at(backwards ? -buffer : buffer);
+    tk.speed = backwards ? -1. : 1.;
+    tk.tempo = 120.;
+    tk.start_sample = 0;
+    tk.length_sample = buffer;
+    tk.discontinuity = k == 0;
+    out.get().clear();
+    static_cast<ossia::graph_node&>(*snd).run(tk, ossia::exec_state_facade{&e});
+    REQUIRE(out.channels() == 1);
+    int wrong = 0;
+    for(int i = 0; i < buffer; i++)
+    {
+      const int64_t n = backwards ? date - 1 - i : date + i;
+      wrong += std::lround(frame_of(out.channel(0)[i])) != begin + ((n % loop) + loop) % loop;
+    }
+    REQUIRE(wrong == 0);
+    date += backwards ? -buffer : buffer;
   }
 }

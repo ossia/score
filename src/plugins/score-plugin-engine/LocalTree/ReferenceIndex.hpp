@@ -40,6 +40,9 @@ public:
 
   std::vector<QObject*> referrers(const QObject& target) const;
   std::vector<QObject*> targets(const QObject& referrer) const;
+  //! Those of a device which is not the local one, that are held somewhere
+  void forEachAddress(
+      const QString& device, const std::function<void(const ::State::Address&)>& f) const;
   struct Broken
   {
     ::State::Address address;

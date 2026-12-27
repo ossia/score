@@ -4,7 +4,13 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
+#include <Device/Node/DeviceNode.hpp>
+#include <Device/Protocol/ProtocolFactoryInterface.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Process/Commands/SetControlValue.hpp>
@@ -16,6 +22,7 @@
 #include <score/plugins/documentdelegate/DocumentDelegateFactory.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/application/OpenDocumentsFile.hpp>
 #include <core/document/DocumentBackups.hpp>
@@ -313,5 +320,94 @@ TEST_CASE("a model that cannot be loaded is not kept", "[integration][document][
           &doc->model()));
       CHECK(!model);
     }
+  });
+}
+
+TEST_CASE(
+    "a device of a protocol that is not there is kept, never connected",
+    "[integration][document][restore][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+
+    Device::DeviceSettings settings;
+    settings.name = "elsewhere";
+    settings.protocol
+        = UuidKey<Device::ProtocolFactory>{"5a0b3ab5-6d1c-4f0b-93a0-4b3b0e0a7c11"};
+    const Device::Node node{settings, nullptr};
+
+    const auto created = plug.createDeviceFromNode(node);
+    CHECK(created.get<Device::DeviceSettings>().name == "elsewhere");
+    const auto device = plug.list().findDevice("elsewhere");
+    REQUIRE(device);
+    CHECK(!device->connected());
+  });
+}
+
+TEST_CASE(
+    "a backup with a process that is not there is restored up to it",
+    "[integration][document][restore][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    using Scenario::Command::AddOnlyProcessToInterval;
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const QString path = dir.filePath("missing.score");
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+
+    const auto interval = [](score::Document& d) -> Scenario::IntervalModel& {
+      return score::IDocument::get<Scenario::ScenarioDocumentModel>(d).baseInterval();
+    };
+    const auto known = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
+    const UuidKey<Process::ProcessModel> unknown{"0d4f9a52-7f0e-4b57-8f43-6f2f0a4a5d10"};
+    const auto count = interval(*doc).processes.size();
+    for(int i = 0; i < 2; i++)
+      doc->commandStack().redoAndPush(
+          new AddOnlyProcessToInterval{interval(*doc), known, QString{}, QPointF{}});
+    REQUIRE(interval(*doc).processes.size() == count + 2);
+
+    const AddOnlyProcessToInterval missing{
+        interval(*doc), unknown, QString{}, QPointF{}};
+    CHECK_THROWS(missing.redo(doc->context()));
+    CHECK(interval(*doc).processes.size() == count + 2);
+
+    const auto backups = score::DocumentBackups::restorableDocuments();
+    const auto backup
+        = ossia::find_if(backups, [&](auto& b) { return b.filePath == path; });
+    REQUIRE(backup != backups.end());
+
+    const auto bytes = [](const auto& key) {
+      QByteArray b;
+      DataStream::Serializer s{&b};
+      s.readFrom(key);
+      return b;
+    };
+    auto commands = backup->commands;
+    const auto from = bytes(known);
+    const auto to = bytes(unknown);
+    const auto last = commands.lastIndexOf(from);
+    REQUIRE(last > commands.indexOf(from));
+    commands.replace(last, from.size(), to);
+    {
+      QFile f{backup->commandsPath};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(commands);
+    }
+
+    const auto before = ctx.docManager.documents();
+    ctx.docManager.restoreDocuments(ctx);
+    QApplication::processEvents();
+
+    score::Document* restored{};
+    for(auto* d : ctx.docManager.documents())
+      if(!ossia::contains(before, d) && d->metadata().fileName() == path)
+        restored = d;
+    REQUIRE(restored);
+    CHECK(interval(*restored).processes.size() == count + 1);
+    CHECK(restored->commandStack().undoable().size() == 1);
   });
 }

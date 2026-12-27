@@ -214,6 +214,17 @@ score_add_test(test_unit_sound_rate_conversion
   SOURCES SoundRateConversionTest.cpp
   LIBS ${_sound_rate_libs})
 
+# Clips bring nodes in and out of the graph while it plays.
+score_add_test(test_unit_dataflow_graph
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/DataflowTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_dataflow_graph PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+score_add_test(test_unit_short_loops
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/ShortLoopTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_short_loops PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # The waveform a soundfile control draws for a file that is already decoded.
 if(TARGET score_plugin_media)
   score_add_test(test_unit_waveform_button
@@ -458,6 +469,12 @@ score_add_test(test_unit_text_in_box
 # The border of what is selected, everywhere: a pixel of the screen.
 score_add_test(test_unit_selection_border
   SOURCES SelectionBorderTest.cpp
+  GUI
+  PLUGINS score_lib_process)
+
+# A name that is typed: drawn by its item, where the name is.
+score_add_test(test_unit_text_editor
+  SOURCES TextEditorTest.cpp
   GUI
   PLUGINS score_lib_process)
 
@@ -2004,6 +2021,14 @@ if(TARGET score_plugin_engine)
   score_add_test(test_unit_execution_state_state_tick
     SOURCES ExecutionStateStateTickTest.cpp
     LIBS ossia)
+
+
+  # A seek against playing up to there (libossia's own test).
+  score_add_test(test_unit_seek
+    SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SeekTest.cpp"
+    LIBS ossia)
+  target_include_directories(test_unit_seek PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
   # The base scenario is released after the audio thread's cleanup of its time
   # syncs, never concurrently with it.

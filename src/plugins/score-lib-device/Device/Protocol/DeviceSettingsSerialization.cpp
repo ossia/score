@@ -13,8 +13,26 @@
 #include <score/serialization/JSONValueVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
-#include <QDebug>
+#include <string_view>
+
 SCORE_SERALIZE_DATASTREAM_DEFINE(Device::DeviceSettings)
+
+// The settings of a protocol that is not there are the JSON they were read
+// from, for the document to be saved with them.
+static void writeUnknownSettings(JSONReader& r, const QByteArray& settings)
+{
+  const auto doc = readJson(settings);
+  if(!doc.IsObject())
+    return;
+  for(const auto& [key, value] : doc.GetObject())
+  {
+    const std::string_view name{key.GetString(), key.GetStringLength()};
+    if(name == r.strings.Name || name == r.strings.Protocol)
+      continue;
+    r.stream.Key(key.GetString(), key.GetStringLength());
+    value.Accept(r.stream);
+  }
+}
 
 template <>
 SCORE_LIB_DEVICE_EXPORT void DataStreamReader::read(const Device::DeviceSettings& n)
@@ -32,7 +50,7 @@ SCORE_LIB_DEVICE_EXPORT void DataStreamReader::read(const Device::DeviceSettings
   }
   else
   {
-    qDebug() << "Warning: could not serialize device " << n.name;
+    m_stream << n.deviceSpecificSettings.toByteArray();
   }
 
   insertDelimiter();
@@ -51,7 +69,10 @@ SCORE_LIB_DEVICE_EXPORT void DataStreamWriter::write(Device::DeviceSettings& n)
   }
   else
   {
-    qDebug() << "Warning: could not load device " << n.name;
+    QByteArray settings;
+    m_stream >> settings;
+    if(!settings.isEmpty())
+      n.deviceSpecificSettings = settings;
   }
 
   checkDelimiter();
@@ -72,7 +93,7 @@ SCORE_LIB_DEVICE_EXPORT void JSONReader::read(const Device::DeviceSettings& n)
   }
   else
   {
-    qDebug() << "Warning: could not serialize device " << n.name;
+    writeUnknownSettings(*this, n.deviceSpecificSettings.toByteArray());
   }
   stream.EndObject();
 }
@@ -90,9 +111,11 @@ SCORE_LIB_DEVICE_EXPORT void JSONWriter::write(Device::DeviceSettings& n)
     {
       n.deviceSpecificSettings = prot->makeProtocolSpecificSettings(this->toVariant());
     }
-    else
+    else if(base.MemberCount() > 2)
     {
-      qDebug() << "Warning: could not load device " << n.name;
+      JSONReader settings;
+      base.Accept(settings.stream);
+      n.deviceSpecificSettings = settings.toByteArray();
     }
   }
 }

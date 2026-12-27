@@ -23,6 +23,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+
 namespace
 {
 double intervalWidth(Scenario::ScenarioDocumentPresenter& p)
@@ -72,5 +74,40 @@ TEST_CASE(
     INFO("view " << view() << ", first " << first << ", second " << second);
     CHECK(second >= first - 2.);
     CHECK(second >= 0.95 * view());
+  });
+}
+
+TEST_CASE("Going to the nodes and back is not a zoom", "[integration][gui][zoom]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(p);
+    {
+      QWidget* w = &p->view().view();
+      while(w->parentWidget())
+        w = w->parentWidget();
+      w->resize(1800, 1100);
+      w->show();
+    }
+    REQUIRE(score::test::wait_until([&] { return intervalWidth(*p) > 0. && p->zoomRatio() > 0.; }));
+    score::test::settle();
+    // Its zoom is one at which it is shorter than the view: it is fitted
+    auto& itv = p->displayedInterval();
+    itv.setZoom(itv.duration.guiDuration().impl / 400.);
+    const auto roundTrip = [&] {
+      p->setNodalMode(true);
+      score::test::wait_until([] { return false; }, 100);
+      p->setNodalMode(false);
+      score::test::wait_until([] { return false; }, 200);
+    };
+    roundTrip();
+    const double zoom = p->zoomRatio();
+    const auto shown = itv.duration.guiDuration();
+    for(int i = 0; i < 3; i++)
+      roundTrip();
+    CHECK(std::abs(p->zoomRatio() - zoom) <= 1e-3 * zoom);
+    CHECK(itv.duration.guiDuration() == shown);
   });
 }

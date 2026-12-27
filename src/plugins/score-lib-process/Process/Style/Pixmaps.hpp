@@ -3,8 +3,9 @@
 #include <QPixmap>
 
 #include <cstdint>
-
 #include <score_lib_process_export.h>
+
+class QAbstractButton;
 
 namespace Process
 {
@@ -27,6 +28,9 @@ iconColor(IconState state, const QColor& ground) noexcept;
 //! Of every "+" that adds something: that of what can be dropped. Its text is as others,
 //! and in this colour while it is pointed at or something is dragged over it
 [[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor addColor(const QColor& ground) noexcept;
+//! The same for a button in a panel, whose text is "+" or "+ What", whatever the skin
+//! becomes
+SCORE_LIB_PROCESS_EXPORT void showAsAdd(QAbstractButton& button);
 
 // TODO consider to change them into images,
 // since it is a tiny bit more efficient on the raster paint backend
@@ -68,6 +72,9 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap unmuted;
   QPixmap muted;
 
+  //! What a slot is dragged by
+  QPixmap grip;
+
   QPixmap play;
   QPixmap stop;
 
@@ -78,6 +85,9 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 
   QPixmap unroll_small;
   QPixmap roll_small;
+
+  QPixmap loop_off;
+  QPixmap loop_on;
 
   //! Of the buttons that are on, and off: see iconColor
   QColor on;

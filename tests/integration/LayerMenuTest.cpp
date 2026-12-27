@@ -57,7 +57,7 @@ namespace
 struct TestedProcess
 {
   const char* uuid;
-  //! An action that only the menu of its layer has
+  //! An action that only the menu of its layer has, if one is always there
   const char* action;
   bool layerInNode;
 };
@@ -163,7 +163,8 @@ void checkMenu(const std::vector<QStringList>& menus, const TestedProcess& teste
 {
   REQUIRE(menus.size() == 1);
   INFO(menus[0].join(", ").toStdString());
-  CHECK(menus[0].contains(QString{tested.action}));
+  if(tested.action)
+    CHECK(menus[0].contains(QString{tested.action}));
 }
 
 QPoint shown(QGraphicsView& gv, const QGraphicsItem& layer)

@@ -150,6 +150,13 @@ QByteArray relativizePresetPaths(
     const QByteArray& data, const QString& presetFile, const PathRoots& roots,
     const QStringList& except = {}) noexcept;
 
+//! The data of objects copied from the project of `from`, for that of `to`: each JSON
+//! string in it, at any depth, that is a <PROJECT>: path names the same file. Data
+//! with none, or that is not JSON, comes back byte for byte.
+SCORE_LIB_BASE_EXPORT
+QByteArray moveProjectPaths(
+    const QByteArray& data, const PathRoots& from, const PathRoots& to) noexcept;
+
 //! The file or folder a string of a preset or document names, if it is a path for
 //! sure: absolute, <PROJECT>: or <LIBRARY>:. Cleaned, whether or not it exists.
 SCORE_LIB_BASE_EXPORT
