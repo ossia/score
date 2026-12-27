@@ -1,10 +1,15 @@
 #include "PatternEditor.hpp"
 
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Style/GridStyle.hpp>
 #include <Process/Style/Pixmaps.hpp>
+
+#include <Scenario/Document/Interval/Scenes.hpp>
+
 #include <Process/ProcessFactory.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
@@ -47,6 +52,12 @@ namespace Patternist
 {
 namespace
 {
+constexpr int lane_panel_width = 190;
+//! The widest headers, and steps that can still be aimed at
+constexpr int min_grid_width = 200 + 16 * 10;
+//! What the panel leaves to it once it is asked for anyway
+constexpr int least_grid_width = 224;
+
 //! A tool button that lights up under the mouse and while pressed or
 //! checked, in the skin's colours. Drawn by hand rather than with a style
 //! sheet: the deployment builds of Qt are configured with
@@ -113,6 +124,169 @@ private:
   }
 
   bool m_filled{};
+  score::ButtonTile m_launch{};
+};
+
+//! A row of tools: those that have no room are in a menu at its end, from the
+//! last one on.
+class ToolRow final : public QWidget
+{
+public:
+  explicit ToolRow(QWidget* parent)
+      : QWidget{parent}
+      , m_more{new Button{QStringLiteral("\u00BB"), Editor::tr("More tools"), true, this}}
+  {
+    m_more->setObjectName(QStringLiteral("MoreTools"));
+    m_more->setPopupMode(QToolButton::InstantPopup);
+    auto menu = new QMenu{m_more};
+    menu->setToolTipsVisible(true);
+    m_more->setMenu(menu);
+    connect(menu, &QMenu::aboutToShow, this, [this, menu] { fill(*menu); });
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  }
+
+  //! @p always: it stays in the row whatever the width.
+  void add(QWidget* w, bool always = false)
+  {
+    w->setParent(this);
+    m_tools.push_back({w, std::exchange(m_space, 0), always, true, true});
+    updateGeometry();
+  }
+  void addSpacing(int space) { m_space = space; }
+
+  void setAvailable(const QWidget* w, bool b)
+  {
+    const auto it = ossia::find_if(m_tools, [w](const Tool& t) { return t.widget == w; });
+    if(it == m_tools.end() || std::exchange(it->available, b) == b)
+      return;
+    updateGeometry();
+    place();
+  }
+
+  QSize sizeHint() const override { return {widthOf(false), lineHeight()}; }
+  QSize minimumSizeHint() const override
+  {
+    return {widthOf(true) + gap + m_more->sizeHint().width(), lineHeight()};
+  }
+
+private:
+  static constexpr int gap = 2;
+  struct Tool
+  {
+    QWidget* widget{};
+    int space{};
+    bool always{};
+    bool available{};
+    bool shown{};
+    int width() const { return space + gap + widget->sizeHint().width(); }
+  };
+
+  int widthOf(bool always) const
+  {
+    int res = 0;
+    for(const auto& t : m_tools)
+      if(t.available && (t.always || !always))
+        res += t.width();
+    return std::max(0, res - gap);
+  }
+
+  int lineHeight() const
+  {
+    int res = m_more->sizeHint().height();
+    for(const auto& t : m_tools)
+      res = std::max(res, t.widget->sizeHint().height());
+    return res;
+  }
+
+  void place()
+  {
+    const bool all = widthOf(false) <= width();
+    int room = width() + gap - widthOf(true) - gap;
+    if(!all)
+      room -= m_more->sizeHint().width() + gap;
+    bool fits = true;
+    Tool* last{};
+    for(auto& t : m_tools)
+    {
+      if(!t.available || t.always)
+      {
+        t.shown = t.available;
+        continue;
+      }
+      if(!all)
+      {
+        room -= t.width();
+        fits &= room >= 0;
+      }
+      t.shown = fits;
+      if(fits)
+        last = &t;
+    }
+    // The title of tools that are all in the menu
+    if(!all && last && qobject_cast<QLabel*>(last->widget))
+      last->shown = false;
+
+    int x = 0;
+    for(auto& t : m_tools)
+    {
+      t.widget->setVisible(t.shown);
+      if(!t.shown)
+        continue;
+      const QSize size = t.widget->sizeHint();
+      x += t.space;
+      t.widget->setGeometry(x, (height() - size.height()) / 2, size.width(), size.height());
+      x += size.width() + gap;
+    }
+    m_more->setVisible(!all);
+    const QSize size = m_more->sizeHint();
+    m_more->setGeometry(x, (height() - size.height()) / 2, size.width(), size.height());
+  }
+
+  void fill(QMenu& menu)
+  {
+    menu.clear();
+    int groups = 0;
+    for(const auto& t : m_tools)
+    {
+      groups += t.space > 0;
+      const auto button = qobject_cast<QToolButton*>(t.widget);
+      if(!t.available || t.shown || !button)
+        continue;
+      if(std::exchange(groups, 0) > 0 && !menu.isEmpty())
+        menu.addSeparator();
+      // A sign alone says too little there
+      const auto tip = button->toolTip();
+      const auto text = button->text();
+      auto act = menu.addAction(
+          ossia::any_of(text, [](QChar c) { return c.isLetter(); }) ? text : tip.section('\n', 0, 0));
+      act->setToolTip(tip);
+      act->setEnabled(button->isEnabled());
+      act->setCheckable(button->isCheckable());
+      act->setChecked(button->isChecked());
+      connect(act, &QAction::triggered, button, &QAbstractButton::click);
+      if(button->menu())
+        menu.addActions(button->menu()->actions());
+    }
+  }
+
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QWidget::resizeEvent(event);
+    place();
+  }
+  bool event(QEvent* event) override
+  {
+    if(event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show)
+    {
+      updateGeometry();
+      place();
+    }
+    return QWidget::event(event);
+  }
+
+  std::vector<Tool> m_tools;
+  Button* m_more{};
+  int m_space{};
 };
 }
 
@@ -414,10 +588,26 @@ Editor::Editor(
   QTimer::singleShot(0, this, [this] { fitGrid(); });
 }
 
+//! Beside the grid, as long as that leaves room for the steps.
+void Editor::fitLanePanel()
+{
+  const bool fits = width() >= lane_panel_width + min_grid_width;
+  m_showLanePanel->setVisible(!fits);
+  const bool asked = !fits && m_showLanePanel->isChecked();
+  m_lanePanel->setVisible(fits || asked);
+  // What it is in grows for them if it is smaller
+  const int least = asked ? least_grid_width + lane_panel_width : 0;
+  if(m_room->sizeHint().width() != least)
+  {
+    m_room->changeSize(least, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    layout()->invalidate();
+  }
+}
+
 QWidget* Editor::makeLanePanel()
 {
   auto panel = new QGroupBox{tr("Lane"), this};
-  panel->setFixedWidth(190);
+  panel->setFixedWidth(lane_panel_width);
   auto form = m_laneForm = new QFormLayout{panel};
   form->setContentsMargins(4, 4, 4, 4);
 
@@ -486,7 +676,7 @@ QWidget* Editor::makeLanePanel()
   gen->setEnabled(false);
   form->addRow(gen);
 
-  auto random = new QPushButton{tr("Random"), panel};
+  auto random = new QPushButton{tr("Random steps"), panel};
   random->setToolTip(tr("Notes at random, more of them on the beats"));
   connect(random, &QPushButton::clicked, this, [this, lane] {
     m_controller->randomize(lane());
@@ -525,9 +715,9 @@ QWidget* Editor::makeLanePanel()
 void Editor::updateLanePanel()
 {
   if(!m_model || !m_laneLength
-     || !ossia::valid_index(m_model->currentPattern(), m_model->patterns()))
+     || !ossia::valid_index(m_model->shownPattern(), m_model->patterns()))
     return;
-  const auto& p = m_model->patterns()[m_model->currentPattern()];
+  const auto& p = m_model->patterns()[m_model->shownPattern()];
   const int lane = m_view->selectedLane();
   if(!ossia::valid_index(lane, p.lanes))
     return;
@@ -561,38 +751,20 @@ void Editor::updateLanePanel()
 
 void Editor::showStepMenu(int lane, int step, QPoint screen)
 {
-  if(!m_model || !ossia::valid_index(m_model->currentPattern(), m_model->patterns()))
+  if(!m_model || !ossia::valid_index(m_model->shownPattern(), m_model->patterns()))
     return;
-  const auto& p = m_model->patterns()[m_model->currentPattern()];
+  const auto& p = m_model->patterns()[m_model->shownPattern()];
   if(!ossia::valid_index(lane, p.lanes))
     return;
   const StepParams& sp = stepParams(p.lanes[lane], step);
 
   QMenu menu;
+  m_model->shown().hold(menu);
   auto title = menu.addAction(tr("Step %1 plays").arg(step + 1));
   title->setEnabled(false);
-  const auto add = [&](QMenu& m, const QString& text, Condition c, int a, int b) {
-    auto act = m.addAction(text);
-    act->setCheckable(true);
-    act->setChecked(
-        sp.condition == c
-        && (c != Condition::Cycle || (sp.cycleA == a && sp.cycleB == b)));
-    connect(act, &QAction::triggered, this, [this, lane, step, c, a, b] {
-      m_controller->setCondition(lane, step, c, a, b);
-    });
-  };
-  add(menu, tr("Always"), Condition::Always, 1, 2);
-  add(menu, tr("Only during a fill"), Condition::Fill, 1, 2);
-  add(menu, tr("Except during a fill"), Condition::NotFill, 1, 2);
-  add(menu, tr("Only the first time"), Condition::First, 1, 2);
-  add(menu, tr("Except the first time"), Condition::NotFirst, 1, 2);
-  auto cycles = menu.addMenu(tr("Every few passes"));
-  for(int b = 2; b <= 8; b++)
-  {
-    auto sub = cycles->addMenu(tr("Out of %1").arg(b));
-    for(int a = 1; a <= b; a++)
-      add(*sub, tr("Pass %1 of %2").arg(a).arg(b), Condition::Cycle, a, b);
-  }
+  Process::addConditions(menu, sp, [this, lane, step](Condition c, int a, int b) {
+    m_controller->setCondition(lane, step, c, a, b);
+  });
   menu.addSeparator();
   connect(
       menu.addAction(tr("Reset the step's parameters")), &QAction::triggered, this,
@@ -711,6 +883,7 @@ Editor::~Editor()
 void Editor::resizeEvent(QResizeEvent* event)
 {
   QWidget::resizeEvent(event);
+  fitLanePanel();
   fitGrid();
 }
 

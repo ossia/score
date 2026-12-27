@@ -1,10 +1,13 @@
 #include "PatternPresenter.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
-#include <Process/Focus/FocusDispatcher.hpp>
+
+#include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/tools/Bind.hpp>
+
+#include <ossia/detail/math.hpp>
 
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternController.hpp>
@@ -85,7 +88,14 @@ void Presenter::fillContextMenu(
     QMenu& menu, QPoint pos, QPointF scenepos, const Process::LayerContextMenuManager& m)
 {
   LayerPresenter::fillContextMenu(menu, pos, scenepos, m);
+  if(const int tab = m_view->patternAt(m_view->mapFromScene(scenepos)); tab >= 0)
+  {
+    static_cast<const ProcessModel&>(model()).shown().hold(menu);
+    m_controller->fillPatternMenu(menu, tab);
+    return;
+  }
 
+  m_controller->duplicateShortcut = QKeySequence{Qt::CTRL | Qt::Key_D};
   m_controller->fillMenu(menu, m_view->headerLaneAt(m_view->mapFromScene(scenepos)));
 }
 
@@ -116,7 +126,7 @@ bool Presenter::paste()
 
 bool Presenter::remove()
 {
-  return m_controller->clearSelection(*m_view);
+  return m_controller->removeSelection(*m_view) || m_view->hasKeyboard();
 }
 
 bool Presenter::selectAll()

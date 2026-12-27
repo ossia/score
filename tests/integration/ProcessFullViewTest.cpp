@@ -1695,6 +1695,40 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A click in a step grid takes the edit actions from what was selected elsewhere",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    auto& js = addProcess(*doc, "Javascript");
+    spin(200);
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    auto& stack = doc->context().selectionStack;
+    stack.pushNewSelection(Selection{&js});
+    REQUIRE(!stack.currentSelection().empty());
+    for(auto type : {QEvent::GraphicsSceneMousePress, QEvent::GraphicsSceneMouseRelease})
+    {
+      QGraphicsSceneMouseEvent ev{type};
+      ev.setPos({200., 30.});
+      ev.setScenePos(grid->mapToScene(ev.pos()));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      grid->scene()->sendEvent(grid, &ev);
+    }
+    spin();
+    CHECK(stack.currentSelection() == Selection{&pattern});
+  });
+}
+
+TEST_CASE(
     "Going up from a box of a hosted scenario shows the scenario, then its host",
     "[integration][ui][gui]")
 {
@@ -2980,6 +3014,144 @@ TEST_CASE("Escape leaves a sub-interval when there is nothing to cancel", "[inte
       delete text;
       CHECK(leaves());
     }
+  });
+}
+
+TEST_CASE("What is dropped on a host shown alone is where it was dropped", "[integration][ui][gui][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddChildProcess{
+            js, keyNamed(*doc, "Javascript"), {}, QPointF{}});
+    auto& children = js.asHost()->childProcesses();
+    const auto own = js.savePreset().toJson();
+    auto preset = addProcess(*doc, "Nodal").savePreset();
+    preset.name = "Mine";
+
+    pres.setDisplayedProcess(&js);
+    spin(300);
+    auto view = hostViewOf(pres);
+    REQUIRE(view);
+    auto canvas = pres.nodeCanvas();
+    REQUIRE(canvas);
+
+    QMimeData process, saved;
+    {
+      Mime<Process::ProcessData>::Serializer s{process};
+      s.serialize({keyNamed(*doc, "Javascript"), "Javascript", {}});
+      saved.setData(score::mime::processpreset(), preset.toJson());
+    }
+    int named = 0;
+    const auto drop = [&](const QMimeData* mime, QPointF pos) {
+      QGraphicsSceneDragDropEvent ev{QEvent::GraphicsSceneDrop};
+      ev.setPos(pos);
+      ev.setScenePos(view->mapToScene(pos));
+      ev.setMimeData(mime);
+      ev.setPossibleActions(Qt::CopyAction);
+      ev.setProposedAction(Qt::CopyAction);
+      ev.setDropAction(Qt::CopyAction);
+      view->scene()->sendEvent(view, &ev);
+      spin(200);
+    };
+    for(const auto* mime : {&process, &saved})
+    {
+      const auto n = children.size();
+      const QPointF pos
+          = view->contentRect().bottomRight() - QPointF{60. + 200. * named, 60.};
+      const QPointF scenePos = view->mapToScene(pos);
+      const QPointF nodePos = view->content()->mapFromScene(scenePos);
+      drop(mime, pos);
+
+      REQUIRE(children.size() == n + 1);
+      const auto sel = doc->context().selectionStack.currentSelection();
+      REQUIRE(sel.size() == 1);
+      auto added = qobject_cast<Process::ProcessModel*>(sel.at(0).data());
+      REQUIRE(added);
+      CHECK(added->parent() == &js);
+      CHECK(QLineF{added->position(), nodePos}.length() < 0.01);
+      // The view does not go elsewhere under it
+      CHECK(QLineF{view->content()->mapToScene(added->position()), scenePos}.length() < 1.);
+      if(mime == &saved)
+        CHECK(added->metadata().getName() == "Mine");
+      named++;
+    }
+
+    // One of its own kind goes there too
+    QMimeData mine;
+    mine.setData(score::mime::processpreset(), own);
+    auto& stack = doc->commandStack();
+    const auto before = stack.currentIndex();
+    REQUIRE(children.size() == 3);
+    drop(&mine, view->contentRect().bottomRight() - QPointF{60., 60.});
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(pres.displayedProcess() == &js);
+    CHECK(children.size() == 4);
+    stack.undo();
+    spin(100);
+    CHECK(children.size() == 3);
+  });
+}
+
+TEST_CASE("The lane panel of the pattern sequencer leaves room for the steps", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    spin();
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    auto widget = pres.view().getWidget();
+    auto editor = findEditor(widget);
+    REQUIRE(editor);
+    auto panel = editor->lanePanel();
+    REQUIRE(panel);
+    widget->window()->show();
+    spin(100);
+    const auto show = [&](int width) {
+      editor->setFixedWidth(width);
+      spin(100);
+      REQUIRE(editor->width() == width);
+    };
+    const auto button = [&] {
+      auto b = editor->findChild<QToolButton*>("ShowLanePanel");
+      REQUIRE(b);
+      return b;
+    };
+
+    show(1000);
+    CHECK(panel->isVisible());
+    CHECK(panel->width() == 190);
+    CHECK(button()->isHidden());
+
+    show(480);
+    CHECK(panel->isHidden());
+    REQUIRE(button()->isVisible());
+    CHECK(widget->rect().contains(QRect{button()->mapTo(widget, QPoint{}), button()->size()}));
+    button()->click();
+    spin(50);
+    CHECK(panel->isVisible());
+    button()->click();
+    spin(50);
+    CHECK(panel->isHidden());
+
+    show(1000);
+    CHECK(panel->isVisible());
+    CHECK(button()->isHidden());
+
+    // In a window that is too small for both
+    show(340);
+    REQUIRE(button()->isVisible());
+    const auto least = [&] { return editor->minimumSizeHint().width(); };
+    const int before = least();
+    button()->click();
+    CHECK(panel->isVisible());
+    CHECK(least() - panel->width() >= 200);
+    button()->click();
+    CHECK(least() == before);
   });
 }
 

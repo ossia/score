@@ -20,7 +20,9 @@ public:
   using QSortFilterProxyModel::QSortFilterProxyModel;
 
   const QString& pattern() const noexcept;
-  void setPattern(const QString& p);
+  virtual void setPattern(const QString& p);
+  //! What to select below a folder once a pattern is there.
+  virtual QModelIndex bestMatch(const QModelIndex& folder = {}) const;
 
 protected:
   QString m_textPattern;
@@ -38,7 +40,11 @@ class SCORE_PLUGIN_LIBRARY_TEST_EXPORT ProcessFilterProxy final
 {
 public:
   using RecursiveFilterProxy::RecursiveFilterProxy;
-  bool filterAcceptsRowItself(int srcRow, const QModelIndex& srcParent) const final;
+
+  void setSourceModel(QAbstractItemModel* model) override;
+  void setPattern(const QString& p) override;
+  QModelIndex bestMatch(const QModelIndex& folder = {}) const override;
+
 private:
   static constexpr int no_answer = std::numeric_limits<int>::max();
   struct Rank

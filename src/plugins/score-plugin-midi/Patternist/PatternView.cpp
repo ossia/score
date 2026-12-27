@@ -1,6 +1,15 @@
 #include "PatternView.hpp"
 
+#include <Process/StepGrid/StepLayout.hpp>
+#include <Process/Style/GridStyle.hpp>
+
+#include <Scenario/Document/Interval/PatternRow.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
+
+#include <score/document/DocumentInterface.hpp>
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 
@@ -12,10 +21,12 @@
 #include <QGraphicsScene>
 #include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTimer>
 
+#include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternModel.hpp>
 #include <Patternist/PatternParsing.hpp>
 
@@ -24,6 +35,7 @@
 #include <wobjectimpl.h>
 
 #include <algorithm>
+#include <numeric>
 W_OBJECT_IMPL(Patternist::View)
 
 namespace Patternist
@@ -41,23 +53,25 @@ constexpr double min_lane_height = 20;
 //! With rings: the lane cards at their tallest, and the room for step numbers.
 constexpr double ring_row_height = 76;
 constexpr double ring_numbers = 16;
+//! What is in the middle of the rings leaves them this much each.
+constexpr double min_ring = 4;
 constexpr double name_h = 20;
 constexpr double numbers_height = 18;
+//! Over the parameter bars, for their values.
+constexpr double bar_value_height = 18;
+//! Over the buttons that are beside them
+constexpr double field_margin = 2;
 //! Room between the header's edge and what it holds.
 constexpr double pad = 6;
 //! Below this a step is too thin to aim at.
 constexpr double min_editable_step = 3;
 //! Below this the lane names are hidden.
 constexpr double min_label_height = 10;
-//! Below this the lanes of a node stop lining up in time.
-constexpr double min_aligned_step = 6;
+//! Without names, for the marks of the mute and the solo
+constexpr double marks_header = 16;
+constexpr double lit_button_w = 17;
 
-QColor mix(const QColor& a, const QColor& b, double t) noexcept
-{
-  return QColor::fromRgbF(
-      a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
-      a.blueF() + (b.blueF() - a.blueF()) * t, a.alphaF() + (b.alphaF() - a.alphaF()) * t);
-}
+using Process::mix;
 
 //! Shades of the step cells. Beats alternate between two close tones and bars
 //! are told apart by a wider gap, so that the grid reads without lines drawn
@@ -79,27 +93,26 @@ struct Palette
   void reload(const score::Skin& skin)
   {
     m_loadIndex = skin.LoadIndex;
-    const QColor bg = skin.Background1.main.brush.color();
-    const QColor base = skin.Emphasis2.main.brush.color();
-    const QColor accent = skin.Base4.main.brush.color();
-    const QColor light = skin.Light.main.brush.color();
+    const auto& grid = Process::GridStyle::instance();
+    const QColor& bg = grid.background;
+    const QColor& base = grid.cell[0];
+    const QColor& accent = grid.accent;
+    const QColor& light = grid.light;
     cell[0] = base;
-    cell[1] = mix(bg, base, 0.6);
+    cell[1] = grid.cell[1];
     playingCell = mix(base, accent, 0.22);
     note = accent;
     repeatNote = mix(bg, accent, 0.45);
     playingNote = mix(accent, light, 0.35);
     selectedLane = mix(base, light, 0.06);
-    hover = mix(base, light, 0.55);
-    selection = skin.Base2.main.brush.color();
-    header = mix(bg, base, 0.45);
-    selectedHeader = mix(header, light, 0.08);
+    hover = grid.hover;
+    selection = grid.selection;
+    header = grid.header;
+    selectedHeader = grid.selectedHeader;
     gap = bg;
-    fieldBackground = skin.Background2.main.brush.color();
-    // A step without a note keeps its value, but it plays nothing: barely
-    // off the background.
-    restBar = mix(fieldBackground, accent, 0.1);
-    fieldOrigin = mix(fieldBackground, base, 0.6);
+    fieldBackground = grid.fieldBackground;
+    restBar = grid.offBar;
+    fieldOrigin = grid.fieldOrigin;
 
     small = skin.MonoFontSmall;
     editorSmall = skin.Medium8Pt;
@@ -125,6 +138,30 @@ struct Palette
 private:
   int m_loadIndex{-1};
 };
+}
+
+//! Under each lane
+static double laneGap(double lane) noexcept
+{
+  const double gap = std::clamp(lane * 0.12, lane > 4. ? 1. : 0., 4.);
+  return lane >= min_label_height ? std::round(gap) : gap;
+}
+
+static QString help()
+{
+  return View::tr("Pattern sequencer\n"
+             "Click: add or remove a note\n"
+             "Shift-click or drag: tie to the previous step\n"
+             "Right-click on a note: remove it\n"
+             "Drag sideways: paint over several steps\n"
+             "Drag a note up or down: set its velocity, with Alt for the whole lane\n"
+             "Ctrl-drag: select steps\n"
+             "Click a lane name: select the lane, Delete removes it\n"
+             "Drag a lane name up or down: change its note\n"
+             "Right-click a lane name: move the lane up or down, add one under it\n"
+             "Drop a MIDI file: its notes replace the pattern's, on its grid\n"
+             "In the parameter bars: Shift-drag moves them all, Alt-drag blends them "
+             "towards a random state");
 }
 
 View::View(const Patternist::ProcessModel& model, QGraphicsItem* parent)
@@ -261,13 +298,13 @@ QString View::fieldLabel(StepField f) const
     return tr("Glide");
   for(const auto& row : fieldRows)
     if(row.random == f)
-      return tr("Rand.");
+      return tr("Random");
   return fieldName(f);
 }
 
 double View::randomButtonWidth() const noexcept
 {
-  return QFontMetricsF{smallFont()}.horizontalAdvance(tr("Rand.")) + 12.;
+  return QFontMetricsF{smallFont()}.horizontalAdvance(tr("Random")) + 12.;
 }
 
 void View::setSelectedLane(int lane)
@@ -281,9 +318,9 @@ void View::setSelectedLane(int lane)
 
 const Pattern* View::pattern() const noexcept
 {
-  if(!ossia::valid_index(m_model.currentPattern(), m_model.patterns()))
+  if(!ossia::valid_index(m_model.shownPattern(), m_model.patterns()))
     return nullptr;
-  return &m_model.patterns()[m_model.currentPattern()];
+  return &m_model.patterns()[m_model.shownPattern()];
 }
 
 void View::invalidateSlots()
@@ -292,6 +329,10 @@ void View::invalidateSlots()
   m_selectionValid = false;
   m_headerWidth.reset();
 }
+
+//! Not on a whole pixel: the edges of steps that fall between two would be rounded
+//! to one or to the other, and some of the gaps would close.
+static constexpr double off_pixel = 1. / 1024.;
 
 const std::vector<StepSlot>& View::slots(int lane) const
 {
@@ -315,15 +356,15 @@ const std::vector<StepSlot>& View::slots(int lane) const
         {
           const int len = laneLength(*p, l), div = laneDivision(*p, l);
           m_slots.push_back(fitLaneSlots(
-              len, div, sig, 4. * len / std::max(1, div), headerWidth(),
-              width() - margin));
+              len, div, sig, 4. * len / std::max(1, div), headerWidth() + off_pixel,
+              width() - margin + off_pixel));
         }
       }
       else
       {
         auto layout = fitLayout(
-            *p, signatureAt(m_grid, m_grid.playStart), headerWidth(),
-            width() - margin, min_aligned_step);
+            *p, signatureAt(m_grid, m_grid.playStart), headerWidth() + off_pixel,
+            width() - margin + off_pixel, Process::min_aligned_step);
         m_slots = std::move(layout.lanes);
         m_span = layout.span;
       }
@@ -337,7 +378,7 @@ const std::vector<StepSlot>& View::slots(int lane) const
 int View::playingSlot(int lane) const noexcept
 {
   auto p = pattern();
-  if(!p || m_execPattern != m_model.currentPattern() || m_execPattern < 0
+  if(!p || m_execPattern != m_model.shownPattern() || m_execPattern < 0
      || !ossia::valid_index(lane, p->lanes))
     return -1;
   const auto& steps = m_model.execSteps();
@@ -414,7 +455,7 @@ const QFont& View::smallFont() const
 double View::headerWidth() const noexcept
 {
   if(!m_headerWidth)
-    m_headerWidth = measureHeader();
+    m_headerWidth = std::ceil(measureHeader());
   return *m_headerWidth;
 }
 
@@ -424,15 +465,25 @@ double View::measureHeader() const noexcept
   if(!p)
     return 0.;
   if(!m_advanced && laneHeight() < min_label_height)
-    return margin;
+    return ossia::any_of(p->lanes, [](const Lane& l) { return l.mute || l.solo; })
+               ? marks_header
+               : margin;
 
   const QFontMetricsF metrics{nameFont()};
-  double text = 0.;
+  double text = 0., lit = 0.;
   for(const Lane& l : p->lanes)
-    text = std::max(
-        text, metrics.horizontalAdvance(laneLabel(l.note, m_model.laneLabels())));
+  {
+    const double name
+        = metrics.horizontalAdvance(laneLabel(l.note, m_model.laneLabels()));
+    text = std::max(text, name);
+    lit = std::max(lit, name + lit_button_w * (int(l.mute) + int(l.solo)));
+  }
   if(!m_advanced)
-    return std::clamp(text + 8., 28., 96.);
+  {
+    // Room for the buttons that are on beside the names, where there is some to give
+    const double names = std::clamp(text + 8., 28., 96.);
+    return std::max(names, std::min({lit + 10., 96., width() / 3.}));
+  }
 
   // The name above its buttons, or beside them when the lanes are low; and
   // the parameter buttons under the lanes.
@@ -443,7 +494,7 @@ double View::measureHeader() const noexcept
         fields, small.horizontalAdvance(fieldName(row.value)) + 12.
                     + (row.random ? randomButtonWidth() + 2. : 0.));
   fields = std::max(
-      fields, small.horizontalAdvance(tr("Random")) + small.horizontalAdvance(tr("Reset"))
+      fields, small.horizontalAdvance(tr("Randomize")) + small.horizontalAdvance(tr("Reset"))
                   + 26.);
   // The lane's steps and rate side by side, at their widest.
   fields = std::max(
@@ -469,12 +520,36 @@ bool View::laneValues() const noexcept
 double View::cellHeight() const noexcept
 {
   const double h = laneHeight();
-  return h - std::clamp(h * 0.12, h > 4. ? 1. : 0., 4.);
+  return h - laneGap(h);
+}
+
+bool View::hasPatternRow() const noexcept
+{
+  // Not in place of the lanes
+  return !m_advanced && height() >= 3. * Scenario::PatternRow::Height;
+}
+
+int View::patternAt(QPointF pos) const noexcept
+{
+  return hasPatternRow() ? m_patterns->hit(pos).index : -1;
+}
+
+void View::typePatternName(int index, std::function<void(QString)> done)
+{
+  if(hasPatternRow())
+    m_patterns->typeName(*this, index, std::move(done));
+}
+
+QRectF View::patternRect(int index) const noexcept
+{
+  return hasPatternRow() ? m_patterns->rect({Scenario::PatternRow::Part::Tab, index})
+                         : QRectF{};
 }
 
 double View::gridTop() const noexcept
 {
-  return m_advanced ? numbers_height : margin;
+  return m_advanced ? numbers_height
+                    : margin + (hasPatternRow() ? Scenario::PatternRow::Height : 0.);
 }
 
 double View::fieldHeight() const noexcept
@@ -485,13 +560,13 @@ double View::fieldHeight() const noexcept
   // the buttons getting smaller before the bars do.
   const double rows = std::size(fieldRows) + 1;
   const double minimum = rows * min_button_h + 8.;
-  return std::clamp(height() * 0.3, minimum, std::max(minimum, 200.));
+  return std::floor(std::clamp(height() * 0.3, minimum, std::max(minimum, 200.)));
 }
 
 double View::fieldButtonHeight() const noexcept
 {
   const double rows = std::size(fieldRows) + 1;
-  return std::clamp((fieldHeight() - 8.) / rows, min_button_h, button_h);
+  return std::floor(std::clamp((fieldHeight() - 8.) / rows, min_button_h, button_h));
 }
 
 double View::minimumHeight() const noexcept
@@ -515,6 +590,12 @@ QRectF View::fieldRect() const noexcept
   return {x, height() - margin - h, width() - margin - x, h};
 }
 
+//! Without the room for the values, over them.
+QRectF View::barsRect() const noexcept
+{
+  return fieldRect().adjusted(0., bar_value_height, 0., 0.);
+}
+
 double View::gridBottom() const noexcept
 {
   return m_advanced ? height() - margin - fieldHeight() - 8. : height() - margin;
@@ -528,7 +609,9 @@ double View::laneHeight() const noexcept
   const double h = std::max(0., gridBottom() - gridTop()) / p->lanes.size();
   // With rings, the headers are the same cards as on the grid, stacked from
   // the top: as tall as a name, its buttons, its steps and rate, no taller.
-  return ringsMode() ? std::min(h, ring_row_height) : h;
+  const double row = ringsMode() ? std::min(h, ring_row_height) : h;
+  // The lanes are all alike, on whole pixels, but for the thinnest ones
+  return row >= min_label_height ? std::floor(row) : row;
 }
 
 bool View::ringsMode() const noexcept
@@ -567,7 +650,8 @@ View::Ring View::ring(int lane) const noexcept
   const int lanes = p ? int(p->lanes.size()) : 0;
   const QRectF area = ringArea();
   const double outer = std::max(0., std::min(area.width(), area.height()) / 2. - ring_numbers);
-  const double hole = std::max(outer * 0.3, std::min(outer, 36.));
+  const double hole
+      = std::max(outer * 0.3, std::min(outer - min_ring * (lanes + 1), 36.));
   const double unit = (outer - hole) / std::max(1, lanes + 1);
   double r = outer;
   for(int i = 0; i < lanes; i++)
@@ -620,19 +704,23 @@ QRectF View::laneRect(int lane) const noexcept
 
 QRectF View::nameRect(int lane) const noexcept
 {
-  const QRectF r = laneRect(lane);
+  const QRectF r = headerCard(lane);
   const double hw = headerWidth();
   if(!m_advanced)
   {
     const double ch = std::min(r.height(), 16.);
-    return {4., r.center().y() - ch / 2., std::max(0., hw - 4.), ch};
+    double right = hw;
+    if(auto p = pattern(); p && ossia::valid_index(lane, p->lanes))
+      if(const Lane& l = p->lanes[lane]; l.mute || l.solo)
+        right = muteSolo(lane).left(headerCard(lane), l.mute, l.solo);
+    return {4., r.center().y() - ch / 2., std::max(0., right - 4.), ch};
   }
   if(stackedHeader())
   {
     // The name and the rows under it, as one block in the lane's card.
     const double block
         = name_h + 4. + button_h + (laneValues() ? 4. + button_h : 0.);
-    const double top = r.y() + (cellHeight() - block) / 2.;
+    const double top = r.y() + std::floor((r.height() - block) / 2.);
     return {pad, top, hw - 2. * pad, name_h};
   }
   const double ch = std::min(r.height(), name_h);
@@ -643,7 +731,7 @@ QRectF View::nameRect(int lane) const noexcept
 
 QRectF View::muteRect(int lane) const noexcept
 {
-  const QRectF r = laneRect(lane);
+  const QRectF r = headerCard(lane);
   if(stackedHeader())
   {
     const QRectF name = nameRect(lane);
@@ -651,12 +739,28 @@ QRectF View::muteRect(int lane) const noexcept
   }
   const double side = std::min(button_h, r.height() - 2.);
   const double x = headerWidth() - pad - 2. * button_w - 2.;
-  return {x, r.center().y() - side / 2., button_w, side};
+  return {x, r.y() + std::floor((r.height() - side) / 2.), button_w, side};
 }
 
 QRectF View::soloRect(int lane) const noexcept
 {
   return muteRect(lane).translated(button_w + 2., 0.);
+}
+
+QRectF View::headerCard(int lane) const noexcept
+{
+  return {0., laneRect(lane).y(), headerWidth() - (m_advanced ? 2. : 1.), cellHeight()};
+}
+
+Process::MuteSolo View::muteSolo(int lane) const noexcept
+{
+  if(m_advanced && laneButtons())
+    return {.mute = muteRect(lane), .solo = soloRect(lane)};
+  const auto p = pattern();
+  if(!p || !ossia::valid_index(lane, p->lanes))
+    return {};
+  const Lane& l = p->lanes[lane];
+  return Process::MuteSolo::place(headerCard(lane), false, l.mute, l.solo);
 }
 
 //! The lane's steps (0) or rate (1), under its mute and solo buttons.
@@ -679,7 +783,7 @@ QRectF View::fieldButtonRect(int i) const noexcept
   {
     if(!fieldUsed(r.value))
       continue;
-    const double top = area.top() + row * h;
+    const double top = area.top() + field_margin + row * h;
     const bool random = r.random && fieldUsed(*r.random);
     const double rw = random ? randomButtonWidth() : 0.;
     if(i < n && allFields[i] == r.value)
@@ -692,26 +796,25 @@ QRectF View::fieldButtonRect(int i) const noexcept
     return {};
   // Random, then Reset, side by side under the parameters.
   const double half = (w - 2.) / 2.;
-  return {pad + (i - n) * (half + 2.), area.top() + row * h + 4., half, h - 2.};
+  return {pad + (i - n) * (half + 2.), area.top() + field_margin + row * h + 4., half, h - 2.};
 }
 
 int View::buttonAt(QPointF pos) const noexcept
 {
   auto p = pattern();
-  if(!p || !m_advanced || pos.x() >= headerWidth())
+  if(!p || pos.x() >= headerWidth())
     return -1;
-  if(allButtonRect().contains(pos))
+  if(m_advanced && allButtonRect().contains(pos))
     return all_button;
   if(pos.y() < gridBottom())
   {
     const int lane = headerLaneAt(pos);
     if(lane < 0)
       return -1;
-    if(!laneButtons())
-      return -1;
-    if(muteRect(lane).contains(pos))
+    const auto [mute, solo] = muteSolo(lane);
+    if(mute.contains(pos))
       return mute_button + lane;
-    if(soloRect(lane).contains(pos))
+    if(solo.contains(pos))
       return solo_button + lane;
     if(laneValues())
       for(int which : {0, 1})
@@ -719,6 +822,8 @@ int View::buttonAt(QPointF pos) const noexcept
           return (which == 0 ? steps_button : rate_button) + lane;
     return -1;
   }
+  if(!m_advanced)
+    return -1;
   for(int i = 0; i < int(std::size(allFields)) + 2; i++)
     if(fieldButtonRect(i).contains(pos))
       return field_button + i;
@@ -727,6 +832,7 @@ int View::buttonAt(QPointF pos) const noexcept
 
 void View::layoutLanes()
 {
+  m_patterns->setGeometry(margin, width());
   const double h = laneHeight();
   const QFont font = nameFont();
   for(std::size_t lane = 0; lane < m_lanes.size(); lane++)
@@ -751,6 +857,7 @@ void View::heightChanged(qreal)
 void View::widthChanged(qreal)
 {
   invalidateSlots();
+  layoutLanes();
   update();
 }
 
@@ -836,7 +943,10 @@ void View::paint_impl(QPainter* painter) const
     paintRings(painter, *p);
   else
     paintCells(painter, *p);
-  paintHeader(painter, *p);
+  if(exposedRect().left() < headerWidth())
+    paintHeader(painter, *p);
+  if(hasPatternRow())
+    m_patterns->paint(*painter, m_hoverTab, score::buttonTile(*this, true));
   if(m_advanced)
     paintField(painter, *p);
   paintStatus(painter);
@@ -991,21 +1101,38 @@ void View::paintCells(QPainter* painter, const Pattern& p) const
   }
 }
 
+void View::paintHeights(QPainter* painter, const Pattern& p) const
+{
+  const int lane = m_lastPainted.lane;
+  if(!ossia::valid_index(lane, p.lanes))
+    return;
+  const Lane& l = p.lanes[lane];
+  const QRectF lr = laneRect(lane);
+  painter->setFont(smallFont());
+  const auto draw = [&](const StepSlot& sl, bool pressed) {
+    Process::GridStyle::instance().heightValue(
+        *painter, QRectF{sl.x0, lr.y(), sl.x1 - sl.x0 - 1., lr.height()},
+        fieldText(StepField::Velocity, stepParams(l, sl.step).velocity), pressed);
+  };
+  const auto& all = slots(lane);
+  const int pressed = struckStep(p, l, m_lastPainted.step);
+  for(const StepSlot& sl : all)
+    if(!sl.repeat && sl.step != pressed && m_heights.contains(sl.step))
+      draw(sl, false);
+  // Over the others
+  auto under = slotAt(all, m_pressedAt.x());
+  if(under == all.end() || under->step != pressed)
+    under = std::ranges::find(all, pressed, &StepSlot::step);
+  if(under != all.end())
+    draw(*under, true);
+}
+
 void View::paintButton(
     QPainter* painter, QRectF r, const QString& text, bool on, const QColor& onColor,
     int id) const
 {
-  auto& skin = score::Skin::instance();
-  const auto& colors = Palette::instance();
-  const bool hovered = id == m_hoverButton;
-  painter->setPen(Qt::NoPen);
-  painter->setBrush(
-      on        ? onColor
-      : hovered ? colors.hover
-                : colors.cell[0]);
-  painter->drawRoundedRect(r, 2., 2.);
-  painter->setPen(on || hovered ? skin.Dark.main.pen1 : skin.Gray.lighter.pen1);
-  painter->drawText(r, Qt::AlignCenter, text);
+  Process::GridStyle::instance().button(
+      *painter, r, text, on, onColor, id == m_hoverButton);
 }
 
 //! An annular sector from turn a to turn b (clockwise from the top), between
@@ -1165,7 +1292,7 @@ void View::paintRings(QPainter* painter, const Pattern& p) const
 void View::paintRingCenter(QPainter* painter, const Pattern& p, QRectF box) const
 {
   auto& skin = score::Skin::instance();
-  const bool playing = m_execPattern == m_model.currentPattern() && m_execPattern >= 0
+  const bool playing = m_execPattern == m_model.shownPattern() && m_execPattern >= 0
                        && !m_model.execSteps().empty();
   if(playing)
   {
@@ -1205,15 +1332,38 @@ void View::paintRingCenter(QPainter* painter, const Pattern& p, QRectF box) cons
     hits += writtenNote(p, l, i) != Note::Rest;
   painter->setPen(skin.Light.main.pen1);
   painter->setFont(nameFont());
-  painter->drawText(
-      box.adjusted(0., 0., 0., -hole * 0.35), Qt::AlignCenter,
+  score::drawTextIn(
+      *painter, box.adjusted(0., 0., 0., -hole * 0.35), Qt::AlignHCenter,
       QFontMetricsF{nameFont()}.elidedText(
           laneLabel(l.note, m_model.laneLabels()), Qt::ElideRight, box.width() - 8.));
+  // Within the circle, on two lines if one is too long
+  const auto text
+      = tr("%1 hits, %2 steps, 1/%3").arg(hits).arg(len).arg(laneDivision(p, l));
+  const QFontMetricsF fm{smallFont()};
+  const double middle = hole * 0.175, h = fm.height();
+  const auto fits = [&](const QStringList& lines) {
+    for(int i = 0; i < lines.size(); i++)
+    {
+      const double low = middle + (i + 0.5) * h;
+      if(low >= hole
+         || fm.horizontalAdvance(lines[i]) > 2. * std::sqrt(hole * hole - low * low))
+        return false;
+    }
+    return true;
+  };
+  const QString comma = QStringLiteral(", ");
+  QStringList lines{text};
+  if(!fits(lines))
+    lines = {text.section(comma, 0, 0), text.section(comma, 1)};
+  if(!fits(lines))
+    return;
   painter->setFont(smallFont());
-  painter->setPen(skin.Gray.lighter.pen1);
-  painter->drawText(
-      box.adjusted(0., hole * 0.35, 0., 0.), Qt::AlignCenter,
-      tr("%1 hits, %2 steps, 1/%3").arg(hits).arg(len).arg(laneDivision(p, l)));
+  painter->setPen(Process::GridStyle::instance().label);
+  for(int i = 0; i < lines.size(); i++)
+    score::drawTextIn(
+        *painter,
+        QRectF{box.x(), box.center().y() + middle + (i - 0.5) * h, box.width(), h},
+        Qt::AlignHCenter, lines[i]);
 }
 
 void View::paintValue(
@@ -1226,9 +1376,23 @@ void View::paintValue(
   painter->setBrush(active ? mix(colors.cell[0], colors.hover, 0.4) : colors.cell[0]);
   painter->drawRoundedRect(r, 2., 2.);
   painter->setPen(inherited ? skin.Gray.main.pen1 : skin.Light.main.pen1);
-  painter->drawText(
-      r.adjusted(3., 0., -3., 0.), Qt::AlignCenter,
+  score::drawTextIn(
+      *painter, r.adjusted(3., 0., -3., 0.), Qt::AlignHCenter,
       QFontMetricsF{painter->font()}.elidedText(text, Qt::ElideRight, r.width() - 6.));
+}
+
+void View::paintMuteSolo(QPainter& p, int lane) const
+{
+  const Lane& l = pattern()->lanes[lane];
+  const auto buttons = muteSolo(lane);
+  const auto& style = Process::GridStyle::instance();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  if(!buttons.mute.isEmpty())
+    style.toggle(p, buttons.mute, tr("M"), l.mute, m_hoverButton == mute_button + lane);
+  if(!buttons.solo.isEmpty())
+    style.toggle(p, buttons.solo, tr("S"), l.solo, m_hoverButton == solo_button + lane);
+  p.setRenderHint(QPainter::Antialiasing, false);
+  buttons.paintMarks(p, headerCard(lane), l.mute, l.solo);
 }
 
 void View::paintHeader(QPainter* painter, const Pattern& p) const
@@ -1243,7 +1407,19 @@ void View::paintHeader(QPainter* painter, const Pattern& p) const
   painter->fillRect(QRectF{0., 0., hw, gridBottom()}, bg);
 
   if(!m_advanced)
+  {
+    const auto& style = Process::GridStyle::instance();
+    for(int lane : m_selectedLanes)
+    {
+      const QRectF r = headerCard(lane);
+      painter->fillRect(r, mix(style.selectedHeader, style.selection, 0.3));
+      Process::GridStyle::selected(*painter, r);
+    }
+    painter->setFont(smallFont());
+    for(int lane = 0; lane < int(p.lanes.size()); lane++)
+      paintMuteSolo(*painter, lane);
     return;
+  }
 
   if(const QRectF all = allButtonRect(); !all.isEmpty())
   {
@@ -1271,22 +1447,19 @@ void View::paintHeader(QPainter* painter, const Pattern& p) const
     QColor card = selected ? colors.selectedHeader : colors.header;
     if(picked)
       card = mix(card, colors.selection, 0.3);
-    painter->fillRect(QRectF{0., lr.y(), hw - 2., ch}, card);
+    painter->fillRect(headerCard(lane), card);
     if(selected)
-      painter->fillRect(QRectF{0., lr.y(), 3., ch}, skin.Base4.main.brush);
+      painter->fillRect(
+          QRectF{0., lr.y(), 3., ch},
+          picked ? colors.selection : Process::GridStyle::instance().label);
+    if(picked)
+      Process::GridStyle::selected(*painter, headerCard(lane));
 
-    // Too low to aim at: mute and solo stay in the lane's menu.
-    if(!laneButtons())
-      continue;
-    painter->setRenderHint(QPainter::Antialiasing, true);
-    paintButton(
-        painter, muteRect(lane), tr("M"), l.mute, skin.Warn3.main.brush.color(),
-        mute_button + lane);
-    paintButton(
-        painter, soloRect(lane), tr("S"), l.solo, skin.Base2.main.brush.color(),
-        solo_button + lane);
+    // Too low to aim at: those that are off stay in the lane's menu.
+    paintMuteSolo(*painter, lane);
     if(laneValues())
     {
+      painter->setRenderHint(QPainter::Antialiasing, true);
       // Dimmed while the lane follows the pattern.
       const int len = laneLength(p, l), div = laneDivision(p, l);
       paintValue(
@@ -1324,17 +1497,18 @@ void View::paintField(QPainter* painter, const Pattern& p) const
     if(const QRectF r = fieldButtonRect(i); !r.isEmpty())
       paintButton(
           painter, r, fieldLabel(allFields[i]), allFields[i] == shown,
-          skin.Base4.main.brush.color(), field_button + i);
+          Process::GridStyle::instance().on, field_button + i);
   const int n = std::size(allFields);
-  paintButton(painter, fieldButtonRect(n), tr("Random"), false, {}, field_button + n);
+  paintButton(painter, fieldButtonRect(n), tr("Randomize"), false, {}, field_button + n);
   paintButton(
       painter, fieldButtonRect(n + 1), tr("Reset"), false, {}, field_button + n + 1);
   painter->setRenderHint(QPainter::Antialiasing, false);
 
   const auto range = fieldRange(shown);
+  const QRectF bars = barsRect();
   const auto toY = [&](float v) {
     const double t = (v - range.min) / (range.max - range.min);
-    return area.bottom() - t * area.height();
+    return bars.bottom() - 1. - t * (bars.height() - 1.);
   };
   const double originY = toY(range.origin);
   if(range.origin > range.min)
@@ -1361,12 +1535,10 @@ void View::paintField(QPainter* painter, const Pattern& p) const
         QPointF{sl.x1 - inset, std::max(y, originY) + 1.}};
     painter->fillRect(
         bar, rest ? colors.restBar : sl.repeat ? colors.repeatNote : colors.note);
-    const QString text = fieldText(shown, v);
-    if(!sl.repeat && QFontMetricsF{painter->font()}.horizontalAdvance(text) + 2. <= w)
-    {
-      painter->setPen(skin.Light.main.pen1);
-      painter->drawText(QRectF{sl.x0, area.y(), w, 16.}, Qt::AlignCenter, text);
-    }
+    if(!sl.repeat)
+      Process::GridStyle::instance().stepValue(
+          *painter, {sl.x0, area.y() + field_margin, w, fieldButtonHeight() - 2.},
+          fieldText(shown, v));
   }
 }
 
@@ -1594,6 +1766,17 @@ void View::setSelectedLanes(std::vector<int> lanes)
   selectionChanged();
 }
 
+//! Ctrl adds it to the others, or takes it out.
+void View::pickLane(int lane, Qt::KeyboardModifiers mods)
+{
+  if(mods & Qt::ControlModifier)
+    toggleLane(lane);
+  else
+    setSelectedLanes({lane});
+  setSelectedLane(lane);
+  laneSelected(lane);
+}
+
 void View::toggleLane(int lane)
 {
   auto lanes = m_selectedLanes;
@@ -1695,6 +1878,9 @@ void View::setSelectMode(bool b)
 void View::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 {
   event->accept();
+  const auto way = [&] {
+    return Process::StepHeightDrag::way(event->pos() - m_pressedAt);
+  };
   if(m_valueDrag)
   {
     const auto& d = *m_valueDrag;
@@ -1707,6 +1893,21 @@ void View::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
     editFieldAt(event->pos());
   else if(m_fieldDrag)
     dragField(event->pos());
+  else if(m_draggingHeights)
+    dragHeights(event->pos());
+  else if((m_onNote || (m_blockEnd && !m_blockEnd.moved && m_heights)) && way() == Process::StepHeightDrag::Way::Vertical)
+    dragHeights(event->pos());
+  else if(m_blockEnd)
+    dragBlockEnd(event->pos());
+  else if(m_onNote)
+  {
+    if(way() == Process::StepHeightDrag::Way::Unknown)
+      return;
+    m_onNote = false;
+    clearSelection();
+    paintStep(m_lastPainted.lane, m_lastPainted.step, *m_painting);
+    paintAt(event->pos());
+  }
   else if(m_painting)
     paintAt(event->pos());
   else if(m_selecting)
@@ -1770,7 +1971,7 @@ void View::startFieldDrag(QPointF pos, Qt::KeyboardModifiers mods)
 
 void View::dragField(QPointF pos)
 {
-  const QRectF area = fieldRect();
+  const QRectF area = barsRect();
   if(area.height() <= 0.)
     return;
   const auto range = fieldRange(field());
@@ -1781,6 +1982,8 @@ void View::dragField(QPointF pos)
 //! On a lane's steps or rate: back to following the pattern.
 void View::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 {
+  if(hasPatternRow() && m_patterns->boundingRect().contains(event->pos()))
+    return mousePressEvent(event);
   const int b = buttonAt(event->pos());
   if(b >= steps_button && event->button() == Qt::LeftButton)
   {
@@ -1814,20 +2017,68 @@ void View::endPainting()
     m_fieldDrag.stop();
     fieldEditFinished();
   }
+  if(std::exchange(m_draggingHeights, false))
+  {
+    if(m_dragValues == m_valuesBefore)
+      paintCancelled();
+    else
+      fieldEditFinished();
+    m_lastPainted = {};
+    update();
+  }
   if(m_painting)
   {
+    const auto end = std::exchange(m_blockEnd, {});
+    if(std::exchange(m_onNote, false) || (end && !end.moved))
+    {
+      clearSelection();
+      paintStep(m_lastPainted.lane, m_lastPainted.step, *m_painting);
+    }
     m_painting.reset();
     m_lastPainted = {};
-    paintFinished();
+    if(end && end.moved && writtenNotes(end.lane) == end.before)
+      paintCancelled();
+    else
+      paintFinished();
   }
+  m_held.reset();
 }
 
 //! A button-less move makes the scene drop the grab without any release: the
 //! painting has to end there too, or the next press would extend it.
+bool View::isKey(const QKeyEvent& event) const noexcept
+{
+  const auto mods = event.modifiers() & ~Qt::KeypadModifier;
+  return (event.key() == Qt::Key_D && mods == Qt::ControlModifier)
+         || (m_advanced && event.key() == Qt::Key_F2 && !mods && rename);
+}
+
+void View::keyPressEvent(QKeyEvent* event)
+{
+  event->setAccepted(isKey(*event));
+  if(!event->isAccepted() || m_held)
+    return;
+  if(event->key() == Qt::Key_F2)
+    rename();
+  else
+    duplicateAsked();
+}
+
 bool View::sceneEvent(QEvent* event)
 {
+  if(event->type() == QEvent::ShortcutOverride
+     && isKey(static_cast<const QKeyEvent&>(*event)))
+  {
+    event->accept();
+    return true;
+  }
   if(event->type() == QEvent::UngrabMouse)
+  {
+    // It was no click
+    if(std::exchange(m_onNote, false))
+      m_painting.reset();
     endPainting();
+  }
   return LayerView::sceneEvent(event);
 }
 
@@ -1859,22 +2110,19 @@ bool View::sceneEventFilter(QGraphicsItem* watched, QEvent* event)
     default:
       break;
   }
-  if(m_advanced && event->type() == QEvent::GraphicsSceneMousePress)
+  if(event->type() == QEvent::GraphicsSceneMousePress)
   {
     auto it = std::find(m_lanes.begin(), m_lanes.end(), watched);
     if(it != m_lanes.end())
     {
       const int lane = int(it - m_lanes.begin());
+      const auto& ev = static_cast<const QGraphicsSceneMouseEvent&>(*event);
+      pressed(mapFromScene(ev.scenePos()));
+      if(ev.button() != Qt::LeftButton)
+        return false;
+      pickLane(lane, ev.modifiers());
       // Ctrl picks the lane rather than its note.
-      const bool ctrl = static_cast<QGraphicsSceneMouseEvent*>(event)->modifiers()
-                        & Qt::ControlModifier;
-      if(ctrl)
-        toggleLane(lane);
-      else
-        setSelectedLanes({});
-      setSelectedLane(lane);
-      laneSelected(lane);
-      if(ctrl)
+      if(ev.modifiers() & Qt::ControlModifier)
         return true;
     }
   }
@@ -1883,8 +2131,21 @@ bool View::sceneEventFilter(QGraphicsItem* watched, QEvent* event)
 
 void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 {
+  const auto tab
+      = hasPatternRow() ? m_patterns->hit(event->pos()) : Scenario::PatternRow::Hit{};
+  if(std::exchange(m_hoverTab, tab) != tab)
+  {
+    const auto text = m_patterns->toolTip(tab);
+    setToolTip(text.isEmpty() ? help() : text);
+    update();
+  }
   const Cell c = cellAt(event->pos());
   const int b = buttonAt(event->pos());
+  if(!m_selectMode && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+     && blockEndAt(event->pos()))
+    setCursor(Qt::SizeHorCursor);
+  else
+    unsetCursor();
   if(c.lane >= 0)
     for(const StepSlot& sl : slots(c.lane))
       if(event->pos().x() >= sl.x0 && event->pos().x() < sl.x1)
@@ -1900,7 +2161,11 @@ void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 void View::hoverLeaveEvent(QGraphicsSceneHoverEvent* event)
 {
   LayerView::hoverLeaveEvent(event);
-  if(m_hover.lane >= 0 || m_hoverButton >= 0)
+  unsetCursor();
+  const bool tab = std::exchange(m_hoverTab, {}) != Scenario::PatternRow::Hit{};
+  if(tab)
+    setToolTip(help());
+  if(tab || m_hover.lane >= 0 || m_hoverButton >= 0)
   {
     m_hover = {};
     m_hoverButton = -1;

@@ -497,3 +497,39 @@ TEST_CASE("search: the best answers come first", "[library][search]")
   CHECK(Library::SearchQuery{"   "}.empty());
 }
 
+TEST_CASE("search: the library shows the best answers first", "[library][search]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PrimedLibrarySettings primed{ctx};
+    Fixture f{ctx};
+    f.model.publish(f.entry({}, "a humwarble"));
+    f.model.publish(f.entry({"AAA"}, "warble two"));
+    f.model.publish(f.entry({"ZZZ"}, "warble"));
+    f.model.flushPending();
+
+    Library::ProcessFilterProxy proxy;
+    proxy.setSourceModel(&f.model);
+    QStringList before;
+    for(int i = 0; i < proxy.rowCount(); i++)
+      before.push_back(proxy.index(i, 0).data().toString());
+
+    proxy.setPattern("warble");
+    CHECK(proxy.bestMatch().data().toString() == "warble");
+    REQUIRE(proxy.rowCount() == 1);
+    QModelIndex under = proxy.index(0, 0);
+    while(proxy.rowCount(under) == 1)
+      under = proxy.index(0, 0, under);
+    CHECK(childNames(proxy, under) == QStringList{"ZZZ", "AAA", "a humwarble"});
+
+    // What comes while a word is there is sorted too
+    f.model.publish(f.entry({"MMM"}, "warbler"));
+    f.model.flushPending();
+    CHECK(
+        childNames(proxy, under) == QStringList{"ZZZ", "AAA", "MMM", "a humwarble"});
+    CHECK(proxy.bestMatch().data().toString() == "warble");
+
+    proxy.setPattern({});
+    CHECK(childNames(proxy, {}) == before);
+    checkMirror(f.model, proxy, {}, {});
+  });
+}

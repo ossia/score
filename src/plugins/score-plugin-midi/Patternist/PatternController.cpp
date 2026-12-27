@@ -1,9 +1,15 @@
 #include "PatternController.hpp"
 
+#include <Process/Dataflow/Port.hpp>
+
+#include <Scenario/Document/Interval/PatternRow.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
+
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 
 #include <QApplication>
@@ -114,12 +120,12 @@ void Controller::selectLanesIn(View& view)
 
 bool Controller::hasPattern() const noexcept
 {
-  return ossia::valid_index(m_model.currentPattern(), m_model.patterns());
+  return ossia::valid_index(m_model.shownPattern(), m_model.patterns());
 }
 
 Pattern Controller::current() const
 {
-  return m_model.patterns()[m_model.currentPattern()];
+  return m_model.patterns()[m_model.shownPattern()];
 }
 
 void Controller::submit(const Pattern& p)
@@ -131,14 +137,15 @@ void Controller::submit(const Pattern& p)
     return;
   }
   CommandDispatcher<> disp{m_ctx.commandStack};
-  disp.submit<UpdatePattern>(m_model, m_model.currentPattern(), p);
+  disp.submit<UpdatePattern>(m_model, m_model.shownPattern(), p);
 }
 
 void Controller::fillMenu(QMenu& menu, int lane, int addAfter)
 {
   if(!hasPattern())
     return;
-  const auto& pat = m_model.patterns()[m_model.currentPattern()];
+  m_model.shown().hold(menu);
+  const auto& pat = m_model.patterns()[m_model.shownPattern()];
   if(!ossia::valid_index(addAfter, pat.lanes))
     addAfter = lane;
 
@@ -155,7 +162,7 @@ void Controller::fillMenu(QMenu& menu, int lane, int addAfter)
     connect(solo, &QAction::triggered, this, [this, lane] { toggleSolo(lane); });
 
     connect(
-        menu.addAction(tr("Randomize lane")), &QAction::triggered, this,
+        menu.addAction(tr("Random steps")), &QAction::triggered, this,
         [this, lane] { randomize(lane); });
 
     menu.addSeparator();
@@ -172,6 +179,11 @@ void Controller::fillMenu(QMenu& menu, int lane, int addAfter)
       clearLanes({lane});
     });
 
+    auto duplicate
+        = menu.addAction(tr("Duplicate lane"), duplicateShortcut, this, [this, lane] {
+      duplicateLanes({lane});
+    });
+    duplicate->setEnabled(!isControlLane(pat.lanes[lane]));
     auto remove = menu.addAction(tr("Remove lane"));
     remove->setEnabled(pat.lanes.size() > 1);
     connect(remove, &QAction::triggered, this, [this, lane] { removeLane(lane); });
@@ -204,6 +216,7 @@ void Controller::fillMenu(QMenu& menu, int lane, int addAfter)
     connect(act, &QAction::triggered, this, [this, note = note] { addControlLane(note); });
   }
   menu.addSeparator();
+  Scenario::addFollowAction(menu, *m_model.patternSelect, m_ctx);
   connect(
       menu.addAction(tr("Copy pattern")), &QAction::triggered, this, [this] { copy(); });
   auto paste = menu.addAction(tr("Paste pattern"));
@@ -219,7 +232,7 @@ void Controller::fillMenu(QMenu& menu, int lane, int addAfter)
   connect(menu.addAction(tr("Rotate right")), &QAction::triggered, this, [this] {
     rotate(1);
   });
-  connect(menu.addAction(tr("Randomize pattern")), &QAction::triggered, this, [this] {
+  connect(menu.addAction(tr("Random steps in the pattern")), &QAction::triggered, this, [this] {
     randomize();
   });
 }
@@ -240,7 +253,9 @@ void Controller::paste()
     if(auto p = patternFromMime(*md))
     {
       if(status)
-        status(tr("Pasted into pattern %1").arg(m_model.currentPattern()));
+        status(tr("Pasted into pattern %1").arg(m_model.shownPattern()));
+      if(hasPattern())
+        p->name = current().name;
       submit(*p);
       return;
     }
@@ -327,7 +342,7 @@ void Controller::clear()
   auto p = current();
   Patternist::clear(p);
   if(status)
-    status(tr("Pattern %1 cleared").arg(m_model.currentPattern()));
+    status(tr("Pattern %1 cleared").arg(m_model.shownPattern()));
   submit(p);
 }
 
@@ -423,7 +438,9 @@ bool Controller::drop(const QMimeData& mime)
   if(const auto patterns = parsePatternFiles(mime);
      !patterns.empty() && !patterns[0].empty())
   {
-    submit(patterns[0][0]);
+    auto p = patterns[0][0];
+    p.name = current().name;
+    submit(p);
     return true;
   }
   if(const auto clip = midiFromMime(mime))
@@ -496,29 +513,29 @@ void Controller::setDivision(int division)
 void Controller::euclidean(int lane, int hits, int rotation, Combine c)
 {
   editLane(lane, [&](Lane& l) {
-    Patternist::euclidean(m_model.patterns()[m_model.currentPattern()], l, hits, rotation, c);
+    Patternist::euclidean(m_model.patterns()[m_model.shownPattern()], l, hits, rotation, c);
   });
   if(status)
     status(tr("%n hit(s) spread over the lane", "", hits));
 }
 
-void Controller::randomizeField(StepField f, int lane)
+void Controller::randomizeField(StepField f, int lane, std::span<const int> steps)
 {
   if(!hasPattern())
     return;
   auto p = current();
-  Patternist::randomizeField(p, m_rng, f, lane);
+  Patternist::randomizeField(p, m_rng, f, lane, steps);
   if(status)
     status(tr("%1 randomized").arg(fieldName(f)));
   submit(p);
 }
 
-void Controller::resetField(StepField f, int lane)
+void Controller::resetField(StepField f, int lane, std::span<const int> steps)
 {
   if(!hasPattern())
     return;
   auto p = current();
-  Patternist::resetField(p, f, lane);
+  Patternist::resetField(p, f, lane, steps);
   if(status)
     status(tr("%1 reset").arg(fieldName(f)));
   submit(p);
@@ -537,10 +554,68 @@ void Controller::setCondition(int lane, int step, Condition c, int a, int b)
 
 void Controller::selectPattern(int index)
 {
-  if(!ossia::valid_index(index, m_model.patterns()) || index == m_model.currentPattern())
+  if(!ossia::valid_index(index, m_model.patterns()))
     return;
+  if(Scenario::followsScenes(*m_model.patternSelect))
+    return const_cast<ProcessModel&>(m_model).showPattern(index);
+  if(index == m_model.currentPattern())
+  {
+    // A scene can play another one: that is not in the document.
+    const_cast<ProcessModel&>(m_model).askPattern(index);
+    return;
+  }
   CommandDispatcher<> disp{m_ctx.commandStack};
   disp.submit<SetCurrentPattern>(m_model, index);
+}
+
+std::vector<Scenario::PatternTab> Controller::tabs() const
+{
+  return Scenario::patternTabs(*m_model.patternSelect);
+}
+
+void Controller::launchTab(int index)
+{
+  const auto all = tabs();
+  if(!ossia::valid_index(index, all)
+     || Scenario::launchTab(*m_model.patternSelect, all[index]))
+    return;
+  if(Scenario::followsScenes(*m_model.patternSelect))
+    return const_cast<ProcessModel&>(m_model).askPattern(all[index].pattern);
+  selectPattern(all[index].pattern);
+  Scenario::playAround(m_model);
+}
+
+void Controller::renameTab(int index, const QString& name)
+{
+  const auto all = tabs();
+  if(!ossia::valid_index(index, all))
+    return;
+  if(const auto& scene = all[index].scene)
+    Scenario::renameScene(*m_model.patternSelect, *scene, name.trimmed(), m_ctx);
+  else
+    renamePattern(all[index].pattern, name);
+}
+
+void Controller::addTab()
+{
+  const auto all = tabs();
+  const int shown = shownTab();
+  if(ossia::valid_index(shown, all) && all[shown].scene)
+    Scenario::addSceneAfter(*m_model.patternSelect, *all[shown].scene, m_ctx);
+  else
+    duplicatePattern();
+}
+
+void Controller::removeTab()
+{
+  const auto all = tabs();
+  const int shown = shownTab();
+  if(!ossia::valid_index(shown, all))
+    return;
+  if(const auto& scene = all[shown].scene)
+    Scenario::removeScene(*m_model.patternSelect, *scene, m_ctx);
+  else
+    removePattern(all[shown].pattern);
 }
 
 void Controller::duplicatePattern()
@@ -556,12 +631,17 @@ void Controller::duplicatePattern()
 
 void Controller::removePattern()
 {
-  if(!hasPattern() || m_model.patterns().size() <= 1)
+  removePattern(m_model.shownPattern());
+}
+
+void Controller::removePattern(int index)
+{
+  if(!ossia::valid_index(index, m_model.patterns()) || m_model.patterns().size() <= 1)
     return;
   auto list = m_model.patterns();
-  const int idx = m_model.currentPattern();
-  list.erase(list.begin() + idx);
-  const int next = std::min(idx, int(list.size()) - 1);
+  list.erase(list.begin() + index);
+  const int shown = m_model.shownPattern();
+  const int next = std::min(shown - (index < shown ? 1 : 0), int(list.size()) - 1);
   CommandDispatcher<> disp{m_ctx.commandStack};
   disp.submit<ReplacePatterns>(m_model, std::move(list), next);
 }
