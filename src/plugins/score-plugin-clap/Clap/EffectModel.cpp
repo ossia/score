@@ -1413,6 +1413,16 @@ make_param_value(const clap_param_info_t& info, double value)
 }
 } // namespace
 
+static void flushEvents(
+    const clap_plugin_t& plugin, const clap_plugin_params_t& params, ParamInputCtx& ctx)
+{
+  clap_input_events_t ip = make_input_events(ctx);
+  clap_output_events_t op{
+      .ctx = nullptr, .try_push = [](const struct clap_output_events*,
+                                     const clap_event_header_t*) { return false; }};
+  params.flush(&plugin, &ip, &op);
+}
+
 // clap/ext/params.h: a knob turned on the host's interface is a value sent
 // through process() or flush(). Gestures are the plug-in telling the host its
 // own editor is being used: they are not sent to it.
@@ -1432,12 +1442,49 @@ void Model::sendParamChange(const clap_param_info_t& info, double value)
   ParamInputCtx ctx;
   ctx.events.push_back(&value_ev.header);
 
-  clap_input_events_t ip = make_input_events(ctx);
-  clap_output_events_t op{
-      .ctx = this,
-      .try_push = [](const struct clap_output_events*,
-                     const clap_event_header_t*) { return false; }};
-  params->flush(plugin, &ip, &op);
+  flushEvents(*plugin, *params, ctx);
+}
+
+void Model::restoreValues()
+{
+  auto plugin = m_plugin->plugin;
+  auto params = m_plugin->ext_params;
+  if(!plugin || !params || !params->flush)
+    return;
+
+  std::vector<double> saved;
+  for(auto* inlet : m_inlets)
+    if(auto* control = qobject_cast<Process::ControlInlet*>(inlet))
+      saved.push_back(ossia::convert<double>(control->value()));
+
+  const auto send = [&] {
+    const auto& infos = m_plugin->m_parameters_ins;
+    const auto n = std::min(saved.size(), infos.size());
+    std::vector<clap_event_param_value_t> values;
+    values.reserve(n);
+    ParamInputCtx ctx;
+    ctx.events.reserve(n);
+    for(std::size_t i = 0; i < n; i++)
+    {
+      values.push_back(make_param_value(
+          infos[i], std::clamp(saved[i], infos[i].min_value, infos[i].max_value)));
+      // One value can make those of the next ones invalid
+      values.back().cookie = nullptr;
+      ctx.events.push_back(&values.back().header);
+    }
+    flushEvents(*plugin, *params, ctx);
+  };
+
+  // A rescan asked for meanwhile would read values that are not all there yet
+  m_restoringValues = true;
+  send();
+  // A mode can change the ranges of the others, and what they are
+  if(m_pendingRescanFlags & (CLAP_PARAM_RESCAN_ALL | CLAP_PARAM_RESCAN_INFO))
+    if(refreshParamInfoIfStable())
+      send();
+  m_restoringValues = false;
+  if(const auto flags = std::exchange(m_pendingRescanFlags, 0))
+    onParamRescan(flags);
 }
 
 void Model::setupControlInlet(
@@ -1453,11 +1500,7 @@ void Model::setupControlInlet(
   // change its value randomly on every load
   if(loading && m_loadedState.isEmpty())
   {
-    // Nothing gave the plug-in its values back: it has its defaults, and only the
-    // control has what was saved
-    sendParamChange(
-        info, std::clamp(
-                  ossia::convert<double>(inlet->value()), info.min_value, info.max_value));
+    // Only the control has what was saved: see restoreValues
   }
   else if(params.get_value && params.get_value(m_plugin->plugin, info.id, &val))
   {
@@ -1713,6 +1756,9 @@ void Model::createControls(bool loading)
     m_plugin->param_outs_by_id.emplace(
         m_plugin->m_parameters_outs[i].id, static_cast<std::uint32_t>(i));
 
+  if(loading && m_loadedState.isEmpty())
+    restoreValues();
+
   inletsChanged();
   outletsChanged();
 }
@@ -1803,7 +1849,20 @@ void Model::loadPreset(const Process::Preset& preset)
     else
     {
       // Without a state extension
-      Process::loadPresetControls(doc, *this);
+      if(m_plugin->state.load(std::memory_order_acquire) == PluginInstance::Inactive)
+      {
+        currentlyReadingValues = true;
+        Process::loadPresetControls(doc, *this);
+        currentlyReadingValues = false;
+        restoreValues();
+      }
+      else
+      {
+        // Its node sends what differs from the controls: first those have to be
+        // what the plug-in has now, which can have moved since they were read
+        refreshParamValues();
+        Process::loadPresetControls(doc, *this);
+      }
     }
   }
   // Try preset load extension (for file-based and builtin presets)
@@ -2260,6 +2319,12 @@ void Model::onParamRescan(clap_param_rescan_flags flags)
 {
   if(!m_plugin || !m_plugin->plugin)
     return;
+
+  if(m_restoringValues)
+  {
+    m_pendingRescanFlags |= flags;
+    return;
+  }
 
   // RESCAN_ALL needs deactivation; defer if executing.
   if((flags & CLAP_PARAM_RESCAN_ALL) && executing())

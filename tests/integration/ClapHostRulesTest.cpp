@@ -1342,15 +1342,17 @@ TEST_CASE(
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
-    for(const char* id : {"io.ossia.test.stateless-gain", "io.ossia.test.stereo-gain"})
+    for(const bool stateless : {true, false})
     {
-      INFO(id);
+      INFO("stateless: " << stateless);
       auto* doc = score::test::new_document(ctx);
       REQUIRE(doc);
       auto& itv = score::test::base_interval(*doc);
       auto& stack = doc->commandStack();
       const CommandDispatcher<> disp{doc->context().commandStack};
-      auto& proc = *add_gain(*doc, QString::fromUtf8(id));
+      auto& proc = *add_gain(
+          *doc, stateless ? QStringLiteral("io.ossia.test.stateless-gain")
+                          : QStringLiteral("io.ossia.test.stereo-gain"));
       const auto proc_id = proc.id();
       const auto in = [](Scenario::IntervalModel& i, const auto& p) -> Clap::Model& {
         return static_cast<Clap::Model&>(i.processes.at(p));
@@ -1363,93 +1365,205 @@ TEST_CASE(
         spin(150);
         CHECK(control_value(p) == v);
       };
+      // The plug-in at 0.75 and its control at 0.25: which of them comes back?
+      const double back = stateless ? 0.25 : 0.75;
+      const auto part = [](Clap::Model& p) {
+        gain_control(p).setValue(0.75);
+        p.currentlyReadingValues = true;
+        gain_control(p).setValue(0.25);
+        p.currentlyReadingValues = false;
+        REQUIRE(plugin_gain(p) == 0.75);
+        REQUIRE(control_value(p) == 0.25);
+      };
       REQUIRE(control_value(proc) == 0.5);
-      gain_control(proc).setValue(0.75);
-      check(proc, 0.75);
 
       // A preset, its undo and its redo
-      {
-        const auto preset = Process::Preset::fromJson(
-            ctx.interfaces<Process::ProcessFactoryList>(), save_preset(proc).toJson());
-        REQUIRE(preset);
-        gain_control(proc).setValue(0.25);
-        REQUIRE(Process::loadPreset(proc, *preset, doc->context()));
-        check(proc, 0.75);
-        stack.undo();
-        check(proc, 0.25);
-        stack.redo();
-        check(proc, 0.75);
-      }
+      part(proc);
+      const auto preset = Process::Preset::fromJson(
+          ctx.interfaces<Process::ProcessFactoryList>(), save_preset(proc).toJson());
+      REQUIRE(preset);
+      gain_control(proc).setValue(0.375);
+      REQUIRE(Process::loadPreset(proc, *preset, doc->context()));
+      check(proc, back);
+      stack.undo();
+      check(proc, 0.375);
+      stack.redo();
+      check(proc, back);
 
       // A copy, and what is pasted
       {
+        part(proc);
         auto* dup = new Scenario::Command::DuplicateOnlyProcessToInterval{itv, proc};
         disp.submit(dup);
-        check(in(itv, dup->processId()), 0.75);
+        check(in(itv, dup->processId()), back);
         stack.undo();
 
+        part(proc);
         JSONReader r;
         r.stream.StartObject();
         Process::copyProcesses(r, {&proc}, doc->context());
         r.stream.EndObject();
         auto copy = readJson(r.toByteArray());
-        const auto count = itv.processes.size();
         disp.submit(new Scenario::Command::PasteProcessesInInterval{
             copy, itv, ExpandMode::GrowShrink, QPointF{}});
-        REQUIRE(itv.processes.size() == count + 1);
-        int claps = 0;
+        int pasted = 0;
         for(auto& p : itv.processes)
-          if(p.concreteKey() == proc.concreteKey())
+          if(p.concreteKey() == proc.concreteKey() && &p != &proc)
           {
-            check(static_cast<Clap::Model&>(p), 0.75);
-            claps++;
+            check(static_cast<Clap::Model&>(p), back);
+            pasted++;
           }
-        CHECK(claps == 2);
+        CHECK(pasted == 1);
         stack.undo();
       }
 
       // Removed, and back
+      part(proc);
       disp.submit(new Scenario::Command::RemoveProcessFromInterval{itv, proc_id});
       stack.undo();
-      check(in(itv, proc_id), 0.75);
+      check(in(itv, proc_id), back);
 
       // Opened again, and played
       const QString file = dir.filePath("gain.score");
+      part(in(itv, proc_id));
       REQUIRE(ctx.docManager.saveDocumentAs(*doc, file));
-      const auto data = doc->saveAsByteArray();
       ctx.docManager.forceCloseDocument(ctx, *doc);
+      auto* again = ctx.docManager.loadFile(ctx, file);
+      REQUIRE(again);
+      REQUIRE(QFile::remove(file));
+      auto& loaded = in(score::test::base_interval(*again), proc_id);
+      check(loaded, back);
       {
-        auto* again = ctx.docManager.loadFile(ctx, file);
-        REQUIRE(again);
-        auto& loaded = in(score::test::base_interval(*again), proc_id);
-        check(loaded, 0.75);
         playing p{*again, loaded};
         for(int i = 0; i < 3; i++)
           p.block(2);
-        all_at(p.block(2), 2, 0.75);
+        all_at(p.block(2), 2, back);
         p.stop();
-        ctx.docManager.forceCloseDocument(ctx, *again);
-        REQUIRE(QFile::remove(file));
       }
 
-      // After a crash
+      // After a crash: the document, then its commands
+      part(loaded);
+      const auto data = again->saveAsByteArray();
+      REQUIRE(again->commandStack().size() == 0);
+      auto other = *preset;
       {
-        QByteArray none;
-        {
-          auto* blank = score::test::new_document(ctx);
-          none = score::marshall<DataStream>(blank->commandStack());
-          ctx.docManager.forceCloseDocument(ctx, *blank);
-        }
-        score::RestorableDocument backup;
-        backup.doc = data;
-        backup.commands = none;
+        gain_control(loaded).setValue(0.625);
+        other = save_preset(loaded);
+        gain_control(loaded).setValue(0.125);
+      }
+      score::RestorableDocument backup;
+      backup.doc = data;
+      backup.commands = score::marshall<DataStream>(again->commandStack());
+      const auto restore = [&](double v) {
         auto* restored = ctx.docManager.restoreDocument(
             ctx, backup, *ctx.interfaces<score::DocumentDelegateList>().begin());
         REQUIRE(restored);
         spin(50);
-        check(in(score::test::base_interval(*restored), proc_id), 0.75);
+        check(in(score::test::base_interval(*restored), proc_id), v);
         ctx.docManager.forceCloseDocument(ctx, *restored);
-      }
+      };
+      restore(back);
+      REQUIRE(Process::loadPreset(loaded, other, again->context()));
+      REQUIRE(again->commandStack().size() == 1);
+      backup.commands = score::marshall<DataStream>(again->commandStack());
+      restore(0.625);
+      ctx.docManager.forceCloseDocument(ctx, *again);
     }
+  });
+}
+
+// A mode that changes the other parameters: the values are given back once they are
+// all known, whatever the plug-in asks for meanwhile.
+TEST_CASE(
+    "CLAP: a plug-in that rescans on a value gets all its values back",
+    "[integration][clap][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.filePath("mode.score");
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *add_gain(*doc, QStringLiteral("io.ossia.test.mode-gain"));
+    const auto id = proc.id();
+    const auto controls = [](Clap::Model& p) {
+      std::vector<Process::ControlInlet*> res;
+      for(auto* inlet : p.inlets())
+        if(auto* ctl = qobject_cast<Process::ControlInlet*>(inlet))
+          res.push_back(ctl);
+      REQUIRE(res.size() == 2);
+      return res;
+    };
+    controls(proc)[1]->setValue(1);
+    // Over what the first mode allows
+    controls(proc)[0]->setValue(1.5);
+    REQUIRE(plugin_gain(proc) == 1.5);
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, file));
+    ctx.docManager.forceCloseDocument(ctx, *doc);
+    report();
+
+    auto* again = ctx.docManager.loadFile(ctx, file);
+    REQUIRE(again);
+    auto& loaded = static_cast<Clap::Model&>(
+        score::test::base_interval(*again).processes.at(id));
+    for(int i = 0; i < 2; i++)
+    {
+      const auto c = controls(loaded);
+      CHECK(ossia::convert<int>(c[1]->value()) == 1);
+      CHECK(ossia::convert<double>(c[0]->value()) == 1.5);
+      CHECK(plugin_gain(loaded) == 1.5);
+      CHECK(c[0]->domain().get().convert_max<double>() == 2.);
+      spin(150);
+    }
+    // Its preset, from the other mode
+    const auto preset = save_preset(loaded);
+    controls(loaded)[1]->setValue(0);
+    CHECK(plugin_gain(loaded) == 0.5);
+    load_preset(loaded, preset);
+    CHECK(ossia::convert<int>(controls(loaded)[1]->value()) == 1);
+    CHECK(ossia::convert<double>(controls(loaded)[0]->value()) == 1.5);
+    CHECK(plugin_gain(loaded) == 1.5);
+    {
+      playing p{*again, loaded};
+      for(int i = 0; i < 3; i++)
+        p.block(2);
+      all_at(p.block(2), 2, 1.5);
+      p.stop();
+    }
+    CHECK(report().foreign_cookies == 0);
+    ctx.docManager.forceCloseDocument(ctx, *again);
+  });
+}
+
+// The plug-in moved its value and the control does not show it yet: the preset still
+// has something to send.
+TEST_CASE(
+    "CLAP: a preset recalled just after the plug-in moved its value",
+    "[integration][clap][preset]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *add_gain(*doc, QStringLiteral("io.ossia.test.stateless-gain"));
+    gain_control(proc).setValue(0.75);
+    const auto preset = save_preset(proc);
+    {
+      playing p{*doc, proc};
+      p.block(2);
+      all_at(p.block(2), 2, 0.75);
+      set_from_ui(proc, 0.2);
+      p.block(2);
+      REQUIRE(plugin_gain(proc) == 0.2);
+      proc.currentlyReadingValues = true;
+      gain_control(proc).setValue(0.75);
+      proc.currentlyReadingValues = false;
+
+      load_preset(proc, preset);
+      p.block(2);
+      all_at(p.block(2), 2, 0.75);
+      CHECK(control_value(proc) == 0.75);
+      p.stop();
+    }
+    ctx.docManager.forceCloseDocument(ctx, *doc);
   });
 }
