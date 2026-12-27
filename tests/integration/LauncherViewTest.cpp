@@ -51,6 +51,7 @@
 #include <Scenario/Inspector/Scene/SceneSettingsWidget.hpp>
 #include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
 
@@ -4023,16 +4024,21 @@ bool bordered(Fixture& f, const QRectF& r)
   return count > r.width() + r.height();
 }
 
-void dropProcess(Fixture& f, const QString& kind, QPointF pos)
+void processMime(Fixture& f, const QString& kind, QMimeData& mime)
 {
   const auto& all = f.ctx.app.interfaces<Process::ProcessFactoryList>();
   const auto it
       = ossia::find_if(all, [&](const auto& p) { return p.prettyName() == kind; });
   if(it == all.end())
     SKIP("no such process: " << kind.toStdString());
-  QMimeData mime;
   Mime<Process::ProcessData>::Serializer{mime}.serialize(
       {it->concreteKey(), kind, it->customConstructionData()});
+}
+
+void dropProcess(Fixture& f, const QString& kind, QPointF pos)
+{
+  QMimeData mime;
+  processMime(f, kind, mime);
   const QPoint at = f.gv.mapFromScene(f.view.mapToScene(pos));
   QDragEnterEvent enter{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
   QApplication::sendEvent(f.gv.viewport(), &enter);
@@ -4584,6 +4590,51 @@ TEST_CASE("The states of a new clip are selected where its lane has a port", "[l
     CHECK(pres.isNodal());
     pres.setDisplayedInterval(&around);
     score::test::spin(100);
+  });
+}
+
+TEST_CASE("What is dropped on the inputs or the outputs of a clip goes between them", "[launcher][gui][drop][nodal]")
+{
+  inFixture([](Fixture& f) {
+    dropProcess(f, "Gain", f.cell(0, 0));
+    REQUIRE(f.launcher.clips.size() == 1);
+    auto& content = f.launcher.clips.begin()->content();
+    const auto port = [&](bool in) -> Process::ProcessModel& {
+      for(auto& p : content.processes)
+        if(p.madeByParent() && p.inlets().empty() == in)
+          return p;
+      FAIL("no box for the ports");
+      std::abort();
+    };
+    QMimeData mime;
+    processMime(f, "Gain", mime);
+    for(const bool in : {true, false})
+    {
+      CAPTURE(in);
+      std::vector<const Process::ProcessModel*> before;
+      for(auto& p : content.processes)
+        before.push_back(&p);
+      REQUIRE(f.ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+          f.ctx, content, port(in).position() + QPointF{10., 5.}, mime));
+      score::test::spin(50);
+      REQUIRE(content.processes.size() == before.size() + 1);
+
+      std::vector<QRectF> nodes;
+      for(auto& p : content.processes)
+      {
+        nodes.push_back(Scenario::nodeRect(p, f.ctx).translated(p.position()));
+        if(ossia::contains(before, &p))
+          continue;
+        CHECK(port(true).position().x() < p.position().x());
+        CHECK(p.position().x() < port(false).position().x());
+      }
+      for(std::size_t i = 0; i < nodes.size(); i++)
+        for(std::size_t j = 0; j < i; j++)
+          CHECK_FALSE(nodes[i].intersects(nodes[j]));
+      f.doc.commandStack().undo();
+      score::test::spin(20);
+      CHECK(content.processes.size() == before.size());
+    }
   });
 }
 

@@ -18,6 +18,7 @@
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
+#include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
@@ -37,6 +38,7 @@
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
@@ -47,6 +49,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QLineF>
+#include <QMimeData>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -863,5 +866,53 @@ TEST_CASE("Nodes made out of sight are not one over the other", "[integration][n
       for(const auto& b : itv.processes)
         if(&a != &b)
           CHECK_FALSE(nodeRect(a).intersects(nodeRect(b)));
+  });
+}
+
+TEST_CASE("A process dropped beside a node does not cover it", "[integration][nodal][drop][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = baseInterval(*doc);
+    auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(p);
+    p->setNodalMode(true);
+    spin(100);
+    // Without a size until it is drawn
+    Process::ProcessData gain;
+    for(auto& factory : ctx.interfaces<Process::ProcessFactoryList>())
+      if(factory.prettyName() == "Gain")
+        gain.key = factory.concreteKey();
+    if(gain.key == decltype(gain.key){})
+      SKIP("No Gain");
+    const auto there = createProcess(*doc, itv, gain, QPointF{2000., 2000.});
+    REQUIRE(there);
+    spin(100);
+
+    QMimeData mime;
+    Mime<Process::ProcessData>::Serializer{mime}.serialize(gain);
+    const QPointF a = there->position();
+    // All around it: as it is drawn, with its title
+    for(double x = -260.; x <= 260.; x += 65.)
+      for(double y = -180.; y <= 180.; y += 10.)
+        {
+          const QPointF by{x, y};
+          INFO(by.x() << " " << by.y());
+          const auto before = itv.processes.size();
+          REQUIRE(Scenario::DropProcessInInterval{}.drop(doc->context(), itv, a + by, mime));
+          spin(30);
+          REQUIRE(itv.processes.size() == before + 1);
+          std::vector<QRectF> nodes;
+          for(const auto& proc : itv.processes)
+            nodes.push_back(nodeOf(*doc, proc)->sceneBoundingRect().adjusted(1., 1., -1., -1.));
+          for(std::size_t i = 0; i < nodes.size(); i++)
+            for(std::size_t j = 0; j < i; j++)
+              CHECK_FALSE(nodes[i].intersects(nodes[j]));
+          doc->commandStack().undo();
+          spin(10);
+          CHECK(itv.processes.size() == before);
+        }
   });
 }

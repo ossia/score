@@ -1,4 +1,5 @@
 #include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -7,6 +8,7 @@
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioEditor.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -121,8 +123,21 @@ bool DropProcessInInterval::drop(
         auto* const created = m.createProcessInNewSlot(itv, proc.creation, at);
         // There, or as close to it as the nodes already there allow
         if(created)
+        {
+          // It has no size before it is drawn
+          const QRectF drawn = nodeRect(*created, ctx);
+          const QSizeF size
+              = nodeFootprint(*created).expandedTo({drawn.right(), drawn.bottom()});
+          // The inputs and the outputs of a clip go out of its way
+          std::vector<const Process::ProcessModel*> ignored{created};
+          for(const auto& other : itv.processes)
+            if(other.madeByParent())
+              ignored.push_back(&other);
           m.setProperty<Process::ProcessModel::p_position>(
-              *created, freeProcessPositionNear(itv, at, nodeFootprint(*created), created));
+              *created, freeProcessPositionNear(
+                            itv, at, size, ignored,
+                            Process::NodeItemGeometry::TitleHeight));
+        }
         return created;
           });
       if(p)

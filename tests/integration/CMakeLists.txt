@@ -1307,7 +1307,7 @@ score_add_test(test_integration_nodal_placement
   SOURCES NodalPlacementTest.cpp
   GUI
   PLUGINS score_plugin_scenario score_plugin_automation score_plugin_library
-          score_lib_process)
+          score_plugin_fx score_plugin_avnd score_lib_process)
 
 # The nodal view's auto-layout: cables left to right, one undoable command
 # replayed from its saved form, selections, folded nodes and the JS calls.
