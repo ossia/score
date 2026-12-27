@@ -964,6 +964,8 @@ void ScenarioPresenter::on_intervalCreated(const IntervalModel& interval)
 
     con(interval, &IntervalModel::slotRemoved, this, updateHeight);
 
+    con(interval, &IntervalModel::scenesChanged, this, updateHeight);
+
     connect(
         cst_pres, &TemporalIntervalPresenter::heightPercentageChanged, this,
         [this, cst_pres]() { m_viewInterface.on_intervalMoved(*cst_pres); });

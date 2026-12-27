@@ -1191,7 +1191,8 @@ void TemporalIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
   }
 }
 
-void TemporalIntervalPresenter::setHeaderWidth(const LayerSlotPresenter& slot, double w)
+void TemporalIntervalPresenter::setHeaderWidth(
+    const LayerSlotPresenter& slot, double w) const
 {
   w -= 1.;
 
@@ -1213,7 +1214,8 @@ void TemporalIntervalPresenter::setHeaderWidth(const LayerSlotPresenter& slot, d
   }
 }
 
-void TemporalIntervalPresenter::setHeaderWidth(const NodalSlotPresenter& slot, double w)
+void TemporalIntervalPresenter::setHeaderWidth(
+    const NodalSlotPresenter& slot, double w) const
 {
   slot.header->setWidth(w);
   slot.footer->setWidth(w);
@@ -1273,9 +1275,7 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
         on_layerModelPutToFront(i, slot.layers.front().model());
       }
         },
-        [w, slot_height](const NodalSlotPresenter& slot) {
-      slot.view->setRect({0, 0, w, slot_height});
-    });
+        [](const NodalSlotPresenter&) {});
 
     i++;
   }

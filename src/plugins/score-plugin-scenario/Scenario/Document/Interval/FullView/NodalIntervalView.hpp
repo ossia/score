@@ -21,6 +21,7 @@ class QGraphicsRectItem;
 
 namespace Scenario
 {
+class EmptyPlace;
 class IntervalModel;
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT NodalIntervalView final
     : public score::EmptyRectItem
@@ -131,6 +132,8 @@ private:
   //! Takes being recorded into the box, where they will be placed
   std::vector<QPointer<Process::LiveTakeNode>> m_liveTakes;
   void addLiveTake(Process::LiveTake* t);
+  void updateEmptyPlace();
+  EmptyPlace* m_emptyPlace{};
   QGraphicsRectItem* m_selectionRect{};
   //! The + - center / fit buttons in the view's corner
   QGraphicsItem* m_zoomItem{};

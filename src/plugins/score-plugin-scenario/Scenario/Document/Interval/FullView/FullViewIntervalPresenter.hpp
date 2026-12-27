@@ -31,7 +31,11 @@ class Model;
 class MusicalGrid;
 class SlotView;
 class SlotHandle;
+class AddLayerZone;
+class EmptyPlace;
 class NodalIntervalView;
+class SceneRow;
+class SnapLine;
 struct Timebars;
 class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
     : public IntervalPresenter
@@ -60,6 +64,9 @@ public:
   void on_visibleRectChanged(QRectF);
 
   void setSnapLine(TimeVal t, bool enabled);
+  //! Also when the view is moved: the row of what plays the interval stays in sight
+  void placeRows();
+
 
   /**
    * Shows only @p proc, as its full view (LayerFactory::makeFullView), its
@@ -75,6 +82,10 @@ public:
 
 private:
   void updateTimeBars();
+  void updateSceneRow();
+  void updateSceneRowWidth();
+  void placePlayedRow();
+  void updateSharedHeight();
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
@@ -115,6 +126,9 @@ private:
   QRectF m_sceneRect{};
 
   Timebars* m_timebars{};
+  SceneRow* m_sceneRow{};
+  SnapLine* m_snapLine{};
+  IntervalRow* m_playedRow{};
 
   MusicalGrid* m_grid{};
   //! Parent interval providing the grid's time signatures; its changes redraw
@@ -128,5 +142,6 @@ private:
   void createSoloSlot();
   QPointer<const Process::ProcessModel> m_solo;
   double m_soloHeight{300.};
+  double m_heightToShare{};
 };
 }

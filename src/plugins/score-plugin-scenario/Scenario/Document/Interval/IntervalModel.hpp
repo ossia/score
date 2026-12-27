@@ -35,6 +35,10 @@ namespace Process
 {
 class AudioInlet;
 class AudioOutlet;
+struct SceneMarker;
+struct SceneSettings;
+struct SceneStatus;
+struct SceneRequest;
 }
 namespace Curve
 {
@@ -191,6 +195,10 @@ public:
   double storedSlotHeight(const SlotId& slot) const;
   //! 0 sets the full view's nodal slot back to following the small view's
   void setSlotHeight(const SlotId& slot, double height);
+  //! In the full view, for the slots whose height was never changed. Not saved.
+  void setSharedSlotHeight(double height) noexcept { m_sharedSlotHeight = height; }
+  [[nodiscard]] bool sharesHeight(const SlotId& slot) const;
+  [[nodiscard]] double shownSlotHeight(const Process::ProcessModel& proc) const noexcept;
   double getHeight() const noexcept;
 
   //! Must be called with a process which is a child of this interval.
@@ -291,6 +299,22 @@ public:
   void runCountChanged(int arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, runCountChanged, arg)
   void scriptableChanged(bool arg)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scriptableChanged, arg)
+
+  void waitingMarkerChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingMarkerChanged)
+  void followsMarkersChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, followsMarkersChanged)
+  void scenesChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scenesChanged)
+  void sceneStatusChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneStatusChanged)
+  //! Many times per second: how long the pending scene waits, and nothing else
+  void sceneWaitChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneWaitChanged)
+  //! What contains it plays other parts of it: ScenarioInterface::unplayed
+  void unplayedChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, unplayedChanged)
+  void triggerStatesChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, triggerStatesChanged)
+  //! To the execution: ignored when the interval is not part of what plays
+  void sceneRequested(const Process::SceneRequest& r)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneRequested, r)
 
   void requestHeightChange(double y)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, requestHeightChange, y)
@@ -407,6 +431,7 @@ private:
   //! Set once the full view's nodal slot is resized: until then it is as
   //! tall as the small view's, where the nodes were fitted
   double m_nodalFullViewSlotHeight{0};
+  double m_sharedSlotHeight{0};
   double m_quantRate{-1.0};
   int m_exclusiveGroup{-1};
   int m_runCount{};

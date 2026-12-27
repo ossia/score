@@ -1,6 +1,7 @@
 #include "NodalIntervalView.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
@@ -235,6 +236,16 @@ void NodalIntervalView::setZoomControlsVisible(bool visible)
 {
   if(m_zoomItem)
     m_zoomItem->setVisible(visible);
+}
+
+void NodalIntervalView::updateEmptyPlace()
+{
+  if(!m_emptyPlace)
+    return;
+  m_emptyPlace->setVisible(
+      m_nodeItems.empty()
+      && ossia::none_of(m_liveTakes, [](const auto& take) { return bool(take); }));
+  m_emptyPlace->setRect(visibleRect());
 }
 
 QRectF NodalIntervalView::visibleRect() const

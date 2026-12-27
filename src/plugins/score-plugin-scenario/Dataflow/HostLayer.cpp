@@ -9,15 +9,19 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/PresetTree.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/PresetTree.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Application/Drops/PresetDrop.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Library/Snippets.hpp>
 
 #include <Dataflow/HostedNodes.hpp>
@@ -27,6 +31,7 @@
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/graphics/RectItem.hpp>
 #include <score/graphics/TextItem.hpp>
+#include <score/graphics/ZoomItem.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -40,10 +45,16 @@
 
 #include <QApplication>
 #include <QGraphicsRectItem>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsSceneWheelEvent>
 #include <QGraphicsView>
 #include <QPointer>
 #include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::HostView)
@@ -308,6 +319,14 @@ void HostPresenter::viewportChanged()
   m_center = shownCenter();
 }
 
+void HostPresenter::updateEmptyPlace()
+{
+  if(!m_emptyPlace)
+    return;
+  m_emptyPlace->setVisible(nodeItems().empty());
+  m_emptyPlace->setRect(canvasRect());
+}
+
 void HostPresenter::placeNodes()
 {
   if(!m_alone || canvasRect().isEmpty())
@@ -316,6 +335,17 @@ void HostPresenter::placeNodes()
     recenter();
   else
     placeContainer(m_center);
+}
+
+void HostPresenter::placeNodesLater()
+{
+  // Once a command that adds a child has placed the others
+  if(!std::exchange(m_placing, true))
+    QTimer::singleShot(0, this, [this] {
+      m_placing = false;
+      if(m_followNodes)
+        placeNodes();
+    });
 }
 
 void HostPresenter::setAlone()

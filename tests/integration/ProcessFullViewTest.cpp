@@ -219,6 +219,33 @@ bool paste(score::Document& doc, const QMimeData& mime)
 }
 }
 
+TEST_CASE("The header of a process is as wide as its interval", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& base = score::test::base_interval(*doc);
+    addProcess(*doc, "Automation (float)");
+    spin(200);
+    auto fv = fullView(presenterOf(*doc));
+    REQUIRE(fv);
+    REQUIRE(!fv->getSlots().empty());
+    const auto slot = fv->getSlots().front().getLayerSlot();
+    REQUIRE(slot);
+    REQUIRE(slot->headerDelegate);
+    const auto widthOf = [](const QGraphicsItem& item) {
+      return item.boundingRect().width();
+    };
+    const auto left = [&] {
+      return widthOf(*slot->header) - widthOf(*slot->headerDelegate);
+    };
+    const double width = widthOf(*slot->header);
+    const double before = left();
+    base.duration.setGuiDuration(base.duration.guiDuration() * 2.);
+    REQUIRE(widthOf(*slot->header) > width * 1.5);
+    CHECK(std::abs(left() - before) < 1.);
+  });
+}
+
 TEST_CASE("A process with a time axis shows alone in the main view", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {

@@ -16,6 +16,8 @@ namespace Scenario
 class EventModel;
 class SlotHeader;
 class DefaultHeaderDelegate;
+class AddLayerZone;
+class SceneRow;
 class TemporalIntervalHeader;
 class TemporalIntervalView;
 struct SlotPresenter;
@@ -39,6 +41,7 @@ public:
   ~TemporalIntervalPresenter() override;
 
   void updateScaling() override;
+  double slotsTop() const noexcept override;
   void updateHeight();
 
   void on_zoomRatioChanged(ZoomRatio val) override;
@@ -91,8 +94,8 @@ private:
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
-  void setHeaderWidth(const LayerSlotPresenter& slot, double w);
-  void setHeaderWidth(const NodalSlotPresenter& slot, double w);
+  void setHeaderWidth(const LayerSlotPresenter& slot, double w) const;
+  void setHeaderWidth(const NodalSlotPresenter& slot, double w) const;
   void createNodalSlot();
   //! The nodal slot fitted to the nodes of `procs` a moment from now, once
   //! the command adding them is done: a new slot as tall as they need, one
