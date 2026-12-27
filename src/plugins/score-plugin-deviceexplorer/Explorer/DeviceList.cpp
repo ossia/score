@@ -5,6 +5,7 @@
 #include <Device/Protocol/DeviceInterface.hpp>
 
 #include <Explorer/DeviceLogging.hpp>
+#include <Explorer/DocumentPlugin/MissingDevice.hpp>
 #include <Explorer/Settings/ExplorerModel.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -65,9 +66,10 @@ void DeviceList::addDevice(DeviceInterface* dev)
     // ...
   }
   else if(
-      dev->settings().protocol
-      == UuidKey<Device::ProtocolFactory>{score::uuids::string_generator::compute(
-          "2835e6da-9b55-4029-9802-e1c817acbdc1")})
+      !dynamic_cast<Explorer::MissingDevice*>(dev)
+      && dev->settings().protocol
+             == UuidKey<Device::ProtocolFactory>{score::uuids::string_generator::compute(
+                 "2835e6da-9b55-4029-9802-e1c817acbdc1")})
   {
     // FIXME
     // TODO dirty hack

@@ -31,6 +31,7 @@
 #include <Explorer/Commands/RemoveNodes.hpp>
 #include <Explorer/Commands/ReplaceDevice.hpp>
 #include <Explorer/Commands/Update/UpdateAddressSettings.hpp>
+#include <Explorer/Commands/Update/RenameDevice.hpp>
 #include <Explorer/Commands/Update/UpdateDeviceSettings.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
@@ -54,6 +55,7 @@
 #include <score/tools/Bind.hpp>
 #include <score/tools/std/Optional.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/MessageBox.hpp>
 #include <score/widgets/SearchLineEdit.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SignalUtils.hpp>
@@ -68,6 +70,7 @@
 #include <QAbstractProxyModel>
 #include <QAction>
 #include <QClipboard>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -837,12 +840,11 @@ void DeviceExplorerWidget::updateActions()
 
     if(selection.size() == 1)
     {
-      const auto found = getCapas(
-          &m->nodeFromModelIndex(m_ntView->selectedIndex()), m->deviceModel().list());
+      auto& node = m->nodeFromModelIndex(m_ntView->selectedIndex());
+      const auto found = getCapas(&node, m->deviceModel().list());
       if(!found)
         return;
       const auto [capas, aDeviceIsSelected] = *found;
-      const auto& node = m->nodeFromModelIndex(m_ntView->selectedIndex());
       if(auto dev = m->deviceModel().list().findDevice(Device::deviceName(node)))
         m_addChildAction->setText(dev->addNodeText());
 
@@ -867,7 +869,9 @@ void DeviceExplorerWidget::updateActions()
         m_removeNodeAction->setEnabled(editable);
         m_learnAction->setEnabled(capas.canLearn && editable);
       }
-      m_editAction->setEnabled(editable);
+      const auto device = getDevice(node);
+      m_editAction->setEnabled(
+          editable && device && m_protocolList.get(device->protocol));
     }
     else if(selection.size() > 1)
     {
@@ -961,49 +965,68 @@ void DeviceExplorerWidget::edit()
   const auto& select = model()->nodeFromModelIndex(m_ntView->selectedIndex());
   if(select.is<Device::DeviceSettings>())
   {
+    auto set = select.get<Device::DeviceSettings>();
+    auto proto = m_protocolList.get(set.protocol);
+    if(!proto)
+      return;
     if(!m_deviceDialog)
     {
       m_deviceDialog = new DeviceEditDialog{
           *model(), m_protocolList, DeviceEditDialog::Editing, this};
     }
-    auto set = select.get<Device::DeviceSettings>();
     m_deviceDialog->setSettings(set);
 
     QDialog::DialogCode code = static_cast<QDialog::DialogCode>(m_deviceDialog->exec());
 
     if(code == QDialog::Accepted)
     {
-      auto proto = m_protocolList.get(set.protocol);
-      if(!proto)
-        return;
-      auto flags = proto->flags();
-      if(flags & Device::ProtocolFactory::EditingReloadsEverything)
-      {
+      const auto next = m_deviceDialog->getSettings();
+      auto& devices = model()->deviceModel();
+      const bool reloads
+          = proto->flags() & Device::ProtocolFactory::EditingReloadsEverything;
+      const auto change = [&](const DeviceAddresses::Submit& submit) {
         using namespace Command;
+        if(!reloads)
+          return submit(new UpdateDeviceSettings{devices, set.name, next});
         // The device is recreated from scratch with the new settings. It gets
         // its current tree back, not just the settings: nodes learned from
         // a MIDI or OSC device are user data that DeviceDocumentPlugin replays
         // into the new device when the protocol keeps them (canSerialize), and
         // discards when it builds the whole tree itself.
-        auto& plug = model()->deviceModel();
+        // The device may have replaced its nodes while the dialog was open.
         const auto node
-            = Device::try_getNodeFromAddress(plug.rootNode(), {set.name, {}});
+            = Device::try_getNodeFromAddress(devices.rootNode(), {set.name, {}});
         if(!node)
           return;
         Device::Node reloaded = *node;
-        reloaded.set(m_deviceDialog->getSettings());
+        reloaded.set(next);
+        submit(new Remove(devices, *node));
+        submit(new LoadDevice(devices, std::move(reloaded)));
+      };
+      const auto ask = [&] {
+        return score::interactiveSession()
+               && score::question(
+                      this, tr("Replace addresses"),
+                      tr("The score uses addresses of \"%1\". Replace them by those of "
+                         "\"%2\"?")
+                          .arg(set.name, next.name))
+                      == QMessageBox::Yes;
+      };
 
-        MacroCommandDispatcher<UpdateAndReloadMacro> disp{m_cmdDispatcher->stack()};
-        disp.submit(new Remove(plug, *node));
-        disp.submit(new LoadDevice(plug, std::move(reloaded)));
+      if(renameDevice(devices.context(), set.name, next.name, change, ask))
+      {
+        // Submitted with the replacement
+      }
+      else if(reloads)
+      {
+        MacroCommandDispatcher<Command::UpdateAndReloadMacro> disp{
+            m_cmdDispatcher->stack()};
+        change([&](score::Command* cmd) { disp.submit(cmd); });
         disp.commit();
       }
       else
       {
-        auto cmd = new Explorer::Command::UpdateDeviceSettings{
-            model()->deviceModel(), set.name, m_deviceDialog->getSettings()};
-
-        m_cmdDispatcher->submit(cmd);
+        change([&](score::Command* cmd) { m_cmdDispatcher->submit(cmd); });
       }
     }
 

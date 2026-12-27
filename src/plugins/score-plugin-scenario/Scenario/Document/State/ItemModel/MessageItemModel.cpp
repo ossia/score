@@ -172,23 +172,9 @@ static QVariant nameColumnData(
     const MessageItemModel::node_type& node, int role, const score::DocumentContext& ctx)
 {
   if(role == Qt::DisplayRole || role == Qt::EditRole)
-  {
     return node.displayName();
-  }
-  else if(role == Qt::ForegroundRole || role == Qt::ToolTipRole)
-  {
-    if(node.hasValue())
-    {
-      auto status = LocalTree::addressStatus(Process::address(node).address, ctx);
-      if(status != LocalTree::AddressStatus::Found)
-      {
-        if(role == Qt::ForegroundRole)
-          return QBrush{score::Skin::instance().Warn2.color()};
-        return LocalTree::describe(status);
-      }
-    }
-  }
-
+  if(node.hasValue())
+    return addressData(Process::address(node).address, role, ctx);
   return {};
 }
 
