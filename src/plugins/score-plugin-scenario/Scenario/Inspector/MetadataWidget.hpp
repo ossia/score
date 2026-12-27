@@ -57,7 +57,7 @@ public:
         m_commandDispatcher.submit(new ChangeElementLabel<T>{model, newLabel});
     });
 
-    connect(this, &MetadataWidget::commentsChanged, [&](const QString& newComments) {
+    connect(this, &MetadataWidget::commentsChanged, &model, [&](const QString& newComments) {
       if(newComments != model.metadata().getComment())
         m_commandDispatcher.submit(new ChangeElementComments<T>{model, newComments});
     });
