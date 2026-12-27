@@ -19,12 +19,12 @@ namespace
 {
 constexpr int iconSize = 20;
 constexpr int smallestIcon = 12;
-constexpr int gap = 4;
+constexpr int zoom_button_gap = 4;
 constexpr double margin = 8.;
 
 constexpr int extent(int count, int icon)
 {
-  return count * (icon + gap) - gap;
+  return count * (icon + zoom_button_gap) - zoom_button_gap;
 }
 
 //! As the zoom tools beside the document
@@ -76,7 +76,7 @@ void ZoomItem::arrange(int rows, int icon)
   const int left = (iconSize - icon) / 2;
   for(int i = 0; auto& [button, name] : m_buttons)
   {
-    button->setPos(left + i / rows * (iconSize + gap), i % rows * (icon + gap));
+    button->setPos(left + i / rows * (iconSize + zoom_button_gap), i % rows * (icon + zoom_button_gap));
     i++;
   }
   if(std::exchange(m_icon, icon) != icon)
@@ -85,7 +85,7 @@ void ZoomItem::arrange(int rows, int icon)
 
 double ZoomItem::reach() const noexcept
 {
-  return margin + boundingRect().width() + gap;
+  return margin + boundingRect().width() + zoom_button_gap;
 }
 
 void ZoomItem::keepIn(const QRectF& area, const QRectF& shown)
@@ -99,7 +99,7 @@ void ZoomItem::keepIn(const QRectF& area, const QRectF& shown)
   while(rows > 1 && extent(rows, smallestIcon) > area.height()
         && 3. * (2. * margin + extent(2 * count / rows, iconSize)) <= visible.width())
     rows /= 2;
-  const int icon = int(area.height() + gap) / rows - gap;
+  const int icon = int(area.height() + zoom_button_gap) / rows - zoom_button_gap;
   arrange(rows, std::clamp(icon - icon % 2, smallestIcon, iconSize));
   const auto place = [](double from, double end, double length) {
     return std::max(std::min(from + margin, end - length), from);
