@@ -2375,6 +2375,11 @@ score_add_test(test_integration_process_move_drop_gui
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
+score_add_test(test_integration_box_border
+  SOURCES BoxBorderTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation)
+
 score_add_test(test_integration_empty_place
   SOURCES EmptyPlaceTest.cpp
   GUI

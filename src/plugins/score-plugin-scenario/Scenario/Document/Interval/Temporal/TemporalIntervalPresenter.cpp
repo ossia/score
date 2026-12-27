@@ -350,7 +350,7 @@ bool TemporalIntervalPresenter::updateSceneRow()
     m_sceneRow = new SceneRow{m_model, m_view};
     m_sceneRow->setPos(0., 2.);
     m_sceneRow->setZoomRatio(m_zoomRatio);
-    m_sceneRow->setWidth(m_model.duration.defaultDuration().toPixels(m_zoomRatio));
+    updateSceneRowWidth();
   }
   else
   {
@@ -358,6 +358,12 @@ bool TemporalIntervalPresenter::updateSceneRow()
     std::exchange(m_sceneRow, nullptr)->deleteLater();
   }
   return true;
+}
+
+void TemporalIntervalPresenter::updateSceneRowWidth()
+{
+  // As the slots: without the line of the event that ends the box
+  m_sceneRow->setWidth(m_model.duration.defaultDuration().toPixels(m_zoomRatio) - 1.);
 }
 
 double TemporalIntervalPresenter::rackHeight() const
@@ -1044,7 +1050,7 @@ void TemporalIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
   if(m_sceneRow)
   {
     m_sceneRow->setZoomRatio(ratio);
-    m_sceneRow->setWidth(def_width);
+    updateSceneRowWidth();
   }
 
   int i = 0;
@@ -1206,7 +1212,7 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
   const auto w = val.toPixelsRaw(m_zoomRatio);
   m_view->setDefaultWidth(w);
   if(m_sceneRow)
-    m_sceneRow->setWidth(w);
+    updateSceneRowWidth();
   updateAddLayer();
   m_view->updateCounterPos();
   m_header->setWidth(w - 20.);

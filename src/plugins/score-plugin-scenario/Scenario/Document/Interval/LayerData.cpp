@@ -243,10 +243,11 @@ void LayerData::updateLoops(
           m_layers[i], i, parent_width, parent_default_width, view_width, slot_height);
     }
 
-    if(!m_layers.empty())
-      m_layers.front().container->setFlag(QGraphicsItem::ItemHasNoContents, false);
-    else
-      SCORE_SOFT_ASSERT(!"Missing layer view !");
+    SCORE_SOFT_ASSERT(!m_layers.empty());
+    // A line between two passes, and none after the last one
+    for(int i = 0; i < std::ssize(m_layers); i++)
+      m_layers[i].container->setFlag(
+          QGraphicsItem::ItemHasNoContents, i + 1 == std::ssize(m_layers));
   }
   else
   {

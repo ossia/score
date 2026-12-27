@@ -30,6 +30,8 @@
 #include <score/model/IdentifiedObjectMap.hpp>
 #include <score/model/Identifier.hpp>
 
+#include <cmath>
+
 namespace Scenario
 {
 ScenarioViewInterface::ScenarioViewInterface(const ScenarioPresenter& presenter)
@@ -44,7 +46,8 @@ void ScenarioViewInterface::on_eventMoved(const EventPresenter& ev)
   ev.view()->setExtent(ev.extent() * h);
 
   ev.view()->setPos(
-      {ev.model().date().toPixels(m_presenter.m_zoomRatio), ev.extent().top() * h});
+      {ev.model().date().toPixels(m_presenter.m_zoomRatio),
+       std::round(ev.extent().top() * h)});
 
   // We also have to move all the relevant states
   for(const auto& state : ev.model().states())

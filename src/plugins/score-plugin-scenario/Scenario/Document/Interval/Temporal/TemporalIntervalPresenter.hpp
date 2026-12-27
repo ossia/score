@@ -63,6 +63,7 @@ public:
 
 private:
   double rackHeight() const;
+  void updateSceneRowWidth();
   //! Returns whether it came or went.
   bool updateSceneRow();
   void updateAddLayer();
