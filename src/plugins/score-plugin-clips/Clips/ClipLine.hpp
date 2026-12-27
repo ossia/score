@@ -4,6 +4,7 @@
 #include <score_plugin_clips_export.h>
 
 #include <cstdint>
+#include <optional>
 
 class QPainter;
 class QRectF;
@@ -30,9 +31,9 @@ struct ClipLine
   //! Left in the middle, for icons
   double gap{};
   LineEnd end{LineEnd::Once};
-  //! Whether it sends something there
-  bool startMessages{};
-  bool endMessages{};
+  //! Around the ends where it sends something, in the color of their states
+  std::optional<QColor> startMessages;
+  std::optional<QColor> endMessages;
 };
 
 //! From one side of r to the other, in the middle of its height

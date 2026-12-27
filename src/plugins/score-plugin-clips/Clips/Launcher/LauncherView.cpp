@@ -15,6 +15,8 @@
 #include <Process/TextEditor.hpp>
 #include <Process/Thumbnail.hpp>
 
+#include <LocalTree/ScriptableReference.hpp>
+#include <Scenario/Document/State/StatePresenter.hpp>
 #include <Scenario/Application/Drops/DropAddress.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -35,6 +37,7 @@
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
+#include <score/tools/Bind.hpp>
 #include <score/model/Skin.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -501,6 +504,11 @@ View::View(const Model& launcher, const Process::Context& ctx, QGraphicsItem* pa
   setFlag(ItemClipsChildrenToShape, true);
   setFlag(ItemIsFocusable, true);
   launcher.clips.removed.connect<&View::on_clipRemoved>(this);
+  if(auto tree = ctx.findPlugin<LocalTree::ScriptableTreeBase>())
+    con(*tree, &LocalTree::ScriptableTreeBase::referencesChanged, this, [this](QObject*) {
+      m_messages.clear();
+      update();
+    });
   setAcceptDrops(true);
   m_blinking.setInterval(blink_period);
   connect(&m_blinking, &QTimer::timeout, this, [this] {
@@ -854,11 +862,23 @@ void View::on_clipRemoved(const LauncherClip& clip)
   // Others can still change before the edit is over
   if(m_hovered.clip == &clip)
     m_hovered = {};
+  m_messages.clear();
+}
+
+std::optional<QColor> View::messagesOf(const Scenario::StateModel& state) const
+{
+  if(state.empty())
+    return std::nullopt;
+  const auto [it, isNew] = m_messages.try_emplace(&state);
+  if(isNew)
+    it->second = Scenario::messagesColor(state, m_launcher.context());
+  return it->second;
 }
 
 void View::refresh()
 {
   m_cells = CellMap{m_launcher};
+  m_messages.clear();
   m_bar = barDuration(m_launcher);
   findTriggers();
   scrollBy({});
@@ -869,6 +889,7 @@ void View::refresh()
 
 void View::showContents()
 {
+  m_messages.clear();
   findTriggers();
   showHelp();
   update();
@@ -1499,8 +1520,8 @@ void View::paintClip(
           p, side,
           {.color = color,
            .end = lineEnd(clip),
-           .startMessages = !clip.clip().startState().empty(),
-           .endMessages = !clip.clip().endState().empty()});
+           .startMessages = messagesOf(clip.clip().startState()),
+           .endMessages = messagesOf(clip.clip().endState())});
   }
   else
   {
@@ -1512,8 +1533,8 @@ void View::paintClip(
          .played = playing ? progress(status) : 0.,
          .gap = gap,
          .end = lineEnd(clip),
-         .startMessages = !clip.clip().startState().empty(),
-         .endMessages = !clip.clip().endState().empty()});
+         .startMessages = messagesOf(clip.clip().startState()),
+         .endMessages = messagesOf(clip.clip().endState())});
     for(double x = std::round(whole.center().x() - gap / 2. + 5.); const auto& icon : icons)
     {
       icon.paint(

@@ -5,6 +5,8 @@
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/model/Identifier.hpp>
 
+#include <QColor>
+
 #include <nano_observer.hpp>
 #include <score_plugin_scenario_export.h>
 
@@ -64,4 +66,10 @@ private:
   const score::DocumentContext& m_ctx;
   QMetaObject::Connection m_scenes;
 };
+
+//! Around a state that has messages: orange if one goes to an address of score that
+//! is not there, else the color of the scene that it launches, if any. For what
+//! stands for a state elsewhere.
+[[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT QColor
+messagesColor(const StateModel& state, const score::DocumentContext& ctx);
 }

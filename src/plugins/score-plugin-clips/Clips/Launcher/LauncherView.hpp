@@ -11,6 +11,9 @@
 #include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Launcher/Operations.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+
+#include <QColor>
 #include <QIcon>
 #include <QPointer>
 #include <QTimer>
@@ -173,6 +176,9 @@ public:
 
 private:
   void on_clipRemoved(const LauncherClip& clip);
+  //! The color of what it sends; none if it is nothing
+  [[nodiscard]] std::optional<QColor>
+  messagesOf(const Scenario::StateModel& state) const;
 
   //! What is at the start or at the end of a clip
   struct Side
@@ -302,6 +308,8 @@ private:
   const Process::Context& m_context;
   const Process::ThumbnailPainterList& m_painters;
   mutable ClipGraphs m_graphs;
+  //! Of the states at the ends of the clips which send something
+  mutable ossia::hash_map<const Scenario::StateModel*, QColor> m_messages;
   CellMap m_cells;
   std::vector<LaneStatus> m_status;
   //! In the last status

@@ -82,11 +82,13 @@ void paintClipLine(QPainter& p, const QRectF& r, const ClipLine& line)
     }
   }
   p.setBrush(Qt::NoBrush);
-  p.setPen(QPen{Process::GridStyle::instance().accent, 1.4});
-  if(line.startMessages)
-    p.drawEllipse(QPointF{from, y}, ring, ring);
-  if(line.endMessages)
-    p.drawEllipse(QPointF{to, y}, ring, ring);
+  for(const auto& [x, color] :
+      {std::pair{from, line.startMessages}, {to, line.endMessages}})
+    if(color)
+    {
+      p.setPen(QPen{*color, 1.4});
+      p.drawEllipse(QPointF{x, y}, ring, ring);
+    }
   p.restore();
 }
 

@@ -25,6 +25,7 @@
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/Thumbnail.hpp>
+#include <Scenario/Document/State/StatePresenter.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -5572,5 +5573,51 @@ TEST_CASE("What is pasted in another project keeps its sounds", "[launcher][gui]
     g.step("elsewhere", [&] { REQUIRE(g.grid.presenter->paste()); }, [&] {
       CHECK(TwoProjects::files(g.launcher) == QStringList{projects.file("a")});
     });
+  });
+}
+
+TEST_CASE("The rings of a clip have the color of the messages of its states", "[launcher][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    auto& clip = f.clip(0, 0, "a", true);
+    f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
+    const auto& skin = score::Skin::instance();
+    const auto count = [&](const QColor& c) {
+      const auto img = drawn(f, f.view.rect({0, 0}));
+      int res = 0;
+      for(int y = 0; y < 16; y++)
+        for(int x = 0; x < img.width(); x++)
+        {
+          const auto a = img.pixelColor(x, y);
+          res += std::abs(a.red() - c.red()) + std::abs(a.green() - c.green())
+                     + std::abs(a.blue() - c.blue())
+                 < 60;
+        }
+      return res;
+    };
+    const auto warning = skin.Warn2.color();
+    REQUIRE(count(warning) == 0);
+    auto& state = clip.clip().startState();
+    const auto send = [&](const QString& address) {
+      CommandDispatcher<>{f.ctx.commandStack}.submit(
+          new Scenario::Command::AddMessagesToState{
+              state, {State::Message{*State::parseAddressAccessor(address), 1.f}}});
+      score::test::spin(100);
+    };
+    const auto light = count(Process::Style::instance().StateOutline().color());
+
+    // Something that is there
+    send("score:/play");
+    CHECK(Scenario::messagesColor(state, f.ctx)
+          == Process::Style::instance().StateOutline().color());
+    CHECK(count(warning) == 0);
+    CHECK(count(Process::Style::instance().StateOutline().color()) > light);
+
+    send("score:/nowhere/at/all");
+    CHECK(Scenario::messagesColor(state, f.ctx) == warning);
+    CHECK(count(warning) > 4);
+    f.doc.commandStack().undo();
+    score::test::spin(100);
+    CHECK(count(warning) == 0);
   });
 }
