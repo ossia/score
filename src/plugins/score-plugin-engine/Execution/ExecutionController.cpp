@@ -15,6 +15,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -128,6 +129,10 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
     , m_scenario{ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>()}
     , m_actions{m_scenario.transportActions()}
 {
+  m_resetTimer.setSingleShot(true);
+  m_resetTimer.setInterval(50);
+  connect(&m_resetTimer, &QTimer::timeout, this, &ExecutionController::finish_reset);
+
   if(ctx.applicationSettings.gui)
   {
     auto& acts = ctx.actions;
@@ -771,6 +776,8 @@ void ExecutionController::play_interval(
   }
   else
   {
+    finish_reset();
+
     // Here we stop the listening when we start playing the scenario.
     // Get all the selected nodes
     if(auto explorer = Explorer::try_deviceExplorerFromObject(*doc))
@@ -900,6 +907,7 @@ void ExecutionController::on_record(::TimeVal t)
   {
     if(auto exec_plug = scenar->context().findPlugin<Execution::DocumentPlugin>())
     {
+      finish_reset();
       // Listening isn't stopped here.
       exec_plug->reload(false, scenar->baseInterval());
       m_clock = makeClock(exec_plug->context());
@@ -1016,14 +1024,22 @@ void ExecutionController::reset_after_stop()
   auto scenar = currentScenarioModel();
   if(!scenar || scenar->closing())
     return;
-  QTimer::singleShot(
-      50, this,
-      [this, itv = QPointer<Scenario::IntervalModel>{&scenar->baseInterval()},
-       exec = QPointer{scenar->context().findPlugin<Execution::DocumentPlugin>()}] {
-    // Playing again since: this would mark the new run as not executing.
-    if(itv && !(exec && exec->isPlaying()))
-      reset_edition(*itv);
-      });
+  if(m_stoppedInterval != &scenar->baseInterval())
+    finish_reset();
+  m_stoppedInterval = &scenar->baseInterval();
+  m_resetTimer.start();
+}
+
+void ExecutionController::finish_reset()
+{
+  m_resetTimer.stop();
+  const auto itv = std::exchange(m_stoppedInterval, nullptr);
+  if(!itv)
+    return;
+  const auto exec_plug = score::IDocument::documentContext(*itv)
+                             .findPlugin<Execution::DocumentPlugin>();
+  if(!exec_plug || !exec_plug->isPlaying())
+    reset_edition(*itv);
 }
 
 void ExecutionController::reset_edition(Scenario::IntervalModel& base)

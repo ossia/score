@@ -160,6 +160,60 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "what plays right after a stop is not reset by it",
+    "[integration][execution][transport]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    // The audio engine the application starts with is up: its start would
+    // stop what plays.
+    spin(1000);
+    auto& exec = execution(ctx);
+    auto& base = score::test::base_interval(*doc);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+
+    int whileStopped = 0, whilePlaying = 0;
+    QObject::connect(
+        &base, &Scenario::IntervalModel::executionEvent, &base,
+        [&](Scenario::IntervalExecutionEvent ev) {
+      if(ev == Scenario::IntervalExecutionEvent::Finished)
+        (plug.isPlaying() ? whilePlaying : whileStopped)++;
+    });
+    const auto play = [&] {
+      exec.request_play_global(true);
+      REQUIRE(spinUntil([&] { return isPlaying(*doc) && base.executing(); }));
+    };
+    const auto stop = [&] {
+      exec.request_stop();
+      REQUIRE(!isPlaying(*doc));
+    };
+
+    play();
+    stop();
+    play();
+    spin(200);
+    CHECK(whileStopped == 1);
+    CHECK(whilePlaying == 0);
+    CHECK(base.executing());
+
+    // Played by something else than the transport
+    stop();
+    plug.reload(true, base);
+    spin(200);
+    CHECK(whilePlaying == 0);
+    plug.clear();
+
+    play();
+    stop();
+    spin(200);
+    CHECK(whileStopped == 2);
+    CHECK_FALSE(base.executing());
+    QObject::disconnect(&base, &Scenario::IntervalModel::executionEvent, &base, nullptr);
+  });
+}
+
+TEST_CASE(
     "a stop asked while an event loop runs inside a transition waits for its end, once",
     "[integration][execution][transport]")
 {
