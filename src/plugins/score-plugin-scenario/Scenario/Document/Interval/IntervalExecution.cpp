@@ -14,6 +14,7 @@
 #include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Execution/IntervalScenes.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -268,6 +269,31 @@ void IntervalComponentBase::reserveRequests(std::size_t count)
       process->reserveRequests(count + loopRequests(process->process(), system()));
 }
 
+void IntervalComponentBase::updateScenes()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(!m_ossia_interval)
+    return;
+  const bool wanted = interval().scenes();
+  if(wanted && m_scenes)
+  {
+    m_scenes->update();
+    return;
+  }
+  if(wanted == bool(m_scenes))
+    return;
+
+  if(wanted)
+  {
+    m_scenes = std::make_unique<IntervalScenes>(interval(), system(), m_ossia_interval);
+  }
+  else
+  {
+    m_scenes->cleanup();
+    m_scenes.reset();
+  }
+}
+
 IntervalComponent::~IntervalComponent()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
@@ -383,6 +409,13 @@ void IntervalComponent::processesReordered()
 void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(m_scenes)
+  {
+    m_scenes->cleanup();
+    m_scenes.reset();
+  }
+  if(m_opacity && m_ossia_interval)
+    setOpacity({});
   // itv has to be kept alive until end of this function
   if(auto itv = m_ossia_interval)
   {
@@ -602,6 +635,14 @@ void IntervalComponent::onSetup(
     });
   }
   t.run_all();
+
+  // Before what is nested in the interval, which looks for them
+  if(!interval().graphal())
+  {
+    updateScenes();
+    con(interval(), &Scenario::IntervalModel::scenesChanged, this,
+        [this] { updateScenes(); });
+  }
 
   init();
 }

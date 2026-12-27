@@ -32,6 +32,8 @@
 #include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
 #include <Scenario/Document/Interval/FullView/Timebar.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPorts.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/SlotHeader.hpp>
@@ -211,6 +213,10 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
   con(*this->view(), &IntervalView::dropReceived, this,
       &FullViewIntervalPresenter::on_drop);
 
+  con(m_model, &IntervalModel::scenesChanged, this,
+      &FullViewIntervalPresenter::updateSceneRow);
+  updateSceneRow();
+
   // Initial state
   on_rackChanged();
 }
@@ -218,6 +224,17 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
 double FullViewIntervalPresenter::topMargin() const noexcept
 {
   return FullViewTopMargin;
+}
+
+double FullViewIntervalPresenter::slotsTop() const noexcept
+{
+  return m_sceneRow ? SceneRow::Height + 2. : 0.;
+}
+
+void FullViewIntervalPresenter::placeRows()
+{
+  if(m_sceneRow)
+    m_sceneRow->setPos(0., 2.);
 }
 
 void FullViewIntervalPresenter::updateSharedHeight()
@@ -240,6 +257,43 @@ void FullViewIntervalPresenter::updateSharedHeight()
   if(count > 0)
     const_cast<IntervalModel&>(m_model).setSharedSlotHeight(
         std::max(least, std::floor(left / count)));
+}
+
+void FullViewIntervalPresenter::updateSceneRowWidth()
+{
+  const auto& duration = m_model.duration;
+  if(m_sceneRow)
+    m_sceneRow->setWidth(
+        duration.defaultDuration().toPixels(m_zoomRatio),
+        duration.guiDuration().toPixels(m_zoomRatio));
+}
+
+void FullViewIntervalPresenter::updateSceneRow()
+{
+  const bool shown = m_model.scenes();
+  if(shown == bool(m_sceneRow))
+    return;
+
+  if(shown)
+  {
+    m_sceneRow = new SceneRow{m_model, m_view};
+    m_sceneRow->setZoomRatio(m_zoomRatio);
+    updateSceneRowWidth();
+  }
+  else
+  {
+    m_sceneRow->setVisible(false);
+    std::exchange(m_sceneRow, nullptr)->deleteLater();
+  }
+  placeRows();
+  updateSlotPositions();
+}
+
+bool FullViewIntervalPresenter::dropOnRuler(QPointF scenePos, const QMimeData& mime)
+{
+  const auto pos = m_view->mapFromScene(scenePos);
+  return pos.y() < slotsTop() && pos.y() >= -topMargin()
+         && dropSceneMarker(m_model, TimeVal::fromPixels(pos.x(), m_zoomRatio), mime);
 }
 
 QRectF FullViewIntervalPresenter::slotRect(const Process::ProcessModel& proc) const
@@ -611,7 +665,7 @@ void FullViewIntervalPresenter::updateVerticalPositions()
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
 
   // Set the slots position graphically in order.
-  qreal currentSlotY = 2.;
+  qreal currentSlotY = 2. + slotsTop();
 
   for(int i = 0; i < std::ssize(m_slots); i++)
   {
@@ -661,7 +715,7 @@ void FullViewIntervalPresenter::updateVerticalPositions()
 
 double FullViewIntervalPresenter::rackHeight() const
 {
-  qreal height = 0;
+  qreal height = slotsTop();
   for(const SlotPresenter& slt : m_slots)
   {
     if(auto slot = slt.getLayerSlot())
@@ -751,6 +805,7 @@ void FullViewIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
 {
   const auto w = val.toPixelsRaw(m_zoomRatio);
   m_view->setDefaultWidth(w);
+  updateSceneRowWidth();
   m_view->updateCounterPos();
   ((FullViewIntervalView*)m_view)->updateOverlayPos();
   updateEmptyPlace();
@@ -769,6 +824,11 @@ void FullViewIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
   auto def_width = m_model.duration.defaultDuration().toPixels(ratio);
 
   m_timebars->timebar->setWidth(gui_width);
+  if(m_sceneRow)
+  {
+    m_sceneRow->setZoomRatio(ratio);
+    updateSceneRowWidth();
+  }
 
   for(auto& slot : m_slots)
   {
@@ -797,6 +857,16 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   TimeVal closestTimeSyncT = TimeVal::fromMsecs(std::numeric_limits<int32_t>::max());
   bool snapToScenario{};
   bool foundMagnetism = false;
+  std::optional<TimeVal> closestSceneT;
+  const auto isCloser = [&](const TimeVal& date, const TimeVal& than) {
+    return std::abs(date.impl - t.impl) < std::abs(than.impl - t.impl);
+  };
+  const auto towardsScene = [&](const TimeVal& date) {
+    if(!closestSceneT || isCloser(date, *closestSceneT))
+      closestSceneT = date;
+    if(isCloser(date, closestTimeSyncT))
+      closestTimeSyncT = date;
+  };
 
   // Priority order:
   // 1. In the object's parent process
@@ -814,6 +884,8 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
           closestTimeSyncT = ts.date();
         }
       }
+      if(const auto scene = scenario->closestScene(o, t))
+        towardsScene(*scene);
       double delta = std::abs((closestTimeSyncT - t).toPixels(m_zoomRatio));
       if(delta < 10)
       {
@@ -848,8 +920,52 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
             scenar && scenar->parent() == &this->model())
       shift = ownItv->date();
 
+    // Where the scenes of an interval start, `shift` before t
+    const auto towardsScenes = [&](const IntervalModel& itv, const TimeVal& shift) {
+      if(SceneRow::placesMarkerIn(itv))
+        return;
+      for(const auto& marker : itv.sceneMarkers())
+        towardsScene(marker.date - shift);
+    };
+    if(ownItv && ownItv != &this->model())
+      towardsScenes(*ownItv, TimeVal::zero());
+
+    // A marker of a box goes to all that is around the box in its scenario
+    if(auto around = ownItv ? qobject_cast<Scenario::ProcessModel*>(ownItv->parent())
+                            : nullptr;
+       around && o == ownItv && SceneRow::placesMarkerIn(*ownItv))
+    {
+      const auto towards = [&](const TimeVal& date) {
+        if(std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
+          closestTimeSyncT = date;
+      };
+      for(const auto& ts : around->timeSyncs)
+        towards(ts.date() - ownItv->date());
+      for(const auto& itv : around->intervals)
+      {
+        if(&itv == ownItv)
+          continue;
+        const TimeVal from = ownItv->date() - itv.date();
+        towardsScenes(itv, from);
+        for(const auto& proc : itv.processes)
+          if(const auto pos = proc.magneticPosition(o, t + from))
+            towards(pos->time - from);
+      }
+    }
+
+    // The scenes of the boxes of the scenario it is in, or that it is a part of
+    if(auto scenario = m_solo ? nullptr : Scenario::closestParentScenario(o);
+       scenario && !(ownItv && o == ownItv))
+    {
+      const auto origin
+          = ownItv && ownItv->parent() == scenario ? ownItv->date() : TimeVal::zero();
+      if(const auto scene = scenario->closestScene(o, t + origin))
+        towardsScene(*scene - origin);
+    }
+
     if(shift)
     {
+      towardsScenes(this->model(), *shift);
       for(auto& proc : this->model().processes)
       {
         if(&proc == o || is_parent(&proc, o))
@@ -857,11 +973,13 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
         // With a process shown alone the others are not there to snap to.
         if(m_solo && &proc != m_solo)
           continue;
+        if(const auto scenario = qobject_cast<const Scenario::ProcessModel*>(&proc))
+          if(const auto scene = scenario->closestScene(o, t + *shift))
+            towardsScene(*scene - *shift);
         if(auto pos = proc.magneticPosition(o, t + *shift))
         {
           pos->time -= *shift;
-          if(std::abs(pos->time.impl - t.impl)
-             < std::abs(closestTimeSyncT.impl - t.impl))
+          if(isCloser(pos->time, closestTimeSyncT))
             closestTimeSyncT = pos->time;
         }
       }
@@ -958,13 +1076,14 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
       = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref)
         - timeDelta;
 
-  if(!snapToScenario)
+  // A scene on a bar or beside it, with no room to choose between them: the grid
+  // attracts from further, and leads to the scene
+  if((!snapToScenario || closestSceneT == scenarioT) && closestSceneT
+     && std::abs((bar - *closestSceneT).toPixels(m_zoomRatio)) < 4.)
   {
-    return {bar, snapToScenario};
+    return {*closestSceneT, true};
   }
-  else if(
-      std::abs(bar.impl - t.impl)
-      < std::abs(scenarioT.impl - t.impl))
+  else if(!snapToScenario || isCloser(bar, scenarioT))
   {
     return {bar, false};
   }
@@ -1081,7 +1200,8 @@ void FullViewIntervalPresenter::updateTimeBars()
   auto scene_x0 = m_view->mapToScene(QPointF{}).x();
 
   QRectF sceneRect = m_sceneRect;
-  sceneRect.adjust(-100, timeSignatureBarY, 100, timeSignatureBarY);
+  const double bars_y = -(topMargin() - 3.);
+  sceneRect.adjust(-100, bars_y, 100, bars_y);
 
   // x0_time: time of the currently visible leftmost pixel
   TimeVal x0_time
@@ -1103,6 +1223,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(const TimeVal& val)
   const auto def_width = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
   m_header->setWidth(gui_width);
   m_timebars->timebar->setWidth(gui_width);
+  updateSceneRowWidth();
 
   static_cast<FullViewIntervalView*>(m_view)->setGuiWidth(gui_width);
 

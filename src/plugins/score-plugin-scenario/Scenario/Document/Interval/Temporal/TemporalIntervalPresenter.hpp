@@ -18,6 +18,7 @@ class EventModel;
 class SlotHeader;
 class DefaultHeaderDelegate;
 class AddLayerZone;
+class SceneRow;
 class TemporalIntervalHeader;
 class TemporalIntervalView;
 struct SlotPresenter;
@@ -41,7 +42,14 @@ public:
   ~TemporalIntervalPresenter() override;
 
   void updateScaling() override;
+  double slotsTop() const noexcept override;
   void updateHeight();
+  //! From the event it starts at to the one it ends at, which are on whole pixels
+  double boxWidth() const;
+  //! After the box was moved, or got longer
+  void updateInnerWidth();
+  //! Null without scenes, or folded
+  SceneRow* sceneRow() const noexcept { return m_sceneRow; }
 
   void on_zoomRatioChanged(ZoomRatio val) override;
 
@@ -58,13 +66,13 @@ public:
   void intervalHoverLeave() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, intervalHoverLeave)
 
 private:
-  double boxWidth() const;
+  double rackHeight() const;
+  //! Without the line of the event that ends it: for all that is in the box
   double innerWidth() const;
+  //! Returns whether it came or went.
+  bool updateSceneRow();
   void updateAddLayer();
   void on_drop(QPointF pos, const QMimeData& mime);
-  AddLayerZone* m_addLayer{};
-  void updateInnerWidth();
-  double rackHeight() const;
   double collapsedRackHeight() const;
 
   void createSlot(int pos, const Slot& slt);
@@ -102,18 +110,12 @@ private:
   void setHeaderWidth(const LayerSlotPresenter& slot, double w) const;
   void setHeaderWidth(const NodalSlotPresenter& slot, double w) const;
   void createNodalSlot();
-  //! The nodal slot fitted to the nodes of `procs` a moment from now, once
-  //! the command adding them is done: a new slot as tall as they need, one
-  //! that held nodes already at least as tall.
-  void fitNodalSlot(const std::vector<Id<Process::ProcessModel>>& procs, bool newSlot);
-  void scheduleNodalFit();
 
-  //! The processes added since the last fit, for the next one
-  std::vector<Id<Process::ProcessModel>> m_toFit;
+  SceneRow* m_sceneRow{};
+  //! While the interval is selected
+  AddLayerZone* m_addLayer{};
   int m_layoutsThisPass{};
   bool m_layoutPending{};
   bool m_handles{true};
-  bool m_fitScheduled{false};
-  bool m_fitNewSlot{false};
 };
 }

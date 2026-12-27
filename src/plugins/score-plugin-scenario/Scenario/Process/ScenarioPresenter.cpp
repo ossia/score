@@ -328,6 +328,48 @@ const IntervalModel* boxAt(const ScenarioPresenter& pres, QPointF scenePoint)
   return nullptr;
 }
 
+const StateModel* startStateAt(const ScenarioPresenter& pres, QPointF scenePoint)
+{
+  const auto& scenario = pres.model();
+  auto scene = pres.view().scene();
+  if(!scene)
+    return nullptr;
+  const auto ofEvent = [&](const EventModel& ev) -> const StateModel* {
+    return ev.states().empty() ? nullptr : &scenario.state(ev.states().front());
+  };
+  for(QGraphicsItem* item : scene->items(scenePoint))
+  {
+    const QObject* model{};
+    const StateModel* state{};
+    switch(item->type())
+    {
+      case StateView::Type:
+        state = &static_cast<StateView*>(item)->presenter().model();
+        model = state;
+        break;
+      case EventView::Type: {
+        auto& ev = static_cast<EventView*>(item)->presenter().model();
+        model = &ev;
+        state = ofEvent(ev);
+        break;
+      }
+      case TimeSyncView::Type: {
+        auto& ts = static_cast<TimeSyncView*>(item)->presenter().model();
+        model = &ts;
+        if(!ts.events().empty())
+          state = ofEvent(scenario.event(ts.events().front()));
+        break;
+      }
+      default:
+        continue;
+    }
+    // Of this scenario, not of one inside one of its boxes
+    if(model->parent() == &scenario)
+      return state;
+  }
+  return nullptr;
+}
+
 void ScenarioPresenter::fillContextMenu(
     QMenu& menu, QPoint pos, QPointF scenepos,
     const Process::LayerContextMenuManager& cm)

@@ -6,6 +6,10 @@
 
 #include <score/widgets/InspectorSection.hpp>
 
+#include <QPointer>
+
+#include <score_plugin_scenario_export.h>
+
 namespace score
 {
 struct DocumentContext;
@@ -21,12 +25,13 @@ namespace Scenario
 {
 class ExpressionEditorWidget;
 class TimeSyncModel;
+class TriggerStateLabel;
 namespace Command
 {
 class TriggerCommandFactoryList;
 }
 //! The Trigger section: whether there is one, what it does, its expression
-class TriggerInspectorWidget final : public Inspector::Section
+class SCORE_PLUGIN_SCENARIO_EXPORT TriggerInspectorWidget final : public Inspector::Section
 {
 public:
   TriggerInspectorWidget(

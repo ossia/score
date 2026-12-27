@@ -125,6 +125,48 @@ void ChangePortSettings::deserializeImpl(DataStreamOutput& s)
   s >> m_model >> m_old >> m_new >> m_use;
 }
 
+SetSceneFollow::SetSceneFollow(const Inlet& inlet, std::optional<SceneFollow> follow)
+    : m_inlet{inlet}
+{
+  if(auto f = inlet.savedSceneFollow())
+    m_old = *f;
+  update(inlet, std::move(follow));
+}
+
+SetSceneFollow::~SetSceneFollow() = default;
+
+void SetSceneFollow::update(const Inlet&, std::optional<SceneFollow> follow)
+{
+  m_new = std::move(follow);
+  if(!m_new)
+    return;
+  auto& values = m_new->values;
+  for(auto it = values.begin(); it != values.end();)
+    it = canFollowScenes(it->second) ? std::next(it) : values.erase(it);
+  if(m_new->otherwise && !canFollowScenes(*m_new->otherwise))
+    m_new->otherwise.reset();
+}
+
+void SetSceneFollow::undo(const score::DocumentContext& ctx) const
+{
+  m_inlet.find(ctx).setSceneFollow(m_old);
+}
+
+void SetSceneFollow::redo(const score::DocumentContext& ctx) const
+{
+  m_inlet.find(ctx).setSceneFollow(m_new);
+}
+
+void SetSceneFollow::serializeImpl(DataStreamInput& s) const
+{
+  s << m_inlet << m_old << m_new;
+}
+
+void SetSceneFollow::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_inlet >> m_old >> m_new;
+}
+
 SetUpmix::SetUpmix(const Process::AudioOutlet& p, int mode, int channels)
     : m_model{p}
     , m_oldMode{p.upmixMode()}

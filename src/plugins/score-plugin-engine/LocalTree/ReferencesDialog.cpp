@@ -43,6 +43,8 @@ QString describe(QObject& referrer)
     return QObject::tr("Condition of %1").arg(e->metadata().getName());
   if(auto t = qobject_cast<Scenario::TimeSyncModel*>(&referrer))
     return QObject::tr("Trigger of %1").arg(t->metadata().getName());
+  if(auto h = dynamic_cast<AddressHolder*>(&referrer))
+    return h->holderName();
   return referrer.objectName();
 }
 

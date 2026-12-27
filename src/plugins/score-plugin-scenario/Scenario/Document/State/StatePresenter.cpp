@@ -23,9 +23,9 @@
 #include <Scenario/Commands/State/SnapshotProcess.hpp>
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
-#include <Scenario/Library/Snippets.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
@@ -80,7 +80,10 @@ StatePresenter::StatePresenter(
     con(*tree, &LocalTree::ScriptableTreeBase::referencesChanged, this,
         [this, model = QPointer<const StateModel>{&model}](QObject* referrer) {
       if(model && (!referrer || referrer == model.data()))
+      {
         updateBrokenReferences();
+        updateScene();
+      }
     });
   }
   m_view->setStatus(m_model.status());
@@ -201,9 +204,10 @@ void StatePresenter::handleDrop(const QMimeData& mime)
         return;
 
       auto path = mime.urls().first().toLocalFile();
-      const auto& ctx = scenario->context().context;
-      if(const auto json = readContentFile(path, ctx); json.IsObject())
+      if(QFile f{path}; f.open(QIODevice::ReadOnly))
       {
+        const auto& ctx = scenario->context().context;
+        auto json = readJson(f.readAll());
         Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
 
         // Create a box.
@@ -245,7 +249,54 @@ void StatePresenter::updateStateView()
 {
   m_view->setContainMessage(m_model.messages().rootNode().hasChildren());
   updateBrokenReferences();
+  updateScene();
   m_view->setContainProcess(!m_model.stateProcesses.empty());
+}
+
+namespace
+{
+struct LaunchedScene
+{
+  const IntervalModel* interval{};
+  const Process::Scene* scene{};
+};
+
+//! By the first of its messages which goes to the scenes of an interval
+LaunchedScene launchedScene(const StateModel& state, const score::DocumentContext& ctx)
+{
+  LaunchedScene res;
+  const auto look = [&](const auto& self, const Process::MessageNode& n) -> bool {
+    if(n.values.userValue)
+      if(auto itv = launchedInterval(Process::address(n).address, ctx))
+        if(auto s = itv->scenes())
+        {
+          res = {itv, s->find(*n.values.userValue)};
+          return true;
+        }
+    return ossia::any_of(n, [&](const Process::MessageNode& c) { return self(self, c); });
+  };
+  look(look, state.messages().rootNode());
+  return res;
+}
+
+}
+
+void StatePresenter::updateScene()
+{
+  QObject::disconnect(m_scenes);
+  const auto [itv, scene] = launchedScene(m_model, m_ctx);
+  if(itv)
+    m_scenes = connect(
+        itv, &IntervalModel::scenesChanged, this,
+        [this, model = QPointer<const StateModel>{&m_model}] {
+      if(model)
+        updateScene();
+    });
+  if(scene)
+    m_view->setScene(
+        Process::sceneText(*itv->scenes(), scene->id), &scene->color.getBrush().main);
+  else
+    m_view->setScene({}, nullptr);
 }
 
 void StatePresenter::updateBrokenReferences()

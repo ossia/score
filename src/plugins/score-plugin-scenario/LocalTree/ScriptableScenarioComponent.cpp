@@ -1,6 +1,7 @@
 #include "ScriptableScenarioComponent.hpp"
 
 #include <Process/ProcessHost.hpp>
+#include <Process/Scene/Scene.hpp>
 
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -173,6 +174,7 @@ ScriptableInterval::ScriptableInterval(
         interval, ctx, QStringLiteral("ScriptableIntervalComponent"), parent}
     , m_roots{roots}
 {
+  announceReferrer(m_roots, interval);
   for(auto& proc : interval.processes)
     add(proc);
   interval.processes.mutable_added.connect<&ScriptableInterval::add>(this);
@@ -181,6 +183,14 @@ ScriptableInterval::ScriptableInterval(
   if(!roots.intervals)
     return;
   con(interval, &Scenario::IntervalModel::scriptableChanged, this, [this] { refresh(); });
+  con(interval, &Scenario::IntervalModel::scenesChanged, this, [this] {
+    refresh();
+    publishSceneStatus();
+  });
+  con(interval, &Scenario::IntervalModel::sceneStatusChanged, this,
+      [this] { publishSceneStatus(); });
+  con(interval, &Scenario::IntervalModel::followsMarkersChanged, this,
+      [this] { publishSceneStatus(); });
   con(interval.metadata(), &score::ModelMetadata::NameChanged, this,
       [this](const QString& name) {
     if(!m_node || m_node->get_name() == name.toStdString())
@@ -355,7 +365,9 @@ ScriptableInterval::child(ossia::net::node_base& parent, const char* name)
 void ScriptableInterval::refresh()
 {
   auto& itv = interval();
-  if(itv.scriptable() && !m_node)
+  const bool transport = itv.scriptable();
+  const bool scenes = itv.scenes();
+  if((transport || scenes) && !m_node)
   {
     const auto own = itv.metadata().getName();
     m_given.follow(own);
@@ -365,69 +377,47 @@ void ScriptableInterval::refresh()
     if(!m_node)
       return;
     tagNode(m_roots, *m_node, itv);
-
-    // A node retired while the execution holds it comes back with its
-    // children: they are taken as they are. Each stands for the interval, so
-    // that what uses its address follows a rename.
-    auto child = [this](const char* name) {
-      auto n = m_node->find_child(std::string_view{name});
-      if(!n)
-        n = m_node->create_child(name);
-      tagNode(m_roots, *n, interval(), QString::fromLatin1(name));
-      return n;
-    };
-    // Shared so that a write, possibly on the audio thread, copies no function
-    struct Target
-    {
-      QPointer<Scenario::IntervalModel> itv;
-      std::shared_ptr<bool> alive;
-      std::function<bool()> playing;
-    };
-    auto impulse = [this, child](const char* name, bool play) {
-      auto n = child(name);
-      auto param = n->create_parameter(ossia::val_type::IMPULSE);
-      param->set_access(ossia::access_mode::SET);
-      auto b = std::make_unique<ParameterBinding>(*param);
-      auto target = std::make_shared<const Target>(
-          Target{&interval(), b->alive, m_roots.playing});
-      b->callback = param->add_callback(
-          [target, play, tree = m_roots.tree](const ossia::value&) {
-        const bool executing = ScriptableTreeBase::onExecutionThread();
-        runInGui(tree, [target, play, executing] {
-          auto& [itv, alive, playing] = *target;
-          if(!*alive || !itv)
-            return;
-          // Asked by an execution that has ended since: it starts no other
-          if(executing && !(playing && playing()))
-            return;
-          launchInterval(itv.data(), play, playing);
-        });
-      });
-      m_bindings.push_back(std::move(b));
-    };
-    impulse("play", true);
-    impulse("stop", false);
-
-    auto readOnly = [child](const char* name, ossia::val_type t) {
-      auto param = child(name)->create_parameter(t);
-      param->set_access(ossia::access_mode::GET);
-      return param;
-    };
-    m_running = readOnly("running", ossia::val_type::BOOL);
-    // From 0 at the start to 1 at the end: Self's position is a date in ms.
-    m_position = readOnly("progress", ossia::val_type::FLOAT);
-    m_runs = readOnly("runs", ossia::val_type::INT);
-    m_published = false;
-    publishState();
   }
-  else if(!itv.scriptable() && m_node)
+  if(!m_node)
+    return;
+
+  if(transport && !m_running)
+  {
+    publishTransport();
+  }
+  else if(!transport && m_running)
   {
     m_bindings.clear();
     m_running = m_position = m_runs = nullptr;
+    if(scenes)
+      unpublish({"play", "stop", "running", "progress", "runs"});
+  }
+
+  if(scenes && !m_scene)
+  {
+    publishScenes();
+  }
+  else if(!scenes && m_scene)
+  {
+    m_sceneBindings.clear();
+    m_scene = m_pendingScene = m_heldScenes = nullptr;
+    if(transport)
+      unpublish({"scene"});
+  }
+
+  if(!transport && !scenes)
+  {
     retireNode(m_roots, *m_node);
     m_node = nullptr;
     m_given();
   }
+}
+
+void ScriptableInterval::unpublish(std::initializer_list<const char*> children)
+{
+  for(auto name : children)
+    if(auto n = m_node->find_child(std::string_view{name}))
+      retireNode(m_roots, *n);
 }
 
 static ossia::net::parameter_base*
@@ -436,6 +426,47 @@ readOnly(ossia::net::node_base& node, ossia::val_type t)
   auto param = node.create_parameter(t);
   param->set_access(ossia::access_mode::GET);
   return param;
+}
+
+void ScriptableInterval::publishTransport()
+{
+  // Shared so that a write, possibly on the audio thread, copies no function
+  struct Target
+  {
+    QPointer<Scenario::IntervalModel> itv;
+    std::shared_ptr<bool> alive;
+    std::function<bool()> playing;
+  };
+  auto impulse = [this](const char* name, bool play) {
+    auto param = child(*m_node, name).create_parameter(ossia::val_type::IMPULSE);
+    param->set_access(ossia::access_mode::SET);
+    auto b = std::make_unique<ParameterBinding>(*param);
+    auto target = std::make_shared<const Target>(
+        Target{&interval(), b->alive, m_roots.playing});
+    b->callback = param->add_callback(
+        [target, play, tree = m_roots.tree](const ossia::value&) {
+      const bool executing = ScriptableTreeBase::onExecutionThread();
+      runInGui(tree, [target, play, executing] {
+        auto& [itv, alive, playing] = *target;
+        if(!*alive || !itv)
+          return;
+        // Asked by an execution that has ended since: it starts no other
+        if(executing && !(playing && playing()))
+          return;
+        launchInterval(itv.data(), play, playing);
+      });
+    });
+    m_bindings.push_back(std::move(b));
+  };
+  impulse("play", true);
+  impulse("stop", false);
+
+  m_running = readOnly(child(*m_node, "running"), ossia::val_type::BOOL);
+  // From 0 at the start to 1 at the end: Self's position is a date in ms.
+  m_position = readOnly(child(*m_node, "progress"), ossia::val_type::FLOAT);
+  m_runs = readOnly(child(*m_node, "runs"), ossia::val_type::INT);
+  m_published = false;
+  publishState();
 }
 
 void ScriptableInterval::publishState()
@@ -464,6 +495,7 @@ ScriptableInterval::~ScriptableInterval()
   if(m_node)
   {
     m_bindings.clear();
+    m_sceneBindings.clear();
     retireNode(m_roots, *m_node);
   }
   for(auto& [proc, comp] : m_children)

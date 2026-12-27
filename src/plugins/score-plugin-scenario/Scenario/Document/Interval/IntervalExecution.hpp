@@ -158,6 +158,8 @@ public:
   const Context& context() const { return system(); }
 
 protected:
+  //! The clock of its own scenes
+  void updateScenes();
   void setOpacity(std::shared_ptr<ossia::nodes::graphics_opacity> opacity);
   void on_processAdded(Process::ProcessModel& score_proc);
   void
@@ -166,6 +168,7 @@ protected:
   std::shared_ptr<ossia::time_interval> m_ossia_interval;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
+  std::unique_ptr<IntervalScenes> m_scenes;
   std::shared_ptr<ossia::nodes::graphics_opacity> m_opacity;
   ossia::time_value m_restartsFrom{};
   std::size_t m_requestsRoom{};

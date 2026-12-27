@@ -61,6 +61,16 @@ PlayContextMenu::PlayContextMenu(
     }
   });
 
+  con(exec_signals, &Scenario::ScenarioExecution::playMessages, this,
+      [this](const State::MessageList& messages) {
+    auto ctx = m_ctx.currentDocument();
+    if(!ctx)
+      return;
+    auto& exec = ctx->plugin<Execution::DocumentPlugin>();
+    LocalTree::StateRecall recall{*ctx, exec};
+    Engine::score_to_ossia::play_messages_from_ui(messages, exec.context());
+  });
+
   m_playIntervals = new QAction{tr("Play (Intervals)"), this};
   connect(m_playIntervals, &QAction::triggered, [&]() {
     auto ctx = m_ctx.currentDocument();

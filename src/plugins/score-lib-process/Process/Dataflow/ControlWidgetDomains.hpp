@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Dataflow/Port.hpp>
 
+#include <score/graphics/WidgetPresentation.hpp>
 #include <score/graphics/widgets/QGraphicsXYSpinbox.hpp>
 #include <score/graphics/widgets/QGraphicsXYZSpinbox.hpp>
 #include <score/tools/Debug.hpp>
@@ -287,6 +288,17 @@ static void initWidgetProperties(Control_T& inlet, Widget_T& widget)
     widget.setNoValueChangeOnMove(inlet.noValueChangeOnMove);
   if constexpr(requires { widget.setSuffix(inlet.valueSuffix()); })
     widget.setSuffix(inlet.valueSuffix());
+
+  if constexpr(
+      std::is_base_of_v<Process::Inlet, Control_T>
+      && std::is_base_of_v<QGraphicsItem, Widget_T>)
+  {
+    const auto update = [&inlet, &widget] {
+      score::setExecutedNumber(widget, inlet.sceneFollow());
+    };
+    update();
+    QObject::connect(&inlet, &Process::Inlet::sceneFollowChanged, &widget, update);
+  }
 }
 
 template <typename Widget_T>

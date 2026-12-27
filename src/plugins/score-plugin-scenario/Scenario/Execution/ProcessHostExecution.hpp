@@ -162,6 +162,10 @@ private:
   bool follows_host(const child_state& st) const noexcept;
   void stop_one(const std::shared_ptr<ossia::time_process>& p, child_state& st);
   static void forget_requests(const ossia::time_process& p);
+  //! One that follows the scenes waits for them, as in an interval.
+  static void run(ossia::time_process& p, const ossia::token_request& req);
+  //! What it was asked before comes before.
+  static void flush(const ossia::time_process& p) noexcept;
 
   ossia::hash_map<const ossia::time_process*, child_state> m_states;
   //! The date of the host's last tick.

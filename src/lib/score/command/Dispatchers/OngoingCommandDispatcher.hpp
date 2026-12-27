@@ -8,6 +8,7 @@
 
 #include <QObject>
 
+#include <functional>
 #include <memory>
 
 /**
@@ -110,6 +111,10 @@ public:
   //! If the command has to be reverted, for instance when pressing escape.
   void rollback();
   void rollback_without_undo();
+
+  //! `f` is called before each change of the document that is neither the command
+  //! in progress nor caused by it, as long as `receiver` is there
+  void beforeOtherEdits(const QObject& receiver, std::function<void()> f);
 
 private:
   score::OpenGesture m_gesture;

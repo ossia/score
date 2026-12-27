@@ -68,6 +68,8 @@ ossia::state state(
 SCORE_PLUGIN_SCENARIO_EXPORT
 void play_state_from_ui(
     const Scenario::StateModel& score_state, const Execution::Context& ctx);
+SCORE_PLUGIN_SCENARIO_EXPORT
+void play_messages_from_ui(State::MessageList messages, const Execution::Context& ctx);
 
 ossia::expression_ptr
 condition_expression(const State::Expression& expr, const ossia::execution_state&);

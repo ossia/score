@@ -14,6 +14,8 @@
 
 class QMenu;
 
+W_REGISTER_ARGTYPE(State::MessageList)
+
 namespace Scenario
 {
 class ScenarioInterface;
@@ -36,6 +38,10 @@ public:
   void playState(const ScenarioInterface* arg_1, Id<StateModel> arg_2)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playState, arg_1, arg_2)
 
+  //! Sends messages at once, as playing a state which holds them
+  void playMessages(const State::MessageList& arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playMessages, arg_1)
+
   //! Stop a single IntervalModel
   void playInterval(IntervalModel* arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playInterval, arg_1)
@@ -54,6 +60,8 @@ public:
 
   //! Plays the whole document from its start, unless it plays already.
   void playDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playDocument)
+  //! Goes on with what is paused, if anything is.
+  void resumeDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, resumeDocument)
   //! Stops what plays.
   void stopDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, stopDocument)
 

@@ -25,6 +25,7 @@ namespace Scenario
 IntervalSaveData::IntervalSaveData(
     const Scenario::IntervalModel& interval, bool saveIntemporal)
     : intervalPath{interval}
+    , markers{interval.sceneMarkers()}
 {
   processes.reserve(interval.processes.size());
   QObjectList saved;
@@ -78,6 +79,8 @@ void IntervalSaveData::reload(Scenario::IntervalModel& interval) const
       SCORE_TODO;
   }
 
+  interval.setSceneMarkers(markers);
+
   // Restore the rackes
   {
     DataStream::Deserializer des{racks[0]};
@@ -122,7 +125,8 @@ SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamReader::read(const Scenario::IntervalSaveData& intervalProperties)
 {
   m_stream << intervalProperties.intervalPath << intervalProperties.processes
-           << intervalProperties.racks << intervalProperties.buses;
+           << intervalProperties.racks << intervalProperties.buses
+           << intervalProperties.markers;
   insertDelimiter();
 }
 
@@ -131,7 +135,8 @@ SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamWriter::write(Scenario::IntervalSaveData& intervalProperties)
 {
   m_stream >> intervalProperties.intervalPath >> intervalProperties.processes
-      >> intervalProperties.racks >> intervalProperties.buses;
+      >> intervalProperties.racks >> intervalProperties.buses
+      >> intervalProperties.markers;
 
   checkDelimiter();
 }

@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "Process.hpp"
 
+#include <Process/StepGrid/StepGrid.hpp>
 #include <Process/ProcessHost.hpp>
 
 #include <Process/Dataflow/PortVisibility.hpp>
@@ -305,6 +306,13 @@ void ProcessModel::ancestorStartDateChanged() { }
 
 void ProcessModel::ancestorTempoChanged() { }
 
+QByteArray ProcessModel::scenePlacement() const
+{
+  return {};
+}
+
+void ProcessModel::setScenePlacement(const QByteArray&) { }
+
 void ProcessModel::forEachControl(
     smallfun::function<void(ControlInlet&, const ossia::value&)> f) const
 {
@@ -501,6 +509,11 @@ ProcessModel::magneticPosition(const QObject* o, const TimeVal t) const noexcept
 
 std::vector<std::pair<QString, ossia::value>>
 ProcessModel::namedValues(const Process::ControlInlet&) const
+{
+  return {};
+}
+
+std::vector<PatternRef> ProcessModel::patternsOf(const Process::ControlInlet&) const
 {
   return {};
 }

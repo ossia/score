@@ -69,6 +69,7 @@ enum class NodeState : int8_t
 class Port;
 class Inlet;
 class ControlInlet;
+struct PatternRef;
 class Outlet;
 class AudioInlet;
 class AudioOutlet;
@@ -223,6 +224,13 @@ public:
   virtual void ancestorStartDateChanged();
   virtual void ancestorTempoChanged();
 
+  //! What it has in the scenes of the interval around it, by name, for it to be
+  //! moved to other scenes and back. Empty if nothing of it is in scenes.
+  virtual QByteArray scenePlacement() const;
+  //! Given what scenePlacement() was: as it was in these scenes, matched by the
+  //! names in others.
+  virtual void setScenePlacement(const QByteArray&);
+
   virtual void forEachControl(
       smallfun::function<void(Process::ControlInlet&, const ossia::value&)>) const;
 
@@ -239,6 +247,9 @@ public:
   //! not list it themselves
   virtual std::vector<std::pair<QString, ossia::value>>
   namedValues(const Process::ControlInlet& inlet) const;
+  //! For an input that chooses a pattern: the patterns, in order
+  virtual std::vector<PatternRef> patternsOf(const Process::ControlInlet& inlet) const;
+
   /** For a process carrying the ExternalSourceRefreshable flag: whether the
    * source it was copied from holds something else than what the document
    * does. The answer must be cheap -- callers may ask on every repaint -- so

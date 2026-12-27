@@ -46,6 +46,13 @@ public:
   //! A picture of a part of the view
   virtual QPixmap pixmap(const QRectF& area) noexcept;
 
+  //! What the edit actions are for while this view has the keyboard, wherever it
+  //! is shown: see LayerPresenter::takeEditActions.
+  LayerPresenter* editor() const noexcept;
+  void setEditor(LayerPresenter* p) noexcept;
+  //! What was clicked last in the scene, rather than its title, a port...
+  bool hasKeyboard() const noexcept;
+
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
