@@ -1473,8 +1473,9 @@ void View::paintEmpty(
     score::paintButtonTile(p, tileAt(stop) & r, skin.WidgetPalette, tile(over));
     square(
         p, stop, 5.,
-        over ? Process::iconColor(Process::IconState::Off, style.cell[1])
-             : QColor{skin.Gray.main.brush.color()});
+        m_launcher.status(lane.id).playing ? style.playing(style.cell[1])
+        : over ? Process::iconColor(Process::IconState::Off, style.cell[1])
+               : QColor{skin.Gray.main.brush.color()});
   }
 }
 
@@ -1590,8 +1591,8 @@ void View::paintClip(
     launchSign(p, c, ground, false, waiting, sign);
     square(
         p, at, sign_size,
-        stopping && blink() ? grid.playing(ground)
-                            : Process::iconColor(Process::IconState::Off, ground));
+        stopping && blink() ? Process::iconColor(Process::IconState::Off, ground)
+                            : grid.playing(ground));
   }
   else if(waiting || playing)
     launchSign(p, c, ground, stopping && !waiting, waiting || stopping, sign);

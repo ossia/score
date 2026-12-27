@@ -5927,3 +5927,32 @@ TEST_CASE("The length of a clip is there while it is pointed at, in the time tha
     settings.setMeasureBars(bars);
   });
 }
+
+TEST_CASE("What stops something that plays is light blue everywhere", "[launcher][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    auto& a = f.clip(0, 0, "a");
+    f.clip(1, 1, "b");
+    const auto& grid = Process::GridStyle::instance();
+    const auto middle = [&](Spot spot, CellIndex i) {
+      const auto c = f.view.rect(spot, i).center();
+      return drawn(f, {std::floor(c.x()) - 3., std::floor(c.y()) - 3., 7., 7.})
+          .pixelColor(3, 3);
+    };
+    const auto blue = [&](const QColor& c) {
+      return c == grid.playing(grid.header) || c == grid.playing(grid.cell[1])
+             || std::abs(c.hue() - grid.playing(grid.header).hue()) < 12;
+    };
+    f.mouse(QEvent::MouseMove, {Fixture::width - 3., Fixture::height - 3.});
+    CHECK_FALSE(blue(middle(Spot::StopHere, {0, 1})));
+    f.launcher.setStatus({{f.launcher.lanes()[0].id, {.playing = a.id()}}});
+    f.shot("stops");
+    CHECK(blue(middle(Spot::StopClip, {0, 0})));
+    CHECK(blue(middle(Spot::StopLane, {0, -1})));
+    CHECK(blue(middle(Spot::StopAll, {})));
+    CHECK(blue(middle(Spot::StopHere, {0, 1})));
+    // Nothing plays in this one
+    CHECK_FALSE(blue(middle(Spot::StopLane, {1, -1})));
+    CHECK_FALSE(blue(middle(Spot::StopHere, {1, 0})));
+  });
+}
