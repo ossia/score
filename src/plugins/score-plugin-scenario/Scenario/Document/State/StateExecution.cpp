@@ -282,6 +282,7 @@ void StateComponent::cleanup(const std::shared_ptr<StateComponent>& self)
     c->cleanup();
   }
 
+  removeAll();
   clear();
   m_processes.clear();
   m_ev.reset();

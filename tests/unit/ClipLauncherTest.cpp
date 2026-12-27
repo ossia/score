@@ -17,6 +17,8 @@
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/State/AddStateProcess.hpp>
+#include <Scenario/Commands/State/RemoveStateProcess.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -2883,6 +2885,56 @@ TEST_CASE("A clip that is moved on one that plays, and back", "[launcher][execut
     Launcher::launch(f.launcher, {.clip = other.id(), .quantization = 0.});
     r.play(3);
     CHECK(f.launcher.status(other.lane()).playing == other.id());
+  });
+}
+
+TEST_CASE("What is put back into a clip whose nodes still play", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    const bool in_state = GENERATE(false, true);
+    CAPTURE(in_state);
+    Replaced r{f};
+    constexpr int64_t launched = 0;
+    auto& other = f.sound(0, 1, 1000);
+    const auto& state = other.clip().startState();
+    const auto key = Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get();
+    CommandDispatcher<> disp{f.ctx.commandStack};
+    if(in_state)
+      disp.submit<Scenario::Command::AddStateProcessToState>(state, key);
+    const auto id = in_state ? state.stateProcesses.begin()->id()
+                             : other.content().processes.begin()->id();
+    r.play(1);
+    const auto before = f.json();
+
+    if(in_state)
+      disp.submit<Scenario::Command::RemoveStateProcess>(state, id);
+    else
+      f.macro([&](auto& m) { m.removeProcess(other.content(), id); });
+    f.macro([&](auto& m) {
+      Launcher::moveClips(m, f.launcher, {&other}, {0, -1}, false);
+    });
+    r.play(6);
+    REQUIRE(r.playing() == other.id());
+    const auto after = f.json();
+
+    auto& stack = f.doc->commandStack();
+    for(int i = 0; i < 3; i++)
+    {
+      CAPTURE(i);
+      // Nothing plays in between
+      stack.undo();
+      REQUIRE_NOTHROW(stack.undo());
+      CHECK(f.json() == before);
+      stack.redo();
+      stack.redo();
+      CHECK(f.json() == after);
+      r.play(i);
+    }
+    stack.undo();
+    stack.undo();
+    r.checkPlace(launched, 1., 3000);
+    CHECK(r.playing() == r.first);
+    CHECK(f.json() == before);
   });
 }
 
