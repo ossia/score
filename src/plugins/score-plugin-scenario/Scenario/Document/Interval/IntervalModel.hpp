@@ -399,6 +399,7 @@ private:
   double m_quantRate{-1.0};
   int m_exclusiveGroup{-1};
   int m_runCount{};
+  int m_scroll{};
   bool m_scriptable{};
 
   ::ZoomRatio m_zoom{-1};

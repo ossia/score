@@ -55,6 +55,7 @@
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Dataflow/HostLayer.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <LocalTree/ScriptableReference.hpp>
@@ -69,6 +70,7 @@
 #include <score/application/ApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/Skin.hpp>
 #include <score/model/path/ObjectIdentifier.hpp>
 #include <score/model/path/ObjectPath.hpp>
 #include <score/plugins/StringFactoryKey.hpp>
@@ -95,6 +97,7 @@
 #include <QApplication>
 #include <QCursor>
 #include <QDebug>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QActionGroup>
 #include <QMenu>
@@ -102,6 +105,8 @@
 #include <QSize>
 #include <QToolBar>
 #include <QGraphicsProxyWidget>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QToolButton>
 #include <QWidgetAction>
 
@@ -644,7 +649,12 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
     QPointer<IntervalModel> itv = &displayedElements.interval();
     QTimer::singleShot(0, this, [this, itv] {
       if(itv)
+      {
         restoreZoom();
+        // The height to scroll in is known once it is laid out
+        if(auto disp = ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay))
+          disp->restoreScroll();
+      }
       if(view().view().timebarPlaying)
         startTimeBar();
     });
