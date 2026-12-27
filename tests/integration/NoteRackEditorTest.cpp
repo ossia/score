@@ -83,6 +83,7 @@
 #include <NoteRack/View.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Box.hpp>
 #include <score_test/Clipboard.hpp>
@@ -4338,5 +4339,50 @@ TEST_CASE("Note rack editor: a click on a pad selects what it plays", "[noterack
     CHECK_FALSE(m.pad(a));
     doc.commandStack().undo();
     CHECK(m.pad(a));
+  });
+}
+
+TEST_CASE("Note rack editor: only the pad that is selected in the document has the blue border", "[noterack][ui][gui][selection]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 37, js_key, bell(0.5), dc);
+    Editor e{doc, m};
+    const auto count = [&](int32_t id, const QColor& c) {
+      const auto img = e.picture(e.view->rect({Part::Pad, m.pad(id)->note, id}));
+      int n = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+          n += img.pixel(x, y) == c.rgb();
+      return n;
+    };
+    const auto width = e.view->rect({Part::Pad, 36, a}).width();
+    const auto blue = Process::GridStyle::instance().selection;
+    const auto& style = Process::GridStyle::instance();
+    const auto gray = Process::mix(style.background, style.light, 0.45);
+    e.click({Part::Pad, 36, a});
+    CHECK(count(a, blue) > width);
+    CHECK(count(b, blue) == 0);
+
+    // Something else, or nothing: the bar is about the pad all the same
+    const auto other = GENERATE(false, true);
+    dc.selectionStack.pushNewSelection(
+        other ? Selection{m.graph(*m.pad(b))} : Selection{});
+    settle();
+    CHECK(e.view->selectedPad() == a);
+    CHECK(count(a, blue) == 0);
+    CHECK(count(a, gray) > width);
+
+    // By the keys
+    e.view->setFocus();
+    if(e.view->hasKeyboard())
+    {
+      QKeyEvent right{QEvent::KeyPress, Qt::Key_Right, {}};
+      e.view->scene()->sendEvent(e.view, &right);
+      CHECK(e.view->selectedPad() == b);
+      CHECK(dc.selectionStack.currentSelection().contains(m.graph(*m.pad(b))));
+      CHECK(count(b, blue) > width);
+    }
   });
 }

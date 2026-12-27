@@ -5753,8 +5753,10 @@ TEST_CASE("The place of the keyboard has the border of what is selected", "[laun
     // Its content is shown, and it is not among what is selected
     f.click(f.view.rect(clip).center());
     CHECK(bordered(f, f.view.rect(clip)));
+    // The keys are for it still, but it is not selected any more
     f.ctx.selectionStack.pushNewSelection({});
-    CHECK(bordered(f, f.view.rect(clip)));
+    REQUIRE(f.view.hasFocus());
+    CHECK_FALSE(bordered(f, f.view.rect(clip)));
     CHECK(edge(clip) == 0);
     CHECK_FALSE(bordered(f, f.view.rect(empty)));
   });

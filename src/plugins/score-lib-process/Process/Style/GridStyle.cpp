@@ -216,7 +216,7 @@ void GridStyle::replaced(QPainter& p, const QRectF& r) const
   });
 }
 
-void GridStyle::selected(QPainter& p, const QRectF& r, double radius)
+static void paintBorder(QPainter& p, const QRectF& r, double radius, const QColor& color)
 {
   const auto toPixels = p.deviceTransform();
   const auto on = toPixels.mapRect(r);
@@ -228,7 +228,6 @@ void GridStyle::selected(QPainter& p, const QRectF& r, double radius)
   const double line
       = std::max(1., p.device() ? std::floor(p.device()->devicePixelRatio()) : 1.);
   const double corner = radius * std::abs(toPixels.m11()) - line / 2.;
-  const auto& color = instance().selection;
 
   // On the pixels of the screen: as thin and as sharp at any zoom
   p.save();
@@ -251,6 +250,17 @@ void GridStyle::selected(QPainter& p, const QRectF& r, double radius)
     p.fillRect(QRectF{out.right() - w, out.y(), w, out.height()}, color);
   }
   p.restore();
+}
+
+void GridStyle::selected(QPainter& p, const QRectF& r, double radius)
+{
+  paintBorder(p, r, radius, instance().selection);
+}
+
+void GridStyle::current(QPainter& p, const QRectF& r, double radius)
+{
+  const auto& style = instance();
+  paintBorder(p, r, radius, mix(style.background, style.light, 0.45));
 }
 
 QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const

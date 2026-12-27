@@ -1275,10 +1275,15 @@ void View::paintHeader(QPainter& p, int i) const
       0., laneTop(i), headerWidth() - 2., rowHeight() - rowGap()};
   p.setRenderHint(QPainter::Antialiasing, false);
   p.fillRect(card, selected ? style().selectedHeader : style().header);
-  if(selected)
+  const auto graph = m_model.graph(l);
+  if(graph && graph->selection.get())
   {
     p.fillRect(QRectF{0., card.y(), 3., card.height()}, style().selection);
     Process::GridStyle::selected(p, card);
+  }
+  else if(selected)
+  {
+    p.fillRect(QRectF{0., card.y(), 3., card.height()}, style().label);
   }
   p.setRenderHint(QPainter::Antialiasing, true);
 

@@ -595,9 +595,20 @@ TEST_CASE("Steps drawn: what is selected has the one border", "[step][ui][select
         const auto cell = v.rect({Part::Step, i, 0});
         return QRectF{0., cell.y(), cell.x() - 4., cell.height()};
       };
-      const auto img = paint(v);
       const int shown = v.selectedIndex();
       const int other = 1 - shown;
+      // The one that the fields are about is not what is selected
+      {
+        const auto current = paint(v);
+        CHECK(edges(current, lane(shown), blue) == 0);
+        CHECK(edges(current, lane(other), blue) == 0);
+        const int y = int(lane(shown).center().y());
+        CHECK(current.pixel(1, y) != blue);
+        CHECK(current.pixel(1, y) != orange);
+        CHECK(current.pixel(5, y) != current.pixel(5, int(lane(other).center().y())));
+      }
+      m.graph(m.lanes()[shown])->selection.set(true);
+      const auto img = paint(v);
       CHECK(edges(img, lane(shown), blue) > lane(shown).width() * 1.9);
       CHECK(edges(img, lane(other), blue) == 0);
       CHECK(img.pixel(1, int(lane(shown).center().y())) == blue);
@@ -621,7 +632,12 @@ TEST_CASE("Steps drawn: what is selected has the one border", "[step][ui][select
       while(v.view->headerLaneAt({2., double(y)}) != 0)
         y++;
       const auto img = paint(*v.view);
-      CHECK(img.pixel(1, y + 5) == blue);
+      CHECK(img.pixel(1, y + 5) != blue);
+      CHECK(img.pixel(1, y + 5) != orange);
+      CHECK(edges(img, QRectF{0., double(y), v.header - 4., 2.}, blue) == 0);
+      v.view->setSelectedLanes({0});
+      CHECK(paint(*v.view).pixel(1, y + 5) == blue);
+      v.view->setSelectedLanes({});
       const auto row = [&](const QImage& i) {
         return edges(i, QRectF{v.header, double(y), size.width() - 2. - v.header, 2.}, blue);
       };

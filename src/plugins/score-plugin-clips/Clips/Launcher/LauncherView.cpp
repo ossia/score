@@ -1341,7 +1341,9 @@ void View::paint_impl(QPainter* painter) const
       lands(g);
   if(m_cursor && hasFocus() && m_cursor->lane >= 0 && m_cursor->row >= 0
      && ossia::none_of(m_launcher.clips, [](auto& clip) { return clip.selection.get(); }))
-    Process::GridStyle::selected(p, rect(l, *m_cursor).adjusted(1., 1., -1., -1.));
+    (m_launcher.selection.get() ? Process::GridStyle::selected
+                                : Process::GridStyle::current)(
+        p, rect(l, *m_cursor).adjusted(1., 1., -1., -1.), 0.);
   p.restore();
 
   // The scenes

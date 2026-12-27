@@ -882,6 +882,14 @@ const Process::Port* View::portAt(QPointF pos) const noexcept
   return nullptr;
 }
 
+void View::paintBorder(QPainter& p, const QRectF& r) const
+{
+  const auto pad = m_model.pad(m_selected);
+  const auto graph = pad ? m_model.graph(*pad) : nullptr;
+  const bool selected = graph ? graph->selection.get() : m_model.selection.get();
+  (selected ? Process::GridStyle::selected : Process::GridStyle::current)(p, r, 3.);
+}
+
 void View::paintPad(QPainter& p, int note) const
 {
   const auto& sk = skin();
@@ -1014,7 +1022,7 @@ void View::paintPad(QPainter& p, int note) const
     p.setRenderHint(QPainter::Antialiasing, true);
 
     if(selected && pad.id == m_selected)
-      Process::GridStyle::selected(p, r, 3.);
+      paintBorder(p, r);
     else if(selected && m_alone && ossia::contains(selected->cuts, pad.id))
       outline(r, color(sk.Warn3.main), 1.);
     buttons.paintMarks(p, r, pad.mute, pad.solo);
@@ -1034,7 +1042,7 @@ void View::paintPad(QPainter& p, int note) const
         : hovered ? Process::Place::Hovered
                   : Process::Place::Rest);
     if(m_alone && selectedPlace() == note)
-      Process::GridStyle::selected(p, whole, 3.);
+      paintBorder(p, whole);
     if(whole.height() >= (hovered ? name_and_add : 9.))
     {
       p.setFont(sk.Medium7Pt);
@@ -1051,8 +1059,7 @@ void View::paintPad(QPainter& p, int note) const
   if(m_showCursor && hasFocus()
      && (selected ? selected->note == note : m_cursor == note))
   {
-    const auto at = selected ? rect({Part::Pad, note, m_selected}) : whole;
-    Process::GridStyle::selected(p, at, 3.);
+    paintBorder(p, selected ? rect({Part::Pad, note, m_selected}) : whole);
   }
   if(target && any)
     outline(whole, color(sk.Base4.main), 2.);

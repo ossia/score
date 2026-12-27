@@ -158,7 +158,18 @@ Presenter::Presenter(
       m_view->finishGesture();
   });
   connect(m_view, &View::dropReceived, this, &Presenter::onDrop);
-  connect(m_view, &View::padSelected, this, [this] { showGraph(); });
+  con(model.selection, &Selectable::changed, m_view, [view = m_view] { view->update(); });
+  connect(m_view, &View::padSelected, this, [this](int32_t id) {
+    showGraph();
+    // By the keys: a click has selected it already
+    if(m_view->hasKeyboard())
+    {
+      const auto pad = m_model.pad(id);
+      const auto graph = pad ? m_model.graph(*pad) : nullptr;
+      score::SelectionDispatcher{m_context.context.selectionStack}.select(
+          graph ? *graph : static_cast<const Process::ProcessModel&>(m_model));
+    }
+  });
   model.nodes.removing.connect<&Presenter::onChildRemoving>(this);
   model.nodes.mutable_added.connect<&Presenter::watch>(this);
   for(auto& graph : model.nodes)
@@ -187,6 +198,7 @@ const Process::ProcessModel& Presenter::selectedAt(QPointF pos) const
 void Presenter::watch(Process::ProcessModel& graph)
 {
   const auto update = [view = m_view] { view->update(); };
+  con(graph.selection, &Selectable::changed, m_view, update);
   if(auto nodal = qobject_cast<Nodal::Model*>(&graph))
     con(*nodal, &Nodal::Model::innerCablesChanged, m_view, update);
   con(graph, &Process::ProcessModel::inletsChanged, m_view, update);

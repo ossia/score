@@ -206,6 +206,8 @@ private:
   void followHelp();
   void paintBanks(QPainter&) const;
   void paintPad(QPainter&, int note) const;
+  //! Of the pad or of the place that the keys are for
+  void paintBorder(QPainter& p, const QRectF& r) const;
   //! The line of the name of a pad that is high enough for two
   QRectF titleRect(const NoteRack::Pad& pad) const noexcept;
   //! What is left for the name of a pad, before its ports or its note

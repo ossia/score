@@ -150,6 +150,7 @@ const Process::ProcessModel& Presenter::selectedAt(QPointF pos) const
 
 void Presenter::watchEffects(Process::ProcessModel& graph)
 {
+  con(graph.selection, &Selectable::changed, m_view, [view = m_view] { view->update(); });
   if(auto host = graph.asHost())
   {
     host->childProcesses().mutable_added.connect<&Presenter::onEffectAdded>(this);

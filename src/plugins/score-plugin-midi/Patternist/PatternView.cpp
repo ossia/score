@@ -1463,8 +1463,10 @@ void View::paintHeader(QPainter* painter, const Pattern& p) const
       card = mix(card, colors.selection, 0.3);
     painter->fillRect(headerCard(lane), card);
     if(selected)
-      painter->fillRect(QRectF{0., lr.y(), 3., ch}, colors.selection);
-    if(selected || picked)
+      painter->fillRect(
+          QRectF{0., lr.y(), 3., ch},
+          picked ? colors.selection : Process::GridStyle::instance().label);
+    if(picked)
       Process::GridStyle::selected(*painter, headerCard(lane));
 
     // Too low to aim at: those that are off stay in the lane's menu.
