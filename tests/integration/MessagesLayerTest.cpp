@@ -1176,11 +1176,12 @@ TEST_CASE("the inspector lists the addresses and edits them", "[messages][inspec
     CHECK(line->text().isEmpty());
 
     // The row of an address that goes away is painted over
-    tree->resize(300, 200);
-    tree->show();
+    tree->window()->resize(400, 800);
+    tree->window()->show();
     score::test::settle();
     const auto gone = tree->visualItemRect(tree->topLevelItem(2));
-    REQUIRE(!gone.isEmpty());
+    REQUIRE(tree->viewport()->isVisible());
+    REQUIRE(tree->viewport()->rect().contains(gone.center()));
     {
       score::test::Repaints painted{*tree->viewport()};
       r.doc->commandStack().undo();
