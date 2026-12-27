@@ -31,6 +31,7 @@
 #include <Gfx/Text/Process.hpp>
 #include <Gfx/TexturePort.hpp>
 #include <Gfx/TexturePortBackgroundRenderer.hpp>
+#include <Gfx/Thumbnails.hpp>
 #include <Gfx/VSA/Executor.hpp>
 #include <Gfx/VSA/Layer.hpp>
 #include <Gfx/VSA/Library.hpp>

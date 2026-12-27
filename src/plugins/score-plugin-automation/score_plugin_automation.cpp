@@ -17,6 +17,7 @@
 #include <Automation/AutomationPresenter.hpp>
 #include <Automation/AutomationProcessMetadata.hpp>
 #include <Automation/AutomationView.hpp>
+#include <Automation/AutomationThumbnail.hpp>
 #include <Automation/Commands/AutomationCommandFactory.hpp>
 #include <Automation/Inspector/AutomationInspectorFactory.hpp>
 #include <Automation/Inspector/AutomationStateInspectorFactory.hpp>

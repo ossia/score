@@ -9,6 +9,7 @@
 #include <Midi/MidiExecutor.hpp>
 #include <Midi/MidiFactory.hpp>
 #include <Midi/MidiNoteEditor.hpp>
+#include <Midi/MidiThumbnail.hpp>
 
 #include <score/plugins/FactorySetup.hpp>
 
