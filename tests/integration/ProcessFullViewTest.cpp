@@ -104,6 +104,11 @@
 #include <QTemporaryDir>
 #include <QElapsedTimer>
 
+#if defined(SCORE_TEST_HAS_FX)
+#include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <EffectSequencer/Model.hpp>
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -2521,8 +2526,12 @@ TEST_CASE(
     "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
-    for(const char* name :
-        {"Pattern sequencer", "Sound file", "Automation (float)", "Step sequencer"})
+    std::vector<const char*> names{
+        "Pattern sequencer", "Sound file", "Automation (float)", "Step sequencer"};
+#if defined(SCORE_TEST_HAS_FX)
+    names.push_back("Effect sequencer");
+#endif
+    for(const char* name : names)
     {
       INFO(name);
       auto doc = score::test::new_document(ctx);
@@ -2543,6 +2552,15 @@ TEST_CASE(
       m.commit();
       REQUIRE(proc);
       REQUIRE(after);
+#if defined(SCORE_TEST_HAS_FX)
+      // It gets its ports with its lanes: an audio filter
+      if(auto sequencer = qobject_cast<EffectSequencer::Model*>(proc))
+        REQUIRE(EffectSequencer::addLane(
+            *sequencer, -1,
+            UuidKey<Process::ProcessModel>::fromString(
+                QStringLiteral("13e1f4b0-1c2c-40e6-93ad-dfc91aac5335")),
+            {}, doc->context()));
+#endif
       // The view of the scenario cuts what is taller
       box.setSlotHeight({0, Scenario::Slot::SmallView}, 60.);
       REQUIRE(!proc->outlets().empty());

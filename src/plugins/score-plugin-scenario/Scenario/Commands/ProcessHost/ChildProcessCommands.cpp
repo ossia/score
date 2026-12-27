@@ -13,8 +13,6 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
-#include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
-#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
@@ -510,11 +508,14 @@ void AddChildProcess::redo(const score::DocumentContext& ctx) const
 {
   auto& host = findHost(m_path, ctx);
   auto fac = ctx.app.interfaces<Process::ProcessFactoryList>().get(m_key);
-  SCORE_ASSERT(fac);
+  if(!fac)
+    throw std::runtime_error("Unknown process");
   auto& parent = host.hostProcess();
   auto proc = fac->make(durationIn(parent), m_data, m_id, ctx, &parent);
   SCORE_ASSERT(proc);
-  proc->setSize(newChildSize);
+  // One that asks for more has its own size: the rows of a sequencer
+  if(proc->size().height() <= unshownSize().height())
+    proc->setSize(unshownSize());
   proc->setPosition(m_pos);
   addChild(host, proc);
 }

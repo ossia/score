@@ -62,6 +62,13 @@ bool child_processes::follows_host(const child_state& st) const noexcept
   return st.running ? st.with_host : (auto_start && !m_host_running);
 }
 
+void child_processes::set_gate(
+    const ossia::time_process& p, ossia::step_gate* gate) noexcept
+{
+  if(auto st = find(p))
+    st->gate = gate;
+}
+
 void child_processes::run(ossia::time_process& p, const ossia::token_request& req)
 {
   if(auto scenes = p.followed_scenes())
@@ -84,6 +91,9 @@ void child_processes::state(const ossia::token_request& req)
     auto st = find(*process);
     if(!st)
       continue;
+    std::optional<ossia::request_gate> gate;
+    if(st->gate)
+      gate.emplace(*st->gate);
     if(st->stopping)
     {
       // Started again after the stop in the same tick: a restart.

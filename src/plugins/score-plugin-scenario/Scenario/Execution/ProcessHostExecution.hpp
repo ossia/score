@@ -101,6 +101,10 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! The date of the child in its own time; zero when stopped.
   [[nodiscard]] ossia::time_value child_date(const ossia::time_process& p) const noexcept;
 
+  //! What the child writes to addresses goes through @p gate, which outlives
+  //! it there; null for no gate.
+  void set_gate(const ossia::time_process& p, ossia::step_gate* gate) noexcept;
+
   //! Called on the execution thread when a child starts on its own (not with
   //! the host), and when it is asked to stop.
   std::function<void(const ossia::time_process*, bool)> on_child_running;
@@ -128,6 +132,7 @@ private:
     ossia::time_value start{};
     ossia::time_value date{};
     std::shared_ptr<progress> gui;
+    ossia::step_gate* gate{};
 
     void show(int64_t d) const noexcept
     {

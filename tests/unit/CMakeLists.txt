@@ -1081,6 +1081,16 @@ score_add_test(test_unit_step_grid
   APP
   PLUGINS score_lib_process)
 
+# --- effect sequencers -----------------------------------------------------
+score_add_test(test_unit_effect_lanes
+  SOURCES
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/EffectLanesTest.cpp"
+    EffectLanesAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_effect_lanes PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
 score_add_test(test_unit_sequencer_speeds
   SOURCES
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/SequencerSpeedTest.cpp"
@@ -1554,6 +1564,19 @@ score_add_test(test_unit_nodal_copy_paste
   APP
   PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_automation score_plugin_media)
 
+# The effect sequencers: commands, files, presets, and their lanes played.
+if(TARGET score_plugin_fx)
+  score_add_test(test_unit_effect_sequencer
+    SOURCES EffectSequencerTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_fx score_plugin_avnd score_lib_process)
+  if(TARGET score_plugin_js)
+    target_link_libraries(test_unit_effect_sequencer PRIVATE score_plugin_js)
+    target_compile_definitions(test_unit_effect_sequencer PRIVATE SCORE_TEST_HAS_JS)
+  endif()
+  target_compile_definitions(test_unit_effect_sequencer PRIVATE
+    SCORE_TEST_EFFECT_SEQUENCER_SCORE="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/effect-sequencer-mute-key.score")
+endif()
 
 # What the views of the effect and of the pattern sequencers have in common.
 if(TARGET score_plugin_midi)
@@ -1562,6 +1585,25 @@ if(TARGET score_plugin_midi)
     APP
     PLUGINS score_plugin_nodal score_plugin_midi score_plugin_engine score_plugin_scenario score_lib_process)
 endif()
+
+# Undo and redo against the file of the document.
+if(TARGET score_plugin_fx AND TARGET score_plugin_js)
+  score_add_test(test_unit_document_undo
+    SOURCES DocumentUndoTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario
+            score_plugin_fx score_plugin_avnd score_plugin_js score_plugin_media
+            score_lib_process)
+endif()
+
+# Lanes of several types at once.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_effect_sequencer_types
+    SOURCES EffectSequencerTypesTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_gfx score_lib_process)
+endif()
+
 # The process picker: search, keyboard navigation, presets.
 score_add_test(test_unit_process_picker
   SOURCES ProcessPickerTest.cpp

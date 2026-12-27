@@ -44,6 +44,7 @@
 #include <Library/ProcessPicker.hpp>
 #include <Process/ProcessList.hpp>
 #include <score/application/GUIApplicationContext.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>

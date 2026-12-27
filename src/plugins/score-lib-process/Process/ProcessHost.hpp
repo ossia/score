@@ -67,6 +67,13 @@ public:
   //! are not.
   virtual const Port* innerPort(const Port&) const noexcept { return nullptr; }
 
+  //! For a host that only has the ports it needs, the one of this type that shows
+  //! once it is cabled.
+  virtual const Port* portOnDemand(PortType, bool input) const noexcept
+  {
+    return nullptr;
+  }
+
   /**
    * @brief Its ports stay as they are for as long as this lives.
    *

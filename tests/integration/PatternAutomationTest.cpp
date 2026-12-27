@@ -21,6 +21,7 @@
 #include <Automation/AutomationModel.hpp>
 #include <Automation/Commands/SetAutomationMax.hpp>
 #include <Dataflow/PortItem.hpp>
+#include <EffectSequencer/LaneSeam.hpp>
 #include <Library/ProcessPicker.hpp>
 
 #include <score/selection/SelectionDispatcher.hpp>
@@ -29,6 +30,7 @@
 #include <core/document/DocumentPresenter.hpp>
 
 #include <ossia/dataflow/graph_edge.hpp>
+#include <ossia/dataflow/nodes/effect_lanes.hpp>
 #include <ossia/network/domain/domain.hpp>
 
 #include <QMenu>
@@ -37,16 +39,19 @@
 
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternNode.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/EffectSequencer.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Stepper.hpp>
 
 namespace
 {
 using Notes = Patternist::ProcessModel;
+using Effects = EffectSequencer::Model;
 using AutomationModel = Automation::ProcessModel;
 
 template <typename T>
@@ -61,11 +66,14 @@ T& add(score::Document& doc)
   return static_cast<T&>(*p);
 }
 
-void resizePatterns(score::Document& doc, Notes& m, int count)
+template <typename T>
+void resizePatterns(score::Document& doc, T& m, int count)
 {
   auto patterns = m.patterns();
   patterns.resize(count, patterns.front());
-  using Edit = Patternist::UpdatePatterns;
+  using Edit = std::conditional_t<
+      std::is_same_v<T, Notes>, Patternist::UpdatePatterns,
+      EffectSequencer::EditPatterns>;
   CommandDispatcher<>{doc.context().commandStack}.submit(
       new Edit{m, std::move(patterns)});
   REQUIRE(std::ssize(m.patterns()) == count);
@@ -208,7 +216,7 @@ void flat(const AutomationModel& a, double max, double y)
 
 TEMPLATE_TEST_CASE(
     "The pattern automation starts in the selector's current list",
-    "[pattern][automation][gui]", Notes)
+    "[pattern][automation][gui]", Notes, Effects)
 {
   const auto route = GENERATE(Route::Menu, Route::Interval, Route::Scenario);
   CAPTURE(route);
@@ -247,7 +255,7 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "Resizing the pattern list leaves both original and edited automations alone",
-    "[pattern][automation][gui]", Notes)
+    "[pattern][automation][gui]", Notes, Effects)
 {
   const bool edited = GENERATE(false, true);
   const int initial = GENERATE(1, 5);
@@ -344,11 +352,53 @@ void prepare(score::Document&, Notes& m, int count)
   }
   m.setPatterns(patterns);
 }
+
+void prepare(score::Document& doc, Effects& m, int count)
+{
+  using namespace score::test::effects;
+  m.quantization->setValue(0.f);
+  const UuidKey<Process::ProcessModel> filter{"13e1f4b0-1c2c-40e6-93ad-dfc91aac5335"};
+  std::vector<EffectSequencer::Pattern> patterns;
+  patterns.reserve(count);
+  for(int i = 0; i < count; ++i)
+  {
+    const auto id = addLane(m, -1, filter, {}, doc.context());
+    REQUIRE(id != 0);
+    auto& effect = effect_in(m, *m.lane(id));
+    score::test::control_named(effect, "Expression")
+        .setValue(
+            "for (var i := 0; i < x[]; i += 1) { out[i] := x[i] * "
+            + std::to_string((i + 1) / 8.) + "; }");
+    std::vector<std::string_view> rows(i + 1, "----");
+    rows.back() = "1111";
+    patterns.push_back(pattern(m, rows));
+  }
+  m.setPatterns(std::move(patterns));
+}
+
+// Feed unity to the actual input of the effect lanes.
+void feed(score::test::Stepper& play, Effects& m)
+{
+  auto& exec = play.plug.context();
+  auto& [node, in] = exec.setup.inlets.at(m.inlet(Process::PortType::Audio));
+  auto source = std::make_shared<
+      score::test::effects::lambda_node<ossia::audio_inlet, ossia::audio_outlet>>();
+  source->f = [&play](auto&, ossia::audio_outlet& out, const auto&) {
+    out->set_channels(2);
+    for(int c = 0; c < 2; ++c)
+      out->channel(c).assign(play.frames, 1.);
+  };
+  source->prepare(*exec.execState);
+  exec.execGraph->add_node(source);
+  exec.execGraph->connect(exec.execGraph->allocate_edge(
+      ossia::immediate_glutton_connection{}, &source->out, in, source, node));
+  play.between = [source] { source->request(ossia::token_request{}); };
+}
 }
 
 TEMPLATE_TEST_CASE(
     "Pattern automation sends the index through the cable and plays that pattern",
-    "[pattern][automation][playback]", Notes)
+    "[pattern][automation][playback]", Notes, Effects)
 {
   const int count = GENERATE(1, 5);
   score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
@@ -361,7 +411,11 @@ TEMPLATE_TEST_CASE(
     score::test::Stepper play{*doc, 256};
     play.commands();
     auto& setup = play.plug.context().setup;
-    using Node = Patternist::pattern_node;
+    constexpr bool notes = std::is_same_v<TestType, Notes>;
+    using Node
+        = std::conditional_t<notes, Patternist::pattern_node, ossia::effect_grid_node>;
+    if constexpr(!notes)
+      feed(play, m);
     const auto plateau = [&](double y) {
       auto segments = a.curve().toCurveData();
       REQUIRE(segments.size() == 1);
@@ -382,18 +436,19 @@ TEMPLATE_TEST_CASE(
       const auto* out
           = static_cast<ossia::value_outlet*>(setup.outlets.at(a.outlet.get()).second);
       bool on = false, off = false;
-      // Cover several MIDI steps.
+      // Cover several MIDI steps and let the wet/dry ramp settle.
       for(int i = 0; i < 32; ++i)
       {
         play.tick();
-        for(const auto& msg : sequencer->out->messages)
-        {
-          if(cmidi2_ump_get_midi2_note_note(msg.data) != 60 + index)
-            continue;
-          const auto code = cmidi2_ump_get_status_code(msg.data);
-          on |= code == CMIDI2_STATUS_NOTE_ON;
-          off |= code == CMIDI2_STATUS_NOTE_OFF;
-        }
+        if constexpr(notes)
+          for(const auto& msg : sequencer->out->messages)
+          {
+            if(cmidi2_ump_get_midi2_note_note(msg.data) != 60 + index)
+              continue;
+            const auto code = cmidi2_ump_get_status_code(msg.data);
+            on |= code == CMIDI2_STATUS_NOTE_ON;
+            off |= code == CMIDI2_STATUS_NOTE_OFF;
+          }
       }
       const auto& data = (*out)->get_data();
       REQUIRE_FALSE(data.empty());
@@ -403,8 +458,19 @@ TEMPLATE_TEST_CASE(
       REQUIRE(input->sources.size() == 1);
       CHECK(input->sources.front()->out == out);
       CHECK(sequencer->shown.pattern.load() == index);
-      CHECK(on);
-      CHECK(off);
+      if constexpr(notes)
+      {
+        CHECK(on);
+        CHECK(off);
+      }
+      else
+      {
+        auto* audio = static_cast<ossia::audio_outlet*>(
+            setup.outlets.at(m.outlet(Process::PortType::Audio)).second);
+        REQUIRE((*audio)->channels() > 0);
+        REQUIRE_FALSE((*audio)->channel(0).empty());
+        CHECK((*audio)->channel(0).back() == Catch::Approx((index + 1) / 8.));
+      }
       CHECK(m.currentPattern() == 0);
       CHECK(stack.currentIndex() == before);
     };
@@ -427,7 +493,10 @@ TEMPLATE_TEST_CASE(
       // removal of the requested pattern while waiting for the bar.
       play.stop();
       plateau(0.);
-      m.switchQuantification->setValue(1.f);
+      if constexpr(notes)
+        m.switchQuantification->setValue(1.f);
+      else
+        m.quantization->setValue(1.f);
       score::test::Stepper restart{*doc, 256};
       restart.tick();
       const auto& inlets = restart.plug.context().setup.inlets;
