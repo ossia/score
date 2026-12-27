@@ -112,7 +112,7 @@ void SceneSettingsWidget::addRows(Inspector::Layout& form)
   score::setHelp(
       m_late, tr("A launch this late after its time starts at once, already in position, "
                  "instead of waiting for the next one"));
-  form.addRow(tr("Late tolerance"), m_late);
+  form.addRow(tr("Tolerance"), m_late);
 
   connect(
       m_quantization, &score::QuantificationWidget::quantificationChanged, this,

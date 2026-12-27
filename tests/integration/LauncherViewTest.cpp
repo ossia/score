@@ -138,6 +138,8 @@
 
 #include <Inspector/InspectorWidgetList.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
+#include <score/widgets/FormColumns.hpp>
+
 #include <score_test/PlayedBy.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -1230,14 +1232,20 @@ TEST_CASE("The inspectors of a launcher have one column of fields", "[launcher][
           rows.push_back(label->mapTo(&w, label->rect().center()).y());
         }
       CHECK(std::ssize(rows) >= names.size());
+      for(auto label : w.findChildren<Inspector::RowLabel*>())
+        if(label->isVisible())
+        {
+          INFO(label->text().toStdString());
+          CHECK_FALSE(label->isElided());
+        }
       std::ranges::sort(rows);
       for(std::size_t i = 1; i < rows.size(); i++)
         CHECK(rows[i] - rows[i - 1] >= 20);
     };
     const auto lanes = widget(f.launcher);
     check(
-        *lanes, {"Start on", "Late tolerance", "First note", "Lane 1", "Volume",
-                 "Ignore the scenes", "Lane 2"});
+        *lanes, {"Start on", "Tolerance", "First note", "Lane 1", "Volume",
+                 "Ignore scenes", "Lane 2"});
 
     // Nothing is wrong with an inlet without any address
     int addresses = 0;
@@ -1257,7 +1265,7 @@ TEST_CASE("The inspectors of a launcher have one column of fields", "[launcher][
 
     const auto clip = widget(c);
     check(
-        *clip, {"When pressed", "Quantization", "Late tolerance", "Legato", "Trigger",
+        *clip, {"When pressed", "Quantization", "Tolerance", "Legato", "Trigger",
                 "Follow action", "Length", "Content start", "Volume", "At the end"});
   });
 }
@@ -2284,7 +2292,7 @@ TEST_CASE("The inspector of several clips says what differs", "[launcher][gui][i
       CHECK(field(*w, "At the end", combo)->currentIndex() == -1);
       CHECK(field(*w, "Legato", check)->checkState() == Qt::PartiallyChecked);
       CHECK(field(*w, "Volume", real)->text() == "Mixed");
-      CHECK(field(*w, "Late tolerance", number)->text() == "Mixed");
+      CHECK(field(*w, "Tolerance", number)->text() == "Mixed");
       CHECK(field(*w, "Length", time)->hasPlaceholder());
       CHECK_FALSE(field(*w, "Fade in", time)->hasPlaceholder());
 

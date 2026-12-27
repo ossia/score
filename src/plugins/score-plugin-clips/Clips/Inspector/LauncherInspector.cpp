@@ -159,7 +159,7 @@ private:
     });
 
     m_late = row(
-        tr("Late tolerance"), new SharedSpinBox<QSpinBox>{-1, 2000, this},
+        tr("Tolerance"), new SharedSpinBox<QSpinBox>{-1, 2000, this},
         tr("A launch this late after its time starts at once, already in position, "
            "instead of waiting for the next one"));
     m_late->setLowestText(tr("Parent"));
@@ -465,7 +465,7 @@ void InspectorWidget::showLanes()
     connect(ignores, &QCheckBox::toggled, this, [=](bool b) {
       change([=](Lane& l) { l.ignoresScenes = b; });
     });
-    m_form->addRow(tr("Ignore the scenes"), ignores);
+    m_form->addRow(tr("Ignore scenes"), ignores);
 
     m_rows.push_back({.id = lane.id, .name = name, .gain = gain, .ignores = ignores});
     m_rows.back().show(lane);
