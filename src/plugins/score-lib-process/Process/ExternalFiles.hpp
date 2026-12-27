@@ -27,7 +27,10 @@ class ProcessModel;
 enum class FileUsage
 {
   Input, //!< Read by the process: must be collected next to the document.
-  Output //!< Written by the process (recorders, encoders): only the path moves.
+  Output, //!< Written by the process (recorders, encoders): only the path moves.
+  Script, //!< The script it is: its presets have it with them. Not reported.
+  Origin  //!< Where the source it holds comes from, for its includes: its presets
+          //!< name it. Not reported.
 };
 
 //! One external file referenced by a document.
@@ -119,6 +122,10 @@ public:
 
   //! A reference score cannot relocate; reported to the user only.
   void readOnly(const QString& path, score::FileKind kind);
+
+  //! For the presets of the process only: operations on the files of a document do
+  //! not see it. `companions` as in ExternalFileRef.
+  void script(const QString& path, FileUsage usage, std::vector<QString> companions = {});
 
   //! Queue a rewrite the caller built itself, for models whose path is only
   //! reachable through a dedicated command.

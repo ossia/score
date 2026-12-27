@@ -77,6 +77,7 @@ public:
   // when the shader source is in-memory (default preset, pasted text).
   // Mirrors JS::ProcessModel::m_root.
   QString rootPath() const noexcept { return m_scriptPath; }
+  void mapExternalFiles(Process::ExternalFileMap& map) override;
 
   void errorMessage(const QString& arg_2) const W_SIGNAL(errorMessage, arg_2);
 

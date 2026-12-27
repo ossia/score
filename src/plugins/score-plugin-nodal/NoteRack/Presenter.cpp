@@ -9,6 +9,7 @@
 #include <Scenario/DialogWidget/PickProcess.hpp>
 
 #include <Library/PresetItemModel.hpp>
+#include <Library/PresetSaving.hpp>
 #include <Library/ProcessPicker.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -396,7 +397,7 @@ std::unique_ptr<QMimeData> Presenter::padPreset(int32_t id) const
   auto mime = std::make_unique<QMimeData>();
   mime->setData(
       score::mime::processpreset(), savePad(m_model, id, m_context.context).toJson());
-  mime->setData(Library::PresetItemModel::newPresetMime, {});
+  mime->setData(Library::PresetItemModel::newPresetMime, Library::newPresetData(m_model));
   mime->setText(m_model.padName(*pad));
   return mime;
 }

@@ -687,3 +687,53 @@ TEST_CASE("Paths next to a preset file become <PRESET>:", "[unit][projectfiles][
         == json(QStringLiteral(R"([[0,"%1/moved/kick.wav"]])").arg(root)));
   }
 }
+
+TEST_CASE("The way from a folder to a file", "[unit][projectfiles][preset]")
+{
+  const auto way = [](const QString& path, const QString& folder) {
+    return relativePath(path, folder).value_or(QStringLiteral("none"));
+  };
+  CHECK(way("/a/b/kick.wav", "/a/b") == "kick.wav");
+  CHECK(way("/a/b/c/kick.wav", "/a/b") == "c/kick.wav");
+  CHECK(way("/a/kick.wav", "/a/b") == "../kick.wav");
+  CHECK(way("/x/kick.wav", "/a/b") == "../../x/kick.wav");
+  CHECK(way("/a/bc/kick.wav", "/a/b") == "../bc/kick.wav");
+  CHECK(way("/kick.wav", "/") == "kick.wav");
+  CHECK(way("/a/b", "/a/b") == ".");
+  CHECK(way("/a", "/a/b") == "..");
+
+  // Windows, whatever this runs on
+  CHECK(way("C:/a/kick.wav", "C:/a/b") == "../kick.wav");
+  CHECK(way("c:/a/kick.wav", "C:/a/b") == "../kick.wav");
+  CHECK(way("C:/kick.wav", "C:/") == "kick.wav");
+  CHECK(way("D:/a/kick.wav", "C:/a/b") == "none");
+  CHECK(way("//nas/sounds/a/kick.wav", "//nas/sounds/b") == "../a/kick.wav");
+  CHECK(way("//nas/sounds/kick.wav", "//nas/presets") == "none");
+  CHECK(way("//nas/sounds/kick.wav", "C:/a") == "none");
+}
+
+TEST_CASE("A preset names files out of its folder", "[unit][projectfiles][preset]")
+{
+  QTemporaryDir tmp;
+  REQUIRE(tmp.isValid());
+  const QString root = canonical(tmp);
+  write_file(root + "/sounds/kick.wav", "kick");
+  QDir{}.mkpath(root + "/library/presets");
+  const QString preset = root + "/library/presets/drums.scp";
+
+  const auto stored = presetPathTo(root + "/sounds/kick.wav", preset);
+  CHECK(stored == "<PRESET>:../../sounds/kick.wav");
+  const auto data = json(QStringLiteral(R"(["%1"])").arg(stored));
+  CHECK(
+      resolvePresetPaths(data, preset, PathRoots{})
+      == json(QStringLiteral(R"(["%1/sounds/kick.wav"])").arg(root)));
+  CHECK(resolvePresetPath(stored, preset) == QString{root + "/sounds/kick.wav"});
+  CHECK_FALSE(resolvePresetPath(root + "/sounds/kick.wav", preset).has_value());
+
+#if !defined(_WIN32)
+  // Read from the real folder, whichever way it is written
+  REQUIRE(QDir{}.mkpath(root + "/a/b/c"));
+  REQUIRE(QFile::link(root + "/library/presets", root + "/a/b/c/alias"));
+  CHECK(presetPathTo(root + "/sounds/kick.wav", root + "/a/b/c/alias/drums.scp") == stored);
+#endif
+}

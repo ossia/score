@@ -7,10 +7,12 @@
 #include <score/command/SettingsCommand.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/FormWidget.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -30,10 +32,11 @@ namespace Library::Settings
 namespace Parameters
 {
 SETTINGS_PARAMETER_IMPL(RootPath){QStringLiteral("Library/RootPath"), ""};
+SETTINGS_PARAMETER_IMPL(PresetFiles){QStringLiteral("Library/PresetFiles"), "Ask"};
 
 static auto list()
 {
-  return std::tie(RootPath);
+  return std::tie(RootPath, PresetFiles);
 }
 }
 
@@ -168,11 +171,13 @@ QStringList Model::getIncludePaths() const noexcept
 }
 
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, RootPath)
+SCORE_SETTINGS_PARAMETER_CPP(QString, Model, PresetFiles)
 
 Presenter::Presenter(Model& m, View& v, QObject* parent)
     : score::GlobalSettingsPresenter{m, v, parent}
 {
   SETTINGS_PRESENTER(RootPath);
+  SETTINGS_PRESENTER(PresetFiles);
 }
 
 QString Presenter::settingsName()
@@ -195,9 +200,23 @@ View::View()
   auto lay = m_widg->layout();
 
   SETTINGS_UI_PATH_SETUP("Default Path", RootPath);
+
+  m_PresetFiles = new QComboBox{m_widg};
+  m_PresetFiles->addItem(tr("Ask"), QStringLiteral("Ask"));
+  m_PresetFiles->addItem(tr("Copy them with the preset"), QStringLiteral("Copy"));
+  m_PresetFiles->addItem(tr("Keep them where they are"), QStringLiteral("Keep"));
+  score::setHelp(
+      m_PresetFiles,
+      tr("When a preset is saved, what to do with the files it uses that are neither "
+         "beside it nor in the library."));
+  lay->addRow(tr("Files of saved presets"), m_PresetFiles);
+  connect(m_PresetFiles, &QComboBox::currentIndexChanged, this, [this](int i) {
+    PresetFilesChanged(m_PresetFiles->itemData(i).toString());
+  });
 }
 
 SETTINGS_UI_PATH_IMPL(RootPath)
+SETTINGS_UI_COMBOBOX_IMPL(PresetFiles)
 QWidget* View::getWidget()
 {
   return m_widg;

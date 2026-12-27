@@ -18,6 +18,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/tools/Debug.hpp>
+#include <score/tools/ProjectFiles.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
@@ -268,6 +269,7 @@ public:
       const Process::ProcessModel& obj, Process::Preset newval,
       const score::DocumentContext& ctx) const override
   {
+    newval.enterProject(score::pathRoots(ctx));
     // A host whose children are not the preset's gets them replaced, and
     // gets back the ones it had with their cables on undo
     if(obj.asHost() && !hostPresetKeepsChildren(obj, newval))

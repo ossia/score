@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
+#include <type_traits>
 
 namespace score
 {
@@ -305,13 +306,19 @@ namespace
 //! which it returns a value. Object keys are names, not values: left alone.
 template <typename F>
 bool rewriteJsonStrings(
-    rapidjson::Value& v, rapidjson::Document::AllocatorType& alloc, const F& f)
+    rapidjson::Value& v, rapidjson::Document::AllocatorType& alloc, const F& f,
+    std::string_view member = {})
 {
   bool changed = false;
   if(v.IsString())
   {
     const auto s = QString::fromUtf8(v.GetString(), qsizetype(v.GetStringLength()));
-    if(const std::optional<QString> res = f(s))
+    std::optional<QString> res;
+    if constexpr(std::is_invocable_v<F, const QString&, std::string_view>)
+      res = f(s, member);
+    else
+      res = f(s);
+    if(res)
     {
       const QByteArray utf8 = res->toUtf8();
       v.SetString(utf8.constData(), rapidjson::SizeType(utf8.size()), alloc);
@@ -321,12 +328,13 @@ bool rewriteJsonStrings(
   else if(v.IsArray())
   {
     for(auto& e : v.GetArray())
-      changed |= rewriteJsonStrings(e, alloc, f);
+      changed |= rewriteJsonStrings(e, alloc, f, member);
   }
   else if(v.IsObject())
   {
     for(auto& m : v.GetObject())
-      changed |= rewriteJsonStrings(m.value, alloc, f);
+      changed |= rewriteJsonStrings(
+          m.value, alloc, f, {m.name.GetString(), m.name.GetStringLength()});
   }
   return changed;
 }
@@ -368,8 +376,24 @@ struct PresetFolder
 };
 }
 
+static QString fileOfPresetPath(const QString& path, const PresetFolder& folder)
+{
+  // Written with forward slashes; a file edited by hand on Windows may not be.
+  const QString rest = path.mid(preset_prefix.size()).replace('\\', '/');
+  return QDir::cleanPath(folder.canonical + '/' + rest);
+}
+
+std::optional<QString>
+resolvePresetPath(const QString& path, const QString& presetFile) noexcept
+{
+  if(presetFile.isEmpty() || !isPresetRelativePath(path))
+    return {};
+  return fileOfPresetPath(path, PresetFolder{presetFile});
+}
+
 QByteArray resolvePresetPaths(
-    const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept
+    const QByteArray& data, const QString& presetFile, const PathRoots& roots,
+    QStringList* absolute) noexcept
 {
   // Most presets have none: no need to parse them.
   if(presetFile.isEmpty() || !data.contains(preset_prefix.toUtf8()))
@@ -380,18 +404,19 @@ QByteArray resolvePresetPaths(
   return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
     if(!isPresetRelativePath(s))
       return {};
-    // Written with forward slashes; a file edited by hand on Windows may not be.
-    const QString rest = s.mid(preset_prefix.size()).replace('\\', '/');
-    const QString abs = QDir::cleanPath(folder.canonical + '/' + rest);
-    return relativizeFilePath(abs, library);
+    const QString path = relativizeFilePath(fileOfPresetPath(s, folder), library);
+    if(absolute && !isLibraryRelativePath(path))
+      absolute->push_back(path);
+    return path;
   });
 }
 
-QByteArray resolvePresetPaths(const QByteArray& data, const QString& presetFile) noexcept
+QByteArray resolvePresetPaths(
+    const QByteArray& data, const QString& presetFile, QStringList* absolute) noexcept
 {
   if(!data.contains(preset_prefix.toUtf8()))
     return data;
-  return resolvePresetPaths(data, presetFile, pathRoots());
+  return resolvePresetPaths(data, presetFile, pathRoots(), absolute);
 }
 
 QByteArray moveProjectPaths(
@@ -405,6 +430,65 @@ QByteArray moveProjectPaths(
       return {};
     return relativizeFilePath(locateFilePath(s, from), to);
   });
+}
+
+std::optional<QString> pathInData(const QString& s, const PathRoots& roots) noexcept
+{
+  // A bare word ("kick", a script's name) is a value, even if a file of that
+  // name happens to sit next to the preset. A script's source has line breaks:
+  // not a path either, and not worth asking the file system about.
+  if(s.isEmpty() || s.size() > 4096 || s.contains('\n'))
+    return {};
+  if(!isProjectRelativePath(s) && !isLibraryRelativePath(s) && !QDir::isAbsolutePath(s))
+    return {};
+  if(isRemoteUrl(s))
+    return {};
+
+  const QString path = locateFilePath(s, roots);
+  if(path.isEmpty() || !QDir::isAbsolutePath(path))
+    return {};
+  return QDir::cleanPath(path);
+}
+
+QByteArray rewriteJsonStrings(
+    const QByteArray& data,
+    const std::function<std::optional<QString>(const QString&, std::string_view)>& f)
+{
+  return rewriteStrings(data, f);
+}
+
+std::optional<QString> relativePath(const QString& path, const QString& folder) noexcept
+{
+  // What a path cannot leave with "..": a drive ("C:"), a share ("//server/share")
+  const auto split = [](const QString& p) {
+    std::pair<QString, QStringList> r;
+    r.second = p.split('/', Qt::SkipEmptyParts);
+    qsizetype root = 0;
+    if(p.startsWith(QStringLiteral("//")))
+      root = std::min<qsizetype>(2, r.second.size());
+    else if(p.size() >= 2 && p[1] == ':' && p[0].isLetter())
+      root = 1;
+    r.first = r.second.mid(0, root).join('/').toLower();
+    r.second.remove(0, root);
+    return r;
+  };
+
+  const auto [toRoot, to] = split(path);
+  const auto [fromRoot, from] = split(folder);
+  if(toRoot != fromRoot)
+    return {};
+
+  const auto [a, b] = std::mismatch(to.begin(), to.end(), from.begin(), from.end());
+  QStringList out(std::distance(b, from.end()), QStringLiteral(".."));
+  out.append(QStringList(a, to.end()));
+  return out.isEmpty() ? QStringLiteral(".") : out.join('/');
+}
+
+QString presetPathTo(const QString& path, const QString& presetFile) noexcept
+{
+  // From the folder resolvePresetPaths starts from
+  const auto rel = relativePath(path, PresetFolder{presetFile}.canonical);
+  return rel ? QString{preset_prefix + *rel} : path;
 }
 
 QByteArray relativizePresetPaths(
@@ -422,27 +506,16 @@ QByteArray relativizePresetPaths(
   };
 
   return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
-    // Only what is a path for sure: a bare word ("kick", a script's name) is
-    // a value, even if a file of that name happens to sit next to the preset.
-    // A script's source has line breaks: not a path either, and not worth
-    // asking the file system about.
-    if(s.isEmpty() || s.size() > 4096 || s.contains('\n'))
+    // cleanPath has removed any "..": a path that climbs out of the folder
+    // is not in it.
+    const auto path = pathInData(s, roots);
+    if(!path)
       return {};
-    if(!isProjectRelativePath(s) && !isLibraryRelativePath(s) && !QDir::isAbsolutePath(s))
-      return {};
-    if(isRemoteUrl(s))
-      return {};
-
-    const QString path = locateFilePath(s, roots);
-    if(path.isEmpty() || !QDir::isAbsolutePath(path))
-      return {};
-    const QFileInfo info{path};
+    const QString& lexical = *path;
+    const QFileInfo info{lexical};
     if(!info.exists())
       return {};
 
-    // cleanPath has removed any "..": a path that climbs out of the folder
-    // is not in it.
-    const QString lexical = QDir::cleanPath(path);
     if(isUnderFolder(lexical, folder.lexical))
       return relative(lexical, folder.lexical);
     if(const QString canonical = info.canonicalFilePath();

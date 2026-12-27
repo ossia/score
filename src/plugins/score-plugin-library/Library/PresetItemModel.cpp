@@ -8,6 +8,7 @@
 
 #include <Library/LibrarySettings.hpp>
 #include <Library/PresetFile.hpp>
+#include <Library/PresetSaving.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -41,16 +42,21 @@ namespace Library
 //! Which file a preset dragged within the library comes from
 static constexpr auto presetFileMime = "application/x-score-preset-file";
 
-//! What is written in the file of a preset: the paths in its data that name
-//! files next to that file become <PRESET>: paths, which keep naming them
-//! wherever the folder is moved or copied. The preset in memory keeps the
-//! paths it is applied with. `roots` are those of the document whose paths
-//! the data holds.
-static QByteArray presetFileContents(
-    const Process::Preset& preset, const QString& file, const score::PathRoots& roots)
+//! What is written in the file of a preset whose name, category or description is
+//! edited: its paths as that file has them. In memory, its <PRESET>: paths are those
+//! of the files they name. The new file is in the folder of the former.
+static QByteArray editedPresetContents(const Process::Preset& preset, const QString& former)
 {
   auto stored = preset;
-  stored.data = score::relativizePresetPaths(preset.data, file, roots);
+  if(QFile f{former}; f.open(QIODevice::ReadOnly))
+    if(const auto read = Process::Preset::fromJson(
+           score::GUIAppContext().interfaces<Process::ProcessFactoryList>(), f.readAll()))
+    {
+      stored.data = read->data;
+      stored.key = read->key;
+    }
+  stored.data
+      = score::relativizePresetPaths(stored.data, former, score::pathRoots());
   return stored.toJson();
 }
 
@@ -389,7 +395,7 @@ bool PresetItemModel::movePreset(int row, const QString& category)
 
   auto moved = preset;
   moved.category = category;
-  if(!writePresetData(preset.path, presetFileContents(moved, preset.path, score::pathRoots())))
+  if(!writePresetData(preset.path, editedPresetContents(moved, preset.path)))
     return false;
   preset = std::move(moved);
   m_plugin->presetChanged(row);
@@ -537,14 +543,13 @@ Qt::ItemFlags PresetItemModel::flags(const QModelIndex& index) const
   return f;
 }
 
-//! Writes the preset to `path`, made unique, under the name of the file. The
-//! file `replaced`, if `path` is it (a rename that only changes the case of
+//! Writes the preset of the file `replaced` to `path`, made unique, under the name
+//! of the file. `replaced`, if `path` is it (a rename that only changes the case of
 //! its name on a file system that ignores it), is written over.
-static bool writePresetFile(
-    Process::Preset& preset, const QString& path, const score::PathRoots& roots,
-    const QString& replaced = {})
+static bool writeEditedPreset(
+    Process::Preset& preset, const QString& path, const QString& replaced)
 {
-  const bool same = !replaced.isEmpty() && QFileInfo::exists(path)
+  const bool same = QFileInfo::exists(path)
                     && QFileInfo{path}.canonicalFilePath()
                            == QFileInfo{replaced}.canonicalFilePath();
   const QString unique = same ? path : score::addUniqueSuffix(path);
@@ -552,21 +557,23 @@ static bool writePresetFile(
   written.name = QFileInfo{unique}.completeBaseName();
   written.path = unique;
 
-  if(!writePresetData(unique, presetFileContents(written, unique, roots)))
+  if(!writePresetData(unique, editedPresetContents(written, replaced)))
     return false;
   preset = std::move(written);
   return true;
 }
 
-//! A new preset goes in the user folder, under its process (and plug-in)
-static bool writeNewPreset(Process::Preset& preset, const score::PathRoots& roots)
+//! A new preset goes in the user folder, under its process (and plug-in). `proc` is
+//! what it was made from.
+static std::optional<NewPreset> newPreset(
+    Process::Preset preset, const Process::ProcessModel& proc, const QString& category)
 {
   const auto& ctx = score::GUIAppContext();
 
   const auto& procs = ctx.interfaces<Process::ProcessFactoryList>();
   auto* f = procs.get(preset.key.key);
   if(!f)
-    return false;
+    return {};
   auto& factory = *f;
   const auto& desc = factory.descriptor(preset.key.effect); // TODO
   QString presetFolder = ctx.settings<Library::Settings::Model>().getUserPresetsPath();
@@ -577,8 +584,11 @@ static bool writeNewPreset(Process::Preset& preset, const score::PathRoots& root
   if(desc.prettyName != factory.prettyName())
     presetFolder += "/" + desc.prettyName;
 
-  QDir{}.mkpath(presetFolder);
-  return writePresetFile(preset, presetFolder + "/" + preset.name + ".scp", roots);
+  preset.category = category;
+
+  const auto roots = score::pathRoots(score::IDocument::documentContext(proc));
+  return NewPreset{
+      std::move(preset), presetFolder, Process::presetFiles(proc, roots), roots};
 }
 
 bool PresetItemModel::canEdit(int row) const
@@ -612,7 +622,7 @@ bool PresetItemModel::setDescription(int row, const QString& description)
 
   auto edited = preset;
   edited.description = description;
-  if(!writePresetFile(edited, preset.path, score::pathRoots(), preset.path))
+  if(!writePresetData(preset.path, editedPresetContents(edited, preset.path)))
     return false;
   preset = std::move(edited);
   m_plugin->presetChanged(row);
@@ -642,9 +652,7 @@ bool PresetItemModel::setData(const QModelIndex& index, const QVariant& value, i
   const QString old = preset.path;
   auto renamed = preset;
   renamed.name = str;
-  if(!writePresetFile(
-         renamed, QFileInfo{old}.absolutePath() + "/" + str + ".scp", score::pathRoots(),
-         old))
+  if(!writeEditedPreset(renamed, QFileInfo{old}.absolutePath() + "/" + str + ".scp", old))
     return false;
   // Only once the new file is there, and unless it is the same one
   if(QFileInfo{renamed.path}.canonicalFilePath() != QFileInfo{old}.canonicalFilePath())
@@ -666,55 +674,49 @@ bool PresetItemModel::dropMimeData(
     const QMimeData* data, Qt::DropAction act, int row, int col,
     const QModelIndex& parent)
 {
-  if(!data->hasFormat(score::mime::layerdata()) && isNewPreset(*data))
-  {
-    if(isBuiltin(parent))
-      return false;
-    const auto& ctx = score::GUIAppContext();
-    auto preset = Process::Preset::fromJson(
-        ctx.interfaces<Process::ProcessFactoryList>(),
-        data->data(score::mime::processpreset()));
-    const auto doc = ctx.docManager.currentDocument();
-    if(!preset
-       || !writeNewPreset(
-           *preset, doc ? score::pathRoots(doc->context()) : score::pathRoots()))
-      return false;
-    preset->category = folderPath(parent).join('/');
-    m_plugin->addPreset(std::move(*preset));
-    return true;
-  }
+  const bool isNew = !data->hasFormat(score::mime::layerdata()) && isNewPreset(*data);
   // One of its presets, dragged to another folder
-  if(!data->hasFormat(score::mime::layerdata()))
+  if(!isNew && !data->hasFormat(score::mime::layerdata()))
   {
     const bool ok = canDropMimeData(data, act, row, col, parent);
     const int dragged = presetRowOf(std::exchange(m_dragged, {}));
     return ok && movePreset(dragged, folderPath(parent).join('/'));
   }
 
-  const auto& ctx = score::GUIAppContext();
-  const rapidjson::Document jsondoc = readJson(data->data(score::mime::layerdata()));
-  if(!jsondoc.HasMember("Path"))
+  if(isBuiltin(parent))
     return false;
-  auto obj = JsonValue{jsondoc}["Path"].to<Path<Process::ProcessModel>>();
-  auto doc = ctx.docManager.currentDocument();
-  if(!doc)
-    return false;
-  const Process::ProcessModel* proc = obj.try_find(doc->context());
+  const auto* const proc = draggedProcess(*data);
   if(!proc)
     return false;
 
+  auto made = isNew ? Process::Preset::fromJson(
+                          score::GUIAppContext().interfaces<Process::ProcessFactoryList>(),
+                          data->data(score::mime::processpreset()))
+                    : std::make_shared<Process::Preset>(proc->savePreset());
+  if(!made)
+    return false;
+
   // Into the folder it is dropped on, or beside the preset
-  return savePreset(*proc, folderPath(parent).join('/'));
+  auto preset = newPreset(std::move(*made), *proc, folderPath(parent).join('/'));
+  if(!preset)
+    return false;
+  return saveDroppedPreset(
+      std::move(*preset), [plugin = QPointer{m_plugin}](const Process::Preset& saved) {
+    if(plugin)
+      plugin->addPreset(Process::Preset{saved});
+  });
 }
 
 bool PresetItemModel::savePreset(const Process::ProcessModel& proc, const QString& category)
 {
-  auto preset = proc.savePreset();
-  preset.category = category;
-  if(!writeNewPreset(preset, score::pathRoots(score::IDocument::documentContext(proc))))
+  const auto preset = newPreset(proc.savePreset(), proc, category);
+  if(!preset)
+    return false;
+  auto saved = saveNewPreset(*preset);
+  if(!saved)
     return false;
 
-  m_plugin->addPreset(std::move(preset));
+  m_plugin->addPreset(std::move(*saved));
   return true;
 }
 
@@ -744,7 +746,7 @@ QMimeData* PresetItemModel::mimeData(const QModelIndexList& indexes) const
     return nullptr;
 
   auto mime = new QMimeData;
-  mime->setData(score::mime::processpreset(), p->toJson());
+  mime->setData(score::mime::processpreset(), p->toMimeData());
   m_dragged = p->path;
   if(!m_dragged.isEmpty())
     mime->setData(presetFileMime, m_dragged.toUtf8());
