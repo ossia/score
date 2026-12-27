@@ -36,6 +36,7 @@ public:
   [[nodiscard]] bool blinking() const noexcept { return m_blinking.isActive(); }
 
 protected:
+  void timerEvent(QTimerEvent* event) override;
   void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;

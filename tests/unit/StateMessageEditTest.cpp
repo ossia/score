@@ -178,8 +178,10 @@ TEST_CASE("renaming a state message keeps its resets balanced")
     WarningCatcher warnings;
     REQUIRE(model.setData(idx, QStringLiteral("c"), Qt::EditRole));
 
-    CHECK(aboutTo == 1);
-    CHECK(done == 1);
+    // The node is the same one
+    CHECK(aboutTo == 0);
+    CHECK(done == 0);
+    CHECK(idx.data().toString() == "c");
     CHECK_FALSE(
         WarningCatcher::messages.filter("without calling endResetModel").size() > 0);
   });
@@ -454,6 +456,61 @@ TEST_CASE("Folding, selection and place are kept when addresses come and go", "[
     // What was folded in it still is
     view.expand(rowOf(view.rows(), "lights:/stage/front"));
     CHECK_FALSE(view.isExpanded(rowOf(view.rows(), "spot.1")));
+  });
+}
+
+TEST_CASE("Any name of a row can be edited", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    MessageTreeView tree{f.state, nullptr};
+    MessageTreeView list{f.state, nullptr, MessageTreeView::Look::List};
+    const auto before = textOf(tree.rows());
+    const int steps = f.steps();
+    const auto edit = [&](MessageTreeView& view, const char* row, const char* text) {
+      const auto idx = rowOf(view.rows(), row);
+      REQUIRE(idx.isValid());
+      return view.model()->setData(idx, QString{text}, Qt::EditRole);
+    };
+
+    // Several at once, in one step, for all that is below
+    CHECK(rowOf(tree.rows(), "lights:/stage/front").data(Qt::EditRole) == "lights:/stage/front");
+    CHECK(edit(tree, "lights:/stage/front", "lamps:/stage/back"));
+    CHECK(f.steps() == steps + 1);
+    CHECK(rowOf(list.rows(), "lamps:/stage/back/spot.1/intensity").isValid());
+    CHECK(rowOf(list.rows(), "lamps:/stage/back/spot.0/intensity").isValid());
+    f.undo();
+    CHECK(textOf(tree.rows()) == before);
+
+    // The rows stay the same ones: selected, and folded
+    select(tree, {"spot.1"});
+    select(list, {"lights:/stage/front/spot.1"});
+    tree.collapse(rowOf(tree.rows(), "spot.1"));
+    CHECK(edit(tree, "spot.1", "spot.9"));
+    CHECK(selectedIn(tree) == QStringList{"spot.9"});
+    CHECK(selectedIn(list) == QStringList{"lights:/stage/front/spot.9"});
+    CHECK_FALSE(tree.isExpanded(rowOf(tree.rows(), "spot.9")));
+    f.undo();
+    CHECK(selectedIn(tree) == QStringList{"spot.1"});
+    CHECK(selectedIn(list) == QStringList{"lights:/stage/front/spot.1"});
+    CHECK_FALSE(tree.isExpanded(rowOf(tree.rows(), "spot.1")));
+
+    CHECK(edit(tree, "bus/main/volume", "bus/main/gain"));
+    CHECK(rowOf(list.rows(), "sound:/mixer/bus/main/gain").isValid());
+    f.undo();
+    CHECK(rowOf(list.rows(), "sound:/mixer/bus/main/volume").data(Qt::EditRole) == "volume");
+    CHECK(edit(list, "sound:/mixer/bus/main/volume", "gain"));
+    CHECK(rowOf(tree.rows(), "bus/main/gain").isValid());
+    f.undo();
+
+    // Nothing to do, or not the same names
+    for(const char* text : {"bus/main/volume", "main/volume", "bus//volume", ""})
+    {
+      INFO(text);
+      CHECK_FALSE(edit(tree, "bus/main/volume", text));
+    }
+    CHECK(f.steps() == steps);
+    CHECK(textOf(tree.rows()) == before);
   });
 }
 

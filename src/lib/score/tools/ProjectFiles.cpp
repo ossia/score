@@ -343,7 +343,7 @@ bool rewriteJsonStrings(
 //! in (the writer of JSONReader, which saves a process's controls); `data`
 //! itself, unparsed and unwritten, when `f` changes nothing.
 template <typename F>
-QByteArray rewritePresetStrings(const QByteArray& data, const F& f)
+QByteArray rewriteStrings(const QByteArray& data, const F& f)
 {
   rapidjson::Document doc;
   doc.Parse<score::jsonParseFlags>(data.constData(), std::size_t(data.size()));
@@ -401,7 +401,7 @@ QByteArray resolvePresetPaths(
 
   const PresetFolder folder{presetFile};
   const PathRoots library{.documentFile = {}, .library = roots.library};
-  return rewritePresetStrings(data, [&](const QString& s) -> std::optional<QString> {
+  return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
     if(!isPresetRelativePath(s))
       return {};
     const QString path = relativizeFilePath(fileOfPresetPath(s, folder), library);
@@ -417,6 +417,19 @@ QByteArray resolvePresetPaths(
   if(!data.contains(preset_prefix.toUtf8()))
     return data;
   return resolvePresetPaths(data, presetFile, pathRoots(), absolute);
+}
+
+QByteArray moveProjectPaths(
+    const QByteArray& data, const PathRoots& from, const PathRoots& to) noexcept
+{
+  if(!data.contains(project_prefix.toUtf8()) || from.documentFolder().isEmpty()
+     || from.documentFolder() == to.documentFolder())
+    return data;
+  return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
+    if(!isProjectRelativePath(s))
+      return {};
+    return relativizeFilePath(locateFilePath(s, from), to);
+  });
 }
 
 std::optional<QString> pathInData(const QString& s, const PathRoots& roots) noexcept
@@ -444,7 +457,7 @@ QByteArray rewriteJsonStrings(
     const QByteArray& data,
     const std::function<std::optional<QString>(const QString&, std::string_view)>& f)
 {
-  return rewritePresetStrings(data, f);
+  return rewriteStrings(data, f);
 }
 
 std::optional<QString> relativePath(const QString& path, const QString& folder) noexcept
@@ -496,7 +509,7 @@ QByteArray relativizePresetPaths(
     return preset_prefix + (out.isEmpty() ? QStringLiteral(".") : out);
   };
 
-  return rewritePresetStrings(data, [&](const QString& s) -> std::optional<QString> {
+  return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
     // cleanPath has removed any "..": a path that climbs out of the folder
     // is not in it.
     const auto path = pathInData(s, roots);

@@ -507,6 +507,30 @@ TEST_CASE("A click on a time changes and sends nothing", "[widgets][time]")
   });
 }
 
+TEST_CASE("A box for several times only takes what is typed", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.show();
+    box.setTime(ossia::time_value{bar});
+    box.setPlaceholder("Mixed");
+    int edited = 0;
+    QObject::connect(&box, &score::TimeSpinBox::timeChanged, &box, [&] { edited++; });
+    CHECK(shown(box) == "");
+    type(box, "");
+    CHECK(edited == 0);
+    CHECK(box.hasPlaceholder());
+    type(box, "1.0.0.00");
+    CHECK(edited == 1);
+    CHECK(box.time().impl == bar);
+    CHECK_FALSE(box.hasPlaceholder());
+    box.setPlaceholder("Mixed");
+    drag_bars(box, -20);
+    CHECK_FALSE(box.hasPlaceholder());
+  });
+}
+
 TEST_CASE("The time spin box's digits are in the middle of its field", "[widgets]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {

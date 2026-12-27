@@ -116,6 +116,19 @@ ReferenceIndex::ReferenceIndex(DocumentPlugin& tree)
 
 ReferenceIndex::~ReferenceIndex() = default;
 
+void ReferenceIndex::forEachAddress(
+    const QString& device, const std::function<void(const ::State::Address&)>& f) const
+{
+  const auto it = m_byDevice.find(device);
+  if(it == m_byDevice.end())
+    return;
+  for(const auto referrer : it->second)
+    if(const auto entry = m_entries.find(referrer); entry != m_entries.end())
+      for(const auto& ref : entry->second.refs)
+        if(ref.address.device == device)
+          f(ref.address);
+}
+
 void ReferenceIndex::add(QObject& referrer)
 {
   if(m_entries.find(&referrer) != m_entries.end())

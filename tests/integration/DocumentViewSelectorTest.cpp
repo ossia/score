@@ -155,7 +155,7 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
       CHECK(action<Actions::TimelineView>(ctx).isChecked());
     }
 
-    SECTION("From a process shown alone, both entries go back to its interval")
+    SECTION("From a process shown alone, both views of its interval can be asked for")
     {
       auto& itv = score::test::base_interval(*doc);
       const auto add = [&](const char* name) -> Process::ProcessModel& {
@@ -186,8 +186,17 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
           CHECK(column.isVisible() == !nodes);
           CHECK(p.view().zoomTools().isVisible());
 
-          click(bar, entry);
+          // Its type is the only entry
+          CHECK(bar.count() == 1);
+          CHECK(bar.tabText(0) == name);
+          click(bar, 0);
+          CHECK(p.displayedProcess() == &proc);
+
+          (entry == 0 ? action<Actions::TimelineView>(ctx) : action<Actions::NodesView>(ctx))
+              .trigger();
+          score::test::settle();
           CHECK(!p.displayedProcess());
+          CHECK(bar.count() == 2);
           CHECK(p.isNodal() == (entry == 1));
           CHECK(bar.currentIndex() == entry);
           CHECK(column.isVisible() == (entry == 0));

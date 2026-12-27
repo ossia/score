@@ -26,6 +26,7 @@ public:
   MagnetismAdjuster() noexcept;
   ~MagnetismAdjuster() noexcept;
 
+  //! Nothing attracts while Ctrl is held.
   MagneticInfo getPosition(const QObject* obj, TimeVal original) noexcept;
   //! The same whatever the keys held, for a gesture that uses Ctrl.
   MagneticInfo closestPosition(const QObject* obj, TimeVal original) noexcept;

@@ -478,7 +478,21 @@ void DefaultEffectItem::updateRect()
     r.setHeight(r.height() + pager_r.height());
     r.setWidth(std::max(r.width(), pager_r.width()));
   }
+  if(m_footer)
+  {
+    r.setWidth(std::max(r.width(), m_minimumWidth));
+    m_footer->setPos(0., r.height());
+    m_footer->setRect({0., 0., r.width(), m_footer->boundingRect().height()});
+    r.setHeight(r.height() + m_footer->boundingRect().height());
+  }
   this->setRect(r);
+}
+
+void DefaultEffectItem::setFooter(score::EmptyRectItem& footer)
+{
+  footer.setParentItem(this);
+  m_footer = &footer;
+  updateRect();
 }
 
 // How wide the node ended up is not a reason to rebuild the ports: only the

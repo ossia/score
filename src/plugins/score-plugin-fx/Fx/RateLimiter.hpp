@@ -105,7 +105,7 @@ struct Node
 
   void operator()(const tick& t)
   {
-    if(previous_mode != inputs.mode.value
+    if(t.discontinuity || previous_mode != inputs.mode.value
        || (previous_end && t.prev_date.impl != *previous_end))
       reset();
     previous_end = t.date.impl;

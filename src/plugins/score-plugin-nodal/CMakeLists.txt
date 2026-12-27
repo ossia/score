@@ -10,11 +10,15 @@ set(HDRS
     Nodal/Process.hpp
     Nodal/Layer.hpp
 
+
+
     score_plugin_nodal.hpp
 )
 set(SRCS
     Nodal/Executor.cpp
     Nodal/Process.cpp
+
+
 
     score_plugin_nodal.cpp
 )
@@ -22,6 +26,7 @@ set(SRCS
 
 # Creation of the library
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
+score_generate_command_list_file(${PROJECT_NAME} "${HDRS}")
 
 # Link
 target_link_libraries(${PROJECT_NAME} PUBLIC score_plugin_scenario score_plugin_engine)

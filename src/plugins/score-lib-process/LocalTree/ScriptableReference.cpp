@@ -300,6 +300,27 @@ bool broken(const ::State::Address& a, const score::DocumentContext& ctx)
   return addressStatus(a, ctx) != AddressStatus::Found;
 }
 
+void forEachAddress(
+    const ::State::Expression& e,
+    const std::function<void(const ::State::AddressAccessor&)>& f)
+{
+  const auto member = [&](const ::State::RelationMember& m) {
+    if(auto a = m.target<::State::Address>())
+      f(::State::AddressAccessor{*a});
+    else if(auto a = m.target<::State::AddressAccessor>())
+      f(*a);
+  };
+  if(auto rel = e.target<::State::Relation>())
+  {
+    member(rel->lhs);
+    member(rel->rhs);
+  }
+  else if(auto pulse = e.target<::State::Pulse>())
+    f(::State::AddressAccessor{pulse->address});
+  for(auto& child : e)
+    forEachAddress(child, f);
+}
+
 void mapAnchors(Process::MessageNode& n, const AnchorMapping& f)
 {
   if(n.anchor)

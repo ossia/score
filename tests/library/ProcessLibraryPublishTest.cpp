@@ -466,3 +466,34 @@ TEST_CASE("publish: 36k-entry storm, hot proxy mirrors the tree", "[library][ben
     REQUIRE(max_batch_ns / 1'000'000 < 200);
   });
 }
+
+TEST_CASE("search: the best answers come first", "[library][search]")
+{
+  using enum Library::SearchQuery::Kind;
+  const Library::SearchQuery drum{"drum"};
+  // In this order
+  const std::vector<std::optional<int>> ranks{
+      drum.rank(Process, "Drum"),
+      drum.rank(Process, "Drum machine"),
+      drum.rank(Process, "Big drum"),
+      drum.rank(Process, "Note rack", "pad drum kit"),
+      drum.rank(File, "drum"),
+      drum.rank(Preset, "drum"),
+      drum.rank(File, "drumkit"),
+      drum.rank(File, "a drum"),
+      drum.rank(File, "x", "drums"),
+      drum.rank(File, "humdrum"),
+      drum.rank(File, "kick", {}, "Drums/808")};
+  for(auto& rank : ranks)
+    REQUIRE(rank);
+  CHECK(std::ranges::is_sorted(ranks));
+  CHECK(std::ranges::adjacent_find(ranks) == ranks.end());
+  CHECK(!drum.rank(Process, "Automation", "curve"));
+
+  // Every word has to be somewhere
+  const Library::SearchQuery two{"  RACK drum "};
+  CHECK(two.rank(Process, "Note rack", "drum"));
+  CHECK(!two.rank(Process, "Note rack", "pad"));
+  CHECK(Library::SearchQuery{"   "}.empty());
+}
+

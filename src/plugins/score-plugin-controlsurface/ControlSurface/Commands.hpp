@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
+#include <Process/Dataflow/PortSerialization.hpp>
 
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
@@ -13,6 +14,7 @@
 #include <score/model/path/PathSerialization.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
 #include <score/plugins/SerializableInterface.hpp>
+#include <score/serialization/MapSerialization.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
 namespace ControlSurface
@@ -72,6 +74,8 @@ public:
       , m_addr{proc.outputAddresses().at(p.id().val())}
       , m_data{DataStreamReader::marshall(p)}
   {
+    DataStreamReader s{&m_data};
+    Process::save_port(s, p);
   }
 
   void undo(const score::DocumentContext& ctx) const override

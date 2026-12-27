@@ -170,7 +170,7 @@
 //
 // Trace assertions (SCORE_GFX_TRACE=1). GfxContext::updateGraph prints
 //     GFX-EDGES consume old=<n> new=<n> full=<0|1>
-// inside its `if(edges_changed.exchange(false))` block; full=1 routes through
+// inside its consuming block; full=1 routes through
 // recompute_connections() and full=0 through incrementalEdgeUpdate. The
 // child's merged log is
 // split at the MARK lines the script prints immediately after each grab; both

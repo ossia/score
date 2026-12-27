@@ -1,12 +1,19 @@
+#include <Process/LiveTake.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Pixmap.hpp>
 
+#include <QAbstractButton>
 #include <QApplication>
+#include <QEvent>
+#include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
+#include <QToolButton>
+
+#include <utility>
 
 namespace Process
 {
@@ -51,6 +58,11 @@ struct CyanTint
     keepHue = emphasis.hslSaturationF() > 0.3;
   }
 
+  QColor on() const
+  {
+    return score::readable(keepHue ? QColor{3, 195, 221} : emphasis, background, 3.);
+  }
+
   QPixmap operator()(const QPixmap& src) const
   {
     if(src.isNull())
@@ -78,6 +90,17 @@ struct CyanTint
     return res;
   }
 };
+}
+
+QColor iconColor(IconState state, const QColor& ground) noexcept
+{
+  const auto& pixmaps = Pixmaps::instance();
+  return score::readable(state == IconState::On ? pixmaps.on : pixmaps.off, ground, 2.);
+}
+
+QColor addColor(const QColor& ground) noexcept
+{
+  return score::readable(Pixmaps::instance().plus, ground, 2.);
 }
 
 Pixmaps::Pixmaps() noexcept { }

@@ -19,8 +19,10 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 using namespace ossia;
@@ -248,6 +250,28 @@ TEST_CASE(
   CHECK_FALSE(c.first.itv->running());
   REQUIRE(c.next->running());
   CHECK(c.p->tokens.front().offset.impl == 200);
+}
+
+TEST_CASE(
+    "A loop that ends with a buffer is the last one when asked to finish",
+    "[unit][scenario][launch][stop]")
+{
+  launch_fixture f;
+  auto c = add_chain(f, 100000);
+  c.first.p->set_loops(true);
+  c.first.p->set_loop_duration(time_value{900});
+  f.start();
+  f.sc->request_start_interval(*c.first.itv, 0.);
+  f.tick_to(1200);
+
+  f.sc->request_stop_interval(*c.first.itv, 0., interval_stop_mode::loop_end);
+  f.tick_to(1500);
+  CHECK(c.first.itv->running());
+  f.tick_to(2100); // [1500; 1800[ ends where the loop does
+  CHECK_FALSE(c.first.itv->running());
+  CHECK(c.first.p->tokens.back().date.impl == 1800);
+  REQUIRE(c.next->running());
+  CHECK(c.next->get_date().impl == 300);
 }
 
 TEST_CASE(

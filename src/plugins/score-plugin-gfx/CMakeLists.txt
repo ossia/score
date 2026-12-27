@@ -167,6 +167,8 @@ set(HDRS
     Gfx/Widgets/TexturePreview.hpp
     Gfx/Widgets/OutletPreviewLayer.hpp
 
+
+
     Gfx/GeometryFilter/Executor.hpp
     Gfx/GeometryFilter/Metadata.hpp
     Gfx/GeometryFilter/Process.hpp
@@ -482,6 +484,8 @@ set(SRCS
     Gfx/Widgets/RhiPreviewWidget.cpp
     Gfx/Widgets/TexturePreview.cpp
     Gfx/Widgets/OutletPreviewLayer.cpp
+
+
 
     Gfx/GeometryFilter/Executor.cpp
     Gfx/GeometryFilter/Process.cpp

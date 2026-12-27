@@ -243,6 +243,112 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("The button after the overview shows half as much again", "[integration][gui][minimap][zoom]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& itv = p.displayedInterval();
+    auto& map = p.view().minimap();
+    auto& button = p.view().extendButton();
+    const auto shown = [&] { return itv.duration.guiDuration().msec(); };
+    const auto steps = doc->commandStack().size();
+    const auto length = itv.duration.defaultDuration();
+
+    // After the end that can be dragged, on the line of the overview
+    REQUIRE(button.isVisible());
+    CHECK(button.mapTo(w, QPoint{}).x() >= p.view().verticalMinimap().mapTo(w, QPoint{}).x());
+    CHECK(
+        button.width() + p.view().fitButton().width() == p.view().verticalMinimap().width());
+    CHECK(button.height() == 20);
+
+    map.setLargeView();
+    score::test::settle();
+    for(int i = 0; i < 3; i++)
+    {
+      const double before = shown();
+      score::test::mouseClick(button, button.rect().center());
+      score::test::settle();
+      CHECK(shown() == Approx(1.5 * before));
+      CHECK(map.leftHandle() == Approx(0.).margin(1.));
+      CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+    }
+
+    // Its help says the length of the next click, without leaving it
+    {
+      struct Tips final : QObject
+      {
+        QString last;
+        bool eventFilter(QObject*, QEvent* ev) override
+        {
+          if(ev->type() == QEvent::StatusTip)
+            last = static_cast<QStatusTipEvent*>(ev)->tip();
+          return false;
+        }
+      } tips;
+      button.installEventFilter(&tips);
+      button.setAttribute(Qt::WA_UnderMouse);
+      score::test::mouseClick(button, button.rect().center());
+      CHECK(tips.last.contains(TimeVal{itv.duration.guiDuration() * 1.5}.toString()));
+      button.setAttribute(Qt::WA_UnderMouse, false);
+      button.removeEventFilter(&tips);
+      score::test::settle();
+    }
+
+    // Zoomed in, from the same date to the new end
+    map.modifyHandles(map.width() / 2., map.width() * 0.75);
+    score::test::settle();
+    const double start = map.leftHandle() / map.width() * shown();
+    score::test::mouseClick(button, button.rect().center());
+    score::test::settle();
+    CHECK(map.leftHandle() / map.width() * shown() == Approx(start).epsilon(0.01));
+    CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+
+    // The score stays as it is
+    CHECK(itv.duration.defaultDuration() == length);
+    CHECK(doc->commandStack().size() == steps);
+
+    // The other one goes back to the end of the score, or to that of what is after it
+    const auto fit = [&] {
+      score::test::mouseClick(p.view().fitButton(), p.view().fitButton().rect().center());
+      score::test::settle();
+      CHECK(map.leftHandle() == Approx(0.).margin(1.));
+      CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+    };
+    fit();
+    CHECK(shown() == Approx(1.1 * length.msec()));
+    CHECK(itv.duration.defaultDuration() == length);
+    CHECK(doc->commandStack().size() == steps);
+    {
+      auto& scenar = score::test::base_scenario(*doc);
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      m.createDot(scenar, {TimeVal{length * 3.}, 0.2});
+      m.commit();
+    }
+    fit();
+    CHECK(shown() == Approx(3.3 * length.msec()));
+    doc->commandStack().undo();
+    fit();
+
+    // Dragging the end does not go further
+    const double before = shown();
+    map.setHandles(0., map.width());
+    map.visibleRectChanged(0., map.width());
+    score::test::settle();
+    CHECK(shown() == before);
+
+    p.setNodalMode(true);
+    score::test::settle();
+    CHECK(!button.isVisible());
+  });
+}
+
 TEST_CASE("The overview is drawn again whatever moves its handles", "[integration][gui][minimap]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
