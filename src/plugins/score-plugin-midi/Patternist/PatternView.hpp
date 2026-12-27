@@ -99,6 +99,8 @@ public:
   double minimumHeight() const noexcept;
   //! What a Shift- or Alt-drag in the parameter bars sets, for every step.
   const std::vector<float>& draggedValues() const noexcept { return m_dragValues; }
+  //! What the mouse changes stays as it is now, and is no click
+  void finishEdit();
 
   //! Set a step while painting: emitted for every step the mouse enters.
   void paintStep(int lane, int step, Patternist::Note n)

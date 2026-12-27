@@ -69,18 +69,25 @@ inline QByteArray save_as_json(score::Document& doc)
 /// Serialize a document to JSON and load it back as a new document. Returns the
 /// reloaded document (owned by the DocumentManager).
 inline score::Document*
-reload_via_json(const score::GUIApplicationContext& ctx, score::Document& doc,
-                const QString& name = QStringLiteral("json-roundtrip"))
+load_json(const score::GUIApplicationContext& ctx, const QByteArray& json,
+          const QString& name = QStringLiteral("json-roundtrip"))
 {
   auto& delegates = ctx.interfaces<score::DocumentDelegateList>();
   SCORE_ASSERT(!delegates.empty());
 
-  auto reloaded = ctx.docManager.loadDocument(
-      ctx, name, save_as_json(doc), JSONObject::type(), *delegates.begin());
+  auto loaded = ctx.docManager.loadDocument(
+      ctx, name, json, JSONObject::type(), *delegates.begin());
 
   QApplication::processEvents();
   QApplication::processEvents();
-  return reloaded;
+  return loaded;
+}
+
+inline score::Document*
+reload_via_json(const score::GUIApplicationContext& ctx, score::Document& doc,
+                const QString& name = QStringLiteral("json-roundtrip"))
+{
+  return load_json(ctx, save_as_json(doc), name);
 }
 
 }

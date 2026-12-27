@@ -2002,6 +2002,19 @@ void View::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
   endPainting();
 }
 
+void View::finishEdit()
+{
+  if(!m_valueDrag && !m_editingField && !m_fieldDrag && !m_draggingHeights
+     && !m_painting)
+    return;
+  if(std::exchange(m_onNote, false) || (m_blockEnd && !m_blockEnd.moved))
+  {
+    m_blockEnd = {};
+    m_painting.reset();
+  }
+  endPainting();
+}
+
 void View::endPainting()
 {
   m_selecting = false;

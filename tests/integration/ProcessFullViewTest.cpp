@@ -1729,6 +1729,60 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "Another edit ends a drag of velocities in a step grid, and is kept",
+    "[integration][ui][gui][gesture]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = safe_cast<Patternist::ProcessModel&>(
+        addProcess(*doc, "Pattern sequencer"));
+    auto& stack = doc->commandStack();
+    const auto submit = [&](Patternist::Pattern p) {
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new Patternist::UpdatePattern{pattern, 0, std::move(p)});
+    };
+    auto notes = pattern.patterns()[0];
+    for(auto& l : notes.lanes)
+      std::ranges::fill(l.pattern, Patternist::Note::Note);
+    submit(notes);
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    const auto send = [&](QEvent::Type type, QPointF pos) {
+      QGraphicsSceneMouseEvent ev{type};
+      ev.setPos(pos);
+      ev.setScenePos(grid->mapToScene(pos));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(Qt::LeftButton);
+      grid->scene()->sendEvent(grid, &ev);
+    };
+    const auto before = pattern.patterns();
+    const int index = stack.currentIndex();
+    const QPointF from{grid->width() * 0.5, 30.};
+    send(QEvent::GraphicsSceneMousePress, from);
+    send(QEvent::GraphicsSceneMouseMove, from + QPointF{0., 8.});
+    REQUIRE(!(pattern.patterns() == before));
+    auto p = pattern.patterns()[0];
+    p.lanes[0].params[0].velocity = 0.125f;
+    submit(p);
+    const auto after = pattern.patterns();
+    CHECK(stack.currentIndex() == index + 2);
+    send(QEvent::GraphicsSceneMouseMove, from + QPointF{0., 16.});
+    send(QEvent::GraphicsSceneMouseRelease, from + QPointF{0., 16.});
+    CHECK(pattern.patterns() == after);
+    CHECK(stack.currentIndex() == index + 2);
+    stack.undo();
+    stack.undo();
+    CHECK(pattern.patterns() == before);
+  });
+}
+
+TEST_CASE(
     "Going up from a box of a hosted scenario shows the scenario, then its host",
     "[integration][ui][gui]")
 {

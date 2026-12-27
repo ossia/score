@@ -1077,7 +1077,7 @@ void Graph::updateSinkSampler(Edge& edge)
       auto src_rn_it = source->node->renderedNodes.find(rl.get());
       if(src_rn_it == source->node->renderedNodes.end())
         continue;
-      if(auto* tex = src_rn_it->second->textureForOutput(*source))
+      if(auto* tex = rl->grabbedTexture(*sink))
         sink_rn_it->second->updateInputTexture(*sink, tex);
     }
     return;

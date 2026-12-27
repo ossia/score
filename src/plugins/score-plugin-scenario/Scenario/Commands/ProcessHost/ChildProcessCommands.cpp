@@ -13,8 +13,6 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
-#include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
-#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
@@ -161,28 +159,6 @@ void pruneChildren(Process::ProcessHost& host, const score::DocumentContext& ctx
 {
   for(auto& child : host.childProcesses())
     ctx.selectionStack.pruneRecursively(&child);
-}
-
-//! Where a child is among its siblings, in the order scripts see.
-int indexOf(const Process::ProcessHost& host, const Id<Process::ProcessModel>& id)
-{
-  int i = 0;
-  for(auto& child : host.childProcesses())
-  {
-    if(child.id() == id)
-      return i;
-    i++;
-  }
-  return -1;
-}
-
-//! Puts the child added last back at @p index among its siblings.
-void moveLastTo(Process::ProcessHost& host, int index)
-{
-  auto& order = host.childProcesses().unsafe_map().ordered();
-  if(index < 0 || index + 1 >= int(order.size()))
-    return;
-  order.splice(std::next(order.begin(), index), order, std::prev(order.end()));
 }
 
 //! In a preset of a host or in a saved host: its children, under "Children"
@@ -532,11 +508,14 @@ void AddChildProcess::redo(const score::DocumentContext& ctx) const
 {
   auto& host = findHost(m_path, ctx);
   auto fac = ctx.app.interfaces<Process::ProcessFactoryList>().get(m_key);
-  SCORE_ASSERT(fac);
+  if(!fac)
+    throw std::runtime_error("Unknown process");
   auto& parent = host.hostProcess();
   auto proc = fac->make(durationIn(parent), m_data, m_id, ctx, &parent);
   SCORE_ASSERT(proc);
-  proc->setSize(newChildSize);
+  // One that asks for more has its own size: the rows of a sequencer
+  if(proc->size().height() <= unshownSize().height())
+    proc->setSize(unshownSize());
   proc->setPosition(m_pos);
   addChild(host, proc);
 }
@@ -1511,6 +1490,8 @@ ReparentProcess::ReparentProcess(
     , m_tgt{score::IDocument::unsafe_path(target)}
     , m_oldId{proc.id()}
     , m_newId{idIn(const_cast<QObject&>(target))}
+    , m_oldIndex{indexAmongSiblings(proc)}
+    , m_oldScenes{scenePlacements(proc)}
     , m_oldName{proc.metadata().getName()}
     , m_oldColor{proc.metadata().getColor()}
     , m_oldPos{proc.position()}
@@ -1518,8 +1499,6 @@ ReparentProcess::ReparentProcess(
     , m_oldSize{proc.size()}
     , m_oldDuration{proc.duration()}
 {
-  if(auto host = Process::asHost(proc.parent()))
-    m_oldIndex = indexOf(*host, proc.id());
   for(auto p : descendants(const_cast<Process::ProcessModel&>(proc)))
     m_innerDurations.push_back(p->duration());
   if(auto itv = qobject_cast<const IntervalModel*>(proc.parent()))

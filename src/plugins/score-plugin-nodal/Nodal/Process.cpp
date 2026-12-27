@@ -8,6 +8,8 @@
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 
 #include <Process/Dataflow/UserPorts.hpp>
+
+#include <EffectSequencer/Model.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
@@ -36,6 +38,18 @@ Model::Model(
 }
 
 Model::~Model() { }
+
+std::span<const Process::PortType> Model::chainedSignals() const noexcept
+{
+  if(EffectSequencer::sequencerOf(*this))
+    return NoteRack::outputTypes;
+  return {};
+}
+
+bool Model::usesOwnPorts() const noexcept
+{
+  return !EffectSequencer::sequencerOf(*this) && !NoteRack::isPadGraph(*this);
+}
 
 QString Model::prettyName() const noexcept
 {

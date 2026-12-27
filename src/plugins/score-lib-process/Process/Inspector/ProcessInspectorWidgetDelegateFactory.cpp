@@ -259,34 +259,12 @@ public:
       }
     }
 
-    // Bypassed: the process does not run. Undoable, as choosing between the
-    // alternative takes of a recording is. Drawn as the interval's own mute:
-    // the power sign in the accent while it runs.
+    // Whether it runs, passes its input or is silent
     {
-      auto mute = new QToolButton;
-      mute->setObjectName(QStringLiteral("ProcessMuted"));
-      mute->setIcon(makeIcons(
-          QStringLiteral(":/icons/process_interval_off.png"),
-          QStringLiteral(":/icons/process_interval_off.png"),
-          QStringLiteral(":/icons/process_interval_on.png"),
-          QStringLiteral(":/icons/process_interval_off.png")));
-      score::setHelp(
-          mute, tr("Bypass"),
-          tr("Bypass\nThe process does not run at all while bypassed: it produces "
-             "nothing."));
-      mute->setAutoRaise(true);
-      score::setSkinIconSize(mute, 28);
-      mute->setCheckable(true);
-      mute->setChecked(process.muted());
-      connect(mute, &QToolButton::toggled, this, [&](bool b) {
-        if(b != process.muted())
-          CommandDispatcher<>{doc.commandStack}.submit<SetProcessMuted>(process, b);
-      });
-      con(process, &ProcessModel::mutedChanged, this, [mute](bool b) {
-        if(b != mute->isChecked())
-          mute->setChecked(b);
-      });
-      m_buttons->addWidget(mute);
+      auto state = new NodeStateWidget{process, doc, this};
+      state->setObjectName(QStringLiteral("ProcessState"));
+      score::setSkinIconSize(state, 28);
+      m_buttons->addWidget(state);
     }
 
     // Scriptable: published in the local device under its name
@@ -310,7 +288,7 @@ public:
       });
       m_buttons->addWidget(check);
 
-      auto name = new QLineEdit{process.metadata().getName()};
+      auto name = new QLineEdit{nameInHost(process)};
       name->setObjectName(QStringLiteral("ProcessName"));
       // A long name shows its beginning
       name->setCursorPosition(0);
@@ -333,17 +311,17 @@ public:
         const auto txt = name->text();
         if(txt.isEmpty())
         {
-          name->setText(process.metadata().getName());
+          name->setText(nameInHost(process));
         }
         else
         {
-          if(txt != process.metadata().getName())
+          if(txt != nameInHost(process))
             CommandDispatcher<>{doc.commandStack}.submit<RenameProcess>(process, txt);
         }
       });
-      con(process.metadata(), &score::ModelMetadata::NameChanged, this,
-          [this, name, showAddress](const QString& n) {
-        if(n != name->text())
+      con(process, &ProcessModel::prettyNameChanged, this,
+          [this, name, showAddress, &process] {
+        if(const auto n = nameInHost(process); n != name->text())
         {
           name->setText(n);
           name->setCursorPosition(0);

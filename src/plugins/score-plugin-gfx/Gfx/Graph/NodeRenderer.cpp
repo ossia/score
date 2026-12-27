@@ -944,6 +944,11 @@ QRhiTexture* NodeRenderer::textureForOutput(const Port& output)
   return nullptr;
 }
 
+QRhiTexture* NodeRenderer::grabbedTexture(const Port& output, TextureKind)
+{
+  return textureForOutput(output);
+}
+
 void NodeRenderer::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
 }

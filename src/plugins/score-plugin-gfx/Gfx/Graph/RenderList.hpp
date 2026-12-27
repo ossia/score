@@ -279,6 +279,14 @@ public:
   TextureRenderTarget renderTargetForInputPort(const Port& p) const noexcept;
 
   BufferView bufferForInput(const Edge& edge) const noexcept;
+  //! What a buffer input reads: of several cables, the last one that has one.
+  BufferView bufferForInput(const Port& input) const noexcept;
+  //! What the source of this edge says of its output, see NodeRenderer.
+  QRhiTexture* textureForInput(const Edge& edge) const noexcept;
+  QRhiTexture* grabbedTexture(const Edge& edge, TextureKind kind) const noexcept;
+  //! What an input that takes its texture as it is reads: of several cables,
+  //! the last one that has one.
+  QRhiTexture* grabbedTexture(const Port& input) const noexcept;
   BufferView bufferForOutput(const Edge& edge) const noexcept;
 
   /**

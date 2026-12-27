@@ -27,6 +27,10 @@ public:
   //! downstream-provided render target.
   virtual QRhiTexture* textureForOutput(const Port& output);
 
+  //! The same for an input that takes a texture as it is, of this kind. A node
+  //! that hands over what others make can have one of each.
+  virtual QRhiTexture* grabbedTexture(const Port& output, TextureKind kind);
+
   //! Updates the sampler texture for an input port.
   //! Called when the upstream texture may have changed (edge add, RT recreation).
   //! If the port has SamplableDepth and depthTex is non-null, the depth

@@ -2047,6 +2047,55 @@ BufferView RenderList::bufferForInput(const Edge& edge) const noexcept
 
   return {};
 }
+
+static TextureKind textureKindFor(const Port& input) noexcept
+{
+  const auto is = [&](Flag f) { return (input.flags & f) == f; };
+  return is(Flag::Cubemap)            ? TextureKind::Cube
+         : is(Flag::ThreeDimensional) ? TextureKind::Texture3D
+         : is(Flag::TextureArray)     ? TextureKind::Array
+                                      : TextureKind::Texture2D;
+}
+
+static NodeRenderer* sourceRenderer(const RenderList& list, const Edge& edge) noexcept
+{
+  if(!edge.source || !edge.source->node)
+    return nullptr;
+  const auto& rendered = edge.source->node->renderedNodes;
+  const auto it = rendered.find(const_cast<RenderList*>(&list));
+  return it != rendered.end() ? it->second : nullptr;
+}
+
+BufferView RenderList::bufferForInput(const Port& input) const noexcept
+{
+  for(const Edge* e : input.edges | std::views::reverse)
+    if(const auto view = bufferForInput(*e); view.handle)
+      return view;
+  return {};
+}
+
+QRhiTexture* RenderList::textureForInput(const Edge& edge) const noexcept
+{
+  const auto source = sourceRenderer(*this, edge);
+  return source ? source->textureForOutput(*edge.source) : nullptr;
+}
+
+QRhiTexture*
+RenderList::grabbedTexture(const Edge& edge, TextureKind kind) const noexcept
+{
+  const auto source = sourceRenderer(*this, edge);
+  return source ? source->grabbedTexture(*edge.source, kind) : nullptr;
+}
+
+QRhiTexture* RenderList::grabbedTexture(const Port& input) const noexcept
+{
+  const auto kind = textureKindFor(input);
+  for(const Edge* e : input.edges | std::views::reverse)
+    if(const auto tex = grabbedTexture(*e, kind))
+      return tex;
+  return nullptr;
+}
+
 BufferView RenderList::bufferForOutput(const Edge& edge) const noexcept
 {
   if(auto sink_node = edge.sink->node)
@@ -2938,7 +2987,8 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
             auto* srcTex = edge->source->node == node ? selfFeedbackGrab(*input)
                                                       : nullptr;
             if(!srcTex)
-              srcTex = prev_renderer->textureForOutput(*edge->source);
+              srcTex = prev_renderer->grabbedTexture(
+                  *edge->source, textureKindFor(*input));
             if(srcTex)
             {
               auto rt = renderTargetForInputPort(*input);

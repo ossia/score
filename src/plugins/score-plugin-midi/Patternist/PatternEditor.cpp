@@ -855,20 +855,17 @@ void Editor::addShortcuts()
   const auto add = [&](QKeySequence k, auto f) { addTo(this, k, f); };
   add(QKeySequence::Copy, [this] { copy(); });
   add(QKeySequence::Paste, [this] { paste(); });
-  const auto selected
-      = [this] { return m_view->selection().valid() || !m_view->selectedLanes().empty(); };
-  add(QKeySequence::Cut, [this, selected] {
-    if(selected())
-    {
-      copy();
-      clear();
-    }
+  add(QKeySequence::Cut, [this] {
+    if(m_controller->copySelection(*m_view))
+      m_controller->cutSelection(*m_view);
   });
-  add(QKeySequence::Delete, [this, selected] {
-    if(selected())
-      clear();
+  add(QKeySequence::Delete, [this] { m_controller->removeSelection(*m_view); });
+  add(QKeySequence::SelectAll, [this] {
+    m_controller->pickPattern(false);
+    m_view->selectAll();
   });
-  add(QKeySequence::SelectAll, [this] { m_view->selectAll(); });
+  add(m_controller->duplicateShortcut, [this] { m_view->duplicateAsked(); });
+  add(Qt::Key_F2, [this] { m_view->rename(); });
 }
 
 Editor::~Editor()

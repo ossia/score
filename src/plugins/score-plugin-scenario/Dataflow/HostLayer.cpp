@@ -8,7 +8,6 @@
 #include <Process/Dataflow/UserPorts.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessHost.hpp>
-#include <Process/PresetTree.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/PresetTree.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
@@ -37,7 +36,6 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
-#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
@@ -732,16 +730,10 @@ void HostPresenter::openProcessPicker(QPointF pos)
       [self, pos](const Library::PickedProcess& p) {
     if(!self)
       return;
-    const auto& ctx = self->context().context;
-    Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, ctx};
-    // With the preset picked with it
-    const auto child
-        = p.preset ? m.loadChildProcessFromPreset(self->m_host, *p.preset, pos)
-                   : m.createChildProcess(self->m_host, p.key, p.customData, pos);
-    if(!child)
-      return;
-    m.commit();
-    ctx.selectionStack.pushNewSelection({child});
+    if(p.preset)
+      self->addChild(p.preset->key.key, p.preset->key.effect, pos, &*p.preset);
+    else
+      self->addChild(p.key, p.customData, pos, nullptr, p.name);
   });
 }
 

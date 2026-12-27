@@ -253,6 +253,7 @@ set(HDRS
     Gfx/Graph/CameraMath.hpp
     Gfx/Graph/SceneFilterNode.hpp
     Gfx/Graph/FlattenedSceneFilterNode.hpp
+    Gfx/Graph/EffectLaneNode.hpp
     Gfx/Graph/HandOverNode.hpp
     Gfx/Graph/MergeGeometriesNode.hpp
     Gfx/Graph/Quirks.hpp
@@ -565,6 +566,7 @@ set(SRCS
     Gfx/Graph/CameraMath.cpp
     Gfx/Graph/SceneFilterNode.cpp
     Gfx/Graph/FlattenedSceneFilterNode.cpp
+    Gfx/Graph/EffectLaneNode.cpp
     Gfx/Graph/HandOverNode.cpp
     Gfx/Graph/MergeGeometriesNode.cpp
     Gfx/Graph/Quirks.cpp

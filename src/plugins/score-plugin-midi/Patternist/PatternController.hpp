@@ -57,16 +57,29 @@ public:
   void importMidi(const MidiClip& clip);
 
   void copy() const;
+  //! Over the pattern shown
   void paste();
-  //! Copies what is selected in `view`: steps, else lanes. False when
-  //! nothing is.
+  void copyPattern(int index) const;
+  //! As a new one
+  void pastePattern(int after);
+  //! The pattern shown is what was clicked last, on its tab: the edit actions are
+  //! for it.
+  void pickPattern(bool picked) noexcept { m_patternPicked = picked; }
+  //! Copies the pattern picked, or what is selected in `view`: steps, else lanes.
+  //! False when nothing is.
   bool copySelection(const View& view) const;
   //! Pastes copied steps on the step under the mouse in `view`, copied lanes
   //! over the lanes picked or from the lane under the mouse, a copied pattern
-  //! over this one. False when the clipboard holds none of them.
+  //! after the one picked, or over this one. False when the clipboard holds none of
+  //! them.
   bool pasteInto(const View& view);
   //! Clears what is selected in `view`. False when nothing is.
   bool clearSelection(const View& view);
+  //! The same, but the lanes go with what they play.
+  bool removeSelection(const View& view);
+  //! What was just copied: cleared, or removed when it is a pattern and no scene
+  //! needs it.
+  bool cutSelection(const View& view);
   //! Copies steps, to paste at another place.
   void copySteps(const StepSelection& s) const;
   //! Pastes copied steps from `lane` on, each lane from its step in `starts`.
@@ -147,6 +160,9 @@ private:
 
   const ProcessModel& m_model;
   const score::DocumentContext& m_ctx;
+  bool m_patternPicked{};
+  //! Of the tab chosen last
+  std::optional<Id<Process::Scene>> m_scene;
   std::mt19937 m_rng{std::random_device{}()};
 };
 }

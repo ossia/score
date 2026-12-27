@@ -116,7 +116,8 @@ bool Presenter::copy()
 
 bool Presenter::cut()
 {
-  return m_controller->copySelection(*m_view) && m_controller->clearSelection(*m_view);
+  return (m_controller->copySelection(*m_view) && m_controller->cutSelection(*m_view))
+         || m_view->hasKeyboard();
 }
 
 bool Presenter::paste()
@@ -131,6 +132,7 @@ bool Presenter::remove()
 
 bool Presenter::selectAll()
 {
+  m_controller->pickPattern(false);
   m_view->selectAll();
   return true;
 }

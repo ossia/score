@@ -2139,23 +2139,7 @@ std::vector<Sampler> initInputSamplers(
           // GrabsFromSource: the upstream node owns the texture (e.g. cubemap).
           // We don't create a render target — just grab the texture pointer
           // from the source renderer and create a sampler for it.
-          QRhiTexture* srcTex = nullptr;
-
-          for(auto* edge : in->edges)
-          {
-            if(auto* src_node = edge->source->node)
-            {
-              if(auto src_it = src_node->renderedNodes.find(&renderer);
-                 src_it != src_node->renderedNodes.end())
-              {
-                if(auto* src_renderer = src_it->second)
-                {
-                  srcTex = src_renderer->textureForOutput(*edge->source);
-                  break;
-                }
-              }
-            }
-          }
+          QRhiTexture* srcTex = renderer.grabbedTexture(*in);
 
           // Pick a view-type-compatible placeholder when the upstream hasn't
           // produced a texture yet. Binding a 2D view to a sampler3D /
