@@ -21,6 +21,7 @@ class Inlet;
 class Outlet;
 class ControlInlet;
 class ControlOutlet;
+class PortAddressComboBox;
 }
 namespace score
 {
@@ -87,7 +88,7 @@ public:
       Inspector::Layout& lay, QWidget* parent);
 
   //! The row of a port whose only setting is the address picker, and its cables.
-  static void setupAddressPort(
+  static PortAddressComboBox* setupAddressPort(
       const Process::Port& port, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
 

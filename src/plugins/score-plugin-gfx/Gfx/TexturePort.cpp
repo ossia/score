@@ -2,13 +2,16 @@
 #include "TexturePort.hpp"
 
 #include "GfxDevice.hpp"
+#include "WindowDevice.hpp"
 
 #include <Device/Protocol/DeviceInterface.hpp>
 
+#include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 #include <Process/Process.hpp>
 
+#include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Gfx/GfxApplicationPlugin.hpp>
@@ -19,7 +22,9 @@
 #include <isf.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/command/Dispatchers/SingleOngoingCommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -31,8 +36,12 @@
 #include <QSpinBox>
 #include <QTimer>
 
+#include <ossia/detail/small_vector.hpp>
+#include <ossia/network/base/name_validation.hpp>
+
 #include <wobjectimpl.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -739,13 +748,57 @@ void TextureInletFactory::setupInletInspector(
       || inlet.textureAddressMode() || inlet.textureMipmapMode());
 }
 
+static bool hasBackgroundWindow(const score::DocumentContext& ctx)
+{
+  bool res = false;
+  ctx.plugin<Explorer::DeviceDocumentPlugin>().list().apply(
+      [&](Device::DeviceInterface& dev) {
+    const auto& set = dev.settings();
+    res |= set.protocol == WindowProtocolFactory::static_concreteKey()
+           && set.deviceSpecificSettings.value<WindowSettings>().mode
+                  == WindowMode::Background;
+  });
+  return res;
+}
+
+//! The outlet goes to a new window.
+static void addWindow(
+    const TextureOutlet& outlet, const score::DocumentContext& ctx, WindowMode mode)
+{
+  auto& devices = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+  std::vector<std::string> names;
+  devices.list().apply([&](Device::DeviceInterface& dev) {
+    names.push_back(dev.settings().name.toStdString());
+  });
+
+  Device::DeviceSettings window;
+  window.protocol = WindowProtocolFactory::static_concreteKey();
+  window.name
+      = QString::fromStdString(ossia::net::sanitize_name(
+          std::string{mode == WindowMode::Background ? "Background" : "Window"}, names));
+  window.deviceSpecificSettings = QVariant::fromValue(WindowSettings{.mode = mode});
+
+  MacroCommandDispatcher<AddOutputWindow> disp{ctx.commandStack};
+  disp.submit(new Explorer::Command::LoadDevice{devices, window});
+  disp.submit(new Process::ChangePortAddress{
+      outlet, State::AddressAccessor{State::Address{window.name, {}}}});
+  disp.commit();
+}
+
 void TextureOutletFactory::setupOutletInspector(
     const Process::Outlet& port, const score::DocumentContext& ctx, QWidget* parent,
     Inspector::Layout& lay, QObject* context)
 {
-  Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
-
   auto& outlet = safe_cast<const TextureOutlet&>(port);
+  auto address = Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
+  address->addAction(QObject::tr("Add a window"), [&outlet, &ctx] {
+    addWindow(outlet, ctx, WindowMode::Single);
+  });
+  address->addAction(
+      QObject::tr("Add the background window"),
+      [&outlet, &ctx] { addWindow(outlet, ctx, WindowMode::Background); },
+      [&ctx] { return !hasBackgroundWindow(ctx); });
+
   lay.addRow(new GraphPreviewWidget{outlet, ctx.plugin<Gfx::DocumentPlugin>()});
 }
 }

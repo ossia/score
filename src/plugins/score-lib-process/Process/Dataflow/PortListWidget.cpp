@@ -26,7 +26,12 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortType.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
+#include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/ExecutionContext.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -45,6 +50,17 @@
 
 #include <functional>
 #include <utility>
+#include <State/ValueConversion.hpp>
+#include <core/application/ApplicationSettings.hpp>
+#include <QCursor>
+#include <QLabel>
+#include <QGridLayout>
+#include <QStyleOptionComboBox>
+#include <QWheelEvent>
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/math.hpp>
+#include <algorithm>
 namespace Process
 {
 namespace
@@ -427,6 +443,15 @@ protected:
   bool m_pending{};
 };
 
+//! The width of the panel is never decided by a name.
+void takeWidthLeft(QWidget& text)
+{
+  auto policy = text.sizePolicy();
+  policy.setHorizontalPolicy(QSizePolicy::Ignored);
+  text.setSizePolicy(policy);
+  text.setMinimumWidth(text.fontMetrics().averageCharWidth() * 7);
+}
+
 class PortCablesWidget final : public PortCableWatcher
 {
 public:
@@ -675,16 +700,18 @@ void PortWidgetSetup::Drawer::openWithCables(const Process::Port& port) const
   });
 }
 
-void PortWidgetSetup::setupAddressPort(
+PortAddressComboBox* PortWidgetSetup::setupAddressPort(
     const Process::Port& port, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
 {
-  auto edit = withAddressStatus(port, makePortAddressCombo(port, ctx, parent), ctx, parent);
-  auto drawer = setupWithDrawer(port, edit, ctx, lay, parent);
+  auto combo = makePortAddressCombo(port, ctx, parent);
+  auto drawer
+      = setupWithDrawer(port, withAddressStatus(port, combo, ctx, parent), ctx, lay, parent);
   addCablesRow(port, ctx, *drawer.layout, drawer.widget);
   lay.addRow(drawer.widget);
   drawer.setOpen(false);
   drawer.openWithCables(port);
+  return combo;
 }
 
 void PortWidgetSetup::setupAlone(
