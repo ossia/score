@@ -749,3 +749,6 @@ TEST_CASE(
     CHECK(f.root.processes.size() == 9);
   });
 }
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#define TRACK_UUID "2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2"
+#include "ZzRecordProbe.inc"

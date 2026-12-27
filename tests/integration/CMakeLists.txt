@@ -3388,6 +3388,10 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
       score_plugin_automation score_plugin_curve)
   set_tests_properties(test_integration_record_placement PROPERTIES TIMEOUT 600)
+  if(TARGET score_plugin_clips)
+    target_link_libraries(test_integration_record_placement PRIVATE score_plugin_clips)
+    target_compile_definitions(test_integration_record_placement PRIVATE SCORE_TEST_HAS_CLIPS)
+  endif()
   # Every way to stop a recording keeps it.
   score_add_test(test_integration_record_stop
     SOURCES RecordStopTest.cpp
