@@ -8,6 +8,7 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
@@ -36,13 +37,20 @@ QPointF takeNodePosition(const Scenario::IntervalModel& box, std::optional<QPoin
 {
   if(asked)
     return freeNodePosition(box, *asked);
-  return Scenario::newProcessPositionInColumn(box, takeNodeSize);
+  return freeNodePosition(box, Scenario::newProcessPositionInColumn(box, takeNodeSize));
 }
 
-QPointF freeNodePosition(const Scenario::IntervalModel& box, QPointF wanted)
+QPointF freeNodePosition(
+    const Scenario::IntervalModel& box, QPointF wanted, QSizeF size,
+    const Process::ProcessModel* ignore)
 {
-  // As any process created in the node view: below what is in the way
-  return Scenario::freeProcessPositionBelow(box, wanted, takeNodeSize);
+  // As any process created in the node view: below what is in the way. The
+  // title and the frame are drawn above the position of a node.
+  constexpr double above = Process::NodeItemGeometry::TitleHeight + 4.;
+  const auto top = Scenario::freeProcessPositionBelow(
+      box, {wanted.x(), wanted.y() - above}, {size.width(), size.height() + above},
+      ignore);
+  return {top.x(), top.y() + above};
 }
 namespace
 {

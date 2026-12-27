@@ -1756,11 +1756,14 @@ QPointF RecordSession::nodePosition(
     return take ? take->position() : takeNodePosition(box, m_options.nodePosition);
   // As large as what is shown while it records, then as it is
   constexpr QSizeF shown{Process::LiveTakeNode::width, takeNodeSize.height()};
-  if(qobject_cast<const Process::Inlet*>(s.port.data()))
-    return take ? Scenario::newProcessPositionBefore(box, *proc, take)
-                : Scenario::newProcessPositionBefore(box, *proc, shown);
-  return take ? Scenario::newProcessPositionAfter(box, *proc, take)
-              : Scenario::newProcessPositionAfter(box, *proc, shown);
+  const bool before = qobject_cast<const Process::Inlet*>(s.port.data());
+  const QPointF beside
+      = take ? (before ? Scenario::newProcessPositionBefore(box, *proc, take)
+                       : Scenario::newProcessPositionAfter(box, *proc, take))
+             : (before ? Scenario::newProcessPositionBefore(box, *proc, shown)
+                       : Scenario::newProcessPositionAfter(box, *proc, shown));
+  return freeNodePosition(
+      box, beside, take ? Scenario::nodeFootprint(*take) : shown, take);
 }
 
 Process::ProcessModel* RecordSession::createNode(

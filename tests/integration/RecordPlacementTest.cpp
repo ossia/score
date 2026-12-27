@@ -8,6 +8,7 @@
 #include <Device/Protocol/DeviceInterface.hpp>
 
 #include <Process/ApplicationPlugin.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
 
@@ -551,5 +552,54 @@ TEST_CASE("Only a box that something leads to is played", "[recording][placement
     CHECK(spin_until([&] { return linked.executing(); }, 5000));
     spin(500);
     CHECK(!alone.executing());
+  });
+}
+
+TEST_CASE(
+    "Takes placed one after the other do not overlap as nodes",
+    "[recording][placement][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    // Drawn, the title is above the position of a node, and its frame around
+    const auto rect = [](const Process::ProcessModel& p) {
+      return QRectF{p.position(), Scenario::nodeFootprint(p)}.adjusted(
+          -2., -Process::NodeItemGeometry::TitleHeight - 2., 2., 2.);
+    };
+    f.exec.request_play_global(true);
+    spin(500);
+    QTimer sends;
+    float value = 0.f;
+    auto dev = f.ctx.plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(device);
+    auto node = ossia::net::find_node(dev->getDevice()->get_root_node(), "/x");
+    REQUIRE(node);
+    QObject::connect(&sends, &QTimer::timeout, [&] {
+      node->get_parameter()->push_value(value += 0.01f);
+    });
+    sends.start(20);
+    for(int i = 0; i < 3; i++)
+      for(const bool address : {true, false})
+      {
+        std::vector<const Process::ProcessModel*> before;
+        for(const auto& p : f.root.processes)
+          before.push_back(&p);
+        auto session = address ? f.rec.recordAddressesInto(
+                                     f.root, {State::Address{device, {"x"}}},
+                                     Recording::AddressPlacement::Automations, {},
+                                     Recording::RecordOptions{})
+                               : f.rec.startSession(f.ctx, {f.notes->outlets()[0]}, {});
+        REQUIRE(session);
+        spin(400);
+        f.rec.stopSession();
+        REQUIRE(spin_until([&] { return !f.rec.session(); }, 5000));
+        for(const auto& p : f.root.processes)
+        {
+          if(ossia::contains(before, &p))
+            continue;
+          for(const auto* other : before)
+            CHECK(!rect(p).intersects(rect(*other)));
+        }
+      }
+    CHECK(f.root.processes.size() == 9);
   });
 }

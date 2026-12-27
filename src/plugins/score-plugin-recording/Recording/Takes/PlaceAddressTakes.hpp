@@ -17,6 +17,10 @@
 
 #include <vector>
 
+namespace Process
+{
+class ProcessModel;
+}
 namespace Scenario
 {
 class StateModel;
@@ -33,10 +37,12 @@ namespace Recording
 //! Room a take's node takes in the node view
 constexpr QSizeF takeNodeSize{320., 160.};
 
-//! The first place from `wanted` down where a take's node covers no node of
-//! the box
+//! The first place from `wanted` down where a take's node, its title included,
+//! covers no node of the box but `ignore`
 SCORE_PLUGIN_RECORDING_EXPORT
-QPointF freeNodePosition(const Scenario::IntervalModel& box, QPointF wanted);
+QPointF freeNodePosition(
+    const Scenario::IntervalModel& box, QPointF wanted, QSizeF size = takeNodeSize,
+    const Process::ProcessModel* ignore = nullptr);
 
 //! Where a take's node goes when no place was asked: in a column from the
 //! top left of the box's nodes, under them, one take under the other
