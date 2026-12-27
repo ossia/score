@@ -20,7 +20,10 @@ struct RevealedPlace
   QPointer<const Process::ProcessModel> process;
   TimeVal start{};
   TimeVal end{};
-  //! How low it is in the process, from 0 to 1
+  //! How low it is in the process, from 0 to 1, then in pixels
   double y{};
+  double offset{};
+  //! In pixels. 0: all of the process
+  double height{};
 };
 }

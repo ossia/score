@@ -151,9 +151,10 @@ public:
 
   void setAutoScroll(bool);
 
-  //! Goes to where these are, if a part of them is out of sight: to the closest interval
-  //! around all of them when the one that is shown does not have them whole, in the
-  //! timeline, zoomed out and scrolled no more than it takes. View state: no command.
+  //! Goes to where these are, if a part of them is out of sight: in the timeline, zoomed out
+  //! and scrolled no more than it takes, never zoomed in. No box is opened: what a folded one
+  //! hides, or what is past its end, is shown by the box. The interval that is shown is only
+  //! left for one around it that has them all. View state: no command.
   void reveal(std::vector<RevealedPlace> places);
 
 public:

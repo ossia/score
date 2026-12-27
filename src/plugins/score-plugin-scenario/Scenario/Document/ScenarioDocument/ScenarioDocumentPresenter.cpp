@@ -578,7 +578,8 @@ void ScenarioDocumentPresenter::fitTimeRange(TimeVal start, TimeVal end)
     c.duration.setGuiDuration(end);
 
   const auto minZoom = minZoomRatio();
-  const ZoomRatio zoom = std::max(double((end - start).impl) / viewWidth, minZoom);
+  const ZoomRatio zoom
+      = std::max({double((end - start).impl) / viewWidth, minZoom, m_zoomRatio});
 
   // Inverse of computeZoom() and of the position on_minimapChanged() takes
   const double dur = c.duration.guiDuration().impl;

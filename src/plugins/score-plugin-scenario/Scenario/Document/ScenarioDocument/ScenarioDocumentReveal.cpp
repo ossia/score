@@ -8,11 +8,14 @@
 
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
+#include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SlotHeader.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
@@ -20,25 +23,22 @@ namespace Scenario
 {
 namespace
 {
-//! A place, seen from each of the intervals around it, the closest first
-struct PlaceAbove
+//! From the top of the box, header included. Empty if the box does not show it
+std::optional<std::pair<double, double>>
+slotInBox(const IntervalModel& box, const Process::ProcessModel& process) noexcept
 {
-  const IntervalModel* interval{};
-  const Process::ProcessModel* process{};
-  TimeVal start{};
-  TimeVal end{};
-  double y{};
-  //! Nothing in between hides it, or a part of it
-  bool whole{};
-};
-
-bool showsInBox(const IntervalModel& box, const Process::ProcessModel& process) noexcept
-{
-  return box.smallViewVisible()
-         && ossia::any_of(box.smallView(), [&](const Slot& s) {
-              return s.nodal ? ossia::contains(s.processes, process.id())
-                             : s.frontProcess == process.id();
-            });
+  if(!box.smallViewVisible())
+    return std::nullopt;
+  double top = IntervalHeader::headerHeight();
+  for(const auto& s : box.smallView())
+  {
+    top += SlotHeader::headerHeight();
+    if(s.nodal ? ossia::contains(s.processes, process.id())
+               : s.frontProcess == process.id())
+      return std::pair{top, double(s.height)};
+    top += s.height + SlotFooter::footerHeight();
+  }
+  return std::nullopt;
 }
 
 const Process::ProcessModel* parentProcess(const IntervalModel& itv) noexcept
@@ -49,45 +49,70 @@ const Process::ProcessModel* parentProcess(const IntervalModel& itv) noexcept
   return static_cast<const Process::ProcessModel*>(obj);
 }
 
-//! Up to the first one whose time is not that of what it is in
-std::vector<PlaceAbove> placesAbove(const RevealedPlace& place)
+//! The place, seen from each of the intervals around it, the closest first: up to the first
+//! one whose time is not that of what it is in. What a box does not show whole is the box.
+std::vector<RevealedPlace> placesAbove(const RevealedPlace& place)
 {
-  std::vector<PlaceAbove> res;
-  PlaceAbove at{place.interval, place.process, place.start, place.end, place.y, true};
+  std::vector<RevealedPlace> res;
+  auto at = place;
   while(at.interval)
   {
     const auto& itv = *at.interval;
-    const bool itself = !at.process;
-    if(!itself)
+    if(at.process)
       res.push_back(at);
     const auto in = dynamic_cast<const ScenarioInterface*>(itv.parent());
     if(!in || Process::asHost(itv.parent()->parent()))
       break;
+
+    const auto slot = at.process ? slotInBox(itv, *at.process) : std::nullopt;
+    const double top = slot ? at.y * slot->second + at.offset : 0.;
+    // Some of it at least, in a slot that cuts what is lower
+    constexpr double least = 20.;
+    const bool shown = slot && at.start >= TimeVal::zero()
+                       && at.end <= itv.duration.defaultDuration()
+                       && top + least <= slot->second;
+    if(shown)
+    {
+      at.offset = slot->first + top;
+      if(at.height <= 0.)
+        at.height = slot->second;
+    }
+    else
+    {
+      at.start = TimeVal::zero();
+      at.end = itv.duration.defaultDuration();
+      at.offset = 0.;
+      at.height = itv.getHeight();
+    }
     const auto start = in->dateAround(itv.date() + at.start);
     const auto end = in->dateAround(itv.date() + at.end);
     if(!start || !end)
       break;
-    at.whole = itself
-               || (at.whole && at.start >= TimeVal::zero()
-                   && at.end <= itv.duration.defaultDuration()
-                   && showsInBox(itv, *at.process));
     at.start = *start;
     at.end = *end;
-    at.y = itv.heightPercentage();
     at.process = parentProcess(itv);
     at.interval = at.process ? qobject_cast<const IntervalModel*>(at.process->parent())
                              : nullptr;
+    if(qobject_cast<const ProcessModel*>(itv.parent()))
+    {
+      at.y = itv.heightPercentage();
+    }
+    else
+    {
+      // A clip of a track, which is as high as its lane
+      at.y = at.offset = at.height = 0.;
+    }
   }
   if(res.empty())
-    res.push_back({place.interval, place.process, place.start, place.end, place.y, true});
+    res.push_back(place);
   return res;
 }
 
-const PlaceAbove*
-seenFrom(const std::vector<PlaceAbove>& places, const IntervalModel& itv) noexcept
+const RevealedPlace*
+seenFrom(const std::vector<RevealedPlace>& places, const IntervalModel& itv) noexcept
 {
   const auto it = ossia::find_if(
-      places, [&](const PlaceAbove& p) { return p.interval == &itv; });
+      places, [&](const RevealedPlace& p) { return p.interval == &itv; });
   return it != places.end() ? &*it : nullptr;
 }
 }
@@ -113,44 +138,37 @@ void ScenarioDocumentPresenter::reveal(std::vector<RevealedPlace> places)
   if(places.empty() || !displayedElements.hasInterval() || showsAsNodes(places))
     return;
 
-  std::vector<std::vector<PlaceAbove>> above;
+  std::vector<std::vector<RevealedPlace>> above;
   above.reserve(places.size());
   for(const auto& p : places)
     above.push_back(placesAbove(p));
 
   // What is played by a launcher or a sequencer has a time of its own: from outside of
   // it there is nothing to go to
-  const auto top = placesAbove({.interval = &displayedInterval(),
-                                .process = m_displayedProcess})
-                       .back()
-                       .interval;
-  if(!ossia::all_of(above, [&](const auto& a) { return a.back().interval == top; }))
+  const auto around = placesAbove(
+      {.interval = &displayedInterval(), .process = m_displayedProcess});
+  if(!ossia::all_of(above, [&](const auto& a) {
+       return a.back().interval == around.back().interval;
+     }))
     return;
 
-  const auto from = [&](const IntervalModel& itv, bool whole) {
-    return ossia::all_of(above, [&](const auto& a) {
-      const auto p = seenFrom(a, itv);
-      return p && (p->whole || !whole);
-    });
+  const auto shows = [&](const IntervalModel& itv) {
+    return ossia::all_of(above, [&](const auto& a) { return seenFrom(a, itv); });
   };
   const IntervalModel* target = &displayedInterval();
-  if(!from(*target, true))
+  if(!shows(*target))
   {
-    const auto& first = above.front();
-    const auto common = ossia::find_if(
-        first, [&](const PlaceAbove& p) { return from(*p.interval, false); });
-    if(common == first.end())
+    const auto it = ossia::find_if(
+        around, [&](const RevealedPlace& p) { return p.interval && shows(*p.interval); });
+    if(it == around.end())
       return;
-    target = common->interval;
+    target = it->interval;
   }
 
   std::vector<RevealedPlace> seen;
   seen.reserve(above.size());
   for(const auto& a : above)
-  {
-    const auto& p = *seenFrom(a, *target);
-    seen.push_back({p.interval, p.process, p.start, p.end, p.y});
-  }
+    seen.push_back(*seenFrom(a, *target));
 
   const bool alone
       = m_displayedProcess && ossia::all_of(seen, [&](const RevealedPlace& p) {
@@ -212,10 +230,11 @@ void ScenarioDocumentPresenter::showPlaces(const std::vector<RevealedPlace>& pla
     const auto slot = full->slotRect(*p.process);
     if(slot.isEmpty())
       continue;
-    if(slot.height() <= view().visibleSceneRect().height())
-      show(slot.top(), slot.height());
+    const double room = view().visibleSceneRect().height();
+    if(slot.height() <= room || p.height <= 0.)
+      show(slot.top(), std::min(slot.height(), room));
     else
-      show(slot.top() + p.y * slot.height(), std::min(60., (1. - p.y) * slot.height()));
+      show(slot.top() + p.y * slot.height() + p.offset, std::min(p.height, room));
   }
 }
 
