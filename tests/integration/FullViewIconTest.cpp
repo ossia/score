@@ -140,7 +140,7 @@ struct Object
   //! The middle of the other icons of the header
   std::optional<double> icons_y{};
 
-  void mouse(QEvent::Type t, QPointF scenePos) const
+  void mouse(QEvent::Type t, QPointF scenePos, bool held = false) const
   {
     const QPointF at = gv.viewportTransform().map(scenePos);
     const bool down
@@ -148,7 +148,7 @@ struct Object
     QMouseEvent ev{
         t, at, gv.viewport()->mapToGlobal(at),
         t == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
-        down ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier};
+        down || held ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(gv.viewport(), &ev);
   }
   void point(QPointF pos) const
@@ -620,7 +620,7 @@ TEST_CASE("A drag that begins on the icon does not open", "[integration][gui][fu
       const auto at = icons[0]->sceneBoundingRect().center();
       o.point(at);
       o.mouse(QEvent::MouseButtonPress, at);
-      o.mouse(QEvent::MouseMove, o.body);
+      o.mouse(QEvent::MouseMove, o.body, true);
       o.mouse(QEvent::MouseButtonRelease, o.body);
       score::test::run_events_for(200);
       CHECK(!shows(*doc, opened));
