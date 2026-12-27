@@ -1073,6 +1073,19 @@ TEST_CASE("The type of a cable follows the score", "[integration][inspector]")
     f.inspect(cable);
 
     auto* type = f.field<QComboBox>("Type");
+    // All the types are explained in its help, not in the panel
+    for(int i = 0; i < type->count(); i++)
+    {
+      const QString name = QStringLiteral("<b>%1</b>").arg(type->itemText(i));
+      CHECK(type->statusTip().contains(name));
+      CHECK(type->toolTip().contains(name));
+    }
+    for(const auto* label : f.window.findChildren<QLabel*>())
+    {
+      CHECK(!label->text().contains("same tick"));
+      if(label->text() == "Type")
+        CHECK(label->statusTip() == type->statusTip());
+    }
     CHECK(type->currentIndex() == int(Process::CableType::ImmediateGlutton));
     const int n = f.steps();
     type->setCurrentIndex(int(Process::CableType::DelayedStrict));
