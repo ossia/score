@@ -2,12 +2,18 @@
 #include <Gfx/GfxExecNode.hpp>
 
 #include <Gfx/GfxParameter.hpp>
+#include <Gfx/Nodal/Opacity.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/ssize.hpp>
 #include <ossia/network/value/format_value.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <utility>
 namespace Gfx
 {
 gfx_exec_node::~gfx_exec_node()
@@ -15,42 +21,190 @@ gfx_exec_node::~gfx_exec_node()
   controls.clear();
 }
 
-void gfx_exec_node::link_cable_to_inlet(ossia::inlet* inlet, int inlet_i)
+namespace
 {
-  for(ossia::graph_edge* cable : inlet->sources)
+Process::CableType cable_type(const ossia::graph_edge& cable) noexcept
+{
+  switch(cable.con.index())
   {
-    // Should be impossible to not be connected to a gfx_exec_node
-    if(auto src_gfx = dynamic_cast<gfx_exec_node*>(cable->out_node.get()))
-    {
-      if(src_gfx->executed() || cable->delayed())
-      {
-        int32_t port_idx = index_of(src_gfx->m_outlets, cable->out);
-        assert(port_idx != -1);
-        {
-          Process::CableType t{};
-          switch(cable->con.index())
-          {
-            case 0:
-            case 4:
-              t = Process::CableType::ImmediateGlutton;
-              break;
-            case 1:
-              t = Process::CableType::ImmediateStrict;
-              break;
-            case 2:
-              t = Process::CableType::DelayedGlutton;
-              break;
-            case 3:
-              t = Process::CableType::DelayedStrict;
-              break;
-          }
+    case 1:
+      return Process::CableType::ImmediateStrict;
+    case 2:
+      return Process::CableType::DelayedGlutton;
+    case 3:
+      return Process::CableType::DelayedStrict;
+    default:
+      return Process::CableType::ImmediateGlutton;
+  }
+}
 
-          exec_context->setEdge(
-              port_index{src_gfx->id, port_idx}, port_index{this->id, inlet_i}, t);
-        }
-      }
+//! The inlets followed so far: a delayed cable can lead back to one of them.
+struct followed
+{
+  const ossia::inlet* inlet{};
+  const followed* previous{};
+
+  bool contains(const ossia::inlet* i) const noexcept
+  {
+    for(auto f = this; f; f = f->previous)
+      if(f->inlet == i)
+        return true;
+    return false;
+  }
+};
+
+//! What an outlet sends to a window: all of it is above or below what another
+//! outlet sends there.
+int32_t window_order(const ossia::outlet& out, int32_t inside) noexcept
+{
+  constexpr int32_t most = 1 << 12;
+  const auto texture = out.which() == ossia::texture_port::which
+                           ? static_cast<const ossia::texture_outlet*>(&out)
+                           : nullptr;
+  const auto stacking = texture ? std::min(texture->stacking, INT32_MAX / most - 1) : 0;
+  return stacking * most + std::min(inside, most - 1);
+}
+
+//! The texture or geometry of the address that an inlet has.
+void pull_address(const ossia::inlet& inlet, port_index sink)
+{
+  if(inlet.flags & ossia::inlet::address_off)
+    return;
+  const auto in = inlet.address.target<ossia::net::parameter_base*>();
+  if(!in)
+    return;
+  if(inlet.which() == ossia::texture_port::which
+     && (*in)->get_type() == ossia::parameter_type::TEXTURE)
+    static_cast<ossia::gfx::texture_parameter*>(*in)->pull_texture(sink);
+  else if(
+      inlet.which() == ossia::geometry_port::which
+      && (*in)->get_type() == ossia::parameter_type::GEOMETRY)
+    static_cast<ossia::gfx::geometry_parameter*>(*in)->pull_geometry(sink);
+}
+
+//! What draws the textures of a clip that fades, null for all others.
+const Nodal::opacity_node*
+opacity_of(const ossia::graph_node& node, const ossia::outlet& out) noexcept
+{
+  if(out.which() != ossia::texture_port::which || node.bypassed())
+    return nullptr;
+  const auto itv = dynamic_cast<const ossia::nodes::interval*>(&node);
+  return itv ? static_cast<const Nodal::opacity_node*>(itv->opacity()) : nullptr;
+}
+
+//! Calls f(source port, cable type) for what is drawn into an inlet, from
+//! bottom to top, through the nodes that only pass it on and those that are
+//! bypassed. The addresses of their inlets are pulled into the sink.
+template <typename F>
+void for_each_producer(
+    const followed& at, const ossia::graph_edge* delayed, port_index sink,
+    uint64_t search, F& f) noexcept
+{
+  for(const ossia::graph_edge* cable : at.inlet->sources)
+  {
+    const auto& node = *cable->out_node;
+    if(!node.executed() && !cable->delayed())
+      continue;
+    const auto* late = cable->delayed() ? cable : delayed;
+    auto src = dynamic_cast<const gfx_exec_node*>(&node);
+    if(src && !src->bypassed())
+    {
+      const int32_t port_idx = index_of(src->m_outlets, cable->out);
+      assert(port_idx != -1);
+      f(port_index{src->id, port_idx}, cable_type(late ? *late : *cable));
+    }
+    else if(src && std::exchange(src->last_search, search) == search)
+    {
+      continue;
+    }
+    else if(const auto opacity = opacity_of(node, *cable->out))
+    {
+      if(!node.muted())
+        f(port_index{opacity->id, 0}, cable_type(late ? *late : *cable));
+    }
+    else if(auto up = src ? src->bypassed_inlet(*cable->out)
+                          : node.passed_inlet(*cable->out);
+            up && !node.muted() && !at.contains(up))
+    {
+      pull_address(*up, sink);
+      for_each_producer(followed{up, &at}, late, sink, search, f);
     }
   }
+}
+
+//! Whether the order of what is drawn into an inlet was decided. Otherwise it
+//! is the one the renderer gives to edges of equal order. For 3D scenes it
+//! always counts: the last camera wins.
+bool is_ordered(const ossia::inlet& inlet) noexcept
+{
+  return inlet.which() == ossia::geometry_port::which || ossia::any_of(inlet.sources, [](const ossia::graph_edge* e) {
+    return e->order != 0 || e->out_node->forwarded_inlet(*e->out);
+  });
+}
+}
+
+void GfxExecutionAction::link(const ossia::inlet& inlet, port_index sink) noexcept
+{
+  int32_t order = 0;
+  const int32_t step = is_ordered(inlet) ? 1 : 0;
+  auto link = [&](port_index source, Process::CableType t) {
+    order += step;
+    setEdge(source, sink, t, order);
+  };
+  for_each_producer(followed{&inlet}, nullptr, sink, ++current_search, link);
+}
+
+void gfx_exec_node::link_cable_to_inlet(const ossia::inlet* inlet, int inlet_i)
+{
+  exec_context->link(*inlet, port_index{this->id, inlet_i});
+}
+
+const ossia::inlet*
+gfx_exec_node::bypassed_inlet(const ossia::outlet& out) const noexcept
+{
+  return passed_inlet(out);
+}
+
+void gfx_exec_node::run_pass_through(
+    const ossia::token_request& tk, ossia::bypass_route,
+    ossia::exec_state_facade) noexcept
+{
+  m_last_flicks = tk.date;
+  exec_context->keepNode(this->id);
+
+  // What goes round between bypassed nodes is their memory too
+  for(std::size_t i = 0; i < m_inlets.size(); i++)
+    for(const ossia::graph_edge* cable : m_inlets[i]->sources)
+      if(auto src = dynamic_cast<const gfx_exec_node*>(cable->out_node.get());
+         src && src->bypassed() && (src->executed() || cable->delayed()))
+        exec_context->setEdge(
+            port_index{src->id, int32_t(index_of(src->m_outlets, cable->out))},
+            port_index{this->id, int32_t(i)}, cable_type(*cable));
+
+  for(const auto* out : m_outlets)
+    if(out->address)
+      exec_context->forward(*this, *out);
+}
+
+void GfxExecutionAction::forward(
+    const ossia::graph_node& node, const ossia::outlet& out) noexcept
+{
+  const auto address = out.address.target<ossia::net::parameter_base*>();
+  if(!address || node.muted())
+    return;
+  const auto window = dynamic_cast<gfx_parameter_base*>(*address);
+  const auto drawn = dynamic_cast<const gfx_exec_node*>(&node);
+  const auto inlet = drawn ? drawn->bypassed_inlet(out) : node.passed_inlet(out);
+  if(!window || !inlet)
+    return;
+
+  int32_t order = 0;
+  const port_index sink{window->node_id, 0};
+  auto link = [&](port_index source, Process::CableType t) {
+    setEdge(source, sink, t, window_order(out, ++order));
+  };
+  pull_address(*inlet, sink);
+  for_each_producer(followed{inlet}, nullptr, sink, ++current_search, link);
 }
 
 void gfx_exec_node::run(
@@ -95,13 +249,7 @@ void gfx_exec_node::run(
       }
 
       case ossia::texture_port::which: {
-        if(auto in = inlet->address.target<ossia::net::parameter_base*>();
-           in && (*in)->get_type() == ossia::parameter_type::TEXTURE)
-        {
-          auto cam = static_cast<ossia::gfx::texture_parameter*>(*in);
-          cam->pull_texture({this->id, inlet_i});
-        }
-
+        pull_address(*inlet, port_index{this->id, inlet_i});
         auto& p = inlet->cast<ossia::texture_inlet>();
         msg.input[inlet_i] = p.data;
         link_cable_to_inlet(inlet, inlet_i);
@@ -109,15 +257,7 @@ void gfx_exec_node::run(
       }
 
       case ossia::geometry_port::which: {
-
-        if(auto in = inlet->address.target<ossia::net::parameter_base*>();
-           in && (*in)->get_type() == ossia::parameter_type::GEOMETRY)
-        {
-          auto cam = static_cast<ossia::gfx::geometry_parameter*>(*in);
-          cam->pull_geometry({this->id, inlet_i});
-        }
-
-        auto& p = inlet->cast<ossia::geometry_port>();
+        pull_address(*inlet, port_index{this->id, inlet_i});
         link_cable_to_inlet(inlet, inlet_i);
         break;
       }
@@ -144,7 +284,8 @@ void gfx_exec_node::run(
       {
         if(trace_gfx_exec)
           fprintf(stderr, "GFX-EXEC node %d push_texture\n", this->id);
-        p->push_texture({this->id, static_cast<int32_t>(outletIndex)});
+        p->push_texture(
+            {this->id, static_cast<int32_t>(outletIndex)}, window_order(*outlet, 0));
       }
       else if(trace_gfx_exec)
         fprintf(

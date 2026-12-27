@@ -491,6 +491,7 @@ void ExecutionController::on_transport(TimeVal t)
 
   auto& settings = context.settings<Execution::Settings::Model>();
   auto& ctx = m_clock->context;
+  m_clock->scenario->baseInterval().aboutToSeek(ctx.time(t));
   if(settings.getTransportValueCompilation())
   {
     auto execState = m_clock->context.execState;
@@ -818,6 +819,8 @@ void ExecutionController::play_interval(
 
     m_playedInterval = &cst;
     aboutToPlay(cst, t);
+    if(t != TimeVal::zero())
+      m_clock->scenario->baseInterval().aboutToSeek(m_clock->context.time(t));
     m_clock->play(t);
     m_paused = false;
   }
@@ -913,6 +916,8 @@ void ExecutionController::on_record(::TimeVal t)
       m_clock = makeClock(exec_plug->context());
       m_playedInterval = &scenar->baseInterval();
       aboutToPlay(scenar->baseInterval(), t);
+      if(t != TimeVal::zero())
+        m_clock->scenario->baseInterval().aboutToSeek(m_clock->context.time(t));
       m_clock->play(t);
 
       scenar->context().execTimer.start();

@@ -1384,6 +1384,35 @@ ScenarioDocumentPresenter::scenarioUnderMouse() const
   return {};
 }
 
+//! The port of the input or output node of a chain.
+static const Process::Port* endOfChain(const Process::ProcessModel& proc)
+{
+  const auto host = Process::asHost(static_cast<const QObject*>(proc.parent()));
+  if(!host || host->chainedSignals().empty())
+    return nullptr;
+  const auto find = [&](const auto& ports) -> const Process::Port* {
+    const Process::Port* first{};
+    for(auto port : ports)
+      if(auto inner = host->innerPort(*port); inner && inner->parent() == &proc)
+      {
+        if(!inner->cables().empty())
+          return inner;
+        if(!first)
+          first = inner;
+      }
+    return first;
+  };
+  if(auto p = find(host->hostProcess().inlets()))
+    return p;
+  return find(host->hostProcess().outlets());
+}
+
+static bool inChain(const Process::ProcessModel& proc)
+{
+  const auto host = Process::asHost(static_cast<const QObject*>(proc.parent()));
+  return host && !host->chainedSignals().empty();
+}
+
 void ScenarioDocumentPresenter::pickProcessToAdd()
 {
   // What is selected out of the process shown alone is hidden: nothing goes

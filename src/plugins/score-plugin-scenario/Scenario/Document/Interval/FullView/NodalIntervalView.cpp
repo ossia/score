@@ -486,6 +486,7 @@ void NodalIntervalView::on_processAdded(const Process::ProcessModel& proc)
       proc, m_context, m_model.duration.defaultDuration(), m_container};
   setupNode(item);
   updateEmptyPlace();
+  updateBlocks();
 
   // A canvas still following its nodes (m_autoCenter) recenters by itself
   if(!m_autoCenter && !m_dropping)
@@ -629,6 +630,8 @@ void NodalIntervalView::on_processRemoving(const Process::ProcessModel& model)
       delete(*it);
       m_nodeItems.erase(it);
       updateEmptyPlace();
+      // Once it is out of the model
+      QMetaObject::invokeMethod(this, [this] { updateBlocks(); }, Qt::QueuedConnection);
       return;
     }
   }

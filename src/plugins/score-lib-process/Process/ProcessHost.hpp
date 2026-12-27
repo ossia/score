@@ -16,6 +16,7 @@
 class QObject;
 namespace score
 {
+class Command;
 struct DocumentContext;
 }
 namespace Process
@@ -50,6 +51,52 @@ public:
   //! can neither remove it nor move it elsewhere.
   virtual bool ownsChild(const ProcessModel&) const noexcept { return false; }
 
+  //! For a host whose children are the way of what comes to it, the types of
+  //! ports that go through: removing one of them cables what came to it to where
+  //! it went. Empty for the others.
+  virtual std::span<const PortType> chainedSignals() const noexcept { return {}; }
+  //! What the first process of such a host is cabled from, or the last one to.
+  virtual const Port* chainEnd(PortType, bool input) const noexcept { return nullptr; }
+  //! What makes the next port that this type needs to go through such a host,
+  //! as a command to submit before asking again; null once they are all there.
+  virtual score::Command* makeChainPort(PortType) const { return nullptr; }
+  //! After the first process is cabled in such a host; null for nothing to do.
+  virtual score::Command* chainStarted() const { return nullptr; }
+
+  //! What the children are cabled to for this port of the host. Null if they
+  //! are not.
+  virtual const Port* innerPort(const Port&) const noexcept { return nullptr; }
+
+  /**
+   * @brief Its ports stay as they are for as long as this lives.
+   *
+   * For what replaces its children, its settings and its cables one after the
+   * other: a host whose ports follow these looks at them once, in the end.
+   */
+  class SCORE_LIB_PROCESS_EXPORT HoldPorts
+  {
+  public:
+    explicit HoldPorts(ProcessHost& host) noexcept;
+    ~HoldPorts();
+    HoldPorts(const HoldPorts&) = delete;
+    HoldPorts& operator=(const HoldPorts&) = delete;
+
+  private:
+    ProcessHost& m_host;
+  };
+
+  //! Whether what goes through the ports that no child stands for is of any use
+  //! where the host is.
+  virtual bool usesOwnPorts() const noexcept { return true; }
+
+  //! Whether the children are graphs whose outputs it mixes: what propagates in
+  //! one of them plays in the mix, see isPropagated().
+  virtual bool mixesGraphs() const noexcept { return false; }
+
+  //! What the host calls a child, e.g. the name of a lane; empty for the name of
+  //! the child itself.
+  virtual QString childName(const ProcessModel&) const { return {}; }
+
   //! For a host whose full view shows one of its children, the current one: makes
   //! this child the current one, in the views too. False if it shows none, and the
   //! child then has a full view of its own.
@@ -83,8 +130,14 @@ public:
   }
   void clearChildDates() noexcept { m_childDates.clear(); }
 
+protected:
+  bool holdsPorts() const noexcept { return m_portHolds > 0; }
+  //! They are not held anymore.
+  virtual void updatePorts() { }
+
 private:
   ossia::hash_map<const ProcessModel*, TimeVal> m_childDates;
+  int m_portHolds{};
 };
 
 //! The host of @p obj if it is a process hosting other processes.
@@ -101,4 +154,7 @@ SCORE_LIB_PROCESS_EXPORT bool isInMixedGraph(const Outlet& outlet) noexcept;
 //! Whether what comes out of the outlet goes to the parent of its process.
 SCORE_LIB_PROCESS_EXPORT bool isPropagated(const Outlet& outlet) noexcept;
 
+//! Whether what this outlet propagates goes to the parent. Not once a cable that is
+//! on takes it to the outputs of the clip it is in: only the cable counts then.
+SCORE_LIB_PROCESS_EXPORT bool isSentToParent(const Outlet& outlet) noexcept;
 }

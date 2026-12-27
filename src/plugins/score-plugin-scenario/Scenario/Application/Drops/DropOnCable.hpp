@@ -10,7 +10,7 @@
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/PresetTree.hpp>
 #include <Process/Process.hpp>
-#include <Process/ProcessContext.hpp>
+#include <Process/ProcessFactory.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessContext.hpp>
@@ -213,7 +213,7 @@ public:
     }
     else if(auto res = handlers.getDrop(mime, m_context, Process::dropChooserMenu(m_context)); !res.empty())
     {
-      if(res.size() >= 1)
+      if(self)
       {
         QMetaObject::invokeMethod(this, [pos, proc = res.front(), this]() {
           createProcess(pos, proc);
@@ -276,7 +276,7 @@ public:
     m_interval = qobject_cast<Scenario::IntervalModel*>(old.parent());
     if(m_interval)
       return true;
-    if(auto host = Process::asHost(old.parent()))
+    if(auto host = Process::asHost(old.parent()); host && !host->ownsChild(old))
       m_host = &host->hostProcess();
     return m_host != nullptr;
   }
@@ -288,10 +288,48 @@ public:
     linkNewProcess(&p, m);
     keepUnfolded(&p, m);
     if(m_interval)
+    {
       m.removeProcess(*m_interval, old.id());
+    }
     else
+    {
+      linkInChain(p, m);
       m.submit(new Scenario::Command::RemoveChildProcess{*m_host, old});
+      Scenario::insertInChain(m, p, m_context);
+      Scenario::makeRoom(m, p, m_context);
+    }
     m.commit();
+  }
+
+  //! The way of the signal goes through the first ports of its kind, wherever
+  //! they are among the others
+  void linkInChain(const Process::ProcessModel& p, Scenario::Command::Macro& m)
+  {
+    auto& old = item->model();
+    for(const auto type : Process::asHost(m_host)->chainedSignals())
+    {
+      const auto from = Scenario::chainInlet(old, type);
+      const auto to = Scenario::chainOutlet(old, type);
+      const auto in = Scenario::chainInlet(p, type);
+      const auto out = Scenario::chainOutlet(p, type);
+      if(from && in && in->cables().empty())
+        for(auto& path : from->cables())
+        {
+          auto& cable = path.find(m_context);
+          m.createCable(sm, cable.source().find(m_context), *in, cable.type());
+        }
+      if(to && out && out->cables().empty())
+        for(auto& path : to->cables())
+        {
+          auto& cable = path.find(m_context);
+          m.createCable(sm, *out, cable.sink().find(m_context), cable.type());
+        }
+    }
+    // What the new one does not give goes past it
+    for(const auto type : Process::asHost(m_host)->chainedSignals())
+      if(!Scenario::chainOutlet(p, type))
+        while(auto close = Scenario::closeChain(old, m_context, type))
+          m.submit(close);
   }
 
   void createPreset(const QByteArray& presetData)
@@ -449,9 +487,7 @@ public:
     score::Dispatcher_T<Scenario::Command::Macro> disp{m};
     if(auto p = m_interval
                     ? m.createProcessInNewSlot(*m_interval, proc.creation, old.position())
-                    : m.createChildProcess(
-                          *m_host, proc.creation.key, proc.creation.customData,
-                          old.position()))
+                    : m.createChildProcess(*m_host, proc.creation, old.position()))
     {
       if(proc.setup)
         proc.setup(*p, disp);
@@ -465,7 +501,7 @@ public:
     if(!item)
       return;
     auto& old = item->model();
-    if(p->inlets().size() > 0)
+    if(old.inlets().size() > 0)
     {
       const auto dst = p->inlets()[0];
       const auto type = dst->type();
@@ -490,7 +526,7 @@ public:
       }
     }
 
-    if(p->outlets().size() > 0)
+    if(old.outlets().size() > 0)
     {
       const auto src = p->outlets()[0];
       const auto type = src->type();
@@ -618,6 +654,10 @@ public:
     if(!prepare())
       return;
     auto& old = item->model();
+    if(auto factory
+       = m_context.app.interfaces<Process::LayerFactoryList>().get(old.concreteKey());
+       factory && factory->dropOnNode(old, mime, m_context))
+      return;
 
     // Something tricky here is that we have to separate mime data processing and command execution:
     // mime data processing has to happen synchronously as it gets deleted after the NodeItem::dropEvent function returns.
@@ -654,7 +694,7 @@ public:
     }
     else if(auto res = handlers.getDrop(mime, m_context, Process::dropChooserMenu(m_context)); !res.empty())
     {
-      if(res.size() >= 1)
+      if(self)
       {
         QMetaObject::invokeMethod(this, [proc = res.front(), this]() {
           createProcess(proc);

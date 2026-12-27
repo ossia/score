@@ -9,6 +9,7 @@ namespace Nodal
 {
 class NodalExecutor final
     : public Execution::ProcessComponent_T<Nodal::Model, ossia::node_graph_process>
+    , public Nano::Observer
 {
   COMPONENT_METADATA("e85e0114-2a7e-4569-8a1d-f00c9fd22960")
 public:
@@ -18,9 +19,17 @@ public:
   void lazy_init() override;
   void stop() override;
   void cleanup() override;
+  void aboutToSeek(ossia::time_value date) override;
 
 private:
+  void childAdded(Process::ProcessModel& child);
+  void childRemoved(const Process::ProcessModel& child);
+  //! The way from the inputs to the outputs, once the process was bypassed.
+  void updateThrough(Execution::Transaction& commands);
+  void updateThrough();
+
   std::unique_ptr<Execution::HostedProcesses> m_children;
+  bool m_through{};
 };
 
 using ProcessExecutorComponentFactory

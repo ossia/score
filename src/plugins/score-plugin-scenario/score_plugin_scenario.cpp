@@ -32,6 +32,7 @@
 #include <Scenario/Document/Event/EventExecution.hpp>
 #include <Scenario/Document/Event/EventView.hpp>
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
+#include <Scenario/Document/Interval/FullView/NodeBlock.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalHeader.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalView.hpp>
@@ -226,7 +227,7 @@ score_plugin_scenario::factoryFamilies()
       score::InterfaceListBase, MoveEventList, CSPCoherencyCheckerList,
       DisplayedElementsToolPaletteFactoryList, TriggerCommandFactoryList,
       DisplayedElementsProviderList, DropHandlerList, IntervalDropHandlerList,
-      IntervalResizerList>();
+      IntervalResizerList, NodeBlockFactoryList>();
 }
 
 template <>

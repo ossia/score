@@ -790,6 +790,8 @@ void Graph::removeNodeFromRenderLists(Node* node)
 
     ossia::remove_erase(rl->renderers, renderer);
     ossia::remove_erase(rl->nodes, node);
+    std::erase_if(
+        rl->keptRenderers, [node](const auto& kept) { return kept.node == node; });
 
     // Release the centralized input render targets this node's ports own.
     //
@@ -805,6 +807,7 @@ void Graph::removeNodeFromRenderLists(Node* node)
 
   node->renderedNodes.clear();
   node->renderedNodesChanged();
+  m_kept.erase(node);
 }
 
 void Graph::removeNodeAndEdges(Node* node)
@@ -823,8 +826,7 @@ void Graph::removeNodeAndEdges(Node* node)
 
       for(auto& rl : m_renderers)
       {
-        if(ossia::contains(rl->nodes, other)
-           || ossia::contains(rl->nodes, node))
+        if(rl->holds(other) || rl->holds(node))
         {
           rl->onEdgeRemoved(*edge);
         }
@@ -874,7 +876,7 @@ void Graph::onEdgeRemoved(
   for(auto& rl : m_renderers)
   {
     // Only act on render lists that contain the source node
-    if(!ossia::contains(rl->nodes, source))
+    if(!rl->holds(source))
       continue;
 
     // Delegate to the render list (must happen before edge destruction)
@@ -1075,7 +1077,7 @@ void Graph::updateSinkSampler(Edge& edge)
       auto src_rn_it = source->node->renderedNodes.find(rl.get());
       if(src_rn_it == source->node->renderedNodes.end())
         continue;
-      if(auto* tex = src_rn_it->second->textureForOutput(*source))
+      if(auto* tex = rl->grabbedTexture(*sink))
         sink_rn_it->second->updateInputTexture(*sink, tex);
     }
     return;
@@ -1104,10 +1106,18 @@ void Graph::updateSinkSampler(Edge& edge)
   }
 }
 
+void Graph::setKeptNodes(std::span<const Node* const> nodes)
+{
+  m_kept.clear();
+  m_kept.insert(nodes.begin(), nodes.end());
+}
+
 void Graph::reconcileAllRenderLists()
 {
   for(auto& rl : m_renderers)
   {
+    rl->dropOutdatedKeptRenderers();
+
     // 1. Re-walk the graph from output to discover all reachable nodes.
     auto* outputNode = rl->nodes.front();
     rl->nodes.clear();
@@ -1130,10 +1140,17 @@ void Graph::reconcileAllRenderLists()
         nodesWithRenderers.push_back(node);
     }
 
+    rl->keptRenderers.clear();
     for(auto* node : nodesWithRenderers)
     {
       if(!reachable.contains(node))
       {
+        if(m_kept.contains(node))
+        {
+          rl->keptRenderers.push_back(
+              {node, node->renderedNodes.find(rl.get())->second, rl->state.renderSize});
+          continue;
+        }
         auto rn_it = node->renderedNodes.find(rl.get());
         if(rn_it != node->renderedNodes.end())
         {
@@ -1156,6 +1173,9 @@ void Graph::reconcileAllRenderLists()
       ossia::flat_set<const Port*> reachableInputs;
       for(auto* node : rl->nodes)
         for(auto* in : node->input)
+          reachableInputs.insert(in);
+      for(const auto& kept : rl->keptRenderers)
+        for(auto* in : kept.node->input)
           reachableInputs.insert(in);
       ossia::flat_set<const Port*> stale;
       for(auto& [port, rt] : rl->m_inputRenderTargets)
@@ -1396,6 +1416,7 @@ void Graph::addNode(Node* n)
 void Graph::removeNode(Node* n)
 {
   ossia::remove_erase(m_nodes, n);
+  m_kept.erase(n);
   // m_outputs holds raw pointers and is no longer rebuilt from scratch on
   // every topology change: createSingleRenderList adds to it directly, so a
   // node leaving has to leave it too or the clocks keep rendering a corpse.
@@ -1427,20 +1448,21 @@ void Graph::clearEdges()
   m_warnedCycles.clear();
 }
 
-void Graph::addEdge(Port* source, Port* sink, Process::CableType t)
+void Graph::addEdge(Port* source, Port* sink, Process::CableType t, int32_t order)
 {
   auto it = ossia::find_if(
       m_edges, [=](Edge* e) { return e->source == source && e->sink == sink; });
 
   if(it == m_edges.end())
   {
-    m_edges.push_back(new Edge{source, sink, t});
+    m_edges.push_back(new Edge{source, sink, t, order});
   }
   else
   {
     if((*it)->type != t)
       m_warnedCycles.clear();
     (*it)->type = t;
+    (*it)->setOrder(order);
 #if defined(SCORE_DEBUG)
     qDebug() << "Tried to add edge between " << source << sink << "\n   ==> "
              << typeid(*source->node).name() << typeid(*sink->node).name();

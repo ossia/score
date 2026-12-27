@@ -1168,6 +1168,38 @@ TEST_CASE("lv2_node tells the plug-in the transport stopped and started", "[lv2]
   });
 }
 
+TEST_CASE("lv2_node plays each run of a buffer before its stop", "[lv2][restart]")
+{
+  prepare_lv2_test_environment();
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = setupLV2(ctx);
+    fixture_plugin p{plug, "urn:score:test:transport", "Score Test Transport"};
+    LV2::LV2Data data{plug.lv2_host_context, p.effect};
+    ossia::execution_state st;
+    {
+      test_node node{data, 48000, {LV2::voice_routing::single, 1}, {}, {}};
+      auto& speed = node.voices[0]->fOutControls[0];
+      auto& starts = node.voices[0]->fOutControls[1];
+      run_node(node, st);
+      const float before = starts;
+
+      // Stopped and started twice before the graph runs any of it.
+      node.mustStop = 2;
+      run_node(node, st);
+      CHECK(speed == 1.f);
+      run_node(node, st, false);
+      CHECK(speed == 0.f);
+      run_node(node, st);
+      CHECK(speed == 1.f);
+      CHECK(starts == before + 1.f);
+      run_node(node, st, false);
+      CHECK(speed == 0.f);
+      CHECK(node.mustStop == 0);
+    }
+    QCoreApplication::processEvents();
+  });
+}
+
 // A plug-in without activate() cannot be restarted through it: a play starts
 // on a fresh instance, with the state of the previous one.
 TEST_CASE("lv2_node restarts a plug-in that has no activate()", "[lv2]")

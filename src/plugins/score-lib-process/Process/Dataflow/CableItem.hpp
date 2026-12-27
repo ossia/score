@@ -124,11 +124,15 @@ private:
 
   void setPen(QPainter& painter, const Process::Style& style);
   void updateStroke() const;
+  //! Whether the line goes through an area: its bounding rectangle has much
+  //! more than the line.
+  bool crosses(const QRectF& area) const noexcept;
   const Process::Cable& m_cable;
   const Process::Context& m_context;
   QPointer<PortItem> m_p1, m_p2;
   QPainterPath m_path;
   mutable QPainterPath m_stroke;
+  QPolygonF m_line;
   Process::PortType m_type : 4 {};
   bool m_dropping : 1 {};
   bool m_highlight : 1 {};

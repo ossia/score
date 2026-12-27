@@ -29,7 +29,7 @@ class Model;
 
 PROCESS_METADATA(
     , Clap::Model, "10e8d26d-1d82-4bfc-a9fb-d85ffdf04e5f", "CLAP", "CLAP",
-    Process::ProcessCategory::Other, "Plugins", "CLever Audio Plug-in", "ossia score",
+    Process::ProcessCategory::AudioEffect, "Plugins", "CLever Audio Plug-in", "ossia score",
     {}, {}, {},
     QUrl(
         "https://ossia.io/score-docs/processes/"
@@ -175,6 +175,7 @@ public:
   //! "<path>:::<id>", what the factory makes this plug-in from
   QString effect() const noexcept override;
 
+  QString prettyName() const noexcept override;
   QString prettyShortName() const noexcept override
   {
     return Metadata<PrettyName_k, Model>::get();

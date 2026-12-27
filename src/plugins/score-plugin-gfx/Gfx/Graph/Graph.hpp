@@ -43,7 +43,7 @@ struct SCORE_PLUGIN_GFX_EXPORT Graph
   /**
    * @brief Add an edge between two nodes.
    */
-  void addEdge(Port* source, Port* sink, Process::CableType t);
+  void addEdge(Port* source, Port* sink, Process::CableType t, int32_t order = 0);
 
   /**
    * @brief Remove an edge between two nodes.
@@ -89,6 +89,11 @@ struct SCORE_PLUGIN_GFX_EXPORT Graph
   /// retopological sort, create renderers for newly-reachable nodes,
   /// create render targets and passes, remove unreachable nodes.
   void reconcileAllRenderLists();
+
+  /// Nodes which stay as they are when nothing draws them anymore: their
+  /// renderers and input targets wait for them to be connected again.
+  /// Applied by the next reconcileAllRenderLists().
+  void setKeptNodes(std::span<const Node* const> nodes);
 
   /**
    * @brief Remove all edges.
@@ -182,6 +187,8 @@ private:
   std::vector<Edge*> m_edges;
 
   std::vector<OutputNode*> m_outputs;
+
+  ossia::flat_set<const Node*> m_kept;
 
   // Session-wide decode cache. Non-owning; GfxContext owns the
   // actual AssetTable. May be null in tests or during teardown.

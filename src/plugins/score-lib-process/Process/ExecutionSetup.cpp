@@ -1,16 +1,27 @@
 #include <State/Address.hpp>
 
 #include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/InletSources.hpp>
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
+#include <Process/Execution/FreedOffAudioNode.hpp>
+#include <Process/Execution/GraphicsForwarding.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionFunctions.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
 #include <Process/Process.hpp>
 
+#include <score/document/DocumentInterface.hpp>
+
 #include <LocalTree/ScriptableProcessComponent.hpp>
+#include <LocalTree/ScriptableReference.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <QPointer>
+#include <QDebug>
 #include <QTimer>
 
 #include <ossia/dataflow/bypass.hpp>
@@ -19,10 +30,14 @@
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/graph_node.hpp>
+#include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <bit>
 
 namespace Execution
 {
@@ -63,6 +78,19 @@ static auto enqueue_in_vector(Transaction& vec) noexcept
   return VectorEnqueuer{vec};
 }
 }
+static constinit const ossia::net::node_base* leaving_node{};
+
+LeavingNode::LeavingNode(const ossia::net::node_base& root) noexcept
+    : m_previous{std::exchange(leaving_node, &root)}
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+}
+
+LeavingNode::~LeavingNode()
+{
+  leaving_node = m_previous;
+}
+
 ossia::net::node_base*
 findNode(const ossia::execution_state& st, const State::Address& addr)
 {
@@ -71,8 +99,13 @@ findNode(const ossia::execution_state& st, const State::Address& addr)
       devs, [d = addr.device.toStdString()](auto& dev) { return dev->get_name() == d; });
   if(dev_p == devs.end())
     return nullptr;
-  return ossia::net::find_node(
+  auto res = ossia::net::find_node(
       (*dev_p)->get_root_node(), addr.path.join("/").toStdString());
+  if(leaving_node)
+    for(const auto* n = res; n; n = n->get_parent())
+      if(n == leaving_node)
+        return nullptr;
+  return res;
 }
 
 std::optional<ossia::destination> makeDestination(
@@ -88,6 +121,23 @@ std::optional<ossia::destination> makeDestination(
 
   auto& qual = addr.qualifiers.get();
   return ossia::destination{*p, qual.accessors, qual.unit};
+}
+
+std::optional<ossia::destination> messageDestination(
+    const ossia::execution_state& devices, LocalTree::ScriptableTreeBase* tree,
+    const State::AddressAccessor& addr, const ossia::value& sample)
+{
+  if(!sample.valid())
+    return {};
+  if(auto dest = makeDestination(devices, addr))
+    return dest;
+  if(tree)
+    if(auto* p = tree->reserve(addr.address, sample))
+    {
+      const auto& qual = addr.qualifiers.get();
+      return ossia::destination{*p, qual.accessors, qual.unit};
+    }
+  return {};
 }
 
 template <typename Impl>
@@ -110,7 +160,27 @@ void SetupContext::disconnect_cable_impl(const Process::Cable& c, Impl&& impl)
   }
 }
 
-static bool hasPort(const ossia::graph_node& node, const ossia::inlet* port) noexcept;
+//! With the cables that are off, those of the other inlets too as the engine counts
+//! them by node, and the address. A new cable is connected before its port knows it.
+static std::size_t mergedStreams(
+    const Process::Port& sink, const Process::Cable& added,
+    const score::DocumentContext& ctx)
+{
+  std::size_t off = 0;
+  if(auto process = qobject_cast<const Process::ProcessModel*>(sink.parent()))
+    for(const auto* inlet : process->inlets())
+      if(inlet != &sink)
+        off += ossia::count_if(inlet->cables(), [&](const Path<Process::Cable>& c) {
+          const auto* cable = c.try_find(ctx);
+          return cable && !cable->enabled();
+        });
+
+  const auto& cables = sink.cables();
+  const bool known = ossia::any_of(cables, [&](const Path<Process::Cable>& c) {
+    return c.unsafePath().vec().back().id() == added.id().val();
+  });
+  return cables.size() + !known + sink.address().isSet() + off;
+}
 
 template <typename Impl>
 void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
@@ -131,8 +201,7 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
       source_port = it->second.second;
     }
   }
-  auto* const port_snk = cable.sink().try_find(context.doc);
-  if(port_snk)
+  if(auto port_snk = cable.sink().try_find(context.doc))
   {
     auto it = inlets.find(port_snk);
     if(it != inlets.end())
@@ -144,21 +213,13 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
 
   if(source_node && sink_node && source_port && sink_port)
   {
-    std::optional<ossia::midi_merge_rooms> merges;
+    ossia::midi_merge_rooms merges;
     if(sink_port->which() == ossia::midi_port::which)
     {
-      // A live edit reaches us before addCable on the inlet. On reload it is
-      // already in the list. Count it once, without reading the running graph.
-      const auto& cables = port_snk->cables();
-      const bool known = ossia::any_of(cables, [&](const Path<Process::Cable>& c) {
-        return c.valid() && c.unsafePath().vec().back().id() == cable.id().val();
-      });
-      const auto streams = cables.size() + !known + port_snk->address().isSet();
-      if(streams >= 2)
-      {
-        merges.emplace().add_cables(sink_port, streams);
-        merges->make();
-      }
+      merges.add_cables(
+          sink_port,
+          mergedStreams(*cable.sink().try_find(context.doc), cable, context.doc));
+      merges.make();
     }
 
     ossia::edge_ptr edge;
@@ -190,11 +251,19 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
       }
     }
 
+    edge->order = cable.order();
+    edge->rank = m_cableRank++;
+    edge->off = !cable.enabled();
     m_cables[cable.id()] = edge;
+    connect(
+        &cable, &Process::Cable::orderChanged, this, &SetupContext::updateCableOrder,
+        Qt::UniqueConnection);
+    connect(
+        &cable, &Process::Cable::enabledChanged, this,
+        &SetupContext::updateCableEnabled, Qt::UniqueConnection);
     impl([edge, graph = context.execGraph, merges = std::move(merges)]() mutable {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      if(merges && hasPort(*edge->in_node, edge->in))
-        merges->install();
+      merges.install();
       graph->connect(std::move(edge));
     });
   }
@@ -223,12 +292,79 @@ static void set_declared_unit_impl(
   });
 }
 
+static bool hasPort(const ossia::graph_node& node, const ossia::inlet* port) noexcept
+{
+  return ossia::any_of_inlet(node, [port](const ossia::inlet& p) { return &p == port; });
+}
+static bool hasPort(const ossia::graph_node& node, const ossia::outlet* port) noexcept
+{
+  return ossia::any_of_outlet(node, [port](const ossia::outlet& p) { return &p == port; });
+}
+
+//! An address that is off leaves its place to the published parameter
+static bool readsPublished(const Process::Port& port)
+{
+  auto inlet = qobject_cast<const Process::Inlet*>(&port);
+  return inlet && inlet->addressUse() == Process::AddressUse::Off
+         && LocalTree::scriptableAddress(port).isSet();
+}
+
 // Without an explicit address, a scriptable port uses its published parameter
 static State::AddressAccessor effectiveAddress(const Process::Port& port)
 {
-  if(port.address().isSet())
+  if(port.address().isSet() && !readsPublished(port))
     return port.address();
   return State::AddressAccessor{LocalTree::scriptableAddress(port)};
+}
+
+uint8_t SetupContext::sourceFlags(const Process::Inlet& inlet) const
+{
+  using enum Process::AddressUse;
+  if(!inlet.address().isSet() || readsPublished(inlet))
+    return ossia::inlet::address_default;
+
+  const auto use = inlet.addressUse();
+  if(use == WhenIdle)
+    return ossia::inlet::address_default;
+
+  uint8_t res = use == Off ? ossia::inlet::address_off : ossia::inlet::address_default;
+  if(!inlet.cables().empty())
+    res |= ossia::inlet::address_listened;
+  if(Process::hasCableOn(inlet))
+    res |= ossia::inlet::address_mixed;
+  return res;
+}
+
+template <typename Impl>
+void SetupContext::update_sources_impl(const Process::Inlet& inlet, Impl&& impl)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(context.retired)
+    return;
+  const auto it = inlets.find(const_cast<Process::Inlet*>(&inlet));
+  if(it == inlets.end())
+    return;
+  const auto flags = sourceFlags(inlet);
+  const auto sent = m_sourceFlags.find(&inlet);
+  if(flags == (sent != m_sourceFlags.end() ? sent->second : ossia::inlet::address_default))
+    return;
+  if(flags != ossia::inlet::address_default)
+    m_sourceFlags.insert_or_assign(&inlet, flags);
+  else
+    m_sourceFlags.erase(sent);
+  impl([wn = std::weak_ptr{it->second.first}, port = it->second.second,
+        ws = std::weak_ptr{context.execState}, flags] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    auto n = wn.lock();
+    auto s = ws.lock();
+    if(n && s && hasPort(*n, port))
+      s->set_address_use(*port, flags);
+  });
+}
+
+void SetupContext::updateSources(const Process::Inlet& inlet)
+{
+  update_sources_impl(inlet, enqueue_in_context(*this));
 }
 
 template <typename Port_T, typename OssiaPort_T, typename Impl>
@@ -275,10 +411,23 @@ void SetupContext::register_inlet_impl(
   SCORE_ASSERT(ossia_port);
 
   bind_address(
-      proc_port, ossia_port, node, runtime_connections[node].inlets[proc_port.id()], impl);
+      proc_port, ossia_port, node, runtime_connections[node].inlets[&proc_port], impl);
 
   // Assigned: an entry left at this address must not win over the port
   inlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &QObject::destroyed, this,
+      [this, inlet = &proc_port] { forgetPort(inlets, inlet); }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &Process::Port::cablesChanged, this,
+      [this, inlet = &proc_port] {
+    updateSources(*inlet);
+  }));
+  runtime_connections[node].inlets[&proc_port].push_back(connect(
+      &proc_port, &Process::Inlet::addressUseChanged, this,
+      [this, inlet = &proc_port] { useChanged(*inlet); }));
+  m_sourceFlags.erase(&proc_port);
+  update_sources_impl(proc_port, impl);
 }
 
 std::size_t portKind(Process::PortType t) noexcept
@@ -299,6 +448,14 @@ std::size_t portKind(Process::PortType t) noexcept
   return ossia::value_port::which;
 }
 
+ossia::nodes::graphics_forward* SetupContext::graphicsForward() const
+{
+  for(auto plug : context.doc.pluginModels())
+    if(auto g = dynamic_cast<GraphicsForwarding*>(plug))
+      return &g->graphicsForward();
+  return nullptr;
+}
+
 template <typename Impl>
 void SetupContext::register_node_impl(
     const Process::Inlets& proc_inlets, const Process::Outlets& proc_outlets,
@@ -313,6 +470,20 @@ void SetupContext::register_node_impl(
       if(auto g = wg.lock())
         g->add_node(std::move(node));
     });
+
+    if(auto fw = dynamic_cast<ossia::nodes::forward_node*>(node.get()))
+    {
+      // Its audio ports. The other ports of the process, if any, belong to
+      // other nodes, or are registered by its component.
+      const auto is_audio = [](const Process::Port* p) {
+        return p->type() == Process::PortType::Audio;
+      };
+      if(auto it = ossia::find_if(proc_inlets, is_audio); it != proc_inlets.end())
+        register_inlet_impl(**it, &fw->audio_in, node, exec);
+      if(auto it = ossia::find_if(proc_outlets, is_audio); it != proc_outlets.end())
+        register_outlet_impl(**it, &fw->audio_out, node, exec);
+      return;
+    }
 
     const std::size_t proc_n_inlets = proc_inlets.size();
     const std::size_t proc_n_outlets = proc_outlets.size();
@@ -367,15 +538,6 @@ void SetupContext::unregister_node(
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   unregister_node(proc.inlets(), proc.outlets(), node, vec);
   proc_map.erase(node.get());
-}
-
-static bool hasPort(const ossia::graph_node& node, const ossia::inlet* port) noexcept
-{
-  return ossia::any_of_inlet(node, [port](const ossia::inlet& p) { return &p == port; });
-}
-static bool hasPort(const ossia::graph_node& node, const ossia::outlet* port) noexcept
-{
-  return ossia::any_of_outlet(node, [port](const ossia::outlet& p) { return &p == port; });
 }
 
 template <typename T, typename Impl>
@@ -452,6 +614,9 @@ void set_destination_impl(
           return;
         s->unregister_port(*port);
         port->address = p;
+        // Its value is read once
+        if constexpr(requires { port->mixed_buffer; })
+          port->mixed_buffer = -1;
         if(ossia::value_port* dat = port->template target<ossia::value_port>())
         {
           // Unconditionally, like the index: dropping the qualifier has to give
@@ -590,6 +755,45 @@ void SetupContext::register_outlet(
   register_outlet_impl(outlet, exec, node, enqueue_in_vector(vec));
 }
 
+void SetupContext::updateCableOrder(int order)
+{
+  auto cable = qobject_cast<Process::Cable*>(sender());
+  if(!cable || context.retired)
+    return;
+  if(auto it = m_cables.find(cable->id()); it != m_cables.end())
+  {
+    context.executionQueue.enqueue([edge = it->second, order] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      edge->set_order(order);
+    });
+  }
+}
+
+void SetupContext::updateCableEnabled(bool on)
+{
+  auto cable = qobject_cast<Process::Cable*>(sender());
+  if(!cable || context.retired)
+    return;
+  if(auto it = m_cables.find(cable->id()); it != m_cables.end())
+  {
+    context.executionQueue.enqueue([edge = it->second, on] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      edge->set_enabled(on);
+    });
+  }
+  if(auto sink = cable->sink().try_find(context.doc))
+  {
+    updateSources(*sink);
+  }
+}
+
+void SetupContext::useChanged(const Process::Inlet& inlet)
+{
+  if(inlet.address().isSet() && LocalTree::scriptableAddress(inlet).isSet())
+    rebind(const_cast<Process::Inlet*>(&inlet));
+  updateSources(inlet);
+}
+
 void SetupContext::on_cableCreated(Process::Cable& c)
 {
   if(context.retired)
@@ -636,10 +840,18 @@ void SetupContext::register_outlet_impl(
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   SCORE_ASSERT(node);
   SCORE_ASSERT(ossia_port);
-  auto& cons = runtime_connections[node].outlets[proc_port.id()];
+  auto& cons = runtime_connections[node].outlets[&proc_port];
   bind_address(proc_port, ossia_port, node, cons, impl);
 
   outlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
+  cons.push_back(connect(
+      &proc_port, &QObject::destroyed, this,
+      [this, outlet = &proc_port] { forgetPort(outlets, outlet); }));
+  if(ossia_port->which() == ossia::texture_port::which)
+  {
+    m_stacking.insert_or_assign(&proc_port, -1);
+    stackingChanged();
+  }
 
   // What every audio output sends, process or interval, goes through its upmix,
   // gain and pan, which follow the model. The commands hold the node weakly and
@@ -719,7 +931,7 @@ void SetupContext::unregister_inlet(
   if(node)
   {
     auto& runtime_connection = runtime_connections[node].inlets;
-    auto it = runtime_connection.find(proc_port.id());
+    auto it = runtime_connection.find(&proc_port);
     if(it != runtime_connection.end())
     {
       for(auto& con : it->second)
@@ -745,6 +957,7 @@ void SetupContext::unregister_inlet(
   {
     inlets.erase(const_cast<Process::Inlet*>(&proc_port));
   }
+  pruneFollowers();
 }
 
 void SetupContext::unregister_outlet(
@@ -754,7 +967,7 @@ void SetupContext::unregister_outlet(
   if(node)
   {
     auto& runtime_connection = runtime_connections[node].outlets;
-    auto it = runtime_connection.find(proc_port.id());
+    auto it = runtime_connection.find(&proc_port);
     if(it != runtime_connection.end())
     {
       for(auto& con : it->second)
@@ -777,7 +990,7 @@ void SetupContext::unregister_inlet(
   if(node)
   {
     auto& runtime_connection = runtime_connections[node].inlets;
-    auto it = runtime_connection.find(proc_port.id());
+    auto it = runtime_connection.find(&proc_port);
     if(it != runtime_connection.end())
     {
       for(auto& con : it->second)
@@ -803,6 +1016,7 @@ void SetupContext::unregister_inlet(
   {
     inlets.erase(const_cast<Process::Inlet*>(&proc_port));
   }
+  pruneFollowers();
 }
 
 void SetupContext::unregister_outlet(
@@ -813,7 +1027,7 @@ void SetupContext::unregister_outlet(
   if(node)
   {
     auto& runtime_connection = runtime_connections[node].outlets;
-    auto it = runtime_connection.find(proc_port.id());
+    auto it = runtime_connection.find(&proc_port);
     if(it != runtime_connection.end())
     {
       for(auto& con : it->second)
@@ -846,17 +1060,45 @@ static void erase_ports(
   }
 }
 
-template <typename Ports>
-static void
-erase_ports_of(Ports& ports, const std::shared_ptr<ossia::graph_node>& node)
+void SetupContext::forgetPorts(const std::shared_ptr<ossia::graph_node>& node)
 {
-  for(auto it = ports.begin(); it != ports.end();)
+  const auto it = runtime_connections.find(node);
+  if(it == runtime_connections.end())
+    return;
+  const auto forget = [&](auto& ports, const auto& registered) {
+    for(const auto& [port, connections] : registered)
+      // Only their addresses are used, which another port may have since
+      if(const auto known = ports.find(
+             static_cast<typename std::decay_t<decltype(ports)>::key_type>(
+                 const_cast<Process::Port*>(port)));
+         known != ports.end() && known->second.first == node)
+        ports.erase(known);
+  };
+  forget(inlets, it->second.inlets);
+  forget(outlets, it->second.outlets);
+  it->second.clear();
+  runtime_connections.erase(it);
+}
+
+template <typename Port, typename Ports>
+void SetupContext::forgetPort(Ports& ports, Port* port)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto it = ports.find(port);
+  if(it == ports.end())
+    return;
+  if(!context.retired)
   {
-    if(it->second.first == node)
-      it = ports.erase(it);
-    else
-      ++it;
+    context.portsPending = true;
+    context.executionQueue.enqueue(
+        [ws = std::weak_ptr{context.execState}, exec = it->second] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      if(auto state = ws.lock(); state && exec.first && hasPort(*exec.first, exec.second))
+        state->unregister_port(*exec.second);
+    });
   }
+  ports.erase(it);
+  pruneFollowers();
 }
 
 void SetupContext::replace_node(
@@ -893,7 +1135,8 @@ void SetupContext::unregister_node(
     context.portsPending = true;
     std::weak_ptr<ossia::graph_interface> wg = context.execGraph;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
-    context.executionQueue.enqueue([wg, ws, node = node] mutable {
+    const bool clear = clearedOnAudio(*node);
+    context.executionQueue.enqueue([wg, ws, node = node, clear] mutable {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       if(auto s = ws.lock())
       {
@@ -904,16 +1147,17 @@ void SetupContext::unregister_node(
       if(auto g = wg.lock())
         g->remove_node(node);
 
-      node->clear();
+      if(clear)
+        node->clear();
     });
 
-    runtime_connections[node].clear();
-    runtime_connections.erase(node);
+    forgetPorts(node);
 
     proc_map.erase(node.get());
   }
 
   erase_ports(inlets, outlets, proc_inlets, proc_outlets);
+  pruneFollowers();
 }
 
 void SetupContext::unregister_node(
@@ -926,7 +1170,8 @@ void SetupContext::unregister_node(
     context.portsPending = true;
     std::weak_ptr<ossia::graph_interface> wg = context.execGraph;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
-    vec.push_back([wg, ws, node] {
+    const bool clear = clearedOnAudio(*node);
+    vec.push_back([wg, ws, node, clear] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       if(auto s = ws.lock())
       {
@@ -936,16 +1181,17 @@ void SetupContext::unregister_node(
 
       if(auto g = wg.lock())
         g->remove_node(node);
-      node->clear();
+      if(clear)
+        node->clear();
     });
 
-    runtime_connections[node].clear();
-    runtime_connections.erase(node);
+    forgetPorts(node);
 
     proc_map.erase(node.get());
   }
 
   erase_ports(inlets, outlets, proc_inlets, proc_outlets);
+  pruneFollowers();
 }
 
 void SetupContext::unregister_node_soft(
@@ -965,21 +1211,108 @@ void SetupContext::unregister_node_soft(
         ossia::for_each_outlet(*node, [&](auto& p) { s->unregister_port(p); });
       }
     });
-    runtime_connections[node].clear();
-    runtime_connections.erase(node);
+    forgetPorts(node);
 
     proc_map.erase(node.get());
-
-    // The ports given here may be gone already (a process that rebuilt them):
-    // what they carried is found through the node instead.
-    erase_ports_of(inlets, node);
-    erase_ports_of(outlets, node);
   }
 
+  // Only their addresses are used: they may be gone already
   for(auto ptr : proc_inlets)
+  {
     inlets.erase(ptr);
+  }
   for(auto ptr : proc_outlets)
     outlets.erase(ptr);
+  pruneFollowers();
+}
+
+void SetupContext::applyChanges()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(m_stackingPending)
+    updateStacking();
+}
+
+void SetupContext::stackingChanged()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(m_stacking.empty() || std::exchange(m_stackingPending, true))
+    return;
+  QTimer::singleShot(0, this, [this] {
+    if(m_stackingPending)
+      updateStacking();
+  });
+}
+
+void SetupContext::updateStacking()
+{
+  m_stackingPending = false;
+  if(context.retired)
+    return;
+
+  struct Placed
+  {
+    Process::PicturePlace place;
+    Process::Outlet* outlet{};
+  };
+  std::vector<Placed> all;
+  all.reserve(m_stacking.size());
+  for(auto it = m_stacking.begin(); it != m_stacking.end();)
+  {
+    // It may be gone
+    if(!outlets.contains(it->first))
+    {
+      it = m_stacking.erase(it);
+      continue;
+    }
+    if(it->first->address().isSet())
+      all.push_back({Process::picturePlace(*it->first), it->first});
+    ++it;
+  }
+  std::ranges::sort(all, [](const Placed& a, const Placed& b) {
+    return std::ranges::lexicographical_compare(a.place, b.place);
+  });
+
+  for(int32_t rank = 0; const auto& placed : all)
+  {
+    auto& sent = m_stacking[placed.outlet];
+    if(std::exchange(sent, rank) != rank)
+    {
+      const auto& [node, port] = outlets.at(placed.outlet);
+      context.executionQueue.enqueue(
+          [exec = static_cast<ossia::texture_outlet*>(port), wn = std::weak_ptr{node},
+           rank]() noexcept {
+        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+        if(auto n = wn.lock(); n && hasPort(*n, exec))
+          exec->stacking = rank;
+      });
+    }
+    rank++;
+  }
+}
+
+void showExecuted(
+    const Context& ctx, Process::ControlInlet& inlet, const ossia::value& v, bool event)
+{
+  if(ctx.execState)
+    if(const auto a = LocalTree::scriptableAddress(inlet); a.isSet())
+      if(auto n = findNode(*ctx.execState, a); n && n->get_parameter())
+      {
+        LocalTree::executed(inlet, n->get_parameter()->value(), event);
+        return;
+      }
+  LocalTree::executed(inlet, v, event);
+}
+
+void SetupContext::pruneFollowers()
+{
+  for(auto it = m_sourceFlags.begin(); it != m_sourceFlags.end();)
+  {
+    if(inlets.contains(const_cast<Process::Inlet*>(it->first)))
+      ++it;
+    else
+      it = m_sourceFlags.erase(it);
+  }
 }
 
 SetupContext::SetupContext(Context& other) noexcept
@@ -1012,6 +1345,7 @@ void SetupContext::rebind(QObject* port)
       set_destination_impl(
           context, effectiveAddress(*in), it->second.second, it->second.first,
           enqueue_in_context(*this));
+    updateSources(*in);
   }
   else if(auto out = qobject_cast<Process::Outlet*>(port))
   {
@@ -1023,5 +1357,15 @@ void SetupContext::rebind(QObject* port)
 }
 
 SetupContext::~SetupContext() { }
+
+ContextProvider::~ContextProvider() = default;
+
+const Context* runningContext(const score::DocumentContext& doc) noexcept
+{
+  for(auto plug : doc.pluginModels())
+    if(auto provider = dynamic_cast<const ContextProvider*>(plug))
+      return provider->runningContext();
+  return nullptr;
+}
 
 }

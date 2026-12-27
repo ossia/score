@@ -9,8 +9,10 @@
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Process.hpp>
 
+#include <Dataflow/UserPorts.hpp>
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
@@ -363,10 +365,12 @@ void TextureInlet::setupExecution(
   });
 }
 
-ossia::gfx::port_index TextureOutlet::graphicsPort() const noexcept
+ossia::gfx::port_index TextureOutlet::graphicsPort() const
 {
   if(nodeId >= 0)
   {
+    if(nodePort >= 0)
+      return {nodeId, nodePort};
     if(auto process = qobject_cast<const Process::ProcessModel*>(parent()))
     {
       const auto& outlets = process->outlets();
@@ -374,6 +378,27 @@ ossia::gfx::port_index TextureOutlet::graphicsPort() const noexcept
         if(outlets[i] == this)
           return {nodeId, i};
     }
+  }
+  else if(auto process = qobject_cast<const Process::ProcessModel*>(parent()))
+  {
+    const auto ports = dynamic_cast<const Dataflow::UserPortList*>(process->userPorts());
+    const auto leaving = ports ? ports->leavingBy(*this)
+                               : std::vector<const Process::Outlet*>{};
+    if(leaving.empty())
+      return {-1, -1};
+    const auto plug = score::IDocument::documentContext(*process).findPlugin<DocumentPlugin>();
+    if(!plug)
+      return {-1, -1};
+    ossia::small_vector<std::pair<Process::PicturePlace, port_index>, 8> placed;
+    for(auto outlet : leaving)
+      if(auto tex = qobject_cast<const TextureOutlet*>(outlet); tex && tex->nodeId >= 0)
+        placed.emplace_back(Process::picturePlace(*tex), tex->graphicsPort());
+    std::ranges::sort(placed, {}, [](const auto& p) -> auto& { return p.first; });
+    ossia::small_vector<port_index, 8> producers;
+    for(const auto& [place, port] : placed)
+      producers.push_back(port);
+    if(!producers.empty())
+      return plug->context.topmost(producers);
   }
   return {-1, -1};
 }
@@ -759,6 +784,30 @@ static bool hasBackgroundWindow(const score::DocumentContext& ctx)
                   == WindowMode::Background;
   });
   return res;
+}
+
+//! The outlet goes to a new window.
+static void addWindow(
+    const TextureOutlet& outlet, const score::DocumentContext& ctx, WindowMode mode)
+{
+  auto& devices = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+  std::vector<std::string> names;
+  devices.list().apply([&](Device::DeviceInterface& dev) {
+    names.push_back(dev.settings().name.toStdString());
+  });
+
+  Device::DeviceSettings window;
+  window.protocol = WindowProtocolFactory::static_concreteKey();
+  window.name
+      = QString::fromStdString(ossia::net::sanitize_name(
+          std::string{mode == WindowMode::Background ? "Background" : "Window"}, names));
+  window.deviceSpecificSettings = QVariant::fromValue(WindowSettings{.mode = mode});
+
+  MacroCommandDispatcher<AddOutputWindow> disp{ctx.commandStack};
+  disp.submit(new Explorer::Command::LoadDevice{devices, window});
+  disp.submit(new Process::ChangePortAddress{
+      outlet, State::AddressAccessor{State::Address{window.name, {}}}});
+  disp.commit();
 }
 
 void TextureOutletFactory::setupOutletInspector(

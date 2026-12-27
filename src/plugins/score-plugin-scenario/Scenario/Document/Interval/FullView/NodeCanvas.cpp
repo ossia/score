@@ -1,5 +1,7 @@
 #include "NodeCanvas.hpp"
 
+#include "NodeBlock.hpp"
+
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/CableItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
@@ -57,6 +59,32 @@ NodeCanvas::NodeCanvas(
 }
 
 NodeCanvas::~NodeCanvas() = default;
+NodeBlockFactory::~NodeBlockFactory() = default;
+NodeBlockFactoryList::~NodeBlockFactoryList() = default;
+
+void NodeCanvas::updateBlocks()
+{
+  for(const bool inputs : {true, false})
+  {
+    auto& block = m_blocks[inputs ? 0 : 1];
+    // Its own menu may be what adds the port
+    if(block)
+    {
+      block->setVisible(false);
+      block->deleteLater();
+      block = nullptr;
+    }
+    if(showsAllNodes())
+      for(const auto& fac : m_canvasContext.app.interfaces<NodeBlockFactoryList>())
+        if(!block)
+          block = fac.make(nodesParent(), inputs, m_canvasContext, &m_container);
+  }
+}
+
+bool NodeCanvas::hasBlocks() const noexcept
+{
+  return m_blocks[0] || m_blocks[1];
+}
 
 void NodeCanvas::zoomPlus()
 {
@@ -122,12 +150,25 @@ void NodeCanvas::setZoom(double z)
 
 void NodeCanvas::recenter()
 {
-  const QRectF room = canvasRect();
+  fitNodes(0.01);
+}
+
+void NodeCanvas::fitNodes(double least)
+{
+  QRectF room = canvasRect();
+  // Only a part of a long slot is in sight
+  if(const QRectF shown = shownRect(); shown.width() > 0.)
+    room.setWidth(shown.width());
+  room.setWidth(std::max(room.width() - toolsWidth(), room.width() / 2.));
   const QRectF nodes = enclosingRect();
   setZoom(std::clamp(
-      std::min(fitWidth() / nodes.width(), room.height() / nodes.height()), min_zoom,
-      1.0));
-  placeContainer(nodes.center());
+      std::min(room.width() / nodes.width(), room.height() / nodes.height()), least, 1.0));
+  QPointF center = nodes.center();
+  if(const double w = room.width() / zoom(); w < nodes.width())
+    center.setX(nodes.left() + w / 2.);
+  if(const double h = room.height() / zoom(); h < nodes.height())
+    center.setY(nodes.top() + h / 2.);
+  placeContainer(center);
   viewportChanged();
 }
 
@@ -174,7 +215,7 @@ void NodeCanvas::applyZoomLevel(double level, QPointF anchor)
 
 QRectF NodeCanvas::enclosingRect() const noexcept
 {
-  if(nodeItems().empty())
+  if(nodeItems().empty() && !hasBlocks())
     return QRectF{-100., -100., 200., 200.};
   // 5 % of margin on each side, so that the center is the nodes' center.
   const QRectF r = nodesRect();
@@ -184,13 +225,12 @@ QRectF NodeCanvas::enclosingRect() const noexcept
 
 QRectF NodeCanvas::nodesRect() const noexcept
 {
-  if(nodeItems().empty())
+  if(nodeItems().empty() && !hasBlocks())
     return {};
   double x0{std::numeric_limits<double>::max()}, y0{x0},
       x1{std::numeric_limits<double>::lowest()}, y1{x1};
 
-  for(QGraphicsItem* item : nodeItems())
-  {
+  const auto add = [&](const QGraphicsItem* item) {
     // What the node draws, in canvas coordinates: its bounding rect does not
     // start at its position (the title bar is above it, the inlets left of it).
     const auto r = item->mapRectToParent(item->boundingRect());
@@ -198,7 +238,12 @@ QRectF NodeCanvas::nodesRect() const noexcept
     y0 = std::min(y0, r.top());
     x1 = std::max(x1, r.right());
     y1 = std::max(y1, r.bottom());
-  }
+  };
+  for(const QGraphicsItem* item : nodeItems())
+    add(item);
+  for(const auto& block : m_blocks)
+    if(block)
+      add(block);
 
   return {x0, y0, x1 - x0, y1 - y0};
 }

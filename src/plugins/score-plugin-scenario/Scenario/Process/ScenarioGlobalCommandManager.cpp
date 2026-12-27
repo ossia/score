@@ -153,12 +153,16 @@ void removeSelection(
                 host && host->asHost())
         {
           // Not when something holding it goes away too.
-          bool ancestorRemoved = false;
+          bool ancestorRemoved = Process::ownedByHost(*proc);
           const auto& all = ctx.selectionStack.currentSelection();
           for(QObject* o = host; o && !ancestorRemoved; o = o->parent())
             ancestorRemoved = ossia::any_of(all, [o](const auto& e) { return e.data() == o; });
           if(!ancestorRemoved)
+          {
+            while(auto link = closeChain(*proc, ctx))
+              cleaner.submit(link);
             cleaner.submit(new Scenario::Command::RemoveChildProcess{*host, *proc});
+          }
         }
       }
     }

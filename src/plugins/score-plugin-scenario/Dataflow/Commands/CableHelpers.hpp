@@ -31,7 +31,12 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 std::vector<Process::Cable*>
 getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx);
 
-//! Saves cables connected to objects in objs
+//! With its place, for restoreCables() to put it back there
+SCORE_PLUGIN_SCENARIO_EXPORT
+Process::CableData
+saveCable(const Process::Cable& cable, const score::DocumentContext& ctx);
+
+//! Saves cables connected to objects in objs, in the order of the document
 SCORE_PLUGIN_SCENARIO_EXPORT
 SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx);
 
@@ -68,8 +73,12 @@ void detachInvalidCable(
 SCORE_PLUGIN_SCENARIO_EXPORT
 void removeCables(const SerializedCables& cbls, const score::DocumentContext& ctx);
 
-//! Given the same document, restore cables that were removed - mostly useful
-//! for undo operations.
+//! Those of the set that are in the document
+[[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT SerializedCables
+existingCables(const SerializedCables& cbls, const score::DocumentContext& ctx);
+
+//! Given the same document, restore cables that were removed, at their place in
+//! it and in their ports - mostly useful for undo operations.
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT ossia::small_vector<Process::Cable*, 4>
 restoreCables(const SerializedCables& cbls, const score::DocumentContext& ctx);
 
@@ -87,15 +96,7 @@ void restoreCablesInOrder(
 //! Same thing but does not re-add cables to ports as they have been added just before by
 //! another operation
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT ossia::small_vector<Process::Cable*, 4>
-restoreCablesWithoutTouchingPorts(
-    const SerializedCables& cbls, const score::DocumentContext& ctx);
-
-//! After restoreCablesWithoutTouchingPorts(): the ports of `proc` got their
-//! cable list back along with their saved data, but removeCables() had taken
-//! the cables off the ports at the other end too, and those were not reloaded.
-//! Puts the cables back on every port that does not have them.
-SCORE_PLUGIN_SCENARIO_EXPORT void
-reattachCablesToPorts(std::span<Process::Cable*>, const score::DocumentContext& ctx);
+restoreCablesQuietly(const SerializedCables& cbls, const score::DocumentContext& ctx);
 
 //! The cables of `cbls` that a port of `process` lists, with their ends on
 //! `process` pointed at the port that lists them: a port rebuilt by a script
@@ -131,7 +132,24 @@ struct SavedPort
   QString name;
   Process::PortType type;
   QByteArray data;
+  int32_t id{};
 };
+
+[[nodiscard]] std::vector<SavedPort> savePorts(const auto& ports)
+{
+  std::vector<SavedPort> res;
+  res.reserve(ports.size());
+  for(const auto* port : ports)
+    res.push_back({port->name(), port->type(), port->saveData(), port->id().val()});
+  return res;
+}
+
+//! For an undo: the ports are those that were saved, although a host may only
+//! show some of them once its cables are back.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void restorePorts(
+    const std::vector<SavedPort>& inlets, const std::vector<SavedPort>& outlets,
+    Process::ProcessModel& process);
 
 //! Tries to optimistically match the cables & addresses of an old
 //! set of port into a new set of port. Used when e.g. live coding
@@ -166,11 +184,11 @@ struct TSerializer<DataStream, Dataflow::SavedPort>
 {
   static void readFrom(DataStream::Serializer& s, const Dataflow::SavedPort& tv)
   {
-    s.stream() << tv.name << tv.type << tv.data;
+    s.stream() << tv.name << tv.type << tv.data << tv.id;
   }
 
   static void writeTo(DataStream::Deserializer& s, Dataflow::SavedPort& tv)
   {
-    s.stream() >> tv.name >> tv.type >> tv.data;
+    s.stream() >> tv.name >> tv.type >> tv.data >> tv.id;
   }
 };

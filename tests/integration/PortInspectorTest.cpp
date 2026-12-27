@@ -142,6 +142,14 @@ std::vector<T*> visible(QWidget& root, const QString& name)
       res.push_back(w);
   return res;
 }
+
+//! Opens the lists of what sets each inlet
+void openSources(QWidget& root)
+{
+  for(auto from : visible<QComboBox>(root, "From"))
+    from->showPopup();
+}
+
 }
 
 TEST_CASE("cables keep an address from being used", "[integration][inspector]")
@@ -216,10 +224,11 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     settle();
 
     // Not connected yet: no cable row, no indicator
-    CHECK(visible<QWidget>(*list, "PortCables").empty());
+    CHECK(visible<QLabel>(*list, "PortCable").empty());
     CHECK(visible<QWidget>(*list, "AddressStatus").empty());
 
     auto& c = cable(*doc, out, in);
+    openSources(*list);
     settle();
     {
       auto rows = visible<QLabel>(*list, "PortCable");
@@ -273,7 +282,7 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     // Undoing the cable removes the row and the indicator
     doc->commandStack().undo();
     settle();
-    CHECK(visible<QWidget>(*list, "PortCables").empty());
+    CHECK(visible<QLabel>(*list, "PortCable").empty());
     CHECK(visible<QWidget>(*list, "AddressStatus").empty());
   });
 }
@@ -625,6 +634,10 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     window.show();
     settle();
 
+    for(auto area : window.findChildren<QScrollArea*>())
+      if(area->widget())
+        CHECK(area->widget()->minimumSizeHint().width() <= 260);
+
     // The same rows as the output of a process: address, cables, Propagate, Gain
     auto combos = visible<Process::PortAddressComboBox>(window, {});
     REQUIRE(combos.size() == 1);
@@ -873,7 +886,7 @@ TEST_CASE("texture input settings are in a drawer", "[integration][inspector][gf
   });
 }
 
-TEST_CASE("a control lists its cables in its drawer", "[integration][inspector]")
+TEST_CASE("the From line of a control lists what sets it", "[integration][inspector]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -888,16 +901,18 @@ TEST_CASE("a control lists its cables in its drawer", "[integration][inspector]"
     for(auto o : a->outlets())
       if(o->type() == Process::PortType::Message && !out)
         out = o;
-    Process::Port* in{};
+    Process::ControlInlet* in{};
     for(auto i : b->inlets())
-      if(qobject_cast<Process::ControlInlet*>(i) && !in)
-        in = i;
+      if(auto c = qobject_cast<Process::ControlInlet*>(i); c && !in)
+        in = c;
     REQUIRE(out);
     REQUIRE(in);
     cable(*doc, *out, *in);
 
     QWidget window;
-    auto list = new Process::PortListWidget{*b, doc->context(), &window};
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*in, doc->context(), *lay, &window);
+    window.resize(700, 400);
     window.show();
     settle();
 
@@ -928,7 +943,7 @@ TEST_CASE("a control lists its cables in its drawer", "[integration][inspector]"
   });
 }
 
-TEST_CASE("a texture input lists its cables in its drawer", "[integration][inspector][gfx]")
+TEST_CASE("a texture input lists its cables once", "[integration][inspector][gfx]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -962,21 +977,7 @@ TEST_CASE("a texture input lists its cables in its drawer", "[integration][inspe
     REQUIRE(drawer);
     CHECK(!drawer->isVisibleTo(list));
     CHECK(visible<QLabel>(*list, "PortCable").empty());
-    // Not listed a second time outside of the drawer
-    for(auto c : list->findChildren<QWidget*>("PortCables"))
-      if(c->isVisibleTo(list))
-        CHECK(drawer->isAncestorOf(c));
-
-    for(auto btn : list->findChildren<score::ArrowButton*>("PortDrawerButton"))
-    {
-      if(!btn->isVisibleTo(list))
-        continue;
-      btn->click();
-      if(drawer->isVisibleTo(list))
-        break;
-      btn->click();
-    }
-    REQUIRE(drawer->isVisibleTo(list));
+    openSources(*list);
     settle();
     auto rows = visible<QLabel>(*list, "PortCable");
     REQUIRE(rows.size() == 1);
@@ -1384,5 +1385,322 @@ TEST_CASE(
     // What is used is not hidden
     out.setAddress(someAddress);
     CHECK(isOpen());
+  });
+}
+
+namespace
+{
+//! In the row, whose text can be longer than the popup is wide
+QPoint placeOf(const QAbstractItemView& view, int row)
+{
+  const auto r = view.visualRect(view.model()->index(row, 0));
+  return {r.left() + 8, r.center().y()};
+}
+
+void clickItem(QComboBox& combo, int row)
+{
+  combo.showPopup();
+  settle();
+  auto& view = *combo.view();
+  const auto at = placeOf(view, row);
+  score::test::mouseEvent(
+      *view.viewport(), QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton, {});
+  score::test::mouseClick(*view.viewport(), at);
+  settle();
+}
+
+//! The action is the last item: neither the wheel, the keyboard nor hovering get to it.
+template <typename F>
+void onlyAClickRunsTheAction(QComboBox& combo, F untouched)
+{
+  const int last = combo.count() - 1;
+  const QPointF at = combo.rect().center();
+  for(int i = 0; i < 6; i++)
+  {
+    QWheelEvent wheel{at, combo.mapToGlobal(at), {}, {0, -120}, Qt::NoButton, {},
+                      Qt::NoScrollPhase, false};
+    QApplication::sendEvent(&combo, &wheel);
+    CHECK(combo.currentIndex() != last);
+    CHECK(untouched());
+  }
+  const auto press = [](QWidget& w, int key) {
+    for(auto type : {QEvent::KeyPress, QEvent::KeyRelease})
+    {
+      QKeyEvent ev{type, key, Qt::NoModifier};
+      QApplication::sendEvent(&w, &ev);
+    }
+    settle();
+  };
+  for(int key : {Qt::Key_Down, Qt::Key_Down, Qt::Key_PageDown, Qt::Key_Down})
+  {
+    press(combo, key);
+    CHECK(combo.currentIndex() != last);
+    CHECK(untouched());
+  }
+
+  combo.showPopup();
+  settle();
+  auto& view = *combo.view();
+  score::test::mouseEvent(
+      *view.viewport(), QEvent::MouseMove,
+      placeOf(view, last), Qt::NoButton, Qt::NoButton, {});
+  settle();
+  CHECK(untouched());
+  view.setCurrentIndex(view.model()->index(last, 0));
+  press(view, Qt::Key_Return);
+  CHECK_FALSE(view.isVisible());
+  CHECK(untouched());
+
+  Q_EMIT combo.activated(last);
+  settle();
+  CHECK(untouched());
+}
+}
+
+TEST_CASE("a MIDI port gets a device from its list of addresses", "[integration][inspector][midi]")
+{
+  const bool input = GENERATE(true, false);
+  CAPTURE(input);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, midiPortsUuid, {});
+    REQUIRE(p);
+    const auto isMidi = [](auto* port) { return port->type() == Process::PortType::Midi; };
+    Process::Port* port{};
+    if(input)
+    {
+      if(const auto it = ossia::find_if(p->inlets(), isMidi); it != p->inlets().end())
+        port = *it;
+    }
+    else if(const auto it = ossia::find_if(p->outlets(), isMidi); it != p->outlets().end())
+      port = *it;
+    REQUIRE(port);
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*port, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto combo = window.findChild<Process::PortAddressComboBox*>();
+    REQUIRE(combo);
+    const int last = combo->count() - 1;
+    REQUIRE(combo->itemText(last).contains("MIDI"));
+
+    const int index = doc->commandStack().currentIndex();
+    const auto dialog = [&] {
+      return window.findChild<QDialog*>(QStringLiteral("DeviceEditDialog"));
+    };
+    onlyAClickRunsTheAction(*combo, [&] {
+      return !dialog() && doc->commandStack().currentIndex() == index;
+    });
+    clickItem(*combo, last);
+    REQUIRE(dialog());
+    CHECK(doc->commandStack().currentIndex() == index);
+    dialog()->reject();
+    settle();
+    CHECK(!dialog());
+    CHECK(doc->commandStack().currentIndex() == index);
+
+    clickItem(*combo, last);
+    REQUIRE(dialog());
+    dialog()->accept();
+    settle();
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(port->address().isSet());
+    CHECK(combo->address() == port->address());
+    doc->commandStack().undo();
+    settle();
+    CHECK(!port->address().isSet());
+    CHECK(combo->count() == last + 1);
+  });
+}
+
+TEST_CASE("a texture output gets a window from its list of addresses", "[integration][inspector][gfx]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, isfUuid, {});
+    if(!p)
+      SKIP("the gfx plug-in is not built");
+    REQUIRE(!p->outlets().empty());
+    auto& out = *p->outlets().front();
+    REQUIRE(out.type() == Process::PortType::Texture);
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(out, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto combo = window.findChild<Process::PortAddressComboBox*>();
+    REQUIRE(combo);
+    REQUIRE(combo->count() == 3);
+    CHECK(combo->itemText(0) == "None");
+    CHECK(combo->itemText(1) == "Add a window");
+    CHECK(combo->itemText(2) == "Add the background window");
+    CHECK(combo->currentText().isEmpty());
+
+    const auto choose = [&](int i) {
+      combo->setCurrentIndex(i);
+      Q_EMIT combo->activated(i);
+      settle();
+    };
+    const int index = doc->commandStack().currentIndex();
+    onlyAClickRunsTheAction(*combo, [&] {
+      return doc->commandStack().currentIndex() == index && !out.address().isSet();
+    });
+    clickItem(*combo, 1);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.address().toString() == "Window:/");
+    CHECK(combo->address() == out.address());
+    REQUIRE(combo->count() == 4);
+    CHECK(combo->itemText(1) == "Window:/");
+
+    choose(0);
+    CHECK(!out.address().isSet());
+    CHECK(combo->currentText().isEmpty());
+    doc->commandStack().undo();
+    CHECK(out.address().toString() == "Window:/");
+    doc->commandStack().undo();
+    settle();
+    CHECK(!out.address().isSet());
+    CHECK(combo->count() == 3);
+
+    // The background window, once
+    clickItem(*combo, 2);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.address().toString() == "Background:/");
+    REQUIRE(combo->count() == 3);
+    CHECK(combo->itemText(1) == "Background:/");
+    CHECK(combo->itemText(2) == "Add a window");
+    onlyAClickRunsTheAction(
+        *combo, [&] { return doc->commandStack().currentIndex() == index + 1; });
+    doc->commandStack().undo();
+    settle();
+    CHECK(combo->count() == 3);
+    CHECK(combo->itemText(2) == "Add the background window");
+  });
+}
+
+TEST_CASE("the From line fits, and says what checking does", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* a = score::test::add_process(*doc, lfoUuid, {});
+    auto* b = score::test::add_process(*doc, lfoUuid, {});
+    auto* mix = score::test::add_process(*doc, mergerUuid, {});
+    if(!a || !b || !mix)
+      SKIP("the plug-ins are not built");
+    a->metadata().setName("A source with quite a long name");
+
+    const auto out = *ossia::find_if(
+        a->outlets(), [](auto o) { return o->type() == Process::PortType::Message; });
+    Process::ControlInlet* control{};
+    for(auto i : b->inlets())
+      if(auto c = qobject_cast<Process::ControlInlet*>(i); c && !control)
+        control = c;
+    REQUIRE(control);
+    cable(*doc, *out, *control);
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Process::ChangePortAddress{*control, someAddress});
+
+    const auto from = [&](const Process::Inlet& in, QWidget& window) {
+      auto lay = new Inspector::Layout{&window};
+      Process::PortWidgetSetup::setupInInspector(in, doc->context(), *lay, &window);
+      window.show();
+      settle();
+      auto res = window.findChild<QComboBox*>("From");
+      REQUIRE(res);
+      return res;
+    };
+    {
+      QWidget window;
+      const auto line = from(*control, window);
+      window.resize(700, 300);
+      settle();
+      CHECK(line->currentText().startsWith("A source with quite a long name: "));
+      CHECK(line->currentText().endsWith(", address"));
+      CHECK(line->toolTip().contains("most recent value wins"));
+      CHECK(line->toolTip().contains("by hand"));
+
+      // The name is cut, not the number of sources.
+      window.resize(260, 300);
+      settle();
+      INFO(line->currentText().toStdString() << " in " << line->width());
+      CHECK((line->currentText().endsWith(", address") || line->currentText() == "2 sources"));
+      CHECK(line->toolTip().startsWith("A source with quite a long name: "));
+    }
+
+    const auto audio = ossia::find_if(
+        mix->inlets(), [](auto i) { return i->type() == Process::PortType::Audio; });
+    REQUIRE(audio != mix->inlets().end());
+    {
+      QWidget window;
+      const auto line = from(**audio, window);
+      CHECK(line->toolTip().contains("mixed"));
+      CHECK_FALSE(line->toolTip().contains("by hand"));
+      CHECK_FALSE(line->toolTip().contains("wins"));
+    }
+    Process::MidiInlet midi{"In", Id<Process::Port>{1000}, b};
+    {
+      QWidget window;
+      const auto line = from(midi, window);
+      CHECK(line->toolTip().contains("notes"));
+      CHECK_FALSE(line->toolTip().contains("by hand"));
+      CHECK_FALSE(line->toolTip().contains("wins"));
+    }
+  });
+}
+
+TEST_CASE("long names fit in a narrow panel", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* from = score::test::add_process(*doc, mergerUuid, {});
+    auto* to = score::test::add_process(*doc, mergerUuid, {});
+    if(!from || !to)
+      SKIP("the media plug-in is not built");
+    const auto name = GENERATE(
+        QStringLiteral("Effect sequencer of the second part with quite a long name"),
+        QStringLiteral("effect_sequencer_of_the_second_part_with_quite_a_long_name"));
+    cable(*doc, *from->outlets().front(), *to->inlets().front());
+
+    const bool titled = GENERATE(false, true);
+    for(auto [process, other] : {std::pair{from, to}, std::pair{to, from}})
+    {
+      process->metadata().setName(titled ? name : QStringLiteral("Short"));
+      other->metadata().setName(name);
+      QWidget window;
+      auto wl = new QVBoxLayout{&window};
+      const auto widgets
+          = ctx.interfaces<Inspector::InspectorWidgetList>().make(dc, {process}, &window);
+      REQUIRE(!widgets.empty());
+      for(auto w : widgets)
+        wl->addWidget(w);
+      window.resize(260, 640);
+      window.show();
+      openSources(window);
+      settle();
+      CHECK(window.width() == 260);
+
+      const auto rows = visible<QLabel>(window, "PortCable");
+      REQUIRE(rows.size() == 1);
+      const auto row = rows.front();
+      CHECK(row->text().contains("<a href=\"owner\">"));
+      CHECK(row->toolTip().startsWith(other->metadata().getName() + ": "));
+      CHECK(row->height() >= row->heightForWidth(row->width()));
+      if(name.contains(' '))
+        CHECK(row->height() >= 2 * row->fontMetrics().height());
+
+      for(auto w : visible<QWidget>(window, {}))
+      {
+        INFO(w->metaObject()->className() << " " << w->objectName().toStdString());
+        CHECK(w->mapTo(&window, QPoint{w->width(), 0}).x() <= window.width());
+      }
+    }
   });
 }

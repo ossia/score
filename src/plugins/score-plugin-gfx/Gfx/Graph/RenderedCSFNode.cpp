@@ -5372,7 +5372,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
           auto port = this->node.input[input_port_index];
           if(!port->edges.empty())
           {
-            auto input_buf = renderer.bufferForInput(*port->edges.front());
+            auto input_buf = renderer.bufferForInput(*port);
             // Only a buffer with StorageBuffer usage backs a storage block
             // (U42): a uniform-only one aborted Qt on OpenGL. The default
             // dummy stays bound instead.
@@ -6099,7 +6099,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
       score::gfx::BufferRange range{};
       if(input_port_index < (int)this->node.input.size())
         if(auto* port = this->node.input[input_port_index]; !port->edges.empty())
-          if(auto in = renderer.bufferForInput(*port->edges.front()); in.handle)
+          if(auto in = renderer.bufferForInput(*port); in.handle)
           {
             const QString why = score::gfx::blockRefusal(
                 in.handle, true, in.byte_offset, in.byte_size,

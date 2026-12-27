@@ -180,7 +180,7 @@ NodeDiagram::NodeDiagram(
         {from.right(), from.center().y()},
         {to.left(), to.center().y()},
         c.outlet.type(),
-        true};
+        c.cable.enabled()};
     // Several cables between the same nodes are one line
     const auto same = ossia::find_if(links, [&](const Link& other) {
       return other.from == link.from && other.to == link.to && other.type == link.type;
