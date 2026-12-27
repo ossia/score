@@ -1055,6 +1055,29 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
     if(ownItv && ownItv != &this->model())
       towardsScenes(*ownItv, TimeVal::zero());
 
+    // A marker of a box goes to all that is around the box in its scenario
+    if(auto around = ownItv ? qobject_cast<Scenario::ProcessModel*>(ownItv->parent())
+                            : nullptr;
+       around && o == ownItv && SceneRow::placesMarkerIn(*ownItv))
+    {
+      const auto towards = [&](const TimeVal& date) {
+        if(std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
+          closestTimeSyncT = date;
+      };
+      for(const auto& ts : around->timeSyncs)
+        towards(ts.date() - ownItv->date());
+      for(const auto& itv : around->intervals)
+      {
+        if(&itv == ownItv)
+          continue;
+        const TimeVal from = ownItv->date() - itv.date();
+        towardsScenes(itv, from);
+        for(const auto& proc : itv.processes)
+          if(const auto pos = proc.magneticPosition(o, t + from))
+            towards(pos->time - from);
+      }
+    }
+
     if(shift)
     {
       towardsScenes(this->model(), *shift);

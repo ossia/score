@@ -50,6 +50,7 @@
 #include <Scenario/Inspector/Scene/SceneMessagesModel.hpp>
 #include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -2531,6 +2532,73 @@ TEST_CASE("a marker of a box can be after its default duration", "[integration][
         CHECK(row().bandRect(0).width() > 6.);
       }
     }
+  });
+}
+
+TEST_CASE("the markers of a box go to what is around it", "[integration][scenes][markers][magnetism][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    auto& scenar = score::test::base_scenario(*doc);
+    Macro macro{new AddProcessInNewBoxMacro, doc->context()};
+    const auto ms = [](double v) { return TimeVal::fromMsecs(v); };
+    auto& box = macro.createBox(scenar, ms(1013), ms(9000), 0.1);
+    auto& first = macro.createBox(scenar, ms(2000), ms(3017), 0.4);
+    auto& second = macro.createIntervalAfter(scenar, first.endState(), {ms(8000), 0.4});
+    macro.commit();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new AddScene{box, QStringLiteral("Verse")});
+    disp.submit(new AddSceneMarker{box, ms(4500), box.scenes()->scenes[0].id});
+    disp.submit(new AddScene{second, QStringLiteral("In")});
+    disp.submit(new AddSceneMarker{second, ms(3111), second.scenes()->scenes[0].id});
+    auto pres = score::IDocument::get<Scenario::ScenarioDocumentPresenter>(*doc);
+    auto& settings = app.settings<Scenario::Settings::Model>();
+    const bool grid = settings.getMagneticMeasures();
+    settings.setMagneticMeasures(false);
+    pres->setZoomRatio(ms(20).impl);
+    process_events();
+
+    const auto row = [&]() -> Scenario::SceneRow& {
+      for(auto item : pres->view().scene().items())
+        if(auto v = dynamic_cast<Scenario::TemporalIntervalView*>(item);
+           v && &v->presenter().model() == &box && v->presenter().sceneRow())
+          return *v->presenter().sceneRow();
+      FAIL("no row");
+      std::abort();
+    };
+    const auto pixels = [&](const TimeVal& t) { return t.toPixels(pres->zoomRatio()); };
+    //! Where the marker goes when it is dragged there, in the scenario
+    const auto place = [&](double at) {
+      const double from = pixels(box.sceneMarkers()[0].date) + 14.;
+      const double to = pixels(ms(at) - box.date()) + 14.;
+      const auto mouse = [&](QEvent::Type t, double x) {
+        auto& on = row();
+        QGraphicsSceneMouseEvent ev{t};
+        ev.setButton(Qt::LeftButton);
+        ev.setButtons(
+            t == QEvent::GraphicsSceneMouseRelease ? Qt::NoButton : Qt::LeftButton);
+        ev.setPos({x, 5.});
+        ev.setScenePos(on.mapToScene(ev.pos()));
+        ev.setButtonDownPos(Qt::LeftButton, {from, 5.});
+        ev.setButtonDownScenePos(Qt::LeftButton, on.mapToScene({from, 5.}));
+        on.scene()->sendEvent(&on, &ev);
+      };
+      mouse(QEvent::GraphicsSceneMousePress, from);
+      mouse(QEvent::GraphicsSceneMouseMove, from + (to > from ? 20. : -20.));
+      mouse(QEvent::GraphicsSceneMouseMove, to);
+      mouse(QEvent::GraphicsSceneMouseRelease, to);
+      process_events();
+      return box.sceneMarkers()[0].date + box.date();
+    };
+    // The states
+    CHECK(place(2060) == ms(2000));
+    CHECK(place(2960) == ms(3017));
+    CHECK(place(8040) == ms(8000));
+    // The scenes of another box
+    CHECK(place(3017 + 3111 + 60) == ms(3017) + ms(3111));
+    // Far from all
+    CHECK(std::abs(pixels(place(5000) - ms(5000))) <= 1.);
+    settings.setMagneticMeasures(grid);
   });
 }
 
