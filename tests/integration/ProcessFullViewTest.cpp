@@ -1375,6 +1375,27 @@ void libraryDoubleClick(
 }
 
 TEST_CASE(
+    "A library double-click with nothing selected adds to the interval shown",
+    "[integration][ui][gui][library]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    REQUIRE(!pres.isNodal());
+    doc->context().selectionStack.pushNewSelection(Selection{});
+    spin();
+    const auto n = base.processes.size();
+    libraryDoubleClick(ctx, *doc, "Automation (float)");
+    spin();
+    CHECK(base.processes.size() == n + 1);
+    CHECK(base.fullView().size() == base.processes.size());
+    doc->commandStack().undo();
+    CHECK(base.processes.size() == n);
+  });
+}
+
+TEST_CASE(
     "The timeline is where it was left when it comes back",
     "[integration][ui][gui][scroll]")
 {

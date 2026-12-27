@@ -38,19 +38,8 @@ public:
       {
         m_view.expandAll();
 
-        if(m_proxy.hasChildren(m_view.rootIndex()))
-        {
-          auto item_to_select = m_view.rootIndex();
-          while(m_proxy.hasChildren(item_to_select))
-          {
-            // A folder not read yet says that it has something, without giving it
-            const auto first = m_proxy.index(0, 0, item_to_select);
-            if(!first.isValid())
-              break;
-            item_to_select = first;
-          }
-          m_view.setCurrentIndex(item_to_select);
-        }
+        if(const auto best = m_proxy.bestMatch(m_view.rootIndex()); best.isValid())
+          m_view.setCurrentIndex(best);
       }
     }
 

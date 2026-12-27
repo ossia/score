@@ -70,14 +70,24 @@ bool RecursiveFilterProxy::hasAcceptedChildren(
   return false;
 }
 
+bool ProcessFilterProxy::filterAcceptsRow(int srcRow, const QModelIndex& srcParent) const
+{
+  return m_query.empty()
+         || rankOf(sourceModel()->index(srcRow, 0, srcParent)).best != no_answer;
+}
+
 bool ProcessFilterProxy::filterAcceptsRowItself(
     int srcRow, const QModelIndex& srcParent) const
 {
-  QModelIndex index = sourceModel()->index(srcRow, 0, srcParent);
-  auto model = static_cast<ProcessesItemModel*>(sourceModel());
-  auto& node = model->nodeFromModelIndex(index);
+  return m_query.empty()
+         || rankOf(sourceModel()->index(srcRow, 0, srcParent)).own != no_answer;
+}
 
-  return node.prettyName.contains(m_textPattern, Qt::CaseInsensitive)
-         || node.searchText.contains(m_textPattern, Qt::CaseInsensitive);
+bool ProcessFilterProxy::lessThan(
+    const QModelIndex& left, const QModelIndex& right) const
+{
+  const int l = rankOf(left).best;
+  const int r = rankOf(right).best;
+  return l != r ? l < r : left.row() < right.row();
 }
 }

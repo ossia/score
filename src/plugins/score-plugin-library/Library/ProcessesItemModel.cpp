@@ -110,6 +110,14 @@ ProcessNode& ProcessesItemModel::addCategory(const QString& c)
   return *node;
 }
 
+//! Those that need more to be made have tags for each plug-in, not of their own.
+static QString tagsOf(const Process::ProcessModelFactory& fact)
+{
+  if(fact.flags() & Process::ProcessFlags::RequiresCustomData)
+    return {};
+  return fact.descriptor(QString{}).tags.join(QLatin1Char(' '));
+}
+
 void ProcessesItemModel::rescan()
 {
   auto& procs = context.interfaces<Process::ProcessFactoryList>();
@@ -144,7 +152,8 @@ void ProcessesItemModel::rescan()
     for(const auto& [_, p] : e.second)
     {
       auto& node = cat.emplace_back(
-          ProcessData{{p->concreteKey(), p->prettyName(), {}}, QIcon{}}, &cat);
+          ProcessData{{p->concreteKey(), p->prettyName(), {}}, QIcon{}, tagsOf(*p)},
+          &cat);
       m_anchors[p->concreteKey()] = &node;
     }
   }
@@ -226,7 +235,7 @@ void ProcessesItemModel::on_newPlugin(const score::InterfaceBase& base)
   const int row = std::distance(cat->begin(), pos);
   beginInsertRows(indexFromNode(*cat), row, row);
   auto& node
-      = cat->emplace(pos, ProcessData{{fact.concreteKey(), name, {}}, QIcon{}}, cat);
+      = cat->emplace(pos, ProcessData{{fact.concreteKey(), name, {}}, QIcon{}, tagsOf(fact)}, cat);
   endInsertRows();
   m_anchors[fact.concreteKey()] = &node;
 }

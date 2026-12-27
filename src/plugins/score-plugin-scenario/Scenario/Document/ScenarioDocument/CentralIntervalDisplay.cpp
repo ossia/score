@@ -296,13 +296,22 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
 {
   if(dat.key == Library::snippetKey())
     insertSnippet(dat.customData);
-  else
-    addProcessToSelection(parent, dat);
+  else if(!addProcessToSelection(parent, dat))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    m.createProcessInNewSlot(parent.displayedInterval(), dat);
+    m.commit();
+  }
 }
 
 void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
 {
-  addPresetToSelection(parent, dat);
+  if(!addPresetToSelection(parent, dat))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    m.loadProcessFromPreset(parent.displayedInterval(), dat);
+    m.commit();
+  }
 }
 
 void CentralIntervalDisplay::on_visibleRectChanged(const QRectF&)
