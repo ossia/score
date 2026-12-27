@@ -27,6 +27,79 @@ ClipsCommand::ClipsCommand(Edit edit)
 {
 }
 
+static void leaveClips(const score::AggregateCommand& all, const score::DocumentContext& ctx)
+{
+  for(const auto cmd : all.commands())
+    if(const auto clips = dynamic_cast<const ClipsCommand*>(cmd))
+      for(const auto& l : clips->edit().launchers)
+        if(const auto launcher = l.owner.try_find(ctx))
+        {
+          for(const auto& [id, saved] : l.added)
+            if(const auto it = launcher->clips.find(id); it != launcher->clips.end())
+              launcher->leaving(*it);
+          if(l.removed.empty())
+            continue;
+          for(const auto& c : l.changed)
+            if(c.before.lane != c.after.lane || c.before.scene != c.after.scene)
+              if(const auto it = launcher->clips.find(c.id); it != launcher->clips.end())
+                launcher->returning(*it);
+        }
+}
+
+namespace
+{
+struct LaunchersReplay
+{
+  LaunchersReplay(const score::AggregateCommand& all, const score::DocumentContext& ctx)
+      : all{all}
+      , ctx{ctx}
+  {
+    tell(true);
+  }
+  ~LaunchersReplay() { tell(false); }
+  LaunchersReplay(const LaunchersReplay&) = delete;
+  LaunchersReplay& operator=(const LaunchersReplay&) = delete;
+
+  void tell(bool b) const
+  {
+    for(const auto cmd : all.commands())
+      if(const auto clips = dynamic_cast<const ClipsCommand*>(cmd))
+        for(const auto& l : clips->edit().launchers)
+          if(const auto launcher = l.owner.try_find(ctx))
+            launcher->replaying(b);
+  }
+
+  const score::AggregateCommand& all;
+  const score::DocumentContext& ctx;
+};
+}
+
+void EditLauncher::undo(const score::DocumentContext& ctx) const
+{
+  const LaunchersReplay replay{*this, ctx};
+  leaveClips(*this, ctx);
+  AggregateCommand::undo(ctx);
+}
+
+void EditLauncher::redo(const score::DocumentContext& ctx) const
+{
+  const LaunchersReplay replay{*this, ctx};
+  AggregateCommand::redo(ctx);
+}
+
+void DropInLauncher::undo(const score::DocumentContext& ctx) const
+{
+  const LaunchersReplay replay{*this, ctx};
+  leaveClips(*this, ctx);
+  AggregateCommand::undo(ctx);
+}
+
+void DropInLauncher::redo(const score::DocumentContext& ctx) const
+{
+  const LaunchersReplay replay{*this, ctx};
+  AggregateCommand::redo(ctx);
+}
+
 void ClipsCommand::undo(const score::DocumentContext& ctx) const
 {
   m_edit.undo(ctx);
@@ -57,12 +130,32 @@ static void updateEdits(std::vector<E>& edits, const std::vector<E>& next)
       else
         it->changed.push_back(c);
     }
+    if constexpr(requires { t.lanes; })
+    {
+      if(t.lanes && it->lanes)
+        it->lanes->after = t.lanes->after;
+      else if(t.lanes)
+        it->lanes = t.lanes;
+
+      for(const auto& o : t.addedPorts)
+        it->addedPorts.push_back(o);
+      for(const auto& n : t.portNames)
+      {
+        auto same
+            = ossia::find_if(it->portNames, [&](const auto& o) { return o.id == n.id; });
+        if(same != it->portNames.end())
+          same->after = n.after;
+        else
+          it->portNames.push_back(n);
+      }
+    }
   }
 }
 
 void ClipsCommand::update(const Edit& next)
 {
   updateEdits(m_edit.tracks, next.tracks);
+  updateEdits(m_edit.launchers, next.launchers);
 }
 
 template <typename E>
@@ -72,6 +165,14 @@ static bool sameTargets(const std::vector<E>& edits, const std::vector<E>& next)
     const auto it = ossia::find_if(next, [&](const E& n) { return n.owner == e.owner; });
     if(it == next.end() || it->changed.size() != e.changed.size())
       return false;
+    if constexpr(requires { e.lanes; })
+    {
+      if(e.lanes.has_value() != it->lanes.has_value())
+        return false;
+      for(const auto* l : {&e, &*it})
+        if(!l->addedPorts.empty() || !l->portNames.empty())
+          return false;
+    }
     return ossia::all_of(e.changed, [&](const auto& c) {
       return ossia::any_of(it->changed, [&](const auto& n) { return n.id == c.id; });
     });
@@ -80,7 +181,8 @@ static bool sameTargets(const std::vector<E>& edits, const std::vector<E>& next)
 
 bool ClipsCommand::changesTheSameAs(const Edit& next) const noexcept
 {
-  return sameTargets(m_edit.tracks, next.tracks);
+  return sameTargets(m_edit.tracks, next.tracks)
+         && sameTargets(m_edit.launchers, next.launchers);
 }
 
 void ClipsCommand::serializeImpl(DataStreamInput& s) const

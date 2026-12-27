@@ -15,6 +15,7 @@
 
 #include <Clips/ClipPorts.hpp>
 #include <Clips/Commands/Edit.hpp>
+#include <Clips/Launcher/LanePorts.hpp>
 #include <Clips/Track/Copy.hpp>
 
 #include <score/document/DocumentContext.hpp>
@@ -127,7 +128,7 @@ Model::Ports::newOutletsFor(const QObject&) const
         return makeAdd(false, type, {});
       }});
   };
-  for(const auto type : clipOutputTypes)
+  for(const auto type : Launcher::LanePorts::types)
     offer(type);
   offer(Process::PortType::Message);
   return res;

@@ -64,7 +64,6 @@
 #include <LocalTree/ScriptableReference.hpp>
 #include <Library/Snippet.hpp>
 
-#include <score/model/Skin.hpp>
 #include <QTimer>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
@@ -1086,7 +1085,7 @@ void ScenarioDocumentPresenter::on_visibleRectChanged(const QRectF& rect)
   } vis{rect};
 
   ossia::visit(vis, this->m_centralDisplay);
-  updateSoloHeight();
+  updateSlotHeights();
 }
 
 NodeCanvas* ScenarioDocumentPresenter::nodeCanvas() const noexcept
@@ -1107,7 +1106,6 @@ TimeVal ScenarioDocumentPresenter::wholeDuration() const
 {
   auto whole = displayedInterval().contentDuration();
   // A process shown alone: its own whole length, hosted ones included.
-  auto whole = c.contentDuration();
   if(auto proc = m_displayedProcess.data(); proc && m_soloSavedView)
     whole = std::max(whole, TimeVal{proc->contentDuration() * 1.1});
   return whole;
@@ -1132,8 +1130,6 @@ void ScenarioDocumentPresenter::startTimeBar()
   gv.currentTimebar = &displayedInterval().duration;
   gv.timebarPlaying = true;
   updateTimeBar();
-
-  view().updateBackgroundMode();
 }
 
 void ScenarioDocumentPresenter::stopTimeBar()
@@ -1188,10 +1184,12 @@ void ScenarioDocumentPresenter::on_windowSizeChanged(QSize sz)
 
   view().timeRuler().setWidth(new_w);
 
-  // Update the time interval if the window is greater.
+  // Update the time interval if the window is greater. The nodes, which have more
+  // room, do not show it.
   auto& c = displayedInterval();
   auto visible_rect = view().visibleSceneRect();
-  if(visible_rect.width() > c.duration.guiDuration().toPixels(m_zoomRatio))
+  if(!isNodal()
+     && visible_rect.width() > c.duration.guiDuration().toPixels(m_zoomRatio))
   {
     auto t = TimeVal::fromPixels(visible_rect.width(), m_zoomRatio);
     auto min_time = c.contentDuration();
@@ -1200,7 +1198,7 @@ void ScenarioDocumentPresenter::on_windowSizeChanged(QSize sz)
   }
 
   updateMinimap();
-  updateSoloHeight();
+  updateSlotHeights();
   window_size_set = true;
 }
 
@@ -1434,6 +1432,42 @@ static bool inChain(const Process::ProcessModel& proc)
   return host && !host->chainedSignals().empty();
 }
 
+Dataflow::HostPresenter* ScenarioDocumentPresenter::graphToAddIn() const
+{
+  auto& gv = view().view();
+  const auto& selection = context().selectionStack.currentSelection();
+  if(selection.size() > 1)
+    return nullptr;
+  const QObject* selected = selection.empty() ? nullptr : selection.at(0).data();
+
+  // The one under the mouse, unless something else than what it is in is
+  // selected
+  const QPoint at = gv.mapFromGlobal(QCursor::pos());
+  if(gv.viewport()->rect().contains(at))
+    for(auto item = gv.itemAt(at); item; item = item->parentItem())
+      if(auto host = dynamic_cast<Dataflow::HostView*>(item); host && host->presenter())
+      {
+        if(!selected)
+          return host->presenter();
+        for(const QObject* o = &host->presenter()->model();
+            qobject_cast<const Process::ProcessModel*>(o); o = o->parent())
+          if(o == selected)
+            return host->presenter();
+        break;
+      }
+
+  // The one of the process selected, or shown alone
+  if(m_displayedProcess)
+    for(auto item : gv.scene()->items())
+      if(auto host = dynamic_cast<Dataflow::HostView*>(item);
+         host && host->presenter() && host->isVisible())
+        if(auto model = &host->presenter()->model();
+           model == selected
+           || (!selected && (model == m_displayedProcess || model == shownProcess())))
+          return host->presenter();
+  return nullptr;
+}
+
 void ScenarioDocumentPresenter::pickProcessToAdd()
 {
   // What is selected out of the process shown alone is hidden: nothing goes
@@ -1448,6 +1482,9 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
   for(const auto& obj : selection)
   {
     auto port = qobject_cast<const Process::Port*>(obj.data());
+    if(!port && selection.size() == 1)
+      if(auto node = qobject_cast<const Process::ProcessModel*>(obj.data()))
+        port = endOfChain(*node);
     if(!port)
       continue;
     auto proc = qobject_cast<const Process::ProcessModel*>(port->parent());
@@ -1464,13 +1501,16 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
         return;
       auto& sel = self->context().selectionStack;
       const auto type = from->type();
+      const auto named = [&](Process::ProcessModel& created, score::Dispatcher& disp) {
+        keepPickedName(created, p.name, self->context().app, disp);
+      };
       if(auto outlet = qobject_cast<const Process::Outlet*>(from.data()))
       {
         if(p.preset)
           loadPresetAfterPort(*self, *p.preset, *source, *outlet);
         else
           createProcessAfterPort(
-              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, {},
+              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, named,
               *source, *outlet);
         // They select the new process
         if(auto added = selectedProcess(sel); added && added != source)
@@ -1483,7 +1523,7 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
           loadPresetBeforePort(*self, *p.preset, *source, *inlet);
         else
           createProcessBeforePort(
-              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, {},
+              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, named,
               *source, *inlet);
         if(auto added = selectedProcess(sel); added && added != source)
           if(auto next = firstInletOfType(*added, type))
@@ -1491,6 +1531,29 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
       }
     },
         Library::PickerOptions{portFilter(*port)});
+    return;
+  }
+
+  {
+    auto& gv = view().view();
+    const QPoint at = gv.mapFromGlobal(QCursor::pos());
+    if(gv.viewport()->rect().contains(at))
+      for(auto item = gv.itemAt(at); item; item = item->parentItem())
+        if(auto adds = dynamic_cast<AddsProcesses*>(item);
+           adds && adds->addProcessAt(gv.mapToScene(at)))
+          return;
+    // The keyboard may be in it with the mouse elsewhere
+    if(auto adds = dynamic_cast<AddsProcesses*>(gv.scene()->focusItem());
+       adds && adds->addProcessAt(gv.mapToScene(at)))
+      return;
+  }
+
+  // The emptiness of the graph of a process: anything can go there.
+  if(auto graph = graphToAddIn())
+  {
+    auto& gv = view().view();
+    graph->openProcessPicker(
+        graph->nodePosition(gv.mapToScene(gv.mapFromGlobal(QCursor::pos()))));
     return;
   }
 
@@ -1505,11 +1568,11 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
   if(chains && selection.size() == 1)
   {
     // From a node, what can be cabled after the outlet it would be cabled
-    // from, as from that outlet
+    // from, as from that outlet; beside an effect of a lane, modulators too
     Library::PickerOptions options;
     if(auto proc = qobject_cast<const Process::ProcessModel*>(selection.at(0).data()))
     {
-      if(auto out = firstSignalOutlet(*proc))
+      if(auto out = firstSignalOutlet(*proc); out && !inChain(*proc))
         options.ports = portFilter(*out);
     }
     // In a cable, what can take what its source sends
@@ -1585,10 +1648,12 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
   QPointer<const IntervalModel> itv = target;
   pickProcess(
       ctx.app, Process::ProcessFlags::SupportsTemporal,
-      [itv, &ctx](const Library::PickedProcess& p) {
-    if(!itv)
+      [itv, &ctx, self = QPointer{this}](const Library::PickedProcess& p) {
+    if(!itv || !self)
       return;
-    addPickedProcessAndSelect(ctx, new Command::AddProcessInNewSlot, *itv, p);
+    self->addInSight([&] {
+      addPickedProcessAndSelect(ctx, new Command::AddProcessInNewSlot, *itv, p);
+    });
   });
 }
 
@@ -2271,6 +2336,8 @@ void ScenarioDocumentPresenter::leaveProcess()
     }
     m_soloSavedView.reset();
   }
+  if(const auto host = m_displayedProcess ? m_displayedProcess->asHost() : nullptr)
+    host->shownChildChanged.disconnect<&ScenarioDocumentPresenter::showProcessPath>(this);
   m_displayedProcess = nullptr;
   disconnect(m_processConnection);
   for(auto removing : m_processContainers)
@@ -2281,7 +2348,24 @@ void ScenarioDocumentPresenter::leaveProcess()
 
 void ScenarioDocumentPresenter::setDisplayedProcess(const Process::ProcessModel* proc)
 {
-  if(!proc || proc == m_displayedProcess)
+  if(!proc)
+    return;
+  if(const auto host = Process::asHost(proc->parent()); host && host->showChild(*proc))
+  {
+    setDisplayedProcess(&host->hostProcess());
+    // What is added goes in it
+    const auto inIt = [&](const auto& selected) {
+      for(const QObject* o = selected.data(); o; o = o->parent())
+        if(o == proc)
+          return true;
+      return false;
+    };
+    if(shownProcess() == proc
+       && !ossia::any_of(m_context.selectionStack.currentSelection(), inIt))
+      score::SelectionDispatcher{m_context.selectionStack}.select(*proc);
+    return;
+  }
+  if(proc == m_displayedProcess)
     return;
   auto factory = m_context.processList.findDefaultFactory(*proc);
   if(!factory || !factory->hasFullView(*proc))
@@ -2335,9 +2419,25 @@ void ScenarioDocumentPresenter::setDisplayedProcess(const Process::ProcessModel*
   }
 
   displayInterval(*itv);
-  view().addressBar().setTargetObject(score::IDocument::unsafe_path(*proc));
+  if(const auto host = proc->asHost())
+    host->shownChildChanged.connect<&ScenarioDocumentPresenter::showProcessPath>(this);
+  showProcessPath();
   updateBackButton();
   updateViewSelector();
+}
+
+const Process::ProcessModel* ScenarioDocumentPresenter::shownProcess() const noexcept
+{
+  const auto shown = m_displayedProcess.data();
+  const auto host = shown ? shown->asHost() : nullptr;
+  const auto child = host ? host->shownChild() : nullptr;
+  return child ? child : shown;
+}
+
+void ScenarioDocumentPresenter::showProcessPath()
+{
+  if(const auto shown = shownProcess())
+    view().addressBar().setTargetObject(score::IDocument::unsafe_path(*shown));
 }
 
 void ScenarioDocumentPresenter::on_processRemoving(const Process::ProcessModel& p)
@@ -2415,7 +2515,7 @@ void ScenarioDocumentPresenter::showProcessDisplay()
     ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay)->init();
     if(auto fv = dynamic_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
       fv->setSolo(proc);
-    updateSoloHeight();
+    updateSlotHeights();
 
     // The process's whole duration.
     QPointer<const Process::ProcessModel> shown = proc;
@@ -2461,19 +2561,20 @@ void ScenarioDocumentPresenter::showProcessDisplay()
   }
 }
 
-void ScenarioDocumentPresenter::updateSoloHeight()
+void ScenarioDocumentPresenter::updateSlotHeights()
 {
-  if(!m_displayedProcess)
-    return;
   if(auto fv = dynamic_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
   {
     // The scene is the interval's view and its margin: the slot takes what
     // the view has left once the headers and the footer are counted, so that
     // nothing is left to scroll to.
-    const double h = view().view().viewport()->height();
-    fv->setSoloHeight(
-        h - FullViewSceneMargin - IntervalHeader::headerHeight()
-        - SlotHeader::headerHeight() - SlotFooter::footerHeight());
+    const double h = view().view().viewport()->height() - FullViewSceneMargin
+                     - IntervalHeader::headerHeight();
+    if(m_displayedProcess)
+      fv->setSoloHeight(
+          h - fv->slotsTop() - SlotHeader::headerHeight() - SlotFooter::footerHeight());
+    else
+      fv->shareHeight(h);
   }
 }
 
@@ -2590,11 +2691,15 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
     return;
   }
 
-  // The first time a box holding only nodes is opened: as nodes, where they
-  // are all shown. After that, each interval is shown in the mode it was
-  // left in.
-  // The interval keeps, in the document, whether that was decided.
-  if(!interval.viewModeSettled() && !interval.processes.empty())
+  // Until a mode is chosen for it: what has something in time is shown in time, and
+  // the others as nodes. The interval keeps, in the document, whether one was.
+  // The inputs and outputs that a clip gets from its lane are nothing in it yet.
+  const bool hasContent
+      = ossia::any_of(interval.processes, [](const Process::ProcessModel& p) {
+    return !p.madeByParent();
+  });
+  if(!interval.viewModeSettled() && hasContent
+     && &interval != &model().baseInterval())
   {
     const auto& slots = interval.smallView();
     const bool onlyNodes
@@ -2864,6 +2969,25 @@ void ScenarioDocumentPresenter::setNewSelection(const Selection& old, const Sele
     }
   }
 
+  // Clips of several tracks can be selected together
+  std::vector<QPointer<Process::ProcessModel>> selectedIn;
+  for(const auto& elt : s)
+  {
+    if(qobject_cast<Process::ProcessModel*>(elt.data())
+       || qobject_cast<Process::Port*>(elt.data())
+       || qobject_cast<Process::Cable*>(elt.data()))
+      continue;
+    if(auto proc = Process::parentProcess(elt.data());
+       proc && !ossia::contains(selectedIn, proc))
+      selectedIn.push_back(proc);
+  }
+  for(const auto& proc : std::exchange(m_selectedIn, std::move(selectedIn)))
+    if(proc && !ossia::contains(m_selectedIn, proc))
+    {
+      proc->setSelection(Selection{});
+      proc->selection.set(false);
+    }
+
   // Manages the selection (different case if we're
   // selecting something in a process, or something in full view)
   if(s.empty())
@@ -2896,8 +3020,6 @@ void ScenarioDocumentPresenter::setNewSelection(const Selection& old, const Sele
   {
     displayedElements.setSelection(Selection{});
 
-    // We know by the presenter that all objects
-    // in a given selection are in the same Process.
     std::vector<Process::ProcessModel*> selectedProcesses;
     for(auto& elt : s)
     {
@@ -2922,6 +3044,13 @@ void ScenarioDocumentPresenter::setNewSelection(const Selection& old, const Sele
           process->selection.set(false);
         }
         newProc->selection.set(true);
+
+        for(const auto& other : m_selectedIn)
+          if(other && other != newProc)
+          {
+            other->setSelection(s);
+            other->selection.set(true);
+          }
 
         m_processSelectionConnections.push_back(connect(
             newProc, &Process::ProcessModel::identified_object_destroying, this,

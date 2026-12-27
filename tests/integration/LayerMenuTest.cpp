@@ -68,6 +68,11 @@ constexpr TestedProcess processes[]{
     {"c189e507-3afa-4a53-9369-e38860e6bb2d", "Rescale midi", true},         // Piano roll
     {"49047204-5c1e-4b54-9f43-2b583f664b2e", "Random steps", true}, // Pattern sequencer
     {"c953fa55-65f0-4b93-8bfc-54780250d2b8", "Randomize", false},     // Step sequencer
+    {"6c1f2a0e-93f4-4d0b-8a57-51f0c7de8e2b", nullptr, true},          // Messages
+    {"9d3e5b1c-7a42-4c0f-8e6b-2f1a6c94d7e5", nullptr, true},          // Effect sequencer
+    {"7a2b4c36-5a0e-4a8b-9f3e-3a1d9f0c6b55", nullptr, true},          // Note rack
+    {"6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", nullptr, true},          // Clip launcher
+    {"2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2", nullptr, true},          // Clip track
 };
 
 void settle()

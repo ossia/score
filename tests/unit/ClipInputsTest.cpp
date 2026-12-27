@@ -1,4 +1,4 @@
-// What comes in the clips of tracks from outside of them.
+// What comes in the clips of tracks and launchers from outside of them.
 
 #include "AllocCounter.hpp"
 #include "ClipsFixture.hpp"
@@ -11,6 +11,9 @@
 
 #include <Clips/ClipPorts.hpp>
 #include <Clips/Commands/Forwarding.hpp>
+#include <Clips/Launcher/Launch.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Dataflow/UserPorts.hpp>
 #include <Media/Merger/Model.hpp>
@@ -325,6 +328,244 @@ TEST_CASE("A clip hears the same on another track", "[clips][inputs][copy]")
     }
     f.doc->commandStack().undo();
     CHECK(f.json() == before);
+  });
+}
+
+namespace
+{
+Launcher::Model& addLauncher(Fixture& f)
+{
+  auto proc
+      = score::test::add_process(*f.doc, "6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", {});
+  REQUIRE(proc);
+  return static_cast<Launcher::Model&>(*proc);
+}
+
+//! As a drop on a cell does
+LauncherClip& dropEffect(Fixture& f, Launcher::Model& l, int lane, int row)
+{
+  Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+  Launcher::Grid grid{m, l};
+  const auto [on, scene] = grid.cell({lane, row});
+  const auto id = grid.edit.create(l, on, scene, samples(rate), [](LauncherClip& c) {
+    auto p = c.placement();
+    p.settings.end = EndMode::Loop;
+    p.launch.quantization = 0.;
+    c.setPlacement(p);
+  });
+  m.submit(new Command::AddClips{grid.edit.finish()});
+  auto& c = l.clips.at(id);
+  REQUIRE(m.createProcessInNewSlot(
+      c.content(), Metadata<ConcreteKey_k, Media::Merger::Model>::get(), {}));
+  forwardOutlets(m, c.content());
+  m.commit();
+  return c;
+}
+
+Process::Inlet& inletOf(const Launcher::Model& l, int lane, int n = 0)
+{
+  const auto all = l.lanePorts().inletsOf(l.lanes()[lane].id);
+  REQUIRE(ossia::valid_index(n, all));
+  return *all[n];
+}
+}
+
+TEST_CASE("An effect put in a lane gets the inlet it needs", "[launcher][inputs][undo]")
+{
+  inApp([](Fixture& f) {
+    auto& l = addLauncher(f);
+    auto& stack = f.doc->commandStack();
+    const auto empty = f.json();
+    auto& a = dropEffect(f, l, 0, 0);
+    REQUIRE(l.inlets().size() == 3);
+    CHECK(hears(a, inletOf(l, 0)));
+    const auto lane = Launcher::laneName(l.lanes(), l.lanes()[0]);
+    CHECK(inletOf(l, 0).name() == lane + " Audio In");
+    CHECK(inputs(a)->outlets()[0]->name() == "Audio In");
+
+    const auto one = f.json();
+    auto& b = dropEffect(f, l, 0, 1);
+    CHECK(l.inlets().size() == 3);
+    CHECK(hears(b, inletOf(l, 0)));
+    auto& c = dropEffect(f, l, 1, 0);
+    CHECK(l.inlets().size() == 4);
+    CHECK(hears(c, inletOf(l, 1)));
+    CHECK(heard(c) == 1);
+
+    const auto all = f.json();
+    for(int i = 0; i < 2; i++)
+      stack.undo();
+    CHECK(f.json() == one);
+    stack.undo();
+    CHECK(f.json() == empty);
+    for(int i = 0; i < 3; i++)
+      stack.redo();
+    CHECK(f.json() == all);
+
+    for(auto copy : {score::test::reload_via_json(score::GUIAppContext(), *f.doc),
+                     score::test::reload_via_bytes(score::GUIAppContext(), *f.doc)})
+    {
+      REQUIRE(copy);
+      CHECK(score::test::save_as_json(*copy) == all);
+    }
+  });
+}
+
+TEST_CASE("The inlets of a lane follow it", "[launcher][inputs][undo]")
+{
+  inApp([](Fixture& f) {
+    using namespace Launcher;
+    auto& source = outside(f);
+    auto& l = addLauncher(f);
+    const auto a = dropEffect(f, l, 0, 0).id();
+    const auto b = dropEffect(f, l, 1, 0).id();
+    cable(f, source, inletOf(l, 0));
+    cable(f, source, inletOf(l, 1));
+    const auto lane = l.lanes()[0].id;
+    const auto before = f.json();
+    EditBuilder edit{f.ctx};
+
+    SECTION("when it is renamed")
+    {
+      changeLane(edit, l, lane, [](Lane& l) { l.name = "Voice"; });
+      f.submit<Command::EditLanes>(edit);
+      CHECK(inletOf(l, 0).name() == "Voice Audio In");
+      CHECK(inputs(l.clips.at(a))->outlets()[0]->name() == "Audio In");
+      submit(f, l.userPorts()->makeRename(inletOf(l, 0), "Voice Mic"));
+      CHECK(inputs(l.clips.at(a))->outlets()[0]->name() == "Mic");
+      f.doc->commandStack().undo();
+    }
+    SECTION("when it is moved")
+    {
+      moveLane(edit, l, lane, 1);
+      f.submit<Command::EditLanes>(edit);
+      CHECK(l.lanePorts().laneOf(*l.inlets()[2]) == l.lanes()[0].id);
+      CHECK(l.lanePorts().laneOf(*l.inlets()[3]) == lane);
+      CHECK(hears(l.clips.at(a), inletOf(l, 1)));
+    }
+    SECTION("when it is copied")
+    {
+      duplicateLane(edit, l, lane);
+      f.submit<Command::EditLanes>(edit);
+      REQUIRE(l.lanes().size() == 3);
+      CHECK(l.inlets().size() == 5);
+      CHECK(inletOf(l, 1).cables().size() == 1);
+      CHECK(source.cables().size() == 3);
+      const auto copy = l.at(l.lanes()[1].id, l.clips.at(a).scene());
+      REQUIRE(copy);
+      CHECK(hears(*copy, inletOf(l, 1)));
+    }
+    SECTION("when it is removed")
+    {
+      removeLane(edit, l, lane);
+      f.submit<Command::EditLanes>(edit);
+      CHECK(l.inlets().size() == 3);
+      CHECK(source.cables().size() == 1);
+      CHECK(hears(l.clips.at(b), inletOf(l, 0)));
+    }
+    SECTION("when one is removed")
+    {
+      submit(f, l.userPorts()->makeRemove(inletOf(l, 0)));
+      CHECK(heard(l.clips.at(a)) == 0);
+      CHECK(heard(l.clips.at(b)) == 1);
+      CHECK(source.cables().size() == 1);
+      f.doc->commandStack().undo();
+      CHECK(f.json() == before);
+      f.doc->commandStack().redo();
+    }
+    SECTION("when one is added")
+    {
+      auto cmd = l.lanePorts().makeAdd(lane, true, Process::PortType::Audio, "Key");
+      submit(f, cmd);
+      CHECK(l.lanePorts().laneOf(*l.inlets()[3]) == lane);
+      CHECK(heard(l.clips.at(a)) == 2);
+      CHECK(heard(l.clips.at(b)) == 1);
+    }
+    f.doc->commandStack().undo();
+    CHECK(f.json() == before);
+  });
+}
+
+TEST_CASE("A clip hears the inlets of the lane it goes to", "[launcher][inputs][copy]")
+{
+  inApp([](Fixture& f) {
+    using namespace Launcher;
+    auto& source = outside(f);
+    auto& l = addLauncher(f);
+    const auto a = dropEffect(f, l, 0, 0).id();
+    dropEffect(f, l, 1, 1);
+    dropEffect(f, l, 2, 2);
+    cable(f, source, inletOf(l, 0));
+    submit(f, l.userPorts()->makeRemove(inletOf(l, 2)));
+    const auto before = f.json();
+    EditBuilder edit{f.ctx};
+    auto p = l.clips.at(a).placement();
+
+    SECTION("which has one")
+    {
+      p.lane = l.lanes()[1].id;
+      edit.place(l.clips.at(a), p);
+      f.submit<Command::MoveClips>(edit);
+      CHECK(hears(l.clips.at(a), inletOf(l, 1)));
+      CHECK(l.inlets().size() == 4);
+    }
+    SECTION("which has none")
+    {
+      p.lane = l.lanes()[2].id;
+      edit.place(l.clips.at(a), p);
+      f.submit<Command::MoveClips>(edit);
+      CHECK(l.inlets().size() == 5);
+      CHECK(hears(l.clips.at(a), inletOf(l, 2)));
+      CHECK(source.cables().size() == 2);
+    }
+    SECTION("or those of a track")
+    {
+      auto& t = f.track();
+      const auto id = edit.copy(
+          l.clips.at(a), t,
+          Placement{.start = samples(0), .settings = {.length = samples(1000)}});
+      f.submit<Command::AddClips>(edit);
+      REQUIRE(t.inlets().size() == 1);
+      CHECK(t.inlets()[0]->name() == "Audio In");
+      CHECK(hears(t.clips.at(id), *t.inlets()[0]));
+      CHECK(source.cables().size() == 2);
+      return;
+    }
+    f.doc->commandStack().undo();
+    CHECK(f.json() == before);
+  });
+}
+
+TEST_CASE("The clips of a lane hear what is cabled to it", "[launcher][inputs][execution]")
+{
+  inApp([](Fixture& f) {
+    auto& source = outside(f);
+    auto& l = addLauncher(f);
+    auto& a = dropEffect(f, l, 0, 0);
+    auto& b = dropEffect(f, l, 1, 0);
+    cable(f, source, inletOf(l, 0));
+
+    score::test::OfflinePlayback p{*f.doc};
+    int64_t at = 0;
+    const auto play = [&](int n) {
+      auto out = p.play(n);
+      at += int64_t(n) * p.frames;
+      return out;
+    };
+    CHECK(silent(play(4), 0, 4 * 512));
+
+    Launcher::launch(l, {.clip = b.id(), .kind = Launcher::Request::Start});
+    play(4);
+    CHECK(silent(play(4), 0, 4 * 512));
+
+    Launcher::launch(l, {.clip = a.id(), .kind = Launcher::Request::Start});
+    play(4);
+    auto from = at;
+    CHECK(plays(play(4), 0, 4 * 512, from));
+
+    Launcher::launch(l, {.lane = l.lanes()[0].id, .quantization = 0., .kind = Launcher::Request::StopLane});
+    play(8);
+    CHECK(silent(play(4), 0, 4 * 512));
   });
 }
 

@@ -107,6 +107,7 @@ Process::ProcessModel* addPickedProcess(
   {
     score::Dispatcher_T disp{m};
     keepPickedName(*proc, p.name, interval.context().app, disp);
+    m.begin(*proc);
   }
   return proc;
 }

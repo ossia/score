@@ -67,6 +67,7 @@ void CentralIntervalDisplay::init()
 
   SCORE_ASSERT(itv_p);
 
+  parent.updateSlotHeights();
   parent.on_viewReady();
   parent.updateMinimap();
   // Before there is a zoom too: whether it shows changes the width to fit

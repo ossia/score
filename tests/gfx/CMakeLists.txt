@@ -1358,6 +1358,26 @@ score_add_gfx_process_test(video_text      GfxVideoTextProcess.cpp)
 score_add_gfx_process_test(removed_while_playing GfxRemovedWhilePlaying.cpp
                            score_plugin_engine)
 
+# Textures, meshes and scenes leaving nested intervals and Nodal processes.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd AND TARGET score_plugin_nodal)
+  score_add_gfx_process_test(forwarding GfxForwarding.cpp
+                             score_plugin_engine score_plugin_nodal
+                             score_plugin_avnd score_plugin_threedim)
+  # What has the address of a window, one over the other.
+  score_add_gfx_process_test(window_stack GfxWindowStack.cpp
+                             score_plugin_engine score_plugin_nodal
+                             score_plugin_avnd score_plugin_threedim)
+  if(TARGET score_plugin_clips)
+    score_add_gfx_process_test(clip_pictures GfxClipPictures.cpp
+                               score_plugin_engine score_plugin_nodal
+                               score_plugin_avnd score_plugin_threedim)
+    foreach(_t forwarding window_stack clip_pictures)
+      target_link_libraries(test_gfx_process_${_t} PRIVATE score_plugin_clips)
+      target_compile_definitions(test_gfx_process_${_t} PRIVATE SCORE_TEST_CLIPS=1)
+    endforeach()
+  endif()
+endif()
+
 # The raw-raster family lives in score_plugin_threedim while the three other
 # shader families live in score_plugin_gfx, and the whole point of the drop
 # layer is that they share ".fs" without stepping on each other -- so the drop

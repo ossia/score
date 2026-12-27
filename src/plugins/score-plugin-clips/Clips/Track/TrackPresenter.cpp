@@ -15,6 +15,7 @@
 #include <Scenario/Palette/Tool.hpp>
 
 #include <Clips/ClipPorts.hpp>
+#include <Clips/Launcher/Performance.hpp>
 #include <Clips/Track/Copy.hpp>
 #include <Clips/Track/Drop.hpp>
 #include <Clips/Track/TrackLayer.hpp>
@@ -70,64 +71,11 @@ const Model& trackOf(const TrackClip& clip)
   return *safe_cast<const Model*>(clip.parent());
 }
 
-int laneOf(const std::vector<Lane>& lanes, const Id<Lane>& lane)
+Launcher::CellIndex launcherCell(const Launcher::View& view, QPointF pos)
 {
-  const auto it = std::ranges::find(lanes, lane, &Lane::id);
-  return it != lanes.end() ? int(it - lanes.begin()) : -1;
-}
-
-QString laneName(const std::vector<Lane>& lanes, const Lane& lane)
-{
-  return lane.name.isEmpty() ? QObject::tr("Lane %1").arg(laneOf(lanes, lane.id) + 1)
-                             : lane.name;
-}
-
-Track::Model& createTrack(
-    Scenario::Command::Macro& macro, const Scenario::IntervalModel& interval,
-    const QString& name = {})
-{
-  constexpr QSizeF node_size{200., 100.};
-  return *safe_cast<Track::Model*>(macro.createProcessInNewSlot(
-      interval, Process::ProcessData{Metadata<ConcreteKey_k, Track::Model>::get(), name, {}},
-      Scenario::newProcessPositionInColumn(interval, node_size)));
-}
-
-Track::Model& makeTrack(
-    Scenario::Command::Macro& macro, const Scenario::IntervalModel& interval,
-    const std::vector<Lane>& lanes, const Lane& lane)
-{
-  auto& track = createTrack(macro, interval, laneName(lanes, lane));
-  macro.submit(new Scenario::Command::ChangeElementColor<Process::ProcessModel>{
-      track, lane.color});
-  return track;
-}
-
-int slotOf(const Scenario::IntervalModel& interval, const Process::ProcessModel& p)
-{
-  const auto& slots = interval.smallView();
-  const auto it = ossia::find_if(slots, [&](const Scenario::Slot& s) {
-    return !s.nodal && ossia::contains(s.processes, p.id());
-  });
-  return it != slots.end() ? int(it - slots.begin()) : -1;
-}
-
-void addMissingTracks(
-    Scenario::Command::Macro& macro, const Scenario::IntervalModel& interval,
-    const rapidjson::Value& copy, std::vector<const Track::Model*>& tracks)
-{
-  std::vector<Lane> lanes;
-  if(auto it = copy.FindMember("Lanes"); it != copy.MemberEnd())
-    lanes <<= JsonValue{it->value};
-  auto slot = tracks.empty() ? -1 : slotOf(interval, *tracks.back());
-  for(int i = tracks.size(), count = copiedRows(copy); i < count; i++)
-  {
-    const auto& track = ossia::valid_index(i, lanes)
-                            ? makeTrack(macro, interval, lanes, lanes[i])
-                            : createTrack(macro, interval);
-    if(const auto from = slotOf(interval, track); slot >= 0 && from > slot)
-      macro.moveSlot(interval, from, ++slot);
-    tracks.push_back(&track);
-  }
+  const auto at = view.nearest(pos);
+  return {
+      std::clamp(at.lane, 0, int(view.launcher().lanes().size())), std::max(at.row, 0)};
 }
 
 rapidjson::Document clipboard(const score::DocumentContext& ctx)
@@ -657,14 +605,32 @@ void Presenter::on_moved(QPointF pos)
   apply(pos);
 }
 
-void Presenter::showGhosts(QPointF, TimeVal delta)
+void Presenter::showGhosts(QPointF pos, TimeVal delta)
 {
+  auto launcher = leaves() ? nullptr : launcherUnder(pos);
+  if(m_launcher && m_launcher != launcher)
+    m_launcher->setGhosts({});
+  m_launcher = launcher;
+  if(launcher)
+  {
+    const auto at = launcherCell(*launcher, m_view->mapToItem(launcher, pos));
+    const auto tracks = grabbedByRow().second;
+    std::vector<Launcher::CellIndex> cells;
+    cells.reserve(tracks.size());
+    for(std::size_t i = 0, first = 0; i < tracks.size(); i++)
+    {
+      if(tracks[i] != tracks[first])
+        first = i;
+      cells.push_back({at.lane + tracks[i], at.row + int(i - first)});
+    }
+    launcher->setGhosts(std::move(cells));
+  }
   m_refused = leaves() && ossia::any_of(m_grabbed, [&](const auto& g) {
     const auto row = target(*g.clip);
     return !row
            || (m_gesture == Gesture::Move && !EditBuilder::canMove(*g.clip, row->track()));
   });
-  const bool shown = !m_refused
+  const bool shown = !m_refused && !launcher
                      && (leaves() || m_gesture == Gesture::Copy);
   const auto show = [&](View* row) {
     if(!row)
@@ -686,7 +652,7 @@ void Presenter::showGhosts(QPointF, TimeVal delta)
   for(const auto* rows : {&m_away, &m_rows})
     for(const auto& row : *rows)
       if(row)
-        row->setLanding(row == m_landing && !m_refused);
+        row->setLanding(row == m_landing && !launcher && !m_refused);
   if(m_refused)
     m_view->setCursor(Qt::ForbiddenCursor);
   else
@@ -979,6 +945,15 @@ void Presenter::on_released(QPointF pos)
   else if(!m_dragging && !m_toggled && m_main && gesture == Gesture::Move)
     select(std::vector{m_main.data()});
 
+  if(const QPointer<Launcher::View> launcher = m_launcher; launcher && m_dragging)
+  {
+    const auto [clips, rows] = grabbedByRow();
+    cancel();
+    if(launcher && !clips.empty())
+      copyTo(*launcher, pos, clips, rows);
+    return;
+  }
+
   if(gesture == Gesture::Copy)
   {
     const bool copies = m_dragging && !m_refused
@@ -1010,6 +985,9 @@ void Presenter::cancel()
 {
   m_gesture = Gesture::None;
   m_ctrlCopies = false;
+  if(m_launcher)
+    m_launcher->setGhosts({});
+  m_launcher = nullptr;
   for(const auto& row : m_rows)
   {
     if(!row)
@@ -1048,6 +1026,8 @@ Presenter::Shown Presenter::shown() const
   {
     if(auto track = dynamic_cast<View*>(item))
       res.tracks.push_back(track);
+    else if(auto launcher = dynamic_cast<Launcher::View*>(item))
+      res.launchers.push_back(launcher);
   }
   return res;
 }
@@ -1067,6 +1047,59 @@ Presenter::rows(View& from, const std::vector<QPointer<View>>& tracks)
   ossia::sort(res, [](const auto& lhs, const auto& rhs) {
     return lhs->scenePos().y() < rhs->scenePos().y();
   });
+  return res;
+}
+
+Launcher::View* Presenter::launcherUnder(QPointF pos) const
+{
+  if(m_view->boundingRect().contains(pos))
+    return nullptr;
+  const auto at = m_view->mapToScene(pos);
+  for(const auto& view : m_shown.launchers)
+    if(view && isUsable(*view, *m_view) && isAt(*view, at))
+      return view;
+  return nullptr;
+}
+
+void Presenter::copyTo(
+    Launcher::View& view, QPointF pos, const std::vector<TrackClip*>& clips,
+    const std::vector<int>& rows)
+{
+  const auto& launcher = view.launcher();
+  JSONReader r;
+  copyClips(r, clips, clips.front()->start(), rows);
+
+  Scenario::Command::Macro macro{
+      new Command::DropInLauncher, m_context.context};
+  const auto ids = Launcher::pasteAt(
+      macro, launcher, readJson(r.toByteArray()),
+      launcherCell(view, m_view->mapToItem(&view, pos)));
+  if(ids.empty())
+    return;
+  macro.commit();
+  Selection s;
+  for(const auto& id : ids)
+    s.append(launcher.clips.at(id));
+  score::SelectionDispatcher{m_context.context.selectionStack}.select(s);
+}
+
+std::pair<std::vector<TrackClip*>, std::vector<int>> Presenter::grabbedByRow() const
+{
+  std::vector<std::pair<int, TrackClip*>> clips;
+  clips.reserve(m_grabbed.size());
+  for(const auto& g : m_grabbed)
+    if(g.clip)
+      clips.emplace_back(std::max(rowOf(m_rows, trackOf(*g.clip)), 0), g.clip);
+  ossia::sort(clips, [](const auto& lhs, const auto& rhs) {
+    return std::pair{lhs.first, lhs.second->start()}
+           < std::pair{rhs.first, rhs.second->start()};
+  });
+  std::pair<std::vector<TrackClip*>, std::vector<int>> res;
+  for(const auto& [row, clip] : clips)
+  {
+    res.first.push_back(clip);
+    res.second.push_back(row - clips.front().first);
+  }
   return res;
 }
 
@@ -1708,7 +1741,7 @@ void Presenter::pasteAt(
     if(!interval)
       return;
     macro.emplace(new Command::PasteInNewTracks, m_context.context);
-    addMissingTracks(*macro, *interval, copy, tracks);
+    Launcher::addMissingTracks(*macro, *interval, copy, tracks);
   }
 
   EditBuilder edit{m_context.context};

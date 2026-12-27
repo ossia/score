@@ -16,6 +16,7 @@
 
 #include <Clips/ClipPorts.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Dataflow/UserPorts.hpp>
 #include <EffectSequencer/LaneSeam.hpp>
@@ -66,7 +67,8 @@ const Process::ProcessModel* ownerOf(const Scenario::IntervalModel& content)
 bool isEffect(const Process::ProcessModel& proc)
 {
   return !proc.madeByParent() && !dynamic_cast<const Scenario::ScenarioInterface*>(&proc)
-         && !qobject_cast<const Track::Model*>(&proc);
+         && !qobject_cast<const Track::Model*>(&proc)
+         && !qobject_cast<const Launcher::Model*>(&proc);
 }
 
 //! What the effects of a clip need comes from its track, or from its lane: from
@@ -203,11 +205,24 @@ ossia::small_vector<Process::PortType, 4> takenOutputs(
 void addOutlets(Scenario::Command::Macro& macro, const Scenario::IntervalModel& content)
 {
   const auto parent = ownerOf(content);
+  if(const auto launcher = qobject_cast<const Launcher::Model*>(parent))
+  {
+    const auto clip = ossia::find_if(
+        launcher->clips, [&](const LauncherClip& c) { return &c.content() == &content; });
+    if(clip == launcher->clips.end())
+      return;
+    EditBuilder edit{launcher->context()};
+    edit.forward(*clip);
+    if(auto e = edit.finish(); !e.empty())
+      macro.submit(new Command::EditClips{std::move(e)});
+    return;
+  }
+
   const auto owner = parent;
   const auto ports = owner ? owner->userPorts() : nullptr;
   if(!ports)
     return;
-  for(auto type : clipOutputTypes)
+  for(auto type : Launcher::LanePorts::types)
   {
     if(!ports->canAdd(false, type) || !leaves(content, type))
       continue;

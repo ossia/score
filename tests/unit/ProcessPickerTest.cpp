@@ -887,3 +887,24 @@ TEST_CASE("The picker fits in the screen", "[library][picker][popup]")
     delete picker.data();
   });
 }
+
+#if defined(SCORE_TEST_HAS_CLIPS)
+TEST_CASE("Launcher is the clip launcher first", "[library][picker][search]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QSettings{}.remove("Library/RecentProcesses");
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    Picker p{ctx, lib};
+    p.picker->setSearch("launcher");
+    const auto found = p.picker->processes();
+    REQUIRE(found.contains("Clip launcher"));
+    CHECK(found.front() == "Clip launcher");
+
+    // The same in the library
+    Library::ProcessFilterProxy proxy;
+    proxy.setSourceModel(&lib);
+    proxy.setPattern("launcher");
+    CHECK(proxy.data(proxy.bestMatch()).toString() == "Clip launcher");
+  });
+}
+#endif

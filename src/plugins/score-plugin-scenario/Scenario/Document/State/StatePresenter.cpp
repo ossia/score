@@ -279,6 +279,24 @@ LaunchedScene launchedScene(const StateModel& state, const score::DocumentContex
   return res;
 }
 
+bool hasBrokenReferences(const StateModel& state, const score::DocumentContext& ctx)
+{
+  const auto broken = [&](const auto& self, const Process::MessageNode& n) -> bool {
+    if(n.values.userValue && LocalTree::broken(Process::address(n).address, ctx))
+      return true;
+    return ossia::any_of(n, [&](const Process::MessageNode& c) { return self(self, c); });
+  };
+  return broken(broken, state.messages().rootNode());
+}
+}
+
+QColor messagesColor(const StateModel& state, const score::DocumentContext& ctx)
+{
+  if(hasBrokenReferences(state, ctx))
+    return score::Skin::instance().Warn2.color();
+  if(const auto scene = launchedScene(state, ctx).scene)
+    return scene->color.getBrush().color();
+  return Process::Style::instance().StateOutline().color();
 }
 
 void StatePresenter::updateScene()
@@ -301,11 +319,6 @@ void StatePresenter::updateScene()
 
 void StatePresenter::updateBrokenReferences()
 {
-  auto broken = [this](auto& self, const Process::MessageNode& n) -> bool {
-    if(n.values.userValue && LocalTree::broken(Process::address(n).address, m_ctx))
-      return true;
-    return ossia::any_of(n, [&](const Process::MessageNode& c) { return self(self, c); });
-  };
-  m_view->setBrokenReferences(broken(broken, m_model.messages().rootNode()));
+  m_view->setBrokenReferences(hasBrokenReferences(m_model, m_ctx));
 }
 }

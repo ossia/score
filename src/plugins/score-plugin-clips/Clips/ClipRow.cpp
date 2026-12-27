@@ -11,6 +11,8 @@
 
 #include <Clips/ClipModel.hpp>
 #include <Clips/Commands/Operations.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/LauncherView.hpp>
 #include <Clips/Track/Copy.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Clips/Track/TrackView.hpp>
@@ -71,6 +73,8 @@ double distance(const QRectF& r, QPointF p) noexcept
 const Selectable* selectionOf(const ClipModel& clip) noexcept
 {
   if(auto c = qobject_cast<const TrackClip*>(clip.parent()))
+    return &c->selection;
+  if(auto c = qobject_cast<const LauncherClip*>(clip.parent()))
     return &c->selection;
   return nullptr;
 }
@@ -188,7 +192,8 @@ bool ClipRow::eventFilter(QObject* watched, QEvent* event)
       if(removes ? typed
                  : focus
                        && (!dynamic_cast<const Process::LayerView*>(focus)
-                           || dynamic_cast<const Track::View*>(focus)))
+                           || dynamic_cast<const Track::View*>(focus)
+                           || dynamic_cast<const Launcher::View*>(focus)))
         break;
       key->accept();
       if(event->type() == QEvent::KeyPress && !key->isAutoRepeat())
@@ -501,7 +506,16 @@ Placement ClipRow::placement() const
 void ClipRow::place(EditBuilder& edit, const Placement& p) const
 {
   if(auto clip = qobject_cast<const TrackClip*>(m_clip.parent()))
+  {
     edit.place(*clip, p);
+    return;
+  }
+  if(auto clip = qobject_cast<const LauncherClip*>(m_clip.parent()))
+  {
+    auto cell = clip->placement();
+    cell.settings = p.settings;
+    edit.place(*clip, cell);
+  }
 }
 
 TimeVal ClipRow::played(TimeVal content) const noexcept

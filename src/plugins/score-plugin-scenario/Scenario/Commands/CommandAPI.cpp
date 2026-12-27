@@ -116,15 +116,21 @@ Process::ProcessModel* Macro::createProcess(
   auto process_cmd
       = new AddOnlyProcessToInterval{interval, data.key, data.customData, pos};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
+  const auto p = created(interval, process_cmd->processId());
+  if(p)
   {
-    auto& p = *it;
     if(!data.prettyName.isEmpty())
-      m.submit(new ChangeElementName<Process::ProcessModel>(p, data.prettyName));
-    return &p;
+      m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
   }
-  return nullptr;
+  return p;
+}
+
+void Macro::begin(const Process::ProcessModel& proc)
+{
+  const auto& app = score::IDocument::documentContext(proc).app;
+  if(const auto f = app.interfaces<Process::ProcessFactoryList>().get(proc.concreteKey()))
+    f->begin(proc, [this](score::Command* cmd) { m.submit(cmd); });
 }
 
 void Macro::keepValuesAround(
@@ -198,6 +204,7 @@ Process::ProcessModel* Macro::createProcessInNewSlot(
   {
     if(!data.prettyName.isEmpty())
       m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
     return p;
   }
   return nullptr;
@@ -210,6 +217,7 @@ Process::ProcessModel* Macro::createProcessInNewSlot(
   {
     if(!data.prettyName.isEmpty())
       m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
     return p;
   }
   return nullptr;
@@ -270,6 +278,19 @@ Process::ProcessModel* Macro::createChildProcess(
   auto& children = h->childProcesses();
   auto it = children.find(cmd->processId());
   return it != children.end() ? &*it : nullptr;
+}
+
+Process::ProcessModel* Macro::createChildProcess(
+    const Process::ProcessModel& host, const Process::ProcessData& data, QPointF pos)
+{
+  auto p = createChildProcess(host, data.key, data.customData, pos);
+  if(p)
+  {
+    if(!data.prettyName.isEmpty())
+      m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
+  }
+  return p;
 }
 
 Process::ProcessModel* Macro::loadChildProcessFromPreset(
