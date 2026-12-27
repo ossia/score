@@ -56,3 +56,40 @@ TEST_CASE("A waiting trigger shows its whole icon", "[integration][scenario][tri
     trigger->onWaitEnd();
   });
 }
+
+TEST_CASE("A latched trigger does not look like the others", "[integration][scenario][trigger]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    QGraphicsScene scene;
+    auto* trigger = new Scenario::TriggerView{nullptr};
+    scene.addItem(trigger);
+    const auto render = [&] {
+      QImage img{QSize{80, 80}, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::transparent);
+      QPainter p{&img};
+      scene.render(&p, QRectF{img.rect()}, trigger->sceneBoundingRect());
+      return img;
+    };
+
+    const auto plain = render();
+    trigger->setLatched(true);
+    const auto latched = render();
+    CHECK(latched != plain);
+    CHECK(latched.copy(0, 0, 50, 40) == plain.copy(0, 0, 50, 40));
+
+    // Fired before it is reached, selected or not
+    trigger->setPending(true);
+    const auto pending = render();
+    CHECK(pending != latched);
+    trigger->setSelected(true);
+    CHECK(render() == pending);
+    trigger->setPending(false);
+    const auto selected = render();
+    CHECK(selected != pending);
+    CHECK(selected != latched);
+
+    trigger->setSelected(false);
+    trigger->setLatched(false);
+    CHECK(render() == plain);
+  });
+}
