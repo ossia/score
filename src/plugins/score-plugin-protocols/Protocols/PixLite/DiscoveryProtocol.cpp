@@ -4,9 +4,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QRegularExpression>
 
 #include <cmath>
+#include <ctre.hpp>
 
 #include <algorithm>
 
@@ -65,37 +65,34 @@ int supportedApiMinor(const QJsonArray& versions)
   return bestMinor;
 }
 
-QList<QByteArray> discoveryRequests(const QSet<quint64>& known)
+QList<QByteArray> discoveryRequests(const ossia::flat_set<quint64>& known)
 {
   if(known.size() > 256)
     return {};
-  auto sorted = known.values();
-  std::sort(sorted.begin(), sorted.end());
-  if(!sorted.empty() && sorted.back() > lastMac)
+  if(!known.empty() && *known.rbegin() > lastMac)
     return {};
   // A request covers an inclusive MAC range and can exclude up to 50 known
   // devices. Split the entire address space into adjacent ranges so unknown
   // devices between two known addresses can still respond.
   QList<QByteArray> requests;
   quint64 first = 0;
-  qsizetype offset = 0;
+  auto it = known.begin();
   do
   {
-    const auto count = std::min<qsizetype>(50, sorted.size() - offset);
-    const auto last
-        = offset + count < sorted.size() ? sorted[offset + count - 1] : lastMac;
+    const auto count = std::min<std::ptrdiff_t>(50, known.end() - it);
+    const auto end = it + count;
+    const auto last = end == known.end() ? lastMac : *(end - 1);
     auto packet = requestHeader;
     appendBigEndian(packet, pixLiteMk3Family, 4);
     appendBigEndian(packet, 0xffffffff, 4);
     appendBigEndian(packet, first, 6);
     appendBigEndian(packet, last, 6);
     appendBigEndian(packet, count, 2);
-    for(qsizetype i = 0; i < count; ++i)
-      appendBigEndian(packet, sorted[offset + i], 6);
+    for(; it != end; ++it)
+      appendBigEndian(packet, *it, 6);
     requests.append(std::move(packet));
-    offset += count;
     first = last + 1;
-  } while(offset < sorted.size());
+  } while(it != known.end());
   return requests;
 }
 
@@ -108,12 +105,11 @@ std::optional<DiscoveredDevice> discoveryResponse(const QByteArray& packet)
   const auto object = document.object();
   const auto mac = object.value("macAddr").toString();
   const auto recovery = object.value("inEmergRecovery");
-  static const QRegularExpression macPattern{
-      QRegularExpression::anchoredPattern(QStringLiteral("[0-9A-Fa-f]{12}"))};
   QHostAddress address;
   if(error.error != QJsonParseError::NoError || !document.isObject()
      || !isIntegerInRange(object.value("prodFamily"), pixLiteMk3Family, pixLiteMk3Family)
-     || !macPattern.match(mac).hasMatch() || !object.value("ipAddr").isString()
+     || !ctre::match<"[0-9A-Fa-f]{12}">(mac.toStdString())
+     || !object.value("ipAddr").isString()
      || !address.setAddress(object.value("ipAddr").toString())
      || address.protocol() != QAbstractSocket::IPv4Protocol
      || !isValidText(object.value("prodName"), 63) || !object.value("hasWebIf").isBool())

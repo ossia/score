@@ -3,10 +3,11 @@
 
 #include "DiscoveryProtocol.hpp"
 
+#include <ossia/detail/hash_map.hpp>
+
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QSet>
 
 #include <cmath>
 #include <wobjectimpl.h>
@@ -442,7 +443,7 @@ bool Client::acceptCatalogue(const QJsonValue& value)
   if(!value.isArray() || value.toArray().size() > 4096)
     return false;
   QStringList scenes, playlists;
-  QSet<QString> seen;
+  ossia::hash_set<QString> seen;
   for(const auto& entry : value.toArray())
   {
     const auto object = entry.toObject();

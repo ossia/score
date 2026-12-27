@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "Discovery.hpp"
 
-#include <QMap>
+#include <ossia/detail/flat_map.hpp>
+
 #include <QNetworkDatagram>
 #include <QNetworkProxy>
 #include <QTimer>
@@ -26,8 +27,8 @@ struct Discovery::State
     DiscoveryNetwork network;
     QUdpSocket socket{this};
     QTimer timer{this};
-    QSet<quint64> seen;
-    qsizetype baseline{};
+    ossia::flat_set<quint64> seen;
+    std::size_t baseline{};
     int cycles{};
     bool broadcast{};
     bool stopped{};
@@ -146,19 +147,18 @@ struct Discovery::State
         }
         seen.insert(device->mac);
         scan.known.insert(device->mac);
-        auto entry = scan.devices.find(device->mac);
-        if(entry == scan.devices.end())
-          entry = scan.devices.insert(
-              device->mac, DiscoveryObservation{*device, {}, false, false});
-        else if(entry->device.address != device->address)
-          entry->device.conflicted = true;
+        auto [it, inserted] = scan.devices.try_emplace(
+            device->mac, DiscoveryObservation{*device, {}, false, false});
+        auto& entry = it->second;
+        if(!inserted && entry.device.address != device->address)
+          entry.device.conflicted = true;
         const auto name = network.adapter.humanReadableName();
-        if(!entry->interfaces.contains(name))
-          entry->interfaces.append(name);
+        if(!entry.interfaces.contains(name))
+          entry.interfaces.append(name);
         if(datagram.destinationAddress() == responseGroup)
-          entry->multicast = true;
+          entry.multicast = true;
         else
-          entry->broadcast = true;
+          entry.broadcast = true;
       }
       if(socket.hasPendingDatagrams())
         QMetaObject::invokeMethod(this, [this] { receive(); }, Qt::QueuedConnection);
@@ -171,8 +171,8 @@ struct Discovery::State
   Completion completion;
   QTimer deadline{&owner};
   std::vector<std::unique_ptr<Channel>> channels;
-  QMap<quint64, DiscoveryObservation> devices;
-  QSet<quint64> known;
+  ossia::flat_map<quint64, DiscoveryObservation> devices;
+  ossia::flat_set<quint64> known;
   DiscoveryResult result;
   bool finishing{};
 
@@ -279,7 +279,8 @@ void Discovery::finish(quint64 generation)
     return;
   auto completion = std::move(m_state->completion);
   auto result = std::move(m_state->result);
-  result.devices = m_state->devices.values();
+  for(auto& [mac, observation] : m_state->devices)
+    result.devices.append(std::move(observation));
   // A shared IP cannot identify which physical controller would receive HTTP.
   for(auto& device : result.devices)
     for(const auto& other : result.devices)

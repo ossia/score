@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <ossia/detail/flat_set.hpp>
+
 #include <QByteArray>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QList>
-#include <QSet>
 #include <QString>
 
 #include <optional>
@@ -35,6 +36,6 @@ struct DiscoveredDevice
 
 // ADAR V1.0, V20211022, sections 3 to 5.1. Discovery only.
 // These functions do no I/O and cannot construct configuration/recovery packets.
-QList<QByteArray> discoveryRequests(const QSet<quint64>& known);
+QList<QByteArray> discoveryRequests(const ossia::flat_set<quint64>& known);
 std::optional<DiscoveredDevice> discoveryResponse(const QByteArray& packet);
 }

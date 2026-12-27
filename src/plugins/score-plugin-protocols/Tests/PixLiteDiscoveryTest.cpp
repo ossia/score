@@ -21,15 +21,23 @@ TEST_CASE("PixLite selects the highest mutually supported API minor", "[pixlite]
 TEST_CASE(
     "PixLite discovery excludes known devices without skipping an address", "[pixlite]")
 {
-  QSet<quint64> known;
-  for(quint64 mac = 1; mac <= 51; ++mac)
+  ossia::flat_set<quint64> known;
+  for(quint64 mac = 51; mac > 0; --mac)
     known.insert(mac);
+  known.insert(51);
 
   const auto packets = PixLite::discoveryRequests(known);
   REQUIRE(packets.size() == 2);
+  CHECK(packets[0].mid(34, 6).toHex() == "000000000001");
   // First and last MAC occupy six bytes each, followed by the exclusion count.
   CHECK(packets[0].mid(20, 14).toHex() == "0000000000000000000000320032");
   CHECK(packets[1].mid(20).toHex() == "000000000033ffffffffffff0001000000000033");
+
+  for(quint64 mac = 52; mac <= 256; ++mac)
+    known.insert(mac);
+  CHECK(PixLite::discoveryRequests(known).size() == 6);
+  known.insert(257);
+  CHECK(PixLite::discoveryRequests(known).empty());
 }
 
 TEST_CASE("PixLite discovery requires an exact 12-digit device MAC", "[pixlite]")
@@ -42,6 +50,17 @@ TEST_CASE("PixLite discovery requires an exact 12-digit device MAC", "[pixlite]"
       header + fields + R"json("macAddr":"020000000001"})json");
   REQUIRE(valid.has_value());
   CHECK_FALSE(valid->connectable());
+  CHECK(
+      PixLite::discoveryResponse(
+          header + fields + R"json("macAddr":"02abCDef1234"})json")
+          .has_value());
+  for(const auto* invalid :
+      {"02000000000", "0200000000001", "02abCDef123g", " 020000000001", "020000000001 ",
+       "02:00:00:00:00:01", "000000000000", "FFFFFFFFFFFF", "010000000001",
+       "02000000000\\uFF11"})
+    CHECK_FALSE(
+        PixLite::discoveryResponse(header + fields + "\"macAddr\":\"" + invalid + "\"}")
+            .has_value());
   CHECK_FALSE(
       PixLite::discoveryResponse(
           header + fields + R"json("macAddr":"020000000001\n"})json")
