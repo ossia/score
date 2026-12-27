@@ -1674,6 +1674,16 @@ if(TARGET score_plugin_midi)
     PLUGINS score_plugin_nodal score_plugin_midi score_plugin_engine score_plugin_scenario score_lib_process)
 endif()
 
+# Undo and redo against the file of the document.
+if(TARGET score_plugin_fx AND TARGET score_plugin_js AND TARGET score_plugin_clips)
+  score_add_test(test_unit_document_undo
+    SOURCES DocumentUndoTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_clips score_plugin_engine score_plugin_scenario
+            score_plugin_fx score_plugin_avnd score_plugin_js score_plugin_media
+            score_lib_process)
+endif()
+
 # Lanes of several types at once.
 if(TARGET score_plugin_gfx)
   score_add_test(test_unit_effect_sequencer_types

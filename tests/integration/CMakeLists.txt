@@ -503,6 +503,33 @@ if(TARGET score_plugin_clips AND TARGET score_plugin_nodal)
     PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
             score_plugin_js score_plugin_clips score_plugin_automation)
 endif()
+
+# Bypass and mute for every pair of types of ports, wherever a process plays,
+# then for every process there is.
+if(TARGET score_plugin_clips AND TARGET score_plugin_nodal AND TARGET score_plugin_gfx)
+  score_add_test(test_integration_bypass_ports
+    SOURCES BypassPortsTest.cpp
+    APP
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+            score_plugin_nodal score_plugin_clips score_plugin_gfx)
+  foreach(_part RANGE 0 3)
+    score_add_test(test_integration_bypass_sweep_${_part}
+      SOURCES BypassSweepTest.cpp
+      APP
+      PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+              score_plugin_nodal score_plugin_clips score_plugin_gfx)
+    target_compile_definitions(
+      test_integration_bypass_sweep_${_part} PRIVATE SCORE_TEST_PART=${_part})
+  endforeach()
+
+  # What a launcher sends, against the tracks that record it.
+  score_add_test(test_integration_launcher_routing
+    SOURCES LauncherRoutingTest.cpp
+    APP
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
+            score_plugin_clips score_plugin_gfx score_plugin_dataflow)
+endif()
+
 # Editing what a process hosts: removal with and without relinking, copy and
 # paste of a host and of its children, script edits and presets, and the
 # cables of the children through each.
@@ -3370,6 +3397,93 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
       score_plugin_automation score_plugin_curve)
   set_tests_properties(test_integration_record_stop PROPERTIES TIMEOUT 1800)
+  if(TARGET score_plugin_clips)
+    target_link_libraries(test_integration_record_session PRIVATE score_plugin_clips)
+    target_compile_definitions(test_integration_record_session PRIVATE SCORE_TEST_HAS_CLIPS)
+
+    # The view of a track: what the mouse and the keyboard do to clips.
+    score_add_test(test_integration_track_view
+      SOURCES TrackViewTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_gfx score_plugin_media score_plugin_midi score_plugin_nodal
+        score_plugin_engine score_plugin_audio
+        score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process
+        score_lib_inspector)
+
+    # The grid of a clip launcher.
+    score_add_test(test_integration_launcher_view
+      SOURCES LauncherViewTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_media score_plugin_midi score_plugin_inspector score_plugin_library
+        score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process
+        score_plugin_deviceexplorer score_plugin_protocols)
+    target_link_libraries(test_integration_launcher_view PRIVATE ${QT_PREFIX}::GuiPrivate)
+
+    # What has a full view opens from its title.
+    if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+      score_add_test(test_integration_full_view_icon
+        SOURCES FullViewIconTest.cpp
+        GUI
+        PLUGINS score_plugin_clips score_plugin_nodal score_plugin_js score_plugin_media
+          score_plugin_automation score_plugin_curve score_plugin_engine
+          score_plugin_scenario score_lib_process)
+      # On a screen that has twice the pixels
+      score_add_test(test_integration_full_view_icon_200
+        SOURCES FullViewIconTest.cpp
+        GUI
+        PLUGINS score_plugin_clips score_plugin_nodal score_plugin_js score_plugin_media
+          score_plugin_automation score_plugin_curve score_plugin_engine
+          score_plugin_scenario score_lib_process)
+      set_property(TEST test_integration_full_view_icon_200 APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "QT_SCALE_FACTOR=set:2")
+    endif()
+
+    # The same launcher played with the scenes, the states and score:/.
+    score_add_test(test_integration_launcher_playback
+      SOURCES LauncherPlaybackTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_automation score_plugin_curve score_plugin_midi score_plugin_fx score_plugin_engine
+        score_plugin_scenario score_plugin_audio score_plugin_dataflow score_lib_process
+        score_plugin_deviceexplorer score_plugin_protocols)
+    target_compile_definitions(test_integration_launcher_playback PRIVATE
+      SCORE_TEST_PATTERNS_39="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/pattern-sequencers-3.9.score")
+
+    # Presets of hosts which hold tracks, launchers and scenarios, while playing.
+    if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+      score_add_test(test_integration_preset_while_playing
+        SOURCES PresetWhilePlayingTest.cpp
+        APP
+        PLUGINS score_plugin_nodal score_plugin_js score_plugin_clips score_plugin_midi score_plugin_fx
+          score_plugin_engine score_plugin_scenario score_plugin_audio score_plugin_dataflow
+          score_lib_process)
+    endif()
+
+    # Tracks and clips made and edited by scripts.
+    if(TARGET score_plugin_js)
+      if(TARGET score_plugin_midi AND TARGET score_plugin_media)
+        score_add_test(test_integration_speeds
+          SOURCES SpeedPlaybackTest.cpp
+          APP
+          PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
+            score_plugin_midi score_plugin_media score_plugin_audio
+            score_plugin_engine score_lib_process)
+      endif()
+      score_add_test(test_integration_js_clips_api
+        SOURCES JsClipsApiTest.cpp
+        APP
+        PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
+          score_plugin_engine score_lib_process)
+      # The sounds of clips, pads and lanes, in the presets of what has them.
+      if(TARGET score_plugin_nodal AND TARGET score_plugin_media)
+        score_add_test(test_integration_container_preset_files
+          SOURCES ContainerPresetFilesTest.cpp
+          APP
+          PLUGINS score_plugin_js score_plugin_clips score_plugin_nodal
+            score_plugin_library score_plugin_media score_plugin_scenario
+            score_lib_process)
+      endif()
+    endif()
+  endif()
 
   # What uses a device follows it when it is renamed.
   if(TARGET score_plugin_clips AND TARGET score_plugin_controlsurface

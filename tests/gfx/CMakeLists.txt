@@ -1433,6 +1433,10 @@ score_add_gfx_process_test(insert_keeps_state GfxInsertKeepsState.cpp)
 score_add_gfx_test(effect_lane GfxEffectLane.cpp)
 score_add_gfx_process_test(effect_sequencer GfxEffectSequencer.cpp
   score_plugin_nodal score_plugin_engine)
+
+# Cubemaps, volumes, arrays, buffers and float images in and out of the lanes.
+score_add_gfx_process_test(lane_textures GfxLaneTextures.cpp
+  score_plugin_nodal score_plugin_engine)
 if(TARGET score_plugin_clips)
   target_link_libraries(test_gfx_process_lane_textures PRIVATE score_plugin_clips)
   target_compile_definitions(test_gfx_process_lane_textures PRIVATE SCORE_TEST_CLIPS=1)
