@@ -3138,7 +3138,16 @@ TEST_CASE("Note rack editor: a double-click opens a pad", "[noterack][ui][gui]")
       CHECK(presenter->displayedProcess() == &m);
       CHECK(e.view->selectedPad() == hollow);
     }
-    twice(e.pad(a));
+    // The line of its title, as high as its buttons, and nothing under it
+    const auto mute = e.view->rect({Part::PadMute, 36, a});
+    REQUIRE(!mute.isEmpty());
+    const double x = e.view->rect({Part::Pad, 36, a}).x() + 10.;
+    for(const double y : {mute.top() - 1., mute.bottom() + 1.})
+    {
+      twice({x, y});
+      CHECK(presenter->displayedProcess() == &m);
+    }
+    twice({x, mute.bottom() - 1.});
     CHECK(presenter->displayedProcess() == &e.graph(a));
     CHECK(doc.commandStack().size() == n);
   });

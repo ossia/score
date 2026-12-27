@@ -819,7 +819,8 @@ QRectF View::nameRect(const NoteRack::Pad& pad) const noexcept
 bool View::isOnTitle(const NoteRack::Pad& pad, QPointF pos) const noexcept
 {
   const auto r = rect({Part::Pad, pad.note, pad.id});
-  return r.height() < tall_pad || pos.y() < titleRect(pad).bottom() + 2.;
+  const auto line = titleRect(pad);
+  return r.height() < tall_pad || (pos.y() >= line.top() && pos.y() < line.bottom());
 }
 
 std::optional<Process::TitleLine> View::title() const
