@@ -88,6 +88,15 @@ void TimeSyncModel::setEvents(const TimeSyncModel::EventIdVec& events)
   m_events = events;
 }
 
+void TimeSyncModel::reorderEvents(EventIdVec events)
+{
+  SCORE_ASSERT(events.size() == m_events.size());
+  if(events == m_events)
+    return;
+  m_events = std::move(events);
+  eventsReordered();
+}
+
 void TimeSyncModel::setExpression(const State::Expression& expression)
 {
   if(State::identical(m_expression, expression))
