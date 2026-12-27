@@ -19,6 +19,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/path/Path.hpp>
 #include <score/model/tree/TreeNode.hpp>
@@ -53,25 +54,19 @@ MessageItemModel::MessageItemModel(const StateModel& sm, QObject* parent)
 
 MessageItemModel& MessageItemModel::operator=(const MessageItemModel& other)
 {
-  beginResetModel();
-  m_rootNode = other.m_rootNode;
-  endResetModel();
+  setTree(other.m_rootNode);
   return *this;
 }
 
 MessageItemModel& MessageItemModel::operator=(const node_type& n)
 {
-  beginResetModel();
-  m_rootNode = n;
-  endResetModel();
+  setTree(n);
   return *this;
 }
 
 MessageItemModel& MessageItemModel::operator=(node_type&& n)
 {
-  beginResetModel();
-  m_rootNode = std::move(n);
-  endResetModel();
+  setTree(std::move(n));
   return *this;
 }
 

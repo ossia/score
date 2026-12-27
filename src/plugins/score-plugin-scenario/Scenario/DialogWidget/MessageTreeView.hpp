@@ -1,9 +1,18 @@
 #pragma once
+#include <State/Address.hpp>
+
+#include <Process/State/MessageNode.hpp>
+
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+
+#include <ossia/detail/hash_map.hpp>
+
+#include <QTreeView>
 
 #include <score_plugin_scenario_export.h>
 
-#include <QTreeView>
+#include <optional>
+#include <vector>
 
 class QAction;
 class QContextMenuEvent;
@@ -11,7 +20,7 @@ class QHeaderView;
 class QWidget;
 namespace Scenario
 {
-class MessageItemModel;
+class MessageRows;
 class StateModel;
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT MessageTreeView final : public QTreeView
 {

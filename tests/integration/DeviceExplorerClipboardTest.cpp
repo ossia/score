@@ -3,6 +3,8 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Keyboard.hpp>
 
 #include <State/MessageListSerialization.hpp>
 #include <State/ValueClipboard.hpp>
@@ -29,11 +31,16 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QMainWindow>
 #include <QMimeData>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
+
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(
+    QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    const QString& text = QString(), bool autorep = false, ushort count = 1);
 
 namespace
 {
@@ -337,5 +344,39 @@ TEST_CASE("a drag gives each selected address once, in the order of the selectio
     f.pos->get<Device::AddressSettings>().ioType = ossia::access_mode::GET;
     expect({f.pos}, {"clip:/pos"}, {"clip:/pos"});
     expect({f.folder}, {}, {"clip:/dir"});
+  });
+}
+
+TEST_CASE("Delete removes the address that is selected", "[integration][explorer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto view = ctx.mainWindow->findChild<Explorer::DeviceExplorerView*>();
+    REQUIRE(view);
+    // Its panel may be closed
+    for(auto w = view->parentWidget(); w; w = w->parentWidget())
+      w->show();
+    view->show();
+    score::test::settle();
+    view->window()->activateWindow();
+    view->setFocus();
+    REQUIRE(score::test::wait_until([&] { return view->hasFocus(); }));
+
+    auto& root = f.explorer->rootNode();
+    const auto children = [&] { return root.childAt(root.childCount() - 1).childCount(); };
+    REQUIRE(children() == 4);
+    view->setSelectedIndex(f.index(*f.gain));
+    score::test::settle();
+    REQUIRE(view->selectedIndexes().size() == 1);
+
+    auto& stack = f.doc->commandStack();
+    const int steps = stack.currentIndex();
+    if(!qt_sendShortcutOverrideEvent(view, 0, Qt::Key_Delete, Qt::NoModifier))
+      score::test::keyClick(*view, Qt::Key_Delete);
+    score::test::settle();
+    CHECK(children() == 3);
+    CHECK(stack.currentIndex() == steps + 1);
+    stack.undo();
+    CHECK(children() == 4);
   });
 }

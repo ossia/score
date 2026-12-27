@@ -8,7 +8,8 @@
 
 #include <Scenario/Commands/State/RemoveMessageNodes.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
-#include <Scenario/Document/State/ItemModel/ValueItemDelegate.hpp>
+#include <Scenario/Document/State/ItemModel/MessageItemDelegate.hpp>
+#include <Scenario/Document/State/ItemModel/MessageRows.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -17,12 +18,19 @@
 #include <score/model/path/Path.hpp>
 #include <score/model/tree/TreeNode.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 #include <QAbstractItemView>
 #include <QAction>
 #include <QContextMenuEvent>
 #include <QHeaderView>
 #include <QMenu>
+#include <QPainter>
+#include <QScrollBar>
+#include <QStyleOption>
 #include <QScopedValueRollback>
 #include <qnamespace.h>
 
@@ -127,10 +135,7 @@ MessageTreeView::MessageTreeView(const StateModel& model, QWidget* parent)
   this->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
 }
 
-MessageItemModel& MessageTreeView::model() const
-{
-  return *static_cast<MessageItemModel*>(QTreeView::model());
-}
+MessageTreeView::~MessageTreeView() = default;
 
 void MessageTreeView::removeNodes()
 {

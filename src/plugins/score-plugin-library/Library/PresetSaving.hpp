@@ -49,7 +49,12 @@ SCORE_PLUGIN_LIBRARY_EXPORT
 bool saveDroppedPreset(
     NewPreset preset, std::function<void(const Process::Preset&)> done);
 
-//! The process of the current document that is dragged by its preset button
+//! The data of PresetItemModel::newPresetMime
+SCORE_PLUGIN_LIBRARY_EXPORT
+QByteArray newPresetData(const Process::ProcessModel& proc);
+
+//! The process of the current document that is dragged by its preset button, or that
+//! the new preset dragged was made from
 SCORE_PLUGIN_LIBRARY_EXPORT
 const Process::ProcessModel* draggedProcess(const QMimeData& mime);
 }

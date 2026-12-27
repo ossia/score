@@ -15,8 +15,10 @@
 #include <ossia/detail/algorithms.hpp>
 
 #include <QAccessible>
+#include <QAction>
 #include <QApplication>
 #include <QImage>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPixmap>
@@ -45,6 +47,10 @@
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::StartScreen)
 W_OBJECT_IMPL(score::InteractiveLabel)
+
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(
+    QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    const QString& text = QString(), bool autorep = false, ushort count = 1);
 
 TEST_CASE("The documents in the window's header", "[integration][gui][documents]")
 {
@@ -403,8 +409,38 @@ TEST_CASE("The documents in the window's header", "[integration][gui][documents]
       REQUIRE(header.menuBar());
       CHECK(window->applicationMenuBar() == header.menuBar());
       REQUIRE(!header.menuBar()->actions().empty());
-      for(auto act : header.menuBar()->actions())
-        CHECK(window->actions().contains(act));
+      {
+        // Written in the bar or not, and not those of a widget that has not the focus
+        auto menu = header.menuBar()->actions().front()->menu();
+        REQUIRE(menu);
+        QAction everywhere, inWidget;
+        everywhere.setShortcut(QKeySequence{Qt::CTRL | Qt::ALT | Qt::Key_F11});
+        inWidget.setShortcut(QKeySequence{Qt::CTRL | Qt::ALT | Qt::Key_F12});
+        inWidget.setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        menu->addAction(&everywhere);
+        menu->addAction(&inWidget);
+        int pressed = 0, elsewhere = 0;
+        QObject::connect(&everywhere, &QAction::triggered, [&] { pressed++; });
+        QObject::connect(&inWidget, &QAction::triggered, [&] { elsewhere++; });
+        const auto size = window->size();
+        QLineEdit other{window};
+        other.show();
+        for(const int width : {1400, 700})
+        {
+          window->resize(width, 900);
+          score::test::settle();
+          window->activateWindow();
+          other.setFocus();
+          REQUIRE(score::test::wait_until([&] { return other.hasFocus(); }));
+          for(const int k : {Qt::Key_F11, Qt::Key_F12})
+            qt_sendShortcutOverrideEvent(
+                &other, 0, k, Qt::ControlModifier | Qt::AltModifier);
+          CHECK(pressed == (width == 1400 ? 1 : 2));
+          CHECK(elsewhere == 0);
+        }
+        window->resize(size);
+        score::test::settle();
+      }
       auto button = window->findChild<QToolButton*>("ApplicationMenuButton");
       REQUIRE(button);
       CHECK(button->isVisible());

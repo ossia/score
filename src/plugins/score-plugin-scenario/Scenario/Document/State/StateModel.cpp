@@ -56,7 +56,7 @@ void StateModel::init()
 {
   con(*m_messageItemModel, &QAbstractItemModel::modelReset, this,
       &StateModel::statesUpdated_slt);
-  con(*m_messageItemModel, &QAbstractItemModel::dataChanged, this,
+  con(*m_messageItemModel, &MessageItemModel::valuesReplaced, this,
       &StateModel::statesUpdated_slt);
   con(*m_messageItemModel, &QAbstractItemModel::rowsInserted, this,
       &StateModel::statesUpdated_slt);

@@ -1,28 +1,30 @@
-// Editing a message of a state through the inspector's tree.
-//
-// MessageItemModel::setData wrapped its command submission in its own
-// beginResetModel()/endResetModel() pair, but the command already resets the
-// model when it assigns the new tree. The nested pair made Qt print
-//   "beginResetModel called on ... without calling endResetModel first"
-// and, more importantly, sent the views two overlapping resets for one edit.
+// Editing the messages of a state through the views of its inspector.
 //
 // StateModel::sig_statesUpdated -- what the execution component listens to in
-// order to push the new messages to the running graph -- is emitted from
-// modelReset, so the shape of those resets is exactly what decides whether an
-// edit made while playing reaches the engine.
+// order to push the new messages to the running graph -- is emitted once for each
+// change of the model: its reset, or the values that were replaced in place.
 
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Commands/State/RemoveMessageNodes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/DialogWidget/MessageTreeView.hpp>
+#include <Scenario/Document/State/ItemModel/MessageItemDelegate.hpp>
+#include <Scenario/Document/State/ItemModel/MessageRows.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+
+#include <State/MessageListSerialization.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/tree/TreeNode.hpp>
 
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
 #include <ossia/network/value/value_conversion.hpp>
@@ -31,6 +33,13 @@
 #include <QAction>
 #include <QItemSelectionModel>
 #include <QKeySequence>
+#include <QMimeData>
+#include <QPersistentModelIndex>
+#include <QScrollBar>
+#include <QTreeView>
+
+#include <functional>
+#include <memory>
 
 #include <catch2/catch_all.hpp>
 
@@ -117,21 +126,22 @@ TEST_CASE("editing a state message keeps its resets balanced")
     auto valueIdx = model.index(idx.row(), (int)MessageItemModel::Column::Value,
                                 idx.parent());
 
-    int aboutTo{}, done{}, updated{};
+    int aboutTo{}, done{}, changed{}, updated{};
     QObject::connect(
         &model, &QAbstractItemModel::modelAboutToBeReset, &model, [&] { aboutTo++; });
     QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&] { done++; });
+    QObject::connect(&model, &QAbstractItemModel::dataChanged, &model, [&] { changed++; });
     QObject::connect(
         &st, &Scenario::StateModel::sig_statesUpdated, &st, [&] { updated++; });
 
     WarningCatcher warnings;
     REQUIRE(model.setData(valueIdx, QVariant::fromValue(0.75), Qt::EditRole));
 
-    // One edit, one reset: a nested pair leaves the views resetting twice for
-    // a single change, and the second modelReset arrives after the first has
-    // already told everyone the model is settled.
-    CHECK(aboutTo == 1);
-    CHECK(done == 1);
+    // The addresses are the same: only this value is told to the views, and the
+    // execution is told once.
+    CHECK(aboutTo == 0);
+    CHECK(done == 0);
+    CHECK(changed == 1);
     CHECK(updated == 1);
 
     for(const auto& w : WarningCatcher::messages)
@@ -246,5 +256,219 @@ TEST_CASE("removing a selected message takes it out of the state")
     view.removeNodes();
 
     CHECK_FALSE(firstValued(model).isValid());
+  });
+}
+namespace
+{
+using Scenario::MessageRows;
+using Scenario::MessageTreeView;
+
+struct MessagesFixture
+{
+  score::Document& doc;
+  Scenario::StateModel& state = some_state(doc);
+  MessageItemModel& model = state.messages();
+
+  void add(const std::vector<std::pair<const char*, ossia::value>>& messages)
+  {
+    State::MessageList list;
+    for(const auto& [address, value] : messages)
+      list.push_back(
+          {State::parseAddressAccessor(QString::fromUtf8(address)).value(), value});
+    CommandDispatcher<>{doc.context().commandStack}.submit(
+        new Scenario::Command::AddMessagesToState{state, list});
+  }
+  int steps() const { return doc.commandStack().currentIndex(); }
+  void undo() { doc.commandStack().undo(); }
+  void redo() { doc.commandStack().redo(); }
+};
+
+//! "  stage/front = 3", indented by level
+QStringList textOf(const QAbstractItemModel& m, const QModelIndex& parent = {}, int level = 0)
+{
+  QStringList res;
+  for(int i = 0; i < m.rowCount(parent); i++)
+  {
+    const auto idx = m.index(i, 0, parent);
+    CHECK(idx.parent() == parent);
+    CHECK(idx.row() == i);
+    CHECK(idx.siblingAtColumn(1).parent() == parent);
+    const auto value = idx.siblingAtColumn(1).data();
+    res += QString(level * 2, ' ') + idx.data().toString()
+           + (value.isValid() ? " = " + value.toString() : QString{});
+    res += textOf(m, idx, level + 1);
+  }
+  return res;
+}
+
+QModelIndex rowOf(const QAbstractItemModel& m, const QString& text, const QModelIndex& parent = {})
+{
+  for(int i = 0; i < m.rowCount(parent); i++)
+  {
+    const auto idx = m.index(i, 0, parent);
+    if(idx.data().toString() == text)
+      return idx;
+    if(const auto sub = rowOf(m, text, idx); sub.isValid())
+      return sub;
+  }
+  return {};
+}
+
+void select(MessageTreeView& view, const QStringList& rows)
+{
+  view.selectionModel()->clear();
+  for(const auto& text : rows)
+  {
+    const auto idx = rowOf(view.rows(), text);
+    INFO(text.toStdString());
+    REQUIRE(idx.isValid());
+    view.selectionModel()->select(
+        idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+  }
+}
+
+QStringList selectedIn(const MessageTreeView& view)
+{
+  QStringList res;
+  for(const auto& idx : view.selectionModel()->selectedRows())
+    res += idx.data().toString();
+  res.sort();
+  return res;
+}
+
+template <typename F>
+void withMessages(F f)
+{
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    MessagesFixture fixture{*doc};
+    f(fixture);
+  });
+}
+
+const std::vector<std::pair<const char*, ossia::value>> mixed{
+    {"lights:/stage/front/spot.0/intensity", 1},
+    {"lights:/stage/front/spot.1/intensity", 2},
+    {"lights:/stage/front/spot.1", 3},
+    {"sound:/mixer", 4},
+    {"sound:/mixer/bus/main/volume", 5},
+    {"video:/a/b/c/d/e/f/g/h/i/j", 6}};
+}
+
+TEST_CASE("Messages as a tree: parents with nothing of their own share a row", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    Scenario::MessageTreeRows tree{f.model, nullptr};
+    CHECK(
+        textOf(tree)
+        == QStringList{
+            "lights:/stage/front", "  spot.0/intensity = 1", "  spot.1 = 3",
+            "    intensity = 2", "sound:/mixer = 4", "  bus/main/volume = 5",
+            "video:/a/b/c/d/e/f/g/h/i/j = 6"});
+    Scenario::MessageListRows list{f.model, nullptr};
+    CHECK(
+        textOf(list)
+        == QStringList{
+            "lights:/stage/front/spot.0/intensity = 1", "lights:/stage/front/spot.1 = 3",
+            "lights:/stage/front/spot.1/intensity = 2", "sound:/mixer = 4",
+            "sound:/mixer/bus/main/volume = 5", "video:/a/b/c/d/e/f/g/h/i/j = 6"});
+    CHECK(
+        rowOf(tree, "spot.0/intensity").data(Qt::ToolTipRole).toString().section('\n', 0, 0)
+        == "lights:/stage/front/spot.0/intensity");
+
+    // Of each node: to the source and back
+    for(const MessageRows* rows : {(const MessageRows*)&tree, (const MessageRows*)&list})
+    {
+      const std::function<void(const QModelIndex&)> check = [&](const QModelIndex& parent) {
+        for(int i = 0; i < rows->rowCount(parent); i++)
+        {
+          const auto idx = rows->index(i, 1, parent);
+          const auto source = rows->mapToSource(idx);
+          CHECK(source == f.model.index(source.row(), 1, source.parent()));
+          CHECK(rows->mapFromSource(source) == idx);
+          check(idx.siblingAtColumn(0));
+        }
+      };
+      check({});
+    }
+
+    // Each level has a value: each has its row
+    f.undo();
+    std::vector<std::pair<const char*, ossia::value>> chain;
+    std::vector<std::string> addresses;
+    addresses.reserve(10);
+    std::string address = "dev:";
+    QStringList expected;
+    for(char c = 'a'; c <= 'j'; c++)
+    {
+      address += std::string{"/"} + c;
+      chain.emplace_back(addresses.emplace_back(address).c_str(), int(c - 'a'));
+      expected += QString((c - 'a') * 2, ' ') + (c == 'a' ? "dev:/" : "") + c
+                  + QStringLiteral(" = %1").arg(c - 'a');
+    }
+    f.add(chain);
+    CHECK(textOf(tree) == expected);
+  });
+}
+
+TEST_CASE("Folding, selection and place are kept when addresses come and go", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    std::vector<std::string> names;
+    names.reserve(60);
+    std::vector<std::pair<const char*, ossia::value>> many;
+    for(int i = 0; i < 60; i++)
+      many.emplace_back(names.emplace_back("video:/list/n" + std::to_string(i)).c_str(), i);
+    f.add(many);
+
+    MessageTreeView view{f.state, nullptr};
+    view.resize(300, 200);
+    view.show();
+    score::test::settle();
+    view.collapse(rowOf(view.rows(), "spot.1"));
+    view.collapse(rowOf(view.rows(), "lights:/stage/front"));
+    select(view, {"bus/main/volume", "n3"});
+    view.selectionModel()->setCurrentIndex(
+        rowOf(view.rows(), "n3"), QItemSelectionModel::NoUpdate);
+    view.verticalScrollBar()->setValue(view.verticalScrollBar()->maximum() / 2);
+    const int place = view.verticalScrollBar()->value();
+    REQUIRE(place > 0);
+
+    const auto check = [&] {
+      score::test::settle();
+      CHECK_FALSE(view.isExpanded(rowOf(view.rows(), "lights:/stage/front")));
+      CHECK(view.isExpanded(rowOf(view.rows(), "sound:/mixer")));
+      CHECK(selectedIn(view) == QStringList{"bus/main/volume", "n3"});
+      CHECK(view.currentIndex().data().toString() == "n3");
+      CHECK(view.verticalScrollBar()->value() == place);
+    };
+    f.add({{"video:/list/zz", 1}});
+    check();
+    f.undo();
+    check();
+    f.redo();
+    check();
+    // What was folded in it still is
+    view.expand(rowOf(view.rows(), "lights:/stage/front"));
+    CHECK_FALSE(view.isExpanded(rowOf(view.rows(), "spot.1")));
+  });
+}
+
+TEST_CASE("The end of an address stays, the furthest parents go first", "[messages]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const QFontMetrics fm{QApplication::font()};
+    const QString all = "stage/front/spot.0/";
+    const auto shortened = [&](const QString& fits) {
+      return Scenario::shortenedParents(all, fm, fm.horizontalAdvance(fits));
+    };
+    CHECK(shortened(all) == all);
+    CHECK(shortened(QStringLiteral("…/front/spot.0/")) == QStringLiteral("…/front/spot.0/"));
+    CHECK(shortened(QStringLiteral("…/spot.0/")) == QStringLiteral("…/spot.0/"));
+    CHECK(shortened(QStringLiteral("…/")) == QStringLiteral("…/"));
+    CHECK(Scenario::shortenedParents(all, fm, 1).isEmpty());
   });
 }

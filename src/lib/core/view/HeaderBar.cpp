@@ -546,8 +546,9 @@ void HeaderBar::addMenu(QMenu& menu, bool help)
     m_help = &menu;
   else
     m_menuBar->addMenu(&menu);
-  // Their shortcuts, while the bar or the menu is not shown
-  window()->addAction(menu.menuAction());
+  // Their shortcuts, while the bar or the menu is not shown. Not on the window: those
+  // for a widget and its children would be for all that is in it.
+  addAction(menu.menuAction());
 
   if(const auto key = QKeySequence::mnemonic(menu.title()); !key.isEmpty())
   {

@@ -5,6 +5,7 @@
 
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 
+#include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/path/Path.hpp>
@@ -13,6 +14,7 @@
 
 #include <score_plugin_scenario_export.h>
 
+#include <span>
 #include <vector>
 namespace Automation
 {
@@ -121,6 +123,12 @@ private:
   State::AddressAccessor m_oldName, m_newName;
   //! The messages under the node before and after the rename, with their anchors
   std::vector<State::AddressAccessor> m_oldAnchors, m_newAnchors;
+};
+
+//! Several names of one address
+class RenameMessagesMacro final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), RenameMessagesMacro, "Rename messages")
 };
 
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT RenameAddressesInState final : public ReplaceStateBase
