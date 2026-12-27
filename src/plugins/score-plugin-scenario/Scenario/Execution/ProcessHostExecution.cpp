@@ -837,12 +837,12 @@ void HostedProcesses::add(Process::ProcessModel& proc)
   onode->set_logging(proc.selection.get());
 
   // Looping
-  oproc->set_loops(proc.loops());
-  oproc->set_loop_duration(ctx.time(proc.loopDuration()));
-  oproc->set_start_offset(ctx.time(proc.startOffset()));
-  // Sound publishes subsequent bounds together with the corresponding PCM.
+  // Sound publishes its bounds together with the corresponding PCM.
   if(!(proc.flags() & Process::ProcessFlags::OwnsLoopUpdates))
   {
+    oproc->set_loops(proc.loops());
+    oproc->set_loop_duration(ctx.time(proc.loopDuration()));
+    oproc->set_start_offset(ctx.time(proc.startOffset()));
     connections.push_back(QObject::connect(
         &proc, &Process::ProcessModel::loopsChanged, comp.get(),
         [qex_ptr = ctx.weakExecutionQueue(), p = oproc](bool b) {
