@@ -922,6 +922,11 @@ TEST_CASE("Sample indices: a time column counting samples at a rate", "[dataset]
                              TimeUnit::SampleIndex,
                              std::numeric_limits<double>::infinity()}));
   CHECK(!toNanoseconds(std::numeric_limits<int64_t>::max(), at10));
+  // The whole seconds fit, and the rest of the last one does or does not
+  CHECK(toNanoseconds(int64_t(92'233'720'368), at10) == 9'223'372'036'800'000'000);
+  CHECK(!toNanoseconds(int64_t(92'233'720'369), at10));
+  CHECK(toNanoseconds(int64_t(-92'233'720'368), at10) == -9'223'372'036'800'000'000);
+  CHECK(!toNanoseconds(int64_t(-92'233'720'369), at10));
   CHECK(!isAbsolute(TimeUnit::SampleIndex));
 
   // Halves away from zero, before and after the first sample
