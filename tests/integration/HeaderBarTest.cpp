@@ -290,6 +290,15 @@ TEST_CASE("The documents in the window's header", "[integration][gui][documents]
       menu.close();
     }
 
+    SECTION("Each menu has its own letter")
+    {
+      QStringList letters;
+      for(const auto* shortcut : header.findChildren<QShortcut*>())
+        letters.push_back(shortcut->key().toString());
+      REQUIRE(letters.size() >= 8);
+      CHECK(letters.removeDuplicates() == 0);
+    }
+
     SECTION("The menus are in the header, their shortcuts still in the window")
     {
       REQUIRE(header.menuBar());

@@ -156,7 +156,7 @@ GUIElements CoreApplicationPlugin::makeGUIElements()
   auto play = new QMenu{tr("&Play")};
   auto view = new QMenu{tr("&View")};
   auto scripts = new QMenu{tr("&Scripts")};
-  auto settings = new QMenu{tr("&Settings")};
+  auto settings = new QMenu{tr("Se&ttings")};
   auto about = new QMenu{tr("&Help")};
   menus.emplace_back(file, Menus::File(), Menu::is_toplevel{}, 0);
   menus.emplace_back(edit, Menus::Edit(), Menu::is_toplevel{}, 1);
