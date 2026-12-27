@@ -592,6 +592,9 @@ void DocumentPlugin::updateDeviceExpressions()
   for(auto ev : model.findChildren<Scenario::EventModel*>())
     if(auto c = score::findComponent<EventComponent>(ev->components()))
       c->updateCondition();
+
+  m_ctxData->setupContext.devicesChanged();
+  deviceExpressionsChanged();
 }
 
 void DocumentPlugin::waitForExecutionQueue()

@@ -18,11 +18,24 @@ static State::AddressAccessor settled(const Port& port, State::AddressAccessor a
   return address;
 }
 
+static AddressUse useOf(const Port& port)
+{
+  auto inlet = qobject_cast<const Inlet*>(&port);
+  return inlet ? inlet->addressUse() : AddressUse::On;
+}
+
+static void restoreUse(Port& port, AddressUse use)
+{
+  if(auto inlet = qobject_cast<Inlet*>(&port))
+    inlet->setAddressUse(use);
+}
+
 ChangePortSettings::ChangePortSettings(
     const Process::Port& p, Device::FullAddressAccessorSettings addr)
     : m_model{p}
     , m_old{p.settings()}
     , m_new{std::move(addr)}
+    , m_use{useOf(p)}
 {
   m_new.address = settled(p, std::move(m_new.address));
 }
@@ -36,6 +49,7 @@ void ChangePortSettings::undo(const score::DocumentContext& ctx) const
 {
   auto& m = m_model.find(ctx);
   m.setSettings(m_old);
+  restoreUse(m, m_use);
 }
 
 void ChangePortSettings::redo(const score::DocumentContext& ctx) const

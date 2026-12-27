@@ -499,6 +499,17 @@ ProcessModel::magneticPosition(const QObject* o, const TimeVal t) const noexcept
   return {};
 }
 
+std::vector<std::pair<QString, ossia::value>>
+ProcessModel::namedValues(const Process::ControlInlet&) const
+{
+  return {};
+}
+
+std::vector<PatternRef> ProcessModel::patternsOf(const Process::ControlInlet&) const
+{
+  return {};
+}
+
 bool ProcessModel::externalSourceOutOfDate() const noexcept
 {
   return false;

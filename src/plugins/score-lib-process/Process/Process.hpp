@@ -69,6 +69,7 @@ enum class NodeState : int8_t
 class Port;
 class Inlet;
 class ControlInlet;
+struct PatternRef;
 class Outlet;
 class AudioInlet;
 class AudioOutlet;
@@ -226,6 +227,13 @@ public:
    * it; such an override must still call this base implementation.
    */
   virtual void mapExternalFiles(Process::ExternalFileMap& map);
+
+  //! What an input whose value is an index lets choose now, for those which do
+  //! not list it themselves
+  virtual std::vector<std::pair<QString, ossia::value>>
+  namedValues(const Process::ControlInlet& inlet) const;
+  //! For an input that chooses a pattern: the patterns, in order
+  virtual std::vector<PatternRef> patternsOf(const Process::ControlInlet& inlet) const;
 
   /** For a process carrying the ExternalSourceRefreshable flag: whether the
    * source it was copied from holds something else than what the document

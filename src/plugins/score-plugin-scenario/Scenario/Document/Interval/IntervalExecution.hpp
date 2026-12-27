@@ -30,6 +30,10 @@ namespace ossia
 {
 class scenario;
 class time_interval;
+namespace nodes
+{
+struct graphics_opacity;
+}
 }
 namespace Scenario
 {
@@ -112,9 +116,25 @@ public:
   void resume();
   void stop();
 
+  //! For an interval that will be started again while it plays, with all that
+  //! it holds, from this date of it. To be called before onSetup().
+  void setRestartable(ossia::time_value from = {}) noexcept
+  {
+    m_restartable = true;
+    m_restartsFrom = from;
+  }
+  bool restartable() const noexcept { return m_restartable; }
+
+  //! See ProcessComponent::reserveRequests. Can come before onSetup().
+  void reserveRequests(std::size_t count);
+  std::size_t requestsRoom() const noexcept { return m_requestsRoom; }
+
   //! See ProcessComponent::aboutToSeek.
   void aboutToSeek(ossia::time_value date);
   [[nodiscard]] bool isLoaded(ossia::time_value date) const;
+
+  //! It is about to be given a fade: the textures that leave it follow it too.
+  void prepareFade();
 
   void executionStarted();
   void executionStopped();
@@ -138,6 +158,9 @@ public:
   const Context& context() const { return system(); }
 
 protected:
+  //! The clock of its own scenes
+  void updateScenes();
+  void setOpacity(std::shared_ptr<ossia::nodes::graphics_opacity> opacity);
   void on_processAdded(Process::ProcessModel& score_proc);
   void
   recomputePropagate(const Process::ProcessModel& process, const Process::Port& port);
@@ -145,6 +168,11 @@ protected:
   std::shared_ptr<ossia::time_interval> m_ossia_interval;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
+  std::unique_ptr<IntervalScenes> m_scenes;
+  std::shared_ptr<ossia::nodes::graphics_opacity> m_opacity;
+  ossia::time_value m_restartsFrom{};
+  std::size_t m_requestsRoom{};
+  bool m_restartable{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalComponent final

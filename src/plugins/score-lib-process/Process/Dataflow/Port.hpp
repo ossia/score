@@ -43,6 +43,8 @@ struct outlet;
 }
 namespace Process
 {
+struct PatternRef;
+struct SceneFollow;
 class Port;
 class Inlet;
 class Outlet;
@@ -254,6 +256,19 @@ public:
       ossia::inlet&,
       const smallfun::function<void(Inlet&, ossia::inlet&)>&) const noexcept;
 
+  //! How the address is read. On when there is none; when it gets one, too.
+  AddressUse addressUse() const noexcept { return m_addressUse; }
+  void setAddressUse(AddressUse use);
+  void addressUseChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressUseChanged)
+
+  //! The value it takes in each scene of its interval. Null when it does not
+  //! follow them, or not for now.
+  const SceneFollow* sceneFollow() const noexcept;
+  //! The same, also when it is turned off.
+  const SceneFollow* savedSceneFollow() const noexcept { return m_sceneFollow.get(); }
+  void setSceneFollow(std::optional<SceneFollow> f);
+  void sceneFollowChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, sceneFollowChanged)
+
 protected:
   Inlet() = delete;
   Inlet(const Inlet&) = delete;
@@ -263,6 +278,11 @@ protected:
   Inlet(JSONObject::Deserializer& vis, QObject* parent);
   Inlet(DataStream::Deserializer&& vis, QObject* parent);
   Inlet(JSONObject::Deserializer&& vis, QObject* parent);
+
+private:
+  friend class Port;
+  AddressUse m_addressUse{};
+  std::unique_ptr<SceneFollow> m_sceneFollow;
 };
 
 class SCORE_LIB_PROCESS_EXPORT ControlInlet : public Inlet
@@ -293,6 +313,11 @@ public:
 
   QByteArray saveData() const noexcept override;
   void loadData(const QByteArray& arr, PortLoadDataFlags = {}) noexcept override;
+
+  //! What it lets choose, if it is a list of named values
+  virtual std::vector<std::pair<QString, ossia::value>> namedValues() const;
+  //! Those that the value is the number of. Empty: it is something else
+  std::vector<PatternRef> patterns() const;
 
 public:
   void valueChanged(const ossia::value& v)

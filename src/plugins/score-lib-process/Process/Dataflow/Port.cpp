@@ -295,7 +295,10 @@ void Port::setAddress(const State::AddressAccessor& address)
      && (!a || (a->target == b->target && a->member == b->member)))
     return;
 
+  const bool had = m_address.isSet();
   m_address = std::move(next);
+  if(auto inlet = qobject_cast<Inlet*>(this); inlet && !(had && m_address.isSet()))
+    inlet->setAddressUse(AddressUse::On);
   addressChanged(m_address);
 }
 
@@ -379,6 +382,19 @@ Inlet::Inlet(JSONObject::Deserializer&& vis, QObject* parent)
   vis.writeTo(*this);
 }
 
+const SceneFollow* Inlet::sceneFollow() const noexcept
+{
+  return m_sceneFollow && m_sceneFollow->enabled ? m_sceneFollow.get() : nullptr;
+}
+
+void Inlet::setAddressUse(AddressUse use)
+{
+  if(m_addressUse == use)
+    return;
+  m_addressUse = use;
+  addressUseChanged();
+}
+
 void Inlet::forChildInlets(const smallfun::function<void(Inlet&)>& f) const noexcept { }
 
 void Inlet::mapExecution(
@@ -458,6 +474,20 @@ void ControlInlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noex
     }
     valueChanged(m_value);
   }
+}
+
+std::vector<std::pair<QString, ossia::value>> ControlInlet::namedValues() const
+{
+  if(auto process = qobject_cast<const ProcessModel*>(parent()))
+    return process->namedValues(*this);
+  return {};
+}
+
+std::vector<PatternRef> ControlInlet::patterns() const
+{
+  if(auto process = qobject_cast<const ProcessModel*>(parent()))
+    return process->patternsOf(*this);
+  return {};
 }
 
 void ControlInlet::setValue(const ossia::value& value)
@@ -1463,6 +1493,9 @@ static auto copy_port(Port&& src, Port& dst)
   dst.singleCable = src.singleCable;
   dst.setName(src.name());
   dst.setAddress(src.address());
+  if(auto from = qobject_cast<Inlet*>(&src))
+    if(auto to = qobject_cast<Inlet*>(&dst))
+      to->setAddressUse(from->addressUse());
   dst.setExposed(src.exposed());
   dst.setScriptable(src.scriptable());
   dst.setDescription(src.description());

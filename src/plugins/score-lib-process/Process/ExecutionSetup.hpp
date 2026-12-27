@@ -52,6 +52,28 @@ struct Transaction;
 SCORE_LIB_PROCESS_EXPORT std::size_t portKind(Process::PortType t) noexcept;
 struct SetupContext;
 
+//! What reaches inlets and scenes of the running document without going
+//! through a cable or an address.
+class SCORE_LIB_PROCESS_EXPORT DirectUser
+{
+public:
+  DirectUser() = default;
+  DirectUser(const DirectUser&) = delete;
+  DirectUser& operator=(const DirectUser&) = delete;
+  virtual ~DirectUser();
+
+protected:
+  //! Something it watches started or stopped running, or got a cable or an
+  //! address. UI thread.
+  virtual void targetChanged() = 0;
+  //! Applies now what targetChanged() may have left for later. UI thread.
+  virtual void applyChanges() = 0;
+
+private:
+  friend struct SetupContext;
+  std::vector<const QObject*> m_watched;
+};
+
 //! Shows in the interface, and tells the listeners of its address, that the
 //! execution wrote in a control: the last value it has, or this one. UI thread.
 SCORE_LIB_PROCESS_EXPORT void showExecuted(
@@ -76,6 +98,27 @@ public:
   //! thread.
   virtual std::shared_ptr<ossia::direct_target>
   directTarget(const QObject& object, const QString& member) = 0;
+};
+
+//! Where a message goes in the temporal pass: none of them when it is for a
+//! device.
+struct SCORE_LIB_PROCESS_EXPORT DirectRoute
+{
+  //! A control of a running process
+  Process::ControlInlet* inlet{};
+  ossia::inlet_target target;
+
+  //! The scenes of a running interval
+  const RunningScenes* scenes{};
+  ossia::scene_request::kind_t request{};
+
+  //! Something in a running process, which takes the values as they are
+  std::shared_ptr<ossia::direct_target> other;
+
+  explicit operator bool() const noexcept { return inlet || scenes || other; }
+
+  //! Of the control, or the id of the scene to launch. Invalid: no such scene.
+  ossia::value convert(const ossia::value& v) const;
 };
 
 struct SCORE_LIB_PROCESS_EXPORT SetupContext final
@@ -172,10 +215,29 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   score::hash_map<Process::Inlet*, std::pair<ossia::node_ptr, ossia::inlet_ptr>> inlets;
   score::hash_map<Id<Process::Cable>, std::shared_ptr<ossia::graph_edge>> m_cables;
 
+  //! By interval
+  score::hash_map<const QObject*, RunningScenes> scenes;
+  void setScenes(const QObject& interval, RunningScenes s);
+  void removeScenes(const QObject& interval);
+  //! Those the object plays with: those of the interval that holds it
+  const RunningScenes* findScenes(const QObject& object) const noexcept;
+
   //! By process
   score::hash_map<const QObject*, DirectTargets*> directTargets;
   void setDirectTargets(const Process::ProcessModel& process, DirectTargets& t);
   void removeDirectTargets(const Process::ProcessModel& process);
+
+  void watch(const QObject& target, DirectUser& user);
+  void unwatch(DirectUser& user);
+  void targetChanged(const QObject& target);
+  //! What is sent to devices has to look for its addresses again: some came, or
+  //! are about to be destroyed.
+  void devicesChanged();
+  //! The user is told when the answer may change.
+  DirectRoute directRoute(const State::AddressAccessor& address, DirectUser& user);
+  //! Once everything is created, before the first tick: the states and what
+  //! follows scenes may have been created before what they reach.
+  void applyChanges();
 
   struct RegisteredPorts
   {
@@ -203,7 +265,29 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   score::hash_map<const ossia::graph_node*, std::shared_ptr<ossia::graph_node>>
       input_nodes;
 
+  //! Adds, replaces or removes what gives an inlet the value of the current
+  //! scene, from what the inlet says and where it is
+  void updateFollower(const Process::Inlet& inlet);
+  //! Whether there are scenes for the inlet to follow
+  [[nodiscard]] bool followsScenes(const Process::Inlet& inlet) const noexcept;
+
 private:
+  //! Those registered for the node, whether or not its process still has them
+  void forgetPorts(const std::shared_ptr<ossia::graph_node>& node);
+  //! A port that is destroyed. It is not read.
+  template <typename Port, typename Ports>
+  void forgetPort(Ports& ports, Port* port);
+  std::shared_ptr<ossia::graph_node>
+  inputNode(const std::shared_ptr<ossia::graph_node>& node) const noexcept;
+  //! An inlet that takes the value of the current scene
+  struct Follower;
+  void removeFollower(const Process::Inlet& inlet);
+  //! Of the inlets that do not run anymore
+  void pruneFollowers();
+  void updateFollowers();
+  void scheduleFollowers();
+  score::hash_map<const Process::Inlet*, std::unique_ptr<Follower>> m_followers;
+
   //! Tells the engine how the address of the inlet goes with what else feeds it
   void updateSources(const Process::Inlet& inlet);
   void useChanged(const Process::Inlet& inlet);
@@ -226,6 +310,7 @@ private:
       const std::shared_ptr<ossia::graph_node>& node, Impl&&);
 
   void follow_published();
+  score::hash_map<const QObject*, ossia::small_vector<DirectUser*, 2>> m_users;
   bool m_followsPublished{};
   bool m_followersPending{};
 

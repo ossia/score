@@ -159,6 +159,30 @@ void SetupContext::disconnect_cable_impl(const Process::Cable& c, Impl&& impl)
     // (a node rebuilding its ports) must not find this one.
     m_cables.erase(it);
   }
+  if(auto sink = c.sink().try_find(context.doc))
+    targetChanged(*sink);
+}
+
+//! With the cables that are off, those of the other inlets too as the engine counts
+//! them by node, and the address. A new cable is connected before its port knows it.
+static std::size_t mergedStreams(
+    const Process::Port& sink, const Process::Cable& added,
+    const score::DocumentContext& ctx)
+{
+  std::size_t off = 0;
+  if(auto process = qobject_cast<const Process::ProcessModel*>(sink.parent()))
+    for(const auto* inlet : process->inlets())
+      if(inlet != &sink)
+        off += ossia::count_if(inlet->cables(), [&](const Path<Process::Cable>& c) {
+          const auto* cable = c.try_find(ctx);
+          return cable && !cable->enabled();
+        });
+
+  const auto& cables = sink.cables();
+  const bool known = ossia::any_of(cables, [&](const Path<Process::Cable>& c) {
+    return c.unsafePath().vec().back().id() == added.id().val();
+  });
+  return cables.size() + !known + sink.address().isSet() + off;
 }
 
 template <typename Impl>
@@ -182,6 +206,7 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
   }
   if(auto port_snk = cable.sink().try_find(context.doc))
   {
+    targetChanged(*port_snk);
     auto it = inlets.find(port_snk);
     if(it != inlets.end())
     {
@@ -192,6 +217,15 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
 
   if(source_node && sink_node && source_port && sink_port)
   {
+    ossia::midi_merge_rooms merges;
+    if(sink_port->which() == ossia::midi_port::which)
+    {
+      merges.add_cables(
+          sink_port,
+          mergedStreams(*cable.sink().try_find(context.doc), cable, context.doc));
+      merges.make();
+    }
+
     ossia::edge_ptr edge;
     switch(cable.type())
     {
@@ -221,9 +255,19 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
       }
     }
 
+    edge->order = cable.order();
+    edge->rank = m_cableRank++;
+    edge->off = !cable.enabled();
     m_cables[cable.id()] = edge;
-    impl([edge, graph = context.execGraph]() mutable {
+    connect(
+        &cable, &Process::Cable::orderChanged, this, &SetupContext::updateCableOrder,
+        Qt::UniqueConnection);
+    connect(
+        &cable, &Process::Cable::enabledChanged, this,
+        &SetupContext::updateCableEnabled, Qt::UniqueConnection);
+    impl([edge, graph = context.execGraph, merges = std::move(merges)]() mutable {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      merges.install();
       graph->connect(std::move(edge));
     });
   }
@@ -261,10 +305,18 @@ static bool hasPort(const ossia::graph_node& node, const ossia::outlet* port) no
   return ossia::any_of_outlet(node, [port](const ossia::outlet& p) { return &p == port; });
 }
 
+//! An address that is off leaves its place to the published parameter
+static bool readsPublished(const Process::Port& port)
+{
+  auto inlet = qobject_cast<const Process::Inlet*>(&port);
+  return inlet && inlet->addressUse() == Process::AddressUse::Off
+         && LocalTree::scriptableAddress(port).isSet();
+}
+
 // Without an explicit address, a scriptable port uses its published parameter
 static State::AddressAccessor effectiveAddress(const Process::Port& port)
 {
-  if(port.address().isSet())
+  if(port.address().isSet() && !readsPublished(port))
     return port.address();
   return State::AddressAccessor{LocalTree::scriptableAddress(port)};
 }
@@ -399,6 +451,13 @@ void SetupContext::register_node_impl(
       register_outlet_impl(*proc_outlets[i], node->root_outputs()[i], node, exec);
     }
   }
+}
+
+std::shared_ptr<ossia::graph_node>
+SetupContext::inputNode(const std::shared_ptr<ossia::graph_node>& node) const noexcept
+{
+  auto it = input_nodes.find(node.get());
+  return it != input_nodes.end() ? it->second : nullptr;
 }
 
 void SetupContext::register_node(
@@ -673,6 +732,34 @@ void SetupContext::updateCableOrder(int order)
   }
 }
 
+void SetupContext::updateCableEnabled(bool on)
+{
+  auto cable = qobject_cast<Process::Cable*>(sender());
+  if(!cable || context.retired)
+    return;
+  if(auto it = m_cables.find(cable->id()); it != m_cables.end())
+  {
+    context.executionQueue.enqueue([edge = it->second, on] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      edge->set_enabled(on);
+    });
+  }
+  if(auto sink = cable->sink().try_find(context.doc))
+  {
+    updateSources(*sink);
+    targetChanged(*sink);
+  }
+}
+
+void SetupContext::useChanged(const Process::Inlet& inlet)
+{
+  if(inlet.address().isSet() && LocalTree::scriptableAddress(inlet).isSet())
+    rebind(const_cast<Process::Inlet*>(&inlet));
+  else
+    targetChanged(inlet);
+  updateSources(inlet);
+}
+
 void SetupContext::on_cableCreated(Process::Cable& c)
 {
   if(context.retired)
@@ -802,7 +889,7 @@ void SetupContext::unregister_inlet(
   if(node)
   {
     auto& runtime_connection = runtime_connections[node].inlets;
-    auto it = runtime_connection.find(proc_port.id());
+    auto it = runtime_connection.find(&proc_port);
     if(it != runtime_connection.end())
     {
       for(auto& con : it->second)
@@ -828,6 +915,8 @@ void SetupContext::unregister_inlet(
   {
     inlets.erase(const_cast<Process::Inlet*>(&proc_port));
   }
+  pruneFollowers();
+  targetChanged(proc_port);
 }
 
 void SetupContext::unregister_outlet(
@@ -860,7 +949,7 @@ void SetupContext::unregister_inlet(
   if(node)
   {
     auto& runtime_connection = runtime_connections[node].inlets;
-    auto it = runtime_connection.find(proc_port.id());
+    auto it = runtime_connection.find(&proc_port);
     if(it != runtime_connection.end())
     {
       for(auto& con : it->second)
@@ -886,6 +975,8 @@ void SetupContext::unregister_inlet(
   {
     inlets.erase(const_cast<Process::Inlet*>(&proc_port));
   }
+  pruneFollowers();
+  targetChanged(proc_port);
 }
 
 void SetupContext::unregister_outlet(
@@ -1091,10 +1182,13 @@ void SetupContext::rebind(QObject* port)
     return;
   if(auto in = qobject_cast<Process::Inlet*>(port))
   {
+    updateFollower(*in);
+    targetChanged(*in);
     if(auto it = inlets.find(in); it != inlets.end())
       set_destination_impl(
           context, effectiveAddress(*in), it->second.second, it->second.first,
           enqueue_in_context(*this));
+    updateSources(*in);
   }
   else if(auto out = qobject_cast<Process::Outlet*>(port))
   {
@@ -1102,6 +1196,8 @@ void SetupContext::rebind(QObject* port)
       set_destination_impl(
           context, effectiveAddress(*out), it->second.second, it->second.first,
           enqueue_in_context(*this));
+    if(out->type() == Process::PortType::Texture)
+      stackingChanged();
   }
 }
 
