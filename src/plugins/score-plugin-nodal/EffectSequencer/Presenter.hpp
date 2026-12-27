@@ -120,6 +120,8 @@ private:
   Process::LayerPresenter* m_graph{};
   //! The one m_graph shows.
   const Process::ProcessModel* m_shown{};
+  //! Of the lane that was cut: where it is pasted if none is selected
+  int m_cutAt{-1};
   bool m_alone{};
 };
 }

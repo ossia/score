@@ -376,7 +376,14 @@ bool Presenter::copy()
 
 bool Presenter::cut()
 {
-  return copy() && remove();
+  const bool lane
+      = !m_view->inGesture() && !m_view->patternPicked() && !m_view->selection();
+  const int at = lane ? m_view->selectedIndex() : -1;
+  if(!copy() || !remove())
+    return false;
+  if(at >= 0)
+    m_cutAt = at;
+  return true;
 }
 
 bool Presenter::paste()
@@ -390,9 +397,12 @@ bool Presenter::paste()
   if(const auto steps = copiedSteps())
     pasteSteps(*steps, sel ? sel.lane0 : std::max(selected, 0), sel.from);
   else if(const auto lane = copiedLane())
+  {
+    const int cut = std::exchange(m_cutAt, -1);
     showNewLane(loadLane(
-        m_model, selected >= 0 ? selected + 1 : -1, lane->preset, m_context.context,
+        m_model, selected >= 0 ? selected + 1 : cut, lane->preset, m_context.context,
         lane->steps));
+  }
   else if(copiedPattern())
     pastePattern(m_model.shownPattern());
   else

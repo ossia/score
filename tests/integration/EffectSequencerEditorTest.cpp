@@ -3724,6 +3724,40 @@ TEST_CASE("Effect sequencer editor: an effect is copied with its steps", "[effec
   });
 }
 
+TEST_CASE("Effect sequencer editor: a lane that is cut goes back to its place", "[effects][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& m = make(*doc);
+    for(int i = 0; i < 3; i++)
+      addLane(m, -1, laneGraphKey(), {}, dc);
+    CommandDispatcher<>{dc.commandStack}.submit(
+        new EditPatterns{m, {pattern(m, {"1---", "--1-", "1111"}, 4)}, 0});
+    Editor e{*doc, m};
+    const auto all = [&] {
+      std::vector<decltype(m.pattern().lanes)::value_type> res;
+      for(const auto& l : m.lanes())
+      {
+        const auto steps = m.pattern().find(l.id);
+        REQUIRE(steps);
+        res.push_back(*steps);
+        res.back().lane = 0;
+      }
+      return res;
+    };
+    const auto before = all();
+    const int at = GENERATE(0, 1, 2);
+    CAPTURE(at);
+    e.click(Part::Name, at);
+    REQUIRE(e.presenter->cut());
+    REQUIRE(m.lanes().size() == 2);
+    REQUIRE(e.presenter->paste());
+    CHECK(all() == before);
+  });
+}
+
 TEST_CASE("Effect sequencer editor: a pattern is copied from its tab", "[effects][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
