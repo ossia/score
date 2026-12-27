@@ -319,6 +319,15 @@ void HostPresenter::viewportChanged()
   m_center = shownCenter();
 }
 
+void HostPresenter::placeZoomControls()
+{
+  QRectF shown = m_view->boundingRect();
+  if(auto v = getView(*m_view))
+    shown = m_view->mapRectFromScene(
+        v->mapToScene(v->viewport()->rect()).boundingRect());
+  m_zoomItem->keepIn(m_view->contentRect(), shown);
+}
+
 void HostPresenter::placeNodes()
 {
   if(!m_alone || canvasRect().isEmpty())

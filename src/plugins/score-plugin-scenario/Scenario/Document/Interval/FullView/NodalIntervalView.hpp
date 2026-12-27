@@ -19,6 +19,10 @@ class QGraphicsRectItem;
 
 #include <nano_observer.hpp>
 
+namespace score
+{
+class ZoomItem;
+}
 namespace Scenario
 {
 class EmptyPlace;
@@ -136,7 +140,9 @@ private:
   EmptyPlace* m_emptyPlace{};
   QGraphicsRectItem* m_selectionRect{};
   //! The + - center / fit buttons in the view's corner
-  QGraphicsItem* m_zoomItem{};
+  score::ZoomItem* m_zoomItem{};
+  //! They stay in what is shown of a slot larger than the view
+  void placeZoomControls();
   QPointF m_pressedPos{};
 
   QPointF m_rubberBandOrigin{};
