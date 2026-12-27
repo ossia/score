@@ -3,6 +3,7 @@
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <core/view/HeaderBar.hpp>
+#include <core/view/HeaderTabsAccessible.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
@@ -220,6 +221,7 @@ HeaderTabs::HeaderTabs(QTabWidget& documents, QWidget* parent)
 {
   setObjectName("HeaderTabs");
   setMouseTracking(true);
+  makeAccessible(*this);
   score::onSkinChange(this, [this] { refresh(); });
 }
 
@@ -227,6 +229,7 @@ void HeaderTabs::refresh()
 {
   relayout();
   update();
+  tellAccessibility(*this);
 }
 
 int HeaderTabs::naturalWidth(int index) const
