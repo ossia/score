@@ -50,8 +50,13 @@
 
 namespace
 {
+const QString sequencer_uuid = QStringLiteral("9d3e5b1c-7a42-4c0f-8e6b-2f1a6c94d7e5");
 const QString js_uuid = QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0");
+const QString scenario_uuid = QStringLiteral("de035912-5b03-49a8-bc4d-b2cba68e21d9");
 const QString automation_uuid = QStringLiteral("d2a67bd8-5d3f-404e-b6e9-e350cf2a833f");
+#if defined(SCORE_TEST_HAS_CLIPS)
+const QString track_uuid = QStringLiteral("2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2");
+#endif
 
 QImage paint(QGraphicsItem& item, double scale)
 {
@@ -247,6 +252,60 @@ void checkAligned(const std::vector<QGraphicsItem*>& all)
 }
 }
 
+TEST_CASE("The icons of a header are on one line", "[integration][gui][icons]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    for(const auto& uuid : {sequencer_uuid, js_uuid})
+    {
+      CAPTURE(uuid.toStdString());
+      auto& n = node(ctx, uuid);
+      auto& proc = const_cast<Process::ProcessModel&>(n.model());
+      for(auto s :
+          {Process::NodeState::On, Process::NodeState::Bypassed, Process::NodeState::Muted})
+      {
+        CAPTURE(int(s));
+        proc.setNodeState(s);
+        const auto all = icons(n);
+        REQUIRE(all.size() >= 3);
+        checkAligned(all);
+      }
+    }
+#if defined(SCORE_TEST_HAS_CLIPS)
+    for(const auto& uuid : {scenario_uuid, automation_uuid, track_uuid})
+#else
+    for(const auto& uuid : {scenario_uuid, automation_uuid})
+#endif
+    {
+      CAPTURE(uuid.toStdString());
+      auto& h = slot(ctx, uuid);
+      const auto all = icons(h);
+      REQUIRE(all.size() >= 1);
+      checkAligned(all);
+
+      // With what the slot is dragged by, and before the name
+      auto* header = h.parentItem();
+      REQUIRE(header);
+      REQUIRE(header->type() == Scenario::SlotHeader::Type);
+      const auto children = header->childItems();
+      const auto handle = ossia::find_if(children, [&](const auto* i) {
+        return i != &h && i->boundingRect() == all[0]->boundingRect();
+      });
+      REQUIRE(handle != children.end());
+      checkTiles(*h.scene(), **handle, *header);
+      for(const double scale : {1., 2.})
+      {
+        const auto grip = ink(**handle, scale);
+        CAPTURE(scale, grip.x(), grip.y(), grip.width(), grip.height());
+        const auto first = ink(*all[0], scale).translated(h.pos());
+        CHECK(std::abs(grip.center().y() - first.center().y()) <= 0.5);
+        CHECK(
+            std::abs(first.center().x() - grip.center().x() - Process::headerIconPitch)
+            <= 0.5);
+      }
+    }
+  });
+}
+
 TEST_CASE("The buttons of an interval have one style", "[integration][gui][icons][skin]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -346,6 +405,46 @@ TEST_CASE("An icon stays sharp wherever its header is", "[integration][gui][icon
   });
 }
 
+TEST_CASE("The icons of a header have the same colours", "[integration][gui][icons][skin]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    // Loaded while they are shown
+    const auto check = [](QGraphicsItem& header) {
+      for(const char* skin :
+          {"DefaultSkin", "SolarizedLightSkin", "CatppuccinLatteSkin", "IEEESkin"})
+      {
+        CAPTURE(skin);
+        loadSkin(skin);
+        const auto ground = score::Skin::instance().Emphasis5.color();
+        const auto all = icons(header);
+        REQUIRE(all.size() >= 2);
+        const auto isState = [](QGraphicsItem* i) {
+          return dynamic_cast<Process::NodeStateItem*>(i) != nullptr;
+        };
+        const auto action = ossia::find_if(all, std::not_fn(isState));
+        REQUIRE(action != all.end());
+        const auto rest = colour(**action);
+        CHECK(rest == Process::iconColor(Process::IconState::On, ground));
+        CHECK(score::contrast(rest, ground) >= 2.95);
+        for(auto* icon : all)
+        {
+          CHECK(colour(*icon) == rest);
+          checkTiles(*header.scene(), *icon, *icon);
+        }
+      }
+      loadSkin("DefaultSkin");
+    };
+    loadSkin("DefaultSkin");
+    check(node(ctx, js_uuid));
+    // With the one of its title
+    auto& h = slot(ctx, automation_uuid);
+    for(auto* c : h.childItems())
+      if(auto zone = dynamic_cast<Process::TitleZone*>(c))
+        hover(*h.scene(), *zone, true);
+    check(h);
+  });
+}
+
 TEST_CASE("The inspector shows the state of a process as its header does", "[integration][gui][icons][skin]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -382,5 +481,108 @@ TEST_CASE("The inspector shows the state of a process as its header does", "[int
       }
     }
     loadSkin("DefaultSkin");
+  });
+}
+
+TEST_CASE("The icons of a node and of a slot are in the same order", "[integration][gui][icons]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const auto names = [](const QGraphicsItem& header) {
+      QStringList res;
+      for(auto* i : icons(header))
+        res.push_back(
+            dynamic_cast<Process::NodeStateItem*>(i) ? QStringLiteral("State")
+                                                     : i->toolTip().section('\n', 0, 0));
+      return res;
+    };
+#if defined(SCORE_TEST_HAS_CLIPS)
+    for(const auto& uuid : {scenario_uuid, automation_uuid, track_uuid})
+#else
+    for(const auto& uuid : {scenario_uuid, automation_uuid})
+#endif
+    {
+      CAPTURE(uuid.toStdString());
+      auto inNode = names(node(ctx, uuid));
+      auto inSlot = names(slot(ctx, uuid));
+      INFO(inNode.join(" ").toStdString() << " / " << inSlot.join(" ").toStdString());
+      REQUIRE(inSlot.size() >= 2);
+      // Presets, then whether it runs
+      CHECK(inNode.indexOf("State") >= 1);
+      CHECK(inSlot.indexOf("State") == 1);
+      const auto alone = [](const QStringList& of) {
+        return [&of](const QString& n) { return !of.contains(n); };
+      };
+      const auto nodeAll = inNode, slotAll = inSlot;
+      inNode.removeIf(alone(slotAll));
+      inSlot.removeIf(alone(nodeAll));
+      CHECK(inNode.size() >= 2);
+      CHECK(inNode == inSlot);
+    }
+  });
+}
+
+TEST_CASE("The icons of a header are as large as its grip", "[integration][gui][icons]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    loadSkin("DefaultSkin");
+    const auto& pix = Process::Pixmaps::instance();
+    const auto extent = [](const QPixmap& p) {
+      return inkOf(p.toImage(), [](QRgb c) { return qAlpha(c) > 40; });
+    };
+    const auto grip = extent(pix.grip);
+    for(const auto* p :
+        {&pix.show_ui, &pix.full_view, &pix.leave_full_view,
+         &pix.show_script, &pix.preset, &pix.node_on, &pix.node_bypassed,
+         &pix.node_muted})
+    {
+      CAPTURE(p - &pix.show_ui);
+      const auto r = extent(*p);
+      CHECK(std::max(r.width(), r.height()) <= grip.width() + 1.);
+      CHECK(std::max(r.width(), r.height()) >= grip.width() - 2.);
+      CHECK(std::abs(r.center().x() - 8.) <= 1.);
+      CHECK(std::abs(r.center().y() - 8.) <= 1.);
+    }
+    // The tape has two reels, one beside the other
+    for(const auto* p : {&pix.record_off, &pix.record_on, &pix.recording})
+    {
+      const auto r = extent(*p);
+      CHECK(r.size() == QSizeF{14., 6.});
+      CHECK(std::abs(r.center().x() - 8.) <= 1.);
+      CHECK(std::abs(r.center().y() - 8.) <= 1.);
+    }
+  });
+}
+
+TEST_CASE("A narrow slot keeps its name", "[integration][gui][icons]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto& h = slot(ctx, automation_uuid);
+    auto& proc = const_cast<Process::ProcessModel&>(h.model());
+    const auto state = [&]() -> QGraphicsItem* {
+      for(auto* i : icons(h))
+        if(dynamic_cast<Process::NodeStateItem*>(i))
+          return i;
+      return nullptr;
+    };
+    h.setSize({600., 16.});
+    REQUIRE(state());
+    const double at = state()->x();
+    CHECK(at < 40.);
+
+    for(const bool bypassed : {false, true})
+    {
+      proc.setBypassed(bypassed);
+      for(const double width : {70., 18.})
+      {
+        h.setSize({width, 16.});
+        REQUIRE(state());
+        CHECK(state()->x() + 16. <= width);
+        CHECK(icons(h).size() == 1);
+      }
+    }
+
+    h.setSize({600., 16.});
+    REQUIRE(state());
+    CHECK(state()->x() == at);
   });
 }

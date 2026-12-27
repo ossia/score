@@ -180,6 +180,13 @@ public:
   using ClipsCommand::ClipsCommand;
 };
 
+class SCORE_PLUGIN_CLIPS_EXPORT RecordClip final : public ClipsCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), RecordClip, "Record a clip")
+public:
+  using ClipsCommand::ClipsCommand;
+};
+
 class SCORE_PLUGIN_CLIPS_EXPORT DropInTrack final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), DropInTrack, "Drop in a track")

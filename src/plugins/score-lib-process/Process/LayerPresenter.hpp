@@ -86,6 +86,10 @@ public:
   //! start offset, which moves the view back, is added to its width.
   [[nodiscard]] virtual bool goesOnAfterEnd() const noexcept { return false; }
   virtual void setHeight(qreal height) = 0;
+  //! Where a take recorded in the process between these dates is shown while it
+  //! records: its top and its height in the view. None: over all of the view.
+  [[nodiscard]] virtual std::optional<std::pair<double, double>>
+  takeRow(const TimeVal& start, const TimeVal& end) const;
 
   virtual void putToFront() = 0;
   virtual void putBehind() = 0;

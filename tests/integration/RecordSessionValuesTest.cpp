@@ -358,7 +358,7 @@ struct Turns
 double bufferMs(Execution::DocumentPlugin& exec)
 {
   const auto& st = exec.context().execState;
-  return st && st->sampleRate > 0 ? 1000. * st->bufferSize / st->sampleRate : 0.;
+  return st && st->sampleRate > 0 ? 1000. * st->maxBufferSize / st->sampleRate : 0.;
 }
 
 double msSince(const QElapsedTimer& t)

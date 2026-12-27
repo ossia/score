@@ -13,6 +13,7 @@
 
 #include <memory>
 #include <vector>
+class Selection;
 namespace ossia::net
 {
 class parameter_base;
@@ -68,9 +69,13 @@ public:
       const Scenario::StateModel* after = nullptr);
   //! What the Record button records in a document: the ports selected, the
   //! audio and MIDI outputs of the processes selected, else of those armed.
-  //! `armed` says it is the latter.
+  //! `armed` says it is the latter. `except` is not one of them: what the takes
+  //! go in. `selection` is for when it is no longer the one of the document.
   std::vector<const Process::Port*>
-  portsToRecord(const score::DocumentContext& ctx, bool* armed = nullptr) const;
+  portsToRecord(
+      const score::DocumentContext& ctx, bool* armed = nullptr,
+      const Process::ProcessModel* except = nullptr,
+      const Selection* selection = nullptr) const;
 
   //! Starts recording these ports of a document; one session at a time.
   //! Null when nothing could be recorded.
@@ -107,7 +112,7 @@ public:
   //! The same, in a given document (remote control)
   void recordSelection(
       const score::DocumentContext& ctx, std::optional<QPointF> nodePosition = {},
-      std::optional<RecordOptions> options = {});
+      std::optional<RecordOptions> options = {}, const Selection* selection = nullptr);
 
   void on_createdDocument(score::Document& doc) override;
   void on_loadedDocument(score::Document& doc) override;

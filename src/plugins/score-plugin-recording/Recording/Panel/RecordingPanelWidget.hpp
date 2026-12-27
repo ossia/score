@@ -36,7 +36,7 @@ public:
 
   void setDocument(const score::DocumentContext* doc);
 
-  //! One armed process
+  //! One armed process, or one that asked for the takes: it has no port
   struct Row
   {
     QPointer<const Process::ProcessModel> process;
@@ -56,6 +56,7 @@ public:
 
 private:
   void rebuild();
+  Row& addRow(const Process::ProcessModel& p, const Process::Port* port);
   void select(const Process::ProcessModel& p);
 
   const score::GUIApplicationContext& m_ctx;

@@ -149,10 +149,6 @@
         <file>icons/trigger_off@2x.png</file>
         <file>icons/trigger_on.png</file>
         <file>icons/trigger_on@2x.png</file>
-        <file>icons/full_view_off.png</file>
-        <file>icons/full_view_off@2x.png</file>
-        <file>icons/full_view_on.png</file>
-        <file>icons/full_view_on@2x.png</file>
         <file>icons/full_view.png</file>
         <file>icons/full_view@2x.png</file>
         <file>icons/leave_full_view.png</file>

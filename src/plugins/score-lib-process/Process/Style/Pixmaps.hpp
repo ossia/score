@@ -39,27 +39,22 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 {
   static const Pixmaps& instance() noexcept;
 
-  QPixmap show_ui_off;
-  QPixmap show_ui_on;
+  QPixmap show_ui;
 
   QPixmap full_view;
-  QPixmap full_view_off;
-  QPixmap full_view_on;
 
-  QPixmap leave_full_view_off;
-  QPixmap leave_full_view_on;
+  QPixmap leave_full_view;
 
-  QPixmap show_script_off;
-  QPixmap show_script_on;
+  QPixmap show_script;
 
   QPixmap preset;
 
+  //! A track: whether it is armed, in the red of what records, and it records
   QPixmap record_off;
   QPixmap record_on;
   QPixmap recording;
 
-  QPixmap snapshot_off;
-  QPixmap snapshot_on;
+  QPixmap snapshot;
 
   QPixmap close_off;
   QPixmap close_on;
@@ -85,9 +80,7 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap stop;
 
   QPixmap unroll;
-  QPixmap unroll_selected;
   QPixmap roll;
-  QPixmap roll_selected;
 
   QPixmap unroll_small;
   QPixmap roll_small;

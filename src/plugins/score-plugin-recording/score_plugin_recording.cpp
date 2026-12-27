@@ -8,6 +8,7 @@
 #include <Recording/Session/RecordExplorerMenu.hpp>
 #include <Recording/Session/RecordNodalMenu.hpp>
 #include <Recording/Session/RecordPortMenu.hpp>
+#include <Recording/Session/RecordTakeHostMenu.hpp>
 #include <Recording/Settings/RecordingSettings.hpp>
 #include <Recording/Commands/RecordingCommandFactory.hpp>
 
@@ -37,6 +38,7 @@ std::vector<score::InterfaceBase*> score_plugin_recording::factories(
       score::ApplicationContext,
       FW<Process::PortContextMenuFactory, Recording::RecordPortMenu>,
       FW<Process::NodalViewMenuFactory, Recording::RecordNodalMenu>,
+      FW<Scenario::TakeHostMenu, Recording::RecordTakeHostMenu>,
       FW<Explorer::ExplorerMenuFactory, Recording::RecordExplorerMenu>,
       FW<score::SettingsDelegateFactory, Recording::Settings::Factory>,
       FW<Execution::ExecutionAction, Recording::CountInHold>,
