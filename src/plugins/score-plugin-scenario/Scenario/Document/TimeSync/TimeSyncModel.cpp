@@ -27,9 +27,12 @@ TimeSyncModel::TimeSyncModel(
   metadata().setColor(&score::Skin::Gray);
 }
 
-void TimeSyncModel::addEvent(const Id<EventModel>& eventId)
+void TimeSyncModel::addEvent(const Id<EventModel>& eventId, std::optional<int> index)
 {
-  m_events.push_back(eventId);
+  if(index && *index >= 0 && *index < std::ssize(m_events))
+    m_events.insert(m_events.begin() + *index, eventId);
+  else
+    m_events.push_back(eventId);
 
   auto scenar = dynamic_cast<ScenarioInterface*>(parent());
   if(scenar)
