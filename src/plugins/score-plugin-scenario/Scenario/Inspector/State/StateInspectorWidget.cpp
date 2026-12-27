@@ -68,6 +68,7 @@ public:
   {
     return static_cast<MessageItemModel*>(sourceModel());
   }
+
   void setSourceModel(QAbstractItemModel* model) override
   {
     beginResetModel();
@@ -340,9 +341,6 @@ StateInspectorWidget::StateInspectorWidget(
 
     auto lv = new QTableView{this};
     lv->verticalHeader()->hide();
-    lv->horizontalHeader()->setCascadingSectionResizes(true);
-    lv->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    lv->horizontalHeader()->setStretchLastSection(true);
     lv->setAlternatingRowColors(true);
     lv->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     lv->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -353,12 +351,10 @@ StateInspectorWidget::StateInspectorWidget(
     proxy->setSourceModel(&m_model.messages());
     lv->setModel(proxy);
     lv->setItemDelegate(new ValueItemDelegate{1, lv});
+    setupMessageColumns(*lv, *lv->horizontalHeader());
 
     // tree view
     auto tv = new MessageTreeView{m_model, this};
-    tv->header()->setCascadingSectionResizes(true);
-    tv->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    tv->header()->setStretchLastSection(true);
     tv->setAlternatingRowColors(true);
     tv->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     tv->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
