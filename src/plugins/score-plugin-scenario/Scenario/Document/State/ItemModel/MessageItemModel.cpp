@@ -58,6 +58,80 @@ static bool sameName(
   return lhs.name.name == rhs.name.name && lhs.name.qualifiers == rhs.name.qualifiers;
 }
 
+// The same nodes, with a value or not, but for one that can be renamed: the rows of
+// the views stay
+static bool sameRows(
+    const MessageItemModel::node_type& lhs, const MessageItemModel::node_type& rhs,
+    int& renamed)
+{
+  if(lhs.childCount() != rhs.childCount() || lhs.hasValue() != rhs.hasValue())
+    return false;
+  if(!sameName(lhs, rhs) && ++renamed > 1)
+    return false;
+  return std::equal(
+      lhs.begin(), lhs.end(), rhs.begin(),
+      [&](const auto& l, const auto& r) { return sameRows(l, r, renamed); });
+}
+
+template <typename Tree>
+void MessageItemModel::setTree(Tree&& tree)
+{
+  int renamed = 0;
+  if(sameRows(m_rootNode, tree, renamed))
+  {
+    replaceValues(m_rootNode, tree);
+    valuesReplaced();
+    return;
+  }
+  beginResetModel();
+  m_rootNode = std::forward<Tree>(tree);
+  endResetModel();
+}
+
+void MessageItemModel::replaceValues(node_type& current, const node_type& tree)
+{
+  // Told for each run of children: one by one, thousands would be looked for each time
+  std::pair<node_type*, int> first{}, last{};
+  const auto tell = [&] {
+    if(first.first)
+      dataChanged(
+          createIndex(first.second, int(Column::Value), first.first),
+          createIndex(last.second, int(Column::Count) - 1, last.first));
+    first.first = nullptr;
+  };
+  auto from = tree.begin();
+  int row = 0;
+  for(auto& child : current)
+  {
+    if(!sameName(child, *from))
+    {
+      child.name = from->name;
+      const auto index = createIndex(row, int(Column::Name), &child);
+      dataChanged(index, index);
+    }
+    const bool changed = child.value() != from->value();
+    child.values = from->values;
+    child.anchor = from->anchor;
+    if(changed)
+    {
+      last = {&child, row};
+      if(!first.first)
+        first = last;
+    }
+    else
+    {
+      tell();
+    }
+    ++from;
+    ++row;
+  }
+  tell();
+
+  from = tree.begin();
+  for(auto& child : current)
+    replaceValues(child, *from++);
+}
+
 MessageItemModel& MessageItemModel::operator=(const MessageItemModel& other)
 {
   setTree(other.m_rootNode);
@@ -98,23 +172,9 @@ static QVariant nameColumnData(
     const MessageItemModel::node_type& node, int role, const score::DocumentContext& ctx)
 {
   if(role == Qt::DisplayRole || role == Qt::EditRole)
-  {
     return node.displayName();
-  }
-  else if(role == Qt::ForegroundRole || role == Qt::ToolTipRole)
-  {
-    if(node.hasValue())
-    {
-      auto status = LocalTree::addressStatus(Process::address(node).address, ctx);
-      if(status != LocalTree::AddressStatus::Found)
-      {
-        if(role == Qt::ForegroundRole)
-          return QBrush{score::Skin::instance().Warn2.color()};
-        return LocalTree::describe(status);
-      }
-    }
-  }
-
+  if(node.hasValue())
+    return addressData(Process::address(node).address, role, ctx);
   return {};
 }
 
@@ -348,6 +408,40 @@ Qt::ItemFlags MessageItemModel::flags(const QModelIndex& index) const
     f |= Qt::ItemIsDropEnabled;
   }
   return f;
+}
+
+bool MessageItemModel::rename(const node_type& node, int names, const QString& text)
+{
+  auto parts = text.split(QLatin1Char('/'));
+  if(parts.size() != names)
+    return false;
+
+  // From the end: the addresses of the parents are still theirs
+  std::vector<std::pair<State::AddressAccessor, QString>> renamed;
+  const auto* n = &node;
+  for(auto it = parts.rbegin(); it != parts.rend(); ++it, n = n->parent())
+  {
+    if(!n->parent())
+      return false;
+    if(!n->parent()->parent() && it->endsWith(QLatin1Char(':')))
+      it->chop(1);
+    if(*it == n->displayName())
+      continue;
+    ossia::net::sanitize_name(*it);
+    if(it->isEmpty())
+      return false;
+    renamed.emplace_back(Process::address(*n), *it);
+  }
+  if(renamed.empty())
+    return false;
+
+  MacroCommandDispatcher<Command::RenameMessagesMacro> disp{
+      score::IDocument::documentContext(stateModel).commandStack};
+  for(const auto& [address, name] : renamed)
+    disp.submit(new Command::RenameAddressInState{
+        stateModel, address, State::AddressAccessorHead{name, {}}});
+  disp.commit();
+  return true;
 }
 
 bool MessageItemModel::setData(

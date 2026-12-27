@@ -12,6 +12,7 @@
 #include <Device/Protocol/DeviceSettings.hpp>
 
 #include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/MissingDevice.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <score/model/tree/TreeNode.hpp>
@@ -57,6 +58,23 @@ void NodeUpdateProxy::updateDevice(
     const QString& name, const Device::DeviceSettings& dev)
 {
   auto& device = devModel.list().device(name);
+  if(dynamic_cast<const MissingDevice*>(&device))
+  {
+    // Maybe there is one with these settings
+    const auto it = ossia::find_if(devModel.rootNode(), [&](const Device::Node& n) {
+      return n.get<Device::DeviceSettings>().name == name;
+    });
+    SCORE_ASSERT(it != devModel.rootNode().end());
+    Device::Node node = *it;
+    node.set(dev);
+    devModel.setupConnections(device, false);
+    devModel.list().removeDevice(name);
+    auto loaded = devModel.loadDeviceFromNode(node);
+    devModel.explorer().updateDevice(name, dev);
+    if(loaded)
+      devModel.explorer().replaceDevice(std::move(*loaded));
+    return;
+  }
 
   // The device reconnects with its new settings - synchronously or not,
   // depending on the protocol, hence hooking before applying them; once it

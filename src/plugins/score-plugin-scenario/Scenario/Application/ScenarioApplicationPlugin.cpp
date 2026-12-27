@@ -13,6 +13,7 @@
 #include <Process/Process.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+#include <Explorer/Commands/Update/RenameDevice.hpp>
 #include <Scenario/Application/Drops/AutomationDropHandler.hpp>
 #include <Scenario/Application/Menus/ObjectMenuActions.hpp>
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
