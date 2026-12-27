@@ -12,6 +12,7 @@
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Document/ScenarioEditor.hpp>
+#include <Scenario/Commands/Scene/SceneProcessCommands.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
@@ -149,6 +150,10 @@ ObjectItemModel::rootsOf(const QList<const IdentifiedObjectAbstract*>& objs)
         root.push_back(st);
       }
     }
+    else if(qobject_cast<const Scenario::SceneModel*>(sel))
+    {
+      root.push_back(sel);
+    }
     else if(auto proc = qobject_cast<const Process::ProcessModel*>(sel))
     {
       proc = outermostProcess(proc);
@@ -156,6 +161,10 @@ ObjectItemModel::rootsOf(const QList<const IdentifiedObjectAbstract*>& objs)
       {
         Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*state);
         root.push_back(&Scenario::parentTimeSync(*state, scenar));
+      }
+      else if(auto scene = qobject_cast<Scenario::SceneModel*>(proc->parent()))
+      {
+        root.push_back(scene);
       }
       else if(auto itv = qobject_cast<Scenario::IntervalModel*>(proc->parent()))
       {
@@ -236,6 +245,20 @@ void ObjectItemModel::follow(const T& object)
         con(object.metadata(), &score::ModelMetadata::NameChanged, this, update));
 }
 
+void ObjectItemModel::followScenes(const IntervalModel& interval)
+{
+  for(const auto& scene : interval.sceneModels())
+  {
+    m_aliveMap.insert(scene.get(), scene.get());
+    for(const auto& process : scene->processes)
+      watchProcess(process);
+  }
+  const auto update = [this] { recompute(); };
+  m_itemCon.push_back(
+      con(interval, &IntervalModel::sceneProcessesChanged, this, update));
+  m_itemCon.push_back(con(interval, &IntervalModel::scenesChanged, this, update));
+}
+
 template <typename Processes>
 void ObjectItemModel::followProcesses(const Processes& processes)
 {
@@ -307,6 +330,13 @@ void ObjectItemModel::Rows::add(const QObject& object, int parent)
   if(auto itv = qobject_cast<const Scenario::IntervalModel*>(&object))
   {
     addAll(itv->processes);
+    for(const auto& scene : itv->sceneModels())
+      if(!scene->processes.empty())
+        add(*scene, index);
+  }
+  else if(auto scene = qobject_cast<const Scenario::SceneModel*>(&object))
+  {
+    addAll(scene->processes);
   }
   else if(auto ts = qobject_cast<const Scenario::TimeSyncModel*>(&object))
   {
@@ -360,6 +390,11 @@ void ObjectItemModel::setupConnections()
     {
       follow(*cst);
       followProcesses(cst->processes);
+      followScenes(*cst);
+    }
+    else if(auto scene = qobject_cast<const Scenario::SceneModel*>(obj))
+    {
+      followScenes(scene->interval());
     }
     else if(auto tn = qobject_cast<const Scenario::TimeSyncModel*>(obj))
     {
@@ -552,6 +587,11 @@ QVariant ObjectItemModel::data(const QModelIndex& index, int role) const
       {
         return st->metadata().getName();
       }
+      else if(auto scene = qobject_cast<Scenario::SceneModel*>(sel))
+      {
+        const auto settings = scene->settings();
+        return settings ? settings->name : QString{};
+      }
       else if(auto stp = qobject_cast<Process::ProcessModel*>(sel))
       {
         if(stp->metadata().touchedName())
@@ -613,6 +653,11 @@ QVariant ObjectItemModel::data(const QModelIndex& index, int role) const
           static const QIcon icon(":/icons/state_empty.png");
           return icon;
         }
+      }
+      else if(qobject_cast<Scenario::SceneModel*>(sel))
+      {
+        static const QIcon icon(":/icons/state.png");
+        return icon;
       }
       else if(auto pm = qobject_cast<Process::ProcessModel*>(sel))
       {
@@ -1303,6 +1348,14 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
     else if(auto proc = qobject_cast<Process::ProcessModel*>(ptr))
     {
       const QPointer<Process::ProcessModel> process = proc;
+      if(qobject_cast<Scenario::SceneModel*>(proc->parent()))
+      {
+        connect(m->addAction(tr("Remove")), &QAction::triggered, this, [this, process] {
+          if(process)
+            CommandDispatcher<>{m_ctx.commandStack}
+                .submit<Scenario::Command::RemoveSceneProcess>(*process);
+        });
+      }
       if(qobject_cast<Scenario::StateModel*>(proc->parent()))
       {
         auto deleteact = new QAction{tr("Remove"), m};

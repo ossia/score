@@ -13,6 +13,7 @@
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Inspector/Scene/SceneLevelWidget.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 #include <Scenario/Process/ScenarioView.hpp>
 
@@ -36,7 +37,11 @@
 #include <QAction>
 #include <QMainWindow>
 #include <QMenu>
+#include <QPointer>
 #include <QToolBar>
+
+#include <utility>
+#include <vector>
 namespace Scenario
 {
 // TODO you're better than this
@@ -148,6 +153,15 @@ void IntervalActions::setupContextMenu(Process::LayerContextMenuManager& ctxm)
       cstrSubmenu->addAction(m_showRacks);
       cstrSubmenu->addAction(m_hideRacks);
       cstrSubmenu->addAction(m_toggleRacks);
+
+      std::vector<QPointer<const IntervalModel>> nested;
+      nested.reserve(selectedIntervals.size());
+      for(const IntervalModel* itv : selectedIntervals)
+        if(!itv->graphal() && itv->parent() && closestParentInterval(itv->parent()))
+          nested.emplace_back(itv);
+      if(!nested.empty())
+        addSceneLevels(
+            *cstrSubmenu->addMenu(tr("Scenes")), std::move(nested), ctx.context);
     }
   });
 

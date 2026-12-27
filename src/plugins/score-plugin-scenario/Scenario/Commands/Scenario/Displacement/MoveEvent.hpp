@@ -5,6 +5,7 @@
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/Scenario/Displacement/SerializableMoveEvent.hpp>
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Process/Algorithms/StandardDisplacementPolicy.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Tools/dataStructures.hpp>
@@ -134,6 +135,16 @@ public:
       p.setParentDuration(m_mode, t);
         },
         m_savedElementsProperties);
+
+    if(m_mode == ExpandMode::Scale)
+      for(const auto& [id, saved] : m_savedElementsProperties.intervals)
+        if(!saved.markers.empty() && saved.oldDefault > TimeVal::zero())
+        {
+          auto& interval = scenario.intervals.at(id);
+          scaleSceneMarkers(
+              interval, saved.markers,
+              interval.duration.defaultDuration() / saved.oldDefault);
+        }
   }
 
   const Path<Scenario::ProcessModel>& path() const override { return m_path; }

@@ -176,6 +176,61 @@ private:
 };
 }
 
+void paintLinked(QPainter& p, QPointF c, const QColor& color, bool linked)
+{
+  constexpr double half = 2.3, end = 3.6;
+  const double open = linked ? 0.9 : 2.6;
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setPen(QPen{color, 1.3, Qt::SolidLine, Qt::FlatCap});
+  p.setBrush(Qt::NoBrush);
+  p.translate(c);
+  p.rotate(-45.);
+  for(const double side : {-1., 1.})
+  {
+    QPainterPath link;
+    link.moveTo(side * open, -half);
+    link.lineTo(side * end, -half);
+    link.arcTo(
+        QRectF{side * end - half, -half, 2. * half, 2. * half}, 90., side * -180.);
+    link.lineTo(side * open, half);
+    p.drawPath(link);
+  }
+  if(linked)
+    p.drawLine(QPointF{-2.6, 0.}, QPointF{2.6, 0.});
+  p.restore();
+}
+
+void paintClapper(QPainter& p, QPointF c, const QColor& color, bool shut)
+{
+  p.save();
+  p.translate(c);
+  if(shut)
+  {
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.fillRect(QRectF{-5.5, -0.5, 11., 6.}, color);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    for(const double x : {-5.5, -1.8, 1.9})
+      p.drawPolygon(QPolygonF{
+          {{x, -5.5}, {x + 2., -5.5}, {x + 3.6, -1.7}, {x + 1.6, -1.7}}});
+  }
+  else
+  {
+    p.setRenderHint(QPainter::Antialiasing, false);
+    for(const QRectF& r :
+        {QRectF{-5.5, -0.5, 11., 1.}, QRectF{-5.5, 4.5, 11., 1.},
+         QRectF{-5.5, -0.5, 1., 6.}, QRectF{4.5, -0.5, 1., 6.}})
+      p.fillRect(r, color);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawPolygon(QPolygonF{{{-5.5, -3.4}, {4.8, -5.7}, {5.2, -4.1}, {-5.1, -1.8}}});
+  }
+  p.restore();
+}
+
 void showAsAdd(QAbstractButton& button)
 {
   new AddButtonLook{button};

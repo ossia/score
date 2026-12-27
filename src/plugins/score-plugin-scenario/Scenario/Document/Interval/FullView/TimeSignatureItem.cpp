@@ -7,6 +7,7 @@
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Execution/ScenarioExecution.hpp>
 
 #include <Magnetism/MagnetismAdjuster.hpp>
@@ -658,6 +659,8 @@ void TimeSignatureItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
   }
 
   const auto date = TimeVal::fromPixels(event->pos().x(), m_itv.zoomRatio());
+  menu.addSeparator();
+  addSceneMarkerMenu(menu, m_itv.model(), date);
   menu.addSeparator();
   addPlayFromHereActions(menu, m_itv.model(), date);
 

@@ -28,6 +28,7 @@
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPasteElements.hpp>
+#include <Scenario/Commands/Scene/SceneProcessCommands.hpp>
 #include <Scenario/Commands/State/RemoveStateProcess.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
@@ -1361,6 +1362,12 @@ bool ScenarioEditor::remove(
       {
         CommandDispatcher<> d{ctx.commandStack};
         d.submit<RemoveStateProcess>(*st, proc->id());
+        return true;
+      }
+      else if(qobject_cast<SceneModel*>(p))
+      {
+        CommandDispatcher<> d{ctx.commandStack};
+        d.submit<RemoveSceneProcess>(*proc);
         return true;
       }
       else

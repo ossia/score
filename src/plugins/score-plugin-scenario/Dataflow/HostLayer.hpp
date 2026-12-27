@@ -137,6 +137,8 @@ public:
   void on_drop(const QPointF& pos, const QMimeData& mime);
   //! Asks which process to add, and adds it as a child at `pos`
   void openProcessPicker(QPointF pos) override;
+  //! Where a node goes for a point of the scene
+  QPointF nodePosition(QPointF scenePos) const;
   void on_areaSelect(QRectF rect, bool cumulation);
 
   QObject& canvasObject() noexcept override { return *this; }

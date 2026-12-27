@@ -29,6 +29,10 @@ class ScenarioPresenter;
 class IntervalModel;
 class ProcessModel;
 class StateModel;
+namespace Command
+{
+class Macro;
+}
 
 //! Saves what is selected in the focused timeline as a snippet of the user
 //! library, under a name the user gives ("Folder/Name" makes a folder).
@@ -98,6 +102,12 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 bool insertSnippetInInterval(
     const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
     const QString& path);
+
+//! Same, with what else the macro does
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool insertSnippetInInterval(
+    Command::Macro& m, const score::DocumentContext& ctx, const IntervalModel& interval,
+    QPointF nodePos, const QString& path);
 
 //! As insertSnippetInInterval, in the node view of a process that hosts others.
 SCORE_PLUGIN_SCENARIO_EXPORT

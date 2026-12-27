@@ -524,6 +524,19 @@ void Macro::findAndReplace(
       State::rerootAddress(addr.address, m_oldAddress, m_newAddress);
       m.submit(new Process::ChangePortAddress(*port, addr));
     }
+    else if(auto holder = dynamic_cast<LocalTree::AddressHolder*>(obj))
+    {
+      const auto map = [&](const State::AddressAccessor& a)
+          -> std::optional<State::AddressAccessor> {
+        if(!State::addressIsChildOf(m_oldAddress, a.address))
+          return std::nullopt;
+        auto res = a;
+        State::rerootAddress(res.address, m_oldAddress, m_newAddress);
+        return res;
+      };
+      if(auto cmd = holder->changeAddresses(map))
+        m.submit(cmd);
+    }
   }
 
   m.commit();

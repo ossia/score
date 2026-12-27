@@ -5,6 +5,8 @@
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/model/Identifier.hpp>
 
+#include <QColor>
+
 #include <nano_observer.hpp>
 #include <score_plugin_scenario_export.h>
 
@@ -56,10 +58,12 @@ public:
 private:
   void updateStateView();
   void updateBrokenReferences();
+  void updateScene();
 
   const StateModel& m_model;
   graphics_item_ptr<StateView> m_view{};
 
   const score::DocumentContext& m_ctx;
+  QMetaObject::Connection m_scenes;
 };
 }

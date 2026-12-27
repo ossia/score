@@ -770,6 +770,18 @@ static bool insertSnippetInInterval(
 }
 
 bool insertSnippetInInterval(
+    Command::Macro& m, const score::DocumentContext& ctx, const IntervalModel& interval,
+    QPointF nodePos, const QString& path)
+{
+  auto pasted = loadSnippet(m, ctx, interval, nodePos, path);
+  if(pasted.empty())
+    return false;
+  m.submit(new Command::FollowPasted{std::move(pasted)});
+  m.showRack(interval);
+  return true;
+}
+
+bool insertSnippetInInterval(
     const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
     const QString& path)
 {

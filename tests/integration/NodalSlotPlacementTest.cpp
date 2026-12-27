@@ -778,6 +778,44 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("The buttons of a nodal slot are over its nodes", "[integration][nodal][gui]")
+{
+  const bool alone = GENERATE(false, true);
+  score::test::run_in_gui_app([alone](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    auto pr
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    if(alone)
+      pr->setDisplayedInterval(&itv);
+    run_events_for(200);
+    auto proc = dropEffect(*doc, itv, effect_key);
+    if(!proc)
+      SKIP("avnd Counter not built");
+    auto nodal = nodalViewOf(*doc, *proc);
+    REQUIRE(nodal);
+    auto node = nodeOf(*nodal, *proc);
+    REQUIRE(node);
+    auto& gv = pr->view().view();
+    int buttons = 0;
+    for(auto item : nodal->childItems())
+      if(auto zoom = dynamic_cast<score::ZoomItem*>(item))
+        for(auto button : zoom->childItems())
+        {
+          buttons++;
+          const QPointF at = button->sceneBoundingRect().center();
+          node->setPos(node->pos() + node->mapFromScene(at) - QPointF{60., 60.});
+          gv.ensureVisible(QRectF{at, QSizeF{1., 1.}});
+          run_events_for(20);
+          CHECK(node->sceneBoundingRect().contains(button->sceneBoundingRect().center()));
+          CHECK(gv.itemAt(gv.mapFromScene(button->sceneBoundingRect().center())) == button);
+        }
+    CHECK(buttons == 4);
+  });
+}
+
 TEST_CASE("The zoom buttons of a slot stay in what is shown of it", "[integration][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {

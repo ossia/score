@@ -5,6 +5,7 @@ This file is used to define simple data structure to simplify the code when
 needed
 */
 
+#include <Process/Scene/Scene.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
@@ -49,6 +50,7 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT IntervalSaveData
   std::vector<QByteArray> racks;
   //! The groups in these processes, see Scenario::saveBuses
   SavedBuses buses;
+  std::vector<Process::SceneMarker> markers;
 };
 
 struct IntervalProperties : public IntervalSaveData

@@ -535,7 +535,8 @@ PortItem::PortItem(
   m_address->inlet = bool(m_inlet);
   const auto fed = [&p] {
     auto in = qobject_cast<const Process::Inlet*>(&p);
-    return (p.address().isSet() && !(in && in->addressUse() == Process::AddressUse::Off));
+    return (p.address().isSet() && !(in && in->addressUse() == Process::AddressUse::Off))
+           || (in && in->sceneFollow() && !in->sceneFollow()->automatic);
   };
   m_address->has_address = fed();
   m_address->has_cables = !p.cables().empty();
@@ -552,6 +553,7 @@ PortItem::PortItem(
       m_address->update();
       update();
     };
+    connect(in, &Process::Inlet::sceneFollowChanged, this, refresh);
     connect(in, &Process::Inlet::addressUseChanged, this, refresh);
   }
   connect(&m_port, &Process::Port::cablesChanged, this, [port = &m_port, a = m_address] {
@@ -891,6 +893,18 @@ PortItem* portDragTarget(
   return closest;
 }
 
+CableDropItem::~CableDropItem() = default;
+
+static CableDropItem*
+cableDropAt(QGraphicsScene& scene, QPointF pt, Process::PortType type, bool toInlet)
+{
+  for(auto* item : scene.items(pt))
+    if(item->type() == CableDropItem::Type)
+      if(auto drop = static_cast<CableDropItem*>(item); drop->acceptsCable(type, toInlet))
+        return drop;
+  return nullptr;
+}
+
 static void setMagneticDropPort(PortItem& port)
 {
   portDragLineCoords.setP2(port.sceneCenter());
@@ -919,6 +933,13 @@ static void updateDragLineCoords(QGraphicsScene& scene, QPointF pt, double radiu
            PortItem::clickedPort))
     {
       setMagneticDropPort(*port);
+      return;
+    }
+    if(auto drop = cableDropAt(
+           scene, pt, *portDragType, portDragDirection == DragSourceIsOutlet))
+    {
+      magneticDropPort = nullptr;
+      portDragLineCoords.setP2(drop->cableEnd());
       return;
     }
   }
@@ -1041,6 +1062,19 @@ public:
           magneticDropPort->update();
         }
         portDragType = std::nullopt;
+        return true;
+      }
+
+      if(auto drop = portDragType && PortItem::clickedPort
+                         ? cableDropAt(
+                               *portDragLine->scene(), ev->scenePos(), *portDragType,
+                               portDragDirection == DragSourceIsOutlet)
+                         : nullptr)
+      {
+        const auto cables = portDragCables;
+        portDragType = std::nullopt;
+        drop->dropCable(PortItem::clickedPort->port(), cables);
+        ev->accept();
         return true;
       }
 

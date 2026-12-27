@@ -1,5 +1,6 @@
 #include "Port.hpp"
 
+#include <Process/Scene/SceneFollow.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
@@ -335,7 +336,9 @@ void Port::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexcept
 void Port::savePublication(DataStreamInput& s) const
 {
   auto inlet = qobject_cast<const Inlet*>(this);
-  s << m_scriptable << m_exposed << (inlet ? inlet->addressUse() : AddressUse::On);
+  auto follow = inlet ? inlet->savedSceneFollow() : nullptr;
+  s << m_scriptable << m_exposed << (inlet ? inlet->addressUse() : AddressUse::On)
+    << (follow ? std::optional{*follow} : std::optional<SceneFollow>{});
 }
 
 void Port::loadPublication(DataStreamOutput& s)
@@ -343,12 +346,16 @@ void Port::loadPublication(DataStreamOutput& s)
   bool scriptable{};
   QString exposed;
   AddressUse use{};
-  s >> scriptable >> exposed >> use;
+  std::optional<SceneFollow> follow;
+  s >> scriptable >> exposed >> use >> follow;
   if(!exposed.isEmpty())
     setExposed(exposed);
   setScriptable(scriptable);
   if(auto inlet = qobject_cast<Inlet*>(this))
+  {
     inlet->setAddressUse(use);
+    inlet->setSceneFollow(follow);
+  }
 }
 
 ///////////////////////////////
@@ -386,12 +393,27 @@ Inlet::Inlet(JSONObject::Deserializer&& vis, QObject* parent)
   vis.writeTo(*this);
 }
 
+const SceneFollow* Inlet::sceneFollow() const noexcept
+{
+  return m_sceneFollow && m_sceneFollow->enabled ? m_sceneFollow.get() : nullptr;
+}
+
 void Inlet::setAddressUse(AddressUse use)
 {
   if(m_addressUse == use)
     return;
   m_addressUse = use;
   addressUseChanged();
+}
+
+void Inlet::setSceneFollow(std::optional<SceneFollow> f)
+{
+  if(auto control = f && !f->automatic ? qobject_cast<ControlInlet*>(this) : nullptr)
+    holdPatterns(*f, control->patterns());
+  if(f ? (m_sceneFollow && *m_sceneFollow == *f) : !m_sceneFollow)
+    return;
+  m_sceneFollow = f ? std::make_unique<SceneFollow>(*std::move(f)) : nullptr;
+  sceneFollowChanged();
 }
 
 void Inlet::forChildInlets(const smallfun::function<void(Inlet&)>& f) const noexcept { }
@@ -479,6 +501,13 @@ std::vector<std::pair<QString, ossia::value>> ControlInlet::namedValues() const
 {
   if(auto process = qobject_cast<const ProcessModel*>(parent()))
     return process->namedValues(*this);
+  return {};
+}
+
+std::vector<PatternRef> ControlInlet::patterns() const
+{
+  if(auto process = qobject_cast<const ProcessModel*>(parent()))
+    return process->patternsOf(*this);
   return {};
 }
 
@@ -1700,13 +1729,17 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::Inlet& p)
 {
   read((Process::Port&)p);
-  m_stream << p.addressUse();
+  const auto follow = p.savedSceneFollow();
+  m_stream << (follow ? std::optional{*follow} : std::optional<Process::SceneFollow>{})
+           << p.addressUse();
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::Inlet& p)
 {
+  std::optional<Process::SceneFollow> follow;
   Process::AddressUse use{};
-  m_stream >> use;
+  m_stream >> follow >> use;
+  p.setSceneFollow(follow);
   p.setAddressUse(use);
 }
 
@@ -1714,12 +1747,20 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::Inlet& p)
 {
   read((Process::Port&)p);
+  if(auto follow = p.savedSceneFollow())
+    obj["SceneFollow"] = *follow;
   if(p.address().isSet() && p.addressUse() != Process::AddressUse::WhenIdle)
     obj["AddressEnabled"] = p.addressUse() == Process::AddressUse::On;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::Inlet& p)
 {
+  if(auto it = obj.tryGet("SceneFollow"))
+  {
+    Process::SceneFollow follow;
+    follow <<= *it;
+    p.setSceneFollow(follow);
+  }
   // Without the key, the address was saved before there was a choice
   if(!p.address().isSet())
     p.setAddressUse(Process::AddressUse::On);

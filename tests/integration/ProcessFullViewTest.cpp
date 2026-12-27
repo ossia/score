@@ -35,6 +35,7 @@
 #include <Inspector/InspectorWidgetList.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/Interval/IntervalView.hpp>
 #include <Scenario/Document/Interval/SlotHeader.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
@@ -2243,7 +2244,11 @@ TEST_CASE(
 
     auto& vp = *gv.viewport();
     const QRectF box = node->sceneBoundingRect();
-    const QPoint grab = gv.mapFromScene(QPointF{box.center().x(), box.top() + 6.});
+    // By its title, right of the buttons
+    QPoint grab = gv.mapFromScene(QPointF{box.center().x(), box.top() + 6.});
+    while(gv.itemAt(grab) != node && grab.x() < gv.mapFromScene(box.topRight()).x())
+      grab.rx()++;
+    REQUIRE(gv.itemAt(grab) == node);
     REQUIRE(vp.rect().contains(grab));
 
     // What a drag that started would leave waiting for its drop
@@ -2463,6 +2468,52 @@ struct PaintedRegion : QObject
     return false;
   }
 };
+}
+
+TEST_CASE("the play line only has its own place painted", "[integration][fullview][paint]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    // With OpenGL everything is painted at each frame
+    const_cast<score::ApplicationSettings&>(ctx.applicationSettings).opengl = false;
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& gv = pres.view().view();
+    auto& dur = pres.displayedInterval().duration;
+    gv.window()->show();
+    pres.startTimeBar();
+    dur.setPlayPercentage(0.0001);
+    spin(300);
+    REQUIRE(gv.timebarX());
+
+    PaintedRegion painted;
+    gv.viewport()->installEventFilter(&painted);
+    spin(200);
+    CHECK(painted.count == 0);
+
+    const auto column = [&] { return gv.mapFromScene(QPointF{*gv.timebarX(), 0.}).x(); };
+    const int before = column();
+    dur.setPlayPercentage(0.02);
+    const int after = column();
+    REQUIRE(gv.viewport()->rect().contains(before, 10));
+    REQUIRE(gv.viewport()->rect().contains(after, 10));
+    REQUIRE(after - before > 10);
+    spin(200);
+    const int bottom = gv.viewport()->height() - 5;
+    CHECK(painted.region.contains(QPoint{before, bottom}));
+    CHECK(painted.region.contains(QPoint{after, bottom}));
+    CHECK_FALSE(painted.region.contains(QPoint{(before + after) / 2, bottom}));
+
+    // Without a line
+    pres.setNodalMode(true);
+    spin(300);
+    painted.region = {};
+    painted.count = 0;
+    dur.setPlayPercentage(0.03);
+    spin(200);
+    CHECK_FALSE(painted.region.contains(QPoint{gv.viewport()->width() / 2, bottom}));
+    pres.stopTimeBar();
+    gv.viewport()->removeEventFilter(&painted);
+  });
 }
 
 namespace
@@ -2827,6 +2878,111 @@ TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][
     CHECK(headerTips().contains("Back"));
   });
 }
+
+TEST_CASE("Escape leaves a sub-interval when there is nothing to cancel", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto& stack = doc->context().selectionStack;
+    auto& tools
+        = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().editionSettings();
+
+    auto& scenario = static_cast<Scenario::ProcessModel&>(addProcess(*doc, "Scenario"));
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto create = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+        scenario, scenario.startEvent().states().front(), TimeVal::fromMsecs(4000), 0.2,
+        false};
+    disp.submit(create);
+    auto& box = scenario.intervals.at(create->createdInterval());
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto inner = m.createProcessInNewSlot(box, keyNamed(*doc, "Scenario"), {});
+    m.commit();
+    REQUIRE(inner);
+    spin(100);
+
+    // At the root, whatever is selected
+    for(int i = 0; i < 3; i++)
+      escape(pres);
+    CHECK(&pres.displayedInterval() == &base);
+
+    const auto enter = [&] {
+      pres.setDisplayedInterval(&box);
+      spin(200);
+      REQUIRE(&pres.displayedInterval() == &box);
+      stack.pushNewSelection({});
+      spin();
+    };
+    const auto stays = [&] {
+      escape(pres);
+      return &pres.displayedInterval() == &box;
+    };
+    const auto leaves = [&] {
+      escape(pres);
+      return &pres.displayedInterval() == &base && !pres.displayedProcess();
+    };
+
+    enter();
+    CHECK(leaves());
+
+    enter();
+    stack.pushNewSelection({&box});
+    spin();
+    CHECK(leaves());
+
+    enter();
+    stack.pushNewSelection({inner});
+    spin();
+    CHECK(stays());
+    CHECK(!inner->selection.get());
+    CHECK(leaves());
+
+    enter();
+    tools.setTool(Scenario::Tool::Create);
+    CHECK(stays());
+    CHECK(tools.tool() == Scenario::Tool::Select);
+    CHECK(leaves());
+
+    // A drag
+    enter();
+    {
+      auto& gv = pres.view().view();
+      Process::LayerView* layer{};
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Process::LayerView*>(item); v && v->isVisible())
+          layer = v;
+      REQUIRE(layer);
+      const QPoint at = gv.mapFromScene(layer->mapToScene(QPointF{120., 40.}));
+      using score::test::mouseEvent;
+      mouseEvent(
+          *gv.viewport(), QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton,
+          {});
+      CHECK(stays());
+      mouseEvent(
+          *gv.viewport(), QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton,
+          {});
+      spin();
+      stack.pushNewSelection({});
+      spin();
+      CHECK(leaves());
+    }
+
+    // A text
+    enter();
+    {
+      auto text = new QGraphicsTextItem{"name"};
+      text->setTextInteractionFlags(Qt::TextEditorInteraction);
+      pres.view().scene().addItem(text);
+      text->setFocus();
+      REQUIRE(pres.view().scene().focusItem() == text);
+      CHECK(stays());
+      delete text;
+      CHECK(leaves());
+    }
+  });
+}
+
 TEST_CASE("A state that is selected already is shown so when its box is opened", "[integration][ui][gui][select]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {

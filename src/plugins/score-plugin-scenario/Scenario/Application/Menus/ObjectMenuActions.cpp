@@ -585,24 +585,18 @@ Process::LayerPresenter* ObjectMenuActions::focusedLayer() const noexcept
   auto doc = m_parent->currentDocument();
   if(!doc)
     return nullptr;
-  auto focus = Process::ProcessFocusManager::get(doc->context());
-  if(!focus)
+  auto pres = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*doc);
+  if(!pres)
     return nullptr;
-  auto layer = qobject_cast<Process::LayerPresenter*>(focus->focusedPresenter());
+  auto layer = pres->editedLayer();
   if(!layer)
     return nullptr;
 
   // A layer keeps the focus when another object is selected: what it has
   // selected of its own is then not what the action is about.
-  const QObject* process = &layer->model();
   for(const auto& obj : doc->context().selectionStack.currentSelection())
-  {
-    bool inside = false;
-    for(const QObject* o = obj.data(); o && !inside; o = o->parent())
-      inside = o == process;
-    if(!inside)
+    if(!obj || !layer->edits(*obj))
       return nullptr;
-  }
   return layer;
 }
 

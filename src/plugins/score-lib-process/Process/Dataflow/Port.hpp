@@ -43,6 +43,8 @@ struct outlet;
 }
 namespace Process
 {
+struct PatternRef;
+struct SceneFollow;
 class Port;
 class Inlet;
 class Outlet;
@@ -270,6 +272,14 @@ public:
   void setAddressUse(AddressUse use);
   void addressUseChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressUseChanged)
 
+  //! The value it takes in each scene of its interval. Null when it does not
+  //! follow them, or not for now.
+  const SceneFollow* sceneFollow() const noexcept;
+  //! The same, also when it is turned off.
+  const SceneFollow* savedSceneFollow() const noexcept { return m_sceneFollow.get(); }
+  void setSceneFollow(std::optional<SceneFollow> f);
+  void sceneFollowChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, sceneFollowChanged)
+
 protected:
   Inlet() = delete;
   Inlet(const Inlet&) = delete;
@@ -283,6 +293,7 @@ protected:
 private:
   friend class Port;
   AddressUse m_addressUse{};
+  std::unique_ptr<SceneFollow> m_sceneFollow;
 };
 
 class SCORE_LIB_PROCESS_EXPORT ControlInlet : public Inlet
@@ -316,6 +327,9 @@ public:
 
   //! What it lets choose, if it is a list of named values
   virtual std::vector<std::pair<QString, ossia::value>> namedValues() const;
+  //! Those that the value is the number of. Empty: it is something else
+  std::vector<PatternRef> patterns() const;
+
 public:
   void valueChanged(const ossia::value& v)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, valueChanged, v)

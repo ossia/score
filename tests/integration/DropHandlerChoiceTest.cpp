@@ -798,8 +798,10 @@ TEST_CASE(
     {
       // The full view's nodal canvas falls back to a process drop of its own
       // when the interval's drop handlers did not take the drop
+      QGraphicsScene scene;
       Scenario::NodalIntervalView nodal{
-          Scenario::NodalIntervalView::AllItems, root, pres.context().context, nullptr};
+          Scenario::NodalIntervalView::AllItems, root, pres.context().context,
+          scene.addRect(QRectF{})};
       const auto processes = root.processes.size();
 
       MenuDriver menus;

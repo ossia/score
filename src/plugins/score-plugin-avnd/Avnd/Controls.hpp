@@ -17,6 +17,7 @@
 #include <score/graphics/DefaultGraphicsKnobImpl.hpp>
 #include <score/graphics/DefaultGraphicsSliderImpl.hpp>
 #include <score/graphics/GraphicsSliderBaseImpl.hpp>
+#include <score/graphics/WidgetPresentation.hpp>
 #include <score/graphics/widgets/QGraphicsRangeSlider.hpp>
 #include <score/graphics/widgets/QGraphicsSlider.hpp>
 
@@ -89,9 +90,11 @@ private:
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       override
   {
+    const double number
+        = map(score::shownNumber(*this, m_value, m_execValue, m_hasExec, m_grab));
     score::DefaultGraphicsSliderImpl::paint(
-        *this, score::Skin::instance(), QString::number(map(m_value), 'f', 3), painter,
-        widget, option);
+        *this, score::Skin::instance(), QString::number(number, 'f', 3), painter, widget,
+        option);
   }
 
   void mousePressEvent(QGraphicsSceneMouseEvent* event) override
@@ -142,7 +145,8 @@ private:
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       override
   {
-    const double val = map(m_value);
+    const double val
+        = map(score::shownNumber(*this, m_value, m_execValue, m_hasExec, m_grab));
     const double abs = std::abs(val);
     int pres = abs < 10. ? 3 : abs < 100. ? 2 : abs < 1000. ? 1 : 0;
     score::DefaultGraphicsKnobImpl::paint(

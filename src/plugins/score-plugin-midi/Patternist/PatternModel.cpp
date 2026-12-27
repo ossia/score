@@ -7,9 +7,12 @@
 
 #include <score/tools/File.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 #include <ossia/detail/ssize.hpp>
 
+
+#include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternModel.hpp>
 #include <Patternist/PatternParsing.hpp>
 
@@ -784,6 +787,22 @@ void JSONWriter::write(Patternist::ProcessModel& proc)
 
 namespace Patternist
 {
+std::vector<std::pair<QString, ossia::value>>
+ProcessModel::namedValues(const Process::ControlInlet& inlet) const
+{
+  if(&inlet != patternSelect.get())
+    return {};
+  return Process::StepGridInlets::patternNames(Process::patternRefs(m_patterns));
+}
+
+std::vector<Process::PatternRef>
+ProcessModel::patternsOf(const Process::ControlInlet& inlet) const
+{
+  if(&inlet != patternSelect.get())
+    return {};
+  return Process::patternRefs(m_patterns);
+}
+
 void ProcessModel::loadPreset(const Process::Preset& preset)
 {
   const rapidjson::Document doc = readJson(preset.data);

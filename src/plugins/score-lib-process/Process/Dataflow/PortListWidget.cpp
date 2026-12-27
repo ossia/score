@@ -17,6 +17,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/ArrowButton.hpp>
 #include <score/widgets/FormRows.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -36,6 +37,7 @@
 #include <Process/Execution/SourcesWatch.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ProcessHost.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -50,8 +52,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QStyleOptionButton>
 #include <QToolButton>
 
+#include <cmath>
 #include <functional>
 #include <utility>
 #include <State/ValueConversion.hpp>
@@ -454,7 +458,7 @@ AddressStatus::of(const Process::Port& port, const score::DocumentContext& ctx)
     st.reason = QObject::tr("The address is turned off, in the From list");
     return st;
   }
-  if(in && in->addressUse() == AddressUse::On)
+  if(in && (in->addressUse() == AddressUse::On || in->sceneFollow()))
     return st;
 
   // Graphics nodes pull their textures and geometries from the address and
@@ -625,6 +629,7 @@ public:
     if(auto inlet = qobject_cast<const Inlet*>(&port))
     {
       connect(inlet, &Inlet::addressUseChanged, this, &PortCableWatcher::schedule);
+      connect(inlet, &Inlet::sceneFollowChanged, this, &PortCableWatcher::schedule);
     }
   }
 
@@ -896,8 +901,37 @@ private:
   Qt::TextElideMode m_elide{Qt::ElideRight};
 };
 
+//! With the sign of what follows the scenes, as in the rows of scenes and patterns
+class PowerBox final : public QCheckBox
+{
+public:
+  using QCheckBox::QCheckBox;
+
+private:
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    const QRectF box
+        = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &opt, this);
+    opt.rect = style()->subElementRect(QStyle::SE_CheckBoxContents, &opt, this);
+    style()->drawControl(QStyle::CE_CheckBoxLabel, &opt, &p, this);
+    const auto ground = palette().color(QPalette::Window);
+    const QPointF center{
+        std::floor(box.center().x()) + 0.5, std::floor(box.center().y()) + 0.5};
+    if(underMouse() || hasFocus())
+      score::paintButtonTile(
+          p, box, palette(),
+          isDown() ? score::ButtonTile::Pressed : score::ButtonTile::Hovered);
+    paintLinked(
+        p, center, iconColor(isChecked() ? IconState::On : IconState::Off, ground),
+        isChecked());
+  }
+};
+
 /**
- * @brief What can set an inlet: its cables and its address.
+ * @brief What can set an inlet: its cables, its address, its scenes.
  *
  * While the list is shown and the inlet plays, it follows the values that each
  * one brings.
@@ -919,6 +953,8 @@ public:
     score::setHelp(this, help(inlet));
     if(auto control = qobject_cast<const ControlInlet*>(&inlet))
       connect(control, &ControlInlet::valueChanged, this, [this] { mark(-1); });
+    for(auto& fac : ctx.app.interfaces<PortContextMenuFactoryList>())
+      fac.onCanFollowChanged(inlet, *this, [this] { schedule(); });
     setVisible(false);
     refresh();
   }
@@ -1130,7 +1166,8 @@ private:
     auto& row = m_rows.emplace_back();
     row.kind = kind;
     row.on = on;
-    row.check = new QCheckBox{name, this};
+    row.check = kind == ossia::inlet_watch::direct ? new PowerBox{name, this}
+                                                   : new QCheckBox{name, this};
     row.check->setObjectName(QStringLiteral("SourceEnabled"));
     row.check->setChecked(on);
     score::setHelp(row.check, help(*m_inlet));
@@ -1222,7 +1259,54 @@ private:
       text->setElideMode(idle ? Qt::ElideMiddle : Qt::ElideLeft);
       addName(text, shown);
       if(enabled)
-        on.push_back(cables ? QObject::tr("address") : address);
+        on.push_back(cables || inlet.sceneFollow() ? QObject::tr("address") : address);
+    }
+
+    const bool scenes = ossia::any_of(
+        m_ctx.app.interfaces<PortContextMenuFactoryList>(),
+        [&](const PortContextMenuFactory& fac) { return fac.canFollow(inlet); });
+    if(const auto follow = inlet.savedSceneFollow();
+       follow && (scenes || !follow->automatic))
+    {
+      auto& row = addRow(QObject::tr("Scenes"), ossia::inlet_watch::direct, follow->enabled);
+      connect(row.check, &QCheckBox::toggled, this, [this](bool b) {
+        if(!m_inlet || !m_inlet->savedSceneFollow()
+           || m_inlet->savedSceneFollow()->enabled == b)
+          return;
+        std::optional next{*m_inlet->savedSceneFollow()};
+        next->enabled = b;
+        CommandDispatcher<>{m_ctx.commandStack}.submit(
+            new SetSceneFollow{*m_inlet, std::move(next)});
+      });
+      auto text = new QLabel{this};
+      text->setObjectName(QStringLiteral("SourceScenes"));
+      const auto name = follow->automatic
+                            ? QObject::tr("automatic")
+                            : countText(int(ossia::count_if(
+                                follow->patterns,
+                                [](const auto& p) {
+        return p.second != Id<StepPattern>{}
+               && p.first.val() < SceneSettings::firstUnknown;
+      }) + follow->values.size()));
+      const auto control = qobject_cast<const ControlInlet*>(&inlet);
+      if(control && !control->patterns().empty())
+        text->setText(name);
+      else
+        text->setText(
+            QStringLiteral("<a href=\"scenes\">%1</a>").arg(name.toHtmlEscaped()));
+      connect(
+          text, &QLabel::linkActivated, this,
+          [this] {
+        if(!m_inlet)
+          return;
+        for(auto& fac : m_ctx.app.interfaces<PortContextMenuFactoryList>())
+          if(fac.openFollowedValues(*m_inlet, m_ctx))
+            return;
+        showInspectorMenu(*m_inlet, m_ctx, QCursor::pos());
+      }, Qt::QueuedConnection);
+      addName(text, name);
+      if(follow->enabled && scenes)
+        on.push_back(on.empty() ? QObject::tr("Scenes") : QObject::tr("scenes"));
     }
 
     if(!on.empty())

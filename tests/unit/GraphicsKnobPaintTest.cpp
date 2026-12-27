@@ -9,8 +9,12 @@
 #include <score_test/App.hpp>
 
 #include <score/graphics/WidgetPresentation.hpp>
+#include <score/graphics/widgets/QGraphicsIntSlider.hpp>
 #include <score/graphics/widgets/QGraphicsKnob.hpp>
 #include <score/graphics/widgets/QGraphicsLogKnob.hpp>
+#include <score/graphics/widgets/QGraphicsLogSlider.hpp>
+#include <score/graphics/widgets/QGraphicsSlider.hpp>
+#include <score/graphics/widgets/QGraphicsSpinbox.hpp>
 #include <score/graphics/widgets/QGraphicsTimeChooser.hpp>
 #include <score/model/Skin.hpp>
 #include <score/serialization/StringConstants.hpp>
@@ -121,6 +125,59 @@ TEST_CASE("knob-like controls paint inside their bounding rect", "[knob]")
           CHECK(strayPixels(t, dpr, zoom) == 0);
         }
       }
+  });
+}
+
+namespace
+{
+//! What is below `top`: the number, and nothing of what turns or slides.
+QImage number(QGraphicsItem& item, double top)
+{
+  const QRectF br = item.boundingRect();
+  QImage img{
+      int(std::ceil(br.width())), int(std::ceil(br.height())),
+      QImage::Format_ARGB32_Premultiplied};
+  img.fill(Qt::transparent);
+  {
+    QPainter p{&img};
+    p.translate(-br.topLeft());
+    const QStyleOptionGraphicsItem opt;
+    item.paint(&p, &opt, nullptr);
+  }
+  return img.copy(0, int(top), img.width(), img.height() - int(top));
+}
+
+template <typename Control>
+void checkNumber(double edited, double executed, double top)
+{
+  INFO(Control::staticMetaObject.className());
+  Control control{nullptr};
+  control.setRange(0, 100, 0);
+  control.setValue(executed);
+  const auto of_executed = number(control, top);
+  control.setValue(edited);
+  const auto of_edited = number(control, top);
+  REQUIRE(of_edited != of_executed);
+
+  control.setExecutionValue(executed);
+  CHECK(number(control, top) == of_edited);
+  score::setExecutedNumber(control, true);
+  CHECK(number(control, top) == of_executed);
+  control.resetExecution();
+  CHECK(number(control, top) == of_edited);
+}
+}
+
+TEST_CASE("a control can show as a number the value that plays", "[knob]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    checkNumber<score::QGraphicsKnob>(0.25, 0.75, 26.);
+    checkNumber<score::QGraphicsLogKnob>(0.25, 0.75, 26.);
+    checkNumber<score::QGraphicsSlider>(0.25, 0.75, 10.);
+    checkNumber<score::QGraphicsLogSlider>(0.25, 0.75, 10.);
+    checkNumber<score::QGraphicsIntSlider>(25, 75, 10.);
+    checkNumber<score::QGraphicsSpinbox>(0.25, 0.75, 0.);
+    checkNumber<score::QGraphicsIntSpinbox>(25., 75., 0.);
   });
 }
 

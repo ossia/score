@@ -35,7 +35,8 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 bool hasAnchors(const rapidjson::Value& copy);
 
 //! Anchors to a copied object move to its copy; others are kept only when
-//! pasting in the same document.
+//! pasting in the same document. The inlets that follow the scenes of a copied
+//! interval follow those of its copy.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void remapCopiedAnchors(QObject& root, const CopiedPaths& paths);
 
