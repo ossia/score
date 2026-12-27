@@ -422,7 +422,7 @@ struct Node
         .last_signature = tk.musical_start_last_signature,
         .model_begin = tk.prev_date.impl,
         .model_end = tk.date.impl,
-        .discontinuity = tk.start_discontinuous,
+        .discontinuity = tk.start_discontinuous || tk.discontinuity,
         .end_discontinuity = tk.end_discontinuous};
 
     const detail::ValueDecoder decoder{

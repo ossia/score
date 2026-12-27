@@ -108,6 +108,19 @@ TEST_CASE(
     const auto gain = child(m, utilities, "Gain");
     REQUIRE(gain.isValid());
 
+    // Its ports come with its lanes: none are announced
+    const auto structure = child(m, {}, "Structure");
+    REQUIRE(structure.isValid());
+    if(const auto lanes = child(m, structure, "Effect sequencer"); lanes.isValid())
+    {
+      tree.setCurrentIndex(lanes);
+      spin(20);
+      const auto text = shownText(*info);
+      CHECK(text.contains("Effect sequencer"));
+      CHECK(text.filter("input").isEmpty());
+      CHECK(text.filter("output").isEmpty());
+    }
+
     // A process first, so that a stale description would remain to be seen
     tree.setCurrentIndex(gain);
     spin(20);

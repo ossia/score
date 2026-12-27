@@ -1,12 +1,19 @@
+#include <Process/LiveTake.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Pixmap.hpp>
 
+#include <QAbstractButton>
 #include <QApplication>
+#include <QEvent>
+#include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
+#include <QToolButton>
+
+#include <utility>
 
 namespace Process
 {

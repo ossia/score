@@ -13,6 +13,7 @@
 #include <score/model/path/PathSerialization.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
 #include <score/plugins/SerializableInterface.hpp>
+#include <score/serialization/MapSerialization.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
 namespace ControlSurface

@@ -12,10 +12,13 @@
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+
+#include <QApplication>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 

@@ -5,6 +5,8 @@
 #include <Process/ExecutionCommand.hpp>
 #include <Process/State/MessageNode.hpp>
 
+#include <LocalTree/AddressHolder.hpp>
+
 #include <score/plugins/documentdelegate/plugin/DocumentPlugin.hpp>
 
 #include <score_lib_process_export.h>
@@ -191,8 +193,10 @@ using AnchorMapping = std::function<std::shared_ptr<const ::State::Anchor>(
 SCORE_LIB_PROCESS_EXPORT void mapAnchors(Process::MessageNode& n, const AnchorMapping& f);
 SCORE_LIB_PROCESS_EXPORT void mapAnchors(::State::Expression& e, const AnchorMapping& f);
 
-using AddressMapping
-    = std::function<std::optional<::State::AddressAccessor>(const ::State::AddressAccessor&)>;
+SCORE_LIB_PROCESS_EXPORT void forEachAddress(
+    const ::State::Expression& e,
+    const std::function<void(const ::State::AddressAccessor&)>& f);
+
 //! Replaces each address of the expression with the mapping's result, if any
 SCORE_LIB_PROCESS_EXPORT void
 mapAddresses(::State::Expression& e, const AddressMapping& map, bool& changed);

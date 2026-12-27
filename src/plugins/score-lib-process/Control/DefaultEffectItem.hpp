@@ -42,6 +42,9 @@ public:
   void setupOutlet(
       Process::ControlOutlet& inlet, const Process::PortFactoryList& portFactory);
 
+  //! Shown under the ports, as wide as they are; becomes a child.
+  void setFooter(score::EmptyRectItem& footer);
+
 private:
   template <typename T>
   void setupPort(T& port, const Process::PortFactoryList& portFactory);
@@ -93,6 +96,7 @@ private:
   int m_leadingInlets{};
 
   score::EmptyRectItem* m_pager{};
+  score::EmptyRectItem* m_footer{};
   Process::ControlPage m_controlPage;
   int m_page{};
 

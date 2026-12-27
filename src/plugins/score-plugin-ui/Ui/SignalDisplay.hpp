@@ -1117,7 +1117,7 @@ struct Node
                      - (bounds.width() - area.width());
       const auto h = std::max(0., area.height()) / num_rows;
       // Only what is exposed: a long timeline is mostly out of the view
-      const QRectF exposed = p->hasClipping() ? p->clipBoundingRect() : QRectF{left, 0., w, 1.};
+      const QRectF exposed = exposedRect();
       const auto [i0, i1] = visibleValues(w, exposed.left() - left, exposed.right() - left);
       p->translate(area.topLeft());
 
