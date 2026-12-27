@@ -1,6 +1,7 @@
 // A process alone in the main view: LayerFactory::makeFullView, shown by
 // ScenarioDocumentPresenter::setDisplayedProcess.
 
+#include <Process/HeaderDelegate.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessHost.hpp>
@@ -13,6 +14,7 @@
 #include <Library/Snippet.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/MoveBaseEvent.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -25,6 +27,8 @@
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/State/StatePresenter.hpp>
+#include <Scenario/Document/State/StateView.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 #include <Process/Inspector/ProcessInspectorWidgetDelegateFactory.hpp>
@@ -62,6 +66,7 @@
 #include <score/actions/ToolbarManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/graphics/TextItem.hpp>
+#include <score/graphics/ZoomItem.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapButton.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -84,14 +89,17 @@
 #include <QToolButton>
 #include <QTimer>
 #include <QGraphicsSceneDragDropEvent>
+#include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QLineF>
 #include <QMenu>
 #include <QMimeData>
+#include <QPainter>
 #include <QPushButton>
 #include <QTabBar>
 #include <QTemporaryDir>
 #include <QScrollBar>
+#include <QTemporaryDir>
 #include <QElapsedTimer>
 
 #include <catch2/catch_test_macros.hpp>
@@ -102,6 +110,7 @@
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
 #include <score_test/Platform.hpp>
+#include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
 #include <optional>
@@ -1336,6 +1345,65 @@ void libraryDoubleClick(
   dat.prettyName = name;
   panel->processWidget().processView().doubleClicked(dat);
 }
+}
+
+TEST_CASE(
+    "The timeline is where it was left when it comes back",
+    "[integration][ui][gui][scroll]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    ctx.mainWindow->resize(1000, 600);
+    ctx.mainWindow->show();
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    Process::ProcessModel* autom{};
+    for(int i = 0; i < 6; i++)
+    {
+      const auto before = base.processes.size();
+      libraryDoubleClick(ctx, *doc, "Automation (float)");
+      REQUIRE(base.processes.size() == before + 1);
+    }
+    for(auto& p : base.processes)
+      if(p.metadata().getName().contains("Automation"))
+        autom = &p;
+    REQUIRE(autom);
+    for(int i = 0; i < int(base.fullView().size()); i++)
+      base.setSlotHeight({i, Scenario::Slot::FullView}, 300.);
+    spin(300);
+    auto bar = pres.view().view().verticalScrollBar();
+    REQUIRE(bar->maximum() > 400);
+    bar->setValue(350);
+    spin();
+    const auto zoom = base.zoom();
+    const auto mid = base.midTime();
+
+    pres.setDisplayedProcess(autom);
+    spin(300);
+    REQUIRE(pres.displayedProcess() == autom);
+    CHECK(bar->value() == 0);
+    pres.goUpALevel();
+    spin(300);
+    CHECK(bar->value() == 350);
+    CHECK(base.zoom() == zoom);
+    CHECK(base.midTime() == mid);
+
+    pres.setNodalMode(true);
+    spin(200);
+    pres.setNodalMode(false);
+    spin(300);
+    CHECK(bar->value() == 350);
+
+    // Another document, and back
+    auto other = score::test::new_document(ctx);
+    REQUIRE(other);
+    spin(200);
+    ctx.docManager.setCurrentDocument(ctx, doc);
+    spin(300);
+    CHECK(bar->value() == 350);
+    CHECK(base.zoom() == zoom);
+    CHECK(base.midTime() == mid);
+  });
 }
 
 TEST_CASE(
