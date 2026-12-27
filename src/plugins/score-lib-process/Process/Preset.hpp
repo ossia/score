@@ -1,8 +1,14 @@
 #pragma once
 #include <Process/ProcessMetadata.hpp>
 
+#include <QStringList>
+
 #include <optional>
 #include <verdigris>
+namespace score
+{
+struct PathRoots;
+}
 namespace Process
 {
 class ProcessFactoryList;
@@ -46,6 +52,10 @@ struct SCORE_LIB_PROCESS_EXPORT Preset
   // neither saved nor compared.
   QString path;
 
+  // The absolute paths of its data that its file has as <PRESET>: ones: files for
+  // sure. Not part of its contents either.
+  QStringList files;
+
   static std::shared_ptr<Process::Preset>
   fromJson(const Process::ProcessFactoryList& procs, const QByteArray& obj) noexcept;
 
@@ -55,7 +65,15 @@ struct SCORE_LIB_PROCESS_EXPORT Preset
   static std::shared_ptr<Process::Preset>
   fromFile(const Process::ProcessFactoryList& procs, const QString& file) noexcept;
 
+  //! The <PRESET>: paths, as `path` stores them, become those of their files
+  void resolvePaths() noexcept;
+  //! Before it is loaded in the document of `roots`: its `files` that are in the
+  //! project become <PROJECT>: paths, which follow it when it is moved
+  void enterProject(const score::PathRoots& roots) noexcept;
+
   QByteArray toJson() const noexcept;
+  //! With its `files`, for fromJson: what is dragged, not what a file has
+  QByteArray toMimeData() const noexcept;
 
   friend bool operator==(const Preset& lhs, const Preset& rhs) noexcept
   {
