@@ -149,7 +149,11 @@ struct RecordOptions
   //! height `takesY` (0 to 1), over what was recorded
   QPointer<const Scenario::ProcessModel> takesIn;
   double takesY{0.5};
-  //! With `takesIn`: the date in that scenario the menu was opened at
+  //! Target::ThisBox: they go in this process, which can hold takes
+  //! (Scenario::TakeHost), whether or not it is armed
+  QPointer<const Process::ProcessModel> takesHost;
+  //! With `takesIn` or `takesHost`: the date, in that scenario or in the
+  //! interval of that process, the menu was opened at
   TimeVal takesDate{};
   //! Target::Into: the notes it had over the span recorded are removed first;
   //! else the take's notes are added to them

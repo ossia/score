@@ -9,6 +9,7 @@
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralProcessDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
+#include <Scenario/Document/ScenarioDocument/RevealedPlace.hpp>
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Palette/Tools/PlayToolState.hpp>
 
@@ -149,6 +150,11 @@ public:
 
   void setAutoScroll(bool);
 
+  //! Goes to where these are, if a part of them is out of sight: to the closest interval
+  //! around all of them when the one that is shown does not have them whole, in the
+  //! timeline, zoomed out and scrolled no more than it takes. View state: no command.
+  void reveal(std::vector<RevealedPlace> places);
+
 public:
   void pressed(QPointF arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, pressed, arg_1)
   void moved(QPointF arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, moved, arg_1)
@@ -252,6 +258,10 @@ private:
   void fitDroppedBoxes();
   //! Shows [start, end] of the displayed interval across the view
   void fitTimeRange(TimeVal start, TimeVal end);
+  //! The same, with no change of the zoom that is not needed
+  void showTimeRange(TimeVal start, TimeVal end);
+  void showPlaces(const std::vector<RevealedPlace>& places);
+  bool showsAsNodes(std::span<const RevealedPlace> places) const;
 
   TimeVal timeRulerClickTime(QPointF scenePos) const noexcept;
 
