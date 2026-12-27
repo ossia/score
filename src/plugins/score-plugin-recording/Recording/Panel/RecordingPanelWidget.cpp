@@ -15,6 +15,7 @@
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/SetIcons.hpp>
 
 #include <core/document/Document.hpp>
 
