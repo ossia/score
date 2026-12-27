@@ -7073,6 +7073,7 @@ TEST_CASE("What is dropped or pasted in a clip that is shown goes in it", "[clip
       }
       REQUIRE(proc);
       QMimeData mime;
+      f.ctx.selectionStack.pushNewSelection({proc});
       score::test::copy(mime, Selection{proc}, f.ctx);
       stack.undo();
       REQUIRE(content.processes.size() == inside);
