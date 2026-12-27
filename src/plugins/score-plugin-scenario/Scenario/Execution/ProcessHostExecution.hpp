@@ -333,6 +333,7 @@ public:
 
   //! As in ProcessComponent. The date is that of what the host plays.
   void aboutToSeek(ossia::time_value date);
+  void reserveRequests(std::size_t count);
 
 private:
   void add(Process::ProcessModel& model);
@@ -355,6 +356,8 @@ private:
   std::vector<Child> m_children;
   //! How many children the execution side has room for.
   std::size_t m_capacity{};
+  //! See reserveRequests. The children that come later have it as well.
+  std::size_t m_requestsRoom{};
   bool m_initialized{};
   bool m_startWithHost{true};
 };

@@ -219,6 +219,24 @@ struct IntervalComponent::CallbackState
 IntervalComponentBase::~IntervalComponentBase() = default;
 
 
+void IntervalComponentBase::reserveRequests(std::size_t count)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(count <= m_requestsRoom)
+    return;
+  m_requestsRoom = count;
+  if(!m_ossia_interval)
+    return;
+  auto room = std::make_unique<ossia::token_request_vec>();
+  room->reserve(count);
+  in_exec([node = m_ossia_interval->node, room = std::move(room)] {
+    node->swap_requests_room(*room);
+  });
+  for(const auto& [id, process] : m_processes)
+    if(process)
+      process->reserveRequests(count + loopRequests(process->process(), system()));
+}
+
 IntervalComponent::~IntervalComponent()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
@@ -382,6 +400,8 @@ void IntervalComponent::cleanup(const std::shared_ptr<IntervalComponent>& self)
 
   releasePlayhead();
   executionStopped();
+  // This can live on for some time in the commands above
+  removeAll();
   clear();
   m_processes.clear();
   m_ossia_interval.reset();
@@ -592,6 +612,13 @@ void IntervalComponentBase::aboutToSeek(ossia::time_value date)
   for(const auto& [id, process] : m_processes)
     if(process)
       process->aboutToSeek(date);
+}
+
+bool IntervalComponentBase::isLoaded(ossia::time_value date) const
+{
+  return ossia::all_of(m_processes, [&](const auto& p) {
+    return !p.second || p.second->isLoaded(date);
+  });
 }
 
 void IntervalComponentBase::pause()

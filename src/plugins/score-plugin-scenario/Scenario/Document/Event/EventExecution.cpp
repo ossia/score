@@ -17,6 +17,8 @@
 
 #include <wobjectimpl.h>
 
+#include <algorithm>
+#include <bit>
 #include <exception>
 W_OBJECT_IMPL(Execution::EventComponent)
 
@@ -78,6 +80,19 @@ void EventComponent::onSetup(
   m_ossia_event = event;
   m_ossia_event->set_expression(std::move(expr));
   m_ossia_event->set_offset_behavior(b);
+}
+
+std::optional<ossia::time_event::storage>
+EventComponent::storageFor(std::size_t processes, std::size_t intervals)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(processes <= m_processRoom && intervals <= m_intervalRoom)
+    return std::nullopt;
+
+  // By powers of two: the states of an event can come one by one
+  m_processRoom = std::max(m_processRoom, std::bit_ceil(processes));
+  m_intervalRoom = std::max(m_intervalRoom, std::bit_ceil(intervals));
+  return ossia::time_event::storage{m_processRoom, m_intervalRoom};
 }
 
 std::shared_ptr<ossia::time_event> EventComponent::OSSIAEvent() const

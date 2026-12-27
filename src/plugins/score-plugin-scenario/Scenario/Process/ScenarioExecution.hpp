@@ -124,6 +124,7 @@ public:
   void launchInterval(const Scenario::IntervalModel& itv, const LaunchOptions& opt);
 
   void aboutToSeek(ossia::time_value date) override;
+  void reserveRequests(std::size_t count) override;
 
   enum class StopMode
   {
@@ -196,6 +197,10 @@ protected:
   //! Starts the intervals made since the content is being replaced where they
   //! would be: where the one they replace was, or from the current date.
   void playReplaced();
+
+  //! A state has gone to another event (an event is split, or merged): what it
+  //! runs and the intervals around it follow
+  void moveState(const Scenario::StateModel& st, const Id<Scenario::EventModel>& to);
 
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,

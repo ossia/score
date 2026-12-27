@@ -158,6 +158,8 @@ void SetupContext::disconnect_cable_impl(const Process::Cable& c, Impl&& impl)
     // (a node rebuilding its ports) must not find this one.
     m_cables.erase(it);
   }
+  if(auto sink = c.sink().try_find(context.doc))
+    targetChanged(*sink);
 }
 
 //! With the cables that are off, those of the other inlets too as the engine counts
@@ -203,6 +205,7 @@ void SetupContext::connect_cable_impl(Process::Cable& cable, Impl&& impl)
   }
   if(auto port_snk = cable.sink().try_find(context.doc))
   {
+    targetChanged(*port_snk);
     auto it = inlets.find(port_snk);
     if(it != inlets.end())
     {
@@ -428,6 +431,7 @@ void SetupContext::register_inlet_impl(
       [this, inlet = &proc_port] { useChanged(*inlet); }));
   m_sourceFlags.erase(&proc_port);
   update_sources_impl(proc_port, impl);
+  targetChanged(proc_port);
 }
 
 std::size_t portKind(Process::PortType t) noexcept
@@ -784,6 +788,7 @@ void SetupContext::updateCableEnabled(bool on)
   if(auto sink = cable->sink().try_find(context.doc))
   {
     updateSources(*sink);
+    targetChanged(*sink);
   }
 }
 
@@ -791,6 +796,8 @@ void SetupContext::useChanged(const Process::Inlet& inlet)
 {
   if(inlet.address().isSet() && LocalTree::scriptableAddress(inlet).isSet())
     rebind(const_cast<Process::Inlet*>(&inlet));
+  else
+    targetChanged(inlet);
   updateSources(inlet);
 }
 
@@ -958,6 +965,7 @@ void SetupContext::unregister_inlet(
     inlets.erase(const_cast<Process::Inlet*>(&proc_port));
   }
   pruneFollowers();
+  targetChanged(proc_port);
 }
 
 void SetupContext::unregister_outlet(
@@ -1017,6 +1025,7 @@ void SetupContext::unregister_inlet(
     inlets.erase(const_cast<Process::Inlet*>(&proc_port));
   }
   pruneFollowers();
+  targetChanged(proc_port);
 }
 
 void SetupContext::unregister_outlet(
@@ -1158,6 +1167,8 @@ void SetupContext::unregister_node(
 
   erase_ports(inlets, outlets, proc_inlets, proc_outlets);
   pruneFollowers();
+  for(auto ptr : proc_inlets)
+    targetChanged(*ptr);
 }
 
 void SetupContext::unregister_node(
@@ -1192,6 +1203,8 @@ void SetupContext::unregister_node(
 
   erase_ports(inlets, outlets, proc_inlets, proc_outlets);
   pruneFollowers();
+  for(auto ptr : proc_inlets)
+    targetChanged(*ptr);
 }
 
 void SetupContext::unregister_node_soft(
@@ -1220,15 +1233,141 @@ void SetupContext::unregister_node_soft(
   for(auto ptr : proc_inlets)
   {
     inlets.erase(ptr);
+    targetChanged(*ptr);
   }
   for(auto ptr : proc_outlets)
     outlets.erase(ptr);
   pruneFollowers();
 }
 
+DirectUser::~DirectUser() = default;
+DirectTargets::~DirectTargets() = default;
+
+void SetupContext::setDirectTargets(
+    const Process::ProcessModel& process, DirectTargets& t)
+{
+  directTargets.insert_or_assign(&process, &t);
+  targetChanged(process);
+}
+
+void SetupContext::removeDirectTargets(const Process::ProcessModel& process)
+{
+  directTargets.erase(&process);
+}
+
+void SetupContext::watch(const QObject& target, DirectUser& user)
+{
+  auto& users = m_users[&target];
+  if(ossia::contains(users, &user))
+    return;
+  users.push_back(&user);
+  user.m_watched.push_back(&target);
+}
+
+void SetupContext::unwatch(DirectUser& user)
+{
+  for(auto target : std::exchange(user.m_watched, {}))
+  {
+    auto it = m_users.find(target);
+    if(it == m_users.end())
+      continue;
+    ossia::remove_erase(it->second, &user);
+    if(it->second.empty())
+      m_users.erase(it);
+  }
+}
+
+void SetupContext::targetChanged(const QObject& target)
+{
+  if(m_users.empty())
+    return;
+  if(auto it = m_users.find(&target); it != m_users.end())
+  {
+    // Copied: a user may watch other targets when told
+    const auto users = it->second;
+    for(auto user : users)
+      user->targetChanged();
+  }
+}
+
+void SetupContext::devicesChanged()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  targetChanged(context.doc.document);
+  applyChanges();
+}
+
+ossia::value DirectRoute::convert(const ossia::value& v) const
+{
+  if(inlet)
+    return ossia::convert(v, target.parameter->value());
+  if(other)
+    return v;
+  return {};
+}
+
+DirectRoute
+SetupContext::directRoute(const State::AddressAccessor& address, DirectUser& user)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  DirectRoute res;
+  QString member;
+  auto object = LocalTree::publishedObject(address.address, context.doc, member);
+  if(!object)
+  {
+    watch(context.doc.document, user);
+    return res;
+  }
+
+  const auto& qualifiers = address.qualifiers.get();
+  auto inlet = qobject_cast<Process::ControlInlet*>(object);
+  if(!inlet)
+  {
+    watch(*object, user);
+    for(const QObject* o = object; o && !directTargets.empty(); o = o->parent())
+      if(auto it = directTargets.find(o); it != directTargets.end())
+      {
+        res.other = it->second->directTarget(*object, member);
+        break;
+      }
+    return res;
+  }
+
+  // One that changes the ports of its process is an edit
+  if(!member.isEmpty() || inlet->changesPorts
+     || !qualifiers.accessors.empty() || qualifiers.unit)
+    return res;
+
+  watch(*inlet, user);
+  if(Process::isFed(*inlet))
+    return res;
+  auto it = inlets.find(inlet);
+  if(it == inlets.end())
+    return res;
+  const auto& [node, port] = it->second;
+  // Not looked for in the node, which may only get it with a command that is
+  // queued. Those of an outlet are not inlets of the node.
+  if(!node || !port || port->which() != ossia::value_port::which
+     || qobject_cast<const Process::Outlet*>(inlet->parent()))
+    return res;
+  auto n = findNode(*context.execState, address.address);
+  if(!n || !n->get_parameter())
+    return res;
+  res.inlet = inlet;
+  res.target = {node, static_cast<ossia::value_inlet*>(port), n->get_parameter()};
+  return res;
+}
+
 void SetupContext::applyChanges()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  ossia::small_vector<DirectUser*, 16> all;
+  for(const auto& [target, users] : m_users)
+    for(auto user : users)
+      if(!ossia::contains(all, user))
+        all.push_back(user);
+  for(auto user : all)
+    user->applyChanges();
   if(m_stackingPending)
     updateStacking();
 }
@@ -1341,6 +1480,7 @@ void SetupContext::rebind(QObject* port)
     return;
   if(auto in = qobject_cast<Process::Inlet*>(port))
   {
+    targetChanged(*in);
     if(auto it = inlets.find(in); it != inlets.end())
       set_destination_impl(
           context, effectiveAddress(*in), it->second.second, it->second.first,

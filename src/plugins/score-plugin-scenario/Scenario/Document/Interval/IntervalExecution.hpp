@@ -40,6 +40,7 @@ namespace Execution
 {
 class IntervalComponentBase;
 class IntervalComponent;
+class IntervalScenes;
 }
 
 namespace score
@@ -107,12 +108,17 @@ public:
 
   const auto& processes() const { return m_processes; }
 
-  //! See ProcessComponent::aboutToSeek.
-  void aboutToSeek(ossia::time_value date);
-
   void pause();
   void resume();
   void stop();
+
+  //! See ProcessComponent::reserveRequests. Can come before onSetup().
+  void reserveRequests(std::size_t count);
+  std::size_t requestsRoom() const noexcept { return m_requestsRoom; }
+
+  //! See ProcessComponent::aboutToSeek.
+  void aboutToSeek(ossia::time_value date);
+  [[nodiscard]] bool isLoaded(ossia::time_value date) const;
 
   void executionStarted();
   void executionStopped();
@@ -143,6 +149,7 @@ protected:
   std::shared_ptr<ossia::time_interval> m_ossia_interval;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
+  std::size_t m_requestsRoom{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalComponent final
