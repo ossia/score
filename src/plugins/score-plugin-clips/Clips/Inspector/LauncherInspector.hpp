@@ -10,10 +10,13 @@
 #include <Inspector/InspectorWidgetBase.hpp>
 #include <Inspector/InspectorWidgetFactoryInterface.hpp>
 
+#include <score/widgets/FormRows.hpp>
+
 #include <optional>
 #include <vector>
 
 class QCheckBox;
+class QLabel;
 class QLineEdit;
 
 namespace Clips
@@ -58,6 +61,7 @@ private:
   struct LaneRow
   {
     Id<Lane> id;
+    QLabel* title{};
     QLineEdit* name{};
     VolumeSpinBox* gain{};
     QCheckBox* ignores{};
@@ -66,10 +70,13 @@ private:
     void show(const Lane& lane);
   };
   void showLanes();
+  void addLaneRows(LaneRow& row);
 
   const score::DocumentContext& m_context;
   Inspector::Layout* m_form{};
+  //! In the order of their rows, which are the last ones of the form
   std::vector<LaneRow> m_rows;
+  std::optional<Inspector::FormRows> m_lanes;
 };
 
 class InspectorFactory final

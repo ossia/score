@@ -1445,6 +1445,68 @@ TEST_CASE("The other buttons do not open nor make clips", "[launcher][gui][gestu
   });
 }
 
+TEST_CASE("The fields of a lane that moves go with it", "[launcher][gui][inspector]")
+{
+  inFixture([](Fixture& f) {
+    for(int i = 0; i < 4; i++)
+      f.clip(i, 0, "clip");
+    auto ws = f.ctx.app.interfaces<Inspector::InspectorWidgetList>().make(
+        f.ctx, {&f.launcher}, nullptr);
+    REQUIRE(ws.size() == 1);
+    const std::unique_ptr<QWidget> w{ws[0]};
+    w->resize(300, 1500);
+    w->show();
+    score::test::spin(50);
+    const auto lanes = [&] { return f.launcher.lanes(); };
+    const auto change = [&](auto f2) {
+      EditBuilder e{f.ctx};
+      f2(e);
+      CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::EditLanes{e.finish()});
+      score::test::spin(50);
+    };
+    change([&](auto& e) {
+      changeLane(e, f.launcher, lanes()[2].id, [](Lane& l) { l.name = "Bass"; });
+    });
+    // From top to bottom
+    const auto names = [&] {
+      auto res = w->findChildren<QLineEdit*>("LaneName");
+      std::ranges::sort(res, {}, [&](auto edit) {
+        return edit->mapTo(w.get(), QPoint{}).y();
+      });
+      return res;
+    };
+    const auto before = names();
+    REQUIRE(before.size() == 4);
+    REQUIRE(before[2]->text() == "Bass");
+
+    change([&](auto& e) { moveLane(e, f.launcher, lanes()[2].id, 0); });
+    const auto after = names();
+    REQUIRE(after.size() == 4);
+    CHECK(after[0] == before[2]);
+    CHECK(after[1] == before[0]);
+    CHECK(after[2] == before[1]);
+    CHECK(after[3] == before[3]);
+    // The place of each one is the new one
+    for(int i = 0; i < 4; i++)
+    {
+      const auto place = "Lane " + QString::number(i + 1);
+      CHECK(after[i]->placeholderText() == place);
+      CHECK(ossia::any_of(w->findChildren<Inspector::RowLabel*>(), [&](auto l) {
+        return l->text() == place && l->buddy() == after[i];
+      }));
+    }
+
+    change([&](auto& e) { removeLane(e, f.launcher, lanes()[1].id); });
+    CHECK(names().size() == 3);
+    f.doc.commandStack().undo();
+    score::test::spin(50);
+    CHECK(names().size() == 4);
+    f.doc.commandStack().undo();
+    score::test::spin(50);
+    CHECK(names()[2]->text() == "Bass");
+  });
+}
+
 TEST_CASE("The fields of the lanes stay while they are edited", "[launcher][gui][inspector]")
 {
   inFixture([](Fixture& f) {
@@ -5445,6 +5507,24 @@ TEST_CASE("Cost of moving a lane", "[.benchmark][launcher][gui]")
       CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::EditLanes{e.finish()});
       QApplication::processEvents();
     });
+    {
+      auto ws = f.ctx.app.interfaces<Inspector::InspectorWidgetList>().make(
+          f.ctx, {&f.launcher}, nullptr);
+      REQUIRE(ws.size() == 1);
+      const std::unique_ptr<QWidget> w{ws[0]};
+      w->resize(300, 900);
+      w->show();
+      score::test::spin(100);
+      const auto move = [&](int i) {
+        EditBuilder e{f.ctx};
+        moveLane(e, f.launcher, id(i * 7), (i * 13) % lanes);
+        CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::EditLanes{e.finish()});
+        QApplication::processEvents();
+      };
+      cost("lane, the same with the inspector of the launcher, first five", 5, move);
+      cost("lane, the next 30", 30, move);
+      cost("lane, the last five", 5, move);
+    }
     cost("lane, its drawing", 50, [&](int i) {
       f.view.update();
       f.gv.viewport()->repaint();

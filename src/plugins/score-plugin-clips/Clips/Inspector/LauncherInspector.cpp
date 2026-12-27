@@ -444,6 +444,7 @@ InspectorWidget::InspectorWidget(
 
   m_form->addRow(new QLabel{tr("<b>Lanes</b>")});
   m_form->addRow(add);
+  m_lanes.emplace(*m_form, *add);
 
   con(launcher, &Model::clipsChanged, this, [this] {
     // Not under the widget which made the change
@@ -455,64 +456,72 @@ InspectorWidget::InspectorWidget(
 void InspectorWidget::showLanes()
 {
   const auto& lanes = process().lanes();
-  if(std::ranges::equal(lanes, m_rows, {}, &Lane::id, &LaneRow::id))
+  std::vector<int> from;
+  from.reserve(lanes.size());
+  std::vector<LaneRow> rows;
+  rows.reserve(lanes.size());
+  for(const auto& lane : lanes)
   {
-    for(std::size_t i = 0; i < lanes.size(); i++)
-      m_rows[i].show(lanes[i]);
-    return;
+    const auto it = ossia::find_if(
+        m_rows, [&](const LaneRow& row) { return row.id == lane.id; });
+    from.push_back(it != m_rows.end() ? int(it - m_rows.begin()) : -1);
+    rows.push_back(it != m_rows.end() ? *it : LaneRow{.id = lane.id});
   }
-
-  for(const auto& row : m_rows)
-    for(QWidget* field : std::initializer_list<QWidget*>{row.name, row.gain, row.ignores})
-      m_form->removeRow(field);
-  m_rows.clear();
-  m_rows.reserve(lanes.size());
+  m_rows = std::move(rows);
+  m_lanes->arrange(from, [&](int i) { addLaneRows(m_rows[i]); });
   for(std::size_t i = 0; i < lanes.size(); i++)
   {
-    const auto& lane = lanes[i];
-    const auto change = [this, id = lane.id](auto f) {
-      if(!process().lane(id))
-        return;
-      EditBuilder e{m_context};
-      changeLane(e, process(), id, f);
-      if(auto res = e.finish(); !res.empty())
-        CommandDispatcher<>{m_context.commandStack}.submit(
-            new Command::EditLanes{std::move(res)});
-    };
-
-    auto name = new QLineEdit;
-    name->setObjectName(QStringLiteral("LaneName"));
-    name->setPlaceholderText(tr("Lane %1").arg(i + 1));
-    connect(name, &QLineEdit::editingFinished, this, [=] {
-      change([&](Lane& l) { l.name = name->text(); });
-    });
-    m_form->addRow(tr("Lane %1").arg(i + 1), name);
-
-    auto gain = new VolumeSpinBox;
-    score::setHelp(gain, tr("The level of the lane"));
-    auto last = new score::LastEdit{*gain, *this, m_context};
-    connect(gain, &QDoubleSpinBox::valueChanged, this, [=, this](double db) {
-      last->set(process(), [=, this, id = lane.id] {
-        const double level = VolumeSpinBox::toGain(db);
-        for(auto& row : m_rows)
-          if(row.id == id && row.shown)
-            row.shown->gain = level;
-        change([=](Lane& l) { l.gain = level; });
-      });
-    });
-    m_form->addRow(tr("Volume"), gain);
-
-    auto ignores = new QCheckBox;
-    ignores->setMinimumHeight(checkHeight);
-    score::setHelp(ignores, tr("What the lane plays goes on when the scene changes"));
-    connect(ignores, &QCheckBox::toggled, this, [=](bool b) {
-      change([=](Lane& l) { l.ignoresScenes = b; });
-    });
-    m_form->addRow(tr("Ignore scenes"), ignores);
-
-    m_rows.push_back({.id = lane.id, .name = name, .gain = gain, .ignores = ignores});
-    m_rows.back().show(lane);
+    // Its place is said where it has no name
+    const auto place = tr("Lane %1").arg(i + 1);
+    m_rows[i].title->setText(place);
+    m_rows[i].name->setPlaceholderText(place);
+    m_rows[i].show(lanes[i]);
   }
+}
+
+void InspectorWidget::addLaneRows(LaneRow& row)
+{
+  const auto change = [this, id = row.id](auto f) {
+    if(!process().lane(id))
+      return;
+    EditBuilder e{m_context};
+    changeLane(e, process(), id, f);
+    if(auto res = e.finish(); !res.empty())
+      CommandDispatcher<>{m_context.commandStack}.submit(
+          new Command::EditLanes{std::move(res)});
+  };
+
+  row.name = new QLineEdit;
+  row.name->setObjectName(QStringLiteral("LaneName"));
+  connect(row.name, &QLineEdit::editingFinished, this, [change, name = row.name] {
+    change([&](Lane& l) { l.name = name->text(); });
+  });
+  row.title = m_form->addRow(QString{}, nullptr, row.name);
+
+  row.gain = new VolumeSpinBox;
+  score::setHelp(row.gain, tr("The level of the lane"));
+  auto last = new score::LastEdit{*row.gain, *this, m_context};
+  connect(
+      row.gain, &QDoubleSpinBox::valueChanged, this,
+      [this, change, last, id = row.id](double db) {
+    last->set(process(), [this, change, id, db] {
+      const double level = VolumeSpinBox::toGain(db);
+      for(auto& row : m_rows)
+        if(row.id == id && row.shown)
+          row.shown->gain = level;
+      change([=](Lane& l) { l.gain = level; });
+    });
+  });
+  m_form->addRow(tr("Volume"), row.gain);
+
+  row.ignores = new QCheckBox;
+  row.ignores->setMinimumHeight(checkHeight);
+  score::setHelp(
+      row.ignores, tr("What the lane plays goes on when the scene changes"));
+  connect(row.ignores, &QCheckBox::toggled, this, [change](bool b) {
+    change([=](Lane& l) { l.ignoresScenes = b; });
+  });
+  m_form->addRow(tr("Ignore scenes"), row.ignores);
 }
 
 void InspectorWidget::LaneRow::show(const Lane& lane)
