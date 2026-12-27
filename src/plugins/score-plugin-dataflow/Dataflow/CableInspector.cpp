@@ -9,6 +9,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/SignalUtils.hpp>
 
@@ -96,10 +97,20 @@ CableWidget::CableWidget(
   con(cable, &Process::Cable::typeChanged, this, &CableWidget::showType);
   rows.addRow(tr("Type"), m_cableType);
 
-  m_hint = new QLabel;
-  m_hint->setWordWrap(true);
-  m_hint->setForegroundRole(QPalette::PlaceholderText);
-  rows.addRow(m_hint);
+  const QString help
+      = tr("Type\n"
+           "<b>Immediate Glutton</b>: same tick. If only one end runs, it uses "
+           "its own address.\n"
+           "<b>Immediate Strict</b>: same tick if both run.\n"
+           "<b>Delayed Glutton</b>: held until input runs.\n"
+           "<b>Delayed Strict</b>: held; input needs data.");
+  const QString tip = QString{help}.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
+  for(QWidget* w : {rows.labelForField(m_cableType), static_cast<QWidget*>(m_cableType)})
+  {
+    score::setHelp(w, help);
+    w->setToolTip(tip);
+    w->setWhatsThis(tip);
+  }
   showType(cable.type());
 
   updateAreaLayout({form});
@@ -108,24 +119,6 @@ CableWidget::CableWidget(
 void CableWidget::showType(Process::CableType type)
 {
   m_cableType->setCurrentIndex((int)type);
-  switch(type)
-  {
-    case Process::CableType::ImmediateGlutton:
-      m_hint->setText(tr("Sent in the same tick. While one end is not running, the "
-                         "address of the other is used."));
-      break;
-    case Process::CableType::ImmediateStrict:
-      m_hint->setText(tr("Sent in the same tick, and only while both ends are running."));
-      break;
-    case Process::CableType::DelayedGlutton:
-      m_hint->setText(tr("Kept until the receiving end runs."));
-      break;
-    case Process::CableType::DelayedStrict:
-      m_hint->setText(
-          tr("Kept until the receiving end runs, which it does only while there is "
-             "something to receive."));
-      break;
-  }
 }
 
 CableInspectorFactory::CableInspectorFactory()
