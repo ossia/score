@@ -38,43 +38,16 @@ using Condition = Process::StepCondition;
 //! step as written.
 struct StepParams : Process::StepTrig
 {
-  //! 0 - 1, scaled by the lane's velocity and the Velocity input.
-  float velocity{1.f};
-  //! 0 - 1: each time the step plays, its velocity moves by up to this much
-  //! either way.
-  float velocityRandom{0.f};
-  //! 0 - 1, scaled by the Density input.
-  float chance{1.f};
-  //! -0.5 - 0.5 of a step: early or late.
-  float offset{0.f};
-  //! 0 - 0.5 of a step: each time the step plays, its timing moves by up to
-  //! this much either way.
-  float offsetRandom{0.f};
-  //! 0 - 1 of a step; a tie, or 1, holds the note until the next step.
-  float gate{1.f};
-  //! 0 - 1: each time the step plays, its gate moves by up to this much
-  //! either way.
-  float gateRandom{0.f};
-  //! Notes played within the step, 1 - 8.
-  uint8_t ratchet{1};
-  //! -1 - 1: positive starts the ratchet's hits wide apart and tightens them,
-  //! negative the other way round.
-  float pace{0.f};
   //! Semitones added to the lane's note.
   int8_t pitch{0};
   //! 0 - 24: each time the step plays, its pitch moves by up to this many
   //! semitones either way.
   uint8_t pitchRandom{0};
-  Condition condition{Condition::Always};
-  uint8_t cycleA{1};
-  uint8_t cycleB{2};
 
   bool operator==(const StepParams&) const noexcept = default;
   bool isDefault() const noexcept { return *this == StepParams{}; }
 };
 
-//! Whether step `i` of `steps` is a hit when `pulses` of them are spread as
-//! evenly as possible, the rhythm turned `rotation` steps later.
 inline bool euclidHit(int i, int steps, int pulses, int rotation) noexcept
 {
   return ossia::euclid_hit(i, steps, pulses, rotation);
@@ -116,13 +89,6 @@ inline bool isControlLane(const Lane& l) noexcept
 
 struct Pattern : Process::StepGridShape
 {
-  static const constexpr int maxLength = 128;
-  static const constexpr int maxLanes = 128;
-  //! Steps per whole note, at most.
-  static const constexpr int maxDivision = 64;
-
-  int length{16};
-  int division{16};
   std::vector<Lane> lanes;
   //! Optional, for the editor and for what looks a pattern up by name.
   QString name;
@@ -335,8 +301,9 @@ public:
   void execStepsChanged() W_SIGNAL(execStepsChanged);
   //! The pattern playing and the one waiting for the next quantification
   //! point (-1 when none is), or -1, -1 when stopped.
-  void execPattern(int current, int pending) W_SIGNAL(execPattern, current, pending);
-  void patternsChanged() W_SIGNAL(patternsChanged);
+  void execPattern(int current, int pending)
+      E_SIGNAL(SCORE_PLUGIN_MIDI_EXPORT, execPattern, current, pending);
+  void patternsChanged() E_SIGNAL(SCORE_PLUGIN_MIDI_EXPORT, patternsChanged)
   void laneLabelsChanged(LaneLabels arg_1) W_SIGNAL(laneLabelsChanged, arg_1);
   //! The bar grid the steps fall on moved: an ancestor moved or changed tempo.
   void timeGridChanged() W_SIGNAL(timeGridChanged);

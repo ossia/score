@@ -1,7 +1,11 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Interval/FullView/IntervalRow.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
+#include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
+#include <Scenario/Document/Interval/FullView/Timebar.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
+#include <Scenario/Document/ScenarioDocument/MusicalGrid.hpp>
 #include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -13,14 +17,39 @@
 #include <QCursor>
 #include <Library/ProcessesItemModel.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionStack.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
 
 #include <QMenu>
 #include <QTimer>
 
 namespace Scenario
 {
+struct CentralNodalDisplay::Row
+{
+  //! Where the date 0 is, as in the timeline
+  static constexpr double left = 10.;
+
+  explicit Row(IntervalRow& r)
+      : row{&r}
+  {
+    bars.lightBars = &light;
+    bars.lighterBars = &lighter;
+  }
+  ~Row() { delete row.data(); }
+
+  QPointer<IntervalRow> row;
+  // The lines are not shown, only their numbers in the ruler
+  LightBars light;
+  LighterBars lighter;
+  Timebars bars;
+  MusicalGrid grid{bars};
+  ZoomRatio ratio{};
+};
 
 CentralNodalDisplay::CentralNodalDisplay(ScenarioDocumentPresenter& p)
     : parent{p}
@@ -66,6 +95,18 @@ void CentralNodalDisplay::init()
   });
 
   overview = new NodalOverview{*presenter, gv};
+
+  if(auto row = parent.context().app.interfaces<IntervalRowFactoryList>().make(
+         itv, &view.baseItem()))
+  {
+    row->setZValue(presenter->zValue() + 1.);
+    row->setSlots({});
+    row->setFloating(true);
+    m_row = std::make_unique<Row>(*row);
+    useRuler(view.timeRuler());
+    con(parent.context().document.commandStack(), &score::CommandStack::stackChanged,
+        row, [this] { fitRow(); });
+  }
 
   on_visibleRectChanged(gv.visibleRect());
   QTimer::singleShot(0, presenter, &NodalIntervalView::recenterRelativeToView);
@@ -242,6 +283,58 @@ void CentralNodalDisplay::on_visibleRectChanged(const QRectF& rect)
   // not only after the first resize.
   if(presenter)
     presenter->setRect({0, 0, rect.width(), rect.height()});
+  fitRow();
+}
+
+void CentralNodalDisplay::fitRow()
+{
+  if(!m_row || !m_row->row)
+    return;
+  const auto rect = parent.view().view().visibleRect();
+  const double width = rect.width() - 2. * Row::left;
+  if(width <= 0.)
+    return;
+
+  const auto& itv = parent.displayedInterval();
+  const TimeVal whole{std::max(itv.contentDuration(), m_row->row->lastDate()) * 1.05};
+  if(whole <= TimeVal::zero())
+    return;
+  const ZoomRatio ratio = whole.impl / width;
+  m_row->ratio = ratio;
+  m_row->row->setPos(rect.x() + Row::left, rect.y());
+  m_row->row->setZoomRatio(ratio);
+  m_row->row->setWidth(width);
+
+  auto& ruler = parent.view().timeRuler();
+  ruler.setZoomRatio(ratio);
+  ruler.setStartPoint(TimeVal::zero());
+  ruler.setWidth(rect.width());
+  if(const auto metrics = closestParentWithMusicalMetrics(&itv); metrics.parent)
+  {
+    const auto all = rect.adjusted(-100., 0., 100., 0.);
+    m_row->grid.setMeasures(metrics.parent->timeSignatureMap());
+    m_row->grid.compute(
+        metrics.delta, ratio, all,
+        TimeVal::fromPixels(all.x() - rect.x() - Row::left, ratio) + metrics.delta);
+  }
+}
+
+void CentralNodalDisplay::useRuler(TimeRulerBase& ruler)
+{
+  if(!m_row)
+    return;
+  ruler.setGrid(m_row->grid);
+  fitRow();
+}
+
+IntervalRow* CentralNodalDisplay::playedRow() const noexcept
+{
+  return m_row ? m_row->row.data() : nullptr;
+}
+
+ZoomRatio CentralNodalDisplay::zoomRatio() const noexcept
+{
+  return m_row ? m_row->ratio : ZoomRatio{};
 }
 
 void CentralNodalDisplay::on_executionTimer()

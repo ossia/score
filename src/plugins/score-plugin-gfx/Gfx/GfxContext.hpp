@@ -335,10 +335,11 @@ private:
   ossia::triple_buffer_raw<EdgeSpec, GfxConnections> m_connections{1024};
 
   std::mutex edges_lock;
-  ossia::flat_set<EdgeSpec> new_edges TS_GUARDED_BY(edges_lock);
   ossia::flat_set<EdgeSpec> edges TS_GUARDED_BY(edges_lock);
   ossia::flat_set<EdgeSpec> preview_edges TS_GUARDED_BY(edges_lock);
-  std::atomic_bool edges_changed{};
+  std::vector<int32_t> m_keptNodes;
+  //! Some connections could not be made yet: updateGraph tries them again
+  bool m_retryEdges{};
   bool m_fullRebuildThisFrame{};
 
   score::HighResolutionTimer* m_no_vsync_timer{};

@@ -119,6 +119,14 @@ score::Command* closeChain(
     const Process::ProcessModel& removed, const score::DocumentContext& ctx,
     std::optional<Process::PortType> only = {});
 
+//! What is added to a graph is cabled by itself to its inputs or to its outputs
+//! only there: nothing has the port yet, or only the one at the other end of the
+//! graph, which is the way with nothing on it. True without a port.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool isPortFree(
+    const Process::Port* end, const Process::Port* other,
+    const score::DocumentContext& ctx);
+
 enum class ChainPlace
 {
   //! Cabled to the input and to the output of its host, each only when it

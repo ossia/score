@@ -9,6 +9,7 @@
 
 #include <Nodal/Metadata.hpp>
 #include <Nodal/Ports.hpp>
+#include <Nodal/PortsBlock.hpp>
 
 #include <span>
 #include <verdigris>
@@ -49,6 +50,7 @@ public:
       for(auto& node : nodes)
         node.resetExecution();
     });
+    m_userPorts.attach();
   }
 
   ~Model() override;
@@ -74,6 +76,13 @@ public:
   const Process::Port* innerPort(const Process::Port& port) const noexcept override;
   bool usesOwnPorts() const noexcept override;
 
+  //! Any number of ports of any type, after the audio ones. Inside, those of
+  //! each side are the ports of a node: a PortsModel among the children.
+  Process::UserPorts* userPorts() noexcept override { return &m_userPorts; }
+  const Dataflow::UserPortList& userPortList() const noexcept { return m_userPorts; }
+  //! The node of a side, null without ports there.
+  PortsModel* portsNode(bool inputs) const noexcept;
+
   //! Of the ports of the nodes of the ports.
   void innerCablesChanged() E_SIGNAL(SCORE_PLUGIN_NODAL_EXPORT, innerCablesChanged)
 
@@ -90,6 +99,25 @@ private:
 
   void ancestorStartDateChanged() override;
   void ancestorTempoChanged() override;
+
+  struct Ports final : Dataflow::UserPortList
+  {
+    using UserPortList::UserPortList;
+    //! The graph of a pad has one MIDI input: only the first gets its notes.
+    bool canAdd(bool input, Process::PortType type) const noexcept override;
+    Process::Port* counterpart(const Process::Port& port) const noexcept override;
+    QByteArray saveCounterpart(const Process::Port& port) const override;
+    void loadCounterpart(bool input, int position, const QByteArray& data) override;
+    std::vector<const Process::Outlet*>
+    leavingBy(const Process::Outlet& outlet) const override;
+    void inserted(Process::Port& port) override;
+    void removed(Process::Port& port) override;
+    Model& nodal() const noexcept;
+    PortsBlock block(bool input) const noexcept;
+  };
+  Ports m_userPorts{*this, m_inlets, m_outlets};
+  //! The nodes of the ports are about to be loaded.
+  bool m_loadingPreset{};
 
   const score::DocumentContext& m_context;
 };

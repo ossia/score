@@ -193,6 +193,14 @@ public:
 
   //! Non-null when this process owns child processes (see ProcessHost).
   virtual ProcessHost* asHost() noexcept { return nullptr; }
+  //! Not null if the user can give ports to the process.
+  virtual UserPorts* userPorts() noexcept { return nullptr; }
+  //! Made and removed by what it is in, not by the user.
+  virtual bool madeByParent() const noexcept { return false; }
+  const UserPorts* userPorts() const noexcept
+  {
+    return const_cast<ProcessModel*>(this)->userPorts();
+  }
   const ProcessHost* asHost() const noexcept
   {
     return const_cast<ProcessModel*>(this)->asHost();
@@ -437,7 +445,6 @@ private:
   QString m_processUIPlacement;
   std::shared_ptr<Monitor> m_monitor;
   bool m_loops{};
-  bool m_muted{};
   bool m_scriptable{};
   bool m_executing{};
   FoldMode m_foldMode{FoldMode::Auto};

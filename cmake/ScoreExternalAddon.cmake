@@ -104,6 +104,7 @@ set(SCORE_PLUGINS
   PLUGIN_AUDIO
   PLUGIN_AUTOMATION
   PLUGIN_AVND
+  PLUGIN_CLIPS
   PLUGIN_CONTROLSURFACE
   PLUGIN_CURVE
   PLUGIN_DATAFLOW
@@ -137,6 +138,8 @@ endforeach()
 target_link_libraries(score_plugin_engine INTERFACE score_lib_device score_lib_inspector score_lib_localtree score_lib_process score_lib_state score_plugin_dataflow score_plugin_library score_plugin_deviceexplorer score_plugin_scenario score_plugin_audio)
 target_link_libraries(score_plugin_media INTERFACE score_plugin_engine)
 target_link_libraries(score_plugin_gfx INTERFACE score_plugin_engine)
+target_link_libraries(score_plugin_nodal INTERFACE score_plugin_engine)
+target_link_libraries(score_plugin_clips INTERFACE score_plugin_nodal)
 target_link_libraries(score_plugin_avnd INTERFACE score_plugin_gfx score_plugin_engine score_plugin_media)
 
 if(APPLE)

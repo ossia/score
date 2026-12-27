@@ -496,6 +496,18 @@ Process::ProcessHost* hostOfAll(const Selection& sel)
   return host;
 }
 
+//! For a host whose children are graphs, the one whose nodes are shown
+Process::ProcessHost*
+shownGraph(const QGraphicsView& view, const Process::ProcessHost& host)
+{
+  for(QGraphicsItem* item : view.scene()->items())
+    if(item->type() == Process::NodeItem::Type && item->isVisible())
+      if(QObject* graph = static_cast<const Process::NodeItem*>(item)->model().parent();
+         graph && graph->parent() == &host.hostProcess())
+        return Process::asHost(graph);
+  return nullptr;
+}
+
 //! An empty process that is only there to hold others. The type says it,
 //! whatever an older document saved.
 bool isEmptyPatch(const Process::ProcessHost& host, const score::DocumentContext& ctx)
@@ -558,7 +570,14 @@ bool ScenarioEditor::paste(
 
   QObject* const start = pasteStart(focusedObject, ctx);
 
-  auto pasteInHost = [&](Process::ProcessHost& host) {
+  auto pasteInHost = [&](Process::ProcessHost& to) {
+    // A lane or a pad: beside the graphs, nobody would see it nor hear it
+    const auto target = !to.mixesGraphs() ? &to
+                        : pres            ? shownGraph(pres->view().view(), to)
+                                          : nullptr;
+    if(!target)
+      return false;
+    auto& host = *target;
     auto json = readJson(mime.data("text/plain"));
     if(!json.IsObject() || !json.HasMember("Processes") || !json["Processes"].IsArray())
       return false;
@@ -568,13 +587,21 @@ bool ScenarioEditor::paste(
     if(cmd->processIds().empty())
       return false;
     const auto ids = cmd->processIds();
-    CommandDispatcher<>{ctx.commandStack}.submit(cmd.release());
+    Command::Macro m{new Command::PasteProcessesMacro, ctx};
+    m.submit(cmd.release());
 
     // The pasted processes are selected, as in the timeline
     Selection pasted;
+    std::vector<const Process::ProcessModel*> added;
+    added.reserve(ids.size());
     for(const auto& id : ids)
       if(auto it = host.childProcesses().find(id); it != host.childProcesses().end())
+      {
         pasted.append(&*it);
+        added.push_back(&*it);
+      }
+    clearPortNodes(m, host.childProcesses(), added, ctx);
+    m.commit();
     ctx.selectionStack.pushNewSelection(pasted);
     return true;
   };
@@ -595,6 +622,13 @@ bool ScenarioEditor::paste(
     auto host = Process::asHost(const_cast<Process::ProcessModel*>(proc));
     return host && pasteInHost(*host);
   };
+
+  // The clip whose content is shown: it is not next to it that it is pasted.
+  if(start && kind == PasteKind::Processes && pres)
+    for(auto p = pres->displayedInterval().parent();
+        p && !qobject_cast<Process::ProcessModel*>(p); p = p->parent())
+      if(p == start)
+        return pasteInDisplayed();
 
   // The first ancestor that can take what was copied receives it, next to the
   // child it was reached from.
@@ -846,6 +880,311 @@ struct RemovalGraph
     return false;
   }
 };
+}
+
+score::Command* closeChain(
+    const Process::ProcessModel& removed, const score::DocumentContext& ctx,
+    std::optional<Process::PortType> only)
+{
+  const std::vector<const Process::ProcessModel*> procs{&removed};
+  const RemovalGraph graph{ctx, procs};
+  for(const auto type : chainedSignals(removed))
+  {
+    if(only && type != *only)
+      continue;
+    const auto in = chainInlet(removed, type);
+    const auto out = chainOutlet(removed, type);
+    if(!in || !out || in->cables().size() != 1 || out->cables().size() != 1)
+      continue;
+    const auto& after = out->cables()[0].find(ctx);
+    auto source = qobject_cast<const Process::Outlet*>(
+        &in->cables()[0].find(ctx).source().find(ctx));
+    auto sink = qobject_cast<const Process::Inlet*>(&after.sink().find(ctx));
+    if(!source || !sink || source->parent() == &removed || graph.linked(*source, *sink))
+      continue;
+    auto& doc = score::IDocument::get<ScenarioDocumentModel>(ctx.document);
+    return new Dataflow::CreateCable{
+        doc, getStrongId(doc.cables), after.type(), *source, *sink};
+  }
+  return nullptr;
+}
+
+bool isPortFree(
+    const Process::Port* end, const Process::Port* other,
+    const score::DocumentContext& ctx)
+{
+  return !end || ossia::all_of(end->cables(), [&](const Path<Process::Cable>& path) {
+    auto& cable = path.find(ctx);
+    return other
+           && (&cable.source().find(ctx) == other || &cable.sink().find(ctx) == other);
+  });
+}
+
+namespace
+{
+//! What a type of port goes through in its host, in and out.
+struct ChainEnds
+{
+  const Process::Port* from{};
+  const Process::Port* to{};
+
+  ChainEnds(const Process::ProcessHost& host, Process::PortType type) noexcept
+      : from{host.chainEnd(type, true)}
+      , to{host.chainEnd(type, false)}
+  {
+  }
+};
+
+//! Makes the cables of a type of port of a process that was just added.
+struct ChainInsertion
+{
+  Command::Macro& m;
+  const Process::ProcessModel& added;
+  const Process::ProcessHost& host;
+  const score::DocumentContext& ctx;
+  ScenarioDocumentModel& doc = score::IDocument::get<ScenarioDocumentModel>(ctx.document);
+  static constexpr auto glutton = Process::CableType::ImmediateGlutton;
+
+  bool insert(Process::PortType type, ChainPlace place)
+  {
+    auto in = chainInlet(added, type);
+    auto out = chainOutlet(added, type);
+    if(in && !in->cables().empty())
+      in = nullptr;
+    if(out && !out->cables().empty())
+      out = nullptr;
+    if(!in && !out)
+      return false;
+    if(place == ChainPlace::IfFree)
+      return insertIfFree(type, in, out);
+
+    while(auto cmd = host.makeChainPort(type))
+      m.submit(cmd);
+    const ChainEnds ends{host, type};
+    if((in && !ends.from) || (out && !ends.to))
+      return false;
+    if(in && out)
+      return last(ends, *in, *out);
+    if(out)
+    {
+      removeWayThrough(ends);
+      m.createCable(doc, *out, *ends.to, glutton);
+      return true;
+    }
+    bool heard = false;
+    if(ends.to)
+    {
+      const auto cables = ends.to->cables();
+      for(auto& path : cables)
+      {
+        auto& source = path.find(ctx).source().find(ctx);
+        if(source.parent() == &added)
+          continue;
+        m.createCable(doc, source, *in, glutton);
+        heard = true;
+      }
+    }
+    if(!heard)
+      m.createCable(doc, *ends.from, *in, glutton);
+    return true;
+  }
+
+  //! The cable from the input to the output of the host
+  void removeWayThrough(const ChainEnds& ends)
+  {
+    // By value: the port loses them in the loop.
+    const auto cables = ends.to->cables();
+    for(auto& path : cables)
+      if(auto& cable = path.find(ctx); &cable.source().find(ctx) == ends.from)
+        m.removeCable(doc, cable);
+  }
+
+  //! Each side where nothing is yet
+  bool insertIfFree(
+      Process::PortType type, const Process::Inlet* in, const Process::Outlet* out)
+  {
+    const ChainEnds before{host, type};
+    const bool takes = in && isPortFree(before.from, before.to, ctx);
+    const bool gives = out && isPortFree(before.to, before.from, ctx);
+    if(!takes && !gives)
+      return false;
+    while(auto cmd = host.makeChainPort(type))
+      m.submit(cmd);
+    const ChainEnds ends{host, type};
+    if((takes && !ends.from) || (gives && !ends.to))
+      return false;
+    if(gives && (takes || !in))
+      removeWayThrough(ends);
+    if(takes)
+      m.createCable(doc, *ends.from, *in, glutton);
+    if(gives)
+      m.createCable(doc, *out, *ends.to, glutton);
+    return true;
+  }
+
+  //! After what goes out; else before what takes the input.
+  bool
+  last(const ChainEnds& ends, const Process::Inlet& in, const Process::Outlet& out)
+  {
+    if(const auto cables = ends.to->cables(); !cables.empty())
+    {
+      auto type = glutton;
+      for(auto& path : cables)
+      {
+        auto& cable = path.find(ctx);
+        auto& source = cable.source().find(ctx);
+        type = cable.type();
+        m.removeCable(doc, cable);
+        m.createCable(doc, source, in, glutton);
+      }
+      m.createCable(doc, out, *ends.to, type);
+      return true;
+    }
+
+    const auto cables = ends.from->cables();
+    m.createCable(doc, *ends.from, in, glutton);
+    if(cables.empty())
+      m.createCable(doc, out, *ends.to, glutton);
+    for(auto& path : cables)
+    {
+      auto& cable = path.find(ctx);
+      auto& sink = cable.sink().find(ctx);
+      const auto type = cable.type();
+      m.removeCable(doc, cable);
+      m.createCable(doc, out, sink, type);
+    }
+    return true;
+  }
+};
+}
+
+//! Whether something is cabled to the audio output of a graph which has one of
+//! its own: what is not cabled there is not heard by propagation either.
+static bool
+hasOutputCabled(const Process::ProcessHost& host, const score::DocumentContext& ctx)
+{
+  const ChainEnds ends{host, Process::PortType::Audio};
+  return !host.usesOwnPorts() && !isPortFree(ends.to, ends.from, ctx);
+}
+
+bool insertInChain(
+    Command::Macro& m, const Process::ProcessModel& added,
+    const score::DocumentContext& ctx, ChainPlace place)
+{
+  const auto host = Process::asHost(static_cast<const QObject*>(added.parent()));
+  if(!host)
+    return false;
+  const bool beside = place == ChainPlace::IfFree && hasOutputCabled(*host, ctx);
+  bool done = false;
+  for(const auto type : host->chainedSignals())
+    done |= ChainInsertion{m, added, *host, ctx}.insert(type, place);
+  if(beside)
+    for(const auto outlet : added.outlets())
+      if(outlet->type() == Process::PortType::Audio && outlet->propagate()
+         && outlet->cables().empty())
+        m.submit(new Process::SetPropagate{*outlet, false});
+  if(done)
+    if(auto cmd = host->chainStarted())
+      m.submit(cmd);
+  return done;
+}
+
+QRectF nodeRect(const Process::ProcessModel& added, const score::DocumentContext& ctx)
+{
+  if(auto p = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(
+         ctx.document))
+    return Process::NodeItem::measure(added, p->context());
+  // Enough for most
+  return {QPointF{}, added.size().expandedTo({280., 0.})};
+}
+
+void clearPortNodes(
+    Command::Macro& m, const score::EntityMap<Process::ProcessModel, true>& siblings,
+    std::span<const Process::ProcessModel* const> added, const score::DocumentContext& ctx)
+{
+  constexpr double gap = 50.;
+  if(ossia::none_of(siblings, [](auto& p) { return p.madeByParent(); }))
+    return;
+  std::vector<std::pair<const Process::ProcessModel*, QRectF>> nodes;
+  nodes.reserve(siblings.size());
+  const auto rectOf = [&](const Process::ProcessModel& p) {
+    if(ossia::contains(added, &p))
+      return nodeRect(p, ctx);
+    // About what the node of a few ports takes
+    const QSizeF size = p.madeByParent() && p.size() == constructedSize
+                            ? QSizeF{100., 40.}
+                            : p.size();
+    return QRectF{QPointF{}, size}.adjusted(
+        0., -Process::NodeItemGeometry::TitleHeight, Process::NodeItemGeometry::SideWidth,
+        0.);
+  };
+  for(auto& p : siblings)
+    nodes.emplace_back(&p, rectOf(p).translated(p.position()));
+
+  for(auto& [node, rect] : nodes)
+  {
+    if(!node->madeByParent() || ossia::contains(added, node))
+      continue;
+    if(ossia::none_of(nodes, [&](const auto& other) {
+         return ossia::contains(added, other.first) && other.second.intersects(rect);
+       }))
+      continue;
+    // The outputs go on the right, the inputs on the left
+    const bool right = !node->inlets().empty();
+    // Until there is nothing in the way: each time it goes past one more
+    for(std::size_t i = 0; i < nodes.size(); i++)
+    {
+      const auto in_way = ossia::find_if(nodes, [&](const auto& other) {
+        return other.first != node && other.second.intersects(rect);
+      });
+      if(in_way == nodes.end())
+        break;
+      if(right)
+        rect.moveLeft(in_way->second.right() + gap);
+      else
+        rect.moveRight(in_way->second.left() - gap);
+    }
+    m.setProperty<Process::ProcessModel::p_position>(
+        *node, QPointF{rect.left(), node->position().y()});
+  }
+}
+
+void makeRoom(
+    Command::Macro& m, const Process::ProcessModel& added,
+    const score::DocumentContext& ctx)
+{
+  const auto parent = Process::asHost(static_cast<const QObject*>(added.parent()));
+  if(!parent)
+    return;
+  const auto clear = [&] {
+    const Process::ProcessModel* const only[]{&added};
+    clearPortNodes(m, parent->childProcesses(), only, ctx);
+  };
+  if(chainedSignals(added).empty())
+    return clear();
+  namespace Geometry = Process::NodeItemGeometry;
+  constexpr double margin = 40.;
+  const auto host = Process::asHost(static_cast<const QObject*>(added.parent()));
+  const QRectF covered = nodeRect(added, ctx).translated(added.position());
+
+  std::vector<const Process::ProcessModel*> next;
+  next.reserve(host->childProcesses().size());
+  double shift = 0.;
+  for(auto& p : host->childProcesses())
+  {
+    if(&p == &added || p.position().x() < added.position().x())
+      continue;
+    next.push_back(&p);
+    const QRectF r = QRectF{p.position(), p.size()}.adjusted(
+        -Geometry::SideWidth, -Geometry::TitleHeight, Geometry::SideWidth, 0.);
+    if(r.intersects(covered))
+      shift = std::max(shift, covered.right() + margin - r.left());
+  }
+  if(shift > 0.)
+    for(auto p : next)
+      m.setProperty<Process::ProcessModel::p_position>(
+          *p, p->position() + QPointF{shift, 0.});
+  clear();
 }
 
 void removeIntervalProcesses(

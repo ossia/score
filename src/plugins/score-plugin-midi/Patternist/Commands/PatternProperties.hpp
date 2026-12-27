@@ -85,7 +85,6 @@ public:
   UpdatePattern(const ProcessModel& model, int p, const Pattern& pat)
       : m_model{model}
       , m_old{model.patterns()}
-      , m_new{model.patterns()}
   {
     update(model, p, pat);
   }
@@ -102,8 +101,13 @@ public:
 
   void update(const ProcessModel& model, int p, const Pattern& pat)
   {
-    if(ossia::valid_index(p, m_new))
-      m_new[p] = pat;
+    // The others as they are now: they may have been edited since
+    m_new = model.patterns();
+    if(!ossia::valid_index(p, m_new))
+      return;
+    const auto id = m_new[p].id;
+    m_new[p] = pat;
+    m_new[p].id = id;
   }
 
 protected:

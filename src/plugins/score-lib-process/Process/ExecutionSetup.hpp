@@ -100,6 +100,24 @@ public:
   directTarget(const QObject& object, const QString& member) = 0;
 };
 
+//! What a running process receives for several graphs inside of it, and what it
+//! gets from them.
+class SCORE_LIB_PROCESS_EXPORT SharedPorts
+{
+public:
+  virtual ~SharedPorts();
+  //! The end that hands over what comes in the inlet of the process which has
+  //! this id. Null until it runs. UI thread.
+  virtual std::pair<ossia::node_ptr, ossia::outlet_ptr>
+  source(const Id<Process::Port>& inlet) = 0;
+  //! The end where to send what leaves by the outlet of the process which has
+  //! this id. Null the same.
+  virtual std::pair<ossia::node_ptr, ossia::inlet_ptr>
+  sink(const Id<Process::Port>& outlet);
+  //! The slots have to look for their sources and sinks again.
+  Nano::Signal<void()> changed;
+};
+
 //! Where a message goes in the temporal pass: none of them when it is for a
 //! device.
 struct SCORE_LIB_PROCESS_EXPORT DirectRoute
@@ -226,6 +244,12 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   score::hash_map<const QObject*, DirectTargets*> directTargets;
   void setDirectTargets(const Process::ProcessModel& process, DirectTargets& t);
   void removeDirectTargets(const Process::ProcessModel& process);
+
+  //! By process, or by what is in one
+  score::hash_map<const QObject*, SharedPorts*> sharedPorts;
+  //! Those that the object can reach, the closest first: up to the process it is in.
+  ossia::small_vector<SharedPorts*, 2>
+  findSharedPorts(const QObject& object) const noexcept;
 
   void watch(const QObject& target, DirectUser& user);
   void unwatch(DirectUser& user);

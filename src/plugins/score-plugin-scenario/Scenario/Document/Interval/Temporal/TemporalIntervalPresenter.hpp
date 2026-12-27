@@ -44,6 +44,12 @@ public:
   void updateScaling() override;
   double slotsTop() const noexcept override;
   void updateHeight();
+  //! From the event it starts at to the one it ends at, which are on whole pixels
+  double boxWidth() const;
+  //! After the box was moved, or got longer
+  void updateInnerWidth();
+  //! Null without scenes, or folded
+  SceneRow* sceneRow() const noexcept { return m_sceneRow; }
 
   void on_zoomRatioChanged(ZoomRatio val) override;
 
@@ -104,18 +110,12 @@ private:
   void setHeaderWidth(const LayerSlotPresenter& slot, double w) const;
   void setHeaderWidth(const NodalSlotPresenter& slot, double w) const;
   void createNodalSlot();
-  //! The nodal slot fitted to the nodes of `procs` a moment from now, once
-  //! the command adding them is done: a new slot as tall as they need, one
-  //! that held nodes already at least as tall.
-  void fitNodalSlot(const std::vector<Id<Process::ProcessModel>>& procs, bool newSlot);
-  void scheduleNodalFit();
 
-  //! The processes added since the last fit, for the next one
-  std::vector<Id<Process::ProcessModel>> m_toFit;
+  SceneRow* m_sceneRow{};
+  //! While the interval is selected
+  AddLayerZone* m_addLayer{};
   int m_layoutsThisPass{};
   bool m_layoutPending{};
   bool m_handles{true};
-  bool m_fitScheduled{false};
-  bool m_fitNewSlot{false};
 };
 }

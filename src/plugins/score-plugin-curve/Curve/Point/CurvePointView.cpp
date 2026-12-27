@@ -81,7 +81,7 @@ void PointView::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   painter->setRenderHint(QPainter::Antialiasing, true);
-  if(!m_selected)
+  if(!m_selected && !m_lit)
   {
     painter->setPen(m_style.PenPoint);
     painter->setBrush(m_style.BrushPoint);
@@ -92,6 +92,18 @@ void PointView::paint(
     painter->setBrush(m_style.BrushPointSelected);
   }
 
+  if(m_lit)
+  {
+    auto around = m_style.PointSelected.color();
+    around.setAlphaF(0.35f);
+    const auto pen = painter->pen();
+    const auto brush = painter->brush();
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(around);
+    painter->drawEllipse(QPointF{}, 7., 7.);
+    painter->setPen(pen);
+    painter->setBrush(brush);
+  }
   painter->drawPolygon(ellipsePath);
   painter->setRenderHint(QPainter::Antialiasing, false);
 }
@@ -100,6 +112,12 @@ void PointView::setSelected(bool selected)
 {
   m_selected = selected;
   update();
+}
+
+void PointView::setLit(bool lit)
+{
+  if(std::exchange(m_lit, lit) != lit)
+    update();
 }
 
 void PointView::enable()

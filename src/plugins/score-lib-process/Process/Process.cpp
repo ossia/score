@@ -103,7 +103,7 @@ ProcessModel::ProcessModel(
     TimeVal duration, const Id<ProcessModel>& id, const QString& name, QObject* parent)
     : Entity{id, name, parent}
     , m_duration{std::move(duration)}
-    , m_slotHeight{300}
+    , m_slotHeight{DefaultSlotHeight}
     , m_loopDuration{m_duration}
     , m_size{200, 100}
     , m_loops{false}
@@ -626,6 +626,15 @@ const ProcessHost* asHost(const QObject* obj) noexcept
 {
   return asHost(const_cast<QObject*>(obj));
 }
+
+bool ownedByHost(const ProcessModel& proc) noexcept
+{
+  if(proc.madeByParent())
+    return true;
+  const auto host = asHost(static_cast<const QObject*>(proc.parent()));
+  return host && host->ownsChild(proc);
+}
+
 bool isInMixedGraph(const Outlet& outlet) noexcept
 {
   if(outlet.type() != PortType::Audio)
@@ -636,4 +645,29 @@ bool isInMixedGraph(const Outlet& outlet) noexcept
   return mixer && mixer->mixesGraphs();
 }
 
+static bool leavesClipByCable(const Outlet& outlet) noexcept
+{
+  if(outlet.type() == PortType::Message || outlet.cables().empty())
+    return false;
+  const auto doc = score::IDocument::try_documentFromObject(outlet);
+  return doc && ossia::any_of(outlet.cables(), [&](const Path<Cable>& path) {
+    const auto cable = path.try_find(doc->context());
+    const auto sink
+        = cable && cable->enabled() ? cable->sink().try_find(doc->context()) : nullptr;
+    const auto block
+        = sink ? qobject_cast<const ProcessModel*>(sink->parent()) : nullptr;
+    return block && block->madeByParent()
+           && !qobject_cast<const ProcessModel*>(block->parent());
+  });
+}
+
+bool isSentToParent(const Outlet& outlet) noexcept
+{
+  return outlet.propagate() && !leavesClipByCable(outlet);
+}
+
+bool isPropagated(const Outlet& outlet) noexcept
+{
+  return isSentToParent(outlet) && !(isInMixedGraph(outlet) && hasCableOn(outlet));
+}
 }

@@ -23,6 +23,9 @@
 
 #include <libremidi/reader.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Midi
 {
 
@@ -34,6 +37,26 @@ QSet<QString> DropHandler::mimeTypes() const noexcept
 QSet<QString> DropHandler::fileExtensions() const noexcept
 {
   return {"mid", "midi", "MID", "MIDI", "gm", "smf"};
+}
+
+UuidKey<Process::ProcessModel> DropHandler::processKey() const noexcept
+{
+  return Metadata<ConcreteKey_k, Midi::ProcessModel>::get();
+}
+
+int DropHandler::tracksIn(
+    const score::FilePath& path, const score::DocumentContext& ctx) const noexcept
+try
+{
+  QFile f{path.absolute};
+  if(!f.open(QIODevice::ReadOnly))
+    return 1;
+  return std::max(1, int(MidiTrack::parse(f.readAll(), ctx).tracks.size()));
+}
+catch(const std::exception& e)
+{
+  qDebug() << e.what();
+  return 1;
 }
 
 namespace
@@ -55,6 +78,8 @@ void add_song(
       p.creation.prettyName = t.name;
 
     p.duration = TimeVal::fromMsecs(song.durationInMs);
+    if(!loop)
+      p.clipDuration = TimeVal::fromMsecs(song.wholeBarsInMs);
     p.setup = [track = std::move(t), song_t = song.durationInMs, loop](
                   Process::ProcessModel& m, score::Dispatcher& disp) mutable {
       auto& midi = static_cast<Midi::ProcessModel&>(m);
@@ -486,6 +511,25 @@ static void parseEvent(
   }
 }
 
+//! Those of the signature that the file starts with.
+static double quartersPerBar(const libremidi::reader& reader)
+{
+  for(const libremidi::midi_track& t : reader.tracks)
+  {
+    for(const libremidi::track_event& ev : t)
+    {
+      if(ev.tick > 0)
+        break;
+      const auto& b = ev.m.bytes;
+      if(b.size() >= 5 && ev.m.is_meta_event()
+         && ev.m.get_meta_event_type() == libremidi::meta_event_type::TIME_SIGNATURE
+         && b[3] > 0 && b[4] < 8)
+        return b[3] * 4. / (1 << b[4]);
+    }
+  }
+  return 4.;
+}
+
 MidiTrack::MidiSong
 MidiTrack::parse(const QByteArray& dat, const score::DocumentContext& ctx)
 {
@@ -510,6 +554,10 @@ MidiTrack::parse(const QByteArray& dat, const score::DocumentContext& ctx)
     const double num_beats = m.tickPerBeat > 0 ? m.duration / m.tickPerBeat : 0.;
     m.durationInMs
         = num_beats * ossia::quarter_duration<double> / ossia::flicks_per_millisecond<double>;
+    const double bar = quartersPerBar(reader);
+    m.wholeBarsInMs = num_beats > 0. ? m.durationInMs * std::ceil(num_beats / bar - 1e-6)
+                                           * bar / num_beats
+                                     : m.durationInMs;
   }
 
   double delta = 1.;

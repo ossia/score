@@ -4,6 +4,7 @@
 
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/State/StatePresenter.hpp>
@@ -11,6 +12,7 @@
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
 #include <QApplication>
+#include <QPointer>
 namespace Scenario
 {
 static constexpr double g_play_tool_max_speed = 50.0;
@@ -170,27 +172,29 @@ void ScrubHandler::on_released(
 void ScrubHandler::on_pressed(
     const ScenarioDocumentPresenter& sm, ScenarioExecution& exec, TimeVal global_time)
 {
-  if(auto root_itv = sm.displayedIntervalPresenter())
+  // Over the nodes of an interval too: they have no presenter of it
+  if(sm.displayedElements.hasInterval())
   {
+    auto& itv = sm.displayedInterval();
     m_previousPoint = global_time;
     m_targetPosition = global_time;
-    m_previousSpeed = root_itv->model().duration.speed();
+    m_previousSpeed = itv.duration.speed();
     m_speedChanged = false;
     m_maxSpeed = m_previousSpeed;
 
     // global_time is relative to the displayed interval.
-    exec.playIntervalAtDate(
-        const_cast<IntervalModel*>(&root_itv->model()), global_time);
+    exec.playIntervalAtDate(&itv, global_time);
   }
 }
 
 void ScrubHandler::on_moved(
     const ScenarioDocumentPresenter& sm, ScenarioExecution& exec, TimeVal global_time)
 {
-  if(auto root_itv = sm.displayedIntervalPresenter())
+  if(sm.displayedElements.hasInterval())
   {
+    auto& itv = sm.displayedInterval();
     // Timing info
-    auto& durations = const_cast<IntervalDurations&>(root_itv->model().duration);
+    auto& durations = itv.duration;
     const auto current_playback_pos
         = durations.defaultDuration() * durations.playPercentage();
 
@@ -226,10 +230,16 @@ void ScrubHandler::on_moved(
     m_scrubbingTimer.setInterval(100);
     m_scrubbingTimer.stop();
     QObject::disconnect(&m_scrubbingTimer, nullptr, &sm, nullptr);
-    QObject::connect(&m_scrubbingTimer, &QTimer::timeout, &sm, [this, root_itv] {
+    QObject::connect(&m_scrubbingTimer, &QTimer::timeout, &sm,
+                     [this, itv = QPointer{&itv}] {
+      if(!itv)
+      {
+        m_scrubbingTimer.stop();
+        return;
+      }
       m_scrubbingTimer.setInterval(16);
 
-      auto& durations = const_cast<IntervalDurations&>(root_itv->model().duration);
+      auto& durations = itv->duration;
 
       const auto current_playback_pos
           = durations.playPercentage() * durations.defaultDuration().msec();
@@ -264,18 +274,18 @@ void ScrubHandler::on_moved(
 void ScrubHandler::on_released(
     const ScenarioDocumentPresenter& sm, ScenarioExecution& exec, TimeVal global_time)
 {
-  if(auto root_itv = sm.displayedIntervalPresenter())
+  if(sm.displayedElements.hasInterval())
   {
+    auto& itv = sm.displayedInterval();
     if(m_speedChanged)
     {
-      auto& durations = const_cast<IntervalDurations&>(root_itv->model().duration);
+      auto& durations = itv.duration;
       durations.setSpeed(m_previousSpeed);
 
       const auto current_playback_pos
           = durations.playPercentage() * durations.guiDuration().msec();
       if(std::abs(global_time.msec() - current_playback_pos) > 10)
-        exec.playIntervalAtDate(
-            const_cast<IntervalModel*>(&root_itv->model()), global_time);
+        exec.playIntervalAtDate(&itv, global_time);
     }
   }
 }

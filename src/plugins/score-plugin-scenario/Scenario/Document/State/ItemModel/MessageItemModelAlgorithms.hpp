@@ -50,11 +50,6 @@ void updateTreeWithRemovedNode(
     Process::MessageNode& rootNode, const State::AddressAccessor& addr);
 
 void removeAllUserMessages(Process::MessageNode& rootNode);
-
-//! Among the nodes that have a value, in the order of the tree
-int countNodes(Process::MessageNode& rootNode);
-Process::MessageNode* getNthChild(Process::MessageNode& rootNode, int n);
-int getChildIndex(Process::MessageNode& rootNode, Process::MessageNode* n);
 }
 
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>

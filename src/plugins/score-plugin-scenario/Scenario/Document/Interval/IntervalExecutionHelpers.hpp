@@ -81,6 +81,14 @@ inline bool outletsHaveOwnNodes(const Process::ProcessModel& proc) noexcept
   return ports && ports->haveOwnNodes();
 }
 
+//! Whether the node of the process forwards what is inside, whatever outlets the
+//! process has: only its audio has an edge to the parent.
+inline bool outletsForward(const Process::ProcessModel& proc) noexcept
+{
+  const auto ports = proc.userPorts();
+  return ports && ports->outletsForward();
+}
+
 //! What a process sends to its parent
 struct Propagated
 {
@@ -94,14 +102,52 @@ struct Propagated
 inline Propagated propagatedOutlets(const Process::ProcessModel& proc) noexcept
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  ossia::pod_vector<std::size_t> propagated_outlets;
+  const auto& outlets = proc.outlets();
+  Propagated res;
+  res.alone = ossia::any_of(
+      outlets, [](const Process::Outlet* o) { return Process::isInMixedGraph(*o); });
+  if(outletsHaveOwnNodes(proc))
+  {
+    res.outlets.push_back(0);
+    return res;
+  }
+  if(outletsForward(proc))
+  {
+    if(ossia::none_of(outlets, [](const Process::Outlet* o) {
+         return o->type() == Process::PortType::Audio && !Process::isSentToParent(*o);
+       }))
+      res.outlets.push_back(0);
+    return res;
+  }
   for(std::size_t i = 0; i < outlets.size(); i++)
   {
-    if(auto o = qobject_cast<Process::AudioOutlet*>(outlets[i]))
-      if(o->propagate())
-        propagated_outlets.push_back(i);
+    if(outlets[i]->type() != Process::PortType::Message
+       && Process::isSentToParent(*outlets[i]))
+      res.outlets.push_back(i);
   }
   return res;
+}
+
+//! Calls \p changed when Process::isSentToParent does.
+template <typename F>
+void watchSentToParent(const Process::Outlet& outlet, QObject& receiver, F changed)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto check = [&outlet, changed = std::move(changed),
+                      sent = std::make_shared<bool>(Process::isSentToParent(outlet))] {
+    if(const bool now = Process::isSentToParent(outlet);
+       std::exchange(*sent, now) != now)
+      changed();
+  };
+  QObject::connect(&outlet, &Process::Outlet::propagateChanged, &receiver, check);
+  QObject::connect(&outlet, &Process::Port::cablesChanged, &receiver, check);
+  QObject::connect(&outlet, &Process::Port::cableSwitched, &receiver, check);
+}
+inline void unwatchSentToParent(const Process::Outlet& outlet, QObject& receiver)
+{
+  QObject::disconnect(&outlet, &Process::Outlet::propagateChanged, &receiver, nullptr);
+  QObject::disconnect(&outlet, &Process::Port::cablesChanged, &receiver, nullptr);
+  QObject::disconnect(&outlet, &Process::Port::cableSwitched, &receiver, nullptr);
 }
 
 //! Where what a process sends to its parent stands among what the others do,
@@ -291,7 +337,9 @@ struct AddProcess
   ossia::time_interval* cst_ptr{};
   std::weak_ptr<ossia::time_process> oproc_weak;
   std::weak_ptr<ossia::graph_interface> g_weak;
-  ossia::pod_vector<std::size_t> propagated_outlets;
+  Propagated propagated;
+  std::unique_ptr<ForwardStock> stock;
+  int32_t order{};
 
   void operator()() noexcept
   {
@@ -330,6 +378,8 @@ struct RecomputePropagate
     // TODO find a better way !
     auto port_index
         = std::distance(proc.outlets().begin(), ossia::find(proc.outlets(), outlet));
+    const bool propagate = Process::isSentToParent(*outlet);
+
     std::unique_ptr<ForwardStock> stock;
     if(propagate && ossia::nodes::forward_node::is_lazy(portKind(outlet->type())))
       stock = ForwardStock::make(proc, system);
@@ -376,17 +426,16 @@ struct ReconnectOutlets
   void operator()() const noexcept
   {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+    if(outletsHaveOwnNodes(proc) || outletsForward(proc))
+      return;
     for(Process::Outlet* outlet : proc.outlets())
     {
-      if(auto o = qobject_cast<Process::AudioOutlet*>(outlet))
-      {
-        QObject::disconnect(
-            o, &Process::AudioOutlet::propagateChanged, &component, nullptr);
-        QObject::connect(
-            o, &Process::AudioOutlet::propagateChanged, &component,
-            RecomputePropagate{
-                component.system(), proc, fw_node, oproc_weak, g_weak, outlet});
-      }
+      if(outlet->type() == Process::PortType::Message)
+        continue;
+      unwatchSentToParent(*outlet, component);
+      const RecomputePropagate recompute{
+          component.system(), proc, fw_node, oproc_weak, g_weak, outlet};
+      watchSentToParent(*outlet, component, recompute);
     }
   }
 };
@@ -452,15 +501,6 @@ struct HandleNodeChange
     // on a running interval lands in phase.
     commands->push_back([oproc_weak = this->oproc_weak, itv_weak = this->itv_weak] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      auto cst_node = cst_node_weak.lock();
-      if(!cst_node)
-        return;
-      auto g = g_weak.lock();
-      if(!g)
-        return;
-
-      // Re-seek the resampler to the current model time so a file swap
-      // on a running interval lands in phase.
       if(auto itv = itv_weak.lock())
       {
         if(auto oproc = oproc_weak.lock())

@@ -380,6 +380,11 @@ if(TARGET score_plugin_nodal AND TARGET score_plugin_fx)
   target_compile_definitions(
     test_integration_process_full_view PRIVATE SCORE_TEST_HAS_FX)
 endif()
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_integration_process_full_view PRIVATE score_plugin_clips)
+  target_compile_definitions(
+    test_integration_process_full_view PRIVATE SCORE_TEST_HAS_CLIPS)
+endif()
 
 set(_effect_sequencer_plugins)
 if(TARGET score_plugin_faust)
@@ -394,6 +399,12 @@ score_add_test(test_integration_effect_sequencer_editor
   PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_fx
           score_plugin_avnd score_plugin_library score_lib_process
           ${_effect_sequencer_plugins})
+if(TARGET score_plugin_midi)
+  score_add_test(test_integration_grid_delete
+    SOURCES GridDeleteTest.cpp
+    GUI
+    PLUGINS score_plugin_nodal score_plugin_midi score_plugin_scenario score_lib_process)
+endif()
 if(TARGET score_plugin_js AND TARGET score_plugin_media)
   score_add_test(test_integration_note_rack_editor
     SOURCES NoteRackEditorTest.cpp
@@ -410,7 +421,7 @@ if("SCORE_HAS_GPU_JS" IN_LIST _js_definitions)
   score_add_test(test_integration_texture_preview
     SOURCES TexturePreviewTest.cpp
     GUI
-    PLUGINS score_plugin_scenario score_lib_process score_plugin_js
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_js score_plugin_clips
             score_plugin_gfx score_plugin_engine score_plugin_transport)
   score_add_test(test_integration_gpu_javascript
     SOURCES GpuJavascriptTest.cpp
@@ -1769,6 +1780,11 @@ score_add_test(test_integration_inspector_no_window
   SOURCES InspectorNoWindowTest.cpp
   GUI
   PLUGINS score_plugin_nodal score_plugin_scenario score_lib_process)
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_integration_inspector_no_window PRIVATE score_plugin_clips)
+  target_compile_definitions(
+    test_integration_inspector_no_window PRIVATE SCORE_TEST_HAS_CLIPS)
+endif()
 
 # The header of a node: propagation, host ports, double click on the name
 score_add_test(test_integration_node_header
@@ -3480,6 +3496,13 @@ if(TARGET test_integration_sound_file_control AND TARGET score_plugin_engine)
   target_sources(test_integration_sound_file_control PRIVATE NodalSoundImportTest.cpp)
   target_link_libraries(test_integration_sound_file_control PRIVATE score_plugin_engine score_plugin_audio)
   target_compile_definitions(test_integration_sound_file_control PRIVATE SCORE_TEST_AUDIO_IMPORT_ENGINE=1)
+endif()
+
+if(TARGET score_plugin_engine)
+  score_add_test(test_integration_restartable_sound
+    SOURCES RestartableSoundTest.cpp
+    APP
+    PLUGINS score_plugin_media score_plugin_scenario score_plugin_engine score_plugin_audio score_lib_process)
 endif()
 
 # They measure time, or place a take by the time they wait: nothing runs beside

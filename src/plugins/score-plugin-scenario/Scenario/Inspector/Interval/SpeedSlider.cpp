@@ -11,7 +11,6 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/StyleSheets.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <QApplication>
 #include <QFontMetrics>
@@ -25,7 +24,7 @@
 
 namespace Scenario
 {
-static constexpr std::array<double, 5> speed_presets{0., 0.5, 1., 2., 5.};
+static constexpr std::array<double, 5> speed_presets{0.01, 0.5, 1., 2., 5.};
 
 SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
     : QWidget{parent}
@@ -66,7 +65,11 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
           QStringLiteral("× ") + QString::number(factor), QString::number(factor), this};
       pb->setAccessibleName(QObject::tr("Speed × %1").arg(factor));
       pb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-      pb->setMinimumWidth(score::scaledPixels(17));
+      score::onSkinChange(pb, [pb, factor] {
+        pb->setMinimumWidth(
+            pb->fontMetrics().horizontalAdvance(QString::number(factor))
+            + score::scaledPixels(6));
+      });
 
       connect(pb, &QToolButton::clicked, this, [this, factor] {
         m_slider->setSpeed(factor);

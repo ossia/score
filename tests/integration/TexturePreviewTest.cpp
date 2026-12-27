@@ -9,6 +9,10 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Commands/Edit.hpp>
+#include <Clips/Commands/Forwarding.hpp>
+#include <Clips/Track/TrackModel.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>

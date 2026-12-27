@@ -132,6 +132,7 @@ class TimeSignatureItem
     , public QGraphicsItem
 {
 public:
+  static constexpr int Type = 90076;
   TimeSignatureItem(const FullViewIntervalPresenter& itv, QGraphicsItem* parent);
 
   void createHandle(TimeVal time, ossia::time_signature sig);
@@ -141,7 +142,7 @@ public:
   void updateStartMarker();
 
 private:
-  int type() const override { return 90076; }
+  int type() const override { return Type; }
   void handlesChanged();
 
   void moveHandle(TimeSignatureHandle& handle, double originalPos, double delta);

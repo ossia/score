@@ -17,47 +17,11 @@
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <QCheckBox>
-#include <QLabel>
-#include <QPainter>
 #include <QSignalBlocker>
 #include <QToolButton>
 
 namespace Scenario
 {
-
-namespace
-{
-//! Off, armed, or waiting for its expression to be true during playback
-class TriggerState final : public QLabel
-{
-public:
-  using QLabel::QLabel;
-
-  void setWaiting(bool b)
-  {
-    m_waiting = b;
-    update();
-  }
-
-private:
-  void paintEvent(QPaintEvent* event) override
-  {
-    {
-      QPainter p{this};
-      p.setRenderHint(QPainter::Antialiasing);
-      QColor back = palette().color(m_waiting ? QPalette::Highlight : QPalette::Base);
-      if(m_waiting)
-        back.setAlphaF(0.22);
-      p.setBrush(back);
-      p.setPen(Inspector::raised(*this, 0.12));
-      p.drawRoundedRect(QRectF{rect()}.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
-    }
-    QLabel::paintEvent(event);
-  }
-
-  bool m_waiting{};
-};
-}
 
 TriggerInspectorWidget::TriggerInspectorWidget(
     const score::DocumentContext& doc, const Command::TriggerCommandFactoryList& fact,
@@ -134,6 +98,14 @@ void TriggerInspectorWidget::on_triggerChanged()
   }
 }
 
+void TriggerInspectorWidget::setButton(QToolButton& button)
+{
+  m_button = &button;
+  button.setCheckable(true);
+  connect(&button, &QToolButton::clicked, m_enabled, &QCheckBox::click);
+  on_triggerActiveChanged();
+}
+
 void TriggerInspectorWidget::createTrigger()
 {
   auto cmd = m_triggerCommandFactory.make(
@@ -157,6 +129,8 @@ void TriggerInspectorWidget::on_triggerActiveChanged()
     const QSignalBlocker block{m_enabled};
     m_enabled->setChecked(v);
   }
+  if(m_button)
+    m_button->setChecked(v);
   m_exprEditor->setVisible(v);
   m_buttons->setVisible(v);
   showState();

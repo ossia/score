@@ -1123,6 +1123,51 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "patternist: a drag keeps what is edited in the other patterns",
+    "[midi][pattern][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto proc = add_pattern_process(*doc);
+    REQUIRE(proc);
+    auto list = proc->patterns();
+    list.push_back(list[0]);
+    proc->setPatterns(list);
+    const auto before = proc->patterns();
+
+    // A script that changes another pattern once
+    bool reacted{};
+    QObject::connect(proc, &ProcessModel::patternsChanged, proc, [&] {
+      if(std::exchange(reacted, true))
+        return;
+      auto other = proc->patterns()[1];
+      other.lanes[0].note = 77;
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new UpdatePattern{*proc, 1, other});
+    });
+
+    auto& disp = doc->context().dispatcher;
+    const auto index = doc->commandStack().currentIndex();
+    for(int note : {40, 41})
+    {
+      auto p = proc->patterns()[0];
+      p.lanes[0].note = note;
+      disp.submit<UpdatePattern>(*proc, 0, p);
+    }
+    disp.commit();
+    const auto after = proc->patterns();
+    CHECK(after[0].lanes[0].note == 41);
+    CHECK(after[1].lanes[0].note == 77);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    doc->commandStack().undo();
+    CHECK(proc->patterns() == before);
+    doc->commandStack().redo();
+    CHECK(proc->patterns() == after);
+  });
+}
+
 // ===========================================================================
 // 6. Painting
 // ===========================================================================

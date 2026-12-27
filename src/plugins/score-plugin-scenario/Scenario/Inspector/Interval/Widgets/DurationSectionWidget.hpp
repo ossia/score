@@ -26,9 +26,10 @@ class IntervalModel;
 class DurationWidget final : public QWidget
 {
 public:
+  //! `held`: by what gives it its place, and says where it starts
   DurationWidget(
       const Scenario::EditionSettings& set, Inspector::Layout& lay,
-      IntervalInspectorWidget* parent);
+      IntervalInspectorWidget* parent, bool held = false);
 
 private:
   EditionGrid* m_editingWidget{};

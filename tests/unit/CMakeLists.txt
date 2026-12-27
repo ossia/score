@@ -222,6 +222,10 @@ score_add_test(test_unit_sound_rate_conversion
   SOURCES SoundRateConversionTest.cpp
   LIBS ${_sound_rate_libs})
 
+# --- clips on a track: the engine's own test, run here too -------------------
+score_add_test(test_unit_track
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/TrackTest.cpp"
+  LIBS ${_sound_rate_libs})
 # Clips bring nodes in and out of the graph while it plays.
 score_add_test(test_unit_dataflow_graph
   SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/DataflowTest.cpp"
@@ -244,6 +248,16 @@ score_add_test(test_unit_interval_ramps
   LIBS ${_sound_rate_libs})
 target_include_directories(test_unit_interval_ramps PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+# What enters and leaves clips: notes, scenes, states.
+if(TARGET score_plugin_clips AND TARGET score_plugin_fx)
+  score_add_test(test_unit_clips_forwarding
+    SOURCES ClipsForwardingTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_midi score_plugin_automation score_plugin_curve
+            score_plugin_fx score_plugin_engine score_plugin_scenario score_plugin_audio
+            score_plugin_dataflow score_lib_process)
+endif()
+
 # The waveform a soundfile control draws for a file that is already decoded.
 if(TARGET score_plugin_media)
   score_add_test(test_unit_waveform_button
@@ -1141,6 +1155,21 @@ score_add_test(test_unit_inlet_sources
           InletSourcesAllocTest.cpp
   PLUGINS score_lib_process)
 target_include_directories(test_unit_inlet_sources PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- clips started again inside a buffer: libossia's own test, run here -----
+score_add_test(test_unit_clip_restart
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/RestartTest.cpp"
+  PLUGINS score_lib_process
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_clip_restart PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+score_add_test(test_unit_clip_restart_alloc
+  SOURCES ClipRestartAllocTest.cpp
+  PLUGINS score_lib_process
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_clip_restart_alloc PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
 # --- a bypassed node gives its input, without a jump nor an allocation ------

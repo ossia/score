@@ -30,6 +30,20 @@ class SCORE_PLUGIN_SCENARIO_EXPORT Macro
 {
   RedoMacroCommandDispatcher<score::AggregateCommand> m;
 
+  struct Added
+  {
+    QPointer<const IntervalModel> interval;
+    std::vector<QPointer<const Process::ProcessModel>> processes;
+  };
+  std::vector<Added> m_added;
+  std::vector<Added> m_created;
+
+  Process::ProcessModel*
+  added(const IntervalModel& interval, const Id<Process::ProcessModel>& id);
+  Process::ProcessModel*
+  created(const IntervalModel& interval, const Id<Process::ProcessModel>& id);
+  void completeAdded();
+
 public:
   Macro(score::AggregateCommand* cmd, const score::DocumentContext& ctx);
   ~Macro();

@@ -60,6 +60,7 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 #include <score_test/Recording.hpp>
+#include <score_test/Stepper.hpp>
 
 #include <bit>
 #include <vector>

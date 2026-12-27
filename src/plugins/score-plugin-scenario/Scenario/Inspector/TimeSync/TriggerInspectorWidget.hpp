@@ -19,7 +19,7 @@ namespace Inspector
 class InspectorWidgetBase;
 }
 class QCheckBox;
-class QLabel;
+class QToolButton;
 
 namespace Scenario
 {
@@ -40,6 +40,9 @@ public:
 
   void on_triggerChanged();
 
+  //! For the header of the inspector: does what the box "Enabled" does, and shows it
+  void setButton(QToolButton& button);
+
   void createTrigger();
   void removeTrigger();
 
@@ -55,7 +58,8 @@ private:
   Inspector::InspectorWidgetBase* m_parent{};
 
   QCheckBox* m_enabled{};
-  QLabel* m_state{};
+  QPointer<QToolButton> m_button;
+  TriggerStateLabel* m_state{};
   QWidget* m_buttons{};
   ExpressionMenu m_menu;
 

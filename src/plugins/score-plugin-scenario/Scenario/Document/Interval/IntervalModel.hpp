@@ -3,6 +3,7 @@
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
+#include <Process/DurationHolder.hpp>
 #include <Process/Scene/SceneHolder.hpp>
 #include <Process/Scene/TriggerState.hpp>
 #include <Process/TimeValue.hpp>

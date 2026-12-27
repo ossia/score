@@ -877,6 +877,14 @@ TimeVal ExecutionController::execution_time() const
   return TimeVal::zero();
 }
 
+bool ExecutionController::can_play_interval(
+    const Scenario::IntervalModel& itv) const noexcept
+{
+  return !m_playing || (m_clock && m_clock->paused())
+         || qobject_cast<Scenario::ProcessModel*>(itv.parent())
+         || !Scenario::closestParentInterval(itv.parent());
+}
+
 bool ExecutionController::has_execution() const noexcept
 {
   return bool(m_clock);

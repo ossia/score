@@ -21,6 +21,8 @@ public:
   void setWidth(qreal width, qreal defaultWidth) override;
   void setHeight(qreal height) override;
 
+  bool takesMouse(QPointF) const override { return false; }
+
   void putToFront() override;
   void putBehind() override;
 

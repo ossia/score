@@ -1,6 +1,7 @@
 // A process alone in the main view: LayerFactory::makeFullView, shown by
 // ScenarioDocumentPresenter::setDisplayedProcess.
 
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/Process.hpp>

@@ -350,6 +350,29 @@ void removeMessages(ossia::state& s, const F& gone)
 }
 }
 
+// States, clips, messages, triggers and conditions find their addresses once. The
+// commands that this queues are run before the node goes, see on_nodeAboutToBeRemoved.
+bool DocumentPlugin::letGoOfMessages(
+    const ossia::net::node_base& root, const QString& device, const QStringList& path)
+{
+  const auto tree = m_context.findPlugin<LocalTree::DocumentPlugin>();
+  if(!tree || !ossia::contains(m_ctxData->execState->edit_devices(), &root.get_device()))
+    return false;
+  bool used = false;
+  tree->references().forEachAddress(device, [&](const State::Address& addr) {
+    if(!mayPointUnder(addr, device, path))
+      return;
+    used = true;
+    if(!ossia::contains(m_lostByStates, addr))
+      m_lostByStates.push_back(addr);
+  });
+  if(!used)
+    return false;
+  const Execution::LeavingNode leaving{root};
+  updateDeviceExpressions();
+  return true;
+}
+
 void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
 {
   if(!root)

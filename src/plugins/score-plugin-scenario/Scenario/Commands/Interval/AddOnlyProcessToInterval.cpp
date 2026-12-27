@@ -78,7 +78,8 @@ Process::ProcessModel& AddOnlyProcessToInterval::redo(
 {
   // Create process model
   auto fac = ctx.app.interfaces<Process::ProcessFactoryList>().get(m_processName);
-  SCORE_ASSERT(fac);
+  if(!fac)
+    throw std::runtime_error("Unknown process");
   auto proc = fac->make(
       interval.duration.defaultDuration(), // TODO should maybe be max ?
       m_data, m_createdProcessId, ctx, &interval);
@@ -91,6 +92,7 @@ Process::ProcessModel& AddOnlyProcessToInterval::redo(
       if(auto* t = qobject_cast<Process::TimeChooser*>(inlet))
         t->preferSynced();
 
+  proc->metadata().setColor(interval.metadata().getColor());
   AddProcess(interval, proc);
   return *proc;
 }

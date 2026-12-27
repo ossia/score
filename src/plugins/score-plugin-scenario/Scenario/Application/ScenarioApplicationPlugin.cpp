@@ -108,6 +108,21 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
         [&](Qt::ApplicationState st) { editionSettings().setDefault(); });
   }
 
+  auto& addresses = Explorer::DeviceAddresses::instance();
+  addresses.used = [](const score::DocumentContext& ctx, const QString& device) {
+    return usesAddresses(ctx, State::Address{device, {}});
+  };
+  addresses.replace = [](const score::DocumentContext& ctx, const QString& before,
+                         const QString& after,
+                         const Explorer::DeviceAddresses::Edit& rename) {
+    Command::Macro m{new Command::ReplaceAddresses, ctx};
+    rename([&](score::Command* cmd) { m.submit(cmd); });
+    auto all = ctx.document.findChildren<QObject*>();
+    m.findAndReplace(
+        {all.data(), std::size_t(all.size())}, State::Address{before, {}},
+        State::Address{after, {}});
+  };
+
   // Register conditions for the actions enablement
   using namespace score;
   using namespace Process;
@@ -115,6 +130,9 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
       std::make_shared<EnableWhenFocusedProcessIs<ProcessModel>>());
   ctx.actions.onFocusChange(
       std::make_shared<EnableWhenFocusedProcessIs<ScenarioInterface>>());
+  ctx.actions.onFocusChange(
+      std::make_shared<EnableWhenFocusedProcessIs<SplittableProcess>>());
+  ctx.actions.onFocusChange(std::make_shared<EnableWhenFocusHasTools>());
   ctx.actions.onDocumentChange(
       std::make_shared<EnableWhenDocumentIs<ScenarioDocumentModel>>());
 
@@ -387,8 +405,10 @@ ScenarioApplicationPlugin::~ScenarioApplicationPlugin() = default;
 void ScenarioApplicationPlugin::on_presenterDefocused(Process::LayerPresenter* pres)
 {
   // We set the currently focused view model to a "select" state
-  // to prevent problems.
-  editionSettings().setDefault();
+  // to prevent problems. The Split tool goes from a track to another one: it is
+  // left when what has the focus cannot be split.
+  if(editionSettings().tool() != Scenario::Tool::Split)
+    editionSettings().setDefault();
 
   disconnect(m_contextMenuConnection);
   disconnect(m_keyPressConnection);

@@ -161,4 +161,7 @@ SCORE_LIB_PROCESS_EXPORT bool isInMixedGraph(const Outlet& outlet) noexcept;
 //! Whether what comes out of the outlet goes to the parent of its process.
 SCORE_LIB_PROCESS_EXPORT bool isPropagated(const Outlet& outlet) noexcept;
 
+//! Whether what this outlet propagates goes to the parent. Not once a cable that is
+//! on takes it to the outputs of the clip it is in: only the cable counts then.
+SCORE_LIB_PROCESS_EXPORT bool isSentToParent(const Outlet& outlet) noexcept;
 }

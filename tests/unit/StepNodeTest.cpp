@@ -156,6 +156,19 @@ TEST_CASE("step sequencer: a free switch happens at once, at step 0", "[step]")
   CHECK(f.values(2 * second, 4 * second) == std::vector<float>{10.f, 20.f});
 }
 
+TEST_CASE("step sequencer: a run started where the last one ended counts anew", "[step][restart]")
+{
+  fixture f;
+  f.node.sequences = {{1.f, 2.f, 3.f, 4.f}, {10.f, 20.f, 30.f, 40.f}};
+  f.node.switch_rate = 0.;
+  CHECK(f.values(0, second) == std::vector<float>{1.f});
+  // The switch starts the sequence at its first step, a second late.
+  f.node.request_sequence(1);
+  CHECK(f.values(second, 2 * second) == std::vector<float>{10.f});
+  // A clip that starts at 2 s is launched: its third step.
+  CHECK(f.values(2 * second, 3 * second, true) == std::vector<float>{30.f});
+}
+
 TEST_CASE("step sequencer: requests are clamped, the last one wins", "[step]")
 {
   fixture f;

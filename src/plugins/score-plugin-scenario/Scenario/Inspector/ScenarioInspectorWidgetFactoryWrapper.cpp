@@ -95,6 +95,9 @@ bool ScenarioInspectorWidgetFactoryWrapper::update(
 {
   if(obj.size() <= 1)
     return false;
+  // Several clips have an inspector of their own; several processes, an empty one
+  if(!matches(obj) && !qobject_cast<const Process::ProcessModel*>(obj.front()))
+    return false;
 
   auto w = qobject_cast<SummaryInspectorWidget*>(cur);
   if(!w)

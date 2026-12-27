@@ -2,8 +2,6 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "TemporalIntervalPresenter.hpp"
 
-#include <Process/Dataflow/NodeItemGeometry.hpp>
-
 #include "TemporalIntervalHeader.hpp"
 #include "TemporalIntervalView.hpp"
 
@@ -26,7 +24,6 @@
 #include <Scenario/Document/Interval/AddLayerZone.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
-#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPorts.hpp>
@@ -39,7 +36,6 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
-#include <score/graphics/FirstUserInput.hpp>
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/Selectable.hpp>
@@ -306,6 +302,97 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
   });
 }
 
+void TemporalIntervalPresenter::on_drop(QPointF pos, const QMimeData& mime)
+{
+  m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+      m_context, m_model, {}, mime,
+      dateOfDrop(m_context, m_model, pos.x(), m_zoomRatio));
+}
+
+void TemporalIntervalPresenter::updateAddLayer()
+{
+  const bool shown
+      = m_model.selection.get() && m_model.smallViewVisible() && !m_slots.empty();
+  if(!shown)
+  {
+    if(m_addLayer)
+      m_addLayer->setVisible(false);
+    return;
+  }
+  if(!m_addLayer)
+    m_addLayer = new AddLayerZone{
+        {.takes = [this](const QMimeData& mime) {
+      return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+          m_context, m_model, mime);
+    },
+         .clicked = [this] { on_requestOverlayMenu({}); },
+         .dropped = [this](QPointF pos, const QMimeData& mime) { on_drop(pos, mime); }},
+        m_view};
+  m_addLayer->setRect(
+      {0., 1. + rackHeight(), m_model.duration.defaultDuration().toPixels(m_zoomRatio),
+       IntervalHeader::headerHeight() - 1.});
+  m_addLayer->setVisible(true);
+}
+
+double TemporalIntervalPresenter::slotsTop() const noexcept
+{
+  return m_sceneRow ? SceneRow::Height + 2. : 0.;
+}
+
+bool TemporalIntervalPresenter::updateSceneRow()
+{
+  const bool shown = SceneRow::shownInBox(m_model);
+  if(shown == bool(m_sceneRow))
+    return false;
+
+  if(shown)
+  {
+    m_sceneRow = new SceneRow{m_model, m_view};
+    m_sceneRow->setPos(0., 2.);
+    m_sceneRow->setZoomRatio(m_zoomRatio);
+    m_sceneRow->setWidth(innerWidth());
+  }
+  else
+  {
+    m_sceneRow->setVisible(false);
+    std::exchange(m_sceneRow, nullptr)->deleteLater();
+  }
+  return true;
+}
+
+double TemporalIntervalPresenter::boxWidth() const
+{
+  const auto start = m_model.date();
+  return (start + m_model.duration.defaultDuration()).toPixels(m_zoomRatio)
+         - start.toPixels(m_zoomRatio);
+}
+
+double TemporalIntervalPresenter::innerWidth() const
+{
+  return std::max(0., boxWidth() - 1.);
+}
+
+void TemporalIntervalPresenter::updateInnerWidth()
+{
+  const double w = innerWidth();
+  if(m_sceneRow)
+    m_sceneRow->setWidth(w);
+  int i = 0;
+  for(SlotPresenter& slot : m_slots)
+  {
+    slot.visit([this, w](const auto& s) { setHeaderWidth(s, w); });
+    slot.visit(
+        [w](LayerSlotPresenter& s) {
+      for(LayerData& ld : s.layers)
+        ld.setVisibleWidth(w);
+        },
+        [w, h = m_model.smallView()[i].height](const NodalSlotPresenter& s) {
+      s.view->setRect({0., 0., w, h});
+    });
+    i++;
+  }
+}
+
 double TemporalIntervalPresenter::rackHeight() const
 {
   qreal height = 1. + slotsTop()
@@ -512,118 +599,6 @@ void TemporalIntervalPresenter::createSlot(int pos, const Slot& aSlt)
     }
     updatePositionsSoon();
   }
-}
-
-void TemporalIntervalPresenter::scheduleNodalFit()
-{
-  if(std::exchange(m_fitScheduled, true))
-    return;
-  // After the command: a drop adds its processes one by one, a snippet many
-  QTimer::singleShot(0, this, [this] {
-    m_fitScheduled = false;
-    auto procs = std::exchange(m_toFit, {});
-    const bool newSlot = std::exchange(m_fitNewSlot, false);
-    if(!procs.empty())
-      fitNodalSlot(procs, newSlot);
-  });
-}
-
-void TemporalIntervalPresenter::fitNodalSlot(
-    const std::vector<Id<Process::ProcessModel>>& ids, bool newSlot)
-{
-  // By their ids, looked up on each pass: one of them may be removed while
-  // the others are still being laid out.
-  struct Fit
-  {
-    std::vector<Id<Process::ProcessModel>> ids;
-    std::vector<QMetaObject::Connection> conns;
-    std::optional<double> fitted;
-    bool revealPending{};
-    bool stopped{};
-  };
-  auto state = std::make_shared<Fit>();
-  state->ids = ids;
-  const auto stop = [state] {
-    state->stopped = true;
-    for(auto& c : state->conns)
-      QObject::disconnect(c);
-    state->conns.clear();
-  };
-
-  // The size the processes have now (right for pasted ones), then each size
-  // their nodes compute (a new process only has a placeholder size, and the
-  // node goes through a few). It stops following once the slot is resized by
-  // something else, or at the user's first press in the view: a node the user
-  // resizes must not drag the slot, and the canvas in it, under the cursor.
-  // Only a slot the drop made is resized, which undoing the drop removes; in
-  // an existing slot the canvas zooms out to show the nodes instead.
-  const auto fit = [this, state, stop, newSlot] {
-    if(state->stopped)
-      return;
-    const auto& sv = m_model.smallView();
-    const auto it = ossia::find_if(sv, [](const Slot& s) { return s.nodal; });
-    // Not laid out yet: the next pass. Gone, or resized since: done.
-    if(it == sv.end() ? state->fitted.has_value()
-                      : state->fitted && it->height != *state->fitted)
-    {
-      stop();
-      return;
-    }
-    if(it == sv.end())
-      return;
-    QRectF nodes;
-    for(const auto& id : state->ids)
-      if(auto p = m_model.processes.find(id);
-         p != m_model.processes.end() && !p->size().isEmpty())
-        nodes = nodes.isNull() ? QRectF{p->position(), p->size()}
-                               : nodes.united(QRectF{p->position(), p->size()});
-    if(nodes.isEmpty())
-      return;
-
-    // At once, before the canvas is laid out for the node's new size
-    if(newSlot)
-    {
-      constexpr double titleHeight = Process::NodeItemGeometry::TitleHeight;
-      static constexpr double margin = 12.;
-      const double wanted = nodes.height() + titleHeight + 2. * margin;
-      // Not taller than most of the view: past that, the canvas zooms out
-      double tallest
-          = context().app.settings<Scenario::Settings::Model>().getSlotHeight();
-      if(auto v = getView(*m_view))
-        tallest = std::max(tallest, 0.6 * v->viewport()->height());
-      const double h = std::min(wanted, tallest);
-      if(h != it->height)
-        const_cast<IntervalModel&>(m_model).setSlotHeight(
-            SlotId{std::size_t(it - sv.begin()), Slot::SmallView}, h);
-    }
-    state->fitted = it->height;
-
-    // The nodes in view, the canvas zoomed out if they do not fit. After the
-    // slot is laid out at its new height, and after each node asked to be
-    // shown on its own; once for the changes that come together, as a node
-    // signals its size and position several times as it is laid out.
-    if(std::exchange(state->revealPending, true))
-      return;
-    QTimer::singleShot(0, this, [this, state] {
-      state->revealPending = false;
-      if(state->stopped)
-        return;
-      for(const SlotPresenter& slot : m_slots)
-        if(auto nodal = slot.getNodalSlot(); nodal && nodal->view)
-          nodal->view->showProcesses(state->ids);
-    });
-  };
-  fit();
-  state->conns.reserve(2 * ids.size());
-  for(const auto& id : ids)
-    if(auto p = m_model.processes.find(id); p != m_model.processes.end())
-    {
-      state->conns.push_back(connect(&*p, &Process::ProcessModel::sizeChanged, this, fit));
-      state->conns.push_back(
-          connect(&*p, &Process::ProcessModel::positionChanged, this, fit));
-    }
-  if(auto v = getView(*m_view))
-    new score::FirstUserInput{v->viewport(), this, stop};
 }
 
 void TemporalIntervalPresenter::createCollapsedSlot(int pos, const Slot& slt)
@@ -1099,6 +1074,10 @@ void TemporalIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
 {
   IntervalPresenter::on_zoomRatioChanged(ratio);
   auto def_width = m_model.duration.defaultDuration().toPixelsRaw(ratio);
+  if(m_sceneRow)
+  {
+    m_sceneRow->setZoomRatio(ratio);
+  }
 
   int i = 0;
   for(SlotPresenter& slot : m_slots)
@@ -1119,6 +1098,7 @@ void TemporalIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
   }
 
   updateProcessesShape();
+  updateInnerWidth();
 }
 
 void TemporalIntervalPresenter::changeRackState()
@@ -1205,8 +1185,6 @@ void TemporalIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
 void TemporalIntervalPresenter::setHeaderWidth(
     const LayerSlotPresenter& slot, double w) const
 {
-  w -= 1.;
-
   slot.header->setWidth(w);
   slot.footer->setWidth(w);
 
@@ -1259,7 +1237,8 @@ void TemporalIntervalPresenter::requestProcessSelectorMenu(
 void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
 {
   const auto w = val.toPixelsRaw(m_zoomRatio);
-  m_view->setDefaultWidth(w);
+  m_view->setDefaultWidth(boxWidth());
+  updateAddLayer();
   m_view->updateCounterPos();
   m_header->setWidth(w - 20.);
   ((TemporalIntervalHeader*)m_header)->updateButtons();
@@ -1269,8 +1248,6 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
   int i = 0;
   for(SlotPresenter& slot : m_slots)
   {
-    slot.visit([this, w](const auto& slot) { setHeaderWidth(slot, w); });
-
     const auto slot_height = m_model.smallView()[i].height;
 
     slot.visit(
@@ -1290,6 +1267,7 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
 
     i++;
   }
+  updateInnerWidth();
 }
 
 void TemporalIntervalPresenter::on_processesChanged(const Process::ProcessModel& proc)

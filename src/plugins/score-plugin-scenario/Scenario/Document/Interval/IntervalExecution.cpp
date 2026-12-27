@@ -67,29 +67,16 @@ static void forEachPort(const Scenario::IntervalModel& itv, ossia::nodes::interv
 }
 
 static std::pair<Process::Inlets, Process::Outlets>
-portsToRegister(const Scenario::IntervalModel& itv)
+modelPorts(const Scenario::IntervalModel& itv, ossia::nodes::interval& node)
 {
-  Scenario::TempoProcess* tempo_proc = itv.tempoCurve();
-
   Process::Inlets inputs;
-  if(itv.inlet)
-  {
-    inputs.push_back(itv.inlet.get());
-  }
-
-  if(tempo_proc)
-  {
-    inputs.push_back(tempo_proc->tempo_inlet.get());
-    inputs.push_back(tempo_proc->speed_inlet.get());
-    inputs.push_back(tempo_proc->position_inlet.get());
-  }
-
   Process::Outlets outputs;
-  if(itv.outlet)
-  {
-    outputs.push_back(itv.outlet.get());
-  }
-
+  forEachPort(itv, node, [&]<typename P>(P& port, auto&) {
+    if constexpr(std::is_base_of_v<Process::Inlet, P>)
+      inputs.push_back(&port);
+    else
+      outputs.push_back(&port);
+  });
   return {std::move(inputs), std::move(outputs)};
 }
 }
@@ -531,6 +518,13 @@ void IntervalComponent::onSetup(
   if(interval().effectivelyMuted())
     m_ossia_interval->mute(true);
 
+  m_restartable = m_restartable || (interval().parent() && isRestartable(*interval().parent()));
+  if(interval().parent())
+    m_requestsRoom
+        = std::max(m_requestsRoom, Execution::requestsRoom(*interval().parent()));
+  if(m_restartable || m_requestsRoom > 0)
+    m_ossia_interval->node->reserve_requests(
+        std::max(m_requestsRoom, ossia::graph_node::split_requests));
   Transaction t{context()};
 
 #if defined(OSSIA_EXECUTION_LOG)
@@ -633,16 +627,29 @@ void IntervalComponent::onSetup(
   }
 
   // set-up the interval ports
+  if(!interval().graphal() || interval().inlet || interval().outlet)
   {
-
-    auto [inputsToRegister, outputsToRegister] = portsToRegister(interval());
-    if(!inputsToRegister.empty() || !outputsToRegister.empty())
-    {
-      system().setup.register_node(
-          inputsToRegister, outputsToRegister, m_ossia_interval->node, t);
-    }
+    auto& setup = system().setup;
+    auto& node = m_ossia_interval->node;
+    setup.register_node({}, {}, node, t);
+    forEachPort(
+        interval(), static_cast<ossia::nodes::interval&>(*node),
+        [&]<typename P>(P& port, auto& exec) {
+      if constexpr(std::is_base_of_v<Process::Inlet, P>)
+        setup.register_inlet(port, &exec, node, t);
+      else
+        setup.register_outlet(port, &exec, node, t);
+    });
   }
   t.run_all();
+
+  // Before what is nested in the interval, which looks for them
+  if(!interval().graphal())
+  {
+    updateScenes();
+    con(interval(), &Scenario::IntervalModel::scenesChanged, this,
+        [this] { updateScenes(); });
+  }
 
   init();
 }
@@ -786,19 +793,9 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       m_processes.emplace(proc.id(), plug);
       SCORE_ASSERT(m_processes[proc.id()] == plug);
 
-      // The process's own mute, before its node is published, and then after what
-      // it contains, which it queued. Its box's is applied by the interval.
-      if(proc.muted())
-      {
-        if(oproc->node)
-          oproc->node->set_mute(true);
-        in_exec([p = oproc] { p->mute(true); });
-      }
-      con(proc, &Process::ProcessModel::mutedChanged, this,
-          [qex_ptr = weak_exec, p = oproc](bool b) {
-        if(auto qex = qex_ptr.lock())
-          qex->enqueue([p, b] { p->mute(b); });
-      });
+      // Before its node is published, see setupNodeStateUpdates below
+      if(proc.muted() && oproc->node)
+        oproc->node->set_mute(true);
 
       // Node registration
       if(auto& onode = plug->node)
@@ -826,6 +823,18 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       });
 
       setupLoopUpdates(proc, oproc, ctx, this);
+      if(m_restartable)
+        plug->setRestartable(true, m_restartsFrom);
+      const auto reserve = [this, plug = plug.get(), &proc, &ctx] {
+        if(const auto room = m_requestsRoom + loopRequests(proc, ctx); room > 0)
+          plug->reserveRequests(room);
+      };
+      reserve();
+      con(proc, &Process::ProcessModel::loopsChanged, plug.get(), reserve);
+      con(proc, &Process::ProcessModel::loopDurationChanged, plug.get(), reserve);
+
+      // The process's own mute; its box's is applied by the interval.
+      setupNodeStateUpdates(proc, *plug, ctx, this);
 
       // Audio propagation
       plug->setPropagationTarget(this->OSSIAInterval()->node);
@@ -837,20 +846,29 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
 
       // Logging
       if(oproc->node)
-        oproc->node->set_logging(proc.selection.get());
+        in_exec([n = oproc->node, ok = proc.selection.get()] { n->set_logging(ok); });
 
       in_exec(AddProcess{
           m_ossia_interval, m_ossia_interval.get(), oproc, system().execGraph,
-          propagatedOutlets(proc.outlets())});
+          propagatedOutlets(proc),
+          ForwardStock::makeFor(proc, system()), stackingOrder(proc)});
 
+      connect(
+          plug.get(), &ProcessComponent::nodeChanged, this,
+          [this, &proc, &ctx](const ossia::node_ptr&, const ossia::node_ptr& node) {
+        // Nothing runs it yet
+        if(node)
+          node->reserve_requests(m_requestsRoom + loopRequests(proc, ctx));
+      });
       connect(
           plug.get(), &ProcessComponent::nodeChanged, this,
           HandleNodeChange{
               m_ossia_interval->node, oproc, m_ossia_interval, system().execGraph,
-              proc});
+              proc, system()});
       connect(
           plug.get(), &ProcessComponent::portsReplaced, this,
-          HandlePortsReplaced{m_ossia_interval->node, oproc, system().execGraph, proc});
+          HandlePortsReplaced{
+              m_ossia_interval->node, oproc, system().execGraph, proc, system()});
       return plug.get();
     }
   }

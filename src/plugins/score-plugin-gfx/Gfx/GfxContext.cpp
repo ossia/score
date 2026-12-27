@@ -57,7 +57,6 @@ GfxContext::GfxContext(const score::DocumentContext& ctx)
     : m_context{ctx}
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);
-  new_edges.reserve(100);
   edges.reserve(100);
 
   auto& settings = m_context.app.settings<Gfx::Settings::Model>();
@@ -631,6 +630,77 @@ void GfxContext::remove_edge(EdgeSpec edge)
   m_graph->removeEdge(src, snk);
 }
 
+port_index GfxContext::topmost(std::span<const port_index> producers)
+{
+  OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);
+  const auto clipOpacity = [this](int32_t node) -> std::optional<float> {
+    const auto it = nodes.find(node);
+    const auto n = it != nodes.end()
+                       ? dynamic_cast<const score::gfx::HandOverNode*>(it->second.get())
+                       : nullptr;
+    return n ? n->clipOpacity() : std::nullopt;
+  };
+
+  std::lock_guard l{edges_lock};
+  // A clip that fades is drawn by its opacity, and a track in a clip by both
+  ossia::small_vector<port_index, 8> drawn(producers.begin(), producers.end());
+  ossia::small_vector<port_index, 8> hidden;
+  ossia::small_vector<std::size_t, 8> places(producers.size());
+  std::iota(places.begin(), places.end(), 0);
+  ossia::small_vector<port_index, 8> faded;
+  for(std::size_t i = 0; i < drawn.size(); i++)
+    for(const auto& e : edges)
+      if(e.first == drawn[i] && e.second.port == 0)
+        if(const auto opacity = clipOpacity(e.second.node))
+        {
+          const port_index out{e.second.node, 0};
+          faded.push_back(drawn[i]);
+          if(!ossia::contains(drawn, out))
+          {
+            drawn.push_back(out);
+            places.push_back(places[i]);
+          }
+          if(!(*opacity > 0.f) && !ossia::contains(hidden, out))
+            hidden.push_back(out);
+        }
+
+  const EdgeSpec* top{};
+  bool topSeen = false;
+  for(const auto& e : edges)
+  {
+    if(!ossia::contains(drawn, e.first) || clipOpacity(e.second.node))
+      continue;
+    const bool seen = !ossia::contains(hidden, e.first);
+    if(!top || std::pair{seen, e.order} > std::pair{topSeen, top->order})
+    {
+      top = &e;
+      topSeen = seen;
+    }
+  }
+  if(top)
+    return top->first;
+
+  std::optional<std::size_t> best;
+  std::tuple<bool, bool, std::size_t> highest;
+  for(std::size_t i = 0; i < drawn.size(); i++)
+  {
+    if(ossia::contains(faded, drawn[i]))
+      continue;
+    const auto it = nodes.find(drawn[i].node);
+    if(it == nodes.end())
+      continue;
+    const std::tuple place{
+        plays(*it->second), !ossia::contains(hidden, drawn[i]), places[i]};
+    if(!best || place > highest)
+    {
+      best = i;
+      highest = place;
+    }
+  }
+  // Nothing was brought up yet: whoever shows it does that
+  return best ? drawn[*best] : producers.empty() ? port_index{-1, -1} : producers.back();
+}
+
 void GfxContext::recompute_edges()
 {
   m_graph->clearEdges();
@@ -924,6 +994,9 @@ void GfxContext::incrementalEdgeUpdate(
       continue;
     preserveSinks.insert(sink_ports[spec.second.port]);
   }
+  for(int32_t id : m_keptNodes)
+    if(auto it = nodes.find(id); it != nodes.end() && it->second)
+      preserveSinks.insert(it->second->input.begin(), it->second->input.end());
 
   // Process removals first (while edge objects still exist).
   for(auto& spec : removed)
@@ -968,7 +1041,7 @@ void GfxContext::incrementalEdgeUpdate(
   // applied: updateGraph already committed cur_edges to the authoritative
   // `edges` baseline, so unless we roll them back the next diff sees
   // old_edges == cur_edges for them and never re-emits them. We drop them
-  // from the baseline and re-raise edges_changed so the next tick re-emits
+  // from the baseline and raise m_retryEdges so the next tick re-emits
   // and wires them.
   std::vector<EdgeSpec> deferred;
   for(auto& spec : added)
@@ -1011,8 +1084,33 @@ void GfxContext::incrementalEdgeUpdate(
     auto* source_port = source_ports[spec.first.port];
     auto* sink_port = sink_ports[spec.second.port];
 
-    m_graph->addEdge(source_port, sink_port, spec.type);
+    m_graph->addEdge(source_port, sink_port, spec.type, spec.order);
     forgetDeferredEdge(spec);
+  }
+
+  // The edges that stay but were moved among those of their sink
+  for(auto& spec : cur_edges)
+  {
+    auto old = old_edges.find(spec);
+    if(old == old_edges.end() || old->order == spec.order)
+      continue;
+    auto source_it = nodes.find(spec.first.node);
+    auto sink_it = nodes.find(spec.second.node);
+    if(source_it == nodes.end() || sink_it == nodes.end() || !source_it->second
+       || !sink_it->second)
+      continue;
+    auto& source_ports = source_it->second->output;
+    auto& sink_ports = sink_it->second->input;
+    if(spec.first.port >= source_ports.size() || spec.second.port >= sink_ports.size())
+      continue;
+    if(auto e = m_graph->findEdge(
+           source_ports[spec.first.port], sink_ports[spec.second.port]))
+    {
+      e->setOrder(spec.order);
+      for(auto& [list, renderer] : sink_it->second->renderedNodes)
+        if(renderer)
+          renderer->inputsReordered();
+    }
   }
 
   if(qEnvironmentVariableIsSet("SCORE_GFX_TRACE"))
@@ -1046,11 +1144,11 @@ void GfxContext::incrementalEdgeUpdate(
       }
     }
     // Force updateGraph to re-enter the edge-diff path next tick even if the
-    // producer does not republish new_edges; old_edges will then lack the
+    // producer publishes nothing new; old_edges will then lack the
     // deferred edges so set_difference re-emits them once their node exists.
     // An abandoned edge stays in the baseline, so it is not re-emitted.
     if(abandoned.size() < deferred.size())
-      edges_changed.store(true);
+      m_retryEdges = true;
   }
   if(!abandoned.empty())
   {
@@ -1125,6 +1223,7 @@ void GfxContext::update_inputs()
   // out after the one of the next tick, and would undo it. Every message of
   // a tick is in the queue before the next tick starts, so ordering what one
   // drain takes is enough.
+  const auto played = m_playedTick.load(std::memory_order_acquire);
   {
     score::gfx::Message m;
     while(tick_messages.try_dequeue(m))
@@ -1137,11 +1236,16 @@ void GfxContext::update_inputs()
   if(!std::is_sorted(m_drainedMessages.begin(), m_drainedMessages.end(), by_tick))
     std::stable_sort(m_drainedMessages.begin(), m_drainedMessages.end(), by_tick);
 
+  for(int32_t id : m_keptNodes)
+    if(auto it = nodes.find(id); it != nodes.end())
+      it->second->ranAt = played + 1;
+
   for(auto& msg : m_drainedMessages)
   {
     if(auto it = nodes.find(msg.node_id); it != nodes.end())
     {
       auto& node = it->second;
+      node->ranAt = std::max(node->ranAt, uint64_t(msg.tick) + 1);
       node->process(std::move(msg));
     }
     else
@@ -1423,25 +1527,29 @@ void GfxContext::updateGraph()
   // A full rebuild ran in run_commands with no edge change pending: it used
   // the current edge baseline, so don't let the flag linger and downgrade a
   // future incremental diff into another full rebuild.
-  if(m_fullRebuildThisFrame && !edges_changed.load())
+  if(m_fullRebuildThisFrame && !m_retryEdges && !m_connections.has_new_data())
     m_fullRebuildThisFrame = false;
 
   if(m_graph)
     m_graph->createMissingRenderLists();
 
-  // Clear the flag BEFORE copying new_edges so a producer that publishes a
-  // fresh edge set after our copy (and re-sets the flag) cannot have its
-  // signal lost: the worst case is one redundant reprocess next tick, never a
-  // dropped update. Clearing after the copy could clobber a set-after-copy, and
-  // with prev_edges dedup on the producer side that update is never re-sent.
-  if(edges_changed.exchange(false))
+  // A set published after this consume is found by the next update.
+  const bool retry = std::exchange(m_retryEdges, false);
+  if(m_connections.consume() || retry)
   {
     ossia::flat_set<EdgeSpec> old_edges;
     ossia::flat_set<EdgeSpec> cur_edges;
+    bool keptChanged = false;
     {
+      const auto& [published, kept] = m_connections.read_buffer();
+      if(m_keptNodes != kept)
+      {
+        m_keptNodes.assign(kept.begin(), kept.end());
+        keptChanged = true;
+      }
       std::lock_guard l{edges_lock};
       old_edges = edges;
-      edges = new_edges;
+      edges.tree().get_sequence_ref().assign(published.begin(), published.end());
       cur_edges = edges;
     }
     if(qEnvironmentVariableIsSet("SCORE_GFX_TRACE"))
@@ -1458,7 +1566,18 @@ void GfxContext::updateGraph()
     // Incremental edge update: apply the diff between old and new edges.
     try
     {
+      if(!m_keptNodes.empty() || keptChanged)
+      {
+        std::vector<const score::gfx::Node*> kept;
+        kept.reserve(m_keptNodes.size());
+        for(int32_t id : m_keptNodes)
+          if(auto it = nodes.find(id); it != nodes.end() && it->second)
+            kept.push_back(it->second.get());
+        m_graph->setKeptNodes(kept);
+      }
       incrementalEdgeUpdate(old_edges, cur_edges);
+      if(keptChanged && old_edges == cur_edges)
+        m_graph->reconcileAllRenderLists();
     }
     catch(const std::exception& e)
     {

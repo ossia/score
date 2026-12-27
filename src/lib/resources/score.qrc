@@ -631,6 +631,7 @@
         <file>icons_svg/mouse_pointer/cursor_drag_copy.svg</file>
         <file>icons_svg/mouse_pointer/cursor_drag_link.svg</file>
         <file>icons_svg/mouse_pointer/cursor_drag_move.svg</file>
+        <file>icons_svg/mouse_pointer/cursor_fade_in.svg</file>
         <file>icons_svg/mouse_pointer/cursor_forbidden.svg</file>
         <file>icons_svg/mouse_pointer/cursor_ibeam.svg</file>
         <file>icons_svg/mouse_pointer/cursor_magnifier.svg</file>
@@ -855,6 +856,14 @@
         <file>icons/play_to_off@2x.png</file>
         <file>icons/play_to_on.png</file>
         <file>icons/play_to_on@2x.png</file>
+        <file>icons/split_disabled.png</file>
+        <file>icons/split_disabled@2x.png</file>
+        <file>icons/split_hover.png</file>
+        <file>icons/split_hover@2x.png</file>
+        <file>icons/split_off.png</file>
+        <file>icons/split_off@2x.png</file>
+        <file>icons/split_on.png</file>
+        <file>icons/split_on@2x.png</file>
         <file>icons/new_window_disabled.png</file>
         <file>icons/new_window_disabled@2x.png</file>
         <file>icons/new_window_hover.png</file>
@@ -957,6 +966,14 @@
         <file>icons/process_record_off@2x.png</file>
         <file>icons/process_record_on.png</file>
         <file>icons/process_record_on@2x.png</file>
+        <file>icons/record_tape_disabled.png</file>
+        <file>icons/record_tape_disabled@2x.png</file>
+        <file>icons/record_tape_off.png</file>
+        <file>icons/record_tape_off@2x.png</file>
+        <file>icons/record_tape_on.png</file>
+        <file>icons/record_tape_on@2x.png</file>
+        <file>icons/record_tape_recording.png</file>
+        <file>icons/record_tape_recording@2x.png</file>
         <file>icons/preset_snapshot_off.png</file>
         <file>icons/preset_snapshot_off@2x.png</file>
         <file>icons/preset_snapshot_on.png</file>
@@ -1232,6 +1249,10 @@
         <file>icons_svg/toolbutton_24/play_to_hover.svg</file>
         <file>icons_svg/toolbutton_24/play_to_off.svg</file>
         <file>icons_svg/toolbutton_24/play_to_on.svg</file>
+        <file>icons_svg/toolbutton_24/split_disabled.svg</file>
+        <file>icons_svg/toolbutton_24/split_hover.svg</file>
+        <file>icons_svg/toolbutton_24/split_off.svg</file>
+        <file>icons_svg/toolbutton_24/split_on.svg</file>
         <file>icons_svg/toolbutton_28/audio_bus_hover.svg</file>
         <file>icons_svg/toolbutton_28/audio_bus_off.svg</file>
         <file>icons_svg/toolbutton_28/audio_bus_on.svg</file>
@@ -1336,6 +1357,10 @@
         <file>icons_svg/process_header_icons/process_run_on.svg</file>
         <file>icons_svg/process_header_icons/process_record_off.svg</file>
         <file>icons_svg/process_header_icons/process_record_on.svg</file>
+        <file>icons_svg/process_header_icons/record_tape_disabled.svg</file>
+        <file>icons_svg/process_header_icons/record_tape_off.svg</file>
+        <file>icons_svg/process_header_icons/record_tape_on.svg</file>
+        <file>icons_svg/process_header_icons/record_tape_recording.svg</file>
         <file>icons_svg/process_header_icons/preset_snapshot_off.svg</file>
         <file>icons_svg/process_header_icons/preset_snapshot_on.svg</file>
         <file>icons_svg/process_header_icons/net_sync_off.svg</file>

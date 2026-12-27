@@ -106,7 +106,7 @@ class EditionGrid : public QWidget
 public:
   EditionGrid(
       const IntervalModel& m, const score::DocumentContext& fac, Inspector::Layout& lay,
-      const Scenario::EditionSettings& set)
+      const Scenario::EditionSettings& set, bool held)
       : m_model{m}
       , m_form{lay}
       , m_dur{m.duration}
@@ -118,12 +118,15 @@ public:
     using namespace score;
     auto editableGrid = &lay;
 
-    m_startSpin = new TimeSpinBox{this};
-    m_startSpin->setEnabled(false);
-    m_startSpin->setTime(m.date());
-    con(m, &IntervalModel::dateChanged, m_startSpin,
-        [s = m_startSpin](const TimeVal& t) { s->setTime(t); });
-    editableGrid->addRow(tr("Start"), m_startSpin);
+    if(!held)
+    {
+      m_startSpin = new TimeSpinBox{this};
+      m_startSpin->setEnabled(false);
+      m_startSpin->setTime(m.date());
+      con(m, &IntervalModel::dateChanged, m_startSpin,
+          [s = m_startSpin](const TimeVal& t) { s->setTime(t); });
+      editableGrid->addRow(tr("Start"), m_startSpin);
+    }
 
     // SPINBOXES
     m_minSpin = new TimeSpinBox{this};
@@ -171,7 +174,12 @@ public:
     score::setHelp(m_minNonNullBox, tr("Minimum"), tr("Have a minimum duration"));
     score::setHelp(m_maxFiniteBox, tr("Maximum"), tr("Have a maximum duration"));
 
-    editableGrid->addRow(tr("Duration"), m_valueSpin);
+    editableGrid->addRow(held ? tr("Full length") : tr("Duration"), m_valueSpin);
+    if(held)
+      score::setHelp(
+          m_valueSpin, tr("Full length"),
+          tr("Full length\nHow long the whole content is, with what the clip does "
+             "not play of it."));
 
     auto minstack = m_minStack = new QStackedWidget;
     minstack->addWidget(m_minNull);
@@ -208,7 +216,7 @@ public:
     // it may cause unexpected changes in parent scenarios.
     auto mod_del = dynamic_cast<Scenario::ScenarioDocumentModel*>(
         &fac.document.model().modelDelegate());
-    if(isInFullView(m_model) && &m_model != &mod_del->baseInterval())
+    if(!held && isInFullView(m_model) && &m_model != &mod_del->baseInterval())
     {
       m_valueSpin->setEnabled(false);
     }
@@ -458,9 +466,10 @@ private:
 */
 DurationWidget::DurationWidget(
     const Scenario::EditionSettings& set, Inspector::Layout& lay,
-    IntervalInspectorWidget* parent)
+    IntervalInspectorWidget* parent, bool held)
     : QWidget{parent}
-    , m_editingWidget{new EditionGrid{parent->model(), parent->context(), lay, set}}
+    , m_editingWidget{
+          new EditionGrid{parent->model(), parent->context(), lay, set, held}}
 // , m_playingWidget{new PlayGrid{parent->model().duration}}
 {
   using namespace score;
