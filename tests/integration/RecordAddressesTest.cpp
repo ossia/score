@@ -15,6 +15,7 @@
 
 #include "../unit/FakeDeviceProtocol.hpp"
 
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/IntSlider.hpp>
 #include <State/Address.hpp>
 #include <State/Expression.hpp>
@@ -1860,6 +1861,40 @@ TEST_CASE("The Record menu's choices are highlighted under the mouse and explain
       CHECK(tips.got[1].isEmpty());
     }
     app.mainWindow = previous;
+
+    // What is chosen can be read on its tile, on dark skins and on light ones
+    {
+      auto* loop = sub->findChild<QToolButton*>("rec-asloop");
+      auto* menu = loop->parentWidget();
+      const auto before = menu->palette();
+      QPalette light = before;
+      light.setColor(QPalette::Window, QColor{238, 232, 213});
+      light.setColor(QPalette::Base, QColor{253, 246, 227});
+      for(auto role : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText})
+        light.setColor(role, QColor{0, 43, 54});
+      const QColor green{42, 161, 152};
+      light.setColor(QPalette::Highlight, green);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+      light.setColor(QPalette::Accent, green);
+#endif
+      const bool checked = loop->isChecked();
+      for(const auto& palette : {before, light})
+      {
+        menu->setPalette(palette);
+        loop->setChecked(false);
+        loop->setChecked(true);
+        const QColor tile = score::mix(
+            score::surfaces(palette).popup, score::accent(palette), 0.24);
+        INFO(palette.color(QPalette::Window).name().toStdString());
+        for(auto group : {QPalette::Active, QPalette::Disabled})
+          CHECK(
+              score::contrast(loop->palette().color(group, QPalette::ButtonText), tile)
+              >= 4.5);
+      }
+      menu->setPalette(before);
+      loop->setChecked(!checked);
+      loop->setChecked(checked);
+    }
 
     // Under the mouse, a choice is drawn as a menu's item under the mouse
     auto* bar = sub->findChild<QToolButton*>("rec-start-bar");

@@ -45,6 +45,7 @@
 #include <QEnterEvent>
 #include <QStyleOptionToolButton>
 #include <QStylePainter>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
 namespace Recording
@@ -105,15 +106,20 @@ void paintChoice(QToolButton* b)
   QPalette pal = b->parentWidget() ? b->parentWidget()->palette() : b->palette();
   QFont f = b->font();
   f.setBold(b->isCheckable() && b->isChecked());
-  if(b->isCheckable() && b->isChecked())
-  {
-    // The skin's orange, as the edited values of the inspector
-    const QColor accent = pal.color(QPalette::Active, QPalette::Light);
-    for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
-      pal.setColor(QPalette::Active, role, accent), pal.setColor(QPalette::Inactive, role, accent);
-  }
   QColor dim = pal.color(QPalette::Active, QPalette::WindowText);
   dim.setAlphaF(0.35);
+  if(b->isCheckable() && b->isChecked())
+  {
+    // On the accent's tile that is behind it, over the menu
+    const QColor accent = score::accent(pal);
+    const QColor tile = score::mix(score::surfaces(pal).popup, accent, 0.24);
+    const QColor ink = tile.lightnessF() < 0.5 ? score::readable(accent, tile, 4.5)
+                                               : score::inkOn(pal, tile);
+    for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
+      pal.setColor(QPalette::Active, role, ink), pal.setColor(QPalette::Inactive, role, ink);
+    // What is chosen is read also where it can not be changed
+    dim = score::readable(score::mix(ink, tile, 0.35), tile, 4.5);
+  }
   for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
     pal.setColor(QPalette::Disabled, role, dim);
   b->setPalette(pal);
@@ -150,8 +156,7 @@ protected:
     }
     // As a menu's item under the mouse: the highlight and the label, no frame
     p.fillRect(rect(), palette().color(QPalette::Highlight));
-    if(!(isCheckable() && isChecked()))
-      opt.palette.setColor(QPalette::ButtonText, palette().color(QPalette::HighlightedText));
+    opt.palette.setColor(QPalette::ButtonText, palette().color(QPalette::HighlightedText));
     const int fw = style()->pixelMetric(QStyle::PM_DefaultFrameWidth, &opt, this);
     opt.rect = style()
                    ->subControlRect(QStyle::CC_ToolButton, &opt, QStyle::SC_ToolButton, this)
