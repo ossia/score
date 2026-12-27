@@ -565,10 +565,17 @@ if(TARGET score_plugin_fx)
   if(TARGET score_plugin_pd)
     list(APPEND _inspector_edits_plugins score_plugin_pd)
   endif()
+  if(TARGET score_plugin_gfx)
+    list(APPEND _inspector_edits_plugins score_plugin_gfx)
+  endif()
   score_add_test(test_integration_inspector_edits
     SOURCES InspectorEditsTest.cpp
     GUI
     PLUGINS ${_inspector_edits_plugins})
+  if(TARGET score_plugin_gfx)
+    target_compile_definitions(test_integration_inspector_edits PRIVATE
+      SCORE_TEST_HAS_GFX=1)
+  endif()
 
   # The expression of the Expression processes takes the width of its node.
   score_add_test(test_integration_expression_editor_width
