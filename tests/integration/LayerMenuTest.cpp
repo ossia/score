@@ -11,11 +11,14 @@
 #include <Curve/Segment/CurveSegmentView.hpp>
 #include <Curve/Segment/Power/PowerSegment.hpp>
 
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPresenter.hpp>
+#include <Scenario/Document/Interval/IntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -31,6 +34,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QGraphicsScene>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsView>
 #include <QMenu>
 #include <QMouseEvent>
@@ -41,6 +45,7 @@
 
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/Project.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -374,5 +379,110 @@ TEST_CASE(
       tried++;
     });
     CHECK(tried == 1);
+  });
+}
+
+TEST_CASE("Playing from a box of a scenario and from the rulers", "[integration][scenario][menus][play][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("this platform opens no popup for synthesized input");
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& box = m.createBox(
+        scenar, TimeVal::fromMsecs(4000), TimeVal::fromMsecs(14000), 0.3);
+    m.commit();
+    auto pres
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(pres);
+    settle();
+
+    auto& exec
+        = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    QObject::disconnect(&exec, nullptr, nullptr, nullptr);
+    std::vector<std::pair<const Scenario::IntervalModel*, TimeVal>> played;
+    QObject::connect(
+        &exec, &Scenario::ScenarioExecution::playIntervalAtDate, &root,
+        [&](Scenario::IntervalModel* itv, const TimeVal& t) { played.emplace_back(itv, t); });
+    const auto choose = [](const QString& text) {
+      return [text](QMenu& menu) {
+        for(auto action : menu.actions())
+          if(action->text() == text)
+            action->trigger();
+      };
+    };
+    const QString here = "Play from here", score = "Play the score from here";
+    const auto check = [&](const Scenario::IntervalModel& itv, double ms) {
+      REQUIRE(played.size() == 1);
+      CHECK(played[0].first == &itv);
+      CHECK(std::abs(played[0].second.msec() - ms) < 200.);
+      played.clear();
+    };
+    auto& gv = pres->view().view();
+    const auto at = [&](const Scenario::IntervalModel& itv, double ms, double y) {
+      for(auto item : gv.scene()->items())
+        if(auto view = dynamic_cast<Scenario::IntervalView*>(item);
+           view && &view->presenter().model() == &itv)
+          return gv.mapFromScene(view->mapToScene(
+              {TimeVal::fromMsecs(ms).toPixels(view->presenter().zoomRatio()), y}));
+      FAIL("no view");
+      std::abort();
+    };
+
+    // On the box
+    const auto onBox = at(box, 3000., 1.);
+    auto menus = menusOf(gv, onBox, choose(here));
+    REQUIRE(menus.size() == 1);
+    CHECK(menus[0].count(here) == 1);
+    CHECK(menus[0].count(score) == 1);
+    check(box, 3000.);
+    menusOf(gv, onBox, choose(score));
+    check(root, 7000.);
+
+    // Beside it: the score is all there is
+    menus = menusOf(gv, onBox - QPoint{0, 25}, choose(here));
+    REQUIRE(menus.size() == 1);
+    CHECK(!menus[0].contains(score));
+    check(root, 7000.);
+
+    // The bar of the signatures, then the ruler
+    auto& ruler = pres->view().rulerView();
+    const auto bars = [&] {
+      menusOf(gv, at(pres->displayedInterval(), 2000., -15.), choose(here));
+    };
+    bars();
+    check(root, 2000.);
+    // The ruler of the test window is too low for the mouse
+    const auto times = [&](const QString& what) {
+      QStringList texts;
+      auto& times = pres->view().timeRuler();
+      QGraphicsSceneContextMenuEvent ev{QEvent::GraphicsSceneContextMenu};
+      ev.setScenePos({double(at(pres->displayedInterval(), 2000., 0.).x()), -40.});
+      ruler.scene()->sendEvent(&times, &ev);
+      if(auto menu = ruler.findChild<QMenu*>("TimeRulerMenu"))
+      {
+        texts = actionsOf(*menu);
+        choose(what)(*menu);
+        delete menu;
+      }
+      settle();
+      return texts;
+    };
+    CHECK(times(here) == QStringList{here});
+    check(root, 2000.);
+
+    pres->setDisplayedInterval(&box);
+    settle();
+    bars();
+    check(box, 2000.);
+    CHECK(times(here) == QStringList{here, score});
+    check(box, 2000.);
+    times(score);
+    check(root, 6000.);
   });
 }

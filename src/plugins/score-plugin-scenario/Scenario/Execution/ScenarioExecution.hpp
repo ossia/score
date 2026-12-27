@@ -1,4 +1,6 @@
 #pragma once
+#include <State/Message.hpp>
+
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -9,6 +11,9 @@
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
+
+class QMenu;
+
 namespace Scenario
 {
 class ScenarioInterface;
@@ -74,4 +79,9 @@ public:
   void endScrub(const TimeVal& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, endScrub, arg_1)
 };
+
+//! "Play from here", which plays this interval alone from this date in it, and in
+//! one that is not the whole score, "Play the score from here".
+SCORE_PLUGIN_SCENARIO_EXPORT
+void addPlayFromHereActions(QMenu& menu, const IntervalModel& interval, TimeVal date);
 }

@@ -1420,4 +1420,21 @@ TimeVal timeDelta(const IntervalModel* self, const IntervalModel* parent)
   return info.parent ? info.delta : TimeVal{};
 }
 
+std::optional<TimeVal> dateInParent(
+    const IntervalModel& itv, TimeVal date, const IntervalModel& parent) noexcept
+{
+  for(const IntervalModel* cur = &itv; cur != &parent;)
+  {
+    const auto in = dynamic_cast<const ScenarioInterface*>(cur->parent());
+    if(!in || Process::asHost(cur->parent()->parent()))
+      return std::nullopt;
+    const auto around = in->dateAround(cur->date() + date);
+    cur = closestParentInterval(cur->parent());
+    if(!around || !cur)
+      return std::nullopt;
+    date = *around;
+  }
+  return date;
+}
+
 }

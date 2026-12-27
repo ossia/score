@@ -260,6 +260,8 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       &ScenarioDocumentPresenter::on_timeRulerScrubMoveEvent);
   con(view().timeRuler(), &TimeRuler::scrubReleased, this,
       &ScenarioDocumentPresenter::on_timeRulerScrubReleaseEvent);
+  con(view().timeRuler(), &TimeRuler::menuRequested, this,
+      &ScenarioDocumentPresenter::on_timeRulerMenu);
   con(view(), &ScenarioDocumentView::timeRulerChanged, this,
       &ScenarioDocumentPresenter::on_timeRulerChanged);
 
@@ -1755,6 +1757,7 @@ void ScenarioDocumentPresenter::on_timeRulerChanged()
       &ScenarioDocumentPresenter::on_timeRulerScrubMoveEvent);
   con(tr, &TimeRuler::scrubReleased, this,
       &ScenarioDocumentPresenter::on_timeRulerScrubReleaseEvent);
+  con(tr, &TimeRuler::menuRequested, this, &ScenarioDocumentPresenter::on_timeRulerMenu);
 
   if(m_zoomRatio > 0)
     tr.setZoomRatio(m_zoomRatio);
@@ -1947,6 +1950,15 @@ void ScenarioDocumentPresenter::on_timeRulerScrubReleaseEvent(QPointF, QPointF p
   m_scrubHandler.m_scrubbingTimer.stop();
 
   m_context.app.mainWindow->unsetCursor();
+}
+
+void ScenarioDocumentPresenter::on_timeRulerMenu(QPointF pt, QPoint screenPos)
+{
+  auto menu = new QMenu{&view().rulerView()};
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->setObjectName(QStringLiteral("TimeRulerMenu"));
+  addPlayFromHereActions(*menu, displayedInterval(), timeRulerClickTime(pt));
+  menu->popup(screenPos);
 }
 
 void ScenarioDocumentPresenter::updateRect(const QRectF& rect)

@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "PlayContextMenu.hpp"
 
+#include <Process/LayerPresenter.hpp>
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include <Scenario/Application/ScenarioActions.hpp>
@@ -232,12 +233,11 @@ void PlayContextMenu::setupContextMenu(Process::LayerContextMenuManager& ctxm)
   scenario_cm.functions.push_back(
       [this](QMenu& menu, QPoint, QPointF scenept, const Process::LayerContext& ctx) {
     auto& pres = safe_cast<Scenario::ScenarioPresenter&>(ctx.presenter);
-    auto scenPoint = Scenario::ConvertToScenarioPoint(
-        scenept, pres.zoomRatio(), pres.view().height());
-    m_playFromHere->setData(QVariant::fromValue(scenPoint.date));
-    m_playFromHereInterval = Scenario::closestParentInterval(&pres.model());
-    menu.addAction(m_playFromHere);
-
+    const auto date = pres.toScenarioPoint(pres.view().mapFromScene(scenept)).date;
+    if(const auto box = Scenario::boxAt(pres, scenept))
+      Scenario::addPlayFromHereActions(menu, *box, date - box->date());
+    else if(const auto around = Scenario::closestParentInterval(&pres.model()))
+      Scenario::addPlayFromHereActions(menu, *around, date);
   });
 }
 }
