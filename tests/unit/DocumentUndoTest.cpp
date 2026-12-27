@@ -20,8 +20,11 @@
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
 #include <Nodal/Process.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Track/TrackModel.hpp>
 #include <NoteRack/Commands/NoteRackCommands.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <score_test/PlayedBy.hpp>
 #include <score_test/App.hpp>
 #include <score_test/EffectSequencer.hpp>
 #include <score_test/NoteRack.hpp>
@@ -87,6 +90,12 @@ T& added(score::Document& doc)
   return *t;
 }
 
+Process::ProcessModel*
+added_js(score::Document& doc)
+{
+  return add_process(doc, QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0"), {});
+}
+
 Process::ProcessModel&
 add_child(score::Document& doc, const Process::ProcessModel& host, const Key& key)
 {
@@ -96,6 +105,14 @@ add_child(score::Document& doc, const Process::ProcessModel& host, const Key& ke
   return host.asHost()->childProcesses().at(id);
 }
 
+const Clips::TrackClip&
+add_clip(score::Document& doc, const Clips::Track::Model& t, int start, int length)
+{
+  Clips::EditBuilder edit{doc.context()};
+  const auto id = edit.create(t, TimeVal::fromMsecs(start), TimeVal::fromMsecs(length));
+  submit(doc, new Clips::Command::AddClips{edit.finish()});
+  return t.clips.at(id);
+}
 }
 
 TEST_CASE(
@@ -192,6 +209,96 @@ TEST_CASE("A preset has the order of the cables, and which are off", "[undo][pre
     doc.commandStack().undo();
     REQUIRE(kept);
     as_preset(-1);
+  });
+}
+
+TEST_CASE("The preset of a host has the content of its tracks", "[undo][preset][clips]")
+{
+  in_document([](auto& app, score::Document& doc) {
+    const int kind = GENERATE(0, 1, 2, 3);
+    CAPTURE(kind);
+    Process::ProcessModel* root{};
+    Process::ProcessModel* graph{};
+    switch(kind)
+    {
+      case 0:
+        root = graph = &added<Nodal::Model>(doc);
+        break;
+      case 1:
+        root = graph = added_js(doc);
+        break;
+      case 2: {
+        auto& m = sequencer(doc, 1);
+        root = &m;
+        graph = m.graph(m.lanes()[0]);
+        break;
+      }
+      default: {
+        auto& m = note_rack(doc, 1);
+        root = &m;
+        graph = m.graph(m.pads()[0]);
+        break;
+      }
+    }
+    REQUIRE(graph);
+
+    const auto key = Metadata<ConcreteKey_k, Clips::Track::Model>::get();
+    const auto track_id = add_child(doc, *graph, key).id();
+    const auto track = [&]() -> Clips::Track::Model& {
+      return static_cast<Clips::Track::Model&>(
+          graph->asHost()->childProcesses().at(track_id));
+    };
+    const auto clip_id = add_clip(doc, track(), 0, 1000).id();
+    add_clip(doc, track(), 2000, 1000);
+    add_child(doc, *graph, value_filter);
+    auto& outside = added<Nodal::Model>(doc);
+    submit(doc, outside.userPorts()->makeAdd(true, Process::PortType::Audio, "In"));
+    auto& in = *outside.inlets().back();
+    submit(doc, track().userPorts()->makeAdd(false, Process::PortType::Audio, {}));
+    connect(doc, *track().outlets().front(), in);
+
+    // A clip with two processes linked to each other
+    auto& content = track().clips.at(clip_id).content();
+    const auto add = [&] {
+      Scenario::Command::AddOnlyProcessToInterval cmd{content, value_filter, {}, QPointF{}};
+      return cmd.redo(content, doc.context()).id();
+    };
+    const auto p1 = add(), p2 = add();
+    connect(doc, *content.processes.at(p1).outlets()[0], *content.processes.at(p2).inlets()[0]);
+
+    const auto preset = root->savePreset();
+    const auto cables = scenario_document(doc).cables.size();
+    const auto children = graph->asHost()->childProcesses().size();
+    const auto as_preset = [&](std::size_t clips) {
+      REQUIRE(graph->asHost()->childProcesses().size() == children);
+      CHECK(track().clips.size() == clips);
+      REQUIRE(track().outlets().size() == 1);
+      CHECK(track().outlets().front()->cables().size() == 1);
+      CHECK(in.cables().size() == 1);
+      CHECK(scenario_document(doc).cables.size() == cables);
+      const auto it = track().clips.find(clip_id);
+      REQUIRE(it != track().clips.end());
+      auto& processes = it->content().processes;
+      REQUIRE(score::test::played_by(it->content()).size() == 2);
+      CHECK(processes.at(p1).outlets()[0]->cables().size() == 1);
+      CHECK(processes.at(p2).inlets()[0]->cables().size() == 1);
+    };
+    add_clip(doc, track(), 5000, 1000);
+    as_preset(3);
+
+    check_undo(doc, [&] { load_preset(doc, *root, preset); });
+    as_preset(2);
+    doc.commandStack().undo();
+    as_preset(3);
+    doc.commandStack().redo();
+    as_preset(2);
+
+    for(auto reload : {&reload_via_json, &reload_via_bytes})
+    {
+      auto* copy = reload(app, doc, QStringLiteral("copy"));
+      REQUIRE(copy);
+      CHECK(scenario_document(*copy).cables.size() == cables);
+    }
   });
 }
 
@@ -563,6 +670,18 @@ TEST_CASE("Patterns made by selecting far away go with it", "[undo][patterns]")
       submit(doc, new fx::SetCurrentPattern{m, 1});
     });
     CHECK(m.patterns().size() == 4);
+  });
+}
+
+TEST_CASE("A preset that is not one leaves the clips", "[clips][preset]")
+{
+  in_document([](auto&, score::Document& doc) {
+    auto& t = added<Clips::Track::Model>(doc);
+    add_clip(doc, t, 0, 1000);
+    auto preset = static_cast<Process::ProcessModel&>(t).savePreset();
+    preset.data = R"({"Clips": 3})";
+    load_preset(doc, t, preset);
+    CHECK(t.clips.size() == 1);
   });
 }
 

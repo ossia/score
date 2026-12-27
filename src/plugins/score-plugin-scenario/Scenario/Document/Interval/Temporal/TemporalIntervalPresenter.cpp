@@ -2,8 +2,6 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "TemporalIntervalPresenter.hpp"
 
-#include <Process/Dataflow/NodeItemGeometry.hpp>
-
 #include "TemporalIntervalHeader.hpp"
 #include "TemporalIntervalView.hpp"
 
@@ -26,7 +24,6 @@
 #include <Scenario/Document/Interval/AddLayerZone.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
-#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPorts.hpp>
@@ -39,7 +36,6 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
-#include <score/graphics/FirstUserInput.hpp>
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/Selectable.hpp>
@@ -306,10 +302,11 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
   });
 }
 
-void TemporalIntervalPresenter::on_drop(QPointF, const QMimeData& mime)
+void TemporalIntervalPresenter::on_drop(QPointF pos, const QMimeData& mime)
 {
   m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-      m_context, m_model, {}, mime);
+      m_context, m_model, {}, mime,
+      dateOfDrop(m_context, m_model, pos.x(), m_zoomRatio));
 }
 
 void TemporalIntervalPresenter::updateAddLayer()

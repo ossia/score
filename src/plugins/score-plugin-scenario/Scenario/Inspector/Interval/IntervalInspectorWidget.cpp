@@ -16,6 +16,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Inspector/Interval/IntervalInspectorParts.hpp>
 #include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 #include <Scenario/Inspector/Interval/Widgets/DurationSectionWidget.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
@@ -65,6 +66,12 @@ IntervalInspectorWidget::IntervalInspectorWidget(
   header().setIcon(QIcon{QStringLiteral(":/icons/interval.png")});
   if(object.graphal())
     return;
+
+  // The one of a clip has both its fields and those of its interval
+  const auto extension
+      = ctx.app.interfaces<IntervalInspectorExtensionList>().find(m_model);
+  if(extension)
+    header().setKind(extension->kind());
 
   std::vector<QWidget*> parts;
   ////// HEADER
@@ -183,8 +190,12 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     score::setSkinIconSize(interp, 28);
     interp->setAutoRaise(true);
 
-    connect(interp, &QToolButton::clicked, this, [&] {
-      DoForSelectedIntervals(this->context(), Command::InterpolateStates);
+    connect(interp, &QToolButton::clicked, this, [this, extension] {
+      // What is selected can be the clip
+      if(extension)
+        Command::InterpolateStates({&m_model}, this->context().commandStack);
+      else
+        DoForSelectedIntervals(this->context(), Command::InterpolateStates);
     });
 
     btnLayout->addWidget(interp);
@@ -224,26 +235,29 @@ IntervalInspectorWidget::IntervalInspectorWidget(
 
   ////// BODY
   // Always in view: the control of a performance
-  auto speed = new Inspector::Form{this};
-  speed->setDivider(true);
-  parts.push_back(speed);
+  auto speed = extension ? nullptr : new Inspector::Form{this};
+  if(speed)
+  {
+    speed->setDivider(true);
+    parts.push_back(speed);
+  }
   auto timing = new Inspector::Section{tr("Timing"), this};
   timing->setObjectName(QStringLiteral("Timing"));
   parts.push_back(timing);
   auto lay = &timing->rows();
 
-  // Speed
-  auto speedWidg = new SpeedWidget{true, true, this};
-  speedWidg->setInterval(m_model);
-  speed->rows().addRow(tr("Speed"), speedWidg);
+  const auto addIntervalRows = [&, speedRows = speed ? &speed->rows() : lay] {
+    // Speed
+    auto speedWidg = new SpeedWidget{true, true, this};
+    speedWidg->setInterval(m_model);
+    speedRows->addRow(tr("Speed"), speedWidg);
 
-  // Durations
-  auto& ctrl = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>();
-  // Its rows are in the form; it only holds what connects them
-  new DurationWidget{ctrl.editionSettings(), *lay, this};
+    // Durations
+    auto& ctrl = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>();
+    // Its rows are in the form; it only holds what connects them
+    new DurationWidget{ctrl.editionSettings(), *lay, this, bool(extension)};
 
-  // Quantization
-  {
+    // Quantization
     auto quantiz = new score::QuantificationWidget{this};
     quantiz->setQuantification(m_model.quantizationRate());
     score::setHelp(quantiz, tr("Set quantification to synchronize the interval start"));
@@ -260,8 +274,12 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     connect(
         &m_model, &IntervalModel::quantizationRateChanged, quantiz,
         &score::QuantificationWidget::setQuantification);
+    if(extension)
+      score::setHelp(quantiz, tr("What is inside waits for this grid when it starts"));
     lay->addRow(tr("Quantization"), quantiz);
-  }
+  };
+  if(!extension)
+    addIntervalRows();
 
   // Exclusive group: only its scenario's groups mode reads it.
   if(auto sc = qobject_cast<Scenario::ProcessModel*>(m_model.parent()))
@@ -300,12 +318,17 @@ IntervalInspectorWidget::IntervalInspectorWidget(
 
   // The audio output of the interval, laid out as a process inspector lays out
   // its outlets: address, cables, propagation and gain
-  if(m_model.outlet)
+  if(m_model.outlet || extension)
   {
     auto output = new Inspector::Section{tr("Output"), this};
+    output->setObjectName(QStringLiteral("Output"));
+    if(extension)
+      extension->setup(
+          m_model, {ctx, *this, *timing, parts, *output, addIntervalRows});
     parts.push_back(output);
-    Process::PortWidgetSetup::setupInInspector(
-        *m_model.outlet, ctx, output->rows(), output->form());
+    if(m_model.outlet)
+      Process::PortWidgetSetup::setupInInspector(
+          *m_model.outlet, ctx, output->rows(), output->form());
   }
 
   auto scenes = new Inspector::Section{tr("Scenes"), this};

@@ -91,6 +91,15 @@ const Process::ProcessModel* outermostProcess(const Process::ProcessModel* proc)
   }
   return proc;
 }
+
+//! What is in a clip, for the clip
+const Scenario::IntervalModel* contentOf(const QObject& object)
+{
+  for(const auto child : object.children())
+    if(const auto base = dynamic_cast<const Scenario::BaseScenarioContainer*>(child))
+      return &base->interval();
+  return nullptr;
+}
 }
 
 ObjectItemModel::ObjectItemModel(const score::DocumentContext& ctx, QObject* parent)
@@ -161,6 +170,11 @@ ObjectItemModel::rootsOf(const QList<const IdentifiedObjectAbstract*>& objs)
       {
         root.push_back(itv);
       }
+    }
+    else if(sel)
+    {
+      if(const auto content = contentOf(*sel))
+        root.push_back(content);
     }
   }
 

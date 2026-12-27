@@ -587,13 +587,21 @@ bool ScenarioEditor::paste(
     if(cmd->processIds().empty())
       return false;
     const auto ids = cmd->processIds();
-    CommandDispatcher<>{ctx.commandStack}.submit(cmd.release());
+    Command::Macro m{new Command::PasteProcessesMacro, ctx};
+    m.submit(cmd.release());
 
     // The pasted processes are selected, as in the timeline
     Selection pasted;
+    std::vector<const Process::ProcessModel*> added;
+    added.reserve(ids.size());
     for(const auto& id : ids)
       if(auto it = host.childProcesses().find(id); it != host.childProcesses().end())
+      {
         pasted.append(&*it);
+        added.push_back(&*it);
+      }
+    clearPortNodes(m, host.childProcesses(), added, ctx);
+    m.commit();
     ctx.selectionStack.pushNewSelection(pasted);
     return true;
   };
@@ -614,6 +622,13 @@ bool ScenarioEditor::paste(
     auto host = Process::asHost(const_cast<Process::ProcessModel*>(proc));
     return host && pasteInHost(*host);
   };
+
+  // The clip whose content is shown: it is not next to it that it is pasted.
+  if(start && kind == PasteKind::Processes && pres)
+    for(auto p = pres->displayedInterval().parent();
+        p && !qobject_cast<Process::ProcessModel*>(p); p = p->parent())
+      if(p == start)
+        return pasteInDisplayed();
 
   // The first ancestor that can take what was copied receives it, next to the
   // child it was reached from.

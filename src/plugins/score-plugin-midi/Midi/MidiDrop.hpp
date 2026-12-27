@@ -13,6 +13,9 @@ class DropHandler final : public Process::ProcessDropHandler
 public:
   QSet<QString> mimeTypes() const noexcept override;
   QSet<QString> fileExtensions() const noexcept override;
+  UuidKey<Process::ProcessModel> processKey() const noexcept override;
+  int tracksIn(const score::FilePath& path, const score::DocumentContext& ctx)
+      const noexcept override;
   void dropData(
       std::vector<ProcessDrop>& drops, const DroppedFile& data,
       const score::DocumentContext& ctx) const noexcept override;
@@ -42,6 +45,8 @@ struct SCORE_PLUGIN_MIDI_TEST_EXPORT MidiTrack
 
     //! Length in score's time: the file's quarters, half a second each.
     double durationInMs{};
+    //! The same, up to the end of the bar where it ends.
+    double wholeBarsInMs{};
   };
   static std::vector<MidiTrack::MidiSong>
   parse(const QMimeData& dat, const score::DocumentContext& ctx);

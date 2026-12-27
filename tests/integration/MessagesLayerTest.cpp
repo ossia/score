@@ -888,6 +888,7 @@ TEST_CASE("a layer goes up to the end with a start offset", "[messages][clips][g
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     const auto [name, uuid] = GENERATE(
         std::pair{"Messages", "6c1f2a0e-93f4-4d0b-8a57-51f0c7de8e2b"},
+        std::pair{"Track", "2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2"},
         std::pair{"Scenario", "de035912-5b03-49a8-bc4d-b2cba68e21d9"},
         std::pair{"Piano roll", "c189e507-3afa-4a53-9369-e38860e6bb2d"});
     INFO(name);

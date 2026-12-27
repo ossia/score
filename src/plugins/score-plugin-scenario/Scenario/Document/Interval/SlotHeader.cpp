@@ -599,7 +599,7 @@ void SlotDragOverlay::dropEvent(QGraphicsSceneDragDropEvent* event)
   const auto y = pos.y();
   const auto rect = interval.view()->boundingRect();
   const auto& itv = interval.model();
-  double height = 0.;
+  double height = interval.slotsTop();
   const int N
       = int(view == Slot::SmallView ? itv.smallView().size() : itv.fullView().size());
 

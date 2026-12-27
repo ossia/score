@@ -16,6 +16,7 @@
 #include <QRect>
 
 #include <functional>
+#include <optional>
 
 #include <score_plugin_curve_export.h>
 
@@ -74,6 +75,18 @@ public:
   //! Replaces the selected point arrays, or all of them if none is selected, by
   //! linear segments that follow them within the simplification tolerance.
   void convertSamplesToPoints();
+
+  //! What is selected is taken from further than the others, then the nearest
+  //! point. What would be taken lights up.
+  void setPicksNearest(bool);
+  bool picksNearest() const noexcept { return m_picksNearest; }
+  //! The point or the segment which is taken there
+  [[nodiscard]] QGraphicsItem* pick(QPointF scenePos) const;
+  //! No position: the mouse is not over the curve
+  void light(std::optional<QPointF> scenePos);
+  //! The tool of a press made now: where the nearest is picked, a curve that
+  //! never had the focus is edited from the first press.
+  [[nodiscard]] Curve::Tool tool() const noexcept;
 
   // Used to allow moving outside [0; 1] when in the panel view.
   bool boundedMove() const noexcept { return m_boundedMove; }
@@ -144,5 +157,7 @@ private:
   bool m_enabled = true;
   bool m_edited = false;
   bool m_boundedMove = true;
+  bool m_picksNearest = false;
+  std::optional<QPointF> m_mouse;
 };
 }

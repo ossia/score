@@ -5,6 +5,7 @@
 
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
+#include <Scenario/Application/ProcessAddedHandler.hpp>
 #include <Scenario/Commands/Cohesion/CreateCurves.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
@@ -106,10 +107,7 @@ Process::ProcessModel* Macro::createProcess(
 {
   auto process_cmd = new AddOnlyProcessToInterval{interval, key, data, pos};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
-    return &(*it);
-  return nullptr;
+  return created(interval, process_cmd->processId());
 }
 
 Process::ProcessModel* Macro::createProcess(
@@ -118,16 +116,14 @@ Process::ProcessModel* Macro::createProcess(
   auto process_cmd
       = new AddOnlyProcessToInterval{interval, data.key, data.customData, pos};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
+  const auto p = created(interval, process_cmd->processId());
+  if(p)
   {
-    auto& p = *it;
     if(!data.prettyName.isEmpty())
-      m.submit(new ChangeElementName<Process::ProcessModel>(p, data.prettyName));
-    begin(p);
-    return &p;
+      m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
   }
-  return nullptr;
+  return p;
 }
 
 void Macro::begin(const Process::ProcessModel& proc)
@@ -233,12 +229,7 @@ Macro::loadProcess(const IntervalModel& interval, const rapidjson::Value& procda
   auto process_cmd
       = new LoadOnlyLayerInInterval{interval, getStrongId(interval.processes), procdata};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
-  {
-    return &(*it);
-  }
-  return nullptr;
+  return added(interval, process_cmd->processId());
 }
 
 Process::ProcessModel*
@@ -386,7 +377,7 @@ Macro::duplicateProcess(const IntervalModel& itv, const Process::ProcessModel& p
 {
   auto cmd = new DuplicateOnlyProcessToInterval{itv, process};
   m.submit(cmd);
-  return itv.processes.at(cmd->processId());
+  return *added(itv, cmd->processId());
 }
 
 void Macro::pasteProcesses(
@@ -394,6 +385,8 @@ void Macro::pasteProcesses(
 {
   auto cmd = new PasteProcessesInInterval{copy, interval, mode, pos};
   m.submit(cmd);
+  for(const auto& id : cmd->processIds())
+    added(interval, id);
 }
 
 void Macro::pasteElements(
@@ -424,6 +417,7 @@ void Macro::moveProcess(
 {
   auto cmd = new Command::MoveProcess(old_interval, new_interval, proc);
   m.submit(cmd);
+  added(new_interval, cmd->newProcessId());
 }
 
 void Macro::moveSlot(
@@ -444,6 +438,7 @@ void Macro::moveSlot(
     m.submit(cmd);
     const auto& old_id = cmd->oldProcessId();
     const auto& new_id = cmd->newProcessId();
+    added(new_interval, new_id);
 
     if(old_id == old_slot.frontProcess)
     {
@@ -631,6 +626,58 @@ void Macro::submit(score::Command* cmd)
   m.submit(cmd);
 }
 
+static Process::ProcessModel* note(
+    auto& list, const IntervalModel& interval, const Id<Process::ProcessModel>& id)
+{
+  const auto proc = interval.processes.find(id);
+  if(proc == interval.processes.end())
+    return nullptr;
+  auto it = ossia::find_if(list, [&](const auto& a) { return a.interval == &interval; });
+  if(it == list.end())
+  {
+    it = list.emplace(list.end());
+    it->interval = &interval;
+  }
+  it->processes.push_back(&*proc);
+  return &*proc;
+}
+
+Process::ProcessModel*
+Macro::added(const IntervalModel& interval, const Id<Process::ProcessModel>& id)
+{
+  return note(m_added, interval, id);
+}
+
+Process::ProcessModel*
+Macro::created(const IntervalModel& interval, const Id<Process::ProcessModel>& id)
+{
+  note(m_created, interval, id);
+  return added(interval, id);
+}
+
+void Macro::completeAdded()
+{
+  const auto& handlers
+      = m.stack().context().app.interfaces<Scenario::ProcessAddedHandlerList>();
+  std::vector<const Process::ProcessModel*> processes;
+  const auto complete = [&](std::vector<Added>& list, auto handle) {
+    for(const auto& [interval, procs] : std::exchange(list, {}))
+    {
+      if(!interval)
+        continue;
+      processes.clear();
+      for(const auto& p : procs)
+        if(p)
+          processes.push_back(p);
+      if(!processes.empty())
+        for(auto& handler : handlers)
+          (handler.*handle)(*this, *interval, processes);
+    }
+  };
+  complete(m_created, &ProcessAddedHandler::created);
+  complete(m_added, &ProcessAddedHandler::added);
+}
+
 void Macro::addApplied(score::Command* cmd)
 {
   m.command()->addCommand(cmd);
@@ -638,6 +685,7 @@ void Macro::addApplied(score::Command* cmd)
 
 void Macro::commit()
 {
+  completeAdded();
   m.commit();
 }
 

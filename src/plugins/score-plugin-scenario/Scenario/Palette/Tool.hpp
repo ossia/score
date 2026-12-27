@@ -12,6 +12,7 @@ enum class Tool : uint8_t
   Select,
   Play,
   Playing,
+  Split,
 };
 
 inline constexpr bool isCreationTool(Tool t) noexcept

@@ -1353,6 +1353,10 @@ score_add_gfx_process_test(point4d_control GfxPoint4dControl.cpp)
 score_add_gfx_process_test(isf_inline_source GfxIsfInlineSource.cpp)
 score_add_gfx_process_test(images          GfxImagesProcess.cpp)
 score_add_gfx_process_test(video_text      GfxVideoTextProcess.cpp)
+# A gfx process removed while playing: its node's ports are freed with the
+# node, on the UI thread, not on audio.
+score_add_gfx_process_test(removed_while_playing GfxRemovedWhilePlaying.cpp
+                           score_plugin_engine)
 
 # The raw-raster family lives in score_plugin_threedim while the three other
 # shader families live in score_plugin_gfx, and the whole point of the drop
@@ -1377,6 +1381,8 @@ score_add_gfx_process_test(drop_empty_nodelist GfxDropEmptyNodelistAbort.cpp)
 # GfxContext through GfxExecutionAction, observed via SCORE_GFX_TRACE.
 score_add_gfx_process_test(edge_consume_latch GfxEdgeConsumeLatch.cpp)
 
+# The execution publishes its connections without a lock nor an allocation.
+score_add_gfx_process_test(connections_lock_free GfxConnectionsLockFree.cpp)
 
 # A bypassed node: its sources go straight to its sinks, and it keeps its state.
 score_add_gfx_process_test(bypass GfxBypass.cpp)

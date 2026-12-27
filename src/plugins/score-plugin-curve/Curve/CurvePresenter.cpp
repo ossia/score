@@ -40,6 +40,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QGraphicsScene>
+#include <QGuiApplication>
 #include <QMenu>
 #include <QSize>
 #include <QString>
@@ -496,6 +497,113 @@ void Presenter::setEdited(bool b)
     return;
   // The views of its points and segments, to grab them
   updateViews();
+}
+
+void Presenter::setPicksNearest(bool b)
+{
+  if(std::exchange(m_picksNearest, b) == b)
+    return;
+  m_view->setAcceptHoverEvents(b);
+  if(b)
+    con(m_editionSettings, &EditionSettings::toolChanged, this,
+        [this] { light(m_mouse); });
+  else
+    QObject::disconnect(&m_editionSettings, &EditionSettings::toolChanged, this, nullptr);
+}
+
+QGraphicsItem* Presenter::pick(QPointF scenePos) const
+{
+  if(!m_enabled)
+    return nullptr;
+  constexpr double selected_reach = 8., point_reach = 8., line_reach = 6.;
+  //! The ends of a selected segment are still there to take
+  constexpr double dot = 4.;
+  const auto pos = m_view->mapFromScene(scenePos);
+
+  const PointView *nearest{}, *nearestSelected{};
+  double distance = point_reach, distanceSelected = selected_reach;
+  for(const PointView& p : m_points)
+  {
+    const auto d = p.pos() - pos;
+    if(std::abs(d.x()) > point_reach)
+      continue;
+    const double pointDistance = std::hypot(d.x(), d.y());
+    if(pointDistance <= distance)
+    {
+      distance = pointDistance;
+      nearest = &p;
+    }
+    if(p.model().selection.get() && pointDistance <= distanceSelected)
+    {
+      distanceSelected = pointDistance;
+      nearestSelected = &p;
+    }
+  }
+  if(nearestSelected)
+    return const_cast<PointView*>(nearestSelected);
+  if(nearest && distance <= dot)
+    return const_cast<PointView*>(nearest);
+
+  const SegmentView *segment{}, *segmentSelected{};
+  double line = line_reach, lineSelected = selected_reach;
+  for(const SegmentView& s : m_segments)
+  {
+    const auto at = pos - s.pos();
+    if(at.x() < -selected_reach || at.x() > s.boundingRect().right() + selected_reach)
+      continue;
+    const double lineDistance = s.distance(at, selected_reach);
+    if(lineDistance <= line)
+    {
+      line = lineDistance;
+      segment = &s;
+    }
+    if(s.model().selection.get() && lineDistance <= lineSelected)
+    {
+      lineSelected = lineDistance;
+      segmentSelected = &s;
+    }
+  }
+  if(segmentSelected)
+    return const_cast<SegmentView*>(segmentSelected);
+  if(nearest)
+    return const_cast<PointView*>(nearest);
+  return const_cast<SegmentView*>(segment);
+}
+
+Tool Presenter::tool() const noexcept
+{
+  const auto current = m_editionSettings.tool();
+  if(current == Tool::Disabled && m_picksNearest)
+    return ApplicationPlugin::toolForModifiers(QGuiApplication::keyboardModifiers());
+  return current;
+}
+
+void Presenter::light(std::optional<QPointF> scenePos)
+{
+  m_mouse = scenePos;
+  const QGraphicsItem* lit = m_picksNearest && scenePos ? pick(*scenePos) : nullptr;
+  if(lit)
+  {
+    const bool point = lit->type() == PointView::Type;
+    switch(tool())
+    {
+      case Tool::Select:
+        break;
+      case Tool::SetSegment:
+        lit = point ? nullptr : lit;
+        break;
+      case Tool::Create:
+        lit = point ? lit : nullptr;
+        break;
+      default:
+        lit = nullptr;
+        break;
+    }
+  }
+  for(auto& p : m_points)
+    p.setLit(&p == lit);
+  for(auto& s : m_segments)
+    s.setLit(&s == lit);
 }
 
 void Presenter::enable()

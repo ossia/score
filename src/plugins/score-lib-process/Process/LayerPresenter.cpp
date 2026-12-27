@@ -177,6 +177,16 @@ double LayerPresenter::minimumAloneHeight() const
   return 0.;
 }
 
+void LayerPresenter::setContentFirst(bool b) noexcept
+{
+  m_contentFirst = b;
+}
+
+bool LayerPresenter::takesMouse(QPointF) const
+{
+  return true;
+}
+
 bool LayerPresenter::copy()
 {
   return false;

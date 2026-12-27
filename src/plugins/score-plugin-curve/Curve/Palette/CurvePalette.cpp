@@ -50,6 +50,8 @@ void ToolPalette::on_pressed(QPointF point)
   // tools grab, are there for this press already. The layer's focus, which
   // also says so, comes later.
   m_presenter.setEdited(true);
+  if(const auto tool = m_presenter.tool(); tool != editionSettings().tool())
+    editionSettings().setTool(tool);
 
   scenePoint = point;
   auto curvePoint = ScenePointToCurvePoint(m_presenter.view().mapFromScene(point));

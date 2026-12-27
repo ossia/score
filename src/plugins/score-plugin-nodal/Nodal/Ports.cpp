@@ -225,6 +225,87 @@ void PortsExecutor::lazy_init()
     else
       connect(nodal, &Process::ProcessModel::outletsChanged, this, &PortsExecutor::update);
   }
+  else
+  {
+    for(const auto shared : system().setup.findSharedPorts(block))
+      shared->changed.connect<&PortsExecutor::updateShared>(this);
+    updateShared();
+  }
+}
+
+void PortsExecutor::updateShared()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto& ctx = system();
+  const auto shared = ctx.setup.findSharedPorts(process());
+  if(!m_node || shared.empty())
+    return;
+
+  struct Edges
+  {
+    std::vector<ossia::edge_ptr> removed, added;
+  };
+  auto edges = std::make_unique<Edges>();
+  std::vector<Shared> now;
+  now.reserve(m_pairs.size());
+  edges->removed.reserve(m_shared.size());
+  edges->added.reserve(m_pairs.size());
+  for(const auto& p : m_pairs)
+  {
+    ossia::node_ptr from, to;
+    ossia::outlet_ptr out{};
+    ossia::inlet_ptr in{};
+    if(process().inputs())
+    {
+      for(const auto s : shared)
+        if(std::tie(from, out) = s->source(p.inner->id()); from)
+          break;
+      to = m_node;
+      in = p.in;
+    }
+    else
+    {
+      for(const auto s : shared)
+        if(std::tie(to, in) = s->sink(p.inner->id()); to)
+          break;
+      from = m_node;
+      out = p.out;
+    }
+    if(!from || !to || !out || !in || out->which() != in->which())
+      continue;
+    if(const auto it = ossia::find_if(
+           m_shared, [&](const Shared& s) { return s.from == out && s.to == in; });
+       it != m_shared.end())
+    {
+      now.push_back(std::move(*it));
+      m_shared.erase(it);
+      continue;
+    }
+    auto edge = ctx.execGraph->allocate_edge(
+        ossia::immediate_glutton_connection{}, out, in, from, to);
+    now.push_back({out, in, edge});
+    edges->added.push_back(std::move(edge));
+  }
+  for(auto& s : m_shared)
+    edges->removed.push_back(std::move(s.edge));
+  m_shared = std::move(now);
+  if(edges->removed.empty() && edges->added.empty())
+    return;
+
+  ctx.executionQueue.enqueue([edges = std::move(edges),
+                              wg = std::weak_ptr{ctx.execGraph},
+                              gcq = ctx.weakGCQueue()]() mutable {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(const auto g = wg.lock())
+    {
+      for(auto& e : edges->removed)
+        g->disconnect(e);
+      for(auto& e : edges->added)
+        g->connect(e);
+    }
+    if(auto q = gcq.lock())
+      q->enqueue(Execution::gc(std::move(edges)));
+  });
 }
 
 void PortsExecutor::cleanup()
@@ -236,6 +317,9 @@ void PortsExecutor::cleanup()
   for(auto& p : m_pairs)
     unregisterOuter(p, commands);
   commands.run_all();
+  for(const auto shared : system().setup.findSharedPorts(process()))
+    shared->changed.disconnect<&PortsExecutor::updateShared>(this);
+  m_shared.clear();
   m_pairs.clear();
   m_node.reset();
   ProcessComponent::cleanup();
@@ -365,6 +449,7 @@ void PortsExecutor::update()
   m_pairs = std::move(pairs);
   portsReplaced(&commands);
   commands.run_all();
+  updateShared();
 }
 
 void PortsExecutor::setThrough(

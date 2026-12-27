@@ -48,6 +48,9 @@ public:
     return date + contentShift();
   }
 
+  //! The parts of its interval, by date, which it never plays: a clip has a
+  //! window on its content.
+  virtual std::vector<std::pair<TimeVal, TimeVal>> unplayed() const { return {}; }
 };
 
 static const constexpr auto startId_val = 0;

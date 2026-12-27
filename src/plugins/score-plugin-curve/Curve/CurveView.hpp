@@ -32,7 +32,7 @@ public:
   explicit View(QGraphicsItem* parent) noexcept;
   ~View() override;
 
-  void setModel(const Curve::Presenter* p, const Curve::Model* m) noexcept;
+  void setModel(Curve::Presenter* p, const Curve::Model* m) noexcept;
   void setDirectDraw(bool) noexcept;
   bool directDraw() const noexcept { return m_directDraw; }
   void setDefaultWidth(double w) noexcept;
@@ -71,11 +71,14 @@ private:
   void keyPressEvent(QKeyEvent* ev) override;
   void keyReleaseEvent(QKeyEvent* ev) override;
 
+  void hoverMoveEvent(QGraphicsSceneHoverEvent* event) override;
+  void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override;
+
   void contextMenuEvent(QGraphicsSceneContextMenuEvent*) override;
 
   void drawEnvelope(QPainter& painter, QRectF exposed);
 
-  const Curve::Presenter* m_presenter{};
+  Curve::Presenter* m_presenter{};
   const Curve::Model* m_model{};
   // Of the model's points, rebuilt on the next paint after a change.
   score::MinMaxPyramid m_pyramid;

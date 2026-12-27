@@ -56,12 +56,14 @@ protected:
 
 private:
   const QPixmap& pixmap(const score::Brush& b);
+  void placeLabel();
   TimeSyncPresenter& m_presenter;
   VerticalExtent m_extent;
 
   QPointF m_clickedPoint{};
   const score::Brush* m_color{};
   bool m_selected{};
+  bool m_triggerActive{};
 
   score::SimpleTextItem m_text;
 };

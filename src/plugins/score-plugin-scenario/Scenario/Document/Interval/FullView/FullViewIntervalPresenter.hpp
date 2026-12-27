@@ -1,5 +1,6 @@
 #pragma once
 #include <QPointer>
+#include <Scenario/Document/Interval/FullView/IntervalRow.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
@@ -38,6 +39,7 @@ class NodalIntervalView;
 class SceneRow;
 class SnapLine;
 struct Timebars;
+class UnplayedParts;
 class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
     : public IntervalPresenter
 {
@@ -76,6 +78,8 @@ public:
   double slotsTop() const noexcept override;
   //! Null without scenes
   SceneRow* sceneRow() const noexcept { return m_sceneRow; }
+  //! Null when what holds the interval has none for it
+  IntervalRow* playedRow() const noexcept { return m_playedRow; }
   //! Something dropped on the ruler, in the scene. Returns whether it is taken.
   bool dropOnRuler(QPointF scenePos, const QMimeData& mime);
 
@@ -90,11 +94,15 @@ public:
   //! fraction of the interval's duration. nullopt for anything else.
   std::optional<double> soloPlayPercentage() const noexcept;
   void setSoloHeight(double h);
+  //! What holds the interval plays a part of it: the slots whose height was never
+  //! changed share this one.
+  void shareHeight(double h);
 
 private:
   void updateTimeBars();
   void updateSceneRow();
   void updateSceneRowWidth();
+  void placePlayedRow();
   void updateSharedHeight();
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
@@ -138,6 +146,7 @@ private:
   Timebars* m_timebars{};
   SceneRow* m_sceneRow{};
   SnapLine* m_snapLine{};
+  IntervalRow* m_playedRow{};
 
   MusicalGrid* m_grid{};
   //! Parent interval providing the grid's time signatures; its changes redraw
@@ -154,6 +163,10 @@ private:
   void pickProcessToAdd();
   EmptyPlace* m_emptyPlace{};
   AddLayerZone* m_addLayer{};
+
+  void updateUnplayed();
+  [[nodiscard]] std::vector<IntervalRow::SlotArea> layerAreas() const;
+  UnplayedParts* m_unplayed{};
 
   double slotHeight(const LayerData& ld) const noexcept;
   void createSoloSlot();

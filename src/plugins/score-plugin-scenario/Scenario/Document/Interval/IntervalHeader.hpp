@@ -38,7 +38,7 @@ public:
   virtual void on_textChanged() { }
 
 protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent* event) final override;
+  void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) final override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) final override;
 

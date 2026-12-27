@@ -50,6 +50,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DroppedFiles.hpp>
 #include <score_test/Project.hpp>
 
 #include <Fx/Looper/LooperView.hpp>
@@ -136,6 +137,7 @@ TEST_CASE("An audio take sent to the timeline is a looping sound at its date",
           "[looper][timeline][app]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -232,6 +234,7 @@ TEST_CASE("An audio take sent to the timeline plays with the Follow tempo it was
     DYNAMIC_SECTION("stretch " << int(stretch))
     {
       score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+        score::test::files_become_processes(ctx);
         auto* doc = score::test::new_document(ctx);
         REQUIRE(doc);
         auto* scenario = main_scenario(*doc);
@@ -295,6 +298,7 @@ TEST_CASE("A dropped take plays with the stretch its drag carries, and a plain d
 {
   using mode = ossia::audio_stretch_mode;
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -392,6 +396,7 @@ TEST_CASE("A MIDI take sent to the timeline is a MIDI clip as long as the loop",
           "[looper][timeline][app]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -449,6 +454,7 @@ TEST_CASE("A value take sent to the timeline is an automation for each number, h
           "[looper][timeline][app]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -534,6 +540,7 @@ TEST_CASE("A value take of lists of numbers is an automation for each index",
           "[looper][timeline][app]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -638,6 +645,7 @@ TEST_CASE("A take that began before the scenario is placed at its start, whole",
           "[looper][timeline][app]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -833,6 +841,7 @@ TEST_CASE("The MIDI looper's takes in the timeline: each file holds its pass, ea
     DYNAMIC_SECTION("Export " << int(files))
     {
       score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+        score::test::files_become_processes(ctx);
         auto* doc = score::test::new_document(ctx);
         REQUIRE(doc);
         auto* scenario = main_scenario(*doc);
@@ -951,6 +960,7 @@ TEST_CASE("A MIDI take recorded in the engine has the loop's quarters at the sco
     DYNAMIC_SECTION("at " << tempo << " bpm, " << (by_hand ? "stopped by hand" : "four bars of post-action"))
     {
       score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+        score::test::files_become_processes(ctx);
         auto* doc = score::test::new_document(ctx);
         REQUIRE(doc);
         auto* proc = score::test::add_process(*doc, midi_looper_uuid, {});
@@ -1067,6 +1077,7 @@ TEST_CASE("A MIDI take's clip is one process, and its loop settings survive a re
           "[looper][timeline][app][midi]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -1423,6 +1434,7 @@ TEST_CASE(
               << name(placing))
     {
       score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+        score::test::files_become_processes(ctx);
         auto* doc = score::test::new_document(ctx);
         REQUIRE(doc);
         auto* scenario = main_scenario(*doc);
@@ -1596,6 +1608,7 @@ TEST_CASE(
     "[looper][timeline][app][midi][exec][stopped]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* scenario = main_scenario(*doc);
@@ -1747,6 +1760,7 @@ TEST_CASE("Audio and value takes loop at their length, sent, dragged, or dropped
         << (w == where::send ? "sent" : w == where::new_box ? "dragged" : "dropped on a box"))
     {
       score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+        score::test::files_become_processes(ctx);
         auto* doc = score::test::new_document(ctx);
         REQUIRE(doc);
         auto* scenario = main_scenario(*doc);

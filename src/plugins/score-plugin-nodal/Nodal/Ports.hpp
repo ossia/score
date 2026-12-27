@@ -160,6 +160,14 @@ private:
     ossia::outlet_ptr out{};
     bool operator==(const Pair&) const noexcept = default;
   };
+  //! What brings to a clip what its track or its launcher receives, or the
+  //! reverse
+  struct Shared
+  {
+    ossia::outlet_ptr from{};
+    ossia::inlet_ptr to{};
+    std::shared_ptr<ossia::graph_edge> edge;
+  };
   //! Those that the block has now, with the ports of \p from that stay.
   std::vector<Pair> makePairs(const std::vector<Pair>& from) const;
   void registerOuter(Pair& p, Execution::Transaction& commands);
@@ -167,10 +175,12 @@ private:
   //! \p removed: the edges of the cables it replaces.
   void propagate(const Pair& p, Execution::Transaction& commands);
   void update();
+  void updateShared();
 
   std::shared_ptr<ossia::nodes::port_forward_node> m_node;
   std::weak_ptr<ossia::graph_node> m_bus;
   std::vector<Pair> m_pairs;
+  std::vector<Shared> m_shared;
 
   //! After those of the pairs, one per type
   std::vector<ossia::inlet_ptr> m_through;
