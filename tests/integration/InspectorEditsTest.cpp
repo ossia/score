@@ -1250,3 +1250,26 @@ TEST_CASE("The panel waits for a selection being drawn", "[integration][inspecto
     CHECK(score::test::wait_until([&] { return links().size() == 3; }));
   });
 }
+
+TEST_CASE("The rows stay at the top after an empty panel", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    f.inspect(*f.interval, *f.end);
+    const auto& list = ctx.interfaces<Inspector::InspectorWidgetList>();
+    auto* panel = f.window.findChild<QWidget*>("SummaryInspectorWidget");
+    REQUIRE(panel);
+    const auto color = [&] { return panel->findChild<QWidget*>("ObjectColor"); };
+    REQUIRE(color());
+    const int top = color()->mapTo(panel, QPoint{}).y();
+
+    // Nothing of it is listed
+    REQUIRE(list.update(panel, {&f.scenario, &f.scenario}));
+    REQUIRE(score::test::wait_until([&] { return !color(); }));
+
+    REQUIRE(list.update(panel, {f.interval, f.end}));
+    REQUIRE(score::test::wait_until([&] { return color() != nullptr; }));
+    score::test::settle(3);
+    CHECK(color()->mapTo(panel, QPoint{}).y() == top);
+  });
+}
