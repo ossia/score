@@ -4,6 +4,11 @@
 namespace Process
 {
 
+//! For load_inlet or load_outlet. Serialized as a mere Port, it would lack what
+//! these read.
+SCORE_LIB_PROCESS_EXPORT
+void save_port(DataStreamReader& s, const Port& port);
+
 // Unchecked, low-level functions (directly load from the factory)
 
 SCORE_LIB_PROCESS_EXPORT

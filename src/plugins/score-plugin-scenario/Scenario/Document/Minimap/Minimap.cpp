@@ -167,18 +167,23 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
       m_hidCursor = true;
     }
 
+    double past = 0.;
     if(m_gripLeft)
     {
       setLeftHandle(m_leftHandle + delta.x());
     }
     else if(m_gripRight)
     {
+      past = m_rightHandle + delta.x() - m_width;
       setRightHandle(m_rightHandle + delta.x());
     }
     else if(m_gripMid)
     {
       const auto dx = delta.x();
       const auto dy = delta.y();
+      // Everything is shown already
+      if(m_leftHandle < 0.5 && m_rightHandle > m_width - 0.5)
+        past = dy;
 
       auto newLeftHandle = std::max(m_leftHandle + dx - dy, 0.);
       auto newRightHandle = std::min(m_rightHandle + dx + dy, m_width);
@@ -193,7 +198,10 @@ void Minimap::mouseMoveEvent(QGraphicsSceneMouseEvent* ev)
       }
     }
 
-    visibleRectChanged(m_leftHandle, m_rightHandle);
+    if(past > 0.)
+      pulledPastEnd(past);
+    else
+      visibleRectChanged(m_leftHandle, m_rightHandle);
   }
   ev->accept();
 }

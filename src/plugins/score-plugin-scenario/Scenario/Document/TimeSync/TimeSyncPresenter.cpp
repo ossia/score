@@ -43,6 +43,9 @@ TimeSyncPresenter::TimeSyncPresenter(
   con(m_model, &TimeSyncModel::pendingTriggerChanged, this,
       [this](bool b) { m_triggerView->setPending(b); });
   m_triggerView->setPending(m_model.pendingTrigger());
+  con(m_model, &TimeSyncModel::latchTriggerChanged, this,
+      [this](bool b) { m_triggerView->setLatched(b); });
+  m_triggerView->setLatched(m_model.latchTrigger());
 
   con(m_model.metadata(), &score::ModelMetadata::ColorChanged, this,
       [this](const score::ColorRef& c) { m_view->changeColor(c.getBrush()); });

@@ -1718,6 +1718,13 @@ void Model::mapExternalFiles(Process::ExternalFileMap& map)
     map.readOnly(m_pluginPath, score::FileKind::Plugin);
 }
 
+QString Model::prettyName() const noexcept
+{
+  if(!metadata().touchedName() && m_plugin && m_plugin->desc && m_plugin->desc->name)
+    return QString::fromUtf8(m_plugin->desc->name);
+  return Process::ProcessModel::prettyName();
+}
+
 QString Model::effect() const noexcept
 {
   if(m_pluginPath.isEmpty() || m_pluginId.isEmpty())

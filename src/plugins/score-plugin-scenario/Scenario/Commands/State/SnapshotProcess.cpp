@@ -7,13 +7,17 @@
 #include <Process/ProcessState.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 
 #include <LocalTree/ScriptableProcessComponent.hpp>
 
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 namespace Scenario::Command
 {
@@ -95,5 +99,53 @@ void snapshotControlInState(
     return disp.rollback();
   disp.submit(new AddMessagesToState{state, messages});
   disp.commit();
+}
+
+namespace
+{
+template <typename Dispatcher>
+void submitSnapshot(
+    const IntervalModel& interval, const Id<Process::Scene>& id,
+    State::MessageList added, Dispatcher& disp)
+{
+  const auto scenes = interval.scenes();
+  const auto scene = scenes ? scenes->find(id) : nullptr;
+  if(!scene || added.empty())
+    return disp.rollback();
+  auto messages = scene->messages;
+  for(auto& m : added)
+  {
+    auto it = ossia::find_if(
+        messages, [&](const State::Message& r) { return r.address == m.address; });
+    if(it != messages.end())
+      it->value = std::move(m.value);
+    else
+      messages.push_back(std::move(m));
+  }
+  disp.submit(new SetSceneMessages{interval, id, std::move(messages)});
+  disp.commit();
+}
+}
+
+void snapshotProcessesInScene(
+    const IntervalModel& interval, const Id<Process::Scene>& scene,
+    const std::vector<const Process::ProcessModel*>& processes,
+    const score::DocumentContext& ctx)
+{
+  RedoMacroCommandDispatcher<SnapshotInState> disp{ctx.commandStack};
+  State::MessageList messages;
+  for(auto process : processes)
+    addProcess(messages, *process, disp, true);
+  submitSnapshot(interval, scene, std::move(messages), disp);
+}
+
+void snapshotControlInScene(
+    const IntervalModel& interval, const Id<Process::Scene>& scene,
+    const Process::ControlInlet& control, const score::DocumentContext& ctx)
+{
+  RedoMacroCommandDispatcher<SnapshotInState> disp{ctx.commandStack};
+  State::MessageList messages;
+  addControl(messages, control, disp);
+  submitSnapshot(interval, scene, std::move(messages), disp);
 }
 }

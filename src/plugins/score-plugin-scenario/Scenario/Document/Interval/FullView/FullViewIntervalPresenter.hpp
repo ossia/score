@@ -1,5 +1,6 @@
 #pragma once
 #include <QPointer>
+#include <Scenario/Document/Interval/FullView/IntervalRow.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
@@ -17,6 +18,7 @@ namespace Process
 {
 class DefaultHeaderDelegate;
 }
+class QMimeData;
 namespace Scenario
 {
 //! Space kept above the full view interval, for the time signature bar.
@@ -31,8 +33,12 @@ class Model;
 class MusicalGrid;
 class SlotView;
 class SlotHandle;
+class AddLayerZone;
+class EmptyPlace;
 class NodalIntervalView;
+class SceneRow;
 struct Timebars;
+class UnplayedParts;
 class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
     : public IntervalPresenter
 {
@@ -54,12 +60,24 @@ public:
 
   const std::vector<SlotPresenter>& getSlots() const { return m_slots; }
   double on_playPercentageChanged(double t);
+  //! Where the slot of a process is in the scene. Empty if it has none.
+  [[nodiscard]] QRectF slotRect(const Process::ProcessModel& proc) const;
 
   MusicalGrid& grid() const noexcept;
 
   void on_visibleRectChanged(QRectF);
 
   void setSnapLine(TimeVal t, bool enabled);
+
+  //! Above the interval's view: the ruler
+  double topMargin() const noexcept;
+  double slotsTop() const noexcept override;
+  //! Null without scenes
+  SceneRow* sceneRow() const noexcept { return m_sceneRow; }
+  //! Null when what holds the interval has none for it
+  IntervalRow* playedRow() const noexcept { return m_playedRow; }
+  //! Something dropped on the ruler, in the scene. Returns whether it is taken.
+  bool dropOnRuler(QPointF scenePos, const QMimeData& mime);
 
   /**
    * Shows only @p proc, as its full view (LayerFactory::makeFullView), its
@@ -72,9 +90,17 @@ public:
   //! fraction of the interval's duration. nullopt for anything else.
   std::optional<double> soloPlayPercentage() const noexcept;
   void setSoloHeight(double h);
+  //! What holds the interval plays a part of it: the slots whose height was never
+  //! changed share this one.
+  void shareHeight(double h);
 
 private:
   void updateTimeBars();
+  void updateSceneRow();
+  void updateSceneRowWidth();
+  void placeRows();
+  void placePlayedRow();
+  void updateSharedHeight();
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
@@ -115,6 +141,8 @@ private:
   QRectF m_sceneRect{};
 
   Timebars* m_timebars{};
+  SceneRow* m_sceneRow{};
+  IntervalRow* m_playedRow{};
 
   MusicalGrid* m_grid{};
   //! Parent interval providing the grid's time signatures; its changes redraw
@@ -124,9 +152,22 @@ private:
 
   const Scenario::Settings::Model& m_settings;
 
+  void updateEmptyPlace();
+  //! What is seen of the interval
+  [[nodiscard]] QRectF shownPart() const;
+  void on_drop(QPointF pos, const QMimeData& mime);
+  void pickProcessToAdd();
+  EmptyPlace* m_emptyPlace{};
+  AddLayerZone* m_addLayer{};
+
+  void updateUnplayed();
+  [[nodiscard]] std::vector<IntervalRow::SlotArea> layerAreas() const;
+  UnplayedParts* m_unplayed{};
+
   double slotHeight(const LayerData& ld) const noexcept;
   void createSoloSlot();
   QPointer<const Process::ProcessModel> m_solo;
   double m_soloHeight{300.};
+  double m_heightToShare{};
 };
 }

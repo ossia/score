@@ -187,6 +187,29 @@ void execPortDrag(QDrag* drag, Qt::DropActions actions = Qt::MoveAction);
 SCORE_LIB_PROCESS_EXPORT
 bool portDragWantsOutlet() noexcept;
 
+/**
+ * @brief Somewhere that is not a port, where a dragged cable can still go.
+ *
+ * E.g. what makes a port of the type of the cable. A port wins over it.
+ */
+class SCORE_LIB_PROCESS_EXPORT CableDropItem : public QGraphicsItem
+{
+public:
+  using QGraphicsItem::QGraphicsItem;
+  ~CableDropItem() override;
+  static const constexpr int Type = QGraphicsItem::UserType + 701;
+  int type() const final override { return Type; }
+
+  //! For a cable of this type that would end there, at an inlet if \p toInlet.
+  virtual bool acceptsCable(Process::PortType type, bool toInlet) const = 0;
+  //! Where the cable is drawn to, in the scene.
+  virtual QPointF cableEnd() const = 0;
+  //! A new cable from \p port, or the ends of these ones that come there.
+  virtual void
+  dropCable(const Process::Port& port, std::span<Process::Cable* const> moved)
+      = 0;
+};
+
 //! Marks the item that holds a port item with its label and control: a cable
 //! dragged anywhere over it goes to that port.
 SCORE_LIB_PROCESS_EXPORT

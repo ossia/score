@@ -137,6 +137,15 @@ QStringList lines(const QString& log, const QString& prefix)
   return res;
 }
 
+QStringList startingWith(const QStringList& all, QLatin1String prefix)
+{
+  QStringList res;
+  for(const auto& line : all)
+    if(line.startsWith(prefix))
+      res.push_back(line);
+  return res;
+}
+
 const char* audio_tone = R"QML(import Score
 Script {
   AudioOutlet { id: out; objectName: "out" }
@@ -1456,4 +1465,112 @@ TEST_CASE("Play from here in a hosted scenario while the score is stopped plays 
     CHECK(aPosition > 4000.);
     CHECK(aPosition < 6000.);
   }
+}
+
+namespace
+{
+const char* scenes_script = R"JS(
+Score.handles = true;
+const out = (s) => console.log("B8 " + s);
+const root = Score.rootInterval();
+const proc = Score.createProcess(root, "Smooth", "");
+const inlet = proc.inlets.find(p => p.name === "Amount");
+Score.addScene(root, "Verse");
+out("index " + Score.addScene(root, "Chorus"));
+Score.addScene(root, "Bridge");
+Score.setScene(root, "Bridge", {name: "Outro"});
+Score.moveScene(root, "Outro", 0);
+out("order " + Score.scenes(root).map(s => s.name).join(","));
+Score.removeScene(root, 0);
+out("left " + Score.scenes(root).map(s => s.name).join(","));
+Score.undo();
+out("undone " + Score.scenes(root).map(s => s.name).join(","));
+Score.redo();
+Score.addSceneMarker(root, "Chorus", 4000);
+Score.addSceneMarker(root, "Verse", 1000);
+out("markers " + JSON.stringify(Score.sceneMarkers(root)));
+Score.removeSceneMarker(root, 1000);
+Score.removeSceneMarker(root, 4000);
+out("no marker " + JSON.stringify(Score.sceneMarkers(root)));
+try { Score.removeSceneMarker(root, 4000); } catch(e) { out("missing " + e.message); }
+Score.setScene(root, "Chorus", {messages: [{address: "dev:/foo", value: 3}]});
+out("messages " + JSON.stringify(Score.scenes(root)[1].messages));
+Score.setScene(root, "Chorus", {trigger: "{ %dev:/foo% > 0.5 }"});
+out("trigger " + Score.scenes(root).map(s => s.trigger).join("|"));
+Score.undo();
+out("trigger undone " + Score.scenes(root).map(s => s.trigger).join("|"));
+Score.redo();
+try { Score.setScene(root, "Chorus", {trigger: "{ nothing"}); } catch(e) { out("wrong " + e.message); }
+Score.setScene(root, "Chorus", {trigger: null});
+out("trigger removed " + Score.scenes(root).map(s => s.trigger).join("|"));
+Score.followScene(inlet, {Verse: 0.25, Chorus: 0.75});
+out("follow " + JSON.stringify(Score.sceneValues(inlet)));
+Score.unfollowScene(inlet);
+out("unfollow " + JSON.stringify(Score.sceneValues(inlet)));
+Score.followScene(inlet, [0.25, 0.75]);
+out("follow " + JSON.stringify(Score.sceneValues(inlet)));
+try { Score.launchScene(root, "Nowhere"); } catch(e) { out("refused " + e.message); }
+let undo = -1;
+const stop = Score.onSceneChanged(root, (scene, previous) => out("scene " + scene + " after " + previous));
+const steps = [
+  () => { undo = Score.undoIndex ? Score.undoIndex() : 0; Score.play(); },
+  () => { Score.launchScene(root, "Verse", {quantization: "now"}); },
+  () => { out("current " + Score.currentScene(root)); Score.nextScene(root, {quantization: "now"}); },
+  () => { out("current " + Score.currentScene(root)); Score.launchScene(root, 1, {quantization: "8 bars"}); },
+  () => { out("pending " + Score.pendingScene(root)); Score.previousScene(root, {quantization: "now"}); },
+  () => { stop(); Score.launchScene(root, 1, {quantization: "now"}); },
+  () => { out("free " + Score.scenesHeld(root)); Score.holdScenes(root, true); },
+  () => { out("held " + Score.scenesHeld(root)); Score.backToTimeline(root); },
+  () => { out("back " + Score.scenesHeld(root)); },
+  () => { out("last " + Score.currentScene(root)); Score.undo(); out("undo " + JSON.stringify(Score.sceneValues(inlet))); out("END"); }
+];
+let i = 0;
+const timer = Qt.createQmlObject("import QtQuick; Timer { interval: 500; repeat: true }", Score);
+timer.triggered.connect(() => { if(i < steps.length) steps[i++](); });
+timer.start();
+)JS";
+}
+
+TEST_CASE("Scenes edited, followed and launched from the console", "[integration][js][scenes]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto script = dir.filePath("scenes.js");
+  writeFile(script, scenes_script);
+  const auto r = run(dir, script, "B8 END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+  const auto l = lines(r.log, "B8 ");
+  CHECK(l.contains("index 1"));
+  CHECK(l.contains("free false"));
+  CHECK(l.contains("held true"));
+  CHECK(l.contains("back false"));
+  CHECK(l.contains("order Outro,Verse,Chorus"));
+  CHECK(l.contains("left Verse,Chorus"));
+  CHECK(l.contains("undone Outro,Verse,Chorus"));
+  CHECK(l.contains(
+      "markers [{\"scene\":\"Verse\",\"time\":1000},{\"scene\":\"Chorus\",\"time\":4000}]"));
+  CHECK(l.contains("no marker []"));
+  CHECK(l.contains("missing Editor.removeSceneMarker: no scene marker at 4000"));
+  CHECK(l.contains(R"(messages [{"address":"dev:/foo","value":3}])"));
+  CHECK(l.filter("trigger | { %dev:/foo% > 0.5 }").size() == 1);
+  CHECK(l.contains("trigger undone |"));
+  CHECK(l.filter("wrong Editor.setScene: cannot parse").size() == 1);
+  CHECK(l.contains("trigger removed |"));
+  CHECK(l.count(R"(follow {"Chorus":0.75,"Verse":0.25})") == 2);
+  CHECK(l.contains("unfollow undefined"));
+  CHECK_FALSE(l.filter("refused ").isEmpty());
+  CHECK(
+      startingWith(l, QLatin1String{"scene "})
+      == QStringList{
+          "scene Verse after undefined", "scene Chorus after Verse",
+          "scene Verse after Chorus"});
+  CHECK(startingWith(l, QLatin1String{"current "}) == QStringList{"current Verse", "current Chorus"});
+  CHECK(l.contains("pending Chorus"));
+  CHECK(l.contains("last Chorus"));
+  // The last step was the table: playing added none
+  CHECK(l.contains("undo undefined"));
 }

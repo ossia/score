@@ -1,7 +1,9 @@
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 
+#include <Dataflow/Commands/CableHelpers.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -11,6 +13,8 @@
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flat_set.hpp>
+
+#include <vector>
 namespace Dataflow
 {
 
@@ -189,21 +193,26 @@ void replaceCable(
     m.commit();
 }
 
-void moveCableEndpoints(
-    const score::DocumentContext& ctx, std::span<Process::Cable* const> cables,
-    const Process::Port& newPort)
+bool moveCableEndpoints(
+    Scenario::Command::Macro& m, const score::DocumentContext& ctx,
+    std::span<Process::Cable* const> cables, const Process::Port& newPort)
 {
   auto& plug = ctx.model<Scenario::ScenarioDocumentModel>();
-
-  Scenario::Command::Macro m{new ReplaceCable, ctx};
   bool any = false;
   for(auto* cable : cables)
   {
     if(cable)
       any |= moveCableEndpoint(m, plug, ctx, *cable, newPort);
   }
+  return any;
+}
 
-  if(any)
+void moveCableEndpoints(
+    const score::DocumentContext& ctx, std::span<Process::Cable* const> cables,
+    const Process::Port& newPort)
+{
+  Scenario::Command::Macro m{new ReplaceCable, ctx};
+  if(moveCableEndpoints(m, ctx, cables, newPort))
     m.commit();
 }
 
@@ -212,23 +221,21 @@ void removeCablesInOneStep(
 {
   auto& plug = ctx.model<Scenario::ScenarioDocumentModel>();
 
-  Scenario::Command::Macro m{new RemoveCables, ctx};
-  bool any = false;
   // Only the cables the document still has: the caller may have kept the
   // pointers through an event loop
-  for(auto& cable : plug.cables)
-  {
+  std::vector<const Process::Cable*> there;
+  there.reserve(cables.size());
+  for(const auto& cable : plug.cables)
     if(ossia::contains(cables, &cable))
-    {
-      m.removeCable(plug, cable);
-      any = true;
-    }
-  }
+      there.push_back(&cable);
+  if(there.empty())
+    return;
 
-  if(any)
-    m.commit();
+  Scenario::Command::Macro m{new RemoveCables, ctx};
+  for(const auto* cable : there)
+    m.removeCable(plug, *cable);
+  m.commit();
 }
-
 
 CreateCable::CreateCable(
     const Scenario::ScenarioDocumentModel& dp, Id<Process::Cable> theCable,
@@ -243,7 +250,8 @@ CreateCable::CreateCable(
   {
     if(auto sinkProcess = Process::parentProcess(&sink))
     {
-      bool ok = false;
+      const auto host = sinkProcess->asHost();
+      bool ok = host && host->portOnDemand(Process::PortType::Audio, false);
       for(auto& outlets : sinkProcess->outlets())
       {
         if(outlets->type() == Process::PortType::Audio)
@@ -288,21 +296,18 @@ void CreateCable::redo(const score::DocumentContext& ctx) const
   if(!isValidCable(m_dat, ctx))
     return;
 
-  auto c = new Process::Cable{m_cable, m_dat, &model};
-
-  model.cables.add(c);
-  auto ext = m_model.extend(m_cable);
   auto source = m_dat.source.try_find(ctx);
-  if(source)
-    source->addCable(*c);
-  else
+  auto sink = m_dat.sink.try_find(ctx);
+  if(!source || !sink)
     return;
 
-  auto sink = m_dat.sink.try_find(ctx);
-  if(sink)
-    sink->addCable(*c);
-  else
-    return;
+  auto c = new Process::Cable{m_cable, m_dat, &model};
+  model.cables.add_quiet(c);
+  // The sink first: what the source no longer propagates is known to go there.
+  sink->addCable(*c);
+  source->addCable(*c);
+  Process::Cable* added[]{c};
+  notifyAddedCables(added, ctx);
 
   if(m_previousPropagate && *m_previousPropagate)
   {
@@ -351,11 +356,8 @@ RemoveCable::RemoveCable(
     const Scenario::ScenarioDocumentModel& dp, const Process::Cable& c)
     : m_model{dp}
     , m_cable{c.id()}
+    , m_data{saveCable(c, dp.context())}
 {
-  m_data.type = c.type();
-  m_data.source = c.source();
-  m_data.sink = c.sink();
-
   auto& source = c.source().find(dp.context());
   if(source.type() == Process::PortType::Audio)
   {
@@ -365,19 +367,13 @@ RemoveCable::RemoveCable(
 
 void RemoveCable::undo(const score::DocumentContext& ctx) const
 {
-  auto& model = m_model.find(ctx);
-  auto cable = new Process::Cable{m_cable, m_data, &model};
-  model.cables.add(cable);
-  auto source = cable->source().try_find(ctx);
-  auto sink = cable->sink().try_find(ctx);
-  SCORE_ASSERT(source);
-  SCORE_ASSERT(sink);
-  source->addCable(*cable);
-  sink->addCable(*cable);
+  if(restoreCables({{m_cable, m_data}}, ctx).empty())
+    return;
 
   if(m_previousPropagate)
   {
-    static_cast<Process::AudioOutlet&>(*source).setPropagate(*m_previousPropagate);
+    static_cast<Process::AudioOutlet&>(m_data.source.find(ctx))
+        .setPropagate(*m_previousPropagate);
   }
 }
 

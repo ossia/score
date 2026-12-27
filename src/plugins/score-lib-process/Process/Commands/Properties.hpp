@@ -10,8 +10,9 @@
 
 PROPERTY_COMMAND_T(Process, SetLoop, ProcessModel::p_loops, "Set process looping")
 SCORE_COMMAND_DECL_T(Process::SetLoop)
-PROPERTY_COMMAND_T(Process, SetProcessMuted, ProcessModel::p_muted, "Mute process")
-SCORE_COMMAND_DECL_T(Process::SetProcessMuted)
+PROPERTY_COMMAND_T(
+    Process, SetNodeState, ProcessModel::p_nodeState, "Change whether a process runs")
+SCORE_COMMAND_DECL_T(Process::SetNodeState)
 PROPERTY_COMMAND_T(
     Process, SetProcessScriptable, ProcessModel::p_scriptable, "Set process scriptable")
 SCORE_COMMAND_DECL_T(Process::SetProcessScriptable)
@@ -31,6 +32,21 @@ SCORE_COMMAND_DECL_T(Process::SetNodeFoldMode)
 
 namespace Process
 {
+//! Undoing it brings back the state the process had, which may be a bypass.
+class SetProcessMuted final
+    : public score::PropertyCommand_T<ProcessModel::p_nodeState>
+{
+  SCORE_COMMAND_DECL(Process::CommandFactoryName(), SetProcessMuted, "Mute process")
+public:
+  SetProcessMuted(const ProcessModel& proc, bool muted)
+      : PropertyCommand_T{
+            proc, muted          ? NodeState::Muted
+                  : proc.muted() ? NodeState::On
+                                 : proc.nodeState()}
+  {
+  }
+};
+
 //! p_duration is read-only and typed in flicks, so this cannot be a
 //! PROPERTY_COMMAND_T. The expand mode is a parameter rather than read from the
 //! edition settings, which live above this library: the caller supplies it, so
@@ -102,6 +118,13 @@ private:
 class MoveNodesMacro final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), MoveNodesMacro, "Move nodes")
+};
+
+//! The state of several processes, in one step.
+class SCORE_LIB_PROCESS_EXPORT SetNodeStates final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(
+      CommandFactoryName(), SetNodeStates, "Change whether processes run")
 };
 
 //! Control values written during a playback run with "Record playback" on.

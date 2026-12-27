@@ -141,6 +141,13 @@ SCORE_LIB_BASE_EXPORT
 QByteArray relativizePresetPaths(
     const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept;
 
+//! The data of objects copied from the project of `from`, for that of `to`: each JSON
+//! string in it, at any depth, that is a <PROJECT>: path names the same file. Data
+//! with none, or that is not JSON, comes back byte for byte.
+SCORE_LIB_BASE_EXPORT
+QByteArray moveProjectPaths(
+    const QByteArray& data, const PathRoots& from, const PathRoots& to) noexcept;
+
 //! Rewrite `name` into something creatable on every filesystem score runs on:
 //! no reserved characters, no Windows device names, no trailing dot or space,
 //! and short enough to survive a deep destination folder.

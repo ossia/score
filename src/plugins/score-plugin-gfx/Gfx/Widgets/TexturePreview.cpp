@@ -171,7 +171,7 @@ void TexturePreview::detach()
 
 QImage TexturePreview::image() const
 {
-  if(!m_readback)
+  if(!m_readback || (attached() && !m_ctx->preview_is_drawn(m_id)))
     return {};
   // Taken: the next frame is read back
   if(attached())

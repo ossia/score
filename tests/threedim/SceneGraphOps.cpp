@@ -397,7 +397,7 @@ TEST_CASE("SceneGroup applies its own TRS and defaults its name",
   CHECK(t->scale[2] == Approx(8.f));
 }
 
-TEST_CASE("SceneGroup takes the first non-zero active camera and merges cameras",
+TEST_CASE("SceneGroup takes the last non-zero active camera and merges cameras",
           "[threedim][scene][group]")
 {
   Threedim::SceneGroup n;
@@ -407,23 +407,30 @@ TEST_CASE("SceneGroup takes the first non-zero active camera and merges cameras"
   auto s0 = make_state({make_node("a", 1)});
   s0->cameras = std::make_shared<std::vector<ossia::camera_component_ptr>>(
       std::vector<ossia::camera_component_ptr>{camA});
-  // No active camera on the first input: the second one's must win.
   auto s1 = make_state({make_node("b", 2)});
   s1->cameras = std::make_shared<std::vector<ossia::camera_component_ptr>>(
       std::vector<ossia::camera_component_ptr>{camB});
   s1->active_camera_id.value = 77;
   auto s2 = make_state({make_node("c", 3)});
   s2->active_camera_id.value = 99;
+  s2->environment.ambient_intensity = 0.25f;
+  s2->environment.params_set = ossia::scene_environment::params_ambient;
+  s1->environment.exposure = 3.f;
+  s1->environment.params_set = ossia::scene_environment::params_exposure_gamma;
+  auto s3 = make_state({make_node("d", 4)});
 
   n.inputs.scene0.scene.state = s0;
   n.inputs.scene1.scene.state = s1;
   n.inputs.scene2.scene.state = s2;
+  n.inputs.scene3.scene.state = s3;
   n.inputs.scale.value = {1.f, 1.f, 1.f};
 
   n();
   const auto& st = n.outputs.scene_out.scene.state;
   REQUIRE(st);
-  CHECK(st->active_camera_id.value == 77);
+  CHECK(st->active_camera_id.value == 99);
+  CHECK(st->environment.exposure == 3.f);
+  CHECK(st->environment.ambient_intensity == 0.25f);
   REQUIRE(st->cameras);
   REQUIRE(st->cameras->size() == 2);
   CHECK((*st->cameras)[0].get() == camA.get());

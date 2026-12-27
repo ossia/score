@@ -78,9 +78,8 @@ void restoreOutletsAndCables(
     Dataflow::removeCables(Dataflow::saveCables(objs, ctx), ctx);
     set();
     p.restoreOutlets(saved);
-    cables = Dataflow::restoreCablesWithoutTouchingPorts(
+    cables = Dataflow::restoreCablesQuietly(
         Dataflow::retargetCablesToPorts(saved.cables, p, ctx), ctx);
-    Dataflow::reattachCablesToPorts(cables, ctx);
   }
   Dataflow::notifyAddedCables(cables, ctx);
 }
@@ -498,9 +497,8 @@ private:
       ProcessModel::OutletChanges once{p};
       (p.*Property_T::set)(v);
       loadOutlets(p);
-      cables = Dataflow::restoreCablesWithoutTouchingPorts(
+      cables = Dataflow::restoreCablesQuietly(
           Dataflow::retargetCablesToPorts(m_saved.cables, p, ctx), ctx);
-      Dataflow::reattachCablesToPorts(cables, ctx);
     }
     Dataflow::notifyAddedCables(cables, ctx);
   }

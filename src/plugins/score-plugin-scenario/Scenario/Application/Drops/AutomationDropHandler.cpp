@@ -49,16 +49,8 @@ DropScenario::DropScenario()
 bool DropScenario::drop(
     const ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
 {
-  if(mime.hasUrls())
-  {
-    const auto& doc = pres.context().context;
-    auto& sm = pres.model();
-    auto path = mime.urls().first().toLocalFile();
-    if(QFileInfo{path}.suffix() == QLatin1String(Library::snippetSuffix()))
-      return insertSnippet(pres, pos, path);
-  }
-
-  return false;
+  const auto path = draggedSnippet(mime);
+  return !path.isEmpty() && dropSnippet(pres, pos, path);
 }
 
 DropScoreInScenario::DropScoreInScenario()
@@ -176,6 +168,13 @@ static void getAddressesRecursively(
   }
 }
 
+bool AutomationDropHandler::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasFormat(score::mime::nodelist());
+}
+
 bool AutomationDropHandler::drop(
     const score::DocumentContext& ctx, const IntervalModel& cst, QPointF p,
     const QMimeData& mime)
@@ -221,6 +220,14 @@ bool AutomationDropHandler::drop(
   {
     return false;
   }
+}
+
+bool DropScoreInInterval::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasUrls()
+         && QFileInfo{mime.urls().first().toLocalFile()}.suffix() == "score";
 }
 
 bool DropScoreInInterval::drop(
@@ -285,15 +292,18 @@ bool DropScoreInInterval::drop(
 }
 
 
+bool DropSnippetInInterval::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return !draggedSnippet(mime).isEmpty();
+}
+
 bool DropSnippetInInterval::drop(
     const score::DocumentContext& doc, const IntervalModel& interval, QPointF p,
     const QMimeData& mime)
 {
-  if(!mime.hasUrls())
-    return false;
-  const auto path = mime.urls().first().toLocalFile();
-  if(QFileInfo{path}.suffix() != QLatin1String(Library::snippetSuffix()))
-    return false;
-  return insertSnippetInInterval(doc, interval, p, path);
+  return canDrop(doc, interval, mime)
+         && dropSnippetInInterval(doc, interval, p, draggedSnippet(mime));
 }
 }

@@ -1,9 +1,13 @@
 #include "PasteAnchors.hpp"
 
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Process.hpp>
+#include <Process/Scene/Scene.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 #include <Process/State/MessageNode.hpp>
 
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
@@ -20,6 +24,7 @@
 #include <ossia/detail/hash.hpp>
 
 #include <algorithm>
+#include <optional>
 
 namespace Scenario
 {
@@ -37,7 +42,7 @@ bool hasAnchors(const rapidjson::Value& copy)
   if(copy.IsObject())
   {
     for(auto& m : copy.GetObject())
-      if(m.name == "Target" || hasAnchors(m.value))
+      if(m.name == "Target" || m.name == "SceneFollow" || hasAnchors(m.value))
         return true;
   }
   else if(copy.IsArray())
@@ -96,10 +101,10 @@ void remapCopiedAnchors(QObject& root, const CopiedPaths& paths)
     });
   }
 
-  LocalTree::AnchorMapping map = [&](const std::shared_ptr<const State::Anchor>& a)
-      -> std::shared_ptr<const State::Anchor> {
-    const auto& path = a->target.vec();
-    // The first of the moved objects the anchor is in, as they are listed
+  //! Where the copy of what is at this path is, if it was copied
+  const auto moved = [&](const ObjectPath& target) -> std::optional<ObjectPath> {
+    const auto& path = target.vec();
+    // The first of the moved objects the path is in, as they are listed
     std::size_t found = paths.moved.size();
     forEachPrefixHash(path, [&](std::size_t n, std::size_t h) {
       if(auto it = byPrefix.find(h); it != byPrefix.end())
@@ -112,13 +117,20 @@ void remapCopiedAnchors(QObject& root, const CopiedPaths& paths)
         }
     });
     if(found == paths.moved.size())
-      return paths.sameDocument ? a : nullptr;
+      return std::nullopt;
 
-    auto moved = paths.moved[found].second.vec();
-    moved.insert(
-        moved.end(), path.begin() + paths.moved[found].first.vec().size(), path.end());
-    return std::make_shared<const State::Anchor>(
-        State::Anchor{ObjectPath{std::move(moved)}, a->member});
+    auto res = paths.moved[found].second.vec();
+    res.insert(
+        res.end(), path.begin() + paths.moved[found].first.vec().size(), path.end());
+    return ObjectPath{std::move(res)};
+  };
+
+  LocalTree::AnchorMapping map = [&](const std::shared_ptr<const State::Anchor>& a)
+      -> std::shared_ptr<const State::Anchor> {
+    if(auto target = moved(a->target))
+      return std::make_shared<const State::Anchor>(
+          State::Anchor{*std::move(target), a->member});
+    return paths.sameDocument ? a : nullptr;
   };
 
   forEach<StateModel>(root, [&](StateModel& state) {
@@ -138,12 +150,34 @@ void remapCopiedAnchors(QObject& root, const CopiedPaths& paths)
     LocalTree::mapAnchors(e, map);
     sync.setExpression(e);
   });
+  forEach<Process::Inlet>(root, [&](Process::Inlet& inlet) {
+    const auto follow = inlet.savedSceneFollow();
+    if(!follow || !follow->hasTable())
+      return;
+    if(auto owner = moved(follow->owner))
+    {
+      auto copy = *follow;
+      copy.owner = *std::move(owner);
+      inlet.setSceneFollow(std::move(copy));
+    }
+  });
   forEach<Process::Port>(root, [&](Process::Port& port) {
     if(auto acc = port.address(); acc.address.anchor)
     {
       acc.address.anchor = map(acc.address.anchor);
       port.setAddress(acc);
     }
+  });
+  forEach<QObject>(root, [&](QObject& obj) {
+    if(auto* holder = dynamic_cast<LocalTree::AddressHolder*>(&obj))
+      holder->mapAddresses([&](const State::AddressAccessor& acc)
+                               -> std::optional<State::AddressAccessor> {
+        if(!acc.address.anchor)
+          return std::nullopt;
+        auto next = acc;
+        next.address.anchor = map(acc.address.anchor);
+        return next;
+      });
   });
 }
 
@@ -158,6 +192,10 @@ void followPasted(const score::DocumentContext& ctx, const std::vector<QObject*>
     forEach<EventModel>(*obj, [&](EventModel& o) { tree->follow(o); });
     forEach<TimeSyncModel>(*obj, [&](TimeSyncModel& o) { tree->follow(o); });
     forEach<Process::Port>(*obj, [&](Process::Port& o) { tree->follow(o); });
+    forEach<QObject>(*obj, [&](QObject& o) {
+      if(dynamic_cast<LocalTree::AddressHolder*>(&o))
+        tree->follow(o);
+    });
   }
 }
 

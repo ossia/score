@@ -26,6 +26,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DroppedFiles.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Recording.hpp>
 
@@ -112,6 +113,7 @@ TEST_CASE(
     "[integration][media][sound][drop]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto hit = writeClip(dir.filePath("hit.wav"), Tag::OneShot);
@@ -245,6 +247,7 @@ TEST_CASE(
     "[integration][sound][drop]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto path = writeClip(dir.filePath("riff 120bpm.wav"), Tag::Octave);
@@ -284,6 +287,7 @@ TEST_CASE(
 TEST_CASE("A multi-file drop reuses its initial metadata", "[integration][sound][drop]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     auto* doc = score::test::new_document(ctx);
@@ -407,7 +411,7 @@ std::vector<float> renderClip(
     ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
     p.state(tick);
     node.run(tick, ossia::exec_state_facade{&state});
-    node.disable();
+    node.requested_tokens.clear();
     ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
     REQUIRE(audio->channels() > output);
     const auto& channel = audio->channel(output);
@@ -574,8 +578,8 @@ void checkRunningInterval(
       tempo = token.tempo;
       node->run(token, ossia::exec_state_facade{&state});
     }
-    node->disable();
-    interval.node->disable();
+    node->requested_tokens.clear();
+    interval.node->requested_tokens.clear();
     ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
     CAPTURE(n);
     REQUIRE(count == 1);
@@ -600,6 +604,7 @@ TEST_CASE(
     "[integration][media][sound][drop][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto hit = writeClip(dir.filePath("hit.wav"), Tag::OneShot);
@@ -798,6 +803,7 @@ TEST_CASE(
     "[nodal][sound][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const auto path = writeClip(dir.filePath("source.wav"), Tag::Region);

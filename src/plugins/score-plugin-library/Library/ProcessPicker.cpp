@@ -32,6 +32,7 @@
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <Library/ProcessesItemModel.hpp>
+#include <Library/Search.hpp>
 #include <Library/Snippet.hpp>
 
 #include <algorithm>
@@ -57,11 +58,6 @@ using IdentMap = ossia::hash_map<Ident, T, IdentHash>;
 constexpr auto recentSetting = "Library/RecentProcesses";
 constexpr int maxRecent = 12;
 constexpr int maxResults = 300;
-//! Ranks of rankOf, then for the presets found by their name
-constexpr int presetRank = 5;
-//! Up to this rank the name itself answers what was typed: it is that name,
-//! starts with it or has it as a word
-constexpr int directRank = 2;
 constexpr QSize pickerSize{1180, 540};
 //! Around the text of a row, above and below
 constexpr int rowPadding = 10;
@@ -247,7 +243,11 @@ private:
 //! a search
 struct Row
 {
-  //! -1 for a heading
+  static constexpr int Heading = -1;
+  //! PickerOptions::other
+  static constexpr int Other = -2;
+
+  //! A process, or one of the above
   int entry{};
   int preset{-1};
   //! Which of the headings it is, the name of a folder
@@ -274,10 +274,12 @@ class Results final : public QAbstractTableModel
 {
 public:
   Results(
-      const Snapshot& s, const std::vector<Process::Preset>& p, QObject* parent)
+      const Snapshot& s, const std::vector<Process::Preset>& p,
+      const std::optional<OtherChoice>& other, QObject* parent)
       : QAbstractTableModel{parent}
       , snapshot{s}
       , presets{p}
+      , other{other}
   {
   }
 
@@ -292,7 +294,7 @@ public:
 
   Qt::ItemFlags flags(const QModelIndex& idx) const override
   {
-    if(idx.isValid() && ossia::valid_index(idx.row(), rows) && rows[idx.row()].entry < 0)
+    if(idx.isValid() && ossia::valid_index(idx.row(), rows) && rows[idx.row()].entry == Row::Heading)
       return Qt::NoItemFlags;
     return QAbstractTableModel::flags(idx);
   }
@@ -317,6 +319,19 @@ public:
     if(!idx.isValid() || !ossia::valid_index(idx.row(), rows))
       return {};
     const auto& r = rows[idx.row()];
+    if(r.entry == Row::Other)
+    {
+      switch(role)
+      {
+        case Qt::DisplayRole:
+          return other->name;
+        case Qt::DecorationRole:
+          return other->icon;
+        case GroupEndRole:
+          return true;
+      }
+      return {};
+    }
     if(r.entry < 0)
     {
       switch(role)
@@ -351,30 +366,12 @@ public:
 
   const Snapshot& snapshot;
   const std::vector<Process::Preset>& presets;
+  const std::optional<OtherChoice>& other;
   std::vector<Row> rows;
   std::vector<QString> headings;
   //! How many of the categories of its processes the category shown is
   int shownDepth{};
 };
-
-//! How well `name` matches `q`: lower is better
-int rankOf(const QString& name, const QString& q)
-{
-  if(name.compare(q, Qt::CaseInsensitive) == 0)
-    return 0;
-  if(name.startsWith(q, Qt::CaseInsensitive))
-    return 1;
-  const int i = name.indexOf(q, 0, Qt::CaseInsensitive);
-  if(i > 0)
-  {
-    // At the start of a word: "lowpass" in "Ladder lowpass", "Pass" in "LowPass"
-    const QChar before = name[i - 1];
-    if(!before.isLetterOrNumber() || (before.isLower() && name[i].isUpper()))
-      return 2;
-    return 3;
-  }
-  return 4;
-}
 
 bool hasCommandModifier(const QKeyEvent& ev)
 {
@@ -700,13 +697,21 @@ struct ProcessPicker::Impl
   {
     const auto& entries = snapshot->entries;
     accepted.assign(entries.size() + 1, 0);
+    suited.assign(entries.size(), 0);
     ossia::hash_map<const Process::ProcessModelFactory*, bool> kinds;
+    ossia::hash_map<const Process::ProcessModelFactory*, int> suits;
     for(std::size_t i = 0; i < entries.size(); i++)
     {
       auto [it, inserted] = kinds.try_emplace(entries[i].factory, false);
       if(inserted)
         it->second = acceptsKind(*entries[i].factory);
       accepted[i + 1] = accepted[i] + (it->second ? 1 : 0);
+      if(!options.first || !it->second)
+        continue;
+      auto [suit, added] = suits.try_emplace(entries[i].factory, 0);
+      if(added)
+        suit->second = options.first(entries[i].factory->descriptor(QString{}));
+      suited[i] = suit->second;
     }
 
     // The ranks of the last ones picked, read once
@@ -720,6 +725,15 @@ struct ProcessPicker::Impl
           recentRank[it->second] = int(r);
           recentRows.push_back(Row{it->second});
         }
+    suitedFirst(recentRows.begin(), recentRows.end());
+  }
+
+  //! Each group keeps its order
+  void suitedFirst(std::vector<Row>::iterator from, std::vector<Row>::iterator to) const
+  {
+    if(options.first)
+      std::ranges::stable_sort(
+          from, to, std::greater{}, [this](const Row& r) { return suited[r.entry]; });
   }
 
   ProcessPicker& self;
@@ -733,6 +747,8 @@ struct ProcessPicker::Impl
 
   //! Prefix sums of the entries accepted here, for counts by folder
   std::vector<int> accepted;
+  //! What PickerOptions::first says of each
+  std::vector<int> suited;
   std::vector<int> recentRank;
   std::vector<Row> recentRows;
   bool refreshQueued{};
@@ -744,7 +760,7 @@ struct ProcessPicker::Impl
   QListWidget* presets{};
   QTreeWidgetItem* all{};
   //! What is searched, for the rows to show it
-  QStringList words;
+  SearchQuery query;
 
   //! What the picker is narrowed to when opened from a port
   QWidget* portChip{};
@@ -784,7 +800,7 @@ struct ProcessPicker::Impl
     const auto d = f.descriptor(QString{});
     const auto has = [&d](const PortFilter& p) {
       const auto& list = p.inlet ? d.inlets : d.outlets;
-      if(!list)
+      if(!list || (!p.inlet && ossia::contains(d.outletsOnDemand, p.type)))
         return true;
       if(p.first)
         return !list->empty() && list->front() == p.type;
@@ -832,9 +848,14 @@ struct ProcessPicker::Impl
     addFolders(snapshot->roots, nullptr);
     all = addSpecial(0, QObject::tr("All"), All, std::size_t(accepted.back()));
     all->setData(0, GroupEndRole, true);
-    QTreeWidgetItem* first = categories->topLevelItem(1);
+    QTreeWidgetItem* first = options.first ? all : categories->topLevelItem(1);
     if(!recentRows.empty())
-      first = addSpecial(0, QObject::tr("Recent"), Recent, recentRows.size());
+    {
+      const auto recent
+          = addSpecial(0, QObject::tr("Recent"), Recent, recentRows.size());
+      if(!options.first || suited[recentRows.front().entry] == std::ranges::max(suited))
+        first = recent;
+    }
     return first ? first : all;
   }
 
@@ -868,6 +889,7 @@ struct ProcessPicker::Impl
     for(int i = begin; i < end; i++)
       if(isAccepted(i))
         rows.push_back(Row{i});
+    suitedFirst(rows.begin(), rows.end());
     return rows;
   }
 
@@ -886,18 +908,21 @@ struct ProcessPicker::Impl
     if(prefix)
       name = prefix->isEmpty() ? folder.name : *prefix + QStringLiteral(" / ") + folder.name;
     bool headed = !name;
+    std::ptrdiff_t own = 0;
     for(int e : folder.own)
     {
       if(!isAccepted(e))
         continue;
+      own++;
       if(!headed)
       {
-        rows.push_back(Row{-1, -1, int(headings.size())});
+        rows.push_back(Row{Row::Heading, -1, int(headings.size())});
         headings.push_back(*name);
         headed = true;
       }
       rows.push_back(Row{e});
     }
+    suitedFirst(rows.end() - own, rows.end());
     for(int sub : folder.folders)
       folderRows(sub, name ? name : QString{}, rows, headings);
   }
@@ -912,10 +937,10 @@ struct ProcessPicker::Impl
     switch(item->data(0, KindRole).toInt())
     {
       case Recent:
-        setRows(recentRows, 0);
+        setRows(withOther(recentRows), 0);
         break;
       case All:
-        setRows(rowsIn(0, int(snapshot->entries.size())), 0);
+        setRows(withOther(rowsIn(0, int(snapshot->entries.size()))), 0);
         break;
       default: {
         const int f = item->data(0, FolderRole).toInt();
@@ -928,62 +953,52 @@ struct ProcessPicker::Impl
     }
   }
 
+  std::vector<Row> withOther(std::vector<Row> rows) const
+  {
+    if(options.other)
+      rows.insert(rows.begin(), Row{Row::Other});
+    return rows;
+  }
+
   void runSearch(const QString& text)
   {
-    words = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    if(words.isEmpty())
+    query = SearchQuery{text};
+    if(query.empty())
     {
       showCategory(categories->currentItem());
       return;
     }
 
-    // The processes of score whose name answers the search come before
-    // what comes from elsewhere: plug-ins and the files of the library, which
-    // are that of a process (a shader, a script) and carry its data.
     struct Scored
     {
       Row row;
       int rank{};
-      bool later{};
     };
     std::vector<Scored> found;
     const auto& entries = snapshot->entries;
+    using Kind = SearchQuery::Kind;
     for(int i = 0; i < int(entries.size()); i++)
     {
       if(!isAccepted(i))
         continue;
       const auto& e = entries[i];
-      const bool all = std::all_of(words.begin(), words.end(), [&](const QString& w) {
-        return e.name.contains(w, Qt::CaseInsensitive)
-               || e.where.contains(w, Qt::CaseInsensitive)
-               || e.searchText.contains(w, Qt::CaseInsensitive);
-      });
-      if(all)
-      {
-        const int rank = rankOf(e.name, words.front());
-        const bool internal = e.id.effect.isEmpty();
-        found.push_back({Row{i}, rank, !(internal && rank <= directRank)});
-      }
+      if(const auto rank = query.rank(
+             e.id.effect.isEmpty() ? Kind::Process : Kind::File, e.name, e.searchText, e.where))
+        found.push_back({Row{i}, *rank});
     }
 
     // The presets named like it, under their process
     if(options.presets)
     {
-      const QString whole = words.join(QLatin1Char(' '));
       const auto& list = plugin.presets;
       for(int p = 0; p < int(list.size()); p++)
-      {
-        if(!list[p].name.contains(whole, Qt::CaseInsensitive))
-          continue;
-        if(auto it = snapshot->byId.find(list[p].key); it != snapshot->byId.end())
-          if(isAccepted(it->second))
-            found.push_back({Row{it->second, p}, presetRank, true});
-      }
+        if(const auto rank = query.rank(Kind::Preset, list[p].name))
+          if(auto it = snapshot->byId.find(list[p].key); it != snapshot->byId.end())
+            if(isAccepted(it->second))
+              found.push_back({Row{it->second, p}, *rank});
     }
 
     const auto better = [&](const Scored& a, const Scored& b) {
-      if(a.later != b.later)
-        return b.later;
       if(a.rank != b.rank)
         return a.rank < b.rank;
       const int ra = recentRank[a.row.entry], rb = recentRank[b.row.entry];
@@ -1007,6 +1022,8 @@ struct ProcessPicker::Impl
     rows.reserve(found.size());
     for(auto& f : found)
       rows.push_back(f.row);
+    if(options.other && query.rank(Kind::Process, options.other->name))
+      rows = withOther(std::move(rows));
     setRows(std::move(rows), 0);
   }
 
@@ -1016,11 +1033,18 @@ struct ProcessPicker::Impl
     // The first process: the headings cannot be chosen
     const auto& shown = results->rows;
     const auto first = std::find_if(
-        shown.begin(), shown.end(), [](const Row& r) { return r.entry >= 0; });
+        shown.begin(), shown.end(), [](const Row& r) { return r.entry != Row::Heading; });
     if(first != shown.end())
       processes->setCurrentIndex(results->index(int(first - shown.begin()), 0));
     else
       showPresets();
+  }
+
+  bool isOtherCurrent() const
+  {
+    const int row = processes->currentIndex().row();
+    return ossia::valid_index(row, results->rows)
+           && results->rows[row].entry == Row::Other;
   }
 
   const Row* currentRow() const
@@ -1101,7 +1125,11 @@ struct ProcessPicker::Impl
     if(d.inlets)
       ports.push_back(QObject::tr("In: %1").arg(portList(*d.inlets)));
     if(d.outlets)
-      ports.push_back(QObject::tr("Out: %1").arg(portList(*d.outlets)));
+    {
+      auto outlets = *d.outlets;
+      outlets.insert(outlets.end(), d.outletsOnDemand.begin(), d.outletsOnDemand.end());
+      ports.push_back(QObject::tr("Out: %1").arg(portList(outlets)));
+    }
     if(!d.author.isEmpty())
       ports.push_back(QObject::tr("By %1").arg(d.author.toHtmlEscaped()));
     details.ports->setText(ports.join(QStringLiteral("<br>")));
@@ -1159,6 +1187,14 @@ struct ProcessPicker::Impl
   bool accept()
   {
     refresh();
+    if(isOtherCurrent())
+    {
+      const auto chosen = std::move(options.other->chosen);
+      self.close();
+      if(chosen)
+        chosen();
+      return true;
+    }
     const Row* row = currentRow();
     if(!row)
       return false;
@@ -1218,10 +1254,15 @@ ProcessPicker* ProcessPicker::open(
     own->setParent(p);
 
   // Where it was asked, inside the screen
+  auto screen = QGuiApplication::screenAt(globalPos);
+  if(!screen)
+    screen = QGuiApplication::primaryScreen();
   QRect r{globalPos, p->size()};
-  if(auto screen = QGuiApplication::screenAt(globalPos))
+  if(screen)
   {
     const auto avail = screen->availableGeometry();
+    r.setSize(r.size().boundedTo(avail.size()));
+    p->resize(r.size());
     r.moveRight(std::min(r.right(), avail.right()));
     r.moveBottom(std::min(r.bottom(), avail.bottom()));
     r.moveLeft(std::max(r.left(), avail.left()));
@@ -1329,10 +1370,10 @@ ProcessPicker::ProcessPicker(
     clear->setAutoRaise(true);
     clear->setFocusPolicy(Qt::NoFocus);
     clear->setIcon(style()->standardIcon(QStyle::SP_LineEditClearButton));
-    clear->setToolTip(tr("Show the processes that cannot keep these connections too"));
+    clear->setToolTip(tr("Show the processes without these ports too"));
     connect(clear, &QToolButton::clicked, this, [this] { m->clearPortFilter(); });
     chipLay->addWidget(clear);
-    chip->setToolTip(tr("Only the processes with the ports that are connected"));
+    chip->setToolTip(tr("Only the processes with these ports"));
     m->portChip = chip;
     top->addWidget(chip);
   }
@@ -1359,7 +1400,7 @@ ProcessPicker::ProcessPicker(
   setupView(*m->categories, *delegate(nullptr));
   columns->addWidget(m->categories, 3);
 
-  m->results = new Results{*m->snapshot, m->plugin.presets, this};
+  m->results = new Results{*m->snapshot, m->plugin.presets, m->options.other, this};
   m->processes = new QTreeView{this};
   m->processes->setModel(m->results);
   m->processes->setHeaderHidden(true);
@@ -1367,7 +1408,7 @@ ProcessPicker::ProcessPicker(
   m->processes->setUniformRowHeights(true);
   m->processes->setSelectionMode(QAbstractItemView::SingleSelection);
   m->processes->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  setupView(*m->processes, *delegate(&m->words));
+  setupView(*m->processes, *delegate(&m->query.words()));
   columns->addWidget(m->processes, 7);
 
   // What the current process is, and its presets where they can be loaded
@@ -1433,6 +1474,11 @@ ProcessPicker::ProcessPicker(
     dl->addStretch(1);
   }
   columns->addWidget(detailsPane, 4);
+
+  // On a small screen the list in the middle shrinks first
+  m->categories->setMinimumWidth(180);
+  m->processes->setMinimumWidth(160);
+  detailsPane->setMinimumWidth(300);
 
   auto footer = new QHBoxLayout;
   lay->addLayout(footer);
@@ -1505,7 +1551,8 @@ ProcessPicker::ProcessPicker(
   setTabOrder(m->categories, m->processes);
   setTabOrder(m->processes, m->presets);
 
-  m->categories->setCurrentItem(first);
+  // What has the ports it was opened for is in any category
+  m->categories->setCurrentItem(m->options.requiredPorts.empty() ? first : m->all);
 }
 
 ProcessPicker::~ProcessPicker()
@@ -1569,7 +1616,7 @@ QStringList ProcessPicker::processes() const
 {
   QStringList l;
   for(int i = 0; i < m->results->rowCount({}); i++)
-    if(m->results->rows[i].entry >= 0)
+    if(m->results->rows[i].entry != Row::Heading)
       l.push_back(m->results->index(i, 0).data().toString());
   return l;
 }

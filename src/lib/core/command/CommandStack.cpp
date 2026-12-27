@@ -7,15 +7,19 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/model/IdentifiedObjectAbstract.hpp>
 #include <score/selection/SelectionStack.hpp>
+#include <score/widgets/MessageBox.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
 #include <QScopeGuard>
 
 #include <utility>
 
 #include <wobjectimpl.h>
+
+#include <optional>
 W_OBJECT_IMPL(score::CommandStack)
 namespace score
 {
@@ -56,6 +60,8 @@ const void* CommandStack::currentCause() const noexcept
 
 void CommandStack::settle(Gestures which)
 {
+  if(which == Gestures::All)
+    aboutToSettle();
   if(m_gestures.empty())
     return;
   const auto destroyed = IdentifiedObjectAbstract::destroyedCount();
@@ -226,15 +232,13 @@ void CommandStack::setIndexQuiet(int index)
   {
     if(index < currentIndex())
     {
-      if(!canUndo())
+      if(!canUndo() || !undoQuiet())
         break;
-      undoQuiet();
     }
     else
     {
-      if(!canRedo())
+      if(!canRedo() || !redoQuiet())
         break;
-      redoQuiet();
     }
   }
 
@@ -277,52 +281,67 @@ void CommandStack::revert(const Command& cmd)
   cmd.undo(m_ctx);
 }
 
-void CommandStack::undoQuiet()
+bool CommandStack::replay(bool undoing)
 {
   if(changing())
-    return;
+    return false;
   settle(Gestures::All);
   aboutToChange();
-  if(historyLocked() || m_undoable.empty())
-    return;
-  updateStack([&]() {
-    auto cmd = m_undoable.pop();
+  auto& from = undoing ? m_undoable : m_redoable;
+  auto& to = undoing ? m_redoable : m_undoable;
+  // An edit committed on aboutToChange replaces the redo history
+  if(historyLocked() || from.empty())
+    return false;
+
+  std::optional<QString> error;
+  updateStack([&] {
+    const auto cmd = from.pop();
+    try
     {
       Replaying r{m_replaying};
       SelectionStack::Batch b{m_ctx.selectionStack};
-      cmd->undo(m_ctx);
+      undoing ? cmd->undo(m_ctx) : cmd->redo(m_ctx);
       settle(Gestures::Caused);
     }
-    m_redoable.push(cmd);
+    catch(const std::exception& e)
+    {
+      error = QString::fromUtf8(e.what());
+    }
+    catch(...)
+    {
+      error = tr("unknown error");
+    }
 
+    if(error)
+    {
+      from.push(cmd);
+      return;
+    }
+
+    to.push(cmd);
     saveIndexChanged(isAtSavedIndex());
-    sig_undo();
+    undoing ? sig_undo() : sig_redo();
   });
+
+  if(!error)
+    return true;
+
+  const auto text = undoing ? tr("\"%1\" could not be undone: %2")
+                            : tr("\"%1\" could not be redone: %2");
+  score::warning(
+      qApp ? QApplication::activeWindow() : nullptr, tr("Error"),
+      text.arg(from.top()->description(), *error));
+  return false;
 }
 
-void CommandStack::redoQuiet()
+bool CommandStack::undoQuiet()
 {
-  if(changing())
-    return;
-  settle(Gestures::All);
-  aboutToChange();
-  // An edit committed on aboutToChange replaces the redo history
-  if(historyLocked() || m_redoable.empty())
-    return;
-  updateStack([&]() {
-    auto cmd = m_redoable.pop();
-    {
-      Replaying r{m_replaying};
-      SelectionStack::Batch b{m_ctx.selectionStack};
-      cmd->redo(m_ctx);
-      settle(Gestures::Caused);
-    }
+  return replay(true);
+}
 
-    m_undoable.push(cmd);
-
-    saveIndexChanged(isAtSavedIndex());
-    sig_redo();
-  });
+bool CommandStack::redoQuiet()
+{
+  return replay(false);
 }
 
 struct CommandStack::Applying

@@ -81,6 +81,7 @@ void copySelectedScenarioElements(
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool copySelectedProcesses(JSONReader&, const score::DocumentContext& ctx);
 
+SCORE_PLUGIN_SCENARIO_TEST_EXPORT
 void copySelectedElementsToJson(
     JSONReader&, ScenarioInterface& s, const score::DocumentContext& ctx);
 

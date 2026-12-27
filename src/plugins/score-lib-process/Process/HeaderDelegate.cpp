@@ -4,7 +4,9 @@
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LiveTake.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -18,6 +20,7 @@
 #include <score/tools/Bind.hpp>
 #include <score/tools/std/StringHash.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash_map.hpp>
 
 #include <QCursor>
@@ -38,6 +41,8 @@ struct hash<std::pair<QString, const QPen*>>
   }
 };
 }
+
+#include <algorithm>
 
 namespace Process
 {
@@ -100,7 +105,7 @@ QPixmap makeGlyphs(const QString& glyph, const QPen& pen)
 
 static double portY()
 {
-  return SCORE_YPOS(1., 1.);
+  return headerIconSize / 2. - 6.;
 }
 
 static double minPortWidth()
@@ -108,39 +113,46 @@ static double minPortWidth()
   return 20.;
 }
 
+static constexpr double name_gap = 4.;
+static constexpr double name_top = 2.;
+
 DefaultHeaderDelegate::DefaultHeaderDelegate(
     const Process::ProcessModel& m, const Process::Context& doc)
     : HeaderDelegate{m, doc}
 {
-  m_portStartX = 0.;
-  const auto flags = m.flags();
-  auto& pixmaps = Process::Pixmaps::instance();
-  m_ui = Process::makeExternalUIButton(
-      const_cast<Process::ProcessModel&>(m_model), m_context, this, this);
-  if(m_ui)
-  {
-    m_ui->setPos({m_portStartX, 2});
-    m_portStartX += 12;
-  }
-  m_fullView = Process::makeFullViewButton(m_model, m_context, this, this);
-  if(m_fullView)
-  {
-    m_fullView->setPos({m_portStartX, 2});
-    m_portStartX += 12;
-  }
+  // In the order of those of a node
+  if(!Process::ownedByHost(m_model))
+    addButton(*Process::makePresetButton(m_model, m_context, this, this));
+  m_state = new Process::NodeStateItem{m_model, m_context, this};
+  addButton(*m_state);
+  if(auto ui = Process::makeExternalUIButton(
+         const_cast<Process::ProcessModel&>(m_model), m_context, this, this))
+    addButton(*ui);
 
-  if(flags & Process::ProcessFlags::Snapshottable)
+  if(m.flags() & Process::ProcessFlags::Snapshottable)
   {
-    auto rec_btn = new score::QGraphicsPixmapButton{
-        pixmaps.snapshot_on, pixmaps.snapshot_off, this};
-    rec_btn->setPos(m_portStartX, 0);
-    m_portStartX += 18;
+    const auto& pixmaps = Process::Pixmaps::instance();
+    auto snapshot = new score::QGraphicsPixmapButton{
+        pixmaps.snapshot, pixmaps.snapshot, this};
+    addButton(*snapshot);
+  }
+  m_leaveAt = m_buttons.size();
+  if(Process::hasFullView(m_model, m_context))
+  {
+    m_title = new TitleZone{this, [this] {
+      if(m_open)
+        m_open->refresh();
+    }};
+    m_open = std::make_unique<FullViewIcon>(
+        *m_title, [this] { return title(); }, [&m] { Process::showFullView(m); });
   }
 
   con(m_model, &Process::ProcessModel::prettyNameChanged, this, [this] {
     updateText();
     update();
   });
+
+  con(m_model, &Process::ProcessModel::nodeStateChanged, this, [this] { layout(); });
 
   con(m_model, &Process::ProcessModel::controlAdded, this,
       &DefaultHeaderDelegate::updatePorts);
@@ -174,12 +186,30 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
 
 void DefaultHeaderDelegate::setFullView()
 {
-  if(!m_fullView)
+  if(!m_open)
     return;
-  const QPointF pos = m_fullView->pos();
-  delete m_fullView;
-  m_fullView = Process::makeLeaveFullViewButton(m_model, this, this);
-  m_fullView->setPos(pos);
+  m_open.reset();
+  delete std::exchange(m_title, nullptr);
+  m_buttons.insert(
+      m_buttons.begin() + m_leaveAt,
+      Process::makeLeaveFullViewButton(m_model, this, this));
+  layout();
+}
+
+std::optional<TitleLine> DefaultHeaderDelegate::title() const
+{
+  const double x = name_gap + m_portEndX;
+  const double width = boundingRect().width();
+  if(!m_title->pointed() || width <= minPortWidth())
+    return std::nullopt;
+  const auto& font = score::Skin::instance().Medium8Pt;
+  return TitleLine{
+      .corner = {x, name_top},
+      .font = &font,
+      .text = m_lastText,
+      .right = width - (m_bench.isNull() ? 4. : 36.),
+      .image = true,
+      .icons = headerIconSize / 2.};
 }
 
 DefaultHeaderDelegate::~DefaultHeaderDelegate() { }
@@ -197,6 +227,7 @@ void DefaultHeaderDelegate::updateBench(double d)
   {
     m_bench = QPixmap{};
   }
+  layout();
   update();
 }
 
@@ -209,6 +240,7 @@ void DefaultHeaderDelegate::updateText()
     m_line = makeGlyphs(m_model.prettyName(), pen);
     m_lastPen = &pen;
     m_lastText = m_model.prettyName();
+    layout();
     update();
   }
 }
@@ -230,19 +262,64 @@ void DefaultHeaderDelegate::setSize(QSizeF sz)
 {
   GraphicsShapeItem::setSize(sz);
 
-  for(auto p : m_inPorts)
+  layout();
+}
+
+void DefaultHeaderDelegate::addButton(QGraphicsItem& button)
+{
+  m_buttons.push_back(&button);
+}
+
+void DefaultHeaderDelegate::layout()
+{
+  constexpr double least_name = 40.;
+  const double width = boundingRect().width();
+  double ports = 0.;
+  for(const auto* p : m_inPorts)
+    ports += ((const QGraphicsItem*)p)->boundingRect().width() - 2.;
+  const double name
+      = name_gap + std::min(least_name, m_line.deviceIndependentSize().width());
+
+  // In a narrow slot the name goes first, after one icon: the state
+  int room = std::max(0., (width - ports - name) / headerIconPitch);
+  if(width >= headerIconSize)
+    room = std::max(room, 1);
+  ossia::small_vector<QGraphicsItem*, 4> shown{m_buttons.begin(), m_buttons.end()};
+  while(std::ssize(shown) > room)
   {
-    if(p->x() > sz.width())
-    {
-      if(p->isVisible())
-        p->setPortVisible(false);
-    }
+    const auto last = std::ranges::find_if(
+        shown.rbegin(), shown.rend(), [&](auto* b) { return b != m_state; });
+    if(last == shown.rend())
+      shown.pop_back();
     else
-    {
-      if(!p->isVisible())
-        p->setPortVisible(true);
-    }
+      shown.erase(std::next(last).base());
   }
+
+  double x = 0.;
+  for(auto* button : m_buttons)
+  {
+    const bool visible = ossia::contains(shown, button);
+    button->setVisible(visible);
+    if(!visible)
+      continue;
+    const auto r = button->boundingRect();
+    button->setPos(
+        x + (headerIconSize - r.width()) / 2., (headerIconSize - r.height()) / 2.);
+    x += headerIconPitch;
+  }
+
+  for(auto* p : m_inPorts)
+  {
+    p->setPos(x, portY());
+    if(const bool visible = x <= width; visible != p->isVisible())
+      p->setPortVisible(visible);
+    x += ((QGraphicsItem*)p)->boundingRect().width() - 2.;
+  }
+  m_portEndX = x;
+  if(m_title)
+    m_title->setRect(
+        {x + name_gap, 0., std::max(0., width - x - name_gap), headerIconSize});
+  update();
 }
 
 void DefaultHeaderDelegate::updatePorts()
@@ -250,7 +327,6 @@ void DefaultHeaderDelegate::updatePorts()
   qDeleteAll(m_inPorts);
   m_inPorts.clear();
 
-  m_portEndX = m_portStartX;
   const auto& inlets = m_model.inlets();
 
   auto& portFactory = score::AppContext().interfaces<Process::PortFactoryList>();
@@ -262,9 +338,7 @@ void DefaultHeaderDelegate::updatePorts()
     {
       if(auto item = fact->makePortItem(*port, m_context, this, this))
       {
-        item->setPos(m_portEndX, portY());
         m_inPorts.push_back(item);
-        m_portEndX += ((QGraphicsItem*)item)->boundingRect().width() - 2.;
       }
     }
     else
@@ -272,25 +346,26 @@ void DefaultHeaderDelegate::updatePorts()
       qWarning() << "Port factory for " << port << " not found !";
     }
   }
+  layout();
 }
 
 void DefaultHeaderDelegate::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   painter->setRenderHint(QPainter::SmoothPixmapTransform, false);
-  const auto start = 3. + m_portStartX;
   const auto w = boundingRect().width();
   if(w > minPortWidth())
   {
-    if(m_inPorts.empty())
-    {
-      painter->drawPixmap(QPointF{start, SCORE_YPOS(2., -1.)}, m_line);
-    }
-    else
-    {
-      double startText = start + m_portEndX;
-      painter->drawPixmap(QPointF{startText, SCORE_YPOS(2., -1.)}, m_line);
-    }
+    const auto room = m_open ? m_open->textWidth() : std::nullopt;
+    painter->drawPixmap(
+        QPointF{name_gap + m_portEndX, name_top},
+        room ? makeGlyphs(
+                        QFontMetricsF{score::Skin::instance().Medium8Pt}.elidedText(
+                            m_lastText, Qt::ElideRight, *room),
+                        *m_lastPen)
+                  : m_line);
+    if(m_open)
+      m_open->painted();
 
     if(!m_bench.isNull())
       painter->drawPixmap(QPointF{w - 32., SCORE_YPOS(2., -1.)}, m_bench);

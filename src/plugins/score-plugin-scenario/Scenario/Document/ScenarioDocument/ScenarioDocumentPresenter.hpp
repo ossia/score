@@ -18,6 +18,7 @@
 
 #include <ossia/detail/variant.hpp>
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
 #include <QPoint>
@@ -40,6 +41,10 @@ namespace Process
 {
 class MiniLayer;
 }
+namespace Dataflow
+{
+class HostPresenter;
+}
 namespace Scenario
 {
 class DisplayedElementsPresenter;
@@ -49,6 +54,7 @@ class ScenarioDocumentModel;
 class ScenarioDocumentPresenter;
 class ScenarioDocumentView;
 class NodeCanvas;
+class SceneReadoutBar;
 class TimeRulerPresenter;
 
 using CentralDisplay = ossia::slow_variant<
@@ -88,6 +94,9 @@ public:
   // double height() const;
   ZoomRatio zoomRatio() const noexcept;
 
+  //! What the edit actions are for: the layer that has the keyboard, or else the
+  //! focus of the document.
+  Process::LayerPresenter* editedLayer() const noexcept;
   void selectAll();
   void deselectAll();
   void selectTop();
@@ -116,6 +125,8 @@ public:
   void on_dropInEmptyFullView(QPoint viewPos, const QMimeData* data);
   void focusFrontProcess();
   void goUpALevel();
+  //! The interval that the process shown plays in, or the one above it.
+  void goUpToInterval();
 
   DisplayedElementsModel displayedElements;
 
@@ -190,7 +201,7 @@ private:
   void displayInterval(IntervalModel& interval);
   void showProcessDisplay();
   void leaveProcess();
-  void updateSoloHeight();
+  void updateSlotHeights();
   void restoreZoom();
   void autoScroll();
 
@@ -205,15 +216,20 @@ private:
   void on_timeRulerScrubPressEvent(QPointF, QPointF);
   void on_timeRulerScrubMoveEvent(QPointF, QPointF);
   void on_timeRulerScrubReleaseEvent(QPointF, QPointF);
+  void on_timeRulerMenu(QPointF pt, QPoint screenPos);
   void on_visibleRectChanged(const QRectF& c);
   void on_horizontalPositionChanged(int dx);
   void on_minimapChanged(double l, double r);
+  void on_minimapPulledPastEnd(double by);
   void on_executionTimer();
   void on_requestTransport(QPointF pt);
   ZoomRatio computeZoom(double l, double r);
 
   void on_addProcessFromLibrary(const Library::ProcessData& dat);
   void on_addPresetFromLibrary(const Process::Preset& dat);
+  //! Scrolls to what this adds to the interval shown.
+  template <typename F>
+  void addInSight(F&& add);
   //! Asks for a process to add where the user is: in the node view, under
   //! the mouse; in the timeline, in the selected box, else in a new box under
   //! the mouse in a scenario, else in the box shown.
@@ -284,17 +300,24 @@ private:
   //! scroll in time, no minimap.
   bool showsNoTimeline() const noexcept;
   void updateBackButton();
+  //! Timeline | Nodes for an interval; what it is for a process shown alone
+  void updateViewSelector();
   //! Escape cancels what is under way in the view, else what is selected;
-  //! with neither, it leaves the process shown alone.
+  //! with neither, it leaves the process shown alone, or the sub-interval.
   void on_escape();
+  //! The graph in which what is added goes when nothing in it is selected
+  Dataflow::HostPresenter* graphToAddIn() const;
   Process::MiniLayer* m_miniLayer{};
 
   std::vector<QMetaObject::Connection> m_processSelectionConnections;
+  //! The processes whose elements are selected
+  std::vector<QPointer<Process::ProcessModel>> m_selectedIn;
   //! The buttons of the document toolbars in the header, with the views
   //! (score::shownInViews) each one applies to
   std::vector<std::pair<QPointer<QWidget>, unsigned>> m_headerTools;
   //! Only in the nodes. A child of the document view's zoom column.
   QPointer<QAction> m_centerNodes;
+  QPointer<SceneReadoutBar> m_sceneReadout;
   QPointer<QAction> m_nodesOverview;
 
   //! While a drop is handled: the scenarios of the displayed interval, and the
@@ -309,6 +332,8 @@ private:
   bool m_reloadingMinimap{false};
   //! The interval's saved zoom / center are being restored: view changes until
   //! then come from the layout and are not written back into the interval.
+  //! Since the overview was last pulled past its end
+  QElapsedTimer m_pulled;
   bool m_restoringView{false};
   //! The zoom was asked for while the view had no width yet
   bool m_zoomPending{false};

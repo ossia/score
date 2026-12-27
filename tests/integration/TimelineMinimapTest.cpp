@@ -10,9 +10,11 @@
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Scenario/Document/ScenarioDocument/ZoomPolicy.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Media/MediaFileHandle.hpp>
@@ -26,10 +28,12 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/Skin.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 
 #include <QApplication>
+#include <QGraphicsSceneMouseEvent>
 #include <QImage>
 #include <QPainter>
 #include <QTemporaryDir>
@@ -146,9 +150,43 @@ TEST_CASE(
       const QRectF f = strip.frameRect();
       const QPoint from{strip.width() / 2, int(f.center().y())};
       drag(strip, from, from + QPoint{0, 40});
-      const double expected = 40. / strip.verticalScale() + above;
-      CHECK(vsb->value() - vsb->minimum() == Approx(expected).margin(2. / strip.verticalScale()));
-      CHECK(strip.frameRect().top() == Approx(f.top() + 40.).margin(2.));
+      // The margin above the score, which is not in the strip, is on the way
+      const double expected = 40. / strip.verticalScale();
+      CHECK(
+          vsb->value() - vsb->minimum()
+          == Approx(expected).margin(above + 2. / strip.verticalScale()));
+      CHECK(
+          strip.frameRect().top()
+          == Approx(f.top() + 40.).margin(2. + above * strip.verticalScale()));
+    }
+
+    SECTION("Dragging the frame from the top or the bottom does not jump")
+    {
+      // The scroll for one pixel of the strip, all along
+      const double step = (vsb->maximum() - vsb->minimum())
+                          / (strip.height() - strip.toStrip(strip.contentRect().top())
+                             - gv.viewport()->height() * strip.verticalScale());
+      for(const bool down : {true, false})
+      {
+        vsb->setValue(down ? vsb->minimum() : vsb->maximum());
+        QApplication::processEvents();
+        QPoint at{strip.width() / 2, int(strip.frameRect().center().y())};
+        score::test::mouseEvent(
+            strip, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton,
+            Qt::NoModifier);
+        int before = vsb->value();
+        for(int i = 0; i < 12; i++)
+        {
+          at.ry() += down ? 1 : -1;
+          score::test::mouseEvent(
+              strip, QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+          CHECK(std::abs(vsb->value() - before) == Approx(step).margin(1.5));
+          before = vsb->value();
+        }
+        score::test::mouseEvent(
+            strip, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton,
+            Qt::NoModifier);
+      }
     }
 
     SECTION("The wheel over it scrolls as over a scroll bar")
@@ -199,6 +237,106 @@ TEST_CASE(
       // And not where it isn't
       CHECK(inkedAcross(int(y) - 30) < img.width() / 4);
     }
+  });
+}
+
+TEST_CASE("Pulling the overview past its end gets to a sensible length", "[minimap][zoom]")
+{
+  const auto s = [](double v) { return TimeVal::fromMsecs(1000. * v); };
+  const auto pull = [&](TimeVal shown, TimeVal content, double speed, double seconds) {
+    constexpr double frame = 1. / 60.;
+    for(double t = 0.; t < seconds - frame / 2.; t += frame)
+      shown = ZoomPolicy::pulledPastEnd(shown, content, speed * frame, frame);
+    return shown.msec() / 1000.;
+  };
+  // Faster when it is pulled faster, up to twice as long after a second
+  CHECK(pull(s(10), s(10), 50., 1.) > 11.);
+  CHECK(pull(s(10), s(10), 200., 1.) > pull(s(10), s(10), 50., 1.));
+  CHECK(pull(s(10), s(10), 1000., 1.) == Approx(20.).epsilon(0.02));
+  CHECK(pull(s(10), s(10), 100000., 1.) == Approx(20.).epsilon(0.02));
+  // The same whatever the rate of the moves
+  auto slow = s(10);
+  for(int i = 0; i < 20; i++)
+    slow = ZoomPolicy::pulledPastEnd(slow, s(10), 20., 0.05);
+  CHECK(slow.msec() / 1000. == Approx(pull(s(10), s(10), 400., 1.)).epsilon(0.02));
+  // Five seconds, then a minute
+  CHECK(pull(s(10), s(10), 3000., 5.) <= 325.);
+  CHECK(pull(s(10), s(10), 3000., 60.) == Approx(3600.));
+  CHECK(pull(s(3600), s(3600), 3000., 60.) == Approx(36000.));
+  CHECK(pull(s(36000), s(36000), 3000., 60.) == Approx(86400.));
+  // Longer already: it stays
+  CHECK(pull(s(100000), s(100000), 3000., 1.) == Approx(100000.));
+  // A pause is no pull
+  CHECK(ZoomPolicy::pulledPastEnd(s(10), s(10), 5., 30.).msec() / 1000. <= 10.8);
+}
+
+TEST_CASE(
+    "Dragging the minimap past its end shows more than the score holds",
+    "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& p = presenterOf(*doc);
+    auto& itv = p.displayedInterval();
+    auto& map = p.view().minimap();
+    const auto drag = [&](QPointF from, QPointF by) {
+      const auto send = [&](QEvent::Type type, QPointF at, QPointF last) {
+        QGraphicsSceneMouseEvent ev{type};
+        ev.setPos(at);
+        ev.setScenePos(map.mapToScene(at));
+        ev.setScreenPos((QPointF{500., 500.} + at).toPoint());
+        ev.setLastScreenPos((QPointF{500., 500.} + last).toPoint());
+        ev.setButtonDownScreenPos(Qt::LeftButton, (QPointF{500., 500.} + from).toPoint());
+        ev.setButton(Qt::LeftButton);
+        ev.setButtons(Qt::LeftButton);
+        map.scene()->sendEvent(&map, &ev);
+      };
+      send(QEvent::GraphicsSceneMousePress, from, from);
+      send(QEvent::GraphicsSceneMouseMove, from + by, from);
+      send(QEvent::GraphicsSceneMouseRelease, from + by, from + by);
+      score::test::settle();
+    };
+
+    map.setLargeView();
+    score::test::settle();
+    const double steps = doc->commandStack().size();
+    auto shown = itv.duration.guiDuration();
+    auto zoom = p.zoomRatio();
+
+    // By its right end
+    drag({map.rightHandle() - 1., 10.}, {map.width() / 10., 0.});
+    const auto grown = [&] {
+      return itv.duration.guiDuration().impl / double(shown.impl);
+    };
+    CHECK(grown() > 1.);
+    // One move, however far, is not more than a tenth of a second of pulling
+    CHECK(grown() <= 1.08);
+    CHECK(p.zoomRatio() / zoom == Approx(grown()).margin(0.01));
+    CHECK(map.leftHandle() == Approx(0.).margin(1.));
+    CHECK(map.rightHandle() == Approx(map.width()).margin(1.));
+
+    // Or zooming out by its middle
+    shown = itv.duration.guiDuration();
+    drag({map.width() / 2., 10.}, {0., map.width() / 10.});
+    CHECK(grown() > 1.);
+    CHECK(grown() <= 1.08);
+
+    // Zoomed in, the start of what is shown stays
+    map.modifyHandles(map.width() / 2., map.width());
+    score::test::settle();
+    shown = itv.duration.guiDuration();
+    const double start = map.leftHandle() / map.width() * shown.impl;
+    drag({map.rightHandle() - 1., 10.}, {map.width() / 10., 0.});
+    CHECK(itv.duration.guiDuration() > shown);
+    CHECK(
+        map.leftHandle() / map.width() * itv.duration.guiDuration().impl
+        == Approx(start).epsilon(0.01));
+    CHECK(doc->commandStack().size() == steps);
   });
 }
 

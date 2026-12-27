@@ -29,6 +29,7 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <stdexcept>
 #include <vector>
 
 namespace Scenario
@@ -77,7 +78,8 @@ Process::ProcessModel& AddOnlyProcessToInterval::redo(
 {
   // Create process model
   auto fac = ctx.app.interfaces<Process::ProcessFactoryList>().get(m_processName);
-  SCORE_ASSERT(fac);
+  if(!fac)
+    throw std::runtime_error("Unknown process");
   auto proc = fac->make(
       interval.duration.defaultDuration(), // TODO should maybe be max ?
       m_data, m_createdProcessId, ctx, &interval);
@@ -90,6 +92,7 @@ Process::ProcessModel& AddOnlyProcessToInterval::redo(
       if(auto* t = qobject_cast<Process::TimeChooser*>(inlet))
         t->preferSynced();
 
+  proc->metadata().setColor(interval.metadata().getColor());
   AddProcess(interval, proc);
   return *proc;
 }
@@ -136,8 +139,8 @@ Process::ProcessModel& LoadOnlyLayerInInterval::redo(
   auto key = obj[score::StringConstant().uuid].to<UuidKey<Process::ProcessModel>>();
 
   auto fac = ctx.app.interfaces<Process::ProcessFactoryList>().get(key);
-  SCORE_ASSERT(fac);
-  // TODO handle missing process
+  if(!fac)
+    throw std::runtime_error("Unknown process");
   JSONObject::Deserializer des{obj};
   auto proc = fac->load(des.toVariant(), ctx, &interval);
   const auto ports = proc->findChildren<Process::Port*>();

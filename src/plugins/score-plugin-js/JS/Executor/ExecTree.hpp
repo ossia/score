@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/network/value/value.hpp>
 
 #include <ossia-qt/js_utilities.hpp>
@@ -47,7 +48,6 @@ struct ExecTreePort
   QString name;
   //! "audio", "midi", "value", or "other"
   QString type;
-  bool control{};
   //! The model port; only dereferenced on the GUI thread.
   QPointer<Process::Port> model;
   //! The execution port of an outlet, to read what it last produced. Only
@@ -61,6 +61,7 @@ struct ExecTreePort
   //! yet: what the model reports meanwhile is older, and does not replace
   //! them.
   std::shared_ptr<int> pendingSets;
+  bool control{};
   //! A control whose every value counts, as a button
   bool event{};
   //! A control whose value makes and removes ports of its process: only a
@@ -70,11 +71,11 @@ struct ExecTreePort
 
 struct ExecTreeSync
 {
-  int32_t id{};
   QString name;
+  std::shared_ptr<ossia::time_sync> sync;
+  int32_t id{};
   //! It waits for a trigger.
   bool trigger{};
-  std::shared_ptr<ossia::time_sync> sync;
 };
 
 //! An object of the document as an execution script sees it.
@@ -86,7 +87,6 @@ struct ExecTreeNode
     State,
     Process
   };
-  Class cls{};
   //! The object's path in the document: stable across undo and redo.
   QString key;
   //! The model object; never dereferenced on the execution thread.
@@ -106,7 +106,6 @@ struct ExecTreeNode
   std::shared_ptr<ossia::time_interval> interval;
   //! Its launch quantization, as its play button uses; 0 is at once.
   double quantization{};
-  bool root{};
 
   // Process
   std::shared_ptr<ossia::time_process> process;
@@ -117,6 +116,10 @@ struct ExecTreeNode
   std::vector<ExecTreeSync> syncs;
   std::vector<ExecTreePort> inlets;
   std::vector<ExecTreePort> outlets;
+
+  Class cls{};
+  //! Of an interval: the one that holds the whole document.
+  bool root{};
 };
 
 //! The whole document, from its root interval: built on the GUI thread,
@@ -127,6 +130,10 @@ struct ExecTree
   ossia::hash_map<QString, int> byKey;
   //! The nodes that are scenarios.
   std::vector<int> scenarios;
+  std::weak_ptr<Execution::ExecutionCommandQueue> execution;
+  //! Where the controls that scripts set wait for the interface: the same for
+  //! every script and every tree of an execution.
+  std::shared_ptr<ControlWrites> writes;
   //! How many controls a script can set
   std::size_t controls{};
   //! Its scenarios record what happens to their intervals. Only used on the
@@ -135,10 +142,6 @@ struct ExecTree
   //! The graph runs nodes on several threads: what another node's outlet
   //! holds cannot be read while it may be writing it.
   bool parallel{};
-  std::weak_ptr<Execution::ExecutionCommandQueue> execution;
-  //! Where the controls that scripts set wait for the interface: the same for
-  //! every script and every tree of an execution.
-  std::shared_ptr<ControlWrites> writes;
 
   const ExecTreeNode* find(const QString& key) const noexcept
   {
@@ -194,9 +197,8 @@ public:
   }
   const ExecTreeNode* node(int index) const noexcept
   {
-    return m_tree && index >= 0 && index < int(m_tree->nodes.size())
-               ? &m_tree->nodes[index]
-               : nullptr;
+    return m_tree && ossia::valid_index(index, m_tree->nodes) ? &m_tree->nodes[index]
+                                                              : nullptr;
   }
 
   QJSEngine& engine() const noexcept { return m_engine; }

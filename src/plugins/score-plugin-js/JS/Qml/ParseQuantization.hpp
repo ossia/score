@@ -3,45 +3,57 @@
 
 #include <QJSValue>
 #include <QString>
+#include <QStringView>
+
+#include <optional>
 
 namespace JS
 {
+constexpr auto quantizationHelp
+    = "\"now\", \"bar\", \"N bars\", \"1/4\" or a rate, 0 or more, in grid points per "
+      "bar "
+      "(4 for quarter notes)";
+
 //! A quantization rate, in grid points per bar as IntervalModel's and the
 //! engine's: "now" -> 0, "bar" / "1 bar" -> 1, "2 bars" -> 0.5, "1/4" -> 4,
-//! "3/4" -> 4/3, numbers as they are; `fallback` for anything else, negative
-//! and not finite rates included.
-inline double parseQuantization(const QJSValue& v, double fallback)
+//! "3/4" -> 4/3, numbers as they are; nothing for anything else.
+inline std::optional<double> parseQuantization(const QJSValue& v)
 {
-  const auto checked = [fallback](double rate) {
-    return ossia::safe_isfinite(rate) && rate >= 0. ? rate : fallback;
+  const auto rate = [](double d) -> std::optional<double> {
+    if(ossia::safe_isfinite(d) && d >= 0.)
+      return d;
+    return std::nullopt;
   };
   if(v.isNumber())
-    return checked(v.toNumber());
+    return rate(v.toNumber());
   if(!v.isString())
-    return fallback;
-  const QString s = v.toString().trimmed().toLower();
+    return std::nullopt;
+  const auto lower = v.toString().toLower();
+  auto s = QStringView{lower}.trimmed();
   if(s == QLatin1String("now") || s.isEmpty())
     return 0.;
   if(s == QLatin1String("bar"))
     return 1.;
 
   bool ok{};
-  for(const auto unit : {QLatin1String("bars"), QLatin1String("bar")})
+  if(const auto slash = s.indexOf(QLatin1Char('/')); slash >= 0)
+  {
+    const int num = s.first(slash).trimmed().toInt(&ok);
+    const int denom = ok ? s.sliced(slash + 1).trimmed().toInt(&ok) : 0;
+    if(!ok || num <= 0 || denom <= 0)
+      return std::nullopt;
+    return double(denom) / num;
+  }
+  for(const QLatin1String unit : {QLatin1String("bars"), QLatin1String("bar")})
   {
     if(!s.endsWith(unit))
       continue;
     const double bars = s.chopped(unit.size()).trimmed().toDouble(&ok);
-    return ok && ossia::safe_isfinite(bars) && bars > 0. ? checked(1. / bars) : fallback;
+    if(!ok || !ossia::safe_isfinite(bars) || bars <= 0.)
+      return std::nullopt;
+    return 1. / bars;
   }
-  if(const auto slash = s.indexOf(QLatin1Char('/')); slash >= 0)
-  {
-    const auto num = s.left(slash).trimmed().toUInt(&ok);
-    if(!ok || num == 0)
-      return fallback;
-    const auto den = s.mid(slash + 1).trimmed().toUInt(&ok);
-    return ok && den > 0 ? double(den) / double(num) : fallback;
-  }
-  const double rate = s.toDouble(&ok);
-  return ok ? checked(rate) : fallback;
+  const double d = s.toDouble(&ok);
+  return ok ? rate(d) : std::nullopt;
 }
 }

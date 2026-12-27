@@ -51,6 +51,11 @@ public:
   void setRect(const QRectF& theRect);
 
   void setSelected(bool selected);
+  //! A click would take it.
+  void setLit(bool lit);
+  bool lit() const noexcept { return m_lit; }
+  //! To the line. More than `reach` if it is further.
+  [[nodiscard]] double distance(QPointF pos, double reach) const noexcept;
 
   void enable();
   void disable();
@@ -86,6 +91,7 @@ private:
   bool m_enabled{true};
   bool m_tween{false};
   bool m_selected{};
+  bool m_lit{};
   mutable bool m_needsRecompute{false};
 };
 }

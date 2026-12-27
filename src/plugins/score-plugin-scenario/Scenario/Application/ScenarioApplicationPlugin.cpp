@@ -13,11 +13,14 @@
 #include <Process/Process.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+#include <Explorer/Commands/Update/RenameDevice.hpp>
 #include <Scenario/Application/Drops/AutomationDropHandler.hpp>
 #include <Scenario/Application/Menus/ObjectMenuActions.hpp>
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Application/ScenarioEditionSettings.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/ReplaceAddresses.hpp>
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsPresenter.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -34,6 +37,7 @@
 #include <Scenario/Palette/Tool.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
+#include <Scenario/Process/ScenarioSelection.hpp>
 
 #include <Inspector/InspectorWidgetList.hpp>
 
@@ -72,6 +76,24 @@ namespace Scenario
 {
 ScenarioExecution::ScenarioExecution() { }
 ScenarioExecution::~ScenarioExecution() { }
+
+void addPlayFromHereActions(QMenu& menu, const IntervalModel& interval, TimeVal date)
+{
+  auto& ctx = score::IDocument::documentContext(interval);
+  auto& exec = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>().execution();
+  const auto add = [&](const QString& text, const IntervalModel& itv, TimeVal t) {
+    return menu.addAction(text, &itv, [&exec, &itv, t = std::max(t, TimeVal::zero())] {
+      exec.playIntervalAtDate(const_cast<IntervalModel*>(&itv), t);
+    });
+  };
+  add(QObject::tr("Play from here"), interval, date);
+  auto& root = score::IDocument::get<ScenarioDocumentModel>(ctx.document).baseInterval();
+  if(&interval == &root)
+    return;
+  const auto there = dateInParent(interval, date, root);
+  add(QObject::tr("Play the score from here"), root, there.value_or(TimeVal::zero()))
+      ->setEnabled(there.has_value());
+}
 void test_parse_expr_full();
 
 ScenarioApplicationPlugin::ScenarioApplicationPlugin(
@@ -86,6 +108,21 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
         [&](Qt::ApplicationState st) { editionSettings().setDefault(); });
   }
 
+  auto& addresses = Explorer::DeviceAddresses::instance();
+  addresses.used = [](const score::DocumentContext& ctx, const QString& device) {
+    return usesAddresses(ctx, State::Address{device, {}});
+  };
+  addresses.replace = [](const score::DocumentContext& ctx, const QString& before,
+                         const QString& after,
+                         const Explorer::DeviceAddresses::Edit& rename) {
+    Command::Macro m{new Command::ReplaceAddresses, ctx};
+    rename([&](score::Command* cmd) { m.submit(cmd); });
+    auto all = ctx.document.findChildren<QObject*>();
+    m.findAndReplace(
+        {all.data(), std::size_t(all.size())}, State::Address{before, {}},
+        State::Address{after, {}});
+  };
+
   // Register conditions for the actions enablement
   using namespace score;
   using namespace Process;
@@ -93,6 +130,9 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
       std::make_shared<EnableWhenFocusedProcessIs<ProcessModel>>());
   ctx.actions.onFocusChange(
       std::make_shared<EnableWhenFocusedProcessIs<ScenarioInterface>>());
+  ctx.actions.onFocusChange(
+      std::make_shared<EnableWhenFocusedProcessIs<SplittableProcess>>());
+  ctx.actions.onFocusChange(std::make_shared<EnableWhenFocusHasTools>());
   ctx.actions.onDocumentChange(
       std::make_shared<EnableWhenDocumentIs<ScenarioDocumentModel>>());
 
@@ -228,7 +268,7 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
           = IDocument::presenterDelegate<ScenarioDocumentPresenter>(*doc);
       if(!pres)
         return;
-      pres->goUpALevel();
+      pres->goUpToInterval();
     });
   }
 
@@ -365,8 +405,10 @@ ScenarioApplicationPlugin::~ScenarioApplicationPlugin() = default;
 void ScenarioApplicationPlugin::on_presenterDefocused(Process::LayerPresenter* pres)
 {
   // We set the currently focused view model to a "select" state
-  // to prevent problems.
-  editionSettings().setDefault();
+  // to prevent problems. The Split tool goes from a track to another one: it is
+  // left when what has the focus cannot be split.
+  if(editionSettings().tool() != Scenario::Tool::Split)
+    editionSettings().setDefault();
 
   disconnect(m_contextMenuConnection);
   disconnect(m_keyPressConnection);
@@ -394,6 +436,7 @@ void ScenarioApplicationPlugin::on_presenterFocused(Process::LayerPresenter* pre
       auto& proc = context.applicationPlugin<Process::ApplicationPlugin>();
       QMenu menu(qApp->activeWindow());
       pres->fillContextMenu(menu, pos, pt2, proc.m_layerCtxMenuManager);
+      score::showHelpOfEntries(menu);
       menu.exec(pos);
       menu.close();
         });

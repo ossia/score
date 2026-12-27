@@ -31,6 +31,7 @@
 #include <Execution/DeviceAddresses.hpp>
 #include <Execution/Settings/ExecutorModel.hpp>
 #include <Execution/Telemetry.hpp>
+#include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include <score/actions/ActionManager.hpp>
 #include <score/model/ComponentUtils.hpp>
@@ -116,6 +117,10 @@ DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* paren
     if(auto d = dev->getDevice())
       onDeviceChanged(d, nullptr);
   });
+  // Many devices do not tell of the addresses added by hand
+  connect(
+      &devs.explorer(), &QAbstractItemModel::rowsInserted, this,
+      &DocumentPlugin::requestExpressionUpdate);
 
   connect(
       this, &DocumentPlugin::finished, this, &DocumentPlugin::on_finished,
@@ -345,6 +350,29 @@ void removeMessages(ossia::state& s, const F& gone)
 }
 }
 
+// States, clips, messages, triggers and conditions find their addresses once. The
+// commands that this queues are run before the node goes, see on_nodeAboutToBeRemoved.
+bool DocumentPlugin::letGoOfMessages(
+    const ossia::net::node_base& root, const QString& device, const QStringList& path)
+{
+  const auto tree = m_context.findPlugin<LocalTree::DocumentPlugin>();
+  if(!tree || !ossia::contains(m_ctxData->execState->edit_devices(), &root.get_device()))
+    return false;
+  bool used = false;
+  tree->references().forEachAddress(device, [&](const State::Address& addr) {
+    if(!mayPointUnder(addr, device, path))
+      return;
+    used = true;
+    if(!ossia::contains(m_lostByStates, addr))
+      m_lostByStates.push_back(addr);
+  });
+  if(!used)
+    return false;
+  const Execution::LeavingNode leaving{root};
+  updateDeviceExpressions();
+  return true;
+}
+
 void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
 {
   if(!root)
@@ -385,6 +413,7 @@ void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
   };
   collect(m_ctxData->setupContext.inlets);
   collect(m_ctxData->setupContext.outlets);
+  pointed |= letGoOfMessages(*root, device, root_path);
   if(!pointed)
     return;
   if(ossia::any_of(m_lostAddresses, isPattern))
@@ -545,12 +574,8 @@ void DocumentPlugin::rebindRestoredPorts()
   ossia::remove_erase_if(m_lostByStates, [&](const State::Address& addr) {
     return bool(Execution::findNode(*m_ctxData->execState, addr));
   });
-  if(m_lostByStates.size() == lost)
-    return;
-  auto& model = score::DocumentPlugin::context().document.model();
-  for(auto state : model.findChildren<Scenario::StateModel*>())
-    if(auto c = score::findComponent<StateComponent>(state->components()))
-      c->rebuildNow();
+  if(m_lostByStates.size() != lost)
+    updateDeviceExpressions();
 }
 
 bool DocumentPlugin::unregisterDevice(ossia::net::device_base* d)
@@ -590,6 +615,9 @@ void DocumentPlugin::updateDeviceExpressions()
   for(auto ev : model.findChildren<Scenario::EventModel*>())
     if(auto c = score::findComponent<EventComponent>(ev->components()))
       c->updateCondition();
+
+  m_ctxData->setupContext.devicesChanged();
+  deviceExpressionsChanged();
 }
 
 void DocumentPlugin::waitForExecutionQueue()
@@ -738,6 +766,7 @@ void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
     m_ctxData->setupContext.connectCable(cable, t);
   }
   t.run_all();
+  m_ctxData->setupContext.applyChanges();
 
   m_telemetry->executionStarted();
 
@@ -881,6 +910,11 @@ void DocumentPlugin::playStopState()
     return;
   auto& sm = scenar->baseScenario().endState();
   Engine::score_to_ossia::play_state_from_ui(sm, this->context());
+}
+
+const Context* DocumentPlugin::runningContext() const noexcept
+{
+  return isPlaying() ? &m_ctxData->context : nullptr;
 }
 
 bool DocumentPlugin::isPlaying() const

@@ -22,6 +22,7 @@
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/apply.hpp>
+#include <ossia/detail/logger.hpp>
 #include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/expression/expression_atom.hpp>
 #include <ossia/editor/expression/expression_composition.hpp>
@@ -31,6 +32,8 @@
 #include <ossia/editor/state/state.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/value/value.hpp>
+
+#include <algorithm>
 
 class NodeNotFoundException : public std::runtime_error
 {
@@ -104,43 +107,50 @@ static bool isTakenOver(const State::AddressAccessor& m, const TakenOver& to)
       it->second, [&](const auto& a) { return a.empty() || a == accessors; });
 }
 
-void state(
-    ossia::state& parent, const Scenario::StateModel& score_state,
-    const ossia::execution_state& dl, StatePlay play)
+void processStatesFirst(
+    std::vector<State::Message>& messages, const score::DocumentContext& doc)
 {
-  auto& elts = parent;
+  std::stable_partition(messages.begin(), messages.end(), [&](const State::Message& m) {
+    return LocalTree::isProcessState(m.address.address, doc);
+  });
+}
+
+std::vector<State::Message>
+messages(const Scenario::StateModel& score_state, StatePlay play)
+{
+  std::vector<State::Message> res;
   const auto skipped
       = play == StatePlay::Execution ? takenOver(score_state) : TakenOver{};
-  // Resolves addresses of ports that processes with dynamic ports do not have yet
-  auto doc = score::IDocument::try_documentFromObject(score_state);
-  auto tree = doc ? doc->context().findPlugin<LocalTree::ScriptableTreeBase>() : nullptr;
-
-  auto add = [&](const State::Message& m) {
-    auto msg = message(m, dl);
-    if(!msg && tree && m.value.valid())
-      if(auto p = tree->reserve(m.address.address, m.value))
-        msg = ossia::message{
-            {*p, m.address.qualifiers.get().accessors}, m.value,
-            m.address.qualifiers.get().unit};
-    elts.add(std::move(msg));
-  };
-
-  // Process states go first so that the state's own control messages override them
-  std::vector<State::Message> rest;
   score_state.messages().rootNode().visit_post([&](const auto& n) {
     if(const auto& val = n.value())
     {
       State::Message m{Process::address(n), *val};
-      if(!skipped.empty() && isTakenOver(m.address, skipped))
-        return;
-      if(doc && LocalTree::isProcessState(m.address.address, doc->context()))
-        add(m);
-      else
-        rest.push_back(std::move(m));
+      if(skipped.empty() || !isTakenOver(m.address, skipped))
+        res.push_back(std::move(m));
     }
   });
-  for(auto& m : rest)
-    add(m);
+  if(auto doc = score::IDocument::try_documentFromObject(score_state))
+    processStatesFirst(res, doc->context());
+  return res;
+}
+
+void addMessage(
+    ossia::state& state, const State::Message& m, const ossia::execution_state& dl,
+    const score::DocumentContext* doc)
+{
+  // Resolves addresses of ports that processes with dynamic ports do not have yet
+  auto tree = doc ? doc->findPlugin<LocalTree::ScriptableTreeBase>() : nullptr;
+  if(auto dest = Execution::messageDestination(dl, tree, m.address, m.value))
+    state.add(ossia::message{*dest, m.value});
+}
+
+void state(
+    ossia::state& parent, const Scenario::StateModel& score_state,
+    const ossia::execution_state& dl, StatePlay play)
+{
+  auto doc = score::IDocument::try_documentFromObject(score_state);
+  for(const auto& m : messages(score_state, play))
+    addMessage(parent, m, dl, doc ? &doc->context() : nullptr);
 }
 
 ossia::state state(
@@ -152,16 +162,20 @@ ossia::state state(
   return s;
 }
 
-void play_state_from_ui(
-    const Scenario::StateModel& score_state, const Execution::Context& ctx)
+static void
+launch(const std::vector<State::Message>& messages, const Execution::Context& ctx)
 {
+  const auto send = [&](const ossia::execution_state& devices) {
+    ossia::state s;
+    for(const auto& m : messages)
+      addMessage(s, m, devices, &ctx.doc);
+    s.launch();
+  };
   if(ctx.execState)
   {
     // FIXME that does not look thread-safe at all !
     // what if devices are being added/removed in the exec thread !
-    ossia::state s;
-    Engine::score_to_ossia::state(s, score_state, *ctx.execState);
-    s.launch();
+    send(*ctx.execState);
   }
   else
   {
@@ -177,9 +191,22 @@ void play_state_from_ui(
       }
     });
 
-    auto state = Engine::score_to_ossia::state(score_state, *execState);
-    state.launch();
+    send(*execState);
   }
+}
+
+void play_state_from_ui(
+    const Scenario::StateModel& score_state, const Execution::Context& ctx)
+{
+  launch(messages(score_state), ctx);
+}
+
+void play_messages_from_ui(State::MessageList messages, const Execution::Context& ctx)
+{
+  std::vector<State::Message> all(
+      std::make_move_iterator(messages.begin()), std::make_move_iterator(messages.end()));
+  processStatesFirst(all, ctx.doc);
+  launch(all, ctx);
 }
 
 static ossia::destination
@@ -327,6 +354,22 @@ trigger_expression(const State::Expression& e, const ossia::execution_state& lis
   };
 
   return expression(e, list, def_trig{});
+}
+
+ossia::expression_ptr
+optional_trigger(const State::Expression& e, const ossia::execution_state& list)
+{
+  if(!e.hasChildren())
+    return {};
+  try
+  {
+    return trigger_expression(e, list);
+  }
+  catch(const std::exception& err)
+  {
+    ossia::logger().error("{}", err.what());
+    return {};
+  }
 }
 }
 }

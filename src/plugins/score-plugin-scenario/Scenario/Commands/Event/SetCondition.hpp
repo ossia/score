@@ -53,7 +53,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT void setEventScriptable(
 SCORE_PLUGIN_SCENARIO_EXPORT void
 setEventScriptable(const EventModel& event, bool scriptable, Macro& macro);
 
-class SetOffsetBehavior final : public score::PropertyCommand
+class SCORE_PLUGIN_SCENARIO_TEST_EXPORT SetOffsetBehavior final : public score::PropertyCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), SetOffsetBehavior, "Set offset behavior")
 public:

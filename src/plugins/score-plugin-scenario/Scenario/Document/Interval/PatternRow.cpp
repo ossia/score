@@ -1,0 +1,444 @@
+#include "PatternRow.hpp"
+
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/ScenePatterns.hpp>
+#include <Process/Style/GridStyle.hpp>
+
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/Skin.hpp>
+#include <score/tools/Bind.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QFontMetricsF>
+#include <QMenu>
+#include <QPainter>
+#include <QPointer>
+
+#include <algorithm>
+#include <cmath>
+
+#include <wobjectimpl.h>
+W_OBJECT_IMPL(Scenario::PatternRow)
+
+namespace Scenario
+{
+namespace
+{
+constexpr double tab_height = 16.;
+constexpr double tab_width = 22.;
+constexpr double max_tab_width = 90.;
+}
+
+PatternRow::PatternRow(const Process::ControlInlet& inlet, QObject* parent)
+    : QObject{parent}
+    , m_inlet{inlet}
+{
+  const auto relayout = [this] {
+    m_waiting = waitingPattern(m_inlet);
+    layout();
+    changed();
+  };
+  onSceneStatusChanged(inlet, *this, [this] { updateWaiting(); });
+  onScenesChanged(inlet, *this, relayout);
+  con(inlet, &Process::Inlet::sceneFollowChanged, this, relayout);
+  con(inlet, &Process::Port::cablesChanged, this, relayout);
+  con(inlet, &Process::Port::addressChanged, this, relayout);
+  con(score::Skin::instance(), &score::Skin::changed, this, [this] {
+    layout();
+    changed();
+  });
+  m_waiting = waitingPattern(m_inlet);
+  layout();
+}
+
+PatternRow::~PatternRow() = default;
+
+void PatternRow::layout()
+{
+  const QFontMetricsF font{score::Skin::instance().Medium8Pt};
+  m_tabs = patternTabs(m_inlet);
+  m_edges.clear();
+  m_edges.reserve(m_tabs.size() + 1);
+  double x = 0.;
+  for(const auto& tab : m_tabs)
+  {
+    m_edges.push_back(x);
+    x += std::clamp(
+        std::ceil(font.horizontalAdvance(tab.text)) + 12., tab_width, max_tab_width);
+  }
+  m_edges.push_back(x);
+}
+
+void PatternRow::updateWaiting()
+{
+  if(const int now = waitingPattern(m_inlet); std::exchange(m_waiting, now) != now)
+    changed();
+}
+
+void PatternRow::setGeometry(double y, double width)
+{
+  m_y = y;
+  m_width = width;
+}
+
+void PatternRow::setShown(int pattern)
+{
+  m_shown = pattern;
+  m_waiting = waitingPattern(m_inlet);
+  layout();
+  changed();
+}
+
+void PatternRow::setPlaying(int pattern, int next)
+{
+  if(std::exchange(m_playing, pattern) != pattern
+     | std::exchange(m_next, next) != next)
+    changed();
+}
+
+double PatternRow::end() const noexcept
+{
+  return std::max(0., std::min(m_edges.back(), m_width - tab_width));
+}
+
+double PatternRow::offset() const noexcept
+{
+  const int shown = tabOf(m_tabs, m_shown);
+  if(shown < 0 || shown + 1 >= std::ssize(m_edges))
+    return 0.;
+  const double room = end();
+  return std::clamp(
+      (m_edges[shown] + m_edges[shown + 1] - room) / 2., 0.,
+      std::max(m_edges.back() - room, 0.));
+}
+
+QRectF PatternRow::boundingRect() const noexcept
+{
+  return {0., m_y, m_width, Height};
+}
+
+QRectF PatternRow::rect(Hit h) const noexcept
+{
+  switch(h.part)
+  {
+    case Part::Tab:
+      if(h.index < 0 || h.index + 1 >= std::ssize(m_edges))
+        return {};
+      return {
+          m_edges[h.index] - offset(), m_y + 1., m_edges[h.index + 1] - m_edges[h.index] - 2.,
+          tab_height};
+    case Part::Add:
+      return {end(), m_y + 1., tab_width - 2., tab_height};
+    case Part::None:
+      break;
+  }
+  return {};
+}
+
+PatternRow::Hit PatternRow::hit(QPointF pos) const noexcept
+{
+  if(pos.y() < m_y || pos.y() >= m_y + Height || pos.x() < 0.)
+    return {};
+  if(rect({Part::Add}).contains(pos))
+    return {Part::Add};
+  if(pos.x() >= end())
+    return {};
+  const auto next = std::ranges::upper_bound(m_edges, pos.x() + offset());
+  const int tab = int(next - m_edges.begin()) - 1;
+  return tab >= 0 && tab + 1 < std::ssize(m_edges) ? Hit{Part::Tab, tab} : Hit{};
+}
+
+QString PatternRow::toolTip(Hit h) const
+{
+  if(h.part == Part::Add)
+    return !m_tabs.empty() && m_tabs.front().scene ? tr("Add a scene")
+                                                   : tr("Duplicate the pattern");
+  return h.part == Part::Tab && ossia::valid_index(h.index, m_tabs)
+             ? m_tabs[h.index].toolTip
+             : QString{};
+}
+
+void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
+{
+  const auto& style = Process::GridStyle::instance();
+  const double room = end();
+  const double opacity = p.opacity();
+  p.save();
+  p.setFont(score::Skin::instance().Medium8Pt);
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const QFontMetricsF font{p.font()};
+  p.setClipRect(QRectF{0., m_y, room, Height}, Qt::IntersectClip);
+  for(int i = 0; i < std::ssize(m_tabs); i++)
+  {
+    const Hit h{Part::Tab, i};
+    const auto r = rect(h);
+    if(r.right() < 0. || r.x() > room)
+      continue;
+    const auto& tab = m_tabs[i];
+    const bool shown = tab.pattern >= 0 && tab.pattern == m_shown;
+    if(tab.dim && !shown)
+      p.setOpacity(PatternTab::DimOpacity * opacity);
+    style.toggle(
+        p, r, font.elidedText(tab.text, Qt::ElideRight, r.width() - 6.), shown,
+        hovered == h);
+    p.setOpacity(opacity);
+    if(tab.pattern >= 0
+       && (tab.pattern == m_playing || tab.pattern == m_next || tab.pattern == m_waiting))
+      style.playingMark(p, r, shown, tab.pattern != m_playing);
+  }
+  p.restore();
+  style.add(
+      p, rect({Part::Add}),
+      hovered.part == Part::Add ? tile : score::ButtonTile::None);
+}
+
+std::vector<int> scenePatterns(const Process::ControlInlet& inlet)
+{
+  std::vector<int> res;
+  const auto src = closestParentWithScenes(inlet);
+  if(!src)
+    return res;
+  const auto saved = inlet.savedSceneFollow();
+  const auto table = Process::resolveFollow(
+      inlet, saved ? *saved : Process::automaticFollow(),
+      score::IDocument::unsafe_path(*src.interval), *src.settings);
+  const int count = int(inlet.patterns().size());
+  res.reserve(src.settings->scenes.size());
+  for(const auto& scene : src.settings->scenes)
+  {
+    const auto it = table.values.find(scene.id);
+    const auto* v = it != table.values.end() ? &it->second
+                    : table.otherwise        ? &*table.otherwise
+                                             : nullptr;
+    const int n = v ? ossia::convert<int>(*v) : -1;
+    res.push_back(n >= 0 && n < count ? n : -1);
+  }
+  return res;
+}
+
+int patternOfScene(
+    const Process::ControlInlet& inlet, const Id<Process::Scene>& scene, bool alone)
+{
+  const auto follow = inlet.savedSceneFollow();
+  const auto src = closestParentWithScenes(inlet);
+  if(!follow || !follow->enabled || !src)
+    return -1;
+  const auto played = scenePatterns(inlet);
+  const int at = src.settings->indexOf(scene);
+  if(!ossia::valid_index(at, played))
+    return -1;
+  const int res = played[at];
+  return alone && std::ranges::count(played, res) > 1 ? -1 : res;
+}
+
+static QString tabText(int index, const QString& name)
+{
+  return name.isEmpty() ? QString::number(index)
+                        : QStringLiteral("%1: %2").arg(QString::number(index), name);
+}
+
+std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
+{
+  const auto patterns = inlet.patterns();
+  const auto holder = dynamic_cast<const Process::PatternHolder*>(inlet.parent());
+  const auto isEmpty = [&](int i) { return holder && holder->isPatternEmpty(i); };
+  std::vector<PatternTab> res;
+  res.reserve(patterns.size());
+  if(!followsScenes(inlet))
+  {
+    for(int i = 0; const auto& p : patterns)
+    {
+      res.push_back(
+          {.pattern = i,
+           .name = p.name,
+           .text = tabText(i, p.name),
+           .toolTip = patternTabToolTip(i, p.name),
+           .dim = patterns.size() > 1 && isEmpty(i)});
+      i++;
+    }
+    return res;
+  }
+
+  const auto& scenes = closestParentWithScenes(inlet).settings->scenes;
+  const auto played = scenePatterns(inlet);
+  for(int i = 0; i < std::ssize(scenes); i++)
+  {
+    PatternTab tab{.pattern = played[i], .scene = scenes[i].id, .name = scenes[i].name};
+    // "Scene 2" says nothing more than its number
+    const auto text = Process::sceneText(i, tab.name);
+    tab.text = tabText(i, text.contains(u':') ? tab.name : QString{});
+    tab.toolTip = text;
+    tab.dim = tab.pattern < 0 || isEmpty(tab.pattern);
+    const auto like = tab.pattern >= 0 ? ossia::find(played, tab.pattern) : played.end();
+    if(const auto k = like - played.begin(); like != played.end() && k < i)
+    {
+      tab.same = true;
+      tab.text = QStringLiteral("= ") + tab.text;
+      tab.toolTip = PatternRow::tr("%1: same pattern as %2")
+                        .arg(text, Process::sceneText(int(k), scenes[k].name));
+    }
+    res.push_back(std::move(tab));
+  }
+  for(int i = 0; i < std::ssize(patterns); i++)
+    if(!ossia::contains(played, i))
+      res.push_back(
+          {.pattern = i,
+           .name = patterns[i].name,
+           .text = QStringLiteral("(%1)").arg(tabText(i, patterns[i].name)),
+           .toolTip = PatternRow::tr("%1: no scene plays it")
+                          .arg(patternTabToolTip(i, patterns[i].name)),
+           .dim = true});
+  return res;
+}
+
+int tabOf(
+    const std::vector<PatternTab>& tabs, int pattern,
+    const std::optional<Id<Process::Scene>>& scene) noexcept
+{
+  int res = -1;
+  for(int i = 0; i < std::ssize(tabs); i++)
+    if(tabs[i].pattern == pattern && (res < 0 || (scene && tabs[i].scene == scene)))
+      res = i;
+  return res;
+}
+
+void addSceneAfter(
+    const Process::ControlInlet& inlet, const Id<Process::Scene>& scene,
+    const score::DocumentContext& ctx)
+{
+  const auto src = closestParentWithScenes(inlet);
+  const int at = src ? src.settings->indexOf(scene) : -1;
+  if(at < 0)
+    return;
+  const QPointer alive{&inlet};
+  CommandDispatcher<>{ctx.commandStack}.submit(
+      new Command::AddScene{
+          *src.interval, PatternRow::tr("Scene %1").arg(src.settings->scenes.size()),
+          at + 1});
+  const auto played = alive ? scenePatterns(inlet) : std::vector<int>{};
+  if(const auto holder = dynamic_cast<Process::PatternHolder*>(inlet.parent());
+     holder && ossia::valid_index(at + 1, played) && played[at + 1] >= 0)
+    holder->showAddedPattern(played[at + 1]);
+}
+
+void renameScene(
+    const Process::ControlInlet& inlet, const Id<Process::Scene>& scene,
+    const QString& name, const score::DocumentContext& ctx)
+{
+  const auto src = closestParentWithScenes(inlet);
+  const auto s = src ? src.settings->find(scene) : nullptr;
+  if(s && s->name != name && !name.isEmpty())
+    CommandDispatcher<>{ctx.commandStack}.submit(
+        new Command::RenameScene{*src.interval, scene, name});
+}
+
+void removeScene(
+    const Process::ControlInlet& inlet, const Id<Process::Scene>& scene,
+    const score::DocumentContext& ctx)
+{
+  if(const auto src = closestParentWithScenes(inlet); src && src.settings->find(scene))
+    CommandDispatcher<>{ctx.commandStack}.submit(
+        new Command::RemoveScene{*src.interval, scene});
+}
+
+void addSceneActions(
+    QMenu& menu, const Process::ControlInlet& inlet, const PatternTab& tab,
+    std::function<void()> rename, const score::DocumentContext& ctx)
+{
+  const auto src = closestParentWithScenes(inlet);
+  const auto holder = dynamic_cast<const Process::PatternHolder*>(inlet.parent());
+  if(!src || !holder)
+    return;
+  const auto act = [&menu, to = QPointer{&inlet}](const QString& text, auto f) {
+    return menu.addAction(text, &menu, [to, f = std::move(f)] {
+      if(const auto now = to ? closestParentWithScenes(*to) : SceneSource{})
+        f(*to, *dynamic_cast<const Process::PatternHolder*>(to->parent()), now);
+    });
+  };
+  const auto submit = [&ctx](score::Command* cmd) {
+    CommandDispatcher<>{ctx.commandStack}.submit(cmd);
+  };
+  const auto share = [&](QMenu& in, const QString& text, Id<Process::Scene> scene,
+                         int pattern) {
+    return in.addAction(
+        text, &menu, [to = QPointer{&inlet}, submit, scene, pattern] {
+      const auto now = to ? closestParentWithScenes(*to) : SceneSource{};
+      if(!now)
+        return;
+      const auto h = dynamic_cast<const Process::PatternHolder*>(to->parent());
+      if(const auto edit = Process::sharePattern(
+             *to, h->currentPattern(), score::IDocument::unsafe_path(*now.interval),
+             *now.settings, scene, pattern))
+        submit(h->makeEdit(*edit));
+    });
+  };
+  const auto& scenes = src.settings->scenes;
+  const auto played = scenePatterns(inlet);
+  if(!tab.scene)
+  {
+    auto to = menu.addMenu(PatternRow::tr("Give to"));
+    for(int i = 0; i < std::ssize(scenes); i++)
+      share(*to, Process::sceneText(i, scenes[i].name), scenes[i].id, tab.pattern);
+    return;
+  }
+
+  const auto scene = *tab.scene;
+  auto same = menu.addMenu(PatternRow::tr("Same as"));
+  for(int i = 0; i < std::ssize(scenes); i++)
+    if(scenes[i].id != scene && played[i] >= 0)
+    {
+      auto a = share(
+          *same, Process::sceneText(i, scenes[i].name), scene, played[i]);
+      a->setCheckable(true);
+      a->setChecked(played[i] == tab.pattern);
+    }
+  same->setEnabled(!same->isEmpty());
+  if(tab.pattern >= 0 && std::ranges::count(played, tab.pattern) > 1)
+    act(PatternRow::tr("Make separate"),
+        [submit, scene](const auto& in, const auto& h, const SceneSource& now) {
+      if(const auto edit = Process::separatePattern(
+             in, h.currentPattern(), score::IDocument::unsafe_path(*now.interval),
+             *now.settings, scene))
+        submit(h.makeEdit(*edit));
+    });
+  menu.addSeparator();
+  act(PatternRow::tr("Duplicate the scene"),
+      [&ctx, scene](const auto&, const auto&, const SceneSource& now) {
+    Command::Macro m{new Command::DuplicateSceneMacro, ctx};
+    if(Command::duplicateScene(m, *now.interval, scene))
+      m.commit();
+  });
+  menu.addAction(PatternRow::tr("Rename the scene"), &menu, std::move(rename));
+  act(PatternRow::tr("Remove the scene"),
+      [&ctx, scene](const auto& in, const auto&, const SceneSource&) {
+    removeScene(in, scene, ctx);
+  });
+  menu.addSeparator();
+}
+
+void addFollowAction(
+    QMenu& menu, const Process::ControlInlet& inlet, const score::DocumentContext& ctx)
+{
+  if(!closestParentWithScenes(inlet))
+    return;
+  auto follow = menu.addAction(
+      PatternRow::tr("Follow the scenes"), &menu, [to = QPointer{&inlet}, &ctx] {
+    if(to)
+      toggleFollowsScenes(*to, ctx);
+  });
+  follow->setCheckable(true);
+  follow->setChecked(followsScenes(inlet));
+  follow->setEnabled(!Process::isPatternSet(inlet));
+}
+}

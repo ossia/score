@@ -33,6 +33,10 @@ public:
     ProcessData creation;
     std::optional<TimeVal> duration;
     std::function<void(Process::ProcessModel&, score::Dispatcher&)> setup;
+    //! In a clip, when it is not `duration`.
+    std::optional<TimeVal> clipDuration;
+    //! Once set up, the process loops if and only if what is dropped is a loop.
+    bool knowsLoop{};
   };
 
   struct DroppedFile
@@ -77,6 +81,11 @@ public:
   //! The file is not read for dropData, and no other handler of the drop asks
   //! again. By default a file goes to dropData then.
   virtual bool onlyDropsPaths() const noexcept;
+
+  //! How many of the processes that it makes of `path` are each a track of it,
+  //! as those of a MIDI file. 1 for what is a single thing.
+  virtual int
+  tracksIn(const score::FilePath& path, const score::DocumentContext& ctx) const noexcept;
 
   //! The kind of process made from a file: its name and icon are what the
   //! user chooses from when several handlers accept the file.
@@ -151,6 +160,10 @@ public:
   std::vector<ProcessDropHandler::ProcessDrop> getDrop(
       const QMimeData& mime, const score::DocumentContext& ctx,
       const DropChooser& choose = {}, bool* cancelled = nullptr) const noexcept;
+
+  //! Whether getDrop has something to ask for these data. Files are only
+  //! looked at as candidates does.
+  bool canDrop(const QMimeData& mime, const score::DocumentContext& ctx) const noexcept;
 
   //! The handlers that would be asked for `path`, after supersession,
   //! ordered by handler key. No I/O beyond the handlers' accepts().

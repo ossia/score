@@ -1,11 +1,20 @@
 #include "PatternEditor.hpp"
 
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Style/GridStyle.hpp>
+#include <Process/Style/Pixmaps.hpp>
+
+#include <Scenario/Document/Interval/Scenes.hpp>
+
 #include <Process/ProcessFactory.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 
 #include <QApplication>
@@ -19,6 +28,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QPainter>
@@ -34,13 +44,18 @@
 #include <Patternist/PatternController.hpp>
 #include <Patternist/PatternEdit.hpp>
 #include <Patternist/PatternModel.hpp>
-#include <Patternist/PatternTimeGrid.hpp>
 #include <Patternist/PatternView.hpp>
 
 namespace Patternist
 {
 namespace
 {
+constexpr int lane_panel_width = 190;
+//! The widest headers, and steps that can still be aimed at
+constexpr int min_grid_width = 200 + 16 * 10;
+//! What the panel leaves to it once it is asked for anyway
+constexpr int least_grid_width = 224;
+
 //! A tool button that lights up under the mouse and while pressed or
 //! checked, in the skin's colours. Drawn by hand rather than with a style
 //! sheet: the deployment builds of Qt are configured with
@@ -48,6 +63,21 @@ namespace
 class Button final : public QToolButton
 {
 public:
+  enum class Playing : char
+  {
+    No,
+    Now,
+    Next
+  } playing{};
+  //! In place of the text
+  enum class Sign : char
+  {
+    None,
+    Plus,
+    Minus
+  } sign{};
+  bool dim{};
+
   //! `filled` draws its background at rest too, as the pattern bank does.
   Button(const QString& text, const QString& tip, bool filled, QWidget* parent)
       : QToolButton{parent}
@@ -79,20 +109,43 @@ private:
     const bool hovered = underMouse() && isEnabled();
     QPainter p{this};
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(hovered ? QPen{skin.Gray.main.brush.color(), 1.} : QPen{Qt::NoPen});
-    p.setBrush(
-        on        ? skin.Base4.main.brush.color()
-        : hovered ? skin.Emphasis2.main.brush.color()
-        : m_filled ? skin.Background2.main.brush.color()
-                   : QColor{Qt::transparent});
-    p.drawRoundedRect(QRectF{rect()}.adjusted(0.5, 0.5, -0.5, -0.5), 2., 2.);
-    p.setPen(
-        !isEnabled() ? skin.Gray.main.brush.color()
-        : on         ? skin.Dark.main.brush.color()
-                     : skin.Light.main.brush.color());
     p.setFont(font());
+    if(m_filled && isEnabled() && !menuWidth())
+    {
+      const auto& style = Process::GridStyle::instance();
+      const QRectF r{rect()};
+      if(dim && !on)
+        p.setOpacity(Scenario::PatternTab::DimOpacity);
+      style.toggle(p, r, text(), on, hovered);
+      p.setOpacity(1.);
+      if(playing != Playing::No)
+        style.playingMark(p, r, on, playing == Playing::Next);
+      return;
+    }
+    using enum score::ButtonTile;
+    score::paintButtonTile(
+        p, QRectF{rect()}.adjusted(1., 1., -1., -1.), palette(),
+        isDown()      ? Pressed
+        : isChecked() ? On
+        : hovered     ? Hovered
+                      : None);
+    if(sign != Sign::None)
+    {
+      const auto ink = Process::iconColor(
+          isEnabled() ? Process::IconState::On : Process::IconState::Off,
+          palette().color(QPalette::Window));
+      const double x = std::round(width() / 2.), y = std::round(height() / 2.);
+      p.fillRect(QRectF{x - 5.5, y - 1., 11., 2.}, ink);
+      if(sign == Sign::Plus)
+        p.fillRect(QRectF{x - 1., y - 5.5, 2., 11.}, ink);
+      return;
+    }
+    p.setPen(
+        !isEnabled()  ? skin.Gray.main.brush.color()
+        : isChecked() ? score::accentInk(palette())
+                      : skin.Light.main.brush.color());
     const int mw = menuWidth();
-    p.drawText(rect().adjusted(0, 0, -mw, 0), Qt::AlignCenter, text());
+    score::drawTextIn(p, rect().adjusted(0, 0, -mw, 0), Qt::AlignHCenter, text());
     if(mw > 0)
     {
       const QPointF c{width() - mw / 2. - 1., height() / 2. + 1.};
@@ -107,6 +160,168 @@ private:
   }
 
   bool m_filled{};
+};
+
+//! A row of tools: those that have no room are in a menu at its end, from the
+//! last one on.
+class ToolRow final : public QWidget
+{
+public:
+  explicit ToolRow(QWidget* parent)
+      : QWidget{parent}
+      , m_more{new Button{QStringLiteral("\u00BB"), Editor::tr("More tools"), true, this}}
+  {
+    m_more->setObjectName(QStringLiteral("MoreTools"));
+    m_more->setPopupMode(QToolButton::InstantPopup);
+    auto menu = new QMenu{m_more};
+    menu->setToolTipsVisible(true);
+    m_more->setMenu(menu);
+    connect(menu, &QMenu::aboutToShow, this, [this, menu] { fill(*menu); });
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  }
+
+  //! @p always: it stays in the row whatever the width.
+  void add(QWidget* w, bool always = false)
+  {
+    w->setParent(this);
+    m_tools.push_back({w, std::exchange(m_space, 0), always, true, true});
+    updateGeometry();
+  }
+  void addSpacing(int space) { m_space = space; }
+
+  void setAvailable(const QWidget* w, bool b)
+  {
+    const auto it = ossia::find_if(m_tools, [w](const Tool& t) { return t.widget == w; });
+    if(it == m_tools.end() || std::exchange(it->available, b) == b)
+      return;
+    updateGeometry();
+    place();
+  }
+
+  QSize sizeHint() const override { return {widthOf(false), lineHeight()}; }
+  QSize minimumSizeHint() const override
+  {
+    return {widthOf(true) + gap + m_more->sizeHint().width(), lineHeight()};
+  }
+
+private:
+  static constexpr int gap = 2;
+  struct Tool
+  {
+    QWidget* widget{};
+    int space{};
+    bool always{};
+    bool available{};
+    bool shown{};
+    int width() const { return space + gap + widget->sizeHint().width(); }
+  };
+
+  int widthOf(bool always) const
+  {
+    int res = 0;
+    for(const auto& t : m_tools)
+      if(t.available && (t.always || !always))
+        res += t.width();
+    return std::max(0, res - gap);
+  }
+
+  int lineHeight() const
+  {
+    int res = m_more->sizeHint().height();
+    for(const auto& t : m_tools)
+      res = std::max(res, t.widget->sizeHint().height());
+    return res;
+  }
+
+  void place()
+  {
+    const bool all = widthOf(false) <= width();
+    int room = width() + gap - widthOf(true) - gap;
+    if(!all)
+      room -= m_more->sizeHint().width() + gap;
+    bool fits = true;
+    Tool* last{};
+    for(auto& t : m_tools)
+    {
+      if(!t.available || t.always)
+      {
+        t.shown = t.available;
+        continue;
+      }
+      if(!all)
+      {
+        room -= t.width();
+        fits &= room >= 0;
+      }
+      t.shown = fits;
+      if(fits)
+        last = &t;
+    }
+    // The title of tools that are all in the menu
+    if(!all && last && qobject_cast<QLabel*>(last->widget))
+      last->shown = false;
+
+    int x = 0;
+    for(auto& t : m_tools)
+    {
+      t.widget->setVisible(t.shown);
+      if(!t.shown)
+        continue;
+      const QSize size = t.widget->sizeHint();
+      x += t.space;
+      t.widget->setGeometry(x, (height() - size.height()) / 2, size.width(), size.height());
+      x += size.width() + gap;
+    }
+    m_more->setVisible(!all);
+    const QSize size = m_more->sizeHint();
+    m_more->setGeometry(x, (height() - size.height()) / 2, size.width(), size.height());
+  }
+
+  void fill(QMenu& menu)
+  {
+    menu.clear();
+    int groups = 0;
+    for(const auto& t : m_tools)
+    {
+      groups += t.space > 0;
+      const auto button = qobject_cast<QToolButton*>(t.widget);
+      if(!t.available || t.shown || !button)
+        continue;
+      if(std::exchange(groups, 0) > 0 && !menu.isEmpty())
+        menu.addSeparator();
+      // A sign alone says too little there
+      const auto tip = button->toolTip();
+      const auto text = button->text();
+      auto act = menu.addAction(
+          ossia::any_of(text, [](QChar c) { return c.isLetter(); }) ? text : tip.section('\n', 0, 0));
+      act->setToolTip(tip);
+      act->setEnabled(button->isEnabled());
+      act->setCheckable(button->isCheckable());
+      act->setChecked(button->isChecked());
+      connect(act, &QAction::triggered, button, &QAbstractButton::click);
+      if(button->menu())
+        menu.addActions(button->menu()->actions());
+    }
+  }
+
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QWidget::resizeEvent(event);
+    place();
+  }
+  bool event(QEvent* event) override
+  {
+    if(event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show)
+    {
+      updateGeometry();
+      place();
+    }
+    return QWidget::event(event);
+  }
+
+  std::vector<Tool> m_tools;
+  Button* m_more{};
+  int m_space{};
 };
 }
 
@@ -135,6 +350,8 @@ Editor::Editor(
   auto lay = new QVBoxLayout{this};
   lay->setContentsMargins(4, 4, 4, 4);
   lay->setSpacing(2);
+  m_room = new QSpacerItem{0, 0, QSizePolicy::Minimum, QSizePolicy::Fixed};
+  lay->addItem(m_room);
 
   // Pattern bank
   {
@@ -154,17 +371,18 @@ Editor::Editor(
     m_bank->addStretch(1);
     area->setWidget(bank);
     area->setFixedHeight(28);
+    area->setMinimumWidth(30);
     row->addWidget(area, 1);
 
     // How the lanes are laid out, by the pattern controls.
     auto layout = new QButtonGroup{this};
     for(bool rings : {false, true})
     {
-      auto b = toolButton(
+      auto b = new Button{
           rings ? tr("Rings") : tr("Grid"),
           rings ? tr("The lanes as concentric rings, each its own loop")
                 : tr("The lanes as rows, lined up in time"),
-          this);
+          true, this};
       b->setCheckable(true);
       b->setChecked(!rings);
       layout->addButton(b);
@@ -173,26 +391,49 @@ Editor::Editor(
     }
     row->addSpacing(12);
 
-    auto dup = toolButton(QStringLiteral("+"), tr("Duplicate the pattern"), this);
+    m_name = new QLineEdit{this};
+    m_name->setPlaceholderText(tr("Name"));
+    m_name->setToolTip(tr("The name of the pattern shown"));
+    m_name->setMaxLength(64);
+    m_name->setMinimumWidth(40);
+    m_name->setMaximumWidth(120);
+    connect(m_name, &QLineEdit::editingFinished, this, [this] {
+      m_controller->renameTab(m_controller->shownTab(), m_name->text());
+    });
+    row->addWidget(m_name);
+
+    auto dup = new Button{QStringLiteral("+"), tr("Duplicate the pattern"), false, this};
+    dup->sign = Button::Sign::Plus;
     connect(
-        dup, &QToolButton::clicked, this, [this] { m_controller->duplicatePattern(); });
+        dup, &QToolButton::clicked, this, [this] { m_controller->addTab(); });
+    m_addPattern = dup;
     row->addWidget(dup);
-    m_removePattern = toolButton(QStringLiteral("-"), tr("Remove the pattern"), this);
+    auto remove = new Button{QStringLiteral("-"), tr("Remove the pattern"), false, this};
+    remove->sign = Button::Sign::Minus;
+    m_removePattern = remove;
     connect(m_removePattern, &QToolButton::clicked, this, [this] {
-      m_controller->removePattern();
+      m_controller->removeTab();
     });
     row->addWidget(m_removePattern);
+
+    m_showLanePanel = new Button{
+        tr("Lane"), tr("The steps, rate, velocity and hits of the selected lane"), true,
+        this};
+    m_showLanePanel->setObjectName(QStringLiteral("ShowLanePanel"));
+    m_showLanePanel->setCheckable(true);
+    m_showLanePanel->hide();
+    connect(m_showLanePanel, &QToolButton::toggled, this, &Editor::fitLanePanel);
+    row->addWidget(m_showLanePanel);
     lay->addLayout(row);
   }
 
   // Pattern tools
   {
-    auto row = new QHBoxLayout;
-    row->setSpacing(2);
+    auto row = new ToolRow{this};
     const auto add = [&](const QString& text, const QString& tip, auto f) {
       auto b = toolButton(text, tip, this);
       connect(b, &QToolButton::clicked, this, f);
-      row->addWidget(b);
+      row->add(b);
       return b;
     };
     m_select = add(
@@ -228,11 +469,11 @@ Editor::Editor(
         [this] { m_controller->rotate(-1); });
     add(QStringLiteral("▶"), tr("Rotate the pattern one step right"),
         [this] { m_controller->rotate(1); });
-    add(tr("Random"), tr("Fill the pattern at random"),
+    add(tr("Random steps"), tr("Fill the pattern at random"),
         [this] { m_controller->randomize(); });
     row->addSpacing(12);
 
-    row->addWidget(new QLabel{tr("Transpose"), this});
+    row->add(new QLabel{tr("Transpose"), this});
     const std::pair<int, QString> moves[]
         = {{-12, tr("Every lane's note an octave down")},
            {-1, tr("Every lane's note a semitone down")},
@@ -243,16 +484,16 @@ Editor::Editor(
           tip, [this, semitones = semitones] { m_controller->transpose(semitones); });
     row->addSpacing(12);
 
-    row->addWidget(new QLabel{tr("Steps"), this});
+    row->add(new QLabel{tr("Steps"), this}, true);
     m_steps = new QSpinBox{this};
     m_steps->setRange(1, Pattern::maxLength);
     m_steps->setKeyboardTracking(false);
     connect(m_steps, &QSpinBox::valueChanged, this, [this](int v) {
       m_controller->setLength(v);
     });
-    row->addWidget(m_steps);
+    row->add(m_steps, true);
 
-    row->addWidget(new QLabel{tr("Rate"), this});
+    row->add(new QLabel{tr("Rate"), this}, true);
     m_rate = new QSpinBox{this};
     m_rate->setRange(1, 64);
     m_rate->setPrefix(QStringLiteral("1/"));
@@ -261,8 +502,29 @@ Editor::Editor(
     connect(m_rate, &QSpinBox::valueChanged, this, [this](int v) {
       m_controller->setDivision(v);
     });
-    row->addWidget(m_rate);
+    row->add(m_rate, true);
     row->addSpacing(12);
+
+    const auto updateScenes = [this] {
+      if(m_model && Scenario::waitingPattern(*m_model->patternSelect) != m_waiting)
+        updateBank();
+    };
+    const auto updateTabs = [this] {
+      updateBank();
+      updatePatternControls();
+    };
+    Scenario::onScenesChanged(model, *this, [this, updateTabs] {
+      updateTabs();
+      fitGrid();
+    });
+    connect(
+        model.patternSelect.get(), &Process::Port::cablesChanged, this, updateTabs);
+    connect(
+        model.patternSelect.get(), &Process::Port::addressChanged, this, updateTabs);
+    Scenario::onSceneStatusChanged(model, *this, updateScenes);
+    connect(
+        model.patternSelect.get(), &Process::Inlet::sceneFollowChanged, this,
+        updateTabs);
 
     {
       auto b = add(
@@ -286,11 +548,11 @@ Editor::Editor(
         [this] { m_controller->moveLane(m_view->selectedLane(), -1); });
     add(QStringLiteral("▼"), tr("Move the selected lane down (Alt+Down)"),
         [this] { m_controller->moveLane(m_view->selectedLane(), 1); });
-    row->addStretch(1);
 
     m_status = new QLabel{this};
     m_status->setEnabled(false);
-    row->addWidget(m_status);
+    m_status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto clearStatus = new QTimer{this};
     clearStatus->setSingleShot(true);
     connect(clearStatus, &QTimer::timeout, m_status, &QLabel::clear);
@@ -298,7 +560,10 @@ Editor::Editor(
       m_status->setText(text);
       clearStatus->start(2500);
     };
-    lay->addLayout(row);
+    auto line = new QHBoxLayout;
+    line->addWidget(row);
+    line->addWidget(m_status, 1);
+    lay->addLayout(line);
   }
 
   // The full view's grid: its presenter turns its edits into commands and
@@ -307,10 +572,14 @@ Editor::Editor(
   {
     m_view = grid;
     connect(m_view, &View::fieldRandomized, this, [this](int lane, int f) {
-      m_controller->randomizeField(StepField(f), lane);
+      m_controller->randomizeField(
+          StepField(f), lane,
+          lane >= 0 ? m_view->editedSteps() : std::vector<int>{});
     });
     connect(m_view, &View::fieldReset, this, [this](int lane, int f) {
-      m_controller->resetField(StepField(f), lane);
+      m_controller->resetField(
+          StepField(f), lane,
+          lane >= 0 ? m_view->editedSteps() : std::vector<int>{});
     });
     connect(m_view, &View::laneSelected, this, [this] { updateLanePanel(); });
     connect(
@@ -337,8 +606,9 @@ Editor::Editor(
     m_view = new View{model, nullptr};
     m_view->setMode(View::Mode::Fit);
     m_view->setAdvanced(true);
-    auto grid = new TimeGridWatcher{model, this};
-    connect(grid, &TimeGridWatcher::changed, m_view, &View::setTimeGrid);
+    auto grid = new Scenario::TimeGridWatcher{model, this};
+    con(model, &ProcessModel::timeGridChanged, grid, &Scenario::TimeGridWatcher::update);
+    connect(grid, &Scenario::TimeGridWatcher::changed, m_view, &View::setTimeGrid);
     m_view->setTimeGrid(grid->grid());
     m_scene->addItem(m_view);
     m_controller->attach(*m_view);
@@ -352,10 +622,14 @@ Editor::Editor(
       m_controller->drop(md);
     });
     connect(m_view, &View::fieldRandomized, this, [this](int lane, int f) {
-      m_controller->randomizeField(StepField(f), lane);
+      m_controller->randomizeField(
+          StepField(f), lane,
+          lane >= 0 ? m_view->editedSteps() : std::vector<int>{});
     });
     connect(m_view, &View::fieldReset, this, [this](int lane, int f) {
-      m_controller->resetField(StepField(f), lane);
+      m_controller->resetField(
+          StepField(f), lane,
+          lane >= 0 ? m_view->editedSteps() : std::vector<int>{});
     });
     connect(m_view, &View::laneSelected, this, [this] { updateLanePanel(); });
     connect(
@@ -375,7 +649,7 @@ Editor::Editor(
     updateLanePanel();
     fitGrid();
   });
-  con(model, &ProcessModel::currentPatternChanged, this, [this] {
+  con(model, &ProcessModel::shownPatternChanged, this, [this] {
     updateBank();
     updatePatternControls();
     updateLanePanel();
@@ -400,7 +674,15 @@ Editor::Editor(
       b->update();
   });
 
+  m_view->rename = [name = QPointer{m_name}] {
+    if(!name)
+      return;
+    name->setFocus(Qt::ShortcutFocusReason);
+    name->selectAll();
+  };
   m_controller->selectLanesIn(*m_view);
+  if(!grid)
+    m_controller->duplicateShortcut = QKeySequence{Qt::CTRL | Qt::Key_D};
   addShortcuts();
   updateBank();
   updatePatternControls();
@@ -408,10 +690,26 @@ Editor::Editor(
   QTimer::singleShot(0, this, [this] { fitGrid(); });
 }
 
+//! Beside the grid, as long as that leaves room for the steps.
+void Editor::fitLanePanel()
+{
+  const bool fits = width() >= lane_panel_width + min_grid_width;
+  m_showLanePanel->setVisible(!fits);
+  const bool asked = !fits && m_showLanePanel->isChecked();
+  m_lanePanel->setVisible(fits || asked);
+  // What it is in grows for them if it is smaller
+  const int least = asked ? least_grid_width + lane_panel_width : 0;
+  if(m_room->sizeHint().width() != least)
+  {
+    m_room->changeSize(least, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    layout()->invalidate();
+  }
+}
+
 QWidget* Editor::makeLanePanel()
 {
   auto panel = new QGroupBox{tr("Lane"), this};
-  panel->setFixedWidth(190);
+  panel->setFixedWidth(lane_panel_width);
   auto form = m_laneForm = new QFormLayout{panel};
   form->setContentsMargins(4, 4, 4, 4);
 
@@ -480,7 +778,7 @@ QWidget* Editor::makeLanePanel()
   gen->setEnabled(false);
   form->addRow(gen);
 
-  auto random = new QPushButton{tr("Random"), panel};
+  auto random = new QPushButton{tr("Random steps"), panel};
   random->setToolTip(tr("Notes at random, more of them on the beats"));
   connect(random, &QPushButton::clicked, this, [this, lane] {
     m_controller->randomize(lane());
@@ -519,9 +817,9 @@ QWidget* Editor::makeLanePanel()
 void Editor::updateLanePanel()
 {
   if(!m_model || !m_laneLength
-     || !ossia::valid_index(m_model->currentPattern(), m_model->patterns()))
+     || !ossia::valid_index(m_model->shownPattern(), m_model->patterns()))
     return;
-  const auto& p = m_model->patterns()[m_model->currentPattern()];
+  const auto& p = m_model->patterns()[m_model->shownPattern()];
   const int lane = m_view->selectedLane();
   if(!ossia::valid_index(lane, p.lanes))
     return;
@@ -555,38 +853,20 @@ void Editor::updateLanePanel()
 
 void Editor::showStepMenu(int lane, int step, QPoint screen)
 {
-  if(!m_model || !ossia::valid_index(m_model->currentPattern(), m_model->patterns()))
+  if(!m_model || !ossia::valid_index(m_model->shownPattern(), m_model->patterns()))
     return;
-  const auto& p = m_model->patterns()[m_model->currentPattern()];
+  const auto& p = m_model->patterns()[m_model->shownPattern()];
   if(!ossia::valid_index(lane, p.lanes))
     return;
   const StepParams& sp = stepParams(p.lanes[lane], step);
 
   QMenu menu;
+  m_model->shown().hold(menu);
   auto title = menu.addAction(tr("Step %1 plays").arg(step + 1));
   title->setEnabled(false);
-  const auto add = [&](QMenu& m, const QString& text, Condition c, int a, int b) {
-    auto act = m.addAction(text);
-    act->setCheckable(true);
-    act->setChecked(
-        sp.condition == c
-        && (c != Condition::Cycle || (sp.cycleA == a && sp.cycleB == b)));
-    connect(act, &QAction::triggered, this, [this, lane, step, c, a, b] {
-      m_controller->setCondition(lane, step, c, a, b);
-    });
-  };
-  add(menu, tr("Always"), Condition::Always, 1, 2);
-  add(menu, tr("Only during a fill"), Condition::Fill, 1, 2);
-  add(menu, tr("Except during a fill"), Condition::NotFill, 1, 2);
-  add(menu, tr("Only the first time"), Condition::First, 1, 2);
-  add(menu, tr("Except the first time"), Condition::NotFirst, 1, 2);
-  auto cycles = menu.addMenu(tr("Every few passes"));
-  for(int b = 2; b <= 8; b++)
-  {
-    auto sub = cycles->addMenu(tr("Out of %1").arg(b));
-    for(int a = 1; a <= b; a++)
-      add(*sub, tr("Pass %1 of %2").arg(a).arg(b), Condition::Cycle, a, b);
-  }
+  Process::addConditions(menu, sp, [this, lane, step](Condition c, int a, int b) {
+    m_controller->setCondition(lane, step, c, a, b);
+  });
   menu.addSeparator();
   connect(
       menu.addAction(tr("Reset the step's parameters")), &QAction::triggered, this,
@@ -677,20 +957,17 @@ void Editor::addShortcuts()
   const auto add = [&](QKeySequence k, auto f) { addTo(this, k, f); };
   add(QKeySequence::Copy, [this] { copy(); });
   add(QKeySequence::Paste, [this] { paste(); });
-  const auto selected
-      = [this] { return m_view->selection().valid() || !m_view->selectedLanes().empty(); };
-  add(QKeySequence::Cut, [this, selected] {
-    if(selected())
-    {
-      copy();
-      clear();
-    }
+  add(QKeySequence::Cut, [this] {
+    if(m_controller->copySelection(*m_view))
+      m_controller->cutSelection(*m_view);
   });
-  add(QKeySequence::Delete, [this, selected] {
-    if(selected())
-      clear();
+  add(QKeySequence::Delete, [this] { m_controller->removeSelection(*m_view); });
+  add(QKeySequence::SelectAll, [this] {
+    m_controller->pickPattern(false);
+    m_view->selectAll();
   });
-  add(QKeySequence::SelectAll, [this] { m_view->selectAll(); });
+  add(m_controller->duplicateShortcut, [this] { m_view->duplicateAsked(); });
+  add(Qt::Key_F2, [this] { m_view->rename(); });
 }
 
 Editor::~Editor()
@@ -705,6 +982,7 @@ Editor::~Editor()
 void Editor::resizeEvent(QResizeEvent* event)
 {
   QWidget::resizeEvent(event);
+  fitLanePanel();
   fitGrid();
 }
 
@@ -732,20 +1010,27 @@ void Editor::updateBank()
 {
   if(!m_model)
     return;
-  const int count = m_model->patterns().size();
+  const auto tabs = m_controller->tabs();
+  const int count = int(tabs.size());
   while(std::ssize(m_bankButtons) < count)
   {
     const int idx = m_bankButtons.size();
     auto b = new Button{QString::number(idx), {}, true, m_bank->parentWidget()};
     b->setCheckable(true);
-    // Room for three digits in bold, so that nothing moves when the playing
-    // or shown pattern changes.
-    QFont bold = b->font();
-    bold.setBold(true);
-    b->setFixedWidth(QFontMetrics{bold}.horizontalAdvance(QStringLiteral("000")) + 14);
     connect(b, &QToolButton::clicked, this, [this, idx] {
-      m_controller->selectPattern(idx);
+      m_controller->selectTab(idx);
       updateBank();
+    });
+    b->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(b, &QWidget::customContextMenuRequested, this, [this, b, idx](QPoint pos) {
+      if(!m_model)
+        return;
+      QMenu menu;
+      m_model->shown().hold(menu);
+      // An action can take the button away
+      const QPoint screen = b->mapToGlobal(pos);
+      m_controller->fillPatternMenu(menu, idx);
+      menu.exec(screen);
     });
     m_bank->insertWidget(idx, b);
     m_bankButtons.push_back(b);
@@ -756,27 +1041,46 @@ void Editor::updateBank()
     m_bankButtons.pop_back();
   }
 
-  // The one shown is highlighted, the one playing is bold, the next one
-  // underlined.
+  m_waiting = Scenario::waitingPattern(*m_model->patternSelect);
   for(int i = 0; i < count; i++)
   {
-    auto b = m_bankButtons[i];
-    b->setChecked(i == m_model->currentPattern());
-    QFont f = b->font();
-    f.setBold(i == m_playing);
-    f.setUnderline(i == m_pending);
-    b->setFont(f);
+    auto b = static_cast<Button*>(m_bankButtons[i]);
+    const auto& tab = tabs[i];
+    const int n = tab.pattern;
+    // Room for three digits, or for the start of a name
+    const QFontMetrics fm{b->font()};
+    const int digits = fm.horizontalAdvance(QStringLiteral("000"));
+    const QString text
+        = fm.elidedText(tab.text, Qt::ElideRight, 4 * digits);
+    b->setText(text);
+    b->setToolTip(tab.toolTip);
+    b->dim = tab.dim;
+    b->setFixedWidth(std::max(digits, fm.horizontalAdvance(text)) + 14);
+    b->playing = n < 0                               ? Button::Playing::No
+                 : n == m_playing                    ? Button::Playing::Now
+                 : n == m_pending || n == m_waiting ? Button::Playing::Next
+                                                     : Button::Playing::No;
+    b->setChecked(n >= 0 && n == m_model->shownPattern());
+    b->update();
   }
   m_removePattern->setEnabled(count > 1);
+  const bool scenes = !tabs.empty() && tabs.front().scene;
+  m_addPattern->setToolTip(scenes ? tr("Add a scene") : tr("Duplicate the pattern"));
+  m_removePattern->setToolTip(scenes ? tr("Remove the scene") : tr("Remove the pattern"));
 }
 
 void Editor::updatePatternControls()
 {
-  if(!m_model || !ossia::valid_index(m_model->currentPattern(), m_model->patterns()))
+  if(!m_model || !ossia::valid_index(m_model->shownPattern(), m_model->patterns()))
     return;
-  const auto& p = m_model->patterns()[m_model->currentPattern()];
+  const auto& p = m_model->patterns()[m_model->shownPattern()];
   QSignalBlocker b1{m_steps}, b2{m_rate};
   m_steps->setValue(p.length);
   m_rate->setValue(p.division);
+  const auto tabs = m_controller->tabs();
+  const int shown = m_controller->shownTab();
+  const auto name = ossia::valid_index(shown, tabs) ? tabs[shown].name : p.name;
+  if(m_name->text() != name)
+    m_name->setText(name);
 }
 }

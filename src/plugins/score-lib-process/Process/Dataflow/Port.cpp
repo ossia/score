@@ -1,5 +1,6 @@
 #include "Port.hpp"
 
+#include <Process/Scene/SceneFollow.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
@@ -90,7 +91,7 @@ Port::Port(JSONObject::Deserializer&& vis, QObject* parent)
   vis.writeTo(*this);
 }
 
-void Port::addCable(const Cable& c)
+void Port::addCable(const Cable& c, int position)
 {
   for(auto& old_c : m_cables)
   {
@@ -105,7 +106,10 @@ void Port::addCable(const Cable& c)
   }
 
   c.resetCache();
-  m_cables.push_back(c);
+  m_cables.insert(
+      ossia::valid_index(position, m_cables) ? m_cables.begin() + position
+                                             : m_cables.end(),
+      c);
   cablesChanged();
 }
 
@@ -292,7 +296,10 @@ void Port::setAddress(const State::AddressAccessor& address)
      && (!a || (a->target == b->target && a->member == b->member)))
     return;
 
+  const bool had = m_address.isSet();
   m_address = std::move(next);
+  if(auto inlet = qobject_cast<Inlet*>(this); inlet && !(had && m_address.isSet()))
+    inlet->setAddressUse(AddressUse::On);
   addressChanged(m_address);
 }
 
@@ -304,6 +311,8 @@ QByteArray Port::saveData() const noexcept
     DataStreamInput ip{p};
     ip << m_cables << m_address;
     savePublication(ip);
+    if(auto out = qobject_cast<const Outlet*>(this))
+      ip << out->propagate();
   }
   return arr;
 }
@@ -314,23 +323,39 @@ void Port::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexcept
   DataStreamOutput op{p};
   op >> m_cables >> m_address;
   loadPublication(op);
+  if(auto out = qobject_cast<Outlet*>(this); out && !p.atEnd())
+  {
+    bool propagate{};
+    op >> propagate;
+    out->setPropagate(propagate);
+  }
 }
 
 // Every port type serializes its cables, its address and then this, so
 // that data saved from one port type can be loaded into another.
 void Port::savePublication(DataStreamInput& s) const
 {
-  s << m_scriptable << m_exposed;
+  auto inlet = qobject_cast<const Inlet*>(this);
+  auto follow = inlet ? inlet->savedSceneFollow() : nullptr;
+  s << m_scriptable << m_exposed << (inlet ? inlet->addressUse() : AddressUse::On)
+    << (follow ? std::optional{*follow} : std::optional<SceneFollow>{});
 }
 
 void Port::loadPublication(DataStreamOutput& s)
 {
   bool scriptable{};
   QString exposed;
-  s >> scriptable >> exposed;
+  AddressUse use{};
+  std::optional<SceneFollow> follow;
+  s >> scriptable >> exposed >> use >> follow;
   if(!exposed.isEmpty())
     setExposed(exposed);
   setScriptable(scriptable);
+  if(auto inlet = qobject_cast<Inlet*>(this))
+  {
+    inlet->setAddressUse(use);
+    inlet->setSceneFollow(follow);
+  }
 }
 
 ///////////////////////////////
@@ -366,6 +391,29 @@ Inlet::Inlet(JSONObject::Deserializer&& vis, QObject* parent)
     : Port{vis, parent}
 {
   vis.writeTo(*this);
+}
+
+const SceneFollow* Inlet::sceneFollow() const noexcept
+{
+  return m_sceneFollow && m_sceneFollow->enabled ? m_sceneFollow.get() : nullptr;
+}
+
+void Inlet::setAddressUse(AddressUse use)
+{
+  if(m_addressUse == use)
+    return;
+  m_addressUse = use;
+  addressUseChanged();
+}
+
+void Inlet::setSceneFollow(std::optional<SceneFollow> f)
+{
+  if(auto control = f && !f->automatic ? qobject_cast<ControlInlet*>(this) : nullptr)
+    holdPatterns(*f, control->patterns());
+  if(f ? (m_sceneFollow && *m_sceneFollow == *f) : !m_sceneFollow)
+    return;
+  m_sceneFollow = f ? std::make_unique<SceneFollow>(*std::move(f)) : nullptr;
+  sceneFollowChanged();
 }
 
 void Inlet::forChildInlets(const smallfun::function<void(Inlet&)>& f) const noexcept { }
@@ -447,6 +495,20 @@ void ControlInlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noex
     }
     valueChanged(m_value);
   }
+}
+
+std::vector<std::pair<QString, ossia::value>> ControlInlet::namedValues() const
+{
+  if(auto process = qobject_cast<const ProcessModel*>(parent()))
+    return process->namedValues(*this);
+  return {};
+}
+
+std::vector<PatternRef> ControlInlet::patterns() const
+{
+  if(auto process = qobject_cast<const ProcessModel*>(parent()))
+    return process->patternsOf(*this);
+  return {};
 }
 
 void ControlInlet::setValue(const ossia::value& value)
@@ -614,8 +676,8 @@ QByteArray AudioOutlet::saveData() const noexcept
   {
     QDataStream p{&arr, QIODevice::WriteOnly};
     DataStreamInput ip{p};
-    ip << Port::saveData() << m_gain << m_pan << m_propagate << m_upmixMode
-       << m_upmixChannels << gainInlet->saveData() << panInlet->saveData();
+    ip << Port::saveData() << m_gain << m_pan << m_upmixMode << m_upmixChannels
+       << gainInlet->saveData() << panInlet->saveData();
   }
   return arr;
 }
@@ -625,29 +687,15 @@ void AudioOutlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexc
   QByteArray pdata, gain, pan;
   QDataStream p{arr};
   DataStreamOutput op{p};
-  op >> pdata >> m_gain >> m_pan >> m_propagate;
-  // Data saved before the upmix existed ends here.
-  if(!p.atEnd())
-    op >> m_upmixMode >> m_upmixChannels;
-  // Data saved before the cables of the gain and the pan were kept ends here.
-  if(!p.atEnd())
-    op >> gain >> pan;
+  op >> pdata >> m_gain >> m_pan >> m_upmixMode >> m_upmixChannels >> gain >> pan;
   m_upmixMode = validUpmixMode(m_upmixMode);
   m_upmixChannels = validUpmixChannels(m_upmixChannels);
   Port::loadData(pdata, flags);
-  if(!gain.isEmpty())
-    gainInlet->loadData(gain, flags);
-  if(!pan.isEmpty())
-    panInlet->loadData(pan, flags);
-  propagateChanged(m_propagate);
+  gainInlet->loadData(gain, flags);
+  panInlet->loadData(pan, flags);
 }
 
-bool AudioOutlet::propagate() const
-{
-  return m_propagate;
-}
-
-void AudioOutlet::setPropagate(bool propagate)
+void Outlet::setPropagate(bool propagate)
 {
   if(m_propagate == propagate)
     return;
@@ -882,6 +930,12 @@ ValueOutlet::ValueOutlet(JSONObject::Deserializer&& vis, QObject* parent)
 }
 
 PortFactory::~PortFactory() { }
+
+Process::Port* PortFactory::makePort(
+    bool, Process::PortType, const QString&, Id<Process::Port>, QObject*)
+{
+  return nullptr;
+}
 
 Dataflow::PortItem* PortFactory::makePortItem(
     Inlet& port, const Process::Context& ctx, QGraphicsItem* parent, QObject* context)
@@ -1418,6 +1472,14 @@ Port* PortFactoryList::loadMissing(const VisitorVariant& vis, QObject* parent) c
 
 PortFactoryList::~PortFactoryList() { }
 
+void save_port(DataStreamReader& s, const Port& port)
+{
+  if(const auto inlet = qobject_cast<const Inlet*>(&port))
+    s.readFrom(*inlet);
+  else
+    s.readFrom(*safe_cast<const Outlet*>(&port));
+}
+
 std::unique_ptr<Inlet> load_inlet(DataStreamWriter& wr, QObject* parent)
 {
   auto& il = wr.components.interfaces<Process::PortFactoryList>();
@@ -1452,6 +1514,9 @@ static auto copy_port(Port&& src, Port& dst)
   dst.singleCable = src.singleCable;
   dst.setName(src.name());
   dst.setAddress(src.address());
+  if(auto from = qobject_cast<Inlet*>(&src))
+    if(auto to = qobject_cast<Inlet*>(&dst))
+      to->setAddressUse(from->addressUse());
   dst.setExposed(src.exposed());
   dst.setScriptable(src.scriptable());
   dst.setDescription(src.description());
@@ -1664,20 +1729,45 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::Inlet& p)
 {
   read((Process::Port&)p);
+  const auto follow = p.savedSceneFollow();
+  m_stream << (follow ? std::optional{*follow} : std::optional<Process::SceneFollow>{})
+           << p.addressUse();
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::Inlet& p)
 {
+  std::optional<Process::SceneFollow> follow;
+  Process::AddressUse use{};
+  m_stream >> follow >> use;
+  p.setSceneFollow(follow);
+  p.setAddressUse(use);
 }
 
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::Inlet& p)
 {
   read((Process::Port&)p);
+  if(auto follow = p.savedSceneFollow())
+    obj["SceneFollow"] = *follow;
+  if(p.address().isSet() && p.addressUse() != Process::AddressUse::WhenIdle)
+    obj["AddressEnabled"] = p.addressUse() == Process::AddressUse::On;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::Inlet& p)
 {
+  if(auto it = obj.tryGet("SceneFollow"))
+  {
+    Process::SceneFollow follow;
+    follow <<= *it;
+    p.setSceneFollow(follow);
+  }
+  // Without the key, the address was saved before there was a choice
+  if(!p.address().isSet())
+    p.setAddressUse(Process::AddressUse::On);
+  else if(auto it = obj.tryGet("AddressEnabled"))
+    p.setAddressUse(it->toBool() ? Process::AddressUse::On : Process::AddressUse::Off);
+  else
+    p.setAddressUse(Process::AddressUse::WhenIdle);
 }
 
 template <>
@@ -1758,20 +1848,27 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::Outlet& p)
 {
   read((Process::Port&)p);
+  m_stream << p.m_propagate;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::Outlet& p)
 {
+  m_stream >> p.m_propagate;
 }
 
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::Outlet& p)
 {
   read((Process::Port&)p);
+  // Audio outlets always write it, with their own members.
+  if(p.m_propagate && p.type() != Process::PortType::Audio)
+    obj["Propagate"] = true;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::Outlet& p)
 {
+  if(auto it = obj.tryGet("Propagate"))
+    p.m_propagate = it->toBool();
 }
 
 template <>
@@ -1780,7 +1877,7 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::AudioOutlet&
   // read((Process::Outlet&)p);
   m_stream << *p.gainInlet << *p.panInlet << p.m_gain
            << static_cast<const ossia::small_vector<double, 2>&>(p.m_pan)
-           << p.m_propagate << p.m_upmixMode << p.m_upmixChannels;
+           << p.m_upmixMode << p.m_upmixChannels;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::AudioOutlet& p)
@@ -1788,7 +1885,7 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::AudioOutlet& p)
   p.gainInlet = Process::load_control_inlet(*this, &p);
   p.panInlet = Process::load_control_inlet(*this, &p);
   m_stream >> p.m_gain >> static_cast<ossia::small_vector<double, 2>&>(p.m_pan)
-      >> p.m_propagate >> p.m_upmixMode >> p.m_upmixChannels;
+      >> p.m_upmixMode >> p.m_upmixChannels;
   p.m_upmixMode = Process::validUpmixMode(p.m_upmixMode);
   p.m_upmixChannels = Process::validUpmixChannels(p.m_upmixChannels);
 }
@@ -1835,7 +1932,6 @@ SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::AudioOutlet& p)
 
   p.m_gain = obj["Gain"].toDouble();
   static_cast<ossia::small_vector<double, 2>&>(p.m_pan) <<= obj["Pan"];
-  p.m_propagate = obj["Propagate"].toBool();
   if(auto it = obj.tryGet("Upmix"))
     p.m_upmixMode = Process::validUpmixMode(it->toInt());
   if(auto it = obj.tryGet("UpmixChannels"))

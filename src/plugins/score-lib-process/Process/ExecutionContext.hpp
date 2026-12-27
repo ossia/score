@@ -311,6 +311,18 @@ struct SCORE_LIB_PROCESS_EXPORT Context
   mutable std::vector<TapLink*> inletTaps;
 };
 
+//! The document plug-in that plays the score
+struct SCORE_LIB_PROCESS_EXPORT ContextProvider
+{
+  virtual ~ContextProvider();
+  //! Null while nothing plays
+  virtual const Context* runningContext() const noexcept = 0;
+};
+
+//! Null while the document does not play
+SCORE_LIB_PROCESS_EXPORT
+const Context* runningContext(const score::DocumentContext& doc) noexcept;
+
 }
 
 #define in_exec this->system().executionQueue.enqueue

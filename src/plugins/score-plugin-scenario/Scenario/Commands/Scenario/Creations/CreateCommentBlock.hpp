@@ -9,13 +9,15 @@
 #include <score/model/path/Path.hpp>
 #include <score/tools/std/Optional.hpp>
 
+#include <score_plugin_scenario_export.h>
+
 namespace Scenario
 {
 class CommentBlockModel;
 
 namespace Command
 {
-class CreateCommentBlock final : public score::Command
+class SCORE_PLUGIN_SCENARIO_TEST_EXPORT CreateCommentBlock final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), CreateCommentBlock, "Create a comment block")
 public:

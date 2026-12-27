@@ -8,6 +8,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QTimer>
 
@@ -58,6 +59,19 @@ void PresetTreeView::setPresetModel(PresetItemModel* model)
     scrollTo(idx);
     m_restoring = false;
   });
+}
+
+QItemSelectionModel::SelectionFlags
+PresetTreeView::selectionCommand(const QModelIndex& index, const QEvent* event) const
+{
+  // Ctrl says what to do where the preset is dropped. Here it would deselect the
+  // preset when it is pressed, and a drag needs one selected.
+  if(index.isValid() && event
+     && (event->type() == QEvent::MouseButtonPress
+         || event->type() == QEvent::MouseButtonRelease)
+     && (static_cast<const QMouseEvent*>(event)->modifiers() & Qt::ControlModifier))
+    return QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows;
+  return QTreeView::selectionCommand(index, event);
 }
 
 QString PresetTreeView::expansionKey() const

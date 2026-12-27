@@ -19,8 +19,10 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 using namespace ossia;
@@ -251,6 +253,28 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A loop that ends with a buffer is the last one when asked to finish",
+    "[unit][scenario][launch][stop]")
+{
+  launch_fixture f;
+  auto c = add_chain(f, 100000);
+  c.first.p->set_loops(true);
+  c.first.p->set_loop_duration(time_value{900});
+  f.start();
+  f.sc->request_start_interval(*c.first.itv, 0.);
+  f.tick_to(1200);
+
+  f.sc->request_stop_interval(*c.first.itv, 0., interval_stop_mode::loop_end);
+  f.tick_to(1500);
+  CHECK(c.first.itv->running());
+  f.tick_to(2100); // [1500; 1800[ ends where the loop does
+  CHECK_FALSE(c.first.itv->running());
+  CHECK(c.first.p->tokens.back().date.impl == 1800);
+  REQUIRE(c.next->running());
+  CHECK(c.next->get_date().impl == 300);
+}
+
+TEST_CASE(
     "A scenario records what happens to its intervals and counts their runs",
     "[unit][scenario][launch][events]")
 {
@@ -454,6 +478,125 @@ TEST_CASE(
   CHECK(y.itv->running());
   CHECK_FALSE(a.itv->running());
   CHECK(a.itv->node->end_discontinuous());
+  f.sc->stop();
+}
+
+TEST_CASE(
+    "In exclusive groups, what a member that starts by itself replaces ends there",
+    "[unit][scenario][launch][groups]")
+{
+  launch_fixture f;
+  f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+  auto a = f.add_clip(100000);
+  a.itv->exclusive_group = 1;
+  auto x = f.add_clip(2000);
+  auto& end = x.itv->get_end_event().get_time_sync();
+  const auto last = [](const launch_fixture::clip& c) {
+    return c.p->tokens.empty() ? -1 : c.p->tokens.back().date.impl;
+  };
+  const auto play = [&](int64_t to) {
+    f.start();
+    f.sc->request_start_interval(*a.itv, 0.);
+    f.sc->request_start_interval(*x.itv, 0.);
+    f.tick_to(to);
+  };
+
+  SECTION("Whatever the speed of what comes before it")
+  {
+    const double speed = GENERATE(1., 0.7, 1.3, 3.);
+    x.itv->set_speed(speed);
+    auto y = add_from(f, end, 100000, 1);
+    play(2400 / std::min(speed, 1.) + 300);
+    const auto at = 2000. / speed;
+    CHECK(y.itv->running());
+    CHECK_FALSE(a.itv->running());
+    CHECK(std::abs(last(a) - at) <= 1.);
+    CHECK(std::abs(last(a) + last(y) - f.root->get_date().impl) <= 2.);
+  }
+  SECTION("Through an interval that is in no group")
+  {
+    auto z = add_from(f, end, 100, -1);
+    auto y = add_from(f, z.itv->get_end_event().get_time_sync(), 100000, 1);
+    play(2400);
+    CHECK(y.itv->running());
+    CHECK(last(a) == 2100);
+    CHECK(last(y) == 300);
+  }
+  SECTION("After an interval that starts in the same tick")
+  {
+    auto w = f.add_clip(100);
+    auto v = add_from(f, w.itv->get_end_event().get_time_sync(), 100000, 1);
+    play(600);
+    f.sc->request_start_interval(*w.itv, 0.);
+    f.tick_to(900);
+    CHECK(v.itv->running());
+    CHECK(last(a) == 700);
+    CHECK(last(v) == 200);
+  }
+  SECTION("Several that start at once: one plays")
+  {
+    auto y = add_from(f, end, 100000, 1);
+    auto z = add_from(f, end, 100000, 1);
+    play(2400);
+    CHECK(last(a) == 2000);
+    CHECK(y.itv->running() != z.itv->running());
+    CHECK(std::max(last(y), last(z)) == 400);
+    CHECK(std::min(last(y), last(z)) == -1);
+  }
+  SECTION("One that waits for the grid")
+  {
+    x.itv->set_min_duration(time_value{500});
+    x.itv->set_max_duration(time_value{100000});
+    end.set_expression(expressions::make_expression_false());
+    end.set_sync_rate(one_bar);
+    auto y = add_from(f, end, 100000, 1);
+    play(3900);
+    end.start_trigger_request();
+    f.tick_to(4200);
+    CHECK(y.itv->running());
+    CHECK(last(a) == 4000);
+    CHECK(last(x) == 4000);
+    CHECK(last(y) == 200);
+  }
+  SECTION("What is in another group plays on")
+  {
+    auto c = f.add_clip(100000);
+    c.itv->exclusive_group = 2;
+    auto y = add_from(f, end, 100000, 1);
+    f.sc->request_start_interval(*c.itv, 0.);
+    play(2400);
+    CHECK(last(a) == 2000);
+    CHECK(last(c) == 2400);
+    int64_t at = 0;
+    for(const auto& tk : c.p->tokens)
+    {
+      CHECK(tk.prev_date.impl == at);
+      at = tk.date.impl;
+    }
+  }
+  f.sc->stop();
+}
+
+TEST_CASE(
+    "In exclusive groups, members that start with the scenario do not play together",
+    "[unit][scenario][launch][groups]")
+{
+  launch_fixture f;
+  f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+  auto& root = *f.sc->get_start_time_sync();
+  auto a = add_from(f, root, 100000, 1);
+  auto b = add_from(f, root, 100000, 1);
+  auto x = add_from(f, root, 100, -1);
+  auto y = add_from(f, x.itv->get_end_event().get_time_sync(), 100000, 1);
+  f.start();
+  f.tick_to(300);
+  int64_t before = 0;
+  for(auto* c : {&a, &b})
+    for(auto& tk : c->p->tokens)
+      before += (tk.date - tk.prev_date).impl;
+  CHECK(before == 100);
+  CHECK(y.itv->running());
+  CHECK(y.p->tokens.back().date.impl == 200);
   f.sc->stop();
 }
 

@@ -11,11 +11,14 @@ namespace Process
 class ProcessModel;
 class GraphicsShapeItem;
 }
+class QMimeData;
 namespace Scenario
 {
 class EventModel;
 class SlotHeader;
 class DefaultHeaderDelegate;
+class AddLayerZone;
+class SceneRow;
 class TemporalIntervalHeader;
 class TemporalIntervalView;
 struct SlotPresenter;
@@ -39,7 +42,10 @@ public:
   ~TemporalIntervalPresenter() override;
 
   void updateScaling() override;
+  double slotsTop() const noexcept override;
   void updateHeight();
+  //! Null without scenes, or folded
+  SceneRow* sceneRow() const noexcept { return m_sceneRow; }
 
   void on_zoomRatioChanged(ZoomRatio val) override;
 
@@ -57,6 +63,10 @@ public:
 
 private:
   double rackHeight() const;
+  //! Returns whether it came or went.
+  bool updateSceneRow();
+  void updateAddLayer();
+  void on_drop(QPointF pos, const QMimeData& mime);
   double collapsedRackHeight() const;
 
   void createSlot(int pos, const Slot& slt);
@@ -94,18 +104,12 @@ private:
   void setHeaderWidth(const LayerSlotPresenter& slot, double w);
   void setHeaderWidth(const NodalSlotPresenter& slot, double w);
   void createNodalSlot();
-  //! The nodal slot fitted to the nodes of `procs` a moment from now, once
-  //! the command adding them is done: a new slot as tall as they need, one
-  //! that held nodes already at least as tall.
-  void fitNodalSlot(const std::vector<Id<Process::ProcessModel>>& procs, bool newSlot);
-  void scheduleNodalFit();
 
-  //! The processes added since the last fit, for the next one
-  std::vector<Id<Process::ProcessModel>> m_toFit;
+  SceneRow* m_sceneRow{};
+  //! While the interval is selected
+  AddLayerZone* m_addLayer{};
   int m_layoutsThisPass{};
   bool m_layoutPending{};
   bool m_handles{true};
-  bool m_fitScheduled{false};
-  bool m_fitNewSlot{false};
 };
 }

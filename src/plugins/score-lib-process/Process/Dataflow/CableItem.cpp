@@ -2,6 +2,9 @@
 
 #include <score/model/Skin.hpp>
 
+#include <Device/Node/NodeListMimeSerialization.hpp>
+#include <State/MessageListSerialization.hpp>
+
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
@@ -11,6 +14,7 @@
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <score/graphics/PainterPath.hpp>
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
@@ -25,17 +29,21 @@
 #include <State/MessageListSerialization.hpp>
 #include <QGraphicsScene>
 
+#include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QStyleOptionGraphicsItem>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::CableItem)
 namespace Dataflow
 {
 bool CableItem::g_cables_enabled = true;
+
+static constexpr double offOpacity = 0.3;
 
 static bool canCreateCable(const Process::Cable& c, Process::DataflowManager& plug)
 {
@@ -52,6 +60,7 @@ CableItem::CableItem(
   this->setCursor(score::Skin::instance().cursor(Qt::CrossCursor));
   setAcceptHoverEvents(true);
   this->setFlag(QGraphicsItem::ItemClipsToShape);
+  this->setFlag(QGraphicsItem::ItemUsesExtendedStyleOption);
   this->setFlag(QGraphicsItem::ItemIsFocusable);
   this->setAcceptDrops(true);
   this->setToolTip(tr("Cable\n"));
@@ -78,6 +87,10 @@ CableItem::CableItem(
       update();
     }
   });
+
+  setOpacity(c.enabled() ? 1. : offOpacity);
+  con(c, &Process::Cable::enabledChanged, this,
+      [this](bool on) { setOpacity(on ? 1. : offOpacity); });
 
   auto& p = plug.ports();
   if(auto src_port = c.source().try_find(ctx))
@@ -137,6 +150,19 @@ void CableItem::updateStroke() const
   if(!m_stroke.isEmpty())
     return;
   m_stroke = cableStroker().createStroke(m_path);
+}
+
+bool CableItem::crosses(const QRectF& area) const noexcept
+{
+  if(area.isEmpty())
+    return true;
+  constexpr double pen = 4.;
+  const QRectF seen = area.adjusted(-pen, -pen, pen, pen);
+  for(qsizetype i = 1; i < m_line.size(); i++)
+    if(seen.intersects(QRectF{m_line[i - 1], m_line[i]}.normalized().adjusted(
+           -0.5, -0.5, 0.5, 0.5)))
+      return true;
+  return false;
 }
 
 QRectF CableItem::boundingRect() const
@@ -230,7 +256,8 @@ void CableItem::setPen(QPainter& painter, const Process::Style& style)
 void CableItem::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  if(m_p1 && m_p2 && m_mode != CableDisplayMode::None)
+  if(m_p1 && m_p2 && m_mode != CableDisplayMode::None
+     && (!option || crosses(option->exposedRect)))
   {
     auto& style = Process::Style::instance();
     painter->setRenderHint(QPainter::Antialiasing, true);
@@ -247,6 +274,7 @@ void CableItem::resize()
 
   m_stroke.clear();
   m_path.clear();
+  m_line.clear();
   if(m_p1 && m_p2)
   {
     auto p1 = m_p1->sceneCenter();
@@ -285,6 +313,8 @@ void CableItem::resize()
       m_path.moveTo(p2.x(), p2.y());
       m_path.lineTo(p2 + 50. * dir);
     }
+    if(!m_path.isEmpty())
+      m_line = m_path.toSubpathPolygons().constFirst();
   }
 
   update();
@@ -529,6 +559,21 @@ CableItem::endNear(QPointF scenePos, QPointF p1, QPointF p2) noexcept
   return GrabbedEnd::None;
 }
 
+static const QGraphicsItem* controlUnder(const QGraphicsScene& scene, QPointF scenePos)
+{
+  for(auto* item : scene.items(scenePos))
+  {
+    if(item->type() == PortItem::Type)
+      return item;
+    if(dynamic_cast<const Process::NodeItem*>(item))
+      return nullptr;
+    if(dynamic_cast<const score::PixmapIconItem*>(item)
+       && dynamic_cast<const Process::NodeItem*>(item->parentItem()))
+      return item;
+  }
+  return nullptr;
+}
+
 void CableItem::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 {
   const bool onEnd
@@ -536,7 +581,10 @@ void CableItem::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
         && endNear(event->scenePos(), m_p1->sceneCenter(), m_p2->sceneCenter())
                != GrabbedEnd::None;
   auto& skin = score::Skin::instance();
-  setCursor(onEnd ? skin.CursorPointingHand : skin.cursor(Qt::CrossCursor));
+  if(const auto control = scene() ? controlUnder(*scene(), event->scenePos()) : nullptr)
+    setCursor(control->cursor());
+  else
+    setCursor(onEnd ? skin.CursorPointingHand : skin.cursor(Qt::CrossCursor));
   probe(event->scenePos());
   event->accept();
 }
@@ -554,6 +602,16 @@ void CableItem::probe(QPointF scenePos)
   auto* s = scene();
   if(!s || !m_p1 || !m_p2)
     return;
+  if(const auto control = controlUnder(*s, scenePos))
+  {
+    if(control->type() == PortItem::Type)
+      Process::PortProbeHover::instance().enter(
+          static_cast<const PortItem*>(control)->port(), m_context, *s,
+          control->sceneBoundingRect().center());
+    else
+      Process::PortProbeHover::instance().leave();
+    return;
+  }
   const bool sink
       = endNear(scenePos, m_p1->sceneCenter(), m_p2->sceneCenter()) == GrabbedEnd::Sink;
   const Process::Port& port = sink ? m_p2->port() : m_p1->port();
@@ -597,6 +655,12 @@ void CableItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
   if(m_p2->contains(m_p2->mapFromScene(event->scenePos())))
   {
     disp.select(m_p2->port());
+    event->ignore();
+    return;
+  }
+
+  if(scene() && controlUnder(*scene(), event->scenePos()))
+  {
     event->ignore();
     return;
   }

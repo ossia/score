@@ -1,0 +1,654 @@
+// The Record entry of a track: what is armed, selected, or selected in the
+// explorer is recorded in a new clip of that track, armed or not.
+
+#include <Device/Address/AddressSettings.hpp>
+#include <Device/Protocol/DeviceInterface.hpp>
+
+#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
+#include <Explorer/Explorer/DeviceExplorerView.hpp>
+
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
+#include <Process/DocumentPlugin.hpp>
+#include <Process/Focus/FocusDispatcher.hpp>
+#include <Process/Layer/LayerContextMenu.hpp>
+#include <Process/LayerPresenter.hpp>
+#include <Process/LayerView.hpp>
+#include <Process/LiveTake.hpp>
+#include <Process/ProcessList.hpp>
+#include <Process/ProcessContext.hpp>
+
+#include <Scenario/Application/TakeHost.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <Audio/Settings/Model.hpp>
+#include <Automation/AutomationModel.hpp>
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Commands/Edit.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Messages/MessagesModel.hpp>
+#include <Midi/MidiNote.hpp>
+#include <Midi/MidiProcess.hpp>
+#include <Recording/ApplicationPlugin.hpp>
+#include <Recording/Session/RecordSession.hpp>
+#include <Recording/Settings/RecordingSettings.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/parameter.hpp>
+
+#include <QApplication>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
+#include <QGraphicsSceneMouseEvent>
+#include <QGraphicsView>
+#include <QItemSelectionModel>
+#include <QMenu>
+#include <QTemporaryDir>
+#include <QToolButton>
+#include <QWidgetAction>
+
+#include <algorithm>
+#include <functional>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <score_test/PlayedBy.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Process.hpp>
+#include <score_test/Project.hpp>
+#include <score_test/Recording.hpp>
+
+#include "../unit/FakeDeviceProtocol.hpp"
+
+namespace
+{
+using score::test::spin;
+using score::test::spin_until;
+
+const QString device = QStringLiteral("rec");
+
+struct Fixture
+{
+  const score::GUIApplicationContext& app;
+  score::Document& doc;
+  const score::DocumentContext& ctx{doc.context()};
+  Scenario::IntervalModel* box{};
+  Clips::Track::Model* track{};
+  Explorer::DeviceDocumentPlugin& devices{ctx.plugin<Explorer::DeviceDocumentPlugin>()};
+  Explorer::DeviceExplorerView view;
+  Process::DataflowManager dfm;
+  FocusDispatcher fd;
+  Process::Context pctx{ctx, dfm, fd};
+  Recording::ApplicationPlugin& plug{app.guiApplicationPlugin<Recording::ApplicationPlugin>()};
+  Engine::ApplicationPlugin& engine{app.guiApplicationPlugin<Engine::ApplicationPlugin>()};
+
+  Fixture(const score::GUIApplicationContext& a, score::Document& d)
+      : app{a}
+      , doc{d}
+  {
+    namespace RS = Recording::Settings;
+    auto& s = app.settings<RS::Model>();
+    s.setStart(RS::Starts{}.now);
+    s.setStartOn(RS::Grids{}.none);
+    s.setPasses(RS::PassKinds{}.one);
+    s.setMidiQuantize(RS::Quantizes{}.none);
+    s.setInputLatency(0);
+    s.setEngineLatency(false);
+    s.setMetronome(false);
+    s.setCountInOnPlay(false);
+    s.setLengthBars(0.);
+    s.setCountIn(false);
+    s.setPlayFromHere(false);
+    s.setMuteSource(false);
+    s.setPlacement(RS::Placements{}.wherePlayed);
+
+    // Not at the start of the document, nor its track the first process
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
+    auto& scenar = score::test::base_scenario(doc);
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+    auto& wait = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(300), 0.1});
+    box = &m.createIntervalAfter(
+        scenar, wait.endState(), {TimeVal::fromMsecs(20300), 0.1});
+    track = qobject_cast<Clips::Track::Model*>(m.createProcessInNewSlot(
+        *box, Metadata<ConcreteKey_k, Clips::Track::Model>::get(), {}));
+    m.commit();
+    REQUIRE(track);
+  }
+
+  template <typename T>
+  T& add(const QString& data = {})
+  {
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
+    auto p = m.createProcessInNewSlot(*box, Metadata<ConcreteKey_k, T>::get(), data);
+    m.commit();
+    REQUIRE(p);
+    return safe_cast<T&>(*p);
+  }
+
+  Device::Node* node() const
+  {
+    for(auto& n : devices.rootNode())
+      if(n.get<Device::DeviceSettings>().name == device)
+        return &n;
+    return nullptr;
+  }
+
+  void addAddresses()
+  {
+    score::test::fake::registerFakeProtocol(app);
+    CommandDispatcher<>{ctx.commandStack}.submit(new Explorer::Command::LoadDevice{
+        devices, Device::Node{score::test::fake::fakeSettings(device, {}), nullptr}});
+    REQUIRE(node());
+    for(const auto& [name, value] :
+        {std::pair<QString, ossia::value>{"x", 0.f}, {"s", std::string{}}})
+    {
+      Device::AddressSettings as;
+      as.name = name;
+      as.value = value;
+      as.ioType = ossia::access_mode::BI;
+      devices.updateProxy.addAddress(
+          Device::NodePath{*node()}, as, node()->childCount());
+    }
+    auto& explorer = Explorer::deviceExplorerFromContext(ctx);
+    view.setModel(&explorer);
+    explorer.setView(&view);
+    for(auto& n : *node())
+      view.selectionModel()->select(
+          explorer.modelIndexFromNode(n, 0),
+          QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    REQUIRE(plug.selectedAddresses(ctx).size() == 2);
+  }
+
+  void push(const std::string& name, ossia::value v)
+  {
+    auto dev = devices.list().findDevice(device);
+    REQUIRE(dev);
+    auto n = ossia::net::find_node(dev->getDevice()->get_root_node(), "/" + name);
+    REQUIRE(n);
+    n->get_parameter()->push_value(std::move(v));
+  }
+
+  void fill(QMenu& menu, TimeVal date = {})
+  {
+    for(auto& f : app.interfaces<Scenario::TakeHostMenuList>())
+      f.setupMenu(menu, *track, date, {}, pctx);
+  }
+
+  //! The buttons of what the menu records: "processes" or "addresses"
+  static QWidget* choices(const QMenu& menu, const QString& section)
+  {
+    for(auto a : menu.actions())
+    {
+      if(auto sub = a->menu())
+        if(auto w = choices(*sub, section))
+          return w;
+      if(auto wa = qobject_cast<QWidgetAction*>(a))
+        if(auto w = wa->defaultWidget();
+           w && w->objectName() == "RecordChoices" && w->property("section") == section)
+          return w;
+    }
+    return nullptr;
+  }
+  static void press(const QMenu& menu, const QString& section, const QString& button)
+  {
+    auto w = choices(menu, section);
+    REQUIRE(w);
+    auto b = w->findChild<QToolButton*>(button);
+    REQUIRE(b);
+    REQUIRE(b->isEnabled());
+    b->click();
+  }
+
+  void play()
+  {
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] {
+      return ctx.plugin<Execution::DocumentPlugin>().isPlaying();
+    }));
+    spin(800);
+  }
+
+  template <typename F>
+  std::vector<Recording::RecordSession::Take>
+  record(const QString& section, const QString& into, F&& during)
+  {
+    QMenu menu;
+    fill(menu);
+    return record(menu, section, into, during);
+  }
+  template <typename F>
+  std::vector<Recording::RecordSession::Take>
+  record(const QMenu& menu, const QString& section, const QString& into, F&& during)
+  {
+    if(!into.isEmpty())
+      press(menu, section, into);
+    press(menu, section, "rec-start-now");
+    REQUIRE(plug.session());
+    bool finished = false;
+    std::vector<Recording::RecordSession::Take> takes;
+    const QPointer session = plug.session();
+    QObject::connect(session, &Recording::RecordSession::finished, [&] {
+      takes = session->takes();
+      finished = true;
+    });
+    during();
+    plug.stopSession();
+    REQUIRE(spin_until([&] { return finished; }));
+    engine.execution().request_stop();
+    spin(200);
+    return takes;
+  }
+};
+
+template <typename F>
+void inApp(F&& f)
+{
+  score::test::run_in_app([&](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Fixture fix{app, *doc};
+    f(fix);
+  });
+}
+}
+
+TEST_CASE("The menu of a track has one Record entry", "[recording][clips][menus]")
+{
+  inApp([](Fixture& f) {
+    QMenu menu;
+    f.fill(menu);
+    REQUIRE(menu.actions().size() == 1);
+    CHECK(menu.actions()[0]->text() == "Record");
+    // Nothing to record: it says what to do
+    CHECK(!Fixture::choices(menu, "processes"));
+    CHECK(!Fixture::choices(menu, "addresses"));
+
+    // Not from itself into itself
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(*f.track);
+    QMenu own;
+    f.fill(own);
+    CHECK(!Fixture::choices(own, "processes"));
+
+    // Nor when it is what is armed
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(Selection{});
+    auto& arm = Process::RecordArm::instance();
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        f.track->userPorts()->makeAdd(false, Process::PortType::Audio, {}));
+    arm.setArmed(*f.track, true);
+    REQUIRE(arm.armed(*f.track));
+    QMenu armed;
+    f.fill(armed);
+    CHECK(!Fixture::choices(armed, "processes"));
+    auto& sound = f.add<Media::Sound::ProcessModel>();
+    arm.setArmed(sound, true);
+    bool isArmed{};
+    CHECK(
+        f.plug.portsToRecord(f.ctx, &isArmed, f.track)
+        == std::vector{Process::RecordArm::mainOutput(sound)});
+    CHECK(isArmed);
+    arm.setArmed(sound, false);
+    arm.setArmed(*f.track, false);
+  });
+}
+
+TEST_CASE("The menu of a clip records what was selected before the click", "[recording][clips][menus]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Fixture f{app, *doc};
+    QTemporaryDir dir;
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, 48000, 48000 * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    Clips::EditBuilder edit{f.ctx};
+    const auto id = edit.create(
+        *f.track, TimeVal::fromMsecs(12000), TimeVal::fromMsecs(3000));
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    auto& clip = f.track->clips.at(id);
+
+    // The document's, for its focus
+    const Process::Context& pctx
+        = score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc)
+              ->context();
+    QGraphicsScene scene;
+    QGraphicsView gv{&scene};
+    QGraphicsRectItem root{QRectF{0., 0., 2000., 500.}};
+    scene.addItem(&root);
+    auto fact = app.interfaces<Process::LayerFactoryList>().findDefaultFactory(*f.track);
+    REQUIRE(fact);
+    std::unique_ptr<Process::LayerView> view{
+        fact->makeLayerView(*f.track, pctx, &root)};
+    std::unique_ptr<Process::LayerPresenter> presenter{
+        fact->makeLayerPresenter(*f.track, view.get(), pctx, nullptr)};
+    presenter->setHeight(100.);
+    presenter->setWidth(2000., 2000.);
+    presenter->on_zoomRatioChanged(TimeVal::fromMsecs(10).impl);
+
+    const auto open = [&](QMenu& menu, QPointF pos) {
+      QGraphicsSceneMouseEvent ev{QEvent::GraphicsSceneMousePress};
+      ev.setButton(Qt::RightButton);
+      ev.setButtons(Qt::RightButton);
+      ev.setPos(pos);
+      ev.setScenePos(view->mapToScene(pos));
+      scene.sendEvent(view.get(), &ev);
+      QApplication::processEvents();
+      Process::LayerContextMenuManager mgr;
+      presenter->fillContextMenu(menu, {}, view->mapToScene(pos), mgr);
+    };
+
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(sound);
+    QMenu menu;
+    open(menu, {1300, 50});
+    // The rest of the menu is for the clip
+    CHECK(clip.selection.get());
+    CHECK(!sound.selection.get());
+    REQUIRE(Fixture::choices(menu, "processes"));
+    f.play();
+    const auto takes = f.record(menu, "processes", {}, [] { spin(400); });
+    REQUIRE(takes.size() == 1);
+    REQUIRE(f.track->clips.size() == 2);
+    const auto& recorded = *f.track->clipsByDate()[0];
+    REQUIRE(score::test::played_by(recorded.content()).size() == 1);
+    CHECK(qobject_cast<const Media::Sound::ProcessModel*>(
+        &*score::test::played_by(recorded.content()).front()));
+
+    // The clip was already what was selected. What was recorded stays armed.
+    Process::RecordArm::instance().setArmed(sound, false);
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(clip);
+    QMenu again;
+    open(again, {1300, 50});
+    CHECK(!Fixture::choices(again, "processes"));
+
+    // Next to the clips, for what is recorded to be a new one
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(sound);
+    QMenu beside;
+    open(beside, {1800, 50});
+    CHECK(!sound.selection.get());
+    CHECK(f.track->selection.get());
+    CHECK(Fixture::choices(beside, "processes"));
+
+    // What is selected goes before what is armed.
+    auto& other = f.add<Media::Sound::ProcessModel>(ramp);
+    Process::RecordArm::instance().setArmed(other, true);
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(sound);
+    QMenu armed;
+    open(armed, {1800, 50});
+    const std::function<bool(const QMenu&)> says = [&](const QMenu& m) {
+      return std::ranges::any_of(m.actions(), [&](QAction* a) {
+        return a->text().startsWith("The selected processes")
+               || (a->menu() && says(*a->menu()));
+      });
+    };
+    CHECK(says(armed));
+    Process::RecordArm::instance().setArmed(other, false);
+
+    presenter.reset();
+    view.reset();
+    scene.removeItem(&root);
+  });
+}
+
+TEST_CASE("Sounds are recorded in a clip from the menu of its track", "[recording][clips][audio]")
+{
+  inApp([](Fixture& f) {
+    QTemporaryDir dir;
+    const int rate = f.app.settings<Audio::Settings::Model>().getRate();
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, rate, rate * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    sound.metadata().setName("Kick");
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(sound);
+    const auto processes = f.box->processes.size();
+    const auto step = f.doc.commandStack().currentIndex();
+    REQUIRE(!f.track->armed());
+
+    f.play();
+    const auto takes = f.record("processes", {}, [] { spin(600); });
+    REQUIRE(takes.size() == 1);
+    CHECK(f.box->processes.size() == processes);
+    REQUIRE(f.track->clips.size() == 1);
+    CHECK(f.doc.commandStack().currentIndex() == step + 1);
+
+    const auto& clip = *f.track->clips.begin();
+    REQUIRE(score::test::played_by(clip.content()).size() == 1);
+    CHECK(clip.metadata().getName() == "Kick");
+    CHECK(clip.content().metadata().getName() == "Kick");
+    int channels{};
+    const auto rec = score::test::read_wav(
+        safe_cast<Media::Sound::ProcessModel&>(*score::test::played_by(clip.content()).front())
+            .file()
+            ->absoluteFileName(),
+        channels);
+    REQUIRE(!rec.empty());
+    const auto first = std::llround(rec[0] * 1e6) - 1;
+    const auto at = std::llround(
+        clip.start().impl / ossia::flicks_per_second<double> * rate);
+    CHECK(std::abs(first - at) <= 2);
+
+    f.doc.commandStack().undo();
+    CHECK(f.track->clips.size() == 0);
+    f.doc.commandStack().redo();
+    REQUIRE(f.track->clips.size() == 1);
+    CHECK(f.track->clips.begin()->metadata().getName() == "Kick");
+  });
+}
+
+TEST_CASE("The takes of an armed track have the names of their sources", "[recording][clips][audio]")
+{
+  inApp([](Fixture& f) {
+    QTemporaryDir dir;
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, 48000, 48000 * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    sound.metadata().setName("Kick");
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Clips::SetTrackArmed{*f.track, true});
+    REQUIRE(f.track->armed());
+    Process::RecordArm::instance().setArmed(sound, true);
+
+    for(const std::size_t count : {1, 2})
+    {
+      f.play();
+      REQUIRE(f.plug.startSession(
+          f.ctx, f.plug.portsToRecord(f.ctx, nullptr, f.track), f.plug.defaultOptions()));
+      REQUIRE(f.plug.session());
+      bool finished = false;
+      QObject::connect(
+          f.plug.session(), &Recording::RecordSession::finished,
+          [&] { finished = true; });
+      spin(500);
+      CHECK(ossia::any_of(Process::LiveTakes::instance().takes(), [&](const auto* take) {
+        return take->host == f.track && take->recording;
+      }));
+      f.plug.stopSession();
+      REQUIRE(spin_until([&] { return finished; }));
+      f.engine.execution().request_stop();
+      spin(200);
+      REQUIRE(f.track->clips.size() == count);
+    }
+    Process::RecordArm::instance().setArmed(sound, false);
+
+    QStringList names;
+    for(const auto& clip : f.track->clips)
+      names << clip.metadata().getName();
+    names.sort();
+    CHECK(names == QStringList{"Kick", "Kick.1"});
+  });
+}
+
+TEST_CASE("Notes are recorded in a clip from the menu of its track", "[recording][clips][midi]")
+{
+  inApp([](Fixture& f) {
+    auto& midi = f.add<Midi::ProcessModel>();
+    while(!midi.notes.empty())
+      midi.notes.remove(*midi.notes.begin());
+    // From 2 s to 2.2 s of the box
+    midi.notes.add(new Midi::Note{
+        Id<Midi::Note>{1}, Midi::NoteData{0.1, 0.01, Midi::midi_size_t(64), 100}, &midi});
+    score::SelectionDispatcher{f.ctx.selectionStack}.select(midi);
+    const auto processes = f.box->processes.size();
+
+    f.play();
+    f.record("processes", {}, [] { spin(2500); });
+    CHECK(f.box->processes.size() == processes);
+    REQUIRE(f.track->clips.size() == 1);
+    const auto& clip = *f.track->clips.begin();
+    REQUIRE(score::test::played_by(clip.content()).size() == 1);
+    auto roll = qobject_cast<Midi::ProcessModel*>(&*score::test::played_by(clip.content()).front());
+    REQUIRE(roll);
+    REQUIRE(roll->notes.size() == 1);
+    const auto& note = *roll->notes.begin();
+    CHECK(note.pitch() == 64);
+    const double at = clip.start().msec() + note.start() * roll->duration().msec();
+    CHECK(std::abs(at - 2000.) < 15.);
+  });
+}
+
+TEST_CASE("Addresses are recorded in a clip from the menu of its track", "[recording][clips][addresses]")
+{
+  inApp([](Fixture& f) {
+    f.addAddresses();
+    const auto processes = f.box->processes.size();
+    const auto step = f.doc.commandStack().currentIndex();
+    const bool messages = GENERATE(false, true);
+
+    f.play();
+    f.record("addresses", messages ? "rec-into-1" : "rec-into-0", [&] {
+      spin(300);
+      f.push("x", 0.25f);
+      spin(200);
+      f.push("s", std::string{"a"});
+      f.push("x", 0.75f);
+      spin(200);
+    });
+    CHECK(f.box->processes.size() == processes);
+    REQUIRE(f.track->clips.size() == 1);
+    CHECK(f.doc.commandStack().currentIndex() == step + 1);
+    const auto& clip = *f.track->clips.begin();
+    CHECK(clip.start() > TimeVal::fromMsecs(400));
+    CHECK(clip.start() < TimeVal::fromMsecs(2500));
+
+    Messages::ProcessModel* sent{};
+    Automation::ProcessModel* curve{};
+    for(auto* proc : score::test::played_by(clip.content()))
+    {
+      auto& p = *proc;
+      // From the start of the clip
+      CHECK(p.startOffset() == TimeVal::zero());
+      if(auto m = qobject_cast<Messages::ProcessModel*>(&p))
+        sent = m;
+      else if(auto a = qobject_cast<Automation::ProcessModel*>(&p))
+        curve = a;
+    }
+    REQUIRE(sent);
+    CHECK(bool(curve) == !messages);
+    if(curve)
+      CHECK(std::abs(curve->max() - 0.75) < 1e-6);
+    std::vector<ossia::value> values;
+    for(const auto& m : sent->messages())
+      values.push_back(m.value);
+    CHECK(ossia::contains(values, ossia::value{std::string{"a"}}));
+    CHECK(ossia::contains(values, ossia::value{0.75f}) == messages);
+
+    f.doc.commandStack().undo();
+    CHECK(f.track->clips.size() == 0);
+  });
+}
+
+TEST_CASE("Playback starts at the date of the point in a clip which starts later in its content", "[recording][clips]")
+{
+  inApp([](Fixture& f) {
+    const auto ms = [](double t) { return TimeVal::fromMsecs(t); };
+    Clips::EditBuilder edit{f.ctx};
+    const auto id = edit.create(*f.track, ms(2000), ms(10000));
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    auto& clip = f.track->clips.at(id);
+    {
+      Clips::EditBuilder cut{f.ctx};
+      auto placed = clip.placement();
+      placed.settings.contentStart = ms(500);
+      cut.place(clip, placed);
+      CommandDispatcher<>{f.ctx.commandStack}.submit(
+          new Clips::Command::MoveClips{cut.finish()});
+    }
+    REQUIRE(clip.start() == ms(2000));
+    REQUIRE(clip.placement().settings.contentStart == ms(500));
+
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, f.ctx};
+    auto scenario = qobject_cast<Scenario::ProcessModel*>(m.createProcessInNewSlot(
+        clip.content(), Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}));
+    REQUIRE(scenario);
+    auto& from = m.createState(*scenario, scenario->startEvent().id(), 0.1);
+    auto& inner = m.createIntervalAfter(*scenario, from.id(), {ms(700), 0.1});
+    m.commit();
+    const auto& state = scenario->state(inner.endState());
+
+    Recording::RecordOptions options;
+    options.playFromHere = true;
+    const int into = GENERATE(0, 1, 2);
+    if(into == 1)
+      options.takesAfter = &state;
+    else if(into == 2)
+    {
+      options.takesIn = scenario;
+      options.takesDate = ms(700);
+    }
+
+    QTemporaryDir dir;
+    Recording::RecordSession session{f.ctx, options};
+    if(into == 0)
+    {
+      f.addAddresses();
+      REQUIRE(session.addAddress(State::Address{device, {"x"}}));
+      session.placeInNewBox(*scenario, {ms(700), 0.2}, {}, {}, true);
+    }
+    else
+    {
+      const int rate = f.app.settings<Audio::Settings::Model>().getRate();
+      const auto ramp = dir.filePath("ramp.wav");
+      score::test::write_ramp_wav(ramp, rate, rate * 20);
+      auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+      REQUIRE(session.addSource(*sound.outlets()[0]));
+    }
+
+    std::optional<TimeVal> played;
+    QObject::connect(
+        &f.engine.execution(), &Execution::ExecutionController::aboutToPlay, &session,
+        [&](const Scenario::IntervalModel&, TimeVal date) { played = date; });
+    bool finished = false;
+    QObject::connect(
+        &session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    REQUIRE(spin_until([&] { return played.has_value(); }));
+    CHECK(*played == f.box->date() + ms(2000) - ms(500) + ms(700));
+
+    spin(300);
+    f.engine.execution().request_stop();
+    REQUIRE(spin_until([&] { return finished; }));
+  });
+}

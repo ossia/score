@@ -15,6 +15,7 @@
 #include <Scenario/Process/ScenarioInterface.hpp>
 
 #include <score/application/ApplicationContext.hpp>
+#include <score/graphics/TextItem.hpp>
 #include <score/model/ColorReference.hpp>
 #include <score/widgets/MimeData.hpp>
 
@@ -25,7 +26,9 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QPainter>
+#include <QPointer>
 #include <QScreen>
+#include <QWidget>
 #include <qnamespace.h>
 
 #include <wobjectimpl.h>
@@ -161,6 +164,8 @@ void StateView::paint(
   {
     if(m_brokenReferences)
       painter->setBrush(score::Skin::instance().Warn2.main.brush);
+    else if(m_sceneColor)
+      painter->setBrush(m_sceneColor->brush);
     else
       painter->setBrush(skin.StateOutline());
     if(m_dilated)
@@ -237,6 +242,30 @@ void StateView::setEmphasized(bool arg)
   update();
 }
 
+void StateView::setScene(const QString& name, const score::BrushSet* color)
+{
+  if(name.isEmpty() || !color)
+  {
+    delete m_sceneName;
+    m_sceneName = nullptr;
+    m_sceneColor = nullptr;
+  }
+  else
+  {
+    if(!m_sceneName)
+    {
+      m_sceneName = new score::SimpleTextItem{*color, this};
+      m_sceneName->setFont(score::Skin::instance().Medium8Pt);
+      m_sceneName->setPos(-fullRadius, fullRadius * dilated);
+      m_sceneName->setAcceptedMouseButtons(Qt::NoButton);
+    }
+    m_sceneColor = color;
+    m_sceneName->setColor(*color);
+    m_sceneName->setText(name);
+  }
+  update();
+}
+
 void StateView::setContainProcess(bool arg)
 {
   m_containProcess = arg;
@@ -291,11 +320,14 @@ void StateView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 
     if(!r.empty())
     {
-      QDrag d{this};
+      const QPointer self{this};
+      auto d = new QDrag{qApp->activeWindow()};
       auto m = new QMimeData;
       m->setData(score::mime::scenariodata(), r.toByteArray());
-      d.setMimeData(m);
-      d.exec();
+      d->setMimeData(m);
+      d->exec();
+      if(!self)
+        return;
     }
   }
   if(m_moving

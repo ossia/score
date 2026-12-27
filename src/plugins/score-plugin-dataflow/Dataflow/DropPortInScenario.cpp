@@ -51,16 +51,21 @@ bool DropPortInScenario::drop(
   return true;
 }
 
+bool DropPortInInterval::canDrop(
+    const score::DocumentContext&, const Scenario::IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasFormat(score::mime::port()) && Dataflow::PortItem::clickedPort;
+}
+
 bool DropPortInInterval::drop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& interval,
     QPointF p, const QMimeData& mime)
 {
-  if(!mime.hasFormat(score::mime::port()))
+  if(!canDrop(ctx, interval, mime))
     return false;
 
   const auto base_port = Dataflow::PortItem::clickedPort;
-  if(!base_port)
-    return false;
 
   // A cable let go of in the interval, away from any port: what can be cabled
   // to it, as Tab on the port offers, goes where it was dropped. The drop

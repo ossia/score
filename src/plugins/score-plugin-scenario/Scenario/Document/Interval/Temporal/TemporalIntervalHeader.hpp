@@ -19,6 +19,7 @@ class QWidget;
 
 namespace Scenario
 {
+class SceneButton;
 class TemporalIntervalPresenter;
 
 class TemporalIntervalHeader final : public IntervalHeader
@@ -48,6 +49,7 @@ protected:
   void hoverEnterEvent(QGraphicsSceneHoverEvent* h) override;
   void hoverLeaveEvent(QGraphicsSceneHoverEvent* h) override;
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
+  void dragMoveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
@@ -55,6 +57,8 @@ protected:
 
 private:
   void updateShape() noexcept;
+  QString text() const;
+  double scenesWidth() const noexcept;
   void setState(IntervalHeader::State s) override;
   void on_textChanged() override;
   bool contains(const QPointF& point) const override;
@@ -66,7 +70,8 @@ private:
   QPixmap m_line;
   QPolygonF m_poly;
 
-  score::QGraphicsSelectablePixmapToggle* m_rackButton{};
+  SceneButton* m_scenes{};
+  score::QGraphicsPixmapToggle* m_rackButton{};
   score::QGraphicsPixmapToggle* m_mute{};
   score::QGraphicsPixmapButton* m_play{};
   score::QGraphicsPixmapButton* m_stop{};

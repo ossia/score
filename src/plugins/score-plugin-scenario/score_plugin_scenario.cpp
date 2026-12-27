@@ -7,10 +7,13 @@
 #include <Scenario/Application/Drops/AutomationDropHandler.hpp>
 #include <Scenario/Application/Drops/MessageDropHandler.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
+#include <Scenario/Application/ProcessAddedHandler.hpp>
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/LoadPresetCommand.hpp>
+#include <Scenario/Commands/Scenario/ScenarioPreset.hpp>
 #include <Scenario/Commands/SetControllerControlValue.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventClassicFactory.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventList.hpp>
@@ -23,6 +26,7 @@
 #include <Scenario/Document/DisplayedElements/DisplayedElementsProvider.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsProviderList.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsToolPalette/BaseScenarioDisplayedElementsToolPaletteFactory.hpp>
+#include <Scenario/Document/DisplayedElements/DisplayedElementsToolPalette/ContentDisplayedElementsToolPalette.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsToolPalette/DisplayedElementsToolPaletteFactory.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsToolPalette/DisplayedElementsToolPaletteFactoryList.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsToolPalette/ScenarioDisplayedElementsToolPaletteFactory.hpp>
@@ -31,6 +35,8 @@
 #include <Scenario/Document/Event/EventExecution.hpp>
 #include <Scenario/Document/Event/EventView.hpp>
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
+#include <Scenario/Document/Interval/FullView/IntervalRow.hpp>
+#include <Scenario/Document/Interval/FullView/NodeBlock.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalHeader.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalView.hpp>
@@ -60,6 +66,7 @@
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Inspector/ScenarioInspectorFactory.hpp>
 #include <Scenario/Inspector/ScenarioInspectorWidgetFactoryWrapper.hpp>
+#include <Scenario/Inspector/Scene/SceneFollowDialog.hpp>
 #include <Scenario/Library/SlotLibraryHandler.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioFactory.hpp>
@@ -225,7 +232,8 @@ score_plugin_scenario::factoryFamilies()
       score::InterfaceListBase, MoveEventList, CSPCoherencyCheckerList,
       DisplayedElementsToolPaletteFactoryList, TriggerCommandFactoryList,
       DisplayedElementsProviderList, DropHandlerList, IntervalDropHandlerList,
-      IntervalResizerList>();
+      IntervalFileDropList, IntervalResizerList, IntervalRowFactoryList, NodeBlockFactoryList, TakeHostList, TakeHostMenuList,
+      ProcessAddedHandlerList>();
 }
 
 template <>
@@ -257,10 +265,12 @@ std::vector<score::InterfaceBase*> score_plugin_scenario::factories(
       FW<MoveEventFactoryInterface, MoveEventClassicFactory>,
       FW<DisplayedElementsToolPaletteFactory,
          BaseScenarioDisplayedElementsToolPaletteFactory,
+         ContentDisplayedElementsToolPaletteFactory,
          ScenarioDisplayedElementsToolPaletteFactory>,
       FW<TriggerCommandFactory, ScenarioTriggerCommandFactory,
          BaseScenarioTriggerCommandFactory>,
-      FW<Process::LoadPresetCommandFactory, Scenario::Command::LoadPresetCommandFactory>,
+      FW<Process::LoadPresetCommandFactory, Scenario::Command::LoadPresetCommandFactory,
+         Scenario::Command::LoadScenarioPresetFactory>,
       FW<Process::ChangePortsCommandFactory, Scenario::ChangePortsCommandFactory>,
       FW<DisplayedElementsProvider, DefaultDisplayedElementsProvider,
          ScenarioDisplayedElementsProvider, BaseScenarioDisplayedElementsProvider>,
@@ -269,6 +279,7 @@ std::vector<score::InterfaceBase*> score_plugin_scenario::factories(
       FW<score::PanelDelegateFactory, Scenario::ObjectPanelDelegateFactory>,
       //      FW<score::PanelDelegateFactory, Scenario::PanelDelegateFactory>,
       FW<Process::ProcessDropHandler, Scenario::ProcessDataDropHandler>,
+      FW<Process::PortContextMenuFactory, Scenario::SceneFollowMenu>,
       FW<Scenario::DropHandler, Scenario::MessageDropHandler, Scenario::DropScenario,
          Scenario::DropScoreInScenario, Scenario::DropProcessInScenario,
          Scenario::DropPresetInScenario, Scenario::DropLayerInScenario>,

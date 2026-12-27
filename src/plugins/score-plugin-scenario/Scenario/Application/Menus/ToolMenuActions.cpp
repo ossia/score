@@ -119,6 +119,28 @@ ToolMenuActions::ToolMenuActions(ScenarioApplicationPlugin* parent)
       m_parent->editionSettings().setTool(Scenario::Tool::Play);
   });
 
+  // SPLIT
+  m_splittool = makeToolbarAction(
+      tr("Split"), m_scenarioToolActionGroup, Scenario::Tool::Split, {});
+  score::setHelp(
+      m_splittool, tr("Split"),
+      tr("Split\nClick a clip of a track to cut it in two on the grid, with Shift "
+         "anywhere. S and Shift+S do the same under the mouse."));
+  setIcons(
+      m_splittool, QStringLiteral(":/icons/split_on.png"),
+      QStringLiteral(":/icons/split_hover.png"),
+      QStringLiteral(":/icons/split_off.png"),
+      QStringLiteral(":/icons/split_disabled.png"));
+
+  connect(m_splittool, &QAction::triggered, this, [this](bool b) {
+    if(b && m_parent->editionSettings().tool() != Scenario::Tool::Split)
+      m_parent->editionSettings().setTool(Scenario::Tool::Split);
+  });
+  connect(m_splittool, &QAction::enabledChanged, this, [this](bool b) {
+    if(!b && m_parent->editionSettings().tool() == Scenario::Tool::Split)
+      m_parent->editionSettings().setDefault();
+  });
+
   m_lockAction = makeToolbarAction(tr("Lock"), this, ExpandMode::CannotExpand, {});
   score::setHelp(m_lockAction, tr("Lock (Shift)"));
   setIcons(
@@ -220,11 +242,16 @@ ToolMenuActions::ToolMenuActions(ScenarioApplicationPlugin* parent)
         if(!m_playtool->isChecked())
           m_playtool->setChecked(true);
         break;
+      case Scenario::Tool::Split:
+        if(!m_splittool->isChecked())
+          m_splittool->setChecked(true);
+        break;
       case Scenario::Tool::Disabled:
         break;
       case Scenario::Tool::Playing:
         m_createtool->setChecked(false);
         m_playtool->setChecked(false);
+        m_splittool->setChecked(false);
         m_selecttool->setChecked(false);
         break;
       case Scenario::Tool::Select:
@@ -275,6 +302,7 @@ void ToolMenuActions::makeGUIElements(score::GUIElements& ref)
     bar->addAction(m_selecttool);
     bar->addAction(m_createtool);
     bar->addAction(m_playtool);
+    bar->addAction(m_splittool);
     bar->addSeparator();
     bar->addAction(m_lockAction);
     bar->addAction(m_scaleAction);
@@ -297,12 +325,18 @@ void ToolMenuActions::makeGUIElements(score::GUIElements& ref)
     menu.menu()->addAction(m_selecttool);
     menu.menu()->addAction(m_createtool);
     menu.menu()->addAction(m_playtool);
+    menu.menu()->addAction(m_splittool);
 
     ref.actions.add<Actions::SelectTool>(m_selecttool);
     ref.actions.add<Actions::CreateTool>(m_createtool);
     ref.actions.add<Actions::PlayTool>(m_playtool);
+    ref.actions.add<Actions::SplitTool>(m_splittool);
 
-    scenario_iface_cond.add<Actions::SelectTool>();
+    m_parent->context.actions.condition<EnableWhenFocusHasTools>()
+        .add<Actions::SelectTool>();
+    m_parent->context.actions
+        .condition<Process::EnableWhenFocusedProcessIs<SplittableProcess>>()
+        .add<Actions::SplitTool>();
     scenario_iface_cond.add<Actions::PlayTool>();
     scenario_proc_cond.add<Actions::CreateTool>();
   }
@@ -390,29 +424,22 @@ bool ToolMenuActions::eventFilter(QObject* watched, QEvent* event)
 
 void ToolMenuActions::setExpandMode(ExpandMode mode)
 {
+  setIcons(
+      m_scaleAction, QStringLiteral(":/icons/scale_content_on.png"),
+      QStringLiteral(":/icons/scale_content_hover.png"),
+      QStringLiteral(":/icons/scale_content_off.png"),
+      QStringLiteral(":/icons/scale_content_disabled.png"));
   switch(mode)
   {
     case ExpandMode::Scale: {
       if(!m_scaleAction->isChecked())
         m_scaleAction->setChecked(true);
-
-      setIcons(
-          m_scaleAction, QStringLiteral(":/icons/scale_content_on.png"),
-          QStringLiteral(":/icons/scale_content_hover.png"),
-          QStringLiteral(":/icons/scale_tool_on.png"),
-          QStringLiteral(":/icons/scale_content_disabled.png"));
       break;
     }
     case ExpandMode::GrowShrink:
     case ExpandMode::ForceGrow: {
       if(m_scaleAction->isChecked())
         m_scaleAction->setChecked(false);
-
-      setIcons(
-          m_scaleAction, QStringLiteral(":/icons/scale_content_on.png"),
-          QStringLiteral(":/icons/scale_hover.png"),
-          QStringLiteral(":/icons/scale_tool_on.png"),
-          QStringLiteral(":/icons/scale_disabled.png"));
       break;
     }
     case ExpandMode::CannotExpand:

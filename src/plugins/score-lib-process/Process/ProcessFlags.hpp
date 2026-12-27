@@ -93,8 +93,16 @@ enum ProcessFlags : int64_t
   //! and empty goes in it, not next to it. Per-type flag.
   HoldsProcesses = SCORE_FLAG(23),
 
-  //! Execution publishes loop edits atomically with the material they refer to.
+  //! Execution publishes the loop, from its creation on, atomically with the
+  //! material it refers to: the hosts do not set it.
   OwnsLoopUpdates = SCORE_FLAG(24),
+
+  //! Nothing in its layer is placed in time: shown alone, no playhead goes over it.
+  NoTimeAxis = SCORE_FLAG(25),
+
+  //! Its color stays when it is made, copied or moved to another interval: it is
+  //! only that of its interval once that one is given another.
+  KeepsColor = SCORE_FLAG(26),
 
   // clang-format off
   SupportsLasting = SupportsTemporal | TimeIndependent,

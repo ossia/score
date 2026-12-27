@@ -6,6 +6,7 @@
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/CableCopy.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Effect/EffectLayer.hpp>
 
@@ -192,6 +193,13 @@ void copyWholeScenario(JSONReader& r, const Scenario::ProcessModel& sm)
   r.obj["Comments"] = sm.comments;
   r.obj["Origin"] = score::IDocument::unsafe_path(sm);
   r.obj["OriginDocument"] = score::IDocument::copyOrigin(ctx.document);
+  if(!sm.forwardedPorts().empty())
+  {
+    r.stream.Key("Ports");
+    r.stream.StartObject();
+    sm.forwardedPorts().write(r);
+    r.stream.EndObject();
+  }
   r.stream.EndObject();
 }
 
@@ -326,8 +334,12 @@ bool copySelectedProcesses(JSONReader& r, const score::DocumentContext& ctx)
     processes.reserve(sel.size());
     for(const ptr_t& item : sel)
     {
-      processes.push_back(static_cast<Process::ProcessModel*>(item.data()));
+      auto proc = static_cast<Process::ProcessModel*>(item.data());
+      if(!Process::ownedByHost(*proc))
+        processes.push_back(proc);
     }
+    if(processes.empty() && !sel.empty())
+      return false;
 
     r.stream.StartObject();
     Process::copyProcesses(r, processes, ctx);

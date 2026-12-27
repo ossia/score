@@ -10,6 +10,7 @@
 #include <Scenario/Document/Interval/IntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/SlotHeader.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalHeader.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -19,16 +20,20 @@
 #include <Midi/MidiProcess.hpp>
 
 #include <score/document/DocumentInterface.hpp>
+#include <score/graphics/widgets/QGraphicsPixmapButton.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
+#include <QDropEvent>
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
-#include <QPointer>
+#include <QGraphicsView>
 #include <QMimeData>
+#include <QPointer>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -160,5 +165,102 @@ TEST_CASE("A slot dragged by its header in the full view, dropped on an interval
     CHECK(box->processes.empty());
     CHECK(root.fullView().front().process == roll->id());
     CHECK(doc->commandStack().currentIndex() == index + 1);
+  });
+}
+
+TEST_CASE("A process dropped on the title of an interval goes in it", "[drop][process][title][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.2);
+      box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.2});
+      m.commit();
+    }
+    score::test::settle();
+
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(presenter);
+    auto& view = presenter->view().view();
+    Scenario::TemporalIntervalHeader* title{};
+    for(auto* item : view.scene()->items())
+      if(auto* v = dynamic_cast<Scenario::TemporalIntervalView*>(item);
+         v && &v->presenter().model() == box)
+        title = static_cast<const Scenario::TemporalIntervalPresenter&>(v->presenter())
+                    .header();
+    REQUIRE(title);
+
+    Process::ProcessData data;
+    data.key = Metadata<ConcreteKey_k, Midi::ProcessModel>::get();
+    QMimeData mime;
+    Mime<Process::ProcessData>::Serializer{mime}.serialize(data);
+
+    const auto intervals = scenar.intervals.size();
+    for(const double y : {4., 16.})
+    {
+      INFO(y);
+      const QPoint at = view.mapFromScene(title->mapToScene(QPointF{40., y}));
+      QDragEnterEvent enter{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
+      QApplication::sendEvent(view.viewport(), &enter);
+      QDragMoveEvent over{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
+      QApplication::sendEvent(view.viewport(), &over);
+      QDropEvent drop{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
+      QApplication::sendEvent(view.viewport(), &drop);
+      score::test::settle();
+      CHECK(box->processes.size() == 1);
+      CHECK(scenar.intervals.size() == intervals);
+      doc->commandStack().undo();
+      score::test::settle();
+      CHECK(box->processes.empty());
+    }
+  });
+}
+
+TEST_CASE("The play and stop of an interval blink while they wait", "[interval][title][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.2);
+    auto& box
+        = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.2});
+    m.commit();
+    score::test::settle();
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(presenter);
+    Scenario::TemporalIntervalHeader* title{};
+    for(auto* item : presenter->view().view().scene()->items())
+      if(auto* v = dynamic_cast<Scenario::TemporalIntervalView*>(item);
+         v && &v->presenter().model() == &box)
+        title = static_cast<const Scenario::TemporalIntervalPresenter&>(v->presenter())
+                    .header();
+    REQUIRE(title);
+    const auto blinking = [&] {
+      int n = 0;
+      for(auto* item : title->childItems())
+        if(auto* b = dynamic_cast<score::QGraphicsPixmapButton*>(item))
+          n += b->blinking();
+      return n;
+    };
+
+    score::test::base_interval(*doc).setExecuting(true);
+    CHECK(blinking() == 0);
+    box.setWaiting(true, false);
+    CHECK(blinking() == 1);
+    box.setWaiting(false, true);
+    CHECK(blinking() == 1);
+    box.setWaiting(false, false);
+    CHECK(blinking() == 0);
+    score::test::base_interval(*doc).setExecuting(false);
   });
 }

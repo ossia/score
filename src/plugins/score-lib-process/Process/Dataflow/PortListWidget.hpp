@@ -21,6 +21,7 @@ class Inlet;
 class Outlet;
 class ControlInlet;
 class ControlOutlet;
+class PortAddressComboBox;
 }
 namespace score
 {
@@ -33,9 +34,10 @@ class ProcessModel;
 /**
  * @brief Whether the cables of a port keep its address from taking effect.
  *
- * The execution engine reads the address of an inlet only when it has no
- * cable, or when the process at the other end of one of its immediate glutton
- * cables is not playing. An outlet writes to its address under the same
+ * In the scores where an inlet has no choice of what it reads
+ * (AddressUse::WhenIdle), the execution engine reads its address only when it
+ * has no cable, or when the process at the other end of one of its immediate
+ * glutton cables is not playing. An outlet writes to its address under the same
  * condition on its outgoing cables; a propagated audio outlet has a cable to
  * its parent interval, which plays whenever the process does. Texture and
  * geometry ports use their address next to their cables.
@@ -79,16 +81,33 @@ public:
    * `main` (the address picker, a control...).
    *
    * The drawer it returns is not added: the caller fills its layout, with
-   * addCablesRow for the cables of the port, and adds its widget where the
-   * settings go.
+   * addCablesRow for the cables of an outlet, and adds its widget where the
+   * settings go. For an inlet, see setupSources.
    */
   static Drawer setupWithDrawer(
       const Process::Port& port, QWidget* main, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
 
   //! The row of a port whose only setting is the address picker, and its cables.
-  static void setupAddressPort(
+  static PortAddressComboBox* setupAddressPort(
       const Process::Port& port, const score::DocumentContext& ctx,
+      Inspector::Layout& lay, QWidget* parent);
+
+  //! What Propagate does for this outlet, where it is.
+  static QString propagateHelp(const Process::Outlet& outlet);
+  //! The check box that sends what an outlet outputs to the parent interval too.
+  static void setupPropagate(
+      const Process::Outlet& outlet, const score::DocumentContext& ctx,
+      Inspector::Layout& lay, QWidget* parent);
+
+  /**
+   * @brief "From", after the row of an inlet: names what feeds it, and opens the
+   * list of its cables, its address and its scenes, each with a check box.
+   *
+   * Hidden when nothing can feed an inlet that is not a control.
+   */
+  static void setupSources(
+      const Process::Inlet& inlet, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
 
   //! The cables of a port, each with a link to the other end; hidden without cables.
@@ -149,6 +168,9 @@ public:
   void reload();
 
 private:
+  QWidget* makeAddButton(bool input);
+  QWidget* makeUserPortEditor(const Process::Port& port);
+
   const Process::ProcessModel& m_process;
   const score::DocumentContext& m_ctx;
   Inspector::Section* m_inputs{};

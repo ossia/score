@@ -1,16 +1,14 @@
 #pragma once
+#include <Process/TimeValue.hpp>
+
 #include <State/Address.hpp>
-#include <State/Message.hpp>
 #include <State/Unit.hpp>
 
 #include <QPointF>
 #include <QSizeF>
 #include <QString>
 
-#include <ossia/detail/flat_map.hpp>
-
 #include <optional>
-#include <span>
 
 #include <Recording/Engine/ValueRecorder.hpp>
 #include <Recording/Takes/RecordedCurves.hpp>
@@ -46,22 +44,10 @@ SCORE_PLUGIN_RECORDING_EXPORT
 QPointF takeNodePosition(
     const Scenario::IntervalModel& box, std::optional<QPointF> asked = {});
 
-//! What was recorded of an address, dated in the scenario it is placed in
 //! The highest simplification ratio of the settings: as close as can be
 inline constexpr double maxSimplificationRatio = 10000.;
 
-//! Messages by date, the dates in order
-using MessagesByDate = ossia::flat_map<int64_t, State::MessageList>;
-
-/**
- * Messages recorded at distinct dates (box dates, from 0), merged as the
- * simplification of curves says: at most `simplificationRatio` states a second,
- * what comes in one going in the state at its start with the latest value of
- * each address. Kept as they came at the highest ratio, or not simplified.
- */
-SCORE_PLUGIN_RECORDING_EXPORT
-MessagesByDate mergeMessages(MessagesByDate by_date, CurveOptions curves);
-
+//! What was recorded of an address, dated in the scenario it is placed in
 struct AddressTake
 {
   State::Address address;
@@ -70,11 +56,6 @@ struct AddressTake
   int64_t startDate{};
   int64_t endDate{};
 };
-
-//! The values of the takes by date from `start` (what came before at 0); at
-//! a date, in the order of the takes, then of their values
-SCORE_PLUGIN_RECORDING_TEST_EXPORT
-MessagesByDate messagesByDate(std::span<const AddressTake* const> takes, int64_t start);
 
 //! A take written to a file (an audio or a texture input), dated in the
 //! scenario it is placed in
@@ -90,9 +71,18 @@ enum class AddressPlacement
   //! An automation for every number of the addresses; the values an
   //! automation cannot play (strings, impulses...) as messages
   Automations,
-  //! A scenario whose states send the values, each at its date
+  //! One process which sends every value at its date
   Messages
 };
+
+/**
+ * A new box that playing `scenario` gets to, as that of a dropped process:
+ * after the state before `start` that is the nearest in time.
+ */
+SCORE_PLUGIN_RECORDING_EXPORT
+Scenario::IntervalModel& createLinkedBox(
+    Scenario::Command::Macro& macro, const Scenario::ProcessModel& scenario,
+    TimeVal start, TimeVal end, double y);
 
 /**
  * Places takes of addresses in a new box of `scenario`, from the first take's

@@ -6,6 +6,10 @@
 #include <Scenario/Execution/ProcessHostExecution.hpp>
 
 #include <JS/Executor/ControlWrites.hpp>
+#include <JS/Qml/ParseDuration.hpp>
+#include <JS/Qml/ParseOptions.hpp>
+#include <JS/Qml/ParseQuantization.hpp>
+#include <JS/Qml/VariantToJs.hpp>
 
 #include <ossia/dataflow/port.hpp>
 #include <ossia/dataflow/value_port.hpp>
@@ -16,16 +20,11 @@
 #include <ossia/editor/scenario/time_sync.hpp>
 #include <ossia/math/safe_math.hpp>
 
-#include <JS/Qml/ParseDuration.hpp>
-#include <JS/Qml/ParseQuantization.hpp>
-#include <JS/Qml/VariantToJs.hpp>
-
 #include <QJSEngine>
-#include <QJSValueIterator>
-
-#include <wobjectimpl.h>
 
 #include <cmath>
+#include <wobjectimpl.h>
+
 #include <optional>
 
 W_OBJECT_IMPL(JS::ExecObject)
@@ -59,19 +58,11 @@ QString eventKind(ossia::scenario_execution_event::kind_t k)
   return {};
 }
 
-bool has(const QJSValue& options, const char* key)
-{
-  if(!options.isObject())
-    return false;
-  const auto v = options.property(QLatin1String(key));
-  return !v.isUndefined() && !v.isNull();
-}
-
 //! A name, an id, or one of the objects a script got from the tree.
 bool matches(const ExecTreeNode& n, const QJSValue& v)
 {
   if(v.isNumber())
-    return n.id == v.toInt();
+    return wholeNumber(v) == n.id;
   if(auto obj = qobject_cast<ExecObject*>(v.toQObject()))
     return obj->path() == n.key;
   return n.name == v.toString();
@@ -81,8 +72,8 @@ const ExecTreePort* findPort(const std::vector<ExecTreePort>& ports, const QJSVa
 {
   if(v.isNumber())
   {
-    const int i = v.toInt();
-    return i >= 0 && i < int(ports.size()) ? &ports[i] : nullptr;
+    const int i = placeIn(v, ports);
+    return i >= 0 ? &ports[i] : nullptr;
   }
   const auto name = v.toString();
   for(auto& p : ports)
@@ -103,9 +94,9 @@ PortRef findPort(const ExecTreeNode& n, const QJSValue& v)
 {
   if(v.isObject() && !v.isQObject())
   {
-    if(has(v, "outlet"))
+    if(hasOption(v, "outlet"))
       return {findPort(n.outlets, v.property(QStringLiteral("outlet"))), true};
-    if(has(v, "inlet"))
+    if(hasOption(v, "inlet"))
       return {findPort(n.inlets, v.property(QStringLiteral("inlet"))), false};
     return {};
   }
@@ -118,7 +109,7 @@ QString portName(const QJSValue& v)
 {
   if(v.isObject() && !v.isQObject())
     for(auto side : {"outlet", "inlet"})
-      if(has(v, side))
+      if(hasOption(v, side))
         return v.property(QLatin1String(side)).toString();
   return v.toString();
 }
@@ -158,7 +149,7 @@ void ExecTreeView::beginTick()
   if(auto w = writes())
     w->announce(m_edition, execution());
   m_executionThread = std::this_thread::get_id();
-  for(auto& [key, m] : m_marks)
+  for(auto& [_, m] : m_marks)
     m.from = m.to;
 }
 
@@ -540,27 +531,6 @@ QJSValue ExecObject::outlets() const
 
 namespace
 {
-//! What is wrong with the options of a call, or nothing: they are an object
-//! holding only `keys`.
-QString checkOptions(const QJSValue& options, std::initializer_list<const char*> keys)
-{
-  if(options.isUndefined() || options.isNull())
-    return {};
-  QStringList names;
-  for(auto k : keys)
-    names.push_back(QLatin1String(k));
-  if(!options.isObject() || options.isQObject() || options.isArray()
-     || options.isCallable())
-    return QStringLiteral("the options are an object with %1")
-        .arg(names.join(QStringLiteral(", ")));
-  QJSValueIterator it{options};
-  while(it.next())
-    if(!names.contains(it.name()))
-      return QStringLiteral("unknown option %1; the options are %2")
-          .arg(it.name(), names.join(QStringLiteral(", ")));
-  return {};
-}
-
 //! A time: a number of ms, or a duration with its unit ("2s", "500ms",
 //! "1:30"). Nothing for what is not one, is negative or is not finite.
 std::optional<ossia::time_value> timeOption(const QJSValue& v)
@@ -595,22 +565,6 @@ QString timeError(const char* what, const char* key)
       .arg(QLatin1String(what), QLatin1String(key));
 }
 
-//! A quantization rate, or nothing for what parseQuantization would turn
-//! into something else than what was written.
-std::optional<double> quantizeOption(const QJSValue& v)
-{
-  if(v.isNumber() || v.isString())
-  {
-    bool number = v.isNumber();
-    const double d = number ? v.toNumber() : v.toString().toDouble(&number);
-    if(number && (!ossia::safe_isfinite(d) || d < 0.))
-      return std::nullopt;
-  }
-  if(const double q = parseQuantization(v, -2.); q > -1.)
-    return q;
-  return std::nullopt;
-}
-
 QString quantizeError(const char* what)
 {
   return QStringLiteral(
@@ -635,13 +589,14 @@ void ExecObject::startInterval(const ExecTreeNode& itv, const QJSValue& options)
 
   // Everything is read before anything starts: a launch that throws leaves
   // the scenario as it was.
-  if(auto e
-     = checkOptions(options, {"quantize", "at", "after", "fadeIn", "from", "legatoFrom"});
+  if(auto e = optionsError(
+         options, {"quantize", "at", "after", "fadeIn", "from", "legatoFrom"});
      !e.isEmpty())
     return throwError(QStringLiteral("start: ") + e);
-  const bool hasAfter = has(options, "after"), hasAt = has(options, "at"),
-             hasQuantize = has(options, "quantize"),
-             hasLegato = has(options, "legatoFrom"), hasFrom = has(options, "from");
+  const bool hasAfter = hasOption(options, "after"), hasAt = hasOption(options, "at"),
+             hasQuantize = hasOption(options, "quantize"),
+             hasLegato = hasOption(options, "legatoFrom"),
+             hasFrom = hasOption(options, "from");
   if(hasAfter && (hasAt || hasQuantize || hasLegato))
     return throwError(QStringLiteral(
         "start: after says when the interval starts and where from; it does not go "
@@ -668,7 +623,7 @@ void ExecObject::startInterval(const ExecTreeNode& itv, const QJSValue& options)
     else
       return throwError(timeError("start", "at"));
   }
-  if(has(options, "fadeIn"))
+  if(hasOption(options, "fadeIn"))
   {
     if(auto t = timeOption(options.property(QStringLiteral("fadeIn"))))
       fade = *t;
@@ -678,7 +633,7 @@ void ExecObject::startInterval(const ExecTreeNode& itv, const QJSValue& options)
   double q = itv.quantization;
   if(hasQuantize)
   {
-    if(auto rate = quantizeOption(options.property(QStringLiteral("quantize"))))
+    if(auto rate = parseQuantization(options.property(QStringLiteral("quantize"))))
       q = *rate;
     else
       return throwError(quantizeError("start"));
@@ -726,15 +681,16 @@ void ExecObject::stopInterval(const ExecTreeNode& itv, const QJSValue& options) 
   if(!sc->scenario || !sc->scenario->owns(*itv.interval))
     return throwError(QStringLiteral("stop: %1 no longer exists").arg(itv.name));
 
-  if(auto e = checkOptions(options, {"quantize", "at", "fadeOut", "mode"}); !e.isEmpty())
+  if(auto e = optionsError(options, {"quantize", "at", "fadeOut", "mode"}); !e.isEmpty())
     return throwError(QStringLiteral("stop: ") + e);
-  const bool hasAt = has(options, "at"), hasQuantize = has(options, "quantize");
+  const bool hasAt = hasOption(options, "at"),
+             hasQuantize = hasOption(options, "quantize");
   if(hasAt && hasQuantize)
     return throwError(
         QStringLiteral("stop: at and quantize both say when the interval stops; give one"));
 
   auto mode = ossia::interval_stop_mode::stop;
-  if(has(options, "mode"))
+  if(hasOption(options, "mode"))
   {
     const auto m = options.property(QStringLiteral("mode")).toString();
     if(m == QLatin1String("finish"))
@@ -753,7 +709,7 @@ void ExecObject::stopInterval(const ExecTreeNode& itv, const QJSValue& options) 
     else
       return throwError(timeError("stop", "at"));
   }
-  if(has(options, "fadeOut"))
+  if(hasOption(options, "fadeOut"))
   {
     if(auto t = timeOption(options.property(QStringLiteral("fadeOut"))))
       fade = *t;
@@ -763,7 +719,7 @@ void ExecObject::stopInterval(const ExecTreeNode& itv, const QJSValue& options) 
   double q = itv.quantization;
   if(hasQuantize)
   {
-    if(auto rate = quantizeOption(options.property(QStringLiteral("quantize"))))
+    if(auto rate = parseQuantization(options.property(QStringLiteral("quantize"))))
       q = *rate;
     else
       return throwError(quantizeError("stop"));
@@ -964,7 +920,7 @@ void ExecObject::trigger(QJSValue sync)
     return;
   for(auto& s : n->syncs)
   {
-    if(sync.isNumber() ? s.id == sync.toInt() : s.name == sync.toString())
+    if(sync.isNumber() ? wholeNumber(sync) == s.id : s.name == sync.toString())
     {
       // A hosted scenario that does not run yet starts first.
       startHosted(*n);

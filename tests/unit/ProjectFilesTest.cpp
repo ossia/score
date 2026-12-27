@@ -56,6 +56,33 @@ TEST_CASE("File kinds are guessed from the extension", "[unit][projectfiles]")
   CHECK_FALSE(mediaSubfolder(FileKind::Unknown).isEmpty());
 }
 
+TEST_CASE("What is copied to another project names the same files", "[unit][projectfiles]")
+{
+  QTemporaryDir dir;
+  const auto root = canonical(dir);
+  for(auto f : {"/a/samples/drums.wav", "/b/samples/drums.wav", "/b/from/a.wav"})
+    write_file(root + f, f);
+  const PathRoots a{.documentFile = root + "/a/piece.score", .library = {}};
+  const PathRoots b{.documentFile = root + "/b/piece.score", .library = {}};
+  const PathRoots unsaved{.documentFile = "Untitled.1", .library = {}};
+  const QByteArray copied
+      = R"({"File":["<PROJECT>:samples/drums.wav",1.5],"Name":"<PROJECT> drums"})";
+
+  CHECK(moveProjectPaths(copied, a, a) == copied);
+  CHECK(moveProjectPaths(copied, unsaved, b) == copied);
+  CHECK(moveProjectPaths("<PROJECT>:not json", a, b) == "<PROJECT>:not json");
+  const auto absolute = QByteArray{copied}.replace(
+      "<PROJECT>:samples", (root + "/a/samples").toUtf8());
+  CHECK(moveProjectPaths(copied, a, b) == absolute);
+  CHECK(moveProjectPaths(copied, a, unsaved) == absolute);
+
+  // From a project to the one that holds it
+  const PathRoots outer{.documentFile = root + "/all.score", .library = {}};
+  CHECK(
+      moveProjectPaths(copied, a, outer)
+      == QByteArray{copied}.replace("<PROJECT>:samples", "<PROJECT>:a/samples"));
+}
+
 TEST_CASE("File names are made safe on every platform", "[unit][projectfiles]")
 {
   // Any directory part is dropped, whichever separator was used: a document

@@ -10,6 +10,7 @@
 #include <Library/LibraryInterface.hpp>
 
 #include <score/command/PropertyCommand.hpp>
+#include <score/tools/FileWatch.hpp>
 
 #include <ossia/detail/hash_map.hpp>
 
@@ -59,6 +60,14 @@ public:
 
   void mapExternalFiles(Process::ExternalFileMap& map) override;
 
+  const std::vector<score::gfx::Image>& images() const noexcept
+  {
+    return m_currentImages;
+  }
+
+  //! The first one that is not found, as it is written in the list.
+  const QString& missingImage() const noexcept { return m_missingImage; }
+
   //std::vector<score::gfx::Image> images() const noexcept;
   //void setImages(const std::vector<score::gfx::Image>& f);
   //  void imagesChanged() W_SIGNAL(imagesChanged);
@@ -68,12 +77,15 @@ public:
   //
 private:
   void on_imagesChanged(const ossia::value& v);
+  void watchMissingImage();
   //! Deserialization tail: upgrade old port lists, reconnect the image-list
   //! port (writePorts rebuilds every port, severing the constructor's
   //! connection) and refresh the Index domain.
   void finishLoad();
   QString prettyName() const noexcept override;
   std::vector<score::gfx::Image> m_currentImages;
+  QString m_missingImage;
+  score::MissingFile m_missing;
 };
 
 //! Suffixes this Qt build can actually decode (built-ins + linked plugins).

@@ -316,7 +316,7 @@ void addRecordChoices(
                                                         : starts.now);
       set->setStartOn(b.grid);
       auto opt = pplug->defaultOptions();
-      // A video is one file, values in states are placed as they came, a
+      // A video is one file, messages are placed as they came, a
       // take into a process changes it: no passes, the length is the take's
       const auto& chosen = intos[std::size_t(*into)];
       const bool newTake = chosen.newTake;
@@ -638,7 +638,7 @@ void addAddressTiming(
     AddressRecorder rec, const QString& section = {}, bool playsHere = false)
 {
   // Sounds, notes and the automations of numbers are placed as ports'
-  // takes, in passes or loops; values in states as long as they were recorded
+  // takes, in passes or loops; messages as long as they were recorded
   const RecordMenuSources sources{
       .events = kinds.values || kinds.midi,
       .notes = kinds.midi && !kinds.values,
@@ -649,7 +649,7 @@ void addAddressTiming(
     intos = {
         {QObject::tr("Automations"), QObject::tr("A curve per number that moves")},
         {QObject::tr("Messages"),
-         QObject::tr("The values in states of a scenario, one where each changed"), true,
+         QObject::tr("Every value at its date, in one process"), true,
          kinds.midi || kinds.streams}};
   addRecordChoices(
       sub, root, plug,
@@ -859,12 +859,15 @@ void addRecordEntries(
     act->setToolTip(tip);
   };
   const QString where
-      = target.box     ? QObject::tr("Recorded into this box")
+      = target.host    ? QObject::tr("Recorded into %1, where it is played")
+                          .arg(target.host->prettyName())
+        : target.box   ? QObject::tr("Recorded into this box")
         : target.after ? QObject::tr("Recorded into a new box after this state")
                        : QObject::tr("Recorded into a new box where the menu was opened");
   {
     bool armed{};
-    const auto ports = plug.portsToRecord(ctx, &armed);
+    const auto ports = plug.portsToRecord(
+        ctx, &armed, target.host, target.selection ? &*target.selection : nullptr);
     if(ports.empty())
     {
       sub->addAction(QObject::tr("Select or arm processes to record them"))
@@ -890,19 +893,24 @@ void addRecordEntries(
       // The background of a scenario: a new box there, as for addresses
       const QPointer<const Scenario::ProcessModel> in
           = !target.box && !target.after ? target.scenario : nullptr;
+      const QPointer<const Process::ProcessModel> host = target.host;
       const double y = target.point.y;
       const TimeVal date = target.point.date;
+      const auto selection = target.selection;
       addRecordChoices(
           *sub, menu, plug,
           [=](RecordOptions opt, int) {
-        opt.takesInto = into;
+        if(host)
+          opt.takesHost = host;
+        else
+          opt.takesInto = into;
         opt.takesAfter = after;
         opt.takesIn = in;
         opt.takesY = y;
         opt.takesDate = date;
-        pplug->recordSelection(*pctx, pos, opt);
+        pplug->recordSelection(*pctx, pos, opt, selection ? &*selection : nullptr);
       },
-          {.events = midi, .notes = true, .ownBox = !target.box}, {},
+          {.events = midi, .notes = true, .ownBox = !target.box || target.host}, {},
           QStringLiteral("processes"));
     }
   }
@@ -922,6 +930,8 @@ void addRecordEntries(
       heading(QObject::tr("The selected addresses"), names, where);
       const QPointer<Scenario::IntervalModel> box = target.box;
       const QPointer<const Scenario::StateModel> after = target.after;
+      const QPointer<const Process::ProcessModel> host = target.host;
+      const bool hasHost = target.host != nullptr;
       const bool hasAfter = target.after != nullptr;
       const QPointer<Scenario::ProcessModel> scenario = target.scenario;
       const auto pt = target.point;
@@ -929,6 +939,11 @@ void addRecordEntries(
       addAddressTiming(
           *sub, menu, plug, kindsOf(ctx, addresses),
           [=](AddressPlacement placement, RecordOptions opt) {
+        if(hasHost && !host)
+          return;
+        opt.takesHost = host;
+        if(host)
+          opt.takesDate = pt.date;
         if(box)
           pplug->recordAddressesInto(*box, addresses, placement, pos, opt);
         else if(scenario && (!hasAfter || after))

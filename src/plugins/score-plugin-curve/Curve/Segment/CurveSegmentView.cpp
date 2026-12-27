@@ -8,7 +8,9 @@
 
 #include <QStyleOptionGraphicsItem>
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -180,6 +182,34 @@ void SegmentView::setSelected(bool selected)
   update();
 }
 
+void SegmentView::setLit(bool lit)
+{
+  if(std::exchange(m_lit, lit) == lit)
+    return;
+  updatePen();
+  update();
+}
+
+double SegmentView::distance(QPointF pos, double reach) const noexcept
+{
+  const auto& path = m_unstrokedShape;
+  const int n = path.elementCount();
+  double res = 2. * reach;
+  for(int i = 1; i < n; i++)
+  {
+    const QPointF a = path.elementAt(i - 1), b = path.elementAt(i);
+    if(b.x() < pos.x() - reach || a.x() > pos.x() + reach)
+      continue;
+    const auto along = b - a, to = pos - a;
+    const double length = QPointF::dotProduct(along, along);
+    const double t
+        = length > 0. ? std::clamp(QPointF::dotProduct(to, along) / length, 0., 1.) : 0.;
+    const auto d = to - t * along;
+    res = std::min(res, std::hypot(d.x(), d.y()));
+  }
+  return res;
+}
+
 void SegmentView::enable()
 {
   m_enabled = true;
@@ -268,14 +298,14 @@ void SegmentView::updatePen()
   {
     if(!m_tween)
     {
-      if(!m_selected)
+      if(!m_selected && !m_lit)
         m_pen = &m_style.PenSegment;
       else
         m_pen = &m_style.PenSegmentSelected;
     }
     else
     {
-      if(!m_selected)
+      if(!m_selected && !m_lit)
         m_pen = &m_style.PenSegmentTween;
       else
         m_pen = &m_style.PenSegmentTweenSelected;

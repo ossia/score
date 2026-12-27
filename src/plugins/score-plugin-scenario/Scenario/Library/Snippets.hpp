@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 
+class QMimeData;
 class QWidget;
 class QMenu;
 namespace score
@@ -48,6 +49,24 @@ std::optional<QString> writeSnippet(
 //! in the scenario view's coordinates.
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool insertSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& path);
+
+//! The file of the snippet that is dragged, empty if it is something else
+SCORE_PLUGIN_SCENARIO_EXPORT QString draggedSnippet(const QMimeData& mime);
+
+//! As the insertions below, but with Ctrl held a menu asks whether the snippet is
+//! added or replaces what is there. True when it is done, or given up in the menu.
+//! @{
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool dropSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& path);
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool dropSnippetInInterval(
+    const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
+    const QString& path);
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool dropSnippetInHost(
+    const score::DocumentContext& ctx, const Process::ProcessModel& host,
+    QPointF nodePos, const QString& path);
+//! @}
 
 //! The snippet at `path` in a new box starting from `state`'s event, at
 //! the height `y`: what the menu of a state, event or time sync adds. The

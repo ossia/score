@@ -215,6 +215,11 @@ public:
   ossia::net::node_base* node(const Process::Port& port) const noexcept;
   ossia::net::node_base* stateNode() const noexcept;
 
+  //! The execution wrote a value in the inlet of a published control: shows it
+  //! and tells those who listen to its address, but for an event which would be
+  //! heard twice.
+  void executed(const Process::Port& port, const ossia::value& v, bool event);
+
   //! For dynamic ports: created hidden until a port of that name appears
   ossia::net::parameter_base* reserve(const std::string& name, const ossia::value& sample);
 
@@ -237,6 +242,11 @@ private:
   void syncState();
 
 protected:
+  //! For what a process has besides its ports: node() was made, will go. Not
+  //! called from the constructor nor from the destructor.
+  virtual void published();
+  virtual void unpublishing();
+
   ScriptableRoots m_roots;
 
 private:
@@ -321,4 +331,7 @@ SCORE_LIB_PROCESS_EXPORT bool publishedWithProcess(const Process::Port&) noexcep
 SCORE_LIB_PROCESS_EXPORT bool wantsPublished(const Process::Port&) noexcept;
 SCORE_LIB_PROCESS_EXPORT ::State::Address
 scriptableStateAddress(const Process::ProcessModel&);
+//! \see ScriptableProcessBase::executed
+SCORE_LIB_PROCESS_EXPORT void
+executed(Process::ControlInlet& port, const ossia::value& v, bool event);
 }

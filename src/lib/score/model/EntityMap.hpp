@@ -67,6 +67,18 @@ public:
     EntityMapInserter<T, Ordered>{}.add_quiet(*this, t);
   }
 
+  //! At the end if there is no such place
+  void setPosition(const Id<T>& id, int position) INLINE_EXPORT
+  {
+    if constexpr(Ordered)
+    {
+      if(m_map.position(id) == position)
+        return;
+      m_map.setPosition(id, position);
+      orderChanged();
+    }
+  }
+
   void erase(T& elt) INLINE_EXPORT
   {
     removing(elt);

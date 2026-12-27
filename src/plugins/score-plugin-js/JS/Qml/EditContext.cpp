@@ -24,8 +24,15 @@
 #include <core/document/DocumentModel.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/small_vector.hpp>
+
 #include <QFile>
+#include <QJSValueIterator>
+#include <QPointer>
 #include <QQmlEngine>
+
+#include <limits>
 
 namespace JS
 {
@@ -50,7 +57,125 @@ void EditJsContext::setNamespaces(QJSValue ns)
   m_namespaces = std::move(ns);
 }
 
+namespace
+{
+//! Makes plain data that reads like a value: no getter, no proxy.
+struct PlainValues
+{
+  static constexpr std::size_t max_depth = 32;
+  QJSEngine& engine;
+  std::vector<QJSValue> parents;
+
+  //! `settings`: an object with a text of its own is still read as an object.
+  QJSValue make(const QJSValue& v, bool settings = false)
+  {
+    if(!v.isObject() || v.isQObject())
+      return v;
+    if(v.isCallable())
+      return QJSValue{std::numeric_limits<double>::quiet_NaN()};
+    if(parents.size() >= max_depth
+       || ossia::any_of(parents, [&](const auto& p) { return p.strictlyEquals(v); }))
+      return {};
+    parents.push_back(v);
+    auto res = ofObject(v, settings);
+    parents.pop_back();
+    return res;
+  }
+
+private:
+  QJSValue ofObject(const QJSValue& v, bool settings);
+};
+
+QJSValue PlainValues::ofObject(const QJSValue& v, bool settings)
+{
+  if(v.isArray())
+  {
+    const auto n = v.property(QStringLiteral("length")).toUInt();
+    auto res = engine.newArray(n);
+    for(quint32 i = 0; i < n; i++)
+      res.setProperty(i, make(v.property(i)));
+    return res;
+  }
+  if(const auto var = v.toVariant(QJSValue::RetainJSObjects);
+     var.metaType() != QMetaType::fromType<QJSValue>())
+    return engine.toScriptValue(var);
+  if(!settings && v.property(QStringLiteral("toString")).isCallable())
+    if(auto text = v.toString(); text != QLatin1String("[object Object]"))
+      return QJSValue{std::move(text)};
+
+  const auto res = engine.newObject();
+  const auto base = res.prototype();
+  auto to = res;
+  auto from = v;
+  QStringList seen;
+  for(std::size_t depth = 0; depth < max_depth; depth++)
+  {
+    QStringList names;
+    for(QJSValueIterator it{from}; it.next();)
+      names.push_back(it.name());
+    for(const auto& name : names)
+    {
+      if(seen.contains(name))
+        continue;
+      seen.push_back(name);
+      to.setProperty(name, make(v.property(name)));
+    }
+    from = from.prototype();
+    if(!from.isObject() || from.strictlyEquals(base))
+      break;
+    auto next = engine.newObject();
+    to.setPrototype(next);
+    to = next;
+  }
+  return res;
+}
+}
+
+bool EditJsContext::readArguments(
+    const char* function, std::initializer_list<QObject**> objects,
+    std::initializer_list<QJSValue*> names, std::initializer_list<QJSValue*> settings)
+{
+  const auto engine = onGuiThread() ? qjsEngine(this) : nullptr;
+  if(!engine)
+    return true;
+
+  ossia::small_vector<QPointer<QObject>, 2> alive;
+  for(const auto obj : objects)
+    alive.push_back(*obj);
+
+  const bool refusedBefore = std::exchange(m_editRefused, false);
+  m_reading++;
+  PlainValues plain{*engine, {}};
+  for(const auto v : names)
+    *v = plain.make(*v);
+  for(const auto v : settings)
+    *v = plain.make(*v, true);
+  m_reading--;
+
+  for(auto it = alive.cbegin(); const auto obj : objects)
+    *obj = *it++;
+  const bool refused = m_editRefused;
+  m_editRefused = m_reading > 0 && (refused || refusedBefore);
+  if(!refused)
+    return true;
+  raise(QStringLiteral("Editor.%1: reading its arguments must not edit the score")
+            .arg(QLatin1String(function)));
+  return false;
+}
+
 const score::DocumentContext* EditJsContext::ctx()
+{
+  if(m_reading > 0 && onGuiThread())
+  {
+    m_editRefused = true;
+    raise(QStringLiteral(
+        "Editor: the score cannot be edited while the arguments of a call are read"));
+    return nullptr;
+  }
+  return readCtx();
+}
+
+const score::DocumentContext* EditJsContext::readCtx()
 {
   if(!onGuiThread())
   {
@@ -161,31 +286,31 @@ void EditJsContext::undo()
 
 bool EditJsContext::canUndo()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   return doc ? doc->document.commandStack().canUndo() : false;
 }
 
 bool EditJsContext::canRedo()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   return doc ? doc->document.commandStack().canRedo() : false;
 }
 
 int EditJsContext::undoIndex()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   return doc ? doc->document.commandStack().currentIndex() : 0;
 }
 
 int EditJsContext::undoCount()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   return doc ? doc->document.commandStack().size() : 0;
 }
 
 QString EditJsContext::undoText()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
   // CommandStack returns a localised placeholder on an empty stack.
@@ -195,7 +320,7 @@ QString EditJsContext::undoText()
 
 QString EditJsContext::redoText()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
   auto& stack = doc->document.commandStack();
@@ -252,7 +377,7 @@ QObject* EditJsContext::findByLabel(QString p)
 QString EditJsContext::path(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc || !obj)
     return {};
   try
@@ -269,7 +394,7 @@ QString EditJsContext::path(QObject* obj)
 
 QObject* EditJsContext::findByPath(QString path)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   return ret(ObjectPath::fromString(path).findObject(*doc));
@@ -352,14 +477,14 @@ QString EditJsContext::archive(QString zipPath, bool collectLibraryFiles)
 
 QObject* EditJsContext::document()
 {
-  if(!ctx())
+  if(!readCtx())
     return nullptr;
   return currentDocument();
 }
 
 QString EditJsContext::readFile(QString path)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
 
@@ -376,7 +501,7 @@ QString EditJsContext::readFile(QString path)
 
 QString EditJsContext::relativizeFilePath(QString path)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return path;
 
@@ -385,7 +510,7 @@ QString EditJsContext::relativizeFilePath(QString path)
 
 QString EditJsContext::locateFilePath(QString path)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return path;
 
@@ -394,7 +519,7 @@ QString EditJsContext::locateFilePath(QString path)
 
 QObject* EditJsContext::selectedObject()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
 
@@ -407,7 +532,7 @@ QObject* EditJsContext::selectedObject()
 
 QVariantList EditJsContext::selectedObjects()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
 
@@ -424,7 +549,7 @@ QVariantList EditJsContext::selectedObjects()
 void EditJsContext::select(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
 
@@ -437,7 +562,7 @@ void EditJsContext::select(QObject* obj)
 
 void EditJsContext::select(QVariantList objs)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
 
@@ -451,7 +576,7 @@ void EditJsContext::select(QVariantList objs)
 
 QObject* EditJsContext::documentPlugin(QString key)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
 

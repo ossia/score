@@ -38,24 +38,28 @@ ExpressionEditorWidget::ExpressionEditorWidget(
 State::Expression ExpressionEditorWidget::expression()
 {
 
-  switch(m_relations.size())
+  if(m_relations.empty())
+    return {};
+
+  // The root of what is parsed is not a part of the terms.
+  const auto add = [](State::Expression& op, State::Expression term) {
+    if(term.is<InvisibleRootNode>() && term.childCount() == 1)
+      op.push_back(term.childAt(0));
+    else
+      op.push_back(std::move(term));
+  };
+  // Scripts can give more than the two terms which can be added here.
+  auto res = m_relations[0]->relation();
+  for(std::size_t i = 1; i < m_relations.size(); i++)
   {
-    case 0:
-      return {};
-    case 1:
-      return m_relations[0]->relation();
-    case 2: {
-      SCORE_ASSERT(m_relations[1]->binOperator());
-      State::Expression root;
-      State::Expression& op = root.emplace_back(*m_relations[1]->binOperator(), nullptr);
-      op.emplace_back(m_relations[0]->relation(), &op);
-      op.emplace_back(m_relations[1]->relation(), &op);
-      return root;
-    }
-    default:
-      SCORE_ABORT;
-      return {};
+    SCORE_ASSERT(m_relations[i]->binOperator());
+    State::Expression root;
+    State::Expression& op = root.emplace_back(*m_relations[i]->binOperator(), nullptr);
+    add(op, std::move(res));
+    add(op, m_relations[i]->relation());
+    res = std::move(root);
   }
+  return res;
   /*
   State::Expression exp{};
 

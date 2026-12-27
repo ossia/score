@@ -10,13 +10,13 @@
 
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventMeta.hpp>
-#include <Scenario/Commands/Scenario/Merge/MergeTimeSyncs.hpp>
-#include <Scenario/Commands/Scenario/ScenarioPasteElements.hpp>
+#include <Scenario/Commands/Scenario/ScenarioPreset.hpp>
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Graph.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
@@ -83,6 +83,7 @@ void ProcessModel::init()
   outlet->setName("Out");
   m_inlets.push_back(inlet.get());
   m_outlets.push_back(outlet.get());
+  m_userPorts.attach();
 
   m_graph = std::make_unique<TimenodeGraph>(*this);
 
@@ -212,6 +213,7 @@ void ProcessModel::setDurationAndScale(const TimeVal& newDuration) noexcept
     {
       process.setParentDuration(ExpandMode::Scale, newdur);
     }
+    scaleSceneMarkers(interval, scale);
 
     intervalMoved(&interval);
   }
@@ -350,18 +352,46 @@ void ProcessModel::ancestorTempoChanged()
 
 void ProcessModel::loadPreset(const Process::Preset& preset)
 {
-  // TODO we must not paste but replace !
-  Scenario::Command::ScenarioPasteElements cmd{
-      *this, readJson(preset.data), Scenario::Point{}};
-  cmd.redo(score::IDocument::documentContext(*this));
-  for(TimeSyncModel& sync : timeSyncs)
+  const auto json = readJson(preset.data);
+  if(!Command::ReplaceScenarioContent::canLoad(json))
   {
-    if(&sync != &startTimeSync() && sync.date() == TimeVal::zero())
+    m_userPorts.replaceFromPreset(json);
+    return;
+  }
+  const auto& ctx = score::IDocument::documentContext(*this);
+  const std::unique_ptr<score::Command> cmd{Command::loadScenarioPreset(
+      *this, preset, Command::ScenarioPresetContent::Load, ctx)};
+  if(cmd)
+    cmd->redo(ctx);
+}
+
+QByteArray ProcessModel::portsOfPreset(const rapidjson::Value& preset)
+{
+  JSONReader r;
+  r.stream.StartObject();
+  if(preset.IsObject())
+  {
+    if(const auto it = preset.FindMember("Ports"); it != preset.MemberEnd())
     {
-      Scenario::Command::MergeTimeSyncs merge(*this, sync.id(), startTimeSync().id());
-      break;
+      r.stream.Key("Ports");
+      it->value.Accept(r.stream);
     }
   }
+  r.stream.EndObject();
+  return r.toByteArray();
+}
+
+bool ProcessModel::presetChangesPorts(const Process::Preset& preset) const noexcept
+{
+  return !m_userPorts.sameAsPreset(readJson(preset.data));
+}
+
+std::optional<int64_t> ProcessModel::pictureRank(const QObject& object) const noexcept
+{
+  const auto itv = qobject_cast<const IntervalModel*>(&object);
+  if(!itv)
+    return std::nullopt;
+  return -int64_t(itv->heightPercentage() * 1e6);
 }
 
 Process::Preset ProcessModel::savePreset() const noexcept

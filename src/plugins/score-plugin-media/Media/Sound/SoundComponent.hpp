@@ -40,6 +40,8 @@ public:
   void wire(ossia::sound_node& n);
   void playFile(const QString& path);
 
+  void setRestartable(bool, ossia::time_value from) override;
+
   ~SoundComponent() override;
 
 private:
@@ -64,7 +66,9 @@ private:
   std::weak_ptr<Media::AudioFile> m_pendingFile;
   std::shared_ptr<Media::AudioFile> m_liveFile;
   std::optional<Media::Sound::PlaybackState> m_livePlayback;
+  ossia::time_value m_startsFrom{};
   bool m_waitingForFile{};
+  bool m_restartable{};
 };
 
 using SoundComponentFactory = ::Execution::ProcessComponentFactory_T<SoundComponent>;

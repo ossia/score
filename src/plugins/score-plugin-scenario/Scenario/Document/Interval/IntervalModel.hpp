@@ -1,7 +1,11 @@
 #pragma once
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
+#include <Process/DurationHolder.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/TriggerState.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Scenario/Document/Interval/ExecutionState.hpp>
@@ -10,6 +14,8 @@
 #include <Scenario/Document/Interval/TimeSignatureMap.hpp>
 #include <Scenario/Document/Metatypes.hpp>
 #include <Scenario/Document/ModelConsistency.hpp>
+
+#include <LocalTree/AddressHolder.hpp>
 
 #include <score/model/Component.hpp>
 #include <score/model/EntityImpl.hpp>
@@ -35,6 +41,10 @@ namespace Process
 {
 class AudioInlet;
 class AudioOutlet;
+struct SceneMarker;
+struct SceneSettings;
+struct SceneStatus;
+struct SceneRequest;
 }
 namespace Curve
 {
@@ -48,6 +58,10 @@ class TempoProcess;
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
     : public score::Entity<IntervalModel>
     , public Nano::Observer
+    , public LocalTree::AddressHolder
+    , public Process::PictureStack
+    , public Process::SceneHolder
+    , public Process::DurationHolder
 {
   W_OBJECT(IntervalModel)
 
@@ -61,6 +75,8 @@ public:
 
   /** Properties of the class **/
   score::EntityMap<Process::ProcessModel, true> processes;
+  //! The processes added last are above.
+  std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
 
   Selectable selection{this};
   ModelConsistency consistency{nullptr};
@@ -171,6 +187,9 @@ public:
   //! instead of rebuilding every slot of the interval.
   void restoreSmallView(const Rack& other);
   void replaceFullView(const FullRack& other);
+  //! Same result as replaceFullView; when only the last slot changes places,
+  //! the others keep their presenters.
+  void restoreFullView(const FullRack& other);
 
   // Adding and removing slots and layers is only for the small view
   void addSlot(Slot s);
@@ -191,6 +210,10 @@ public:
   double storedSlotHeight(const SlotId& slot) const;
   //! 0 sets the full view's nodal slot back to following the small view's
   void setSlotHeight(const SlotId& slot, double height);
+  //! In the full view, for the slots whose height was never changed. Not saved.
+  void setSharedSlotHeight(double height) noexcept { m_sharedSlotHeight = height; }
+  [[nodiscard]] bool sharesHeight(const SlotId& slot) const;
+  [[nodiscard]] double shownSlotHeight(const Process::ProcessModel& proc) const noexcept;
   double getHeight() const noexcept;
 
   //! Must be called with a process which is a child of this interval.
@@ -231,6 +254,16 @@ public:
   bool executing() const noexcept { return m_executing; }
   void setExecuting(bool m);
 
+  //! How far down its full view was scrolled when it was left. Not saved.
+  int scroll() const noexcept { return m_scroll; }
+  void setScroll(int px) noexcept { m_scroll = px; }
+
+  //! Whether a start or a stop was asked and waits for its time, a bar for
+  //! instance. Execution feedback, not saved.
+  bool startWaits() const noexcept { return m_startWaits; }
+  bool stopWaits() const noexcept { return m_stopWaits; }
+  void setWaiting(bool start, bool stop);
+
   // Tempo stuff
   bool hasTimeSignature() const noexcept { return m_hasSignature; }
   void setHasTimeSignature(bool b);
@@ -265,6 +298,47 @@ public:
   bool scriptable() const noexcept { return m_scriptable; }
   void setScriptable(bool b);
 
+  //! The scenes this interval has, null if it plays those of its parents.
+  const Process::SceneSettings* scenes() const noexcept;
+  const Process::SceneSettings* heldScenes() const noexcept override { return scenes(); }
+  void onHeldScenesChanged(
+      const QObject& receiver, std::function<void()> f) const override;
+  TimeVal latestEnd() const noexcept override;
+  //! Whether it can play this date
+  bool reaches(const TimeVal& date) const noexcept;
+  void onLatestEndChanged(
+      const QObject& receiver, std::function<void()> f) const override;
+  //! What was last set, even without any scene in it.
+  const Process::SceneSettings* sceneSettings() const noexcept { return m_scenes.get(); }
+  void setScenes(const std::optional<Process::SceneSettings>& s);
+  const std::vector<Process::SceneMarker>& sceneMarkers() const noexcept;
+  void setSceneMarkers(const std::vector<Process::SceneMarker>& markers);
+
+  //! What the execution plays
+  const Process::SceneStatus& sceneStatus() const noexcept;
+  void setSceneStatus(const Process::SceneStatus& s);
+  //! The one launched before the interval plays
+  void forgetWaitingScene();
+  //! Whether the markers of the scenes start them: a performance control, neither
+  //! saved nor undone. It stays so whatever the interval does.
+  bool followsMarkers() const noexcept { return m_followsMarkers; }
+  void setFollowsMarkers(bool follows);
+  //! The marker it is asked to play from, as long as it waits for the grid
+  const std::optional<TimeVal>& waitingMarker() const noexcept { return m_waitingMarker; }
+  void setWaitingMarker(std::optional<TimeVal> date);
+
+  //! What the execution does with the triggers of the scenes
+  const Process::TriggerStates& triggerStates() const noexcept;
+  void setTriggerStates(Process::TriggerStates s);
+
+  //! Those of the scenes: their triggers and what they send
+  void forEachAddress(
+      const std::function<void(const State::AddressAccessor&)>& f) const override;
+  void mapAddresses(const LocalTree::AddressMapping& map) override;
+  void onAddressesChanged(QObject& receiver, std::function<void()> f) override;
+  score::Command* changeAddresses(const LocalTree::AddressMapping& map) const override;
+  QString holderName() const override;
+
   void setStartMarker(TimeVal t);
   TimeVal startMarker() const noexcept;
   double startMarkerInFlicks() const noexcept { return startMarker().impl; }
@@ -281,6 +355,22 @@ public:
   void runCountChanged(int arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, runCountChanged, arg)
   void scriptableChanged(bool arg)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scriptableChanged, arg)
+
+  void waitingMarkerChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingMarkerChanged)
+  void followsMarkersChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, followsMarkersChanged)
+  void scenesChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scenesChanged)
+  void sceneStatusChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneStatusChanged)
+  //! Many times per second: how long the pending scene waits, and nothing else
+  void sceneWaitChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneWaitChanged)
+  //! What contains it plays other parts of it: ScenarioInterface::unplayed
+  void unplayedChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, unplayedChanged)
+  void triggerStatesChanged()
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, triggerStatesChanged)
+  //! To the execution: ignored when the interval is not part of what plays
+  void sceneRequested(const Process::SceneRequest& r)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, sceneRequested, r)
 
   void requestHeightChange(double y)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, requestHeightChange, y)
@@ -333,6 +423,7 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, soloMutedChanged, arg_1)
   void executingChanged(bool arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, executingChanged, arg_1)
+  void waitingChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingChanged)
 
   void busChanged(bool arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, busChanged, arg_1)
 
@@ -375,6 +466,8 @@ private:
   void on_addProcess(Process::ProcessModel&);
   void on_removingProcess(const Process::ProcessModel&);
   void initConnections();
+  //! The full view goes as far as them
+  void showSceneMarkers();
 
   // Model for the full view.
   // Note : it is also present in m_intervalViewModels.
@@ -384,11 +477,15 @@ private:
   FullRack m_fullView;
 
   TimeSignatureMap m_signatures;
+  std::unique_ptr<Process::SceneSettings> m_scenes;
+  std::unique_ptr<Process::SceneStatus> m_sceneStatus;
+  std::unique_ptr<Process::TriggerStates> m_triggerStates;
 
   Id<StateModel> m_startState;
   Id<StateModel> m_endState;
 
   TimeVal m_startMarker;
+  std::optional<TimeVal> m_waitingMarker;
 
   TimeVal m_date;
   double m_heightPercentage{0.5};
@@ -396,9 +493,11 @@ private:
   //! Set once the full view's nodal slot is resized: until then it is as
   //! tall as the small view's, where the nodes were fitted
   double m_nodalFullViewSlotHeight{0};
+  double m_sharedSlotHeight{0};
   double m_quantRate{-1.0};
   int m_exclusiveGroup{-1};
   int m_runCount{};
+  int m_scroll{};
   bool m_scriptable{};
 
   ::ZoomRatio m_zoom{-1};
@@ -418,6 +517,9 @@ private:
   bool m_hasSignature : 1;
   bool m_graphal : 1;
   bool m_viewModeSettled : 1;
+  bool m_followsMarkers : 1 = true;
+  bool m_startWaits : 1 = false;
+  bool m_stopWaits : 1 = false;
 };
 
 SCORE_PLUGIN_SCENARIO_EXPORT
@@ -460,6 +562,12 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF freeProcessPositionBelow(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
+
+//! In a column from the top left of the processes of `model`, under them: what
+//! is made there without being asked where, one under the other.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionInColumn(
+    const Scenario::IntervalModel& model, QSizeF size) noexcept;
 
 //! The position closest to `desired` where a node of that size does not
 //! overlap any process of `model`, whichever side of them it is on: what a
@@ -525,6 +633,12 @@ ParentTimeInfo closestParentWithQuantification(const IntervalModel* self);
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 TimeVal timeDelta(const IntervalModel* child, const IntervalModel* parent);
+
+//! Where `parent` has to be moved for `itv` to be at `date`. Nothing when what
+//! is in between has no date there, as what a process hosts.
+SCORE_PLUGIN_SCENARIO_EXPORT
+std::optional<TimeVal> dateInParent(
+    const IntervalModel& itv, TimeVal date, const IntervalModel& parent) noexcept;
 }
 
 DEFAULT_MODEL_METADATA(Scenario::IntervalModel, "Interval")

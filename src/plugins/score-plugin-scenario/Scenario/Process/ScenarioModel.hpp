@@ -1,6 +1,9 @@
 #pragma once
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Process.hpp>
 #include <Process/TimeValue.hpp>
+
+#include <Dataflow/UserPorts.hpp>
 
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -34,6 +37,7 @@ struct TimenodeGraph;
 class SCORE_PLUGIN_SCENARIO_EXPORT ProcessModel final
     : public Process::ProcessModel
     , public ScenarioInterface
+    , public Process::PictureStack
 {
   W_OBJECT(ProcessModel)
 
@@ -44,6 +48,15 @@ class SCORE_PLUGIN_SCENARIO_EXPORT ProcessModel final
 public:
   std::unique_ptr<Process::AudioInlet> inlet;
   std::unique_ptr<Process::AudioOutlet> outlet;
+
+  //! At most one outlet for each of MIDI, textures and geometries: what the
+  //! intervals propagate, to cable it or give it an address here. It also
+  //! goes to the parent if the outlet propagates, or if there is none.
+  Process::UserPorts* userPorts() noexcept override { return &m_userPorts; }
+  const Dataflow::UserPortList& forwardedPorts() const noexcept { return m_userPorts; }
+  //! A preset with nothing but the ports of this one
+  static QByteArray portsOfPreset(const rapidjson::Value& preset);
+  bool presetChangesPorts(const Process::Preset& preset) const noexcept override;
 
   ProcessModel(
       const TimeVal& duration, const Id<Process::ProcessModel>& id,
@@ -58,6 +71,9 @@ public:
   }
 
   const score::DocumentContext& context() const noexcept { return m_context; }
+
+  //! The intervals higher on the screen are above.
+  std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
   void init();
   bool hasCycles() const noexcept;
 
@@ -156,6 +172,11 @@ public:
   void locked() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, locked)
   void unlocked() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, unlocked)
 
+  //! Around a change of the content as a whole: what is made in it while the
+  //! score plays goes on from the current date.
+  void replacingContent(bool b)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, replacingContent, b)
+
   void lock() { locked(); };
   W_SLOT(lock)
   void unlock() { unlocked(); };
@@ -192,6 +213,7 @@ private:
   bool m_exclusive{};
   bool m_exclusiveGroups{};
 
+  //! Beside what is there; without content in the preset, its ports only.
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
 
@@ -218,6 +240,8 @@ private:
     fun(&ProcessModel::timeSyncs);
     fun(&ProcessModel::comments);
   }
+  Dataflow::ForwardedOutlets m_userPorts{*this, m_inlets, m_outlets};
+
   const score::DocumentContext& m_context;
 
   Id<TimeSyncModel> m_startTimeSyncId{};

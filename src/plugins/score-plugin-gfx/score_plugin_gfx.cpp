@@ -27,10 +27,12 @@
 #include <Gfx/SharedOutputSettings.hpp>
 #include <Gfx/Sink/Executor.hpp>
 #include <Gfx/Sink/Process.hpp>
+#include <Gfx/Nodal/Mix.hpp>
 #include <Gfx/Text/Executor.hpp>
 #include <Gfx/Text/Process.hpp>
 #include <Gfx/TexturePort.hpp>
 #include <Gfx/TexturePortBackgroundRenderer.hpp>
+#include <Gfx/Thumbnails.hpp>
 #include <Gfx/VSA/Executor.hpp>
 #include <Gfx/VSA/Layer.hpp>
 #include <Gfx/VSA/Library.hpp>
@@ -167,6 +169,9 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::Images::ProcessExecutorComponentFactory,
          Gfx::VSA::ProcessExecutorComponentFactory,
          Gfx::CSF::ProcessExecutorComponentFactory>,
+      FW<Process::ThumbnailPainter, Gfx::VideoThumbnailPainter,
+         Gfx::ImagesThumbnailPainter>,
+      FW<Execution::OutputMixFactory, Gfx::Nodal::RenderedMixFactory>,
       FW<Inspector::InspectorWidgetFactory, Gfx::Video::InspectorFactory>,
       FW<Process::PortFactory,
          Dataflow::WidgetInletFactory<

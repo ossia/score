@@ -16,6 +16,7 @@ set(HEADER_FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiProcessMetadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiProcess.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiFactory.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiThumbnail.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiNote.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiBarGrid.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiPresenter.hpp"
@@ -30,6 +31,7 @@ set(HEADER_FILES
   Patternist/PatternModel.hpp
   Patternist/PatternView.hpp
   Patternist/PatternPresenter.hpp
+  Patternist/PatternThumbnail.hpp
   Patternist/PatternFactory.hpp
   Patternist/PatternExecutor.hpp
   Patternist/PatternLibrary.hpp
@@ -38,7 +40,6 @@ set(HEADER_FILES
   Patternist/PatternMidiImport.hpp
   Patternist/PatternEdit.hpp
   Patternist/PatternGrid.hpp
-  Patternist/PatternTimeGrid.hpp
   Patternist/PatternController.hpp
   Patternist/PatternEditor.hpp
   Patternist/PatternCommandFactory.hpp
@@ -49,6 +50,7 @@ set(HEADER_FILES
   )
 
 set(SOURCE_FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiThumbnail.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/AddNote.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/RemoveNotes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/MoveNotes.cpp"
@@ -68,12 +70,12 @@ set(SOURCE_FILES
   Patternist/PatternModel.cpp
   Patternist/PatternView.cpp
   Patternist/PatternPresenter.cpp
+  Patternist/PatternThumbnail.cpp
   Patternist/PatternExecutor.cpp
   Patternist/PatternParsing.cpp
   Patternist/PatternMidiImport.cpp
   Patternist/PatternEdit.cpp
   Patternist/PatternGrid.cpp
-  Patternist/PatternTimeGrid.cpp
   Patternist/PatternController.cpp
   Patternist/PatternEditor.cpp
   Patternist/PatternFactory.cpp

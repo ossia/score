@@ -54,13 +54,70 @@ void NoteView::paint(
   {
     painter->setPen(this->isSelected() ? pen : QPen{Qt::NoPen});
     painter->setBrush(s.paintedNoteBrush[note.velocity()]);
-    const QRectF r = boundingRect();
+    const QRectF r = rect();
     if(this->isSelected())
       painter->drawRect(r.adjusted(
           half, half, -std::min(half, r.width() / 2.), -std::min(half, r.height() / 2.)));
     else
       painter->drawRect(r);
   }
+  if(m_lit != Lit::None)
+  {
+    const auto& lit = s.noteSelectedBasePen.brush();
+    const auto r = rect();
+    painter->fillRect(
+        QRectF{r.right() - 2., r.top(), 2., r.height()} & r, lit);
+    if(m_lit == Lit::Note)
+    {
+      painter->fillRect(QRectF{r.left(), r.top(), r.width(), 1.}, lit);
+      painter->fillRect(QRectF{r.left(), r.bottom() - 1., r.width(), 1.}, lit);
+      painter->fillRect(QRectF{r.left(), r.top(), 1., r.height()}, lit);
+    }
+  }
+}
+
+QRectF NoteView::boundingRect() const
+{
+  // Its end is also taken from the right of it.
+  return m_presenter.contentFirst() ? rect().adjusted(0., 0., 8., 0.) : rect();
+}
+
+QPainterPath NoteView::shape() const
+{
+  QPainterPath res;
+  res.addRect(rect());
+  return res;
+}
+
+bool NoteView::contains(const QPointF& pos) const
+{
+  return m_presenter.contentFirst() ? m_presenter.pick(mapToParent(pos)).note == this
+                                    : QGraphicsItem::contains(pos);
+}
+
+bool NoteView::collidesWithPath(const QPainterPath& path, Qt::ItemSelectionMode mode) const
+{
+  // The mouse, for the scene, is a square of one pixel
+  if(m_presenter.contentFirst())
+    if(const auto r = path.controlPointRect(); r.width() <= 2. && r.height() <= 2.)
+      return contains(r.center());
+  return QGraphicsItem::collidesWithPath(path, mode);
+}
+
+bool NoteView::atEnd(QPointF pos) const
+{
+  if(m_presenter.contentFirst())
+  {
+    const auto picked = m_presenter.pick(mapToParent(pos));
+    return picked.note == this && picked.end;
+  }
+  return pos.x() >= rect().width() - 2;
+}
+
+void NoteView::light(Lit lit)
+{
+  if(m_presenter.contentFirst() && std::exchange(m_lit, lit) != lit)
+    update();
 }
 
 QPointF NoteView::closestPos(QPointF newPos) const noexcept
@@ -132,7 +189,8 @@ NoteView::itemChange(QGraphicsItem::GraphicsItemChange change, const QVariant& v
 
 void NoteView::hoverEnterEvent(QGraphicsSceneHoverEvent* event)
 {
-  if(event->pos().x() >= this->boundingRect().width() - 2)
+  light(atEnd(event->pos()) ? Lit::End : Lit::Note);
+  if(atEnd(event->pos()))
   {
     auto& skin = score::Skin::instance();
     this->setCursor(skin.CursorScaleH);
@@ -147,7 +205,8 @@ void NoteView::hoverEnterEvent(QGraphicsSceneHoverEvent* event)
 
 void NoteView::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 {
-  if(event->pos().x() >= this->boundingRect().width() - 2)
+  light(atEnd(event->pos()) ? Lit::End : Lit::Note);
+  if(atEnd(event->pos()))
   {
     auto& skin = score::Skin::instance();
     this->setCursor(skin.CursorScaleH);
@@ -170,6 +229,7 @@ void NoteView::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 
 void NoteView::hoverLeaveEvent(QGraphicsSceneHoverEvent* event)
 {
+  light(Lit::None);
   this->setCursor(score::Skin::instance().cursor(Qt::ArrowCursor));
 
   QGraphicsItem::hoverEnterEvent(event);
@@ -177,7 +237,7 @@ void NoteView::hoverLeaveEvent(QGraphicsSceneHoverEvent* event)
 
 bool NoteView::canEdit() const
 {
-  return boundingRect().height() > 5;
+  return rect().height() > 5;
 }
 
 static QPointF noteview_origpoint;
@@ -215,7 +275,7 @@ void NoteView::mousePressEvent(QGraphicsSceneMouseEvent* event)
   m_dragging = false;
   if(canEdit())
   {
-    if(event->pos().x() >= this->boundingRect().width() - 2)
+    if(atEnd(event->pos()))
     {
       m_action = Scale;
     }

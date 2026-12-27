@@ -504,6 +504,7 @@ bool DocumentManager::saveDocument(Document& doc)
   }
   else if(savename.size() != 0)
   {
+    doc.commandStack().aboutToSettle();
     doc.commandStack().aboutToChange();
     QSaveFile f{savename};
     if(!f.open(QIODevice::WriteOnly))
@@ -556,6 +557,7 @@ bool DocumentManager::saveDocumentAs(Document& doc)
   // wasm cannot write to a local path: hand the serialized document to the
   // browser as a download via the async saveFileContent API. Default to the
   // JSON .score format (the binary format is desktop-oriented).
+  doc.commandStack().aboutToSettle();
   doc.commandStack().aboutToChange();
   documentAboutToBeSaved(&doc);
   updateProjectInfoBeforeSave(doc);
@@ -613,6 +615,7 @@ bool DocumentManager::saveDocumentAs(Document& doc)
 
 bool DocumentManager::saveDocumentAs(Document& doc, const QString& savename)
 {
+  doc.commandStack().aboutToSettle();
   doc.commandStack().aboutToChange();
   QSaveFile f{savename};
   if(!f.open(QIODevice::WriteOnly))

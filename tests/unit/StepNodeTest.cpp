@@ -31,7 +31,7 @@ struct fixture
   //! Runs [prev; date] (in model units: flicks, the ratio is 1) with the
   //! musical positions of 4/4 at 1000 units per quarter, and returns what the
   //! outlet sent.
-  std::vector<std::pair<int64_t, float>> tick(int64_t prev, int64_t date)
+  std::vector<std::pair<int64_t, float>> tick(int64_t prev, int64_t date, bool jump = false)
   {
     auto& port = *node.out.target<ossia::value_port>();
     port.get_data().clear();
@@ -45,6 +45,7 @@ struct fixture
         date >= prev ? 1. : -1.,
         ossia::time_signature{4, 4},
         120.};
+    tk.discontinuity = jump;
     tk.musical_start_position = prev / 1000.;
     tk.musical_end_position = date / 1000.;
     tk.musical_start_last_bar = std::floor(tk.musical_start_position / 4.) * 4.;
@@ -57,10 +58,10 @@ struct fixture
     return res;
   }
 
-  std::vector<float> values(int64_t prev, int64_t date)
+  std::vector<float> values(int64_t prev, int64_t date, bool jump = false)
   {
     std::vector<float> res;
-    for(auto& [t, v] : tick(prev, date))
+    for(auto& [t, v] : tick(prev, date, jump))
       res.push_back(v);
     return res;
   }
@@ -153,6 +154,19 @@ TEST_CASE("step sequencer: a free switch happens at once, at step 0", "[step]")
   CHECK(f.values(0, 2 * second) == std::vector<float>{1.f, 2.f});
   f.node.request_sequence(1);
   CHECK(f.values(2 * second, 4 * second) == std::vector<float>{10.f, 20.f});
+}
+
+TEST_CASE("step sequencer: a run started where the last one ended counts anew", "[step][restart]")
+{
+  fixture f;
+  f.node.sequences = {{1.f, 2.f, 3.f, 4.f}, {10.f, 20.f, 30.f, 40.f}};
+  f.node.switch_rate = 0.;
+  CHECK(f.values(0, second) == std::vector<float>{1.f});
+  // The switch starts the sequence at its first step, a second late.
+  f.node.request_sequence(1);
+  CHECK(f.values(second, 2 * second) == std::vector<float>{10.f});
+  // A clip that starts at 2 s is launched: its third step.
+  CHECK(f.values(2 * second, 3 * second, true) == std::vector<float>{30.f});
 }
 
 TEST_CASE("step sequencer: requests are clamped, the last one wins", "[step]")

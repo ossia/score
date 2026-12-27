@@ -119,7 +119,6 @@ public:
   //! Takes the port part off `path`, if it has one.
   static PortRef takePortSuffix(QString& path);
   score::Document* document() const noexcept { return m_doc; }
-  const ObjectPath& objectPath() const noexcept { return m_path; }
   Kind kind() const noexcept { return m_kind; }
 
   //! Path as Editor.path() and Editor.findByPath() spell it, the port
@@ -137,7 +136,8 @@ public:
   W_PROPERTY(QObject*, object READ object NOTIFY changed)
 
   //! "Interval", "State", "Event", "Sync", "Scenario", "Process", "Inlet",
-  //! "Outlet", "Cable", "Comment", or the class name of anything else.
+  //! "Outlet", "Cable", "Comment", "Track", "Clip" (of a track), "Launcher",
+  //! "LauncherClip", or the class name of anything else.
   QString type() const;
   W_PROPERTY(QString, type READ type NOTIFY changed)
 
@@ -337,9 +337,6 @@ private:
   const void* m_killer{};
   mutable QMetaObject::Connection m_watch;
 };
-
-//! Handles of these objects, as a script list.
-SCORE_PLUGIN_JS_EXPORT QVariantList toHandles(const QList<QObject*>& objs);
 }
 
 W_REGISTER_ARGTYPE(JS::Handle*)

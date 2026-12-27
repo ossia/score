@@ -3,6 +3,7 @@
 #include <score/serialization/JSONParseFlags.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
 
 #include <QCoreApplication>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 
 namespace Patternist
 {
@@ -194,10 +196,31 @@ bool addControlLane(Pattern& p, uint8_t note) noexcept
   return true;
 }
 
+int duplicateLane(Pattern& p, int lane)
+{
+  if(!ossia::valid_index(lane, p.lanes) || isControlLane(p.lanes[lane]))
+    return -1;
+  const int to = addLane(p, lane);
+  if(to < 0)
+    return -1;
+  const auto note = p.lanes[to].note;
+  p.lanes[to] = p.lanes[lane];
+  p.lanes[to].note = note;
+  return to;
+}
+
 void removeLane(Pattern& p, int lane)
 {
   if(p.lanes.size() > 1 && ossia::valid_index(lane, p.lanes))
     p.lanes.erase(p.lanes.begin() + lane);
+}
+
+void removeLanes(Pattern& p, const std::vector<int>& lanes)
+{
+  if(lanes.size() >= p.lanes.size())
+    return clearLanes(p, lanes);
+  for(int lane : lanes | std::views::reverse)
+    removeLane(p, lane);
 }
 
 void setLength(Pattern& p, int length)
@@ -491,221 +514,39 @@ QString laneLabel(int note, LaneLabels mode)
   }
 }
 
-FieldRange fieldRange(StepField f) noexcept
-{
-  switch(f)
-  {
-    case StepField::Velocity:
-    case StepField::VelocityRandom:
-    case StepField::Chance:
-    case StepField::Gate:
-    case StepField::GateRandom:
-      return {0.f, 1.f, 0.f};
-    case StepField::Offset:
-      return {-0.5f, 0.5f, 0.f};
-    case StepField::OffsetRandom:
-      return {0.f, 0.5f, 0.f};
-    case StepField::Pace:
-      return {-1.f, 1.f, 0.f};
-    case StepField::Ratchet:
-      return {1.f, 8.f, 1.f};
-    case StepField::Pitch:
-      return {-24.f, 24.f, 0.f};
-    case StepField::PitchRandom:
-      return {0.f, 24.f, 0.f};
-  }
-  return {0.f, 1.f, 0.f};
-}
-
-QString fieldName(StepField f)
-{
-  switch(f)
-  {
-    case StepField::Velocity:
-      return QObject::tr("Velocity");
-    case StepField::VelocityRandom:
-      return QObject::tr("Velocity random");
-    case StepField::Chance:
-      return QObject::tr("Chance");
-    case StepField::Offset:
-      return QObject::tr("Timing");
-    case StepField::OffsetRandom:
-      return QObject::tr("Timing random");
-    case StepField::Gate:
-      return QObject::tr("Gate");
-    case StepField::GateRandom:
-      return QObject::tr("Gate random");
-    case StepField::Ratchet:
-      return QObject::tr("Ratchet");
-    case StepField::Pace:
-      return QObject::tr("Pace");
-    case StepField::Pitch:
-      return QObject::tr("Pitch");
-    case StepField::PitchRandom:
-      return QObject::tr("Pitch random");
-  }
-  return {};
-}
-
 float stepField(const StepParams& p, StepField f) noexcept
 {
   switch(f)
   {
-    case StepField::Velocity:
-      return p.velocity;
-    case StepField::VelocityRandom:
-      return p.velocityRandom;
-    case StepField::Chance:
-      return p.chance;
-    case StepField::Offset:
-      return p.offset;
-    case StepField::OffsetRandom:
-      return p.offsetRandom;
-    case StepField::Gate:
-      return p.gate;
-    case StepField::GateRandom:
-      return p.gateRandom;
-    case StepField::Ratchet:
-      return p.ratchet;
-    case StepField::Pace:
-      return p.pace;
     case StepField::Pitch:
       return p.pitch;
     case StepField::PitchRandom:
       return p.pitchRandom;
+    default:
+      return Process::stepField(p, f);
   }
-  return 0.f;
 }
 
 void setStepField(StepParams& p, StepField f, float v) noexcept
 {
   const auto r = fieldRange(f);
-  v = std::clamp(v, r.min, r.max);
   switch(f)
   {
-    case StepField::Velocity:
-      p.velocity = v;
-      break;
-    case StepField::VelocityRandom:
-      p.velocityRandom = v;
-      break;
-    case StepField::Chance:
-      p.chance = v;
-      break;
-    case StepField::Offset:
-      p.offset = v;
-      break;
-    case StepField::OffsetRandom:
-      p.offsetRandom = v;
-      break;
-    case StepField::Gate:
-      p.gate = v;
-      break;
-    case StepField::GateRandom:
-      p.gateRandom = v;
-      break;
-    case StepField::Ratchet:
-      p.ratchet = uint8_t(std::lround(v));
-      break;
-    case StepField::Pace:
-      p.pace = v;
-      break;
     case StepField::Pitch:
-      p.pitch = int8_t(std::lround(v));
+      p.pitch = int8_t(std::lround(std::clamp(v, r.min, r.max)));
       break;
     case StepField::PitchRandom:
-      p.pitchRandom = uint8_t(std::lround(v));
+      p.pitchRandom = uint8_t(std::lround(std::clamp(v, r.min, r.max)));
       break;
-  }
-}
-
-QString fieldText(StepField f, float v)
-{
-  switch(f)
-  {
-    case StepField::Velocity:
-    case StepField::Chance:
-    case StepField::Gate:
-      return QStringLiteral("%1%").arg(int(std::lround(v * 100.f)));
-    case StepField::Offset:
-      return QStringLiteral("%1%2%")
-          .arg(v > 0 ? "+" : "")
-          .arg(int(std::lround(v * 100.f)));
-    case StepField::Ratchet:
-      return QStringLiteral("x%1").arg(int(std::lround(v)));
-    case StepField::Pace:
-      return QStringLiteral("%1%2%")
-          .arg(v > 0 ? "+" : "")
-          .arg(int(std::lround(v * 100.f)));
-    case StepField::Pitch:
-      return QStringLiteral("%1%2").arg(v > 0 ? "+" : "").arg(int(std::lround(v)));
-    case StepField::VelocityRandom:
-    case StepField::OffsetRandom:
-    case StepField::GateRandom:
-      return QStringLiteral("±%1%").arg(int(std::lround(v * 100.f)));
-    case StepField::PitchRandom:
-      return QStringLiteral("±%1").arg(int(std::lround(v)));
-  }
-  return {};
-}
-
-float randomFieldValue(StepField f, std::mt19937& rng) noexcept
-{
-  std::uniform_real_distribution<float> unit{0.f, 1.f};
-  switch(f)
-  {
-    case StepField::Velocity:
-      return 0.4f + 0.6f * unit(rng);
-    case StepField::VelocityRandom:
-      // A light humanization on most steps.
-      return unit(rng) < 0.3f ? 0.f : 0.05f + 0.2f * unit(rng);
-    case StepField::Chance:
-      // Most steps always play.
-      return unit(rng) < 0.5f ? 1.f : 0.25f + 0.75f * unit(rng);
-    case StepField::Offset:
-      return std::normal_distribution<float>{0.f, 0.06f}(rng);
-    case StepField::OffsetRandom:
-      // A slight looseness on some steps.
-      return unit(rng) < 0.6f ? 0.f : 0.02f + 0.08f * unit(rng);
-    case StepField::Gate:
-      return 0.2f + 0.8f * unit(rng);
-    case StepField::GateRandom:
-      // Some steps a little looser.
-      return unit(rng) < 0.6f ? 0.f : 0.05f + 0.25f * unit(rng);
-    case StepField::Ratchet: {
-      const float r = unit(rng);
-      return r < 0.75f ? 1.f : r < 0.9f ? 2.f : r < 0.97f ? 3.f : 4.f;
-    }
-    case StepField::Pitch: {
-      // Octaves and fifths, around the lane's note.
-      static constexpr int intervals[] = {0, 0, 0, 0, 12, -12, 7, -5, 5, 3};
-      return intervals[std::uniform_int_distribution<int>{0, 9}(rng)];
-    }
-    case StepField::Pace:
-      // Most rolls stay even.
-      return unit(rng) < 0.6f ? 0.f : -0.8f + 1.6f * unit(rng);
-    case StepField::PitchRandom:
-      // Few steps wander, and not far.
-      return unit(rng) < 0.7f ? 0.f : float(std::uniform_int_distribution<int>{1, 3}(rng));
-  }
-  return 0.f;
-}
-
-float anyFieldValue(StepField f, std::mt19937& rng) noexcept
-{
-  const auto r = fieldRange(f);
-  switch(f)
-  {
-    case StepField::Ratchet:
-    case StepField::Pitch:
-    case StepField::PitchRandom:
-      return float(std::uniform_int_distribution<int>{int(r.min), int(r.max)}(rng));
     default:
-      return std::uniform_real_distribution<float>{r.min, r.max}(rng);
+      Process::setStepField(p, f, v);
+      break;
   }
 }
 
-void randomizeField(Pattern& p, std::mt19937& rng, StepField f, int lane) noexcept
+void randomizeField(
+    Pattern& p, std::mt19937& rng, StepField f, int lane,
+    std::span<const int> steps) noexcept
 {
   normalize(p);
   for(int li = 0; li < int(p.lanes.size()); li++)
@@ -715,12 +556,14 @@ void randomizeField(Pattern& p, std::mt19937& rng, StepField f, int lane) noexce
     Lane& l = p.lanes[li];
     const int len = std::min<int>(laneLength(p, l), l.params.size());
     for(int i = 0; i < len; i++)
-      setStepField(l.params[i], f, randomFieldValue(f, rng));
+      if(steps.empty() || ossia::contains(steps, i))
+        setStepField(l.params[i], f, randomFieldValue(f, rng));
   }
   normalize(p);
 }
 
-void resetField(Pattern& p, StepField f, int lane) noexcept
+void resetField(
+    Pattern& p, StepField f, int lane, std::span<const int> steps) noexcept
 {
   normalize(p);
   const float v = stepField(StepParams{}, f);
@@ -728,8 +571,10 @@ void resetField(Pattern& p, StepField f, int lane) noexcept
   {
     if(lane >= 0 && li != lane)
       continue;
-    for(StepParams& s : p.lanes[li].params)
-      setStepField(s, f, v);
+    auto& params = p.lanes[li].params;
+    for(int i = 0; i < std::ssize(params); i++)
+      if(steps.empty() || ossia::contains(steps, i))
+        setStepField(params[i], f, v);
   }
 }
 }

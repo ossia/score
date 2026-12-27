@@ -7,6 +7,7 @@
 #include <score_plugin_scenario_export.h>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace Process
@@ -80,7 +81,14 @@ private:
   //! Where the main interval is in the strip
   double top() const;
   void layoutContent();
-  void scrollTimelineTo(double sceneTop);
+  //! What dragging goes through, from one end of the scroll bar to the other:
+  //! the height of the frame when nothing cuts it, and the way left for it
+  struct Travel
+  {
+    double frame{};
+    double length{};
+  };
+  Travel travel() const;
 
   void resizeEvent(QResizeEvent*) override;
   void drawBackground(QPainter*, const QRectF&) override;
@@ -107,8 +115,8 @@ private:
   double m_durationImpl{};
   double m_intervalImpl{};
   double m_intervalY{};
-  //! Where the frame was grabbed, from its top, while dragging
-  double m_grab{-1.};
+  //! Where the frame was grabbed, from its place along the travel, while dragging
+  std::optional<double> m_grab;
   QColor m_intervalColor;
 };
 }

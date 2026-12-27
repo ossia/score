@@ -25,6 +25,9 @@
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/CableItem.hpp>
+#include <ossia/detail/algorithms.hpp>
+
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>
@@ -39,6 +42,7 @@
 #include <Library/ProcessPicker.hpp>
 #include <Process/ProcessList.hpp>
 #include <score/application/GUIApplicationContext.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
@@ -2078,5 +2082,171 @@ TEST_CASE(
       REQUIRE(older);
       CHECK(score::test::base_scenario(*older).interval(id).getSlotHeight(fullSlot) == 320.);
     }
+  });
+}
+
+TEST_CASE(
+    "A press on a port that a cable passes over is for the port",
+    "[integration][nodal][gui][cable]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    TwoNodes t{app};
+    auto* under = addFloat(*t.doc, *t.itv, {150., 200.});
+    REQUIRE(under);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *t.doc);
+    REQUIRE(pr);
+    pr->setDisplayedInterval(t.itv);
+    pr->setNodalMode(true);
+    run_events_for(200);
+
+    const QGraphicsItem* cable = itemOf(*t.doc, *t.cable);
+    REQUIRE(cable);
+    const QPointF at = cable->mapToScene(cable->boundingRect().center());
+    REQUIRE(cable->contains(cable->mapFromScene(at)));
+    auto* port = portItemOf(*t.doc, *under->inlets()[0]);
+    auto* node = nodeOf(*t.doc, *under);
+    REQUIRE(port);
+    REQUIRE(node);
+    under->setPosition(
+        under->position() + node->parentItem()->mapFromScene(at)
+        - node->parentItem()->mapFromScene(port->sceneCenter()));
+    auto& gv = pr->view().view();
+    gv.centerOn(at);
+    run_events_for(50);
+    REQUIRE(QLineF{port->sceneCenter(), at}.length() < 1.);
+
+    const auto press = [&](QPointF scenePos) {
+      auto* vp = gv.viewport();
+      const QPointF pos = gv.mapFromScene(scenePos);
+      QGraphicsItem* grabbed{};
+      for(auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+      {
+        const bool down = type == QEvent::MouseButtonPress;
+        QMouseEvent ev{type, pos, vp->mapToGlobal(pos), Qt::LeftButton,
+                       down ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(vp, &ev);
+        if(down)
+          grabbed = documentScene(*t.doc).mouseGrabberItem();
+      }
+      return grabbed;
+    };
+    // What the cable shows under the mouse, at rest: its preview
+    auto& settings = Process::PreviewSettings::instance();
+    const bool initial = settings.hoverProbes();
+    settings.setHoverProbes(true);
+    const auto hover = [&](QPointF scenePos) {
+      auto* vp = gv.viewport();
+      for(const QPointF p :
+          {QPointF{gv.mapFromScene(scenePos)} + QPointF{0., 150.},
+           QPointF{gv.mapFromScene(scenePos)}})
+      {
+        QMouseEvent ev{QEvent::MouseMove, p, vp->mapToGlobal(p), Qt::NoButton,
+                       Qt::NoButton, Qt::NoModifier};
+        QCursor::setPos(vp->mapToGlobal(p.toPoint()));
+        QApplication::sendEvent(vp, &ev);
+        run_events_for(500);
+      }
+      return ossia::count_if(documentScene(*t.doc).items(), [](auto item) {
+        return dynamic_cast<Process::PortProbeItem*>(item) != nullptr;
+      });
+    };
+
+    t.doc->context().selectionStack.deselect();
+    hover(at);
+    CHECK(cable->cursor() == port->cursor());
+    CHECK(press(at) == port);
+    CHECK(!t.cable->selection.get());
+
+    // So is an icon of a title
+    const auto children = node->childItems();
+    const auto it = ossia::find_if(children, [](const QGraphicsItem* child) {
+      return dynamic_cast<const score::PixmapIconItem*>(child) && child->isVisible();
+    });
+    REQUIRE(it != children.end());
+    QGraphicsItem* const icon = *it;
+    under->setPosition(
+        under->position() + node->parentItem()->mapFromScene(at)
+        - node->parentItem()->mapFromScene(
+            icon->mapToScene(icon->boundingRect().center())));
+    run_events_for(50);
+    REQUIRE(documentScene(*t.doc).items(at).contains(icon));
+    CHECK(hover(at) == 0);
+    CHECK(cable->cursor() == icon->cursor());
+    // The icon folds the node, which makes its ports again
+    const QCursor portCursor = port->cursor(), iconCursor = icon->cursor();
+    CHECK(press(at) == icon);
+    CHECK(!t.cable->selection.get());
+
+    // Beside them, the cable is still there to take
+    under->setPosition(under->position() + QPointF{0., 200.});
+    run_events_for(50);
+    CHECK(hover(at) == 1);
+    CHECK(cable->cursor() != portCursor);
+    CHECK(cable->cursor() != iconCursor);
+    CHECK(press(at) == cable);
+    CHECK(t.cable->selection.get());
+    settings.setHoverProbes(initial);
+
+    // As are its ends, next to its own ports
+    auto* source = portItemOf(*t.doc, *t.a->outlets()[0]);
+    auto* sink = portItemOf(*t.doc, *t.b->inlets()[0]);
+    REQUIRE(source);
+    REQUIRE(sink);
+    for(auto [end, grabbed] :
+        {std::pair{source, Dataflow::CableItem::GrabbedEnd::Source},
+         std::pair{sink, Dataflow::CableItem::GrabbedEnd::Sink}})
+    {
+      t.doc->context().selectionStack.deselect();
+      run_events_for(20);
+      CHECK(press(end->sceneCenter()) == end);
+      std::optional<QPointF> beside;
+      for(double d = 9.; d < 24. && !beside; d += 1.)
+        for(double a = 0.; a < 360. && !beside; a += 2.)
+          if(const auto p = end->sceneCenter() + QLineF::fromPolar(d, a).p2();
+             cable->contains(cable->mapFromScene(p)))
+            beside = p;
+      REQUIRE(beside);
+      CHECK(
+          Dataflow::CableItem::endNear(*beside, source->sceneCenter(), sink->sceneCenter())
+          == grabbed);
+      CHECK(press(*beside) == cable);
+    }
+  });
+}
+
+TEST_CASE(
+    "A process chosen in the picker keeps the name it has there",
+    "[integration][nodal][picker]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    const auto add = [&](Library::PickedProcess p) {
+      const auto proc = Scenario::addPickedProcessAndSelect(
+          doc->context(), new Scenario::Command::DropProcessInIntervalMacro, itv, p);
+      REQUIRE(proc);
+      return proc;
+    };
+
+    // Of all the scripts of the library, this one
+    const auto js_key
+        = UuidKey<Process::ProcessModel>{"846a5de5-47f9-46c5-a898-013cb20951d0"};
+    const int before = doc->commandStack().currentIndex();
+    auto script = add({js_key, {}, {}, "Ping pong"});
+    CHECK(script->metadata().getName() == "Ping pong");
+    CHECK(script->prettyName() == "Ping pong");
+    CHECK(doc->commandStack().currentIndex() == before + 1);
+    doc->commandStack().undo();
+    CHECK(itv.processes.empty());
+    doc->commandStack().redo();
+    REQUIRE(itv.processes.size() == 1);
+    CHECK(itv.processes.begin()->prettyName() == "Ping pong");
+
+    // The kind is already its name
+    const auto& kind = app.interfaces<Process::ProcessFactoryList>().get(float_key)->prettyName();
+    CHECK(!add({float_key, {}, {}, kind})->metadata().touchedName());
+    CHECK(!add({js_key, {}, {}, {}})->metadata().touchedName());
   });
 }

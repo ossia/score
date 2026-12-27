@@ -167,6 +167,10 @@ set(HDRS
     Gfx/Widgets/TexturePreview.hpp
     Gfx/Widgets/OutletPreviewLayer.hpp
 
+
+    Gfx/Nodal/Mix.hpp
+    Gfx/Nodal/Opacity.hpp
+
     Gfx/GeometryFilter/Executor.hpp
     Gfx/GeometryFilter/Metadata.hpp
     Gfx/GeometryFilter/Process.hpp
@@ -179,6 +183,7 @@ set(HDRS
     Gfx/Video/Presenter.hpp
     Gfx/Video/Process.hpp
     Gfx/Video/View.hpp
+    Gfx/Thumbnails.hpp
     Gfx/Video/Layer.hpp
 
     Gfx/VSA/Executor.hpp
@@ -248,6 +253,8 @@ set(HDRS
     Gfx/Graph/CameraMath.hpp
     Gfx/Graph/SceneFilterNode.hpp
     Gfx/Graph/FlattenedSceneFilterNode.hpp
+    Gfx/Graph/EffectLaneNode.hpp
+    Gfx/Graph/HandOverNode.hpp
     Gfx/Graph/MergeGeometriesNode.hpp
     Gfx/Graph/Quirks.hpp
     Gfx/Graph/ReadbackStats.hpp
@@ -483,6 +490,9 @@ set(SRCS
     Gfx/Widgets/TexturePreview.cpp
     Gfx/Widgets/OutletPreviewLayer.cpp
 
+
+    Gfx/Nodal/Mix.cpp
+
     Gfx/GeometryFilter/Executor.cpp
     Gfx/GeometryFilter/Process.cpp
     Gfx/GeometryFilter/Library.cpp
@@ -493,6 +503,7 @@ set(SRCS
     Gfx/Video/Process.cpp
     Gfx/Video/Schematic.cpp
     Gfx/Video/View.cpp
+    Gfx/Thumbnails.cpp
 
     Gfx/VSA/Executor.cpp
     Gfx/VSA/Library.cpp
@@ -555,6 +566,8 @@ set(SRCS
     Gfx/Graph/CameraMath.cpp
     Gfx/Graph/SceneFilterNode.cpp
     Gfx/Graph/FlattenedSceneFilterNode.cpp
+    Gfx/Graph/EffectLaneNode.cpp
+    Gfx/Graph/HandOverNode.cpp
     Gfx/Graph/MergeGeometriesNode.cpp
     Gfx/Graph/Quirks.cpp
     Gfx/Graph/ReadbackStats.cpp

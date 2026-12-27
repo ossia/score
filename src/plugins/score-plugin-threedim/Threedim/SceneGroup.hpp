@@ -31,10 +31,9 @@ namespace Threedim
 // `SceneGraphFilter(paths=["/ProsceniumSet/**"])` is the canonical
 // "bundle and tag a subset" pattern.
 //
-// Materials / animations / cameras / skeletons / environment are
-// merged additively from all inputs (first-wins on singletons like
-// active_camera_id and environment), same convention as
-// MergeGeometries / merge_scenes.
+// The inputs are merged by ossia::merge_scenes, from Scene 0 to Scene 3: the
+// last one with an active camera gives it, and so does each part of the
+// environment.
 class SceneGroup
 {
 public:

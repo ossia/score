@@ -4,6 +4,8 @@
 
 #include <Process/ZoomHelper.hpp>
 
+#include <cmath>
+
 ZoomRatio
 ZoomPolicy::sliderPosToZoomRatio(double sliderPos, double cstrMaxTime, int cstrMaxWidth)
 {
@@ -31,4 +33,26 @@ ZoomPolicy::zoomRatioToSliderPos(ZoomRatio& z, double cstrMaxTime, int cstrMaxWi
 
   auto zMin = zMax * 0.001;
   return ((zMax - z) / (zMax - zMin));
+}
+
+TimeVal ZoomPolicy::longestShown(TimeVal shown, TimeVal content) noexcept
+{
+  constexpr double hour = 3600. * 1000.;
+  const auto end = std::clamp(
+      TimeVal{content * 10.}, TimeVal::fromMsecs(hour), TimeVal::fromMsecs(24. * hour));
+  return std::max(shown, end);
+}
+
+TimeVal ZoomPolicy::pulledPastEnd(
+    TimeVal shown, TimeVal content, double pixels, double seconds) noexcept
+{
+  // Pixels per second from which it does not get faster, and where it starts to slow down
+  constexpr double fastest = 1000., knee = 100.;
+  if(pixels <= 0. || seconds <= 0.)
+    return shown;
+  // A pause between two moves is not a long pull
+  seconds = std::min(seconds, 0.1);
+  const double doublings
+      = seconds * std::min(1., std::log1p(pixels / seconds / knee) / std::log1p(fastest / knee));
+  return std::min(TimeVal{shown * std::exp2(doublings)}, longestShown(shown, content));
 }

@@ -271,10 +271,13 @@ void Model::setPath(const QString& f)
   std::optional<VideoProps> prop;
   if(!score::isRemoteUrl(f))
     prop = guessVideoProps(path);
+  const auto before = m_fileDuration;
   setFileDuration(prop ? prop->duration : TimeVal::zero());
   if(m_fileDuration.impl > 0)
     setLoopDuration(m_fileDuration);
   pathChanged(f);
+  if(m_fileDuration == before)
+    contentDurationChanged();
 }
 
 void Model::setFile(const QString& f, TimeVal loop)
@@ -300,6 +303,8 @@ void Model::setFileDuration(TimeVal d)
 void Model::watchFile(const QString& path)
 {
   unwatchFile();
+  m_missing.watch(
+      score::isRemoteUrl(path) ? QString{} : path, [this] { contentDurationChanged(); });
   // A stream has no file to follow.
   if(path.isEmpty() || score::isRemoteUrl(path))
     return;

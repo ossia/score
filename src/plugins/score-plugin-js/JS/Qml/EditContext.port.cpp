@@ -2,9 +2,13 @@
 
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/Commands/ReorderCables.hpp>
 #include <Process/Commands/SetControlValue.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
+#include <Process/Process.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 #include <Process/ExecutionSetup.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -71,7 +75,7 @@ QObject* EditJsContext::automate(QObject* interval, QObject* port)
 QObject* EditJsContext::port(QObject* obj, QString name)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto proc = expect<Process::ProcessModel>(obj, "port", "a process");
@@ -94,7 +98,7 @@ QObject* EditJsContext::port(QObject* obj, QString name)
 QObject* EditJsContext::inlet(QObject* obj, int index)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto proc = expect<Process::ProcessModel>(obj, "inlet", "a process");
@@ -109,7 +113,7 @@ QObject* EditJsContext::inlet(QObject* obj, int index)
 QObject* EditJsContext::inlet(QObject* obj, QString name)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto proc = expect<Process::ProcessModel>(obj, "inlet", "a process");
@@ -125,7 +129,7 @@ QObject* EditJsContext::inlet(QObject* obj, QString name)
 int EditJsContext::inlets(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return 0;
   auto proc = expect<Process::ProcessModel>(obj, "inlets", "a process");
@@ -137,7 +141,7 @@ int EditJsContext::inlets(QObject* obj)
 QObject* EditJsContext::outlet(QObject* obj, int index)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto proc = expect<Process::ProcessModel>(obj, "outlet", "a process");
@@ -152,7 +156,7 @@ QObject* EditJsContext::outlet(QObject* obj, int index)
 QObject* EditJsContext::outlet(QObject* obj, QString name)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto proc = expect<Process::ProcessModel>(obj, "outlet", "a process");
@@ -168,7 +172,7 @@ QObject* EditJsContext::outlet(QObject* obj, QString name)
 int EditJsContext::outlets(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return 0;
   auto proc = expect<Process::ProcessModel>(obj, "outlets", "a process");
@@ -227,7 +231,7 @@ resolvedCables(const Process::Port& port, const score::DocumentContext& ctx,
 int EditJsContext::cables(QObject* port)
 {
   port = unwrap(port);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return 0;
   auto p = expect<Process::Port>(port, "cables", "a port");
@@ -242,7 +246,7 @@ int EditJsContext::cables(QObject* port)
 QObject* EditJsContext::cable(QObject* port, int index)
 {
   port = unwrap(port);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto p = expect<Process::Port>(port, "cable", "a port");
@@ -259,7 +263,7 @@ QObject* EditJsContext::cable(QObject* port, int index)
 QObject* EditJsContext::source(QObject* cable)
 {
   cable = unwrap(cable);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto c = expect<Process::Cable>(cable, "source", "a cable");
@@ -271,7 +275,7 @@ QObject* EditJsContext::source(QObject* cable)
 QObject* EditJsContext::sink(QObject* cable)
 {
   cable = unwrap(cable);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto c = expect<Process::Cable>(cable, "sink", "a cable");
@@ -287,7 +291,7 @@ QObject* EditJsContext::cable(QObject* outlet, QObject* inlet)
 {
   outlet = unwrap(outlet);
   inlet = unwrap(inlet);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return ret(nullptr);
   auto src = qobject_cast<Process::Outlet*>(outlet);
@@ -331,14 +335,195 @@ void EditJsContext::setPropagate(QObject* obj, bool propagate)
   auto doc = ctx();
   if(!doc)
     return;
-  auto port = expect<Process::AudioOutlet>(obj, "setPropagate", "an audio outlet");
+  auto port = expect<Process::Outlet>(obj, "setPropagate", "an outlet");
   if(!port)
     return;
+  if(port->type() == Process::PortType::Message)
+  {
+    fail(QStringLiteral("Editor.setPropagate: values do not propagate"));
+    return;
+  }
   if(port->propagate() == propagate)
     return;
 
   auto [m, _] = macro(*doc);
   m->submit(new Process::SetPropagate{*port, propagate});
+}
+
+void EditJsContext::orderCables(QObject* obj, QList<QObject*> bottomToTop)
+{
+  obj = unwrap(obj);
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto inlet = require<Process::Inlet>(obj, "orderCables", "an inlet");
+  if(!inlet)
+    return;
+
+  std::vector<Process::Cable*> cables;
+  for(auto o : bottomToTop)
+  {
+    auto cable = require<Process::Cable>(unwrap(o), "orderCables", "a list of cables");
+    if(!cable)
+      return;
+    cables.push_back(cable);
+  }
+
+  auto [m, _] = macro(*doc);
+  m->submit(new Process::ReorderCables{*inlet, cables, *doc});
+}
+
+void EditJsContext::setCableEnabled(QObject* obj, bool enabled)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto cable = require<Process::Cable>(unwrap(obj), "setCableEnabled", "a cable");
+  if(!cable || cable->enabled() == enabled)
+    return;
+  auto [m, _] = macro(*doc);
+  m->submit(new Process::SetCableEnabled{*cable, enabled});
+}
+
+bool EditJsContext::cableEnabled(QObject* obj)
+{
+  auto cable = require<Process::Cable>(unwrap(obj), "cableEnabled", "a cable");
+  return cable && cable->enabled();
+}
+
+void EditJsContext::setAddressEnabled(QObject* obj, bool enabled)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto inlet = require<Process::Inlet>(unwrap(obj), "setAddressEnabled", "an inlet");
+  if(!inlet)
+    return;
+  if(!inlet->address().isSet())
+  {
+    if(!enabled)
+      return;
+    raise(QStringLiteral("Editor.setAddressEnabled: %1 has no address")
+              .arg(describeObject(inlet)));
+    return;
+  }
+  if((inlet->addressUse() != Process::AddressUse::Off) == enabled)
+    return;
+  auto [m, _] = macro(*doc);
+  m->submit(new Process::SetAddressEnabled{*inlet, enabled});
+}
+
+bool EditJsContext::addressEnabled(QObject* obj)
+{
+  auto inlet = require<Process::Inlet>(unwrap(obj), "addressEnabled", "an inlet");
+  return inlet && inlet->address().isSet()
+         && inlet->addressUse() != Process::AddressUse::Off;
+}
+
+void EditJsContext::setScenesEnabled(QObject* obj, bool enabled)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto inlet = require<Process::Inlet>(unwrap(obj), "setScenesEnabled", "an inlet");
+  if(!inlet)
+    return;
+  const auto follow = inlet->savedSceneFollow();
+  if(!follow)
+  {
+    if(!enabled)
+      return;
+    raise(QStringLiteral("Editor.setScenesEnabled: %1 has no values for the scenes")
+              .arg(describeObject(inlet)));
+    return;
+  }
+  if(follow->enabled == enabled)
+    return;
+  std::optional next{*follow};
+  next->enabled = enabled;
+  auto [m, _] = macro(*doc);
+  m->submit(new Process::SetSceneFollow{*inlet, std::move(next)});
+}
+
+bool EditJsContext::scenesEnabled(QObject* obj)
+{
+  auto inlet = require<Process::Inlet>(unwrap(obj), "scenesEnabled", "an inlet");
+  return inlet && inlet->sceneFollow();
+}
+
+QObject* EditJsContext::addPort(QObject* obj, bool input, QString type, QString name)
+{
+  obj = unwrap(obj);
+  auto doc = ctx();
+  if(!doc)
+    return ret(nullptr);
+  auto proc = require<Process::ProcessModel>(obj, "addPort", "a process");
+  if(!proc)
+    return ret(nullptr);
+
+  static constexpr Process::PortType types[]{
+      Process::PortType::Audio, Process::PortType::Midi, Process::PortType::Message,
+      Process::PortType::Texture, Process::PortType::Geometry};
+  const auto t = ossia::find_if(types, [&](Process::PortType t) {
+    return Process::portTypeKey(t).compare(type, Qt::CaseInsensitive) == 0;
+  });
+  if(t == std::end(types))
+  {
+    raise(QStringLiteral("Editor.addPort: unknown type of port: %1").arg(type));
+    return ret(nullptr);
+  }
+  auto ports = proc->userPorts();
+  auto cmd = ports ? ports->makeAdd(input, *t, name) : nullptr;
+  if(!cmd)
+  {
+    raise(QStringLiteral("Editor.addPort: %1 cannot have this port")
+              .arg(describeObject(proc)));
+    return ret(nullptr);
+  }
+
+  // Not always the last one: a launcher has them by lane.
+  std::vector<const Process::Port*> before(proc->inlets().begin(), proc->inlets().end());
+  before.insert(before.end(), proc->outlets().begin(), proc->outlets().end());
+
+  auto [m, _] = macro(*doc);
+  m->submit(cmd);
+  auto added = [&](const auto& all) -> QObject* {
+    const auto it = ossia::find_if(
+        all, [&](const Process::Port* p) { return !ossia::contains(before, p); });
+    return it != all.end() ? *it : nullptr;
+  };
+  return ret(input ? added(proc->inlets()) : added(proc->outlets()));
+}
+
+static Process::UserPorts* userPortsOf(const Process::Port& port)
+{
+  auto proc = qobject_cast<Process::ProcessModel*>(port.parent());
+  auto ports = proc ? proc->userPorts() : nullptr;
+  return ports && ports->contains(port) ? ports : nullptr;
+}
+
+bool EditJsContext::removePort(QObject* obj)
+{
+  const auto port = qobject_cast<Process::Port*>(obj);
+  const auto ports = port ? userPortsOf(*port) : nullptr;
+  auto doc = ports ? ctx() : nullptr;
+  if(!doc)
+    return false;
+  auto [m, _] = macro(*doc);
+  m->submit(ports->makeRemove(*port));
+  return true;
+}
+
+bool EditJsContext::renamePort(QObject* obj, const QString& name)
+{
+  const auto port = qobject_cast<Process::Port*>(obj);
+  const auto ports = port ? userPortsOf(*port) : nullptr;
+  auto doc = ports ? ctx() : nullptr;
+  if(!doc)
+    return false;
+  auto [m, _] = macro(*doc);
+  m->submit(ports->makeRename(*port, name));
+  return true;
 }
 
 static bool isNumeric(ossia::val_type t) noexcept
@@ -518,7 +703,7 @@ bool EditJsContext::pushExecutionValue(QObject* obj)
 bool EditJsContext::pushExecutionValue(QObject* obj, QVariant value)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return false;
   auto inlet = qobject_cast<Process::Inlet*>(obj);
@@ -563,7 +748,7 @@ bool EditJsContext::pushExecutionValue(QObject* obj, QVariant value)
 double EditJsContext::min(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
   auto port = expect<Process::ControlInlet>(obj, "min", "a control inlet");
@@ -580,7 +765,7 @@ double EditJsContext::min(QObject* obj)
 double EditJsContext::max(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
   auto port = expect<Process::ControlInlet>(obj, "max", "a control inlet");
@@ -597,7 +782,7 @@ double EditJsContext::max(QObject* obj)
 QVector<QVariant> EditJsContext::enumValues(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
   auto port = expect<Process::ControlInlet>(obj, "enumValues", "a control inlet");

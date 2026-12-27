@@ -57,6 +57,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE score_plugin_scenario score_plugin
 # For midi inlet / outlet
 if(TARGET score_plugin_protocols)
   target_link_libraries(${PROJECT_NAME} PRIVATE score_plugin_protocols)
+  target_sources(${PROJECT_NAME} PRIVATE
+      Dataflow/AddMidiDevice.hpp Dataflow/AddMidiDevice.cpp)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_DATAFLOW_MIDI_DEVICES)
 endif()
 
 # Target-specific options

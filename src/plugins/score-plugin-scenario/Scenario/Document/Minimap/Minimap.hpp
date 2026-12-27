@@ -42,6 +42,8 @@ public:
 public:
   void rescale() W_SIGNAL(rescale);
   void visibleRectChanged(double l, double r) W_SIGNAL(visibleRectChanged, l, r);
+  //! The end of what is shown is dragged this far past the end of the minimap
+  void pulledPastEnd(double by) W_SIGNAL(pulledPastEnd, by);
 
 private:
   QRectF boundingRect() const override;

@@ -1,5 +1,6 @@
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
@@ -67,16 +68,24 @@ void LayerData::addView(
       = m_processFullView
             ? factory.makeFullViewPresenter(*m_model, view, context, parent)
             : factory.makeLayerPresenter(*m_model, view, context, parent);
+  presenter->setContentFirst(m_contentFirst);
   presenter->putToFront();
   presenter->on_zoomRatioChanged(zoomRatio);
   presenter->setFullView();
 
-  // A muted process, e.g. a recording's alternative take, is drawn dimmed
-  constexpr double muted_opacity = 0.35;
-  container->setOpacity(m_model->muted() ? muted_opacity : 1.);
+  // A process that does not run, e.g. a recording's alternative take, is drawn
+  // dimmed
+  container->setOpacity(Process::nodeStateOpacity(m_model->nodeState()));
   QObject::connect(
-      m_model, &Process::ProcessModel::mutedChanged, presenter,
-      [container](bool muted) { container->setOpacity(muted ? muted_opacity : 1.); });
+      m_model, &Process::ProcessModel::nodeStateChanged, presenter,
+      [container](Process::NodeState s) {
+    container->setOpacity(Process::nodeStateOpacity(s));
+  });
+  auto pass = new Process::PassThroughItem{*m_model, Qt::Vertical, container};
+  pass->setRect({QPointF{}, container->size()});
+  QObject::connect(
+      container, &score::ResizeableItem::sizeChanged, pass,
+      [pass](QSizeF sz) { pass->setRect({QPointF{}, sz}); });
 
   m_layers.push_back({presenter, container, view});
 }

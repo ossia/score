@@ -8,6 +8,7 @@
 namespace Patternist
 {
 class ProcessModel;
+
 class Executor final
     : public ::Execution::ProcessComponent_T<
           Patternist::ProcessModel, ossia::node_process>
@@ -20,8 +21,6 @@ public:
       Patternist::ProcessModel& element, const Execution::Context& ctx, QObject* parent);
   ~Executor() override;
   void stop() override;
-
-private:
 };
 
 using ExecutorFactory = ::Execution::ProcessComponentFactory_T<Executor>;

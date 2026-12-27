@@ -11,6 +11,9 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+
+#include <QPointer>
 
 namespace Scenario
 {
@@ -53,6 +56,21 @@ private:
   const Scenario::IntervalModel& m_itv;
 };
 
+bool DropProcessInInterval::canDrop(
+    const score::DocumentContext& ctx, const IntervalModel& cst,
+    const QMimeData& mime) const
+{
+  if(mime.hasFormat("score/object-item-model-index"))
+  {
+    const auto proc = score::unmarshall<Path<Process::ProcessModel>>(
+                          mime.data("score/object-item-model-index"))
+                          .try_find(ctx);
+    return proc
+           && (proc->parent() == &cst || !mime.hasFormat(score::mime::layerdata()));
+  }
+  return ctx.app.interfaces<Process::ProcessDropHandlerList>().canDrop(mime, ctx);
+}
+
 bool DropProcessInInterval::drop(
     const score::DocumentContext& ctx, const IntervalModel& cst, QPointF pos,
     const QMimeData& mime)
@@ -79,14 +97,19 @@ bool DropProcessInInterval::drop(
 
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
 
+  // The menus run their own event loop: the interval can go away meanwhile
+  const QPointer alive{&cst};
   bool cancelled{};
-  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
-     !res.empty())
+  auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
+  if(!alive)
+    return true;
+  if(!res.empty())
   {
     auto t = handlers.getMaxDuration(res);
     DropProcessInIntervalHelper dropper(cst, t);
 
     score::Dispatcher_T disp{dropper.macro()};
+    Selection dropped;
     for(const auto& proc : res)
     {
       auto p = dropper.addProcess(
@@ -102,6 +125,8 @@ bool DropProcessInInterval::drop(
               *created, freeProcessPositionNear(itv, at, nodeFootprint(*created), created));
         return created;
           });
+      if(p)
+        dropped.append(*p);
       if(p && proc.setup)
       {
         proc.setup(*p, disp);
@@ -109,6 +134,7 @@ bool DropProcessInInterval::drop(
     }
 
     dropper.commit();
+    score::SelectionDispatcher{ctx.selectionStack}.select(dropped);
     return true;
   }
   // Cancelled in the chooser: the drop is over, no other handler asks again

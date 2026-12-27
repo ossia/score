@@ -21,6 +21,8 @@
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/State/SnapshotProcess.hpp>
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
@@ -73,7 +75,10 @@ StatePresenter::StatePresenter(
     con(*tree, &LocalTree::ScriptableTreeBase::referencesChanged, this,
         [this, model = QPointer<const StateModel>{&model}](QObject* referrer) {
       if(model && (!referrer || referrer == model.data()))
+      {
         updateBrokenReferences();
+        updateScene();
+      }
     });
   }
   m_view->setStatus(m_model.status());
@@ -239,7 +244,38 @@ void StatePresenter::updateStateView()
 {
   m_view->setContainMessage(m_model.messages().rootNode().hasChildren());
   updateBrokenReferences();
+  updateScene();
   m_view->setContainProcess(!m_model.stateProcesses.empty());
+}
+
+void StatePresenter::updateScene()
+{
+  QObject::disconnect(m_scenes);
+  const Process::Scene* scene{};
+  QString text;
+  auto look = [&](auto& self, const Process::MessageNode& n) -> bool {
+    if(n.values.userValue)
+      if(auto itv = launchedInterval(Process::address(n).address, m_ctx))
+        if(auto s = itv->scenes())
+        {
+          m_scenes = connect(
+              itv, &IntervalModel::scenesChanged, this,
+              [this, model = QPointer<const StateModel>{&m_model}] {
+            if(model)
+              updateScene();
+          });
+          scene = s->find(*n.values.userValue);
+          if(scene)
+            text = Process::sceneText(*s, scene->id);
+          return true;
+        }
+    return ossia::any_of(n, [&](const Process::MessageNode& c) { return self(self, c); });
+  };
+  look(look, m_model.messages().rootNode());
+  if(scene)
+    m_view->setScene(text, &scene->color.getBrush().main);
+  else
+    m_view->setScene({}, nullptr);
 }
 
 void StatePresenter::updateBrokenReferences()

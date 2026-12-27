@@ -10,13 +10,13 @@
 #include <sys/types.h>
 
 template <>
-void DataStreamReader::read(const ObjectIdentifier& obj)
+SCORE_LIB_BASE_EXPORT void DataStreamReader::read(const ObjectIdentifier& obj)
 {
   m_stream << obj.objectName() << obj.id();
 }
 
 template <>
-void DataStreamWriter::write(ObjectIdentifier& obj)
+SCORE_LIB_BASE_EXPORT void DataStreamWriter::write(ObjectIdentifier& obj)
 {
   QString name;
   int32_t id;

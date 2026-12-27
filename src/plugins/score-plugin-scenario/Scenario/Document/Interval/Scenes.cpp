@@ -1,0 +1,346 @@
+#include "Scenes.hpp"
+
+#include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Scene/SceneFollow.hpp>
+#include <Process/Scene/SceneHolder.hpp>
+#include <Process/Scene/ScenePatterns.hpp>
+
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
+
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/MusicalGrid.hpp>
+#include <Scenario/Execution/ScenarioExecution.hpp>
+
+#include <LocalTree/ScriptableScenarioComponent.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QFontMetricsF>
+#include <QPainter>
+
+namespace Scenario
+{
+SceneSource closestParentWithScenes(const QObject& object) noexcept
+{
+  const auto itv = closestParentInterval(&object);
+  if(const auto s = itv ? itv->scenes() : nullptr)
+    return {itv, s};
+  return {};
+}
+
+SceneSource closestParentWithScenes(const IntervalModel& interval) noexcept
+{
+  return closestParentWithScenes(static_cast<const QObject&>(interval));
+}
+
+const IntervalModel*
+launchedInterval(const State::Address& a, const score::DocumentContext& ctx)
+{
+  return qobject_cast<const IntervalModel*>(Process::launchedHolder(a, ctx));
+}
+
+void scaleSceneMarkers(
+    IntervalModel& interval, std::vector<Process::SceneMarker> before, double factor)
+{
+  if(before.empty())
+    return;
+  Process::SceneSettings scaled;
+  scaled.markers = std::move(before);
+  scaled.scaleMarkers(factor);
+  interval.setSceneMarkers(scaled.markers);
+}
+
+void scaleSceneMarkers(IntervalModel& interval, double factor)
+{
+  if(!interval.sceneMarkers().empty())
+    scaleSceneMarkers(interval, interval.sceneMarkers(), factor);
+}
+
+State::MessageList
+launchMessages(const IntervalModel& interval, const Id<Process::Scene>& id)
+{
+  const auto s = interval.scenes();
+  const auto scene = s ? s->find(id) : nullptr;
+  auto address = LocalTree::scriptableAddress(interval);
+  if(!scene || !address.isSet())
+    return {};
+  address.path << QStringLiteral("scene") << QStringLiteral("launch");
+  return {{State::AddressAccessor{std::move(address)}, scene->name.toStdString()}};
+}
+
+double sceneQuantization(const IntervalModel& interval)
+{
+  const auto s = interval.scenes();
+  return s && s->quantization ? *s->quantization : launchQuantization(interval);
+}
+
+double sceneQuantization(const IntervalModel& interval, const Process::Scene& scene)
+{
+  return scene.quantization ? *scene.quantization : sceneQuantization(interval);
+}
+
+double sceneLateTolerance(const IntervalModel& interval, const Process::Scene& scene)
+{
+  const auto s = interval.scenes();
+  const std::chrono::duration<double> late
+      = scene.lateTolerance.value_or(s ? s->lateTolerance : std::chrono::milliseconds{});
+  return late.count();
+}
+
+static const Process::Scene* sceneIn(
+    const Process::SceneSettings& s, const std::optional<Id<Process::Scene>>& id)
+{
+  return id ? s.find(*id) : nullptr;
+}
+
+QString sceneStatusText(const IntervalModel& interval)
+{
+  const auto s = interval.scenes();
+  if(!s || s->scenes.empty())
+    return {};
+  const auto& status = interval.sceneStatus();
+  const auto current = status.running ? sceneIn(*s, status.current) : nullptr;
+  const auto pending = sceneIn(*s, status.pending);
+  if(!current && !pending)
+  {
+    const auto n = s->scenes.size();
+    return n == 1 ? QObject::tr("1 scene") : QObject::tr("%1 scenes").arg(n);
+  }
+  QString res = current ? Process::sceneText(*s, current->id) : QString{};
+  if(pending)
+    res += (current ? QStringLiteral(" > ") : QStringLiteral("> "))
+           + Process::sceneText(*s, pending->id);
+  return res;
+}
+
+QString sceneMarkerText(const IntervalModel& interval, const TimeVal& from)
+{
+  const auto s = interval.scenes();
+  const auto marker = s ? s->nextMarker(from) : nullptr;
+  return marker ? QObject::tr("%1 at %2")
+                      .arg(Process::sceneText(*s, marker->scene),
+                           positionText(interval, marker->date))
+                : QString{};
+}
+
+TimeVal playDate(const IntervalModel& interval)
+{
+  const auto& d = interval.duration;
+  return (d.isMaxInfinite() ? d.defaultDuration() : d.maxDuration())
+         * d.playPercentage();
+}
+
+static QString nextMarkerText(const IntervalModel& interval)
+{
+  if(interval.sceneMarkers().empty())
+    return {};
+  const auto from = playDate(interval);
+  const auto next = interval.scenes()->nextMarker(from);
+  if(!next || !interval.reaches(next->date))
+    return {};
+  const auto text = sceneMarkerText(interval, from);
+  return text.isEmpty() ? text : QObject::tr("Next marker: %1").arg(text);
+}
+
+QString sceneStatusHelp(const IntervalModel& interval)
+{
+  const auto s = interval.scenes();
+  if(!s || s->scenes.empty())
+    return {};
+  const auto& status = interval.sceneStatus();
+  const auto next = sceneIn(*s, status.pending);
+  const auto marker = nextMarkerText(interval);
+  if(!status.running && !next)
+    return QObject::tr("The interval does not play")
+           + (marker.isEmpty() ? marker : QLatin1Char('\n') + marker);
+
+  const auto line = [](const QString& what, const QString& name, Process::SceneAsker a) {
+    const auto how = Process::describe(a);
+    return how.isEmpty() ? QStringLiteral("%1: %2").arg(what, name)
+                         : QObject::tr("%1: %2, launched %3").arg(what, name, how);
+  };
+  QStringList res;
+  if(auto c = sceneIn(*s, status.current))
+    res << line(QObject::tr("Playing"), Process::sceneText(*s, c->id), status.asker);
+  if(next)
+    res << line(
+        QObject::tr("Next"), Process::sceneText(*s, next->id), status.pendingAsker);
+  if(!marker.isEmpty())
+    res << marker;
+  return res.empty() ? QObject::tr("No scene launched yet") : res.join('\n');
+}
+
+void launchScene(const IntervalModel& interval, int index)
+{
+  const auto s = interval.scenes();
+  if(!s || !ossia::valid_index(index, s->scenes) || !interval.sceneStatus().running)
+    return;
+  Process::SceneRequest r;
+  r.scene = index;
+  r.asker = Process::SceneAsker::Interface;
+  const_cast<IntervalModel&>(interval).sceneRequested(r);
+  if(const auto plug
+     = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>())
+    plug->execution().resumeDocument();
+}
+
+void launchOrStartScene(const IntervalModel& interval, int index)
+{
+  const auto s = interval.scenes();
+  if(!s || !ossia::valid_index(index, s->scenes))
+    return;
+  if(interval.sceneStatus().running)
+    return launchScene(interval, index);
+  auto& itv = const_cast<IntervalModel&>(interval);
+  // Its execution takes it when it starts
+  itv.setSceneStatus(
+      {.pending = s->scenes[index].id,
+       .pendingAsker = Process::SceneAsker::Interface});
+  if(const auto plug
+     = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>())
+    plug->execution().playIntervalAtDate(&itv, TimeVal::zero());
+}
+
+void cancelScene(const IntervalModel& interval)
+{
+  if(!interval.sceneStatus().running)
+    const_cast<IntervalModel&>(interval).forgetWaitingScene();
+  Process::SceneRequest r;
+  r.kind = Process::SceneRequest::Cancel;
+  r.asker = Process::SceneAsker::Interface;
+  const_cast<IntervalModel&>(interval).sceneRequested(r);
+}
+
+void followMarkers(const IntervalModel& interval, bool follows)
+{
+  const_cast<IntervalModel&>(interval).setFollowsMarkers(follows);
+}
+
+void backToTimeline(const IntervalModel& interval)
+{
+  followMarkers(interval, true);
+  if(interval.sceneStatus().running)
+    const_cast<IntervalModel&>(interval).sceneRequested(
+        {.kind = Process::SceneRequest::Back, .asker = Process::SceneAsker::Interface});
+}
+
+void onScenesChanged(
+    const QObject& object, const QObject& receiver, std::function<void()> f)
+{
+  for(auto p = &object; p; p = p->parent())
+    if(auto itv = qobject_cast<const IntervalModel*>(p))
+      QObject::connect(itv, &IntervalModel::scenesChanged, &receiver, f);
+}
+
+void onSceneStatusChanged(
+    const QObject& object, const QObject& receiver, std::function<void()> f)
+{
+  for(auto p = &object; p; p = p->parent())
+    if(auto itv = qobject_cast<const IntervalModel*>(p))
+      QObject::connect(itv, &IntervalModel::sceneStatusChanged, &receiver, f);
+}
+
+int waitingPattern(const Process::ControlInlet& inlet)
+{
+  const auto src = closestParentWithScenes(inlet);
+  if(!src || src.interval->executing())
+    return -1;
+  const auto& pending = src.interval->sceneStatus().pending;
+  if(!pending)
+    return -1;
+  const int scene = src.settings->indexOf(*pending);
+  const auto patterns = patternScenes(inlet);
+  const auto it = ossia::find_if(patterns, [&](const auto& scenes) {
+    return ossia::any_of(scenes, [&](const auto& s) { return s.index == scene; });
+  });
+  return it != patterns.end() ? int(it - patterns.begin()) : -1;
+}
+
+bool followsScenes(const Process::Inlet& inlet) noexcept
+{
+  return inlet.sceneFollow() && !Process::isPatternSet(inlet)
+         && closestParentWithScenes(inlet);
+}
+
+std::optional<Process::SceneFollow> followEditedPatterns(
+    const Process::ControlInlet& inlet, const std::vector<Process::PatternRef>& after)
+{
+  const auto follow = inlet.savedSceneFollow();
+  if(!follow)
+    return {};
+  const auto src = closestParentWithScenes(inlet);
+  if(!src && follow->automatic)
+    return {};
+  return Process::followPatterns(
+      *follow, inlet.patterns(), after,
+      src ? score::IDocument::unsafe_path(*src.interval) : follow->owner,
+      src ? *src.settings : Process::SceneSettings{});
+}
+
+std::vector<std::vector<PatternScene>> patternScenes(const Process::ControlInlet& inlet)
+{
+  const auto follow = inlet.sceneFollow();
+  const auto src = closestParentWithScenes(inlet);
+  if(!follow || !src)
+    return {};
+  const auto table = Process::resolveFollow(
+      inlet, *follow, score::IDocument::unsafe_path(*src.interval), *src.settings);
+  std::vector<std::vector<PatternScene>> res(inlet.patterns().size());
+  for(int i = 0; const auto& scene : src.settings->scenes)
+  {
+    const auto it = table.values.find(scene.id);
+    if(const auto* v = it != table.values.end() ? &it->second
+                       : table.otherwise        ? &*table.otherwise
+                                                : nullptr)
+      if(const int n = ossia::convert<int>(*v); ossia::valid_index(n, res))
+        res[n].push_back(
+            {Process::sceneText(i, scene.name), scene.color.getBrush().color(), i});
+    i++;
+  }
+  return res;
+}
+
+QString patternTabText(int index, const QString& name)
+{
+  return name.isEmpty() ? QString::number(index)
+                        : QStringLiteral("%1 %2").arg(QString::number(index), name);
+}
+
+QString patternTabToolTip(int index, const QString& name)
+{
+  return name.isEmpty()
+             ? QObject::tr("Pattern %1").arg(index)
+             : QObject::tr("Pattern %1: %2").arg(QString::number(index), name);
+}
+
+void toggleFollowsScenes(const Process::Inlet& inlet, const score::DocumentContext& ctx)
+{
+  const auto saved = inlet.savedSceneFollow();
+  const auto holder = dynamic_cast<const Process::PatternHolder*>(inlet.parent());
+  if(const auto src = closestParentWithScenes(inlet);
+     src && holder && Process::choosesPattern(inlet))
+  {
+    const auto edit = saved && saved->enabled ? Process::leaveScenes : Process::followScenes;
+    CommandDispatcher<>{ctx.commandStack}.submit(holder->makeEdit(
+        edit(holder->patternInlet(), holder->currentPattern(),
+             score::IDocument::unsafe_path(*src.interval), *src.settings)));
+    return;
+  }
+
+  std::optional<Process::SceneFollow> next;
+  if(!saved)
+    next = Process::automaticFollow();
+  else if(!saved->enabled || !saved->patterns.empty() || !saved->values.empty())
+    (next = *saved)->enabled = !saved->enabled;
+  CommandDispatcher<>{ctx.commandStack}.submit(
+      new Process::SetSceneFollow{inlet, std::move(next)});
+}
+}

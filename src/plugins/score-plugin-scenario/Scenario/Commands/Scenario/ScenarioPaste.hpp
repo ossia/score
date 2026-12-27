@@ -95,11 +95,17 @@ ossia::flat_map<Id<Process::Cable>, Process::CableData> mapCopiedCables(
   return cable_map;
 }
 
+enum class CopiedIds
+{
+  New,
+  Keep
+};
+
 struct ScenarioBeingCopied
 {
   ScenarioBeingCopied(
       const rapidjson::Value& obj, const Scenario::ProcessModel& scenario,
-      const score::DocumentContext& ctx)
+      const score::DocumentContext& ctx, CopiedIds ids = CopiedIds::New)
   {
     // TODO this is really a bad idea... either they should be properly added,
     // or the json should be modified without including anything in the
@@ -141,18 +147,32 @@ struct ScenarioBeingCopied
             JSONObject::Deserializer{element}, scenario.context(), (QObject*)&scenario});
       }
     }
-    {
-      const auto& json_arr = obj["Cables"].GetArray();
-      cables = cableDataFromCablesJson(json_arr);
-    }
+    if(const auto it = obj.FindMember("Cables");
+       it != obj.MemberEnd() && it->value.IsArray())
+      cables = cableDataFromCablesJson(it->value.GetArray());
 
-    // We generate identifiers for the forthcoming elements
-    interval_ids = getStrongIdRange2<IntervalModel>(
-        intervals.size(), scenario.intervals, intervals);
-    timesync_ids = getStrongIdRange2<TimeSyncModel>(
-        timesyncs.size(), scenario.timeSyncs, timesyncs);
-    event_ids = getStrongIdRange2<EventModel>(events.size(), scenario.events, events);
-    state_ids = getStrongIdRange2<StateModel>(states.size(), scenario.states, states);
+    if(ids == CopiedIds::Keep)
+    {
+      const auto idsOf = [](const auto& objects, auto& ids) {
+        ids.reserve(objects.size());
+        for(const auto o : objects)
+          ids.push_back(o->id());
+      };
+      idsOf(intervals, interval_ids);
+      idsOf(timesyncs, timesync_ids);
+      idsOf(events, event_ids);
+      idsOf(states, state_ids);
+    }
+    else
+    {
+      // We generate identifiers for the forthcoming elements
+      interval_ids = getStrongIdRange2<IntervalModel>(
+          intervals.size(), scenario.intervals, intervals);
+      timesync_ids = getStrongIdRange2<TimeSyncModel>(
+          timesyncs.size(), scenario.timeSyncs, timesyncs);
+      event_ids = getStrongIdRange2<EventModel>(events.size(), scenario.events, events);
+      state_ids = getStrongIdRange2<StateModel>(states.size(), scenario.states, states);
+    }
 
     remapAnchors(obj, scenario, ctx);
   }
@@ -193,6 +213,18 @@ struct ScenarioBeingCopied
       remapCopiedAnchors(*o, paths);
     for(auto o : states)
       remapCopiedAnchors(*o, paths);
+  }
+
+  void clear()
+  {
+    qDeleteAll(intervals);
+    qDeleteAll(timesyncs);
+    qDeleteAll(events);
+    qDeleteAll(states);
+    intervals.clear();
+    timesyncs.clear();
+    events.clear();
+    states.clear();
   }
 
   std::vector<TimeSyncModel*> timesyncs;

@@ -22,6 +22,10 @@
 #include <score_lib_process_export.h>
 #include <smallfun.hpp>
 
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 #include <verdigris>
 
 #if __cpp_constexpr >= 201907
@@ -39,6 +43,8 @@ struct outlet;
 }
 namespace Process
 {
+struct PatternRef;
+struct SceneFollow;
 class Port;
 class Inlet;
 class Outlet;
@@ -129,7 +135,8 @@ public:
   //! ports; not saved.
   bool valueNotSaved{};
 
-  void addCable(const Process::Cable& c);
+  //! At this place among the others, or at the end if there is none such.
+  void addCable(const Process::Cable& c, int position = -1);
   void removeCable(const Path<Process::Cable>& c);
   void takeCables(Process::Port&& c);
 
@@ -186,6 +193,8 @@ public:
   void descriptionChanged(const QString& txt)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, descriptionChanged, txt)
   void cablesChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cablesChanged)
+  //! One of them was turned on or off
+  void cableSwitched() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, cableSwitched)
   void addressChanged(const State::AddressAccessor& address)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressChanged, address)
   void executionReset() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, executionReset)
@@ -232,6 +241,17 @@ protected:
 //! port it is when it has no name at all (ports of some older documents)
 SCORE_LIB_PROCESS_EXPORT QString displayName(const Port& port);
 
+enum class AddressUse : uint8_t
+{
+  //! Read along with the cables and the scenes: the most recent value wins
+  On,
+  //! Kept, but not read
+  Off,
+  //! In the scores saved before there was a choice: read while the cables are
+  //! idle
+  WhenIdle
+};
+
 class SCORE_LIB_PROCESS_EXPORT Inlet : public Port
 {
   W_OBJECT(Inlet)
@@ -247,6 +267,19 @@ public:
       ossia::inlet&,
       const smallfun::function<void(Inlet&, ossia::inlet&)>&) const noexcept;
 
+  //! How the address is read. On when there is none; when it gets one, too.
+  AddressUse addressUse() const noexcept { return m_addressUse; }
+  void setAddressUse(AddressUse use);
+  void addressUseChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressUseChanged)
+
+  //! The value it takes in each scene of its interval. Null when it does not
+  //! follow them, or not for now.
+  const SceneFollow* sceneFollow() const noexcept;
+  //! The same, also when it is turned off.
+  const SceneFollow* savedSceneFollow() const noexcept { return m_sceneFollow.get(); }
+  void setSceneFollow(std::optional<SceneFollow> f);
+  void sceneFollowChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, sceneFollowChanged)
+
 protected:
   Inlet() = delete;
   Inlet(const Inlet&) = delete;
@@ -256,6 +289,11 @@ protected:
   Inlet(JSONObject::Deserializer& vis, QObject* parent);
   Inlet(DataStream::Deserializer&& vis, QObject* parent);
   Inlet(JSONObject::Deserializer&& vis, QObject* parent);
+
+private:
+  friend class Port;
+  AddressUse m_addressUse{};
+  std::unique_ptr<SceneFollow> m_sceneFollow;
 };
 
 class SCORE_LIB_PROCESS_EXPORT ControlInlet : public Inlet
@@ -286,6 +324,11 @@ public:
 
   QByteArray saveData() const noexcept override;
   void loadData(const QByteArray& arr, PortLoadDataFlags = {}) noexcept override;
+
+  //! What it lets choose, if it is a list of named values
+  virtual std::vector<std::pair<QString, ossia::value>> namedValues() const;
+  //! Those that the value is the number of. Empty: it is something else
+  std::vector<PatternRef> patterns() const;
 
 public:
   void valueChanged(const ossia::value& v)
@@ -356,7 +399,19 @@ public:
       ossia::outlet&,
       const smallfun::function<void(Inlet&, ossia::inlet&)>&) const noexcept;
 
+  //! Whether what the outlet sends also goes to the parent: to the interval the
+  //! process is in, then up the hierarchy. For audio, MIDI, textures and
+  //! geometries; false unless a process or the user says otherwise.
+  bool propagate() const noexcept { return m_propagate; }
+  void setPropagate(bool propagate);
+  void propagateChanged(bool propagate)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, propagateChanged, propagate)
+  PROPERTY(
+      bool, propagate W_READ propagate W_WRITE setPropagate W_NOTIFY propagateChanged)
+
 protected:
+  bool m_propagate{false};
+
   Outlet() = delete;
   Outlet(const Outlet&) = delete;
   Outlet(const QString& name, Id<Process::Port> c, QObject* parent);
@@ -420,11 +475,6 @@ public:
   QByteArray saveData() const noexcept override;
   void loadData(const QByteArray& arr, PortLoadDataFlags = {}) noexcept override;
 
-  bool propagate() const;
-  void setPropagate(bool propagate);
-  void propagateChanged(bool propagate)
-      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, propagateChanged, propagate)
-
   double gain() const;
   void setGain(double g);
   void gainChanged(double g) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, gainChanged, g)
@@ -453,8 +503,6 @@ public:
   std::unique_ptr<Process::ControlInlet> gainInlet;
   std::unique_ptr<Process::ControlInlet> panInlet;
 
-  PROPERTY(
-      bool, propagate W_READ propagate W_WRITE setPropagate W_NOTIFY propagateChanged)
   PROPERTY(double, gain W_READ gain W_WRITE setGain W_NOTIFY gainChanged)
   PROPERTY(pan_weight, pan W_READ pan W_WRITE setPan W_NOTIFY panChanged)
   PROPERTY(
@@ -467,7 +515,6 @@ private:
   pan_weight m_pan;
   int m_upmixMode{};
   int m_upmixChannels{};
-  bool m_propagate{false};
 };
 
 class SCORE_LIB_PROCESS_EXPORT MidiInlet : public Inlet

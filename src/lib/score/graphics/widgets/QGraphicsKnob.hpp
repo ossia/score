@@ -27,7 +27,7 @@ protected:
 public:
   double min{}, max{}, init{};
 
-private:
+protected:
   bool m_grab{};
   bool m_hasExec{};
 

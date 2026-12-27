@@ -1,0 +1,561 @@
+#include "ScenesWidget.hpp"
+
+#include "SceneList.hpp"
+#include "SceneMessagesModel.hpp"
+#include "SceneSettingsWidget.hpp"
+
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <Scenario/Application/Drops/DropAddress.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SceneButton.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
+#include <Scenario/Document/State/ItemModel/ValueItemDelegate.hpp>
+#include <Scenario/Inspector/CommentEdit.hpp>
+#include <Scenario/Inspector/Expression/TriggerExpressionWidget.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentContext.hpp>
+#include <score/model/Skin.hpp>
+#include <score/tools/Bind.hpp>
+#include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/SetIcons.hpp>
+#include <score/widgets/TextLabel.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+
+#include <QCheckBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMenu>
+#include <QPainter>
+#include <QTableView>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+namespace Scenario
+{
+//! As wide as there is room for, whatever its text
+class ElidedLabel final : public QLabel
+{
+public:
+  explicit ElidedLabel(QWidget* parent)
+      : QLabel{parent}
+  {
+    setTextFormat(Qt::PlainText);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  }
+
+private:
+  QSize minimumSizeHint() const override { return {0, fontMetrics().height()}; }
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    p.drawText(
+        rect(), Qt::AlignVCenter | Qt::AlignLeft,
+        fontMetrics().elidedText(text(), Qt::ElideRight, width()));
+  }
+};
+
+namespace
+{
+class MessagesView final : public QTableView
+{
+public:
+  using QTableView::QTableView;
+
+  void refreshSize()
+  {
+    const bool empty = model()->rowCount() == 0;
+    horizontalHeader()->setVisible(!empty);
+    const int rows = std::clamp(model()->rowCount(), 2, 8);
+    setFixedHeight(
+        rows * verticalHeader()->defaultSectionSize() + 2 * frameWidth()
+        + (empty ? 0 : horizontalHeader()->sizeHint().height()));
+    viewport()->update();
+  }
+
+private:
+  void paintEvent(QPaintEvent* event) override
+  {
+    QTableView::paintEvent(event);
+    if(model()->rowCount() > 0)
+      return;
+    QPainter p{viewport()};
+    p.setPen(palette().color(QPalette::Disabled, QPalette::Text));
+    p.drawText(
+        viewport()->rect().adjusted(4, 2, -4, -2), Qt::AlignCenter | Qt::TextWordWrap,
+        tr("Drop states, controls or processes here"));
+  }
+};
+}
+
+template <typename Cmd, typename... Args>
+void ScenesWidget::submit(Args&&... args)
+{
+  CommandDispatcher<>{m_ctx.commandStack}.submit(
+      new Cmd{m_interval, std::forward<Args>(args)...});
+}
+
+ScenesWidget::ScenesWidget(
+    const IntervalModel& interval, const score::DocumentContext& ctx, QWidget* parent)
+    : QWidget{parent}
+    , m_interval{interval}
+    , m_ctx{ctx}
+    , m_named{ctx.commandStack}
+{
+  setObjectName(QStringLiteral("Scenes"));
+  auto lay = new QVBoxLayout{this};
+  lay->setContentsMargins(0, 0, 0, 0);
+  lay->setSpacing(3);
+
+  const auto button = [&](const char* name, QHBoxLayout& in, const QString& help) {
+    auto b = new QToolButton{this};
+    b->setObjectName(QLatin1String(name));
+    b->setAutoRaise(true);
+    score::setHelp(b, help);
+    in.addWidget(b);
+    return b;
+  };
+
+  auto buttons = new QHBoxLayout;
+  buttons->setContentsMargins(0, 0, 0, 0);
+  lay->addLayout(buttons);
+  auto add = button(
+      "AddScene", *buttons,
+      tr("Add a scene to this interval: a named set of values that starts on "
+         "demand, on time"));
+  add->setText(tr("+ Scene"));
+  m_remove = button("RemoveScene", *buttons, tr("Remove the selected scene (Delete)"));
+  m_remove->setText(QStringLiteral("-"));
+  m_status = new ElidedLabel{this};
+  m_status->setObjectName(QStringLiteral("SceneStatus"));
+  buttons->addWidget(m_status, 1);
+
+  m_details = new QWidget{this};
+  auto details = new QVBoxLayout{m_details};
+  details->setContentsMargins(0, 0, 0, 0);
+  details->setSpacing(3);
+  lay->addWidget(m_details);
+
+  const auto addSettings = [&](const char* name) {
+    auto w = new SceneSettingsWidget{interval, ctx, m_details};
+    w->setObjectName(QLatin1String(name));
+    static_cast<QFormLayout*>(w->layout())->setLabelAlignment(Qt::AlignRight);
+    details->addWidget(w);
+    return w;
+  };
+  addSettings("SceneSettings");
+
+  m_list = new SceneList{interval, m_details};
+  m_list->setObjectName(QStringLiteral("SceneList"));
+  score::setHelp(
+      m_list, tr("The scenes of this interval. The triangle launches one. "
+                 "Double-click to rename, drag to reorder, right-click for more."));
+  m_list->setToolTip({});
+  details->addWidget(m_list);
+
+  m_selected = new ElidedLabel{m_details};
+  m_selected->setObjectName(QStringLiteral("SceneTitle"));
+  auto bold = m_selected->font();
+  bold.setBold(true);
+  m_selected->setFont(bold);
+  details->addWidget(m_selected);
+  m_comment = new CommentEdit{{}, m_details};
+  m_comment->setObjectName(QStringLiteral("SceneComment"));
+  m_comment->setAcceptRichText(false);
+  m_comment->setMaximumHeight(50);
+  m_comment->setPlaceholderText(tr("Comments"));
+  connect(
+      m_comment, &CommentEdit::editingFinished, &interval, [this] { submitComment(); });
+  details->addWidget(m_comment);
+  m_launch = addSettings("SceneLaunch");
+  m_launch->setScene({});
+  m_onPlay = new QCheckBox{tr("Launch on play"), m_details};
+  m_onPlay->setObjectName(QStringLiteral("SceneOnPlay"));
+  score::setHelp(
+      m_onPlay, tr("The scene starts with the interval. A scene marker there wins."));
+  connect(m_onPlay, &QCheckBox::clicked, this, [this](bool on) {
+    setOnPlay(m_list->currentRow(), on);
+  });
+  details->addWidget(m_onPlay);
+
+  m_trigger = new TriggerExpressionWidget{ctx, m_details};
+  m_trigger->setObjectName(QStringLiteral("SceneTrigger"));
+  m_trigger->setAcceptDrops(true);
+  score::setHelp(
+      m_trigger, tr("Launches the selected scene when it becomes true, as a click does. "
+                    "An address can be dropped here, or on a scene of the list."));
+  details->addWidget(new TextLabel{tr("Trigger"), m_details});
+  details->addWidget(m_trigger);
+
+  auto sent = new QHBoxLayout;
+  m_sent = new ElidedLabel{m_details};
+  m_sent->setObjectName(QStringLiteral("SceneSent"));
+  sent->addWidget(m_sent, 1);
+  m_update = button(
+      "UpdateSceneMessages", *sent,
+      tr("Replace the values below with the current ones"));
+  m_update->setIcon(makeIcons(
+      QStringLiteral(":/icons/snapshot_on.png"),
+      QStringLiteral(":/icons/snapshot_hover.png"),
+      QStringLiteral(":/icons/snapshot_off.png"),
+      QStringLiteral(":/icons/snapshot_disabled.png")));
+  score::setSkinIconSize(m_update, 16);
+  m_forget = button("RemoveSceneMessage", *sent, tr("Remove the selected lines"));
+  m_forget->setText(QStringLiteral("-"));
+  details->addLayout(sent);
+
+  m_model = new SceneMessagesModel{interval, ctx, this};
+  auto messages = new MessagesView{m_details};
+  m_messages = messages;
+  m_messages->setObjectName(QStringLiteral("SceneMessages"));
+  m_messages->setModel(m_model);
+  m_messages->setItemDelegate(new ValueItemDelegate{1, m_messages});
+  m_messages->verticalHeader()->hide();
+  m_messages->horizontalHeader()->setMinimumSectionSize(40);
+  m_messages->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  m_messages->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+  m_messages->horizontalHeader()->resizeSection(1, 64);
+  m_messages->setTextElideMode(Qt::ElideLeft);
+  m_messages->setWordWrap(false);
+  m_messages->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  m_messages->setSelectionBehavior(QAbstractItemView::SelectRows);
+  m_messages->setDragDropMode(QAbstractItemView::DropOnly);
+  m_messages->setDropIndicatorShown(false);
+  score::setHelp(
+      m_messages, tr("What the scene sends each time it starts. Drop states, controls or "
+                     "processes here."));
+  details->addWidget(m_messages);
+
+  connect(add, &QToolButton::clicked, this, [this] {
+    const auto s = m_interval.scenes();
+    const int n = s ? int(s->scenes.size()) : 0;
+    const auto name = tr("Scene %1").arg(n);
+    auto cmd = Command::AddScene::inTime(m_interval, name);
+    m_added = cmd->scene();
+    m_named.add(std::move(cmd));
+    if(auto item = m_list->item(n))
+    {
+      m_list->setCurrentRow(n);
+      m_list->setFocus();
+      m_list->editItem(item);
+    }
+    else
+    {
+      m_named.finish();
+    }
+  });
+  connect(
+      m_list->itemDelegate(), &QAbstractItemDelegate::closeEditor, this,
+      [this] { m_named.finish(); });
+  connect(m_remove, &QToolButton::clicked, this, [this] { remove(m_list->currentRow()); });
+  m_list->launch = [this](int row) { launchScene(m_interval, row); };
+  m_list->remove = [this](int row) { remove(row); };
+  m_list->tell = [this](const QString& text) {
+    if(text.isEmpty())
+      return refreshStatus();
+    m_status->setText(text.simplified());
+    m_status->setToolTip(text);
+  };
+  m_list->move = [this](int row, int to) { move(row, to); };
+  m_list->menu = [this](int row, QPoint global) { showMenu(row, global); };
+  m_list->color = [this](int row, QPoint global) {
+    auto menu = new QMenu{this};
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    addColors(*menu, row);
+    menu->popup(global);
+  };
+  m_list->drop = [this](int row, const QMimeData& mime) {
+    const auto s = scene(row);
+    if(!s)
+      return;
+    m_list->setCurrentRow(row);
+    if(auto e = draggedTrigger(mime))
+      setTrigger(row, *std::move(e));
+    else
+      dropInSceneState(m_interval, Id<Process::Scene>{s->id}, mime, m_ctx);
+  };
+  connect(m_trigger, &TriggerExpressionWidget::enabled, this, [this] {
+    enableTrigger(m_list->currentRow(), true);
+  });
+  connect(m_trigger, &TriggerExpressionWidget::disabled, this, [this] {
+    enableTrigger(m_list->currentRow(), false);
+  });
+  connect(
+      m_trigger, &TriggerExpressionWidget::edited, this, [this](State::Expression e) {
+    // Not under the editor, which is made again; another scene may be selected
+    // by then.
+    if(auto s = scene(m_list->currentRow()))
+      QMetaObject::invokeMethod(this, [this, id = s->id, e = std::move(e)] {
+        setSceneTrigger(m_interval, id, e);
+      }, Qt::QueuedConnection);
+  });
+  connect(m_list, &QListWidget::currentRowChanged, this, [this] {
+    if(!m_refreshing)
+      showSelected();
+  });
+  connect(m_list, &QListWidget::itemChanged, this, [this](QListWidgetItem* item) {
+    if(item && !m_refreshing)
+      renamed(*item);
+  });
+  connect(m_update, &QToolButton::clicked, this, [this] {
+    updateValues(m_list->currentRow());
+  });
+  connect(m_forget, &QToolButton::clicked, this, [this] {
+    std::vector<int> rows;
+    for(const auto& i : m_messages->selectionModel()->selectedRows())
+      rows.push_back(i.row());
+    m_model->remove(std::move(rows));
+  });
+  const auto messagesChanged = [this, messages] {
+    messages->refreshSize();
+    m_update->setEnabled(m_model->rowCount() > 0);
+    m_forget->setEnabled(m_messages->selectionModel()->hasSelection());
+  };
+  connect(m_model, &QAbstractItemModel::modelReset, this, messagesChanged);
+  connect(
+      m_messages->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+      messagesChanged);
+  con(interval, &IntervalModel::scenesChanged, this, [this] { refresh(); });
+  con(interval, &IntervalModel::sceneStatusChanged, this, [this] { refreshStatus(); });
+  refresh();
+  messagesChanged();
+}
+
+ScenesWidget::~ScenesWidget() = default;
+
+const Process::Scene* ScenesWidget::scene(int row) const
+{
+  const auto s = m_interval.scenes();
+  return s && ossia::valid_index(row, s->scenes) ? &s->scenes[row] : nullptr;
+}
+
+void ScenesWidget::refresh()
+{
+  const auto s = m_interval.scenes();
+  m_refreshing = true;
+  const int n = s ? int(s->scenes.size()) : 0;
+  int row = m_list->currentRow();
+  if(const auto selected = m_model->scene(); s && selected)
+    if(const auto it = ossia::find_if(
+           s->scenes, [&](const Process::Scene& e) { return e.id == *selected; });
+       it != s->scenes.end())
+      row = int(it - s->scenes.begin());
+  m_list->refresh();
+  m_list->setCurrentRow(n > 0 ? std::clamp(row, 0, n - 1) : -1);
+  m_refreshing = false;
+  m_details->setVisible(s != nullptr);
+  m_remove->setVisible(s != nullptr);
+  showSelected();
+  refreshStatus();
+}
+
+void ScenesWidget::showSelected()
+{
+  const auto shown = scene(m_list->currentRow());
+  const auto id = shown ? std::optional{shown->id} : std::nullopt;
+  m_model->setScene(id);
+  // What was typed for another one is submitted, which replaces the scenes
+  if(m_commented && m_commented != id)
+    submitComment();
+  m_launch->setScene(id);
+  const auto s = scene(m_list->currentRow());
+  const bool other = std::exchange(m_commented, id) != id;
+  m_comment->setVisible(s);
+  if(const auto text = s ? s->comment : QString{};
+     (other || !m_comment->isEdited()) && m_comment->toPlainText() != text)
+    m_comment->setPlainText(text);
+  m_remove->setEnabled(s);
+  const auto name
+      = s ? Process::sceneText(m_list->currentRow(), s->name) : QString{};
+  m_selected->setText(name);
+  m_selected->setToolTip(m_selected->text());
+  m_sent->setText(s ? tr("Sent when %1 starts").arg(name) : QString{});
+  m_sent->setToolTip(m_sent->text());
+  m_onPlay->setVisible(s);
+  m_onPlay->setChecked(s && m_interval.scenes()->onPlay == s->id);
+  m_trigger->setVisible(s);
+  m_trigger->setExpression(s ? s->trigger : State::Expression{});
+  m_trigger->setActive(s && s->launchedByTrigger());
+}
+
+void ScenesWidget::submitComment()
+{
+  const auto all = m_interval.scenes();
+  const auto s = all && m_commented ? all->find(*m_commented) : nullptr;
+  if(auto text = m_comment->toPlainText(); s && s->comment != text)
+    submit<Command::SetSceneComment>(Id<Process::Scene>{s->id}, std::move(text));
+}
+
+void ScenesWidget::setOnPlay(int row, bool on)
+{
+  if(const auto s = scene(row))
+    submit<Command::SetSceneOnPlay>(on ? std::optional{s->id} : std::nullopt);
+}
+
+void ScenesWidget::enableTrigger(int row, bool enabled)
+{
+  const auto s = scene(row);
+  if(!s)
+    return;
+  if(s->trigger.hasChildren())
+    submit<Command::SetSceneTriggerActive>(Id<Process::Scene>{s->id}, enabled);
+  else if(enabled)
+    setTrigger(row, State::defaultFalseExpression());
+}
+
+void ScenesWidget::setTrigger(int row, State::Expression e)
+{
+  if(auto s = scene(row))
+    setSceneTrigger(m_interval, Id<Process::Scene>{s->id}, std::move(e));
+}
+
+void ScenesWidget::refreshStatus()
+{
+  m_status->setText(
+      m_interval.sceneStatus() == Process::SceneStatus{} ? QString{}
+                                                         : sceneStatusText(m_interval));
+  m_status->setToolTip(sceneStatusHelp(m_interval));
+}
+
+void ScenesWidget::renamed(QListWidgetItem& item)
+{
+  const auto s = scene(m_list->row(&item));
+  if(!s || s->name == item.text())
+    return;
+  if(item.text().trimmed().isEmpty())
+    return refresh();
+  auto cmd
+      = std::make_unique<Command::RenameScene>(m_interval, s->id, item.text().trimmed());
+  if(s->id == m_added)
+    m_named.name(m_named.current(), std::move(cmd));
+  else
+    CommandDispatcher<>{m_ctx.commandStack}.submit(cmd.release());
+}
+
+void ScenesWidget::remove(int row)
+{
+  if(auto s = scene(row))
+    submit<Command::RemoveScene>(Id<Process::Scene>{s->id});
+}
+
+void ScenesWidget::move(int row, int to)
+{
+  const auto s = scene(row);
+  if(!s || !scene(to))
+    return;
+  submit<Command::MoveScene>(Id<Process::Scene>{s->id}, to);
+  m_list->setCurrentRow(to);
+}
+
+void ScenesWidget::duplicate(int row)
+{
+  const auto s = scene(row);
+  if(!s)
+    return;
+  Command::Macro m{new Command::DuplicateSceneMacro, m_ctx};
+  Command::duplicateScene(m, m_interval, Id<Process::Scene>{s->id});
+  m.commit();
+  m_list->setCurrentRow(row + 1);
+}
+
+void ScenesWidget::updateValues(int row)
+{
+  const auto s = scene(row);
+  if(!s)
+    return;
+  const auto& proxy = m_ctx.plugin<Explorer::DeviceDocumentPlugin>().updateProxy;
+  auto messages = s->messages;
+  for(auto& m : messages)
+    if(!launchedInterval(m.address.address, m_ctx))
+      if(auto v = proxy.try_refreshRemotePart(m.address); v && v->valid())
+        m.value = *std::move(v);
+  if(messages != s->messages)
+    submit<Command::SetSceneMessages>(Id<Process::Scene>{s->id}, std::move(messages));
+}
+
+void ScenesWidget::addColors(QMenu& menu, int row)
+{
+  const auto s = scene(row);
+  if(!s)
+    return;
+  for(const auto& [color, name] : score::Skin::instance().getDefaultPaletteColors())
+    if(const auto ref = score::ColorRef::ColorFromString(name))
+      connect(
+          menu.addAction(sceneIcon(color), name), &QAction::triggered, this,
+          [this, id = s->id, ref = *ref] { submit<Command::SetSceneColor>(id, ref); });
+}
+
+void ScenesWidget::showMenu(int row, QPoint global)
+{
+  auto menu = new QMenu{this};
+  menu->setObjectName(QStringLiteral("SceneMenu"));
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->setToolTipsVisible(true);
+  const auto s = scene(row);
+  if(!s)
+  {
+    connect(menu->addAction(tr("Add a scene")), &QAction::triggered, this, [this] {
+      findChild<QToolButton*>(QStringLiteral("AddScene"))->click();
+    });
+    menu->popup(global);
+    return;
+  }
+
+  // What it is about may have moved by the time an entry is chosen
+  const auto entry = [&](const QString& text, auto f) {
+    auto act = menu->addAction(text);
+    connect(act, &QAction::triggered, this, [this, f, id = s->id] {
+      if(const auto all = m_interval.scenes())
+        if(const int i = all->indexOf(id); i >= 0)
+          f(i);
+    });
+    return act;
+  };
+  const bool running = m_interval.sceneStatus().running;
+  auto launch = entry(tr("Launch"), [this](int i) { launchScene(m_interval, i); });
+  launch->setEnabled(running);
+  if(!running)
+    score::setHelp(
+        launch, tr("The interval does not play: start it to launch its scenes"));
+  entry(tr("Play (Messages)"), [this](int i) {
+    if(const auto s = scene(i))
+      m_ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>()
+          .execution()
+          .playMessages(s->messages);
+  })->setEnabled(!s->messages.empty());
+  menu->addSeparator();
+  entry(tr("Rename"), [this](int i) {
+    m_list->setCurrentRow(i);
+    m_list->editItem(m_list->item(i));
+  })->setShortcut(Qt::Key_F2);
+  entry(tr("Duplicate"), [this](int i) { duplicate(i); });
+  addColors(*menu->addMenu(tr("Color")), row);
+  const bool first = m_interval.scenes()->onPlay == s->id;
+  auto onPlay = entry(tr("Launch on play"), [this, first](int i) { setOnPlay(i, !first); });
+  onPlay->setCheckable(true);
+  onPlay->setChecked(first);
+  if(s->trigger.hasChildren())
+    entry(
+        s->triggerActive ? tr("Disable trigger") : tr("Enable trigger"),
+        [this, enable = !s->triggerActive](int i) { enableTrigger(i, enable); });
+  auto update = entry(
+      tr("Update with the current values"), [this](int i) { updateValues(i); });
+  update->setEnabled(!s->messages.empty());
+  score::setHelp(update, tr("Replace the values it sends with the current ones"));
+  menu->addSeparator();
+  entry(tr("Move up"), [this](int i) { move(i, i - 1); })->setEnabled(row > 0);
+  entry(tr("Move down"), [this](int i) {
+    move(i, i + 1);
+  })->setEnabled(row + 1 < m_list->count());
+  menu->addSeparator();
+  entry(tr("Remove"), [this](int i) { remove(i); })->setShortcut(Qt::Key_Delete);
+  menu->popup(global);
+}
+}

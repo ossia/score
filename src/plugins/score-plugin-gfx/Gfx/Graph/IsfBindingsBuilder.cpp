@@ -976,20 +976,9 @@ void bindUpstreamBuffers(
   // Upstream renderers (halp-based nodes like ExtractBuffer2, RenderedCSFNode,
   // ScenePreprocessorNode aux extractors, ...) publish their output buffer via
   // the virtual NodeRenderer::bufferForOutput() — never by writing
-  // Port::value. RenderList::bufferForInput(edge) is the right lookup: it
-  // resolves the source node's renderer and calls bufferForOutput on it.
-  auto fetchUpstreamView = [&](Port* port) -> BufferView {
-    for(Edge* edge : port->edges)
-    {
-      if(!edge || !edge->source)
-        continue;
-      if(edge->source->type != Types::Buffer)
-        continue;
-      if(auto view = renderer.bufferForInput(*edge); view.handle)
-        return view;
-    }
-    return {};
-  };
+  // Port::value.
+  auto fetchUpstreamView
+      = [&](const Port* port) { return renderer.bufferForInput(*port); };
   // For each SSBO that has an input_port_index and is either read-only or an
   // indirect-draw buffer, try to fetch the buffer from the upstream port.
   for(auto& e : store.ssbos)

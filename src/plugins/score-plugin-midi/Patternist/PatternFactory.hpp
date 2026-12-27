@@ -7,7 +7,12 @@
 
 namespace Patternist
 {
-using ProcessFactory = Process::ProcessFactory_T<Patternist::ProcessModel>;
+class ProcessFactory final : public Process::ProcessFactory_T<Patternist::ProcessModel>
+{
+  void begin(
+      const Process::ProcessModel& proc,
+      const std::function<void(score::Command*)>& submit) const override;
+};
 struct LayerFactory final
     : Process::LayerFactory_T<
           Patternist::ProcessModel, Patternist::Presenter, Patternist::View>

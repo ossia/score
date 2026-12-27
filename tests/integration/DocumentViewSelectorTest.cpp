@@ -7,7 +7,9 @@
 #include <Process/ProcessList.hpp>
 
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -150,7 +152,7 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
       CHECK(action<Actions::TimelineView>(ctx).isChecked());
     }
 
-    SECTION("From a process shown alone, both entries go back to its interval")
+    SECTION("From a process shown alone, both views of its interval can be asked for")
     {
       auto& itv = score::test::base_interval(*doc);
       const auto add = [&](const char* name) -> Process::ProcessModel& {
@@ -181,8 +183,17 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
           CHECK(column.isVisible() == !nodes);
           CHECK(p.view().zoomTools().isVisible());
 
-          click(bar, entry);
+          // Its type is the only entry
+          CHECK(bar.count() == 1);
+          CHECK(bar.tabText(0) == name);
+          click(bar, 0);
+          CHECK(p.displayedProcess() == &proc);
+
+          (entry == 0 ? action<Actions::TimelineView>(ctx) : action<Actions::NodesView>(ctx))
+              .trigger();
+          score::test::settle();
           CHECK(!p.displayedProcess());
+          CHECK(bar.count() == 2);
           CHECK(p.isNodal() == (entry == 1));
           CHECK(bar.currentIndex() == entry);
           CHECK(column.isVisible() == (entry == 0));
@@ -326,5 +337,73 @@ TEST_CASE("Each document keeps its own view", "[integration][gui][views]")
     ctx.docManager.setCurrentDocument(ctx, a);
     score::test::settle();
     CHECK(action<Actions::NodesView>(ctx).isChecked());
+  });
+}
+
+TEST_CASE(
+    "An interval opens in time when something in it is, as nodes otherwise, and then as "
+    "it was left",
+    "[integration][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    show(*doc);
+    auto& p = presenter(*doc);
+    auto& root = p.displayedInterval();
+    auto& scenar = score::test::base_scenario(*doc);
+    // An automation, and a filter of values
+    const UuidKey<Process::ProcessModel> automation{
+        "d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"};
+    const UuidKey<Process::ProcessModel> filter{"ae84e8b6-74ff-4259-aeeb-305d95cdfcab"};
+    if(!ctx.interfaces<Process::ProcessFactoryList>().get(filter))
+      SKIP("not built");
+    const auto box = [&](std::initializer_list<UuidKey<Process::ProcessModel>> keys) -> auto& {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.2);
+      auto& itv
+          = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.2});
+      for(const auto& key : keys)
+        REQUIRE(m.createProcessInNewSlot(itv, key, {}));
+      m.commit();
+      return itv;
+    };
+    const auto opens = [&](Scenario::IntervalModel& itv) {
+      p.setDisplayedInterval(&itv);
+      score::test::settle();
+      const bool res = p.isNodal();
+      p.setDisplayedInterval(&root);
+      score::test::settle();
+      return res;
+    };
+    auto& inTime = box({automation});
+    auto& both = box({filter, automation});
+    auto& effects = box({filter});
+    CHECK(!opens(inTime));
+    CHECK(!opens(both));
+    CHECK(opens(effects));
+    CHECK(!opens(root));
+
+    // Opened, it is not decided yet
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      REQUIRE(m.createProcessInNewSlot(effects, automation, {}));
+      m.commit();
+    }
+    CHECK(!opens(effects));
+
+    // Chosen, it is
+    p.setDisplayedInterval(&inTime);
+    p.setNodalMode(true);
+    score::test::settle();
+    p.setDisplayedInterval(&root);
+    CHECK(opens(inTime));
+    p.setDisplayedInterval(&inTime);
+    p.setNodalMode(false);
+    score::test::settle();
+    p.setDisplayedInterval(&root);
+    CHECK(!opens(inTime));
   });
 }

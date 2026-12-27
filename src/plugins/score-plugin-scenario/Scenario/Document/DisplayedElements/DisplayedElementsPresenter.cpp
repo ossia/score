@@ -48,6 +48,7 @@
 #include <wobjectimpl.h>
 
 #include <tuple>
+#include <utility>
 #include <type_traits>
 W_OBJECT_IMPL(Scenario::DisplayedElementsPresenter)
 namespace Scenario
@@ -193,7 +194,6 @@ void DisplayedElementsPresenter::on_displayedIntervalDurationChanged(TimeVal t)
 }
 
 const double deltaX = 10.;
-const double deltaY = FullViewTopMargin;
 void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
 {
   auto cur_rect = m_model.view().view().sceneRect();
@@ -207,11 +207,14 @@ void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
     new_rect.setHeight(std::max(new_rect.height(), cur_rect.height()));
   m_model.updateRect(new_rect);
 
-  const double Y = deltaY;
+  const double Y = m_model.isNodal() ? FullViewTopMargin : m_intervalPresenter->topMargin();
   m_startEventPresenter->view()->setPos(deltaX, Y);
   m_startNodePresenter->view()->setPos(deltaX, Y);
   m_startStatePresenter->view()->setPos(deltaX, Y);
   m_intervalPresenter->view()->setPos(deltaX, Y);
+  m_endStatePresenter->view()->setY(Y);
+  m_endEventPresenter->view()->setY(Y);
+  m_endNodePresenter->view()->setY(Y);
 
   m_startEventPresenter->view()->setExtent({0., 1.});
   m_startNodePresenter->view()->setExtent({0., (qreal)size});
@@ -229,7 +232,7 @@ void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
 void DisplayedElementsPresenter::recomputeHeight()
 {
   const double rightX = m_endStatePresenter->view()->x();
-  const double Y = deltaY;
+  const double Y = m_intervalPresenter->topMargin();
 
   m_startEventPresenter->view()->setPos(deltaX, Y);
   m_startNodePresenter->view()->setPos(deltaX, Y);
@@ -301,7 +304,7 @@ void DisplayedElementsPresenter::setSnapLine(TimeVal t, bool enabled) { }
 
 void DisplayedElementsPresenter::updateLength(double length)
 {
-  const double Y = deltaY;
+  const double Y = m_model.isNodal() ? FullViewTopMargin : m_intervalPresenter->topMargin();
   // TODO why isn't rect updated here.
   m_endStatePresenter->view()->setPos({deltaX + length, Y});
   m_endEventPresenter->view()->setPos({deltaX + length, Y});

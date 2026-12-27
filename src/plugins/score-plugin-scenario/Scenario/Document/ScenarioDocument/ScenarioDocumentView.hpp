@@ -51,6 +51,7 @@ class BackgroundRenderer;
 class QToolBar;
 namespace Scenario
 {
+class SceneLaunchBar;
 class VerticalMinimap;
 class AddressBarWidget;
 class Minimap;
@@ -96,6 +97,8 @@ public:
   bool timebarVisible{};
   //! Where the play line is in the scene, when there is one.
   std::optional<double> timebarX() const noexcept;
+  //! Moves the line that is drawn there, and has both places painted again.
+  void updateTimebar();
 
 public:
   void drawForeground(QPainter* painter, const QRectF& rect) override;
@@ -160,6 +163,7 @@ private:
   std::chrono::steady_clock::time_point m_lastwheel;
   ossia::flat_set<Qt::MouseButton> m_press_release_chain{};
   std::vector<score::BackgroundRenderer*> m_globalRenderers;
+  std::optional<double> m_drawnTimebar;
   bool m_opengl{false};
 
   friend class ScenarioDocumentView;
@@ -199,8 +203,12 @@ public:
   QRectF visibleSceneRect() const;
 
   void showRulers(bool);
+  //! Without the overviews
+  void showTimeRuler(bool);
   //! The column of the timeline's tools, on the left of the score
   QToolBar& timelineTools() { return *m_tools; }
+  //! Over the nodes of an interval
+  SceneLaunchBar& sceneBar() { return *m_sceneBar; }
   //! Below them, in the timeline and the nodes
   QToolBar& zoomTools() { return *m_zoom; }
   //! Widgets above and beside the view, for the full view of a process;
@@ -250,6 +258,7 @@ private:
   QPointer<QWidget> m_fullViewTop;
   QPointer<QWidget> m_fullViewSide;
   QVBoxLayout* m_mainColumn{};
+  SceneLaunchBar* m_sceneBar{};
   QHBoxLayout* m_viewRow{};
   // Owned by the scene, not by value. m_scene is a QObject child of m_widget,
   // so ~QWidget destroys it -- and QGraphicsScene::clear() deletes its

@@ -1,6 +1,10 @@
 #pragma once
+#include <Device/Address/AddressSettings.hpp>
+
 #include <QSet>
 #include <QStyledItemDelegate>
+
+#include <optional>
 
 #include <score_plugin_scenario_export.h>
 
@@ -21,15 +25,21 @@ inline constexpr int OssiaValueRole = Qt::UserRole + 41;
  * make_value_widget knows the type, so a vec gets its components rather than a
  * bracketed string, and every editor gets copy, paste and the text form on the
  * right-click. A state carries no unit, so the unit-led editors (colour
- * swatch, XY pad) do not appear here.
+ * swatch, XY pad) only appear when the parameter that takes the value is given.
  */
 class SCORE_PLUGIN_SCENARIO_EXPORT ValueItemDelegate final : public QStyledItemDelegate
 {
 public:
   explicit ValueItemDelegate(int valueColumn, QObject* parent = nullptr);
+  //! With the editor that the domain and the unit of `parameter` ask for
+  ValueItemDelegate(
+      int valueColumn, Device::AddressSettingsCommon parameter, QObject* parent);
   ~ValueItemDelegate();
 
 private:
+  //! A value too long for its column keeps its start, whatever its view does.
+  void initStyleOption(
+      QStyleOptionViewItem* option, const QModelIndex& index) const override;
   QWidget* createEditor(
       QWidget* parent, const QStyleOptionViewItem& option,
       const QModelIndex& index) const override;
@@ -47,6 +57,7 @@ private:
   bool owns(QWidget* editor) const noexcept { return m_live.contains(editor); }
 
   mutable QSet<QWidget*> m_live;
+  std::optional<Device::AddressSettingsCommon> m_parameter;
   int m_column{};
 };
 }

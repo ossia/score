@@ -22,6 +22,7 @@
 #include <Scenario/Commands/State/RemoveStateProcess.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/BaseScenario/BaseScenarioContainer.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -107,6 +108,15 @@ int rowInParent(const Process::ProcessModel& proc)
     return row(host->childProcesses());
   return -1;
 }
+
+//! What is in a clip, for the clip
+const Scenario::IntervalModel* contentOf(const QObject& object)
+{
+  for(const auto child : object.children())
+    if(const auto base = dynamic_cast<const Scenario::BaseScenarioContainer*>(child))
+      return &base->interval();
+  return nullptr;
+}
 }
 
 ObjectItemModel::ObjectItemModel(const score::DocumentContext& ctx, QObject* parent)
@@ -174,6 +184,11 @@ void ObjectItemModel::setSelected(QList<const IdentifiedObjectAbstract*> objs)
       {
         root.push_back(itv);
       }
+    }
+    else if(sel)
+    {
+      if(const auto content = contentOf(*sel))
+        root.push_back(content);
     }
   }
 

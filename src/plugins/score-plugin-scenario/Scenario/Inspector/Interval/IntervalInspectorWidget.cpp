@@ -19,6 +19,7 @@
 #include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 #include <Scenario/Inspector/Interval/Widgets/DurationSectionWidget.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
+#include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -33,6 +34,7 @@
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
+#include <score/widgets/LastEdit.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
 #include <score/widgets/SelectionButton.hpp>
@@ -41,7 +43,7 @@
 #include <score/widgets/StyleSheets.hpp>
 #include <score/widgets/TextLabel.hpp>
 
-#include <QCheckBox>
+#include <QLabel>
 #include <QToolBar>
 
 namespace Scenario
@@ -265,6 +267,7 @@ IntervalInspectorWidget::IntervalInspectorWidget(
   if(auto sc = qobject_cast<Scenario::ProcessModel*>(m_model.parent()))
   {
     auto group = new QSpinBox{this};
+    group->setObjectName(QStringLiteral("ExclusiveGroup"));
     group->setRange(-1, IntervalModel::maxExclusiveGroup);
     group->setSpecialValueText(tr("None"));
     group->setValue(m_model.exclusiveGroup());
@@ -274,19 +277,25 @@ IntervalInspectorWidget::IntervalInspectorWidget(
         group, tr("In a scenario playing its exclusive groups, starting this interval "
                   "stops the running intervals of the same group. Turn on Exclusive "
                   "groups in the scenario to use it."));
-    QObject::connect(group, &QSpinBox::valueChanged, this, [&ctx, &object](int g) {
-      if(g != object.exclusiveGroup())
-        CommandDispatcher<>{ctx.commandStack}
-            .submit<Scenario::Command::SetIntervalExclusiveGroup>(object, g);
+    auto last = new score::LastEdit{*group, *this, ctx};
+    QObject::connect(group, &QSpinBox::valueChanged, this, [&ctx, &object, last](int g) {
+      last->set(object, [&ctx, &object, g] {
+        if(g != object.exclusiveGroup())
+          CommandDispatcher<>{ctx.commandStack}
+              .submit<Scenario::Command::SetIntervalExclusiveGroup>(object, g);
+      });
     });
     connect(&m_model, &IntervalModel::exclusiveGroupChanged, group, [group](int g) {
       const QSignalBlocker block{group};
       group->setValue(g);
     });
-    group->setEnabled(sc->exclusiveGroups());
-    connect(
-        sc, &Scenario::ProcessModel::exclusiveGroupsChanged, group, &QWidget::setEnabled);
     lay->addRow(tr("Exclusive group"), group);
+    const auto show = [group, label = lay->labelForField(group)](bool b) {
+      group->setVisible(b);
+      label->setVisible(b);
+    };
+    show(sc->exclusiveGroups());
+    connect(sc, &Scenario::ProcessModel::exclusiveGroupsChanged, group, show);
   }
 
   // The audio output of the interval, laid out as a process inspector lays out
@@ -298,6 +307,11 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     Process::PortWidgetSetup::setupInInspector(
         *m_model.outlet, ctx, output->rows(), output->form());
   }
+
+  auto scenes = new Inspector::Section{tr("Scenes"), this};
+  scenes->setObjectName(QStringLiteral("ScenesSection"));
+  scenes->addWidget(new ScenesWidget{m_model, ctx, this});
+  parts.push_back(scenes);
 
   // Display data
   updateAreaLayout(parts);

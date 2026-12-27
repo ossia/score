@@ -37,6 +37,10 @@ public:
   void setMaximumTime(ossia::time_value t);
   void setTime(ossia::time_value t);
   ossia::time_value time() const noexcept;
+  //! Shown instead of the time until it is edited: what the box is about does
+  //! not have a single one.
+  void setPlaceholder(const QString& text);
+  [[nodiscard]] bool hasPlaceholder() const noexcept { return !m_placeholder.isEmpty(); }
   void timeChanged(ossia::time_value t) E_SIGNAL(SCORE_LIB_BASE_EXPORT, timeChanged, t)
   void editingFinished() E_SIGNAL(SCORE_LIB_BASE_EXPORT, editingFinished)
   //! The editor is closed, after the signals of the edit: `confirmed` with
@@ -66,6 +70,7 @@ private:
   std::optional<int64_t> parseEdited(const QString& text, TimeMode mode) const;
 
   QPointer<QWidget> m_editor;
+  QString m_placeholder;
   QPoint m_startPos{};
   int64_t m_prevY{};
   int64_t m_travelledY{};

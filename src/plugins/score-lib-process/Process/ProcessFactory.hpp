@@ -13,9 +13,11 @@ class QGraphicsItem;
 class QPainter;
 class QRectF;
 class QObject;
+class QMimeData;
 struct VisitorVariant;
 namespace score
 {
+class Command;
 struct DocumentContext;
 class ResizeableItem;
 }
@@ -44,6 +46,8 @@ public:
   virtual QString prettyName() const noexcept = 0;
   virtual QString category() const noexcept = 0;
   virtual ProcessFlags flags() const noexcept = 0;
+  //! Whether what it makes hosts other processes (ProcessModel::asHost)
+  virtual bool makesHosts() const noexcept { return false; }
   virtual Descriptor descriptor(QString) const noexcept = 0;
   virtual Descriptor descriptor(const Process::ProcessModel&) const noexcept;
 
@@ -53,6 +57,12 @@ public:
       const TimeVal& duration, const QString& data, const Id<ProcessModel>& id,
       const score::DocumentContext& ctx, QObject* parent)
       = 0;
+
+  //! What a process that the user adds begins with: `submit` takes the commands, one
+  //! after the other, once `proc` is in its interval or in its host. Not for those
+  //! which a script, a preset or a copy makes.
+  virtual void
+  begin(const ProcessModel& proc, const std::function<void(score::Command*)>& submit) const;
 
   virtual Process::ProcessModel*
   load(const VisitorVariant&, const score::DocumentContext& ctx, QObject* parent)
@@ -147,6 +157,12 @@ public:
   virtual FullViewWidgets makeFullViewWidgets(
       Process::ProcessModel&, const Process::Context& context,
       Process::LayerPresenter& fullView) const;
+
+  //! What is dropped on a node of the process and not taken by its layer. When
+  //! this is false, the default, the process is replaced by what is dropped.
+  virtual bool dropOnNode(
+      const Process::ProcessModel&, const QMimeData& mime,
+      const score::DocumentContext& ctx) const;
 
   virtual HeaderDelegate* makeHeaderDelegate(
       const ProcessModel& model, const Process::Context& ctx,

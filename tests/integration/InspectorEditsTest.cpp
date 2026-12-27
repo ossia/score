@@ -305,6 +305,15 @@ TEST_CASE("Removing a trigger without a focused score", "[integration][inspector
     action->setEnabled(true);
     action->trigger();
     CHECK(f.steps() == n);
+
+    auto* add = ctx.actions.action<Actions::AddTrigger>().action();
+    add->setEnabled(true);
+    add->trigger();
+    REQUIRE(f.sync->active());
+    action->setEnabled(true);
+    action->trigger();
+    CHECK(!f.sync->active());
+    CHECK(f.steps() == n + 2);
   });
 }
 
@@ -1015,7 +1024,7 @@ TEST_CASE("A comment being typed stays when the label changes", "[integration][i
     auto* label = f.window.findChild<QLineEdit*>("ObjectLabel");
     REQUIRE(comment);
     REQUIRE(label);
-    comment->setPlainText("louder here");
+    comment->textCursor().insertText("louder here");
     label->setText("Intro");
     Q_EMIT label->editingFinished();
     CHECK(f.interval->metadata().getLabel() == "Intro");

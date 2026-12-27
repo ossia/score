@@ -8,10 +8,13 @@ score_add_test(test_protocol_midi_device_map
 
 target_include_directories(test_protocol_midi_device_map
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/..")
-target_compile_definitions(test_protocol_midi_device_map
-  PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
 target_include_directories(test_protocol_midi_device_map
   SYSTEM PRIVATE "${OSSIA_3RDPARTY_FOLDER}/rapidjson/include")
+# Its sources are compiled in the test: the export header without the import
+target_include_directories(test_protocol_midi_device_map
+  PRIVATE "$<TARGET_PROPERTY:score_plugin_protocols,BINARY_DIR>")
+target_compile_definitions(test_protocol_midi_device_map
+  PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
 
 # Standing a tree up needs the real backends, so this links ossia and reports
 # what the machine could not do rather than failing.
@@ -25,10 +28,12 @@ if(OSSIA_PROTOCOL_MIDI)
 
   target_include_directories(test_protocol_midi_device_protocol
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/..")
-  target_compile_definitions(test_protocol_midi_device_protocol
-    PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
   target_include_directories(test_protocol_midi_device_protocol
     SYSTEM PRIVATE "${OSSIA_3RDPARTY_FOLDER}/rapidjson/include")
+  target_include_directories(test_protocol_midi_device_protocol
+    PRIVATE "$<TARGET_PROPERTY:score_plugin_protocols,BINARY_DIR>")
+  target_compile_definitions(test_protocol_midi_device_protocol
+    PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
 
   score_add_test(test_protocol_midi_settings_apis
     SOURCES

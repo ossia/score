@@ -15,6 +15,7 @@
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/widgets/SetIcons.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -211,12 +212,10 @@ void RecordingPanelWidget::rebuild()
     row->arm->setCheckable(true);
     row->arm->setChecked(true);
     row->arm->setAutoRaise(true);
-    {
-      QIcon icon;
-      icon.addFile(":/icons/process_record_on.png", {}, QIcon::Normal, QIcon::On);
-      icon.addFile(":/icons/process_record_off.png", {}, QIcon::Normal, QIcon::Off);
-      row->arm->setIcon(icon);
-    }
+    row->arm->setIcon(makeIcons(
+        QStringLiteral(":/icons/process_record_on.png"),
+        QStringLiteral(":/icons/process_record_off.png"),
+        QStringLiteral(":/icons/process_record_off.png")));
     row->arm->setToolTip(tr("Armed for recording: click to disarm"));
     connect(
         row->arm, &QToolButton::toggled, this,

@@ -1,4 +1,6 @@
 #pragma once
+#include <State/Message.hpp>
+
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -9,6 +11,11 @@
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
+
+class QMenu;
+
+W_REGISTER_ARGTYPE(State::MessageList)
+
 namespace Scenario
 {
 class ScenarioInterface;
@@ -31,6 +38,10 @@ public:
   void playState(const ScenarioInterface* arg_1, Id<StateModel> arg_2)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playState, arg_1, arg_2)
 
+  //! Sends messages at once, as playing a state which holds them
+  void playMessages(const State::MessageList& arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playMessages, arg_1)
+
   //! Stop a single IntervalModel
   void playInterval(IntervalModel* arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playInterval, arg_1)
@@ -49,6 +60,8 @@ public:
 
   //! Plays the whole document from its start, unless it plays already.
   void playDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playDocument)
+  //! Goes on with what is paused, if anything is.
+  void resumeDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, resumeDocument)
   //! Stops what plays.
   void stopDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, stopDocument)
 
@@ -65,6 +78,13 @@ public:
   void playIntervalAtDate(IntervalModel* arg_1, const TimeVal& arg_2)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playIntervalAtDate, arg_1, arg_2)
 
+  //! Same, once the interval gets to the next point of its musical grid, if it plays:
+  //! a rate, as for the launches. 0: at once. Less than the last argument after such a
+  //! point, in seconds, it is as if it had been asked in time.
+  void jumpInInterval(
+      IntervalModel* arg_1, const TimeVal& arg_2, double arg_3, double arg_4)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, jumpInInterval, arg_1, arg_2, arg_3, arg_4)
+
   void transport(const TimeVal& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, transport, arg_1)
 
@@ -74,4 +94,9 @@ public:
   void endScrub(const TimeVal& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, endScrub, arg_1)
 };
+
+//! "Play from here", which plays this interval alone from this date in it, and in
+//! one that is not the whole score, "Play the score from here".
+SCORE_PLUGIN_SCENARIO_EXPORT
+void addPlayFromHereActions(QMenu& menu, const IntervalModel& interval, TimeVal date);
 }

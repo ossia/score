@@ -532,7 +532,8 @@ struct transport
 
     // The timeline jumped, e.g. the score was moved to another date: a loop
     // in phase with it goes there as well.
-    if(s.start_from == StartFrom::InPhase && m_last_date && tk.prev_date != *m_last_date
+    if(s.start_from == StartFrom::InPhase && m_last_date
+       && (tk.discontinuity || tk.prev_date != *m_last_date)
        && actualMode == LoopMode::Play && m_taking == LoopMode::Stop)
       m_rephase = true;
     m_last_date = tk.date;

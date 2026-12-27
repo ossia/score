@@ -56,6 +56,8 @@ public:
   bool newProcess{true};
   //! Merged into this process: shown over it
   QPointer<const QObject> process;
+  //! It becomes an interval of this process, a track
+  QPointer<const QObject> host;
   //! Merged into a curve: its min and max. The values are drawn at its scale,
   //! over the whole height of its slot, so that they line up with it.
   std::optional<std::pair<double, double>> range;

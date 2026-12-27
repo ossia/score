@@ -373,6 +373,45 @@ score_add_test(test_integration_process_full_view
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js score_plugin_automation
           score_plugin_midi score_plugin_library)
+target_link_libraries(test_integration_process_full_view PRIVATE ${QT_PREFIX}::GuiPrivate)
+if(TARGET score_plugin_nodal AND TARGET score_plugin_fx)
+  target_link_libraries(
+    test_integration_process_full_view PRIVATE score_plugin_nodal score_plugin_fx)
+  target_compile_definitions(
+    test_integration_process_full_view PRIVATE SCORE_TEST_HAS_FX)
+endif()
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_integration_process_full_view PRIVATE score_plugin_clips)
+  target_compile_definitions(
+    test_integration_process_full_view PRIVATE SCORE_TEST_HAS_CLIPS)
+endif()
+
+set(_effect_sequencer_plugins)
+if(TARGET score_plugin_faust)
+  set(_effect_sequencer_plugins score_plugin_faust)
+endif()
+if(TARGET score_plugin_gfx)
+  list(APPEND _effect_sequencer_plugins score_plugin_gfx)
+endif()
+score_add_test(test_integration_effect_sequencer_editor
+  SOURCES EffectSequencerEditorTest.cpp
+  GUI
+  PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_fx
+          score_plugin_avnd score_plugin_library score_lib_process
+          ${_effect_sequencer_plugins})
+if(TARGET score_plugin_midi)
+  score_add_test(test_integration_grid_delete
+    SOURCES GridDeleteTest.cpp
+    GUI
+    PLUGINS score_plugin_nodal score_plugin_midi score_plugin_scenario score_lib_process)
+endif()
+if(TARGET score_plugin_js AND TARGET score_plugin_media)
+  score_add_test(test_integration_note_rack_editor
+    SOURCES NoteRackEditorTest.cpp
+    GUI
+    PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_js
+            score_plugin_media score_plugin_library score_lib_process)
+endif()
 
 set(_js_definitions)
 if(TARGET score_plugin_js)
@@ -382,7 +421,7 @@ if("SCORE_HAS_GPU_JS" IN_LIST _js_definitions)
   score_add_test(test_integration_texture_preview
     SOURCES TexturePreviewTest.cpp
     GUI
-    PLUGINS score_plugin_scenario score_lib_process score_plugin_js
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_js score_plugin_clips
             score_plugin_gfx score_plugin_engine score_plugin_transport)
   score_add_test(test_integration_gpu_javascript
     SOURCES GpuJavascriptTest.cpp
@@ -446,6 +485,49 @@ if(TARGET score_plugin_gfx)
     SOURCES VideoContentDurationTest.cpp
     GUI
     PLUGINS score_plugin_gfx score_plugin_media score_plugin_scenario score_lib_process)
+endif()
+
+# The bypass and the mute of a process, as used: buttons, old documents, a
+# Nodal process with its content.
+score_add_test(test_integration_process_bypass
+  SOURCES ProcessBypassTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
+          score_plugin_media score_plugin_fx)
+
+# The icons of the headers of nodes and slots, as they are painted
+if(TARGET score_plugin_clips AND TARGET score_plugin_nodal)
+  score_add_test(test_integration_header_icons
+    SOURCES HeaderIconsTest.cpp
+    GUI
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
+            score_plugin_js score_plugin_clips score_plugin_automation)
+endif()
+
+# Bypass and mute for every pair of types of ports, wherever a process plays,
+# then for every process there is.
+if(TARGET score_plugin_clips AND TARGET score_plugin_nodal AND TARGET score_plugin_gfx)
+  score_add_test(test_integration_bypass_ports
+    SOURCES BypassPortsTest.cpp
+    APP
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+            score_plugin_nodal score_plugin_clips score_plugin_gfx)
+  foreach(_part RANGE 0 3)
+    score_add_test(test_integration_bypass_sweep_${_part}
+      SOURCES BypassSweepTest.cpp
+      APP
+      PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+              score_plugin_nodal score_plugin_clips score_plugin_gfx)
+    target_compile_definitions(
+      test_integration_bypass_sweep_${_part} PRIVATE SCORE_TEST_PART=${_part})
+  endforeach()
+
+  # What a launcher sends, against the tracks that record it.
+  score_add_test(test_integration_launcher_routing
+    SOURCES LauncherRoutingTest.cpp
+    APP
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
+            score_plugin_clips score_plugin_gfx score_plugin_dataflow)
 endif()
 
 # Editing what a process hosts: removal with and without relinking, copy and
@@ -568,6 +650,11 @@ if(TARGET score_plugin_fx)
     SOURCES InspectorEditsTest.cpp
     GUI
     PLUGINS ${_inspector_edits_plugins})
+  # The speed of an interval: played with, not edited.
+  score_add_test(test_integration_interval_speed
+    SOURCES IntervalSpeedTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process)
 
   # The expression of the Expression processes takes the width of its node.
   score_add_test(test_integration_expression_editor_width
@@ -1078,6 +1165,32 @@ if(TARGET score_plugin_fx)
             score_plugin_nodal score_lib_process)
 endif()
 
+# What sets an inlet, each turned off and on.
+if(TARGET score_plugin_fx)
+  score_add_test(test_integration_inlet_sources
+    SOURCES InletSourcesTest.cpp
+    GUI
+    PLUGINS score_plugin_fx score_plugin_js score_plugin_engine score_plugin_scenario
+            score_plugin_dataflow score_lib_process)
+endif()
+
+# Scenes and states while playing: what they set, and at which sample.
+if(TARGET score_plugin_fx AND TARGET score_plugin_nodal)
+  score_add_test(test_integration_scene_playback
+    SOURCES ScenePlaybackTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_midi score_plugin_automation score_plugin_curve score_plugin_avnd score_plugin_fx score_plugin_engine score_plugin_scenario score_plugin_audio score_plugin_js
+            score_plugin_dataflow score_lib_process score_plugin_deviceexplorer score_plugin_protocols)
+
+  # The scenes in the interface: inspector, header, states, table of an inlet.
+  score_add_test(test_integration_scene_interface
+    SOURCES SceneInterfaceTest.cpp
+    APP
+    PLUGINS score_plugin_fx score_plugin_engine score_plugin_scenario score_plugin_dataflow
+            score_lib_process score_plugin_deviceexplorer score_plugin_protocols)
+  target_link_libraries(test_integration_scene_interface PRIVATE ${QT_PREFIX}::GuiPrivate)
+endif()
+
 # A Scenario held by a Nodal node: lookups through the extra level, play from here.
 score_add_test(test_integration_nested_scenario
   SOURCES NestedScenarioTest.cpp
@@ -1547,12 +1660,13 @@ score_add_test(test_regression_throwing_drop_handler
 # file is never also a sound file process), one question per extension in a
 # menu at the drop, cancelling does nothing; the registry's shared extensions
 # are all named.
-if(TARGET score_plugin_gfx AND TARGET score_plugin_media AND TARGET score_plugin_midi)
+if(TARGET score_plugin_gfx AND TARGET score_plugin_media AND TARGET score_plugin_midi
+   AND TARGET score_plugin_nodal)
   score_add_test(test_integration_drop_handler_choice
     SOURCES DropHandlerChoiceTest.cpp
     GUI
     PLUGINS score_lib_process score_plugin_scenario score_plugin_media score_plugin_gfx
-            score_plugin_midi
+            score_plugin_midi score_plugin_nodal
     LIBS avformat avcodec avutil)
 endif()
 
@@ -1679,6 +1793,24 @@ score_add_test(test_integration_nodal_slot_placement
   SOURCES NodalSlotPlacementTest.cpp
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
+
+# What the inspector shows for a process never shows as a window of its own
+score_add_test(test_integration_inspector_no_window
+  SOURCES InspectorNoWindowTest.cpp
+  GUI
+  PLUGINS score_plugin_nodal score_plugin_scenario score_lib_process)
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_integration_inspector_no_window PRIVATE score_plugin_clips)
+  target_compile_definitions(
+    test_integration_inspector_no_window PRIVATE SCORE_TEST_HAS_CLIPS)
+endif()
+
+# The header of a node: propagation, host ports, double click on the name
+score_add_test(test_integration_node_header
+  SOURCES NodeHeaderTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_dataflow score_lib_process)
+target_link_libraries(test_integration_node_header PRIVATE ${QT_PREFIX}::GuiPrivate)
 
 # Beside the timeline, its overview scrolls it up and down
 score_add_test(test_integration_timeline_minimap
@@ -2235,11 +2367,24 @@ if(TARGET score_plugin_midi)
 score_add_test(test_integration_process_move_drop
   SOURCES ProcessMoveDropTest.cpp
   APP
-  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi score_plugin_clips)
+target_link_libraries(
+  test_integration_process_move_drop PRIVATE ${QT_PREFIX}::GuiPrivate)
 score_add_test(test_integration_process_move_drop_gui
   SOURCES ProcessMoveDropGuiTest.cpp
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
+
+score_add_test(test_integration_empty_place
+  SOURCES EmptyPlaceTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi score_plugin_library)
+
+score_add_test(test_integration_snippet_drop
+  SOURCES SnippetDropTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
+          score_plugin_library)
 
 score_add_test(test_integration_slot_header_zoom
   SOURCES SlotHeaderZoomTest.cpp
@@ -2306,6 +2451,16 @@ if(TARGET score_plugin_dataset AND TARGET score_plugin_automation
     PLUGINS score_plugin_scenario score_lib_process score_lib_inspector
             score_plugin_dataset score_plugin_automation score_plugin_fx
             score_plugin_avnd score_plugin_js score_plugin_faust)
+endif()
+
+# The ports added to a Nodal process, and the cables of an inlet, edited from the
+# inspector; the blocks of these ports in the patch follow.
+if(TARGET score_plugin_nodal)
+  score_add_test(test_integration_port_editing
+    SOURCES PortEditingTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow
+            score_plugin_nodal)
 endif()
 
 # score's video output against gstreamer consumers of several shapes. Needs the
@@ -2768,7 +2923,15 @@ score_add_test(test_integration_layer_menu
 score_add_test(test_integration_crash_restore
   SOURCES CrashRestoreTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_deviceexplorer score_lib_process)
+
+if(TARGET score_plugin_protocols)
+  score_add_test(test_integration_missing_device
+    SOURCES MissingDeviceTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_engine score_plugin_deviceexplorer
+            score_plugin_protocols score_lib_device score_lib_process)
+endif()
 
 # Play from here while playing, and an interval's play button after it.
 if(TARGET score AND NOT EMSCRIPTEN)
@@ -3069,6 +3232,29 @@ endif()
 
 # A state played by the execution leaves out the addresses a tween automation
 # of the interval it starts takes over, with many automations too.
+score_add_test(test_integration_messages_process
+  SOURCES MessagesProcessTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_plugin_automation
+          score_plugin_curve score_lib_process)
+
+# What it sends to every kind of address, at the receiver, against a State.
+if(TARGET score_plugin_protocols AND TARGET score_plugin_fx)
+  score_add_test(test_integration_messages_addresses
+    SOURCES MessagesAddressesTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_engine score_plugin_scenario score_plugin_automation
+            score_plugin_protocols score_plugin_deviceexplorer score_lib_device
+            score_plugin_audio score_plugin_curve score_lib_process)
+endif()
+
+score_add_test(test_integration_messages_layer
+  SOURCES MessagesLayerTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_plugin_automation score_lib_process
+          score_plugin_deviceexplorer score_lib_inspector
+          score_plugin_protocols)
+
 score_add_test(test_integration_state_taken_over
   SOURCES StateTakenOverTest.cpp
   APP
@@ -3159,6 +3345,104 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       score_plugin_engine score_plugin_scenario score_lib_process
       score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
       score_plugin_automation score_plugin_curve)
+  if(TARGET score_plugin_clips)
+    target_link_libraries(test_integration_record_session PRIVATE score_plugin_clips)
+    target_compile_definitions(test_integration_record_session PRIVATE SCORE_TEST_HAS_CLIPS)
+
+    # The view of a track: what the mouse and the keyboard do to clips.
+    score_add_test(test_integration_track_view
+      SOURCES TrackViewTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_gfx score_plugin_media score_plugin_midi score_plugin_nodal
+        score_plugin_engine score_plugin_audio
+        score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process
+        score_lib_inspector)
+
+    # The grid of a clip launcher.
+    score_add_test(test_integration_launcher_view
+      SOURCES LauncherViewTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_media score_plugin_midi score_plugin_inspector score_plugin_library
+        score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process
+        score_plugin_deviceexplorer score_plugin_protocols)
+    target_link_libraries(test_integration_launcher_view PRIVATE ${QT_PREFIX}::GuiPrivate)
+
+    # What has a full view opens from its title.
+    if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+      score_add_test(test_integration_full_view_icon
+        SOURCES FullViewIconTest.cpp
+        GUI
+        PLUGINS score_plugin_clips score_plugin_nodal score_plugin_js score_plugin_media
+          score_plugin_automation score_plugin_curve score_plugin_engine
+          score_plugin_scenario score_lib_process)
+      # On a screen that has twice the pixels
+      score_add_test(test_integration_full_view_icon_200
+        SOURCES FullViewIconTest.cpp
+        GUI
+        PLUGINS score_plugin_clips score_plugin_nodal score_plugin_js score_plugin_media
+          score_plugin_automation score_plugin_curve score_plugin_engine
+          score_plugin_scenario score_lib_process)
+      set_property(TEST test_integration_full_view_icon_200 APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "QT_SCALE_FACTOR=set:2")
+    endif()
+
+    # The same launcher played with the scenes, the states and score:/.
+    score_add_test(test_integration_launcher_playback
+      SOURCES LauncherPlaybackTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_automation score_plugin_curve score_plugin_midi score_plugin_fx score_plugin_engine
+        score_plugin_scenario score_plugin_audio score_plugin_dataflow score_lib_process
+        score_plugin_deviceexplorer score_plugin_protocols)
+
+    # Presets of hosts which hold tracks, launchers and scenarios, while playing.
+    if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+      score_add_test(test_integration_preset_while_playing
+        SOURCES PresetWhilePlayingTest.cpp
+        APP
+        PLUGINS score_plugin_nodal score_plugin_js score_plugin_clips score_plugin_midi score_plugin_fx
+          score_plugin_engine score_plugin_scenario score_plugin_audio score_plugin_dataflow
+          score_lib_process)
+    endif()
+
+    # Tracks and clips made and edited by scripts.
+    if(TARGET score_plugin_js)
+      if(TARGET score_plugin_midi AND TARGET score_plugin_media)
+        score_add_test(test_integration_speeds
+          SOURCES SpeedPlaybackTest.cpp
+          APP
+          PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
+            score_plugin_midi score_plugin_media score_plugin_audio
+            score_plugin_engine score_lib_process)
+      endif()
+      score_add_test(test_integration_js_clips_api
+        SOURCES JsClipsApiTest.cpp
+        APP
+        PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
+          score_plugin_engine score_lib_process)
+    endif()
+  endif()
+
+  # What uses a device follows it when it is renamed.
+  if(TARGET score_plugin_clips AND TARGET score_plugin_controlsurface
+     AND TARGET score_plugin_automation)
+    score_add_test(test_integration_device_rename
+      SOURCES DeviceRenameTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_controlsurface score_plugin_automation
+        score_plugin_engine score_plugin_scenario score_lib_process
+        score_plugin_deviceexplorer score_plugin_protocols)
+  endif()
+
+  # What the menu of a track records goes into a clip of it.
+  if(TARGET score_plugin_clips AND TARGET score_plugin_recording
+     AND TARGET score_plugin_automation)
+    score_add_test(test_integration_record_in_track
+      SOURCES RecordInTrackTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_recording score_plugin_automation
+        score_plugin_engine score_plugin_scenario score_lib_process
+        score_plugin_deviceexplorer score_plugin_media score_plugin_midi)
+  endif()
 
   score_add_test(test_integration_live_take_overlay
     SOURCES LiveTakeOverlayTest.cpp
@@ -3219,6 +3503,13 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
       score_plugin_engine score_plugin_scenario score_lib_process
       score_plugin_deviceexplorer score_plugin_protocols score_plugin_media score_plugin_midi)
   set_tests_properties(test_integration_record_many_addresses PROPERTIES TIMEOUT 600)
+
+  # Messages converted to automations and back
+  score_add_test(test_integration_messages_conversion
+    SOURCES MessagesConversionTest.cpp
+    GUI
+    PLUGINS score_plugin_recording score_plugin_automation score_plugin_curve
+      score_plugin_scenario score_lib_process)
 
   # The values a session records from addresses: the memory their queues
   # share, and what reaches them as recording starts
@@ -3285,6 +3576,13 @@ if(TARGET test_integration_sound_file_control AND TARGET score_plugin_engine)
   target_sources(test_integration_sound_file_control PRIVATE NodalSoundImportTest.cpp)
   target_link_libraries(test_integration_sound_file_control PRIVATE score_plugin_engine score_plugin_audio)
   target_compile_definitions(test_integration_sound_file_control PRIVATE SCORE_TEST_AUDIO_IMPORT_ENGINE=1)
+endif()
+
+if(TARGET score_plugin_engine)
+  score_add_test(test_integration_restartable_sound
+    SOURCES RestartableSoundTest.cpp
+    APP
+    PLUGINS score_plugin_media score_plugin_scenario score_plugin_engine score_plugin_audio score_lib_process)
 endif()
 
 # They measure time, or place a take by the time they wait: nothing runs beside

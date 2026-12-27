@@ -1,9 +1,18 @@
 #include "PatternFactory.hpp"
 
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
+
 #include <Patternist/PatternEditor.hpp>
 
 namespace Patternist
 {
+void ProcessFactory::begin(
+    const Process::ProcessModel& proc,
+    const std::function<void(score::Command*)>& submit) const
+{
+  Scenario::Command::beginPatterns(proc, submit);
+}
+
 bool LayerFactory::hasExternalUI(
     const Process::ProcessModel&, const score::DocumentContext&) const noexcept
 {

@@ -1,10 +1,12 @@
 #pragma once
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QRectF>
 
 #include <score_plugin_scenario_export.h>
 
+#include <array>
 #include <vector>
 
 class IdentifiedObjectAbstract;
@@ -19,9 +21,14 @@ class NodeItem;
 class Port;
 struct Context;
 }
+namespace score
+{
+class EmptyRectItem;
+}
 namespace Scenario
 {
 struct NodeGeometry;
+struct NodeLink;
 
 /**
  * @brief Processes shown as nodes, that can be panned and zoomed: those of an
@@ -67,13 +74,21 @@ public:
   //! Moves the nodes by `delta` (scene units), as dragging the background does.
   void panBy(QPointF delta);
 
+  //! What the nodes draw
+  QRectF nodesRect() const noexcept;
+  //! The same with some room around it, or around the origin without a node
   QRectF enclosingRect() const noexcept;
   NodeGeometry nodeGeometry() const;
+  //! The cables between the nodes, by their places in nodeItems()
+  std::vector<NodeLink> links() const;
   //! Where to put what is pasted, in nodeContainer() coordinates: at `scenePos`
   //! when it is over the visible part of the canvas, else in the middle of it.
   QPointF pastePosition(QPointF scenePos) const;
   //! The middle of what the view shows, in the coordinates of the nodes
   QPointF viewCenter() const;
+
+  //! False where the zoom is offered elsewhere (the document's tool column)
+  virtual void setZoomControlsVisible(bool visible) = 0;
 
   //! Asks which process to add, and adds it with its node at `nodePos`
   //! (nodeContainer() coordinates).
@@ -88,12 +103,14 @@ protected:
   virtual bool showsAllNodes() const noexcept { return true; }
   //! Where nodes can be shown, in the canvas' coordinates
   virtual QRectF canvasRect() const = 0;
-  //! The width all the nodes are fit in, around viewportCenter()
-  virtual double fitWidth() const { return canvasRect().width(); }
   //! The part of it that takes what is pasted at the mouse
   virtual QRectF visibleRect() const { return shownRect(); }
   //! What stays in place when the canvas is resized
   virtual QPointF viewportCenter() const = 0;
+  //! The center to show when `center` is asked for
+  virtual QPointF inSight(QPointF center) const { return center; }
+  //! What the zoom buttons hide of the width when the nodes are fitted
+  virtual double toolsWidth() const noexcept { return 0.; }
   //! The user moved or zoomed: the canvas stops following its nodes
   virtual void userMoved() { }
   //! After any change of position or zoom
@@ -102,7 +119,15 @@ protected:
   //! What the view shows of canvasRect()
   QRectF shownRect() const;
   void setZoom(double z);
-  //! Places the container so that `center` (container coordinates) is at viewportCenter().
+  //! The places for the first input and the first output (NodeBlockFactory), once
+  //! the nodes changed
+  void updateBlocks();
+  [[nodiscard]] bool hasBlocks() const noexcept;
+  //! Fits all the nodes in the view, but no smaller than `least`: of what does
+  //! not fit, the start is shown
+  void fitNodes(double least);
+  //! Places the container so that inSight(`center`) (container coordinates) is at
+  //! viewportCenter().
   void placeContainer(QPointF center);
   //! What placeContainer() was given
   QPointF shownCenter() const;
@@ -125,6 +150,7 @@ private:
   QGraphicsItem& m_canvas;
   QGraphicsItem& m_container;
   const Process::Context& m_canvasContext;
+  std::array<QPointer<score::EmptyRectItem>, 2> m_blocks;
   double m_zoomLevel{};
 };
 }

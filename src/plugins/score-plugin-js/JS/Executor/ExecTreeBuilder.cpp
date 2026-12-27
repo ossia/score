@@ -252,10 +252,12 @@ struct ExecTreeBuilder::Builder
           {
             auto it = sc->timeSyncs().find(sync.id());
             n.syncs.push_back(
-                {sync.id().val(), sync.metadata().getName(), sync.active(),
-                 it != sc->timeSyncs().end() && it->second
-                     ? it->second->OSSIATimeSync()
-                     : nullptr});
+                {.name = sync.metadata().getName(),
+                 .sync = it != sc->timeSyncs().end() && it->second
+                             ? it->second->OSSIATimeSync()
+                             : nullptr,
+                 .id = sync.id().val(),
+                 .trigger = sync.active()});
           }
         }
       }

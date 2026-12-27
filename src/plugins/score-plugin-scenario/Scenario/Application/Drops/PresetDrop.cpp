@@ -7,9 +7,29 @@
 #include <QCursor>
 #include <QMenu>
 
+#include <utility>
+
 namespace Scenario
 {
 std::function<std::optional<PresetDrop>(const PresetDropChoices&)> presetDropChooser;
+
+static bool asksWhatToDrop()
+{
+  return qApp->keyboardModifiers() & Qt::ControlModifier;
+}
+
+template <typename T>
+static std::optional<T> pickDrop(const std::vector<std::pair<T, QString>>& choices)
+{
+  if(choices.empty())
+    return std::nullopt;
+  QMenu menu;
+  for(const auto& [choice, text] : choices)
+    menu.addAction(text)->setData(int(choice));
+  if(const auto act = menu.exec(QCursor::pos()))
+    return T(act->data().toInt());
+  return std::nullopt;
+}
 
 PresetDropChoices presetDropChoices(
     const std::vector<const Process::ProcessModel*>& processes, bool copy,
@@ -35,7 +55,7 @@ std::optional<PresetDrop> choosePresetDrop(
   if(presetDropChooser)
     return presetDropChooser(presetDropChoices(processes, copy));
 
-  if(!(qApp->keyboardModifiers() & Qt::ControlModifier))
+  if(!asksWhatToDrop())
   {
     const auto choices = presetDropChoices(processes, copy, false);
     if(choices.controls)
@@ -48,19 +68,45 @@ std::optional<PresetDrop> choosePresetDrop(
   }
 
   const auto choices = presetDropChoices(processes, copy);
-  QMenu menu;
-  auto add = [&](bool enabled, const QString& text, PresetDrop choice) {
-    if(enabled)
-      menu.addAction(text)->setData(int(choice));
-  };
-  add(choices.controls, QObject::tr("Cue of the controls"), PresetDrop::Controls);
-  add(choices.controlsAndState, QObject::tr("Cue of the controls and the state"),
-      PresetDrop::ControlsAndState);
-  add(choices.copy, QObject::tr("Copy in a new box"), PresetDrop::Copy);
-  if(menu.actions().empty())
+  std::vector<std::pair<PresetDrop, QString>> menu;
+  if(choices.controls)
+    menu.emplace_back(PresetDrop::Controls, QObject::tr("Cue of the controls"));
+  if(choices.controlsAndState)
+    menu.emplace_back(
+        PresetDrop::ControlsAndState, QObject::tr("Cue of the controls and the state"));
+  if(choices.copy)
+    menu.emplace_back(PresetDrop::Copy, QObject::tr("Copy in a new box"));
+  return pickDrop(menu);
+}
+
+std::optional<SameKindDrop>
+chooseSameKindDrop(std::initializer_list<SameKindDrop> choices)
+{
+  if(choices.size() == 0)
     return std::nullopt;
-  if(auto act = menu.exec(QCursor::pos()))
-    return PresetDrop(act->data().toInt());
-  return std::nullopt;
+  if(!asksWhatToDrop())
+    return *choices.begin();
+
+  std::vector<std::pair<SameKindDrop, QString>> menu;
+  menu.reserve(choices.size());
+  for(const auto choice : choices)
+  {
+    switch(choice)
+    {
+      case SameKindDrop::AddInside:
+        menu.emplace_back(choice, QObject::tr("Add it inside"));
+        break;
+      case SameKindDrop::NewBox:
+        menu.emplace_back(choice, QObject::tr("Add it in a new box"));
+        break;
+      case SameKindDrop::AddContent:
+        menu.emplace_back(choice, QObject::tr("Add its content to this one"));
+        break;
+      case SameKindDrop::ReplaceContent:
+        menu.emplace_back(choice, QObject::tr("Replace the content of this one"));
+        break;
+    }
+  }
+  return pickDrop(menu);
 }
 }

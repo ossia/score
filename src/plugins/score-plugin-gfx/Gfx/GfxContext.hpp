@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <span>
 #include <Process/Dataflow/CableData.hpp>
@@ -17,6 +18,7 @@
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/detail/small_flat_map.hpp>
+#include <ossia/detail/triple_buffer.hpp>
 #include <ossia/detail/variant.hpp>
 #include <ossia/gfx/port_index.hpp>
 #include <ossia/network/value/value.hpp>
@@ -49,6 +51,9 @@ struct EdgeSpec
   port_index first{};
   port_index second{};
   Process::CableType type{};
+  //! Where the edge stands among those of its sink, from bottom to top; 0 for
+  //! all when nothing decides. Not part of what the edge is: a change moves it.
+  int32_t order{};
 
   // type takes part in identity: the exec thread republishes the full edge
   // set every tick and endTick dedups against prev_edges, so a comparison that
@@ -57,7 +62,8 @@ struct EdgeSpec
   // path.
   bool operator==(const EdgeSpec& other) const noexcept
   {
-    return first == other.first && second == other.second && type == other.type;
+    return first == other.first && second == other.second && type == other.type
+           && order == other.order;
   }
   bool operator!=(const EdgeSpec& other) const noexcept { return !(*this == other); }
   bool operator<(const EdgeSpec& other) const noexcept
@@ -67,6 +73,22 @@ struct EdgeSpec
     if(second != other.second)
       return second < other.second;
     return type < other.type;
+  }
+};
+
+//! What the execution wants connected, as one coherent set.
+struct GfxConnections
+{
+  //! Sorted, without duplicates
+  std::vector<EdgeSpec> edges;
+
+  //! Nodes which are bypassed: not drawn, but not forgotten. Sorted.
+  std::vector<int32_t> kept;
+
+  void reserve(std::size_t n)
+  {
+    edges.reserve(n);
+    kept.reserve(n);
   }
 };
 
@@ -106,6 +128,9 @@ public:
   bool preview_is_tapped(int32_t id) const noexcept;
   //! Whether the preview reads from the shared output of the previews.
   bool preview_is_on_hub(int32_t id) const noexcept;
+  //! Whether there is something to see: not once what makes it is over, while
+  //! the rest goes on.
+  bool preview_is_drawn(int32_t id) const noexcept;
   //! The consumer took the latest image: the next frame of the list reading
   //! the preview back reads it again. See score::gfx::PreviewTap::wanted.
   void want_preview_frame(int32_t id) const noexcept;
@@ -131,6 +156,10 @@ public:
   void incrementalEdgeUpdate(
       const ossia::flat_set<EdgeSpec>& old_edges,
       const ossia::flat_set<EdgeSpec>& cur_edges);
+
+  //! Of these, given from the lowest to the highest, the one that is seen above
+  //! the others. While the patch draws none, the highest of those that play.
+  port_index topmost(std::span<const port_index> producers);
 
   void update_inputs();
   void updateGraph();
@@ -224,6 +253,8 @@ private:
     score::gfx::BackgroundNode* fallback{};
     port_index fallbackProducer{-1, -1};
   };
+  //! Whether the execution runs it, or did when it was paused
+  bool plays(const score::gfx::Node& n) const noexcept;
   bool joinPreviewHub(Preview& p);
   void releaseUnusedPreviewHub();
   void leavePreviewHub(Preview& p);
@@ -234,6 +265,8 @@ private:
   score::gfx::PreviewHubNode* m_previewHub{};
   int32_t m_previewHubId{-1};
   ossia::flat_map<int32_t, Preview> m_previews;
+  //! The last tick that was not in a pause. Written by GfxExecutionAction.
+  std::atomic<uint64_t> m_playedTick{};
   int32_t m_nextPreview{1};
 
   void run_commands();
@@ -297,11 +330,16 @@ private:
   ossia::flat_set<int32_t> m_disownedPending;
   bool isDisownedPending(int32_t index);
 
+  //! Written by GfxExecutionAction::endTick, read by updateGraph: neither waits
+  //! for the other.
+  ossia::triple_buffer_raw<EdgeSpec, GfxConnections> m_connections{1024};
+
   std::mutex edges_lock;
-  ossia::flat_set<EdgeSpec> new_edges TS_GUARDED_BY(edges_lock);
   ossia::flat_set<EdgeSpec> edges TS_GUARDED_BY(edges_lock);
   ossia::flat_set<EdgeSpec> preview_edges TS_GUARDED_BY(edges_lock);
-  std::atomic_bool edges_changed{};
+  std::vector<int32_t> m_keptNodes;
+  //! Some connections could not be made yet: updateGraph tries them again
+  bool m_retryEdges{};
   bool m_fullRebuildThisFrame{};
 
   score::HighResolutionTimer* m_no_vsync_timer{};

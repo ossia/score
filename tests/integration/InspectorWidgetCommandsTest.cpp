@@ -13,12 +13,16 @@
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Document/BaseScenario/BaseScenario.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
+
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
 #include <QApplication>
-#include <QCheckBox>
-#include <QToolButton>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
@@ -28,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QToolButton>
 
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/TimeMode.hpp>
@@ -36,6 +41,8 @@
 #include <ossia/detail/flicks.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
 
 #include <Inspector/InspectorWidgetList.hpp>
 
@@ -394,7 +401,7 @@ TEST_CASE(
   });
 }
 
-TEST_CASE("A process is muted from its inspector, one undo step", "[integration][inspector][mute]")
+TEST_CASE("A process is bypassed and muted from its inspector, one undo step each", "[integration][inspector][mute]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -414,18 +421,70 @@ TEST_CASE("A process is muted from its inspector, one undo step", "[integration]
         if((w = f.make(objs, dc, &parent)))
           break;
     REQUIRE(w);
-    auto* mute = w->findChild<QToolButton*>(QStringLiteral("ProcessMuted"));
-    REQUIRE(mute);
-    CHECK(!mute->isChecked());
+    auto* button = w->findChild<QToolButton*>(QStringLiteral("ProcessState"));
+    REQUIRE(button);
+    CHECK(button->toolButtonStyle() == Qt::ToolButtonIconOnly);
+    CHECK(button->text().isEmpty());
+    const QString running = button->accessibleName();
 
+    const auto click = [&](Qt::KeyboardModifiers mods) {
+      const QPointF at = button->rect().center();
+      for(auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+      {
+        QMouseEvent ev{
+            type,
+            at,
+            button->mapToGlobal(at),
+            Qt::LeftButton,
+            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+            mods};
+        QCoreApplication::sendEvent(button, &ev);
+      }
+    };
     const auto steps = doc->commandStack().size();
-    mute->setChecked(true);
-    CHECK(proc->muted());
+    click(Qt::NoModifier);
+    CHECK(proc->bypassed());
     CHECK(doc->commandStack().size() == steps + 1);
-    // Undone elsewhere: the box says so
+    CHECK(button->accessibleName() != running);
+    // An automation has nothing to pass
+    CHECK(button->toolTip().contains("silent"));
+
+    click(Qt::ShiftModifier);
+    CHECK(proc->muted());
+    CHECK_FALSE(proc->bypassed());
+    CHECK(doc->commandStack().size() == steps + 2);
+
+    // Undone elsewhere: the button says so
     doc->commandStack().undo();
-    CHECK(!proc->muted());
-    CHECK(!mute->isChecked());
+    CHECK(proc->bypassed());
+    doc->commandStack().undo();
+    CHECK(proc->nodeState() == Process::NodeState::On);
+    CHECK(button->accessibleName() == running);
+  });
+}
+
+TEST_CASE("An interval is made scriptable by a button", "[integration][inspector][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(*doc)
+                    .baseInterval();
+    QWidget parent;
+    const auto widgets
+        = ctx.interfaces<Inspector::InspectorWidgetList>().make(doc->context(), {&itv}, &parent);
+    REQUIRE(!widgets.empty());
+    auto* button = widgets.front()->findChild<QToolButton*>(QStringLiteral("IntervalScriptable"));
+    REQUIRE(button);
+    CHECK(button->toolTip().startsWith("Scriptable"));
+    const auto steps = doc->commandStack().size();
+    const bool before = itv.scriptable();
+    button->click();
+    CHECK(itv.scriptable() == !before);
+    CHECK(doc->commandStack().size() == steps + 1);
+    doc->commandStack().undo();
+    CHECK(itv.scriptable() == before);
+    CHECK(button->isChecked() == before);
   });
 }
 
@@ -762,6 +821,7 @@ TEST_CASE(
 
     // What the user does is an edit
     group->setValue(3);
+    Q_EMIT group->editingFinished();
     CHECK(itv.exclusiveGroup() == 3);
     CHECK(doc->commandStack().size() == steps + 1);
   });

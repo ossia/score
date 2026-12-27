@@ -2,10 +2,13 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "Process.hpp"
 
+#include <Process/StepGrid/StepGrid.hpp>
 #include <Process/ProcessHost.hpp>
 
 #include <Process/Dataflow/PortVisibility.hpp>
 
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/InletSources.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/PresetHelpers.hpp>
@@ -13,13 +16,17 @@
 
 #include <LocalTree/ProcessComponent.hpp>
 
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/ComponentUtils.hpp>
+#include <score/model/path/Path.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/model/IdentifiedObject.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/SetIcons.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/disable_fpe.hpp>
@@ -96,7 +103,7 @@ ProcessModel::ProcessModel(
     TimeVal duration, const Id<ProcessModel>& id, const QString& name, QObject* parent)
     : Entity{id, name, parent}
     , m_duration{std::move(duration)}
-    , m_slotHeight{300}
+    , m_slotHeight{DefaultSlotHeight}
     , m_loopDuration{m_duration}
     , m_size{200, 100}
     , m_loops{false}
@@ -152,8 +159,24 @@ QString ProcessModel::prettyName() const noexcept
   // Default scripting names are address-safe; titles retain the original Unicode.
   // Authored names and serialized scripting identifiers must stay unchanged.
   if(!metadata().touchedName() && !metadata().getName().isEmpty())
-    return QStringLiteral("%1.%2").arg(prettyShortName()).arg(id().val());
+    return QStringLiteral("%1.%2")
+        .arg(prettyShortName())
+        .arg(metadata().instanceNumber().value_or(id().val()));
   return metadata().getName();
+}
+
+QString titleOf(const ProcessModel& process)
+{
+  const auto& meta = process.metadata();
+  if(meta.touchedName())
+    return meta.getName();
+  const auto kind = process.prettyShortName();
+  const auto name = process.prettyName();
+  const bool numbered
+      = name
+        == QStringLiteral("%1.%2").arg(kind).arg(
+            meta.instanceNumber().value_or(process.id().val()));
+  return name.isEmpty() || numbered ? kind : name;
 }
 
 void ProcessModel::setParentDuration(ExpandMode mode, const TimeVal& t) noexcept
@@ -297,6 +320,13 @@ void ProcessModel::ancestorStartDateChanged() { }
 
 void ProcessModel::ancestorTempoChanged() { }
 
+QByteArray ProcessModel::scenePlacement() const
+{
+  return {};
+}
+
+void ProcessModel::setScenePlacement(const QByteArray&) { }
+
 void ProcessModel::forEachControl(
     smallfun::function<void(ControlInlet&, const ossia::value&)> f) const
 {
@@ -325,13 +355,54 @@ void ProcessModel::setScriptable(bool b)
   }
 }
 
+void ProcessModel::setNodeState(NodeState s)
+{
+  if(s == m_nodeState)
+    return;
+
+  // The state that begins is told before the one that ends: whoever follows
+  // both does not see the process run between a mute and a bypass.
+  const auto old = std::exchange(m_nodeState, s);
+  if(s == NodeState::Muted)
+    mutedChanged(true);
+  else if(s == NodeState::Bypassed)
+    bypassedChanged(true);
+  if(old == NodeState::Muted)
+    mutedChanged(false);
+  else if(old == NodeState::Bypassed)
+    bypassedChanged(false);
+  nodeStateChanged(s);
+}
+
 void ProcessModel::setMuted(bool b)
 {
-  if(b != m_muted)
-  {
-    m_muted = b;
-    mutedChanged(b);
-  }
+  if(b != muted())
+    setNodeState(b ? NodeState::Muted : NodeState::On);
+}
+
+void ProcessModel::setBypassed(bool b)
+{
+  if(b != bypassed())
+    setNodeState(b ? NodeState::Bypassed : NodeState::On);
+}
+
+std::optional<BypassPorts> ProcessModel::bypassPorts() const noexcept
+{
+  const auto in = ossia::find_if(m_inlets, [](const Process::Inlet* i) {
+    return !qobject_cast<const Process::ControlInlet*>(i);
+  });
+  if(in == m_inlets.end() || m_outlets.empty())
+    return std::nullopt;
+
+  const Process::Outlet* out = m_outlets.front();
+  if((*in)->type() != out->type())
+    return std::nullopt;
+  return BypassPorts{*in, out};
+}
+
+std::vector<BypassPorts> ProcessModel::otherBypassPorts() const
+{
+  return {};
 }
 
 void ProcessModel::setLoops(bool b)
@@ -450,6 +521,17 @@ ProcessModel::magneticPosition(const QObject* o, const TimeVal t) const noexcept
   return {};
 }
 
+std::vector<std::pair<QString, ossia::value>>
+ProcessModel::namedValues(const Process::ControlInlet&) const
+{
+  return {};
+}
+
+std::vector<PatternRef> ProcessModel::patternsOf(const Process::ControlInlet&) const
+{
+  return {};
+}
+
 bool ProcessModel::externalSourceOutOfDate() const noexcept
 {
   return false;
@@ -513,6 +595,18 @@ namespace Process
 {
 ProcessHost::~ProcessHost() = default;
 
+ProcessHost::HoldPorts::HoldPorts(ProcessHost& host) noexcept
+    : m_host{host}
+{
+  m_host.m_portHolds++;
+}
+
+ProcessHost::HoldPorts::~HoldPorts()
+{
+  if(--m_host.m_portHolds == 0)
+    m_host.updatePorts();
+}
+
 ProcessHost* asHost(QObject* obj) noexcept
 {
   if(auto p = qobject_cast<ProcessModel*>(obj))
@@ -523,5 +617,49 @@ ProcessHost* asHost(QObject* obj) noexcept
 const ProcessHost* asHost(const QObject* obj) noexcept
 {
   return asHost(const_cast<QObject*>(obj));
+}
+
+bool ownedByHost(const ProcessModel& proc) noexcept
+{
+  if(proc.madeByParent())
+    return true;
+  const auto host = asHost(static_cast<const QObject*>(proc.parent()));
+  return host && host->ownsChild(proc);
+}
+
+bool isInMixedGraph(const Outlet& outlet) noexcept
+{
+  if(outlet.type() != PortType::Audio)
+    return false;
+  const auto process = qobject_cast<const ProcessModel*>(outlet.parent());
+  const auto graph = process ? asHost(process->parent()) : nullptr;
+  const auto mixer = graph ? asHost(graph->hostProcess().parent()) : nullptr;
+  return mixer && mixer->mixesGraphs();
+}
+
+static bool leavesClipByCable(const Outlet& outlet) noexcept
+{
+  if(outlet.type() == PortType::Message || outlet.cables().empty())
+    return false;
+  const auto doc = score::IDocument::try_documentFromObject(outlet);
+  return doc && ossia::any_of(outlet.cables(), [&](const Path<Cable>& path) {
+    const auto cable = path.try_find(doc->context());
+    const auto sink
+        = cable && cable->enabled() ? cable->sink().try_find(doc->context()) : nullptr;
+    const auto block
+        = sink ? qobject_cast<const ProcessModel*>(sink->parent()) : nullptr;
+    return block && block->madeByParent()
+           && !qobject_cast<const ProcessModel*>(block->parent());
+  });
+}
+
+bool isSentToParent(const Outlet& outlet) noexcept
+{
+  return outlet.propagate() && !leavesClipByCable(outlet);
+}
+
+bool isPropagated(const Outlet& outlet) noexcept
+{
+  return isSentToParent(outlet) && !(isInMixedGraph(outlet) && hasCableOn(outlet));
 }
 }

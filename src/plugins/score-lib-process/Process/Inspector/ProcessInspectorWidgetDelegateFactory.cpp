@@ -4,6 +4,7 @@
 
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
@@ -232,34 +233,12 @@ public:
       }
     }
 
-    // Bypassed: the process does not run. Undoable, as choosing between the
-    // alternative takes of a recording is. Drawn as the interval's own mute:
-    // the power sign in the accent while it runs.
+    // Whether it runs, passes its input or is silent
     {
-      auto mute = new QToolButton;
-      mute->setObjectName(QStringLiteral("ProcessMuted"));
-      mute->setIcon(makeIcons(
-          QStringLiteral(":/icons/process_interval_off.png"),
-          QStringLiteral(":/icons/process_interval_off.png"),
-          QStringLiteral(":/icons/process_interval_on.png"),
-          QStringLiteral(":/icons/process_interval_off.png")));
-      score::setHelp(
-          mute, tr("Bypass"),
-          tr("Bypass\nThe process does not run at all while bypassed: it produces "
-             "nothing."));
-      mute->setAutoRaise(true);
-      score::setSkinIconSize(mute, 28);
-      mute->setCheckable(true);
-      mute->setChecked(process.muted());
-      connect(mute, &QToolButton::toggled, this, [&](bool b) {
-        if(b != process.muted())
-          CommandDispatcher<>{doc.commandStack}.submit<SetProcessMuted>(process, b);
-      });
-      con(process, &ProcessModel::mutedChanged, this, [mute](bool b) {
-        if(b != mute->isChecked())
-          mute->setChecked(b);
-      });
-      m_buttons->addWidget(mute);
+      auto state = new NodeStateWidget{process, doc, this};
+      state->setObjectName(QStringLiteral("ProcessState"));
+      score::setSkinIconSize(state, 28);
+      m_buttons->addWidget(state);
     }
 
     // Scriptable: published in the local device under its name

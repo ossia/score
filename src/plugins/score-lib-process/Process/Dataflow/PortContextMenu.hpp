@@ -4,9 +4,15 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
+
 class QMenu;
 class QObject;
 class QPointF;
+namespace score
+{
+struct DocumentContext;
+}
 namespace Process
 {
 class Port;
@@ -24,6 +30,19 @@ public:
   ~PortContextMenuFactory() override;
   virtual void
   setupMenu(QMenu& menu, const Process::Port& port, const Process::Context& ctx) = 0;
+  //! Same, on the name of the port in the inspector. Nothing by default
+  virtual void setupInspectorMenu(
+      QMenu& menu, const Process::Port& port, const score::DocumentContext& ctx);
+  //! Opens the values that the port follows, e.g. those of the scenes; false if
+  //! there is nothing to open. Nothing by default
+  virtual bool
+  openFollowedValues(const Process::Port& port, const score::DocumentContext& ctx);
+  //! Whether there is something that the port can follow where it is, e.g.
+  //! scenes. No by default
+  virtual bool canFollow(const Process::Port& port) const;
+  //! Calls f, as long as the receiver is there, when canFollow may have changed.
+  virtual void onCanFollowChanged(
+      const Process::Port& port, const QObject& receiver, std::function<void()> f);
 };
 
 class SCORE_LIB_PROCESS_EXPORT PortContextMenuFactoryList final

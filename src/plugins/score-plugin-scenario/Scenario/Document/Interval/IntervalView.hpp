@@ -95,6 +95,12 @@ public:
     m_dropTarget = b;
     update();
   }
+  //! What is dragged would go in the interval, away from its line
+  void setContentDropTarget(bool b)
+  {
+    m_contentDropTarget = b;
+    update();
+  }
 
 public:
   void requestOverlayMenu(QPointF arg_1)
@@ -111,7 +117,7 @@ protected:
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
 public:
-  //! What a drop at `pos` (in this item, or in its header) does
+  //! What a drop at `pos` does
   bool drop(QPointF pos, const QMimeData& mime);
 
 protected:
@@ -143,6 +149,7 @@ protected:
   bool m_warning : 1;
   bool m_waiting : 1;
   bool m_dropTarget : 1;
+  bool m_contentDropTarget : 1;
   bool m_rigid : 1;
   IntervalExecutionState m_state : 2;
 };

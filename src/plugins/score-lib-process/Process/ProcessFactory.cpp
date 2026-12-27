@@ -168,6 +168,12 @@ std::function<void(const ProcessModel&)>& fullViewHandler()
 }
 }
 
+bool LayerFactory::dropOnNode(
+    const Process::ProcessModel&, const QMimeData&, const score::DocumentContext&) const
+{
+  return false;
+}
+
 void showFullView(const ProcessModel& proc)
 {
   // Queued: the request often comes from an item of the view it replaces,
@@ -248,6 +254,11 @@ LayerFactoryList::findDefaultFactory(const UuidKey<ProcessModel>& proc) const
       return &fac;
   }
   return nullptr;
+}
+
+void ProcessModelFactory::begin(
+    const ProcessModel&, const std::function<void(score::Command*)>&) const
+{
 }
 
 QString ProcessModelFactory::customConstructionData() const noexcept

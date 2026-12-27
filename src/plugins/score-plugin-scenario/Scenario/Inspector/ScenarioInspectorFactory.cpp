@@ -85,9 +85,9 @@ void InspectorWidgetDelegateFactory::addButtons(
         groups, QObject::tr("Exclusive groups"),
         QObject::tr(
             "Starting an interval stops the running intervals of its exclusive "
-            "group, set in the inspector of each interval; intervals in no group, "
-            "and the other groups, keep playing. Like the tracks of a clip "
-            "launcher."));
+            "group; the other groups keep playing, as the tracks of a clip launcher "
+            "do. Each interval then has an Exclusive group in its inspector: None "
+            "until it is given one, and it then stops nothing."));
     groups->setCheckable(true);
     groups->setAutoRaise(true);
     groups->setChecked(model.exclusiveGroups());

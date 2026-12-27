@@ -17,6 +17,7 @@
 #include <Automation/AutomationPresenter.hpp>
 #include <Automation/AutomationProcessMetadata.hpp>
 #include <Automation/AutomationView.hpp>
+#include <Automation/AutomationThumbnail.hpp>
 #include <Automation/Commands/AutomationCommandFactory.hpp>
 #include <Automation/Inspector/AutomationInspectorFactory.hpp>
 #include <Automation/Inspector/AutomationStateInspectorFactory.hpp>
@@ -37,6 +38,12 @@
 #include <Color/GradientPresenter.hpp>
 #include <Color/GradientView.hpp>
 
+#include <Messages/MessagesExecution.hpp>
+#include <Messages/MessagesInspector.hpp>
+#include <Messages/MessagesModel.hpp>
+#include <Messages/MessagesPresenter.hpp>
+#include <Messages/MessagesView.hpp>
+#include <Messages/MessagesThumbnail.hpp>
 #include <score_plugin_automation_commands_files.hpp>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Automation::LayerPresenter)
@@ -69,6 +76,8 @@ public:
     txt += "  Max: ";
     txt += QString::number(model.max());
     m_line = Process::makeGlyphs(txt, pen);
+    m_lastText = txt;
+    m_lastPen = &pen;
     update();
     updatePorts();
   }
@@ -103,6 +112,13 @@ class GradientLayerFactory final
 };
 }
 
+namespace Messages
+{
+using MessagesFactory = Process::ProcessFactory_T<Messages::ProcessModel>;
+using MessagesLayerFactory = Process::LayerFactory_T<
+    Messages::ProcessModel, Messages::Presenter, Messages::View>;
+}
+
 score_plugin_automation::score_plugin_automation() = default;
 score_plugin_automation::~score_plugin_automation() = default;
 
@@ -112,12 +128,14 @@ std::vector<score::InterfaceBase*> score_plugin_automation::factories(
   return instantiate_factories<
       score::ApplicationContext,
       FW<Process::ProcessModelFactory, Automation::AutomationFactory,
-         Gradient::GradientFactory>,
+         Gradient::GradientFactory, Messages::MessagesFactory>,
       FW<Process::LayerFactory, Automation::AutomationLayerFactory,
-         Gradient::GradientLayerFactory>,
+         Gradient::GradientLayerFactory, Messages::MessagesLayerFactory>,
+      FW<Process::ThumbnailPainter, Automation::ThumbnailPainter,
+         Messages::ThumbnailPainter>,
       FW<Inspector::InspectorWidgetFactory, Automation::StateInspectorFactory,
          Automation::PointInspectorFactory, Automation::InspectorFactory,
-         Gradient::InspectorFactory>,
+         Gradient::InspectorFactory, Messages::InspectorFactory>,
 
       FW<LocalTree::ProcessComponentFactory, LocalTree::AutomationComponentFactory>,
       FW<Process::ProcessDropHandler, Automation::ValueTakeDropHandler>,
@@ -126,7 +144,8 @@ std::vector<score::InterfaceBase*> score_plugin_automation::factories(
          //, Interpolation::Executor::ComponentFactory,
 
          Automation::RecreateOnPlay::ComponentFactory,
-         Gradient::RecreateOnPlay::ComponentFactory>>(ctx, key);
+         Gradient::RecreateOnPlay::ComponentFactory,
+         Messages::RecreateOnPlay::ComponentFactory>>(ctx, key);
 }
 
 std::pair<const CommandGroupKey, CommandGeneratorMap>
@@ -134,6 +153,7 @@ score_plugin_automation::make_commands()
 {
   using namespace Automation;
   using namespace Gradient;
+  using namespace Messages;
   std::pair<const CommandGroupKey, CommandGeneratorMap> cmds{
       CommandFactoryName(), CommandGeneratorMap{}};
 

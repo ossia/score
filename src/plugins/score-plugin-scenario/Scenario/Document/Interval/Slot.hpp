@@ -48,6 +48,7 @@ struct FullSlot
 {
   Id<Process::ProcessModel> process;
   bool nodal{};
+  bool operator==(const FullSlot&) const noexcept = default;
 };
 using FullRack = std::vector<FullSlot>;
 class IntervalModel;

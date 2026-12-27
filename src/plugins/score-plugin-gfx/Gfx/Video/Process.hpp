@@ -52,6 +52,8 @@ public:
 
   void mapExternalFiles(Process::ExternalFileMap& map) override;
 
+  bool isMissing() const noexcept { return m_missing.missing(); }
+
   double nativeTempo() const noexcept;
   void setNativeTempo(double);
   void nativeTempoChanged(double t) W_SIGNAL(nativeTempoChanged, t);
@@ -113,6 +115,7 @@ private:
   void probeFile();
 
   QString m_path;
+  score::MissingFile m_missing;
   score::gfx::ScaleMode m_scaleMode{};
   score::gfx::PlaybackMode m_playbackMode{};
   ::Video::OutputFormat m_outputFormat{};

@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "StateInspectorWidget.hpp"
 
+#include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/Cohesion/RefreshStates.hpp>
 #include <Scenario/Commands/Cohesion/SnapshotParameters.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>

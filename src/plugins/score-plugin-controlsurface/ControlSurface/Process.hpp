@@ -7,12 +7,15 @@
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <ControlSurface/Metadata.hpp>
+#include <LocalTree/AddressHolder.hpp>
 
 #include <ossia/detail/hash_map.hpp>
 
 #include <score_plugin_controlsurface_export.h>
 
 #include <vector>
+
+#include <verdigris>
 
 namespace Device
 {
@@ -82,7 +85,9 @@ Process::ControlInlet* makeControlFromType(
     const Id<Process::Port>& id, const Device::FullAddressAccessorSettings& addr,
     QObject* parent);
 
-class SCORE_PLUGIN_CONTROLSURFACE_TEST_EXPORT Model final : public Process::ProcessModel
+class SCORE_PLUGIN_CONTROLSURFACE_TEST_EXPORT Model final
+    : public Process::ProcessModel
+    , public LocalTree::AddressHolder
 {
   SCORE_SERIALIZE_FRIENDS
   PROCESS_METADATA_IMPL(ControlSurface::Model)
@@ -114,6 +119,17 @@ public:
   void removeControl(const Id<Process::Port>& id);
 
   const address_map& outputAddresses() const noexcept { return m_outputAddresses; }
+  void setOutputAddresses(address_map addresses);
+
+  void forEachAddress(
+      const std::function<void(const State::AddressAccessor&)>& f) const override;
+  void mapAddresses(const LocalTree::AddressMapping& map) override;
+  score::Command* changeAddresses(const LocalTree::AddressMapping& map) const override;
+  QString holderName() const override;
+  void onAddressesChanged(QObject& receiver, std::function<void()> f) override;
+
+  void outputAddressesChanged()
+      E_SIGNAL(SCORE_PLUGIN_CONTROLSURFACE_TEST_EXPORT, outputAddressesChanged)
 
 private:
   QString prettyName() const noexcept override;
@@ -121,6 +137,8 @@ private:
   void setDurationAndScale(const TimeVal& newDuration) noexcept override;
   void setDurationAndGrow(const TimeVal& newDuration) noexcept override;
   void setDurationAndShrink(const TimeVal& newDuration) noexcept override;
+
+  std::optional<address_map> mapped(const LocalTree::AddressMapping& map) const;
 
   address_map m_outputAddresses;
 

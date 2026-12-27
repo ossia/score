@@ -124,6 +124,12 @@ void EditJsContext::fail(const QString& message) const
     qWarning().noquote() << message;
 }
 
+void EditJsContext::unavailable(const char* function, const char* what) const
+{
+  raise(QStringLiteral("Editor.%1: this score has no %2")
+            .arg(QLatin1String(function), QLatin1String(what)));
+}
+
 QObject* EditJsContext::ret(QObject* obj) const
 {
   if(!obj || qobject_cast<Handle*>(obj) || !modes().handles)
@@ -191,7 +197,7 @@ QObject* EditJsContext::callingScriptUI() const
 
 QObject* EditJsContext::handle(QJSValue v)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
 
@@ -232,8 +238,10 @@ QVariantList EditJsContext::findByTag(QString key)
 
 QVariantList EditJsContext::findByTag(QString key, QJSValue value)
 {
+  if(!readArguments("findByTag", {}, {}, {&value}))
+    return {};
   QVariantList res;
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return res;
 
@@ -266,11 +274,13 @@ QJSValue EditJsContext::observe(QJSValue target, QString what, QJSValue callback
 QJSValue EditJsContext::observe(
     QJSValue target, QString what, QJSValue callback, QJSValue options)
 {
+  if(!readArguments("observe", {}, {}, {&options}))
+    return {};
   const bool initial = options.isBool()
                            ? options.toBool()
                            : options.property(QStringLiteral("initial")).toBool();
-  auto doc = ctx();
-  if(!doc)
+  auto doc = readCtx();
+  if(!doc || (!options.isBool() && !checkOptions(options, "observe", {"initial"})))
     return {};
   auto engine = qjsEngine(this);
   if(!engine)
@@ -328,6 +338,13 @@ QJSValue EditJsContext::observe(
 
   auto obs = new Observation{
       *engine, doc->document, targetHandle, *kind, callback, this, initial};
+  if(!obs->follows())
+  {
+    delete obs;
+    raise(QStringLiteral("Editor.observe: %1 has no \"%2\"")
+              .arg(describe(target.toQObject()), what));
+    return {};
+  }
   QJSEngine::setObjectOwnership(obs, QJSEngine::CppOwnership);
 
   // Gone with the script that asked for it: a ScriptUI closed or reloaded, a
@@ -368,6 +385,8 @@ void EditJsContext::setTagsImpl(QObject* obj, QVariantMap tags, const char* func
 
 void EditJsContext::setTag(QObject* obj, QString key, QJSValue value)
 {
+  if(!readArguments("setTag", {&obj}, {}, {&value}))
+    return;
   obj = unwrap(obj);
   auto md = Scenario::Command::ChangeElementTags::metadataOf(obj);
   auto tags = md ? md->getTags() : QVariantMap{};
@@ -380,6 +399,8 @@ void EditJsContext::setTag(QObject* obj, QString key, QJSValue value)
 
 void EditJsContext::setTags(QObject* obj, QJSValue tags)
 {
+  if(!readArguments("setTags", {&obj}, {}, {&tags}))
+    return;
   obj = unwrap(obj);
   if(!tags.isObject() || tags.isArray())
   {
@@ -397,7 +418,7 @@ void EditJsContext::removeTag(QObject* obj, QString key)
 QVariantMap EditJsContext::tags(QObject* obj)
 {
   obj = unwrap(obj);
-  if(!ctx())
+  if(!readCtx())
     return {};
   if(auto md = Scenario::Command::ChangeElementTags::metadataOf(obj))
     return md->getTags();
@@ -411,7 +432,7 @@ QVariant EditJsContext::tag(QObject* obj, QString key)
 
 bool EditJsContext::isPlaying()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return false;
   auto plug = doc->findPlugin<Execution::DocumentPlugin>();
@@ -420,7 +441,7 @@ bool EditJsContext::isPlaying()
 
 QJSValue EditJsContext::whenStopped()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   auto engine = qjsEngine(this);
   if(!doc || !engine)
     return {};

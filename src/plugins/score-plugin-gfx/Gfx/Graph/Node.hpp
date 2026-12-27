@@ -160,6 +160,9 @@ public:
    */
   std::vector<std::shared_ptr<PreviewTap>> previewTaps;
 
+  //! How many ticks there were when the execution last ran it, 0: never
+  uint64_t ranAt{};
+
   /**
    * @brief Render target info
    * 

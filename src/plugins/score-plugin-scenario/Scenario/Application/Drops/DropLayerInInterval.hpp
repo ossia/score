@@ -22,12 +22,12 @@ draggedFromHere(const rapidjson::Value& json, const score::DocumentContext& ctx)
 //! null if there is none.
 SCORE_PLUGIN_SCENARIO_EXPORT rapidjson::Document
 draggedAsCopy(const rapidjson::Value& json);
-//! Removes @p itv, a box whose last process, @p moved, was dragged away, with
-//! its end state, when nothing comes after it and nobody wrote anything in
-//! what would go: a name, a comment, a trigger, a condition...
-SCORE_PLUGIN_SCENARIO_EXPORT void removeEmptiedBox(
-    Scenario::Command::Macro& m, const IntervalModel& itv,
-    const Process::ProcessModel& moved);
+//! From the header of a slot, and not from a node or a list
+SCORE_PLUGIN_SCENARIO_EXPORT bool isSlotDrag(const QMimeData& mime);
+//! Once a process was dragged by its slot out of @p itv: removes a box that has
+//! no other, with its end state, when that state is empty and nothing follows.
+SCORE_PLUGIN_SCENARIO_EXPORT void
+removeEmptiedBox(Scenario::Command::Macro& m, const IntervalModel& itv);
 //! The current processes of this document that such a drag refers to
 SCORE_PLUGIN_SCENARIO_EXPORT std::vector<const Process::ProcessModel*>
 draggedProcesses(const rapidjson::Value& json, const score::DocumentContext& ctx);
@@ -36,13 +36,16 @@ class DropLayerInInterval final : public IntervalDropHandler
 {
   SCORE_CONCRETE("9df2eac6-6680-43cc-9634-60324416ba04")
 
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const override;
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF p,
       const QMimeData& mime) override;
 
 public:
   //! False if there was nothing to drop, or the process could not move here.
-  static bool perform(
+  SCORE_PLUGIN_SCENARIO_EXPORT static bool perform(
       const IntervalModel& interval, const score::DocumentContext& doc,
       Scenario::Command::Macro& m, const rapidjson::Document& json);
 };

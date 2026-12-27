@@ -98,8 +98,8 @@ private:
   };
   ossia::hash_map<const Process::ProcessModel*, ProcessWatch> m_processes;
 
-  bool m_scheduled{};
-  int m_commandIndex{};
   std::size_t m_builds{};
+  int m_commandIndex{};
+  bool m_scheduled{};
 };
 }

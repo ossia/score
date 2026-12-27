@@ -7,6 +7,9 @@
 
 #include <score_plugin_scenario_export.h>
 
+#include <optional>
+#include <utility>
+#include <vector>
 #include <verdigris>
 class OngoingCommandDispatcher;
 namespace Scenario
@@ -34,6 +37,20 @@ public:
   virtual score::IndirectContainer<StateModel> getStates() const = 0;
   virtual score::IndirectContainer<EventModel> getEvents() const = 0;
   virtual score::IndirectContainer<TimeSyncModel> getTimeSyncs() const = 0;
+
+  //! Where its date zero is, in the time of the interval it plays in. A clip,
+  //! placed on a track, does not start with it.
+  virtual TimeVal contentShift() const noexcept { return TimeVal::zero(); }
+
+  //! One of its dates, in the time of the interval it plays in, if it has one there.
+  virtual std::optional<TimeVal> dateAround(TimeVal date) const noexcept
+  {
+    return date + contentShift();
+  }
+
+  //! The parts of its interval, by date, which it never plays: a clip has a
+  //! window on its content.
+  virtual std::vector<std::pair<TimeVal, TimeVal>> unplayed() const { return {}; }
 };
 
 static const constexpr auto startId_val = 0;

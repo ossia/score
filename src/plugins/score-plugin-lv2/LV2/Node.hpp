@@ -178,9 +178,10 @@ struct lv2_node final : public ossia::graph_node
   //! stopped: the first run of a play says "stopped" first (the instance
   //! lives on from the previous play).
   bool m_sendStopped{true};
-  //! Set by the process when the transport stops: the next (empty) tick tells
-  //! the plug-in, runs it once, and nothing else.
-  bool mustStop{};
+  //! Counts the stops of the process: the empty tick each requests tells the
+  //! plug-in, runs it once, and nothing else. The ticks before it play.
+  int mustStop{};
+  bool m_stopping{};
   //! The position buffers hold a position: a run happened.
   bool m_timeForged{};
   //! What the positions are written with
@@ -1413,9 +1414,9 @@ struct lv2_node final : public ossia::graph_node
     };
     if(!timePositionBuffer || !m_timeForged)
       return;
-    if(m_sendStopped || mustStop || v.instance_holder->missed_stop)
+    if(m_sendStopped || m_stopping || v.instance_holder->missed_stop)
       write(stoppedPositionBuffer.get());
-    if(!mustStop)
+    if(!m_stopping)
       write(timePositionBuffer.get());
   }
 
@@ -1615,10 +1616,12 @@ struct lv2_node final : public ossia::graph_node
   void run_tick(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept
   {
     // Before the paused check: the tick requested by stop() is empty.
-    if(mustStop)
+    if(mustStop > 0 && tk.paused())
     {
+      m_stopping = true;
       stop_voices();
-      mustStop = false;
+      m_stopping = false;
+      mustStop--;
       m_sendStopped = true;
       return;
     }

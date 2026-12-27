@@ -1,4 +1,5 @@
 #include <score/graphics/InfiniteScroller.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
 #include <score/model/Skin.hpp>
 
@@ -164,10 +165,15 @@ bool QGraphicsNoteChooser::sceneEvent(QEvent* event)
   return QGraphicsItem::sceneEvent(event);
 }
 
-static QString noteText(int n)
+QString noteName(int n)
 {
   static constexpr QStringView lit[12]{u"C",  u"C#", u"D",  u"D#", u"E",  u"F",
                                        u"F#", u"G",  u"G#", u"A",  u"A#", u"B"};
+  return QString{"%1%2"}.arg(lit[n % 12]).arg(n / 12 - 1);
+}
+
+static QString noteText(int n)
+{
   switch(n)
   {
     case -1:
@@ -175,7 +181,7 @@ static QString noteText(int n)
     case -2:
       return "SL";
     default:
-      return QString{"%1%2"}.arg(lit[n % 12]).arg(n / 12 - 1);
+      return noteName(n);
   }
 }
 
@@ -198,9 +204,12 @@ void QGraphicsNoteChooser::paint(
   if(m_format)
   {
     const QRectF r = boundingRect();
-    const QString text = painter->fontMetrics().elidedText(
-        m_format(m_value), Qt::ElideRight, r.width());
-    painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, text);
+    // With dots only where enough is left to read
+    static constexpr double min_elided = 40.;
+    QString text = m_format(m_value);
+    if(r.width() >= min_elided)
+      text = painter->fontMetrics().elidedText(text, Qt::ElideRight, r.width());
+    drawTextIn(*painter, r, Qt::AlignLeft, text);
   }
   else
   {

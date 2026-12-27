@@ -153,6 +153,12 @@ void ProbeItem::timerEvent(QTimerEvent*)
   if(m_tap && (!exec || !exec->isPlaying()))
     m_tap.reset();
 
+  // What an outlet gives can come from one clip, then from another
+  if(m_texture.attached() && m_port)
+    if(const auto src = probedTexture(*m_port, m_context);
+       src.node != score::gfx::invalid_node_index)
+      m_texture.setProducer(src);
+
   // The texture preview renders on its own: it is redrawn at the event rate
   const bool changed
       = drain() || m_texture.attached() || had_tap != bool(m_tap) || setting_changed;

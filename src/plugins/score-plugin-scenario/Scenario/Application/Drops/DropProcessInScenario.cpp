@@ -5,7 +5,10 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
+#include <score/selection/SelectionDispatcher.hpp>
+
 #include <QApplication>
+#include <QPointer>
 
 namespace Scenario
 {
@@ -157,14 +160,41 @@ bool DropProcessInScenario::drop(
 
   // Those of the drop: the chooser's menu sees keys released before a click
   const auto mods = qApp->keyboardModifiers();
+  // The menu runs its own event loop: the scenario can go away meanwhile
+  const QPointer alive{&pres};
+  if(mime.hasUrls())
+    for(const auto& other : ctx.app.interfaces<IntervalFileDropList>())
+    {
+      const auto content = other.inNewBox(ctx, pres, mime);
+      if(!alive)
+        return true;
+      if(!content)
+        continue;
+      if(!content->make)
+        return true;
+      // One box, whatever Shift does with processes
+      DropProcessInScenarioHelper dropper{
+          m_magnetic, pres, pos, content->duration, mods & ~Qt::ShiftModifier};
+      const auto made = content->make(dropper.macro(), dropper.interval());
+      if(!content->name.isEmpty())
+        dropper.macro().submit(
+            new Command::ChangeElementName{dropper.interval(), content->name});
+      dropper.commit();
+      score::SelectionDispatcher{ctx.selectionStack}.select(made);
+      return true;
+    }
+
   bool cancelled{};
-  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
-     !res.empty())
+  auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
+  if(!alive)
+    return true;
+  if(!res.empty())
   {
     auto t = handlers.getMaxDuration(res).value_or(TimeVal::fromMsecs(10000.));
     DropProcessInScenarioHelper dropper(m_magnetic, pres, pos, t, mods);
 
     score::Dispatcher_T disp{dropper.macro()};
+    Selection dropped;
     for(const auto& proc : res)
     {
       Process::ProcessModel* p = dropper.addProcess(
@@ -173,6 +203,8 @@ bool DropProcessInScenario::drop(
             return m.createProcessInNewSlot(itv, proc.creation);
           },
           proc.duration ? *proc.duration : t);
+      if(p)
+        dropped.append(*p);
       if(p && proc.setup)
       {
         proc.setup(*p, disp);
@@ -190,6 +222,7 @@ bool DropProcessInScenario::drop(
     }
 
     dropper.commit();
+    score::SelectionDispatcher{ctx.selectionStack}.select(dropped);
     return true;
   }
   return cancelled;

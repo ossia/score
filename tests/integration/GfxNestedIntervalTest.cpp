@@ -58,7 +58,7 @@
 // The incremental-edit half, following tests/gfx/GfxEdgeConsumeLatch.cpp:
 // SCORE_GFX_TRACE=1 makes GfxContext::updateGraph print
 //     GFX-EDGES consume old=<n> new=<n> full=<0|1>
-// at the decision point, inside the edges_changed.exchange(false) block.
+// at the decision point, inside the block that consumes the connections.
 // full=1 routes through recompute_connections(), full=0 through
 // incrementalEdgeUpdate. The child's merged log is split at MARK-BEFORE /
 // MARK-DURING / MARK-AFTER lines the script prints right after each grab;
@@ -99,7 +99,7 @@
 // trace assertion goes red while the colour assertions stay green): insert
 //     m_fullRebuildThisFrame = true;
 // in src/plugins/score-plugin-gfx/Gfx/GfxContext.cpp immediately before the
-// SCORE_GFX_TRACE fprintf, inside the `if(edges_changed.exchange(false))`
+// SCORE_GFX_TRACE fprintf, inside the consuming
 // block. Both transition consumes then print full=1 and take
 // recompute_connections(); a full rebuild still renders the correct picture,
 // so the three colour phases stay green and only the trace assertions go red.

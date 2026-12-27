@@ -5,6 +5,7 @@
 
 #include <Process/Commands/EditPort.hpp>
 
+#include <LocalTree/ScriptableReference.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Event/SetCondition.hpp>
 #include <Scenario/Commands/ReplaceAddresses.hpp>
@@ -151,6 +152,10 @@ QString SearchReplaceWidget::getObjectName(const QObject* o)
     res += process;
     res += " - Output)";
     return res;
+  }
+  else if(auto holder = dynamic_cast<const LocalTree::AddressHolder*>(o))
+  {
+    return holder->holderName();
   }
   return {};
 }

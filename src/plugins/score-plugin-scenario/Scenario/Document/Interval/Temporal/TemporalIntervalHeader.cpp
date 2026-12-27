@@ -5,6 +5,8 @@
 
 #include "TemporalIntervalPresenter.hpp"
 
+#include <State/MessageListSerialization.hpp>
+
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -12,6 +14,7 @@
 #include <Scenario/Commands/Interval/SetMuteSolo.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SceneButton.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -26,8 +29,10 @@
 #include <core/application/ApplicationSettings.hpp>
 
 #include <QGraphicsScene>
+#include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QMimeData>
 #include <QPainter>
 #include <QPen>
 #include <QPoint>
@@ -86,7 +91,8 @@ void TemporalIntervalHeader::paint(
   // view.
   // We have to compute the visible part of the header
 
-  auto [x, moved] = m_bounder.bound(this, 5., m_textRectCache.width());
+  auto [x, moved] = m_bounder.bound(
+      this, 5., m_textRectCache.width() + scenesWidth());
   double rack_button_offset = 0.;
 
   auto& itv = m_presenter.model();
@@ -117,11 +123,7 @@ void TemporalIntervalHeader::paint(
   if(vector_gui)
   {
     const auto& model = m_presenter.model().metadata();
-    const auto& label = model.getLabel();
-    const auto& name = model.getName();
-    const auto& text = (m_state != State::Hidden || m_overlay)
-                           ? (label.isEmpty() ? name : label)
-                           : label;
+    const auto text = this->text();
 
     if(!text.isEmpty())
     {
@@ -162,6 +164,14 @@ void TemporalIntervalHeader::updateButtons()
   }
 
   pos += m_textRectCache.width() + 5.;
+  if(m_scenes)
+    m_scenes->setRoom(m_width - pos - 10.);
+  if(const double w = scenesWidth(); w > 0.)
+  {
+    // On the line of the icons, which are 20 pixels high
+    m_scenes->setPos(pos, (20. - SceneReadout::Height) / 2.);
+    pos += w + 5.;
+  }
   if(m_mute)
   {
     m_mute->setPos(pos, 0.);
@@ -202,8 +212,8 @@ void TemporalIntervalHeader::updateOverlay()
 
   bool needsRackButton = !itv.processes.empty();
   bool needsMute = overlayVisible;
-  bool needsPlay = overlayVisible && grand_parent_executing;
-  bool needsStop = overlayVisible && grand_parent_executing;
+  bool needsPlay = (overlayVisible || itv.startWaits()) && grand_parent_executing;
+  bool needsStop = (overlayVisible || itv.stopWaits()) && grand_parent_executing;
   bool needsSpeed = overlayVisible && m_executing;
 
   prepareGeometryChange();
@@ -220,17 +230,14 @@ void TemporalIntervalHeader::updateOverlay()
   }
   else if(!hadRackButton && needsRackButton)
   {
-    m_rackButton = new score::QGraphicsSelectablePixmapToggle{
-        pixmaps.roll, pixmaps.roll_selected, pixmaps.unroll, pixmaps.unroll_selected,
-        this};
+    m_rackButton = new score::QGraphicsPixmapToggle{pixmaps.roll, pixmaps.unroll, this};
     m_rackButton->setToolTip(
         tr("Rack folding\nUnroll or re-roll the processes in this interval."));
 
     connect(
-        m_rackButton, &score::QGraphicsSelectablePixmapToggle::toggled, &m_presenter,
+        m_rackButton, &score::QGraphicsPixmapToggle::toggled, &m_presenter,
         [this] { ((TemporalIntervalPresenter&)m_presenter).changeRackState(); });
 
-    m_rackButton->setSelected(overlayVisible);
     m_overlay = true;
   }
 
@@ -295,6 +302,11 @@ void TemporalIntervalHeader::updateOverlay()
           const_cast<IntervalModel*>(&this->m_presenter.model()));
     });
   }
+
+  if(m_play)
+    m_play->setBlinking(itv.startWaits());
+  if(m_stop)
+    m_stop->setBlinking(itv.stopWaits());
 
   /// Speed slider ///
   if(hadSpeed && !needsSpeed)
@@ -368,6 +380,8 @@ void TemporalIntervalHeader::updateShape() noexcept
     rack_button_offset += interval_header_rack_button_spacing;
 
   double buttons_width = rack_button_offset + 5.;
+  if(const double w = scenesWidth(); w > 0.)
+    buttons_width += w + 5.;
 
   if(m_mute)
     buttons_width += interval_header_button_spacing;
@@ -395,17 +409,43 @@ void TemporalIntervalHeader::setState(IntervalHeader::State s)
   updateOverlay();
 }
 
+double TemporalIntervalHeader::scenesWidth() const noexcept
+{
+  return m_scenes ? m_scenes->width() : 0.;
+}
+
+QString TemporalIntervalHeader::text() const
+{
+  const auto& itv = m_presenter.model();
+  const auto& label = itv.metadata().getLabel();
+  // With scenes, the name does not come and go with the mouse: their button
+  // would move away from it
+  const bool named = m_state != State::Hidden || m_overlay || m_scenes;
+  return named && label.isEmpty() ? itv.metadata().getName() : label;
+}
+
 void TemporalIntervalHeader::on_textChanged()
 {
   prepareGeometryChange();
+  const auto& interval = m_presenter.model();
+  if(const bool shown = interval.scenes(); shown != bool(m_scenes))
+  {
+    delete m_scenes;
+    m_scenes = shown ? new SceneButton{interval, this} : nullptr;
+    if(m_scenes)
+      m_scenes->widthChanged = [this] {
+        updateButtons();
+        update();
+      };
+  }
+  else if(m_scenes)
+  {
+    m_scenes->refresh();
+  }
   const auto& skin = Process::Style::instance();
   const auto& font = skin.skin.Bold10Pt;
   const auto& model = m_presenter.model().metadata();
-  const auto& label = model.getLabel();
-  const auto& name = model.getName();
-  const auto& text = (m_state != State::Hidden || m_overlay)
-                         ? (label.isEmpty() ? name : label)
-                         : label;
+  const auto text = this->text();
   if(text.isEmpty())
   {
     m_textRectCache = {};
@@ -465,19 +505,32 @@ void TemporalIntervalHeader::hoverLeaveEvent(QGraphicsSceneHoverEvent* h)
 
 void TemporalIntervalHeader::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 {
-  //m_view->dragEnterEvent(event);
-  event->ignore();
+  // Messages make a state in the scenario: an interval does not take them.
+  if(event->mimeData()->hasFormat(score::mime::messagelist()))
+  {
+    event->ignore();
+    return;
+  }
+  m_view->setDropTarget(true);
+  event->accept();
+}
+
+void TemporalIntervalHeader::dragMoveEvent(QGraphicsSceneDragDropEvent* event)
+{
+  event->accept();
 }
 
 void TemporalIntervalHeader::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 {
-  //m_view->dragLeaveEvent(event);
-  event->ignore();
+  m_view->setDropTarget(false);
+  event->accept();
 }
 
 void TemporalIntervalHeader::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  m_view->dropEvent(event);
+  const double x = m_view->mapFromScene(event->scenePos()).x();
+  event->setAccepted(m_view->drop(
+      {std::clamp(x, 0., std::max(0., m_view->defaultWidth())), 0.}, *event->mimeData()));
 }
 }
 

@@ -2321,7 +2321,7 @@ bool AddressValueWidget::focusNextPrevChild(bool next)
     if(w == this || !isAncestorOf(w))
       break;
     if((w->focusPolicy() & Qt::TabFocus) == Qt::TabFocus && !w->focusProxy()
-       && w->isEnabled() && w->isVisible())
+       && w->isEnabled() && w->isVisibleTo(this))
     {
       w->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
       return true;

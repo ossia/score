@@ -18,14 +18,22 @@
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
 #include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
+#include <Scenario/Document/Interval/AddLayerZone.hpp>
+#include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Interval/FullView/IntervalRow.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
 #include <Scenario/Document/Interval/FullView/Timebar.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPorts.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/SlotHeader.hpp>
@@ -55,9 +63,54 @@ W_OBJECT_IMPL(Scenario::FullViewIntervalPresenter)
 
 namespace Scenario
 {
-static double timeSignatureBarY = -(FullViewTopMargin - 3.);
-
 static SlotDragOverlay* full_slot_drag_overlay{};
+
+//! Above the slots of a content of which only a part is played
+class UnplayedParts final : public QGraphicsItem
+{
+public:
+  using QGraphicsItem::QGraphicsItem;
+
+  //! With `edges`, a line where each one starts and ends
+  void setParts(std::vector<QRectF> parts, double width, bool edges)
+  {
+    if(parts.empty() && m_parts.empty())
+      return;
+    prepareGeometryChange();
+    m_width = width;
+    m_edges = edges;
+    m_parts = std::move(parts);
+    m_rect = {};
+    for(const auto& part : m_parts)
+      m_rect |= part;
+    update();
+  }
+
+  QRectF boundingRect() const override { return m_rect; }
+  void paint(QPainter* p, const QStyleOptionGraphicsItem* option, QWidget*) override
+  {
+    const auto& skin = score::Skin::instance();
+    auto shade = skin.Background1.color();
+    shade.setAlpha(170);
+    for(const auto& part : m_parts)
+    {
+      p->fillRect(part & option->exposedRect, shade);
+      if(!m_edges)
+        continue;
+      p->setPen(skin.Base1.main.pen1);
+      if(part.left() > 0.)
+        p->drawLine(part.topLeft(), part.bottomLeft());
+      if(part.right() < m_width)
+        p->drawLine(part.topRight(), part.bottomRight());
+    }
+  }
+
+private:
+  std::vector<QRectF> m_parts;
+  QRectF m_rect;
+  double m_width{};
+  bool m_edges{};
+};
 
 Timebars::Timebars(FullViewIntervalPresenter& self)
     : timebar{new TimeSignatureItem{self, self.view()}}
@@ -145,8 +198,10 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
       on_rackChanged();
       return;
     }
+    updateSharedHeight();
     createSlot(s.index, m_model.fullView()[s.index]);
-    updateSlotPositions();
+    m_playedRow ? updatePositions() : updateSlotPositions();
+    fitNewNodalSlot(s);
   });
 
   con(m_model, &IntervalModel::slotRemoved, this, [this](const SlotId& s) {
@@ -158,7 +213,8 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
       return;
     }
     on_slotRemoved(s.index);
-    updateSlotPositions();
+    updateSharedHeight();
+    m_playedRow ? updatePositions() : updateSlotPositions();
   });
 
   con(m_model, &IntervalModel::slotsSwapped, this,
@@ -200,16 +256,258 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
 
   // Drops
   con(*this->view(), &IntervalView::dropReceived, this,
-      [this](const QPointF& pos, const QMimeData& mime) {
-    // A process shown alone: the rest of the interval is out of sight.
-    if(m_solo)
-      return;
-    m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-        m_context, m_model, {}, mime);
-  });
+      &FullViewIntervalPresenter::on_drop);
+
+  m_unplayed = new UnplayedParts{m_view};
+  m_unplayed->setFlag(QGraphicsItem::ItemUsesExtendedStyleOption);
+  m_unplayed->setAcceptedMouseButtons(Qt::NoButton);
+  m_unplayed->setZValue(ZPos::Header - 0.5);
+  con(m_model, &IntervalModel::unplayedChanged, this,
+      &FullViewIntervalPresenter::updateUnplayed);
+
+  con(m_model, &IntervalModel::scenesChanged, this,
+      &FullViewIntervalPresenter::updateSceneRow);
+  m_playedRow = m_context.app.interfaces<IntervalRowFactoryList>().make(m_model, m_view);
+  if(m_playedRow)
+  {
+    m_playedRow->setZoomRatio(m_zoomRatio);
+    m_playedRow->setWidth(m_model.duration.guiDuration().toPixels(m_zoomRatio));
+    placeRows();
+  }
+  updateSceneRow();
 
   // Initial state
   on_rackChanged();
+}
+
+double FullViewIntervalPresenter::topMargin() const noexcept
+{
+  return FullViewTopMargin;
+}
+
+double FullViewIntervalPresenter::slotsTop() const noexcept
+{
+  return m_sceneRow ? SceneRow::Height + 2. : 0.;
+}
+
+void FullViewIntervalPresenter::placeRows()
+{
+  if(m_sceneRow)
+    m_sceneRow->setPos(0., 2.);
+  placePlayedRow();
+}
+
+void FullViewIntervalPresenter::placePlayedRow()
+{
+  if(!m_playedRow)
+    return;
+  constexpr double inRuler = -2. - IntervalRow::Height;
+  const double top
+      = m_sceneRect.isEmpty() ? inRuler : m_view->mapFromScene(m_sceneRect.topLeft()).y();
+  m_playedRow->setPos(0., std::max(inRuler, std::round(top)));
+  m_playedRow->setFloating(top > inRuler);
+}
+
+void FullViewIntervalPresenter::shareHeight(double h)
+{
+  if(!m_playedRow || qFuzzyCompare(h, m_heightToShare))
+    return;
+  m_heightToShare = h;
+  updateSharedHeight();
+  if(!m_solo)
+    updatePositions();
+}
+
+void FullViewIntervalPresenter::updateSharedHeight()
+{
+  if(m_heightToShare <= 0.)
+    return;
+  double left = m_heightToShare - slotsTop();
+  int count = 0;
+  const auto& slts = m_model.fullView();
+  for(int i = 0; i < std::ssize(slts); i++)
+  {
+    const SlotId slot{std::size_t(i), Slot::FullView};
+    left -= SlotHeader::headerHeight() + SlotFooter::footerHeight();
+    if(m_model.sharesHeight(slot))
+      count++;
+    else
+      left -= m_model.getSlotHeight(slot);
+  }
+  constexpr double least = 80.;
+  if(count > 0)
+    const_cast<IntervalModel&>(m_model).setSharedSlotHeight(
+        std::max(least, std::floor(left / count)));
+}
+
+void FullViewIntervalPresenter::updateSceneRowWidth()
+{
+  const auto& duration = m_model.duration;
+  if(m_sceneRow)
+    m_sceneRow->setWidth(
+        duration.defaultDuration().toPixels(m_zoomRatio),
+        duration.guiDuration().toPixels(m_zoomRatio));
+}
+
+void FullViewIntervalPresenter::updateSceneRow()
+{
+  const bool shown = m_model.scenes();
+  if(shown == bool(m_sceneRow))
+    return;
+
+  if(shown)
+  {
+    m_sceneRow = new SceneRow{m_model, m_view};
+    m_sceneRow->setZoomRatio(m_zoomRatio);
+    updateSceneRowWidth();
+  }
+  else
+  {
+    m_sceneRow->setVisible(false);
+    std::exchange(m_sceneRow, nullptr)->deleteLater();
+  }
+  placeRows();
+  updateSlotPositions();
+}
+
+bool FullViewIntervalPresenter::dropOnRuler(QPointF scenePos, const QMimeData& mime)
+{
+  const auto pos = m_view->mapFromScene(scenePos);
+  return pos.y() < slotsTop() && pos.y() >= -topMargin()
+         && dropSceneMarker(m_model, TimeVal::fromPixels(pos.x(), m_zoomRatio), mime);
+}
+
+QRectF FullViewIntervalPresenter::slotRect(const Process::ProcessModel& proc) const
+{
+  const auto slot = const_cast<FullViewIntervalPresenter&>(*this).layerSlotOf(proc);
+  if(!slot || !slot->header || !slot->footer)
+    return {};
+  return slot->header->mapRectToScene(slot->header->boundingRect())
+         | slot->footer->mapRectToScene(slot->footer->boundingRect());
+}
+
+void FullViewIntervalPresenter::updateEmptyPlace()
+{
+  const bool shown = m_slots.empty() && !m_solo;
+  if(shown && !m_emptyPlace)
+    if(auto v = ::getView(*m_view))
+    {
+      m_emptyPlace = new EmptyPlace{
+          *v,
+          [this](const QMimeData& mime) {
+        return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+            m_context, m_model, mime);
+          },
+          [this](QPointF) { pickProcessToAdd(); }, m_view};
+      m_emptyPlace->onPlaceChanged = [this](Process::Place place) {
+        m_view->setContentDropTarget(place == Process::Place::Lands);
+      };
+    }
+  if(m_emptyPlace)
+  {
+    m_emptyPlace->setVisible(shown);
+    auto r = shownPart();
+    r.setTop(std::max(r.top(), slotsTop()) + 4.);
+    m_emptyPlace->setRect(r.isValid() ? r : QRectF{});
+  }
+
+  const bool more = !m_slots.empty() && !m_solo;
+  if(more && !m_addLayer)
+    m_addLayer = new AddLayerZone{
+        {.takes = [this](const QMimeData& mime) {
+      return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+          m_context, m_model, mime);
+    },
+         .clicked = [this] { pickProcessToAdd(); },
+         .dropped = [this](QPointF pos, const QMimeData& mime) { on_drop(pos, mime); }},
+        m_view};
+  if(m_addLayer)
+  {
+    m_addLayer->setVisible(more);
+    // After the last line of the last layer
+    const auto r = shownPart();
+    m_addLayer->setRect(
+        {r.x(), 2. + rackHeight(), std::max(0., r.width()),
+         IntervalHeader::headerHeight() - 2.});
+  }
+}
+
+QRectF FullViewIntervalPresenter::shownPart() const
+{
+  auto r = m_view->mapRectFromScene(m_sceneRect);
+  r.setLeft(std::max(r.left(), 0.));
+  r.setRight(std::min(r.right(), m_view->boundingRect().right()));
+  return r;
+}
+
+void FullViewIntervalPresenter::on_drop(QPointF pos, const QMimeData& mime)
+{
+  // A process shown alone: the rest of the interval is out of sight.
+  if(m_solo)
+    return;
+  m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+      m_context, m_model, {}, mime,
+      dateOfDrop(m_context, m_model, pos.x(), m_zoomRatio));
+}
+
+void FullViewIntervalPresenter::pickProcessToAdd()
+{
+  // The document may be closed before a process is picked.
+  const QPointer self{this};
+  pickProcess(
+      m_context.app, Process::ProcessFlags::SupportsTemporal,
+      [self](const Library::PickedProcess& p) {
+    if(self)
+      addPickedProcessAndSelect(
+          self->context(), new Command::AddProcessInNewSlot, self->model(), p);
+  });
+}
+
+std::vector<IntervalRow::SlotArea> FullViewIntervalPresenter::layerAreas() const
+{
+  const double width = m_model.duration.guiDuration().toPixels(m_zoomRatio);
+  std::vector<IntervalRow::SlotArea> areas;
+  areas.reserve(m_slots.size());
+  for(const auto& slot : m_slots)
+  {
+    const auto layers = slot.getLayerSlot();
+    if(!layers || layers->layers.empty() || !layers->header || !layers->footer)
+      continue;
+    const QPointF top{0., layers->header->y() + layers->header->boundingRect().bottom()};
+    const QPointF bottom{width, layers->footer->y()};
+    areas.push_back({QRectF{top, bottom}, layers->layers.front().mainPresenter()});
+  }
+  return areas;
+}
+
+void FullViewIntervalPresenter::updateUnplayed()
+{
+  std::vector<QRectF> parts;
+  if(m_playedRow)
+  {
+    // Nothing is over the nodes: they have no time.
+    auto areas = layerAreas();
+    if(const auto scenario = dynamic_cast<const ScenarioInterface*>(m_model.parent());
+       scenario && !m_solo)
+      for(const auto& [from, to] : scenario->unplayed())
+        for(const auto& area : areas)
+          parts.emplace_back(
+              QPointF{from.toPixelsRaw(m_zoomRatio), area.rect.top()},
+              QPointF{to.toPixelsRaw(m_zoomRatio), area.rect.bottom()});
+    m_playedRow->setSlots(m_solo ? decltype(areas){} : std::move(areas));
+  }
+  else if(const auto scenario
+          = dynamic_cast<const ScenarioInterface*>(m_model.parent());
+          scenario && !m_solo)
+  {
+    for(const auto& [from, to] : scenario->unplayed())
+      parts.emplace_back(
+          QPointF{from.toPixelsRaw(m_zoomRatio), slotsTop()},
+          QPointF{to.toPixelsRaw(m_zoomRatio), rackHeight()});
+  }
+  m_unplayed->setParts(
+      std::move(parts), m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio),
+      !m_playedRow);
 }
 
 FullViewIntervalPresenter::~FullViewIntervalPresenter()
@@ -250,6 +548,7 @@ void FullViewIntervalPresenter::createSlot(int slot_i, const FullSlot& s)
         NodalIntervalView::OnlyEffects, this->model(), this->context(), this->view()};
     nodal->setFlag(QGraphicsItem::ItemClipsChildrenToShape, true);
     p.view = nodal;
+    new IntervalPorts{m_model, m_context, p.header};
     p.footer = new AmovibleSlotFooter{*this, slot_i, m_view};
     auto it = m_slots.emplace(m_slots.begin() + slot_i, std::move(p));
 
@@ -278,6 +577,7 @@ void FullViewIntervalPresenter::setupSlot(
   // Create a layer container
   auto& ld = slot.layers.emplace_back(&proc);
   ld.setProcessFullView(&proc == m_solo);
+  ld.setContentFirst(bool(m_playedRow));
 
   // Create layers
   const auto factory = m_context.processList.findDefaultFactory(proc.concreteKey());
@@ -296,7 +596,7 @@ void FullViewIntervalPresenter::setupSlot(
     slot.headerDelegate->setParentItem(slot.header);
     // slot.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsToShape);
     // slot.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsChildrenToShape);
-    slot.headerDelegate->setPos(30, 0);
+    slot.headerDelegate->setPos(SlotHeader::handleWidth(), 0);
   }
   {
     slot.footerDelegate = factory->makeFooterDelegate(proc, m_context);
@@ -383,6 +683,28 @@ void FullViewIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
   menu->deleteLater();
 }
 
+namespace
+{
+void setSlotWidth(const LayerSlotPresenter& slot, double width)
+{
+  slot.header->setWidth(width);
+  slot.footer->setWidth(width);
+
+  if(slot.headerDelegate)
+  {
+    slot.headerDelegate->setSize(QSizeF{
+        std::max(0., width - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
+        SlotHeader::headerHeight()});
+    slot.headerDelegate->setX(SlotHeader::handleWidth());
+  }
+  if(slot.footerDelegate)
+  {
+    slot.footerDelegate->setSize(QSizeF{width, SlotFooter::footerHeight()});
+    slot.footerDelegate->setX(30);
+  }
+}
+}
+
 void FullViewIntervalPresenter::updateProcessShape(
     LayerData& ld, const LayerSlotPresenter& slot)
 {
@@ -394,15 +716,7 @@ void FullViewIntervalPresenter::updateProcessShape(
   auto dwidth = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
   ld.setWidth(width, dwidth);
 
-  slot.header->setWidth(width);
-  slot.footer->setWidth(width);
-
-  slot.headerDelegate->setSize(QSizeF{
-      std::max(0., width - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
-      SlotHeader::headerHeight()});
-  slot.headerDelegate->setX(30);
-  slot.footerDelegate->setSize(QSizeF{width, SlotFooter::footerHeight()});
-  slot.footerDelegate->setX(30);
+  setSlotWidth(slot, width);
 
   ld.parentGeometryChanged();
 }
@@ -480,7 +794,7 @@ void FullViewIntervalPresenter::updateVerticalPositions()
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
 
   // Set the slots position graphically in order.
-  qreal currentSlotY = 2.;
+  qreal currentSlotY = 2. + slotsTop();
 
   for(int i = 0; i < std::ssize(m_slots); i++)
   {
@@ -530,7 +844,7 @@ void FullViewIntervalPresenter::updateVerticalPositions()
 
 double FullViewIntervalPresenter::rackHeight() const
 {
-  qreal height = 0;
+  qreal height = slotsTop();
   for(const SlotPresenter& slt : m_slots)
   {
     if(auto slot = slt.getLayerSlot())
@@ -620,8 +934,10 @@ void FullViewIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
 {
   const auto w = val.toPixelsRaw(m_zoomRatio);
   m_view->setDefaultWidth(w);
+  updateSceneRowWidth();
   m_view->updateCounterPos();
   ((FullViewIntervalView*)m_view)->updateOverlayPos();
+  updateEmptyPlace();
 
   m_header->update();
   m_view->update();
@@ -637,6 +953,16 @@ void FullViewIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
   auto def_width = m_model.duration.defaultDuration().toPixels(ratio);
 
   m_timebars->timebar->setWidth(gui_width);
+  if(m_sceneRow)
+  {
+    m_sceneRow->setZoomRatio(ratio);
+    updateSceneRowWidth();
+  }
+  if(m_playedRow)
+  {
+    m_playedRow->setZoomRatio(ratio);
+    m_playedRow->setWidth(gui_width);
+  }
 
   for(auto& slot : m_slots)
   {
@@ -654,6 +980,7 @@ void FullViewIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
   }
 
   updateProcessesShape();
+  updateUnplayed();
 }
 
 Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
@@ -716,8 +1043,21 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
             scenar && scenar->parent() == &this->model())
       shift = ownItv->date();
 
+    // Where the scenes of an interval start, `shift` before t
+    const auto towardsScenes = [&](const IntervalModel& itv, const TimeVal& shift) {
+      if(SceneRow::placesMarkerIn(itv))
+        return;
+      for(const auto& marker : itv.sceneMarkers())
+        if(const auto date = marker.date - shift;
+           std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
+          closestTimeSyncT = date;
+    };
+    if(ownItv && ownItv != &this->model())
+      towardsScenes(*ownItv, TimeVal::zero());
+
     if(shift)
     {
+      towardsScenes(this->model(), *shift);
       for(auto& proc : this->model().processes)
       {
         if(&proc == o || is_parent(&proc, o))
@@ -875,6 +1215,8 @@ void FullViewIntervalPresenter::on_visibleRectChanged(QRectF r)
   {
     m_sceneRect = r;
     updateTimeBars();
+    updateEmptyPlace();
+    placePlayedRow();
 
     updateAllSlots();
   }
@@ -915,7 +1257,8 @@ void FullViewIntervalPresenter::updateTimeBars()
   auto scene_x0 = m_view->mapToScene(QPointF{}).x();
 
   QRectF sceneRect = m_sceneRect;
-  sceneRect.adjust(-100, timeSignatureBarY, 100, timeSignatureBarY);
+  const double bars_y = -(topMargin() - 3.);
+  sceneRect.adjust(-100, bars_y, 100, bars_y);
 
   // x0_time: time of the currently visible leftmost pixel
   TimeVal x0_time
@@ -937,6 +1280,9 @@ void FullViewIntervalPresenter::on_guiDurationChanged(const TimeVal& val)
   const auto def_width = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
   m_header->setWidth(gui_width);
   m_timebars->timebar->setWidth(gui_width);
+  updateSceneRowWidth();
+  if(m_playedRow)
+    m_playedRow->setWidth(gui_width);
 
   static_cast<FullViewIntervalView*>(m_view)->setGuiWidth(gui_width);
 
@@ -944,6 +1290,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(const TimeVal& val)
   {
     slot.visit([&](auto& slot) { on_guiDurationChanged(slot, gui_width, def_width); });
   }
+  updateEmptyPlace();
 }
 
 void FullViewIntervalPresenter::on_guiDurationChanged(
@@ -957,8 +1304,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(
     ld.updateLoops(
         m_context, m_zoomRatio, gui_width, def_width, slot_height, m_view, this);
   }
-  slot.header->setWidth(gui_width);
-  slot.footer->setWidth(gui_width);
+  setSlotWidth(slot, gui_width);
 }
 
 void FullViewIntervalPresenter::on_guiDurationChanged(
@@ -976,6 +1322,8 @@ double FullViewIntervalPresenter::rackBottom() const
 void FullViewIntervalPresenter::updateHeight()
 {
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
+  updateUnplayed();
+  updateEmptyPlace();
 
   updateChildren();
   heightChanged();
@@ -983,7 +1331,13 @@ void FullViewIntervalPresenter::updateHeight()
 
 double FullViewIntervalPresenter::slotHeight(const LayerData& ld) const noexcept
 {
-  return m_solo ? m_soloHeight : ld.model().getSlotHeight();
+  if(!m_solo)
+    return m_playedRow ? m_model.shownSlotHeight(ld.model()) : ld.model().getSlotHeight();
+  // What a scenario has is placed in proportion to its height
+  if(qobject_cast<const Scenario::ProcessModel*>(m_solo.data()))
+    return std::max({m_soloHeight, m_solo->getSlotHeight(),
+                     m_model.getSlotHeightForProcess(m_solo->id())});
+  return m_soloHeight;
 }
 
 void FullViewIntervalPresenter::createSoloSlot()

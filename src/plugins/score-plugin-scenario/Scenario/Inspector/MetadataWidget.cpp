@@ -136,7 +136,8 @@ void MetadataWidget::showLabel()
 
 void MetadataWidget::showComment()
 {
-  if(const auto& comment = m_metadata->getComment(); m_comments->toPlainText() != comment)
+  if(const auto& comment = m_metadata->getComment();
+     !m_comments->isEdited() && m_comments->toPlainText() != comment)
     m_comments->setPlainText(comment);
 }
 

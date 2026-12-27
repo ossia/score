@@ -1,6 +1,9 @@
+#include <Scenario/Commands/Interval/SetIntervalSpeed.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 
+#include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
+#include <score/document/DocumentContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ControlWidgets.hpp>
@@ -8,7 +11,6 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/StyleSheets.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <QApplication>
 #include <QFontMetrics>
@@ -22,7 +24,7 @@
 
 namespace Scenario
 {
-static constexpr std::array<double, 5> speed_presets{0., 0.5, 1., 2., 5.};
+static constexpr std::array<double, 5> speed_presets{0.01, 0.5, 1., 2., 5.};
 
 SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
     : QWidget{parent}
@@ -43,7 +45,10 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
       auto s = m_slider->speed();
       if(dur.speed() != s)
       {
-        dur.setSpeed(s);
+        if(m_edit)
+          m_edit->submit<Command::SetIntervalSpeed>(*m_model, s);
+        else
+          dur.setSpeed(s);
       }
       showPreset();
     }
@@ -64,6 +69,7 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
 
       connect(pb, &QToolButton::clicked, this, [this, factor] {
         m_slider->setSpeed(factor);
+        commit();
         showPreset();
       });
       lay->addWidget(pb, 1, btn_col++, 1, 1);
@@ -91,6 +97,7 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
     lay->addWidget(m_slider, 0, 0, 1, 1);
   }
   connect(m_slider, &score::SpeedSlider::valueChanged, this, setSpeedFun);
+  connect(m_slider, &score::SpeedSlider::sliderReleased, this, [this] { commit(); });
 
   // Never narrower than its longest value: the slider's painter elides what
   // does not fit within its width less a padding on each side, and this
@@ -109,8 +116,23 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
 
 SpeedWidget::~SpeedWidget() { }
 
+void SpeedWidget::commit()
+{
+  if(m_edit)
+    m_edit->commit();
+}
+
+void SpeedWidget::setInterval(
+    const IntervalModel& m, const score::DocumentContext& ctx)
+{
+  setInterval(m);
+  m_edit = std::make_unique<OngoingCommandDispatcher>(ctx.commandStack);
+}
+
 void SpeedWidget::setInterval(const IntervalModel& m)
 {
+  commit();
+  m_edit.reset();
   if(m_model)
   {
     QObject::disconnect(&m_model->duration, nullptr, this, nullptr);
@@ -140,14 +162,15 @@ void SpeedWidget::showPreset()
   const double speed = m_model->duration.speed();
   for(std::size_t i = 0; i < m_presets.size(); i++)
   {
-    // The slider stops at a hundredth, which is what × 0 gives
-    const double preset = std::max(speed_presets[i], speed >= 0. ? 0.01 : 0.);
-    m_presets[i]->setChecked(std::abs(std::max(speed, 0.01) - preset) < 1e-3);
+    // The slider stops at a hundredth
+    m_presets[i]->setChecked(std::abs(std::max(speed, 0.01) - speed_presets[i]) < 1e-3);
   }
 }
 
 void SpeedWidget::unsetInterval()
 {
+  commit();
+  m_edit.reset();
   if(m_model)
   {
     QObject::disconnect(&m_model->duration, nullptr, this, nullptr);

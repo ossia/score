@@ -43,7 +43,7 @@ void EditJsContext::zoom(double zx, double zy)
 
 void EditJsContext::scroll(double dx, double dy)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
 
@@ -62,7 +62,7 @@ void EditJsContext::scroll(double dx, double dy)
 bool EditJsContext::hasProcessUI(QObject* process)
 {
   process = unwrap(process);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return false;
   auto* proc = expect<Process::ProcessModel>(process, "hasProcessUI", "a process");
@@ -77,7 +77,7 @@ bool EditJsContext::hasProcessUI(QObject* process)
 void EditJsContext::showProcessUI(QObject* process, bool show)
 {
   process = unwrap(process);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
   auto* proc = expect<Process::ProcessModel>(process, "showProcessUI", "a process");
@@ -100,7 +100,7 @@ bool EditJsContext::hasProcessScriptEditor(QObject* process)
 void EditJsContext::showProcessScriptEditor(QObject* process, bool show)
 {
   process = unwrap(process);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
   auto* proc = expect<Process::ProcessModel>(process, "showProcessScriptEditor", "a process");
@@ -113,7 +113,7 @@ void EditJsContext::showProcessScriptEditor(QObject* process, bool show)
 void EditJsContext::setProcessScriptEditorPlacement(QObject* process, QString placement)
 {
   process = unwrap(process);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
   if(auto* proc = qobject_cast<Process::ProcessModel*>(process))
@@ -123,7 +123,7 @@ void EditJsContext::setProcessScriptEditorPlacement(QObject* process, QString pl
 void EditJsContext::setProcessUIPlacement(QObject* process, QString placement)
 {
   process = unwrap(process);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
   if(auto* proc = qobject_cast<Process::ProcessModel*>(process))

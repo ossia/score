@@ -15,6 +15,7 @@
 #include <Process/ProcessList.hpp>
 
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Scene/Scene.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
@@ -22,6 +23,7 @@
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
@@ -54,6 +56,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Box.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Process.hpp>
@@ -628,12 +631,14 @@ TEST_CASE(
       };
       auto replaced = [&] {
         REQUIRE(source.asHost()->childProcesses().size() == 4);
-        // Three cables inside, each with its own ends; none to the outside
-        CHECK(d.model.cables.size() == total - inner - 1 + 3);
+        // Three cables inside, each with its own ends
+        CHECK(d.model.cables.size() == total - inner + 3);
         CHECK(d.linked(childWithId(source, x.id().val()), childWithId(source, y.id().val())));
         CHECK(d.linked(childWithId(source, z.id().val()), childWithId(source, w.id().val())));
         CHECK(d.linked(childWithId(source, w.id().val()), childWithId(source, x.id().val())));
-        CHECK(outside.inlets().front()->cables().empty());
+        // The third one is the same in both: it stays with what it is linked to
+        CHECK(d.linked(childWithId(source, cId), outside));
+        CHECK(outside.inlets().front()->cables().size() == 1);
         CHECK(d.cablesAreSound());
       };
 
@@ -769,6 +774,50 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("A process keeps its name when it moves", "[integration][js][host][move]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    using Scenario::Command::ReparentProcess;
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& stack = document->commandStack();
+    auto& host = *score::test::add_process(*document, nodalUuid, {});
+    d.child(host, passThrough);
+    for(int i = 0; i < 2; i++)
+      score::test::add_process(*document, jsUuid, passThrough);
+    auto& moved = *score::test::add_process(*document, jsUuid, passThrough);
+    const auto title = moved.prettyName();
+    const auto name = moved.metadata().getName();
+    const auto id = moved.id();
+
+    d.disp.submit(new ReparentProcess{moved, host, QPointF{40., 50.}});
+    REQUIRE(moved.parent() == &host);
+    REQUIRE(moved.id() != id);
+    CHECK(moved.prettyName() == title);
+    CHECK(moved.metadata().getName() == name);
+
+    d.disp.submit(new ReparentProcess{moved, d.base, std::nullopt});
+    CHECK(moved.prettyName() == title);
+    stack.undo();
+    stack.undo();
+    REQUIRE(moved.parent() == &d.base);
+    CHECK(moved.prettyName() == title);
+    stack.redo();
+    CHECK(moved.prettyName() == title);
+
+    // One there has the name already.
+    auto& other = *score::test::add_process(*document, jsUuid, passThrough);
+    other.metadata().setName(name);
+    const auto taken = other.metadata().getName();
+    d.disp.submit(new ReparentProcess{other, host, QPointF{140., 50.}});
+    REQUIRE(other.parent() == &host);
+    CHECK(other.metadata().getName() != name);
+    CHECK(other.prettyName() != title);
+    stack.undo();
+    CHECK(other.metadata().getName() == taken);
+  });
+}
+
 TEST_CASE("Pasting nothing in a host is not an undo step", "[integration][js][host][paste]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
@@ -788,7 +837,7 @@ TEST_CASE("Pasting nothing in a host is not an undo step", "[integration][js][ho
 }
 
 TEST_CASE(
-    "A process moved onto a cable takes the box it leaves empty away",
+    "A process moved onto a cable leaves its box where it is",
     "[integration][js][host]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
@@ -819,7 +868,8 @@ TEST_CASE(
     REQUIRE(pres);
     Scenario::moveProcessInCable(pres->context(), d.model, proc, *d.model.cables.begin());
 
-    CHECK(scenario.intervals.size() == boxes - 1);
+    CHECK(scenario.intervals.size() == boxes);
+    CHECK(box.processes.empty());
     CHECK(document->commandStack().undoable().size() == steps + 1);
     Process::ProcessModel* moved{};
     for(auto& p : d.base.processes)
@@ -916,21 +966,6 @@ TEST_CASE(
 
 namespace
 {
-//! What dragging the node of a process carries
-std::unique_ptr<QMimeData> nodeDrag(const Process::ProcessModel& proc)
-{
-  JSONReader r;
-  r.stream.StartObject();
-  Process::copyProcess(r, proc);
-  r.obj["Path"] = score::IDocument::path(proc);
-  r.obj["Duration"] = 5000.;
-  r.obj["View"] = QStringLiteral("Nodal");
-  r.stream.EndObject();
-  auto mime = std::make_unique<QMimeData>();
-  mime->setData(score::mime::layerdata(), r.toByteArray());
-  return mime;
-}
-
 bool dropIn(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& itv, QPointF pos,
     const QMimeData& mime)
@@ -984,7 +1019,7 @@ TEST_CASE(
     // By a drop: out of the host
     stack.pushNewSelection(Selection{&moved});
     REQUIRE(dropIn(
-        d.ctx, d.base, QPointF{}, *nodeDrag(moved)));
+        d.ctx, d.base, QPointF{}, *score::test::process_drag(moved)));
     REQUIRE(moved.parent() == &d.base);
     CHECK(stack.currentSelection() == Selection{&moved});
     CHECK(moved.selection.get());
@@ -995,7 +1030,7 @@ TEST_CASE(
     // From a box to another
     auto& box = boxInTheVoid(d, {});
     REQUIRE(dropIn(
-        d.ctx, box, QPointF{}, *nodeDrag(moved)));
+        d.ctx, box, QPointF{}, *score::test::process_drag(moved)));
     REQUIRE(moved.parent() == &box);
     CHECK(stack.currentSelection() == Selection{&moved});
     CHECK(moved.selection.get());
@@ -1009,7 +1044,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "A box left empty goes away only when nobody wrote in it",
+    "A box left empty goes away when its process was dragged by the slot",
     "[integration][scenario][drop]")
 {
   using namespace Scenario;
@@ -1019,81 +1054,55 @@ TEST_CASE(
     auto& scenario = score::test::base_scenario(*document);
 
     // Whether the box is still there once its only process is dropped elsewhere
-    const auto stays = [&](IntervalModel& box) {
-      const auto id = box.id();
-      const auto boxes = scenario.intervals.size();
-      REQUIRE(box.processes.size() == 1);
-      REQUIRE(dropIn(
-          d.ctx, d.base, QPointF{}, *nodeDrag(*box.processes.begin())));
-      const bool res = scenario.intervals.find(id) != scenario.intervals.end();
-      CHECK(scenario.intervals.size() == boxes - (res ? 0 : 1));
-      document->commandStack().undo();
-      auto it = scenario.intervals.find(id);
-      REQUIRE(it != scenario.intervals.end());
-      CHECK(it->processes.size() == 1);
+    const auto stays = [&](IntervalModel& box, bool slot) {
+      const auto states = scenario.states.size();
+      const bool res = score::test::box_stays(
+          *document, box, slot,
+          [&](const QMimeData& mime) { return dropIn(d.ctx, d.base, QPointF{}, mime); });
+      CHECK(scenario.states.size() == states);
       return res;
     };
 
-    CHECK_FALSE(stays(boxInTheVoid(d, {})));
-    // Named after its process by what made it
-    CHECK_FALSE(stays(boxInTheVoid(d, "Slow sine")));
-    CHECK_FALSE(stays(boxInTheVoid(d, "Slow sine")));
-
-    struct Written
+    for(const QString& name : {QString{}, QStringLiteral("Slow sine")})
     {
-      const char* what;
-      std::function<void(IntervalModel&, StateModel&, EventModel&, TimeSyncModel&)> write;
-    };
-    using I = IntervalModel;
-    using S = StateModel;
-    using E = EventModel;
-    using T = TimeSyncModel;
-    // In the box, or in either of its ends
-    const std::vector<Written> all{
-        {"name", [](I& i, S&, E&, T&) { i.metadata().setName("Intro"); }},
-        {"label", [](I& i, S&, E&, T&) { i.metadata().setLabel("Intro"); }},
-        {"comment", [](I& i, S&, E&, T&) { i.metadata().setComment("slowly"); }},
-        {"colour",
-         [](I& i, S&, E&, T&) { i.metadata().setColor(&score::Skin::Emphasis2); }},
-        {"tags", [](I& i, S&, E&, T&) { i.metadata().setTags({{"cue", 1}}); }},
-        {"speed", [](I& i, S&, E&, T&) { i.duration.setSpeed(0.5); }},
-        {"maximum", [](I& i, S&, E&, T&) { i.duration.setMaxInfinite(true); }},
-        {"mute", [](I& i, S&, E&, T&) { i.setMuted(true); }},
-        {"signature", [](I& i, S&, E&, T&) { i.setHasTimeSignature(true); }},
-        {"gain", [](I& i, S&, E&, T&) { i.outlet->setGain(0.5); }},
-        {"quantization", [](I& i, S&, E&, T&) { i.setQuantizationRate(1.); }},
-        {"group", [](I& i, S&, E&, T&) { i.setExclusiveGroup(2); }},
-        {"state name", [](I&, S& s, E&, T&) { s.metadata().setName("Black"); }},
-        {"event name", [](I&, S&, E& e, T&) { e.metadata().setName("Black"); }},
-        {"condition",
-         [](I&, S&, E& e, T&) {
-      e.setCondition(*State::parseExpression("1 == 2"s));
-    }},
-        {"sync name", [](I&, S&, E&, T& t) { t.metadata().setName("Go"); }},
-        {"sync comment", [](I&, S&, E&, T& t) { t.metadata().setComment("wait"); }},
-        {"trigger",
-         [](I&, S&, E&, T& t) {
-      t.setActive(true);
-      t.setExpression(*State::parseExpression("1 == 2"s));
-    }},
-        {"autotrigger", [](I&, S&, E&, T& t) { t.setAutotrigger(true); }},
-    };
-    for(const auto& [what, write] : all)
-    {
-      for(bool atStart : {true, false})
-      {
-        INFO(what << (atStart ? " at the start" : " at the end"));
-        auto& box = boxInTheVoid(d, {});
-        auto& state = atStart ? startState(box, scenario) : endState(box, scenario);
-        auto& event = scenario.event(state.eventId());
-        write(box, state, event, scenario.timeSync(event.timeSync()));
-        CHECK(stays(box));
-      }
+      CHECK(stays(boxInTheVoid(d, name), false));
+      CHECK_FALSE(stays(boxInTheVoid(d, name), true));
     }
 
-    // A trigger alone, at the end
+    // Whatever is written in the box or in the syncs
+    {
+      auto& box = boxInTheVoid(d, {});
+      box.metadata().setComment("slowly");
+      box.duration.setSpeed(0.5);
+      endTimeSync(box, scenario).setActive(true);
+      CHECK(stays(box, false));
+      CHECK_FALSE(stays(box, true));
+    }
+
+    // But not what its end does, nor what follows
+    {
+      auto& box = boxInTheVoid(d, {});
+      d.disp.submit(new Command::AddMessagesToState{
+          endState(box, scenario),
+          {{State::AddressAccessor{*State::parseAddress("dev:/a")}, 1.f}}});
+      REQUIRE_FALSE(endState(box, scenario).empty());
+      CHECK(stays(box, true));
+    }
+    {
+      auto& box = boxInTheVoid(d, {});
+      d.disp.submit(new Command::CreateInterval_State_Event_TimeSync{
+          scenario, endState(box, scenario).id(), TimeVal::fromMsecs(20000), 0.5, false});
+      REQUIRE(endState(box, scenario).nextInterval());
+      CHECK(stays(box, true));
+    }
+
+    // Two processes: the box is not empty
     auto& box = boxInTheVoid(d, {});
-    endTimeSync(box, scenario).setActive(true);
-    CHECK(stays(box));
+    d.disp.submit(new Command::AddOnlyProcessToInterval{
+        box, UuidKey<Process::ProcessModel>::fromString(jsUuid), passThrough, QPointF{}});
+    REQUIRE(dropIn(
+        d.ctx, d.base, QPointF{},
+        *score::test::process_drag(*box.processes.begin(), true)));
+    CHECK(box.processes.size() == 1);
   });
 }

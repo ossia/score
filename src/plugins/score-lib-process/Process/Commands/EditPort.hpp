@@ -4,9 +4,12 @@
 #include <Device/Address/AddressSettings.hpp>
 
 #include <Process/Commands/ProcessCommandFactory.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 
+#include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
 #include <score/command/PropertyCommand.hpp>
 #include <score/model/path/Path.hpp>
@@ -32,24 +35,83 @@ private:
   Path<Process::Port> m_model;
 
   Device::FullAddressAccessorSettings m_old, m_new;
+  AddressUse m_use{};
 };
 
 }
 
 PROPERTY_COMMAND_T(
-    Process, SetPropagate, AudioOutlet::p_propagate, "Set port propagation")
+    Process, SetPropagate, Outlet::p_propagate, "Set port propagation")
 SCORE_COMMAND_DECL_T(Process::SetPropagate)
 
 namespace Process
 {
 //! The address is re-anchored to what its name publishes on construction
-class SCORE_LIB_PROCESS_EXPORT ChangePortAddress final
-    : public score::PropertyCommand_T<Port::p_address>
+class SCORE_LIB_PROCESS_EXPORT ChangePortAddress final : public score::Command
 {
   SCORE_COMMAND_DECL(Process::CommandFactoryName(), ChangePortAddress, "Set port address")
 public:
-  using PropertyCommand_T::PropertyCommand_T;
   ChangePortAddress(const Port& port, State::AddressAccessor address);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+  void update(const Port& port, State::AddressAccessor address);
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::Port> m_port;
+  State::AddressAccessor m_old, m_new;
+  AddressUse m_use{};
+};
+
+//! A device, and the port that goes to it
+class SCORE_LIB_PROCESS_EXPORT AddPortDevice final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(
+      Process::CommandFactoryName(), AddPortDevice, "Add a device for a port")
+};
+
+//! Whether the address of an inlet is read
+class SCORE_LIB_PROCESS_EXPORT SetAddressEnabled final : public score::Command
+{
+  SCORE_COMMAND_DECL(
+      Process::CommandFactoryName(), SetAddressEnabled, "Turn an address on or off")
+public:
+  SetAddressEnabled(const Inlet& inlet, bool enabled);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::Inlet> m_inlet;
+  AddressUse m_old{}, m_new{};
+};
+
+class SCORE_LIB_PROCESS_EXPORT SetSceneFollow final : public score::Command
+{
+  SCORE_COMMAND_DECL(Process::CommandFactoryName(), SetSceneFollow, "Follow scene")
+public:
+  SetSceneFollow(const Inlet& inlet, std::optional<SceneFollow> follow);
+  ~SetSceneFollow() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+  void update(const Inlet& inlet, std::optional<SceneFollow> follow);
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::Inlet> m_inlet;
+  std::optional<SceneFollow> m_old, m_new;
 };
 }
 namespace score
@@ -101,3 +163,9 @@ private:
   int m_newMode{}, m_newChannels{};
 };
 }
+PROPERTY_COMMAND_T(Process, RenamePort, Port::p_name, "Rename a port")
+SCORE_COMMAND_DECL_T(Process::RenamePort)
+
+PROPERTY_COMMAND_T(
+    Process, SetCableEnabled, Cable::p_enabled, "Turn a cable on or off")
+SCORE_COMMAND_DECL_T(Process::SetCableEnabled)

@@ -335,7 +335,7 @@ bool rewriteJsonStrings(
 //! in (the writer of JSONReader, which saves a process's controls); `data`
 //! itself, unparsed and unwritten, when `f` changes nothing.
 template <typename F>
-QByteArray rewritePresetStrings(const QByteArray& data, const F& f)
+QByteArray rewriteStrings(const QByteArray& data, const F& f)
 {
   rapidjson::Document doc;
   doc.Parse<score::jsonParseFlags>(data.constData(), std::size_t(data.size()));
@@ -377,7 +377,7 @@ QByteArray resolvePresetPaths(
 
   const PresetFolder folder{presetFile};
   const PathRoots library{.documentFile = {}, .library = roots.library};
-  return rewritePresetStrings(data, [&](const QString& s) -> std::optional<QString> {
+  return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
     if(!isPresetRelativePath(s))
       return {};
     // Written with forward slashes; a file edited by hand on Windows may not be.
@@ -394,6 +394,19 @@ QByteArray resolvePresetPaths(const QByteArray& data, const QString& presetFile)
   return resolvePresetPaths(data, presetFile, pathRoots());
 }
 
+QByteArray moveProjectPaths(
+    const QByteArray& data, const PathRoots& from, const PathRoots& to) noexcept
+{
+  if(!data.contains(project_prefix.toUtf8()) || from.documentFolder().isEmpty()
+     || from.documentFolder() == to.documentFolder())
+    return data;
+  return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
+    if(!isProjectRelativePath(s))
+      return {};
+    return relativizeFilePath(locateFilePath(s, from), to);
+  });
+}
+
 QByteArray relativizePresetPaths(
     const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept
 {
@@ -408,7 +421,7 @@ QByteArray relativizePresetPaths(
     return preset_prefix + (out.isEmpty() ? QStringLiteral(".") : out);
   };
 
-  return rewritePresetStrings(data, [&](const QString& s) -> std::optional<QString> {
+  return rewriteStrings(data, [&](const QString& s) -> std::optional<QString> {
     // Only what is a path for sure: a bare word ("kick", a script's name) is
     // a value, even if a file of that name happens to sit next to the preset.
     // A script's source has line breaks: not a path either, and not worth

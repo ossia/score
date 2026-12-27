@@ -52,6 +52,9 @@
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/base/parameter.hpp>
 
+#include <Automation/AutomationContextMenus.hpp>
+#include <Recording/Takes/ConvertMessages.hpp>
+
 #include <QAction>
 #include <QSignalBlocker>
 #include <QTimer>
@@ -92,6 +95,15 @@ ApplicationPlugin::ApplicationPlugin(const score::GUIApplicationContext& ctx)
       targetOfSelection(scenar, lctx.context.selectionStack.currentSelection(), target);
       addRecordEntries(menu, *this, lctx.context, target);
     });
+
+    const auto convert = [](QMenu& menu, QPoint, QPointF scenept,
+                            const Process::LayerContext& lctx) {
+      addConvertEntries(menu, scenept, lctx);
+    };
+    auto& menus = procs.layerContextMenuRegistrar();
+    menus.extensionMenu<ContextMenus::AutomationContextMenu>().functions.push_back(
+        convert);
+    menus.extensionMenu<ContextMenus::MessagesContextMenu>().functions.push_back(convert);
   }
 
   m_ossiaplug = &ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
@@ -581,16 +593,21 @@ void ApplicationPlugin::recordSelection()
 }
 
 std::vector<const Process::Port*>
-ApplicationPlugin::portsToRecord(const score::DocumentContext& ctx, bool* armed) const
+ApplicationPlugin::portsToRecord(
+    const score::DocumentContext& ctx, bool* armed, const Process::ProcessModel* except,
+    const Selection* selection) const
 {
   std::vector<const Process::Port*> ports;
-  for(const auto& obj : ctx.selectionStack.currentSelection())
+  // A port selected along with its process is recorded once
+  const auto add = [&](const Process::Port* port) {
+    if(!ossia::contains(ports, port)
+       && (!except || Process::parentProcess(port) != except))
+      ports.push_back(port);
+  };
+  const Selection selected
+      = selection ? *selection : ctx.selectionStack.currentSelection();
+  for(const auto& obj : selected)
   {
-    // A port selected along with its process is recorded once
-    const auto add = [&](const Process::Port* port) {
-      if(!ossia::contains(ports, port))
-        ports.push_back(port);
-    };
     if(auto* port = qobject_cast<const Process::Port*>(obj.data()))
     {
       add(port);
@@ -606,13 +623,14 @@ ApplicationPlugin::portsToRecord(const score::DocumentContext& ctx, bool* armed)
     *armed = ports.empty();
   // Nothing selected: the armed ports
   if(ports.empty())
-    ports = Process::RecordArm::instance().armedIn(ctx.document);
+    for(auto* port : Process::RecordArm::instance().armedIn(ctx.document))
+      add(port);
   return ports;
 }
 
 void ApplicationPlugin::recordSelection(
     const score::DocumentContext& ctx, std::optional<QPointF> nodePosition,
-    std::optional<RecordOptions> chosen)
+    std::optional<RecordOptions> chosen, const Selection* selection)
 {
   if(m_session)
   {
@@ -621,7 +639,9 @@ void ApplicationPlugin::recordSelection(
     return;
   }
   auto* doc = &ctx;
-  const auto ports = portsToRecord(ctx);
+  const auto ports
+      = portsToRecord(
+          ctx, nullptr, chosen ? chosen->takesHost.data() : nullptr, selection);
   auto opt = chosen ? *chosen : defaultOptions();
   opt.nodePosition = nodePosition;
   if(ports.empty())

@@ -42,6 +42,14 @@ public:
     m_queue.enqueue(std::forward<F>(func));
   }
 
+  //! For a real-time thread, which can ask again later: false when there is no
+  //! room left, instead of making some.
+  template <typename F>
+  bool try_post(F&& func)
+  {
+    return m_queue.try_enqueue(std::forward<F>(func));
+  }
+
 private:
   using task = smallfun::function<
       void(),

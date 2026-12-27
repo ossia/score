@@ -5,6 +5,7 @@
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
+#include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/Interval/SlotPresenter.hpp>
 
 #include <score/model/Identifier.hpp>
@@ -41,6 +42,8 @@ public:
       IntervalHeader* header, const Process::Context& ctx, QObject* parent);
   virtual ~IntervalPresenter();
   virtual void updateScaling();
+  //! Where the slots start in the view
+  virtual double slotsTop() const noexcept { return 0.; }
 
   bool isSelected() const;
 
@@ -97,6 +100,17 @@ protected:
   //! a session adds all of its takes at once
   void layoutLiveTakesLater();
 
+  //! A nodal slot was added while the interval is shown: as tall as its nodes
+  void fitNewNodalSlot(const SlotId& slot);
+  //! The nodal slot of a view fitted to the nodes of `procs` a moment from now,
+  //! once the command adding them is done: a new slot as tall as they need, the
+  //! canvas zoomed out in one that held nodes already.
+  void fitNodalSlot(
+      const std::vector<Id<Process::ProcessModel>>& procs, Slot::RackView view,
+      bool newSlot);
+  void scheduleNodalFit(Slot::RackView view);
+  std::optional<SlotId> nodalSlot(Slot::RackView view) const;
+
   void updateChildren();
   void updateBraces();
 
@@ -110,7 +124,11 @@ protected:
 
   std::vector<SlotPresenter> m_slots;
   std::vector<QPointer<Process::LiveTakeSpan>> m_liveTakes;
+  //! Those the next fit is for
+  std::vector<Id<Process::ProcessModel>> m_toFit;
   bool m_liveTakesLayoutPending{};
+  bool m_fitScheduled{};
+  bool m_fitNewSlot{};
 };
 
 template <typename T>

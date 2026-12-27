@@ -98,3 +98,6 @@ null:*/__utility/lazy_synth_three_way_comparator.h
 # reachable only by calling such a functor through a null reference, which is
 # exactly the machinery above.
 null:*/__functional/operations.h
+
+# Pure Data calls its methods and DSP routines through generic function types
+function:*/libpd/pure-data/src/*

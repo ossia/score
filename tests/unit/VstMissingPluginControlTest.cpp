@@ -8,6 +8,8 @@
 // The slider does not edit it: the state the plug-in was saved with is written
 // back as it is, and replaces the controls once the plug-in is installed.
 
+#include <State/Address.hpp>
+
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
@@ -17,6 +19,11 @@
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Inspector/InspectorLayout.hpp>
+
+#include <score/plugins/SerializableHelpers.hpp>
+#include <score/serialization/JSONVisitor.hpp>
+#include <score/widgets/DoubleSlider.hpp>
 
 #include <Automation/AutomationModel.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -37,7 +44,10 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
+#include <QApplication>
+#include <QComboBox>
 #include <QImage>
+#include <QLineEdit>
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 
@@ -45,6 +55,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/Events.hpp>
 
 #include <memory>
 #include <vector>
@@ -334,5 +345,54 @@ TEST_CASE("a VST control put back takes its place", "[vst][undo]")
       doc->commandStack().undo();
       CHECK(order() == before);
     }
+  });
+}
+
+namespace
+{
+constexpr const char* k_saved_vst3 = R"_({"uuid": "4cc30435-3237-4e94-a79e-1c2bd6b724a1", "ObjectName": "vst3", "id": 25, "Metadata": {"ScriptingName": "Gone", "Comment": "", "Color": "Transparent1", "Label": "Gone", "Touched": true}, "Duration": 10584000000, "Height": 300.0, "StartOffset": 0, "LoopDuration": 10584000000, "Loops": false, "Inlets": [{"uuid": "82b24dd8-fbc0-43a6-adfa-7bb29ca48660", "ObjectName": "Inlet", "id": 1, "Hidden": true, "Custom": "Mix", "Exposed": "mix", "FxNum": 1, "Value": 0.25}], "Outlets": [], "VstPath": "/nowhere/gone.vst3", "ClassName": "Gone", "State": "", "UIState": ""})_";
+
+void checkInspector(
+    const score::GUIApplicationContext& ctx, score::Document& doc, const QByteArray& saved)
+{
+  auto& dctx = doc.context();
+  const auto json = readJson(saved);
+  JSONObject::Deserializer des{json};
+  const std::unique_ptr<Process::ProcessModel> proc{deserialize_interface(
+      ctx.interfaces<Process::ProcessFactoryList>(), des, dctx, &doc.model())};
+  if(!proc)
+    SKIP("this kind of plug-in is not built");
+  Process::ControlInlet* control{};
+  for(auto* inlet : proc->inlets())
+    if(auto* c = qobject_cast<Process::ControlInlet*>(inlet))
+      control = c;
+  REQUIRE(control);
+
+  QWidget window;
+  auto lay = new Inspector::Layout{&window};
+  Process::PortWidgetSetup::setupInInspector(*control, dctx, *lay, &window);
+  window.resize(500, 200);
+  window.show();
+  QApplication::processEvents();
+
+  CHECK(window.findChild<score::DoubleSlider*>());
+  const auto from = window.findChild<QComboBox*>("From");
+  REQUIRE(from);
+  CHECK_FALSE(from->isVisibleTo(&window));
+  control->setAddress(State::AddressAccessor{State::Address{"dev", {"mix"}}});
+  score::test::run_events_for(50);
+  CHECK(from->isVisibleTo(&window));
+  CHECK(from->currentText() == "dev:/mix");
+  CHECK(window.findChild<QLineEdit*>("ScriptName"));
+}
+}
+
+TEST_CASE("The parameters of plug-ins say where they come from", "[vst][vst3][gui][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    SECTION("VST 2") { checkInspector(ctx, *doc, k_saved_vst); }
+    SECTION("VST 3") { checkInspector(ctx, *doc, k_saved_vst3); }
   });
 }

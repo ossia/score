@@ -1,18 +1,28 @@
 // Exercise TextureSource through a Javascript process's real ScriptUI. A value
 // outlet deliberately precedes the image: node registration alone is not enough
 // to display the selected texture, and a stopped node must never be reused.
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Commands/Edit.hpp>
+#include <Clips/Commands/Forwarding.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#include <Dataflow/Commands/EditConnection.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
+#include <Gfx/GfxApplicationPlugin.hpp>
 #include <Gfx/TexturePort.hpp>
+#include <Gfx/Widgets/TexturePreview.hpp>
 #include <JS/JSProcessModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
 
 #include <QColor>
 #include <QElapsedTimer>
@@ -29,6 +39,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <cmath>
 
@@ -339,6 +350,106 @@ TEST_CASE(
     CHECK_FALSE(execution->isPlaying());
     CHECK(textureOutlet(*process).graphicsPort().node == -1);
     requirePreview(window, Qt::black, Qt::black);
+  });
+#endif
+}
+
+TEST_CASE(
+    "The outlet of a track shows the clip which is drawn",
+    "[integration][clips][gfx][preview][gui]")
+{
+#if !defined(SCORE_HAS_GPU_JS)
+  SKIP("This build has no native Javascript GPU support (SCORE_HAS_GPU_JS)");
+#else
+  QTemporaryDir settings;
+  REQUIRE(settings.isValid());
+  EnvironmentGuard config{"XDG_CONFIG_HOME", settings.path().toUtf8()};
+  EnvironmentGuard audio{"SCORE_AUDIO_BACKEND", "dummy"};
+
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QOpenGLContext gl;
+    if(!gl.create())
+      SKIP("No OpenGL context is available; run under a GL-capable display or Xvfb");
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& track = static_cast<Clips::Track::Model&>(
+        *score::test::add_process(*doc, "2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2", {}));
+
+    const auto addJs = [&](auto& macro, const Scenario::IntervalModel& itv) {
+      auto js = macro.createProcessInNewSlot(
+          itv, Metadata<ConcreteKey_k, JS::ProcessModel>::get(), {});
+      REQUIRE(js);
+      return static_cast<JS::ProcessModel*>(js);
+    };
+    const auto clip = [&](double start, const QString& color) {
+      Scenario::Command::Macro macro{new Clips::Command::DropInTrack, doc->context()};
+      Clips::EditBuilder edit{doc->context()};
+      const auto id = edit.create(
+          track, TimeVal::fromMsecs(start), TimeVal::fromMsecs(3000));
+      macro.submit(new Clips::Command::AddClips{edit.finish()});
+      auto& content = track.clips.at(id).content();
+      auto js = addJs(macro, content);
+      setProgram(*js, color, color);
+      Clips::forwardOutlets(macro, content);
+      macro.commit();
+      return js;
+    };
+    auto first = clip(0, "#ff0000");
+    auto second = clip(3000, "#00ff00");
+    REQUIRE(track.outlets().size() == 1);
+    auto& out = *qobject_cast<Gfx::TextureOutlet*>(track.outlets()[0]);
+
+    // Something that draws it
+    JS::ProcessModel* sink{};
+    {
+      Scenario::Command::Macro macro{new Clips::Command::DropInTrack, doc->context()};
+      sink = addJs(macro, root);
+      macro.commit();
+    }
+    REQUIRE(sink->setProgram(JS::QmlSource{R"QML(import QtQuick
+import Score
+Script {
+  TextureInlet { id: tin; objectName: "In" }
+  TextureOutlet { objectName: "Out"; item: Item { } }
+  tick: function(token, state) { }
+}
+)QML", {}}).valid);
+    sink->programChanged();
+    sink->inletsChanged();
+    sink->outletsChanged();
+    REQUIRE(sink->inlets().size() == 1);
+    auto& model
+        = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate());
+    CommandDispatcher<>{doc->context().commandStack}.submit<Dataflow::CreateCable>(
+        model, getStrongId(model.cables), Process::CableType::ImmediateGlutton, out,
+        *sink->inlets()[0]);
+
+    auto* execution = doc->context().findPlugin<Execution::DocumentPlugin>();
+    REQUIRE(execution);
+    auto& transport = execution->executionController().transport();
+    StopOnExit stop{transport};
+    auto& gfx = doc->context().plugin<Gfx::DocumentPlugin>();
+    Gfx::TexturePreview preview;
+    preview.attach(&gfx.context, out.graphicsPort(), {160, 90});
+    CHECK(out.graphicsPort().node == -1);
+
+    const auto shows = [&](JS::ProcessModel& js, QColor color) {
+      return eventually([&] {
+        const auto port = out.graphicsPort();
+        preview.setProducer(port);
+        const auto img = preview.image();
+        return port.node >= 0 && port == textureOutlet(js).graphicsPort()
+               && img.width() >= 16 && img.height() >= 16
+               && colorsClose(img.pixelColor(8, 8), color);
+      });
+    };
+    transport.requestPlay();
+    CHECK(shows(*first, Qt::red));
+    CHECK(shows(*second, Qt::green));
+    transport.requestStop();
+    CHECK(eventually([&] { return out.graphicsPort().node == -1; }));
   });
 #endif
 }

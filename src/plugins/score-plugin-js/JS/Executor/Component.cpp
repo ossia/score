@@ -28,6 +28,7 @@
 #include <ossia/detail/logger.hpp>
 
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -192,17 +193,45 @@ void Component::setPropagationTarget(const std::shared_ptr<ossia::graph_node>& t
   if(!target)
     return;
   in_exec([bus = std::weak_ptr{m_childBus}, target = std::weak_ptr{target},
-           g = std::weak_ptr{system().execGraph}] {
-    auto b = bus.lock();
-    auto t = target.lock();
+           g = std::weak_ptr{system().execGraph},
+           order = Execution::stackingOrder(process()),
+           stock = Execution::ForwardStock::makeForContent(process(), system())]() mutable {
+    auto b = std::static_pointer_cast<ossia::nodes::forward_node>(bus.lock());
+    auto t = std::dynamic_pointer_cast<ossia::nodes::forward_node>(target.lock());
     auto graph = g.lock();
-    if(!b || !t || !graph || t->root_inputs().empty())
+    if(!b || !t || !graph)
       return;
-    auto cable = graph->allocate_edge(
-        ossia::immediate_glutton_connection{}, b->root_outputs()[0],
-        t->root_inputs()[0], b, t);
-    graph->connect(cable);
+    ossia::nodes::connect_forward(*graph, b, b->audio_out, t);
+    if(stock)
+    {
+      stock->missing
+          = !ossia::nodes::set_forward_parent(*graph, b, t, order, stock->ports);
+      Execution::ForwardStock::release(std::move(stock));
+    }
+    else
+    {
+      ossia::nodes::set_forward_parent(*graph, b, t, order);
+    }
   });
+}
+
+void Component::aboutToSeek(ossia::time_value date)
+{
+  m_children->aboutToSeek(contentDate(date));
+}
+
+void Component::reserveRequests(std::size_t count)
+{
+  ProcessComponent::reserveRequests(count);
+  reserveNodeRequests(m_childBus, count);
+  m_children->reserveRequests(count);
+}
+
+void Component::setRestartable(bool b, ossia::time_value from)
+{
+  ProcessComponent::setRestartable(b, from);
+  if(b)
+    reserveNodeRequests(m_childBus, ossia::graph_node::split_requests);
 }
 
 void Component::cleanup()

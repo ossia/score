@@ -2,13 +2,18 @@
 #include "TexturePort.hpp"
 
 #include "GfxDevice.hpp"
+#include "WindowDevice.hpp"
 
 #include <Device/Protocol/DeviceInterface.hpp>
 
+#include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Process.hpp>
 
+#include <Dataflow/UserPorts.hpp>
+#include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Gfx/GfxApplicationPlugin.hpp>
@@ -19,7 +24,9 @@
 #include <isf.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/command/Dispatchers/SingleOngoingCommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -31,8 +38,12 @@
 #include <QSpinBox>
 #include <QTimer>
 
+#include <ossia/detail/small_vector.hpp>
+#include <ossia/network/base/name_validation.hpp>
+
 #include <wobjectimpl.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -210,7 +221,8 @@ public:
 
     syncEnabled();
 
-    if(m_enabled)
+    // An outlet that forwards looks for its node among all there is inside
+    if(m_enabled && (outlet_p->nodeId >= 0 || ++m_ticks % 8 == 0))
       m_rhiWidget->setProducer(outlet_p->graphicsPort());
   }
 
@@ -220,8 +232,9 @@ private:
   QPointer<const TextureOutlet> outlet_p;
   QPointer<GfxContext> m_ctx;
   RhiPreviewWidget* m_rhiWidget{};
-  bool m_enabled{};
   int m_timer{};
+  uint32_t m_ticks{};
+  bool m_enabled{};
 };
 
 TextureInlet::~TextureInlet() { }
@@ -354,10 +367,12 @@ void TextureInlet::setupExecution(
   });
 }
 
-ossia::gfx::port_index TextureOutlet::graphicsPort() const noexcept
+ossia::gfx::port_index TextureOutlet::graphicsPort() const
 {
   if(nodeId >= 0)
   {
+    if(nodePort >= 0)
+      return {nodeId, nodePort};
     if(auto process = qobject_cast<const Process::ProcessModel*>(parent()))
     {
       const auto& outlets = process->outlets();
@@ -365,6 +380,27 @@ ossia::gfx::port_index TextureOutlet::graphicsPort() const noexcept
         if(outlets[i] == this)
           return {nodeId, i};
     }
+  }
+  else if(auto process = qobject_cast<const Process::ProcessModel*>(parent()))
+  {
+    const auto ports = dynamic_cast<const Dataflow::UserPortList*>(process->userPorts());
+    const auto leaving = ports ? ports->leavingBy(*this)
+                               : std::vector<const Process::Outlet*>{};
+    if(leaving.empty())
+      return {-1, -1};
+    const auto plug = score::IDocument::documentContext(*process).findPlugin<DocumentPlugin>();
+    if(!plug)
+      return {-1, -1};
+    ossia::small_vector<std::pair<Process::PicturePlace, port_index>, 8> placed;
+    for(auto outlet : leaving)
+      if(auto tex = qobject_cast<const TextureOutlet*>(outlet); tex && tex->nodeId >= 0)
+        placed.emplace_back(Process::picturePlace(*tex), tex->graphicsPort());
+    std::ranges::sort(placed, {}, [](const auto& p) -> auto& { return p.first; });
+    ossia::small_vector<port_index, 8> producers;
+    for(const auto& [place, port] : placed)
+      producers.push_back(port);
+    if(!producers.empty())
+      return plug->context.topmost(producers);
   }
   return {-1, -1};
 }
@@ -635,6 +671,7 @@ void TextureInletFactory::setupInletInspector(
       Process::PortWidgetSetup::withAddressStatus(
           port, Process::makePortAddressCombo(port, ctx, parent), ctx, parent),
       ctx, lay, parent);
+  Process::PortWidgetSetup::setupSources(inlet, ctx, lay, parent);
   parent = drawer.widget;
   auto& settings = *drawer.layout;
 
@@ -730,8 +767,6 @@ void TextureInletFactory::setupInletInspector(
     settings.addRow(QObject::tr("Mipmaps"), combo);
   }
 
-  Process::PortWidgetSetup::addCablesRow(port, ctx, settings, parent);
-
   lay.addRow(drawer.widget);
   // Open when the inlet does not leave everything to the shader
   drawer.setOpen(
@@ -739,13 +774,57 @@ void TextureInletFactory::setupInletInspector(
       || inlet.textureAddressMode() || inlet.textureMipmapMode());
 }
 
+static bool hasBackgroundWindow(const score::DocumentContext& ctx)
+{
+  bool res = false;
+  ctx.plugin<Explorer::DeviceDocumentPlugin>().list().apply(
+      [&](Device::DeviceInterface& dev) {
+    const auto& set = dev.settings();
+    res |= set.protocol == WindowProtocolFactory::static_concreteKey()
+           && set.deviceSpecificSettings.value<WindowSettings>().mode
+                  == WindowMode::Background;
+  });
+  return res;
+}
+
+//! The outlet goes to a new window.
+static void addWindow(
+    const TextureOutlet& outlet, const score::DocumentContext& ctx, WindowMode mode)
+{
+  auto& devices = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+  std::vector<std::string> names;
+  devices.list().apply([&](Device::DeviceInterface& dev) {
+    names.push_back(dev.settings().name.toStdString());
+  });
+
+  Device::DeviceSettings window;
+  window.protocol = WindowProtocolFactory::static_concreteKey();
+  window.name
+      = QString::fromStdString(ossia::net::sanitize_name(
+          std::string{mode == WindowMode::Background ? "Background" : "Window"}, names));
+  window.deviceSpecificSettings = QVariant::fromValue(WindowSettings{.mode = mode});
+
+  MacroCommandDispatcher<AddOutputWindow> disp{ctx.commandStack};
+  disp.submit(new Explorer::Command::LoadDevice{devices, window});
+  disp.submit(new Process::ChangePortAddress{
+      outlet, State::AddressAccessor{State::Address{window.name, {}}}});
+  disp.commit();
+}
+
 void TextureOutletFactory::setupOutletInspector(
     const Process::Outlet& port, const score::DocumentContext& ctx, QWidget* parent,
     Inspector::Layout& lay, QObject* context)
 {
-  Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
-
   auto& outlet = safe_cast<const TextureOutlet&>(port);
+  auto address = Process::PortWidgetSetup::setupAddressPort(port, ctx, lay, parent);
+  address->addAction(QObject::tr("Add a window"), [&outlet, &ctx] {
+    addWindow(outlet, ctx, WindowMode::Single);
+  });
+  address->addAction(
+      QObject::tr("Add the background window"),
+      [&outlet, &ctx] { addWindow(outlet, ctx, WindowMode::Background); },
+      [&ctx] { return !hasBackgroundWindow(ctx); });
+
   lay.addRow(new GraphPreviewWidget{outlet, ctx.plugin<Gfx::DocumentPlugin>()});
 }
 }

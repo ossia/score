@@ -535,6 +535,8 @@ void CentralViewStack::setMainViewModes(const QStringList& names, const QStringL
     m_tabs->removeTab(0);
 
   m_modeCount = names.size();
+  // A single mode is shown too: it says what the main view shows
+  m_tabs->setAutoHide(false);
   m_mode = std::clamp(m_mode, 0, m_modeCount - 1);
   m_tabs->modeCount = m_modeCount;
   m_tabs->mode = m_mode;

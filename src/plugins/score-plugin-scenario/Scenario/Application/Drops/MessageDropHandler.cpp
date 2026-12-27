@@ -4,6 +4,8 @@
 
 #include <State/MessageListSerialization.hpp>
 
+#include <Process/ProcessMimeSerialization.hpp>
+
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateStateMacro.hpp>
@@ -36,6 +38,10 @@ bool MessageDropHandler::drop(
     const Scenario::ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
 {
   using namespace Scenario::Command;
+
+  // A row of a clip launcher: its clips are what is put in the timeline
+  if(mime.hasFormat(score::mime::clips()))
+    return false;
 
   // If the mime data has states in it we can handle it.
   State::MessageList ml;

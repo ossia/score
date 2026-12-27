@@ -304,7 +304,7 @@ void ApplicationPlugin::on_documentChanged(
     if(context.applicationSettings.gui)
     {
       if(m_speedSlider)
-        m_speedSlider->setInterval(root.baseInterval());
+        m_speedSlider->setInterval(root.baseInterval(), newdoc->context());
     }
 
     // Setup audio & devices

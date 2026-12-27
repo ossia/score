@@ -8,6 +8,8 @@
 
 #include <score_lib_process_export.h>
 
+#include <vector>
+
 #include <verdigris>
 class QMenu;
 class QPoint;
@@ -62,9 +64,20 @@ public:
   virtual bool cut();
   virtual bool paste();
   virtual bool remove();
+  //! Whether they act on this object when it is selected: it is in the process,
+  //! or in another one which is edited along with it.
+  [[nodiscard]] virtual bool edits(const QObject& selected) const;
   //! The main view's Select all and Escape, the same way.
   virtual bool selectAll();
   virtual bool deselectAll();
+
+  //! In an open clip, whose handles are over the layers: they only take the mouse
+  //! where takesMouse says no, and the nearest of what is under it is taken.
+  void setContentFirst(bool) noexcept;
+  [[nodiscard]] bool contentFirst() const noexcept { return m_contentFirst; }
+  //! Whether something of the content would be taken there, rather than its
+  //! background
+  [[nodiscard]] virtual bool takesMouse(QPointF scenePos) const;
 
   virtual void setWidth(qreal width, qreal defaultWidth) = 0;
   //! There is something to see and edit after the duration of the process: the
@@ -98,6 +111,10 @@ protected:
   void handlePresetDrop(const QPointF& pt, const QMimeData& mime);
   void handleFileDrop(const QMimeData& mime);
   void requestFocus();
+  //! For a view with a selection of its own (steps, pads...): a click in it
+  //! selects the process and gives it the keyboard, so that the edit actions come
+  //! here, in a slot, a node or alone, and never go to what was selected before.
+  void takeEditActions(LayerView& view);
 
   Process::LayerContext m_context;
   const Process::ProcessModel& m_process;
@@ -108,6 +125,7 @@ private:
   void deselectOthers();
 
   bool m_focus{false};
+  bool m_contentFirst{false};
 };
 }
 

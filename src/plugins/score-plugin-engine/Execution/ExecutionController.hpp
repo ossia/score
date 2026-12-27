@@ -1,5 +1,6 @@
 #pragma once
 #include <QPointer>
+#include <QTimer>
 #include <Process/TimeValue.hpp>
 
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
@@ -52,6 +53,9 @@ public:
 
   //! Whether an execution exists, playing or paused.
   bool has_execution() const noexcept;
+  //! While something plays, only the intervals of a scenario can be started and
+  //! stopped alone: those of a clip or of a loop follow what holds them.
+  bool can_play_interval(const Scenario::IntervalModel&) const noexcept;
 
   //! The interval execution_time() is a date in: the root of what plays, or
   //! of the current document when nothing does.
@@ -77,6 +81,8 @@ public:
   void request_play_from_here(TimeVal t);
   //! `t` is relative to `itv`. While the score plays, only `itv` jumps to `t`.
   void request_play_from_here(Scenario::IntervalModel& itv, TimeVal t);
+  //! Same, at the next point of the grid if it plays
+  void request_jump(Scenario::IntervalModel& itv, TimeVal t, double rate, double late);
   void request_play_global(bool);
   void request_play_local(bool);
   //! `needed`: what `setup` works on, the request is dropped if it is deleted
@@ -128,8 +134,10 @@ private:
   void stop_clock();
   void send_end_state();
   void reset_after_stop();
-  //! Acts on the interval that was stopped: by the time the timer fires,
-  //! the current document may be another one, or be closing.
+  //! What reset_after_stop() left to do on the interval that was stopped: by
+  //! the time the timer fires, the current document may be another one, or be
+  //! closing. Done before anything else plays, as it resets what does.
+  void finish_reset();
   void reset_edition(Scenario::IntervalModel& base);
 
 private:
@@ -164,6 +172,9 @@ private:
   QPointer<score::Document> m_playingDocument;
   //! The interval the clock plays, from its start until it is stopped
   QPointer<Scenario::IntervalModel> m_playedInterval;
+  //! The interval that was stopped, until it is reset
+  QPointer<Scenario::IntervalModel> m_stoppedInterval;
+  QTimer m_resetTimer;
   bool m_requestLocalPlay{};
   int m_transition{};
 

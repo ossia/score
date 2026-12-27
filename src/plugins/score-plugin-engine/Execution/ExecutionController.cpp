@@ -15,6 +15,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -128,6 +129,10 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
     , m_scenario{ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>()}
     , m_actions{m_scenario.transportActions()}
 {
+  m_resetTimer.setSingleShot(true);
+  m_resetTimer.setInterval(50);
+  connect(&m_resetTimer, &QTimer::timeout, this, &ExecutionController::finish_reset);
+
   if(ctx.applicationSettings.gui)
   {
     auto& acts = ctx.actions;
@@ -162,6 +167,12 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
         request_play_global(true);
     });
     connect(
+        &m_scenario.execution(), &Scenario::ScenarioExecution::resumeDocument, this,
+        [this] {
+      if(m_clock && m_clock->paused())
+        request_play_global(true);
+    });
+    connect(
         &m_scenario.execution(), &Scenario::ScenarioExecution::stopDocument, this,
         &ExecutionController::request_stop);
     connect(
@@ -169,6 +180,12 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
         this, [this](Scenario::IntervalModel* itv, const TimeVal& t) {
       if(itv)
         request_play_from_here(*itv, t);
+    });
+    connect(
+        &m_scenario.execution(), &Scenario::ScenarioExecution::jumpInInterval, this,
+        [this](Scenario::IntervalModel* itv, const TimeVal& t, double rate, double late) {
+      if(itv)
+        request_jump(*itv, t, rate, late);
     });
     connect(
         &m_scenario.execution(), &Scenario::ScenarioExecution::beginScrub, this,
@@ -486,6 +503,7 @@ void ExecutionController::on_transport(TimeVal t)
 
   auto& settings = context.settings<Execution::Settings::Model>();
   auto& ctx = m_clock->context;
+  m_clock->scenario->baseInterval().aboutToSeek(ctx.time(t));
   if(settings.getTransportValueCompilation())
   {
     auto execState = m_clock->context.execState;
@@ -619,18 +637,36 @@ void ExecutionController::request_play_from_here(
 
   auto model = currentScenarioModel();
   const Scenario::IntervalModel* root = model ? &model->baseInterval() : nullptr;
+  // The interval the clock plays; transport dates are relative to it.
+  const Scenario::IntervalModel* played
+      = m_clock && m_clock->scenario ? &m_clock->scenario->baseInterval().scoreInterval()
+                                     : root;
   if(&itv == root)
-    return request_play_from_here(t);
+  {
+    if(deferIfInTransition([this, itv = QPointer{&itv}, t] {
+         if(itv)
+           request_play_from_here(*itv, t);
+       }))
+      return;
+    // Stopped, the date would be one of the interval that is shown
+    const auto pres = currentScenarioPresenter();
+    const bool shown = !pres || !pres->displayedElements.initialized()
+                       || &pres->displayedInterval() == root;
+    if(m_clock ? played == root : shown)
+      return request_play_from_here(t);
+    if(m_clock)
+      request_stop();
+    request_play_interval(itv, {}, t);
+    return;
+  }
 
   if(!m_clock)
   {
     request_play_interval(itv, {}, t);
     return;
   }
-
-  // The interval the clock plays; transport dates are relative to it.
-  const Scenario::IntervalModel* played
-      = m_clock->scenario ? &m_clock->scenario->baseInterval().scoreInterval() : root;
+  if(!played)
+    return;
   if(&itv == played)
   {
     m_transport->requestTransport(t);
@@ -656,19 +692,37 @@ void ExecutionController::request_play_from_here(
   }
 
   // Otherwise transport the played interval to t, expressed in its time base.
-  TimeVal date = t;
-  const Scenario::IntervalModel* cur = &itv;
-  while(cur && cur != played)
+  // What a process hosts has none: there is nowhere to move it to.
+  if(const auto date = Scenario::dateInParent(itv, t, *played))
+    m_transport->requestTransport(*date);
+}
+
+void ExecutionController::request_jump(
+    Scenario::IntervalModel& itv, TimeVal t, double rate, double late)
+{
+  // An external transport decides when it moves
+  if(!(rate > 0.) || closing() || m_transition != 0 || !m_clock || m_clock->paused()
+     || !m_clock->scenario || !itv.executing()
+     || !m_transport->isLocal())
+    return request_play_from_here(itv, t);
+
+  auto& base = m_clock->scenario->baseInterval();
+  if(&base.scoreInterval() == &itv)
   {
-    // What a process hosts has no date on the timeline of the played
-    // interval: there is nowhere to move it to.
-    if(auto scenar = cur->parent(); scenar && Process::asHost(scenar->parent()))
-      return;
-    date += cur->date();
-    cur = Scenario::closestParentInterval(cur->parent());
+    const auto& ctx = m_clock->context;
+    base.aboutToSeek(ctx.time(t));
+    ctx.executionQueue.enqueue(
+        [itv = base.OSSIAInterval(), time = ctx.time(t), rate, late] {
+      if(itv && !itv->transport_late(time, rate, late))
+        itv->request_transport(time, rate);
+    });
+    return;
   }
-  if(cur)
-    m_transport->requestTransport(date);
+  if(auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent()))
+    if(auto comp
+       = score::findComponent<Execution::ScenarioComponentBase>(scenar->components()))
+      return comp->playIntervalFrom(itv, t, rate, late);
+  request_play_from_here(itv, t);
 }
 
 void ExecutionController::request_begin_scrub(TimeVal t)
@@ -771,6 +825,8 @@ void ExecutionController::play_interval(
   }
   else
   {
+    finish_reset();
+
     // Here we stop the listening when we start playing the scenario.
     // Get all the selected nodes
     if(auto explorer = Explorer::try_deviceExplorerFromObject(*doc))
@@ -811,6 +867,8 @@ void ExecutionController::play_interval(
 
     m_playedInterval = &cst;
     aboutToPlay(cst, t);
+    if(t != TimeVal::zero())
+      m_clock->scenario->baseInterval().aboutToSeek(m_clock->context.time(t));
     m_clock->play(t);
     m_paused = false;
   }
@@ -866,6 +924,14 @@ TimeVal ExecutionController::execution_time() const
   return TimeVal::zero();
 }
 
+bool ExecutionController::can_play_interval(
+    const Scenario::IntervalModel& itv) const noexcept
+{
+  return !m_playing || (m_clock && m_clock->paused())
+         || qobject_cast<Scenario::ProcessModel*>(itv.parent())
+         || !Scenario::closestParentInterval(itv.parent());
+}
+
 bool ExecutionController::has_execution() const noexcept
 {
   return bool(m_clock);
@@ -900,11 +966,14 @@ void ExecutionController::on_record(::TimeVal t)
   {
     if(auto exec_plug = scenar->context().findPlugin<Execution::DocumentPlugin>())
     {
+      finish_reset();
       // Listening isn't stopped here.
       exec_plug->reload(false, scenar->baseInterval());
       m_clock = makeClock(exec_plug->context());
       m_playedInterval = &scenar->baseInterval();
       aboutToPlay(scenar->baseInterval(), t);
+      if(t != TimeVal::zero())
+        m_clock->scenario->baseInterval().aboutToSeek(m_clock->context.time(t));
       m_clock->play(t);
 
       scenar->context().execTimer.start();
@@ -1016,14 +1085,22 @@ void ExecutionController::reset_after_stop()
   auto scenar = currentScenarioModel();
   if(!scenar || scenar->closing())
     return;
-  QTimer::singleShot(
-      50, this,
-      [this, itv = QPointer<Scenario::IntervalModel>{&scenar->baseInterval()},
-       exec = QPointer{scenar->context().findPlugin<Execution::DocumentPlugin>()}] {
-    // Playing again since: this would mark the new run as not executing.
-    if(itv && !(exec && exec->isPlaying()))
-      reset_edition(*itv);
-      });
+  if(m_stoppedInterval != &scenar->baseInterval())
+    finish_reset();
+  m_stoppedInterval = &scenar->baseInterval();
+  m_resetTimer.start();
+}
+
+void ExecutionController::finish_reset()
+{
+  m_resetTimer.stop();
+  const auto itv = std::exchange(m_stoppedInterval, nullptr);
+  if(!itv)
+    return;
+  const auto exec_plug = score::IDocument::documentContext(*itv)
+                             .findPlugin<Execution::DocumentPlugin>();
+  if(!exec_plug || !exec_plug->isPlaying())
+    reset_edition(*itv);
 }
 
 void ExecutionController::reset_edition(Scenario::IntervalModel& base)

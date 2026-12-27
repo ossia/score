@@ -38,6 +38,10 @@ namespace Process
 class ProcessModel;
 }
 class QObject;
+namespace ossia::nodes
+{
+struct forward_ports;
+}
 namespace ossia
 {
 class time_process;
@@ -94,7 +98,11 @@ public:
   void playInterval(const Scenario::IntervalModel& itv, TimeVal from = TimeVal::zero());
   //! While the score plays: moves `itv` to `t`, starting it at once if it is
   //! not running.
-  void playIntervalFrom(const Scenario::IntervalModel& itv, TimeVal t);
+  //! `rate`: at the next point of this musical grid. 0: at once
+  //! `late`: or as if it had been at the last one, if that was less than this many
+  //! seconds ago
+  void playIntervalFrom(
+      const Scenario::IntervalModel& itv, TimeVal t, double rate = 0., double late = 0.);
   void stopInterval(const Scenario::IntervalModel& itv);
 
   //! How a launch or a stop by hand or by script happens. A negative
@@ -114,6 +122,9 @@ public:
     TimeVal fade{};
   };
   void launchInterval(const Scenario::IntervalModel& itv, const LaunchOptions& opt);
+
+  void aboutToSeek(ossia::time_value date) override;
+  void reserveRequests(std::size_t count) override;
 
   enum class StopMode
   {
@@ -176,6 +187,21 @@ protected:
   //! play. Null otherwise.
   std::shared_ptr<const HostChain> hostChildren() const;
 
+  //! Shows on the model whether a start or a stop asked of the interval still
+  //! waits, for as long as it does.
+  void followRequests(const Id<Scenario::IntervalModel>& id);
+  void askRequests(const Id<Scenario::IntervalModel>& id);
+  void forgetRequests();
+  void requestsWait(const Id<Scenario::IntervalModel>& id, bool start, bool stop);
+
+  //! Starts the intervals made since the content is being replaced where they
+  //! would be: where the one they replace was, or from the current date.
+  void playReplaced();
+
+  //! A state has gone to another event (an event is split, or merged): what it
+  //! runs and the intervals around it follow
+  void moveState(const Scenario::StateModel& st, const Id<Scenario::EventModel>& to);
+
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,
       ossia::time_event::status newStatus);
@@ -200,6 +226,22 @@ protected:
     int64_t before{};
   };
   score::hash_map<Id<Scenario::IntervalModel>, IntervalRuns> m_intervalRuns;
+
+  //! The intervals whose requests are followed, and whether others were made
+  //! since they were last looked at.
+  score::hash_map<Id<Scenario::IntervalModel>, bool> m_followed;
+
+  //! Where an interval that is replaced was. On the execution thread.
+  struct Place
+  {
+    ossia::time_value date{};
+    //! Of the scenario then
+    ossia::time_value seen{ossia::Infinite};
+    bool playing{};
+  };
+  score::hash_map<Id<Scenario::IntervalModel>, std::shared_ptr<Place>> m_places;
+  std::vector<Id<Scenario::IntervalModel>> m_replaced;
+  bool m_replacing{};
 
   const Context& m_ctx;
 

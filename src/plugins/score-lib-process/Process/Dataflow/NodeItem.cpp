@@ -8,8 +8,10 @@
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LiveTake.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/Pixmaps.hpp>
@@ -40,6 +42,7 @@
 
 #include <ossia-qt/invoke.hpp>
 
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDrag>
 #include <QMimeData>
@@ -62,10 +65,7 @@ static const constexpr qreal TitleHeight = NodeItemGeometry::TitleHeight;
 //static const constexpr qreal TitleX0 = 15;
 static const constexpr qreal TitleY0 = -TitleHeight + 2.;
 static const constexpr qreal FoldX0 = 2;
-static const constexpr qreal FoldY0 = TitleY0 + 1;
-static const constexpr qreal UiX0 = 16;
-static const constexpr qreal UiY0 = TitleY0 + 1.;
-static const constexpr qreal TitleWithUiX0 = 27;
+static const constexpr qreal IconY0 = TitleY0;
 static const constexpr qreal SpacingIcon = 3;
 
 static const constexpr qreal FooterHeight = 0.;
@@ -75,8 +75,6 @@ static const constexpr qreal InletX0 = -10.;
 static const constexpr qreal InletY0 = 0;
 static const constexpr qreal OutletX0 = -2.;
 static const constexpr qreal OutletY0 = InletY0; // Add to height
-static const constexpr qreal TopButtonX0 = -12.;
-static const constexpr qreal TopButtonY0 = TitleY0 + 2.;
 static const constexpr qreal LeftSideWidth = NodeItemGeometry::SideWidth;
 static const constexpr qreal RightSideWidth = LeftSideWidth;
 
@@ -119,21 +117,32 @@ void NodeItem::createWithDecorations()
   m_folded = process.folded();
 
   // Title
-  const auto& pixmaps = Process::Pixmaps::instance();
-  m_fold
-      = new score::QGraphicsPixmapToggle{pixmaps.unroll_small, pixmaps.roll_small, this};
+  m_fold = Process::makeFoldButton(this);
   m_fold->setState(!m_folded);
 
+  // The ports of its host are always there and hold no settings
+  const bool ports = Process::ownedByHost(process);
+  if(!ports)
+    m_stateButton = new Process::NodeStateItem{process, ctx, this};
   m_scriptButton = Process::makeScriptButton(
       const_cast<Process::ProcessModel&>(process), ctx, this, this);
   m_uiButton = Process::makeExternalUIButton(
       const_cast<Process::ProcessModel&>(process), ctx, this, this);
-  m_presetButton = Process::makePresetButton(process, ctx, this, this);
-  m_fullViewButton = Process::makeFullViewButton(process, ctx, this, this);
+  if(!ports)
+    m_presetButton = Process::makePresetButton(process, ctx, this, this);
 
   auto& skin = score::Skin::instance();
   m_label = new score::SimpleTextItem{skin.Light.main, this};
   m_label->setFont(skin.Bold10Pt);
+  if(Process::hasFullView(process, ctx))
+  {
+    m_title = new TitleZone{this, [this] {
+      if(m_open)
+        m_open->refresh();
+    }};
+    m_open = std::make_unique<FullViewIcon>(
+        *m_title, [this] { return title(); }, [&process] { showFullView(process); });
+  }
 
   updateLabel();
 
@@ -153,10 +162,7 @@ void NodeItem::createWithDecorations()
     if(p && Process::parentProcess(p) == &m_model)
       update();
   });
-  // A muted process, e.g. a recording's alternative take, is drawn dimmed
-  setOpacity(process.muted() ? 0.35 : 1.);
-  con(process, &Process::ProcessModel::mutedChanged, this,
-      [this](bool muted) { setOpacity(muted ? 0.35 : 1.); });
+  createNodeState();
   con(process, &Process::ProcessModel::loopDurationChanged, this,
       [&] { updateZoomRatio(); });
   con(process, &Process::ProcessModel::startOffsetChanged, this,
@@ -222,6 +228,17 @@ void NodeItem::createWithDecorations()
   updateTooltip();
 }
 
+// A process that does not run, e.g. a recording's alternative take, is drawn
+// dimmed.
+void NodeItem::createNodeState()
+{
+  m_passThrough = new Process::PassThroughItem{m_model, Qt::Horizontal, this};
+  m_passThrough->setRect(contentRect());
+  setOpacity(nodeStateOpacity(m_model.nodeState()));
+  con(m_model, &Process::ProcessModel::nodeStateChanged, this,
+      [this](Process::NodeState s) { setOpacity(nodeStateOpacity(s)); });
+}
+
 void NodeItem::createWithoutDecorations()
 {
   auto& process = m_model;
@@ -230,6 +247,7 @@ void NodeItem::createWithoutDecorations()
   m_selected = process.selection.get();
 
   createContentItem();
+  createNodeState();
 
   // The item shows the inlets it wants; the outlets go on the right side
   ossia::qt::run_async(this, [this] {
@@ -415,38 +433,22 @@ void NodeItem::updateTitlePos()
   if(!m_label)
     return;
 
-  double x0 = FoldX0;
+  double x = FoldX0;
   if(!m_inlets.empty())
-    x0 += InletX0;
+    x += InletX0;
 
-  m_fold->setPos({x0, FoldY0});
-  x0 += UiX0 - FoldX0 + 2.;
-
-  if(m_scriptButton)
+  for(QGraphicsItem* icon :
+      std::initializer_list<QGraphicsItem*>{
+          m_fold, m_presetButton, m_stateButton, m_scriptButton, m_uiButton})
   {
-    m_scriptButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon;
+    if(!icon)
+      continue;
+    icon->setPos({x, IconY0});
+    x += Process::headerIconPitch;
   }
 
-  if(m_uiButton)
-  {
-    m_uiButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon;
-  }
-
-  if(m_presetButton)
-  {
-    m_presetButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon;
-  }
-
-  if(m_fullViewButton)
-  {
-    m_fullViewButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon * 2.;
-  }
-
-  m_label->setPos({x0, TitleY0});
+  m_label->setPos({x + SpacingIcon, TitleY0});
+  updateTitleZone();
 }
 
 QSizeF NodeItem::size() const noexcept
@@ -457,10 +459,12 @@ QSizeF NodeItem::size() const noexcept
 void NodeItem::setSelected(bool s)
 {
   m_selected = s;
-  if(s)
-    setFocus();
-  else
+  if(!s)
     clearFocus();
+  // What it shows keeps the keyboard when the selection is set again
+  else if(auto focused = scene() ? scene()->focusItem() : nullptr;
+          !focused || !isAncestorOf(focused))
+    setFocus();
 
   // Some processes draw their own ports: the dataflow plug-in knows them all
   auto& items = m_context.dataflow.ports();
@@ -509,6 +513,9 @@ void NodeItem::updateContentRect()
   if(r == m_contentRect)
     return;
   m_contentRect = r;
+  updateTitleZone();
+  if(m_passThrough)
+    m_passThrough->setRect(contentRect());
   geometryChanged();
 
   // A cable decides once whether each end is visible, and checks again only
@@ -753,10 +760,13 @@ void NodeItem::recreate()
   resetItem();
   qDeleteAll(this->childItems());
   m_resizeCorner = nullptr;
+  m_stateButton = nullptr;
+  m_passThrough = nullptr;
   m_scriptButton = nullptr;
   m_uiButton = nullptr;
   m_presetButton = nullptr;
-  m_fullViewButton = nullptr;
+  m_open.reset();
+  m_title = nullptr;
   m_label = nullptr;
   m_fold = nullptr;
   disconnect(&this->m_model, nullptr, this, nullptr);
@@ -825,7 +835,9 @@ double NodeItem::minimalContentWidth() const noexcept
   }
   else
   {
-    return std::max(75.0, m_label->pos().x() + m_label->boundingRect().width() + 6.);
+    return std::max(
+        75.0, m_label->pos().x() + m_label->boundingRect().width() + 6.
+                  + (m_open ? titleIconWidth : 0.));
   }
 }
 double NodeItem::minimalContentHeight() const noexcept
@@ -984,18 +996,10 @@ void NodeItem::setSize(QSizeF sz)
 
     resetInlets();
     resetOutlets();
-    auto cur_x = m_contentSize.width() + TopButtonX0;
     if(m_scriptButton)
-    {
       m_scriptButton->setParentItem(this);
-      m_scriptButton->setPos({cur_x, TopButtonY0});
-      cur_x += UiX0 + SpacingIcon;
-    }
     if(m_uiButton)
-    {
       m_uiButton->setParentItem(this);
-      m_uiButton->setPos({cur_x, TopButtonY0});
-    }
   }
   if(auto resizeable = dynamic_cast<score::ResizeableItem*>(m_fx))
   {
@@ -1010,6 +1014,23 @@ void NodeItem::setSize(QSizeF sz)
 const Id<Process::ProcessModel>& NodeItem::id() const noexcept
 {
   return m_model.id();
+}
+
+QRectF NodeItem::measure(const Process::ProcessModel& model, const Process::Context& ctx)
+{
+  // Curves need a scene from the start
+  QGraphicsScene scene;
+  auto* const root = scene.addRect(QRectF{});
+  NodeItem item{model, ctx, model.duration(), root};
+  // The controls, then the ports, are made and laid out by queued calls.
+  for(int i = 0; i < 2; i++)
+  {
+    if(auto content = dynamic_cast<QObject*>(item.m_fx))
+      QCoreApplication::sendPostedEvents(content, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&item, QEvent::MetaCall);
+  }
+  item.updateSize();
+  return item.contentRect();
 }
 
 NodeItem::~NodeItem()
@@ -1187,8 +1208,11 @@ void NodeItem::paint(
     {
       painter->setPen(style.IntervalPlayFill().main.pen1_solid_flat_miter);
       painter->drawLine(
-          QPointF{12., 0.}, QPointF{12. + (width() - 24.) * m_playPercentage, 0.});
+          QPointF{12., -0.5}, QPointF{12. + (width() - 24.) * m_playPercentage, -0.5});
     }
+
+  if(m_open)
+    m_open->painted();
 
   // Resizing handle, in the right strip; NodeResizeCorner draws it otherwise
   if(m_presenter && hasRightSide())
@@ -1219,6 +1243,48 @@ bool nodeSelectOnRelease{};
 bool nodeSelectCumulation{};
 //! Where the node was held, from its corner, when its drag out started.
 QPointF nodeDragOutGrab{};
+}
+
+QRectF NodeItem::nameRect() const noexcept
+{
+  if(!m_label)
+    return {};
+  const double x = m_label->pos().x();
+  return {x, m_contentRect.top(), m_contentRect.right() - x, TitleHeight};
+}
+
+void NodeItem::updateTitleZone()
+{
+  if(m_title)
+    m_title->setRect(nameRect() & contentRect());
+}
+
+std::optional<TitleLine> NodeItem::title() const
+{
+  if(!m_label || !m_title->pointed())
+    return std::nullopt;
+  const auto& font = m_label->paintFont();
+  const auto line = m_label->baseline();
+  return TitleLine{
+      .corner = m_label->pos()
+                + QPointF{0., line ? *line - QFontMetricsF{font}.ascent() : 0.},
+      .font = &font,
+      .text = m_label->text(),
+      .right = m_contentRect.right() - 4.,
+      .image = !line,
+      .icons = IconY0 + headerIconSize / 2.};
+}
+
+void NodeItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
+{
+  if(m_open && event->button() == Qt::LeftButton
+     && nameRect().contains(event->pos()))
+  {
+    event->accept();
+    Process::showFullView(m_model);
+    return;
+  }
+  QGraphicsItem::mouseDoubleClickEvent(event);
 }
 
 void NodeItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
@@ -1363,6 +1429,8 @@ void NodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
         m_dispatcher.submit<Process::ResizeNode>(
             m_model, sz.expandedTo({minimalContentWidth(), minimalContentHeight()}));
         updateSize();
+        // What it can be: a redo gives that too
+        m_dispatcher.submit<Process::ResizeNode>(m_model, m_model.size());
         break;
       }
       case Interaction::Move: {

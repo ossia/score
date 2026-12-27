@@ -338,3 +338,16 @@ TEST_CASE("patternist: a preset without controls keeps them", "[midi][pattern]")
     CHECK(ossia::convert<float>(proc->density->value()) == 0.5f);
   });
 }
+
+TEST_CASE("patternist: each input says what it does", "[midi][pattern]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto proc = makeProcess();
+    REQUIRE(proc->inlets().size() >= 9);
+    for(const auto* in : proc->inlets())
+    {
+      INFO(in->name().toStdString());
+      CHECK(in->description().size() > 20);
+    }
+  });
+}

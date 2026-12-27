@@ -26,6 +26,8 @@ set(HDRS
 
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/Component.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ControlWrites.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecTree.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecTreeBuilder.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecutionHelpers.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/CPUNode.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/GPUNode.hpp"
@@ -39,7 +41,10 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/Handle.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/Observer.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/ParseDuration.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/LauncherClipSettings.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/ParseOptions.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/ParseQuantization.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/ParseTrigger.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/QmlObjects.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/QmlRhiObjects.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/ValueTypes.Qt6.hpp"
@@ -99,6 +104,10 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.port.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.scenario.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.launch.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.clips.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.launcher.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.scenes.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.lanes.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/EditContext.ui.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/PortSource.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Qml/PortSink.cpp"
@@ -132,12 +141,16 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 if(TARGET score_plugin_media)
   target_link_libraries(${PROJECT_NAME} PUBLIC score_plugin_media)
 endif()
+if(TARGET score_plugin_clips)
+  target_link_libraries(${PROJECT_NAME} PUBLIC score_plugin_clips)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_JS_HAS_CLIPS)
+endif()
 if(TARGET score_plugin_packagemanager)
   target_link_libraries(${PROJECT_NAME} PUBLIC score_plugin_packagemanager)
 endif()
-# The spline add-ons are configured after this plug-in: test for them at
-# generation time.
+# These are configured after this plug-in: test for them at generation time.
 target_link_libraries(${PROJECT_NAME} PUBLIC
+  $<TARGET_NAME_IF_EXISTS:score_plugin_nodal>
   $<TARGET_NAME_IF_EXISTS:score_plugin_spline>
   $<TARGET_NAME_IF_EXISTS:score_plugin_spline3d>)
 

@@ -42,6 +42,8 @@ protected:
 private:
   Path<IntervalModel> m_path;
   Id<Process::ProcessModel> m_processId;
+  //! Among the processes
+  int m_position{-1};
   QByteArray m_serializedProcessData;
   Dataflow::SerializedCables m_cables;
   SavedBuses m_buses;
@@ -49,6 +51,7 @@ private:
   Rack m_smallView;
   std::optional<QPointF> m_nodalCenter;
   double m_nodalScale{1.};
+  FullRack m_fullView;
   bool m_smallViewVisible{};
 };
 

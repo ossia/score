@@ -100,6 +100,12 @@ bool ProcessDropHandler::onlyDropsPaths() const noexcept
   return false;
 }
 
+int ProcessDropHandler::tracksIn(
+    const score::FilePath&, const score::DocumentContext&) const noexcept
+{
+  return 1;
+}
+
 UuidKey<Process::ProcessModel> ProcessDropHandler::processKey() const noexcept
 {
   return {};
@@ -131,6 +137,20 @@ bool byKey(const ProcessDropHandler* lhs, const ProcessDropHandler* rhs) noexcep
 {
   return lhs->concreteKey().impl() < rhs->concreteKey().impl();
 }
+
+std::optional<score::FilePath>
+droppedFile(const QUrl& url, const score::DocumentContext& ctx)
+{
+  const QString path = url.toLocalFile();
+  const QFileInfo f{path};
+  if(!f.exists())
+    return std::nullopt;
+  return score::FilePath{
+      .absolute = path,
+      .relative = score::relativizeFilePath(path, ctx),
+      .filename = f.fileName(),
+      .basename = f.baseName()};
+}
 }
 
 bool ProcessDropHandlerList::supportsFileExtension(const QString& suffix) const
@@ -138,6 +158,32 @@ bool ProcessDropHandlerList::supportsFileExtension(const QString& suffix) const
   initCaches();
   return m_perFileExtension.find(suffix.toLower().toStdString())
          != m_perFileExtension.end();
+}
+
+bool ProcessDropHandlerList::canDrop(
+    const QMimeData& mime, const score::DocumentContext& ctx) const noexcept
+{
+  initCaches();
+
+  // Files are told apart below, whatever handler lists their format
+  const std::string urls = "text/uri-list";
+  for(const auto& fmt : mime.formats())
+    if(const auto format = fmt.toStdString();
+       format != urls && m_perMimeTypes.contains(format))
+      return true;
+
+#if defined(__EMSCRIPTEN__)
+  // They have no path before getDrop has copied them
+  return mime.hasUrls();
+#else
+  return ossia::any_of(mime.urls(), [&](const QUrl& url) {
+    // The page of a shader
+    if(!url.isLocalFile())
+      return m_perMimeTypes.contains(urls);
+    const auto file = droppedFile(url, ctx);
+    return file && !candidates(*file).empty();
+  });
+#endif
 }
 
 std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
@@ -249,19 +295,15 @@ std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
   files.reserve(urls.size());
   for(const auto& url : urls)
   {
-    const QString path = url.toLocalFile();
-    const QFileInfo f{path};
-    if(!f.exists())
+    auto p = droppedFile(url, ctx);
+    if(!p)
       continue;
-    score::FilePath p{
-        .absolute = path,
-        .relative = score::relativizeFilePath(path, ctx),
-        .filename = f.fileName(),
-        .basename = f.baseName()};
-    auto handlers = candidates(p);
+    auto handlers = candidates(*p);
     if(handlers.empty())
       continue;
-    files.push_back({url, std::move(p), f.suffix().toLower(), std::move(handlers)});
+    auto extension = QFileInfo{p->absolute}.suffix().toLower();
+    files.push_back(
+        {url, std::move(*p), std::move(extension), std::move(handlers)});
   }
 
   // One question per extension that several handlers take, whatever the

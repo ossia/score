@@ -3,6 +3,15 @@
 #include <Scenario/Document/Interval/Slot.hpp>
 
 #include <score/command/Command.hpp>
+#include <score/model/ColorReference.hpp>
+#include <score/model/path/ObjectPath.hpp>
+
+#include <QByteArray>
+
+#include <utility>
+#include <vector>
+
+#include <score_plugin_scenario_export.h>
 
 #include <QPointF>
 
@@ -43,11 +52,13 @@ protected:
 private:
   Path<IntervalModel> m_src, m_tgt;
   Id<Process::ProcessModel> m_oldId, m_newId;
+  int m_oldIndex{-1};
+  std::vector<std::pair<std::vector<ObjectIdentifier>, QByteArray>> m_oldScenes;
+  score::ColorRef m_oldColor;
   Scenario::Rack m_oldSmall, m_tgtSmall;
   Scenario::FullRack m_oldFull, m_tgtFull;
   std::optional<QPointF> m_oldCenter, m_tgtCenter;
   double m_oldScale{1.}, m_tgtScale{1.};
-  int m_oldPos{};
   bool m_addedSlot{};
   bool m_oldVisible{}, m_tgtVisible{};
 };

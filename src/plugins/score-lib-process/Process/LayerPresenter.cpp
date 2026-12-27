@@ -5,6 +5,7 @@
 #include "LayerView.hpp"
 
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Preset.hpp>
@@ -133,6 +134,23 @@ void LayerPresenter::requestFocus()
     m_context.context.focusDispatcher.focus(this);
 }
 
+void LayerPresenter::takeEditActions(LayerView& view)
+{
+  view.setEditor(this);
+  view.setFlag(QGraphicsItem::ItemIsFocusable, true);
+  // A node opens the layer menu itself: with the focus there would be two
+  const bool inNode = qobject_cast<NodeItem*>(parent());
+  connect(&view, &LayerView::pressed, this, [this, &view, inNode] {
+    if(!inNode)
+      m_context.context.focusDispatcher.focus(this);
+    // Not added to the others with Ctrl
+    score::SelectionDispatcher{m_context.context.selectionStack}.select(
+        Selection{const_cast<ProcessModel*>(&m_process)});
+    // Last: a node that is selected takes it
+    view.setFocus(Qt::MouseFocusReason);
+  });
+}
+
 bool LayerPresenter::focused() const
 {
   return m_focus;
@@ -154,6 +172,16 @@ double LayerPresenter::minimumAloneHeight() const
   return 0.;
 }
 
+void LayerPresenter::setContentFirst(bool b) noexcept
+{
+  m_contentFirst = b;
+}
+
+bool LayerPresenter::takesMouse(QPointF) const
+{
+  return true;
+}
+
 bool LayerPresenter::copy()
 {
   return false;
@@ -171,6 +199,14 @@ bool LayerPresenter::paste()
 
 bool LayerPresenter::remove()
 {
+  return false;
+}
+
+bool LayerPresenter::edits(const QObject& selected) const
+{
+  for(const QObject* o = &selected; o; o = o->parent())
+    if(o == &m_process)
+      return true;
   return false;
 }
 

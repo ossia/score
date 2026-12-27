@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/Dataflow/CableData.hpp>
+#include <Process/Scene/Scene.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <score/document/DocumentContext.hpp>
@@ -16,6 +17,8 @@
 
 #include <score_plugin_js_export.h>
 
+#include <chrono>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -30,6 +33,12 @@ class Command;
 namespace Process
 {
 class ControlInlet;
+class ProcessModel;
+class ProcessModelFactory;
+}
+namespace Scenario
+{
+class IntervalModel;
 }
 namespace Scenario
 {
@@ -99,8 +108,8 @@ public:
   void setNamespaces(QJSValue ns);
 
   //! When true, the functions that report a failure with a warning and a
-  //! null / false / no-op result throw a script error instead. Handles,
-  //! observation, tags and macros always throw.
+  //! null / false / no-op result throw a script error instead: those of 3.9.1
+  //! and before. The later ones always throw.
   //!
   //! `strict` and `handles` belong to the ScriptUI that sets them: each
   //! process UI has its own, whatever the others chose. The console and
@@ -192,7 +201,8 @@ public:
 
   //! Creates a process in an interval, a state, or a process hosting
   //! processes (Nodal, a Javascript process): `createProcess(root.process,
-  //! "Scenario", "")` gives a script its own Scenario.
+  //! "Scenario", "")` gives a script its own Scenario. In an effect sequencer
+  //! or a note rack, it makes a lane or a pad with the process in it.
   QObject* createProcess(QObject* parent, QString name, QString data);
   W_SLOT(createProcess)
 
@@ -200,8 +210,8 @@ public:
   int processes(QObject* obj);
   W_SLOT(processes)
 
-  //! The index-th process of an interval or a state. Index 0 is the most
-  //! recently added one; the order is stable but is not timeline order.
+  //! The index-th process of an interval or a state, in the order they were
+  //! added: index 0 is the oldest one.
   QObject* process(QObject* obj, int index);
   W_SLOT(process)
 
@@ -451,10 +461,43 @@ public:
   void setAddress(QObject* obj, QString addr);
   W_SLOT(setAddress)
 
-  //! Whether an audio outlet is cabled to its parent interval. An outlet
+  //! Whether what an outlet sends also goes to its parent interval, and up
+  //! from there: audio, MIDI, textures and geometries. An outlet
   //! writes to its address only when nothing is cabled to it.
   void setPropagate(QObject* obj, bool propagate);
   W_SLOT(setPropagate)
+
+  //! Puts the cables of an inlet in this order, from bottom to top: images are
+  //! drawn over those of the cables before, MIDI messages and values of the
+  //! same date come in this order. Cables that are not given stay below.
+  void orderCables(QObject* inlet, QList<QObject*> bottomToTop);
+  W_SLOT(orderCables)
+
+  //! What can set an inlet: its cables, its address, its scenes. Of those that
+  //! are on, the most recent value wins. Off, they are kept but bring nothing.
+  void setCableEnabled(QObject* cable, bool enabled);
+  W_SLOT(setCableEnabled)
+  bool cableEnabled(QObject* cable);
+  W_SLOT(cableEnabled)
+  void setAddressEnabled(QObject* inlet, bool enabled);
+  W_SLOT(setAddressEnabled)
+  //! Whether the inlet has an address and reads it
+  bool addressEnabled(QObject* inlet);
+  W_SLOT(addressEnabled)
+  void setScenesEnabled(QObject* inlet, bool enabled);
+  W_SLOT(setScenesEnabled)
+  //! Whether the inlet has values for the scenes and follows them
+  bool scenesEnabled(QObject* inlet);
+  W_SLOT(scenesEnabled)
+
+  //! Gives a port to a process that takes some from the user (Nodal; a
+  //! scenario, for what its intervals propagate; a clip launcher, for the first
+  //! lane that lacks it, those whose clips play this type before the others).
+  //! type: "audio", "midi", "value", "texture" or "geometry". Returns the port,
+  //! or null. setName() renames such a port, remove() removes it and its cables,
+  //! inside and outside.
+  QObject* addPort(QObject* process, bool input, QString type, QString name);
+  W_SLOT(addPort)
 
   void setValue(QObject* obj, double value);
   W_SLOT(setValue, (QObject*, double))
@@ -562,17 +605,135 @@ public:
   void remove(QObject* obj);
   W_SLOT(remove)
 
+  // The same words are used for all that can be edited:
+  //
+  // - What is an object (a track, a clip, a launcher, an interval) is given
+  //   itself: settings() reads what it has, set() changes the settings which are
+  //   given, in one step, and remove(), setName(), launch(), stop() take it.
+  // - A scene, a lane and a pad are given by what has them, and an index or a
+  //   name: scenes(), addScene(), setScene(), removeScene(), moveScene(), and
+  //   the same with Lane and Pad. The first gives the settings of all of them,
+  //   that the second and the third take. A text for the second is a name.
+
+  //! Of a clip: {start, length, contentStart, fadeIn, fadeOut} in milliseconds,
+  //! volume (linear, up to 1: 0 dB), end ("stop", "loop", "hold"), layer, muted.
+  //! loopStart and loopLength, in milliseconds of the content, are what plays
+  //! again when the end is "loop"; what is before plays once. A loopLength of
+  //! null is what loops when nothing was chosen.
+  //! Of one that was cut inside of a fade, fadeInBefore, fadeInAfter,
+  //! fadeOutBefore and fadeOutAfter are what is not in it anymore; setting
+  //! fadeIn or fadeOut alone resets them.
+  //!
+  //! Of a clip of a launcher, instead of a start, a layer and muted: lane, scene,
+  //! mode ("trigger", "toggle", "gate", "retrigger"), quantization (or quantize;
+  //! null for the one of the scenes, or "end": when the clip that plays ends),
+  //! lateTolerance in milliseconds (null for the one of the scenes), legato,
+  //! trigger, release and follow: {action, loops, chance, clip}, the action being
+  //! "none", "stop", "next", "previous", "first", "last", "random" or "clip".
+  //!
+  //! The trigger and the release are expressions, as for setExpression(), empty
+  //! or null for none. The clip is pressed when the trigger becomes true. A gate
+  //! ends when the release becomes true or, without one, when the trigger is
+  //! false again. For a key of a MIDI device, "{ %keys:/1/on/36% impulse }" and
+  //! "{ %keys:/1/off/36% impulse }".
+  //!
+  //! Of a track: armed, whether takes are recorded in it.
+  //!
+  //! Of a launcher: firstNote, the MIDI note, from 0 to 127, which launches the
+  //! first scene when it comes in the "Notes" inlet, the next notes launch the
+  //! next scenes; recording: what is launched is written in tracks once the
+  //! recording or the score stops. They go next to the launcher: only one that is
+  //! directly in an interval records. This one is not an undo step.
+  //!
+  //! Of a note rack: gate, "hold" or "toggle", of the pads that have none of
+  //! their own.
+  //!
+  //! Of an interval that has scenes: sceneQuantization and sceneLateTolerance,
+  //! for the scenes which do not have theirs. Without a quantization, null, they
+  //! have the one of the interval.
+  QVariantMap settings(QObject* obj);
+  W_SLOT(settings)
+  //! Changes the settings which are given, in one step.
+  void set(QObject* obj, QJSValue settings);
+  W_SLOT(set)
+
+  //! Tracks, clip launchers and their clips. Dates and durations are numbers of
+  //! milliseconds or text with a unit ("2s"), counted from the start of the
+  //! track.
+  //!
+  //! What a clip plays is an interval, content(clip): processes, cables and
+  //! states are put in it with the functions for intervals.
+  QObject* createTrack(QObject* interval);
+  W_SLOT(createTrack)
+  //! A lane plays one clip at a time, and the rows are the scenes of the interval.
+  QObject* createLauncher(QObject* interval);
+  W_SLOT(createLauncher)
+  //! Of a track or a launcher
+  QVariantList clips(QObject* process);
+  W_SLOT(clips)
+  //! The clip in a cell of a launcher, or null
+  QObject* clip(QObject* launcher, QJSValue lane, QJSValue scene);
+  W_SLOT(clip)
+  QObject* createClip(QObject* track, QJSValue start, QJSValue duration);
+  W_SLOT(createClip, (QObject*, QJSValue, QJSValue))
+  //! In a launcher, in place of the one that is there
+  QObject*
+  createClip(QObject* launcher, QJSValue lane, QJSValue scene, QJSValue duration);
+  W_SLOT(createClip, (QObject*, QJSValue, QJSValue, QJSValue))
+  //! As dropping the file there: the clips it makes.
+  QVariantList addFile(QObject* track, QJSValue start, QString path);
+  W_SLOT(addFile, (QObject*, QJSValue, QString))
+  //! In a launcher, one below the other
+  QVariantList addFile(QObject* launcher, QJSValue lane, QJSValue scene, QString path);
+  W_SLOT(addFile, (QObject*, QJSValue, QJSValue, QString))
+  QObject* content(QObject* clip);
+  W_SLOT(content)
+
+  //! Gives the clip, a new one when it changes track.
+  QObject* moveClip(QObject* clip, QObject* track, QJSValue start);
+  W_SLOT(moveClip)
+  //! Gives the part after the date, null if the date is not in the clip.
+  QObject* splitClip(QObject* clip, QJSValue date);
+  W_SLOT(splitClip)
+  QVariantList duplicateClips(QVariantList clips);
+  W_SLOT(duplicateClips)
+  //! Of a single track.
+  void trimBelowClips(QVariantList clips);
+  W_SLOT(trimBelowClips)
+  void crossfadeClips(QVariantList clips);
+  W_SLOT(crossfadeClips)
+
+  //! For each lane of a launcher {playing, waiting, position, length, wait,
+  //! stopping}: clips or null, and milliseconds.
+  QVariantList status(QObject* launcher);
+  W_SLOT(status)
+
   void setCurvePoints(QObject* process, QVector<QVariantList> points);
   W_SLOT(setCurvePoints)
 
   void setSteps(QObject* process, QVector<double> points);
   W_SLOT(setSteps)
 
-  QVariantList messages(QObject* state);
+  //! What a state or a Messages process sends: a list of {address, value};
+  //! for a process, by date, with also `date` in milliseconds from its start
+  //! and `event`, true when playback starting later skips it. The value of an
+  //! impulse is null.
+  QVariantList messages(QObject* object);
   W_SLOT(messages)
 
-  void setMessages(QObject* state, QVariantList msgs);
+  //! Replaces what a state or a Messages process sends
+  void setMessages(QObject* object, QVariantList msgs);
   W_SLOT(setMessages)
+
+  //! Adds messages {address, value, date} to a Messages process: one replaces
+  //! what its address has at its date. `event` says how an address that the
+  //! process does not have yet is sent.
+  void addMessages(QObject* process, QVariantList msgs);
+  W_SLOT(addMessages)
+
+  //! Removes from a Messages process what it sends to each {address, date}
+  void removeMessages(QObject* process, QVariantList msgs);
+  W_SLOT(removeMessages)
 
   void replaceAddress(QObjectList objects, QString before, QString after);
   W_SLOT(replaceAddress)
@@ -766,8 +927,11 @@ public:
   void stop(QObject* obj);
   W_SLOT(stop, (QObject*))
 
-  //! Launches an interval of a scenario, through the execution, never the
-  //! undo stack. `options`: `quantize` ("now", "bar", "2 bars", "1/4", or a
+  //! Launches an interval of a scenario or a clip of a launcher, through the
+  //! execution, never the undo stack. A clip is pressed, its only option is
+  //! `quantize`, and the score starts if it does not play.
+  //!
+  //! For an interval, `options`: `quantize` ("now", "bar", "2 bars", "1/4", or a
   //! rate in grid points per bar, 4 for quarters; default: the interval's
   //! own), `at` (a date of its scenario), `from` (how far into it),
   //! `fadeIn` (how long it fades in), all three in milliseconds or as text
@@ -783,16 +947,233 @@ public:
   void launch(QObject* interval) { launch(interval, QJSValue{}); }
   W_SLOT(launch, (QObject*))
 
-  //! Stops an interval: `options` `quantize` and `at` as launch's, `fadeOut`
+  //! Stops an interval, a clip of a launcher or, for a launcher, all its lanes.
+  //! For a clip, the only option is `quantize`.
+  //!
+  //! For an interval, `options`: `quantize` and `at` as launch's, `fadeOut`
   //! (milliseconds or text with a unit), and `mode`: "stop" (default, nothing
   //! follows), "finish" (it ends there and what follows plays), "loopEnd" (at
   //! the end of its current loop).
   void stop(QObject* interval, QJSValue options);
   W_SLOT(stop, (QObject*, QJSValue))
 
+  //! Releases a clip of a launcher which plays as long as it is held.
+  void release(QObject* clip);
+  W_SLOT(release)
+
   //! Forgets the launches and stops of an interval not carried out yet.
   void cancel(QObject* interval);
   W_SLOT(cancel)
+
+  ////////////
+  // Scenes //
+  ////////////
+  // `interval` is one that has scenes, or any interval inside it. `scene` is a
+  // name or an index. Two scenes never have the same name: "Verse" becomes "Verse 2".
+
+  //! Launches a scene of a playing interval, never through the undo stack.
+  //! `options`: `quantize`, as launch's. Default: what the
+  //! scenes of the interval say.
+  void launchScene(QObject* interval, QJSValue scene, QJSValue options);
+  W_SLOT(launchScene, (QObject*, QJSValue, QJSValue))
+  void launchScene(QObject* interval, QJSValue scene)
+  {
+    launchScene(interval, scene, QJSValue{});
+  }
+  W_SLOT(launchScene, (QObject*, QJSValue))
+  //! The one after the scene that plays, or that is about to.
+  void nextScene(QObject* interval, QJSValue options);
+  W_SLOT(nextScene, (QObject*, QJSValue))
+  void nextScene(QObject* interval) { nextScene(interval, QJSValue{}); }
+  W_SLOT(nextScene, (QObject*))
+  void previousScene(QObject* interval, QJSValue options);
+  W_SLOT(previousScene, (QObject*, QJSValue))
+  void previousScene(QObject* interval) { previousScene(interval, QJSValue{}); }
+  W_SLOT(previousScene, (QObject*))
+  //! Calls `callback(scene, previous)` with their names, undefined for none.
+  //! Returns a function that stops it, as observe. Follows the display: a
+  //! scene shorter than a frame can be missed.
+  QJSValue onSceneChanged(QJSValue interval, QJSValue callback);
+  W_SLOT(onSceneChanged)
+  //! undefined for none
+  QVariant currentScene(QObject* interval);
+  W_SLOT(currentScene)
+  QVariant pendingScene(QObject* interval);
+  W_SLOT(pendingScene)
+  //! While they are held the markers start nothing: as the sign at the start of the
+  //! scenes of an interval, also when it does not play. What is launched plays as
+  //! ever.
+  void holdScenes(QObject* interval, bool hold);
+  W_SLOT(holdScenes)
+  bool scenesHeld(QObject* interval);
+  W_SLOT(scenesHeld)
+  //! Holds no more, and goes back to the scene of the last marker.
+  void backToTimeline(QObject* interval);
+  W_SLOT(backToTimeline)
+
+  //! In order: {id, name, color, comment, messages, trigger, triggerActive,
+  //! quantization, lateTolerance}. The last two are null for a scene which does as its
+  //! interval, else a rate and milliseconds.
+  QVariantList scenes(QObject* interval);
+  W_SLOT(scenes)
+  //! Gives scenes to an interval. Returns the index of the new one. Undoable,
+  //! as what follows.
+  int addScene(QObject* interval, QJSValue scene, double index);
+  W_SLOT(addScene, (QObject*, QJSValue, double))
+  int addScene(QObject* interval, QJSValue scene)
+  {
+    return addScene(interval, std::move(scene), -1);
+  }
+  W_SLOT(addScene, (QObject*, QJSValue))
+  //! Changes the settings which are given, in one step:
+  //!
+  //! - color: one of those of the skin, by its name: "Base1" to "Base5",
+  //!   "Emphasis1" to "Emphasis5", "Warn1" to "Warn3", "Tender1" to "Tender3",
+  //!   "Smooth1" to "Smooth3", "Gray"... The error for another name lists them all.
+  //! - messages: what is sent each time the scene starts, a list of {address,
+  //!   value}, where null is an impulse; [] removes them.
+  //! - trigger: launches the scene when it becomes true, as that of a clip: e.g.
+  //!   "{ %device:/address% > 0.5 }". null or "" for none.
+  //! - triggerActive: false turns the trigger off, it keeps its expression
+  //!   meanwhile. A new trigger is on.
+  //! - quantization (or quantize): what the launches of this scene wait for.
+  //! - lateTolerance: a launch this late, a time as elsewhere, starts at once
+  //!   instead of waiting for the next bar, beat... Both are null for what is set
+  //!   for all the scenes.
+  //!
+  //! When one of them cannot be read, nothing changes.
+  void setScene(QObject* interval, QJSValue scene, QJSValue settings);
+  W_SLOT(setScene)
+  void removeScene(QObject* interval, QJSValue scene);
+  W_SLOT(removeScene)
+  //! The scene starts by itself each time the interval that has it plays there, as
+  //! the markers under its ruler say. There is one marker at a date.
+  void addSceneMarker(QObject* interval, QJSValue scene, QJSValue time);
+  W_SLOT(addSceneMarker)
+  void removeSceneMarker(QObject* interval, QJSValue time);
+  W_SLOT(removeSceneMarker)
+  //! In order: {time, scene}, in milliseconds and by name
+  QVariantList sceneMarkers(QObject* interval);
+  W_SLOT(sceneMarkers)
+  void moveScene(QObject* interval, QJSValue scene, QJSValue index);
+  W_SLOT(moveScene)
+
+  //! Makes an inlet take a value in each scene: `values` is {scene: value} or
+  //! an array in the order of the scenes. Without it they are matched by name,
+  //! else in order. `otherwise` is for the scenes without a value, which keep
+  //! the last one by default. The inlet keeps its address, which still sets it:
+  //! setAddressEnabled(inlet, false) leaves it to the scenes.
+  void followScene(QObject* inlet, QJSValue values, QJSValue otherwise);
+  W_SLOT(followScene, (QObject*, QJSValue, QJSValue))
+  void followScene(QObject* inlet, QJSValue values)
+  {
+    followScene(inlet, values, QJSValue{});
+  }
+  W_SLOT(followScene, (QObject*, QJSValue))
+  void followScene(QObject* inlet) { followScene(inlet, QJSValue{}, QJSValue{}); }
+  W_SLOT(followScene, (QObject*))
+  void unfollowScene(QObject* inlet);
+  W_SLOT(unfollowScene)
+  //! {scene: value}, undefined if the inlet does not follow the scenes.
+  QVariant sceneValues(QObject* inlet);
+  W_SLOT(sceneValues)
+
+  ///////////
+  // Lanes //
+  ///////////
+  // Of a clip launcher or an effect sequencer. `lane` is an index, or the name
+  // that the lane shows.
+
+  //! Of a launcher: [{name, color, volume, ignoresScenes, inlets, outlets}]. A lane has an
+  //! outlet for each type of what its clips play, the audio first. They are made
+  //! with the clips; for what is added to a clip later, see addPort().
+  //!
+  //! Of an effect sequencer, from the top: [{name, bypassed, solo, cut, mix, pan,
+  //! volume, hears, gives}]. The cut is "both", "input" or "output"; the last two
+  //! are the types of ports that go through the effect: ["MIDI"], ["Audio"].
+  //!
+  //! The volumes are linear, up to 1, which is 0 dB.
+  QVariantList lanes(QObject* process);
+  W_SLOT(lanes)
+  //! Adds a lane, at the end or at `index`. Returns its index. In an effect
+  //! sequencer, the settings also take `process`, a name or an uuid as in
+  //! createProcess(), and its `data`: the effect of the lane. Without it, the
+  //! lane lets everything through.
+  int addLane(QObject* process, QJSValue lane, double index);
+  W_SLOT(addLane, (QObject*, QJSValue, double))
+  int addLane(QObject* process, QJSValue lane)
+  {
+    return addLane(process, std::move(lane), -1);
+  }
+  W_SLOT(addLane, (QObject*, QJSValue))
+  int addLane(QObject* process) { return addLane(process, {}, -1); }
+  W_SLOT(addLane, (QObject*))
+  //! Changes the settings which are given, in one step. The colors are those of
+  //! setScene(). In an effect sequencer, with the name "", the lane has the one of
+  //! its first effect again.
+  void setLane(QObject* process, QJSValue lane, QJSValue settings);
+  W_SLOT(setLane)
+  //! With its clips
+  void removeLane(QObject* process, QJSValue lane);
+  W_SLOT(removeLane)
+  void moveLane(QObject* process, QJSValue lane, QJSValue index);
+  W_SLOT(moveLane)
+  //! The process that holds the effects of a lane, for createProcess, process...
+  QObject* laneContent(QObject* sequencer, QJSValue lane);
+  W_SLOT(laneContent)
+  //! The steps of a lane in a pattern, the current one if none is given: 0 is
+  //! off, 1 on, 2 goes on with the step before.
+  QVariantList laneSteps(QObject* sequencer, QJSValue lane, int pattern);
+  W_SLOT(laneSteps, (QObject*, QJSValue, int))
+  QVariantList laneSteps(QObject* sequencer, QJSValue lane)
+  {
+    return laneSteps(sequencer, std::move(lane), -1);
+  }
+  W_SLOT(laneSteps, (QObject*, QJSValue))
+  //! `steps` as laneSteps gives them, or booleans; those that are not given are
+  //! off. A pattern shorter than `steps` gets as long.
+  void setLaneSteps(QObject* sequencer, QJSValue lane, QVariantList steps, int pattern);
+  W_SLOT(setLaneSteps, (QObject*, QJSValue, QVariantList, int))
+  void setLaneSteps(QObject* sequencer, QJSValue lane, QVariantList steps)
+  {
+    setLaneSteps(sequencer, std::move(lane), std::move(steps), -1);
+  }
+  W_SLOT(setLaneSteps, (QObject*, QJSValue, QVariantList))
+
+  //////////
+  // Pads //
+  //////////
+  // Of a note rack. `pad` is an index, or the name that the pad shows.
+
+  //! [{name, note, sends, color, volume, pan, muted, solo, gate, cuts, cutsItself,
+  //! runsFreely}]:
+  //! the note it answers to and the one its processes receive, from 0 to 127, null
+  //! for the same one;
+  //! gate, "hold" or "toggle", until when it plays, null for that of the rack; the
+  //! indices of the pads that a hit of this one cuts; runsFreely, whether its
+  //! images follow the time of the score instead of starting at each hit.
+  QVariantList pads(QObject* rack);
+  W_SLOT(pads)
+  //! Adds a pad, at the end or at `index`. Returns its index. The settings also
+  //! take `process` and `data`, as for addLane(). Without a note, it is on the
+  //! first free one.
+  int addPad(QObject* rack, QJSValue pad, double index);
+  W_SLOT(addPad, (QObject*, QJSValue, double))
+  int addPad(QObject* rack, QJSValue pad) { return addPad(rack, std::move(pad), -1); }
+  W_SLOT(addPad, (QObject*, QJSValue))
+  int addPad(QObject* rack) { return addPad(rack, {}, -1); }
+  W_SLOT(addPad, (QObject*))
+  //! Changes the settings which are given, in one step. With the name "", the pad
+  //! has the one of its first process again.
+  void setPad(QObject* rack, QJSValue pad, QJSValue settings);
+  W_SLOT(setPad)
+  void removePad(QObject* rack, QJSValue pad);
+  W_SLOT(removePad)
+  void movePad(QObject* rack, QJSValue pad, QJSValue index);
+  W_SLOT(movePad)
+  //! The process that holds those of a pad, or null for an empty one.
+  QObject* padContent(QObject* rack, QJSValue pad);
+  W_SLOT(padContent)
 
   //! "parallel", "exclusive" or "groups" (each interval stops the running
   //! ones of its exclusive group). Undoable.
@@ -928,6 +1309,8 @@ public:
    * milliseconds), "waiting" (a sync waits for its trigger), "pending" (a
    * latched sync keeps a trigger it has not fired yet), "runs" (how many
    * times an interval started since the document started playing),
+   * "scene" (the scene an interval plays; the callback gets the previous one
+   * too),
    * "triggered" (how
    * many times a sync fired since the observation started), "alive". With a
    * null target, or the two-argument form, on the document: "undoIndex",
@@ -997,13 +1380,26 @@ public:
   //! `obj`, or a handle to it when `handles` is set.
   QObject* ret(QObject* obj) const;
 
-  //! A failure of a function that predates strict mode: throws `message` as
-  //! a script error in strict mode when called from a script, otherwise logs
-  //! it.
+  //! A failure of a function that 3.9.1 had: throws `message` as a script
+  //! error in strict mode when called from a script, otherwise logs it.
   void fail(const QString& message) const;
-  //! A failure of a function scripts can only use knowingly (handles,
-  //! observation, tags): throws when called from a script, otherwise logs.
+  //! A failure of a later function: throws when called from a script,
+  //! otherwise logs.
   void raise(const QString& message) const;
+  //! A color of the skin by its name. Raises, with the names, for another.
+  std::optional<score::ColorRef>
+  colorArgument(const QString& name, const char* function) const;
+  //! raise(), for what this build was made without: "clip launchers".
+  void unavailable(const char* function, const char* what) const;
+  //! False, after raising what is wrong, unless the options of a call are an
+  //! object holding only `keys`, or are not given.
+  bool checkOptions(
+      const QJSValue& options, const char* function,
+      std::initializer_list<const char*> keys) const;
+  //! The entry `quantize`, or `quantization`, of `options`; false, after raising
+  //! it, when it is there and cannot be read.
+  bool quantizeOption(
+      const QJSValue& options, const char* function, std::optional<double>& rate) const;
 
   //! Whether the calling thread may use the editor at all.
   static bool onGuiThread() noexcept;
@@ -1022,17 +1418,81 @@ private:
   //! The ScriptUI the running script function belongs to, or null.
   QObject* callingScriptUI() const;
 
+  //! The interval whose scenes `obj` plays. Raises if there is none.
+  Scenario::IntervalModel* sceneOwner(QObject* obj, const char* function) const;
+  const Process::Scene* sceneArgument(
+      const Scenario::IntervalModel& itv, const QJSValue& scene,
+      const char* function) const;
+  //! What the settings of a scene, or of all of them, say of its launches: null
+  //! for nothing. Raises and returns false for what cannot be read.
+  bool launchOptions(
+      const QJSValue& settings, const char* quantization, const char* lateTolerance,
+      const char* function, std::optional<double>& rate,
+      std::optional<std::chrono::milliseconds>& late) const;
+  //! False when one of the settings cannot be read: nothing has changed then.
+  bool editScene(
+      Scenario::IntervalModel& itv, Id<Process::Scene> scene,
+      const QJSValue& settings, const char* function);
+  void requestScene(
+      QObject* obj, Process::SceneRequest request, const QJSValue& options,
+      const char* function);
+
   template <typename T>
   T* expect(QObject* obj, const char* function, const char* what) const;
+  //! expect(), for the functions that raise().
+  template <typename T>
+  T* require(QObject* obj, const char* function, const char* what) const;
   void setTagsImpl(QObject* obj, QVariantMap tags, const char* function);
 
   void submit(Macro& m, score::Command* c);
+  bool removeClip(QObject* obj);
+  bool removePort(QObject* obj);
+  bool renamePort(QObject* obj, const QString& name);
+
+  //! Those for clips and launchers are false when `obj` is something else.
+  enum class ClipRequest
+  {
+    Launch,
+    Release,
+    Stop
+  };
+  bool requestClip(
+      QObject* obj, ClipRequest kind, const QJSValue& options, const char* function);
+  bool readClipSettings(QObject* obj, QVariantMap& res);
+  bool changeClipSettings(QObject* obj, const QJSValue& settings);
+  bool readRackSettings(QObject* obj, QVariantMap& res);
+  bool changeRackSettings(QObject* obj, const QJSValue& settings);
+  void editClip(QObject* clip, const QJSValue& settings);
+  static bool isLauncher(const QObject* obj);
+  QVariantList launcherLanes(QObject* launcher);
+  int addLauncherLane(QObject* launcher, const QJSValue& lane, double index);
+  bool setLauncherLane(
+      QObject* launcher, const QJSValue& lane, const QJSValue& settings,
+      const char* function);
+  void removeLauncherLane(QObject* launcher, const QJSValue& lane);
+  void moveLauncherLane(
+      QObject* launcher, const QJSValue& lane, const QJSValue& index);
+
+  QVariantList sequencerLanes(QObject* sequencer);
+  int addSequencerLane(QObject* sequencer, const QJSValue& lane, double index);
+  bool setSequencerLane(
+      QObject* sequencer, const QJSValue& lane, const QJSValue& settings,
+      const char* function);
+  void removeSequencerLane(QObject* sequencer, const QJSValue& lane);
+  void moveSequencerLane(
+      QObject* sequencer, const QJSValue& lane, const QJSValue& index);
+  bool editPad(
+      QObject* rack, const QJSValue& pad, const QJSValue& settings,
+      const char* function);
 
   //! A time given by a script: a number is milliseconds, a string a duration
   //! with its unit ("500ms", "2s", "1:30"). Anything else raises an error
   //! naming `function` and the argument `name`, and gives nothing.
   std::optional<TimeVal>
   timeArgument(const QJSValue& v, const char* function, const char* name) const;
+  //! What timeArgument takes, or a negative number of milliseconds.
+  std::optional<TimeVal>
+  dateArgument(const QJSValue& v, const char* function, const char* name) const;
   //! timeArgument for the entry `key` of `options`; false when it is there
   //! and cannot be read.
   bool timeOption(
@@ -1045,6 +1505,22 @@ private:
   //! Whether the document of the calling script is the one the transport acts
   //! on; fails otherwise.
   bool onShownDocument(const char* function) const;
+
+  //! The place of what is added to `count` others, the end for -1; none, after
+  //! raising it, for another number that is no place.
+  std::optional<int>
+  newPlace(double index, std::size_t count, const char* function) const;
+
+  //! ctx(), for what does not edit: works while arguments are read.
+  const score::DocumentContext* readCtx();
+  //! Makes plain data of the arguments of a call. Reading them can run code of the
+  //! script: to be done before anything is looked for in the score. False, after
+  //! raising it, if that code tried to edit the score. An object that it deleted is
+  //! null. `names` become a number, a text...; `settings` keep their entries.
+  bool readArguments(
+      const char* function, std::initializer_list<QObject**> objects,
+      std::initializer_list<QJSValue*> names,
+      std::initializer_list<QJSValue*> settings = {});
 
   std::shared_ptr<MacroEntry> findMacro(const score::Document& doc) const;
   std::shared_ptr<MacroEntry> macroEntry(score::Document& doc);
@@ -1080,6 +1556,9 @@ private:
   QJSValue m_catch;
   score::Document* m_documentOverride{};
   int m_macroOrder{};
+  //! How many calls have their arguments read, and whether that edited
+  int m_reading{};
+  bool m_editRefused{};
   bool m_reverting{};
   bool m_watchingErrors{};
   Modes m_modes;
@@ -1087,6 +1566,24 @@ private:
 
   void setControlValue(QObject* obj, ossia::value value);
 };
+
+//! A process by its name or its uuid, as scripts give them. Null if there is none.
+Process::ProcessModelFactory*
+findProcess(const score::DocumentContext& ctx, const QString& name);
+//! An effect sequencer or a note rack: what is in them plays from a lane or a pad.
+bool holdsLanesOrPads(const QObject* obj);
+//! In a new lane or a new pad at the end. Null if there is no room, or no
+//! such process.
+Process::ProcessModel* createInLaneOrPad(
+    Scenario::Command::Macro& m, const QObject& host,
+    const Process::ProcessModelFactory& factory, const QString& data,
+    const score::DocumentContext& ctx);
+//! [{address, value}], as Editor.messages
+QVariantList messagesToJs(const State::MessageList& messages);
+//! What does not parse is left out
+State::MessageList messagesFromJs(const QVariantList& messages);
+//! The place of the first entry that messagesFromJs leaves out, or -1
+int firstNotMessage(const QVariantList& messages);
 
 //! "IntervalModel \"Intro\"", "port \"Gain\"", "null": for error messages.
 SCORE_PLUGIN_JS_EXPORT QString describeObject(const QObject* obj);
@@ -1098,6 +1595,16 @@ T* EditJsContext::expect(QObject* obj, const char* function, const char* what) c
     return t;
   fail(QStringLiteral("Editor.%1: expected %2, got %3")
            .arg(QLatin1String(function), QLatin1String(what), describeObject(obj)));
+  return nullptr;
+}
+
+template <typename T>
+T* EditJsContext::require(QObject* obj, const char* function, const char* what) const
+{
+  if(auto t = qobject_cast<T*>(obj))
+    return t;
+  raise(QStringLiteral("Editor.%1: expected %2, got %3")
+            .arg(QLatin1String(function), QLatin1String(what), describeObject(obj)));
   return nullptr;
 }
 }

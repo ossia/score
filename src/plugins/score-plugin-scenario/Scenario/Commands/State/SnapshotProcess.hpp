@@ -4,6 +4,7 @@
 #include <State/Message.hpp>
 
 #include <score/command/AggregateCommand.hpp>
+#include <score/model/Identifier.hpp>
 
 #include <score_plugin_scenario_export.h>
 
@@ -13,6 +14,7 @@ namespace Process
 {
 class ProcessModel;
 class ControlInlet;
+struct Scene;
 }
 namespace score
 {
@@ -20,6 +22,7 @@ struct DocumentContext;
 }
 namespace Scenario
 {
+class IntervalModel;
 class StateModel;
 namespace Command
 {
@@ -48,5 +51,14 @@ SCORE_PLUGIN_SCENARIO_TEST_EXPORT void snapshotProcessesInState(
 SCORE_PLUGIN_SCENARIO_EXPORT void snapshotControlInState(
     const StateModel& state, const Process::ControlInlet& control,
     const score::DocumentContext& ctx);
+
+//! Same, in what a scene sends when it starts
+SCORE_PLUGIN_SCENARIO_EXPORT void snapshotProcessesInScene(
+    const IntervalModel& interval, const Id<Process::Scene>& scene,
+    const std::vector<const Process::ProcessModel*>& processes,
+    const score::DocumentContext& ctx);
+SCORE_PLUGIN_SCENARIO_EXPORT void snapshotControlInScene(
+    const IntervalModel& interval, const Id<Process::Scene>& scene,
+    const Process::ControlInlet& control, const score::DocumentContext& ctx);
 }
 }

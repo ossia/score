@@ -49,6 +49,7 @@ public:
     Waiting,
     Pending,
     Runs,
+    Scene,
     Triggered,
     Alive,
     UndoIndex,
@@ -72,6 +73,8 @@ public:
   W_INVOKABLE(dispose)
 
   bool active() const noexcept { return !m_disposed; }
+  //! False when what it was asked to follow does not exist in the target.
+  bool follows() const noexcept { return m_follows; }
 
 private:
   void attach();
@@ -95,5 +98,6 @@ private:
   int m_fired{};
   bool m_pending{};
   bool m_disposed{};
+  bool m_follows{true};
 };
 }

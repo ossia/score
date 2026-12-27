@@ -17,13 +17,16 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
+
 #include <QQmlEngine>
+#include <QQmlInfo>
 #include <QTimer>
 
 #include <wobjectimpl.h>
 
 #include <algorithm>
-#include <unordered_set>
 
 W_OBJECT_IMPL(JS::ObjectListModel)
 
@@ -126,6 +129,12 @@ void ObjectListModel::setType(const QString& t)
   if(t == m_type)
     return;
   m_type = t;
+  static constexpr QLatin1String types[]{
+      QLatin1String{"Interval"}, QLatin1String{"Sync"}, QLatin1String{"Event"},
+      QLatin1String{"State"}, QLatin1String{"Process"}};
+  if(!t.isEmpty() && !ossia::contains(types, t))
+    qmlWarning(this) << "unknown type \"" << t
+                     << "\", expected Interval, Sync, Event, State or Process";
   typeChanged();
   schedule();
 }
@@ -307,7 +316,7 @@ void ObjectListModel::refresh()
   }
 
   const auto next = compute();
-  const std::unordered_set<QObject*> kept(next.begin(), next.end());
+  const ossia::hash_set<QObject*> kept(next.begin(), next.end());
   const int before = count();
 
   // Rows whose object is gone or filtered out leave, from the end.

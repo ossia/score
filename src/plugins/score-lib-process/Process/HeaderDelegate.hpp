@@ -1,8 +1,12 @@
 #pragma once
+#include <Process/FullViewIcon.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <ossia/detail/small_vector.hpp>
+
+#include <memory>
+#include <optional>
 
 namespace Dataflow
 {
@@ -10,6 +14,7 @@ class PortItem;
 }
 namespace Process
 {
+class NodeStateItem;
 class SCORE_LIB_PROCESS_EXPORT HeaderDelegate
     : public QObject
     , public Process::GraphicsShapeItem
@@ -50,16 +55,22 @@ public:
 
 protected:
   void updatePorts();
+  //! After the others; `layout()` puts it in its place
+  void addButton(QGraphicsItem& button);
+  //! The buttons which have room beside the name, the inlets, then the name
+  void layout();
+  //! While it is pointed at
+  [[nodiscard]] std::optional<TitleLine> title() const;
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       override;
 
   QPixmap m_line, m_bench;
-  QGraphicsItem* m_ui{};
-  QGraphicsItem* m_fullView{};
-  QGraphicsItem* m_record{};
-  QGraphicsItem* m_snapshot{};
+  NodeStateItem* m_state{};
+  ossia::small_vector<QGraphicsItem*, 4> m_buttons;
   ossia::small_vector<Dataflow::PortItem*, 3> m_inPorts;
-  double m_portStartX{};
+  std::unique_ptr<FullViewIcon> m_open;
+  TitleZone* m_title{};
+  std::size_t m_leaveAt{};
   double m_portEndX{};
   bool m_sel{};
 

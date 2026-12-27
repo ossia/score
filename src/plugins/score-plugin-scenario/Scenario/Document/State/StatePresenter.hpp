@@ -56,10 +56,12 @@ public:
 private:
   void updateStateView();
   void updateBrokenReferences();
+  void updateScene();
 
   const StateModel& m_model;
   graphics_item_ptr<StateView> m_view{};
 
   const score::DocumentContext& m_ctx;
+  QMetaObject::Connection m_scenes;
 };
 }

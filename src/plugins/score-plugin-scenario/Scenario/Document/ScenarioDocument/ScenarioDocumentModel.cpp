@@ -135,6 +135,8 @@ void ScenarioDocumentModel::finishLoading()
         snk->addCable(*cbl);
 
         cables.add(cbl);
+        if(!cbl->enabled())
+          cbl->notifySwitched();
       }
     }
     else
@@ -166,6 +168,8 @@ void ScenarioDocumentModel::finishLoading()
         snk->addCable(*cbl);
 
         cables.add(cbl);
+        if(!cbl->enabled())
+          cbl->notifySwitched();
       }
       else
       {

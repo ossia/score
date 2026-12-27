@@ -19,7 +19,23 @@ ValueItemDelegate::ValueItemDelegate(int valueColumn, QObject* parent)
 {
 }
 
+ValueItemDelegate::ValueItemDelegate(
+    int valueColumn, Device::AddressSettingsCommon parameter, QObject* parent)
+    : QStyledItemDelegate{parent}
+    , m_parameter{std::move(parameter)}
+    , m_column{valueColumn}
+{
+}
+
 ValueItemDelegate::~ValueItemDelegate() = default;
+
+void ValueItemDelegate::initStyleOption(
+    QStyleOptionViewItem* option, const QModelIndex& index) const
+{
+  QStyledItemDelegate::initStyleOption(option, index);
+  if(index.column() == m_column)
+    option->textElideMode = Qt::ElideRight;
+}
 
 QWidget* ValueItemDelegate::createEditor(
     QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const
@@ -30,12 +46,18 @@ QWidget* ValueItemDelegate::createEditor(
     if(v.valid())
     {
       // A state holds a value, not a parameter: no domain, no unit, only type.
-      Device::AddressSettingsCommon as;
+      auto as = m_parameter.value_or(Device::AddressSettingsCommon{});
       as.value = v;
 
       if(auto* w = Explorer::make_value_widget(
-             as, parent, Explorer::ValueEditorSize::Compact))
+             as, parent,
+             m_parameter ? Explorer::ValueEditorSize::Full
+                         : Explorer::ValueEditorSize::Compact))
       {
+        // Over the swatch and the text of the cell
+        w->setAutoFillBackground(true);
+        w->setBackgroundRole(QPalette::Base);
+
         auto* self = const_cast<ValueItemDelegate*>(this);
         self->m_live.insert(w);
         connect(w, &QObject::destroyed, self, [self, w] { self->m_live.remove(w); });
@@ -102,7 +124,10 @@ void ValueItemDelegate::updateEditorGeometry(
     QWidget* editor, const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
   QStyledItemDelegate::updateEditorGeometry(editor, option, index);
-  if(editor)
-    Explorer::fitEditorToCell(*editor, editor->geometry());
+  if(!editor)
+    return;
+  if(m_parameter)
+    editor->setGeometry(option.rect);
+  Explorer::fitEditorToCell(*editor, editor->geometry());
 }
 }

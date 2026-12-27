@@ -11,11 +11,14 @@
 #include <Curve/Segment/CurveSegmentView.hpp>
 #include <Curve/Segment/Power/PowerSegment.hpp>
 
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPresenter.hpp>
+#include <Scenario/Document/Interval/IntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -31,6 +34,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QGraphicsScene>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsView>
 #include <QMenu>
 #include <QMouseEvent>
@@ -41,6 +45,7 @@
 
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/Project.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -52,7 +57,7 @@ namespace
 struct TestedProcess
 {
   const char* uuid;
-  //! An action that only the menu of its layer has
+  //! An action that only the menu of its layer has, if one is always there
   const char* action;
   bool layerInNode;
 };
@@ -61,8 +66,13 @@ constexpr TestedProcess processes[]{
     {"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f", "Lock between points", true},  // Automation
     {"12a5d9b8-823e-4303-99f8-34db37c448b4", "Lock between points", true},  // Mapping
     {"c189e507-3afa-4a53-9369-e38860e6bb2d", "Rescale midi", true},         // Piano roll
-    {"49047204-5c1e-4b54-9f43-2b583f664b2e", "Randomize lane", true}, // Pattern sequencer
+    {"49047204-5c1e-4b54-9f43-2b583f664b2e", "Random steps", true}, // Pattern sequencer
     {"c953fa55-65f0-4b93-8bfc-54780250d2b8", "Randomize", false},     // Step sequencer
+    {"6c1f2a0e-93f4-4d0b-8a57-51f0c7de8e2b", nullptr, true},          // Messages
+    {"9d3e5b1c-7a42-4c0f-8e6b-2f1a6c94d7e5", nullptr, true},          // Effect sequencer
+    {"7a2b4c36-5a0e-4a8b-9f3e-3a1d9f0c6b55", nullptr, true},          // Note rack
+    {"6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", nullptr, true},          // Clip launcher
+    {"2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2", nullptr, true},          // Clip track
 };
 
 void settle()
@@ -158,7 +168,8 @@ void checkMenu(const std::vector<QStringList>& menus, const TestedProcess& teste
 {
   REQUIRE(menus.size() == 1);
   INFO(menus[0].join(", ").toStdString());
-  CHECK(menus[0].contains(QString{tested.action}));
+  if(tested.action)
+    CHECK(menus[0].contains(QString{tested.action}));
 }
 
 QPoint shown(QGraphicsView& gv, const QGraphicsItem& layer)
@@ -374,5 +385,110 @@ TEST_CASE(
       tried++;
     });
     CHECK(tried == 1);
+  });
+}
+
+TEST_CASE("Playing from a box of a scenario and from the rulers", "[integration][scenario][menus][play][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("this platform opens no popup for synthesized input");
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& box = m.createBox(
+        scenar, TimeVal::fromMsecs(4000), TimeVal::fromMsecs(14000), 0.3);
+    m.commit();
+    auto pres
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(pres);
+    settle();
+
+    auto& exec
+        = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    QObject::disconnect(&exec, nullptr, nullptr, nullptr);
+    std::vector<std::pair<const Scenario::IntervalModel*, TimeVal>> played;
+    QObject::connect(
+        &exec, &Scenario::ScenarioExecution::playIntervalAtDate, &root,
+        [&](Scenario::IntervalModel* itv, const TimeVal& t) { played.emplace_back(itv, t); });
+    const auto choose = [](const QString& text) {
+      return [text](QMenu& menu) {
+        for(auto action : menu.actions())
+          if(action->text() == text)
+            action->trigger();
+      };
+    };
+    const QString here = "Play from here", score = "Play the score from here";
+    const auto check = [&](const Scenario::IntervalModel& itv, double ms) {
+      REQUIRE(played.size() == 1);
+      CHECK(played[0].first == &itv);
+      CHECK(std::abs(played[0].second.msec() - ms) < 200.);
+      played.clear();
+    };
+    auto& gv = pres->view().view();
+    const auto at = [&](const Scenario::IntervalModel& itv, double ms, double y) {
+      for(auto item : gv.scene()->items())
+        if(auto view = dynamic_cast<Scenario::IntervalView*>(item);
+           view && &view->presenter().model() == &itv)
+          return gv.mapFromScene(view->mapToScene(
+              {TimeVal::fromMsecs(ms).toPixels(view->presenter().zoomRatio()), y}));
+      FAIL("no view");
+      std::abort();
+    };
+
+    // On the box
+    const auto onBox = at(box, 3000., 1.);
+    auto menus = menusOf(gv, onBox, choose(here));
+    REQUIRE(menus.size() == 1);
+    CHECK(menus[0].count(here) == 1);
+    CHECK(menus[0].count(score) == 1);
+    check(box, 3000.);
+    menusOf(gv, onBox, choose(score));
+    check(root, 7000.);
+
+    // Beside it: the score is all there is
+    menus = menusOf(gv, onBox - QPoint{0, 25}, choose(here));
+    REQUIRE(menus.size() == 1);
+    CHECK(!menus[0].contains(score));
+    check(root, 7000.);
+
+    // The bar of the signatures, then the ruler
+    auto& ruler = pres->view().rulerView();
+    const auto bars = [&] {
+      menusOf(gv, at(pres->displayedInterval(), 2000., -15.), choose(here));
+    };
+    bars();
+    check(root, 2000.);
+    // The ruler of the test window is too low for the mouse
+    const auto times = [&](const QString& what) {
+      QStringList texts;
+      auto& times = pres->view().timeRuler();
+      QGraphicsSceneContextMenuEvent ev{QEvent::GraphicsSceneContextMenu};
+      ev.setScenePos({double(at(pres->displayedInterval(), 2000., 0.).x()), -40.});
+      ruler.scene()->sendEvent(&times, &ev);
+      if(auto menu = ruler.findChild<QMenu*>("TimeRulerMenu"))
+      {
+        texts = actionsOf(*menu);
+        choose(what)(*menu);
+        delete menu;
+      }
+      settle();
+      return texts;
+    };
+    CHECK(times(here) == QStringList{here});
+    check(root, 2000.);
+
+    pres->setDisplayedInterval(&box);
+    settle();
+    bars();
+    check(box, 2000.);
+    CHECK(times(here) == QStringList{here, score});
+    check(box, 2000.);
+    times(score);
+    check(root, 6000.);
   });
 }

@@ -10,6 +10,7 @@
 
 #include <Curve/Process/CurveProcessPresenter.hpp>
 
+#include <Automation/AutomationContextMenus.hpp>
 #include <Automation/AutomationModel.hpp>
 #include <Automation/AutomationView.hpp>
 #include <Automation/Commands/ChangeAddress.hpp>
@@ -53,6 +54,15 @@ public:
   }
 
 private:
+  void fillContextMenu(
+      QMenu& menu, QPoint pos, QPointF scenepos,
+      const Process::LayerContextMenuManager& mgr) override
+  {
+    CurveProcessPresenter::fillContextMenu(menu, pos, scenepos, mgr);
+    mgr.buildExtensions<ContextMenus::AutomationContextMenu>(
+        menu, pos, scenepos, m_context);
+  }
+
   void setFullView() override { m_curve.setBoundedMove(false); }
 
   void on_tweenChanges(bool b)

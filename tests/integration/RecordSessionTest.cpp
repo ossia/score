@@ -11,6 +11,7 @@
 //    redo puts it back;
 //  - undo and redo are off while the session runs.
 
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 
@@ -69,6 +70,7 @@
 #include <QMimeData>
 #include <QUrl>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <dr_wav.h>
 #include <Scenario/Document/Tempo/TempoProcess.hpp>
@@ -77,6 +79,7 @@
 #include <Process/Commands/Properties.hpp>
 #include <Process/TakeFiles.hpp>
 #include <Recording/Engine/Metronome.hpp>
+#include <score_test/PlayedBy.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Process.hpp>
@@ -92,6 +95,10 @@
 #include <thread>
 #include <vector>
 #include <Recording/Settings/RecordingSettings.hpp>
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#endif
 
 namespace
 {
@@ -1158,6 +1165,12 @@ TEST_CASE("Muting what was recorded mutes the source with the take placed", "[re
           *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), ramp);
       m.commit();
     }
+    // A bypass the mute replaces comes back with the undo
+    const bool bypassed = GENERATE(false, true);
+    CAPTURE(bypassed);
+    if(bypassed)
+      CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetNodeState>(
+          *sound, Process::NodeState::Bypassed);
     auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
     Recording::RecordOptions opt;
     opt.muteSource = true;
@@ -1178,6 +1191,7 @@ TEST_CASE("Muting what was recorded mutes the source with the take placed", "[re
     // The same step
     doc->commandStack().undo();
     CHECK(!sound->muted());
+    CHECK(sound->bypassed() == bypassed);
     CHECK(box->processes.size() == 1);
   });
 }
@@ -2760,3 +2774,125 @@ TEST_CASE("A loop recorded while playing, where played, is in a box of its own f
     CHECK(Scenario::closestParentInterval(box->parent()) == &root);
   });
 }
+
+#if defined(SCORE_TEST_HAS_CLIPS)
+TEST_CASE("A take goes to the armed track of its box, as a clip", "[recording][session][clips]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    const QString ramp = dir.filePath("ramp.wav");
+    write_ramp(ramp, rate, rate * 30);
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::IntervalModel* box{};
+    Process::ProcessModel* sound{};
+    Clips::Track::Model* track{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(20000), 0.1});
+      sound = m.createProcessInNewSlot(
+          *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), ramp);
+      track = qobject_cast<Clips::Track::Model*>(m.createProcessInNewSlot(
+          *box, Metadata<ConcreteKey_k, Clips::Track::Model>::get(), {}));
+      m.commit();
+    }
+    REQUIRE(sound);
+    REQUIRE(track);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    const auto processes_before = box->processes.size();
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    const auto record = [&](Recording::RecordOptions opt, int ms) {
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      spin(500);
+      Recording::RecordSession session{doc->context(), opt};
+      REQUIRE(session.addSource(*sound->outlets()[0]));
+      bool finished = false;
+      QObject::connect(
+          &session, &Recording::RecordSession::finished, [&] { finished = true; });
+      REQUIRE(session.start());
+      spin(ms);
+      session.stop();
+      REQUIRE(spin_until([&] { return finished; }));
+      engine.execution().request_stop();
+      spin(200);
+      REQUIRE(session.takes().size() == 1);
+      return session.takes()[0];
+    };
+    //! The frame of the file heard at a frame of a take
+    const auto heard = [&](const Process::ProcessModel& p, int64_t frame) {
+      int channels{};
+      const auto rec = read_wav(
+          static_cast<const Media::Sound::ProcessModel&>(p).file()->absoluteFileName(),
+          channels);
+      REQUIRE(int64_t(rec.size()) > frame * channels);
+      return int64_t(std::llround(rec[frame * channels] * 1e6)) - 1;
+    };
+    const auto frameOf = [&](TimeVal t) {
+      return int64_t(std::llround(t.impl / flicks_per_second * rate));
+    };
+
+    // Not armed: in the box, as ever
+    {
+      record({}, 600);
+      CHECK(track->clips.size() == 0);
+      CHECK(box->processes.size() == processes_before + 1);
+      doc->commandStack().undo();
+    }
+
+    disp.submit(new Clips::SetTrackArmed{*track, true});
+    {
+      const auto take = record({}, 600);
+      CHECK(box->processes.size() == processes_before);
+      REQUIRE(track->clips.size() == 1);
+      const auto& clip = *track->clips.begin();
+      CHECK(take.startDate == 0); // of the clip
+      CHECK(clip.start() > TimeVal::zero());
+      CHECK(clip.clip().settings().length == TimeVal{take.endDate - take.startDate});
+      REQUIRE(score::test::played_by(clip.content()).size() == 1);
+      const auto& proc = *score::test::played_by(clip.content()).front();
+      CHECK(proc.startOffset() == TimeVal::zero());
+      CHECK(std::abs(heard(proc, 0) - frameOf(clip.start())) <= 2);
+      doc->commandStack().undo();
+      CHECK(track->clips.size() == 0);
+    }
+
+    // A clip whose content is a pass, the others muted alternatives in it
+    Recording::RecordOptions opt;
+    opt.passes = Recording::RecordOptions::Passes::Alternatives;
+    opt.passBars = 1.;
+    const auto take = record(opt, 4800);
+    const int64_t bar = 2 * 705600000;
+    const auto passes = (take.endDate - take.startDate) / bar;
+    REQUIRE(passes >= 2);
+    CHECK(box->processes.size() == processes_before);
+    REQUIRE(track->clips.size() == 1);
+    const auto& clip = *track->clips.begin();
+    CHECK(clip.clip().contentDuration() == TimeVal{bar});
+    CHECK(clip.clip().settings().length == TimeVal{passes * bar});
+    CHECK(clip.clip().settings().end == Clips::EndMode::Loop);
+    CHECK(int64_t(score::test::played_by(clip.content()).size()) == passes);
+    int unmuted = 0;
+    for(auto p : score::test::played_by(clip.content()))
+      unmuted += !p->muted();
+    CHECK(unmuted == 1);
+    REQUIRE(take.placed);
+    CHECK(!take.placed->muted());
+    const auto last = clip.start() + TimeVal{(passes - 1) * bar};
+    for(int64_t i : {int64_t(0), int64_t(rate / 3), int64_t(2 * rate - 1)})
+      CHECK(std::abs(heard(*take.placed, i) - (frameOf(last) + i)) <= 2);
+
+    doc->commandStack().undo();
+    CHECK(track->clips.size() == 0);
+    doc->commandStack().redo();
+    CHECK(track->clips.size() == 1);
+  });
+}
+#endif

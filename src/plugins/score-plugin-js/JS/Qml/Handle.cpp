@@ -8,6 +8,11 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 
+#if defined(SCORE_JS_HAS_CLIPS)
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#endif
+
 #include <Scenario/Commands/Metadata/ChangeElementTags.hpp>
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -487,6 +492,16 @@ QString Handle::type() const
     return QStringLiteral("Comment");
   if(qobject_cast<Scenario::ProcessModel*>(obj))
     return QStringLiteral("Scenario");
+#if defined(SCORE_JS_HAS_CLIPS)
+  if(qobject_cast<Clips::Track::Model*>(obj))
+    return QStringLiteral("Track");
+  if(qobject_cast<Clips::TrackClip*>(obj))
+    return QStringLiteral("Clip");
+  if(qobject_cast<Clips::Launcher::Model*>(obj))
+    return QStringLiteral("Launcher");
+  if(qobject_cast<Clips::LauncherClip*>(obj))
+    return QStringLiteral("LauncherClip");
+#endif
   if(qobject_cast<Process::ProcessModel*>(obj))
     return QStringLiteral("Process");
   if(qobject_cast<Process::Inlet*>(obj))
@@ -963,6 +978,10 @@ double Handle::date() const
     return msecs(itv->date());
   if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
     return msecs(ts->date());
+#if defined(SCORE_JS_HAS_CLIPS)
+  if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+    return msecs(clip->start());
+#endif
   auto sc = scenarioOf(obj);
   if(!sc)
     return 0.;
@@ -975,7 +994,14 @@ double Handle::date() const
 
 double Handle::duration() const
 {
-  auto itv = qobject_cast<Scenario::IntervalModel*>(resolve());
+  const auto obj = resolve();
+#if defined(SCORE_JS_HAS_CLIPS)
+  if(auto clip = qobject_cast<Clips::TrackClip*>(obj))
+    return msecs(clip->clip().settings().length);
+  if(auto clip = qobject_cast<Clips::LauncherClip*>(obj))
+    return msecs(clip->clip().settings().length);
+#endif
+  auto itv = qobject_cast<Scenario::IntervalModel*>(obj);
   return itv ? msecs(itv->duration.defaultDuration()) : 0.;
 }
 
@@ -1035,15 +1061,5 @@ QString Handle::toString() const
   return QStringLiteral("Handle(%1%2)")
       .arg(path())
       .arg(alive() ? QString{} : QStringLiteral(", not alive"));
-}
-
-QVariantList toHandles(const QList<QObject*>& objs)
-{
-  QVariantList res;
-  res.reserve(objs.size());
-  for(auto o : objs)
-    if(auto h = Handle::make(o))
-      res.push_back(QVariant::fromValue(static_cast<QObject*>(h)));
-  return res;
 }
 }

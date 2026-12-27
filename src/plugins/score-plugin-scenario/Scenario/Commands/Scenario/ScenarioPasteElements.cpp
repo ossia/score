@@ -88,7 +88,7 @@ namespace Command
 {
 ScenarioPasteElements::ScenarioPasteElements(
     const Scenario::ProcessModel& scenario, const rapidjson::Value& obj,
-    const Scenario::Point& pt)
+    const Scenario::Point& pt, Start start)
     : m_ts{scenario}
 {
   auto& ctx = score::IDocument::documentContext(scenario);
@@ -96,6 +96,13 @@ ScenarioPasteElements::ScenarioPasteElements(
       [timesyncs, intervals, events, states, cables, interval_ids, timesync_ids,
        event_ids, state_ids]
       = ScenarioBeingCopied{obj, scenario, ctx};
+  std::optional<std::size_t> pastedStart;
+  if(start == Start::Merge)
+    if(const auto it = ossia::find_if(
+           timesyncs,
+           [](const TimeSyncModel* t) { return t->id() == startId<TimeSyncModel>(); });
+       it != timesyncs.end())
+      pastedStart = it - timesyncs.begin();
 
   // We set the new ids everywhere
   {
@@ -281,6 +288,24 @@ ScenarioPasteElements::ScenarioPasteElements(
     delete elt;
   }
 
+  if(pastedStart)
+  {
+    const auto pasted = timesyncs[*pastedStart];
+    const auto& there = scenario.startTimeSync();
+    m_startEvents.assign(pasted->events().begin(), pasted->events().end());
+    for(auto event : events)
+      if(event->timeSync() == pasted->id())
+        event->changeTimeSync(there.id());
+    if(pasted->active())
+    {
+      m_startTrigger = pasted->expression();
+      m_oldStartTrigger = there.expression();
+      m_startWasActive = there.active();
+    }
+    delete pasted;
+    timesyncs.erase(timesyncs.begin() + *pastedStart);
+  }
+
   m_ids_timesyncs.reserve(timesyncs.size());
   m_json_timesyncs.reserve(timesyncs.size());
   for(auto elt : timesyncs)
@@ -333,6 +358,11 @@ void ScenarioPasteElements::undo(const score::DocumentContext& ctx) const
   {
     ScenarioCreate<TimeSyncModel>::undo(elt, scenario);
   }
+  if(m_startTrigger)
+  {
+    scenario.startTimeSync().setExpression(m_oldStartTrigger);
+    scenario.startTimeSync().setActive(m_startWasActive);
+  }
 }
 
 void ScenarioPasteElements::redo(const score::DocumentContext& ctx) const
@@ -355,6 +385,15 @@ void ScenarioPasteElements::redo(const score::DocumentContext& ctx) const
     auto ev = new EventModel(DataStream::Deserializer{event}, &scenario);
     scenario.events.add(ev);
     addedEvents.push_back(ev);
+  }
+
+  auto& start = scenario.startTimeSync();
+  for(const auto& id : m_startEvents)
+    start.addEvent(id);
+  if(m_startTrigger)
+  {
+    start.setExpression(*m_startTrigger);
+    start.setActive(true);
   }
 
   std::vector<QObject*> pasted;
@@ -387,14 +426,16 @@ void ScenarioPasteElements::serializeImpl(DataStreamInput& s) const
 {
   s << m_ts << m_ids_timesyncs << m_ids_events << m_ids_states << m_ids_intervals
     << m_json_timesyncs << m_json_events << m_json_states << m_json_intervals
-    << m_cables.cables;
+    << m_cables.cables << m_startEvents << m_startTrigger << m_oldStartTrigger
+    << m_startWasActive;
 }
 
 void ScenarioPasteElements::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_ts >> m_ids_timesyncs >> m_ids_events >> m_ids_states >> m_ids_intervals
       >> m_json_timesyncs >> m_json_events >> m_json_states >> m_json_intervals
-      >> m_cables.cables;
+      >> m_cables.cables >> m_startEvents >> m_startTrigger >> m_oldStartTrigger
+      >> m_startWasActive;
 }
 }
 }

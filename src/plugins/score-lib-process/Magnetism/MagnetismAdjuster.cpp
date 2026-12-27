@@ -18,7 +18,12 @@ MagnetismAdjuster::getPosition(const QObject* obj, TimeVal original) noexcept
 {
   if(qApp->keyboardModifiers() & Qt::ControlModifier)
     return {original, false};
+  return closestPosition(obj, original);
+}
 
+MagneticInfo
+MagnetismAdjuster::closestPosition(const QObject* obj, TimeVal original) noexcept
+{
   // For all magnetism handlers registered,
   // find the one which is closest to the origin position
   std::vector<MagneticInfo> results;

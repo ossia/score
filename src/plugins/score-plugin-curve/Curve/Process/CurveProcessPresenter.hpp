@@ -78,6 +78,12 @@ public:
     m_curve.view().setRect(m_view->boundingRect());
   }
 
+  [[nodiscard]] bool takesMouse(QPointF scenePos) const final override
+  {
+    return m_curve.pick(scenePos) != nullptr;
+  }
+
+
   void putToFront() final override
   {
     // m_view->setFlag(QGraphicsItem::ItemStacksBehindParent, false);
@@ -92,6 +98,7 @@ public:
 
   void on_zoomRatioChanged(ZoomRatio val) final override
   {
+    m_curve.setPicksNearest(contentFirst());
     m_zoomRatio = val;
     parentGeometryChanged();
   }
@@ -110,7 +117,7 @@ public:
 
   void fillContextMenu(
       QMenu& menu, QPoint pos, QPointF scenepos,
-      const Process::LayerContextMenuManager&) final override
+      const Process::LayerContextMenuManager&) override
   {
     m_curve.fillContextMenu(menu, pos, scenepos);
   }

@@ -13,6 +13,7 @@
 #include <score_test/Project.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -63,7 +64,11 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QComboBox>
+#include <QDialog>
+#include <QKeyEvent>
+#include <QWheelEvent>
 #include <QDir>
 #include <QFocusEvent>
 #include <QFormLayout>
@@ -75,6 +80,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QLineEdit>
+#include <QScrollArea>
 #include <QTimer>
 #include <QToolButton>
 
@@ -94,6 +101,7 @@ namespace
 // Media::Merger: one audio outlet, eight audio inlets
 const QString mergerUuid = QStringLiteral("fa02fc21-80ab-41e7-a3c9-5d2fa34ecda7");
 // Gfx::Filter::Model, whose default shader has a texture input
+const QString midiPortsUuid = QStringLiteral("4df48c1c-f5f2-4ab1-9f37-3b0adba139ae");
 const QString isfUuid = QStringLiteral("74ca45ff-92c9-44a0-8f1a-754dea05ee1b");
 // Nodes::LFO v3: control inlets, a value outlet
 const QString lfoUuid = QStringLiteral("0b1b1816-c33e-4796-a16d-5aab27fe600f");
@@ -134,6 +142,19 @@ std::vector<T*> visible(QWidget& root, const QString& name)
       res.push_back(w);
   return res;
 }
+
+//! Opens the lists of what sets each inlet
+void openSources(QWidget& root)
+{
+  for(auto from : visible<QComboBox>(root, "From"))
+    from->showPopup();
+}
+
+//! As in the scores saved before an inlet had a choice
+void asBefore(Process::Inlet& in)
+{
+  in.setAddressUse(Process::AddressUse::WhenIdle);
+}
 }
 
 TEST_CASE("cables keep an address from being used", "[integration][inspector]")
@@ -156,6 +177,7 @@ TEST_CASE("cables keep an address from being used", "[integration][inspector]")
     CHECK(S::of(out, dc).kind == S::Used);
     out.setAddress(someAddress);
     in.setAddress(someAddress);
+    asBefore(in);
     CHECK(S::of(out, dc).kind == S::Used);
     CHECK(S::of(in, dc).kind == S::Used);
 
@@ -170,6 +192,15 @@ TEST_CASE("cables keep an address from being used", "[integration][inspector]")
     CHECK(S::of(out, dc).kind == S::WhileCablesIdle);
     CHECK(S::of(in, dc).kind == S::WhileCablesIdle);
     CHECK(!S::of(in, dc).reason.isEmpty());
+    in.setAddressUse(Process::AddressUse::On);
+    CHECK(S::of(in, dc).kind == S::Used);
+    in.setAddressUse(Process::AddressUse::Off);
+    CHECK(S::of(in, dc).kind == S::Unused);
+    asBefore(in);
+    c.setEnabled(false);
+    CHECK(S::of(out, dc).kind == S::Used);
+    CHECK(S::of(in, dc).kind == S::Used);
+    c.setEnabled(true);
 
     // Strict or delayed cables only: never used
     c.setType(Process::CableType::ImmediateStrict);
@@ -201,6 +232,7 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     auto& out = *a->outlets().front();
     auto& in = *b->inlets().front();
     in.setAddress(someAddress);
+    asBefore(in);
 
     QWidget window;
     auto list = new Process::PortListWidget{*b, dc, &window};
@@ -208,10 +240,11 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     settle();
 
     // Not connected yet: no cable row, no indicator
-    CHECK(visible<QWidget>(*list, "PortCables").empty());
+    CHECK(visible<QLabel>(*list, "PortCable").empty());
     CHECK(visible<QWidget>(*list, "AddressStatus").empty());
 
     auto& c = cable(*doc, out, in);
+    openSources(*list);
     settle();
     {
       auto rows = visible<QLabel>(*list, "PortCable");
@@ -265,7 +298,7 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     // Undoing the cable removes the row and the indicator
     doc->commandStack().undo();
     settle();
-    CHECK(visible<QWidget>(*list, "PortCables").empty());
+    CHECK(visible<QLabel>(*list, "PortCable").empty());
     CHECK(visible<QWidget>(*list, "AddressStatus").empty());
   });
 }
@@ -617,6 +650,10 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     window.show();
     settle();
 
+    for(auto area : window.findChildren<QScrollArea*>())
+      if(area->widget())
+        CHECK(area->widget()->minimumSizeHint().width() <= 260);
+
     // The same rows as the output of a process: address, cables, Propagate, Gain
     auto combos = visible<Process::PortAddressComboBox>(window, {});
     REQUIRE(combos.size() == 1);
@@ -679,6 +716,21 @@ TEST_CASE("the interval inspector shows its audio output", "[integration][inspec
     doc->commandStack().undo();
     CHECK(out.gain() == 0.25);
     out.setGain(gainBefore);
+
+    // Speed and duration come first; no group in a scenario that plays all
+    const auto top = [&](const QString& text) {
+      for(auto l : window.findChildren<QLabel*>())
+        if(l->text() == text && l->isVisibleTo(&window))
+          return l->mapTo(&window, QPoint{}).y();
+      return -1;
+    };
+    CHECK(top("Speed") > 0);
+    CHECK(top("Duration") > top("Speed"));
+    const auto scenes = window.findChild<QWidget*>("ScenesSection");
+    REQUIRE(scenes);
+    CHECK(scenes->isVisibleTo(&window));
+    CHECK(scenes->mapTo(&window, QPoint{}).y() > top("Duration"));
+    CHECK(top("Exclusive group") == -1);
 
     // The address: one command, undoable
     Q_EMIT combos.front()->addressChanged(someAddress);
@@ -865,7 +917,7 @@ TEST_CASE("texture input settings are in a drawer", "[integration][inspector][gf
   });
 }
 
-TEST_CASE("a control lists its cables in its drawer", "[integration][inspector]")
+TEST_CASE("the From line of a control lists what sets it", "[integration][inspector]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -880,47 +932,130 @@ TEST_CASE("a control lists its cables in its drawer", "[integration][inspector]"
     for(auto o : a->outlets())
       if(o->type() == Process::PortType::Message && !out)
         out = o;
-    Process::Port* in{};
+    Process::ControlInlet* in{};
     for(auto i : b->inlets())
-      if(qobject_cast<Process::ControlInlet*>(i) && !in)
-        in = i;
+      if(auto c = qobject_cast<Process::ControlInlet*>(i); c && !in)
+        in = c;
     REQUIRE(out);
     REQUIRE(in);
-    cable(*doc, *out, *in);
 
     QWidget window;
-    auto list = new Process::PortListWidget{*b, doc->context(), &window};
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*in, doc->context(), *lay, &window);
+    window.resize(700, 400);
     window.show();
     settle();
 
-    // The control's cable is in its drawer, closed with it
-    QWidget* drawer{};
-    for(auto d : list->findChildren<QWidget*>("PortDrawer"))
-      if(auto c = d->findChild<QWidget*>("PortCables"); c && c->isVisibleTo(d))
-        drawer = d;
-    REQUIRE(drawer);
-    CHECK(!drawer->isVisibleTo(list));
-    CHECK(visible<QLabel>(*list, "PortCable").empty());
+    auto from = window.findChild<QComboBox*>("From");
+    REQUIRE(from);
+    CHECK(!from->isVisibleTo(&window));
+    from->showPopup();
+    CHECK(visible<QWidget>(window, "PortCables").empty());
 
-    // Opening the drawer of that control shows the cable
-    for(auto btn : list->findChildren<score::ArrowButton*>("PortDrawerButton"))
-    {
-      if(!btn->isVisibleTo(list))
-        continue;
-      btn->click();
-      if(drawer->isVisibleTo(list))
-        break;
-      btn->click();
-    }
-    REQUIRE(drawer->isVisibleTo(list));
+    auto& c = cable(*doc, *out, *in);
     settle();
-    auto rows = visible<QLabel>(*list, "PortCable");
-    REQUIRE(rows.size() == 1);
-    CHECK(rows.front()->text().contains("Source"));
+    CHECK(from->isVisibleTo(&window));
+    CHECK(from->currentText() == "Source: " + out->visualName());
+    CHECK(visible<QLabel>(window, "PortCable").empty());
+    from->showPopup();
+    CHECK(visible<QWidget>(window, "PortCables").size() == 1);
+    CHECK(visible<QLabel>(window, "PortCable").size() == 1);
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Process::ChangePortAddress{*in, someAddress});
+    settle();
+    CHECK(from->currentText() == "Source: " + out->visualName() + ", address");
+
+    const auto boxes = [&] { return visible<QCheckBox>(window, "SourceEnabled"); };
+    REQUIRE(boxes().size() == 2);
+    CHECK(boxes()[0]->isChecked());
+    CHECK(boxes()[1]->isChecked());
+
+    const int before = doc->commandStack().currentIndex();
+    boxes()[0]->click();
+    settle();
+    CHECK(!c.enabled());
+    CHECK(doc->commandStack().currentIndex() == before + 1);
+    CHECK(from->currentText() == someAddress.toString());
+    boxes()[1]->click();
+    settle();
+    CHECK(in->addressUse() == Process::AddressUse::Off);
+    CHECK(in->address().isSet());
+    CHECK(doc->commandStack().currentIndex() == before + 2);
+    CHECK(from->currentText() == "Set by hand");
+    // Still listed, to be turned on again
+    REQUIRE(boxes().size() == 2);
+    CHECK(!boxes()[0]->isChecked());
+    CHECK(!boxes()[1]->isChecked());
+
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    settle();
+    CHECK(boxes()[0]->isChecked());
+    CHECK(boxes()[1]->isChecked());
+    CHECK(from->currentText() == "Source: " + out->visualName() + ", address");
+    from->showPopup();
+    CHECK(visible<QWidget>(window, "PortCables").empty());
   });
 }
 
-TEST_CASE("a texture input lists its cables in its drawer", "[integration][inspector][gfx]")
+TEST_CASE("a check box publishes a control under its script name", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, lfoUuid, {});
+    if(!p)
+      SKIP("the fx plug-in is not built");
+    Process::ControlInlet* in{};
+    for(auto i : p->inlets())
+      if(auto c = qobject_cast<Process::ControlInlet*>(i); c && !in)
+        in = c;
+    REQUIRE(in);
+    const auto old = in->exposed();
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*in, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto name = window.findChild<QLineEdit*>("ScriptName");
+    REQUIRE(name);
+    auto box = name->parentWidget()->findChild<QCheckBox*>();
+    REQUIRE(box);
+    CHECK(box->toolTip().contains("Publish"));
+    CHECK_FALSE(box->isChecked());
+    CHECK(name->text() == old);
+
+    const int before = doc->commandStack().currentIndex();
+    box->click();
+    CHECK(in->scriptable());
+    CHECK(in->exposed() == old);
+    CHECK(doc->commandStack().currentIndex() == before + 1);
+    name->setText("speed");
+    Q_EMIT name->editingFinished();
+    settle();
+    CHECK(in->scriptable());
+    CHECK(in->exposed() == "speed");
+    CHECK(doc->commandStack().currentIndex() == before + 2);
+
+    doc->commandStack().undo();
+    CHECK(name->text() == old);
+    CHECK(box->isChecked());
+    doc->commandStack().undo();
+    CHECK_FALSE(in->scriptable());
+    CHECK_FALSE(box->isChecked());
+    CHECK(doc->commandStack().currentIndex() == before);
+
+    // With its process, whatever the box says
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Process::SetProcessScriptable>(*p, true);
+    CHECK(box->isChecked());
+    CHECK_FALSE(box->isEnabled());
+  });
+}
+
+TEST_CASE("a texture input lists its cables once", "[integration][inspector][gfx]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
@@ -944,36 +1079,12 @@ TEST_CASE("a texture input lists its cables in its drawer", "[integration][inspe
     auto list = new Process::PortListWidget{*b, doc->context(), &window};
     window.show();
     settle();
-
-    // The cable is in the drawer of the texture input, after its settings
-    QWidget* drawer{};
-    for(auto d : list->findChildren<QWidget*>("PortDrawer"))
-      if(auto c = d->findChild<QWidget*>("PortCables"); c && c->isVisibleTo(d)
-         && d->findChildren<QComboBox*>().size() >= 4)
-        drawer = d;
-    REQUIRE(drawer);
-    CHECK(!drawer->isVisibleTo(list));
     CHECK(visible<QLabel>(*list, "PortCable").empty());
-    // Not listed a second time outside of the drawer
-    for(auto c : list->findChildren<QWidget*>("PortCables"))
-      if(c->isVisibleTo(list))
-        CHECK(drawer->isAncestorOf(c));
-
-    for(auto btn : list->findChildren<score::ArrowButton*>("PortDrawerButton"))
-    {
-      if(!btn->isVisibleTo(list))
-        continue;
-      btn->click();
-      if(drawer->isVisibleTo(list))
-        break;
-      btn->click();
-    }
-    REQUIRE(drawer->isVisibleTo(list));
+    openSources(*list);
     settle();
     auto rows = visible<QLabel>(*list, "PortCable");
     REQUIRE(rows.size() == 1);
     CHECK(rows.front()->text().contains("Source"));
-    CHECK(drawer->isAncestorOf(rows.front()));
   });
 }
 
@@ -1376,5 +1487,316 @@ TEST_CASE(
     // What is used is not hidden
     out.setAddress(someAddress);
     CHECK(isOpen());
+  });
+}
+
+namespace
+{
+void clickItem(QComboBox& combo, int row)
+{
+  combo.showPopup();
+  settle();
+  auto& view = *combo.view();
+  const auto at = view.visualRect(view.model()->index(row, 0)).center();
+  score::test::mouseEvent(
+      *view.viewport(), QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton, {});
+  score::test::mouseClick(*view.viewport(), at);
+  settle();
+}
+
+//! The action is the last item: neither the wheel, the keyboard nor hovering get to it.
+template <typename F>
+void onlyAClickRunsTheAction(QComboBox& combo, F untouched)
+{
+  const int last = combo.count() - 1;
+  const QPointF at = combo.rect().center();
+  for(int i = 0; i < 6; i++)
+  {
+    QWheelEvent wheel{at, combo.mapToGlobal(at), {}, {0, -120}, Qt::NoButton, {},
+                      Qt::NoScrollPhase, false};
+    QApplication::sendEvent(&combo, &wheel);
+    CHECK(combo.currentIndex() != last);
+    CHECK(untouched());
+  }
+  const auto press = [](QWidget& w, int key) {
+    for(auto type : {QEvent::KeyPress, QEvent::KeyRelease})
+    {
+      QKeyEvent ev{type, key, Qt::NoModifier};
+      QApplication::sendEvent(&w, &ev);
+    }
+    settle();
+  };
+  for(int key : {Qt::Key_Down, Qt::Key_Down, Qt::Key_PageDown, Qt::Key_Down})
+  {
+    press(combo, key);
+    CHECK(combo.currentIndex() != last);
+    CHECK(untouched());
+  }
+
+  combo.showPopup();
+  settle();
+  auto& view = *combo.view();
+  score::test::mouseEvent(
+      *view.viewport(), QEvent::MouseMove,
+      view.visualRect(view.model()->index(last, 0)).center(), Qt::NoButton, Qt::NoButton,
+      {});
+  settle();
+  CHECK(untouched());
+  view.setCurrentIndex(view.model()->index(last, 0));
+  press(view, Qt::Key_Return);
+  CHECK_FALSE(view.isVisible());
+  CHECK(untouched());
+
+  Q_EMIT combo.activated(last);
+  settle();
+  CHECK(untouched());
+}
+}
+
+TEST_CASE("a MIDI port gets a device from its list of addresses", "[integration][inspector][midi]")
+{
+  const bool input = GENERATE(true, false);
+  CAPTURE(input);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, midiPortsUuid, {});
+    REQUIRE(p);
+    const auto isMidi = [](auto* port) { return port->type() == Process::PortType::Midi; };
+    Process::Port* port{};
+    if(input)
+    {
+      if(const auto it = ossia::find_if(p->inlets(), isMidi); it != p->inlets().end())
+        port = *it;
+    }
+    else if(const auto it = ossia::find_if(p->outlets(), isMidi); it != p->outlets().end())
+      port = *it;
+    REQUIRE(port);
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*port, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto combo = window.findChild<Process::PortAddressComboBox*>();
+    REQUIRE(combo);
+    const int last = combo->count() - 1;
+    REQUIRE(combo->itemText(last).contains("MIDI"));
+
+    const int index = doc->commandStack().currentIndex();
+    const auto dialog = [&] {
+      return window.findChild<QDialog*>(QStringLiteral("DeviceEditDialog"));
+    };
+    onlyAClickRunsTheAction(*combo, [&] {
+      return !dialog() && doc->commandStack().currentIndex() == index;
+    });
+    clickItem(*combo, last);
+    REQUIRE(dialog());
+    CHECK(doc->commandStack().currentIndex() == index);
+    dialog()->reject();
+    settle();
+    CHECK(!dialog());
+    CHECK(doc->commandStack().currentIndex() == index);
+
+    clickItem(*combo, last);
+    REQUIRE(dialog());
+    dialog()->accept();
+    settle();
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(port->address().isSet());
+    CHECK(combo->address() == port->address());
+    doc->commandStack().undo();
+    settle();
+    CHECK(!port->address().isSet());
+    CHECK(combo->count() == last + 1);
+  });
+}
+
+TEST_CASE("a texture output gets a window from its list of addresses", "[integration][inspector][gfx]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, isfUuid, {});
+    if(!p)
+      SKIP("the gfx plug-in is not built");
+    REQUIRE(!p->outlets().empty());
+    auto& out = *p->outlets().front();
+    REQUIRE(out.type() == Process::PortType::Texture);
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(out, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto combo = window.findChild<Process::PortAddressComboBox*>();
+    REQUIRE(combo);
+    REQUIRE(combo->count() == 3);
+    CHECK(combo->itemText(0) == "None");
+    CHECK(combo->itemText(1) == "Add a window");
+    CHECK(combo->itemText(2) == "Add the background window");
+    CHECK(combo->currentText().isEmpty());
+
+    const auto choose = [&](int i) {
+      combo->setCurrentIndex(i);
+      Q_EMIT combo->activated(i);
+      settle();
+    };
+    const int index = doc->commandStack().currentIndex();
+    onlyAClickRunsTheAction(*combo, [&] {
+      return doc->commandStack().currentIndex() == index && !out.address().isSet();
+    });
+    clickItem(*combo, 1);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.address().toString() == "Window:/");
+    CHECK(combo->address() == out.address());
+    REQUIRE(combo->count() == 4);
+    CHECK(combo->itemText(1) == "Window:/");
+
+    choose(0);
+    CHECK(!out.address().isSet());
+    CHECK(combo->currentText().isEmpty());
+    doc->commandStack().undo();
+    CHECK(out.address().toString() == "Window:/");
+    doc->commandStack().undo();
+    settle();
+    CHECK(!out.address().isSet());
+    CHECK(combo->count() == 3);
+
+    // The background window, once
+    clickItem(*combo, 2);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.address().toString() == "Background:/");
+    REQUIRE(combo->count() == 3);
+    CHECK(combo->itemText(1) == "Background:/");
+    CHECK(combo->itemText(2) == "Add a window");
+    onlyAClickRunsTheAction(
+        *combo, [&] { return doc->commandStack().currentIndex() == index + 1; });
+    doc->commandStack().undo();
+    settle();
+    CHECK(combo->count() == 3);
+    CHECK(combo->itemText(2) == "Add the background window");
+  });
+}
+
+TEST_CASE("the From line fits, and says what checking does", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* a = score::test::add_process(*doc, lfoUuid, {});
+    auto* b = score::test::add_process(*doc, lfoUuid, {});
+    auto* mix = score::test::add_process(*doc, mergerUuid, {});
+    if(!a || !b || !mix)
+      SKIP("the plug-ins are not built");
+    a->metadata().setName("A source with quite a long name");
+
+    const auto out = *ossia::find_if(
+        a->outlets(), [](auto o) { return o->type() == Process::PortType::Message; });
+    Process::ControlInlet* control{};
+    for(auto i : b->inlets())
+      if(auto c = qobject_cast<Process::ControlInlet*>(i); c && !control)
+        control = c;
+    REQUIRE(control);
+    cable(*doc, *out, *control);
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Process::ChangePortAddress{*control, someAddress});
+
+    const auto from = [&](const Process::Inlet& in, QWidget& window) {
+      auto lay = new Inspector::Layout{&window};
+      Process::PortWidgetSetup::setupInInspector(in, doc->context(), *lay, &window);
+      window.show();
+      settle();
+      auto res = window.findChild<QComboBox*>("From");
+      REQUIRE(res);
+      return res;
+    };
+    {
+      QWidget window;
+      const auto line = from(*control, window);
+      window.resize(700, 300);
+      settle();
+      CHECK(line->currentText().startsWith("A source with quite a long name: "));
+      CHECK(line->currentText().endsWith(", address"));
+      CHECK(line->toolTip().contains("most recent value wins"));
+      CHECK(line->toolTip().contains("by hand"));
+
+      // The name is cut, not the number of sources.
+      window.resize(260, 300);
+      settle();
+      INFO(line->currentText().toStdString() << " in " << line->width());
+      CHECK((line->currentText().endsWith(", address") || line->currentText() == "2 sources"));
+      CHECK(line->toolTip().startsWith("A source with quite a long name: "));
+    }
+
+    const auto audio = ossia::find_if(
+        mix->inlets(), [](auto i) { return i->type() == Process::PortType::Audio; });
+    REQUIRE(audio != mix->inlets().end());
+    {
+      QWidget window;
+      const auto line = from(**audio, window);
+      CHECK(line->toolTip().contains("mixed"));
+      CHECK_FALSE(line->toolTip().contains("by hand"));
+      CHECK_FALSE(line->toolTip().contains("wins"));
+    }
+    Process::MidiInlet midi{"In", Id<Process::Port>{1000}, b};
+    {
+      QWidget window;
+      const auto line = from(midi, window);
+      CHECK(line->toolTip().contains("notes"));
+      CHECK_FALSE(line->toolTip().contains("by hand"));
+      CHECK_FALSE(line->toolTip().contains("wins"));
+    }
+  });
+}
+
+TEST_CASE("long names fit in a narrow panel", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* from = score::test::add_process(*doc, mergerUuid, {});
+    auto* to = score::test::add_process(*doc, mergerUuid, {});
+    if(!from || !to)
+      SKIP("the media plug-in is not built");
+    const auto name = GENERATE(
+        QStringLiteral("Effect sequencer of the second part with quite a long name"),
+        QStringLiteral("effect_sequencer_of_the_second_part_with_quite_a_long_name"));
+    cable(*doc, *from->outlets().front(), *to->inlets().front());
+
+    const bool titled = GENERATE(false, true);
+    for(auto [process, other] : {std::pair{from, to}, std::pair{to, from}})
+    {
+      process->metadata().setName(titled ? name : QStringLiteral("Short"));
+      other->metadata().setName(name);
+      QWidget window;
+      auto wl = new QVBoxLayout{&window};
+      const auto widgets
+          = ctx.interfaces<Inspector::InspectorWidgetList>().make(dc, {process}, &window);
+      REQUIRE(!widgets.empty());
+      for(auto w : widgets)
+        wl->addWidget(w);
+      window.resize(260, 640);
+      window.show();
+      openSources(window);
+      settle();
+      CHECK(window.width() == 260);
+
+      const auto rows = visible<QLabel>(window, "PortCable");
+      REQUIRE(rows.size() == 1);
+      const auto row = rows.front();
+      CHECK(row->text().contains("<a href=\"owner\">"));
+      CHECK(row->toolTip().startsWith(other->metadata().getName() + ": "));
+      CHECK(row->height() >= row->heightForWidth(row->width()));
+      if(name.contains(' '))
+        CHECK(row->height() >= 2 * row->fontMetrics().height());
+
+      for(auto w : visible<QWidget>(window, {}))
+      {
+        INFO(w->metaObject()->className() << " " << w->objectName().toStdString());
+        CHECK(w->mapTo(&window, QPoint{w->width(), 0}).x() <= window.width());
+      }
+    }
   });
 }

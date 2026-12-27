@@ -6,8 +6,12 @@
 #include <score_lib_process_export.h>
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace Process
 {
@@ -73,4 +77,16 @@ valueTakeComponents(std::span<const ValueTakeEvent> events) noexcept;
 //! The file of the events, sorted by frame
 SCORE_LIB_PROCESS_EXPORT std::string
 valueTakeJson(const ValueTakeHeader& h, std::span<const ValueTakeEvent> events);
+
+//! A file read back, with values of any type
+struct ValueTakeContent
+{
+  ValueTakeHeader header;
+  //! By frame
+  std::vector<std::pair<int64_t, ossia::value>> events;
+};
+
+//! Nothing when the text is not a value take
+SCORE_LIB_PROCESS_EXPORT std::optional<ValueTakeContent>
+readValueTake(std::string_view json);
 }

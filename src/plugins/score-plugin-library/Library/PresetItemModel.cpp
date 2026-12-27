@@ -655,10 +655,34 @@ bool PresetItemModel::setData(const QModelIndex& index, const QVariant& value, i
   return true;
 }
 
+//! A preset that is in no file yet: a pad of a rack...
+static bool isNewPreset(const QMimeData& data)
+{
+  return data.hasFormat(score::mime::processpreset())
+         && data.hasFormat(PresetItemModel::newPresetMime);
+}
+
 bool PresetItemModel::dropMimeData(
     const QMimeData* data, Qt::DropAction act, int row, int col,
     const QModelIndex& parent)
 {
+  if(!data->hasFormat(score::mime::layerdata()) && isNewPreset(*data))
+  {
+    if(isBuiltin(parent))
+      return false;
+    const auto& ctx = score::GUIAppContext();
+    auto preset = Process::Preset::fromJson(
+        ctx.interfaces<Process::ProcessFactoryList>(),
+        data->data(score::mime::processpreset()));
+    const auto doc = ctx.docManager.currentDocument();
+    if(!preset
+       || !writeNewPreset(
+           *preset, doc ? score::pathRoots(doc->context()) : score::pathRoots()))
+      return false;
+    preset->category = folderPath(parent).join('/');
+    m_plugin->addPreset(std::move(*preset));
+    return true;
+  }
   // One of its presets, dragged to another folder
   if(!data->hasFormat(score::mime::layerdata()))
   {
@@ -700,7 +724,7 @@ bool PresetItemModel::canDropMimeData(
 {
   if(isBuiltin(parent))
     return false;
-  if(data->hasFormat(score::mime::layerdata()))
+  if(data->hasFormat(score::mime::layerdata()) || isNewPreset(*data))
     return true;
   // The preset dragged out of this view, if that is what comes back: its
   // file says which, as the rows can have moved since

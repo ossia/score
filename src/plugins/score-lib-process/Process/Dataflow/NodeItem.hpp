@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/FullViewIcon.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
@@ -13,6 +14,8 @@
 #include <score_lib_process_export.h>
 
 #include <functional>
+#include <memory>
+#include <optional>
 
 #include <verdigris>
 namespace score
@@ -40,6 +43,7 @@ struct Context;
 
 namespace Process
 {
+class PassThroughItem;
 class TitleItem;
 class SCORE_LIB_PROCESS_EXPORT NodeItem
     : public QObject
@@ -56,6 +60,9 @@ public:
   const Id<Process::ProcessModel>& id() const noexcept;
   ~NodeItem();
 
+  //! contentRect() of the node of a process, which may not be shown.
+  static QRectF measure(const Process::ProcessModel& model, const Process::Context& ctx);
+
   void setParentDuration(TimeVal r);
   void setPlayPercentage(float f, TimeVal parent_dur);
 
@@ -63,6 +70,8 @@ public:
   qreal height() const;
 
   const Process::ProcessModel& model() const noexcept;
+  //! Where its name is: a double click there shows the process alone
+  QRectF nameRect() const noexcept;
   const std::vector<Dataflow::PortItem*>& inletItems() const noexcept { return m_inlets; }
   const std::vector<Dataflow::PortItem*>& outletItems() const noexcept { return m_outlets; }
 
@@ -103,6 +112,7 @@ private:
   void updateTooltip();
 
   void createWithoutDecorations();
+  void createNodeState();
 
   void updateZoomRatio() const noexcept;
   //! Lays the layer out over the content's size, at the zoom of what it
@@ -125,6 +135,7 @@ private:
       override;
 
   void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
+  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
   //! Cancels the move in progress and drags the process instead, as a slot
   //! header does: it can then be dropped out of the view it is in.
@@ -160,6 +171,9 @@ private:
   void setSelected(bool s);
 
   void updateTitlePos();
+  //! While it is pointed at
+  [[nodiscard]] std::optional<TitleLine> title() const;
+  void updateTitleZone();
   QRectF boundingRect() const final override;
 
 public:
@@ -177,10 +191,12 @@ private:
   static void paintNode(QPainter* painter, bool selected, bool hovered, QRectF rect);
 
   // Title
+  QGraphicsItem* m_stateButton{};
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};
-  QGraphicsItem* m_fullViewButton{};
+  std::unique_ptr<FullViewIcon> m_open;
+  TitleZone* m_title{};
   score::SimpleTextItem* m_label{};
 
   QSizeF m_contentSize{};
@@ -193,6 +209,7 @@ private:
   score::QGraphicsPixmapToggle* m_fold{};
   Process::LayerPresenter* m_presenter{};
   QGraphicsItem* m_resizeCorner{};
+  Process::PassThroughItem* m_passThrough{};
   bool m_resizeFromCorner{};
 
   std::vector<Dataflow::PortItem*> m_inlets, m_outlets;

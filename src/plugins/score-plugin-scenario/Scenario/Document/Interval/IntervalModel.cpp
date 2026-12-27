@@ -4,16 +4,20 @@
 #include "IntervalModel.hpp"
 
 #include <Process/Dataflow/NodeItemGeometry.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Scene/Scene.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Curve/CurveModel.hpp>
 #include <Curve/Segment/Linear/LinearSegment.hpp>
 
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -194,6 +198,8 @@ TimeVal IntervalModel::contentDuration() const noexcept
 {
   TimeVal min_time
       = (duration.isMaxInfinite() ? duration.defaultDuration() : duration.maxDuration());
+  if(!sceneMarkers().empty())
+    min_time = std::max(min_time, sceneMarkers().back().date);
 
   for(Process::ProcessModel& proc : processes)
   {
@@ -284,6 +290,194 @@ void IntervalModel::setExclusiveGroup(int g)
     m_exclusiveGroup = g;
     exclusiveGroupChanged(g);
   }
+}
+
+const Process::SceneSettings* IntervalModel::scenes() const noexcept
+{
+  return m_scenes && !m_scenes->scenes.empty() ? m_scenes.get() : nullptr;
+}
+
+void IntervalModel::onHeldScenesChanged(
+    const QObject& receiver, std::function<void()> f) const
+{
+  connect(this, &IntervalModel::scenesChanged, &receiver, std::move(f));
+}
+
+TimeVal IntervalModel::latestEnd() const noexcept
+{
+  return std::max(duration.defaultDuration(), duration.maxDuration());
+}
+
+void IntervalModel::setWaitingMarker(std::optional<TimeVal> date)
+{
+  if(date == m_waitingMarker)
+    return;
+  m_waitingMarker = date;
+  waitingMarkerChanged();
+}
+
+void IntervalModel::setFollowsMarkers(bool follows)
+{
+  if(follows == m_followsMarkers)
+    return;
+  m_followsMarkers = follows;
+  followsMarkersChanged();
+}
+
+bool IntervalModel::reaches(const TimeVal& date) const noexcept
+{
+  const auto end = latestEnd();
+  return end.infinite() || date < end;
+}
+
+void IntervalModel::showSceneMarkers()
+{
+  if(const auto& m = sceneMarkers();
+     !m.empty() && m.back().date > duration.guiDuration())
+    duration.setGuiDuration(m.back().date * 1.1);
+}
+
+void IntervalModel::onLatestEndChanged(
+    const QObject& receiver, std::function<void()> f) const
+{
+  connect(&duration, &IntervalDurations::maxDurationChanged, &receiver, std::move(f));
+}
+
+void IntervalModel::setScenes(const std::optional<Process::SceneSettings>& s)
+{
+  if(s ? (m_scenes && *m_scenes == *s) : !m_scenes)
+    return;
+  m_scenes = s ? std::make_unique<Process::SceneSettings>(*s) : nullptr;
+  showSceneMarkers();
+  scenesChanged();
+}
+
+const std::vector<Process::SceneMarker>& IntervalModel::sceneMarkers() const noexcept
+{
+  static const std::vector<Process::SceneMarker> none;
+  return m_scenes ? m_scenes->markers : none;
+}
+
+void IntervalModel::setSceneMarkers(const std::vector<Process::SceneMarker>& markers)
+{
+  if(!m_scenes || m_scenes->markers == markers)
+    return;
+  m_scenes->markers = markers;
+  showSceneMarkers();
+  scenesChanged();
+}
+
+const Process::SceneStatus& IntervalModel::sceneStatus() const noexcept
+{
+  static const Process::SceneStatus none;
+  return m_sceneStatus ? *m_sceneStatus : none;
+}
+
+void IntervalModel::setSceneStatus(const Process::SceneStatus& s)
+{
+  if(sceneStatus() == s)
+    return;
+  auto before = sceneStatus();
+  before.wait = s.wait;
+  const bool same = before == s;
+  if(s == Process::SceneStatus{})
+    m_sceneStatus.reset();
+  else if(m_sceneStatus)
+    *m_sceneStatus = s;
+  else
+    m_sceneStatus = std::make_unique<Process::SceneStatus>(s);
+  if(same)
+    sceneWaitChanged();
+  else
+    sceneStatusChanged();
+}
+
+void IntervalModel::forgetWaitingScene()
+{
+  if(!sceneStatus().running)
+    setSceneStatus({});
+}
+
+const Process::TriggerStates& IntervalModel::triggerStates() const noexcept
+{
+  static const Process::TriggerStates none;
+  return m_triggerStates ? *m_triggerStates : none;
+}
+
+void IntervalModel::setTriggerStates(Process::TriggerStates s)
+{
+  if(triggerStates() == s)
+    return;
+  if(s.empty())
+    m_triggerStates.reset();
+  else if(m_triggerStates)
+    *m_triggerStates = std::move(s);
+  else
+    m_triggerStates = std::make_unique<Process::TriggerStates>(std::move(s));
+  triggerStatesChanged();
+}
+
+void IntervalModel::forEachAddress(
+    const std::function<void(const State::AddressAccessor&)>& f) const
+{
+  if(!m_scenes)
+    return;
+  for(const auto& s : m_scenes->scenes)
+  {
+    for(const auto& m : s.messages)
+      f(m.address);
+    LocalTree::forEachAddress(s.trigger, f);
+  }
+}
+
+static std::optional<Process::SceneSettings>
+mappedScenes(const Process::SceneSettings* scenes, const LocalTree::AddressMapping& map)
+{
+  if(!scenes || ossia::none_of(scenes->scenes, [](const Process::Scene& s) {
+       return !s.messages.empty() || s.trigger.hasChildren();
+     }))
+    return std::nullopt;
+  auto res = *scenes;
+  bool changed = false;
+  for(auto& s : res.scenes)
+  {
+    for(auto& m : s.messages)
+    {
+      if(auto next = map(m.address))
+      {
+        m.address = *std::move(next);
+        changed = true;
+      }
+    }
+    LocalTree::mapAddresses(s.trigger, map, changed);
+  }
+  if(!changed || res == *scenes)
+    return std::nullopt;
+  return res;
+}
+
+void IntervalModel::mapAddresses(const LocalTree::AddressMapping& map)
+{
+  if(auto next = mappedScenes(m_scenes.get(), map))
+    setScenes(next);
+}
+
+score::Command*
+IntervalModel::changeAddresses(const LocalTree::AddressMapping& map) const
+{
+  if(auto next = mappedScenes(m_scenes.get(), map))
+    return new Command::ChangeSceneAddresses{*this, *std::move(next)};
+  return nullptr;
+}
+
+void IntervalModel::onAddressesChanged(QObject& receiver, std::function<void()> f)
+{
+  con(*this, &IntervalModel::scenesChanged, &receiver, std::move(f));
+}
+
+QString IntervalModel::holderName() const
+{
+  return tr("Scenes of %1").arg(metadata().getName());
 }
 
 void IntervalModel::setScriptable(bool b)
@@ -607,6 +801,27 @@ void IntervalModel::replaceFullView(const FullRack& other)
   rackChanged(Slot::FullView);
 }
 
+void IntervalModel::restoreFullView(const FullRack& other)
+{
+  if(m_fullView == other)
+    return;
+  if(m_fullView.empty() || m_fullView.size() != other.size())
+    return replaceFullView(other);
+
+  const int last = std::ssize(m_fullView) - 1;
+  const int pos = std::distance(other.begin(), ossia::find(other, m_fullView.back()));
+  auto moved = m_fullView;
+  if(pos < last)
+    std::rotate(moved.begin() + pos, moved.end() - 1, moved.end());
+  if(moved != other)
+    return replaceFullView(other);
+
+  m_fullView.pop_back();
+  slotRemoved({last, Slot::FullView});
+  m_fullView.insert(m_fullView.begin() + pos, other[pos]);
+  slotAdded({pos, Slot::FullView});
+}
+
 void IntervalModel::addLayer(int slot, Id<Process::ProcessModel> id)
 {
   auto& procs = m_smallView.at(slot).processes;
@@ -775,6 +990,15 @@ void IntervalModel::setExecuting(bool m)
   }
 }
 
+void IntervalModel::setWaiting(bool start, bool stop)
+{
+  if(start == m_startWaits && stop == m_stopWaits)
+    return;
+  m_startWaits = start;
+  m_stopWaits = stop;
+  waitingChanged();
+}
+
 void IntervalModel::setStartMarker(TimeVal t)
 {
   if(t != m_startMarker)
@@ -807,10 +1031,7 @@ double IntervalModel::getSlotHeight(const SlotId& slot) const
     else
     {
       auto it = processes.find(slt.process);
-      if(it != processes.end())
-        return it->getSlotHeight();
-      else
-        return 0.;
+      return it != processes.end() ? shownSlotHeight(*it) : 0.;
     }
   }
   else
@@ -835,9 +1056,33 @@ double IntervalModel::getSlotHeightForProcess(const Id<Process::ProcessModel>& p
 
 double IntervalModel::storedSlotHeight(const SlotId& slot) const
 {
-  if(slot.fullView() && m_fullView.at(slot.index).nodal)
+  if(!slot.fullView())
+    return getSlotHeight(slot);
+  const auto& slt = m_fullView.at(slot.index);
+  if(slt.nodal)
     return m_nodalFullViewSlotHeight;
-  return getSlotHeight(slot);
+  const auto it = processes.find(slt.process);
+  return it != processes.end() ? it->getSlotHeight() : 0.;
+}
+
+bool IntervalModel::sharesHeight(const SlotId& slot) const
+{
+  if(!slot.fullView())
+    return false;
+  const auto& slt = m_fullView.at(slot.index);
+  if(slt.nodal)
+    return false;
+  const auto it = processes.find(slt.process);
+  return it != processes.end()
+         && it->getSlotHeight() == Process::ProcessModel::DefaultSlotHeight;
+}
+
+double IntervalModel::shownSlotHeight(const Process::ProcessModel& proc) const noexcept
+{
+  const double own = proc.getSlotHeight();
+  return m_sharedSlotHeight > 0. && own == Process::ProcessModel::DefaultSlotHeight
+             ? m_sharedSlotHeight
+             : own;
 }
 
 void IntervalModel::setSlotHeight(const SlotId& slot, double height)
@@ -872,7 +1117,7 @@ void IntervalModel::setSlotHeight(const SlotId& slot, double height)
 
 double IntervalModel::getHeight() const noexcept
 {
-  double h = 0.;
+  double h = SceneRow::shownInBox(*this) ? SceneRow::Height : 0.;
   const double slotSize = (this->smallViewVisible() ? 1. : 0.);
   for(const auto& slot : m_smallView)
   {
@@ -962,14 +1207,23 @@ void IntervalModel::swapSlots(int pos1, int pos2, Slot::RackView v)
   slotsSwapped(pos1, pos2, v);
 }
 
+//! Shown in the nodal slots, which are there for it. The outputs of a clip are not
+//! what they are for: they come with any sound.
+static bool needsNodalSlot(const Process::ProcessModel& p) noexcept
+{
+  return (p.flags() & Process::ProcessFlags::TimeIndependent)
+         && !(p.madeByParent() && p.outlets().empty());
+}
+
 void IntervalModel::on_addProcess(Process::ProcessModel& p)
 {
+  const auto isNodal = [](const auto& slt) { return slt.nodal; };
   if(!(p.flags() & Process::ProcessFlags::TimeIndependent))
   {
     m_fullView.push_back(FullSlot{p.id()});
     slotAdded({m_fullView.size() - 1, Slot::FullView});
   }
-  else
+  else if(needsNodalSlot(p) || ossia::any_of(m_smallView, isNodal))
   {
     const auto smallNodalSlot
         = ossia::find_if(m_smallView, [](const auto& slt) { return slt.nodal; });
@@ -1012,7 +1266,8 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
 
   con(metadata(), &score::ModelMetadata::ColorChanged, &p.metadata(),
       &score::ModelMetadata::setColor);
-  p.metadata().setColor(metadata().getColor());
+  if(!(p.flags() & Process::ProcessFlags::KeepsColor))
+    p.metadata().setColor(metadata().getColor());
 }
 
 void IntervalModel::on_removingProcess(const Process::ProcessModel& p)
@@ -1041,7 +1296,7 @@ void IntervalModel::on_removingProcess(const Process::ProcessModel& p)
   // The nodal slots go away with the last time-independent process. The slot's
   // own list can be stale: a process's flags can change after it was added.
   const bool nodesRemain = ossia::any_of(processes, [&](const auto& proc) {
-    return &proc != &p && (proc.flags() & Process::ProcessFlags::TimeIndependent);
+    return &proc != &p && needsNodalSlot(proc);
   });
 
   if(const auto smallNodalSlot
@@ -1132,6 +1387,10 @@ static ParentTimeInfo closestParentWhere(const IntervalModel* self, Pred pred)
         return {pi, pi, delta};
       delta += pi->date();
     }
+    else if(auto scenario = dynamic_cast<const ScenarioInterface*>(p))
+    {
+      delta += scenario->contentShift();
+    }
   }
   return {nullptr, lastFound, {}};
 }
@@ -1163,6 +1422,14 @@ QSizeF nodeFootprint(const Process::ProcessModel& process) noexcept
       std::max(sz.height(), minimumNodeFootprint.height())};
 }
 
+//! The room that is left to a process that is there. One that was not drawn yet will
+//! be larger than the smallest: as most are.
+static QSizeF occupiedBy(const Process::ProcessModel& process) noexcept
+{
+  constexpr QSizeF usual{200., 100.};
+  return !process.folded() && process.size().isEmpty() ? usual : nodeFootprint(process);
+}
+
 static const Process::ProcessModel* firstOverlappingProcess(
     const IntervalModel& model, QRectF rect,
     std::span<const Process::ProcessModel* const> ignore) noexcept
@@ -1171,7 +1438,7 @@ static const Process::ProcessModel* firstOverlappingProcess(
   {
     if(ossia::contains(ignore, &proc))
       continue;
-    if(rect.intersects(QRectF{proc.position(), nodeFootprint(proc)}))
+    if(rect.intersects(QRectF{proc.position(), occupiedBy(proc)}))
       return &proc;
   }
   return nullptr;
@@ -1191,7 +1458,7 @@ QPointF freeProcessPosition(
     if(!hit)
       break;
 
-    const auto hitSize = nodeFootprint(*hit);
+    const auto hitSize = occupiedBy(*hit);
     if(towardsRight)
       rect.moveLeft(hit->position().x() + hitSize.width() + nodeHorizontalMargin);
     else
@@ -1216,10 +1483,24 @@ QPointF freeProcessPositionBelow(
       break;
 
     rect.moveTop(
-        hit->position().y() + nodeFootprint(*hit).height() + nodeVerticalMargin);
+        hit->position().y() + occupiedBy(*hit).height() + nodeVerticalMargin);
   }
 
   return rect.topLeft();
+}
+
+QPointF newProcessPositionInColumn(const IntervalModel& model, QSizeF size) noexcept
+{
+  QPointF anchor{};
+  bool first = true;
+  for(const Process::ProcessModel& p : model.processes)
+  {
+    const auto pos = p.position();
+    anchor = std::exchange(first, false)
+                 ? pos
+                 : QPointF{std::min(anchor.x(), pos.x()), std::min(anchor.y(), pos.y())};
+  }
+  return freeProcessPositionBelow(model, anchor, size, nullptr);
 }
 
 QPointF freeProcessPositionNear(
@@ -1249,7 +1530,7 @@ QPointF freeProcessPositionNear(
   {
     if(ossia::contains(ignore, &proc))
       continue;
-    const QRectF r{proc.position(), nodeFootprint(proc)};
+    const QRectF r{proc.position(), occupiedBy(proc)};
     nodes.push_back(r);
     // Right and below first: at equal distance, where nodes went so far
     xs.push_back(r.right() + nodeHorizontalMargin);
@@ -1371,7 +1652,7 @@ QPointF newProcessPositionAfter(
   // Anchored to the node it is chained after, and never pushed further right
   // by what is drawn beyond it: sliding horizontally past every process in the
   // way sent a node added at the head of a long chain out past the tail of it.
-  const auto prevSize = nodeFootprint(previous);
+  const auto prevSize = occupiedBy(previous);
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
@@ -1410,4 +1691,29 @@ TimeVal timeDelta(const IntervalModel* self, const IntervalModel* parent)
   return info.parent ? info.delta : TimeVal{};
 }
 
+std::optional<TimeVal> dateInParent(
+    const IntervalModel& itv, TimeVal date, const IntervalModel& parent) noexcept
+{
+  for(const IntervalModel* cur = &itv; cur != &parent;)
+  {
+    const auto in = dynamic_cast<const ScenarioInterface*>(cur->parent());
+    if(!in || Process::asHost(cur->parent()->parent()))
+      return std::nullopt;
+    const auto around = in->dateAround(cur->date() + date);
+    cur = closestParentInterval(cur->parent());
+    if(!around || !cur)
+      return std::nullopt;
+    date = *around;
+  }
+  return date;
+}
+
+std::optional<int64_t> IntervalModel::pictureRank(const QObject& object) const noexcept
+{
+  const auto it
+      = ossia::find_if(processes, [&](const auto& p) { return &p == &object; });
+  if(it == processes.end())
+    return std::nullopt;
+  return std::distance(processes.begin(), it);
+}
 }

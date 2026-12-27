@@ -3,6 +3,8 @@
 #include <Process/LoadedName.hpp>
 #include <Process/Preset.hpp>
 #include <Process/Process.hpp>
+#include <Process/TimeValue.hpp>
+#include <State/Address.hpp>
 
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
@@ -13,6 +15,7 @@
 
 #include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
+#include <score/model/ColorReference.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/path/ObjectPath.hpp>
 #include <score/model/path/Path.hpp>
@@ -22,6 +25,7 @@
 #include <QByteArray>
 #include <QPointF>
 
+#include <optional>
 #include <vector>
 
 #include <score_plugin_scenario_export.h>
@@ -49,6 +53,9 @@ public:
   void redo(const score::DocumentContext& ctx) const override;
 
   const Id<Process::ProcessModel>& processId() const noexcept { return m_id; }
+
+  //! Until a node shows it.
+  static constexpr QSizeF unshownSize() noexcept { return {100., 100.}; }
 
 protected:
   void serializeImpl(DataStreamInput&) const override;
@@ -123,6 +130,33 @@ private:
   SavedBuses m_buses;
 };
 
+//! What a process, and those inside of it, have in the scenes around it, by
+//! where they are below it: see Process::ProcessModel::scenePlacement
+using ScenePlacements
+    = std::vector<std::pair<std::vector<ObjectIdentifier>, QByteArray>>;
+[[nodiscard]] ScenePlacements scenePlacements(const Process::ProcessModel& proc);
+
+//! Where a moved process goes in its new parent, and how big. What is empty is
+//! kept.
+struct ProcessPlacement
+{
+  //! In a host, or in an interval's node view
+  std::optional<QPointF> position;
+  std::optional<QSizeF> size;
+  std::optional<TimeVal> duration;
+  //! Among its new siblings; the last one if -1.
+  int index{-1};
+  //! Those of now if null
+  const ScenePlacements* scenes{};
+};
+
+//! From and to an interval or a host, with its cables. The slots left empty go
+//! away.
+void moveProcess(
+    QObject& src, QObject& tgt, Process::ProcessModel& proc,
+    const Id<Process::ProcessModel>& newId, const ProcessPlacement& place, bool addSlot,
+    const score::DocumentContext& ctx);
+
 /**
  * @brief Moves a process to another parent: into a host, out of one, or
  * between an interval and a host. It keeps its cables and its content.
@@ -150,6 +184,8 @@ public:
   //! Whether @p proc can go into @p target: from and to an interval or a
   //! host, not into itself or what it holds.
   static bool canMove(const Process::ProcessModel& proc, const QObject& target) noexcept;
+  //! Whether `object` is `container`, or somewhere in it
+  static bool isInside(const QObject& object, const QObject& container) noexcept;
 
 protected:
   void serializeImpl(DataStreamInput&) const override;
@@ -158,8 +194,11 @@ protected:
 private:
   ObjectPath m_src, m_tgt;
   Id<Process::ProcessModel> m_oldId, m_newId;
-  //! Among the children of the host it leaves; -1 out of an interval.
+  //! Among its siblings
   int m_oldIndex{-1};
+  ScenePlacements m_oldScenes;
+  QString m_oldName;
+  score::ColorRef m_oldColor;
   QPointF m_oldPos, m_newPos;
   QSizeF m_oldSize;
   TimeVal m_oldDuration;
@@ -168,11 +207,6 @@ private:
   Scenario::Rack m_oldSmall, m_tgtSmall;
   Scenario::FullRack m_oldFull, m_tgtFull;
   bool m_oldVisible{}, m_tgtVisible{};
-};
-
-class RemoveChildProcesses final : public score::AggregateCommand
-{
-  SCORE_COMMAND_DECL(CommandFactoryName(), RemoveChildProcesses, "Remove child processes")
 };
 
 class DropChildProcesses final : public score::AggregateCommand
@@ -185,7 +219,6 @@ class DropChildProcesses final : public score::AggregateCommand
  *
  * @p data is a JSON object: `"Children"` (an array of processes; `"Nodes"` in
  * Nodal presets) and `"Cables"` (as written by Process::cablesToCopy).
- * See hostPresetData().
  */
 class SCORE_PLUGIN_SCENARIO_EXPORT ReplaceAllChildProcesses final : public score::Command
 {
@@ -208,14 +241,23 @@ private:
       m_newCables;
 };
 
+//! What a host that has a preset loaded has in time: see LoadHostPreset.
+class HostPresetContent final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), HostPresetContent, "Load a preset")
+};
+
 /**
  * @brief Loads on a host a preset whose children are not the ones it has.
  *
- * The children are replaced, with the cables the preset has between them and
- * to the host's own ports. The host's part of the preset (script, controls)
- * is loaded as LoadPresetWithCablesBackup does, its cables matched again on
- * its new ports. Undo gives back the children that were there, with every
- * cable they had, inside and to the rest of the document.
+ * At every level, a child that is the same in the preset is left alone, and
+ * goes on playing; one of the same kind with the same ports is edited; the
+ * others are removed and made. The same goes for what tracks, launchers and
+ * scenarios have, and for the cables inside the host. The host's part of the
+ * preset (script, controls) is loaded if it is not the same, as
+ * LoadPresetWithCablesBackup does, its cables matched again on its new ports.
+ * Undo gives back everything that was there, with every cable, inside and to
+ * the rest of the document.
  *
  * A preset that keeps the children (hostPresetKeepsChildren) does not need
  * this: see loadHostPresetChildren.
@@ -231,25 +273,80 @@ public:
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
 
+  using SavedProcesses = std::vector<std::pair<Id<Process::ProcessModel>, QByteArray>>;
+  //! Of a host, at any level
+  struct Children
+  {
+    Path<Process::ProcessModel> host;
+    SavedProcesses removed, added;
+    std::vector<Id<Process::ProcessModel>> before, after;
+  };
+  //! A port without its cables
+  struct PortState
+  {
+    int32_t id{};
+    QString name;
+    State::AddressAccessor address;
+    QByteArray data;
+    double gain{};
+    Process::pan_weight pan;
+    //! Those of the gain and of the pan
+    std::vector<PortState> inner;
+    bool operator==(const PortState&) const noexcept = default;
+  };
+  struct ProcessState
+  {
+    QByteArray metadata;
+    QPointF position;
+    TimeVal startOffset, loopDuration;
+    int32_t nodeState{};
+    bool loops{}, scriptable{};
+    std::vector<PortState> inlets, outlets;
+    std::optional<Process::Preset> preset;
+  };
+  struct EditedProcess
+  {
+    Path<Process::ProcessModel> process;
+    ProcessState before, after;
+  };
+  struct EditedCable
+  {
+    Id<Process::Cable> id;
+    int32_t orderBefore{}, orderAfter{};
+    bool enabledBefore{}, enabledAfter{};
+  };
+
 protected:
   void serializeImpl(DataStreamInput&) const override;
   void deserializeImpl(DataStreamOutput&) override;
 
 private:
+  struct Plan;
+  void setCables(const score::DocumentContext& ctx, bool after) const;
+
   Path<Process::ProcessModel> m_path;
   //! The host's own part of both presets: without children.
   Process::Preset m_old, m_new;
   Process::SavedName m_oldName;
   SavedBuses m_buses;
-  QByteArray m_oldChildren, m_newChildren;
+  bool m_ownChanges{};
+  //! Hosts before those they have
+  std::vector<Children> m_children;
+  std::vector<EditedProcess> m_edited;
+  std::vector<EditedCable> m_editedCables;
+  HostPresetContent m_content;
   std::vector<Dataflow::SavedPort> m_oldInlets, m_oldOutlets;
-  //! On the host's own ports, to the rest of the document.
+  //! Of what goes away or changes. On the host's own ports, to the rest of the
+  //! document.
   Dataflow::SerializedCables m_oldOwnCables;
   //! Between the host's own ports and its children.
   Dataflow::SerializedCables m_oldInnerCables;
   //! On the children only: between them and to the rest of the document.
   Dataflow::SerializedCables m_oldChildCables;
   Dataflow::SerializedCables m_newCables;
+  //! Those of m_oldChildCables that go out of the host, when the preset has
+  //! the same children: they stay where their ports are still there.
+  Dataflow::SerializedCables m_keptCables;
 };
 
 /**
@@ -257,8 +354,9 @@ private:
  *
  * It does when it has no children (they are then left alone), or the same
  * ones: same ids and kinds of process at every level, same ports, same cables
- * inside the host. Only values change then: nothing is removed or created,
- * and cables stay.
+ * inside the host, and nothing with a timeline, whose preset is not made of
+ * values. Only values change then, those of the cables included: nothing is
+ * removed or created, and cables stay.
  */
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool hostPresetKeepsChildren(

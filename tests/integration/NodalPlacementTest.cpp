@@ -708,7 +708,7 @@ TEST_CASE(
     REQUIRE(firstNode);
 
     // Zoomed in, the folded node on the left of the view, with room after it
-    view->zoomTo(1.5);
+    view->zoomTo(1.1);
     spin(50);
     const QRectF shown = shownPart(*doc, *view);
     REQUIRE(!shown.isEmpty());
@@ -747,7 +747,8 @@ TEST_CASE(
     const QRectF shownAfter = shownPart(*doc, *view);
     INFO("first " << drawnFirst.x() << " " << drawnFirst.y() << " " << drawnFirst.width()
                   << "x" << drawnFirst.height() << ", added " << drawnAdded.x() << " "
-                  << drawnAdded.y() << ", shown " << shownAfter.x() << " "
+                  << drawnAdded.y() << " " << drawnAdded.width() << "x"
+                  << drawnAdded.height() << ", shown " << shownAfter.x() << " "
                   << shownAfter.y() << " " << shownAfter.width() << "x"
                   << shownAfter.height());
 
@@ -839,5 +840,28 @@ TEST_CASE(
     REQUIRE(b != a);
     CHECK(!nodeRect(*b).intersects(nodeRect(*a)));
     CHECK(QLineF{nodeRect(*b).center(), center}.length() < 400.);
+  });
+}
+
+TEST_CASE("Nodes made out of sight are not one over the other", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = baseInterval(*doc);
+    const auto& root = *itv.processes.begin();
+    // In the timeline, they have no size yet
+    for(int i = 0; i < 3; i++)
+      REQUIRE(createProcess(
+          *doc, itv, automationData(), Scenario::newProcessPositionAfter(itv, root)));
+    auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(p);
+    p->setNodalMode(true);
+    spin(200);
+    for(const auto& a : itv.processes)
+      for(const auto& b : itv.processes)
+        if(&a != &b)
+          CHECK_FALSE(nodeRect(a).intersects(nodeRect(b)));
   });
 }

@@ -83,7 +83,7 @@ static void ownEnumerator(EditJsContext& self, GlobalDeviceEnumerator& e)
 
 QObject* EditJsContext::device(QString name)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
 
@@ -106,7 +106,7 @@ QObject* EditJsContext::device(QString name)
 
 GlobalDeviceEnumerator* EditJsContext::enumerateDevices()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
 
@@ -126,7 +126,7 @@ GlobalDeviceEnumerator* EditJsContext::enumerateDevices(const QString& protocol)
 
 GlobalDeviceEnumerator* EditJsContext::enumerateDevices(const QStringList& protocols)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
 
@@ -163,7 +163,7 @@ void EditJsContext::setDeviceLearn(const QString& name, bool fun)
 
 void EditJsContext::iterateDevice(const QString& name, const QJSValue& fun)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return;
 
@@ -508,7 +508,7 @@ void EditJsContext::createQMLSerialDevice(QString name, QString port, QString te
 
 QVariant EditJsContext::deviceSettings(QString name)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
 
@@ -531,7 +531,7 @@ QVariant EditJsContext::deviceSettings(QString name)
 
 QString EditJsContext::deviceToJson(QString name)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
 
@@ -571,7 +571,7 @@ QString EditJsContext::deviceToJson(QString name)
 
 QString EditJsContext::deviceToOSCQuery(QString name)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
 
@@ -672,7 +672,7 @@ void EditJsContext::setUnit(QString addr, QString unit)
 
 JS::DeviceListener* EditJsContext::listenDevice(const QString& name)
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
   auto listener = new DeviceListener{};

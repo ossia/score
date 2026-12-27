@@ -169,6 +169,14 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario)
 endif()
 
+# The scenes of an interval in the document: commands and files.
+score_add_test(test_unit_scene_model
+  SOURCES SceneModelTest.cpp
+  APP
+  PLUGINS score_plugin_scenario score_plugin_engine score_lib_process)
+target_compile_definitions(test_unit_scene_model PRIVATE
+  "SCORE_SOURCE_DIR=\"${SCORE_ROOT_SOURCE_DIR}\"")
+
 # A value on the clipboard: as score data and as text, and fitted to its target.
 score_add_test(test_unit_value_clipboard
   SOURCES ValueClipboardTest.cpp
@@ -213,6 +221,85 @@ endif()
 score_add_test(test_unit_sound_rate_conversion
   SOURCES SoundRateConversionTest.cpp
   LIBS ${_sound_rate_libs})
+
+# --- clips on a track: the engine's own test, run here too -------------------
+score_add_test(test_unit_track
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/TrackTest.cpp"
+  LIBS ${_sound_rate_libs})
+# Clips bring nodes in and out of the graph while it plays.
+score_add_test(test_unit_dataflow_graph
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/DataflowTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_dataflow_graph PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+score_add_test(test_unit_short_loops
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/ShortLoopTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_short_loops PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
+score_add_test(test_unit_launcher
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/LauncherTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# What plays in an interval whose speed is anything.
+score_add_test(test_unit_speeds
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SpeedTest.cpp"
+  LIBS ${_sound_rate_libs})
+
+score_add_test(test_unit_interval_ramps
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/ScenarioLaunchTest.cpp"
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_interval_ramps PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# Tracks in a document: saving, commands and undo, playback of the whole.
+if(TARGET score_plugin_clips AND TARGET score_plugin_media)
+  score_add_test(test_unit_clips
+    SOURCES ClipsTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_media score_plugin_engine score_plugin_scenario
+            score_plugin_audio score_plugin_curve score_lib_process)
+  if(TARGET score_plugin_nodal)
+    score_add_test(test_unit_clip_inputs
+      SOURCES ClipInputsTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_nodal score_plugin_media score_plugin_engine
+              score_plugin_scenario score_plugin_audio score_plugin_curve score_lib_process)
+  endif()
+  if(TARGET score_plugin_nodal AND TARGET score_plugin_gfx)
+    score_add_test(test_unit_clip_ports
+      SOURCES ClipPortsTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_nodal score_plugin_media score_plugin_engine
+              score_plugin_scenario score_plugin_audio score_plugin_automation score_plugin_curve
+              score_plugin_gfx
+              score_lib_process)
+  endif()
+  if(TARGET score_plugin_nodal AND TARGET score_plugin_js)
+    score_add_test(test_unit_clip_seek
+      SOURCES ClipSeekTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_media score_plugin_engine score_plugin_scenario
+              score_plugin_audio score_plugin_curve score_plugin_nodal score_plugin_js
+              score_lib_process)
+  endif()
+  score_add_test(test_unit_clip_launcher
+    SOURCES ClipLauncherTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_media score_plugin_midi score_plugin_engine score_plugin_scenario
+            score_plugin_audio score_plugin_curve score_lib_process)
+endif()
+# What enters and leaves clips: notes, scenes, states.
+if(TARGET score_plugin_clips AND TARGET score_plugin_fx)
+  score_add_test(test_unit_clips_forwarding
+    SOURCES ClipsForwardingTest.cpp
+    APP
+    PLUGINS score_plugin_clips score_plugin_midi score_plugin_automation score_plugin_curve
+            score_plugin_fx score_plugin_engine score_plugin_scenario score_plugin_audio
+            score_plugin_dataflow score_lib_process)
+endif()
 
 # The waveform a soundfile control draws for a file that is already decoded.
 if(TARGET score_plugin_media)
@@ -448,6 +535,12 @@ score_add_test(test_unit_textbox_layout
   SOURCES TextBoxLayoutTest.cpp
   APP
   PLUGINS score_plugin_ui score_lib_process)
+
+# Text drawn by hand in a box: in the middle of it, by what is seen.
+score_add_test(test_unit_text_in_box
+  SOURCES TextInBoxTest.cpp
+  GUI
+  PLUGINS score_lib_process)
 
 # A colour control fed from an address whose unit is not rgba.
 score_add_test(test_unit_color_control_unit
@@ -822,6 +915,12 @@ score_add_test(test_unit_midi_message
     PLUGINS score_plugin_midi score_lib_process
     LIBS ${QT_PREFIX}::Gui)
 
+  # Where in the tick the pattern changes, and the patterns' names.
+  score_add_test(test_unit_patternist_switch
+    SOURCES PatternistSwitchTest.cpp
+    APP
+    PLUGINS score_plugin_midi score_lib_process score_plugin_scenario)
+
   score_add_test(test_unit_patternist_port
     SOURCES PatternistPortTest.cpp
     APP
@@ -1018,6 +1117,99 @@ score_add_test(test_unit_scenario_tick_timing
 score_add_test(test_unit_scenario_launch
   SOURCES ScenarioLaunchTest.cpp
   PLUGINS score_lib_process)
+
+# --- the step grid the sequencers share --------------------------------------
+score_add_test(test_unit_step_grid
+  SOURCES
+    StepGridModelTest.cpp
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/StepGridTest.cpp"
+  APP
+  PLUGINS score_lib_process)
+
+# --- effect sequencers -----------------------------------------------------
+score_add_test(test_unit_effect_lanes
+  SOURCES
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/EffectLanesTest.cpp"
+    EffectLanesAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_effect_lanes PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+score_add_test(test_unit_sequencer_speeds
+  SOURCES
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/SequencerSpeedTest.cpp"
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_sequencer_speeds PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- note rack ---------------------------------------------------------------
+score_add_test(test_unit_note_rack_engine
+  SOURCES
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/NoteRackTest.cpp"
+    NoteRackAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_note_rack_engine PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# Its pads: commands, files, presets, and played in a document.
+score_add_test(test_unit_note_rack
+  SOURCES NoteRackTest.cpp
+  APP
+  PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_js score_lib_process)
+if(TARGET score_plugin_fx AND TARGET score_plugin_avnd)
+  target_link_libraries(test_unit_note_rack PRIVATE score_plugin_fx score_plugin_avnd)
+  target_compile_definitions(test_unit_note_rack PRIVATE SCORE_TEST_FX=1)
+endif()
+
+# --- what several cables bring to an inlet, and what leaves an interval -------
+score_add_test(test_unit_forward_node
+  SOURCES ForwardNodeAllocTest.cpp
+          "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/ForwardNodeTest.cpp"
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_forward_node PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- the scenes of an interval, in the engine -------------------------------
+score_add_test(test_unit_scene_clock
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SceneClockTest.cpp"
+          SceneClockAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_scene_clock PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- what feeds an inlet, in the engine -------------------------------------
+score_add_test(test_unit_inlet_sources
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/InletSourcesTest.cpp"
+          InletSourcesAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_inlet_sources PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- clips started again inside a buffer: libossia's own test, run here -----
+score_add_test(test_unit_clip_restart
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/RestartTest.cpp"
+  PLUGINS score_lib_process
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_clip_restart PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+score_add_test(test_unit_clip_restart_alloc
+  SOURCES ClipRestartAllocTest.cpp
+  PLUGINS score_lib_process
+  LIBS ${_sound_rate_libs})
+target_include_directories(test_unit_clip_restart_alloc PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- a bypassed node gives its input, without a jump nor an allocation ------
+score_add_test(test_unit_node_bypass
+  SOURCES NodeBypassTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_node_bypass PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
 
 # --- loops and jumps through graphal intervals ------------------------------
 score_add_test(test_unit_scenario_graphal_loop
@@ -1451,6 +1643,42 @@ score_add_test(test_unit_nodal_copy_paste
   GUI
   APP
   PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_automation score_plugin_media)
+
+# The effect sequencers: commands, files, presets, and their lanes played.
+if(TARGET score_plugin_fx)
+  score_add_test(test_unit_effect_sequencer
+    SOURCES EffectSequencerTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_fx score_plugin_avnd score_plugin_js score_lib_process)
+  target_compile_definitions(test_unit_effect_sequencer PRIVATE
+    SCORE_TEST_EFFECT_SEQUENCER_SCORE="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/effect-sequencer-mute-key.score")
+endif()
+
+# What the views of the effect and of the pattern sequencers have in common.
+if(TARGET score_plugin_midi)
+  score_add_test(test_unit_step_views
+    SOURCES StepViewsTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_midi score_plugin_engine score_plugin_scenario score_lib_process)
+endif()
+
+# Undo and redo against the file of the document.
+if(TARGET score_plugin_fx AND TARGET score_plugin_js AND TARGET score_plugin_clips)
+  score_add_test(test_unit_document_undo
+    SOURCES DocumentUndoTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_clips score_plugin_engine score_plugin_scenario
+            score_plugin_fx score_plugin_avnd score_plugin_js score_plugin_media
+            score_lib_process)
+endif()
+
+# Lanes of several types at once.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_effect_sequencer_types
+    SOURCES EffectSequencerTypesTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_gfx score_lib_process)
+endif()
 
 # The process picker: search, keyboard navigation, presets.
 score_add_test(test_unit_process_picker
@@ -1993,6 +2221,22 @@ if(TARGET score_plugin_engine)
     SOURCES ExecutionStateStateTickTest.cpp
     LIBS ossia)
 
+  # Messages at their dates: seeks, loops and windows (libossia's own test),
+  # and what they allocate.
+  score_add_test(test_unit_timed_messages
+    SOURCES TimedMessagesAllocTest.cpp
+            "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/TimedMessagesTest.cpp"
+    LIBS ossia)
+  target_include_directories(test_unit_timed_messages PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+  # A seek against playing up to there (libossia's own test).
+  score_add_test(test_unit_seek
+    SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Editor/SeekTest.cpp"
+    LIBS ossia)
+  target_include_directories(test_unit_seek PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
   # The base scenario is released after the audio thread's cleanup of its time
   # syncs, never concurrently with it.
   score_add_test(test_unit_base_scenario_cleanup
@@ -2307,6 +2551,12 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
       "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
       "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")
 
+    # What leaves nested intervals, and the ports of Nodal processes.
+    score_add_test(test_unit_forwarding_exec
+      SOURCES ForwardingExecTest.cpp
+      APP
+      PLUGINS score_plugin_nodal score_plugin_js score_plugin_midi score_plugin_avnd score_plugin_fx score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+
     # A document closed while it plays: its processes' MIDI inlets are
     # unregistered before the device explorer destroys the MIDI device.
     score_add_test(test_unit_execution_close_while_playing
@@ -2353,6 +2603,15 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     APP
     PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_avnd_cv_control PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
+
+  # The ports a processor says go through when it is bypassed.
+  score_add_test(test_unit_avnd_bypass
+    SOURCES AvndBypassTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_bypass PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
 

@@ -16,7 +16,6 @@
 #include <ossia/math/safe_math.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 
 namespace JS
@@ -33,7 +32,7 @@ QString EditJsContext::portName(QObject* obj)
 QString EditJsContext::valueType(QObject* obj)
 {
   obj = unwrap(obj);
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return {};
   auto port = expect<Process::ControlInlet>(obj, "valueType", "a control inlet");
@@ -135,7 +134,12 @@ void EditJsContext::play(QObject* obj)
     // Same path as the interval's play button; works without a GUI.
     if(auto engine = score::GUIAppContext()
                          .findGuiApplicationPlugin<Engine::ApplicationPlugin>())
+    {
+      if(!engine->execution().can_play_interval(*itv))
+        return fail(QStringLiteral(
+            "Editor.play: while the score plays, this interval cannot be played alone"));
       engine->execution().request_play_interval(*itv);
+    }
   }
   else if(auto state = qobject_cast<Scenario::StateModel*>(obj))
   {
@@ -152,7 +156,7 @@ void EditJsContext::play(QObject* obj)
 
 QJSValue EditJsContext::stop()
 {
-  if(!ctx())
+  if(!readCtx())
     return {};
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
@@ -164,13 +168,20 @@ QJSValue EditJsContext::stop()
 void EditJsContext::stop(QObject* obj)
 {
   obj = unwrap(obj);
+  if(requestClip(obj, ClipRequest::Stop, {}, "stop"))
+    return;
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(!plug)
     return;
   if(auto itv = expect<Scenario::IntervalModel>(obj, "stop", "an interval"))
     if(shownDocumentOf(*itv, "stop"))
+    {
+      if(!plug->execution().can_play_interval(*itv))
+        return fail(QStringLiteral(
+            "Editor.stop: while the score plays, this interval cannot be stopped alone"));
       plug->execution().request_stop_interval(*itv);
+    }
 }
 
 void EditJsContext::reinitialize()
@@ -207,7 +218,7 @@ void EditJsContext::scrub(double dx)
 
 QObject* EditJsContext::transport()
 {
-  auto doc = ctx();
+  auto doc = readCtx();
   if(!doc)
     return nullptr;
   return doc->findPlugin<Transport::DocumentPlugin>();

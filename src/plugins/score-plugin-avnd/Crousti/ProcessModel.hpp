@@ -34,6 +34,7 @@
 #include <avnd/concepts/gfx.hpp>
 #include <avnd/concepts/ui.hpp>
 #include <avnd/introspection/messages.hpp>
+#include <avnd/wrappers/bypass.hpp>
 #include <avnd/wrappers/bus_host_process_adapter.hpp>
 
 #include <score_plugin_engine.hpp>
@@ -262,6 +263,27 @@ public:
             if(auto* ctrl = qobject_cast<Process::ControlInlet*>(port))
               map.control(*ctrl, score::FileKind::Unknown, Process::FileUsage::Output);
       });
+    }
+  }
+
+  std::optional<Process::BypassPorts> bypassPorts() const noexcept override
+  {
+    static constexpr avnd::bypass_info bypass = avnd::get_bypass<Info>();
+    if constexpr(bypass.kind == avnd::bypass_kind::none)
+    {
+      return std::nullopt;
+    }
+    else if constexpr(bypass.kind == avnd::bypass_kind::ports)
+    {
+      const auto in = avnd_input_idx_to_model_ports(bypass.input);
+      const auto out = avnd_output_idx_to_model_ports(bypass.output);
+      if(in.empty() || out.empty() || in[0]->type() != out[0]->type())
+        return std::nullopt;
+      return Process::BypassPorts{in[0], out[0]};
+    }
+    else
+    {
+      return Process::ProcessModel::bypassPorts();
     }
   }
 
@@ -921,6 +943,7 @@ private:
 
         new_inlet->setExposed(old_inlet->exposed());
         new_inlet->setAddress(old_inlet->address());
+        new_inlet->setAddressUse(old_inlet->addressUse());
         if(auto v = upgraded_value<P>(old_inlet->value(), *new_inlet))
           new_inlet->setValue(*v);
         // The cables into it: the document's cables point at this id, and the
@@ -967,6 +990,7 @@ private:
 
         new_inlet->setExposed(old_inlet->exposed());
         new_inlet->setAddress(old_inlet->address());
+        new_inlet->setAddressUse(old_inlet->addressUse());
         new_inlet->takeCables(std::move(*old_inlet));
         auto it = ossia::find(m_inlets, old_inlet);
         SCORE_ASSERT(it != m_inlets.end());

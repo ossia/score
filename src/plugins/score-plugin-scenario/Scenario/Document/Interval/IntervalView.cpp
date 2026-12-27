@@ -15,9 +15,12 @@
 
 #include <score/widgets/MimeData.hpp>
 
+#include <QApplication>
 #include <QCursor>
 #include <QDrag>
 #include <QMimeData>
+#include <QPointer>
+#include <QWidget>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::IntervalView)
@@ -35,6 +38,7 @@ IntervalView::IntervalView(IntervalPresenter& presenter, QGraphicsItem* parent)
     , m_warning{false}
     , m_waiting{false}
     , m_dropTarget{false}
+    , m_contentDropTarget{false}
     , m_state{}
 {
   this->setToolTip(QObject::tr("Interval\nA span of time which can contain processes."));
@@ -214,11 +218,14 @@ void IntervalView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 
       if(!r.empty())
       {
-        QDrag d{this};
+        const QPointer self{this};
+        auto d = new QDrag{qApp->activeWindow()};
         auto m = new QMimeData;
         m->setData(score::mime::scenariodata(), r.toByteArray());
-        d.setMimeData(m);
-        d.exec();
+        d->setMimeData(m);
+        d->exec();
+        if(!self)
+          return;
       }
     }
   }
@@ -246,7 +253,7 @@ void IntervalView::setWarning(bool warning)
 
 const score::Brush& IntervalView::intervalColor(const Process::Style& skin) const
 {
-  if(Q_UNLIKELY(m_dropTarget))
+  if(Q_UNLIKELY(m_dropTarget || m_contentDropTarget))
   {
     return skin.IntervalDropTarget();
   }
@@ -275,7 +282,7 @@ const score::Brush& IntervalView::intervalColor(const Process::Style& skin) cons
 const QPixmap& IntervalView::intervalDashedPixmap(const Process::Style& skin) const
 {
   auto& pixmaps = intervalPixmaps(skin);
-  if(Q_UNLIKELY(m_dropTarget))
+  if(Q_UNLIKELY(m_dropTarget || m_contentDropTarget))
   {
     return pixmaps.dashedDropTarget;
   }
@@ -363,6 +370,7 @@ QPainterPath Scenario::IntervalView::shape() const
 {
   qreal x = std::min(0., minWidth());
   QPainterPath p;
+  p.setFillRule(Qt::WindingFill);
   p.addRect({x, -5., defaultWidth() - x, intervalAndRackHeight() + 10.});
   if(!infinite())
     p.addRect({x, -5., maxWidth() - x, 10.});

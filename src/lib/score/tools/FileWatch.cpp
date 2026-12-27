@@ -10,6 +10,8 @@
 #include <QFileInfo>
 #include <QThread>
 
+#include <utility>
+
 namespace score
 {
 static int64_t get_mtime(const QString& path)
@@ -66,9 +68,13 @@ FileWatch::~FileWatch()
 
 FileWatch& FileWatch::instance()
 {
-  static std::once_flag init{};
-  std::call_once(init, [] { score::AppServices().filewatch.emplace(); });
-  return *score::AppServices().filewatch;
+  // Each application has its own
+  static std::mutex mutex;
+  std::lock_guard l{mutex};
+  auto& watch = score::AppServices().filewatch;
+  if(!watch)
+    watch.emplace();
+  return *watch;
 }
 
 void FileWatch::add(QString path, comparable_function cb)
@@ -142,6 +148,57 @@ void FileWatch::timerEvent(QTimerEvent* ev)
       }
     }
   });
+}
+
+struct MissingFile::State
+{
+  QString path;
+  std::function<void()> found;
+  comparable_function callback;
+  bool missing{true};
+};
+
+MissingFile::MissingFile() noexcept = default;
+MissingFile::~MissingFile()
+{
+  forget();
+}
+
+bool MissingFile::missing() const noexcept
+{
+  return m_state && m_state->missing;
+}
+
+void MissingFile::watch(const QString& path, std::function<void()> found)
+{
+  const bool missing = !path.isEmpty() && !QFileInfo::exists(path);
+  if(m_state && m_state->path == path)
+  {
+    m_state->missing = missing;
+    return;
+  }
+  forget();
+  if(!missing)
+    return;
+
+  m_state = std::make_shared<State>(path, std::move(found));
+  m_state->callback = std::make_shared<std::function<void()>>(
+      [self = std::weak_ptr{m_state}] {
+    ossia::qt::run_async(qApp, [self] {
+      if(const auto state = self.lock())
+      {
+        state->missing = !QFileInfo::exists(state->path);
+        state->found();
+      }
+    });
+  });
+  FileWatch::instance().add(path, m_state->callback);
+}
+
+void MissingFile::forget()
+{
+  if(const auto state = std::exchange(m_state, {}))
+    FileWatch::instance().remove(state->path, state->callback);
 }
 
 }

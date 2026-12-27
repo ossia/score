@@ -53,9 +53,6 @@ firstOutletOfType(const Process::ProcessModel& proc, Process::PortType type) noe
 SCORE_PLUGIN_SCENARIO_EXPORT
 const Process::Outlet* firstSignalOutlet(const Process::ProcessModel& proc) noexcept;
 
-//! What AddChildProcess gives a child, until its node is laid out
-inline constexpr QSizeF newChildSize{100., 100.};
-
 //! Where a process added to a host without a place goes: in a row, right of
 //! those it has.
 SCORE_PLUGIN_SCENARIO_EXPORT
@@ -110,12 +107,13 @@ void createProcessInCable(
 
 //! Moves `proc`, an existing process, to `nodePos` or next to the cable's source
 //! (into its host or interval) and inserts it in the cable. Nothing happens when it
-//! cannot be inserted there (canInsertProcessInCable).
+//! cannot be inserted there (canInsertProcessInCable). `slot` when it was
+//! dragged by its slot (removeEmptiedBox).
 SCORE_PLUGIN_SCENARIO_EXPORT
 void moveProcessInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
     const Process::ProcessModel& proc, const Process::Cable& cbl,
-    std::optional<QPointF> nodePos = std::nullopt);
+    std::optional<QPointF> nodePos = std::nullopt, bool slot = false);
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 void loadPresetInCable(

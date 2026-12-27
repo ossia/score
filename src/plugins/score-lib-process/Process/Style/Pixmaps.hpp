@@ -1,10 +1,28 @@
 #pragma once
+#include <QColor>
 #include <QPixmap>
 
+#include <cstdint>
 #include <score_lib_process_export.h>
 
 namespace Process
 {
+//! The icons of the headers of nodes and slots are 16x16, centred in it
+inline constexpr double headerIconSize = 16.;
+//! From one to the next
+inline constexpr double headerIconPitch = 17.;
+
+enum class IconState : uint8_t
+{
+  //! Also what is not available
+  Off,
+  //! Also what can only be pressed, and, blinking, what waits
+  On
+};
+//! Of the buttons on the score: the same everywhere, unless it does not read there
+[[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor
+iconColor(IconState state, const QColor& ground) noexcept;
+
 // TODO consider to change them into images,
 // since it is a tiny bit more efficient on the raster paint backend
 // TODO reconsider that with RHI in Qt6...
@@ -12,26 +30,22 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 {
   static const Pixmaps& instance() noexcept;
 
-  QPixmap show_ui_off;
-  QPixmap show_ui_on;
+  QPixmap show_ui;
 
-  QPixmap full_view_off;
-  QPixmap full_view_on;
+  QPixmap full_view;
 
-  QPixmap leave_full_view_off;
-  QPixmap leave_full_view_on;
+  QPixmap leave_full_view;
 
-  QPixmap show_script_off;
-  QPixmap show_script_on;
+  QPixmap show_script;
 
-  QPixmap preset_off;
-  QPixmap preset_on;
+  QPixmap preset;
 
+  //! A track: whether it is armed, and it records
   QPixmap record_off;
   QPixmap record_on;
+  QPixmap recording;
 
-  QPixmap snapshot_off;
-  QPixmap snapshot_on;
+  QPixmap snapshot;
 
   QPixmap close_off;
   QPixmap close_on;
@@ -45,16 +59,29 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap unmuted;
   QPixmap muted;
 
+  //! The states of a process
+  QPixmap node_on;
+  QPixmap node_muted;
+  QPixmap node_bypassed;
+
+  //! What a slot is dragged by
+  QPixmap grip;
+
   QPixmap play;
   QPixmap stop;
 
   QPixmap unroll;
-  QPixmap unroll_selected;
   QPixmap roll;
-  QPixmap roll_selected;
 
   QPixmap unroll_small;
   QPixmap roll_small;
+
+  QPixmap loop_off;
+  QPixmap loop_on;
+
+  //! Of the buttons that are on, and off: see iconColor
+  QColor on;
+  QColor off;
 
   QPixmap add;
   QPixmap interval_play;

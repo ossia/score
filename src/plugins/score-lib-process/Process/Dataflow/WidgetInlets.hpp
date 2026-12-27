@@ -617,6 +617,10 @@ private:
 public:
 
   const auto& getValues() const noexcept { return alternatives; }
+  std::vector<std::pair<QString, ossia::value>> namedValues() const override
+  {
+    return alternatives;
+  }
   auto count() const noexcept { return alternatives.size(); }
 
   //! Index of the entry an incoming value selects, or -1 for none. A string

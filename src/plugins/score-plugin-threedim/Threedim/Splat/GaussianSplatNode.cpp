@@ -632,14 +632,7 @@ void GaussianSplatRenderer::update(
       auto* inputEdge = inputPort->edges[0];
       if(inputEdge && inputEdge->source)
       {
-        QRhiBuffer* newBuffer{};
-        score::gfx::NodeRenderer* src_renderer
-            = inputEdge->source->node->renderedNodes.at(&renderer);
-        if(src_renderer)
-        {
-          auto bv = src_renderer->bufferForOutput(*inputEdge->source);
-          newBuffer = bv.handle;
-        }
+        QRhiBuffer* newBuffer = renderer.bufferForInput(*inputPort).handle;
         if(newBuffer != m_rawSplatBuffer)
         {
           qDebug() << "[GaussianSplat] update: raw buffer changed,"

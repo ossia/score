@@ -1353,6 +1353,30 @@ score_add_gfx_process_test(point4d_control GfxPoint4dControl.cpp)
 score_add_gfx_process_test(isf_inline_source GfxIsfInlineSource.cpp)
 score_add_gfx_process_test(images          GfxImagesProcess.cpp)
 score_add_gfx_process_test(video_text      GfxVideoTextProcess.cpp)
+# A gfx process removed while playing: its node's ports are freed with the
+# node, on the UI thread, not on audio.
+score_add_gfx_process_test(removed_while_playing GfxRemovedWhilePlaying.cpp
+                           score_plugin_engine)
+
+# Textures, meshes and scenes leaving nested intervals and Nodal processes.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd AND TARGET score_plugin_nodal)
+  score_add_gfx_process_test(forwarding GfxForwarding.cpp
+                             score_plugin_engine score_plugin_nodal
+                             score_plugin_avnd score_plugin_threedim)
+  # What has the address of a window, one over the other.
+  score_add_gfx_process_test(window_stack GfxWindowStack.cpp
+                             score_plugin_engine score_plugin_nodal
+                             score_plugin_avnd score_plugin_threedim)
+  if(TARGET score_plugin_clips)
+    score_add_gfx_process_test(clip_pictures GfxClipPictures.cpp
+                               score_plugin_engine score_plugin_nodal
+                               score_plugin_avnd score_plugin_threedim)
+    foreach(_t forwarding window_stack clip_pictures)
+      target_link_libraries(test_gfx_process_${_t} PRIVATE score_plugin_clips)
+      target_compile_definitions(test_gfx_process_${_t} PRIVATE SCORE_TEST_CLIPS=1)
+    endforeach()
+  endif()
+endif()
 
 # The raw-raster family lives in score_plugin_threedim while the three other
 # shader families live in score_plugin_gfx, and the whole point of the drop
@@ -1377,6 +1401,12 @@ score_add_gfx_process_test(drop_empty_nodelist GfxDropEmptyNodelistAbort.cpp)
 # GfxContext through GfxExecutionAction, observed via SCORE_GFX_TRACE.
 score_add_gfx_process_test(edge_consume_latch GfxEdgeConsumeLatch.cpp)
 
+# The execution publishes its connections without a lock nor an allocation.
+score_add_gfx_process_test(connections_lock_free GfxConnectionsLockFree.cpp)
+
+# A bypassed node: its sources go straight to its sinks, and it keeps its state.
+score_add_gfx_process_test(bypass GfxBypass.cpp)
+
 # The messages of the execution reach a node in tick order, also when a
 # parallel execution sends them from several threads.
 score_add_gfx_process_test(messages_tick_order GfxMessagesTickOrder.cpp)
@@ -1397,6 +1427,29 @@ score_add_gfx_process_test(preview_hub GfxPreviewHub.cpp)
 # Inserting a node into a running graph keeps the state of the nodes already
 # rendering (persistent passes, persistent storage buffers).
 score_add_gfx_process_test(insert_keeps_state GfxInsertKeepsState.cpp)
+
+# The effect sequencers of textures and geometries: the node of a lane alone,
+# then the processes playing in a document, up to the pixels.
+score_add_gfx_test(effect_lane GfxEffectLane.cpp)
+score_add_gfx_process_test(effect_sequencer GfxEffectSequencer.cpp
+  score_plugin_nodal score_plugin_engine)
+
+# Cubemaps, volumes, arrays, buffers and float images in and out of the lanes.
+score_add_gfx_process_test(lane_textures GfxLaneTextures.cpp
+  score_plugin_nodal score_plugin_engine)
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_gfx_process_lane_textures PRIVATE score_plugin_clips)
+  target_compile_definitions(test_gfx_process_lane_textures PRIVATE SCORE_TEST_CLIPS=1)
+endif()
+
+# A pad of a note rack that makes sound, values, images and geometries at once.
+score_add_gfx_process_test(note_rack GfxNoteRack.cpp
+  score_plugin_nodal score_plugin_engine score_plugin_js)
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  target_link_libraries(test_gfx_process_note_rack PRIVATE
+    score_plugin_threedim score_plugin_avnd)
+  target_compile_definitions(test_gfx_process_note_rack PRIVATE SCORE_TEST_THREEDIM=1)
+endif()
 
 # ... and a resize of the output still rebuilds what follows the output size.
 score_add_gfx_test(resize_follows_render_size GfxResizeFollowsRenderSize.cpp)

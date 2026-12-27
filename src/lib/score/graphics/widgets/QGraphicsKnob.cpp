@@ -108,7 +108,7 @@ QRectF QGraphicsKnob::boundingRect() const
 void QGraphicsKnob::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  const double val = map(m_value);
+  const double val = map(shownNumber(*this, m_value, m_execValue, m_hasExec, m_grab));
   DefaultGraphicsKnobImpl::paint(
       *this, score::Skin::instance(), score::toNumber(val), painter, widget, option);
 }

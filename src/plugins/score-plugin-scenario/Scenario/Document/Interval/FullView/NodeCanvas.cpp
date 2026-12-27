@@ -1,13 +1,18 @@
 #include "NodeCanvas.hpp"
 
+#include "NodeBlock.hpp"
+
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/CableItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/NodeStateButton.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
+#include <Scenario/Document/Interval/NodeDiagram.hpp>
 #include <Scenario/Document/Interval/NodeLayout.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -16,6 +21,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/GraphicsItem.hpp>
+#include <score/graphics/RectItem.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
 
@@ -53,6 +59,32 @@ NodeCanvas::NodeCanvas(
 }
 
 NodeCanvas::~NodeCanvas() = default;
+NodeBlockFactory::~NodeBlockFactory() = default;
+NodeBlockFactoryList::~NodeBlockFactoryList() = default;
+
+void NodeCanvas::updateBlocks()
+{
+  for(const bool inputs : {true, false})
+  {
+    auto& block = m_blocks[inputs ? 0 : 1];
+    // Its own menu may be what adds the port
+    if(block)
+    {
+      block->setVisible(false);
+      block->deleteLater();
+      block = nullptr;
+    }
+    if(showsAllNodes())
+      for(const auto& fac : m_canvasContext.app.interfaces<NodeBlockFactoryList>())
+        if(!block)
+          block = fac.make(nodesParent(), inputs, m_canvasContext, &m_container);
+  }
+}
+
+bool NodeCanvas::hasBlocks() const noexcept
+{
+  return m_blocks[0] || m_blocks[1];
+}
 
 void NodeCanvas::zoomPlus()
 {
@@ -83,6 +115,7 @@ QPointF NodeCanvas::viewCenter() const
 
 void NodeCanvas::placeContainer(QPointF center)
 {
+  center = inSight(center);
   // No rotation: mapToParent(p) == pos() + zoom() * p
   m_container.setPos(viewportCenter() - center * zoom());
 }
@@ -117,12 +150,25 @@ void NodeCanvas::setZoom(double z)
 
 void NodeCanvas::recenter()
 {
-  const QRectF room = canvasRect();
+  fitNodes(0.01);
+}
+
+void NodeCanvas::fitNodes(double least)
+{
+  QRectF room = canvasRect();
+  // Only a part of a long slot is in sight
+  if(const QRectF shown = shownRect(); shown.width() > 0.)
+    room.setWidth(shown.width());
+  room.setWidth(std::max(room.width() - toolsWidth(), room.width() / 2.));
   const QRectF nodes = enclosingRect();
   setZoom(std::clamp(
-      std::min(fitWidth() / nodes.width(), room.height() / nodes.height()), min_zoom,
-      1.0));
-  placeContainer(nodes.center());
+      std::min(room.width() / nodes.width(), room.height() / nodes.height()), least, 1.0));
+  QPointF center = nodes.center();
+  if(const double w = room.width() / zoom(); w < nodes.width())
+    center.setX(nodes.left() + w / 2.);
+  if(const double h = room.height() / zoom(); h < nodes.height())
+    center.setY(nodes.top() + h / 2.);
+  placeContainer(center);
   viewportChanged();
 }
 
@@ -169,13 +215,22 @@ void NodeCanvas::applyZoomLevel(double level, QPointF anchor)
 
 QRectF NodeCanvas::enclosingRect() const noexcept
 {
-  if(nodeItems().empty())
+  if(nodeItems().empty() && !hasBlocks())
     return QRectF{-100., -100., 200., 200.};
+  // 5 % of margin on each side, so that the center is the nodes' center.
+  const QRectF r = nodesRect();
+  const double w = r.width(), h = r.height();
+  return r.adjusted(-0.05 * w, -0.05 * h, 0.05 * w, 0.05 * h);
+}
+
+QRectF NodeCanvas::nodesRect() const noexcept
+{
+  if(nodeItems().empty() && !hasBlocks())
+    return {};
   double x0{std::numeric_limits<double>::max()}, y0{x0},
       x1{std::numeric_limits<double>::lowest()}, y1{x1};
 
-  for(QGraphicsItem* item : nodeItems())
-  {
+  const auto add = [&](const QGraphicsItem* item) {
     // What the node draws, in canvas coordinates: its bounding rect does not
     // start at its position (the title bar is above it, the inlets left of it).
     const auto r = item->mapRectToParent(item->boundingRect());
@@ -183,12 +238,14 @@ QRectF NodeCanvas::enclosingRect() const noexcept
     y0 = std::min(y0, r.top());
     x1 = std::max(x1, r.right());
     y1 = std::max(y1, r.bottom());
-  }
+  };
+  for(const QGraphicsItem* item : nodeItems())
+    add(item);
+  for(const auto& block : m_blocks)
+    if(block)
+      add(block);
 
-  // 5 % of margin on each side, so that the center is the nodes' center.
-  const double w = x1 - x0;
-  const double h = y1 - y0;
-  return {x0 - 0.05 * w, y0 - 0.05 * h, 1.1 * w, 1.1 * h};
+  return {x0, y0, x1 - x0, y1 - y0};
 }
 
 Process::NodeItem* NodeCanvas::nodeAt(QPointF scenePos) const
@@ -284,6 +341,15 @@ void NodeCanvas::openReplacePicker(const Process::NodeItem& node)
     else
       replace.createProcess({Process::ProcessData{p.key, p.name, p.customData}, {}, {}});
   }, std::move(options));
+}
+
+std::vector<NodeLink> NodeCanvas::links() const
+{
+  std::vector<const Process::ProcessModel*> nodes;
+  nodes.reserve(nodeItems().size());
+  for(const auto* item : nodeItems())
+    nodes.push_back(&item->model());
+  return linksBetween(nodes, nodesParent(), m_canvasContext);
 }
 
 NodeGeometry NodeCanvas::nodeGeometry() const
@@ -406,10 +472,14 @@ void NodeCanvas::openContextMenu(QPointF scenePos, QPoint screenPos)
     addCableEntries(menu, *cable);
   }
 
-  // On a node: what a process or preset dropped on it does
+  // On a node: whether it runs, what a process or preset dropped on it does
   auto node = nodeAt(scenePos);
-  if(node)
+  if(node && !Process::ownedByHost(node->model()))
   {
+    menu.addSeparator();
+    Process::fillNodeStateMenu(
+        menu, node->model(), m_canvasContext, Process::NodeStateTarget::Selection);
+    menu.addSeparator();
     QPointer<Process::NodeItem> target = node;
     QObject::connect(
         menu.addAction(QObject::tr("Replace")), &QAction::triggered, self,
@@ -437,7 +507,7 @@ void NodeCanvas::openContextMenu(QPointF scenePos, QPoint screenPos)
   if(ossia::any_of(
          m_canvasContext.selectionStack.currentSelection(), [this](const auto& obj) {
     auto proc = qobject_cast<const Process::ProcessModel*>(obj.data());
-    return proc && proc != &nodesParent();
+    return proc && proc->parent() == &nodesParent() && !Process::ownedByHost(*proc);
   }))
   {
     menu.addSeparator();

@@ -2,6 +2,7 @@
 #include <score_plugin_scenario_export.h>
 
 #include <functional>
+#include <initializer_list>
 #include <optional>
 #include <vector>
 
@@ -39,4 +40,19 @@ SCORE_PLUGIN_SCENARIO_EXPORT std::optional<PresetDrop> choosePresetDrop(
 SCORE_PLUGIN_SCENARIO_EXPORT extern std::function<std::optional<PresetDrop>(
     const PresetDropChoices&)>
     presetDropChooser;
+
+//! What the preset of a process that holds others does when it is dropped in one
+//! of the same kind.
+enum class SameKindDrop
+{
+  AddInside,
+  NewBox,
+  AddContent,
+  ReplaceContent
+};
+
+//! The first choice, or with Ctrl held the one picked in a menu at the cursor;
+//! empty if dismissed. The menu runs its own event loop.
+SCORE_PLUGIN_SCENARIO_EXPORT std::optional<SameKindDrop>
+chooseSameKindDrop(std::initializer_list<SameKindDrop> choices);
 }

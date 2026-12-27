@@ -31,6 +31,8 @@ CentralIntervalDisplay::~CentralIntervalDisplay()
 {
   auto& view = parent.view();
   auto& gv = view.view();
+  if(m_scrolled)
+    m_scrolled->setScroll(gv.verticalScrollBar()->value());
   gv.autoScrollHandler = {};
   QObject::disconnect(
       &gv, &ProcessGraphicsView::dropRequested, &parent,
@@ -65,6 +67,7 @@ void CentralIntervalDisplay::init()
 
   SCORE_ASSERT(itv_p);
 
+  parent.updateSlotHeights();
   parent.on_viewReady();
   parent.updateMinimap();
   // Before there is a zoom too: whether it shows changes the width to fit
@@ -77,7 +80,9 @@ void CentralIntervalDisplay::init()
   QObject::connect(
       &parent.displayedInterval().duration, &IntervalDurations::defaultDurationChanged,
       &parent, &ScenarioDocumentPresenter::updateVerticalMinimap, Qt::UniqueConnection);
-  gv.verticalScrollBar()->setValue(0);
+  restoreScroll();
+  if(!parent.displayedProcess())
+    m_scrolled = &interval;
 
   // Revealing what lies further: the timeline grows past its end, like it
   // does when the scroll bar is dragged against its end (the presenter then
@@ -121,6 +126,12 @@ void CentralIntervalDisplay::init()
   QObject::connect(
       &gv, &ProcessGraphicsView::dropRequested, &parent,
       &ScenarioDocumentPresenter::on_dropInEmptyFullView, Qt::UniqueConnection);
+}
+
+void CentralIntervalDisplay::restoreScroll()
+{
+  parent.view().view().verticalScrollBar()->setValue(
+      parent.displayedProcess() ? 0 : parent.displayedInterval().scroll());
 }
 
 Process::ProcessModel* closestParentProcessBeforeInterval(const QObject* obj)
@@ -286,13 +297,22 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
 {
   if(dat.key == Library::snippetKey())
     insertSnippet(dat.customData);
-  else
-    addProcessToSelection(parent, dat);
+  else if(!addProcessToSelection(parent, dat))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    m.createProcessInNewSlot(parent.displayedInterval(), dat);
+    m.commit();
+  }
 }
 
 void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
 {
-  addPresetToSelection(parent, dat);
+  if(!addPresetToSelection(parent, dat))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    m.loadProcessFromPreset(parent.displayedInterval(), dat);
+    m.commit();
+  }
 }
 
 void CentralIntervalDisplay::on_visibleRectChanged(const QRectF&)

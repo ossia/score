@@ -4,6 +4,8 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
+#include <ossia/math/safe_math.hpp>
+
 #include <QObject>
 
 #include <score_plugin_scenario_export.h>
@@ -100,7 +102,7 @@ public:
   void setMaxInfinite(bool isMaxInfinite);
   void setSpeed(double Speed)
   {
-    if(m_speed == Speed)
+    if(m_speed == Speed || !ossia::safe_isfinite(Speed))
       return;
 
     m_speed = Speed;

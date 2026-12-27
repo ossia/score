@@ -5,6 +5,7 @@
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Process/Algorithms/StandardDisplacementPolicy.hpp>
@@ -100,14 +101,13 @@ public:
     // during this command.
 
     // 1. Clear the interval
-    const auto order = Dataflow::cableOrder(ctx);
     const ClearInterval clearCmd{scenar.interval()};
     clearCmd.redo(ctx);
 
     // 2. Restore
     auto& interval = scenar.interval();
     m_saveData.reload(interval);
-    Dataflow::restoreCablesInOrder(clearCmd.cables(), order, ctx);
+    (void)Dataflow::restoreCables(clearCmd.cables(), ctx);
   }
 
   void redo(const score::DocumentContext& ctx) const override
@@ -117,6 +117,8 @@ public:
     updateDuration(scenar, m_newDate, [&](Process::ProcessModel& p, const TimeVal& v) {
       p.setParentDuration(m_mode, v);
     });
+    if(m_mode == ExpandMode::Scale && m_oldDate > TimeVal::zero())
+      scaleSceneMarkers(scenar.interval(), m_saveData.markers, m_newDate / m_oldDate);
   }
 
   void update(unused_t, unused_t, const TimeVal& date, double, ExpandMode, LockMode)

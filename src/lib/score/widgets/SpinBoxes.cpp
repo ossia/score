@@ -23,6 +23,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::TimeSpinBox)
 namespace score
@@ -542,6 +543,14 @@ void TimeSpinBox::setTime(ossia::time_value t)
   }
 }
 
+void TimeSpinBox::setPlaceholder(const QString& text)
+{
+  if(m_placeholder == text)
+    return;
+  m_placeholder = text;
+  update();
+}
+
 void TimeSpinBox::updateTime()
 {
   if(m_flicks > ossia::time_value::infinite_min)
@@ -612,6 +621,7 @@ void TimeSpinBox::mouseMoveEvent(QMouseEvent* event)
     return;
   m_dragged = true;
 
+  const auto before = m_flicks;
   switch(globalTimeMode)
   {
     case Bars:
@@ -627,6 +637,8 @@ void TimeSpinBox::mouseMoveEvent(QMouseEvent* event)
 
   // score::moveCursorPos(m_startPos);
   // score::hideCursor(true);
+  if(m_flicks != before)
+    m_placeholder.clear();
   updateTime();
   timeChanged({this->m_flicks});
 }
@@ -699,13 +711,15 @@ void TimeSpinBox::openEditor(bool confirm)
   m_grab = None;
 
   auto* le = new InlineEdit{
-      editedText(),
+      m_placeholder.isEmpty() ? editedText() : QString{},
       [this, confirm, mode = globalTimeMode](InlineEdit::End how) {
     const auto& le = static_cast<const InlineEdit&>(*m_editor);
     // The text is rounded: left as it is, it stands for the exact time
     std::optional<int64_t> flicks = m_flicks;
     if(le.edited())
       flicks = parseEdited(le.text(), mode);
+    else if(!m_placeholder.isEmpty())
+      flicks.reset();
     const bool confirmed = how == InlineEdit::End::Confirmed;
     if(how == InlineEdit::End::Cancelled || (confirm && !confirmed))
       flicks.reset();
@@ -718,9 +732,10 @@ void TimeSpinBox::openEditor(bool confirm)
     const QPointer<TimeSpinBox> self{this};
     if(flicks)
       flicks = std::clamp(*flicks, m_minimum, std::max(m_minimum, m_maximum));
-    if(flicks && *flicks != m_flicks)
+    if(flicks && (*flicks != m_flicks || !m_placeholder.isEmpty()))
     {
       m_flicks = *flicks;
+      m_placeholder.clear();
       updateTime();
       timeChanged({m_flicks});
       if(self)
@@ -807,6 +822,12 @@ void TimeSpinBox::paintEvent(QPaintEvent* event)
   QFontMetrics fm = fontMetrics();
 
   const auto text_rect = rect().adjusted(2, 2, -4, -2);
+  if(!m_placeholder.isEmpty())
+  {
+    p.setPen(pal.color(QPalette::PlaceholderText));
+    p.drawText(text_rect, Qt::AlignRight | Qt::AlignVCenter, m_placeholder);
+    return;
+  }
   switch(globalTimeMode)
   {
     case Bars:
@@ -821,7 +842,7 @@ void TimeSpinBox::paintEvent(QPaintEvent* event)
   }
 }
 
-/* Speed goes from -1 to 5 */
+/* Speed goes from 0.01 to 5.01 */
 static constexpr double valueFromSpeed(double speed)
 {
   return (speed - 0.01) / 5.;
@@ -897,6 +918,7 @@ void SpeedSlider::mousePressEvent(QMouseEvent* ev)
   if(qGuiApp->keyboardModifiers() & Qt::CTRL)
   {
     setValue(valueFromSpeed(1.));
+    sliderReleased();
   }
   else
   {
@@ -913,8 +935,10 @@ void SpeedSlider::createPopup(QPoint pos)
   w->setWindowFlag(Qt::FramelessWindowHint);
   if(globalTimeMode == TimeMode::Bars)
   {
-    w->setRange(20., 500.);
     w->setDecimals(1);
+    w->setSuffix(QStringLiteral(" BPM"));
+    w->setRange(
+        speedFromValue(0.) * ossia::root_tempo, speedFromValue(1.) * ossia::root_tempo);
     w->setValue(speed() * ossia::root_tempo);
 
     QObject::connect(
@@ -923,8 +947,8 @@ void SpeedSlider::createPopup(QPoint pos)
   }
   else
   {
-    w->setRange(-1., 5.);
     w->setDecimals(2);
+    w->setRange(speedFromValue(0.), speedFromValue(1.));
     w->setValue(speed());
 
     QObject::connect(
@@ -934,7 +958,16 @@ void SpeedSlider::createPopup(QPoint pos)
 
   w->show();
   placeEditor(*w, *this, pos, Qt::Horizontal);
-  QTimer::singleShot(5, w, [w] { w->setFocus(); });
+  QTimer::singleShot(5, w, [w] {
+    w->activateWindow();
+    w->setFocus();
+    w->selectAll();
+  });
+  QObject::connect(
+      w, &DoubleSpinboxWithEnter::editingFinished, this, [this, done = false]() mutable {
+    if(!std::exchange(done, true))
+      sliderReleased();
+  });
   QObject::connect(
       w, &DoubleSpinboxWithEnter::editingFinished, w, &QObject::deleteLater);
 }

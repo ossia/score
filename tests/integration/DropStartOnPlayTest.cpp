@@ -6,6 +6,10 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DropChooser.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Platform.hpp>
+#include <score_test/Project.hpp>
 
 #include <State/MessageListSerialization.hpp>
 
@@ -40,6 +44,8 @@
 
 #include <score/document/DocumentContext.hpp>
 #include <score/graphics/widgets/QGraphicsSelectablePixmapToggle.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+#include <score/selection/SelectionStack.hpp>
 #include <score/serialization/MimeVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -62,6 +68,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -150,7 +157,7 @@ void sendDrop(Scenario::ScenarioPresenter& pres, QPointF pos, QMimeData& mime)
   ev.setMimeData(&mime);
   ev.setModifiers(QGuiApplication::keyboardModifiers());
   view.scene()->sendEvent(&view, &ev);
-  QApplication::processEvents();
+  score::test::settle();
 }
 
 void dropProcess(Scenario::ScenarioPresenter& pres, QPointF pos)
@@ -262,6 +269,42 @@ TEST_CASE(
     QApplication::processEvents();
     CHECK(scenario.intervals.size() == intervals_before);
     CHECK(triggers(scenario).empty());
+  });
+}
+
+TEST_CASE(
+    "A process which is dropped is what the next key is about",
+    "[integration][scenario][drop][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*root.processes.begin());
+    auto& stack = doc->context().selectionStack;
+
+    score::SelectionDispatcher{stack}.select(scenario.startEvent());
+    const auto before = intervalIds(scenario);
+    dropProcess(rootScenarioPresenter(ctx, *doc, scenario), {300., 60.});
+    const Scenario::IntervalModel* itv{};
+    for(auto& i : scenario.intervals)
+      if(!ossia::contains(before, i.id()))
+        itv = &i;
+    REQUIRE(itv);
+    REQUIRE(itv->processes.size() == 1);
+    CHECK(itv->processes.begin()->selection.get());
+    CHECK_FALSE(scenario.startEvent().selection.get());
+
+    score::SelectionDispatcher{stack}.select(scenario.startEvent());
+    QMimeData mime;
+    Mime<Process::ProcessData>::Serializer{mime}.serialize(Process::ProcessData{
+        Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), "Scenario", {}});
+    REQUIRE(ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(
+        doc->context(), root, {}, mime));
+    REQUIRE(root.processes.size() == 2);
+    for(const auto& p : root.processes)
+      CHECK(p.selection.get() == (&p != &scenario));
+    CHECK_FALSE(scenario.startEvent().selection.get());
   });
 }
 
@@ -836,5 +879,75 @@ TEST_CASE(
     stack.redo();
     QApplication::processEvents();
     check();
+  });
+}
+
+TEST_CASE(
+    "With Ctrl, the preset of a scenario dropped in one asks what to do",
+    "[integration][scenario][drop][preset][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Popups do not open here");
+    auto f = makePresetFixture(ctx);
+    auto& sc = *f.scenario;
+    auto& stack = f.doc->commandStack();
+    const auto preset = [&] {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc->context()};
+      m.createBox(sc, TimeVal::fromMsecs(1000), TimeVal::fromMsecs(2000), 0.5);
+      m.commit();
+      return presetJson(sc, "Boxes");
+    }();
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc->context()};
+      m.createBox(sc, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(4000), 0.7);
+      m.commit();
+    }
+    const auto before = intervalIds(sc);
+    REQUIRE(before.size() == 2);
+
+    const auto drop = [&](const QString& entry) {
+      const score::test::HeldCtrl ctrl;
+      score::test::MenuDriver menu;
+      menu.answer = [&](QMenu& m) {
+        entry.isEmpty() ? score::test::press_escape(m) : score::test::click(m, entry);
+      };
+      QMimeData mime;
+      mime.setData(score::mime::processpreset(), preset);
+      sendDrop(*f.pres, {300., 60.}, mime);
+      QApplication::processEvents();
+      CHECK(menu.shown == 1);
+      CHECK(
+          menu.items
+          == QStringList{
+              "Add it in a new box", "Add its content to this one",
+              "Replace the content of this one"});
+    };
+    const auto undoIsBefore = [&](int commands) {
+      CHECK(stack.currentIndex() == commands + 1);
+      stack.undo();
+      QApplication::processEvents();
+      auto now = intervalIds(sc);
+      CHECK(std::ranges::is_permutation(now, before));
+    };
+
+    const int commands = stack.currentIndex();
+    drop({});
+    CHECK(stack.currentIndex() == commands);
+
+    drop("Replace the content of this one");
+    CHECK(sc.intervals.size() == 1);
+    undoIsBefore(commands);
+
+    drop("Add its content to this one");
+    CHECK(sc.intervals.size() == 3);
+    undoIsBefore(commands);
+
+    drop("Add it in a new box");
+    REQUIRE(sc.intervals.size() == 3);
+    CHECK(newInterval(sc, before)->metadata().getName() == "Boxes");
+    undoIsBefore(commands);
   });
 }

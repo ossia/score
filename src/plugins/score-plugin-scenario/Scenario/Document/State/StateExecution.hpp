@@ -5,10 +5,14 @@
 
 #include <Scenario/Document/Components/IntervalComponent.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Execution/StateSender.hpp>
 
 #include <score/model/ComponentHierarchy.hpp>
 
 #include <ossia/dataflow/nodes/state.hpp>
+#include <ossia/editor/scenario/time_event.hpp>
+
+#include <vector>
 
 namespace ossia
 {
@@ -37,7 +41,7 @@ public:
       const Execution::Context& ctx, QObject* parent);
 
   //! To be called from the GUI thread
-  void onDelete() const;
+  void onDelete();
 
   ProcessComponent*
   make(ProcessComponentFactory& factory, Process::ProcessModel& process);
@@ -70,24 +74,28 @@ public:
     SCORE_ASSERT(m_model);
     return *m_model;
   }
-  const std::shared_ptr<ossia::nodes::state_writer>& node() const { return m_node; }
+  const std::shared_ptr<ossia::nodes::state_writer>& node() const
+  {
+    return m_sender.node();
+  }
 
-  //! What the state sends, converted again for its node
-  void rebuildNow();
+  const std::shared_ptr<ossia::time_event>& OSSIAEvent() const { return m_ev; }
+  //! What the state runs in its event
+  std::vector<std::shared_ptr<ossia::time_process>> timeProcesses() const;
+  //! The state has changed event: the caller moves the processes
+  void setOSSIAEvent(std::shared_ptr<ossia::time_event> ev) { m_ev = std::move(ev); }
+
+private:
+  //! While playing, what to give to the event on the audio thread before adding
+  //! something of this state to it, if the room it has may not suffice
+  std::unique_ptr<ossia::time_event::storage> eventRoom() const;
 
 protected:
-  //! The same, if a change waits for it
-  void flushRebuild();
-
   QPointer<const Scenario::StateModel> m_model;
   std::shared_ptr<ossia::time_event> m_ev;
-  std::weak_ptr<ossia::execution_state> m_execState;
-  std::shared_ptr<ossia::nodes::state_writer> m_node;
-  //! Runs m_node in the event
-  std::shared_ptr<ossia::time_process> m_process;
+  StateSender m_sender;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
-  bool m_rebuildPending{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT StateComponent final

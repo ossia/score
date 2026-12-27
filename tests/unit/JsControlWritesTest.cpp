@@ -16,6 +16,7 @@
 
 #include <QCoreApplication>
 #include <QJSEngine>
+#include <QtNumeric>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -451,4 +452,19 @@ TEST_CASE("Values set while the interface reads them all arrive in the end", "[j
     CHECK(last[i] == float(count));
   for(int i = 0; i < 5; i++)
     CHECK(*s.port(i).pendingSets == 0);
+}
+
+TEST_CASE("Numbers that are no index name no port", "[js][self]")
+{
+  QCoreApplication app{argc, argv};
+  Script s{2};
+  ossia::set_thread_pinned(thread_type::Audio, 0);
+  auto fx = s.view.object("fx");
+  CHECK(fx->get(QJSValue(1)).isNumber());
+  for(const double port : {qQNaN(), qInf(), 0.5, -0.25, -1., 2., 4294967296., 1e300})
+  {
+    INFO(port);
+    CHECK(fx->get(QJSValue(port)).isUndefined());
+  }
+  ossia::set_thread_pinned(thread_type::Ui, 0);
 }

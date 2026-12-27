@@ -13,6 +13,7 @@
 #include <Explorer/Commands/ReplaceDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPluginFactory.hpp>
+#include <Explorer/DocumentPlugin/MissingDevice.hpp>
 #include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 #include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 #include <Explorer/Listening/ListeningHandlerFactoryList.hpp>
@@ -245,6 +246,14 @@ void DeviceDocumentPlugin::timerEvent(QTimerEvent* event)
  *   -> what happens for not found OSCQuery devices
  */
 
+void DeviceDocumentPlugin::keepMissingDevice(
+    const Device::DeviceSettings& settings, const std::exception& e)
+{
+  if(!m_list.findDevice(settings.name))
+    initDevice(*new MissingDevice{settings});
+  notifyDeviceError(context(), settings.name, e.what());
+}
+
 Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node)
 {
   try
@@ -253,6 +262,8 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
 
     // Instantiate a real device.
     auto proto = fact.get(node.get<Device::DeviceSettings>().protocol);
+    if(!proto)
+      throw std::runtime_error("Null protocol");
     auto newdev
         = proto->makeDevice(node.get<Device::DeviceSettings>(), *this, context());
 
@@ -295,9 +306,9 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
 
     return node;
   }
-  catch(const std::runtime_error& e)
+  catch(const std::exception& e)
   {
-    notifyDeviceError(context(), node.get<Device::DeviceSettings>().name, e.what());
+    keepMissingDevice(node.get<Device::DeviceSettings>(), e);
   }
 
   return node;
@@ -453,9 +464,9 @@ DeviceDocumentPlugin::loadDeviceFromNode(const Device::Node& node)
       return newdev->refresh();
     }
   }
-  catch(const std::runtime_error& e)
+  catch(const std::exception& e)
   {
-    notifyDeviceError(context(), node.get<Device::DeviceSettings>().name, e.what());
+    keepMissingDevice(node.get<Device::DeviceSettings>(), e);
   }
 
   return {};

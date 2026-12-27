@@ -3,6 +3,7 @@
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Scene/Scene.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
@@ -25,6 +26,14 @@
 
 static_assert(is_template<Scenario::Rack>::value);
 static_assert(is_template<Scenario::FullRack>::value);
+
+static void addLoaded(Scenario::IntervalModel& interval, Process::ProcessModel* proc)
+{
+  const auto color = proc->metadata().getColor();
+  interval.processes.add(proc);
+  proc->metadata().setColor(color);
+}
+
 template <>
 SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamReader::read(const ossia::time_signature& slot)
@@ -163,6 +172,10 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
            << bool(interval.m_viewModeSettled) << interval.m_muted << interval.m_soloed
            << interval.m_exclusiveGroup << interval.m_scriptable;
 
+  m_stream << bool(interval.m_scenes);
+  if(interval.m_scenes)
+    m_stream << *interval.m_scenes;
+
   insertDelimiter();
 }
 
@@ -197,7 +210,7 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
     auto proc = deserialize_interface(pl, *this, interval.context(), &interval);
     // TODO why isn't AddProcess used here ?!
     if(proc)
-      interval.processes.add(proc);
+      addLoaded(interval, proc);
     else
       SCORE_TODO;
   }
@@ -227,6 +240,14 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
   interval.m_muted = muted;
   interval.m_liveMuted = muted;
   interval.m_soloed = soloed;
+
+  bool scenes{};
+  m_stream >> scenes;
+  if(scenes)
+  {
+    interval.m_scenes = std::make_unique<Process::SceneSettings>();
+    m_stream >> *interval.m_scenes;
+  }
 
   checkDelimiter();
 }
@@ -299,6 +320,8 @@ JSONReader::read(const Scenario::IntervalModel& interval)
     obj["ExclusiveGroup"] = interval.m_exclusiveGroup;
   if(interval.m_scriptable)
     obj["Scriptable"] = true;
+  if(auto s = interval.scenes())
+    obj["Scenes"] = *s;
 }
 
 template <>
@@ -347,7 +370,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     JSONObject::Deserializer deserializer{json_vref};
     auto proc = deserialize_interface(pl, deserializer, interval.context(), &interval);
     if(proc)
-      interval.processes.add(proc);
+      addLoaded(interval, proc);
     else
       SCORE_TODO;
   }
@@ -451,4 +474,9 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
   interval.m_exclusiveGroup = std::clamp(
       interval.m_exclusiveGroup, -1, Scenario::IntervalModel::maxExclusiveGroup);
   assign_with_default(interval.m_scriptable, obj.tryGet("Scriptable"), false);
+  if(auto s = obj.tryGet("Scenes"))
+  {
+    interval.m_scenes = std::make_unique<Process::SceneSettings>();
+    *interval.m_scenes <<= *s;
+  }
 }
