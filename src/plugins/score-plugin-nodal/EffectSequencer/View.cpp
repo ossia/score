@@ -46,7 +46,7 @@ constexpr double min_row = 20.;
 constexpr double two_lines_row = 37.;
 constexpr double max_row = 44.;
 constexpr double new_lane_height = 20.;
-//! Of the lane of what remains of the input, with the line over it
+//! Of the lane of what remains of the input, with the line under it
 constexpr double dry_height = 24.;
 constexpr double dry_margin = 2.;
 constexpr double button = 15.;
@@ -203,19 +203,19 @@ View::View(const Model& model, QGraphicsItem* parent)
 
 View::~View() = default;
 
-double View::lanesTop() const noexcept
+double View::dryTop() const noexcept
 {
   return Scenario::PatternRow::Height + (isCompact() ? 0. : settings_height);
 }
 
-double View::dryBottom() const noexcept
+double View::lanesTop() const noexcept
 {
-  return lanesBottom() + dry_height;
+  return dryTop() + dry_height;
 }
 
 double View::valuesTop() const noexcept
 {
-  return dryBottom() + new_lane_height;
+  return lanesBottom() + new_lane_height;
 }
 
 int View::selectedIndex() const noexcept
@@ -397,13 +397,13 @@ void View::setBottom(double h)
 double View::minimumGridHeight() const noexcept
 {
   return lanesTop() + two_lines_row * std::max<double>(m_model.lanes().size(), 1)
-         + dry_height + new_lane_height + (m_showsValues ? strip_height : 0.);
+         + new_lane_height + (m_showsValues ? strip_height : 0.);
 }
 
 void View::updateLayout()
 {
   const int n = int(m_model.lanes().size());
-  const double room = height() - m_bottom - lanesTop() - dry_height - new_lane_height
+  const double room = height() - m_bottom - lanesTop() - new_lane_height
                       - (m_showsValues ? strip_height : 0.);
   auto& l = m_layout;
   l.row = std::clamp(std::floor(room / std::max(n, 1)), min_row, max_row);
@@ -802,7 +802,7 @@ QRectF View::rect(Hit h) const noexcept
       return setting(102., 50.);
     case Part::Input:
       return {
-          0., lanesBottom() + dry_margin, namesWidth() - 2.,
+          0., dryTop() + dry_margin, namesWidth() - 2.,
           dry_height - 2. * dry_margin};
     case Part::Values:
       return setting(settings_width, toggle_width - 4.);
@@ -873,7 +873,7 @@ QRectF View::rect(Hit h) const noexcept
       return cellRect(h.step, cellsOf(h.index), top, cell);
     case Part::NewLane: {
       // All that is left, when nothing is under it
-      const double y = dryBottom();
+      const double y = lanesBottom();
       const double least = new_lane_height - 2.;
       const bool last = !m_showsValues && m_bottom <= 0.;
       return {0., y, width(), last ? std::max(least, height() - y) : least};
@@ -897,7 +897,8 @@ View::Hit View::hit(QPointF pos) const noexcept
   }
   if(pos.y() < lanesTop())
   {
-    for(auto part : {Part::Length, Part::Rate, Part::Routing, Part::Values, Part::Mixer})
+    for(auto part :
+        {Part::Input, Part::Length, Part::Rate, Part::Routing, Part::Values, Part::Mixer})
       if(has(part) && rect({part}).contains(pos))
         return {part};
     return {};
@@ -905,8 +906,6 @@ View::Hit View::hit(QPointF pos) const noexcept
   const int lane = laneAt(pos.y());
   if(pos.y() >= lanesBottom() || !ossia::valid_index(lane, m_model.lanes()))
   {
-    if(rect({Part::Input}).contains(pos))
-      return {Part::Input};
     if(rect({Part::NewLane}).contains(pos))
       return {Part::NewLane};
     if(!m_showsValues || pos.y() < valuesTop() || pos.y() >= gridBottom())
@@ -973,6 +972,8 @@ void View::paint_impl(QPainter* painter) const
                ? Scenario::PatternRow::Hit{Scenario::PatternRow::Part::Add}
                : Scenario::PatternRow::Hit{},
         score::buttonTile(*this, true));
+  if(seen.bottom() > dryTop() && seen.top() < lanesTop())
+    paintDry(p);
   for(int i = m_first; i < m_first + m_layout.shown; i++)
   {
     const double y = laneTop(i);
@@ -986,8 +987,6 @@ void View::paint_impl(QPainter* painter) const
     if(seen.right() > headerWidth())
       paintSteps(p, i);
   }
-  if(seen.bottom() > lanesBottom() && seen.top() < dryBottom())
-    paintDry(p);
   {
     const bool lands = m_dropPlace == LanePlace{};
     style().emptyPlace(
@@ -1343,9 +1342,9 @@ double View::heightOf(int lane, const Process::StepTrig& block) const noexcept
 
 void View::paintDry(QPainter& p) const
 {
-  const double top = lanesBottom() + dry_margin, bottom = dryBottom() - dry_margin;
+  const double top = dryTop() + dry_margin, bottom = lanesTop() - dry_margin;
   p.setRenderHint(QPainter::Antialiasing, false);
-  p.fillRect(QRectF{0., lanesBottom(), width(), 1.}, style().cell[1]);
+  p.fillRect(QRectF{0., lanesTop() - 1., width(), 1.}, style().cell[1]);
   p.fillRect(QRectF{0., top, headerWidth() - 2., bottom - top}, style().header);
 
   const auto x = [&](double time) {

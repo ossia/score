@@ -230,7 +230,8 @@ private:
   void paintMixer(QPainter&, int lane) const;
   //! Whether there is room for a second line in the header of each lane.
   bool twoLines() const noexcept { return m_layout.twoLines; }
-  //! Of the lanes, under the settings and the patterns
+  //! Of what remains of the input, under the settings and the patterns
+  double dryTop() const noexcept;
   double lanesTop() const noexcept;
   double rowHeight() const noexcept { return m_layout.row; }
   double rowGap() const noexcept;
@@ -249,7 +250,6 @@ private:
   //! The lanes that do not fit scroll, by whole lanes.
   double laneTop(int lane) const noexcept;
   double lanesBottom() const noexcept;
-  double dryBottom() const noexcept;
   void scrollTo(int lane);
   void showLane(int lane);
   //! The arrows: to another lane, or to another step of the selected one

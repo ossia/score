@@ -1944,10 +1944,10 @@ TEST_CASE("Effect sequencer editor: a last lane says what remains of the input",
     edit([](auto& l) { l[1].bypassed = true; });
     is({0.7, 0.3, 0.4, 0.3});
 
-    // Under the lanes, with its level, and nothing of it in them
+    // Above the lanes, with its level, and nothing of it in them
     const auto level = e.view->rect({Part::Input});
-    CHECK(level.y() > e.view->rect({Part::Step, 1, 0}).bottom());
-    CHECK(level.bottom() < e.view->rect({Part::NewLane}).y());
+    CHECK(level.y() > e.view->rect({Part::Length}).bottom());
+    CHECK(level.bottom() < e.view->rect({Part::Step, 0, 0}).y());
     CHECK(level.right() < e.edge(0, 0).x());
     // On the line of the lane beside it
     CHECK(level.x() == 0.);
@@ -1962,12 +1962,12 @@ TEST_CASE("Effect sequencer editor: a last lane says what remains of the input",
     }
     const auto dry = Process::GridStyle::instance().input[0].rgb();
     const int x = int(e.view->rect({Part::Step, 0, 1}).center().x());
-    const int lanes = int(e.view->rect({Part::Step, 1, 0}).bottom());
-    int over = 0, under = 0;
+    const int lanes = int(e.view->rect({Part::Step, 0, 0}).y());
+    int above = 0, in = 0;
     for(int y = 0; y < int(e.view->rect({Part::NewLane}).y()); y++)
-      (y < lanes ? over : under) += img.pixel(x, y) == dry;
-    CHECK(over == 0);
-    CHECK(under > 15);
+      (y < lanes ? above : in) += img.pixel(x, y) == dry;
+    CHECK(above > 15);
+    CHECK(in == 0);
   });
 }
 
