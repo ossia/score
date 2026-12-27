@@ -2839,6 +2839,13 @@ score_add_test(test_integration_help_panel
   SOURCES HelpPanelTest.cpp
   GUI)
 
+if(TARGET score_plugin_inspector AND TARGET score_plugin_dataflow)
+  score_add_test(test_integration_cable_help
+    SOURCES CableHelpTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_inspector score_plugin_dataflow)
+endif()
+
 # A process's preset button: its presets in the library, ready to search
 if(TARGET score_plugin_library AND TARGET score_plugin_avnd)
   score_add_test(test_integration_preset_search_focus
