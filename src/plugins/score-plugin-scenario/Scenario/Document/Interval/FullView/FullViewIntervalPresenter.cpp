@@ -18,7 +18,10 @@
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
 #include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
@@ -385,6 +388,28 @@ void FullViewIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
   menu->deleteLater();
 }
 
+namespace
+{
+void setSlotWidth(const LayerSlotPresenter& slot, double width)
+{
+  slot.header->setWidth(width);
+  slot.footer->setWidth(width);
+
+  if(slot.headerDelegate)
+  {
+    slot.headerDelegate->setSize(QSizeF{
+        std::max(0., width - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
+        SlotHeader::headerHeight()});
+    slot.headerDelegate->setX(SlotHeader::handleWidth());
+  }
+  if(slot.footerDelegate)
+  {
+    slot.footerDelegate->setSize(QSizeF{width, SlotFooter::footerHeight()});
+    slot.footerDelegate->setX(30);
+  }
+}
+}
+
 void FullViewIntervalPresenter::updateProcessShape(
     LayerData& ld, const LayerSlotPresenter& slot)
 {
@@ -396,15 +421,7 @@ void FullViewIntervalPresenter::updateProcessShape(
   auto dwidth = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
   ld.setWidth(width, dwidth);
 
-  slot.header->setWidth(width);
-  slot.footer->setWidth(width);
-
-  slot.headerDelegate->setSize(QSizeF{
-      std::max(0., width - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
-      SlotHeader::headerHeight()});
-  slot.headerDelegate->setX(30);
-  slot.footerDelegate->setSize(QSizeF{width, SlotFooter::footerHeight()});
-  slot.footerDelegate->setX(30);
+  setSlotWidth(slot, width);
 
   ld.parentGeometryChanged();
 }
@@ -959,8 +976,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(
     ld.updateLoops(
         m_context, m_zoomRatio, gui_width, def_width, slot_height, m_view, this);
   }
-  slot.header->setWidth(gui_width);
-  slot.footer->setWidth(gui_width);
+  setSlotWidth(slot, gui_width);
 }
 
 void FullViewIntervalPresenter::on_guiDurationChanged(

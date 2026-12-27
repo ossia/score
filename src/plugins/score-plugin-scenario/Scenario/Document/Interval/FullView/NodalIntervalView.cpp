@@ -1,6 +1,7 @@
 #include "NodalIntervalView.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>

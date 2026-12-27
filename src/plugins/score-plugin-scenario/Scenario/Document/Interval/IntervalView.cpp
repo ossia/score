@@ -15,9 +15,12 @@
 
 #include <score/widgets/MimeData.hpp>
 
+#include <QApplication>
 #include <QCursor>
 #include <QDrag>
 #include <QMimeData>
+#include <QPointer>
+#include <QWidget>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::IntervalView)
@@ -363,6 +366,7 @@ QPainterPath Scenario::IntervalView::shape() const
 {
   qreal x = std::min(0., minWidth());
   QPainterPath p;
+  p.setFillRule(Qt::WindingFill);
   p.addRect({x, -5., defaultWidth() - x, intervalAndRackHeight() + 10.});
   if(!infinite())
     p.addRect({x, -5., maxWidth() - x, 10.});

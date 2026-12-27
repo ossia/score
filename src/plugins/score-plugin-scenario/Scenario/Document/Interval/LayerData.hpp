@@ -91,6 +91,8 @@ public:
 
   void setWidth(qreal width, qreal defaultWidth);
   void setHeight(qreal height) const;
+  //! How much of the width is drawn, whatever the width is
+  void setVisibleWidth(qreal width);
 
   void putToFront() const;
   void putBehind() const;
@@ -127,6 +129,8 @@ public:
 
   void updateStartOffset(double x) const;
   void updateLayerWidth(const Layer& layer) const;
+  //! The last pass, at the end of what is shown
+  void cutLast(qreal width);
 
   void update() const;
 
@@ -152,6 +156,7 @@ private:
   qreal m_slotY{};
   qreal m_width{};
   qreal m_defaultWidth{};
+  qreal m_visibleWidth{-1.};
   bool m_processFullView{};
 };
 
