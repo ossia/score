@@ -18,6 +18,7 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/tree/TreeNode.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -31,6 +32,7 @@
 
 #include <QAbstractItemModel>
 #include <QAction>
+#include <QCoreApplication>
 #include <QItemSelectionModel>
 #include <QKeySequence>
 #include <QMimeData>
@@ -505,6 +507,46 @@ TEST_CASE("Only the values that change are told to the views", "[messages]")
     f.add({{"sound:/mixer/mute", true}});
     CHECK(resets == 2);
     CHECK(rowOf(tree.rows(), "bus/main/volume").isValid());
+  });
+}
+
+TEST_CASE("The rows of the messages alternate in dark and light skins", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    for(const auto look : {MessageTreeView::Look::Tree, MessageTreeView::Look::List})
+      for(const auto& [base, text] :
+          {std::pair{QColor{34, 34, 34}, QColor{240, 240, 240}},
+           std::pair{QColor{238, 232, 213}, QColor{0, 43, 54}}})
+      {
+        MessageTreeView view{f.state, nullptr, look};
+        QPalette palette = view.palette();
+        palette.setColor(QPalette::Base, base);
+        // As the side panels do
+        palette.setColor(QPalette::AlternateBase, base);
+        palette.setColor(QPalette::Text, text);
+        view.setPalette(palette);
+        view.resize(500, 400);
+        view.show();
+        QCoreApplication::processEvents();
+
+        const auto image = view.viewport()->grab().toImage();
+        const auto ground = [&](const QModelIndex& index) {
+          const auto y = view.visualRect(index).center().y() * image.devicePixelRatio();
+          return image.pixelColor(image.width() - 3, int(y)).name().toStdString();
+        };
+        const auto first = view.model()->index(0, 0);
+        const auto second = view.indexBelow(first);
+        REQUIRE(second.isValid());
+        const auto below = view.indexBelow(second);
+        const auto alternate = ground(second);
+        CHECK(ground(below) == base.name().toStdString());
+        CHECK(ground(view.indexBelow(below)) == alternate);
+        const double contrast
+            = score::contrast(base, QColor{QString::fromStdString(alternate)});
+        CHECK(contrast >= 1.08);
+        CHECK(contrast < 1.25);
+      }
   });
 }
 

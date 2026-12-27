@@ -48,8 +48,11 @@ void MessageItemDelegate::paint(
 
   const auto& palette = option.palette;
   const bool selected = opt.state & QStyle::State_Selected;
-  const auto colors = score::selection(palette, palette.color(QPalette::Base));
-  const QColor ground = selected ? colors.fill : palette.color(QPalette::Base);
+  const QColor row = palette.color(
+      opt.features & QStyleOptionViewItem::Alternate ? QPalette::AlternateBase
+                                                     : QPalette::Base);
+  const auto colors = score::selection(palette, row);
+  const QColor ground = selected ? colors.fill : row;
   const QColor plain = selected ? colors.ink : palette.color(QPalette::Text);
 
   const bool name = index.column() != valueColumn();

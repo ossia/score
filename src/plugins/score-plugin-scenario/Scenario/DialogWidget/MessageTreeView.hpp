@@ -42,6 +42,9 @@ protected:
   void changeEvent(QEvent* event) override;
 
 private:
+  void drawRow(
+      QPainter* painter, const QStyleOptionViewItem& option,
+      const QModelIndex& index) const override;
   void contextMenuEvent(QContextMenuEvent*) override;
   void showTitles();
 
