@@ -62,7 +62,6 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
-#include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneHoverEvent>
@@ -273,16 +272,14 @@ struct Editor
   //! In the line that is open over an item.
   void type(const QString& text, int end = Qt::Key_Return)
   {
-    QGraphicsProxyWidget* proxy{};
+    Process::TextEditor* editor{};
     for(auto item : view->childItems())
-      if(auto p = qgraphicsitem_cast<QGraphicsProxyWidget*>(item); p && p->isVisible())
-        proxy = p;
-    REQUIRE(proxy);
-    auto line = qobject_cast<QLineEdit*>(proxy->widget());
-    REQUIRE(line);
-    line->setText(text);
+      if(auto e = dynamic_cast<Process::TextEditor*>(item); e && e->isVisible())
+        editor = e;
+    REQUIRE(editor);
+    editor->line().setText(text);
     QKeyEvent ev{QEvent::KeyPress, end, Qt::NoModifier};
-    view->scene()->sendEvent(proxy, &ev);
+    view->scene()->sendEvent(editor, &ev);
     spin();
   }
 

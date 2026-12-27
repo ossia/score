@@ -130,7 +130,6 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QGraphicsProxyWidget>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
@@ -348,12 +347,11 @@ struct Fixture
   {
     QLineEdit* line{};
     for(auto child : in.childItems())
-      if(auto proxy = dynamic_cast<QGraphicsProxyWidget*>(child))
-        if(auto l = qobject_cast<QLineEdit*>(proxy->widget()))
-          line = l;
+      if(auto editor = dynamic_cast<Process::TextEditor*>(child))
+        line = &editor->line();
     REQUIRE(line);
     line->setText(text);
-    line->editingFinished();
+    line->returnPressed();
     score::test::spin(50);
   }
 
@@ -4277,11 +4275,11 @@ TEST_CASE("The name being typed is kept when the mouse goes elsewhere", "[clips]
     f.clip(260, 300);
     f.click({210, 80});
     const auto editor = [&] {
-      QGraphicsProxyWidget* res{};
+      Process::TextEditor* res{};
       for(auto child : f.a.view->childItems())
-        if(auto proxy = dynamic_cast<QGraphicsProxyWidget*>(child))
-          if(proxy->isVisible())
-            res = proxy;
+        if(auto e = dynamic_cast<Process::TextEditor*>(child))
+          if(e->isVisible())
+            res = e;
       return res;
     };
     const auto pressAt = [&](QPointF pos) {
@@ -4296,7 +4294,7 @@ TEST_CASE("The name being typed is kept when the mouse goes elsewhere", "[clips]
     // Nothing typed: closed as well
     f.key(Qt::Key_F2);
     REQUIRE(editor());
-    CHECK(editor()->geometry().top() == 50.);
+    CHECK(editor()->place().top() == 50.);
     pressAt({1500, 400});
     CHECK(!editor());
     CHECK(c.metadata().getName() == name);
@@ -4304,7 +4302,7 @@ TEST_CASE("The name being typed is kept when the mouse goes elsewhere", "[clips]
     f.click({210, 80});
     f.key(Qt::Key_F2);
     REQUIRE(editor());
-    qobject_cast<QLineEdit*>(editor()->widget())->setText("Chorus");
+    editor()->line().setText("Chorus");
     pressAt({1500, 150});
     CHECK(!editor());
     CHECK(c.metadata().getName() == "Chorus");
@@ -4312,7 +4310,7 @@ TEST_CASE("The name being typed is kept when the mouse goes elsewhere", "[clips]
     f.click({210, 80});
     f.key(Qt::Key_F2);
     REQUIRE(editor());
-    qobject_cast<QLineEdit*>(editor()->widget())->setText("Bridge");
+    editor()->line().setText("Bridge");
     QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
     f.scene.sendEvent(editor(), &escape);
     score::test::spin(50);
@@ -7570,5 +7568,34 @@ TEST_CASE("The fades of a clip are there when it is opened under the mouse", "[c
       pres.setDisplayedInterval(&around);
       score::test::spin(50);
     }
+  });
+}
+
+TEST_CASE("The name of a clip is typed in the clip itself", "[clips][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 300);
+    c.metadata().setName("Verse");
+    f.clip(700, 100);
+    f.click({210, 80});
+    const auto draw = [&] {
+      QImage img{QSize{1200, 200}, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      f.scene.render(&p, img.rect(), QRectF{0., 0., 600., 100.});
+      return img;
+    };
+    const auto before = draw();
+    f.key(Qt::Key_F2);
+    Process::TextEditor* editor{};
+    for(auto child : f.a.view->childItems())
+      if(auto e = dynamic_cast<Process::TextEditor*>(child); e && e->isVisible())
+        editor = e;
+    REQUIRE(editor);
+    CHECK(editor->line().text() == c.metadata().getName());
+    CHECK(draw() != before);
+    editor->line().deselect();
+    editor->line().setReadOnly(true);
+    CHECK(draw() == before);
   });
 }

@@ -48,7 +48,6 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneHoverEvent>
@@ -222,14 +221,14 @@ struct Editor
   //! In the line that is open over the view
   void type(const QString& text, int end = Qt::Key_Return)
   {
-    QGraphicsProxyWidget* proxy{};
+    Process::TextEditor* editor{};
     for(auto item : view->childItems())
-      if(auto w = qgraphicsitem_cast<QGraphicsProxyWidget*>(item); w && w->isVisible())
-        proxy = w;
-    REQUIRE(proxy);
-    qobject_cast<QLineEdit*>(proxy->widget())->setText(text);
+      if(auto e = dynamic_cast<Process::TextEditor*>(item); e && e->isVisible())
+        editor = e;
+    REQUIRE(editor);
+    editor->line().setText(text);
     QKeyEvent ev{QEvent::KeyPress, end, Qt::NoModifier};
-    view->scene()->sendEvent(proxy, &ev);
+    view->scene()->sendEvent(editor, &ev);
     settle();
   }
 
@@ -1827,14 +1826,11 @@ TEST_CASE("Note rack editor: the edit actions are for its pads", "[noterack][ui]
       QKeyEvent f2{QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier};
       e.view->scene()->sendEvent(e.view, &f2);
       CHECK(f2.isAccepted());
-      QGraphicsProxyWidget* proxy{};
-      for(auto item : e.view->childItems())
-        if(auto w = qgraphicsitem_cast<QGraphicsProxyWidget*>(item); w && w->isVisible())
-          proxy = w;
-      REQUIRE(proxy);
-      qobject_cast<QLineEdit*>(proxy->widget())->setText(text);
+      const auto editor = e.view->editor();
+      REQUIRE(editor);
+      editor->line().setText(text);
       QKeyEvent ev{QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier};
-      e.view->scene()->sendEvent(proxy, &ev);
+      e.view->scene()->sendEvent(editor, &ev);
       settle();
     };
     type(m.padName(*m.pad(b)));

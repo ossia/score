@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/Scene/Scene.hpp>
+#include <Process/TextEditor.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
@@ -9,6 +10,7 @@
 
 #include <QGraphicsItem>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 
 #include <score_plugin_scenario_export.h>
@@ -167,6 +169,11 @@ private:
   void copySelected();
   //! At the mouse, or after the one that is selected
   void paste();
+  //! In the marker at this date, or in the square of the scene, which opens
+  void typeName(const Id<Process::Scene>& scene, std::optional<TimeVal> date);
+  //! Null when that is not what is typed
+  Process::TextEditor* typedIn(
+      const Id<Process::Scene>& scene, const std::optional<TimeVal>& date) const;
   void openMenu(QPointF pos, QPoint screenPos, QWidget* widget);
   void setOffered(std::optional<TimeVal> date);
   QString help(const Hit& at) const;
@@ -213,6 +220,9 @@ private:
   std::optional<Id<Process::Scene>> m_open;
   //! Where the mouse was when it opened: a second click there removes nothing
   std::optional<QPointF> m_openedAt;
+  QPointer<Process::TextEditor> m_editor;
+  //! Whose name is typed: the scene, and the date of its marker
+  std::optional<std::pair<Id<Process::Scene>, std::optional<TimeVal>>> m_typed;
   //! Where a click adds a marker
   std::optional<TimeVal> m_offered;
 

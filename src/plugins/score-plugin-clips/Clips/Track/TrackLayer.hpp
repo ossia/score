@@ -1,11 +1,13 @@
 #pragma once
 #include <Process/GenericProcessFactory.hpp>
 #include <Process/HeaderDelegate.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <Clips/Track/TrackModel.hpp>
 #include <Clips/Track/TrackPresenter.hpp>
 #include <Clips/Track/TrackView.hpp>
 
+#include <QPointer>
 #include <QTimer>
 
 namespace score
@@ -28,13 +30,15 @@ public:
   void editName();
 
 private:
+  void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
+      override;
   void showRecording();
   void showArm();
 
   score::QGraphicsPixmapToggle* m_arm{};
   qint64 m_armIcon{};
   QTimer m_blinking;
-  QPointer<QGraphicsProxyWidget> m_editor;
+  QPointer<Process::TextEditor> m_editor;
 };
 
 using LayerFactory = Process::LayerFactory_T<Model, Presenter, View, HeaderDelegate>;

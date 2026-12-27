@@ -12,6 +12,10 @@
 #include <score_plugin_scenario_export.h>
 
 class QPainter;
+namespace Process
+{
+class TextEditor;
+}
 namespace Scenario
 {
 //! A scene in a row, which starts at its left: its name over a line in its color,
@@ -56,6 +60,9 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneTag
   //! It starts with its interval
   bool onPlay{};
 
+  //! Its name is being typed: it has the room for it, over what comes next, and it draws it.
+  Process::TextEditor* editor{};
+
   //! `covered`: how much of its left is under something else. `quantization`: shown if it is
   //! selected.
   void
@@ -74,6 +81,8 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneTag
   QRectF waitRect;
   QRectF removeRect;
   double textX{};
+  //! Of the name that is typed. Empty when there is none, or no room
+  QRectF typedRect;
   //! Of its left, under something else
   double reserved{};
   const Style* style{};

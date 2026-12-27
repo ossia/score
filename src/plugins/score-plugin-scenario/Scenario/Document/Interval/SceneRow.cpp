@@ -34,6 +34,7 @@
 #include <QGraphicsView>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QPainter>
@@ -113,19 +114,6 @@ void askName(
       dialog, &QInputDialog::textValueSelected, &interval,
       [f = std::move(f)](const QString& name) { f(name.trimmed()); });
   dialog->open();
-}
-
-void askRename(const IntervalModel& interval, const Id<Process::Scene>& id)
-{
-  const auto s = interval.scenes();
-  const auto scene = s ? s->find(id) : nullptr;
-  if(!scene)
-    return;
-  askName(
-      interval, QObject::tr("Rename the scene"), scene->name,
-      [&interval, id](const QString& name) {
-    submit(interval, new Command::RenameScene{interval, id, name});
-  });
 }
 
 void addMarkerActions(QMenu& menu, const IntervalModel& interval, TimeVal date)
@@ -529,7 +517,8 @@ SceneTag SceneRow::tag(int i) const
       .trigger = trigger(index),
       .selected = i == selectedMarker(),
       .muted = isOut(i) || !m_interval.followsMarkers(),
-      .onPlay = s.onPlay == scene.id};
+      .onPlay = s.onPlay == scene.id,
+      .editor = typedIn(scene.id, s.markers[i].date)};
   t.layOut(
       SceneTag::row, {x, 0.}, endOf(i) - x - 1., scene.name, covered,
       t.selected ? sceneQuantizationName(m_interval, scene.id) : QString{});
@@ -614,7 +603,8 @@ const SceneRow::Undated& SceneRow::undated() const
         .color = scene->color.getBrush().color(),
         .trigger = trigger(s->indexOf(scene->id)),
         .selected = true,
-        .onPlay = s->onPlay == scene->id};
+        .onPlay = s->onPlay == scene->id,
+        .editor = typedIn(scene->id, std::nullopt)};
     t.layOut(
         SceneTag::row, {}, room - 1., scene->name, 0.,
         sceneQuantizationName(m_interval, scene->id));
@@ -784,6 +774,7 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
            : m_hovered.part == Part::Remove       ? SceneTag::Part::Remove
                                                   : SceneTag::Part::None;
   };
+  std::optional<SceneTag> typed;
   const auto power = powerRect();
   for(int i = std::max(0, int(first - s->markers.begin()) - 1);
       i < std::ssize(s->markers); i++)
@@ -791,7 +782,10 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     const auto t = tag(i);
     if(t.rect.x() > exposed.right() || (i > 0 && t.rect.x() >= m_room))
       break;
-    t.paint(*painter, back, hovered(i), score::buttonTile(*this, true));
+    if(t.editor)
+      typed = t;
+    else
+      t.paint(*painter, back, hovered(i), score::buttonTile(*this, true));
   }
   if(!power.isEmpty())
     paintScenePower(
@@ -810,9 +804,8 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     update();
     m_undated = u.rect;
   }
-  if(u.rect.isEmpty())
-    return;
-  painter->fillRect(u.rect, back);
+  if(!u.rect.isEmpty())
+    painter->fillRect(u.rect, back);
   for(const auto& [i, rect] : u.scenes)
   {
     const auto& scene = s->scenes[i];
@@ -850,6 +843,12 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     paintSceneAdd(
         *painter, {std::floor(u.add.center().x()) + 0.5, row_middle}, back,
         score::buttonTile(*this, m_hovered.part == Part::New));
+  // Over all the others
+  if(typed)
+  {
+    painter->fillRect(typed->rect, back);
+    typed->paint(*painter, back);
+  }
 }
 
 void SceneRow::setOffered(std::optional<TimeVal> date)
@@ -1183,10 +1182,58 @@ void SceneRow::keyPressEvent(QKeyEvent* event)
     removeSelected();
 }
 
+Process::TextEditor* SceneRow::typedIn(
+    const Id<Process::Scene>& scene, const std::optional<TimeVal>& date) const
+{
+  return m_typed && m_editor && m_editor->isVisible() && m_typed->first == scene
+                 && m_typed->second == date
+             ? m_editor.data()
+             : nullptr;
+}
+
+void SceneRow::typeName(const Id<Process::Scene>& id, std::optional<TimeVal> date)
+{
+  const auto s = m_interval.scenes();
+  const auto scene = s ? s->find(id) : nullptr;
+  if(!scene)
+    return;
+  if(date)
+    selectMarker(date);
+  else
+    selectSquare(id);
+  if(m_editor)
+    m_editor->finish(true);
+
+  m_typed = {id, date};
+  Process::EditedText look;
+  look.drawnByItem = true;
+  m_editor = Process::editText(
+      *this, {}, scene->name,
+      [&itv = m_interval, id](const QString& text) {
+    const auto s = itv.scenes();
+    const auto scene = s ? s->find(id) : nullptr;
+    if(const auto name = text.trimmed(); scene && scene->name != name)
+      submit(itv, new Command::RenameScene{itv, id, name});
+      },
+      look);
+  const auto follow = [this] {
+    m_layout.reset();
+    prepareGeometryChange();
+    update();
+  };
+  connect(&m_editor->line(), &QLineEdit::textChanged, this, follow);
+  connect(m_editor, &QObject::destroyed, this, [this, follow] {
+    if(!m_editor)
+      m_typed.reset();
+    follow();
+  });
+  follow();
+}
+
 void SceneRow::focusOutEvent(QFocusEvent* event)
 {
   if(event->reason() != Qt::PopupFocusReason
-     && event->reason() != Qt::ActiveWindowFocusReason)
+     && event->reason() != Qt::ActiveWindowFocusReason && !m_typed)
     selectMarker({});
 }
 
@@ -1379,7 +1426,10 @@ void SceneRow::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
   if(event->button() != Qt::LeftButton)
     return;
   if(at.part == Part::Name)
-    askRename(m_interval, m_interval.sceneMarkers()[at.index].scene);
+  {
+    const auto marker = m_interval.sceneMarkers()[at.index];
+    typeName(marker.scene, marker.date);
+  }
   // Its triangle has launched it, unless the first click opened it there
   else if(at.part == Part::Square && (at.of != SceneTag::Part::Launch || m_openedAt))
     launch(at.index);
@@ -1403,10 +1453,10 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
   const auto section = [&](QString text) {
     menu->addSection(text.replace('&', QStringLiteral("&&")));
   };
-  const auto sceneActions = [&](const Id<Process::Scene>& id) {
+  const auto sceneActions = [&](const Id<Process::Scene>& id, std::optional<TimeVal> date) {
     connect(
-        menu->addAction(tr("Rename...")), &QAction::triggered, &m_interval,
-        [&itv = m_interval, id] { askRename(itv, id); });
+        menu->addAction(tr("Rename")), &QAction::triggered, this,
+        [this, id, date] { typeName(id, date); });
     if(m_waiting == id)
       connect(
           menu->addAction(tr("Do not launch")), &QAction::triggered, &m_interval,
@@ -1437,7 +1487,7 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
           [&itv = m_interval, date = marker.date](const Id<Process::Scene>& id) {
         submit(itv, new Command::AddSceneMarker{itv, date, id});
       });
-      sceneActions(marker.scene);
+      sceneActions(marker.scene, marker.date);
       connect(
           menu->addAction(tr("Cut"), QKeySequence::Cut), &QAction::triggered, this,
           [this, date = marker.date] {
@@ -1471,7 +1521,7 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
           launchOrStartScene(itv, s->indexOf(id));
       });
       addLaunchAndMove(*menu, m_interval, id);
-      sceneActions(id);
+      sceneActions(id, std::nullopt);
       connect(
           menu->addAction(tr("Cut"), QKeySequence::Cut), &QAction::triggered, this,
           [this, id] {

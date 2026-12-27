@@ -548,6 +548,12 @@ score_add_test(test_unit_selection_border
   GUI
   PLUGINS score_lib_process)
 
+# A name that is typed: drawn by its item, where the name is.
+score_add_test(test_unit_text_editor
+  SOURCES TextEditorTest.cpp
+  GUI
+  PLUGINS score_lib_process)
+
 # A colour control fed from an address whose unit is not rgba.
 score_add_test(test_unit_color_control_unit
   SOURCES ColorControlUnitTest.cpp

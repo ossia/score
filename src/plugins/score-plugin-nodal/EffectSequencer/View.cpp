@@ -357,18 +357,13 @@ void View::editName(Hit h, const QString& name, std::function<void(QString)> don
 {
   if(h.part == Part::Name)
     showLane(h.index);
-  auto r = rect(h);
+  const auto r = rect(h);
   if(h.part != Part::Name)
-  {
-    r.setWidth(std::max(r.width(), 80.));
-    Process::editText(*this, r, name, std::move(done));
-    return;
-  }
-  const auto id = m_model.lanes()[h.index].id;
-  Process::editText(
-      *this, r, name, std::move(done), Process::EditedText{[this, id] {
-    return id == m_selected ? style().selectedHeader : style().header;
-  }});
+    return m_patterns->typeName(*this, h.index, std::move(done));
+  Process::EditedText look;
+  look.drawnByItem = true;
+  m_editor = Process::editText(*this, r, name, std::move(done), look);
+  m_typedLane = m_model.lanes()[h.index].id;
 }
 
 void View::selectLane(int32_t id)
@@ -1299,7 +1294,8 @@ void View::paintHeader(QPainter& p, int i) const
 
   const bool enabled
       = m_model.graph(l) && EffectSequencer::isEnabled(m_model.lanes(), l);
-  if(hasSignals())
+  const bool typed = m_editor && m_editor->isVisible() && m_typedLane == l.id;
+  if(!typed && hasSignals())
     Process::paintSignals(
         p, rect({Part::Name, i}), nameTextWidth(i), m_model.signals(i));
   auto r = nameLine(i);
@@ -1307,10 +1303,13 @@ void View::paintHeader(QPainter& p, int i) const
   if(const auto open = m_hover == Hit{Part::Name, i} ? m_open.textWidth() : std::nullopt)
     r.setWidth(*open + 2.);
   p.setPen(enabled ? sk.Light.main.pen1 : sk.Gray.main.pen1);
-  score::drawTextIn(
-      p, r, Qt::AlignLeft,
-      QFontMetricsF{p.font()}.elidedText(
-          name, Qt::ElideRight, r.width() - 2.));
+  if(typed)
+    m_editor->draw(p, rect({Part::Name, i}), p.pen().color());
+  else
+    score::drawTextIn(
+        p, r, Qt::AlignLeft,
+        QFontMetricsF{p.font()}.elidedText(
+            name, Qt::ElideRight, r.width() - 2.));
 
   p.setFont(sk.Medium7Pt);
   if(has(Part::LaneLength, i))

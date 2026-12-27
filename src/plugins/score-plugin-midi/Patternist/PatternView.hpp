@@ -39,6 +39,7 @@ public:
   //! The pattern whose tab is there, or -1.
   int patternAt(QPointF pos) const noexcept;
   QRectF patternRect(int index) const noexcept;
+  void typePatternName(int index, std::function<void(QString)> done);
   ~View() override;
 
   void setMode(Mode m);

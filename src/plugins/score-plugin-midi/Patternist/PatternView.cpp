@@ -539,6 +539,12 @@ int View::patternAt(QPointF pos) const noexcept
   return hasPatternRow() ? m_patterns->hit(pos).index : -1;
 }
 
+void View::typePatternName(int index, std::function<void(QString)> done)
+{
+  if(hasPatternRow())
+    m_patterns->typeName(*this, index, std::move(done));
+}
+
 QRectF View::patternRect(int index) const noexcept
 {
   return hasPatternRow() ? m_patterns->rect({Scenario::PatternRow::Part::Tab, index})

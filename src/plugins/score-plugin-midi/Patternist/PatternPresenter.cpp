@@ -1,7 +1,6 @@
 #include "PatternPresenter.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
-#include <Process/TextEditor.hpp>
 
 #include <Scenario/Document/Interval/Scenes.hpp>
 
@@ -33,15 +32,8 @@ Presenter::Presenter(
 
   m_controller->attach(*m_view);
   m_controller->typeName = [this](int index) {
-    auto r = m_view->patternRect(index);
-    const auto tabs = m_controller->tabs();
-    if(r.isEmpty() || !ossia::valid_index(index, tabs))
-      return;
-    r.setWidth(std::max(r.width(), 80.));
-    Process::editText(
-        *m_view, r, tabs[index].name, [this, index](const QString& t) {
-      m_controller->renameTab(index, t);
-    });
+    m_view->typePatternName(
+        index, [this, index](const QString& t) { m_controller->renameTab(index, t); });
   };
   takeEditActions(*m_view);
   connect(m_view, &View::dropReceived, this, &Presenter::on_drop);

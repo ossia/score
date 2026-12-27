@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/FullViewIcon.hpp>
 #include <Process/LayerView.hpp>
+#include <Process/TextEditor.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
@@ -10,7 +11,6 @@
 #include <Clips/Track/Rows.hpp>
 #include <Clips/Track/TrackClip.hpp>
 
-#include <QGraphicsProxyWidget>
 #include <QPointer>
 
 #include <nano_observer.hpp>
@@ -165,6 +165,10 @@ private:
   void paintClip(
       QPainter& p, const RowItem& item, const QRectF& seen, const QRectF& view) const;
   void paintFrame(QPainter& p, const RowItem& item) const;
+  [[nodiscard]] bool isTyped(const TrackClip& clip) const noexcept;
+  //! Of the name that is typed, wide enough for it
+  [[nodiscard]] QRectF typedPlace(const RowItem& item, const QRectF& view) const;
+  void paintTyped(QPainter& p, const QRectF& view) const;
   void paintSilence(QPainter& p, const RowItem& item, const QRectF& seen) const;
   void paintFades(QPainter& p, const RowItem& item, const QRectF& seen) const;
   [[nodiscard]] std::optional<FadeLine> fadeLine(const RowItem& item) const;
@@ -260,7 +264,9 @@ private:
   //! The other one, where two crossfade
   QPointer<const TrackClip> m_hoveredToo;
   std::optional<Fading> m_fading;
-  QPointer<QGraphicsProxyWidget> m_editor;
+  QPointer<Process::TextEditor> m_editor;
+  //! Whose name it is
+  QPointer<const TrackClip> m_typed;
   ZoomRatio m_zoom{};
   TimeVal m_played{};
   Part m_hoveredPart{Part::Nothing};

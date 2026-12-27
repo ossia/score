@@ -97,7 +97,6 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QGraphicsProxyWidget>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneContextMenuEvent>
@@ -4099,13 +4098,13 @@ TEST_CASE("A name is typed in its scene or its lane while the grid scrolls", "[l
     const auto editor = f.view.editor();
     REQUIRE(editor);
     const auto inPlace = [&] {
-      return (editor->geometry().center() - f.view.nameRect(at).center()).manhattanLength()
+      return (editor->place().center() - f.view.nameRect(at).center()).manhattanLength()
              < 1.;
     };
     CHECK(inPlace());
     f.view.scrollBy(lane ? QPointF{0., 10.} : QPointF{10., 0.});
     CHECK(f.view.nameRect(at).left() < 200.);
-    const auto visible = editor->geometry();
+    const auto visible = editor->place();
     CHECK(visible.width() < 200.);
     if(lane)
       CHECK(visible.top() == f.view.rect({-1, -1}).bottom());
@@ -4114,9 +4113,9 @@ TEST_CASE("A name is typed in its scene or its lane while the grid scrolls", "[l
 
     // Out of sight, then back
     f.view.scrollBy({5000., 5000.});
-    CHECK(editor->opacity() == 0.);
+    CHECK(editor->place().isEmpty());
     f.view.scrollBy({-5000., -5000.});
-    CHECK(editor->opacity() == 1.);
+    CHECK_FALSE(editor->place().isEmpty());
     CHECK(inPlace());
     f.type("Typed");
     CHECK((lane ? f.launcher.lanes()[0].name : f.launcher.rows()[0].name) == "Typed");
@@ -5113,9 +5112,8 @@ TEST_CASE("A name is typed where it is written", "[launcher][gui][keys][paint]")
     f.key(Qt::Key_F2);
     const auto editor = f.view.editor();
     REQUIRE(editor);
-    CHECK(editor->geometry() == where);
-    auto line = qobject_cast<QLineEdit*>(editor->widget());
-    REQUIRE(line);
+    CHECK(editor->place() == where);
+    auto line = &editor->line();
     line->deselect();
     line->setReadOnly(true);
     f.shot(QStringLiteral("typed-%1-%2").arg(at.lane).arg(at.row));

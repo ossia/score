@@ -2,6 +2,7 @@
 
 #include <Process/Style/GridStyle.hpp>
 #include <Process/Style/Pixmaps.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/model/Skin.hpp>
@@ -9,6 +10,7 @@
 
 #include <QApplication>
 #include <QFontMetricsF>
+#include <QLineEdit>
 #include <QPainter>
 
 #include <algorithm>
@@ -22,6 +24,9 @@ constexpr double tag_line = 2.;
 //! A number alone
 constexpr double number_margin = 3.;
 constexpr double least_tag = 4.;
+//! Of a name while it is typed
+constexpr double least_tag_name = 40.;
+constexpr double most_tag_name = 180.;
 constexpr double icon_gap = 7.;
 constexpr double cross_width = 13.;
 
@@ -103,7 +108,7 @@ void SceneTag::layOut(
   reserved = covered;
   label = {};
   wait.clear();
-  launchRect = waitRect = removeRect = {};
+  launchRect = waitRect = removeRect = typedRect = {};
 
   const double number = Process::NumberedLabel::numberWidth(index);
   const double content = s.height - tag_line;
@@ -114,7 +119,19 @@ void SceneTag::layOut(
   double width = 0.;
   if(least + number + number_margin <= room)
   {
-    label = Process::NumberedLabel{index, name, room - least - mark - s.margin};
+    if(editor)
+    {
+      label = Process::NumberedLabel{index, {}};
+      const double left = Process::NumberedLabel::nameLeft(index);
+      label.width
+          = left
+            + std::clamp(textWidth(editor->line().text()) + 4., least_tag_name, most_tag_name);
+      room = std::max(room, least + label.width + s.margin);
+      typedRect = {
+          x + first + s.launch + left, at.y() - 0.5, label.width - left, s.height + 1.};
+    }
+    else
+      label = Process::NumberedLabel{index, name, room - least - mark - s.margin};
     launchRect = {x - s.lead, at.y(), s.lead + first + s.launch, content};
     x += first + s.launch;
     const double after = label.name.isEmpty() ? 0. : mark;
@@ -122,7 +139,7 @@ void SceneTag::layOut(
     textX = x;
     x += label.width + after;
     if(const double w = textWidth(quantization);
-       selected && !quantization.isEmpty() && width + w + 8. + cross_width + 3. <= room)
+       selected && !editor && !quantization.isEmpty() && width + w + 8. + cross_width + 3. <= room)
     {
       wait = quantization;
       waitRect = {x + icon_gap - 3., at.y(), w + 6., content};
@@ -227,7 +244,10 @@ void SceneTag::paint(
     label.paintNumber(p, line, fill, color);
     p.restore();
     label.paintName(p, line, ink);
-    if(trigger != TriggerLook::None && !launchRect.isEmpty()
+    if(editor && !typedRect.isEmpty())
+      editor->draw(
+          p, {typedRect.x(), line.y(), typedRect.width(), line.height()}, ink);
+    if(trigger != TriggerLook::None && !editor && !launchRect.isEmpty()
        && textX + label.width + trigger_mark_width + style->margin <= rect.right() + 0.5)
       paintTriggerMark(
           p, {textX + label.width + trigger_mark_width / 2., middle}, trigger);

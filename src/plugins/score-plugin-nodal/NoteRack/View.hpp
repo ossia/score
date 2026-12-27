@@ -2,6 +2,7 @@
 #include <Process/FullViewIcon.hpp>
 #include <Process/LayerView.hpp>
 #include <Process/Style/Level.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <Scenario/DialogWidget/PickProcess.hpp>
 
@@ -12,6 +13,7 @@
 #include <NoteRack/Process.hpp>
 
 #include <QBasicTimer>
+#include <QPointer>
 
 #include <bitset>
 #include <functional>
@@ -100,6 +102,7 @@ public:
 
   //! Types the name of a pad over the one that is there.
   void editName(int32_t pad, std::function<void(QString)> done);
+  Process::TextEditor* editor() const noexcept { return m_editor; }
 
   void setAlone(bool b);
   double padsHeight() const noexcept;
@@ -207,6 +210,8 @@ private:
   QRectF titleRect(const NoteRack::Pad& pad) const noexcept;
   //! What is left for the name of a pad, before its ports or its note
   QRectF nameRect(const NoteRack::Pad& pad) const noexcept;
+  QRectF typedPlace(const NoteRack::Pad& pad) const noexcept;
+  bool isTyped(int32_t pad, bool inBar) const noexcept;
   //! The pad whose title is pointed at, if it opens
   std::optional<Process::TitleLine> title() const;
   //! All of a small one is its title.
@@ -237,6 +242,10 @@ private:
   Hit m_hover;
   std::optional<QPointF> m_mouse;
   Process::FullViewIcon m_open;
+  //! Of the name of this pad, in the bar or on the pad
+  QPointer<Process::TextEditor> m_editor;
+  int32_t m_typedPad{};
+  bool m_typedInBar{};
   std::optional<Hit> m_drop;
   //! What is dragged fills these ones.
   std::bitset<128> m_filled;

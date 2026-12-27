@@ -11,9 +11,11 @@
 #include <ossia/detail/algorithms.hpp>
 
 #include <QFile>
+#include <QGraphicsScene>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QPainter>
 
 #include <EffectSequencer/View.hpp>
@@ -24,6 +26,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/EffectSequencer.hpp>
+#include <score_test/Events.hpp>
 
 #include <cmath>
 #include <map>
@@ -626,5 +629,55 @@ TEST_CASE("Steps drawn: what is selected has the one border", "[step][ui][select
       v.view->selectAll();
       CHECK(row(paint(*v.view)) > size.width() / 2);
     }
+  });
+}
+
+TEST_CASE("Steps drawn: the name of a pattern is typed in its tab", "[step][ui][text]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using namespace score::test::effects;
+    using Part = EffectSequencer::View::Part;
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& m = make(*doc);
+    addLane(m, -1, laneGraphKey(), {}, doc->context());
+    auto patterns = m.patterns();
+    patterns[0].name = "Verse";
+    patterns.push_back(patterns[0]);
+    patterns.back().name = "Chorus";
+    m.setPatterns(patterns);
+    QGraphicsScene scene;
+    auto v = new EffectSequencer::View{m, nullptr};
+    scene.addItem(v);
+    v->setHeight(size.height());
+    v->setWidth(size.width());
+    const auto draw = [&] {
+      QImage img{QSize{400, 44}, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      scene.render(&p, img.rect(), QRectF{0., 0., 200., 22.});
+      return img;
+    };
+    const auto before = draw();
+    const auto next = v->rect({Part::PatternTab, 1});
+    std::optional<QString> done;
+    v->editName({Part::PatternTab, 0}, "Verse", [&](const QString& t) { done = t; });
+    Process::TextEditor* editor{};
+    for(auto item : v->childItems())
+      if(auto e = dynamic_cast<Process::TextEditor*>(item))
+        editor = e;
+    REQUIRE(editor);
+    CHECK(editor->line().text() == "Verse");
+    editor->line().setText("A longer name than this");
+    // The tab has the room for it: nothing is over the next one
+    const auto typed = v->rect({Part::PatternTab, 0});
+    CHECK(typed.right() < v->rect({Part::PatternTab, 1}).left());
+    CHECK(v->rect({Part::PatternTab, 1}).left() > next.left());
+    CHECK(typed.contains(editor->place().center()));
+    editor->finish(false);
+    score::test::run_events_for(50);
+    CHECK_FALSE(done);
+    CHECK(v->rect({Part::PatternTab, 1}) == next);
+    CHECK(draw() == before);
   });
 }

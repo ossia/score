@@ -61,10 +61,12 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneFlag
   QRectF launchRect() const noexcept;
   //! What the text is on
   QColor ground() const;
+  //! Of what is written in it
+  QRectF line() const noexcept;
   //! Where a name is typed, after the number
   QRectF editRect() const;
-  //! `tile`: of what launches it
-  void paint(QPainter& p, score::ButtonTile tile) const;
+  //! `tile`: of what launches it. `typed`: without its name, which is being typed.
+  void paint(QPainter& p, score::ButtonTile tile, bool typed = false) const;
 
   QRectF place;
   //! Without a number when there is no room

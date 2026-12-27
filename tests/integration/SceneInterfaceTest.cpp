@@ -86,6 +86,7 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QInputDialog>
+#include <QImage>
 #include <QPaintEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -2633,9 +2634,47 @@ TEST_CASE("scenes are edited in their row", "[integration][scenes][markers][gui]
     ev.setButton(Qt::LeftButton);
     ev.setPos({m.name(0), 5.});
     m.scene.sendEvent(&row, &ev);
-    CHECK(dialog()->textValue() == "A & B");
-    dialog()->setTextValue("Bridge");
-    dialog()->accept();
+    const auto editor = [&] {
+      Process::TextEditor* res{};
+      for(auto child : row.childItems())
+        if(auto e = dynamic_cast<Process::TextEditor*>(child); e && e->isVisible())
+          res = e;
+      return res;
+    };
+    const auto look = [&] {
+      QImage img{QSize{1200, 30}, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      m.scene.render(&p, img.rect(), row.mapRectToScene(QRectF{0., 0., 600., 15.}));
+      return img;
+    };
+    REQUIRE(editor());
+    CHECK(editor()->line().text() == "A & B");
+    // The tag draws it, at the place of the name
+    const auto selected = look();
+    editor()->line().deselect();
+    editor()->line().setReadOnly(true);
+    const auto plain = look();
+    CHECK(plain != selected);
+    editor()->finish(false);
+    process_events();
+    CHECK(stack.currentIndex() == steps);
+    CHECK(names(m.itv)[1] == "A & B");
+    {
+      const auto after = look();
+      // Of the first letters: other signs come after the name
+      const int left = int(2. * m.name(0)) - 6;
+      const int right = left + 6 + int(2. * Scenario::SceneTag::textWidth("A &"));
+      int different = 0;
+      for(int y = 2; y < 24; y++)
+        for(int x = left; x < right; x++)
+          different += plain.pixel(x, y) != after.pixel(x, y);
+      CHECK(different == 0);
+    }
+    m.scene.sendEvent(&row, &ev);
+    REQUIRE(editor());
+    editor()->line().setText("Bridge");
+    editor()->finish(true);
     process_events();
     CHECK(names(m.itv) == QStringList{"Verse", "Bridge"});
     CHECK(stack.currentIndex() == steps + 1);

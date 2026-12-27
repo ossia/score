@@ -163,12 +163,20 @@ QColor SceneFlag::ground() const
   return score::mix(sceneBackground(), color, current ? 0.38 : 0.22);
 }
 
+QRectF SceneFlag::line() const noexcept
+{
+  // In the middle of a pixel, as capitals of 7 pixels are
+  const double middle
+      = place.y() + std::floor((place.height() - band_height) / 2.) + 0.5;
+  return {place.x() + pole_width, middle - 8., width - pole_width, 16.};
+}
+
 QRectF SceneFlag::editRect() const
 {
   // Inside the border of what is selected
-  auto r = place.adjusted(
-      launches ? launchRect().width() : pole_width, 2., -2., -band_height - 2.);
+  auto r = line().adjusted(launches ? launchRect().width() - pole_width : 0., 0., 0., 0.);
   r.setLeft(r.left() + Process::NumberedLabel::nameLeft(index));
+  r.setRight(place.right() - 2.);
   if(trigger != TriggerLook::None)
     r.setRight(r.right() - trigger_mark_width);
   if(!wait.isEmpty())
@@ -176,7 +184,7 @@ QRectF SceneFlag::editRect() const
   return r;
 }
 
-void SceneFlag::paint(QPainter& p, score::ButtonTile tile) const
+void SceneFlag::paint(QPainter& p, score::ButtonTile tile, bool typed) const
 {
   const auto& skin = score::Skin::instance();
   const auto palette = QApplication::palette();
@@ -191,11 +199,8 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile) const
   if(label.number.isEmpty())
     return;
 
-  // In the middle of a pixel, as capitals of 7 pixels are
-  const double middle
-      = place.y() + std::floor((place.height() - band_height) / 2.) + 0.5;
-  const QRectF line{
-      place.x() + pole_width, middle - 8., width - pole_width, 16.};
+  const auto line = this->line();
+  const double middle = line.center().y();
   const auto ink = score::inkOn(palette, fill);
   if(!launches)
   {
@@ -208,8 +213,11 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile) const
     paintOnPlay(p, {place.x() + pole_width + 3., middle}, ink);
   paintSceneLaunch(
       p, {launch - scene_launch_width / 2. - 0.5, middle}, fill, look, tile);
-  label.paint(
-      p, {launch, line.y(), line.right() - launch, line.height()}, fill, color, ink);
+  const QRectF written{launch, line.y(), line.right() - launch, line.height()};
+  if(typed)
+    label.paintNumber(p, written, fill, color);
+  else
+    label.paint(p, written, fill, color, ink);
   p.setFont(skin.Medium8Pt);
   double right = place.right();
   if(trigger != TriggerLook::None)

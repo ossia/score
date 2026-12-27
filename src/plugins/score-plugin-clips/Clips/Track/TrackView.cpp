@@ -26,7 +26,7 @@
 #include <score/widgets/Pixmap.hpp>
 
 #include <QFontMetricsF>
-#include <QGraphicsProxyWidget>
+#include <QLineEdit>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
@@ -671,6 +671,7 @@ void View::paint_impl(QPainter* painter) const
     paintDrop(p, view);
   if(m_cut)
     paintCut(p);
+  paintTyped(p, view);
 
   if(m_area)
   {
@@ -790,7 +791,7 @@ void View::paintClip(
   const auto& name = clip.metadata().getName();
   const bool two = body.height() >= text_height + 2.;
 
-  if(auto named = nameRect(item, view); !named.isEmpty())
+  if(auto named = nameRect(item, view); !named.isEmpty() && !isTyped(clip))
   {
     if(clip.muted() && named.left() - r.left() >= icon_size)
       p.drawPixmap(
@@ -1298,33 +1299,74 @@ void View::keyPressEvent(QKeyEvent* event)
     event->ignore();
 }
 
+bool View::isTyped(const TrackClip& clip) const noexcept
+{
+  return m_editor && m_editor->isVisible() && m_typed == &clip;
+}
+
+QRectF View::typedPlace(const RowItem& item, const QRectF& view) const
+{
+  constexpr double least_width = 48., most_width = 180., least_height = 14.;
+  auto res = nameRect(item, view);
+  if(res.isEmpty())
+  {
+    const auto titled = title(item);
+    res = QRectF{
+              titled.x() + 3., titled.y(), titled.width() - 3., lineTop(rect(item)) - titled.y()}
+          & view;
+  }
+  if(res.isEmpty())
+    return {};
+  // Next to a narrow clip, the room that the text needs
+  const double typed
+      = isTyped(*item.clip) ? QFontMetricsF{score::Skin::instance().Medium7Pt}.horizontalAdvance(
+                                  m_editor->line().text())
+                                  + 4.
+                            : 0.;
+  res.setWidth(std::max(res.width(), std::clamp(typed, least_width, most_width)));
+  if(res.height() < 8.)
+    res.setHeight(least_height);
+  return res;
+}
+
+void View::paintTyped(QPainter& p, const QRectF& view) const
+{
+  if(!m_typed || !isTyped(*m_typed))
+    return;
+  const auto& clip = *m_typed;
+  const auto& all = items();
+  const auto item = ossia::find_if(all, [&](const RowItem& i) { return i.clip == &clip; });
+  if(item == all.end())
+    return;
+  const auto where = typedPlace(*item, view);
+  // Wider than its clip, it is over the next one
+  if(!rect(*item).contains(where))
+    p.fillRect(
+        where.adjusted(-1., 0., 0., 0.),
+        clipLook(clip, m_hovered == &clip, !missingFile(m_painters, clip.clip()).isEmpty())
+            .body);
+  m_editor->draw(p, where, score::Skin::instance().Light.color());
+}
+
 void View::rename(const TrackClip& clip, std::function<void(QString)> done)
 {
+  auto view = boundingRect();
+  if(scene() && !scene()->views().empty())
+  {
+    const auto v = scene()->views().front();
+    view &= mapFromScene(v->mapToScene(v->viewport()->rect()).boundingRect())
+                .boundingRect();
+  }
   QRectF where;
   for(const auto& item : items())
     if(item.clip == &clip)
-    {
-      auto view = boundingRect();
-      if(scene() && !scene()->views().empty())
-      {
-        const auto v = scene()->views().front();
-        view &= mapFromScene(v->mapToScene(v->viewport()->rect()).boundingRect())
-                    .boundingRect();
-      }
-      where = nameRect(item, view);
-      if(where.isEmpty())
-        where = title(item) & view;
-      where.setHeight(std::max(where.height(), 14.));
-    }
-  where.setWidth(std::max(where.width(), 48.));
+      where = typedPlace(item, view);
+  Process::EditedText look;
+  look.font = score::Skin::instance().Medium7Pt;
+  look.drawnByItem = true;
   m_editor = Process::editText(
-      *this, where, clip.metadata().getName(), std::move(done),
-      Process::EditedText{[this, c = QPointer{&clip}] {
-    return c ? clipLook(
-                   *c, m_hovered == c, !missingFile(m_painters, c->clip()).isEmpty())
-                   .body
-             : Process::GridStyle::instance().header;
-  }});
+      *this, where, clip.metadata().getName(), std::move(done), look);
+  m_typed = &clip;
 }
 
 void View::dragEnterEvent(QGraphicsSceneDragDropEvent* event)

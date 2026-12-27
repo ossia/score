@@ -2,6 +2,7 @@
 #include <Process/FullViewIcon.hpp>
 #include <Process/LayerView.hpp>
 #include <Process/Style/GridStyle.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/SceneFlag.hpp>
@@ -26,7 +27,6 @@
 #include <vector>
 #include <verdigris>
 
-class QGraphicsProxyWidget;
 namespace Process
 {
 class Port;
@@ -160,7 +160,7 @@ public:
   //! What the name is on
   [[nodiscard]] QColor ground(CellIndex cell) const;
   //! Of a name
-  [[nodiscard]] QGraphicsProxyWidget* editor() const noexcept { return m_editor; }
+  [[nodiscard]] Process::TextEditor* editor() const noexcept { return m_editor; }
 
   void rightPressed(QPointF pos) E_SIGNAL(SCORE_PLUGIN_CLIPS_TEST_EXPORT, rightPressed, pos)
   //! Neither the mouse nor the keyboard say anymore when what is held is released.
@@ -277,10 +277,12 @@ private:
   [[nodiscard]] score::ButtonTile tile(bool hovered) const noexcept;
   [[nodiscard]] CellIndex editedCell() const;
   void placeEditor();
+  //! Its name is being typed, and drawn as such
+  [[nodiscard]] bool isTyped(CellIndex cell) const;
+  void paintTyped(QPainter& p) const;
   void updateBlinking();
   [[nodiscard]] std::optional<Id<Process::Scene>> pendingScene() const;
   void redrawPending(const Id<Process::Scene>& scene);
-  [[nodiscard]] bool isSelected(CellIndex i) const;
   [[nodiscard]] QString help(const Hit& h) const;
   [[nodiscard]] QString spotHelp(const Hit& h) const;
   [[nodiscard]] QString triggerHelp(const Hit& h) const;
@@ -323,7 +325,7 @@ private:
   std::optional<int> m_volume;
   QString m_quantization;
   double m_rate{};
-  QPointer<QGraphicsProxyWidget> m_editor;
+  QPointer<Process::TextEditor> m_editor;
   std::pair<std::optional<Id<Lane>>, std::optional<Id<Process::Scene>>> m_edited;
   QMetaObject::Connection m_scrolled;
   QTimer m_blinking;

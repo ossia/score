@@ -355,24 +355,32 @@ void View::editName(int32_t id, std::function<void(QString)> done)
     return;
   selectPad(id);
   Process::EditedText look;
+  look.drawnByItem = true;
   auto r = rect({Part::Name});
-  if(r.isEmpty())
-  {
-    // As it is written on the pad
-    const auto on = rect({Part::Pad, pad->note, id});
-    r = on.adjusted(name_left, 2., -3., -2.);
-    if(on.height() >= tall_pad)
-      r = {r.x(), on.y() + 2., r.width(), 14.};
-    look.ground = [this, id] {
-      const auto pad = m_model.pad(id);
-      return pad ? padBody(*pad, NoteRack::isEnabled(m_model.pads(), *pad)) : style().header;
-    };
-  }
+  m_typedPad = id;
+  m_typedInBar = !r.isEmpty();
+  if(m_typedInBar)
+    look.font = skin().Bold10Pt;
   else
   {
-    look.font = skin().Bold10Pt;
+    r = typedPlace(*pad);
+    if(rect({Part::Pad, pad->note, id}).height() < tall_pad)
+      look.font = skin().Medium7Pt;
   }
-  Process::editText(*this, r, m_model.padName(*pad), std::move(done), look);
+  m_editor = Process::editText(*this, r, m_model.padName(*pad), std::move(done), look);
+}
+
+bool View::isTyped(int32_t pad, bool inBar) const noexcept
+{
+  return m_editor && m_editor->isVisible() && m_typedPad == pad && m_typedInBar == inBar;
+}
+
+QRectF View::typedPlace(const NoteRack::Pad& pad) const noexcept
+{
+  const auto on = rect({Part::Pad, pad.note, pad.id});
+  const auto line = titleRect(pad);
+  return on.height() >= tall_pad ? line
+                                 : QRectF{line.x(), on.y(), line.width(), on.height()};
 }
 
 void View::setAlone(bool b)
@@ -940,6 +948,7 @@ void View::paintPad(QPainter& p, int note) const
                               : nameOf(m_model, pad);
     const double right = buttons.left(r, pad.mute, pad.solo);
     auto named = nameRect(pad);
+    const bool typed = isTyped(pad.id, false);
     const auto shortened = m_hover == h ? m_open.textWidth() : std::nullopt;
     if(shortened)
       named.setWidth(*shortened);
@@ -951,10 +960,17 @@ void View::paintPad(QPainter& p, int note) const
             QBrush{enabled ? tint.content : mix(body, tint.content, 0.4)});
       p.setFont(sk.Medium8Pt);
       p.setPen(pen);
-      Process::paintSignals(
-          p, titleRect(pad), widthOf(p.font(), nameOf(m_model, pad)),
-          signalsOf(m_model, pad));
-      drawName(p, named, name, shortened.has_value());
+      if(typed)
+      {
+        m_editor->draw(p, typedPlace(pad), pen.color());
+      }
+      else
+      {
+        Process::paintSignals(
+            p, titleRect(pad), widthOf(p.font(), nameOf(m_model, pad)),
+            signalsOf(m_model, pad));
+        drawName(p, named, name, shortened.has_value());
+      }
       p.setFont(sk.Medium7Pt);
       p.setPen(empty ? pen : QPen{mix(style().label, style().light, light)});
       score::drawTextIn(
@@ -965,7 +981,7 @@ void View::paintPad(QPainter& p, int note) const
       p.setFont(sk.Medium7Pt);
       const double line = std::max(right - text.x(), 0.);
       const bool room = name.isEmpty() || line >= 60.;
-      if(room)
+      if(room && !typed)
       {
         p.setPen(empty ? pen : QPen{mix(style().label, style().light, light)});
         score::drawTextIn(
@@ -973,7 +989,10 @@ void View::paintPad(QPainter& p, int note) const
             name.isEmpty() ? Qt::AlignLeft : Qt::AlignRight, notesText(pad, r.width()));
       }
       p.setPen(pen);
-      drawName(p, named, name, shortened.has_value());
+      if(typed)
+        m_editor->draw(p, typedPlace(pad), pen.color());
+      else
+        drawName(p, named, name, shortened.has_value());
     }
     p.setFont(sk.Medium8Pt);
     if(!mute.isEmpty())
@@ -1117,7 +1136,10 @@ void View::paintBar(QPainter& p) const
       = m_hover.part == Part::Name ? m_open.textWidth() : std::nullopt;
   if(shortened)
     named.setWidth(*shortened);
-  drawName(p, named, m_model.padName(pad), shortened.has_value());
+  if(isTyped(pad.id, true))
+    m_editor->draw(p, rect({Part::Name}), p.pen().color());
+  else
+    drawName(p, named, m_model.padName(pad), shortened.has_value());
   p.setFont(sk.Medium8Pt);
 
   value(Part::Note, noteName(pad.note));

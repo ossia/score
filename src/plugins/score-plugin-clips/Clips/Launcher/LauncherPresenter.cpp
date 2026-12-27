@@ -51,7 +51,6 @@
 #include <QClipboard>
 #include <QCursor>
 #include <QDrag>
-#include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QKeyEvent>
 #include <QMainWindow>

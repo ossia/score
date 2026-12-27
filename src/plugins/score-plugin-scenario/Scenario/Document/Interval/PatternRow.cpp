@@ -5,6 +5,7 @@
 #include <Process/Scene/ScenePatterns.hpp>
 #include <Process/Style/GridStyle.hpp>
 #include <Process/Style/NumberedLabel.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
@@ -23,6 +24,7 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QFontMetricsF>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
 #include <QPointer>
@@ -41,6 +43,9 @@ constexpr double tab_height = 16.;
 constexpr double tab_width = 22.;
 constexpr double tab_margin = 5.;
 constexpr double max_tab_width = 90.;
+//! Of a name while it is typed
+constexpr double least_typed = 40.;
+constexpr double max_typed = 180.;
 }
 
 //! Around the number and the name: the same as that of another, or left out
@@ -65,17 +70,27 @@ double PatternTab::width(double most) const
       around + Process::NumberedLabel{number, name, most - around}.width, tab_width - 2.);
 }
 
-void PatternTab::paint(QPainter& p, const QRectF& r, bool shown, bool hovered) const
+QRectF PatternTab::nameRect(const QRectF& r) const
+{
+  const double sign = signWidth(*this);
+  return r.adjusted(
+      tab_margin + sign + Process::NumberedLabel::nameLeft(number), 0.,
+      -tab_margin - (spare ? sign : 0.), 0.);
+}
+
+void PatternTab::paint(
+    QPainter& p, const QRectF& r, bool shown, bool hovered, bool typed) const
 {
   const auto& style = Process::GridStyle::instance();
   const double opacity = p.opacity();
-  if(dim && !shown)
+  if(dim && !shown && !typed)
     p.setOpacity(DimOpacity * opacity);
   style.toggle(p, r, {}, shown, hovered);
   const double sign = signWidth(*this);
   const Process::NumberedLabel label{
       number, name, r.width() - 2. * tab_margin - sign * (spare ? 2. : 1.)};
-  const double all = label.width + sign * (spare ? 2. : 1.);
+  const double all = typed ? r.width() - 2. * tab_margin
+                           : label.width + sign * (spare ? 2. : 1.);
   const double x = r.x() + std::round((r.width() - all) / 2.);
   const auto ink = style.buttonText(shown);
   if(sign > 0.)
@@ -89,7 +104,11 @@ void PatternTab::paint(QPainter& p, const QRectF& r, bool shown, bool hovered) c
           QStringLiteral(")"));
   }
   const auto ground = shown ? style.on : hovered ? style.hoveredButton : style.cell[0];
-  label.paint(p, {x + sign, r.y(), label.width, r.height()}, ground, color.value_or(style.on), ink);
+  const QRectF text{x + sign, r.y(), label.width, r.height()};
+  if(typed)
+    label.paintNumber(p, text, ground, color.value_or(style.on));
+  else
+    label.paint(p, text, ground, color.value_or(style.on), ink);
   p.setOpacity(opacity);
 }
 
@@ -123,12 +142,54 @@ void PatternRow::layout()
   m_edges.clear();
   m_edges.reserve(m_tabs.size() + 1);
   double x = 0.;
-  for(const auto& tab : m_tabs)
+  const int typed = typedTab();
+  for(int i = 0; i < std::ssize(m_tabs); i++)
   {
+    const auto& tab = m_tabs[i];
     m_edges.push_back(x);
-    x += tab.width(max_tab_width - 2.) + 2.;
+    if(i != typed)
+    {
+      x += tab.width(max_tab_width - 2.) + 2.;
+      continue;
+    }
+    const double name
+        = QFontMetricsF{score::Skin::instance().Medium8Pt}.horizontalAdvance(
+            m_editor->line().text());
+    const double around = 200. - tab.nameRect({0., 0., 200., tab_height}).width();
+    x += around + std::clamp(std::ceil(name) + 4., least_typed, max_typed) + 2.;
   }
   m_edges.push_back(x);
+}
+
+int PatternRow::typedTab() const noexcept
+{
+  if(!m_editor || !m_editor->isVisible())
+    return -1;
+  const auto it = ossia::find_if(m_tabs, [&](const PatternTab& tab) {
+    return tab.scene == m_typedScene && (tab.scene || tab.pattern == m_typedPattern);
+  });
+  return it != m_tabs.end() ? int(it - m_tabs.begin()) : -1;
+}
+
+void PatternRow::typeName(
+    QGraphicsItem& over, int index, std::function<void(QString)> done)
+{
+  if(!ossia::valid_index(index, m_tabs))
+    return;
+  const auto tab = m_tabs[index];
+  m_typedScene = tab.scene;
+  m_typedPattern = tab.pattern;
+  Process::EditedText look;
+  look.drawnByItem = true;
+  m_editor = Process::editText(
+      over, tab.nameRect(rect({Part::Tab, index})), tab.name, std::move(done), look);
+  const auto follow = [this] {
+    layout();
+    changed();
+  };
+  connect(&m_editor->line(), &QLineEdit::textChanged, this, follow);
+  connect(m_editor, &QObject::destroyed, this, follow);
+  follow();
 }
 
 void PatternRow::updateWaiting()
@@ -165,7 +226,8 @@ double PatternRow::end() const noexcept
 
 double PatternRow::offset() const noexcept
 {
-  const int shown = tabOf(m_tabs, m_shown);
+  const int typed = typedTab();
+  const int shown = typed >= 0 ? typed : tabOf(m_tabs, m_shown);
   if(shown < 0 || shown + 1 >= std::ssize(m_edges))
     return 0.;
   const double room = end();
@@ -238,7 +300,10 @@ void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
       continue;
     const auto& tab = m_tabs[i];
     const bool shown = tab.pattern >= 0 && tab.pattern == m_shown;
-    tab.paint(p, r, shown, hovered == h);
+    const bool typed = i == typedTab();
+    tab.paint(p, r, shown, hovered == h, typed);
+    if(typed)
+      m_editor->draw(p, tab.nameRect(r), style.buttonText(shown));
     if(tab.pattern >= 0
        && (tab.pattern == m_playing || tab.pattern == m_next || tab.pattern == m_waiting))
       style.playingMark(p, r, shown, tab.pattern != m_playing);

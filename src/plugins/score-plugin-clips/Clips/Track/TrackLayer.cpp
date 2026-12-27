@@ -17,7 +17,8 @@
 
 #include <ossia/detail/algorithms.hpp>
 
-#include <QGraphicsProxyWidget>
+#include <QFontMetricsF>
+#include <QPainter>
 
 #include <algorithm>
 #include <utility>
@@ -92,6 +93,15 @@ void HeaderDelegate::showArm()
     m_arm->setPixmaps(on, pixmaps.record_off);
 }
 
+void HeaderDelegate::paint(
+    QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
+{
+  if(m_editor && m_editor->isVisible() && m_lastPen)
+    m_editor->draw(*painter, m_editor->place(), m_lastPen->color());
+  else
+    DefaultHeaderDelegate::paint(painter, option, widget);
+}
+
 void HeaderDelegate::updateText()
 {
   const auto& meta = m_model.metadata();
@@ -120,20 +130,17 @@ QRectF HeaderDelegate::nameRect() const
 void HeaderDelegate::editName()
 {
   delete m_editor.data();
-  const auto where = nameRect();
-  // Over the line of its color
-  auto r = where.adjusted(0., 0., 0., -2.);
+  // On the line of the text that is there
+  const auto& font = score::Skin::instance().Medium8Pt;
+  const QFontMetricsF metrics{font};
+  const double middle = 2. + metrics.ascent() - metrics.capHeight() / 2.;
+  const auto name = nameRect();
+  const double width
+      = std::min(std::max(name.width(), 120.), boundingRect().right() - name.x());
   Process::EditedText look;
-  if(const auto interval
-     = qobject_cast<const Scenario::IntervalModel*>(m_model.parent()))
-    look.ground = [interval = QPointer{interval}] {
-      return interval
-                 ? interval->metadata().getColor().getBrush().darker300.brush.color()
-                 : Process::GridStyle::instance().header;
-    };
-  r.setWidth(std::min(std::max(r.width(), 120.), boundingRect().right() - r.x()));
+  look.drawnByItem = true;
   m_editor = Process::editText(
-      *this, r, m_model.metadata().getName(),
+      *this, QRectF{name.x(), middle - 8., width, 16.}, m_model.metadata().getName(),
       [track = QPointer{&m_model}, &ctx = m_context.commandStack](const QString& name) {
     if(track && !name.isEmpty() && name != track->metadata().getName())
       CommandDispatcher<>{ctx}.submit(

@@ -33,6 +33,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/graphics/RightClickWidget.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
@@ -45,7 +46,6 @@
 #include <ossia/detail/flicks.hpp>
 
 #include <QApplication>
-#include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSceneWheelEvent>
@@ -205,12 +205,12 @@ void text(
   const auto shown = p.fontMetrics().elidedText(t, Qt::ElideRight, int(r.width()));
   if(shown == QStringLiteral("\u2026"))
     return;
-  const auto metrics = p.fontMetrics();
-  // At the right, what is drawn ends there
-  const double x = align & Qt::AlignRight
-                       ? r.right() - metrics.tightBoundingRect(shown).right() - 1.
-                       : r.x();
   p.setPen(pen);
+  if(!(align & Qt::AlignRight))
+    return score::drawTextIn(p, r, Qt::AlignLeft, shown);
+  // At the right, what is drawn ends there
+  const double x
+      = r.right() - p.fontMetrics().tightBoundingRect(shown).right() - 1.;
   p.drawText(QPointF{std::round(x), baselineIn(r, p.font())}, shown);
 }
 
@@ -1129,12 +1129,6 @@ void View::setVolumeShown(std::optional<int> lane)
   update();
 }
 
-bool View::isSelected(CellIndex i) const
-{
-  const auto clip = m_cells.at(i);
-  return clip && clip->selection.get();
-}
-
 void View::showCell(CellIndex cell)
 {
   const auto l = layout();
@@ -1202,16 +1196,15 @@ void View::edit(CellIndex cell, const QString& text, std::function<void(QString)
 {
   // Validates what it has, and deletes itself
   if(m_editor)
-    m_editor->clearFocus();
+    m_editor->finish(true);
   const auto& lanes = m_launcher.lanes();
   m_edited = {
       ossia::valid_index(cell.lane, lanes) ? std::optional{lanes[cell.lane].id}
                                            : std::nullopt,
       ossia::valid_index(cell.row, rows()) ? std::optional{rows()[cell.row].scene}
                                            : std::nullopt};
-  Process::EditedText look{[this] { return ground(editedCell()); }};
-  if(cell.lane < 0)
-    look.color = score::inkOn(QApplication::palette(), ground(cell));
+  Process::EditedText look;
+  look.drawnByItem = true;
   m_editor = Process::editText(*this, nameRect(cell), text, std::move(done), look);
   placeEditor();
 }
@@ -1253,10 +1246,28 @@ void View::placeEditor()
     r.moveLeft(std::max(x, std::min(r.left(), width() - squeezed_editor)));
   }
   r &= shown;
-  // Hidden, it would lose the keyboard and end
-  m_editor->setOpacity(r.width() < 4. || r.height() < 4. ? 0. : 1.);
-  if(!r.isEmpty())
-    m_editor->setGeometry(r);
+  // Out of sight, it keeps the keyboard
+  m_editor->setPlace(r.width() < 4. || r.height() < 4. ? QRectF{r.topLeft(), QSizeF{}} : r);
+}
+
+bool View::isTyped(CellIndex cell) const
+{
+  return m_editor && m_editor->isVisible() && editedCell() == cell;
+}
+
+void View::paintTyped(QPainter& p) const
+{
+  if(!m_editor || !m_editor->isVisible() || m_editor->place().isEmpty())
+    return;
+  const auto cell = editedCell();
+  const auto where = m_editor->place();
+  // Wider than its cell, it is over the next ones
+  if(!rect(cell).contains(where))
+    p.fillRect(where.adjusted(-2., 0., 0., 0.), ground(cell));
+  m_editor->draw(
+      p, where,
+      cell.lane < 0 ? score::inkOn(QApplication::palette(), ground(cell))
+                    : score::Skin::instance().Light.color());
 }
 
 void View::paint_impl(QPainter* painter) const
@@ -1396,6 +1407,8 @@ void View::paint_impl(QPainter* painter) const
     if(m_launcher.recording())
       paintIntoTracks(p, part(Spot::Record).center(), style.playing(style.header));
   }
+
+  paintTyped(p);
 
   if(m_area)
   {
@@ -1564,14 +1577,15 @@ void View::paintClip(
 
   // The name, and what is about to happen
   QRectF title = titleOf(in);
+  const bool typed = isTyped(m_cells.indexOf(clip.id()));
   if(!picture.isEmpty())
     title.setRight(picture.left() - 3.);
-  if(clip.launch().mode != default_launch_mode)
+  if(!typed && clip.launch().mode != default_launch_mode)
     paintMode(
         p, takeMark(title, mark_width).center(), clip.launch().mode, skin.LightGray);
-  if((status.waiting == clip.id() || stopping) && status.wait)
+  if(!typed && (status.waiting == clip.id() || stopping) && status.wait)
     paintWait(p, title, *status.wait);
-  else if(tall && missing.isEmpty())
+  else if(!typed && tall && missing.isEmpty())
   {
     // Next to the button, where a picture is at the right
     const bool alone = !picture.isEmpty();
@@ -1588,7 +1602,7 @@ void View::paintClip(
   if(m_hovered.clip == &clip)
     if(const auto width = m_open.textWidth())
       title.setWidth(*width);
-  const auto& name = clip.metadata().getName();
+  const auto name = typed ? QString{} : clip.metadata().getName();
   if(missing.isEmpty())
     text(p, title, name, skin.Light.main.pen_cosmetic);
   else if(tall)
@@ -1596,7 +1610,7 @@ void View::paintClip(
     text(p, title, name, skin.Warn3.main.pen_cosmetic);
     text(p, contentOf(in), tr("File not found"), skin.Light.main.pen_cosmetic);
   }
-  else
+  else if(!typed)
     text(p, title, tr("%1: file not found").arg(name), skin.Warn3.main.pen_cosmetic);
 
   p.setOpacity(base);
@@ -1742,10 +1756,11 @@ std::optional<Process::TitleLine> View::title() const
       cell, *m_hovered.clip, m_launcher.status(lanes[m_hovered.at.lane].id),
       QFontMetrics{font});
   return Process::TitleLine{
-      .corner = {std::round(where.x()), baselineIn(where, font) - QFontMetricsF{font}.ascent()},
+      .corner = where.topLeft(),
       .font = &font,
       .text = m_hovered.clip->metadata().getName(),
-      .right = where.right()};
+      .right = where.right(),
+      .box = where};
 }
 
 void View::showStatus()
@@ -1861,7 +1876,8 @@ void View::paintLane(QPainter& p, const Lane& lane, int index, const QRectF& r) 
   const auto volume = rect(Spot::Volume, {index, -1});
   auto [title, taken] = laneLine(index);
   const auto name = laneName(m_launcher.lanes(), lane);
-  if(isTall(r))
+  const bool typed = isTyped({index, -1});
+  if(isTall(r) && !typed)
     title.setRight(
         title.right()
         - Process::paintSignals(
@@ -1876,11 +1892,12 @@ void View::paintLane(QPainter& p, const Lane& lane, int index, const QRectF& r) 
         Process::iconColor(lane.ignoresScenes ? On : Off, style.header));
     title.setRight(std::min(title.right(), sign.left() - 2.));
   }
-  text(
-      p, title,
-      m_volume == index ? Process::levelToText(Process::Level::Volume, lane.gain)
-                        : name,
-      skin.Light.main.pen_cosmetic);
+  if(!typed)
+    text(
+        p, title,
+        m_volume == index ? Process::levelToText(Process::Level::Volume, lane.gain)
+                          : name,
+        skin.Light.main.pen_cosmetic);
 
   if(!volume.isEmpty())
   {
@@ -1946,7 +1963,7 @@ void View::paintScene(QPainter& p, const Row& row, const QRectF& r) const
     p.restore();
     paintNoNote(p, {shown.place.right() + 5., r.center().y()}, skin.Gray);
   }
-  shown.paint(p, tile(over));
+  shown.paint(p, tile(over), isTyped({-1, index}));
   p.setFont(skin.Medium8Pt);
 }
 

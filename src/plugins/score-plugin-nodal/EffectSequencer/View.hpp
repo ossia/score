@@ -6,6 +6,7 @@
 #include <Process/StepGrid/StepFields.hpp>
 #include <Process/StepGrid/StepLayout.hpp>
 #include <Process/Style/Level.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <score/tools/BarsDrag.hpp>
 
@@ -13,6 +14,8 @@
 
 #include <EffectSequencer/LaneDrop.hpp>
 #include <EffectSequencer/Model.hpp>
+
+#include <QPointer>
 
 #include <functional>
 #include <optional>
@@ -366,6 +369,9 @@ private:
   Hit m_hover;
   std::optional<QPointF> m_mouse;
   Process::FullViewIcon m_open;
+  //! Of the name of this lane
+  QPointer<Process::TextEditor> m_editor;
+  int32_t m_typedLane{};
   QPointF m_origin;
   double m_bottom{};
   int32_t m_selected{};

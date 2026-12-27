@@ -1,10 +1,12 @@
 #pragma once
 #include <Process/Scene/Scene.hpp>
+#include <Process/TextEditor.hpp>
 
 #include <score/widgets/ApplicationStyle.hpp>
 
 #include <QColor>
 #include <QObject>
+#include <QPointer>
 #include <QRectF>
 #include <QString>
 
@@ -16,6 +18,7 @@
 #include <optional>
 #include <vector>
 
+class QGraphicsItem;
 class QMenu;
 class QPainter;
 namespace Process
@@ -53,8 +56,11 @@ struct PatternTab
 
   //! For all of it, at most `most`
   [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT double width(double most) const;
+  //! `typed`: without its name, which is being typed
   SCORE_PLUGIN_SCENARIO_EXPORT void
-  paint(QPainter& p, const QRectF& r, bool shown, bool hovered) const;
+  paint(QPainter& p, const QRectF& r, bool shown, bool hovered, bool typed = false) const;
+  //! In its rectangle, of the name that is typed
+  [[nodiscard]] QRectF nameRect(const QRectF& r) const;
 };
 //! In the order in which they are shown
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT std::vector<PatternTab>
@@ -105,16 +111,25 @@ public:
   //! `tile`: of what adds a pattern, if it is hovered
   void paint(QPainter& p, Hit hovered, score::ButtonTile tile) const;
 
+  //! Types a name in its tab, which gets the room for it. `over`: the view
+  void typeName(QGraphicsItem& over, int index, std::function<void(QString)> done);
+
   //! What it shows is another
   void changed() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, changed)
 
 private:
   void layout();
   void updateWaiting();
+  //! -1: none
+  [[nodiscard]] int typedTab() const noexcept;
   [[nodiscard]] double end() const noexcept;
   [[nodiscard]] double offset() const noexcept;
 
   const Process::ControlInlet& m_inlet;
+  QPointer<Process::TextEditor> m_editor;
+  //! What is typed is the name of this one
+  std::optional<Id<Process::Scene>> m_typedScene;
+  int m_typedPattern{-1};
   //! Where each tab starts, and where the last one ends
   std::vector<double> m_edges;
   std::vector<PatternTab> m_tabs;
