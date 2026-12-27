@@ -994,7 +994,16 @@ namespace detail
 {
 namespace
 {
-void appendNumber(std::string& out, double v, bool integral)
+void appendInteger(std::string& out, int64_t v)
+{
+  char buf[24];
+  if(auto res = std::to_chars(buf, buf + sizeof(buf), v); res.ec == std::errc{})
+    out.append(buf, res.ptr);
+}
+
+//! A float as it is: not widened, which with denormals flushed makes a
+//! subnormal 0
+void appendNumber(std::string& out, float v, bool integral)
 {
   if(!ossia::safe_isfinite(v))
   {
@@ -1002,14 +1011,10 @@ void appendNumber(std::string& out, double v, bool integral)
       out += v > 0 ? "inf" : "-inf";
     return;
   }
-  char buf[64];
   if(integral)
-  {
-    if(auto res = std::to_chars(buf, buf + sizeof(buf), int64_t(v)); res.ec == std::errc{})
-      out.append(buf, res.ptr);
-  }
-  else
-    out.append(buf, detail::shortestText(buf, float(v)));
+    return appendInteger(out, int64_t(v));
+  char buf[32];
+  out.append(buf, detail::shortestText(buf, v));
 }
 
 void appendValue(std::string& out, const ossia::value& v)
@@ -1020,7 +1025,7 @@ void appendValue(std::string& out, const ossia::value& v)
       appendNumber(out, *v.target<float>(), false);
       break;
     case ossia::val_type::INT:
-      appendNumber(out, *v.target<int>(), true);
+      appendInteger(out, *v.target<int>());
       break;
     case ossia::val_type::BOOL:
       out += *v.target<bool>() ? "true" : "false";

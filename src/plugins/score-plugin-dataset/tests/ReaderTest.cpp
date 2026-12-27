@@ -2974,8 +2974,11 @@ TEST_CASE("Numbers are written as std::to_chars writes them", "[dataset][text]")
     explicit Mode(bool flush)
     {
       std::fegetenv(&env);
+      // Not what a -ffast-math start may have set already
       if(flush)
         ossia::disable_fpe();
+      else
+        ossia::reset_default_fpu_state();
     }
     ~Mode() { std::fesetenv(&env); }
   } mode{flushed};
@@ -3044,4 +3047,46 @@ TEST_CASE("Numbers are written as std::to_chars writes them", "[dataset][text]")
   }
   CHECK(differ == 0);
 #endif
+}
+
+// The text of a cell, as the grid, the import preview and the clipboard show
+// it: a subnormal float as it is, with denormals flushed as score runs.
+TEST_CASE("The text of a cell keeps a subnormal number with denormals flushed", "[dataset][text]")
+{
+  float subnormal;
+  const uint32_t bits = 1;
+  std::memcpy(&subnormal, &bits, sizeof(subnormal));
+  // Stored as a float: a double narrowed with denormals flushed, as a
+  // -ffast-math program may start, would already be 0
+  const float half = 0.5f;
+  TableBuilder b{1};
+  b.setName(0, "x");
+  b.list(0, std::span{&subnormal, 1});
+  b.endRow();
+  b.list(0, std::span{&half, 1});
+  b.endRow();
+  const auto t = b.finalize();
+  REQUIRE(t);
+
+  // A whole number of a generic cell keeps its digits, past those of a float
+  TableBuilder g{1};
+  g.setName(0, "v");
+  g.value(0, ossia::value{16'777'217});
+  g.endRow();
+  const auto generic = g.finalize();
+  REQUIRE(generic);
+
+  struct Flushed
+  {
+    std::fenv_t env{};
+    Flushed()
+    {
+      std::fegetenv(&env);
+      ossia::disable_fpe();
+    }
+    ~Flushed() { std::fesetenv(&env); }
+  } flushed;
+  CHECK(detail::cellText(*t, 0, 0) == "1e-45");
+  CHECK(detail::cellText(*t, 0, 1) == "0.5");
+  CHECK(detail::cellText(*generic, 0, 0) == "16777217");
 }
