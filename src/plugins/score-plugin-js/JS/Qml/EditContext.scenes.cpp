@@ -116,9 +116,42 @@ void EditJsContext::launchScene(QObject* interval, QJSValue scene, QJSValue opti
 {
   if(!readArguments("launchScene", {&interval}, {&scene}, {&options}))
     return;
+  if(options.isObject() && options.hasProperty(QStringLiteral("moveTo")))
+    return launchAndMove(interval, scene, options);
   Process::SceneRequest r;
   r.scene = sceneName(scene);
   requestScene(interval, std::move(r), options, "launchScene");
+}
+
+void EditJsContext::launchAndMove(
+    QObject* interval, const QJSValue& scene, const QJSValue& options)
+{
+  constexpr auto function = "launchScene";
+  const auto itv = sceneOwner(interval, function);
+  const auto s = itv ? sceneArgument(*itv, scene, function) : nullptr;
+  std::optional<double> rate;
+  if(!s || !checkOptions(options, function, {"quantize", "quantization", "moveTo"})
+     || !quantizeOption(options, function, rate))
+    return;
+  if(!itv->sceneStatus().running)
+    return raise(QStringLiteral("Editor.%1: %2 is not playing")
+                     .arg(QLatin1String(function), describeObject(itv)));
+  using enum Scenario::SceneMove;
+  const auto to = options.property(QStringLiteral("moveTo")).toString();
+  const auto move = to == u"first"      ? std::optional{First}
+                    : to == u"previous" ? std::optional{Previous}
+                    : to == u"next"     ? std::optional{Next}
+                    : to == u"nearest"  ? std::optional{Nearest}
+                                        : std::nullopt;
+  if(!move)
+    return raise(
+        QStringLiteral("Editor.%1: moveTo is first, previous, next or nearest, not \"%2\"")
+            .arg(QLatin1String(function), to));
+  const auto marker = Scenario::markerOf(*itv, s->id, *move);
+  if(!marker)
+    return raise(QStringLiteral("Editor.%1: no such marker of \"%2\" in %3")
+                     .arg(QLatin1String(function), scene.toString(), describeObject(itv)));
+  Scenario::playFromMarker(*itv, *marker, rate, Process::SceneAsker::Script);
 }
 
 void EditJsContext::nextScene(QObject* interval, QJSValue options)

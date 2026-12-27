@@ -14,6 +14,8 @@
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 
+#include <QMenu>
+
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/MusicalGrid.hpp>
@@ -209,6 +211,91 @@ void launchOrStartScene(const IntervalModel& interval, int index)
   if(const auto plug
      = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>())
     plug->execution().playIntervalAtDate(&itv, TimeVal::zero());
+}
+
+void playFromMarker(
+    const IntervalModel& interval, const Process::SceneMarker& marker,
+    std::optional<double> asked, Process::SceneAsker asker)
+{
+  const auto s = interval.scenes();
+  const auto scene = s ? s->find(marker.scene) : nullptr;
+  const auto plug
+      = score::GUIAppContext().findGuiApplicationPlugin<ScenarioApplicationPlugin>();
+  if(!scene || !plug || !interval.reaches(marker.date))
+    return;
+  auto& exec = plug->execution();
+  const double rate = asked.value_or(sceneQuantization(interval, *scene));
+  auto& itv = const_cast<IntervalModel&>(interval);
+  if(interval.executing())
+  {
+    if(rate > 0.)
+      itv.setWaitingMarker(marker.date);
+    itv.sceneRequested(
+        {.scene = s->indexOf(scene->id),
+         .quantization = rate,
+         .kind = Process::SceneRequest::Move,
+         .asker = asker});
+  }
+  else if(!interval.followsMarkers() && !interval.sceneStatus().running)
+  {
+    // What is pressed plays, even if the markers are off
+    itv.setSceneStatus({.pending = scene->id, .pendingAsker = asker});
+  }
+  exec.jumpInInterval(&itv, marker.date, rate, sceneLateTolerance(interval, *scene));
+  exec.resumeDocument();
+}
+
+std::optional<Process::SceneMarker> markerOf(
+    const IntervalModel& interval, const Id<Process::Scene>& scene, SceneMove move)
+{
+  const auto now = playDate(interval);
+  std::optional<Process::SceneMarker> before, after;
+  for(const auto& m : interval.sceneMarkers())
+  {
+    if(m.scene != scene || !interval.reaches(m.date))
+      continue;
+    if(move == SceneMove::First)
+      return m;
+    if(m.date <= now)
+      before = m;
+    else if(!after)
+      after = m;
+  }
+  switch(move)
+  {
+    case SceneMove::First:
+      break;
+    case SceneMove::Previous:
+      return before;
+    case SceneMove::Next:
+      return after;
+    case SceneMove::Nearest:
+      return !before || (after && after->date - now < now - before->date) ? after : before;
+  }
+  return std::nullopt;
+}
+
+void addLaunchAndMove(
+    QMenu& menu, const IntervalModel& interval, const Id<Process::Scene>& scene)
+{
+  if(!markerOf(interval, scene, SceneMove::First))
+    return;
+  auto to = menu.addMenu(QObject::tr("Launch and move to"));
+  to->setObjectName(QStringLiteral("LaunchAndMove"));
+  for(const auto& [move, text] :
+      {std::pair{SceneMove::First, QObject::tr("First")},
+       std::pair{SceneMove::Previous, QObject::tr("Previous")},
+       std::pair{SceneMove::Next, QObject::tr("Next")},
+       std::pair{SceneMove::Nearest, QObject::tr("Nearest")}})
+  {
+    auto act = to->addAction(text);
+    act->setEnabled(markerOf(interval, scene, move).has_value());
+    // From where it plays then
+    QObject::connect(act, &QAction::triggered, &interval, [&interval, scene, move = move] {
+      if(const auto m = markerOf(interval, scene, move))
+        playFromMarker(interval, *m);
+    });
+  }
 }
 
 void cancelScene(const IntervalModel& interval)

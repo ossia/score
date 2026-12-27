@@ -983,33 +983,7 @@ void SceneRow::launch(int scene)
 
 void SceneRow::playFrom(const Process::SceneMarker& marker)
 {
-  const auto scene = m_interval.scenes()->find(marker.scene);
-  if(!scene || !m_interval.reaches(marker.date))
-    return;
-  auto& exec = m_interval.context()
-                   .app.guiApplicationPlugin<ScenarioApplicationPlugin>()
-                   .execution();
-  const double rate = sceneQuantization(m_interval, *scene);
-  auto& itv = const_cast<IntervalModel&>(m_interval);
-  if(m_interval.executing())
-  {
-    if(rate > 0.)
-      itv.setWaitingMarker(marker.date);
-    itv.sceneRequested(
-        {.scene = m_interval.scenes()->indexOf(scene->id),
-         .quantization = rate,
-         .kind = Process::SceneRequest::Move,
-         .asker = Process::SceneAsker::Interface});
-  }
-  else if(!m_interval.followsMarkers() && !m_interval.sceneStatus().running)
-  {
-    // What is pressed plays, even if the markers are off
-    itv.setSceneStatus(
-        {.pending = scene->id, .pendingAsker = Process::SceneAsker::Interface});
-  }
-  exec.jumpInInterval(
-      &itv, marker.date, rate, sceneLateTolerance(m_interval, *scene));
-  exec.resumeDocument();
+  playFromMarker(m_interval, marker);
 }
 
 void SceneRow::removeMarker(TimeVal date)
@@ -1457,6 +1431,7 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
       const auto play = menu->addAction(tr("Play from here"));
       play->setEnabled(!isOut(at.index));
       connect(play, &QAction::triggered, this, [this, marker] { playFrom(marker); });
+      addLaunchAndMove(*menu, m_interval, marker.scene);
       addSceneActions(
           *menu->addMenu(tr("Change scene")), m_interval,
           [&itv = m_interval, date = marker.date](const Id<Process::Scene>& id) {
@@ -1495,6 +1470,7 @@ void SceneRow::openMenu(QPointF pos, QPoint screenPos, QWidget* widget)
         if(const auto s = itv.scenes())
           launchOrStartScene(itv, s->indexOf(id));
       });
+      addLaunchAndMove(*menu, m_interval, id);
       sceneActions(id);
       connect(
           menu->addAction(tr("Cut"), QKeySequence::Cut), &QAction::triggered, this,

@@ -205,13 +205,21 @@ int SceneLaunchBar::tagAt(QPointF pos) const noexcept
   return m_more.contains(pos) ? int(std::ssize(m_tags)) : -1;
 }
 
-void SceneLaunchBar::openMenu(QPoint global)
+void SceneLaunchBar::openMenu(QPoint global, int tag)
 {
   if(!m_interval)
     return;
   auto menu = new QMenu{this};
   menu->setAttribute(Qt::WA_DeleteOnClose);
   menu->setObjectName(QStringLiteral("ScenesMenu"));
+  const auto s = m_interval->scenes();
+  if(s && ossia::valid_index(tag, m_tags)
+     && ossia::valid_index(m_tags[tag].index, s->scenes))
+  {
+    const auto id = s->scenes[m_tags[tag].index].id;
+    addLaunchAndMove(*menu, *m_interval, id);
+    menu->addSeparator();
+  }
   addScenesToMenu(*menu, *m_interval, true);
   menu->popup(global);
 }
@@ -251,7 +259,7 @@ void SceneLaunchBar::leaveEvent(QEvent*)
 
 void SceneLaunchBar::contextMenuEvent(QContextMenuEvent* event)
 {
-  openMenu(event->globalPos());
+  openMenu(event->globalPos(), tagAt(event->pos()));
 }
 
 bool SceneLaunchBar::event(QEvent* event)

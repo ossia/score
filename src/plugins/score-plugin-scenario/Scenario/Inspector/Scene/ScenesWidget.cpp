@@ -524,6 +524,7 @@ void ScenesWidget::showMenu(int row, QPoint global)
   if(!running)
     score::setHelp(
         launch, tr("The interval does not play: start it to launch its scenes"));
+  addLaunchAndMove(*menu, m_interval, s->id);
   entry(tr("Play (Messages)"), [this](int i) {
     if(const auto s = scene(i))
       m_ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>()

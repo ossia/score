@@ -1512,6 +1512,10 @@ out("follow " + JSON.stringify(Score.sceneValues(inlet)));
 try { Score.launchScene(root, "Nowhere"); } catch(e) { out("refused " + e.message); }
 let undo = -1;
 const stop = Score.onSceneChanged(root, (scene, previous) => out("scene " + scene + " after " + previous));
+const moveTo = (to) => {
+  try { Score.launchScene(root, "Verse", {quantization: "now", moveTo: to}); out("went " + to); }
+  catch(e) { out("stays: " + e.message); }
+};
 const steps = [
   () => { undo = Score.undoIndex ? Score.undoIndex() : 0; Score.play(); },
   () => { Score.launchScene(root, "Verse", {quantization: "now"}); },
@@ -1522,7 +1526,9 @@ const steps = [
   () => { out("free " + Score.scenesHeld(root)); Score.holdScenes(root, true); },
   () => { out("held " + Score.scenesHeld(root)); Score.backToTimeline(root); },
   () => { out("back " + Score.scenesHeld(root)); },
-  () => { out("last " + Score.currentScene(root)); Score.undo(); out("undo " + JSON.stringify(Score.sceneValues(inlet))); out("END"); }
+  () => { out("last " + Score.currentScene(root)); Score.undo(); out("undo " + JSON.stringify(Score.sceneValues(inlet))); },
+  () => { Score.addSceneMarker(root, "Verse", 20000); moveTo("previous"); moveTo("elsewhere"); moveTo("next"); },
+  () => { out("moved " + Score.currentScene(root)); moveTo("next"); moveTo("previous"); out("END"); }
 ];
 let i = 0;
 const timer = Qt.createQmlObject("import QtQuick; Timer { interval: 500; repeat: true }", Score);
@@ -1573,4 +1579,11 @@ TEST_CASE("Scenes edited, followed and launched from the console", "[integration
   CHECK(l.contains("last Chorus"));
   // The last step was the table: playing added none
   CHECK(l.contains("undo undefined"));
+  // To the marker at 20 s: it is before what plays then
+  CHECK(startingWith(l, QLatin1String{"went "}) == QStringList{"went next", "went previous"});
+  const auto stays = startingWith(l, QLatin1String{"stays: "});
+  REQUIRE(stays.size() == 3);
+  CHECK(stays[1].contains("moveTo is first, previous, next or nearest"));
+  CHECK(stays[2].contains("no such marker of \"Verse\""));
+  CHECK(l.contains("moved Verse"));
 }

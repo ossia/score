@@ -1899,6 +1899,8 @@ void Presenter::fillSceneMenu(QMenu& menu, int row)
     });
     const auto src = Scenario::closestParentWithScenes(m_launcher);
     const auto scene = src ? src.settings->find(id) : nullptr;
+    if(src)
+      Scenario::addLaunchAndMove(menu, *src.interval, id);
     menu.addAction(tr("Play (Messages)"), this, [this, id] {
       const auto src = Scenario::closestParentWithScenes(m_launcher);
       if(const auto scene = src ? src.settings->find(id) : nullptr)

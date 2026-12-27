@@ -973,7 +973,8 @@ public:
 
   //! Launches a scene of a playing interval, never through the undo stack.
   //! `options`: `quantize`, as launch's. Default: what the
-  //! scenes of the interval say.
+  //! scenes of the interval say. `moveTo`: "first", "previous", "next" or "nearest", the
+  //! interval also goes to that marker of the scene, from where it plays.
   void launchScene(QObject* interval, QJSValue scene, QJSValue options);
   W_SLOT(launchScene, (QObject*, QJSValue, QJSValue))
   void launchScene(QObject* interval, QJSValue scene)
@@ -1433,6 +1434,8 @@ private:
   bool editScene(
       Scenario::IntervalModel& itv, Id<Process::Scene> scene,
       const QJSValue& settings, const char* function);
+  void launchAndMove(
+      QObject* interval, const QJSValue& scene, const QJSValue& options);
   void requestScene(
       QObject* obj, Process::SceneRequest request, const QJSValue& options,
       const char* function);

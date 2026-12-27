@@ -9,8 +9,10 @@
 #include <QString>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
+class QMenu;
 class QObject;
 class QPainter;
 class QRectF;
@@ -91,6 +93,31 @@ void launchScene(const IntervalModel& interval, int index);
 //! Same, and an interval that does not play starts with it, from its beginning.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void launchOrStartScene(const IntervalModel& interval, int index);
+
+//! The interval plays from a marker, once it gets to what a launch of its scene waits
+//! for, or to this `rate`.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void playFromMarker(
+    const IntervalModel& interval, const Process::SceneMarker& marker,
+    std::optional<double> rate = {},
+    Process::SceneAsker asker = Process::SceneAsker::Interface);
+
+//! Among the markers of a scene, from where the interval plays
+enum class SceneMove : uint8_t
+{
+  First,
+  Previous,
+  Next,
+  Nearest
+};
+//! Nothing if there is none that way
+SCORE_PLUGIN_SCENARIO_EXPORT
+std::optional<Process::SceneMarker> markerOf(
+    const IntervalModel& interval, const Id<Process::Scene>& scene, SceneMove move);
+//! "Launch and move to", for a scene that has a marker
+SCORE_PLUGIN_SCENARIO_EXPORT
+void addLaunchAndMove(
+    QMenu& menu, const IntervalModel& interval, const Id<Process::Scene>& scene);
 
 //! Same: what waits is not launched.
 SCORE_PLUGIN_SCENARIO_EXPORT

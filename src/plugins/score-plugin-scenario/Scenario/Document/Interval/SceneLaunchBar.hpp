@@ -33,7 +33,8 @@ private:
   void updateLooks();
   //! -1: none. The one that lists the others is after the last one.
   int tagAt(QPointF pos) const noexcept;
-  void openMenu(QPoint global);
+  //! `tag`: the one it is asked on
+  void openMenu(QPoint global, int tag = -1);
 
   void paintEvent(QPaintEvent*) override;
   void resizeEvent(QResizeEvent*) override;

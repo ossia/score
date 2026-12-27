@@ -1897,6 +1897,67 @@ TEST_CASE("a scene without a date opens as a marker does", "[integration][scenes
   });
 }
 
+TEST_CASE("a scene is launched and moves the interval to its markers", "[integration][scenes][markers][launch][gui]")
+{
+  using enum Scenario::SceneMove;
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    Markers m{*doc};
+    const auto ms = [](double v) { return TimeVal::fromMsecs(v); };
+    m.itv.duration.setDefaultDuration(ms(20000));
+    m.itv.duration.setMaxInfinite(true);
+    m.disp.submit(new AddSceneMarker{m.itv, ms(2000), m.chorus});
+    m.disp.submit(new AddSceneMarker{m.itv, ms(4000), m.verse});
+    m.disp.submit(new AddSceneMarker{m.itv, ms(8000), m.chorus});
+    m.disp.submit(new AddSceneMarker{m.itv, ms(16000), m.chorus});
+    process_events();
+    const auto to = [&](Scenario::SceneMove move) {
+      const auto r = Scenario::markerOf(m.itv, m.chorus, move);
+      return r ? r->date.msec() : -1.;
+    };
+    CHECK(to(First) == 2000.);
+    CHECK(to(Previous) == -1.);
+    CHECK(to(Next) == 2000.);
+    CHECK(to(Nearest) == 2000.);
+    m.itv.duration.setPlayPercentage(9000. / 20000.);
+    CHECK(to(First) == 2000.);
+    CHECK(to(Previous) == 8000.);
+    CHECK(to(Next) == 16000.);
+    CHECK(to(Nearest) == 8000.);
+    m.itv.duration.setPlayPercentage(13000. / 20000.);
+    CHECK(to(Nearest) == 16000.);
+    m.itv.duration.setPlayPercentage(17000. / 20000.);
+    CHECK(to(Next) == -1.);
+    CHECK(to(Nearest) == 16000.);
+
+    auto& exec = app.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    QObject::disconnect(&exec, nullptr, nullptr, nullptr);
+    std::vector<double> from;
+    QObject::connect(
+        &exec, &Scenario::ScenarioExecution::jumpInInterval, &m.itv,
+        [&](Scenario::IntervalModel*, const TimeVal& t, double rate, double) {
+      CHECK(rate == Scenario::sceneQuantization(m.itv));
+      from.push_back(t.msec());
+    });
+    const auto choose = [&](QMenu& menu) {
+      auto sub = menu.findChild<QMenu*>("LaunchAndMove");
+      REQUIRE(sub);
+      const auto actions = sub->actions();
+      REQUIRE(actions.size() == 4);
+      CHECK(!actions[2]->isEnabled());
+      actions[1]->trigger();
+    };
+    m.menu(m.row(), m.name(0), choose);
+    CHECK(from == std::vector{16000.});
+    // Not for a scene without a marker
+    m.disp.submit(new AddScene{m.itv, QStringLiteral("Outro")});
+    process_events();
+    m.menu(m.row(), m.row().squareRect(2).center().x(), [&](QMenu& menu) {
+      CHECK(!menu.findChild<QMenu*>("LaunchAndMove"));
+    });
+  });
+}
+
 TEST_CASE("the signs of the row of scenes stay in their place", "[integration][scenes][markers][paint][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
