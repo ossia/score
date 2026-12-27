@@ -3477,7 +3477,7 @@ TEST_CASE("Effect sequencer editor: an effect that cannot be saved says so", "[e
       });
       e.menu("Save the effect in the library", e.at(Part::Name, 0));
       qInstallMessageHandler(old);
-      return said.filter("The effect is not saved").size();
+      return said.filter("The preset is not saved").size();
     };
     // A file where the folder goes
     QFile f{dir.filePath("packages")};
