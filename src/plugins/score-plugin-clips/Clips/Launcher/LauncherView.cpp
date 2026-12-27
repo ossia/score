@@ -30,6 +30,8 @@
 #include <Clips/Thumbnail.hpp>
 #include <Clips/Track/Copy.hpp>
 
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
+
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/graphics/RightClickWidget.hpp>
@@ -443,9 +445,11 @@ QString launchHelp(const LaunchSettings& launch)
   return res;
 }
 
-//! In the time of the interval of the launcher
+//! In the time of the interval of the launcher. 0 while score shows seconds
 double barDuration(const Model& launcher)
 {
+  if(!launcher.context().app.settings<Scenario::Settings::Model>().getMeasureBars())
+    return 0.;
   for(auto itv = Scenario::closestParentInterval(launcher.parent()); itv;
       itv = Scenario::closestParentInterval(itv->parent()))
     if(const auto& map = itv->timeSignatureMap(); itv->hasTimeSignature() && !map.empty())
@@ -509,6 +513,11 @@ View::View(const Model& launcher, const Process::Context& ctx, QGraphicsItem* pa
   connect(&m_blinking, &QTimer::timeout, this, [this] {
     if(const auto scene = pendingScene())
       redrawPending(*scene);
+  });
+  con(ctx.app.settings<Scenario::Settings::Model>(),
+      &Scenario::Settings::Model::MeasureBarsChanged, this, [this] {
+    m_bar = barDuration(m_launcher);
+    update();
   });
   showQuantization();
   refresh();
@@ -1602,9 +1611,9 @@ void View::paintClip(
         p, takeMark(title, mark_width).center(), clip.launch().mode, skin.LightGray);
   if(!typed && (status.waiting == clip.id() || stopping) && status.wait)
     paintWait(p, title, *status.wait);
-  else if(!typed && tall && missing.isEmpty())
+  else if(!typed && tall && missing.isEmpty() && m_hovered.clip == &clip)
   {
-    // Next to the button, where a picture is at the right
+    // Its place stays free otherwise. Next to the button, where a picture is at the right
     const bool alone = !picture.isEmpty();
     const double left = (stops ? stop.right() : button.right()) + 4.;
     const auto where
@@ -1730,11 +1739,12 @@ View::lengthIn(
   const TimeVal length = s.length.infinite() ? clip.clip().contentDuration() : s.length;
   if(length <= TimeVal::zero())
     return std::nullopt;
-  auto bars = QString::number(double(length.impl) / m_bar, 'g', 3);
-  const double w = std::max(9., font.horizontalAdvance(bars) + 2.);
+  auto shown = m_bar > 0. ? QString::number(double(length.impl) / m_bar, 'g', 3)
+                          : tr("%1 s").arg(length.sec(), 0, 'f', 2);
+  const double w = std::max(9., font.horizontalAdvance(shown) + 2.);
   if(room.width() < (alone ? w : 3. * w))
     return std::nullopt;
-  return std::pair{std::move(bars), w};
+  return std::pair{std::move(shown), w};
 }
 
 QRectF View::nameIn(

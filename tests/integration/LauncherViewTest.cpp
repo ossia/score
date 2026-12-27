@@ -74,6 +74,8 @@
 #include <Media/Sound/SoundModel.hpp>
 #include <Midi/MidiProcess.hpp>
 
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
+
 #include <score/widgets/ValidationPalette.hpp>
 #include <score/tools/GainScale.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -5887,5 +5889,41 @@ TEST_CASE("What adds a scene is as wide as the cells under it", "[launcher][gui]
       CHECK(add.width() == below.width());
       CHECK(add.width() == f.view.rect({0, 0}).width());
     }
+  });
+}
+
+TEST_CASE("The length of a clip is there while it is pointed at, in the time that score shows", "[launcher][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    auto& settings = f.ctx.app.settings<Scenario::Settings::Model>();
+    const bool bars = settings.getMeasureBars();
+    auto& clip = f.clip(0, 0, "A name that has no room for all of its letters here");
+    const auto cell = f.view.rect({0, 0});
+    const QRectF end{cell.right() - 60., cell.top() + 14., 58., 18.};
+    const auto away = [&] { f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1})); };
+    const auto letters = [&] { return drawn(f, cell.adjusted(2., 14., -62., -30.)); };
+    CHECK(clip.clip().settings().length > TimeVal::zero());
+
+    std::vector<QImage> shown;
+    for(const bool musical : {true, false})
+    {
+      CAPTURE(musical);
+      settings.setMeasureBars(musical);
+      away();
+      const auto rest = drawn(f, end);
+      const auto name = letters();
+      const auto place = f.view.nameRect({0, 0});
+      f.mouse(QEvent::MouseMove, f.cell(0, 0));
+      shown.push_back(drawn(f, end));
+      CHECK(shown.back() != rest);
+      f.shot(musical ? "length-bars" : "length-seconds");
+      // Nothing else goes elsewhere
+      CHECK(letters() == name);
+      CHECK(f.view.nameRect({0, 0}) == place);
+      away();
+      CHECK(drawn(f, end) == rest);
+    }
+    CHECK(shown[0] != shown[1]);
+    settings.setMeasureBars(bars);
   });
 }
