@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Dataflow/PortType.hpp>
 #include <Process/Preset.hpp>
+#include <Process/ProcessMetadata.hpp>
 #include <Process/ProcessFlags.hpp>
 
 #include <QFrame>
@@ -56,6 +57,9 @@ struct PickerOptions
   //! Only those with every one of these ports, e.g. to replace a node without
   //! losing its cables
   std::vector<PortFilter> requiredPorts{};
+  //! How well a kind of process suits, by what it says of itself: those with the
+  //! highest are listed first. What is typed finds them as usual.
+  std::function<int(const Process::Descriptor&)> first{};
 };
 
 /**

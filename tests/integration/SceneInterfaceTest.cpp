@@ -4673,7 +4673,7 @@ TEST_CASE("a process dropped on a scene is in it, with its inspector", "[integra
       Scenario::ObjectItemModel tree{ctx, nullptr};
       tree.setSelected({selected});
       const auto found = tree.match(
-          tree.index(0, 0, {}), Qt::DisplayRole, process.metadata().getName(), -1,
+          tree.index(0, 0, {}), Qt::DisplayRole, Process::nameInHost(process), -1,
           Qt::MatchExactly | Qt::MatchRecursive);
       CHECK(found.size() == 1);
     }

@@ -11,6 +11,7 @@
 
 namespace score
 {
+struct ApplicationContext;
 struct GUIApplicationContext;
 struct DocumentContext;
 struct Dispatcher;
@@ -48,6 +49,13 @@ void pickProcess(
     const score::GUIApplicationContext& ctx, Process::ProcessFlags acceptable,
     std::function<void(const Library::PickedProcess&)> picked,
     Library::PickerOptions options = {});
+
+//! Names the new process as the library does, when it would only show its kind:
+//! a shader, a script...
+SCORE_PLUGIN_SCENARIO_EXPORT
+void keepPickedName(
+    const Process::ProcessModel& process, const QString& name,
+    const score::ApplicationContext& ctx, score::Dispatcher& disp);
 
 //! Adds the picked process to `interval` in a new slot, with its preset if one
 //! was picked; its node goes at `pos` in the node view, or where a new one

@@ -188,7 +188,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 const Process::ProcessModel* addChildProcess(
     const score::DocumentContext& ctx, const Process::ProcessModel& host,
     const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
-    const Process::Preset* preset = nullptr);
+    const Process::Preset* preset = nullptr, const QString& pickedName = {});
 
 class ScenarioEditor final : public score::ObjectEditor
 {

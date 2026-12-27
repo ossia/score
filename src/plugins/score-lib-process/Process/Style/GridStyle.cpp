@@ -311,12 +311,26 @@ QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const
   return color;
 }
 
-void GridStyle::emptyPlace(QPainter& p, const QRectF& in, Place place) const
+static bool hasSign(const QRectF& place) noexcept
+{
+  return place.width() >= 16. && place.height() >= 14.;
+}
+
+QRectF GridStyle::emptyPlaceSign(const QRectF& in) noexcept
+{
+  constexpr double side = 24.;
+  const auto r = emptyPlaceRect(in);
+  if(!hasSign(r))
+    return r;
+  return QRectF{r.center() - QPointF{side / 2., side / 2.}, QSizeF{side, side}} & r;
+}
+
+void GridStyle::emptyPlace(
+    QPainter& p, const QRectF& in, Place place, score::ButtonTile tile) const
 {
   const auto r = emptyPlaceRect(in);
   frame(p, r, place);
-  if((place == Place::Hovered || place == Place::Lands) && r.width() >= 16.
-     && r.height() >= 14.)
-    add(p, r, score::ButtonTile::None);
+  if((place == Place::Hovered || place == Place::Lands) && hasSign(r))
+    add(p, r, tile);
 }
 }

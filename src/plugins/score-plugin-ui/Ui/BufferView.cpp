@@ -163,10 +163,7 @@ void Node::inputAboutToFinish(
     rb.pending = false;
   }
 
-  score::gfx::BufferView buf;
-  for(auto* e : p.edges)
-    if((buf = r.bufferForInput(*e)))
-      break;
+  const auto buf = r.bufferForInput(p);
 
   const Layout l = layout();
   if(!buf || buf.byte_size <= 0 || buf.byte_offset < 0

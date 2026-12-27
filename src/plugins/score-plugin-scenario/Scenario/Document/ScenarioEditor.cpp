@@ -17,6 +17,7 @@
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Effect/EffectLayer.hpp>
 #include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
@@ -496,6 +497,18 @@ Process::ProcessHost* hostOfAll(const Selection& sel)
   return host;
 }
 
+//! For a host whose children are graphs, the one whose nodes are shown
+Process::ProcessHost*
+shownGraph(const QGraphicsView& view, const Process::ProcessHost& host)
+{
+  for(QGraphicsItem* item : view.scene()->items())
+    if(item->type() == Process::NodeItem::Type && item->isVisible())
+      if(QObject* graph = static_cast<const Process::NodeItem*>(item)->model().parent();
+         graph && graph->parent() == &host.hostProcess())
+        return Process::asHost(graph);
+  return nullptr;
+}
+
 //! An empty process that is only there to hold others. The type says it,
 //! whatever an older document saved.
 bool isEmptyPatch(const Process::ProcessHost& host, const score::DocumentContext& ctx)
@@ -558,7 +571,14 @@ bool ScenarioEditor::paste(
 
   QObject* const start = pasteStart(focusedObject, ctx);
 
-  auto pasteInHost = [&](Process::ProcessHost& host) {
+  auto pasteInHost = [&](Process::ProcessHost& to) {
+    // A lane or a pad: beside the graphs, nobody would see it nor hear it
+    const auto target = !to.mixesGraphs() ? &to
+                        : pres            ? shownGraph(pres->view().view(), to)
+                                          : nullptr;
+    if(!target)
+      return false;
+    auto& host = *target;
     auto json = readJson(mime.data("text/plain"));
     if(!json.IsObject() || !json.HasMember("Processes") || !json["Processes"].IsArray())
       return false;
@@ -1408,7 +1428,7 @@ bool ScenarioEditor::remove(
 const Process::ProcessModel* addChildProcess(
     const score::DocumentContext& ctx, const Process::ProcessModel& parent,
     const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
-    const Process::Preset* preset)
+    const Process::Preset* preset, const QString& pickedName)
 {
   auto host = parent.asHost();
   if(!host)
@@ -1418,6 +1438,8 @@ const Process::ProcessModel* addChildProcess(
                               : m.createChildProcess(parent, key, data, pos);
   if(!created)
     return nullptr;
+  score::Dispatcher_T disp{m};
+  keepPickedName(*created, pickedName, ctx.app, disp);
   const auto id = created->id();
   auto& children = host->childProcesses();
   if(auto child = children.find(id); child != children.end())

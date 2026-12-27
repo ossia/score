@@ -701,13 +701,21 @@ struct ProcessPicker::Impl
   {
     const auto& entries = snapshot->entries;
     accepted.assign(entries.size() + 1, 0);
+    suited.assign(entries.size(), 0);
     ossia::hash_map<const Process::ProcessModelFactory*, bool> kinds;
+    ossia::hash_map<const Process::ProcessModelFactory*, int> suits;
     for(std::size_t i = 0; i < entries.size(); i++)
     {
       auto [it, inserted] = kinds.try_emplace(entries[i].factory, false);
       if(inserted)
         it->second = acceptsKind(*entries[i].factory);
       accepted[i + 1] = accepted[i] + (it->second ? 1 : 0);
+      if(!options.first || !it->second)
+        continue;
+      auto [suit, added] = suits.try_emplace(entries[i].factory, 0);
+      if(added)
+        suit->second = options.first(entries[i].factory->descriptor(QString{}));
+      suited[i] = suit->second;
     }
 
     // The ranks of the last ones picked, read once
@@ -721,6 +729,15 @@ struct ProcessPicker::Impl
           recentRank[it->second] = int(r);
           recentRows.push_back(Row{it->second});
         }
+    suitedFirst(recentRows.begin(), recentRows.end());
+  }
+
+  //! Each group keeps its order
+  void suitedFirst(std::vector<Row>::iterator from, std::vector<Row>::iterator to) const
+  {
+    if(options.first)
+      std::ranges::stable_sort(
+          from, to, std::greater{}, [this](const Row& r) { return suited[r.entry]; });
   }
 
   ProcessPicker& self;
@@ -734,6 +751,8 @@ struct ProcessPicker::Impl
 
   //! Prefix sums of the entries accepted here, for counts by folder
   std::vector<int> accepted;
+  //! What PickerOptions::first says of each
+  std::vector<int> suited;
   std::vector<int> recentRank;
   std::vector<Row> recentRows;
   bool refreshQueued{};
@@ -833,9 +852,14 @@ struct ProcessPicker::Impl
     addFolders(snapshot->roots, nullptr);
     all = addSpecial(0, QObject::tr("All"), All, std::size_t(accepted.back()));
     all->setData(0, GroupEndRole, true);
-    QTreeWidgetItem* first = categories->topLevelItem(1);
+    QTreeWidgetItem* first = options.first ? all : categories->topLevelItem(1);
     if(!recentRows.empty())
-      first = addSpecial(0, QObject::tr("Recent"), Recent, recentRows.size());
+    {
+      const auto recent
+          = addSpecial(0, QObject::tr("Recent"), Recent, recentRows.size());
+      if(!options.first || suited[recentRows.front().entry] == std::ranges::max(suited))
+        first = recent;
+    }
     return first ? first : all;
   }
 
@@ -869,6 +893,7 @@ struct ProcessPicker::Impl
     for(int i = begin; i < end; i++)
       if(isAccepted(i))
         rows.push_back(Row{i});
+    suitedFirst(rows.begin(), rows.end());
     return rows;
   }
 
@@ -887,10 +912,12 @@ struct ProcessPicker::Impl
     if(prefix)
       name = prefix->isEmpty() ? folder.name : *prefix + QStringLiteral(" / ") + folder.name;
     bool headed = !name;
+    std::ptrdiff_t own = 0;
     for(int e : folder.own)
     {
       if(!isAccepted(e))
         continue;
+      own++;
       if(!headed)
       {
         rows.push_back(Row{-1, -1, int(headings.size())});
@@ -899,6 +926,7 @@ struct ProcessPicker::Impl
       }
       rows.push_back(Row{e});
     }
+    suitedFirst(rows.end() - own, rows.end());
     for(int sub : folder.folders)
       folderRows(sub, name ? name : QString{}, rows, headings);
   }

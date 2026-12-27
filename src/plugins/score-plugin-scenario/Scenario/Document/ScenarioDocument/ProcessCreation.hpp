@@ -53,9 +53,6 @@ firstOutletOfType(const Process::ProcessModel& proc, Process::PortType type) noe
 SCORE_PLUGIN_SCENARIO_EXPORT
 const Process::Outlet* firstSignalOutlet(const Process::ProcessModel& proc) noexcept;
 
-//! What AddChildProcess gives a child, until its node is laid out
-inline constexpr QSizeF newChildSize{100., 100.};
-
 //! Where a process added to a host without a place goes: in a row, right of
 //! those it has.
 SCORE_PLUGIN_SCENARIO_EXPORT

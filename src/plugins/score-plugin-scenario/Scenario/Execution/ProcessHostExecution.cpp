@@ -62,6 +62,35 @@ bool child_processes::follows_host(const child_state& st) const noexcept
   return st.running ? st.with_host : (auto_start && !m_host_running);
 }
 
+void child_processes::set_gate(
+    const ossia::time_process& p, ossia::step_gate* gate) noexcept
+{
+  if(auto st = find(p))
+    st->gate = gate;
+}
+
+void child_processes::set_starts(
+    const ossia::time_process& p, const request_cuts* starts) noexcept
+{
+  auto st = find(p);
+  if(!st)
+    return;
+  const bool stops = st->starts && !starts;
+  st->starts = starts;
+  if(stops && st->running && st->with_host)
+  {
+    st->start = ossia::time_value{};
+    const_cast<ossia::time_process&>(p).transport(m_host_date);
+    st->jumped = true;
+  }
+}
+
+void child_processes::set_idle(const ossia::time_process& p, bool idle) noexcept
+{
+  if(auto st = find(p))
+    st->idle = idle;
+}
+
 void child_processes::run(ossia::time_process& p, const ossia::token_request& req)
 {
   if(auto scenes = p.followed_scenes())
@@ -76,6 +105,62 @@ void child_processes::flush(const ossia::time_process& p) noexcept
     scenes->flush_deferred(p);
 }
 
+void child_processes::run_from_starts(
+    ossia::time_process& p, child_state& st, const ossia::token_request& req)
+{
+  if(std::exchange(st.was_idle, false))
+    st.jumped = true;
+  ossia::token_request left = req;
+  const auto play = [&](const ossia::token_request& part) {
+    ossia::token_request tk = part;
+    tk.prev_date = part.prev_date - st.start;
+    tk.date = part.date - st.start;
+    tk.discontinuity = std::exchange(st.jumped, false) || part.discontinuity;
+    st.date = tk.date;
+    st.show(tk.date.impl);
+    run(p, tk);
+  };
+  if(!req.backward())
+    for(const auto& cut : *st.starts)
+    {
+      const auto at = req.prev_date + cut.at;
+      if(at < left.prev_date || at > req.date || (at == req.date && at != req.prev_date))
+        continue;
+      if(at > left.prev_date)
+      {
+        ossia::token_request before = left;
+        before.date = at;
+        before.musical_end_position = left.musical_position_at(at);
+        ossia::token_request after = left;
+        after.prev_date = at;
+        after.musical_start_position = before.musical_end_position;
+        after.offset += at - left.prev_date;
+        after.discontinuity = false;
+        after.start_discontinuous = false;
+        if(left.start_sample >= 0 && left.length_sample >= 0)
+        {
+          const auto end = left.start_sample + left.length_sample;
+          const auto sample
+              = std::clamp(int32_t(cut.sample), left.start_sample, int32_t(end));
+          before.length_sample = sample - left.start_sample;
+          after.start_sample = sample;
+          after.length_sample = end - sample;
+        }
+        play(before);
+        left = after;
+      }
+      flush(p);
+      const ossia::seek_scope scope{
+          ossia::seek_scope::silent, int32_t(cut.sample), req.speed};
+      p.transport(ossia::time_value{});
+      if(p.node)
+        p.node->request_all_notes_off();
+      st.start = at;
+      st.jumped = true;
+    }
+  play(left);
+}
+
 void child_processes::state(const ossia::token_request& req)
 {
   m_host_date = req.date;
@@ -84,6 +169,9 @@ void child_processes::state(const ossia::token_request& req)
     auto st = find(*process);
     if(!st)
       continue;
+    std::optional<ossia::request_gate> gate;
+    if(st->gate)
+      gate.emplace(*st->gate);
     if(st->stopping)
     {
       // Started again after the stop in the same tick: a restart.
@@ -125,6 +213,19 @@ void child_processes::state(const ossia::token_request& req)
     }
     if(!st->running)
       continue;
+
+    if(st->with_host && st->idle)
+    {
+      st->was_idle = true;
+      continue;
+    }
+    if(st->with_host && st->starts)
+    {
+      run_from_starts(*process, *st, req);
+      continue;
+    }
+    if(std::exchange(st->was_idle, false))
+      process->transport(req.prev_date);
 
     if(st->with_host)
     {
@@ -258,7 +359,10 @@ void child_processes::offset(ossia::time_value date)
     if(!st)
       continue;
     if(follows_host(*st))
+    {
+      st->start = ossia::time_value{};
       process->offset(date);
+    }
     else if(st->running && date >= st->start)
       process->offset(date - st->start);
   }
@@ -278,7 +382,10 @@ void child_processes::transport(ossia::time_value date)
     if(!st)
       continue;
     if(follows_host(*st))
+    {
+      st->start = ossia::time_value{};
       process->transport(date);
+    }
     else if(st->running)
     {
       // Moving before the point where the script started the child stops it.
@@ -329,6 +436,7 @@ void child_processes::loop(ossia::time_value date)
       continue;
     if(st->with_host)
     {
+      st->start = ossia::time_value{};
       process->transport(date);
       if(process->node)
         process->node->all_notes_off();

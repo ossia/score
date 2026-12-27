@@ -13,6 +13,10 @@
 #include <Nodal/PortsItem.hpp>
 #include <Nodal/Process.hpp>
 
+#include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <EffectSequencer/Execution.hpp>
+#include <EffectSequencer/Inspector.hpp>
+#include <EffectSequencer/Layer.hpp>
 
 #include <score/graphics/RectItem.hpp>
 #include <score/model/EntitySerialization.hpp>
@@ -202,16 +206,33 @@ std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
 {
   return instantiate_factories<
       score::ApplicationContext,
-      FW<Process::ProcessModelFactory, Nodal::ProcessFactory, Nodal::PortsFactory>,
-      FW<Process::LayerFactory, Nodal::LayerFactory, Nodal::PortsLayerFactory>,
+      FW<Process::ProcessModelFactory, Nodal::ProcessFactory, Nodal::PortsFactory,
+         EffectSequencer::ProcessFactory>,
+      FW<Process::LayerFactory, Nodal::LayerFactory, Nodal::PortsLayerFactory,
+         EffectSequencer::LayerFactory>,
       FW<Execution::ProcessComponentFactory, Nodal::ProcessExecutorComponentFactory,
-         Nodal::PortsExecutorFactory>,
+         Nodal::PortsExecutorFactory, EffectSequencer::ExecutorFactory>,
+      FW<Inspector::InspectorWidgetFactory, EffectSequencer::InspectorFactory>,
+      FW<Process::InspectorExtension, EffectSequencer::LaneInspector>,
       FW<Scenario::NodeBlockFactory, Nodal::EmptyPortsFactory>,
       FW<Execution::OutputMixFactory, Nodal::SignalMixFactory>
       //, FW<score::PanelDelegateFactory, Nodal::PanelDelegateFactory>
       //, FW<LocalTree::ProcessComponentFactory,
       //   Nodal::LocalTreeProcessComponentFactory>
       >(ctx, key);
+}
+
+std::pair<const CommandGroupKey, CommandGeneratorMap> score_plugin_nodal::make_commands()
+{
+  using namespace EffectSequencer;
+  std::pair<const CommandGroupKey, CommandGeneratorMap> cmds{
+      EffectSequencer::CommandFactoryName(), CommandGeneratorMap{}};
+
+  ossia::for_each_type<
+#include <score_plugin_nodal_commands.hpp>
+      >(score::commands::FactoryInserter{cmds.second});
+
+  return cmds;
 }
 
 #include <score/plugins/PluginInstances.hpp>

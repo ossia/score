@@ -165,6 +165,28 @@ QString ProcessModel::prettyName() const noexcept
   return metadata().getName();
 }
 
+QString nameInHost(const ProcessModel& process)
+{
+  if(const auto host = asHost(static_cast<const QObject*>(process.parent())))
+    if(auto name = host->childName(process); !name.isEmpty())
+      return name;
+  return process.metadata().getName();
+}
+
+QString titleOf(const ProcessModel& process)
+{
+  const auto& meta = process.metadata();
+  if(meta.touchedName())
+    return meta.getName();
+  const auto kind = process.prettyShortName();
+  const auto name = process.prettyName();
+  const bool numbered
+      = name
+        == QStringLiteral("%1.%2").arg(kind).arg(
+            meta.instanceNumber().value_or(process.id().val()));
+  return name.isEmpty() || numbered ? kind : name;
+}
+
 void ProcessModel::setParentDuration(ExpandMode mode, const TimeVal& t) noexcept
 {
   switch(mode)

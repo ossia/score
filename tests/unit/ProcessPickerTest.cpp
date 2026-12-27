@@ -209,6 +209,104 @@ TEST_CASE("The keyboard alone picks a process and one of its presets", "[library
   });
 }
 
+TEST_CASE(
+    "What suits best is listed first, and searched as the rest", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QSettings{}.remove("Library/RecentProcesses");
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    const auto suits = [](const Process::Descriptor& d) {
+      const auto has = [](const auto& ports) {
+        return ports && ossia::contains(*ports, Process::PortType::Audio);
+      };
+      return has(d.inlets) ? has(d.outlets) ? 2 : 1 : 0;
+    };
+    // A scanned entry is named after the file, not its factory.
+    const auto& factories = ctx.interfaces<Process::ProcessFactoryList>();
+    const auto audio = ossia::find_if(factories, [&](const auto& f) {
+      return (f.flags() & Process::ProcessFlags::SupportsTemporal)
+             && !(f.flags() & Process::ProcessFlags::Deprecated)
+             && suits(f.descriptor({})) == 2;
+    });
+    REQUIRE(audio != factories.end());
+    Library::ProcessData file;
+    file.key = audio->concreteKey();
+    file.prettyName = "Picker audio file";
+    file.customData = "/a/file";
+    lib.rootNode().emplace_back(std::move(file), &lib.rootNode());
+    Library::PickerOptions options;
+    options.first = suits;
+    Picker plain{ctx, lib};
+    Picker p{ctx, lib, Process::ProcessFlags::SupportsTemporal, options};
+
+    // All of them, in the same order within each group
+    CHECK(p.categories->currentItem()->text(0) == "All");
+    plain.categories->setCurrentItem(plain.categories->topLevelItem(0));
+    const auto usual = plain.picker->processes();
+    const auto listed = p.picker->processes();
+    REQUIRE(usual.size() == listed.size());
+    CHECK(usual != listed);
+    // In library order, keep every entry, including homonyms and files
+    // whose display names differ from the name of their kind.
+    std::array<QStringList, 3> suited;
+    QStringList expected;
+    const auto visit = [&](auto& self, const Library::ProcessNode& parent) -> void {
+      for(const auto& child : parent)
+      {
+        if(const auto* f = factories.get(child.key))
+        {
+          const auto flags = f->flags();
+          if((flags & Process::ProcessFlags::SupportsTemporal)
+             && !(flags & Process::ProcessFlags::Deprecated))
+          {
+            expected << child.prettyName;
+            suited[suits(f->descriptor({}))] << child.prettyName;
+          }
+        }
+        self(self, child);
+      }
+    };
+    visit(visit, lib.rootNode());
+    CHECK(usual == expected);
+    CHECK(suited[2].contains("Picker audio file"));
+    CHECK_FALSE(suited[1].empty());
+    CHECK(listed == suited[2] + suited[1] + suited[0]);
+
+    for(auto picker : {&plain, &p})
+      picker->picker->setSearch("a");
+    CHECK(plain.picker->processes() == p.picker->processes());
+  });
+}
+
+TEST_CASE("The last ones picked open the list only when they suit", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QSettings{}.remove("Library/RecentProcesses");
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    const QString name = nameOf(ctx, automation);
+    {
+      Picker p{ctx, lib};
+      p.picker->setSearch(name);
+      REQUIRE(p.picker->accept());
+    }
+    const auto opensOn = [&](std::function<int(const Process::Descriptor&)> first) {
+      Library::PickerOptions options;
+      options.first = std::move(first);
+      Picker p{ctx, lib, Process::ProcessFlags::SupportsTemporal, options};
+      CHECK(p.picker->categories().front() == "Recent");
+      return p.categories->currentItem()->text(0);
+    };
+    const auto suits = [&](bool automations) {
+      return [=](const Process::Descriptor& d) {
+        return (d.prettyName == name) == automations ? 2 : 1;
+      };
+    };
+    CHECK(opensOn(suits(true)) == "Recent");
+    CHECK(opensOn(suits(false)) == "All");
+    CHECK(opensOn({}) == "Recent");
+  });
+}
+
 TEST_CASE("The categories list what the library has, and what was picked last", "[library][picker]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

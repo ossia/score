@@ -272,6 +272,18 @@ void MiniLayer::setVerticalScale(qreal s)
 }
 }
 
+void Process::LayerView::changeHelp(const QString& text)
+{
+  if(text == toolTip())
+    return;
+  setToolTip(text);
+  if(const auto window = score::GUIAppContext().mainWindow)
+  {
+    QStatusTipEvent ev{text};
+    QCoreApplication::sendEvent(window, &ev);
+  }
+}
+
 void Process::LayerView::mousePressEvent(QGraphicsSceneMouseEvent* event)
 {
   pressed(event->pos());
