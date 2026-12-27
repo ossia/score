@@ -37,23 +37,27 @@ void Minimap::setMinDistance(double d)
   m_minDist = d;
 }
 
+void Minimap::placeHandles(double l, double r)
+{
+  m_leftHandle = l;
+  m_rightHandle = r;
+  update();
+}
+
 void Minimap::setLeftHandle(double l)
 {
-  m_leftHandle = ossia::clamp(l, 0., m_rightHandle - m_minDist);
-  update();
+  placeHandles(ossia::clamp(l, 0., m_rightHandle - m_minDist), m_rightHandle);
 }
 
 void Minimap::setRightHandle(double r)
 {
-  m_rightHandle = ossia::clamp(r, m_leftHandle + m_minDist, m_width);
-  update();
+  placeHandles(m_leftHandle, ossia::clamp(r, m_leftHandle + m_minDist, m_width));
 }
 
 void Minimap::setHandles(double l, double r)
 {
-  m_leftHandle = ossia::clamp(l, 0., m_rightHandle - m_minDist);
-  m_rightHandle = ossia::clamp(r, m_leftHandle + m_minDist, m_width);
-  update();
+  const double left = ossia::clamp(l, 0., m_rightHandle - m_minDist);
+  placeHandles(left, ossia::clamp(r, left + m_minDist, m_width));
 }
 
 void Minimap::modifyHandles(double l, double r)
@@ -64,8 +68,7 @@ void Minimap::modifyHandles(double l, double r)
 
 void Minimap::restoreHandles(double l, double r)
 {
-  m_leftHandle = std::max(0., l);
-  m_rightHandle = std::min(r, m_width);
+  placeHandles(std::max(0., l), std::min(r, m_width));
   visibleRectChanged(m_leftHandle, m_rightHandle);
 }
 

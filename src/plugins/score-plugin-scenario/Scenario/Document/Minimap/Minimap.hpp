@@ -57,6 +57,7 @@ private:
   void hoverMoveEvent(QGraphicsSceneHoverEvent*) override;
   void hoverLeaveEvent(QGraphicsSceneHoverEvent*) override;
 
+  void placeHandles(double l, double r);
   bool onHandle(double handle, double x) const noexcept;
   QCursor cursorFor(double pos_x) const;
 

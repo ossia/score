@@ -349,6 +349,39 @@ TEST_CASE("The button after the overview shows half as much again", "[integratio
   });
 }
 
+TEST_CASE("The overview is drawn again whatever moves its handles", "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& map = presenterOf(*doc).view().minimap();
+    bool drawn{};
+    QObject::connect(
+        map.scene(), &QGraphicsScene::changed, &map, [&](const QList<QRectF>& region) {
+      for(const auto& r : region)
+        drawn |= r.contains(map.mapRectToScene(QRectF{map.leftHandle(), 5., 4., 5.}));
+    });
+    const auto moves = [&](auto f) {
+      map.setLargeView();
+      score::test::settle();
+      drawn = false;
+      f();
+      score::test::settle();
+      return drawn && map.leftHandle() > 100.;
+    };
+    const double width = map.width();
+    CHECK(moves([&] { map.setLeftHandle(width / 2.); }));
+    CHECK(moves([&] { map.setHandles(width / 2., width * 0.75); }));
+    CHECK(moves([&] { map.modifyHandles(width / 2., width * 0.75); }));
+    // As a zoom that is saved, boxes that are dropped, and what was recorded do
+    CHECK(moves([&] { map.restoreHandles(width / 2., width * 0.75); }));
+  });
+}
+
 TEST_CASE("Both ends of the overview are as easy to take", "[integration][gui][minimap]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
