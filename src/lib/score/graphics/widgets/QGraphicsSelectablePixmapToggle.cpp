@@ -86,17 +86,17 @@ void QGraphicsSelectablePixmapToggle::mouseReleaseEvent(QGraphicsSceneMouseEvent
 
 QGraphicsDraggablePixmap::QGraphicsDraggablePixmap(
     QPixmap pressed, QPixmap released, QGraphicsItem* parent)
-    : QGraphicsPixmapItem{released, parent}
+    : PixmapIconItem{released, parent}
     , m_pressed{std::move(pressed)}
     , m_released{std::move(released)}
 {
-  // TODO https://bugreports.qt.io/browse/QTBUG-77970
-  setShapeMode(QGraphicsPixmapItem::BoundingRectShape);
-  auto& skin = score::Skin::instance();
-  setCursor(skin.CursorPointingHand);
+}
 
-  if(std::fmod(qGuiApp->devicePixelRatio(), 1.0f) != 0.f)
-    this->setTransformationMode(Qt::SmoothTransformation);
+void QGraphicsDraggablePixmap::setPixmaps(QPixmap pressed, QPixmap released)
+{
+  m_pressed = std::move(pressed);
+  m_released = std::move(released);
+  setPixmap(m_released);
 }
 
 void QGraphicsDraggablePixmap::mousePressEvent(QGraphicsSceneMouseEvent* event)

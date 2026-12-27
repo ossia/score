@@ -389,6 +389,15 @@ bool ToolMenuActions::eventFilter(QObject* watched, QEvent* event)
 
 void ToolMenuActions::setExpandMode(ExpandMode mode)
 {
+  // Full when what is in the box is scaled with it, else empty
+  const bool scale = mode == ExpandMode::Scale;
+  setIcons(
+      m_scaleAction, QStringLiteral(":/icons/scale_content_on.png"),
+      scale ? QStringLiteral(":/icons/scale_content_hover.png")
+            : QStringLiteral(":/icons/scale_hover.png"),
+      QStringLiteral(":/icons/scale_tool_off.png"),
+      scale ? QStringLiteral(":/icons/scale_content_disabled.png")
+            : QStringLiteral(":/icons/scale_disabled.png"));
   switch(mode)
   {
     case ExpandMode::Scale: {

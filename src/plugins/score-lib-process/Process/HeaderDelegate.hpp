@@ -4,12 +4,16 @@
 
 #include <ossia/detail/small_vector.hpp>
 
+#include <memory>
+#include <optional>
+
 namespace Dataflow
 {
 class PortItem;
 }
 namespace Process
 {
+class NodeStateItem;
 class SCORE_LIB_PROCESS_EXPORT HeaderDelegate
     : public QObject
     , public Process::GraphicsShapeItem
@@ -61,6 +65,8 @@ protected:
   ossia::small_vector<Dataflow::PortItem*, 3> m_inPorts;
   double m_portStartX{};
   double m_portEndX{};
+  //! Between the buttons and the inlets
+  double m_portGap{};
   bool m_sel{};
 
   QString m_lastText;

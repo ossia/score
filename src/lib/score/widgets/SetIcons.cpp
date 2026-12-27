@@ -187,6 +187,15 @@ QIcon tintedIcon(QIcon icon)
   return tinted(std::move(icon));
 }
 
+//! Without a picture of its own, a button that is not available is as the others:
+//! in the grey of their pictures
+static QPixmap disabledIcon(
+    const QString& iconDisabled, const QString& iconOff, const QPixmap& off)
+{
+  return iconDisabled == iconOff ? score::inked(off, QColor{0x80, 0x80, 0x80})
+                                 : score::get_pixmap(iconDisabled);
+}
+
 static auto& iconMap()
 {
   static ossia::hash_map<std::tuple<QString, QString, QString, QString>, QIcon> icons;
@@ -209,7 +218,7 @@ void setIcons(
     QIcon icon;
     QPixmap on = score::get_pixmap(iconOn);
     QPixmap off = score::get_pixmap(iconOff);
-    QPixmap disable = score::get_pixmap(iconDisable);
+    QPixmap disable = disabledIcon(iconDisable, iconOff, off);
     icon.addPixmap(on, QIcon::Mode::Selected);
     if(enableHover)
     {
@@ -218,6 +227,7 @@ void setIcons(
     }
     icon.addPixmap(on, QIcon::Mode::Normal, QIcon::State::On);
     icon.addPixmap(disable, QIcon::Mode::Disabled);
+    icon.addPixmap(disable, QIcon::Mode::Disabled, QIcon::State::On);
     icon.addPixmap(off, QIcon::Mode::Normal);
     icon = tinted(std::move(icon));
     action->setIcon(icon);
@@ -241,13 +251,14 @@ void setIcons(
     QIcon icon;
     QPixmap on = score::get_pixmap(iconOn);
     QPixmap off = score::get_pixmap(iconOff);
-    QPixmap disable = score::get_pixmap(iconDisable);
+    QPixmap disable = disabledIcon(iconDisable, iconOff, off);
     QPixmap hover = score::get_pixmap(iconHover);
     icon.addPixmap(on, QIcon::Mode::Selected);
     icon.addPixmap(hover, QIcon::Mode::Active);
     icon.addPixmap(hover, QIcon::Mode::Active, QIcon::State::On);
     icon.addPixmap(on, QIcon::Mode::Normal, QIcon::State::On);
     icon.addPixmap(disable, QIcon::Mode::Disabled);
+    icon.addPixmap(disable, QIcon::Mode::Disabled, QIcon::State::On);
     icon.addPixmap(off, QIcon::Mode::Normal);
     icon = tinted(std::move(icon));
     action->setIcon(icon);
@@ -289,7 +300,7 @@ QIcon genIconFromPixmaps(
     QIcon icon;
     QPixmap on(score::get_pixmap(iconOn));
     QPixmap off(score::get_pixmap(iconOff));
-    QPixmap disabled(score::get_pixmap(iconDisabled));
+    QPixmap disabled = disabledIcon(iconDisabled, iconOff, off);
 
     icon.addPixmap(on, QIcon::Mode::Selected);
     icon.addPixmap(on, QIcon::Mode::Active);
@@ -298,6 +309,7 @@ QIcon genIconFromPixmaps(
     icon.addPixmap(on, QIcon::Mode::Active, QIcon::State::On);
     icon.addPixmap(off, QIcon::Mode::Normal);
     icon.addPixmap(disabled, QIcon::Mode::Disabled);
+    icon.addPixmap(disabled, QIcon::Mode::Disabled, QIcon::State::On);
 
     icon = tinted(std::move(icon));
     map.insert(std::make_pair(std::move(pair), icon));
@@ -321,7 +333,7 @@ QIcon genIconFromPixmaps(
     QIcon icon;
     QPixmap on(score::get_pixmap(iconOn));
     QPixmap off(score::get_pixmap(iconOff));
-    QPixmap disabled(score::get_pixmap(iconDisabled));
+    QPixmap disabled = disabledIcon(iconDisabled, iconOff, off);
     QPixmap hover(score::get_pixmap(iconHover));
 
     icon.addPixmap(on, QIcon::Mode::Selected);
@@ -331,6 +343,7 @@ QIcon genIconFromPixmaps(
     icon.addPixmap(on, QIcon::Mode::Selected, QIcon::State::On);
     icon.addPixmap(off, QIcon::Mode::Normal);
     icon.addPixmap(disabled, QIcon::Mode::Disabled);
+    icon.addPixmap(disabled, QIcon::Mode::Disabled, QIcon::State::On);
 
     icon = tinted(std::move(icon));
     map.insert(std::make_pair(std::move(pair), icon));

@@ -146,7 +146,7 @@ TEST_CASE("Surfaces keep their order on dark and light skins", "[style]")
   }
 }
 
-TEST_CASE("A checked choice sits on an orange tile, a toggle on a quieter one", "[style]")
+TEST_CASE("What is on sits on one tile, a choice as a setting", "[style]")
 {
   int argc = 1;
   char arg0[] = "test";
@@ -185,10 +185,14 @@ TEST_CASE("A checked choice sits on an orange tile, a toggle on a quieter one", 
   // Unchecked: no tile, whatever the base style draws
   CHECK(!orange(draw(QStyle::State_Off, &choice)));
   CHECK(!orange(draw(QStyle::State_Off, &toggle)));
-  // A toggle that is on: a tile of the accent too, quieter than the choice's
-  const QColor on = draw(QStyle::State_On, &toggle);
-  CHECK(orange(on));
-  CHECK(on.red() < chosen.red());
+  CHECK(draw(QStyle::State_On, &toggle) == chosen);
+  for(const auto* w : {&choice, &toggle})
+  {
+    CHECK(draw(QStyle::State_On | QStyle::State_MouseOver, w) == chosen);
+    const auto pressed = draw(QStyle::State_On | QStyle::State_Sunken, w);
+    CHECK(pressed == draw(QStyle::State_Sunken, w));
+    CHECK(!orange(pressed));
+  }
 }
 
 TEST_CASE("A field shows the accent only with the focus", "[style]")

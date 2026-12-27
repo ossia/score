@@ -343,7 +343,7 @@ void FullViewIntervalPresenter::setupSlot(
     slot.headerDelegate->setParentItem(slot.header);
     // slot.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsToShape);
     // slot.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsChildrenToShape);
-    slot.headerDelegate->setPos(30, 0);
+    slot.headerDelegate->setPos(SlotHeader::handleWidth(), 0);
   }
   {
     slot.footerDelegate = factory->makeFooterDelegate(proc, m_context);

@@ -7,6 +7,7 @@
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
+#include <score/widgets/SetIcons.hpp>
 
 #include <Process/Style/Pixmaps.hpp>
 

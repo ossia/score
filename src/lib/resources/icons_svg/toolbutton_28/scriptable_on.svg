@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28" version="1.1">
+  <title>scriptable_on</title>
+  <circle style="fill:#f6a019;stroke:none" cx="14" cy="14" r="2.5"/>
+  <path style="fill:none;stroke:#f6a019;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter" d="M 10.11,10.11 A 5.5,5.5 0 0 0 10.11,17.89 M 17.89,10.11 A 5.5,5.5 0 0 1 17.89,17.89 M 6.93,6.93 A 10,10 0 0 0 6.93,21.07 M 21.07,6.93 A 10,10 0 0 1 21.07,21.07"/>
+</svg>

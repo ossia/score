@@ -670,7 +670,7 @@ void TemporalIntervalPresenter::createCollapsedSlot(int pos, const Slot& slt)
       p.headerDelegate->setParentItem(p.header);
       // p.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsToShape);
       // p.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsChildrenToShape);
-      p.headerDelegate->setPos(15, 0);
+      p.headerDelegate->setPos(SlotHeader::handleWidth(), 0);
     }
 
     {
@@ -1025,7 +1025,7 @@ void TemporalIntervalPresenter::on_layerModelPutToFront(
                   QGraphicsItem::GraphicsItemFlag::ItemClipsToShape);
               slt->headerDelegate->setFlag(
                   QGraphicsItem::GraphicsItemFlag::ItemClipsChildrenToShape);
-              slt->headerDelegate->setPos(15, 0);
+              slt->headerDelegate->setPos(SlotHeader::handleWidth(), 0);
             }
 
             {
@@ -1235,7 +1235,7 @@ void TemporalIntervalPresenter::setHeaderWidth(
     slot.headerDelegate->setSize(QSizeF{
         std::max(0., w - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
         SlotHeader::headerHeight()});
-    slot.headerDelegate->setX(15);
+    slot.headerDelegate->setX(SlotHeader::handleWidth());
   }
 
   if(slot.footerDelegate)
