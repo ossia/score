@@ -15,6 +15,7 @@
 #include <Scenario/Process/ScenarioInterface.hpp>
 
 #include <score/application/ApplicationContext.hpp>
+#include <score/graphics/TextItem.hpp>
 #include <score/model/ColorReference.hpp>
 #include <score/widgets/MimeData.hpp>
 
@@ -25,7 +26,9 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QPainter>
+#include <QPointer>
 #include <QScreen>
+#include <QWidget>
 #include <qnamespace.h>
 
 #include <wobjectimpl.h>
@@ -271,6 +274,8 @@ void StateView::setStatus(ExecutionStatus status)
 void StateView::disableOverlay()
 {
   m_hasOverlay = false;
+  delete m_overlays;
+  m_overlays = nullptr;
 }
 
 void StateView::mousePressEvent(QGraphicsSceneMouseEvent* event)

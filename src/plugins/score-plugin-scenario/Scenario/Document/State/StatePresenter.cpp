@@ -9,6 +9,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/Style/ScenarioStyle.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <Scenario/Application/Drops/AutomationDropHandler.hpp>
@@ -21,6 +22,7 @@
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/State/SnapshotProcess.hpp>
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Library/Snippets.hpp>
@@ -35,6 +37,7 @@
 #include <score/model/IdentifiedObject.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/ModelMetadata.hpp>
+#include <score/model/Skin.hpp>
 #include <score/selection/Selectable.hpp>
 #include <score/serialization/MimeVisitor.hpp>
 
@@ -60,6 +63,9 @@ StatePresenter::StatePresenter(
 {
   // The scenario catches this :
   con(m_model.selection, &Selectable::changed, m_view, &StateView::setSelected);
+  // It may be made anew while its state is selected
+  if(m_model.selection.get())
+    m_view->setSelected(true);
 
   con(m_model, &StateModel::sig_statesUpdated, this, &StatePresenter::updateStateView);
 

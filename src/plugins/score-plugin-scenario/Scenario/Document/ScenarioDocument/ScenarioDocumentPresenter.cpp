@@ -2353,6 +2353,8 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
         *this);
   }
   displayedElements.setDisplayedElements(std::move(elements));
+  // Theirs only follow the selection while they are shown
+  displayedElements.setSelection(ctx.selectionStack.currentSelection());
 
   view().addressBar().setTargetObject(score::IDocument::unsafe_path(interval));
   updateBackButton();
