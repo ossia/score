@@ -4465,9 +4465,10 @@ TEST_CASE("Pasting trims what is below, or moves what follows", "[clips][gui][un
       QMenu menu;
       f.a.presenter->fillContextMenu(
           menu, {}, f.a.view->mapToScene(QPointF{at, 50}), mgr);
+      const auto actions = menu.actions();
       const auto it = ossia::find_if(
-          menu.actions(), [&](QAction* act) { return act->text() == name; });
-      REQUIRE(it != menu.actions().end());
+          actions, [&](QAction* act) { return act->text() == name; });
+      REQUIRE(it != actions.end());
       (*it)->trigger();
     };
     const auto is = [](const TrackClip& clip, double start, double end) {
