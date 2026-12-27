@@ -9,11 +9,14 @@
 #include <core/application/ApplicationSettings.hpp>
 
 #include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/math.hpp>
+#include <ossia/detail/small_vector.hpp>
 
 #include <QDebug>
 #include <QApplication>
 #include <QIconEngine>
 #include <QPainter>
+#include <QPixmapCache>
 #include <score/widgets/ApplicationStyle.hpp>
 #include <QDirIterator>
 #include <QFile>
@@ -28,6 +31,8 @@
 #else
 #define SCORE_HAS_QTSVG 0
 #endif
+
+#include <cmath>
 
 namespace std
 {
@@ -440,6 +445,58 @@ QPixmap get_pixmap(QString str, QString svg)
   }
   img.load(str);
   return img;
+}
+
+QPixmap inked(QPixmap pix, const QColor& c)
+{
+  if(pix.isNull())
+    return pix;
+  QPainter p{&pix};
+  p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+  p.fillRect(QRectF{QPointF{}, pix.deviceIndependentSize()}, c);
+  return pix;
+}
+
+//! With one pixel for `by` x `by`
+static QPixmap reduced(const QPixmap& pix, int by)
+{
+  static ossia::hash_map<int64_t, ossia::small_vector<QPixmapCache::Key, 2>> known;
+  auto& keys = known[pix.cacheKey()];
+  if(!ossia::valid_index(by, keys))
+    keys.resize(by + 1);
+  auto& key = keys[by];
+
+  QPixmap res;
+  if(!QPixmapCache::find(key, &res))
+  {
+    res = pix.scaled(
+        pix.size() / by, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    res.setDevicePixelRatio(pix.devicePixelRatio() / by);
+    key = QPixmapCache::insert(res);
+  }
+  return res;
+}
+
+void drawIcon(QPainter& p, QPointF at, const QPixmap& pix)
+{
+  const bool smooth = p.testRenderHint(QPainter::SmoothPixmapTransform);
+  const auto& t = p.deviceTransform();
+  const double per_pixel = pix.devicePixelRatio() / t.m11();
+  const double whole = std::round(per_pixel);
+  const bool aligned = t.type() <= QTransform::TxScale && whole >= 1.
+                       && whole <= pix.devicePixelRatio()
+                       && std::abs(per_pixel - whole) < 1e-3
+                       && std::abs(t.m22() - t.m11()) < 1e-3;
+  p.setRenderHint(QPainter::SmoothPixmapTransform, !aligned);
+  if(aligned)
+  {
+    const QPointF pixel = t.map(at);
+    at += QPointF{
+        (std::round(pixel.x()) - pixel.x()) / t.m11(),
+        (std::round(pixel.y()) - pixel.y()) / t.m22()};
+  }
+  p.drawPixmap(at, aligned && whole > 1. ? reduced(pix, int(whole)) : pix);
+  p.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
 }
 
 QCursor get_cursor(QString str, double hotspot_x, double hotspot_y)
