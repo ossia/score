@@ -170,17 +170,6 @@ auto shared(
   }
   return std::pair{first, same};
 }
-
-//! What the intervals that did not take a limit need
-void explain(
-    Inspector::CheckedField& field, int refused, int asked, const QString& all,
-    const QString& some)
-{
-  if(refused == 0)
-    field.accept();
-  else
-    field.refuse(refused == asked ? all : some);
-}
 }
 
 SummaryInspectorWidget::SummaryInspectorWidget(
@@ -308,20 +297,17 @@ void SummaryInspectorWidget::show(
     auto& rows = timing->rows();
     m_duration = new SharedTime{tr("Duration"), QString{}};
     m_duration->setObjectName(QStringLiteral("SharedDuration"));
-    m_durationField = new Inspector::CheckedField{m_duration};
-    rows.addRow(tr("Duration"), m_durationField);
+    rows.addRow(tr("Duration"), m_duration);
     m_hasMin = new QCheckBox;
     m_hasMin->setObjectName(QStringLiteral("SharedHasMinimum"));
     m_min = new SharedTime{tr("Minimum"), tr("None")};
     m_min->setObjectName(QStringLiteral("SharedMinimum"));
-    m_minField = new Inspector::CheckedField{m_min};
-    rows.addRow(tr("Minimum"), m_hasMin, m_minField);
+    rows.addRow(tr("Minimum"), m_hasMin, m_min);
     m_hasMax = new QCheckBox;
     m_hasMax->setObjectName(QStringLiteral("SharedHasMaximum"));
     m_max = new SharedTime{tr("Maximum"), tr("No limit")};
     m_max->setObjectName(QStringLiteral("SharedMaximum"));
-    m_maxField = new Inspector::CheckedField{m_max};
-    rows.addRow(tr("Maximum"), m_hasMax, m_maxField);
+    rows.addRow(tr("Maximum"), m_hasMax, m_max);
     m_quantization = new score::QuantificationWidget;
     rows.addRow(tr("Quantization"), m_quantization);
     parts.push_back(timing);
@@ -350,59 +336,34 @@ void SummaryInspectorWidget::show(
           return b.first->duration.defaultDuration() != b.second;
         });
       });
-      const bool all = std::all_of(m_intervals.begin(), m_intervals.end(), [&](auto& i) {
-        return !i || i->duration.defaultDuration() == t;
-      });
-      if(all)
-        m_durationField->accept();
-      else
-        m_durationField->refuse(tr("Some are limited by the objects around them."));
     });
 
     connect(&m_min->m_time, &score::TimeSpinBox::editingFinished, this, [this] {
       if(!m_min->edited())
         return;
       const TimeVal t = m_min->m_time.time();
-      int asked = 0, refused = 0;
       edit([&](const IntervalModel& itv) -> score::Command* {
         if(itv.duration.isRigid())
           return nullptr;
-        asked++;
-        if((itv.duration.minDuration() == t && !itv.duration.isMinNull()))
+        const TimeVal min = std::min(t, itv.duration.defaultDuration());
+        if(itv.duration.minDuration() == min && !itv.duration.isMinNull())
           return nullptr;
-        if(t >= itv.duration.defaultDuration())
-        {
-          refused++;
-          return nullptr;
-        }
-        return new Command::SetMinDuration{itv, t, false};
+        return new Command::SetMinDuration{itv, min, false};
       });
-      explain(
-          *m_minField, refused, asked, tr("Refused: the duration has to be longer."),
-          tr("Not for all: the duration has to be longer."));
     });
 
     connect(&m_max->m_time, &score::TimeSpinBox::editingFinished, this, [this] {
       if(!m_max->edited())
         return;
       const TimeVal t = m_max->m_time.time();
-      int asked = 0, refused = 0;
       edit([&](const IntervalModel& itv) -> score::Command* {
         if(itv.duration.isRigid())
           return nullptr;
-        asked++;
-        if((itv.duration.maxDuration() == t && !itv.duration.isMaxInfinite()))
+        const TimeVal max = std::max(t, itv.duration.defaultDuration());
+        if(itv.duration.maxDuration() == max && !itv.duration.isMaxInfinite())
           return nullptr;
-        if(t < itv.duration.defaultDuration())
-        {
-          refused++;
-          return nullptr;
-        }
-        return new Command::SetMaxDuration{itv, t, false};
+        return new Command::SetMaxDuration{itv, max, false};
       });
-      explain(
-          *m_maxField, refused, asked, tr("Refused: shorter than the duration."),
-          tr("Not for all: shorter than the duration."));
     });
 
     // What changed while a time was being typed was not shown
@@ -566,9 +527,6 @@ void SummaryInspectorWidget::show(
 
 void SummaryInspectorWidget::modelChanged()
 {
-  m_durationField->accept();
-  m_minField->accept();
-  m_maxField->accept();
   schedule();
 }
 
@@ -617,6 +575,23 @@ void SummaryInspectorWidget::refresh()
       return i.duration.defaultDuration();
     });
     m_duration->setTimes(*first, !same);
+  }
+
+  // Dragged, they stop where none of the intervals can go further
+  {
+    std::optional<TimeVal> shortest, longest;
+    for(const auto& itv : m_intervals)
+      if(itv && !itv->duration.isRigid())
+      {
+        const auto t = itv->duration.defaultDuration();
+        shortest = std::min(shortest.value_or(t), t);
+        longest = std::max(longest.value_or(t), t);
+      }
+    if(shortest)
+    {
+      m_min->m_time.setMaximumTime(*longest);
+      m_max->m_time.setMinimumTime(*shortest);
+    }
   }
 
   // Only those that can have a minimum and a maximum: rigid ones have none

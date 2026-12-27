@@ -24,7 +24,6 @@ class QCheckBox;
 class QLabel;
 namespace Inspector
 {
-class CheckedField;
 class Section;
 }
 namespace Process
@@ -110,9 +109,6 @@ private:
   SharedTime* m_duration{};
   SharedTime* m_min{};
   SharedTime* m_max{};
-  Inspector::CheckedField* m_durationField{};
-  Inspector::CheckedField* m_minField{};
-  Inspector::CheckedField* m_maxField{};
   QCheckBox* m_hasMin{};
   QCheckBox* m_hasMax{};
   score::QuantificationWidget* m_quantization{};

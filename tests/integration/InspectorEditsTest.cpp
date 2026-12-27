@@ -182,20 +182,6 @@ struct Fixture
     return nullptr;
   }
 
-  //! What is written under a field that refused a value: nothing when hidden
-  QString reason(const QWidget& field) const
-  {
-    for(auto* p = field.parentWidget(); p; p = p->parentWidget())
-      if(auto* checked = qobject_cast<Inspector::CheckedField*>(p))
-      {
-        auto* label = checked->findChild<QLabel*>("RefusalReason");
-        REQUIRE(label);
-        return label->isVisibleTo(checked) ? label->text() : QString{};
-      }
-    FAIL("not a checked field");
-    return {};
-  }
-
   //! The field beside a label or a check box with that text
   template <typename T>
   T* field(const QString& text) const
@@ -361,22 +347,89 @@ TEST_CASE("The durations shown are those of the interval", "[integration][inspec
     score::test::settle(3);
     REQUIRE(!dur.isMinNull());
 
-    // A minimum above the duration is refused: the field goes back
+    // Typed above the duration, the minimum is the duration
     auto* min = f.field<score::TimeSpinBox>("Minimum");
     const int m = f.steps();
     const TimeVal oldMin = dur.minDuration();
-    min->setTime(TimeVal::fromMsecs(60000));
-    Q_EMIT min->editingFinished();
+    const auto type = [](score::TimeSpinBox& field, const char* text) {
+      auto* edit = editTime(field);
+      edit->setText(text);
+      press(*edit, Qt::Key_Return);
+      score::test::settle(3);
+    };
+    type(*min, "30 . 0 . 0 . 00");
+    CHECK(dur.minDuration() == before);
+    CHECK(min->time() == before);
+    CHECK(f.steps() == m + 1);
+    // which it is already
+    type(*min, "40 . 0 . 0 . 00");
+    CHECK(f.steps() == m + 1);
+    f.undo();
     CHECK(dur.minDuration() == oldMin);
     CHECK(min->time() == oldMin);
-    CHECK(f.steps() == m);
-    CHECK(!f.reason(*min).isEmpty());
 
-    // and the reason goes with the next value
-    min->setTime(TimeVal::fromMsecs(1000));
-    Q_EMIT min->editingFinished();
-    CHECK(dur.minDuration() == TimeVal::fromMsecs(1000));
-    CHECK(f.reason(*min).isEmpty());
+    // Dragged, it stops there for as long as the mouse is further
+    const auto drag = [](score::TimeSpinBox& field, std::initializer_list<int> moves) {
+      const QPointF pos{10., field.height() / 2.};
+      const auto send = [&](QEvent::Type type, double y, Qt::MouseButton b) {
+        const QPointF to = pos + QPointF{0., y};
+        QMouseEvent e{type, to, field.mapToGlobal(to), b, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&field, &e);
+      };
+      send(QEvent::MouseButtonPress, 0., Qt::LeftButton);
+      for(const int y : moves)
+        send(QEvent::MouseMove, y, Qt::NoButton);
+      return [send, last = *(moves.end() - 1)] {
+        send(QEvent::MouseButtonRelease, last, Qt::LeftButton);
+        score::test::settle(3);
+      };
+    };
+    type(*min, "0 . 1 . 0 . 00");
+    const int d = f.steps();
+    {
+      const auto release = drag(*min, {-20, -60, -120, -200});
+      CHECK(min->time() == before);
+      CHECK(f.steps() == d);
+      release();
+      CHECK(dur.minDuration() == before);
+      CHECK(f.steps() == d + 1);
+      f.undo();
+    }
+    {
+      const auto release = drag(*min, {-200, -300, -6});
+      CHECK(min->time() < before);
+      release();
+      CHECK(dur.minDuration() == min->time());
+      CHECK(f.steps() == d + 1);
+    }
+
+    // The maximum stops at the duration from above
+    f.box("Maximum")->click();
+    score::test::settle(3);
+    REQUIRE(!dur.isMaxInfinite());
+    auto* max = f.field<score::TimeSpinBox>("Maximum");
+    type(*max, "10 . 0 . 0 . 00");
+    CHECK(dur.maxDuration() > before);
+    const int e = f.steps();
+    {
+      const auto release = drag(*max, {20, 60, 120, 200, 300});
+      CHECK(max->time() == before);
+      CHECK(f.steps() == e);
+      release();
+      CHECK(dur.maxDuration() == before);
+      CHECK(f.steps() == e + 1);
+    }
+    f.undo();
+    CHECK(dur.maxDuration() > before);
+    type(*max, "0 . 0 . 1 . 00");
+    CHECK(dur.maxDuration() == before);
+    CHECK(f.steps() == e + 1);
+
+    // They follow the duration
+    type(*duration, "4 . 0 . 0 . 00");
+    CHECK(dur.defaultDuration() == TimeVal::fromMsecs(8000));
+    type(*min, "3 . 0 . 0 . 00");
+    CHECK(dur.minDuration() == TimeVal::fromMsecs(6000));
   });
 }
 
@@ -454,6 +507,22 @@ TEST_CASE("The curve point fields follow the point", "[integration][inspector]")
     CHECK(point.pos().x() == x);
     CHECK(time->time() == autom->duration());
     CHECK(f.steps() == n);
+
+    // Not past the point before it, nor on it
+    score::test::settle(3);
+    auto* edit = editTime(*time);
+    edit->setText("0 . 0 . 0 . 00");
+    press(*edit, Qt::Key_Return);
+    const auto first = autom->curve().points().front()->pos().x();
+    CHECK(point.pos().x() > first);
+    CHECK(point.pos().x() < first + 0.001);
+    REQUIRE(f.steps() == n + 1);
+    score::test::settle(3);
+    press(*editTime(*time), Qt::Key_Return);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(point.pos().x() == x);
+    CHECK(time->time() == autom->duration());
 
     // No range: no value to give to the point
     const auto pos = point.pos();
@@ -847,7 +916,7 @@ TEST_CASE("Several intervals are edited in one step", "[integration][inspector]"
     CHECK(maximum->currentIndex() == 0);
     CHECK(maximum->findChild<score::TimeSpinBox*>()->time() == b.maxDuration());
 
-    // A minimum that only one of them can take
+    // A minimum that only one of them can take: the other has its duration
     disp.submit(
         new Scenario::Command::SetMinDuration{*f.interval, TimeVal::fromMsecs(500), false});
     disp.submit(
@@ -861,10 +930,15 @@ TEST_CASE("Several intervals are edited in one step", "[integration][inspector]"
     minimum->setTime(between);
     Q_EMIT minimum->editingFinished();
     CHECK(std::max(a.minDuration(), b.minDuration()) == between);
-    CHECK(std::min(a.minDuration(), b.minDuration()) == TimeVal::fromMsecs(500));
-    CHECK(f.reason(*minimum).startsWith("Not for all"));
+    CHECK(std::min(a.minDuration(), b.minDuration()) == std::min(da, db));
 
-    // Refused by all: no step, and what was undone can still be redone
+    // Longer than all of them, twice: the second time makes no step, and what was
+    // undone can still be redone
+    minimum->setTime(da + db);
+    Q_EMIT minimum->editingFinished();
+    CHECK(a.minDuration() == da);
+    CHECK(b.minDuration() == db);
+    score::test::settle(3);
     disp.submit(new Scenario::Command::SetMinDuration{*second, b.minDuration(), true});
     f.undo();
     REQUIRE(f.doc.commandStack().canRedo());
@@ -873,7 +947,6 @@ TEST_CASE("Several intervals are edited in one step", "[integration][inspector]"
     Q_EMIT minimum->editingFinished();
     CHECK(f.steps() == kept);
     CHECK(f.doc.commandStack().canRedo());
-    CHECK(f.reason(*minimum).startsWith("Refused"));
 
     // The list follows the processes
     auto listed = [&](const QString& name) {
@@ -1168,7 +1241,6 @@ TEST_CASE("A duration that nobody can take makes no step", "[integration][inspec
     CHECK(f.interval->duration.defaultDuration() == whole);
     CHECK(f.steps() == n);
     CHECK(f.doc.commandStack().canRedo());
-    CHECK(!f.reason(*duration).isEmpty());
   });
 }
 
@@ -1204,7 +1276,6 @@ TEST_CASE("Intervals that end together get one duration", "[integration][inspect
     // The first one has it, and the end is not moved again for the other
     CHECK(f.interval->duration.defaultDuration() == asked);
     CHECK(other.duration.defaultDuration() == half + (asked - whole));
-    CHECK(!f.reason(*duration).isEmpty());
     CHECK(f.steps() == n + 1);
     f.undo();
     CHECK(f.interval->duration.defaultDuration() == whole);
