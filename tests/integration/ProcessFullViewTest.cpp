@@ -2695,6 +2695,30 @@ TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][
       REQUIRE(pres.displayedProcess() == proc);
       CHECK(!back->isHidden());
       CHECK(!back->icon().isNull());
+      if(proc == procs.front())
+      {
+        // As high as the capital that starts the address beside it
+        auto nav = doc->view()->centralViews().navigationWidget();
+        auto bar = back->parentWidget();
+        REQUIRE(nav);
+        const QImage img = bar->grab().toImage();
+        const auto centre = [&](QRect in) {
+          const double s = img.devicePixelRatio();
+          int first = -1, last = -1;
+          for(int y = in.top() * s; y < (in.bottom() + 1) * s; y++)
+            for(int x = in.left() * s; x < (in.right() + 1) * s; x++)
+              if(std::abs(qGray(img.pixel(x, y)) - qGray(img.pixel(in.left() * s, y))) > 80)
+              {
+                first = first < 0 ? y : first;
+                last = y;
+              }
+          REQUIRE(first >= 0);
+          return (first + last) / 2. / s;
+        };
+        const QRect arrow = back->geometry();
+        const QRect letter{nav->x(), arrow.y(), 14, arrow.height()};
+        CHECK(std::abs(centre(arrow) - centre(letter)) <= 1.);
+      }
       CHECK(back->statusTip().startsWith("Back\n"));
       back->click();
       spin(100);
