@@ -210,7 +210,7 @@ bool paintThumbnail(
     for(int64_t pass = first; pass <= last; pass++)
     {
       const double start = passes.at(pass);
-      const double a = std::floor(std::max(r.left(), start));
+      const double a = std::max(r.left(), std::floor(start));
       const double b = std::min(r.right(), passes.at(pass + 1));
       const double x0 = start - passes.from(pass);
       if(b - a < 1.)

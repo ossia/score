@@ -90,12 +90,6 @@ bool isCompact(const QRectF& r) noexcept
   return r.height() < full_height;
 }
 
-//! Of the line of a clip, under its name as that of an interval is
-double lineTop(const QRectF& r) noexcept
-{
-  return r.top() + (isCompact(r) ? r.height() - 1. : title_height) - line_height;
-}
-
 //! A clip has the color of its track, unless it was given one.
 const score::Brush& clipBrush(const TrackClip& clip)
 {
@@ -250,17 +244,25 @@ const std::vector<RowItem>& View::items() const
   return m_items;
 }
 
+//! Of the line of a clip, under its name as that of an interval is
+double View::lineTop(const QRectF& r) const noexcept
+{
+  return isCompact(r) ? r.bottom() - m_pixels.one() - line_height
+                      : r.top() + title_height - line_height;
+}
+
 QRectF View::rect(const RowItem& item) const noexcept
 {
-  const double x = item.start.toPixelsRaw(m_zoom);
+  const double x = m_pixels.x(item.start.toPixelsRaw(m_zoom));
   const double end = item.clip && item.clip->clip().isCue()
                          ? x
-                         : item.end.toPixelsRaw(m_zoom);
+                         : m_pixels.x(item.end.toPixelsRaw(m_zoom));
   double top = std::round(height() * item.row / item.rows);
   double bottom = std::round(height() * (item.row + 1) / item.rows);
   if(item.moves && m_movingPlace.mode != DropMode::Free)
     std::tie(top, bottom) = zone(m_movingPlace);
-  return {x, top, end - x, bottom - top};
+  top = m_pixels.y(top);
+  return {x, top, end - x, m_pixels.y(bottom) - top};
 }
 
 QRectF View::title(const RowItem& item) const noexcept
@@ -531,9 +533,9 @@ void View::paintDrop(QPainter& p, const QRectF& view) const
 {
   const auto& style = Process::GridStyle::instance();
   const auto& place = m_drop->place;
-  const double from = std::round(m_drop->start.toPixelsRaw(m_zoom));
+  const double from = m_pixels.x(m_drop->start.toPixelsRaw(m_zoom));
   const double to = std::max(
-      from + 4., std::round((m_drop->start + m_drop->length).toPixelsRaw(m_zoom)));
+      from + 4., m_pixels.x((m_drop->start + m_drop->length).toPixelsRaw(m_zoom)));
   paintZones(p, view);
   // The clips stay where they are
   if(place.mode == DropMode::Replace)
@@ -595,6 +597,8 @@ void View::paint_impl(QPainter* painter) const
   if(seen.isEmpty())
     return;
   m_shown = view;
+  if(const auto to = p.deviceTransform(); to.type() <= QTransform::TxScale)
+    m_pixels = {.scale = to.m11(), .origin = {to.dx(), to.dy()}};
   m_open.painted();
 
   p.setRenderHint(QPainter::Antialiasing, false);
@@ -640,10 +644,10 @@ void View::paint_impl(QPainter* painter) const
     for(const auto& ghost : m_ghosts)
     {
       const auto item = rowItem(ghost, 0);
-      const double x = std::round(item.start.toPixelsRaw(m_zoom));
+      const double x = m_pixels.x(item.start.toPixelsRaw(m_zoom));
       p.drawRect(
-          QRectF{x, top, std::round(item.end.toPixelsRaw(m_zoom)) - x, bottom - top}.adjusted(
-              0.5, 0.5, -0.5, -0.5));
+          QRectF{x, top, m_pixels.x(item.end.toPixelsRaw(m_zoom)) - x, bottom - top}
+              .adjusted(0.5, 0.5, -0.5, -0.5));
     }
   }
   if(m_drop)
@@ -668,11 +672,13 @@ void View::paintBackground(QPainter& p, const RowItem& item, const QRectF& seen)
     return clipLook(c, m_hovered == &c, !missingFile(m_painters, c.clip()).isEmpty()).body;
   };
   const auto tone = body(clip);
-  const double end = title(item).right() - (item.next >= 0 ? 0. : 1.);
+  const double one = m_pixels.one();
+  const double end = title(item).right() - (item.next >= 0 ? 0. : one);
   // Round at the bottom
-  p.fillRect(QRectF{r.left(), r.top(), end - r.left(), r.height() - 1.} & seen, tone);
+  p.fillRect(QRectF{r.left(), r.top(), end - r.left(), r.height() - one} & seen, tone);
   p.fillRect(
-      QRectF{r.left() + 1., r.bottom() - 1., end - r.left() - 2., 1.} & seen, tone);
+      QRectF{r.left() + one, r.bottom() - one, end - r.left() - 2. * one, one} & seen,
+      tone);
 
   if(item.next >= 0)
     p.fillRect(
@@ -711,7 +717,7 @@ void View::paintClip(
   const auto look = clipLook(clip, hovered, missing);
   if(r.width() < detail_width)
   {
-    const double width = std::max(1., r.width() - 1.);
+    const double width = std::max(m_pixels.one(), r.width() - m_pixels.one());
     p.fillRect(QRectF{r.left(), r.top(), width, r.height()} & seen, look.block);
     p.fillRect(QRectF{r.left(), lineTop(r), width, line_height} & seen, look.line);
     return;
@@ -721,7 +727,8 @@ void View::paintClip(
   const auto titled = title(item);
   // From the start of the clip to what is after its title
   const QRectF body{
-      r.x(), r.y() + title_height, r.width() - 1., r.height() - title_height - 1.};
+      r.x(), r.y() + title_height, r.width() - m_pixels.one(),
+      r.height() - title_height - m_pixels.one()};
   if(clip.muted())
     p.setOpacity(0.4 * base);
   if(!compact)
@@ -754,7 +761,8 @@ void View::paintClip(
   const auto turns = clip.clip().loop();
   paintTrackLine(
       p,
-      {r.left(), lineTop(r), titled.width() - (item.next >= 0 ? 0. : 1.), line_height},
+      {r.left(), lineTop(r), titled.width() - (item.next >= 0 ? 0. : m_pixels.one()),
+       line_height},
       seen,
       {.color = look.line,
        .played = s.length > TimeVal::zero() ? (m_played - clip.start()) / s.length : 0.,
@@ -855,21 +863,19 @@ void View::paintFrame(QPainter& p, const RowItem& item) const
   const auto& clip = *item.clip;
   if(clip.clip().isCue() || r.width() < detail_width)
     return;
-  const auto& skin = score::Skin::instance();
   const bool selected = clip.selection.get();
   const bool compact = isCompact(r);
   const bool under = item.inside && item.next >= 0;
   const double top = compact ? r.top() : r.top() + title_height;
 
-  p.setBrush(Qt::NoBrush);
-  p.setPen(skin.Base2.main.pen1);
   if(selected)
-    p.drawRect(
-        under ? QRectF{r.left(), top, r.width() - 1., r.bottom() - top - 1.}
-              : r.adjusted(0., 0., -2., -1.));
+    Process::GridStyle::selected(
+        p, under ? QRectF{QPointF{r.left(), top}, r.bottomRight()}
+                 : r.adjusted(0., 0., -m_pixels.one(), 0.));
   else if(under)
     p.fillRect(
-        QRectF{r.left(), top, 1., r.bottom() - top - 1.}, clipBrush(clip).main.brush);
+        QRectF{r.left(), top, m_pixels.one(), r.bottom() - top - m_pixels.one()},
+        clipBrush(clip).main.brush);
 }
 
 FadePoint fadePoint(Part part) noexcept
@@ -999,7 +1005,8 @@ void View::paintSilence(QPainter& p, const RowItem& item, const QRectF& seen) co
     return;
   const auto r = rect(item);
   // Where two clips cross, it is drawn once: what neither plays
-  double from = r.left(), to = title(item).right() - (item.next >= 0 ? 0. : 1.);
+  double from = r.left(),
+         to = title(item).right() - (item.next >= 0 ? 0. : m_pixels.one());
   const RowItem* other = item.previous >= 0 ? &m_items[item.previous] : nullptr;
   if(item.inside || (other && (other->inside || !other->clip)))
   {
@@ -1032,7 +1039,7 @@ void View::paintFades(QPainter& p, const RowItem& item, const QRectF& seen) cons
     return;
 
   const double from = std::max(r.left(), seen.left() - 8.);
-  const double to = std::min(r.right() - 1., seen.right() + 8.);
+  const double to = std::min(r.right() - m_pixels.one(), seen.right() + 8.);
   line->paintLine(p, from, to);
 
   const auto lit = m_fading ? m_fading->part : m_hoveredPart;

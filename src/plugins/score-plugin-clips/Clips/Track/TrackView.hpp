@@ -15,6 +15,7 @@
 
 #include <nano_observer.hpp>
 
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <score_plugin_clips_export.h>
@@ -181,6 +182,7 @@ private:
   //! The clips as they are shown
   [[nodiscard]] const std::vector<RowItem>& items() const;
   [[nodiscard]] QRectF rect(const RowItem& item) const noexcept;
+  [[nodiscard]] double lineTop(const QRectF& r) const noexcept;
   [[nodiscard]] QRectF title(const RowItem& item) const noexcept;
   [[nodiscard]] QRectF loopRect(const RowItem& item) const noexcept;
 
@@ -231,6 +233,28 @@ private:
   std::optional<QPointF> m_mouse;
   //! As of the last time it was painted: the names stay in it.
   mutable QRectF m_shown;
+  //! The pixels of the screen, as of then: what is drawn of a clip begins and ends
+  //! on them, whatever the zoom, the scroll and the scale
+  struct Pixels
+  {
+    double scale{1.};
+    QPointF origin;
+
+    [[nodiscard]] double x(double v) const noexcept
+    {
+      return (std::round(v * scale + origin.x()) - origin.x()) / scale;
+    }
+    [[nodiscard]] double y(double v) const noexcept
+    {
+      return (std::round(v * scale + origin.y()) - origin.y()) / scale;
+    }
+    //! What is left between two clips: one, as thin as the border
+    [[nodiscard]] double one() const noexcept
+    {
+      return std::max(1., std::floor(scale)) / scale;
+    }
+  };
+  mutable Pixels m_pixels;
   std::optional<Cut> m_cut;
   QPointer<const TrackClip> m_hovered;
   //! The other one, where two crossfade

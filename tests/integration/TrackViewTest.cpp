@@ -17,6 +17,7 @@
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/Scene/Scene.hpp>
 #include <Process/Thumbnail.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
@@ -183,6 +184,7 @@
 
 using namespace Clips;
 
+#include <set>
 namespace
 {
 TimeVal ms(double t)
@@ -7269,5 +7271,90 @@ TEST_CASE("What is dropped or pasted in a clip that is shown goes in it", "[clip
     stack.undo();
     CHECK(content.processes.size() == inside);
     pres.setDisplayedInterval(&const_cast<Scenario::IntervalModel&>(interval));
+  });
+}
+
+TEST_CASE("A clip begins and ends on the same pixels in all that is drawn of it", "[clips][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    QTemporaryDir dir;
+    const auto sound = dir.filePath("hit.wav");
+    score::test::write_ramp_wav(sound, 48000, 48000);
+    auto& c = f.clip(103.3, 731.7);
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, f.ctx};
+      REQUIRE(m.createProcessInNewSlot(
+          c.content(),
+          UuidKey<Process::ProcessModel>::fromString(score::test::sound_process_uuid),
+          sound));
+      m.commit();
+    }
+    // A short one has no title
+    auto& d = f.clip(1200.7, 27.3);
+    f.leave();
+
+    for(const double scale : {1., 1.25, 1.5, 2.})
+      for(const double zoom : {1., 0.913, 0.377, 1.731, 2.43})
+        for(const double at : {0., 0.3, 0.5, 0.77})
+          for(const bool selected : {false, true})
+          {
+            CAPTURE(scale, zoom, at, selected);
+            f.root.setPos(at, 0.);
+            f.a.presenter->on_zoomRatioChanged(ms(1).impl / zoom);
+            f.ctx.selectionStack.pushNewSelection(
+                selected ? Selection{&c, &d} : Selection{&f.other});
+            QApplication::processEvents();
+            QImage img{
+                QSize{int(2000 * scale), int(100 * scale)},
+                QImage::Format_ARGB32_Premultiplied};
+            img.fill(Qt::black);
+            {
+              QPainter p{&img};
+              f.scene.render(
+                  &p, QRectF{0., 0., 2000. * scale, 100. * scale},
+                  QRectF{0., 0., 2000., 100.});
+            }
+            for(const auto* clip : {&c, &d})
+            {
+              const double start = clip->start().msec() * zoom + at;
+              const double end = clip->placement().end().msec() * zoom + at;
+              if(end > 1990. || end - start < 3.)
+                continue;
+              const int from = std::max(0, int((start - 4.) * scale));
+              const int to = int((end + 4.) * scale);
+              // First and last pixel that is painted, in each row
+              std::set<std::pair<int, int>> ends;
+
+              for(int y = int(3 * scale); y < int(96 * scale); y++)
+              {
+                int first = to, last = from;
+                for(int x = from; x < to; x++)
+                  if(img.pixel(x, y) != qRgb(0, 0, 0))
+                  {
+                    first = std::min(first, x);
+                    last = x;
+                  }
+                ends.emplace(first, last);
+              }
+              INFO("clip " << start << " " << end);
+              for(auto [a, b] : ends)
+                UNSCOPED_INFO("from " << a << " to " << b);
+              REQUIRE(ends.size() == 1);
+              const auto [first, last] = *ends.begin();
+              CHECK(std::abs(first - start * scale) <= 0.51);
+              // One pixel is left before the next one
+              CHECK(std::abs(last + 1. + std::floor(scale) - end * scale) <= 0.51);
+              if(selected && (end - start) >= 12.)
+              {
+                const auto border = img.pixel(first, int(60 * scale));
+                CHECK(img.pixel(last, int(60 * scale)) == border);
+                CHECK(img.pixel(first, int(30 * scale)) == border);
+                CHECK(img.pixel(last, int(30 * scale)) == border);
+                CHECK(img.pixel(last - 1, int(60 * scale)) != border);
+              }
+            }
+          }
+    f.root.setPos(0., 0.);
   });
 }
