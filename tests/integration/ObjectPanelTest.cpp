@@ -514,6 +514,44 @@ bool isTree(const QAbstractItemModel& model)
   return check({});
 }
 
+using Objects = QList<const IdentifiedObjectAbstract*>;
+
+//! The rows, each with the one it is under
+std::vector<std::pair<const void*, const void*>> rowsIn(const QAbstractItemModel& model)
+{
+  std::vector<std::pair<const void*, const void*>> res;
+  const std::function<void(const QModelIndex&)> add = [&](const QModelIndex& parent) {
+    for(int i = 0, n = model.rowCount(parent); i < n && res.size() < 1000; i++)
+    {
+      const auto idx = model.index(i, 0, parent);
+      res.emplace_back(idx.internalPointer(), parent.internalPointer());
+      add(idx);
+    }
+  };
+  add({});
+  return res;
+}
+
+//! Whether every row has an object: one that was deleted has no text
+bool isAlive(const QAbstractItemModel& model, const QModelIndex& parent = {})
+{
+  for(int i = 0, n = model.rowCount(parent); i < n; i++)
+    if(const auto idx = model.index(i, 0, parent);
+       !idx.data().isValid() || !isAlive(model, idx))
+      return false;
+  return true;
+}
+
+//! Whether a model that followed a selection shows what one made now does
+bool isUpToDate(
+    const QAbstractItemModel& model, const Objects& selected,
+    const score::DocumentContext& ctx)
+{
+  Scenario::ObjectItemModel fresh{ctx, nullptr};
+  fresh.setSelected(selected);
+  return rowsIn(model) == rowsIn(fresh);
+}
+
 //! Syncs with several events, events with several states, some of them linked
 struct Syncs
 {
@@ -582,6 +620,34 @@ struct Syncs
     return res;
   }
 
+  //! Every kind of selection
+  std::vector<Objects> selections() const
+  {
+    const auto event = [this](const EventId& id) { return &scenario.events.at(id); };
+    const auto state = [this](const EventId& id, int i) {
+      return &scenario.states.at(stateOf(id, i));
+    };
+    std::vector<Objects> res{
+        all(),
+        {&syncOf(a)},
+        {&syncOf(c), &syncOf(f)},
+        {event(a)},
+        {event(b), event(d)},
+        {event(e)},
+        {event(f)},
+        {state(a, 0)},
+        {state(a, 2), state(d, 1)},
+        {state(b, 0)},
+        {state(e, 1), state(f, 0)},
+        {state(f, 0), event(f), &syncOf(f)},
+        {&*scenario.intervals.begin()},
+        {&*scenario.intervals.begin(), state(e, 0), &syncOf(c)}};
+    const auto& itv = score::test::base_interval(doc);
+    res.push_back({&itv});
+    res.push_back({&*itv.processes.begin(), state(a, 1)});
+    return res;
+  }
+
   //! Everything that takes children from an object to give them to another one
   std::vector<std::pair<const char*, std::function<score::Command*()>>> commands()
   {
@@ -614,6 +680,36 @@ struct Syncs
          [=, this] { return new MergeTimeSyncs{scenario, syncOf(f).id(), syncOf(c).id()}; }},
         {"remove the first state",
          [=, this] { return remove(scenario.states.at(stateOf(a, 0))); }},
+        {"remove all the states of an event",
+         [=, this] { return remove(scenario.states.at(stateOf(b, 0))); }},
+        {"remove all the states of two events",
+         [=, this] {
+      return remove(
+          scenario.states.at(stateOf(d, 0)), scenario.states.at(stateOf(d, 1)),
+          scenario.states.at(stateOf(f, 0)));
+    }},
+        {"remove everything",
+         [=, this] {
+      Selection sel;
+      for(auto* obj : all())
+        sel.append(obj);
+      return new RemoveSelection{scenario, sel};
+    }},
+        {"add a state", [=, this] { return new CreateState{scenario, b, 0.45}; }},
+        {"add an event",
+         [=, this] { return new CreateEvent_State{scenario, syncOf(e).id(), 0.9}; }},
+        {"add a process",
+         [=, this] {
+      return new AddOnlyProcessToInterval{
+          *scenario.intervals.begin(),
+          Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), QString{}, QPointF{}};
+    }},
+        {"add a process to a state",
+         [=, this] {
+      return new AddStateProcessToState{
+          scenario.states.at(stateOf(a, 0)),
+          Metadata<ConcreteKey_k, Scenario::ProcessModel>::get()};
+    }},
         {"remove an event", [=, this] { return remove(scenario.events.at(a)); }},
         {"remove two events",
          [=, this] { return remove(scenario.events.at(a), scenario.events.at(d)); }},
@@ -655,6 +751,7 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
         selected.emplace_back(obj);
       const auto check = [&](const char* when) {
         INFO(when);
+        score::test::settle();
         CHECK(wrong == 0);
         CHECK(isTree(model));
         broken |= wrong > 0 || !isTree(model);
@@ -691,6 +788,59 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       check("undone again");
     }
     REQUIRE_FALSE(broken);
+
+    // Whatever is selected and is done, the rows are those of a model made afterwards
+    for(const auto& [name, make] : s.commands())
+    {
+      INFO(name);
+      struct Followed
+      {
+        Objects selected() const
+        {
+          Objects res;
+          for(const auto& obj : objects)
+            if(obj)
+              res.push_back(obj);
+          return res;
+        }
+        std::vector<QPointer<const IdentifiedObjectAbstract>> objects;
+        std::unique_ptr<Scenario::ObjectItemModel> model;
+      };
+      std::vector<Followed> all;
+      for(const auto& selected : s.selections())
+      {
+        auto& f = all.emplace_back();
+        f.objects.assign(selected.begin(), selected.end());
+        f.model = std::make_unique<Scenario::ObjectItemModel>(doc->context(), nullptr);
+        f.model->setSelected(selected);
+      }
+      const auto check = [&](const char* when) {
+        INFO(when);
+        for(std::size_t i = 0; i < all.size(); i++)
+        {
+          INFO("selection " << i);
+          CHECK(isAlive(*all[i].model));
+        }
+        score::test::settle();
+        for(std::size_t i = 0; i < all.size(); i++)
+        {
+          INFO("selection " << i);
+          CHECK(isTree(*all[i].model));
+          CHECK(isUpToDate(*all[i].model, all[i].selected(), doc->context()));
+        }
+      };
+      s.disp.submit(make());
+      check("done");
+      for(int i = 0; i < 2; i++)
+      {
+        stack.undo();
+        check("undone");
+        stack.redo();
+        check("redone");
+      }
+      stack.undo();
+      check("undone");
+    }
 
     // An event and its state have the same rows whichever comes first, which depends
     // on where they are in memory
@@ -818,6 +968,9 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       action.trigger();
       score::test::settle();
       CHECK(isTree(*tree.model()));
+      CHECK(isUpToDate(
+          *tree.model(), doc->context().selectionStack.currentSelection().toList(),
+          doc->context()));
       return stack.currentIndex() - steps;
     };
     trigger.operator()<Actions::CopyContent>("copy", everything);
@@ -832,6 +985,9 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       stack.undo();
       score::test::settle();
       CHECK(isTree(*tree.model()));
+      CHECK(isUpToDate(
+          *tree.model(), doc->context().selectionStack.currentSelection().toList(),
+          doc->context()));
     }
   });
 }
