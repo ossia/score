@@ -3093,6 +3093,94 @@ TEST_CASE("the scenes of a box attract the states around it", "[integration][sce
   });
 }
 
+TEST_CASE("a line says that a scene holds a point", "[integration][scenes][markers][magnetism][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto& settings = app.settings<Scenario::Settings::Model>();
+    const bool grid = settings.getMagneticMeasures();
+    settings.setMagneticMeasures(false);
+    auto doc = score::test::new_document(app);
+    Magnets m{*doc};
+    const auto ms = Magnets::ms;
+    Macro macro{new AddProcessInNewBoxMacro, doc->context()};
+    auto curve = dynamic_cast<Automation::ProcessModel*>(macro.createProcessInNewSlot(
+        *m.scenes, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {}));
+    REQUIRE(curve);
+    macro.commit();
+    std::vector<Curve::SegmentData> segments(2);
+    for(int i = 0; i < 2; i++)
+    {
+      segments[i].id = Id<Curve::SegmentModel>{i};
+      segments[i].start = {i * 0.25, i * 0.5};
+      segments[i].end = {i ? 1. : 0.25, i ? 1. : 0.5};
+      segments[i].type = Metadata<ConcreteKey_k, Curve::PowerSegment>::get();
+      segments[i].specificSegmentData = QVariant::fromValue(Curve::PowerSegmentData{1.});
+    }
+    segments[0].following = segments[1].id;
+    segments[1].previous = segments[0].id;
+    curve->curve().fromCurveData(segments);
+    process_events();
+
+    const auto middle = [&] {
+      double res = -1.;
+      for(auto pt : curve->curve().points())
+        if(pt->pos().x() > 0.01 && pt->pos().x() < 0.99)
+          res = pt->pos().x() * 7000.;
+      return res;
+    };
+    REQUIRE(middle() == Catch::Approx(1750.));
+    // In its box, then in the full view of it
+    for(const bool full : {false, true})
+    {
+      CAPTURE(full);
+      if(full)
+      {
+        m.pres.setDisplayedInterval(m.scenes);
+        process_events();
+        m.pres.setZoomRatio(ms(10).impl);
+        process_events();
+      }
+      const auto point = m.item<Curve::PointView>([&](auto& v) {
+        return v.model().parent() == &curve->curve() && v.model().pos().x() > 0.01
+               && v.model().pos().x() < 0.99;
+      });
+      REQUIRE(point);
+      CHECK(m.lines() == 0);
+      m.drag(point->scenePos(), m.pixels(2013 - 1750) + 5., [&] {
+        CHECK(m.lines() == 1);
+      });
+      CHECK(middle() == Catch::Approx(2013.).margin(0.5));
+      CHECK(m.lines() == 0);
+      doc->commandStack().undo();
+      // Away from them all
+      const auto again = m.item<Curve::PointView>([&](auto& v) {
+        return v.model().parent() == &curve->curve() && v.model().pos().x() > 0.01
+               && v.model().pos().x() < 0.99;
+      });
+      REQUIRE(again);
+      m.drag(again->scenePos(), m.pixels(100), [&] { CHECK(m.lines() == 0); });
+      doc->commandStack().undo();
+    }
+
+    // A bar just before it, closer to the mouse: they look the same, and the scene is
+    // the one that is taken
+    const bool bars = settings.getMeasureBars();
+    settings.setMagneticMeasures(true);
+    settings.setMeasureBars(true);
+    process_events();
+    const auto beside = m.item<Curve::PointView>([&](auto& v) {
+      return v.model().parent() == &curve->curve() && v.model().pos().x() > 0.01
+             && v.model().pos().x() < 0.99;
+    });
+    REQUIRE(beside);
+    m.drag(beside->scenePos(), m.pixels(2013 - 1750) - 4., [&] { CHECK(m.lines() == 1); });
+    CHECK(middle() == Catch::Approx(2013.).margin(0.5));
+    doc->commandStack().undo();
+    settings.setMeasureBars(bars);
+    settings.setMagneticMeasures(grid);
+  });
+}
+
 TEST_CASE("the markers of a box go to what is around it", "[integration][scenes][markers][magnetism][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {

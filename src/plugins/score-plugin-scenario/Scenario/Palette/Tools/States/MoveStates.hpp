@@ -86,7 +86,7 @@ public:
               = this->currentPoint.date - *m_initialDate + *m_initialDuration;
 
           // Magnetism operates on scenario dates, not interval durations.
-          const TimeVal date = stateMachine.magnetic().getPosition(
+          const TimeVal date = stateMachine.magnetic().follow(
               &stateMachine.model(), cstr.date() + duration);
 
           this->m_dispatcher.submit(cstr, date - cstr.date(), false);
@@ -185,7 +185,7 @@ public:
         auto date = this->currentPoint.date;
 
         // The event: what comes after it is moved too, and does not attract it
-        date = stateMachine.magnetic().getPosition(&scenar.event(ev_id), date);
+        date = stateMachine.magnetic().follow(&scenar.event(ev_id), date);
 
         if(this->m_pressedPrevious)
         {

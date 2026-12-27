@@ -146,6 +146,8 @@ private:
   //! Of the clips and the fades next to it, a few pixels around, but not the grid
   [[nodiscard]] TimeVal nearFade(TimeVal date) const;
   [[nodiscard]] TimeVal onGrid(TimeVal date) const;
+  //! The line of the magnetism is there too
+  TimeVal onEdge(TimeVal date) const;
   //! To a clip which is near, else to the grid
   [[nodiscard]] TimeVal snapped(TimeVal date) const;
   //! The same, unless Ctrl is held.

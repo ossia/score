@@ -46,7 +46,7 @@ Presenter::Presenter(
   ask = [this](const MessageForm& before, QPoint pos) {
     return askMessage(context().context, before, pos);
   };
-  m_view->snap = [this](TimeVal t) { return snapped(t); };
+  m_view->snap = [this](TimeVal t) { return snapped(t, true); };
   m_targets = new LaneTargets{layer, ctx, this};
   m_view->setTargets(*m_targets);
   putToFront();
@@ -156,15 +156,19 @@ bool Presenter::submitOver(Change c, std::size_t moved)
   return true;
 }
 
-TimeVal Presenter::snapped(TimeVal t) const
+TimeVal Presenter::snapped(TimeVal t, bool follows) const
 {
   auto& magnetism = const_cast<Process::MagnetismAdjuster&>(
       context().context.app.interfaces<Process::MagnetismAdjuster>());
-  const auto to = std::max(TimeVal::zero(), magnetism.getPosition(&model(), t).time);
+  const auto found = magnetism.getPosition(&model(), t);
+  const auto to = std::max(TimeVal::zero(), found.time);
   // A grid line next to the end is taken for the end
   const auto end = model().playedEnd();
   const bool passes = !end.infinite() && to > end && (t <= end || m_view->x(to) - m_view->x(end) < 5.);
-  return passes ? end : to;
+  const auto at = passes ? end : to;
+  if(follows)
+    magnetism.showLine(&model(), {at, found.snapLine && at == found.time});
+  return at;
 }
 
 bool Presenter::insert(const QMimeData& mime, TimeVal date)

@@ -65,7 +65,7 @@ private:
   //! `moved` ones
   bool submitOver(Change c, std::size_t moved = 0);
   void on_drop(QPointF pos, const QMimeData& mime);
-  TimeVal snapped(TimeVal t) const;
+  TimeVal snapped(TimeVal t, bool follows = false) const;
   //! The value an address holds at a date, for a new one there
   ossia::value valueAt(const Lane& lane, TimeVal date) const;
   void fillLaneMenu(QMenu& menu, const Lane& lane, TimeVal date);

@@ -503,7 +503,7 @@ TimeVal ClipRow::snapped(TimeVal date) const
 {
   auto& magnetism = const_cast<Process::MagnetismAdjuster&>(
       m_clip.context().app.interfaces<Process::MagnetismAdjuster>());
-  return magnetism.getPosition(&m_clip.content(), date).time;
+  return magnetism.follow(&m_clip.content(), date).time;
 }
 
 void ClipRow::drag(QPointF pos)

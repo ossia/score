@@ -16,4 +16,5 @@ struct SCORE_LIB_PROCESS_EXPORT MagneticInfo
 };
 
 using MagnetismHandler = std::function<MagneticInfo(const QObject*, TimeVal)>;
+using MagnetismLine = std::function<void(const QObject*, const MagneticInfo&)>;
 }

@@ -123,7 +123,11 @@ Presenter::Presenter(
     if(settings.getMagneticMeasures() && magnetism.enabled())
       if(auto line = m_barGrid->nearestLine(x))
         if(!info.snapLine || std::abs(*line - x) < std::abs(magnetic - x))
+        {
+          magnetism.showLine(&model, {});
           return *line;
+        }
+    magnetism.showLine(&model, info);
     return magnetic;
   });
 

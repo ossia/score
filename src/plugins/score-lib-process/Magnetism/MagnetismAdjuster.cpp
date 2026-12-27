@@ -22,6 +22,21 @@ MagnetismAdjuster::getPosition(const QObject* obj, TimeVal original) noexcept
 }
 
 MagneticInfo
+MagnetismAdjuster::follow(const QObject* obj, TimeVal original) noexcept
+{
+  const auto to = getPosition(obj, original);
+  showLine(obj, to);
+  return to;
+}
+
+void MagnetismAdjuster::showLine(const QObject* obj, const MagneticInfo& at) noexcept
+{
+  for(const auto& h : m_handlers)
+    if(h.context && h.line)
+      h.line(obj, at);
+}
+
+MagneticInfo
 MagnetismAdjuster::closestPosition(const QObject* obj, TimeVal original) noexcept
 {
   if(!m_enabled)
@@ -32,9 +47,9 @@ MagnetismAdjuster::closestPosition(const QObject* obj, TimeVal original) noexcep
   std::vector<MagneticInfo> results;
   for(auto it = m_handlers.begin(); it != m_handlers.end();)
   {
-    if(it->first)
+    if(it->context)
     {
-      results.push_back(it->second(obj, original));
+      results.push_back(it->position(obj, original));
       ++it;
     }
     else
@@ -72,11 +87,12 @@ MagnetismAdjuster::closestPosition(const QObject* obj, TimeVal original) noexcep
   return min_pos;
 }
 
-void MagnetismAdjuster::registerHandler(QObject* context, MagnetismHandler h) noexcept
+void MagnetismAdjuster::registerHandler(
+    QObject* context, MagnetismHandler h, MagnetismLine line) noexcept
 {
-  auto it = ossia::find_if(m_handlers, [&](auto& p) { return p.first == context; });
+  auto it = ossia::find_if(m_handlers, [&](auto& p) { return p.context == context; });
   if(it == m_handlers.end())
-    m_handlers.emplace_back(context, h);
+    m_handlers.push_back({context, std::move(h), std::move(line)});
 
   if(context)
   {
@@ -94,7 +110,7 @@ void MagnetismAdjuster::unregisterHandler(QObject* context) noexcept
   if(!context)
     return;
 
-  auto it = ossia::find_if(m_handlers, [&](auto& p) { return p.first == context; });
+  auto it = ossia::find_if(m_handlers, [&](auto& p) { return p.context == context; });
   if(it != m_handlers.end())
   {
     m_handlers.erase(it);

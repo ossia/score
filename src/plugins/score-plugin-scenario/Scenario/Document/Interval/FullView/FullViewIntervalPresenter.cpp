@@ -27,6 +27,7 @@
 #include <Scenario/Document/Interval/AddLayerZone.hpp>
 #include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Interval/FullView/SnapLine.hpp>
 #include <Scenario/Document/Interval/FullView/IntervalRow.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
@@ -1234,6 +1235,38 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   else
   {
     return {scenarioT, snapToScenario};
+  }
+}
+
+void FullViewIntervalPresenter::showMagnetism(
+    const QObject* o, const Process::MagneticInfo& at)
+{
+  const auto date = [&]() -> std::optional<TimeVal> {
+    if(!at.snapLine)
+      return {};
+    auto t = at.time;
+    auto itv = Scenario::closestParentInterval(o);
+    while(itv && itv != &m_model)
+    {
+      const auto scenario = qobject_cast<const Scenario::ProcessModel*>(itv->parent());
+      if(!scenario)
+        return {};
+      t = t + itv->date();
+      itv = Scenario::closestParentInterval(scenario);
+    }
+    return itv ? std::optional{t} : std::nullopt;
+  }();
+  // What asks without the mouse holding it is a menu, a drop or a pointer that passes
+  const auto held = view()->scene() && view()->scene()->mouseGrabberItem();
+  if(date && held)
+  {
+    if(!m_snapLine)
+      m_snapLine = new SnapLine{*view()};
+    m_snapLine->show(date->toPixels(m_zoomRatio));
+  }
+  else if(m_snapLine)
+  {
+    m_snapLine->hide();
   }
 }
 

@@ -367,7 +367,17 @@ TimeVal Presenter::onGrid(TimeVal date) const
 {
   auto& magnetism = (Process::MagnetismAdjuster&)
                         m_context.context.app.interfaces<Process::MagnetismAdjuster>();
-  return magnetism.closestPosition(&m_track, date).time;
+  const auto to = magnetism.closestPosition(&m_track, date);
+  magnetism.showLine(&m_track, to);
+  return to.time;
+}
+
+TimeVal Presenter::onEdge(TimeVal date) const
+{
+  auto& magnetism = (Process::MagnetismAdjuster&)
+                        m_context.context.app.interfaces<Process::MagnetismAdjuster>();
+  magnetism.showLine(&m_track, {date, true});
+  return date;
 }
 
 TimeVal Presenter::nearFade(TimeVal date) const
@@ -401,7 +411,7 @@ TimeVal Presenter::snap(TimeVal date) const
 TimeVal Presenter::snapped(TimeVal date) const
 {
   const auto edge = clipEdge(date);
-  return edge ? *edge : onGrid(date);
+  return edge ? onEdge(*edge) : onGrid(date);
 }
 
 TimeVal Presenter::barAt(TimeVal date) const
@@ -421,10 +431,16 @@ TimeVal Presenter::snap(const std::vector<TimeVal>& dates, TimeVal delta) const
   if(!snaps())
     return delta;
   std::optional<TimeVal> best;
+  TimeVal to;
   for(const auto& d : dates)
     if(const auto edge = clipEdge(d + delta))
       if(!best || std::abs((*edge - d - delta).impl) < std::abs((*best - delta).impl))
+      {
         best = *edge - d;
+        to = *edge;
+      }
+  if(best)
+    onEdge(to);
   return best ? *best : onGrid(dates.front() + delta) - dates.front();
 }
 
