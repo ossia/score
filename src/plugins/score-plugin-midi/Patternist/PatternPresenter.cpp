@@ -103,8 +103,7 @@ void Presenter::fillContextMenu(
     return;
   }
 
-  m_controller->duplicateShortcut
-      = m_view->advanced() ? QKeySequence{Qt::CTRL | Qt::Key_D} : QKeySequence{};
+  m_controller->duplicateShortcut = QKeySequence{Qt::CTRL | Qt::Key_D};
   m_controller->fillMenu(menu, m_view->headerLaneAt(m_view->mapFromScene(scenepos)));
 }
 

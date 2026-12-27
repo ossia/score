@@ -1635,10 +1635,11 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
     return;
   }
 
-  if(m_advanced && c.lane != m_selectedLane)
+  if(c.lane != m_selectedLane)
   {
     setSelectedLane(c.lane);
-    laneSelected(c.lane);
+    if(m_advanced)
+      laneSelected(c.lane);
   }
 
   if(m_advanced && event->button() == Qt::RightButton)
@@ -2219,9 +2220,8 @@ void View::endPainting()
 bool View::isKey(const QKeyEvent& event) const noexcept
 {
   const auto mods = event.modifiers() & ~Qt::KeypadModifier;
-  return m_advanced
-         && ((event.key() == Qt::Key_D && mods == Qt::ControlModifier)
-             || (event.key() == Qt::Key_F2 && !mods && rename));
+  return (event.key() == Qt::Key_D && mods == Qt::ControlModifier)
+         || (m_advanced && event.key() == Qt::Key_F2 && !mods && rename);
 }
 
 void View::keyPressEvent(QKeyEvent* event)

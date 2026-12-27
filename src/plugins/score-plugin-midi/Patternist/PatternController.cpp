@@ -117,7 +117,9 @@ void Controller::attach(View& view)
     if(copies.empty())
       return;
     view.setSelectedLane(copies.front());
-    view.setSelectedLanes(copies.size() > 1 ? copies : std::vector<int>{});
+    // Without its fields under the lanes, only those that are picked are seen
+    view.setSelectedLanes(
+        copies.size() > 1 || !view.advanced() ? copies : std::vector<int>{});
   });
 }
 

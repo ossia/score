@@ -1470,6 +1470,69 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("patternist: Ctrl+D duplicates the lane that was clicked in a small view too", "[midi][pattern][ui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto model = add_pattern_process(*doc);
+    REQUIRE(model);
+    auto& proc = *model;
+    auto p = proc.patterns()[0];
+    p.lanes.resize(2);
+    p.lanes[1].pattern[3] = Note::Note;
+    proc.setPattern(0, p);
+    QGraphicsScene scene;
+    auto v = new Patternist::View{proc, nullptr};
+    scene.addItem(v);
+    v->setMode(Patternist::View::Mode::Fit);
+    v->setWidth(400);
+    v->setHeight(120);
+    Patternist::Controller controller{proc, doc->context(), nullptr};
+    controller.attach(*v);
+    REQUIRE(!v->advanced());
+
+    const auto press = [&](QEvent::Type t, QPointF at, Qt::KeyboardModifiers mods = {}) {
+      QGraphicsSceneMouseEvent ev{t};
+      ev.setPos(at);
+      ev.setScenePos(v->mapToScene(at));
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(t == QEvent::GraphicsSceneMousePress ? Qt::LeftButton : Qt::NoButton);
+      ev.setModifiers(mods);
+      scene.sendEvent(v, &ev);
+    };
+    const auto duplicate = [&] {
+      for(const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress})
+      {
+        QKeyEvent ev{type, Qt::Key_D, Qt::ControlModifier};
+        ev.setAccepted(false);
+        scene.sendEvent(v, &ev);
+        CHECK(ev.isAccepted());
+      }
+    };
+    auto& stack = doc->commandStack();
+
+    // Its name, then one of its steps
+    for(const double x : {2., 390.})
+    {
+      CAPTURE(x);
+      const QPointF at{x, v->laneRect(1).center().y()};
+      press(QEvent::GraphicsSceneMousePress, at, Qt::ShiftModifier);
+      press(QEvent::GraphicsSceneMouseRelease, at, Qt::ShiftModifier);
+      const auto before = proc.patterns()[0];
+      const int n = stack.currentIndex();
+      duplicate();
+      CHECK(stack.currentIndex() == n + 1);
+      REQUIRE(proc.patterns()[0].lanes.size() == 3);
+      CHECK(proc.patterns()[0].lanes[2].pattern == before.lanes[1].pattern);
+      CHECK(v->selectedLanes() == std::vector{2});
+      stack.undo();
+      CHECK(proc.patterns()[0] == before);
+      v->setSelectedLanes({});
+    }
+  });
+}
+
 TEST_CASE("patternist: what is added during playback joins in time", "[midi][pattern][notes]")
 {
   fixture f;
