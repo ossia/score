@@ -1492,12 +1492,19 @@ TEST_CASE(
 
 namespace
 {
+//! In the row, whose text can be longer than the popup is wide
+QPoint placeOf(const QAbstractItemView& view, int row)
+{
+  const auto r = view.visualRect(view.model()->index(row, 0));
+  return {r.left() + 8, r.center().y()};
+}
+
 void clickItem(QComboBox& combo, int row)
 {
   combo.showPopup();
   settle();
   auto& view = *combo.view();
-  const auto at = view.visualRect(view.model()->index(row, 0)).center();
+  const auto at = placeOf(view, row);
   score::test::mouseEvent(
       *view.viewport(), QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton, {});
   score::test::mouseClick(*view.viewport(), at);
@@ -1538,8 +1545,7 @@ void onlyAClickRunsTheAction(QComboBox& combo, F untouched)
   auto& view = *combo.view();
   score::test::mouseEvent(
       *view.viewport(), QEvent::MouseMove,
-      view.visualRect(view.model()->index(last, 0)).center(), Qt::NoButton, Qt::NoButton,
-      {});
+      placeOf(view, last), Qt::NoButton, Qt::NoButton, {});
   settle();
   CHECK(untouched());
   view.setCurrentIndex(view.model()->index(last, 0));
