@@ -9,7 +9,9 @@
 #include <score/widgets/Pixmap.hpp>
 
 #include <QFontMetricsF>
+#include <QPaintDevice>
 #include <QPainter>
+#include <QTransform>
 
 #include <algorithm>
 #include <cmath>
@@ -192,6 +194,43 @@ void GridStyle::emptyArea(
   p.setFont(font);
   p.setPen(place == Place::Rest ? label : place == Place::Lands ? light : color);
   score::drawTextIn(p, all.adjusted(icon + gap, 0., 8., 0.), Qt::AlignLeft, text);
+}
+
+void GridStyle::selected(QPainter& p, const QRectF& r, double radius)
+{
+  const auto toPixels = p.deviceTransform();
+  const auto on = toPixels.mapRect(r);
+  const QRectF out{
+      QPointF{std::round(on.left()), std::round(on.top())},
+      QPointF{std::round(on.right()), std::round(on.bottom())}};
+  if(out.width() < 1. || out.height() < 1.)
+    return;
+  const double line
+      = std::max(1., p.device() ? std::floor(p.device()->devicePixelRatio()) : 1.);
+  const double corner = radius * std::abs(toPixels.m11()) - line / 2.;
+  const auto& color = instance().selection;
+
+  // On the pixels of the screen: as thin and as sharp at any zoom
+  p.save();
+  p.setWorldTransform(toPixels.inverted() * p.worldTransform());
+  p.setOpacity(1.);
+  if(corner > 0. && out.width() > 2. * line && out.height() > 2. * line)
+  {
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen{color, line});
+    p.drawRoundedRect(
+        out.adjusted(line / 2., line / 2., -line / 2., -line / 2.), corner, corner);
+  }
+  else
+  {
+    const double w = std::min(line, out.width()), h = std::min(line, out.height());
+    p.fillRect(QRectF{out.x(), out.y(), out.width(), h}, color);
+    p.fillRect(QRectF{out.x(), out.bottom() - h, out.width(), h}, color);
+    p.fillRect(QRectF{out.x(), out.y(), w, out.height()}, color);
+    p.fillRect(QRectF{out.right() - w, out.y(), w, out.height()}, color);
+  }
+  p.restore();
 }
 
 QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const

@@ -63,6 +63,11 @@ struct SCORE_LIB_PROCESS_EXPORT GridStyle
   QColor fieldOrigin;
   QColor offBar;
 
+  //! The one border of what is selected, inside its rectangle, for everything that is
+  //! drawn by hand: a pixel of the screen at any zoom. `radius`: of its corners
+  static void
+  selected(QPainter& p, const QRectF& r, double radius = 0.);
+
   //! A cell among the selected ones
   [[nodiscard]] QColor selectedCell(const QColor& c) const noexcept;
   //! What is lit in it: it hides most of the cell
