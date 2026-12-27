@@ -234,9 +234,9 @@ void Telemetry::release(Playhead h)
   if(ctx && m_arena && p.attached)
   {
     ctx->m_execQueue.enqueue(
-        [arena = m_arena, index = h.index,
+        [arena = m_arena, index = h.index, gen = h.generation,
          tap = std::shared_ptr<ossia::telemetry::playhead_tap>{}]() mutable {
-      arena->attach_playhead(index, 0, tap);
+      arena->detach_playhead(index, gen, tap);
     });
   }
   p = PlayheadSub{};
