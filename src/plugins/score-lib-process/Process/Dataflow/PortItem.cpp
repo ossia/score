@@ -15,6 +15,7 @@
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -542,7 +543,7 @@ PortItem::PortItem(
     a->has_cables = port->cables().size() > 0;
     a->update();
   });
-  if(!m_inlet && m_port.type() == Process::PortType::Audio)
+  if(auto outlet = qobject_cast<const Process::Outlet*>(&m_port))
   {
     auto ap = static_cast<const Process::AudioOutlet*>(&m_port);
     m_address->has_propagate = ap->propagate();
