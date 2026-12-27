@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <Process/Execution/NodeStateUpdates.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ExecutionTransaction.hpp>
@@ -134,7 +135,14 @@ StateComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel& pr
       m_processes.emplace(proc.id(), plug);
 
       if(auto& onode = plug->node)
+      {
+        // Before it is published, see setupNodeStateUpdates below
+        if(proc.muted())
+          onode->set_mute(true);
         ctx.setup.register_node(proc, onode);
+      }
+
+      setupNodeStateUpdates(proc, *plug, ctx, this);
 
       auto cst = m_ev;
 

@@ -6,6 +6,7 @@
 
 #include <Process/Dataflow/PortVisibility.hpp>
 
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/PresetHelpers.hpp>
@@ -13,13 +14,17 @@
 
 #include <LocalTree/ProcessComponent.hpp>
 
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/ComponentUtils.hpp>
+#include <score/model/path/Path.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/model/IdentifiedObject.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/SetIcons.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/disable_fpe.hpp>
@@ -327,13 +332,54 @@ void ProcessModel::setScriptable(bool b)
   }
 }
 
+void ProcessModel::setNodeState(NodeState s)
+{
+  if(s == m_nodeState)
+    return;
+
+  // The state that begins is told before the one that ends: whoever follows
+  // both does not see the process run between a mute and a bypass.
+  const auto old = std::exchange(m_nodeState, s);
+  if(s == NodeState::Muted)
+    mutedChanged(true);
+  else if(s == NodeState::Bypassed)
+    bypassedChanged(true);
+  if(old == NodeState::Muted)
+    mutedChanged(false);
+  else if(old == NodeState::Bypassed)
+    bypassedChanged(false);
+  nodeStateChanged(s);
+}
+
 void ProcessModel::setMuted(bool b)
 {
-  if(b != m_muted)
-  {
-    m_muted = b;
-    mutedChanged(b);
-  }
+  if(b != muted())
+    setNodeState(b ? NodeState::Muted : NodeState::On);
+}
+
+void ProcessModel::setBypassed(bool b)
+{
+  if(b != bypassed())
+    setNodeState(b ? NodeState::Bypassed : NodeState::On);
+}
+
+std::optional<BypassPorts> ProcessModel::bypassPorts() const noexcept
+{
+  const auto in = ossia::find_if(m_inlets, [](const Process::Inlet* i) {
+    return !qobject_cast<const Process::ControlInlet*>(i);
+  });
+  if(in == m_inlets.end() || m_outlets.empty())
+    return std::nullopt;
+
+  const Process::Outlet* out = m_outlets.front();
+  if((*in)->type() != out->type())
+    return std::nullopt;
+  return BypassPorts{*in, out};
+}
+
+std::vector<BypassPorts> ProcessModel::otherBypassPorts() const
+{
+  return {};
 }
 
 void ProcessModel::setLoops(bool b)

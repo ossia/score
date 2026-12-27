@@ -1,6 +1,7 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include <Process/Execution/LoopUpdates.hpp>
+#include <Process/Execution/NodeStateUpdates.hpp>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionSetup.hpp>
@@ -610,19 +611,9 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       m_processes.emplace(proc.id(), plug);
       SCORE_ASSERT(m_processes[proc.id()] == plug);
 
-      // The process's own mute, before its node is published, and then after what
-      // it contains, which it queued. Its box's is applied by the interval.
-      if(proc.muted())
-      {
-        if(oproc->node)
-          oproc->node->set_mute(true);
-        in_exec([p = oproc] { p->mute(true); });
-      }
-      con(proc, &Process::ProcessModel::mutedChanged, this,
-          [qex_ptr = weak_exec, p = oproc](bool b) {
-        if(auto qex = qex_ptr.lock())
-          qex->enqueue([p, b] { p->mute(b); });
-      });
+      // Before its node is published, see setupNodeStateUpdates below
+      if(proc.muted() && oproc->node)
+        oproc->node->set_mute(true);
 
       // Node registration
       if(auto& onode = plug->node)
@@ -650,6 +641,9 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       });
 
       setupLoopUpdates(proc, oproc, ctx, this);
+
+      // The process's own mute; its box's is applied by the interval.
+      setupNodeStateUpdates(proc, *plug, ctx, this);
 
       // Audio propagation
       plug->setPropagationTarget(this->OSSIAInterval()->node);

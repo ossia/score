@@ -10,6 +10,9 @@
 //    muted on their own muted (ossia unmutes them all);
 //  * a muted process is muted before the audio thread can have its node.
 //
+//  * the same holds for a bypass, which is another value of the same state:
+//    setting one clears the other, and undoing a mute finds the bypass again.
+//
 // The execution queue is drained by hand (runAllCommands): nothing plays.
 
 #include <Process/Commands/Properties.hpp>
@@ -19,11 +22,14 @@
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Automation/AutomationModel.hpp>
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
+#include <Process/ExecutionSetup.hpp>
+#include <Process/ExecutionTransaction.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/EntityMap.hpp>
@@ -32,7 +38,9 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
+#include <ossia/dataflow/bypass.hpp>
 #include <ossia/dataflow/graph_node.hpp>
+#include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 
@@ -238,6 +246,153 @@ TEST_CASE("A muted process is muted before its node is published", "[process][mu
 
     score::test::run_exec(plug);
     itv.setExecuting(false);
+    plug.clear();
+  });
+}
+
+TEST_CASE("A bypass is an undoable edit, saved", "[process][bypass]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::test::base_interval(*doc);
+    auto& proc = add_automation(*doc, itv);
+    const auto id = proc.id();
+    CommandDispatcher<> disp{doc->context().commandStack};
+
+    CHECK_FALSE(score::test::save_as_json(*doc).contains("\"Bypassed\""));
+    CHECK_FALSE(score::test::save_as_json(*doc).contains("\"Muted\""));
+
+    int muted = 0, bypassed = 0;
+    QObject::connect(&proc, &Process::ProcessModel::mutedChanged, &proc, [&] { muted++; });
+    QObject::connect(
+        &proc, &Process::ProcessModel::bypassedChanged, &proc, [&] { bypassed++; });
+
+    disp.submit<Process::SetNodeState>(proc, Process::NodeState::Bypassed);
+    CHECK(proc.bypassed());
+    CHECK_FALSE(proc.muted());
+    CHECK(bypassed == 1);
+    CHECK(muted == 0);
+    doc->commandStack().undo();
+    CHECK(proc.nodeState() == Process::NodeState::On);
+    doc->commandStack().redo();
+    CHECK(proc.bypassed());
+
+    for(auto* reloaded :
+        {score::test::reload_via_json(ctx, *doc),
+         score::test::reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(reloaded);
+      auto& ritv = score::test::base_interval(*reloaded);
+      auto it = ritv.processes.find(id);
+      REQUIRE(it != ritv.processes.end());
+      CHECK(it->nodeState() == Process::NodeState::Bypassed);
+    }
+
+    // Muting replaces the bypass, and undoing it brings it back
+    set_muted(*doc, proc, true);
+    CHECK(proc.muted());
+    CHECK_FALSE(proc.bypassed());
+    CHECK_FALSE(score::test::save_as_json(*doc).contains("\"Bypassed\""));
+    doc->commandStack().undo();
+    CHECK(proc.bypassed());
+    // Unmuting what is not muted leaves its bypass
+    set_muted(*doc, proc, false);
+    CHECK(proc.bypassed());
+
+    // The properties scripts use
+    CHECK(proc.property("bypassed").toBool());
+    proc.setProperty("muted", true);
+    CHECK(proc.nodeState() == Process::NodeState::Muted);
+    CHECK_FALSE(proc.property("bypassed").toBool());
+    proc.setProperty("bypassed", true);
+    CHECK(proc.nodeState() == Process::NodeState::Bypassed);
+    CHECK_FALSE(proc.property("muted").toBool());
+    proc.setProperty("bypassed", false);
+    CHECK(proc.nodeState() == Process::NodeState::On);
+  });
+}
+
+TEST_CASE("The bypass reaches the running process with its route", "[process][bypass][exec]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::test::base_interval(*doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+        itv, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), QString{}, QPointF{});
+    Process::ProcessModel* scenar = nullptr;
+    for(auto& p : itv.processes)
+      if(qobject_cast<Scenario::ProcessModel*>(&p))
+        scenar = &p;
+    REQUIRE(scenar);
+    auto& curve = add_automation(*doc, itv);
+
+    // Its audio inlet to its audio outlet; an automation has no input.
+    const auto ports = scenar->bypassPorts();
+    REQUIRE(ports);
+    CHECK(ports->inlet == scenar->inlets().front());
+    CHECK(ports->outlet == scenar->outlets().front());
+    CHECK_FALSE(curve.bypassPorts());
+
+    disp.submit<Process::SetNodeState>(curve, Process::NodeState::Bypassed);
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, itv);
+    score::test::run_exec(plug);
+    auto ps = exec_process(plug, *scenar);
+    auto pc = exec_process(plug, curve);
+
+    CHECK(ps->node->state() == ossia::node_state::active);
+    CHECK(pc->node->state() == ossia::node_state::bypassed);
+    CHECK_FALSE(pc->node->bypass_state().passes);
+
+    disp.submit<Process::SetNodeState>(*scenar, Process::NodeState::Bypassed);
+    score::test::run_exec(plug);
+    CHECK(ps->node->state() == ossia::node_state::bypassed);
+    CHECK(ps->node->bypass_state().passes);
+    CHECK(ps->node->passing_route() == ossia::bypass_route{0, 0});
+    CHECK(ps->node->bypass_storage());
+
+    // A node put in place of another, as when a script is edited while playing
+    {
+      const auto old = ps->node;
+      const auto replace = [&](const std::shared_ptr<ossia::graph_node>& n) {
+        Execution::Transaction commands{plug.context()};
+        plug.context().setup.replace_node(ps, n, commands);
+        commands.run_all();
+        score::test::run_exec(plug);
+      };
+      replace(std::make_shared<ossia::nodes::interval>());
+      REQUIRE(ps->node != old);
+      CHECK(ps->node->state() == ossia::node_state::bypassed);
+      CHECK(ps->node->passing_route() == ossia::bypass_route{0, 0});
+      CHECK_FALSE(old->bypass_storage());
+      replace(old);
+      CHECK(old->passing_route() == ossia::bypass_route{0, 0});
+    }
+
+    // The box's mute goes before it and leaves it as it was
+    itv.setMuted(true);
+    score::test::run_exec(plug);
+    CHECK(ps->node->state() == ossia::node_state::muted);
+    itv.setMuted(false);
+    score::test::run_exec(plug);
+    CHECK(ps->node->state() == ossia::node_state::bypassed);
+
+    set_muted(*doc, *scenar, true);
+    score::test::run_exec(plug);
+    CHECK(ps->node->state() == ossia::node_state::muted);
+    CHECK_FALSE(ps->node->bypassed());
+    doc->commandStack().undo();
+    score::test::run_exec(plug);
+    CHECK(ps->node->state() == ossia::node_state::bypassed);
+
+    disp.submit<Process::SetNodeState>(*scenar, Process::NodeState::On);
+    score::test::run_exec(plug);
+    CHECK(ps->node->state() == ossia::node_state::active);
+
     plug.clear();
   });
 }

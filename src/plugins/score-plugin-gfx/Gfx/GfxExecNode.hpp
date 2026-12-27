@@ -145,9 +145,22 @@ public:
   ossia::time_value m_last_flicks{};
   void run(const ossia::token_request& tk, ossia::exec_state_facade) noexcept override;
 
-  void link_cable_to_inlet(ossia::inlet* inlet, int inlet_i);
+  //! Connects what makes the content of an inlet, through the nodes that only
+  //! forward it and those that are bypassed.
+  void link_cable_to_inlet(const ossia::inlet* inlet, int inlet_i);
+  void run_pass_through(
+      const ossia::token_request& tk, ossia::bypass_route route,
+      ossia::exec_state_facade) noexcept override;
+
+  //! What goes through an outlet while the node is bypassed, null for nothing.
+  virtual const ossia::inlet* bypassed_inlet(const ossia::outlet& out) const noexcept;
+
   using ossia::graph_node::m_inlets;
   using ossia::graph_node::m_outlets;
+
+  //! The search for producers that last went through this node while bypassed:
+  //! each one does it only once.
+  mutable uint64_t last_search{};
 };
 
 struct SCORE_PLUGIN_GFX_EXPORT con_unvalidated

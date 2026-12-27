@@ -9,6 +9,7 @@
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LiveTake.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessHost.hpp>
@@ -123,6 +124,10 @@ void NodeItem::createWithDecorations()
   m_fold = Process::makeFoldButton(this);
   m_fold->setState(!m_folded);
 
+  // The ports of its host are always there and hold no settings
+  const bool ports = Process::ownedByHost(process);
+  if(!ports)
+    m_stateButton = new Process::NodeStateItem{process, ctx, this};
   m_scriptButton = Process::makeScriptButton(
       const_cast<Process::ProcessModel&>(process), ctx, this, this);
   m_uiButton = Process::makeExternalUIButton(
@@ -152,10 +157,7 @@ void NodeItem::createWithDecorations()
     if(p && Process::parentProcess(p) == &m_model)
       update();
   });
-  // A muted process, e.g. a recording's alternative take, is drawn dimmed
-  setOpacity(process.muted() ? 0.35 : 1.);
-  con(process, &Process::ProcessModel::mutedChanged, this,
-      [this](bool muted) { setOpacity(muted ? 0.35 : 1.); });
+  createNodeState();
   con(process, &Process::ProcessModel::loopDurationChanged, this,
       [&] { updateZoomRatio(); });
   con(process, &Process::ProcessModel::startOffsetChanged, this,
@@ -221,6 +223,17 @@ void NodeItem::createWithDecorations()
   updateTooltip();
 }
 
+// A process that does not run, e.g. a recording's alternative take, is drawn
+// dimmed.
+void NodeItem::createNodeState()
+{
+  m_passThrough = new Process::PassThroughItem{m_model, Qt::Horizontal, this};
+  m_passThrough->setRect(contentRect());
+  setOpacity(nodeStateOpacity(m_model.nodeState()));
+  con(m_model, &Process::ProcessModel::nodeStateChanged, this,
+      [this](Process::NodeState s) { setOpacity(nodeStateOpacity(s)); });
+}
+
 void NodeItem::createWithoutDecorations()
 {
   auto& process = m_model;
@@ -229,6 +242,7 @@ void NodeItem::createWithoutDecorations()
   m_selected = process.selection.get();
 
   createContentItem();
+  createNodeState();
 
   // The item shows the inlets it wants; the outlets go on the right side
   ossia::qt::run_async(this, [this] {
@@ -491,6 +505,8 @@ void NodeItem::updateContentRect()
   if(r == m_contentRect)
     return;
   m_contentRect = r;
+  if(m_passThrough)
+    m_passThrough->setRect(contentRect());
   geometryChanged();
 
   // A cable decides once whether each end is visible, and checks again only
@@ -735,6 +751,8 @@ void NodeItem::recreate()
   resetItem();
   qDeleteAll(this->childItems());
   m_resizeCorner = nullptr;
+  m_stateButton = nullptr;
+  m_passThrough = nullptr;
   m_scriptButton = nullptr;
   m_uiButton = nullptr;
   m_presetButton = nullptr;

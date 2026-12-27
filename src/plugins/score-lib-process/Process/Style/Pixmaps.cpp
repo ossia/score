@@ -224,6 +224,9 @@ void Pixmaps::reloadIcons()
   timeline_off = score::get_pixmap(":/icons/timeline_off.png");
   timeline_on = score::get_pixmap(":/icons/timeline_on.png");
 
+  node_on = score::get_pixmap(":/icons/process_run_on.png");
+  node_muted = score::get_pixmap(":/icons/process_mute_on.png");
+  node_bypassed = score::get_pixmap(":/icons/process_bypass_on.png");
   unmuted = score::get_pixmap(":/icons/process_interval_on.png");
   muted = score::get_pixmap(":/icons/process_interval_off.png");
 
@@ -251,6 +254,13 @@ void Pixmaps::reloadIcons()
   on = tint.on();
   off = score::readable(
       score::Skin::instance().LightGray.color(), tint.background, 3.);
+
+  for(QPixmap* pix :
+      {&node_on})
+    *pix = score::inked(*pix, on);
+  for(QPixmap* pix :
+      {&node_muted, &node_bypassed})
+    *pix = score::inked(*pix, off);
 
   // That of the "+" of the toolbars
   plus = score::readable(
