@@ -1980,17 +1980,28 @@ TEST_CASE(
       }
     }
 
-    // The same with the mouse: its type is not a way out
+    // The same with the mouse. Alone, its type is no tab; beside another view, it is the
+    // way back to it
     auto tabs = views.findChild<QTabBar*>("CentralViewTabs");
     REQUIRE(tabs);
     for(auto proc : {&nodal, &autom})
     {
+      CHECK(tabs->isVisibleTo(&views));
       pres.setDisplayedProcess(proc);
       spin(200);
       REQUIRE(pres.displayedProcess() == proc);
+      CHECK(!tabs->isVisibleTo(&views));
+      auto other = new QWidget;
+      views.addView(other, QStringLiteral("Other"));
+      spin(100);
+      CHECK(tabs->isVisibleTo(&views));
       score::test::mouseClick(*tabs, tabs->tabRect(0).center());
       spin(100);
       CHECK(pres.displayedProcess() == proc);
+      views.removeView(other);
+      delete other;
+      spin(100);
+      CHECK(!tabs->isVisibleTo(&views));
       pres.goUpALevel();
       spin(100);
       REQUIRE(pres.displayedProcess() == nullptr);

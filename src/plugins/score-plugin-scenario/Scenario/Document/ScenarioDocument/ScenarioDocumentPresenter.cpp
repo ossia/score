@@ -2459,6 +2459,7 @@ void ScenarioDocumentPresenter::showProcessDisplay()
   gv.setContextMenuPolicy(Qt::DefaultContextMenu);
 
   view().setFullViewWidgets(nullptr, nullptr);
+  view().sceneBar().setInterval(nullptr);
   m_centralDisplay.emplace<ossia::monostate>();
 
   if(temporal)

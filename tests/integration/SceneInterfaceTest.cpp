@@ -2256,6 +2256,16 @@ TEST_CASE("the scenes are launched over the nodes of their interval", "[integrat
     CHECK(bar.isHidden());
     m.pres.setNodalMode(true);
     CHECK(!bar.isHidden());
+    // Nor for a process that is opened from its node
+    auto& drums = *score::test::add_process(
+        *doc, QStringLiteral("49047204-5c1e-4b54-9f43-2b583f664b2e"), {});
+    m.pres.setDisplayedProcess(&drums);
+    REQUIRE(m.pres.displayedProcess() == &drums);
+    CHECK(bar.isHidden());
+    m.pres.goUpALevel();
+    REQUIRE(m.pres.displayedProcess() == nullptr);
+    CHECK(m.pres.isNodal());
+    CHECK(!bar.isHidden());
     while(m.itv.scenes())
       m.disp.submit(new RemoveScene{m.itv, m.itv.scenes()->scenes.front().id});
     CHECK(bar.isHidden());

@@ -357,7 +357,8 @@ Editor::Editor(
   {
     auto row = new QHBoxLayout;
     row->setSpacing(2);
-    row->addWidget(new QLabel{tr("Patterns"), this});
+    m_bankLabel = new QLabel{this};
+    row->addWidget(m_bankLabel);
 
     auto area = new QScrollArea{this};
     area->setFrameShape(QFrame::NoFrame);
@@ -407,7 +408,8 @@ Editor::Editor(
     connect(
         dup, &QToolButton::clicked, this, [this] { m_controller->addTab(); });
     m_addPattern = dup;
-    row->addWidget(dup);
+    // After the last tab, as over the lanes in the small views
+    m_bank->insertWidget(0, dup);
     auto remove = new Button{QStringLiteral("-"), tr("Remove the pattern"), false, this};
     remove->sign = Button::Sign::Minus;
     m_removePattern = remove;
@@ -1060,6 +1062,7 @@ void Editor::updateBank()
   }
   m_removePattern->setEnabled(count > 1);
   const bool scenes = !tabs.empty() && tabs.front().scene;
+  m_bankLabel->setText(scenes ? tr("Scenes") : tr("Patterns"));
   m_addPattern->setToolTip(scenes ? tr("Add a scene") : tr("Duplicate the pattern"));
   m_removePattern->setToolTip(scenes ? tr("Remove the scene") : tr("Remove the pattern"));
 }

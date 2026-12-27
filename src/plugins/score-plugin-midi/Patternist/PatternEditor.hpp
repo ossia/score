@@ -97,6 +97,7 @@ private:
   QToolButton* m_showLanePanel{};
   //! As wide as the grid and the panel need, once it is asked for
   QSpacerItem* m_room{};
+  QLabel* m_bankLabel{};
   QGraphicsScene* m_scene{};
   QGraphicsView* m_graphics{};
   View* m_view{};
