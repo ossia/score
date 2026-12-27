@@ -163,10 +163,11 @@ public:
   void setIndexQuiet(int index);
   W_INVOKABLE(setIndexQuiet)
 
-  // These ones do not send signals
-  void undoQuiet();
+  // These ones do not send signals. False if nothing was undone or redone: a
+  // command that throws stays where it was, and the user is told.
+  bool undoQuiet();
   W_INVOKABLE(undoQuiet)
-  void redoQuiet();
+  bool redoQuiet();
   W_INVOKABLE(redoQuiet)
 
   /**
@@ -220,8 +221,8 @@ public:
     aboutToChange();
     if(!canUndo())
       return;
-    undoQuiet();
-    localUndo();
+    if(undoQuiet())
+      localUndo();
   }
   W_INVOKABLE(undo)
 
@@ -233,8 +234,8 @@ public:
     aboutToChange();
     if(!canRedo())
       return;
-    redoQuiet();
-    localRedo();
+    if(redoQuiet())
+      localRedo();
   }
   W_INVOKABLE(redo)
 
@@ -292,6 +293,8 @@ private:
   void opened(std::shared_ptr<OpenGesture::State> gesture);
   void settle(Gestures which);
   const void* currentCause() const noexcept;
+
+  bool replay(bool undoing);
 
   struct Applying;
 
