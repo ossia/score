@@ -15,16 +15,22 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPointer>
+#include <QScreen>
 #include <QSettings>
 #include <QTreeView>
 #include <QTreeWidget>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <Library/ProcessEntry.hpp>
 #include <Library/ProcessPicker.hpp>
 #include <Library/ProcessesItemModel.hpp>
+#include <Library/RecursiveFilterProxy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 
+#include <algorithm>
+#include <array>
 #include <optional>
 
 namespace
@@ -309,6 +315,8 @@ TEST_CASE("a replacement offers the processes with every port it keeps", "[libra
         {Process::PortType::Audio, true}, {Process::PortType::Audio, false}};
     Library::ProcessPicker picker{
         ctx, lib, Process::ProcessFlags::SupportsTemporal, {}, nullptr, options};
+    CHECK(picker.processes().contains(both->prettyName()));
+    CHECK_FALSE(picker.processes().contains(inOnly->prettyName()));
     picker.setSearch(both->prettyName());
     CHECK(picker.processes().contains(both->prettyName()));
     // An inlet of the kind is not enough: the outlet is required too
@@ -694,3 +702,32 @@ TEST_CASE(
         == (QStringList{"Dynamic Zzyzx", "Zzyzx", "Zzyzx plus", "Bazzyzxer"}));
   });
 }
+TEST_CASE("The picker fits in the screen", "[library][picker][popup]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const auto screen = QGuiApplication::primaryScreen()->availableGeometry();
+    const QPointer<Library::ProcessPicker> picker = Library::ProcessPicker::open(
+        ctx, Process::ProcessFlags::SupportsTemporal, screen.center(), [](auto&) {});
+    REQUIRE(picker);
+    QApplication::processEvents();
+    const auto shown = picker->geometry();
+    INFO(screen.width() << "x" << screen.height());
+    INFO(shown.x() << " " << shown.y() << " " << shown.width() << "x" << shown.height());
+    CHECK(shown.width() <= screen.width());
+    CHECK(shown.height() <= screen.height());
+    // The offscreen platform puts a frame of two pixels around the windows
+    CHECK(screen.adjusted(0, 0, 2, 2).contains(shown));
+    // As on half of the usual screens
+    CHECK(picker->minimumSizeHint().width() <= 960);
+    CHECK(picker->minimumSizeHint().height() <= 540);
+    picker->resize(944, 540);
+    QApplication::processEvents();
+    const auto presets = picker->findChild<QListWidget*>();
+    REQUIRE(presets);
+    CHECK(presets->parentWidget()->width() >= 300);
+    CHECK(picker->rect().contains(
+        presets->mapTo(picker.data(), presets->rect().bottomRight())));
+    delete picker.data();
+  });
+}
+
