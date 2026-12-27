@@ -64,6 +64,8 @@ public:
   //! The clip is about to be played from this date in its window: see
   //! ProcessComponent::aboutToSeek.
   void aboutToEnter(ossia::time_value date);
+  //! Whether what it plays from there on is loaded
+  [[nodiscard]] bool isLoaded(ossia::time_value date) const;
   //! Where the content is then, from the start of what it holds.
   [[nodiscard]] static ossia::time_value contentDate(
       const ClipModel& clip, ossia::time_value date, const Execution::Context& ctx);

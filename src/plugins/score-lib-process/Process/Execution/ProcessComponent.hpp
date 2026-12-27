@@ -91,6 +91,8 @@ public:
   //! has to be there by then is made now: its commands go before the seek.
   //! UI thread.
   virtual void aboutToSeek(ossia::time_value date);
+  //! Whether what it plays from this date on is loaded. UI thread.
+  [[nodiscard]] virtual bool isLoaded(ossia::time_value date) const;
 
   const std::shared_ptr<ossia::time_process>& OSSIAProcessPtr()
   {

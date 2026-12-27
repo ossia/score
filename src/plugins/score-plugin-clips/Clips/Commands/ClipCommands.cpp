@@ -27,6 +27,29 @@ ClipsCommand::ClipsCommand(Edit edit)
 {
 }
 
+static void leaveClips(const score::AggregateCommand& all, const score::DocumentContext& ctx)
+{
+  for(const auto cmd : all.commands())
+    if(const auto clips = dynamic_cast<const ClipsCommand*>(cmd))
+      for(const auto& l : clips->edit().launchers)
+        if(const auto launcher = l.owner.try_find(ctx))
+          for(const auto& [id, saved] : l.added)
+            if(const auto it = launcher->clips.find(id); it != launcher->clips.end())
+              launcher->leaving(*it);
+}
+
+void EditLauncher::undo(const score::DocumentContext& ctx) const
+{
+  leaveClips(*this, ctx);
+  AggregateCommand::undo(ctx);
+}
+
+void DropInLauncher::undo(const score::DocumentContext& ctx) const
+{
+  leaveClips(*this, ctx);
+  AggregateCommand::undo(ctx);
+}
+
 void ClipsCommand::undo(const score::DocumentContext& ctx) const
 {
   m_edit.undo(ctx);

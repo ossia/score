@@ -52,7 +52,9 @@
 #include <core/presenter/DocumentManager.hpp>
 
 #include <QApplication>
+#include <QMimeData>
 #include <QTemporaryDir>
+#include <QUrl>
 
 #include <catch2/catch_all.hpp>
 #include <score_test/PlayedBy.hpp>
@@ -93,7 +95,9 @@ int64_t position(float v)
   return std::llround(double(v) * (1 << 22)) - 1;
 }
 
-QString writeRamp(const QTemporaryDir& dir, int frames)
+//! `sign`: to tell one from another
+QString writeRamp(
+    const QTemporaryDir& dir, int frames, const char* name = "ramp.wav", float sign = 1.f)
 {
   QByteArray out;
   const auto u32 = [&](quint32 v) { out.append((const char*)&v, 4); };
@@ -112,10 +116,10 @@ QString writeRamp(const QTemporaryDir& dir, int frames)
   u32(frames * 4);
   for(int i = 0; i < frames; i++)
   {
-    const float f = value(i);
+    const float f = sign * value(i);
     out.append((const char*)&f, 4);
   }
-  const auto path = dir.filePath("ramp.wav");
+  const auto path = dir.filePath(name);
   score::test::write_file(path, out);
   return path;
 }
@@ -2629,5 +2633,180 @@ TEST_CASE("The triggers of a clip of a launcher", "[launcher][execution][trigger
       end.triggeredByGui();
       CHECK(playing(std::nullopt));
     }
+  });
+}
+
+namespace
+{
+//! Of what starts in the middle of a sound: what is left of the buffer
+constexpr int64_t fade_in = 256;
+
+//! A clip of 3000 samples plays, then something else comes in its cell.
+struct Replaced
+{
+  explicit Replaced(Fixture& f)
+      : f{f}
+      , first{(f.now(), f.sound(0, 0, 3000).id())}
+      , p{*f.doc}
+  {
+    Launcher::launch(f.launcher, {.clip = first});
+    play(5);
+    CHECK(wrong(0, 1., 3000) == 0);
+  }
+
+  void play(int buffers)
+  {
+    const auto out = p.play(buffers);
+    heard.insert(heard.end(), out.begin(), out.end());
+    gui(*f.doc);
+  }
+  //! How many samples from there on are not those of the file, from this one on
+  int wrong(int64_t from, double sign, int64_t length, int64_t start = 0) const
+  {
+    int res = 0;
+    for(int64_t i = from + (start > 0 ? fade_in : 0); i < std::ssize(heard); i++)
+      res += heard[i] != float(sign) * value((start + i - from) % length);
+    return res;
+  }
+  //! Where the other sound starts, from there on
+  int64_t change(int64_t from, bool positive) const
+  {
+    while(from < std::ssize(heard) && !(positive ? heard[from] > 0.f : heard[from] < 0.f))
+      from++;
+    // The first sample of a fade in is nothing
+    return from - 1;
+  }
+  //! Neither one nor the other
+  int silent(int64_t from) const
+  {
+    int res = 0;
+    for(int64_t i = from; i < std::ssize(heard); i++)
+      res += heard[i] == 0.f;
+    return res;
+  }
+  std::optional<Id<LauncherClip>> playing() const
+  {
+    return f.launcher.status(f.launcher.lanes()[0].id).playing;
+  }
+  int64_t now() const { return std::ssize(heard); }
+
+  //! A sound of the same length, which loops
+  Id<LauncherClip> drop(const QString& file)
+  {
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(file)});
+    Scenario::Command::Macro m{new Command::DropInLauncher, f.ctx};
+    const auto ids = Launcher::drop(m, f.launcher, {0, 0}, mime);
+    m.commit();
+    REQUIRE(ids.size() == 1);
+    return ids[0];
+  }
+
+  Fixture& f;
+  Id<LauncherClip> first;
+  score::test::OfflinePlayback p;
+  std::vector<float> heard;
+};
+}
+
+TEST_CASE("What is dropped on a clip that plays goes on from there", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    // It is played once
+    constexpr int length = 2 * rate;
+    const auto other = writeRamp(f.dir, length, "other.wav", -1.f);
+    Replaced r{f};
+    auto& stack = f.doc->commandStack();
+    // Where the one that plays was in its file, and since when
+    int64_t position = 0, since = 0;
+    Id<LauncherClip> id;
+    // Dropped, then it comes back, and the other one again
+    for(const int step : {0, 1, 2, 3})
+    {
+      CAPTURE(step);
+      const bool back = step % 2 == 1;
+      const auto from = r.now();
+      if(step == 0)
+        id = r.drop(other);
+      else
+        back ? stack.undo() : stack.redo();
+      REQUIRE(f.launcher.clips.size() == 1);
+      r.play(1);
+      CHECK(r.playing() == (back ? r.first : id));
+      r.play(9);
+      CHECK(r.playing() == (back ? r.first : id));
+
+      const auto at = r.change(from, back);
+      CHECK(at >= from);
+      CHECK(at - from <= r.p.frames);
+      const int64_t before = back ? length : 3000, after = back ? 3000 : length;
+      position = (position + at - since) % before % after;
+      since = at;
+      // One fades out while it is still there, then the other one in
+      CHECK(at % r.p.frames == r.p.frames / 2);
+      CHECK(std::abs(r.heard[at - 1]) < 0.02f * std::abs(r.heard[at - r.p.frames / 2]));
+      CHECK(std::abs(r.heard[at + 1]) < 0.02f * std::abs(r.heard[at + r.p.frames]));
+      CHECK(r.silent(from) <= 2);
+      CHECK(r.wrong(at, back ? 1. : -1., after, position) == 0);
+    }
+  });
+}
+
+TEST_CASE("What is dropped on a clip that is stopped stays so", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    const auto other = writeRamp(f.dir, 3000, "other.wav", -1.f);
+    Replaced r{f};
+    Launcher::launch(f.launcher, {.quantization = 0., .kind = Launcher::Request::StopAll});
+    r.play(3);
+    REQUIRE(!r.playing());
+    const auto from = r.now();
+    r.drop(other);
+    r.play(6);
+    CHECK(!r.playing());
+    CHECK(r.silent(from) == r.now() - from);
+    f.doc->commandStack().undo();
+    r.play(6);
+    CHECK(r.silent(from) == r.now() - from);
+  });
+}
+
+TEST_CASE("A clip that is pasted on one that plays goes on from there", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    Replaced r{f};
+    // Of 1000 samples: at its place in its own loop
+    auto& other = f.sound(0, 1, 1000);
+    const auto copy = copied({&other});
+    r.play(1);
+    const auto from = r.now();
+    Launcher::CellIds ids;
+    f.macro([&](auto& m) { ids = Launcher::pasteAt(m, f.launcher, copy, {0, 0}); });
+    REQUIRE(ids.size() == 1);
+    r.play(1);
+    CHECK(r.playing() == ids[0]);
+    r.play(8);
+    CHECK(r.silent(from) <= 2);
+    // Where the first one was in its loop, then around in its own
+    const auto start = from % 3000 % 1000;
+    int wrong = 0;
+    for(int64_t i = from + r.p.frames + fade_in; i < r.now(); i++)
+      wrong += r.heard[i] != value((start + (i - from)) % 1000);
+    CHECK(wrong == 0);
+  });
+}
+
+TEST_CASE("A clip that is removed while it plays stops", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    Replaced r{f};
+    EditBuilder e{f.ctx};
+    e.remove(f.launcher.clips.at(r.first));
+    f.submit<Command::RemoveClips>(e);
+    r.play(2);
+    const auto from = r.now();
+    r.play(4);
+    CHECK(r.silent(from) == r.now() - from);
+    CHECK(!r.playing());
   });
 }

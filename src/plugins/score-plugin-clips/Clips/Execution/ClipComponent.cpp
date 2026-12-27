@@ -166,6 +166,12 @@ void ClipComponent::aboutToEnter(ossia::time_value date)
     m_interval->aboutToSeek(contentDate(*m_model, date, m_ctx));
 }
 
+bool ClipComponent::isLoaded(ossia::time_value date) const
+{
+  return !m_model || !m_interval
+         || m_interval->isLoaded(contentDate(*m_model, date, m_ctx));
+}
+
 void ClipComponent::reserveRequests(std::size_t count)
 {
   if(count <= m_requestsAround)

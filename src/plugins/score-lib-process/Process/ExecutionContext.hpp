@@ -11,6 +11,7 @@
 #include <atomic>
 #include <memory>
 #include <vector>
+#include <utility>
 namespace ossia
 {
 class graph_node;
@@ -85,8 +86,32 @@ public:
   inline auto enqueue(Args&&... args) -> decltype(auto)
   {
     OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);
+    if(m_kept)
+    {
+      m_kept->emplace_back(std::forward<Args>(args)...);
+      return true;
+    }
     return base_type::enqueue(std::forward<Args>(args)...);
   }
+
+  //! UI thread: until its end, what is enqueued is kept instead, to be enqueued later.
+  class Keep
+  {
+  public:
+    Keep(ExecutionCommandQueue& queue, std::vector<ExecutionCommand>& commands) noexcept
+        : m_queue{queue}
+        , m_previous{std::exchange(queue.m_kept, &commands)}
+    {
+    }
+    ~Keep() { m_queue.m_kept = m_previous; }
+    Keep(const Keep&) = delete;
+    Keep& operator=(const Keep&) = delete;
+
+  private:
+    ExecutionCommandQueue& m_queue;
+    std::vector<ExecutionCommand>* m_previous{};
+  };
+
   template <typename... Args>
   inline auto enqueue_bulk(Args&&... args) -> decltype(auto)
   {
@@ -112,6 +137,9 @@ public:
     OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
     return base_type::try_dequeue(std::forward<Args>(args)...);
   }
+
+private:
+  std::vector<ExecutionCommand>* m_kept{};
 };
 
 /**

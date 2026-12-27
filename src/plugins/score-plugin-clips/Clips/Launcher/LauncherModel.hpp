@@ -14,6 +14,8 @@
 
 #include <score/model/EntityMap.hpp>
 
+#include <nano_signal_slot.hpp>
+
 #include <memory>
 #include <optional>
 #include <utility>
@@ -184,6 +186,10 @@ public:
   };
   [[nodiscard]] Recall recall() const noexcept { return m_recall; }
   void setRecall(Recall r) noexcept { m_recall = r; }
+
+  //! The commands that filled this clip are about to be undone, and it goes with them:
+  //! what plays of it stays whole until then.
+  Nano::Signal<void(const LauncherClip&)> leaving;
 
   //! By lane, for its outlets as for its clips.
   std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;

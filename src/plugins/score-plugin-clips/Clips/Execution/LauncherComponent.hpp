@@ -14,6 +14,7 @@
 
 #include <score_plugin_clips_export.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -77,6 +78,8 @@ private:
     //! Whose output it is connected to
     int32_t lane{-1};
     int32_t scene{-1};
+    //! As they were last published
+    ossia::clip_settings settings;
   };
   //! Where a clip was before a preset
   struct Cell
@@ -96,6 +99,25 @@ private:
     std::unique_ptr<Execution::ForwardedPorts> ports;
     int32_t order{};
   };
+  //! A clip that is not in the document any more. It plays on until the one that came
+  //! in its cell can take over: what ends it waits for that.
+  struct Outgoing
+  {
+    std::shared_ptr<ossia::clip> player;
+    std::shared_ptr<ossia::clip_ends> ends;
+    ossia::clip_settings settings;
+    std::vector<Execution::ExecutionCommand> commands;
+    //! As long as it is still there
+    std::optional<Id<LauncherClip>> model;
+    //! Since the one that takes over is complete
+    std::optional<std::chrono::steady_clock::time_point> since;
+    int32_t engineId{};
+    int32_t lane{-1};
+    int32_t scene{-1};
+    int32_t by{-1};
+    bool told{};
+    bool asked{};
+  };
   struct LaneFeedback
   {
     std::shared_ptr<ossia::lane_feedback> buffer;
@@ -111,6 +133,15 @@ private:
   void connectBus(const Bus& b, bool audio, bool alone = false);
   void removeBus(Bus& b, const Process::Outlets& outlets);
   void on_clipRemoving(const LauncherClip& clip);
+  void on_clipLeaving(const LauncherClip& clip);
+  void saveRecorded(const LauncherClip& clip, const Player& p);
+  Outgoing& detach(Player& p);
+  void end(Outgoing& o);
+  void endOutgoing(int32_t engineId);
+  [[nodiscard]] bool leaves(const LauncherClip& clip) const;
+  //! Those whose cell has another clip. `made`: the edit that brought it is over.
+  void takeOver(bool made);
+  void watchOutgoing();
 
   void publish();
   void publishLater();
@@ -136,6 +167,7 @@ private:
   std::shared_ptr<ossia::scene_clock> m_clock;
   int32_t m_lastEngineId{};
   std::vector<Cell> m_replaced;
+  std::vector<Outgoing> m_outgoing;
 
   //! The last one goes on if m_recording, the others wait for the engine.
   std::vector<std::shared_ptr<Record>> m_records;

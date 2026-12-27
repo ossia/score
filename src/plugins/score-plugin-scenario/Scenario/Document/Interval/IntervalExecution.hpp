@@ -131,6 +131,7 @@ public:
 
   //! See ProcessComponent::aboutToSeek.
   void aboutToSeek(ossia::time_value date);
+  [[nodiscard]] bool isLoaded(ossia::time_value date) const;
 
   //! It is about to be given a fade: the textures that leave it follow it too.
   void prepareFade();

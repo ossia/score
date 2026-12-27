@@ -204,6 +204,7 @@ void Component::lazy_init()
       std::shared_ptr<ossia::node_ptr>{engine(), &engine()->clip_outputs}, system());
 
   launcher.clips.removing.connect<&Component::on_clipRemoving>(this);
+  launcher.leaving.connect<&Component::on_clipLeaving>(this);
   con(launcher, &Launcher::Model::clipsChanged, this, [this] { publish(); });
   con(launcher, &Launcher::Model::requested, this, &Component::on_request);
   con(launcher, &Launcher::Model::recordingChanged, this, &Component::record);
@@ -360,18 +361,14 @@ void Component::removeBus(Bus& b, const Process::Outlets& outlets)
   });
 }
 
-void Component::on_clipRemoving(const LauncherClip& clip)
+void Component::saveRecorded(const LauncherClip& clip, const Player& p)
 {
-  auto it = m_players.find(clip.id().val());
-  if(it == m_players.end())
-    return;
-
   for(auto& r : m_records)
   {
     readLog(*r);
     auto& ids = r->ids;
     auto& clips = r->performance.clips;
-    const auto recorded = ossia::find(ids, it->second.engineId);
+    const auto recorded = ossia::find(ids, p.engineId);
     auto save = [&](Performance::Source& s) {
       DataStream::Serializer w{&s.saved};
       w.readFrom(clip);
@@ -383,21 +380,158 @@ void Component::on_clipRemoving(const LauncherClip& clip)
     else
     {
       // Launched, and not read yet
-      ids.push_back(it->second.engineId);
+      ids.push_back(p.engineId);
       clips.push_back({clip.id(), clip.placement(), {}});
       save(clips.back());
     }
   }
+}
 
+void Component::on_clipRemoving(const LauncherClip& clip)
+{
+  for(auto& o : m_outgoing)
+    if(o.model == clip.id())
+      o.model.reset();
+  auto it = m_players.find(clip.id().val());
+  if(it == m_players.end())
+    return;
+
+  auto& p = it->second;
+  saveRecorded(clip, p);
   if(process().recall() == Model::Recall::Ongoing)
   {
-    auto& p = it->second;
     m_replaced.push_back(
         {std::exchange(static_cast<Trigger&>(p), {}), p.engineId, p.lane, p.scene});
+    removeNodes(p);
   }
-  removeNodes(it->second);
+  else
+  {
+    detach(p);
+    publishLater();
+  }
   m_players.erase(it);
   system().setup.targetChanged(clip);
+}
+
+void Component::on_clipLeaving(const LauncherClip& clip)
+{
+  const auto it = m_players.find(clip.id().val());
+  if(m_stopped || it == m_players.end())
+    return;
+  saveRecorded(clip, it->second);
+  detach(it->second).model = clip.id();
+  m_players.erase(it);
+  system().setup.targetChanged(clip);
+}
+
+bool Component::leaves(const LauncherClip& clip) const
+{
+  return ossia::any_of(m_outgoing, [&](const auto& o) { return o.model == clip.id(); });
+}
+
+Component::Outgoing& Component::detach(Player& p)
+{
+  auto& o = m_outgoing.emplace_back();
+  o.player = p.component->ossiaClip();
+  o.ends = p.ends->get();
+  o.settings = p.settings;
+  o.engineId = p.engineId;
+  o.lane = p.lane;
+  o.scene = p.scene;
+  if(p.trigger)
+    p.trigger->listen({});
+
+  const Execution::ExecutionCommandQueue::Keep keep{
+      system().executionQueue, o.commands};
+  removeNodes(p);
+  p.ends.reset();
+  return o;
+}
+
+void Component::end(Outgoing& o)
+{
+  for(auto& command : o.commands)
+    in_exec(std::move(command));
+  o.commands.clear();
+}
+
+void Component::endOutgoing(int32_t engineId)
+{
+  const auto it
+      = ossia::find_if(m_outgoing, [&](auto& o) { return o.engineId == engineId; });
+  if(it == m_outgoing.end())
+    return;
+  end(*it);
+  m_outgoing.erase(it);
+}
+
+void Component::takeOver(bool made)
+{
+  if(m_stopped)
+    return;
+  constexpr std::chrono::milliseconds longest{1000};
+  const auto now = std::chrono::steady_clock::now();
+  for(auto& o : m_outgoing)
+  {
+    if(o.told || o.model || o.by < 0)
+      continue;
+    const auto clip = ossia::find_if(process().clips, [&](const LauncherClip& c) {
+      const auto it = m_players.find(c.id().val());
+      return it != m_players.end() && it->second.engineId == o.by;
+    });
+    if(clip == process().clips.end())
+      continue;
+    if(!made && clip->content().processes.empty())
+      continue;
+
+    auto& component = *m_players.find(clip->id().val())->second.component;
+    const auto& status = m_lanes[o.lane].last;
+    if(status.playing == o.engineId)
+    {
+      const auto& s = clip->clip().settings();
+      const auto length = system().time(s.length);
+      ossia::time_value date{status.position};
+      if(length > ossia::time_value{} && !length.infinite())
+        date.impl = s.end == EndMode::Loop ? (s.hasLoop() ? date.impl : date.impl % length.impl)
+                                           : std::min(date.impl, length.impl);
+      if(!o.since)
+      {
+        o.since = now;
+        component.aboutToEnter(date);
+      }
+      if(!component.isLoaded(date) && now - *o.since < longest)
+        continue;
+    }
+    o.told = true;
+    in_exec([launcher = engine(), id = o.engineId] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      launcher->take_over(id);
+    });
+  }
+}
+
+void Component::watchOutgoing()
+{
+  for(auto& o : m_outgoing)
+  {
+    if(!o.told || std::exchange(o.asked, true))
+      continue;
+    in_exec([launcher = engine(), player = o.player, id = o.engineId,
+             self = QPointer{this}, edit = system().weakEditionQueue()]() mutable {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      const bool used = launcher->uses(*player);
+      if(auto q = edit.lock())
+        q->enqueue([self, id, used, player = std::move(player)] {
+          if(!self)
+            return;
+          if(!used)
+            return self->endOutgoing(id);
+          for(auto& o : self->m_outgoing)
+            if(o.engineId == id)
+              o.asked = false;
+        });
+    });
+  }
 }
 
 void Component::publishLater()
@@ -443,6 +577,28 @@ void Component::publish()
 
   updateClock();
 
+  for(auto it = m_outgoing.begin(); it != m_outgoing.end();)
+  {
+    auto& o = *it;
+    if(o.told
+       && !ossia::any_of(m_players, [&](auto& p) { return p.second.engineId == o.by; }))
+      o.told = false;
+    if(!o.told && !o.model)
+    {
+      const auto by = ossia::find_if(process().clips, [&](const LauncherClip& c) {
+        return c.lane().val() == o.lane && c.scene().val() == o.scene && !leaves(c);
+      });
+      if(by == process().clips.end())
+      {
+        end(o);
+        it = m_outgoing.erase(it);
+        continue;
+      }
+      o.by = player(*by).engineId;
+    }
+    ++it;
+  }
+
   if(process().recall() == Model::Recall::Done)
     for(const auto& [id, p] : m_players)
       replaced.push_back({{}, p.engineId, p.lane, p.scene});
@@ -468,7 +624,7 @@ void Component::publish()
   {
     for(const auto& clip : launcher.clips)
     {
-      if(clip.lane() != lane.id)
+      if(clip.lane() != lane.id || leaves(clip))
         continue;
       auto& p = player(clip);
       p.component->setOuterGain(lane.gain);
@@ -497,6 +653,8 @@ void Component::publish()
 
   for(const auto& clip : launcher.clips)
   {
+    if(leaves(clip))
+      continue;
     auto& p = player(clip);
     p.scene = clip.scene().val();
     for(auto& cell : replaced)
@@ -511,6 +669,8 @@ void Component::publish()
 
   for(const auto& clip : launcher.clips)
   {
+    if(leaves(clip))
+      continue;
     auto& p = player(clip);
     const auto scene = source ? source.settings->find(clip.scene()) : nullptr;
     auto launch = convert(
@@ -518,11 +678,12 @@ void Component::publish()
         scene ? Scenario::sceneQuantization(*source.interval, *scene) : quantization,
         scene ? scene->lateTolerance.value_or(late) : late);
     if(const auto& to = clip.launch().follow.clip)
-      if(auto it = launcher.clips.find(*to); it != launcher.clips.end())
+      if(auto it = launcher.clips.find(*to); it != launcher.clips.end() && !leaves(*it))
         launch.follow_clip = player(*it).engineId;
     updateTrigger(p, clip);
     auto settings = ClipComponent::convert(clip.clip().settings(), ctx);
     p.ends->limit(settings);
+    p.settings = settings;
     content->add(
         clip.lane().val(), ossia::launcher_clip{
                                .player = p.component->ossiaClip(),
@@ -534,6 +695,18 @@ void Component::publish()
                                .id = p.engineId,
                                .scene = clip.scene().val()});
   }
+  for(const auto& o : m_outgoing)
+    content->add_replaced(
+        o.lane,
+        ossia::launcher_clip{
+            .player = o.player,
+            .trigger = {},
+            .ends = o.ends,
+            .settings = o.settings,
+            .launch = {},
+            .name = {},
+            .id = o.engineId},
+        o.by);
   content->finish();
   system().setup.stackingChanged();
 
@@ -550,13 +723,20 @@ void Component::publish()
     const Id<Lane> id{it->first};
     const auto outlets = launcher.lanePorts().forwardedBy(id);
     if(!outlets.empty()
-       || ossia::any_of(launcher.clips, [&](const auto& c) { return c.lane() == id; }))
+       || ossia::any_of(launcher.clips, [&](const auto& c) { return c.lane() == id; })
+       || ossia::any_of(m_outgoing, [&](const auto& o) { return o.lane == id.val(); }))
     {
       ++it;
       continue;
     }
     removeBus(it->second, outlets);
     it = m_buses.erase(it);
+  }
+
+  if(!m_outgoing.empty())
+  {
+    takeOver(false);
+    QMetaObject::invokeMethod(this, [this] { takeOver(true); }, Qt::QueuedConnection);
   }
 }
 
@@ -597,6 +777,9 @@ void Component::takePending()
 
 std::optional<Id<LauncherClip>> Component::modelId(int32_t engineId) const
 {
+  for(const auto& o : m_outgoing)
+    if(o.engineId == engineId && o.by >= 0)
+      engineId = o.by;
   if(engineId >= 0)
     for(const auto& [id, p] : m_players)
       if(p.engineId == engineId)
@@ -610,6 +793,8 @@ void Component::on_timer()
     return;
   readLogs();
   showTriggers();
+  takeOver(true);
+  watchOutgoing();
 
   bool changed = false;
   for(auto& [id, lane] : m_lanes)
@@ -838,6 +1023,10 @@ void Component::cleanup()
   m_stopped = true;
   system().setup.removeDirectTargets(process());
   process().clips.removing.disconnect<&Component::on_clipRemoving>(this);
+  process().leaving.disconnect<&Component::on_clipLeaving>(this);
+  for(auto& o : m_outgoing)
+    end(o);
+  m_outgoing.clear();
   for(auto& [id, p] : m_players)
     removeNodes(p);
   m_players.clear();

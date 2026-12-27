@@ -31,6 +31,11 @@ void ProcessComponent::lazy_init() { }
 
 void ProcessComponent::aboutToSeek(ossia::time_value) { }
 
+bool ProcessComponent::isLoaded(ossia::time_value) const
+{
+  return true;
+}
+
 ossia::time_value ProcessComponent::contentDate(ossia::time_value date) const
 {
   const auto& model = process();

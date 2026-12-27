@@ -714,6 +714,13 @@ void IntervalComponentBase::aboutToSeek(ossia::time_value date)
       process->aboutToSeek(date);
 }
 
+bool IntervalComponentBase::isLoaded(ossia::time_value date) const
+{
+  return ossia::all_of(m_processes, [&](const auto& p) {
+    return !p.second || p.second->isLoaded(date);
+  });
+}
+
 void IntervalComponentBase::pause()
 {
   m_ossia_interval->pause();

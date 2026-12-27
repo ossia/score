@@ -628,6 +628,18 @@ void SoundComponent::recompute()
   Media::SoundComponentSetup{}.update(*this);
 }
 
+bool SoundComponent::isLoaded(ossia::time_value date) const
+{
+  const auto file = currentFile();
+  if(!file || file->finishedDecoding())
+    return true;
+  // It may be played faster than it was made
+  constexpr double most = 2., ahead = 0.5;
+  const double seconds = double(date.impl) / ossia::flicks_per_second<double>;
+  return double(file->decodedSamples())
+         >= (most * seconds + ahead) * double(file->sampleRate());
+}
+
 std::shared_ptr<Media::AudioFile> SoundComponent::currentFile() const noexcept
 {
   return m_liveFile ? m_liveFile : process().file();
