@@ -378,6 +378,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/FormWidget.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/ItemViewDrag.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/Layout.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/LastEdit.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/MarginLess.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/MessageBox.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/Notifications.hpp"
