@@ -106,15 +106,20 @@ void paintChoice(QToolButton* b)
   QPalette pal = b->parentWidget() ? b->parentWidget()->palette() : b->palette();
   QFont f = b->font();
   f.setBold(b->isCheckable() && b->isChecked());
-  if(b->isCheckable() && b->isChecked())
-  {
-    // The skin's orange, as the edited values of the inspector
-    const QColor accent = pal.color(QPalette::Active, QPalette::Light);
-    for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
-      pal.setColor(QPalette::Active, role, accent), pal.setColor(QPalette::Inactive, role, accent);
-  }
   QColor dim = pal.color(QPalette::Active, QPalette::WindowText);
   dim.setAlphaF(0.35);
+  if(b->isCheckable() && b->isChecked())
+  {
+    // On the accent's tile that is behind it, over the menu
+    const QColor accent = score::accent(pal);
+    const QColor tile = score::mix(score::surfaces(pal).popup, accent, 0.24);
+    const QColor ink = tile.lightnessF() < 0.5 ? score::readable(accent, tile, 4.5)
+                                               : score::inkOn(pal, tile);
+    for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
+      pal.setColor(QPalette::Active, role, ink), pal.setColor(QPalette::Inactive, role, ink);
+    // What is chosen is read also where it can not be changed
+    dim = score::readable(score::mix(ink, tile, 0.35), tile, 4.5);
+  }
   for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
     pal.setColor(QPalette::Disabled, role, dim);
   b->setPalette(pal);
@@ -151,8 +156,7 @@ protected:
     }
     // As a menu's item under the mouse: the highlight and the label, no frame
     p.fillRect(rect(), palette().color(QPalette::Highlight));
-    if(!(isCheckable() && isChecked()))
-      opt.palette.setColor(QPalette::ButtonText, palette().color(QPalette::HighlightedText));
+    opt.palette.setColor(QPalette::ButtonText, palette().color(QPalette::HighlightedText));
     const int fw = style()->pixelMetric(QStyle::PM_DefaultFrameWidth, &opt, this);
     opt.rect = style()
                    ->subControlRect(QStyle::CC_ToolButton, &opt, QStyle::SC_ToolButton, this)
@@ -320,7 +324,7 @@ void addRecordChoices(
                                                         : starts.now);
       set->setStartOn(b.grid);
       auto opt = pplug->defaultOptions();
-      // A video is one file, values in states are placed as they came, a
+      // A video is one file, messages are placed as they came, a
       // take into a process changes it: no passes, the length is the take's
       const auto& chosen = intos[std::size_t(*into)];
       const bool newTake = chosen.newTake;
@@ -642,7 +646,7 @@ void addAddressTiming(
     AddressRecorder rec, const QString& section = {}, bool playsHere = false)
 {
   // Sounds, notes and the automations of numbers are placed as ports'
-  // takes, in passes or loops; values in states as long as they were recorded
+  // takes, in passes or loops; messages as long as they were recorded
   const RecordMenuSources sources{
       .events = kinds.values || kinds.midi,
       .notes = kinds.midi && !kinds.values,
@@ -653,7 +657,7 @@ void addAddressTiming(
     intos = {
         {QObject::tr("Automations"), QObject::tr("A curve per number that moves")},
         {QObject::tr("Messages"),
-         QObject::tr("The values in states of a scenario, one where each changed"), true,
+         QObject::tr("Every value at its date, in one process"), true,
          kinds.midi || kinds.streams}};
   addRecordChoices(
       sub, root, plug,
@@ -789,38 +793,17 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
 
 }
 
-void targetOfSelection(
-    Scenario::ProcessModel& scenario, const Selection& selection, RecordMenuTarget& target)
+RecordMenuTarget targetAt(const Scenario::ScenarioPresenter& pres, QPointF scenePoint)
 {
-  if(selection.size() != 1)
-    return;
-  QObject* obj = selection.begin()->data();
-  if(!obj || obj->parent() != &scenario)
-    return;
-  const auto firstState = [&](const Scenario::EventModel& ev) -> const Scenario::StateModel* {
-    if(ev.states().empty())
-      return nullptr;
-    auto it = scenario.states.find(ev.states().front());
-    return it != scenario.states.end() ? &*it : nullptr;
-  };
-  if(auto* itv = qobject_cast<Scenario::IntervalModel*>(obj))
-  {
-    target.box = itv;
-  }
-  else if(auto* st = qobject_cast<Scenario::StateModel*>(obj))
-  {
-    target.after = st;
-  }
-  else if(auto* ev = qobject_cast<Scenario::EventModel*>(obj))
-  {
-    target.after = firstState(*ev);
-  }
-  else if(auto* ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
-  {
-    if(!ts->events().empty())
-      if(auto it = scenario.events.find(ts->events().front()); it != scenario.events.end())
-        target.after = firstState(*it);
-  }
+  RecordMenuTarget target;
+  target.scenario = const_cast<Scenario::ProcessModel*>(&pres.model());
+  target.point = pres.toScenarioPoint(pres.view().mapFromScene(scenePoint));
+  target.point.date = std::max(target.point.date, TimeVal::zero());
+  target.point.y = std::clamp(target.point.y, 0., 1.);
+  target.after = Scenario::startStateAt(pres, scenePoint);
+  if(!target.after)
+    target.box = const_cast<Scenario::IntervalModel*>(Scenario::boxAt(pres, scenePoint));
+  return target;
 }
 
 void addRecordEntries(
@@ -863,12 +846,15 @@ void addRecordEntries(
     act->setToolTip(tip);
   };
   const QString where
-      = target.box     ? QObject::tr("Recorded into this box")
+      = target.host    ? QObject::tr("Recorded into %1, where it is played")
+                          .arg(target.host->prettyName())
+        : target.box   ? QObject::tr("Recorded into this box")
         : target.after ? QObject::tr("Recorded into a new box after this state")
                        : QObject::tr("Recorded into a new box where the menu was opened");
   {
     bool armed{};
-    const auto ports = plug.portsToRecord(ctx, &armed);
+    const auto ports = plug.portsToRecord(
+        ctx, &armed, target.host, target.selection ? &*target.selection : nullptr);
     if(ports.empty())
     {
       sub->addAction(QObject::tr("Select or arm processes to record them"))
@@ -894,19 +880,24 @@ void addRecordEntries(
       // The background of a scenario: a new box there, as for addresses
       const QPointer<const Scenario::ProcessModel> in
           = !target.box && !target.after ? target.scenario : nullptr;
+      const QPointer<const Process::ProcessModel> host = target.host;
       const double y = target.point.y;
       const TimeVal date = target.point.date;
+      const auto selection = target.selection;
       addRecordChoices(
           *sub, menu, plug,
           [=](RecordOptions opt, int) {
-        opt.takesInto = into;
+        if(host)
+          opt.takesHost = host;
+        else
+          opt.takesInto = into;
         opt.takesAfter = after;
         opt.takesIn = in;
         opt.takesY = y;
         opt.takesDate = date;
-        pplug->recordSelection(*pctx, pos, opt);
+        pplug->recordSelection(*pctx, pos, opt, selection ? &*selection : nullptr);
       },
-          {.events = midi, .notes = true, .ownBox = !target.box}, {},
+          {.events = midi, .notes = true, .ownBox = !target.box || target.host}, {},
           QStringLiteral("processes"));
     }
   }
@@ -926,6 +917,8 @@ void addRecordEntries(
       heading(QObject::tr("The selected addresses"), names, where);
       const QPointer<Scenario::IntervalModel> box = target.box;
       const QPointer<const Scenario::StateModel> after = target.after;
+      const QPointer<const Process::ProcessModel> host = target.host;
+      const bool hasHost = target.host != nullptr;
       const bool hasAfter = target.after != nullptr;
       const QPointer<Scenario::ProcessModel> scenario = target.scenario;
       const auto pt = target.point;
@@ -933,6 +926,11 @@ void addRecordEntries(
       addAddressTiming(
           *sub, menu, plug, kindsOf(ctx, addresses),
           [=](AddressPlacement placement, RecordOptions opt) {
+        if(hasHost && !host)
+          return;
+        opt.takesHost = host;
+        if(host)
+          opt.takesDate = pt.date;
         if(box)
           pplug->recordAddressesInto(*box, addresses, placement, pos, opt);
         else if(scenario && (!hasAfter || after))

@@ -63,6 +63,7 @@
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
+#include <Messages/MessagesModel.hpp>
 #include <Recording/ApplicationPlugin.hpp>
 #include <Recording/Session/RecordSession.hpp>
 #include <Recording/Settings/RecordingSettings.hpp>
@@ -77,7 +78,12 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
 #include <ossia/editor/state/state.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/osc_address.hpp>
+#include <ossia/network/base/parameter.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -105,6 +111,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
+#include <mutex>
 #include <random>
 #include <thread>
 
@@ -197,7 +205,10 @@ struct BlobSender
   quint16 port{};
   int rate{60};
   std::vector<int> ids{std::begin(blob_ids), std::end(blob_ids)};
+  //! Every value holds the number of its frame, from 0
+  bool numbered{};
   std::atomic_bool running{true};
+  std::atomic<int64_t> frames{0};
   std::atomic<int64_t> sent{0};
   std::thread thread;
 
@@ -214,6 +225,20 @@ struct BlobSender
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         for(int id : ids)
         {
+          if(numbered)
+          {
+            const float n[3]{float(frame), float(id), 0.f};
+            const QByteArray base = "/blob/" + QByteArray::number(id) + "/";
+            for(auto* name : vec_names)
+              sock.writeDatagram(
+                  oscMessage(base + name, "fff", n, 0), QHostAddress::LocalHost, port);
+            for(auto* name : int_names)
+              sock.writeDatagram(
+                  oscMessage(base + name, "i", nullptr, int(frame)),
+                  QHostAddress::LocalHost, port);
+            sent += 6;
+            continue;
+          }
           const double p = id * 0.37 + t * 0.7;
           const float c[3]{float(3 + std::sin(p)) + noise(rng),
                            float(2.5 + 0.5 * std::cos(p * 1.3)) + noise(rng),
@@ -236,6 +261,7 @@ struct BlobSender
           sent += 6;
         }
         frame++;
+        frames = frame;
         std::this_thread::sleep_until(
             t0 + std::chrono::microseconds(frame * 1000000 / rate));
       }
@@ -249,6 +275,62 @@ struct BlobSender
   }
   ~BlobSender() { stop(); }
 };
+
+//! The datagrams the system dropped on a port, its reader being late: a loaded
+//! machine loses some whatever score does. 0 where the system does not tell.
+int64_t droppedDatagrams(quint16 port)
+{
+  int64_t dropped = 0;
+  const QByteArray suffix
+      = ':' + QByteArray::number(port, 16).toUpper().rightJustified(4, '0');
+  for(const auto* name : {"/proc/net/udp", "/proc/net/udp6"})
+  {
+    QFile f{name};
+    if(!f.open(QIODevice::ReadOnly))
+      continue;
+    for(const auto& line : f.readAll().split('\n'))
+      if(const auto fields = line.simplified().split(' ');
+         fields.size() > 12 && fields[1].endsWith(suffix))
+        dropped += fields.back().toLongLong();
+  }
+  return dropped;
+}
+
+//! The addresses a device got a value for, whatever the system dropped before
+struct ReceivedAddresses : Nano::Observer
+{
+  std::mutex mutex;
+  ossia::hash_set<const ossia::net::parameter_base*> params;
+
+  void add(const ossia::net::parameter_base& p)
+  {
+    std::lock_guard lock{mutex};
+    params.insert(&p);
+  }
+  void clear()
+  {
+    std::lock_guard lock{mutex};
+    params.clear();
+  }
+  QStringList sorted()
+  {
+    QStringList res;
+    std::lock_guard lock{mutex};
+    for(auto* p : params)
+      res.push_back(QString::fromStdString(
+          ossia::net::address_string_from_node(*p)));
+    res.sort();
+    return res;
+  }
+};
+
+//! What `of` has and `in` has not, both sorted
+std::string missingFrom(const QStringList& in, const QStringList& of)
+{
+  QStringList res;
+  std::ranges::set_difference(of, in, std::back_inserter(res));
+  return res.join(' ').toStdString();
+}
 
 quint16 freeUdpPort()
 {
@@ -281,70 +363,6 @@ std::vector<Recording::AddressTake> frameTakes(int count)
     t.endDate = t.events.back().date + 1;
   }
   return takes;
-}
-
-//! Messages by date, in the order of the dates
-using ByDate = std::vector<std::pair<int64_t, State::MessageList>>;
-
-//! The messages of each date, in the order they come at it
-ByDate groupByDate(std::vector<std::pair<int64_t, State::Message>> dated)
-{
-  std::stable_sort(dated.begin(), dated.end(), [](const auto& a, const auto& b) {
-    return a.first < b.first;
-  });
-  ByDate r;
-  for(auto& [date, m] : dated)
-  {
-    if(r.empty() || r.back().first != date)
-      r.emplace_back(date, State::MessageList{});
-    r.back().second.push_back(std::move(m));
-  }
-  return r;
-}
-
-//! Former placement of messages, kept as the reference of what is placed:
-//! grouped by date, each window merged with a linear search
-ByDate referenceMessages(
-    const std::vector<Recording::AddressTake>& takes, int64_t start,
-    Recording::CurveOptions curves)
-{
-  std::vector<std::pair<int64_t, State::Message>> dated;
-  for(const auto& t : takes)
-    for(const auto& e : t.events)
-      dated.emplace_back(
-          std::max<int64_t>(0, e.date - start),
-          State::Message{State::AddressAccessor{t.address}, e.value});
-  ByDate by_date = groupByDate(std::move(dated));
-  if(!curves.simplify || curves.simplificationRatio >= Recording::maxSimplificationRatio)
-    return by_date;
-  const int64_t window = std::max<int64_t>(
-      1, int64_t(double(ossia::flicks_per_second<int64_t>)
-                 / std::max(1., curves.simplificationRatio)));
-  ByDate merged;
-  for(auto& [date, messages] : by_date)
-  {
-    if(merged.empty() || date - merged.back().first >= window)
-      merged.emplace_back(date, State::MessageList{});
-    auto& list = merged.back().second;
-    for(auto& m : messages)
-    {
-      auto it = std::find_if(list.begin(), list.end(), [&](const State::Message& o) {
-        return o.address == m.address;
-      });
-      if(it != list.end())
-        it->value = std::move(m.value);
-      else
-        list.push_back(std::move(m));
-    }
-  }
-  return merged;
-}
-
-void sortByAddress(State::MessageList& l)
-{
-  std::sort(l.begin(), l.end(), [](const State::Message& a, const State::Message& b) {
-    return a.address.toString() < b.address.toString();
-  });
 }
 
 void appendReport(const QString& report)
@@ -386,6 +404,17 @@ std::optional<double> threadCpuMs()
 #else
   return std::nullopt;
 #endif
+}
+
+//! How long the calling thread was ready to run while the machine ran others,
+//! in ms: 0 where the system does not tell
+double threadWaitedMs()
+{
+  QFile f{"/proc/thread-self/schedstat"};
+  if(!f.open(QIODevice::ReadOnly))
+    return 0.;
+  const auto fields = f.readAll().split(' ');
+  return fields.size() >= 2 ? fields[1].toLongLong() / 1e6 : 0.;
 }
 
 //! The memory the process uses, in MB, where it can be measured
@@ -438,6 +467,8 @@ struct EventLoopProbe
   QElapsedTimer clock;
   std::vector<double> late;
   qint64 last{};
+  //! The machine's part in it
+  double waited{};
   EventLoopProbe()
   {
     late.reserve(1 << 16);
@@ -454,10 +485,21 @@ struct EventLoopProbe
   {
     late.clear();
     last = 0;
+    waited = -threadWaitedMs();
     clock.start();
     timer.start();
   }
-  void stop() { timer.stop(); }
+  void stop()
+  {
+    timer.stop();
+    waited += threadWaitedMs();
+  }
+  //! Half of the ticks the thread could have had
+  bool keptUp() const
+  {
+    const double ms = std::max(0., clock.nsecsElapsed() / 1e6 - waited);
+    return double(late.size()) >= 0.5 * ms / 10.;
+  }
   double quantile(double q) const
   {
     if(late.empty())
@@ -638,6 +680,7 @@ TEST_CASE(
     QElapsedTimer recClock;
     recClock.start();
     const int64_t sentBefore = sender.sent.load();
+    const int64_t droppedBefore = droppedDatagrams(port);
     REQUIRE(press(menu, "Record", "addresses", "rec-start-now"));
     REQUIRE(rec.recording(doc->context()));
     auto* session = rec.session();
@@ -659,6 +702,8 @@ TEST_CASE(
     const auto firstBusy = busyDuring(1000);
     probe.stop();
     const std::size_t firstSamples = probe.late.size();
+    const bool firstKeptUp = probe.keptUp();
+    const double firstWaited = probe.waited;
     // The takes are drawn as they record: the window is on screen, the
     // live takes in its scene
     const bool exposed = ctx.mainWindow && ctx.mainWindow->windowHandle()
@@ -672,6 +717,8 @@ TEST_CASE(
     const auto lastBusy = busyDuring(1000);
     probe.stop();
     const std::size_t lastSamples = probe.late.size();
+    const bool lastKeptUp = probe.keptUp();
+    const double lastWaited = probe.waited;
     // What the takes received so far, against what was sent since they
     // started: 3 numbers for each vec3 message, 1 for each int, of 6 messages
     // per blob and frame
@@ -679,6 +726,7 @@ TEST_CASE(
     for(auto* t : Process::LiveTakes::instance().takes())
       received += t->valueCount();
     const int64_t sentWhileRecording = sender.sent.load() - sentBefore;
+    const int64_t dropped = droppedDatagrams(port) - droppedBefore;
     const double lastP50 = probe.quantile(0.5);
     const double lastP99 = probe.quantile(0.99);
     const double lastMax = probe.quantile(1.);
@@ -692,34 +740,39 @@ TEST_CASE(
     const int64_t stopMs = stopClock.elapsed();
     sender.running = false;
 
-    const auto report = QStringLiteral(
-                            "record_many_addresses seconds=%1 rate=%2 sent=%3 "
-                            "first_s_p99_ms=%4 first_s_max_ms=%5 last_s_p50_ms=%6 "
-                            "last_s_p99_ms=%7 last_s_max_ms=%8 stop_ms=%9 stop_done=%10 "
-                            "rss_at_stop_mb=%11 rss_after_mb=%12 recorded_ms=%13 exposed=%14 "
-                            "gui_busy_first_s_pct=%15 gui_busy_last_s_pct=%16 "
-                            "probe_samples_first=%17 probe_samples_last=%18 "
-                            "values_received=%19 messages_sent=%20")
-                            .arg(seconds)
-                            .arg(rate)
-                            .arg(sender.sent.load())
-                            .arg(firstP99, 0, 'f', 1)
-                            .arg(firstMax, 0, 'f', 1)
-                            .arg(lastP50, 0, 'f', 1)
-                            .arg(lastP99, 0, 'f', 1)
-                            .arg(lastMax, 0, 'f', 1)
-                            .arg(stopMs)
-                            .arg(done)
-                            .arg(shown(rssAtStop))
-                            .arg(shown(rssMegabytes()))
-                            .arg(recorded)
-                            .arg(exposed)
-                            .arg(shown(firstBusy))
-                            .arg(shown(lastBusy))
-                            .arg(firstSamples)
-                            .arg(lastSamples)
-                            .arg(received)
-                            .arg(sentWhileRecording);
+    const auto report
+        = QStringLiteral(
+              "record_many_addresses seconds=%1 rate=%2 sent=%3 "
+              "first_s_p99_ms=%4 first_s_max_ms=%5 last_s_p50_ms=%6 "
+              "last_s_p99_ms=%7 last_s_max_ms=%8 stop_ms=%9 stop_done=%10 "
+              "rss_at_stop_mb=%11 rss_after_mb=%12 recorded_ms=%13 exposed=%14 "
+              "gui_busy_first_s_pct=%15 gui_busy_last_s_pct=%16 "
+              "probe_samples_first=%17 probe_samples_last=%18 "
+              "values_received=%19 messages_sent=%20 "
+              "waited_first_ms=%21 waited_last_ms=%22 dropped_by_system=%23")
+              .arg(seconds)
+              .arg(rate)
+              .arg(sender.sent.load())
+              .arg(firstP99, 0, 'f', 1)
+              .arg(firstMax, 0, 'f', 1)
+              .arg(lastP50, 0, 'f', 1)
+              .arg(lastP99, 0, 'f', 1)
+              .arg(lastMax, 0, 'f', 1)
+              .arg(stopMs)
+              .arg(done)
+              .arg(shown(rssAtStop))
+              .arg(shown(rssMegabytes()))
+              .arg(recorded)
+              .arg(exposed)
+              .arg(shown(firstBusy))
+              .arg(shown(lastBusy))
+              .arg(firstSamples)
+              .arg(lastSamples)
+              .arg(received)
+              .arg(sentWhileRecording)
+              .arg(firstWaited, 0, 'f', 0)
+              .arg(lastWaited, 0, 'f', 0)
+              .arg(dropped);
     qInfo().noquote() << report;
     if(const char* out = std::getenv("SCORE_REC_BENCH_OUT"))
     {
@@ -736,14 +789,15 @@ TEST_CASE(
     {
       const int stopBound = envInt("SCORE_REC_BENCH_STOP_BOUND_MS", 30000);
       CHECK(stopMs < stopBound);
-      CHECK(firstSamples >= 50);
-      CHECK(lastSamples >= 50);
-      CHECK(lastP99 < 100.);
+      CHECK(firstKeptUp);
+      CHECK(lastKeptUp);
+      CHECK(lastP99 < 100. + lastWaited);
       if(lastBusy)
         CHECK(*lastBusy < 90.);
       // Values drained up to the last update of the live takes: a few
-      // frames late at most
-      const double expected = double(sentWhileRecording) / 6. * (4 * 3 + 2);
+      // frames late at most. What the system dropped never came to score.
+      const double expected
+          = double(sentWhileRecording - dropped) / 6. * (4 * 3 + 2);
       INFO("values received " << received << ", expected about " << expected);
       CHECK(double(received) > 0.85 * expected);
     }
@@ -1150,6 +1204,9 @@ TEST_CASE(
       auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
       REQUIRE(!exec.isPlaying());
 
+      ReceivedAddresses received;
+      REQUIRE(iface->getDevice());
+      iface->getDevice()->on_message.connect<&ReceivedAddresses::add>(received);
       BlobSender sender;
       sender.port = port;
       sender.rate = 20;
@@ -1160,8 +1217,11 @@ TEST_CASE(
       const bool playing = spin_until([&] { return exec.isPlaying(); }, 30000);
       const int64_t firstMs = firstClock.elapsed();
       REQUIRE(playing);
+      received.clear();
       idle(1500);
 
+      const int64_t dropped = droppedDatagrams(port);
+      const auto receivedPlaying = received.sorted();
       QElapsedTimer stopClock;
       stopClock.start();
       rec.stopSession();
@@ -1175,15 +1235,27 @@ TEST_CASE(
       INFO(warnings.join(" | ").toStdString());
       CHECK(warnings.filter("missing").isEmpty());
       REQUIRE(placedBox);
+      // Every address, but for those the system dropped before score could read
+      // them: then each one that the device received
+      QStringList all;
+      for(const auto& a : addresses)
+        all.push_back(a.toString());
+      all.sort();
+      if(dropped == 0)
+        CHECK(missingFrom(receivedPlaying, all) == "");
+      const auto& toRecord = dropped == 0 ? all : receivedPlaying;
       // What the box's states play: what they hold, converted afresh
       if(asAutomations)
       {
+        std::size_t automations = 0;
+        for(auto& p : placedBox->processes)
+          automations += qobject_cast<const Automation::ProcessModel*>(&p) != nullptr;
         for(auto* st : {&Scenario::startState(*placedBox, scenar),
                         &Scenario::endState(*placedBox, scenar)})
         {
           const auto fresh = Engine::score_to_ossia::state(
               *st, *exec.context().execState, Engine::score_to_ossia::StatePlay::Execution);
-          CHECK(fresh.size() == ids.size() * (4 * 3 + 2));
+          CHECK(fresh.size() == automations);
           const auto played = playedState(exec, *st);
           REQUIRE(played);
           CHECK(*played == fresh);
@@ -1196,11 +1268,11 @@ TEST_CASE(
       CHECK(sorted(iface->listeningRequests()) == listenedBefore);
 
       // In the box placed: an automation for each number of each address, or
-      // a scenario whose states send every address
+      // a process which sends every address
       std::size_t placed = 0;
       if(asAutomations)
       {
-        std::vector<QString> got, expected;
+        QStringList got;
         for(auto& p : placedBox->processes)
         {
           auto* a = qobject_cast<const Automation::ProcessModel*>(&p);
@@ -1234,18 +1306,23 @@ TEST_CASE(
             CHECK(a->max() <= mid + 1.2);
           }
         }
-        for(int id : ids)
-        {
-          const QString base = QStringLiteral("OSC:/blob/%1/").arg(id);
-          for(auto* name : vec_names)
-            for(int c = 0; c < 3; c++)
-              expected.push_back(base + name + QStringLiteral("[%1]").arg(c));
-          for(auto* name : int_names)
-            expected.push_back(base + name);
-        }
-        std::sort(got.begin(), got.end());
-        std::sort(expected.begin(), expected.end());
-        CHECK(got == expected);
+        const auto numbers = [](const QStringList& addresses) {
+          QStringList res;
+          for(const auto& a : addresses)
+          {
+            if(a.endsWith("/id") || a.endsWith("/active"))
+              res.push_back(a);
+            else
+              for(int c = 0; c < 3; c++)
+                res.push_back(a + QStringLiteral("[%1]").arg(c));
+          }
+          res.sort();
+          return res;
+        };
+        got.sort();
+        CHECK(std::ranges::adjacent_find(got) == got.end());
+        CHECK(missingFrom(got, numbers(toRecord)) == "");
+        CHECK(missingFrom(numbers(all), got) == "");
 
         // Where the box shows them: as a full layout puts them
         auto* shown = presenterOf(*doc, *placedBox);
@@ -1262,28 +1339,28 @@ TEST_CASE(
       else
       {
         REQUIRE(placedBox->processes.size() == 1);
-        auto* sub = qobject_cast<Scenario::ProcessModel*>(&*placedBox->processes.begin());
+        auto* sub = qobject_cast<Messages::ProcessModel*>(&*placedBox->processes.begin());
         REQUIRE(sub);
-        std::vector<State::Address> sent;
-        for(auto& st : sub->states)
-        {
-          placed++;
-          for(auto& m : Process::flatten(st.messages().rootNode()))
-            sent.push_back(m.address.address);
-        }
-        sent = sorted(std::move(sent));
-        sent.erase(std::unique(sent.begin(), sent.end()), sent.end());
-        CHECK(sent == sorted(addresses));
+        placed = sub->messages().size();
+        QStringList sent;
+        for(auto& l : sub->lanes())
+          sent.push_back(l.address.address.toString());
+        sent.sort();
+        CHECK(missingFrom(sent, toRecord) == "");
+        CHECK(missingFrom(all, sent) == "");
       }
 
       appendReport(QStringLiteral("record_scale addresses=%1 placement=%2 arm_ms=%3 "
-                                  "first_ms=%4 stop_ms=%5 placed=%6")
+                                  "first_ms=%4 stop_ms=%5 placed=%6 received=%7 "
+                                  "dropped_by_system=%8")
                        .arg(count)
                        .arg(asAutomations ? "automations" : "messages")
                        .arg(armMs)
                        .arg(firstMs)
                        .arg(stopMs)
-                       .arg(placed));
+                       .arg(placed)
+                       .arg(receivedPlaying.size())
+                       .arg(dropped));
       if(check_budgets)
       {
         // Measured in a debug build: 114 addresses armed in 9 ms, 1002 in
@@ -1305,7 +1382,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "The messages of many addresses are placed in states as they came",
+    "The messages of many addresses are placed as they came",
     "[recording][messages][bench][scale]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -1316,52 +1393,10 @@ TEST_CASE(
       REQUIRE(doc);
       auto& scenar = score::test::base_scenario(*doc);
       const auto takes = frameTakes(count);
+      // Not thinned out: a curve's simplification is of no use to messages
       Recording::CurveOptions curves;
       curves.simplify = true;
       curves.simplificationRatio = 100.;
-
-      QElapsedTimer refClock;
-      refClock.start();
-      auto expected = referenceMessages(takes, 0, curves);
-      const int64_t referenceMs = refClock.elapsed();
-
-      // The messages by date, merged: the same as the reference, in the same
-      // order
-      std::vector<const Recording::AddressTake*> ptrs;
-      ptrs.reserve(takes.size());
-      for(const auto& t : takes)
-        ptrs.push_back(&t);
-      const auto same = [](const Recording::MessagesByDate& got, const ByDate& ref) {
-        REQUIRE(got.size() == ref.size());
-        auto it = got.begin();
-        for(const auto& [date, list] : ref)
-        {
-          CHECK(it->first == date);
-          CHECK(it->second == list);
-          ++it;
-        }
-      };
-      QElapsedTimer mergeClock;
-      mergeClock.start();
-      const auto merged = Recording::mergeMessages(Recording::messagesByDate(ptrs, 0), curves);
-      const int64_t mergeMs = mergeClock.elapsed();
-      same(merged, expected);
-      // Simplified or not, from the start of the takes or later in them
-      if(count < 200)
-      {
-        for(const int64_t start : {int64_t{0}, int64_t{705600000 / 10}})
-          for(const bool simplify : {true, false})
-            for(const double ratio : {10., 100., Recording::maxSimplificationRatio})
-            {
-              INFO("start " << start << " simplify " << simplify << " ratio " << ratio);
-              Recording::CurveOptions c;
-              c.simplify = simplify;
-              c.simplificationRatio = ratio;
-              same(
-                  Recording::mergeMessages(Recording::messagesByDate(ptrs, start), c),
-                  referenceMessages(takes, start, c));
-            }
-      }
 
       Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
       QElapsedTimer placeClock;
@@ -1372,38 +1407,44 @@ TEST_CASE(
       REQUIRE(box);
       m.commit();
 
-      // One scenario whose states send what the reference places, at its dates
       REQUIRE(box->processes.size() == 1);
-      auto* sub = qobject_cast<Scenario::ProcessModel*>(&*box->processes.begin());
+      auto* sub = qobject_cast<Messages::ProcessModel*>(&*box->processes.begin());
       REQUIRE(sub);
-      std::vector<std::pair<int64_t, State::Message>> dated;
-      for(auto& st : sub->states)
-        for(auto& msg : Process::flatten(st.messages().rootNode()))
-          dated.emplace_back(sub->event(st.eventId()).date().impl, std::move(msg));
-      auto placed = groupByDate(std::move(dated));
-      REQUIRE(placed.size() == expected.size());
-      for(std::size_t i = 0; i < expected.size(); i++)
-      {
-        auto& [date, list] = expected[i];
-        INFO("at " << date);
-        REQUIRE(placed[i].first == date);
-        sortByAddress(list);
-        sortByAddress(placed[i].second);
-        CHECK(placed[i].second == list);
-      }
+      REQUIRE(sub->lanes().size() == takes.size());
 
-      appendReport(QStringLiteral("record_scale_messages addresses=%1 states=%2 place_ms=%3 "
-                                  "merge_ms=%4 reference_merge_ms=%5")
+      // Every value of every address, at its date, in the order it came
+      std::size_t expected = 0;
+      std::vector<std::vector<std::pair<int64_t, ossia::value>>> placed(takes.size());
+      for(const auto& msg : sub->messages())
+        placed.at(sub->laneIndex(msg.lane)).emplace_back(msg.date.impl, msg.value);
+      for(std::size_t i = 0; i < takes.size(); i++)
+      {
+        expected += takes[i].events.size();
+        CHECK(sub->lanes()[i].address.address == takes[i].address);
+        REQUIRE(placed[i].size() == takes[i].events.size());
+        bool same = true;
+        for(std::size_t k = 0; k < placed[i].size(); k++)
+          same &= placed[i][k].first == takes[i].events[k].date
+                  && placed[i][k].second == takes[i].events[k].value;
+        CHECK(same);
+      }
+      CHECK(sub->messages().size() == expected);
+      CHECK(std::ranges::is_sorted(
+          sub->messages(), {}, [](const auto& msg) { return msg.date; }));
+
+      // One step undone and done again
+      doc->commandStack().undo();
+      CHECK(scenar.intervals.size() == 0);
+      doc->commandStack().redo();
+      REQUIRE(scenar.intervals.size() == 1);
+
+      appendReport(QStringLiteral("record_scale_messages addresses=%1 messages=%2 "
+                                  "place_ms=%3")
                        .arg(count)
-                       .arg(expected.size())
-                       .arg(placeMs)
-                       .arg(mergeMs)
-                       .arg(referenceMs));
+                       .arg(expected)
+                       .arg(placeMs));
       if(check_budgets)
       {
-        // Measured in a debug build for 1002 addresses: 4.6 s to merge, 4.9 s
-        // to place when each value was searched for in its state
-        CHECK(mergeMs < 1000);
         CHECK(placeMs < 2500);
       }
       score::test::close_all_documents(ctx);
@@ -1481,6 +1522,225 @@ TEST_CASE(
       CHECK(waitedMs < 3000);
       if(busy)
         CHECK(*busy < 95.);
+    }
+    explorer.setView(nullptr);
+    score::test::close_all_documents(ctx);
+  });
+}
+
+TEST_CASE(
+    "A take starts with one value per address, without the impulses that did not come, and "
+    "is played",
+    "[recording][messages]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    recordingSettings(ctx);
+    ctx.settings<Curve::Settings::Model>().setPlayWhileRecording(true);
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const quint16 port = freeUdpPort();
+    auto* dev = makeDevice(*doc, port, {});
+    auto& proxy
+        = doc->context().plugin<Explorer::DeviceDocumentPlugin>().updateProxy;
+    int row = 0;
+    for(const auto& [name, value] :
+        {std::pair{"cue", ossia::value{0}}, std::pair{"bang", ossia::value{ossia::impulse{}}}})
+    {
+      Device::AddressSettings as;
+      as.name = name;
+      as.value = value;
+      as.ioType = ossia::access_mode::BI;
+      proxy.addAddress(Device::NodePath{*dev}, as, row++);
+    }
+    spin(200);
+
+    QUdpSocket sock;
+    const auto send = [&](QByteArray message) {
+      sock.writeDatagram(message, QHostAddress::LocalHost, port);
+      spin(150);
+    };
+    const auto cue = [&](char v) {
+      send(QByteArray("/cue\0\0\0\0,i\0\0\0\0\0", 15) + v);
+    };
+    const auto bang = [&] { send(QByteArray("/bang\0\0\0,I\0\0", 12)); };
+    cue(7);
+    bang();
+
+    auto& scenar = score::test::base_scenario(*doc);
+    auto* session = rec.recordAddresses(
+        scenar, Scenario::Point{TimeVal::fromMsecs(1000), 0.3},
+        {State::Address{"OSC", {"cue"}}, State::Address{"OSC", {"bang"}}},
+        Recording::AddressPlacement::Messages);
+    REQUIRE(session);
+    bool finished = false;
+    QPointer<Scenario::IntervalModel> box;
+    QObject::connect(session, &Recording::RecordSession::finished, [&] {
+      finished = true;
+      box = session->placedBox();
+    });
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    cue(3);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }, 30000));
+    spin(300);
+    cue(4);
+    bang();
+    rec.stopSession();
+    REQUIRE(spin_until([&] { return finished; }, 30000));
+    engine.execution().request_stop();
+    spin(300);
+
+    REQUIRE(box);
+    REQUIRE(box->processes.size() == 1);
+    auto* p = qobject_cast<Messages::ProcessModel*>(&*box->processes.begin());
+    REQUIRE(p);
+    std::vector<ossia::value> cues;
+    int bangs = 0;
+    for(const auto& m : p->messages())
+    {
+      if(m.value.target<ossia::impulse>())
+      {
+        bangs++;
+        CHECK(m.date > TimeVal::zero());
+      }
+      else
+      {
+        CHECK((m.date == TimeVal::zero()) == cues.empty());
+        cues.push_back(m.value);
+      }
+    }
+    CHECK(cues == std::vector<ossia::value>{3, 4});
+    CHECK(bangs == 1);
+
+    const auto boxId = box->id();
+    REQUIRE(Scenario::startState(*box, scenar).previousInterval());
+    engine.execution().request_play_from_here(TimeVal::zero());
+    CHECK(spin_until([&] { return scenar.intervals.at(boxId).executing(); }, 10000));
+    engine.execution().request_stop();
+    spin(300);
+
+    // Nothing leads to it in a scenario it is alone in: a second one is after
+    // what is played, and a box from nowhere is not played
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    const auto s = [](double v) { return TimeVal::fromMsecs(1000 * v); };
+    m.createBox(scenar, s(20), s(21), 0.8);
+    auto& far = Recording::createLinkedBox(m, scenar, s(30), s(31), 0.5);
+    m.commit();
+    const auto& lead = scenar.intervals.at(
+        *Scenario::startState(far, scenar).previousInterval());
+    CHECK(
+        Scenario::startEvent(lead, scenar).date()
+        == Scenario::endEvent(scenar.intervals.at(boxId), scenar).date());
+    score::test::close_all_documents(ctx);
+  });
+}
+
+TEST_CASE(
+    "A minute of 114 addresses at 60 Hz is recorded as messages with none lost",
+    "[recording][messages][scale]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    recordingSettings(ctx);
+    ctx.settings<Curve::Settings::Model>().setPlayWhileRecording(true);
+    const int seconds = envInt("SCORE_REC_MESSAGES_SECONDS", 60);
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const quint16 port = freeUdpPort();
+    auto* dev = makeDevice(*doc, port);
+    spin(200);
+
+    auto& explorer = Explorer::deviceExplorerFromContext(doc->context());
+    Explorer::DeviceExplorerView view;
+    view.setModel(&explorer);
+    explorer.setView(&view);
+    view.selectionModel()->select(
+        explorer.modelIndexFromNode(*dev, 0),
+        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    const auto addresses = rec.selectedAddresses(doc->context());
+    REQUIRE(addresses.size() == 114);
+
+    auto* session = rec.recordAddresses(
+        score::test::base_scenario(*doc), Scenario::Point{TimeVal::fromMsecs(1000), 0.3},
+        addresses, Recording::AddressPlacement::Messages);
+    REQUIRE(session);
+    bool finished = false;
+    QStringList warnings;
+    QPointer<Scenario::IntervalModel> box;
+    QObject::connect(session, &Recording::RecordSession::finished, [&] {
+      finished = true;
+      box = session->placedBox();
+      warnings = session->warnings();
+    });
+
+    BlobSender sender;
+    sender.port = port;
+    sender.numbered = true;
+    sender.start();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }, 30000));
+    idle(seconds * 1000);
+    sender.stop();
+    spin(500);
+    const int64_t dropped = droppedDatagrams(port);
+    QElapsedTimer stopClock;
+    stopClock.start();
+    rec.stopSession();
+    REQUIRE(spin_until([&] { return finished; }, 300000));
+    const int64_t stopMs = stopClock.elapsed();
+    engine.execution().request_stop();
+    spin(300);
+
+    INFO(warnings.join(" | ").toStdString());
+    CHECK(warnings.isEmpty());
+    REQUIRE(box);
+    REQUIRE(box->processes.size() == 1);
+    auto* p = qobject_cast<Messages::ProcessModel*>(&*box->processes.begin());
+    REQUIRE(p);
+    REQUIRE(p->lanes().size() == 114);
+
+    // Each address: every frame from its first one to the last one sent
+    std::vector<std::vector<int>> frames(114);
+    for(const auto& m : p->messages())
+    {
+      const int n = m.value.get_type() == ossia::val_type::VEC3F
+                        ? int(m.value.get<ossia::vec3f>()[0])
+                        : ossia::convert<int>(m.value);
+      frames[p->laneIndex(m.lane)].push_back(n);
+    }
+    const int last = int(sender.frames) - 1;
+    int64_t missing = 0;
+    int latest = 0;
+    for(const auto& f : frames)
+    {
+      REQUIRE(!f.empty());
+      latest = std::max(latest, f.front());
+      missing += last + 1 - f.front() - int64_t(f.size());
+      if(dropped == 0)
+        CHECK(f.back() == last);
+      CHECK(std::ranges::is_sorted(f));
+    }
+    appendReport(QStringLiteral("record_messages seconds=%1 sent=%2 placed=%3 missing=%4 "
+                                "first_frame=%5 stop_ms=%6 dropped_by_system=%7")
+                     .arg(seconds)
+                     .arg(int64_t(sender.sent))
+                     .arg(p->messages().size())
+                     .arg(missing)
+                     .arg(latest)
+                     .arg(stopMs)
+                     .arg(dropped));
+    // None but those the system dropped before score could read them
+    CHECK(missing <= dropped);
+    CHECK(last >= seconds * 59);
+    if(check_budgets)
+    {
+      // Recorded from the first frame, or from a few later when playback
+      // takes time to start
+      CHECK(latest < 60);
+      CHECK(stopMs < 20000);
     }
     explorer.setView(nullptr);
     score::test::close_all_documents(ctx);

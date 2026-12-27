@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/LayerPresenter.hpp>
+#include <Process/LiveTake.hpp>
 #include <Process/ZoomHelper.hpp>
 
 #include <Clips/Commands/OngoingEdit.hpp>
@@ -31,6 +32,8 @@ public:
   void setWidth(qreal width, qreal defaultWidth) override;
   bool goesOnAfterEnd() const noexcept override { return true; }
   void setHeight(qreal height) override;
+  std::optional<std::pair<double, double>>
+  takeRow(const TimeVal& start, const TimeVal& end) const override;
   void putToFront() override;
   void putBehind() override;
   void on_zoomRatioChanged(ZoomRatio ratio) override;
@@ -52,6 +55,10 @@ public:
       const Process::LayerContextMenuManager&) override;
 
 private:
+  //! What records in the track, in a node
+  void showTake(Process::LiveTake* take);
+  void layoutTakes();
+
   enum class Gesture : int8_t
   {
     None,
@@ -198,7 +205,10 @@ private:
   View* m_view{};
 
   OngoingEdit m_edit;
+  //! Before the press which opens the menu, if that changed it
+  std::optional<Selection> m_selectedBefore;
   std::vector<Grabbed> m_grabbed;
+  std::vector<QPointer<Process::LiveTakeSpan>> m_takes;
   //! The tracks of what is dragged, as they were
   std::vector<std::pair<const Model*, std::vector<RowItem>>> m_stacks;
   QPointer<TrackClip> m_main;

@@ -27,6 +27,7 @@ set(HDRS
     Clips/Inspector/ClipInspector.hpp
     Clips/Inspector/ClipsInspector.hpp
     Clips/Inspector/VolumeSpinBox.hpp
+    Clips/Recording/TrackTakes.hpp
     Clips/Settings/ClipsSettings.hpp
     Clips/Thumbnail.hpp
     Clips/Track/Copy.hpp
@@ -66,6 +67,7 @@ set(SRCS
     Clips/Execution/TrackComponent.cpp
     Clips/Inspector/ClipInspector.cpp
     Clips/Inspector/VolumeSpinBox.cpp
+    Clips/Recording/TrackTakes.cpp
     Clips/Settings/ClipsSettings.cpp
     Clips/Thumbnail.cpp
     Clips/Track/Copy.cpp

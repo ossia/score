@@ -103,8 +103,6 @@ protected:
   virtual bool showsAllNodes() const noexcept { return true; }
   //! Where nodes can be shown, in the canvas' coordinates
   virtual QRectF canvasRect() const = 0;
-  //! The width all the nodes are fit in, around viewportCenter()
-  virtual double fitWidth() const { return canvasRect().width(); }
   //! The part of it that takes what is pasted at the mouse
   virtual QRectF visibleRect() const { return shownRect(); }
   //! What stays in place when the canvas is resized

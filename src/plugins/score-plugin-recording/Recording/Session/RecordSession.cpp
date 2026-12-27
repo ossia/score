@@ -29,6 +29,7 @@
 #include <ossia/detail/flicks.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
@@ -144,6 +145,8 @@ struct RecordSession::Source
   Process::PortType type{};
   QPointer<Scenario::IntervalModel> box;
   QString prefix;
+  //! Of the process or of the address
+  QString name;
 
 #if SCORE_RECORDING_TEXTURES
   //! A texture: its frames, and `values` as the clock that dates them
@@ -272,6 +275,15 @@ QString prefixFor(const State::Address& addr)
 {
   return takePrefix(addr.toString());
 }
+
+QString sourceName(const Process::Port& port)
+{
+  const auto* proc = Process::parentProcess(&port);
+  if(!proc)
+    return {};
+  const auto& meta = proc->metadata();
+  return meta.getLabel().isEmpty() ? meta.getName() : meta.getLabel();
+}
 }
 
 namespace
@@ -279,11 +291,22 @@ namespace
 //! Where a box starts in the document: its date and those of the boxes it is in
 int64_t dateInDocument(const Scenario::IntervalModel& box)
 {
-  int64_t date = box.date().impl;
-  for(const auto* p = Scenario::closestParentInterval(box.parent()); p;
-      p = Scenario::closestParentInterval(p->parent()))
+  int64_t date = 0;
+  for(const auto* p = &box; p; p = Scenario::closestParentInterval(p->parent()))
+  {
     date += p->date().impl;
+    if(auto* in = dynamic_cast<const Scenario::ScenarioInterface*>(p->parent()))
+      date += in->contentShift().impl;
+  }
   return date;
+}
+
+//! Where playback starts for a date of what plays in `box`
+TimeVal playbackDate(const Scenario::IntervalModel* box, TimeVal date)
+{
+  if(box)
+    date += TimeVal{dateInDocument(*box)};
+  return std::max(date, TimeVal::zero());
 }
 }
 
@@ -352,6 +375,7 @@ bool RecordSession::addSource(const Process::Port& port)
   s->type = type;
   s->box = Scenario::closestParentInterval(Process::parentProcess(&port));
   s->prefix = prefixFor(port);
+  s->name = sourceName(port);
   if(type == Process::PortType::Audio)
   {
     s->audio = std::make_shared<AudioTake>(8, 1024, 512);
@@ -386,6 +410,7 @@ bool RecordSession::addAddress(const State::Address& address)
     s->type = Process::PortType::Midi;
     s->midi = std::make_shared<MidiTake>(65536);
     s->prefix = prefixFor(address);
+    s->name = s->prefix;
     m_sources.push_back(std::move(s));
     return true;
   }
@@ -408,6 +433,7 @@ bool RecordSession::addAddress(const State::Address& address)
   else
     s->unit = param->get_unit();
   s->prefix = prefixFor(address);
+  s->name = s->prefix;
   // An audio input is recorded as sound, a camera as video, anything else as
   // its values
   if(dynamic_cast<ossia::audio_parameter*>(param))
@@ -569,29 +595,26 @@ std::optional<TimeVal> RecordSession::playFromDate() const
   const auto boxDate = [](const Scenario::IntervalModel& box) -> std::optional<TimeVal> {
     if(!Scenario::closestParentInterval(box.parent()))
       return {};
-    return TimeVal{dateInDocument(box)};
-  };
-  // A date of a scenario, in the document
-  const auto inDocument = [](const Scenario::ProcessModel& scenario, TimeVal date) {
-    for(const auto* box = Scenario::closestParentInterval(&scenario); box;
-        box = Scenario::closestParentInterval(box->parent()))
-      date += box->date();
-    return date;
+    return playbackDate(&box, {});
   };
   // Where the menu was opened: the box, the state, the point
   if(m_options.target == RecordOptions::Target::ThisBox)
   {
+    if(const auto* host = m_options.takesHost.data())
+      if(const auto* box = Scenario::closestParentInterval(host->parent()))
+        return playbackDate(box, m_options.takesDate);
     if(const auto* box = m_options.takesInto.data())
       return boxDate(*box);
     if(const auto* st = m_options.takesAfter.data())
     {
       if(const auto* scenario = qobject_cast<const Scenario::ProcessModel*>(st->parent()))
         if(auto ev = scenario->events.find(st->eventId()); ev != scenario->events.end())
-          return inDocument(*scenario, ev->date());
+          return playbackDate(Scenario::closestParentInterval(scenario), ev->date());
       return {};
     }
     if(const auto* scenario = m_options.takesIn.data())
-      return inDocument(*scenario, m_options.takesDate);
+      return playbackDate(
+          Scenario::closestParentInterval(scenario), m_options.takesDate);
   }
   // Else the box the first source plays in
   for(const auto& s : m_sources)
@@ -603,11 +626,7 @@ std::optional<TimeVal> RecordSession::playFromDate() const
 TimeVal RecordSession::playDate() const
 {
   // The point is in the scenario's time: where that is in the document
-  TimeVal date = m_point.date;
-  for(const auto* box = Scenario::closestParentInterval(m_scenario.data()); box;
-      box = Scenario::closestParentInterval(box->parent()))
-    date += box->date();
-  return date;
+  return playbackDate(Scenario::closestParentInterval(m_scenario.data()), m_point.date);
 }
 
 bool RecordSession::start()
@@ -785,17 +804,30 @@ void RecordSession::showLiveTakes()
     // Shown where the take goes: the box the menu was opened on, else its own
     Scenario::IntervalModel* box = s->box.data();
     s->liveShift = 0;
+    const auto host = hostOf(*s).process;
+    // A port recorded into a new box: at a point of a scenario, or after a state
+    const auto* after = s->port ? m_options.takesAfter.data() : m_afterState.data();
+    const Scenario::ProcessModel* newBoxIn{};
+    if(s->port && m_options.target == RecordOptions::Target::ThisBox)
+      newBoxIn = after ? qobject_cast<const Scenario::ProcessModel*>(after->parent())
+                       : m_options.takesIn.data();
     if(m_options.target == RecordOptions::Target::ThisBox && m_options.takesInto)
     {
       box = const_cast<Scenario::IntervalModel*>(m_options.takesInto.data());
       s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
     }
-    // In a new box of a scenario: shown there, in the box the scenario is in
-    else if(
-        m_options.target == RecordOptions::Target::ThisBox && m_options.takesIn
-        && s->port)
+    else if(host)
     {
-      if(auto* parent = Scenario::closestParentInterval(m_options.takesIn.data()))
+      if(auto* parent = Scenario::closestParentInterval(host->parent()))
+      {
+        box = const_cast<Scenario::IntervalModel*>(parent);
+        s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
+      }
+    }
+    // In a new box of a scenario: shown there, in the box the scenario is in
+    else if(newBoxIn)
+    {
+      if(auto* parent = Scenario::closestParentInterval(newBoxIn))
       {
         box = const_cast<Scenario::IntervalModel*>(parent);
         s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
@@ -812,6 +844,7 @@ void RecordSession::showLiveTakes()
       live->nodePosition = it->second;
       it->second.ry() += takeNodeSize.height() + 20.;
     }
+    live->host = host;
     // Merged into a process of the box: no new node, shown over it
     live->newProcess = m_options.target != RecordOptions::Target::Into;
     if(m_options.target == RecordOptions::Target::Into)
@@ -822,10 +855,16 @@ void RecordSession::showLiveTakes()
         live->range = std::make_pair(autom->min(), autom->max());
     }
     // Addresses into a new box: where that box goes
-    if(!s->port && m_scenario && !m_intoBox)
-      live->scenarioY = m_point.y;
-    else if(s->port && m_options.takesIn && m_options.target == RecordOptions::Target::ThisBox)
-      live->scenarioY = m_options.takesY;
+    const auto* scenario = s->port      ? newBoxIn
+                           : !m_intoBox ? m_scenario.data()
+                                        : nullptr;
+    if(scenario)
+    {
+      live->scenario = scenario;
+      live->scenarioY = after     ? heightAfter(*scenario, *after)
+                        : s->port ? m_options.takesY
+                                  : m_point.y;
+    }
     live->peakPeriod = std::max<int64_t>(
         1, int64_t(double(peakFrames) / std::max(1, s->rate) * ossia::flicks_per_second<double>));
     Process::LiveTakes::instance().add(live.get());
@@ -884,8 +923,9 @@ void RecordSession::updateLiveTakes()
     {
       live->length = bars(m_options.lengthBars);
       // At the start of its box, it plays in time from there
-      live->turned = m_options.loopFixedLength
-                     && m_options.placement == RecordOptions::Placement::AtStart;
+      const auto box = qobject_cast<const Scenario::IntervalModel*>(live->interval);
+      live->turned = m_options.loopFixedLength && !live->host && !live->scenarioY && box
+                     && loopsFromStart(*s, *box);
       // The start of the box it is shown in
       live->loopOrigin = s->liveShift;
     }
@@ -1697,6 +1737,16 @@ void RecordSession::finish()
   finished();
 }
 
+bool RecordSession::loopsFromStart(
+    const Source& s, const Scenario::IntervalModel& into) const noexcept
+{
+  // A box of its own is not in the node view it was recorded from, nor is the end
+  // of the cable from it to the inlet
+  return m_options.placement == RecordOptions::Placement::AtStart
+         || qobject_cast<const Process::Inlet*>(s.port.data())
+         || into.viewMode() == Scenario::IntervalModel::ViewMode::Nodal;
+}
+
 QPointF RecordSession::nodePosition(
     const Source& s, const Scenario::IntervalModel& box,
     const Process::ProcessModel* take) const
@@ -1827,10 +1877,25 @@ std::vector<ValueTake::Event> RecordSession::addressValues(const Source& s)
     return r;
   if(s.valueEvents.empty() && s.values->endDate.load() <= s.values->startDate.load())
     return r;
-  // What it got while playback started, else what it held: from the start
+  const int64_t start = s.values->startDate.load();
+  const auto is_impulse
+      = [](const ossia::value& v) { return v.target<ossia::impulse>() != nullptr; };
+  // From the start: the latest it got until then, else what it held. An
+  // impulse is not held: only those that came are there.
+  auto first = s.valueEvents.begin();
+  std::optional<ossia::value> held;
+  if(s.pending)
+    held = s.pending;
+  else if(!is_impulse(s.initial))
+    held = s.initial;
+  for(; first != s.valueEvents.end() && first->date <= start && !is_impulse(first->value);
+      ++first)
+    held = first->value;
+
   r.reserve(s.valueEvents.size() + 1);
-  r.push_back({s.values->startDate.load(), s.pending ? *s.pending : s.initial});
-  r.insert(r.end(), s.valueEvents.begin(), s.valueEvents.end());
+  if(held && held->valid())
+    r.push_back({start, *std::move(held)});
+  r.insert(r.end(), first, s.valueEvents.end());
   return r;
 }
 
@@ -1907,7 +1972,12 @@ bool RecordSession::placePasses(
   const Scenario::IntervalModel* base = s.box;
   // Addresses recorded from a scenario: in the new box made for them there
   const bool addressBox = !s.port && !s.fromPort && m_scenario && !m_intoBox;
-  if(m_options.target == RecordOptions::Target::ThisBox
+  const int64_t recorded = passes.back().end - passes.front().start;
+  if(auto* hosted = hostedBox(
+         s, macro, passes.front().start, recorded,
+         loops ? passes.front().end - passes.front().start : recorded))
+    base = hosted;
+  else if(m_options.target == RecordOptions::Target::ThisBox
      && (m_options.takesInto || m_options.takesIn || m_options.takesAfter || addressBox))
   {
     if(!macro)
@@ -1917,8 +1987,9 @@ bool RecordSession::placePasses(
   }
   const int64_t shift = dateInDocument(*s.box) - dateInDocument(*base);
   const Scenario::IntervalModel* into = base;
-  const bool atStart = m_options.placement == RecordOptions::Placement::AtStart;
-  const bool ownBox = loops && !atStart && passes.front().start + shift > 0;
+  const bool ownBox
+      = loops && !loopsFromStart(s, *base) && passes.front().start + shift > 0;
+  const bool hosted = !m_hosted.empty() && m_hosted.back().second == base;
   for(std::size_t k = 0; k < passes.size(); k++)
   {
     const Pass& p = passes[k];
@@ -2025,7 +2096,7 @@ bool RecordSession::placePasses(
       }
       if(!proc)
         continue;
-      if(s.port)
+      if(s.port && !hosted)
         connectToInlet(*macro, *proc, *s.port);
       if(d.setup)
         d.setup(*proc, disp);
@@ -2065,6 +2136,48 @@ bool RecordSession::placePasses(
     }
   }
   return placed;
+}
+
+Scenario::TakeHostList::Found RecordSession::hostOf(const Source& s) const
+{
+  if(m_options.target != RecordOptions::Target::ThisBox || m_options.takesInto
+     || m_options.takesIn || m_options.takesAfter)
+    return {};
+  const auto& hosts = m_ctx.app.interfaces<Scenario::TakeHostList>();
+  if(const auto* process = m_options.takesHost.data())
+    return {hosts.of(*process), process};
+  if(!(s.port || s.fromPort))
+    return {};
+  for(const Scenario::IntervalModel* itv = s.box; itv;
+      itv = Scenario::closestParentInterval(itv->parent()))
+    if(const auto found = hosts.find(*itv, s.type); found.host)
+      return found;
+  return {};
+}
+
+const Scenario::IntervalModel* RecordSession::hostedBox(
+    const Source& s, std::optional<Scenario::Command::Macro>& macro, int64_t start,
+    int64_t length, int64_t content)
+{
+  const auto [host, process] = hostOf(s);
+  const auto* itv = host ? Scenario::closestParentInterval(process->parent()) : nullptr;
+  if(!itv)
+    return nullptr;
+  const int64_t shift = dateInDocument(*s.box) - dateInDocument(*itv);
+  if(!macro)
+    macro.emplace(new PlaceTakes, m_ctx);
+  const auto* made = host->makeInterval(
+      *macro, *process,
+      {TimeVal{std::max<int64_t>(0, start + shift)}, TimeVal{length}, TimeVal{content},
+       s.name});
+  if(made)
+  {
+    m_hosted.emplace_back(host, made);
+    if(qobject_cast<const Process::Inlet*>(s.port.data()))
+      if(const std::pair to{process, s.port.data()}; !ossia::contains(m_hostedInlets, to))
+        m_hostedInlets.push_back(to);
+  }
+  return made;
 }
 
 const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro& macro)
@@ -2114,8 +2227,8 @@ const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro&
     const auto [start, end] = recordedIn(*scenario);
     if(end <= start)
       return nullptr;
-    m_takesBox = &macro.createBox(
-        *scenario, TimeVal{std::max<int64_t>(0, start)}, TimeVal{end}, y);
+    m_takesBox = &createLinkedBox(
+        macro, *scenario, TimeVal{std::max<int64_t>(0, start)}, TimeVal{end}, y);
     m_placedBox = m_takesBox->id();
     if(!m_scenario)
       m_scenario = scenario;
@@ -2156,6 +2269,49 @@ const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro&
   if(!m_scenario)
     m_scenario = scenario;
   return m_takesBox;
+}
+
+bool RecordSession::placeInHost(
+    Scenario::Command::Macro& macro, std::vector<AddressTake>& takes,
+    std::vector<FileTake>& files)
+{
+  const auto* process = m_options.takesHost.data();
+  const auto* host = m_ctx.app.interfaces<Scenario::TakeHostList>().of(*process);
+  if(!host)
+    return false;
+  int64_t start = std::numeric_limits<int64_t>::max();
+  int64_t end = std::numeric_limits<int64_t>::lowest();
+  const auto cover = [&](const auto& take) {
+    start = std::min(start, take.startDate);
+    end = std::max(end, take.endDate);
+  };
+  std::ranges::for_each(takes, cover);
+  std::ranges::for_each(files, cover);
+  start = std::max<int64_t>(start, 0);
+  if(end <= start)
+    return false;
+
+  const TimeVal length{end - start};
+  const auto* itv = host->makeInterval(
+      macro, *process,
+      {TimeVal{start}, length, length,
+       m_sources.size() == 1 ? m_sources.front()->name : QString{}});
+  if(!itv)
+    return false;
+  m_hosted.emplace_back(host, itv);
+  for(auto& t : takes)
+  {
+    t.startDate -= start;
+    t.endDate -= start;
+    for(auto& e : t.events)
+      e.date -= start;
+  }
+  for(auto& f : files)
+  {
+    f.startDate -= start;
+    f.endDate -= start;
+  }
+  return placeAddressTakesInBox(macro, *itv, takes, m_placement, m_curves, files);
 }
 
 void RecordSession::showPlaced() const
@@ -2395,7 +2551,10 @@ void RecordSession::place()
         // The box the menu was opened on, or a new one after its state: the
         // take is dated there as it was where it played
         const Scenario::IntervalModel* dest = s->box;
-        if(m_options.target == RecordOptions::Target::ThisBox)
+        if(auto* hosted = hostedBox(
+               *s, macro, t.startDate, t.endDate - t.startDate, t.endDate - t.startDate))
+          dest = hosted;
+        else if(m_options.target == RecordOptions::Target::ThisBox)
           if(auto* other = takesBox(*macro))
             dest = other;
         const int64_t shift = dateInDocument(*s->box) - dateInDocument(*dest);
@@ -2417,7 +2576,7 @@ void RecordSession::place()
             if(auto* resize = m_ctx.app.interfaces<Scenario::IntervalResizerList>().make(
                    *dest, length))
               macro->submit(resize);
-          if(s->port)
+          if(s->port && (m_hosted.empty() || m_hosted.back().second != dest))
             connectToInlet(*macro, *p, *s->port);
           if(s->audio)
             setTiming(*macro, *p, s->audio->tempo.load(), false);
@@ -2581,7 +2740,12 @@ void RecordSession::place()
     {
       if(!macro)
         macro.emplace(new PlaceTakes, m_ctx);
-      if(m_intoBox)
+      if(m_intoBox && m_options.takesHost)
+      {
+        if(placeInHost(*macro, takes, files))
+          placed_any = true;
+      }
+      else if(m_intoBox)
       {
         if(placeAddressTakesInBox(
                *macro, *m_intoBox, takes, m_placement, m_curves, files,
@@ -2604,7 +2768,18 @@ void RecordSession::place()
     }
   }
 
+  const auto hosted = std::exchange(m_hosted, {});
+  const auto inlets = std::exchange(m_hostedInlets, {});
   if(macro && placed_any)
+  {
+    for(const auto& [host, interval] : hosted)
+    {
+      host->filled(*macro, *interval);
+      m_madeForHosts.emplace_back(interval);
+    }
+    for(const auto& [process, inlet] : inlets)
+      connectToInlet(*macro, *process, *inlet);
     macro->commit();
+  }
 }
 }

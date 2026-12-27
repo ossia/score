@@ -9,6 +9,7 @@
 #include <Clips/Commands/Triggers.hpp>
 #include <Clips/Execution/TrackComponent.hpp>
 #include <Clips/Inspector/ClipInspector.hpp>
+#include <Clips/Recording/TrackTakes.hpp>
 #include <Clips/Settings/ClipsSettings.hpp>
 #include <Clips/Track/TrackColor.hpp>
 #include <Clips/Track/TrackLayer.hpp>
@@ -32,6 +33,7 @@ std::vector<score::InterfaceBase*> score_plugin_clips::factories(
       FW<Scenario::IntervalInspectorExtension, Clips::ClipInspectorExtension>,
       FW<Process::LoadPresetCommandFactory, Clips::TrackPresetFactory>,
       FW<score::SettingsDelegateFactory, Clips::Settings::Factory>,
+      FW<Scenario::TakeHost, Clips::TrackTakes>,
       FW<Scenario::ProcessAddedHandler, Clips::ForwardAdded, Clips::ColorAdded>,
       FW<Scenario::IntervalResizer, Clips::ClipResizer>,
       FW<Scenario::IntervalRowFactory, Clips::ClipRowFactory>,

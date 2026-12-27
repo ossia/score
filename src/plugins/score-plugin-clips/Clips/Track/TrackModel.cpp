@@ -2,6 +2,7 @@
 
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/Dataflow/PortSerialization.hpp>
+#include <Process/LiveTake.hpp>
 #include <Process/Preset.hpp>
 #include <Process/ProcessMetadata.hpp>
 #include <Process/TimeValueSerialization.hpp>
@@ -60,6 +61,8 @@ void Model::init()
   for(auto& clip : clips)
     on_clipAdded(clip);
   clips.mutable_added.connect<&Model::on_clipAdded>(this);
+  if(m_armed)
+    Process::RecordArm::instance().setHost(*this, true);
 }
 
 void Model::on_clipAdded(TrackClip& clip)
@@ -209,6 +212,7 @@ void Model::setArmed(bool b)
   if(b != m_armed)
   {
     m_armed = b;
+    Process::RecordArm::instance().setHost(*this, b);
     armedChanged(b);
   }
 }
