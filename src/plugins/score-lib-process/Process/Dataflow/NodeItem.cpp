@@ -67,7 +67,6 @@ static const constexpr qreal TitleHeight = NodeItemGeometry::TitleHeight;
 static const constexpr qreal TitleY0 = -TitleHeight + 2.;
 static const constexpr qreal FoldX0 = 2;
 static const constexpr qreal IconY0 = TitleY0;
-static const constexpr qreal UiX0 = 16;
 static const constexpr qreal SpacingIcon = 3;
 
 static const constexpr qreal FooterHeight = 0.;
@@ -77,8 +76,6 @@ static const constexpr qreal InletX0 = -10.;
 static const constexpr qreal InletY0 = 0;
 static const constexpr qreal OutletX0 = -2.;
 static const constexpr qreal OutletY0 = InletY0; // Add to height
-static const constexpr qreal TopButtonX0 = -12.;
-static const constexpr qreal TopButtonY0 = TitleY0 + 2.;
 static const constexpr qreal LeftSideWidth = NodeItemGeometry::SideWidth;
 static const constexpr qreal RightSideWidth = LeftSideWidth;
 
@@ -452,7 +449,6 @@ void NodeItem::updateTitlePos()
   }
 
   m_label->setPos({x + SpacingIcon, TitleY0});
-  updateTitleZone();
   updateTitleZone();
 }
 
@@ -1001,18 +997,10 @@ void NodeItem::setSize(QSizeF sz)
 
     resetInlets();
     resetOutlets();
-    auto cur_x = m_contentSize.width() + TopButtonX0;
     if(m_scriptButton)
-    {
       m_scriptButton->setParentItem(this);
-      m_scriptButton->setPos({cur_x, TopButtonY0});
-      cur_x += UiX0 + SpacingIcon;
-    }
     if(m_uiButton)
-    {
       m_uiButton->setParentItem(this);
-      m_uiButton->setPos({cur_x, TopButtonY0});
-    }
   }
   if(auto resizeable = dynamic_cast<score::ResizeableItem*>(m_fx))
   {

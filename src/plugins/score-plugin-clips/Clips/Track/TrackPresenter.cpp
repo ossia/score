@@ -1,9 +1,11 @@
 #include "TrackPresenter.hpp"
 
+#include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Process.hpp>
 
 #include <Scenario/Application/Menus/MusicalPosition.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementColor.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
@@ -230,6 +232,7 @@ Presenter::Presenter(
       cancel();
     m_last = pos;
     requestFocus();
+    m_selectedBefore = m_context.context.selectionStack.currentSelection();
     if(auto clip = m_view->hit(pos).clip; clip && !clip->selection.get())
       select(std::vector{clip});
     else if(selectedClips().empty())
@@ -251,6 +254,22 @@ Presenter::Presenter(
       view->setPicked({});
     view->update();
   });
+
+  // In a slot, the interval shows them, as they can go over its end
+  if(const auto node = view->parentItem(); node && node->type() == Process::NodeItem::Type)
+  {
+    auto& live = Process::LiveTakes::instance();
+    con(live, &Process::LiveTakes::added, this, &Presenter::showTake);
+    con(live, &Process::LiveTakes::removed, this, [this](const Process::LiveTake* take) {
+      std::erase_if(m_takes, [take](const auto& span) {
+        if(span && span->take() != take)
+          return false;
+        delete span.data();
+        return true;
+      });
+    });
+    std::ranges::for_each(live.takes(), [this](auto* take) { showTake(take); });
+  }
 }
 
 Presenter::~Presenter()
@@ -271,6 +290,34 @@ void Presenter::setWidth(qreal width, qreal)
 void Presenter::setHeight(qreal height)
 {
   m_view->setHeight(height);
+  layoutTakes();
+}
+
+std::optional<std::pair<double, double>>
+Presenter::takeRow(const TimeVal& start, const TimeVal& end) const
+{
+  return m_view->rowOfNew(start, end);
+}
+
+void Presenter::showTake(Process::LiveTake* take)
+{
+  if(take->host != &m_track)
+    return;
+  auto span = new Process::LiveTakeSpan{*take, m_view};
+  m_takes.push_back(span);
+  connect(take, &Process::LiveTake::changed, this, [this] { layoutTakes(); });
+  layoutTakes();
+}
+
+void Presenter::layoutTakes()
+{
+  for(const auto& span : m_takes)
+    if(const auto take = span ? span->take() : nullptr)
+    {
+      const auto [top, height]
+          = m_view->rowOfNew(TimeVal{take->start}, TimeVal{take->end});
+      span->setGeometry(m_view->zoomRatio(), top, height);
+    }
 }
 
 void Presenter::putToFront()
@@ -286,6 +333,7 @@ void Presenter::putBehind()
 void Presenter::on_zoomRatioChanged(ZoomRatio ratio)
 {
   m_view->setZoomRatio(ratio);
+  layoutTakes();
 }
 
 void Presenter::parentGeometryChanged() { }
@@ -505,6 +553,7 @@ void Presenter::on_pressed(QPointF pos)
   m_dragging = false;
   m_toggled = false;
   m_ctrlPressed = false;
+  m_selectedBefore.reset();
 
   const auto modifiers = QApplication::keyboardModifiers();
   const auto [clip, part, other] = m_view->hit(pos, modifiers & Qt::ShiftModifier);
@@ -1959,6 +2008,10 @@ void Presenter::fillContextMenu(
     menu.addSeparator();
     Scenario::addPlayFromHereActions(menu, *itv, date);
   }
+  menu.addSeparator();
+  const auto before = std::exchange(m_selectedBefore, std::nullopt);
+  for(auto& record : ctx.app.interfaces<Scenario::TakeHostMenuList>())
+    record.setupMenu(menu, m_track, date, before, m_context.context);
   menu.addSeparator();
 }
 }

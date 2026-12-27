@@ -9,6 +9,7 @@ score-plugin-midi
 score-plugin-recording
 
 score-plugin-nodal
+score-plugin-clips
 score-plugin-controlsurface
 score-plugin-remotecontrol
 score-plugin-spline

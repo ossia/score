@@ -5,6 +5,7 @@
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
 
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Execution/DocumentPlugin.hpp>
@@ -133,7 +134,7 @@ RecordingPanelWidget::RecordingPanelWidget(const score::GUIApplicationContext& c
 
   m_empty = new QLabel{
       tr("No process is armed for recording. Arm one from the Record menu of its "
-         "output, or from its node."),
+         "output, or from its node, or a track with its tape."),
       this};
   m_empty->setWordWrap(true);
   m_empty->setEnabled(false);
@@ -154,6 +155,9 @@ RecordingPanelWidget::RecordingPanelWidget(const score::GUIApplicationContext& c
   connect(
       &Process::RecordArm::instance(), &Process::RecordArm::armedChanged, this,
       [this](const Process::Port*, bool) { rebuild(); }, Qt::QueuedConnection);
+  connect(
+      &Process::RecordArm::instance(), &Process::RecordArm::hostsChanged, this,
+      [this] { rebuild(); }, Qt::QueuedConnection);
 
   // What they play, while the panel shows
   m_timer.setInterval(40);
@@ -186,74 +190,99 @@ void RecordingPanelWidget::rebuild()
     delete r->widget;
   m_rows.clear();
 
+  std::vector<const Process::ProcessModel*> hosts;
   std::vector<const Process::Port*> armed;
   if(m_doc && m_document)
+  {
+    hosts = Process::RecordArm::instance().hostsIn(m_doc->document);
     armed = Process::RecordArm::instance().armedIn(m_doc->document);
-  m_empty->setVisible(armed.empty());
+  }
+  m_empty->setVisible(armed.empty() && hosts.empty());
 
+  for(const auto* host : hosts)
+  {
+    auto& row = addRow(*host, nullptr);
+    row.arm->setToolTip(tr("Takes are recorded in it: click to disarm"));
+    connect(
+        row.arm, &QToolButton::toggled, this,
+        [doc = m_doc, alive = m_document, host = QPointer{host}](bool b) {
+      if(!alive || !host)
+        return;
+      if(auto* of = doc->app.interfaces<Scenario::TakeHostList>().of(*host))
+        of->arm(*host, b, *doc);
+    });
+  }
   for(const auto* port : armed)
   {
     const auto* p = Process::parentProcess(port);
     if(!p)
       continue;
-    auto row = std::make_unique<Row>();
-    row->process = p;
-    row->port = port;
-    row->widget = new QWidget;
-    // Renamed: the row says the new name
+    auto& row = addRow(*p, port);
+    row.arm->setToolTip(tr("Armed for recording: click to disarm"));
     connect(
-        &p->metadata(), &score::ModelMetadata::NameChanged, row->widget,
-        [this] { rebuild(); }, Qt::QueuedConnection);
-    auto h = new QHBoxLayout{row->widget};
-    h->setContentsMargins(2, 2, 2, 2);
-    h->setSpacing(6);
-
-    row->arm = new QToolButton{row->widget};
-    row->arm->setCheckable(true);
-    row->arm->setChecked(true);
-    row->arm->setAutoRaise(true);
-    {
-      QIcon icon;
-      icon.addFile(":/icons/process_record_on.png", {}, QIcon::Normal, QIcon::On);
-      icon.addFile(":/icons/process_record_off.png", {}, QIcon::Normal, QIcon::Off);
-      row->arm->setIcon(icon);
-    }
-    row->arm->setToolTip(tr("Armed for recording: click to disarm"));
-    connect(
-        row->arm, &QToolButton::toggled, this,
+        row.arm, &QToolButton::toggled, this,
         [port = QPointer<const Process::Port>{port}](bool b) {
       if(port)
         Process::RecordArm::instance().setArmed(*port, b);
     });
-    h->addWidget(row->arm);
-
-    // The process, and the port armed in it
-    auto name = new NameLabel{
-        tr("%1: %2").arg(p->prettyName(), Process::displayName(*port)),
-        [this, proc = row->process] {
-      if(proc)
-        select(*proc);
-    }, row->widget};
-    name->setToolTip(tr("Select it"));
-    h->addWidget(name, 1);
-
-    if(row->port)
-    {
-      row->meter = new Meter{row->port->type(), row->level, row->widget};
-      h->addWidget(row->meter);
-    }
-
-    // Where the Record button puts its take: the box it is in
-    QString where;
-    if(auto* box = Scenario::closestParentInterval(p->parent()))
-      where = tr("Into %1").arg(box->metadata().getName());
-    row->where = new QLabel{where, row->widget};
-    row->where->setEnabled(false);
-    h->addWidget(row->where);
-
-    m_list->insertWidget(m_list->count() - 1, row->widget);
-    m_rows.push_back(std::move(row));
   }
+}
+
+RecordingPanelWidget::Row&
+RecordingPanelWidget::addRow(const Process::ProcessModel& p, const Process::Port* port)
+{
+  auto& row = *m_rows.emplace_back(std::make_unique<Row>());
+  row.process = &p;
+  row.port = port;
+  row.widget = new QWidget;
+  // Renamed: the row says the new name
+  connect(
+      &p.metadata(), &score::ModelMetadata::NameChanged, row.widget,
+      [this] { rebuild(); }, Qt::QueuedConnection);
+  auto h = new QHBoxLayout{row.widget};
+  h->setContentsMargins(2, 2, 2, 2);
+  h->setSpacing(6);
+
+  row.arm = new QToolButton{row.widget};
+  row.arm->setCheckable(true);
+  row.arm->setChecked(true);
+  row.arm->setAutoRaise(true);
+  row.arm->setIcon(makeIcons(
+      QStringLiteral(":/icons/process_record_on.png"),
+      QStringLiteral(":/icons/process_record_off.png"),
+      QStringLiteral(":/icons/process_record_off.png")));
+  h->addWidget(row.arm);
+
+  // The process, and the port armed in it
+  const auto& meta = p.metadata();
+  auto name = new NameLabel{
+      port ? tr("%1: %2").arg(p.prettyName(), Process::displayName(*port))
+      : meta.touchedName() ? meta.getName()
+                           : p.prettyName(),
+      [this, proc = row.process] {
+    if(proc)
+      select(*proc);
+  }, row.widget};
+  name->setToolTip(tr("Select it"));
+  h->addWidget(name, 1);
+
+  if(port)
+  {
+    row.meter = new Meter{port->type(), row.level, row.widget};
+    h->addWidget(row.meter);
+  }
+
+  // Where the Record button puts its take: the box it is in. A track gets those
+  // of its box.
+  QString where;
+  if(auto* box = Scenario::closestParentInterval(p.parent()))
+    where = (port ? tr("Into %1") : tr("Takes of %1")).arg(box->metadata().getName());
+  row.where = new QLabel{where, row.widget};
+  row.where->setEnabled(false);
+  h->addWidget(row.where);
+
+  m_list->insertWidget(m_list->count() - 1, row.widget);
+  return row;
 }
 
 void RecordingPanelWidget::refreshLevels()

@@ -1,18 +1,27 @@
 #include "TrackLayer.hpp"
 
+#include <Process/LiveTake.hpp>
+#include <Process/Style/Blink.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/TextEditor.hpp>
 
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
+
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 #include <QFontMetricsF>
 #include <QPainter>
 
 #include <algorithm>
+#include <utility>
 
 namespace Clips::Track
 {
@@ -21,6 +30,38 @@ HeaderDelegate::HeaderDelegate(
     : DefaultHeaderDelegate{proc, ctx}
 {
   const auto& track = safe_cast<const Model&>(proc);
+
+  m_arm = new score::QGraphicsPixmapToggle{{}, {}, this};
+  m_portGap = Process::headerIconPitch;
+  m_blinking.setInterval(Process::blink_period);
+  connect(&m_blinking, &QTimer::timeout, this, &HeaderDelegate::showArm);
+  showRecording();
+  addButton(*m_arm);
+  m_arm->setToolTip(QObject::tr("Record takes in this track"));
+  m_arm->setState(track.armed());
+  layout();
+
+  connect(
+      m_arm, &score::QGraphicsPixmapToggle::toggled, this, [this, &track](bool armed) {
+    if(armed != track.armed())
+      CommandDispatcher<>{m_context.commandStack}.submit(
+          new SetTrackArmed{track, armed});
+  });
+  con(track, &Model::armedChanged, this, [this](bool b) { m_arm->setState(b); });
+  con(score::Skin::instance(), &score::Skin::changed, this,
+      &HeaderDelegate::showRecording);
+  auto& live = Process::LiveTakes::instance();
+  const auto follow = [this](Process::LiveTake* take) {
+    if(take->host != &m_model)
+      return;
+    connect(
+        take, &Process::LiveTake::changed, this, &HeaderDelegate::showRecording,
+        Qt::UniqueConnection);
+    showRecording();
+  };
+  con(live, &Process::LiveTakes::added, this, follow);
+  con(live, &Process::LiveTakes::removed, this, &HeaderDelegate::showRecording);
+  std::ranges::for_each(live.takes(), follow);
   con(track, &Model::clipsChanged, this, [this] { updateText(); });
   con(track, &Model::contentsChanged, this, [this] { updateText(); });
   con(track.metadata(), &score::ModelMetadata::NameChanged, this,
@@ -29,6 +70,28 @@ HeaderDelegate::HeaderDelegate(
 }
 
 HeaderDelegate::~HeaderDelegate() = default;
+
+void HeaderDelegate::showRecording()
+{
+  const bool records = ossia::any_of(
+      Process::LiveTakes::instance().takes(),
+      [this](const auto* take) { return take->host == &m_model && take->recording; });
+  if(!records)
+    m_blinking.stop();
+  else if(!m_blinking.isActive())
+    m_blinking.start();
+  showArm();
+}
+
+void HeaderDelegate::showArm()
+{
+  const auto& pixmaps = Process::Pixmaps::instance();
+  const auto& on = !m_blinking.isActive() ? pixmaps.record_on
+                   : Process::blink()     ? pixmaps.recording
+                                          : pixmaps.record_off;
+  if(std::exchange(m_armIcon, on.cacheKey()) != on.cacheKey())
+    m_arm->setPixmaps(on, pixmaps.record_off);
+}
 
 void HeaderDelegate::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
@@ -52,6 +115,7 @@ void HeaderDelegate::updateText()
   m_line = Process::makeGlyphs(text, pen);
   m_lastPen = &pen;
   m_lastText = text;
+  layout();
 }
 
 QRectF HeaderDelegate::nameRect() const

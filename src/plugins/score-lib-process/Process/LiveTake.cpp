@@ -31,10 +31,6 @@ W_OBJECT_IMPL(Process::RecordArm)
 namespace
 {
 //! What is recording: the skin's red
-QColor recordRed()
-{
-  return score::Skin::instance().Tender1.main.brush.color();
-}
 //! What was recorded, drawn over the dark fill of a take
 QColor recordedColor(int alpha = 255)
 {
@@ -46,7 +42,7 @@ QColor recordedColor(int alpha = 255)
 QColor takeFill(int alpha, double red)
 {
   const QColor bg = score::Skin::instance().Background1.main.brush.color();
-  const QColor r = recordRed();
+  const QColor r = Process::recordRed();
   return QColor::fromRgbF(
       float(bg.redF() * (1. - red) + r.redF() * red),
       float(bg.greenF() * (1. - red) + r.greenF() * red),
@@ -56,6 +52,11 @@ QColor takeFill(int alpha, double red)
 
 namespace Process
 {
+QColor recordRed() noexcept
+{
+  return score::Skin::instance().Tender1.main.brush.color();
+}
+
 namespace
 {
 constexpr int64_t flicksPerSecond = ossia::flicks_per_second<int64_t>;
@@ -356,6 +357,28 @@ std::vector<const Port*> RecordArm::armedIn(const QObject& document) const
   return r;
 }
 
+void RecordArm::setHost(const ProcessModel& p, bool b)
+{
+  std::erase_if(m_hosts, [&](const auto& host) { return !host || host == &p; });
+  if(b)
+  {
+    m_hosts.emplace_back(&p);
+    connect(
+        &p, &QObject::destroyed, this, &RecordArm::hostsChanged,
+        Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+  }
+  hostsChanged();
+}
+
+std::vector<const ProcessModel*> RecordArm::hostsIn(const QObject& document) const
+{
+  std::vector<const ProcessModel*> res;
+  for(const auto& host : m_hosts)
+    if(host && score::IDocument::documentFromObject(*host) == &document)
+      res.push_back(host.data());
+  return res;
+}
+
 bool RecordArm::canArm(const Port& p) noexcept
 {
   return p.type() == PortType::Audio || p.type() == PortType::Midi;
@@ -448,7 +471,7 @@ void paintHeader(QPainter& p, const LiveTake& t, const QRectF& r)
     p.drawEllipse(QRectF{r.left() + 5., r.center().y() - d / 2., d, d});
   f.setBold(true);
   p.setFont(f);
-  p.setPen(Qt::white);
+  p.setPen(score::inkOn(QApplication::palette(), takeFill(255, 0.15)));
   p.drawText(
       QRectF{
           r.left() + sign_width, r.top(), r.width() - sign_width - title.statusWidth,
@@ -533,7 +556,11 @@ LiveTakeSpan::LiveTakeSpan(LiveTake& take, QGraphicsItem* parent)
 
 void LiveTakeSpan::setGeometry(double zoom, double top, double height)
 {
-  m_zoom = zoom > 0. ? zoom : 1.;
+  zoom = zoom > 0. ? zoom : 1.;
+  height = std::max(24., height);
+  if(zoom == m_zoom && top == m_top && height == m_height)
+    return;
+  m_zoom = zoom;
   m_top = top;
   m_height = height;
   layout();
@@ -679,7 +706,6 @@ void LiveTakeSpan::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidg
     }
   }
   p->restore();
-  const QRectF header{r.left(), r.top(), std::max(r.width(), 160.), 18.};
   p->setRenderHint(QPainter::Antialiasing, true);
   paintHeader(*p, t, QRectF{r.left(), r.top(), r.width(), std::min(18., r.height())});
   p->setRenderHint(QPainter::Antialiasing, false);

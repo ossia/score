@@ -14,7 +14,9 @@
 #include <Process/ProcessContext.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/LiveTake.hpp>
 #include <Process/Style/GridStyle.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/Scene/Scene.hpp>
 #include <Process/Thumbnail.hpp>
@@ -103,6 +105,7 @@
 #include <Clips/ClipGraphs.hpp>
 #include <score/graphics/TextInBox.hpp>
 #include <score/graphics/TextItem.hpp>
+#include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
 #include <score/model/Skin.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -4553,6 +4556,65 @@ TEST_CASE("The loop of a clip is as high as the capitals of its name", "[clips][
       CHECK(sign.second == name.second);
       CHECK(std::abs(sign.first - name.first) <= 1);
     }
+  });
+}
+
+TEST_CASE("The tape of a track says that it is armed, then that it records", "[clips][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    Track::HeaderDelegate header{f.track, f.pctx};
+    header.setParentItem(&f.root);
+    header.setSize({500., 15.});
+    const auto& pix = Process::Pixmaps::instance();
+    const auto shown = [&] {
+      for(auto* c : header.childItems())
+        if(auto* arm = dynamic_cast<score::QGraphicsPixmapToggle*>(c);
+           arm && arm->toolTip().contains("Record"))
+          return arm->pixmap().cacheKey();
+      return qint64{};
+    };
+    CHECK(shown() == pix.record_off.cacheKey());
+    f.track.setArmed(true);
+    CHECK(shown() == pix.record_on.cacheKey());
+
+    auto& live = Process::LiveTakes::instance();
+    Process::LiveTake take{f.track.parent(), Process::LiveTake::Audio, "a"};
+    take.recording = true;
+    live.add(&take);
+    CHECK(shown() == pix.record_on.cacheKey());
+    live.remove(&take);
+
+    // In this track, once it is not waiting any more
+    take.host = &f.track;
+    take.recording = false;
+    live.add(&take);
+    CHECK(shown() == pix.record_on.cacheKey());
+    take.recording = true;
+    take.changed();
+    // It blinks
+    CHECK(score::test::wait_until([&] { return shown() == pix.recording.cacheKey(); }));
+    CHECK(score::test::wait_until([&] { return shown() == pix.record_off.cacheKey(); }));
+    CHECK(score::test::wait_until([&] { return shown() == pix.recording.cacheKey(); }));
+    live.remove(&take);
+    CHECK(shown() == pix.record_on.cacheKey());
+    f.track.setArmed(false);
+    CHECK(shown() == pix.record_off.cacheKey());
+
+    // Not against its inlets
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        f.track.userPorts()->makeAdd(true, Process::PortType::Midi, {}));
+    REQUIRE(f.track.inlets().size() == 1);
+    double tape = 0., inlet = 0.;
+    for(auto* c : header.childItems())
+      if(auto* arm = dynamic_cast<score::QGraphicsPixmapToggle*>(c);
+         arm && arm->toolTip().contains("Record"))
+        tape = c->mapRectToParent(c->boundingRect()).right();
+      else if(dynamic_cast<Dataflow::PortItem*>(c))
+        inlet = c->mapRectToParent(c->boundingRect()).left();
+    CHECK(tape > 0.);
+    CHECK(inlet - tape >= Process::headerIconPitch - 3.);
+    header.setParentItem(nullptr);
+    f.scene.removeItem(&header);
   });
 }
 
