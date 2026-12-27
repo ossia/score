@@ -5013,7 +5013,7 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     const auto [contrastThere, there] = strongest({1, 0});
     const auto [contrastLater, later] = strongest({1, 2});
     CAPTURE(contrastThere, there, contrastLater, later);
-    CHECK(contrastLater >= 3.);
+    CHECK(contrastLater >= 4.5);
     CHECK(later < 0.8 * there);
     QDragLeaveEvent leave;
     QApplication::sendEvent(f.gv.viewport(), &leave);
