@@ -32,6 +32,7 @@
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <Library/ProcessesItemModel.hpp>
+#include <Library/Search.hpp>
 #include <Library/Snippet.hpp>
 
 #include <algorithm>
@@ -1218,10 +1219,15 @@ ProcessPicker* ProcessPicker::open(
     own->setParent(p);
 
   // Where it was asked, inside the screen
+  auto screen = QGuiApplication::screenAt(globalPos);
+  if(!screen)
+    screen = QGuiApplication::primaryScreen();
   QRect r{globalPos, p->size()};
-  if(auto screen = QGuiApplication::screenAt(globalPos))
+  if(screen)
   {
     const auto avail = screen->availableGeometry();
+    r.setSize(r.size().boundedTo(avail.size()));
+    p->resize(r.size());
     r.moveRight(std::min(r.right(), avail.right()));
     r.moveBottom(std::min(r.bottom(), avail.bottom()));
     r.moveLeft(std::max(r.left(), avail.left()));

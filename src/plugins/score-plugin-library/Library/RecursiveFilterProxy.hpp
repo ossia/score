@@ -1,9 +1,15 @@
 #pragma once
 #include <score/tools/Debug.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+
 #include <QFileSystemModel>
 #include <QSortFilterProxyModel>
 
+#include <Library/ProcessesItemModel.hpp>
+#include <Library/Search.hpp>
+
+#include <limits>
 #include <score_plugin_library_export.h>
 
 namespace Library
@@ -14,7 +20,9 @@ public:
   using QSortFilterProxyModel::QSortFilterProxyModel;
 
   const QString& pattern() const noexcept;
-  void setPattern(const QString& p);
+  virtual void setPattern(const QString& p);
+  //! What to select below a folder once a pattern is there.
+  virtual QModelIndex bestMatch(const QModelIndex& folder = {}) const;
 
 protected:
   QString m_textPattern;
@@ -26,11 +34,35 @@ protected:
   bool hasAcceptedChildren(int srcRow, const QModelIndex& srcParent) const;
 };
 
-class SCORE_PLUGIN_LIBRARY_TEST_EXPORT ProcessFilterProxy : public RecursiveFilterProxy
+//! The best answers come first, those of a folder with it.
+class SCORE_PLUGIN_LIBRARY_TEST_EXPORT ProcessFilterProxy final
+    : public RecursiveFilterProxy
 {
 public:
   using RecursiveFilterProxy::RecursiveFilterProxy;
-  bool filterAcceptsRowItself(int srcRow, const QModelIndex& srcParent) const final;
+
+  void setSourceModel(QAbstractItemModel* model) override;
+  void setPattern(const QString& p) override;
+  QModelIndex bestMatch(const QModelIndex& folder = {}) const override;
+
+private:
+  static constexpr int no_answer = std::numeric_limits<int>::max();
+  struct Rank
+  {
+    int own{no_answer};
+    //! With what is below it
+    int best{no_answer};
+  };
+
+  bool filterAcceptsRow(int srcRow, const QModelIndex& srcParent) const override;
+  bool filterAcceptsRowItself(int srcRow, const QModelIndex& srcParent) const override;
+  bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
+
+  Rank rankOf(const QModelIndex& source) const;
+  Rank computeRanks(const ProcessNode& node, const QString& where) const;
+
+  SearchQuery m_query;
+  mutable ossia::hash_map<const ProcessNode*, Rank> m_ranks;
 };
 
 class FileSystemRecursiveFilterProxy final : public RecursiveFilterProxy
