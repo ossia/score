@@ -16,6 +16,8 @@ class QFormLayout;
 class QHBoxLayout;
 class QPushButton;
 class QLabel;
+class QLineEdit;
+class QSpacerItem;
 class QSpinBox;
 class QToolButton;
 namespace score
@@ -50,6 +52,7 @@ private:
   void resizeEvent(QResizeEvent* event) override;
   bool eventFilter(QObject* watched, QEvent* event) override;
   QWidget* makeLanePanel();
+  void fitLanePanel();
   void updateLanePanel();
   void showStepMenu(int lane, int step, QPoint screen);
   void updateBank();
@@ -67,6 +70,7 @@ private:
 
   QHBoxLayout* m_bank{};
   std::vector<QToolButton*> m_bankButtons;
+  QToolButton* m_addPattern{};
   QToolButton* m_removePattern{};
   QToolButton* m_paste{};
   QLabel* m_status{};
@@ -83,6 +87,7 @@ private:
   QSpinBox* m_pulses{};
   QSpinBox* m_rotation{};
   QComboBox* m_combine{};
+  QLineEdit* m_name{};
   QSpinBox* m_steps{};
   QSpinBox* m_rate{};
   int m_playing{-1};
@@ -91,6 +96,10 @@ private:
   QTimer m_blinking;
 
   QWidget* m_lanePanel{};
+  QToolButton* m_showLanePanel{};
+  //! As wide as the grid and the panel need, once it is asked for
+  QSpacerItem* m_room{};
+  QLabel* m_bankLabel{};
   QGraphicsScene* m_scene{};
   QGraphicsView* m_graphics{};
   View* m_view{};

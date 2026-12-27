@@ -14,6 +14,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
+#include <random>
 #include <vector>
 
 namespace
@@ -92,6 +96,7 @@ struct fixture
         ossia::time_signature{4, 4},
         120.};
     tk.end_discontinuous = discontinuous;
+    static_cast<ossia::graph_node&>(node).begin_execution();
     static_cast<ossia::graph_node&>(node).run(tk, fac);
 
     std::vector<decoded> out;
@@ -115,6 +120,7 @@ struct fixture
         -1.,
         ossia::time_signature{4, 4},
         120.};
+    static_cast<ossia::graph_node&>(node).begin_execution();
     static_cast<ossia::graph_node&>(node).run(tk, fac);
 
     std::vector<decoded> out;
@@ -251,8 +257,108 @@ TEST_CASE("patternist: end_discontinuous releases inside the tick", "[midi][patt
   CHECK(disc[0].note == 36);
   CHECK(disc[0].timestamp == 32);
 
-  // and it is not released a second time
-  CHECK(f.step().empty());
+  // The tick has played: the pattern goes on with its first step, and nothing
+  // is released a second time.
+  const auto next = f.step();
+  REQUIRE(next.size() == 1);
+  CHECK(next[0].status == note_on);
+}
+
+TEST_CASE("patternist: a run cut inside the buffer plays until there", "[midi][pattern]")
+{
+  // Restarted at 60 and 80 in a buffer of 100, stopped at its end.
+  fixture f;
+  f.set({lane(36, {Note::Note, Note::Rest})}, 2);
+  auto n = std::shared_ptr<pattern_node>{&f.node, [](auto*) {}};
+  pattern_node_process proc{n};
+
+  const auto request = [&](int64_t start, int64_t length, bool jump) {
+    ossia::token_request tk{
+        ossia::time_value{0},
+        ossia::time_value{length},
+        ossia::time_value{100000},
+        ossia::time_value{start},
+        1.,
+        ossia::time_signature{4, 4},
+        120.};
+    tk.start_sample = int32_t(start);
+    tk.length_sample = int32_t(length);
+    tk.discontinuity = jump;
+    n->request(tk);
+  };
+  request(0, 60, true);
+  proc.stop();
+  request(60, 20, true);
+  proc.stop();
+  request(80, 20, true);
+  proc.stop();
+
+  ossia::exec_state_facade fac{&f.st};
+  const auto tokens = n->requested_tokens;
+  REQUIRE(tokens.size() == 6);
+  for(std::size_t i = 0; i < tokens.size(); i++)
+  {
+    if(tokens[i].stops_notes)
+      n->all_notes_off();
+    static_cast<ossia::graph_node&>(*n).run(tokens[i], fac);
+  }
+
+  std::vector<std::pair<int, int64_t>> got;
+  for(const auto& m : f.port.messages)
+    got.emplace_back(decode(m).status, decode(m).timestamp);
+  CHECK(
+      got
+      == std::vector<std::pair<int, int64_t>>{
+          {note_on, 0}, {note_off, 59}, {note_on, 60}, {note_off, 79}, {note_on, 80},
+          {note_off, 99}});
+}
+
+TEST_CASE("patternist: each run in a buffer starts from the first step", "[midi][pattern]")
+{
+  fixture f;
+  f.set(
+      {lane(36, {Note::Note, Note::Rest, Note::Rest}),
+       lane(38, {Note::Rest, Note::Note, Note::Rest})},
+      3);
+  auto n = std::shared_ptr<pattern_node>{&f.node, [](auto*) {}};
+  pattern_node_process proc{n};
+  CHECK(n->requested_tokens.capacity() >= ossia::graph_node::split_requests);
+
+  const auto request = [&](int64_t start, int64_t length) {
+    ossia::token_request tk{
+        ossia::time_value{0},
+        ossia::time_value{length},
+        ossia::time_value{100000},
+        ossia::time_value{start},
+        1.,
+        ossia::time_signature{4, 4},
+        120.};
+    tk.start_sample = int32_t(start);
+    tk.length_sample = int32_t(length);
+    n->request(tk);
+  };
+  proc.start();
+  request(0, 60);
+  for(int64_t at : {60, 80})
+  {
+    proc.stop();
+    proc.start();
+    request(at, 20);
+  }
+
+  ossia::exec_state_facade fac{&f.st};
+  const auto tokens = n->requested_tokens;
+  for(const auto& tk : tokens)
+  {
+    if(tk.stops_notes)
+      n->all_notes_off();
+    static_cast<ossia::graph_node&>(*n).run(tk, fac);
+  }
+  std::vector<std::pair<int, int64_t>> on;
+  for(const auto& m : f.port.messages)
+    if(const auto d = decode(m); d.status == note_on)
+      on.emplace_back(d.note, d.timestamp);
+  CHECK(on == std::vector<std::pair<int, int64_t>>{{36, 0}, {36, 60}, {36, 80}});
 }
 
 TEST_CASE("patternist: stopping releases what is held", "[midi][pattern]")
@@ -292,6 +398,7 @@ TEST_CASE("patternist: the stop flag is honoured on an empty tick", "[midi][patt
 
   f.port.messages.clear();
   ossia::exec_state_facade fac{&f.st};
+  static_cast<ossia::graph_node&>(f.node).begin_execution();
   static_cast<ossia::graph_node&>(f.node).run(ossia::token_request{}, fac);
 
   REQUIRE(f.port.messages.size() == 1);
@@ -405,6 +512,7 @@ TEST_CASE("patternist: a tick covering several steps plays them all", "[midi][pa
   // One quarter note of music: four sixteenths, so four steps.
   tk.musical_start_position = 0.;
   tk.musical_end_position = 1.;
+  static_cast<ossia::graph_node&>(f.node).begin_execution();
   static_cast<ossia::graph_node&>(f.node).run(tk, fac);
 
   std::vector<decoded> msgs;
@@ -494,6 +602,7 @@ void musical_tick(fixture& f, int64_t prev_units, int64_t date_units)
   tk.musical_end_position = date_units / 1000.;
   tk.musical_start_last_bar = std::floor(tk.musical_start_position / 4.) * 4.;
   tk.musical_end_last_bar = std::floor(tk.musical_end_position / 4.) * 4.;
+  static_cast<ossia::graph_node&>(f.node).begin_execution();
   static_cast<ossia::graph_node&>(f.node).run(tk, fac);
 }
 }
@@ -515,8 +624,8 @@ TEST_CASE(
   SECTION("turnaround exactly on a grid point")
   {
     // Forward 0 -> 6 quarters in ticks of 0.6, back the same way. 6.0 sits on
-    // the sixteenth grid: the forward pass leaves it to the next tick, the
-    // backward pass owns it, and the crossing counts still agree.
+    // the sixteenth grid: the forward pass leaves it to the next tick, and so
+    // does the backward pass, which turned before it was reached.
     for(int i = 0; i < 10; i++)
       musical_tick(f, i * 600, (i + 1) * 600);
     const int after_forward = f.node.current;
@@ -525,7 +634,12 @@ TEST_CASE(
 
     for(int i = 10; i > 0; i--)
       musical_tick(f, i * 600, (i - 1) * 600);
-    CHECK(f.node.current == 0);
+    // As below: step 0 plays, step 1 is next
+    CHECK(f.node.current == 1);
+    musical_tick(f, 0, 100);
+    CHECK(f.node.current == 1);
+    musical_tick(f, 100, 300);
+    CHECK(f.node.current == 2);
   }
 
   SECTION("turnaround off the grid")
@@ -570,13 +684,23 @@ TEST_CASE(
       ossia::time_signature{4, 4},
       120.};
   tk.end_discontinuous = true;
+  static_cast<ossia::graph_node&>(f.node).begin_execution();
   static_cast<ossia::graph_node&>(f.node).run(tk, fac);
 
-  REQUIRE(f.port.messages.size() == 1);
-  auto off = decode(f.port.messages[0]);
+  // The span plays, then what it leaves is released on its last sample.
+  int sounding = 1;
+  for(const auto& m : f.port.messages)
+  {
+    const auto d = decode(m);
+    CHECK(d.note == 36);
+    CHECK(d.timestamp >= 50);
+    CHECK(d.timestamp < 150);
+    sounding += d.status == note_on ? 1 : -1;
+  }
+  CHECK(sounding == 0);
+  const auto off = decode(f.port.messages.back());
   CHECK(off.status == note_off);
-  CHECK(off.note == 36);
-  CHECK(off.timestamp >= 0);
+  CHECK(off.timestamp == 149);
 }
 
 TEST_CASE(
@@ -1061,6 +1185,48 @@ TEST_CASE("patternist: ratchets, gates and offsets are timed in the step", "[mid
   }
 }
 
+TEST_CASE("patternist: a tie with its own pitch strikes with a pitch drawn by each hit", "[midi][pattern]")
+{
+  fixture f;
+  f.set({lane(38, {Note::Note, Note::Legato, Note::Legato, Note::Legato})}, 4);
+  auto& l = f.node.patterns[0].lanes[0];
+  l.randomPerHit = Lane::PitchPerHit;
+  l.params.resize(4);
+  const auto struck = [&] {
+    musical_tick(f, 0, 1000);
+    std::vector<std::pair<int, int64_t>> res;
+    for(auto& m : ons(sent(f)))
+      res.emplace_back(m.note, m.timestamp);
+    return res;
+  };
+  using list = std::vector<std::pair<int, int64_t>>;
+
+  SECTION("its pitch")
+  {
+    l.params[1].pitch = 17;
+    CHECK(struck() == list{{38, 0}, {55, 250}, {38, 500}});
+  }
+  SECTION("held by the ties of the same pitch")
+  {
+    l.params[1].pitch = l.params[2].pitch = l.params[3].pitch = 17;
+    CHECK(struck() == list{{38, 0}, {55, 250}});
+  }
+  SECTION("the ties without a pitch of their own keep the one that was drawn")
+  {
+    for(auto& p : l.params)
+      p.pitchRandom = 12;
+    CHECK(struck().size() == 1);
+  }
+  SECTION("a ratchet does not count as another pitch")
+  {
+    l.params[0].ratchet = 2;
+    l.params[0].pitchRandom = 12;
+    const auto on = struck();
+    REQUIRE(on.size() == 2);
+    CHECK(on[1].second == 125);
+  }
+}
+
 TEST_CASE("patternist: lanes with their own length and division", "[midi][pattern]")
 {
   fixture f;
@@ -1440,4 +1606,93 @@ TEST_CASE("patternist: a lane removed among others ends its note alone", "[midi]
   REQUIRE(t3.size() == 1);
   CHECK(t3[0].status == note_on);
   CHECK(t3[0].note == 40);
+}
+
+TEST_CASE("patternist: at any speed, notes end and steps are where they should", "[midi][pattern][speed]")
+{
+  constexpr double quarter = 6000.;
+  constexpr double all[]{0.,    1.,  1.,   -1.,  -1.,   0.5,     -0.5,  0.001, 5.,
+                         -5.,   20., -20., 200., -200., 1000.,   -1000., 1.,   -1.};
+  for(unsigned seed = 0; seed < 200; seed++)
+  {
+    CAPTURE(seed);
+    std::mt19937 rng{seed};
+    fixture f;
+    const auto patterns = [](fixture& f) {
+      f.set(
+          {lane(36, {Note::Note, Note::Rest, Note::Note, Note::Legato}),
+           lane(38, {Note::Rest, Note::Note, Note::Note})},
+          4);
+      f.node.patterns[0].lanes[1].length = 3;
+      f.node.patterns[0].lanes[1].division = 7;
+    };
+    patterns(f);
+    const int size = std::array{32, 64, 512, 2048}[seed % 4];
+    std::map<int, int> held;
+    double date = 0.;
+    const auto play = [&](fixture& f, double& date, double speed) {
+      const auto from = int64_t(date);
+      date = std::max(0., date + std::floor(speed * size));
+      const auto to = int64_t(date);
+      ossia::token_request tk{
+          ossia::time_value{from}, ossia::time_value{to}, ossia::time_value{1 << 30},
+          ossia::time_value{0},    speed, ossia::time_signature{4, 4}, 120.};
+      tk.start_sample = 0;
+      tk.length_sample = size;
+      tk.musical_start_position = from / quarter;
+      tk.musical_end_position = to / quarter;
+      tk.musical_start_last_bar = std::floor(tk.musical_start_position / 4.) * 4.;
+      tk.musical_end_last_bar = std::floor(tk.musical_end_position / 4.) * 4.;
+      f.port.messages.clear();
+      static_cast<ossia::graph_node&>(f.node).begin_execution();
+      static_cast<ossia::graph_node&>(f.node).run(
+          tk, ossia::exec_state_facade{&f.st});
+      std::vector<decoded> out;
+      for(const auto& m : f.port.messages)
+        out.push_back(decode(m));
+      return out;
+    };
+    double speed = 1.;
+    for(int i = 0; i < 300; i++)
+    {
+      if(rng() % 5 == 0)
+        speed = all[rng() % std::size(all)];
+      int64_t last = 0;
+      for(const auto& m : play(f, date, speed))
+      {
+        REQUIRE(m.timestamp >= last);
+        REQUIRE(m.timestamp < size);
+        last = m.timestamp;
+        auto& n = held[m.note];
+        n = m.status == note_on ? n + 1 : 0;
+        REQUIRE(n <= 1);
+      }
+    }
+    while(date > 200 * quarter)
+      play(f, date, -20.);
+    for(int n = 0; n < 4 * quarter; n += size)
+      play(f, date, 1.);
+
+    fixture there;
+    patterns(there);
+    there.node.transport();
+    double other = date;
+    for(int n = 0; n < 2 * quarter; n += size)
+    {
+      play(f, date, 1.);
+      play(there, other, 1.);
+    }
+    for(int n = 0; n < 8 * quarter; n += size)
+    {
+      const auto a = play(f, date, 1.);
+      const auto b = play(there, other, 1.);
+      REQUIRE(a.size() == b.size());
+      for(std::size_t k = 0; k < a.size(); k++)
+      {
+        REQUIRE(a[k].note == b[k].note);
+        REQUIRE(a[k].status == b[k].status);
+        REQUIRE(a[k].timestamp == b[k].timestamp);
+      }
+    }
+  }
 }

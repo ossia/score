@@ -1,14 +1,16 @@
 #include "PatternPresenter.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
-#include <Process/Focus/FocusDispatcher.hpp>
+
+#include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/tools/Bind.hpp>
 
+#include <ossia/detail/math.hpp>
+
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternController.hpp>
-#include <Patternist/PatternTimeGrid.hpp>
 #include <Patternist/PatternView.hpp>
 
 namespace Patternist
@@ -29,21 +31,22 @@ Presenter::Presenter(
       qobject_cast<Process::NodeItem*>(parent) ? View::Mode::Fit : View::Mode::Timeline);
 
   m_controller->attach(*m_view);
-  // On the timeline the grid takes every click, so nothing else would focus
-  // the layer, and the layer menu only opens on the focused one. A node opens
-  // the menu itself: focusing there too would open a second one over it.
-  if(!qobject_cast<Process::NodeItem*>(parent))
-    connect(m_view, &View::pressed, this, [this] {
-      m_context.context.focusDispatcher.focus(this);
-    });
+  m_controller->typeName = [this](int index) {
+    m_view->typePatternName(
+        index, [this, index](const QString& t) { m_controller->renameTab(index, t); });
+  };
+  takeEditActions(*m_view);
   connect(m_view, &View::dropReceived, this, &Presenter::on_drop);
   con(layer, &ProcessModel::patternsChanged, this,
       &Presenter::minimumAloneHeightChanged);
   con(layer, &ProcessModel::currentPatternChanged, this,
       &Presenter::minimumAloneHeightChanged);
 
-  auto grid = new TimeGridWatcher{layer, this};
-  connect(grid, &TimeGridWatcher::changed, m_view, &View::setTimeGrid);
+  Scenario::onScenesChanged(layer, *this, [this] { minimumAloneHeightChanged(); });
+
+  auto grid = new Scenario::TimeGridWatcher{layer, this};
+  con(layer, &ProcessModel::timeGridChanged, grid, &Scenario::TimeGridWatcher::update);
+  connect(grid, &Scenario::TimeGridWatcher::changed, m_view, &View::setTimeGrid);
   m_view->setTimeGrid(grid->grid());
 }
 
@@ -85,7 +88,14 @@ void Presenter::fillContextMenu(
     QMenu& menu, QPoint pos, QPointF scenepos, const Process::LayerContextMenuManager& m)
 {
   LayerPresenter::fillContextMenu(menu, pos, scenepos, m);
+  if(const int tab = m_view->patternAt(m_view->mapFromScene(scenepos)); tab >= 0)
+  {
+    static_cast<const ProcessModel&>(model()).shown().hold(menu);
+    m_controller->fillPatternMenu(menu, tab);
+    return;
+  }
 
+  m_controller->duplicateShortcut = QKeySequence{Qt::CTRL | Qt::Key_D};
   m_controller->fillMenu(menu, m_view->headerLaneAt(m_view->mapFromScene(scenepos)));
 }
 
@@ -106,7 +116,8 @@ bool Presenter::copy()
 
 bool Presenter::cut()
 {
-  return m_controller->copySelection(*m_view) && m_controller->clearSelection(*m_view);
+  return (m_controller->copySelection(*m_view) && m_controller->cutSelection(*m_view))
+         || m_view->hasKeyboard();
 }
 
 bool Presenter::paste()
@@ -116,11 +127,12 @@ bool Presenter::paste()
 
 bool Presenter::remove()
 {
-  return m_controller->clearSelection(*m_view);
+  return m_controller->removeSelection(*m_view) || m_view->hasKeyboard();
 }
 
 bool Presenter::selectAll()
 {
+  m_controller->pickPattern(false);
   m_view->selectAll();
   return true;
 }

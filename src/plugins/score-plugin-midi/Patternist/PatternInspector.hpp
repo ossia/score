@@ -55,7 +55,7 @@ public:
     updateFromModel();
 
     con(obj, &ProcessModel::channelChanged, this, [this] { updateFromModel(); });
-    con(obj, &ProcessModel::currentPatternChanged, this, [this] { updateFromModel(); });
+    con(obj, &ProcessModel::shownPatternChanged, this, [this] { updateFromModel(); });
     con(obj, &ProcessModel::patternsChanged, this, [this] { updateFromModel(); });
     con(obj, &ProcessModel::laneLabelsChanged, this, [this] { updateFromModel(); });
 
@@ -91,13 +91,13 @@ private:
   void editPattern(F f)
   {
     const auto& obj = process();
-    if(!ossia::valid_index(obj.currentPattern(), obj.patterns()))
+    if(!ossia::valid_index(obj.shownPattern(), obj.patterns()))
       return;
-    auto p = obj.patterns()[obj.currentPattern()];
+    auto p = obj.patterns()[obj.shownPattern()];
     f(p);
     normalize(p);
-    if(p != obj.patterns()[obj.currentPattern()])
-      m_dispatcher.submit<UpdatePattern>(obj, obj.currentPattern(), p);
+    if(p != obj.patterns()[obj.shownPattern()])
+      m_dispatcher.submit<UpdatePattern>(obj, obj.shownPattern(), p);
   }
 
   void updateFromModel()
@@ -107,12 +107,12 @@ private:
     m_channel.setValue(obj.channel());
     m_labels.setCurrentIndex(m_labels.findData(int(obj.laneLabels())));
 
-    const bool valid = ossia::valid_index(obj.currentPattern(), obj.patterns());
+    const bool valid = ossia::valid_index(obj.shownPattern(), obj.patterns());
     for(auto box : {&m_lanes, &m_length, &m_rate})
       box->setEnabled(valid);
     if(!valid)
       return;
-    const Pattern& pat = obj.patterns()[obj.currentPattern()];
+    const Pattern& pat = obj.patterns()[obj.shownPattern()];
     m_lanes.setValue(pat.lanes.size());
     m_length.setValue(pat.length);
     m_rate.setValue(pat.division);
