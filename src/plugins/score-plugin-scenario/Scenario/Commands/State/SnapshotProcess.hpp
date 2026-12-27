@@ -4,6 +4,7 @@
 #include <State/Message.hpp>
 
 #include <score/command/AggregateCommand.hpp>
+#include <score/model/Identifier.hpp>
 
 #include <score_plugin_scenario_export.h>
 
@@ -20,6 +21,7 @@ struct DocumentContext;
 }
 namespace Scenario
 {
+class IntervalModel;
 class StateModel;
 namespace Command
 {

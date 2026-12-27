@@ -107,7 +107,7 @@ public:
     // 2. Restore
     auto& interval = scenar.interval();
     m_saveData.reload(interval);
-    Dataflow::restoreCablesInOrder(clearCmd.cables(), order, ctx);
+    (void)Dataflow::restoreCables(clearCmd.cables(), ctx);
   }
 
   void redo(const score::DocumentContext& ctx) const override

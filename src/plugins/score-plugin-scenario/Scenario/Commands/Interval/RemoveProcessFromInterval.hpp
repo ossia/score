@@ -51,6 +51,7 @@ private:
   Rack m_smallView;
   std::optional<QPointF> m_nodalCenter;
   double m_nodalScale{1.};
+  FullRack m_fullView;
   bool m_smallViewVisible{};
 };
 

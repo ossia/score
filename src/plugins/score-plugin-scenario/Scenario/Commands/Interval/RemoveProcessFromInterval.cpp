@@ -51,6 +51,7 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
   m_smallViewVisible = interval.smallViewVisible();
   m_nodalCenter = interval.nodalCenter();
   m_nodalScale = interval.nodalScale();
+  m_fullView = interval.fullView();
 }
 
 void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
@@ -109,14 +110,14 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
 void RemoveProcessFromInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_path << m_processId << m_serializedProcessData << m_cables << m_smallView
-    << m_smallViewVisible << m_nodalCenter << m_nodalScale << m_buses
+    << m_smallViewVisible << m_nodalCenter << m_nodalScale << m_buses << m_fullView
     << m_position;
 }
 
 void RemoveProcessFromInterval::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_path >> m_processId >> m_serializedProcessData >> m_cables >> m_smallView
-      >> m_smallViewVisible >> m_nodalCenter >> m_nodalScale >> m_buses
+      >> m_smallViewVisible >> m_nodalCenter >> m_nodalScale >> m_buses >> m_fullView
       >> m_position;
 }
 }
