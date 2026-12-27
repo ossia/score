@@ -4,6 +4,8 @@
 
 #include <score/statemachine/GraphicsSceneToolPalette.hpp>
 
+#include <QPointer>
+
 namespace Library
 {
 struct ProcessData;
@@ -41,10 +43,15 @@ public:
   void on_visibleRectChanged(const QRectF&);
   void on_executionTimer();
 
+  //! Scrolls down to where the interval was left.
+  void restoreScroll();
+
   ScenarioDocumentPresenter& parent;
   DisplayedElementsPresenter presenter;
 
 private:
+  //! Null for a process shown alone, which has nothing to scroll.
+  QPointer<IntervalModel> m_scrolled;
   std::unique_ptr<GraphicsSceneToolPalette> m_stateMachine;
 };
 }
