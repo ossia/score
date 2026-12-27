@@ -21,6 +21,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
+#include <Scenario/Inspector/ParentLink.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -306,6 +307,16 @@ StateInspectorWidget::StateInspectorWidget(
   }
   */
 
+  {
+    const score::SelectionDispatcher disp{m_context.selectionStack};
+    auto section = new Inspector::Section{tr("Belongs to"), this};
+    m_event = new ParentLink{QStringLiteral("ParentEvent"), disp};
+    m_sync = new ParentLink{QStringLiteral("ParentSync"), disp};
+    section->rows().addRow(tr("Condition"), m_event);
+    section->rows().addRow(tr("Sync"), m_sync);
+    properties.push_back(section);
+  }
+
   watchParents();
   con(m_model, &StateModel::eventChanged, this, &StateInspectorWidget::watchParents,
       Qt::QueuedConnection);
@@ -392,6 +403,8 @@ void StateInspectorWidget::watchParents()
   if(!sync)
     return;
 
+  m_event->setParentObject(event);
+  m_sync->setParentObject(sync);
   m_parents = new QObject{this};
   // Only when there is another state to split from
   auto showStates = [this, event] {
