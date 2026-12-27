@@ -68,6 +68,38 @@ static QColor inkOf(const QPixmap& pixmap)
                                               : inks[0];
 }
 
+//! The icons are drawn for a dark ground: darker on a light one
+static const QPixmap& onSkin(const QPixmap& pixmap)
+{
+  const auto& skin = score::Skin::instance();
+  if(!skin.isLight())
+    return pixmap;
+
+  static ossia::flat_map<const QPixmap*, QPixmap> cache;
+  static const auto connection = QObject::connect(
+      &skin, &score::Skin::changed, qApp, [] { cache.clear(); });
+  Q_UNUSED(connection);
+  auto& res = cache[&pixmap];
+  if(res.isNull())
+  {
+    const QColor ground = skin.Background1.color();
+    QImage img = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+    for(int y = 0; y < img.height(); y++)
+    {
+      auto line = reinterpret_cast<QRgb*>(img.scanLine(y));
+      for(int x = 0; x < img.width(); x++)
+        if(const int alpha = qAlpha(line[x]))
+        {
+          const auto c = score::readable(QColor::fromRgb(line[x]), ground, 3.5);
+          line[x] = qRgba(c.red(), c.green(), c.blue(), alpha);
+        }
+    }
+    res = QPixmap::fromImage(std::move(img));
+    res.setDevicePixelRatio(pixmap.devicePixelRatio());
+  }
+  return res;
+}
+
 static void drawLock(QPainter& p, const QColor& color)
 {
   p.save();
@@ -125,12 +157,12 @@ void TriggerView::paint(
   {
     // Waiting pulses; a kept trigger shows the first frame, still.
     painter->drawPixmap(
-        QPointF{}, pixmap, QRectF{m_waiting ? qreal(m_currentFrame) : 0., 0, sz, sz});
+        QPointF{}, onSkin(pixmap), QRectF{m_waiting ? qreal(m_currentFrame) : 0., 0, sz, sz});
     nextFrame();
   }
   else
   {
-    painter->drawPixmap(QPointF{}, pixmap);
+    painter->drawPixmap(QPointF{}, onSkin(pixmap));
   }
   if(m_latched)
     drawLock(*painter, inkOf(pixmap));
