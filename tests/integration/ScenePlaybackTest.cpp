@@ -1147,11 +1147,11 @@ TEST_CASE(
     notes.switchQuantification->setValue(1.f);
     fx.quantization->setValue(1.f);
 
+    using both = std::pair<int, int>;
+    both midi;
     Stepper play{*p.doc};
     const auto shown = [&] { return std::pair{notes.shownPattern(), fx.shownPattern()}; };
     const auto plays = [&] { return fx.playing().pattern; };
-    using both = std::pair<int, int>;
-    both midi;
     QObject::connect(
         &notes, &Patternist::ProcessModel::execPattern, &notes,
         [&](int current, int pending) { midi = {current, pending}; });
