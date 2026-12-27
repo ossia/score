@@ -74,7 +74,9 @@ TEST_CASE(
     auto* widget = Explorer::findDeviceExplorerWidgetInstance(ctx);
     REQUIRE(widget);
     auto* win = widget->window();
-    win->setGeometry(400, 250, 1000, 700);
+    // Off the center of the screen, but with room for the dialogs around its own:
+    // Qt keeps them on the screen, which can be 1280 pixels wide under Xvfb
+    win->setGeometry(250, 150, 1000, 700);
     win->show();
     settle(20);
     const QRect winRect = win->frameGeometry();

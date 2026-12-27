@@ -113,7 +113,7 @@ struct rig
     last_bar = position(played);
   }
 
-  void tick(int frames, bool rewind = false)
+  void tick(int frames, bool rewind = false, bool restart = false)
   {
     st.bufferSize = frames;
     const double start = position(played);
@@ -129,6 +129,7 @@ struct rig
         rewind ? -1. : 1.,
         sig,
         tempo};
+    tk.discontinuity = restart;
     tk.start_sample = 0;
     tk.length_sample = frames;
     tk.musical_start_position = start;
@@ -944,4 +945,24 @@ TEST_CASE("metronome: the Beat inlet is followed while playing", "[metronome]")
   CHECK(
       r.pulses
       == std::vector<int64_t>{0, 12000, 24000, 36000, 48000, 60000, 72000, 96000, 120000});
+}
+
+TEST_CASE("metronome: a new run does not play the end of a click", "[metronome][restart]")
+{
+  // A click longer than the buffer it starts in.
+  auto set = std::make_shared<sound_set>();
+  set->accent.left.assign(1000, 1.f);
+  set->beat = set->accent;
+  for(bool restart : {false, true})
+  {
+    rig r;
+    sound_set_ptr p = set;
+    r.node.swap_sounds(Files, p);
+    r.tick(400);
+    // Halfway to the next beat: no click starts there.
+    r.jump(0.5, 0.);
+    r.tick(400, false, restart);
+    CHECK((r.left[400] != 0.) == !restart);
+    CHECK((r.left[799] != 0.) == !restart);
+  }
 }

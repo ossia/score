@@ -3,7 +3,7 @@
 //
 // GfxContext::incrementalEdgeUpdate defers an added edge whose node is not
 // present yet: it takes the edge back out of the baseline and re-raises
-// edges_changed so the next tick re-emits it. The bound keeps an edge to a
+// a retry so the next tick re-emits it. The bound keeps an edge to a
 // node that is gone for good (removed at stop while the producer still
 // publishes it) from re-entering the edge diff on every tick.
 //

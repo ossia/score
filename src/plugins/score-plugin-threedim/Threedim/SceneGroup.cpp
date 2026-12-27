@@ -3,9 +3,10 @@
 #include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>
 
-#include <ossia/detail/ptr_set.hpp>
+#include <ossia/dataflow/geometry_port.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace Threedim

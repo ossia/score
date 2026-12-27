@@ -315,6 +315,8 @@ TEST_CASE("a replacement offers the processes with every port it keeps", "[libra
         {Process::PortType::Audio, true}, {Process::PortType::Audio, false}};
     Library::ProcessPicker picker{
         ctx, lib, Process::ProcessFlags::SupportsTemporal, {}, nullptr, options};
+    CHECK(picker.processes().contains(both->prettyName()));
+    CHECK_FALSE(picker.processes().contains(inOnly->prettyName()));
     picker.setSearch(both->prettyName());
     CHECK(picker.processes().contains(both->prettyName()));
     // An inlet of the kind is not enough: the outlet is required too

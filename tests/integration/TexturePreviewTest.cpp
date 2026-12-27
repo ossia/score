@@ -1,18 +1,24 @@
 // Exercise TextureSource through a Javascript process's real ScriptUI. A value
 // outlet deliberately precedes the image: node registration alone is not enough
 // to display the selected texture, and a stopped node must never be reused.
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Dataflow/Commands/EditConnection.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
+#include <Gfx/GfxApplicationPlugin.hpp>
 #include <Gfx/TexturePort.hpp>
+#include <Gfx/Widgets/TexturePreview.hpp>
 #include <JS/JSProcessModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
 
 #include <QColor>
 #include <QElapsedTimer>
@@ -29,6 +35,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <cmath>
 

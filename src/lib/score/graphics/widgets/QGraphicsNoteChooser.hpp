@@ -13,6 +13,8 @@
 
 namespace score
 {
+//! "C4" for 60
+SCORE_LIB_BASE_EXPORT QString noteName(int note);
 
 class SCORE_LIB_BASE_EXPORT QGraphicsNoteChooser final
     : public QObject

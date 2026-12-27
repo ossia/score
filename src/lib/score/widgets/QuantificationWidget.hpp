@@ -31,6 +31,10 @@ class SCORE_LIB_BASE_EXPORT QuantificationWidget : public QComboBox
 public:
   explicit QuantificationWidget(QWidget* parent = nullptr);
 
+  //! In the order of the items: their name and their rate, -1 for the first one
+  //! which leaves it to something else.
+  [[nodiscard]] static std::vector<std::pair<QString, double>> choices();
+
   double quantification() const noexcept;
   void setQuantification(double d);
 
