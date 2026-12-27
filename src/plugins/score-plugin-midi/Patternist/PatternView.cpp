@@ -1634,6 +1634,11 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
       return;
     if(h.part == Scenario::PatternRow::Part::Tab)
       patternSelected(h.index);
+    else if(h.part == Scenario::PatternRow::Part::Launch)
+    {
+      update(m_patterns->boundingRect());
+      patternLaunched(h.index);
+    }
     else if(h.part == Scenario::PatternRow::Part::Add)
       patternDuplicated();
     return;

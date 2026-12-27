@@ -9,6 +9,7 @@
 
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <score_test/Events.hpp>
 #include <Scenario/Document/Interval/PatternRow.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -2542,10 +2543,28 @@ TEST_CASE(
     const auto playing = tab(1);
     CHECK(playing != rest);
     proc->execPattern(0, 1);
+    while(Scenario::sceneBlink())
+      score::test::run_events_for(10);
     CHECK(tab(1) != rest);
     CHECK(tab(1) != playing);
     proc->execPattern(-1, -1);
     CHECK(tab(1) == rest);
+
+    // What launches it is in the tab: its pattern, and a click on it does not edit
+    {
+      const auto launch = Scenario::PatternTab::launchRect(view->patternRect(1)).center();
+      std::vector<int> asked;
+      QObject receiver;
+      QObject::connect(
+          proc, &Patternist::ProcessModel::patternAsked, &receiver,
+          [&](int p) { asked.push_back(p); });
+      send(launch);
+      CHECK(proc->currentPattern() == 1);
+      send(launch);
+      CHECK(asked == std::vector{1});
+      stack.undo();
+      CHECK(proc->currentPattern() == 0);
+    }
 
     // The menu of a tab, as in the effect sequencer
     auto& itv = score::test::base_interval(*doc);

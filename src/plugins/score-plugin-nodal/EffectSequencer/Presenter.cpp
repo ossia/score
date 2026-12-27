@@ -62,6 +62,7 @@ Presenter::Presenter(
       .editFinished = [&] { ongoing.commit(); },
       .editCancelled = [&] { ongoing.rollback(); },
       .selectPattern = [this](int n) { selectTab(n); },
+      .launchPattern = [this](int n) { launchTab(n); },
       .duplicatePattern = [this] { addTab(); },
       .setRouting =
           [&](Routing r) {
@@ -315,6 +316,20 @@ void Presenter::selectTab(int index)
   if(Scenario::followsScenes(*m_model.patternSelect))
     const_cast<Model&>(m_model).showPattern(n);
   else if(n == m_model.currentPattern())
+    const_cast<Model&>(m_model).askPattern(n);
+  else
+    CommandDispatcher<>{m_context.context.commandStack}.submit(
+        new SetCurrentPattern{m_model, n});
+}
+
+void Presenter::launchTab(int index)
+{
+  const auto& tabs = m_view->patternTabs();
+  if(!ossia::valid_index(index, tabs)
+     || Scenario::launchScene(*m_model.patternSelect, tabs[index]))
+    return;
+  const int n = tabs[index].pattern;
+  if(Scenario::followsScenes(*m_model.patternSelect) || n == m_model.currentPattern())
     const_cast<Model&>(m_model).askPattern(n);
   else
     CommandDispatcher<>{m_context.context.commandStack}.submit(
@@ -1095,7 +1110,7 @@ void Presenter::fillContextMenu(
   const auto h = m_view->hit(m_view->mapFromScene(scenepos));
 
   // What was clicked, then what it is in.
-  if(h.part == Part::PatternTab)
+  if(h.part == Part::PatternTab || h.part == Part::PatternLaunch)
   {
     fillPatternMenu(menu, h.index);
     menu.addSeparator();

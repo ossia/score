@@ -99,4 +99,9 @@ void paintOnPlay(QPainter& p, QPointF left, const QColor& ink);
 SCORE_PLUGIN_SCENARIO_EXPORT
 void paintSceneLaunch(
     QPainter& p, QPointF center, const QColor& over, SceneLook look, score::ButtonTile tile);
+//! Same, of this color: where what is on cannot be blue
+SCORE_PLUGIN_SCENARIO_EXPORT
+void paintLaunchSign(
+    QPainter& p, QPointF center, const QColor& sign, SceneLook look,
+    score::ButtonTile tile);
 }

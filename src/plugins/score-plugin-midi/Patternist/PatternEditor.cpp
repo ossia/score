@@ -31,6 +31,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
@@ -77,6 +78,8 @@ public:
     Minus
   } sign{};
   std::optional<Scenario::PatternTab> tab;
+  //! A click on what launches the tab
+  std::function<void()> launch;
 
   //! `filled` draws its background at rest too, as the pattern bank does.
   Button(const QString& text, const QString& tip, bool filled, QWidget* parent)
@@ -102,6 +105,49 @@ private:
     return popupMode() == QToolButton::MenuButtonPopup && menu() ? 14 : 0;
   }
 
+  bool onLaunch(QPointF pos) const
+  {
+    return tab && Scenario::PatternTab::launchRect(rect()).contains(pos);
+  }
+
+  void mousePressEvent(QMouseEvent* event) override
+  {
+    if(event->button() != Qt::LeftButton || !onLaunch(event->position()))
+      return QToolButton::mousePressEvent(event);
+    m_launch = score::ButtonTile::Pressed;
+    update();
+  }
+
+  void mouseMoveEvent(QMouseEvent* event) override
+  {
+    if(m_launch != score::ButtonTile::Pressed)
+    {
+      const auto now = !(event->buttons() & Qt::LeftButton) && onLaunch(event->position())
+                           ? score::ButtonTile::Hovered
+                           : score::ButtonTile::None;
+      if(std::exchange(m_launch, now) != now)
+        update();
+      QToolButton::mouseMoveEvent(event);
+    }
+  }
+
+  void mouseReleaseEvent(QMouseEvent* event) override
+  {
+    if(event->button() != Qt::LeftButton || m_launch != score::ButtonTile::Pressed)
+      return QToolButton::mouseReleaseEvent(event);
+    const bool over = onLaunch(event->position());
+    m_launch = over ? score::ButtonTile::Hovered : score::ButtonTile::None;
+    update();
+    if(over && launch)
+      launch();
+  }
+
+  void leaveEvent(QEvent* event) override
+  {
+    m_launch = score::ButtonTile::None;
+    QToolButton::leaveEvent(event);
+  }
+
   void paintEvent(QPaintEvent*) override
   {
     auto& skin = score::Skin::instance();
@@ -115,7 +161,7 @@ private:
       const auto& style = Process::GridStyle::instance();
       const QRectF r{rect()};
       if(tab)
-        tab->paint(p, r, on, hovered);
+        tab->paint(p, r, on, hovered && m_launch == score::ButtonTile::None, m_launch);
       else
         style.toggle(p, r, text(), on, hovered);
       if(playing != Playing::No)
@@ -164,6 +210,7 @@ private:
   }
 
   bool m_filled{};
+  score::ButtonTile m_launch{};
 };
 
 //! A row of tools: those that have no room are in a menu at its end, from the
@@ -341,6 +388,13 @@ Editor::Editor(
     , m_model{&model}
     , m_controller{new Controller{model, ctx, this}}
 {
+  m_blinking.setInterval(Scenario::scene_blink_period);
+  connect(&m_blinking, &QTimer::timeout, this, [this] {
+    for(auto b : m_bankButtons)
+      if(const auto& tab = static_cast<Button*>(b)->tab;
+         tab && tab->look == Scenario::SceneLook::Waiting)
+        b->update();
+  });
   if(!grid)
   {
     setWindowTitle(model.metadata().getName());
@@ -512,7 +566,7 @@ Editor::Editor(
     row->addSpacing(12);
 
     const auto updateScenes = [this] {
-      if(m_model && Scenario::waitingPattern(*m_model->patternSelect) != m_waiting)
+      if(m_model)
         updateBank();
     };
     const auto updateTabs = [this] {
@@ -1016,13 +1070,18 @@ void Editor::updateBank()
 {
   if(!m_model)
     return;
-  const auto tabs = m_controller->tabs();
+  auto tabs = m_controller->tabs();
+  Scenario::updateLooks(tabs, *m_model->patternSelect, m_playing, m_pending);
+  if(const bool blinks = Scenario::waits(tabs); blinks != m_blinking.isActive())
+    blinks ? m_blinking.start() : m_blinking.stop();
   const int count = int(tabs.size());
   while(std::ssize(m_bankButtons) < count)
   {
     const int idx = m_bankButtons.size();
     auto b = new Button{QString::number(idx), {}, true, m_bank->parentWidget()};
     b->setCheckable(true);
+    b->setMouseTracking(true);
+    b->launch = [this, idx] { m_controller->launchTab(idx); };
     connect(b, &QToolButton::clicked, this, [this, idx] {
       m_controller->selectTab(idx);
       updateBank();
@@ -1056,8 +1115,9 @@ void Editor::updateBank()
     b->setText(tab.text);
     b->setToolTip(tab.toolTip);
     b->tab = tab;
-    b->setFixedWidth(std::max(30, int(tab.width(110.))));
-    b->playing = n < 0                               ? Button::Playing::No
+    b->setFixedWidth(int(tab.width(122.)));
+    b->playing = n < 0 || tab.look != Scenario::SceneLook::None
+                                                     ? Button::Playing::No
                  : n == m_playing                    ? Button::Playing::Now
                  : n == m_pending || n == m_waiting ? Button::Playing::Next
                                                      : Button::Playing::No;

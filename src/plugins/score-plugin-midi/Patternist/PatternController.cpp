@@ -107,6 +107,7 @@ void Controller::attach(View& view)
 
   connect(&view, &View::pressed, this, [this] { pickPattern(false); });
   connect(&view, &View::patternSelected, this, &Controller::selectTab);
+  connect(&view, &View::patternLaunched, this, &Controller::launchTab);
   connect(&view, &View::patternDuplicated, this, &Controller::addTab);
   connect(&view, &View::muteToggled, this, &Controller::toggleMute);
   connect(&view, &View::soloToggled, this, &Controller::toggleSolo);
@@ -645,6 +646,18 @@ void Controller::selectTab(int index)
   m_scene = all[index].scene;
   selectPattern(all[index].pattern);
   pickPattern(true);
+}
+
+void Controller::launchTab(int index)
+{
+  const auto all = tabs();
+  if(!ossia::valid_index(index, all)
+     || Scenario::launchScene(*m_model.patternSelect, all[index]))
+    return;
+  if(Scenario::followsScenes(*m_model.patternSelect))
+    const_cast<ProcessModel&>(m_model).askPattern(all[index].pattern);
+  else
+    selectPattern(all[index].pattern);
 }
 
 void Controller::renameTab(int index, const QString& name)

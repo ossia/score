@@ -114,6 +114,7 @@ public:
   void duplicateAsked() W_SIGNAL(duplicateAsked);
   //! From the tabs over the lanes
   void patternSelected(int index) W_SIGNAL(patternSelected, index);
+  void patternLaunched(int index) W_SIGNAL(patternLaunched, index);
   void patternDuplicated() W_SIGNAL(patternDuplicated);
   void laneSelected(int lane) W_SIGNAL(laneSelected, lane);
   //! A bar of the parameter lane was dragged to `value`.

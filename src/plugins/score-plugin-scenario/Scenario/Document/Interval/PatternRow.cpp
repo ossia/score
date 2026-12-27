@@ -42,7 +42,9 @@ namespace
 constexpr double tab_height = 16.;
 constexpr double tab_width = 22.;
 constexpr double tab_margin = 5.;
-constexpr double max_tab_width = 90.;
+constexpr double max_tab_width = 102.;
+//! Its name can be aimed at, besides what launches it
+constexpr double least_tab = 36.;
 //! Of a name while it is typed
 constexpr double least_typed = 40.;
 constexpr double max_typed = 180.;
@@ -65,33 +67,53 @@ static double signWidth(const PatternTab& tab)
 
 double PatternTab::width(double most) const
 {
-  const double around = 2. * tab_margin + signWidth(*this) * (spare ? 2. : 1.);
+  const double around
+      = scene_launch_width + tab_margin + signWidth(*this) * (spare ? 2. : 1.);
   return std::max(
-      around + Process::NumberedLabel{number, name, most - around}.width, tab_width - 2.);
+      around + Process::NumberedLabel{number, name, most - around}.width, least_tab);
+}
+
+QRectF PatternTab::launchRect(const QRectF& r) noexcept
+{
+  return {r.x(), r.y(), scene_launch_width, r.height()};
 }
 
 QRectF PatternTab::nameRect(const QRectF& r) const
 {
   const double sign = signWidth(*this);
   return r.adjusted(
-      tab_margin + sign + Process::NumberedLabel::nameLeft(number), 0.,
+      scene_launch_width + sign + Process::NumberedLabel::nameLeft(number), 0.,
       -tab_margin - (spare ? sign : 0.), 0.);
 }
 
 void PatternTab::paint(
-    QPainter& p, const QRectF& r, bool shown, bool hovered, bool typed) const
+    QPainter& p, const QRectF& r, bool shown, bool hovered, score::ButtonTile launch,
+    bool typed) const
 {
   const auto& style = Process::GridStyle::instance();
   const double opacity = p.opacity();
   if(dim && !shown && !typed)
     p.setOpacity(DimOpacity * opacity);
   style.toggle(p, r, {}, shown, hovered);
+  const auto ground = shown ? style.on : hovered ? style.hoveredButton : style.cell[0];
+  const QPointF triangle = launchRect(r).center();
+  if(!shown)
+    paintSceneLaunch(p, triangle, ground, look, launch);
+  else
+    paintLaunchSign(
+        p, triangle,
+        look == SceneLook::None ? score::mix(ground, style.buttonText(true), 0.45)
+                                : style.buttonText(true),
+        look, launch);
+  p.setRenderHint(QPainter::Antialiasing, true);
   const double sign = signWidth(*this);
   const Process::NumberedLabel label{
-      number, name, r.width() - 2. * tab_margin - sign * (spare ? 2. : 1.)};
-  const double all = typed ? r.width() - 2. * tab_margin
+      number, name,
+      r.width() - scene_launch_width - tab_margin - sign * (spare ? 2. : 1.)};
+  const double room = r.width() - scene_launch_width - tab_margin;
+  const double all = typed ? room
                            : label.width + sign * (spare ? 2. : 1.);
-  const double x = r.x() + std::round((r.width() - all) / 2.);
+  const double x = r.x() + scene_launch_width + std::round((room - all) / 2.);
   const auto ink = style.buttonText(shown);
   if(sign > 0.)
   {
@@ -103,7 +125,6 @@ void PatternTab::paint(
           p, {x + all - sign, r.y(), sign, r.height()}, Qt::AlignRight,
           QStringLiteral(")"));
   }
-  const auto ground = shown ? style.on : hovered ? style.hoveredButton : style.cell[0];
   const QRectF text{x + sign, r.y(), label.width, r.height()};
   if(typed)
     label.paintNumber(p, text, ground, color.value_or(style.on));
@@ -121,6 +142,8 @@ PatternRow::PatternRow(const Process::ControlInlet& inlet, QObject* parent)
     layout();
     changed();
   };
+  m_blinking.setInterval(scene_blink_period);
+  connect(&m_blinking, &QTimer::timeout, this, &PatternRow::changed);
   onSceneStatusChanged(inlet, *this, [this] { updateWaiting(); });
   onScenesChanged(inlet, *this, relayout);
   con(inlet, &Process::Inlet::sceneFollowChanged, this, relayout);
@@ -139,6 +162,7 @@ PatternRow::~PatternRow() = default;
 void PatternRow::layout()
 {
   m_tabs = patternTabs(m_inlet);
+  updateLooks();
   m_edges.clear();
   m_edges.reserve(m_tabs.size() + 1);
   double x = 0.;
@@ -194,8 +218,17 @@ void PatternRow::typeName(
 
 void PatternRow::updateWaiting()
 {
-  if(const int now = waitingPattern(m_inlet); std::exchange(m_waiting, now) != now)
+  const int now = waitingPattern(m_inlet);
+  if(updateLooks() | (std::exchange(m_waiting, now) != now))
     changed();
+}
+
+bool PatternRow::updateLooks()
+{
+  const bool res = Scenario::updateLooks(m_tabs, m_inlet, m_playing, m_next);
+  if(const bool blinks = waits(m_tabs); blinks != m_blinking.isActive())
+    blinks ? m_blinking.start() : m_blinking.stop();
+  return res;
 }
 
 void PatternRow::setGeometry(double y, double width)
@@ -214,9 +247,12 @@ void PatternRow::setShown(int pattern)
 
 void PatternRow::setPlaying(int pattern, int next)
 {
-  if(std::exchange(m_playing, pattern) != pattern
-     | std::exchange(m_next, next) != next)
+  if((std::exchange(m_playing, pattern) != pattern)
+     | (std::exchange(m_next, next) != next))
+  {
+    updateLooks();
     changed();
+  }
 }
 
 double PatternRow::end() const noexcept
@@ -251,6 +287,10 @@ QRectF PatternRow::rect(Hit h) const noexcept
       return {
           m_edges[h.index] - offset(), m_y + 1., m_edges[h.index + 1] - m_edges[h.index] - 2.,
           tab_height};
+    case Part::Launch: {
+      const auto tab = rect({Part::Tab, h.index});
+      return tab.isEmpty() ? tab : PatternTab::launchRect(tab);
+    }
     case Part::Add:
       return {end(), m_y + 1., tab_width - 2., tab_height};
     case Part::None:
@@ -269,7 +309,10 @@ PatternRow::Hit PatternRow::hit(QPointF pos) const noexcept
     return {};
   const auto next = std::ranges::upper_bound(m_edges, pos.x() + offset());
   const int tab = int(next - m_edges.begin()) - 1;
-  return tab >= 0 && tab + 1 < std::ssize(m_edges) ? Hit{Part::Tab, tab} : Hit{};
+  if(tab < 0 || tab + 1 >= std::ssize(m_edges))
+    return {};
+  const Hit launch{Part::Launch, tab};
+  return pos.x() < rect(launch).right() ? launch : Hit{Part::Tab, tab};
 }
 
 QString PatternRow::toolTip(Hit h) const
@@ -277,9 +320,12 @@ QString PatternRow::toolTip(Hit h) const
   if(h.part == Part::Add)
     return !m_tabs.empty() && m_tabs.front().scene ? tr("Add a scene")
                                                    : tr("Duplicate the pattern");
-  return h.part == Part::Tab && ossia::valid_index(h.index, m_tabs)
-             ? m_tabs[h.index].toolTip
-             : QString{};
+  if(!ossia::valid_index(h.index, m_tabs))
+    return {};
+  const auto& tab = m_tabs[h.index];
+  if(h.part == Part::Launch)
+    return tab.scene ? tr("Launch the scene") : tr("Launch the pattern");
+  return tab.toolTip;
 }
 
 void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
@@ -301,10 +347,13 @@ void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
     const auto& tab = m_tabs[i];
     const bool shown = tab.pattern >= 0 && tab.pattern == m_shown;
     const bool typed = i == typedTab();
-    tab.paint(p, r, shown, hovered == h, typed);
+    tab.paint(
+        p, r, shown, hovered == h,
+        hovered == Hit{Part::Launch, i} ? tile : score::ButtonTile::None, typed);
     if(typed)
       m_editor->draw(p, tab.nameRect(r), style.buttonText(shown));
-    if(tab.pattern >= 0
+    // It plays without its scene
+    if(tab.pattern >= 0 && tab.look == SceneLook::None
        && (tab.pattern == m_playing || tab.pattern == m_next || tab.pattern == m_waiting))
       style.playingMark(p, r, shown, tab.pattern != m_playing);
   }
@@ -412,6 +461,48 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
            .dim = true,
            .spare = true});
   return res;
+}
+
+bool updateLooks(
+    std::vector<PatternTab>& tabs, const Process::ControlInlet& inlet, int playing,
+    int next)
+{
+  const auto src = closestParentWithScenes(inlet);
+  const auto status = src ? &src.interval->sceneStatus() : nullptr;
+  const auto lookOf = [&](const PatternTab& tab) {
+    if(tab.scene)
+      return !status                         ? SceneLook::None
+             : status->pending == *tab.scene ? SceneLook::Waiting
+             : status->running && status->current == *tab.scene
+                 ? SceneLook::Playing
+                 : SceneLook::None;
+    return tab.pattern < 0            ? SceneLook::None
+           : tab.pattern == next      ? SceneLook::Waiting
+           : tab.pattern == playing   ? SceneLook::Playing
+                                      : SceneLook::None;
+  };
+  bool changed = false;
+  for(auto& tab : tabs)
+  {
+    const auto look = lookOf(tab);
+    changed |= std::exchange(tab.look, look) != look;
+  }
+  return changed;
+}
+
+bool waits(const std::vector<PatternTab>& tabs) noexcept
+{
+  return ossia::any_of(
+      tabs, [](const PatternTab& tab) { return tab.look == SceneLook::Waiting; });
+}
+
+bool launchScene(const Process::ControlInlet& inlet, const PatternTab& tab)
+{
+  const auto src = closestParentWithScenes(inlet);
+  if(!tab.scene || !src)
+    return false;
+  launchOrStartScene(*src.interval, src.settings->indexOf(*tab.scene));
+  return true;
 }
 
 int tabOf(

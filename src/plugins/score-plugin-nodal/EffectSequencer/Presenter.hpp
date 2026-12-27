@@ -61,6 +61,8 @@ private:
   void toggleBypass(int32_t lane);
   //! A tab of the patterns: see Scenario::patternTabs
   void selectTab(int n);
+  //! Its scene, or its pattern if it has none
+  void launchTab(int n);
   void addTab();
   void renameTab(int n);
   int shownTab() const;

@@ -4076,7 +4076,7 @@ TEST_CASE(
     // Its number, then its name
     CHECK(
         e.view->rect({Part::PatternTab, 1}).width()
-        == Process::NumberedLabel{1, "Fills"}.width + 10.);
+        == Scenario::scene_launch_width + Process::NumberedLabel{1, "Fills"}.width + 5.);
 
     for(int i = 0; i < 12; i++)
       disp.submit(new Scenario::Command::AddScene{
@@ -4299,6 +4299,77 @@ TEST_CASE(
     itv.setSceneStatus({});
     spin();
     CHECK(tab(1) == second);
+  });
+}
+
+TEST_CASE("Effect sequencer: a tab launches its scene, or its pattern", "[effects][scenes][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& m = make(*doc);
+    addLane(m, -1, laneGraphKey(), {}, doc->context());
+    Editor e{*doc, m};
+    auto& stack = doc->commandStack();
+    const CommandDispatcher<> disp{doc->context().commandStack};
+    auto list = m.patterns();
+    list.resize(2, list[0]);
+    disp.submit(new EditPatterns{m, list, 0});
+    std::vector<int> asked;
+    QObject receiver;
+    QObject::connect(
+        &m, &Model::patternAsked, &receiver, [&](int n) { asked.push_back(n); });
+    const auto look = [&](int i) { return e.view->patternTabs()[i].look; };
+    using enum Scenario::SceneLook;
+
+    // A list of its own
+    for(int i : {0, 1})
+    {
+      const View::Hit h{Part::PatternLaunch, i};
+      CHECK(e.view->hit(e.view->rect(h).center()) == h);
+      CHECK(e.view->rect({Part::PatternTab, i}).contains(e.view->rect(h)));
+    }
+    e.click(Part::PatternLaunch, 1);
+    CHECK(m.currentPattern() == 1);
+    e.click(Part::PatternLaunch, 1);
+    CHECK(asked == std::vector{1});
+    m.setPlaying({.pattern = 0, .pending = 1});
+    CHECK(look(0) == Playing);
+    CHECK(look(1) == Waiting);
+    m.setPlaying({});
+    CHECK(look(0) == None);
+    CHECK(look(1) == None);
+
+    // The scenes: their names only show the patterns
+    auto& itv = score::test::base_interval(*doc);
+    for(auto name : {"Verse", "Chorus"})
+      disp.submit(new Scenario::Command::AddScene{itv, QString{name}});
+    Scenario::toggleFollowsScenes(*m.patternSelect, doc->context());
+    spin();
+    const auto& scenes = itv.scenes()->scenes;
+    const int commands = stack.size();
+    asked.clear();
+    e.click(Part::PatternTab, 0);
+    CHECK(m.shownPattern() == Scenario::scenePatterns(*m.patternSelect)[0]);
+    CHECK(!itv.sceneStatus().pending);
+
+    itv.setSceneStatus({.current = scenes[0].id, .running = true});
+    CHECK(look(0) == Playing);
+    CHECK(look(1) == None);
+    std::vector<int> launched;
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::sceneRequested, &receiver,
+        [&](const Process::SceneRequest& r) { launched.push_back(ossia::convert<int>(r.scene)); });
+    e.click(Part::PatternLaunch, 1);
+    CHECK(launched == std::vector{1});
+    itv.setSceneStatus(
+        {.current = scenes[0].id, .pending = scenes[1].id, .running = true});
+    CHECK(look(0) == Playing);
+    CHECK(look(1) == Waiting);
+    itv.setSceneStatus({});
+    CHECK(look(1) == None);
+    CHECK(asked.empty());
+    CHECK(stack.size() == commands);
   });
 }
 

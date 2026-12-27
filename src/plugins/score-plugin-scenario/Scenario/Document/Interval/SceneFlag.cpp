@@ -57,11 +57,16 @@ bool sceneBlink()
 void paintSceneLaunch(
     QPainter& p, QPointF c, const QColor& over, SceneLook look, score::ButtonTile tile)
 {
+  paintLaunchSign(p, c, signColor(look, over), look, tile);
+}
+
+void paintLaunchSign(
+    QPainter& p, QPointF c, const QColor& color, SceneLook look, score::ButtonTile tile)
+{
   score::paintButtonTile(
       p, {std::round(c.x() - 7.5), std::round(c.y() - 7.5), 15., 15.},
       score::Skin::instance().WidgetPalette, tile);
   p.setRenderHint(QPainter::Antialiasing, true);
-  const auto color = signColor(look, over);
   if(look == SceneLook::Waiting && !sceneBlink())
   {
     // Its line stays in the filled one

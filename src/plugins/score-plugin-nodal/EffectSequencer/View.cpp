@@ -787,6 +787,8 @@ QRectF View::rect(Hit h) const noexcept
   {
     case Part::PatternTab:
       return m_patterns->rect({Scenario::PatternRow::Part::Tab, h.index});
+    case Part::PatternLaunch:
+      return m_patterns->rect({Scenario::PatternRow::Part::Launch, h.index});
     case Part::NewPattern:
       return m_patterns->rect({Scenario::PatternRow::Part::Add});
     case Part::Length:
@@ -886,7 +888,9 @@ View::Hit View::hit(QPointF pos) const noexcept
   if(pos.y() < Scenario::PatternRow::Height)
   {
     const auto h = m_patterns->hit(pos);
-    return h.part == Scenario::PatternRow::Part::Tab   ? Hit{Part::PatternTab, h.index}
+    return h.part == Scenario::PatternRow::Part::Tab ? Hit{Part::PatternTab, h.index}
+           : h.part == Scenario::PatternRow::Part::Launch
+               ? Hit{Part::PatternLaunch, h.index}
            : h.part == Scenario::PatternRow::Part::Add ? Hit{Part::NewPattern}
                                                        : Hit{};
   }
@@ -963,6 +967,9 @@ void View::paint_impl(QPainter* painter) const
     m_patterns->paint(
         p, m_hover.part == Part::PatternTab
                ? Scenario::PatternRow::Hit{Scenario::PatternRow::Part::Tab, m_hover.index}
+           : m_hover.part == Part::PatternLaunch
+               ? Scenario::PatternRow::
+                     Hit{Scenario::PatternRow::Part::Launch, m_hover.index}
            : m_hover.part == Part::NewPattern
                ? Scenario::PatternRow::Hit{Scenario::PatternRow::Part::Add}
                : Scenario::PatternRow::Hit{},
@@ -1043,6 +1050,8 @@ QString View::toolTipOf(Hit h) const
   {
     case Part::PatternTab:
       return m_patterns->toolTip({Scenario::PatternRow::Part::Tab, h.index});
+    case Part::PatternLaunch:
+      return m_patterns->toolTip({Scenario::PatternRow::Part::Launch, h.index});
     case Part::NewPattern:
       return m_patterns->toolTip({Scenario::PatternRow::Part::Add});
     case Part::Length:
@@ -1765,7 +1774,7 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
   m_edited = false;
   m_origin = event->pos();
   m_pressed = hit(event->pos());
-  if(m_pressed.part == Part::NewPattern)
+  if(m_pressed.part == Part::NewPattern || m_pressed.part == Part::PatternLaunch)
     update(m_patterns->boundingRect());
   m_before = m_model.pattern();
   const auto h = m_pressed;
@@ -1783,6 +1792,9 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
   {
     case Part::PatternTab:
       actions.selectPattern(h.index);
+      break;
+    case Part::PatternLaunch:
+      actions.launchPattern(h.index);
       break;
     case Part::NewPattern:
       actions.duplicatePattern();
@@ -2233,7 +2245,7 @@ void View::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
   if(event->button() != Qt::LeftButton)
     return;
   const auto held = std::move(m_held);
-  if(m_pressed.part == Part::NewPattern)
+  if(m_pressed.part == Part::NewPattern || m_pressed.part == Part::PatternLaunch)
     update(m_patterns->boundingRect());
   if(m_pressed.part == Part::NewLane
      && hit(event->pos()).part == Part::NewLane)

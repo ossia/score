@@ -135,6 +135,8 @@ public:
   int shownTab() const;
   //! The pattern of a tab, by hand: the edit actions are for it
   void selectTab(int tab);
+  //! Its scene, or its pattern if it has none
+  void launchTab(int tab);
   void renameTab(int tab, const QString& name);
   //! A scene after the one shown, or another pattern
   void addTab();

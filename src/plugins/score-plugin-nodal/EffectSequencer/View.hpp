@@ -40,6 +40,8 @@ public:
     Nothing,
     //! index: the pattern.
     PatternTab,
+    //! What launches it, in the tab
+    PatternLaunch,
     NewPattern,
     Length,
     Rate,
@@ -189,6 +191,7 @@ public:
     std::function<void()> editFinished;
     std::function<void()> editCancelled;
     std::function<void(int)> selectPattern;
+    std::function<void(int)> launchPattern;
     std::function<void()> duplicatePattern;
     std::function<void(Routing)> setRouting;
     std::function<void(float)> setInputLevel;

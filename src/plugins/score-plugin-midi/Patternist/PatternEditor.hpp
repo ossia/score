@@ -1,6 +1,7 @@
 #pragma once
 #include <score_plugin_midi_export.h>
 #include <QPointer>
+#include <QTimer>
 #include <QWidget>
 
 #include <array>
@@ -92,6 +93,7 @@ private:
   int m_playing{-1};
   int m_pending{-1};
   int m_waiting{-1};
+  QTimer m_blinking;
 
   QWidget* m_lanePanel{};
   QToolButton* m_showLanePanel{};

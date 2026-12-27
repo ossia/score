@@ -2,6 +2,8 @@
 #include <Process/Scene/Scene.hpp>
 #include <Process/TextEditor.hpp>
 
+#include <Scenario/Document/Interval/SceneFlag.hpp>
+
 #include <score/widgets/ApplicationStyle.hpp>
 
 #include <QColor>
@@ -9,6 +11,7 @@
 #include <QPointer>
 #include <QRectF>
 #include <QString>
+#include <QTimer>
 
 #include <verdigris>
 
@@ -52,19 +55,36 @@ struct PatternTab
   bool spare{};
   //! Of the scene; without one, that of what is on
   std::optional<QColor> color;
+  //! Whether its scene plays; without one, its pattern
+  SceneLook look{};
   static constexpr double DimOpacity = 0.7;
 
   //! For all of it, at most `most`
   [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT double width(double most) const;
-  //! `typed`: without its name, which is being typed
-  SCORE_PLUGIN_SCENARIO_EXPORT void
-  paint(QPainter& p, const QRectF& r, bool shown, bool hovered, bool typed = false) const;
+  //! `launch`: of what launches it. `typed`: without its name, which is being typed
+  SCORE_PLUGIN_SCENARIO_EXPORT void paint(
+      QPainter& p, const QRectF& r, bool shown, bool hovered, score::ButtonTile launch,
+      bool typed = false) const;
   //! In its rectangle, of the name that is typed
   [[nodiscard]] QRectF nameRect(const QRectF& r) const;
+  //! In its rectangle, of what launches it
+  [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT static QRectF
+  launchRect(const QRectF& r) noexcept;
 };
 //! In the order in which they are shown
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT std::vector<PatternTab>
 patternTabs(const Process::ControlInlet& inlet);
+//! Sets the look of each: `playing` and `next` are the patterns that play now and next,
+//! -1 for none. Whether one changed.
+SCORE_PLUGIN_SCENARIO_EXPORT bool updateLooks(
+    std::vector<PatternTab>& tabs, const Process::ControlInlet& inlet, int playing,
+    int next);
+//! Whether one waits: it blinks
+[[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT bool
+waits(const std::vector<PatternTab>& tabs) noexcept;
+//! As in the header of a launcher. False if it has no scene.
+SCORE_PLUGIN_SCENARIO_EXPORT bool
+launchScene(const Process::ControlInlet& inlet, const PatternTab& tab);
 //! The tab of a pattern: that of the scene if there is one with it. -1: none
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT int tabOf(
     const std::vector<PatternTab>& tabs, int pattern,
@@ -83,6 +103,8 @@ public:
     None,
     //! index: among the tabs
     Tab,
+    //! What launches it, in the tab
+    Launch,
     Add
   };
   struct Hit
@@ -108,7 +130,7 @@ public:
   [[nodiscard]] Hit hit(QPointF pos) const noexcept;
   [[nodiscard]] QRectF rect(Hit h) const noexcept;
   [[nodiscard]] QString toolTip(Hit h) const;
-  //! `tile`: of what adds a pattern, if it is hovered
+  //! `tile`: of what adds a pattern or launches one, if it is hovered
   void paint(QPainter& p, Hit hovered, score::ButtonTile tile) const;
 
   //! Types a name in its tab, which gets the room for it. `over`: the view
@@ -120,6 +142,7 @@ public:
 private:
   void layout();
   void updateWaiting();
+  bool updateLooks();
   //! -1: none
   [[nodiscard]] int typedTab() const noexcept;
   [[nodiscard]] double end() const noexcept;
@@ -133,6 +156,7 @@ private:
   //! Where each tab starts, and where the last one ends
   std::vector<double> m_edges;
   std::vector<PatternTab> m_tabs;
+  QTimer m_blinking;
   double m_y{};
   double m_width{};
   int m_shown{};
