@@ -178,8 +178,7 @@ public:
     if(held)
       score::setHelp(
           m_valueSpin, tr("Full length"),
-          tr("Full length
-How long the whole content is, with what the clip does "
+          tr("Full length\nHow long the whole content is, with what the clip does "
              "not play of it."));
 
     auto minstack = m_minStack = new QStackedWidget;
