@@ -11,6 +11,7 @@
 #include <Scenario/Document/Event/ExecutionStatus.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
 #include <Scenario/Document/State/StateExecution.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
@@ -45,8 +46,13 @@
 #include <ossia/editor/scenario/time_value.hpp>
 #include <ossia/editor/state/state.hpp>
 
+#include <QTimer>
+
 #include <wobjectimpl.h>
 
+#include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 W_OBJECT_IMPL(Execution::ScenarioComponentBase)
 
@@ -133,6 +139,7 @@ void ScenarioComponentBase::playInterval(
         return;
       proc->request_start_interval(*ossia_c, rate, from);
     });
+    followRequests(itv.id());
   }
 }
 
@@ -153,6 +160,7 @@ void ScenarioComponentBase::stopInterval(const Scenario::IntervalModel& itv)
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       proc->request_stop_interval(*ossia_c, rate);
     });
+    followRequests(itv.id());
   }
 }
 
@@ -201,6 +209,7 @@ void ScenarioComponentBase::launchInterval(
     if(fade > ossia::time_value{})
       proc->set_request_fade(*itv, fade);
   });
+  followRequests(itv.id());
 }
 
 void ScenarioComponentBase::stopInterval(
@@ -227,6 +236,7 @@ void ScenarioComponentBase::stopInterval(
     if(fade > ossia::time_value{})
       proc->set_request_fade(*itv, fade);
   });
+  followRequests(itv.id());
 }
 
 void ScenarioComponentBase::cancelInterval(const Scenario::IntervalModel& itv)
@@ -239,6 +249,70 @@ void ScenarioComponentBase::cancelInterval(const Scenario::IntervalModel& itv)
   in_exec([proc, itv = comp->second->OSSIAInterval()] {
     proc->cancel_interval_requests(*itv);
   });
+}
+
+void ScenarioComponentBase::followRequests(const Id<Scenario::IntervalModel>& id)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(const auto [it, added] = m_followed.emplace(id, false); added)
+    askRequests(id);
+  else
+    it->second = true;
+}
+
+void ScenarioComponentBase::askRequests(const Id<Scenario::IntervalModel>& id)
+{
+  // Not at once: a request without quantization is carried out in the next
+  // tick and does not wait.
+  QTimer::singleShot(30, this, [this, id] {
+    const auto comp = m_ossia_intervals.find(id);
+    auto proc = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
+    if(comp == m_ossia_intervals.end() || !proc || !comp->second->OSSIAInterval()
+       || !m_followed.contains(id))
+    {
+      m_followed.erase(id);
+      return;
+    }
+    in_exec([proc, itv = comp->second->OSSIAInterval(), id, qed = weak_edit,
+             self = std::weak_ptr{
+                 std::dynamic_pointer_cast<ScenarioComponentBase>(shared_from_this())}] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      if(auto q = qed.lock())
+        q->enqueue([self, id, start = proc->start_pending(*itv),
+                    stop = proc->stop_pending(*itv)] {
+          if(auto sc = self.lock())
+            sc->requestsWait(id, start, stop);
+        });
+    });
+  });
+}
+
+void ScenarioComponentBase::forgetRequests()
+{
+  const auto followed = std::exchange(m_followed, {});
+  for(const auto& [id, again] : followed)
+    if(auto itv = process().intervals.find(id); itv != process().intervals.end())
+      (*itv).setWaiting(false, false);
+}
+
+void ScenarioComponentBase::requestsWait(
+    const Id<Scenario::IntervalModel>& id, bool start, bool stop)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto it = m_followed.find(id);
+  if(it == m_followed.end())
+    return;
+  const auto model = process().intervals.find(id);
+  if(model == process().intervals.end())
+  {
+    m_followed.erase(it);
+    return;
+  }
+  (*model).setWaiting(start, stop);
+  if(start || stop || std::exchange(it->second, false))
+    askRequests(id);
+  else
+    m_followed.erase(it);
 }
 
 ScenarioComponent::ScenarioComponent(
@@ -396,6 +470,7 @@ void ScenarioComponent::lazy_init()
 void ScenarioComponent::cleanup()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  forgetRequests();
   clear();
   ProcessComponent::cleanup();
 }
@@ -408,6 +483,7 @@ void ScenarioComponentBase::stop()
     itv.second->stop();
   }
   m_executingIntervals.clear();
+  forgetRequests();
   ProcessComponent::stop();
 }
 

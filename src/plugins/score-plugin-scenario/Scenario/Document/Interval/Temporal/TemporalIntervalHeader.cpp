@@ -5,6 +5,8 @@
 
 #include "TemporalIntervalPresenter.hpp"
 
+#include <State/MessageListSerialization.hpp>
+
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -26,8 +28,10 @@
 #include <core/application/ApplicationSettings.hpp>
 
 #include <QGraphicsScene>
+#include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QMimeData>
 #include <QPainter>
 #include <QPen>
 #include <QPoint>
@@ -202,8 +206,8 @@ void TemporalIntervalHeader::updateOverlay()
 
   bool needsRackButton = !itv.processes.empty();
   bool needsMute = overlayVisible;
-  bool needsPlay = overlayVisible && grand_parent_executing;
-  bool needsStop = overlayVisible && grand_parent_executing;
+  bool needsPlay = (overlayVisible || itv.startWaits()) && grand_parent_executing;
+  bool needsStop = (overlayVisible || itv.stopWaits()) && grand_parent_executing;
   bool needsSpeed = overlayVisible && m_executing;
 
   prepareGeometryChange();
@@ -295,6 +299,11 @@ void TemporalIntervalHeader::updateOverlay()
           const_cast<IntervalModel*>(&this->m_presenter.model()));
     });
   }
+
+  if(m_play)
+    m_play->setBlinking(itv.startWaits());
+  if(m_stop)
+    m_stop->setBlinking(itv.stopWaits());
 
   /// Speed slider ///
   if(hadSpeed && !needsSpeed)

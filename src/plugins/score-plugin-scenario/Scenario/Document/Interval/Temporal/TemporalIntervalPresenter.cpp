@@ -156,6 +156,8 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
   });
 
   // Header set-up
+  con(interval, &IntervalModel::waitingChanged, head,
+      &TemporalIntervalHeader::updateOverlay);
   connect(
       head, &TemporalIntervalHeader::intervalHoverEnter, this,
       &TemporalIntervalPresenter::intervalHoverEnter);

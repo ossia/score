@@ -231,6 +231,16 @@ public:
   bool executing() const noexcept { return m_executing; }
   void setExecuting(bool m);
 
+  //! How far down its full view was scrolled when it was left. Not saved.
+  int scroll() const noexcept { return m_scroll; }
+  void setScroll(int px) noexcept { m_scroll = px; }
+
+  //! Whether a start or a stop was asked and waits for its time, a bar for
+  //! instance. Execution feedback, not saved.
+  bool startWaits() const noexcept { return m_startWaits; }
+  bool stopWaits() const noexcept { return m_stopWaits; }
+  void setWaiting(bool start, bool stop);
+
   // Tempo stuff
   bool hasTimeSignature() const noexcept { return m_hasSignature; }
   void setHasTimeSignature(bool b);
@@ -333,6 +343,7 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, soloMutedChanged, arg_1)
   void executingChanged(bool arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, executingChanged, arg_1)
+  void waitingChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingChanged)
 
   void busChanged(bool arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, busChanged, arg_1)
 
@@ -419,6 +430,9 @@ private:
   bool m_hasSignature : 1;
   bool m_graphal : 1;
   bool m_viewModeSettled : 1;
+  bool m_followsMarkers : 1 = true;
+  bool m_startWaits : 1 = false;
+  bool m_stopWaits : 1 = false;
 };
 
 SCORE_PLUGIN_SCENARIO_EXPORT
