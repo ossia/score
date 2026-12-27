@@ -82,23 +82,20 @@ void paintSceneLaunch(
   p.setRenderHint(QPainter::Antialiasing, false);
 }
 
-void paintOnPlay(QPainter& p, const QRectF& scene, const QColor& ink)
+void paintOnPlay(QPainter& p, QPointF at, const QColor& ink)
 {
-  if(scene.width() < 14. || scene.height() < 14.)
-    return;
-  // Not under the border of what is selected
-  const double top = scene.height() > 22. ? 2. : 1.;
-  // Over the triangle, or over the number when there is nothing else
-  const bool alone = scene.width() < 28.;
-  const double w = alone ? 6. : 10.;
-  const double x = alone ? pole_width + std::floor((scene.width() - pole_width - w) / 2.)
-                         : pole_width + 4.;
-  p.fillRect(QRectF{std::round(scene.x()) + x, std::round(scene.y()) + top, w, 2.}, ink);
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setBrush(Qt::NoBrush);
+  p.setPen(QPen{ink, 1.2, Qt::SolidLine, Qt::FlatCap, Qt::BevelJoin});
+  p.drawPolyline(QPolygonF{
+      {at.x() + 0.5, at.y() + 3.5}, {at.x() + 3., at.y() - 3.}, {at.x() + 5.5, at.y() + 3.5}});
+  p.drawLine(QPointF{at.x() + 1.4, at.y() + 1.5}, QPointF{at.x() + 4.6, at.y() + 1.5});
+  p.setRenderHint(QPainter::Antialiasing, false);
 }
 
 SceneFlag::SceneFlag(
     const QRectF& where, int i, const QString& name, const QColor& c, SceneLook l,
-    TriggerLook t, const QString& w)
+    TriggerLook t, const QString& w, bool first)
     : place{where.x(), where.y(), std::max(pole_width, where.width()), where.height()}
     , width{pole_width}
     , color{c}
@@ -117,6 +114,11 @@ SceneFlag::SceneFlag(
     return;
 
   launches = true;
+  if(first && left >= number_width + scene_on_play_width)
+  {
+    onPlay = true;
+    left -= scene_on_play_width;
+  }
   if(t != TriggerLook::None && left >= number_width + trigger_mark_width)
   {
     trigger = t;
@@ -128,7 +130,7 @@ SceneFlag::SceneFlag(
     left -= wait_width;
   }
   label = Process::NumberedLabel{index, name, left};
-  width = pole_width + scene_launch_width + label.width + scene_text_margin;
+  width = launchRect().width() + label.width + scene_text_margin;
 }
 
 QRectF SceneFlag::nameRect() const noexcept
@@ -140,7 +142,10 @@ QRectF SceneFlag::launchRect() const noexcept
 {
   if(!launches)
     return {};
-  return {place.x(), place.y(), pole_width + scene_launch_width, place.height()};
+  return {
+      place.x(), place.y(),
+      pole_width + scene_launch_width + (onPlay ? scene_on_play_width : 0.),
+      place.height()};
 }
 
 SceneFlag::Part SceneFlag::hit(QPointF pos) const noexcept
@@ -198,10 +203,13 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile) const
         p, line, fill, lit(look) ? signColor(look, fill) : color, ink, Qt::AlignHCenter);
     return;
   }
+  const double launch = launchRect().right();
+  if(onPlay)
+    paintOnPlay(p, {place.x() + pole_width + 3., middle}, ink);
   paintSceneLaunch(
-      p, {place.x() + pole_width + scene_launch_width / 2. - 0.5, middle}, fill, look,
-      tile);
-  label.paint(p, line.adjusted(scene_launch_width, 0., 0., 0.), fill, color, ink);
+      p, {launch - scene_launch_width / 2. - 0.5, middle}, fill, look, tile);
+  label.paint(
+      p, {launch, line.y(), line.right() - launch, line.height()}, fill, color, ink);
   p.setFont(skin.Medium8Pt);
   double right = place.right();
   if(trigger != TriggerLook::None)

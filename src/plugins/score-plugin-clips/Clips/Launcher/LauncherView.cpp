@@ -1940,8 +1940,6 @@ void View::paintScene(QPainter& p, const Row& row, const QRectF& r) const
     paintNoNote(p, {shown.place.right() + 5., r.center().y()}, skin.Gray);
   }
   shown.paint(p, tile(over));
-  if(row.onPlay)
-    Scenario::paintOnPlay(p, r, skin.Light.color());
   p.setFont(skin.Medium8Pt);
 }
 
@@ -1967,7 +1965,8 @@ Scenario::SceneFlag View::flag(int index) const
       colorOf(row.color).color(),
       look,
       m_sceneTriggers[index],
-      look == SceneLook::Waiting && status.wait ? beats(*status.wait) : QString{}};
+      look == SceneLook::Waiting && status.wait ? beats(*status.wait) : QString{},
+      row.onPlay};
 }
 
 bool View::hasNote(int index) const noexcept

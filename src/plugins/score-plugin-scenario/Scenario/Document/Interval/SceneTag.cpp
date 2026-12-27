@@ -22,7 +22,6 @@ constexpr double tag_line = 2.;
 //! A number alone
 constexpr double number_margin = 3.;
 constexpr double least_tag = 4.;
-constexpr double least_on_play = 12.;
 constexpr double icon_gap = 7.;
 constexpr double cross_width = 13.;
 
@@ -110,13 +109,14 @@ void SceneTag::layOut(
   const double content = s.height - tag_line;
   const double mark = trigger != TriggerLook::None ? trigger_mark_width : 0.;
   double x = at.x() + reserved + s.lead;
-  const double least = reserved + s.lead + s.launch;
+  const double first = onPlay ? scene_on_play_width : 0.;
+  const double least = reserved + s.lead + first + s.launch;
   double width = 0.;
   if(least + number + number_margin <= room)
   {
     label = Process::NumberedLabel{index, name, room - least - mark - s.margin};
-    launchRect = {x - s.lead, at.y(), s.lead + s.launch, content};
-    x += s.launch;
+    launchRect = {x - s.lead, at.y(), s.lead + first + s.launch, content};
+    x += first + s.launch;
     const double after = label.name.isEmpty() ? 0. : mark;
     width = std::min(room, least + label.width + after + s.margin);
     textX = x;
@@ -151,7 +151,8 @@ void SceneTag::layOutPlain(const Style& s, const QRectF& r, Process::NumberedLab
   wait.clear();
   launchRect = waitRect = removeRect = {};
   rect = r;
-  textX = r.x() + std::round((r.width() - label.width) / 2.);
+  const double first = onPlay ? scene_on_play_width : 0.;
+  textX = r.x() + first + std::round((r.width() - first - label.width) / 2.);
 }
 
 SceneTag::Part SceneTag::hit(QPointF pos) const noexcept
@@ -195,9 +196,10 @@ void SceneTag::paint(
   {
     if(!launchRect.isEmpty())
     {
-      const QPointF left{launchRect.x() + style->lead, middle};
+      const double first = onPlay ? scene_on_play_width : 0.;
+      const QPointF left{launchRect.x() + style->lead + first, middle};
       if(hovered == Part::Launch && style == &row)
-        paintSignTile(p, {launchRect.x() + 6.5, middle}, 13., tile);
+        paintSignTile(p, {left.x() + 3.5, middle}, 13., tile);
       if(plays || (waits && sceneBlink()))
         paintTriangle(p, left, signColor(true, fill), false);
       else if(waits)
@@ -210,10 +212,12 @@ void SceneTag::paint(
       paintFrame(
           p, QRectF{rect.x(), rect.y(), rect.width(), content}, signColor(true, ground));
     }
-    if(onPlay && rect.width() >= least_on_play)
-      p.fillRect(
-          QRectF{launchRect.isEmpty() ? textX : launchRect.x() + style->lead, rect.y(), 6., 1.},
-          quiet(skin.Light.color()));
+    if(onPlay && textX - rect.x() - reserved >= scene_on_play_width)
+      paintOnPlay(
+          p,
+          {launchRect.isEmpty() ? textX - scene_on_play_width : launchRect.x() + style->lead,
+           middle},
+          quiet(score::inkOn(palette, fill)));
     const QRectF line{textX, middle - 8., rect.right() - textX, 16.};
     const auto ink = trigger == TriggerLook::Broken ? skin.Warn3.color()
                                                     : quiet(score::inkOn(palette, fill));

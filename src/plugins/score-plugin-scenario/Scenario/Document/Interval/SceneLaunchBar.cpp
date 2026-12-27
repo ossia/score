@@ -98,6 +98,7 @@ void SceneLaunchBar::layOut()
       {
         const double text
             = Process::NumberedLabel{i, names ? scenes[i].name : QString{}}.width;
+        w += s->onPlay == scenes[i].id ? scene_on_play_width : 0.;
         w += triangles ? style.lead + style.launch + text + style.margin
                        : std::max(least_button, text + 2. * style.margin);
       }
@@ -121,7 +122,9 @@ void SceneLaunchBar::layOut()
         t.layOutPlain(
             style,
             {x, bar_top,
-             std::max(least_button, label.width + 2. * style.margin), style.height},
+             std::max(least_button, label.width + 2. * style.margin)
+                 + (t.onPlay ? scene_on_play_width : 0.),
+             style.height},
             std::move(label));
       const bool last = i + 1 == count;
       if(t.rect.right() + (last ? 0. : bar_gap + more_button) > width() - bar_left)

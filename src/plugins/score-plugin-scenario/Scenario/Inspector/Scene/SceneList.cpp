@@ -118,15 +118,18 @@ private:
       p->drawRect(swatch.adjusted(-2, -2, 1, 1));
     }
 
-    if(m_list.m_interval.scenes()->onPlay == scene->id)
-      paintOnPlay(*p, o.rect, text);
-
     auto font = opt.font;
     font.setBold(current);
     font.setItalic(pending);
     p->setFont(font);
     p->setPen(text);
     auto name = partIn(o.rect, Part::Name);
+    if(m_list.m_interval.scenes()->onPlay == scene->id)
+    {
+      paintOnPlay(*p, {double(name.left()), QRectF{name}.center().y()}, text);
+      name.setLeft(name.left() + int(scene_on_play_width) + 1);
+      p->setPen(text);
+    }
     if(const auto look = m_list.trigger(index.row()); look != TriggerLook::None)
     {
       const auto mark = partIn(o.rect, Part::Trigger);

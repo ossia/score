@@ -58,9 +58,10 @@ constexpr double add_width = 14.;
 constexpr double least_square = 14.;
 const QString scene_mime = QStringLiteral("application/x-score-scene");
 
-double squareWidth(int scene)
+double squareWidth(int scene, bool onPlay)
 {
-  return std::max(least_square, Process::NumberedLabel::numberWidth(scene) + 5.);
+  const double first = onPlay ? scene_on_play_width : 0.;
+  return first + std::max(least_square, Process::NumberedLabel::numberWidth(scene) + 5.);
 }
 
 const IntervalModel* marker_interval{};
@@ -609,7 +610,7 @@ const SceneRow::Undated& SceneRow::undated() const
              return m.scene == s->scenes[i].id && !isBeyond(m);
            }))
     {
-      all.emplace_back(i, squareWidth(i));
+      all.emplace_back(i, squareWidth(i, s->onPlay == s->scenes[i].id));
       width += all.back().second + 1.;
     }
   const bool more = width > room;
@@ -785,7 +786,7 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     painter->setFont(skin.Medium8Pt);
     painter->setPen(score::inkOn(palette, back));
     painter->drawText(
-        u.more.adjusted(0., 0., 0., -2.), Qt::AlignCenter, QStringLiteral("\u2026"));
+        u.more, Qt::AlignCenter, QStringLiteral("\u2026"));
   }
   if(!u.add.isEmpty())
     paintSceneAdd(
