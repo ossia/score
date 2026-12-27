@@ -9,6 +9,19 @@ namespace Process
 {
 LoadPresetCommandFactory::~LoadPresetCommandFactory() = default;
 LoadPresetCommandFactoryList::~LoadPresetCommandFactoryList() = default;
+
+std::vector<std::string_view> LoadPresetCommandFactory::contentKeys() const
+{
+  return {};
+}
+
+LoadPresetCommandFactory::Content LoadPresetCommandFactory::makeContent(
+    const Process::ProcessModel&, const Process::Preset&,
+    const score::DocumentContext&) const
+{
+  return {};
+}
+
 ChangePortsCommand::~ChangePortsCommand() = default;
 ChangePortsCommandFactory::~ChangePortsCommandFactory() = default;
 ChangePortsCommandFactoryList::~ChangePortsCommandFactoryList() = default;
