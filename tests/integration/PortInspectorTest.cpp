@@ -150,6 +150,11 @@ void openSources(QWidget& root)
     from->showPopup();
 }
 
+//! As in the scores saved before an inlet had a choice
+void asBefore(Process::Inlet& in)
+{
+  in.setAddressUse(Process::AddressUse::WhenIdle);
+}
 }
 
 TEST_CASE("cables keep an address from being used", "[integration][inspector]")
@@ -172,6 +177,7 @@ TEST_CASE("cables keep an address from being used", "[integration][inspector]")
     CHECK(S::of(out, dc).kind == S::Used);
     out.setAddress(someAddress);
     in.setAddress(someAddress);
+    asBefore(in);
     CHECK(S::of(out, dc).kind == S::Used);
     CHECK(S::of(in, dc).kind == S::Used);
 
@@ -186,6 +192,15 @@ TEST_CASE("cables keep an address from being used", "[integration][inspector]")
     CHECK(S::of(out, dc).kind == S::WhileCablesIdle);
     CHECK(S::of(in, dc).kind == S::WhileCablesIdle);
     CHECK(!S::of(in, dc).reason.isEmpty());
+    in.setAddressUse(Process::AddressUse::On);
+    CHECK(S::of(in, dc).kind == S::Used);
+    in.setAddressUse(Process::AddressUse::Off);
+    CHECK(S::of(in, dc).kind == S::Unused);
+    asBefore(in);
+    c.setEnabled(false);
+    CHECK(S::of(out, dc).kind == S::Used);
+    CHECK(S::of(in, dc).kind == S::Used);
+    c.setEnabled(true);
 
     // Strict or delayed cables only: never used
     c.setType(Process::CableType::ImmediateStrict);
@@ -217,6 +232,7 @@ TEST_CASE("the inspector lists the cables of each port", "[integration][inspecto
     auto& out = *a->outlets().front();
     auto& in = *b->inlets().front();
     in.setAddress(someAddress);
+    asBefore(in);
 
     QWidget window;
     auto list = new Process::PortListWidget{*b, dc, &window};

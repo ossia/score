@@ -298,6 +298,20 @@ void ScenarioComponentBase::launchInterval(
 
   const double q = opt.quantization >= 0. ? opt.quantization
                                          : Scenario::launchQuantization(itv);
+  auto lands = m_ctx.time(opt.from);
+  // Where that one was last seen: it goes on until the launch, which is soon.
+  if(const auto length = m_ctx.time(itv.duration.defaultDuration());
+     opt.legatoFrom && length > ossia::time_value{})
+  {
+    const auto& from = opt.legatoFrom->duration;
+    lands.impl
+        = int64_t(from.playPercentage() * m_ctx.time(from.defaultDuration()).impl)
+          % length.impl;
+  }
+  if(lands != ossia::time_value{})
+    comp->second->aboutToSeek(lands);
+  if(opt.fade > TimeVal::zero())
+    comp->second->prepareFade();
   in_exec([proc, itv = comp->second->OSSIAInterval(), legato, after, q,
            at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
            from = m_ctx.time(opt.from), host = hostChildren(), fade = m_ctx.time(opt.fade)] {
@@ -331,6 +345,8 @@ void ScenarioComponentBase::stopInterval(
   const auto mode = opt.mode == StopMode::Finish    ? ossia::interval_stop_mode::finish
                     : opt.mode == StopMode::LoopEnd ? ossia::interval_stop_mode::loop_end
                                                     : ossia::interval_stop_mode::stop;
+  if(opt.fade > TimeVal::zero())
+    comp->second->prepareFade();
   in_exec([proc, itv = comp->second->OSSIAInterval(), q, mode,
            at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
            fade = m_ctx.time(opt.fade)] {

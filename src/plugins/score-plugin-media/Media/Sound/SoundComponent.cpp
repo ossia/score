@@ -57,13 +57,21 @@ static int material_sample_rate(const Media::AudioFile& f, int graphSampleRate) 
 }
 
 static std::unique_ptr<ossia::resampler> make_resampler(
-    ossia::audio_stretch_mode mode, const Media::AudioFile& f,
-    int graphSampleRate) noexcept
+    ossia::audio_stretch_mode mode, const Media::AudioFile& f, int graphSampleRate,
+    bool restartable) noexcept
 {
   auto res = std::make_unique<ossia::resampler>();
   const auto channels = f.channels();
-  res->reset(
-      0, mode, channels, material_sample_rate(f, graphSampleRate), graphSampleRate);
+  const int rate = material_sample_rate(f, graphSampleRate);
+  res->reset(0, mode, channels, rate, graphSampleRate);
+  if(restartable)
+  {
+    score::TaskPool::instance();
+    res->make_restartable(
+        [](const std::shared_ptr<ossia::stretcher_spare>& spare) noexcept {
+      return score::TaskPool::instance().try_post([spare] { spare->run(); });
+    }, rate);
+  }
   return res;
 }
 
@@ -339,9 +347,14 @@ public:
     const auto p = component.currentPlayback();
     const int rate = component.system().execState->sampleRate;
     auto state = ossia::nodes::sound_libav::prepare_sound(r.path, r.stream, rate);
-    commands.push_back([n, next = std::move(state), tempo = p.tempo,
-                        res = make_resampler(p.mode, handle, rate), upmix = p.upmix,
-                        start = component.process().startChannel()]() mutable {
+    ossia::nodes::sound_libav probe;
+    probe.swap_sound(state);
+    auto resampler = prepare_resampler(probe, handle, component);
+    probe.swap_sound(state);
+    commands.push_back(
+        [n, next = std::move(state), tempo = p.tempo,
+         res = std::move(resampler), upmix = p.upmix,
+         start = component.process().startChannel()]() mutable {
       n->swap_sound(next);
       n->set_start(start);
       n->set_upmix(upmix);
@@ -351,15 +364,39 @@ public:
   }
 #endif
 
+  //! The resampler of a sound which is about to be swapped in, through a node
+  //! that has that sound: the first start is then prepared as the next ones are.
+  template <typename Node>
+  static std::unique_ptr<ossia::resampler> prepare_resampler(
+      Node& probe, const AudioFile& handle, const Execution::SoundComponent& component)
+  {
+    const auto p = component.currentPlayback();
+    auto& st = *component.system().execState;
+    auto res = make_resampler(p.mode, handle, st.sampleRate, component.m_restartable);
+    if(!res->spare())
+      return res;
+
+    const auto& ctx = component.system();
+    probe.set_loop_info(ctx.time(p.length), ctx.time(p.offset), p.loops);
+    probe.set_native_tempo(p.tempo);
+    std::swap(probe.m_resampler, *res);
+    probe.prepare_start(tempoAtStartDate(component.process()), {&st}, component.m_startsFrom);
+    std::swap(probe.m_resampler, *res);
+    return res;
+  }
+
   static void update_ram(
       const std::shared_ptr<ossia::nodes::sound_ref>& n, const AudioFile& handle,
       std::unique_ptr<ossia::nodes::sound_sampler::material> next,
       Execution::SoundComponent& component, Execution::Transaction& commands)
   {
     const auto p = component.currentPlayback();
+    ossia::nodes::sound_ref probe;
+    probe.m_sampler.swap_sound(next);
+    auto resampler = prepare_resampler(probe, handle, component);
+    probe.m_sampler.swap_sound(next);
     commands.push_back(
-        [n, next = std::move(next), tempo = p.tempo,
-         res = make_resampler(p.mode, handle, component.system().execState->sampleRate),
+        [n, next = std::move(next), tempo = p.tempo, res = std::move(resampler),
          upmix = p.upmix, start = component.process().startChannel()]() mutable {
       n->m_sampler.swap_sound(next);
       n->set_start(start);
@@ -400,9 +437,12 @@ public:
     // Swap both borrowed cursor and owner. The transaction now holds the
     // outgoing pair until the GUI drains the execution garbage queue.
     auto next = std::make_unique<AudioFile::MmapReader>(r);
+    ossia::nodes::sound_mmap probe;
+    probe.swap_sound(next->wav);
+    auto resampler = prepare_resampler(probe, handle, component);
+    probe.swap_sound(next->wav);
     commands.push_back(
-        [n, next = std::move(next), tempo = p.tempo,
-         res = make_resampler(p.mode, handle, component.system().execState->sampleRate),
+        [n, next = std::move(next), tempo = p.tempo, res = std::move(resampler),
          upmix = p.upmix, start = component.process().startChannel()]() mutable {
       n->swap_sound(next->wav);
       n->mapping.swap(next->file);

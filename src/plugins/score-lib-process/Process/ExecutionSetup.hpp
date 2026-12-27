@@ -257,6 +257,8 @@ private:
   //! A port that is destroyed. It is not read.
   template <typename Port, typename Ports>
   void forgetPort(Ports& ports, Port* port);
+  std::shared_ptr<ossia::graph_node>
+  inputNode(const std::shared_ptr<ossia::graph_node>& node) const noexcept;
   void pruneFollowers();
 
   //! Tells the engine how the address of the inlet goes with what else feeds it
