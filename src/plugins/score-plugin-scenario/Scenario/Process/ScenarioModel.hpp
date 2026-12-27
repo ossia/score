@@ -79,6 +79,11 @@ public:
 
   ~ProcessModel() override;
 
+  //! The closest start of a scene of its intervals. Not one that goes along with
+  //! `moved`: its own, and those of what comes after a sync or an event.
+  std::optional<TimeVal>
+  closestScene(const QObject* moved, const TimeVal& t) const noexcept;
+
   //// ScenarioModel specifics ////
 
   // Accessors

@@ -15,6 +15,8 @@
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Graph.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
+#include <Process/Scene/Scene.hpp>
+
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -36,6 +38,12 @@
 #include <score/tools/IdentifierGeneration.hpp>
 
 #include <core/document/Document.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/small_vector.hpp>
+
+#include <algorithm>
+#include <optional>
 
 #include <wobjectimpl.h>
 
@@ -309,22 +317,78 @@ std::optional<Process::MagneticInfo>
 ProcessModel::magneticPosition(const QObject* o, const TimeVal t) const noexcept
 {
   // The tools moving or creating this scenario's own elements ask with the
-  // scenario as the moved object: its syncs are what moves, not a target.
-  if(o == this)
-    return {};
+  // scenario or one of its events as the moved object: its syncs are what moves,
+  // not a target.
+  const auto event = qobject_cast<const EventModel*>(o);
+  const bool own = o == this || (event && event->parent() == this);
 
   std::optional<TimeVal> closest;
   for(const TimeSyncModel& ts : timeSyncs)
   {
+    if(own)
+      break;
     if(&ts == o)
       continue;
     const TimeVal d = ts.date();
     if(!closest || std::abs(d.impl - t.impl) < std::abs(closest->impl - t.impl))
       closest = d;
   }
+  if(const auto d = closestScene(o, t))
+    if(!closest || std::abs(d->impl - t.impl) < std::abs(closest->impl - t.impl))
+      closest = d;
   if(!closest)
     return {};
   return Process::MagneticInfo{*closest, true};
+}
+
+//! Whether an interval is moved with a sync: it starts there, or after what does.
+static bool startsAfter(
+    const ProcessModel& scenario, const IntervalModel& interval, const TimeSyncModel& sync)
+{
+  ossia::small_vector<const TimeSyncModel*, 16> seen{&startTimeSync(interval, scenario)};
+  for(std::size_t i = 0; i < seen.size(); i++)
+  {
+    if(seen[i] == &sync)
+      return true;
+    for(const auto& id : previousNonGraphIntervals(*seen[i], scenario))
+      if(const auto before = &startTimeSync(scenario.intervals.at(id), scenario);
+         !ossia::contains(seen, before))
+        seen.push_back(before);
+  }
+  return false;
+}
+
+std::optional<TimeVal>
+ProcessModel::closestScene(const QObject* moved, const TimeVal& t) const noexcept
+{
+  auto sync = qobject_cast<const TimeSyncModel*>(moved);
+  if(auto event = qobject_cast<const EventModel*>(moved); event && event->parent() == this)
+    sync = &parentTimeSync(*event, *this);
+  if(sync && sync->parent() != this)
+    sync = nullptr;
+
+  std::optional<TimeVal> closest;
+  const auto distance = [&](const TimeVal& d) { return std::abs(d.impl - t.impl); };
+  for(const IntervalModel& itv : intervals)
+  {
+    const auto& markers = itv.sceneMarkers();
+    if(markers.empty() || &itv == moved)
+      continue;
+    std::optional<TimeVal> best;
+    const auto from = itv.date();
+    const auto after = std::ranges::lower_bound(
+        markers, t - from, {}, &Process::SceneMarker::date);
+    if(after != markers.end())
+      best = from + after->date;
+    if(after != markers.begin())
+      if(const auto d = from + std::prev(after)->date; !best || distance(d) < distance(*best))
+        best = d;
+    if(closest && distance(*best) >= distance(*closest))
+      continue;
+    if(!sync || !startsAfter(*this, itv, *sync))
+      closest = best;
+  }
+  return closest;
 }
 
 TimeVal ProcessModel::contentDuration() const noexcept

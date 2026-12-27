@@ -18,6 +18,8 @@
 #include <State/MessageListSerialization.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 #include <Automation/AutomationModel.hpp>
+#include <Curve/Point/CurvePointView.hpp>
+#include <Curve/Point/CurvePointModel.hpp>
 #include <Curve/CurveModel.hpp>
 #include <Curve/Segment/Power/PowerSegment.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -42,6 +44,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
+#include <Scenario/Document/State/StatePresenter.hpp>
 #include <Scenario/Document/State/ItemModel/ValueItemDelegate.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/State/StateView.hpp>
@@ -113,6 +116,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -2935,6 +2939,157 @@ TEST_CASE("a marker of a box can be after its default duration", "[integration][
         CHECK(row().bandRect(0).width() > 6.);
       }
     }
+  });
+}
+
+namespace
+{
+//! Two boxes, the second one with scenes, and what the mouse does in the scene
+struct Magnets
+{
+  static TimeVal ms(double v) { return TimeVal::fromMsecs(v); }
+
+  score::Document& doc;
+  Scenario::ProcessModel& scenar{score::test::base_scenario(doc)};
+  Scenario::ScenarioDocumentPresenter& pres{
+      *score::IDocument::get<Scenario::ScenarioDocumentPresenter>(doc)};
+  QGraphicsScene& scene{pres.view().scene()};
+  CommandDispatcher<> disp{doc.context().commandStack};
+  Scenario::IntervalModel* box{};
+  Scenario::IntervalModel* scenes{};
+  Scenario::IntervalModel* after{};
+
+  explicit Magnets(score::Document& d)
+      : doc{d}
+  {
+    Macro macro{new AddProcessInNewBoxMacro, doc.context()};
+    box = &macro.createBox(scenar, ms(1000), ms(3000), 0.1);
+    scenes = &macro.createBox(scenar, ms(2000), ms(9000), 0.5);
+    after = &macro.createIntervalAfter(scenar, scenes->endState(), {ms(10000), 0.5});
+    macro.commit();
+    for(auto itv : {scenes, after})
+      disp.submit(new AddScene{*itv, QStringLiteral("Verse")});
+    for(double at : {0., 2013., 5017.})
+      disp.submit(new AddSceneMarker{*scenes, ms(at), scenes->scenes()->scenes[0].id});
+    disp.submit(new AddSceneMarker{*after, ms(500), after->scenes()->scenes[0].id});
+    pres.setZoomRatio(ms(10).impl);
+    process_events();
+  }
+
+  double pixels(double at) const { return ms(at).toPixels(pres.zoomRatio()); }
+
+  template <typename T>
+  T* item(auto&& is) const
+  {
+    for(auto i : scene.items())
+      if(auto v = dynamic_cast<T*>(i); v && is(*v))
+        return v;
+    return nullptr;
+  }
+  QPointF state(const Id<Scenario::StateModel>& id) const
+  {
+    const auto v = item<Scenario::StateView>(
+        [&](auto& v) { return v.presenter().model().id() == id
+                              && v.presenter().model().parent() == &scenar; });
+    REQUIRE(v);
+    return v->scenePos();
+  }
+
+  //! The dashed lines of the magnetism
+  int lines() const
+  {
+    int res = 0;
+    for(auto i : scene.items())
+      if(auto l = dynamic_cast<QGraphicsLineItem*>(i))
+        res += l->isVisible() && l->pen().style() == Qt::DashLine;
+    return res;
+  }
+
+  void mouse(QEvent::Type type, QPointF pos, QPointF down)
+  {
+    QGraphicsSceneMouseEvent ev{type};
+    ev.setScenePos(pos);
+    ev.setLastScenePos(pos);
+    ev.setButtonDownScenePos(Qt::LeftButton, down);
+    ev.setScreenPos(pos.toPoint());
+    ev.setButtonDownScreenPos(Qt::LeftButton, down.toPoint());
+    ev.setButton(type == QEvent::GraphicsSceneMouseMove ? Qt::NoButton : Qt::LeftButton);
+    ev.setButtons(type == QEvent::GraphicsSceneMouseRelease ? Qt::NoButton : Qt::LeftButton);
+    QCoreApplication::sendEvent(&scene, &ev);
+    process_events();
+  }
+  //! `held`: run with the button down
+  void drag(QPointF from, double by, auto&& held)
+  {
+    const QPointF to = from + QPointF{by, 0.};
+    mouse(QEvent::GraphicsSceneMousePress, from, from);
+    // Far enough to be a drag, whatever it comes back to
+    mouse(QEvent::GraphicsSceneMouseMove, from + QPointF{by + 40., 0.}, from);
+    mouse(QEvent::GraphicsSceneMouseMove, to, from);
+    held();
+    mouse(QEvent::GraphicsSceneMouseRelease, to, from);
+  }
+  void drag(QPointF from, double by)
+  {
+    drag(from, by, [] {});
+  }
+};
+}
+
+TEST_CASE("the scenes of a box attract the states around it", "[integration][scenes][markers][magnetism][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto& settings = app.settings<Scenario::Settings::Model>();
+    const bool grid = settings.getMagneticMeasures();
+    settings.setMagneticMeasures(false);
+    auto doc = score::test::new_document(app);
+    Magnets m{*doc};
+    auto& stack = doc->commandStack();
+    const auto ms = Magnets::ms;
+    const auto end
+        = [&] { return Scenario::endEvent(*m.box, m.scenar).date(); };
+    const auto start
+        = [&] { return Scenario::startEvent(*m.scenes, m.scenar).date(); };
+
+    // The end of a box, from both sides of a marker
+    for(double beside : {-7., 6.})
+    {
+      CAPTURE(beside);
+      const auto from = m.state(m.box->endState());
+      m.drag(from, m.pixels(4013 - 3000) + beside);
+      CHECK(end() == ms(4013));
+      stack.undo();
+      REQUIRE(end() == ms(3000));
+    }
+    // Too far for it
+    m.drag(m.state(m.box->endState()), m.pixels(4013 - 3000) + 14.);
+    CHECK(end() != ms(4013));
+    stack.undo();
+
+    // Without the magnetism
+    auto& magnetism = const_cast<Process::MagnetismAdjuster&>(
+        app.interfaces<Process::MagnetismAdjuster>());
+    magnetism.setEnabled(false);
+    m.drag(m.state(m.box->endState()), m.pixels(4013 - 3000) + 6.);
+    CHECK(end() != ms(4013));
+    magnetism.setEnabled(true);
+    stack.undo();
+
+    // The start of the box that has them, and what follows it: they go along
+    const auto from = m.state(m.scenes->startState());
+    for(double by : {4., 9., 30.})
+    {
+      CAPTURE(by);
+      m.drag(from, by);
+      CHECK(std::abs(start().toPixels(m.pres.zoomRatio()) - m.pixels(2000) - by) < 1.);
+      stack.undo();
+      REQUIRE(start() == ms(2000));
+    }
+    m.drag(m.state(m.scenes->endState()), m.pixels(500) + 5.);
+    CHECK(std::abs(Scenario::endEvent(*m.scenes, m.scenar).date().toPixels(m.pres.zoomRatio())
+                   - m.pixels(9500) - 5.) < 1.);
+    stack.undo();
+    settings.setMagneticMeasures(grid);
   });
 }
 

@@ -994,6 +994,8 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   TimeVal closestTimeSyncT = TimeVal::fromMsecs(std::numeric_limits<int32_t>::max());
   bool snapToScenario{};
   bool foundMagnetism = false;
+  // The last one that was the closest
+  std::optional<TimeVal> closestSceneT;
 
   // Priority order:
   // 1. In the object's parent process
@@ -1011,6 +1013,9 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
           closestTimeSyncT = ts.date();
         }
       }
+      if(const auto scene = scenario->closestScene(o, t);
+         scene && std::abs(scene->impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
+        closestSceneT = closestTimeSyncT = *scene;
       double delta = std::abs((closestTimeSyncT - t).toPixels(m_zoomRatio));
       if(delta < 10)
       {
@@ -1052,7 +1057,7 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
       for(const auto& marker : itv.sceneMarkers())
         if(const auto date = marker.date - shift;
            std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
-          closestTimeSyncT = date;
+          closestSceneT = closestTimeSyncT = date;
     };
     if(ownItv && ownItv != &this->model())
       towardsScenes(*ownItv, TimeVal::zero());
@@ -1080,6 +1085,18 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
       }
     }
 
+    // The scenes of the boxes of the scenario it is in, or that it is a part of
+    if(auto scenario = m_solo ? nullptr : Scenario::closestParentScenario(o);
+       scenario && !(ownItv && o == ownItv))
+    {
+      const auto origin
+          = ownItv && ownItv->parent() == scenario ? ownItv->date() : TimeVal::zero();
+      if(const auto scene = scenario->closestScene(o, t + origin))
+        if(const auto date = *scene - origin;
+           std::abs(date.impl - t.impl) < std::abs(closestTimeSyncT.impl - t.impl))
+          closestSceneT = closestTimeSyncT = date;
+    }
+
     if(shift)
     {
       towardsScenes(this->model(), *shift);
@@ -1092,10 +1109,17 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
           continue;
         if(auto pos = proc.magneticPosition(o, t + *shift))
         {
+          const auto scenario = qobject_cast<const Scenario::ProcessModel*>(&proc);
+          const bool scene
+              = scenario && scenario->closestScene(o, t + *shift) == pos->time;
           pos->time -= *shift;
           if(std::abs(pos->time.impl - t.impl)
              < std::abs(closestTimeSyncT.impl - t.impl))
+          {
             closestTimeSyncT = pos->time;
+            if(scene)
+              closestSceneT = closestTimeSyncT;
+          }
         }
       }
     }
@@ -1193,6 +1217,13 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   if(!snapToScenario)
   {
     return {closestBar - timeDelta, snapToScenario};
+  }
+  // A scene beside a bar, with no room to choose between them
+  else if(
+      closestSceneT == scenarioT
+      && std::abs((closestBar - timeDelta - scenarioT).toPixels(m_zoomRatio)) < 4.)
+  {
+    return {scenarioT, snapToScenario};
   }
   else if(
       std::abs((closestBar - timeDelta).impl - t.impl)
