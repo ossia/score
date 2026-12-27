@@ -4,6 +4,7 @@
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ExternalFiles.hpp>
+#include <Process/PresetHelpers.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
@@ -1441,7 +1442,7 @@ void Model::sendParamChange(const clap_param_info_t& info, double value)
 
 void Model::setupControlInlet(
     const clap_plugin_params_t& params, const clap_param_info_t& info, int index,
-    Process::ControlInlet* inlet)
+    Process::ControlInlet* inlet, bool loading)
 {
   inlet->displayHandledExplicitly = true; //(info.flags & CLAP_PARAM_IS_HIDDEN) != 0;
 
@@ -1450,7 +1451,15 @@ void Model::setupControlInlet(
   // FIXME if we load we do not want to change the GUI inlet value, instead we
   // want to reapply it to the state (so that an inlet with a LFO as input does not
   // change its value randomly on every load
-  if(params.get_value && params.get_value(m_plugin->plugin, info.id, &val))
+  if(loading && m_loadedState.isEmpty())
+  {
+    // Nothing gave the plug-in its values back: it has its defaults, and only the
+    // control has what was saved
+    sendParamChange(
+        info, std::clamp(
+                  ossia::convert<double>(inlet->value()), info.min_value, info.max_value));
+  }
+  else if(params.get_value && params.get_value(m_plugin->plugin, info.id, &val))
   {
     inlet->setValue(val);
   }
@@ -1654,7 +1663,7 @@ void Model::createControls(bool loading)
               inlet = new Process::FloatSlider(
                   param_name, Id<Process::Port>(getStrongId(m_inlets)), this);
 
-            setupControlInlet(*params, info, index, inlet);
+            setupControlInlet(*params, info, index, inlet, false);
 
             m_inlets.push_back(inlet);
           }
@@ -1662,7 +1671,7 @@ void Model::createControls(bool loading)
           {
             setupControlInlet(
                 *params, info, index,
-                qobject_cast<Process::ControlInlet*>(m_inlets[cur_inlet]));
+                qobject_cast<Process::ControlInlet*>(m_inlets[cur_inlet]), true);
           }
 
           // Store parameter info for executor
@@ -1791,6 +1800,11 @@ void Model::loadPreset(const Process::Preset& preset)
         }
       }
     }
+    else
+    {
+      // Without a state extension
+      Process::loadPresetControls(doc, *this);
+    }
   }
   // Try preset load extension (for file-based and builtin presets)
   else if(auto loc_it = obj.FindMember("PresetLocation"); loc_it != obj.MemberEnd())
@@ -1861,6 +1875,11 @@ Process::Preset Model::savePreset() const noexcept
   JSONReader r;
   r.stream.StartObject();
   r.obj["State"] = data.toBase64();
+  if(data.isEmpty())
+  {
+    r.stream.Key("Controls");
+    Process::saveFixedControls(r, *this);
+  }
   r.stream.EndObject();
   p.data = r.toByteArray();
   return p;

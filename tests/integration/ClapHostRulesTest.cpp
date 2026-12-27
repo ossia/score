@@ -9,7 +9,13 @@
 #include <score_test/Project.hpp>
 
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Preset.hpp>
+#include <Process/PresetTree.hpp>
+#include <Process/ProcessList.hpp>
+#include <Effect/EffectLayer.hpp>
 
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 
@@ -18,7 +24,11 @@
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
 
+#include <score/serialization/JSONVisitor.hpp>
+
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+#include <core/document/DocumentBackups.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/dataflow/data_copy.hpp>
@@ -30,6 +40,8 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
 
 #include <Clap/EffectModel.hpp>
 #include <catch2/catch_approx.hpp>
@@ -1317,6 +1329,127 @@ TEST_CASE(
       CHECK(e.bad_state == 0);
       CHECK(e.wrong_thread == 0);
       ctx.docManager.forceCloseDocument(ctx, *doc);
+    }
+  });
+}
+
+// Without the state extension a plug-in only knows its defaults: what was saved is in
+// the controls. With one, they show what its state says.
+TEST_CASE(
+    "CLAP: the values of the controls come back with the process",
+    "[integration][clap][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    for(const char* id : {"io.ossia.test.stateless-gain", "io.ossia.test.stereo-gain"})
+    {
+      INFO(id);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& itv = score::test::base_interval(*doc);
+      auto& stack = doc->commandStack();
+      const CommandDispatcher<> disp{doc->context().commandStack};
+      auto& proc = *add_gain(*doc, QString::fromUtf8(id));
+      const auto proc_id = proc.id();
+      const auto in = [](Scenario::IntervalModel& i, const auto& p) -> Clap::Model& {
+        return static_cast<Clap::Model&>(i.processes.at(p));
+      };
+      const auto check = [](Clap::Model& p, double v) {
+        REQUIRE(p.handle()->plugin);
+        CHECK(control_value(p) == v);
+        CHECK(plugin_gain(p) == v);
+        // The controls follow the plug-in
+        spin(150);
+        CHECK(control_value(p) == v);
+      };
+      REQUIRE(control_value(proc) == 0.5);
+      gain_control(proc).setValue(0.75);
+      check(proc, 0.75);
+
+      // A preset, its undo and its redo
+      {
+        const auto preset = Process::Preset::fromJson(
+            ctx.interfaces<Process::ProcessFactoryList>(), save_preset(proc).toJson());
+        REQUIRE(preset);
+        gain_control(proc).setValue(0.25);
+        REQUIRE(Process::loadPreset(proc, *preset, doc->context()));
+        check(proc, 0.75);
+        stack.undo();
+        check(proc, 0.25);
+        stack.redo();
+        check(proc, 0.75);
+      }
+
+      // A copy, and what is pasted
+      {
+        auto* dup = new Scenario::Command::DuplicateOnlyProcessToInterval{itv, proc};
+        disp.submit(dup);
+        check(in(itv, dup->processId()), 0.75);
+        stack.undo();
+
+        JSONReader r;
+        r.stream.StartObject();
+        Process::copyProcesses(r, {&proc}, doc->context());
+        r.stream.EndObject();
+        auto copy = readJson(r.toByteArray());
+        const auto count = itv.processes.size();
+        disp.submit(new Scenario::Command::PasteProcessesInInterval{
+            copy, itv, ExpandMode::GrowShrink, QPointF{}});
+        REQUIRE(itv.processes.size() == count + 1);
+        int claps = 0;
+        for(auto& p : itv.processes)
+          if(p.concreteKey() == proc.concreteKey())
+          {
+            check(static_cast<Clap::Model&>(p), 0.75);
+            claps++;
+          }
+        CHECK(claps == 2);
+        stack.undo();
+      }
+
+      // Removed, and back
+      disp.submit(new Scenario::Command::RemoveProcessFromInterval{itv, proc_id});
+      stack.undo();
+      check(in(itv, proc_id), 0.75);
+
+      // Opened again, and played
+      const QString file = dir.filePath("gain.score");
+      REQUIRE(ctx.docManager.saveDocumentAs(*doc, file));
+      const auto data = doc->saveAsByteArray();
+      ctx.docManager.forceCloseDocument(ctx, *doc);
+      {
+        auto* again = ctx.docManager.loadFile(ctx, file);
+        REQUIRE(again);
+        auto& loaded = in(score::test::base_interval(*again), proc_id);
+        check(loaded, 0.75);
+        playing p{*again, loaded};
+        for(int i = 0; i < 3; i++)
+          p.block(2);
+        all_at(p.block(2), 2, 0.75);
+        p.stop();
+        ctx.docManager.forceCloseDocument(ctx, *again);
+        REQUIRE(QFile::remove(file));
+      }
+
+      // After a crash
+      {
+        QByteArray none;
+        {
+          auto* blank = score::test::new_document(ctx);
+          none = score::marshall<DataStream>(blank->commandStack());
+          ctx.docManager.forceCloseDocument(ctx, *blank);
+        }
+        score::RestorableDocument backup;
+        backup.doc = data;
+        backup.commands = none;
+        auto* restored = ctx.docManager.restoreDocument(
+            ctx, backup, *ctx.interfaces<score::DocumentDelegateList>().begin());
+        REQUIRE(restored);
+        spin(50);
+        check(in(score::test::base_interval(*restored), proc_id), 0.75);
+        ctx.docManager.forceCloseDocument(ctx, *restored);
+      }
     }
   });
 }

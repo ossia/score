@@ -275,7 +275,7 @@ private:
   bool refreshParamInfoIfStable();
   void setupControlInlet(
       const clap_plugin_params_t&, const clap_param_info_t& info, int index,
-      Process::ControlInlet* ctl);
+      Process::ControlInlet* ctl, bool loading);
   void setupControlOutlet(
       const clap_plugin_params_t&, const clap_param_info_t& info, int index,
       Process::ControlOutlet* ctl);

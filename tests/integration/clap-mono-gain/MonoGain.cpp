@@ -62,6 +62,20 @@ const clap_plugin_descriptor_t stereo_descriptor = {
     .features = stereo_features,
 };
 
+//! The stereo one, without the state extension: what it does not say
+const clap_plugin_descriptor_t stateless_descriptor = {
+    .clap_version = CLAP_VERSION_INIT,
+    .id = "io.ossia.test.stateless-gain",
+    .name = "Stateless gain",
+    .vendor = "ossia",
+    .url = "",
+    .manual_url = "",
+    .support_url = "",
+    .version = "1.0.0",
+    .description = "Its input times its gain",
+    .features = stereo_features,
+};
+
 constexpr clap_id level_param = 9;
 constexpr clap_id bypass_param = 5;
 constexpr clap_id gain_param = 3;
@@ -424,7 +438,7 @@ const void* get_extension(const clap_plugin_t* p, const char* id)
     return &audio_ports;
   if(!std::strcmp(id, CLAP_EXT_PARAMS))
     return &params;
-  if(!std::strcmp(id, CLAP_EXT_STATE))
+  if(!std::strcmp(id, CLAP_EXT_STATE) && p->desc != &stateless_descriptor)
     return &state;
   if(!std::strcmp(id, CLAP_EXT_THREAD_POOL))
     return &thread_pool;
@@ -448,14 +462,18 @@ uint32_t factory_count(const clap_plugin_factory_t*)
 const clap_plugin_descriptor_t*
 factory_descriptor(const clap_plugin_factory_t*, uint32_t index)
 {
-  return index == 0 ? &descriptor : index == 1 ? &stereo_descriptor : nullptr;
+  return index == 0   ? &descriptor
+         : index == 1 ? &stereo_descriptor
+         : index == 2 ? &stateless_descriptor
+                      : nullptr;
 }
 const clap_plugin_t*
 factory_create(const clap_plugin_factory_t*, const clap_host_t* host, const char* id)
 {
   if(g_initialised.load() <= 0)
     g_late_calls++;
-  const bool stereo = !std::strcmp(id, stereo_descriptor.id);
+  const bool stateless = !std::strcmp(id, stateless_descriptor.id);
+  const bool stereo = stateless || !std::strcmp(id, stereo_descriptor.id);
   if(!stereo && std::strcmp(id, descriptor.id) != 0)
     return nullptr;
   auto* s = new instance;
@@ -463,7 +481,9 @@ factory_create(const clap_plugin_factory_t*, const clap_host_t* host, const char
   s->channels = stereo ? 2 : 1;
   g_instances++;
   auto& p = s->plugin;
-  p.desc = stereo ? &stereo_descriptor : &descriptor;
+  p.desc = stateless ? &stateless_descriptor
+           : stereo  ? &stereo_descriptor
+                     : &descriptor;
   p.plugin_data = s;
   p.init = init;
   p.destroy = destroy;
