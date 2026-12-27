@@ -423,12 +423,29 @@ TEST_CASE("A process is muted from its inspector, one undo step", "[integration]
         if((w = f.make(objs, dc, &parent)))
           break;
     REQUIRE(w);
-    auto* mute = w->findChild<QToolButton*>(QStringLiteral("ProcessMuted"));
-    REQUIRE(mute);
-    CHECK(!mute->isChecked());
+    auto* button = w->findChild<QToolButton*>(QStringLiteral("ProcessState"));
+    REQUIRE(button);
+    CHECK(button->toolButtonStyle() == Qt::ToolButtonIconOnly);
+    CHECK(button->text().isEmpty());
+    const QString running = button->accessibleName();
 
+    const auto click = [&](Qt::KeyboardModifiers mods) {
+      const QPointF at = button->rect().center();
+      for(auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+      {
+        QMouseEvent ev{
+            type,
+            at,
+            button->mapToGlobal(at),
+            Qt::LeftButton,
+            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+            mods};
+        QCoreApplication::sendEvent(button, &ev);
+      }
+    };
     const auto steps = doc->commandStack().size();
     mute->setChecked(true);
+    click(Qt::ShiftModifier);
     CHECK(proc->muted());
     CHECK(doc->commandStack().size() == steps + 1);
     // Undone elsewhere: the box says so
