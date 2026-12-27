@@ -12,6 +12,8 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Process/ScenarioPresenter.hpp>
+#include <Scenario/Process/ScenarioView.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -25,6 +27,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QWidgetAction>
+#include <algorithm>
 #include <memory>
 #include <cmath>
 #include <score/model/Skin.hpp>
@@ -785,38 +788,17 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
 
 }
 
-void targetOfSelection(
-    Scenario::ProcessModel& scenario, const Selection& selection, RecordMenuTarget& target)
+RecordMenuTarget targetAt(const Scenario::ScenarioPresenter& pres, QPointF scenePoint)
 {
-  if(selection.size() != 1)
-    return;
-  QObject* obj = selection.begin()->data();
-  if(!obj || obj->parent() != &scenario)
-    return;
-  const auto firstState = [&](const Scenario::EventModel& ev) -> const Scenario::StateModel* {
-    if(ev.states().empty())
-      return nullptr;
-    auto it = scenario.states.find(ev.states().front());
-    return it != scenario.states.end() ? &*it : nullptr;
-  };
-  if(auto* itv = qobject_cast<Scenario::IntervalModel*>(obj))
-  {
-    target.box = itv;
-  }
-  else if(auto* st = qobject_cast<Scenario::StateModel*>(obj))
-  {
-    target.after = st;
-  }
-  else if(auto* ev = qobject_cast<Scenario::EventModel*>(obj))
-  {
-    target.after = firstState(*ev);
-  }
-  else if(auto* ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
-  {
-    if(!ts->events().empty())
-      if(auto it = scenario.events.find(ts->events().front()); it != scenario.events.end())
-        target.after = firstState(*it);
-  }
+  RecordMenuTarget target;
+  target.scenario = const_cast<Scenario::ProcessModel*>(&pres.model());
+  target.point = pres.toScenarioPoint(pres.view().mapFromScene(scenePoint));
+  target.point.date = std::max(target.point.date, TimeVal::zero());
+  target.point.y = std::clamp(target.point.y, 0., 1.);
+  target.after = Scenario::startStateAt(pres, scenePoint);
+  if(!target.after)
+    target.box = const_cast<Scenario::IntervalModel*>(Scenario::boxAt(pres, scenePoint));
+  return target;
 }
 
 void addRecordEntries(

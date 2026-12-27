@@ -1,0 +1,327 @@
+// Where a take goes when it is recorded from the menu of a scenario: where the
+// menu was opened, whatever is selected. What was there does not change, and the
+// take is shown while it records where its box will be.
+
+#include "../unit/FakeDeviceProtocol.hpp"
+
+#include <Device/Address/AddressSettings.hpp>
+#include <Device/Protocol/DeviceInterface.hpp>
+
+#include <Process/ApplicationPlugin.hpp>
+#include <Process/LiveTake.hpp>
+#include <Process/Process.hpp>
+
+#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
+#include <Explorer/Explorer/DeviceExplorerView.hpp>
+
+#include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/TimeSync/SetAutoTrigger.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Process/ScenarioPresenter.hpp>
+#include <Scenario/Process/ScenarioView.hpp>
+
+#include <Audio/Settings/Model.hpp>
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Midi/Commands/AddNote.hpp>
+#include <Midi/MidiProcess.hpp>
+#include <Recording/ApplicationPlugin.hpp>
+#include <Recording/Session/RecordMenus.hpp>
+#include <Recording/Session/RecordSession.hpp>
+#include <Recording/Settings/RecordingSettings.hpp>
+
+#include <score/actions/ActionManager.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/EntitySerialization.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+#include <score/serialization/JSONVisitor.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/parameter.hpp>
+
+#include <QAction>
+#include <QGraphicsScene>
+#include <QItemSelectionModel>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMenu>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+#include <QWidgetAction>
+
+#include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Process.hpp>
+#include <score_test/Recording.hpp>
+
+#include <cmath>
+
+#include <algorithm>
+#include <optional>
+#include <vector>
+
+using score::test::spin;
+using score::test::spin_until;
+
+namespace
+{
+const QString device = QStringLiteral("rec");
+
+template <typename T>
+QByteArray saved(const T& object)
+{
+  JSONReader r;
+  r.readFrom(object);
+  return r.toByteArray();
+}
+
+struct Fixture
+{
+  const score::GUIApplicationContext& app;
+  QTemporaryDir dir;
+  score::Document& doc;
+  const score::DocumentContext& ctx{doc.context()};
+  Scenario::IntervalModel& root{score::test::base_interval(doc)};
+  Scenario::ProcessModel& scenario{score::test::base_scenario(doc)};
+  Explorer::DeviceExplorerView explorerView;
+  Recording::ApplicationPlugin& rec{
+      app.guiApplicationPlugin<Recording::ApplicationPlugin>()};
+  Execution::ExecutionController& exec{
+      app.guiApplicationPlugin<Engine::ApplicationPlugin>().execution()};
+
+  //! From 3 s to 7 s, near the top, played by a trigger
+  Scenario::IntervalModel* mine{};
+  Process::ProcessModel* sound{};
+  Midi::ProcessModel* notes{};
+  QPointer<Scenario::ScenarioPresenter> shown;
+
+  explicit Fixture(const score::GUIApplicationContext& a)
+      : app{a}
+      , doc{*score::test::new_document(a)}
+  {
+    namespace RS = Recording::Settings;
+    auto& s = app.settings<RS::Model>();
+    s.setStart(RS::Starts{}.now);
+    s.setStartOn(RS::Grids{}.none);
+    s.setPasses(RS::PassKinds{}.one);
+    s.setLengthBars(0.);
+    s.setCountIn(false);
+    s.setPlayFromHere(false);
+    s.setMuteSource(false);
+    s.setMetronome(false);
+    s.setCountInOnPlay(false);
+    s.setPlacement(RS::Placements{}.wherePlayed);
+
+    const int rate = app.settings<Audio::Settings::Model>().getRate();
+    const QString ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, rate, rate * 20);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
+    mine = &m.createBox(
+        scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(7000), 0.1);
+    m.setProperty<Scenario::TimeSyncModel::p_active>(
+        Scenario::startTimeSync(*mine, scenario), true);
+    sound = m.createProcessInNewSlot(
+        root, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), ramp);
+    notes = qobject_cast<Midi::ProcessModel*>(m.createProcessInNewSlot(
+        root, Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {}));
+    m.commit();
+    REQUIRE(sound);
+    REQUIRE(notes);
+    const double length = root.duration.defaultDuration().msec();
+    for(int i = 0; i < 100; i++)
+      CommandDispatcher<>{ctx.commandStack}.submit(new Midi::AddNote{
+          *notes, Midi::NoteData{i * 100. / length, 50. / length, 60, 100}});
+
+    score::test::fake::registerFakeProtocol(app);
+    auto& devices = ctx.plugin<Explorer::DeviceDocumentPlugin>();
+    CommandDispatcher<>{ctx.commandStack}.submit(new Explorer::Command::LoadDevice{
+        devices, Device::Node{score::test::fake::fakeSettings(device, {}), nullptr}});
+    auto& explorer = Explorer::deviceExplorerFromContext(ctx);
+    explorerView.setModel(&explorer);
+    explorer.setView(&explorerView);
+    for(auto& n : devices.rootNode())
+      if(n.get<Device::DeviceSettings>().name == device)
+      {
+        Device::AddressSettings as;
+        as.name = "x";
+        as.value = 0.f;
+        as.ioType = ossia::access_mode::BI;
+        devices.updateProxy.addAddress(Device::NodePath{n}, as, 0);
+        explorerView.selectionModel()->select(
+            explorer.modelIndexFromNode(*n.begin(), 0),
+            QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      }
+    REQUIRE(rec.selectedAddresses(ctx).size() == 1);
+    spin(200);
+    score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(doc)
+        ->focusFrontProcess();
+    shown = app.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>()
+                .focusedPresenter();
+  }
+  ~Fixture()
+  {
+    for(auto port : Process::RecordArm::instance().armedIn(doc))
+      Process::RecordArm::instance().setArmed(*port, false);
+    exec.request_stop();
+    spin(100);
+    app.docManager.forceCloseDocument(app, doc);
+  }
+
+  QGraphicsScene& scene() const
+  {
+    return score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(doc)
+        ->view()
+        .scene();
+  }
+  Scenario::ScenarioPresenter& presenter() const
+  {
+    REQUIRE(shown);
+    REQUIRE(&shown->model() == &scenario);
+    return *shown;
+  }
+  QPointF at(double ms, double y) const
+  {
+    auto& pres = presenter();
+    return pres.view().mapToScene(pres.fromScenarioPoint({TimeVal::fromMsecs(ms), y}));
+  }
+
+  void open(QMenu& menu, QPointF scenePoint) const
+  {
+    presenter().fillContextMenu(
+        menu, {}, scenePoint,
+        app.applicationPlugin<Process::ApplicationPlugin>().layerContextMenuRegistrar());
+  }
+  static QWidget* choices(const QMenu& menu, const QString& section)
+  {
+    for(auto a : menu.actions())
+    {
+      if(auto sub = a->menu())
+        if(auto w = choices(*sub, section))
+          return w;
+      if(auto wa = qobject_cast<QWidgetAction*>(a))
+        if(auto w = wa->defaultWidget();
+           w && w->objectName() == "RecordChoices" && w->property("section") == section)
+          return w;
+    }
+    return nullptr;
+  }
+  static void press(const QMenu& menu, const QString& section, const QString& button)
+  {
+    auto w = choices(menu, section);
+    REQUIRE(w);
+    auto b = w->findChild<QToolButton*>(button);
+    REQUIRE(b);
+    REQUIRE(b->isEnabled());
+    b->click();
+  }
+
+  std::vector<std::pair<QString, QByteArray>> objects() const
+  {
+    std::vector<std::pair<QString, QByteArray>> res;
+    const auto add = [&](const QString& kind, const auto& all) {
+      for(const auto& o : all)
+      {
+        // It holds the others
+        if(static_cast<const QObject*>(&o) != &scenario)
+          res.emplace_back(kind + QString::number(o.id().val()), saved(o));
+      }
+    };
+    add("interval", scenario.intervals);
+    add("state", scenario.states);
+    add("event", scenario.events);
+    add("sync", scenario.timeSyncs);
+    add("process", root.processes);
+    std::ranges::sort(res);
+    return res;
+  }
+
+  double boxTop(const Scenario::IntervalModel& box) const
+  {
+    for(auto item : scene().items())
+      if(item->type() == Scenario::TemporalIntervalView::Type)
+        if(auto v = static_cast<Scenario::TemporalIntervalView*>(item);
+           &v->presenter().model() == &box)
+          return v->scenePos().y();
+    FAIL("the box is not shown");
+    return 0.;
+  }
+  std::optional<double> previewTop() const
+  {
+    for(auto item : scene().items())
+      if(auto v = dynamic_cast<Process::LiveTakeSpan*>(item))
+        return v->mapToScene(v->drawnRect().topLeft()).y();
+    return {};
+  }
+};
+
+enum Stop
+{
+  Button,
+  Enter,
+  FromTransport,
+  Stops
+};
+}
+
+TEST_CASE(
+    "The Record menu of a scenario is about what it was opened on, not about what is "
+    "selected",
+    "[recording][placement][menus][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto& start = Scenario::startState(*f.mine, f.scenario);
+    auto& end = Scenario::endState(*f.mine, f.scenario);
+    const auto target = [&](double ms, double y) {
+      return Recording::targetAt(f.presenter(), f.at(ms, y));
+    };
+    score::SelectionDispatcher select{f.ctx.selectionStack};
+    const IdentifiedObjectAbstract* selections[]
+        = {&f.scenario.startEvent(), &start, &end, f.mine, f.sound};
+    for(const auto* selected : selections)
+    {
+      CAPTURE(selected->objectName().toStdString());
+      select.select(Selection{const_cast<IdentifiedObjectAbstract*>(selected)});
+      spin(20);
+      const auto empty = target(12000, 0.6);
+      CHECK(!empty.box);
+      CHECK(!empty.after);
+      CHECK(empty.scenario == &f.scenario);
+      CHECK(std::abs(empty.point.y - 0.6) < 1e-3);
+      CHECK(std::abs(empty.point.date.msec() - 12000.) < 50.);
+      const auto onBox = target(5000, 0.1);
+      CHECK(onBox.box == f.mine);
+      CHECK(!onBox.after);
+      const auto onState = target(7000, 0.1);
+      CHECK(!onState.box);
+      CHECK(onState.after == &end);
+      CHECK(target(3000, 0.1).after == &start);
+    }
+  });
+}

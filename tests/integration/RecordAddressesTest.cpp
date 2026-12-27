@@ -2745,54 +2745,6 @@ TEST_CASE("A pattern in a box started by a trigger quantized to the bar plays it
   });
 }
 
-TEST_CASE("The Record menu of an element of a scenario records into it, or after it", "[recording][menus][target]")
-{
-  run_recording_test([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx);
-    REQUIRE(doc);
-    auto& scenar = score::test::base_scenario(*doc);
-    Scenario::IntervalModel* box{};
-    Scenario::StateModel* from{};
-    {
-      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
-      from = &m.createState(scenar, scenar.startEvent().id(), 0.3);
-      box = &m.createIntervalAfter(scenar, from->id(), {TimeVal::fromMsecs(2000), 0.3});
-      m.commit();
-    }
-    auto& end_state = Scenario::endState(*box, scenar);
-    auto& end_event = Scenario::parentEvent(end_state, scenar);
-    auto& end_sync = Scenario::parentTimeSync(end_event, scenar);
-
-    const auto target_of = [&](const IdentifiedObjectAbstract* obj) {
-      Recording::RecordMenuTarget t;
-      t.scenario = &scenar;
-      Selection sel;
-      sel.append(obj);
-      Recording::targetOfSelection(scenar, sel, t);
-      return t;
-    };
-    CHECK(target_of(box).box == box);
-    CHECK(target_of(box).after == nullptr);
-    CHECK(target_of(&end_state).after == &end_state);
-    CHECK(target_of(&end_event).after == &end_state);
-    CHECK(target_of(&end_sync).after == &end_state);
-    CHECK(target_of(&end_sync).box == nullptr);
-
-    // Nothing selected, or two things: the point where the menu opened
-    Recording::RecordMenuTarget none;
-    Recording::targetOfSelection(scenar, Selection{}, none);
-    CHECK(!none.box);
-    CHECK(!none.after);
-    Selection two;
-    two.append(box);
-    two.append(&end_state);
-    Recording::RecordMenuTarget both;
-    Recording::targetOfSelection(scenar, two, both);
-    CHECK(!both.box);
-    CHECK(!both.after);
-  });
-}
-
 TEST_CASE("Addresses recorded after a state go into a new box from it, or from a new state of its event", "[recording][addresses][after]")
 {
   run_recording_test([](const score::GUIApplicationContext& ctx) {

@@ -160,6 +160,12 @@ private:
 SCORE_PLUGIN_SCENARIO_EXPORT
 const IntervalModel* boxAt(const ScenarioPresenter& pres, QPointF scenePoint);
 
+//! The state something added after what a menu was opened on starts from: that
+//! state, or one of that event, or of that time sync. A right click selects
+//! nothing in the timeline: what is under it is looked for.
+SCORE_PLUGIN_SCENARIO_EXPORT
+const StateModel* startStateAt(const ScenarioPresenter& pres, QPointF scenePoint);
+
 const StateModel* furthestSelectedState(const Scenario::ProcessModel& scenario);
 const EventModel* furthestSelectedEvent(const Scenario::ScenarioPresenter& scenario);
 const TimeSyncModel* furthestSelectedSync(const Scenario::ScenarioPresenter& scenario);

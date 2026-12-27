@@ -85,15 +85,7 @@ ApplicationPlugin::ApplicationPlugin(const score::GUIApplicationContext& ctx)
       auto* pres = dynamic_cast<Scenario::ScenarioPresenter*>(&lctx.presenter);
       if(!pres)
         return;
-      auto& scenar = const_cast<Scenario::ProcessModel&>(pres->model());
-      RecordMenuTarget target;
-      target.scenario = &scenar;
-      target.point = Scenario::ConvertToScenarioPoint(
-          scenept, pres->zoomRatio(), pres->view().height());
-      // Opened on an element of the scenario (it is selected): into that box,
-      // or after that state
-      targetOfSelection(scenar, lctx.context.selectionStack.currentSelection(), target);
-      addRecordEntries(menu, *this, lctx.context, target);
+      addRecordEntries(menu, *this, lctx.context, targetAt(*pres, scenept));
     });
 
     const auto convert = [](QMenu& menu, QPoint, QPointF scenept,
