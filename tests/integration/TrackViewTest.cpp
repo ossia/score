@@ -7201,16 +7201,26 @@ TEST_CASE("What is dropped or pasted in a clip that is shown goes in it", "[clip
     const auto outputs = [&] { return Nodal::portsNode(content.processes, false); };
     REQUIRE(outputs());
     const auto ports = outputs()->inlets().size();
+
+    if(GENERATE(false, true))
+    {
+      // The other box, whose first port shows it
+      CommandDispatcher<>{f.ctx.commandStack}.submit(
+          f.track.userPorts()->makeAdd(true, Process::PortType::Audio, "b"));
+      score::test::spin(100);
+    }
+    const auto inputs = [&] { return Nodal::portsNode(content.processes, true); };
+    const auto entries = inputs() ? inputs()->outlets().size() : 0;
     const auto inside = content.processes.size(), around = interval.processes.size();
     const auto index = stack.currentIndex();
-
-    SECTION("dropped on the outputs")
+    SECTION("dropped on the outputs, or the inputs if any")
     {
+      const auto box = inputs() ? inputs() : outputs();
       auto& scene = *pres.view().view().scene();
       QPointF at;
       bool found = false;
       for(auto item : scene.items())
-        if(auto n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == outputs())
+        if(auto n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == box)
         {
           at = n->mapToScene(n->contentRect().center());
           found = true;
@@ -7269,6 +7279,7 @@ TEST_CASE("What is dropped or pasted in a clip that is shown goes in it", "[clip
     CHECK(interval.processes.size() == around);
     REQUIRE(outputs());
     CHECK(outputs()->inlets().size() == ports);
+    CHECK((inputs() ? inputs()->outlets().size() : 0) == entries);
     stack.undo();
     CHECK(content.processes.size() == inside);
     pres.setDisplayedInterval(&const_cast<Scenario::IntervalModel&>(interval));
