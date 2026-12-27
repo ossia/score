@@ -12,6 +12,9 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QApplication>
@@ -28,6 +31,10 @@
 
 #include <YSFX/ProcessModel.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(
+    QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    const QString& text = QString(), bool autorep = false, ushort count = 1);
 
 namespace
 {
@@ -72,6 +79,10 @@ mouse_wheel != 0 ? (
 c = gfx_getchar();
 c == 'u' ? (
   slider2 = 50;
+  sliderchange(slider2);
+);
+c == 26 ? (
+  slider2 = 60;
   sliderchange(slider2);
 );
 frames += 1;
@@ -130,6 +141,24 @@ TEST_CASE(
       spin(50);
     }
     CHECK(control(*proc, 2) == 50.);
+
+    // Its undo, not the one of the score
+    {
+      const auto steps = doc->commandStack().currentIndex();
+      for(const int key : {Qt::Key_Z, Qt::Key_Y})
+        CHECK_FALSE(qt_sendShortcutOverrideEvent(
+            win, 0, key, Qt::ControlModifier, key == Qt::Key_Z ? "\x1a" : "\x19"));
+      CHECK_FALSE(qt_sendShortcutOverrideEvent(
+          win, 0, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier, "\x1a"));
+      spin(50);
+      CHECK(doc->commandStack().currentIndex() == steps);
+      QKeyEvent press{
+          QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier, QStringLiteral("\x1a")};
+      QApplication::sendEvent(win, &press);
+      win->repaint();
+      spin(50);
+    }
+    CHECK(control(*proc, 2) == 60.);
 
     {
       auto* y = proc->fx.get();
