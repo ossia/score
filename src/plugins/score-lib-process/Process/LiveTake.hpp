@@ -11,6 +11,7 @@
 
 #include <verdigris>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -77,6 +78,13 @@ public:
   //! shown where it will play
   bool turned{};
   int64_t loopOrigin{};
+  //! Recorded pass after pass, each this long; 0: in one go
+  int64_t passLength{};
+  //! Which one records, from 1; 0 without passes
+  int64_t pass() const noexcept
+  {
+    return passLength > 0 ? std::max<int64_t>(0, end - start - 1) / passLength + 1 : 0;
+  }
 
   //! Audio: the loudest sample of each `peakPeriod` flicks from `start`, 0 to 1
   std::vector<float> peaks;
@@ -130,7 +138,8 @@ public:
 
   //! Draws what was recorded between box dates `from` and `to` in `rect`
   void paintContent(QPainter& p, const QRectF& rect, int64_t from, int64_t to) const;
-  //! "Recording 0:03", "Counting in" or "Waiting"
+  //! "Recording 0:03", "Recording 0:03 x2" in the second pass, "Counting in" or
+  //! "Waiting"
   QString status() const;
 };
 

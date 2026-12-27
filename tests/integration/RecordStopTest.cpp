@@ -316,3 +316,25 @@ TEST_CASE(
     CHECK(std::min(heard, length - heard) <= 2.);
   });
 }
+
+TEST_CASE("What records says which pass it is in", "[recording][live]")
+{
+  using Process::LiveTake;
+  constexpr int64_t second = ossia::flicks_per_second<int64_t>;
+  LiveTake take{nullptr, LiveTake::Audio, "in"};
+  take.recording = true;
+  take.start = 5 * second;
+  take.end = 8 * second;
+  CHECK(take.status() == "Recording 0:03");
+  take.passLength = 2 * second;
+  CHECK(take.pass() == 2);
+  CHECK(take.status() == "Recording 0:03 x2");
+  take.end = 7 * second;
+  CHECK(take.pass() == 1);
+  take.end = take.start;
+  CHECK(take.pass() == 1);
+  take.end = 11 * second + 1;
+  CHECK(take.status() == "Recording 0:06 x4");
+  take.recording = false;
+  CHECK(take.status() == "Waiting");
+}

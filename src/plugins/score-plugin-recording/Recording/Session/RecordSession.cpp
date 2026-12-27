@@ -901,6 +901,10 @@ void RecordSession::updateLiveTakes()
       const double qpb = (num > 0 && den > 0) ? 4. * num / den : 4.;
       return int64_t(std::llround(count * qpb * ossia::quarter_duration<int64_t>));
     };
+    if(m_options.passes != RecordOptions::Passes::One
+       && m_options.target == RecordOptions::Target::ThisBox
+       && s->type != Process::PortType::Texture)
+      live->passLength = bars(m_options.passBars);
     // A take of a number of bars: shown that long, where it will be placed
     if(m_options.lengthBars > 0. && m_options.passes == RecordOptions::Passes::One
        && m_options.target == RecordOptions::Target::ThisBox)

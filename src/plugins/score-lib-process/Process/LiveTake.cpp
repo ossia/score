@@ -112,7 +112,10 @@ QString LiveTake::status() const
   if(!recording)
     return countingIn ? tr("Counting in") : tr("Waiting");
   const int64_t s = std::max<int64_t>(0, end - start) / flicksPerSecond;
-  return tr("Recording %1:%2").arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
+  auto res = tr("Recording %1:%2").arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
+  if(const auto turn = pass(); turn > 0)
+    res += QStringLiteral(" x%1").arg(turn);
+  return res;
 }
 
 void LiveTake::paintContent(
@@ -460,10 +463,30 @@ void LiveTakeNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
   p->setBrush(takeFill(230, 0.1));
   p->drawRoundedRect(r, 3., 3.);
   paintHeader(*p, t, QRectF{r.left(), r.top(), r.width(), 20.});
-  // All of it, at least a few seconds wide
-  const int64_t to = std::max(t.end, t.start + 4 * flicksPerSecond);
   p->setRenderHint(QPainter::Antialiasing, false);
-  t.paintContent(*p, r.adjusted(4., 22., -4., -4.), t.start, to);
+  const QRectF content = r.adjusted(4., 22., -4., -4.);
+  if(const auto turn = t.pass(); turn > 0)
+  {
+    // As long as the loop it will be: what records goes over the pass before it
+    const int64_t from = t.start + (turn - 1) * t.passLength;
+    const double head
+        = content.left() + content.width() * double(t.end - from) / double(t.passLength);
+    const QRectF now{content.topLeft(), QPointF{head, content.bottom()}};
+    t.paintContent(*p, now, from, t.end);
+    if(turn > 1)
+    {
+      p->setOpacity(0.4);
+      t.paintContent(
+          *p, QRectF{QPointF{head, content.top()}, content.bottomRight()},
+          t.end - t.passLength, from);
+      p->setOpacity(1.);
+    }
+    return;
+  }
+  // Its length if it is known, else all of it, at least a few seconds wide
+  const int64_t to = t.length > 0 ? t.start + t.length
+                                  : std::max(t.end, t.start + 4 * flicksPerSecond);
+  t.paintContent(*p, content, t.start, to);
 }
 
 LiveTakeSpan::LiveTakeSpan(LiveTake& take, QGraphicsItem* parent)
@@ -484,9 +507,11 @@ LiveTakeSpan::LiveTakeSpan(LiveTake& take, QGraphicsItem* parent)
 
 void LiveTakeSpan::setGeometry(double zoom, double top, double height)
 {
-  m_zoom = zoom > 0. ? zoom : 1.;
+  zoom = zoom > 0. ? zoom : 1.;
+  height = std::max(24., height);
+  m_zoom = zoom;
   m_top = top;
-  m_height = std::max(24., height);
+  m_height = height;
   layout();
 }
 
