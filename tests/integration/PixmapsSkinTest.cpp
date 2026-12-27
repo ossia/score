@@ -102,7 +102,7 @@ TEST_CASE("The header buttons' cyan follows the skin", "[integration][skin]")
   });
 }
 
-TEST_CASE("Every plus and its text have the color of what is dropped", "[integration][skin]")
+TEST_CASE("Every plus has the color of what is dropped, and its text when it is pointed at", "[integration][skin]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
     auto& skin = score::Skin::instance();
@@ -153,10 +153,17 @@ TEST_CASE("Every plus and its text have the color of what is dropped", "[integra
       check(
           drawn([&](QPainter& p, const QRectF& r) { grid.add(p, r, none); }),
           grid.background, 12);
-      // Its text too
-      check(
-          drawn([&](QPainter& p, const QRectF& r) { grid.emptyArea(p, r, "Process", Rest); }),
-          grid.background, 50);
+      // Its text as the others, until it is pointed at or something is dragged
+      const auto area = [&](Process::Place place) {
+        return drawn([&, place](QPainter& p, const QRectF& r) {
+          grid.emptyArea(p, r, "Process", place);
+        });
+      };
+      const auto orange = Process::addColor(grid.background);
+      check(area(Rest), grid.background, 12);
+      CHECK(count(area(Rest), grid.light) >= 30);
+      for(const auto place : {Hovered, Fits, Lands})
+        CHECK(count(area(place), orange) >= count(area(Rest), orange) + 20);
       check(
           drawn([&](QPainter& p, const QRectF& r) { grid.emptyPlace(p, r, Hovered); }),
           grid.background, 12);
@@ -165,8 +172,22 @@ TEST_CASE("Every plus and its text have the color of what is dropped", "[integra
         Scenario::paintSceneAdd(p, r.center() + QPointF{0.5, 0.5}, grid.background, none);
           }),
           grid.background, 12);
-      check(
-          button.grab().toImage(), QApplication::palette().color(QPalette::Window), 12);
+      {
+        const auto palette = QApplication::palette();
+        const auto window = palette.color(QPalette::Window);
+        const auto look = [&](QEvent::Type type) {
+          QEvent ev{type};
+          QApplication::sendEvent(&button, &ev);
+          return button.grab().toImage();
+        };
+        CHECK(button.text() == "Scene");
+        const auto rest = look(QEvent::Leave);
+        check(rest, window, 12);
+        CHECK(count(rest, palette.color(QPalette::ButtonText)) >= 12);
+        CHECK(count(look(QEvent::Enter), Process::addColor(window))
+              > count(rest, Process::addColor(window)) + 12);
+        look(QEvent::Leave);
+      }
     }
     load("Default");
   });

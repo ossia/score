@@ -404,11 +404,12 @@ void paintAdd(
 {
   const auto& style = Process::GridStyle::instance();
   const auto ink = Process::addColor(style.cell[0]);
+  const bool rest = tile == score::ButtonTile::None;
   p.fillRect(r, style.cell[0]);
   p.fillRect(
       lane ? QRectF{r.x(), r.y(), 3., r.height()}
            : QRectF{r.x(), r.bottom() - 2., r.width(), 2.},
-      ink);
+      rest ? style.label : ink);
   score::paintButtonTile(
       p, lane ? r.adjusted(5., 2., -2., -2.) : r.adjusted(2., 2., -2., -4.),
       score::Skin::instance().WidgetPalette, tile);
@@ -427,7 +428,8 @@ void paintAdd(
   p.fillRect(sign.adjusted(0., half, 0., -half), ink);
   p.fillRect(sign.adjusted(half, 0., -half, 0.), ink);
   if(named)
-    text(p, {sign.right() + gap, in.y(), name + 2., in.height()}, what, QPen{ink});
+    text(p, {sign.right() + gap, in.y(), name + 2., in.height()}, what,
+         QPen{rest ? style.light : ink});
 }
 
 //! What the marks of a clip say

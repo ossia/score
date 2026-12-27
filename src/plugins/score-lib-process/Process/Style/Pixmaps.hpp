@@ -25,9 +25,11 @@ enum class IconState : uint8_t
 [[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor
 iconColor(IconState state, const QColor& ground) noexcept;
 
-//! Of every "+" that adds something, and of its text: that of what can be dropped
+//! Of every "+" that adds something: that of what can be dropped. Its text is as others,
+//! and in this colour while it is pointed at or something is dragged over it
 [[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor addColor(const QColor& ground) noexcept;
-//! The same for the text of a button in a panel, whatever the skin becomes
+//! The same for a button in a panel, whose text is "+" or "+ What", whatever the skin
+//! becomes
 SCORE_LIB_PROCESS_EXPORT void showAsAdd(QAbstractButton& button);
 
 // TODO consider to change them into images,

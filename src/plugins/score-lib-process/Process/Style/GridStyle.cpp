@@ -192,7 +192,7 @@ void GridStyle::emptyArea(
       icon};
   add(p, {all.topLeft(), QSizeF{icon, icon}}, score::ButtonTile::None);
   p.setFont(font);
-  p.setPen(addColor(background));
+  p.setPen(place == Place::Rest ? light : addColor(background));
   score::drawTextIn(p, all.adjusted(icon + gap, 0., 8., 0.), Qt::AlignLeft, text);
 }
 
