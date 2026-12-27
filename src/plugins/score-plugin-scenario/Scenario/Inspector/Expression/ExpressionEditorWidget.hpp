@@ -7,6 +7,8 @@
 #include <QString>
 #include <QWidget>
 
+#include <score_plugin_scenario_export.h>
+
 #include <verdigris>
 
 namespace score
@@ -30,7 +32,7 @@ namespace Scenario
 class SimpleExpressionEditorWidget;
 
 // TODO move in State lib
-class ExpressionEditorWidget : public QWidget
+class SCORE_PLUGIN_SCENARIO_TEST_EXPORT ExpressionEditorWidget : public QWidget
 {
   W_OBJECT(ExpressionEditorWidget)
 public:

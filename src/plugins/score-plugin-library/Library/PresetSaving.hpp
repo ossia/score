@@ -73,7 +73,12 @@ std::optional<QString> saveNewContent(const NewContent& content);
 SCORE_PLUGIN_LIBRARY_EXPORT
 bool saveDroppedContent(NewContent content);
 
-//! The process of the current document that is dragged by its preset button
+//! The data of PresetItemModel::newPresetMime
+SCORE_PLUGIN_LIBRARY_EXPORT
+QByteArray newPresetData(const Process::ProcessModel& proc);
+
+//! The process of the current document that is dragged by its preset button, or that
+//! the new preset dragged was made from
 SCORE_PLUGIN_LIBRARY_EXPORT
 const Process::ProcessModel* draggedProcess(const QMimeData& mime);
 }

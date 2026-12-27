@@ -1,8 +1,8 @@
 // The rows of the Objects panel are the processes that they show.
 #include <Process/ProcessList.hpp>
+
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/Event/SplitEvent.hpp>
-
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/SetProcessPosition.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
@@ -22,8 +22,8 @@
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
-#include <score/actions/ActionManager.hpp>
 
+#include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
@@ -32,10 +32,10 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
+
 #include <ossia/detail/algorithms.hpp>
 
 #include <QAction>
-
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QGraphicsView>
@@ -54,8 +54,8 @@
 #include <score_test/Process.hpp>
 
 #include <catch2/catch_test_macros.hpp>
-#include <algorithm>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <set>
@@ -344,6 +344,156 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("The Objects panel shows merged objects once", "[integration][objects][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& scenario = score::test::base_scenario(*doc);
+    auto& tree = objectsOf(ctx);
+
+    // Two events on a sync, and one on another
+    const auto create = [&](int seconds, double y) {
+      auto* cmd = new Scenario::Command::CreateTimeSync_Event_State{
+          scenario, TimeVal::fromMsecs(1000 * seconds), y};
+      const auto id = cmd->createdEvent();
+      disp.submit(cmd);
+      return id;
+    };
+    const auto first = create(1, 0.2);
+    disp.submit(new Scenario::Command::CreateEvent_State{
+        scenario, scenario.events.at(first).timeSync(), 0.4});
+    const auto other = create(3, 0.8);
+    auto& state = scenario.state(scenario.events.at(other).states().front());
+
+    // The other one selected by its event, then by its state
+    for(const bool byState : {false, true})
+    {
+      INFO(byState);
+      Selection sel{&scenario.events.at(first)};
+      if(byState)
+        sel.append(&state);
+      else
+        sel.append(&scenario.events.at(other));
+      doc->context().selectionStack.pushNewSelection(sel);
+      score::test::settle();
+      disp.submit(new Scenario::Command::MergeEvents{scenario, first, other});
+      score::test::settle();
+
+      std::vector<const void*> rows;
+      for(auto idx = tree.model()->index(0, 0, {}); idx.isValid() && rows.size() < 20;
+          idx = tree.indexBelow(idx))
+        rows.push_back(idx.internalPointer());
+      // The sync, its two events and the three states
+      CHECK(rows.size() == 6);
+      CHECK(std::ranges::count(rows, static_cast<const void*>(&state)) == 1);
+      doc->commandStack().undo();
+      score::test::settle();
+    }
+  });
+}
+
+TEST_CASE("The Objects panel shows the new name of an object", "[integration][objects][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    score::test::settle();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& scenario = score::test::base_scenario(*doc);
+    auto& tree = objectsOf(ctx);
+    const auto key = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
+
+    // The rows that are told to be painted again
+    std::vector<const void*> changed;
+    const auto con = QObject::connect(
+        tree.model(), &QAbstractItemModel::dataChanged, tree.model(),
+        [&](const QModelIndex& from, const QModelIndex& to) {
+      for(int i = from.row(); i <= to.row(); i++)
+        changed.push_back(from.siblingAtRow(i).internalPointer());
+    });
+
+    const auto rename = [&](auto& object, const QString& name) {
+      INFO(name.toStdString());
+      changed.clear();
+      object.metadata().setName(name);
+      score::test::settle();
+      CHECK(changed == std::vector<const void*>{&object});
+      QModelIndex row;
+      for(auto idx = tree.model()->index(0, 0, {}); idx.isValid();
+          idx = tree.indexBelow(idx))
+        if(idx.internalPointer() == &object)
+          row = idx;
+      REQUIRE(row.isValid());
+      CHECK(row.data().toString() == object.metadata().getName());
+      CHECK(object.metadata().getName() == name);
+    };
+
+    auto& interval = score::test::base_interval(*doc);
+    disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+        interval, key, QString{}, QPointF{});
+    doc->context().selectionStack.pushNewSelection({&interval});
+    score::test::settle();
+    rename(interval, "NewInterval");
+    for(auto& proc : interval.processes)
+      rename(proc, QStringLiteral("NewProcess%1").arg(proc.id().val()));
+
+    auto& event = scenario.startEvent();
+    auto& sync = scenario.timeSyncs.at(event.timeSync());
+    auto& state = scenario.state(event.states().front());
+    sync.setActive(true);
+    disp.submit<Scenario::Command::AddStateProcessToState>(state, key);
+    doc->context().selectionStack.pushNewSelection({&state});
+    score::test::settle();
+    rename(sync, "NewSync");
+    rename(event, "NewEvent");
+    rename(state, "NewState");
+    rename(*state.stateProcesses.begin(), "NewStateProcess");
+
+    // Not shown anymore
+    changed.clear();
+    interval.metadata().setName("Other");
+    CHECK(changed.empty());
+    QObject::disconnect(con);
+  });
+}
+
+TEST_CASE("The Objects panel scrolls to what is selected elsewhere", "[integration][objects][gui][selection]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& interval = score::test::base_interval(*doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    while(interval.processes.size() < 60)
+      disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+          interval, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), QString{},
+          QPointF{});
+    auto& tree = objectsOf(ctx);
+    auto& stack = doc->context().selectionStack;
+    // In the panel of the tests there is no room for one row
+    tree.setFixedSize(300, 200);
+    stack.pushNewSelection({&interval});
+    score::test::settle();
+    const auto processes = orderOf(interval.processes);
+    for(const auto p : {processes.back(), processes.front(), processes[40]})
+    {
+      stack.pushNewSelection({const_cast<Process::ProcessModel*>(p)});
+      score::test::settle();
+      const auto rows = rowsOf(tree);
+      const auto row = std::ranges::find(rows, p, &processOf);
+      REQUIRE(row != rows.end());
+      const auto view = tree.viewport()->rect();
+      const auto place = tree.visualRect(*row);
+      CAPTURE(view.width(), view.height(), place.x(), place.y(), place.width());
+      REQUIRE(view.height() > place.height());
+      CHECK(place.top() >= 0);
+      CHECK(place.bottom() <= view.bottom());
+    }
+  });
+}
+
 namespace
 {
 //! Whether the rows are a tree: each object once, under the parent that it names.
@@ -521,6 +671,8 @@ struct Syncs
         {"desynchronize the last event",
          [=, this] { return new SplitTimeSync{syncOf(c), {d}}; }},
         {"desynchronize all", [=, this] { return new SplitWholeSync{syncOf(c)}; }},
+        {"merge events of one sync", [=, this] { return new MergeEvents{scenario, a, b}; }},
+        {"merge them the other way", [=, this] { return new MergeEvents{scenario, b, a}; }},
         {"merge events of two syncs", [=, this] { return new MergeEvents{scenario, b, f}; }},
         {"merge syncs",
          [=, this] { return new MergeTimeSyncs{scenario, syncOf(f).id(), syncOf(e).id()}; }},
@@ -570,72 +722,6 @@ struct Syncs
     }}};
   }
 };
-}
-
-TEST_CASE("The Objects panel shows merged objects once", "[integration][objects][gui]")
-{
-  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
-    score::Document* doc = score::test::new_document(ctx);
-    REQUIRE(doc);
-    CommandDispatcher<> disp{doc->context().commandStack};
-    auto& scenario = score::test::base_scenario(*doc);
-    auto& tree = objectsOf(ctx);
-
-    // Two events on a sync, and one on another
-    const auto create = [&](int seconds, double y) {
-      auto* cmd = new Scenario::Command::CreateTimeSync_Event_State{
-          scenario, TimeVal::fromMsecs(1000 * seconds), y};
-      const auto id = cmd->createdEvent();
-      disp.submit(cmd);
-      return id;
-    };
-    const auto first = create(1, 0.2);
-    disp.submit(new Scenario::Command::CreateEvent_State{
-        scenario, scenario.events.at(first).timeSync(), 0.4});
-    const auto other = create(3, 0.8);
-    auto& state = scenario.state(scenario.events.at(other).states().front());
-
-    // The other one selected by its event, then by its state
-    for(const bool byState : {false, true})
-    {
-      INFO(byState);
-      Selection sel{&scenario.events.at(first)};
-      if(byState)
-        sel.append(&state);
-      else
-        sel.append(&scenario.events.at(other));
-
-      // Without the panel first: it could follow wrong rows for ever
-      {
-        doc->context().selectionStack.pushNewSelection({});
-        score::test::settle();
-        Scenario::ObjectItemModel model{doc->context(), nullptr};
-        bool tree = true;
-        QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&] {
-          tree &= isTree(model);
-        });
-        model.setSelected(sel.toList());
-        disp.submit(new Scenario::Command::MergeEvents{scenario, first, other});
-        doc->commandStack().undo();
-        REQUIRE(tree);
-      }
-
-      doc->context().selectionStack.pushNewSelection(sel);
-      score::test::settle();
-      disp.submit(new Scenario::Command::MergeEvents{scenario, first, other});
-      score::test::settle();
-
-      std::vector<const void*> rows;
-      for(auto idx = tree.model()->index(0, 0, {}); idx.isValid() && rows.size() < 20;
-          idx = tree.indexBelow(idx))
-        rows.push_back(idx.internalPointer());
-      // The sync, its two events and the three states
-      CHECK(rows.size() == 6);
-      CHECK(std::ranges::count(rows, static_cast<const void*>(&state)) == 1);
-      doc->commandStack().undo();
-      score::test::settle();
-    }
-  });
 }
 
 TEST_CASE("The objects are a tree at every moment of a command", "[integration][objects][gui]")
@@ -903,70 +989,5 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
           *tree.model(), doc->context().selectionStack.currentSelection().toList(),
           doc->context()));
     }
-  });
-}
-
-TEST_CASE("The Objects panel shows the new name of an object", "[integration][objects][gui]")
-{
-  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
-    score::Document* doc = score::test::new_document(ctx);
-    REQUIRE(doc);
-    score::test::settle();
-    CommandDispatcher<> disp{doc->context().commandStack};
-    auto& scenario = score::test::base_scenario(*doc);
-    auto& tree = objectsOf(ctx);
-    const auto key = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
-
-    // The rows that are told to be painted again
-    std::vector<const void*> changed;
-    const auto con = QObject::connect(
-        tree.model(), &QAbstractItemModel::dataChanged, tree.model(),
-        [&](const QModelIndex& from, const QModelIndex& to) {
-      for(int i = from.row(); i <= to.row(); i++)
-        changed.push_back(from.siblingAtRow(i).internalPointer());
-    });
-
-    const auto rename = [&](auto& object, const QString& name) {
-      INFO(name.toStdString());
-      changed.clear();
-      object.metadata().setName(name);
-      score::test::settle();
-      CHECK(changed == std::vector<const void*>{&object});
-      QModelIndex row;
-      for(auto idx = tree.model()->index(0, 0, {}); idx.isValid();
-          idx = tree.indexBelow(idx))
-        if(idx.internalPointer() == &object)
-          row = idx;
-      REQUIRE(row.isValid());
-      CHECK(row.data().toString() == object.metadata().getName());
-      CHECK(object.metadata().getName() == name);
-    };
-
-    auto& interval = score::test::base_interval(*doc);
-    disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
-        interval, key, QString{}, QPointF{});
-    doc->context().selectionStack.pushNewSelection({&interval});
-    score::test::settle();
-    rename(interval, "NewInterval");
-    for(auto& proc : interval.processes)
-      rename(proc, QStringLiteral("NewProcess%1").arg(proc.id().val()));
-
-    auto& event = scenario.startEvent();
-    auto& sync = scenario.timeSyncs.at(event.timeSync());
-    auto& state = scenario.state(event.states().front());
-    sync.setActive(true);
-    disp.submit<Scenario::Command::AddStateProcessToState>(state, key);
-    doc->context().selectionStack.pushNewSelection({&state});
-    score::test::settle();
-    rename(sync, "NewSync");
-    rename(event, "NewEvent");
-    rename(state, "NewState");
-    rename(*state.stateProcesses.begin(), "NewStateProcess");
-
-    // Not shown anymore
-    changed.clear();
-    interval.metadata().setName("Other");
-    CHECK(changed.empty());
-    QObject::disconnect(con);
   });
 }

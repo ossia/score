@@ -21,12 +21,14 @@
 #include <Scenario/Commands/Interval/SetMinDuration.hpp>
 #include <Scenario/Commands/Interval/SetRigidity.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
 #include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
@@ -64,12 +66,15 @@
 #include <QDoubleSpinBox>
 #include <QFocusEvent>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QStyle>
 #include <QStyleOptionSpinBox>
+#include <QTableView>
+#include <QTreeView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
@@ -1173,7 +1178,7 @@ TEST_CASE("A comment being typed stays when the label changes", "[integration][i
     auto* label = f.window.findChild<QLineEdit*>("ObjectLabel");
     REQUIRE(comment);
     REQUIRE(label);
-    comment->setPlainText("louder here");
+    comment->textCursor().insertText("louder here");
     label->setText("Intro");
     Q_EMIT label->editingFinished();
     CHECK(f.interval->metadata().getLabel() == "Intro");
@@ -1452,6 +1457,150 @@ TEST_CASE("The rows stay at the top after an empty panel", "[integration][inspec
     REQUIRE(score::test::wait_until([&] { return color() != nullptr; }));
     score::test::settle(3);
     CHECK(color()->mapTo(panel, QPoint{}).y() == top);
+  });
+}
+
+namespace
+{
+State::MessageList messages(const char* device, int count)
+{
+  State::MessageList res;
+  for(int i = 0; i < count; i++)
+    res.push_back(
+        {State::AddressAccessor{State::Address{
+             QString::fromLatin1(device), {QStringLiteral("a_parameter_%1").arg(i)}}},
+         ossia::value{float(i)}});
+  return res;
+}
+
+//! Drags the border at the right of a section
+void dragBorder(QHeaderView& header, int section, int by)
+{
+  auto& w = *header.viewport();
+  const QPoint from{
+      header.sectionViewportPosition(section) + header.sectionSize(section) - 1,
+      w.height() / 2};
+  const QPoint to = from + QPoint{by, 0};
+  const auto send = [&](QEvent::Type type, QPoint at, Qt::MouseButtons buttons) {
+    QMouseEvent e{
+        type,
+        QPointF{at},
+        QPointF{w.mapToGlobal(at)},
+        type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+        buttons,
+        Qt::NoModifier};
+    QApplication::sendEvent(&w, &e);
+  };
+  send(QEvent::MouseMove, from, Qt::NoButton);
+  send(QEvent::MouseButtonPress, from, Qt::LeftButton);
+  send(QEvent::MouseMove, to, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, to, Qt::NoButton);
+}
+}
+
+TEST_CASE("The list of messages follows the state", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    f.inspect(*f.end);
+    f.window.findChild<QAbstractButton*>("MessageList")->click();
+    auto* list = f.window.findChild<QTreeView*>("MessageListView");
+    REQUIRE(list);
+    REQUIRE(list->isVisible());
+    const auto rows = [&] {
+      score::test::settle(3);
+      // What the view has, as it draws and measures it
+      list->grab();
+      return list->model()->rowCount();
+    };
+    // There is room to drop something on it
+    CHECK(list->viewport()->height() > 100);
+    const auto text = [&](int row) {
+      return list->model()->index(row, 0).data().toString();
+    };
+    CHECK(rows() == 0);
+
+    auto& stack = f.doc.commandStack();
+    const auto add = [&](State::MessageList m) {
+      CommandDispatcher<>{f.doc.context().commandStack}.submit(
+          new Scenario::Command::AddMessagesToState{*f.end, std::move(m)});
+    };
+    add(messages("first", 3));
+    CHECK(rows() == 3);
+    list->selectAll();
+    list->setCurrentIndex(list->model()->index(2, 1));
+    add(messages("second", 4));
+    CHECK(rows() == 7);
+    CHECK(text(0) == "first:/a_parameter_0");
+
+    // An edited value
+    auto changed = messages("first", 1);
+    changed[0].value = 12.f;
+    add(changed);
+    CHECK(rows() == 7);
+    CHECK(list->model()->index(0, 1).data().toString().startsWith("12"));
+
+    list->setCurrentIndex(list->model()->index(6, 1));
+    stack.undo();
+    stack.undo();
+    CHECK(rows() == 3);
+    stack.undo();
+    CHECK(rows() == 0);
+    stack.redo();
+    CHECK(rows() == 3);
+  });
+}
+
+TEST_CASE("The columns of the messages can be resized", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    for(const char* name : {"MessageTree", "MessageList"})
+    {
+      INFO(name);
+      Fixture f{ctx};
+      const auto add = [&](const char* device, int count) {
+        CommandDispatcher<>{f.doc.context().commandStack}.submit(
+            new Scenario::Command::AddMessagesToState{
+                *f.end, messages(device, count)});
+        score::test::settle(3);
+      };
+      add("a", 3);
+      f.inspect(*f.end);
+      f.window.findChild<QAbstractButton*>(name)->click();
+      score::test::settle(3);
+
+      auto* tree = f.window.findChild<QTreeView*>(QLatin1String{name} + "View");
+      REQUIRE(tree);
+      auto* header = tree->header();
+      const QAbstractItemView* view = tree;
+      REQUIRE(header->isVisible());
+      CHECK(header->defaultAlignment() == (Qt::AlignLeft | Qt::AlignVCenter));
+
+      // As wide as the addresses, and all of it is used
+      const int first = header->sectionSize(0);
+      CHECK(first >= view->sizeHintForColumn(0));
+      CHECK(header->length() == header->width());
+
+      // Too long for the panel: the value stays in sight
+      add("a_device_with_a_name_that_is_much_longer_than_what_the_panel_can_show", 3);
+      CHECK(header->sectionSize(0) < header->width());
+      CHECK(header->length() == header->width());
+
+      const int before = header->sectionSize(0);
+      dragBorder(*header, 0, -60);
+      const int chosen = header->sectionSize(0);
+      CHECK(chosen == before - 60);
+      CHECK(header->length() == header->width());
+
+      f.window.resize(f.window.width() + 80, f.window.height());
+      score::test::settle(3);
+      CHECK(header->sectionSize(0) == chosen);
+      CHECK(header->length() == header->width());
+      add("b", 2);
+      CHECK(header->sectionSize(0) == chosen);
+      f.undo();
+      CHECK(header->sectionSize(0) == chosen);
+    }
   });
 }
 

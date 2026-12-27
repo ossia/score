@@ -23,6 +23,14 @@ public:
   RemoveMessageNodes(
       const Scenario::StateModel& model,
       const std::vector<const Process::MessageNode*>&);
+  enum ValuesOnly
+  {
+    KeepBelow
+  };
+  //! What is below them stays
+  RemoveMessageNodes(
+      const Scenario::StateModel& model, const std::vector<const Process::MessageNode*>&,
+      ValuesOnly);
 
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;

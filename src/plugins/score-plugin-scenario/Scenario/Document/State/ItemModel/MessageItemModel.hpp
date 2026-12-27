@@ -82,6 +82,10 @@ public:
 
   Qt::ItemFlags flags(const QModelIndex& index) const override;
 
+  //! The last names of an address, given as "stage/front/spot.0" up to the one of the
+  //! node: what is below them follows. One undo step.
+  bool rename(const node_type& node, int names, const QString& text);
+
   const StateModel& stateModel;
 
   using QAbstractItemModel::beginInsertRows;
@@ -94,8 +98,14 @@ public:
 public:
   void userMessage(const State::Message& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, userMessage, arg_1)
+  //! Once, after the dataChanged of the values that were replaced
+  void valuesReplaced() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, valuesReplaced)
 
 private:
+  template <typename Tree>
+  void setTree(Tree&& tree);
+  void replaceValues(node_type& current, const node_type& tree);
+
   node_type m_rootNode;
 };
 

@@ -5,8 +5,10 @@
 
 #include <Library/LibrarySettings.hpp>
 #include <Library/PresetFile.hpp>
+#include <Library/PresetItemModel.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/File.hpp>
@@ -255,6 +257,15 @@ bool saveDroppedContent(NewContent content)
   QTimer::singleShot(
       0, qApp, [content = std::move(content)] { saveNewContent(content); });
   return true;
+}
+
+QByteArray newPresetData(const Process::ProcessModel& proc)
+{
+  JSONReader r;
+  r.stream.StartObject();
+  r.obj["Path"] = score::IDocument::path(proc);
+  r.stream.EndObject();
+  return r.toByteArray();
 }
 
 const Process::ProcessModel* draggedProcess(const QMimeData& mime)

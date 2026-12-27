@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "StateInspectorWidget.hpp"
 
+#include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/Cohesion/RefreshStates.hpp>
 #include <Scenario/Commands/Cohesion/SnapshotParameters.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -68,6 +69,25 @@ public:
   {
     return static_cast<MessageItemModel*>(sourceModel());
   }
+
+  void setSourceModel(QAbstractItemModel* model) override
+  {
+    beginResetModel();
+    if(auto* old = sourceModel())
+      old->disconnect(this);
+    QAbstractProxyModel::setSourceModel(model);
+    if(model)
+    {
+      // The messages only change all at once
+      connect(
+          model, &QAbstractItemModel::modelAboutToBeReset, this,
+          [this] { beginResetModel(); });
+      connect(
+          model, &QAbstractItemModel::modelReset, this, [this] { endResetModel(); });
+    }
+    endResetModel();
+  }
+
   QModelIndex index(int row, int column, const QModelIndex& parent) const override
   {
     if(parent == QModelIndex{})
@@ -328,36 +348,12 @@ StateInspectorWidget::StateInspectorWidget(
   {
     auto section = new Inspector::Section{tr("Messages"), this};
     auto stack = new QStackedWidget;
-    // list view
-
-    auto lv = new QTableView{this};
-    lv->verticalHeader()->hide();
-    lv->horizontalHeader()->setCascadingSectionResizes(true);
-    lv->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    lv->horizontalHeader()->setStretchLastSection(true);
-    lv->setAlternatingRowColors(true);
-    lv->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    lv->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    lv->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
-    lv->verticalHeader()->setDefaultSectionSize(14);
-
-    auto proxy = new MessageListProxy{this};
-    proxy->setSourceModel(&m_model.messages());
-    lv->setModel(proxy);
-    lv->setItemDelegate(new ValueItemDelegate{1, lv});
-
-    // tree view
-    auto tv = new MessageTreeView{m_model, this};
-    tv->header()->setCascadingSectionResizes(true);
-    tv->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    tv->header()->setStretchLastSection(true);
-    tv->setAlternatingRowColors(true);
-    tv->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    tv->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    tv->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
-
-    stack->addWidget(tv);
-    stack->addWidget(lv);
+    auto tree = new MessageTreeView{m_model, this};
+    tree->setObjectName(QStringLiteral("MessageTreeView"));
+    stack->addWidget(tree);
+    auto list = new MessageTreeView{m_model, this, MessageTreeView::Look::List};
+    list->setObjectName(QStringLiteral("MessageListView"));
+    stack->addWidget(list);
     section->addWidget(stack);
 
     // The two views of the messages, in the header of the section
