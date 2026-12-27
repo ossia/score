@@ -223,7 +223,7 @@ void ObjectItemModel::followProcesses(const Processes& processes)
     watchProcess(proc);
 }
 
-void ObjectItemModel::removeNestedRoots()
+ossia::hash_set<const QObject*> ObjectItemModel::nestedRoots() const
 {
   ossia::hash_set<const QObject*> nested;
   const auto addStates = [&](const EventModel& ev, const ScenarioInterface& scenar) {
@@ -248,7 +248,7 @@ void ObjectItemModel::removeNestedRoots()
       addStates(*ev, Scenario::parentScenario(*ev));
     }
   }
-  m_root.removeIf([&](const QObject* obj) { return nested.contains(obj); });
+  return nested;
 }
 
 void ObjectItemModel::setupRows()
@@ -257,8 +257,10 @@ void ObjectItemModel::setupRows()
   m_rowOf.clear();
   // The first one has no object: its children are the roots
   m_rows.emplace_back();
+  const auto nested = nestedRoots();
   for(const auto* obj : std::as_const(m_root))
-    addRow(*obj, 0);
+    if(!nested.contains(obj))
+      addRow(*obj, 0);
 }
 
 void ObjectItemModel::addRow(const QObject& object, int parent)
@@ -320,9 +322,14 @@ void ObjectItemModel::setupConnections()
     return;
   m_aliveMap.clear();
 
+  const auto nested = nestedRoots();
   for(auto obj : m_root)
   {
-    if(auto cst = qobject_cast<const Scenario::IntervalModel*>(obj))
+    if(nested.contains(obj))
+    {
+      // Followed with the root it is under, until it leaves it
+    }
+    else if(auto cst = qobject_cast<const Scenario::IntervalModel*>(obj))
     {
       follow(*cst);
       followProcesses(cst->processes);
@@ -387,6 +394,8 @@ void ObjectItemModel::setupConnections()
       setupConnections();
       setupRows();
       endResetModel();
+
+      changed();
     }));
   }
 }

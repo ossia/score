@@ -73,8 +73,8 @@ private:
   QModelIndex indexOf(const QObject* object) const;
   template <typename Processes>
   void followProcesses(const Processes& processes);
-  //! What came under another root, as a merged event, is only shown there
-  void removeNestedRoots();
+  //! What is under another root, as a merged event: only shown there meanwhile
+  ossia::hash_set<const QObject*> nestedRoots() const;
   void setupConnections();
   void setupRows();
   void addRow(const QObject& object, int parent);
@@ -89,7 +89,6 @@ private:
     beginResetModel();
     cleanConnections();
 
-    removeNestedRoots();
     setupConnections();
     setupRows();
     endResetModel();

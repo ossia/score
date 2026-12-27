@@ -40,6 +40,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMimeData>
+#include <QPointer>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
@@ -647,6 +648,9 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
         wrong += !isTree(model);
       });
       model.setSelected(s.all());
+      std::vector<QPointer<const QObject>> selected;
+      for(const auto* obj : s.all())
+        selected.emplace_back(obj);
       const auto check = [&](const char* when) {
         INFO(when);
         CHECK(wrong == 0);
@@ -673,9 +677,11 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       check("done");
       stack.undo();
       check("undone");
-      // What was removed is another object once it is back: not a root anymore
-      if(!QString{name}.startsWith("remove") && !QString{name}.startsWith("merge")
-         && !QString{name}.startsWith("desynchronize"))
+      // Everything is there again, unless what was selected was removed: what an undo
+      // puts back is another object, which is not selected
+      const bool alive = std::ranges::none_of(selected, &QPointer<const QObject>::isNull);
+      CHECK((alive || QString{name}.startsWith("remove")));
+      if(alive)
         CHECK(rows() == before);
       stack.redo();
       check("redone");
@@ -683,6 +689,25 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
       check("undone again");
     }
     REQUIRE_FALSE(broken);
+
+    // An event and its state have the same rows whichever comes first, which depends
+    // on where they are in memory
+    for(int i = 0; i < 12; i++)
+    {
+      const auto id = s.sync(20 + i, 0.5);
+      const IdentifiedObjectAbstract* event = &s.scenario.events.at(id);
+      const IdentifiedObjectAbstract* state = &s.scenario.states.at(s.stateOf(id, 0));
+      Scenario::ObjectItemModel model{doc->context(), nullptr};
+      model.setSelected(i % 2 ? QList{state, event} : QList{event, state});
+      CHECK(isTree(model));
+      REQUIRE(model.rowCount({}) == 1);
+      const auto top = model.index(0, 0, {});
+      CHECK(top.internalPointer() == event);
+      REQUIRE(model.rowCount(top) == 1);
+      CHECK(model.index(0, 0, top).internalPointer() == state);
+    }
+    for(int i = 0; i < 12; i++)
+      stack.undo();
 
     // Then with it, and several objects selected
     auto& tree = objectsOf(ctx);
@@ -707,6 +732,23 @@ TEST_CASE("The objects are a tree at every moment of a command", "[integration][
         if(i == 0)
           stack.redo();
       }
+    }
+
+    // Synchronized: the one that stays is still unfolded and highlighted
+    {
+      auto& kept = s.syncOf(s.e);
+      doc->context().selectionStack.pushNewSelection({&kept, &s.syncOf(s.f)});
+      score::test::settle();
+      s.disp.submit(new Scenario::Command::MergeTimeSyncs{
+          s.scenario, s.syncOf(s.f).id(), kept.id()});
+      score::test::settle();
+      REQUIRE(tree.model()->rowCount() == 1);
+      const auto row = tree.model()->index(0, 0, {});
+      REQUIRE(row.internalPointer() == &kept);
+      CHECK(tree.isExpanded(row));
+      CHECK(tree.selectionModel()->isSelected(row));
+      stack.undo();
+      score::test::settle();
     }
 
     // "Desynchronize" in the inspector of a state: an event of several states is split,
