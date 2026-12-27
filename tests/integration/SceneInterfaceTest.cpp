@@ -56,6 +56,7 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/TextItem.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -68,6 +69,7 @@
 #include <ossia-qt/metatypes.hpp>
 
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <qpa/qplatformdrag.h>
 #include <qpa/qwindowsysteminterface.h>
@@ -91,6 +93,7 @@
 #include <QPlainTextEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QMainWindow>
 #include <QStatusTipEvent>
@@ -2441,8 +2444,11 @@ TEST_CASE("the scenes of a box under its header", "[integration][scenes][markers
     const double unfolded = box.getHeight();
     box.setSmallViewVisible(false);
     process_events();
-    CHECK(!shown().sceneRow());
-    CHECK(box.getHeight() < unfolded - Scenario::SceneRow::Height + 1.);
+    // Folded, its scenes are still there
+    REQUIRE(shown().sceneRow());
+    CHECK(shown().sceneRow()->y() + Scenario::SceneRow::Height <= header());
+    CHECK(header() == slot + taken);
+    CHECK(box.getHeight() < unfolded);
     REQUIRE(button());
     CHECK(button()->readout().playing() == 0);
     CHECK(button()->readout().waiting() == -1);

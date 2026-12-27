@@ -42,7 +42,7 @@ public:
   SceneRow(const IntervalModel& interval, QGraphicsItem* parent);
   ~SceneRow() override;
 
-  //! Whether the box of the interval has one: it has scenes, and is not folded.
+  //! Whether the box of the interval has one: it has scenes. Folded too.
   static bool shownInBox(const IntervalModel& interval) noexcept;
 
   int type() const override { return Type; }

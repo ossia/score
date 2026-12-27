@@ -249,8 +249,7 @@ void SceneRow::repaint(const QRectF& r)
 
 bool SceneRow::shownInBox(const IntervalModel& interval) noexcept
 {
-  return interval.scenes()
-         && (interval.smallViewVisible() || interval.processes.empty());
+  return interval.scenes();
 }
 
 SceneRow::~SceneRow()
