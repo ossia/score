@@ -3,6 +3,7 @@
 
 #include <score/widgets/ApplicationStyle.hpp>
 
+#include <QColor>
 #include <QObject>
 #include <QRectF>
 #include <QString>
@@ -33,6 +34,8 @@ struct PatternTab
 {
   //! -1: the scene has none
   int pattern{-1};
+  //! Before its name: of the scene or of the pattern
+  int number{};
   std::optional<Id<Process::Scene>> scene;
   //! That can be typed: of the scene or of the pattern
   QString name;
@@ -42,7 +45,16 @@ struct PatternTab
   bool same{};
   //! Nothing in it, or no scene for it
   bool dim{};
+  //! No scene plays it
+  bool spare{};
+  //! Of the scene; without one, that of what is on
+  std::optional<QColor> color;
   static constexpr double DimOpacity = 0.7;
+
+  //! For all of it, at most `most`
+  [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT double width(double most) const;
+  SCORE_PLUGIN_SCENARIO_EXPORT void
+  paint(QPainter& p, const QRectF& r, bool shown, bool hovered) const;
 };
 //! In the order in which they are shown
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT std::vector<PatternTab>

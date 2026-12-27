@@ -21,6 +21,7 @@
 
 #include <Process/Commands/SetControlValue.hpp>
 #include <Process/Style/GridStyle.hpp>
+#include <Process/Style/NumberedLabel.hpp>
 
 #include <Scenario/Document/Interval/PatternRow.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
@@ -4073,13 +4074,11 @@ TEST_CASE(
     list.resize(2, list[0]);
     list[1].name = "Fills";
     disp.submit(new EditPatterns{m, list, 0});
-    const auto& skin = score::Skin::instance();
 
     // Its number, then its name
-    const QFontMetricsF font{skin.Medium8Pt};
     CHECK(
         e.view->rect({Part::PatternTab, 1}).width()
-        == std::ceil(font.horizontalAdvance("1 - Fills")) + 10.);
+        == Process::NumberedLabel{1, "Fills"}.width + 10.);
 
     for(int i = 0; i < 12; i++)
       disp.submit(new Scenario::Command::AddScene{

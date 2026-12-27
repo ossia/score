@@ -76,7 +76,7 @@ public:
     Plus,
     Minus
   } sign{};
-  bool dim{};
+  std::optional<Scenario::PatternTab> tab;
 
   //! `filled` draws its background at rest too, as the pattern bank does.
   Button(const QString& text, const QString& tip, bool filled, QWidget* parent)
@@ -114,10 +114,10 @@ private:
     {
       const auto& style = Process::GridStyle::instance();
       const QRectF r{rect()};
-      if(dim && !on)
-        p.setOpacity(Scenario::PatternTab::DimOpacity);
-      style.toggle(p, r, text(), on, hovered);
-      p.setOpacity(1.);
+      if(tab)
+        tab->paint(p, r, on, hovered);
+      else
+        style.toggle(p, r, text(), on, hovered);
       if(playing != Playing::No)
         style.playingMark(p, r, on, playing == Playing::Next);
       return;
@@ -1047,15 +1047,10 @@ void Editor::updateBank()
     auto b = static_cast<Button*>(m_bankButtons[i]);
     const auto& tab = tabs[i];
     const int n = tab.pattern;
-    // Room for three digits, or for the start of a name
-    const QFontMetrics fm{b->font()};
-    const int digits = fm.horizontalAdvance(QStringLiteral("000"));
-    const QString text
-        = fm.elidedText(tab.text, Qt::ElideRight, 4 * digits);
-    b->setText(text);
+    b->setText(tab.text);
     b->setToolTip(tab.toolTip);
-    b->dim = tab.dim;
-    b->setFixedWidth(std::max(digits, fm.horizontalAdvance(text)) + 14);
+    b->tab = tab;
+    b->setFixedWidth(std::max(30, int(tab.width(110.))));
     b->playing = n < 0                               ? Button::Playing::No
                  : n == m_playing                    ? Button::Playing::Now
                  : n == m_pending || n == m_waiting ? Button::Playing::Next

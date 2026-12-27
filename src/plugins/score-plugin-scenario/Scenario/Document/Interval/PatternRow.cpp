@@ -14,6 +14,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 
@@ -38,7 +39,58 @@ namespace
 {
 constexpr double tab_height = 16.;
 constexpr double tab_width = 22.;
+constexpr double tab_margin = 5.;
 constexpr double max_tab_width = 90.;
+}
+
+//! Around the number and the name: the same as that of another, or left out
+static QString signOf(const PatternTab& tab)
+{
+  return tab.same ? QStringLiteral("=") : tab.spare ? QStringLiteral("(") : QString{};
+}
+
+static double signWidth(const PatternTab& tab)
+{
+  const auto sign = signOf(tab);
+  return sign.isEmpty() ? 0.
+                        : std::ceil(QFontMetricsF{score::Skin::instance().Medium8Pt}
+                                        .horizontalAdvance(sign))
+                              + 2.;
+}
+
+double PatternTab::width(double most) const
+{
+  const double around = 2. * tab_margin + signWidth(*this) * (spare ? 2. : 1.);
+  return std::max(
+      around + Process::NumberedLabel{number, name, most - around}.width, tab_width - 2.);
+}
+
+void PatternTab::paint(QPainter& p, const QRectF& r, bool shown, bool hovered) const
+{
+  const auto& style = Process::GridStyle::instance();
+  const double opacity = p.opacity();
+  if(dim && !shown)
+    p.setOpacity(DimOpacity * opacity);
+  style.toggle(p, r, {}, shown, hovered);
+  const double sign = signWidth(*this);
+  const Process::NumberedLabel label{
+      number, name, r.width() - 2. * tab_margin - sign * (spare ? 2. : 1.)};
+  const double all = label.width + sign * (spare ? 2. : 1.);
+  const double x = r.x() + std::round((r.width() - all) / 2.);
+  const auto ink = style.buttonText(shown);
+  if(sign > 0.)
+  {
+    p.setFont(score::Skin::instance().Medium8Pt);
+    p.setPen(ink);
+    score::drawTextIn(p, {x, r.y(), sign, r.height()}, Qt::AlignLeft, signOf(*this));
+    if(spare)
+      score::drawTextIn(
+          p, {x + all - sign, r.y(), sign, r.height()}, Qt::AlignRight,
+          QStringLiteral(")"));
+  }
+  const auto ground = shown ? style.on : hovered ? style.hoveredButton : style.cell[0];
+  label.paint(p, {x + sign, r.y(), label.width, r.height()}, ground, color.value_or(style.on), ink);
+  p.setOpacity(opacity);
 }
 
 PatternRow::PatternRow(const Process::ControlInlet& inlet, QObject* parent)
@@ -67,7 +119,6 @@ PatternRow::~PatternRow() = default;
 
 void PatternRow::layout()
 {
-  const QFontMetricsF font{score::Skin::instance().Medium8Pt};
   m_tabs = patternTabs(m_inlet);
   m_edges.clear();
   m_edges.reserve(m_tabs.size() + 1);
@@ -75,8 +126,7 @@ void PatternRow::layout()
   for(const auto& tab : m_tabs)
   {
     m_edges.push_back(x);
-    x += std::clamp(
-        std::ceil(font.horizontalAdvance(tab.text)) + 12., tab_width, max_tab_width);
+    x += tab.width(max_tab_width - 2.) + 2.;
   }
   m_edges.push_back(x);
 }
@@ -174,11 +224,11 @@ void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
 {
   const auto& style = Process::GridStyle::instance();
   const double room = end();
-  const double opacity = p.opacity();
   p.save();
-  p.setFont(score::Skin::instance().Medium8Pt);
+  p.setRenderHint(QPainter::Antialiasing, false);
+  // As that of the names of the lanes under it, up to the gap over the steps
+  p.fillRect(QRectF{0., 0., m_width, m_y + Height - 3.}, style.background);
   p.setRenderHint(QPainter::Antialiasing, true);
-  const QFontMetricsF font{p.font()};
   p.setClipRect(QRectF{0., m_y, room, Height}, Qt::IntersectClip);
   for(int i = 0; i < std::ssize(m_tabs); i++)
   {
@@ -188,12 +238,7 @@ void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
       continue;
     const auto& tab = m_tabs[i];
     const bool shown = tab.pattern >= 0 && tab.pattern == m_shown;
-    if(tab.dim && !shown)
-      p.setOpacity(PatternTab::DimOpacity * opacity);
-    style.toggle(
-        p, r, font.elidedText(tab.text, Qt::ElideRight, r.width() - 6.), shown,
-        hovered == h);
-    p.setOpacity(opacity);
+    tab.paint(p, r, shown, hovered == h);
     if(tab.pattern >= 0
        && (tab.pattern == m_playing || tab.pattern == m_next || tab.pattern == m_waiting))
       style.playingMark(p, r, shown, tab.pattern != m_playing);
@@ -256,6 +301,7 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
     {
       res.push_back(
           {.pattern = i,
+           .number = i,
            .name = p.name,
            .text = Process::numberedText(i, p.name),
            .toolTip = patternTabToolTip(i, p.name),
@@ -269,7 +315,12 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
   const auto played = scenePatterns(inlet);
   for(int i = 0; i < std::ssize(scenes); i++)
   {
-    PatternTab tab{.pattern = played[i], .scene = scenes[i].id, .name = scenes[i].name};
+    PatternTab tab{
+        .pattern = played[i],
+        .number = i,
+        .scene = scenes[i].id,
+        .name = scenes[i].name,
+        .color = scenes[i].color.getBrush().color()};
     const auto text = Process::sceneText(i, tab.name);
     tab.text = text;
     tab.toolTip = text;
@@ -288,11 +339,13 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
     if(!ossia::contains(played, i))
       res.push_back(
           {.pattern = i,
+           .number = i,
            .name = patterns[i].name,
            .text = QStringLiteral("(%1)").arg(Process::numberedText(i, patterns[i].name)),
            .toolTip = PatternRow::tr("%1: no scene plays it")
                           .arg(patternTabToolTip(i, patterns[i].name)),
-           .dim = true});
+           .dim = true,
+           .spare = true});
   return res;
 }
 
