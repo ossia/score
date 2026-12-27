@@ -42,6 +42,8 @@ protected:
 private:
   Path<IntervalModel> m_path;
   Id<Process::ProcessModel> m_processId;
+  //! Among the processes
+  int m_position{-1};
   QByteArray m_serializedProcessData;
   Dataflow::SerializedCables m_cables;
   SavedBuses m_buses;
