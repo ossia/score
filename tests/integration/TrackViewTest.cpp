@@ -1138,6 +1138,50 @@ TEST_CASE("Nothing asks how to read a data file while it is dragged", "[clips][g
   });
 }
 
+TEST_CASE("What is dragged is as long wherever it is over the track", "[clips][gui][drop]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(200, 400);
+    auto& view = *static_cast<Track::View*>(f.a.view);
+    JSONReader r;
+    copyClips(r, {&f.clip(5000, 321)}, ms(5000));
+    QMimeData mime;
+    mime.setData(clipsMimeType, r.toByteArray());
+    const auto send = [&](QEvent::Type t, QPointF at) {
+      QGraphicsSceneDragDropEvent ev{t};
+      ev.setPos(at);
+      ev.setScenePos(view.mapToScene(at));
+      ev.setMimeData(&mime);
+      ev.setPossibleActions(Qt::CopyAction);
+      ev.setProposedAction(Qt::CopyAction);
+      f.scene.sendEvent(&view, &ev);
+    };
+    send(QEvent::GraphicsSceneDragEnter, {300, 50});
+    REQUIRE(view.drop());
+    // Nothing wrong is said before it is known
+    CHECK_FALSE(view.drop()->length);
+    // Without any move
+    score::test::spin(250);
+    REQUIRE(view.drop());
+    REQUIRE(view.drop()->length);
+    CHECK(*view.drop()->length == ms(321));
+    for(const double y : {3., 15., 40., 60., 85., 98.})
+    {
+      send(QEvent::GraphicsSceneDragMove, {300, y});
+      REQUIRE(view.drop());
+      CHECK(view.drop()->length == ms(321));
+    }
+    send(QEvent::GraphicsSceneDragLeave, {300, 50});
+    CHECK_FALSE(view.drop());
+    score::test::spin(150);
+    CHECK_FALSE(view.drop());
+    CHECK(c.start() == ms(200));
+  });
+}
+
+  });
+}
+
 TEST_CASE("Clips are cut on the grid, or anywhere with Shift", "[clips][gui][split]")
 {
   inFixture([](Fixture& f) {

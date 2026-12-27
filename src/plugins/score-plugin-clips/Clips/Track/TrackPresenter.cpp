@@ -157,8 +157,17 @@ Presenter::Presenter(
   connect(view, &View::keyPressed, this, &Presenter::on_key);
   connect(view, &View::dragEnter, this, [this](QPointF pos, const QMimeData& mime) {
     m_dropLength.reset();
-    m_dragged.start();
+    m_dropped = &mime;
+    // How long it is takes reading the files: not for those which only pass by.
+    m_readDropped.start(100);
     on_drag(pos, mime);
+  });
+  m_readDropped.setSingleShot(true);
+  connect(&m_readDropped, &QTimer::timeout, this, [this] {
+    if(!m_view->drop() || !m_dropped)
+      return;
+    m_dropLength = lengthOf(*m_dropped, m_context.context);
+    on_drag(m_droppedAt, *m_dropped);
   });
   connect(view, &View::dragMove, this, &Presenter::on_drag);
   connect(view, &View::dropReceived, this, &Presenter::on_drop);
@@ -1838,19 +1847,13 @@ std::pair<DropPlace, TimeVal> Presenter::dropAt(QPointF pos) const
 void Presenter::on_drag(QPointF pos, const QMimeData& mime)
 {
   const auto [place, date] = dropAt(pos);
-  // How long it is takes reading the files: not for those which only pass by.
-  if(m_dragged.isValid() && m_dragged.hasExpired(100))
-  {
-    m_dragged.invalidate();
-    m_dropLength = lengthOf(mime, m_context.context);
-  }
-  const auto unknown = m_view->date(60.);
-  m_view->setDrop(View::Drop{
-      .place = place, .start = date, .length = m_dropLength.value_or(unknown)});
+  m_droppedAt = pos;
+  m_view->setDrop(View::Drop{.place = place, .start = date, .length = m_dropLength});
 }
 
 void Presenter::on_drop(QPointF pos, const QMimeData& mime)
 {
+  m_readDropped.stop();
   const auto [place, date] = dropAt(pos);
   std::vector<TrackClip*> clips;
   if(mime.hasFormat(clipsMimeType))

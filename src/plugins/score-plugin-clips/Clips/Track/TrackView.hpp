@@ -116,7 +116,8 @@ public:
   {
     DropPlace place;
     TimeVal start{};
-    TimeVal length{};
+    //! Until it is known, only where it starts is shown
+    std::optional<TimeVal> length;
     friend bool operator==(const Drop& a, const Drop& b) noexcept
     {
       return a.place.mode == b.place.mode && a.place.clip == b.place.clip
@@ -124,6 +125,7 @@ public:
     }
   };
   void setDrop(std::optional<Drop> drop);
+  [[nodiscard]] const std::optional<Drop>& drop() const noexcept { return m_drop; }
   //! On the title of a clip, at the top or the bottom of the track, or inside. It does
   //! not depend on what is dropped: the clips stay where they are meanwhile.
   [[nodiscard]] DropPlace dropPlace(QPointF pos) const;

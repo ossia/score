@@ -8,7 +8,8 @@
 #include <Clips/Launcher/LauncherView.hpp>
 #include <Clips/Track/TrackView.hpp>
 
-#include <QElapsedTimer>
+#include <QMimeData>
+#include <QTimer>
 #include <QPointer>
 
 #include <optional>
@@ -229,7 +230,9 @@ private:
   std::vector<QPointer<View>> m_away;
   //! Of what is dragged over the track, once it was read
   std::optional<TimeVal> m_dropLength;
-  QElapsedTimer m_dragged;
+  QTimer m_readDropped;
+  QPointer<const QMimeData> m_dropped;
+  QPointF m_droppedAt;
   QPointF m_origin;
   QPointF m_last;
   QPointer<View> m_landing;

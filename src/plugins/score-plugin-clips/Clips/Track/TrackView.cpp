@@ -567,8 +567,12 @@ void View::paintDrop(QPainter& p, const QRectF& view) const
   const auto& style = Process::GridStyle::instance();
   const auto& place = m_drop->place;
   const double from = m_pixels.x(m_drop->start.toPixelsRaw(m_zoom));
-  const double to = std::max(
-      from + 4., m_pixels.x((m_drop->start + m_drop->length).toPixelsRaw(m_zoom)));
+  const double to
+      = m_drop->length
+            ? std::max(
+                from + 4.,
+                m_pixels.x((m_drop->start + *m_drop->length).toPixelsRaw(m_zoom)))
+            : from + 2.;
   paintZones(p, view);
   // The clips stay where they are
   QRectF replaced;
@@ -579,12 +583,16 @@ void View::paintDrop(QPainter& p, const QRectF& view) const
   p.fillRect(replaced, style.background);
   const auto [first, last] = zone(place);
   const QRectF r{from, first, to - from, last - first};
-  p.fillRect(r, Process::mix(style.background, style.accent, 0.3));
+  p.fillRect(
+      r, m_drop->length ? Process::mix(style.background, style.accent, 0.3)
+                        : style.accent);
   if(place.mode == DropMode::Replace)
   {
     style.replaced(p, replaced);
     return;
   }
+  if(!m_drop->length)
+    return;
   p.setBrush(Qt::NoBrush);
   p.setPen(QPen{style.accent, 2., Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin});
   p.drawRect(r.adjusted(1., 1., -1., -1.));
