@@ -131,6 +131,9 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -1197,6 +1200,30 @@ TEST_CASE("Clips selected after other objects have their fields", "[launcher][gu
     REQUIRE(clips.size() == 1);
     const std::unique_ptr<QWidget> w{clips[0]};
     CHECK(!w->findChildren<score::TimeSpinBox*>().empty());
+  });
+}
+
+TEST_CASE("The inspector of a clip that is gone does not follow the scenes", "[launcher][gui][inspector]")
+{
+  inFixture([](Fixture& f) {
+    auto& c = f.clip(0, 0, "a");
+    auto ws = f.ctx.app.interfaces<Inspector::InspectorWidgetList>().make(
+        f.ctx, {&c.content()}, nullptr);
+    REQUIRE(ws.size() == 1);
+    const std::unique_ptr<QWidget> w{ws[0]};
+#if defined(__GLIBC__)
+    // What is freed is overwritten
+    mallopt(M_PERTURB, 0xA5);
+#endif
+    // As the panel does, it stays until the event loop goes on
+    f.doc.commandStack().undo();
+    REQUIRE(f.launcher.clips.empty());
+    Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+    addScene(m, f.launcher, 0, "other");
+    m.commit();
+#if defined(__GLIBC__)
+    mallopt(M_PERTURB, 0);
+#endif
   });
 }
 

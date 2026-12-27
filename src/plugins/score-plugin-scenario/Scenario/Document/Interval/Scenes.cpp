@@ -23,6 +23,7 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <QPointer>
 #include <QFontMetricsF>
 #include <QPainter>
 
@@ -235,17 +236,27 @@ void backToTimeline(const IntervalModel& interval)
 void onScenesChanged(
     const QObject& object, const QObject& receiver, std::function<void()> f)
 {
+  // The intervals around it can outlive the object
+  const auto call = [alive = QPointer<const QObject>{&object}, f = std::move(f)] {
+    if(alive)
+      f();
+  };
   for(auto p = &object; p; p = p->parent())
     if(auto itv = qobject_cast<const IntervalModel*>(p))
-      QObject::connect(itv, &IntervalModel::scenesChanged, &receiver, f);
+      QObject::connect(itv, &IntervalModel::scenesChanged, &receiver, call);
 }
 
 void onSceneStatusChanged(
     const QObject& object, const QObject& receiver, std::function<void()> f)
 {
+  // The intervals around it can outlive the object
+  const auto call = [alive = QPointer<const QObject>{&object}, f = std::move(f)] {
+    if(alive)
+      f();
+  };
   for(auto p = &object; p; p = p->parent())
     if(auto itv = qobject_cast<const IntervalModel*>(p))
-      QObject::connect(itv, &IntervalModel::sceneStatusChanged, &receiver, f);
+      QObject::connect(itv, &IntervalModel::sceneStatusChanged, &receiver, call);
 }
 
 int waitingPattern(const Process::ControlInlet& inlet)
