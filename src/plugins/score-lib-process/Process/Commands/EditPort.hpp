@@ -4,9 +4,11 @@
 #include <Device/Address/AddressSettings.hpp>
 
 #include <Process/Commands/ProcessCommandFactory.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 
+#include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
 #include <score/command/PropertyCommand.hpp>
 #include <score/model/path/Path.hpp>
@@ -101,3 +103,6 @@ private:
   int m_newMode{}, m_newChannels{};
 };
 }
+PROPERTY_COMMAND_T(Process, RenamePort, Port::p_name, "Rename a port")
+SCORE_COMMAND_DECL_T(Process::RenamePort)
+

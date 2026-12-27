@@ -37,14 +37,10 @@ protected:
   void deserializeImpl(DataStreamOutput& s) override;
 
 private:
-  void putBefore(
-      const score::DocumentContext& ctx, std::optional<Id<Process::ProcessModel>> proc,
-      Id<Process::ProcessModel> proc2) const;
-
   Path<Scenario::IntervalModel> m_path;
   std::optional<Id<Process::ProcessModel>> m_proc;
   Id<Process::ProcessModel> m_proc2;
-  std::optional<Id<Process::ProcessModel>> m_old_after_proc2;
+  int m_oldPosition{};
 };
 
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT PutStateProcessBefore final : public score::Command
@@ -65,14 +61,10 @@ protected:
   void deserializeImpl(DataStreamOutput& s) override;
 
 private:
-  void putBefore(
-      const score::DocumentContext& ctx, std::optional<Id<Process::ProcessModel>> proc,
-      Id<Process::ProcessModel> proc2) const;
-
   Path<Scenario::StateModel> m_path;
   std::optional<Id<Process::ProcessModel>> m_proc;
   Id<Process::ProcessModel> m_proc2;
-  std::optional<Id<Process::ProcessModel>> m_old_after_proc2;
+  int m_oldPosition{};
 };
 }
 }
