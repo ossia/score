@@ -2,6 +2,8 @@
 
 #include <Execution/DocumentPlugin.hpp>
 #include <Media/Sound/SoundModel.hpp>
+#include <Process/Execution/ProcessComponent.hpp>
+#include <score/model/ComponentUtils.hpp>
 
 #include <ossia/dataflow/node_process.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
@@ -28,7 +30,7 @@ struct LoopProbe final : ossia::node_process
 }
 
 TEST_CASE(
-    "Nodal and interval hosts leave replacement loop bounds to Sound",
+    "Nodal and interval hosts leave loop bounds to Sound",
     "[integration][nodal][media][sound][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -54,22 +56,37 @@ TEST_CASE(
       model.setStartOffset(TimeVal::fromMsecs(250));
       auto probe = std::make_shared<LoopProbe>();
       Execution::setupLoopUpdates(model, probe, context, &receiver);
-      REQUIRE(probe->loops());
-      REQUIRE(probe->loop_duration() == context.time(model.loopDuration()));
-      REQUIRE(probe->offset() == context.time(model.startOffset()));
+      const ossia::time_value none{};
+      REQUIRE(probe->loops() == !ownsUpdates);
+      REQUIRE(
+          probe->loop_duration()
+          == (ownsUpdates ? none : context.time(model.loopDuration())));
+      REQUIRE(
+          probe->offset() == (ownsUpdates ? none : context.time(model.startOffset())));
 
       model.setLoops(false);
       model.setLoopDuration(TimeVal::fromMsecs(1000));
       model.setStartOffset(TimeVal::zero());
       score::test::run_exec(plug);
-      CHECK(probe->loops() == ownsUpdates);
+      CHECK(!probe->loops());
       CHECK(
           probe->loop_duration()
-          == context.time(TimeVal::fromMsecs(ownsUpdates ? 500 : 1000)));
-      CHECK(probe->offset() == context.time(TimeVal::fromMsecs(ownsUpdates ? 250 : 0)));
+          == (ownsUpdates ? none : context.time(TimeVal::fromMsecs(1000))));
+      CHECK(probe->offset() == none);
     };
     checkHost(*clip, true);
     checkHost(scenario, false);
+
+    // Its own process has them from the start, before any command runs
+    clip->setLoops(true);
+    clip->setLoopDuration(TimeVal::fromMsecs(500));
+    plug.reload(true, score::test::base_interval(*doc));
+    auto* comp = score::findComponent<Execution::ProcessComponent>(clip->components());
+    REQUIRE(comp);
+    CHECK(comp->OSSIAProcess().loops());
+    CHECK(
+        comp->OSSIAProcess().loop_duration()
+        == plug.context().time(TimeVal::fromMsecs(500)));
     plug.clear();
   });
 }
