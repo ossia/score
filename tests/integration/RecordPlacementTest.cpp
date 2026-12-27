@@ -8,6 +8,7 @@
 #include <Device/Protocol/DeviceInterface.hpp>
 
 #include <Process/ApplicationPlugin.hpp>
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
@@ -37,6 +38,9 @@
 #include <Scenario/Process/ScenarioView.hpp>
 
 #include <Audio/Settings/Model.hpp>
+#include <Automation/AutomationModel.hpp>
+#include <Automation/Commands/ChangeAddress.hpp>
+#include <Automation/Commands/SetAutomationMax.hpp>
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
@@ -250,7 +254,13 @@ struct Fixture
       {
         // It holds the others
         if(static_cast<const QObject*>(&o) != &scenario)
-          res.emplace_back(kind + QString::number(o.id().val()), saved(o));
+        {
+          // Where it was looked at last: the view goes to what is recorded
+          auto json = readJson(saved(o));
+          for(const char* view : {"Zoom", "Center", "ViewModeSettled"})
+            json.RemoveMember(view);
+          res.emplace_back(kind + QString::number(o.id().val()), jsonToByteArray(json));
+        }
       }
     };
     add("interval", scenario.intervals);
@@ -511,6 +521,7 @@ TEST_CASE(
         sends.start(20);
         score::SelectionDispatcher{f.ctx.selectionStack}.select(*f.sound);
         const double mineTop = f.boxTop(*f.mine);
+        const auto before = f.objects();
         f.exec.request_play_from_here(TimeVal::fromMsecs(7500));
         spin(500);
         QMenu menu;
@@ -534,7 +545,142 @@ TEST_CASE(
         REQUIRE(preview);
         CHECK(std::abs(*preview - f.boxTop(*box)) <= 1.);
         CHECK(f.boxTop(*f.mine) == mineTop);
+        f.doc.commandStack().undo();
+        CHECK(f.objects() == before);
       }
+  });
+}
+
+TEST_CASE(
+    "Undoing a take gives back the values around it",
+    "[recording][placement][undo][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    enum Way
+    {
+      AfterState,
+      IntoBox,
+      Looped,
+      IntoAutomation,
+      Ways
+    };
+    for(int way = 0; way < Ways; way++)
+    {
+      CAPTURE(way);
+      Fixture f{ctx};
+      // Before, where it goes and after: automations of the address, whose values
+      // and ranges are not those of the take
+      const State::AddressAccessor x{State::Address{device, {"x"}}};
+      std::vector<Scenario::IntervalModel*> boxes{f.mine};
+      std::vector<Automation::ProcessModel*> automations;
+      Automation::ProcessModel* source{};
+      {
+        Scenario::Command::Macro m{
+            new Scenario::Command::AddProcessInNewBoxMacro, f.ctx};
+        // Played from the start of the scenario, without a trigger
+        if(way != AfterState)
+        {
+          const auto& start
+              = m.createState(f.scenario, f.scenario.startEvent().id(), 0.4);
+          boxes = {&m.createIntervalAfter(
+              f.scenario, start.id(), {TimeVal::fromMsecs(7000), 0.4})};
+          for(int i = 1; i < 3; i++)
+            boxes.push_back(&m.createIntervalAfter(
+                f.scenario, boxes.back()->endState(),
+                {TimeVal::fromMsecs(7000 + 10000 * i), 0.4}));
+        }
+        const auto add
+            = [&](const Scenario::IntervalModel& box, double min, double max) {
+          auto a = qobject_cast<Automation::ProcessModel*>(m.createProcessInNewSlot(
+              box, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {}));
+          REQUIRE(a);
+          m.submit(new Automation::SetMin{*a, min});
+          m.submit(new Automation::SetMax{*a, max});
+          return a;
+        };
+        for(const auto* box : boxes)
+        {
+          automations.push_back(add(*box, 0.25, 0.75));
+          m.submit(new Automation::ChangeAddress{
+              *automations.back(), Device::FullAddressAccessorSettings{x, 0.25, 0.75}});
+          // What they play would be the first value of the take
+          m.submit(new Process::SetProcessMuted{*automations.back(), true});
+        }
+        if(way == IntoAutomation)
+          source = add(*boxes[1], 10., 20.);
+        m.commit();
+      }
+      spin(50);
+      const auto before = f.objects();
+      const auto step = f.doc.commandStack().currentIndex();
+
+      QTimer sends;
+      float value = 100.f;
+      auto dev
+          = f.ctx.plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(device);
+      REQUIRE(dev);
+      auto node = ossia::net::find_node(dev->getDevice()->get_root_node(), "/x");
+      REQUIRE(node);
+      QObject::connect(&sends, &QTimer::timeout, [&] {
+        node->get_parameter()->push_value(value += 1.f);
+      });
+      if(way != IntoAutomation)
+        sends.start(20);
+      f.exec.request_play_from_here(TimeVal::fromMsecs(7500));
+      spin(500);
+      if(way != AfterState)
+        REQUIRE(spin_until([&] { return boxes[1]->executing(); }, 5000));
+      Recording::RecordOptions options;
+      if(way == Looped)
+      {
+        options.passes = Recording::RecordOptions::Passes::SideBySide;
+        options.passBars = 0.125;
+      }
+      Recording::RecordSession* session{};
+      if(way == AfterState)
+      {
+        session = f.rec.recordAddresses(
+            f.scenario, {}, {x.address}, Recording::AddressPlacement::Automations,
+            options, &Scenario::endState(*f.mine, f.scenario));
+      }
+      else if(way == IntoAutomation)
+      {
+        options.target = Recording::RecordOptions::Target::Into;
+        options.into = automations[1];
+        options.replace = true;
+        session = f.rec.startSession(f.ctx, {source->outlets()[0]}, options);
+      }
+      else
+      {
+        session = f.rec.recordAddressesInto(
+            *boxes[1], {x.address}, Recording::AddressPlacement::Automations, {},
+            options);
+      }
+      REQUIRE(session);
+      spin(700);
+      f.rec.stopSession();
+      REQUIRE(spin_until([&] { return !f.rec.session(); }, 5000));
+      sends.stop();
+      f.exec.request_stop();
+      spin(200);
+
+      REQUIRE(f.doc.commandStack().currentIndex() == step + 1);
+      const auto after = f.objects();
+      CHECK(after != before);
+      for(int i = 0; i < 2; i++)
+      {
+        f.doc.commandStack().undo();
+        const auto undone = f.objects();
+        REQUIRE(undone.size() == before.size());
+        for(std::size_t k = 0; k < before.size(); k++)
+        {
+          INFO(before[k].first.toStdString());
+          CHECK((undone[k] == before[k]));
+        }
+        f.doc.commandStack().redo();
+        CHECK(f.objects() == after);
+      }
+    }
   });
 }
 

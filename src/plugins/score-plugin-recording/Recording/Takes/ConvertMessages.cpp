@@ -170,6 +170,14 @@ ConvertedMessages messagesToAutomations(
   ConvertedMessages result;
   std::vector<int32_t> emptied, muted;
   std::vector<int64_t> converted;
+  {
+    std::vector<State::Address> addresses;
+    addresses.reserve(lanes.size());
+    for(const int32_t id : lanes)
+      if(const auto* lane = process.lane(id))
+        addresses.push_back(lane->address.address);
+    macro.keepValuesAround(box, addresses);
+  }
   const auto keeps = [&](const Messages::Lane& lane, const QString& why) {
     result.kept.push_back(
         QObject::tr("%1: %2").arg(lane.address.toString_unsafe(), why));

@@ -2076,6 +2076,8 @@ bool RecordSession::placePasses(
       auto& wait = macro->createIntervalAfter(*scenario, from.id(), {TimeVal{start}, y});
       into = &macro->createIntervalAfter(*scenario, wait.endState(), {TimeVal{end}, y});
     }
+    if(!s.port && !s.fromPort)
+      macro->keepValuesAround(*into, {&s.address, 1});
     for(std::size_t di = 0; di < drops.size(); di++)
     {
       auto& d = drops[di];
@@ -2465,6 +2467,8 @@ void RecordSession::place()
             if(!macro)
               macro.emplace(new PlaceTakes, m_ctx);
             auto& autom = const_cast<Automation::ProcessModel&>(*into);
+            if(auto* box = qobject_cast<const Scenario::IntervalModel*>(autom.parent()))
+              macro->keepValuesAround(*box, {&autom.address().address, 1});
             macro->submit(new Automation::SetMin{autom, c->min});
             macro->submit(new Automation::SetMax{autom, c->max});
             macro->submit(new Curve::UpdateCurve{autom.curve(), std::move(c->segments)});

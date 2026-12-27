@@ -184,6 +184,15 @@ void placeInto(
     CurveOptions curves, const std::vector<FileTake>& files, int64_t origin,
     int64_t span, int64_t offset, std::optional<QPointF> nodePosition)
 {
+  if(placement == AddressPlacement::Automations)
+  {
+    std::vector<State::Address> addresses;
+    addresses.reserve(takes.size());
+    for(const auto& t : takes)
+      addresses.push_back(t.address);
+    macro.keepValuesAround(box, addresses);
+  }
+
   Placer place{nodePosition};
   std::vector<const AddressTake*> as_messages;
   for(const auto& t : takes)

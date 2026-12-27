@@ -12,7 +12,10 @@
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioSelection.hpp>
 
 #include <Automation/AutomationModel.hpp>
@@ -128,6 +131,14 @@ void Macro::begin(const Process::ProcessModel& proc)
   const auto& app = score::IDocument::documentContext(proc).app;
   if(const auto f = app.interfaces<Process::ProcessFactoryList>().get(proc.concreteKey()))
     f->begin(proc, [this](score::Command* cmd) { m.submit(cmd); });
+}
+
+void Macro::keepValuesAround(
+    const IntervalModel& interval, std::span<const State::Address> addresses)
+{
+  const auto& scenario = *dynamic_cast<ScenarioInterface*>(interval.parent());
+  submit(new KeepStateValues{startState(interval, scenario), addresses});
+  submit(new KeepStateValues{endState(interval, scenario), addresses});
 }
 
 Process::ProcessModel* Macro::createProcessInNewSlot(
