@@ -1,5 +1,7 @@
 #include "AddProcessToInterval.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 
@@ -9,7 +11,7 @@ namespace Command
 {
 LoadLayerInInterval::LoadLayerInInterval(
     const Scenario::IntervalModel& interval, const rapidjson::Value& dat)
-    : m_addProcessCommand{interval, getStrongId(interval.processes), dat}
+    : m_addProcessCommand{interval, Process::newProcessId(interval.processes), dat}
     , m_addedSlot{interval.smallView().empty()}
 {
 }

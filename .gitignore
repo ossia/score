@@ -37,6 +37,7 @@ libs
 Makefile
 *.autosave
 # temporary files
+__pycache__/
 *~
 *.o
 *.dwo

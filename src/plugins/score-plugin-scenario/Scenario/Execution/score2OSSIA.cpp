@@ -22,6 +22,7 @@
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/apply.hpp>
+#include <ossia/detail/logger.hpp>
 #include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/expression/expression_atom.hpp>
 #include <ossia/editor/expression/expression_composition.hpp>
@@ -31,6 +32,8 @@
 #include <ossia/editor/state/state.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/value/value.hpp>
+
+#include <algorithm>
 
 class NodeNotFoundException : public std::runtime_error
 {
@@ -327,6 +330,22 @@ trigger_expression(const State::Expression& e, const ossia::execution_state& lis
   };
 
   return expression(e, list, def_trig{});
+}
+
+ossia::expression_ptr
+optional_trigger(const State::Expression& e, const ossia::execution_state& list)
+{
+  if(!e.hasChildren())
+    return {};
+  try
+  {
+    return trigger_expression(e, list);
+  }
+  catch(const std::exception& err)
+  {
+    ossia::logger().error("{}", err.what());
+    return {};
+  }
 }
 }
 }

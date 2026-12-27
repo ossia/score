@@ -299,6 +299,7 @@ private:
   QObject* resolveObject() const noexcept;
   Process::Port* resolvePort(QObject& owner) const noexcept;
   void watch(QObject* obj) const;
+  PortRef portRef() const;
   void onStackChanged();
   void onEdited();
   void onRolledBack(int64_t since);
@@ -309,6 +310,12 @@ private:
   int m_portIndex{-1};
   int m_portOccurrence{};
   Kind m_kind{};
+
+  //! A port that the user has added can get another name: the one that was
+  //! found, and the name that it had last.
+  mutable QPointer<Process::Port> m_userPort;
+  mutable QString m_lastName;
+  mutable int m_lastOccurrence{};
 
   //! The object at m_path: for a port, what the port belongs to.
   mutable QPointer<QObject> m_cache;

@@ -10,6 +10,9 @@ target_include_directories(test_protocol_midi_device_map
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/..")
 target_include_directories(test_protocol_midi_device_map
   SYSTEM PRIVATE "${OSSIA_3RDPARTY_FOLDER}/rapidjson/include")
+# Its sources are compiled in the test: the export header without the import
+target_include_directories(test_protocol_midi_device_map
+  PRIVATE "$<TARGET_PROPERTY:score_plugin_protocols,BINARY_DIR>")
 target_compile_definitions(test_protocol_midi_device_map
   PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
 

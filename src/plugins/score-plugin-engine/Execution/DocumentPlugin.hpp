@@ -51,7 +51,9 @@ struct Queues
 };
 class ExecutionController;
 class Telemetry;
-class SCORE_PLUGIN_ENGINE_EXPORT DocumentPlugin final : public score::DocumentPlugin
+class SCORE_PLUGIN_ENGINE_EXPORT DocumentPlugin final
+    : public score::DocumentPlugin
+    , public ContextProvider
 {
   W_OBJECT(DocumentPlugin)
 public:
@@ -103,6 +105,7 @@ public:
   void playStopState();
 
   bool isPlaying() const;
+  const Context* runningContext() const noexcept override;
 
   const std::shared_ptr<ContextData>& contextData() const noexcept { return m_ctxData; }
   const Context& context() const noexcept { return m_ctxData->context; }
@@ -126,6 +129,10 @@ public:
   //! Emitted once the graph and all its bindings are destroyed
   void cleared() E_SIGNAL(SCORE_PLUGIN_ENGINE_EXPORT, cleared)
   void started() E_SIGNAL(SCORE_PLUGIN_ENGINE_EXPORT, started)
+  //! Nodes of the devices came or are about to go: the expressions on them must
+  //! be made again before this returns.
+  void deviceExpressionsChanged()
+      E_SIGNAL(SCORE_PLUGIN_ENGINE_EXPORT, deviceExpressionsChanged)
 
 
 private:
@@ -142,6 +149,9 @@ private:
   void waitForExecutionQueue();
   void followDevice(Device::DeviceInterface* device);
   void on_nodeAboutToBeRemoved(ossia::net::node_base* root);
+  //! False when none has an address there
+  bool letGoOfMessages(
+      const ossia::net::node_base& root, const QString& device, const QStringList& path);
   void on_nodeAboutToBeRenamed(ossia::net::node_base* node);
   void makeGraph();
   void initExecState();

@@ -213,7 +213,7 @@ Process::ProcessModel*
 Macro::loadProcess(const IntervalModel& interval, const rapidjson::Value& procdata)
 {
   auto process_cmd
-      = new LoadOnlyLayerInInterval{interval, getStrongId(interval.processes), procdata};
+      = new LoadOnlyLayerInInterval{interval, Process::newProcessId(interval.processes), procdata};
   m.submit(process_cmd);
   auto it = interval.processes.find(process_cmd->processId());
   if(it != interval.processes.end())
@@ -269,6 +269,18 @@ Process::ProcessModel* Macro::createChildProcess(
   auto& children = h->childProcesses();
   auto it = children.find(cmd->processId());
   return it != children.end() ? &*it : nullptr;
+}
+
+Process::ProcessModel* Macro::createChildProcess(
+    const Process::ProcessModel& host, const Process::ProcessData& data, QPointF pos)
+{
+  auto p = createChildProcess(host, data.key, data.customData, pos);
+  if(p)
+  {
+    if(!data.prettyName.isEmpty())
+      m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+  }
+  return p;
 }
 
 Process::ProcessModel* Macro::loadChildProcessFromPreset(

@@ -79,6 +79,8 @@ public:
   void request_play_from_here(TimeVal t);
   //! `t` is relative to `itv`. While the score plays, only `itv` jumps to `t`.
   void request_play_from_here(Scenario::IntervalModel& itv, TimeVal t);
+  //! Same, at the next point of the grid if it plays
+  void request_jump(Scenario::IntervalModel& itv, TimeVal t, double rate, double late);
   void request_play_global(bool);
   void request_play_local(bool);
   //! `needed`: what `setup` works on, the request is dropped if it is deleted

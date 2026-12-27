@@ -29,7 +29,6 @@
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/TextLabel.hpp>
 
-#include <QCheckBox>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPointer>
@@ -99,7 +98,7 @@ public:
     // Inside the panel: a click on an item whose origin is outside closes it
     // (ProcessGraphicsView::checkAndRemoveCurrentDialog)
     m_propagate->setPos({1, propagateY});
-    m_propagate->setToolTip(QObject::tr("Send this output to the parent interval"));
+    m_propagate->setToolTip(Process::PortWidgetSetup::propagateHelp(port));
     QObject::connect(m_propagate, &score::QGraphicsCheckBox::toggled, this, [this](bool b) {
       if(b != m_port.propagate())
         CommandDispatcher<>{m_ctx.commandStack}.submit<Process::SetPropagate>(m_port, b);
@@ -382,25 +381,7 @@ void AudioOutletFactory::setupOutletInspector(
   auto drawer = Setup::setupWithDrawer(port, gain, ctx, lay, parent);
   auto& details = *drawer.layout;
 
-  auto cb = new QCheckBox;
-  cb->setObjectName(QStringLiteral("Propagate"));
-  score::setHelp(
-      cb, QObject::tr("Propagate"), QObject::tr("Send this output to the parent interval"));
-  cb->setChecked(outlet.propagate());
-  details.addRow(QObject::tr("Propagate"), cb, nullptr);
-  QObject::connect(cb, &QCheckBox::toggled, &outlet, [&ctx, &out = outlet](auto ok) {
-    if(ok != out.propagate())
-    {
-      CommandDispatcher<> d{ctx.commandStack};
-      d.submit<Process::SetPropagate>(out, ok);
-    }
-  });
-  QObject::connect(&outlet, &Process::AudioOutlet::propagateChanged, cb, [=](bool p) {
-    if(p != cb->isChecked())
-    {
-      cb->setChecked(p);
-    }
-  });
+  Setup::setupPropagate(outlet, ctx, details, drawer.widget);
 
   Setup::addCablesRow(port, ctx, details, drawer.widget);
   details.addRow(

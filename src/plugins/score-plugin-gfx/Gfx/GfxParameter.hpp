@@ -43,11 +43,11 @@ public:
     return ossia::access_mode::SET;
   }
 
-  void push_texture(port_index idx)
+  void push_texture(port_index idx, int32_t order = 0)
   {
     port_index source = idx;
     port_index sink = port_index{this->node_id, 0};
-    context->setEdge(source, sink, Process::CableType::ImmediateGlutton);
+    context->setEdge(source, sink, Process::CableType::ImmediateGlutton, order);
   }
 
   virtual ~gfx_parameter_base()

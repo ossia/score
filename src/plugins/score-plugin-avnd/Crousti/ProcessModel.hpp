@@ -963,6 +963,7 @@ private:
 
         new_inlet->setExposed(old_inlet->exposed());
         new_inlet->setAddress(old_inlet->address());
+        new_inlet->setAddressUse(old_inlet->addressUse());
         if(auto v = upgraded_value<P>(old_inlet->value(), *new_inlet))
           new_inlet->setValue(*v);
         // The cables into it: the document's cables point at this id, and the
@@ -1009,6 +1010,7 @@ private:
 
         new_inlet->setExposed(old_inlet->exposed());
         new_inlet->setAddress(old_inlet->address());
+        new_inlet->setAddressUse(old_inlet->addressUse());
         new_inlet->takeCables(std::move(*old_inlet));
         auto it = ossia::find(m_inlets, old_inlet);
         SCORE_ASSERT(it != m_inlets.end());

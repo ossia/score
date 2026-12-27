@@ -32,6 +32,7 @@
 #include <Process/Execution/ProcessComponent.hpp>
 
 #include <score/model/ComponentUtils.hpp>
+#include <score_test/Played.hpp>
 #include <score_test/Recording.hpp>
 
 #include <catch2/catch_approx.hpp>

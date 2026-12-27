@@ -2312,16 +2312,18 @@ TEST_CASE(
       if(qobject_cast<Scenario::ProcessModel*>(&p))
         CHECK(offers(p));
 
-    // The button of their nodes
+    // Beside the title of their nodes, while it is pointed at
     auto fullViewButtons = [&](const Process::ProcessModel& proc) {
       int n = 0;
       for(auto item : pres.view().scene().items())
         if(auto node = qgraphicsitem_cast<Process::NodeItem*>(item);
            node && &node->model() == &proc)
           for(auto child : node->childItems())
-            if(auto b = dynamic_cast<score::QGraphicsPixmapButton*>(child);
-               b && b->toolTip().startsWith("Full view"))
-              n++;
+            if(dynamic_cast<Process::TitleZone*>(child))
+              for(auto icon : child->childItems())
+                if(auto b = dynamic_cast<score::QGraphicsPixmapButton*>(icon);
+                   b && b->toolTip().startsWith("Full view"))
+                  n++;
       return n;
     };
     CHECK(fullViewButtons(*lfo) == 0);

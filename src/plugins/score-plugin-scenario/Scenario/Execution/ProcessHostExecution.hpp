@@ -28,6 +28,7 @@ class ProcessModel;
 namespace ossia
 {
 struct execution_state;
+class step_gate;
 
 /**
  * @brief The children of a process that hosts other processes.
@@ -50,6 +51,10 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   void resume();
   void offset(ossia::time_value date);
   void transport(ossia::time_value date);
+  //! See ossia::time_process::end_reached
+  void end_reached(const ossia::token_request& at, ossia::time_value end);
+  //! See ossia::time_process::held
+  void held(const ossia::seek_frame& f);
   //! The host's loop wraps back to `date`: children that run with the host
   //! wrap with it, those started by a script go on in their own time.
   void loop(ossia::time_value date);
@@ -58,18 +63,24 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! its own inputs and outputs. With \p silent they do so too.
   void bypass(bool b, bool silent);
 
+  //! Where a child is, for the GUI, as it plays.
+  struct progress
+  {
+    //! In its own time, in flicks; -1 when it is stopped.
+    std::atomic<int64_t> date{-1};
+    //! The host's date its own time is counted from.
+    std::atomic<int64_t> start{};
+  };
 
-  //! @p gui_date receives the child's date in its own time, in flicks, as it
-  //! plays, and -1 when it stops: what the GUI shows of where the child is.
   void add_process(
       std::shared_ptr<ossia::time_process>&& p, std::shared_ptr<ossia::graph_node>&& n,
-      std::shared_ptr<std::atomic<int64_t>> gui_date = {});
+      std::shared_ptr<progress> gui = {});
   //! The node of child @p p was replaced.
   void replace_node(
       const std::shared_ptr<ossia::graph_node>& old_node,
       std::shared_ptr<ossia::graph_node> new_node);
-  //! Returns the child's @p gui_date, to be released on the GUI thread.
-  [[nodiscard]] std::shared_ptr<std::atomic<int64_t>> remove_process(
+  //! Returns the child's @p gui, to be released on the GUI thread.
+  [[nodiscard]] std::shared_ptr<progress> remove_process(
       const std::shared_ptr<ossia::time_process>& p,
       const std::shared_ptr<ossia::graph_node>& n);
 
@@ -111,15 +122,19 @@ private:
     //! Started with the host, and ticked with its requests; otherwise in its
     //! own time, counted from `start`.
     bool with_host{};
+    //! Its next token does not continue the last: it started, or was moved.
+    bool jumped{};
     //! The host's date at which the child started.
     ossia::time_value start{};
     ossia::time_value date{};
-    std::shared_ptr<std::atomic<int64_t>> gui_date;
+    std::shared_ptr<progress> gui;
 
     void show(int64_t d) const noexcept
     {
-      if(gui_date)
-        gui_date->store(d, std::memory_order_relaxed);
+      if(!gui)
+        return;
+      gui->start.store(start.impl, std::memory_order_relaxed);
+      gui->date.store(d, std::memory_order_relaxed);
     }
   };
 
@@ -169,7 +184,7 @@ class SCORE_PLUGIN_SCENARIO_EXPORT hosting_node_process
 public:
   explicit hosting_node_process(ossia::node_ptr n);
 
-  void state_impl(const ossia::token_request& req)
+  virtual void state_impl(const ossia::token_request& req)
   {
     node->request(req);
     children.state(req);
@@ -184,6 +199,8 @@ public:
   void resume() override;
   void offset_impl(time_value date) override;
   void transport_impl(ossia::time_value date) override;
+  void end_reached(const ossia::token_request& at, ossia::time_value end) override;
+  void held(const ossia::seek_frame& f) override;
   //! The loop of this process wraps back to `date`.
   virtual void loop_impl(ossia::time_value date) { children.loop(date); }
   void mute_impl(bool b) override;
@@ -208,6 +225,8 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT node_graph_process final
   void resume() override;
   void offset_impl(time_value date) override;
   void transport_impl(ossia::time_value date) override;
+  void end_reached(const ossia::token_request& at, ossia::time_value end) override;
+  void held(const ossia::seek_frame& f) override;
   void loop_impl(ossia::time_value date) { children.loop(date); }
   void mute_impl(bool b) override;
   void bypass_impl(bool b) override;
@@ -264,6 +283,11 @@ struct HostChain
   bool start() const;
 };
 
+//! Where the audio that the children of a host propagate is gathered; null for
+//! what is not a host, or one that gathers nothing.
+SCORE_PLUGIN_SCENARIO_EXPORT ossia::node_ptr
+propagationNode(const ossia::time_process& host) noexcept;
+
 //! Null for a process that is not hosted, or not executing.
 SCORE_PLUGIN_SCENARIO_EXPORT std::shared_ptr<const HostChain>
 hostChain(const Process::ProcessModel& proc);
@@ -307,15 +331,19 @@ public:
   //! On each tick of the document's execution timer.
   void showDates();
 
+  //! As in ProcessComponent. The date is that of what the host plays.
+  void aboutToSeek(ossia::time_value date);
+
 private:
   void add(Process::ProcessModel& model);
   void remove(const Process::ProcessModel& model);
+  void reorder();
 
   struct Child
   {
     Process::ProcessModel* model{};
     std::shared_ptr<ProcessComponent> component;
-    std::shared_ptr<std::atomic<int64_t>> date;
+    std::shared_ptr<ossia::child_processes::progress> progress;
     //! What follows the child's model for as long as it is hosted here.
     std::vector<QMetaObject::Connection> connections;
   };

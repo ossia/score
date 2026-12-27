@@ -1546,8 +1546,8 @@ void lv2_node_process::stop()
 {
   ossia::node_process::stop();
   auto& n = *static_cast<lv2_node_t*>(node.get());
-  n.request(ossia::token_request{});
-  n.mustStop = true;
+  n.request_stop_token();
+  n.mustStop++;
 }
 
 LV2EffectComponent::LV2EffectComponent(
@@ -1634,6 +1634,7 @@ void LV2EffectComponent::lazy_init()
   }
 
   this->node = node;
+  node->reserve_requests(ossia::graph_node::split_requests);
   m_ossia_process = std::make_shared<LV2::lv2_node_process>(node);
 
   connect(

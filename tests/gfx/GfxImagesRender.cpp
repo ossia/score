@@ -17,7 +17,9 @@
 
 #include <score_test/Gfx.hpp>
 
+#include <Gfx/Graph/HandOverNode.hpp>
 #include <Gfx/Graph/ImageNode.hpp>
+#include <Gfx/ShaderProgram.hpp>
 
 #include <QFile>
 
@@ -92,6 +94,27 @@ bool is_color(std::array<uint8_t, 4> px, QRgb color, int tol = 8)
   return near(
       px, {uint8_t(qRed(color)), uint8_t(qGreen(color)), uint8_t(qBlue(color)), 255},
       tol);
+}
+
+//! What is between a clip and where its picture goes
+struct ThroughNode final : score::gfx::HandOverNode
+{
+  using HandOverNode::HandOverNode;
+  std::array<int, 2> seenInputs() const noexcept override { return {0, -1}; }
+};
+
+std::unique_ptr<score::gfx::Node> through()
+{
+  const auto& [program, error]
+      = Gfx::ProgramCache::instance().get(Gfx::programFromISFFragmentShaderPath({}, R"(/*{
+  "ISFVSN": "2",
+  "INPUTS": [ { "NAME": "inputImage", "TYPE": "image" } ]
+}*/
+void main() { gl_FragColor = IMG_THIS_NORM_PIXEL(inputImage); }
+)"));
+  REQUIRE(program);
+  return std::make_unique<ThroughNode>(
+      program->descriptor, program->vertex, program->fragment);
 }
 
 struct Colors
@@ -384,7 +407,9 @@ TEST_CASE("Opacity and tile-mode changes keep the image visible", "[gfx][images]
 TEST_CASE("A STATIC image input fed by Images reads the image", "[gfx][images][render][gui]")
 {
   const auto backend = GENERATE(from_range(platform_backends()));
-  run_in_gui_app([backend](const score::GUIApplicationContext& ctx) {
+  const bool inClip = GENERATE(false, true);
+  CAPTURE(inClip);
+  run_in_gui_app([backend, inClip](const score::GUIApplicationContext& ctx) {
     score::Document* doc = new_document(ctx);
     REQUIRE(doc);
     const QString dir = gfxproc::scratch_dir("images-render-static");
@@ -419,7 +444,16 @@ void main() { gl_FragColor = IMG_NORM_PIXEL(tex, isf_FragNormCoord); }
     const int drawnSink = p.addSink({64, 64});
     const int grabbedSink = p.addSink({64, 64});
     p.wire(p.nodeImageOut(images), p.imageIn(drawn, 0));
-    p.wire(p.nodeImageOut(images), p.imageIn(grabbed, 0));
+    if(inClip)
+    {
+      const int clip = p.addNode(through());
+      p.wire(p.nodeImageOut(images), p.imageIn(clip, 0));
+      p.wire(p.nodeImageOut(clip), p.imageIn(grabbed, 0));
+    }
+    else
+    {
+      p.wire(p.nodeImageOut(images), p.imageIn(grabbed, 0));
+    }
     p.wire(p.imageOut(drawn, 0), p.sinkInput(drawnSink));
     p.wire(p.imageOut(grabbed, 0), p.sinkInput(grabbedSink));
     p.node(images)->process(initial_controls(p.node(images)->nodeId, paths_value({png})));

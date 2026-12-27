@@ -195,7 +195,8 @@ private:
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};
-  QGraphicsItem* m_fullViewButton{};
+  std::unique_ptr<FullViewIcon> m_open;
+  TitleZone* m_title{};
   score::SimpleTextItem* m_label{};
 
   QSizeF m_contentSize{};

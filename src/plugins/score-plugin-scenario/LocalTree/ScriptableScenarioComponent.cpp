@@ -264,8 +264,8 @@ void launchInterval(
   if(score::IDocument::try_documentFromObject(*itv)
      != score::GUIAppContext().documents.currentDocument())
   {
-    qDebug() << "score:/intervals:" << itv->metadata().getName()
-             << "is not in the document shown, the one that plays";
+    qWarning() << "score:/intervals:" << itv->metadata().getName()
+               << "is not in the document shown, the one that plays";
     return;
   }
   if(!play)
@@ -287,8 +287,8 @@ void launchInterval(
     // what plays is left where it is.
     static bool logged = false;
     if(!std::exchange(logged, true))
-      qDebug() << "score:/intervals: play ignored, the scenario of"
-               << itv->metadata().getName() << "is not part of what plays";
+      qWarning() << "score:/intervals: play ignored, the scenario of"
+                 << itv->metadata().getName() << "is not part of what plays";
     return;
   }
   // Several plays before it executes launch it once.
@@ -413,6 +413,14 @@ void ScriptableInterval::refresh()
     m_node = nullptr;
     m_given();
   }
+}
+
+static ossia::net::parameter_base*
+readOnly(ossia::net::node_base& node, ossia::val_type t)
+{
+  auto param = node.create_parameter(t);
+  param->set_access(ossia::access_mode::GET);
+  return param;
 }
 
 void ScriptableInterval::publishState()

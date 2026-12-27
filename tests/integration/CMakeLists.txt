@@ -1122,6 +1122,14 @@ if(TARGET score_plugin_fx)
             score_plugin_nodal score_lib_process)
 endif()
 
+# What sets an inlet, each turned off and on.
+if(TARGET score_plugin_fx)
+  score_add_test(test_integration_inlet_sources
+    SOURCES InletSourcesTest.cpp
+    GUI
+    PLUGINS score_plugin_fx score_plugin_engine score_plugin_scenario
+            score_plugin_dataflow score_lib_process)
+endif()
 # A Scenario held by a Nodal node: lookups through the extra level, play from here.
 score_add_test(test_integration_nested_scenario
   SOURCES NestedScenarioTest.cpp
@@ -1230,7 +1238,7 @@ score_add_test(test_integration_nodal_placement
   SOURCES NodalPlacementTest.cpp
   GUI
   PLUGINS score_plugin_scenario score_plugin_automation score_plugin_library
-          score_lib_process)
+          score_plugin_fx score_plugin_avnd score_lib_process)
 
 # The nodal view's auto-layout: cables left to right, one undoable command
 # replayed from its saved form, selections, folded nodes and the JS calls.
@@ -2396,6 +2404,16 @@ if(TARGET score_plugin_dataset AND TARGET score_plugin_automation
     PLUGINS score_plugin_scenario score_lib_process score_lib_inspector
             score_plugin_dataset score_plugin_automation score_plugin_fx
             score_plugin_avnd score_plugin_js score_plugin_faust)
+endif()
+
+# The ports added to a Nodal process, and the cables of an inlet, edited from the
+# inspector; the blocks of these ports in the patch follow.
+if(TARGET score_plugin_nodal)
+  score_add_test(test_integration_port_editing
+    SOURCES PortEditingTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow
+            score_plugin_nodal)
 endif()
 
 # score's video output against gstreamer consumers of several shapes. Needs the
