@@ -26,6 +26,8 @@ class Command;
 }
 namespace Scenario
 {
+class StateModel;
+class TimeSyncModel;
 class ProcessModel;
 
 namespace Command
@@ -67,6 +69,13 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 bool pasteProcessesInNewBox(
     const Scenario::ProcessModel& sm, Scenario::Point origin, rapidjson::Value& obj,
     const score::DocumentContext& ctx, bool startsOnPlay = false);
+
+//! The same in a new interval that starts at a sync: from the state if one is given
+//! and nothing follows it, else from a new state.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool pasteProcessesAfter(
+    const Scenario::ProcessModel& sm, const TimeSyncModel& sync, const StateModel* state,
+    const rapidjson::Value& obj, const score::DocumentContext& ctx);
 
 //! Where a paste starts looking for what takes it: whichever of the focused
 //! layer's process and the one selected object changed last. Every editor
