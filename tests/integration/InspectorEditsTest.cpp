@@ -20,6 +20,7 @@
 #include <Scenario/Commands/Interval/SetMaxDuration.hpp>
 #include <Scenario/Commands/Interval/SetMinDuration.hpp>
 #include <Scenario/Commands/Interval/SetRigidity.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
@@ -1405,5 +1406,99 @@ TEST_CASE("The panel of a state shows its event and its sync", "[integration][in
     f.doc.commandStack().setIndex(start);
     score::test::settle(5);
     CHECK(f.scenario.states.find(id) == f.scenario.states.end());
+  });
+}
+
+TEST_CASE("Several intervals are given one label", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::IntervalModel *second{}, *third{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      second = &m.createIntervalAfter(
+          f.scenario, f.end->id(), {TimeVal::fromMsecs(9000), 0.4});
+      third = &m.createIntervalAfter(
+          f.scenario, second->endState(), {TimeVal::fromMsecs(12000), 0.4});
+      m.commit();
+    }
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    disp.submit(new Scenario::Command::ChangeElementLabel<Scenario::IntervalModel>{
+        *second, "second"});
+    f.inspect(*f.interval, *second);
+    const auto labels = [&] {
+      score::test::settle(3);
+      return std::pair{
+          f.interval->metadata().getLabel(), second->metadata().getLabel()};
+    };
+    const auto both = [](const char* a, const char* b) {
+      return std::pair{QString::fromLatin1(a), QString::fromLatin1(b)};
+    };
+    auto* label = f.window.findChild<QLineEdit*>("SharedLabel");
+    REQUIRE(label);
+    CHECK(label->text().isEmpty());
+    CHECK(label->placeholderText() == "Mixed");
+
+    const auto type = [&](const char* text) {
+      label->clear();
+      for(const char* c = text; *c; c++)
+      {
+        QKeyEvent e{QEvent::KeyPress, 0, Qt::NoModifier, QString{QChar{*c}}};
+        QApplication::sendEvent(label, &e);
+      }
+    };
+
+    // Gone through, nothing is changed
+    int n = f.steps();
+    leave(*label);
+    CHECK(labels() == both("", "second"));
+    CHECK(f.steps() == n);
+
+    // Left with a text
+    type("one");
+    leave(*label);
+    CHECK(labels() == both("one", "one"));
+    CHECK(label->text() == "one");
+    CHECK(label->placeholderText().isEmpty());
+    CHECK(f.steps() == n + 1);
+    press(*label, Qt::Key_Return);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(labels() == both("", "second"));
+    CHECK(label->text().isEmpty());
+    CHECK(label->placeholderText() == "Mixed");
+
+    // Return without a text clears them
+    press(*label, Qt::Key_Return);
+    CHECK(labels() == both("", ""));
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(labels() == both("", "second"));
+
+    // Changed elsewhere, with nothing being typed
+    disp.submit(new Scenario::Command::ChangeElementLabel<Scenario::IntervalModel>{
+        *f.interval, "second"});
+    CHECK(labels() == both("second", "second"));
+    CHECK(label->text() == "second");
+
+    // What was being typed is not for another selection
+    n = f.steps();
+    type("typed");
+    const QPointer<QLineEdit> before{label};
+    auto* summary = f.window.layout()->itemAt(0)->widget();
+    const Inspector::InspectorWidgetFactory::InspectedObjects others{second, third};
+    CHECK(ossia::any_of(
+        ctx.interfaces<Inspector::InspectorWidgetList>(),
+        [&](auto& fac) { return fac.matches(others) && fac.update(summary, others); }));
+    QElapsedTimer timer;
+    timer.start();
+    while(before && timer.elapsed() < 5000)
+      score::test::settle(3);
+    REQUIRE(!before);
+    CHECK(third->metadata().getLabel().isEmpty());
+    CHECK(second->metadata().getLabel() == "second");
+    CHECK(f.steps() == n);
+    CHECK(f.window.findChild<QLineEdit*>("SharedLabel")->placeholderText() == "Mixed");
   });
 }
