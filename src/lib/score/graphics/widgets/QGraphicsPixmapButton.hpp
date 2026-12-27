@@ -21,6 +21,7 @@ class SCORE_LIB_BASE_EXPORT QGraphicsPixmapButton final
   SCORE_GRAPHICS_ITEM_TYPE(130)
   QPixmap m_pressed, m_released;
   QBasicTimer m_blinking;
+  bool m_releasedInside{};
 
 public:
   QGraphicsPixmapButton(QPixmap pressed, QPixmap released, QGraphicsItem* parent);
@@ -29,6 +30,9 @@ public:
 
 public:
   void clicked() E_SIGNAL(SCORE_LIB_BASE_EXPORT, clicked)
+
+  //! Whether it has to be released where it is pressed to be clicked
+  void setReleasedInside(bool b) noexcept { m_releasedInside = b; }
 
   //! What it does was asked, and waits to happen.
   void setBlinking(bool b);

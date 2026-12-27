@@ -213,6 +213,8 @@ FullViewIcon::FullViewIcon(
 {
   m_button->setVisible(false);
   m_button->setZValue(20.);
+  // A drag may begin on it
+  m_button->setReleasedInside(true);
   QObject::connect(
       m_button, &score::QGraphicsPixmapButton::clicked, m_button, std::move(open));
 }

@@ -606,6 +606,29 @@ TEST_CASE("The title opens, and the body does not", "[integration][gui][fullview
   });
 }
 
+TEST_CASE("A drag that begins on the icon does not open", "[integration][gui][fullview]")
+{
+  const auto kind = kinds()[GENERATE(range(0, 7))];
+  INFO(kind.text);
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    kind.with(*doc, [&](Object o, const QObject& opened) {
+      o.point(o.title);
+      const auto icons = o.icons();
+      REQUIRE(icons.size() == 1);
+      const auto at = icons[0]->sceneBoundingRect().center();
+      o.point(at);
+      o.mouse(QEvent::MouseButtonPress, at);
+      o.mouse(QEvent::MouseMove, o.body);
+      o.mouse(QEvent::MouseButtonRelease, o.body);
+      score::test::run_events_for(200);
+      CHECK(!shows(*doc, opened));
+      show(*doc);
+    });
+  });
+}
+
 TEST_CASE("What has no full view has no icon", "[integration][gui][fullview]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
