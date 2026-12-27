@@ -777,11 +777,7 @@ int countNodes(Process::MessageNode& rootNode)
 {
   int n = 0;
   for(auto& child : rootNode)
-  {
-    if(child.hasValue())
-      n++;
-    n += 1 + countNodes(child);
-  }
+    n += (child.hasValue() ? 1 : 0) + countNodes(child);
   return n;
 }
 
@@ -789,9 +785,7 @@ static Process::MessageNode* rec_getNthChild(Process::MessageNode& rootNode, int
 {
   for(auto& child : rootNode)
   {
-    if(child.hasValue())
-      n--;
-    if(n == 0)
+    if(child.hasValue() && n-- == 0)
       return &child;
 
     if(auto ptr = rec_getNthChild(child, n))
@@ -805,17 +799,19 @@ Process::MessageNode* getNthChild(Process::MessageNode& rootNode, int n)
   return rec_getNthChild(rootNode, n);
 }
 
-static void
+static bool
 rec_getChildIndex(Process::MessageNode& rootNode, Process::MessageNode* n, int& idx)
 {
   for(auto& child : rootNode)
   {
+    if(&child == n)
+      return true;
     if(child.hasValue())
       idx++;
-    if(&child == n)
-      return;
-    rec_getChildIndex(child, n, idx);
+    if(rec_getChildIndex(child, n, idx))
+      return true;
   }
+  return false;
 }
 
 int getChildIndex(Process::MessageNode& rootNode, Process::MessageNode* node)
