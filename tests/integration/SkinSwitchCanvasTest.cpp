@@ -3,6 +3,7 @@
 #include <score/graphics/widgets/QGraphicsEnum.hpp>
 #include <score/model/Skin.hpp>
 
+#include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
@@ -15,7 +16,9 @@
 #include <QGraphicsScene>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 #include <QPointer>
+#include <QStyleOptionGraphicsItem>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -24,6 +27,7 @@
 #include <score_test/Project.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 
 TEST_CASE(
     "A node's choices fit their names in the skin chosen while score runs",
@@ -161,5 +165,54 @@ TEST_CASE(
     CHECK(std::abs(middle(*start) - middle(*button)) <= 1.);
 
     skin.load(QJsonObject{}, score::Skin::Fonts);
+  });
+}
+
+TEST_CASE("The time signature has the colour of the skin", "[integration][gui][skin]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    auto& skin = score::Skin::instance();
+    const auto load = [&](const char* file) {
+      QFile f{QString::fromLatin1(file)};
+      REQUIRE(f.open(QIODevice::ReadOnly));
+      skin.load(QJsonDocument::fromJson(f.readAll()).object());
+      score::test::settle();
+    };
+    load(":/skin/DefaultSkin.json");
+
+    QGraphicsScene scene;
+    auto* handle = new Scenario::TimeSignatureHandle{nullptr};
+    scene.addItem(handle);
+    handle->setSignature(TimeVal::zero(), {4, 4});
+
+    // The text alone, at the right of the handle
+    const auto drawn = [&](const QColor& c) {
+      QImage img{60, 24, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::transparent);
+      {
+        QPainter p{&img};
+        QStyleOptionGraphicsItem option;
+        handle->paint(&p, &option, nullptr);
+      }
+      int n = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 14; x < img.width(); x++)
+          if(const QColor p = img.pixelColor(x, y); p.alpha() > 100)
+            n += std::abs(p.red() - c.red()) + std::abs(p.green() - c.green())
+                     + std::abs(p.blue() - c.blue())
+                 < 15;
+      return n;
+    };
+    const QColor before = skin.Light.color();
+    CHECK(drawn(before) > 5);
+
+    load(":/skin/SolarizedLightSkin.json");
+    const QColor after = skin.Light.color();
+    REQUIRE(after != before);
+    CHECK(drawn(after) > 5);
+    CHECK(drawn(before) == 0);
+
+    load(":/skin/DefaultSkin.json");
+    CHECK(drawn(before) > 5);
   });
 }
