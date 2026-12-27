@@ -540,6 +540,12 @@ ParentTimeInfo closestParentWithQuantification(const IntervalModel* self);
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 TimeVal timeDelta(const IntervalModel* child, const IntervalModel* parent);
+
+//! Where `parent` has to be moved for `itv` to be at `date`. Nothing when what
+//! is in between has no date there, as what a process hosts.
+SCORE_PLUGIN_SCENARIO_EXPORT
+std::optional<TimeVal> dateInParent(
+    const IntervalModel& itv, TimeVal date, const IntervalModel& parent) noexcept;
 }
 
 DEFAULT_MODEL_METADATA(Scenario::IntervalModel, "Interval")

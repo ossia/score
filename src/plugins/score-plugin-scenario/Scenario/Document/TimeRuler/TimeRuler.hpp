@@ -48,6 +48,8 @@ public:
   void scrubMoved(QPointF arg_1, QPointF arg_2) W_SIGNAL(scrubMoved, arg_1, arg_2);
   void scrubReleased(QPointF arg_1, QPointF arg_2) W_SIGNAL(scrubReleased, arg_1, arg_2);
   void rescale() W_SIGNAL(rescale);
+  void menuRequested(QPointF pt, QPoint screenPos)
+      W_SIGNAL(menuRequested, pt, screenPos);
 
 protected:
   virtual void createRulerPath() = 0;
@@ -57,6 +59,7 @@ protected:
   void mouseDoubleClickEvent(QGraphicsSceneMouseEvent*) final override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent*) final override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent*) final override;
+  void contextMenuEvent(QGraphicsSceneContextMenuEvent*) final override;
   ossia::time_value m_startPoint{};
   qreal m_width{};
   bool m_inScrub{};

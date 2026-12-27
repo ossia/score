@@ -24,6 +24,7 @@
 #include <QRect>
 
 #include <memory>
+#include <span>
 #include <verdigris>
 
 class QAction;
@@ -207,6 +208,7 @@ private:
   void on_timeRulerScrubPressEvent(QPointF, QPointF);
   void on_timeRulerScrubMoveEvent(QPointF, QPointF);
   void on_timeRulerScrubReleaseEvent(QPointF, QPointF);
+  void on_timeRulerMenu(QPointF pt, QPoint screenPos);
   void on_visibleRectChanged(const QRectF& c);
   void on_horizontalPositionChanged(int dx);
   void on_minimapChanged(double l, double r);

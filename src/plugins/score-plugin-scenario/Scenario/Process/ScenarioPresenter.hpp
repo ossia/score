@@ -156,6 +156,10 @@ private:
   QMetaObject::Connection m_con;
 };
 
+//! The box of this scenario that is there, by its line or its header
+SCORE_PLUGIN_SCENARIO_EXPORT
+const IntervalModel* boxAt(const ScenarioPresenter& pres, QPointF scenePoint);
+
 const StateModel* furthestSelectedState(const Scenario::ProcessModel& scenario);
 const EventModel* furthestSelectedEvent(const Scenario::ScenarioPresenter& scenario);
 const TimeSyncModel* furthestSelectedSync(const Scenario::ScenarioPresenter& scenario);
