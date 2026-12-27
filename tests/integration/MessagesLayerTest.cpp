@@ -863,7 +863,7 @@ TEST_CASE("a message that launches a scene is chosen among them", "[messages][gu
     auto* box = editor->findChild<QComboBox*>();
     REQUIRE(box);
     REQUIRE(box->count() == 2);
-    CHECK(box->currentText() == "1: Chorus");
+    CHECK(box->currentText() == "1 - Chorus");
     box->setCurrentIndex(0);
     box->activated(0);
     CHECK(editor->get() == ossia::value{std::string{"Verse"}});
@@ -878,7 +878,7 @@ TEST_CASE("a message that launches a scene is chosen among them", "[messages][gu
     CHECK(editor->get() == ossia::value{std::string{"Chorus"}});
     // By its place, as an old document can have
     editor->set(1);
-    CHECK(box->currentText() == "1: Chorus");
+    CHECK(box->currentText() == "1 - Chorus");
     CHECK(editor->get() == ossia::value{1});
   });
 }

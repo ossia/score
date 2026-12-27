@@ -2374,7 +2374,7 @@ TEST_CASE(
     };
     const int width = button("0")->width();
     CHECK(button("0")->toolTip() == "Pattern 0");
-    CHECK(button("1: Fill")->toolTip() == "Pattern 1: Fill");
+    CHECK(button("1 - Fill")->toolTip() == "Pattern 1 - Fill");
     const double height = r.view->minimumHeight();
 
     auto& itv = score::test::base_interval(*r.doc);
@@ -2385,13 +2385,13 @@ TEST_CASE(
     CHECK(button("0")->toolTip() == "Pattern 0");
     Scenario::toggleFollowsScenes(*r.proc->patternSelect, r.doc->context());
     r.settle();
-    CHECK(button("0: Verse")->toolTip() == "0: Verse");
-    CHECK(button("1: Outro")->toolTip() == "1: Outro");
+    CHECK(button("0 - Verse")->toolTip() == "0 - Verse");
+    CHECK(button("1 - Outro")->toolTip() == "1 - Outro");
     CHECK(r.view->minimumHeight() == height);
     CHECK(Scenario::scenePatterns(*r.proc->patternSelect) == std::vector{0, 1});
     // Over the steps and the rate
     CHECK(
-        button("0: Verse")->mapTo(r.editor, QPoint{}).y()
+        button("0 - Verse")->mapTo(r.editor, QPoint{}).y()
         < button("Copy")->mapTo(r.editor, QPoint{}).y());
 
     // As in the bar of the effect sequencer
@@ -2399,8 +2399,8 @@ TEST_CASE(
     const auto fill = [&](const QString& text) {
       return button(text)->grab().toImage().pixelColor(3, 3).rgb();
     };
-    CHECK(fill("0: Verse") == style.on.rgb());
-    CHECK(fill("1: Outro") == style.cell[0].rgb());
+    CHECK(fill("0 - Verse") == style.on.rgb());
+    CHECK(fill("1 - Outro") == style.cell[0].rgb());
     CHECK(fill("Rings") == style.cell[0].rgb());
   });
 }
@@ -2522,7 +2522,7 @@ TEST_CASE(
     CHECK(Scenario::scenePatterns(*proc->patternSelect) == std::vector{0});
     // The second one has no scene
     REQUIRE(controller.tabs().size() == 2);
-    CHECK(controller.tabs()[1].text == "(1: Break)");
+    CHECK(controller.tabs()[1].text == "(1 - Break)");
     entry(1, "Give to", [](QAction& act) { act.menu()->actions()[0]->trigger(); });
     CHECK(proc->patterns().size() == 1);
     CHECK(proc->patterns()[0].name == "Break");

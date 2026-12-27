@@ -181,8 +181,8 @@ struct SceneRequest
 //! Which scenes get one after the other
 [[nodiscard]] SCORE_LIB_PROCESS_EXPORT std::array<score::ColorRef, 6> sceneColors();
 
-//! What the interface calls a scene: "0: Verse", with the number that an address
-//! sends for it; "Scene 0" has it already. Never saved.
+//! What the interface calls a scene: "0 - Verse", with the number that an address
+//! sends for it. Never saved. Where it is painted: NumberedLabel
 SCORE_LIB_PROCESS_EXPORT QString sceneText(int index, const QString& name);
 //! Same. Empty if it is not one of these scenes
 SCORE_LIB_PROCESS_EXPORT

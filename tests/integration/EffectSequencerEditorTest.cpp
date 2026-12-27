@@ -4079,7 +4079,7 @@ TEST_CASE(
     const QFontMetricsF font{skin.Medium8Pt};
     CHECK(
         e.view->rect({Part::PatternTab, 1}).width()
-        == std::ceil(font.horizontalAdvance("1: Fills")) + 10.);
+        == std::ceil(font.horizontalAdvance("1 - Fills")) + 10.);
 
     for(int i = 0; i < 12; i++)
       disp.submit(new Scenario::Command::AddScene{
@@ -4146,7 +4146,7 @@ TEST_CASE("Effect sequencer editor: the patterns are over their settings and the
     CHECK(texts() == strings{"0", "1", "2"});
     e.menu("Follow the scenes", e.at(Part::PatternTab, 0));
     CHECK(on());
-    CHECK(texts() == strings{"0: Verse", "1: Chorus", "2: Outro"});
+    CHECK(texts() == strings{"0 - Verse", "1 - Chorus", "2 - Outro"});
     CHECK(e.view->rect({Part::Bypass, 0}) == first);
 
     const auto played = [&] { return Scenario::scenePatterns(*m.patternSelect); };
@@ -4154,13 +4154,13 @@ TEST_CASE("Effect sequencer editor: the patterns are over their settings and the
 
     // The same pattern for two of them
     const int before = stack.currentIndex();
-    e.menu(e.submenu("Same as", "1: Chorus", e.at(Part::PatternTab, 0)));
+    e.menu(e.submenu("Same as", "1 - Chorus", e.at(Part::PatternTab, 0)));
     CHECK(played() == std::vector{0, 0, 1});
     CHECK(m.patterns().size() == 2);
     CHECK(stack.currentIndex() == before + 1);
-    CHECK(texts() == strings{"0: Verse", "= 1: Chorus", "2: Outro"});
+    CHECK(texts() == strings{"0 - Verse", "= 1 - Chorus", "2 - Outro"});
     CHECK(
-        e.view->patternTabs()[1].toolTip == "1: Chorus: same pattern as 0: Verse");
+        e.view->patternTabs()[1].toolTip == "1 - Chorus: same pattern as 0 - Verse");
     stack.undo();
     CHECK(played() == std::vector{0, 1, 2});
     stack.redo();
@@ -4211,7 +4211,7 @@ TEST_CASE("Effect sequencer editor: the patterns are over their settings and the
     list.push_back(list[0]);
     list.back().id = Id<Process::StepPattern>{};
     disp.submit(new EditPatterns{m, list, 0});
-    CHECK(texts() == strings{"0: Verse", "1: Chorus", "2: Outro", "(3)"});
+    CHECK(texts() == strings{"0 - Verse", "1 - Chorus", "2 - Outro", "(3)"});
     CHECK(e.view->patternTabs()[3].dim);
     e.menu("Remove the pattern", e.at(Part::PatternTab, 3));
     CHECK(m.patterns().size() == 3);

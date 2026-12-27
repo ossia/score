@@ -5,6 +5,7 @@
 #include <Process/Scene/SceneFollow.hpp>
 #include <Process/Scene/SceneHolder.hpp>
 #include <Process/Scene/ScenePatterns.hpp>
+#include <Process/Style/NumberedLabel.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -329,7 +330,7 @@ QString patternTabToolTip(int index, const QString& name)
 {
   return name.isEmpty()
              ? QObject::tr("Pattern %1").arg(index)
-             : QObject::tr("Pattern %1: %2").arg(QString::number(index), name);
+             : QObject::tr("Pattern %1").arg(Process::numberedText(index, name));
 }
 
 void toggleFollowsScenes(const Process::Inlet& inlet, const score::DocumentContext& ctx)

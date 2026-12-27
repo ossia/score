@@ -2842,7 +2842,7 @@ TEMPLATE_TEST_CASE(
     m.setCurrentPattern(2);
     m.showPattern(1);
     REQUIRE(shown() == 5);
-    choose(verse, "Same as", "0: Intro");
+    choose(verse, "Same as", "0 - Intro");
     CHECK(played(p, m) == lengths{3, 3, 7});
     CHECK(shown() == 3);
     CHECK(m.shownPattern() == Scenario::patternOfScene(inlet, verse, false));

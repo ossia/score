@@ -5,6 +5,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Scene/Scene.hpp>
 #include <Process/Scene/SceneFollow.hpp>
+#include <Process/Style/NumberedLabel.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
@@ -38,8 +39,13 @@
 #include <core/presenter/DocumentManager.hpp>
 
 #include <QFile>
+#include <QImage>
+#include <QPainter>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -679,26 +685,90 @@ TEST_CASE("a score from before the scenes keeps its ports and cables", "[unit][s
   });
 }
 
+TEST_CASE("A number comes before its name, or is alone", "[scenes][text]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    using Process::NumberedLabel;
+    CHECK(Process::numberedText(3, "Verse") == "3 - Verse");
+    CHECK(Process::numberedText(3, {}) == "3");
+
+    const NumberedLabel whole{12, "Interlude"};
+    CHECK(whole.number == "12");
+    CHECK(whole.name == "Interlude");
+    CHECK(whole.width > NumberedLabel::nameLeft(12));
+    CHECK(NumberedLabel{12, "Interlude", whole.width} == whole);
+    const NumberedLabel less{12, "Interlude", whole.width - 1.};
+    CHECK(less.name.startsWith("Inter"));
+    CHECK(less.name.endsWith(u'\u2026'));
+    CHECK(less.width <= whole.width - 1.);
+    for(double room = 0.; room < whole.width; room++)
+    {
+      const NumberedLabel l{12, "Interlude", room};
+      CAPTURE(room, l.width, l.name.toStdString());
+      CHECK(l.number == "12");
+      CHECK((l.name.isEmpty() || l.width <= room));
+      CHECK(l.name.size() != 1);
+    }
+    const NumberedLabel alone{12, {}};
+    CHECK(alone.name.isEmpty());
+    CHECK(alone.width == NumberedLabel::numberWidth(12));
+
+    // Each has its color, at any scale and place
+    for(const double scale : {1., 2., 1.5})
+      for(const auto align : {Qt::AlignLeft, Qt::AlignHCenter, Qt::AlignRight})
+      {
+        QImage img{QSize(int(100 * scale), int(20 * scale)), QImage::Format_RGB32};
+        img.setDevicePixelRatio(scale);
+        img.fill(Qt::black);
+        QPainter p{&img};
+        whole.paint(p, {4., 0., 90., 20.}, Qt::black, Qt::red, Qt::green, align);
+        p.end();
+        int number_end = -1, name_start = 1000, name_end = -1;
+        for(int y = 0; y < img.height(); y++)
+          for(int x = 0; x < img.width(); x++)
+          {
+            const QColor c = img.pixelColor(x, y);
+            if(c.red() > 100 && c.green() < c.red())
+              number_end = std::max(number_end, x);
+            if(c.green() > 100 && c.red() < 60)
+            {
+              name_start = std::min(name_start, x);
+              name_end = std::max(name_end, x);
+            }
+          }
+        CAPTURE(scale, int(align), number_end, name_start, name_end);
+        CHECK(number_end > 0);
+        CHECK(name_start > number_end);
+        const double from = align == Qt::AlignLeft ? 4.
+                            : align == Qt::AlignRight
+                                ? 94. - whole.width
+                                : 4. + std::round((90. - whole.width) / 2.);
+        CHECK(name_end / scale <= from + whole.width);
+        CHECK(name_end / scale >= from + whole.width - 3.);
+      }
+  });
+}
+
 TEST_CASE("A scene is shown with the number that launches it", "[scenes]")
 {
   Process::SceneSettings scenes;
   const auto verse = scenes.add("Verse").id;
   const auto one = scenes.add("Scene 1").id;
   const auto chorus = scenes.add("Chorus").id;
-  CHECK(Process::sceneText(scenes, verse) == "0: Verse");
-  CHECK(Process::sceneText(scenes, one) == "Scene 1");
-  CHECK(Process::sceneText(scenes, chorus) == "2: Chorus");
+  CHECK(Process::sceneText(scenes, verse) == "0 - Verse");
+  CHECK(Process::sceneText(scenes, one) == "1 - Scene 1");
+  CHECK(Process::sceneText(scenes, chorus) == "2 - Chorus");
   CHECK(Process::sceneText(scenes, Id<Process::Scene>{77}).isEmpty());
 
   // By where it is now, and what is saved stays
   std::swap(scenes.scenes[0], scenes.scenes[1]);
-  CHECK(Process::sceneText(scenes, verse) == "1: Verse");
-  CHECK(Process::sceneText(scenes, one) == "0: Scene 1");
+  CHECK(Process::sceneText(scenes, verse) == "1 - Verse");
+  CHECK(Process::sceneText(scenes, one) == "0 - Scene 1");
   CHECK(scenes.nameOf(verse) == "Verse");
   for(const auto& s : scenes.scenes)
   {
     const auto text = Process::sceneText(scenes, s.id);
-    const auto number = text.section(':', 0, 0).toInt();
+    const auto number = text.section(' ', 0, 0).toInt();
     CHECK(scenes.find(ossia::value{number})->id == s.id);
   }
 }

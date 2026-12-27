@@ -4,6 +4,7 @@
 #include <Process/Scene/SceneHolder.hpp>
 #include <Process/Scene/ScenePatterns.hpp>
 #include <Process/Style/GridStyle.hpp>
+#include <Process/Style/NumberedLabel.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
@@ -242,12 +243,6 @@ int patternOfScene(
   return alone && std::ranges::count(played, res) > 1 ? -1 : res;
 }
 
-static QString tabText(int index, const QString& name)
-{
-  return name.isEmpty() ? QString::number(index)
-                        : QStringLiteral("%1: %2").arg(QString::number(index), name);
-}
-
 std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
 {
   const auto patterns = inlet.patterns();
@@ -262,7 +257,7 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
       res.push_back(
           {.pattern = i,
            .name = p.name,
-           .text = tabText(i, p.name),
+           .text = Process::numberedText(i, p.name),
            .toolTip = patternTabToolTip(i, p.name),
            .dim = patterns.size() > 1 && isEmpty(i)});
       i++;
@@ -275,9 +270,8 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
   for(int i = 0; i < std::ssize(scenes); i++)
   {
     PatternTab tab{.pattern = played[i], .scene = scenes[i].id, .name = scenes[i].name};
-    // "Scene 2" says nothing more than its number
     const auto text = Process::sceneText(i, tab.name);
-    tab.text = tabText(i, text.contains(u':') ? tab.name : QString{});
+    tab.text = text;
     tab.toolTip = text;
     tab.dim = tab.pattern < 0 || isEmpty(tab.pattern);
     const auto like = tab.pattern >= 0 ? ossia::find(played, tab.pattern) : played.end();
@@ -295,7 +289,7 @@ std::vector<PatternTab> patternTabs(const Process::ControlInlet& inlet)
       res.push_back(
           {.pattern = i,
            .name = patterns[i].name,
-           .text = QStringLiteral("(%1)").arg(tabText(i, patterns[i].name)),
+           .text = QStringLiteral("(%1)").arg(Process::numberedText(i, patterns[i].name)),
            .toolTip = PatternRow::tr("%1: no scene plays it")
                           .arg(patternTabToolTip(i, patterns[i].name)),
            .dim = true});

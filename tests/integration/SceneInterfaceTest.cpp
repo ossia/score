@@ -239,7 +239,7 @@ TEST_CASE("the list of scenes in the inspector", "[integration][scenes][gui]")
       CHECK(!QToolTip::isVisible());
     };
     hovered(list->partRect(0, Part::Name).center());
-    CHECK(told->text() == "0: Verse");
+    CHECK(told->text() == "0 - Verse");
     hovered(list->partRect(1, Part::Launch).center());
     CHECK(told->text() == "Not playing");
 
@@ -247,7 +247,7 @@ TEST_CASE("the list of scenes in the inspector", "[integration][scenes][gui]")
     status.running = true;
     itv.setSceneStatus(status);
     hovered(list->partRect(1, Part::Launch).center());
-    CHECK(told->text() == "Launch 1: Scene 2");
+    CHECK(told->text() == "Launch 1 - Scene 2");
     QEvent leave{QEvent::Leave};
     QApplication::sendEvent(list->viewport(), &leave);
     CHECK(!told->text().startsWith("Launch"));
@@ -291,11 +291,11 @@ TEST_CASE("the list of scenes in the inspector", "[integration][scenes][gui]")
     status.pendingAsker = Process::SceneAsker::State;
     itv.setSceneStatus(status);
     auto shown = w.findChild<QLabel*>("SceneStatus");
-    REQUIRE(shown->text() == "0: Verse > 1: Scene 2");
+    REQUIRE(shown->text() == "0 - Verse > 1 - Scene 2");
     REQUIRE(
         shown->toolTip()
-        == "Playing: 0: Verse, launched by hand\nNext: 1: Scene 2, launched from a state\n"
-           "Next marker: 0: Verse at 1.1");
+        == "Playing: 0 - Verse, launched by hand\nNext: 1 - Scene 2, launched from a state\n"
+           "Next marker: 0 - Verse at 1.1");
     itv.setSceneStatus({});
     REQUIRE(shown->text().isEmpty());
 
@@ -651,16 +651,16 @@ TEST_CASE("the scenes of an interval in its header", "[integration][scenes][gui]
     status.current = itv.scenes()->scenes[0].id;
     status.pending = itv.scenes()->scenes[1].id;
     itv.setSceneStatus(status);
-    REQUIRE(text() == "0: Verse > 1: Chorus");
+    REQUIRE(text() == "0 - Verse > 1 - Chorus");
     QMenu menu;
     Scenario::addScenesToMenu(menu, itv);
-    REQUIRE(menu.actions()[0]->text() == "0: Verse (playing)");
-    REQUIRE(menu.actions()[1]->text() == "1: Chorus (next)");
+    REQUIRE(menu.actions()[0]->text() == "0 - Verse (playing)");
+    REQUIRE(menu.actions()[1]->text() == "1 - Chorus (next)");
     menu.actions()[1]->trigger();
     REQUIRE(asked.size() == 1);
     REQUIRE(asked[0].scene == ossia::value{1});
     for(auto act : menu.actions())
-      if(act->text() == "Do not launch 1: Chorus")
+      if(act->text() == "Do not launch 1 - Chorus")
         act->trigger();
     REQUIRE(asked.size() == 2);
     REQUIRE(asked[1].kind == Process::SceneRequest::Cancel);
@@ -668,15 +668,15 @@ TEST_CASE("the scenes of an interval in its header", "[integration][scenes][gui]
     status = {};
     status.pending = itv.scenes()->scenes[1].id;
     itv.setSceneStatus(status);
-    CHECK(text() == "> 1: Chorus");
-    CHECK(Scenario::sceneStatusHelp(itv).contains("1: Chorus"));
+    CHECK(text() == "> 1 - Chorus");
+    CHECK(Scenario::sceneStatusHelp(itv).contains("1 - Chorus"));
     QMenu waits;
     Scenario::addScenesToMenu(waits, itv);
     int marked = 0;
     for(auto act : waits.actions())
     {
-      marked += act->text() == "1: Chorus (next)";
-      if(act->text() == "Do not launch 1: Chorus")
+      marked += act->text() == "1 - Chorus (next)";
+      if(act->text() == "Do not launch 1 - Chorus")
         act->trigger();
     }
     CHECK(marked == 1);
@@ -925,8 +925,8 @@ TEST_CASE("the markers of the scenes under the ruler", "[integration][scenes][ma
     m.menu(m.ruler(), x, [&](QMenu& menu) {
       CHECK(menu.actions().front()->text() == "Add signature change");
       auto& scenes = m.sub(menu, "Add scene marker");
-      CHECK(m.texts(scenes) == QStringList{"0: Verse", "1: A && B", "New scene..."});
-      m.trigger(scenes, "0: Verse");
+      CHECK(m.texts(scenes) == QStringList{"0 - Verse", "1 - A && B", "New scene..."});
+      m.trigger(scenes, "0 - Verse");
     });
     CHECK(stack.currentIndex() == before + 1);
     REQUIRE(m.itv.sceneMarkers().size() == 1);
@@ -944,7 +944,7 @@ TEST_CASE("the markers of the scenes under the ruler", "[integration][scenes][ma
     m.menu(m.row(), 500., [&](QMenu& menu) {
       CHECK(
           m.texts(menu)
-          == QStringList{"0: Verse", "1: A && B", "New scene...", "Edit the scenes"});
+          == QStringList{"0 - Verse", "1 - A && B", "New scene...", "Edit the scenes"});
       m.trigger(menu, "New scene...");
     });
     QInputDialog* dialog{};
@@ -969,7 +969,7 @@ TEST_CASE("the markers of the scenes under the ruler", "[integration][scenes][ma
     x = m.dates()[0].toPixels(zoom);
     m.menu(m.row(), x + 2., [&](QMenu& menu) {
       CHECK(m.texts(menu).filter("scene marker").isEmpty());
-      m.trigger(m.sub(menu, "Change scene"), "1: A && B");
+      m.trigger(m.sub(menu, "Change scene"), "1 - A && B");
     });
     REQUIRE(m.itv.sceneMarkers().size() == 1);
     CHECK(m.itv.sceneMarkers()[0].scene == m.chorus);
@@ -1225,8 +1225,8 @@ TEST_CASE("markers go as far as the interval can play", "[integration][scenes][m
     const auto add = [&](double x, const QString& scene) {
       m.clickMenu(x, [&](QMenu& menu) { m.trigger(menu, scene); });
     };
-    add(200., "0: Verse");
-    add(400., "1: A && B");
+    add(200., "0 - Verse");
+    add(400., "1 - A && B");
     REQUIRE(m.dates().size() == 2);
     CHECK(std::abs(m.dates()[1].toPixels(zoom) - 400.) < 2.);
     CHECK(m.row().bandRect(0).right() == 399.);
@@ -1263,7 +1263,7 @@ TEST_CASE("markers go as far as the interval can play", "[integration][scenes][m
           CHECK(!act->isEnabled());
     });
     m.menu(m.ruler(), 550., [&](QMenu& menu) {
-      m.trigger(m.sub(menu, "Add scene marker"), "0: Verse");
+      m.trigger(m.sub(menu, "Add scene marker"), "0 - Verse");
     });
     CHECK(m.dates().size() == 3);
     stack.undo();
@@ -2282,7 +2282,7 @@ TEST_CASE("scenes are edited in their row", "[integration][scenes][markers][gui]
     };
 
     // A click where there is nothing opens the list
-    m.clickMenu(150., [&](QMenu& menu) { m.trigger(menu, "1: A && B"); });
+    m.clickMenu(150., [&](QMenu& menu) { m.trigger(menu, "1 - A && B"); });
     REQUIRE(m.itv.sceneMarkers().size() == 1);
     CHECK(m.itv.sceneMarkers()[0].scene == m.chorus);
     CHECK(row.squareRect(1).isEmpty());
@@ -2708,9 +2708,9 @@ TEST_CASE("the next marker in the help of the header", "[integration][scenes][ma
     // 120 bpm, 4/4: two seconds a bar
     m.disp.submit(new AddSceneMarker{m.itv, TimeVal::fromMsecs(2000), m.verse});
     m.disp.submit(new AddSceneMarker{m.itv, TimeVal::fromMsecs(8500), m.chorus});
-    CHECK(Scenario::sceneStatusHelp(m.itv).contains("Next marker: 0: Verse at 2.1"));
+    CHECK(Scenario::sceneStatusHelp(m.itv).contains("Next marker: 0 - Verse at 2.1"));
     m.itv.duration.setPlayPercentage(TimeVal::fromMsecs(3000) / whole);
-    CHECK(Scenario::sceneStatusHelp(m.itv).contains("Next marker: 1: A & B at 5.2"));
+    CHECK(Scenario::sceneStatusHelp(m.itv).contains("Next marker: 1 - A & B at 5.2"));
     m.itv.duration.setPlayPercentage(TimeVal::fromMsecs(9000) / whole);
     CHECK(!Scenario::sceneStatusHelp(m.itv).contains("Next marker"));
   });
@@ -2977,7 +2977,7 @@ TEST_CASE("the menu of an inlet and its table of scenes", "[integration][scenes]
         = new Scenario::SceneFollowDialog{inlet, itv, doc->context(), nullptr};
     auto model = dialog->findChild<QTableView*>("SceneFollow")->model();
     REQUIRE(model->rowCount() == 3);
-    REQUIRE(model->data(model->index(1, 0)).toString() == "1: Chorus");
+    REQUIRE(model->data(model->index(1, 0)).toString() == "1 - Chorus");
     REQUIRE(model->setData(
         model->index(1, 1), QVariant::fromValue(ossia::value{0.75f}), Qt::EditRole));
     REQUIRE(!model->setData(
@@ -3112,11 +3112,11 @@ TEST_CASE("a state that launches a scene shows it", "[integration][scenes][gui]"
               res << t->text();
       return res;
     };
-    REQUIRE(shown() == QStringList{"0: Verse"});
+    REQUIRE(shown() == QStringList{"0 - Verse"});
     disp.submit(new RenameScene{
         itv, itv.scenes()->scenes[0].id, QStringLiteral("Couplet")});
     process_events();
-    REQUIRE(shown() == QStringList{"0: Couplet"});
+    REQUIRE(shown() == QStringList{"0 - Couplet"});
     disp.submit(new RemoveScene{itv, itv.scenes()->scenes[0].id});
     process_events();
     REQUIRE(shown().isEmpty());
@@ -3260,7 +3260,7 @@ TEST_CASE("the trigger of a scene in the inspector", "[integration][scenes][gui]
     app.mainWindow->installEventFilter(&tips);
     drop(*list->viewport(), *osc.drag({{"1", "on", "36"}}), row(1));
     score::test::wait_until([&] { return tips.last.contains("on/36"); }, 3000);
-    CHECK(tips.last.startsWith("1: Chorus is now launched by"));
+    CHECK(tips.last.startsWith("1 - Chorus is now launched by"));
     CHECK(tips.last.contains("on/36"));
     CHECK(tips.last.contains("It was by { "));
     CHECK(tips.last.contains("&gt; 5"));

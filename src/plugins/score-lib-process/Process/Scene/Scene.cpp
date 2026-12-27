@@ -1,5 +1,7 @@
 #include "Scene.hpp"
 
+#include <Process/Style/NumberedLabel.hpp>
+
 #include <State/ValueConversion.hpp>
 
 #include <Process/TimeValueSerialization.hpp>
@@ -182,10 +184,7 @@ void SceneSettings::scaleMarkers(double factor)
 
 QString sceneText(int index, const QString& name)
 {
-  const auto plain = QObject::tr("Scene %1").arg(index);
-  return name.isEmpty() || name == plain
-             ? plain
-             : QStringLiteral("%1: %2").arg(QString::number(index), name);
+  return numberedText(index, name.isEmpty() ? QObject::tr("Scene %1").arg(index) : name);
 }
 
 QString sceneText(const SceneSettings& scenes, const Id<Scene>& id)
