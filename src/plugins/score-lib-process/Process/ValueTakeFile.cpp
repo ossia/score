@@ -1,5 +1,7 @@
 #include "ValueTakeFile.hpp"
 
+#include <ossia/detail/json.hpp>
+
 #include <fmt/format.h>
 
 #include <algorithm>
@@ -304,5 +306,131 @@ std::string valueTakeJson(const ValueTakeHeader& h, std::span<const ValueTakeEve
   }
   out += !events.empty() ? "\n  ]\n}\n" : "]\n}\n";
   return out;
+}
+
+namespace
+{
+//! Values nested deeper than a take has any use for are not read
+constexpr int maxDepth = 64;
+
+std::optional<ossia::value>
+readTyped(const rapidjson::Value& type, const rapidjson::Value* value, int depth)
+{
+  if(!type.IsString() || depth > maxDepth)
+    return {};
+  const std::string_view t{type.GetString(), type.GetStringLength()};
+  if(t == "impulse")
+    return ossia::value{ossia::impulse{}};
+  if(!value)
+    return {};
+  const auto& v = *value;
+
+  auto vec = [&]<std::size_t N>(std::array<float, N> r) -> std::optional<ossia::value> {
+    if(!v.IsArray() || v.Size() != N)
+      return {};
+    for(rapidjson::SizeType i = 0; i < N; i++)
+    {
+      if(!v[i].IsNumber())
+        return {};
+      r[i] = float(v[i].GetDouble());
+    }
+    return ossia::value{r};
+  };
+  auto pair = [&](const rapidjson::Value& p) -> std::optional<ossia::value> {
+    if(!p.IsArray() || p.Empty())
+      return {};
+    return readTyped(p[0], p.Size() > 1 ? &p[1] : nullptr, depth + 1);
+  };
+
+  if(t == "float" && v.IsNumber())
+    return ossia::value{float(v.GetDouble())};
+  if(t == "int" && v.IsInt())
+    return ossia::value{v.GetInt()};
+  if(t == "bool" && v.IsBool())
+    return ossia::value{v.GetBool()};
+  if(t == "string" && v.IsString())
+    return ossia::value{std::string{v.GetString(), v.GetStringLength()}};
+  if(t == "vec2f")
+    return vec(ossia::vec2f{});
+  if(t == "vec3f")
+    return vec(ossia::vec3f{});
+  if(t == "vec4f")
+    return vec(ossia::vec4f{});
+  if(t == "list" && v.IsArray())
+  {
+    std::vector<ossia::value> r;
+    r.reserve(v.Size());
+    for(const auto& e : v.GetArray())
+    {
+      auto x = pair(e);
+      if(!x)
+        return {};
+      r.push_back(std::move(*x));
+    }
+    return ossia::value{std::move(r)};
+  }
+  if(t == "map" && v.IsObject())
+  {
+    ossia::value_map_type r;
+    for(const auto& [k, e] : v.GetObject())
+    {
+      auto x = pair(e);
+      if(!x)
+        return {};
+      r.emplace_back(std::string{k.GetString(), k.GetStringLength()}, std::move(*x));
+    }
+    return ossia::value{std::move(r)};
+  }
+  return {};
+}
+}
+
+std::optional<ValueTakeContent> readValueTake(std::string_view json)
+{
+  rapidjson::Document doc;
+  doc.Parse(json.data(), json.size());
+  if(doc.HasParseError() || !doc.IsObject())
+    return {};
+  const auto format = doc.FindMember("format");
+  if(format == doc.MemberEnd() || !format->value.IsString()
+     || std::string_view{format->value.GetString(), format->value.GetStringLength()}
+            != "score-value-take")
+    return {};
+
+  ValueTakeContent r;
+  auto number = [&](const char* name, double otherwise) {
+    const auto it = doc.FindMember(name);
+    return it != doc.MemberEnd() && it->value.IsNumber() ? it->value.GetDouble()
+                                                         : otherwise;
+  };
+  r.header.rate = number("rate", 0.);
+  r.header.frames = int64_t(number("frames", 0.));
+  r.header.tempo = number("tempo", 0.);
+  r.header.recordedTempo = number("recordedTempo", 0.);
+  if(const auto m = doc.FindMember("meter");
+     m != doc.MemberEnd() && m->value.IsArray() && m->value.Size() == 2
+     && m->value[0].IsInt() && m->value[1].IsInt())
+  {
+    r.header.meterNumerator = m->value[0].GetInt();
+    r.header.meterDenominator = m->value[1].GetInt();
+  }
+
+  const auto events = doc.FindMember("events");
+  if(events == doc.MemberEnd() || !events->value.IsArray())
+    return {};
+  r.events.reserve(events->value.Size());
+  for(const auto& e : events->value.GetArray())
+  {
+    if(!e.IsArray() || e.Size() < 2 || !e[0].IsNumber())
+      return {};
+    auto v = readTyped(e[1], e.Size() > 2 ? &e[2] : nullptr, 0);
+    if(!v)
+      return {};
+    r.events.emplace_back(int64_t(e[0].GetDouble()), std::move(*v));
+  }
+  std::stable_sort(r.events.begin(), r.events.end(), [](const auto& a, const auto& b) {
+    return a.first < b.first;
+  });
+  return r;
 }
 }
