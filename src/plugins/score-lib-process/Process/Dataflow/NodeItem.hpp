@@ -43,6 +43,7 @@ struct Context;
 
 namespace Process
 {
+class PassThroughItem;
 class TitleItem;
 class SCORE_LIB_PROCESS_EXPORT NodeItem
     : public QObject
@@ -111,6 +112,7 @@ private:
   void updateTooltip();
 
   void createWithoutDecorations();
+  void createNodeState();
 
   void updateZoomRatio() const noexcept;
   //! Lays the layer out over the content's size, at the zoom of what it
@@ -206,6 +208,7 @@ private:
   score::QGraphicsPixmapToggle* m_fold{};
   Process::LayerPresenter* m_presenter{};
   QGraphicsItem* m_resizeCorner{};
+  Process::PassThroughItem* m_passThrough{};
   bool m_resizeFromCorner{};
 
   std::vector<Dataflow::PortItem*> m_inlets, m_outlets;

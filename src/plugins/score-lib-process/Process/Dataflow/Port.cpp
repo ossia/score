@@ -304,6 +304,8 @@ QByteArray Port::saveData() const noexcept
     DataStreamInput ip{p};
     ip << m_cables << m_address;
     savePublication(ip);
+    if(auto out = qobject_cast<const Outlet*>(this))
+      ip << out->propagate();
   }
   return arr;
 }
@@ -314,6 +316,12 @@ void Port::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexcept
   DataStreamOutput op{p};
   op >> m_cables >> m_address;
   loadPublication(op);
+  if(auto out = qobject_cast<Outlet*>(this); out && !p.atEnd())
+  {
+    bool propagate{};
+    op >> propagate;
+    out->setPropagate(propagate);
+  }
 }
 
 // Every port type serializes its cables, its address and then this, so
@@ -614,8 +622,8 @@ QByteArray AudioOutlet::saveData() const noexcept
   {
     QDataStream p{&arr, QIODevice::WriteOnly};
     DataStreamInput ip{p};
-    ip << Port::saveData() << m_gain << m_pan << m_propagate << m_upmixMode
-       << m_upmixChannels << gainInlet->saveData() << panInlet->saveData();
+    ip << Port::saveData() << m_gain << m_pan << m_upmixMode << m_upmixChannels
+       << gainInlet->saveData() << panInlet->saveData();
   }
   return arr;
 }
@@ -625,29 +633,15 @@ void AudioOutlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexc
   QByteArray pdata, gain, pan;
   QDataStream p{arr};
   DataStreamOutput op{p};
-  op >> pdata >> m_gain >> m_pan >> m_propagate;
-  // Data saved before the upmix existed ends here.
-  if(!p.atEnd())
-    op >> m_upmixMode >> m_upmixChannels;
-  // Data saved before the cables of the gain and the pan were kept ends here.
-  if(!p.atEnd())
-    op >> gain >> pan;
+  op >> pdata >> m_gain >> m_pan >> m_upmixMode >> m_upmixChannels >> gain >> pan;
   m_upmixMode = validUpmixMode(m_upmixMode);
   m_upmixChannels = validUpmixChannels(m_upmixChannels);
   Port::loadData(pdata, flags);
-  if(!gain.isEmpty())
-    gainInlet->loadData(gain, flags);
-  if(!pan.isEmpty())
-    panInlet->loadData(pan, flags);
-  propagateChanged(m_propagate);
+  gainInlet->loadData(gain, flags);
+  panInlet->loadData(pan, flags);
 }
 
-bool AudioOutlet::propagate() const
-{
-  return m_propagate;
-}
-
-void AudioOutlet::setPropagate(bool propagate)
+void Outlet::setPropagate(bool propagate)
 {
   if(m_propagate == propagate)
     return;
@@ -1758,20 +1752,27 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::Outlet& p)
 {
   read((Process::Port&)p);
+  m_stream << p.m_propagate;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::Outlet& p)
 {
+  m_stream >> p.m_propagate;
 }
 
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::Outlet& p)
 {
   read((Process::Port&)p);
+  // Audio outlets always write it, with their own members.
+  if(p.m_propagate && p.type() != Process::PortType::Audio)
+    obj["Propagate"] = true;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::Outlet& p)
 {
+  if(auto it = obj.tryGet("Propagate"))
+    p.m_propagate = it->toBool();
 }
 
 template <>
@@ -1780,7 +1781,7 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::AudioOutlet&
   // read((Process::Outlet&)p);
   m_stream << *p.gainInlet << *p.panInlet << p.m_gain
            << static_cast<const ossia::small_vector<double, 2>&>(p.m_pan)
-           << p.m_propagate << p.m_upmixMode << p.m_upmixChannels;
+           << p.m_upmixMode << p.m_upmixChannels;
 }
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::AudioOutlet& p)
@@ -1788,7 +1789,7 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::AudioOutlet& p)
   p.gainInlet = Process::load_control_inlet(*this, &p);
   p.panInlet = Process::load_control_inlet(*this, &p);
   m_stream >> p.m_gain >> static_cast<ossia::small_vector<double, 2>&>(p.m_pan)
-      >> p.m_propagate >> p.m_upmixMode >> p.m_upmixChannels;
+      >> p.m_upmixMode >> p.m_upmixChannels;
   p.m_upmixMode = Process::validUpmixMode(p.m_upmixMode);
   p.m_upmixChannels = Process::validUpmixChannels(p.m_upmixChannels);
 }
@@ -1835,7 +1836,6 @@ SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::AudioOutlet& p)
 
   p.m_gain = obj["Gain"].toDouble();
   static_cast<ossia::small_vector<double, 2>&>(p.m_pan) <<= obj["Pan"];
-  p.m_propagate = obj["Propagate"].toBool();
   if(auto it = obj.tryGet("Upmix"))
     p.m_upmixMode = Process::validUpmixMode(it->toInt());
   if(auto it = obj.tryGet("UpmixChannels"))

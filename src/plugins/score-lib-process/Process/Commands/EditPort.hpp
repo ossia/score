@@ -46,7 +46,7 @@ class SCORE_LIB_PROCESS_EXPORT AddPortDevice final : public score::AggregateComm
 }
 
 PROPERTY_COMMAND_T(
-    Process, SetPropagate, AudioOutlet::p_propagate, "Set port propagation")
+    Process, SetPropagate, Outlet::p_propagate, "Set port propagation")
 SCORE_COMMAND_DECL_T(Process::SetPropagate)
 
 namespace Process
@@ -112,4 +112,3 @@ private:
 }
 PROPERTY_COMMAND_T(Process, RenamePort, Port::p_name, "Rename a port")
 SCORE_COMMAND_DECL_T(Process::RenamePort)
-

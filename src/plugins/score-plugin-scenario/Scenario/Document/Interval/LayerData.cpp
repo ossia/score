@@ -1,5 +1,6 @@
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
