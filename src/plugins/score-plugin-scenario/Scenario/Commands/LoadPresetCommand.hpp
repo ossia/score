@@ -13,6 +13,7 @@
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/tools/Debug.hpp>
 #include <score/tools/ProjectFiles.hpp>
@@ -248,10 +249,14 @@ class LoadPresetCommandFactory final : public Process::LoadPresetCommandFactory
 {
   SCORE_CONCRETE("b04a9d8a-1374-4223-a258-0f90e8e0aef6")
 public:
+  //! What no other factory has a command for
   bool matches(
       const Process::ProcessModel& obj, unused_t,
       const score::DocumentContext& ctx) const noexcept override
   {
+    for(auto& other : ctx.app.interfaces<Process::LoadPresetCommandFactoryList>())
+      if(&other != this && other.matches(obj, unused_t{}, ctx))
+        return false;
     return true;
   }
   score::Command* make(

@@ -8,6 +8,7 @@
 #include <Process/TimeValueSerialization.hpp>
 
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
+#include <Scenario/Commands/SameContent.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>

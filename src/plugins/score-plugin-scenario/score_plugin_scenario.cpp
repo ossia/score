@@ -11,6 +11,7 @@
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/LoadPresetCommand.hpp>
+#include <Scenario/Commands/Scenario/ScenarioPreset.hpp>
 #include <Scenario/Commands/SetControllerControlValue.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventClassicFactory.hpp>
 #include <Scenario/Commands/Scenario/Displacement/MoveEventList.hpp>
@@ -260,7 +261,8 @@ std::vector<score::InterfaceBase*> score_plugin_scenario::factories(
          ScenarioDisplayedElementsToolPaletteFactory>,
       FW<TriggerCommandFactory, ScenarioTriggerCommandFactory,
          BaseScenarioTriggerCommandFactory>,
-      FW<Process::LoadPresetCommandFactory, Scenario::Command::LoadPresetCommandFactory>,
+      FW<Process::LoadPresetCommandFactory, Scenario::Command::LoadPresetCommandFactory,
+         Scenario::Command::LoadScenarioPresetFactory>,
       FW<Process::ChangePortsCommandFactory, Scenario::ChangePortsCommandFactory>,
       FW<DisplayedElementsProvider, DefaultDisplayedElementsProvider,
          ScenarioDisplayedElementsProvider, BaseScenarioDisplayedElementsProvider>,

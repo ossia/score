@@ -154,7 +154,7 @@ TEST_CASE(
 
       auto cmd = loadCommand(*proc, preset, dc);
       REQUIRE(cmd);
-      CHECK(cmd->key() == Scenario::Command::LoadPreset::static_key());
+      CHECK(cmd->key() != Scenario::Command::LoadPresetWithCablesBackup::static_key());
       cmd->redo(dc);
       cmd->undo(dc);
       cmd->redo(dc);
