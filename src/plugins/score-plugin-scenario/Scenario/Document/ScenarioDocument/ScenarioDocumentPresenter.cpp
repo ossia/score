@@ -2648,7 +2648,12 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
 
   // Until a mode is chosen for it: what has something in time is shown in time, and
   // the others as nodes. The interval keeps, in the document, whether one was.
-  if(!interval.viewModeSettled() && !interval.processes.empty()
+  // The inputs and outputs that a clip gets from its lane are nothing in it yet.
+  const bool hasContent
+      = ossia::any_of(interval.processes, [](const Process::ProcessModel& p) {
+    return !p.madeByParent();
+  });
+  if(!interval.viewModeSettled() && hasContent
      && &interval != &model().baseInterval())
   {
     const auto& slots = interval.smallView();

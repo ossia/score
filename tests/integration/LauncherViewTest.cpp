@@ -26,6 +26,7 @@
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/Thumbnail.hpp>
 #include <Scenario/Document/State/StatePresenter.hpp>
+#include <Scenario/Document/State/StateView.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -4516,6 +4517,73 @@ TEST_CASE("A clip of a launcher opens as those of a track", "[launcher][gui][ful
     CHECK(stack.currentIndex() == index + 1);
     stack.undo();
     CHECK(c.clip().settings() == s);
+  });
+}
+
+TEST_CASE("The states of a new clip are selected where its lane has a port", "[launcher][gui][fullview][selection]")
+{
+  inFixture([](Fixture& f) {
+    dropProcess(f, "Gain", f.cell(0, 0));
+    REQUIRE(f.launcher.clips.size() == 1);
+    const auto filled = f.launcher.clips.begin()->id();
+    f.doubleClick(f.cell(0, 1));
+    score::test::spin(50);
+    REQUIRE(f.launcher.clips.size() == 2);
+    auto& c = *ossia::find_if(
+        f.launcher.clips, [&](const auto& clip) { return clip.id() != filled; });
+    auto& content = c.content();
+    // Only what its lane gives it
+    REQUIRE_FALSE(content.processes.empty());
+    REQUIRE(ossia::all_of(
+        content.processes, [](const auto& p) { return p.madeByParent(); }));
+
+    auto& pres
+        = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(f.doc);
+    auto& around = pres.displayedInterval();
+    auto& gv = pres.view().view();
+    const auto click = [&](const Scenario::StateModel& state) {
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Scenario::StateView*>(item);
+           v && &v->presenter().model() == &state)
+        {
+          const QPointF at = gv.mapFromScene(v->mapToScene(QPointF{}));
+          for(const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+          {
+            QMouseEvent ev{
+                type,
+                at,
+                gv.viewport()->mapToGlobal(at),
+                Qt::LeftButton,
+                type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                {}};
+            QApplication::sendEvent(gv.viewport(), &ev);
+          }
+          score::test::spin(30);
+          return true;
+        }
+      return false;
+    };
+    for(int entry = 0; entry < 2; entry++)
+    {
+      CAPTURE(entry);
+      pres.setDisplayedInterval(&content);
+      score::test::spin(200);
+      CHECK_FALSE(pres.isNodal());
+      for(auto* state : {&c.clip().startState(), &c.clip().endState()})
+      {
+        CHECK(click(*state));
+        CHECK(state->selection.get());
+      }
+      pres.setDisplayedInterval(&around);
+      score::test::spin(100);
+    }
+
+    // One with an effect is still shown as nodes
+    pres.setDisplayedInterval(&f.launcher.clips.at(filled).content());
+    score::test::spin(100);
+    CHECK(pres.isNodal());
+    pres.setDisplayedInterval(&around);
+    score::test::spin(100);
   });
 }
 
