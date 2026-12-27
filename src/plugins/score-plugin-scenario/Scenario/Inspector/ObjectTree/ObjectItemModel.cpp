@@ -189,6 +189,33 @@ void ObjectItemModel::refresh()
   changed();
 }
 
+QModelIndex ObjectItemModel::indexOf(const QObject* object) const
+{
+  const auto it = m_rows.of.find(object);
+  if(it == m_rows.of.end())
+    return {};
+  return createIndex(m_rows.list[it->second].row, 0, const_cast<QObject*>(object));
+}
+
+void ObjectItemModel::nameChanged(const QObject* object)
+{
+  if(const auto idx = indexOf(object); idx.isValid())
+    dataChanged(idx, idx);
+}
+
+template <typename T>
+void ObjectItemModel::follow(const T& object)
+{
+  m_aliveMap.insert(&object, &object);
+  const auto update = [this, &object] { nameChanged(&object); };
+  if constexpr(std::is_same_v<T, Process::ProcessModel>)
+    m_itemCon.push_back(
+        con(object, &Process::ProcessModel::prettyNameChanged, this, update));
+  else
+    m_itemCon.push_back(
+        con(object.metadata(), &score::ModelMetadata::NameChanged, this, update));
+}
+
 template <typename Processes>
 void ObjectItemModel::followProcesses(const Processes& processes)
 {
@@ -199,7 +226,7 @@ void ObjectItemModel::followProcesses(const Processes& processes)
   processes.orderChanged.template connect<&ObjectItemModel::recompute<>>(*this);
 
   for(const auto& proc : processes)
-    m_aliveMap.insert(&proc, &proc);
+    follow(proc);
 }
 
 ossia::hash_set<const QObject*> ObjectItemModel::nestedRoots(const QList<const QObject*>& roots)
@@ -301,18 +328,19 @@ void ObjectItemModel::setupConnections()
   ossia::hash_set<const QObject*> scenarios;
   for(auto obj : m_root)
   {
-    m_aliveMap.insert(obj, obj);
     if(nested.contains(obj))
     {
       // Followed with the root it is under, until it leaves it
     }
     else if(auto cst = qobject_cast<const Scenario::IntervalModel*>(obj))
     {
+      follow(*cst);
       followProcesses(cst->processes);
     }
     else if(auto tn = qobject_cast<const Scenario::TimeSyncModel*>(obj))
     {
       auto& scenar = Scenario::parentScenario(*tn);
+      follow(*tn);
       m_itemCon.push_back(
           connect(tn, &TimeSyncModel::newEvent, this, [this] { recompute(); }));
       m_itemCon.push_back(
@@ -322,14 +350,14 @@ void ObjectItemModel::setupConnections()
       {
         if(auto* eptr = scenar.findEvent(ev))
         {
-          m_aliveMap.insert(eptr, eptr);
+          follow(*eptr);
           m_itemCon.push_back(
               connect(eptr, &EventModel::statesChanged, this, [this] { recompute(); }));
           for(const auto& st : eptr->states())
           {
             if(auto* sptr = scenar.findState(st))
             {
-              m_aliveMap.insert(sptr, sptr);
+              follow(*sptr);
               followProcesses(sptr->stateProcesses);
             }
           }
@@ -340,7 +368,7 @@ void ObjectItemModel::setupConnections()
     {
       auto& scenar = Scenario::parentScenario(*ev);
       auto& e = *ev;
-      m_aliveMap.insert(&e, &e);
+      follow(e);
       m_itemCon.push_back(
           con(e, &EventModel::statesChanged, this, [this] { recompute(); }));
 
@@ -348,7 +376,7 @@ void ObjectItemModel::setupConnections()
       {
         if(auto* sptr = scenar.findState(st))
         {
-          m_aliveMap.insert(sptr, sptr);
+          follow(*sptr);
           followProcesses(sptr->stateProcesses);
         }
       }
@@ -356,7 +384,7 @@ void ObjectItemModel::setupConnections()
     else if(auto st = qobject_cast<const Scenario::StateModel*>(obj))
     {
       auto& s = *st;
-      m_aliveMap.insert(&s, &s);
+      follow(s);
       followProcesses(s.stateProcesses);
     }
 
