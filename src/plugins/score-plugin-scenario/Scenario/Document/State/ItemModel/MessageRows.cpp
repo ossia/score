@@ -12,15 +12,13 @@ namespace Scenario
 {
 namespace
 {
-using Node = MessageRows::Node;
-
 //! Shown in the row of its only child
-bool isInChild(const Node& n) noexcept
+bool isInChild(const Process::MessageNode& n) noexcept
 {
   return n.parent() && !n.hasValue() && n.childCount() == 1;
 }
 
-const Node& shownWith(const Node& n) noexcept
+const Process::MessageNode& shownWith(const Process::MessageNode& n) noexcept
 {
   const auto* res = &n;
   while(isInChild(*res))
@@ -29,7 +27,7 @@ const Node& shownWith(const Node& n) noexcept
 }
 
 //! The first node of its row, whose parent is that of the row
-const Node& firstOfRow(const Node& n) noexcept
+const Process::MessageNode& firstOfRow(const Process::MessageNode& n) noexcept
 {
   const auto* res = &n;
   while(isInChild(*res->parent()))
@@ -37,7 +35,7 @@ const Node& firstOfRow(const Node& n) noexcept
   return *res;
 }
 
-int rowOf(const Node& n) noexcept
+int rowOf(const Process::MessageNode& n) noexcept
 {
   const auto& first = firstOfRow(n);
   return first.parent()->indexOfChild(&first);
