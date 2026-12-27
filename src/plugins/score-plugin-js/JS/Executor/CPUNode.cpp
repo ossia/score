@@ -136,6 +136,23 @@ static const QString& currentNamespacesKey()
   return key;
 }
 
+void js_node::removeScript()
+{
+  OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
+  m_jsInlets.clear();
+  m_ctrlInlets.clear();
+  m_impulseInlets.clear();
+  m_valInlets.clear();
+  m_audInlets.clear();
+  m_midInlets.clear();
+  m_valOutlets.clear();
+  m_audOutlets.clear();
+  m_midOutlets.clear();
+
+  delete m_object;
+  m_object = nullptr;
+}
+
 void js_node::setScript(const QString& rootPath, const QString& val)
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
@@ -173,17 +190,7 @@ void js_node::setScript(const QString& rootPath, const QString& val)
   // The engine is shared by the processes of this thread
   m_engine->globalObject().setProperty(currentNamespacesKey(), m_namespaces);
 
-  m_jsInlets.clear();
-  m_ctrlInlets.clear();
-  m_impulseInlets.clear();
-  m_valInlets.clear();
-  m_audInlets.clear();
-  m_midInlets.clear();
-  m_valOutlets.clear();
-  m_audOutlets.clear();
-  m_midOutlets.clear();
-
-  delete m_object;
+  removeScript();
   if((m_object = createJSObject(rootPath, val, m_engine.get(), m_context)))
     setupComponent();
 }

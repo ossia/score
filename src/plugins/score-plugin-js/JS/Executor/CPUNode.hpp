@@ -48,6 +48,8 @@ public:
   void clear() noexcept override;
   void setupComponent();
   void setScript(const QString& rootPath, const QString& val);
+  //! Nothing runs, and nothing is answered, until the next setScript
+  void removeScript();
 
   ossia::execution_state& m_st;
 

@@ -1317,9 +1317,10 @@ std::string gpu_exec_node::label() const noexcept
 void gpu_exec_node::run(
     const ossia::token_request& tk, ossia::exec_state_facade state) noexcept
 {
-  gfx_exec_node::run(tk, state);
+  // No script
   if(!m_valueMessages)
     return;
+  gfx_exec_node::run(tk, state);
   const auto [start, duration] = state.timings(tk);
   GpuValueMessage message;
   while(m_valueMessages->try_dequeue(message))
@@ -1328,6 +1329,14 @@ void gpu_exec_node::run(
       if(auto port = root_outputs()[message.outlet]->target<ossia::value_port>())
         port->write_value(std::move(message.value), start);
   }
+}
+
+void gpu_exec_node::removeScript()
+{
+  exec_context->ui->unregister_node(id);
+  id = score::gfx::invalid_node_index;
+  controls.clear();
+  m_valueMessages.reset();
 }
 
 std::unique_ptr<score::gfx::Node> gpu_exec_node::prepareScript(

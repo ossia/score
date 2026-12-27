@@ -3258,6 +3258,16 @@ if(TARGET score_plugin_gfx)
     PLUGINS score_plugin_gfx score_plugin_engine score_plugin_scenario score_lib_process)
 endif()
 
+# A script that changes between the audio and the GPU kind during execution.
+if(TARGET score_plugin_js AND TARGET score_plugin_gfx AND TARGET score_plugin_protocols
+   AND NOT EMSCRIPTEN)
+  score_add_test(test_unit_js_script_type_change_exec
+    SOURCES JsScriptTypeChangeExecTest.cpp
+    GUI
+    PLUGINS score_plugin_js score_plugin_gfx score_plugin_engine score_plugin_scenario
+            score_lib_process score_plugin_deviceexplorer score_plugin_protocols)
+endif()
+
 score_add_test(test_unit_graphics_layout_rebuild
   SOURCES GraphicsLayoutRebuildTest.cpp
   APP)
