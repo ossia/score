@@ -7,7 +7,6 @@
 #include <Curve/Commands/MovePoint.hpp>
 #include <Curve/Commands/UpdateCurve.hpp>
 #include <Curve/CurveModel.hpp>
-#include <Curve/Palette/CurvePaletteBaseStates.hpp>
 #include <Curve/Palette/CurvePoint.hpp>
 #include <Curve/Point/CurvePointModel.hpp>
 
@@ -18,7 +17,6 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
-#include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -28,12 +26,11 @@
 
 #include <QLineEdit>
 #include <QSignalBlocker>
-#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
 #include <cmath>
-#include <list>
 
 namespace
 {
@@ -101,11 +98,9 @@ PointInspectorWidget::PointInspectorWidget(
   score::setHelp(
       m_XBox, tr("Time"), tr("Time\nWhen the point is reached, from the start of the "
                             "process."));
-  m_timeField = new Inspector::CheckedField{m_XBox};
   PointInspectorWidget::updateDisplayedValues();
 
   con(model, &Curve::PointModel::posChanged, this, [this] {
-    m_timeField->accept();
     updateDisplayedValues();
   });
   con(*process_base, &Process::ProcessModel::durationChanged, this,
@@ -115,7 +110,7 @@ PointInspectorWidget::PointInspectorWidget(
     updateDisplayedValues();
   });
 
-  m_layout->addRow(tr("Time"), m_timeField);
+  m_layout->addRow(tr("Time"), m_XBox);
 }
 
 void PointInspectorWidget::updateDisplayedValues()
@@ -132,14 +127,10 @@ namespace Automation
 PointInspectorWidget::PointInspectorWidget(
     const Curve::PointModel& model, const score::DocumentContext& doc, QWidget* parent)
     : Curve::PointInspectorWidget{model, doc, parent}
-    , m_moveState{new Curve::StateBase{}}
-    , m_moveX{*qobject_cast<Curve::Model*>(model.parent()), nullptr, doc.commandStack}
     , m_dispatcher{doc.dispatcher}
     , m_automation{
           *safe_cast<Automation::ProcessModel*>(model.parent()->parent())}
 {
-  ((QObject*)m_moveState)->setParent(this);
-  m_moveX.setCurveState(m_moveState);
   connect(
       m_XBox, &score::TimeSpinBox::editingFinished, this,
       &PointInspectorWidget::on_editXFinished);
@@ -153,6 +144,9 @@ PointInspectorWidget::PointInspectorWidget(
       &PointInspectorWidget::showRange);
   con(m_automation, &Automation::ProcessModel::maxChanged, this,
       &PointInspectorWidget::showRange);
+  // The points beside it move too
+  con(*safe_cast<Curve::Model*>(model.parent()), &Curve::Model::changed, this,
+      &PointInspectorWidget::showLimits);
 
   connect(
       m_YBox, SignalUtils::QDoubleSpinBox_valueChanged_double(), this,
@@ -195,6 +189,7 @@ void PointInspectorWidget::showRange()
 
 void PointInspectorWidget::updateDisplayedValues()
 {
+  showLimits();
   Curve::PointInspectorWidget::updateDisplayedValues();
   if(!m_model)
     return;
@@ -210,102 +205,41 @@ void PointInspectorWidget::movePointTo(double x)
       *safe_cast<Curve::Model*>(m_model->parent()), m_model->id(), pos);
 }
 
-void PointInspectorWidget::on_editXFinished()
+void PointInspectorWidget::showLimits()
 {
   if(!m_model)
     return;
+  // As a drag in the curve: not past the points beside it, nor on them
+  constexpr double gap = 0.000001;
+  const auto& segments = safe_cast<Curve::Model*>(m_model->parent())->segments();
+  const double x = m_model->pos().x();
+  m_least = 0.;
+  m_most = 1.;
+  if(const auto& id = m_model->previous())
+    if(const auto it = segments.find(*id); it != segments.end())
+      m_least = std::min(x, it->start().x() + gap);
+  if(const auto& id = m_model->following())
+    if(const auto it = segments.find(*id); it != segments.end())
+      m_most = std::max(x, it->end().x() - gap);
+  const double duration = m_duration.impl;
+  m_XBox->setMinimumTime(TimeVal{int64_t(std::floor(m_least * duration))});
+  m_XBox->setMaximumTime(TimeVal{int64_t(std::ceil(m_most * duration))});
+}
 
-  auto& model = *m_model;
-  if(m_duration.impl <= 0)
+void PointInspectorWidget::on_editXFinished()
+{
+  if(!m_model || m_duration.impl <= 0)
     return;
-  const double new_x = double(m_XBox->time().impl) / double(m_duration.impl);
-  Curve::Point pos{new_x, m_model->pos().y()};
-  // The command leaves the point where it is
-  if(std::abs(pos.x() - model.pos().x()) < Curve::MovePoint::minimumMove)
+
+  const double x = std::clamp(
+      double(m_XBox->time().impl) / double(m_duration.impl), m_least, m_most);
+  // Closer than that, the command leaves the point where it is
+  if(std::abs(x - m_model->pos().x()) >= Curve::MovePoint::minimumMove)
   {
-    m_timeField->accept();
-    updateDisplayedValues();
-    return;
-  }
-
-  auto simpleMove = [this, new_x] {
-    movePointTo(new_x);
+    movePointTo(x);
     m_dispatcher.commit();
-  };
-
-  // Try to handle all the simple cases:
-  auto& curve = *qobject_cast<Curve::Model*>(model.parent());
-  if(!model.previous())
-  {
-    if(!model.following())
-    {
-      return simpleMove();
-    }
-    else
-    {
-      // Moving in the first segment
-      auto& next_seg = curve.segments().at(*model.following());
-      if(new_x < next_seg.end().x())
-      {
-        return simpleMove();
-      }
-    }
   }
-
-  if(!model.following())
-  {
-    SCORE_ASSERT(model.previous()); // We know that from the previous if
-
-    auto& prev_seg = curve.segments().at(*model.previous());
-    if(new_x > prev_seg.start().x())
-    {
-      return simpleMove();
-    }
-  }
-
-  if(model.previous() && model.following())
-  {
-    auto& prev_seg = curve.segments().at(*model.previous());
-    auto& next_seg = curve.segments().at(*model.following());
-    if(new_x > prev_seg.start().x() && new_x < next_seg.end().x())
-    {
-      return simpleMove();
-    }
-  }
-  // Past another point: the point stays where it is
   updateDisplayedValues();
-  m_timeField->refuse(tr("Refused: past another point."));
-  return;
-
-  m_model = nullptr;
-
-  m_moveState->clickedPointId.previous = model.previous();
-  m_moveState->clickedPointId.following = model.following();
-
-  m_moveState->currentPoint = pos;
-
-  if(!m_startedEditing)
-  {
-    m_startedEditing = true;
-  }
-
-  m_moveX.press();
-  m_moveX.move();
-  m_moveX.release();
-  m_startedEditing = false;
-
-  QTimer::singleShot(1, [&ctx = this->context(), &curve, pos] {
-    // Find the point that is at the specified position and select it
-    for(const Curve::PointModel* pt : curve.points())
-    {
-      if(pt->pos() == pos)
-      {
-        score::SelectionDispatcher disp{ctx.selectionStack};
-        disp.select(*pt);
-        return;
-      }
-    }
-  });
 }
 
 void PointInspectorWidget::on_pointYChanged(double d)
