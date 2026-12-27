@@ -17,6 +17,7 @@
 #include <Automation/AutomationPresenter.hpp>
 #include <Automation/AutomationProcessMetadata.hpp>
 #include <Automation/AutomationView.hpp>
+#include <Automation/AutomationThumbnail.hpp>
 #include <Automation/Commands/AutomationCommandFactory.hpp>
 #include <Automation/Inspector/AutomationInspectorFactory.hpp>
 #include <Automation/Inspector/AutomationStateInspectorFactory.hpp>
@@ -113,6 +114,7 @@ std::vector<score::InterfaceBase*> score_plugin_automation::factories(
       score::ApplicationContext,
       FW<Process::ProcessModelFactory, Automation::AutomationFactory,
          Gradient::GradientFactory>,
+      FW<Process::ThumbnailPainter, Automation::ThumbnailPainter>,
       FW<Process::LayerFactory, Automation::AutomationLayerFactory,
          Gradient::GradientLayerFactory>,
       FW<Inspector::InspectorWidgetFactory, Automation::StateInspectorFactory,

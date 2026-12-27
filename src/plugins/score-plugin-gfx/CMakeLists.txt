@@ -181,6 +181,7 @@ set(HDRS
     Gfx/Video/Presenter.hpp
     Gfx/Video/Process.hpp
     Gfx/Video/View.hpp
+    Gfx/Thumbnails.hpp
     Gfx/Video/Layer.hpp
 
     Gfx/VSA/Executor.hpp
@@ -497,6 +498,7 @@ set(SRCS
     Gfx/Video/Process.cpp
     Gfx/Video/Schematic.cpp
     Gfx/Video/View.cpp
+    Gfx/Thumbnails.cpp
 
     Gfx/VSA/Executor.cpp
     Gfx/VSA/Library.cpp

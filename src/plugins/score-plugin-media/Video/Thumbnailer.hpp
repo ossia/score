@@ -48,10 +48,12 @@ public:
 
   static constexpr int defaultThumbnailHeight = 55;
 
+  //! For the thread which calls process(): the width follows the aspect.
+  void setupRescale(int height);
+
 private:
   void onRequest(int64_t req, QVector<int64_t> flicks);
   void onHeightRequest(int height);
-  void setupRescale(int height);
   void processNext();
 
   int smallWidth{};
