@@ -102,7 +102,13 @@ Process::ProcessModel* addPickedProcess(
   const QPointF at = pos ? *pos : newProcessPosition(interval);
   if(p.preset)
     return m.loadProcessFromPreset(interval, *p.preset, at);
-  return m.createProcessInNewSlot(interval, p.key, p.customData, at);
+  const auto proc = m.createProcessInNewSlot(interval, p.key, p.customData, at);
+  if(proc)
+  {
+    score::Dispatcher_T disp{m};
+    keepPickedName(*proc, p.name, interval.context().app, disp);
+  }
+  return proc;
 }
 
 void pickProcessForPort(

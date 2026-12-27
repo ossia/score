@@ -18,6 +18,11 @@
 #include <EffectSequencer/Inspector.hpp>
 #include <EffectSequencer/Layer.hpp>
 
+#include <NoteRack/Commands/NoteRackCommands.hpp>
+#include <NoteRack/Execution.hpp>
+#include <NoteRack/Layer.hpp>
+#include <NoteRack/Sampler.hpp>
+
 #include <score/graphics/RectItem.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/model/Skin.hpp>
@@ -198,7 +203,8 @@ score_plugin_nodal::~score_plugin_nodal() { }
 std::vector<std::unique_ptr<score::InterfaceListBase>>
 score_plugin_nodal::factoryFamilies()
 {
-  return make_ptr_vector<score::InterfaceListBase, Execution::OutputMixFactoryList>();
+  return make_ptr_vector<score::InterfaceListBase, Execution::OutputMixFactoryList,
+                         NoteRack::PadSamplerList>();
 }
 
 std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
@@ -207,14 +213,16 @@ std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
   return instantiate_factories<
       score::ApplicationContext,
       FW<Process::ProcessModelFactory, Nodal::ProcessFactory, Nodal::PortsFactory,
-         EffectSequencer::ProcessFactory>,
+         EffectSequencer::ProcessFactory, NoteRack::ProcessFactory>,
       FW<Process::LayerFactory, Nodal::LayerFactory, Nodal::PortsLayerFactory,
-         EffectSequencer::LayerFactory>,
+         EffectSequencer::LayerFactory, NoteRack::LayerFactory>,
       FW<Execution::ProcessComponentFactory, Nodal::ProcessExecutorComponentFactory,
-         Nodal::PortsExecutorFactory, EffectSequencer::ExecutorFactory>,
+         Nodal::PortsExecutorFactory, EffectSequencer::ExecutorFactory,
+         NoteRack::ExecutorFactory>,
       FW<Inspector::InspectorWidgetFactory, EffectSequencer::InspectorFactory>,
       FW<Scenario::NodeBlockFactory, Nodal::EmptyPortsFactory>,
-      FW<Execution::OutputMixFactory, Nodal::SignalMixFactory>
+      FW<Execution::OutputMixFactory, Nodal::SignalMixFactory>,
+      FW<NoteRack::PadSampler, NoteRack::MinibangSampler>
       //, FW<score::PanelDelegateFactory, Nodal::PanelDelegateFactory>
       //, FW<LocalTree::ProcessComponentFactory,
       //   Nodal::LocalTreeProcessComponentFactory>
@@ -224,6 +232,7 @@ std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
 std::pair<const CommandGroupKey, CommandGeneratorMap> score_plugin_nodal::make_commands()
 {
   using namespace EffectSequencer;
+  using namespace NoteRack;
   std::pair<const CommandGroupKey, CommandGeneratorMap> cmds{
       EffectSequencer::CommandFactoryName(), CommandGeneratorMap{}};
 

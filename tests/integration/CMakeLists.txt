@@ -394,6 +394,13 @@ score_add_test(test_integration_effect_sequencer_editor
   PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_fx
           score_plugin_avnd score_plugin_library score_lib_process
           ${_effect_sequencer_plugins})
+if(TARGET score_plugin_js AND TARGET score_plugin_media)
+  score_add_test(test_integration_note_rack_editor
+    SOURCES NoteRackEditorTest.cpp
+    GUI
+    PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_js
+            score_plugin_media score_plugin_library score_lib_process)
+endif()
 
 set(_js_definitions)
 if(TARGET score_plugin_js)
@@ -3307,6 +3314,10 @@ score_add_test(test_integration_nodal_editing
   PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow
           score_plugin_deviceexplorer score_lib_device score_plugin_nodal
           score_plugin_ui)
+if(TARGET score_plugin_js)
+  target_link_libraries(test_integration_nodal_editing PRIVATE score_plugin_js)
+  target_compile_definitions(test_integration_nodal_editing PRIVATE SCORE_TEST_HAS_JS)
+endif()
 
 # Cables between nodal slots of the timeline end on their ports whatever the
 # scroll, zoom and slot heights; scrolling up or down never moves the nodes.

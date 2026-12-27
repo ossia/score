@@ -83,9 +83,85 @@ void child_processes::flush(const ossia::time_process& p) noexcept
     scenes->flush_deferred(p);
 }
 
+static bool makes_pictures(const ossia::time_process& p) noexcept
+{
+  bool res = false;
+  if(p.node)
+    for(const auto* o : p.node->root_outputs())
+      switch(o->which())
+      {
+        case ossia::texture_port::which:
+        case ossia::geometry_port::which:
+          res = true;
+          break;
+        case ossia::audio_port::which:
+        case ossia::midi_port::which:
+          return false;
+        default:
+          break;
+      }
+  return res;
+}
+
+bool child_processes::has_own_time(const ossia::time_process& p) const noexcept
+{
+  return m_pictures != picture_time::host && makes_pictures(p);
+}
+
+void child_processes::set_picture_time(picture_time t, bool restart)
+{
+  restart = t == picture_time::own && (restart || m_pictures != picture_time::own);
+  for(auto& process : processes)
+    if(auto graph = dynamic_cast<node_graph_process*>(process.get()))
+      graph->children.set_picture_time(t, restart);
+  if(t == m_pictures && !restart)
+    return;
+  const bool at_start = m_pictures == picture_time::still;
+  m_pictures = t;
+  m_pictures_restart |= restart;
+  if(at_start && t == picture_time::own)
+    return;
+  for(auto& process : processes)
+    if(auto st = find(*process);
+       st && st->running && st->with_host && makes_pictures(*process))
+    {
+      process->transport(t == picture_time::host ? m_host_date : ossia::time_value{});
+      st->jumped = true;
+    }
+}
+
+void child_processes::move_pictures(ossia::time_value date)
+{
+  m_pictures_start += date - m_host_date;
+}
+
+void child_processes::run_picture(
+    ossia::time_process& p, child_state& st, const ossia::token_request& req)
+{
+  ossia::token_request tk = req;
+  if(m_pictures == picture_time::still)
+  {
+    tk.prev_date = ossia::time_value{};
+    tk.date = ossia::time_value{};
+    if(tk.start_sample >= 0)
+      tk.length_sample = 0;
+  }
+  else
+  {
+    tk.prev_date = req.prev_date - m_pictures_start;
+    tk.date = req.date - m_pictures_start;
+  }
+  tk.discontinuity = std::exchange(st.jumped, false);
+  st.date = tk.date;
+  st.show(tk.date.impl);
+  run(p, tk);
+}
+
 void child_processes::state(const ossia::token_request& req)
 {
   m_host_date = req.date;
+  if(std::exchange(m_pictures_restart, false))
+    m_pictures_start = req.prev_date;
   for(auto& process : processes)
   {
     auto st = find(*process);
@@ -96,6 +172,7 @@ void child_processes::state(const ossia::token_request& req)
       gate.emplace(*st->gate);
     if(st->stopping)
     {
+      flush(*process);
       // Started again after the stop in the same tick: a restart.
       const bool restart = st->pending;
       st->stopping = false;
@@ -109,6 +186,7 @@ void child_processes::state(const ossia::token_request& req)
         st->with_host = false;
         st->start = req.prev_date;
         st->date = ossia::time_value{};
+        st->jumped = true;
         if(on_child_running)
           on_child_running(process.get(), true);
       }
@@ -119,6 +197,9 @@ void child_processes::state(const ossia::token_request& req)
           ossia::token_request tk = req;
           tk.prev_date = st->date;
           tk.date = st->date;
+          tk.discontinuity = false;
+          if(tk.start_sample >= 0)
+            tk.length_sample = 0;
           process->node->request(tk);
         }
         stop_one(process, *st);
@@ -136,10 +217,22 @@ void child_processes::state(const ossia::token_request& req)
     if(!st->running)
       continue;
 
+    if(st->with_host && has_own_time(*process))
+    {
+      run_picture(*process, *st, req);
+      continue;
+    }
     if(st->with_host)
     {
       st->date = req.date;
       st->show(req.date.impl);
+      if(std::exchange(st->jumped, false) && !req.discontinuity)
+      {
+        ossia::token_request tk = req;
+        tk.discontinuity = true;
+        run(*process, tk);
+        continue;
+      }
       run(*process, req);
       continue;
     }
@@ -150,6 +243,8 @@ void child_processes::state(const ossia::token_request& req)
     ossia::token_request tk = req;
     tk.prev_date = req.prev_date > st->start ? req.prev_date - st->start : time_value{};
     tk.date = req.date - st->start;
+    // The host's jumps do not move it.
+    tk.discontinuity = std::exchange(st->jumped, false);
     st->date = tk.date;
     st->show(tk.date.impl);
     run(*process, tk);
@@ -168,6 +263,7 @@ void child_processes::start()
 {
   m_host_running = true;
   m_host_date = ossia::time_value{};
+  m_pictures_start = ossia::time_value{};
   if(auto_start)
   {
     for(auto& process : processes)
@@ -261,39 +357,55 @@ void child_processes::resume()
 
 void child_processes::offset(ossia::time_value date)
 {
+  move_pictures(date);
   m_host_date = date;
   for(auto& process : processes)
   {
     auto st = find(*process);
     if(!st)
       continue;
+    flush(*process);
     if(follows_host(*st))
-      process->offset(date);
+    {
+      if(!has_own_time(*process))
+        process->offset(date);
+    }
     else if(st->running && date >= st->start)
+    {
       process->offset(date - st->start);
+      st->jumped = true;
+    }
   }
   for(auto& node : nodes)
   {
-    node->all_notes_off();
+    node->request_all_notes_off();
     node->request_note_release();
   }
 }
 
 void child_processes::transport(ossia::time_value date)
 {
+  move_pictures(date);
   m_host_date = date;
   for(auto& process : processes)
   {
     auto st = find(*process);
     if(!st)
       continue;
+    flush(*process);
     if(follows_host(*st))
-      process->transport(date);
+    {
+      if(!has_own_time(*process))
+        process->transport(date);
+    }
     else if(st->running)
     {
       // Moving before the point where the script started the child stops it.
       if(date >= st->start)
+      {
         process->transport(date - st->start);
+        st->jumped = true;
+      }
       else
       {
         stop_one(process, *st);
@@ -304,7 +416,7 @@ void child_processes::transport(ossia::time_value date)
   }
   for(auto& node : nodes)
   {
-    node->all_notes_off();
+    node->request_all_notes_off();
     node->request_note_release();
   }
 }
@@ -313,7 +425,8 @@ void child_processes::end_reached(const ossia::token_request& at, ossia::time_va
 {
   for(auto& process : processes)
     if(auto st = find(*process);
-       st && st->running && st->with_host && process->enabled())
+       st && st->running && st->with_host && process->enabled()
+       && !has_own_time(*process))
       process->end_reached(at, end);
 }
 
@@ -322,6 +435,7 @@ void child_processes::held(const ossia::seek_frame& f)
   // The others have a time of their own, that ended with them
   for(auto& process : processes)
     if(auto st = find(*process); st && follows_host(*st) && process->enabled()
+                                 && !has_own_time(*process)
                                  && process->unmuted() && !process->bypassed())
       process->held(f);
 }
@@ -332,16 +446,20 @@ void child_processes::loop(ossia::time_value date)
   // with it; so do the dates the others started at, which keeps their own
   // time going.
   const auto back = m_host_date - date;
+  move_pictures(date);
   for(auto& process : processes)
   {
     auto st = find(*process);
     if(!st || !st->running)
       continue;
+    flush(*process);
+    if(st->with_host && has_own_time(*process))
+      continue;
     if(st->with_host)
     {
       process->transport(date);
       if(process->node)
-        process->node->all_notes_off();
+        process->node->request_all_notes_off();
     }
     else
       st->start -= back;
@@ -426,7 +544,10 @@ void child_processes::add_process(
   if(auto_start && m_host_running)
   {
     begin(*p, st, ossia::time_value{}, true);
-    p->transport(m_host_date);
+    p->transport(
+        !has_own_time(*p)                         ? m_host_date
+        : m_pictures == picture_time::still       ? ossia::time_value{}
+                                                  : m_host_date - m_pictures_start);
   }
   if(m_muted)
   {
