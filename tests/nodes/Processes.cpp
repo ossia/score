@@ -45,6 +45,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -152,6 +153,14 @@ void sweep_one(
     };
     check(d.inlets, proc->inlets(), "inlet");
     check(d.outlets, proc->outlets(), "outlet");
+    const auto host = proc->asHost();
+    for(auto t : d.outletsOnDemand)
+    {
+      const auto port = host ? host->portOnDemand(t, false) : nullptr;
+      if(!port || port->type() != t)
+        r.undeclared_ports
+            += "outlet of type " + std::to_string(int(t)) + " it does not make on demand; ";
+    }
 
     // With no plug-in, a host says no plug-in's ports: the picker asks a kind
     // that way, for all its plug-ins at once

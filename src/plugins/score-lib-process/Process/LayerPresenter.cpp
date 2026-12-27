@@ -134,6 +134,28 @@ void LayerPresenter::requestFocus()
     m_context.context.focusDispatcher.focus(this);
 }
 
+void LayerPresenter::takeEditActions(LayerView& view)
+{
+  view.setEditor(this);
+  view.setFlag(QGraphicsItem::ItemIsFocusable, true);
+  // A node opens the layer menu itself: with the focus there would be two
+  const bool inNode = qobject_cast<NodeItem*>(parent());
+  connect(&view, &LayerView::pressed, this, [this, &view, inNode](QPointF pos) {
+    if(!inNode)
+      m_context.context.focusDispatcher.focus(this);
+    // Not added to the others with Ctrl
+    score::SelectionDispatcher{m_context.context.selectionStack}.select(
+        Selection{const_cast<ProcessModel*>(&selectedAt(pos))});
+    // Last: a node that is selected takes it
+    view.setFocus(Qt::MouseFocusReason);
+  });
+}
+
+const ProcessModel& LayerPresenter::selectedAt(QPointF) const
+{
+  return m_process;
+}
+
 bool LayerPresenter::focused() const
 {
   return m_focus;

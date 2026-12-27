@@ -18,6 +18,11 @@
 #include <EffectSequencer/Inspector.hpp>
 #include <EffectSequencer/Layer.hpp>
 
+#include <NoteRack/Commands/NoteRackCommands.hpp>
+#include <NoteRack/Execution.hpp>
+#include <NoteRack/Layer.hpp>
+#include <NoteRack/Sampler.hpp>
+
 #include <score/graphics/RectItem.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/model/Skin.hpp>
@@ -194,6 +199,13 @@ class PanelDelegateFactory final : public score::PanelDelegateFactory
 score_plugin_nodal::score_plugin_nodal() { }
 
 score_plugin_nodal::~score_plugin_nodal() { }
+
+std::vector<std::unique_ptr<score::InterfaceListBase>>
+score_plugin_nodal::factoryFamilies()
+{
+  return make_ptr_vector<score::InterfaceListBase, Execution::OutputMixFactoryList,
+                         NoteRack::PadSamplerList>();
+}
 
 std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
     const score::ApplicationContext& ctx, const score::InterfaceKey& key) const

@@ -11,7 +11,6 @@
 
 #include <Patternist/Commands/PatternProperties.hpp>
 #include <Patternist/PatternController.hpp>
-#include <Patternist/PatternTimeGrid.hpp>
 #include <Patternist/PatternView.hpp>
 
 namespace Patternist
@@ -32,21 +31,22 @@ Presenter::Presenter(
       qobject_cast<Process::NodeItem*>(parent) ? View::Mode::Fit : View::Mode::Timeline);
 
   m_controller->attach(*m_view);
-  // On the timeline the grid takes every click, so nothing else would focus
-  // the layer, and the layer menu only opens on the focused one. A node opens
-  // the menu itself: focusing there too would open a second one over it.
-  if(!qobject_cast<Process::NodeItem*>(parent))
-    connect(m_view, &View::pressed, this, [this] {
-      m_context.context.focusDispatcher.focus(this);
-    });
+  m_controller->typeName = [this](int index) {
+    m_view->typePatternName(
+        index, [this, index](const QString& t) { m_controller->renameTab(index, t); });
+  };
+  takeEditActions(*m_view);
   connect(m_view, &View::dropReceived, this, &Presenter::on_drop);
   con(layer, &ProcessModel::patternsChanged, this,
       &Presenter::minimumAloneHeightChanged);
   con(layer, &ProcessModel::currentPatternChanged, this,
       &Presenter::minimumAloneHeightChanged);
 
-  auto grid = new TimeGridWatcher{layer, this};
-  connect(grid, &TimeGridWatcher::changed, m_view, &View::setTimeGrid);
+  Scenario::onScenesChanged(layer, *this, [this] { minimumAloneHeightChanged(); });
+
+  auto grid = new Scenario::TimeGridWatcher{layer, this};
+  con(layer, &ProcessModel::timeGridChanged, grid, &Scenario::TimeGridWatcher::update);
+  connect(grid, &Scenario::TimeGridWatcher::changed, m_view, &View::setTimeGrid);
   m_view->setTimeGrid(grid->grid());
 }
 

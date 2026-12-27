@@ -33,7 +33,19 @@ set(HDRS
     EffectSequencer/Commands/CommandFactory.hpp
     EffectSequencer/Commands/EffectSequencerCommands.hpp
 
+    NoteRack/Pad.hpp
+    NoteRack/PadEvents.hpp
     NoteRack/PadPorts.hpp
+    NoteRack/Outlets.hpp
+    NoteRack/Process.hpp
+    NoteRack/Execution.hpp
+    NoteRack/FilePicture.hpp
+    NoteRack/Layer.hpp
+    NoteRack/PadDrop.hpp
+    NoteRack/Presenter.hpp
+    NoteRack/Sampler.hpp
+    NoteRack/View.hpp
+    NoteRack/Commands/NoteRackCommands.hpp
 
     score_plugin_nodal.hpp
 )
@@ -58,7 +70,17 @@ set(SRCS
     EffectSequencer/Presenter.cpp
     EffectSequencer/Commands/EffectSequencerCommands.cpp
 
+    NoteRack/PadEvents.cpp
     NoteRack/PadPorts.cpp
+    NoteRack/Outlets.cpp
+    NoteRack/Process.cpp
+    NoteRack/Execution.cpp
+    NoteRack/FilePicture.cpp
+    NoteRack/PadDrop.cpp
+    NoteRack/Presenter.cpp
+    NoteRack/Sampler.cpp
+    NoteRack/View.cpp
+    NoteRack/Commands/NoteRackCommands.cpp
 
     score_plugin_nodal.cpp
 )
@@ -70,6 +92,10 @@ score_generate_command_list_file(${PROJECT_NAME} "${HDRS}")
 
 # Link
 target_link_libraries(${PROJECT_NAME} PUBLIC score_plugin_scenario score_plugin_engine)
+if(TARGET score_plugin_media)
+  target_link_libraries(${PROJECT_NAME} PRIVATE score_plugin_media)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_HAS_MEDIA)
+endif()
 
 # Target-specific options
 setup_score_plugin(${PROJECT_NAME})

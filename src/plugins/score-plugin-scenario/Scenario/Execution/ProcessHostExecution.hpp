@@ -72,11 +72,9 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
     std::atomic<int64_t> start{};
   };
 
-  //! @p gui_date receives the child's date in its own time, in flicks, as it
-  //! plays, and -1 when it stops: what the GUI shows of where the child is.
   void add_process(
       std::shared_ptr<ossia::time_process>&& p, std::shared_ptr<ossia::graph_node>&& n,
-      std::shared_ptr<std::atomic<int64_t>> gui_date = {});
+      std::shared_ptr<progress> gui = {});
   //! The node of child @p p was replaced.
   void replace_node(
       const std::shared_ptr<ossia::graph_node>& old_node,
@@ -102,6 +100,23 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   [[nodiscard]] bool host_running() const noexcept { return m_host_running; }
   //! The date of the child in its own time; zero when stopped.
   [[nodiscard]] ossia::time_value child_date(const ossia::time_process& p) const noexcept;
+
+  //! What the child writes to addresses goes through @p gate, which outlives
+  //! it there; null for no gate.
+  void set_gate(const ossia::time_process& p, ossia::step_gate* gate) noexcept;
+
+  //! What the children that make pictures follow, and those of the graphs in
+  //! them: the others always follow the host.
+  enum class picture_time : uint8_t
+  {
+    host,
+    //! They wait at their start.
+    still,
+    //! The time since the last restart.
+    own
+  };
+  //! Before state(). With \p restart, their own time starts at the next request.
+  void set_picture_time(picture_time t, bool restart);
 
   //! Called on the execution thread when a child starts on its own (not with
   //! the host), and when it is asked to stop.
@@ -129,7 +144,8 @@ private:
     //! The host's date at which the child started.
     ossia::time_value start{};
     ossia::time_value date{};
-    std::shared_ptr<std::atomic<int64_t>> gui_date;
+    std::shared_ptr<progress> gui;
+    ossia::step_gate* gate{};
 
     void show(int64_t d) const noexcept
     {
@@ -155,6 +171,10 @@ public:
   void grow(storage& room);
 
 private:
+  void run_picture(ossia::time_process& p, child_state& st, const ossia::token_request& req);
+  //! The host moved: their own time goes on.
+  void move_pictures(ossia::time_value date);
+  [[nodiscard]] bool has_own_time(const ossia::time_process& p) const noexcept;
   child_state* find(const ossia::time_process& p) noexcept;
   const child_state* find(const ossia::time_process& p) const noexcept;
   void begin(
@@ -174,6 +194,11 @@ private:
   ossia::time_value m_host_date{};
   bool m_host_running{};
   bool m_muted{};
+  bool m_bypassed{};
+  bool m_silent{};
+  bool m_pictures_restart{};
+  picture_time m_pictures{picture_time::host};
+  ossia::time_value m_pictures_start{};
 };
 
 /**

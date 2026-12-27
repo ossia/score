@@ -522,37 +522,54 @@ PortItem::PortItem(
   this->setFlag(QGraphicsItem::ItemClipsToShape, false);
   this->setFlag(QGraphicsItem::ItemClipsChildrenToShape, false);
   this->setFlag(QGraphicsItem::ItemIsFocusable, true);
-  if(!p.description().isEmpty())
-    this->setToolTip(p.description());
-  else if(!p.exposed().isEmpty())
-    this->setToolTip(p.exposed());
+  const auto describe = [this, &p] {
+    setToolTip(p.description().isEmpty() ? p.exposed() : p.description());
+  };
+  describe();
+  con(p, &Process::Port::descriptionChanged, this, describe);
+  con(p, &Process::Port::exposedChanged, this, describe);
 
   // Port address indicator item
   m_address = new AddressPropagationItem{this};
   m_address->type = p.type();
   m_address->inlet = bool(m_inlet);
-  m_address->has_address = p.address().isSet();
+  const auto fed = [&p] {
+    auto in = qobject_cast<const Process::Inlet*>(&p);
+    return (p.address().isSet() && !(in && in->addressUse() == Process::AddressUse::Off))
+           || (in && in->sceneFollow() && !in->sceneFollow()->automatic);
+  };
+  m_address->has_address = fed();
   m_address->has_cables = !p.cables().empty();
   connect(
       &m_port, &Process::Port::addressChanged, this,
-      [a = m_address](const State::AddressAccessor& st) {
-    a->has_address = st.isSet();
+      [a = m_address, fed](const State::AddressAccessor&) {
+    a->has_address = fed();
     a->update();
   });
+  if(auto in = qobject_cast<const Process::Inlet*>(&p))
+  {
+    auto refresh = [this, fed] {
+      m_address->has_address = fed();
+      m_address->update();
+      update();
+    };
+    connect(in, &Process::Inlet::sceneFollowChanged, this, refresh);
+    connect(in, &Process::Inlet::addressUseChanged, this, refresh);
+  }
   connect(&m_port, &Process::Port::cablesChanged, this, [port = &m_port, a = m_address] {
     a->has_cables = port->cables().size() > 0;
     a->update();
   });
   if(auto outlet = qobject_cast<const Process::Outlet*>(&m_port))
   {
-    auto ap = static_cast<const Process::AudioOutlet*>(&m_port);
-    m_address->has_propagate = ap->propagate();
-    connect(
-        ap, &Process::AudioOutlet::propagateChanged, this,
-        [a = m_address](bool propagate) {
-      a->has_propagate = propagate;
+    const auto refresh = [outlet, a = m_address] {
+      a->has_propagate = Process::isPropagated(*outlet);
       a->update();
-    });
+    };
+    refresh();
+    connect(outlet, &Process::Outlet::propagateChanged, this, refresh);
+    connect(outlet, &Process::Port::cablesChanged, this, refresh);
+    connect(outlet, &Process::Port::cableSwitched, this, refresh);
   }
 
   if(m_inlet)

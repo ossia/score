@@ -195,9 +195,12 @@ QByteArray newPresetData(const Process::ProcessModel& proc)
 
 const Process::ProcessModel* draggedProcess(const QMimeData& mime)
 {
-  if(!mime.hasFormat(score::mime::layerdata()))
+  auto data = mime.data(score::mime::layerdata());
+  if(data.isEmpty())
+    data = mime.data(PresetItemModel::newPresetMime);
+  if(data.isEmpty())
     return nullptr;
-  const rapidjson::Document json = readJson(mime.data(score::mime::layerdata()));
+  const rapidjson::Document json = readJson(data);
   if(!json.IsObject() || !json.HasMember("Path"))
     return nullptr;
   auto* const doc = score::GUIAppContext().docManager.currentDocument();

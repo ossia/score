@@ -1428,6 +1428,8 @@ void NodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
         m_dispatcher.submit<Process::ResizeNode>(
             m_model, sz.expandedTo({minimalContentWidth(), minimalContentHeight()}));
         updateSize();
+        // What it can be: a redo gives that too
+        m_dispatcher.submit<Process::ResizeNode>(m_model, m_model.size());
         break;
       }
       case Interaction::Move: {

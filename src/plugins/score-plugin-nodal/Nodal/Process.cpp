@@ -10,6 +10,8 @@
 #include <Process/Dataflow/UserPorts.hpp>
 
 #include <EffectSequencer/Model.hpp>
+#include <NoteRack/PadEvents.hpp>
+
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>

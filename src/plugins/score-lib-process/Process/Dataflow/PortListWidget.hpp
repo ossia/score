@@ -203,7 +203,6 @@ private:
 
   const Process::ProcessModel& m_process;
   const score::DocumentContext& m_ctx;
-  Inspector::Section* m_inputs{};
-  Inspector::Section* m_outputs{};
+  std::array<List, 2> m_lists;
 };
 }
