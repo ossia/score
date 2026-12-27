@@ -774,54 +774,6 @@ void removeAllUserMessages(Process::MessageNode& rootNode)
   cleanupNode(rootNode);
 }
 
-int countNodes(Process::MessageNode& rootNode)
-{
-  int n = 0;
-  for(auto& child : rootNode)
-    n += (child.hasValue() ? 1 : 0) + countNodes(child);
-  return n;
-}
-
-static Process::MessageNode* rec_getNthChild(Process::MessageNode& rootNode, int& n)
-{
-  for(auto& child : rootNode)
-  {
-    if(child.hasValue() && n-- == 0)
-      return &child;
-
-    if(auto ptr = rec_getNthChild(child, n))
-      return ptr;
-  }
-  return nullptr;
-}
-
-Process::MessageNode* getNthChild(Process::MessageNode& rootNode, int n)
-{
-  return rec_getNthChild(rootNode, n);
-}
-
-static bool
-rec_getChildIndex(Process::MessageNode& rootNode, Process::MessageNode* n, int& idx)
-{
-  for(auto& child : rootNode)
-  {
-    if(&child == n)
-      return true;
-    if(child.hasValue())
-      idx++;
-    if(rec_getChildIndex(child, n, idx))
-      return true;
-  }
-  return false;
-}
-
-int getChildIndex(Process::MessageNode& rootNode, Process::MessageNode* node)
-{
-  int n = 0;
-  rec_getChildIndex(rootNode, node, n);
-  return n;
-}
-
 void renameAddress(
     Process::MessageNode& rootNode, const State::AddressAccessor& oldAddr,
     const State::AddressAccessor& newAddr)

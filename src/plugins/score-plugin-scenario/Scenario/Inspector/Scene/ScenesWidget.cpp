@@ -15,7 +15,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/SceneButton.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
-#include <Scenario/Document/State/ItemModel/ValueItemDelegate.hpp>
+#include <Scenario/Document/State/ItemModel/MessageItemDelegate.hpp>
 #include <Scenario/Inspector/CommentEdit.hpp>
 #include <Scenario/Inspector/Expression/TriggerExpressionWidget.hpp>
 
@@ -211,7 +211,7 @@ ScenesWidget::ScenesWidget(
   m_messages = messages;
   m_messages->setObjectName(QStringLiteral("SceneMessages"));
   m_messages->setModel(m_model);
-  m_messages->setItemDelegate(new ValueItemDelegate{1, m_messages});
+  m_messages->setItemDelegate(new MessageItemDelegate{1, m_messages});
   m_messages->verticalHeader()->hide();
   m_messages->horizontalHeader()->setMinimumSectionSize(40);
   m_messages->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);

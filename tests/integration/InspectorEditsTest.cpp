@@ -73,7 +73,6 @@
 #include <QPointer>
 #include <QStyle>
 #include <QStyleOptionSpinBox>
-#include <QTableView>
 #include <QTreeView>
 #include <QLabel>
 #include <QLineEdit>
@@ -1513,14 +1512,14 @@ TEST_CASE("The list of messages follows the state", "[integration][inspector]")
     Fixture f{ctx};
     f.inspect(*f.end);
     f.window.findChild<QAbstractButton*>("MessageList")->click();
-    auto* list = f.window.findChild<QTableView*>();
+    auto* list = f.window.findChild<QTreeView*>("MessageListView");
     REQUIRE(list);
     REQUIRE(list->isVisible());
     const auto rows = [&] {
       score::test::settle(3);
       // What the view has, as it draws and measures it
       list->grab();
-      return list->verticalHeader()->count();
+      return list->model()->rowCount();
     };
     const auto text = [&](int row) {
       return list->model()->index(row, 0).data().toString();
@@ -1576,20 +1575,10 @@ TEST_CASE("The columns of the messages can be resized", "[integration][inspector
       f.window.findChild<QAbstractButton*>(name)->click();
       score::test::settle(3);
 
-      QHeaderView* header{};
-      QAbstractItemView* view{};
-      if(QByteArrayView{name} == "MessageList")
-      {
-        auto* list = f.window.findChild<QTableView*>();
-        header = list->horizontalHeader();
-        view = list;
-      }
-      else
-      {
-        auto* tree = f.window.findChild<QTreeView*>();
-        header = tree->header();
-        view = tree;
-      }
+      auto* tree = f.window.findChild<QTreeView*>(QLatin1String{name} + "View");
+      REQUIRE(tree);
+      auto* header = tree->header();
+      const QAbstractItemView* view = tree;
       REQUIRE(header->isVisible());
       CHECK(header->defaultAlignment() == (Qt::AlignLeft | Qt::AlignVCenter));
 

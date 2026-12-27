@@ -27,7 +27,7 @@ inline constexpr int OssiaValueRole = Qt::UserRole + 41;
  * right-click. A state carries no unit, so the unit-led editors (colour
  * swatch, XY pad) only appear when the parameter that takes the value is given.
  */
-class SCORE_PLUGIN_SCENARIO_EXPORT ValueItemDelegate final : public QStyledItemDelegate
+class SCORE_PLUGIN_SCENARIO_EXPORT ValueItemDelegate : public QStyledItemDelegate
 {
 public:
   explicit ValueItemDelegate(int valueColumn, QObject* parent = nullptr);
@@ -36,7 +36,9 @@ public:
       int valueColumn, Device::AddressSettingsCommon parameter, QObject* parent);
   ~ValueItemDelegate();
 
-private:
+protected:
+  [[nodiscard]] int valueColumn() const noexcept { return m_column; }
+
   //! A value too long for its column keeps its start, whatever its view does.
   void initStyleOption(
       QStyleOptionViewItem* option, const QModelIndex& index) const override;
@@ -50,6 +52,7 @@ private:
       QWidget* editor, const QStyleOptionViewItem& option,
       const QModelIndex& index) const override;
 
+private:
   //! The view has let this editor go: see DeviceExplorerDelegate, same story.
   void destroyEditor(QWidget* editor, const QModelIndex& index) const override;
 
