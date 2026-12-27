@@ -7519,6 +7519,15 @@ TEST_CASE("The state of a clip that is selected shows it when it is opened again
       CHECK(dot(*state) == selected);
       pres.setDisplayedInterval(&around);
       score::test::spin(100);
+
+      // Something else was selected since
+      f.ctx.selectionStack.pushNewSelection({&around});
+      pres.setDisplayedInterval(&c.content());
+      score::test::spin(200);
+      CHECK(dot(*state) == rest);
+      CHECK_FALSE(state->selection.get());
+      pres.setDisplayedInterval(&around);
+      score::test::spin(100);
     }
   });
 }
