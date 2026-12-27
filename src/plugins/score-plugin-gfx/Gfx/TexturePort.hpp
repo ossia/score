@@ -5,6 +5,7 @@
 #include <Gfx/CommandFactory.hpp>
 #include <Gfx/ShaderSamplerSource.hpp>
 
+#include <score/command/AggregateCommand.hpp>
 #include <score/command/PropertyCommand.hpp>
 
 #include <ossia/dataflow/texture_port.hpp>
@@ -284,3 +285,11 @@ PROPERTY_COMMAND_T(
     Gfx, ChangeTextureInletMipmapMode, TextureInlet::p_textureMipmapMode,
     "Change render target mipmap mode")
 SCORE_COMMAND_DECL_T(Gfx::ChangeTextureInletMipmapMode)
+
+namespace Gfx
+{
+class AddOutputWindow final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), AddOutputWindow, "Add a window")
+};
+}

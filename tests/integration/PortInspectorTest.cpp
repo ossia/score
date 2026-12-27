@@ -13,6 +13,7 @@
 #include <score_test/Project.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -63,7 +64,11 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QComboBox>
+#include <QDialog>
+#include <QKeyEvent>
+#include <QWheelEvent>
 #include <QDir>
 #include <QFocusEvent>
 #include <QFormLayout>
@@ -75,6 +80,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QLineEdit>
+#include <QScrollArea>
 #include <QTimer>
 #include <QToolButton>
 
@@ -94,6 +101,7 @@ namespace
 // Media::Merger: one audio outlet, eight audio inlets
 const QString mergerUuid = QStringLiteral("fa02fc21-80ab-41e7-a3c9-5d2fa34ecda7");
 // Gfx::Filter::Model, whose default shader has a texture input
+const QString midiPortsUuid = QStringLiteral("4df48c1c-f5f2-4ab1-9f37-3b0adba139ae");
 const QString isfUuid = QStringLiteral("74ca45ff-92c9-44a0-8f1a-754dea05ee1b");
 // Nodes::LFO v3: control inlets, a value outlet
 const QString lfoUuid = QStringLiteral("0b1b1816-c33e-4796-a16d-5aab27fe600f");
@@ -1376,5 +1384,200 @@ TEST_CASE(
     // What is used is not hidden
     out.setAddress(someAddress);
     CHECK(isOpen());
+  });
+}
+
+namespace
+{
+//! In the row, whose text can be longer than the popup is wide
+QPoint placeOf(const QAbstractItemView& view, int row)
+{
+  const auto r = view.visualRect(view.model()->index(row, 0));
+  return {r.left() + 8, r.center().y()};
+}
+
+void clickItem(QComboBox& combo, int row)
+{
+  combo.showPopup();
+  settle();
+  auto& view = *combo.view();
+  const auto at = placeOf(view, row);
+  score::test::mouseEvent(
+      *view.viewport(), QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton, {});
+  score::test::mouseClick(*view.viewport(), at);
+  settle();
+}
+
+//! The action is the last item: neither the wheel, the keyboard nor hovering get to it.
+template <typename F>
+void onlyAClickRunsTheAction(QComboBox& combo, F untouched)
+{
+  const int last = combo.count() - 1;
+  const QPointF at = combo.rect().center();
+  for(int i = 0; i < 6; i++)
+  {
+    QWheelEvent wheel{at, combo.mapToGlobal(at), {}, {0, -120}, Qt::NoButton, {},
+                      Qt::NoScrollPhase, false};
+    QApplication::sendEvent(&combo, &wheel);
+    CHECK(combo.currentIndex() != last);
+    CHECK(untouched());
+  }
+  const auto press = [](QWidget& w, int key) {
+    for(auto type : {QEvent::KeyPress, QEvent::KeyRelease})
+    {
+      QKeyEvent ev{type, key, Qt::NoModifier};
+      QApplication::sendEvent(&w, &ev);
+    }
+    settle();
+  };
+  for(int key : {Qt::Key_Down, Qt::Key_Down, Qt::Key_PageDown, Qt::Key_Down})
+  {
+    press(combo, key);
+    CHECK(combo.currentIndex() != last);
+    CHECK(untouched());
+  }
+
+  combo.showPopup();
+  settle();
+  auto& view = *combo.view();
+  score::test::mouseEvent(
+      *view.viewport(), QEvent::MouseMove,
+      placeOf(view, last), Qt::NoButton, Qt::NoButton, {});
+  settle();
+  CHECK(untouched());
+  view.setCurrentIndex(view.model()->index(last, 0));
+  press(view, Qt::Key_Return);
+  CHECK_FALSE(view.isVisible());
+  CHECK(untouched());
+
+  Q_EMIT combo.activated(last);
+  settle();
+  CHECK(untouched());
+}
+}
+
+TEST_CASE("a MIDI port gets a device from its list of addresses", "[integration][inspector][midi]")
+{
+  const bool input = GENERATE(true, false);
+  CAPTURE(input);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, midiPortsUuid, {});
+    REQUIRE(p);
+    const auto isMidi = [](auto* port) { return port->type() == Process::PortType::Midi; };
+    Process::Port* port{};
+    if(input)
+    {
+      if(const auto it = ossia::find_if(p->inlets(), isMidi); it != p->inlets().end())
+        port = *it;
+    }
+    else if(const auto it = ossia::find_if(p->outlets(), isMidi); it != p->outlets().end())
+      port = *it;
+    REQUIRE(port);
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(*port, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto combo = window.findChild<Process::PortAddressComboBox*>();
+    REQUIRE(combo);
+    const int last = combo->count() - 1;
+    REQUIRE(combo->itemText(last).contains("MIDI"));
+
+    const int index = doc->commandStack().currentIndex();
+    const auto dialog = [&] {
+      return window.findChild<QDialog*>(QStringLiteral("DeviceEditDialog"));
+    };
+    onlyAClickRunsTheAction(*combo, [&] {
+      return !dialog() && doc->commandStack().currentIndex() == index;
+    });
+    clickItem(*combo, last);
+    REQUIRE(dialog());
+    CHECK(doc->commandStack().currentIndex() == index);
+    dialog()->reject();
+    settle();
+    CHECK(!dialog());
+    CHECK(doc->commandStack().currentIndex() == index);
+
+    clickItem(*combo, last);
+    REQUIRE(dialog());
+    dialog()->accept();
+    settle();
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(port->address().isSet());
+    CHECK(combo->address() == port->address());
+    doc->commandStack().undo();
+    settle();
+    CHECK(!port->address().isSet());
+    CHECK(combo->count() == last + 1);
+  });
+}
+
+TEST_CASE("a texture output gets a window from its list of addresses", "[integration][inspector][gfx]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* p = score::test::add_process(*doc, isfUuid, {});
+    if(!p)
+      SKIP("the gfx plug-in is not built");
+    REQUIRE(!p->outlets().empty());
+    auto& out = *p->outlets().front();
+    REQUIRE(out.type() == Process::PortType::Texture);
+
+    QWidget window;
+    auto lay = new Inspector::Layout{&window};
+    Process::PortWidgetSetup::setupInInspector(out, doc->context(), *lay, &window);
+    window.show();
+    settle();
+    auto combo = window.findChild<Process::PortAddressComboBox*>();
+    REQUIRE(combo);
+    REQUIRE(combo->count() == 3);
+    CHECK(combo->itemText(0) == "None");
+    CHECK(combo->itemText(1) == "Add a window");
+    CHECK(combo->itemText(2) == "Add the background window");
+    CHECK(combo->currentText().isEmpty());
+
+    const auto choose = [&](int i) {
+      combo->setCurrentIndex(i);
+      Q_EMIT combo->activated(i);
+      settle();
+    };
+    const int index = doc->commandStack().currentIndex();
+    onlyAClickRunsTheAction(*combo, [&] {
+      return doc->commandStack().currentIndex() == index && !out.address().isSet();
+    });
+    clickItem(*combo, 1);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.address().toString() == "Window:/");
+    CHECK(combo->address() == out.address());
+    REQUIRE(combo->count() == 4);
+    CHECK(combo->itemText(1) == "Window:/");
+
+    choose(0);
+    CHECK(!out.address().isSet());
+    CHECK(combo->currentText().isEmpty());
+    doc->commandStack().undo();
+    CHECK(out.address().toString() == "Window:/");
+    doc->commandStack().undo();
+    settle();
+    CHECK(!out.address().isSet());
+    CHECK(combo->count() == 3);
+
+    // The background window, once
+    clickItem(*combo, 2);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.address().toString() == "Background:/");
+    REQUIRE(combo->count() == 3);
+    CHECK(combo->itemText(1) == "Background:/");
+    CHECK(combo->itemText(2) == "Add a window");
+    onlyAClickRunsTheAction(
+        *combo, [&] { return doc->commandStack().currentIndex() == index + 1; });
+    doc->commandStack().undo();
+    settle();
+    CHECK(combo->count() == 3);
+    CHECK(combo->itemText(2) == "Add the background window");
   });
 }

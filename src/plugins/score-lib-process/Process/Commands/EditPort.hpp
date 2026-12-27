@@ -36,6 +36,13 @@ private:
   Device::FullAddressAccessorSettings m_old, m_new;
 };
 
+//! A device, and the port that goes to it
+class SCORE_LIB_PROCESS_EXPORT AddPortDevice final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(
+      Process::CommandFactoryName(), AddPortDevice, "Add a device for a port")
+};
+
 }
 
 PROPERTY_COMMAND_T(
