@@ -27,7 +27,10 @@
 #include <score/tools/DeleteAll.hpp>
 #include <score/tools/File.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash.hpp>
+
+#include <ctre.hpp>
 
 #include <array>
 #include <optional>
@@ -118,6 +121,67 @@ ProcessModel::~ProcessModel()
   }
 }
 
+//! What a .qml names relative to its folder: its UI, the scripts and components it
+//! imports, and the components beside it that it uses, which have no import; with
+//! those of each
+static std::vector<QString> importedFiles(const QString& qml)
+{
+  // import "a.js" as A, .import 'b.js' as B, import { c } from "./c.mjs"
+  static constexpr auto imports = ctre::multiline_search_all<
+      "^[ \\t]*(?:\\.?import|export)[ \\t]+(?:[^\"';]*from[ \\t]*)?"
+      "(?:\"([^\"\\n]+)\"|'([^'\\n]+)')">;
+
+  const QDir root = QFileInfo{qml}.dir();
+  // With itself, which is not one of them
+  std::vector<QString> res{QFileInfo{qml}.fileName()};
+  if(const QFileInfo ui{ProcessModel::uiPathFor(qml)}; ui.isFile())
+    res.push_back(ui.fileName());
+
+  for(std::size_t i = 0; i < res.size(); i++)
+  {
+    QFile f{root.filePath(res[i])};
+    if(!f.open(QIODevice::ReadOnly))
+      continue;
+    const QDir here = QFileInfo{f}.dir();
+    const QByteArray data = f.readAll();
+    const std::string_view text{data.constData(), std::size_t(data.size())};
+    const auto add = [&](const QFileInfo& file) {
+      if(const auto rel = QDir::cleanPath(root.relativeFilePath(file.absoluteFilePath()));
+         file.isFile() && !ossia::contains(res, rel))
+        res.push_back(rel);
+    };
+
+    if(res[i].endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive))
+    {
+      const auto beside = here.entryList({"*.qml"}, QDir::Files);
+      for(auto m : ctre::search_all<"[A-Za-z_][A-Za-z0-9_]*">(text))
+        if(const auto name = m.to_view(); name[0] >= 'A' && name[0] <= 'Z')
+          if(const QString component
+             = QString::fromLatin1(name.data(), qsizetype(name.size())) + ".qml";
+             beside.contains(component))
+            add(QFileInfo{here.filePath(component)});
+    }
+
+    for(auto m : imports(text))
+    {
+      const auto name = m.template get<1>() ? m.template get<1>().to_view()
+                                            : m.template get<2>().to_view();
+      const auto path = QString::fromUtf8(name.data(), qsizetype(name.size()));
+      if(path.contains(':') || QDir::isAbsolutePath(path))
+        continue;
+      const QFileInfo named{here.filePath(path)};
+      const auto files = named.isDir() ? QDir{named.filePath()}.entryInfoList(
+                                             {"*.qml", "*.js", "*.mjs", "qmldir"},
+                                             QDir::Files)
+                                       : QFileInfoList{named};
+      for(const QFileInfo& file : files)
+        add(file);
+    }
+  }
+  res.erase(res.begin());
+  return res;
+}
+
 void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
 {
   Process::ProcessModel::mapExternalFiles(map);
@@ -128,7 +192,15 @@ void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
   // which score does not attempt: report it so the user knows the other
   // machine needs it.
   if(!m_root.isEmpty())
+  {
     map.readOnly(m_root, score::FileKind::Script);
+    if(followsRootFile())
+      map.script(m_root, Process::FileUsage::Script, [qml = m_root] {
+        return importedFiles(qml);
+      });
+    else
+      map.script(m_root, Process::FileUsage::Origin);
+  }
 
   // A script is stored either inline or as a path to a .qml file; only the
   // latter is an external dependency.

@@ -68,6 +68,7 @@ public:
   // Absolute path of the shader file this model was loaded from. Used as
   // the base for quoted #include resolution. Empty for in-memory source.
   QString rootPath() const noexcept { return m_scriptPath; }
+  void mapExternalFiles(Process::ExternalFileMap& map) override;
 
 private:
   [[nodiscard]] Process::ScriptChangeResult setProgram(ShaderSource f);

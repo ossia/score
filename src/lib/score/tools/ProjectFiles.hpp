@@ -2,9 +2,13 @@
 #include <QHash>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <score_lib_base_export.h>
 
+#include <functional>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 namespace score
@@ -121,13 +125,17 @@ bool isPresetRelativePath(const QString& path) noexcept;
 //! depth, that is a <PRESET>: path becomes the file it names, as a <LIBRARY>:
 //! path when that file is under `roots.library` and as an absolute one
 //! otherwise. Only `roots.library` is used. Data with no such string, or that
-//! is not JSON, comes back as it was, byte for byte.
+//! is not JSON, comes back as it was, byte for byte. `absolute` gets those that
+//! became absolute.
 SCORE_LIB_BASE_EXPORT
 QByteArray resolvePresetPaths(
-    const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept;
+    const QByteArray& data, const QString& presetFile, const PathRoots& roots,
+    QStringList* absolute = nullptr) noexcept;
 //! Same, with the user library of the application settings.
 SCORE_LIB_BASE_EXPORT
-QByteArray resolvePresetPaths(const QByteArray& data, const QString& presetFile) noexcept;
+QByteArray resolvePresetPaths(
+    const QByteArray& data, const QString& presetFile,
+    QStringList* absolute = nullptr) noexcept;
 
 //! A preset's data as it is to be written to `presetFile`: each JSON string in
 //! it, at any depth, that is an absolute, <PROJECT>: or <LIBRARY>: path
@@ -136,10 +144,41 @@ QByteArray resolvePresetPaths(const QByteArray& data, const QString& presetFile)
 //! slashes; the folder itself is "<PRESET>:.". A symbolic link counts as in
 //! the folder when either the path that names it or its target is.
 //! Everything else is kept, and data in which nothing changes, or that is not
-//! JSON, comes back byte for byte.
+//! JSON, comes back byte for byte. The files of `except`, absolute, are kept too.
 SCORE_LIB_BASE_EXPORT
 QByteArray relativizePresetPaths(
-    const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept;
+    const QByteArray& data, const QString& presetFile, const PathRoots& roots,
+    const QStringList& except = {}) noexcept;
+
+//! The file or folder a string of a preset or document names, if it is a path for
+//! sure: absolute, <PROJECT>: or <LIBRARY>:. Cleaned, whether or not it exists.
+SCORE_LIB_BASE_EXPORT
+std::optional<QString> pathInData(const QString& s, const PathRoots& roots) noexcept;
+
+//! `data` with each of its JSON strings, at any depth, for which `f` gives another
+//! one. The second argument is the name of the member that has it, itself or in a
+//! list. Byte for byte if none is, or if it is not JSON.
+SCORE_LIB_BASE_EXPORT
+QByteArray rewriteJsonStrings(
+    const QByteArray& data,
+    const std::function<std::optional<QString>(const QString&, std::string_view)>& f);
+
+//! The way from a folder to a file, with "..": both absolute, with forward slashes.
+//! None from one Windows drive or network share to another.
+SCORE_LIB_BASE_EXPORT
+std::optional<QString>
+relativePath(const QString& path, const QString& folder) noexcept;
+
+//! The file a <PRESET>: path of `presetFile` names: absolute. None if it is no such
+//! path.
+SCORE_LIB_BASE_EXPORT
+std::optional<QString>
+resolvePresetPath(const QString& path, const QString& presetFile) noexcept;
+
+//! `path` as a preset stored in `presetFile` names it, wherever it is; the
+//! absolute path itself when there is no way from one to the other.
+SCORE_LIB_BASE_EXPORT
+QString presetPathTo(const QString& path, const QString& presetFile) noexcept;
 
 //! Rewrite `name` into something creatable on every filesystem score runs on:
 //! no reserved characters, no Windows device names, no trailing dot or space,
