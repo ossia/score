@@ -45,7 +45,7 @@ SETTINGS_PARAMETER_IMPL(AutoStereo){QStringLiteral("Audio/AutoStereo"), true};
 SETTINGS_PARAMETER_IMPL(PreferStoredTempo){
     QStringLiteral("Audio/PreferStoredTempo"), false};
 SETTINGS_PARAMETER_IMPL(PreferFilenameTempo){
-    QStringLiteral("Audio/PreferFilenameTempo"), false};
+    QStringLiteral("Audio/PreferFilenameTempo"), true};
 SETTINGS_PARAMETER_IMPL(AutoConnect){QStringLiteral("Audio/AutoConnect"), true};
 SETTINGS_PARAMETER_IMPL(LockMemory){QStringLiteral("Audio/LockMemory"), true};
 SETTINGS_PARAMETER_IMPL(JackTransport){

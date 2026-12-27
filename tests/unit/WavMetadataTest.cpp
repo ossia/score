@@ -90,11 +90,13 @@ TEST_CASE(
   CHECK(file->wav->beats == 16);
   CHECK(file->wav->countedTempo == 60. * 16 * 8000 / 55928);
   CHECK(file->wav->loop == true);
-  CHECK(file->tempo == 137.);
+  CHECK(file->filenameTempo == 137.);
   CHECK(file->importTempo(false, true) == 137.);
   CHECK(file->importTempo(true) == 206.);
   CHECK(file->importFrames() == 55928);
-  CHECK(file->timelineDuration(false) == TimeVal::fromMsecs(6991. * 137. / 120.));
+  CHECK(file->importTempo(false, false) == file->wav->countedTempo);
+  CHECK(file->timelineDuration(false, false) == TimeVal::fromMsecs(8000.));
+  CHECK(file->timelineDuration(false, true) == TimeVal::fromMsecs(6991. * 137. / 120.));
 
   for(const int bpm : {60, 72, 109})
   {
@@ -105,7 +107,7 @@ TEST_CASE(
     REQUIRE(stem->wav);
     CHECK(stem->wav->loop == true);
     CHECK(stem->wav->beats == 8);
-    CHECK(stem->tempo == bpm);
+    CHECK(stem->importTempo(false, true) == bpm);
   }
 
   for(const auto& hit :
@@ -1371,6 +1373,38 @@ TEST_CASE(
        probe("riff 128bpm.aif", 8, 60002), probe("128_Bass_AB01.aif", 8, 60000, 4, 2),
        probe("128_Bass_AB01.aif", 4)})
     CHECK_FALSE(file.filenameTempo);
+}
+
+TEST_CASE("A validated WAV filename and its exact grid stay independent", "[media][wav]")
+{
+  const auto tag = acid(0, std::bit_cast<quint32>(90.f));
+  const auto rounded = probeWav(tag, "riff 137bpm.wav", 27964);
+  REQUIRE(rounded);
+  CHECK(rounded->importTempo(false, true) == 137.);
+  CHECK(rounded->importTempo(false, false) == 60. * 8 * 8000 / 27964);
+  CHECK(rounded->timelineDuration(false, false) == TimeVal::fromMsecs(4000.));
+  CHECK(rounded->importTempo(true, false) == 90.);
+  const auto exact = probeWav(tag, "riff 120bpm.wav", 48000); // 12 beats, not 8
+  REQUIRE(exact);
+  CHECK(exact->importTempo(false, true) == 120.);
+  CHECK(exact->importTempo(false, false) == 80.);
+  auto noCount = tag;
+  noCount.replace(20, 4, word(0));
+  const auto stored = probeWav(noCount, "riff 120bpm.wav", 48000);
+  REQUIRE(stored);
+  CHECK(stored->importTempo(false, true) == 120.);
+  CHECK(stored->importTempo(true, false) == 90.);
+  for(const auto& clip :
+      {probeWav(tag, "riff 137bpm.wav", 27500),
+       probeWav(tag, "135bpm/riff 137bpm.wav", 27964),
+       probeWav(tag, "One Shots/riff 137bpm.wav", 27964),
+       probeWav(tag + sampler(100, 27963), "riff 137bpm.wav", 27964),
+       probeWav(acid(1, std::bit_cast<quint32>(90.f)), "riff 137bpm.wav", 27964)})
+  {
+    REQUIRE(clip);
+    CHECK_FALSE(clip->filenameTempo);
+    CHECK(clip->importTempo(false, true) == clip->tempo);
+  }
 }
 
 TEST_CASE(

@@ -44,7 +44,7 @@ class SCORE_PLUGIN_AUDIO_EXPORT Model : public score::SettingsDelegateModel
   bool m_AutoStereo{true};
 
   bool m_PreferStoredTempo{false};
-  bool m_PreferFilenameTempo{false};
+  bool m_PreferFilenameTempo{true};
 
   // Auto connect ports to system i/o (mostly relevant for jack)
   bool m_AutoConnect{true};
