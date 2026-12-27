@@ -272,9 +272,11 @@ private:
   mutable std::optional<std::vector<Process::Preset>> m_builtinPresets;
   // Returns false on structural mismatch — caller should treat as RESCAN_ALL.
   bool refreshParamInfoIfStable();
+  //! Those of the controls to a plug-in that has no state to have them from
+  void restoreValues();
   void setupControlInlet(
       const clap_plugin_params_t&, const clap_param_info_t& info, int index,
-      Process::ControlInlet* ctl);
+      Process::ControlInlet* ctl, bool loading);
   void setupControlOutlet(
       const clap_plugin_params_t&, const clap_param_info_t& info, int index,
       Process::ControlOutlet* ctl);
@@ -292,6 +294,7 @@ private:
   bool m_supports64{};
 
   clap_param_rescan_flags m_pendingRescanFlags{};
+  bool m_restoringValues{};
 };
 }
 

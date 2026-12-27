@@ -62,6 +62,36 @@ const clap_plugin_descriptor_t stereo_descriptor = {
     .features = stereo_features,
 };
 
+//! The stereo one, without the state extension: what it does not say
+const clap_plugin_descriptor_t stateless_descriptor = {
+    .clap_version = CLAP_VERSION_INIT,
+    .id = "io.ossia.test.stateless-gain",
+    .name = "Stateless gain",
+    .vendor = "ossia",
+    .url = "",
+    .manual_url = "",
+    .support_url = "",
+    .version = "1.0.0",
+    .description = "Its input times its gain",
+    .features = stereo_features,
+};
+
+//! The same with its bypass shown, as a mode after the gain: at 1 the gain goes up to
+//! 2. Another mode puts the gain back to its default, moves its cookie and asks for a
+//! rescan at once.
+const clap_plugin_descriptor_t mode_descriptor = {
+    .clap_version = CLAP_VERSION_INIT,
+    .id = "io.ossia.test.mode-gain",
+    .name = "Mode gain",
+    .vendor = "ossia",
+    .url = "",
+    .manual_url = "",
+    .support_url = "",
+    .version = "1.0.0",
+    .description = "Its input times its gain",
+    .features = stereo_features,
+};
+
 constexpr clap_id level_param = 9;
 constexpr clap_id bypass_param = 5;
 constexpr clap_id gain_param = 3;
@@ -74,6 +104,9 @@ struct instance
   //! Where the cookie of the gain points
   double gain{0.5};
   double trim{1.};
+  int mode{};
+  //! Cookies of the gain, per mode
+  char cookies[2]{};
   std::atomic<bool> active{};
   std::atomic<bool> processing{};
   //! Within its process call, where its thread pool may run its tasks
@@ -147,6 +180,12 @@ bool audio_get(
 }
 const clap_plugin_audio_ports_t audio_ports = {audio_count, audio_get};
 
+void* gain_cookie(instance& s)
+{
+  return s.plugin.desc == &mode_descriptor ? static_cast<void*>(&s.cookies[s.mode])
+                                           : &s.gain;
+}
+
 uint32_t params_count(const clap_plugin_t* p)
 {
   main_thread_only(p);
@@ -157,6 +196,8 @@ bool params_info(const clap_plugin_t* p, uint32_t index, clap_param_info_t* info
   main_thread_only(p);
   if(index > 2)
     return false;
+  if(p->desc == &mode_descriptor && index > 0)
+    index = 3 - index;
   *info = {};
   info->min_value = 0;
   info->max_value = 1;
@@ -169,13 +210,16 @@ bool params_info(const clap_plugin_t* p, uint32_t index, clap_param_info_t* info
   else if(index == 1)
   {
     info->id = bypass_param;
-    info->flags = CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_STEPPED;
+    info->flags = CLAP_PARAM_IS_STEPPED;
+    if(p->desc != &mode_descriptor)
+      info->flags |= CLAP_PARAM_IS_HIDDEN;
     std::strcpy(info->name, "Bypass");
   }
   else
   {
     info->id = gain_param;
-    info->cookie = &self(p).gain;
+    info->cookie = gain_cookie(self(p));
+    info->max_value = 1 + self(p).mode;
     std::strcpy(info->name, "Gain");
     info->default_value = 0.5;
   }
@@ -184,8 +228,10 @@ bool params_info(const clap_plugin_t* p, uint32_t index, clap_param_info_t* info
 bool params_value(const clap_plugin_t* p, clap_id id, double* value)
 {
   main_thread_only(p);
-  if(id == level_param || id == bypass_param)
+  if(id == level_param)
     *value = 0;
+  else if(id == bypass_param)
+    *value = self(p).mode;
   else if(id == gain_param)
     *value = self(p).gain;
   else
@@ -227,9 +273,18 @@ void apply(instance& s, const clap_input_events_t* in)
         }
         params++;
         auto* e = reinterpret_cast<const clap_event_param_value_t*>(h);
+        if(e->param_id == bypass_param && s.plugin.desc == &mode_descriptor
+           && int(e->value) != s.mode)
+        {
+          s.mode = int(e->value);
+          s.gain = 0.5;
+          if(auto* hp = static_cast<const clap_host_params_t*>(
+                 s.host->get_extension(s.host, CLAP_EXT_PARAMS)))
+            hp->rescan(s.host, CLAP_PARAM_RESCAN_ALL);
+        }
         if(e->param_id != gain_param)
           break;
-        if(e->cookie && e->cookie != &s.gain)
+        if(e->cookie && e->cookie != gain_cookie(s))
           g_foreign_cookies++;
         else
           s.gain = e->value;
@@ -424,7 +479,8 @@ const void* get_extension(const clap_plugin_t* p, const char* id)
     return &audio_ports;
   if(!std::strcmp(id, CLAP_EXT_PARAMS))
     return &params;
-  if(!std::strcmp(id, CLAP_EXT_STATE))
+  if(!std::strcmp(id, CLAP_EXT_STATE) && p->desc != &stateless_descriptor
+     && p->desc != &mode_descriptor)
     return &state;
   if(!std::strcmp(id, CLAP_EXT_THREAD_POOL))
     return &thread_pool;
@@ -443,19 +499,25 @@ void on_main_thread(const clap_plugin_t* p)
 
 uint32_t factory_count(const clap_plugin_factory_t*)
 {
-  return 2;
+  return 4;
 }
 const clap_plugin_descriptor_t*
 factory_descriptor(const clap_plugin_factory_t*, uint32_t index)
 {
-  return index == 0 ? &descriptor : index == 1 ? &stereo_descriptor : nullptr;
+  return index == 0   ? &descriptor
+         : index == 1 ? &stereo_descriptor
+         : index == 2 ? &stateless_descriptor
+         : index == 3 ? &mode_descriptor
+                      : nullptr;
 }
 const clap_plugin_t*
 factory_create(const clap_plugin_factory_t*, const clap_host_t* host, const char* id)
 {
   if(g_initialised.load() <= 0)
     g_late_calls++;
-  const bool stereo = !std::strcmp(id, stereo_descriptor.id);
+  const bool stateless = !std::strcmp(id, stateless_descriptor.id);
+  const bool mode = !std::strcmp(id, mode_descriptor.id);
+  const bool stereo = stateless || mode || !std::strcmp(id, stereo_descriptor.id);
   if(!stereo && std::strcmp(id, descriptor.id) != 0)
     return nullptr;
   auto* s = new instance;
@@ -463,7 +525,10 @@ factory_create(const clap_plugin_factory_t*, const clap_host_t* host, const char
   s->channels = stereo ? 2 : 1;
   g_instances++;
   auto& p = s->plugin;
-  p.desc = stereo ? &stereo_descriptor : &descriptor;
+  p.desc = stateless ? &stateless_descriptor
+           : mode    ? &mode_descriptor
+           : stereo  ? &stereo_descriptor
+                     : &descriptor;
   p.plugin_data = s;
   p.init = init;
   p.destroy = destroy;
