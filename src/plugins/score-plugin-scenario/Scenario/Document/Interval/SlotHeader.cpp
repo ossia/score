@@ -3,6 +3,7 @@
 #include <Process/LayerView.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
@@ -20,6 +21,7 @@
 #include <score/model/Skin.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/widgets/CursorTheme.hpp>
+#include <score/widgets/Pixmap.hpp>
 
 #include <QApplication>
 #include <QDrag>
@@ -544,8 +546,12 @@ void SlotDragOverlay::dropEvent(QGraphicsSceneDragDropEvent* event)
     m_drawnRect = {};
     update();
     auto* view = dynamic_cast<IntervalView*>(below);
+    QPointF pos = below->mapFromScene(event->scenePos());
     if(auto* header = dynamic_cast<IntervalHeader*>(below))
+    {
       view = header->intervalView();
+      pos = {};
+    }
     if(!view)
       return;
     // Once the drag is over: moving the process rebuilds the slots, the
