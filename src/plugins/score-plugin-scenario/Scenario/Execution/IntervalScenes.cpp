@@ -269,12 +269,10 @@ void IntervalScenes::update()
 
   commands.push_back(
       [clock = m_clock, entries = std::move(entries), markers = std::move(markers),
-       removed = std::move(removed),
-       first = s->onPlay ? s->onPlay->val() : -1]() mutable {
+       removed = std::move(removed)]() mutable {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     clock->swap_scenes(entries);
     clock->swap_markers(markers);
-    clock->set_first(first);
   });
   commands.run_all();
 }

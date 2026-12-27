@@ -47,12 +47,11 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneFlag
     Band
   };
 
-  //! `wait`: how long until it starts, shown if it waits. `onPlay`: it starts with its
-  //! interval.
+  //! `wait`: how long until it starts, shown if it waits.
   SceneFlag(
       const QRectF& place, int index, const QString& name, const QColor& color,
       SceneLook look = SceneLook::None, TriggerLook trigger = TriggerLook::None,
-      const QString& wait = {}, bool onPlay = false);
+      const QString& wait = {});
 
   Part hit(QPointF pos) const noexcept;
   //! Without the rest of its place
@@ -79,7 +78,6 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneFlag
   SceneLook look{};
   TriggerLook trigger{};
   bool launches{};
-  bool onPlay{};
 };
 
 //! From the left of what launches a scene to its text, and what is left after the text
@@ -90,11 +88,6 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 void drawSceneText(
     QPainter& p, const QRectF& in, const QString& text, bool centred = false);
 
-//! What says that a scene starts with its interval, before the triangle: an A as on a
-//! sync that triggers by itself. `left`: the middle of its left side.
-inline constexpr double scene_on_play_width = 8.;
-SCORE_PLUGIN_SCENARIO_EXPORT
-void paintOnPlay(QPainter& p, QPointF left, const QColor& ink);
 //! What launches it
 SCORE_PLUGIN_SCENARIO_EXPORT
 void paintSceneLaunch(

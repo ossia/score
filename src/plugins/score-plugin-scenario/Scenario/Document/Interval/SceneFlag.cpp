@@ -87,20 +87,9 @@ void paintLaunchSign(
   p.setRenderHint(QPainter::Antialiasing, false);
 }
 
-void paintOnPlay(QPainter& p, QPointF at, const QColor& ink)
-{
-  p.setRenderHint(QPainter::Antialiasing, true);
-  p.setBrush(Qt::NoBrush);
-  p.setPen(QPen{ink, 1.2, Qt::SolidLine, Qt::FlatCap, Qt::BevelJoin});
-  p.drawPolyline(QPolygonF{
-      {at.x() + 0.5, at.y() + 3.5}, {at.x() + 3., at.y() - 3.}, {at.x() + 5.5, at.y() + 3.5}});
-  p.drawLine(QPointF{at.x() + 1.4, at.y() + 1.5}, QPointF{at.x() + 4.6, at.y() + 1.5});
-  p.setRenderHint(QPainter::Antialiasing, false);
-}
-
 SceneFlag::SceneFlag(
     const QRectF& where, int i, const QString& name, const QColor& c, SceneLook l,
-    TriggerLook t, const QString& w, bool first)
+    TriggerLook t, const QString& w)
     : place{where.x(), where.y(), std::max(pole_width, where.width()), where.height()}
     , width{pole_width}
     , color{c}
@@ -119,11 +108,6 @@ SceneFlag::SceneFlag(
     return;
 
   launches = true;
-  if(first && left >= number_width + scene_on_play_width)
-  {
-    onPlay = true;
-    left -= scene_on_play_width;
-  }
   if(t != TriggerLook::None && left >= number_width + trigger_mark_width)
   {
     trigger = t;
@@ -147,10 +131,7 @@ QRectF SceneFlag::launchRect() const noexcept
 {
   if(!launches)
     return {};
-  return {
-      place.x(), place.y(),
-      pole_width + scene_launch_width + (onPlay ? scene_on_play_width : 0.),
-      place.height()};
+  return {place.x(), place.y(), pole_width + scene_launch_width, place.height()};
 }
 
 SceneFlag::Part SceneFlag::hit(QPointF pos) const noexcept
@@ -214,8 +195,6 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile, bool typed) const
     return;
   }
   const double launch = launchRect().right();
-  if(onPlay)
-    paintOnPlay(p, {place.x() + pole_width + 3., middle}, ink);
   paintSceneLaunch(
       p, {launch - scene_launch_width / 2. - 0.5, middle}, fill, look, tile);
   const QRectF written{launch, line.y(), line.right() - launch, line.height()};

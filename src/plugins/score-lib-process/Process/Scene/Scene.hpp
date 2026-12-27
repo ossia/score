@@ -85,8 +85,6 @@ struct SCORE_LIB_PROCESS_EXPORT SceneSettings
   std::optional<double> quantization;
   //! Same.
   std::chrono::milliseconds lateTolerance{0};
-  //! Starts with the interval, unless a marker is there
-  std::optional<Id<Scene>> onPlay;
   //! The last id given: those of removed scenes are not given again, as what
   //! refers to them comes back with them.
   int32_t lastId{0};

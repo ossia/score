@@ -158,8 +158,7 @@ std::vector<Row> Model::rows() const
   {
     res.reserve(src.settings->scenes.size() + 1);
     for(const auto& s : src.settings->scenes)
-      res.push_back(
-          {s.id, s.name, s.color, true, src.settings->onPlay == s.id});
+      res.push_back({s.id, s.name, s.color, true});
   }
 
   ossia::hash_set<int32_t> there;

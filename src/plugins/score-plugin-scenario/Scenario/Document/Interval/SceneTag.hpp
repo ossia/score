@@ -57,8 +57,6 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT SceneTag
   bool selected{};
   //! The scenes are off
   bool muted{};
-  //! It starts with its interval
-  bool onPlay{};
 
   //! Its name is being typed: it has the room for it, over what comes next, and it draws it.
   Process::TextEditor* editor{};

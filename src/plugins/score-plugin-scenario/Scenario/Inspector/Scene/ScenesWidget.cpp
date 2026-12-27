@@ -179,14 +179,6 @@ ScenesWidget::ScenesWidget(
   details->addWidget(m_comment);
   m_launch = addSettings("SceneLaunch");
   m_launch->setScene({});
-  m_onPlay = new QCheckBox{tr("Launch on play"), m_details};
-  m_onPlay->setObjectName(QStringLiteral("SceneOnPlay"));
-  score::setHelp(
-      m_onPlay, tr("The scene starts with the interval. A scene marker there wins."));
-  connect(m_onPlay, &QCheckBox::clicked, this, [this](bool on) {
-    setOnPlay(m_list->currentRow(), on);
-  });
-  details->addWidget(m_onPlay);
 
   m_trigger = new TriggerExpressionWidget{ctx, m_details};
   m_trigger->setObjectName(QStringLiteral("SceneTrigger"));
@@ -381,8 +373,6 @@ void ScenesWidget::showSelected()
   m_selected->setToolTip(m_selected->text());
   m_sent->setText(s ? tr("Sent when %1 starts").arg(name) : QString{});
   m_sent->setToolTip(m_sent->text());
-  m_onPlay->setVisible(s);
-  m_onPlay->setChecked(s && m_interval.scenes()->onPlay == s->id);
   m_trigger->setVisible(s);
   m_trigger->setExpression(s ? s->trigger : State::Expression{});
   m_trigger->setActive(s && s->launchedByTrigger());
@@ -394,12 +384,6 @@ void ScenesWidget::submitComment()
   const auto s = all && m_commented ? all->find(*m_commented) : nullptr;
   if(auto text = m_comment->toPlainText(); s && s->comment != text)
     submit<Command::SetSceneComment>(Id<Process::Scene>{s->id}, std::move(text));
-}
-
-void ScenesWidget::setOnPlay(int row, bool on)
-{
-  if(const auto s = scene(row))
-    submit<Command::SetSceneOnPlay>(on ? std::optional{s->id} : std::nullopt);
 }
 
 void ScenesWidget::enableTrigger(int row, bool enabled)
@@ -541,10 +525,6 @@ void ScenesWidget::showMenu(int row, QPoint global)
   })->setShortcut(Qt::Key_F2);
   entry(tr("Duplicate"), [this](int i) { duplicate(i); });
   addColors(*menu->addMenu(tr("Color")), row);
-  const bool first = m_interval.scenes()->onPlay == s->id;
-  auto onPlay = entry(tr("Launch on play"), [this, first](int i) { setOnPlay(i, !first); });
-  onPlay->setCheckable(true);
-  onPlay->setChecked(first);
   if(s->trigger.hasChildren())
     entry(
         s->triggerActive ? tr("Disable trigger") : tr("Enable trigger"),

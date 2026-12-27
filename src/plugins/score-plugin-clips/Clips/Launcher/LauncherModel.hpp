@@ -40,12 +40,11 @@ struct Row
   QString name;
   score::ColorRef color;
   bool known{};
-  bool onPlay{};
 
   friend bool operator==(const Row& a, const Row& b) noexcept
   {
     return a.scene == b.scene && a.name == b.name && a.color == b.color
-           && a.known == b.known && a.onPlay == b.onPlay;
+           && a.known == b.known;
   }
 };
 

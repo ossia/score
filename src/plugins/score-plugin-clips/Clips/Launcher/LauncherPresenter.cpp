@@ -1927,15 +1927,6 @@ void Presenter::fillSceneMenu(QMenu& menu, int row)
       rename({-1, row});
     });
     fillColorMenu(menu, {-1, row});
-    auto onPlay = menu.addAction(tr("Launch on play"));
-    onPlay->setCheckable(true);
-    onPlay->setChecked(src && src.settings->onPlay == id);
-    connect(onPlay, &QAction::triggered, this, [this, id](bool on) {
-      if(const auto src = Scenario::closestParentWithScenes(m_launcher))
-        CommandDispatcher<>{m_context.context.commandStack}.submit(
-            new Scenario::Command::SetSceneOnPlay{
-                *src.interval, on ? std::optional{id} : std::nullopt});
-    });
     if(scene && scene->trigger.hasChildren())
     {
       menu.addAction(

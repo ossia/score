@@ -2030,46 +2030,6 @@ TEST_CASE("the signs of the row of scenes stay in their place", "[integration][s
   });
 }
 
-TEST_CASE("a scene that starts with its interval has a sign before its triangle", "[integration][scenes][markers][paint][gui]")
-{
-  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
-    auto doc = score::test::new_document(app);
-    Markers m{*doc};
-    const auto at = [&](double x) { return TimeVal::fromPixels(x, m.pres.zoomRatio()); };
-    m.disp.submit(new AddSceneMarker{m.itv, at(200.), m.verse});
-    process_events();
-    const auto launch = m.row().launchRect(0);
-    const auto square = m.row().squareRect(1);
-    m.disp.submit(new SetSceneOnPlay{m.itv, m.verse});
-    process_events();
-    CHECK(m.row().launchRect(0).width() == launch.width() + Scenario::scene_on_play_width);
-    CHECK(m.row().launchRect(0).left() == launch.left());
-    CHECK(m.row().squareRect(1).width() == square.width());
-    m.disp.submit(new SetSceneOnPlay{m.itv, m.chorus});
-    process_events();
-    CHECK(m.row().launchRect(0) == launch);
-    CHECK(m.row().squareRect(1).width() == square.width() + Scenario::scene_on_play_width);
-
-    // The header of a launcher: the number stays when there is no room
-    using Scenario::SceneFlag;
-    const auto flag = [](double width, bool first) {
-      return SceneFlag{
-          QRectF{0., 0., width, 23.}, 3, QStringLiteral("Verse"), Qt::red,
-          Scenario::SceneLook::None, Scenario::TriggerLook::None, {}, first};
-    };
-    CHECK(
-        flag(120., true).launchRect().width()
-        == flag(120., false).launchRect().width() + Scenario::scene_on_play_width);
-    CHECK(flag(120., true).editRect().left() == flag(120., false).editRect().left() + Scenario::scene_on_play_width);
-    for(double w = 120.; w > 4.; w--)
-    {
-      CAPTURE(w);
-      CHECK(flag(w, true).label.number == flag(w, false).label.number);
-      CHECK(flag(w, true).width <= std::max(w, flag(w, false).width));
-    }
-  });
-}
-
 TEST_CASE("no marker is before the start of its interval", "[integration][scenes][markers][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {

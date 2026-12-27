@@ -2017,8 +2017,7 @@ Scenario::SceneFlag View::flag(int index) const
       colorOf(row.color).color(),
       look,
       m_sceneTriggers[index],
-      look == SceneLook::Waiting && status.wait ? beats(*status.wait) : QString{},
-      row.onPlay};
+      look == SceneLook::Waiting && status.wait ? beats(*status.wait) : QString{}};
 }
 
 bool View::hasNote(int index) const noexcept

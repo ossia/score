@@ -789,18 +789,8 @@ void ProcessFactory::begin(
   const auto itv = launcher.scenesInterval();
   if(!itv)
     return;
-  const bool first = Scenario::Command::addFirstScene(*itv, submit);
-  if(first)
+  if(Scenario::Command::addFirstScene(*itv, submit))
     for(int i = 1; i < count; i++)
       submit(newScene(launcher).release());
-
-  const auto src = Scenario::closestParentWithScenes(launcher);
-  if(!src || src.settings->scenes.empty() || src.settings->onPlay
-     || (!first
-         && (src.settings->markerAt(TimeVal::zero())
-             || src.interval->findChildren<const Model*>().size() > 1)))
-    return;
-  submit(new Scenario::Command::SetSceneOnPlay{
-      *src.interval, src.settings->scenes.front().id});
 }
 }

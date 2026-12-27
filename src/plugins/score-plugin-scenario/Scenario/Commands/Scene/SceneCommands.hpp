@@ -273,15 +273,6 @@ public:
       const IntervalModel& interval, const Id<Process::Scene>& scene, QString comment);
 };
 
-//! The one that starts with the interval, or none
-class SCORE_PLUGIN_SCENARIO_EXPORT SetSceneOnPlay final : public SceneCommand
-{
-  SCORE_COMMAND_DECL(CommandFactoryName(), SetSceneOnPlay, "Set the scene launched on play")
-public:
-  SetSceneOnPlay(
-      const IntervalModel& interval, const std::optional<Id<Process::Scene>>& scene);
-};
-
 //! What launches the scene besides the hand, active from then on. An empty
 //! expression: nothing.
 class SCORE_PLUGIN_SCENARIO_EXPORT SetSceneTrigger final : public SceneCommand

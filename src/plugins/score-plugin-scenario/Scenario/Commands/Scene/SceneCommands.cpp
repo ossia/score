@@ -597,17 +597,6 @@ SetSceneTriggerActive::SetSceneTriggerActive(
     s->triggerActive = active;
 }
 
-SetSceneOnPlay::SetSceneOnPlay(
-    const IntervalModel& interval, const std::optional<Id<Process::Scene>>& scene)
-    : SceneCommand{interval}
-{
-  auto& s = settings();
-  s.onPlay = scene;
-  // A marker at the start would launch another one instead
-  if(scene && s.markerAt(TimeVal::zero()))
-    s.setMarker(TimeVal::zero(), *scene);
-}
-
 SetSceneComment::SetSceneComment(
     const IntervalModel& interval, const Id<Process::Scene>& scene, QString comment)
     : SceneCommand{interval}

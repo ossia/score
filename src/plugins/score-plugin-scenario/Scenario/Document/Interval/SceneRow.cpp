@@ -59,10 +59,9 @@ constexpr double add_width = 14.;
 constexpr double least_square = 14.;
 const QString scene_mime = QStringLiteral("application/x-score-scene");
 
-double squareWidth(int scene, bool onPlay)
+double squareWidth(int scene)
 {
-  const double first = onPlay ? scene_on_play_width : 0.;
-  return first + std::max(least_square, Process::NumberedLabel::numberWidth(scene) + 5.);
+  return std::max(least_square, Process::NumberedLabel::numberWidth(scene) + 5.);
 }
 
 const IntervalModel* marker_interval{};
@@ -517,7 +516,6 @@ SceneTag SceneRow::tag(int i) const
       .trigger = trigger(index),
       .selected = i == selectedMarker(),
       .muted = isOut(i) || !m_interval.followsMarkers(),
-      .onPlay = s.onPlay == scene.id,
       .editor = typedIn(scene.id, s.markers[i].date)};
   t.layOut(
       SceneTag::row, {x, 0.}, endOf(i) - x - 1., scene.name, covered,
@@ -603,7 +601,6 @@ const SceneRow::Undated& SceneRow::undated() const
         .color = scene->color.getBrush().color(),
         .trigger = trigger(s->indexOf(scene->id)),
         .selected = true,
-        .onPlay = s->onPlay == scene->id,
         .editor = typedIn(scene->id, std::nullopt)};
     t.layOut(
         SceneTag::row, {}, room - 1., scene->name, 0.,
@@ -611,8 +608,7 @@ const SceneRow::Undated& SceneRow::undated() const
     res.open = std::move(t);
   }
   const auto widthOf = [&](int i) {
-    return res.open && res.open->index == i ? res.open->rect.width()
-                                            : squareWidth(i, s->onPlay == s->scenes[i].id);
+    return res.open && res.open->index == i ? res.open->rect.width() : squareWidth(i);
   };
 
   std::vector<std::pair<int, double>> all;
@@ -827,8 +823,7 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
         .color = scene.color.getBrush().color(),
         .look = sceneLook(scene.id),
         .trigger = trigger(i),
-        .muted = !m_interval.followsMarkers(),
-        .onPlay = s->onPlay == scene.id};
+        .muted = !m_interval.followsMarkers()};
     t.layOutPlain(SceneTag::row, rect, Process::NumberedLabel{i, {}});
     t.paint(*painter, back);
   }

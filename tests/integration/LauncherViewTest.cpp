@@ -4278,7 +4278,6 @@ TEST_CASE("A new launcher has lanes and scenes", "[launcher][gui][undo]")
     CHECK(stack.currentIndex() == index + 1);
     CHECK(one->lanes().size() == 2);
     REQUIRE(one->rows().size() == 2);
-    CHECK(itv.scenes()->onPlay == one->rows()[0].scene);
     CHECK(
         itv.sceneMarkers()
         == std::vector<Process::SceneMarker>{{TimeVal::zero(), one->rows()[0].scene}});
@@ -4294,22 +4293,13 @@ TEST_CASE("A new launcher has lanes and scenes", "[launcher][gui][undo]")
         one = launcher;
     REQUIRE(one);
 
-    // Another one on play is the one at the start too
+    // The scenes that there are stay as they are, and none is placed
     CommandDispatcher<>{doc->context().commandStack}.submit(
-        new Scenario::Command::SetSceneOnPlay{itv, one->rows()[1].scene});
-    CHECK(
-        itv.sceneMarkers()
-        == std::vector<Process::SceneMarker>{{TimeVal::zero(), one->rows()[1].scene}});
-    stack.undo();
-    CHECK(score::test::save_as_json(*doc) == after);
-
-    // The scenes that there are stay, and none is chosen again
-    CommandDispatcher<>{doc->context().commandStack}.submit(
-        new Scenario::Command::SetSceneOnPlay{itv, std::nullopt});
+        new Scenario::Command::RemoveSceneMarker{itv, TimeVal::zero()});
     auto two = add();
     CHECK(two->lanes().size() == 2);
     CHECK(itv.scenes()->scenes.size() == 2);
-    CHECK(!itv.scenes()->onPlay);
+    CHECK(itv.sceneMarkers().empty());
   });
 }
 
@@ -4330,67 +4320,6 @@ TEST_CASE("A new launcher leaves the scene that is at the start of the interval"
     m.commit();
     CHECK(itv.scenes()->scenes.size() == 1);
     CHECK(itv.sceneMarkers().size() == 1);
-    CHECK(!itv.scenes()->onPlay);
-  });
-}
-
-TEST_CASE("A scene is launched on play from its menu", "[launcher][gui][menus][undo]")
-{
-  inFixture([](Fixture& f) {
-    f.clip(0, 0, "a");
-    f.clip(0, 1, "b");
-    auto& itv = score::test::base_interval(f.doc);
-    const auto toggle = [&](int row, bool checked) {
-      QMenu m;
-      f.grid.presenter->fillContextMenu(
-          m, {}, f.view.mapToScene(f.center(Spot::Scene, {-1, row})),
-          f.pctx.app.applicationPlugin<Process::ApplicationPlugin>()
-              .layerContextMenuRegistrar());
-      const auto all = m.actions();
-      const auto it = ossia::find_if(
-          all, [](const auto* a) { return a->text() == "Launch on play"; });
-      REQUIRE(it != all.end());
-      CHECK((*it)->isChecked() == checked);
-      (*it)->trigger();
-    };
-    const auto header = [&](int row) { return drawn(f, f.view.rect({-1, row})); };
-    const auto first = header(0), second = header(1);
-    f.step("on", [&] { toggle(1, false); }, [&] {
-      CHECK(itv.scenes()->onPlay == itv.scenes()->scenes[1].id);
-      CHECK(header(0) == first);
-      CHECK(header(1) != second);
-      f.shot("on-play");
-      auto copy = score::test::reload_via_json(f.pctx.app, f.doc);
-      REQUIRE(copy);
-      const auto saved = score::test::base_interval(*copy).scenes();
-      REQUIRE(saved);
-      CHECK(saved->onPlay == itv.scenes()->onPlay);
-    });
-    CHECK(header(1) == second);
-
-    toggle(1, false);
-    toggle(0, false);
-    CHECK(itv.scenes()->onPlay == itv.scenes()->scenes[0].id);
-    toggle(0, true);
-    CHECK(!itv.scenes()->onPlay);
-
-    // With its scene
-    toggle(0, false);
-    CommandDispatcher<>{f.ctx.commandStack}.submit(
-        new Scenario::Command::RemoveScene{itv, itv.scenes()->scenes[0].id});
-    CHECK(!itv.scenes()->onPlay);
-    f.doc.commandStack().undo();
-    CHECK(itv.scenes()->onPlay == itv.scenes()->scenes[0].id);
-
-    Scenario::ScenesWidget w{itv, f.ctx, nullptr};
-    w.show();
-    score::test::spin(20);
-    const auto box = w.findChild<QCheckBox*>("SceneOnPlay");
-    REQUIRE(box);
-    CHECK(box->isChecked());
-    box->click();
-    CHECK(!itv.scenes()->onPlay);
-    CHECK(!box->isChecked());
   });
 }
 

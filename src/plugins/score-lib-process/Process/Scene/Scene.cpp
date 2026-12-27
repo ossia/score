@@ -168,8 +168,6 @@ void SceneSettings::remove(const Id<Scene>& id)
 {
   std::erase_if(scenes, [&](const Scene& s) { return s.id == id; });
   std::erase_if(markers, [&](const SceneMarker& m) { return m.scene == id; });
-  if(onPlay == id)
-    onPlay.reset();
 }
 
 void SceneSettings::scaleMarkers(double factor)
@@ -360,14 +358,14 @@ template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamReader::read(const Process::SceneSettings& s)
 {
   m_stream << s.scenes << s.markers << s.quantization << qint64(s.lateTolerance.count())
-           << s.onPlay << s.lastId;
+           << s.lastId;
 }
 
 template <>
 SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::SceneSettings& s)
 {
   qint64 late{};
-  m_stream >> s.scenes >> s.markers >> s.quantization >> late >> s.onPlay >> s.lastId;
+  m_stream >> s.scenes >> s.markers >> s.quantization >> late >> s.lastId;
   s.lateTolerance = std::chrono::milliseconds{late};
 }
 
@@ -382,8 +380,6 @@ SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::SceneSettings& s)
     obj["Quantization"] = *s.quantization;
   if(s.lateTolerance.count() > 0)
     obj["LateTolerance"] = int64_t(s.lateTolerance.count());
-  if(s.onPlay)
-    obj["OnPlay"] = *s.onPlay;
   obj["LastId"] = s.lastId;
   stream.EndObject();
 }
@@ -400,9 +396,6 @@ SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::SceneSettings& s)
     s.lastId = l->toInt();
   for(const auto& scene : s.scenes)
     s.lastId = std::max(s.lastId, scene.id.val());
-  if(auto p = obj.tryGet("OnPlay"))
-    if(const auto id = p->to<Id<Process::Scene>>(); s.find(id))
-      s.onPlay = id;
   if(auto m = obj.tryGet("Markers"))
   {
     std::vector<Process::SceneMarker> markers;

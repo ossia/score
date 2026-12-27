@@ -831,21 +831,16 @@ TEST_CASE("What is launched while stopped starts with the playback", "[integrati
   });
 }
 
-TEST_CASE("The scene on play starts with its interval", "[integration][launcher][scenes]")
+TEST_CASE("The scene at the start of its interval starts with it", "[integration][launcher][scenes]")
 {
   enum Case
   {
     Alone,
-    ItsMarker,
-    Marker,
     LaunchedClip,
-    LaunchedClipAndMarker,
     LaunchedToggle,
     LaunchedScene
   };
-  const auto what = GENERATE(
-      Alone, ItsMarker, Marker, LaunchedClip, LaunchedClipAndMarker, LaunchedToggle,
-      LaunchedScene);
+  const auto what = GENERATE(Alone, LaunchedClip, LaunchedToggle, LaunchedScene);
   CAPTURE(int(what));
   score::test::run_in_app([what](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -854,12 +849,8 @@ TEST_CASE("The scene on play starts with its interval", "[integration][launcher]
     auto& b = p.clip(0, 1, "b");
     const auto scenes = p.root().scenes()->scenes;
     REQUIRE(scenes.size() == 2);
-    p.submit<SetSceneOnPlay>(p.root(), scenes[0].id);
-    if(what == ItsMarker || what == LaunchedClipAndMarker || what == LaunchedToggle)
-      p.submit<AddSceneMarker>(p.root(), TimeVal::zero(), scenes[0].id);
-    if(what == Marker)
-      p.submit<AddSceneMarker>(p.root(), TimeVal::zero(), scenes[1].id);
-    if(what == LaunchedClip || what == LaunchedClipAndMarker)
+    p.submit<AddSceneMarker>(p.root(), TimeVal::zero(), scenes[0].id);
+    if(what == LaunchedClip)
       p.launcher.setPending(Launcher::Request{.clip = b.id()});
     if(what == LaunchedToggle)
     {
@@ -879,10 +870,10 @@ TEST_CASE("The scene on play starts with its interval", "[integration][launcher]
     };
     play.tick();
     const std::vector<int64_t> none, now{0};
-    if(what == Alone || what == ItsMarker || what == LaunchedToggle)
+    if(what == Alone || what == LaunchedToggle)
       CHECK(started == std::vector{now, now, none});
     // Its lane does not play the scene, the others do
-    else if(what == LaunchedClip || what == LaunchedClipAndMarker)
+    else if(what == LaunchedClip)
       CHECK(started == std::vector{none, now, now});
     else
       CHECK(started == std::vector{none, none, now});
@@ -2175,7 +2166,6 @@ TEST_CASE(
           res += scene.name;
         for(const auto& m : s.markers)
           res += QStringLiteral("%1 at %2").arg(s.indexOf(m.scene)).arg(m.date.msec());
-        res += QString::number(s.onPlay ? s.indexOf(*s.onPlay) : -1);
         return res;
       };
       CHECK(told(root) == told(in_new));

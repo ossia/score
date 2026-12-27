@@ -44,7 +44,6 @@ private:
   void showSelected();
   void setTrigger(int row, State::Expression e);
   void enableTrigger(int row, bool enabled);
-  void setOnPlay(int row, bool on);
   void submitComment();
   void renamed(QListWidgetItem& item);
   void remove(int row);
@@ -62,7 +61,6 @@ private:
   std::optional<Id<Process::Scene>> m_added;
   SceneList* m_list{};
   SceneSettingsWidget* m_launch{};
-  QCheckBox* m_onPlay{};
   TriggerExpressionWidget* m_trigger{};
   QTableView* m_messages{};
   SceneMessagesModel* m_model{};
