@@ -293,6 +293,8 @@ void PortListWidget::update(
     list.section->setExpanded(list.expanded);
     list.form.emplace(list.section->rows(), *list.section->header());
     static_cast<QBoxLayout*>(layout())->insertWidget(input ? 0 : -1, list.section);
+    if(const auto outputs = m_lists[1].section; input && outputs)
+      setTabOrder(outputs->header()->previousInFocusChain(), list.section->header());
   }
   if(add && !list.add)
   {
@@ -342,6 +344,8 @@ void PortListWidget::update(
         if(auto item = form.itemAt(first, role); item && item->widget())
           return follow(list, port, *item->widget());
   });
+  if(list.add)
+    setTabOrder(list.section->header(), list.add);
   // It can be that nothing keeps them anymore
   for(auto& row : list.rows)
     if(row.remove)

@@ -143,6 +143,25 @@ struct Listed
     return res;
   }
 
+  //! The ports from the first one, with Tab
+  QStringList tabbed() const
+  {
+    const auto name = [](const QWidget* w) {
+      return static_cast<const Inspector::RowLabel*>(w->parentWidget())->text();
+    };
+    const auto is = [](const QWidget* w) {
+      return w->objectName() == "PortDrawerButton" && w->isVisible();
+    };
+    QStringList res;
+    const QWidget* first = section("PortListInputs")
+                               ? section("PortListInputs")->header()
+                               : section("PortListOutputs")->header();
+    for(auto w = first->nextInFocusChain(); w != first; w = w->nextInFocusChain())
+      if(is(w))
+        res.push_back(name(w));
+    return res;
+  }
+
   score::ArrowButton* drawer(const QString& name) const
   {
     auto l = label(name);
@@ -215,16 +234,42 @@ TEST_CASE("The rows of the ports that stay are kept", "[inspector][ports][gui]")
     CHECK(l.shown("out ").empty());
     CHECK(!l.section("PortListOutputs")->isExpanded());
 
-    // Tab goes down the list
-    std::vector<int> ys;
-    for(auto w = l.drawer(names.front())->nextInFocusChain();
-        w != l.drawer(names.front()); w = w->nextInFocusChain())
-      if(w->objectName() == "PortDrawerButton" && w->isVisible())
-        ys.push_back(w->mapTo(&l.window, QPoint{}).y());
-    CHECK(ys.size() == 5);
-    for(int y : ys)
-      UNSCOPED_INFO(y);
-    CHECK(std::ranges::is_sorted(ys));
+    CHECK(l.tabbed() == names);
+  });
+}
+
+TEST_CASE("Tab goes down the lists of ports", "[inspector][ports][gui]")
+{
+  in_app([](score::Document& doc) {
+    Listed l{2, 2, doc.context(), doc};
+    REQUIRE(l.tabbed() == QStringList{"in 0", "in 1", "out 0", "out 1"});
+
+    l.process.m_inlets.push_back(l.process.inlet("in last"));
+    l.process.inletsChanged();
+    score::test::settle();
+    CHECK(l.tabbed() == QStringList{"in 0", "in 1", "in last", "out 0", "out 1"});
+
+    l.process.m_outlets.push_back(l.process.outlet("out last"));
+    l.process.outletsChanged();
+    score::test::settle();
+    CHECK(
+        l.tabbed()
+        == QStringList{"in 0", "in 1", "in last", "out 0", "out 1", "out last"});
+
+    // The inputs go and come back, over the outputs
+    const auto in = std::exchange(l.process.m_inlets, {});
+    l.process.inletsChanged();
+    score::test::settle();
+    CHECK(l.tabbed() == QStringList{"out 0", "out 1", "out last"});
+    l.process.m_inlets = in;
+    l.process.inletsChanged();
+    score::test::settle();
+    CHECK(
+        l.tabbed()
+        == QStringList{"in 0", "in 1", "in last", "out 0", "out 1", "out last"});
+    CHECK(
+        l.section("PortListInputs")->header()->nextInFocusChain()
+        != l.section("PortListOutputs")->header());
   });
 }
 

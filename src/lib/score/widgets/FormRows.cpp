@@ -53,7 +53,8 @@ void insertRow(QFormLayout& form, int row, const TakenRow& r)
 }
 
 //! The fields of a row that take the focus, those in others too, in their order
-void forEachField(const QFormLayout& form, int row, auto&& f)
+template <typename F>
+void forEachField(const QFormLayout& form, int row, F&& f)
 {
   // Not the popups of the combo boxes
   const auto visit = [&](QWidget* w) {
@@ -62,10 +63,12 @@ void forEachField(const QFormLayout& form, int row, auto&& f)
       f(w);
   };
   for(const auto role : {QFormLayout::LabelRole, QFormLayout::FieldRole})
-    if(const auto item = form.itemAt(row, role); item && item->widget())
+    if(const QLayoutItem* item = form.itemAt(row, role); item && item->widget())
     {
+      const QWidget& field = *item->widget();
       visit(item->widget());
-      for(auto child : item->widget()->findChildren<QWidget*>())
+      const QList<QWidget*> children = field.findChildren<QWidget*>();
+      for(QWidget* child : children)
         visit(child);
     }
 }
@@ -179,10 +182,11 @@ void FormRows::arrange(
       if(end != row)
         moved[i] = take(end, counts[i]);
     }
-    if(moved[i].empty())
+    if(moved[i].empty() && from[i] >= 0)
       continue;
-    for(int r = 0; r < counts[i]; r++)
+    for(int r = 0; r < std::ssize(moved[i]); r++)
       insertRow(m_form, row + r, moved[i][r]);
+    // New rows in their place too: what is made last is the last one for Tab
     setTabOrder(m_before, m_form, row, row + counts[i]);
   }
   m_counts = std::move(counts);
