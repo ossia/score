@@ -233,6 +233,10 @@ public:
   //! After createProcess() without a ProcessData, for a process that the user adds:
   //! see ProcessModelFactory::begin
   void begin(const Process::ProcessModel& proc);
+  //! Before automations of the addresses are added to the interval, or changed
+  //! there: what this changes around the interval is given back by an undo
+  void keepValuesAround(
+      const IntervalModel& interval, std::span<const State::Address> addresses);
   void submit(score::Command* cmd);
   //! `cmd` is done already
   void addApplied(score::Command* cmd);
