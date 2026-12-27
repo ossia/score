@@ -22,6 +22,7 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/GraphicWidgets.hpp>
 #include <score/model/EntitySerialization.hpp>
+#include <score/model/Skin.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateView.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
@@ -211,7 +212,8 @@ public:
   {
     for(auto& c : connections)
       QObject::disconnect(c);
-    delete save.data();
+    for(auto& shortcut : shortcuts)
+      delete shortcut.data();
   }
 
   UIPlacement placement;
@@ -219,8 +221,8 @@ public:
   //! The widget put in the central stack: an overlay host, or the UI itself
   QPointer<QWidget> host;
   std::vector<QMetaObject::Connection> connections;
-  //! Saving from a separate window. Docked, the main window's applies.
-  QPointer<QShortcut> save;
+  //! Save, Undo and Redo from a separate window. Docked, the main window's apply.
+  std::vector<QPointer<QShortcut>> shortcuts;
 };
 
 PlacedUI* placedState(QWidget* win)
@@ -335,7 +337,8 @@ QAction* applicationAction(const score::DocumentContext& ctx, const char* key)
 }
 
 /**
- * The transport's Play and the File menu's Save, from the UI of a process.
+ * The transport's Play and the main window's Save, Undo and Redo, from the UI of a
+ * process.
  *
  * A key typed in a text field goes to the field: it takes it before shortcuts
  * are looked at.
@@ -347,22 +350,37 @@ void addApplicationShortcuts(
   if(auto* const play = applicationAction(ctx, "Play"))
     win->addAction(play);
 
-  // The main window's Save does not reach the other windows. Theirs saves the
-  // document the process is in, which may not be the current one.
+  // The main window's do not reach the other windows. Theirs are for the document
+  // the process is in, which may not be the current one.
   if(state.placement != UIPlacement::Window)
     return;
-  if(auto* const save = applicationAction(ctx, "Save"))
-  {
-    state.save = new QShortcut{win};
-    state.save->setKeys(save->shortcuts());
-    QObject::connect(save, &QAction::changed, state.save, [save, s = state.save.data()] {
-      s->setKeys(save->shortcuts());
+  const auto add = [&](const char* key, auto&& activated) {
+    auto* const action = applicationAction(ctx, key);
+    if(!action)
+      return;
+    auto shortcut = new QShortcut{win};
+    shortcut->setObjectName(QLatin1String{key});
+    shortcut->setKeys(action->shortcuts());
+    QObject::connect(action, &QAction::changed, shortcut, [action, shortcut] {
+      if(shortcut->keys() != action->shortcuts())
+        shortcut->setKeys(action->shortcuts());
     });
-    QObject::connect(state.save, &QShortcut::activated, win, [&ctx, win] {
-      score::AppliedOnSave::applyFrom(win, ctx.document);
-      ctx.app.docManager.saveDocument(ctx.document);
-    });
-  }
+    QObject::connect(
+        shortcut, &QShortcut::activated, win, std::forward<decltype(activated)>(activated));
+    state.shortcuts.emplace_back(shortcut);
+  };
+  add("Save", [&ctx, win] {
+    score::AppliedOnSave::applyFrom(win, ctx.document);
+    ctx.app.docManager.saveDocument(ctx.document);
+  });
+  // Later: this can remove the process, and its window with it
+  const auto later = [](score::Document& document, void (score::CommandStack::*edit)()) {
+    QMetaObject::invokeMethod(
+        &document, [&document, edit] { (document.commandStack().*edit)(); },
+        Qt::QueuedConnection);
+  };
+  add("Undo", [&ctx, later] { later(ctx.document, &score::CommandStack::undo); });
+  add("Redo", [&ctx, later] { later(ctx.document, &score::CommandStack::redo); });
 }
 
 /**
