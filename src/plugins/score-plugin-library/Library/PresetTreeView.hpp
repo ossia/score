@@ -54,6 +54,8 @@ protected:
   void keyPressEvent(QKeyEvent* event) override;
   void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
   void focusInEvent(QFocusEvent* event) override;
+  QItemSelectionModel::SelectionFlags
+  selectionCommand(const QModelIndex& index, const QEvent* event) const override;
 
 private:
   QString expansionKey() const;

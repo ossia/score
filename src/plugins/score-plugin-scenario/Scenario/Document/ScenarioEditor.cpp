@@ -4,6 +4,9 @@
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessHost.hpp>
 
@@ -13,6 +16,7 @@
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Effect/EffectLayer.hpp>
 #include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
@@ -1012,5 +1016,36 @@ bool ScenarioEditor::remove(
   }
 
   return false;
+}
+
+const Process::ProcessModel* addChildProcess(
+    const score::DocumentContext& ctx, const Process::ProcessModel& parent,
+    const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+    const Process::Preset* preset, const QString& pickedName)
+{
+  auto host = parent.asHost();
+  if(!host)
+    return nullptr;
+  Command::Macro m{new Command::DropChildProcesses, ctx};
+  const auto created = preset ? m.loadChildProcessFromPreset(parent, *preset, pos)
+                              : m.createChildProcess(parent, key, data, pos);
+  if(!created)
+    return nullptr;
+  score::Dispatcher_T disp{m};
+  keepPickedName(*created, pickedName, ctx.app, disp);
+  const auto id = created->id();
+  auto& children = host->childProcesses();
+  if(auto child = children.find(id); child != children.end())
+  {
+    insertInChain(m, *child, ctx);
+    makeRoom(m, *child, ctx);
+  }
+  m.commit();
+  // Looked up again: loading a preset may have remade the child
+  const auto it = children.find(id);
+  if(it == children.end())
+    return nullptr;
+  ctx.selectionStack.pushNewSelection({&*it});
+  return &*it;
 }
 }

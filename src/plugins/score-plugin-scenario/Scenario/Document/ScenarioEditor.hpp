@@ -1,12 +1,18 @@
 #pragma once
+#include <Process/Preset.hpp>
+#include <Process/Dataflow/PortType.hpp>
+
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
+#include <score/model/EntityMap.hpp>
 #include <score/model/ObjectEditor.hpp>
 #include <score/model/path/ObjectPath.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <score_plugin_scenario_export.h>
 
+#include <optional>
+#include <span>
 #include <vector>
 namespace Process
 {
@@ -96,6 +102,47 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 void removeIntervalProcesses(
     const std::vector<const Process::ProcessModel*>& procs, RemovalLinks links,
     const score::DocumentContext& ctx);
+
+enum class ChainPlace
+{
+  //! Cabled to the input and to the output of its host, each only when it
+  //! is free, see isPortFree().
+  IfFree,
+  //! The last of them, whatever they are.
+  End
+};
+
+//! Puts a process that was just added to a host in the way of what comes to it
+//! (ProcessHost::chainedSignals), for each type of its ports that are not
+//! controls. One that only makes a type is added to what goes out; one that only
+//! takes it is given what the others make. False when nothing is cabled.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool insertInChain(
+    Command::Macro& m, const Process::ProcessModel& added,
+    const score::DocumentContext& ctx, ChainPlace place = ChainPlace::IfFree);
+
+//! Moves the nodes of the ports, which their parent made, away from the
+//! processes that were just added beside them: they cover none and none covers
+//! them.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void clearPortNodes(
+    Command::Macro& m, const score::EntityMap<Process::ProcessModel, true>& siblings,
+    std::span<const Process::ProcessModel* const> added, const score::DocumentContext& ctx);
+
+//! In a host with a chain, moves what a process that was just added covers, and
+//! all that is on the right of it. In any host, see clearPortNodes.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void makeRoom(
+    Command::Macro& m, const Process::ProcessModel& added,
+    const score::DocumentContext& ctx);
+
+//! A new process in one that holds others, with its place among them, selected;
+//! from the preset if there is one. One undoable step. Null if it cannot be made.
+SCORE_PLUGIN_SCENARIO_EXPORT
+const Process::ProcessModel* addChildProcess(
+    const score::DocumentContext& ctx, const Process::ProcessModel& host,
+    const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+    const Process::Preset* preset = nullptr, const QString& pickedName = {});
 
 class ScenarioEditor final : public score::ObjectEditor
 {

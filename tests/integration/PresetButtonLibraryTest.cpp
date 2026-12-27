@@ -32,6 +32,7 @@
 #include <QFont>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 
 #include <ossia/network/value/value_conversion.hpp>
@@ -517,5 +518,47 @@ TEST_CASE("audition can be turned off", "[integration][presets][gui]")
     CHECK(a.steps() == steps + 2);
     CHECK(value(*a.ampl) == 0.3f);
     toggle->setChecked(true);
+  });
+}
+
+TEST_CASE(
+    "A preset can be dragged with Ctrl held, which chooses what it does where it is "
+    "dropped",
+    "[integration][presets][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto panel = ctx.findPanel<Library::ProcessPanel>();
+    REQUIRE(panel);
+    auto& widget = panel->processWidget();
+    auto& model = widget.presetModel();
+    auto& view = widget.presetView();
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(*doc, pattern_uuid, {});
+    REQUIRE(proc);
+    auto& plug = ctx.applicationPlugin<Process::ApplicationPlugin>();
+    plug.clearPresets();
+    auto p = proc->savePreset();
+    p.name = "one";
+    plug.addPreset(std::move(p));
+    auto btn = std::unique_ptr<score::QGraphicsDraggablePixmap>(
+        Process::makePresetButton(*proc, doc->context(), nullptr, nullptr));
+    REQUIRE(btn);
+    btn->click(Qt::LeftButton, {});
+    spin(50);
+
+    REQUIRE(model.rowCount({}) == 1);
+    const auto idx = model.index(0, 0, {});
+    view.setCurrentIndex(idx);
+    REQUIRE(view.selectionModel()->isSelected(idx));
+    const QPointF at = view.visualRect(idx).center();
+    for(auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+    {
+      QMouseEvent ev{type, at, view.viewport()->mapToGlobal(at), Qt::LeftButton,
+                     type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                     Qt::ControlModifier};
+      QApplication::sendEvent(view.viewport(), &ev);
+      CHECK(view.selectionModel()->isSelected(idx));
+    }
   });
 }

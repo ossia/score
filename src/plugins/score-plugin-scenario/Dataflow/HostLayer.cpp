@@ -476,6 +476,14 @@ void HostPresenter::layoutOwnPorts()
   placeNodes();
 }
 
+void HostPresenter::addChild(
+    const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+    const Process::Preset* preset, const QString& pickedName)
+{
+  Scenario::addChildProcess(
+      context().context, m_host, key, data, pos, preset, pickedName);
+}
+
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
 {
   QPointF pos = dropPos;

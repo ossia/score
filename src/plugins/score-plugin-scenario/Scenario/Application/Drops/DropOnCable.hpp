@@ -8,19 +8,24 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Drop/FileDrop.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
+#include <Process/PresetTree.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
 #include <Process/ProcessHost.hpp>
+#include <Process/ProcessList.hpp>
+#include <Process/ProcessContext.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Library/Snippet.hpp>
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Application/Drops/PresetDrop.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Library/Snippets.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -30,6 +35,7 @@
 
 #include <QFileInfo>
 #include <QMimeData>
+#include <QPointer>
 #include <QUrl>
 
 #include <array>
@@ -159,6 +165,8 @@ public:
     // mime data processing has to happen synchronously as it gets deleted after the CableItem::dropEvent function returns.
     // On the other hand, we cannot run the command synchronously as it may delete the cable, which causes
     // the cableitem to be deleted too and thus it cannot finish the dropEvent without crashing.
+    // The chooser runs its own event loop: the cable can go away meanwhile
+    const QPointer self{this};
     const auto& handlers = m_context.app.interfaces<Process::ProcessDropHandlerList>();
 
     const Process::ProcessModel* moved{};
@@ -317,6 +325,67 @@ public:
                     ? m.loadProcessFromPreset(*m_interval, preset, old.position())
                     : m.loadChildProcessFromPreset(*m_host, preset, old.position()))
       replaceBy(*p, m);
+  }
+
+  //! The preset of a process that holds others, dropped on the node of one of the
+  //! same kind: as dropped in what it holds. Returns false when it is not that.
+  bool dropInSameKind(const QByteArray& presetData)
+  {
+    auto& old = const_cast<Process::ProcessModel&>(item->model());
+    auto host = old.asHost();
+    if(!host)
+      return false;
+    auto& procs = m_context.app.interfaces<Process::ProcessFactoryList>();
+    const auto preset = Process::Preset::fromJson(procs, presetData);
+    if(!preset || preset->key.key != old.concreteKey())
+      return false;
+
+    // A script that holds nothing takes its presets, as any other process
+    const bool holds = !host->childProcesses().empty()
+                       || !(old.flags() & Process::ProcessFlags::ScriptEditingSupported);
+    const QPointer self{this};
+    const auto drop
+        = holds ? chooseSameKindDrop(
+                      {SameKindDrop::AddInside, SameKindDrop::ReplaceContent})
+                : chooseSameKindDrop(
+                      {SameKindDrop::ReplaceContent, SameKindDrop::AddInside});
+    if(!self || !item || !drop)
+      return true;
+    if(!holds && drop == SameKindDrop::ReplaceContent)
+      return false;
+    // Queued as the other drops: it can remake the node which gets this one
+    QMetaObject::invokeMethod(this, [this, preset = *preset, drop = *drop] {
+      if(item)
+        changeContent(preset, drop);
+    }, Qt::QueuedConnection);
+    return true;
+  }
+
+  //! Where there is room for more in a host
+  QPointF underChildren(const Process::ProcessModel& host) const
+  {
+    double bottom = 0.;
+    for(const auto& child : host.asHost()->childProcesses())
+      bottom = std::max(
+          bottom, child.position().y() + nodeRect(child, m_context).bottom() + 40.);
+    return {0., bottom};
+  }
+
+  void changeContent(const Process::Preset& preset, SameKindDrop drop)
+  {
+    auto& old = const_cast<Process::ProcessModel&>(item->model());
+    auto host = old.asHost();
+    if(!host)
+      return;
+    if(drop == SameKindDrop::AddInside)
+    {
+      addChildProcess(
+          m_context, old, preset.key.key, preset.key.effect, underChildren(old), &preset);
+    }
+    else
+    {
+      Process::loadPreset(old, preset, m_context);
+    }
   }
 
   // A node the user had open stays open, however many ports the replacement
@@ -553,6 +622,8 @@ public:
     // mime data processing has to happen synchronously as it gets deleted after the NodeItem::dropEvent function returns.
     // On the other hand, we cannot run the command synchronously as it may delete the cable, which causes
     // the cableitem to be deleted too and thus it cannot finish the dropEvent without crashing.
+    // The chooser runs its own event loop: the cable can go away meanwhile
+    const QPointer self{this};
     const auto& handlers = m_context.app.interfaces<Process::ProcessDropHandlerList>();
 
     if(mime.hasFormat(score::mime::layerdata()))
@@ -566,12 +637,19 @@ public:
     else if(mime.hasFormat(score::mime::processpreset()))
     {
       const auto presetData = mime.data(score::mime::processpreset());
+      if(dropInSameKind(presetData))
+        return;
       QMetaObject::invokeMethod(this, [presetData, this]() {
         createPreset(presetData);
       }, Qt::QueuedConnection);
     }
     else if(dropFileInProcess(mime))
     {
+    }
+    else if(const auto snippet = draggedSnippet(mime); !snippet.isEmpty())
+    {
+      if(old.asHost())
+        dropSnippetInHost(m_context, old, underChildren(old), snippet);
     }
     else if(auto res = handlers.getDrop(mime, m_context, Process::dropChooserMenu(m_context)); !res.empty())
     {
