@@ -7,7 +7,7 @@
 
 class QAction;
 class QContextMenuEvent;
-class QResizeEvent;
+class QHeaderView;
 class QWidget;
 namespace Scenario
 {
@@ -22,9 +22,6 @@ public:
 
   void removeNodes();
 
-protected:
-  void resizeEvent(QResizeEvent* ev) override;
-
 private:
   // void mouseDoubleClickEvent(QMouseEvent* ev) override;
   void contextMenuEvent(QContextMenuEvent*) override;
@@ -33,6 +30,9 @@ private:
   const StateModel& m_model;
 
   CommandDispatcher<> m_dispatcher;
-  float m_valueColumnSize{0.15f};
 };
+
+//! The first column is as wide as what it has, as long as the value stays in sight,
+//! until its width is chosen with the mouse.
+void setupMessageColumns(QAbstractItemView& view, QHeaderView& header);
 }
