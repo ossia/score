@@ -1090,9 +1090,21 @@ TEST_CASE("The script of a JS process", "[presets][files][gui]")
       import = "import \".\" as Here";
       with += "Other.qml";
     }
+    // Beside the file, a component has no import
+    QByteArray uses;
+    SECTION("components of its folder")
+    {
+      uses = "  Knob { }\n";
+      with += QStringList{"Knob.qml", "Cap.qml"};
+    }
     score::test::write_file(
-        file, QByteArray{qml_script}.replace(
-                  "import Score", QByteArray{"import Score\n" + import}));
+        file, QByteArray{qml_script}
+                  .replace("import Score", QByteArray{"import Score\n" + import})
+                  .replace("Script {\n", QByteArray{"Script {\n" + uses}));
+    score::test::write_file(
+        project + "/Knob.qml",
+        "import QtQml\nQtObject { property QtObject cap: Cap { } }\n");
+    score::test::write_file(project + "/Cap.qml", "import QtQml\nQtObject { }\n");
     score::test::write_file(project + "/s.ui.qml", "import Score.UI\nScriptUI { }");
     score::test::write_file(project + "/Other.qml", "import QtQml\nQtObject { }\n");
     score::test::write_file(project + "/data.csv", "1,2\n");
@@ -1120,6 +1132,9 @@ TEST_CASE("The script of a JS process", "[presets][files][gui]")
       CHECK(QFileInfo::exists(folder + f));
     }
     CHECK_FALSE(QFileInfo::exists(folder + "data.csv"));
+    // Those it names, not all there are
+    if(!uses.isEmpty())
+      CHECK_FALSE(QFileInfo::exists(folder + "Other.qml"));
     // Another file, whatever is in it
     CHECK_FALSE(proc->presetMatches(read));
 

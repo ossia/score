@@ -220,8 +220,9 @@ ProcessModel::~ProcessModel()
   }
 }
 
-//! What a .qml names relative to its folder: its UI, and the scripts and components
-//! it imports, with those that they import
+//! What a .qml names relative to its folder: its UI, the scripts and components it
+//! imports, and the components beside it that it uses, which have no import; with
+//! those of each
 static std::vector<QString> importedFiles(const QString& qml)
 {
   // import "a.js" as A, .import 'b.js' as B, import { c } from "./c.mjs"
@@ -241,8 +242,26 @@ static std::vector<QString> importedFiles(const QString& qml)
     if(!f.open(QIODevice::ReadOnly))
       continue;
     const QDir here = QFileInfo{f}.dir();
-    const QByteArray text = f.readAll();
-    for(auto m : imports(std::string_view{text.constData(), std::size_t(text.size())}))
+    const QByteArray data = f.readAll();
+    const std::string_view text{data.constData(), std::size_t(data.size())};
+    const auto add = [&](const QFileInfo& file) {
+      if(const auto rel = QDir::cleanPath(root.relativeFilePath(file.absoluteFilePath()));
+         file.isFile() && !ossia::contains(res, rel))
+        res.push_back(rel);
+    };
+
+    if(res[i].endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive))
+    {
+      const auto beside = here.entryList({"*.qml"}, QDir::Files);
+      for(auto m : ctre::search_all<"[A-Za-z_][A-Za-z0-9_]*">(text))
+        if(const auto name = m.to_view(); name[0] >= 'A' && name[0] <= 'Z')
+          if(const QString component
+             = QString::fromLatin1(name.data(), qsizetype(name.size())) + ".qml";
+             beside.contains(component))
+            add(QFileInfo{here.filePath(component)});
+    }
+
+    for(auto m : imports(text))
     {
       const auto name = m.template get<1>() ? m.template get<1>().to_view()
                                             : m.template get<2>().to_view();
@@ -255,10 +274,7 @@ static std::vector<QString> importedFiles(const QString& qml)
                                              QDir::Files)
                                        : QFileInfoList{named};
       for(const QFileInfo& file : files)
-        if(const auto rel
-           = QDir::cleanPath(root.relativeFilePath(file.absoluteFilePath()));
-           file.isFile() && !ossia::contains(res, rel))
-          res.push_back(rel);
+        add(file);
     }
   }
   res.erase(res.begin());
