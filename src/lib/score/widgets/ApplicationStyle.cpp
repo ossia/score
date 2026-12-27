@@ -225,6 +225,26 @@ bool isChoice(const QWidget* widget) noexcept
 }
 }
 
+void paintButtonTile(
+    QPainter& p, const QRectF& r, const QPalette& palette, ButtonTile tile)
+{
+  if(tile == ButtonTile::None || r.isEmpty())
+    return;
+  QColor color = tile == ButtonTile::On
+                     ? accent(palette)
+                     : palette.color(QPalette::Active, QPalette::ButtonText);
+  color.setAlphaF(
+      tile == ButtonTile::On        ? 0.24
+      : tile == ButtonTile::Pressed ? 0.18
+                                    : 0.09);
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
+  p.setBrush(color);
+  p.drawRoundedRect(r, 4., 4.);
+  p.restore();
+}
+
 QColor accent(const QPalette& palette) noexcept
 {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)

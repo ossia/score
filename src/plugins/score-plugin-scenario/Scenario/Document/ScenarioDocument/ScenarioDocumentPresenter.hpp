@@ -212,6 +212,12 @@ private:
   void on_visibleRectChanged(const QRectF& c);
   void on_horizontalPositionChanged(int dx);
   void on_minimapChanged(double l, double r);
+  //! Half as long again as what the overview goes to now
+  TimeVal extendedDuration() const;
+  //! The view goes that far: the interval stays as it is
+  void extendShownDuration();
+  //! As far as what is shown and its content go, and a little further
+  TimeVal wholeDuration() const;
   void on_executionTimer();
   void on_requestTransport(QPointF pt);
   ZoomRatio computeZoom(double l, double r);

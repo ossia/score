@@ -449,6 +449,18 @@ score_add_test(test_unit_textbox_layout
   APP
   PLUGINS score_plugin_ui score_lib_process)
 
+# Text drawn by hand in a box: in the middle of it, by what is seen.
+score_add_test(test_unit_text_in_box
+  SOURCES TextInBoxTest.cpp
+  GUI
+  PLUGINS score_lib_process)
+
+# The border of what is selected, everywhere: a pixel of the screen.
+score_add_test(test_unit_selection_border
+  SOURCES SelectionBorderTest.cpp
+  GUI
+  PLUGINS score_lib_process)
+
 # A colour control fed from an address whose unit is not rgba.
 score_add_test(test_unit_color_control_unit
   SOURCES ColorControlUnitTest.cpp

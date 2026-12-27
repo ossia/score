@@ -5,11 +5,15 @@
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/MoveBaseEvent.hpp>
+#include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Minimap/OverviewButton.hpp>
+#include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
@@ -26,14 +30,17 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/Skin.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 
 #include <QApplication>
+#include <QGraphicsSceneMouseEvent>
 #include <QImage>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QScrollBar>
+#include <QStatusTipEvent>
 #include <QWheelEvent>
 
 #include <catch2/catch_approx.hpp>
@@ -146,9 +153,43 @@ TEST_CASE(
       const QRectF f = strip.frameRect();
       const QPoint from{strip.width() / 2, int(f.center().y())};
       drag(strip, from, from + QPoint{0, 40});
-      const double expected = 40. / strip.verticalScale() + above;
-      CHECK(vsb->value() - vsb->minimum() == Approx(expected).margin(2. / strip.verticalScale()));
-      CHECK(strip.frameRect().top() == Approx(f.top() + 40.).margin(2.));
+      // The margin above the score, which is not in the strip, is on the way
+      const double expected = 40. / strip.verticalScale();
+      CHECK(
+          vsb->value() - vsb->minimum()
+          == Approx(expected).margin(above + 2. / strip.verticalScale()));
+      CHECK(
+          strip.frameRect().top()
+          == Approx(f.top() + 40.).margin(2. + above * strip.verticalScale()));
+    }
+
+    SECTION("Dragging the frame from the top or the bottom does not jump")
+    {
+      // The scroll for one pixel of the strip, all along
+      const double step = (vsb->maximum() - vsb->minimum())
+                          / (strip.height() - strip.toStrip(strip.contentRect().top())
+                             - gv.viewport()->height() * strip.verticalScale());
+      for(const bool down : {true, false})
+      {
+        vsb->setValue(down ? vsb->minimum() : vsb->maximum());
+        QApplication::processEvents();
+        QPoint at{strip.width() / 2, int(strip.frameRect().center().y())};
+        score::test::mouseEvent(
+            strip, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton,
+            Qt::NoModifier);
+        int before = vsb->value();
+        for(int i = 0; i < 12; i++)
+        {
+          at.ry() += down ? 1 : -1;
+          score::test::mouseEvent(
+              strip, QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+          CHECK(std::abs(vsb->value() - before) == Approx(step).margin(1.5));
+          before = vsb->value();
+        }
+        score::test::mouseEvent(
+            strip, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton,
+            Qt::NoModifier);
+      }
     }
 
     SECTION("The wheel over it scrolls as over a scroll bar")
@@ -199,6 +240,82 @@ TEST_CASE(
       // And not where it isn't
       CHECK(inkedAcross(int(y) - 30) < img.width() / 4);
     }
+  });
+}
+
+TEST_CASE("The overview is drawn again whatever moves its handles", "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& map = presenterOf(*doc).view().minimap();
+    bool drawn{};
+    QObject::connect(
+        map.scene(), &QGraphicsScene::changed, &map, [&](const QList<QRectF>& region) {
+      for(const auto& r : region)
+        drawn |= r.contains(map.mapRectToScene(QRectF{map.leftHandle(), 5., 4., 5.}));
+    });
+    const auto moves = [&](auto f) {
+      map.setLargeView();
+      score::test::settle();
+      drawn = false;
+      f();
+      score::test::settle();
+      return drawn && map.leftHandle() > 100.;
+    };
+    const double width = map.width();
+    CHECK(moves([&] { map.setLeftHandle(width / 2.); }));
+    CHECK(moves([&] { map.setHandles(width / 2., width * 0.75); }));
+    CHECK(moves([&] { map.modifyHandles(width / 2., width * 0.75); }));
+    // As a zoom that is saved, boxes that are dropped, and what was recorded do
+    CHECK(moves([&] { map.restoreHandles(width / 2., width * 0.75); }));
+  });
+}
+
+TEST_CASE("Both ends of the overview are as easy to take", "[integration][gui][minimap]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QWidget* w = doc->view()->widget();
+    w->window()->resize(1400, 900);
+    w->window()->show();
+    score::test::settle();
+    auto& map = presenterOf(*doc).view().minimap();
+    // By how much a press at x and a move inside make what is shown shorter
+    const auto moved = [&](double x, double by) {
+      map.setLargeView();
+      const double before = map.rightHandle() - map.leftHandle();
+      const auto send = [&](QEvent::Type type, double at) {
+        QGraphicsSceneMouseEvent ev{type};
+        ev.setButton(type == QEvent::GraphicsSceneMouseMove ? Qt::NoButton : Qt::LeftButton);
+        ev.setButtons(Qt::LeftButton);
+        ev.setPos({at, 10.});
+        ev.setLastPos({x, 10.});
+        ev.setScenePos(map.mapToScene(ev.pos()));
+        ev.setLastScenePos(map.mapToScene(ev.lastPos()));
+        ev.setScreenPos(QPoint(int(at), 10));
+        ev.setLastScreenPos(QPoint(int(x), 10));
+        map.scene()->sendEvent(&map, &ev);
+      };
+      send(QEvent::GraphicsSceneMousePress, x);
+      send(QEvent::GraphicsSceneMouseMove, x + by);
+      send(QEvent::GraphicsSceneMouseRelease, x + by);
+      return before - (map.rightHandle() - map.leftHandle());
+    };
+    // As many pixels as around a handle in the middle
+    for(int i = 0; i <= 6; i++)
+    {
+      CAPTURE(i);
+      CHECK(moved(i, 100.) > 50.);
+      CHECK(moved(map.width() - i, -100.) > 50.);
+    }
+    CHECK(moved(20., 100.) == Approx(0.).margin(1.));
+    CHECK(moved(map.width() - 20., -100.) == Approx(0.).margin(1.));
   });
 }
 

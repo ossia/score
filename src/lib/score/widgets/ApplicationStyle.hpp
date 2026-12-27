@@ -4,12 +4,15 @@
 
 #include <score_lib_base_export.h>
 
+#include <cstdint>
+
 class QComboBox;
 class QFont;
 class QPainter;
 class QStyleOptionMenuItem;
 class QPalette;
 class QPointF;
+class QRectF;
 namespace score
 {
 /**
@@ -72,6 +75,18 @@ SCORE_LIB_BASE_EXPORT QColor quietEdge(const QPalette& palette) noexcept;
 //! The accent as a glyph: readable on the window, and on a light skin on the
 //! accent's tile too
 SCORE_LIB_BASE_EXPORT QColor accentInk(const QPalette& palette) noexcept;
+
+//! What is behind the icon of a button
+enum class ButtonTile : uint8_t
+{
+  None,
+  Hovered,
+  Pressed,
+  //! In the accent, only in the tools and in the panels
+  On
+};
+SCORE_LIB_BASE_EXPORT void paintButtonTile(
+    QPainter& p, const QRectF& r, const QPalette& palette, ButtonTile tile);
 
 //! A separator: one device pixel wide whatever the display's scale, so that
 //! it stays sharp where a 1 px fill would be smeared over two pixels

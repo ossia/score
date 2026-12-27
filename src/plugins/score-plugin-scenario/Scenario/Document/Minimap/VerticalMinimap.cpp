@@ -218,18 +218,22 @@ void VerticalMinimap::refresh()
   viewport()->update();
 }
 
-void VerticalMinimap::scrollTimelineTo(double sceneTop)
+VerticalMinimap::Travel VerticalMinimap::travel() const
 {
-  if(!m_timeline)
-    return;
-  auto vsb = m_timeline->verticalScrollBar();
-  const double shownTop = visibleRect().top();
-  vsb->setValue(vsb->value() + qRound(sceneTop - shownTop));
+  const double room = std::max(0., height() - top());
+  const double frame = std::clamp(visibleRect().height() * verticalScale(), 0., room);
+  return {frame, room - frame};
 }
 
 QSize VerticalMinimap::sizeHint() const
 {
   return {score::scaledPixels(56), 200};
+}
+
+QSize VerticalMinimap::minimumSizeHint() const
+{
+  // Not the one of a view with scroll bars, which can be wider
+  return {sizeHint().width(), QGraphicsView::minimumSizeHint().height()};
 }
 
 void VerticalMinimap::resizeEvent(QResizeEvent* e)
@@ -309,13 +313,16 @@ void VerticalMinimap::mousePressEvent(QMouseEvent* e)
   const double y = e->position().y();
   // In the frame: dragged from where it was taken, once the mouse moves.
   // Elsewhere: centred there.
-  if(y >= f.top() && y <= f.bottom())
+  const auto [frame, length] = travel();
+  const auto* vsb = m_timeline ? m_timeline->verticalScrollBar() : nullptr;
+  const double range = vsb ? vsb->maximum() - vsb->minimum() : 0.;
+  if(y >= f.top() && y <= f.bottom() && range > 0.)
   {
-    m_grab = y - f.top();
+    m_grab = y - top() - (vsb->value() - vsb->minimum()) / range * length;
   }
   else
   {
-    m_grab = f.height() / 2.;
+    m_grab = frame / 2.;
     mouseMoveEvent(e);
   }
   e->accept();
@@ -323,28 +330,28 @@ void VerticalMinimap::mousePressEvent(QMouseEvent* e)
 
 void VerticalMinimap::mouseMoveEvent(QMouseEvent* e)
 {
-  if(m_grab < 0.)
+  if(!m_grab)
     return QGraphicsView::mouseMoveEvent(e);
   const double ys = verticalScale();
   if(ys <= 0.)
     return;
   const double top = e->position().y() - m_grab;
   auto vsb = m_timeline ? m_timeline->verticalScrollBar() : nullptr;
-  // At its ends, all the way: the timeline has a margin on both sides
-  if(vsb && top <= this->top())
-    vsb->setValue(vsb->minimum());
-  else if(vsb && top + frameRect().height() >= height())
-    vsb->setValue(vsb->maximum());
-  else
-    scrollTimelineTo(contentRect().top() + (top - this->top()) / ys);
+  const double length = travel().length;
+  if(!vsb || length <= 0.)
+    return;
+  // As a scroll bar: the margins the timeline has on both sides, which are not
+  // in the strip, are scrolled through on the way and not all at once
+  const double at = std::clamp((e->position().y() - *m_grab - top()) / length, 0., 1.);
+  vsb->setValue(vsb->minimum() + qRound(at * (vsb->maximum() - vsb->minimum())));
   e->accept();
 }
 
 void VerticalMinimap::mouseReleaseEvent(QMouseEvent* e)
 {
-  if(m_grab < 0.)
+  if(!m_grab)
     return QGraphicsView::mouseReleaseEvent(e);
-  m_grab = -1.;
+  m_grab.reset();
   e->accept();
 }
 

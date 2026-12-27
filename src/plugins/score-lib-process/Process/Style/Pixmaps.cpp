@@ -51,6 +51,11 @@ struct CyanTint
     keepHue = emphasis.hslSaturationF() > 0.3;
   }
 
+  QColor on() const
+  {
+    return score::readable(keepHue ? QColor{3, 195, 221} : emphasis, background, 3.);
+  }
+
   QPixmap operator()(const QPixmap& src) const
   {
     if(src.isNull())
@@ -78,6 +83,17 @@ struct CyanTint
     return res;
   }
 };
+}
+
+QColor iconColor(IconState state, const QColor& ground) noexcept
+{
+  const auto& pixmaps = Pixmaps::instance();
+  return score::readable(state == IconState::On ? pixmaps.on : pixmaps.off, ground, 2.);
+}
+
+QColor addColor(const QColor& ground) noexcept
+{
+  return score::readable(Pixmaps::instance().plus, ground, 2.);
 }
 
 Pixmaps::Pixmaps() noexcept { }
@@ -146,6 +162,16 @@ void Pixmaps::reloadIcons()
       {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset_off,
        &preset_on, &close_off, &close_on, &unroll_small, &roll_small})
     *pix = tint(*pix);
+
+  on = tint.on();
+  off = score::readable(
+      score::Skin::instance().LightGray.color(), tint.background, 3.);
+
+  // That of the "+" of the toolbars
+  plus = score::readable(
+      score::readable(QColor{246, 160, 25}, tint.background, 3.),
+      score::Skin::instance().Background1.color(), 3.);
+  add = score::inked(add, plus);
 }
 
 void Pixmaps::reloadSkin()

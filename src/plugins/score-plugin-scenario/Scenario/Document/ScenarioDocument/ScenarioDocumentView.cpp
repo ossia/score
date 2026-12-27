@@ -11,6 +11,7 @@
 #include <Scenario/Application/Menus/TransportActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Minimap/OverviewButton.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
 #include <Scenario/Document/ScenarioDocument/SnapshotAction.hpp>
@@ -788,7 +789,14 @@ ScenarioDocumentView::ScenarioDocumentView(
 
   m_timeRulerScene.setItemIndexMethod(QGraphicsScene::NoIndex);
 
-  lay->addWidget(m_minimapView);
+  auto overview = new score::MarginLess<QHBoxLayout>;
+  overview->setSpacing(0);
+  overview->addWidget(m_minimapView, 1);
+  m_extendButton = new OverviewButton{OverviewButton::Extend, m_widget};
+  overview->addWidget(m_extendButton);
+  m_fitButton = new OverviewButton{OverviewButton::FitContent, m_widget};
+  overview->addWidget(m_fitButton);
+  lay->addLayout(overview);
   lay->addWidget(m_timeRulerView);
   // The timeline, and its overview where its vertical scroll bar was
   m_verticalMinimap = new VerticalMinimap{
@@ -1016,6 +1024,8 @@ VerticalMinimap& ScenarioDocumentView::verticalMinimap()
 void ScenarioDocumentView::showRulers(bool b)
 {
   m_minimapView->setVisible(b);
+  m_extendButton->setVisible(b);
+  m_fitButton->setVisible(b);
   m_timeRulerView->setVisible(b);
   m_verticalMinimap->setActive(b);
 }
