@@ -43,6 +43,8 @@ private:
   Id<EventModel> m_destinationEventId;
 
   QByteArray m_serializedEvent;
+  //! Place of the moving event in its sync
+  int32_t m_eventIndex{};
   MergeTimeSyncs* m_mergeTimeSyncsCommand{};
 };
 
