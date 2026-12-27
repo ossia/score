@@ -652,7 +652,7 @@ void Controller::launchTab(int index)
 {
   const auto all = tabs();
   if(!ossia::valid_index(index, all)
-     || Scenario::launchScene(*m_model.patternSelect, all[index]))
+     || Scenario::launchTab(*m_model.patternSelect, all[index]))
     return;
   if(Scenario::followsScenes(*m_model.patternSelect))
     const_cast<ProcessModel&>(m_model).askPattern(all[index].pattern);

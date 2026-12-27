@@ -496,7 +496,7 @@ bool waits(const std::vector<PatternTab>& tabs) noexcept
       tabs, [](const PatternTab& tab) { return tab.look == SceneLook::Waiting; });
 }
 
-bool launchScene(const Process::ControlInlet& inlet, const PatternTab& tab)
+bool launchTab(const Process::ControlInlet& inlet, const PatternTab& tab)
 {
   const auto src = closestParentWithScenes(inlet);
   if(!tab.scene || !src)

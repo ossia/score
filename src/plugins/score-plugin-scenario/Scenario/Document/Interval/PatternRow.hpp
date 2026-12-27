@@ -84,7 +84,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT bool updateLooks(
 waits(const std::vector<PatternTab>& tabs) noexcept;
 //! As in the header of a launcher. False if it has no scene.
 SCORE_PLUGIN_SCENARIO_EXPORT bool
-launchScene(const Process::ControlInlet& inlet, const PatternTab& tab);
+launchTab(const Process::ControlInlet& inlet, const PatternTab& tab);
 //! The tab of a pattern: that of the scene if there is one with it. -1: none
 [[nodiscard]] SCORE_PLUGIN_SCENARIO_EXPORT int tabOf(
     const std::vector<PatternTab>& tabs, int pattern,

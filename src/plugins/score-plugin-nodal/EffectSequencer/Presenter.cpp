@@ -328,7 +328,7 @@ void Presenter::launchTab(int index)
 {
   const auto& tabs = m_view->patternTabs();
   if(!ossia::valid_index(index, tabs)
-     || Scenario::launchScene(*m_model.patternSelect, tabs[index]))
+     || Scenario::launchTab(*m_model.patternSelect, tabs[index]))
     return;
   const int n = tabs[index].pattern;
   if(Scenario::followsScenes(*m_model.patternSelect) || n == m_model.currentPattern())
