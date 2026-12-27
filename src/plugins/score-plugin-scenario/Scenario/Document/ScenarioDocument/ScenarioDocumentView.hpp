@@ -52,6 +52,7 @@ class QToolBar;
 namespace Scenario
 {
 class VerticalMinimap;
+class OverviewButton;
 class AddressBarWidget;
 class Minimap;
 class ScenarioScene;
@@ -191,6 +192,9 @@ public:
   Minimap& minimap() { return *m_minimap; }
   //! Beside the timeline, in place of its vertical scroll bar
   VerticalMinimap& verticalMinimap();
+  //! After the end of the minimap
+  OverviewButton& extendButton() { return *m_extendButton; }
+  OverviewButton& fitButton() { return *m_fitButton; }
 
   //! Path of the displayed interval, shown in the document's navigation bar
   AddressBarWidget& addressBar() { return *m_addressBar; }
@@ -268,6 +272,9 @@ private:
   Minimap* m_minimap{};
   //! In m_widget's layout, like the views above
   QPointer<VerticalMinimap> m_verticalMinimap;
+  //! Children of m_widget, deleted with it
+  OverviewButton* m_extendButton{};
+  OverviewButton* m_fitButton{};
 
   AddressBarWidget* m_addressBar{};
   //! A child of m_widget, deleted with it
