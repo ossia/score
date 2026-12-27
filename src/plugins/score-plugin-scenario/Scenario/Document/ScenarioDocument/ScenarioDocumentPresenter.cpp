@@ -131,6 +131,33 @@ ScenarioDocumentView& ScenarioDocumentPresenter::view() const noexcept
   return safe_cast<ScenarioDocumentView&>(m_view);
 }
 
+namespace
+{
+//! Its arrow is centred on the capitals of the address beside it, which are not
+//! in the middle of the line
+class BackButton final : public QToolButton
+{
+  void paintEvent(QPaintEvent*) override
+  {
+    QStylePainter p{this};
+    QStyleOptionToolButton opt;
+    initStyleOption(&opt);
+    opt.icon = {};
+    p.drawComplexControl(QStyle::CC_ToolButton, opt);
+
+    // The arrow is from 1/8 to 6/8 of the height of its icon
+    constexpr double arrowCenter = 3.5 / 8.;
+    const QFontMetricsF text{score::Skin::instance().Bold10Pt};
+    const double y = (height() - text.height()) / 2. + text.ascent()
+                     - text.capHeight() / 2. - arrowCenter * iconSize().height();
+    icon().paint(
+        &p, QRect{QPoint{(width() - iconSize().width()) / 2, qRound(y)}, iconSize()},
+        Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled,
+        isDown() ? QIcon::On : QIcon::Off);
+  }
+};
+}
+
 ScenarioDocumentPresenter::ScenarioDocumentPresenter(
     const score::DocumentContext& ctx, score::DocumentPresenter* parent_presenter,
     const score::DocumentDelegateModel& delegate_model,
@@ -356,7 +383,7 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       auto& views = docView->centralViews();
       views.setNavigationWidget(&bar);
 
-      auto back = new QToolButton;
+      auto back = new BackButton;
       back->setObjectName("BackButton");
       back->setIcon(makeIcons(
           QStringLiteral(":/icons/arrow_left_on.png"),

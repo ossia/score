@@ -17,6 +17,7 @@ namespace Process
 {
 class DefaultHeaderDelegate;
 }
+class QMimeData;
 namespace Scenario
 {
 //! Space kept above the full view interval, for the time signature bar.
@@ -68,6 +69,15 @@ public:
   //! Also when the view is moved: the row of what plays the interval stays in sight
   void placeRows();
 
+  //! Above the interval's view: the ruler
+  double topMargin() const noexcept;
+  double slotsTop() const noexcept override;
+  //! Null without scenes
+  SceneRow* sceneRow() const noexcept { return m_sceneRow; }
+  //! Null when what holds the interval has none for it
+  IntervalRow* playedRow() const noexcept { return m_playedRow; }
+  //! Something dropped on the ruler, in the scene. Returns whether it is taken.
+  bool dropOnRuler(QPointF scenePos, const QMimeData& mime);
 
   /**
    * Shows only @p proc, as its full view (LayerFactory::makeFullView), its
@@ -138,6 +148,14 @@ private:
   QMetaObject::Connection m_metricsConnection;
 
   const Scenario::Settings::Model& m_settings;
+
+  void updateEmptyPlace();
+  //! What is seen of the interval
+  [[nodiscard]] QRectF shownPart() const;
+  void on_drop(QPointF pos, const QMimeData& mime);
+  void pickProcessToAdd();
+  EmptyPlace* m_emptyPlace{};
+  AddLayerZone* m_addLayer{};
 
   double slotHeight(const LayerData& ld) const noexcept;
   void createSoloSlot();

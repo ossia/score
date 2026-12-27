@@ -23,6 +23,7 @@
 #include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/AddLayerZone.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
@@ -136,6 +137,7 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
     v.setSelected(b);
 
     head->setSelected(b);
+    updateAddLayer();
   });
   // con(m_model, &IntervalModel::focusChanged, this, [&](bool b) {
   //  qDebug() << "focus changed: " << m_model.metadata().getName() << b;
@@ -143,10 +145,7 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
 
   // Drop
   con(v, &TemporalIntervalView::dropReceived, this,
-      [this](const QPointF& pos, const QMimeData& mime) {
-    m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-        m_context, m_model, {}, mime);
-  });
+      &TemporalIntervalPresenter::on_drop);
 
   // Time
   con(interval.duration, &IntervalDurations::defaultDurationChanged, this,
@@ -334,6 +333,7 @@ void TemporalIntervalPresenter::updateHeight()
     m_view->setHeight(8);
   }
 
+  updateAddLayer();
   updateChildren();
   heightChanged();
 }
@@ -494,8 +494,8 @@ void TemporalIntervalPresenter::createSlot(int pos, const Slot& aSlt)
 
       p.view = nodal;
 
-      const auto def_width = m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio);
-      nodal->setRect({0, 0, def_width, p.height});
+      nodal->setRect({0, 0, innerWidth(), p.height});
+      setHeaderWidth(p, innerWidth());
 
       m_slots.emplace(m_slots.begin() + pos, std::move(p));
     }
@@ -650,7 +650,7 @@ void TemporalIntervalPresenter::createCollapsedSlot(int pos, const Slot& slt)
       p.footerDelegate->setPos(15, 0);
     }
 
-    setHeaderWidth(p, m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio));
+    setHeaderWidth(p, innerWidth());
   }
   m_slots.emplace(m_slots.begin() + pos, std::move(p));
 
@@ -672,6 +672,7 @@ void TemporalIntervalPresenter::createLayer(
     const auto def_width = m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio);
     const auto slot_height = m_model.smallView().at(slot_i).height;
 
+    ld.setVisibleWidth(innerWidth());
     ld.updateLoops(
         m_context, m_zoomRatio, def_width, def_width, slot_height, m_view, this);
     // TODO on_layerModelPutToFront(i, slot.layers.front().model());
@@ -1006,8 +1007,7 @@ void TemporalIntervalPresenter::on_layerModelPutToFront(
               slt->footerDelegate->setPos(15, 0);
             }
 
-            setHeaderWidth(
-                *slt, m_model.duration.defaultDuration().toPixelsRaw(m_zoomRatio));
+            setHeaderWidth(*slt, innerWidth());
           }
         }
         else

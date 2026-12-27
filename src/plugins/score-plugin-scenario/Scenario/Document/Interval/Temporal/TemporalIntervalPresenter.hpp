@@ -11,6 +11,7 @@ namespace Process
 class ProcessModel;
 class GraphicsShapeItem;
 }
+class QMimeData;
 namespace Scenario
 {
 class EventModel;
@@ -60,6 +61,12 @@ public:
 
 private:
   double rackHeight() const;
+  //! Without the line of the event that ends it: for all that is in the box
+  double innerWidth() const;
+  //! Returns whether it came or went.
+  bool updateSceneRow();
+  void updateAddLayer();
+  void on_drop(QPointF pos, const QMimeData& mime);
   double collapsedRackHeight() const;
 
   void createSlot(int pos, const Slot& slt);

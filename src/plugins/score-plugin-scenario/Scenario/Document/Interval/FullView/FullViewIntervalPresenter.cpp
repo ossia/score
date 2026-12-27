@@ -24,6 +24,7 @@
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
+#include <Scenario/Document/Interval/AddLayerZone.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/SnapLine.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
@@ -219,11 +220,43 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
   on_rackChanged();
 }
 
+double FullViewIntervalPresenter::topMargin() const noexcept
+{
+  return FullViewTopMargin;
+}
+
+double FullViewIntervalPresenter::slotsTop() const noexcept
+{
+  return m_sceneRow ? SceneRow::Height + 2. : 0.;
+}
+
 void FullViewIntervalPresenter::placeRows()
 {
   if(m_sceneRow)
     m_sceneRow->setPos(0., 2.);
   placePlayedRow();
+}
+
+void FullViewIntervalPresenter::updateSharedHeight()
+{
+  if(m_heightToShare <= 0.)
+    return;
+  double left = m_heightToShare - slotsTop();
+  int count = 0;
+  const auto& slts = m_model.fullView();
+  for(int i = 0; i < std::ssize(slts); i++)
+  {
+    const SlotId slot{std::size_t(i), Slot::FullView};
+    left -= SlotHeader::headerHeight() + SlotFooter::footerHeight();
+    if(m_model.sharesHeight(slot))
+      count++;
+    else
+      left -= m_model.getSlotHeight(slot);
+  }
+  constexpr double least = 80.;
+  if(count > 0)
+    const_cast<IntervalModel&>(m_model).setSharedSlotHeight(
+        std::max(least, std::floor(left / count)));
 }
 
 void FullViewIntervalPresenter::updateSceneRowWidth()
@@ -254,6 +287,19 @@ void FullViewIntervalPresenter::updateSceneRow()
   }
   placeRows();
   updateSlotPositions();
+}
+
+void FullViewIntervalPresenter::pickProcessToAdd()
+{
+  // The document may be closed before a process is picked.
+  const QPointer self{this};
+  pickProcess(
+      m_context.app, Process::ProcessFlags::SupportsTemporal,
+      [self](const Library::PickedProcess& p) {
+    if(self)
+      addPickedProcessAndSelect(
+          self->context(), new Command::AddProcessInNewSlot, self->model(), p);
+  });
 }
 
 FullViewIntervalPresenter::~FullViewIntervalPresenter()
@@ -680,6 +726,7 @@ void FullViewIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
   m_view->setDefaultWidth(w);
   m_view->updateCounterPos();
   ((FullViewIntervalView*)m_view)->updateOverlayPos();
+  updateEmptyPlace();
 
   m_header->update();
   m_view->update();
@@ -1035,6 +1082,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(const TimeVal& val)
   {
     slot.visit([&](auto& slot) { on_guiDurationChanged(slot, gui_width, def_width); });
   }
+  updateEmptyPlace();
 }
 
 void FullViewIntervalPresenter::on_guiDurationChanged(
