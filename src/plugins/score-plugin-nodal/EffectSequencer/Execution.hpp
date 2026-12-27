@@ -134,6 +134,8 @@ private:
   bool m_ready{};
   //! Once the lanes and the patterns were given to the grid
   bool m_built{};
+  //! Its interval ended while the others play on: the grid keeps the last it showed
+  bool m_stopped{};
 };
 
 using ExecutorFactory = Execution::ProcessComponentFactory_T<Executor>;

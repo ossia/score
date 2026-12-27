@@ -1172,6 +1172,62 @@ TEMPLATE_TEST_CASE(
   });
 }
 
+TEMPLATE_TEST_CASE(
+    "a sequencer whose box is over shows that nothing plays, while the score goes on",
+    "[integration][scenes][sequencers][controller]", Patternist::ProcessModel,
+    EffectSequencer::Model)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& scenar = score::test::base_scenario(*p.doc);
+    auto& end = p.state(1. * p.rate, 0.3, {});
+    auto& box = scenar.interval(*end.previousInterval());
+    Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+    auto proc = macro.createProcessInNewSlot(
+        box, Metadata<ConcreteKey_k, TestType>::get(), QString{});
+    macro.commit();
+    REQUIRE(proc);
+    auto& m = static_cast<TestType&>(*proc);
+    auto list = m.patterns();
+    list.resize(2, list[0]);
+    editPatterns(p, m, list);
+    int playing = -1;
+    if constexpr(std::is_same_v<TestType, EffectSequencer::Model>)
+    {
+      m.quantization->setValue(0.f);
+      QObject::connect(&m, &TestType::playingChanged, &m, [&] {
+        playing = m.playing().pattern;
+      });
+    }
+    else
+    {
+      m.switchQuantification->setValue(0.f);
+      QObject::connect(
+          &m, &TestType::execPattern, &m, [&](int current, int) { playing = current; });
+    }
+
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    // The second time as well
+    for(int run : {0, 1})
+    {
+      CAPTURE(run);
+      exec.request_play_global(true);
+      REQUIRE(score::test::spin_until([&] { return box.executing() && playing == 0; }));
+      m.askPattern(1);
+      REQUIRE(score::test::spin_until([&] { return playing == 1; }, 900));
+      CHECK(m.shownPattern() == 1);
+      REQUIRE(score::test::spin_until([&] { return !box.executing(); }));
+      score::test::spin(200);
+      CHECK(p.root().executing());
+      CHECK(playing == -1);
+      CHECK(m.shownPattern() == m.currentPattern());
+      exec.request_stop();
+      REQUIRE(score::test::spin_until([&] { return !p.root().executing(); }));
+      score::test::spin(100);
+    }
+  });
+}
+
 TEST_CASE(
     "new sequencers play the pattern of the scene",
     "[integration][scenes][follow][sequencers]")

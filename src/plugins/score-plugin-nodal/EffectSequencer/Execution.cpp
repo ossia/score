@@ -324,6 +324,12 @@ void Executor::lazy_init()
   con(*element.inputLevel, &Process::Port::cablesChanged, this, input);
   con(*element.inputLevel, &Process::Port::addressChanged, this, input);
   con(system().doc.execTimer, &QTimer::timeout, this, [this] { showPlaying(); });
+  con(element, &Process::ProcessModel::startExecution, this,
+      [this] { m_stopped = false; });
+  con(element, &Process::ProcessModel::stopExecution, this, [this] {
+    m_stopped = true;
+    process().setPlaying({});
+  });
 
   m_ready = true;
   rebuild();
@@ -679,7 +685,7 @@ void Executor::updatePatterns()
 
 void Executor::showPlaying()
 {
-  if(!m_ossia_process)
+  if(m_stopped || !m_ossia_process)
     return;
   constexpr auto relaxed = std::memory_order_relaxed;
   const auto& shown = m_proc->grid->shown;
