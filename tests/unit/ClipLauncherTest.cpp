@@ -2689,8 +2689,27 @@ struct Replaced
     return f.launcher.status(f.launcher.lanes()[0].id).playing;
   }
   int64_t now() const { return std::ssize(heard); }
+  //! What is in the lane is that sound, where it would be if it had been launched
+  //! then. Once its fade in is over.
+  void checkPlace(int64_t launched, double sign, int64_t length)
+  {
+    play(4);
+    const auto from = now();
+    play(6);
+    int wrong = 0;
+    for(int64_t i = from; i < now(); i++)
+      wrong += heard[i] != float(sign) * value((i - launched) % length);
+    CHECK(wrong == 0);
+  }
+  void checkSilent()
+  {
+    play(4);
+    const auto from = now();
+    play(6);
+    CHECK(silent(from) == now() - from);
+    CHECK(!playing());
+  }
 
-  //! A sound of the same length, which loops
   Id<LauncherClip> drop(const QString& file)
   {
     QMimeData mime;
@@ -2712,13 +2731,12 @@ struct Replaced
 TEST_CASE("What is dropped on a clip that plays goes on from there", "[launcher][execution][replace]")
 {
   inApp([](Fixture& f) {
-    // It is played once
     constexpr int length = 2 * rate;
     const auto other = writeRamp(f.dir, length, "other.wav", -1.f);
     Replaced r{f};
     auto& stack = f.doc->commandStack();
-    // Where the one that plays was in its file, and since when
-    int64_t position = 0, since = 0;
+    // Where the first one was launched
+    constexpr int64_t launched = 0;
     Id<LauncherClip> id;
     // Dropped, then it comes back, and the other one again
     for(const int step : {0, 1, 2, 3})
@@ -2739,9 +2757,8 @@ TEST_CASE("What is dropped on a clip that plays goes on from there", "[launcher]
       const auto at = r.change(from, back);
       CHECK(at >= from);
       CHECK(at - from <= r.p.frames);
-      const int64_t before = back ? length : 3000, after = back ? 3000 : length;
-      position = (position + at - since) % before % after;
-      since = at;
+      const int64_t after = back ? 3000 : length;
+      const auto position = (at - launched) % after;
       // One fades out while it is still there, then the other one in
       CHECK(at % r.p.frames == r.p.frames / 2);
       CHECK(std::abs(r.heard[at - 1]) < 0.02f * std::abs(r.heard[at - r.p.frames / 2]));
@@ -2749,6 +2766,140 @@ TEST_CASE("What is dropped on a clip that plays goes on from there", "[launcher]
       CHECK(r.silent(from) <= 2);
       CHECK(r.wrong(at, back ? 1. : -1., after, position) == 0);
     }
+  });
+}
+
+TEST_CASE("A file loops if the clip that it replaces does", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    const bool loops = GENERATE(true, false);
+    const bool plays = GENERATE(true, false);
+    CAPTURE(loops, plays);
+    // Shorter than what was already played of the first one
+    constexpr int length = 1000;
+    const auto other = writeRamp(f.dir, length, "other.wav", -1.f);
+    Replaced r{f};
+    constexpr int64_t launched = 0;
+    auto& stack = f.doc->commandStack();
+    if(!loops)
+    {
+      EditBuilder e{f.ctx};
+      const auto& clip = f.launcher.clips.at(r.first);
+      auto p = clip.placement();
+      p.settings.end = EndMode::Stop;
+      e.place(clip, p);
+      f.submit<Command::SetClipsEnd>(e);
+    }
+    if(!plays)
+    {
+      Launcher::launch(f.launcher, {.quantization = 0., .kind = Launcher::Request::StopAll});
+      r.play(3);
+    }
+    const auto id = r.drop(other);
+    CHECK(
+        f.launcher.clips.at(id).clip().settings().end
+        == (loops ? EndMode::Loop : EndMode::Stop));
+    if(!plays || !loops)
+      return r.checkSilent();
+    r.checkPlace(launched, -1., length);
+    CHECK(r.playing() == id);
+    stack.undo();
+    r.checkPlace(launched, 1., 3000);
+    CHECK(r.playing() == r.first);
+  });
+}
+
+TEST_CASE("What was replaced by a clip that is over comes back", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    Replaced r{f};
+    constexpr int64_t launched = 0;
+    auto& other = f.sound(0, 1, 1000);
+    {
+      EditBuilder e{f.ctx};
+      auto p = other.placement();
+      p.settings.end = EndMode::Stop;
+      e.place(other, p);
+      f.submit<Command::SetClipsEnd>(e);
+    }
+    const auto copy = copied({&other});
+    f.macro([&](auto& m) { Launcher::pasteAt(m, f.launcher, copy, {0, 0}); });
+    r.checkSilent();
+    auto& stack = f.doc->commandStack();
+    SECTION("undone")
+    {
+      stack.undo();
+      r.checkPlace(launched, 1., 3000);
+      CHECK(r.playing() == r.first);
+      stack.redo();
+      r.checkSilent();
+    }
+    SECTION("stopped before")
+    {
+      Launcher::launch(
+          f.launcher, {.quantization = 0., .kind = Launcher::Request::StopAll});
+      r.play(2);
+      stack.undo();
+      r.checkSilent();
+    }
+  });
+}
+
+TEST_CASE("A clip that is moved on one that plays, and back", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    const bool same_lane = GENERATE(true, false);
+    CAPTURE(same_lane);
+    Replaced r{f};
+    constexpr int64_t launched = 0;
+    const Launcher::CellIndex from = same_lane ? Launcher::CellIndex{0, 1}
+                                               : Launcher::CellIndex{1, 0};
+    auto& other = f.sound(from.lane, from.row, 1000);
+    r.play(1);
+    Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+    Launcher::moveClips(m, f.launcher, {&other}, {-from.lane, -from.row}, false);
+    m.commit();
+    REQUIRE(f.launcher.clips.size() == 1);
+    r.checkPlace(launched, 1., 1000);
+    CHECK(r.playing() == other.id());
+
+    auto& stack = f.doc->commandStack();
+    for(int i = 0; i < 2; i++)
+    {
+      CAPTURE(i);
+      stack.undo();
+      REQUIRE(f.launcher.clips.size() == 2);
+      r.checkPlace(launched, 1., 3000);
+      CHECK(r.playing() == r.first);
+      if(!same_lane)
+        CHECK(!f.launcher.status(f.launcher.lanes()[1].id).playing);
+      stack.redo();
+      r.checkPlace(launched, 1., 1000);
+      CHECK(r.playing() == other.id());
+    }
+    // It can still be launched
+    stack.undo();
+    r.play(4);
+    Launcher::launch(f.launcher, {.clip = other.id(), .quantization = 0.});
+    r.play(3);
+    CHECK(f.launcher.status(other.lane()).playing == other.id());
+  });
+}
+
+TEST_CASE("A clip that plays and is moved goes on playing when it goes back", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    Replaced r{f};
+    constexpr int64_t launched = 0;
+    f.sound(0, 1, 1000);
+    Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+    Launcher::moveClips(
+        m, f.launcher, {&f.launcher.clips.at(r.first)}, {0, 1}, false);
+    m.commit();
+    r.checkPlace(launched, 1., 3000);
+    f.doc->commandStack().undo();
+    r.checkPlace(launched, 1., 3000);
+    CHECK(r.playing() == r.first);
   });
 }
 

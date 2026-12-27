@@ -81,6 +81,10 @@ private:
     int32_t scene{-1};
     //! As they were last published
     ossia::clip_settings settings;
+    //! It was moved while it played
+    bool carried{};
+    //! See Model::returning
+    bool returns{};
   };
   //! Where a clip was before a preset
   struct Cell
@@ -118,6 +122,8 @@ private:
     int32_t by{-1};
     bool told{};
     bool asked{};
+    //! The one that takes over is what it replaced
+    bool back{};
   };
   struct LaneFeedback
   {
@@ -135,11 +141,17 @@ private:
   void removeBus(Bus& b, const Process::Outlets& outlets);
   void on_clipRemoving(const LauncherClip& clip);
   void on_clipLeaving(const LauncherClip& clip);
+  void on_clipReturning(const LauncherClip& clip);
+  //! Those which leave their cell to what was there before
+  void giveBack();
   void saveRecorded(const LauncherClip& clip, const Player& p);
   Outgoing& detach(Player& p);
   void end(Outgoing& o);
   void endOutgoing(int32_t engineId);
   [[nodiscard]] bool leaves(const LauncherClip& clip) const;
+  //! Where this one is when it takes over, if it does
+  [[nodiscard]] std::optional<ossia::time_value>
+  takeOverDate(const Outgoing& o, const ClipSettings& by) const;
   //! Those whose cell has another clip. `made`: the edit that brought it is over.
   void takeOver(bool made);
   void watchOutgoing();

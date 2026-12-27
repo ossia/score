@@ -267,6 +267,11 @@ CellIds drop(
   {
     Grid grid{macro, launcher};
     const auto [lane, scene] = grid.cell(at);
+    // Another sound, not another way to play it
+    std::optional<EndMode> end;
+    if(!d.file.isEmpty() && !d.processes.empty())
+      if(const auto replaced = launcher.at(lane, scene))
+        end = replaced->clip().settings().end;
     const auto id
         = grid.edit.create(launcher, lane, scene, d.clipLength(), [&](LauncherClip& clip) {
       if(!d.name.isEmpty())
@@ -286,13 +291,15 @@ CellIds drop(
       continue;
     }
     const auto& clip = launcher.clips.at(id);
-    if(const auto loop = isLoop(clip.content(), d); loop && !*loop)
+    if(!end && !isLoop(clip.content(), d).value_or(true))
+      end = EndMode::Stop;
+    if(end && *end != EndMode::Loop)
     {
-      EditBuilder once{launcher.context()};
+      EditBuilder other{launcher.context()};
       auto p = clip.placement();
-      p.settings.end = EndMode::Stop;
-      once.place(clip, p);
-      submit<Command::SetClipsEnd>(macro, once);
+      p.settings.end = *end;
+      other.place(clip, p);
+      submit<Command::SetClipsEnd>(macro, other);
     }
     res.push_back(id);
     at.row++;
