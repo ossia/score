@@ -25,7 +25,10 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QGraphicsSceneMouseEvent>
+#include <QImage>
 #include <QKeyEvent>
+#include <QPainter>
+#include <QScrollBar>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -76,6 +79,20 @@ struct PianoRoll
     delete view;
     scene.removeItem(&root);
     scene.removeItem(&focusThief);
+  }
+
+  //! The same strip of the slot on the first repetition (with names, if
+  //! there is room) and subsequent ones (just the rows and grid).
+  QImage column(int loop = 0)
+  {
+    view->loopIndex = loop;
+    QImage img{30, int(view->height()), QImage::Format_ARGB32_Premultiplied};
+    img.fill(Qt::gray);
+    QPainter painter{&img};
+    scene.render(&painter, img.rect(), img.rect());
+    painter.end();
+    view->loopIndex = 0;
+    return img;
   }
 
   //! The note items, lowest pitch first.
@@ -296,5 +313,142 @@ TEST_CASE("piano roll: the rows are tints, black keys darker than white ones",
     CHECK(s.octavePen.color().alpha() < 128);
     CHECK(s.semitonePen.color().alpha() < s.octavePen.color().alpha());
     CHECK(s.whiteKeyBrush.color().lightness() > s.blackKeyBrush.color().lightness());
+  });
+}
+
+TEST_CASE("piano roll: zooming out clears the note names", "[midi][pianoroll]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *newPianoRoll(*doc);
+    proc.setRange(0, 127);
+    PianoRoll roll{*doc, proc};
+    const auto dense = roll.column();
+    CHECK(dense == roll.column(1));
+
+    proc.setRange(60, 71);
+    const auto sparse = roll.column();
+    CHECK(sparse != roll.column(1));
+    proc.setRange(72, 83);
+    proc.setRange(0, 127);
+    CHECK(roll.column() == dense);
+
+    // At 5 pixels the rows themselves disappear. At 10 they are still
+    // editable but not labelled. Cross both boundaries in a single step
+    // and through the intermediate state, by range and by slot height.
+    for(int count : {120, 119, 60, 59})
+    {
+      CAPTURE(count);
+      proc.setRange(60, 71);
+      CHECK(roll.column() == sparse);
+      proc.setRange(0, count - 1);
+      CHECK((roll.column(1) != dense) == (count < 120));
+      CHECK((roll.column() != roll.column(1)) == (count < 60));
+      proc.setRange(0, 127);
+      CHECK(roll.column() == dense);
+    }
+    proc.setRange(60, 71);
+    for(int h : {60, 61, 120, 121})
+    {
+      CAPTURE(h);
+      roll.presenter->setHeight(h);
+      CHECK((roll.column() != roll.column(1)) == (h > 120));
+      roll.presenter->setHeight(59);
+      CHECK(roll.column() == roll.column(1));
+      roll.presenter->setHeight(600.);
+      CHECK(roll.column() == sparse);
+    }
+  });
+}
+
+TEST_CASE("piano roll: the visible loop carries the names when scrolled", "[midi][pianoroll]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *newPianoRoll(*doc);
+    proc.setRange(0, 127);
+    PianoRoll roll{*doc, proc};
+    // Leave the rows unobstructed at both scroll positions.
+    roll.root.setPen(Qt::NoPen);
+    roll.focusThief.hide();
+    roll.gv.setSceneRect(0., 0., 1000., 600.);
+    roll.gv.resize(400, 660);
+    roll.gv.show();
+    QApplication::processEvents();
+    const auto viewport = [&](int loop, int x) {
+      roll.view->loopIndex = loop;
+      roll.gv.horizontalScrollBar()->setValue(x);
+      auto* widget = roll.gv.viewport();
+      QImage img{widget->size(), QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::gray);
+      widget->render(&img);
+      return img.copy(0, 0, 30, img.height());
+    };
+    const auto dense = viewport(1, 200);
+    REQUIRE(roll.gv.mapToScene(0, 0).x() == 200.);
+    proc.setRange(60, 71);
+    const auto names = viewport(0, 0);
+    CHECK(names != viewport(1, 0));
+    CHECK(names == viewport(0, 200));
+    CHECK(names == viewport(1, 200));
+    proc.setRange(0, 127);
+    CHECK(viewport(1, 200) == dense);
+    proc.setRange(60, 71);
+    roll.presenter->on_zoomRatioChanged(1000.);
+    CHECK(viewport(0, 200) == viewport(1, 200));
+    CHECK(viewport(0, 0) != viewport(1, 0));
+  });
+}
+
+TEST_CASE("piano roll: only the C keys say their octave", "[midi][pianoroll]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *newPianoRoll(*doc);
+    PianoRoll roll{*doc, proc};
+    roll.focusThief.hide();
+    const auto& style = Midi::MidiStyle::instance();
+    const auto octave = [&](int low, const QString& c) {
+      CAPTURE(low);
+      const int count = std::min(12, 128 - low);
+      proc.setRange(low, low + count - 1);
+      roll.presenter->setHeight(50. * count);
+      const auto actual = roll.column();
+      auto expected = roll.column(1);
+      // Compare the rendered glyphs, not just whether two Cs differ. Use
+      // the running application's font and DPI rather than a golden image.
+      const double dpi = qApp->devicePixelRatio();
+      QPixmap names(30 * dpi, expected.height() * dpi);
+      names.setDevicePixelRatio(dpi);
+      names.fill(Qt::transparent);
+      {
+        QPainter ink{&names};
+        ink.setPen(style.darkerBrush.color());
+        const QString labels[]{
+            c, "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+        for(int i = 0; i < count; ++i)
+          ink.drawText(
+              QRectF{4., 50. * (count - 1 - i) - 1., 100., 50.}, labels[i],
+              QTextOption{Qt::AlignVCenter});
+      }
+      {
+        QPainter p{&expected};
+        p.setOpacity(0.7);
+        p.fillRect(0, 0, 22, expected.height(), style.blackKeyBrush);
+        p.setOpacity(1.);
+        p.drawPixmap(0, 0, names);
+      }
+      CHECK(actual == expected);
+      return actual;
+    };
+    octave(0, QStringLiteral("C-1"));
+    const auto middle = octave(60, QStringLiteral("C4"));
+    const auto above = octave(72, QStringLiteral("C5"));
+    octave(120, QStringLiteral("C9"));
+    CHECK(middle.copy(0, 0, 30, 548) == above.copy(0, 0, 30, 548));
+    CHECK(middle.copy(0, 552, 30, 48) != above.copy(0, 552, 30, 48));
   });
 }

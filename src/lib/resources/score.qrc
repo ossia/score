@@ -261,6 +261,14 @@
         <file>icons/timeline_off@2x.png</file>
         <file>icons/timeline_on.png</file>
         <file>icons/timeline_on@2x.png</file>
+        <file>icons/magnet_off.png</file>
+        <file>icons/magnet_off@2x.png</file>
+        <file>icons/magnet_on.png</file>
+        <file>icons/magnet_on@2x.png</file>
+        <file>icons/magnet_hover.png</file>
+        <file>icons/magnet_hover@2x.png</file>
+        <file>icons/magnet_disabled.png</file>
+        <file>icons/magnet_disabled@2x.png</file>
         <file>icons/music_off.png</file>
         <file>icons/music_off@2x.png</file>
         <file>icons/music_on.png</file>
@@ -1141,6 +1149,10 @@
         <file>icons_svg/toolbutton_24/move_hover.svg</file>
         <file>icons_svg/toolbutton_24/move_off.svg</file>
         <file>icons_svg/toolbutton_24/move_on.svg</file>
+        <file>icons_svg/toolbutton_24/magnet_disabled.svg</file>
+        <file>icons_svg/toolbutton_24/magnet_hover.svg</file>
+        <file>icons_svg/toolbutton_24/magnet_off.svg</file>
+        <file>icons_svg/toolbutton_24/magnet_on.svg</file>
         <file>icons_svg/toolbutton_24/music_disabled.svg</file>
         <file>icons_svg/toolbutton_24/music_hover.svg</file>
         <file>icons_svg/toolbutton_24/music_off.svg</file>

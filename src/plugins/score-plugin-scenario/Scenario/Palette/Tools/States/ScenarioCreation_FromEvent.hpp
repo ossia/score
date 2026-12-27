@@ -172,7 +172,7 @@ public:
           ;
         }
 
-        this->currentPoint.date = stateMachine.magnetic().getPosition(
+        this->currentPoint.date = stateMachine.magnetic().follow(
             &stateMachine.model(), this->currentPoint.date);
 
         this->m_dispatcher.template submit<MoveNewEvent>(
