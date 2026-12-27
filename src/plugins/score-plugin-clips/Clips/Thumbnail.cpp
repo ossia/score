@@ -210,18 +210,15 @@ bool paintThumbnail(
     for(int64_t pass = first; pass <= last; pass++)
     {
       const double start = passes.at(pass);
-      const double from = std::floor(std::max(left, start));
-      const double to = std::min(right, passes.at(pass + 1));
+      const double a = std::floor(std::max(r.left(), start));
+      const double b = std::min(r.right(), passes.at(pass + 1));
       const double x0 = start - passes.from(pass);
-      if(to - from < 1.)
+      if(b - a < 1.)
         continue;
       if(look.repeated != 1.)
         p.setOpacity(pass > begins ? opacity * look.repeated : opacity);
       if(what.painter->drawsImages())
       {
-        // Placed the same whatever is in view
-        const double a = std::floor(std::max(r.left(), start));
-        const double b = std::min(r.right(), passes.at(pass + 1));
         complete &= what.painter->paintStrip(
             p, *what.proc, QRectF{a, row.top(), b - a, row.height()},
             QRectF{left, row.top(), right - left, row.height()},
@@ -229,10 +226,22 @@ bool paintThumbnail(
             TimeVal::fromPixels(b - x0, zoom));
         continue;
       }
-      complete &= what.painter->paint(
-          p, *what.proc, QRectF{from, row.top(), to - from, row.height()},
-          TimeVal::fromPixels(std::max(passes.from(pass), from - x0), zoom),
-          TimeVal::fromPixels(to - x0, zoom), brush);
+      // In tiles that do not depend on what is in view: what is painted again has to
+      // come out the same
+      constexpr double tile = 512.;
+      const auto tiles = std::max(int64_t(1), int64_t(std::ceil((b - a - 1.) / tile)));
+      const auto tileOf = [&](double x) {
+        return std::clamp(int64_t(std::floor((x - a) / tile)), int64_t(0), tiles - 1);
+      };
+      for(auto i = tileOf(left - 1.), n = tileOf(right + 1.); i <= n; i++)
+      {
+        const double from = a + i * tile;
+        const double to = i == tiles - 1 ? b : from + tile;
+        complete &= what.painter->paint(
+            p, *what.proc, QRectF{from, row.top(), to - from, row.height()},
+            TimeVal::fromPixels(std::max(passes.from(pass), from - x0), zoom),
+            TimeVal::fromPixels(to - x0, zoom), brush);
+      }
     }
     if(look.repeated != 1.)
       p.setOpacity(opacity);

@@ -9,6 +9,7 @@
 #include <score_lib_process_export.h>
 
 #include <cstdint>
+#include <span>
 
 class QBrush;
 class QPainter;
@@ -17,6 +18,11 @@ class QRectF;
 namespace Process
 {
 class ProcessModel;
+
+//! Fills boxes on whole pixels of the screen, one at least: they come out the same
+//! whatever part of them is painted again.
+SCORE_LIB_PROCESS_EXPORT void
+fillPixels(QPainter& painter, std::span<const QRectF> boxes, const QBrush& brush);
 
 /**
  * @brief Draws what a process holds, small and at once.

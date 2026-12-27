@@ -1,6 +1,8 @@
 #include "FilePicture.hpp"
 
 #if defined(SCORE_HAS_MEDIA)
+#include <Process/Thumbnail.hpp>
+
 #include <Media/MediaFileHandle.hpp>
 #include <Media/WaveformSummary.hpp>
 
@@ -43,9 +45,7 @@ bool FilePicture::paint(
     const double h = std::clamp(double(overview->peak(from, to)) * half, 0.5, half);
     bars.push_back({rect.x() + i, middle - h, 1., 2. * h});
   }
-  p.setPen(Qt::NoPen);
-  p.setBrush(brush);
-  p.drawRects(bars);
+  Process::fillPixels(p, bars, brush);
   return true;
 }
 #else

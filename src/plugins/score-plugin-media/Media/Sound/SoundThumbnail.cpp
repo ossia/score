@@ -65,9 +65,7 @@ bool ThumbnailPainter::paint(
     bars.push_back({rect.x() + i, middle - h, 1., 2. * h});
   }
 
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(brush);
-  painter.drawRects(bars);
+  Process::fillPixels(painter, bars, brush);
   return true;
 }
 

@@ -127,23 +127,21 @@ bool ThumbnailPainter::paint(
         rows[r], double(begin.impl), {}, &Steps::Hit::end);
     for(; it != rows[r].end() && it->start < double(end.impl); ++it)
     {
-      const double x0 = std::max(rect.x(), rect.x() + (it->start - double(begin.impl)) * scale);
+      const double from = rect.x() + (it->start - double(begin.impl)) * scale;
+      const double width = (it->end - it->start) * scale;
+      const double x0 = std::max(rect.x(), from);
       const double x1
-          = std::min(rect.right(), rect.x() + (it->end - double(begin.impl)) * scale);
+          = std::min(rect.right(), from + (width >= 4. ? width - 1. : width));
       // Narrower than a pixel, several are one.
-      if(x1 <= last)
+      if(x1 <= x0 || x1 <= last)
         continue;
-      const double width = x1 - x0;
       last = std::max(x1, x0 + 1.);
       boxes.push_back(
-          {x0, top + double(r) * row, std::max(1., width >= 4. ? width - 1. : width),
-           std::max(1., row >= 3. ? row - 1. : row)});
+          {x0, top + double(r) * row, x1 - x0, row >= 3. ? row - 1. : row});
     }
   }
 
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(brush);
-  painter.drawRects(boxes);
+  Process::fillPixels(painter, boxes, brush);
   return true;
 }
 }

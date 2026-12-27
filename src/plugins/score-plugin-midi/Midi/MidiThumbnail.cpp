@@ -70,9 +70,7 @@ bool ThumbnailPainter::paint(
     }
   }
 
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(brush);
-  painter.drawRects(boxes);
+  Process::fillPixels(painter, boxes, brush);
   return true;
 }
 }

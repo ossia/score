@@ -74,6 +74,7 @@
 #include <score/widgets/CollapsibleSection.hpp>
 #include <score/widgets/FormColumns.hpp>
 #include <Clips/Track/TrackLayer.hpp>
+#include <Clips/Thumbnail.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessTreeView.hpp>
@@ -5991,6 +5992,94 @@ TEST_CASE("Clips draw what they hold", "[clips][gui][paint]")
     CHECK(!differs(300));
     CHECK(differs(700));
     CHECK(!differs(1100));
+  });
+}
+
+TEST_CASE("What a clip holds is the same painted whole or in strips", "[clips][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    const auto& painters = f.ctx.app.interfaces<Process::ThumbnailPainterList>();
+    const auto hold = [&]<typename T>(TrackClip& c, std::type_identity<T>) -> T& {
+      Scenario::Command::AddOnlyProcessToInterval cmd{
+          c.content(), Metadata<ConcreteKey_k, T>::get(), {}, QPointF{}};
+      return static_cast<T&>(cmd.redo(c.content(), f.ctx));
+    };
+    auto& steps = f.clip(0, 900);
+    auto& drums = hold(steps, std::type_identity<Patternist::ProcessModel>{});
+    Patternist::Pattern pattern;
+    pattern.length = 16;
+    pattern.division = 32;
+    for(int l = 0; l < 4; l++)
+    {
+      Patternist::Lane lane{.note = uint8_t(36 + l)};
+      for(int i = 0; i < 16; i++)
+        lane.pattern.push_back(
+            (i * (l + 3)) % 5 < 2 ? Patternist::Note::Note : Patternist::Note::Rest);
+      pattern.lanes.push_back(std::move(lane));
+    }
+    normalize(pattern);
+    drums.setPattern(0, pattern);
+
+    auto& tune = f.clip(1000, 1900);
+    auto& midi = hold(tune, std::type_identity<Midi::ProcessModel>{});
+    for(int i = 0; i < 40; i++)
+    {
+      Midi::NoteData n;
+      n.m_start = i / 40.;
+      n.m_duration = 0.013;
+      n.m_pitch = 50 + (i * 5) % 17;
+      n.m_velocity = 100;
+      midi.notes.add(new Midi::Note{Id<Midi::Note>{i + 1}, n, &midi});
+    }
+
+    auto& sent = f.clip(2000, 2900);
+    auto& messages = hold(sent, std::type_identity<Messages::ProcessModel>{});
+    Messages::DatedMessages all;
+    for(int i = 0; i < 30; i++)
+      all.push_back(
+          {ms(i * 29),
+           {State::parseAddressAccessor(i % 3 ? "dev:/a" : "dev:/b").value(), float(i)},
+           {}});
+    messages.apply(Messages::addMessages(messages, all));
+
+    for(const auto* c : {&steps, &tune, &sent})
+      for(const double scale : {1., 1.25, 2.})
+        for(const double width : {87., 641.3, 1700.})
+          for(const double x : {10., 10.4})
+          {
+            CAPTURE(c == &steps, c == &tune, scale, width, x);
+            const QRectF r{x, 5.3, width, 35.};
+            const auto zoom = double(c->clip().firstPass(c->clip().settings()).impl) / width;
+            const auto paint = [&](QImage& img, const QRect& strip) {
+              QPainter p{&img};
+              p.setClipRect(strip);
+              p.scale(scale, scale);
+              const QRectF seen{
+                  strip.x() / scale - 1., 0., strip.width() / scale + 2., 60.};
+              (void)Clips::paintThumbnail(
+                  p, painters, c->clip(), r, seen & r, zoom, QBrush{Qt::white});
+            };
+            QImage whole{
+                int((width + 30.) * scale), int(50 * scale), QImage::Format_ARGB32};
+            whole.fill(Qt::black);
+            QImage strips = whole;
+            paint(whole, whole.rect());
+            for(int from = 0, i = 0; from < strips.width(); i++)
+            {
+              const int w = 7 + (i * 5) % 11;
+              paint(strips, QRect{from, 0, w, strips.height()} & strips.rect());
+              from += w;
+            }
+            int lit = 0, others = 0;
+            for(int py = 0; py < whole.height(); py++)
+              for(int px = 0; px < whole.width(); px++)
+              {
+                lit += whole.pixel(px, py) != QColor{Qt::black}.rgb();
+                others += whole.pixel(px, py) != strips.pixel(px, py);
+              }
+            CHECK(lit > 0);
+            CHECK(others == 0);
+          }
   });
 }
 

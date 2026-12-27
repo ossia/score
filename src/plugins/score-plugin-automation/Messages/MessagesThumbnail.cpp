@@ -64,9 +64,7 @@ bool ThumbnailPainter::paint(
     }
   }
 
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(brush);
-  painter.drawRects(marks);
+  Process::fillPixels(painter, marks, brush);
   return true;
 }
 }
