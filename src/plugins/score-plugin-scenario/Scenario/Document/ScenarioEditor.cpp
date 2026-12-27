@@ -44,6 +44,7 @@
 #include <Scenario/Process/ScenarioView.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Dataflow/Outputs.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/graphics/GraphicsItem.hpp>
@@ -513,7 +514,8 @@ shownGraph(const QGraphicsView& view, const Process::ProcessHost& host)
 //! whatever an older document saved.
 bool isEmptyPatch(const Process::ProcessHost& host, const score::DocumentContext& ctx)
 {
-  if(!host.childProcesses().empty())
+  if(!ossia::all_of(
+         host.childProcesses(), [](const auto& p) { return p.madeByParent(); }))
     return false;
   auto fact = ctx.app.interfaces<Process::ProcessFactoryList>().get(
       host.hostProcess().concreteKey());
@@ -588,13 +590,21 @@ bool ScenarioEditor::paste(
     if(cmd->processIds().empty())
       return false;
     const auto ids = cmd->processIds();
-    CommandDispatcher<>{ctx.commandStack}.submit(cmd.release());
+    Command::Macro m{new Command::PasteProcessesMacro, ctx};
+    m.submit(cmd.release());
 
     // The pasted processes are selected, as in the timeline
     Selection pasted;
+    std::vector<const Process::ProcessModel*> added;
+    added.reserve(ids.size());
     for(const auto& id : ids)
       if(auto it = host.childProcesses().find(id); it != host.childProcesses().end())
+      {
         pasted.append(&*it);
+        added.push_back(&*it);
+      }
+    clearPortNodes(m, host.childProcesses(), added, ctx);
+    m.commit();
     ctx.selectionStack.pushNewSelection(pasted);
     return true;
   };
@@ -615,6 +625,13 @@ bool ScenarioEditor::paste(
     auto host = Process::asHost(const_cast<Process::ProcessModel*>(proc));
     return host && pasteInHost(*host);
   };
+
+  // The clip whose content is shown: it is not next to it that it is pasted.
+  if(start && kind == PasteKind::Processes && pres)
+    for(auto p = pres->displayedInterval().parent();
+        p && !qobject_cast<Process::ProcessModel*>(p); p = p->parent())
+      if(p == start)
+        return pasteInDisplayed();
 
   // The first ancestor that can take what was copied receives it, next to the
   // child it was reached from.
@@ -1044,15 +1061,6 @@ struct ChainInsertion
 };
 }
 
-//! Whether something is cabled to the audio output of a graph which has one of
-//! its own: what is not cabled there is not heard by propagation either.
-static bool
-hasOutputCabled(const Process::ProcessHost& host, const score::DocumentContext& ctx)
-{
-  const ChainEnds ends{host, Process::PortType::Audio};
-  return !host.usesOwnPorts() && !isPortFree(ends.to, ends.from, ctx);
-}
-
 bool insertInChain(
     Command::Macro& m, const Process::ProcessModel& added,
     const score::DocumentContext& ctx, ChainPlace place)
@@ -1060,15 +1068,9 @@ bool insertInChain(
   const auto host = Process::asHost(static_cast<const QObject*>(added.parent()));
   if(!host)
     return false;
-  const bool beside = place == ChainPlace::IfFree && hasOutputCabled(*host, ctx);
   bool done = false;
   for(const auto type : host->chainedSignals())
     done |= ChainInsertion{m, added, *host, ctx}.insert(type, place);
-  if(beside)
-    for(const auto outlet : added.outlets())
-      if(outlet->type() == Process::PortType::Audio && outlet->propagate()
-         && outlet->cables().empty())
-        m.submit(new Process::SetPropagate{*outlet, false});
   if(done)
     if(auto cmd = host->chainStarted())
       m.submit(cmd);
@@ -1254,10 +1256,14 @@ void removeIntervalProcesses(
   // The tail of a chain going away hands its routing back to what fed it.
   const auto handRouting = [&](const Process::ProcessModel* p, Process::PortType type) {
     auto* out = chainOutlet(*p, type);
-    if(!out || !out->cables().empty())
+    const bool leaves = out && !reconnect && Process::isCabledToOutputs(*out)
+                        && chainedSignals(*p).empty();
+    if(!out || (!out->cables().empty() && !leaves))
       return;
 
     auto routing = outletRouting(*out);
+    if(leaves && type == Process::PortType::Audio)
+      routing.propagate = true;
     if(!reconnect)
       routing.address = State::AddressAccessor{};
     if(routing.address == State::AddressAccessor{} && !routing.propagate)
@@ -1314,7 +1320,17 @@ void removeIntervalProcesses(
   for(auto& [inlet, addr] : addresses)
     m.setProperty<Process::Port::p_address>(*inlet, addr);
   for(auto& [outlet, routing] : routings)
+  {
     applyOutletRouting(m, *outlet, routing);
+    if(const auto process = qobject_cast<const Process::ProcessModel*>(outlet->parent());
+       outlet->propagate() && process && Dataflow::outputsAround(*process)
+       && ossia::any_of(procs, [&](const auto* p) {
+            return ossia::any_of(p->outlets(), [](const Process::Outlet* o) {
+              return Process::isCabledToOutputs(*o);
+            });
+          }))
+      Dataflow::cableToOutputs(m, *outlet);
+  }
   // Each removal is built once the previous one is done: it saves the cables
   // that are left.
   for(auto* p : procs)

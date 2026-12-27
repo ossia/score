@@ -101,6 +101,8 @@ const std::array<CursorArtworkInfo, std::size_t(CursorArtwork::Count)>& artworks
       {SCORE_CURSOR_SVG("spin"), {32, 32}, centre},
       {SCORE_CURSOR_SVG("play_from_here"), {32, 32}, arrow_apex},
       {SCORE_CURSOR_SVG("creation_mode"), {32, 32}, arrow_apex},
+      {SCORE_CURSOR_SVG("fade_in"), {32, 32}, centre},
+      {SCORE_CURSOR_SVG("fade_in"), {32, 32}, centre, true},
   }};
   return a;
 }

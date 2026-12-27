@@ -2,6 +2,17 @@
 # only when SCORE_TESTING is ON.
 score_setup_catch2()
 
+# Tests instantiating the header-only sound nodes need the stretchers directly.
+set(_sound_rate_libs "")
+if(TARGET rubberband)
+  list(APPEND _sound_rate_libs rubberband)
+endif()
+if(TARGET SampleRate::samplerate)
+  list(APPEND _sound_rate_libs SampleRate::samplerate)
+elseif(TARGET samplerate)
+  list(APPEND _sound_rate_libs samplerate)
+endif()
+
 add_subdirectory(fixtures)
 add_subdirectory(unit)
 add_subdirectory(integration)

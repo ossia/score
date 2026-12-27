@@ -20,6 +20,11 @@ std::vector<UserPorts::NewPort> UserPorts::newPorts(bool input) const
   return res;
 }
 
+bool UserPorts::setPropagates(const Outlet&, bool, const score::DocumentContext&) const
+{
+  return false;
+}
+
 QString UserPorts::whyKept(const Port&) const
 {
   return {};

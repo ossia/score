@@ -73,6 +73,14 @@ public:
   virtual bool selectAll();
   virtual bool deselectAll();
 
+  //! In an open clip, whose handles are over the layers: they only take the mouse
+  //! where takesMouse says no, and the nearest of what is under it is taken.
+  void setContentFirst(bool) noexcept;
+  [[nodiscard]] bool contentFirst() const noexcept { return m_contentFirst; }
+  //! Whether something of the content would be taken there, rather than its
+  //! background
+  [[nodiscard]] virtual bool takesMouse(QPointF scenePos) const;
+
   virtual void setWidth(qreal width, qreal defaultWidth) = 0;
   //! There is something to see and edit after the duration of the process: the
   //! start offset, which moves the view back, is added to its width.
@@ -121,6 +129,7 @@ private:
   void deselectOthers();
 
   bool m_focus{false};
+  bool m_contentFirst{false};
 };
 }
 

@@ -68,6 +68,25 @@ public:
   virtual bool canAddFor(
       const QObject& inside, bool input, Process::PortType type) const noexcept;
 
+  //! For a process that has outputs, see hasOutputs(): the port of this
+  //! type that \p inside, which is directly there, is cabled to to leave; null until it
+  //! is made.
+  //! @{
+  virtual const Process::Inlet*
+  output(const QObject& inside, Process::PortType type) const noexcept;
+  //! What makes it, a command to submit before asking again; null once it is there.
+  virtual score::Command*
+  makeOutput(const QObject& inside, Process::PortType type) const;
+  //! @}
+  //! In the node of the inputs or of the outputs, the port for the audio that the process
+  //! has by itself. What shows it, null when it is there and for a process without one.
+  virtual score::Command* makeOwnPortInside(bool input) const { return nullptr; }
+  //! For commands
+  virtual void setOwnPortInside(bool input, bool there) { }
+  bool setPropagates(
+      const Process::Outlet& inside, bool propagates,
+      const score::DocumentContext& ctx) const override;
+
   //! Whether what \p inside, somewhere in the process, propagates goes on to
   //! the parent of the process.
   virtual bool passes(const QObject& inside, Process::PortType type) const noexcept;

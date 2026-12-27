@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
@@ -7,6 +8,7 @@
 #include <Process/TimeValue.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
+#include <Scenario/Document/Interval/IntervalPorts.hpp>
 #include <Scenario/Document/Interval/SceneModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
@@ -134,6 +136,39 @@ SCORE_PLUGIN_SCENARIO_EXPORT void DataStreamWriter::write(Scenario::SlotPath& sl
   m_stream >> slot.interval >> slot.index >> slot.full_view;
 }
 
+static std::pair<Process::Inlets, Process::Outlets>
+usedPorts(const Scenario::IntervalModel& interval)
+{
+  std::pair<Process::Inlets, Process::Outlets> res;
+  for(const auto& p : interval.otherInlets)
+    if(p && Scenario::isUsed(*p))
+      res.first.push_back(p.get());
+  for(const auto& p : interval.otherOutlets)
+    if(p && Scenario::isUsed(*p))
+      res.second.push_back(p.get());
+  return res;
+}
+
+//! Each at the place of its type
+static void takePorts(
+    Scenario::IntervalModel& interval, const Process::Inlets& ins,
+    const Process::Outlets& outs)
+{
+  using enum Process::PortType;
+  static constexpr Process::PortType types[]{Midi, Texture, Geometry};
+  const auto take = [](auto& to, auto* port) {
+    const auto it = ossia::find(types, port->type());
+    if(it != std::end(types) && !to[it - std::begin(types)])
+      to[it - std::begin(types)].reset(port);
+    else
+      delete port;
+  };
+  for(auto p : ins)
+    take(interval.otherInlets, p);
+  for(auto p : outs)
+    take(interval.otherOutlets, p);
+}
+
 template <>
 SCORE_PLUGIN_SCENARIO_EXPORT void
 DataStreamReader::read(const Scenario::IntervalModel& interval)
@@ -178,6 +213,10 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
     m_stream << *interval.m_scenes;
   for(const auto& scene : interval.m_sceneModels)
     m_stream << scene->id() << scene->processes;
+  {
+    const auto [ins, outs] = usedPorts(interval);
+    Process::readPorts(*this, ins, outs);
+  }
 
   insertDelimiter();
 }
@@ -261,6 +300,14 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
     EntityMapSerializer::writeTo<Process::ProcessFactoryList>(
         *this, scene.processes, interval.context(), &scene);
   }
+  {
+    Process::Inlets ins;
+    Process::Outlets outs;
+    Process::writePorts(
+        *this, components.interfaces<Process::PortFactoryList>(), ins, outs, &interval);
+    takePorts(interval, ins, outs);
+  }
+  interval.makeOtherPorts();
 
   checkDelimiter();
 }
@@ -284,6 +331,14 @@ JSONReader::read(const Scenario::IntervalModel& interval)
   // Ports
   obj["Inlet"] = *interval.inlet;
   obj["Outlet"] = *interval.outlet;
+
+  if(const auto [ins, outs] = usedPorts(interval); !ins.empty() || !outs.empty())
+  {
+    stream.Key("OtherPorts");
+    stream.StartObject();
+    Process::readPorts(*this, ins, outs);
+    stream.EndObject();
+  }
 
   // Processes
   obj[strings.Processes] = interval.processes;
@@ -390,6 +445,17 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     interval.outlet = std::make_unique<Process::AudioOutlet>(
         "Audio Out", Id<Process::Port>(0), &interval);
   }
+
+  if(const auto ports = obj.tryGet("OtherPorts"))
+  {
+    Process::Inlets ins;
+    Process::Outlets outs;
+    Process::writePorts(
+        JSONWriter{*ports}, components.interfaces<Process::PortFactoryList>(), ins, outs,
+        &interval);
+    takePorts(interval, ins, outs);
+  }
+  interval.makeOtherPorts();
 
   auto& pl = components.interfaces<Process::ProcessFactoryList>();
 

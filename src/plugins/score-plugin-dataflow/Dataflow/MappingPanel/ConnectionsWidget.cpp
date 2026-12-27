@@ -398,6 +398,10 @@ void ConnectionsWidget::track()
     }
     watchPort(itv->inlet.get());
     watchPort(itv->outlet.get());
+    for(const auto& port : itv->otherInlets)
+      watchPort(port.get());
+    for(const auto& port : itv->otherOutlets)
+      watchPort(port.get());
   }
 
   for(auto proc : m_watchedScenario->findChildren<Process::ProcessModel*>())

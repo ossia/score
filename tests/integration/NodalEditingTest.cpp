@@ -12,6 +12,7 @@
 #include <score_test/Events.hpp>
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/PlayedBy.hpp>
 #include <score_test/Project.hpp>
 #include <score_test/Undo.hpp>
 
@@ -973,14 +974,14 @@ TEST_CASE(
 
     REQUIRE(pickFloat());
     run_events_for(50);
-    REQUIRE(nodal.nodes.size() == 1);
-    CHECK(QLineF{nodal.nodes.begin()->position(), at}.length() < 1.);
+    REQUIRE(score::test::added_in(nodal.nodes) == 1);
+    CHECK(QLineF{score::test::first_in(nodal.nodes).position(), at}.length() < 1.);
     const auto& sel = doc->context().selectionStack.currentSelection();
     REQUIRE(sel.size() == 1);
-    CHECK(sel.at(0) == &*nodal.nodes.begin());
+    CHECK(sel.at(0) == &score::test::first_in(nodal.nodes));
 
     doc->commandStack().undo();
-    CHECK(nodal.nodes.size() == 0);
+    CHECK(score::test::added_in(nodal.nodes) == 0);
   });
 }
 
@@ -1057,21 +1058,21 @@ TEST_CASE(
     run_events_for(100);
 
     CHECK(stack.currentIndex() == before + 1);
-    REQUIRE(nodal.nodes.size() == 3);
+    REQUIRE(score::test::added_in(nodal.nodes) == 3);
     CHECK(nodal.nodes.find(old) == nodal.nodes.end());
     const Process::ProcessModel* made{};
     for(auto& p : nodal.nodes)
-      if(&p != a && &p != c)
+      if(&p != a && &p != c && !p.madeByParent())
         made = &p;
     REQUIRE(made);
     CHECK(made->position() == at);
     CHECK(cableBetween(*doc, *a, *made));
     CHECK(cableBetween(*doc, *made, *c));
-    CHECK(docModel(*doc).cables.size() == 2);
+    CHECK(score::test::cables_outside(docModel(*doc), dc) == 2);
 
     stack.undo();
     run_events_for(50);
-    REQUIRE(nodal.nodes.size() == 3);
+    REQUIRE(score::test::added_in(nodal.nodes) == 3);
     REQUIRE(nodal.nodes.find(old) != nodal.nodes.end());
     CHECK(cableBetween(*doc, *a, nodal.nodes.at(old)));
     CHECK(cableBetween(*doc, nodal.nodes.at(old), *c));
@@ -2328,7 +2329,7 @@ TEST_CASE("A preset with a scenario in it replaces it", "[integration][nodal][pr
     const auto preset = graph.savePreset();
     score::test::check_undo(doc, [&] { score::test::load_preset(doc, graph, preset); });
     auto& children = graph.asHost()->childProcesses();
-    REQUIRE(children.size() == 1);
-    CHECK(static_cast<Scenario::ProcessModel&>(*children.begin()).intervals.size() == 1);
+    REQUIRE(score::test::added_in(children) == 1);
+    CHECK(static_cast<const Scenario::ProcessModel&>(score::test::first_in(children)).intervals.size() == 1);
   });
 }

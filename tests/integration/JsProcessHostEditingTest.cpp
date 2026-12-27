@@ -58,6 +58,7 @@
 #include <QMimeData>
 #include <QPointer>
 
+#include <score_test/PlayedBy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
@@ -423,14 +424,14 @@ TEST_CASE(
       REQUIRE(pres->focusManager().focusedPresenter() == layer);
       REQUIRE(d.paste(*mime));
       CHECK(box->processes.size() == 1);
-      CHECK(host.asHost()->childProcesses().size() == 4);
+      CHECK(score::test::added_in(host.asHost()->childProcesses()) == 4);
       CHECK(d.model.cables.size() == cables + 1);
       CHECK(d.cablesAreSound());
 
       // The copies are selected: pasted again, they go there too.
       REQUIRE(d.paste(*mime));
       CHECK(box->processes.size() == 1);
-      CHECK(host.asHost()->childProcesses().size() == 6);
+      CHECK(score::test::added_in(host.asHost()->childProcesses()) == 6);
       pres->focusManager().focusNothing();
     }
   });

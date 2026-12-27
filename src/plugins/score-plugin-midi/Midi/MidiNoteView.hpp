@@ -33,7 +33,12 @@ public:
     }
   }
 
-  QRectF boundingRect() const override { return {0, 0, m_width, m_height}; }
+  QRectF rect() const noexcept { return {0, 0, m_width, m_height}; }
+  QRectF boundingRect() const override;
+  QPainterPath shape() const override;
+  bool contains(const QPointF& pos) const override;
+  bool collidesWithPath(
+      const QPainterPath& path, Qt::ItemSelectionMode mode) const override;
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       override;
 
@@ -46,6 +51,14 @@ public:
 
 private:
   bool canEdit() const;
+  bool atEnd(QPointF pos) const;
+  enum class Lit : uint8_t
+  {
+    None,
+    Note,
+    End
+  };
+  void light(Lit lit);
   QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
   void hoverEnterEvent(QGraphicsSceneHoverEvent* event) override;
   void hoverMoveEvent(QGraphicsSceneHoverEvent* event) override;
@@ -69,5 +82,6 @@ private:
   } m_action{};
   //! The pointer went further than a click from where it was pressed
   bool m_dragging{};
+  Lit m_lit{};
 };
 }

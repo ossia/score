@@ -319,6 +319,12 @@ std::vector<ConnectionRow> collectConnections(
       addPort(*itv->inlet, *itv, true);
     if(itv->outlet)
       addPort(*itv->outlet, *itv, false);
+    for(const auto& port : itv->otherInlets)
+      if(port)
+        addPort(*port, *itv, true);
+    for(const auto& port : itv->otherOutlets)
+      if(port)
+        addPort(*port, *itv, false);
   }
   return rows;
 }

@@ -13,6 +13,7 @@
 
 #include <score/graphics/GraphicsItem.hpp>
 
+#include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QKeyEvent>
@@ -45,7 +46,7 @@ View::View(QGraphicsItem* parent) noexcept
 
 View::~View() { }
 
-void View::setModel(const Presenter* p, const Model* m) noexcept
+void View::setModel(Presenter* p, const Model* m) noexcept
 {
   m_presenter = p;
   m_model = m;
@@ -155,6 +156,18 @@ void View::keyReleaseEvent(QKeyEvent* ev)
 {
   keyReleased(ev->key());
   ev->accept();
+}
+
+void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
+{
+  if(m_presenter)
+    m_presenter->light(event->scenePos());
+}
+
+void View::hoverLeaveEvent(QGraphicsSceneHoverEvent*)
+{
+  if(m_presenter)
+    m_presenter->light(std::nullopt);
 }
 
 void View::contextMenuEvent(QGraphicsSceneContextMenuEvent* ev)

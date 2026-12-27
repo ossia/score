@@ -30,6 +30,9 @@ static bool sendsAudio(const Process::ProcessModel& process)
     return true;
   if(nodal && !Process::isPropagated(*nodal->outlet))
     return false;
+  if(const auto inside = nodal ? nodal->innerPort(*nodal->outlet) : nullptr;
+     inside && !inside->cables().empty())
+    return true;
   return propagatesAudio(process);
 }
 

@@ -1,0 +1,197 @@
+#include "ClipCommands.hpp"
+
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
+#include <Process/TimeValueSerialization.hpp>
+
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/path/PathSerialization.hpp>
+#include <score/serialization/DataStreamVisitor.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+
+#include <Clips/ClipPorts.hpp>
+
+namespace Clips::Command
+{
+ClipsCommand::ClipsCommand() = default;
+ClipsCommand::~ClipsCommand() = default;
+
+ClipsCommand::ClipsCommand(Edit edit)
+    : m_edit{std::move(edit)}
+{
+}
+
+void ClipsCommand::undo(const score::DocumentContext& ctx) const
+{
+  m_edit.undo(ctx);
+}
+
+void ClipsCommand::redo(const score::DocumentContext& ctx) const
+{
+  m_edit.redo(ctx);
+}
+
+template <typename E>
+static void updateEdits(std::vector<E>& edits, const std::vector<E>& next)
+{
+  for(const auto& t : next)
+  {
+    SCORE_ASSERT(t.added.empty() && t.removed.empty());
+    auto it = ossia::find_if(edits, [&](const E& e) { return e.owner == t.owner; });
+    if(it == edits.end())
+    {
+      edits.push_back(t);
+      continue;
+    }
+    for(const auto& c : t.changed)
+    {
+      auto same = ossia::find_if(it->changed, [&](const auto& o) { return o.id == c.id; });
+      if(same != it->changed.end())
+        same->after = c.after;
+      else
+        it->changed.push_back(c);
+    }
+  }
+}
+
+void ClipsCommand::update(const Edit& next)
+{
+  updateEdits(m_edit.tracks, next.tracks);
+}
+
+template <typename E>
+static bool sameTargets(const std::vector<E>& edits, const std::vector<E>& next)
+{
+  return edits.size() == next.size() && ossia::all_of(edits, [&](const E& e) {
+    const auto it = ossia::find_if(next, [&](const E& n) { return n.owner == e.owner; });
+    if(it == next.end() || it->changed.size() != e.changed.size())
+      return false;
+    return ossia::all_of(e.changed, [&](const auto& c) {
+      return ossia::any_of(it->changed, [&](const auto& n) { return n.id == c.id; });
+    });
+  });
+}
+
+bool ClipsCommand::changesTheSameAs(const Edit& next) const noexcept
+{
+  return sameTargets(m_edit.tracks, next.tracks);
+}
+
+void ClipsCommand::serializeImpl(DataStreamInput& s) const
+{
+  m_edit.write(s);
+}
+
+void ClipsCommand::deserializeImpl(DataStreamOutput& s)
+{
+  m_edit.read(s);
+}
+
+AddFadePort::AddFadePort(const ClipModel& clip)
+    : m_clip{clip}
+{
+}
+
+void AddFadePort::undo(const score::DocumentContext& ctx) const
+{
+  const auto& clip = m_clip.find(ctx);
+  if(const auto port = fadePort(clip))
+    portsOf(clip, true, ctx).remove(*port);
+}
+
+void AddFadePort::redo(const score::DocumentContext& ctx) const
+{
+  const auto& clip = m_clip.find(ctx);
+  auto block = portsOf(clip, true, ctx);
+  QObject parent;
+  const auto port = Process::makePort(
+      true, Process::PortType::Message, QStringLiteral("Fade"), fadePortId, &parent);
+  if(!port || fadePort(clip))
+    return;
+  port->setDescription(QObject::tr("The level of the fades of the clip, from 0 to 1."));
+  block.insert(*port, port->name(), -1, clip.contentDuration());
+}
+
+void AddFadePort::serializeImpl(DataStreamInput& s) const
+{
+  s << m_clip;
+}
+
+void AddFadePort::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_clip;
+}
+
+RemoveFadePort::RemoveFadePort(const ClipModel& clip, const Process::Outlet& port)
+    : m_clip{clip}
+{
+  const auto& ctx = score::IDocument::documentContext(clip);
+  m_port = portsOf(clip, true, ctx).save(port);
+  m_cables = Dataflow::saveCables({const_cast<Process::Outlet*>(&port)}, ctx);
+}
+
+void RemoveFadePort::undo(const score::DocumentContext& ctx) const
+{
+  portsOf(m_clip.find(ctx), true, ctx).load(m_port);
+  (void)Dataflow::restoreCables(m_cables, ctx);
+}
+
+void RemoveFadePort::redo(const score::DocumentContext& ctx) const
+{
+  Dataflow::removeCables(m_cables, ctx);
+  const auto& clip = m_clip.find(ctx);
+  if(const auto port = fadePort(clip))
+    portsOf(clip, true, ctx).remove(*port);
+}
+
+void RemoveFadePort::serializeImpl(DataStreamInput& s) const
+{
+  s << m_clip << m_port << m_cables;
+}
+
+void RemoveFadePort::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_clip >> m_port >> m_cables;
+}
+
+ResizeClipContent::ResizeClipContent(
+    const ClipModel& clip, TimeVal duration, double height, ExpandMode mode, LockMode lock)
+    : m_cmd{clip, clip.endEvent().id(), duration, height, mode, lock}
+{
+}
+
+void ResizeClipContent::undo(const score::DocumentContext& ctx) const
+{
+  m_cmd.undo(ctx);
+}
+
+void ResizeClipContent::redo(const score::DocumentContext& ctx) const
+{
+  m_cmd.redo(ctx);
+}
+
+void ResizeClipContent::update(
+    const ClipModel& clip, TimeVal duration, double height, ExpandMode mode,
+    LockMode lock)
+{
+  m_cmd.update(clip, clip.endEvent().id(), duration, height, mode, lock);
+}
+
+void ResizeClipContent::serializeImpl(DataStreamInput& s) const
+{
+  s << m_cmd.serialize();
+}
+
+void ResizeClipContent::deserializeImpl(DataStreamOutput& s)
+{
+  QByteArray data;
+  s >> data;
+  m_cmd.deserialize(data);
+}
+}

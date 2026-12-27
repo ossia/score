@@ -15,6 +15,11 @@
 #include <Explorer/DocumentPlugin/NodeUpdateProxy.hpp>
 
 #include <Audio/Settings/Model.hpp>
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Commands/Edit.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#endif
 #include <LocalTree/ScriptableProcessComponent.hpp>
 #include <Messages/MessagesCommands.hpp>
 #include <Messages/MessagesEdit.hpp>
@@ -298,6 +303,27 @@ struct Piece
     process_events();
   }
 
+#if defined(SCORE_TEST_HAS_CLIPS)
+  //! In the start state of a clip for each date
+  void in_clips(const std::vector<std::pair<double, State::Message>>& all)
+  {
+    auto* p = add_process(*doc, QStringLiteral("2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2"), {});
+    REQUIRE(p);
+    auto& track = *safe_cast<Clips::Track::Model*>(p);
+    ossia::flat_map<double, State::MessageList> dates;
+    for(const auto& [sample, m] : all)
+      dates[sample].push_back(m);
+    for(const auto& [sample, messages] : dates)
+    {
+      Clips::EditBuilder edit{ctx()};
+      const auto id = edit.create(track, samples(sample), samples(5));
+      submit<Clips::Command::AddClips>(edit.finish());
+      submit<Scenario::Command::AddMessagesToState>(
+          track.clips.at(id).clip().startState(), messages);
+    }
+  }
+
+#endif
   void undo_to(int index)
   {
     while(doc->commandStack().currentIndex() > index)
@@ -662,9 +688,16 @@ TEST_CASE(
   enum Where
   {
     process,
+#if defined(SCORE_TEST_HAS_CLIPS)
+    states,
+    clips
+  };
+  const int from = GENERATE(process, states, clips);
+#else
     states
   };
   const int from = GENERATE(process, states);
+#endif
   CAPTURE(from);
   run_in_app([&](const score::GUIApplicationContext& ctx) {
     Piece piece{ctx};
@@ -673,7 +706,13 @@ TEST_CASE(
     for(int i = 0; i < 40; i++)
       for(const auto* a : {"dev:/a", "dev:/b"})
         all.push_back({i * double(frames) + 10., {address(a), float(i)}});
+#if defined(SCORE_TEST_HAS_CLIPS)
+    from == process  ? piece.in_process(all)
+    : from == states ? piece.in_states(all)
+                     : piece.in_clips(all);
+#else
     from == process ? piece.in_process(all) : piece.in_states(all);
+#endif
 
     // What listens to it: the trigger of a scene, and one that playback waits for
     const auto never = State::parseExpression(QStringLiteral("{ %dev:/a% > 1000 }"));

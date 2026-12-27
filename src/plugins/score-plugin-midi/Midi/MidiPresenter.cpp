@@ -413,6 +413,44 @@ void Presenter::pushNoteSelection()
       Selection(notes.begin(), notes.end()));
 }
 
+Presenter::Picked Presenter::pick(QPointF pos) const
+{
+  constexpr double selected_reach = 8., end_reach = 4.;
+  Picked selected, end, under;
+  double selectedAt = selected_reach, endAt = end_reach;
+  for(const auto& [_, v] : m_notes)
+  {
+    const auto r = v->rect().translated(v->pos());
+    if(pos.y() < r.top() || pos.y() > r.bottom() || pos.x() < r.left()
+       || pos.x() > r.right() + selected_reach)
+      continue;
+    const bool inside = pos.x() <= r.right();
+    if(inside && (!under.note || v->isSelected()
+                  || (!under.note->isSelected() && v->pos().x() > under.note->pos().x())))
+      under.note = v;
+    const double endDistance = std::abs(pos.x() - r.right());
+    // Most of a short note is still there to move it
+    if(inside && endDistance > r.width() / 3.)
+      continue;
+    if(endDistance <= endAt)
+    {
+      endAt = endDistance;
+      end = {v, true};
+    }
+    if(v->isSelected() && endDistance <= selectedAt)
+    {
+      selectedAt = endDistance;
+      selected = {v, true};
+    }
+  }
+  return selected.note ? selected : end.note ? end : under;
+}
+
+bool Presenter::takesMouse(QPointF scenePos) const
+{
+  return pick(m_view->mapFromScene(scenePos)).note;
+}
+
 void Presenter::updateNote(NoteView& v)
 {
   const auto noteRect = v.computeRect();

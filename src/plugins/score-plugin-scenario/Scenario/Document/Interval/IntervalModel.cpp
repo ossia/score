@@ -4,6 +4,7 @@
 #include "IntervalModel.hpp"
 
 #include <Process/Dataflow/NodeItemGeometry.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
@@ -83,6 +84,7 @@ IntervalModel::IntervalModel(
   setHeightPercentage(yPos);
 
   outlet->setPropagate(true);
+  makeOtherPorts();
 }
 
 IntervalModel::~IntervalModel()
@@ -361,6 +363,30 @@ void IntervalModel::setScenes(const std::optional<Process::SceneSettings>& s, bo
   updateSceneModels();
   showSceneMarkers();
   scenesChanged();
+}
+
+void IntervalModel::makeOtherPorts()
+{
+  if(m_graphal)
+    return;
+  static constexpr int firstId = 100;
+  using enum Process::PortType;
+  for(int i = 0; const auto type : {Midi, Texture, Geometry})
+  {
+    const auto name = Process::portTypeKey(type);
+    const Id<Process::Port> id{firstId + i};
+    if(auto& in = otherInlets[i]; !in)
+      in.reset(static_cast<Process::Inlet*>(
+          Process::makePort(true, type, name + QStringLiteral(" In"), id, this)));
+    if(auto& out = otherOutlets[i]; !out)
+    {
+      out.reset(static_cast<Process::Outlet*>(
+          Process::makePort(false, type, name + QStringLiteral(" Out"), id, this)));
+      if(out)
+        out->setPropagate(true);
+    }
+    i++;
+  }
 }
 
 SceneModel* IntervalModel::sceneModel(const Id<Process::Scene>& scene) const noexcept
@@ -1253,14 +1279,23 @@ void IntervalModel::swapSlots(int pos1, int pos2, Slot::RackView v)
   slotsSwapped(pos1, pos2, v);
 }
 
+//! Shown in the nodal slots, which are there for it. The outputs of a clip are not
+//! what they are for: they come with any sound.
+static bool needsNodalSlot(const Process::ProcessModel& p) noexcept
+{
+  return (p.flags() & Process::ProcessFlags::TimeIndependent)
+         && !(p.madeByParent() && p.outlets().empty());
+}
+
 void IntervalModel::on_addProcess(Process::ProcessModel& p)
 {
+  const auto isNodal = [](const auto& slt) { return slt.nodal; };
   if(!(p.flags() & Process::ProcessFlags::TimeIndependent))
   {
     m_fullView.push_back(FullSlot{p.id()});
     slotAdded({m_fullView.size() - 1, Slot::FullView});
   }
-  else
+  else if(needsNodalSlot(p) || ossia::any_of(m_smallView, isNodal))
   {
     const auto smallNodalSlot
         = ossia::find_if(m_smallView, [](const auto& slt) { return slt.nodal; });
@@ -1303,7 +1338,8 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
 
   con(metadata(), &score::ModelMetadata::ColorChanged, &p.metadata(),
       &score::ModelMetadata::setColor);
-  p.metadata().setColor(metadata().getColor());
+  if(!(p.flags() & Process::ProcessFlags::KeepsColor))
+    p.metadata().setColor(metadata().getColor());
 }
 
 void IntervalModel::on_removingProcess(const Process::ProcessModel& p)
@@ -1332,7 +1368,7 @@ void IntervalModel::on_removingProcess(const Process::ProcessModel& p)
   // The nodal slots go away with the last time-independent process. The slot's
   // own list can be stale: a process's flags can change after it was added.
   const bool nodesRemain = ossia::any_of(processes, [&](const auto& proc) {
-    return &proc != &p && (proc.flags() & Process::ProcessFlags::TimeIndependent);
+    return &proc != &p && needsNodalSlot(proc);
   });
 
   if(const auto smallNodalSlot

@@ -9,13 +9,16 @@
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/InletSources.hpp>
+#include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/UserPorts.hpp>
 #include <Process/ExpandMode.hpp>
 #include <Process/PresetHelpers.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <LocalTree/ProcessComponent.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/ComponentUtils.hpp>
 #include <score/model/path/Path.hpp>
@@ -103,7 +106,7 @@ ProcessModel::ProcessModel(
     TimeVal duration, const Id<ProcessModel>& id, const QString& name, QObject* parent)
     : Entity{id, name, parent}
     , m_duration{std::move(duration)}
-    , m_slotHeight{300}
+    , m_slotHeight{DefaultSlotHeight}
     , m_loopDuration{m_duration}
     , m_size{200, 100}
     , m_loops{false}
@@ -645,7 +648,7 @@ bool isInMixedGraph(const Outlet& outlet) noexcept
   return mixer && mixer->mixesGraphs();
 }
 
-static bool leavesClipByCable(const Outlet& outlet) noexcept
+bool isCabledToOutputs(const Outlet& outlet) noexcept
 {
   if(outlet.type() == PortType::Message || outlet.cables().empty())
     return false;
@@ -656,18 +659,45 @@ static bool leavesClipByCable(const Outlet& outlet) noexcept
         = cable && cable->enabled() ? cable->sink().try_find(doc->context()) : nullptr;
     const auto block
         = sink ? qobject_cast<const ProcessModel*>(sink->parent()) : nullptr;
-    return block && block->madeByParent()
-           && !qobject_cast<const ProcessModel*>(block->parent());
+    return block && block->madeByParent();
   });
 }
 
 bool isSentToParent(const Outlet& outlet) noexcept
 {
-  return outlet.propagate() && !leavesClipByCable(outlet);
+  return outlet.propagate() && !isCabledToOutputs(outlet);
 }
 
 bool isPropagated(const Outlet& outlet) noexcept
 {
   return isSentToParent(outlet) && !(isInMixedGraph(outlet) && hasCableOn(outlet));
+}
+
+bool isMarkedPropagated(const Outlet& outlet) noexcept
+{
+  return outlet.propagate() || isCabledToOutputs(outlet);
+}
+
+static const UserPorts* outputsAround(const Outlet& outlet) noexcept
+{
+  const auto process = qobject_cast<const ProcessModel*>(outlet.parent());
+  const auto container = process ? parentProcess(process) : nullptr;
+  const auto ports = container ? container->userPorts() : nullptr;
+  return ports && ports->hasOutputs() ? ports : nullptr;
+}
+
+bool leavesByOutputs(const Outlet& outlet) noexcept
+{
+  return outputsAround(outlet);
+}
+
+void setPropagates(
+    const Outlet& outlet, bool propagates, const score::DocumentContext& ctx)
+{
+  if(isMarkedPropagated(outlet) == propagates)
+    return;
+  const auto ports = outputsAround(outlet);
+  if(!ports || !ports->setPropagates(outlet, propagates, ctx))
+    CommandDispatcher<>{ctx.commandStack}.submit<SetPropagate>(outlet, propagates);
 }
 }

@@ -1,11 +1,18 @@
 #pragma once
+#include <Process/ProcessFlags.hpp>
+
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 
 #include <score/command/Command.hpp>
 #include <score/model/ColorReference.hpp>
+#include <score/model/Identifier.hpp>
 #include <score/model/path/Path.hpp>
 #include <score/model/path/PathSerialization.hpp>
 
+namespace Process
+{
+class ProcessModel;
+}
 namespace Scenario
 {
 namespace Command
@@ -37,12 +44,22 @@ public:
       , m_newColor{newColor}
   {
     m_oldColor = obj.metadata().getColor();
+    if constexpr(requires { obj.processes; })
+      for(const auto& p : obj.processes)
+        if(p.flags() & Process::ProcessFlags::KeepsColor)
+          m_oldProcesses.emplace_back(p.id(), p.metadata().getColor());
   }
 
   void undo(const score::DocumentContext& ctx) const override
   {
-    if(auto obj = m_path.try_find(ctx))
-      obj->metadata().setColor(m_oldColor);
+    auto obj = m_path.try_find(ctx);
+    if(!obj)
+      return;
+    obj->metadata().setColor(m_oldColor);
+    if constexpr(requires { obj->processes; })
+      for(const auto& [id, color] : m_oldProcesses)
+        if(const auto it = obj->processes.find(id); it != obj->processes.end())
+          it->metadata().setColor(color);
   }
 
   void redo(const score::DocumentContext& ctx) const override
@@ -54,16 +71,18 @@ public:
 protected:
   void serializeImpl(DataStreamInput& s) const override
   {
-    s << m_path << m_oldColor << m_newColor;
+    s << m_path << m_oldColor << m_newColor << m_oldProcesses;
   }
 
   void deserializeImpl(DataStreamOutput& s) override
   {
-    s >> m_path >> m_oldColor >> m_newColor;
+    s >> m_path >> m_oldColor >> m_newColor >> m_oldProcesses;
   }
 
 private:
   Path<T> m_path;
+  //! Of those that have their own, which take the new one too
+  std::vector<std::pair<Id<Process::ProcessModel>, score::ColorRef>> m_oldProcesses;
   score::ColorRef m_newColor;
   score::ColorRef m_oldColor;
 };

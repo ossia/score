@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
@@ -81,6 +82,12 @@ class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
 public:
   std::unique_ptr<Process::AudioInlet> inlet;
   std::unique_ptr<Process::AudioOutlet> outlet;
+  //! What goes in and out besides the sound: MIDI, textures, geometries. They are always
+  //! there, null if the application has no such type. Saved once they are used.
+  //! @{
+  std::array<std::unique_ptr<Process::Inlet>, 3> otherInlets;
+  std::array<std::unique_ptr<Process::Outlet>, 3> otherOutlets;
+  //! @}
 
   /** Properties of the class **/
   score::EntityMap<Process::ProcessModel, true> processes;
@@ -492,6 +499,7 @@ private:
   //! The full view goes as far as them
   void showSceneMarkers();
   void updateSceneModels();
+  void makeOtherPorts();
   void on_sceneProcess(const Process::ProcessModel&);
 
   // Model for the full view.

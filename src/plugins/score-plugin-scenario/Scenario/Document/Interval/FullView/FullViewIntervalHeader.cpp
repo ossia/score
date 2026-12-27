@@ -8,10 +8,16 @@
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalView.hpp>
 
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
+
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/WidgetWrapper.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <QGraphicsScene>
+#include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QPainter>
 #include <QPoint>
@@ -42,5 +48,16 @@ QRectF FullViewIntervalHeader::boundingRect() const
 void FullViewIntervalHeader::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
+}
+
+void FullViewIntervalHeader::mousePressEvent(QGraphicsSceneMouseEvent* event)
+{
+  // It is over the signs of the triggers
+  if(ossia::any_of(scene()->items(event->scenePos()), [](const QGraphicsItem* item) {
+       return item->type() == ItemType::Trigger;
+     }))
+    event->ignore();
+  else
+    IntervalHeader::mousePressEvent(event);
 }
 }

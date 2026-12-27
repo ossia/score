@@ -557,6 +557,27 @@ static const Process::Inlets& nodeInlets(const Process::ProcessModel& proc) noex
   return ports && ports->inletsHaveOwnNode() ? none : proc.inlets();
 }
 
+SharedPorts::~SharedPorts() = default;
+
+std::pair<ossia::node_ptr, ossia::inlet_ptr> SharedPorts::sink(const Id<Process::Port>&)
+{
+  return {};
+}
+
+ossia::small_vector<SharedPorts*, 2>
+SetupContext::findSharedPorts(const QObject& object) const noexcept
+{
+  ossia::small_vector<SharedPorts*, 2> res;
+  for(auto p = object.parent(); p; p = p->parent())
+  {
+    if(const auto it = sharedPorts.find(p); it != sharedPorts.end())
+      res.push_back(it->second);
+    if(qobject_cast<const Process::ProcessModel*>(p))
+      break;
+  }
+  return res;
+}
+
 void SetupContext::register_node(
     const Process::ProcessModel& proc, const std::shared_ptr<ossia::graph_node>& node)
 {

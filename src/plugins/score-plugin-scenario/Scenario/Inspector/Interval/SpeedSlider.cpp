@@ -11,7 +11,6 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/StyleSheets.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <QApplication>
 #include <QFontMetrics>

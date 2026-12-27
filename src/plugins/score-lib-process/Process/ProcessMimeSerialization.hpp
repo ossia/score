@@ -25,6 +25,10 @@ inline constexpr auto scenariodata()
 {
   return "application/x-score-scenariodata";
 }
+inline constexpr auto clips()
+{
+  return "application/x-score-clips";
+}
 }
 }
 

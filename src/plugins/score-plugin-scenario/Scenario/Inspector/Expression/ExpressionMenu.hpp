@@ -6,12 +6,14 @@
 #include <QMenu>
 #include <QObject>
 
+#include <score_plugin_scenario_export.h>
+
 #include <verdigris>
 
 namespace Scenario
 {
 // TODO use me with condition also.
-class ExpressionMenu : public QObject
+class SCORE_PLUGIN_SCENARIO_EXPORT ExpressionMenu : public QObject
 {
   W_OBJECT(ExpressionMenu)
 public:
@@ -37,6 +39,7 @@ public:
   QAction* editAction{};
 
 public:
-  void expressionChanged(QString arg_1) W_SIGNAL(expressionChanged, arg_1);
+  void expressionChanged(QString arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, expressionChanged, arg_1)
 };
 }

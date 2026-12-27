@@ -18,11 +18,14 @@
 #include <Library/ProcessesItemModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Dataflow/Outputs.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/RuntimeDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 #include <array>
 
@@ -121,14 +124,37 @@ static void chainAfterOutlet(
     const Process::Outlet& src, const Process::Inlet& new_inlet,
     const Process::ProcessModel& proc)
 {
-  const bool branch = !src.cables().empty();
-  const auto routing = outletRouting(src);
+  const auto& ctx = score::IDocument::documentContext(src);
+  const auto new_outlet = firstOutletOfType(proc, src.type());
+  const bool branch
+      = !new_outlet
+        || ossia::any_of(src.cables(), [&](const Path<Process::Cable>& path) {
+             const auto cable = path.try_find(ctx);
+             const auto sink = cable ? cable->sink().try_find(ctx) : nullptr;
+             return !sink || !Dataflow::isOfOutputs(*sink);
+           });
+  auto routing = outletRouting(src);
 
-  m.createCable(sm, src, new_inlet, Process::CableType::ImmediateGlutton);
+  if(!branch && !src.cables().empty())
+  {
+    // Its place at the outputs is for the new one
+    std::vector<std::pair<const Process::Port*, Process::CableType>> leaving;
+    for(const auto& path : src.cables())
+      if(const auto cable = path.try_find(ctx); cable && cable->enabled())
+        leaving.emplace_back(&cable->sink().find(ctx), cable->type());
+    Dataflow::removeFromOutputs(m, src);
+    m.createCable(sm, src, new_inlet, Process::CableType::ImmediateGlutton);
+    for(const auto& [sink, type] : leaving)
+      m.createCable(sm, *new_outlet, *sink, type);
+    routing.propagate.reset();
+  }
+  else
+  {
+    m.createCable(sm, src, new_inlet, Process::CableType::ImmediateGlutton);
+  }
 
   if(branch)
     return;
-  if(auto new_outlet = firstOutletOfType(proc, src.type()))
   {
     applyOutletRouting(m, *new_outlet, routing);
     if(routing.address != State::AddressAccessor{})
@@ -257,7 +283,8 @@ QPointF newChildPosition(const Process::ProcessHost& host) noexcept
 {
   QPointF pos{20., 20.};
   for(const auto& child : host.childProcesses())
-    pos.setX(std::max(pos.x(), positionAfterChild(child).x()));
+    if(!child.madeByParent())
+      pos.setX(std::max(pos.x(), positionAfterChild(child).x()));
   return pos;
 }
 

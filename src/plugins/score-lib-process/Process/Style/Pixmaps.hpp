@@ -64,6 +64,7 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 
   QPixmap record_off;
   QPixmap record_on;
+  QPixmap recording;
 
   QPixmap snapshot_off;
   QPixmap snapshot_on;

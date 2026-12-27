@@ -596,11 +596,13 @@ TEST_CASE("Effect sequencer: what propagates in a lane plays there", "[effects][
       cable_out_of(*doc, out)->setEnabled(false);
       p.sync();
       p.run(step);
-      CHECK(p.heard.back() == (propagated ? 0.5 : 0.));
-      propagate(*doc, out, !propagated);
+      // A cable to the outputs takes the place of the propagation for good
+      CHECK_FALSE(out.propagate());
+      CHECK(p.heard.back() == 0.);
+      propagate(*doc, out, true);
       p.sync();
       p.run(step);
-      CHECK(p.heard.back() == (propagated ? 0. : 0.5));
+      CHECK(p.heard.back() == 0.5);
       doc->commandStack().undo();
       cable_out_of(*doc, out)->setEnabled(true);
       p.sync();
