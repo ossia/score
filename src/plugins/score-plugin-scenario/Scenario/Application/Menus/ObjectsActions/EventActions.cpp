@@ -36,6 +36,22 @@
 
 namespace Scenario
 {
+namespace
+{
+//! The states of a clip are selected in its full view, which is not focused as
+//! a scenario is.
+const ScenarioInterface* scenarioOfSelection(const score::DocumentContext& ctx)
+{
+  for(const auto& obj : ctx.selectionStack.currentSelection())
+    if(qobject_cast<const StateModel*>(obj.data())
+       || qobject_cast<const EventModel*>(obj.data())
+       || qobject_cast<const TimeSyncModel*>(obj.data()))
+      if(const auto scenario = dynamic_cast<const ScenarioInterface*>(obj->parent()))
+        return scenario;
+  return focusedScenarioInterface(ctx);
+}
+}
+
 EventActions::EventActions(ScenarioApplicationPlugin* parent)
     : m_parent{parent}
     , m_triggerCommandFactory{
@@ -135,7 +151,7 @@ void EventActions::addTriggerToTimeSync()
 {
 
   auto& ctx = m_parent->currentDocument()->context();
-  auto si = focusedScenarioInterface(ctx);
+  auto si = scenarioOfSelection(ctx);
   if(!si)
     return;
 
@@ -186,7 +202,7 @@ void EventActions::addTriggerToTimeSync()
 
 void EventActions::addCondition()
 {
-  auto si = focusedScenarioInterface(m_parent->currentDocument()->context());
+  auto si = scenarioOfSelection(m_parent->currentDocument()->context());
   if(!si)
     return;
 
@@ -215,7 +231,7 @@ void EventActions::addCondition()
 
 void EventActions::removeCondition()
 {
-  auto si = focusedScenarioInterface(m_parent->currentDocument()->context());
+  auto si = scenarioOfSelection(m_parent->currentDocument()->context());
   if(!si)
     return;
 
@@ -244,7 +260,7 @@ void EventActions::removeCondition()
 
 void EventActions::removeTriggerFromTimeSync()
 {
-  auto si = focusedScenarioInterface(m_parent->currentDocument()->context());
+  auto si = scenarioOfSelection(m_parent->currentDocument()->context());
   if(!si)
     return;
 
@@ -274,9 +290,12 @@ void EventActions::removeTriggerFromTimeSync()
     }
   }
 
+  const auto& sync = *selectedTimeSyncs.front();
+  if(!sync.active())
+    return;
+
   auto cmd = m_triggerCommandFactory.make(
-      &Scenario::Command::TriggerCommandFactory::make_removeTriggerCommand,
-      **selectedTimeSyncs.begin());
+      &Scenario::Command::TriggerCommandFactory::make_removeTriggerCommand, sync);
 
   if(cmd)
     dispatcher().submit(cmd);
