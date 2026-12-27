@@ -14,13 +14,13 @@
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/Expression/ExpressionEditorWidget.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
+#include <Scenario/Inspector/ParentLink.hpp>
 #include <Scenario/Inspector/TimeSync/TriggerInspectorWidget.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Inspector/InspectorHeader.hpp>
 #include <Inspector/InspectorWidgetBase.hpp>
-#include <Inspector/ObjectLink.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 
 #include <score/model/Skin.hpp>
@@ -37,7 +37,6 @@
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
-#include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SignalUtils.hpp>
 
@@ -211,32 +210,18 @@ EventInspectorWidget::EventInspectorWidget(
   // The sync the event is in
   {
     auto section = new Inspector::Section{tr("Sync"), this};
-    auto holder = new QWidget;
-    auto holderLay = new score::MarginLess<QHBoxLayout>{holder};
-    auto show = [this, holderLay] {
+    auto link = new ParentLink{QStringLiteral("ParentSync"), m_selectionDispatcher};
+    auto show = [this, link] {
       // Called late: the event can be gone
       if(!m_model)
         return;
-      const auto* scenar = dynamic_cast<const ScenarioInterface*>(m_model->parent());
-      if(!scenar)
-        return;
-      while(auto* item = holderLay->takeAt(0))
-      {
-        delete item->widget();
-        delete item;
-      }
-      auto* sync = scenar->findTimeSync(m_model->timeSync());
-      if(!sync)
-        return;
-      auto link
-          = new Inspector::ObjectLink{sync->metadata(), *sync, m_selectionDispatcher};
-      link->setObjectName(QStringLiteral("ParentSync"));
-      holderLay->addWidget(link);
+      if(const auto* scenar = dynamic_cast<const ScenarioInterface*>(m_model->parent()))
+        link->setParentObject(scenar->findTimeSync(m_model->timeSync()));
     };
     show();
     // Once the command that moves the event is done with both syncs
-    con(object, &EventModel::timeSyncChanged, holder, show, Qt::QueuedConnection);
-    section->rows().addRow(tr("Belongs to"), holder);
+    con(object, &EventModel::timeSyncChanged, link, show, Qt::QueuedConnection);
+    section->rows().addRow(tr("Belongs to"), link);
     m_properties.push_back(section);
   }
 
