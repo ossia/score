@@ -3,6 +3,7 @@
 
 #include <QGraphicsSceneMouseEvent>
 #include <QGuiApplication>
+#include <QTimerEvent>
 
 #include <cmath>
 #include <wobjectimpl.h>
@@ -25,6 +26,25 @@ QGraphicsPixmapButton::QGraphicsPixmapButton(
 
   if(std::fmod(qGuiApp->devicePixelRatio(), 1.0f) != 0.f)
     this->setTransformationMode(Qt::SmoothTransformation);
+}
+
+void QGraphicsPixmapButton::setBlinking(bool b)
+{
+  if(b == m_blinking.isActive())
+    return;
+  if(b)
+    m_blinking.start(250, this);
+  else
+    m_blinking.stop();
+  setOpacity(1.);
+}
+
+void QGraphicsPixmapButton::timerEvent(QTimerEvent* event)
+{
+  if(event->timerId() == m_blinking.timerId())
+    setOpacity(opacity() < 1. ? 1. : 0.3);
+  else
+    QObject::timerEvent(event);
 }
 
 void QGraphicsPixmapButton::mousePressEvent(QGraphicsSceneMouseEvent* event)

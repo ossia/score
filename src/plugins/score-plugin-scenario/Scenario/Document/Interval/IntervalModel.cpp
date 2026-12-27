@@ -4,6 +4,7 @@
 #include "IntervalModel.hpp"
 
 #include <Process/Dataflow/NodeItemGeometry.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -773,6 +774,15 @@ void IntervalModel::setExecuting(bool m)
     else
       stopExecution();
   }
+}
+
+void IntervalModel::setWaiting(bool start, bool stop)
+{
+  if(start == m_startWaits && stop == m_stopWaits)
+    return;
+  m_startWaits = start;
+  m_stopWaits = stop;
+  waitingChanged();
 }
 
 void IntervalModel::setStartMarker(TimeVal t)

@@ -2,6 +2,7 @@
 #include <score/graphics/widgets/Constants.hpp>
 #include <score/widgets/Pixmap.hpp>
 
+#include <QBasicTimer>
 #include <QGraphicsItem>
 #include <QObject>
 
@@ -17,7 +18,9 @@ class SCORE_LIB_BASE_EXPORT QGraphicsPixmapButton final
 {
   W_OBJECT(QGraphicsPixmapButton)
   SCORE_GRAPHICS_ITEM_TYPE(130)
-  const QPixmap m_pressed, m_released;
+  QPixmap m_pressed, m_released;
+  QBasicTimer m_blinking;
+  bool m_releasedInside{};
 
 public:
   QGraphicsPixmapButton(QPixmap pressed, QPixmap released, QGraphicsItem* parent);
@@ -25,7 +28,12 @@ public:
 public:
   void clicked() E_SIGNAL(SCORE_LIB_BASE_EXPORT, clicked)
 
+  //! What it does was asked, and waits to happen.
+  void setBlinking(bool b);
+  [[nodiscard]] bool blinking() const noexcept { return m_blinking.isActive(); }
+
 protected:
+  void timerEvent(QTimerEvent* event) override;
   void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
