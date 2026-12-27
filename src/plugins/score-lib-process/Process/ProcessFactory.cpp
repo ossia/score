@@ -168,6 +168,12 @@ std::function<void(const ProcessModel&)>& fullViewHandler()
 }
 }
 
+bool LayerFactory::dropOnNode(
+    const Process::ProcessModel&, const QMimeData&, const score::DocumentContext&) const
+{
+  return false;
+}
+
 void showFullView(const ProcessModel& proc)
 {
   // Queued: the request often comes from an item of the view it replaces,

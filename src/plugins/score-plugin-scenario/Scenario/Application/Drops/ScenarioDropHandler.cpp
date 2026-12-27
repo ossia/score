@@ -4,13 +4,19 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/TimeSync/SetAutoTrigger.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 #include <Scenario/Process/ScenarioView.hpp>
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QPointer>
 #include <QUrl>
+
+#include <Magnetism/MagnetismAdjuster.hpp>
+
+#include <algorithm>
 namespace Scenario
 {
 
@@ -277,7 +283,24 @@ bool DropHandlerList::drop(
 
 IntervalDropHandler::~IntervalDropHandler() { }
 
+bool IntervalDropHandler::canDrop(
+    const score::DocumentContext&, const Scenario::IntervalModel&,
+    const QMimeData&) const
+{
+  return false;
+}
+
 IntervalDropHandlerList::~IntervalDropHandlerList() { }
+
+bool IntervalDropHandlerList::canDrop(
+    const score::DocumentContext& ctx, const Scenario::IntervalModel& cst,
+    const QMimeData& mime) const
+{
+  for(const auto& fact : *this)
+    if(fact.canDrop(ctx, cst, mime))
+      return true;
+  return false;
+}
 
 bool IntervalDropHandlerList::drop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& cst, QPointF pos,

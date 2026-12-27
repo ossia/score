@@ -3,6 +3,7 @@
 
 #include <QGraphicsItem>
 #include <QGraphicsSceneDragDropEvent>
+#include <QPointer>
 #include <QRect>
 
 #include <score_lib_process_export.h>
@@ -16,6 +17,7 @@ class QWidget;
 class QMimeData;
 namespace Process
 {
+class LayerPresenter;
 class SCORE_LIB_PROCESS_EXPORT LayerView
     : public QObject
     , public QGraphicsItem
@@ -43,6 +45,13 @@ public:
 
   //! A picture of a part of the view
   virtual QPixmap pixmap(const QRectF& area) noexcept;
+
+  //! What the edit actions are for while this view has the keyboard, wherever it
+  //! is shown: see LayerPresenter::takeEditActions.
+  LayerPresenter* editor() const noexcept;
+  void setEditor(LayerPresenter* p) noexcept;
+  //! What was clicked last in the scene, rather than its title, a port...
+  bool hasKeyboard() const noexcept;
 
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
@@ -89,6 +98,12 @@ public:
 
 protected:
   virtual void paint_impl(QPainter*) const = 0;
+  //! What paint_impl has to draw: during playback, often only the strip under
+  //! the play head.
+  QRectF exposedRect() const noexcept
+  {
+    return m_exposed.isEmpty() ? boundingRect() : m_exposed;
+  }
   virtual void heightChanged(qreal);
   virtual void widthChanged(qreal);
 
@@ -102,6 +117,8 @@ protected:
   void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
+  QRectF m_exposed;
+  QPointer<QObject> m_editor;
   qreal m_height{};
   qreal m_width{};
   bool m_dropPresetOverlay{false};

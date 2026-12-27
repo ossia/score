@@ -344,6 +344,8 @@ public:
   {
     // Before any early return: the inlets are cleared once the node has run.
     read_controls();
+    if(tk.discontinuity)
+      reset();
 
     const auto [tick_start, length] = st.timings(tk);
     if(length <= 0)

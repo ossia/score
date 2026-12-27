@@ -11,6 +11,7 @@
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/File.hpp>
+#include <score/tools/ThreadPool.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -332,6 +333,30 @@ std::shared_ptr<const WaveformSummary> AudioFile::waveformSummary() const noexce
 
   m_summary = std::move(s);
   return m_summary;
+}
+
+std::shared_ptr<const WaveformOverview> AudioFile::overview(
+    const std::shared_ptr<AudioFile>& file, bool& pending)
+{
+  pending = false;
+  if(!file)
+    return {};
+  if(file->m_overviewState.load(std::memory_order_acquire) == OverviewState::Done)
+    return file->m_overview;
+
+  pending = true;
+  // Decoded first: what it is made from only exists then.
+  if(!file->finishedDecoding())
+    return {};
+  auto expected = OverviewState::None;
+  if(file->m_overviewState.compare_exchange_strong(
+         expected, OverviewState::Requested, std::memory_order_acq_rel))
+    score::TaskPool::instance().post([file] {
+      if(const auto summary = file->waveformSummary())
+        file->m_overview = std::make_shared<const WaveformOverview>(*summary);
+      file->m_overviewState.store(OverviewState::Done, std::memory_order_release);
+    });
+  return {};
 }
 
 std::optional<double> AudioFile::knownTempo() const noexcept

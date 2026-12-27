@@ -110,6 +110,11 @@ private:
 };
 
 QVariant valueColumnData(const MessageItemModel::node_type& node, int role);
+//! How a value is written and edited in a list of messages
+QVariant valueData(const ossia::value& value, int role);
+//! Whether an address is found, as its color and in its tooltip
+QVariant
+addressData(const State::Address& address, int role, const score::DocumentContext& ctx);
 }
 
 DEFAULT_MODEL_METADATA(Scenario::MessageItemModel, "Message item model")

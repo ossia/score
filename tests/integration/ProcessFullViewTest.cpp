@@ -794,8 +794,13 @@ TEST_CASE("The keys of the pattern editor work in its full view", "[integration]
 
     auto swapped = first;
     std::swap(swapped[0], swapped[1]);
+    // In a narrow window the lane panel is asked for
+    if(auto b = editor->findChild<QToolButton*>("ShowLanePanel"); b && b->isVisible())
+      b->setChecked(true);
+    spin(100);
     auto field = editor->lanePanel()->findChild<QPushButton*>();
     REQUIRE(field);
+    REQUIRE(field->isVisible());
     for(QWidget* w :
         std::initializer_list<QWidget*>{&pres.view().view(), &button("Random"), field})
     {
@@ -2374,7 +2379,8 @@ TEST_CASE(
       Scenario::Command::Macro m{
           new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
       auto proc = m.createProcessInNewSlot(box, keyNamed(*doc, name), {});
-      auto after = m.createProcessInNewSlot(box, keyNamed(*doc, "Audio Merger"), {});
+      auto after = m.createProcessInNewSlot(
+          box, keyNamed(*doc, "Nodal"), {});
       m.commit();
       REQUIRE(proc);
       REQUIRE(after);
@@ -2398,9 +2404,12 @@ TEST_CASE(
         CHECK(showsPort(pres, outlet));
         if(!wired)
           return;
+        // A lane has cables as well
+        REQUIRE(outlet.cables().size() == 1);
         const auto& cables = pres.context().dataflow.cables();
-        REQUIRE(cables.size() == 1);
-        const auto cable = cables.begin()->second;
+        const auto it = cables.find(&outlet.cables()[0].find(doc->context()));
+        REQUIRE(it != cables.end());
+        const auto cable = it->second;
         REQUIRE(cable);
         CHECK(cable->isVisible());
         CHECK(cable->source() == pres.context().dataflow.ports().at(&outlet));
@@ -2434,6 +2443,24 @@ TEST_CASE(
       inSlot("back in its slot");
     }
   });
+}
+
+namespace
+{
+struct PaintedRegion : QObject
+{
+  QRegion region;
+  int count{};
+  bool eventFilter(QObject*, QEvent* e) override
+  {
+    if(e->type() == QEvent::Paint)
+    {
+      region |= static_cast<QPaintEvent*>(e)->region();
+      count++;
+    }
+    return false;
+  }
+};
 }
 
 namespace
@@ -2506,6 +2533,10 @@ TEST_CASE(
       const auto undos = doc->commandStack().undoable().size();
       auto& zoomTools = pres.view().zoomTools();
       CHECK(!zoomTools.isHidden());
+      // In the document's tools only
+      CHECK(ossia::none_of(pres.view().scene().items(), [](QGraphicsItem* item) {
+        return dynamic_cast<score::ZoomItem*>(item) && item->isVisible();
+      }));
       int shown = 0;
       for(auto act : zoomTools.actions())
         shown += act->isVisible() && !act->isSeparator();
@@ -2672,6 +2703,8 @@ TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][
     auto doc = score::test::new_document(ctx);
     auto& pres = presenterOf(*doc);
     auto& base = score::test::base_interval(*doc);
+    // Wide enough for the address
+    doc->view()->widget()->window()->resize(1600, 900);
     auto back = qobject_cast<QToolButton*>(doc->view()->centralViews().backWidget());
     REQUIRE(back);
     // Nothing holds the root

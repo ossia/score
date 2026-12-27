@@ -42,6 +42,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProjectConsolidationDialog.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProjectFilesApplicationPlugin.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Focus/FocusDispatcher.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/FullViewIcon.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/HeaderDelegate.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/LayerPresenter.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/LayerView.hpp"
@@ -208,6 +209,7 @@ set(PROCESS_SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/State/MessageNodeSerialization.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ApplicationPlugin.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/FullViewIcon.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/HeaderDelegate.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessFactory.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Thumbnail.cpp"

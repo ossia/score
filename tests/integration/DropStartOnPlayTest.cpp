@@ -6,6 +6,10 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DropChooser.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Platform.hpp>
+#include <score_test/Project.hpp>
 
 #include <State/MessageListSerialization.hpp>
 
@@ -40,6 +44,8 @@
 
 #include <score/document/DocumentContext.hpp>
 #include <score/graphics/widgets/QGraphicsSelectablePixmapToggle.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+#include <score/selection/SelectionStack.hpp>
 #include <score/serialization/MimeVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -62,6 +68,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -150,7 +157,7 @@ void sendDrop(Scenario::ScenarioPresenter& pres, QPointF pos, QMimeData& mime)
   ev.setMimeData(&mime);
   ev.setModifiers(QGuiApplication::keyboardModifiers());
   view.scene()->sendEvent(&view, &ev);
-  QApplication::processEvents();
+  score::test::settle();
 }
 
 void dropProcess(Scenario::ScenarioPresenter& pres, QPointF pos)
@@ -262,6 +269,42 @@ TEST_CASE(
     QApplication::processEvents();
     CHECK(scenario.intervals.size() == intervals_before);
     CHECK(triggers(scenario).empty());
+  });
+}
+
+TEST_CASE(
+    "A process which is dropped is what the next key is about",
+    "[integration][scenario][drop][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*root.processes.begin());
+    auto& stack = doc->context().selectionStack;
+
+    score::SelectionDispatcher{stack}.select(scenario.startEvent());
+    const auto before = intervalIds(scenario);
+    dropProcess(rootScenarioPresenter(ctx, *doc, scenario), {300., 60.});
+    const Scenario::IntervalModel* itv{};
+    for(auto& i : scenario.intervals)
+      if(!ossia::contains(before, i.id()))
+        itv = &i;
+    REQUIRE(itv);
+    REQUIRE(itv->processes.size() == 1);
+    CHECK(itv->processes.begin()->selection.get());
+    CHECK_FALSE(scenario.startEvent().selection.get());
+
+    score::SelectionDispatcher{stack}.select(scenario.startEvent());
+    QMimeData mime;
+    Mime<Process::ProcessData>::Serializer{mime}.serialize(Process::ProcessData{
+        Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), "Scenario", {}});
+    REQUIRE(ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(
+        doc->context(), root, {}, mime));
+    REQUIRE(root.processes.size() == 2);
+    for(const auto& p : root.processes)
+      CHECK(p.selection.get() == (&p != &scenario));
+    CHECK_FALSE(scenario.startEvent().selection.get());
   });
 }
 

@@ -17,6 +17,7 @@ namespace Process
 {
 class DefaultHeaderDelegate;
 }
+class QMimeData;
 namespace Scenario
 {
 //! Space kept above the full view interval, for the time signature bar.
@@ -59,6 +60,8 @@ public:
 
   const std::vector<SlotPresenter>& getSlots() const { return m_slots; }
   double on_playPercentageChanged(double t);
+  //! Where the slot of a process is in the scene. Empty if it has none.
+  [[nodiscard]] QRectF slotRect(const Process::ProcessModel& proc) const;
 
   MusicalGrid& grid() const noexcept;
 
@@ -81,7 +84,13 @@ public:
 private:
   void updateTimeBars();
   void updateSharedHeight();
+  void updateEmptyPlace();
+  //! What is seen of the interval
+  [[nodiscard]] QRectF shownPart() const;
+  void on_drop(QPointF pos, const QMimeData& mime);
   void pickProcessToAdd();
+  EmptyPlace* m_emptyPlace{};
+  AddLayerZone* m_addLayer{};
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 

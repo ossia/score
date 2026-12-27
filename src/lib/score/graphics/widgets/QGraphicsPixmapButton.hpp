@@ -31,6 +31,9 @@ public:
 public:
   void clicked() E_SIGNAL(SCORE_LIB_BASE_EXPORT, clicked)
 
+  //! Whether it has to be released where it is pressed to be clicked
+  void setReleasedInside(bool b) noexcept { m_releasedInside = b; }
+
   //! What it does was asked, and waits to happen.
   void setBlinking(bool b);
   [[nodiscard]] bool blinking() const noexcept { return m_blinking.isActive(); }

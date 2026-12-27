@@ -81,6 +81,7 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
     interval.restoreSmallView(m_smallView);
   }
   interval.setSmallViewVisible(m_smallViewVisible);
+  interval.restoreFullView(m_fullView);
 }
 
 void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const

@@ -110,7 +110,7 @@ public:
 
   void fillContextMenu(
       QMenu& menu, QPoint pos, QPointF scenepos,
-      const Process::LayerContextMenuManager&) final override
+      const Process::LayerContextMenuManager&) override
   {
     m_curve.fillContextMenu(menu, pos, scenepos);
   }

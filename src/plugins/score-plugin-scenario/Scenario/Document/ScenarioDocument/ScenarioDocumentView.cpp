@@ -160,9 +160,24 @@ std::optional<double> ProcessGraphicsView::timebarX() const noexcept
   return currentView->mapToScene(pctg * whole, 0.).x();
 }
 
+void ProcessGraphicsView::updateTimebar()
+{
+  const auto line = timebarX();
+  if(line == m_drawnTimebar)
+    return;
+
+  const auto* vp = viewport();
+  for(const auto& x : {m_drawnTimebar, line})
+    if(x)
+      viewport()->update(
+          mapFromScene(QPointF{*x, mapToScene(QPoint{}).y()}).x() - 2, 0, 5,
+          vp->height());
+  m_drawnTimebar = line;
+}
+
 void ProcessGraphicsView::drawForeground(QPainter* painter, const QRectF& rect)
 {
-  if(const auto line = timebarX())
+  if(const auto line = m_drawnTimebar)
   {
     const double view_x = *line;
     if(view_x < rect.x() || view_x > rect.x() + rect.width())
@@ -858,16 +873,7 @@ void ScenarioDocumentView::updateBackgroundMode()
   }
 
   const bool opengl = m_context.app.applicationSettings.opengl;
-  bool wantsFullUpdates = false;
-
-  // Necessary to redraw the exec bar correctly...
-  // On non-retina macOS, FullViewportupdate on software is faster than GLWidget -=-
-  // Maybe different on Retina, it has to be checked...
-  if(view().timebarVisible && view().timebarPlaying && !opengl)
-    wantsFullUpdates = true;
-
-  else if(!m_view->m_globalRenderers.empty())
-    wantsFullUpdates = true;
+  const bool wantsFullUpdates = !m_view->m_globalRenderers.empty();
 
   double refreshRate = defaultEditorRefreshRate();
   if(m_transport)
@@ -906,6 +912,8 @@ void ScenarioDocumentView::updateBackgroundMode()
       // m_minimapView->setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
       m_view->setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
       // m_timeRulerView->setViewportUpdateMode(QGraphicsView::NoViewportUpdate);
+      if(m_view->timebarVisible && m_view->timebarPlaying)
+        m_timer = startTimer(refreshRate, Qt::PreciseTimer);
     }
   }
   else
@@ -920,6 +928,7 @@ void ScenarioDocumentView::updateBackgroundMode()
     m_timer = startTimer(refreshRate, Qt::PreciseTimer);
 #endif
   }
+  m_view->updateTimebar();
   m_view->update();
 }
 
@@ -1071,6 +1080,8 @@ void ScenarioDocumentView::timerEvent(QTimerEvent* event)
 {
   // m_minimapView->viewport()->update();
   // m_timeRulerView->viewport()->update();
-  m_view->viewport()->update();
+  m_view->updateTimebar();
+  if(m_view->viewportUpdateMode() != QGraphicsView::SmartViewportUpdate)
+    m_view->viewport()->update();
 }
 }

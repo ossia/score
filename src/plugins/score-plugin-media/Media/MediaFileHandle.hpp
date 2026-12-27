@@ -118,6 +118,11 @@ public:
   //! builds it, nor waits for it. For the GUI thread.
   std::shared_ptr<const WaveformSummary> builtWaveformSummary() const noexcept;
 
+  //! The overview if there is one, for the GUI thread: the first call has it
+  //! made on another thread and returns null, as `pending` tells.
+  static std::shared_ptr<const WaveformOverview>
+  overview(const std::shared_ptr<AudioFile>& file, bool& pending);
+
   //! Get a copy of the audio array, as 32 bit floats, whatever the input format is
   ossia::audio_array getAudioArray() const;
 
@@ -282,6 +287,16 @@ private:
   mutable std::mutex m_summaryMutex;
   mutable std::shared_ptr<const WaveformSummary> m_summary;
   mutable bool m_summaryUnavailable{};
+
+  enum class OverviewState : int8_t
+  {
+    None,
+    Requested,
+    Done
+  };
+  // Written once, before the state says that it is done
+  std::shared_ptr<const WaveformOverview> m_overview;
+  std::atomic<OverviewState> m_overviewState{OverviewState::None};
 
   Handle m_impl;
 };

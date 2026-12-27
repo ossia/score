@@ -1,4 +1,5 @@
 #include <Process/Commands/Properties.hpp>
+#include <Process/Dataflow/NodeItemGeometry.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -7,10 +8,14 @@
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioEditor.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+
+#include <QPointer>
 
 namespace Scenario
 {
@@ -52,6 +57,21 @@ private:
   Scenario::Command::Macro m_macro;
   const Scenario::IntervalModel& m_itv;
 };
+
+bool DropProcessInInterval::canDrop(
+    const score::DocumentContext& ctx, const IntervalModel& cst,
+    const QMimeData& mime) const
+{
+  if(mime.hasFormat("score/object-item-model-index"))
+  {
+    const auto proc = score::unmarshall<Path<Process::ProcessModel>>(
+                          mime.data("score/object-item-model-index"))
+                          .try_find(ctx);
+    return proc
+           && (proc->parent() == &cst || !mime.hasFormat(score::mime::layerdata()));
+  }
+  return ctx.app.interfaces<Process::ProcessDropHandlerList>().canDrop(mime, ctx);
+}
 
 bool DropProcessInInterval::drop(
     const score::DocumentContext& ctx, const IntervalModel& cst, QPointF pos,

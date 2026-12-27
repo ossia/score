@@ -15,6 +15,8 @@
 #include <score/tools/File.hpp>
 #include <score/tools/FilePath.hpp>
 
+#include <ossia-qt/invoke.hpp>
+
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 
@@ -121,8 +123,9 @@ void ProcessModel::loadFile(const QString& file, int stream)
   m_userFilePath = file;
   auto& ctx = score::IDocument::documentContext(*this);
 
-  m_file
-      = AudioFileManager::instance().get(score::locateFilePath(file, ctx), stream, ctx);
+  const auto abspath = score::locateFilePath(file, ctx);
+  m_file = AudioFileManager::instance().get(abspath, stream, ctx);
+  m_missing.watch(abspath, [this] { reload(); });
   AudioFileManager::instance().releaseUnusedMappings();
 
   m_file->on_mediaChanged.connect<&ProcessModel::on_mediaChanged>(*this);

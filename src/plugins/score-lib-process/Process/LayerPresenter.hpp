@@ -8,6 +8,10 @@
 
 #include <score_lib_process_export.h>
 
+#include <optional>
+#include <utility>
+#include <vector>
+
 #include <verdigris>
 class QMenu;
 class QPoint;
@@ -62,6 +66,9 @@ public:
   virtual bool cut();
   virtual bool paste();
   virtual bool remove();
+  //! Whether they act on this object when it is selected: it is in the process,
+  //! or in another one which is edited along with it.
+  [[nodiscard]] virtual bool edits(const QObject& selected) const;
   //! The main view's Select all and Escape, the same way.
   virtual bool selectAll();
   virtual bool deselectAll();
@@ -98,6 +105,12 @@ protected:
   void handlePresetDrop(const QPointF& pt, const QMimeData& mime);
   void handleFileDrop(const QMimeData& mime);
   void requestFocus();
+  //! For a view with a selection of its own (steps, pads...): a click in it
+  //! selects the process and gives it the keyboard, so that the edit actions come
+  //! here, in a slot, a node or alone, and never go to what was selected before.
+  void takeEditActions(LayerView& view);
+  //! What a click there selects: by default the process
+  [[nodiscard]] virtual const ProcessModel& selectedAt(QPointF pos) const;
 
   Process::LayerContext m_context;
   const Process::ProcessModel& m_process;

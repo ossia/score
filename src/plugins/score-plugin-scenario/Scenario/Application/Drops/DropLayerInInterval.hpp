@@ -36,13 +36,16 @@ class DropLayerInInterval final : public IntervalDropHandler
 {
   SCORE_CONCRETE("9df2eac6-6680-43cc-9634-60324416ba04")
 
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const override;
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF p,
       const QMimeData& mime) override;
 
 public:
   //! False if there was nothing to drop, or the process could not move here.
-  static bool perform(
+  SCORE_PLUGIN_SCENARIO_EXPORT static bool perform(
       const IntervalModel& interval, const score::DocumentContext& doc,
       Scenario::Command::Macro& m, const rapidjson::Document& json);
 };

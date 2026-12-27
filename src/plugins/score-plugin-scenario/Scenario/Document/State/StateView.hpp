@@ -19,6 +19,11 @@ class QPainter;
 class QStyleOptionGraphicsItem;
 class QWidget;
 
+namespace score
+{
+struct BrushSet;
+class SimpleTextItem;
+}
 namespace Scenario
 {
 struct StateOverlays;

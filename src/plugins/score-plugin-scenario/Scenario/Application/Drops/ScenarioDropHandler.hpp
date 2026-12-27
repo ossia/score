@@ -1,14 +1,21 @@
 #pragma once
+#include <Process/TimeValue.hpp>
+#include <Process/ZoomHelper.hpp>
+
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
 #include <score/model/Identifier.hpp>
 #include <score/plugins/Interface.hpp>
 #include <score/plugins/InterfaceList.hpp>
+#include <score/selection/Selection.hpp>
 
 #include <QMimeData>
 #include <QPointF>
 
 #include <score_plugin_scenario_export.h>
+
+#include <functional>
+#include <optional>
 
 namespace score
 {
@@ -107,6 +114,13 @@ class SCORE_PLUGIN_SCENARIO_EXPORT IntervalDropHandler : public score::Interface
 public:
   ~IntervalDropHandler() override;
 
+  //! Whether drop has something to do with these data. It shows what can be
+  //! dropped where during a drag: no UI, no change, and no more I/O than the
+  //! head of the files.
+  virtual bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const;
+
   // Returns false if not handled.
   virtual bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF pos,
@@ -119,6 +133,10 @@ class SCORE_PLUGIN_SCENARIO_TEST_EXPORT IntervalDropHandlerList final
 {
 public:
   ~IntervalDropHandlerList() override;
+
+  bool canDrop(
+      const score::DocumentContext& ctx, const Scenario::IntervalModel&,
+      const QMimeData& mime) const;
 
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF pos,

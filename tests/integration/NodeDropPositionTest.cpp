@@ -17,17 +17,22 @@
 
 #include <Effect/EffectLayer.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
+#include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Library/Snippets.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <score/command/CommandData.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/widgets/QGraphicsSelectablePixmapToggle.hpp>
+#include <score/model/ObjectEditor.hpp>
 #include <score/model/path/PathSerialization.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -41,6 +46,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -399,6 +405,109 @@ TEST_CASE("A large device dropped in the node view", "[integration][drop][nodal]
     CHECK(f.addedRect().width() < 6000.);
     CHECK(f.addedRect().height() < 6000.);
     f.checkClear();
+  });
+}
+
+TEST_CASE(
+    "An interval paste replays both nodes and their cable as one edit",
+    "[integration][drop][nodal][gui][paste]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto& dctx = f.doc->context();
+    auto& stack = f.doc->commandStack();
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*f.doc);
+    auto* sink = f.lfo({2000., 1000.});
+    Scenario::Command::Macro wire{new Scenario::Command::DropProcessInIntervalMacro, dctx};
+    const auto original = wire.createCable(
+        sm, *f.target->outlets()[0], *sink->inlets()[0],
+        Process::CableType::ImmediateGlutton).id();
+    wire.commit();
+    const auto cables = sm.cables.size();
+    score::SelectionDispatcher select{dctx.selectionStack};
+    select.select(Selection{f.target, sink});
+    QMimeData mime;
+    SECTION("Paste in the selected interval")
+    {
+      JSONReader r;
+      REQUIRE(Scenario::copySelectedProcesses(r, dctx));
+      mime.setData("text/plain", r.toByteArray());
+      select.select(*f.root);
+      f.remember();
+      bool pasted = false;
+      for(auto& editor : ctx.interfaces<score::ObjectEditorList>())
+        if((pasted = editor.paste({}, nullptr, mime, dctx)))
+          break;
+      REQUIRE(pasted);
+    }
+    SECTION("Drag the selection by its preset button")
+    {
+      QObject owner;
+      auto* button = Process::makePresetButton(*f.target, dctx, &owner, nullptr);
+      REQUIRE(button);
+      button->createDrag(mime);
+      delete button;
+      REQUIRE(mime.hasFormat(score::mime::processpreset()));
+      REQUIRE(mime.hasFormat(score::mime::layerdata()));
+      f.drop({3500., 1200.}, mime);
+    }
+
+    REQUIRE(stack.currentIndex() == f.index + 1);
+    const auto* step = stack.command(f.index);
+    REQUIRE(step);
+    const auto idsOf = [](const score::Command& step) {
+      const auto* macro = dynamic_cast<const Scenario::Command::PasteProcessesMacro*>(&step);
+      REQUIRE(macro);
+      REQUIRE_FALSE(macro->commands().empty());
+      const auto* paste = dynamic_cast<const Scenario::Command::PasteProcessesInInterval*>(
+          macro->commands().front());
+      REQUIRE(paste);
+      return paste->processIds();
+    };
+    const auto ids = idsOf(*step);
+    REQUIRE(ids.size() == 2);
+    CHECK(ids[0] != ids[1]);
+    for(const auto& id : ids)
+      CHECK_FALSE(ossia::contains(f.before, id));
+    const auto checkOriginal = [&] {
+      const auto& cable = sm.cables.at(original);
+      CHECK(&cable.source().find(dctx) == f.target->outlets()[0]);
+      CHECK(&cable.sink().find(dctx) == sink->inlets()[0]);
+    };
+    const auto pastedCable = [&] {
+      checkOriginal();
+      REQUIRE(f.added().size() == 2);
+      REQUIRE(sm.cables.size() == cables + 1);
+      const auto& a = f.root->processes.at(ids[0]);
+      const auto& b = f.root->processes.at(ids[1]);
+      REQUIRE(a.outlets()[0]->cables().size() == 1);
+      REQUIRE(b.inlets()[0]->cables().size() == 1);
+      const auto& cable = a.outlets()[0]->cables().front().find(dctx);
+      CHECK(&cable.source().find(dctx) == a.outlets()[0]);
+      CHECK(&cable.sink().find(dctx) == b.inlets()[0]);
+      CHECK(&b.inlets()[0]->cables().front().find(dctx) == &cable);
+      return cable.id();
+    };
+    const auto copied = pastedCable();
+    CHECK(copied != original);
+    const score::CommandData bytes{*step};
+    stack.undo();
+    CHECK(stack.currentIndex() == f.index);
+    CHECK(f.added().empty());
+    CHECK(sm.cables.size() == cables);
+    checkOriginal();
+    std::unique_ptr<score::Command> replay{ctx.components.instantiateUndoCommand(bytes)};
+    REQUIRE(replay);
+    CHECK(idsOf(*replay) == ids);
+    replay->redo(dctx);
+    CHECK(pastedCable() == copied);
+    replay->undo(dctx);
+    CHECK(f.added().empty());
+    CHECK(sm.cables.size() == cables);
+    checkOriginal();
+    stack.redo();
+    CHECK(stack.currentIndex() == f.index + 1);
+    CHECK(pastedCable() == copied);
   });
 }
 

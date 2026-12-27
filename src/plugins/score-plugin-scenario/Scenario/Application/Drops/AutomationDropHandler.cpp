@@ -168,6 +168,13 @@ static void getAddressesRecursively(
   }
 }
 
+bool AutomationDropHandler::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasFormat(score::mime::nodelist());
+}
+
 bool AutomationDropHandler::drop(
     const score::DocumentContext& ctx, const IntervalModel& cst, QPointF p,
     const QMimeData& mime)
@@ -213,6 +220,14 @@ bool AutomationDropHandler::drop(
   {
     return false;
   }
+}
+
+bool DropScoreInInterval::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return mime.hasUrls()
+         && QFileInfo{mime.urls().first().toLocalFile()}.suffix() == "score";
 }
 
 bool DropScoreInInterval::drop(
@@ -277,11 +292,18 @@ bool DropScoreInInterval::drop(
 }
 
 
+bool DropSnippetInInterval::canDrop(
+    const score::DocumentContext&, const IntervalModel&,
+    const QMimeData& mime) const
+{
+  return !draggedSnippet(mime).isEmpty();
+}
+
 bool DropSnippetInInterval::drop(
     const score::DocumentContext& doc, const IntervalModel& interval, QPointF p,
     const QMimeData& mime)
 {
-  const auto path = draggedSnippet(mime);
-  return !path.isEmpty() && dropSnippetInInterval(doc, interval, p, path);
+  return canDrop(doc, interval, mime)
+         && dropSnippetInInterval(doc, interval, p, draggedSnippet(mime));
 }
 }

@@ -24,6 +24,8 @@
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
+#include <Scenario/Document/Interval/AddLayerZone.hpp>
+#include <Scenario/Document/Interval/EmptyPlace.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/SnapLine.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
@@ -207,13 +209,7 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
 
   // Drops
   con(*this->view(), &IntervalView::dropReceived, this,
-      [this](const QPointF& pos, const QMimeData& mime) {
-    // A process shown alone: the rest of the interval is out of sight.
-    if(m_solo)
-      return;
-    m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-        m_context, m_model, {}, mime);
-  });
+      &FullViewIntervalPresenter::on_drop);
 
   // Initial state
   on_rackChanged();
@@ -244,6 +240,78 @@ void FullViewIntervalPresenter::updateSharedHeight()
   if(count > 0)
     const_cast<IntervalModel&>(m_model).setSharedSlotHeight(
         std::max(least, std::floor(left / count)));
+}
+
+QRectF FullViewIntervalPresenter::slotRect(const Process::ProcessModel& proc) const
+{
+  const auto slot = const_cast<FullViewIntervalPresenter&>(*this).layerSlotOf(proc);
+  if(!slot || !slot->header || !slot->footer)
+    return {};
+  return slot->header->mapRectToScene(slot->header->boundingRect())
+         | slot->footer->mapRectToScene(slot->footer->boundingRect());
+}
+
+void FullViewIntervalPresenter::updateEmptyPlace()
+{
+  const bool shown = m_slots.empty() && !m_solo;
+  if(shown && !m_emptyPlace)
+    if(auto v = ::getView(*m_view))
+    {
+      m_emptyPlace = new EmptyPlace{
+          *v,
+          [this](const QMimeData& mime) {
+        return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+            m_context, m_model, mime);
+          },
+          [this](QPointF) { pickProcessToAdd(); }, m_view};
+      m_emptyPlace->onPlaceChanged = [this](Process::Place place) {
+        m_view->setContentDropTarget(place == Process::Place::Lands);
+      };
+    }
+  if(m_emptyPlace)
+  {
+    m_emptyPlace->setVisible(shown);
+    auto r = shownPart();
+    r.setTop(std::max(r.top(), slotsTop()) + 4.);
+    m_emptyPlace->setRect(r.isValid() ? r : QRectF{});
+  }
+
+  const bool more = !m_slots.empty() && !m_solo;
+  if(more && !m_addLayer)
+    m_addLayer = new AddLayerZone{
+        {.takes = [this](const QMimeData& mime) {
+      return m_context.app.interfaces<Scenario::IntervalDropHandlerList>().canDrop(
+          m_context, m_model, mime);
+    },
+         .clicked = [this] { pickProcessToAdd(); },
+         .dropped = [this](QPointF pos, const QMimeData& mime) { on_drop(pos, mime); }},
+        m_view};
+  if(m_addLayer)
+  {
+    m_addLayer->setVisible(more);
+    // After the last line of the last layer
+    const auto r = shownPart();
+    m_addLayer->setRect(
+        {r.x(), 2. + rackHeight(), std::max(0., r.width()),
+         IntervalHeader::headerHeight() - 2.});
+  }
+}
+
+QRectF FullViewIntervalPresenter::shownPart() const
+{
+  auto r = m_view->mapRectFromScene(m_sceneRect);
+  r.setLeft(std::max(r.left(), 0.));
+  r.setRight(std::min(r.right(), m_view->boundingRect().right()));
+  return r;
+}
+
+void FullViewIntervalPresenter::on_drop(QPointF, const QMimeData& mime)
+{
+  // A process shown alone: the rest of the interval is out of sight.
+  if(m_solo)
+    return;
+  m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+      m_context, m_model, {}, mime);
 }
 
 void FullViewIntervalPresenter::pickProcessToAdd()
@@ -683,6 +751,7 @@ void FullViewIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
   m_view->setDefaultWidth(w);
   m_view->updateCounterPos();
   ((FullViewIntervalView*)m_view)->updateOverlayPos();
+  updateEmptyPlace();
 
   m_header->update();
   m_view->update();
@@ -969,6 +1038,7 @@ void FullViewIntervalPresenter::on_visibleRectChanged(QRectF r)
   {
     m_sceneRect = r;
     updateTimeBars();
+    updateEmptyPlace();
 
     updateAllSlots();
   }
@@ -1038,6 +1108,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(const TimeVal& val)
   {
     slot.visit([&](auto& slot) { on_guiDurationChanged(slot, gui_width, def_width); });
   }
+  updateEmptyPlace();
 }
 
 void FullViewIntervalPresenter::on_guiDurationChanged(
@@ -1069,6 +1140,7 @@ double FullViewIntervalPresenter::rackBottom() const
 void FullViewIntervalPresenter::updateHeight()
 {
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
+  updateEmptyPlace();
 
   updateChildren();
   heightChanged();

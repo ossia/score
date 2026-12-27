@@ -63,6 +63,15 @@ struct MusicalPosition
   friend bool operator==(const MusicalPosition&, const MusicalPosition&) = default;
 };
 
+[[nodiscard]] inline TimeVal barLength(ossia::time_signature sig) noexcept
+{
+  TimeVal res;
+  res.impl = std::max<int64_t>(
+      1, 4 * ossia::quarter_duration<int64_t>
+             * std::max<int64_t>(1, sig.upper) / std::max<int64_t>(1, sig.lower));
+  return res;
+}
+
 /**
  * @brief Musical position of a date.
  * @param signatures Sorted range of (TimeVal, ossia::time_signature) pairs.
@@ -73,11 +82,8 @@ struct MusicalPosition
 template <typename Signatures>
 MusicalPosition musicalPosition(const Signatures& signatures, TimeVal date) noexcept
 {
-  constexpr int64_t whole = 4 * ossia::quarter_duration<int64_t>;
-  auto bar_duration = [](ossia::time_signature sig) {
-    return std::max<int64_t>(
-        1, whole * std::max<int64_t>(1, sig.upper) / std::max<int64_t>(1, sig.lower));
-  };
+  constexpr auto bar_duration
+      = [](ossia::time_signature sig) { return barLength(sig).impl; };
 
   const int64_t t = std::max<int64_t>(0, date.impl);
 
