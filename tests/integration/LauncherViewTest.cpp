@@ -5143,6 +5143,36 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
   });
 }
 
+TEST_CASE("One line around the header of a scene, under it", "[launcher][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    f.clip(0, 0, "a");
+    f.clip(1, 1, "b");
+    f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
+    const auto check = [&](int row) {
+      CAPTURE(row, f.launcher.rows()[row].known);
+      const auto img
+          = drawn(f, f.view.rect(CellIndex{-1, row}).adjusted(1., 0., -1., -1.));
+      const int w = img.width(), h = img.height();
+      const auto ground = img.pixelColor(w - 2, 3);
+      CHECK(img.pixelColor(0, h / 2) == ground);
+      CHECK(img.pixelColor(1, h / 2) == ground);
+      const auto line = img.pixelColor(w / 2, h - 1);
+      CHECK(line != ground);
+      for(int x : {0, w / 2, w - 1})
+      {
+        CHECK(img.pixelColor(x, h - 1) == line);
+        CHECK(img.pixelColor(x, h - 2) == line);
+        CHECK(img.pixelColor(x, h - 3) == ground);
+      }
+    };
+    REQUIRE(f.launcher.rows().size() == 2);
+    check(0);
+    check(1);
+    f.shot("scene-headers");
+  });
+}
+
 TEST_CASE("What is behind the grid is seen", "[launcher][gui][paint]")
 {
   inFixture([](Fixture& f) {

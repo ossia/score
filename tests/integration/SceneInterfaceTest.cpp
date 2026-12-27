@@ -1108,7 +1108,14 @@ TEST_CASE("a scene is painted and hit the same way anywhere", "[integration][sce
       return img;
     };
     const auto img = painted(f);
-    CHECK(img.pixelColor(30, 41) == QColor{Qt::green});
+    // One line, under it
+    for(int x : {30, 120, 229})
+    {
+      CHECK(img.pixelColor(x, 57) == QColor{Qt::green});
+      CHECK(img.pixelColor(x, 56) == QColor{Qt::green});
+      CHECK(img.pixelColor(x, 55) == img.pixelColor(220, 45));
+    }
+    CHECK(img.pixelColor(30, 45) == img.pixelColor(220, 45));
     for(int y = 0; y < img.height(); y++)
       for(int x = 0; x < img.width(); x++)
         if((img.pixelColor(x, y).alpha() > 0)

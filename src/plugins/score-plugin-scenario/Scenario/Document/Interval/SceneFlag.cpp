@@ -23,8 +23,7 @@ namespace Scenario
 {
 namespace
 {
-constexpr double pole_width = 2.;
-constexpr double band_height = 3.;
+constexpr double side = 2.;
 constexpr double wait_width = 26.;
 
 bool lit(SceneLook look)
@@ -90,19 +89,19 @@ void paintLaunchSign(
 SceneFlag::SceneFlag(
     const QRectF& where, int i, const QString& name, const QColor& c, SceneLook l,
     TriggerLook t, const QString& w)
-    : place{where.x(), where.y(), std::max(pole_width, where.width()), where.height()}
-    , width{pole_width}
+    : place{where.x(), where.y(), std::max(side, where.width()), where.height()}
+    , width{side}
     , color{c}
     , index{i}
     , look{l}
 {
-  const double room = place.width() - pole_width;
+  const double room = place.width() - side;
   const double number_width = Process::NumberedLabel::numberWidth(index);
   if(room < number_width + 2.)
     return;
 
   label = Process::NumberedLabel{index, {}};
-  width = pole_width + std::min(room, number_width + 2. * scene_text_margin);
+  width = side + std::min(room, number_width + 2. * scene_text_margin);
   double left = room - scene_launch_width - scene_text_margin;
   if(left < number_width)
     return;
@@ -131,7 +130,7 @@ QRectF SceneFlag::launchRect() const noexcept
 {
   if(!launches)
     return {};
-  return {place.x(), place.y(), pole_width + scene_launch_width, place.height()};
+  return {place.x(), place.y(), side + scene_launch_width, place.height()};
 }
 
 SceneFlag::Part SceneFlag::hit(QPointF pos) const noexcept
@@ -153,14 +152,14 @@ QRectF SceneFlag::line() const noexcept
 {
   // In the middle of a pixel, as capitals of 7 pixels are
   const double middle
-      = place.y() + std::floor((place.height() - band_height) / 2.) + 0.5;
-  return {place.x() + pole_width, middle - 8., width - pole_width, 16.};
+      = place.y() + std::floor((place.height() - scene_line) / 2.) + 0.5;
+  return {place.x() + side, middle - 8., width - side, 16.};
 }
 
 QRectF SceneFlag::editRect() const
 {
   // Inside the border of what is selected
-  auto r = line().adjusted(launches ? launchRect().width() - pole_width : 0., 0., 0., 0.);
+  auto r = line().adjusted(launches ? launchRect().width() - side : 0., 0., 0., 0.);
   r.setLeft(r.left() + Process::NumberedLabel::nameLeft(index));
   r.setRight(place.right() - 2.);
   if(trigger != TriggerLook::None)
@@ -174,14 +173,11 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile, bool typed) const
 {
   const auto& skin = score::Skin::instance();
   const auto palette = QApplication::palette();
-  const auto back = sceneBackground();
   const auto fill = ground();
   p.setRenderHint(QPainter::Antialiasing, false);
   p.fillRect(place, fill);
   p.fillRect(
-      QRectF{place.x(), place.bottom() - band_height, place.width(), band_height},
-      score::mix(back, color, 0.65));
-  p.fillRect(QRectF{place.x(), place.y(), pole_width, place.height()}, color);
+      QRectF{place.x(), place.bottom() - scene_line, place.width(), scene_line}, color);
   if(label.number.isEmpty())
     return;
 
@@ -213,7 +209,7 @@ void SceneFlag::paint(QPainter& p, score::ButtonTile tile, bool typed) const
   {
     const QRectF where{
         right - wait_width + 2., place.y() + 1., wait_width - 4.,
-        place.height() - band_height - 2.};
+        place.height() - scene_line - 2.};
     p.fillRect(where, skin.Dark.main.brush);
     p.setPen(Process::Style::instance().EventPending().main.pen_cosmetic);
     drawSceneText(p, where, wait, true);

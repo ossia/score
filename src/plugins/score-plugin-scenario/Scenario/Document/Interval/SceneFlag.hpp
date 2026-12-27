@@ -32,6 +32,9 @@ inline constexpr int scene_blink_period = 250;
 SCORE_PLUGIN_SCENARIO_EXPORT
 QColor sceneBackground();
 
+//! Of its color, under it
+inline constexpr double scene_line = 2.;
+
 //! A scene over the place it has in a grid: the number and the name on
 //! its color, and what launches it. They are left out when there is no room.
 struct SCORE_PLUGIN_SCENARIO_EXPORT SceneFlag
