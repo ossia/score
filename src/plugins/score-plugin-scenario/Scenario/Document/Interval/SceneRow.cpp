@@ -145,7 +145,7 @@ void askNewScene(const IntervalModel& interval, std::optional<TimeVal> date)
   const auto s = interval.scenes();
   askName(
       interval, QObject::tr("New scene"),
-      QObject::tr("Scene %1").arg(s ? int(s->scenes.size()) : 0),
+      Process::newSceneName(s ? *s : Process::SceneSettings{}),
       [&interval, date](const QString& name) {
     if(date)
       submit(interval, new Command::AddSceneAndMarker{interval, *date, name});

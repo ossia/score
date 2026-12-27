@@ -787,3 +787,25 @@ TEST_CASE("A scene is shown with the number that launches it", "[scenes]")
     CHECK(scenes.find(ossia::value{number})->id == s.id);
   }
 }
+
+TEST_CASE("A new scene has a letter, and not a number", "[scenes]")
+{
+  Process::SceneSettings scenes;
+  for(int i = 0; i < 28; i++)
+    scenes.add({});
+  const auto name = [&](int i) { return scenes.scenes[i].name; };
+  CHECK(name(0) == "Scene A");
+  CHECK(name(1) == "Scene B");
+  CHECK(name(25) == "Scene Z");
+  CHECK(name(26) == "Scene AA");
+  CHECK(name(27) == "Scene AB");
+  CHECK(Process::sceneText(1, name(1)) == "1 - Scene B");
+
+  // Those that there are, are left out
+  Process::SceneSettings some;
+  some.add("Verse");
+  some.add("Scene C");
+  CHECK(Process::newSceneName(some) == "Scene D");
+  some.remove(some.scenes[0].id);
+  CHECK(some.add({}).name == "Scene B");
+}

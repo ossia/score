@@ -527,8 +527,7 @@ void addSceneAfter(
   const QPointer alive{&inlet};
   CommandDispatcher<>{ctx.commandStack}.submit(
       new Command::AddScene{
-          *src.interval, PatternRow::tr("Scene %1").arg(src.settings->scenes.size()),
-          at + 1});
+          *src.interval, {}, at + 1});
   const auto played = alive ? scenePatterns(inlet) : std::vector<int>{};
   if(const auto holder = dynamic_cast<Process::PatternHolder*>(inlet.parent());
      holder && ossia::valid_index(at + 1, played) && played[at + 1] >= 0)

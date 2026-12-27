@@ -541,11 +541,6 @@ newScene(const Model& launcher, int index, QString name)
 {
   const auto itv = launcher.scenesInterval();
   SCORE_ASSERT(itv);
-  if(name.isEmpty())
-  {
-    const auto src = Scenario::closestParentWithScenes(launcher);
-    name = QObject::tr("Scene %1").arg(src ? src.settings->scenes.size() : 0);
-  }
   return std::make_unique<Scenario::Command::AddScene>(*itv, std::move(name), index);
 }
 

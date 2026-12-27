@@ -4261,7 +4261,7 @@ TEST_CASE("Effect sequencer editor: the patterns are over their settings and the
     e.click(Part::NewPattern);
     CHECK(stack.currentIndex() == added + 1);
     CHECK(itv.scenes()->scenes.size() == 4);
-    CHECK(itv.scenes()->scenes[2].name == "Scene 3");
+    CHECK(itv.scenes()->scenes[2].name == "Scene D");
     CHECK(itv.scenes()->scenes[3].name == "Outro");
     CHECK(m.patterns().size() == 4);
     CHECK(m.shownPattern() == played()[2]);

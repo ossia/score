@@ -218,7 +218,7 @@ TEST_CASE("the list of scenes in the inspector", "[integration][scenes][gui]")
     CHECK(itv.sceneMarkers()[0].date == TimeVal::zero());
     CHECK(itv.sceneMarkers()[0].scene == itv.scenes()->scenes[0].id);
     press("AddScene");
-    REQUIRE(edited()->selectedText() == "Scene 1");
+    REQUIRE(edited()->selectedText() == "Scene B");
     type("Scene 2");
     CHECK(stack.currentIndex() == 2);
     CHECK(itv.sceneMarkers().size() == 1);
@@ -973,7 +973,7 @@ TEST_CASE("the markers of the scenes under the ruler", "[integration][scenes][ma
       if(auto d = qobject_cast<QInputDialog*>(w); d && d->isVisible())
         dialog = d;
     REQUIRE(dialog);
-    CHECK(dialog->textValue() == "Scene 2");
+    CHECK(dialog->textValue() == "Scene C");
     CHECK(m.itv.sceneMarkers().size() == 1);
     dialog->setTextValue("Bridge");
     dialog->accept();

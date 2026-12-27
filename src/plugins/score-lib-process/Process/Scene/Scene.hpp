@@ -186,6 +186,10 @@ SCORE_LIB_PROCESS_EXPORT QString sceneText(int index, const QString& name);
 SCORE_LIB_PROCESS_EXPORT
 QString sceneText(const SceneSettings& scenes, const Id<Scene>& id);
 
+//! What a new scene is called: "Scene A", "Scene B"... "Scene AA", from the one after as
+//! many as there are. A letter, not to be taken for its number.
+SCORE_LIB_PROCESS_EXPORT QString newSceneName(const SceneSettings& scenes);
+
 //! `name` if no scene has it, else "name.1", "name.2"... as for an interval which
 //! is pasted next to another one.
 SCORE_LIB_PROCESS_EXPORT

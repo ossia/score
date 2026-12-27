@@ -117,7 +117,7 @@ Scene& SceneSettings::add(const QString& name, std::optional<score::ColorRef> co
 
   Scene s;
   s.id = Id<Scene>{lastId};
-  s.name = freeSceneName(*this, name.isEmpty() ? QObject::tr("Scene") : name);
+  s.name = freeSceneName(*this, name.isEmpty() ? newSceneName(*this) : name);
   s.color = color ? *color : colorAt(lastId - 1);
   scenes.push_back(std::move(s));
   return scenes.back();
@@ -180,9 +180,17 @@ void SceneSettings::scaleMarkers(double factor)
   }
 }
 
+static QString letteredName(int index)
+{
+  QString letters;
+  for(int i = index; i >= 0; i = i / 26 - 1)
+    letters.prepend(QChar(u'A' + i % 26));
+  return QObject::tr("Scene %1").arg(letters);
+}
+
 QString sceneText(int index, const QString& name)
 {
-  return numberedText(index, name.isEmpty() ? QObject::tr("Scene %1").arg(index) : name);
+  return numberedText(index, name.isEmpty() ? letteredName(index) : name);
 }
 
 QString sceneText(const SceneSettings& scenes, const Id<Scene>& id)
@@ -213,6 +221,13 @@ QString describe(SceneAsker a)
       return QObject::tr("by a marker");
   }
   return {};
+}
+
+QString newSceneName(const SceneSettings& scenes)
+{
+  for(auto i = int(scenes.scenes.size());; i++)
+    if(auto name = letteredName(i); !scenes.find(name))
+      return name;
 }
 
 QString freeSceneName(const SceneSettings& scenes, const QString& name)

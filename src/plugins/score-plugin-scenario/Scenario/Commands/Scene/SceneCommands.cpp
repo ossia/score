@@ -177,7 +177,7 @@ bool addFirstScene(
 {
   if(interval.scenes())
     return false;
-  submit(AddScene::inTime(interval, QObject::tr("Scene %1").arg(0)).release());
+  submit(AddScene::inTime(interval, {}).release());
   return true;
 }
 

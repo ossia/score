@@ -231,8 +231,7 @@ ScenesWidget::ScenesWidget(
   connect(add, &QToolButton::clicked, this, [this] {
     const auto s = m_interval.scenes();
     const int n = s ? int(s->scenes.size()) : 0;
-    const auto name = tr("Scene %1").arg(n);
-    auto cmd = Command::AddScene::inTime(m_interval, name);
+    auto cmd = Command::AddScene::inTime(m_interval, {});
     m_added = cmd->scene();
     m_named.add(std::move(cmd));
     if(auto item = m_list->item(n))
