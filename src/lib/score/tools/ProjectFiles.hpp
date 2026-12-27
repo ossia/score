@@ -144,10 +144,11 @@ QByteArray resolvePresetPaths(
 //! slashes; the folder itself is "<PRESET>:.". A symbolic link counts as in
 //! the folder when either the path that names it or its target is.
 //! Everything else is kept, and data in which nothing changes, or that is not
-//! JSON, comes back byte for byte.
+//! JSON, comes back byte for byte. The files of `except`, absolute, are kept too.
 SCORE_LIB_BASE_EXPORT
 QByteArray relativizePresetPaths(
-    const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept;
+    const QByteArray& data, const QString& presetFile, const PathRoots& roots,
+    const QStringList& except = {}) noexcept;
 
 //! The data of objects copied from the project of `from`, for that of `to`: each JSON
 //! string in it, at any depth, that is a <PROJECT>: path names the same file. Data

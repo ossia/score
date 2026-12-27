@@ -66,6 +66,9 @@ struct ExternalFileRef
    * layout relative to it -- which is how the file finds them -- survives.
    */
   std::vector<QString> companions;
+
+  //! Of a FileUsage::Script: lists them when they are needed, as it reads files.
+  std::function<std::vector<QString>()> scriptCompanions;
 };
 
 //! Lists the companions of the file a stored path names (see
@@ -124,8 +127,10 @@ public:
   void readOnly(const QString& path, score::FileKind kind);
 
   //! For the presets of the process only: operations on the files of a document do
-  //! not see it. `companions` as in ExternalFileRef.
-  void script(const QString& path, FileUsage usage, std::vector<QString> companions = {});
+  //! not see it. `companions`: ExternalFileRef::scriptCompanions.
+  void script(
+      const QString& path, FileUsage usage,
+      std::function<std::vector<QString>()> companions = {});
 
   //! Queue a rewrite the caller built itself, for models whose path is only
   //! reachable through a dedicated command.

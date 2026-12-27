@@ -11,7 +11,6 @@
 #include <Process/Dataflow/InletSources.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExpandMode.hpp>
-#include <Process/PresetFiles.hpp>
 #include <Process/PresetHelpers.hpp>
 #include <Process/TimeValue.hpp>
 
@@ -310,7 +309,7 @@ std::vector<Preset> ProcessModel::builtinPresets() const noexcept
 
 bool ProcessModel::presetMatches(const Preset& preset) const noexcept
 {
-  return preset.key.key == concreteKey() && isSameProgram(preset.key.effect, effect());
+  return preset.key.key == concreteKey() && preset.key.effect == effect();
 }
 
 bool ProcessModel::presetChangesPorts(const Preset& preset) const noexcept

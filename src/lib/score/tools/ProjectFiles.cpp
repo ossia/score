@@ -443,6 +443,9 @@ std::optional<QString> pathInData(const QString& s, const PathRoots& roots) noex
     return {};
   if(isRemoteUrl(s))
     return {};
+  // Of no project: not a file of the working directory
+  if(isProjectRelativePath(s) && roots.documentFolder().isEmpty())
+    return {};
 
   const QString path = locateFilePath(s, roots);
   if(path.isEmpty() || !QDir::isAbsolutePath(path))
@@ -492,7 +495,8 @@ QString presetPathTo(const QString& path, const QString& presetFile) noexcept
 }
 
 QByteArray relativizePresetPaths(
-    const QByteArray& data, const QString& presetFile, const PathRoots& roots) noexcept
+    const QByteArray& data, const QString& presetFile, const PathRoots& roots,
+    const QStringList& except) noexcept
 {
   if(presetFile.isEmpty())
     return data;
@@ -509,7 +513,7 @@ QByteArray relativizePresetPaths(
     // cleanPath has removed any "..": a path that climbs out of the folder
     // is not in it.
     const auto path = pathInData(s, roots);
-    if(!path)
+    if(!path || except.contains(*path))
       return {};
     const QString& lexical = *path;
     const QFileInfo info{lexical};

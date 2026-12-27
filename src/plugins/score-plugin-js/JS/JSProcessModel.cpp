@@ -14,7 +14,6 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExternalFiles.hpp>
 #include <Process/LoadedName.hpp>
-#include <Process/PresetFiles.hpp>
 #include <Process/PresetHelpers.hpp>
 
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
@@ -39,6 +38,8 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash.hpp>
 
+#include <ctre.hpp>
+
 #include <array>
 #include <optional>
 
@@ -50,7 +51,6 @@
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QPointer>
-#include <QRegularExpression>
 #include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -220,49 +220,48 @@ ProcessModel::~ProcessModel()
   }
 }
 
-//! What a .qml names relative to its folder: its UI, and the scripts it imports,
-//! with those that they import
+//! What a .qml names relative to its folder: its UI, and the scripts and components
+//! it imports, with those that they import
 static std::vector<QString> importedFiles(const QString& qml)
 {
-  static const QRegularExpression import{
-      QStringLiteral(R"_(^\s*\.?import\s+"([^"]+)")_"),
-      QRegularExpression::MultilineOption};
+  // import "a.js" as A, .import 'b.js' as B, import { c } from "./c.mjs"
+  static constexpr auto imports = ctre::multiline_search_all<
+      "^[ \\t]*(?:\\.?import|export)[ \\t]+(?:[^\"';]*from[ \\t]*)?"
+      "(?:\"([^\"\\n]+)\"|'([^'\\n]+)')">;
+
   const QDir root = QFileInfo{qml}.dir();
-  std::vector<QString> res;
+  // With itself, which is not one of them
+  std::vector<QString> res{QFileInfo{qml}.fileName()};
   if(const QFileInfo ui{ProcessModel::uiPathFor(qml)}; ui.isFile())
     res.push_back(ui.fileName());
 
-  QStringList todo{qml};
-  if(!res.empty())
-    todo.push_back(root.filePath(res[0]));
-  while(!todo.isEmpty())
+  for(std::size_t i = 0; i < res.size(); i++)
   {
-    const QString file = todo.takeFirst();
-    QFile f{file};
+    QFile f{root.filePath(res[i])};
     if(!f.open(QIODevice::ReadOnly))
       continue;
-    const auto text = QString::fromUtf8(f.readAll());
-    for(auto it = import.globalMatch(text); it.hasNext();)
+    const QDir here = QFileInfo{f}.dir();
+    const QByteArray text = f.readAll();
+    for(auto m : imports(std::string_view{text.constData(), std::size_t(text.size())}))
     {
-      const QString path = it.next().captured(1);
+      const auto name = m.template get<1>() ? m.template get<1>().to_view()
+                                            : m.template get<2>().to_view();
+      const auto path = QString::fromUtf8(name.data(), qsizetype(name.size()));
       if(path.contains(':') || QDir::isAbsolutePath(path))
         continue;
-      const QFileInfo named{QFileInfo{file}.dir().filePath(path)};
-      const auto files
-          = named.isDir()
-                ? QDir{named.filePath()}.entryInfoList(QDir::Files)
-                : QFileInfoList{named};
-      for(const QFileInfo& i : files)
-      {
-        const QString rel
-            = QDir::cleanPath(root.relativeFilePath(i.absoluteFilePath()));
-        if(!i.isFile() || ossia::contains(res, rel))
-          continue;
-        res.push_back(rel);
-        todo.push_back(i.absoluteFilePath());
-      }
+      const QFileInfo named{here.filePath(path)};
+      const auto files = named.isDir() ? QDir{named.filePath()}.entryInfoList(
+                                             {"*.qml", "*.js", "*.mjs", "qmldir"},
+                                             QDir::Files)
+                                       : QFileInfoList{named};
+      for(const QFileInfo& file : files)
+        if(const auto rel
+           = QDir::cleanPath(root.relativeFilePath(file.absoluteFilePath()));
+           file.isFile() && !ossia::contains(res, rel))
+          res.push_back(rel);
     }
   }
+  res.erase(res.begin());
   return res;
 }
 
@@ -279,7 +278,9 @@ void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
   {
     map.readOnly(m_root, score::FileKind::Script);
     if(followsRootFile())
-      map.script(m_root, Process::FileUsage::Script, importedFiles(m_root));
+      map.script(m_root, Process::FileUsage::Script, [qml = m_root] {
+        return importedFiles(qml);
+      });
     else
       map.script(m_root, Process::FileUsage::Origin);
   }
@@ -1252,8 +1253,7 @@ Process::Preset ProcessModel::savePreset() const noexcept
 bool ProcessModel::presetMatches(const Process::Preset& preset) const noexcept
 {
   return preset.key.key == concreteKey()
-         && (Process::isSameProgram(preset.key.effect, effect())
-             || preset.key.effect == QString{m_qmlData});
+         && (preset.key.effect == effect() || preset.key.effect == QString{m_qmlData});
 }
 
 }

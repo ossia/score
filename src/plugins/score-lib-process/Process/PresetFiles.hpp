@@ -8,6 +8,7 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -28,8 +29,16 @@ struct PresetFile
   bool relative{};
   //! Written by the process, a recorder: its path stays that of the project
   bool written{};
-  //! See ExternalFileRef::companions
+  //! Not there when it was listed: left as it is
+  bool missing{};
+  //! See ExternalFileRef::companions, and scriptCompanions
   std::vector<QString> companions;
+  std::function<std::vector<QString>()> scriptCompanions;
+
+  std::vector<QString> allCompanions() const
+  {
+    return scriptCompanions ? scriptCompanions() : companions;
+  }
 };
 
 //! What a preset does with the files that are neither in its folder nor in the
@@ -83,9 +92,4 @@ std::optional<Preset> storePresetFiles(
     const Preset& preset, const QString& presetFile,
     const std::vector<PresetFile>& files, PresetFileMode mode,
     const score::PathRoots& roots, PresetCopies& copies, QString& error);
-
-//! Whether what two presets or processes run (ProcessIdentifier::effect) is the same:
-//! also a file and the copy of it that a preset has.
-SCORE_LIB_PROCESS_EXPORT
-bool isSameProgram(const QString& lhs, const QString& rhs) noexcept;
 }

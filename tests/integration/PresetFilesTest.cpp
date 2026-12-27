@@ -29,6 +29,8 @@
 #include <score/widgets/MessageBox.hpp>
 #include <score/widgets/Notifications.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
@@ -91,6 +93,8 @@ struct Setup
   QString kick{root + "/sounds/kick.wav"};
   score::Document* first{};
   Library::PresetItemModel model{ctx, nullptr};
+  QString last;
+  QObject receiver;
 
   explicit Setup(const score::GUIApplicationContext& c)
       : ctx{c}
@@ -103,6 +107,13 @@ struct Setup
     ctx.applicationPlugin<Process::ApplicationPlugin>().clearPresets();
     score::test::write_wav(kick, 0.05);
     first = project("first");
+
+    auto& plugin = ctx.applicationPlugin<Process::ApplicationPlugin>();
+    const auto changed = [this](int row) { last = presets()[row].path; };
+    QObject::connect(
+        &plugin, &Process::ApplicationPlugin::presetAdded, &receiver, changed);
+    QObject::connect(
+        &plugin, &Process::ApplicationPlugin::presetChanged, &receiver, changed);
   }
   ~Setup()
   {
@@ -133,16 +144,13 @@ struct Setup
   {
     return ctx.applicationPlugin<Process::ApplicationPlugin>().presets;
   }
-  //! The last one saved
+  //! The last one added or changed
   const Process::Preset& saved() const
   {
     REQUIRE(!presets().empty());
-    const Process::Preset* last{};
-    for(auto& p : presets())
-      if(!p.path.isEmpty() && (!last || p.path > last->path))
-        last = &p;
-    REQUIRE(last);
-    return *last;
+    const auto it = ossia::find_if(presets(), [&](auto& p) { return p.path == last; });
+    REQUIRE(it != presets().end());
+    return *it;
   }
   Process::Preset read(const QString& file) const
   {
@@ -221,6 +229,16 @@ void with_user(F&& f)
       SKIP("Needs a display");
     f(s);
   });
+}
+
+Library::LibraryInterface& preset_handler(const score::GUIApplicationContext& ctx)
+{
+  for(auto& lib : ctx.interfaces<Library::LibraryInterfaceList>())
+    if(lib.concreteKey()
+       == UuidKey<Library::LibraryInterface>::fromString(preset_handler_uuid))
+      return lib;
+  FAIL("No handler of presets");
+  std::abort();
 }
 
 Process::ControlInlet* control_named(Process::ProcessModel& proc, const QString& name)
@@ -389,8 +407,9 @@ TEST_CASE("What a preset stores of its files", "[presets][files]")
     auto take = file_of(root + "/project/take.wav");
     take.written = true;
     score::test::write_file(take.path, "take");
-    const std::vector<Process::PresetFile> files{
-        take, file_of(root + "/project/gone.wav")};
+    auto gone = file_of(root + "/project/gone.wav");
+    gone.missing = true;
+    const std::vector<Process::PresetFile> files{take, gone};
     const auto data
         = json(QStringLiteral(
                    R"([ "<PROJECT>:take.wav", "<PROJECT>:gone.wav", "%1/a/kick.wav" ])")
@@ -516,13 +535,12 @@ TEST_CASE("A preset loaded in its own project follows it", "[presets][files][gui
     CHECK_FALSE(contents(saved.path).contains("\"Files\""));
     const QString folder = s.settings.getUserLibraryPath() + "/kits";
     REQUIRE(QDir{}.mkpath(folder));
-    for(auto& lib : s.ctx.interfaces<Library::LibraryInterfaceList>())
-      if(lib.concreteKey()
-         == UuidKey<Library::LibraryInterface>::fromString(preset_handler_uuid))
-        REQUIRE(lib.onDrop(*mime, 0, 0, QDir{folder}));
+    REQUIRE(preset_handler(s.ctx).onDrop(*mime, 0, 0, QDir{folder}));
     const auto dropped = QDir{folder}.entryList({"*.scp"});
     REQUIRE(dropped.size() == 1);
     CHECK_FALSE(contents(folder + "/" + dropped[0]).contains("\"Files\""));
+    CHECK(contents(folder + "/" + dropped[0]).contains("<PRESET>:../"));
+    CHECK(s.read(folder + "/" + dropped[0]).files == saved.files);
 
     // An old one says nothing: what it has is not touched
     auto old = saved;
@@ -609,6 +627,40 @@ TEST_CASE("A recorder's preset records in the project it is in", "[presets][file
   });
 }
 
+TEST_CASE("A recorder's preset saved above a project", "[presets][files][gui]")
+{
+  with_setup([](Setup& s) {
+    auto* proc = score::test::add_process(*s.first, recorder_uuid, {});
+    if(!proc)
+      SKIP("No recorder");
+    score::test::write_wav(s.root + "/first/take.wav", 0.05);
+    control_named(*proc, "File pattern")->setValue(std::string{"<PROJECT>:take.wav"});
+
+    // Another project would record over that take
+    const auto check = [&](const QMimeData& mime, int count) {
+      auto& handler = preset_handler(s.ctx);
+      REQUIRE(handler.onDrop(mime, 0, 0, QDir{s.root}));
+      const auto files = QDir{s.root}.entryList({"*.scp"});
+      REQUIRE(files.size() == count);
+      for(const auto& f : files)
+      {
+        const auto written = contents(s.root + "/" + f);
+        INFO(written.toStdString());
+        CHECK(written.contains("\"<PROJECT>:take.wav\""));
+        CHECK_FALSE(written.contains("<PRESET>:"));
+      }
+    };
+    s.settings.setPresetFiles("Keep");
+    check(*std::unique_ptr<QMimeData>{dragged(*proc)}, 1);
+
+    // And from the library
+    REQUIRE(s.model.savePreset(*proc));
+    s.model.setProcess(s.saved().key);
+    const auto index = s.model.indexOfPreset(s.model.presetRowOf(s.saved().path));
+    check(*std::unique_ptr<QMimeData>{s.model.mimeData({index})}, 2);
+  });
+}
+
 TEST_CASE("The files of the processes in a process", "[presets][files][gui]")
 {
   with_setup([](Setup& s) {
@@ -687,6 +739,22 @@ TEST_CASE("The question of a preset saved", "[presets][files][gui]")
       CHECK(a.asked == 2);
     }
 
+    SECTION("a file that goes away meanwhile")
+    {
+      score::test::file_control(*proc)->setValue(std::string{"<PROJECT>:kick.wav"});
+      score::test::write_wav(s.root + "/first/kick.wav", 0.05);
+      Answer a{"copyPresetFiles"};
+      QTimer::singleShot(0, [&] { QFile::remove(s.root + "/first/kick.wav"); });
+      CHECK_FALSE(s.model.savePreset(*proc));
+      CHECK(a.asked == 1);
+      CHECK(everything_in(s.settings.getUserPresetsPath()) == before);
+
+      // Missing before: as it is, and not asked about
+      REQUIRE(s.model.savePreset(*proc));
+      CHECK(a.asked == 1);
+      CHECK(contents(s.saved().path).contains("\"<PROJECT>:kick.wav\""));
+    }
+
     SECTION("not asked when no file is elsewhere")
     {
       Answer a{""};
@@ -742,12 +810,7 @@ TEST_CASE("The question of a preset dropped", "[presets][files][gui]")
 
     SECTION("in a folder of the library")
     {
-      Library::LibraryInterface* handler{};
-      for(auto& lib : s.ctx.interfaces<Library::LibraryInterfaceList>())
-        if(lib.concreteKey()
-           == UuidKey<Library::LibraryInterface>::fromString(preset_handler_uuid))
-          handler = &lib;
-      REQUIRE(handler);
+      auto* const handler = &preset_handler(s.ctx);
       const QString folder = s.settings.getUserLibraryPath() + "/kits";
       REQUIRE(QDir{}.mkpath(folder));
 
@@ -982,12 +1045,25 @@ TEST_CASE("The patch of a Pd process", "[presets][files][gui]")
       const auto read = s.read(p.path);
       CHECK(read.key.effect == expected);
       CHECK(p.key.effect == expected);
-      // Shown with those of the process it is saved from, and still named so once
-      // it is described
-      CHECK(proc->presetMatches(read));
+      // Shown with those of the process it is saved from, if it has the same patch;
+      // and still named so once it is described
+      CHECK(proc->presetMatches(read) == !copied);
       REQUIRE(s.model.setDescription(s.model.presetRowOf(p.path), "One"));
       CHECK_FALSE(contents(p.path).contains(s.root.toUtf8()));
       CHECK(s.read(p.path).key.effect == expected);
+      if(!copied)
+      {
+        s.model.setProcess(p.key);
+        const std::unique_ptr<QMimeData> mime{
+            s.model.mimeData({s.model.indexOfPreset(s.model.presetRowOf(p.path))})};
+        const QString folder = s.root + "/library/kits";
+        REQUIRE(QDir{}.mkpath(folder));
+        REQUIRE(preset_handler(s.ctx).onDrop(*mime, 0, 0, QDir{folder}));
+        const auto dropped = QDir{folder}.entryList({"*.scp"});
+        REQUIRE(dropped.size() == 1);
+        CHECK_FALSE(contents(folder + "/" + dropped[0]).contains(s.root.toUtf8()));
+        CHECK(s.read(folder + "/" + dropped[0]).key.effect == expected);
+      }
 
       auto* other = score::test::add_process(*s.first, pd_uuid, {});
       REQUIRE(other);
@@ -1000,17 +1076,37 @@ TEST_CASE("The patch of a Pd process", "[presets][files][gui]")
 TEST_CASE("The script of a JS process", "[presets][files][gui]")
 {
   with_setup([](Setup& s) {
-    const QString file = s.root + "/first/s.qml";
+    const QString project = s.root + "/first";
+    const QString file = project + "/s.qml";
+    QByteArray import;
+    QStringList with{"s.qml", "s.ui.qml"};
+    SECTION("scripts")
+    {
+      import = "import \"lib/a.js\" as A\nimport 'lib/c.mjs' as C";
+      with += QStringList{"lib/a.js", "lib/b.js", "lib/c.mjs", "lib/d.mjs"};
+    }
+    SECTION("its own folder")
+    {
+      import = "import \".\" as Here";
+      with += "Other.qml";
+    }
     score::test::write_file(
         file, QByteArray{qml_script}.replace(
-                  "import Score", "import Score\nimport \"lib/a.js\" as A"));
-    score::test::write_file(s.root + "/first/s.ui.qml", "import Score.UI\nScriptUI { }");
-    score::test::write_file(s.root + "/first/lib/a.js", ".import \"b.js\" as B\n");
-    score::test::write_file(s.root + "/first/lib/b.js", "var b = 1;\n");
+                  "import Score", QByteArray{"import Score\n" + import}));
+    score::test::write_file(project + "/s.ui.qml", "import Score.UI\nScriptUI { }");
+    score::test::write_file(project + "/Other.qml", "import QtQml\nQtObject { }\n");
+    score::test::write_file(project + "/data.csv", "1,2\n");
+    score::test::write_file(
+        project + "/lib/a.js", ".import 'b.js' as B\nvar a = B.b;\n");
+    score::test::write_file(project + "/lib/b.js", "var b = 1;\n");
+    score::test::write_file(
+        project + "/lib/c.mjs", "import { d } from \"./d.mjs\";\nexport const c = d;\n");
+    score::test::write_file(project + "/lib/d.mjs", "export const d = 1;\n");
     auto* proc = score::test::add_process(*s.first, js_uuid, file);
     if(!proc)
       SKIP("No JS");
     REQUIRE(proc->effect() == file);
+    REQUIRE(control_named(*proc, "Sound"));
 
     s.settings.setPresetFiles("Copy");
     REQUIRE(s.model.savePreset(*proc));
@@ -1018,13 +1114,18 @@ TEST_CASE("The script of a JS process", "[presets][files][gui]")
     const QString folder = s.saved().path.chopped(4) + "/first/";
     CHECK_FALSE(contents(s.saved().path).contains(s.root.toUtf8()));
     CHECK(read.key.effect == folder + "s.qml");
-    for(const char* f : {"s.qml", "s.ui.qml", "lib/a.js", "lib/b.js"})
+    for(const auto& f : with)
     {
-      INFO(f);
+      INFO(f.toStdString());
       CHECK(QFileInfo::exists(folder + f));
     }
-    CHECK(proc->presetMatches(read));
+    CHECK_FALSE(QFileInfo::exists(folder + "data.csv"));
+    // Another file, whatever is in it
+    CHECK_FALSE(proc->presetMatches(read));
 
+    // With nothing of the first project
+    s.ctx.docManager.forceCloseDocument(s.ctx, *s.first);
+    REQUIRE(QDir{project}.removeRecursively());
     auto* second = s.project("second");
     auto* other = score::test::add_process(*second, js_uuid, {});
     REQUIRE(other);

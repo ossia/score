@@ -791,19 +791,26 @@ bool PresetLibraryHandler::onDrop(
   {
     if(auto p = Process::Preset::fromJson(*processes, data))
     {
-      auto* doc = score::GUIAppContext().docManager.currentDocument();
-      const auto roots = doc ? score::pathRoots(doc->context()) : score::pathRoots();
       if(const auto* const proc = draggedProcess(mime))
+      {
+        const auto roots = score::pathRoots(score::IDocument::documentContext(*proc));
         if(auto files = Process::presetFiles(*proc, roots); !files.empty())
           return saveDroppedPreset(
               {std::move(*p), parent.absolutePath(), std::move(files), roots},
               [](const Process::Preset&) {});
-      if(auto stored = score::relativizePresetPaths(p->data, filename, roots);
-         stored != p->data || !p->files.isEmpty())
-      {
-        p->data = std::move(stored);
-        return writePresetData(filename, p->toJson());
       }
+      // Of the library: its files are named for its new folder, and a <PROJECT>:
+      // path is not of the document that is open
+      std::vector<Process::PresetFile> files;
+      for(const auto& file : std::as_const(p->files))
+        files.push_back({.path = file});
+      Process::PresetCopies copies;
+      QString error;
+      if(const auto stored = Process::storePresetFiles(
+             *p, filename, files, Process::PresetFileMode::Keep, score::pathRoots(),
+             copies, error);
+         stored && (!files.empty() || stored->data != p->data))
+        return writePresetData(filename, stored->toJson());
     }
   }
   return writePresetData(filename, data);

@@ -83,7 +83,10 @@ void Preset::resolvePaths() noexcept
   data = score::resolvePresetPaths(data, path, &files);
   // Absolute: compared with ProcessModel::effect
   if(auto file = score::resolvePresetPath(key.effect, path))
-    key.effect = std::move(*file);
+  {
+    key.effect = *file;
+    files.push_back(std::move(*file));
+  }
 }
 
 void Preset::enterProject(const score::PathRoots& roots) noexcept

@@ -34,7 +34,9 @@ presetFiles(const ProcessModel& proc, const score::PathRoots& roots)
         .embedded = ref.usage == FileUsage::Origin,
         .relative = !score::pathInData(ref.path, roots),
         .written = ref.usage == FileUsage::Output,
-        .companions = ref.companions};
+        .missing = !QFileInfo::exists(path),
+        .companions = ref.companions,
+        .scriptCompanions = ref.scriptCompanions};
     if(const auto it
        = ossia::find_if(files, [&](const auto& o) { return o.path == f.path; });
        it == files.end())
@@ -49,6 +51,8 @@ presetFiles(const ProcessModel& proc, const score::PathRoots& roots)
       it->embedded &= f.embedded;
       if(it->companions.empty())
         it->companions = std::move(f.companions);
+      if(!it->scriptCompanions)
+        it->scriptCompanions = std::move(f.scriptCompanions);
     }
     return {};
   }};
@@ -70,8 +74,12 @@ static Preset rewriteFilesElsewhere(
   const auto find = [&](const QString& path) -> const PresetFile* {
     const auto it
         = ossia::find_if(files, [&](const auto& o) { return o.path == path; });
-    return it != files.end() && !it->written && QFileInfo::exists(path) ? &*it : nullptr;
+    return it != files.end() && !it->written && !it->missing ? &*it : nullptr;
   };
+  QStringList written;
+  for(const auto& o : files)
+    if(o.written)
+      written.push_back(o.path);
 
   // Its program: not a value among others
   if(const auto path = score::pathInData(preset.key.effect, roots))
@@ -92,7 +100,7 @@ static Preset rewriteFilesElsewhere(
   const score::PathRoots library{.documentFile = {}, .library = roots.library};
   // Those in the folder of the preset are <PRESET>: paths after this
   preset.data = score::rewriteJsonStrings(
-      score::relativizePresetPaths(preset.data, presetFile, roots),
+      score::relativizePresetPaths(preset.data, presetFile, roots, written),
       [&](const QString& s, std::string_view member) -> std::optional<QString> {
     auto path = score::pathInData(s, roots);
     bool relative = false;
@@ -128,7 +136,7 @@ PresetFilesElsewhere presetFilesElsewhere(
     res.count++;
     res.size += QFileInfo{f.path}.size();
     const QDir dir = QFileInfo{f.path}.dir();
-    for(const QString& rel : f.companions)
+    for(const QString& rel : f.allCompanions())
       if(const QFileInfo c{dir.filePath(rel)}; c.isFile())
         res.size += c.size();
     return {};
@@ -189,10 +197,11 @@ std::optional<Preset> storePresetFiles(
       score::ConsolidateOptions{.useKindSubfolders = false}};
 
   const auto copy = [&](const PresetFile& f) -> std::optional<QString> {
-    const auto placed = placement.place(f.path, f.kind, f.companions);
+    const auto companions = f.allCompanions();
+    const auto placed = placement.place(f.path, f.kind, companions);
     const QDir from = QFileInfo{f.path}.dir();
     const QDir to = QFileInfo{placed.destination}.dir();
-    for(const QString& rel : f.companions)
+    for(const QString& rel : companions)
       if(!score::isContainedRelativePath(rel))
       {
         error = QObject::tr("%1 names %2, outside of its folder: they cannot be "
@@ -205,7 +214,7 @@ std::optional<Preset> storePresetFiles(
     {
       if(!copies.copy(f.path, placed.destination, error))
         return {};
-      for(const QString& rel : f.companions)
+      for(const QString& rel : companions)
         if(const QString c = from.filePath(rel); QFileInfo{c}.isFile())
           if(!copies.copy(c, to.filePath(rel), error))
             return {};
@@ -229,15 +238,5 @@ std::optional<Preset> storePresetFiles(
   if(!ok)
     return {};
   return stored;
-}
-
-bool isSameProgram(const QString& lhs, const QString& rhs) noexcept
-{
-  if(lhs == rhs)
-    return true;
-  const auto isFile = [](const QString& s) {
-    return s.size() <= 4096 && !s.contains('\n') && QDir::isAbsolutePath(s);
-  };
-  return isFile(lhs) && isFile(rhs) && score::sameFileContents(lhs, rhs);
 }
 }
