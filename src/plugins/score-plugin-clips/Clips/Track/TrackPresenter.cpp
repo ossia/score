@@ -1247,6 +1247,7 @@ void Presenter::placeLanded(EditBuilder& edit, const ClipRefs& clips) const
 
 void Presenter::open(const TrackClip& clip)
 {
+  select(std::vector{const_cast<TrackClip*>(&clip)});
   if(auto doc = score::IDocument::try_get<Scenario::ScenarioDocumentPresenter>(
          m_context.context.document))
     doc->setDisplayedInterval(&clip.content());

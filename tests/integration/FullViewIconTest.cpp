@@ -35,6 +35,8 @@
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapButton.hpp>
 #include <score/model/Skin.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+#include <score/selection/SelectionStack.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -565,6 +567,9 @@ TEST_CASE("The title opens, and the body does not", "[integration][gui][fullview
     kind.with(*doc, [&](Object o, const QObject& opened) {
       const auto steps = doc->commandStack().size();
       REQUIRE(!shows(*doc, opened));
+      const auto& selection = doc->context().selectionStack;
+      score::SelectionDispatcher{doc->context().selectionStack}.select(
+          score::test::base_interval(*doc));
       if(how == Icon)
       {
         o.point(o.title);
@@ -581,7 +586,18 @@ TEST_CASE("The title opens, and the body does not", "[integration][gui][fullview
         o.doubleClick(how == Title ? o.title : o.body);
       CHECK(shows(*doc, opened) == (how != Body));
       if(how != Body)
+      {
         CHECK(doc->commandStack().size() == steps);
+        // Its inspector is there at once: for a clip, the one of the clip
+        const auto selected = selection.currentSelection();
+        REQUIRE(selected.size() == 1);
+        const QObject* shown = &opened;
+        for(const QObject* o = &opened; o; o = o->parent())
+          if(qobject_cast<const Clips::TrackClip*>(o)
+             || qobject_cast<const Clips::LauncherClip*>(o))
+            shown = o;
+        CHECK(selected.at(0).data() == shown);
+      }
       show(*doc);
     });
   });

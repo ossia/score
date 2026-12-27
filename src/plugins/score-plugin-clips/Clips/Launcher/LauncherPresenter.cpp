@@ -1232,6 +1232,7 @@ void Presenter::on_drop(QPointF pos, const QMimeData& mime)
 
 void Presenter::open(const LauncherClip& clip)
 {
+  select(CellClips{&clip});
   if(auto doc = score::IDocument::try_get<Scenario::ScenarioDocumentPresenter>(
          m_context.context.document))
     doc->setDisplayedInterval(&clip.content());
