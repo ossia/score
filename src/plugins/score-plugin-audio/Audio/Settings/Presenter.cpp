@@ -27,8 +27,10 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   v.setRate(m.getRate());
   v.setBufferSize(m.getBufferSize());
   v.setAutoStereo(m.getAutoStereo());
-  v.setPreferStoredTempo(m.getPreferStoredTempo());
-  v.setPreferFilenameTempo(m.getPreferFilenameTempo());
+  v.setLoopImportTempo(
+      m.getPreferStoredTempo()     ? View::Stored
+      : m.getPreferFilenameTempo() ? View::Filename
+                                   : View::Grid);
   v.setLockMemory(m.getLockMemory());
 
   con(v, &View::DriverChanged, this, [this, &m, &v](auto val) {
@@ -57,15 +59,19 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
     }
   });
 
-  con(v, &View::PreferStoredTempoChanged, this, [this, &m](bool val) {
-    if(val != m.getPreferStoredTempo())
-      m_disp.submitDeferredCommand<SetModelPreferStoredTempo>(m, val);
+  con(v, &View::LoopImportTempoChanged, this, [this, &m](int choice) {
+    // Keep both persisted keys. In older profiles with both checked, stored
+    // won and filename was the fallback. Preserve that on a round trip.
+    const bool stored = choice == View::Stored;
+    const bool filename
+        = choice == View::Filename
+          || (stored && m.getPreferStoredTempo() && m.getPreferFilenameTempo());
+    if(stored != m.getPreferStoredTempo())
+      m_disp.submitDeferredCommand<SetModelPreferStoredTempo>(m, stored);
     else
       m_disp.discardDeferred<SetModelPreferStoredTempo>();
-  });
-  con(v, &View::PreferFilenameTempoChanged, this, [this, &m](bool val) {
-    if(val != m.getPreferFilenameTempo())
-      m_disp.submitDeferredCommand<SetModelPreferFilenameTempo>(m, val);
+    if(filename != m.getPreferFilenameTempo())
+      m_disp.submitDeferredCommand<SetModelPreferFilenameTempo>(m, filename);
     else
       m_disp.discardDeferred<SetModelPreferFilenameTempo>();
   });

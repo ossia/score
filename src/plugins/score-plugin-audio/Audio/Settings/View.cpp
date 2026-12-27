@@ -20,17 +20,19 @@ View::View()
 
   // General settings
   SETTINGS_UI_TOGGLE_SETUP("Auto-Stereo", AutoStereo);
-  SETTINGS_UI_TOGGLE_SETUP("Prefer stored ACID tempo", PreferStoredTempo);
-  m_PreferStoredTempo->setObjectName(QStringLiteral("PreferStoredTempo"));
-  m_PreferStoredTempo->setToolTip(
-      tr("When importing loops, prefer the BPM stored in the ACID metadata.\n"
-         "By default, score calculates tempo from the beat count and loop duration."));
-  SETTINGS_UI_TOGGLE_SETUP("Prefer filename for half/double tempo", PreferFilenameTempo);
-  m_PreferFilenameTempo->setObjectName(QStringLiteral("PreferFilenameTempo"));
-  m_PreferFilenameTempo->setToolTip(
-      tr("For new loops, use the filename tempo when it fits the entire recording\n"
-         "at exactly half or twice the embedded beat count. A preferred stored\n"
-         "ACID tempo still takes precedence."));
+  m_LoopImportTempo = new QComboBox{m_widg};
+  m_LoopImportTempo->setObjectName(QStringLiteral("LoopImportTempo"));
+  m_LoopImportTempo->addItem(tr("Filename BPM"), int(Filename));
+  m_LoopImportTempo->addItem(tr("Fit to beat grid"), int(Grid));
+  m_LoopImportTempo->addItem(tr("Stored ACID BPM"), int(Stored));
+  m_LoopImportTempo->setToolTip(
+      tr("For new loops only. Use the BPM in the filename when it fits the recording, "
+         "calculate the exact tempo from beats and duration, or prefer the BPM stored "
+         "in the WAV file. If unavailable, use the other loop metadata."));
+  lay->addRow(tr("Loop import tempo"), m_LoopImportTempo);
+  connect(
+      m_LoopImportTempo, SignalUtils::QComboBox_currentIndexChanged_int(), this,
+      [this](int i) { LoopImportTempoChanged(m_LoopImportTempo->itemData(i).toInt()); });
   SETTINGS_UI_TOGGLE_SETUP("Lock memory", LockMemory);
   m_LockMemory->setToolTip(
       tr("Keeps score's memory resident so that audio never waits for swapped "
@@ -129,7 +131,6 @@ void View::setBufferSize(int val)
   }
 }
 SETTINGS_UI_TOGGLE_IMPL(AutoStereo)
-SETTINGS_UI_TOGGLE_IMPL(PreferStoredTempo)
-SETTINGS_UI_TOGGLE_IMPL(PreferFilenameTempo)
+SETTINGS_UI_NUM_COMBOBOX_IMPL(LoopImportTempo)
 SETTINGS_UI_TOGGLE_IMPL(LockMemory)
 }

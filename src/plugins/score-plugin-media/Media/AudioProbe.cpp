@@ -11,6 +11,8 @@
 
 #include <QFileInfo>
 
+#include <cmath>
+
 namespace Media
 {
 namespace
@@ -19,8 +21,11 @@ namespace
 // a pickup, a variable grid or a beat count repaired from a path label.
 bool hasUntouchedGrid(const AudioProbe& probe, const AudioLoopMetadata& tags)
 {
-  if(tags.tempoSource != AudioLoopMetadata::TempoSource::Beats || tags.loop != true
-     || tags.tempoSync == false || tags.cueTempo || tags.ixmlTempo)
+  using Source = AudioLoopMetadata::TempoSource;
+  if(tags.tempoSource != Source::Beats
+     && !(tags.tempoSource == Source::Stored && !tags.beats))
+    return false;
+  if(tags.loop != true || tags.tempoSync == false || tags.cueTempo || tags.ixmlTempo)
     return false;
   if(tags.numerator != 4 || tags.denominator != 4)
     return false;
@@ -38,6 +43,27 @@ bool hasUntouchedGrid(const AudioProbe& probe, const AudioLoopMetadata& tags)
   const auto& wav = probe.wav;
   return wav && wav->acid && wav->acid->numBeats == tags.beats && !wav->ixmlUpbeat
          && !wav->renderTailStart && wav->bitwigBeatMap.empty();
+}
+
+// A rounded label may describe the same grid. Replacing a different or
+// missing count requires whole bars and agreement to a source frame.
+std::optional<double>
+wavFilenameTempo(const QString& path, const AudioProbe& probe, uint32_t beats)
+{
+  const auto bpm = estimateTempo(path);
+  if(!bpm || bpm != localLoopTempo(path))
+    return {};
+  const double named = *bpm * probe.fileLength / (60. * probe.fileRate);
+  const double nearest = std::round(named);
+  if(nearest < 4. || std::fmod(nearest, 4.) != 0.)
+    return {};
+  if(nearest == beats)
+    return std::abs(named - nearest) <= 1. / 16. ? bpm : std::nullopt;
+  if(nearest < 8. || (beats && (beats < 8 || beats % 4)))
+    return {};
+  if(std::abs(60. * nearest * probe.fileRate / *bpm - probe.fileLength) <= 1.)
+    return bpm;
+  return {};
 }
 
 StemEvidence stemEvidence(const AudioProbe& probe, const AudioLoopMetadata* tags)
@@ -92,8 +118,18 @@ void AudioProbe::resolveImportMetadata(const QString& path)
   if(tags)
   {
     tempo = tags->tempo;
-    if(hasUntouchedGrid(*this, *tags))
-      filenameTempo = filenameOctave(path, fileLength, fileRate, tags->beats, 8);
+    if(tags->tempoSource == AudioLoopMetadata::TempoSource::Filename)
+    {
+      filenameTempo = tags->tempo;
+      tempo = tags->countedTempo;
+    }
+    else if(hasUntouchedGrid(*this, *tags))
+    {
+      if(wav)
+        filenameTempo = wavFilenameTempo(path, *this, tags->beats);
+      if(!filenameTempo)
+        filenameTempo = filenameOctave(path, fileLength, fileRate, tags->beats, 8);
+    }
   }
   else if(namedLoopCollection(path, fileLength, fileRate))
   {
@@ -111,10 +147,8 @@ std::optional<double>
 AudioProbe::importTempo(bool preferStored, bool preferFilename) const noexcept
 {
   const auto* tags = musicalMetadata();
-  using Source = AudioLoopMetadata::TempoSource;
-  if(preferStored && tags
-     && (tags->tempoSource == Source::Beats || tags->tempoSource == Source::Filename)
-     && tags->storedTempo && AudioLoopMetadata::validTempo(*tags->storedTempo))
+  if(preferStored && tags && tags->storedTempo
+     && AudioLoopMetadata::validTempo(*tags->storedTempo))
     return tags->storedTempo;
   if(preferFilename && filenameTempo)
     return filenameTempo;

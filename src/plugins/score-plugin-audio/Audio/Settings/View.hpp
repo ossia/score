@@ -33,9 +33,14 @@ public:
   void setRate(int);
   void RateChanged(int arg) W_SIGNAL(RateChanged, arg)
 
+  enum TempoChoice
+  {
+    Filename,
+    Grid,
+    Stored
+  };
   SETTINGS_UI_TOGGLE_HPP(AutoStereo)
-  SETTINGS_UI_TOGGLE_HPP(PreferStoredTempo)
-  SETTINGS_UI_TOGGLE_HPP(PreferFilenameTempo)
+  SETTINGS_UI_NUM_COMBOBOX_HPP(LoopImportTempo)
   SETTINGS_UI_TOGGLE_HPP(LockMemory)
 
 private:
