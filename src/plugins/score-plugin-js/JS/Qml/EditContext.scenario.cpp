@@ -873,7 +873,7 @@ QObject* EditJsContext::startState(QObject* obj)
     return ret(&scenar->states.at(*ev.states().begin()));
   }
 
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -899,7 +899,7 @@ QObject* EditJsContext::startEvent(QObject* obj)
     return ret(&scenar->startEvent());
   }
 
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -924,7 +924,7 @@ QObject* EditJsContext::startSync(QObject* obj)
       return ret(nullptr);
     return ret(&scenar->startTimeSync());
   }
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -943,7 +943,7 @@ QObject* EditJsContext::endState(QObject* obj)
   auto itv = expect<Scenario::IntervalModel>(obj, "endState", "an interval");
   if(!itv)
     return ret(nullptr);
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -962,7 +962,7 @@ QObject* EditJsContext::endEvent(QObject* obj)
   auto itv = expect<Scenario::IntervalModel>(obj, "endEvent", "an interval");
   if(!itv)
     return ret(nullptr);
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));
@@ -981,7 +981,7 @@ QObject* EditJsContext::endSync(QObject* obj)
   auto itv = expect<Scenario::IntervalModel>(obj, "endSync", "an interval");
   if(!itv)
     return ret(nullptr);
-  auto scenar = qobject_cast<Scenario::ProcessModel*>(itv->parent());
+  auto scenar = dynamic_cast<Scenario::ScenarioInterface*>(itv->parent());
   if(!scenar)
   {
     fail(QStringLiteral("Editor: the interval is not inside a scenario"));

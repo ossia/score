@@ -1470,3 +1470,38 @@ TEST_CASE("A speed that is not a number is not taken from a script", "[js][speed
     CHECK(!score::test::save_as_json(*doc).contains("NaN"));
   });
 }
+
+TEST_CASE("Scripts reach the states of a clip", "[js][clips]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Script js{doc};
+    js.run(R"JS(
+var L = Score.createLauncher(root);
+Score.addLane(L, {name: 'A'}); Score.addScene(root, {name: 'S'});
+var of = [Score.content(Score.createClip(Score.createTrack(root), 0, 1000)),
+          Score.content(Score.createClip(L, 0, 0, 1000))];
+)JS");
+    for(const char* i : {"of[0]", "of[1]"})
+      for(const char* end : {"start", "end"})
+      {
+        INFO(i << " " << end);
+        const auto state = QStringLiteral("Score.%1State(%2)").arg(end, i);
+        const auto run = [&](QString code) {
+          return js.run(code.arg(state));
+        };
+        CHECK(run("%1 !== null").toBool());
+        CHECK(js.run(QStringLiteral("Score.%1Event(%2) !== null && Score.%1Sync(%2) !== null")
+                         .arg(end, i))
+                  .toBool());
+        const auto steps = doc->commandStack().currentIndex();
+        run("Score.setMessages(%1, [{address: 'dev:/x', value: 3}]);");
+        CHECK(doc->commandStack().currentIndex() == steps + 1);
+        CHECK(run("Score.messages(%1)[0].address").toString() == "dev:/x");
+        doc->commandStack().undo();
+        CHECK(run("Score.messages(%1).length").toInt() == 0);
+      }
+    CHECK(js.run("Score.startState(of[0]) !== Score.endState(of[0])").toBool());
+  });
+}
