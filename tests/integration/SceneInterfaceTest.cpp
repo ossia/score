@@ -962,7 +962,7 @@ TEST_CASE("the markers of the scenes under the ruler", "[integration][scenes][ma
     }
 
     // With a new scene, in one step
-    m.menu(m.row(), 500., [&](QMenu& menu) {
+    m.menu(m.row(), 400., [&](QMenu& menu) {
       CHECK(
           m.texts(menu)
           == QStringList{"0 - Verse", "1 - A && B", "New scene...", "Edit the scenes"});
@@ -1251,7 +1251,7 @@ TEST_CASE("markers go as far as the interval can play", "[integration][scenes][m
     REQUIRE(m.dates().size() == 2);
     CHECK(std::abs(m.dates()[1].toPixels(zoom) - 400.) < 2.);
     CHECK(m.row().bandRect(0).right() == 399.);
-    CHECK(m.row().bandRect(1).right() > 500.);
+    CHECK(m.row().bandRect(1).right() + 4. == m.row().squareRect(0).left());
     CHECK(m.row().hit({m.name(1), 5.}) == Scenario::SceneRow::Hit{Part::Name, 1});
     const int steps = stack.currentIndex();
     // Near the end of the view: no room after it for the squares of the scenes
@@ -1557,13 +1557,19 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
     // Once for a double click
     twice(row.launchRect(1).center().x());
     CHECK(played() == std::vector{at(250.)});
+    m.itv.setExecuting(true);
     twice(row.squareRect(2).center().x());
     CHECK(scenes() == std::vector<ossia::value>{2});
 
-    // Those without a date are at the right
+    // All of them are at the right, with a date or not
     m.selectNothing();
-    CHECK(row.squareRect(0).isEmpty());
-    CHECK(row.squareRect(1).isEmpty());
+    REQUIRE(!row.squareRect(0).isEmpty());
+    CHECK(row.squareRect(0).left() > row.launchRect(2).right());
+    CHECK(row.squareRect(1).left() > row.squareRect(0).right());
+    CHECK(row.squareRect(2).left() > row.squareRect(1).right());
+    twice(row.squareRect(0).center().x());
+    CHECK(scenes() == std::vector<ossia::value>{0});
+    CHECK(from.empty());
     const auto square = row.squareRect(2);
     REQUIRE(!square.isEmpty());
     CHECK(row.newSceneRect().left() >= square.right());
@@ -1571,6 +1577,11 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
     twice(square.center().x());
     CHECK(scenes() == std::vector<ossia::value>{2});
     CHECK(from.empty());
+    // Over while what is around it plays: it starts again with the scene
+    m.itv.setExecuting(false);
+    twice(square.center().x());
+    CHECK(scenes() == std::vector<ossia::value>{2});
+    CHECK(played() == std::vector{TimeVal::zero()});
 
     // The flag that is lit is the one that started what plays
     const auto whole = m.itv.duration.isMaxInfinite()
@@ -1649,7 +1660,7 @@ TEST_CASE("scenes are launched from their row", "[integration][scenes][markers][
   });
 }
 
-TEST_CASE("the markers are turned off at the start of their row", "[integration][scenes][markers][hold][gui]")
+TEST_CASE("the markers are turned off at the end of their row", "[integration][scenes][markers][hold][gui]")
 {
   using enum Scenario::SceneRow::Part;
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
@@ -1665,9 +1676,10 @@ TEST_CASE("the markers are turned off at the start of their row", "[integration]
     const auto power = row.powerRect();
     REQUIRE(!power.isEmpty());
     CHECK(row.hit(power.center()) == Scenario::SceneRow::Hit{Power});
-    // What starts there is beside it, its date is still its left
+    // After what adds a scene: the start is only for the time
+    CHECK(power.left() == row.newSceneRect().right());
     CHECK(row.flagRect(0).left() == 0.);
-    CHECK(row.launchRect(0).left() >= power.right());
+    CHECK(row.launchRect(0).left() == 0.);
     const auto grab = [&] {
       QImage img{QSize{500, int(row.Height)}, QImage::Format_ARGB32};
       img.fill(Qt::black);
@@ -2182,6 +2194,7 @@ TEST_CASE("the scenes are launched over the nodes of their interval", "[integrat
     status.running = true;
     status.current = m.verse;
     m.itv.setSceneStatus(status);
+    m.itv.setExecuting(true);
     CHECK(bar.tags()[0].look == SceneLook::Playing);
     std::vector<ossia::value> asked;
     QObject::connect(
@@ -2511,7 +2524,7 @@ TEST_CASE("the marker that was clicked is removed with Delete", "[integration][s
   });
 }
 
-TEST_CASE("the scenes without a date leave the markers usable", "[integration][scenes][markers][gui]")
+TEST_CASE("the squares of the scenes leave the markers usable", "[integration][scenes][markers][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
     using enum Scenario::SceneRow::Part;
@@ -2590,7 +2603,7 @@ TEST_CASE("scenes are edited in their row", "[integration][scenes][markers][gui]
     m.clickMenu(150., [&](QMenu& menu) { m.trigger(menu, "1 - A && B"); });
     REQUIRE(m.itv.sceneMarkers().size() == 1);
     CHECK(m.itv.sceneMarkers()[0].scene == m.chorus);
-    CHECK(row.squareRect(1).isEmpty());
+    CHECK(!row.squareRect(1).isEmpty());
     CHECK(!row.squareRect(0).isEmpty());
 
     // Its name
@@ -2854,7 +2867,7 @@ TEST_CASE("a marker of a box can be after its default duration", "[integration][
     };
     const double zoom = pres->zoomRatio();
     const auto px = [&](double ms) { return TimeVal::fromMsecs(ms).toPixels(zoom); };
-    REQUIRE(row().squareRect(0).isEmpty());
+    REQUIRE(!row().squareRect(0).isEmpty());
 
     controlKey(true);
     const double from = row().flagRect(0).center().x();
@@ -2881,7 +2894,7 @@ TEST_CASE("a marker of a box can be after its default duration", "[integration][
     const auto date = box.sceneMarkers()[0].date;
     CHECK(std::abs(date.toPixels(zoom) - px(12000)) <= 2.);
 
-    // It is not on the row: its scene is with those that have no date
+    // It is not on the row, the square of its scene is
     const auto square = row().squareRect(0);
     CHECK(!square.isEmpty());
     CHECK(row().hit(square.center()).part == Scenario::SceneRow::Part::Square);
@@ -2895,7 +2908,6 @@ TEST_CASE("a marker of a box can be after its default duration", "[integration][
       for(double z : {0.7, 1., 1.3, 2.1})
       {
         pres->setZoomRatio(zoom * z);
-        CHECK(row().squareRect(0).isEmpty());
         CHECK(row().bandRect(0).width() > 6.);
       }
     }
@@ -3372,7 +3384,7 @@ TEST_CASE("the first scene of an interval fills it", "[integration][scenes][mark
         score::IDocument::get<Scenario::ScenarioDocumentPresenter>(*doc)->zoomRatio());
     CHECK(row.bandRect(0).right() <= end);
     CHECK(
-        row.bandRect(0).right() + 4. >= std::min(end, row.newSceneRect().left()));
+        row.bandRect(0).right() + 4. >= std::min(end, row.squareRect(0).left()));
     add("Chorus");
     CHECK(itv.sceneMarkers().size() == 1);
     CHECK(names(itv).size() == 2);

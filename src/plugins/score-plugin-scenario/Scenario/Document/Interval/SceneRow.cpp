@@ -174,7 +174,7 @@ bool dropSceneMarker(
   return true;
 }
 
-struct SceneRow::Undated
+struct SceneRow::Squares
 {
   std::pair<double, double> visible;
   QRectF rect;
@@ -183,6 +183,7 @@ struct SceneRow::Undated
   std::optional<SceneTag> open;
   QRectF more;
   QRectF add;
+  QRectF power;
 };
 
 SceneRow::SceneRow(const IntervalModel& interval, QGraphicsItem* parent)
@@ -464,7 +465,7 @@ QPainterPath SceneRow::shape() const
     for(int i = int(std::ssize(s->markers)) - 1; i >= 0 && isOut(i); i--)
       if(const auto t = tag(i); t.rect.x() < m_room)
         res.addRect(t.rect.adjusted(-grab_width, 0., 0., 0.));
-  if(const auto& u = undated(); !u.rect.isEmpty())
+  if(const auto& u = squares(); !u.rect.isEmpty())
     res.addRect(u.rect);
   return res;
 }
@@ -494,7 +495,7 @@ double SceneRow::endOf(int i) const
   if(i + 1 < std::ssize(markers))
     end = std::min(end, leftOf(i + 1));
   const double x = leftOf(i);
-  if(const auto& u = undated(); u.rect.left() > x && u.rect.left() - 3. < end)
+  if(const auto& u = squares(); u.rect.left() > x && u.rect.left() - 3. < end)
     end = u.rect.left() - 3.;
   return end;
 }
@@ -505,10 +506,8 @@ SceneTag SceneRow::tag(int i) const
   const int index = s.indexOf(s.markers[i].scene);
   const auto& scene = s.scenes[index];
   const double x = leftOf(i);
-  const auto power = powerRect();
   // What starts before the left of the view stays readable there
-  const double covered
-      = power.isEmpty() ? 0. : std::max(0., power.right() + 1. - x);
+  const double covered = std::max(0., visible().first - x);
   SceneTag t{
       .index = index,
       .color = scene.color.getBrush().color(),
@@ -554,17 +553,15 @@ std::pair<double, double> SceneRow::visible() const
 
 QRectF SceneRow::powerRect() const
 {
-  const auto [left, right] = visible();
-  return std::min(right, reach()) - left < 4. * power_width ? QRectF{}
-                                         : QRectF{left, 0., power_width, Height};
+  return squares().power;
 }
 
-const SceneRow::Undated& SceneRow::undated() const
+const SceneRow::Squares& SceneRow::squares() const
 {
   auto [left, right] = visible();
   if(m_layout && m_layout->visible == std::pair{left, right})
     return *m_layout;
-  m_layout = std::make_unique<Undated>();
+  m_layout = std::make_unique<Squares>();
   auto& res = *m_layout;
   res.visible = {left, right};
   const auto s = m_interval.scenes();
@@ -572,27 +569,6 @@ const SceneRow::Undated& SceneRow::undated() const
     return res;
 
   left += (right - left) / 2.;
-
-  // Between two markers if there is no room after the last one
-  auto from = left;
-  for(int i = int(std::ssize(s->markers)) - 1; i >= 0; i--)
-  {
-    const double x = leftOf(i);
-    if(x - grab_width >= right)
-      continue;
-    const auto& style = SceneTag::row;
-    from = std::max(
-        left, x + style.lead + style.launch + style.margin
-                  + Process::NumberedLabel::numberWidth(
-                      s->indexOf(s->markers[i].scene)));
-    if(right - from >= least_square)
-      break;
-    right = x - grab_width;
-    from = left;
-  }
-  const double room = std::floor(right - from);
-  if(room < least_square)
-    return res;
 
   if(const auto scene = m_open ? s->find(*m_open) : nullptr)
   {
@@ -603,40 +579,82 @@ const SceneRow::Undated& SceneRow::undated() const
         .selected = true,
         .editor = typedIn(scene->id, std::nullopt)};
     t.layOut(
-        SceneTag::row, {}, room - 1., scene->name, 0.,
+        SceneTag::row, {}, right - left - power_width - 1., scene->name, 0.,
         sceneQuantizationName(m_interval, scene->id));
     res.open = std::move(t);
   }
-  const auto widthOf = [&](int i) {
-    return res.open && res.open->index == i ? res.open->rect.width() : squareWidth(i);
-  };
-
   std::vector<std::pair<int, double>> all;
-  double width = add_width;
+  all.reserve(s->scenes.size());
+  double width = add_width + power_width, closed = width;
   for(int i = 0; i < std::ssize(s->scenes); i++)
-    if(!ossia::any_of(
-           s->markers, [&](const auto& m) {
-             return m.scene == s->scenes[i].id && !isBeyond(m);
-           }))
+  {
+    all.emplace_back(
+        i, res.open && res.open->index == i ? res.open->rect.width() : squareWidth(i));
+    width += all.back().second + 1.;
+    closed += squareWidth(i) + 1.;
+  }
+
+  // At the end, or else between two markers: where all have the room, or the most of it.
+  // The same place for one that opens
+  double room = 0.;
+  double end = right;
+  for(int i = int(std::ssize(s->markers)) - 1; i >= -1 && room < closed && end > left; i--)
+  {
+    const double x = i >= 0 ? leftOf(i) : left - grab_width;
+    if(x - grab_width >= end)
+      continue;
+    const auto& style = SceneTag::row;
+    const double after
+        = i >= 0 ? x + style.lead + style.launch + style.margin
+                       + Process::NumberedLabel::numberWidth(
+                           s->indexOf(s->markers[i].scene))
+                 : left;
+    if(const double here = std::floor(end - std::max(left, after)); here > room)
     {
-      all.emplace_back(i, widthOf(i));
-      width += all.back().second + 1.;
+      room = here;
+      right = end;
     }
+    end = x - grab_width;
+  }
+  if(room < least_square + power_width)
+  {
+    res.open.reset();
+    return res;
+  }
+
   const auto isOpen = [&](const auto& square) {
     return res.open && res.open->index == square.first;
   };
-  if(!ossia::any_of(all, isOpen))
-    res.open.reset();
+  double left_for_signs = room - power_width;
+  if(width > room && res.open)
+  {
+    const auto& scene = s->scenes[res.open->index];
+    const auto shorten = [&](double to) {
+      width -= res.open->rect.width();
+      res.open->layOut(
+          SceneTag::row, {}, to, scene.name, 0.,
+          sceneQuantizationName(m_interval, scene.id));
+      width += res.open->rect.width();
+      all[res.open->index].second = res.open->rect.width();
+    };
+    // The others stay where they are if it is still usable: a second click is for it
+    const auto& style = SceneTag::row;
+    const double beside = std::floor(room - (width - res.open->rect.width()));
+    if(beside >= style.lead + style.launch + style.margin + 3.
+                     + Process::NumberedLabel::numberWidth(res.open->index))
+      shorten(beside);
+    else if(res.open->rect.width() + 1. > left_for_signs)
+      shorten(left_for_signs - 1.);
+  }
   const bool more = width > room;
-  double left_for_signs = room;
   if(more && res.open)
     left_for_signs -= res.open->rect.width() + 1.;
   const bool adds = !more || left_for_signs >= 2. * least_square;
   if(more)
   {
     // The one that is open comes first
-    width = (left_for_signs >= least_square ? least_square : 0.) + (adds ? add_width : 0.)
-            + (res.open ? res.open->rect.width() + 1. : 0.);
+    width = power_width + (left_for_signs >= least_square ? least_square : 0.)
+            + (adds ? add_width : 0.) + (res.open ? res.open->rect.width() + 1. : 0.);
     bool full = false;
     ossia::remove_erase_if(all, [&](const auto& square) {
       if(isOpen(square))
@@ -667,27 +685,31 @@ const SceneRow::Undated& SceneRow::undated() const
     x += least_square;
   }
   if(adds)
+  {
     res.add = {x, 0., add_width, Height};
+    x += add_width;
+  }
+  res.power = {x, 0., power_width, Height};
   return res;
 }
 
 QRectF SceneRow::squareRect(int scene) const
 {
-  const auto& u = undated();
+  const auto& u = squares();
   const auto it = ossia::find_if(u.scenes, [&](const auto& s) { return s.first == scene; });
   return it != u.scenes.end() ? it->second : QRectF{};
 }
 
 QRectF SceneRow::newSceneRect() const
 {
-  return undated().add;
+  return squares().add;
 }
 
 SceneRow::Hit SceneRow::hit(QPointF pos) const
 {
   if(!m_interval.scenes() || pos.y() < 0. || pos.y() > Height)
     return {};
-  const auto& u = undated();
+  const auto& u = squares();
   if(u.rect.contains(pos))
   {
     for(const auto& [scene, rect] : u.scenes)
@@ -695,11 +717,10 @@ SceneRow::Hit SceneRow::hit(QPointF pos) const
         return {
             Part::Square, scene,
             u.open && u.open->index == scene ? u.open->hit(pos) : SceneTag::Part::None};
+    if(u.power.contains(pos))
+      return {Part::Power};
     return {!u.more.isEmpty() && pos.x() < u.more.right() ? Part::More : Part::New};
   }
-  if(powerRect().contains(pos))
-    return {Part::Power};
-
   const auto& markers = m_interval.sceneMarkers();
   int next = int(
       std::ranges::upper_bound(
@@ -771,7 +792,6 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
                                                   : SceneTag::Part::None;
   };
   std::optional<SceneTag> typed;
-  const auto power = powerRect();
   for(int i = std::max(0, int(first - s->markers.begin()) - 1);
       i < std::ssize(s->markers); i++)
   {
@@ -783,22 +803,17 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     else
       t.paint(*painter, back, hovered(i), score::buttonTile(*this, true));
   }
-  if(!power.isEmpty())
-    paintScenePower(
-        *painter, {power.x() + 7.5, row_middle}, m_interval.followsMarkers(), back,
-        score::buttonTile(*this, m_hovered.part == Part::Power));
-
   if(m_offered)
     paintSceneAdd(
         *painter, {std::round(m_offered->toPixels(m_ratio)) + 0.5, row_middle}, back,
         score::ButtonTile::None);
 
-  const auto& u = undated();
-  if(u.rect != m_undated)
+  const auto& u = squares();
+  if(u.rect != m_squares)
   {
     // The name beside them changes too
     update();
-    m_undated = u.rect;
+    m_squares = u.rect;
   }
   if(!u.rect.isEmpty())
     painter->fillRect(u.rect, back);
@@ -838,6 +853,10 @@ void SceneRow::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, 
     paintSceneAdd(
         *painter, {std::floor(u.add.center().x()) + 0.5, row_middle}, back,
         score::buttonTile(*this, m_hovered.part == Part::New));
+  if(!u.power.isEmpty())
+    paintScenePower(
+        *painter, {u.power.x() + 7.5, row_middle}, m_interval.followsMarkers(), back,
+        score::buttonTile(*this, m_hovered.part == Part::Power));
   // Over all the others
   if(typed)
   {
@@ -900,13 +919,7 @@ QString SceneRow::help(const Hit& at) const
         return tr("What a launch of this scene waits for");
       if(at.of == SceneTag::Part::Remove)
         return tr("Remove the scene");
-      auto name = Process::sceneText(at.index, s->scenes[at.index].name);
-      // Its markers are after the end of the box
-      if(const auto it = ossia::find_if(
-             s->markers,
-             [&](const auto& m) { return m.scene == s->scenes[at.index].id; });
-         it != s->markers.end())
-        name = sceneMarkerText(m_interval, it->date);
+      const auto name = Process::sceneText(at.index, s->scenes[at.index].name);
       const auto what
           = at.of == SceneTag::Part::Launch ? tr("%1\nClick to launch it.")
             : tr("%1\nClick to open it, double-click to launch it, drag it to where it has "

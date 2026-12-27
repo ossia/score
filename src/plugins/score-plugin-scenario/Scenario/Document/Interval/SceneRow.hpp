@@ -31,8 +31,8 @@ SCORE_PLUGIN_SCENARIO_TEST_EXPORT
 void addSceneMarkerMenu(QMenu& menu, const IntervalModel& interval, TimeVal date);
 
 //! Where the scenes of an interval are, right under its header: in its own view
-//! and in its box. Those that have a date start there by themselves; the others are
-//! at the right end of what is visible, where they leave those that have one usable.
+//! and in its box. Those that have a date start there by themselves. All of them are
+//! at the right end of what is visible, where they leave those dates usable.
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT SceneRow final
     : public QObject
     , public QGraphicsItem
@@ -73,7 +73,7 @@ public:
     Remove,
     //! Until the next marker, or before the first one
     Band,
-    //! A scene without a date
+    //! A scene, wherever it is placed
     Square,
     //! The scenes for which there is no room
     More,
@@ -94,10 +94,10 @@ public:
   //! Until the next one
   QRectF bandRect(int marker) const;
   QRectF launchRect(int marker) const;
-  //! Empty if there is no room for it, or if it has a date
+  //! Empty if there is no room for it
   QRectF squareRect(int scene) const;
   QRectF newSceneRect() const;
-  //! At the left of what is visible. Empty if there is no room
+  //! After what adds a scene. Empty if there is no room
   QRectF powerRect() const;
   SceneLook look(int marker) const;
   TriggerLook trigger(int scene) const;
@@ -118,7 +118,7 @@ private:
   std::pair<double, double> visible() const;
   //! It is after all that the interval can play
   bool isOut(int marker) const;
-  //! In a box, which ends at the default duration: its scene is among the undated ones
+  //! In a box, which ends at the default duration
   bool isBeyond(const Process::SceneMarker& marker) const;
   //! Where a marker can be: before the end of the row, which it never plays
   TimeVal within(TimeVal date) const;
@@ -127,9 +127,9 @@ private:
   Process::MagneticInfo dateAt(double x) const;
   //! As a state that is moved shows what attracts it
   void setSnapLine(const Process::MagneticInfo& at);
-  struct Undated;
-  //! The part of the row for the scenes that have no date
-  const Undated& undated() const;
+  struct Squares;
+  //! The part of the row for the scenes, without the time
+  const Squares& squares() const;
   SceneLook sceneLook(const Id<Process::Scene>& scene) const;
 
   //! Only that: update() is for the whole item once something listens to
@@ -149,7 +149,7 @@ private:
   void hover(QPointF pos);
   void drag(double x);
   void selectMarker(std::optional<TimeVal> date);
-  //! A scene without a date: it opens, with the same signs as a marker
+  //! The square of a scene: it opens, with the same signs as a marker
   void selectSquare(std::optional<Id<Process::Scene>> scene);
   void clickSquare(const Hit& at, QPointF pos, QPoint screenPos, QWidget* widget);
   void openQuantizationMenu(
@@ -210,7 +210,7 @@ private:
     bool moved{};
   };
   //! Kept as long as nothing it depends on changes
-  mutable std::unique_ptr<Undated> m_layout;
+  mutable std::unique_ptr<Squares> m_layout;
   std::optional<Dragged> m_dragged;
   std::optional<Dragged> endDrag();
   Hit m_pressed;
@@ -238,8 +238,8 @@ private:
   //! Those of the scenes, in their order
   std::vector<TriggerLook> m_triggers;
   QTimer m_blinking;
-  //! Where the scenes without a date were painted
-  QRectF m_undated;
+  //! Where the squares were painted
+  QRectF m_squares;
 };
 
 //! Asks for the name of a new scene, with a marker at this date if there is one.
