@@ -176,6 +176,13 @@ protected:
   //! play. Null otherwise.
   std::shared_ptr<const HostChain> hostChildren() const;
 
+  //! Shows on the model whether a start or a stop asked of the interval still
+  //! waits, for as long as it does.
+  void followRequests(const Id<Scenario::IntervalModel>& id);
+  void askRequests(const Id<Scenario::IntervalModel>& id);
+  void forgetRequests();
+  void requestsWait(const Id<Scenario::IntervalModel>& id, bool start, bool stop);
+
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,
       ossia::time_event::status newStatus);
@@ -200,6 +207,10 @@ protected:
     int64_t before{};
   };
   score::hash_map<Id<Scenario::IntervalModel>, IntervalRuns> m_intervalRuns;
+
+  //! The intervals whose requests are followed, and whether others were made
+  //! since they were last looked at.
+  score::hash_map<Id<Scenario::IntervalModel>, bool> m_followed;
 
   const Context& m_ctx;
 
