@@ -128,6 +128,7 @@ MessageView::MessageView(QWidget* parent)
       | QAbstractItemView::AnyKeyPressed);
   setExpandsOnDoubleClick(false);
   setUniformRowHeights(true);
+  setAlternatingRowColors(true);
   setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
   setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   setIndentation(0);
@@ -156,6 +157,18 @@ void MessageView::setMessages(QAbstractItemModel& model)
 void MessageView::fillMenu(QMenu& menu)
 {
   menu.addAction(m_remove);
+}
+
+void MessageView::drawRow(
+    QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
+{
+  // The panels give their lists an alternate color that does not show
+  QStyleOptionViewItem opt = option;
+  opt.palette.setColor(
+      QPalette::AlternateBase, score::mix(
+                                   opt.palette.color(QPalette::Base),
+                                   opt.palette.color(QPalette::Text), 0.06));
+  QTreeView::drawRow(painter, opt, index);
 }
 
 void MessageView::contextMenuEvent(QContextMenuEvent* event)
