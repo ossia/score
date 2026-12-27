@@ -22,6 +22,7 @@
 #include <Scenario/Commands/Scenario/Deletions/RemoveSelection.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Commands/TimeSync/SetTrigger.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -880,6 +881,179 @@ TEST_CASE("A clip that plays starts again on time when it is pressed", "[integra
   });
 }
 
+TEST_CASE("The addresses of clips of the same name stay", "[integration][launcher][tree]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& kick = p.clip(0, 0, "Kick");
+    {
+      Macro m{new Clips::Command::EditLauncher, p.ctx};
+      Launcher::moveClips(m, p.launcher, {&kick}, {0, 1}, true);
+      Launcher::moveClips(m, p.launcher, {&kick}, {0, 2}, true);
+      m.commit();
+    }
+    REQUIRE(p.launcher.clips.size() == 3);
+    for(auto& clip : p.launcher.clips)
+      CHECK(clip.metadata().getName() == "Kick");
+    const auto publish = [&](bool b) {
+      p.submit<Process::SetProcessScriptable>(p.launcher, b);
+    };
+    publish(true);
+    Stepper play{p.doc};
+    std::optional<Id<LauncherClip>> asked;
+    QObject::connect(
+        &p.launcher, &Launcher::Model::requested, &p.launcher,
+        [&](const Launcher::Request& r) { asked = r.clip; });
+    //! The clip each of them launches
+    const auto launched = [&] {
+      const auto root = LocalTree::scriptableAddress(
+          static_cast<Process::ProcessModel&>(p.launcher));
+      std::vector<std::pair<std::string, Id<LauncherClip>>> res;
+      for(auto name : {"Kick", "Kick.1", "Kick.2", "Kick.3", "Kick.4", "Kick.5"})
+      {
+        const auto a = State::parseAddress(
+            root.toString() + "/clips/" + QString::fromUtf8(name) + "/launch");
+        REQUIRE(a);
+        auto param = score::test::find_published(p.ctx, *a);
+        if(!param)
+          continue;
+        asked.reset();
+        param->push_value(true);
+        process_events();
+        REQUIRE(asked);
+        res.emplace_back(name, *asked);
+      }
+      return res;
+    };
+    const auto clips = byId(p.launcher);
+    const auto before = launched();
+    REQUIRE(before.size() == 3);
+    const char* names[]{"Kick", "Kick.1", "Kick.2"};
+    for(int i = 0; i < 3; i++)
+      CHECK(before[i] == std::pair{std::string{names[i]}, clips[i]->id()});
+
+    for(auto name : {"A", "B", "C"})
+    {
+      EditBuilder e{p.ctx};
+      auto lanes = p.launcher.lanes();
+      lanes[0].name = name;
+      e.setLanes(p.launcher, std::move(lanes));
+      p.submit<Clips::Command::EditLanes>(e.finish());
+      CHECK(launched() == before);
+    }
+    // The first one comes back as the last of the list
+    {
+      EditBuilder e{p.ctx};
+      e.remove(*clips[0]);
+      p.submit<Clips::Command::RemoveClips>(e.finish());
+      p.doc.commandStack().undo();
+      process_events();
+    }
+    publish(false);
+    publish(true);
+    CHECK(launched() == before);
+  });
+}
+
+TEST_CASE("clips are launched from score:/", "[integration][launcher][tree]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& a = p.clip(0, 0, "Kick");
+    auto& b = p.clip(0, 1, "Snare");
+    p.now();
+    p.submit<Process::SetProcessScriptable>(p.launcher, true);
+    const auto root = LocalTree::scriptableAddress(static_cast<Process::ProcessModel&>(p.launcher));
+    REQUIRE(root.isSet());
+    const auto param = [&](const QString& path) -> ossia::net::parameter_base& {
+      const auto at = State::parseAddress(root.toString() + "/" + path);
+      REQUIRE(at);
+      return score::test::published(p.ctx, *at);
+    };
+
+    // Nothing plays: there is nothing to stop
+    for(const auto* name : {"stop", "clips/Kick/stop", "lanes/Lane 1/stop"})
+      param(name).push_value(ossia::impulse{});
+    process_events();
+    CHECK(p.launcher.takePending().empty());
+
+    Stepper play{p.doc};
+    std::vector<int64_t> started;
+    const LauncherClip* watched = &a;
+    play.between = [&] { started = starts(play, *watched); };
+    play.tick();
+    param("clips/Kick/launch").push_value(true);
+    process_events();
+    play.tick();
+    CHECK(started == std::vector<int64_t>{0});
+    play.gui();
+    CHECK(param("clips/Kick/playing").value() == ossia::value{true});
+    CHECK(param("clips/Snare/playing").value() == ossia::value{false});
+    CHECK(param("lanes/Lane 1/playing").value() == ossia::value{std::string{"Kick"}});
+
+    // Renamed
+    b.metadata().setName("Hat");
+    process_events();
+    watched = &b;
+    param("clips/Hat/launch").push_value(true);
+    process_events();
+    play.tick();
+    CHECK(started == std::vector<int64_t>{0});
+    param("stop").push_value(ossia::impulse{});
+    process_events();
+    play.tick();
+    play.tick();
+    play.gui();
+    CHECK(!p.launcher.status(p.launcher.lanes()[0].id).playing);
+
+    // What goes and comes back
+    p.submit<Process::SetProcessScriptable>(p.launcher, false);
+    p.doc.commandStack().undo();
+    process_events();
+    param("clips/Kick/launch").push_value(true);
+    process_events();
+    watched = &a;
+    play.tick();
+    CHECK(started == std::vector<int64_t>{0});
+  });
+}
+
+TEST_CASE("The states of a clip, and what reads that it plays, follow names", "[integration][launcher][tree]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& a = p.clip(0, 0, "Kick");
+    auto& b = p.clip(0, 1, "Snare");
+    p.submit<Process::SetProcessScriptable>(p.launcher, true);
+    const auto root = LocalTree::scriptableAddress(
+        static_cast<Process::ProcessModel&>(p.launcher));
+    REQUIRE(root.isSet());
+    const auto at = [&](const QString& path) {
+      const auto address = State::parseAddressAccessor(root.toString() + "/" + path);
+      REQUIRE(address);
+      return *address;
+    };
+    auto& tree = p.ctx.plugin<LocalTree::DocumentPlugin>();
+    for(auto state : {&b.clip().startState(), &b.clip().endState()})
+      p.submit<AddMessagesToState>(
+          *state, State::MessageList{{at("clips/Kick/launch"), true}});
+    p.submit<SetTrigger>(
+        b.clip().startTimeSync(),
+        *State::parseExpression(
+            QStringLiteral("{ %%1% == true }").arg(at("clips/Kick/playing").toString())));
+    process_events();
+    for(const QObject* o : std::initializer_list<const QObject*>{
+            &b.clip().startState(), &b.clip().endState(), &b.clip().startTimeSync()})
+      CHECK(ossia::contains(tree.referrers(a), o));
+
+    a.metadata().setName("Boom");
+    process_events();
+    const auto json = score::test::save_as_json(p.doc);
+    CHECK(json.contains("clips/Boom/playing"));
+    CHECK(!json.contains("clips/Kick/playing"));
+  });
+}
+
 TEST_CASE("What is launched while stopped starts with the playback", "[integration][launcher]")
 {
   const bool scene = GENERATE(false, true);
@@ -1199,6 +1373,118 @@ TEST_CASE("The notes of a clip removed from a track stop", "[integration][track]
     play.buffers(4);
     REQUIRE(base->notes.size() == 2);
     CHECK_FALSE(base->notes[1].on);
+  });
+}
+
+TEST_CASE("The state of a clip made while it plays launches another", "[integration][launcher][tree]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& a = p.clip(0, 0, "A");
+    auto& b = p.clip(1, 0, "B");
+    p.now();
+    p.submit<Process::SetProcessScriptable>(p.launcher, true);
+    const auto root = LocalTree::scriptableAddress(static_cast<Process::ProcessModel&>(p.launcher));
+    const auto launch = State::parseAddressAccessor(root.toString() + "/clips/B/launch");
+    REQUIRE(launch);
+    p.submit<AddMessagesToState>(
+        a.clip().startState(), State::MessageList{State::Message{*launch, true}});
+
+    Stepper play{p.doc};
+    std::vector<int64_t> started;
+    play.between = [&] { started = starts(play, b); };
+    play.tick();
+    Launcher::CellIds ids;
+    {
+      Macro m{new Clips::Command::EditLauncher, p.ctx};
+      ids = Launcher::moveClips(m, p.launcher, {&a}, {0, 1}, true);
+      m.commit();
+    }
+    process_events();
+    REQUIRE(ids.size() == 1);
+    Launcher::launch(p.launcher, {.clip = ids[0]});
+    process_events();
+    // What a state asks is for this buffer or the next
+    int n = 0;
+    for(int i = 0; i < 3; i++)
+    {
+      play.tick();
+      n += int(started.size());
+    }
+    CHECK(n == 1);
+  });
+}
+
+TEST_CASE("Messages of the score launch a clip on their sample", "[integration][launcher][tree]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& a = p.clip(0, 0, "A");
+    auto& b = p.clip(0, 1, "B");
+    p.now();
+    auto smooth = score::test::add_process(p.doc, smooth_uuid, {});
+    REQUIRE(smooth);
+    auto& amount = score::test::control_named(*smooth, "Amount");
+    p.submit<Process::SetProcessScriptable>(p.launcher, true);
+    p.submit<Process::SetProcessScriptable>(*smooth, true);
+    const auto root = LocalTree::scriptableAddress(static_cast<Process::ProcessModel&>(p.launcher));
+    REQUIRE(root.isSet());
+    const auto launch = State::parseAddressAccessor(root.toString() + "/clips/B/launch");
+    REQUIRE(launch);
+    const State::AddressAccessor control{LocalTree::scriptableAddress(amount)};
+    REQUIRE(control.address.isSet());
+    const State::Message clip{*launch, true}, other{control, 0.25f};
+
+    // To a launcher, and to something else
+    SECTION("from a state")
+    {
+      auto& scenar = score::test::base_scenario(p.doc);
+      Scenario::StateModel* st{};
+      {
+        Macro m{new AddProcessInNewBoxMacro, p.ctx};
+        auto& itv = m.createIntervalAfter(
+            scenar, scenar.startEvent().states().front(),
+            {Stepper::samples(1000, p.rate), 0.3});
+        m.commit();
+        st = &scenar.state(itv.endState());
+      }
+      p.submit<AddMessagesToState>(*st, State::MessageList{clip, other});
+    }
+    SECTION("from a Messages process")
+    {
+      auto proc = score::test::add_process(
+          p.doc, QStringLiteral("6c1f2a0e-93f4-4d0b-8a57-51f0c7de8e2b"), {});
+      REQUIRE(proc);
+      auto& m = static_cast<Messages::ProcessModel&>(*proc);
+      const auto date = Stepper::samples(1000, p.rate);
+      p.submit<Messages::EditMessages>(
+          m, Messages::addMessages(m, {{date, clip, {}}, {date, other, {}}}));
+    }
+    // The address follows the clip
+    b.metadata().setName("Renamed");
+    process_events();
+
+    Stepper play{p.doc};
+    Launcher::launch(p.launcher, {.clip = a.id()});
+    std::vector<int64_t> first, second;
+    Stepper::values got;
+    play.between = [&] {
+      first = starts(play, a);
+      second = starts(play, b);
+      got = play.received(amount);
+    };
+    play.tick();
+    CHECK(first == std::vector<int64_t>{0});
+    CHECK(second.empty());
+    // The interface does nothing in between.
+    play.tick();
+    REQUIRE(second.size() == 1);
+    CHECK(std::abs(second[0] - (1000 - 512)) <= 1);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].second == ossia::value{0.25f});
+    CHECK(std::abs(got[0].first - (1000 - 512)) <= 1);
+    play.gui();
+    CHECK(p.launcher.status(p.launcher.lanes()[0].id).playing == b.id());
   });
 }
 

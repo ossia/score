@@ -1944,3 +1944,62 @@ Score.showProcessUI(p, true);
   CHECK(l.contains("observer told again 0 true"));
   CHECK(l.contains("position true true"));
 }
+
+TEST_CASE("Scripts add, read and remove the messages of a process", "[integration][js][messages]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto script = dir.filePath("messages.js");
+  writeFile(script, R"JS(
+const p = Score.createProcess(Score.rootInterval(), "Messages", "");
+function show(what) {
+  console.log("API " + what + " " + Score.messages(p)
+    .map(m => m.address + "=" + m.value + "@" + m.date + (m.event ? "!" : "")).join(" "));
+}
+Score.addMessages(p, [
+  {address: "dev:/a", value: 1.5, date: 100},
+  {address: "dev:/cue", value: "go", date: 33.3, event: true},
+  {address: "dev:/a", value: 2.5, date: 200},
+  {address: "dev:/a", value: 9, date: -1}, {address: "nothing", date: 3}, 4
+]);
+show("added");
+Score.addMessages(p, [{address: "dev:/a", value: 3.5, date: 200}]);
+show("replaced");
+Score.removeMessages(p, Score.messages(p).filter(m => m.event));
+show("removed");
+Score.undo();
+show("undone");
+Score.setMessages(p, [{address: "dev:/b", value: true, date: 5}]);
+show("set");
+Score.undo();
+show("back");
+Score.addMessages(p, [{address: "dev:/bang", value: null, date: 7, event: true}]);
+Score.setMessages(p, Score.messages(p));
+show("impulse");
+console.log("API null " + (Score.messages(p)[0].value === null));
+try { Score.addMessages(Score.rootInterval(), []); console.log("API accepted"); }
+catch(e) { console.log("API refused " + e.message); }
+console.log("API END");
+)JS");
+
+  const auto r = run(dir, script, "API END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+  const auto l = lines(r.log, "API ");
+  CHECK(l.contains("added dev:/cue=go@33.3! dev:/a=1.5@100 dev:/a=2.5@200"));
+  CHECK(l.contains("replaced dev:/cue=go@33.3! dev:/a=1.5@100 dev:/a=3.5@200"));
+  CHECK(l.contains("removed dev:/a=1.5@100 dev:/a=3.5@200"));
+  CHECK(l.contains("undone dev:/cue=go@33.3! dev:/a=1.5@100 dev:/a=3.5@200"));
+  CHECK(l.contains("set dev:/b=true@5"));
+  CHECK(l.contains("back dev:/cue=go@33.3! dev:/a=1.5@100 dev:/a=3.5@200"));
+  const auto impulse = lines(r.log, "API impulse ");
+  REQUIRE(impulse.size() == 1);
+  CHECK(impulse[0] == "dev:/bang=null@7! dev:/cue=go@33.3! dev:/a=1.5@100 dev:/a=3.5@200");
+  CHECK(l.contains("null true"));
+  CHECK(l.filter("refused Editor.addMessages:").size() == 1);
+  CHECK_FALSE(l.contains("accepted"));
+}

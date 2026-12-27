@@ -11,7 +11,6 @@
 
 #include <vector>
 
-#include <nano_observer.hpp>
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
@@ -112,7 +111,6 @@ private:
 class SCORE_PLUGIN_SCENARIO_EXPORT HostPresenter final
     : public Process::LayerPresenter
     , public Scenario::NodeCanvas
-    , public Nano::Observer
 {
 public:
   HostPresenter(

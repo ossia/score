@@ -136,7 +136,8 @@ public:
   W_PROPERTY(QObject*, object READ object NOTIFY changed)
 
   //! "Interval", "State", "Event", "Sync", "Scenario", "Process", "Inlet",
-  //! "Outlet", "Cable", "Comment", or the class name of anything else.
+  //! "Outlet", "Cable", "Comment", "Track", "Clip" (of a track), "Launcher",
+  //! "LauncherClip", or the class name of anything else.
   QString type() const;
   W_PROPERTY(QString, type READ type NOTIFY changed)
 
