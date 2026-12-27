@@ -904,7 +904,7 @@ TEST_CASE("The points of the line of a clip", "[clips][fades]")
     for(double y = 40.; y < 900.; y += 7.)
     {
       const double t = (920. - y) / 900.;
-      for(const double beside : {-4., 0., 4.})
+      for(const double beside : {-3.7, -0.5, 0., 2.4})
       {
         CAPTURE(y, beside);
         CHECK(tall.slope({100. + 9. * t + beside, y}) == (beside + 9. * t < 0. || beside + 9. * t > 9. ? None : InBend));
