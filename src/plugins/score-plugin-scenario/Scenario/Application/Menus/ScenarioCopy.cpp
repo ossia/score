@@ -306,8 +306,10 @@ void copyDraggedState(
   auto si = dynamic_cast<ScenarioInterface*>(state.parent());
   if(!si)
     return;
+  // Alone, even with Ctrl held, which adds to the selection
   if(!state.selection.get())
-    score::SelectionDispatcher{ctx.selectionStack}.select(state);
+    score::SelectionDispatcher{ctx.selectionStack}.select(
+        Selection{const_cast<StateModel*>(&state)});
   copySelectedElementsToJson(r, *si, ctx);
 }
 

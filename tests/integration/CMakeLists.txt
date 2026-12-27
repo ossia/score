@@ -2970,7 +2970,8 @@ endforeach()
 score_add_test(test_integration_state_library_drop
   SOURCES StateLibraryDropTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_plugin_library score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_library score_lib_process
+          score_plugin_automation)
 
 # Editing a patch in a nodal slot: cables over nodes, highlighting, the
 # background's process picker, cables dropped away, reconnecting removal, learn.
