@@ -12,6 +12,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationPresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationProcessMetadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationView.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationThumbnail.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationExecution.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/ValueTakeDrop.hpp"
 
@@ -37,6 +38,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_automation.hpp"
 )
 set(SRCS
+"${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationThumbnail.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationSerialization.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/ValueTakeDrop.cpp"
 

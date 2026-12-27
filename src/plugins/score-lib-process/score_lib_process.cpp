@@ -12,6 +12,7 @@
 #include <Process/OfflineAction/OfflineAction.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Thumbnail.hpp>
 #include <Process/ProjectFilesApplicationPlugin.hpp>
 
 #include <LocalTree/ProcessComponent.hpp>
@@ -92,7 +93,7 @@ score_lib_process::factoryFamilies()
       LocalTree::ScriptableProcessFactoryList,
       Process::LayerFactoryList, Process::ProcessFactoryList,
       Process::ProcessDropHandlerList, Process::FileDropOnProcessHandlerList,
-      Process::MagnetismAdjuster,
+      Process::MagnetismAdjuster, Process::ThumbnailPainterList,
       Process::OfflineActionList, Process::MediaTrimmerList,
       Execution::ExecutionActionList, Process::PortProbeFactoryList,
       Process::PortContextMenuFactoryList, Process::NodalViewMenuFactoryList,

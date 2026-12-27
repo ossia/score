@@ -60,6 +60,11 @@ public:
 
   void mapExternalFiles(Process::ExternalFileMap& map) override;
 
+  const std::vector<score::gfx::Image>& images() const noexcept
+  {
+    return m_currentImages;
+  }
+
   //! The first one that is not found, as it is written in the list.
   const QString& missingImage() const noexcept { return m_missingImage; }
 
