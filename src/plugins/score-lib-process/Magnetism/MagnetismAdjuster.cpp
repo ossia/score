@@ -24,6 +24,9 @@ MagnetismAdjuster::getPosition(const QObject* obj, TimeVal original) noexcept
 MagneticInfo
 MagnetismAdjuster::closestPosition(const QObject* obj, TimeVal original) noexcept
 {
+  if(!m_enabled)
+    return {original, false};
+
   // For all magnetism handlers registered,
   // find the one which is closest to the origin position
   std::vector<MagneticInfo> results;

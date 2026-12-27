@@ -2333,6 +2333,11 @@ TEST_CASE("the header tells what plays, what waits and the next marker", "[integ
     REQUIRE(shown.readout());
     const auto& readout = *shown.readout();
     CHECK(bar->isHidden());
+    // The window is not shown: nothing lays out this row
+    auto* row = bar->parentWidget()->parentWidget();
+    REQUIRE(row);
+    row->resize(1500, row->height());
+    process_events();
 
     std::vector<Process::SceneRequest> asked;
     QObject::connect(

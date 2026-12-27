@@ -31,6 +31,10 @@ public:
   //! The same whatever the keys held, for a gesture that uses Ctrl.
   MagneticInfo closestPosition(const QObject* obj, TimeVal original) noexcept;
 
+  //! Off, nothing attracts, whichever of the two is asked
+  void setEnabled(bool enabled) noexcept { m_enabled = enabled; }
+  [[nodiscard]] bool enabled() const noexcept { return m_enabled; }
+
   // Shortcut for some classes : the API to implement must look like
   // Position magneticPosition(Position
   template <typename T>
@@ -51,6 +55,7 @@ private:
   void optimize() noexcept override;
 
   std::vector<std::pair<QPointer<QObject>, MagnetismHandler>> m_handlers;
+  bool m_enabled{true};
 };
 
 }

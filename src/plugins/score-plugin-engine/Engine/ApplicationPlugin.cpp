@@ -29,6 +29,7 @@
 #include <score/widgets/TimeSpinBox.hpp>
 
 #include <Process/ApplicationPlugin.hpp>
+#include <Magnetism/MagnetismAdjuster.hpp>
 #include <core/application/ApplicationInterface.hpp>
 #include <core/application/ApplicationSettings.hpp>
 #include <core/presenter/DocumentManager.hpp>
@@ -162,6 +163,23 @@ void ApplicationPlugin::initialize()
     });
   }
 
+  if(m_magnetismAct)
+  {
+    auto& settings = this->context.settings<Scenario::Settings::Model>();
+    // The list of interfaces is only read elsewhere
+    auto& magnetism = const_cast<Process::MagnetismAdjuster&>(
+        this->context.interfaces<Process::MagnetismAdjuster>());
+    ::bind(
+        settings, Scenario::Settings::Model::p_Magnetism{}, this,
+        [act = m_magnetismAct, &magnetism](bool on) {
+      act->setChecked(on);
+      magnetism.setEnabled(on);
+    });
+    connect(m_magnetismAct, &QAction::toggled, this, [&settings](bool on) {
+      settings.setMagnetism(on);
+    });
+  }
+
   m_execution.init_transport();
 }
 
@@ -221,6 +239,25 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
       });
       // Bars and beats: the timeline's, and the nodes' that follow the tempo
       score::setShownInViews(m_musicalAct, (1u << 0) | (1u << 1));
+    }
+
+    {
+      m_magnetismAct = new QAction{tr("Enable magnetism"), this};
+      m_magnetismAct->setObjectName(QStringLiteral("Magnetism"));
+      m_magnetismAct->setCheckable(true);
+      score::setHelp(
+          m_magnetismAct,
+          tr("What is moved or resized in time goes to what is close: the bars and beats, "
+             "syncs, markers and clips.\nWhile it is on, Ctrl held during the move does "
+             "without."));
+      setIcons(
+          m_magnetismAct, QStringLiteral(":/icons/magnet_on.png"),
+          QStringLiteral(":/icons/magnet_hover.png"),
+          QStringLiteral(":/icons/magnet_off.png"),
+          QStringLiteral(":/icons/magnet_disabled.png"));
+      ui_toolbar->addAction(m_magnetismAct);
+      // The notes, curves and clips of nodes too
+      score::setShownInViews(m_magnetismAct, (1u << 0) | (1u << 1));
     }
 
     {

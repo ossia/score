@@ -120,7 +120,7 @@ Presenter::Presenter(
     const auto info
         = magnetism.getPosition(&model, TimeVal::fromPixels(x, m_zr) - offset);
     const double magnetic = (info.time + offset).toPixelsRaw(m_zr);
-    if(settings.getMagneticMeasures())
+    if(settings.getMagneticMeasures() && magnetism.enabled())
       if(auto line = m_barGrid->nearestLine(x))
         if(!info.snapLine || std::abs(*line - x) < std::abs(magnetic - x))
           return *line;
