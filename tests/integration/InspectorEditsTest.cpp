@@ -70,6 +70,7 @@
 #include <QStyle>
 #include <QStyleOptionSpinBox>
 #include <QTableView>
+#include <QTreeView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
@@ -1289,6 +1290,30 @@ State::MessageList messages(const char* device, int count)
          ossia::value{float(i)}});
   return res;
 }
+
+//! Drags the border at the right of a section
+void dragBorder(QHeaderView& header, int section, int by)
+{
+  auto& w = *header.viewport();
+  const QPoint from{
+      header.sectionViewportPosition(section) + header.sectionSize(section) - 1,
+      w.height() / 2};
+  const QPoint to = from + QPoint{by, 0};
+  const auto send = [&](QEvent::Type type, QPoint at, Qt::MouseButtons buttons) {
+    QMouseEvent e{
+        type,
+        QPointF{at},
+        QPointF{w.mapToGlobal(at)},
+        type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+        buttons,
+        Qt::NoModifier};
+    QApplication::sendEvent(&w, &e);
+  };
+  send(QEvent::MouseMove, from, Qt::NoButton);
+  send(QEvent::MouseButtonPress, from, Qt::LeftButton);
+  send(QEvent::MouseMove, to, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, to, Qt::NoButton);
+}
 }
 
 TEST_CASE("The list of messages follows the state", "[integration][inspector]")
@@ -1339,5 +1364,67 @@ TEST_CASE("The list of messages follows the state", "[integration][inspector]")
     CHECK(rows() == 0);
     stack.redo();
     CHECK(rows() == 3);
+  });
+}
+
+TEST_CASE("The columns of the messages can be resized", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    for(const char* name : {"MessageTree", "MessageList"})
+    {
+      INFO(name);
+      Fixture f{ctx};
+      const auto add = [&](const char* device, int count) {
+        CommandDispatcher<>{f.doc.context().commandStack}.submit(
+            new Scenario::Command::AddMessagesToState{
+                *f.end, messages(device, count)});
+        score::test::settle(3);
+      };
+      add("a", 3);
+      f.inspect(*f.end);
+      f.window.findChild<QAbstractButton*>(name)->click();
+      score::test::settle(3);
+
+      QHeaderView* header{};
+      QAbstractItemView* view{};
+      if(QByteArrayView{name} == "MessageList")
+      {
+        auto* list = f.window.findChild<QTableView*>();
+        header = list->horizontalHeader();
+        view = list;
+      }
+      else
+      {
+        auto* tree = f.window.findChild<QTreeView*>();
+        header = tree->header();
+        view = tree;
+      }
+      REQUIRE(header->isVisible());
+
+      // As wide as the addresses, and all of it is used
+      const int first = header->sectionSize(0);
+      CHECK(first >= view->sizeHintForColumn(0));
+      CHECK(header->length() == header->width());
+
+      // Too long for the panel: the value stays in sight
+      add("a_device_with_a_name_that_is_much_longer_than_what_the_panel_can_show", 3);
+      CHECK(header->sectionSize(0) < header->width());
+      CHECK(header->length() == header->width());
+
+      const int before = header->sectionSize(0);
+      dragBorder(*header, 0, -60);
+      const int chosen = header->sectionSize(0);
+      CHECK(chosen == before - 60);
+      CHECK(header->length() == header->width());
+
+      f.window.resize(f.window.width() + 80, f.window.height());
+      score::test::settle(3);
+      CHECK(header->sectionSize(0) == chosen);
+      CHECK(header->length() == header->width());
+      add("b", 2);
+      CHECK(header->sectionSize(0) == chosen);
+      f.undo();
+      CHECK(header->sectionSize(0) == chosen);
+    }
   });
 }
