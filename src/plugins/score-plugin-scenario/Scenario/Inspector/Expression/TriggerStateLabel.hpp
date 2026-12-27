@@ -11,6 +11,9 @@ public:
 
   void setWaiting(bool b);
 
+  //! Its text is shortened in a narrow panel
+  QSize minimumSizeHint() const override;
+
 private:
   void paintEvent(QPaintEvent* event) override;
 

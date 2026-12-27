@@ -2287,6 +2287,25 @@ TEST_CASE("A clip has one inspector, from wherever it is reached", "[clips][gui]
     toggle("TriggerButton", "TriggerSection", "TriggerEnabled", [&] {
       return c.clip().startTimeSync().active();
     });
+
+    // With both, nothing is cut in the narrowest panel
+    const auto steps = f.doc.commandStack().currentIndex();
+    for(auto name : {"ConditionButton", "TriggerButton"})
+      if(auto b = clip->findChild<QToolButton*>(name); !b->isChecked())
+        b->click();
+    clip->resize(200, 900);
+    score::test::spin(50);
+    REQUIRE(clip->width() == 200);
+    int areas = 0;
+    for(auto area : clip->findChildren<QScrollArea*>())
+      if(area->isVisible() && area->widget())
+      {
+        areas++;
+        CHECK(area->widget()->width() <= area->viewport()->width());
+      }
+    CHECK(areas > 0);
+    while(f.doc.commandStack().currentIndex() > steps)
+      f.doc.commandStack().undo();
   });
 }
 

@@ -4,6 +4,7 @@
 #include <score/widgets/FormColumns.hpp>
 
 #include <QPainter>
+#include <QStyle>
 
 namespace Scenario
 {
@@ -21,18 +22,27 @@ void TriggerStateLabel::setWaiting(bool b)
   update();
 }
 
-void TriggerStateLabel::paintEvent(QPaintEvent* event)
+QSize TriggerStateLabel::minimumSizeHint() const
 {
-  {
-    QPainter p{this};
-    p.setRenderHint(QPainter::Antialiasing);
-    QColor back = palette().color(m_waiting ? QPalette::Highlight : QPalette::Base);
-    if(m_waiting)
-      back.setAlphaF(0.22);
-    p.setBrush(back);
-    p.setPen(Inspector::raised(*this, 0.12));
-    p.drawRoundedRect(QRectF{rect()}.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
-  }
-  QLabel::paintEvent(event);
+  return {score::scaledPixels(40), height()};
+}
+
+void TriggerStateLabel::paintEvent(QPaintEvent*)
+{
+  QPainter p{this};
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  QColor back = palette().color(m_waiting ? QPalette::Highlight : QPalette::Base);
+  if(m_waiting)
+    back.setAlphaF(0.22);
+  p.setBrush(back);
+  p.setPen(Inspector::raised(*this, 0.12));
+  p.drawRoundedRect(QRectF{rect()}.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+  p.restore();
+
+  const QRect room = contentsRect().adjusted(0, 0, -score::scaledPixels(3), 0);
+  style()->drawItemText(
+      &p, room, Qt::AlignLeft | Qt::AlignVCenter, palette(), isEnabled(),
+      fontMetrics().elidedText(text(), Qt::ElideRight, room.width()), foregroundRole());
 }
 }
