@@ -1434,6 +1434,14 @@ score_add_gfx_test(effect_lane GfxEffectLane.cpp)
 score_add_gfx_process_test(effect_sequencer GfxEffectSequencer.cpp
   score_plugin_nodal score_plugin_engine)
 
+# Cubemaps, volumes, arrays, buffers and float images in and out of the lanes.
+score_add_gfx_process_test(lane_textures GfxLaneTextures.cpp
+  score_plugin_nodal score_plugin_engine)
+if(TARGET score_plugin_clips)
+  target_link_libraries(test_gfx_process_lane_textures PRIVATE score_plugin_clips)
+  target_compile_definitions(test_gfx_process_lane_textures PRIVATE SCORE_TEST_CLIPS=1)
+endif()
+
 # A pad of a note rack that makes sound, values, images and geometries at once.
 score_add_gfx_process_test(note_rack GfxNoteRack.cpp
   score_plugin_nodal score_plugin_engine score_plugin_js)

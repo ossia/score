@@ -520,6 +520,15 @@ if(TARGET score_plugin_clips AND TARGET score_plugin_nodal AND TARGET score_plug
     APP
     PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
             score_plugin_nodal score_plugin_clips score_plugin_gfx)
+  foreach(_part RANGE 0 3)
+    score_add_test(test_integration_bypass_sweep_${_part}
+      SOURCES BypassSweepTest.cpp
+      APP
+      PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+              score_plugin_nodal score_plugin_clips score_plugin_gfx)
+    target_compile_definitions(
+      test_integration_bypass_sweep_${_part} PRIVATE SCORE_TEST_PART=${_part})
+  endforeach()
 
   # What a launcher sends, against the tracks that record it.
   score_add_test(test_integration_launcher_routing
@@ -3444,8 +3453,27 @@ if(TARGET score_plugin_clips)
       score_plugin_deviceexplorer score_plugin_protocols)
   target_compile_definitions(test_integration_launcher_playback PRIVATE
     SCORE_TEST_PATTERNS_39="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/pattern-sequencers-3.9.score")
+
+  # Presets of hosts which hold tracks, launchers and scenarios, while playing.
+  if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+    score_add_test(test_integration_preset_while_playing
+      SOURCES PresetWhilePlayingTest.cpp
+      APP
+      PLUGINS score_plugin_nodal score_plugin_js score_plugin_clips score_plugin_midi score_plugin_fx
+        score_plugin_engine score_plugin_scenario score_plugin_audio score_plugin_dataflow
+        score_lib_process)
+  endif()
+
   # Tracks and clips made and edited by scripts.
   if(TARGET score_plugin_js)
+    if(TARGET score_plugin_midi AND TARGET score_plugin_media)
+      score_add_test(test_integration_speeds
+        SOURCES SpeedPlaybackTest.cpp
+        APP
+        PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
+          score_plugin_midi score_plugin_media score_plugin_audio
+          score_plugin_engine score_lib_process)
+    endif()
     score_add_test(test_integration_js_clips_api
       SOURCES JsClipsApiTest.cpp
       APP
