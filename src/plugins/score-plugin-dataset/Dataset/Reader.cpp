@@ -412,6 +412,48 @@ std::optional<int64_t> roundedNanoseconds(double ns) noexcept
     return std::nullopt;
   return int64_t(std::llround(ns));
 }
+
+// (m * mul + add) / div, for m < div < 2^63 and a quotient below 2^32:
+// clang-cl has 128-bit integers but does not link the division they need.
+uint64_t wideMulDiv(uint64_t m, uint64_t mul, uint64_t add, uint64_t div) noexcept
+{
+  const uint64_t hiPart = (m >> 32) * mul;
+  const uint64_t loPart = (m & 0xffff'ffffu) * mul;
+  uint64_t lo = loPart + (hiPart << 32);
+  uint64_t hi = (hiPart >> 32) + (lo < loPart);
+  lo += add;
+  hi += lo < add;
+  // hi < div: the remainder, doubled, stays below 2^64
+  uint64_t rem = hi, q = 0;
+  for(int i = 63; i >= 0; i--)
+  {
+    rem = (rem << 1) | ((lo >> i) & 1);
+    if(rem >= div)
+    {
+      rem -= div;
+      q |= uint64_t(1) << i;
+    }
+  }
+  return q;
+}
+
+// Index v at a whole rate r, to the nearest nanosecond, halves away from zero
+std::optional<int64_t> sampleNanoseconds(int64_t v, int64_t r) noexcept
+{
+  constexpr int64_t G = 1'000'000'000;
+  const int64_t whole = v / r;
+  const int64_t rest = v % r;
+  const uint64_t m = rest < 0 ? uint64_t(0) - uint64_t(rest) : uint64_t(rest);
+  const uint64_t ur = uint64_t(r), half = ur / 2;
+  const uint64_t frac = m <= (std::numeric_limits<uint64_t>::max() - half) / G
+                            ? (m * G + half) / ur
+                            : wideMulDiv(m, G, half, ur);
+  int64_t ns{};
+  if(detail::mul_overflow(whole, G, &ns)
+     || detail::add_overflow(ns, rest < 0 ? -int64_t(frac) : int64_t(frac), &ns))
+    return std::nullopt;
+  return ns;
+}
 }
 
 std::optional<int64_t> toNanoseconds(double v, TimeFormat f) noexcept
@@ -450,19 +492,9 @@ std::optional<int64_t> toNanoseconds(int64_t v, TimeFormat f) noexcept
   {
     if(!validRate(f.rate))
       return std::nullopt;
-#if defined(__SIZEOF_INT128__)
     // Index 13 at 10 Hz is 1.3 s to the nanosecond, however far in the file
     if(f.rate == std::floor(f.rate) && f.rate <= 9.2e18)
-    {
-      const __int128 r = int64_t(f.rate);
-      const __int128 n = __int128(v) * 1'000'000'000;
-      const __int128 q = (n >= 0 ? n + r / 2 : n - r / 2) / r;
-      if(q > std::numeric_limits<int64_t>::max()
-         || q < std::numeric_limits<int64_t>::min())
-        return std::nullopt;
-      return int64_t(q);
-    }
-#endif
+      return sampleNanoseconds(v, int64_t(f.rate));
     return roundedNanoseconds(double(v) * 1e9 / f.rate);
   }
 
