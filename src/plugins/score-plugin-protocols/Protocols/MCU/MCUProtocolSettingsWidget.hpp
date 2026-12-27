@@ -1,22 +1,21 @@
 #pragma once
-#include <Protocols/MCU/MCUSpecificSettings.hpp>
-
 #include <Device/Protocol/DeviceSettings.hpp>
 #include <Device/Protocol/ProtocolSettingsWidget.hpp>
 
+#include <Protocols/MCU/MCUSpecificSettings.hpp>
+
+#include <ossia/detail/flat_map.hpp>
 #include <ossia/protocols/midi/midi.hpp>
 
-#include <libremidi/api.hpp>
-
 #include <QString>
+
+#include <libremidi/api.hpp>
+#include <libremidi/port_information.hpp>
 
 #include <memory>
 #include <utility>
 #include <vector>
-
 #include <verdigris>
-
-#include <libremidi/port_information.hpp>
 
 namespace libremidi
 {
@@ -26,18 +25,11 @@ namespace State
 {
 class AddressFragmentLineEdit;
 }
-namespace score
-{
-class ComboBox;
-}
-class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
-class QRadioButton;
 class QSortFilterProxyModel;
-class QSpinBox;
 class QStandardItemModel;
 class QTreeView;
 class QTreeWidget;
@@ -47,8 +39,8 @@ class QWidget;
 namespace Protocols
 {
 /**
- * Settings for the MIDI Controller device: a Mackie Control surface, which
- * needs only its two ports, or the devices on the port, each of which needs
+ * Settings for the MIDI Controller device: an ordered Mackie Control chain,
+ * with one port pair per surface, or the devices on the port, each of which needs
  * picking out of a few hundred descriptions and giving a channel. The picker is
  * a filtered tree because that many devices do not fit a drop-down.
  */
@@ -61,6 +53,8 @@ public:
   ~MCUSettingsWidget();
 
 private:
+  void setDocumentContext(const score::DocumentContext&, const QString&) override;
+  MCUSpecificSettings m_peers;
   Device::DeviceSettings getSettings() const override;
 
   void setSettings(const Device::DeviceSettings& settings) override;
@@ -113,19 +107,49 @@ private:
   void selectMap(const QString& identity);
   void updateDeviceMapSummary();
 
-  //! Add a port to its combo box, unless already listed.
-  void addInput(const libremidi::input_port& p);
-  void addOutput(const libremidi::output_port& p);
+  void setupChain();
+  void refreshChain(int row);
+  void editSurface();
+  void refreshPorts();
+  void choosePorts();
+  MCUSpecificSettings chainSettings() const;
 
-  //! Drop a port that has gone away.
-  template <typename Port>
-  void
-  removePort(QComboBox& combo, const std::vector<Port>& ports, const Port& gone);
+  struct Ports
+  {
+    std::vector<libremidi::input_port> inputs;
+    std::vector<libremidi::output_port> outputs;
+    std::unique_ptr<libremidi::observer> observer;
+    bool scanning{}, rescan{};
+  };
+  Ports& observePorts(libremidi::API api);
+  void scanPorts(libremidi::API api);
 
   State::AddressFragmentLineEdit* m_name{};
   QComboBox* m_kind{};
   QComboBox* m_midiin{};
   QComboBox* m_midiout{};
+
+  struct Pair
+  {
+    libremidi::API api{};
+    libremidi::input_port input;
+    libremidi::output_port output;
+  };
+  struct Surface
+  {
+    Pair ports;
+    // Session only. Reordering takes the previous choices along with the row.
+    ossia::flat_map<libremidi::API, Pair> previous;
+  };
+  Surface m_map;
+  std::vector<Surface> m_surfaces;
+  QLabel* m_surfaceLabel{};
+  QWidget* m_chainBox{};
+  QTreeWidget* m_chain{};
+  QComboBox* m_backend{};
+  QPushButton* m_removeSurface{};
+  QPushButton* m_moveUp{};
+  QPushButton* m_moveDown{};
 
   //! Everything that only concerns an instrument, shown and hidden together.
   QWidget* m_instrumentBox{};
@@ -157,17 +181,7 @@ private:
   //! renames the device only while the user has not named it.
   QString m_autoName;
 
-  //! The backend the port lists came from, and the one the device is opened
-  //! with.
-  libremidi::API m_api{};
-
-  //! Were the saved ports found among the live ones? Distinguishes "absent"
-  //! from "the user chose none".
-  bool m_portsResolved{};
-
-  std::unique_ptr<libremidi::observer> m_observer{};
-
-  std::vector<libremidi::input_port> m_ins;
-  std::vector<libremidi::output_port> m_outs;
+  // One snapshot per backend, including the backends of unselected rows.
+  ossia::flat_map<libremidi::API, Ports> m_ports;
 };
 }
