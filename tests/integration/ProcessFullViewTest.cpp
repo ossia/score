@@ -581,6 +581,66 @@ TEST_CASE("A scenario shown alone is not squeezed", "[integration][ui][gui]")
   });
 }
 
+TEST_CASE("Only what goes with the time shows alone with a timeline", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto pres = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(pres);
+    auto& itv = score::test::base_interval(*doc);
+    const auto& all = ctx.interfaces<Process::ProcessFactoryList>();
+    const auto& layers = ctx.interfaces<Process::LayerFactoryList>();
+    const std::vector<QString> without{
+        "Clip launcher", "Spline", "Spline 3D", "Nodal", "Note rack", "Effect sequencer",
+        "Pattern", "Javascript"};
+    int shown = 0;
+    for(const auto& factory : all)
+    {
+      const auto name = factory.prettyName();
+      if(!(factory.flags() & Process::ProcessFlags::SupportsTemporal)
+         || (factory.flags() & Process::ProcessFlags::RequiresCustomData))
+        continue;
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      auto* proc = m.createProcess(itv, factory.concreteKey(), {}, {});
+      m.commit();
+      if(!proc)
+        continue;
+      const auto layer = layers.findDefaultFactory(*proc);
+      if(layer && layer->hasFullView(*proc))
+      {
+        // Twice: it opens as it did
+        for(int i = 0; i < 2; i++)
+        {
+          pres->setDisplayedProcess(proc);
+          score::test::run_events_for(30);
+          CAPTURE(name.toStdString(), i);
+          REQUIRE(pres->displayedProcess() == proc);
+          CHECK(
+              bool(ossia::get_if<Scenario::CentralIntervalDisplay>(&pres->display()))
+              == layer->fullViewIsTemporal(*proc));
+          if(ossia::contains(without, name))
+            CHECK(!layer->fullViewIsTemporal(*proc));
+          if(proc->flags() & Process::ProcessFlags::TimeIndependent)
+            CHECK(!layer->fullViewIsTemporal(*proc));
+          pres->setDisplayedInterval(&itv);
+          score::test::run_events_for(10);
+        }
+        if(qEnvironmentVariableIsSet("SCORE_TEST_PICTURES"))
+          std::printf(
+              "%-28s %s\n", qPrintable(name),
+              layer->fullViewIsTemporal(*proc) ? "timeline" : "alone");
+        shown++;
+      }
+      doc->commandStack().undo();
+      score::test::run_events_for(10);
+    }
+    CHECK(shown > 3);
+  });
+}
+
 TEST_CASE("Hosted processes and their hosts show alone", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {

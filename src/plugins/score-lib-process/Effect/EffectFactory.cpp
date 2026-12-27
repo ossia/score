@@ -8,6 +8,11 @@ namespace Process
 EffectLayerFactory_Base::EffectLayerFactory_Base() = default;
 EffectLayerFactory_Base::~EffectLayerFactory_Base() = default;
 
+bool EffectLayerFactory_Base::fullViewIsTemporal(const ProcessModel&) const noexcept
+{
+  return false;
+}
+
 LayerView* EffectLayerFactory_Base::makeLayerView(
     const Process::ProcessModel&, const Process::Context& context,
     QGraphicsItem* parent) const

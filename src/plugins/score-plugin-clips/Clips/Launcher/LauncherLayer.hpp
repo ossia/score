@@ -8,6 +8,13 @@
 
 namespace Clips::Launcher
 {
-using LayerFactory
-    = Process::LayerFactory_T<Model, Presenter, View, Process::DefaultHeaderDelegate>;
+//! Its clips have their own time: alone, it is without a timeline
+struct LayerFactory final
+    : Process::LayerFactory_T<Model, Presenter, View, Process::DefaultHeaderDelegate>
+{
+  bool fullViewIsTemporal(const Process::ProcessModel&) const noexcept override
+  {
+    return false;
+  }
+};
 }
