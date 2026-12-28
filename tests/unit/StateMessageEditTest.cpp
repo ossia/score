@@ -18,6 +18,7 @@
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/tree/TreeNode.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -25,12 +26,15 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
+#include <score_test/Keyboard.hpp>
 #include <score_test/Project.hpp>
 
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QAbstractItemModel>
 #include <QAction>
+#include <QCoreApplication>
+#include <QImage>
 #include <QItemSelectionModel>
 #include <QKeySequence>
 #include <QMimeData>
@@ -505,6 +509,77 @@ TEST_CASE("Only the values that change are told to the views", "[messages]")
     f.add({{"sound:/mixer/mute", true}});
     CHECK(resets == 2);
     CHECK(rowOf(tree.rows(), "bus/main/volume").isValid());
+  });
+}
+
+TEST_CASE("The rows of the messages alternate in dark and light skins", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    f.add(mixed);
+    // Give each level of the ten-deep video address its own row.
+    f.add({{"video:/a", 1}, {"video:/a/b", 2}, {"video:/a/b/c", 3},
+           {"video:/a/b/c/d", 4}, {"video:/a/b/c/d/e", 5}, {"video:/a/b/c/d/e/f", 6},
+           {"video:/a/b/c/d/e/f/g", 7}, {"video:/a/b/c/d/e/f/g/h", 8},
+           {"video:/a/b/c/d/e/f/g/h/i", 9}});
+    for(const auto look : {MessageTreeView::Look::Tree, MessageTreeView::Look::List})
+      for(const auto& [base, text] :
+          {std::pair{QColor{34, 34, 34}, QColor{240, 240, 240}},
+           std::pair{QColor{238, 232, 213}, QColor{0, 43, 54}}})
+      {
+        CAPTURE(look, base.name().toStdString());
+        score::ApplicationStyle style;
+        MessageTreeView view{f.state, nullptr, look};
+        QPalette palette = view.palette();
+        palette.setColor(QPalette::Base, base);
+        palette.setColor(QPalette::AlternateBase, base);
+        palette.setColor(QPalette::Text, text);
+        view.setPalette(palette);
+        view.resize(500, 600);
+        view.show();
+        QCoreApplication::processEvents();
+        // The current row gets a focus overlay in some styles.
+        view.clearFocus();
+        REQUIRE_FALSE(view.hasFocus());
+        REQUIRE_FALSE(view.selectionModel()->hasSelection());
+
+        const auto ground = [&](const QImage& image, const QModelIndex& index) {
+          const auto y = view.visualRect(index).center().y() * image.devicePixelRatio();
+          REQUIRE(y >= 0);
+          REQUIRE(y < image.height());
+          return image.pixelColor(image.width() - 3, int(y));
+        };
+        const auto first = view.model()->index(0, 0);
+        const auto second = view.indexBelow(first);
+        REQUIRE(second.isValid());
+        const auto image = view.viewport()->grab().toImage();
+        const auto alternate = ground(image, second);
+        const double contrast = score::contrast(base, alternate);
+        CHECK(contrast >= 1.08);
+        CHECK(contrast < 1.25);
+        int row = 0;
+        for(auto index = first; index.isValid(); index = view.indexBelow(index), ++row)
+          CHECK(ground(image, index) == (row % 2 ? alternate : base));
+        CHECK(row == (look == MessageTreeView::Look::Tree ? 16 : 15));
+
+        view.setStyle(&style);
+        view.setCurrentIndex(second);
+        REQUIRE(view.selectionModel()->isSelected(second));
+        const auto selected = view.viewport()->grab().toImage();
+        CHECK(ground(selected, first) == base);
+        CHECK(ground(selected, second).rgb() == score::selection(palette, base).fill.rgb());
+        CHECK(ground(selected, view.indexBelow(second)) == base);
+
+        const auto address = second.data().toString();
+        const int steps = f.steps();
+        view.activateWindow();
+        view.setFocus();
+        REQUIRE(score::test::wait_until([&] { return view.hasFocus(); }));
+        score::test::keyClick(view, Qt::Key_Delete);
+        REQUIRE(f.steps() == steps + 1);
+        CHECK_FALSE(rowOf(view.rows(), address).isValid());
+        f.undo();
+        CHECK(rowOf(view.rows(), address).isValid());
+      }
   });
 }
 

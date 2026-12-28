@@ -42,6 +42,7 @@ protected:
   void changeEvent(QEvent* event) override;
 
 private:
+  void initViewItemOption(QStyleOptionViewItem* option) const override;
   void contextMenuEvent(QContextMenuEvent*) override;
   void showTitles();
 

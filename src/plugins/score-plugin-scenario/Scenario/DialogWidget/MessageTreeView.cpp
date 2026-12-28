@@ -128,6 +128,7 @@ MessageView::MessageView(QWidget* parent)
       | QAbstractItemView::AnyKeyPressed);
   setExpandsOnDoubleClick(false);
   setUniformRowHeights(true);
+  setAlternatingRowColors(true);
   setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
   setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   setIndentation(0);
@@ -156,6 +157,16 @@ void MessageView::setMessages(QAbstractItemModel& model)
 void MessageView::fillMenu(QMenu& menu)
 {
   menu.addAction(m_remove);
+}
+
+void MessageView::initViewItemOption(QStyleOptionViewItem* option) const
+{
+  QTreeView::initViewItemOption(option);
+  // Side panels override AlternateBase. Mix towards the text in either skin.
+  auto& palette = option->palette;
+  const auto row = score::mix(
+      palette.color(QPalette::Base), palette.color(QPalette::Text), 0.06);
+  palette.setColor(QPalette::AlternateBase, row);
 }
 
 void MessageView::contextMenuEvent(QContextMenuEvent* event)

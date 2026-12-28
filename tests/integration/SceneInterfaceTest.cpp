@@ -82,6 +82,7 @@
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QDropEvent>
+#include <QFile>
 #include <QGraphicsLineItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
@@ -90,6 +91,8 @@
 #include <QGraphicsView>
 #include <QInputDialog>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPaintEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -4125,6 +4128,7 @@ TEST_CASE("the messages of a scene are edited as those of a state", "[integratio
         itv, id,
         {message("dev:/pad", 0.f), message("dev:/gone", 1.f), message("dev:/on", true)}});
 
+    score::ApplicationStyle style;
     Scenario::ScenesWidget w{itv, doc->context(), nullptr};
     w.resize(300, 700);
     w.show();
@@ -4134,6 +4138,41 @@ TEST_CASE("the messages of a scene are edited as those of a state", "[integratio
     REQUIRE(view);
     auto& model = *view->model();
     REQUIRE(model.rowCount() == 3);
+
+    view->setStyle(&style);
+    for(const auto* path : {":/skin/SolarizedLightSkin.json", ":/skin/DefaultSkin.json"})
+    {
+      CAPTURE(path);
+      QFile file{QString::fromUtf8(path)};
+      REQUIRE(file.open(QIODevice::ReadOnly));
+      auto& skin = score::Skin::instance();
+      skin.load(QJsonDocument::fromJson(file.readAll()).object(), score::Skin::Colours);
+      auto palette = skin.WidgetPalette;
+      const auto base = score::surfaces(palette).panel;
+      palette.setColor(QPalette::Base, base);
+      palette.setColor(QPalette::AlternateBase, base.lighter(108));
+      view->setPalette(palette);
+      view->clearSelection();
+      view->clearFocus();
+      process_events();
+      REQUIRE_FALSE(view->hasFocus());
+      REQUIRE_FALSE(view->selectionModel()->hasSelection());
+      const auto ground = [&](const QImage& image, int row) {
+        const auto rect = view->visualRect(model.index(row, 1));
+        REQUIRE(view->viewport()->rect().contains(rect.center()));
+        const auto y = rect.center().y() * image.devicePixelRatio();
+        return image.pixelColor(image.width() - 3, int(y));
+      };
+      const auto image = view->viewport()->grab().toImage();
+      CHECK(ground(image, 0) == base);
+      CHECK(ground(image, 2) == base);
+      const double contrast = score::contrast(base, ground(image, 1));
+      CHECK(contrast >= 1.08);
+      CHECK(contrast < 1.25);
+      view->setCurrentIndex(model.index(1, 0));
+      const auto selected = view->viewport()->grab().toImage();
+      CHECK(ground(selected, 1).rgb() == score::selection(palette, base).fill.rgb());
+    }
 
     // Written as there, with those that are not found in another color
     CHECK(model.index(0, 1).data().toString() == "0");
