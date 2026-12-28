@@ -55,6 +55,7 @@ class ScenarioDocumentModel;
 class ScenarioDocumentPresenter;
 class ScenarioDocumentView;
 class NodeCanvas;
+struct PlaceAbove;
 class SceneReadoutBar;
 class TimeRulerPresenter;
 
@@ -151,9 +152,10 @@ public:
 
   void setAutoScroll(bool);
 
-  //! Goes to where these are, if a part of them is out of sight: to the closest interval
-  //! around all of them when the one that is shown does not have them whole, in the
-  //! timeline, zoomed out and scrolled no more than it takes. View state: no command.
+  //! Goes to where these are, if a part of them is out of sight: in the timeline, zoomed out
+  //! and scrolled no more than it takes, never zoomed in. No box is opened: what a folded one
+  //! hides, or what is past its end, is shown by the box. The interval that is shown is only
+  //! left for one around it that has them all. View state: no command.
   void reveal(std::vector<RevealedPlace> places);
 
 public:
@@ -264,7 +266,7 @@ private:
   void fitTimeRange(TimeVal start, TimeVal end);
   //! The same, with no change of the zoom that is not needed
   void showTimeRange(TimeVal start, TimeVal end);
-  void showPlaces(const std::vector<RevealedPlace>& places);
+  void showPlaces(std::span<const PlaceAbove> places);
   bool showsAsNodes(std::span<const RevealedPlace> places) const;
 
   TimeVal timeRulerClickTime(QPointF scenePos) const noexcept;
