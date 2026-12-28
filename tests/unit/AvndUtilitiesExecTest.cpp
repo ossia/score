@@ -1124,3 +1124,110 @@ TEST_CASE("Retrigger: the inspector restarts capture unless frozen", "[avnd][rhy
     CHECK(play(0.75) == 0.75);
   });
 }
+
+TEST_CASE("Retrigger: Active masks voices without editing the toggle", "[avnd][rhythm][execution]")
+{
+  with<ao::Retrigger>(QStringLiteral("cf54464a-6c2c-4255-8a72-f2691463119a"), [](auto& e) {
+    auto& in = e.node.root_inputs()[0]->template cast<ossia::audio_port>();
+    auto& out = e.node.root_outputs()[0]->template cast<ossia::audio_port>();
+    auto& active = e.node.root_inputs()[1]->template cast<ossia::value_port>();
+    REQUIRE(e.control(1).name() == "Active");
+    REQUIRE(e.control(9).name() == "Fade");
+    e.gui(9, ossia::vec2f{0.f, 0.f});
+    e.gui_choice(17, QStringLiteral("Wet"));
+    // During the initial recording Wet is silent, bypass is the dry signal.
+    auto tick = [&] {
+      in.set_channels(2);
+      in.channel(0).assign(64, .25);
+      in.channel(1).assign(64, .75);
+      e.tick(-1);
+      REQUIRE(out.channels() == 2);
+    };
+    auto check = [&](int frame, double left, double right) {
+      CAPTURE(frame);
+      CHECK(out.channel(0)[frame] == left);
+      CHECK(out.channel(1)[frame] == right);
+    };
+    active.write_value(ossia::vec2f{1.f, 0.f}, 15);
+    active.write_value(std::vector<ossia::value>{false, true}, 48);
+    tick();
+    check(14, 0., 0.);
+    check(15, 0., .75);
+    check(47, 0., .75);
+    check(48, .25, 0.);
+    tick();
+    check(0, .25, 0.);
+    CHECK(e.control(1).value() == ossia::value{true});
+    e.gui(1, false);
+    tick();
+    check(0, .25, .75);
+    e.gui(1, true);
+    tick();
+    check(0, 0., 0.);
+  });
+}
+
+TEST_CASE("Retrigger: independent clocks and choices, shared inspector", "[avnd][rhythm][execution]")
+{
+  with<ao::Retrigger>(QStringLiteral("cf54464a-6c2c-4255-8a72-f2691463119a"), [](auto& e) {
+    using list = std::vector<ossia::value>;
+    auto& in = e.node.root_inputs()[0]->template cast<ossia::audio_port>();
+    auto& out = e.node.root_outputs()[0]->template cast<ossia::audio_port>();
+    auto tick = [&] {
+      in.set_channels(2);
+      in.channel(0).assign(64, .25);
+      in.channel(1).assign(64, .75);
+      e.tick(-1);
+      REQUIRE(out.channels() == 2);
+    };
+    const auto initial = e.control(2).value();
+    const auto grid = e.control(8).value();
+    const auto routing = e.control(17).value();
+    e.gui(9, ossia::vec2f{0.f, 0.f});
+    e.port(2, list{list{.125f, 0}, list{.25f, 3}});
+    e.port(8, list{ossia::vec2f{2, 2}, list{.25f, 1, .125f}});
+    e.port(17, list{"Wet", "0"});
+    tick();
+    auto& l = e.node.impl.full_state(0).inputs;
+    auto& r = e.node.impl.full_state(1).inputs;
+    CHECK(out.channel(0)[0] == 0.);
+    CHECK(out.channel(1)[0] == .75);
+    CHECK_FALSE(l.initial.sync);
+    CHECK(l.initial.value == .125f);
+    CHECK(r.initial.sync);
+    CHECK_FALSE(r.initial.bar_sync);
+    CHECK(r.initial.value == oscr::to_seconds(.25f, e.node.tempo));
+    CHECK(l.quantize.value == halp::grid_value::bars(2));
+    CHECK(r.quantize.value.unit == halp::grid_unit::note);
+    CHECK(r.quantize.value.offset == .125);
+    CHECK(e.control(2).value() == initial);
+    CHECK(e.control(8).value() == grid);
+    CHECK(e.control(17).value() == routing);
+
+    // Until the execution command runs, neither the mode nor the stored
+    // ratio may have been modified by the GUI thread.
+    e.control(2).setValue(ossia::vec2f{.0625f, 2});
+    CHECK_FALSE(l.initial.sync);
+    CHECK_FALSE(r.initial.bar_sync);
+    run_exec(e.plug);
+    e.gui(8, ossia::vec2f{.5f, 1});
+    e.gui_choice(17, QStringLiteral("Wet"));
+    tick();
+    for(auto state : e.node.impl.full_state())
+    {
+      CHECK(state.inputs.initial.sync);
+      CHECK(state.inputs.initial.bar_sync);
+      CHECK(state.inputs.initial.value == oscr::to_seconds(.0625f, e.node.tempo));
+      CHECK(state.inputs.quantize.value == halp::grid_value::note(.5));
+      CHECK(state.inputs.routing.value == state.inputs.routing.Wet);
+    }
+    CHECK(out.channel(1)[0] == 0.);
+    e.gui(2, ossia::vec2f{.375f, 0});
+    tick();
+    for(auto state : e.node.impl.full_state())
+    {
+      CHECK_FALSE(state.inputs.initial.sync);
+      CHECK(state.inputs.initial.value == .375f);
+    }
+  });
+}

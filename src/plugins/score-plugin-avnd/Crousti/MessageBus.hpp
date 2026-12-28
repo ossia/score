@@ -437,6 +437,36 @@ void free_on_main_thread(const std::weak_ptr<Execution::GCCommandQueue>& gcq, T&
     q->enqueue(Execution::gc(std::move(t)...));
 }
 
+// A gesture targets all voices present when the execution command runs.
+// Capture the stable container, not references into its resizable storage.
+template <typename Node>
+std::function<void(QByteArray)> ui_to_voices_bus(
+    auto& voices, std::weak_ptr<Execution::ExecutionCommandQueue> queue)
+{
+  return [queue = std::move(queue), &voices](QByteArray bytes) {
+    auto q = queue.lock();
+    if(!q)
+      return;
+    if constexpr(avnd::function_reflection<&Node::process_message>::count == 0)
+      q->enqueue([&voices] {
+        for(auto& voice : voices.effects())
+          voice.process_message();
+      });
+    else
+    {
+      using message = std::decay_t<avnd::first_argument<&Node::process_message>>;
+      static_assert(std::is_trivially_copyable_v<message>);
+      static_assert(sizeof(message) + sizeof(Node*) < Execution::ExecutionCommand::max_storage);
+      message m{};
+      MessageBusReader{bytes}(m);
+      q->enqueue([&voices, m] {
+        for(auto& voice : voices.effects())
+          voice.process_message(m);
+      });
+    }
+  };
+}
+
 /**
  * The UI to processor bus of an object: what the view sends is decoded here,
  * on the UI thread, and reaches process_message() through the execution queue,

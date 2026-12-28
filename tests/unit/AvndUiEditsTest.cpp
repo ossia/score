@@ -2438,3 +2438,41 @@ TEST_CASE(
     CHECK(notes.value() == drawn);
   });
 }
+
+namespace uiedits_test
+{
+struct SparseMenu
+{
+  static constexpr auto name() { return "Sparse"; }
+  enum widget { combobox };
+  struct range
+  {
+    std::array<std::pair<std::string_view, int>, 3> values{
+        {{"Eight", 8}, {"Two", 2}, {"One", 1}}};
+    int init = 1;
+  };
+  int value{};
+};
+}
+
+TEST_CASE("Avendish menu initializes by position and delivers stored values", "[avnd][ui]")
+{
+  using namespace uiedits_test;
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QObject owner;
+    auto* menu = oscr::make_control_in<DependentObject, SparseMenu>(
+        avnd::field_index<0>{}, Id<Process::Port>{0}, &owner);
+    REQUIRE(menu->value() == ossia::value{2});
+    CHECK(menu->indexOfValue(menu->value()) == 1);
+    CHECK(menu->indexOfValue(1) == 2);
+    SparseMenu field;
+    for(int i = 0; i < 3; ++i)
+    {
+      const auto& item = menu->getValues()[i];
+      REQUIRE(oscr::from_ossia_value(field, item.first.toStdString(), field.value));
+      CHECK(field.value == SparseMenu::range{}.values[i].second);
+      REQUIRE(oscr::from_ossia_value(field, item.second, field.value));
+      CHECK(field.value == SparseMenu::range{}.values[i].second);
+    }
+  });
+}

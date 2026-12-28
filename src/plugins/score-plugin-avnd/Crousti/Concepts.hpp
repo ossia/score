@@ -11,6 +11,7 @@
 #include <ossia/dataflow/audio_port.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/dataflow/safe_nodes/tick_policies.hpp>
+#include <ossia/detail/math.hpp>
 
 #include <boost/container/vector.hpp>
 
@@ -561,13 +562,22 @@ make_control_in(avnd::field_index<N>, Id<Process::Port>&& id, QObject* parent)
   {
     static constexpr auto c = avnd::get_range<T>();
     using init_type = std::decay_t<decltype(c.init)>;
+    auto items = to_combobox_range(c.values);
     ossia::value init;
-    if constexpr(std::is_integral_v<init_type> || std::is_enum_v<init_type>)
+    // As in avnd::init_controls_impl, an integral init is a position,
+    // whereas subsequent ComboBox edits carry the entry's stored value.
+    if constexpr(std::is_integral_v<init_type> && !std::is_same_v<init_type, bool>)
+    {
+      if(ossia::valid_index(c.init, items))
+        init = items[c.init].second;
+      else
+        init = static_cast<int>(c.init);
+    }
+    else if constexpr(std::is_enum_v<init_type>)
       init = static_cast<int>(c.init);
     else
       init = c.init;
-    return new Process::ComboBox{
-        to_combobox_range(c.values), std::move(init), qname, id, parent};
+    return new Process::ComboBox{std::move(items), std::move(init), qname, id, parent};
   }
   else if constexpr(widg.widget == avnd::widget_type::choices)
   {
