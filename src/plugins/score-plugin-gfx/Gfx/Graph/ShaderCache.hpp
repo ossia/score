@@ -68,6 +68,12 @@ public:
       GraphicsApi api, const QShaderVersion& v, const QByteArray& shader,
       QShader::Stage stage, int multiViewCount = 0);
 
+  //! Worker-side compilation of generated, single-use shaders. No shared baker,
+  //! cache lock or borrowed result. The caller snapshots the target on the RHI thread.
+  static std::pair<QShader, QString> bakeUncached(
+      GraphicsApi, const QShaderVersion&, const QByteArray&, QShader::Stage,
+      int multiViewCount = 0);
+
 private:
   ShaderCache();
 
@@ -75,6 +81,7 @@ private:
   {
     explicit Baker(GraphicsApi api, const QShaderVersion& v, int multiViewCount);
 
+    std::pair<QShader, QString> compile(const QByteArray&, QShader::Stage);
     GraphicsApi api;
     QShaderVersion version;
     int multiViewCount{};

@@ -117,6 +117,19 @@ const std::pair<QShader, QString>& ShaderCache::get(
   if(auto it = cache.find(shader); it != cache.end())
     return it->second;
 
+  return cache.emplace(shader, b.compile(shader, stage)).first->second;
+}
+
+std::pair<QShader, QString> ShaderCache::bakeUncached(
+    GraphicsApi api, const QShaderVersion& version, const QByteArray& shader,
+    QShader::Stage stage, int multiViewCount)
+{
+  return Baker{api, version, multiViewCount}.compile(shader, stage);
+}
+
+std::pair<QShader, QString>
+ShaderCache::Baker::compile(const QByteArray& shader, QShader::Stage stage)
+{
   // Rename the shader's own identifiers that the target language reserves.
   //
   // SPIRV-Cross renames a user identifier that collides with a GLSL builtin
@@ -138,13 +151,9 @@ const std::pair<QShader, QString>& ShaderCache::get(
   if(stage == QShader::ComputeStage && !numWorkGroupsThroughUniform(api))
     source = restoreNumWorkGroupsBuiltin(std::move(source));
 
-  b.baker.setSourceString(source, stage);
-  b.baker.setPerTargetCompilation(true);
-
-  // FIXME serialize / deserialize
-  QShader baked = b.baker.bake();
-  auto res = cache.insert({shader, {std::move(baked), b.baker.errorMessage()}});
-  return res.first->second;
+  baker.setSourceString(source, stage);
+  baker.setPerTargetCompilation(true);
+  return {baker.bake(), baker.errorMessage()};
 }
 
 const std::pair<QShader, QString>& ShaderCache::get(
