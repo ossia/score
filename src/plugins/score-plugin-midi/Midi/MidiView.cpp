@@ -190,6 +190,8 @@ void View::updateBackground(double h)
 
   p.setPen(Qt::NoPen);
 
+  // NoteNames paints independently, even when the rows are too small to edit.
+  m_textCache = QPixmap{};
   if(canEdit())
   {
     if(auto v = getView(*this))
@@ -254,13 +256,6 @@ void View::updateBackground(double h)
         for_white_notes(draw_text);
         for_black_notes(draw_text);
         m_textCache = std::move(text);
-      }
-      else
-      {
-        if(!m_textCache.isNull())
-        {
-          m_textCache = QPixmap{};
-        }
       }
     }
   }
