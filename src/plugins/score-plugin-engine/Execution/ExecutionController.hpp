@@ -9,6 +9,7 @@
 
 #include <verdigris>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -117,7 +118,9 @@ private:
   void play_from_marker(Scenario::IntervalModel& itv, TimeVal t);
   void play_interval(
       Scenario::IntervalModel&, exec_setup_fun setup = {},
-      ::TimeVal t = ::TimeVal::zero());
+      ::TimeVal t = ::TimeVal::zero(), bool skipStart = false);
+  bool canSkipStart(const Scenario::IntervalModel&, uint64_t request) const;
+  void cancelSkipStart();
 
   void stop_interval(Scenario::IntervalModel&);
   void ensure_audio_engine();
@@ -142,7 +145,7 @@ private:
 
 private:
   Scenario::ScenarioDocumentModel* currentScenarioModel();
-  Scenario::ScenarioDocumentPresenter* currentScenarioPresenter();
+  Scenario::ScenarioDocumentPresenter* currentScenarioPresenter() const;
   score::Document* currentDocument() const;
   //! The current document is being closed: nothing is to be started in it, nor
   //! in the one that becomes current next.
@@ -162,8 +165,11 @@ private:
     ::TimeVal t;
     //! What the setup works on; the interval itself when it needs nothing else
     QPointer<const QObject> needed;
+    //! Zero for ordinary requests; otherwise the click that asked to skip the start.
+    uint64_t skipStart{};
   };
   std::vector<IntervalToPlay> m_intervalsToPlay;
+  uint64_t m_skipStartRequest{};
 
   bool m_playing{false};
   bool m_paused{false};

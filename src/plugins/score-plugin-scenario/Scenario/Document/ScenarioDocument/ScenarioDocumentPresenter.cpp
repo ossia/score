@@ -2614,9 +2614,12 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
 
   if(auto cur = ctx.app.currentDocument();
      ctx.app.mainWindow && cur && &cur->document == &ctx.document)
-    ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>()
-        .transportActions()
-        .setLocalPlayShown(&interval != &model().baseInterval());
+  {
+    auto& transport
+        = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>().transportActions();
+    transport.setLocalPlayShown(&interval != &model().baseInterval());
+    transport.setStartSync(&displayedElements.startTimeSync());
+  }
 
   m_focusManager.focusNothing();
 

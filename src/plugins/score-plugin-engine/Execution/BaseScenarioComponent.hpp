@@ -5,6 +5,7 @@
 
 #include <score_plugin_engine_export.h>
 
+#include <cstdint>
 #include <memory>
 #include <verdigris>
 namespace ossia
@@ -79,6 +80,13 @@ private:
 namespace Execution
 {
 struct Context;
+enum class TriggerPolicy : uint8_t
+{
+  Follow,
+  SkipStart,
+  ForcePlay
+};
+
 class SCORE_PLUGIN_ENGINE_EXPORT BaseScenarioElement final : public QObject
 {
   W_OBJECT(BaseScenarioElement)
@@ -86,7 +94,7 @@ public:
   BaseScenarioElement(const Context&, QObject* parent);
   ~BaseScenarioElement();
 
-  void init(bool forcePlay, BaseScenarioRefContainer);
+  void init(TriggerPolicy, BaseScenarioRefContainer);
   void cleanup();
   bool active() const { return bool(m_ossia_interval); }
 
