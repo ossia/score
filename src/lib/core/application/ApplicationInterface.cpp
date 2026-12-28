@@ -1,6 +1,7 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ApplicationInterface.hpp"
+#include "ApplicationLocale.hpp"
 
 #include <score/command/Validity/ValidityCheckerList.hpp>
 #include <score/graphics/BackgroundRenderer.hpp>
@@ -29,6 +30,8 @@
 #include <QGuiApplication>
 #include <QModelIndex>
 #include <QResource>
+
+#include <algorithm>
 
 #if defined(__EMSCRIPTEN__)
 #include <QMainWindow>
@@ -142,6 +145,7 @@ void GUIApplicationInterface::loadPluginData(
   QSettings s;
   for(auto& elt : ctx.interfaces<score::SettingsDelegateFactoryList>())
   {
+    PluginLocaleGuard guard;
     settings.setupSettingsPlugin(s, ctx, elt);
   }
 
@@ -149,37 +153,38 @@ void GUIApplicationInterface::loadPluginData(
   {
     presenter.setupGUI();
   }
-  for(score::ApplicationPlugin* app_plug : ctx.applicationPlugins())
-  {
-    app_plug->initialize();
-  }
-  for(score::GUIApplicationPlugin* app_plug : ctx.guiApplicationPlugins())
-  {
-    app_plug->initialize();
-  }
+  PluginLoader::initializePlugins(ctx.applicationPlugins());
+  PluginLoader::initializePlugins(ctx.guiApplicationPlugins());
 
   if(presenter.view())
   {
     for(auto& panel_fac : ctx.interfaces<score::PanelDelegateFactoryList>())
     {
+      PluginLocaleGuard guard;
       registrar.registerPanel(panel_fac);
     }
 
     auto& panels = registrar.components().panels;
-    std::sort(panels.begin(), panels.end(), [](const auto& lhs, const auto& rhs) {
-      return lhs->defaultPanelStatus().priority < rhs->defaultPanelStatus().priority;
+    std::ranges::sort(panels, {}, [](const auto& panel) {
+      PluginLocaleGuard guard;
+      return panel->defaultPanelStatus().priority;
     });
 
     for(auto it = panels.rbegin(); it != panels.rend(); ++it)
     {
+      PluginLocaleGuard guard;
       presenter.view()->setupPanel((*it).get());
     }
+    PluginLocaleGuard guard;
     presenter.view()->allPanelsAdded();
   }
 }
 
 void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
 {
+  // Runtime (e.g. JIT) plug-ins are constructed outside loadPlugin().
+  ApplicationLocale::restore();
+  PluginLocaleGuard registration;
   auto plugin = &p;
   auto presenter = qApp->findChild<score::Presenter*>();
   if(!presenter)
@@ -193,6 +198,7 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
 
   if(auto i = dynamic_cast<score::FactoryList_QtInterface*>(plugin))
   {
+    PluginLocaleGuard guard;
     for(auto&& elt : i->factoryFamilies())
     {
       registrar.registerFactory(std::move(elt));
@@ -203,14 +209,15 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
   std::vector<score::GUIApplicationPlugin*> gap;
   if(auto i = dynamic_cast<score::ApplicationPlugin_QtInterface*>(plugin))
   {
-    if(auto plug = i->make_applicationPlugin(context))
+    if(auto plug = invokePlugin([&] { return i->make_applicationPlugin(context); }))
     {
       ap.push_back(plug);
       registrar.registerApplicationPlugin(plug);
     }
 
-    if(auto plug = i->make_guiApplicationPlugin(context))
+    if(auto plug = invokePlugin([&] { return i->make_guiApplicationPlugin(context); }))
     {
+      PluginLocaleGuard guard;
       gap.push_back(plug);
       registrar.registerGUIApplicationPlugin(plug);
     }
@@ -218,6 +225,7 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
 
   if(auto commands_plugin = dynamic_cast<score::CommandFactory_QtInterface*>(plugin))
   {
+    PluginLocaleGuard guard;
     auto [key, cmds] = commands_plugin->make_commands();
     registrar.registerCommands(key, std::move(cmds));
   }
@@ -231,16 +239,18 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
       ossia::small_vector<score::InterfaceBase*, 8> ifaces;
       const score::ApplicationContext& base_ctx = context;
       // Register core factories
-      for(auto&& new_factory :
-          factories_plugin->factories(base_ctx, factory_family.first))
+      for(auto* new_factory : invokePlugin([&] {
+            return factories_plugin->factories(base_ctx, factory_family.first);
+          }))
       {
         ifaces.push_back(new_factory);
         factory_family.second->insert(std::unique_ptr<InterfaceBase>(new_factory));
       }
 
       // Register GUI factories
-      for(auto&& new_factory :
-          factories_plugin->guiFactories(context, factory_family.first))
+      for(auto* new_factory : invokePlugin([&] {
+            return factories_plugin->guiFactories(context, factory_family.first);
+          }))
       {
         ifaces.push_back(new_factory);
         factory_family.second->insert(std::unique_ptr<InterfaceBase>(new_factory));
@@ -258,10 +268,8 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
     }
   }
 
-  for(auto plug : ap)
-    plug->initialize();
-  for(auto plug : gap)
-    plug->initialize();
+  PluginLoader::initializePlugins(ap);
+  PluginLoader::initializePlugins(gap);
 
   QSettings s;
   auto& settings = presenter->settings();
@@ -269,6 +277,7 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
   {
     auto set = dynamic_cast<score::SettingsDelegateFactory*>(elt);
     SCORE_ASSERT(set);
+    PluginLocaleGuard guard;
     settings.setupSettingsPlugin(s, context, *set);
   }
 
@@ -276,7 +285,9 @@ void GUIApplicationInterface::registerPlugin(Plugin_QtInterface& p)
   {
     for(auto& panel_fac : panels_ifaces)
     {
-      auto p = static_cast<score::PanelDelegateFactory*>(panel_fac)->make(context);
+      PluginLocaleGuard guard;
+      auto* factory = static_cast<score::PanelDelegateFactory*>(panel_fac);
+      auto p = invokePlugin([&] { return factory->make(context); });
       // A factory may decline (missing hardware, headless environment); a
       // null panel in the list crashes every later panels() iteration.
       if(!p)

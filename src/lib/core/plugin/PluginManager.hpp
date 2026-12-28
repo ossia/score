@@ -10,6 +10,7 @@
 #include <score/plugins/qt_interfaces/PluginRequirements_QtInterface.hpp>
 #include <score/tools/std/Optional.hpp>
 
+#include <core/application/ApplicationLocale.hpp>
 #include <core/plugin/PluginDependencyGraph.hpp>
 
 #include <QString>
@@ -50,6 +51,7 @@ SCORE_LIB_BASE_EXPORT void loadPluginsInAllFolders(
 SCORE_LIB_BASE_EXPORT void
 loadAddonsInAllFolders(std::vector<score::Addon>& availablePlugins);
 
+SCORE_LIB_BASE_TEST_EXPORT
 std::pair<score::Plugin_QtInterface*, PluginLoadingError>
 loadPlugin(const QString& fileName, const std::vector<score::Addon>& availablePlugins);
 
@@ -57,6 +59,16 @@ SCORE_LIB_BASE_TEST_EXPORT
 std::optional<score::Addon> makeAddon(
     const QString& addon_path, const QJsonObject& json_addon,
     const std::vector<score::Addon>& availablePlugins);
+
+inline void initializePlugins(const auto& plugins)
+{
+  ApplicationLocale::restore();
+  for(auto* plugin : plugins)
+  {
+    PluginLocaleGuard guard;
+    plugin->initialize();
+  }
+}
 
 template <typename Registrar_T>
 void registerPluginsImpl(
@@ -66,10 +78,11 @@ void registerPluginsImpl(
   // Load what the plug-ins have to offer.
   for(const score::Addon& addon : availablePlugins)
   {
+    PluginLocaleGuard guard;
     auto commands_plugin = dynamic_cast<CommandFactory_QtInterface*>(addon.plugin);
     if(commands_plugin)
     {
-      auto [key, cmds] = commands_plugin->make_commands();
+      auto [key, cmds] = invokePlugin([&] { return commands_plugin->make_commands(); });
       registrar.registerCommands(key, std::move(cmds));
     }
 
@@ -80,15 +93,17 @@ void registerPluginsImpl(
       {
         const score::ApplicationContext& base_ctx = context;
         // Register core factories
-        for(auto&& new_factory :
-            factories_plugin->factories(base_ctx, factory_family.first))
+        for(auto* new_factory : invokePlugin([&] {
+              return factories_plugin->factories(base_ctx, factory_family.first);
+            }))
         {
           factory_family.second->insert(std::unique_ptr<InterfaceBase>(new_factory));
         }
 
         // Register GUI factories
-        for(auto&& new_factory :
-            factories_plugin->guiFactories(context, factory_family.first))
+        for(auto* new_factory : invokePlugin([&] {
+              return factories_plugin->guiFactories(context, factory_family.first);
+            }))
         {
           factory_family.second->insert(std::unique_ptr<InterfaceBase>(new_factory));
         }
@@ -104,12 +119,12 @@ void registerPlugins(
 {
   for(const score::Addon& addon : availablePlugins)
   {
-    auto ctrl_plugin = dynamic_cast<ApplicationPlugin_QtInterface*>(addon.plugin);
-    if(ctrl_plugin)
+    PluginLocaleGuard guard;
+    if(auto i = dynamic_cast<ApplicationPlugin_QtInterface*>(addon.plugin))
     {
-      if(auto plug = ctrl_plugin->make_applicationPlugin(context))
+      if(auto plug = invokePlugin([&] { return i->make_applicationPlugin(context); }))
         registrar.registerApplicationPlugin(plug);
-      if(auto plug = ctrl_plugin->make_guiApplicationPlugin(context))
+      if(auto plug = invokePlugin([&] { return i->make_guiApplicationPlugin(context); }))
         registrar.registerGUIApplicationPlugin(plug);
     }
   }
@@ -132,6 +147,7 @@ void loadPlugins(Registrar_T& registrar, const Context_T& context)
   // Load static plug-ins
   for(auto score_plug : score::staticPlugins())
   {
+    PluginLocaleGuard guard;
     score::Addon addon;
     addon.plugin = score_plug;
     addon.key = score_plug->key();
@@ -152,6 +168,7 @@ void loadPlugins(Registrar_T& registrar, const Context_T& context)
   // Load all the factories.
   for(const score::Addon& addon : availablePlugins)
   {
+    PluginLocaleGuard guard;
     auto facfam_interface = dynamic_cast<FactoryList_QtInterface*>(addon.plugin);
 
     if(facfam_interface)

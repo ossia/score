@@ -31,6 +31,15 @@ endif()
 score_add_test(test_unit_plugin_dependency_graph
   SOURCES PluginDependencyGraphTest.cpp)
 
+# A separate process: the locale policy must run before the first Qt application.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_library(score_test_rejected_locale MODULE RejectedLocalePlugin.cpp)
+  score_add_test(test_unit_application_locale SOURCES ApplicationLocaleTest.cpp)
+  add_dependencies(test_unit_application_locale score_test_rejected_locale)
+  target_compile_definitions(test_unit_application_locale PRIVATE
+    SCORE_REJECTED_LOCALE_PLUGIN="$<TARGET_FILE:score_test_rejected_locale>")
+endif()
+
 # --- project archives (zip) -------------------------------------------------
 score_add_test(test_unit_zip_tools
   SOURCES ZipToolsTest.cpp

@@ -4,6 +4,8 @@
 #include <score/plugins/qt_interfaces/PluginRequirements_QtInterface.hpp>
 #include <score/tools/std/HashMap.hpp>
 
+#include <core/application/ApplicationLocale.hpp>
+
 #include <ossia/detail/pod_vector.hpp>
 
 #include <boost/graph/adjacency_list.hpp>
@@ -62,6 +64,7 @@ public:
       if(const auto& addon = addons[i]; addon.plugin)
       {
         keys[addon.key] = i;
+        PluginLocaleGuard guard;
         required[i] = addon.plugin->required();
         loadable[i] = true;
       }

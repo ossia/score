@@ -60,6 +60,8 @@ inline void init_apartment_sta() noexcept
 
 #include "Application.hpp"
 
+#include <core/application/ApplicationLocale.hpp>
+
 #include <score/widgets/MessageBox.hpp>
 #include <score/gfx/OpenGL.hpp>
 
@@ -81,7 +83,6 @@ inline void init_apartment_sta() noexcept
 #include <QWindow>
 #endif
 
-#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 
@@ -809,12 +810,6 @@ static void setup_opengl(bool& enable_opengl_ui)
   return;
 }
 
-static void setup_locale()
-{
-  QLocale::setDefault(QLocale::C);
-  setlocale(LC_ALL, "C");
-}
-
 static void setup_app_flags()
 {
   qputenv("ORT_DISABLE_TELEMETRY", "1");
@@ -1165,6 +1160,8 @@ struct failsafe
 
 int main(int argc, char** argv)
 {
+  const score::ApplicationLocale locale;
+
 #if defined(_WIN32)
 #if defined(SCORE_HAS_CPP_WINRT)
   winrt::uninit_apartment();
@@ -1198,7 +1195,6 @@ int main(int argc, char** argv)
   setup_gtk();
   setup_suil();
   setup_faust_path();
-  setup_locale();
   setup_app_flags();
   setup_fftw();
   setup_qml();
@@ -1208,6 +1204,7 @@ int main(int argc, char** argv)
   QtWebView::initialize();
 #endif
   Application app(argc, argv);
+  locale.afterQt();
   install_windows_app_identity_filter();
 
 #if defined(_WIN32)

@@ -1,6 +1,8 @@
 #include <JitCpp/AddonCompiler.hpp>
 #include <JitCpp/Compiler/Driver.hpp>
 
+#include <core/application/ApplicationLocale.hpp>
+
 #include <wobjectimpl.h>
 
 #include <string_view>
@@ -95,8 +97,9 @@ void AddonCompiler::on_job(
     m_compilers.push_back(std::make_unique<compiler_t>("plugin_instance_" + id));
 
     qDebug() << "Calling compiler...";
-    auto jitedFn = (*m_compilers.back())
-                       .operator()<score::Plugin_QtInterface*()>(cpp, flags, opts);
+    auto jitedFn = score::invokePlugin([&] {
+      return m_compilers.back()->operator()<score::Plugin_QtInterface*()>(cpp, flags, opts);
+    });
 
     if(!jitedFn)
     {
@@ -106,7 +109,7 @@ void AddonCompiler::on_job(
     }
 
     qDebug() << "Invoking instance...";
-    auto instance = jitedFn();
+    auto instance = score::invokePlugin(jitedFn);
     if(!instance)
     {
       qDebug() << "could not compile plug-in: no instance";

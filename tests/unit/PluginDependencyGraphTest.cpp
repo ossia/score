@@ -11,10 +11,13 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <clocale>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -192,4 +195,26 @@ TEST_CASE("The dependents of a blacklisted add-on are left out, and only them", 
     REQUIRE(o.size() == 2);
     CHECK(position(o, &independent) < position(o, &uses_independent));
   }
+}
+
+TEST_CASE("Embedded plug-in loading preserves the host locale", "[plugins][locale]")
+{
+  const QLocale originalQt;
+  const auto cleanup = qScopeGuard([&] { QLocale::setDefault(originalQt); });
+  const QLocale french{QLocale::French};
+  QLocale::setDefault(french);
+  const auto lang = qgetenv("LANG");
+  const std::string original = std::setlocale(LC_ALL, nullptr);
+#if defined(LC_GLOBAL_LOCALE) && !defined(__EMSCRIPTEN__)
+  const auto threadLocale = uselocale(nullptr);
+#endif
+
+  FakePlugin plugin{first_key};
+  score::PluginLoader::PluginDependencyGraph graph{{addonOf(plugin)}};
+  CHECK(QLocale() == french);
+  CHECK(qgetenv("LANG") == lang);
+  CHECK(std::string{std::setlocale(LC_ALL, nullptr)} == original);
+#if defined(LC_GLOBAL_LOCALE) && !defined(__EMSCRIPTEN__)
+  CHECK(uselocale(nullptr) == threadLocale);
+#endif
 }
