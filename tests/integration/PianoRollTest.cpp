@@ -401,3 +401,54 @@ TEST_CASE("piano roll: the visible loop carries the names when scrolled", "[midi
     CHECK(viewport(0, 0) != viewport(1, 0));
   });
 }
+
+TEST_CASE("piano roll: only the C keys say their octave", "[midi][pianoroll]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = *newPianoRoll(*doc);
+    PianoRoll roll{*doc, proc};
+    roll.focusThief.hide();
+    const auto& style = Midi::MidiStyle::instance();
+    const auto octave = [&](int low, const QString& c) {
+      CAPTURE(low);
+      const int count = std::min(12, 128 - low);
+      proc.setRange(low, low + count - 1);
+      roll.presenter->setHeight(50. * count);
+      const auto actual = roll.column();
+      auto expected = roll.column(1);
+      // Compare the rendered glyphs, not just whether two Cs differ. Use
+      // the running application's font and DPI rather than a golden image.
+      const double dpi = qApp->devicePixelRatio();
+      QPixmap names(30 * dpi, expected.height() * dpi);
+      names.setDevicePixelRatio(dpi);
+      names.fill(Qt::transparent);
+      {
+        QPainter ink{&names};
+        ink.setPen(style.darkerBrush.color());
+        const QString labels[]{
+            c, "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+        for(int i = 0; i < count; ++i)
+          ink.drawText(
+              QRectF{4., 50. * (count - 1 - i) - 1., 100., 50.}, labels[i],
+              QTextOption{Qt::AlignVCenter});
+      }
+      {
+        QPainter p{&expected};
+        p.setOpacity(0.7);
+        p.fillRect(0, 0, 22, expected.height(), style.blackKeyBrush);
+        p.setOpacity(1.);
+        p.drawPixmap(0, 0, names);
+      }
+      CHECK(actual == expected);
+      return actual;
+    };
+    octave(0, QStringLiteral("C-1"));
+    const auto middle = octave(60, QStringLiteral("C4"));
+    const auto above = octave(72, QStringLiteral("C5"));
+    octave(120, QStringLiteral("C9"));
+    CHECK(middle.copy(0, 0, 30, 548) == above.copy(0, 0, 30, 548));
+    CHECK(middle.copy(0, 552, 30, 48) != above.copy(0, 552, 30, 48));
+  });
+}
