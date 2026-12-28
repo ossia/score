@@ -1327,11 +1327,12 @@ void View::paint_impl(QPainter* painter) const
       const bool hovered = m_hovered.at == CellIndex{i, j};
       if(i >= l.lanes || j >= l.scenes)
       {
-        // Nothing is there yet: only what can be done in it is shown.
+        // Beyond +Scene only the active target is shown. Drag targets are
+        // painted separately, since the last hover may be elsewhere.
+        if(j > l.scenes && (!hovered || m_fits))
+          continue;
         const bool first = (l.lanes == 0 && i == 0 && j < std::max(l.scenes, 1))
                            || (l.scenes == 0 && j == 0 && i < l.lanes);
-        if(l.lanes == 0 && l.scenes == 0 && !first && !m_fits && !hovered)
-          continue;
         style.emptyPlace(
             p, cell,
             m_fits    ? Process::Place::FitsLater

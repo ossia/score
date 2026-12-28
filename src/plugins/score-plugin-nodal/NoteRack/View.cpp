@@ -688,8 +688,14 @@ void View::paint_impl(QPainter* painter) const
   p.setRenderHint(QPainter::Antialiasing, true);
   p.setFont(sk.Medium8Pt);
   paintBanks(p);
+  int next = -1;
+  for(const auto& pad : m_model.pads())
+    next = std::max(next, pad.note + 1);
   for(int place = 0; place < 16; place++)
-    paintPad(p, noteOf(m_bank, place));
+  {
+    const int note = noteOf(m_bank, place);
+    paintPad(p, note, next < 0 ? place == 0 : note <= next);
+  }
   if(m_alone && seen.bottom() > padsHeight())
     paintBar(p);
   if(!m_message.isEmpty())
@@ -891,7 +897,7 @@ void View::paintBorder(QPainter& p, const QRectF& r) const
   (selected ? Process::GridStyle::selected : Process::GridStyle::current)(p, r, 3.);
 }
 
-void View::paintPad(QPainter& p, int note) const
+void View::paintPad(QPainter& p, int note, bool markAtRest) const
 {
   const auto& sk = skin();
   const auto whole = cell(note);
@@ -1037,11 +1043,12 @@ void View::paintPad(QPainter& p, int note) const
         mix(mix(style().background, style().cell[0], hovered ? 0.6 : 0.25),
             style().accent, 0.75 * unanswered / 255.));
     p.drawRoundedRect(whole, 3., 3.);
-    style().emptyPlace(
-        p, whole,
-        target    ? Process::Place::Lands
-        : hovered ? Process::Place::Hovered
-                  : Process::Place::RestLater);
+    if(target || hovered || markAtRest)
+      style().emptyPlace(
+          p, whole,
+          target    ? Process::Place::Lands
+          : hovered ? Process::Place::Hovered
+                    : Process::Place::RestLater);
     if(m_alone && selectedPlace() == note)
       paintBorder(p, whole);
     if(whole.height() >= (hovered ? name_and_add : 9.))

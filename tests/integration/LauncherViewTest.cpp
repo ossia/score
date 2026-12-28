@@ -5076,8 +5076,6 @@ TEST_CASE("The scroll bars of the grid are dragged and clicked", "[launcher][gui
 TEST_CASE("The places that do not exist yet are weaker while something is dragged", "[launcher][gui][drop][paint]")
 {
   inFixture([](Fixture& f) {
-    f.clip(0, 0, "a");
-    f.clip(1, 1, "b");
     const auto path = f.dir.filePath("one.wav");
     score::test::write_ramp_wav(path, 48000, 24000);
     QMimeData file;
@@ -5102,6 +5100,12 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
         }
       return res;
     };
+    // With no scenes or lanes, only the first place is marked.
+    f.mouse(QEvent::MouseMove, f.center(Spot::AddLane));
+    CHECK(strongest({0, 0}).first > 1.15);
+    CHECK(strongest({0, 1}).first < 1.05);
+    f.clip(0, 0, "a");
+    f.clip(1, 1, "b");
     // At rest too they are there, close to what is behind them
     f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
     f.shot("places-at-rest");
@@ -5114,6 +5118,24 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
       CHECK(contrast < 2.5);
       CHECK(contrast < 0.75 * contrastCell);
     }
+    // Not after what adds a scene, dragged or not
+    const auto beyond = [&] {
+      for(int lane : {0, 1, 2})
+      {
+        CAPTURE(lane);
+        REQUIRE(!f.view.rect({lane, 3}).isEmpty());
+        CHECK(strongest({lane, 3}).first < 1.05);
+      }
+    };
+    REQUIRE(f.launcher.rows().size() == 2);
+    beyond();
+    CHECK(strongest({2, 2}).first > 1.15);
+    CHECK(strongest({3, 0}).first < 1.05);
+    // The place directly under the pointer remains a target.
+    f.mouse(QEvent::MouseMove, f.cell(1, 3));
+    CHECK(strongest({1, 3}).first > 2.5);
+    CHECK(strongest({0, 3}).first < 1.05);
+    f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
 
     const QPoint at = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 0)));
     QDragEnterEvent enter{at, Qt::CopyAction, &file, Qt::LeftButton, {}};
@@ -5126,8 +5148,26 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     CAPTURE(contrastThere, there, contrastLater, later);
     CHECK(contrastLater >= 4.5);
     CHECK(later < 0.8 * there);
+    beyond();
+    CHECK(strongest({3, 0}).first < 1.05);
+    const auto to = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 3)));
+    QDragMoveEvent over{to, Qt::CopyAction, &file, Qt::LeftButton, {}};
+    QApplication::sendEvent(f.gv.viewport(), &over);
+    REQUIRE(over.isAccepted());
+    CHECK(f.view.ghosts() == std::vector<CellIndex>{{0, 2}});
+    beyond();
     QDragLeaveEvent leave;
     QApplication::sendEvent(f.gv.viewport(), &leave);
+
+    f.view.setWidth(520.);
+    REQUIRE(f.view.boundingRect().contains(f.view.rect({2, 3})));
+    beyond();
+    f.clip(19, 0, "c");
+    f.view.scrollBy({0., 1e6});
+    REQUIRE(f.view.rect({0, 0}).y() < 0.);
+    REQUIRE(f.view.boundingRect().contains(f.view.rect({20, 3})));
+    CHECK(strongest({20, 2}).first > 1.15);
+    CHECK(strongest({20, 3}).first < 1.05);
   });
 }
 
