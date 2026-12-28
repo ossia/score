@@ -2445,3 +2445,18 @@ score_add_test(test_gfx_texture_port_converters
 score_add_test(test_gfx_texture_port_converters_at_load
   SOURCES GfxTexturePortConvertersAtLoad.cpp
   PLUGINS score_plugin_gfx)
+
+if(TARGET score_addon_academy_color AND TARGET score_academy_color_helpers)
+  set(_color "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy/Academy/Color")
+  set(_color_hidden)
+  get_target_property(_features score_academy_color_helpers INTERFACE_COMPILE_DEFINITIONS)
+  if("SCORE_ACADEMY_HAS_SMCUBE=1" IN_LIST _features)
+    list(APPEND _color_hidden "${_color}/Spektrafilm.cpp")
+  endif()
+  score_add_gfx_plugin_test(academy_color
+    SOURCES GfxAcademyColor.cpp
+    HIDDEN ${_color_hidden}
+    PLUGINS score_plugin_avnd score_plugin_engine score_addon_academy_color
+    INCLUDES "${_color}/../.."
+    LIBS score_academy_color_helpers)
+endif()
