@@ -79,6 +79,7 @@ public:
     }
   }
 
+  std::function<QPointF(QPointF)> snap;
   void on_pressed(QPointF p)
   {
     m_currentPoint = p;
@@ -96,7 +97,7 @@ public:
       m_elapsedPoint = p;
     }
     m_currentPoint = p;
-    m_palette.on_moved(p);
+    m_palette.on_moved(snap ? snap(p) : p);
     m_prev = t;
   }
 
@@ -105,7 +106,7 @@ public:
     m_running = false;
 
     m_currentPoint = p;
-    m_palette.on_released(p);
+    m_palette.on_released(snap ? snap(p) : p);
   }
 
   void on_cancel()
@@ -152,6 +153,9 @@ struct CurveItem
   Curve::ToolPalette* m_sm{};
   BasicToolPaletteInputDispatcher<Curve::Tool, Curve::ToolPalette, Curve::View>* m_disp{};
   QRectF m_rect{0., 0., 100., 60.};
+  std::vector<QLineF> peaks;
+  float phase{-1}, position{-1};
+  int divisions{};
 
   //! selectionStack: where point and segment selections go; the document's
   //! when null.
@@ -240,13 +244,38 @@ struct CurveItem
     painter->fillRect(m_rect, skin.Dark.main.brush);
 
     const auto& pen = skin.DarkGray.main.pen0;
+    painter->save();
+    painter->translate(m_rect.topLeft());
+    painter->scale(m_rect.width(),m_rect.height());
+    if(!peaks.empty())
+    {
+      auto wave = skin.Waveform1.color();
+      wave.setAlpha(96);
+      painter->setPen(QPen{wave, 1./peaks.size()});
+      painter->drawLines(peaks.data(),int(peaks.size()));
+    }
+    if(phase >= 0.)
+    {
+      painter->setPen(QPen{skin.Light.color(),0});
+      painter->drawLine(QLineF{phase,0.,phase,1.});
+    }
+    if(position >= 0.)
+    {
+      painter->setPen(QPen{skin.Waveform2.color(),0});
+      painter->drawLine(QLineF{position,0.,position,1.});
+    }
+    painter->restore();
     const QPen previous = painter->pen();
     painter->setPen(pen);
+    const int columns = divisions > 0 ? divisions : 4;
+    for(int i = 1; i < columns; ++i)
+    {
+      const double x = m_rect.left() + m_rect.width() * i / columns;
+      painter->drawLine(QPointF{x, m_rect.top()}, QPointF{x, m_rect.bottom()});
+    }
     for(int i = 1; i < 4; i++)
     {
-      const double x = m_rect.left() + m_rect.width() * i / 4.;
       const double y = m_rect.top() + m_rect.height() * i / 4.;
-      painter->drawLine(QPointF{x, m_rect.top()}, QPointF{x, m_rect.bottom()});
       painter->drawLine(QPointF{m_rect.left(), y}, QPointF{m_rect.right(), y});
     }
     painter->setPen(previous);
@@ -279,6 +308,13 @@ private:
     m_sm = new Curve::ToolPalette{m_context, *m_presenter, m_selectionStack};
     m_disp = new BasicToolPaletteInputDispatcher<
         Curve::Tool, Curve::ToolPalette, Curve::View>{*m_view, *m_sm};
+    m_disp->snap = [this](QPointF point) {
+      if(!divisions || m_rect.width() <= 0.) return point;
+      auto local = mapFromScene(point);
+      const auto step = m_rect.width()/divisions;
+      local.setX(m_rect.left() + step * std::round((local.x()-m_rect.left())/step));
+      return mapToScene(local);
+    };
   }
 
   //! The curve goes with its port: what a gesture did to it goes too, so there
@@ -320,6 +356,26 @@ private:
     m_view = nullptr;
   }
 };
+
+CurvePreview curvePreview(QGraphicsItem& item)
+{
+  QPointer<CurveItem> curve = dynamic_cast<CurveItem*>(&item);
+  if(!curve) return {};
+  return [curve](std::span<const float> lower, std::span<const float> upper, float phase, float position, int divisions) {
+    if(!curve) return;
+    const auto n = std::min(lower.size(),upper.size());
+    curve->peaks.resize(n);
+    for(std::size_t k=0;k<n;++k)
+    {
+      double x = (k+.5)/n;
+      curve->peaks[k] = QLineF{x,.5-.5*lower[k],x,.5-.5*upper[k]};
+    }
+    curve->phase = phase;
+    curve->position = position;
+    curve->divisions = std::clamp(divisions,0,128);
+    curve->update();
+  };
+}
 
 void setCurveItemModel(QGraphicsItem& item, Curve::Model& model)
 {

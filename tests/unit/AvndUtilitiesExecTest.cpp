@@ -5,6 +5,7 @@
 // directly and miss what the binding does around them.
 
 #include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ExecutionSetup.hpp>
 
@@ -31,6 +32,7 @@
 #include <Crousti/Executor.hpp>
 #include <Crousti/ProcessModel.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <examples/Advanced/Audio/Retrigger.hpp>
 #include <examples/Advanced/Utilities/Counter.hpp>
 #include <examples/Advanced/Utilities/Enumerator.hpp>
 #include <examples/Helpers/ValueDelay.hpp>
@@ -1072,5 +1074,53 @@ TEST_CASE("A document saved with the tables' Preserve control loads without it",
 
     // Saved again, without it
     CHECK(!score::test::save_as_json(*doc).contains("\"Preserve\""));
+  });
+}
+
+TEST_CASE("Retrigger: the inspector restarts capture unless frozen", "[avnd][rhythm][execution]")
+{
+  with<ao::Retrigger>(QStringLiteral("cf54464a-6c2c-4255-8a72-f2691463119a"), [](auto& e) {
+    auto& button = e.control(7);
+    REQUIRE(button.name() == "Trigger");
+    QWidget inspector;
+    auto* trigger = WidgetFactory::ImpulseButton::make_widget(
+        button, score::IDocument::documentContext(e.proc), &inspector, &inspector);
+    auto click = [&] {
+      trigger->click();
+      run_exec(e.plug);
+    };
+    auto& in = e.node.root_inputs()[0]->template cast<ossia::audio_port>();
+    auto& out = e.node.root_outputs()[0]->template cast<ossia::audio_port>();
+    // Feed each level for longer than a complete repeat, including at 192 kHz.
+    e.gui(2, ossia::vec2f{0.001f, 0.f});
+    e.gui(3, ossia::vec2f{0.001f, 0.f});
+    auto play = [&](double level) {
+      for(int block = 0; block < 4; ++block)
+      {
+        in.set_channels(2);
+        for(int c = 0; c < 2; ++c)
+          in.channel(c).assign(64, level);
+        e.tick(-1);
+      }
+      REQUIRE(out.channels() == 2);
+      REQUIRE(out.channel(0).size() >= 64);
+      return out.channel(0)[63];
+    };
+    REQUIRE(play(0.125) == 0.125);
+    CHECK(play(0.25) == 0.125);
+    click();
+    CHECK(play(0.5) == 0.5);
+    CHECK(play(0.75) == 0.5);
+    e.gui(11, true); // Freeze holds the captured sound, not the playback position.
+    CHECK(play(0.25) == 0.5);
+    click();
+    CHECK(play(0.75) == 0.5);
+    e.gui(1, false); // Bypass still plays the live input.
+    CHECK(play(0.25) == 0.25);
+    e.gui(1, true);
+    CHECK(play(0.25) == 0.5);
+    e.gui(11, false);
+    click();
+    CHECK(play(0.75) == 0.75);
   });
 }

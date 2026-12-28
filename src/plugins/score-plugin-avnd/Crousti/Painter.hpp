@@ -126,6 +126,8 @@ struct QPainterAdapter
     using enum avnd::color_type;
     switch(standard_color)
     {
+      case waveform:
+        return convert(skin.Waveform1.color());
       case dark:
         return convert(skin.Dark.main.brush.color());
       case darker:

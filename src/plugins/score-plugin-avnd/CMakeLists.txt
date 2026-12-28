@@ -732,6 +732,18 @@ avnd_make_score(
   MAIN_CLASS Echo
   NAMESPACE ao
 )
+foreach(effect IN ITEMS
+    Reverser Modulator Retrigger Gater Shuffler
+    TapeStop BeatJuggler TimeShaper BeatStretch HalfTime Scratch
+    Scatter PitchRepeat TapeRewind VinylBrake BufferFreeze)
+  string(TOLOWER "${effect}" effect_name)
+  avnd_make_score(
+    SOURCES "${AVND_FOLDER}/examples/Advanced/Audio/${effect}.hpp"
+    TARGET ${effect_name}
+    MAIN_CLASS ${effect}
+    NAMESPACE ao
+  )
+endforeach()
 avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/Audio/Flanger.hpp"
   TARGET flanger

@@ -13,13 +13,13 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QPainter>
 
+#include <wobjectimpl.h>
+
 #include <algorithm>
 #include <array>
 #include <optional>
 #include <span>
 #include <vector>
-
-#include <wobjectimpl.h>
 W_OBJECT_IMPL(score::QGraphicsMultiSlider);
 
 namespace score
@@ -125,11 +125,31 @@ struct SliderWrapper
   QGraphicsMultiSlider* operator&() const noexcept { return &parent; }
 };
 
+namespace
+{
+constexpr QRectF listRect{0., 0., 160., 64.};
+using SliderList = std::vector<ossia::value>;
+
+int listColumn(double x, int count)
+{
+  return std::clamp(int(x * count / listRect.width()), 0, count - 1);
+}
+
+// A multi-slider list has a common numeric domain. Keep integer entries integers.
+void setListEntry(ossia::value& entry, double value)
+{
+  if(auto* num = entry.target<float>())
+    *num = value;
+  else if(auto* num = entry.target<int>())
+    *num = int(std::round(value));
+}
+}
+
 struct PaintVisitor
 {
   QGraphicsMultiSlider& self;
   QPainter& painter;
-  QWidget& widget;
+  QWidget* widget;
   score::Skin& skin = score::Skin::instance();
 
   template <std::size_t N>
@@ -138,15 +158,30 @@ struct PaintVisitor
     for(std::size_t i = 0; i < N; i++)
     {
       // FIXME: exec Value isn't handled properly here.
-      SliderWrapper<float> slider{
-          self, {v[i], self.ranges[i]}, {v[i], self.ranges[i]}};
+      SliderWrapper<float> slider{self, {v[i], self.ranges[i]}, {v[i], self.ranges[i]}};
       slider.rect.moveTop(i * (defaultSliderSize.height() + 4));
       DefaultGraphicsSliderImpl::paint(
-          slider, skin, score::toNumber(v[i]), &painter, &widget);
+          slider, skin, score::toNumber(v[i]), &painter, widget);
     }
   }
 
-  void operator()(const std::vector<ossia::value>& v) const noexcept { SCORE_TODO; }
+  void operator()(const SliderList& v) const noexcept
+  {
+    painter.fillRect(listRect, skin.Emphasis2);
+    if(v.empty())
+      return;
+    const auto [lo, hi] = self.ranges.front();
+    const double dx = listRect.width() / v.size();
+    for(std::size_t i = 0; i < v.size(); ++i)
+    {
+      const double x = ossia::convert<float>(v[i]);
+      const double h
+          = hi == lo ? 0. : std::clamp((x - lo) / (hi - lo), 0., 1.) * listRect.height();
+      painter.fillRect(
+          QRectF{i * dx, listRect.height() - h, dx > 2. ? dx - 1. : dx, h},
+          self.m_grab == int(i) ? skin.Base4.lighter180.brush : skin.Base4.main.brush);
+    }
+  }
   void operator()(float v) const noexcept { SCORE_TODO; }
   void operator()(int v) const noexcept { SCORE_TODO; }
   template <typename T>
@@ -168,8 +203,7 @@ struct SizeVisitor
 
   QRectF operator()(const std::vector<ossia::value>& v) const noexcept
   {
-    SCORE_TODO;
-    return defaultSliderSize;
+    return listRect;
   }
   QRectF operator()(float v) const noexcept { return defaultSliderSize; }
   QRectF operator()(int v) const noexcept { return defaultSliderSize; }
@@ -210,8 +244,7 @@ struct EventVisitor
     for(int64_t i = 0; i < int64_t(N); i++)
     {
       // FIXME: exec Value isn't handled properly here.
-      SliderWrapper<float> slider{
-          self, {v[i], self.ranges[i]}, {v[i], self.ranges[i]}};
+      SliderWrapper<float> slider{self, {v[i], self.ranges[i]}, {v[i], self.ranges[i]}};
       slider.m_grab = (self.m_grab == i);
       bool had_grab{slider.m_grab};
       slider.rect.moveTop(i * (defaultSliderSize.height() + 4));
@@ -229,7 +262,38 @@ struct EventVisitor
     }
   }
 
-  void operator()(std::vector<ossia::value>& v) const noexcept { SCORE_TODO; }
+  void operator()(SliderList& v) const noexcept
+  {
+    if(v.empty() || event.button() == Qt::RightButton)
+      return;
+    if(event.type() == QEvent::GraphicsSceneMouseRelease)
+    {
+      if(std::exchange(self.m_grab, -1) >= 0)
+      {
+        self.update();
+        self.sliderReleased();
+      }
+      return;
+    }
+    if(!(event.buttons() & Qt::LeftButton))
+      return;
+    const int next = listColumn(event.pos().x(), v.size());
+    const int last = std::exchange(self.m_grab, next);
+    const auto [lo, hi] = self.ranges.front();
+    const double target = std::lerp(
+        lo, hi, std::clamp(1. - event.pos().y() / listRect.height(), 0., 1.));
+    if(ossia::valid_index(last, v) && last != next)
+    {
+      const double from = ossia::convert<float>(v[last]);
+      const int step = next > last ? 1 : -1;
+      for(int j = last + step; j != next; j += step)
+        setListEntry(v[j], std::lerp(from, target, double(j - last) / (next - last)));
+    }
+    setListEntry(v[next], target);
+    event.accept();
+    self.update();
+    self.sliderMoved();
+  }
   void operator()(float v) const noexcept { SCORE_TODO; }
   void operator()(int v) const noexcept { SCORE_TODO; }
   template <typename U>
@@ -260,7 +324,7 @@ void QGraphicsMultiSlider::setPoint(const QPointF& r)
 void QGraphicsMultiSlider::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  m_value.apply(PaintVisitor{*this, *painter, *widget});
+  m_value.apply(PaintVisitor{*this, *painter, widget});
 }
 
 ossia::value QGraphicsMultiSlider::value() const
@@ -363,6 +427,25 @@ void QGraphicsMultiSlider::showTypeIn(QPointF scenePos)
   if(!sc)
     return;
 
+  if(auto* list = m_value.target<SliderList>())
+  {
+    if(list->empty())
+      return;
+    const int idx = listColumn(mapFromScene(scenePos).x(), list->size());
+    const auto [lo, hi] = std::minmax(ranges.front().min, ranges.front().max);
+    m_typeIn = showTypeInBox(
+        *sc, scenePos,
+        {{QString::number(idx + 1), lo, hi, ossia::convert<float>((*list)[idx])}},
+        [this, idx](int, double typed) {
+      auto* v = m_value.target<SliderList>();
+      if(!v || !ossia::valid_index(idx, *v))
+        return;
+      setListEntry((*v)[idx], typed);
+      update();
+      sliderMoved();
+    }, [this] { sliderReleased(); });
+    return;
+  }
   static constexpr std::array names{"x", "y", "z", "w"};
   std::vector<TypeInField> fields;
   m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
@@ -371,9 +454,7 @@ void QGraphicsMultiSlider::showTypeIn(QPointF scenePos)
       fields.push_back({names[i], ranges[i].min, ranges[i].max, v[i]});
   }});
 
-  m_typeIn = showTypeInBox(
-      *sc, scenePos, fields,
-      [this](int i, double typed) {
+  m_typeIn = showTypeInBox(*sc, scenePos, fields, [this](int i, double typed) {
     m_value.apply(ComponentsVisitor{[&](std::span<float> v) {
       if(!ossia::valid_index(i, v))
         return;

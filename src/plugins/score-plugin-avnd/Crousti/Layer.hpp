@@ -30,6 +30,7 @@
 #include <avnd/common/aggregates.hpp>
 #include <avnd/common/enum_reflection.hpp>
 
+#include <QClipboard>
 #include <QFileInfo>
 #include <QMimeData>
 #include <QPointer>
@@ -369,6 +370,9 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
   void setupControl(
       QGraphicsItem* parent, Port_T* port, const Process::ControlLayout& lay, Item& item)
   {
+    if constexpr(requires { item.preview = Dataflow::CurvePreview{}; })
+      if(lay.control)
+        item.preview = Dataflow::curvePreview(*lay.control);
     if constexpr(requires { sizeof(Item::value); })
     {
       using avnd_port_type = pmf_member_type_t<decltype(item.model)>;
@@ -1064,6 +1068,16 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
   template <typename Item>
   void createCustomControl(Item& item, auto... member)
   {
+    if constexpr(requires {
+                   item.copy_text = [](std::string) { };
+                   item.paste_text = [] { return std::string{}; };
+                 })
+    {
+      item.copy_text = [](std::string text) {
+        QGuiApplication::clipboard()->setText(QString::fromStdString(text));
+      };
+      item.paste_text = [] { return QGuiApplication::clipboard()->text().toStdString(); };
+    }
     if constexpr(requires { ((inputs_type{}).*....*member); })
     {
       int index = avnd::index_in_struct(temp_inputs, member...);
