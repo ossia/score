@@ -2252,6 +2252,8 @@ TEST_CASE(
     const auto& kind = app.interfaces<Process::ProcessFactoryList>().get(float_key)->prettyName();
     CHECK(!add({float_key, {}, {}, kind})->metadata().touchedName());
     CHECK(!add({js_key, {}, {}, {}})->metadata().touchedName());
+  });
+}
 
 namespace
 {
