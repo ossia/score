@@ -2329,6 +2329,15 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow score_plugin_fx)
 endif()
 
+if(TARGET score_plugin_midi AND TARGET score_plugin_nodal AND TARGET score_plugin_fx)
+  score_add_test(test_integration_pattern_automation
+    SOURCES PatternAutomationTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow
+            score_plugin_automation score_plugin_curve score_plugin_library
+            score_plugin_midi score_plugin_nodal score_plugin_engine score_plugin_fx)
+endif()
+
 # Alt while dropping into a scenario gives the created interval a start-on-play
 # trigger, like a double-click, and a single undo removes the whole drop; ports
 # and presets, always dropped in the void, get it without Alt.
