@@ -86,6 +86,7 @@ public:
 
   ~DocumentPlugin() override;
   void reload(bool forcePlay, Scenario::IntervalModel& doc);
+  void reload(TriggerPolicy triggers, Scenario::IntervalModel& doc);
   void clear();
 
   void on_documentStopping() override;

@@ -486,7 +486,10 @@ void ScenarioApplicationPlugin::on_documentChanged(
   }
 
   if(!newdoc)
+  {
+    m_transportActions.setStartSync(nullptr);
     return;
+  }
 
   // Load cables
   auto& model
@@ -506,10 +509,14 @@ void ScenarioApplicationPlugin::on_documentChanged(
     m_transportActions.setLocalPlayShown(
         pres->displayedElements.initialized()
         && &pres->displayedInterval() != &model.baseInterval());
+    m_transportActions.setStartSync(
+        pres->displayedElements.initialized() ? &pres->displayedElements.startTimeSync()
+                                              : nullptr);
   }
   else
   {
     m_transportActions.setLocalPlayShown(false);
+    m_transportActions.setStartSync(nullptr);
   }
 
   auto focusManager = processFocusManager();

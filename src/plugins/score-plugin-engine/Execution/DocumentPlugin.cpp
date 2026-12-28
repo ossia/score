@@ -727,6 +727,11 @@ void DocumentPlugin::makeGraph()
 
 void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
 {
+  reload(forcePlay ? TriggerPolicy::ForcePlay : TriggerPolicy::Follow, cst);
+}
+
+void DocumentPlugin::reload(TriggerPolicy triggers, Scenario::IntervalModel& cst)
+{
   if(m_base)
   {
     if(m_base->active())
@@ -756,7 +761,7 @@ void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
   SCORE_ASSERT(parent);
 
   recreateBase();
-  m_base->init(forcePlay, BaseScenarioRefContainer{cst, *parent});
+  m_base->init(triggers, BaseScenarioRefContainer{cst, *parent});
   m_ctxData->m_created = true;
 
   auto& model = context().doc.model<Scenario::ScenarioDocumentModel>();
