@@ -64,15 +64,17 @@ ReplaceAllNodes::ReplaceAllNodes(const Model& p, const QByteArray& new_data)
 {
   auto& ctx = score::IDocument::documentContext(p);
 
-  // Save all the content of the nodal process
+  // Only the nodes are replaced. Cables on the graph's own ports stay connected.
+  QObjectList nodes;
+  nodes.reserve(p.nodes.size());
   DataStream::Serializer s1{&m_old_block};
+  s1.m_stream << (int32_t)p.nodes.size();
+  for(auto& node : p.nodes)
   {
-    s1.m_stream << (int32_t)p.nodes.size();
-    for(const auto& node : p.nodes)
-      s1.readFrom(node);
+    s1.readFrom(node);
+    nodes.push_back(&node);
   }
-
-  m_old_cables = Dataflow::saveCables({const_cast<Nodal::Model*>(&p)}, ctx);
+  m_old_cables = Dataflow::saveCables(std::move(nodes), ctx);
 
   auto doc = readJson(new_data);
   JSONWriter wr{doc};
