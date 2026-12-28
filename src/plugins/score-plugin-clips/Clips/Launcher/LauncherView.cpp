@@ -408,7 +408,9 @@ void paintAdd(
   p.fillRect(r, style.cell[0]);
   p.fillRect(
       lane ? QRectF{r.x(), r.y(), 3., r.height()}
-           : QRectF{r.x(), r.bottom() - 2., r.width(), 2.},
+           : QRectF{
+                 r.x(), r.bottom() - Scenario::scene_line, r.width(),
+                 Scenario::scene_line},
       rest ? style.label : ink);
   score::paintButtonTile(
       p, lane ? r.adjusted(5., 2., -2., -2.) : r.adjusted(2., 2., -2., -4.),
@@ -1399,10 +1401,10 @@ void View::paint_impl(QPainter* painter) const
   if(const QRectF corner{l.left, 0., l.header - 1., l.top - 1.}; corner.intersects(seen))
   {
     p.fillRect(corner, style.header);
-    // On the line of the names of the scenes, which are over a band
+    // Align the controls with the scene names above the underline.
     const auto part = [&](Spot spot) {
       // Its signs are over those of the lanes
-      const auto r = rect(spot).adjusted(0., 0., 0., -3.);
+      const auto r = rect(spot).adjusted(0., 0., 0., -Scenario::scene_line);
       const double w = spot == Spot::Quantization ? r.width() - 4. : button_tile;
       score::paintButtonTile(
           p, tileAt(r.center(), w) & corner, skin.WidgetPalette,
@@ -1973,12 +1975,16 @@ void View::paintScene(QPainter& p, const Row& row, const QRectF& r) const
                     && m_hovered.spot == Spot::LaunchScene;
   if(!row.known)
   {
-    p.fillRect(r, grid.tint(colorOf(row.color).color(), false).body);
-    p.fillRect(QRectF{r.x(), r.y(), 2., r.height()}, colorOf(row.color).main.brush);
+    const auto& brush = colorOf(row.color);
+    const auto content = r.adjusted(0., 0., 0., -Scenario::scene_line);
+    p.fillRect(content, grid.tint(brush.color(), false).body);
     text(
-        p, r.adjusted(button_width + 1., 0., -4., 0.), row.name,
+        p, content.adjusted(button_width + 1., 0., -4., 0.), row.name,
         skin.Gray.main.pen_cosmetic);
-    grid.add(p, QRectF{r.x() + 3., r.y(), button_width - 3., r.height()}, tile(over));
+    grid.add(
+        p, QRectF{r.x() + 3., r.y(), button_width - 3., content.height()}, tile(over));
+    p.fillRect(
+        QRectF{r.x(), content.bottom(), r.width(), Scenario::scene_line}, brush.main.brush);
     return;
   }
 

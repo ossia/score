@@ -107,11 +107,14 @@
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsView>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStatusTipEvent>
@@ -4103,7 +4106,7 @@ void dropProcess(Fixture& f, const QString& kind, QPointF pos)
 TEST_CASE("The header of a scene or of a lane stays selected", "[launcher][gui][selection]")
 {
   inFixture([](Fixture& f) {
-    f.clip(1, 0, "a");
+    auto& clip = f.clip(1, 0, "a");
     f.clip(0, 2, "b");
     const bool lane = GENERATE(false, true);
     CAPTURE(lane);
@@ -4111,33 +4114,74 @@ TEST_CASE("The header of a scene or of a lane stays selected", "[launcher][gui][
     const CellIndex at = lane ? CellIndex{0, -1} : CellIndex{-1, 1};
     const auto pos = lane ? f.view.rect(at).topLeft() + QPointF{40., 8.}
                           : f.center(Spot::Scene, at);
-    const auto shown = [&] { return bordered(f, f.view.rect(at)); };
-    CHECK_FALSE(shown());
+    const CellIndex other = lane ? CellIndex{1, -1} : CellIndex{-1, 0};
+    const auto blue = score::Skin::instance().Base2.color().rgb();
+    // The empty scene's own two-pixel stripe is the selection colour.
+    // Check the three other edges independently, even without keyboard focus.
+    const auto outline = [&](CellIndex header, bool selected) {
+      CAPTURE(header.lane, header.row, selected);
+      const auto r = f.view.rect(header);
+      const auto img = drawn(
+          f, lane ? r.adjusted(0., 1., -1., -1.) : r.adjusted(1., 0., -1., -1.));
+      const int w = img.width(), h = img.height();
+      REQUIRE(w > 2);
+      REQUIRE(h > 3);
+      int top = 0, left = 0, right = 0;
+      for(int x = 0; x < w; x++)
+        top += img.pixel(x, 0) == blue;
+      for(int y = 1; y < h - 2; y++)
+      {
+        left += img.pixel(0, y) == blue;
+        right += img.pixel(w - 1, y) == blue;
+      }
+      CHECK(top == (selected ? w : 0));
+      CHECK(left == (selected ? h - 3 : 0));
+      CHECK(right == (selected ? h - 3 : 0));
+      if(!lane && header == at)
+      {
+        CHECK(img.pixel(w / 2, h - 1) == blue);
+        CHECK(img.pixel(w / 2, h - 2) == blue);
+      }
+    };
+    const auto check = [&](CellIndex selected) {
+      CHECK(f.view.cursorCell().value_or(CellIndex{}) == selected);
+      const auto& selection = f.ctx.selectionStack.currentSelection();
+      const bool occupied = !lane && selected == other;
+      CHECK(selection.contains(&clip) == occupied);
+      CHECK(selection.contains(&f.launcher) == (selected != CellIndex{} && !occupied));
+      if(selected != CellIndex{})
+        CHECK(selection.size() == 1);
+      outline(at, selected == at);
+      outline(other, selected == other);
+    };
+    check({});
     f.click(pos);
-    CHECK(shown());
+    check(at);
 
     // Its menu, and what it is about
     f.mouse(QEvent::MouseButtonPress, pos, {}, Qt::RightButton);
-    CHECK(shown());
+    check(at);
     f.mouse(QEvent::MouseButtonRelease, pos, {}, Qt::RightButton);
-    CHECK(shown());
+    check(at);
+    REQUIRE(f.view.hasFocus());
     f.view.clearFocus();
-    CHECK(shown());
+    REQUIRE_FALSE(f.view.hasFocus());
+    check(at);
     f.shot(lane ? "selected-lane" : "selected-scene");
 
     // Another one is selected by its menu
-    const CellIndex other = lane ? CellIndex{1, -1} : CellIndex{-1, 0};
     const auto there = lane ? f.view.rect(other).topLeft() + QPointF{40., 8.}
                             : f.center(Spot::Scene, other);
     f.mouse(QEvent::MouseButtonPress, there, {}, Qt::RightButton);
+    check(other);
     f.mouse(QEvent::MouseButtonRelease, there, {}, Qt::RightButton);
-    CHECK_FALSE(shown());
-    CHECK(bordered(f, f.view.rect(other)));
+    check(other);
 
     // Something else is selected
     score::SelectionDispatcher{f.ctx.selectionStack}.select(f.track);
     score::test::spin(20);
-    CHECK_FALSE(bordered(f, f.view.rect(other)));
+    CHECK(f.ctx.selectionStack.currentSelection().contains(&f.track));
+    check({});
   });
 }
 
@@ -5168,6 +5212,74 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     REQUIRE(f.view.boundingRect().contains(f.view.rect({20, 3})));
     CHECK(strongest({20, 2}).first > 1.15);
     CHECK(strongest({20, 3}).first < 1.05);
+  });
+}
+
+TEST_CASE("One line around the header of a scene, under it", "[launcher][gui][paint]")
+{
+  inFixture([](Fixture& f) {
+    f.clip(0, 0, "a");
+    f.clip(1, 1, "b");
+    EditBuilder edit{f.ctx};
+    edit.create(
+        f.launcher, f.launcher.lanes().front().id,
+        Id<Process::Scene>{Launcher::Model::firstUnknownScene}, TimeVal::fromMsecs(500.));
+    CommandDispatcher<>{f.ctx.commandStack}.submit(new Command::AddClips{edit.finish()});
+    const auto rows = f.launcher.rows();
+    REQUIRE(rows.size() == 3);
+    REQUIRE(rows[0].known);
+    REQUIRE(rows[1].known);
+    REQUIRE_FALSE(rows[2].known);
+    const auto check = [&](int row) {
+      CAPTURE(row, rows[row].known);
+      const auto img
+          = drawn(f, f.view.rect(CellIndex{-1, row}).adjusted(1., 0., -1., -1.));
+      const int w = img.width(), h = img.height();
+      REQUIRE(w > 3);
+      REQUIRE(h > 5);
+      const auto ground = img.pixelColor(w - 2, 3);
+      CHECK(img.pixelColor(0, h / 2) == ground);
+      CHECK(img.pixelColor(1, h / 2) == ground);
+      const auto line = img.pixelColor(w / 2, h - 1);
+      CHECK(line != ground);
+      CHECK(line.rgb() == rows[row].color.getBrush().color().rgb());
+      bool solid = true;
+      for(int x = 0; x < w; x++)
+        solid &= img.pixelColor(x, h - 1) == line && img.pixelColor(x, h - 2) == line;
+      CHECK(solid);
+      for(int x : {0, w / 2, w - 1})
+      {
+        CHECK(img.pixelColor(x, h - 1) == line);
+        CHECK(img.pixelColor(x, h - 2) == line);
+        CHECK(img.pixelColor(x, h - 3) == ground);
+      }
+    };
+    auto& skin = score::Skin::instance();
+    const auto before = skin.toJson();
+    const auto restore = qScopeGuard([&] { skin.load(before, score::Skin::Colours); });
+    for(const auto& [path, light] :
+        {std::pair{":/skin/SolarizedLightSkin.json", true},
+         std::pair{":/skin/DefaultSkin.json", false}})
+    {
+      CAPTURE(path);
+      QFile file{QString::fromUtf8(path)};
+      REQUIRE(file.open(QIODevice::ReadOnly));
+      skin.load(QJsonDocument::fromJson(file.readAll()).object(), score::Skin::Colours);
+      CHECK(skin.isLight() == light);
+      for(double height : {120., Fixture::height})
+      {
+        CAPTURE(height);
+        f.view.setHeight(height);
+        for(int row : {0, 1, 2})
+        {
+          f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
+          check(row);
+          f.mouse(QEvent::MouseMove, f.center(Spot::LaunchScene, {-1, row}));
+          check(row);
+        }
+      }
+    }
+    f.shot("scene-headers");
   });
 }
 

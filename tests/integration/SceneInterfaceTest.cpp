@@ -1090,6 +1090,9 @@ TEST_CASE("a scene is painted and hit the same way anywhere", "[integration][sce
     const SceneFlag f{place, 2, "Chorus", Qt::green, Scenario::SceneLook::Playing};
     CHECK(f.launches);
     CHECK(f.label == Process::NumberedLabel{2, "Chorus"});
+    CHECK(f.launchRect() == QRectF{30., 40., 19., 18.});
+    CHECK(
+        f.editRect().left() == f.launchRect().right() + Process::NumberedLabel::nameLeft(2));
     CHECK(f.hit(f.launchRect().center()) == Part::Launch);
     CHECK(f.hit({f.nameRect().right() - 2., 49.}) == Part::Name);
     CHECK(f.hit({225., 49.}) == Part::Band);
@@ -1111,7 +1114,14 @@ TEST_CASE("a scene is painted and hit the same way anywhere", "[integration][sce
       return img;
     };
     const auto img = painted(f);
-    CHECK(img.pixelColor(30, 41) == QColor{Qt::green});
+    // One line, under it
+    for(int x : {30, 120, 229})
+    {
+      CHECK(img.pixelColor(x, 57) == QColor{Qt::green});
+      CHECK(img.pixelColor(x, 56) == QColor{Qt::green});
+      CHECK(img.pixelColor(x, 55) == img.pixelColor(220, 45));
+    }
+    CHECK(img.pixelColor(30, 45) == img.pixelColor(220, 45));
     for(int y = 0; y < img.height(); y++)
       for(int x = 0; x < img.width(); x++)
         if((img.pixelColor(x, y).alpha() > 0)

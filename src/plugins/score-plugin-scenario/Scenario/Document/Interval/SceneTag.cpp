@@ -20,7 +20,6 @@ namespace Scenario
 {
 namespace
 {
-constexpr double tag_line = 2.;
 //! A number alone
 constexpr double number_margin = 3.;
 constexpr double least_tag = 4.;
@@ -111,7 +110,7 @@ void SceneTag::layOut(
   launchRect = waitRect = removeRect = typedRect = {};
 
   const double number = Process::NumberedLabel::numberWidth(index);
-  const double content = s.height - tag_line;
+  const double content = s.height - scene_line;
   const double mark = trigger != TriggerLook::None ? trigger_mark_width : 0.;
   double x = at.x() + reserved + s.lead;
   const double least = reserved + s.lead + s.launch;
@@ -154,7 +153,7 @@ void SceneTag::layOut(
   }
   else
   {
-    width = std::clamp(room, tag_line, least_tag);
+    width = std::clamp(room, scene_line, least_tag);
   }
   rect = {at.x(), at.y(), width, s.height};
 }
@@ -186,7 +185,7 @@ void SceneTag::paint(
 {
   const auto& skin = score::Skin::instance();
   const auto palette = QApplication::palette();
-  const double content = rect.height() - tag_line;
+  const double content = rect.height() - scene_line;
   // In a row the line is under all, and what is on it in the middle, as its signs
   const double middle = style == &row
                             ? rect.center().y()
@@ -204,7 +203,7 @@ void SceneTag::paint(
     score::paintButtonTile(
         p, {rect.x(), rect.y(), rect.width(), content}, skin.WidgetPalette, tile);
   p.fillRect(
-      QRectF{rect.x(), rect.bottom() - tag_line, rect.width(), tag_line},
+      QRectF{rect.x(), rect.bottom() - scene_line, rect.width(), scene_line},
       muted ? score::mix(ground, color, 0.45) : color);
 
   if(!label.number.isEmpty())
