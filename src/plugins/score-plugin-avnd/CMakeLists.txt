@@ -190,6 +190,7 @@ add_library(
   Crousti/CpuAnalysisNode.hpp
   Crousti/ControlViews.hpp
   Crousti/CpuFilterNode.hpp
+  Crousti/DynamicItems.hpp
   Crousti/Executor.hpp
   Crousti/ExecutorPortSetup.hpp
   Crousti/ExecutorUpdateControlValueInUi.hpp
@@ -413,6 +414,7 @@ set(SCORE_AVND_PCH_HEADERS
 
   "${CMAKE_CURRENT_SOURCE_DIR}/Crousti/Attributes.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Crousti/Concepts.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Crousti/DynamicItems.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Crousti/Executor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Crousti/GfxNode.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Crousti/GpuNode.hpp"

@@ -3372,6 +3372,14 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_gfx)
   target_include_directories(test_unit_avnd_gpu_worker_results PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
+
+  score_add_test(test_unit_avnd_dynamic_items
+    SOURCES AvndDynamicItemsTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_gfx score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_dynamic_items PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
 endif()
 
 if(TARGET score_plugin_avnd)

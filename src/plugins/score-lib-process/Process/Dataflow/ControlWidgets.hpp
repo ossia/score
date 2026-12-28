@@ -1756,13 +1756,9 @@ struct ComboBox
     sl->setContentsMargins(0, 0, 0, 0);
 
     auto set_index = [&inlet, sl](const ossia::value& val) {
-      if(const int idx = inlet.indexOfValue(val); idx >= 0)
-      {
-        // currentIndexChanged submits a command: unblocked, a value arriving
-        // from the network rewrites the port and grows the undo stack.
-        const QSignalBlocker _{sl};
-        sl->setCurrentIndex(idx);
-      }
+      // Block command submission even when a shrinking list leaves no selection.
+      const QSignalBlocker _{sl};
+      sl->setCurrentIndex(inlet.indexOfValue(val));
     };
     set_index(inlet.value());
 

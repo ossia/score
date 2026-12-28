@@ -255,6 +255,7 @@ struct GfxNode<Node_T> final
       , processModel{&element}
   {
     this->instance = id;
+    this->dynamicItems.init(element);
 
     initGfxPorts<Node_T>(this, this->input, this->output);
   }

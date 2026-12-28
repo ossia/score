@@ -893,8 +893,8 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
     if(auto* c = qobject_cast<const Process::ComboBox*>(&port))
     {
       const int i = c->indexOfValue(v);
-      if(i >= 0 && i < std::ssize(c->alternatives))
-        return c->alternatives[i].first;
+      if(i >= 0)
+        return c->getValues()[i].first;
     }
     else if(auto* e = qobject_cast<const Process::Enum*>(&port))
     {

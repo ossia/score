@@ -587,13 +587,16 @@ struct SCORE_LIB_PROCESS_EXPORT ComboBox : public Process::ControlInlet
   W_OBJECT(ComboBox)
 public:
   MODEL_METADATA_IMPL(ComboBox)
-  std::vector<std::pair<QString, ossia::value>> alternatives;
+  using Alternatives = std::vector<std::pair<QString, ossia::value>>;
+  Alternatives alternatives;
   ComboBox(
       std::vector<std::pair<QString, ossia::value>> values, ossia::value init,
       const QString& name, Id<Process::Port> id, QObject* parent);
   ~ComboBox();
 
-  void setAlternatives(std::vector<std::pair<QString, ossia::value>> values);
+  void setAlternatives(Alternatives values);
+  //! Processor feedback only: never replace the document's choices, domain or value.
+  void setExecutionAlternatives(Alternatives values);
   // E_SIGNAL, not W_SIGNAL: the widgets and the avnd executor connect to this
   // from other plug-ins, and a non-exported signal silently never fires across
   // a shared-library boundary.
@@ -616,8 +619,8 @@ private:
 
 public:
 
-  const auto& getValues() const noexcept { return alternatives; }
-  auto count() const noexcept { return alternatives.size(); }
+  const Alternatives& getValues() const noexcept;
+  auto count() const noexcept { return getValues().size(); }
 
   //! Index of the entry an incoming value selects, or -1 for none. A string
   //! that is no entry's value selects the entry of that label.
