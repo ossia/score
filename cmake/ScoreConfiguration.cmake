@@ -107,7 +107,9 @@ if(SCORE_COVERAGE)
   # that would error at configure time. We now inject the gcov flags directly;
   # gcovr generates the report (works with gcc's gcov and, for clang builds,
   # with `gcovr --gcov-executable "llvm-cov gcov"`).
-  add_compile_options(-O0 -g --coverage -fprofile-arcs -ftest-coverage)
+  # gcov supplies line information without DWARF. Explicitly cancel Debug's
+  # -g so Clangwerk can use the TPDE backend.
+  add_compile_options(-O0 -g0 --coverage -fprofile-arcs -ftest-coverage)
   add_link_options(--coverage)
 endif()
 

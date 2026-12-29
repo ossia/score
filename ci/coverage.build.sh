@@ -50,6 +50,15 @@ build_coverage() (
     "${link_flags[@]}" ${CMAKEFLAGS:-} || exit 1
 
   # Cap all Ninja work, including links and generators outside the compile pools.
+  if [[ -n ${CWK_NINJA:-} ]]; then
+    # Each batched edge uses one compilation slot. Keep the original graph
+    # for local builds and regenerate the batch graph after each configure.
+    "$CWK_NINJA" || exit 1
+    local rc=0
+    ninja -f cwk.ninja -j8 || rc=$?
+    "$CWK_NINJA" --report || exit 1
+    exit "$rc"
+  fi
   cmake --build . --parallel 8 || exit 1
 )
 

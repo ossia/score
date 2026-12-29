@@ -24,9 +24,9 @@ LLVM_APT_URL=https://apt.llvm.org/resolute
 LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 
 # The hash is the "digest" GitHub gives for the asset of the release.
-CLANG_RELEASE=23.1.8-ossia.6
+CLANG_RELEASE=23.1.8-ossia.7
 CLANG_MAJOR=${CLANG_RELEASE%%.*}
-CLANG_RELEASE_SHA256=72effb776dddead40404bec343eb790592e470995952582906d3e845b668e16f
+CLANG_RELEASE_SHA256=b58c298b3622cea8e556fae1f0a81d050341a4bd49340cd8cbfda1bdcde3a529
 
 echo 'debconf debconf/frontend select Noninteractive' | $SUDO debconf-set-selections
 
@@ -160,23 +160,10 @@ if [[ ${COVERAGE_PHASE:-} == test ]]; then
   exit 0
 fi
 
-# .6's original launcher bypassed cwk on PCH consumers. Pin the updated
-# launcher and its regression check until they ship in the next archive.
-launcher_rev=67d69b5411be9061a195d80f3b56a9039614fff0
 launcher=$clang_prefix/bin/cwk-coverage
-for tool in cwk-coverage ossia-gcov.sh; do
-  $SUDO curl -fsSL --retry 3 -o "$clang_cache/$tool" \
-    "https://raw.githubusercontent.com/ossia/clangwerk/$launcher_rev/bench/$tool"
-done
-(cd "$clang_cache" && sha256sum -c - <<'EOF'
-420b71a3b50fa72f1713555aef86ef943dfbfaa82ee1e0b59fbe0eab3390edfe  cwk-coverage
-b194eccc9426afa13896bc4597db87bddc2aab279aefc1bf7827c930651159a8  ossia-gcov.sh
-EOF
-)
-$SUDO install -m 755 "$clang_cache/cwk-coverage" "$launcher"
-$SUDO install -m 755 "$clang_cache/ossia-gcov.sh" "$clang_prefix/bench/ossia-gcov.sh"
 # Check the extracted driver, profile runtime and exact execution counts before building.
 CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-gcov.sh" "$clang_prefix"
+CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-batch.sh" "$clang_prefix"
 # <<< Clangwerk
 
 # >>> LLVM
@@ -200,6 +187,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     echo "CC=${clang_bin}/clang"
     echo "CXX=${clang_bin}/clang++"
     echo "GCOV=llvm-cov-${CLANG_MAJOR} gcov"
+    echo "CWK_NINJA=$clang_prefix/bin/cwk-ninja"
     echo "CMAKE_C_COMPILER_LAUNCHER=$launcher"
     echo "CMAKE_CXX_COMPILER_LAUNCHER=$launcher"
     echo "CMAKEFLAGS=${CMAKEFLAGS:+$CMAKEFLAGS }${cmake_dirs}"
