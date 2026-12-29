@@ -122,6 +122,7 @@
 #include <score_test/Events.hpp>
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/PatternTabs.hpp>
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
@@ -2258,10 +2259,11 @@ TEST_CASE(
       if(auto v = dynamic_cast<Patternist::View*>(item))
         grid = v;
     REQUIRE(grid);
-    auto editor = findEditor(pres.view().getWidget());
+    const QPointer<Patternist::Editor> editor = findEditor(pres.view().getWidget());
     REQUIRE(editor);
     const auto shot = [&] {
       spin();
+      REQUIRE(editor);
       QImage img{
           grid->boundingRect().size().toSize(), QImage::Format_ARGB32_Premultiplied};
       img.fill(Qt::black);
@@ -2278,6 +2280,8 @@ TEST_CASE(
     CHECK(waiting.second != before.second);
     itv.setSceneStatus({});
     CHECK(shot() == before);
+    CHECK(grid->patternRect(0).isEmpty());
+    score::test::check_pattern_bank(*editor, pattern, itv, doc->commandStack());
   });
 }
 

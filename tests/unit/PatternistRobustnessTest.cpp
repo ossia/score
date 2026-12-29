@@ -72,6 +72,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/PatternTabs.hpp>
 #include <score_test/Project.hpp>
 
 #include <atomic>
@@ -2468,6 +2469,11 @@ TEST_CASE(
     CHECK(fill("0 - Verse") == style.on.rgb());
     CHECK(fill("1 - Outro") == style.cell[0].rgb());
     CHECK(fill("Rings") == style.cell[0].rgb());
+
+    CHECK(r.view->patternRect(0).isEmpty());
+    score::test::check_pattern_bank(*r.editor, *r.proc, itv, r.doc->commandStack());
+    CHECK(button("Rings")->grab().toImage().pixelColor(3, 3).rgb()
+          == Process::GridStyle::instance().cell[0].rgb());
   });
 }
 
@@ -2590,6 +2596,38 @@ TEST_CASE(
     // The menu of a tab, as in the effect sequencer
     auto& itv = score::test::base_interval(*doc);
     disp.submit(new Scenario::Command::AddScene{itv, QStringLiteral("Verse")});
+    disp.submit(new Scenario::Command::AddScene{itv, QStringLiteral("Chorus")});
+    Scenario::toggleFollowsScenes(*proc->patternSelect, doc->context());
+    constexpr double limit = 3. * Scenario::PatternRow::Height;
+    for(double height : {200., limit})
+    {
+      CAPTURE(height);
+      view->setHeight(height);
+      REQUIRE(!view->patternRect(1).isEmpty());
+      score::test::check_scene_tabs(*proc, itv, stack, tab, [&](int i) {
+        send(view->patternRect(i).center());
+      });
+    }
+    // A pattern playing without its scene really does have a bottom mark.
+    const auto stopped = tab(0);
+    proc->execPattern(0, 1);
+    const auto marked = tab(0);
+    const auto ink = Process::GridStyle::instance().buttonText(true).rgb();
+    CHECK(marked.pixel(8, marked.height() - 1) == ink);
+    CHECK(marked.pixel(8, marked.height() - 2) == ink);
+    CHECK(marked.pixel(1, marked.height() - 1) == stopped.pixel(1, stopped.height() - 1));
+    const auto next = tab(1);
+    CHECK(next.pixel(3, next.height() - 1) != next.pixel(6, next.height() - 1));
+    proc->execPattern(-1, -1);
+    CHECK(tab(0) == stopped);
+    const auto where = view->patternRect(1).center();
+    view->setHeight(limit - 1.);
+    CHECK(view->patternRect(1).isEmpty());
+    CHECK(view->patternAt(where) == -1);
+    view->setHeight(200.);
+    stack.undo(); // Follow the scenes
+    stack.undo(); // Chorus
+
     controller.typeName = [&](int i) { controller.renameTab(i, "Break"); };
     const auto entry = [&](int tab, const QString& text, auto f) {
       QMenu menu;

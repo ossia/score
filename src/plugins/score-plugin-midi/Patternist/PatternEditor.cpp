@@ -730,6 +730,7 @@ Editor::Editor(
   connect(&score::Skin::instance(), &score::Skin::changed, this, [this] {
     if(m_graphics)
       m_graphics->setBackgroundBrush(score::Skin::instance().Background1.main.brush);
+    updateBank();
     for(auto b : findChildren<QToolButton*>())
       b->update();
   });
