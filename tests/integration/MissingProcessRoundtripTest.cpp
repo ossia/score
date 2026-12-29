@@ -35,7 +35,7 @@
 // loss permanent. It is the only silent data-loss path in the loader: every
 // other failure is loud (a crash, a misrender, an abort).
 //
-// Concretely: a user without score-addon-academy loses the `OpenPBR LUTs`
+// Concretely: a user missing one add-on loses its `OpenPBR LUTs`
 // process out of 9 documents, and 7 documents in the 260-document corpus are
 // damaged on load for the same reason.
 //

@@ -398,9 +398,7 @@ score_add_gfx_test(csf_orient_macros GfxCsfOrientMacros.cpp)
 # directly (temp library root, header resolution + per-call path recompute),
 # the missing-include failure is DIAGNOSABLE by name (no pin needed: the
 # product already errors "Shader include not found" with the searched paths),
-# failures are not cached, and the academy openpbr.h positive half SKIPs with
-# enablement instructions when the addon's package is absent. APP-booted,
-# GPU-less (Vulkan bake path).
+# failures are not cached. APP-booted, GPU-less (Vulkan bake path).
 score_add_test(test_gfx_shader_include_path
   SOURCES GfxShaderIncludePath.cpp
   APP
@@ -1621,30 +1619,6 @@ score_add_test(test_gfx_merge_geometries_transform
   LIBS test_gfx_engine_glue)
 score_link_plugins_for_static(test_gfx_merge_geometries_transform)
 
-# Academy Texture Loader cubemaps (equirect faces + orientation, cross/strip
-# slicing and the over-read guard), driven directly on a QRhi.
-if(TARGET score_addon_academy AND TARGET score_plugin_avnd)
-  set(_academy_src_cube "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy")
-  score_plugin_hidden_sources(_academy_hidden_cube
-      "${_academy_src_cube}/Academy/Asset/TextureLoader.cpp"
-      "${_academy_src_cube}/Academy/Resources/EquirectToCubemap.cpp"
-      "${_academy_src_cube}/Academy/Resources/TextureResource.cpp")
-  score_add_test(test_gfx_academy_texture_loader_cube_faces
-    SOURCES
-      GfxAcademyTextureLoaderCubeFaces.cpp
-      ${_academy_hidden_cube}
-    GUI
-    PLUGINS score_plugin_gfx score_plugin_avnd score_addon_academy
-    LIBS test_gfx_engine_glue)
-  target_include_directories(test_gfx_academy_texture_loader_cube_faces SYSTEM PRIVATE
-    "${_academy_src_cube}"
-    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-gfx"
-    "${SCORE_ROOT_BINARY_DIR}/src/plugins/score-plugin-gfx"
-    $<TARGET_PROPERTY:score_addon_academy,INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:score_plugin_avnd,INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
-endif()
-
 # Image feedback loops: an all-Immediate cycle is broken at one edge and
 # warned about; a Delayed self-cable carries state.
 score_add_gfx_test(feedback_cycle GfxFeedbackCycle.cpp)
@@ -1654,15 +1628,10 @@ score_add_gfx_test(feedback_cycle GfxFeedbackCycle.cpp)
 score_add_gfx_test(csf_storage_image_zero GfxCsfStorageImageZero.cpp)
 
 # Library preset fixes (blinn_phong lights, the shading tiers' texture
-# fallback and unwired shadows, openpbr light scale, cubemap_orbit
+# fallback and unwired shadows, cubemap_orbit
 # orientation, compute preset workgroup sizes and Game of Life).
 score_add_gfx_test(library_presets_render GfxLibraryPresetsRender.cpp)
 score_gfx_test_offset_allocator(test_gfx_library_presets_render)
-if(EXISTS "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy/3rdparty/OpenPBR-BSDF/openpbr_data_constants.h")
-  target_include_directories(test_gfx_library_presets_render PRIVATE
-    "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy/3rdparty/OpenPBR-BSDF")
-  target_compile_definitions(test_gfx_library_presets_render PRIVATE LIBRARY_PRESETS_OPENPBR_BSDF=1)
-endif()
 
 # The avendish "Average color" example averages its input.
 if(TARGET score_plugin_avnd)
@@ -1802,31 +1771,6 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     HEADERS_FROM score_plugin_threedim)
 endif()
 
-# Academy TextureResource::upload refuses pixel data shorter than its slices,
-# and the EquirectToCubemap vertex stage mirrors Y on HLSL/MSL only, keeping
-# the panorama's top on +Y.
-if(TARGET score_addon_academy)
-  set(_academy_upload_src "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy")
-  score_plugin_hidden_sources(_academy_upload_hidden
-      "${_academy_upload_src}/Academy/Resources/EquirectToCubemap.cpp"
-      "${_academy_upload_src}/Academy/Resources/TextureResource.cpp")
-  score_add_test(test_gfx_academy_upload_bounds
-    SOURCES
-      GfxAcademyUploadBounds.cpp
-      ${_academy_upload_hidden}
-    GUI
-    PLUGINS score_plugin_gfx score_addon_academy
-    LIBS test_gfx_engine_glue)
-  target_compile_definitions(test_gfx_academy_upload_bounds PRIVATE
-    ACADEMY_EQUIRECT_CPP="${_academy_upload_src}/Academy/Resources/EquirectToCubemap.cpp")
-  target_include_directories(test_gfx_academy_upload_bounds SYSTEM PRIVATE
-    "${_academy_upload_src}"
-    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-gfx"
-    "${SCORE_ROOT_BINARY_DIR}/src/plugins/score-plugin-gfx"
-    $<TARGET_PROPERTY:score_addon_academy,INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
-endif()
-
 # Merge Geometries bakes transforms into GPU-resident geometry.
 score_add_gfx_test(merge_geometries_gpu_transform MergeGeometriesGpuTransform.cpp)
 
@@ -1951,30 +1895,6 @@ score_add_gfx_test(storage_image_bindings GfxStorageImageBindings.cpp)
 # A node grabbing its own depth output (GrabsFromSource self-feedback) reads an
 # empty texture instead of the live attachment, with one warning.
 score_add_gfx_test(selffb_depth_grab GfxSelfFeedbackDepthGrab.cpp)
-
-# Academy Texture Loader queues no generateMips for a 1x1 texture (Metal
-# validation abort), through TextureResource and EquirectToCubemap.
-if(TARGET score_addon_academy AND TARGET score_plugin_avnd)
-  set(_academy_src_mips "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy")
-  score_plugin_hidden_sources(_academy_hidden_mips
-      "${_academy_src_mips}/Academy/Asset/TextureLoader.cpp"
-      "${_academy_src_mips}/Academy/Resources/EquirectToCubemap.cpp"
-      "${_academy_src_mips}/Academy/Resources/TextureResource.cpp")
-  score_add_test(test_gfx_academy_texture_loader_mips
-    SOURCES
-      GfxAcademyTextureLoaderMips.cpp
-      ${_academy_hidden_mips}
-    GUI
-    PLUGINS score_plugin_gfx score_plugin_avnd score_addon_academy
-    LIBS test_gfx_engine_glue)
-  target_include_directories(test_gfx_academy_texture_loader_mips SYSTEM PRIVATE
-    "${_academy_src_mips}"
-    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-gfx"
-    "${SCORE_ROOT_BINARY_DIR}/src/plugins/score-plugin-gfx"
-    $<TARGET_PROPERTY:score_addon_academy,INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:score_plugin_avnd,INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
-endif()
 
 # Raw raster and CSF consumers follow an upstream auxiliary resized at run time.
 score_add_gfx_test(aux_resize GfxAuxResize.cpp)
@@ -2445,18 +2365,3 @@ score_add_test(test_gfx_texture_port_converters
 score_add_test(test_gfx_texture_port_converters_at_load
   SOURCES GfxTexturePortConvertersAtLoad.cpp
   PLUGINS score_plugin_gfx)
-
-if(TARGET score_addon_academy_color AND TARGET score_academy_color_helpers)
-  set(_color "${SCORE_ROOT_SOURCE_DIR}/src/addons/score-addon-academy/Academy/Color")
-  set(_color_hidden)
-  get_target_property(_features score_academy_color_helpers INTERFACE_COMPILE_DEFINITIONS)
-  if("SCORE_ACADEMY_HAS_SMCUBE=1" IN_LIST _features)
-    list(APPEND _color_hidden "${_color}/Spektrafilm.cpp")
-  endif()
-  score_add_gfx_plugin_test(academy_color
-    SOURCES GfxAcademyColor.cpp
-    HIDDEN ${_color_hidden}
-    PLUGINS score_plugin_avnd score_plugin_engine score_addon_academy_color
-    INCLUDES "${_color}/../.."
-    LIBS score_academy_color_helpers)
-endif()
