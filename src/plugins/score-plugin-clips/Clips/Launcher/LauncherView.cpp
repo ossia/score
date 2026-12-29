@@ -1467,9 +1467,9 @@ void View::paintEmpty(
     return;
   style.emptyPlace(
       p, r,
-      m_fits             ? Process::Place::Fits
+      m_fits             ? Process::Place::FitsCell
       : hovered && !over ? Process::Place::Hovered
-                         : Process::Place::Rest);
+                         : Process::Place::RestCell);
   const bool stops = !lane.ignoresScenes && !ossia::contains(lane.kept, row.scene);
   if(over || (stops && (isTall(r) || !hovered)))
   {

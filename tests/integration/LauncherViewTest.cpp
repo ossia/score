@@ -4284,15 +4284,23 @@ TEST_CASE("The button of a low clip is in the middle of its height", "[launcher]
       low++;
       const auto img = drawn(f, cell);
       const auto ground = img.pixelColor(img.width() - 2, 1);
-      int top = img.height(), bottom = -1;
+      const auto off = Process::iconColor(Process::IconState::Off, ground);
+      int top = img.height(), bottom = -1, solid = 0;
       for(int y = 0; y < img.height(); y++)
         for(int x = 0; x < std::min(18, img.width()); x++)
-          if(img.pixelColor(x, y).lightness() > ground.lightness() + 60)
+        {
+          const auto pixel = img.pixelColor(x, y);
+          solid += pixel.rgb() == off.rgb();
+          if(std::abs(pixel.lightness() - ground.lightness()) > 60)
           {
             top = std::min(top, y);
             bottom = std::max(bottom, y);
           }
+        }
       CAPTURE(height, cell.height(), top, bottom);
+      CHECK(f.view.hit(cell.topLeft() + QPointF{10., cell.height() / 2.}).spot
+            == Spot::LaunchClip);
+      CHECK(solid > 10);
       CHECK(bottom - top >= 6);
       CHECK(top >= 1);
       CHECK(std::abs(top + bottom + 1 - img.height()) <= 2);
@@ -5124,39 +5132,39 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     score::test::write_ramp_wav(path, 48000, 24000);
     QMimeData file;
     file.setUrls({QUrl::fromLocalFile(path)});
-    // Of the corners: the contrast with what is behind them, and how bright they are
-    const auto strongest = [&](CellIndex i) {
+    // Future places have no cell fill. Give the scene the score's canvas.
+    const auto canvas = Process::GridStyle::instance().background;
+    f.scene.setBackgroundBrush(QBrush{canvas});
+    const auto strongest = [&](CellIndex i, bool wholeStrip = false) {
       const auto img = drawn(f, f.view.rect(i));
-      const QColor back = img.pixelColor(img.width() / 2, 8);
-      const auto lum = [](QColor c) {
-        const auto lin = [](double v) {
-          return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
-        };
-        return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF())
-               + 0.05;
-      };
-      std::pair res{1., 0.};
+      const QColor back = img.pixelColor(14, 8);
+      std::pair res{1., 1.};
       for(int y = 0; y < img.height(); y++)
         for(int x = 0; x < 12; x++)
         {
-          const double a = lum(img.pixelColor(x, y)), b = lum(back);
-          res = std::max(res, std::pair{std::max(a, b) / std::min(a, b), a});
+          // Exclude the gutter and the stop square when measuring corner ink.
+          const int edge = std::min(y, img.height() - 1 - y);
+          if(!wholeStrip && (x == 0 || edge == 0 || edge >= 12))
+            continue;
+          const auto ink = img.pixelColor(x, y);
+          res = std::max(
+              res, std::pair{score::contrast(ink, back), score::contrast(ink, canvas)});
         }
       return res;
     };
     // With no scenes or lanes, only the first place is marked.
     f.mouse(QEvent::MouseMove, f.center(Spot::AddLane));
     CHECK(strongest({0, 0}).first > 1.15);
-    CHECK(strongest({0, 1}).first < 1.05);
+    CHECK(strongest({0, 1}, true).first < 1.05);
     f.clip(0, 0, "a");
     f.clip(1, 1, "b");
     // At rest too they are there, close to what is behind them
     f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
     f.shot("places-at-rest");
-    const auto [contrastCell, cell] = strongest({1, 0});
+    const auto contrastCell = strongest({1, 0}).first;
     for(const auto& i : {CellIndex{1, 2}, CellIndex{0, 2}, CellIndex{2, 0}})
     {
-      const auto [contrast, bright] = strongest(i);
+      const auto contrast = strongest(i).first;
       CAPTURE(i.lane, i.row, contrastCell, contrast);
       CHECK(contrast > 1.15);
       CHECK(contrast < 2.5);
@@ -5168,17 +5176,17 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
       {
         CAPTURE(lane);
         REQUIRE(!f.view.rect({lane, 3}).isEmpty());
-        CHECK(strongest({lane, 3}).first < 1.05);
+        CHECK(strongest({lane, 3}, true).first < 1.05);
       }
     };
     REQUIRE(f.launcher.rows().size() == 2);
     beyond();
     CHECK(strongest({2, 2}).first > 1.15);
-    CHECK(strongest({3, 0}).first < 1.05);
+    CHECK(strongest({3, 0}, true).first < 1.05);
     // The place directly under the pointer remains a target.
     f.mouse(QEvent::MouseMove, f.cell(1, 3));
     CHECK(strongest({1, 3}).first > 2.5);
-    CHECK(strongest({0, 3}).first < 1.05);
+    CHECK(strongest({0, 3}, true).first < 1.05);
     f.mouse(QEvent::MouseMove, f.center(Spot::Lane, {1, -1}));
 
     const QPoint at = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 0)));
@@ -5186,14 +5194,20 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     QApplication::sendEvent(f.gv.viewport(), &enter);
     QDragMoveEvent move{at, Qt::CopyAction, &file, Qt::LeftButton, {}};
     QApplication::sendEvent(f.gv.viewport(), &move);
+    REQUIRE(enter.isAccepted());
+    REQUIRE(move.isAccepted());
+    REQUIRE(f.view.ghosts() == std::vector<CellIndex>{{0, 0}});
     f.shot("places");
     const auto [contrastThere, there] = strongest({1, 0});
     const auto [contrastLater, later] = strongest({1, 2});
     CAPTURE(contrastThere, there, contrastLater, later);
+    CHECK(contrastThere >= 4.5);
     CHECK(contrastLater >= 4.5);
+    CHECK(contrastLater < contrastThere);
+    // Compare the inks on the same ground, independent of contrast polarity.
     CHECK(later < 0.8 * there);
     beyond();
-    CHECK(strongest({3, 0}).first < 1.05);
+    CHECK(strongest({3, 0}, true).first < 1.05);
     const auto to = f.gv.mapFromScene(f.view.mapToScene(f.cell(0, 3)));
     QDragMoveEvent over{to, Qt::CopyAction, &file, Qt::LeftButton, {}};
     QApplication::sendEvent(f.gv.viewport(), &over);
@@ -5202,6 +5216,9 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     beyond();
     QDragLeaveEvent leave;
     QApplication::sendEvent(f.gv.viewport(), &leave);
+    CHECK(f.view.ghosts().empty());
+    CHECK(strongest({1, 0}).first == contrastCell);
+    CHECK(strongest({1, 2}).first < 0.75 * contrastCell);
 
     f.view.setWidth(520.);
     REQUIRE(f.view.boundingRect().contains(f.view.rect({2, 3})));
@@ -5211,7 +5228,7 @@ TEST_CASE("The places that do not exist yet are weaker while something is dragge
     REQUIRE(f.view.rect({0, 0}).y() < 0.);
     REQUIRE(f.view.boundingRect().contains(f.view.rect({20, 3})));
     CHECK(strongest({20, 2}).first > 1.15);
-    CHECK(strongest({20, 3}).first < 1.05);
+    CHECK(strongest({20, 3}, true).first < 1.05);
   });
 }
 
@@ -6063,25 +6080,32 @@ TEST_CASE("What stops something that plays is light blue everywhere", "[launcher
     auto& a = f.clip(0, 0, "a");
     f.clip(1, 1, "b");
     const auto& grid = Process::GridStyle::instance();
-    const auto middle = [&](Spot spot, CellIndex i) {
+    const auto check = [&](Spot spot, CellIndex i, bool playing) {
       const auto c = f.view.rect(spot, i).center();
-      return drawn(f, {std::floor(c.x()) - 3., std::floor(c.y()) - 3., 7., 7.})
-          .pixelColor(3, 3);
-    };
-    const auto blue = [&](const QColor& c) {
-      return c == grid.playing(grid.header) || c == grid.playing(grid.cell[1])
-             || std::abs(c.hue() - grid.playing(grid.header).hue()) < 12;
+      const auto img = drawn(f, {std::floor(c.x()) - 5., std::floor(c.y()) - 5., 11., 11.});
+      const auto ground = img.pixelColor(10, 5);
+      const auto on = grid.playing(ground);
+      const auto off = spot == Spot::StopHere
+                           ? score::Skin::instance().Gray.color()
+                           : Process::iconColor(Process::IconState::Off, ground);
+      const auto ink = img.pixelColor(5, 5);
+      CAPTURE(i.lane, i.row, playing);
+      CHECK(on.rgb() != off.rgb());
+      CHECK(ink.rgb() == (playing ? on : off).rgb());
+      CHECK(score::contrast(ink, ground) >= 2.);
     };
     f.mouse(QEvent::MouseMove, {Fixture::width - 3., Fixture::height - 3.});
-    CHECK_FALSE(blue(middle(Spot::StopHere, {0, 1})));
+    check(Spot::StopHere, {0, 1}, false);
+    check(Spot::StopLane, {0, -1}, false);
+    check(Spot::StopAll, {}, false);
     f.launcher.setStatus({{f.launcher.lanes()[0].id, {.playing = a.id()}}});
     f.shot("stops");
-    CHECK(blue(middle(Spot::StopClip, {0, 0})));
-    CHECK(blue(middle(Spot::StopLane, {0, -1})));
-    CHECK(blue(middle(Spot::StopAll, {})));
-    CHECK(blue(middle(Spot::StopHere, {0, 1})));
+    check(Spot::StopClip, {0, 0}, true);
+    check(Spot::StopLane, {0, -1}, true);
+    check(Spot::StopAll, {}, true);
+    check(Spot::StopHere, {0, 1}, true);
     // Nothing plays in this one
-    CHECK_FALSE(blue(middle(Spot::StopLane, {1, -1})));
-    CHECK_FALSE(blue(middle(Spot::StopHere, {1, 0})));
+    check(Spot::StopLane, {1, -1}, false);
+    check(Spot::StopHere, {1, 0}, false);
   });
 }
