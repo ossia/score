@@ -104,6 +104,7 @@
 #include <NoteRack/Commands/NoteRackCommands.hpp>
 #include <NoteRack/Process.hpp>
 #include <Clips/ClipGraphs.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/graphics/TextItem.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
 #include <score/model/Skin.hpp>
@@ -117,6 +118,7 @@
 #include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -515,24 +517,41 @@ TEST_CASE("The fades of a clip that was cut", "[clips][gui][fades]")
 TEST_CASE("The name of a clip stays in the slot with a start offset", "[clips][gui]")
 {
   inFixture([](Fixture& f) {
-    f.clip(0, 1000);
+    auto& clip = f.clip(0, 1000);
+    const auto text = clip.metadata().getName();
+    const auto loop = static_cast<Track::View&>(*f.a.view).loopRect(clip);
+    REQUIRE(!loop.isEmpty());
     QGraphicsRectItem slot{QRectF{0., 0., 1500., 100.}, &f.root};
     slot.setPen(Qt::NoPen);
     slot.setFlag(QGraphicsItem::ItemClipsChildrenToShape);
     f.a.view->setParentItem(&slot);
-    const auto name = [&] {
-      const auto img = f.draw();
-      int n = 0;
-      for(int y = 1; y < 13; y++)
-        for(int x = 0; x < 300; x++)
-          n += qGray(img.pixel(x, y)) > 180;
-      return n;
-    };
-    const int whole = name();
-    REQUIRE(whole > 10);
+    const auto whole = f.draw();
     f.a.view->setPos(-300., 0.);
-    CHECK(name() == whole);
+    const auto shifted = f.draw();
     f.a.view->setParentItem(&f.root);
+
+    // The full, unelided title on an empty part of the same strip. The loop
+    // scrolls out; the letters move from beside it to the left inset of the slot.
+    const auto blank = whole.copy(400, 0, 200, 13);
+    auto expected = blank;
+    {
+      QPainter p{&expected};
+      const auto& skin = score::Skin::instance();
+      p.setFont(skin.Medium7Pt);
+      p.setPen(skin.Light.main.pen_cosmetic);
+      const auto at = score::textIn(
+          p.font(), p.deviceTransform(), QRectF{expected.rect()}, Qt::AlignLeft, text);
+      p.drawText(at, text);
+    }
+    REQUIRE(expected != blank);
+    const auto title = whole.copy(int(loop.right()) + 2, 0, 200, 13);
+    CHECK(title == expected);
+    CHECK(shifted.copy(3, 0, 200, 13) == title);
+    int letters = 0;
+    for(int y = 0; y < title.height(); y++)
+      for(int x = 0; x < title.width(); x++)
+        letters += score::contrast(title.pixelColor(x, y), blank.pixelColor(x, y)) >= 4.;
+    CHECK(letters > 10);
   });
 }
 
@@ -5918,22 +5937,52 @@ TEST_CASE("A clip is told to loop where the mouse is", "[clips][gui][loop]")
     f.hover({350, 50});
     f.leave();
     CHECK(name() == at_rest);
-    const auto hues = [&] {
-      const auto img = f.draw().copy(view.loopRect(a).toRect());
-      int n = 0;
-      for(int y = 0; y < img.height(); y++)
-        for(int x = 0; x < img.width(); x++)
-          if(const auto c = img.pixelColor(x, y); c.hslSaturation() > 100 && c.lightness() > 90
-             && c.hslHue() > 180 && c.hslHue() < 195)
-            n++;
-      return n;
+    // Compare the solid strokes, not antialiased edges or the selection frame.
+    const auto strokes = [&](const TrackClip& clip, Process::IconState state) {
+      const auto img = f.draw();
+      const auto box = view.loopRect(clip).toRect();
+      REQUIRE(!box.isEmpty());
+      const auto ground = img.pixelColor(box.right() + 1, box.center().y());
+      const auto ink = Process::iconColor(state, ground);
+      const auto other = Process::iconColor(
+          state == Process::IconState::On ? Process::IconState::Off : Process::IconState::On,
+          ground);
+      CHECK(score::contrast(ink, ground) >= 2.);
+      std::vector<QPoint> mask;
+      mask.reserve(box.width() * box.height());
+      QRect bounds;
+      int wrong = 0;
+      for(int y = 1; y < box.height(); y++)
+        for(int x = 0; x < box.width(); x++)
+        {
+          const auto pixel = img.pixel(box.topLeft() + QPoint{x, y});
+          wrong += pixel == other.rgb();
+          if(pixel == ink.rgb())
+          {
+            mask.emplace_back(x, y);
+            bounds |= QRect{x, y, 1, 1};
+          }
+        }
+      CHECK(wrong == 0);
+      CHECK(bounds.left() == 2);
+      CHECK(bounds.width() == 11);
+      CHECK(std::abs(bounds.center().y() - box.height() / 2) <= 1);
+      CHECK(bounds.height() >= 4);
+      CHECK(mask.size() > 5);
+      CHECK(int(mask.size()) < bounds.width() * bounds.height());
+      return mask;
     };
-    CHECK(hues() == 0);
+    const auto off = strokes(a, Process::IconState::Off);
     f.step("the icon", [&] { f.click(icon); }, [&] {
-      CHECK(hues() > 5);
+      const auto on = strokes(a, Process::IconState::On);
+      const auto untouched = strokes(b, Process::IconState::Off);
+      CHECK(on == off);
+      CHECK(untouched == off);
       CHECK(end(a) == EndMode::Loop);
       CHECK(end(b) == EndMode::Stop);
     });
+    const auto undone = strokes(a, Process::IconState::Off);
+    CHECK(undone == off);
     f.click({350, 50});
     f.step("the key", [&] { f.key(Qt::Key_L); }, [&] {
       CHECK(end(a) == EndMode::Loop);
