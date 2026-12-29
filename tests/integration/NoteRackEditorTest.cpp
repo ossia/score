@@ -461,15 +461,20 @@ TEST_CASE("Note rack editor: a pad says what goes in and out of it", "[noterack]
     const auto empty = addPad(m, -1, 37, dc);
     Editor e{doc, m};
     const auto circles = [&](int32_t pad, PortType type) {
-      return score::test::port_pixels(
-          *e.view, e.view->rect({Part::Pad, m.pad(pad)->note, pad}), type);
+      // A port and the selection border can have the same color.
+      const auto line = e.view->rect({Part::PadPort, m.pad(pad)->note, pad});
+      REQUIRE(!line.isEmpty());
+      return score::test::port_pixels(*e.view, line, type);
     };
     REQUIRE(e.view->rect({Part::Pad, 36, a}).height() >= 32.);
     CHECK(circles(a, PortType::Midi) > 0);
     CHECK(circles(a, PortType::Audio) > 0);
     CHECK(circles(a, PortType::Texture) == 0);
     for(auto type : outputTypes)
+    {
+      CAPTURE(type);
       CHECK(circles(empty, type) == 0);
+    }
 
     QGraphicsSceneHoverEvent over{QEvent::GraphicsSceneHoverMove};
     over.setPos(e.pad(a));
@@ -509,6 +514,8 @@ TEST_CASE("Note rack editor: a pad says what goes in and out of it", "[noterack]
     CHECK(with_ports > 0);
     CHECK(with_buttons > with_ports);
     CHECK(with_buttons < 79);
+    CHECK(circles(a, PortType::Midi) == 0);
+    CHECK(circles(a, PortType::Audio) == 0);
   });
 }
 
@@ -2816,29 +2823,65 @@ TEST_CASE("Note rack editor: an empty pad is dim, with its note", "[noterack][ui
     const auto picture = [&](int32_t id) {
       return e.picture(e.view->rect({Part::Pad, m.pad(id)->note, id}));
     };
-    const auto brightest = [&](int32_t id) {
-      const auto img = picture(id);
-      int res = 0;
-      for(int y = 4; y < img.height() - 4; y++)
-        for(int x = 6; x < img.width() - 4; x++)
-          res = std::max(res, qGray(img.pixel(x, y)));
-      return res;
-    };
     e.click({Part::Pad, 50});
     CHECK(!m.isEmpty(*m.pad(full)));
     CHECK(m.isEmpty(*m.pad(empty)));
-    CHECK(brightest(empty) < brightest(full) - 40);
+
+    // How far the ink stands out from its own pad, in either direction.
+    const auto body = [](const QImage& img) {
+      // Between the accent stripe and the picture.
+      return qGray(img.pixel(5, img.height() / 2));
+    };
+    const auto ink = [&](const QImage& img, const QRect& box) {
+      REQUIRE(!box.isEmpty());
+      REQUIRE(img.rect().contains(box));
+      const int ground = body(img);
+      int peak = 0;
+      for(int y = box.top(); y <= box.bottom(); ++y)
+        for(int x = box.left(); x <= box.right(); ++x)
+          peak = std::max(peak, std::abs(qGray(img.pixel(x, y)) - ground));
+      return peak;
+    };
+    const auto local = [&](int32_t id, Part part) {
+      const auto note = m.pad(id)->note;
+      const auto pad = e.view->rect({Part::Pad, note, id});
+      return e.view->rect({part, note, id}).translated(-pad.topLeft()).toRect();
+    };
+    const auto unnamed = picture(empty);
+    const auto active = picture(full);
+    const int bg = qGray(Process::GridStyle::instance().background.rgb());
+    CHECK(std::abs(body(unnamed) - bg) < std::abs(body(active) - bg));
+
+    const auto title = local(empty, Part::PadPort);
+    const auto volume = local(empty, Part::PadVolume);
+    REQUIRE(!volume.isEmpty());
+    const QRect note{
+        title.left(), volume.top(), volume.left() - title.left(), volume.height()};
+    auto name = local(full, Part::PadPort);
+    name.setWidth(QFontMetrics{score::Skin::instance().Medium8Pt}.horizontalAdvance(
+        m.padName(*m.pad(full))));
+    const int dim = ink(unnamed, note);
+    CHECK(dim > 40);
+    CHECK(dim < ink(active, name) - 40);
 
     // The text of the help is not drawn
     CHECK(m.padName(*m.pad(empty)) == "(empty)");
-    const auto unnamed = picture(empty);
+    CHECK(ink(unnamed, title) == 0);
     auto p = *m.pad(empty);
     p.name = "(empty)";
     setPad(m, p, dc);
-    CHECK(picture(empty) != unnamed);
+    const auto named = picture(empty);
+    CHECK(named != unnamed);
+    CHECK(ink(named, title) > 40);
     p.name.clear();
     setPad(m, p, dc);
     CHECK(picture(empty) == unnamed);
+
+    p.note = 38;
+    setPad(m, p, dc);
+    CHECK(picture(empty).copy(note) != unnamed.copy(note));
+    doc.commandStack().undo();
+    CHECK(picture(empty).copy(note) == unnamed.copy(note));
 
     QGraphicsSceneHoverEvent over{QEvent::GraphicsSceneHoverMove};
     over.setPos(e.pad(empty));
@@ -4409,21 +4452,35 @@ TEST_CASE("Note rack editor: only the pad that is selected in the document has t
     const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
     const auto b = addPad(m, -1, 37, js_key, bell(0.5), dc);
     Editor e{doc, m};
-    const auto count = [&](int32_t id, const QColor& c) {
-      const auto img = e.picture(e.view->rect({Part::Pad, m.pad(id)->note, id}));
-      int n = 0;
-      for(int y = 0; y < img.height(); y++)
-        for(int x = 0; x < img.width(); x++)
-          n += img.pixel(x, y) == c.rgb();
-      return n;
-    };
-    const auto width = e.view->rect({Part::Pad, 36, a}).width();
-    const auto blue = Process::GridStyle::instance().selection;
     const auto& style = Process::GridStyle::instance();
+    const auto blue = style.selection;
     const auto gray = Process::mix(style.background, style.light, 0.45);
+    REQUIRE(blue.rgb() != gray.rgb());
+    // One continuous pixel on all four sides, away from the rounded corners.
+    const auto border = [&](int32_t id, const QColor& expected) {
+      const auto img = e.picture(e.view->rect({Part::Pad, m.pad(id)->note, id}));
+      const int w = img.width(), h = img.height();
+      REQUIRE(w > 8);
+      REQUIRE(h > 8);
+      const auto marked = [&](QRgb c) { return c == blue.rgb() || c == gray.rgb(); };
+      const auto matches = [&](QRgb edge, QRgb inside) {
+        return (expected.isValid() ? edge == expected.rgb() : !marked(edge))
+               && !marked(inside);
+      };
+      for(int x = 4; x < w - 4; ++x)
+        if(!matches(img.pixel(x, 0), img.pixel(x, 1))
+           || !matches(img.pixel(x, h - 1), img.pixel(x, h - 2)))
+          return false;
+      for(int y = 4; y < h - 4; ++y)
+        if(!matches(img.pixel(0, y), img.pixel(1, y))
+           || !matches(img.pixel(w - 1, y), img.pixel(w - 2, y)))
+          return false;
+      return true;
+    };
     e.click({Part::Pad, 36, a});
-    CHECK(count(a, blue) > width);
-    CHECK(count(b, blue) == 0);
+    CHECK(dc.selectionStack.currentSelection().contains(m.graph(*m.pad(a))));
+    CHECK(border(a, blue));
+    CHECK(border(b, {}));
 
     // Something else, or nothing: the bar is about the pad all the same
     const auto other = GENERATE(false, true);
@@ -4431,8 +4488,7 @@ TEST_CASE("Note rack editor: only the pad that is selected in the document has t
         other ? Selection{m.graph(*m.pad(b))} : Selection{});
     settle();
     CHECK(e.view->selectedPad() == a);
-    CHECK(count(a, blue) == 0);
-    CHECK(count(a, gray) > width);
+    CHECK(border(a, gray));
 
     // By the keys
     e.view->setFocus();
@@ -4442,7 +4498,8 @@ TEST_CASE("Note rack editor: only the pad that is selected in the document has t
       e.view->scene()->sendEvent(e.view, &right);
       CHECK(e.view->selectedPad() == b);
       CHECK(dc.selectionStack.currentSelection().contains(m.graph(*m.pad(b))));
-      CHECK(count(b, blue) > width);
+      CHECK(border(b, blue));
+      CHECK(border(a, {}));
     }
   });
 }
