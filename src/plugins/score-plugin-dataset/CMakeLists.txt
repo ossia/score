@@ -254,6 +254,8 @@ if(SCORE_TESTING AND COMMAND score_add_test)
         Dataset/Playback.cpp
         Dataset/TableEdit.cpp
       PLUGINS score_plugin_dataset)
+    # Neither the optimization level nor the math flags match the test PCH.
+    set_property(TARGET score_plugin_dataset_fastmath_test PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
     target_compile_options(score_plugin_dataset_fastmath_test PRIVATE
       -O2 -ffast-math)
   endif()

@@ -330,10 +330,23 @@ function(score_add_test NAME)
 
   add_executable(${NAME} ${ARG_SOURCES} $<TARGET_OBJECTS:score_test_profile_reset>)
 
-  # score_lib_pch is compiled for the shared libraries (-fPIC) while an
-  # executable gets -fPIE: clang refuses to reuse a PCH across that difference,
-  # so opt the tests out of it (SCORE_PCH builds only).
+  # Never inject the full library PCH into independent tests: it introduces
+  # unrelated score declarations. Share a smaller PCH through the existing
+  # profile-reset object that every test already depends on instead.
   set_target_properties(${NAME} PROPERTIES SCORE_CUSTOM_PCH 1)
+  if(SCORE_COVERAGE AND SCORE_PCH AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+     AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    get_target_property(_headers score_test_profile_reset PRECOMPILE_HEADERS)
+    if(NOT _headers)
+      target_link_libraries(score_test_profile_reset PRIVATE Catch2::Catch2)
+      target_precompile_headers(score_test_profile_reset PRIVATE
+        <catch2/catch_test_macros.hpp> <algorithm> <array> <cmath> <cstdint>
+        <filesystem> <functional> <memory> <optional> <string> <utility> <vector>)
+    endif()
+    # The PCH producer is a PIC object library; Clang rejects PIE consumers.
+    target_compile_options(${NAME} PRIVATE -fPIC)
+    target_precompile_headers(${NAME} REUSE_FROM score_test_profile_reset)
+  endif()
   set_target_properties(${NAME} PROPERTIES UNITY_BUILD OFF)
 
   if(ARG_STANDALONE)

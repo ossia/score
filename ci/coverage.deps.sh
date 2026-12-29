@@ -55,6 +55,7 @@ EOF
 # <<< LLVM
 
 # libclang-rt holds the ORC runtime the JIT uses for its native platform.
+if [[ ${COVERAGE_PHASE:-} == test ]]; then export SCORE_SKIP_ADDONS=1; fi
 PKGS="clang-${LLVM_VERSION} lld-${LLVM_VERSION} llvm-${LLVM_VERSION} \
       llvm-${LLVM_VERSION}-dev libclang-${LLVM_VERSION}-dev \
       libclang-rt-${LLVM_VERSION}-dev" \
@@ -125,6 +126,17 @@ if [ "$LLVM_VERSION" != "$CLANG_MAJOR" ]; then
   $SUDO apt-get install -y --no-install-recommends "llvm-${CLANG_MAJOR}" "libclang-rt-${CLANG_MAJOR}-dev"
 fi
 
+# >>> CMake and gcovr
+# /usr/local/bin comes before /usr/bin, where ubuntu.2604.deps.sh puts the
+# distribution's CMake.
+$SUDO python3 -m venv /opt/coverage-tools
+$SUDO /opt/coverage-tools/bin/pip install --no-cache-dir --require-hashes \
+  -r ci/coverage.requirements.txt
+for tool in cmake ctest cpack gcovr; do
+  $SUDO ln -sf "/opt/coverage-tools/bin/$tool" "/usr/local/bin/$tool"
+done
+# <<< CMake and gcovr
+
 clang_archive=clangwerk-${CLANG_RELEASE}-linux-x86_64-v3.tar.xz
 clang_cache=${RUNNER_TOOL_CACHE:-/tmp}/score-coverage
 clang_prefix=/opt/clangwerk-${CLANG_RELEASE}
@@ -141,21 +153,31 @@ $SUDO tar -xJf "${clang_cache}/${clang_archive}" -C "$clang_prefix" --strip-comp
 clang_bin=$clang_prefix/lib/cwk/bin
 resource_dir=$("$clang_bin/clang" -print-resource-dir)
 $SUDO ln -sfn "/usr/lib/llvm-${CLANG_MAJOR}/lib/clang/${CLANG_MAJOR}/lib" "$resource_dir/lib"
+# test_cmake_avnd_shared_pch invokes the configured driver by its absolute
+# path. Keep that driver but skip the build launcher and compiler checks.
+if [[ ${COVERAGE_PHASE:-} == test ]]; then
+  echo "GCOV=llvm-cov-${CLANG_MAJOR} gcov" >> "$GITHUB_ENV"
+  exit 0
+fi
+
+# .6's original launcher bypassed cwk on PCH consumers. Pin the updated
+# launcher and its regression check until they ship in the next archive.
+launcher_rev=67d69b5411be9061a195d80f3b56a9039614fff0
 launcher=$clang_prefix/bin/cwk-coverage
+for tool in cwk-coverage ossia-gcov.sh; do
+  $SUDO curl -fsSL --retry 3 -o "$clang_cache/$tool" \
+    "https://raw.githubusercontent.com/ossia/clangwerk/$launcher_rev/bench/$tool"
+done
+(cd "$clang_cache" && sha256sum -c - <<'EOF'
+420b71a3b50fa72f1713555aef86ef943dfbfaa82ee1e0b59fbe0eab3390edfe  cwk-coverage
+b194eccc9426afa13896bc4597db87bddc2aab279aefc1bf7827c930651159a8  ossia-gcov.sh
+EOF
+)
+$SUDO install -m 755 "$clang_cache/cwk-coverage" "$launcher"
+$SUDO install -m 755 "$clang_cache/ossia-gcov.sh" "$clang_prefix/bench/ossia-gcov.sh"
 # Check the extracted driver, profile runtime and exact execution counts before building.
 CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-gcov.sh" "$clang_prefix"
 # <<< Clangwerk
-
-# >>> CMake and gcovr
-# /usr/local/bin comes before /usr/bin, where ubuntu.2604.deps.sh puts the
-# distribution's CMake.
-$SUDO python3 -m venv /opt/coverage-tools
-$SUDO /opt/coverage-tools/bin/pip install --no-cache-dir --require-hashes \
-  -r ci/coverage.requirements.txt
-for tool in cmake ctest cpack gcovr; do
-  $SUDO ln -sf "/opt/coverage-tools/bin/$tool" "/usr/local/bin/$tool"
-done
-# <<< CMake and gcovr
 
 # >>> LLVM
 # The distribution's LLVM must not be installed beside it: CMake could find

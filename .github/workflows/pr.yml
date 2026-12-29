@@ -6,12 +6,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  coverage:
+  coverage-build:
     uses: ./.github/workflows/coverage.yml
+    with:
+      phase: build
+
+  # Start tests and request approval in parallel. Only compilation gates
+  # the full suite; coverage failures still fail the PR workflow.
+  coverage-tests:
+    needs: coverage-build
+    uses: ./.github/workflows/coverage.yml
+    with:
+      phase: test
 
   approve-full-ci:
     name: Approve full PR suite
-    needs: coverage
+    needs: coverage-build
     environment: full-ci
     runs-on: ubuntu-latest
     permissions: {}

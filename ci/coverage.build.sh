@@ -14,12 +14,22 @@ set -uo pipefail
 # gcc builds: export GCOV=gcov ; clang builds need the matching llvm-cov gcov.
 : "${GCOV:=llvm-cov gcov}"
 
-# A kept workspace has the report of the previous run
-rm -f coverage.json coverage.json.tmp
+# With no argument preserve the local build-and-test entry point. CI can
+# restore a build instead: do not even run CMake in the test job.
+case ${1:-all} in
+  build|test|all) ;;
+  *) echo "usage: $0 [build|test|all]" >&2; exit 2 ;;
+esac
 
-mkdir -p build
-(
-  cd build
+build_coverage() (
+  mkdir -p build && cd build || exit 1
+  # Keep the gcov notes but don't ship duplicate DWARF in 1,000+ binaries.
+  local link_flags=()
+  if [[ -n ${LLVM_VERSION:-} ]]; then
+    for kind in EXE SHARED MODULE; do
+      link_flags+=("-DCMAKE_${kind}_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-${LLVM_VERSION} -Wl,--strip-debug")
+    done
+  fi
   # Dynamic plugins: the CI environment clones src/addons/*, and in a
   # static-plugin build every test executable would have to link the whole
   # addon set (score_init_static_plugins references them all).
@@ -32,16 +42,22 @@ mkdir -p build
     -DSCORE_TESTING=1 \
     -DSCORE_COVERAGE=1 \
     -DSCORE_TESTING_GPU_LOCK=OFF \
-    -DSCORE_PCH=0 \
+    -DSCORE_PCH=1 \
     -DCMAKE_UNITY_BUILD=1 \
     -DSCORE_COMPILE_JOBS=6 \
     -DSCORE_HEAVY_COMPILE_JOBS=2 \
     -DSCORE_DYNAMIC_PLUGINS=1 \
-    ${CMAKEFLAGS:-} || exit 1
+    "${link_flags[@]}" ${CMAKEFLAGS:-} || exit 1
 
   # Cap all Ninja work, including links and generators outside the compile pools.
   cmake --build . --parallel 8 || exit 1
-) || exit 1
+)
+
+rm -f coverage.json coverage.json.tmp
+if [[ ${1:-all} != test ]]; then
+  build_coverage || exit 1
+  if [[ ${1:-all} == build ]]; then exit 0; fi
+fi
 
 # Run the instrumented ctest suite. Software GL (llvmpipe), dummy audio, and a
 # virtual X display (xvfb) so the GUI-labelled tests run too; the gfx harnesses

@@ -2,17 +2,24 @@ name: Coverage
 
 on:
   workflow_call:
+    inputs:
+      phase:
+        description: 'PR phase: build or test. Master runs both in one workspace.'
+        required: true
+        type: string
   push:
     branches:
       - master
 
 concurrency:
-  group: coverage-${{ github.ref }}
+  group: coverage-${{ github.ref }}-${{ inputs.phase || 'all' }}
   cancel-in-progress: true
 
 jobs:
   coverage:
-    name: Coverage (Coveralls)
+    name: Coverage (${{ inputs.phase || 'Coveralls' }})
+    env:
+      COVERAGE_PHASE: ${{ inputs.phase || 'all' }}
     runs-on: [self-hosted, linux, x64, sat-builder]
     container:
       image: ubuntu:26.10
@@ -30,7 +37,7 @@ jobs:
             done
             apt-get update -qq
           fi
-          apt-get install -qq -y --no-install-recommends git ca-certificates curl
+          apt-get install -qq -y --no-install-recommends git ca-certificates curl zstd
 
       - name: Checkout code
         uses: actions/checkout@v7
@@ -43,19 +50,46 @@ jobs:
       - name: Trust workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      - name: Download coverage build
+        if: inputs.phase == 'test'
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-build
+          path: ${{ runner.temp }}
+
+      - name: Restore instrumented tests and matching add-ons
+        if: inputs.phase == 'test'
+        run: ./ci/coverage.artifact.sh restore
+
       - name: Dependencies
         run: ./ci/coverage.deps.sh
 
-      - name: Build, run tests, generate Coveralls report
-        # coverage.deps.sh exports the Clangwerk launchers, Clang driver,
-        # matching gcov reader and JIT development directories via $GITHUB_ENV.
-        run: ./ci/coverage.build.sh
+      - name: Build instrumented score and tests
+        if: inputs.phase != 'test'
+        run: ./ci/coverage.build.sh build
 
-      # Uploads via the Coveralls GitHub App (github.token) — no secret needed
-      # for public repos once the App is enabled on ossia/score. Runs even if a
-      # test failed so partial coverage is still reported.
+      - name: Pack coverage build
+        if: inputs.phase == 'build'
+        run: ./ci/coverage.artifact.sh pack
+
+      - name: Publish coverage build
+        if: inputs.phase == 'build'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-build
+          path: ${{ runner.temp }}/coverage.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      - name: Run tests and generate Coveralls report
+        if: inputs.phase != 'build'
+        run: ./ci/coverage.build.sh test
+
+      # Publish a partial report after test failures, never after a failed build.
       - name: Upload to Coveralls
-        if: always()
+        if: ${{ !cancelled() && inputs.phase != 'build' && hashFiles('coverage.json') != '' }}
         uses: coverallsapp/github-action@v2
         with:
           file: coverage.json

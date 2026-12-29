@@ -46,4 +46,7 @@ $SUDO apt install -y \
      dpkg-dev
 
 
-source ci/common.deps.sh LINUX
+# The coverage test job restores the exact add-on sources used by the build.
+if [[ ${SCORE_SKIP_ADDONS:-0} != 1 ]]; then
+  source ci/common.deps.sh LINUX
+fi
