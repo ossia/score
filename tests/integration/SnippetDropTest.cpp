@@ -9,6 +9,7 @@
 #include <Library/Snippet.hpp>
 
 #include <Effect/EffectLayer.hpp>
+#include <Process/Dataflow/CableItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
@@ -17,9 +18,14 @@
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateStateMacro.hpp>
+#include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Scenario/Document/State/StatePresenter.hpp>
 #include <Scenario/Library/SlotLibraryHandler.hpp>
 #include <Scenario/Library/Snippets.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -108,7 +114,7 @@ struct Fixture
     mime.setUrls({QUrl::fromLocalFile(*file)});
   }
 
-  QPointF timelinePoint() const
+  const Scenario::ScenarioPresenter& presenter() const
   {
     const Scenario::ScenarioPresenter* sp{};
     for(auto* item : gv.scene()->items())
@@ -117,7 +123,12 @@ struct Fixture
            p && &p->model() == &scenario)
           sp = p;
     REQUIRE(sp);
-    const auto& view = sp->view();
+    return *sp;
+  }
+
+  QPointF timelinePoint() const
+  {
+    const auto& view = presenter().view();
     return view.mapToScene(
         {view.boundingRect().width() * 0.7, view.boundingRect().height() * 0.8});
   }
@@ -185,6 +196,91 @@ struct Fixture
     CHECK(count() == before);
   }
 };
+
+//! An audio cable between two nodes of a box. Keep only IDs across undo and reload.
+struct CableTarget
+{
+  Id<Process::ProcessModel> from, to;
+  Id<Process::Cable> original;
+  static constexpr auto type = Process::CableType::ImmediateGlutton;
+
+  Dataflow::CableItem* prepare(Fixture& f, const UuidKey<Process::ProcessModel>& key)
+  {
+    auto& box = f.box(0.3, 0);
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(f.doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::DropProcessInIntervalMacro, f.doc.context()};
+    const auto* a = m.createProcess(box, key, {}, {50., 50.});
+    const auto* b = m.createProcess(box, key, {}, {650., 50.});
+    REQUIRE(a);
+    REQUIRE(b);
+    from = a->id();
+    to = b->id();
+    const auto* out = Scenario::firstOutletOfType(*a, Process::PortType::Audio);
+    const auto* in = Scenario::firstInletOfType(*b, Process::PortType::Audio);
+    REQUIRE(out);
+    REQUIRE(in);
+    const auto& cable = m.createCable(sm, *out, *in, type);
+    original = cable.id();
+    m.commit();
+    f.pres.setDisplayedInterval(&box);
+    f.pres.setNodalMode(true);
+    settle();
+    auto* canvas = f.pres.nodeCanvas();
+    REQUIRE(canvas);
+    canvas->recenter();
+    settle();
+    for(auto* item : f.gv.scene()->items())
+      if(auto* c = qgraphicsitem_cast<Dataflow::CableItem*>(item);
+         c && &c->model() == &cable)
+        return c;
+    return nullptr;
+  }
+
+  Process::ProcessModel* check(score::Document& doc, bool inserted) const
+  {
+    auto& scenario = score::test::base_scenario(doc);
+    REQUIRE(scenario.intervals.size() == 1);
+    auto& nodes = scenario.intervals.begin()->processes;
+    REQUIRE(nodes.size() == (inserted ? 3 : 2));
+    const auto a = nodes.find(from);
+    const auto b = nodes.find(to);
+    REQUIRE(a != nodes.end());
+    REQUIRE(b != nodes.end());
+    const auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(doc);
+    REQUIRE(sm.cables.size() == (inserted ? 2 : 1));
+    const auto link = [&](const auto& src, const auto& dst) {
+      const auto* out = Scenario::firstOutletOfType(src, Process::PortType::Audio);
+      const auto* in = Scenario::firstInletOfType(dst, Process::PortType::Audio);
+      REQUIRE(out);
+      REQUIRE(in);
+      REQUIRE(out->cables().size() == 1);
+      REQUIRE(in->cables().size() == 1);
+      const auto* cable = out->cables().front().try_find(doc.context());
+      REQUIRE(cable);
+      CHECK(in->cables().front().try_find(doc.context()) == cable);
+      CHECK(cable->source().try_find(doc.context()) == out);
+      CHECK(cable->sink().try_find(doc.context()) == in);
+      CHECK(cable->enabled());
+      CHECK(cable->type() == type);
+      return cable->id();
+    };
+    if(!inserted)
+    {
+      const auto id = link(*a, *b);
+      CHECK(id == original);
+      return nullptr;
+    }
+    for(auto& node : nodes)
+      if(node.id() != from && node.id() != to)
+      {
+        link(*a, node);
+        link(node, *b);
+        return &node;
+      }
+    return nullptr;
+  }
+};
 }
 
 TEST_CASE("A snippet dropped in a scenario", "[integration][snippets][drop][gui]")
@@ -208,8 +304,9 @@ TEST_CASE(
     "[integration][snippets][files][drop][gui]")
 {
   const bool layer = GENERATE(false, true);
-  CAPTURE(layer);
-  score::test::run_in_gui_app([layer](const score::GUIApplicationContext& ctx) {
+  const bool onItem = GENERATE(false, true);
+  CAPTURE(layer, onItem);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
     const UuidKey<Process::ProcessModel> looper{"a0ad4227-ac3d-448b-a19b-19581ed4e2c6"};
     if(!ctx.interfaces<Process::ProcessFactoryList>().get(looper))
       SKIP("Fx not built");
@@ -271,38 +368,127 @@ TEST_CASE(
     const QString expected = moved + "/" + content.completeBaseName() + "/kick.wav";
 
     // The target has its own, different kick.wav. Opening a file is not enough.
-    const auto check = [&](score::Document& doc) {
-      auto& scenario = score::test::base_scenario(doc);
-      REQUIRE(scenario.intervals.size() == 1);
-      auto& itv = *scenario.intervals.begin();
-      REQUIRE(itv.processes.size() == 1);
-      auto& p = *itv.processes.begin();
+    QFile decoy{root + "/target/kick.wav"};
+    REQUIRE(decoy.open(QIODevice::ReadOnly));
+    const auto other = decoy.readAll();
+    REQUIRE(other.size() == sound.size());
+    REQUIRE(other != sound);
+    decoy.close();
+    const bool onCable = onItem && !layer;
+    CableTarget cable;
+    OptionalId<Scenario::StateModel> state;
+    OptionalId<Process::ProcessModel> pasted;
+    const auto checkSound = [&](Process::ProcessModel& p, score::Document& doc) {
       REQUIRE(p.concreteKey() == looper);
+      if(!pasted)
+        pasted = p.id();
+      CHECK(p.id() == *pasted);
       const auto* in = score::test::file_control(p);
       REQUIRE(in);
       const QString path
           = score::locateFilePath(score::test::control_string(*in), doc.context());
+      CAPTURE(path.toStdString(), expected.toStdString());
       CHECK(path == expected);
       QFile loaded{path};
       REQUIRE(loaded.open(QIODevice::ReadOnly));
       CHECK(loaded.readAll() == sound);
     };
+    const auto check = [&](score::Document& doc) {
+      if(onCable)
+      {
+        auto* p = cable.check(doc, true);
+        REQUIRE(p);
+        checkSound(*p, doc);
+        return;
+      }
+      auto& scenario = score::test::base_scenario(doc);
+      REQUIRE(scenario.intervals.size() == 1);
+      auto& itv = *scenario.intervals.begin();
+      if(state)
+      {
+        REQUIRE(itv.startState() == *state);
+        const auto* start = scenario.findState(*state);
+        const auto* end = scenario.findState(itv.endState());
+        REQUIRE(start);
+        REQUIRE(end);
+        CHECK(start->nextInterval() == itv.id());
+        CHECK(end->previousInterval() == itv.id());
+      }
+      REQUIRE(itv.processes.size() == 1);
+      checkSound(*itv.processes.begin(), doc);
+    };
     auto* target = score::test::project_document(ctx, root + "/target");
     {
       Fixture f{*target};
       REQUIRE(f.scenario.intervals.empty());
+      if(onItem)
+      {
+        f.gv.window()->show();
+        settle();
+        REQUIRE(f.gv.viewport()->isVisible());
+      }
+      // Hit the item itself, not the timeline or the node canvas behind it.
+      int received{};
+      QObject witness;
+      const auto watch = [&](auto* item, auto signal) {
+        REQUIRE(item);
+        QObject::connect(item, signal, &witness, [&] { ++received; });
+        const auto at = item->sceneBoundingRect().center();
+        if(!onCable)
+        {
+          f.gv.centerOn(at);
+          settle();
+        }
+        const auto pos = f.gv.mapFromScene(at);
+        REQUIRE(f.gv.viewport()->rect().contains(pos));
+        REQUIRE(f.gv.items(pos).contains(item));
+        return at;
+      };
+      QPointF at;
+      if(onCable)
+      {
+        at = watch(cable.prepare(f, looper), &Dataflow::CableItem::dropReceived);
+        cable.check(*target, false);
+      }
+      else if(onItem)
+      {
+        Scenario::Command::Macro m{
+            new Scenario::Command::CreateStateMacro, target->context()};
+        const auto& [t, e, s] = m.createDot(f.scenario, {TimeVal::fromMsecs(2000), 0.3});
+        state = s.id();
+        m.commit();
+        settle();
+        REQUIRE(!s.nextInterval());
+        at = watch(f.presenter().state(*state).view(), &Scenario::StateView::dropReceived);
+      }
+      else
+        at = f.timelinePoint();
+      const auto states = f.scenario.states.size();
       auto& stack = target->commandStack();
       const auto before = stack.currentIndex();
       f.mime.setUrls({QUrl::fromLocalFile(content.filePath())});
-      f.drop(f.timelinePoint());
+      f.drop(at);
+      if(onItem)
+        REQUIRE(received == 1);
       REQUIRE(stack.currentIndex() == before + 1);
       check(*target);
       stack.undo();
       settle();
       REQUIRE(stack.currentIndex() == before);
-      REQUIRE(f.scenario.intervals.empty());
+      REQUIRE(f.scenario.states.size() == states);
+      if(onCable)
+        cable.check(*target, false);
+      else
+        REQUIRE(f.scenario.intervals.empty());
+      if(state)
+      {
+        const auto* start = f.scenario.findState(*state);
+        REQUIRE(start);
+        CHECK(!start->nextInterval());
+      }
       stack.redo();
       settle();
+      REQUIRE(stack.currentIndex() == before + 1);
       check(*target);
     }
     REQUIRE(ctx.docManager.saveDocument(*target));
