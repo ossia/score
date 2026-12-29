@@ -24,9 +24,9 @@ LLVM_APT_URL=https://apt.llvm.org/resolute
 LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 
 # The hash is the "digest" GitHub gives for the asset of the release.
-CLANG_RELEASE=23.1.8-ossia.5
+CLANG_RELEASE=23.1.8-ossia.6
 CLANG_MAJOR=${CLANG_RELEASE%%.*}
-CLANG_RELEASE_SHA256=d5e9c4019dcb38229b5a78b1660f699c38995b48d31e4c1c99a5c843ef3e0291
+CLANG_RELEASE_SHA256=72effb776dddead40404bec343eb790592e470995952582906d3e845b668e16f
 
 echo 'debconf debconf/frontend select Noninteractive' | $SUDO debconf-set-selections
 
