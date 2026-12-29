@@ -10,9 +10,9 @@
 #   overrides it), not the unversioned snapshot repository, which follows LLVM's
 #   main branch. It is the only LLVM development package set installed: the
 #   CMake directories of the build step come from it, through $GITHUB_ENV.
-# - The compiler and llvm-cov from LLVM's own release archive, which is built
-#   with ThinLTO, PGO and BOLT: it compiles score about 1.45 times faster than
-#   the packages of apt.llvm.org.
+# - The score-trained Clangwerk build. Its launcher compiles instrumented
+#   C/C++ objects; its Clang driver handles configuration and linking. The
+#   matching compiler-rt and llvm-cov come from apt.llvm.org.
 # - Qt, Mesa and the rest from the distribution, through ci/ubuntu.2604.deps.sh,
 #   whose package names 26.10 shares.
 # - CMake and gcovr from PyPI, where their releases land first, at the versions
@@ -24,13 +24,14 @@ LLVM_APT_URL=https://apt.llvm.org/resolute
 LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 
 # The hash is the "digest" GitHub gives for the asset of the release.
-CLANG_RELEASE=23.1.8
-CLANG_RELEASE_SHA256=d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b
+CLANG_RELEASE=23.1.8-ossia.5
+CLANG_MAJOR=${CLANG_RELEASE%%.*}
+CLANG_RELEASE_SHA256=d5e9c4019dcb38229b5a78b1660f699c38995b48d31e4c1c99a5c843ef3e0291
 
 echo 'debconf debconf/frontend select Noninteractive' | $SUDO debconf-set-selections
 
 $SUDO apt-get update -qq
-$SUDO apt-get install -y --no-install-recommends ca-certificates curl gpg python3-venv zstd
+$SUDO apt-get install -y --no-install-recommends ca-certificates curl gpg python3-venv xz-utils
 
 # >>> LLVM
 keyring=/etc/apt/keyrings/apt.llvm.org.asc
@@ -113,29 +114,37 @@ if ! $SUDO apt-get install -y --no-install-recommends $VALIDATION_PLUGINS; then
 fi
 # <<< validation audio plug-ins
 
-# >>> release clang
-# The archive (1.1 GB) is kept in the tool cache of the runner, when there is
-# one, and checked against its hash on every run.
-clang_archive=LLVM-${CLANG_RELEASE}-Linux-X64.tar.zst
+# >>> Clangwerk
+# The JIT may move ahead of the compiler. Only install the coverage reader
+# and runtime for the pinned major, never a second set of JIT headers.
+if [ "$LLVM_VERSION" != "$CLANG_MAJOR" ]; then
+  $SUDO sed "s/resolute-${LLVM_VERSION}$/resolute-${CLANG_MAJOR}/" \
+    /etc/apt/sources.list.d/apt.llvm.org.sources \
+    | $SUDO tee /etc/apt/sources.list.d/coverage-llvm.sources >/dev/null
+  $SUDO apt-get update -qq
+  $SUDO apt-get install -y --no-install-recommends "llvm-${CLANG_MAJOR}" "libclang-rt-${CLANG_MAJOR}-dev"
+fi
+
+clang_archive=clangwerk-${CLANG_RELEASE}-linux-x86_64-v3.tar.xz
 clang_cache=${RUNNER_TOOL_CACHE:-/tmp}/score-coverage
-clang_prefix=/opt/llvm-${CLANG_RELEASE}
+clang_prefix=/opt/clangwerk-${CLANG_RELEASE}
 clang_archive_ok() {
   echo "${CLANG_RELEASE_SHA256}  ${clang_cache}/${clang_archive}" | sha256sum -c --status
 }
 $SUDO mkdir -p "$clang_cache" "$clang_prefix"
 if ! clang_archive_ok; then
-  $SUDO find "$clang_cache" -maxdepth 1 -name 'LLVM-*-Linux-X64.tar.zst' -delete
   $SUDO curl -fsSL --retry 3 -o "${clang_cache}/${clang_archive}" \
-    "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANG_RELEASE}/${clang_archive}"
+    "https://github.com/ossia/clangwerk/releases/download/v${CLANG_RELEASE}/${clang_archive}"
   clang_archive_ok || { echo "::error::${clang_archive} does not have the expected SHA-256"; exit 1; }
 fi
-# --long=30: the archive is compressed with a 1 GB window.
-set -o pipefail
-zstd -dc --long=30 "${clang_cache}/${clang_archive}" \
-  | $SUDO tar -x -C "$clang_prefix" --strip-components=1 --no-same-owner --wildcards \
-      '*/bin/clang' '*/bin/clang++' '*/bin/clang-[0-9]*' '*/bin/llvm-cov' '*/lib/clang/*'
-set +o pipefail
-# <<< release clang
+$SUDO tar -xJf "${clang_cache}/${clang_archive}" -C "$clang_prefix" --strip-components=1 --no-same-owner
+clang_bin=$clang_prefix/lib/cwk/bin
+resource_dir=$("$clang_bin/clang" -print-resource-dir)
+$SUDO ln -sfn "/usr/lib/llvm-${CLANG_MAJOR}/lib/clang/${CLANG_MAJOR}/lib" "$resource_dir/lib"
+launcher=$clang_prefix/bin/cwk-coverage
+# Check the extracted driver, profile runtime and exact execution counts before building.
+CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-gcov.sh" "$clang_prefix"
+# <<< Clangwerk
 
 # >>> CMake and gcovr
 # /usr/local/bin comes before /usr/bin, where ubuntu.2604.deps.sh puts the
@@ -154,7 +163,7 @@ done
 llvm_prefix=/usr/lib/llvm-${LLVM_VERSION}
 others=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' \
            'llvm-*-dev' 'libclang-*-dev' 'libpolly-*-dev' 2>/dev/null \
-         | awk -v v="$LLVM_VERSION" '$1 ~ /^ii/ && $2 !~ ("-" v "-dev$") { print $2 }' | tr '\n' ' ')
+         | awk -v v="$LLVM_VERSION" '$1 ~ /^ii/ && $2 !~ /^libclang-rt-/ && $2 !~ ("-" v "-dev$") { print $2 }' | tr '\n' ' ')
 if [ -n "$others" ]; then
   echo "::error::LLVM development packages of another version are installed: ${others}"
   exit 1
@@ -166,9 +175,11 @@ fi
 if [ -n "${GITHUB_ENV:-}" ]; then
   {
     echo "LLVM_VERSION=${LLVM_VERSION}"
-    echo "CC=${clang_prefix}/bin/clang"
-    echo "CXX=${clang_prefix}/bin/clang++"
-    echo "GCOV=${clang_prefix}/bin/llvm-cov gcov"
+    echo "CC=${clang_bin}/clang"
+    echo "CXX=${clang_bin}/clang++"
+    echo "GCOV=llvm-cov-${CLANG_MAJOR} gcov"
+    echo "CMAKE_C_COMPILER_LAUNCHER=$launcher"
+    echo "CMAKE_CXX_COMPILER_LAUNCHER=$launcher"
     echo "CMAKEFLAGS=${CMAKEFLAGS:+$CMAKEFLAGS }${cmake_dirs}"
   } >> "$GITHUB_ENV"
 fi
@@ -177,7 +188,7 @@ fi
 # is printed here.
 apt-cache policy "clang-${LLVM_VERSION}" "llvm-${LLVM_VERSION}-dev" \
   "libclang-${LLVM_VERSION}-dev" "libclang-rt-${LLVM_VERSION}-dev" "lld-${LLVM_VERSION}"
-"${clang_prefix}/bin/clang++" --version
+"${clang_bin}/clang++" --version
 "llvm-config-${LLVM_VERSION}" --version
 # <<< LLVM
 
