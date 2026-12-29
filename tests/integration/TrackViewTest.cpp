@@ -1521,7 +1521,10 @@ TEST_CASE("Tracks and their clips have colors", "[clips][gui][color]")
       const auto none = meta.getColor();
       meta.setColor(color(track));
       const auto same = pixel();
-      meta.setColor(&score::Skin::Warn1);
+      // Warn1 shares its RGB with a scene color in some skins.
+      const score::ColorRef distinct{&score::Skin::Warn3};
+      CHECK(color(track).getBrush().color().rgba() != distinct.getBrush().color().rgba());
+      meta.setColor(distinct);
       const auto own = pixel();
       meta.setColor(none);
       scene.removeItem(&root);
