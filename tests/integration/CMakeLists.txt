@@ -3491,6 +3491,17 @@ if(TARGET score_plugin_clips)
   endif()
 endif()
 
+# Real-time dummy output and what the clip's full view actually presents.
+if(TARGET score_plugin_clips AND TARGET score_plugin_media AND TARGET score_plugin_engine
+   AND TARGET score_plugin_audio)
+  score_add_test(test_integration_launcher_progress
+    SOURCES LauncherProgressTest.cpp
+    GUI
+    PLUGINS score_plugin_clips score_plugin_media score_plugin_engine
+      score_plugin_audio score_plugin_scenario score_lib_process)
+  set_tests_properties(test_integration_launcher_progress PROPERTIES TIMEOUT 90)
+endif()
+
 # A recording session on a document that plays: a port of a box recorded to a
 # take in Takes, placed in the box as one undoable step.
 if(TARGET score_plugin_recording AND TARGET score_plugin_media)
