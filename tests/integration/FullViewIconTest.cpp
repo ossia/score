@@ -2,6 +2,7 @@
 // that is at the right of it while it is pointed at. The same for all.
 
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/ExecutionAction.hpp>
 #include <Process/FullViewIcon.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LayerPresenter.hpp>
@@ -13,12 +14,15 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/SlotHeader.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Audio/AudioApplicationPlugin.hpp>
+#include <Audio/Settings/Model.hpp>
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Launcher/LauncherView.hpp>
@@ -28,9 +32,13 @@
 #include <Clips/Track/TrackView.hpp>
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
 #include <EffectSequencer/View.hpp>
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
 #include <NoteRack/Commands/NoteRackCommands.hpp>
 #include <NoteRack/View.hpp>
 
+#include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapButton.hpp>
@@ -40,7 +48,13 @@
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+#include <core/presenter/CoreActions.hpp>
 
+#include <ossia/audio/dummy_protocol.hpp>
+#include <ossia/detail/triple_buffer.hpp>
+#include <ossia/math/safe_math.hpp>
+
+#include <QAction>
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QGraphicsProxyWidget>
@@ -52,17 +66,23 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
+#include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Drop.hpp>
 #include <score_test/EffectSequencer.hpp>
 #include <score_test/Events.hpp>
+#include <score_test/Mouse.hpp>
 #include <score_test/NoteRack.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/Recording.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -626,6 +646,284 @@ TEST_CASE("A drag that begins on the icon does not open", "[integration][gui][fu
       CHECK(!shows(*doc, opened));
       show(*doc);
     });
+  });
+}
+
+namespace
+{
+struct HeardBlock
+{
+  int64_t frames{};
+  float last{};
+};
+
+struct GridOutput final : Execution::ExecutionAction
+{
+  SCORE_CONCRETE("63c690fa-e29a-4389-b4b2-bd833f3f3410")
+public:
+  ossia::triple_buffer<HeardBlock> latest;
+  int64_t frames{};
+
+  void endTick(const ossia::audio_tick_state& t) override
+  {
+    if(t.frames && t.n_out > 0)
+    {
+      frames += int64_t(t.frames);
+      latest.produce(HeardBlock{frames, t.outputs[0][t.frames - 1]});
+    }
+  }
+};
+}
+
+TEST_CASE(
+    "Dragging over a playing clip from the open icon and from the cell",
+    "[integration][gui][fullview][launcher][iconmove]")
+{
+  using namespace score::test;
+  using namespace Clips;
+  constexpr int rate = 48000;
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto a = dir.filePath("a.wav"), b = dir.filePath("b.wav");
+  write_ramp_wav(a, rate, 2 * rate);
+  write_ramp_wav(b, rate, 3 * rate, -1);
+  GridOutput output; // borrowed until the document closes
+  REQUIRE(qEnvironmentVariable("SCORE_AUDIO_BACKEND", "dummy") == "dummy");
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto& audio = app.settings<Audio::Settings::Model>();
+    audio.setRate(rate);
+    audio.setBufferSize(512);
+    audio.setDefaultOut(2);
+    audio.changed();
+    auto* doc = new_document(app);
+    REQUIRE(doc);
+    auto& ctx = doc->context();
+    auto& root = base_interval(*doc);
+    root.duration.setDefaultDuration(TimeVal::fromMsecs(30000.));
+    CommandDispatcher<>{ctx.commandStack}.submit(new Scenario::Command::SetSceneSettings{
+        root, 0., std::chrono::milliseconds{0}});
+    auto& launcher = add<Launcher::Model>(*doc);
+    auto& presenter = presenterOf(*doc);
+    auto& gv = presenter.view().view();
+    gv.setMinimumSize(500, 300);
+    REQUIRE(showAndActivate(*gv.window()));
+    presenter.setDisplayedProcess(&launcher);
+    settle();
+    CAPTURE(gv.devicePixelRatioF());
+    QPointer<Launcher::View> grid;
+    for(auto* item : gv.scene()->items())
+      if(auto* v = dynamic_cast<Launcher::View*>(item);
+         v && v->isVisible() && &v->launcher() == &launcher)
+        grid = v;
+    REQUIRE(grid);
+    constexpr Launcher::CellIndex target{0, 0}, source{1, 0};
+    const auto center = [&](Launcher::CellIndex i) {
+      const auto pos = grid->mapToScene(grid->rect(i).center());
+      REQUIRE(gv.viewport()->rect().contains(gv.mapFromScene(pos)));
+      return pos;
+    };
+    const auto place = [&](Launcher::CellIndex i, const QString& file) {
+      const auto drop = dragFiles(gv, center(i), {file});
+      REQUIRE(drop.accepted);
+      REQUIRE(drop.dropped);
+      settle();
+      REQUIRE(grid);
+      auto* clip = grid->cells().at(i);
+      REQUIRE(clip);
+      auto p = clip->placement();
+      p.settings.end = EndMode::Loop;
+      p.launch.quantization = 0.;
+      EditBuilder edit{ctx};
+      edit.place(*clip, p);
+      CommandDispatcher<>{ctx.commandStack}.submit(
+          new Clips::Command::EditClips{edit.finish()});
+      return clip->id();
+    };
+    const auto first = place(target, a);
+    const auto mover = place(source, b);
+    REQUIRE(first != mover);
+    const QPointer<LauncherClip> moving{grid->cells().at(source)};
+    REQUIRE(moving);
+    REQUIRE(launcher.lanes().size() == 2);
+    const auto lane = launcher.lanes()[0].id, other = launcher.lanes()[1].id;
+    auto& stack = doc->commandStack();
+    const int depth = stack.currentIndex();
+    auto& plug = ctx.plugin<Execution::DocumentPlugin>();
+    plug.registerAction(output);
+    auto& exec = app.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    const Scenario::IntervalModel* started{};
+    int starts = 0;
+    QObject listener;
+    QObject::connect(&exec, &Execution::ExecutionController::aboutToPlay, &listener,
+                     [&](const Scenario::IntervalModel& itv, TimeVal) {
+      started = &itv;
+      ++starts;
+    });
+    const auto& engine = app.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+    REQUIRE(dynamic_cast<ossia::dummy_engine*>(engine.get()));
+    REQUIRE(engine->effective_sample_rate == rate);
+    REQUIRE(engine->effective_buffer_size == 512);
+    REQUIRE(engine->effective_outputs == 2);
+    REQUIRE_FALSE(plug.isPlaying());
+    const auto launch = grid->rect(Launcher::Spot::LaunchClip, target).center();
+    REQUIRE(grid->hit(launch).spot == Launcher::Spot::LaunchClip);
+    // Starting transport can replace the GL viewport synchronously on press.
+    // Deliver both halves to the current viewport, at the same screen point.
+    {
+      struct Click : QObject
+      {
+        QByteArray order;
+        QPoint press, release;
+        bool eventFilter(QObject*, QEvent* e) override
+        {
+          if(e->type() == QEvent::MouseButtonPress)
+          {
+            order += 'P';
+            press = static_cast<QMouseEvent*>(e)->globalPosition().toPoint();
+          }
+          if(e->type() == QEvent::MouseButtonRelease)
+          {
+            order += 'R';
+            release = static_cast<QMouseEvent*>(e)->globalPosition().toPoint();
+          }
+          return false;
+        }
+      } click;
+      const QPointer<QWidget> before{gv.viewport()};
+      REQUIRE(before);
+      before->installEventFilter(&click);
+      QObject::connect(before, &QObject::destroyed, &click, [&] { click.order += 'D'; });
+      const auto scene = grid->mapToScene(launch);
+      const auto at = gv.mapFromScene(scene);
+      REQUIRE(before->rect().contains(at));
+      const QPoint global = before->mapToGlobal(at);
+      const Object sender{gv, scene, scene, {}};
+      sender.mouse(QEvent::MouseButtonPress, gv.mapToScene(at));
+      const QPointer<QWidget> after{gv.viewport()};
+      const bool destroyed = before.isNull();
+      const int startsDuringPress = starts;
+      CAPTURE(destroyed, startsDuringPress);
+      REQUIRE(after);
+      REQUIRE(grid);
+      REQUIRE(after->rect().contains(after->mapFromGlobal(global)));
+      const auto pos = after->mapFromGlobal(global);
+      REQUIRE(gv.mapFromScene(scene) == pos);
+      REQUIRE(grid->hit(grid->mapFromScene(gv.mapToScene(pos))).spot
+              == Launcher::Spot::LaunchClip);
+      after->installEventFilter(&click);
+      sender.mouse(QEvent::MouseButtonRelease, gv.mapToScene(pos));
+      CAPTURE(click.order.toStdString());
+      REQUIRE(click.order == (destroyed ? "PDR" : "PR"));
+      REQUIRE(click.press == global);
+      REQUIRE(click.release == global);
+      QApplication::processEvents();
+    }
+
+    HeardBlock block;
+    REQUIRE(wait_until([&] {
+      return output.latest.consume(block) && block.last > 0.f;
+    }, 3000));
+    REQUIRE(block.frames < rate);
+    const auto decoded = [&] {
+      REQUIRE(ossia::safe_isfinite(block.last));
+      REQUIRE(std::abs(block.last) <= 1.f);
+      return qRound(block.last * 1e6);
+    };
+    const auto zero = block.frames - decoded();
+    REQUIRE(zero >= 0);
+    // Wait for a frame number, never for a favourable sample or GUI status.
+    const auto hear = [&](int ms, bool moved) {
+      const auto mark = zero + ms * (rate / 1000);
+      CAPTURE(ms, moved, zero);
+      REQUIRE(wait_until([&] {
+        return output.latest.consume(block) && block.frames >= mark;
+      }, 4000));
+      CAPTURE(block.frames, block.last);
+      REQUIRE(block.frames < mark + rate / 4);
+      const auto elapsed = block.frames - zero - 1;
+      // B takes A's second pass, not elapsed time since launch. Replay keeps
+      // each sound's own origin even after the other sound has wrapped.
+      const auto expected = moved ? -((elapsed - 2 * rate) % (3 * rate) + 1)
+                                  : elapsed % (2 * rate) + 1;
+      const int heard = decoded();
+      CHECK(heard == expected);
+      REQUIRE(plug.isPlaying());
+      REQUIRE(starts == 1);
+      REQUIRE(started == &root);
+      REQUIRE(presenter.displayedProcess() == &launcher);
+      REQUIRE(grid);
+      REQUIRE(launcher.clips.size() == (moved ? 1 : 2));
+      REQUIRE(moving);
+      CHECK(grid->cells().at(moved ? target : source) == moving.data());
+      const auto* playing = grid->cells().at(target);
+      REQUIRE(playing);
+      CHECK(playing->id() == (moved ? mover : first));
+      CHECK(playing->lane() == lane);
+      CHECK(launcher.status(lane).playing == playing->id());
+      const auto* back = grid->cells().at(source);
+      if(moved)
+        CHECK_FALSE(back);
+      else
+      {
+        REQUIRE(back);
+        CHECK(back->id() == mover);
+        CHECK(back->lane() == other);
+      }
+      CHECK_FALSE(launcher.status(other).playing);
+      CHECK_FALSE(launcher.status(other).waiting);
+      REQUIRE(stack.currentIndex() == depth + int(moved));
+    };
+    hear(500, false);
+    const Object o{
+        gv, grid->mapToScene(grid->nameRect(source).center()), center(source), {}};
+    o.point(o.title);
+    const auto icons = o.icons();
+    REQUIRE(icons.size() == 1);
+    REQUIRE(icons.front()->parentItem() == grid.data());
+    const QPointer<score::QGraphicsPixmapButton> button{
+        dynamic_cast<score::QGraphicsPixmapButton*>(icons.front())};
+    REQUIRE(button);
+    const auto icon = button->sceneBoundingRect().center();
+    const auto drag = [&](QPointF from, QGraphicsItem* grabber, bool move) {
+      const auto to = center(target);
+      o.point(from);
+      REQUIRE(grid);
+      if(!move)
+        REQUIRE(button);
+      o.mouse(QEvent::MouseButtonPress, from);
+      CHECK(gv.scene()->mouseGrabberItem() == grabber);
+      o.mouse(QEvent::MouseMove, (from + to) / 2., true);
+      o.mouse(QEvent::MouseMove, to, true);
+      REQUIRE(grid);
+      if(move)
+        CHECK(grid->ghosts() == std::vector<Launcher::CellIndex>{target});
+      CHECK(stack.currentIndex() == depth);
+      o.mouse(QEvent::MouseButtonRelease, to);
+      settle();
+      REQUIRE(presenter.displayedProcess() == &launcher);
+      REQUIRE(grid);
+    };
+    // The icon owns the press: releasing outside cancels opening. Only a
+    // separate cell press is the start of an in-grid move.
+    drag(icon, icons.front(), false);
+    hear(2400, false);
+    drag(o.body, grid.data(), true);
+    hear(3700, true);
+    hear(5300, true);
+    auto* undo = app.actions.action<Actions::Undo>().action();
+    REQUIRE(undo->isEnabled());
+    undo->trigger();
+    hear(6600, false);
+    CHECK(stack.size() == depth + 1);
+    auto* redo = app.actions.action<Actions::Redo>().action();
+    REQUIRE(redo->isEnabled());
+    redo->trigger();
+    hear(7950, true);
+    hear(8300, true);
+    CHECK(stack.size() == depth + 1);
+    exec.request_stop();
+    REQUIRE(wait_until([&] { return !plug.isPlaying(); }, 2000));
+    CHECK(stack.currentIndex() == depth + 1);
   });
 }
 

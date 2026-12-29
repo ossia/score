@@ -34,8 +34,8 @@ bool spin_until(F f, int ms = 10000)
   return f();
 }
 
-//! 32-bit float mono, sample[i] = (i + 1) / 1e6: 0 is never a sample
-inline void write_ramp_wav(const QString& path, int rate, int frames)
+//! 32-bit float mono, sample[i] = sign * (i + 1) / 1e6: 0 is never a sample
+inline void write_ramp_wav(const QString& path, int rate, int frames, int sign = 1)
 {
   drwav_data_format fmt{};
   fmt.container = drwav_container_riff;
@@ -47,7 +47,7 @@ inline void write_ramp_wav(const QString& path, int rate, int frames)
   REQUIRE(drwav_init_file_write(&wav, path.toStdString().c_str(), &fmt, nullptr));
   std::vector<float> data(frames);
   for(int i = 0; i < frames; i++)
-    data[i] = float((i + 1) * 1e-6);
+    data[i] = float(sign * (i + 1) * 1e-6);
   REQUIRE(drwav_write_pcm_frames(&wav, frames, data.data()) == drwav_uint64(frames));
   drwav_uninit(&wav);
 }
