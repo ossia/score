@@ -26,6 +26,7 @@
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Library/Snippets.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
@@ -204,10 +205,9 @@ void StatePresenter::handleDrop(const QMimeData& mime)
         return;
 
       auto path = mime.urls().first().toLocalFile();
-      if(QFile f{path}; f.open(QIODevice::ReadOnly))
+      const auto& ctx = scenario->context().context;
+      if(const auto json = readContentFile(path, ctx); json.IsObject())
       {
-        const auto& ctx = scenario->context().context;
-        auto json = readJson(f.readAll());
         Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
 
         // Create a box.
