@@ -2,38 +2,57 @@
 // lane of them: copied with the preset or named where they are, and found from another
 // project. See PresetFilesTest for what is common to all presets.
 
+#include <Effect/EffectLayer.hpp>
 #include <Process/ApplicationPlugin.hpp>
+#include <Process/Dataflow/Cable.hpp>
 #include <Process/Preset.hpp>
 #include <Process/PresetFiles.hpp>
 #include <Process/PresetTree.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
+#include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Application/Drops/DroppedProcesses.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Library/SlotLibraryHandler.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#include <Clips/Track/Drop.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <EffectSequencer/LaneDrop.hpp>
 #include <EffectSequencer/LibraryPreset.hpp>
 #include <EffectSequencer/Model.hpp>
 #include <JS/Qml/EditContext.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/PresetItemModel.hpp>
 #include <Library/PresetSaving.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Nodal/Process.hpp>
 #include <NoteRack/Commands/NoteRackCommands.hpp>
+#include <NoteRack/PadDrop.hpp>
 #include <NoteRack/Process.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QFile>
 #include <QJSEngine>
 #include <QMimeData>
 #include <QTemporaryDir>
+#include <QUrl>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Box.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
+#include <score_test/SoundFiles.hpp>
 
 namespace
 {
@@ -318,5 +337,226 @@ TEST_CASE("A pad and a lane named as no file can be", "[presets][files]")
     CHECK(
         QFileInfo{p.path}.absolutePath()
         == s.settings.getUserPresetsPath() + "/" + static_cast<const Process::ProcessModel&>(from).prettyShortName());
+  });
+}
+
+TEST_CASE(
+    "A layer dropped into a container finds its moved sound", "[files][layer][drop]")
+{
+  const bool save = GENERATE(false, true);
+  CAPTURE(save);
+  score::test::run_in_app([save](const score::GUIApplicationContext& ctx) {
+    Setup s{ctx};
+    const auto* source = score::test::add_process(
+        *s.first, score::test::sound_process_uuid, "<PROJECT>:kick.wav");
+    REQUIRE(source);
+    const auto drag = score::test::process_drag(*source, true);
+    const auto read = [](const QString& path) {
+      QFile file{path};
+      REQUIRE(file.open(QIODevice::ReadOnly));
+      return file.readAll();
+    };
+    const auto bytes = read(s.inside);
+    REQUIRE(!bytes.isEmpty());
+    const QDir kit{s.root + "/kit"};
+    REQUIRE(QDir{}.mkpath(kit.path()));
+    if(save)
+    {
+      REQUIRE(ctx.docManager.currentDocument() == s.first);
+      s.settings.setPresetFiles("Copy");
+      const auto& handlers = ctx.interfaces<Library::LibraryInterfaceList>();
+      auto* handler = handlers.get(Scenario::SlotLibraryHandler::static_concreteKey());
+      REQUIRE(handler);
+      REQUIRE(handler->onDrop(*drag, -1, -1, kit));
+    }
+    else
+    {
+      // Exercise reading a copied kit independently of the library writer.
+      auto json = readJson(drag->data(score::mime::layerdata()));
+      json.RemoveMember("PID");
+      auto layer = jsonToByteArray(json);
+      REQUIRE(layer.contains("<PROJECT>:kick.wav"));
+      layer.replace("<PROJECT>:kick.wav", "<PRESET>:Drum/kick.wav");
+      score::test::write_file(kit.filePath("Drum.layer"), layer);
+      score::test::write_file(kit.filePath("Drum/kick.wav"), bytes);
+    }
+    const auto files = kit.entryList(QDir::Files);
+    REQUIRE(files.size() == 1);
+    const QFileInfo layer{kit.filePath(files.front())};
+    REQUIRE(layer.suffix() == "layer");
+    const QString relative = layer.completeBaseName() + "/kick.wav";
+    const auto stored = read(layer.filePath());
+    const QByteArray token = "<PRESET>:" + relative.toUtf8();
+    REQUIRE(stored.contains(token));
+    REQUIRE_FALSE(stored.contains("<PROJECT>:kick.wav"));
+    const QString moved = s.root + "/moved";
+    REQUIRE(QDir{}.rename(kit.path(), moved));
+    REQUIRE(score::test::remove_played_file(*s.first, s.inside));
+    const QString expected = moved + "/" + relative;
+    REQUIRE(read(expected) == bytes);
+
+    // Both the original and the bundled relative path exist in the receiver.
+    const QString second = s.root + "/second/";
+    score::test::write_wav(second + relative, 0.05, 0x44);
+    REQUIRE(read(second + "kick.wav") != bytes);
+    REQUIRE(read(second + relative) != bytes);
+    ctx.docManager.setCurrentDocument(ctx, s.second);
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(moved + "/" + files.front())});
+    const auto& dc = s.second->context();
+    auto& stack = s.second->commandStack();
+    const auto& cables = dc.model<Scenario::ScenarioDocumentModel>().cables;
+    const auto exercise = [&](const auto& items, auto drop, auto check) {
+      const auto before = stack.currentIndex();
+      const auto connections = cables.size();
+      REQUIRE(items.empty());
+      drop();
+      const auto verify = [&] {
+        REQUIRE(stack.currentIndex() == before + 1);
+        REQUIRE(items.size() == 1);
+        check(*items.begin());
+      };
+      verify();
+      stack.undo();
+      REQUIRE(stack.currentIndex() == before);
+      CHECK(items.empty());
+      CHECK(cables.size() == connections);
+      stack.redo();
+      verify();
+    };
+    const auto sound = [&](const QObject& owner) {
+      const auto sounds = owner.findChildren<Media::Sound::ProcessModel*>();
+      REQUIRE(sounds.size() == 1);
+      const auto* p = sounds.front();
+      REQUIRE(p->outlet);
+      REQUIRE(p->file());
+      const auto path = p->file()->absoluteFileName();
+      INFO(path.toStdString());
+      INFO(expected.toStdString());
+      CHECK(path == expected);
+      QFile loaded{path};
+      const bool correct
+          = loaded.open(QIODevice::ReadOnly) && loaded.readAll() == bytes;
+      CHECK(correct);
+      // Probe the inserted decoder too: a correct filename alone can name empty audio.
+      const auto& file = *p->file();
+      const bool ready = score::test::wait_until([&] { return file.finishedDecoding(); });
+      CHECK(ready);
+      if(ready)
+      {
+        const auto pcm = file.getAudioArray();
+        CHECK(pcm.size() == 1);
+        if(pcm.size() == 1)
+        {
+          const auto& samples = pcm.front();
+          CHECK_FALSE(samples.empty());
+          if(!samples.empty())
+            CHECK(
+                samples[samples.size() / 2]
+                == Catch::Approx(0x1111 / 32768.).margin(0.001));
+        }
+      }
+      return p;
+    };
+    const auto graph = [&](const Process::ProcessModel* process) {
+      const auto* node = qobject_cast<const Nodal::Model*>(process);
+      REQUIRE(node);
+      const auto& out = *sound(*node)->outlet;
+      REQUIRE(out.cables().size() == 1);
+      const auto* cable = out.cables().front().try_find(dc);
+      REQUIRE(cable);
+      CHECK(cable->enabled());
+      CHECK(cable->source().try_find(dc) == &out);
+      const auto* sink = cable->sink().try_find(dc);
+      REQUIRE(sink);
+      CHECK(sink->type() == Process::PortType::Audio);
+      CHECK(sink->parent() == node->portsNode(false));
+    };
+    const auto clip = [&](const auto& item) {
+      const auto* p = sound(item.content());
+      CHECK(p->outlet->propagate());
+    };
+
+    SECTION("note rack pad")
+    {
+      auto& rack = make<NoteRack::Model>(*s.second);
+      exercise(rack.pads(), [&] {
+        NoteRack::dropOnPads(rack, {}, mime, dc);
+      }, [&](const auto& pad) { graph(rack.graph(pad)); });
+    }
+    SECTION("effect sequencer lane")
+    {
+      auto& seq = make<EffectSequencer::Model>(*s.second);
+      exercise(seq.lanes(), [&] {
+        EffectSequencer::dropEffects(seq, {}, mime, dc);
+      }, [&](const auto& lane) { graph(seq.graph(lane)); });
+    }
+    SECTION("track")
+    {
+      auto& track = make<Clips::Track::Model>(*s.second);
+      exercise(
+          track.clips,
+          [&] { REQUIRE(Clips::Track::drop(track, TimeVal::zero(), mime).size() == 1); },
+          clip);
+    }
+    SECTION("launcher cell")
+    {
+      auto& launcher = make<Clips::Launcher::Model>(*s.second);
+      const auto drop = [&] {
+        Scenario::Command::Macro m{new Clips::Command::DropInLauncher, dc};
+        REQUIRE(Clips::Launcher::drop(m, launcher, {0, 0}, mime).size() == 1);
+        m.commit();
+      };
+      exercise(launcher.clips, drop, clip);
+    }
+  });
+}
+
+TEST_CASE("Each dropped layer has its own folder, but a live drag has none", "[files][layer][drop]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Setup s{ctx};
+    const auto& dc = s.first->context();
+    const auto* source = score::test::add_process(
+        *s.first, score::test::sound_process_uuid, "<PROJECT>:kick.wav");
+    REQUIRE(source);
+    const QByteArray layer = R"({"Path":[],"Cables":[],"File":"<PRESET>:kick.wav"})";
+    score::test::write_file(s.root + "/first/kit.layer", layer);
+    score::test::write_file(s.root + "/sounds/kit.layer", layer);
+    score::test::write_file(s.root + "/bad.layer", "{");
+    score::test::write_file(s.root + "/other.layer", R"({"Path":[]})");
+    const auto preset = source->savePreset();
+    const QString scp = s.root + "/sound.scp";
+    score::test::write_file(scp, preset.toJson());
+
+    QMimeData mime;
+    mime.setUrls({
+        QUrl::fromLocalFile(s.root + "/sounds/kit.layer"),
+        QUrl::fromLocalFile(s.root + "/bad.layer"),
+        QUrl::fromLocalFile(scp),
+        QUrl::fromLocalFile(s.root + "/missing.layer"),
+        QUrl::fromLocalFile(s.root + "/other.layer"),
+        QUrl::fromLocalFile(s.root + "/first/kit.layer"),
+    });
+    const auto files = Scenario::droppedProcesses(mime, dc, {});
+    REQUIRE(files.size() == 3);
+    REQUIRE(files[0].layer);
+    CHECK(JsonValue{(*files[0].layer)["File"]}.toString() == s.outside);
+    REQUIRE(files[1].preset);
+    CHECK(files[1].preset->path == scp);
+    REQUIRE(files[2].layer);
+    CHECK(JsonValue{(*files[2].layer)["File"]}.toString() == "<PROJECT>:kick.wav");
+
+    const auto drag = score::test::process_drag(*source, true);
+    drag->setUrls(mime.urls());
+    const auto live = Scenario::droppedProcesses(*drag, dc, {});
+    REQUIRE(live.size() == 1);
+    REQUIRE(live.front().layer);
+    CHECK(Scenario::draggedFromHere(*live.front().layer, dc) == source);
+    drag->setData(score::mime::processpreset(), preset.toMimeData());
+    const auto direct = Scenario::droppedProcesses(*drag, dc, {});
+    REQUIRE(direct.size() == 1);
+    REQUIRE(direct.front().preset);
+    CHECK(direct.front().preset->path.isEmpty());
   });
 }

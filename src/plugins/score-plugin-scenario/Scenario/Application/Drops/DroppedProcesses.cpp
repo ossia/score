@@ -5,6 +5,7 @@
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Library/Snippets.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
@@ -12,7 +13,6 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/small_vector.hpp>
 
-#include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
 #include <QUrl>
@@ -91,17 +91,18 @@ std::vector<DroppedProcesses> droppedProcesses(
     if(preset)
       res.push_back({.name = preset->name, .preset = std::move(*preset)});
   };
-  const auto addLayer = [&](const QByteArray& data) {
-    auto json = std::make_shared<rapidjson::Document>(readJson(data));
-    if(json->IsObject() && json->HasMember("Path") && json->HasMember("Cables"))
-      res.push_back({.duration = layerDuration(*json, ctx), .layer = std::move(json)});
+  const auto addLayer = [&](rapidjson::Document json) {
+    if(json.IsObject() && json.HasMember("Path") && json.HasMember("Cables"))
+      res.push_back(
+          {.duration = layerDuration(json, ctx),
+           .layer = std::make_shared<rapidjson::Document>(std::move(json))});
   };
 
   if(mime.hasFormat(score::mime::processpreset()))
     addPreset(
         Process::Preset::fromJson(factories, mime.data(score::mime::processpreset())));
   else if(mime.hasFormat(score::mime::layerdata()))
-    addLayer(mime.data(score::mime::layerdata()));
+    addLayer(readJson(mime.data(score::mime::layerdata())));
   else if(const auto urls = mime.urls(); !urls.empty())
   {
     const auto once = askedOnce(choose, urls);
@@ -111,10 +112,7 @@ std::vector<DroppedProcesses> droppedProcesses(
       if(info.suffix() == QStringLiteral("scp"))
         addPreset(Process::Preset::fromFile(factories, info.filePath()));
       else if(info.suffix() == QStringLiteral("layer"))
-      {
-        if(QFile f{info.filePath()}; f.open(QIODevice::ReadOnly))
-          addLayer(f.readAll());
-      }
+        addLayer(readContentFile(info.filePath(), ctx));
       else
       {
         QMimeData one;
