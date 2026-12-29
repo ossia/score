@@ -202,6 +202,7 @@ add_library(
   Crousti/HostServices.cpp
   Crousti/HostServices.hpp
   Crousti/Layer.hpp
+  Crousti/CurveRow.hpp
   Crousti/LineEditRow.hpp
   Crousti/MessageBus.hpp
   Crousti/Metadata.hpp
@@ -1079,6 +1080,18 @@ avnd_make_score(
 )
 
 avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/VoiceSpread.hpp"
+  TARGET voicespread
+  MAIN_CLASS VoiceSpread
+  NAMESPACE ao
+)
+avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/VoiceDistribute.hpp"
+  TARGET voicedistribute
+  MAIN_CLASS VoiceDistribute
+  NAMESPACE ao
+)
+avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/Spread.hpp"
   TARGET spread
   MAIN_CLASS Spread
@@ -1640,6 +1653,8 @@ endFunction()
 # Commands
 addAvndTest(ossia_value_Test
              "${CMAKE_CURRENT_SOURCE_DIR}/Tests/from_ossia_value_Test.cpp")
+addAvndTest(ossia_voices_Test
+             "${AVND_FOLDER}/tests/test_ossia_voices.cpp")
 addAvndTest(ossia_audio_Test
              "${AVND_FOLDER}/tests/test_ossia_audio.cpp")
 addAvndTest(point_tracker_Test

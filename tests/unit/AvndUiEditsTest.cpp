@@ -20,6 +20,7 @@
 #include <Avnd/Factories.hpp>
 #include <Crousti/ExecutorUpdateControlValueInUi.hpp>
 #include <Crousti/Layer.hpp>
+#include <Crousti/Painter.hpp>
 #include <Crousti/ProcessModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -2254,7 +2255,7 @@ TEST_CASE(
       REQUIRE(layer->makeItem(*proc, pctx, parent));
       QGraphicsItem* pad{};
       for(auto* item : scene.items())
-        if(item->boundingRect().size() == QSizeF{320., 94.})
+        if(item->boundingRect().height() == 94. && item->boundingRect().width() >= 320.)
           pad = item;
       REQUIRE(pad);
       auto mouse = [&](QEvent::Type type, QPointF point) {
@@ -2267,19 +2268,20 @@ TEST_CASE(
         scene.sendEvent(pad, &event);
       };
       mouse(QEvent::GraphicsSceneMousePress, {1., 54.});
-      mouse(QEvent::GraphicsSceneMouseMove, {319., 18.});
-      mouse(QEvent::GraphicsSceneMouseRelease, {319., 18.});
+      mouse(QEvent::GraphicsSceneMouseMove, {pad->boundingRect().right() - 1., 18.});
+      mouse(QEvent::GraphicsSceneMouseRelease, {pad->boundingRect().right() - 1., 18.});
       const auto changed = levels.value();
-      auto action = [&](int x) {
-        mouse(QEvent::GraphicsSceneMousePress, {double(x), 82.});
+      auto action = [&](int index) {
+        const double x = (index + .5) * pad->boundingRect().width() / 4.;
+        mouse(QEvent::GraphicsSceneMousePress, {x, 82.});
         mouse(QEvent::GraphicsSceneMouseRelease, {double(x), 82.});
       };
-      action(200); // Copy
+      action(2); // Copy
       CHECK(stack.currentIndex() == before + 1);
-      action(40); // Clear
+      action(0); // Clear
       const auto cleared = levels.value();
       CHECK(cleared != changed);
-      action(280); // Paste
+      action(3); // Paste
       CHECK(levels.value() == changed);
       CHECK(stack.currentIndex() == before + 3);
       stack.undo();
@@ -2385,7 +2387,7 @@ TEST_CASE(
       REQUIRE(layer->makeItem(proc, pctx, parent));
       QGraphicsItem* pad{};
       for(auto* item : scene.items())
-        if(item->boundingRect().size() == QSizeF{320., height})
+        if(item->boundingRect().height() == height && item->boundingRect().width() >= 320.)
           pad = item;
       REQUIRE(pad);
       const int before = stack.currentIndex();
@@ -2394,7 +2396,9 @@ TEST_CASE(
            QEvent::GraphicsSceneMouseRelease})
       {
         QGraphicsSceneMouseEvent event{type};
-        event.setPos(type == QEvent::GraphicsSceneMousePress ? from : to);
+        auto point = type == QEvent::GraphicsSceneMousePress ? from : to;
+        point.rx() *= pad->boundingRect().width();
+        event.setPos(point);
         event.setButton(
             type == QEvent::GraphicsSceneMouseMove ? Qt::NoButton : Qt::LeftButton);
         event.setButtons(
@@ -2408,7 +2412,7 @@ TEST_CASE(
     REQUIRE(half);
     auto& ratio = score::test::control_named(*half, "Ratio");
     const auto old = ratio.value();
-    gesture(*half, 26., {110., 10.}, {110., 10.});
+    gesture(*half, 26., {2.5/7., 10.}, {2.5/7., 10.});
     CHECK(ratio.value() == ossia::value{1.f / 3});
     stack.undo();
     CHECK(ratio.value() == old);
@@ -2421,7 +2425,7 @@ TEST_CASE(
     const auto initial = notes.value();
     score::test::control_named(*pitch, "Pattern").setValue(true);
     score::test::control_named(*pitch, "Steps").setValue(16);
-    gesture(*pitch, 94., {2., 53.7}, {318., 18.2});
+    gesture(*pitch, 94., {.001, 53.7}, {.999, 18.2});
     const auto drawn = notes.value();
     const auto& pattern = drawn.get<std::vector<ossia::value>>();
     REQUIRE(pattern.size() == 16);
@@ -2473,6 +2477,244 @@ TEST_CASE("Avendish menu initializes by position and delivers stored values", "[
       CHECK(field.value == SparseMenu::range{}.values[i].second);
       REQUIRE(oscr::from_ossia_value(field, item.second, field.value));
       CHECK(field.value == SparseMenu::range{}.values[i].second);
+    }
+  });
+}
+
+TEST_CASE("Manual spread and routing weights edit one bank per drag", "[avnd][ui][voices]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto check = [&](const QString& id, const QString& name, const char* mode) {
+      auto* proc = score::test::add_process(*doc, id, {});
+      REQUIRE(proc);
+      auto& bank = score::test::control_named(*proc, name);
+      auto& choice = score::test::control_named(*proc, "Mode");
+      choice.setValue(std::string{mode});
+      score::test::control_named(*proc, "Count").setValue(5);
+      const auto initial = bank.value();
+      auto& stack = doc->commandStack();
+      const int before = stack.currentIndex();
+      Process::DataflowManager dfm;
+      FocusDispatcher fd;
+      Process::Context pctx{doc->context(), dfm, fd};
+      QGraphicsScene scene;
+      auto* parent = scene.addRect(QRectF{0., 0., 1000., 1000.});
+      auto* layer = ctx.interfaces<Process::LayerFactoryList>().findDefaultFactory(*proc);
+      REQUIRE(layer);
+      REQUIRE(layer->makeItem(*proc, pctx, parent));
+      QGraphicsItem* pad{};
+      for(auto* item : scene.items())
+        if(item->isVisible() && item->boundingRect().height() == 110. && item->boundingRect().width() >= 340.)
+          pad = item;
+      REQUIRE(pad);
+      if(name == "Manual")
+        CHECK(pad->boundingRect().width() >= 440.);
+      auto mouse = [&](QEvent::Type type, QPointF pos) {
+        QGraphicsSceneMouseEvent event{type};
+        event.setPos(pos);
+        event.setButton(type == QEvent::GraphicsSceneMouseMove ? Qt::NoButton : Qt::LeftButton);
+        event.setButtons(type == QEvent::GraphicsSceneMouseRelease ? Qt::NoButton : Qt::LeftButton);
+        scene.sendEvent(pad, &event);
+      };
+      const QPointF end{pad->boundingRect().width()-7., 22.};
+      mouse(QEvent::GraphicsSceneMousePress, {7., 102.});
+      mouse(QEvent::GraphicsSceneMouseMove, end);
+      mouse(QEvent::GraphicsSceneMouseRelease, end);
+      const auto changed = bank.value();
+      REQUIRE(changed != initial);
+      const auto& values = changed.get<std::vector<ossia::value>>();
+      REQUIRE(values.size() == 256);
+      for(int i = 0; i < 5; ++i)
+        CHECK(values[i] == ossia::value{i / 4.f});
+      CHECK(stack.currentIndex() == before + 1);
+      stack.undo();
+      CHECK(bank.value() == initial);
+      stack.redo();
+      CHECK(bank.value() == changed);
+    };
+    check("0d65c299-08a6-42f3-956e-9963d0cafa1f", "Manual", "Manual");
+    check("5ad78581-6694-40d6-ad41-2b9c9b8cb566", "Weights", "Weighted");
+  });
+}
+
+TEST_CASE("Rhythm and voice nodes expose their routing targets after reload", "[avnd][ui][rhythm]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    const auto add = [&](const char* id) {
+      auto* proc = score::test::add_process(*doc, id, {});
+      REQUIRE(proc);
+      return proc->id();
+    };
+    const auto spread = add("0d65c299-08a6-42f3-956e-9963d0cafa1f");
+    const auto shuffle = add("0047d05d-d8ff-485f-9fcc-7ff34060a94a");
+    const auto juggler = add("0c078a3c-5a02-4085-8343-3b28c1e9c557");
+    const auto gater = add("ec91076a-2de6-4271-8465-3d01235dcd2e");
+    const auto json = score::test::save_as_json(*doc);
+    auto& delegates = ctx.interfaces<score::DocumentDelegateList>();
+    auto* reopened = ctx.docManager.loadDocument(
+        ctx, QStringLiteral("Routing"), json, JSONObject::type(), *delegates.begin());
+    REQUIRE(reopened);
+    auto check = [&](auto id, Process::FoldMode mode, auto inspect) {
+      auto& proc = score::test::base_interval(*reopened).processes.at(id);
+      proc.setFoldMode(mode);
+      Process::DataflowManager dfm;
+      FocusDispatcher fd;
+      Process::Context pctx{reopened->context(), dfm, fd};
+      QGraphicsScene scene;
+      auto* parent = scene.addRect(QRectF{0., 0., 1200., 900.});
+      auto* node = new Process::NodeItem{proc, pctx, TimeVal::fromMsecs(1000.), parent};
+      spin();
+      const auto& inlets = proc.inlets();
+      auto jack = [&](QString name) {
+        CAPTURE(name.toStdString());
+        const auto inlet = std::ranges::find_if(
+            inlets, [&](auto* p) { return p->name() == name; });
+        REQUIRE(inlet != inlets.end());
+        auto found = dfm.ports().find(*inlet);
+        REQUIRE(found != dfm.ports().end());
+        auto* socket = found->second;
+        REQUIRE(socket);
+        CHECK(socket->isVisible());
+        REQUIRE(waitUntil([&] {
+          return node->sceneBoundingRect().contains(socket->sceneBoundingRect().center());
+        }));
+        const auto pt = socket->sceneBoundingRect().center();
+        for(auto* hit : scene.items(pt))
+        {
+          if(hit == socket)
+            break;
+          CHECK_FALSE(hit->acceptedMouseButtons().testFlag(Qt::LeftButton));
+        }
+        return pt;
+      };
+      if(id == juggler)
+        CHECK(std::ranges::none_of(inlets, [](auto* p) {
+          return p->name().startsWith(QStringLiteral("Pad "));
+        }));
+      if(id == shuffle)
+      {
+        auto& algorithm = score::test::control_named(proc, "Mode");
+        const auto initial = node->sceneBoundingRect().size();
+        auto visible = [&](QString name) {
+          auto& ctl = score::test::control_named(proc, name);
+          auto it = dfm.ports().find(&ctl);
+          REQUIRE(it != dfm.ports().end());
+          return it->second->isVisible();
+        };
+        CHECK_FALSE(visible("Weights"));
+        for(int i = 0; i < 3; ++i)
+        {
+          for(auto mode : {"Pattern", "Manual", "Permutation", "Random"})
+          {
+            CAPTURE(mode);
+            algorithm.setValue(std::string{mode});
+            const bool pattern = std::string_view{mode} == "Pattern";
+            const bool random = std::string_view{mode} == "Random";
+            const bool manual = std::string_view{mode} == "Manual";
+            REQUIRE(waitUntil([&] { return visible("Order") == pattern; }));
+            CHECK(visible("Mutation") == pattern);
+            CHECK(visible("Slice") == manual);
+            CHECK(visible("Shuffle") == random);
+            CHECK(visible("Repeat") == random);
+            CHECK(visible("Max Repeats") == random);
+            CHECK(visible("Distance") == (random || pattern));
+            if(pattern)
+            {
+              REQUIRE(waitUntil([&] { return node->sceneBoundingRect().height() > initial.height(); }));
+              jack("Order");
+            }
+            if(random)
+              REQUIRE(waitUntil([&] { return node->sceneBoundingRect().size() == initial; }));
+            jack("Min Time");
+            jack("Reverse");
+            jack("Protect");
+            jack("Stereo Spread");
+          }
+        }
+        score::test::control_named(proc, "Max Time").setValue(ossia::vec2f{.5f, 3.f});
+        REQUIRE(waitUntil([&] { return visible("Weights"); }));
+        jack("Weights");
+        score::test::control_named(proc, "Timing").setValue(std::string{"Free"});
+        REQUIRE(waitUntil([&] { return !visible("Weights"); }));
+        CHECK(visible("Shuffle"));
+      }
+      inspect(jack);
+    };
+    check(shuffle, Process::FoldMode::Unfolded, [](auto jack) { jack("Mode"); });
+    check(spread, Process::FoldMode::Folded, [](auto jack) { jack("Value"); });
+    check(gater, Process::FoldMode::Unfolded, [](auto jack) {
+      CHECK(jack("Tie").y() - jack("Levels").y() >= 94.);
+    });
+    for(auto mode : {Process::FoldMode::Unfolded, Process::FoldMode::Folded})
+      check(juggler, mode, [](auto jack) { CHECK(jack("Pad") != jack("MIDI In")); });
+  });
+}
+
+TEST_CASE("Live waveform paints extrema, replaces the recording and clears", "[avnd][ui][rhythm]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QGraphicsRectItem item;
+    oscr::CustomItemWaveforms renderer{item};
+    auto draw = [&](halp::live_waveform_view peaks, int scale) {
+      QImage image{64 * scale, 40 * scale, QImage::Format_ARGB32};
+      image.fill(Qt::transparent);
+      image.setDevicePixelRatio(scale);
+      QPainter painter{&image};
+      oscr::QPainterAdapter ctx{painter, item, {}};
+      ctx.waveforms = &renderer;
+      ctx.device_pixel_ratio = scale;
+      ctx.draw_waveform(peaks, 0., 0., 64., 40.);
+      painter.end();
+      return image;
+    };
+    std::array<float, 512> lo{}, hi{};
+    for(int scale : {1, 2})
+    {
+      hi[255] = 1.f;
+      const auto first = draw({lo, hi}, scale);
+      CHECK(first == draw({lo, hi}, scale));
+      const int x = 32 * scale - 1;
+      CHECK(first.pixel(x, scale) == score::Skin::instance().Waveform1.color().rgba());
+      CHECK(first.pixel(x + 1, scale) == 0);
+      hi[255] = 0.f;
+      lo[255] = -1.f;
+      const auto second = draw({lo, hi}, scale);
+      CHECK(second.pixel(x, scale) == 0);
+      CHECK(second.pixel(x, 39 * scale) != 0);
+      CHECK(draw({}, scale).pixel(x, 20 * scale) == 0);
+      lo[255] = 0.f;
+    }
+  });
+}
+
+TEST_CASE("A one-pixel editor rule stays crisp at fractional scene positions", "[avnd][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QGraphicsRectItem item;
+    for(int scale : {1, 2})
+    {
+      QImage image{32 * scale, 16 * scale, QImage::Format_ARGB32};
+      image.fill(Qt::transparent);
+      image.setDevicePixelRatio(scale);
+      QPainter painter{&image};
+      painter.setRenderHint(QPainter::Antialiasing);
+      painter.translate(.3, .375);
+      oscr::QPainterAdapter ctx{painter, item, {}};
+      ctx.draw_pixel_rect(0., 4., 16., 1.);
+      painter.fillPath(ctx.path, Qt::white);
+      painter.end();
+      int rows{};
+      for(int y = 0; y < image.height(); ++y)
+      {
+        const int alpha = qAlpha(image.pixel(8, y));
+        CHECK((alpha == 0 || alpha == 255));
+        rows += alpha != 0;
+      }
+      CHECK(rows == scale);
     }
   });
 }

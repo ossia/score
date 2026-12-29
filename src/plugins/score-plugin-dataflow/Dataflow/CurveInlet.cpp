@@ -1,3 +1,4 @@
+#include <score/graphics/LiveWaveform.hpp>
 #include "CurveInlet.hpp"
 
 #include <Process/Commands/SetControlValue.hpp>
@@ -153,7 +154,7 @@ struct CurveItem
   Curve::ToolPalette* m_sm{};
   BasicToolPaletteInputDispatcher<Curve::Tool, Curve::ToolPalette, Curve::View>* m_disp{};
   QRectF m_rect{0., 0., 100., 60.};
-  std::vector<QLineF> peaks;
+  score::LiveWaveform waveform;
   float phase{-1}, position{-1};
   int divisions{};
 
@@ -245,15 +246,12 @@ struct CurveItem
 
     const auto& pen = skin.DarkGray.main.pen0;
     painter->save();
+    painter->setOpacity(painter->opacity() * .38);
+    waveform.draw(*painter, m_rect, painter->device()->devicePixelRatioF());
+    painter->restore();
+    painter->save();
     painter->translate(m_rect.topLeft());
     painter->scale(m_rect.width(),m_rect.height());
-    if(!peaks.empty())
-    {
-      auto wave = skin.Waveform1.color();
-      wave.setAlpha(96);
-      painter->setPen(QPen{wave, 1./peaks.size()});
-      painter->drawLines(peaks.data(),int(peaks.size()));
-    }
     if(phase >= 0.)
     {
       painter->setPen(QPen{skin.Light.color(),0});
@@ -363,13 +361,7 @@ CurvePreview curvePreview(QGraphicsItem& item)
   if(!curve) return {};
   return [curve](std::span<const float> lower, std::span<const float> upper, float phase, float position, int divisions) {
     if(!curve) return;
-    const auto n = std::min(lower.size(),upper.size());
-    curve->peaks.resize(n);
-    for(std::size_t k=0;k<n;++k)
-    {
-      double x = (k+.5)/n;
-      curve->peaks[k] = QLineF{x,.5-.5*lower[k],x,.5-.5*upper[k]};
-    }
+    curve->waveform.setPeaks(lower, upper);
     curve->phase = phase;
     curve->position = position;
     curve->divisions = std::clamp(divisions,0,128);

@@ -7,7 +7,11 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
+#include <Process/DocumentPlugin.hpp>
 #include <Process/ExecutionSetup.hpp>
+#include <Process/Focus/FocusDispatcher.hpp>
+#include <Process/ProcessContext.hpp>
 
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -27,12 +31,15 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QGraphicsScene>
+#include <QGraphicsSceneMouseEvent>
 
 #include <Avnd/Factories.hpp>
 #include <Crousti/Executor.hpp>
 #include <Crousti/ProcessModel.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <examples/Advanced/Audio/Retrigger.hpp>
+#include <examples/Advanced/Audio/Scratch.hpp>
 #include <examples/Advanced/Utilities/Counter.hpp>
 #include <examples/Advanced/Utilities/Enumerator.hpp>
 #include <examples/Helpers/ValueDelay.hpp>
@@ -41,6 +48,8 @@
 #include <examples/Advanced/Utilities/ArrayRecombiner.hpp>
 #include <examples/Advanced/Utilities/Spigot.hpp>
 #include <examples/Advanced/Utilities/Trigger.hpp>
+#include <examples/Advanced/Utilities/VoiceDistribute.hpp>
+#include <examples/Advanced/Utilities/VoiceSpread.hpp>
 #include <examples/Advanced/Synth/Wavecycle.hpp>
 #include <AvndProcesses/Queue.hpp>
 #include <AvndProcesses/Table.hpp>
@@ -1229,5 +1238,211 @@ TEST_CASE("Retrigger: independent clocks and choices, shared inspector", "[avnd]
       CHECK_FALSE(state.inputs.initial.sync);
       CHECK(state.inputs.initial.value == .375f);
     }
+  });
+}
+
+TEST_CASE("Voice Spread: edits and repeated cable values drive the same list", "[avnd][voices][execution]")
+{
+  with<ao::VoiceSpread>("0d65c299-08a6-42f3-956e-9963d0cafa1f", [](auto& e) {
+    using list = ao::voice::List;
+    CHECK(e.proc.category() == "Control/Polyphony");
+    REQUIRE(e.proc.inlets().size() == 18);
+    CHECK(e.tick() == ossia::value{list{.5f, 1.f}});
+    CHECK_FALSE(e.tick());
+    e.gui(1, 3);
+    CHECK(e.tick() == ossia::value{list{.5f, .75f, 1.f}});
+    e.gui_choice(2, "Below");
+    CHECK(e.tick() == ossia::value{list{.5f, .25f, 0.f}});
+    e.gui_choice(2, "Centered");
+    e.port(0, .25f);
+    CHECK(e.tick() == ossia::value{list{0.f, .25f, .5f}});
+    e.port(0, .25f);
+    CHECK(e.tick() == ossia::value{list{0.f, .25f, .5f}});
+    CHECK_FALSE(e.tick());
+    CHECK(e.control(0).value() == ossia::value{.5f});
+    e.gui_choice(3, "Absolute");
+    e.gui(0, 60.f);
+    e.gui(4, 12.f);
+    CHECK(e.tick() == ossia::value{list{48.f, 60.f, 72.f}});
+    e.gui_choice(2, "Manual");
+    CHECK(e.tick() == ossia::value{list{60.f, 60.f, 60.f}});
+    e.gui(16, list{0.f, .5f, 1.f});
+    CHECK(e.tick() == ossia::value{list{48.f, 60.f, 72.f}});
+    e.gui_choice(2, "Curve");
+    e.gui(17, list{list{ossia::vec2f{0.f, 1.f}, ossia::vec2f{1.f, 0.f}, 1.f}});
+    CHECK(e.tick() == ossia::value{list{72.f, 60.f, 48.f}});
+    e.gui_choice(2, "Random");
+    const auto a = e.tick();
+    REQUIRE(a);
+    e.gui_bang(15);
+    const auto b = e.tick();
+    REQUIRE(b);
+    CHECK(a != b);
+    CHECK_FALSE(e.tick());
+  });
+}
+
+TEST_CASE("Voice Distribute with Hold off: no phantom event, preserve payload, reset and resize", "[avnd][voices][execution]")
+{
+  with<ao::VoiceDistribute>("5ad78581-6694-40d6-ad41-2b9c9b8cb566", [](auto& e) {
+    using list = ao::voice::List;
+    REQUIRE(e.proc.inlets().size() == 10);
+    CHECK(e.control(9).name() == "Hold");
+    e.gui(9, false);
+    CHECK_FALSE(e.tick());
+    e.port(0, 0);
+    auto out = e.tick_all();
+    REQUIRE(out.size() == 2);
+    CHECK(out[0] == ossia::value{list{0, list{}}});
+    CHECK(out[1] == ossia::value{list{1, 0}});
+    e.port(0, "hello");
+    CHECK(e.tick() == ossia::value{list{list{}, "hello"}});
+    e.port(0, bang);
+    CHECK(e.tick() == ossia::value{list{bang, list{}}});
+    e.gui_bang(8);
+    CHECK_FALSE(e.tick());
+    e.port(0, bang);
+    CHECK(e.tick() == ossia::value{list{bang, list{}}});
+    e.gui(1, 3);
+    e.gui_choice(2, "Manual");
+    e.gui(3, 3);
+    e.port(0, list{.5f, 1});
+    CHECK(e.tick() == ossia::value{list{list{}, list{}, list{.5f, 1}}});
+    e.gui(1, 1);
+    e.port(0, bang);
+    CHECK(e.tick() == ossia::value{list{bang}});
+  });
+}
+
+TEST_CASE("Voice Distribute holds the last value of each destination by default", "[avnd][voices][execution]")
+{
+  with<ao::VoiceDistribute>("5ad78581-6694-40d6-ad41-2b9c9b8cb566", [](auto& e) {
+    using list = ao::voice::List;
+    e.gui(1, 4);
+    e.gui_choice(2, "Random");
+    e.gui(7, 69);
+    const ossia::value zeros{list{0.f, 0.f, 0.f, 0.f}};
+    const auto initial = e.tick_all();
+    REQUIRE(initial.size() == 2);
+    CHECK(initial[0] == zeros);
+    CHECK_FALSE(initial[1]);
+    CHECK_FALSE(e.tick());
+    auto dispatch = [&](float value, list expected, list mask) {
+      e.port(0, value);
+      const auto out = e.tick_all();
+      CHECK(out[0] == ossia::value{expected});
+      CHECK(out[1] == ossia::value{mask});
+    };
+    dispatch(.36f, {0.f, .36f, 0.f, 0.f}, {0, 1, 0, 0});
+    dispatch(.5f, {.5f, .36f, 0.f, 0.f}, {1, 0, 0, 0});
+    dispatch(.1f, {.5f, .1f, 0.f, 0.f}, {0, 1, 0, 0});
+    dispatch(.8f, {.5f, .1f, 0.f, .8f}, {0, 0, 0, 1});
+    e.gui_bang(8);
+    CHECK(e.tick() == zeros);
+    dispatch(.36f, {0.f, .36f, 0.f, 0.f}, {0, 1, 0, 0});
+  });
+}
+
+TEST_CASE("Voice Distribute resizes held values and switches back to sparse events", "[avnd][voices][execution]")
+{
+  with<ao::VoiceDistribute>("5ad78581-6694-40d6-ad41-2b9c9b8cb566", [](auto& e) {
+    using list = ao::voice::List;
+    CHECK(e.control(9).value() == ossia::value{true});
+    CHECK(e.tick() == ossia::value{list{0.f, 0.f}});
+    e.port(0, .4f);
+    CHECK(e.tick() == ossia::value{list{.4f, 0.f}});
+    e.port(0, .9f);
+    CHECK(e.tick() == ossia::value{list{.4f, .9f}});
+    e.gui(1, 1);
+    CHECK(e.tick() == ossia::value{list{.4f}});
+    e.gui(1, 3);
+    CHECK(e.tick() == ossia::value{list{.4f, 0.f, 0.f}});
+    e.gui_choice(2, "Manual");
+    e.gui(3, 2);
+    e.port(0, .7f);
+    CHECK(e.tick() == ossia::value{list{.4f, .7f, 0.f}});
+    e.port(0, 0.f);
+    CHECK(e.tick() == ossia::value{list{.4f, 0.f, 0.f}});
+    e.gui(9, false);
+    e.port(0, .3f);
+    CHECK(e.tick() == ossia::value{list{list{}, .3f, list{}}});
+    e.gui(9, true);
+    CHECK(e.tick() == ossia::value{list{0.f, 0.f, 0.f}});
+    e.gui_choice(2, "All");
+    e.port(0, .6f);
+    CHECK(e.tick() == ossia::value{list{.6f, .6f, .6f}});
+    e.gui_choice(2, "Euclidean");
+    e.gui(4, 0);
+    e.port(0, 1.f);
+    const auto rest = e.tick_all();
+    CHECK_FALSE(rest[0]);
+    CHECK(rest[1] == ossia::value{list{0, 0, 0}});
+    e.gui_choice(2, "Manual");
+    e.port(0, "hello");
+    CHECK(e.tick() == ossia::value{list{.6f, "hello", .6f}});
+  });
+}
+
+TEST_CASE("Scratch: grabbing the waveform resumes the interrupted glide", "[avnd][rhythm][scratch]")
+{
+  with<ao::Scratch>(QStringLiteral("29fef554-cd27-4513-947b-0147f6ed1773"), [](auto& e) {
+    auto& doc = score::IDocument::documentContext(e.proc);
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc, dfm, fd};
+    QGraphicsScene scene;
+    auto* parent = scene.addRect(QRectF{0., 0., 1200., 900.});
+    e.proc.setFoldMode(Process::FoldMode::Unfolded);
+    new Process::NodeItem{e.proc, pctx, TimeVal::fromMsecs(1000.), parent};
+    QApplication::processEvents();
+    QGraphicsItem* pad{};
+    for(auto* item : scene.items())
+    {
+      auto rect = item->boundingRect();
+      if(rect.height() == ao::rhythm::ScrubEdit::height() && rect.width() >= 320.
+         && item->acceptedMouseButtons().testFlag(Qt::LeftButton))
+        pad = item;
+    }
+    REQUIRE(pad);
+    REQUIRE(e.control(3).value() == ossia::value{.5f});
+    const auto mouse = [&](double x, bool down) {
+      QGraphicsSceneMouseEvent ev{
+          down ? QEvent::GraphicsSceneMousePress : QEvent::GraphicsSceneMouseRelease};
+      ev.setButton(Qt::LeftButton);
+      ev.setButtons(down ? Qt::LeftButton : Qt::NoButton);
+      ev.setPos({x, 60.});
+      ev.setScenePos(pad->mapToScene(ev.pos()));
+      scene.sendEvent(pad, &ev);
+      run_exec(e.plug);
+    };
+    auto& in = e.node.root_inputs()[0]->template cast<ossia::audio_port>();
+    auto& out = e.node.root_outputs()[0]->template cast<ossia::audio_port>();
+    const float rate = e.plug.context().execState->sampleRate;
+    e.gui(2, ossia::vec2f{.002f, 0.f});
+    e.gui(4, ossia::vec2f{16.f / rate, 0.f});
+    e.gui(8, ossia::vec2f{0.f, 0.f});
+    auto play = [&](int frames) {
+      in.set_channels(1);
+      in.channel(0).assign(frames, .375);
+      e.tick(-1, frames);
+      return out.channel(0)[0];
+    };
+    for(int i = 0; i < 8; ++i)
+      REQUIRE(play(64) == .375);
+    auto& fx = e.node.impl.effect.front();
+    const auto right = pad->boundingRect().width() - 1.;
+    mouse(right, true);
+    play(8);
+    CHECK(fx.grabbed);
+    CHECK(fx.outputs.position.value == .75f);
+    mouse(right, false);
+    CHECK(play(1) == .375);
+    CHECK_FALSE(fx.grabbed);
+    mouse(1., true);
+    play(1);
+    CHECK(fx.outputs.position.value == .703125f);
+    CHECK(fx.outputs.speed.value < 0.f);
+    mouse(1., false);
+    CHECK(play(1) == .375);
   });
 }

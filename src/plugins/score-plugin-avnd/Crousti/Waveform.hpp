@@ -11,6 +11,7 @@ class QPainter;
 class QRectF;
 namespace score
 {
+class LiveWaveform;
 struct DocumentContext;
 }
 
@@ -38,7 +39,10 @@ public:
   void
   draw(QPainter& painter, halp::waveform_view& view, const QRectF& rect, double dpr);
 
+  void draw(QPainter&, halp::live_waveform_view, const QRectF&, double dpr);
+
 private:
+  std::unique_ptr<score::LiveWaveform> m_live;
   struct Slot;
   QGraphicsItem& m_item;
   const score::DocumentContext* m_doc{};

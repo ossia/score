@@ -3,8 +3,10 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
+#include <Process/Dataflow/PortItem.hpp>
 
 #include <Control/Layout.hpp>
+#include <Crousti/CurveRow.hpp>
 #include <Crousti/LineEditRow.hpp>
 #include <Crousti/MessageBus.hpp>
 #include <Crousti/ControlViews.hpp>
@@ -199,6 +201,8 @@ static void setupRecursiveLayout(auto* new_l)
   {
     if constexpr(avnd::tag_hide_tabs<Item>)
       new_l->setTabBarVisible(false);
+    if constexpr(requires { Item::fit_current_page; })
+      new_l->setFitCurrentPage(true);
     [=]<typename... Ts>(avnd::typelist<Ts...> args) {
       (new_l->addTab(Ts::name()), ...);
     }(avnd::as_typelist<Item>{});
@@ -761,6 +765,11 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
     if constexpr(requires { Item::dynamic_size; })
       if(auto edit = qgraphicsitem_cast<score::QGraphicsLineEdit*>(lay.control))
         return *new LineEditRow{*lay.container, *edit};
+    if constexpr(requires { Item::curve_width(); Item::curve_height(); })
+      if(auto* row = dynamic_cast<score::EmptyRectItem*>(lay.container))
+        if(lay.control && Dataflow::curvePreview(*lay.control))
+          return *new CurveRow{
+              *row, *lay.control, {Item::curve_width(), Item::curve_height()}};
     return *lay.container;
   }
 
@@ -774,9 +783,8 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
       auto ports = proc.avnd_input_idx_to_model_ports(index);
       for(auto p : ports)
       {
-        auto [port, qitem] = makeInlet(p, presentationFor<Item>());
+        if(auto [port, qitem] = makeInlet(p, presentationFor<Item>()); port)
         {
-          SCORE_ASSERT(port);
           SCORE_ASSERT(qitem.container);
           setupControl(this->layout, port, qitem, item);
           setupItem(item, rowOf<Item>(qitem));
@@ -784,6 +792,10 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
             setupDependentControl<
                 std::remove_cvref_t<decltype(((inputs_type{}).*....*member))>>(
                 port, qitem, item);
+        }
+        else if(auto lay = makePort(*p, presentationFor<Item>()); lay.container)
+        {
+          setupItem(item, *lay.container);
         }
       }
     }
@@ -1033,7 +1045,7 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
         oscr::sendToTimeline(proc, doc, clip);
       };
     }
-    auto res = new oscr::CustomItem<Item&>{item};
+    auto* res = new oscr::CustomItem<Item&>{item};
     res->setDocument(this->doc);
     setupItem(item, *res);
     if constexpr(requires { Item::watched(); })
@@ -1089,13 +1101,27 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
         if(auto* port = qobject_cast<Process::ControlInlet*>(p))
         {
           auto qitem = new oscr::CustomControl<Item&>{item, *port, this->doc, *uiEdits};
+          qitem->setDocument(this->doc);
           Process::ControlLayout lay{.container = qitem};
+          QGraphicsItem* root = qitem;
           if(auto* f = portFactory.get(port->concreteKey()))
           {
-            lay.port_item = f->makePortItem(*port, this->doc, this->layout, &context);
+            if constexpr(requires { Item::show_port_label; })
+            {
+              auto* column = new score::GraphicsVBoxLayout{this->layout};
+              createdLayouts.push_back(column);
+              column->setPadding(2.);
+              column->setSpacing(2.);
+              lay = f->makeLabelItem(*port, this->doc, column, &context);
+              qitem->setParentItem(column);
+              lay.control = qitem;
+              root = column;
+            }
+            else
+              lay.port_item = f->makePortItem(*port, this->doc, this->layout, &context);
           }
           setupControl(this->layout, port, lay, item);
-          setupItem(item, *qitem);
+          setupItem(item, *root);
         }
       }
     }
@@ -1189,6 +1215,10 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
                     "Tabs use either a UI selection or a control model");
       auto* tabs = static_cast<score::GraphicsTabLayout*>(new_l);
       auto selection = selectionNamed(Item::selection());
+      if constexpr(requires {
+                     rootUi->bind_selection(Item::selection(), std::function<void(int)>{});
+                   })
+        rootUi->bind_selection(Item::selection(), [selection](int i) { selection->select(i); });
       selection->listen([guard = QPointer<score::GraphicsTabLayout>{tabs}](int i) {
         if(guard)
           guard->setCurrentIndex(i);

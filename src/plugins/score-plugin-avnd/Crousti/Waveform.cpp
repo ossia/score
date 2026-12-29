@@ -1,4 +1,5 @@
 #include "Waveform.hpp"
+#include <score/graphics/LiveWaveform.hpp>
 
 #include <Media/MediaFileHandle.hpp>
 #include <Media/Sound/WaveformRenderer.hpp>
@@ -24,6 +25,15 @@ CustomItemWaveforms::CustomItemWaveforms(QGraphicsItem& item) noexcept
 }
 
 CustomItemWaveforms::~CustomItemWaveforms() = default;
+
+void CustomItemWaveforms::draw(
+    QPainter& painter, halp::live_waveform_view view, const QRectF& rect, double dpr)
+{
+  if(!m_live)
+    m_live = std::make_unique<score::LiveWaveform>();
+  m_live->setPeaks(view.minimum, view.maximum);
+  m_live->draw(painter, rect, dpr);
+}
 
 void CustomItemWaveforms::draw(
     QPainter& painter, halp::waveform_view& view, const QRectF& rect, double dpr)
