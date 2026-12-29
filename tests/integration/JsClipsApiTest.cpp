@@ -10,9 +10,12 @@
 #include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Audio/AudioTick.hpp>
+#include <Audio/Settings/Model.hpp>
 #include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Track/TrackModel.hpp>
 #include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
 #include <JS/Qml/EditContext.hpp>
 #include <JS/Qml/Handle.hpp>
@@ -35,6 +38,9 @@
 #include <score_test/Project.hpp>
 #include <score_test/Recording.hpp>
 #include <score_test/Scriptable.hpp>
+
+#include <atomic>
+#include <vector>
 
 namespace
 {
@@ -1860,5 +1866,143 @@ Score.addScene(inner, "One");
       CHECK(!b.box->executing());
     }
     b.stop();
+  });
+}
+
+namespace
+{
+// Only the document's play tick calls this action, after the main gain.
+// Keep it with the document even if a REQUIRE unwinds during playback.
+struct BarOutput final : QObject, Execution::ExecutionAction
+{
+  SCORE_CONCRETE("cc7a1896-fbc4-4af3-b779-74a7cea0936d")
+public:
+  BarOutput(Execution::DocumentPlugin& exec, int rate)
+      : QObject{&exec}
+      , bar{2LL * rate}
+      , until{27LL * rate / 10} // 2700 ms
+  {
+    exec.registerAction(*this);
+  }
+
+  const int64_t bar, until;
+  int64_t frames{}, bass{-1}, drums{-1}, offset{-1}, block{};
+  float first{}, second{}, hit{};
+  bool continuous{true};
+  std::atomic_bool done{};
+
+  void endTick(const ossia::audio_tick_state& t) override
+  {
+    if(done.load(std::memory_order_relaxed))
+      return;
+    const auto n = int64_t(t.frames);
+    if(t.n_out != 2 || Audio::execution_samples.load(std::memory_order_relaxed) != frames + n)
+      continuous = false;
+    else
+    {
+      for(int64_t i = 0; i < n; ++i)
+      {
+        if(bass < 0 && t.outputs[0][i] != 0.f)
+        {
+          bass = frames + i;
+          offset = i;
+          block = n;
+          first = t.outputs[0][i];
+        }
+        if(frames + i == bar + 1)
+          second = t.outputs[0][i];
+        if(drums < 0 && t.outputs[1][i] != 0.f)
+        {
+          drums = frames + i;
+          hit = t.outputs[1][i];
+        }
+      }
+    }
+    frames += n;
+    if(!continuous || frames >= until)
+      done.store(true, std::memory_order_release);
+  }
+};
+}
+
+TEST_CASE("Removing Drums leaves Bass on the next bar of the finished box",
+          "[js][clips][scenes][bassclock]")
+{
+  const bool removeDrums = GENERATE(false, true);
+  CAPTURE(removeDrums);
+  score::test::run_in_gui_app([=](const score::GUIApplicationContext& ctx) {
+    BoxOfScenes b{ctx, false};
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    REQUIRE(rate > 0);
+    // Bass on the left, Drums on the right, so a simultaneous ghost cannot hide.
+    for(int channel : {0, 1})
+    {
+      const auto path = b.dir.filePath(channel ? "right.wav" : "left.wav");
+      drwav_data_format fmt{drwav_container_riff, DR_WAVE_FORMAT_IEEE_FLOAT, 2,
+                            drwav_uint32(rate), 32};
+      std::vector<float> signal(2 * rate);
+      for(int i = 0; i < rate; ++i)
+        signal[2 * i + channel] = channel ? 0.5f : (i == 1 ? 0.125f : 0.25f);
+      drwav wav{};
+      REQUIRE(drwav_init_file_write(&wav, path.toStdString().c_str(), &fmt, nullptr));
+      const auto written = drwav_write_pcm_frames(&wav, rate, signal.data());
+      drwav_uninit(&wav);
+      REQUIRE(written == drwav_uint64(rate));
+    }
+    b.run(R"JS(
+Score.addLane(l, 'Bass'); var d = Score.createClip(l, 1, 0, 5000);
+Score.createProcess(Score.content(c), 'Sound file', dir + '/right.wav');
+Score.createProcess(Score.content(d), 'Sound file', dir + '/left.wav');
+)JS");
+    REQUIRE(b.launcher->lanes().size() == 2);
+    const auto drums = b.clip->lane();
+    const auto removed = b.clip->id();
+    REQUIRE(b.launcher->lanes().front().id == drums);
+    const auto bass = b.launcher->lanes()[1].id;
+    const auto* d = b.launcher->at(bass, b.box->scenes()->scenes[0].id);
+    REQUIRE(d);
+    const auto survivor = d->id();
+    REQUIRE(survivor != removed);
+    auto& exec = b.doc->context().plugin<Execution::DocumentPlugin>();
+    const auto* out = new BarOutput{exec, rate};
+    b.play();
+    REQUIRE(Audio::execution_sample_rate.load() == rate);
+    REQUIRE(score::test::spin_until([&] { return b.now() > 700.; }));
+    REQUIRE(Scenario::coming(*b.box) == Scenario::Coming::Over);
+    b.ask(Way::Clip);
+    b.run("Score.launch(d);");
+    score::test::spin(100);
+    REQUIRE(b.waits(Way::Clip));
+    REQUIRE(b.launcher->status(bass).waiting == survivor);
+    if(removeDrums)
+      b.run("Score.removeLane(l, 0);");
+    REQUIRE(Audio::execution_samples.load() < out->bar);
+    score::test::spin(100);
+    if(removeDrums)
+    {
+      REQUIRE(b.launcher->lanes().size() == 1);
+      REQUIRE(b.launcher->lanes().front().id == bass);
+      REQUIRE(b.launcher->clips.find(removed) == b.launcher->clips.end());
+    }
+    REQUIRE(b.launcher->status(bass).waiting == survivor);
+    const double gui = b.starts(2700.);
+    const auto submitted = Audio::execution_samples.load();
+    CAPTURE(gui, submitted, rate);
+    CHECK(gui != 0.);
+    CHECK(score::test::spin_until([&] {
+      return b.launcher->status(bass).playing == survivor
+             && (removeDrums || b.launcher->status(drums).playing == removed);
+    }, 1500));
+    REQUIRE(score::test::spin_until(
+        [&] { return out->done.load(std::memory_order_acquire); }));
+    b.stop();
+    CAPTURE(out->frames, out->bar, out->bass, out->drums, out->offset, out->block);
+    REQUIRE(out->continuous);
+    CHECK(out->bass == out->bar);
+    CHECK(out->first == 0.25f);
+    CHECK(out->second == 0.125f);
+    CHECK(out->drums == (removeDrums ? -1 : out->bar));
+    if(!removeDrums)
+      CHECK(out->hit == 0.5f);
   });
 }
