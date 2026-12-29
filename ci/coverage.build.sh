@@ -34,10 +34,13 @@ mkdir -p build
     -DSCORE_TESTING_GPU_LOCK=OFF \
     -DSCORE_PCH=0 \
     -DCMAKE_UNITY_BUILD=1 \
+    -DSCORE_COMPILE_JOBS=6 \
+    -DSCORE_HEAVY_COMPILE_JOBS=2 \
     -DSCORE_DYNAMIC_PLUGINS=1 \
     ${CMAKEFLAGS:-} || exit 1
 
-  cmake --build . || exit 1
+  # Cap all Ninja work, including links and generators outside the compile pools.
+  cmake --build . --parallel 8 || exit 1
 ) || exit 1
 
 # Run the instrumented ctest suite. Software GL (llvmpipe), dummy audio, and a
