@@ -34,6 +34,7 @@
 #include <score/serialization/VisitorCommon.hpp>
 #include <score/tools/DeleteAll.hpp>
 #include <score/tools/File.hpp>
+#include <score/tools/FileCompanions.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash.hpp>
@@ -331,9 +332,7 @@ void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
 
 QString ProcessModel::uiPathFor(const QString& qmlPath) noexcept
 {
-  if(!qmlPath.endsWith(".qml", Qt::CaseInsensitive))
-    return {};
-  return qmlPath.chopped(3) + QStringLiteral("ui.qml");
+  return score::detail::qmlUiPath(qmlPath);
 }
 
 QmlSource ProcessModel::readProgramFromFile(const QString& qmlPath) noexcept

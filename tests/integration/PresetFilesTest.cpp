@@ -462,6 +462,121 @@ TEST_CASE("What a preset stores of its files", "[presets][files]")
     CHECK(contents(presets + "/Drums/kit/wav/snare.wav") == "snare");
   }
 
+  SECTION("only the UI of a shortened script follows its new name")
+  {
+    const QString stem(93, 'a');
+    const QString placed = stem.chopped(1);
+    const QString source = root + "/kit/";
+    const QString folder = presets + "/Drums/kit/";
+    const QString main = source + stem + ".qml";
+    const QString ui = stem + ".ui.qml";
+    const QString other = "lib/" + ui;
+    score::test::write_file(main, "script");
+    score::test::write_file(source + ui, "ui");
+    score::test::write_file(source + other, "component");
+    score::test::write_file(source + "Other.ui.qml", "other");
+    std::vector<Process::PresetFile> files{
+        {.path = main,
+         .kind = score::FileKind::Script,
+         .companions = {other, ui, "Other.ui.qml"}}};
+    const auto data = json(QStringLiteral(R"({"Root":"%1"})").arg(main));
+    const auto expected = [&](const QString& dir, const QString& name) {
+      return json(
+          QStringLiteral(R"({"Root":"<PRESET>:Drums/%1/%2.qml"})").arg(dir, name));
+    };
+    const auto copy = [&] { return store(data, files, PresetFileMode::Copy); };
+
+    SECTION("repeated preset and content saves share the complete copy")
+    {
+      REQUIRE(copy() == expected("kit", placed));
+      CHECK(contents(folder + placed + ".ui.qml") == "ui");
+      CHECK_FALSE(QFileInfo::exists(folder + ui));
+      CHECK(contents(folder + other) == "component");
+      CHECK(contents(folder + "Other.ui.qml") == "other");
+      CHECK(copy() == expected("kit", placed));
+      Process::PresetCopies copies;
+      CHECK(
+          Process::storeContentFiles(
+              data, presets + "/Drums.layer", files, PresetFileMode::Copy, roots, copies,
+              error)
+          == expected("kit", placed));
+      CHECK_FALSE(QFileInfo::exists(presets + "/Drums/kit (1)"));
+    }
+
+    SECTION("a stranded old UI cannot mask a conflicting destination")
+    {
+      score::test::write_file(folder + placed + ".qml", "script");
+      score::test::write_file(folder + ui, "ui");
+      score::test::write_file(folder + placed + ".ui.qml", "decoy");
+      score::test::write_file(folder + other, "component");
+      score::test::write_file(folder + "Other.ui.qml", "other");
+      REQUIRE(copy() == expected("kit (1)", placed));
+      CHECK(contents(folder + placed + ".ui.qml") == "decoy");
+      CHECK(contents(presets + "/Drums/kit (1)/" + placed + ".ui.qml") == "ui");
+      CHECK(copy() == expected("kit (1)", placed));
+      score::test::write_file(source + other, "changed");
+      CHECK(copy() == expected("kit (2)", placed));
+    }
+
+    SECTION("removing the UI does not revive it from a previous copy")
+    {
+      REQUIRE(copy() == expected("kit", placed));
+      REQUIRE(QFile::remove(source + ui));
+      std::erase(files.front().companions, ui);
+      CHECK(copy() == expected("kit (1)", placed));
+      CHECK_FALSE(QFileInfo::exists(presets + "/Drums/kit (1)/" + placed + ".ui.qml"));
+    }
+
+#if !defined(_WIN32)
+    SECTION("the UI belongs to the name used to open a linked script")
+    {
+      const QString alias = source + "Alias.qml";
+      REQUIRE(QFile::link(main, alias));
+      score::test::write_file(source + "Alias.ui.qml", "second");
+      files.push_back(
+          {.path = alias,
+           .kind = score::FileKind::Script,
+           .companions = {"Alias.ui.qml"}});
+      const auto both = json(QStringLiteral(R"(["%1","%2"])").arg(main, alias));
+      REQUIRE(store(both, files, PresetFileMode::Copy));
+      CHECK(contents(folder + placed + ".ui.qml") == "ui");
+      CHECK(contents(presets + "/Drums/kit (1)/Alias.ui.qml") == "second");
+    }
+
+    SECTION("a link to the original UI is not an independent copy")
+    {
+      REQUIRE(copy() == expected("kit", placed));
+      const QString path = folder + placed + ".ui.qml";
+      REQUIRE(QFile::remove(path));
+      REQUIRE(QFile::link(source + ui, path));
+      CHECK(copy() == expected("kit (1)", placed));
+      CHECK(QFileInfo{path}.isSymLink());
+    }
+
+    SECTION("a link cannot redirect the bundle outside the preset folder")
+    {
+      REQUIRE(QFile::link(root + "/a", presets + "/Drums"));
+      CHECK_FALSE(copy());
+      CHECK_FALSE(error.isEmpty());
+      CHECK(everything_in(root + "/a") == QStringList{"kick.wav"});
+      CHECK(store(data, files, PresetFileMode::Keep));
+    }
+#endif
+
+    SECTION("an independent import occupies the shortened UI name")
+    {
+      const QString imported = placed + ".ui.qml";
+      score::test::write_file(source + imported, "import");
+      files.front().companions.push_back(imported);
+      const QString alternative = placed + " (1)";
+      REQUIRE(copy() == expected("kit", alternative));
+      CHECK(contents(folder + imported) == "import");
+      CHECK(contents(folder + alternative + ".qml") == "script");
+      CHECK(contents(folder + alternative + ".ui.qml") == "ui");
+      CHECK(copy() == expected("kit", alternative));
+    }
+  }
+
   SECTION("a copy that fails leaves nothing, not even those made before")
   {
     std::vector<Process::PresetFile> files{

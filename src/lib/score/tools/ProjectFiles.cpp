@@ -1,6 +1,7 @@
 #include <score/tools/ProjectFiles.hpp>
 
 #include <score/serialization/JSONParseFlags.hpp>
+#include <score/tools/FileCompanions.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -10,6 +11,7 @@
 #include <QObject>
 #include <QSettings>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/json.hpp>
 
 #include <algorithm>
@@ -663,8 +665,9 @@ FilePlacement::Placement FilePlacement::place(
     const std::vector<QString>& companions)
 {
   const QFileInfo src{absoluteSource};
+  // Two links to one script can have different UIs and imports beside them.
   QString key = src.canonicalFilePath();
-  if(key.isEmpty())
+  if(key.isEmpty() || (kind == FileKind::Script && !companions.empty()))
     key = src.absoluteFilePath();
 
   if(const auto it = m_placed.constFind(key); it != m_placed.constEnd())
@@ -728,19 +731,50 @@ FilePlacement::Placement FilePlacement::placeWithCompanions(
 {
   const QFileInfo src{canonicalSource};
   const QDir sourceDir = src.dir();
-  const QString name = sanitizeFileName(src.fileName());
+  QString name = sanitizeFileName(src.fileName());
+  detail::CompanionNames names{kind, src.fileName(), name};
+  if(!names.sourceUi.isEmpty())
+  {
+    // Sanitizing the script can put either half on top of a literal import.
+    // Move the pair together, never the import.
+    const auto conflicts = [&](const QString& rel) {
+      if(rel == names.sourceUi)
+        return false;
+      const QString first = rel.section('/', 0, 0);
+      return first.compare(name, Qt::CaseInsensitive) == 0
+             || first.compare(names.destinationUi, Qt::CaseInsensitive) == 0;
+    };
+    const QString stem = name.chopped(4);
+    for(int i = 1; ossia::any_of(companions, conflicts); ++i)
+    {
+      name = stem + QStringLiteral(" (%1).qml").arg(i);
+      names.destinationUi = detail::qmlUiPath(name);
+    }
+  }
   const QString folder = sanitizeFileName(
       sourceDir.isRoot() ? src.completeBaseName() : sourceDir.dirName());
   const QString base
       = m_opts.useKindSubfolders ? m_root + '/' + mediaSubfolder(kind) : m_root;
 
   const auto holdsTheSameFiles = [&](const QString& dir) {
-    if(!sameFileContents(canonicalSource, dir + '/' + name))
+    const auto matches = [&](const QString& from, const QString& to) {
+      // A link out of the bundle will break when the originals go away.
+      if(!names.sourceUi.isEmpty()
+         && !isUnderFolder(QFileInfo{to}.canonicalFilePath(), dir))
+        return false;
+      return sameFileContents(from, to);
+    };
+    if(!matches(canonicalSource, dir + '/' + name))
+      return false;
+    // A previous copy with a UI is not a match for a script without one.
+    if(!names.sourceUi.isEmpty() && !ossia::contains(companions, names.sourceUi)
+       && QFileInfo::exists(dir + '/' + names.destinationUi))
       return false;
     for(const QString& rel : companions)
     {
       const QString from = sourceDir.filePath(rel);
-      if(QFileInfo::exists(from) && !sameFileContents(from, dir + '/' + rel))
+      if(QFileInfo::exists(from)
+         && !matches(from, dir + '/' + names.destinationFor(rel)))
         return false;
     }
     return true;

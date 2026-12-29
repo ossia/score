@@ -3,6 +3,7 @@
 #include <Process/Process.hpp>
 
 #include <score/serialization/JSONVisitor.hpp>
+#include <score/tools/FileCompanions.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
@@ -216,10 +217,12 @@ static std::optional<Preset> storeFiles(
       score::ConsolidateOptions{.useKindSubfolders = false}};
 
   const auto copy = [&](const PresetFile& f) -> std::optional<QString> {
+    if(!score::isUnderFolder(placement.projectFolder(), folder))
+    {
+      error = QObject::tr("%1 is outside of %2").arg(placement.projectFolder(), folder);
+      return {};
+    }
     const auto companions = f.allCompanions();
-    const auto placed = placement.place(f.path, f.kind, companions);
-    const QDir from = QFileInfo{f.path}.dir();
-    const QDir to = QFileInfo{placed.destination}.dir();
     for(const QString& rel : companions)
       if(!score::isContainedRelativePath(rel))
       {
@@ -229,13 +232,18 @@ static std::optional<Preset> storeFiles(
         return {};
       }
 
+    const auto placed = placement.place(f.path, f.kind, companions);
     if(!placed.reused && !placed.alreadyInProject)
     {
+      const QFileInfo source{f.path}, destination{placed.destination};
+      const QDir from = source.dir(), to = destination.dir();
+      const score::detail::CompanionNames names{
+          f.kind, source.fileName(), destination.fileName()};
       if(!copies.copy(f.path, placed.destination, error))
         return {};
       for(const QString& rel : companions)
         if(const QString c = from.filePath(rel); QFileInfo{c}.isFile())
-          if(!copies.copy(c, to.filePath(rel), error))
+          if(!copies.copy(c, to.filePath(names.destinationFor(rel)), error))
             return {};
     }
     return score::presetPathTo(placed.destination, presetFile);
