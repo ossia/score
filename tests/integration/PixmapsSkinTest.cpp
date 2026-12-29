@@ -7,6 +7,7 @@
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
+#include <score/widgets/FormColumns.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <Process/LiveTake.hpp>
@@ -262,6 +263,10 @@ TEST_CASE("The buttons of the score have one color for on, one for off", "[integ
 TEST_CASE("A button that is not available is grey", "[integration][skin]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    // At rest an auto-raised button has no tile. Check both the window and
+    // the raised interval inspector header that carries Full view.
+    const int window = qGray(QApplication::palette().color(QPalette::Window).rgb());
+    const int header = qGray(Inspector::raised(QWidget{}, 0.06).rgb());
     const auto off = QStringLiteral(":/icons/fullview_off.png");
     const auto on = QStringLiteral(":/icons/fullview_on.png");
     for(const auto& icon : {makeIcons(on, on, off, off), makeIcons(on, off, off)})
@@ -271,6 +276,12 @@ TEST_CASE("A button that is not available is grey", "[integration][skin]")
             QImage::Format_ARGB32);
       };
       const auto normal = image(QIcon::Normal), disabled = image(QIcon::Disabled);
+      const auto checked = image(QIcon::Normal, QIcon::On);
+      REQUIRE(disabled.size() == normal.size());
+      REQUIRE(!checked.isNull());
+      REQUIRE(checked != normal);
+      CHECK(disabled != normal);
+      CHECK(disabled != checked);
       // Also when it is on
       CHECK(image(QIcon::Disabled, QIcon::On) == disabled);
       int seen = 0;
@@ -280,7 +291,14 @@ TEST_CASE("A button that is not available is grey", "[integration][skin]")
           {
             seen++;
             CHECK(qAlpha(disabled.pixel(x, y)) == 255);
-            CHECK(qGray(disabled.pixel(x, y)) < qGray(normal.pixel(x, y)) - 60);
+            const int ink = qGray(normal.pixel(x, y));
+            const int grey = qGray(disabled.pixel(x, y));
+            for(const int ground : {window, header})
+            {
+              const int direction = ink > ground ? 1 : -1;
+              CHECK(direction * (grey - ground) > 0);
+              CHECK(direction * (ink - grey) > 60);
+            }
           }
       CHECK(seen > 0);
     }
