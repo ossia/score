@@ -1,11 +1,14 @@
 // A snippet of the library dragged to a scenario, a box or what holds processes: added,
 // or with Ctrl what is asked.
 
+#include <Library/LibraryInterface.hpp>
+#include <Library/LibrarySettings.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessTreeView.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <Library/Snippet.hpp>
 
+#include <Effect/EffectLayer.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
@@ -25,14 +28,17 @@
 
 #include <score/document/DocumentInterface.hpp>
 #include <score/serialization/JSONVisitor.hpp>
+#include <score/tools/FilePath.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
 #include <QApplication>
 #include <QDropEvent>
+#include <QFile>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -40,7 +46,9 @@
 #include <utility>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Box.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/DropChooser.hpp>
 #include <score_test/Events.hpp>
@@ -98,6 +106,20 @@ struct Fixture
     doc.commandStack().undo();
     settle();
     mime.setUrls({QUrl::fromLocalFile(*file)});
+  }
+
+  QPointF timelinePoint() const
+  {
+    const Scenario::ScenarioPresenter* sp{};
+    for(auto* item : gv.scene()->items())
+      if(item->type() == Scenario::ScenarioView::Type)
+        if(auto p = static_cast<const Scenario::ScenarioView*>(item)->presenter();
+           p && &p->model() == &scenario)
+          sp = p;
+    REQUIRE(sp);
+    const auto& view = sp->view();
+    return view.mapToScene(
+        {view.boundingRect().width() * 0.7, view.boundingRect().height() * 0.8});
   }
 
   void drop(QPointF scenePos)
@@ -174,19 +196,120 @@ TEST_CASE("A snippet dropped in a scenario", "[integration][snippets][drop][gui]
     f.snippet();
     f.box(0.1, 1);
 
-    const Scenario::ScenarioPresenter* sp{};
-    for(auto* item : f.gv.scene()->items())
-      if(item->type() == Scenario::ScenarioView::Type)
-        if(auto p = static_cast<const Scenario::ScenarioView*>(item)->presenter();
-           p && &p->model() == &f.scenario)
-          sp = p;
-    REQUIRE(sp);
-    const auto& view = sp->view();
-    const QPointF at = view.mapToScene(
-        {view.boundingRect().width() * 0.7, view.boundingRect().height() * 0.8});
     f.check(
-        at, {"Add its content to this one", "Replace the content of this one"}, 1, 1,
+        f.timelinePoint(), {"Add its content to this one", "Replace the content of this one"},
+        1, 1,
         [&] { return int(f.scenario.intervals.size()); });
+  });
+}
+
+TEST_CASE(
+    "A copied snippet or layer finds its sound after moving the kit",
+    "[integration][snippets][files][drop][gui]")
+{
+  const bool layer = GENERATE(false, true);
+  CAPTURE(layer);
+  score::test::run_in_gui_app([layer](const score::GUIApplicationContext& ctx) {
+    const UuidKey<Process::ProcessModel> looper{"a0ad4227-ac3d-448b-a19b-19581ed4e2c6"};
+    if(!ctx.interfaces<Process::ProcessFactoryList>().get(looper))
+      SKIP("Fx not built");
+    auto& settings = ctx.settings<Library::Settings::Model>();
+    const auto previous = settings.getPresetFiles();
+    const auto restore = qScopeGuard([&] { settings.setPresetFiles(previous); });
+    settings.setPresetFiles("Copy");
+
+    QTemporaryDir tmp;
+    REQUIRE(tmp.isValid());
+    const QString root = score::test::canonical(tmp.path());
+    const QString kick = root + "/source/kick.wav";
+    score::test::write_wav(kick, 0.05, 0x11);
+    score::test::write_wav(root + "/target/kick.wav", 0.05, 0x22);
+    QFile original{kick};
+    REQUIRE(original.open(QIODevice::ReadOnly));
+    const auto sound = original.readAll();
+    original.close();
+
+    auto* source = score::test::project_document(ctx, root + "/source");
+    auto& box = score::test::box_with_process(*source, looper, {});
+    REQUIRE(box.processes.size() == 1);
+    auto& process = *box.processes.begin();
+    auto* file = score::test::file_control(process);
+    REQUIRE(file);
+    file->setValue(score::relativizeFilePath(kick, source->context()).toStdString());
+    REQUIRE(score::test::control_string(*file) == "<PROJECT>:kick.wav");
+
+    const QDir kit{root + "/kit"};
+    REQUIRE(QDir{}.mkpath(kit.path()));
+    const auto& handlers = ctx.interfaces<Library::LibraryInterfaceList>();
+    if(!layer)
+    {
+      auto* handler = handlers.get(Scenario::ScenarioLibraryHandler::static_concreteKey());
+      REQUIRE(handler);
+      JSONReader r;
+      box.selection.set(true);
+      Scenario::copySelectedScenarioElements(r, score::test::base_scenario(*source));
+      box.selection.set(false);
+      QMimeData mime;
+      mime.setData(score::mime::scenariodata(), r.toByteArray());
+      REQUIRE(handler->onDrop(mime, -1, -1, kit));
+    }
+    else
+    {
+      auto* handler = handlers.get(Scenario::SlotLibraryHandler::static_concreteKey());
+      REQUIRE(handler);
+      const auto mime = score::test::process_drag(process, true);
+      REQUIRE(handler->onDrop(*mime, -1, -1, kit));
+    }
+    settle();
+    const auto files = kit.entryList(QDir::Files);
+    REQUIRE(files.size() == 1);
+    const QString moved = root + "/moved";
+    REQUIRE(QDir{}.rename(kit.path(), moved));
+    REQUIRE(QFile::remove(kick));
+    const QFileInfo content{moved + "/" + files.front()};
+    REQUIRE(content.suffix() == (layer ? "layer" : "scenario"));
+    const QString expected = moved + "/" + content.completeBaseName() + "/kick.wav";
+
+    // The target has its own, different kick.wav. Opening a file is not enough.
+    const auto check = [&](score::Document& doc) {
+      auto& scenario = score::test::base_scenario(doc);
+      REQUIRE(scenario.intervals.size() == 1);
+      auto& itv = *scenario.intervals.begin();
+      REQUIRE(itv.processes.size() == 1);
+      auto& p = *itv.processes.begin();
+      REQUIRE(p.concreteKey() == looper);
+      const auto* in = score::test::file_control(p);
+      REQUIRE(in);
+      const QString path
+          = score::locateFilePath(score::test::control_string(*in), doc.context());
+      CHECK(path == expected);
+      QFile loaded{path};
+      REQUIRE(loaded.open(QIODevice::ReadOnly));
+      CHECK(loaded.readAll() == sound);
+    };
+    auto* target = score::test::project_document(ctx, root + "/target");
+    {
+      Fixture f{*target};
+      REQUIRE(f.scenario.intervals.empty());
+      auto& stack = target->commandStack();
+      const auto before = stack.currentIndex();
+      f.mime.setUrls({QUrl::fromLocalFile(content.filePath())});
+      f.drop(f.timelinePoint());
+      REQUIRE(stack.currentIndex() == before + 1);
+      check(*target);
+      stack.undo();
+      settle();
+      REQUIRE(stack.currentIndex() == before);
+      REQUIRE(f.scenario.intervals.empty());
+      stack.redo();
+      settle();
+      check(*target);
+    }
+    REQUIRE(ctx.docManager.saveDocument(*target));
+    REQUIRE(ctx.docManager.closeDocument(ctx, *target));
+    auto* reopened = ctx.docManager.loadFile(ctx, root + "/target/project.score");
+    REQUIRE(reopened);
+    check(*reopened);
   });
 }
 

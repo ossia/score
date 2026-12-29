@@ -49,6 +49,30 @@ SCORE_PLUGIN_LIBRARY_EXPORT
 bool saveDroppedPreset(
     NewPreset preset, std::function<void(const Process::Preset&)> done);
 
+//! Content saved from a score, that is in no file yet: a snippet, a layer
+struct NewContent
+{
+  //! A JSON object. Its paths are those of the document of `roots`.
+  QByteArray json;
+  //! Where to write it
+  QString file;
+  //! The user named it: its folder is made, and a file that is there replaced. Else this
+  //! one has another name, in a folder that has to exist.
+  bool named{};
+  std::vector<Process::PresetFile> files;
+  score::PathRoots roots;
+};
+
+//! As saveNewPreset, the settings are the same: see Process::storeContentFiles for the
+//! difference. Returns the file written.
+SCORE_PLUGIN_LIBRARY_EXPORT
+std::optional<QString> saveNewContent(const NewContent& content);
+
+//! The same for one that is dropped, whose question waits for the end of the drag.
+//! False if it was not saved.
+SCORE_PLUGIN_LIBRARY_EXPORT
+bool saveDroppedContent(NewContent content);
+
 //! The data of PresetItemModel::newPresetMime
 SCORE_PLUGIN_LIBRARY_EXPORT
 QByteArray newPresetData(const Process::ProcessModel& proc);

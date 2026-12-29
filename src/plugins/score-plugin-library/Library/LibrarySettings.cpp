@@ -207,8 +207,8 @@ View::View()
   m_PresetFiles->addItem(tr("Keep them where they are"), QStringLiteral("Keep"));
   score::setHelp(
       m_PresetFiles,
-      tr("When a preset is saved, what to do with the files it uses that are neither "
-         "beside it nor in the library."));
+      tr("When a preset, a snippet or a layer is saved, what to do with the files it "
+         "uses that are neither beside it nor in the library."));
   lay->addRow(tr("Files of saved presets"), m_PresetFiles);
   connect(m_PresetFiles, &QComboBox::currentIndexChanged, this, [this](int i) {
     PresetFilesChanged(m_PresetFiles->itemData(i).toString());

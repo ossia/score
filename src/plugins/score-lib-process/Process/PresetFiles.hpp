@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace Process
@@ -54,6 +55,9 @@ enum class PresetFileMode
 SCORE_LIB_PROCESS_EXPORT
 std::vector<PresetFile>
 presetFiles(const ProcessModel& proc, const score::PathRoots& roots);
+SCORE_LIB_PROCESS_EXPORT
+std::vector<PresetFile> presetFiles(
+    std::span<const ProcessModel* const> processes, const score::PathRoots& roots);
 
 struct PresetFilesElsewhere
 {
@@ -92,4 +96,19 @@ std::optional<Preset> storePresetFiles(
     const Preset& preset, const QString& presetFile,
     const std::vector<PresetFile>& files, PresetFileMode mode,
     const score::PathRoots& roots, PresetCopies& copies, QString& error);
+
+//! The same for content saved from a score, a snippet or a layer, which is a JSON
+//! object: its copies are <PRESET>: paths, and what is kept where it is has an absolute
+//! path, never one of the project.
+SCORE_LIB_PROCESS_EXPORT
+std::optional<QByteArray> storeContentFiles(
+    const QByteArray& json, const QString& contentFile,
+    const std::vector<PresetFile>& files, PresetFileMode mode,
+    const score::PathRoots& roots, PresetCopies& copies, QString& error);
+
+//! Such content as read from `contentFile`, for the document of `roots`. Byte for byte
+//! if it was saved before, or without a file.
+SCORE_LIB_PROCESS_EXPORT
+QByteArray loadContentFiles(
+    const QByteArray& json, const QString& contentFile, const score::PathRoots& roots);
 }

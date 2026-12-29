@@ -2,6 +2,8 @@
 #include <Process/PresetFiles.hpp>
 #include <Process/Process.hpp>
 
+#include <score/serialization/JSONVisitor.hpp>
+
 #include <ossia/detail/algorithms.hpp>
 
 #include <QDir>
@@ -13,6 +15,13 @@ namespace Process
 {
 std::vector<PresetFile>
 presetFiles(const ProcessModel& proc, const score::PathRoots& roots)
+{
+  const ProcessModel* const process = &proc;
+  return presetFiles({&process, 1}, roots);
+}
+
+std::vector<PresetFile> presetFiles(
+    std::span<const ProcessModel* const> processes, const score::PathRoots& roots)
 {
   std::vector<PresetFile> files;
   ExternalFileMap map{[&](const ExternalFileRef& ref) -> QString {
@@ -58,18 +67,22 @@ presetFiles(const ProcessModel& proc, const score::PathRoots& roots)
   }};
 
   // Only looked at: the mapper rewrites nothing
-  const_cast<ProcessModel&>(proc).mapExternalFiles(map);
-  for(auto* child : proc.findChildren<ProcessModel*>())
-    child->mapExternalFiles(map);
+  for(const auto* proc : processes)
+  {
+    const_cast<ProcessModel*>(proc)->mapExternalFiles(map);
+    for(auto* child : proc->findChildren<ProcessModel*>())
+      child->mapExternalFiles(map);
+  }
   return files;
 }
 
 //! Calls `f` on the files that are neither with the preset nor in the library, for
-//! what it is to have instead.
+//! what it is to have instead. Those with it are <PRESET>: paths, or like the others
+//! unless `relative`.
 template <typename F>
 static Preset rewriteFilesElsewhere(
     Preset preset, const QString& presetFile, const std::vector<PresetFile>& files,
-    const score::PathRoots& roots, const F& f)
+    const score::PathRoots& roots, const F& f, bool relative = true)
 {
   const auto find = [&](const QString& path) -> const PresetFile* {
     const auto it
@@ -99,19 +112,22 @@ static Preset rewriteFilesElsewhere(
       = ossia::any_of(files, [](const auto& o) { return o.relative; });
   const score::PathRoots library{.documentFile = {}, .library = roots.library};
   // Those in the folder of the preset are <PRESET>: paths after this
+  if(relative)
+    preset.data
+        = score::relativizePresetPaths(preset.data, presetFile, roots, written);
   preset.data = score::rewriteJsonStrings(
-      score::relativizePresetPaths(preset.data, presetFile, roots, written),
+      preset.data,
       [&](const QString& s, std::string_view member) -> std::optional<QString> {
     auto path = score::pathInData(s, roots);
-    bool relative = false;
+    bool typedRelative = false;
     if(!path && anyRelative && !s.isEmpty() && !s.contains('\n')
        && !score::isPresetRelativePath(s) && ossia::contains(members, member))
     {
       path = QDir::cleanPath(score::locateFilePath(s, roots));
-      relative = true;
+      typedRelative = true;
     }
     const auto* const file = path ? find(*path) : nullptr;
-    if(!file || (relative && !file->relative))
+    if(!file || (typedRelative && !file->relative))
       return {};
     if(const QString inLibrary = score::relativizeFilePath(*path, library);
        score::isLibraryRelativePath(inLibrary))
@@ -183,10 +199,13 @@ void PresetCopies::keep() noexcept
   m_folders.clear();
 }
 
-std::optional<Preset> storePresetFiles(
+//! `kept`: what names a file that is not copied
+template <typename F>
+static std::optional<Preset> storeFiles(
     const Preset& preset, const QString& presetFile,
     const std::vector<PresetFile>& files, PresetFileMode mode,
-    const score::PathRoots& roots, PresetCopies& copies, QString& error)
+    const score::PathRoots& roots, PresetCopies& copies, QString& error, const F& kept,
+    bool relative)
 {
   const QFileInfo target{presetFile};
   QString folder = QFileInfo{target.absolutePath()}.canonicalFilePath();
@@ -230,13 +249,87 @@ std::optional<Preset> storePresetFiles(
       return {};
     // A folder is not copied: it can hold anything
     if(mode == PresetFileMode::Keep || f.directory || f.embedded)
-      return score::presetPathTo(f.path, presetFile);
+      return kept(f);
     auto path = copy(f);
     ok = path.has_value();
     return path;
-  });
+  }, relative);
   if(!ok)
     return {};
   return stored;
+}
+
+std::optional<Preset> storePresetFiles(
+    const Preset& preset, const QString& presetFile,
+    const std::vector<PresetFile>& files, PresetFileMode mode,
+    const score::PathRoots& roots, PresetCopies& copies, QString& error)
+{
+  return storeFiles(
+      preset, presetFile, files, mode, roots, copies, error,
+      [&](const PresetFile& f) { return score::presetPathTo(f.path, presetFile); }, true);
+}
+
+//! The absolute paths of a content that are files of the project it was saved from
+static constexpr auto projectFilesKey = "ProjectFiles";
+
+std::optional<QByteArray> storeContentFiles(
+    const QByteArray& json, const QString& contentFile,
+    const std::vector<PresetFile>& files, PresetFileMode mode,
+    const score::PathRoots& roots, PresetCopies& copies, QString& error)
+{
+  if(files.empty())
+    return json;
+  Preset content;
+  content.data = json;
+  const QString project = roots.documentFolder();
+  QStringList ofProject;
+  auto stored = storeFiles(
+      content, contentFile, files, mode, roots, copies, error,
+      [&](const PresetFile& f) {
+    if(!project.isEmpty() && score::isUnderFolder(f.path, project)
+       && !ofProject.contains(f.path))
+      ofProject.push_back(f.path);
+    return f.path;
+  }, mode == PresetFileMode::Copy);
+  if(!stored)
+    return {};
+  if(ofProject.isEmpty())
+    return std::move(stored->data);
+
+  auto doc = readJson(stored->data);
+  if(!doc.IsObject())
+    return std::move(stored->data);
+  auto& alloc = doc.GetAllocator();
+  rapidjson::Value list{rapidjson::kArrayType};
+  for(const auto& path : std::as_const(ofProject))
+  {
+    const auto str = path.toStdString();
+    list.PushBack(
+        rapidjson::Value{str.data(), rapidjson::SizeType(str.size()), alloc}, alloc);
+  }
+  doc.RemoveMember(projectFilesKey);
+  doc.AddMember(rapidjson::StringRef(projectFilesKey), list, alloc);
+  return jsonToByteArray(doc);
+}
+
+QByteArray loadContentFiles(
+    const QByteArray& json, const QString& contentFile, const score::PathRoots& roots)
+{
+  Preset content;
+  content.data = json;
+  content.path = contentFile;
+  content.resolvePaths();
+  if(json.contains(projectFilesKey))
+  {
+    const auto doc = readJson(json);
+    if(doc.IsObject())
+      if(const auto it = doc.FindMember(projectFilesKey);
+         it != doc.MemberEnd() && it->value.IsArray())
+        for(const auto& path : it->value.GetArray())
+          if(path.IsString())
+            content.files.push_back(JsonValue{path}.toString());
+  }
+  content.enterProject(roots);
+  return content.data;
 }
 }

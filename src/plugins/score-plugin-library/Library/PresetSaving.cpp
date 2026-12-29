@@ -21,6 +21,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDir>
 #include <QFileInfo>
 #include <QLocale>
 #include <QMainWindow>
@@ -56,6 +57,13 @@ static Process::PresetFilesElsewhere elsewhere(const NewPreset& p)
   return Process::presetFilesElsewhere(p.preset, fileOf(p), p.files, p.roots);
 }
 
+static Process::PresetFilesElsewhere elsewhere(const NewContent& c)
+{
+  Process::Preset content;
+  content.data = c.json;
+  return Process::presetFilesElsewhere(content, c.file, c.files, c.roots);
+}
+
 static bool canAsk()
 {
 #if defined(__EMSCRIPTEN__)
@@ -68,29 +76,45 @@ static bool canAsk()
 #endif
 }
 
-static std::optional<Process::PresetFileMode>
-askAboutFiles(const NewPreset& p, const Process::PresetFilesElsewhere& files)
+static Process::PresetFileMode modeWithoutAsking()
+{
+  return settings().getPresetFiles() == QLatin1String(copyFiles)
+             ? Process::PresetFileMode::Copy
+             : Process::PresetFileMode::Keep;
+}
+
+//! `preset`: rather than a snippet or a layer
+static std::optional<Process::PresetFileMode> askAboutFiles(
+    const QString& name, const Process::PresetFilesElsewhere& files, bool preset)
 {
   const auto last = QStringLiteral("Library/LastPresetFiles");
   QSettings set;
 
   QMessageBox box{score::GUIAppContext().mainWindow};
   box.setIconPixmap(score::get_pixmap(QStringLiteral(":/icons/message_question.png")));
-  box.setWindowTitle(QObject::tr("Files of this preset"));
+  box.setWindowTitle(
+      preset ? QObject::tr("Files of this preset")
+             : QObject::tr("Files of \"%1\"").arg(name));
   const bool one = files.count == 1;
   const auto size = QLocale{}.formattedDataSize(files.size);
   box.setText(
       one ? QObject::tr("\"%1\" uses a file that is not in the library (%2).")
-                .arg(p.preset.name, size)
+                .arg(name, size)
           : QObject::tr("\"%1\" uses %2 files that are not in the library (%3).")
-                .arg(p.preset.name, QString::number(files.count), size));
+                .arg(name, QString::number(files.count), size));
   box.setInformativeText(
-      QObject::tr("Copies go in a folder beside the preset. What is kept where it is "
-                  "is only found as long as neither it nor the preset is moved."));
-  auto* copy = box.addButton(
-      one ? QObject::tr("Copy it with the preset")
-          : QObject::tr("Copy them with the preset"),
-      QMessageBox::AcceptRole);
+      preset ? QObject::tr(
+                   "Copies go in a folder beside the preset. What is kept where it is "
+                   "is only found as long as neither it nor the preset is moved.")
+             : QObject::tr("Copies go in a folder beside it. What is kept where it is "
+                           "is only found as long as it is not moved."));
+  const auto copyText = [&] {
+    if(preset)
+      return one ? QObject::tr("Copy it with the preset")
+                 : QObject::tr("Copy them with the preset");
+    return one ? QObject::tr("Copy it") : QObject::tr("Copy them");
+  };
+  auto* copy = box.addButton(copyText(), QMessageBox::AcceptRole);
   copy->setObjectName(QStringLiteral("copyPresetFiles"));
   auto* keep = box.addButton(
       one ? QObject::tr("Keep it where it is") : QObject::tr("Keep them where they are"),
@@ -122,13 +146,11 @@ bool asksAboutFiles(const NewPreset& p)
 
 std::optional<Process::Preset> saveNewPreset(const NewPreset& p)
 {
-  auto mode = settings().getPresetFiles() == QLatin1String(copyFiles)
-                  ? Process::PresetFileMode::Copy
-                  : Process::PresetFileMode::Keep;
+  auto mode = modeWithoutAsking();
   if(!p.files.empty() && canAsk())
     if(const auto files = elsewhere(p); files.count > 0)
     {
-      const auto answer = askAboutFiles(p, files);
+      const auto answer = askAboutFiles(p.preset.name, files, true);
       if(!answer)
         return {};
       mode = *answer;
@@ -181,6 +203,59 @@ bool saveDroppedPreset(
     if(const auto saved = saveNewPreset(preset))
       done(*saved);
   });
+  return true;
+}
+
+static bool asksAboutFiles(const NewContent& c)
+{
+  return !c.files.empty() && canAsk() && elsewhere(c).count > 0;
+}
+
+std::optional<QString> saveNewContent(const NewContent& c)
+{
+  auto mode = modeWithoutAsking();
+  if(!c.files.empty() && canAsk())
+    if(const auto files = elsewhere(c); files.count > 0)
+    {
+      const auto answer
+          = askAboutFiles(QFileInfo{c.file}.completeBaseName(), files, false);
+      if(!answer)
+        return {};
+      mode = *answer;
+    }
+
+  auto* const window = score::GUIAppContext().mainWindow;
+  Process::PresetCopies copies;
+  if(c.named)
+    copies.createFolder(QFileInfo{c.file}.absolutePath());
+  // Once the question is answered: it may be taken since
+  const QString file = c.named ? c.file : score::addUniqueSuffix(c.file);
+  const auto title = QObject::tr("\"%1\" is not saved").arg(QFileInfo{file}.fileName());
+  QString error;
+  const auto stored = Process::storeContentFiles(
+      c.json, file, c.files, mode, c.roots, copies, error);
+  if(!stored)
+  {
+    score::warning(window, title, error);
+    return {};
+  }
+  if(!writePresetData(file, *stored))
+  {
+    score::warning(window, title, QObject::tr("Could not write %1").arg(file));
+    return {};
+  }
+  copies.keep();
+  return file;
+}
+
+bool saveDroppedContent(NewContent content)
+{
+  if(!QFileInfo{content.file}.dir().exists())
+    return false;
+  if(!asksAboutFiles(content))
+    return saveNewContent(content).has_value();
+  QTimer::singleShot(
+      0, qApp, [content = std::move(content)] { saveNewContent(content); });
   return true;
 }
 

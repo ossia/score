@@ -2,6 +2,7 @@
 // copied with it or named where they are, as the user answers when it is saved: from
 // another project it finds the same files, which a <PROJECT>: path would not.
 
+#include <Effect/EffectLayer.hpp>
 #include <Process/ApplicationPlugin.hpp>
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
@@ -19,13 +20,23 @@
 #include <Library/PresetItemModel.hpp>
 #include <Library/PresetSaving.hpp>
 
+#include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
+#include <Scenario/Application/Menus/ScenarioCopy.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Library/SlotLibraryHandler.hpp>
+#include <Scenario/Library/Snippets.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
 #include <Nodal/Process.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/path/PathSerialization.hpp>
+#include <score/selection/SelectionStack.hpp>
 #include <score/serialization/JSONVisitor.hpp>
+#include <score/tools/FilePath.hpp>
 #include <score/widgets/MessageBox.hpp>
 #include <score/widgets/Notifications.hpp>
 
@@ -44,9 +55,11 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Box.hpp>
 #include <score_test/Project.hpp>
 
 namespace
@@ -178,6 +191,7 @@ struct Answer
   int asked{};
   QString text;
   QString byDefault;
+  QString blockWrite;
   QTimer timer;
 
   explicit Answer(QString b, bool a = false)
@@ -189,6 +203,19 @@ struct Answer
       auto* const box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
       if(!box)
         return;
+      if(!box->checkBox())
+      {
+        if(auto* yes = box->button(QMessageBox::Yes); yes && button == "replaceSnippet")
+        {
+          ++asked;
+          yes->click();
+        }
+        else
+          box->reject();
+        return;
+      }
+      if(!blockWrite.isEmpty())
+        QDir{}.mkpath(blockWrite);
       asked++;
       text = box->text();
       byDefault = box->defaultButton()->objectName();
@@ -214,17 +241,19 @@ void with_setup(F&& f)
   });
 }
 
+struct DialogEnvironment
+{
+  QByteArray skip = qgetenv("SCORE_SANITIZE_SKIP_CHECKS");
+  DialogEnvironment() { qunsetenv("SCORE_SANITIZE_SKIP_CHECKS"); }
+  ~DialogEnvironment() { qputenv("SCORE_SANITIZE_SKIP_CHECKS", skip); }
+};
+
 //! With somebody to answer
 template <typename F>
 void with_user(F&& f)
 {
   with_setup([&](Setup& s) {
-    struct Env
-    {
-      QByteArray skip = qgetenv("SCORE_SANITIZE_SKIP_CHECKS");
-      Env() { qunsetenv("SCORE_SANITIZE_SKIP_CHECKS"); }
-      ~Env() { qputenv("SCORE_SANITIZE_SKIP_CHECKS", skip); }
-    } env;
+    DialogEnvironment env;
     if(!score::interactiveSession())
       SKIP("Needs a display");
     f(s);
@@ -1233,5 +1262,344 @@ TEST_CASE("A preset made while the question is asked is kept", "[presets][files]
     CHECK(a.asked == 1);
     CHECK(contents(folder + "/Kick.scp") == "mine");
     CHECK(QFileInfo::exists(folder + "/Kick (1).scp"));
+  });
+}
+
+namespace
+{
+//! What saves a part of a score in a file
+enum class Content
+{
+  TimelineSnippet,
+  NodeSnippet,
+  Scenario,
+  Layer
+};
+constexpr Content all_contents[]{
+    Content::TimelineSnippet, Content::NodeSnippet, Content::Scenario, Content::Layer};
+
+//! With a file, in a box of the first project or, for a node or a layer, beside it
+struct Saved
+{
+  Setup& s;
+  Content content;
+  Process::ProcessModel* looper{};
+  Scenario::IntervalModel* box{};
+  QString folder{s.settings.getUserLibraryPath() + "/kits"};
+
+  Saved(Setup& setup, Content c, const QString& file)
+      : s{setup}
+      , content{c}
+  {
+    auto& doc = *s.first;
+    REQUIRE(QDir{}.mkpath(folder));
+    if(c == Content::NodeSnippet || c == Content::Layer)
+    {
+      looper = Setup::looper(doc, file);
+      return;
+    }
+    auto& scenario = score::test::base_scenario(doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+    box = &m.createBox(scenario, TimeVal::fromMsecs(100), TimeVal::fromMsecs(900), 0.5);
+    looper = m.createProcess(
+        *box, UuidKey<Process::ProcessModel>::fromString(looper_uuid), {}, {});
+    m.commit();
+    REQUIRE(looper);
+    auto* control = score::test::file_control(*looper);
+    REQUIRE(control);
+    control->setValue(score::relativizeFilePath(file, doc.context()).toStdString());
+  }
+
+  //! As it is copied, or dragged
+  QByteArray copied() const
+  {
+    const auto& ctx = s.first->context();
+    s.ctx.docManager.setCurrentDocument(s.ctx, s.first);
+    if(content == Content::Layer)
+      return score::test::process_drag(*looper, true)->data(score::mime::layerdata());
+
+    JSONReader r;
+    if(content == Content::NodeSnippet)
+    {
+      ctx.selectionStack.pushNewSelection(Selection{looper});
+      REQUIRE(Scenario::copySelectedProcesses(r, ctx));
+    }
+    else
+    {
+      ctx.selectionStack.pushNewSelection(Selection{box});
+      Scenario::copySelectedScenarioElements(r, score::test::base_scenario(*s.first));
+    }
+    ctx.selectionStack.pushNewSelection({});
+    return r.toByteArray();
+  }
+
+  //! The file, none if it was not saved
+  std::optional<QString> save(const QString& name = "Kit") const
+  {
+    const auto json = copied();
+    if(content == Content::TimelineSnippet || content == Content::NodeSnippet)
+      return Scenario::writeSnippet(
+          json, s.settings.getUserLibraryPath(), name, nullptr, &s.first->context());
+
+    const bool layer = content == Content::Layer;
+    const auto before = everything_in(folder);
+    QMimeData mime;
+    mime.setData(layer ? score::mime::layerdata() : score::mime::scenariodata(), json);
+    auto* handler = s.ctx.interfaces<Library::LibraryInterfaceList>().get(
+        layer ? Scenario::SlotLibraryHandler::static_concreteKey()
+              : Scenario::ScenarioLibraryHandler::static_concreteKey());
+    REQUIRE(handler);
+    if(!handler->onDrop(mime, 0, 0, QDir{folder}))
+      return {};
+    run_events();
+    for(const auto& file : everything_in(folder))
+      if(!before.contains(file) && file.endsWith(layer ? ".layer" : ".scenario"))
+        return folder + "/" + file;
+    return {};
+  }
+
+  //! What its process has once it is loaded in the document, as it is stored
+  QString loaded(score::Document& doc, const QString& file) const
+  {
+    s.ctx.docManager.setCurrentDocument(s.ctx, &doc);
+    auto& root = score::test::base_interval(doc);
+    std::vector<Id<Process::ProcessModel>> before;
+    before.reserve(root.processes.size());
+    for(const auto& p : root.processes)
+      before.push_back(p.id());
+    if(content == Content::Layer)
+    {
+      QMimeData mime;
+      mime.setUrls({QUrl::fromLocalFile(file)});
+      REQUIRE(s.ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(
+          doc.context(), root, {}, mime));
+    }
+    else
+    {
+      REQUIRE(Scenario::insertSnippetInInterval(doc.context(), root, {}, file));
+    }
+    for(auto& p : root.processes)
+      if(!ossia::contains(before, p.id()))
+      {
+        auto* control = score::test::file_control(p);
+        REQUIRE(control);
+        return score::test::control_string(*control);
+      }
+    FAIL("nothing was loaded");
+    return {};
+  }
+  QString found(score::Document& doc, const QString& file) const
+  {
+    return score::locateFilePath(loaded(doc, file), doc.context());
+  }
+};
+}
+
+TEST_CASE(
+    "Snippets and layers find their files from another project",
+    "[presets][files][snippets][gui]")
+{
+  for(const auto content : all_contents)
+    DYNAMIC_SECTION("content " << int(content))
+    {
+      with_setup([content](Setup& s) {
+        const QString kick = s.root + "/first/kick.wav";
+        score::test::write_wav(kick, 0.05, 0x11);
+        auto* second = s.project("second");
+        score::test::write_wav(s.root + "/second/kick.wav", 0.05, 0x22);
+        const Saved c{s, content, kick};
+        const auto stored = [&] {
+          return score::test::control_string(*score::test::file_control(*c.looper));
+        };
+        REQUIRE(stored() == "<PROJECT>:kick.wav");
+
+        // Kept: absolute, so that it can be moved
+        s.settings.setPresetFiles("Keep");
+        const auto kept = c.save();
+        REQUIRE(kept);
+        CHECK(contents(*kept).contains(kick.toUtf8()));
+        CHECK_FALSE(contents(*kept).contains("<PROJECT>:"));
+        CHECK_FALSE(contents(*kept).contains("<PRESET>:"));
+        CHECK(c.loaded(*second, *kept) == kick);
+        const QString moved = s.root + "/away." + QFileInfo{*kept}.suffix();
+        REQUIRE(QFile::copy(*kept, moved));
+        CHECK(c.loaded(*second, moved) == kick);
+        // In its own project it follows it
+        CHECK(c.loaded(*s.first, *kept) == "<PROJECT>:kick.wav");
+
+        // Copied, in a folder of its name
+        s.settings.setPresetFiles("Copy");
+        const auto copied = c.save("Other");
+        REQUIRE(copied);
+        const QString copy = QFileInfo{*copied}.absolutePath() + "/"
+                             + QFileInfo{*copied}.completeBaseName() + "/kick.wav";
+        CHECK(contents(*copied).contains("<PRESET>:"));
+        CHECK_FALSE(contents(*copied).contains("<PROJECT>:"));
+        CHECK(contents(copy) == contents(kick));
+        CHECK(stored() == "<PROJECT>:kick.wav");
+        REQUIRE(QFile::remove(kick));
+        CHECK(c.found(*second, *copied) == copy);
+        CHECK(c.found(*s.first, *copied) == copy);
+        // With its folder
+        REQUIRE(QDir{}.mkpath(s.root + "/usb"));
+        const QString there = s.root + "/usb/" + QFileInfo{*copied}.fileName();
+        REQUIRE(QFile::rename(*copied, there));
+        REQUIRE(
+            QDir{}.rename(QFileInfo{copy}.absolutePath(), there.section('.', 0, -2)));
+        CHECK(c.found(*second, there) == there.section('.', 0, -2) + "/kick.wav");
+      });
+    }
+}
+
+TEST_CASE(
+    "Snippets and layers without a file to ask about are as before",
+    "[presets][files][snippets][gui]")
+{
+  for(const auto content : all_contents)
+    DYNAMIC_SECTION("content " << int(content))
+    {
+      with_user([content](Setup& s) {
+        const QString sample = s.settings.getUserLibraryPath() + "/medias/a.wav";
+        score::test::write_wav(sample, 0.05);
+        Answer a{""};
+        for(const QString& file : {QString{}, sample})
+        {
+          const Saved c{s, content, file};
+          const auto saved = c.save();
+          REQUIRE(saved);
+          CHECK(a.asked == 0);
+          CHECK_FALSE(QFileInfo::exists(saved->section('.', 0, -2)));
+          CHECK(c.found(*s.first, *saved) == file);
+          REQUIRE(QFile::remove(*saved));
+        }
+
+        // One saved before: what it has is not touched
+        const Saved c{s, content, s.kick};
+        const QString old
+            = s.root + "/old." + (content == Content::Layer ? "layer" : "scenario");
+        for(const QByteArray path : {"<PROJECT>:kick.wav", "kick.wav"})
+        {
+          auto json = c.copied();
+          if(content == Content::Layer)
+          {
+            auto doc = readJson(json);
+            doc.RemoveMember("PID");
+            json = jsonToByteArray(doc);
+          }
+          json.replace(s.kick.toUtf8(), path);
+          score::test::write_file(old, json);
+          CHECK(c.loaded(*s.first, old).toUtf8() == path);
+          CHECK(
+              Process::loadContentFiles(json, old, score::pathRoots(s.first->context()))
+              == json);
+        }
+      });
+    }
+}
+
+TEST_CASE("The question of a snippet or a layer", "[presets][files][snippets][gui]")
+{
+  for(const auto content : all_contents)
+    DYNAMIC_SECTION("content " << int(content))
+    {
+      with_user([content](Setup& s) {
+        const Saved c{s, content, s.kick};
+        const auto library = s.settings.getUserLibraryPath();
+        const auto before = everything_in(library);
+        const auto files = [&] {
+          auto all = everything_in(library);
+          all.removeIf(
+              [&](const QString& f) { return QFileInfo{library + "/" + f}.isDir(); });
+          return all;
+        };
+        const auto none = files();
+
+        Answer a{""};
+        CHECK_FALSE(c.save());
+        CHECK(a.asked == 1);
+        CHECK(files() == none);
+        CHECK(everything_in(library) == before);
+
+        a.button = "keepPresetFiles";
+        const auto kept = c.save("Kept");
+        REQUIRE(kept);
+        CHECK(a.asked == 2);
+        CHECK(contents(*kept).contains(s.kick.toUtf8()));
+
+        a.button = "copyPresetFiles";
+        const auto copied = c.save("Copied");
+        REQUIRE(copied);
+        CHECK(a.asked == 3);
+        CHECK(a.byDefault == "keepPresetFiles");
+        CHECK(QFileInfo::exists(copied->section('.', 0, -2) + "/kick.wav"));
+
+        if(content == Content::TimelineSnippet || content == Content::NodeSnippet)
+        {
+          // After choosing a free name, the final write fails. The files copied
+          // before it must go, but neither an older kit nor the obstruction.
+          const QString dir = QFileInfo{*copied}.absolutePath();
+          const QString blocked = dir + "/Blocked.scenario";
+          const auto prior = everything_in(dir);
+          a.blockWrite = blocked;
+          CHECK_FALSE(c.save("Blocked"));
+          CHECK(a.asked == 4);
+          REQUIRE(QFileInfo{blocked}.isDir());
+          auto after = everything_in(dir);
+          REQUIRE(after.removeOne("Blocked.scenario"));
+          CHECK(after == prior);
+          CHECK(contents(copied->section('.', 0, -2) + "/kick.wav") == contents(s.kick));
+        }
+      });
+    }
+}
+
+TEST_CASE("The files of all that a snippet holds", "[presets][files][snippets][gui]")
+{
+  with_setup([](Setup& s) {
+    // In a box: a recorder of the project, and a nodal box with a sound of it
+    const QString kick = s.root + "/first/kick.wav";
+    score::test::write_wav(kick, 0.05);
+    const Saved c{s, Content::TimelineSnippet, kick};
+    const QString take = s.root + "/first/take.wav";
+    score::test::write_wav(take, 0.05);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, s.first->context()};
+    auto* recorder = m.createProcess(
+        *c.box, UuidKey<Process::ProcessModel>::fromString(recorder_uuid), {}, {});
+    auto* host = qobject_cast<Nodal::Model*>(m.createProcess(
+        *c.box, UuidKey<Process::ProcessModel>::fromString(nodal_uuid), {}, {}));
+    m.commit();
+    REQUIRE(recorder);
+    REQUIRE(host);
+    auto* pattern = control_named(*recorder, "File pattern");
+    REQUIRE(pattern);
+    pattern->setValue(std::string{"<PROJECT>:take.wav"});
+    auto* inside = nested(*host, 1, looper_uuid, {});
+    REQUIRE(inside);
+    auto* input = score::test::file_control(*inside);
+    REQUIRE(input);
+    input->setValue(s.kick.toStdString());
+
+    s.settings.setPresetFiles("Copy");
+    const auto file = c.save();
+    REQUIRE(file);
+    CHECK(
+        QDir{file->section('.', 0, -2)}.entryList(QDir::Files)
+        == QStringList{"kick (1).wav", "kick.wav"});
+    // It records in the project that is open
+    CHECK(contents(*file).contains("\"<PROJECT>:take.wav\""));
+    CHECK_FALSE(contents(*file).contains(s.root.toUtf8()));
+
+    // One that replaces it, whose files are the same
+    const auto again = everything_in(file->section('/', 0, -2));
+    DialogEnvironment env;
+    if(score::interactiveSession())
+    {
+      Answer yes{"replaceSnippet"};
+      REQUIRE(c.save());
+      CHECK(yes.asked == 1);
+    }
+    CHECK(everything_in(file->section('/', 0, -2)) == again);
   });
 }

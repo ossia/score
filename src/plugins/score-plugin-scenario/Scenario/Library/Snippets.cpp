@@ -22,7 +22,9 @@
 #include <score/widgets/MessageBox.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/PresetFiles.hpp>
 #include <Process/Process.hpp>
+#include <Library/PresetSaving.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Scenario/Process/ScenarioView.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
@@ -97,9 +99,71 @@ bool isValidSnippetName(const QString& name)
   return true;
 }
 
+std::vector<Process::PresetFile>
+copiedFiles(const rapidjson::Value& json, const score::DocumentContext& ctx)
+{
+  if(!json.IsObject())
+    return {};
+  std::vector<const Process::ProcessModel*> processes;
+  const auto each = [&json](const char* key, const auto& f) {
+    if(const auto it = json.FindMember(key);
+       it != json.MemberEnd() && it->value.IsArray())
+      for(const auto& elt : it->value.GetArray())
+        f(elt);
+  };
+
+  if(const auto it = json.FindMember("Origin"); it != json.MemberEnd())
+  {
+    const auto origin = JsonValue{it->value}.to<ObjectPath>();
+    const auto find
+        = [&]<typename T>(const char* name, const rapidjson::Value& elt) -> T* {
+      if(!elt.IsObject())
+        return nullptr;
+      const auto id = elt.FindMember("id");
+      if(id == elt.MemberEnd() || !id->value.IsInt())
+        return nullptr;
+      ObjectPath path = origin;
+      path.vec().push_back(ObjectIdentifier{name, id->value.GetInt()});
+      return path.try_find<T>(ctx);
+    };
+    each("Intervals", [&](const rapidjson::Value& elt) {
+      if(const auto* itv = find.template operator()<IntervalModel>(
+             "Scenario::IntervalModel", elt))
+        for(const auto& proc : itv->processes)
+          processes.push_back(&proc);
+    });
+    each("States", [&](const rapidjson::Value& elt) {
+      if(const auto* st
+         = find.template operator()<StateModel>("Scenario::StateModel", elt))
+        for(const auto& proc : st->stateProcesses)
+          processes.push_back(&proc);
+    });
+  }
+  each("ProcessPaths", [&](const rapidjson::Value& elt) {
+    if(const auto* proc
+       = JsonValue{elt}.to<ObjectPath>().try_find<Process::ProcessModel>(ctx))
+      processes.push_back(proc);
+  });
+  if(const auto it = json.FindMember("Path"); it != json.MemberEnd())
+    if(const auto* proc
+       = JsonValue{it->value}.to<Path<Process::ProcessModel>>().try_find(ctx))
+      processes.push_back(proc);
+
+  return Process::presetFiles(processes, score::pathRoots(ctx));
+}
+
+rapidjson::Document
+readContentFile(const QString& path, const score::DocumentContext& ctx)
+{
+  QFile f{path};
+  if(!f.open(QIODevice::ReadOnly))
+    return {};
+  return readJson(Process::loadContentFiles(f.readAll(), path, score::pathRoots(ctx)));
+}
+
 std::optional<QString> writeSnippet(
     const QByteArray& json, const QString& libraryPath, const QString& name,
-    QWidget* parent)
+    QWidget* parent, const score::DocumentContext* from)
 {
   // "Folder/Name": the folders are categories of the library.
   QString rel = QDir::cleanPath(name.trimmed());
@@ -126,18 +190,15 @@ std::optional<QString> writeSnippet(
     if(answer != QMessageBox::Yes)
       return std::nullopt;
   }
-  // Its folders, once it is to be written
-  if(!QDir{}.mkpath(QFileInfo{file}.absolutePath()))
-    return std::nullopt;
-
   // A snippet replaced is kept as it was if the new one cannot be written
-  if(!Library::writePresetData(file, json))
+  Library::NewContent content{.json = json, .file = file, .named = true};
+  if(from)
   {
-    score::warning(
-        parent, QObject::tr("Save as snippet"),
-        QObject::tr("The snippet could not be written in %1").arg(file));
-    return std::nullopt;
+    content.files = copiedFiles(readJson(json), *from);
+    content.roots = score::pathRoots(*from);
   }
+  if(!Library::saveNewContent(content))
+    return std::nullopt;
 
   // The library only scans its folders on start and on a rescan: a new
   // snippet is added to it here; a replaced one is listed, with what it says
@@ -318,7 +379,8 @@ saveSelectionAsSnippet(const score::DocumentContext& ctx, QWidget* parent)
 
   Library::addSnippetInfo(doc, form->info);
   const auto& lib = ctx.app.settings<Library::Settings::Model>();
-  return writeSnippet(jsonToByteArray(doc), lib.getUserLibraryPath(), form->name, parent);
+  return writeSnippet(
+      jsonToByteArray(doc), lib.getUserLibraryPath(), form->name, parent, &ctx);
 }
 
 namespace
@@ -352,10 +414,7 @@ Selection contentOf(const Scenario::ProcessModel& scenario)
 bool insertSnippet(
     const ScenarioPresenter& pres, QPointF pos, const QString& path, SnippetDrop drop)
 {
-  QFile f{path};
-  if(!f.open(QIODevice::ReadOnly))
-    return false;
-  auto json = readJson(f.readAll());
+  auto json = readContentFile(path, pres.context().context);
   if(!json.IsObject())
     return false;
 
@@ -448,10 +507,7 @@ std::vector<ObjectPath> loadSnippet(
     const IdentifiedObjectAbstract& parent, const LoadCopied& load, QPointF nodePos,
     const QString& path)
 {
-  QFile f{path};
-  if(!f.open(QIODevice::ReadOnly))
-    return {};
-  auto json = readJson(f.readAll());
+  auto json = readContentFile(path, ctx);
   if(!json.IsObject())
     return {};
 

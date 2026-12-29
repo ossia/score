@@ -2,10 +2,13 @@
 #include <QPointF>
 #include <QString>
 
+#include <score/serialization/JSONVisitor.hpp>
+
 #include <score_plugin_scenario_export.h>
 
 #include <functional>
 #include <optional>
+#include <vector>
 
 class QMimeData;
 class QWidget;
@@ -17,6 +20,7 @@ struct DocumentContext;
 namespace Process
 {
 class Cable;
+struct PresetFile;
 class ProcessModel;
 }
 namespace Scenario
@@ -39,11 +43,21 @@ bool isValidSnippetName(const QString& name);
 
 //! Writes a snippet file from the timeline content `json` (the copy format):
 //! asks before replacing one of the same name. Nothing for a name that is not
-//! valid.
+//! valid. `from`: the document it is copied from, for the files it uses.
 SCORE_PLUGIN_SCENARIO_EXPORT
 std::optional<QString> writeSnippet(
     const QByteArray& json, const QString& libraryPath, const QString& name,
-    QWidget* parent);
+    QWidget* parent, const score::DocumentContext* from = nullptr);
+
+//! The files used by what was copied in `json` from the document: elements of a
+//! timeline, processes, or one with its layer.
+std::vector<Process::PresetFile>
+copiedFiles(const rapidjson::Value& json, const score::DocumentContext& ctx);
+
+//! What a snippet or a layer file has, its files named for the document. Null if it
+//! cannot be read.
+rapidjson::Document
+readContentFile(const QString& path, const score::DocumentContext& ctx);
 
 //! Pastes the snippet at `path` in the timeline of `pres`, its start at `pos`
 //! in the scenario view's coordinates.
