@@ -24,9 +24,9 @@ LLVM_APT_URL=https://apt.llvm.org/resolute
 LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 
 # The hash is the "digest" GitHub gives for the asset of the release.
-CLANG_RELEASE=23.1.8-ossia.7
+CLANG_RELEASE=23.1.8-ossia.8
 CLANG_MAJOR=${CLANG_RELEASE%%.*}
-CLANG_RELEASE_SHA256=b58c298b3622cea8e556fae1f0a81d050341a4bd49340cd8cbfda1bdcde3a529
+CLANG_RELEASE_SHA256=ee99ff8916a87a40a895cd41f73f3563f2b92efb7c78cf9348155eed9af043dc
 
 echo 'debconf debconf/frontend select Noninteractive' | $SUDO debconf-set-selections
 
@@ -164,6 +164,7 @@ launcher=$clang_prefix/bin/cwk-coverage
 # Check the extracted driver, profile runtime and exact execution counts before building.
 CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-gcov.sh" "$clang_prefix"
 CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-batch.sh" "$clang_prefix"
+"$clang_prefix/bench/ossia-backend.sh" "$clang_prefix"
 # <<< Clangwerk
 
 # >>> LLVM

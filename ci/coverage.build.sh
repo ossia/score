@@ -55,7 +55,11 @@ build_coverage() (
     # for local builds and regenerate the batch graph after each configure.
     "$CWK_NINJA" || exit 1
     local rc=0
-    ninja -f cwk.ninja -j8 || rc=$?
+    if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+      python3 ../ci/coverage.profile.py --jobs 8 "${RUNNER_TEMP:?}/compile-profile" || rc=$?
+    else
+      ninja -f cwk.ninja -j8 || rc=$?
+    fi
     "$CWK_NINJA" --report || exit 1
     exit "$rc"
   fi

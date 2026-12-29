@@ -68,6 +68,19 @@ jobs:
         if: inputs.phase != 'test'
         run: ./ci/coverage.build.sh build
 
+      # Keep diagnostics independent of the multi-GB test handoff, including
+      # on failed builds. Only the build job needs the Ninja log and timings.
+      - name: Publish compiler profile
+        if: ${{ !cancelled() && inputs.phase != 'test' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: compile-profile
+          path: ${{ runner.temp }}/compile-profile/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
       - name: Pack coverage build
         if: inputs.phase == 'build'
         run: ./ci/coverage.artifact.sh pack
