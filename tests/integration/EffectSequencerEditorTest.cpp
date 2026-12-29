@@ -106,6 +106,7 @@
 #include <score_test/ExposedPaint.hpp>
 #include <score_test/Platform.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/PatternTabs.hpp>
 #include <score_test/Keyboard.hpp>
 #include <score_test/Movie.hpp>
 #include <score_test/Clipboard.hpp>
@@ -4370,6 +4371,26 @@ TEST_CASE(
     itv.setSceneStatus({});
     spin();
     CHECK(tab(1) == second);
+
+    // Keep the scene assignments, but give each pattern a step so neither tab is dimmed.
+    REQUIRE(m.patterns().size() == 2);
+    auto verse = pattern(m, {"1---"});
+    auto chorus = pattern(m, {"-1--"});
+    verse.id = m.patterns()[0].id;
+    chorus.id = m.patterns()[1].id;
+    disp.submit(new EditPatterns{m, {verse, chorus}, 0});
+    spin();
+    QGraphicsSceneHoverEvent away{QEvent::GraphicsSceneHoverMove};
+    away.setPos(e.at(Part::Step, 0, 0));
+    e.view->scene()->sendEvent(e.view, &away);
+    for(const double width : {double(e.view->width()), 248., 247., 200.})
+    {
+      CAPTURE(width);
+      e.presenter->setWidth(width, width);
+      REQUIRE(e.view->isCompact() == (width < 248.));
+      score::test::check_scene_tabs(
+          m, itv, doc->commandStack(), tab, [&](int i) { e.click(Part::PatternTab, i); });
+    }
   });
 }
 
