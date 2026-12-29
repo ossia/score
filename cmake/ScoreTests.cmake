@@ -311,6 +311,11 @@ else()
   message(WARNING "CMake < 3.28: tests labelled gpu will not be serialised")
 endif()
 
+if(SCORE_COVERAGE AND SCORE_PCH AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  include(ScoreCoveragePch)
+endif()
+
 function(score_add_test NAME)
   cmake_parse_arguments(ARG "GUI;APP;STANDALONE;SANDBOXED;NO_CTEST" "" "SOURCES;PLUGINS;LIBS" ${ARGN})
 
@@ -330,22 +335,18 @@ function(score_add_test NAME)
 
   add_executable(${NAME} ${ARG_SOURCES} $<TARGET_OBJECTS:score_test_profile_reset>)
 
-  # Never inject the full library PCH into independent tests: it introduces
-  # unrelated score declarations. Share a smaller PCH through the existing
-  # profile-reset object that every test already depends on instead.
+  # The full score library PCH introduces unrelated declarations into tests.
   set_target_properties(${NAME} PROPERTIES SCORE_CUSTOM_PCH 1)
-  if(SCORE_COVERAGE AND SCORE_PCH AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
-     AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    get_target_property(_headers score_test_profile_reset PRECOMPILE_HEADERS)
-    if(NOT _headers)
-      target_link_libraries(score_test_profile_reset PRIVATE Catch2::Catch2)
-      target_precompile_headers(score_test_profile_reset PRIVATE
-        <catch2/catch_test_macros.hpp> <algorithm> <array> <cmath> <cstdint>
-        <filesystem> <functional> <memory> <optional> <string> <utility> <vector>)
+  if(COMMAND score_coverage_test_pch)
+    set(fixture_source "")
+    if((ARG_APP OR ARG_GUI) AND NOT ARG_STANDALONE AND NOT ARG_NO_CTEST
+       AND TARGET score_test_fixtures AND SCORE_DYNAMIC_PLUGINS)
+      list(LENGTH ARG_SOURCES count)
+      if(count EQUAL 1)
+        get_filename_component(fixture_source "${ARG_SOURCES}" ABSOLUTE)
+      endif()
     endif()
-    # The PCH producer is a PIC object library; Clang rejects PIE consumers.
-    target_compile_options(${NAME} PRIVATE -fPIC)
-    target_precompile_headers(${NAME} REUSE_FROM score_test_profile_reset)
+    score_coverage_test_pch(${NAME} "${fixture_source}")
   endif()
   set_target_properties(${NAME} PROPERTIES UNITY_BUILD OFF)
 

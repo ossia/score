@@ -598,6 +598,11 @@ endif()
 # guarded by WIN32: nothing about it is Windows-specific.
 add_definitions(-DBOOST_NO_RTTI=1)
 
+# score uses fmt. Do not let Boost.Core, System and UUID pull in <format>
+# just to provide unused std::formatter specializations. This does not
+# suppress standard-library internals (e.g. libstdc++'s C++23 <ostream>).
+add_compile_definitions(BOOST_NO_CXX20_HDR_FORMAT)
+
 # Win32 codepage stuff
 if(WIN32)
   file(CONFIGURE

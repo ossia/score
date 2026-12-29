@@ -2,6 +2,10 @@
 # only when SCORE_TESTING is ON.
 score_setup_catch2()
 
+if(COMMAND score_coverage_dependency_pch)
+  score_coverage_dependency_pch()
+endif()
+
 add_subdirectory(fixtures)
 add_subdirectory(unit)
 add_subdirectory(integration)

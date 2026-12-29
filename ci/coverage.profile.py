@@ -149,6 +149,7 @@ def objects(lookup):
                 if not name.startswith('/') or name in sources or name.endswith(('cwk-main.cc', 'cwk-main.c')):
                     continue
                 headers[name][part] += float(seconds)*1000
+                headers[name]['visits'] += 1
     for path in Path('.').rglob('*.driver-times'):
         data = json.loads(path.read_text())
         obj = data['object']
@@ -162,7 +163,8 @@ def objects(lookup):
                             shared_symbols=False, cpu_ms=round(ms['user_ms']+ms['kernel_ms'], 3),
                             **ms, batch_wall_ms=edge['wall_ms'], chain=edge['chain']))
     costs = [dict(header=name, layer_ms=round(t['layer_ms'], 3), worker_ms=round(t['worker_ms'], 3),
-                  total_ms=round(t.total(), 3)) for name, t in headers.items()]
+                  total_ms=round(t['layer_ms']+t['worker_ms'], 3), visits=t['visits'])
+             for name, t in headers.items()]
     return (sorted(records, key=lambda r: -r['cpu_ms']), sorted(costs, key=lambda r: -r['total_ms']), layer_ms)
 
 
@@ -237,6 +239,12 @@ def report(out, start, end, jobs):
                f'({weighted:.1%} by worker CPU). Non-base layer: {used}/{len(batched)} batched objects.', '',
                f'Cumulative edge wall: PCH {cost["pch"]/1000:.1f}s, links {cost["link"]/1000:.1f}s, '
                f'archives {cost["archive"]/1000:.1f}s. Shared layer preparation {layers/1000:.1f}s.', '']
+    # These are visits timed by Clangwerk, not driver/PCH generation or a
+    # count of every textual include (the standard library uses <format> too).
+    fmt = [h for h in headers if h['header'].endswith('/format')]
+    summary += [f"`<format>`: {sum(h['visits'] for h in fmt)} timed visits, "
+                f"{sum(h['total_ms'] for h in fmt)/1000:.2f}s exclusive worker/layer wall "
+                "(excludes PCH generation and other driver calls).", '']
     if start and end and end[0] > start[0]:
         budget = (end[0]-start[0])*start[2]
         summary += [f'Container used {end[1]-start[1]:.1f}/{budget:.1f} available CPU s (cgroup v2).', '']
@@ -255,7 +263,9 @@ def report(out, start, end, jobs):
         summary.extend(' | '.join('`'+cell(r[k])+'`' for k in fields) for r in data)
         summary.extend(['', '</details>', ''])
     table('Most expensive objects (CPU ms)', ['object','backend','cpu_ms','llvm_backend_ms','chain'], rows[:50])
-    table('Headers (exclusive wall ms)', ['header','worker_ms','layer_ms','total_ms'], headers[:30])
+    table('Precompiled headers', ['object','cpu_ms','wall_ms'],
+          [r for r in rows if r['object'].endswith('.pch')])
+    table('Headers (exclusive wall ms)', ['header','visits','worker_ms','layer_ms','total_ms'], headers[:30])
     table('Targets (CPU ms)', ['name','objects','cpu_ms','llvm_ms'], groups[:30])
     table('First TPDE rejection (ranked by LLVM backend CPU ms)', ['name','objects','llvm_ms','cpu_ms','on_chain'],
           sorted(rejected, key=lambda r: -r['llvm_ms'])[:30])
