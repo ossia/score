@@ -38,6 +38,7 @@
 #include <Crousti/Executor.hpp>
 #include <Crousti/ProcessModel.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <examples/Advanced/Audio/BeatJuggler.hpp>
 #include <examples/Advanced/Audio/Retrigger.hpp>
 #include <examples/Advanced/Audio/Scratch.hpp>
 #include <examples/Advanced/Utilities/Counter.hpp>
@@ -1444,5 +1445,61 @@ TEST_CASE("Scratch: grabbing the waveform resumes the interrupted glide", "[avnd
     CHECK(fx.outputs.speed.value < 0.f);
     mouse(1., false);
     CHECK(play(1) == .375);
+  });
+}
+
+TEST_CASE("Beat Juggler: pad velocity follows local press height", "[avnd][rhythm][pad-y]")
+{
+  with<ao::BeatJuggler>(QStringLiteral("0c078a3c-5a02-4085-8343-3b28c1e9c557"), [](auto& e) {
+    auto& doc = score::IDocument::documentContext(e.proc);
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc, dfm, fd};
+    QGraphicsScene scene;
+    auto* parent = scene.addRect(QRectF{0., 0., 1200., 900.});
+    e.proc.setFoldMode(Process::FoldMode::Unfolded);
+    new Process::NodeItem{e.proc, pctx, TimeVal::fromMsecs(1000.), parent};
+    QApplication::processEvents();
+    QGraphicsItem* pads{};
+    for(auto* item : scene.items())
+    {
+      const auto rect = item->boundingRect();
+      if(rect.height() == 68. && rect.width() >= 320.
+         && item->acceptedMouseButtons().testFlag(Qt::LeftButton))
+        pads = item;
+    }
+    REQUIRE(pads);
+    auto& in = e.node.root_inputs()[0]->template cast<ossia::audio_port>();
+    auto& out = e.node.root_outputs()[0]->template cast<ossia::audio_port>();
+    e.gui(2, ossia::vec2f{.002f, 0.f});
+    e.gui(6, ossia::vec2f{0.f, 0.f});
+    e.gui(7, ossia::vec2f{0.f, 0.f});
+    auto play = [&] {
+      in.set_channels(1);
+      in.channel(0).assign(64, .5);
+      e.tick(-1, 64);
+      return out.channel(0)[0];
+    };
+    for(int i = 0; i < 64; ++i)
+      play();
+    auto press = [&](double y) {
+      for(bool down : {true, false})
+      {
+        QGraphicsSceneMouseEvent ev{
+            down ? QEvent::GraphicsSceneMousePress : QEvent::GraphicsSceneMouseRelease};
+        ev.setButton(Qt::LeftButton);
+        ev.setButtons(down ? Qt::LeftButton : Qt::NoButton);
+        ev.setPos({20., y});
+        ev.setScenePos(pads->mapToScene(ev.pos()));
+        scene.sendEvent(pads, &ev);
+      }
+      run_exec(e.plug);
+      return play();
+    };
+    CHECK(std::abs(press(1.) - .5 / 127.) < 1e-6);
+    CHECK(std::abs(press(17.) - 32. / 127.) < 1e-6);
+    CHECK(press(33.) == .5);
+    CHECK(std::abs(press(51.) - 32. / 127.) < 1e-6);
+    CHECK(e.node.impl.effect.front().outputs.index.value == 9);
   });
 }

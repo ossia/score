@@ -2605,7 +2605,7 @@ TEST_CASE("Rhythm and voice nodes expose their routing targets after reload", "[
         {
           CAPTURE(size);
           count.setValue(size);
-          const int delta = 26 * ((size + 7) / 8 - 2);
+          const int delta = 34 * ((size + 7) / 8 - 2);
           REQUIRE(waitUntil([&] {
             return node->sceneBoundingRect().size() == initial + QSizeF(0., delta);
           }));
