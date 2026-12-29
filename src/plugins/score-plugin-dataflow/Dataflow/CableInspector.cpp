@@ -99,13 +99,11 @@ CableWidget::CableWidget(
 
   const QString help
       = tr("Type\n"
-           "<b>Immediate Glutton</b>: sent in the same tick. While one end is not "
-           "running, the address of the other is used.\n"
-           "<b>Immediate Strict</b>: sent in the same tick, and only while both ends "
-           "are running.\n"
-           "<b>Delayed Glutton</b>: kept until the receiving end runs.\n"
-           "<b>Delayed Strict</b>: kept until the receiving end runs, which it does "
-           "only while there is something to receive.");
+           "<b>Immediate Glutton</b>: same tick. If only one end runs, it uses "
+           "its own address.\n"
+           "<b>Immediate Strict</b>: same tick if both run.\n"
+           "<b>Delayed Glutton</b>: held until input runs.\n"
+           "<b>Delayed Strict</b>: held; input needs data.");
   const QString tip = QString{help}.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
   for(QWidget* w : {rows.labelForField(m_cableType), static_cast<QWidget*>(m_cableType)})
   {
