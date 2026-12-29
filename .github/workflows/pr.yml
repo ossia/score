@@ -6,12 +6,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  nix:
-    uses: ./.github/workflows/nix-builds.yaml
+  coverage:
+    uses: ./.github/workflows/coverage.yml
 
   approve-full-ci:
     name: Approve full PR suite
-    needs: nix
+    needs: coverage
     environment: full-ci
     runs-on: ubuntu-latest
     permissions: {}
@@ -25,10 +25,6 @@ jobs:
   bsd:
     needs: approve-full-ci
     uses: ./.github/workflows/bsd.yml
-
-  coverage:
-    needs: approve-full-ci
-    uses: ./.github/workflows/coverage.yml
 
   debian:
     needs: approve-full-ci
@@ -49,6 +45,10 @@ jobs:
       MAC_CERT_B64: ${{ secrets.MAC_CERT_B64 }}
       MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
       MAC_ALTOOL_PASSWORD: ${{ secrets.MAC_ALTOOL_PASSWORD }}
+
+  nix:
+    needs: approve-full-ci
+    uses: ./.github/workflows/nix-builds.yaml
 
   tarball:
     needs: approve-full-ci
