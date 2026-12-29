@@ -16,6 +16,8 @@ jobs:
     runs-on: [self-hosted, linux, x64, sat-builder]
     container:
       image: ubuntu:26.10
+      # Reap orphaned Clangwerk workers between object builds.
+      options: --init
 
     steps:
       # Once 26.10 is out of support its archive moves to old-releases, and the
