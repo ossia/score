@@ -472,7 +472,20 @@ public:
 
     if constexpr(requires { this->impl.update = [this] {}; })
     {
-      this->impl.update = [this] { this->update(); };
+      this->impl.update = [this] {
+        if constexpr(has_preferred_height)
+        {
+          const qreal height = impl.preferred_height();
+          if(height != m_height)
+          {
+            // boundingRect must still report the old size during notification.
+            this->prepareGeometryChange();
+            m_height = height;
+            score::GraphicsLayout::relayoutAround(this);
+          }
+        }
+        this->update();
+      };
     }
     if constexpr(requires {
                    this->impl.request_poll = std::function<void()>{};
@@ -519,8 +532,8 @@ public:
 
   QRectF boundingRect() const override
   {
-    if constexpr(requires { item_type::width(); })
-      return {0., 0., item_type::width(), item_type::height()};
+    if constexpr(has_preferred_height)
+      return {0., 0., impl.width(), m_height};
     else
       return {0., 0., impl.width(), item_type::height()};
   }
@@ -899,6 +912,16 @@ protected:
   Item impl;
 
 private:
+  static constexpr bool has_preferred_height
+      = requires(const item_type& it) { it.preferred_height(); };
+  struct FixedHeight {};
+  [[no_unique_address]] std::conditional_t<has_preferred_height, qreal, FixedHeight>
+      m_height = [this] {
+        if constexpr(has_preferred_height)
+          return qreal(impl.preferred_height());
+        else
+          return FixedHeight{};
+      }();
   //! Expires with the item: tells a drag's event loop that it was deleted
   std::shared_ptr<char> m_alive;
   CustomItemWaveforms m_waveforms;

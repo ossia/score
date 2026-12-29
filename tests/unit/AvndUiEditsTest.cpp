@@ -2595,6 +2595,23 @@ TEST_CASE("Rhythm and voice nodes expose their routing targets after reload", "[
         CHECK(std::ranges::none_of(inlets, [](auto* p) {
           return p->name().startsWith(QStringLiteral("Pad "));
         }));
+      if(id == juggler && mode == Process::FoldMode::Unfolded)
+      {
+        auto& count = score::test::control_named(proc, "Bank Size");
+        REQUIRE(count.value() == ossia::value{16});
+        const auto initial = node->sceneBoundingRect().size();
+        const auto pad = jack("Pad");
+        for(int size : {1, 8, 9, 17, 63, 64, 16})
+        {
+          CAPTURE(size);
+          count.setValue(size);
+          const int delta = 26 * ((size + 7) / 8 - 2);
+          REQUIRE(waitUntil([&] {
+            return node->sceneBoundingRect().size() == initial + QSizeF(0., delta);
+          }));
+          CHECK(jack("Pad") == pad + QPointF(0., delta));
+        }
+      }
       if(id == shuffle)
       {
         auto& algorithm = score::test::control_named(proc, "Mode");
