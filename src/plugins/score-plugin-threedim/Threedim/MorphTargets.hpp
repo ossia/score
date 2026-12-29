@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/dataflow/geometry_port.hpp>
+#include <score_plugin_threedim_export.h>
 
 #include <span>
 
@@ -25,7 +26,7 @@ namespace Threedim
 //
 // Blending is relative to the mesh's current weights, so passing the same
 // source mesh with successive weights never accumulates rounding error.
-std::shared_ptr<ossia::mesh_component>
+SCORE_PLUGIN_THREEDIM_EXPORT std::shared_ptr<ossia::mesh_component>
 blendMorphTargets(const ossia::mesh_component& mesh, std::span<const float> weights);
 
 }
