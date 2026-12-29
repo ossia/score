@@ -2871,6 +2871,62 @@ TEST_CASE("The place of what is dropped in the second turn", "[launcher][executi
   });
 }
 
+TEST_CASE("What is shown of a clip that replaces another one", "[launcher][execution][replace]")
+{
+  inApp([](Fixture& f) {
+    constexpr int64_t length = 3000, other_length = 7000;
+    const auto other = writeRamp(f.dir, other_length, "other.wav", -1.f);
+    Replaced r{f};
+    REQUIRE(r.p.rate == rate);
+    REQUIRE(r.p.frames == 512);
+    // Several turns
+    const auto follows = [&](const Id<LauncherClip>& id, int64_t whole, float sign) {
+      REQUIRE(r.playing() == id);
+      const auto& duration = f.launcher.clips.at(id).content().duration;
+      int turns = 0;
+      int64_t previous = 0;
+      double last = 0.;
+      for(int i = 0; i < 60; i++)
+      {
+        r.play(1);
+        REQUIRE(QMetaObject::invokeMethod(&f.ctx.coarseUpdateTimer, "timeout"));
+        const float sample = sign * r.heard.back();
+        CAPTURE(i, sign, sample);
+        REQUIRE(sample > 0.f);
+        REQUIRE(sample <= value(whole - 1));
+        const auto heard = position(sample) + 1;
+        if(i > 0)
+          CHECK((heard - previous + whole) % whole == r.p.frames);
+        previous = heard;
+        const double shown = duration.playPercentage() * double(whole);
+        // Published every few buffers
+        const double late = std::fmod(double(heard) - shown + double(whole), double(whole));
+        CAPTURE(heard, shown, late);
+        if(i > 20)
+          CHECK(late <= 2100.);
+        turns += shown < last;
+        last = shown;
+      }
+      CHECK(turns >= 3);
+    };
+    follows(r.first, length, 1.f);
+    const auto id = r.drop(other);
+    r.play(4);
+    follows(id, other_length, -1.f);
+    auto& stack = f.doc->commandStack();
+    for(int i = 0; i < 2; i++)
+    {
+      CAPTURE(i);
+      stack.undo();
+      r.play(4);
+      follows(r.first, length, 1.f);
+      stack.redo();
+      r.play(4);
+      follows(id, other_length, -1.f);
+    }
+  });
+}
+
 TEST_CASE("What was replaced by a clip that is over comes back", "[launcher][execution][replace]")
 {
   inApp([](Fixture& f) {
