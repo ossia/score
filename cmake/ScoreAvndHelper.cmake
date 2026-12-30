@@ -241,6 +241,23 @@ function(_score_avnd_apply_shared_pch)
   endforeach()
 endfunction()
 
+# Keep these memory-heavy units out of unity even without optimization.
+# For coverage, allow generated bindings to inherit -O0 and the target PCH;
+# separate DSP sources still need their original optimization flags.
+function(score_avnd_optimize_sources binding)
+  set_source_files_properties(${ARGN} "${binding}" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+  if(NOT MSVC AND NOT SCORE_DEPLOYMENT_BUILD)
+    set(sources ${ARGN})
+    if(NOT SCORE_COVERAGE)
+      list(APPEND sources "${binding}")
+    endif()
+    if(sources)
+      set_source_files_properties(${sources} PROPERTIES
+        COMPILE_OPTIONS "${SCORE_AVND_OPT_FLAGS}" SKIP_PRECOMPILE_HEADERS ON)
+    endif()
+  endif()
+endfunction()
+
 function(avnd_score_plugin_add)
   cmake_parse_arguments(AVND "DEVICE;MODULE;OPTIMIZED" "TARGET;MAIN_CLASS;NAMESPACE;BASE_TARGET" "SOURCES" ${ARGN})
 
@@ -332,19 +349,9 @@ function(avnd_score_plugin_add)
     endforeach()
   endif()
 
-  if(NOT MSVC AND NOT SCORE_DEPLOYMENT_BUILD)
-    if(AVND_OPTIMIZED)
-      set_source_files_properties(
-          ${AVND_SOURCES}
-          "${CMAKE_BINARY_DIR}/${AVND_TARGET}_avnd.cpp"
-        PROPERTIES
-          COMPILE_OPTIONS "${SCORE_AVND_OPT_FLAGS}"
-          SKIP_PRECOMPILE_HEADERS ON
-          SKIP_UNITY_BUILD_INCLUSION ON
-      )
-    endif()
+  if(AVND_OPTIMIZED AND NOT MSVC AND NOT SCORE_DEPLOYMENT_BUILD)
+    score_avnd_optimize_sources("${CMAKE_BINARY_DIR}/${AVND_TARGET}_avnd.cpp" ${AVND_SOURCES})
   endif()
-
 
   if(TARGET avnd_source_parser)
     target_sources(${AVND_BASE_TARGET} PRIVATE

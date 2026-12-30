@@ -45,7 +45,15 @@ function(score_coverage_test_pch name source)
   endif()
 
   set(family "")
-  if(source MATCHES "[.]cpp$" AND EXISTS "${source}")
+  # Hidden 3D implementations are also compiled into unit, integration and
+  # gfx tests. Select by actual source, not by test directory or name.
+  get_target_property(sources ${name} SOURCES)
+  if(TARGET score_plugin_threedim AND TARGET score_test_fixtures AND
+     sources MATCHES "/score-plugin-threedim/Threedim/[^;]+[.]cpp(;|$)")
+    set(family geometry)
+    set(extra <ossia/dataflow/geometry_port.hpp> <halp/geometry.hpp> <halp/controls.hpp>
+      <QMatrix4x4> <QQuaternion>)
+  elseif(source MATCHES "[.]cpp$" AND EXISTS "${source}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
     file(STRINGS "${source}" includes REGEX
       "^#include [<\"](score_test/(Gfx|App|Document|Project)|IsfTestCommon|Scenario/Document/Interval/IntervalModel)[.]hpp[>\"]")
@@ -79,7 +87,10 @@ function(score_coverage_test_pch name source)
       else()
         file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${owner}.cpp" CONTENT "// PCH owner\n")
         add_library(${owner} OBJECT "${CMAKE_CURRENT_BINARY_DIR}/${owner}.cpp")
-        if(family MATCHES "^(interval|project)$")
+        if(family STREQUAL "geometry")
+          target_include_directories(${owner} SYSTEM PRIVATE
+            $<TARGET_PROPERTY:score_plugin_threedim,INCLUDE_DIRECTORIES>)
+        elseif(family MATCHES "^(interval|project)$")
           target_link_libraries(${owner} PRIVATE score_plugin_scenario)
         endif()
       endif()
