@@ -1,6 +1,8 @@
-"""Share identical hidden plug-in objects across independent coverage tests."""
+"""Schedule independent coverage objects using exact compile inputs and prior CPU costs."""
 from collections import Counter, defaultdict
 from pathlib import Path
+import csv
+import os
 import re
 import subprocess
 import sys
@@ -25,15 +27,12 @@ def share_objects(graph, rules):
         line, _, body = block.partition('\n')
         if '$' in line:
             continue
-        # Add-on test executables can be linked at the build root even
-        # when their objects live under src/addons/<name>/Tests/.
+        # Determine consumers by link rule, not target or source directory.
         if re.match(r'build \S+: CXX_EXECUTABLE_LINKER__', line):
             for obj in line.partition(' |')[0].split()[3:]:
                 links[obj] = i
             continue
-        if not re.match(r'build (?:tests/|src/addons/[^/\s]+/[Tt]ests/)', line):
-            continue
-        m = re.fullmatch(r'build (\S+\.o): (\S+) (\S+/src/(?:plugins|addons)/\S+\.cpp(?: \| [^|]+)?)'
+        m = re.fullmatch(r'build (\S+\.o): (\S+) (\S+\.(?:cpp|cc|cxx)(?: \| [^|]+)?)'
                          r' \|\| (cmake_object_order_depends_target_\w+)', line)
         if not m or m[2] not in commands:
             continue
@@ -47,7 +46,7 @@ def share_objects(graph, rules):
 
     # Exactly one definition and one executable link. Don't remove an object
     # also referenced by a custom command, another link or a phony target.
-    refs = Counter(re.findall(r'\b((?:tests|src/addons)/\S+\.cpp\.o)(?=[:\s])', graph))
+    refs = Counter(re.findall(r'(?<!\S)(\S+\.o)(?=[:\s]|\Z)', graph))
     reuse = {}
     for group in groups.values():
         if len(group) < 2 or len({links.get(obj) for obj, _, _ in group}) != len(group):
@@ -64,10 +63,49 @@ def share_objects(graph, rules):
             reuse[obj] = first
     # Preserve link order and one .gcno/.gcda pair per compiled implementation.
     for i in {links[obj] for obj in reuse}:
-        line, body = blocks[i].split('\n', 1)
-        blocks[i] = ' '.join(reuse.get(word, word) for word in line.split(' ')) + '\n' + body
-    print(f'Coverage: reusing {len(reuse)} plug-in objects across test executables', flush=True)
+        line, sep, body = blocks[i].partition('\n')
+        blocks[i] = ' '.join(reuse.get(word, word) for word in line.split(' ')) + sep + body
+    print(f'Coverage: reusing {len(reuse)} objects across executables', flush=True)
     return '\n\n'.join(blocks)
+
+
+def scheduler_env(stage):
+    """Augment the verified seed with CPU data, never commands or source paths."""
+    env = os.environ.copy()
+    history = env.get('CWK_BATCH_HISTORY')
+    seed = env.get('CWK_BATCH_PROFILE')
+    if not history or not seed or not Path(history).is_file():
+        return env
+    try:
+        if Path(history).stat().st_size > 4 * 1024 * 1024:
+            raise ValueError('oversized profile')
+        with open(history, newline='') as f:
+            rows = csv.DictReader(f)
+            if rows.fieldnames != ['object', 'cpu_ms']:
+                raise ValueError('unexpected profile columns')
+            learned = {}
+            for row in rows:
+                obj, cost = row['object'], float(row['cpu_ms'])
+                if (not obj or not obj.endswith('.o') or not 0 < cost <= 3600000 or
+                        obj in learned or None in row or len(learned) >= 25000):
+                    raise ValueError('invalid timing row')
+                learned[obj] = cost
+    except (OSError, ValueError, TypeError, csv.Error):
+        print('Coverage: ignoring invalid timing cache', flush=True)
+        return env
+    # A cheap worker after sharing a fixture is not a cheap standalone compile.
+    # Retain the seed estimates so the next run doesn't undo existing groups.
+    with open(seed, newline='') as f:
+        pinned = {r['object']: float(r['cpu_ms']) for r in csv.DictReader(f)}
+    costs = learned | pinned
+    path = stage/'costs.csv'
+    with path.open('w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['object', 'cpu_ms'])
+        w.writerows(sorted(costs.items()))
+    print(f'Coverage: {len(pinned)} pinned + {len(costs)-len(pinned)} learned costs', flush=True)
+    env['CWK_BATCH_PROFILE'] = str(path.resolve())
+    return env
 
 
 if __name__ == '__main__':
@@ -79,5 +117,5 @@ if __name__ == '__main__':
         graph = share_objects(Path('build.ninja').read_text(), Path('CMakeFiles/rules.ninja').read_text())
         (stage/'build.ninja').write_text(graph)
         generator = Path(sys.argv[1]).absolute() if '/' in sys.argv[1] else sys.argv[1]
-        subprocess.run([generator], cwd=stage, check=True)
+        subprocess.run([generator], cwd=stage, env=scheduler_env(stage), check=True)
         (stage/'cwk.ninja').replace('cwk.ninja')

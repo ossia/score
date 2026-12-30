@@ -340,6 +340,21 @@ def report(out, usage, jobs):
         with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
             f.write(text)
     print('\n'.join(summary[:8]))
+    return workers
+
+
+def update_costs(path, workers):
+    # Only learn from existing independent shared layers. Feeding costs from
+    # previously unshared batches back into the splitter can introduce new
+    # preloaded headers and change static-initializer coverage (Bitfocus).
+    # Never cache commands, source paths, counters or build products.
+    costs = [dict(object=r['object'], cpu_ms=r['cpu_ms']) for r in workers
+             if r['header_layer'] > 0 and not r['shared_symbols'] and 0 < r['cpu_ms'] <= 3600000]
+    if costs:
+        temp = path.with_suffix('.tmp')
+        save(temp, costs)
+        temp.replace(path)
+        print(f'Coverage: saved {len(costs)} independent layer costs')
 
 
 if __name__ == '__main__':
@@ -360,7 +375,10 @@ if __name__ == '__main__':
                 print('::warning::Could not sample coverage build resources')
             status = proc.wait()
     try:
-        report(args.out, usage, args.jobs)
+        workers = report(args.out, usage, args.jobs)
+        history = os.environ.get('CWK_BATCH_HISTORY')
+        if history and not status and not args.report_only:
+            update_costs(Path(history), workers)
     except Exception:
         if args.report_only:
             raise
