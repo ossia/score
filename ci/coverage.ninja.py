@@ -108,6 +108,32 @@ def scheduler_env(stage):
     return env
 
 
+def cache_singles(graph):
+    # Run after batching: ccache only supports one input and one output.
+    # Leave all CWK_GCOV edges, compiler checks and custom commands alone.
+    wrapper = Path(__file__).resolve().with_name('coverage.ccache.py')
+    blocks = graph.split('\n\n')
+    count = 0
+    for i, block in enumerate(blocks):
+        line = block.partition('\n')[0]
+        if not re.match(r'^build \S+: (?:C|CXX)_COMPILER__', line):
+            continue
+        launcher = re.search(r'^  LAUNCHER = (\S+/cwk-coverage) *$', block, re.M)
+        flags = re.search(r'^  FLAGS = (.*)$', block, re.M)
+        if not launcher or not flags or '  CODE_CHECK = ' in block:
+            continue
+        args = flags[1].split()
+        if '-emit-pch' in args:
+            # Rebuild the PCH itself; keep its content stable across checkouts.
+            blocks[i] = block[:flags.end()] + ' -Xclang -fno-pch-timestamp' + block[flags.end():]
+        elif ('--coverage' in args and line.split()[1].endswith('.o:') and
+              next((a for a in reversed(args) if a.startswith('-O')), '-O0') == '-O0'):
+            blocks[i] = block[:launcher.start(1)] + str(wrapper) + ' ' + block[launcher.start(1):]
+            count += 1
+    print(f'Coverage: ccache enabled for {count} single-object commands', flush=True)
+    return '\n\n'.join(blocks)
+
+
 if __name__ == '__main__':
     # The released generator reads build.ninja in its working directory.
     # Never change CMake's original graph, even when generation fails.
@@ -118,4 +144,7 @@ if __name__ == '__main__':
         (stage/'build.ninja').write_text(graph)
         generator = Path(sys.argv[1]).absolute() if '/' in sys.argv[1] else sys.argv[1]
         subprocess.run([generator], cwd=stage, env=scheduler_env(stage), check=True)
-        (stage/'cwk.ninja').replace('cwk.ninja')
+        result = stage/'cwk.ninja'
+        if os.environ.get('SCORE_COVERAGE_CCACHE') == '1':
+            result.write_text(cache_singles(result.read_text()))
+        result.replace('cwk.ninja')

@@ -160,6 +160,11 @@ if [[ ${COVERAGE_PHASE:-} == test ]]; then
   exit 0
 fi
 
+# Only the build job needs ccache. Bind its entries to both the driver
+# and the Clangwerk backend from the verified archive.
+$SUDO apt-get install -y --no-install-recommends ccache
+ccache --version
+
 # The .8 compiler stays pinned. Its optional scheduler uses only object paths
 # and CPU milliseconds from test batches in score run 52709471758. No live
 # artifact lookup: groups missing any cost retain their normal batching.
@@ -200,6 +205,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     echo "CC=${clang_bin}/clang"
     echo "CXX=${clang_bin}/clang++"
     echo "GCOV=llvm-cov-${CLANG_MAJOR} gcov"
+    echo "CCACHE_NAMESPACE=score-gcov-${CLANG_RELEASE_SHA256}"
     echo "CWK_NINJA=$clang_prefix/bin/cwk-ninja-profile"
     echo "CWK_BATCH_PROFILE=$clang_prefix/share/score-coverage.csv"
     echo "CWK_BATCH_TARGET_MS=30000"

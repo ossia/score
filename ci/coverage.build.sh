@@ -76,6 +76,13 @@ build_coverage() (
     else
       ninja -f cwk.ninja -j"$jobs" || rc=$?
     fi
+    if [[ ${SCORE_COVERAGE_CCACHE:-} == 1 && -s ${CCACHE_STATSLOG:-} ]]; then
+      ccache --show-log-stats | tee "${CCACHE_STATSLOG}.txt" || true
+      du -sh "${CCACHE_DIR:?}" || true
+      if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+        cp "${CCACHE_STATSLOG}.txt" "$RUNNER_TEMP/compile-profile/ccache.txt" || true
+      fi
+    fi
     "$CWK_NINJA" --report || exit 1
     exit "$rc"
   fi
