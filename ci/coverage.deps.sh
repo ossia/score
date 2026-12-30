@@ -163,8 +163,8 @@ fi
 # The .8 compiler stays pinned. Its optional scheduler uses only object paths
 # and CPU milliseconds from test batches in score run 52709471758. No live
 # artifact lookup: groups missing any cost retain their normal batching.
-scheduler=cwk-ninja-76b94b9-score-52709471758.tar.xz
-scheduler_sha256=42faed353320bae61be5f8206f5f95ad73ff8a6ad5b5e170d210531e0e182e5d
+scheduler=cwk-ninja-85066dc-score-52709471758.tar.xz
+scheduler_sha256=59febb10c3e6d94c8f48dbeebb22e60211b3ffe5d60acfdc361d5b0fda45ccca
 bundle=$(mktemp)
 curl -fsSL --retry 3 -o "$bundle" \
   "https://github.com/ossia/clangwerk/releases/download/v${CLANG_RELEASE}/${scheduler}"
@@ -203,6 +203,8 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     echo "CWK_NINJA=$clang_prefix/bin/cwk-ninja-profile"
     echo "CWK_BATCH_PROFILE=$clang_prefix/share/score-coverage.csv"
     echo "CWK_BATCH_TARGET_MS=30000"
+    # Keep tests sharing a fixture together when splitting costly batches.
+    echo "CWK_BATCH_AFFINITY=1"
     echo "CMAKE_C_COMPILER_LAUNCHER=$launcher"
     echo "CMAKE_CXX_COMPILER_LAUNCHER=$launcher"
     echo "CMAKEFLAGS=${CMAKEFLAGS:+$CMAKEFLAGS }${cmake_dirs}"
