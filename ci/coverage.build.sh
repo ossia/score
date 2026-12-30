@@ -30,19 +30,21 @@ build_coverage() (
       link_flags+=("-DCMAKE_${kind}_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-${LLVM_VERSION} -Wl,--strip-debug")
     done
   fi
-  # Keep the two memory-heavy slots fixed. Only add regular slots on
-  # Clangwerk runners with headroom after container setup and downloads.
-  local jobs=8 cpu_list mem_kb
+  # Cap heavy work at two. On the largest runners, let regular compiles
+  # fill idle heavy slots: Ninja -j still caps *all* work at ten jobs.
+  local jobs=8 regular=6 cpu_list mem_kb
   local -a cpu_ids
   if [[ -n ${CWK_NINJA:-} && -n ${GITHUB_ACTIONS:-} ]] &&
      read -r cpu_list mem_kb < <(python3 ../ci/test-resources.py); then
     IFS=, read -r -a cpu_ids <<< "$cpu_list"
     if (( ${#cpu_ids[@]} >= 10 && mem_kb >= 56 * 1024 * 1024 )); then
       jobs=10
+      regular=10
     elif (( ${#cpu_ids[@]} >= 9 && mem_kb >= 48 * 1024 * 1024 )); then
       jobs=9
+      regular=7
     fi
-    echo "Coverage: ${#cpu_ids[@]} CPUs, $((mem_kb / 1024)) MiB available; $jobs jobs (2 heavy)"
+    echo "Coverage: ${#cpu_ids[@]} CPUs, $((mem_kb / 1024)) MiB available; $jobs jobs (max $regular regular, 2 heavy)"
   fi
   # Dynamic plugins: the CI environment clones src/addons/*, and in a
   # static-plugin build every test executable would have to link the whole
@@ -58,7 +60,7 @@ build_coverage() (
     -DSCORE_TESTING_GPU_LOCK=OFF \
     -DSCORE_PCH=1 \
     -DCMAKE_UNITY_BUILD=1 \
-    -DSCORE_COMPILE_JOBS=$((jobs - 2)) \
+    -DSCORE_COMPILE_JOBS="$regular" \
     -DSCORE_HEAVY_COMPILE_JOBS=2 \
     -DSCORE_DYNAMIC_PLUGINS=1 \
     "${link_flags[@]}" ${CMAKEFLAGS:-} || exit 1

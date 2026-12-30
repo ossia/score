@@ -160,6 +160,18 @@ if [[ ${COVERAGE_PHASE:-} == test ]]; then
   exit 0
 fi
 
+# The .8 compiler stays pinned. Its optional scheduler uses only object paths
+# and CPU milliseconds from test batches in score run 52709471758. No live
+# artifact lookup: groups missing any cost retain their normal batching.
+scheduler=cwk-ninja-76b94b9-score-52709471758.tar.xz
+scheduler_sha256=42faed353320bae61be5f8206f5f95ad73ff8a6ad5b5e170d210531e0e182e5d
+bundle=$(mktemp)
+curl -fsSL --retry 3 -o "$bundle" \
+  "https://github.com/ossia/clangwerk/releases/download/v${CLANG_RELEASE}/${scheduler}"
+echo "${scheduler_sha256}  ${bundle}" | sha256sum -c -
+$SUDO tar -xJf "$bundle" -C "$clang_prefix" --no-same-owner
+rm -f "$bundle"
+
 launcher=$clang_prefix/bin/cwk-coverage
 # Check the extracted driver, profile runtime and exact execution counts before building.
 CXX="$clang_bin/clang++" LLVM_COV="llvm-cov-${CLANG_MAJOR}" "$clang_prefix/bench/ossia-gcov.sh" "$clang_prefix"
@@ -188,7 +200,9 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     echo "CC=${clang_bin}/clang"
     echo "CXX=${clang_bin}/clang++"
     echo "GCOV=llvm-cov-${CLANG_MAJOR} gcov"
-    echo "CWK_NINJA=$clang_prefix/bin/cwk-ninja"
+    echo "CWK_NINJA=$clang_prefix/bin/cwk-ninja-profile"
+    echo "CWK_BATCH_PROFILE=$clang_prefix/share/score-coverage.csv"
+    echo "CWK_BATCH_TARGET_MS=30000"
     echo "CMAKE_C_COMPILER_LAUNCHER=$launcher"
     echo "CMAKE_CXX_COMPILER_LAUNCHER=$launcher"
     echo "CMAKEFLAGS=${CMAKEFLAGS:+$CMAKEFLAGS }${cmake_dirs}"
