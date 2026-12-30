@@ -8,6 +8,7 @@ import csv
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -193,22 +194,82 @@ def timeline(edges):
     return intervals
 
 
-def capacity():
-    # Optional container-wide CPU utilization. Do not mistake idle Ninja
-    # slots for CPU idle time: generators and linkers may use many threads.
-    try:
-        cg = Path('/sys/fs/cgroup')
-        quota, period = (cg/'cpu.max').read_text().split()
-        n = len(os.sched_getaffinity(0))
-        if quota != 'max':
-            n = min(n, int(quota)/int(period))
-        stats = dict(x.split() for x in (cg/'cpu.stat').read_text().splitlines())
-        return time.monotonic(), int(stats['usage_usec'])/1e6, n
-    except (OSError, ValueError, KeyError):
-        return None
+def sample(group, start, rss):
+    # Counters and PSI are cumulative; sample current usage separately from
+    # memory.peak, which also includes the container setup before Ninja.
+    def read(name):
+        try:
+            return (group/name).read_text().strip()
+        except OSError:
+            return ''
+
+    cpu = dict(line.split() for line in read('cpu.stat').splitlines())
+    events = dict(line.split() for line in read('memory.events').splitlines())
+    pressure = dict(re.findall(r'^(some|full) .*total=(\d+)', read('memory.pressure'), re.M))
+    count = 0
+    for pid in read('cgroup.procs').split():
+        proc = Path('/proc')/pid
+        try:
+            if proc.joinpath('comm').read_text().strip().split('-')[0] not in ('cwk', 'clang', 'clang++'):
+                continue
+            args = (proc/'cmdline').read_bytes().decode(errors='replace').split('\0')
+            flag = '-objdir' if '-objdir' in args else '-o'
+            output = args[args.index(flag)+1]
+            kb = int((proc/'status').read_text().split('VmRSS:')[1].split()[0])
+        except (OSError, ValueError, IndexError):  # exited during sampling
+            continue
+        count += 1
+        # Forked Clangwerk workers share pages: never sum their RSS.
+        rss[output] = max(rss[output], kb)
+    return dict(elapsed_s=round(time.monotonic()-start, 3), compilers=count,
+                current_bytes=read('memory.current'), peak_bytes=read('memory.peak'),
+                cpu_usec=cpu.get('usage_usec'), throttled_usec=cpu.get('throttled_usec'),
+                nr_throttled=cpu.get('nr_throttled'), oom=events.get('oom'),
+                oom_kill=events.get('oom_kill'), some_usec=pressure.get('some'),
+                full_usec=pressure.get('full'))
 
 
-def report(out, start, end, jobs):
+def monitor(proc, out):
+    helpers = runpy.run_path(str(Path(__file__).with_name('test-resources.py')))
+    groups = helpers['cgroups']('/sys/fs/cgroup', '/proc/self/cgroup')
+    group = next(Path(g) for g in groups if (Path(g)/'cpu.stat').is_file())
+    cpus, _ = helpers['resources'](sorted(os.sched_getaffinity(0)))
+    out.mkdir(parents=True, exist_ok=True)
+    start, rss, samples = time.monotonic(), Counter(), []
+    with (out/'resources.csv').open('w', newline='') as f:
+        while True:
+            done = proc.poll() is not None
+            row = sample(group, start, rss)
+            if not samples:
+                writer = csv.DictWriter(f, row.keys())
+                writer.writeheader()
+            samples.append(row)
+            writer.writerow(row)
+            f.flush()
+            if done:
+                break
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+    save(out/'compiler-rss.csv', [dict(output=k, max_process_rss_kib=v) for k,v in rss.most_common()])
+
+    def delta(key, divisor=1):
+        if not samples[0][key] or not row[key]:
+            return 'n/a'
+        return round((int(row[key])-int(samples[0][key]))/divisor, 2)
+
+    peak = max((int(s['current_bytes']) for s in samples if s['current_bytes']), default=None)
+    memory = f'{peak/2**30:.2f} GiB' if peak is not None else 'n/a'
+    budget = row['elapsed_s'] * len(cpus)
+    return (f"Container used {delta('cpu_usec', 1e6)}/{budget:.1f} available CPU s (cgroup v2). "
+            f"Throttled: {delta('throttled_usec', 1e6)} s. "
+            f"Peak sampled memory: {memory}, up to {max(s['compilers'] for s in samples)} "
+            f"compiler processes. Memory stalls (some/full): {delta('some_usec', 1e6)}/"
+            f"{delta('full_usec', 1e6)} s. OOM events/kills: {delta('oom')}/{delta('oom_kill')}.")
+
+
+def report(out, usage, jobs):
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile('.ninja_log', out/'ninja.log')
     build, lookup = edges()
@@ -245,9 +306,9 @@ def report(out, start, end, jobs):
     summary += [f"`<format>`: {sum(h['visits'] for h in fmt)} timed visits, "
                 f"{sum(h['total_ms'] for h in fmt)/1000:.2f}s exclusive worker/layer wall "
                 "(excludes PCH generation and other driver calls).", '']
-    if start and end and end[0] > start[0]:
-        budget = (end[0]-start[0])*start[2]
-        summary += [f'Container used {end[1]-start[1]:.1f}/{budget:.1f} available CPU s (cgroup v2).', '']
+    if usage:
+        summary += [usage, '']
+        print(usage)
 
     def table(title, fields, data):
         if not data:
@@ -287,13 +348,19 @@ if __name__ == '__main__':
     parser.add_argument('--report-only', action='store_true')
     parser.add_argument('out', type=Path)
     args = parser.parse_args()
-    start = capacity()
+    usage = None
     status = 0
     if not args.report_only:
-        status = subprocess.call(['ninja','-f','cwk.ninja',f'-j{args.jobs}'],
-                                 env={**os.environ, 'CWK_GCOV_PROFILE':'1'})
+        with subprocess.Popen(['ninja','-f','cwk.ninja',f'-j{args.jobs}'],
+                              env={**os.environ, 'CWK_GCOV_PROFILE':'1'}) as proc:
+            try:
+                usage = monitor(proc, args.out)
+            except Exception:
+                traceback.print_exc()
+                print('::warning::Could not sample coverage build resources')
+            status = proc.wait()
     try:
-        report(args.out, start, capacity() if not args.report_only else None, args.jobs)
+        report(args.out, usage, args.jobs)
     except Exception:
         if args.report_only:
             raise
