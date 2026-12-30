@@ -269,6 +269,36 @@ def monitor(proc, out):
             f"{delta('full_usec', 1e6)} s. OOM events/kills: {delta('oom')}/{delta('oom_kill')}.")
 
 
+def batch_cache(out):
+    # Cache hits have no compiler timings. Record them separately and retain
+    # their previous independent-layer costs instead of learning zeroes.
+    hits, entries = set(), []
+    with open('cwk.ninja') as graph:
+        for line in graph:
+            if not line.startswith('build ') or ': CWK_GCOV ' not in line:
+                continue
+            names = line.partition(': CWK_GCOV ')[0].split()[1:]
+            status = Path(names[0]).with_suffix('.cwk')/'cache-result'
+            if not status.is_file():
+                continue
+            result, count = status.read_text().split()
+            if int(count) != len(names):
+                continue
+            entries.append(dict(batch=names[0], objects=len(names), result=result))
+            if result == 'hit':
+                hits.update(names)
+    if not entries:
+        return hits, []
+    save(out/'batch-cache.csv', entries)
+    results = Counter(e['result'] for e in entries)
+    total = sum(e['objects'] for e in entries)
+    text = (f"Clangwerk batch cache: {results['hit']}/{len(entries)} hits, "
+            f"{len(hits)}/{total} objects restored, {results['miss']} misses, "
+            f"{results['bypass']} bypassed, {results['error']} write errors.")
+    print(text)
+    return hits, [text, '']
+
+
 def report(out, usage, jobs):
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile('.ninja_log', out/'ninja.log')
@@ -300,6 +330,8 @@ def report(out, usage, jobs):
                f'({weighted:.1%} by worker CPU). Non-base layer: {used}/{len(batched)} batched objects.', '',
                f'Cumulative edge wall: PCH {cost["pch"]/1000:.1f}s, links {cost["link"]/1000:.1f}s, '
                f'archives {cost["archive"]/1000:.1f}s. Shared layer preparation {layers/1000:.1f}s.', '']
+    hits, stats = batch_cache(out)
+    summary.extend(stats)
     # These are visits timed by Clangwerk, not driver/PCH generation or a
     # count of every textual include (the standard library uses <format> too).
     fmt = [h for h in headers if h['header'].endswith('/format')]
@@ -340,16 +372,20 @@ def report(out, usage, jobs):
         with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
             f.write(text)
     print('\n'.join(summary[:8]))
-    return workers
+    return workers, hits
 
 
-def update_costs(path, workers):
+def update_costs(path, workers, hits=()):
     # Only learn from existing independent shared layers. Feeding costs from
     # previously unshared batches back into the splitter can introduce new
     # preloaded headers and change static-initializer coverage (Bitfocus).
     # Never cache commands, source paths, counters or build products.
     costs = [dict(object=r['object'], cpu_ms=r['cpu_ms']) for r in workers
              if r['header_layer'] > 0 and not r['shared_symbols'] and 0 < r['cpu_ms'] <= 3600000]
+    if hits and path.is_file():
+        helpers = runpy.run_path(str(Path(__file__).with_name('coverage.ninja.py')))
+        previous = helpers['read_costs'](path)
+        costs.extend(dict(object=obj, cpu_ms=cost) for obj, cost in previous.items() if obj in hits)
     if costs:
         temp = path.with_suffix('.tmp')
         save(temp, costs)
@@ -375,10 +411,10 @@ if __name__ == '__main__':
                 print('::warning::Could not sample coverage build resources')
             status = proc.wait()
     try:
-        workers = report(args.out, usage, args.jobs)
+        workers, hits = report(args.out, usage, args.jobs)
         history = os.environ.get('CWK_BATCH_HISTORY')
         if history and not status and not args.report_only:
-            update_costs(Path(history), workers)
+            update_costs(Path(history), workers, hits)
     except Exception:
         if args.report_only:
             raise

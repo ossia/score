@@ -70,6 +70,17 @@ build_coverage() (
     # Each batched edge uses one compilation slot. Keep the original graph
     # for local builds and regenerate the batch graph after each configure.
     python3 ../ci/coverage.ninja.py "$CWK_NINJA" || exit 1
+    if [[ -n ${CWK_GCOV_CACHE:-} ]]; then
+      # Direct hits verify all previously read files, but a *new* header can
+      # also affect __has_include or shadow a lower-priority include. Include
+      # checkout, add-on, configured header and system path inventories.
+      CWK_GCOV_NAMESPACE=$(
+        set -o pipefail
+        { find ../src ../tests ../3rdparty /usr/include -name .git -prune -o ! -type d -printf '%p:%l\0' &&
+          find . -type f -name '*.h*' -print0; } | LC_ALL=C sort -z | sha256sum
+      ) || exit 1
+      export CWK_GCOV_NAMESPACE
+    fi
     local rc=0
     if [[ -n ${GITHUB_ACTIONS:-} ]]; then
       python3 ../ci/coverage.profile.py --jobs "$jobs" "${RUNNER_TEMP:?}/compile-profile" || rc=$?
@@ -82,6 +93,9 @@ build_coverage() (
       if [[ -n ${GITHUB_ACTIONS:-} ]]; then
         cp "${CCACHE_STATSLOG}.txt" "$RUNNER_TEMP/compile-profile/ccache.txt" || true
       fi
+    fi
+    if [[ -n ${CWK_GCOV_CACHE:-} && -d $CWK_GCOV_CACHE ]]; then
+      du -sh "$CWK_GCOV_CACHE" || true
     fi
     "$CWK_NINJA" --report || exit 1
     exit "$rc"

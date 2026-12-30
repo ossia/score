@@ -87,6 +87,16 @@ jobs:
           key: score-gcov-ccache-v1-${{ runner.arch }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: score-gcov-ccache-v1-${{ runner.arch }}-
 
+      # One compressed snapshot per base, separately from the single-object
+      # cache. No prefix fallback: don't accumulate old graphs in new snapshots.
+      - name: Restore Clangwerk coverage batches
+        if: inputs.phase != 'test'
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/coverage-batches
+          key: score-gcov-batches-v1-${{ runner.arch }}-${{ github.event.pull_request.base.sha || github.sha }}
+
       - name: Build instrumented score and tests
         if: inputs.phase != 'test'
         env:
@@ -94,6 +104,7 @@ jobs:
           CCACHE_DIR: ${{ runner.temp }}/coverage-ccache
           CCACHE_MAXSIZE: 1G
           CCACHE_STATSLOG: ${{ runner.temp }}/coverage-ccache.stats
+          CWK_GCOV_CACHE: ${{ runner.temp }}/coverage-batches
           CWK_BATCH_HISTORY: ${{ runner.temp }}/cwk-costs.csv
         run: ./ci/coverage.build.sh build
 

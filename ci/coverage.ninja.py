@@ -69,13 +69,7 @@ def share_objects(graph, rules):
     return '\n\n'.join(blocks)
 
 
-def scheduler_env(stage):
-    """Augment the verified seed with CPU data, never commands or source paths."""
-    env = os.environ.copy()
-    history = env.get('CWK_BATCH_HISTORY')
-    seed = env.get('CWK_BATCH_PROFILE')
-    if not history or not seed or not Path(history).is_file():
-        return env
+def read_costs(history):
     try:
         if Path(history).stat().st_size > 4 * 1024 * 1024:
             raise ValueError('oversized profile')
@@ -92,6 +86,19 @@ def scheduler_env(stage):
                 learned[obj] = cost
     except (OSError, ValueError, TypeError, csv.Error):
         print('Coverage: ignoring invalid timing cache', flush=True)
+        return {}
+    return learned
+
+
+def scheduler_env(stage):
+    """Augment the verified seed with CPU data, never commands or source paths."""
+    env = os.environ.copy()
+    history = env.get('CWK_BATCH_HISTORY')
+    seed = env.get('CWK_BATCH_PROFILE')
+    if not history or not seed or not Path(history).is_file():
+        return env
+    learned = read_costs(history)
+    if not learned:
         return env
     # A cheap worker after sharing a fixture is not a cheap standalone compile.
     # Retain the seed estimates so the next run doesn't undo existing groups.
@@ -147,4 +154,13 @@ if __name__ == '__main__':
         result = stage/'cwk.ninja'
         if os.environ.get('SCORE_COVERAGE_CCACHE') == '1':
             result.write_text(cache_singles(result.read_text()))
+        # The .8 launcher is part of the existing single-object ccache key.
+        # Upgrade only the multi-object rule, never that launcher in place.
+        batch = os.environ.get('CWK_GCOV_LAUNCHER')
+        if batch and os.environ.get('CWK_GCOV_CACHE'):
+            graph = result.read_text()
+            rule = '  command = ${LAUNCHER}--batch '
+            if graph.count(rule) != 1 or not Path(batch).is_file():
+                sys.exit('Coverage: unexpected Clangwerk batch rule or missing launcher')
+            result.write_text(graph.replace(rule, f'  command = {batch} --batch '))
         result.replace('cwk.ninja')

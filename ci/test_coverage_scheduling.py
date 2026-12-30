@@ -36,6 +36,14 @@ class Scheduling(unittest.TestCase):
                     cache.write_text('object,cpu_ms\n'+bad+'\n')
                     self.assertEqual(profile(), seed)
 
+    def test_partial_batch_hits(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'costs.csv'
+            path.write_text('object,cpu_ms\nold.o,1\nhit.o,42\nmiss.o,27\n')
+            profiler['update_costs'](path, [dict(object='miss.o', cpu_ms=19, header_layer=1,
+                                                shared_symbols=False)], {'hit.o'})
+            self.assertEqual(scheduler['read_costs'](path), {'miss.o': 19, 'hit.o': 42})
+
     def test_link_ownership(self):
         rules = ('rule CXX_COMPILER__x\n  depfile = $DEP_FILE\n  deps = gcc\n'
                  '  command = ${LAUNCHER}/tool/clang++ $DEFINES $INCLUDES $FLAGS '

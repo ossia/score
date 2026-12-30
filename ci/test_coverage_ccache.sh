@@ -11,6 +11,9 @@ unset CCACHE_DISABLE CWK_BATCH_HISTORY CWK_BATCH_PROFILE
 export CWK_GCOV_PROFILE=1
 export CC=$p/lib/cwk/bin/clang CXX=$p/lib/cwk/bin/clang++ CMAKE_C_COMPILER_LAUNCHER=$p/bin/cwk-coverage CMAKE_CXX_COMPILER_LAUNCHER=$p/bin/cwk-coverage
 export CCACHE_DIR=$R/ci-cache CCACHE_NAMESPACE=ci-test SCORE_COVERAGE_CCACHE=1
+if [[ -x $p/bin/cwk-coverage-batch ]]; then
+  export CWK_GCOV_CACHE=$R/batches CWK_GCOV_LAUNCHER=$p/bin/cwk-coverage-batch
+fi
 mkdir -p fixture; cd fixture
 cat > CMakeLists.txt <<'CMAKE'
 cmake_minimum_required(VERSION 3.20)
@@ -44,7 +47,11 @@ for name in cold warm;do
  cd build
  python3 "$C/ci/coverage.ninja.py" "$p/bin/cwk-ninja-profile"
  grep -q ': CWK_GCOV ' cwk.ninja
- ninja -f cwk.ninja
+ python3 "$C/ci/coverage.profile.py" --jobs 2 "../profile-$name"
+ if [[ -n ${CWK_GCOV_LAUNCHER:-} ]]; then
+   result=miss; if [[ $name == warm ]]; then result=hit; fi
+   grep -q ",2,$result" "../profile-$name/batch-cache.csv"
+ fi
  test "$(find . -name '*.gcda'|wc -l)" -eq 0
  for app in one two three four;do ./"$app"; done
  test "$(find . -name '*.gcda'|wc -l)" -eq 4

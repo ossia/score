@@ -168,8 +168,8 @@ ccache --version
 # The .8 compiler stays pinned. Its optional scheduler uses only object paths
 # and CPU milliseconds from test batches in score run 52709471758. No live
 # artifact lookup: groups missing any cost retain their normal batching.
-scheduler=cwk-ninja-5a6000a-score-52709471758.tar.xz
-scheduler_sha256=f4adf9ac3080492ac9d4bafb441e507763fbedff5bd38e57115e65b72fbb18e0
+scheduler=cwk-ninja-27c1917-score-52709471758.tar.xz
+scheduler_sha256=273fe4d28f83c866099e000a43d7e5fe3c80b80779af08492e1e6510019b1e4a
 bundle=$(mktemp)
 curl -fsSL --retry 3 -o "$bundle" \
   "https://github.com/ossia/clangwerk/releases/download/v${CLANG_RELEASE}/${scheduler}"
@@ -207,6 +207,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     echo "GCOV=llvm-cov-${CLANG_MAJOR} gcov"
     echo "CCACHE_NAMESPACE=score-gcov-${CLANG_RELEASE_SHA256}"
     echo "CWK_NINJA=$clang_prefix/bin/cwk-ninja-profile"
+    echo "CWK_GCOV_LAUNCHER=$clang_prefix/bin/cwk-coverage-batch"
     echo "CWK_BATCH_PROFILE=$clang_prefix/share/score-coverage.csv"
     echo "CWK_BATCH_TARGET_MS=30000"
     # Also isolate one shared fixture in fully profiled batches below the CPU target.
