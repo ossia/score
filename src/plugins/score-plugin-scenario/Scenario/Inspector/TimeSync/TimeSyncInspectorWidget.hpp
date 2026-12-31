@@ -36,6 +36,7 @@ private:
 
   MetadataWidget* m_metadata{};
   QToolButton* m_autotrigger{};
+  QToolButton* m_latch{};
   QToolButton* m_isStart{};
   TriggerInspectorWidget* m_trigwidg{};
 };

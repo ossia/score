@@ -25,7 +25,7 @@ DataStreamReader::read(const Scenario::TimeSyncModel& timesync)
 {
   m_stream << timesync.m_date << timesync.m_events << timesync.m_musicalSync
            << timesync.m_active << timesync.m_autotrigger << timesync.m_startPoint
-           << timesync.m_expression << timesync.m_scriptable;
+           << timesync.m_expression << timesync.m_scriptable << timesync.m_latchTrigger;
 
   insertDelimiter();
 }
@@ -36,7 +36,7 @@ DataStreamWriter::write(Scenario::TimeSyncModel& timesync)
 {
   m_stream >> timesync.m_date >> timesync.m_events >> timesync.m_musicalSync
       >> timesync.m_active >> timesync.m_autotrigger >> timesync.m_startPoint
-      >> timesync.m_expression >> timesync.m_scriptable;
+      >> timesync.m_expression >> timesync.m_scriptable >> timesync.m_latchTrigger;
 
   checkDelimiter();
 }
@@ -52,6 +52,8 @@ JSONReader::read(const Scenario::TimeSyncModel& timesync)
   obj["Start"] = timesync.m_startPoint;
   if(timesync.m_scriptable)
     obj["Scriptable"] = true;
+  if(timesync.m_latchTrigger)
+    obj["LatchTrigger"] = true;
   obj[strings.Active] = timesync.m_active;
   obj[strings.Expression] = timesync.m_expression.toString();
   State::saveAnchors(*this, "ExpressionAnchors", timesync.m_expression);
@@ -67,6 +69,7 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::TimeSyncModel& tim
   assign_with_default(timesync.m_autotrigger, obj.tryGet("AutoTrigger"), false);
   assign_with_default(timesync.m_startPoint, obj.tryGet("Start"), false);
   assign_with_default(timesync.m_scriptable, obj.tryGet("Scriptable"), false);
+  assign_with_default(timesync.m_latchTrigger, obj.tryGet("LatchTrigger"), false);
 
   if(auto trigger_it = obj.tryGet(strings.Trigger))
   {
