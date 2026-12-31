@@ -347,6 +347,15 @@ public:
             element.setMonitor(enabled ? monitor : nullptr);
           });
       }
+    if constexpr(requires { avnd::effect_container<Node>::multi_instance; })
+    {
+      // The first voice owns display feedback, just like control monitoring.
+      // Never retain its address: a change in channel count can move it.
+      if constexpr(avnd::inputs_is_value<Node>)
+        connect_dynamic_items(element, ptr->impl.full_state(0).effect);
+      if constexpr(avnd::has_processor_to_gui_bus<Node> || avnd::has_gui_to_processor_bus<Node>)
+        connect_message_bus(element, ctx, ptr->impl.full_state(0).effect, node->wakeups, &ptr->impl);
+    }
     connect_worker(ptr);
 
     node->dynamic_ports = element.dynamic_ports;
@@ -949,12 +958,15 @@ public:
 
   void connect_message_bus(
       ProcessModel<Node>& element, const ::Execution::Context& ctx, Node& eff,
-      ui_wakeups& wakeups)
+      ui_wakeups& wakeups, avnd::effect_container<Node>* voices = nullptr)
   {
     // Custom UI messages to engine
     if constexpr(avnd::has_gui_to_processor_bus<Node>)
     {
-      element.from_ui = ui_to_processor_bus(eff, weak_exec, weak_gc);
+      if constexpr(requires { avnd::effect_container<Node>::multi_instance; })
+        element.from_ui = ui_to_voices_bus<Node>(*voices, weak_exec);
+      else
+        element.from_ui = ui_to_processor_bus(eff, weak_exec, weak_gc);
     }
 
     // Processor to UI messages never allocate on the processor's thread: they

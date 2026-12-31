@@ -29,6 +29,7 @@
 #include <QGraphicsView>
 
 #include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
@@ -115,12 +116,14 @@ TEST_CASE(
     "A curve port item edits its curve with a drag, in a fresh application",
     "[curve][dataflow][gui]")
 {
-  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+  const auto processId
+      = GENERATE(midiEnvelope, QStringLiteral("9b738ffb-22e5-4031-b490-e731faec6136"));
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
-    auto* process = score::test::add_process(*doc, midiEnvelope, {});
+    auto* process = score::test::add_process(*doc, processId, {});
     if(!process)
-      SKIP("Midi Envelope is not built in this configuration");
+      SKIP("Curve processor is not built in this configuration");
     auto* inlet = curveInlet(*process);
     REQUIRE(inlet);
 
@@ -146,8 +149,24 @@ TEST_CASE(
     REQUIRE(score::test::showAndActivate(view));
     score::test::settle();
 
-    dragMiddlePoint(view, item->scenePos(), size);
-    checkDragged(*inlet);
+    if(processId == midiEnvelope)
+    {
+      dragMiddlePoint(view, item->scenePos(), size);
+      checkDragged(*inlet);
+    }
+    else
+    {
+      auto preview = Dataflow::curvePreview(*item);
+      REQUIRE(preview);
+      const std::array<float, 3> lo{-.3f, -.8f, -.6f}, hi{.1f, .5f, .9f};
+      preview(lo, hi, .2f, .8f, 4);
+      score::test::settle();
+      dragMiddlePoint(view, item->scenePos(), size);
+      const auto pts = points(*inlet->m_curve);
+      REQUIRE(pts.size() == 3);
+      CHECK(pts[1].first == Catch::Approx(.75));
+      CHECK(pts[1].second == Catch::Approx(.9).margin(.01));
+    }
     CHECK(doc->commandStack().currentIndex() == commands + 1);
 
     doc->commandStack().undo();

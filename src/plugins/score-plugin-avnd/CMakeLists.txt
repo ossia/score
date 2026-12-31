@@ -202,6 +202,7 @@ add_library(
   Crousti/HostServices.cpp
   Crousti/HostServices.hpp
   Crousti/Layer.hpp
+  Crousti/CurveRow.hpp
   Crousti/LineEditRow.hpp
   Crousti/MessageBus.hpp
   Crousti/Metadata.hpp
@@ -732,6 +733,18 @@ avnd_make_score(
   MAIN_CLASS Echo
   NAMESPACE ao
 )
+foreach(effect IN ITEMS
+    Reverser Modulator Retrigger Gater Shuffler
+    TapeStop BeatJuggler TimeShaper BeatStretch HalfTime Scratch
+    Scatter PitchRepeat TapeRewind VinylBrake BufferFreeze)
+  string(TOLOWER "${effect}" effect_name)
+  avnd_make_score(
+    SOURCES "${AVND_FOLDER}/examples/Advanced/Audio/${effect}.hpp"
+    TARGET ${effect_name}
+    MAIN_CLASS ${effect}
+    NAMESPACE ao
+  )
+endforeach()
 avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/Audio/Flanger.hpp"
   TARGET flanger
@@ -1066,6 +1079,18 @@ avnd_make_score(
   NAMESPACE ao
 )
 
+avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/VoiceSpread.hpp"
+  TARGET voicespread
+  MAIN_CLASS VoiceSpread
+  NAMESPACE ao
+)
+avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/VoiceDistribute.hpp"
+  TARGET voicedistribute
+  MAIN_CLASS VoiceDistribute
+  NAMESPACE ao
+)
 avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/Spread.hpp"
   TARGET spread
@@ -1628,6 +1653,8 @@ endFunction()
 # Commands
 addAvndTest(ossia_value_Test
              "${CMAKE_CURRENT_SOURCE_DIR}/Tests/from_ossia_value_Test.cpp")
+addAvndTest(ossia_voices_Test
+             "${AVND_FOLDER}/tests/test_ossia_voices.cpp")
 addAvndTest(ossia_audio_Test
              "${AVND_FOLDER}/tests/test_ossia_audio.cpp")
 addAvndTest(point_tracker_Test

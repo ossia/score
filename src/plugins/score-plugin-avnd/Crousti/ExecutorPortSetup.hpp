@@ -141,10 +141,19 @@ struct con_unvalidated
                           : processor_write_back{};
     if(auto node = weak_node.lock())
     {
-      if constexpr(control_value_owns_memory<control_value_type>)
+      if constexpr(avnd::time_control_port<Field>)
+      {
+        if(const auto v = chooser_value(val, false))
+          ctx.executionQueue.enqueue([weak_node = weak_node, value = *v, echo] {
+            if(auto n = weak_node.lock(); n && !echo.stale())
+              n->duration_updated_from_ui(value, avnd::field_index<NField>{});
+          });
+      }
+      else if constexpr(control_value_owns_memory<control_value_type>)
       {
         auto v = std::make_unique<control_value_type>();
-        node->from_ossia_value(field, val, *v, avnd::field_index<NField>{});
+        if(!node->from_ossia_value(field, val, *v, avnd::field_index<NField>{}))
+          return;
         ctx.executionQueue.enqueue([weak_node = weak_node, gcq = ctx.weakGCQueue(),
                                     v = std::move(v), echo]() mutable {
           if(auto n = weak_node.lock(); n && !echo.stale())
@@ -155,8 +164,9 @@ struct con_unvalidated
       }
       else
       {
-        control_value_type v;
-        node->from_ossia_value(field, val, v, avnd::field_index<NField>{});
+        control_value_type v{};
+        if(!node->from_ossia_value(field, val, v, avnd::field_index<NField>{}))
+          return;
         ctx.executionQueue.enqueue([weak_node = weak_node, v = std::move(v), echo]() mutable {
           if(auto n = weak_node.lock(); n && !echo.stale())
           {
@@ -196,7 +206,8 @@ struct con_unvalidated_dynamic_port
       if constexpr(control_value_owns_memory<control_value_type>)
       {
         auto v = std::make_unique<control_value_type>();
-        node->from_ossia_value(witness, val, *v, avnd::field_index<NField>{});
+        if(!node->from_ossia_value(witness, val, *v, avnd::field_index<NField>{}))
+          return;
         ctx.executionQueue.enqueue([weak_node = weak_node, port_index = port_index,
                                     gcq = ctx.weakGCQueue(), v = std::move(v)]() mutable {
           if(auto n = weak_node.lock())
@@ -207,8 +218,9 @@ struct con_unvalidated_dynamic_port
       }
       else
       {
-        control_value_type v;
-        node->from_ossia_value(witness, val, v, avnd::field_index<NField>{});
+        control_value_type v{};
+        if(!node->from_ossia_value(witness, val, v, avnd::field_index<NField>{}))
+          return;
         ctx.executionQueue.enqueue([weak_node = weak_node, port_index = port_index,
                                     v = std::move(v)]() mutable {
           if(auto n = weak_node.lock())

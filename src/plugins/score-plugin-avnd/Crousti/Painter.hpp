@@ -79,6 +79,12 @@ struct QPainterAdapter
       waveforms->draw(painter, view, QRectF{x, y, w, h}, device_pixel_ratio);
   }
 
+  void draw_waveform(halp::live_waveform_view view, double x, double y, double w, double h)
+  {
+    if(waveforms)
+      waveforms->draw(painter, view, QRectF{x, y, w, h}, device_pixel_ratio);
+  }
+
   void begin_path() { path = QPainterPath{}; }
   void close_path() { path.closeSubpath(); }
   void stroke() { painter.strokePath(path, painter.pen()); }
@@ -126,6 +132,8 @@ struct QPainterAdapter
     using enum avnd::color_type;
     switch(standard_color)
     {
+      case waveform:
+        return convert(skin.Waveform1.color());
       case dark:
         return convert(skin.Dark.main.brush.color());
       case darker:
@@ -327,8 +335,7 @@ struct QPainterAdapter
     const auto& m = painter.fontMetrics();
     auto txt = QString::fromUtf8(str.data(), str.size());
     auto text_rect = m.boundingRect(txt);
-    auto text_half_diagonal = (text_rect.center() - text_rect.topLeft()) / 2.;
-    auto pos = rect.center() + text_half_diagonal;
+    const auto pos = rect.center() - QRectF{text_rect}.center();
     path.addText(pos.x(), pos.y(), painter.font(), txt);
   }
 
@@ -350,6 +357,25 @@ struct QPainterAdapter
   }
 
   //          x , y , w  , h
+  //! Align both edges of an axis-aligned bar to the device grid. Keep the
+  //! normal antialiasing for text, handles and transformed paths.
+  void draw_pixel_rect(double x, double y, double w, double h)
+  {
+    const auto transform = painter.deviceTransform();
+    if(transform.type() > QTransform::TxScale || w <= 0. || h <= 0.)
+      return draw_rect(x, y, w, h);
+    bool ok{};
+    const auto inverse = transform.inverted(&ok);
+    if(!ok)
+      return;
+    const auto rect = transform.mapRect(QRectF{x, y, w, h});
+    const auto l = std::round(rect.left());
+    const auto t = std::round(rect.top());
+    path.addRect(inverse.mapRect(QRectF{
+        l, t, std::max(1., std::round(rect.right()) - l),
+        std::max(1., std::round(rect.bottom()) - t)}));
+  }
+
   void draw_rect(double x, double y, double w, double h) { path.addRect(x, y, w, h); }
 
   //                  x , y , w  , h
@@ -446,7 +472,20 @@ public:
 
     if constexpr(requires { this->impl.update = [this] {}; })
     {
-      this->impl.update = [this] { this->update(); };
+      this->impl.update = [this] {
+        if constexpr(has_preferred_height)
+        {
+          const qreal height = impl.preferred_height();
+          if(height != m_height)
+          {
+            // boundingRect must still report the old size during notification.
+            this->prepareGeometryChange();
+            m_height = height;
+            score::GraphicsLayout::relayoutAround(this);
+          }
+        }
+        this->update();
+      };
     }
     if constexpr(requires {
                    this->impl.request_poll = std::function<void()>{};
@@ -493,8 +532,8 @@ public:
 
   QRectF boundingRect() const override
   {
-    if constexpr(requires { item_type::width(); })
-      return {0., 0., item_type::width(), item_type::height()};
+    if constexpr(has_preferred_height)
+      return {0., 0., impl.width(), m_height};
     else
       return {0., 0., impl.width(), item_type::height()};
   }
@@ -873,6 +912,16 @@ protected:
   Item impl;
 
 private:
+  static constexpr bool has_preferred_height
+      = requires(const item_type& it) { it.preferred_height(); };
+  struct FixedHeight {};
+  [[no_unique_address]] std::conditional_t<has_preferred_height, qreal, FixedHeight>
+      m_height = [this] {
+        if constexpr(has_preferred_height)
+          return qreal(impl.preferred_height());
+        else
+          return FixedHeight{};
+      }();
   //! Expires with the item: tells a drag's event loop that it was deleted
   std::shared_ptr<char> m_alive;
   CustomItemWaveforms m_waveforms;

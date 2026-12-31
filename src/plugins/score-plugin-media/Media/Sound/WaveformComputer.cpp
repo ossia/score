@@ -1,3 +1,4 @@
+#include <score/graphics/LiveWaveform.hpp>
 #include "WaveformComputer.hpp"
 
 #include <Media/RMSData.hpp>
@@ -511,24 +512,10 @@ struct WaveformComputerImpl
         bool ok = handle.minmax_frame(start_sample, end_sample, mean_sample);
         if(!ok)
           break;
+        const score::WaveformRaster raster{
+            int(infos.physical_half_h_int), infos.physical_half_h_ratio, main_color};
         for(int k = 0; k < infos.nchannels; k++)
-        {
-          const int min_value = ossia::clamp(
-              infos.physical_half_h_int
-                  + int(mean_sample[k].first * infos.physical_half_h_ratio),
-              int(0), infos.physical_h_int - 1);
-          const int max_value = ossia::clamp(
-              infos.physical_half_h_int
-                  + int(mean_sample[k].second * infos.physical_half_h_ratio),
-              int(0), infos.physical_h_int - 1);
-
-          QImage& image = *images[k];
-          auto dat = reinterpret_cast<uint32_t*>(image.bits());
-          for(int y = max_value; y <= min_value; y++)
-          {
-            dat[x_pixels + y * infos.physical_width] = main_color;
-          }
-        }
+          raster.column(*images[k], x_pixels, mean_sample[k].first, mean_sample[k].second);
       }
     }
 

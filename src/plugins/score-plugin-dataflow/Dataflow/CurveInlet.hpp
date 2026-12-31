@@ -2,6 +2,9 @@
 
 #include <Process/Dataflow/Port.hpp>
 
+#include <functional>
+#include <span>
+
 #include <Dataflow/PortItem.hpp>
 
 #include <score/serialization/VisitorCommon.hpp>
@@ -43,6 +46,10 @@ struct SCORE_PLUGIN_DATAFLOW_EXPORT CurveInletItems
 
 namespace Dataflow
 {
+//! Optional live background of a curve editor. Coordinates are normalized.
+using CurvePreview = std::function<void(std::span<const float>,std::span<const float>,float,float,int)>;
+SCORE_PLUGIN_DATAFLOW_EXPORT CurvePreview curvePreview(QGraphicsItem&);
+
 //! Rebind / resize an item created by CurveInletItems::make_item.
 //! Binding stays on the actual document model, including undo command paths.
 SCORE_PLUGIN_DATAFLOW_EXPORT

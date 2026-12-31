@@ -17,9 +17,19 @@ void GraphicsTabLayout::setCurrentIndex(int index)
 {
   if(index < 0 || index >= std::ssize(m_tabs))
     return;
+  const bool changed = index != m_currentIndex;
   if(m_currentIndex < std::ssize(m_pages))
     m_pages[m_currentIndex]->setVisible(false);
   m_currentIndex = index;
+  if(m_fitCurrent && index < std::ssize(m_pages))
+  {
+    for(int i = 0; i < std::ssize(m_pages); ++i)
+      setLayoutExcluded(*m_pages[i], i != index);
+    // The selection can also change before the pages are registered. During
+    // layout() itself we just reapply it, without starting another layout.
+    if(changed)
+      GraphicsLayout::relayoutAround(m_pages[index]);
+  }
   if(index < std::ssize(m_pages))
     m_pages[index]->setVisible(!isLayoutExcluded(*m_pages[index]));
   if(m_tabBar)
@@ -38,6 +48,37 @@ QVariant GraphicsTabLayout::itemChange(GraphicsItemChange change, const QVariant
     std::erase(m_pages, child);
   }
   return GraphicsLayout::itemChange(change, value);
+}
+
+void GraphicsTabLayout::centerContent()
+{
+  // The enclosing column assigns our final width after measuring the pages.
+  // Give filling controls the same width even on a currently hidden page.
+  for(auto* page : m_pages)
+  {
+    if(auto* column = dynamic_cast<GraphicsVBoxLayout*>(page))
+    {
+      auto r = column->rect();
+      // relayoutAround() measures the page and adds the fit margin back.
+      // Including it here would grow the panel on every tab switch.
+      const auto right = std::max(m_padding, m_fitRight);
+      r.setWidth(std::max(0., rect().width() - m_padding - right));
+      column->setRect(r);
+      column->centerContent();
+      // A labelled editor lives in a column inside the page. Allocate the
+      // same inset on both sides, independently of the page's title height.
+      for(auto* item : layoutItems(*column))
+      {
+        if(auto* row = dynamic_cast<GraphicsVBoxLayout*>(item))
+        {
+          auto bounds = row->rect();
+          bounds.setWidth(std::max(0., r.width() - 2. * row->x()));
+          row->setRect(bounds);
+          row->centerContent();
+        }
+      }
+    }
+  }
 }
 
 void GraphicsTabLayout::layout()
