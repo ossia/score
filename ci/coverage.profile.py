@@ -269,10 +269,44 @@ def monitor(proc, out):
             f"{delta('full_usec', 1e6)} s. OOM events/kills: {delta('oom')}/{delta('oom_kill')}.")
 
 
+def compare_keys(out, keys):
+    # GitHub replaces the profile artifact on rerun. Keep baseline diagnostics
+    # with the immutable snapshot as well. They never participate in lookup.
+    inventory = Path('cwk-inventory.json')
+    dirs = json.loads(inventory.read_text()) if inventory.exists() else {}
+    data = json.dumps({'directories': dirs, 'batches': keys}, sort_keys=True)
+    (out/'batch-keys.json').write_text(data)
+    if not os.environ.get('CWK_GCOV_CACHE'):
+        return
+    baseline = Path(os.environ['CWK_GCOV_CACHE'])/'profile.json'
+    try:
+        if not baseline.exists():
+            baseline.write_text(data)
+            return
+        old = json.loads(baseline.read_text())
+        before = old['directories']
+        changed = sorted(d for d in before.keys() | dirs.keys() if before.get(d) != dirs.get(d))
+        counts = Counter()
+        for obj, current in keys.items():
+            previous = old['batches'].get(obj)
+            if previous is None:
+                counts['new batch'] += 1
+                continue
+            for k in current.keys() | previous.keys():
+                if k not in ('reason', 'scan', 'key') and previous.get(k) != current.get(k):
+                    counts[k] += 1
+        diff = dict(changed_directories=changed, changed_components=counts)
+        (out/'batch-diff.json').write_text(json.dumps(diff, indent=2))
+        print(f'Coverage: {len(changed)} inventory directories changed; '
+              f'changed batch components: {dict(counts)}')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        print('::warning::Cannot compare batch cache diagnostics')
+
+
 def batch_cache(out):
     # Cache hits have no compiler timings. Record them separately and retain
     # their previous independent-layer costs instead of learning zeroes.
-    hits, entries = set(), []
+    hits, entries, keys = set(), [], {}
     with open('cwk.ninja') as graph:
         for line in graph:
             if not line.startswith('build ') or ': CWK_GCOV ' not in line:
@@ -284,12 +318,18 @@ def batch_cache(out):
             result, count = status.read_text().split()
             if int(count) != len(names):
                 continue
-            entries.append(dict(batch=names[0], objects=len(names), result=result))
+            meta = status.with_name('cache-key.json')
+            info = json.loads(meta.read_text()) if meta.exists() else {}
+            keys[names[0]] = info
+            entries.append(dict(batch=names[0], objects=len(names), result=result,
+                                reason=info.get('reason', '')))
             if result == 'hit':
                 hits.update(names)
     if not entries:
         return hits, []
     save(out/'batch-cache.csv', entries)
+    compare_keys(out, keys)
+    print('Coverage: batch lookup reasons:', dict(Counter(e['reason'] for e in entries)))
     results = Counter(e['result'] for e in entries)
     total = sum(e['objects'] for e in entries)
     text = (f"Clangwerk batch cache: {results['hit']}/{len(entries)} hits, "

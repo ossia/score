@@ -71,15 +71,10 @@ build_coverage() (
     # for local builds and regenerate the batch graph after each configure.
     python3 ../ci/coverage.ninja.py "$CWK_NINJA" || exit 1
     if [[ -n ${CWK_GCOV_CACHE:-} ]]; then
-      # Direct hits verify all previously read files, but a *new* header can
-      # also affect __has_include or shadow a lower-priority include. Include
-      # checkout, add-on, configured header and system path inventories.
-      CWK_GCOV_NAMESPACE=$(
-        set -o pipefail
-        { find ../src ../tests ../3rdparty /usr/include -name .git -prune -o ! -type d -printf '%p:%l\0' &&
-          find . -type f -name '*.h*' -print0; } | LC_ALL=C sort -z | sha256sum
-      ) || exit 1
-      export CWK_GCOV_NAMESPACE
+      # A changed inventory requires a fresh per-batch Clang include scan,
+      # not a different cache key for every compilation in the tree.
+      CWK_GCOV_INVENTORY=$(python3 ../ci/coverage.inventory.py) || exit 1
+      export CWK_GCOV_INVENTORY
     fi
     local rc=0
     if [[ -n ${GITHUB_ACTIONS:-} ]]; then

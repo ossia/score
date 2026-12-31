@@ -33,6 +33,7 @@ case ${1:?pack or restore} in
       --exclude=.git --exclude='build/*.o' --exclude='build/*.a' \
       --exclude='build/*.pch' --exclude='build/*.gcda' \
       --exclude='*.cwk/*.headers' --exclude='*.driver-times' --exclude='*.cwk/*-times' \
+      --exclude='*.cwk/cache-key.json' --exclude=build/cwk-inventory.json \
       --exclude='*.cwk/inputs.json' --exclude='build/.ninja_*' build src/addons "${boost[@]}"
     du -h "$archive"
     ;;

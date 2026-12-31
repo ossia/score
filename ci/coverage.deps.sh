@@ -168,8 +168,8 @@ ccache --version
 # The .8 compiler stays pinned. Its optional scheduler uses only object paths
 # and CPU milliseconds from test batches in score run 52709471758. No live
 # artifact lookup: groups missing any cost retain their normal batching.
-scheduler=cwk-ninja-27c1917-score-52709471758.tar.xz
-scheduler_sha256=273fe4d28f83c866099e000a43d7e5fe3c80b80779af08492e1e6510019b1e4a
+scheduler=cwk-ninja-3dc2c40-score-52709471758.tar.xz
+scheduler_sha256=5e45fa5a1d5f6dab03337434ae0c893da698eb4fd7f6e15440aa848c7184a922
 bundle=$(mktemp)
 curl -fsSL --retry 3 -o "$bundle" \
   "https://github.com/ossia/clangwerk/releases/download/v${CLANG_RELEASE}/${scheduler}"

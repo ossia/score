@@ -95,7 +95,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/coverage-batches
-          key: score-gcov-batches-v1-${{ runner.arch }}-${{ github.event.pull_request.base.sha || github.sha }}
+          key: score-gcov-batches-v2-${{ runner.arch }}-${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Build instrumented score and tests
         if: inputs.phase != 'test'

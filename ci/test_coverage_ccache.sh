@@ -14,7 +14,7 @@ export CCACHE_DIR=$R/ci-cache CCACHE_NAMESPACE=ci-test SCORE_COVERAGE_CCACHE=1
 if [[ -x $p/bin/cwk-coverage-batch ]]; then
   export CWK_GCOV_CACHE=$R/batches CWK_GCOV_LAUNCHER=$p/bin/cwk-coverage-batch
 fi
-mkdir -p fixture; cd fixture
+mkdir -p fixture/{src,tests,3rdparty}; cd fixture
 cat > CMakeLists.txt <<'CMAKE'
 cmake_minimum_required(VERSION 3.20)
 project(sanity C CXX)
@@ -47,6 +47,11 @@ for name in cold warm;do
  cd build
  python3 "$C/ci/coverage.ninja.py" "$p/bin/cwk-ninja-profile"
  grep -q ': CWK_GCOV ' cwk.ninja
+ if [[ -n ${CWK_GCOV_LAUNCHER:-} ]]; then
+   if [[ $name == warm ]]; then touch ../src/unrelated.h; fi
+   CWK_GCOV_INVENTORY=$(python3 "$C/ci/coverage.inventory.py")
+   export CWK_GCOV_INVENTORY
+ fi
  python3 "$C/ci/coverage.profile.py" --jobs 2 "../profile-$name"
  if [[ -n ${CWK_GCOV_LAUNCHER:-} ]]; then
    result=miss; if [[ $name == warm ]]; then result=hit; fi
@@ -63,6 +68,16 @@ for name in cold warm;do
  ccache --show-log-stats
  cd ..
 done
+if [[ -n ${CWK_GCOV_LAUNCHER:-} ]]; then
+  grep -q ',2,hit,revalidated' profile-warm/batch-cache.csv
+  python3 - <<'PY'
+import json
+from pathlib import Path
+diff = json.loads(Path('profile-warm/batch-diff.json').read_text())
+assert diff['changed_directories'] == ['../src'], diff
+assert not diff['changed_components'], diff
+PY
+fi
 diff -u cold.hash warm.hash;diff -u cold.gcov warm.gcov
 test "$(grep -c '^direct_cache_hit$' warm.stats)" = 2
 cd build
