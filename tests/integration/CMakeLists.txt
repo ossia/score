@@ -506,10 +506,17 @@ if(TARGET score_plugin_fx)
   if(TARGET score_plugin_pd)
     list(APPEND _inspector_edits_plugins score_plugin_pd)
   endif()
+  if(TARGET score_plugin_gfx)
+    list(APPEND _inspector_edits_plugins score_plugin_gfx)
+  endif()
   score_add_test(test_integration_inspector_edits
     SOURCES InspectorEditsTest.cpp
     GUI
     PLUGINS ${_inspector_edits_plugins})
+  if(TARGET score_plugin_gfx)
+    target_compile_definitions(test_integration_inspector_edits PRIVATE
+      SCORE_TEST_HAS_GFX=1)
+  endif()
 
   # The expression of the Expression processes takes the width of its node.
   score_add_test(test_integration_expression_editor_width
@@ -2805,7 +2812,8 @@ score_add_test(test_integration_action_tooltips
 score_add_test(test_integration_action_keys
   SOURCES ActionKeysTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_automation score_plugin_mapping
+          score_plugin_curve score_lib_process)
 
 # Timeline | Nodes in each document's header
 score_add_test(test_integration_document_view_selector
@@ -2837,6 +2845,13 @@ score_add_test(test_integration_canvas_fonts_zoom
 score_add_test(test_integration_help_panel
   SOURCES HelpPanelTest.cpp
   GUI)
+
+if(TARGET score_plugin_inspector AND TARGET score_plugin_dataflow)
+  score_add_test(test_integration_cable_help
+    SOURCES CableHelpTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_inspector score_plugin_dataflow)
+endif()
 
 # A process's preset button: its presets in the library, ready to search
 if(TARGET score_plugin_library AND TARGET score_plugin_avnd)

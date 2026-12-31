@@ -576,8 +576,12 @@ void ObjectMenuActions::pasteElementsAfter(const rapidjson::Value& obj)
   if(!obj.IsObject() || obj.MemberCount() == 0)
     return;
   // Such as a comment alone: nothing to put after
-  if(const auto it = obj.FindMember("TimeNodes");
-     it == obj.MemberEnd() || !it->value.IsArray() || it->value.Empty())
+  const auto has = [&obj](const char* member) {
+    const auto it = obj.FindMember(member);
+    return it != obj.MemberEnd() && it->value.IsArray() && !it->value.Empty();
+  };
+  const bool elements = has("TimeNodes");
+  if(!elements && !has("Processes"))
     return;
 
   // TODO check for unnecessary uses of focusedProcessModel after
@@ -593,6 +597,12 @@ void ObjectMenuActions::pasteElementsAfter(const rapidjson::Value& obj)
   // TODO check json validity
   if(auto ts = furthestHierarchicallySelectedTimeSync(*sp))
   {
+    if(!elements)
+    {
+      pasteProcessesAfter(
+          sp->model(), *ts, furthestSelectedState(sp->model()), obj, sp->context().context);
+      return;
+    }
     // TODO is there a way to compute the actual scale ?
     auto cmd = new Command::ScenarioPasteElementsAfter{sp->model(), *ts, obj, 1.0};
     dispatcher().submit(cmd);

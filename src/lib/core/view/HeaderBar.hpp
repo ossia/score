@@ -67,6 +67,7 @@ public:
   QRect tabRect(int index) const;
   QRect closeRect(int index) const;
   int tabAt(QPoint pos) const;
+  QTabWidget& documents() const noexcept { return m_documents; }
 
 protected:
   bool event(QEvent* e) override;

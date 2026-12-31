@@ -11,6 +11,7 @@
 #include <Scenario/Commands/Interval/SetMaxDuration.hpp>
 #include <Scenario/Commands/Interval/SetMinDuration.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementColor.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -27,6 +28,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/QuantificationWidget.hpp>
@@ -170,17 +172,6 @@ auto shared(
   }
   return std::pair{first, same};
 }
-
-//! What the intervals that did not take a limit need
-void explain(
-    Inspector::CheckedField& field, int refused, int asked, const QString& all,
-    const QString& some)
-{
-  if(refused == 0)
-    field.accept();
-  else
-    field.refuse(refused == asked ? all : some);
-}
 }
 
 SummaryInspectorWidget::SummaryInspectorWidget(
@@ -286,6 +277,10 @@ void SummaryInspectorWidget::show(
 
   std::vector<QWidget*> parts;
   m_color = nullptr;
+  // What was being typed was for the objects before
+  if(m_label)
+    m_label->disconnect(this);
+  m_label = nullptr;
   if(!m_intervals.empty())
   {
     // Shared by the intervals. Speed is not there: it is for the performance,
@@ -302,26 +297,45 @@ void SummaryInspectorWidget::show(
         return new Command::ChangeElementColor<IntervalModel>{itv, c};
       });
     });
+
+    m_label = new QLineEdit;
+    m_label->setObjectName(QStringLiteral("SharedLabel"));
+    score::setHelp(
+        m_label, tr("Label"), tr("Label\nA text shown with the object in the score."));
+    top->rows().addRow(tr("Label"), m_label);
+    auto setLabel = [this] {
+      const QString label = m_label->text();
+      m_label->setModified(false);
+      edit([&](const IntervalModel& itv) -> score::Command* {
+        if(itv.metadata().getLabel() == label)
+          return nullptr;
+        return new Command::ChangeElementLabel<IntervalModel>{itv, label};
+      });
+    };
+    connect(m_label, &QLineEdit::returnPressed, this, setLabel);
+    connect(m_label, &QLineEdit::editingFinished, this, [this, setLabel] {
+      // Left without a text, those that have several labels keep them
+      if(m_label->isModified()
+         && !(m_label->text().isEmpty() && !m_label->placeholderText().isEmpty()))
+        setLabel();
+    });
     parts.push_back(top);
 
     auto timing = section(tr("Timing"), Part::Timing);
     auto& rows = timing->rows();
     m_duration = new SharedTime{tr("Duration"), QString{}};
     m_duration->setObjectName(QStringLiteral("SharedDuration"));
-    m_durationField = new Inspector::CheckedField{m_duration};
-    rows.addRow(tr("Duration"), m_durationField);
+    rows.addRow(tr("Duration"), m_duration);
     m_hasMin = new QCheckBox;
     m_hasMin->setObjectName(QStringLiteral("SharedHasMinimum"));
     m_min = new SharedTime{tr("Minimum"), tr("None")};
     m_min->setObjectName(QStringLiteral("SharedMinimum"));
-    m_minField = new Inspector::CheckedField{m_min};
-    rows.addRow(tr("Minimum"), m_hasMin, m_minField);
+    rows.addRow(tr("Minimum"), m_hasMin, m_min);
     m_hasMax = new QCheckBox;
     m_hasMax->setObjectName(QStringLiteral("SharedHasMaximum"));
     m_max = new SharedTime{tr("Maximum"), tr("No limit")};
     m_max->setObjectName(QStringLiteral("SharedMaximum"));
-    m_maxField = new Inspector::CheckedField{m_max};
-    rows.addRow(tr("Maximum"), m_hasMax, m_maxField);
+    rows.addRow(tr("Maximum"), m_hasMax, m_max);
     m_quantization = new score::QuantificationWidget;
     rows.addRow(tr("Quantization"), m_quantization);
     parts.push_back(timing);
@@ -350,59 +364,34 @@ void SummaryInspectorWidget::show(
           return b.first->duration.defaultDuration() != b.second;
         });
       });
-      const bool all = std::all_of(m_intervals.begin(), m_intervals.end(), [&](auto& i) {
-        return !i || i->duration.defaultDuration() == t;
-      });
-      if(all)
-        m_durationField->accept();
-      else
-        m_durationField->refuse(tr("Some are limited by the objects around them."));
     });
 
     connect(&m_min->m_time, &score::TimeSpinBox::editingFinished, this, [this] {
       if(!m_min->edited())
         return;
       const TimeVal t = m_min->m_time.time();
-      int asked = 0, refused = 0;
       edit([&](const IntervalModel& itv) -> score::Command* {
         if(itv.duration.isRigid())
           return nullptr;
-        asked++;
-        if((itv.duration.minDuration() == t && !itv.duration.isMinNull()))
+        const TimeVal min = std::min(t, itv.duration.defaultDuration());
+        if(itv.duration.minDuration() == min && !itv.duration.isMinNull())
           return nullptr;
-        if(t >= itv.duration.defaultDuration())
-        {
-          refused++;
-          return nullptr;
-        }
-        return new Command::SetMinDuration{itv, t, false};
+        return new Command::SetMinDuration{itv, min, false};
       });
-      explain(
-          *m_minField, refused, asked, tr("Refused: the duration has to be longer."),
-          tr("Not for all: the duration has to be longer."));
     });
 
     connect(&m_max->m_time, &score::TimeSpinBox::editingFinished, this, [this] {
       if(!m_max->edited())
         return;
       const TimeVal t = m_max->m_time.time();
-      int asked = 0, refused = 0;
       edit([&](const IntervalModel& itv) -> score::Command* {
         if(itv.duration.isRigid())
           return nullptr;
-        asked++;
-        if((itv.duration.maxDuration() == t && !itv.duration.isMaxInfinite()))
+        const TimeVal max = std::max(t, itv.duration.defaultDuration());
+        if(itv.duration.maxDuration() == max && !itv.duration.isMaxInfinite())
           return nullptr;
-        if(t < itv.duration.defaultDuration())
-        {
-          refused++;
-          return nullptr;
-        }
-        return new Command::SetMaxDuration{itv, t, false};
+        return new Command::SetMaxDuration{itv, max, false};
       });
-      explain(
-          *m_maxField, refused, asked, tr("Refused: shorter than the duration."),
-          tr("Not for all: shorter than the duration."));
     });
 
     // What changed while a time was being typed was not shown
@@ -442,20 +431,22 @@ void SummaryInspectorWidget::show(
     for(const auto& itv : m_intervals)
     {
       con(itv->duration, &IntervalDurations::defaultDurationChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::minDurationChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::maxDurationChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::minNullChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::maxInfiniteChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
       con(itv->duration, &IntervalDurations::rigidityChanged, this,
-          [this] { modelChanged(); });
-      con(*itv, &IntervalModel::quantizationRateChanged, this, [this] { modelChanged(); });
+          [this] { schedule(); });
+      con(*itv, &IntervalModel::quantizationRateChanged, this, [this] { schedule(); });
       con(itv->metadata(), &score::ModelMetadata::ColorChanged, this,
-          [this] { modelChanged(); });
+          [this] { schedule(); });
+      con(itv->metadata(), &score::ModelMetadata::LabelChanged, this,
+          [this] { schedule(); });
     }
   }
 
@@ -564,14 +555,6 @@ void SummaryInspectorWidget::show(
   refresh();
 }
 
-void SummaryInspectorWidget::modelChanged()
-{
-  m_durationField->accept();
-  m_minField->accept();
-  m_maxField->accept();
-  schedule();
-}
-
 void SummaryInspectorWidget::schedule()
 {
   if(m_pending)
@@ -612,11 +595,39 @@ void SummaryInspectorWidget::refresh()
     m_colorText->setText(same ? QString{} : tr("Mixed"));
   }
 
+  // Not under what is being typed
+  if(!m_label->isModified())
+  {
+    const auto [first, same] = shared(
+        m_intervals, [](const IntervalModel& i) { return i.metadata().getLabel(); });
+    const QString label = same ? *first : QString{};
+    if(m_label->text() != label)
+      m_label->setText(label);
+    m_label->setPlaceholderText(same ? QString{} : tr("Mixed"));
+  }
+
   {
     const auto [first, same] = shared(m_intervals, [](const IntervalModel& i) {
       return i.duration.defaultDuration();
     });
     m_duration->setTimes(*first, !same);
+  }
+
+  // Dragged, they stop where none of the intervals can go further
+  {
+    std::optional<TimeVal> shortest, longest;
+    for(const auto& itv : m_intervals)
+      if(itv && !itv->duration.isRigid())
+      {
+        const auto t = itv->duration.defaultDuration();
+        shortest = std::min(shortest.value_or(t), t);
+        longest = std::max(longest.value_or(t), t);
+      }
+    if(shortest)
+    {
+      m_min->m_time.setMaximumTime(*longest);
+      m_max->m_time.setMinimumTime(*shortest);
+    }
   }
 
   // Only those that can have a minimum and a maximum: rigid ones have none

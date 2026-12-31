@@ -101,6 +101,5 @@ private:
   QLineEdit* m_labelLine{};
   CommentEdit* m_comments{};
   ColorButton* m_color{};
-  Inspector::CheckedField* m_nameField{};
 };
 }

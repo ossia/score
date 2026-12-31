@@ -2,14 +2,27 @@
 // that has the focus is asked first, and only what it does not take reaches the
 // actions. No key is for two of them, and what types a text keeps its letters.
 
+#include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/Event/SetCondition.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 
+#include <Automation/AutomationModel.hpp>
+#include <Dataflow/Commands/EditConnection.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Mapping/MappingModel.hpp>
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessList.hpp>
 
 #include <score/actions/ActionManager.hpp>
@@ -17,15 +30,19 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
+#include <score/serialization/JSONVisitor.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+#include <core/document/DocumentPresenter.hpp>
+#include <core/document/DocumentView.hpp>
 #include <core/presenter/CoreActions.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsTextItem>
@@ -183,6 +200,233 @@ TEST_CASE("Merging events keeps the earliest", "[integration][gui][actions]")
       CHECK(scenario.events.size() == events);
       CHECK(scenario.events.at(earliest).states().size() == 1);
     } while(std::ranges::next_permutation(seconds).found);
+  });
+}
+
+TEST_CASE("Conditions of one sync are merged on it", "[integration][gui][actions]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    // Which of the events of the sync are merged, and whether one of another sync is too
+    for(const bool withOther : {false, true})
+      for(const std::array<int, 2> merged : {std::array{0, 1}, {0, 2}, {1, 2}})
+      {
+        INFO(merged[0] << " " << merged[1] << " " << withOther);
+        auto* doc = score::test::new_document(ctx);
+        REQUIRE(doc);
+        auto& scenario = score::test::base_scenario(*doc);
+        auto& stack = doc->commandStack();
+        CommandDispatcher<> disp{doc->context().commandStack};
+
+        auto* create = new Scenario::Command::CreateTimeSync_Event_State{
+            scenario, TimeVal::fromMsecs(1000), 0.2};
+        std::vector<Id<Scenario::EventModel>> ids{create->createdEvent()};
+        disp.submit(create);
+        const auto syncId = scenario.events.at(ids[0]).timeSync();
+        auto& sync = scenario.timeSyncs.at(syncId);
+        for(const double y : {0.4, 0.6})
+        {
+          auto* more = new Scenario::Command::CreateEvent_State{scenario, syncId, y};
+          ids.push_back(more->createdEvent());
+          disp.submit(more);
+        }
+        for(std::size_t i = 0; i < ids.size(); i++)
+        {
+          auto condition = State::parseExpression(
+              QStringLiteral("%score:/condition% > %1").arg(i));
+          REQUIRE(condition);
+          disp.submit(new Scenario::Command::SetCondition{
+              scenario.events.at(ids[i]), *std::move(condition)});
+        }
+        auto* another = new Scenario::Command::CreateTimeSync_Event_State{
+            scenario, TimeVal::fromMsecs(3000), 0.8};
+        const auto otherId = another->createdEvent();
+        disp.submit(another);
+
+        struct Event
+        {
+          Id<Scenario::EventModel> id;
+          Id<Scenario::TimeSyncModel> sync;
+          TimeVal date;
+          std::vector<Id<Scenario::StateModel>> states;
+          State::Expression condition;
+          bool operator==(const Event&) const = default;
+        };
+        const auto now = [&] {
+          std::vector<Event> res;
+          auto all = ids;
+          all.push_back(otherId);
+          for(const auto& id : all)
+            if(const auto* ev = scenario.findEvent(id))
+            {
+              res.push_back(
+                  {id, ev->timeSync(), ev->date(),
+                   {ev->states().begin(), ev->states().end()}, ev->condition()});
+              for(const auto& state : ev->states())
+                CHECK(scenario.states.at(state).eventId() == id);
+              CHECK(ossia::contains(scenario.timeSyncs.at(ev->timeSync()).events(), id));
+            }
+          return res;
+        };
+        const auto before = now();
+        const auto order = sync.events();
+        const auto syncs = scenario.timeSyncs.size();
+
+        Selection sel;
+        for(const int i : merged)
+          sel.append(&scenario.events.at(ids[i]));
+        if(withOther)
+          sel.append(&scenario.events.at(otherId));
+        score::SelectionDispatcher{doc->context().selectionStack}.select(sel);
+        score::test::settle();
+
+        const int steps = stack.currentIndex();
+        auto& merge = actionOf<Actions::MergeEvents>(ctx);
+        REQUIRE(merge.isEnabled());
+        merge.trigger();
+        score::test::settle();
+        CHECK(stack.currentIndex() == steps + 1);
+
+        const auto checkMerged = [&] {
+          const auto after = now();
+          REQUIRE(after.size() == (withOther ? 2 : 3));
+          CHECK(&scenario.timeSyncs.at(syncId) == &sync);
+          CHECK(sync.date() == TimeVal::fromMsecs(1000));
+          CHECK(sync.events().size() == 2);
+          CHECK(scenario.timeSyncs.size() == syncs - (withOther ? 1 : 0));
+          std::size_t states{};
+          for(const auto& ev : after)
+          {
+            if(withOther || ev.id != otherId)
+              CHECK(ev.sync == syncId);
+            states += ev.states.size();
+            const auto was = ossia::find_if(
+                before, [&](const Event& e) { return e.id == ev.id; });
+            CHECK(ev.condition == was->condition);
+          }
+          CHECK(states == 4);
+        };
+        checkMerged();
+        for(int i = 0; i < 2; i++)
+        {
+          stack.undo();
+          score::test::settle();
+          CHECK(now() == before);
+          CHECK(scenario.timeSyncs.at(syncId).events() == order);
+          CHECK(scenario.timeSyncs.size() == syncs);
+          stack.redo();
+          score::test::settle();
+          checkMerged();
+        }
+      }
+  });
+}
+
+TEST_CASE("Copied processes are pasted after what is selected", "[integration][gui][actions]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    ctx.mainWindow->show();
+    auto& dctx = doc->context();
+    auto& stack = doc->commandStack();
+    auto& scenario = score::test::base_scenario(*doc);
+
+    const auto keyOf = [](const UuidKey<Process::ProcessModel>& key) {
+      return QString::fromLatin1(score::uuids::toByteArray(key.impl()));
+    };
+
+    // Two processes with a cable between them
+    auto& root = score::test::base_interval(*doc);
+    auto* first = score::test::add_process(
+        *doc, keyOf(Metadata<ConcreteKey_k, Automation::ProcessModel>::get()), {});
+    auto* second = score::test::add_process(
+        *doc, keyOf(Metadata<ConcreteKey_k, Mapping::ProcessModel>::get()), {});
+    REQUIRE(first);
+    REQUIRE(second);
+    auto& cables = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    CommandDispatcher<>{dctx.commandStack}.submit(new Dataflow::CreateCable{
+        cables, Id<Process::Cable>{1}, Process::CableType::ImmediateGlutton,
+        *first->outlets()[0], *second->inlets()[0]});
+    const auto length = std::max(first->duration(), second->duration());
+    REQUIRE(length > TimeVal::zero());
+
+    auto* dot = new Scenario::Command::CreateTimeSync_Event_State{
+        scenario, TimeVal::fromMsecs(3000), 0.3};
+    const auto state_id = dot->createdState();
+    const auto event_id = dot->createdEvent();
+    CommandDispatcher<>{dctx.commandStack}.submit(dot);
+    auto& state = scenario.states.at(state_id);
+    auto& event = scenario.events.at(event_id);
+    auto& sync = scenario.timeSyncs.at(event.timeSync());
+
+    score::SelectionDispatcher{dctx.selectionStack}.select(Selection{first, second});
+    score::test::settle();
+    JSONReader r;
+    REQUIRE(Scenario::copySelectedProcesses(r, dctx));
+    QApplication::clipboard()->setText(r.toString());
+
+    auto* view = qobject_cast<Scenario::ScenarioDocumentView*>(
+        &doc->view()->viewDelegate());
+    REQUIRE(view);
+    auto& paste = actionOf<Actions::PasteElementsAfter>(ctx);
+
+    const auto selectInCanvas = [&](IdentifiedObjectAbstract& selected) {
+      static_cast<Scenario::ScenarioDocumentPresenter&>(
+          *doc->presenter()->presenterDelegate())
+          .focusFrontProcess();
+      score::SelectionDispatcher{dctx.selectionStack}.select(selected);
+      score::test::settle();
+      focusOn(view->view());
+    };
+    const auto check = [&](IdentifiedObjectAbstract& selected, bool fromState) {
+      selectInCanvas(selected);
+      const int steps = stack.currentIndex();
+      const auto states = scenario.states.size();
+      REQUIRE(scenario.intervals.empty());
+      paste.trigger();
+      score::test::settle();
+      REQUIRE(stack.currentIndex() == steps + 1);
+      REQUIRE(scenario.intervals.size() == 1);
+      const auto& itv = *scenario.intervals.begin();
+      CHECK(&Scenario::startTimeSync(itv, scenario) == &sync);
+      CHECK((itv.startState() == state.id()) == fromState);
+      CHECK(itv.duration.defaultDuration() == length);
+      CHECK(itv.date() == sync.date());
+      CHECK(itv.processes.size() == 2);
+      CHECK(cables.cables.size() == 2);
+
+      stack.undo();
+      CHECK(scenario.intervals.empty());
+      CHECK(scenario.states.size() == states);
+      CHECK(cables.cables.size() == 1);
+      stack.redo();
+      CHECK(scenario.intervals.size() == 1);
+      CHECK(cables.cables.size() == 2);
+      stack.undo();
+    };
+    check(state, true);
+    check(event, false);
+    check(sync, false);
+
+    // A second one after the same state: another start, at the same sync
+    selectInCanvas(state);
+    paste.trigger();
+    selectInCanvas(state);
+    paste.trigger();
+    REQUIRE(scenario.intervals.size() == 2);
+    for(const auto& itv : scenario.intervals)
+      CHECK(&Scenario::startTimeSync(itv, scenario) == &sync);
+
+    // Nothing to put after
+    const int steps = stack.currentIndex();
+    for(const char* nothing :
+        {"", "{}", R"({"TimeNodes":[],"Comments":[]})", R"({"Processes":[],"Cables":[]})"})
+    {
+      QApplication::clipboard()->setText(nothing);
+      paste.trigger();
+    }
+    CHECK(stack.currentIndex() == steps);
+    CHECK(root.processes.size() >= 2);
   });
 }
 
