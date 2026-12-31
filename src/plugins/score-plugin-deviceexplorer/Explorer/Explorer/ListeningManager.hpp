@@ -38,9 +38,10 @@ private:
   void enableListening_rec(
       const QModelIndex& index, Device::DeviceInterface&, ListeningHandler& lm);
 
-  Device::DeviceInterface& deviceFromNode(const Device::Node&);
-  Device::DeviceInterface& deviceFromProxyModelIndex(const QModelIndex&);
-  Device::DeviceInterface& deviceFromModelIndex(const QModelIndex& idx);
+  //! Null for a device that could not be created, still shown in the tree.
+  Device::DeviceInterface* deviceFromNode(const Device::Node&);
+  Device::DeviceInterface* deviceFromProxyModelIndex(const QModelIndex&);
+  Device::DeviceInterface* deviceFromModelIndex(const QModelIndex& idx);
 
   Device::Node& nodeFromProxyModelIndex(const QModelIndex&);
   Device::Node& nodeFromModelIndex(const QModelIndex&);

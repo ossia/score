@@ -572,9 +572,11 @@ void DeviceExplorerWidget::contextMenuEvent(QContextMenuEvent* event)
         if(node.is<Device::DeviceSettings>())
         {
           auto& lst = m->deviceModel().list();
-          auto& dev = lst.device(node.get<Device::DeviceSettings>().name);
-          dev.setupContextMenu(*contextMenu);
-          contextMenu->addSeparator();
+          if(auto dev = lst.findDevice(node.get<Device::DeviceSettings>()))
+          {
+            dev->setupContextMenu(*contextMenu);
+            contextMenu->addSeparator();
+          }
         }
       }
     }
@@ -775,7 +777,7 @@ getCapas(Device::Node* p, const Device::DeviceList& lst)
     p = p->parent();
   if(!p)
     return std::nullopt;
-  auto dev = lst.findDevice(p->get<Device::DeviceSettings>().name);
+  auto dev = lst.findDevice(p->get<Device::DeviceSettings>());
   if(!dev)
     return std::nullopt;
   return std::make_pair(dev->capabilities(), isDevice);
@@ -837,10 +839,14 @@ void DeviceExplorerWidget::updateActions()
 
     if(selection.size() == 1)
     {
-      const auto found = getCapas(
-          &m->nodeFromModelIndex(m_ntView->selectedIndex()), m->deviceModel().list());
+      auto& node = m->nodeFromModelIndex(m_ntView->selectedIndex());
+      const auto found = getCapas(&node, m->deviceModel().list());
       if(!found)
+      {
+        // A device that could not be created can only be removed
+        m_removeNodeAction->setEnabled(node.is<Device::DeviceSettings>() && editable);
         return;
+      }
       const auto [capas, aDeviceIsSelected] = *found;
       const auto& node = m->nodeFromModelIndex(m_ntView->selectedIndex());
       if(auto dev = m->deviceModel().list().findDevice(Device::deviceName(node)))
@@ -1081,10 +1087,10 @@ void DeviceExplorerWidget::refresh()
   {
     // Create a thread, ask the device, when it is done put a command on the
     // chain.
-    auto& dev
-        = m->deviceModel().list().device(select.get<Device::DeviceSettings>().name);
-    if(!dev.capabilities().canRefreshTree)
+    auto pdev = m->deviceModel().list().findDevice(select.get<Device::DeviceSettings>());
+    if(!pdev || !pdev->capabilities().canRefreshTree)
       return;
+    auto& dev = *pdev;
 
     if(!dev.connected())
       return;
@@ -1127,9 +1133,12 @@ void DeviceExplorerWidget::refreshValue()
 
     // Device checks
     auto addr = Device::address(*node);
-    auto& dev = model()->deviceModel().list().device(addr.address.device);
-    if(!dev.capabilities().canRefreshValue)
+    auto pdev = model()->deviceModel().list().findDevice(addr.address.device);
+    if(!pdev)
+      continue;
+    if(!pdev->capabilities().canRefreshValue)
       return;
+    auto& dev = *pdev;
     if(!dev.connected())
       return;
 
@@ -1207,9 +1216,9 @@ void DeviceExplorerWidget::disconnect()
 
     if(select.is<Device::DeviceSettings>())
     {
-      auto& dev
-          = m->deviceModel().list().device(select.get<Device::DeviceSettings>().name);
-      dev.disconnect();
+      if(auto dev
+         = m->deviceModel().list().findDevice(select.get<Device::DeviceSettings>()))
+        dev->disconnect();
     }
   }
 }
@@ -1230,8 +1239,10 @@ void DeviceExplorerWidget::reconnect()
         proxyModel()->mapToSource(m_ntView->selectedIndexes().at(i)));
     if(select.is<Device::DeviceSettings>())
     {
-      auto& dev
-          = m->deviceModel().list().device(select.get<Device::DeviceSettings>().name);
+      auto pdev = m->deviceModel().list().findDevice(select.get<Device::DeviceSettings>());
+      if(!pdev)
+        continue;
+      auto& dev = *pdev;
       auto con_handle = std::make_shared<QMetaObject::Connection>();
       auto changed = std::make_shared<bool>(false);
       *con_handle = con(

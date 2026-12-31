@@ -66,6 +66,32 @@ static bool deviceNameTaken(Explorer::DeviceDocumentPlugin& plug, const QString&
   return false;
 }
 
+//! The interface of the device a script names: the one of the explorer's node
+//! of that name, null if it could not be created, else one the explorer does
+//! not show, as the audio device a document gets when it has none.
+static Device::DeviceInterface*
+namedDevice(Explorer::DeviceDocumentPlugin& plug, const QString& name)
+{
+  for(const auto& node : plug.rootNode().children())
+  {
+    if(node.is<Device::DeviceSettings>() && node.displayName() == name)
+      return plug.list().findDevice(node.get<Device::DeviceSettings>());
+  }
+  return plug.list().findDevice(name);
+}
+
+//! The scripted creations refuse a name that is taken, as createDevice does.
+static bool refuseTakenName(
+    Explorer::DeviceDocumentPlugin& plug, const QString& name, const char* function)
+{
+  if(!deviceNameTaken(plug, name))
+    return false;
+  qWarning() << function << "(" << name
+             << "): refused -- a device with this name already exists. "
+                "Remove it first, or pick another name.";
+  return true;
+}
+
 //! An enumerator handed to a script must be owned by C++, for the same reason
 //! device() opts out of JavaScriptOwnership just below: a QObject returned
 //! from an invokable with no QObject parent defaults to JavaScriptOwnership,
@@ -153,8 +179,9 @@ void EditJsContext::setDeviceLearn(const QString& name, bool fun)
     {
       if(node.displayName() == name)
       {
-        Device::DeviceInterface& dev = plug.list().device(node.displayName());
-        dev.setLearning(fun);
+        // Not a device that could not be created
+        if(auto dev = plug.list().findDevice(node.get<Device::DeviceSettings>()))
+          dev->setLearning(fun);
         //cmd->addCommand(new Explorer::Command::Remove{plug, node});
       }
     }
@@ -178,8 +205,11 @@ void EditJsContext::iterateDevice(const QString& name, const QJSValue& fun)
     {
       if(node.displayName() == name)
       {
-        auto& dev = list.device(name);
-        if(auto device = dev.getDevice())
+        // Not a device that could not be created
+        auto dev = list.findDevice(node.get<Device::DeviceSettings>());
+        if(!dev)
+          continue;
+        if(auto device = dev->getDevice())
         {
           QJSEngine* engine = qjsEngine(this);
           if(!engine)
@@ -259,7 +289,7 @@ void EditJsContext::disconnectDevice(QString name)
   if(!doc)
     return;
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
-  if(auto dev = plug.list().findDevice(name))
+  if(auto dev = namedDevice(plug, name))
     dev->disconnect();
 }
 
@@ -269,7 +299,7 @@ void EditJsContext::reconnectDevice(QString name)
   if(!doc)
     return;
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
-  auto dev = plug.list().findDevice(name);
+  auto dev = namedDevice(plug, name);
   if(!dev)
     return;
 
@@ -302,6 +332,8 @@ void EditJsContext::createOSCDevice(QString name, QString ip, int i, int o)
     return;
 
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
+  if(refuseTakenName(plug, name, "Score.createOSCDevice"))
+    return;
   Device::DeviceSettings set;
   set.name = name;
   set.protocol = Protocols::OSCProtocolFactory::static_concreteKey();
@@ -325,6 +357,8 @@ void EditJsContext::connectOSCQueryDevice(QString name, QString ip)
     return;
 
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
+  if(refuseTakenName(plug, name, "Score.connectOSCQueryDevice"))
+    return;
   Device::DeviceSettings set;
   set.name = name;
   set.protocol = Protocols::OSCQueryProtocolFactory::static_concreteKey();
@@ -336,8 +370,12 @@ void EditJsContext::connectOSCQueryDevice(QString name, QString ip)
   auto [m, _] = macro(*doc);
   submit(*m, new Explorer::Command::LoadDevice{plug, std::move(set)});
 
+  // None when it could not be created
   auto* dev = plug.list().findDevice(name);
-  QTimer::singleShot(100, this, [doc, dev, name] {
+  if(!dev)
+    return;
+  // Not run if the device is removed, or its document closed, in between
+  QTimer::singleShot(100, dev, [doc, dev, name] {
     if(dev->connected())
     {
       auto old_name = name;
@@ -432,6 +470,8 @@ void EditJsContext::createQMLWebSocketDevice(QString name, QString text)
     return;
 
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
+  if(refuseTakenName(plug, name, "Score.createQMLWebSocketDevice"))
+    return;
   Device::DeviceSettings set;
   set.name = name;
   set.deviceSpecificSettings
@@ -467,6 +507,8 @@ void EditJsContext::createQMLSerialDevice(QString name, QString port, QString te
   }
 
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
+  if(refuseTakenName(plug, name, "Score.createQMLSerialDevice"))
+    return;
   Device::DeviceSettings set;
   set.name = name;
   set.deviceSpecificSettings
@@ -572,7 +614,7 @@ void EditJsContext::createAddress(QString addr, QString type)
 
 
 
-  if(!plug.list().findDevice(a->device))
+  if(!namedDevice(plug, a->device))
   {
     qDebug() << "createAddress: no such device:" << a->device;
     return;
@@ -618,6 +660,11 @@ void EditJsContext::setUnit(QString addr, QString unit)
   if(!node || !node->is<Device::AddressSettings>())
   {
     qDebug() << "setUnit: no such address:" << addr;
+    return;
+  }
+  if(!plug.list().findDeviceOf(*node))
+  {
+    qDebug() << "setUnit: no such device:" << a->device;
     return;
   }
 

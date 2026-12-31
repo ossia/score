@@ -46,9 +46,10 @@ void JSONReader::read(const Explorer::DeviceDocumentPlugin& plug)
 
     SCORE_ASSERT(node.is<Device::DeviceSettings>());
     const Device::DeviceSettings& dev = node.get<Device::DeviceSettings>();
-    auto actual = plug.list().findDevice(dev.name);
-    SCORE_ASSERT(actual);
-    if(actual->capabilities().canSerialize)
+    // A device that could not be created is saved as it was loaded, with its
+    // tree: there is no device to explore it again.
+    auto actual = plug.list().findDevice(dev);
+    if(!actual || actual->capabilities().canSerialize)
     {
       this->readFrom(node);
     }

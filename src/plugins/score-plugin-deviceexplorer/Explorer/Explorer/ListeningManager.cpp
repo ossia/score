@@ -11,13 +11,13 @@
 
 namespace Explorer
 {
-Device::DeviceInterface&
+Device::DeviceInterface*
 ListeningManager::deviceFromProxyModelIndex(const QModelIndex& idx)
 {
   return deviceFromNode(nodeFromProxyModelIndex(idx));
 }
 
-Device::DeviceInterface& ListeningManager::deviceFromModelIndex(const QModelIndex& idx)
+Device::DeviceInterface* ListeningManager::deviceFromModelIndex(const QModelIndex& idx)
 {
   return deviceFromNode(m_model.nodeFromModelIndex(idx));
 }
@@ -46,21 +46,18 @@ ListeningManager::ListeningManager(
 
 void ListeningManager::enableListening(Device::Node& node)
 {
-  auto& dev = deviceFromNode(node);
+  auto dev = deviceFromNode(node);
+  if(!dev)
+    return;
 
-  m_handler.setListening(dev, node, true);
-  dev.request(node);
+  m_handler.setListening(*dev, node, true);
+  dev->request(node);
 }
 
 void ListeningManager::disableListening(Device::Node& node)
 {
   // The device may already be gone (removal of the device itself)
-  auto& list = m_model.deviceModel().list();
-  Device::DeviceInterface* dev{};
-  if(node.is<Device::AddressSettings>())
-    dev = list.findDevice(Device::address(node).address.device);
-  else if(node.is<Device::DeviceSettings>())
-    dev = list.findDevice(node.get<Device::DeviceSettings>().name);
+  auto dev = m_model.deviceModel().list().findDeviceOf(node);
   if(!dev)
     return;
 
@@ -107,26 +104,17 @@ void ListeningManager::enableListening_rec(
   }
 }
 
-Device::DeviceInterface& ListeningManager::deviceFromNode(const Device::Node& node)
+Device::DeviceInterface* ListeningManager::deviceFromNode(const Device::Node& node)
 {
-  auto& list = m_model.deviceModel().list();
-  if(node.is<Device::AddressSettings>())
-  {
-    // OPTIMIZEME by just going to the top node
-    auto addr = Device::address(node);
-    return list.device(addr.address.device);
-  }
-  else if(node.is<Device::DeviceSettings>())
-  {
-    return list.device(node.get<Device::DeviceSettings>().name);
-  }
-
-  SCORE_ABORT;
+  return m_model.deviceModel().list().findDeviceOf(node);
 }
 
 void ListeningManager::setListening(const QModelIndex& idx, bool b)
 {
-  auto& dev = deviceFromProxyModelIndex(idx);
+  auto pdev = deviceFromProxyModelIndex(idx);
+  if(!pdev)
+    return;
+  auto& dev = *pdev;
   if(b)
   {
     enableListening_rec(idx, dev, m_handler);
@@ -143,7 +131,10 @@ void ListeningManager::setListening(const QModelIndex& idx, bool b)
 void ListeningManager::resetListening(Device::Node& node)
 {
   auto idx = m_model.modelIndexFromNode(node, 0);
-  auto& dev = deviceFromModelIndex(idx);
+  auto pdev = deviceFromModelIndex(idx);
+  if(!pdev)
+    return;
+  auto& dev = *pdev;
 
   for(const auto& child : node)
   {

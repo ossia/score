@@ -24,8 +24,10 @@ LoadDevice::LoadDevice(
 {
 }
 
-LoadDevice::LoadDevice(const DeviceDocumentPlugin& devplug, Device::Node&& node)
+LoadDevice::LoadDevice(
+    const DeviceDocumentPlugin& devplug, Device::Node&& node, int row)
     : m_deviceNode(std::move(node))
+    , m_row{row}
 {
 }
 
@@ -38,17 +40,17 @@ void LoadDevice::undo(const score::DocumentContext& ctx) const
 void LoadDevice::redo(const score::DocumentContext& ctx) const
 {
   auto& devplug = ctx.plugin<DeviceDocumentPlugin>();
-  devplug.updateProxy.addDevice(m_deviceNode);
+  devplug.updateProxy.addDevice(m_deviceNode, m_row);
 }
 
 void LoadDevice::serializeImpl(DataStreamInput& d) const
 {
-  d << m_deviceNode;
+  d << m_deviceNode << m_row;
 }
 
 void LoadDevice::deserializeImpl(DataStreamOutput& d)
 {
-  d >> m_deviceNode;
+  d >> m_deviceNode >> m_row;
 }
 
 ReloadWholeDevice::ReloadWholeDevice(
