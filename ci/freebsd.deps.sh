@@ -13,6 +13,7 @@ pkg install -y \
   lilv suil lv2 \
   libcoap \
   portaudio \
+  zstd \
   pd \
   libfmt spdlog \
   rubberband libsamplerate libsndfile \

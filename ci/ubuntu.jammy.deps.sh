@@ -33,6 +33,7 @@ $SUDO apt-get install -y \
      libasound-dev \
      ninja-build cmake \
      libfftw3-dev \
+     libzstd-dev \
      libdbus-1-dev \
      libsuil-dev liblilv-dev lv2-dev \
      libx11-dev libxext-dev libxcomposite-dev libxrandr-dev \

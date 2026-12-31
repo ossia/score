@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 
 #include <load-spz.h>
+#include <zstd.h>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -871,6 +872,35 @@ TEST_CASE(".spz: v2 round trip decodes into the canonical row layout", "[spz]")
 TEST_CASE(".spz: v3 (smallest-three quaternions) round trip", "[spz]")
 {
   check_two_point_cloud(pack_spz(two_point_cloud(), 3));
+}
+
+TEST_CASE(".spz: v4 (zstd-compressed streams) round trip", "[spz]")
+{
+  // The zstd spz decodes with is the one the build links: its header and its
+  // library must be the same release.
+  CHECK(ZSTD_versionNumber() == ZSTD_VERSION_NUMBER);
+
+  const auto file = pack_spz(two_point_cloud(), 4);
+
+  // NGSP header: magic, version, then the attribute streams as zstd frames
+  REQUIRE(file.size() > 36);
+  uint32_t magic{}, version{};
+  std::memcpy(&magic, file.data(), 4);
+  std::memcpy(&version, file.data() + 4, 4);
+  CHECK(magic == spz::NGSP_MAGIC);
+  CHECK(version == 4);
+  constexpr uint8_t zstd_frame[4]{0x28, 0xb5, 0x2f, 0xfd};
+  CHECK(std::search(file.begin(), file.end(), std::begin(zstd_frame), std::end(zstd_frame))
+        != file.end());
+
+  check_two_point_cloud(file);
+
+  // A damaged zstd frame is refused, not decoded into garbage
+  auto bad = file;
+  const auto frame = std::search(bad.begin(), bad.end(), std::begin(zstd_frame), std::end(zstd_frame));
+  REQUIRE(frame != bad.end());
+  std::fill(frame + 4, std::min(frame + 16, bad.end()), uint8_t{0xff});
+  CHECK(PC::parse_spz(std::string_view{(const char*)bad.data(), bad.size()}) == nullptr);
 }
 
 TEST_CASE(".spz: SH degree 1 coefficients are transposed channel-major", "[spz]")

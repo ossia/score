@@ -39,6 +39,7 @@
 , suil
 , udev
 , xorg
+, zstd
 }:
 
 # TODO: figure out LLVM jit
@@ -97,6 +98,7 @@ clangStdenv.mkDerivation (finalAttrs: {
     xorg.libXext
     xorg.libXcomposite
     xorg.libXrandr
+    zstd
   ];
 
   cmakeFlags = [

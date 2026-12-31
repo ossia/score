@@ -16,6 +16,7 @@ $SUDO apt-get install -qq --force-yes -t bullseye-backports \
      libasound-dev \
      ninja-build \
      libfftw3-dev \
+     libzstd-dev \
      libsuil-dev liblilv-dev lv2-dev \
      libclang-13-dev llvm-13-dev \
      libdrm-dev libgbm-dev \
