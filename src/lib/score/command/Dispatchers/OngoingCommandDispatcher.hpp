@@ -1,5 +1,6 @@
 #pragma once
 #include <score/command/Dispatchers/ICommandDispatcher.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
 #include <score/command/Dispatchers/SendStrategy.hpp>
 #include <score/plugins/StringFactoryKey.hpp>
 #include <score/tools/Debug.hpp>
@@ -58,6 +59,16 @@ public:
       target = &watched;
     }
 
+    // Submitted while the command is applied: an edit that this one causes
+    const auto current = m_gesture.last();
+    const bool same = current && m_watched == target
+                      && current->key() == TheCommand::static_key();
+    if(m_gesture.applying() && !same)
+    {
+      stack().redoAndPush(new TheCommand(watched, std::forward<Args>(args)...));
+      return;
+    }
+
     // An interaction that never got its end -- a drag whose mouse grab the
     // scene took away without delivering the release, a widget hidden
     // mid-edit -- leaves its command sitting here. update() only refreshes a
@@ -65,15 +76,15 @@ public:
     // over would send this interaction's edits to the *previous* object: the
     // widget under the mouse would move while the value went somewhere else.
     // The stale command has already been redone, so close it properly.
-    if(m_cmd && (m_watched != target || m_cmd->key() != TheCommand::static_key()))
+    if(current && !same)
     {
       // A different command type means the two interactions are unrelated, so
       // whoever owned the first one never finished it. That used to throw;
       // closing it is friendlier, but it is still worth saying out loud.
-      if(m_cmd->key() != TheCommand::static_key())
+      if(current->key() != TheCommand::static_key())
       {
         qDebug() << "OngoingCommandDispatcher: closing unfinished"
-                 << m_cmd->key().toString().c_str() << "to start"
+                 << current->key().toString().c_str() << "to start"
                  << TheCommand::static_key().toString().c_str();
       }
       commit();
@@ -81,16 +92,15 @@ public:
 
     watch(target);
 
-    if(!m_cmd)
+    if(!same)
     {
       stack().disableActions();
-      m_cmd = std::make_unique<TheCommand>(watched, std::forward<Args>(args)...);
+      m_gesture.begin(
+          std::make_unique<TheCommand>(watched, std::forward<Args>(args)...));
     }
     else
-    {
-      safe_cast<TheCommand*>(m_cmd.get())->update(watched, std::forward<Args>(args)...);
-    }
-    redo();
+      safe_cast<TheCommand*>(current)->update(watched, std::forward<Args>(args)...);
+    m_gesture.apply();
   }
 
   //! When the command is finished and can be sent to the undo - redo stack.
@@ -102,8 +112,6 @@ public:
   void rollback_without_undo();
 
 private:
-  void redo();
-
-  std::unique_ptr<score::Command> m_cmd;
+  score::OpenGesture m_gesture;
   const QObject* m_watched{};
 };

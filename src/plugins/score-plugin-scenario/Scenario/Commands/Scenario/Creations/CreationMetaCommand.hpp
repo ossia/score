@@ -8,7 +8,13 @@
 #include "CreateSequence.hpp"
 #include "CreateState.hpp"
 
+#include <Scenario/Commands/Scenario/Displacement/MoveEventMeta.hpp>
+#include <Scenario/Commands/Scenario/Displacement/MoveNewEvent.hpp>
+#include <Scenario/Commands/Scenario/Displacement/MoveNewState.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
+
 #include <score/command/AggregateCommand.hpp>
+#include <score/command/NestedEdits.hpp>
 
 #include <boost/range/adaptor/reversed.hpp>
 namespace Scenario
@@ -22,24 +28,31 @@ class CreationMetaCommand final : public score::AggregateCommand
 public:
   void undo(const score::DocumentContext& ctx) const override
   {
-    // We only undo the creation commands
-    // since the move ones perform unnecessary serialization / etc in this case
-    // and don't bring anything to the table.
-    // TODO REFACTOR WITH SCENARIOROLLBACKSTRATEGY
     for(auto& cmd : boost::adaptors::reverse(m_cmds))
-    {
-      if(cmd->key() == CreateInterval::static_key()
-         || cmd->key() == CreateState::static_key()
-         || cmd->key() == CreateEvent_State::static_key()
-         || cmd->key() == CreateTimeSync_Event_State::static_key()
-         || cmd->key() == CreateInterval_State::static_key()
-         || cmd->key() == CreateInterval_State_Event::static_key()
-         || cmd->key() == CreateInterval_State_Event_TimeSync::static_key()
-         || cmd->key() == CreateSequence::static_key())
-      {
-        cmd->undo(ctx);
-      }
-    }
+      undoStep(*cmd, ctx);
+  }
+
+  //! Undoes a command of the drag that creates the elements. The moves and the
+  //! messages are about these elements only, which go away: undoing them is slow
+  //! and changes nothing. What was edited in answer to them can be about anything.
+  static void undoStep(const score::Command& cmd, const score::DocumentContext& ctx)
+  {
+    const auto nested = cmd.key() == score::NestedEdits::static_key()
+                            ? static_cast<const score::NestedEdits*>(&cmd)
+                            : nullptr;
+    const auto step = nested ? nested->cause() : &cmd;
+    if(!step || !isAboutCreated(step->key()))
+      cmd.undo(ctx);
+    else if(nested)
+      nested->undoCaused(ctx);
+  }
+
+private:
+  static bool isAboutCreated(const CommandKey& key) noexcept
+  {
+    return key == MoveNewEvent::static_key() || key == MoveNewState::static_key()
+           || key == MoveEventMeta::static_key()
+           || key == AddMessagesToState::static_key();
   }
 };
 }

@@ -1,11 +1,16 @@
 #pragma once
 #include <score/tools/Debug.hpp>
 #include <score/command/Command.hpp>
+#include <score/command/Dispatchers/OpenGesture.hpp>
+#include <score/command/NestedEdits.hpp>
 #include <score/command/Validity/ValidityChecker.hpp>
 
 #include <QObject>
 #include <QStack>
 #include <QString>
+
+#include <memory>
+#include <vector>
 
 #include <verdigris>
 
@@ -77,15 +82,32 @@ public:
 
   void markCurrentIndexAsSaved();
 
+  //! The document as it is now was written to its file. With a pending step,
+  //! which can still be reverted, no index is the one of the file.
+  void documentSaved();
+
   bool isAtSavedIndex() const;
 
   //! Whether a command is being undone or redone
   bool isReplaying() const noexcept { return m_replaying; }
 
+  //! Whether a command is being applied, undone or redone: what this causes
+  //! cannot undo nor redo, as the history does not have it yet.
+  bool changing() const noexcept { return m_applying || m_replaying; }
+
   //! An edit applied before its command is pushed: the document counts as
   //! modified until endPendingEdit().
   void beginPendingEdit();
   void endPendingEdit();
+
+  //! Edits that will be pushed as one command later, e.g. those of a macro.
+  //! They can be undone already: who holds them pushes them on aboutToChange().
+  //! What was undone before them cannot be redone anymore.
+  void beginPendingStep(const QString& description);
+  void endPendingStep();
+
+  //! Undoes `cmd`, which was applied but never pushed, as undo() would.
+  void revert(const score::Command& cmd);
 
   QStack<score::Command*>& undoable() { return m_undoable; }
   QStack<score::Command*>& redoable() { return m_redoable; }
@@ -131,8 +153,9 @@ public:
   void sig_redo() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sig_redo)
   void sig_push() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sig_push)
   void sig_indexChanged() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sig_indexChanged)
-  //! Before a command is pushed, undone or redone, while the stack is still
-  //! as it was: what holds an uncommitted edit commits it there
+  //! Before a command is pushed, undone or redone, or the document marked as
+  //! saved, while the stack is still as it was: what holds an uncommitted edit
+  //! commits it there
   void aboutToChange() E_SIGNAL(SCORE_LIB_BASE_EXPORT, aboutToChange)
 
   void setIndex(int index);
@@ -140,10 +163,11 @@ public:
   void setIndexQuiet(int index);
   W_INVOKABLE(setIndexQuiet)
 
-  // These ones do not send signals
-  void undoQuiet();
+  // These ones do not send signals. False if nothing was undone or redone: a
+  // command that throws stays where it was, and the user is told.
+  bool undoQuiet();
   W_INVOKABLE(undoQuiet)
-  void redoQuiet();
+  bool redoQuiet();
   W_INVOKABLE(redoQuiet)
 
   /**
@@ -160,9 +184,12 @@ public:
    * @param cmd The command
    *
    * Does NOT call cmd::redo()
+   *
+   * While another command is undone or redone, `cmd` is undone and deleted: the
+   * history already has what the other one caused.
    */
   void push(score::Command* cmd);
-  W_INVOKABLE(push)
+  W_INVOKABLE(push, (score::Command*))
 
   /**
    * @brief pushAndEmit Pushes a command on the stack and emit relevant signals
@@ -173,22 +200,42 @@ public:
   void pushQuiet(score::Command* cmd);
   W_INVOKABLE(pushQuiet)
 
-  //! Nothing happens, nor is said, while the history is locked
+  //! Redoes `cmd`. The commands pushed meanwhile are added to `nested` and not
+  //! to the history, where they would be before the one that caused them. For a
+  //! command that is updated and applied again, `nested` is the same each time.
+  void apply(const score::Command& cmd, NestedCommands& nested);
+  void apply(const score::Command& cmd, const NestedSink& nested);
+
+  //! Undoes what was applied but never pushed: `nested`, then what `undo` does.
+  void revert(NestedCommands&& nested, const std::function<void()>& undo);
+
+  //! Pushes `cmd` and `nested` as one step.
+  void push(score::Command* cmd, NestedCommands&& nested);
+
+  //! Nothing happens, nor is said, while the history is locked or changing()
   void undo()
   {
+    if(historyLocked() || changing())
+      return;
+    settle(Gestures::All);
+    aboutToChange();
     if(!canUndo())
       return;
-    undoQuiet();
-    localUndo();
+    if(undoQuiet())
+      localUndo();
   }
   W_INVOKABLE(undo)
 
   void redo()
   {
+    if(historyLocked() || changing())
+      return;
+    settle(Gestures::All);
+    aboutToChange();
     if(!canRedo())
       return;
-    redoQuiet();
-    localRedo();
+    if(redoQuiet())
+      localRedo();
   }
   W_INVOKABLE(redo)
 
@@ -216,12 +263,12 @@ public:
       canRedoChanged(canRedo());
 
     if(canUndo())
-      undoTextChanged(m_undoable.top()->description());
+      undoTextChanged(undoText());
     else
       undoTextChanged("");
 
     if(canRedo())
-      redoTextChanged(m_redoable.top()->description());
+      redoTextChanged(redoText());
     else
       redoTextChanged("");
 
@@ -234,16 +281,48 @@ public:
   void validateDocument() const;
 
 private:
+  friend class OpenGesture;
+  enum class Gestures
+  {
+    //! Those that the current command caused
+    Caused,
+    //! Those that may be about an object that is gone
+    Outdated,
+    All
+  };
+  void opened(std::shared_ptr<OpenGesture::State> gesture);
+  void settle(Gestures which);
+  const void* currentCause() const noexcept;
+
+  bool replay(bool undoing);
+
+  struct Applying;
+
+  //! What is edited but not pushed goes to `nested`: it was edited after the
+  //! command that `nested` is about.
+  void collectPending(NestedCommands& nested);
+  bool pushNested(score::Command* cmd);
+  void pushStep(score::Command* cmd, bool local);
+  void redoAndPushStep(score::Command* cmd, bool local);
+
   QStack<score::Command*> m_undoable;
   QStack<score::Command*> m_redoable;
 
+  QString m_pendingStep;
+
   int m_savedIndex{};
   int m_pendingEdits{};
+  int m_pendingSteps{};
   int m_historyLocked{};
   bool m_replaying{};
+  bool m_discarding{};
 
   DocumentValidator m_checker;
   const score::DocumentContext& m_ctx;
+
+  Applying* m_applying{};
+
+  std::vector<std::shared_ptr<OpenGesture::State>> m_gestures;
 };
 }
 W_REGISTER_ARGTYPE(score::Command*)

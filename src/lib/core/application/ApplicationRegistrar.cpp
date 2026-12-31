@@ -6,6 +6,7 @@
 
 #include <score/application/ApplicationComponents.hpp>
 #include <score/command/CommandGeneratorMap.hpp>
+#include <score/command/NestedEdits.hpp>
 #include <score/plugins/InterfaceList.hpp>
 #include <score/plugins/StringFactoryKey.hpp>
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
@@ -27,6 +28,9 @@ SCORE_LIB_BASE_EXPORT
 ApplicationRegistrar::ApplicationRegistrar(ApplicationComponentsData& comp)
     : m_components{comp}
 {
+  CommandGeneratorMap cmds;
+  commands::FactoryInserter{cmds}.operator()<NestedEdits>();
+  registerCommands(NestedEdits::static_parentKey(), std::move(cmds));
 }
 
 ApplicationRegistrar::~ApplicationRegistrar() { }
