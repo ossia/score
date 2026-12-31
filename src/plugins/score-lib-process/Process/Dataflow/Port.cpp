@@ -615,23 +615,30 @@ QByteArray AudioOutlet::saveData() const noexcept
     QDataStream p{&arr, QIODevice::WriteOnly};
     DataStreamInput ip{p};
     ip << Port::saveData() << m_gain << m_pan << m_propagate << m_upmixMode
-       << m_upmixChannels;
+       << m_upmixChannels << gainInlet->saveData() << panInlet->saveData();
   }
   return arr;
 }
 
 void AudioOutlet::loadData(const QByteArray& arr, PortLoadDataFlags flags) noexcept
 {
-  QByteArray pdata;
+  QByteArray pdata, gain, pan;
   QDataStream p{arr};
   DataStreamOutput op{p};
   op >> pdata >> m_gain >> m_pan >> m_propagate;
   // Data saved before the upmix existed ends here.
   if(!p.atEnd())
     op >> m_upmixMode >> m_upmixChannels;
+  // Data saved before the cables of the gain and the pan were kept ends here.
+  if(!p.atEnd())
+    op >> gain >> pan;
   m_upmixMode = validUpmixMode(m_upmixMode);
   m_upmixChannels = validUpmixChannels(m_upmixChannels);
   Port::loadData(pdata, flags);
+  if(!gain.isEmpty())
+    gainInlet->loadData(gain, flags);
+  if(!pan.isEmpty())
+    panInlet->loadData(pan, flags);
   propagateChanged(m_propagate);
 }
 

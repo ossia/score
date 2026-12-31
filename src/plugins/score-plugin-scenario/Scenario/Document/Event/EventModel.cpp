@@ -122,6 +122,15 @@ void EventModel::removeState(const Id<StateModel>& ds)
   }
 }
 
+void EventModel::reorderStates(StateIdVec states)
+{
+  SCORE_ASSERT(states.size() == m_states.size());
+  if(states == m_states)
+    return;
+  m_states = std::move(states);
+  statesChanged();
+}
+
 void EventModel::clearStates()
 {
   m_states.clear();

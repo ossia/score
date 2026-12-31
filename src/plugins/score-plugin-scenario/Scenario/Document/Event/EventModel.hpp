@@ -63,6 +63,8 @@ public:
   void removeState(const Id<StateModel>& ds);
   void clearStates();
   using StateIdVec = ossia::small_vector<Id<StateModel>, 2>;
+  //! The same states in another order, told once
+  void reorderStates(StateIdVec states);
   const StateIdVec& states() const noexcept;
 
   // Other properties

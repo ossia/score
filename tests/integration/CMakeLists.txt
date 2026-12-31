@@ -197,6 +197,15 @@ if(TARGET score_plugin_media AND TARGET score_plugin_avnd)
     PLUGINS score_plugin_scenario score_plugin_media score_plugin_avnd score_lib_process)
 endif()
 
+# The Audio recorder's writer: silence before the first audio, channel count
+# fixed for the take, a finished WAV header.
+if(TARGET score_plugin_avnd)
+  score_add_test(test_integration_audio_recorder
+    SOURCES AudioRecorderTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_avnd score_lib_process)
+endif()
+
 # The avendish object contract plug-in addons rely on: worker-thread jobs and
 # callback outlets, and a buffer outlet whose payload is resized every tick,
 # across destroy/recreate.
@@ -788,6 +797,15 @@ if(TARGET score_plugin_ysfx)
 endif()
 
 if(TARGET score_plugin_fx)
+  # The cables of the gain and of the pan of an outlet go where it goes.
+  if(TARGET score_plugin_js AND TARGET score_plugin_nodal)
+    score_add_test(test_integration_sub_port_cables
+      SOURCES SubPortCablesTest.cpp
+      APP
+      PLUGINS score_plugin_fx score_plugin_js score_plugin_nodal score_plugin_scenario
+        score_lib_process)
+  endif()
+
   # A preset loads into a process whose presets keep its ports without
   # touching its ports or cables; only a load that can move them does.
   score_add_test(test_integration_preset_ports
@@ -938,7 +956,8 @@ if(TARGET score_plugin_media AND TARGET score_plugin_dataflow)
             score_lib_process score_plugin_media)
 endif()
 
-# An interval's nodal slot goes with its last node.
+# An interval's nodal slot goes with its last node; undoing a move of a node
+# gives both intervals their slots back.
 if(TARGET score_plugin_fx)
   score_add_test(test_integration_interval_nodal_slot
     SOURCES IntervalNodalSlotTest.cpp
@@ -2667,7 +2686,8 @@ if(TARGET ${QT_PREFIX}::Quick AND TARGET score_plugin_js)
     TIMEOUT 120 LABELS "integration;js;gui")
 endif()
 
-# A nodal round trip while the play bar is shown; where a paste goes when a
+# A nodal round trip while the play bar is shown, and where the bar is in an
+# interval that can last longer; where a paste goes when a
 # nested process has the focus or the selection.
 score_add_test(test_integration_nested_focus
   SOURCES NestedFocusTest.cpp
