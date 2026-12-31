@@ -9,6 +9,7 @@
 
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/detail/parse_strict.hpp>
 #include <ossia/detail/ssize.hpp>
 #include <ossia/network/value/value_conversion.hpp>
@@ -114,26 +115,63 @@ std::optional<int> readEntryIndex(const ossia::value& v, int n) noexcept
   return v.apply(entry_index_visitor{n});
 }
 
+namespace
+{
+// Only runtime-populated controls need storage beyond the serialized choices.
+struct ExecutionAlternatives final : QObject
+{
+  using QObject::QObject;
+  ComboBox::Alternatives values;
+};
+
+ExecutionAlternatives* executionAlternatives(const ComboBox& combo) noexcept
+{
+  for(auto* child : combo.children())
+    if(auto* items = dynamic_cast<ExecutionAlternatives*>(child))
+      return items;
+  return nullptr;
+}
+}
+
+const ComboBox::Alternatives& ComboBox::getValues() const noexcept
+{
+  if(auto* items = executionAlternatives(*this))
+    return items->values;
+  return alternatives;
+}
+
+void ComboBox::setExecutionAlternatives(Alternatives values)
+{
+  auto* items = executionAlternatives(*this);
+  if(values == (items ? items->values : alternatives))
+    return;
+  if(!items)
+    items = new ExecutionAlternatives{this};
+  items->values = std::move(values);
+  alternativesChanged();
+}
+
 int ComboBox::indexOfValue(const ossia::value& v) const noexcept
 {
   // Two invalid values compare equal, so one would select a valueless entry.
   if(!v.valid())
     return -1;
 
-  const int n = std::ssize(alternatives);
+  const auto& entries = getValues();
+  const int n = std::ssize(entries);
   for(int i = 0; i < n; i++)
-    if(alternatives[i].second == v)
+    if(entries[i].second == v)
       return i;
 
   if(auto str = v.target<std::string>())
   {
     const auto label = QString::fromStdString(*str);
     for(int i = 0; i < n; i++)
-      if(alternatives[i].first == label)
+      if(entries[i].first == label)
         return i;
   }
 
-  if(!entriesAreNames(alternatives))
+  if(!entriesAreNames(entries))
     return -1;
 
   return readEntryIndex(v, n).value_or(-1);
@@ -143,12 +181,13 @@ void ComboBox::setValue(const ossia::value& value)
 {
   if(value.target<std::string>())
   {
+    const auto& entries = getValues();
     const bool is_a_value = ossia::any_of(
-        alternatives, [&](const auto& alt) { return alt.second == value; });
+        entries, [&](const auto& alt) { return alt.second == value; });
     if(!is_a_value)
     {
       if(const int i = indexOfValue(value); i >= 0)
-        return ControlInlet::setValue(alternatives[i].second);
+        return ControlInlet::setValue(entries[i].second);
     }
   }
   ControlInlet::setValue(value);
@@ -156,9 +195,10 @@ void ComboBox::setValue(const ossia::value& value)
 
 ossia::value ComboBox::valueAtIndex(int i) const noexcept
 {
-  if(i < 0 || i >= std::ssize(alternatives))
+  const auto& entries = getValues();
+  if(!ossia::valid_index(i, entries))
     return {};
-  return alternatives[i].second;
+  return entries[i].second;
 }
 
 int Enum::indexOfValue(const ossia::value& v) const noexcept
@@ -304,9 +344,15 @@ void ComboBox::repopulateFromFolder(const QString& folderPath)
   }
 }
 
-void ComboBox::setAlternatives(std::vector<std::pair<QString, ossia::value>> values)
+void ComboBox::setAlternatives(Alternatives values)
 {
-  if(values == alternatives)
+  if(auto* items = executionAlternatives(*this))
+  {
+    delete items;
+    if(values == alternatives)
+      return alternativesChanged();
+  }
+  else if(values == alternatives)
     return;
   alternatives = std::move(values);
 

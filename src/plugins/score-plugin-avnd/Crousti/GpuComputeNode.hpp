@@ -29,6 +29,8 @@ using ComputeRendererBaseType = std::conditional_t<
 template <typename Node_T>
 struct GpuComputeNode final : ComputeNodeBaseType<Node_T>
 {
+  [[no_unique_address]] DynamicItems<Node_T> dynamicItems;
+
   GpuComputeNode(
       std::weak_ptr<Execution::ExecutionCommandQueue> q, Gfx::exec_controls ctls,
       int64_t id, const score::DocumentContext& ctx)

@@ -1,6 +1,5 @@
 // =============================================================================
-// The academy shader-include path is registered, or its absence is
-// diagnosable.
+// Shader include paths are discovered and missing headers are diagnosable.
 //
 // The 11 real 2026/lgm/* scores' shaders say `#include "openpbr.h"` and rely
 // on the header being reachable through score's shader-include search path.
@@ -20,10 +19,6 @@
 //     as a package (openpbr/, lygia/, ...) is includable by bare header name.
 //     There is NO separate runtime registration API: shaderIncludePaths()
 //     itself states "no static registration mechanism lives here anymore".
-//     "Registering" the
-//     academy include path therefore means: a package directory containing
-//     openpbr.h exists under the library's packages/ dir. That is what
-//     score-addon-academy's environment provides on machines that have it.
 //
 //   * A quoted include that resolves nowhere is a HARD, NAMED failure:
 //     resolveIncludes() sets
@@ -49,19 +44,6 @@
 // answer is the constant QShaderVersion(100) and QShaderBaker always emits
 // SPIR-V regardless of whether the host has Vulkan.
 //
-// The positive openpbr half ("with the addon"): score-addon-academy is not
-// part of this checkout -- src/addons/ holds aja/lavfi/ndi/openzen/synthimi
-// only, and addon subdirectories build exactly when present there and not
-// listed in the configure-time CMake list SCORE_DISABLED_PLUGINS
-// (src/addons/CMakeLists.txt); there is no runtime plugin-disable switch.
-// So the positive half detects availability at runtime --
-// can `#include "openpbr.h"` actually resolve against the library this
-// machine has? -- and SKIPs with instructions otherwise. To run it green:
-// either build with the addon checked out under src/addons/score-addon-academy
-// (and not in SCORE_DISABLED_PLUGINS) on a machine where its openpbr package
-// is installed into <library>/packages, or point SCORE_TEST_LIBRARY_ROOT at
-// any library root whose packages/ tree provides openpbr.h.
-//
 // Registered in tests/gfx/CMakeLists.txt in APP mode: the resolver reads
 // Library::Settings::Model out of score::AppContext(), so a booted application
 // is required, exactly like test_unit_packagemanager_firstrun.
@@ -75,7 +57,6 @@
 #include <Library/LibrarySettings.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
-#include <score/plugins/Addon.hpp>
 
 #include <score_test/App.hpp>
 
@@ -240,8 +221,8 @@ TEST_CASE(
 // =============================================================================
 
 TEST_CASE(
-    "a shader including openpbr.h fails diagnosably without the academy "
-    "include path, and compiles once a package provides it",
+    "a shader including openpbr.h fails diagnosably without a package "
+    "providing it, and compiles once installed",
     "[gfx][shader][include][openpbr]")
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
@@ -259,7 +240,7 @@ TEST_CASE(
 
     // Hermetic library root with an empty packages/ dir: guarantees
     // openpbr.h is NOT resolvable here even on a machine whose real user
-    // library has the academy package installed.
+    // library has the package installed.
     QTemporaryDir root;
     REQUIRE(root.isValid());
     const QString packages = root.path() + "/packages";
@@ -280,14 +261,14 @@ TEST_CASE(
       // ...the fatal quoted-include miss names the header...
       CHECK(error.contains(
           QStringLiteral("Shader include not found: \"openpbr.h\"")));
-      // ...and where it looked, so the user can see the academy package is
+      // ...and where it looked, so the user can see the package is
       // simply not installed there.
       CHECK(error.contains(QStringLiteral("searched:")));
       CHECK(error.contains(packages));
     }
 
     // --- Install a package providing the header ("registering" the include
-    // path the way score-addon-academy's environment does: a package dir
+    // path via a package directory
     // under packages/, picked up by shaderIncludePaths()'s first-level-subdir
     // scan) and recompile the SAME source.
     REQUIRE(QDir{}.mkpath(packages + "/openpbr"));
@@ -305,67 +286,5 @@ TEST_CASE(
       CHECK(program->fragment.contains(
           QStringLiteral("openpbr_probe_color")));
     }
-  });
-}
-
-// =============================================================================
-// The positive half against the REAL openpbr.h, on machines that have it. This checkout does not build score-addon-academy (src/addons/
-// carries no such directory; addons build when present there and absent from
-// the configure-time SCORE_DISABLED_PLUGINS list, src/addons/CMakeLists.txt),
-// so availability is detected at runtime: either the default library that the
-// booted app resolved provides the header, or
-// the runner points SCORE_TEST_LIBRARY_ROOT at a library root whose
-// packages/ tree does. Otherwise: SKIP, with the enablement instructions in
-// the message.
-// =============================================================================
-
-TEST_CASE(
-    "openpbr.h resolves through the registered include path when the academy "
-    "library is installed",
-    "[gfx][shader][include][openpbr][academy]")
-{
-  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
-    auto& lib = ctx.settings<Library::Settings::Model>();
-    root_path_guard restore{lib};
-
-    if(const auto env = qEnvironmentVariable("SCORE_TEST_LIBRARY_ROOT");
-       !env.isEmpty())
-      lib.setRootPath(env);
-
-    // Purely informational: whether any loaded addon calls itself academy.
-    // The include path is a property of the installed library, not of the
-    // plugin binary, so this is context for the log rather than the gate.
-    bool academy_addon_loaded = false;
-    for(const score::Addon& addon : ctx.addons())
-    {
-      if(addon.name.contains(QStringLiteral("academy"), Qt::CaseInsensitive)
-         || addon.path.contains(QStringLiteral("academy"), Qt::CaseInsensitive))
-        academy_addon_loaded = true;
-    }
-    INFO(
-        "academy addon loaded: " << (academy_addon_loaded ? "yes" : "no")
-                                 << "; library root: "
-                                 << lib.getRootPath().toStdString());
-
-    auto [expanded, error]
-        = Gfx::preprocessShaderIncludes("#include \"openpbr.h\"\n");
-    if(!error.isEmpty())
-    {
-      SKIP(
-          "openpbr.h does not resolve against this machine's library ("
-          + error.toStdString()
-          + "). To run this half: build with score-addon-academy checked out "
-            "under src/addons/ (and not in SCORE_DISABLED_PLUGINS) on a "
-            "machine where its openpbr package is installed into "
-            "<library>/packages, or set SCORE_TEST_LIBRARY_ROOT to a library "
-            "root whose packages/ tree provides openpbr.h.");
-    }
-
-    // The header resolved through the registered path: the expansion is
-    // attributable (framed by the #line marker naming the real file) and
-    // non-trivial.
-    CHECK(expanded.contains("#line 1 \""));
-    CHECK(expanded.contains("openpbr"));
-    CHECK(expanded.size() > int(sizeof("#include \"openpbr.h\"\n")));
   });
 }

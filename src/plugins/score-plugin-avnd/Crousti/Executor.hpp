@@ -52,7 +52,7 @@
 #include <avnd/binding/ossia/ossia_audio_node.hpp>
 #include <avnd/binding/ossia/ossia_dynamic_audio_node.hpp>
 #include <avnd/binding/ossia/poly_audio_node.hpp>
-#include <avnd/concepts/dynamic_items.hpp>
+#include <Crousti/DynamicItems.hpp>
 #include <avnd/concepts/temporality.hpp>
 #include <avnd/concepts/ui.hpp>
 #include <avnd/concepts/worker.hpp>
@@ -271,6 +271,8 @@ public:
   [[no_unique_address]] ossia::type_if<int, is_gpu<Node>> node_id = score::gfx::invalid_node_index;
 #endif
 
+  [[no_unique_address]] DynamicItems<Node> dynamicItems;
+
   //! What follows the execution update setting; cut at cleanup.
   std::vector<QMetaObject::Connection> m_executionUpdate;
 
@@ -337,7 +339,8 @@ public:
       if constexpr(std::is_same_v<std::decay_t<decltype(ptr->impl.effect)>, Node>)
       {
         connect_message_bus(element, ctx, ptr->impl.effect, node->wakeups);
-        connect_dynamic_items(element, ptr->impl.effect);
+        dynamicItems.init(element);
+        dynamicItems.connect(ptr->impl.effect, ptr);
         // Views follow execution only when the user lets them, as for every
         // execution-to-UI update: without a monitor they stop being viewers,
         // and the node stops writing for them
@@ -486,17 +489,22 @@ public:
     if constexpr(GpuGraphicsNode2<Node>)
     {
       auto gpu_node = new CustomGpuNode<Node>(qex_ptr, node->control_outs, id, ctx.doc);
+      gpu_node->dynamicItems.init(element);
+      dynamicItems = gpu_node->dynamicItems;
       ptr.reset(gpu_node);
     }
     else if constexpr(GpuComputeNode2<Node>)
     {
       auto gpu_node = new GpuComputeNode<Node>(qex_ptr, node->control_outs, id, ctx.doc);
+      gpu_node->dynamicItems.init(element);
+      dynamicItems = gpu_node->dynamicItems;
       ptr.reset(gpu_node);
     }
     else if constexpr(GpuNode<Node>)
     {
       auto gpu_node
           = new GfxNode<Node>(element, qex_ptr, node->control_outs, id, ctx.doc);
+      dynamicItems = gpu_node->dynamicItems;
       ptr.reset(gpu_node);
     }
 
@@ -909,44 +917,6 @@ public:
     };
   }
 
-  void connect_dynamic_items(ProcessModel<Node>& element, Node& eff)
-  {
-    // type-only inputs: get_inputs would hard-error
-    if constexpr(
-        avnd::inputs_is_type<Node>
-        || avnd::control_input_introspection<Node>::size == 0)
-      return;
-    else
-    avnd::control_input_introspection<Node>::for_all_n2(
-        avnd::get_inputs<Node>(eff),
-        [&element]<std::size_t Idx, typename F>(
-            F& field, auto pred_index, avnd::field_index<Idx>) {
-      if constexpr(avnd::dynamic_items_parameter<F>)
-      {
-        auto ports = element.avnd_input_idx_to_model_ports(Idx);
-        if(ports.size() != 1)
-          return;
-        if(auto combo = qobject_cast<Process::ComboBox*>(ports[0]))
-        {
-          field.update_items = [p = QPointer<Process::ComboBox>{combo}](
-                                   std::vector<std::string> items) {
-            std::vector<std::pair<QString, ossia::value>> alts;
-            alts.reserve(items.size());
-            for(std::size_t i = 0; i < items.size(); i++)
-              alts.emplace_back(QString::fromStdString(items[i]), (int)i);
-            QMetaObject::invokeMethod(
-                qApp,
-                [p, alts = std::move(alts)]() mutable {
-              if(p)
-                p->setAlternatives(std::move(alts));
-            },
-                Qt::QueuedConnection);
-          };
-        }
-      }
-    });
-  }
-
   void connect_message_bus(
       ProcessModel<Node>& element, const ::Execution::Context& ctx, Node& eff,
       ui_wakeups& wakeups)
@@ -1101,6 +1071,7 @@ public:
 
   void cleanup() override
   {
+    dynamicItems.disconnect();
     if constexpr(requires { this->process().from_ui; })
     {
       this->process().from_ui = [](QByteArray arr) {};

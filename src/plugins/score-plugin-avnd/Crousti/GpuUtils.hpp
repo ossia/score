@@ -5,6 +5,7 @@
 #include <Process/ExecutionContext.hpp>
 
 #include <Crousti/File.hpp>
+#include <Crousti/DynamicItems.hpp>
 #include <Crousti/GppCoroutines.hpp>
 #include <Crousti/GppShaders.hpp>
 #include <Crousti/MessageBus.hpp>
@@ -478,6 +479,8 @@ struct GpuControlOuts
 template <typename T>
 struct GpuNodeElements
 {
+  [[no_unique_address]] DynamicItems<T> dynamicItems;
+
   [[no_unique_address]] oscr::soundfile_storage<T> soundfiles;
 
   [[no_unique_address]] oscr::midifile_storage<T> midifiles;
@@ -572,6 +575,7 @@ struct SCORE_PLUGIN_AVND_EXPORT CustomGpuOutputNodeBase
 template <typename Node_T, typename Node>
 void prepareNewState(std::shared_ptr<Node_T>& eff, const Node& parent)
 {
+  parent.dynamicItems.connect(*eff, eff);
   if constexpr(avnd::has_worker<Node_T>)
   {
     parent.initWorker(eff);

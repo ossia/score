@@ -207,3 +207,18 @@ void main()
   src.replace("ISF_LOCAL_SIZE_Z", "1");
   require_bakes(b, src.toStdString(), QShader::ComputeStage);
 }
+
+TEST_CASE("Isolated shader bakes use the cached backend's target and lowering")
+{
+  const auto b = any_backend();
+  const QByteArray src = R"(#version 450
+layout(location=0) out vec4 color;
+void main() { float lerp = 0.3; color = vec4(mix(0., 1., lerp)); }
+)";
+  const auto fresh = score::gfx::ShaderCache::bakeUncached(
+      b.api, b.version, src, QShader::FragmentStage);
+  INFO(fresh.second.toStdString());
+  REQUIRE(fresh.first.isValid());
+  CHECK(fresh.first == score::gfx::ShaderCache::get(
+                           b.api, b.version, src, QShader::FragmentStage).first);
+}

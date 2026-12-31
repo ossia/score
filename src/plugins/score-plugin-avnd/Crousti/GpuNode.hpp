@@ -15,6 +15,9 @@ namespace oscr
 {
 
 template <typename Node_T>
+struct CustomGpuNode;
+
+template <typename Node_T>
 struct CustomGpuRenderer final
     : score::gfx::NodeRenderer
     , GpuRendererFiles<Node_T>
@@ -48,12 +51,12 @@ struct CustomGpuRenderer final
   ossia::flat_map<int, score::gfx::RenderTargetSpecs> samplerSpecs;
   ossia::flat_map<const score::gfx::Port*, int> inputSamplerBindings;
 
-  const CustomGpuNodeBase& node() const noexcept
+  const CustomGpuNode<Node_T>& node() const noexcept
   {
-    return static_cast<const CustomGpuNodeBase&>(score::gfx::NodeRenderer::node);
+    return static_cast<const CustomGpuNode<Node_T>&>(score::gfx::NodeRenderer::node);
   }
 
-  CustomGpuRenderer(const CustomGpuNodeBase& p)
+  CustomGpuRenderer(const CustomGpuNode<Node_T>& p)
       : NodeRenderer{p}
   {
   }

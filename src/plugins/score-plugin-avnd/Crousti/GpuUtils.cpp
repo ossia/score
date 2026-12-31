@@ -15,7 +15,6 @@ namespace oscr
 {
 void GpuMessageState::process(score::gfx::Message&& msg) noexcept
 {
-  //ProcessNode::process(msg.token);
   message.node_id = msg.node_id;
   message.token = msg.token;
 
@@ -160,6 +159,7 @@ CustomGpuOutputNodeBase::configuration() const noexcept
 
 void CustomGfxNodeBase::process(score::gfx::Message&& msg)
 {
+  score::gfx::ProcessNode::process(msg.token);
   last_message.process(std::move(msg));
 }
 
