@@ -532,3 +532,38 @@ TEST_CASE(
   CHECK(r.log.contains(QStringLiteral("DONE")));
   CHECK(r.exitCode == 0);
 }
+
+TEST_CASE(
+    "Score.setMessages takes what Score.messages gives", "[integration][js][scripting]")
+{
+  requireBinary();
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+
+  const auto r = runOne(dir, "messages", R"JS(
+var s = Score.startState(Score.process(Score.rootInterval(), 0));
+function show(n) {
+  console.log(n + ' ' + Score.messages(s)
+    .map(m => m.address + '=' + JSON.stringify(m.value)).sort().join(' ') + ' END');
+}
+Score.setMessages(s, [
+  {address: 'dev:/bang', value: null}, {address: 'dev:/float', value: 0.5},
+  {address: 'dev:/int', value: 1}, {address: 'dev:/list', value: [1, 2.5, 'a', null, [null]]},
+  {address: 'dev:/no', value: false}, {address: 'dev:/novalue'},
+  {address: 'dev:/text', value: 'some'}, {address: 'dev:/void', value: ''},
+  {address: 'dev:/yes', value: true}, {address: 'dev:/zero', value: 0}]);
+show('WRITTEN');
+Score.setMessages(s, Score.messages(s));
+show('AGAIN');
+Score.setMessages(s, JSON.parse(JSON.stringify(Score.messages(s))));
+show('JSON');
+)JS");
+  INFO(r.log.right(8000).toStdString());
+  const QString expected
+      = R"( dev:/bang=null dev:/float=0.5 dev:/int=1 dev:/list=[1,2.5,"a",null,[null]])"
+        R"( dev:/no=false dev:/text="some" dev:/void="" dev:/yes=true dev:/zero=0 END)";
+  CHECK(r.log.contains("WRITTEN" + expected));
+  CHECK(r.log.contains("AGAIN" + expected));
+  CHECK(r.log.contains("JSON" + expected));
+  CHECK(r.exitCode == 0);
+}
