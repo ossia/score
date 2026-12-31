@@ -129,6 +129,20 @@ if(CMAKE_CXX_FLAGS MATCHES "sanitize=[a-z,]*undefined"
                  "set SCORE_UBSAN_KEEP_OPTIMISATION=1 to test without it)")
 endif()
 
+# Numeric sources that work on whole images, built optimised in Debug builds
+# too. Without -march=native: the results are those of the other build types.
+function(score_optimize_in_debug)
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT MSVC AND NOT SCORE_COVERAGE
+     AND NOT CMAKE_CXX_FLAGS MATCHES "sanitize=")
+    set_source_files_properties(${ARGN}
+      PROPERTIES
+        COMPILE_OPTIONS "-O3"
+        SKIP_PRECOMPILE_HEADERS ON
+        SKIP_UNITY_BUILD_INCLUSION ON
+    )
+  endif()
+endfunction()
+
 # UBSan runtime suppressions (cmake/ubsan-suppressions.txt).
 #
 # The suppression file only exists because of one libc++ header defect that

@@ -595,6 +595,18 @@ score_add_test(test_threedim_camera_roll_pole
   PLUGINS score_plugin_gfx)
 threedim_test_includes(test_threedim_camera_roll_pole)
 
+# Multi-projector blend and black-level maps on simulated walls and a CAVE.
+score_add_test(test_threedim_projector_blend
+  SOURCES ProjectorBlend.cpp
+  PLUGINS score_plugin_gfx)
+threedim_test_includes(test_threedim_projector_blend)
+
+# Camera response, projector response and radiometric compensation math.
+score_add_test(test_threedim_photometric
+  SOURCES Photometric.cpp
+  PLUGINS score_plugin_gfx)
+threedim_test_includes(test_threedim_photometric)
+
 # FBX: a non-bone node between two bones is part of the joint chain, so the
 # bind pose skins vertices in place.
 score_plugin_hidden_sources(_fbx_joint_rest_hidden "${THREEDIM_DIR}/FbxParser.cpp")
@@ -618,3 +630,44 @@ threedim_test_includes(test_threedim_camera_array_cube_basis)
 score_add_test(test_threedim_scene_merge_skeletons
   SOURCES SceneMergeSkeletons.cpp)
 threedim_test_includes(test_threedim_scene_merge_skeletons)
+
+# Calibration maths on hostile input: NaN, invalid fits, oversized LED rasters,
+# duplicated XYZ samples, the slope constraint without links.
+score_add_test(test_threedim_calibration_math_hardening
+  SOURCES CalibrationMathHardening.cpp
+  PLUGINS score_plugin_gfx)
+threedim_test_includes(test_threedim_calibration_math_hardening)
+
+# The same with the maths built as in the releases: NaN and infinity tests that
+# rely on the standard ones, or on Eigen's, are gone under -ffast-math.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)
+  set(_calibration "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-gfx/Gfx/Calibration")
+  set(_calibration_sources
+    "${_calibration}/Blending.cpp"
+    "${_calibration}/EPnP.cpp"
+    "${_calibration}/LedMapping.cpp"
+    "${_calibration}/OffAxis.cpp"
+    "${_calibration}/Photometric.cpp"
+    "${_calibration}/PlaneFitting.cpp"
+    "${_calibration}/ProjectorModel.cpp"
+    "${_calibration}/Registration.cpp")
+  set_source_files_properties(${_calibration_sources}
+    PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math" SKIP_PRECOMPILE_HEADERS ON)
+  score_add_test(test_threedim_calibration_math_fast
+    SOURCES CalibrationMathHardening.cpp ${_calibration_sources}
+    PLUGINS score_plugin_gfx)
+  threedim_test_includes(test_threedim_calibration_math_fast)
+endif()
+
+# The pose and projector solvers, registration, plane fits and the off-axis
+# frustum against known ground truth.
+score_add_test(test_threedim_calibration_solvers
+  SOURCES CalibrationSolvers.cpp
+  PLUGINS score_plugin_gfx)
+threedim_test_includes(test_threedim_calibration_solvers)
+
+# Kooima frustum of a CAVE wall, and the viewer frustum of a projector map.
+score_add_test(test_threedim_offaxis_frustum
+  SOURCES OffAxisFrustum.cpp
+  PLUGINS score_plugin_gfx)
+threedim_test_includes(test_threedim_offaxis_frustum)
