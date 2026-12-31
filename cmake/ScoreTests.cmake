@@ -311,6 +311,11 @@ else()
   message(WARNING "CMake < 3.28: tests labelled gpu will not be serialised")
 endif()
 
+if(SCORE_COVERAGE AND SCORE_PCH AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  include(ScoreCoveragePch)
+endif()
+
 function(score_add_test NAME)
   cmake_parse_arguments(ARG "GUI;APP;STANDALONE;SANDBOXED;NO_CTEST" "" "SOURCES;PLUGINS;LIBS" ${ARGN})
 
@@ -330,10 +335,19 @@ function(score_add_test NAME)
 
   add_executable(${NAME} ${ARG_SOURCES} $<TARGET_OBJECTS:score_test_profile_reset>)
 
-  # score_lib_pch is compiled for the shared libraries (-fPIC) while an
-  # executable gets -fPIE: clang refuses to reuse a PCH across that difference,
-  # so opt the tests out of it (SCORE_PCH builds only).
+  # The full score library PCH introduces unrelated declarations into tests.
   set_target_properties(${NAME} PROPERTIES SCORE_CUSTOM_PCH 1)
+  if(COMMAND score_coverage_test_pch)
+    set(fixture_source "")
+    if((ARG_APP OR ARG_GUI) AND NOT ARG_STANDALONE AND NOT ARG_NO_CTEST
+       AND TARGET score_test_fixtures AND SCORE_DYNAMIC_PLUGINS)
+      list(LENGTH ARG_SOURCES count)
+      if(count EQUAL 1)
+        get_filename_component(fixture_source "${ARG_SOURCES}" ABSOLUTE)
+      endif()
+    endif()
+    score_coverage_test_pch(${NAME} "${fixture_source}")
+  endif()
   set_target_properties(${NAME} PROPERTIES UNITY_BUILD OFF)
 
   if(ARG_STANDALONE)

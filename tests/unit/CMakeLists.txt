@@ -2193,6 +2193,8 @@ target_include_directories(test_unit_folder_files SYSTEM PRIVATE
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   score_add_test(test_unit_safe_math
     SOURCES SafeMathTest.cpp)
+  # Fast-math changes Clang language options baked into the coverage PCH.
+  set_property(TARGET test_unit_safe_math PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
   target_compile_options(test_unit_safe_math PRIVATE -ffast-math)
   target_include_directories(test_unit_safe_math SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")

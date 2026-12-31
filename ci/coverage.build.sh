@@ -14,12 +14,38 @@ set -uo pipefail
 # gcc builds: export GCOV=gcov ; clang builds need the matching llvm-cov gcov.
 : "${GCOV:=llvm-cov gcov}"
 
-# A kept workspace has the report of the previous run
-rm -f coverage.json coverage.json.tmp
+# With no argument preserve the local build-and-test entry point. CI can
+# restore a build instead: do not even run CMake in the test job.
+case ${1:-all} in
+  build|test|all) ;;
+  *) echo "usage: $0 [build|test|all]" >&2; exit 2 ;;
+esac
 
-mkdir -p build
-(
-  cd build
+build_coverage() (
+  mkdir -p build && cd build || exit 1
+  # Keep the gcov notes but don't ship duplicate DWARF in 1,000+ binaries.
+  local link_flags=()
+  if [[ -n ${LLVM_VERSION:-} ]]; then
+    for kind in EXE SHARED MODULE; do
+      link_flags+=("-DCMAKE_${kind}_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-${LLVM_VERSION} -Wl,--strip-debug")
+    done
+  fi
+  # Cap heavy work at two. On the largest runners, let regular compiles
+  # fill idle heavy slots: Ninja -j still caps *all* work at ten jobs.
+  local jobs=8 regular=6 cpu_list mem_kb
+  local -a cpu_ids
+  if [[ -n ${CWK_NINJA:-} && -n ${GITHUB_ACTIONS:-} ]] &&
+     read -r cpu_list mem_kb < <(python3 ../ci/test-resources.py); then
+    IFS=, read -r -a cpu_ids <<< "$cpu_list"
+    if (( ${#cpu_ids[@]} >= 10 && mem_kb >= 56 * 1024 * 1024 )); then
+      jobs=10
+      regular=10
+    elif (( ${#cpu_ids[@]} >= 9 && mem_kb >= 48 * 1024 * 1024 )); then
+      jobs=9
+      regular=7
+    fi
+    echo "Coverage: ${#cpu_ids[@]} CPUs, $((mem_kb / 1024)) MiB available; $jobs jobs (max $regular regular, 2 heavy)"
+  fi
   # Dynamic plugins: the CI environment clones src/addons/*, and in a
   # static-plugin build every test executable would have to link the whole
   # addon set (score_init_static_plugins references them all).
@@ -32,13 +58,51 @@ mkdir -p build
     -DSCORE_TESTING=1 \
     -DSCORE_COVERAGE=1 \
     -DSCORE_TESTING_GPU_LOCK=OFF \
-    -DSCORE_PCH=0 \
+    -DSCORE_PCH=1 \
     -DCMAKE_UNITY_BUILD=1 \
+    -DSCORE_COMPILE_JOBS="$regular" \
+    -DSCORE_HEAVY_COMPILE_JOBS=2 \
     -DSCORE_DYNAMIC_PLUGINS=1 \
-    ${CMAKEFLAGS:-} || exit 1
+    "${link_flags[@]}" ${CMAKEFLAGS:-} || exit 1
 
-  cmake --build . || exit 1
-) || exit 1
+  # Cap all Ninja work, including links and generators outside the compile pools.
+  if [[ -n ${CWK_NINJA:-} ]]; then
+    # Each batched edge uses one compilation slot. Keep the original graph
+    # for local builds and regenerate the batch graph after each configure.
+    python3 ../ci/coverage.ninja.py "$CWK_NINJA" || exit 1
+    if [[ -n ${CWK_GCOV_CACHE:-} ]]; then
+      # A changed inventory requires a fresh per-batch Clang include scan,
+      # not a different cache key for every compilation in the tree.
+      CWK_GCOV_INVENTORY=$(python3 ../ci/coverage.inventory.py) || exit 1
+      export CWK_GCOV_INVENTORY
+    fi
+    local rc=0
+    if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+      python3 ../ci/coverage.profile.py --jobs "$jobs" "${RUNNER_TEMP:?}/compile-profile" || rc=$?
+    else
+      ninja -f cwk.ninja -j"$jobs" || rc=$?
+    fi
+    if [[ ${SCORE_COVERAGE_CCACHE:-} == 1 && -s ${CCACHE_STATSLOG:-} ]]; then
+      ccache --show-log-stats | tee "${CCACHE_STATSLOG}.txt" || true
+      du -sh "${CCACHE_DIR:?}" || true
+      if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+        cp "${CCACHE_STATSLOG}.txt" "$RUNNER_TEMP/compile-profile/ccache.txt" || true
+      fi
+    fi
+    if [[ -n ${CWK_GCOV_CACHE:-} && -d $CWK_GCOV_CACHE ]]; then
+      du -sh "$CWK_GCOV_CACHE" || true
+    fi
+    "$CWK_NINJA" --report || exit 1
+    exit "$rc"
+  fi
+  cmake --build . --parallel "$jobs" || exit 1
+)
+
+rm -f coverage.json coverage.json.tmp
+if [[ ${1:-all} != test ]]; then
+  build_coverage || exit 1
+  if [[ ${1:-all} == build ]]; then exit 0; fi
+fi
 
 # Run the instrumented ctest suite. Software GL (llvmpipe), dummy audio, and a
 # virtual X display (xvfb) so the GUI-labelled tests run too; the gfx harnesses

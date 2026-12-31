@@ -107,7 +107,9 @@ if(SCORE_COVERAGE)
   # that would error at configure time. We now inject the gcov flags directly;
   # gcovr generates the report (works with gcc's gcov and, for clang builds,
   # with `gcovr --gcov-executable "llvm-cov gcov"`).
-  add_compile_options(-O0 -g --coverage -fprofile-arcs -ftest-coverage)
+  # gcov supplies line information without DWARF. Explicitly cancel Debug's
+  # -g so Clangwerk can use the TPDE backend.
+  add_compile_options(-O0 -g0 --coverage -fprofile-arcs -ftest-coverage)
   add_link_options(--coverage)
 endif()
 
@@ -402,7 +404,7 @@ if(EMSCRIPTEN)
   set(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED TRUE)
 endif()
 
-if(CMAKE_UNITY_BUILD)
+if(CMAKE_UNITY_BUILD AND NOT SCORE_COVERAGE)
   set(SCORE_PCH 0)
 endif()
 
@@ -595,6 +597,11 @@ endif()
 # which covered what links ossia and left the rest of the build without it. Not
 # guarded by WIN32: nothing about it is Windows-specific.
 add_definitions(-DBOOST_NO_RTTI=1)
+
+# score uses fmt. Do not let Boost.Core, System and UUID pull in <format>
+# just to provide unused std::formatter specializations. This does not
+# suppress standard-library internals (e.g. libstdc++'s C++23 <ostream>).
+add_compile_definitions(BOOST_NO_CXX20_HDR_FORMAT)
 
 # Win32 codepage stuff
 if(WIN32)
