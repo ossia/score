@@ -28,6 +28,19 @@ CLANG_RELEASE=23.1.8-ossia.8
 CLANG_MAJOR=${CLANG_RELEASE%%.*}
 CLANG_RELEASE_SHA256=ee99ff8916a87a40a895cd41f73f3563f2b92efb7c78cf9348155eed9af043dc
 
+# Git and its CA certificates are installed before checkout. Fetch the add-ons
+# while apt installs the toolchain, never in the test job (artifact sources).
+# Join on error too: no background checkouts may outlive the dependency step.
+addons_pid=
+if [[ ${COVERAGE_PHASE:-} == test ]]; then
+  export SCORE_SKIP_ADDONS=1
+elif [[ ${GITHUB_ACTIONS:-} == true && ${SCORE_SKIP_ADDONS:-0} != 1 ]]; then
+  ./ci/common.deps.sh LINUX &
+  addons_pid=$!
+  trap 'wait "$addons_pid" || :' EXIT
+  export SCORE_SKIP_ADDONS=1
+fi
+
 echo 'debconf debconf/frontend select Noninteractive' | $SUDO debconf-set-selections
 
 $SUDO apt-get update -qq
@@ -55,11 +68,15 @@ EOF
 # <<< LLVM
 
 # libclang-rt holds the ORC runtime the JIT uses for its native platform.
-if [[ ${COVERAGE_PHASE:-} == test ]]; then export SCORE_SKIP_ADDONS=1; fi
 PKGS="clang-${LLVM_VERSION} lld-${LLVM_VERSION} llvm-${LLVM_VERSION} \
       llvm-${LLVM_VERSION}-dev libclang-${LLVM_VERSION}-dev \
       libclang-rt-${LLVM_VERSION}-dev" \
   ./ci/ubuntu.2604.deps.sh
+
+if [[ -n $addons_pid ]]; then
+  trap - EXIT
+  wait "$addons_pid"
+fi
 
 # Software OpenGL (llvmpipe) and a virtual X display (xvfb) so the SCORE_TESTING
 # ctest suite, GUI-labelled tests included, can run.

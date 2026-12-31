@@ -47,8 +47,16 @@ jobs:
       # The container runs as root while the checkout is owned by a different
       # uid; without this git refuses operations and gcovr --coveralls (which
       # embeds git metadata) fails.
-      - name: Trust workspace
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Prepare coverage workspace
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # Older dr_libs revisions had a nested test repository. Checkout
+          # cleans the superproject, not stale repositories inside submodules.
+          # Remove only that untracked tree, before CMake or the header scan.
+          dr="$GITHUB_WORKSPACE/3rdparty/libossia/3rdparty/dr_libs"
+          if [ -d "$dr/tests/external/miniaudio" ]; then
+            git -c safe.directory="$dr" -C "$dr" clean -ffdx -- tests/external/miniaudio
+          fi
 
       - name: Download coverage build
         if: inputs.phase == 'test'

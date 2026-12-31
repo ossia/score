@@ -29,7 +29,13 @@ case ${1:?pack or restore} in
     echo "${LLVM_VERSION:?}" > build/coverage-llvm
     # Cache no counters from build-time tools. Keep all .gcno files: gcovr
     # also needs the objects which were never executed to report zero hits.
-    tar -I 'zstd -T4 -1 --long=27' -cf "$archive" \
+    # FetchContent's *-subbuild trees are download jobs (including the
+    # archives), not the populated sources. ONNX copies its NuGet runtimes
+    # into lib/; keep that directory, which is on the test RPATH.
+    # Match repeated code across nearby test binaries in parallel 32 MiB
+    # blocks rather than running a serial long-distance match over the tar.
+    tar -I 'zstd -T8 -1 -B32M --zstd=wlog=25,hlog=19' -cf "$archive" \
+      --exclude='build/_deps/*-subbuild' --exclude=build/_deps/onnxruntime-src/runtimes \
       --exclude=.git --exclude='build/*.o' --exclude='build/*.a' \
       --exclude='build/*.pch' --exclude='build/*.gcda' \
       --exclude='*.cwk/*.headers' --exclude='*.driver-times' --exclude='*.cwk/*-times' \
