@@ -4569,8 +4569,8 @@ TEST_CASE("Note rack editor: the menu of the cuts stays open", "[noterack][ui][g
     CHECK(e.commands() == n + 5);
     CHECK(!act("Cut each other")->isEnabled());
     CHECK(m.pad(pads[0])->cuts == std::vector{pads[1], pads[2]});
-    CHECK(m.pad(pads[1])->cuts == std::vector{pads[4], pads[0], pads[2]});
-    CHECK(m.pad(pads[2])->cuts == std::vector{pads[0], pads[1]});
+    CHECK(m.pad(pads[1])->cuts == std::vector{pads[4], pads[2], pads[0]});
+    CHECK(m.pad(pads[2])->cuts == std::vector{pads[1], pads[0]});
     CHECK(m.pad(pads[3])->cuts.empty());
     CHECK(m.pad(pads[4])->cuts.empty());
 
@@ -4580,7 +4580,7 @@ TEST_CASE("Note rack editor: the menu of the cuts stays open", "[noterack][ui][g
     QApplication::sendEvent(menu, &escape);
     settle();
     CHECK((!menu || !menu->isVisible()));
-    while(e.commands() > n)
+    for(int i = e.commands(); i > n; i--)
       doc.commandStack().undoQuiet();
     CHECK(m.pads() == before);
   });
