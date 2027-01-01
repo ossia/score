@@ -499,6 +499,14 @@ readAsset(std::string_view path, vdb::limits lim, std::vector<std::string>& prob
   return scene;
 }
 
+void logProblems(std::string_view path, const std::vector<std::string>& problems)
+{
+  for(const std::string& problem : problems)
+    qWarning().noquote() << "Asset Loader:"
+                         << QString::fromUtf8(path.data(), (qsizetype)path.size()) << ":"
+                         << problem.c_str();
+}
+
 } // namespace
 
 loaded_asset loadAssetFile(
@@ -531,13 +539,12 @@ loaded_asset loadAssetFile(
 }
 
 std::shared_ptr<const ossia::scene_state>
-parseAssetFile(const halp::text_file_view& file, bool& dispatched)
+readAssetFile(std::string_view path)
 {
-  vdb::memory_use memory{decodeMemory()};
-  vdb::limits lim;
-  lim.file_bytes = decodeMemory().most();
-  lim.memory = &memory;
-  return parseAsset(file, dispatched, lim);
+  std::vector<std::string> problems;
+  auto scene = readAsset(path, vdb::limits{}, problems);
+  logProblems(path, problems);
+  return scene;
 }
 
 bool AssetLoader::ins::asset_t::reads_contents(std::string_view filename)
@@ -649,10 +656,7 @@ std::function<void(AssetLoader&)> AssetLoader::worker::work(
     return show(std::move(recent));
 
   loaded_asset asset = loadAssetFile(path, load, latest.get());
-  for(const std::string& problem : asset.problems)
-    qWarning().noquote() << "Asset Loader:"
-                         << QString::fromUtf8(path.data(), (qsizetype)path.size()) << ":"
-                         << problem.c_str();
+  logProblems(path, asset.problems);
   if(!asset.scene)
     return {};
 

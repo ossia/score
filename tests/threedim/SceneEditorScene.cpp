@@ -16,6 +16,8 @@
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QThreadPool>
 #include <QImage>
 #include <QPainter>
 
@@ -24,6 +26,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <random>
 #include <thread>
@@ -1055,7 +1058,7 @@ TEST_CASE("Scene Editor view: keys", "[scene_editor]")
 // Asset nodes, with a parser of our own in place of the Asset Loader's.
 namespace
 {
-std::shared_ptr<const ossia::scene_state> fakeParser(std::string_view bytes, std::string_view name)
+std::shared_ptr<const ossia::scene_state> fakeScene(std::string_view bytes, std::string_view name)
 {
   // "volume": a file that loads, with nothing the 3D view draws.
   if(bytes == "volume")
@@ -1119,6 +1122,19 @@ std::shared_ptr<const ossia::scene_state> fakeParser(std::string_view bytes, std
   return st;
 }
 
+//! On which kind of thread the last file was read.
+std::atomic_bool readOnQtPool{}, readOnGuiThread{};
+
+std::shared_ptr<const ossia::scene_state> fakeParser(std::string_view path)
+{
+  readOnQtPool = QThreadPool::globalInstance()->contains(QThread::currentThread());
+  readOnGuiThread = QThread::currentThread() == qApp->thread();
+  QFile f{QString::fromUtf8(path.data(), qsizetype(path.size()))};
+  if(!f.open(QIODevice::ReadOnly))
+    return {};
+  return fakeScene(f.readAll().toStdString(), path);
+}
+
 bool waitFor(const std::function<bool()>& done)
 {
   QElapsedTimer t;
@@ -1168,6 +1184,9 @@ TEST_CASE("Scene Editor assets: a file is let go with its last user", "[scene_ed
     KeepAssets keep;
     REQUIRE_FALSE(cache.get(file));
     REQUIRE(waitFor([&] { return keep.assets.size() == 1; }));
+    // With the other long tasks: Qt's pool is for what is over in a moment.
+    CHECK_FALSE(readOnQtPool);
+    CHECK_FALSE(readOnGuiThread);
     asset = keep.assets[0];
     state = keep.assets[0]->state;
     // One for everybody.
@@ -1876,6 +1895,54 @@ TEST_CASE("Cloud points: splats become coloured discs the viewer can draw", "[sc
   REQUIRE(along <= 30.f + 1e-3f);
   // And one that passes far from all of them.
   REQUIRE(view->nearestPoint({100.f, 100.f, 30.f}, {0.f, 0.f, -1.f}, 0.f, 1e-4f, along) < 0.f);
+}
+
+namespace
+{
+//! Triangles without an index, three positions each, as one primitive.
+ossia::scene_state triangleSoup(std::vector<float> positions)
+{
+  auto held = std::make_shared<std::vector<float>>(std::move(positions));
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(held, held->data());
+  bd.byte_size = int64_t(held->size() * sizeof(float));
+  auto buf = std::make_shared<ossia::buffer_resource>();
+  buf->resource = std::move(bd);
+  ossia::mesh_primitive prim;
+  prim.vertex_count = uint32_t(held->size() / 3);
+  prim.vertex_buffers.push_back(buf);
+  ossia::vertex_attribute a;
+  a.semantic = ossia::attribute_semantic::position;
+  a.format = ossia::vertex_format::float3;
+  a.byte_stride = 12;
+  prim.attributes.push_back(a);
+  auto mesh = std::make_shared<ossia::mesh_component>();
+  mesh->primitives.push_back(std::move(prim));
+  auto node = std::make_shared<ossia::scene_node>();
+  node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+      std::vector<ossia::scene_payload>{ossia::mesh_component_ptr(mesh)});
+  ossia::scene_state st;
+  st.roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+  return st;
+}
+}
+
+TEST_CASE("View geometry: one large primitive keeps to the limit of triangles", "[scene_editor]")
+{
+  std::vector<float> positions;
+  for(int i = 0; i < 1000; i++)
+    for(float v : {float(i), 0.f, 0.f, float(i) + 1.f, 0.f, 0.f, float(i), 1.f, 0.f})
+      positions.push_back(v);
+  const auto scene = triangleSoup(std::move(positions));
+  REQUIRE(extractViewGeometry(scene)->triangles() == 1000);
+
+  const auto view = extractViewGeometry(scene, 100);
+  CHECK(view->triangles() == 100);
+  CHECK(view->vertices.size() == 300);
+  // What is left out still counts for the size of the whole.
+  CHECK(view->boundsMin.x() == 0.f);
+  CHECK(view->boundsMax.x() == 1000.f);
 }
 
 TEST_CASE("Cloud points: a plain point cloud keeps its colours and has no width", "[scene_editor]")

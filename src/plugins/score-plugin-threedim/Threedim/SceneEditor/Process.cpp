@@ -49,21 +49,10 @@ Model::~Model()
   }
 }
 
-namespace
-{
-std::shared_ptr<const ossia::scene_state>
-parseWithAssetLoader(std::string_view bytes, std::string_view filename)
-{
-  bool dispatched = false;
-  return Threedim::parseAssetFile(
-      halp::text_file_view{.bytes = bytes, .filename = filename}, dispatched);
-}
-}
-
 void Model::init()
 {
   // Asset nodes read the files the Asset Loader reads, with its parsers.
-  AssetCache::setParser(&parseWithAssetLoader);
+  AssetCache::setParser(&Threedim::readAssetFile);
   // The files of a loaded score: on their way before anything asks, and as
   // they are now: another score may have read them before.
   if(auto* doc = score::IDocument::try_documentFromObject(*this))

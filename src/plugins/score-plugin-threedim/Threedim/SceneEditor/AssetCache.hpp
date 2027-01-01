@@ -104,10 +104,9 @@ public:
   static std::shared_ptr<const LoadedAsset>
   describe(std::shared_ptr<const ossia::scene_state> state, FileStamp stamp = {});
 
-  //! What turns the bytes of a file into a scene. The plug-in sets it to the
-  //! Asset Loader's dispatch; tests set their own.
-  using Parser = std::shared_ptr<const ossia::scene_state> (*)(
-      std::string_view bytes, std::string_view filename);
+  //! What reads a file and makes a scene of it. The plug-in sets it to that of
+  //! the Asset Loader, which counts the memory it takes; tests set their own.
+  using Parser = std::shared_ptr<const ossia::scene_state> (*)(std::string_view path);
   static void setParser(Parser p) noexcept;
 
 private:

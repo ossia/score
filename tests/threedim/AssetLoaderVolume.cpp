@@ -378,6 +378,30 @@ TEST_CASE("a file is parsed once for all that show it, and weighs what it decode
   CHECK(missing.problems.size() == 1);
 }
 
+TEST_CASE("a file read for the Scene Editor is read anew each time", "[threedim][asset_loader]")
+{
+  QTemporaryDir tmp;
+  REQUIRE(tmp.isValid());
+  // One that is parsed from its bytes, and one that its parser opens.
+  const std::string obj = QDir(tmp.path()).filePath("tri.obj").toStdString();
+  std::ofstream(obj) << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+  const std::string off = QDir(tmp.path()).filePath("tri.off").toStdString();
+  std::ofstream(off) << "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+  for(const std::string& path : {obj, off})
+  {
+    INFO(path);
+    const auto shared = Threedim::loadAssetFile(path);
+    REQUIRE(shared.scene);
+    const auto one = Threedim::readAssetFile(path);
+    REQUIRE(one);
+    CHECK(one != shared.scene);
+  }
+  // A type nothing parses.
+  const std::string other = QDir(tmp.path()).filePath("tri.nothing").toStdString();
+  std::ofstream(other) << "nothing";
+  CHECK_FALSE(Threedim::readAssetFile(other));
+}
+
 TEST_CASE("a volume written again while it is read is read or refused", "[threedim][vdb][asset_loader]")
 {
   // What an exporter does: the file is cut to nothing, then written. A page

@@ -91,8 +91,13 @@ struct ViewGeometry
 //! Most points kept per cloud: an even thinning, enough to click on.
 inline constexpr std::size_t maxViewPoints = 300'000;
 
+//! Most triangles kept per scene: what comes after them only counts for the
+//! bounds.
+inline constexpr std::size_t maxViewTriangles = 40'000'000;
+
 //! Thread-safe: reads the scene, touches nothing else.
-std::shared_ptr<const ViewGeometry> extractViewGeometry(const ossia::scene_state& scene);
+std::shared_ptr<const ViewGeometry> extractViewGeometry(
+    const ossia::scene_state& scene, std::size_t maxTriangles = maxViewTriangles);
 
 //! The unit shape of a primitive kind; null for the kinds that have none.
 //! One object per kind, made once. GUI thread.

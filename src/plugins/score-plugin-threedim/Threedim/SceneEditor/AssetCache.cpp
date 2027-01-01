@@ -2,12 +2,11 @@
 
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/FilePath.hpp>
+#include <score/tools/ThreadPool.hpp>
 
 #include <core/document/Document.hpp>
 
-#include <QFile>
 #include <QFileInfo>
-#include <QThreadPool>
 
 #include <wobjectimpl.h>
 
@@ -74,16 +73,8 @@ std::shared_ptr<const LoadedAsset> AssetCache::load(const QString& path)
   try
   {
     std::shared_ptr<const ossia::scene_state> state;
-    const Parser parse = g_parser.load();
-    QFile f{path};
-    if(parse && f.open(QIODevice::ReadOnly))
-    {
-      const QByteArray bytes = f.readAll();
-      const QByteArray name = path.toUtf8();
-      state = parse(
-          std::string_view{bytes.constData(), std::size_t(bytes.size())},
-          std::string_view{name.constData(), std::size_t(name.size())});
-    }
+    if(const Parser parse = g_parser.load(); parse && stamp != FileStamp{})
+      state = parse(path.toStdString());
     return describe(std::move(state), stamp);
   }
   catch(...)
@@ -127,7 +118,7 @@ std::shared_ptr<const LoadedAsset> AssetCache::get(const QString& path)
   }
 
   m_assets[path] = {.asset = {}, .loading = true};
-  QThreadPool::globalInstance()->start([this, path] {
+  score::TaskPool::longTasks().post([this, path] {
     auto res = load(path);
     QMetaObject::invokeMethod(this, [this, path, res = std::move(res)] {
       m_assets[path] = {.asset = res, .loading = false};

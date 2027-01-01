@@ -16,7 +16,6 @@ namespace Gfx::SceneEditor
 namespace
 {
 constexpr uint32_t noIndex = 0xffffffffu;
-constexpr std::size_t maxViewTriangles = 40'000'000;
 
 uint8_t toByte(float v)
 {
@@ -96,6 +95,7 @@ struct AttributeReader
 struct Extractor
 {
   ViewGeometry& out;
+  const std::size_t maxTriangles;
   //! Bounds of the triangles, and of the points.
   QVector3D lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
   bool anyTriangle{false};
@@ -232,8 +232,6 @@ struct Extractor
     }
     if(prim.topology != T::triangles && prim.topology != T::triangle_strip)
       return;
-    if(out.indices.size() / 3 > maxViewTriangles)
-      return;
 
     const QMatrix3x3 nm = m.normalMatrix();
     auto mapNormal = [&](const float n[3]) {
@@ -288,8 +286,17 @@ struct Extractor
     auto triangle = [&](std::size_t a, std::size_t b, std::size_t c) {
       std::size_t i[3];
       uint32_t v[3];
-      if(source(a, i[0]) && source(b, i[1]) && source(c, i[2]) && vertex(i[0], v[0])
-         && vertex(i[1], v[1]) && vertex(i[2], v[2]))
+      if(!source(a, i[0]) || !source(b, i[1]) || !source(c, i[2]))
+        return;
+      if(out.indices.size() / 3 >= maxTriangles)
+      {
+        float p[4];
+        for(const std::size_t k : i)
+          if(pos.read(k, p))
+            extend(m.map(QVector3D{p[0], p[1], p[2]}));
+        return;
+      }
+      if(vertex(i[0], v[0]) && vertex(i[1], v[1]) && vertex(i[2], v[2]))
         out.indices.insert(out.indices.end(), {v[0], v[1], v[2]});
     };
     if(prim.topology == T::triangles)
@@ -508,12 +515,13 @@ float ViewGeometry::nearestPoint(
   return best;
 }
 
-std::shared_ptr<const ViewGeometry> extractViewGeometry(const ossia::scene_state& scene)
+std::shared_ptr<const ViewGeometry>
+extractViewGeometry(const ossia::scene_state& scene, std::size_t maxTriangles)
 {
   auto res = std::make_shared<ViewGeometry>();
   if(!scene.roots)
     return res;
-  Extractor e{*res};
+  Extractor e{.out = *res, .maxTriangles = maxTriangles};
   for(const auto& r : *scene.roots)
     if(r)
       e.totalPoints += Extractor::countPoints(*r, 0);
