@@ -2716,7 +2716,9 @@ T& numbered(Piece& p, int count)
 template <typename T>
 std::vector<int> played(Piece& p, const T& m)
 {
-  auto& itv = p.root();
+  const auto src = Scenario::closestParentWithScenes(m);
+  REQUIRE(src);
+  const auto& itv = *src.interval;
   const auto table = Process::resolveFollow(
       *m.patternSelect, *m.patternSelect->savedSceneFollow(),
       score::IDocument::unsafe_path(itv), *itv.scenes());
@@ -2860,7 +2862,7 @@ TEMPLATE_TEST_CASE(
 }
 
 TEMPLATE_TEST_CASE(
-    "a sequencer has the scenes of its own interval, unless something sets its pattern",
+    "a sequencer has the scenes that its interval plays, unless something sets its pattern",
     "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
     EffectSequencer::Model)
 {
@@ -2875,7 +2877,6 @@ TEMPLATE_TEST_CASE(
     p.doc->commandStack().undo();
     CHECK(Scenario::followsScenes(*m.patternSelect));
 
-    // In a box: not those around it
     auto scenario = score::test::add_process(
         *p.doc, QStringLiteral("de035912-5b03-49a8-bc4d-b2cba68e21d9"), {});
     REQUIRE(scenario);
@@ -2888,15 +2889,188 @@ TEMPLATE_TEST_CASE(
     macro.commit();
     REQUIRE(in);
     auto& inside = static_cast<TestType&>(*in);
-    CHECK(!Scenario::followsScenes(*inside.patternSelect));
-    p.scene(p.root(), "Outro");
-    CHECK(inside.patterns().size() == 1);
-    CHECK(m.patterns().size() == 2);
-    p.scene(box, "Own");
     CHECK(Scenario::followsScenes(*inside.patternSelect));
-    p.scene(box, "Own 2");
+    p.scene(p.root(), "Outro");
     CHECK(inside.patterns().size() == 2);
     CHECK(m.patterns().size() == 2);
+    p.submit<SetSceneLevel>(box, Scenario::SceneLevel::Own);
+    CHECK(Scenario::followsScenes(*inside.patternSelect));
+    p.scene(box, "Own");
+    CHECK(inside.patterns().size() == 3);
+    CHECK(m.patterns().size() == 2);
+    p.scene(p.root(), "Later");
+    CHECK(inside.patterns().size() == 3);
+    CHECK(m.patterns().size() == 3);
+    p.submit<SetSceneLevel>(box, Scenario::SceneLevel::None);
+    CHECK(!Scenario::followsScenes(*inside.patternSelect));
+  });
+}
+
+TEMPLATE_TEST_CASE(
+    "the patterns of a sequencer two boxes deeper go with the scenes of each level",
+    "[integration][scenes][level][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using enum Scenario::SceneLevel;
+    Piece p{ctx};
+    auto& itv = p.root();
+    auto& stack = p.doc->commandStack();
+    Scenario::Command::Macro macro{new DuplicateSceneMacro, p.ctx()};
+    auto& outer = macro.createBox(
+        score::test::base_scenario(*p.doc), TimeVal::zero(), TimeVal::fromMsecs(5000.), 0.3);
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*macro.createProcessInNewSlot(
+        outer, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), QString{}));
+    auto& box
+        = macro.createBox(scenario, TimeVal::zero(), TimeVal::fromMsecs(3000.), 0.3);
+    auto& m = static_cast<TestType&>(*macro.createProcessInNewSlot(
+        box,
+        Process::ProcessData{Metadata<ConcreteKey_k, TestType>::get(), QString{}, {}}));
+    macro.commit();
+    REQUIRE(itv.scenes() == nullptr);
+    // None was around: the sequencer gave one to its box
+    REQUIRE(box.scenes());
+    p.submit<RemoveScene>(box, box.scenes()->scenes[0].id);
+    p.submit<SetSceneLevel>(box, Parent);
+
+    const auto intro = p.scene(itv, "Intro");
+    const auto verse = p.scene(itv, "Verse");
+    REQUIRE(Scenario::followsScenes(*m.patternSelect));
+    REQUIRE(m.patterns().size() == 2);
+    {
+      auto list = m.patterns();
+      list[0].length = 2;
+      list[1].length = 3;
+      editPatterns(p, m, list);
+    }
+    REQUIRE(played(p, m) == lengths{2, 3});
+    p.submit<DuplicateScene>(itv, intro);
+    CHECK(played(p, m) == lengths{2, 2, 3});
+    stack.undo();
+    const auto shared = m.patterns();
+
+    // A new level: the same numbers, until they are for others
+    p.submit<SetSceneLevel>(box, Own);
+    CHECK(played(p, m) == lengths{2, 3});
+    p.submit<RemoveScene>(box, intro);
+    CHECK(played(p, m) == lengths{3});
+    const auto fill = p.scene(box, "Fill");
+    {
+      auto list = m.patterns();
+      REQUIRE(list.size() == 2);
+      list[1].length = 7;
+      editPatterns(p, m, list);
+    }
+    CHECK(played(p, m) == lengths{3, 7});
+    const auto bridge = p.scene(itv, "Bridge");
+    // Two lists give the same number to different scenes
+    REQUIRE(bridge == fill);
+    CHECK(played(p, m) == lengths{3, 7});
+    p.submit<RenameScene>(itv, verse, QStringLiteral("Couplet"));
+    CHECK(played(p, m) == lengths{3, 7});
+    stack.undo();
+    const auto own = m.patterns();
+
+    p.submit<SetSceneLevel>(box, Parent);
+    CHECK(Scenario::followsScenes(*m.patternSelect));
+    // "Verse" has its own; "Intro" and "Bridge" have copies, not the one of "Fill"
+    CHECK(played(p, m) == lengths{3, 3, 3});
+    CHECK(m.patterns().size() == 4);
+    stack.undo();
+    CHECK(m.patterns() == own);
+    CHECK(played(p, m) == lengths{3, 7});
+    stack.redo();
+    CHECK(played(p, m) == lengths{3, 3, 3});
+    // And "Fill" finds its own again
+    p.submit<SetSceneLevel>(box, Own);
+    CHECK(played(p, m) == lengths{3, 7});
+    stack.undo();
+    stack.undo();
+
+    p.submit<SetSceneLevel>(box, None);
+    CHECK(!Scenario::followsScenes(*m.patternSelect));
+    CHECK(m.patterns() == own);
+    p.submit<SetSceneLevel>(box, Parent);
+    CHECK(Scenario::followsScenes(*m.patternSelect));
+    CHECK(played(p, m) == lengths{3, 3, 3});
+
+    while(m.patterns() != shared && stack.canUndo())
+      stack.undo();
+    CHECK(played(p, m) == lengths{2, 3});
+  });
+}
+
+TEST_CASE(
+    "the level of the scenes changes what an inlet follows, also while playing",
+    "[integration][scenes][level][follow]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using enum Scenario::SceneLevel;
+    Piece p{ctx};
+    p.scene(p.root(), "Verse");
+    p.scene(p.root(), "Chorus");
+    auto& scenar = score::test::base_scenario(*p.doc);
+    Macro m{new AddProcessInNewBoxMacro, p.ctx()};
+    auto& box = m.createIntervalAfter(
+        scenar, scenar.startEvent().states().front(),
+        {Stepper::samples(100000, p.rate), 0.3});
+    auto& nested = static_cast<Scenario::ProcessModel&>(*m.createProcess(
+        box, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}, {}));
+    auto& before = m.createIntervalAfter(
+        nested, nested.startEvent().states().front(),
+        {Stepper::samples(700, p.rate), 0.3});
+    auto& small = m.createIntervalAfter(
+        nested, before.endState(), {Stepper::samples(90000, p.rate), 0.3});
+    auto proc = m.createProcess(
+        small, UuidKey<Process::ProcessModel>::fromString(smooth_uuid), {}, {});
+    m.commit();
+    auto& amount = control_named(*proc, "Amount");
+    follow(p, amount, p.root(), {{"Verse", 0.1f}, {"Chorus", 0.2f}});
+
+    Stepper play{*p.doc};
+    values got;
+    play.between = [&] { got = play.received(amount); };
+    play.tick();
+    play.tick();
+    launch(p.root(), 1);
+    play.tick();
+    CHECK(got == values{{0, val(0.2f)}});
+
+    p.submit<SetSceneLevel>(box, None);
+    launch(p.root(), 0);
+    play.tick();
+    play.gui();
+    play.tick();
+    CHECK(got.empty());
+    p.doc->commandStack().undo();
+    process_events();
+    play.tick();
+    launch(p.root(), 1);
+    play.tick();
+    CHECK(got == values{{0, val(0.2f)}});
+
+    p.submit<SetSceneLevel>(box, Own);
+    play.tick();
+    launch(p.root(), 0);
+    play.tick();
+    CHECK(got.empty());
+    launch(box, 0);
+    play.tick();
+    CHECK(got == values{{0, val(0.1f)}});
+    launch(box, 1);
+    play.tick();
+    CHECK(got == values{{0, val(0.2f)}});
+    p.doc->commandStack().undo();
+    process_events();
+    play.tick();
+    launch(p.root(), 1);
+    play.tick();
+    launch(p.root(), 0);
+    play.tick();
+    CHECK(got == values{{0, val(0.1f)}});
+    play.gui();
+    CHECK(p.root().sceneStatus().current == p.root().scenes()->scenes[0].id);
+    CHECK(!box.sceneStatus().running);
   });
 }
 
