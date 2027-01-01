@@ -1641,6 +1641,8 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
     }
     else if(h.part == Scenario::PatternRow::Part::Add)
       patternDuplicated();
+    else if(h.part == Scenario::PatternRow::Part::Power)
+      m_patterns->toggleFollow();
     return;
   }
 

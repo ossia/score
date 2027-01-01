@@ -9,6 +9,7 @@
 #include <Process/ProcessFactory.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/graphics/TextInBox.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
@@ -75,8 +76,11 @@ public:
   {
     None,
     Plus,
-    Minus
+    Minus,
+    Power
   } sign{};
+  //! Of Sign::Power
+  Scenario::FollowSign follow{};
   std::optional<Scenario::PatternTab> tab;
   //! A click on what launches the tab
   std::function<void()> launch;
@@ -175,6 +179,17 @@ private:
         : isChecked() ? On
         : hovered     ? Hovered
                       : None);
+    if(sign == Sign::Power)
+    {
+      const bool lit = follow == Scenario::FollowSign::On;
+      p.setOpacity(isEnabled() ? 1. : 0.5);
+      Process::paintPower(
+          p, {std::floor(width() / 2.) + 0.5, std::floor(height() / 2.) + 0.5},
+          Process::iconColor(
+              lit ? Process::IconState::On : Process::IconState::Off,
+              palette().color(QPalette::Window)));
+      return;
+    }
     if(sign != Sign::None)
     {
       const auto ground = palette().color(QPalette::Window);
@@ -468,6 +483,16 @@ Editor::Editor(
     m_addPattern = dup;
     // After the last tab, as over the lanes in the small views
     m_bank->insertWidget(0, dup);
+    auto follow = new Button{{}, {}, false, this};
+    follow->sign = Button::Sign::Power;
+    follow->setObjectName(QStringLiteral("FollowScenes"));
+    m_follow = follow;
+    connect(m_follow, &QToolButton::clicked, this, [this] {
+      if(m_model)
+        Scenario::toggleFollowsScenes(
+            *m_model->patternSelect, score::IDocument::documentContext(*m_model));
+    });
+    m_bank->insertWidget(1, follow);
     auto remove = new Button{QStringLiteral("-"), tr("Remove the pattern"), false, this};
     remove->sign = Button::Sign::Minus;
     m_removePattern = remove;
@@ -1146,6 +1171,12 @@ void Editor::updateBank()
   m_bankLabel->setText(scenes ? tr("Scenes") : tr("Patterns"));
   m_addPattern->setToolTip(scenes ? tr("Add a scene") : tr("Duplicate the pattern"));
   m_removePattern->setToolTip(scenes ? tr("Remove the scene") : tr("Remove the pattern"));
+  const auto sign = Scenario::followSign(*m_model->patternSelect);
+  static_cast<Button*>(m_follow)->follow = sign;
+  m_follow->setVisible(sign != Scenario::FollowSign::None);
+  m_follow->setEnabled(sign != Scenario::FollowSign::Set);
+  m_follow->setToolTip(Scenario::followHelp(*m_model->patternSelect));
+  m_follow->update();
 }
 
 void Editor::updatePatternControls()

@@ -3,6 +3,7 @@
 #include <Process/TextEditor.hpp>
 
 #include <Scenario/Document/Interval/SceneFlag.hpp>
+#include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <score/widgets/ApplicationStyle.hpp>
 
@@ -91,7 +92,7 @@ launchTab(const Process::ControlInlet& inlet, const PatternTab& tab);
     const std::optional<Id<Process::Scene>>& scene = {}) noexcept;
 
 //! The patterns of a sequencer, above its lanes: a tab for each, then what adds
-//! one. The view that has it paints it and gives it the mouse.
+//! one, and whether the scenes choose, if there are some. The view that has it paints it and gives it the mouse.
 class SCORE_PLUGIN_SCENARIO_EXPORT PatternRow final : public QObject
 {
   W_OBJECT(PatternRow)
@@ -105,7 +106,9 @@ public:
     Tab,
     //! What launches it, in the tab
     Launch,
-    Add
+    Add,
+    //! Whether the scenes choose
+    Power
   };
   struct Hit
   {
@@ -130,6 +133,8 @@ public:
   [[nodiscard]] Hit hit(QPointF pos) const noexcept;
   [[nodiscard]] QRectF rect(Hit h) const noexcept;
   [[nodiscard]] QString toolTip(Hit h) const;
+  //! Of a press on Part::Power: an undo step, or nothing if something else chooses
+  void toggleFollow();
   //! `tile`: of what adds a pattern or launches one, if it is hovered
   void paint(QPainter& p, Hit hovered, score::ButtonTile tile) const;
 
@@ -157,6 +162,7 @@ private:
   std::vector<double> m_edges;
   std::vector<PatternTab> m_tabs;
   QTimer m_blinking;
+  FollowSign m_follow{};
   double m_y{};
   double m_width{};
   int m_shown{};

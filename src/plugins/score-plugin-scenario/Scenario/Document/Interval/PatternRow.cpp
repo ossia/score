@@ -11,6 +11,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SceneTag.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -166,6 +167,7 @@ PatternRow::~PatternRow() = default;
 void PatternRow::layout()
 {
   m_tabs = patternTabs(m_inlet);
+  m_follow = followSign(m_inlet);
   updateLooks();
   m_edges.clear();
   m_edges.reserve(m_tabs.size() + 1);
@@ -261,7 +263,8 @@ void PatternRow::setPlaying(int pattern, int next)
 
 double PatternRow::end() const noexcept
 {
-  return std::max(0., std::min(m_edges.back(), m_width - tab_width));
+  const double signs = m_follow == FollowSign::None ? tab_width : 2. * tab_width;
+  return std::max(0., std::min(m_edges.back(), m_width - signs));
 }
 
 double PatternRow::offset() const noexcept
@@ -297,6 +300,10 @@ QRectF PatternRow::rect(Hit h) const noexcept
     }
     case Part::Add:
       return {end(), m_y + 1., tab_width - 2., tab_height};
+    case Part::Power:
+      if(m_follow == FollowSign::None)
+        return {};
+      return {end() + tab_width, m_y + 1., tab_width - 2., tab_height};
     case Part::None:
       break;
   }
@@ -309,6 +316,8 @@ PatternRow::Hit PatternRow::hit(QPointF pos) const noexcept
     return {};
   if(rect({Part::Add}).contains(pos))
     return {Part::Add};
+  if(rect({Part::Power}).contains(pos))
+    return {Part::Power};
   if(pos.x() >= end())
     return {};
   const auto next = std::ranges::upper_bound(m_edges, pos.x() + offset());
@@ -324,12 +333,20 @@ QString PatternRow::toolTip(Hit h) const
   if(h.part == Part::Add)
     return !m_tabs.empty() && m_tabs.front().scene ? tr("Add a scene")
                                                    : tr("Duplicate the pattern");
+  if(h.part == Part::Power)
+    return followHelp(m_inlet);
   if(!ossia::valid_index(h.index, m_tabs))
     return {};
   const auto& tab = m_tabs[h.index];
   if(h.part == Part::Launch)
     return tab.scene ? tr("Launch the scene") : tr("Launch the pattern");
   return tab.toolTip;
+}
+
+void PatternRow::toggleFollow()
+{
+  if(m_follow == FollowSign::On || m_follow == FollowSign::Off)
+    toggleFollowsScenes(m_inlet, score::IDocument::documentContext(m_inlet));
 }
 
 void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
@@ -365,6 +382,18 @@ void PatternRow::paint(QPainter& p, Hit hovered, score::ButtonTile tile) const
   style.add(
       p, rect({Part::Add}),
       hovered.part == Part::Add ? tile : score::ButtonTile::None);
+  if(const auto power = rect({Part::Power}); !power.isEmpty())
+  {
+    const bool set = m_follow == FollowSign::Set;
+    p.save();
+    if(set)
+      p.setOpacity(0.5 * p.opacity());
+    paintScenePower(
+        p, {std::floor(power.center().x()) + 0.5, std::floor(power.center().y()) + 0.5},
+        m_follow == FollowSign::On, style.background,
+        hovered.part == Part::Power && !set ? tile : score::ButtonTile::None);
+    p.restore();
+  }
 }
 
 std::vector<int> scenePatterns(const Process::ControlInlet& inlet)

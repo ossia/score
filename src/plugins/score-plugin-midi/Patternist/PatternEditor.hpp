@@ -76,6 +76,8 @@ private:
   std::vector<QToolButton*> m_bankButtons;
   QToolButton* m_addPattern{};
   QToolButton* m_removePattern{};
+  //! Whether the scenes choose the pattern
+  QToolButton* m_follow{};
   QToolButton* m_paste{};
   QLabel* m_status{};
   QToolButton* m_select{};
