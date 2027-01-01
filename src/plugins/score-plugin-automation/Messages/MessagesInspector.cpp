@@ -13,6 +13,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <QApplication>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -145,7 +146,12 @@ void InspectorWidget::makeSelection(QLayout& lay)
       m_date, &score::TimeSpinBox::editingFinished, this, &InspectorWidget::commitDate);
   m_valueEdited.setSingleShot(true);
   m_valueEdited.setInterval(400);
-  connect(&m_valueEdited, &QTimer::timeout, this, &InspectorWidget::commitValue);
+  connect(&m_valueEdited, &QTimer::timeout, this, [this] {
+    if(QApplication::mouseButtons() != Qt::NoButton)
+      m_valueEdited.start();
+    else
+      commitValue();
+  });
 
   // Once for all the messages a rectangle goes over
   m_selectionChanged.setSingleShot(true);
