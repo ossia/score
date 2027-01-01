@@ -544,13 +544,14 @@ StridedColourNode::createRenderer(score::gfx::RenderList&) const noexcept
 }
 
 TEST_CASE(
-    "a stream copied from a geometry follows the stride and the offsets of its producer",
+    "a stream published as it is follows the stride and the offsets of its producer",
     "[gfx][l3][geometry][raster]")
 {
   // The "Attr stride" of a Buffers to Geometry changed on the same buffer.
   const auto backend = GENERATE(from_range(platform_backends()));
   CAPTURE(backend_name(backend));
-  const std::string shader = "csf-copyfrom-colour.cs";
+  const std::string shader = GENERATE(
+      as<std::string>{}, "csf-copyfrom-colour.cs", "csf-position-modifier.cs");
   CAPTURE(shader);
 
   Shot out;

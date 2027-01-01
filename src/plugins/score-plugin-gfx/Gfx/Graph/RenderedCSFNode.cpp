@@ -3465,6 +3465,34 @@ const ossia::geometry* RenderedCSFNode::copyFromMesh(int port) const
   return nullptr;
 }
 
+// How the streams of a mesh are read: what a rebuild copies of an attribute
+// that is published as it is, but for its buffer.
+static uint64_t streamLayout(const ossia::geometry& mesh) noexcept
+{
+  uint64_t layout = mesh.attributes.size();
+  const auto mix = [&](auto v) { ossia::hash_combine(layout, uint64_t(v)); };
+  for(const auto& attr : mesh.attributes)
+  {
+    mix(ossia::hash_string(ossia::geometry::display_name(attr)));
+    mix(attr.semantic);
+    mix(attr.binding);
+    mix(attr.format);
+    mix(attr.byte_offset);
+  }
+  for(const auto& bind : mesh.bindings)
+  {
+    mix(bind.byte_stride);
+    mix(bind.classification);
+    mix(bind.step_rate);
+  }
+  for(const auto& in : mesh.input)
+  {
+    mix(in.buffer);
+    mix(in.byte_offset);
+  }
+  return layout;
+}
+
 uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) const
 {
   ossia::small_vector<int, 4> ports;
@@ -3497,25 +3525,7 @@ uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) cons
     mix(mesh != nullptr);
     if(!mesh)
       continue;
-    mix(mesh->attributes.size());
-    for(const auto& attr : mesh->attributes)
-    {
-      mix(ossia::hash_string(ossia::geometry::display_name(attr)));
-      mix(attr.semantic);
-      mix(attr.binding);
-      mix(attr.byte_offset);
-    }
-    for(const auto& bind : mesh->bindings)
-    {
-      mix(bind.byte_stride);
-      mix(bind.classification);
-      mix(bind.step_rate);
-    }
-    for(const auto& in : mesh->input)
-    {
-      mix(in.buffer);
-      mix(in.byte_offset);
-    }
+    mix(streamLayout(*mesh));
     for(const auto& aux : mesh->auxiliary)
     {
       mix(ossia::hash_string(aux.name));
@@ -3633,6 +3643,8 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
     // What a COPY_FROM names in another input goes, comes back or moves with
     // that input's producer.
     const uint64_t copy_from = copyFromLayout(*geo_input);
+    const uint64_t upstream_layout
+        = binding_upstream ? streamLayout(*binding_upstream) : 0;
 
     // Detect structural changes that require rebuilding the geometry from scratch
     const int cur_attr_count = (int)geo_input->attributes.size();
@@ -3642,6 +3654,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         || binding.prev_instance_count != binding.instance_count
         || binding.prev_attribute_count != cur_attr_count
         || binding.prev_upstream_attr_count != upstream_attr_count
+        || binding.prev_upstream_layout != upstream_layout
         || binding.prev_upstream_aux_count != upstream_aux_count
         || binding.prev_mesh_count != mesh_count || further_structure_changed
         || binding.prev_copy_from != copy_from;
@@ -4214,6 +4227,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       binding.prev_instance_count = binding.instance_count;
       binding.prev_attribute_count = cur_attr_count;
       binding.prev_upstream_attr_count = upstream_attr_count;
+      binding.prev_upstream_layout = upstream_layout;
       binding.prev_upstream_aux_count = upstream_aux_count;
       binding.prev_mesh_count = mesh_count;
       binding.prev_copy_from = copy_from;
