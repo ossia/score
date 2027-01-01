@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <State/Address.hpp>
@@ -71,6 +72,12 @@ struct FileTake
   int64_t startDate{};
   int64_t endDate{};
 };
+
+//! What the drop of the file of a take does to the new process `take`. The box
+//! that it is in keeps its length.
+void setupTake(
+    Scenario::Command::Macro& macro, Process::ProcessModel& take,
+    const Process::ProcessDropHandler::ProcessDrop& drop, const QString& file);
 
 enum class AddressPlacement
 {

@@ -31,7 +31,6 @@
 
 #include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
-#include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -2098,8 +2097,7 @@ bool RecordSession::placePasses(
         continue;
       if(s.port && !hosted)
         connectToInlet(*macro, *proc, *s.port);
-      if(d.setup)
-        d.setup(*proc, disp);
+      setupTake(*macro, *proc, d, file);
       // An address's numbers: its automations send to it, one for each number
       // of a vector or a list, in the range the take made
       if(!s.port && !s.fromPort)
@@ -2561,21 +2559,12 @@ void RecordSession::place()
         t.startDate += shift;
         t.endDate += shift;
         t.box = const_cast<Scenario::IntervalModel*>(dest);
-        score::Dispatcher_T disp{*macro};
         for(auto& d : drops)
         {
-          // A sound alone in its box sizes it to its file: the box the take
-          // goes in keeps its length
-          const TimeVal length = dest->duration.defaultDuration();
           auto* p = createTake(*macro, *s, *dest, d.creation);
           if(!p)
             continue;
-          if(d.setup)
-            d.setup(*p, disp);
-          if(dest->duration.defaultDuration() != length)
-            if(auto* resize = m_ctx.app.interfaces<Scenario::IntervalResizerList>().make(
-                   *dest, length))
-              macro->submit(resize);
+          setupTake(*macro, *p, d, t.file);
           if(s->port && (m_hosted.empty() || m_hosted.back().second != dest))
             connectToInlet(*macro, *p, *s->port);
           if(s->audio)

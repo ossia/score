@@ -14,12 +14,16 @@
 
 #include <score/application/ApplicationContext.hpp>
 #include <score/command/Dispatchers/RuntimeDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/tools/FilePath.hpp>
 
 #include <QMimeData>
 #include <QUrl>
 
 #include <Automation/AutomationModel.hpp>
 #include <Automation/Commands/InitAutomation.hpp>
+#include <Media/Commands/ChangeAudioFile.hpp>
+#include <Media/Sound/SoundModel.hpp>
 #include <Messages/MessagesCommands.hpp>
 #include <Messages/MessagesEdit.hpp>
 #include <Recording/Takes/RecordedValues.hpp>
@@ -52,6 +56,26 @@ QPointF freeNodePosition(
       ignore);
   return {top.x(), top.y() + above};
 }
+
+void setupTake(
+    Scenario::Command::Macro& macro, Process::ProcessModel& take,
+    const Process::ProcessDropHandler::ProcessDrop& drop, const QString& file)
+{
+  // ChangeAudioFile, which a drop submits, fits the box of a sound that is alone
+  // in it to the file and moves what comes after
+  if(auto* sound = qobject_cast<Media::Sound::ProcessModel*>(&take);
+     sound && file.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive))
+  {
+    macro.submit(new Media::SetSoundFile{
+        *sound, score::relativizeFilePath(
+                    file, score::IDocument::documentContext(*sound))});
+    return;
+  }
+  score::Dispatcher_T disp{macro};
+  if(drop.setup)
+    drop.setup(take, disp);
+}
+
 namespace
 {
 //! Where the next process goes in the node view: from where the menu opened,
@@ -213,7 +237,6 @@ void placeInto(
   if(!files.empty())
   {
     const auto& handlers = score::AppContext().interfaces<Process::ProcessDropHandlerList>();
-    score::Dispatcher_T disp{macro};
     for(const auto& f : files)
     {
       QMimeData mime;
@@ -223,8 +246,7 @@ void placeInto(
         auto* p = place(macro, box, d.creation);
         if(!p)
           continue;
-        if(d.setup)
-          d.setup(*p, disp);
+        setupTake(macro, *p, d, f.file);
         macro.submit(new Process::SetLoop{*p, false});
         macro.submit(
             new Process::SetStartOffset{*p, TimeVal{offset + origin - f.startDate}});
