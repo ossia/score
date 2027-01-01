@@ -44,6 +44,7 @@
 #include <core/document/Document.hpp>
 
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -614,6 +615,15 @@ TEST_CASE("copy, cut, paste and delete act on the selected messages", "[messages
     r.doc->commandStack().undo();
     CHECK(r.proc->messages() == before);
     CHECK(!r.presenter->remove());
+
+    // As copied from the device explorer
+    auto* mime = new QMimeData;
+    Mime<State::MessageList>::Serializer{*mime}.serialize(
+        {{address("dev:/copied"), 1.f}});
+    QApplication::clipboard()->setMimeData(mime);
+    CHECK(r.presenter->paste());
+    CHECK(r.proc->messages().size() == before.size() + 1);
+    CHECK(r.proc->lane(address("dev:/copied")));
   });
 }
 

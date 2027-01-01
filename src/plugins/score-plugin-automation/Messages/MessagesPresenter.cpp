@@ -292,7 +292,9 @@ bool Presenter::cut()
 bool Presenter::paste()
 {
   const auto* mime = QApplication::clipboard()->mimeData();
-  return mime && mime->hasFormat(score::mime::timedmessages())
+  return mime
+         && (mime->hasFormat(score::mime::timedmessages())
+             || mime->hasFormat(score::mime::messagelist()))
          && insert(*mime, snapped(m_cursor));
 }
 
