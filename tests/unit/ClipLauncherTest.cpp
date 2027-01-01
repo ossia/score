@@ -1606,6 +1606,36 @@ TEST_CASE("A short loop is recorded as one clip, which plays the same", "[launch
   });
 }
 
+TEST_CASE("The speed of a clip counts in what its window repeats", "[launcher][record][loop]")
+{
+  inApp([](Fixture& f) {
+    auto& l = f.launcher;
+    auto& a = f.sound(0, 0, 4000);
+    a.content().duration.setSpeed(0.5);
+    Launcher::Performance p;
+    p.lanes = l.lanes();
+    p.clips.push_back({a.id(), a.placement(), {}});
+    p.played.push_back(
+        {.clip = 0, .lane = a.lane(), .start = samples(500), .length = samples(10000)});
+    REQUIRE(a.clip().settings().length == samples(4000));
+    REQUIRE(Launcher::writePerformance(l, p).size() == 1);
+    const auto clips = f.tracks()[0]->clipsByDate();
+    REQUIRE(clips.size() == 3);
+    for(int i = 0; i < 3; i++)
+    {
+      CHECK(clips[i]->start() == samples(500 + 4000 * i));
+      CHECK(clips[i]->clip().settings().contentStart == TimeVal::zero());
+    }
+    f.doc->commandStack().undo();
+
+    // All of the content in half of its time
+    a.content().duration.setSpeed(2.);
+    p.clips[0].placement.settings.length = samples(2000);
+    REQUIRE(Launcher::writePerformance(l, p).size() == 1);
+    CHECK(f.tracks()[0]->clips.size() == 1);
+  });
+}
+
 TEST_CASE("A clip with its own loop is recorded as one clip", "[launcher][record][loop]")
 {
   inApp([](Fixture& f) {

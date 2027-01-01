@@ -79,11 +79,12 @@ void trim(ClipModel& clip, TimeVal start, TimeVal window)
   clip.setContentDuration(window);
 }
 
-bool loopsByItself(const ClipSettings& s, TimeVal content)
+bool loopsByItself(const ClipModel& clip, const ClipSettings& s)
 {
   return s.end == EndMode::Loop
          && (s.hasLoop()
-             || (s.contentStart == zero && std::abs((s.length - content).impl) <= 2));
+             || (s.contentStart == zero
+                 && std::abs((windowIn(clip, s) - clip.contentDuration()).impl) <= 2));
 }
 
 //! What was heard as clips of a track: their settings, and where they start.
@@ -119,7 +120,7 @@ cut(const ClipSettings& s, const ClipModel& clip, bool trimmed,
           = res.back().settings.contentStart - s.contentStart;
     return res;
   }
-  if(s.end != EndMode::Loop || loopsByItself(s, content) || s.length < min_loop)
+  if(s.end != EndMode::Loop || loopsByItself(clip, s) || s.length < min_loop)
   {
     const bool once = s.end == EndMode::Stop;
     const TimeVal length = once ? std::min(end, s.length - p.position) : end;
@@ -342,7 +343,7 @@ std::vector<Track::Model*> writePerformance(
         const auto& placement = perf.clips[p.clip].placement;
         const auto& settings = placement.settings;
         const bool trimmed = canTrim(source->clip(), settings)
-                             && !loopsByItself(settings, source->clip().contentDuration());
+                             && !loopsByItself(source->clip(), settings);
         for(auto place :
             cut(settings, source->clip(), trimmed, p))
         {
