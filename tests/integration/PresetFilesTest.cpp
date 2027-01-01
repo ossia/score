@@ -325,6 +325,17 @@ QByteArray json(const QString& s)
 }
 }
 
+TEST_CASE("The files without a path from the preset are written in it", "[presets][files]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    Process::Preset p;
+    p.data = "[]";
+    CHECK(!p.toMimeData().contains("Files"));
+    p.files = {"/other/kick.wav"};
+    CHECK(p.toMimeData().contains(R"("Files":["/other/kick.wav"])"));
+  });
+}
+
 TEST_CASE("What a preset stores of its files", "[presets][files]")
 {
   QTemporaryDir tmp;
@@ -397,7 +408,6 @@ TEST_CASE("What a preset stores of its files", "[presets][files]")
     p.files = {root + "/project/kick.wav"};
     p.resolvePaths();
     CHECK(p.files == QStringList{root + "/project/kick.wav"});
-    CHECK(p.toMimeData().contains("Files"));
     p.enterProject(roots);
     CHECK(p.data == R"(["<PROJECT>:kick.wav"])");
   }
