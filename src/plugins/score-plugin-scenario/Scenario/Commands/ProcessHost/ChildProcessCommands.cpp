@@ -10,6 +10,8 @@
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Commands/SameContent.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
@@ -517,6 +519,12 @@ void AddChildProcess::redo(const score::DocumentContext& ctx) const
   if(proc->size().height() <= unshownSize().height())
     proc->setSize(unshownSize());
   proc->setPosition(m_pos);
+  // As one made in an interval
+  if(const auto itv = closestParentInterval(&parent);
+     itv && closestParentWithMusicalMetrics(itv).parent)
+    for(auto inlet : proc->inlets())
+      if(auto time = qobject_cast<Process::TimeChooser*>(inlet))
+        time->preferSynced();
   addChild(host, proc);
 }
 
