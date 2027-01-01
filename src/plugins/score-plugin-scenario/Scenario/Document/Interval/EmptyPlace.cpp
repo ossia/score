@@ -19,6 +19,7 @@ EmptyPlace::EmptyPlace(
     , m_clicked{std::move(clicked)}
 {
   setAcceptedMouseButtons(Qt::NoButton);
+  view.installEventFilter(this);
   view.viewport()->installEventFilter(this);
 }
 
@@ -75,8 +76,15 @@ void EmptyPlace::setPlace(Process::Place p)
     onPlaceChanged(p);
 }
 
-bool EmptyPlace::eventFilter(QObject*, QEvent* event)
+bool EmptyPlace::eventFilter(QObject* watched, QEvent* event)
 {
+  if(watched == &m_view)
+  {
+    if(event->type() == QEvent::ChildAdded)
+      m_view.viewport()->installEventFilter(this);
+    return false;
+  }
+
   using enum Process::Place;
   const auto withinClickDistance = [this](const QMouseEvent& e) {
     return m_pressed

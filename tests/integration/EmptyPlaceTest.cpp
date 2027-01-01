@@ -41,6 +41,7 @@
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QWidget>
 
 #include <algorithm>
 #include <cmath>
@@ -264,6 +265,8 @@ TEST_CASE("The empty place of an interval, on the timeline and as nodes", "[empt
       CHECK((&line.intervalColor(skin) == &skin.IntervalDropTarget()) == lands);
     };
     c.check("interval", mime, count);
+    c.view.setViewport(new QWidget);
+    c.check("interval-viewport", mime, count);
     c.onLands = {};
 
     c.presenter.setNodalMode(true);
