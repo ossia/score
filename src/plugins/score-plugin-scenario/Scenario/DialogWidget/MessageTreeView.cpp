@@ -171,7 +171,7 @@ void MessageView::initViewItemOption(QStyleOptionViewItem* option) const
   // Side panels override AlternateBase. Mix towards the text in either skin.
   auto& palette = option->palette;
   const auto row = score::mix(
-      palette.color(QPalette::Base), palette.color(QPalette::Text), 0.06);
+      palette.color(QPalette::Base), palette.color(QPalette::Text), 0.03);
   palette.setColor(QPalette::AlternateBase, row);
 }
 

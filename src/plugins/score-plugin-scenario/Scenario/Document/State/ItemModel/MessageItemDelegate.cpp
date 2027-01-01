@@ -68,7 +68,7 @@ void MessageItemDelegate::paint(
   QRect room = option.rect.adjusted(margin, 0, -margin, 0);
   const auto cut = name ? text.lastIndexOf(QLatin1Char('/')) + 1 : 0;
   const QString end = text.mid(cut);
-  const QFont font = hasValue ? strong(option.font) : option.font;
+  const QFont font = name ? option.font : strong(option.font);
   const QFontMetrics metrics{font};
 
   painter->save();
@@ -94,8 +94,9 @@ QSize MessageItemDelegate::sizeHint(
     const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
   const QString text = displayText(index.data(), option.locale);
+  const bool name = index.column() != valueColumn();
   return {
-      QFontMetrics{strong(option.font)}.horizontalAdvance(text) + 2 * margin + 2,
+      QFontMetrics{name ? option.font : strong(option.font)}.horizontalAdvance(text) + 2 * margin + 2,
       option.fontMetrics.height() + padding};
 }
 }
