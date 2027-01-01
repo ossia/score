@@ -882,7 +882,18 @@ void Presenter::fillEffectMenu(QMenu& menu, int index)
       editLane(id, [&](Lane& l) { l.*member = float(Process::defaultLevel(level)); });
     });
   }
-  if(hasCut(signals))
+  {
+    auto plays = menu.addMenu(tr("Plays"));
+    for(std::size_t i = 0; i < playsNames().size(); i++)
+    {
+      auto act = plays->addAction(playsNames()[i], this, [this, id, i] {
+        editLane(id, [i](Lane& l) { l.plays = Plays(i); });
+      });
+      act->setCheckable(true);
+      act->setChecked(int(lane.plays) == int(i));
+    }
+  }
+  if(hasCut(signals) && lane.plays == Plays::WithScore)
     fillCutMenu(*menu.addMenu(tr("While its steps are off")), index);
   // Of the steps, when some are selected
   const bool keys = !m_view->selection();

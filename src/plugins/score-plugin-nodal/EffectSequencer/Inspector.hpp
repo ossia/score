@@ -41,6 +41,7 @@ private:
   LevelSpinBox* m_mix{};
   LevelSpinBox* m_pan{};
   LevelSpinBox* m_volume{};
+  QComboBox* m_plays{};
   QComboBox* m_cut{};
   QSpinBox* m_length{};
   QSpinBox* m_division{};

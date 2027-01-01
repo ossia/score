@@ -26,6 +26,9 @@ namespace EffectSequencer
 static_assert(int(CutMode::Both) == int(ossia::lane_cut::both));
 static_assert(int(CutMode::Input) == int(ossia::lane_cut::input));
 static_assert(int(CutMode::Output) == int(ossia::lane_cut::output));
+static_assert(int(Plays::WithScore) == int(ossia::lane_plays::score));
+static_assert(int(Plays::Always) == int(ossia::lane_plays::always));
+static_assert(int(Plays::DuringSteps) == int(ossia::lane_plays::steps));
 static_assert(std::tuple_size_v<StepPorts> == ossia::lane_event_count);
 using per_hit = ossia::effect_pattern::lane;
 static_assert(int(Process::VelocityPerHit) == int(per_hit::velocity_per_hit));
@@ -49,6 +52,8 @@ void effects_process::state_impl(const ossia::token_request& req)
   for(auto& n : m_content.nodes)
     n->request(req);
   node->request(req);
+  for(const auto& [p, lane] : m_content.lanes)
+    children.set_idle(*p, !grid->needs(*lane, req));
   children.state(req);
 }
 
@@ -447,6 +452,12 @@ std::vector<ossia::node_ptr> Executor::nodesOf(const LaneExecution& e)
   return res;
 }
 
+//! What does not run does not ring.
+static ossia::lane_cut cutOf(const Lane& l) noexcept
+{
+  return l.plays == Plays::DuringSteps ? ossia::lane_cut::both : ossia::lane_cut(l.cut);
+}
+
 auto Executor::makeLane(const Lane& l, Execution::Transaction& commands) const
     -> LaneExecution
 {
@@ -454,7 +465,8 @@ auto Executor::makeLane(const Lane& l, Execution::Transaction& commands) const
   e.lane->mix = l.mix;
   e.lane->pan = l.pan;
   e.lane->volume = l.volume;
-  e.lane->cut = ossia::lane_cut(l.cut);
+  e.lane->cut = cutOf(l);
+  e.lane->plays = ossia::lane_plays(l.plays);
   e.lane->enabled = isEnabled(process().lanes(), l);
   e.lane->held_notes = l.heldNotes;
   e.events = ossia::make_effect_events(e.lane);
@@ -649,12 +661,13 @@ void Executor::updateSettings()
   {
     auto& l = lanes[i];
     in_exec([lane = m_lanes[i].lane, mix = l.mix, pan = l.pan, volume = l.volume,
-             cut = ossia::lane_cut(l.cut), enabled = isEnabled(lanes, l),
-             held = l.heldNotes] {
+             cut = cutOf(l), plays = ossia::lane_plays(l.plays),
+             enabled = isEnabled(lanes, l), held = l.heldNotes] {
       lane->mix = mix;
       lane->pan = pan;
       lane->volume = volume;
       lane->cut = cut;
+      lane->plays = plays;
       lane->enabled = enabled;
       lane->held_notes = held;
     });

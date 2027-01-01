@@ -655,7 +655,9 @@ bool View::has(Part part, int lane) const noexcept
       return m_showsMixer && has(Part::Mixer)
              && hasLevel(m_model.signals(lane), *levelOf(part));
     case Part::Cut:
-      return m_showsMixer && has(Part::Mixer) && hasCut(m_model.signals(lane));
+      return m_showsMixer && has(Part::Mixer) && hasCut(m_model.signals(lane))
+             && (!ossia::valid_index(lane, m_model.lanes())
+                 || m_model.lanes()[lane].plays == Plays::WithScore);
     case Part::Solo:
       return ossia::valid_index(lane, m_model.lanes()) && m_model.lanes()[lane].solo;
     case Part::LaneLength:

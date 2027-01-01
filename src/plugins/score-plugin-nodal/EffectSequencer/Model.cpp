@@ -49,6 +49,15 @@ void normalize(Lane& l) noexcept
   l.pan = sane(l.pan, def.pan, -1.f, 1.f);
   l.volume = Process::boundedVolume(l.volume);
   l.cut = std::min(l.cut, CutMode::Output);
+  l.plays = std::min(l.plays, Plays::DuringSteps);
+}
+
+const std::array<QString, 3>& playsNames()
+{
+  static const std::array<QString, 3> names{
+      QObject::tr("With the score"), QObject::tr("Always"),
+      QObject::tr("Only during its steps")};
+  return names;
 }
 
 bool isEnabled(const std::vector<Lane>& lanes, const Lane& l) noexcept
@@ -1046,14 +1055,14 @@ template <>
 SCORE_PLUGIN_NODAL_EXPORT void DataStreamReader::read(const EffectSequencer::Lane& l)
 {
   m_stream << l.id << l.mix << l.pan << l.volume << l.graph << l.name << l.cut << l.bypassed
-           << l.solo << l.heldNotes;
+           << l.solo << l.heldNotes << l.plays;
 }
 
 template <>
 SCORE_PLUGIN_NODAL_EXPORT void DataStreamWriter::write(EffectSequencer::Lane& l)
 {
   m_stream >> l.id >> l.mix >> l.pan >> l.volume >> l.graph >> l.name >> l.cut >> l.bypassed
-      >> l.solo >> l.heldNotes;
+      >> l.solo >> l.heldNotes >> l.plays;
 }
 
 template <>
@@ -1072,6 +1081,8 @@ SCORE_PLUGIN_NODAL_EXPORT void JSONReader::read(const EffectSequencer::Lane& l)
   obj["Solo"] = l.solo;
   if(!l.heldNotes)
     obj["HeldNotes"] = false;
+  if(l.plays != EffectSequencer::Plays::WithScore)
+    obj["Plays"] = magic_enum::enum_name(l.plays);
   stream.EndObject();
 }
 
@@ -1092,6 +1103,8 @@ SCORE_PLUGIN_NODAL_EXPORT void JSONWriter::write(EffectSequencer::Lane& l)
   l.solo = obj["Solo"].toBool();
   if(auto v = obj.tryGet("HeldNotes"))
     l.heldNotes = v->toBool();
+  if(auto v = obj.tryGet("Plays"))
+    l.plays = Nodal::savedEnum(*v, EffectSequencer::Plays::WithScore);
 }
 
 template <>

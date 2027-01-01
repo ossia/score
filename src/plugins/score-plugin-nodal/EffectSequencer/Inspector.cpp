@@ -108,6 +108,22 @@ InspectorWidget::InspectorWidget(
       trLane("Volume"), Process::Level::Volume, trLane("The gain of what the lane makes"),
       &Lane::volume);
 
+  m_plays = new QComboBox{this};
+  m_plays->setObjectName(QStringLiteral("Plays"));
+  for(const auto& name : playsNames())
+    m_plays->addItem(name);
+  score::setHelp(
+      m_plays, trLane("With the score: the effect always runs, its steps open it.\n"
+                      "Always: it is never closed, its steps only go to the ports Step "
+                      "start, Step gate... in it.\n"
+                      "Only during its steps: it is not computed between them. Plug-ins "
+                      "with a latency or a long tail need time to fill again."));
+  m_form->addRow(trLane("Plays"), m_plays);
+  connect(m_plays, &QComboBox::currentIndexChanged, this, [this](int i) {
+    if(i >= 0)
+      editLane(process().shownLane(), [i](Lane& l) { l.plays = Plays(i); });
+  });
+
   m_cut = new QComboBox{this};
   m_cut->setObjectName(QStringLiteral("Cut"));
   score::setHelp(m_cut, trLane("What the effect hears and gives while its steps are off"));
@@ -240,7 +256,11 @@ void InspectorWidget::showLane(int32_t id)
         m_cut->addItem(text, int(mode));
     m_cut->setCurrentIndex(m_cut->findData(int(lane->cut)));
   }
-  row(m_cut, hasCut(signals));
+  {
+    const QSignalBlocker b{m_plays};
+    m_plays->setCurrentIndex(int(lane->plays));
+  }
+  row(m_cut, hasCut(signals) && lane->plays == Plays::WithScore);
   const auto steps = process().pattern().find(id);
   {
     const QSignalBlocker b{m_length}, c{m_division};

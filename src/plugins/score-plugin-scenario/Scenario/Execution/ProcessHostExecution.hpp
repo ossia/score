@@ -105,6 +105,10 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! it there; null for no gate.
   void set_gate(const ossia::time_process& p, ossia::step_gate* gate) noexcept;
 
+  //! An idle child gets no requests. It then goes on where its host is. Of those which
+  //! play with their host.
+  void set_idle(const ossia::time_process& p, bool idle) noexcept;
+
   //! What the children that make pictures follow, and those of the graphs in
   //! them: the others always follow the host.
   enum class picture_time : uint8_t
@@ -141,6 +145,9 @@ private:
     bool with_host{};
     //! Its next token does not continue the last: it started, or was moved.
     bool jumped{};
+    bool idle{};
+    //! It was for the last request.
+    bool was_idle{};
     //! The host's date at which the child started.
     ossia::time_value start{};
     ossia::time_value date{};

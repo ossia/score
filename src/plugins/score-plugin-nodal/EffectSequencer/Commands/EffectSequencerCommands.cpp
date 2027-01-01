@@ -75,6 +75,8 @@ QString EditLanes::description() const
     return QObject::tr("Solo an effect lane");
   if(differs(&Lane::cut))
     return QObject::tr("Change how an effect lane is cut");
+  if(differs(&Lane::plays))
+    return QObject::tr("Change when an effect lane plays");
   if(differs(&Lane::mix))
     return QObject::tr("Change the mix of an effect lane");
   if(differs(&Lane::pan))

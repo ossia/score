@@ -69,6 +69,12 @@ void child_processes::set_gate(
     st->gate = gate;
 }
 
+void child_processes::set_idle(const ossia::time_process& p, bool idle) noexcept
+{
+  if(auto st = find(p))
+    st->idle = idle;
+}
+
 void child_processes::run(ossia::time_process& p, const ossia::token_request& req)
 {
   if(auto scenes = p.followed_scenes())
@@ -216,6 +222,17 @@ void child_processes::state(const ossia::token_request& req)
     }
     if(!st->running)
       continue;
+
+    if(st->with_host && st->idle)
+    {
+      st->was_idle = true;
+      continue;
+    }
+    if(std::exchange(st->was_idle, false))
+    {
+      process->transport(has_own_time(*process) ? st->date : req.prev_date);
+      st->jumped = true;
+    }
 
     if(st->with_host && has_own_time(*process))
     {

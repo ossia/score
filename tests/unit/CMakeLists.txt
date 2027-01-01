@@ -1693,6 +1693,10 @@ if(TARGET score_plugin_gfx)
     SOURCES EffectSequencerTypesTest.cpp
     APP
     PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_gfx score_lib_process)
+  score_add_test(test_unit_effect_lane_plays
+    SOURCES EffectLanePlaysTest.cpp
+    APP
+    PLUGINS score_plugin_nodal score_plugin_engine score_plugin_scenario score_plugin_gfx score_lib_process)
 endif()
 
 # The process picker: search, keyboard navigation, presets.

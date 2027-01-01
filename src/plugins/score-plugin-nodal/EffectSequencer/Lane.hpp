@@ -7,6 +7,7 @@
 
 #include <score_plugin_nodal_export.h>
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -25,6 +26,17 @@ enum class CutMode : uint8_t
   Input,
   //! It keeps hearing, and is not heard.
   Output
+};
+
+//! What opens a lane. As ossia::lane_plays. Saved by name when it is not the first.
+enum class Plays : uint8_t
+{
+  //! Its steps, and its content always runs.
+  WithScore,
+  //! It is always open: the steps are only told to its content.
+  Always,
+  //! Its steps, and its content only runs then.
+  DuringSteps
 };
 
 //! Saved by name.
@@ -49,6 +61,7 @@ struct Lane
   Id<Process::ProcessModel> graph{};
   QString name;
   CutMode cut{CutMode::Both};
+  Plays plays{Plays::WithScore};
   bool bypassed{};
   bool solo{};
   //! Of one that hears notes and gives none: those held when its steps start are
@@ -61,6 +74,8 @@ struct Lane
 using Pattern = Process::StepGrid;
 
 SCORE_PLUGIN_NODAL_EXPORT void normalize(Lane& l) noexcept;
+//! For the user, in the order of Plays
+SCORE_PLUGIN_NODAL_EXPORT const std::array<QString, 3>& playsNames();
 
 //! Used: neither bypassed, nor put aside by the solo of another.
 SCORE_PLUGIN_NODAL_EXPORT
