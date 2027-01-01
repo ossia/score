@@ -186,6 +186,12 @@ bool EditJsContext::scenesHeld(QObject* interval)
 
 void EditJsContext::backToTimeline(QObject* interval)
 {
+  const auto itv = sceneOwner(interval, "backToTimeline");
+  if(!itv)
+    return;
+  Scenario::followMarkers(*itv, true);
+  if(!itv->sceneStatus().running)
+    return;
   Process::SceneRequest r;
   r.kind = Process::SceneRequest::Back;
   requestScene(interval, std::move(r), {}, "backToTimeline");

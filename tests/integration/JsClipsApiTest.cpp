@@ -829,6 +829,19 @@ TEST_CASE("Scripts set what each scene waits for", "[js][scenes]")
   });
 }
 
+TEST_CASE("Going back to the timeline while stopped ends the hold", "[js][scenes]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Script js{doc};
+    js.run("Score.addScene(root, 'A'); Score.holdScenes(root, true);");
+    CHECK(js.run("Score.scenesHeld(root)").toBool());
+    js.run("Score.backToTimeline(root)");
+    CHECK(!js.run("Score.scenesHeld(root)").toBool());
+  });
+}
+
 TEST_CASE("Scripts turn the trigger of a scene off and comment it", "[js][scenes]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
