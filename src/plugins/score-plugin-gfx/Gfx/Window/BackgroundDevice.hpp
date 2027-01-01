@@ -289,11 +289,12 @@ public:
             = std::make_unique<ossia::net::generic_node>("absolute", *this, *node);
         abs_win = abs_node->create_parameter(ossia::val_type::VEC2F);
         abs_win->set_domain(
-            ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280, 270.f}));
+            ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280.f, 720.f}));
         abs_win->push_value(ossia::vec2f{0.f, 0.f});
         node->add_child(std::move(abs_node));
       }
       m_pointers.add_clip(*this, *node);
+      m_pointers.add_render(*this, *node);
 
       con.push_back(
           QObject::connect(
@@ -312,6 +313,10 @@ public:
           m_pointers.set_clip(float(clip.x()), float(clip.y()));
           // The view sends hovers only: slot 0 moves, never pressed.
           m_pointers.move_slot(0, float(clip.x()), float(clip.y()));
+          const auto st = m_screen->renderState();
+          m_pointers.set_render(
+              float(win.x() / sz.width()), 1.f - float(win.y() / sz.height()),
+              st ? st->renderSize : QSize{});
           abs_win->push_value(ossia::vec2f{float(win.x()), float(win.y())});
         }
       }, Qt::DirectConnection));
@@ -344,7 +349,7 @@ public:
             = std::make_unique<ossia::net::generic_node>("absolute", *this, *node);
         abs_tablet_win = abs_node->create_parameter(ossia::val_type::VEC2F);
         abs_tablet_win->set_domain(
-            ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280, 270.f}));
+            ossia::make_domain(ossia::vec2f{0.f, 0.f}, ossia::vec2f{1280.f, 720.f}));
         abs_tablet_win->push_value(ossia::vec2f{0.f, 0.f});
         node->add_child(std::move(abs_node));
       }

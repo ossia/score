@@ -188,7 +188,7 @@ struct ISFHelpers
         {
           if(nm.contains("iMouse"))
             port->setAddress(
-                State::AddressAccessor{State::Address{win, {"cursor", "absolute"}}});
+                State::AddressAccessor{State::Address{win, {"cursor", "render"}}});
           else if(vsa && nm == QStringLiteral("mouse"))
             port->setAddress(
                 State::AddressAccessor{State::Address{win, {"cursor", "clip"}}});
