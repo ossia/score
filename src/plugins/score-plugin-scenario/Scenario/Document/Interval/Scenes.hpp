@@ -182,6 +182,20 @@ void onScenesChanged(
 //! Whether the scenes around an inlet set it.
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool followsScenes(const Process::Inlet& inlet) noexcept;
+//! What the sign of an object that can follow the scenes shows
+enum class FollowSign : uint8_t
+{
+  //! There are none
+  None,
+  On,
+  Off,
+  //! A cable or an address chooses instead
+  Set
+};
+SCORE_PLUGIN_SCENARIO_EXPORT
+FollowSign followSign(const Process::Inlet& inlet) noexcept;
+SCORE_PLUGIN_SCENARIO_EXPORT
+QString followHelp(const Process::Inlet& inlet);
 //! What an inlet that chooses a pattern has to follow once its patterns are
 //! edited, as Process::followPatterns says. Empty: the same
 SCORE_PLUGIN_SCENARIO_EXPORT

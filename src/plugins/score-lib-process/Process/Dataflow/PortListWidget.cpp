@@ -17,6 +17,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/ArrowButton.hpp>
 #include <score/widgets/FormRows.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -51,8 +52,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QStyleOptionButton>
 #include <QToolButton>
 
+#include <cmath>
 #include <functional>
 #include <utility>
 #include <State/ValueConversion.hpp>
@@ -898,6 +901,34 @@ private:
   Qt::TextElideMode m_elide{Qt::ElideRight};
 };
 
+//! With the sign of what follows the scenes, as in the rows of scenes and patterns
+class PowerBox final : public QCheckBox
+{
+public:
+  using QCheckBox::QCheckBox;
+
+private:
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    const QRectF box
+        = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &opt, this);
+    opt.rect = style()->subElementRect(QStyle::SE_CheckBoxContents, &opt, this);
+    style()->drawControl(QStyle::CE_CheckBoxLabel, &opt, &p, this);
+    const auto ground = palette().color(QPalette::Window);
+    const QPointF center{
+        std::floor(box.center().x()) + 0.5, std::floor(box.center().y()) + 0.5};
+    if(underMouse() || hasFocus())
+      score::paintButtonTile(
+          p, box, palette(),
+          isDown() ? score::ButtonTile::Pressed : score::ButtonTile::Hovered);
+    paintPower(
+        p, center, iconColor(isChecked() ? IconState::On : IconState::Off, ground));
+  }
+};
+
 /**
  * @brief What can set an inlet: its cables, its address, its scenes.
  *
@@ -1134,7 +1165,8 @@ private:
     auto& row = m_rows.emplace_back();
     row.kind = kind;
     row.on = on;
-    row.check = new QCheckBox{name, this};
+    row.check = kind == ossia::inlet_watch::direct ? new PowerBox{name, this}
+                                                   : new QCheckBox{name, this};
     row.check->setObjectName(QStringLiteral("SourceEnabled"));
     row.check->setChecked(on);
     score::setHelp(row.check, help(*m_inlet));
@@ -1252,7 +1284,8 @@ private:
                             : countText(int(ossia::count_if(
                                 follow->patterns,
                                 [](const auto& p) {
-        return p.second != Id<StepPattern>{};
+        return p.second != Id<StepPattern>{}
+               && p.first.val() < SceneSettings::firstUnknown;
       }) + follow->values.size()));
       const auto control = qobject_cast<const ControlInlet*>(&inlet);
       if(control && !control->patterns().empty())

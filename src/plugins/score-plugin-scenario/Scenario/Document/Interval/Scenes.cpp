@@ -442,6 +442,33 @@ bool followsScenes(const Process::Inlet& inlet) noexcept
          && closestParentWithScenes(inlet);
 }
 
+FollowSign followSign(const Process::Inlet& inlet) noexcept
+{
+  return !closestParentWithScenes(inlet)  ? FollowSign::None
+         : Process::isPatternSet(inlet) ? FollowSign::Set
+         : inlet.sceneFollow()          ? FollowSign::On
+                                        : FollowSign::Off;
+}
+
+QString followHelp(const Process::Inlet& inlet)
+{
+  switch(followSign(inlet))
+  {
+    case FollowSign::None:
+      break;
+    case FollowSign::On:
+      return QObject::tr("Follows the scenes\nClick to choose by hand.");
+    case FollowSign::Off:
+      return QObject::tr("Does not follow the scenes\nClick to follow them.");
+    case FollowSign::Set:
+      return inlet.cables().empty()
+                 ? QObject::tr("The address %1 chooses, and not the scenes")
+                       .arg(inlet.address().toString())
+                 : QObject::tr("A cable chooses, and not the scenes");
+  }
+  return {};
+}
+
 std::optional<Process::SceneFollow> followEditedPatterns(
     const Process::ControlInlet& inlet, const std::vector<Process::PatternRef>& after)
 {

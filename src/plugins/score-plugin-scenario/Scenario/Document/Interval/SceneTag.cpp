@@ -263,14 +263,7 @@ void paintScenePower(
     QPainter& p, QPointF c, bool on, const QColor& ground, score::ButtonTile tile)
 {
   paintSignTile(p, c, 15., tile);
-  constexpr double r = 3.5;
-  const auto color = signColor(on, ground);
-  p.setRenderHint(QPainter::Antialiasing, true);
-  p.setPen(QPen{color, 1.2, Qt::SolidLine, Qt::FlatCap});
-  p.setBrush(Qt::NoBrush);
-  p.drawArc(QRectF{c.x() - r, c.y() - r, 2. * r, 2. * r}, 130 * 16, 280 * 16);
-  p.setRenderHint(QPainter::Antialiasing, false);
-  p.fillRect(QRectF{c.x() - 0.5, c.y() - 4.5, 1., 4.}, color);
+  Process::paintPower(p, c, signColor(on, ground));
 }
 
 void paintSceneAdd(

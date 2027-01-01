@@ -1,11 +1,13 @@
 #pragma once
 #include <QColor>
 #include <QPixmap>
+#include <QPointF>
 
 #include <cstdint>
 #include <score_lib_process_export.h>
 
 class QAbstractButton;
+class QPainter;
 
 namespace Process
 {
@@ -31,6 +33,9 @@ iconColor(IconState state, const QColor& ground) noexcept;
 //! The same for a button in a panel, whose text is "+" or "+ What", whatever the skin
 //! becomes
 SCORE_LIB_PROCESS_EXPORT void showAsAdd(QAbstractButton& button);
+//! What turns on and off, in 9 pixels: `center` is that of a pixel
+SCORE_LIB_PROCESS_EXPORT void
+paintPower(QPainter& p, QPointF center, const QColor& color);
 
 // TODO consider to change them into images,
 // since it is a tiny bit more efficient on the raster paint backend
