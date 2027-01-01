@@ -943,14 +943,14 @@ struct HeldPages final : RowSource
 {
   TablePtr table;
   mutable std::atomic<int> reads{}, inFlight{}, mostInFlight{}, throws{};
-  std::atomic<bool> hold{true};
+  std::atomic<bool> hold{true}, holdFirst{};
   bool read(int64_t first, int64_t count, Table& out, QString&) const override
   {
     reads++;
     const int n = ++inFlight;
     for(int m = mostInFlight; n > m && !mostInFlight.compare_exchange_weak(m, n);)
       ;
-    while(hold)
+    while(hold || (first == 0 && holdFirst))
       QThread::msleep(1);
     inFlight--;
     if(throws > 0)
@@ -1001,14 +1001,21 @@ TEST_CASE("Dataset editor: the pages of a slow streamed table", "[dataset][edito
     CHECK(source->reads <= int(TableModel::maxReads));
     CHECK(m->pendingPages() <= TableModel::maxPages + TableModel::maxReads);
 
+    // With two workers, let the first page finish after all the newer ones.
+    source->holdFirst = source->inFlight == int(TableModel::maxReads);
     source->hold = false;
+    if(source->holdFirst)
+      CHECK(waitFor([&] { return m->pendingPages() == 1; }));
+    source->holdFirst = false;
     REQUIRE(waitFor([&] { return m->pendingPages() == 0; }));
     CHECK(source->mostInFlight <= int(TableModel::maxReads));
     // The two first, then the 32 last asked, the last first; the 6 between
-    // were scrolled away. The 32 pages kept are those read last: 8 to 39.
+    // were scrolled away. The 32 pages kept are those asked for last: 8 to 39.
     CHECK(source->reads == int(TableModel::maxReads + TableModel::maxPages));
     CHECK(ask(39) == QStringLiteral("9984"));
     CHECK(ask(8) == QStringLiteral("2048"));
+    for(int64_t p = 9; p < 39; p++)
+      CHECK(ask(p) == QString::number(p * TableModel::pageRows));
 
     // A read that throws is answered: the page is read again when shown
     source->throws = 1;
