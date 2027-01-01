@@ -41,6 +41,8 @@ Presenter::Presenter(
       &Presenter::minimumAloneHeightChanged);
   con(layer, &ProcessModel::currentPatternChanged, this,
       &Presenter::minimumAloneHeightChanged);
+  con(layer, &ProcessModel::shownPatternChanged, this,
+      &Presenter::minimumAloneHeightChanged);
 
   Scenario::onScenesChanged(layer, *this, [this] { minimumAloneHeightChanged(); });
 
