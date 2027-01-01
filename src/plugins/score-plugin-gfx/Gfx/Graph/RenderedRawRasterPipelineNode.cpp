@@ -3412,7 +3412,10 @@ void RenderedRawRasterPipelineNode::update(
     }
     else
     {
-      // Geometry removed — need to recreate
+      // Geometry removed: the buffers of the mesh can be its producer's, as
+      // in removeInputEdge.
+      m_mesh = nullptr;
+      m_meshbufs = {};
       mustRecreatePasses = true;
     }
     this->geometryChanged = false;
