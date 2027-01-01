@@ -439,7 +439,8 @@ TEST_CASE("The outlets of a track are saved when it has some", "[clips][forward]
 }
 
 TEST_CASE(
-    "What follows the scenes inside of a clip follows those of the clip",
+    "What follows the scenes inside of a clip of a track follows those around it, or those of "
+    "the clip if it has its own",
     "[clips][scenes][exec]")
 {
   inApp([](Fixture& f) {
@@ -450,13 +451,40 @@ TEST_CASE(
     auto& proc = f.fill(c, UuidKey<Process::ProcessModel>::fromString(smooth_uuid));
     auto& amount = control_named(proc, "Amount");
 
-    // The same scenes around the clip and in it
     auto& content = c.clip().content();
-    for(auto itv : {&root, &content})
-      for(const char* name : {"Verse", "Chorus"})
-        f.submit<Scenario::Command::AddScene>(*itv, QString::fromLatin1(name));
-    const auto scenes = content.scenes()->scenes;
-    f.submit<Scenario::Command::AddSceneMarker>(content, TimeVal::zero(), scenes[0].id);
+    for(const char* name : {"Verse", "Chorus"})
+      f.submit<Scenario::Command::AddScene>(root, QString::fromLatin1(name));
+    REQUIRE(content.sceneLevel() == Scenario::SceneLevel::Parent);
+    const bool own = GENERATE(false, true);
+    const auto scenes = root.scenes()->scenes;
+    if(!own)
+    {
+      Process::SceneFollow follow;
+      follow.setScenes(score::IDocument::unsafe_path(root), *root.scenes());
+      follow.values.insert({scenes[0].id, 0.1f});
+      follow.values.insert({scenes[1].id, 0.2f});
+      f.submit<Process::SetSceneFollow>(amount, std::move(follow));
+      Stepper play{f.doc};
+      values got;
+      play.between = [&] { got = play.received(amount); };
+      for(int scene : {1, 0})
+      {
+        root.sceneRequested(
+            {.scene = scene,
+             .quantization = 0.,
+             .asker = Process::SceneAsker::Interface});
+        play.tick();
+        REQUIRE(!got.empty());
+        CHECK(
+            got.back()
+            == std::pair<int64_t, ossia::value>{
+                scene ? 300 : 0, val(scene ? 0.2f : 0.1f)});
+      }
+      return;
+    }
+
+    // The same scenes around the clip and in it
+    f.submit<Scenario::Command::SetSceneLevel>(content, Scenario::SceneLevel::Own);
     f.submit<Scenario::Command::AddSceneMarker>(content, samples(400), scenes[1].id);
     Process::SceneFollow follow;
     follow.setScenes(score::IDocument::unsafe_path(content), *content.scenes());
