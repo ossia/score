@@ -355,6 +355,20 @@ static QString cutName(EffectSequencer::CutMode c)
   return QStringLiteral("both");
 }
 
+static QString playsName(EffectSequencer::Plays p)
+{
+  switch(p)
+  {
+    case EffectSequencer::Plays::Always:
+      return QStringLiteral("always");
+    case EffectSequencer::Plays::DuringSteps:
+      return QStringLiteral("steps");
+    case EffectSequencer::Plays::WithScore:
+      break;
+  }
+  return QStringLiteral("score");
+}
+
 QVariantList EditJsContext::sequencerLanes(QObject* obj)
 {
   QVariantList res;
@@ -378,6 +392,7 @@ QVariantList EditJsContext::sequencerLanes(QObject* obj)
             {"bypassed", l.bypassed},
             {"solo", l.solo},
             {"cut", cutName(l.cut)},
+            {"plays", playsName(l.plays)},
             {"mix", l.mix},
             {"pan", l.pan},
             {"volume", l.volume},
@@ -436,11 +451,11 @@ bool EditJsContext::setSequencerLane(
     const bool adding = std::string_view{function} == "addLane";
     if(!(adding ? checkOptions(
                       settings, function,
-                      {"name", "bypassed", "solo", "cut", "mix", "pan", "volume",
+                      {"name", "bypassed", "solo", "cut", "plays", "mix", "pan", "volume",
                        "hears", "gives", "process", "data"})
                 : checkOptions(
                       settings, function,
-                      {"name", "bypassed", "solo", "cut", "mix", "pan", "volume",
+                      {"name", "bypassed", "solo", "cut", "plays", "mix", "pan", "volume",
                        "hears", "gives"})))
       return false;
     SettingsReader r{*this, settings, function};
@@ -465,6 +480,18 @@ bool EditJsContext::setSequencerLane(
       else
         r.wrong(
             QStringLiteral("the cut must be \"both\", \"input\" or \"output\""));
+    }
+    if(r.has("plays"))
+    {
+      using enum EffectSequencer::Plays;
+      const auto name = r.at("plays").toString();
+      const auto modes = {WithScore, Always, DuringSteps};
+      const auto it = ossia::find_if(modes, [&](auto p) { return playsName(p) == name; });
+      if(it != modes.end())
+        res.plays = *it;
+      else
+        r.wrong(
+            QStringLiteral("plays must be \"score\", \"always\" or \"steps\""));
     }
     if(!r.ok)
       return false;

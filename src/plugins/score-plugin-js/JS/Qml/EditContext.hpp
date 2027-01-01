@@ -1100,9 +1100,10 @@ public:
   //! outlet for each type of what its clips play, the audio first. They are made
   //! with the clips; for what is added to a clip later, see addPort().
   //!
-  //! Of an effect sequencer, from the top: [{name, bypassed, solo, cut, mix, pan,
-  //! volume, hears, gives}]. The cut is "both", "input" or "output"; the last two
-  //! are the types of ports that go through the effect: ["MIDI"], ["Audio"].
+  //! Of an effect sequencer, from the top: [{name, bypassed, solo, cut, plays, mix, pan,
+  //! volume, hears, gives}]. The cut is "both", "input" or "output". It plays with the
+  //! "score", "always", or only during its "steps". The last two are the types of ports
+  //! that go through the effect: ["MIDI"], ["Audio"].
   //!
   //! The volumes are linear, up to 1, which is 0 dB.
   QVariantList lanes(QObject* process);
