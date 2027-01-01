@@ -63,6 +63,21 @@ QString notesName(const Pad& p)
              : noteName(p.note);
 }
 
+std::vector<Pad> cutEachOther(std::vector<Pad> pads, int32_t pad)
+{
+  const auto it = ossia::find_if(pads, [&](const Pad& p) { return p.id == pad; });
+  if(it == pads.end())
+    return pads;
+  auto group = it->cuts;
+  group.push_back(pad);
+  for(auto& p : pads)
+    if(ossia::contains(group, p.id))
+      for(const auto other : group)
+        if(other != p.id && !ossia::contains(p.cuts, other))
+          p.cuts.push_back(other);
+  return pads;
+}
+
 QString gateName(Gate g)
 {
   return g == Gate::Toggle ? Model::tr("Toggle") : Model::tr("Hold");

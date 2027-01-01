@@ -4,6 +4,8 @@
 #include <score_plugin_nodal_export.h>
 
 #include <cstdint>
+#include <QStringList>
+
 #include <functional>
 #include <optional>
 #include <vector>
@@ -60,21 +62,30 @@ struct PadDrop
 [[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT bool canDropOnPads(
     const Model& model, const QMimeData& mime, const score::DocumentContext& ctx);
 
-//! How many pads this would fill: one for each thing, those in the folders too.
-[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT int
+//! The note that each of these files names: "Piano C3", "36 Kick". Numbers only count
+//! when all those without a name of a note have one, as they number many other things.
+//! No two files have the same.
+[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT std::vector<std::optional<uint8_t>>
+notesInNames(const QStringList& files);
+
+//! What this would put on the pads: one for each thing, those in the folders too, with
+//! the note that its name asks for.
+[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT std::vector<std::optional<uint8_t>>
 droppedPads(const QMimeData& mime, const score::DocumentContext& ctx);
-//! The pads, or the notes without any, that `count` things dropped there go to: on
-//! this note and the next ones. Without any place, only those that are empty.
-[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT std::vector<PadPlace>
-filledPads(const Model& model, PadPlace at, int count, DropFill fill = DropFill::Replace);
+//! The pad, or the note without any, that each thing dropped there goes to: the note
+//! that it asks for if it is not alone, else this one and the next ones. Without any
+//! place, only those that are empty. Nothing: there is no room for it.
+[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT std::vector<std::optional<PadPlace>> filledPads(
+    const Model& model, PadPlace at, const std::vector<std::optional<uint8_t>>& asked,
+    DropFill fill = DropFill::Replace);
 
 //! What the open dialog lists to choose a sound for a pad; empty when nothing here
 //! can play one.
 [[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT QString
 soundFilter(const score::DocumentContext& ctx);
 
-//! The first thing goes there, the next ones on the notes after it, all in one
-//! undo step. A folder is the sounds in it, by name. On a pad whose sound is played by a sampler, a sound only replaces the
+//! The first thing goes there, the next ones on the notes after it, or each on the note
+//! that its name asks for, all in one undo step. A folder is the sounds in it, by name. On a pad whose sound is played by a sampler, a sound only replaces the
 //! file of the sampler.
 SCORE_PLUGIN_NODAL_EXPORT void dropOnPads(
     const Model& model, PadPlace at, const QMimeData& mime,

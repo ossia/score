@@ -92,6 +92,10 @@ constexpr int noteOf(int bank, int place) noexcept
 
 SCORE_PLUGIN_NODAL_EXPORT void normalize(Pad& p) noexcept;
 
+//! With this pad and all those that it cuts cutting each other
+[[nodiscard]] SCORE_PLUGIN_NODAL_EXPORT std::vector<Pad>
+cutEachOther(std::vector<Pad> pads, int32_t pad);
+
 //! Neither muted, nor put aside by the solo of another.
 SCORE_PLUGIN_NODAL_EXPORT
 bool isEnabled(const std::vector<Pad>& pads, const Pad& p) noexcept;

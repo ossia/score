@@ -65,6 +65,7 @@
 #include <QDirIterator>
 #include <QPainter>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -1182,6 +1183,73 @@ TEST_CASE("Note rack: sounds are dropped on pads", "[noterack][ui][gui]")
   });
 }
 
+TEST_CASE("Note rack: the notes in the names of files", "[noterack]")
+{
+  using Notes = std::vector<std::optional<uint8_t>>;
+  const auto none = std::nullopt;
+  CHECK(notesInNames({"/a/Piano C4.wav", "Piano F#2.wav", "Eb3_soft.wav", "bass-A-1.wav"})
+        == Notes{60, 42, 51, 9});
+  CHECK(notesInNames({"36.wav", "38 snare.wav", "hat_42.wav"}) == Notes{36, 38, 42});
+  // The first of two, then the other wherever there is room
+  CHECK(notesInNames({"C2 a.wav", "C2 b.wav"}) == Notes{36, none});
+  CHECK(notesInNames({"kick C2.wav", "38.wav"}) == Notes{36, 38});
+  // The numbers of something else
+  CHECK(notesInNames({"kick 01.wav", "kick 02.wav"}) == Notes{none, none});
+  CHECK(notesInNames({"808 kick.wav", "kick 24bit.wav"}) == Notes{none, none});
+  CHECK(notesInNames({"loop 120 bpm.wav", "loop 90bpm.wav"}) == Notes{none, none});
+  CHECK(notesInNames({"take 40.wav", "kick.wav"}) == Notes{none, none});
+  CHECK(notesInNames({"a 100 1.wav", "b 100 2.wav"}) == Notes{none, none});
+  CHECK(notesInNames({"Beat2.wav", "MC50.wav", "abc3.wav", "/C3/kick.wav"})
+        == Notes{none, none, none, none});
+  CHECK(notesInNames({}).empty());
+}
+
+TEST_CASE("Note rack: sounds go to the notes in their names", "[noterack][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    QTemporaryDir dir;
+    const auto drop = [&](PadPlace at, const QStringList& names,
+                          std::optional<DropFill> fill = DropFill::Replace) {
+      QMimeData mime;
+      QList<QUrl> urls;
+      for(const auto& name : names)
+        urls.push_back(QUrl::fromLocalFile(wav(dir, name)));
+      mime.setUrls(urls);
+      ScriptSampler sampler;
+      dropOnPads(
+          m, at, mime, dc,
+          {.chooseFill = [=](int) { return fill; }, .sampler = &sampler});
+    };
+    const auto files = [&] {
+      std::vector<std::pair<int, QString>> res;
+      for(const auto& p : m.pads())
+        res.emplace_back(p.note, sourceOf(m, p.id)->metadata().getName().section(' ', -1));
+      std::ranges::sort(res);
+      return res;
+    };
+    using Files = std::vector<std::pair<int, QString>>;
+    Editor e{doc, m};
+    const int n = e.commands();
+
+    drop({.note = 40}, {"x D2.wav", "x kick.wav", "x F2.wav", "x snare.wav"});
+    CHECK(e.commands() == n + 1);
+    CHECK(files() == Files{{38, "D2"}, {40, "kick"}, {41, "F2"}, {42, "snare"}});
+
+    // The empty ones only: that whose note is taken goes on with the others
+    drop({.note = 38}, {"y D2.wav", "y G2.wav"}, DropFill::EmptyPads);
+    CHECK(e.commands() == n + 2);
+    CHECK(
+        files()
+        == Files{{38, "D2"}, {39, "D2"}, {40, "kick"}, {41, "F2"}, {42, "snare"}, {43, "G2"}});
+
+    // Where it is dropped, when it is alone
+    drop({.note = 50}, {"z C2.wav"});
+    CHECK(files().back() == std::pair{50, QString{"C2"}});
+    undo_all_and_back(doc, m, n);
+  });
+}
+
 TEST_CASE("Note rack: files over pads that have something ask first", "[noterack][ui][gui]")
 {
   in_editor([](score::Document& doc, Model& m) {
@@ -1257,7 +1325,7 @@ TEST_CASE("Note rack editor: the pads that a drag would fill are marked", "[note
     e.view->selectPad(0);
     e.view->actions.canDrop = [](const QMimeData&) { return true; };
     int count = 3;
-    e.view->actions.droppedPads = [&](const QMimeData&) { return count; };
+    e.view->actions.droppedPads = [&](const QMimeData&) { return std::vector<std::optional<uint8_t>>(count); };
     const auto pictures = [&] {
       std::vector<QImage> res;
       for(int i = 0; i < 16; i++)
@@ -1291,6 +1359,13 @@ TEST_CASE("Note rack editor: the pads that a drag would fill are marked", "[note
     CHECK(over(QEvent::GraphicsSceneDragEnter, 40) == std::vector{40});
     CHECK(over(QEvent::GraphicsSceneDragLeave, 40).empty());
 
+    // Those that name a note go there
+    e.view->actions.droppedPads = [&](const QMimeData&) {
+      return std::vector<std::optional<uint8_t>>{std::nullopt, 48, std::nullopt, 41};
+    };
+    CHECK(over(QEvent::GraphicsSceneDragEnter, 40) == std::vector{40, 41, 42, 48});
+    CHECK(over(QEvent::GraphicsSceneDragLeave, 40).empty());
+
     // As many as there are in the folder
     QTemporaryDir dir;
     for(auto name : {"1.wav", "2.wav"})
@@ -1298,7 +1373,7 @@ TEST_CASE("Note rack editor: the pads that a drag would fill are marked", "[note
     QFile{dir.filePath("readme.txt")}.open(QIODevice::WriteOnly);
     mime.setUrls({QUrl::fromLocalFile(dir.path())});
     const bool sampler = dc.app.interfaces<PadSamplerList>().find("1.wav", dc.app);
-    CHECK(droppedPads(mime, dc) == (sampler ? 2 : 0));
+    CHECK(droppedPads(mime, dc).size() == (sampler ? 2 : 0));
   });
 }
 
@@ -4233,6 +4308,134 @@ TEST_CASE("Note rack: the list of an empty pad begins with a sound file", "[note
   });
 }
 
+TEST_CASE("Note rack editor: a click is louder towards the top of a pad", "[noterack][ui][gui][gesture]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), doc.context());
+    Editor e{doc, m};
+    std::vector<int> played;
+    QObject listener;
+    QObject::connect(&m, &Model::playAsked, &listener, [&](int32_t, uint8_t v) {
+      if(v > 0)
+        played.push_back(v);
+    });
+    m.setLights(true, {});
+    const auto r = e.view->rect({Part::Pad, 36, a});
+    const auto x = e.pad(a).x();
+    const int n = e.commands();
+    for(double y : {r.bottom() - 1., r.center().y(), r.top() + 1.})
+    {
+      REQUIRE(e.view->hit({x, y}).part == Part::Pad);
+      e.drag({{x, y}});
+    }
+    REQUIRE(played.size() == 3);
+    CHECK(played[0] < 30);
+    CHECK(played[0] >= 1);
+    CHECK(played[1] == Approx(74).margin(2));
+    CHECK(played[2] > 120);
+    CHECK(played[2] <= 127);
+    CHECK(e.commands() == n);
+    m.setLights(false, {});
+  });
+}
+
+TEST_CASE("Note rack editor: a pad says why it is silent", "[noterack][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 37, js_key, bell(0.5), dc);
+    const auto none = addPad(m, -1, 38, dc);
+    Editor e{doc, m};
+    const auto over = [&](int32_t id) {
+      QGraphicsSceneHoverEvent ev{QEvent::GraphicsSceneHoverMove};
+      ev.setPos(e.pad(id));
+      e.view->scene()->sendEvent(e.view, &ev);
+    };
+    const auto says = [&](const char* text) { return e.view->toolTip().contains(text); };
+    over(none);
+    CHECK(says("nothing in it"));
+    over(a);
+    CHECK(says("score does not play"));
+    // Followed under a mouse that does not move
+    m.setLights(true, {});
+    CHECK(!says("Silent"));
+    e.presenter->toggleMute(a);
+    CHECK(says("it is muted"));
+    e.presenter->toggleMute(a);
+    CHECK(!says("Silent"));
+    auto p = *m.pad(b);
+    p.solo = true;
+    setPad(m, p, dc);
+    CHECK(says("another pad is in solo"));
+    over(b);
+    CHECK(!says("Silent"));
+    m.setLights(false, {});
+    CHECK(says("score does not play"));
+  });
+}
+
+TEST_CASE("Note rack editor: the menu of the cuts stays open", "[noterack][ui][gui][gesture]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    std::vector<int32_t> pads;
+    for(int note : {36, 37, 38, 39, 40})
+      pads.push_back(addPad(m, -1, note, js_key, bell(0.5), dc));
+    auto p = *m.pad(pads[1]);
+    p.cuts = {pads[4]};
+    setPad(m, p, dc);
+    Editor e{doc, m};
+    e.view->selectPad(pads[0]);
+    const int n = e.commands();
+    const auto before = m.pads();
+
+    const QPointer menu = e.popup({Part::Cuts});
+    const auto act = [&](const QString& text) {
+      QAction* res{};
+      for(auto act : menu->actions())
+        if(act->text().startsWith(text))
+          res = act;
+      REQUIRE(res);
+      return res;
+    };
+    const auto click = [&](const QString& text) {
+      QTest::mouseClick(
+          menu, Qt::LeftButton, {}, menu->actionGeometry(act(text)).center());
+      settle();
+      REQUIRE(menu);
+      CHECK(menu->isVisible());
+    };
+    CHECK(!act("Cut each other")->isEnabled());
+    click("C#2");
+    click("D2");
+    click("D#2");
+    CHECK(act("C#2")->isChecked());
+    click("D#2");
+    CHECK(!act("D#2")->isChecked());
+    CHECK(m.pad(pads[0])->cuts == std::vector{pads[1], pads[2]});
+    CHECK(e.commands() == n + 4);
+
+    click("Cut each other");
+    CHECK(e.commands() == n + 5);
+    CHECK(!act("Cut each other")->isEnabled());
+    CHECK(m.pad(pads[0])->cuts == std::vector{pads[1], pads[2]});
+    CHECK(m.pad(pads[1])->cuts == std::vector{pads[4], pads[0], pads[2]});
+    CHECK(m.pad(pads[2])->cuts == std::vector{pads[0], pads[1]});
+    CHECK(m.pad(pads[3])->cuts.empty());
+    CHECK(m.pad(pads[4])->cuts.empty());
+
+    click("No other pad");
+    CHECK(!act("C#2")->isChecked());
+    QTest::keyClick(menu, Qt::Key_Escape);
+    settle();
+    CHECK((!menu || !menu->isVisible()));
+    while(e.commands() > n)
+      doc.commandStack().undoQuiet();
+    CHECK(m.pads() == before);
+  });
+}
+
 TEST_CASE("Note rack editor: a held pad ends with its view", "[noterack][ui][gui][gesture]")
 {
   in_editor([](score::Document& doc, Model& m) {
@@ -4245,12 +4448,15 @@ TEST_CASE("Note rack editor: a held pad ends with its view", "[noterack][ui][gui
     });
     m.setLights(true, {});
     e.mouse(QEvent::GraphicsSceneMousePress, e.pad(a));
-    REQUIRE(played == decltype(played){{a, 100}});
+    REQUIRE(played.size() == 1);
+    CHECK(played[0].first == a);
+    CHECK(played[0].second > 0);
     e.view->grabMouse();
     score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(doc)
         ->setDisplayedInterval(&score::test::base_interval(doc));
     settle();
-    CHECK(played == decltype(played){{a, 100}, {a, 0}});
+    REQUIRE(played.size() == 2);
+    CHECK(played[1] == std::pair{a, 0});
     m.setLights(false, {});
   });
 }

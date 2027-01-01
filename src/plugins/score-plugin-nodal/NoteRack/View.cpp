@@ -217,6 +217,8 @@ View::~View() = default;
 
 void View::updateLights()
 {
+  if(std::exchange(m_isPlaying, m_model.isPlaying()) != m_model.isPlaying())
+    followHelp();
   const auto& now = m_model.lights();
   const auto before = std::exchange(m_lights, now);
   const auto to = scene();
@@ -1213,6 +1215,14 @@ QString View::toolTipOf(Hit h) const
                        .arg(h.index);
         if(const auto s = Process::signalsText(signalsOf(m_model, *pad)); !s.isEmpty())
           res += '\n' + s;
+        if(m_model.isEmpty(*pad))
+          res += '\n' + tr("Silent: there is nothing in it");
+        else if(pad->mute)
+          res += '\n' + tr("Silent: it is muted");
+        else if(!NoteRack::isEnabled(m_model.pads(), *pad))
+          res += '\n' + tr("Silent: another pad is in solo");
+        else if(!m_model.isPlaying())
+          res += '\n' + tr("Silent: score does not play the rack");
         return res;
       }
     case Part::PadPort: {
@@ -1291,6 +1301,13 @@ void View::hoverLeaveEvent(QGraphicsSceneHoverEvent*)
   update();
 }
 
+uint8_t View::velocityAt(const QRectF& pad, double y) noexcept
+{
+  static constexpr double least = 20., most = 127.;
+  const double up = std::clamp((pad.bottom() - y) / pad.height(), 0., 1.);
+  return uint8_t(std::lround(least + up * (most - least)));
+}
+
 void View::release()
 {
   if(const auto id = std::exchange(m_played, 0); id != 0)
@@ -1318,7 +1335,7 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
   if(h.part == Part::Pad && h.pad != 0)
   {
     m_played = h.pad;
-    actions.play(h.pad, 100);
+    actions.play(h.pad, velocityAt(rect(h), event->pos().y()));
     selectPad(h.pad);
     m_drag = Drag::Pad;
     return;
@@ -1741,7 +1758,8 @@ void View::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
   event->setAccepted(ok);
   if(ok)
   {
-    m_dropped = actions.droppedPads ? actions.droppedPads(*event->mimeData()) : 1;
+    m_dropped = actions.droppedPads ? actions.droppedPads(*event->mimeData())
+                                    : decltype(m_dropped){std::nullopt};
     dragOver(event->pos());
   }
   update();
@@ -1766,7 +1784,8 @@ void View::dragOver(QPointF pos)
   m_drop = hit(pos);
   m_filled.reset();
   for(const auto& place : filledPads(m_model, placeAt(pos), m_dropped))
-    m_filled.set(*place.note & 0x7F);
+    if(place)
+      m_filled.set(*place->note & 0x7F);
 }
 
 void View::dragMoveEvent(QGraphicsSceneDragDropEvent* event)

@@ -30,6 +30,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QStatusTipEvent>
@@ -97,6 +98,37 @@ static QString nothing(const score::DocumentContext& ctx)
   return refused(ctx, Presenter::tr("Nothing here can go on a pad"));
 }
 
+namespace
+{
+//! What is clicked in a menu is done without closing it.
+class StaysOpen final : public QObject
+{
+public:
+  explicit StaysOpen(QMenu& menu)
+      : QObject{&menu}
+  {
+  }
+
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if(event->type() == QEvent::MouseButtonPress)
+      m_pressed = true;
+    if(event->type() != QEvent::MouseButtonRelease || !std::exchange(m_pressed, false))
+      return false;
+    const auto menu = static_cast<QMenu*>(watched);
+    const auto action
+        = menu->actionAt(static_cast<QMouseEvent*>(event)->position().toPoint());
+    if(!action || action->isSeparator() || action->menu())
+      return false;
+    action->trigger();
+    return true;
+  }
+
+private:
+  bool m_pressed{};
+};
+}
+
 Presenter::Presenter(
     const Model& model, View* view, const Process::Context& ctx, QObject* parent)
     : LayerPresenter{model, view, ctx, parent}
@@ -141,7 +173,7 @@ Presenter::Presenter(
       .droppedPads
       = [this](const QMimeData& mime) {
     return isWholePreset(m_model, mime, m_context.context)
-               ? 0
+               ? std::vector<std::optional<uint8_t>>{}
                : droppedPads(mime, m_context.context);
       },
       .renameSelected = [this] { rename(m_view->selectedPad()); },
@@ -711,10 +743,13 @@ void Presenter::fillCutsMenu(QMenu& menu, int32_t id)
   auto itself = menu.addAction(
       tr("Itself"), this, padEdit(id, [](Pad& p) { p.cutsItself = !p.cutsItself; }));
   itself->setCheckable(true);
-  itself->setChecked(pad->cutsItself);
   auto none
       = menu.addAction(tr("No other pad"), this, padEdit(id, [](Pad& p) { p.cuts = {}; }));
-  none->setEnabled(!pad->cuts.empty());
+  auto each = menu.addAction(tr("Cut each other"), this, [this, id] {
+    if(auto pads = cutEachOther(m_model.pads(), id); pads != m_model.pads())
+      CommandDispatcher<>{m_context.context.commandStack}.submit<EditPads>(
+          m_model, std::move(pads));
+  });
   menu.addSeparator();
 
   std::vector<const Pad*> others;
@@ -734,8 +769,24 @@ void Presenter::fillCutsMenu(QMenu& menu, int32_t id)
         p.cuts.push_back(cut);
     }));
     act->setCheckable(true);
-    act->setChecked(ossia::contains(pad->cuts, other->id));
+    act->setData(other->id);
   }
+
+  const auto update = [this, id, itself, none, each, &menu] {
+    const auto pad = m_model.pad(id);
+    if(!pad)
+      return;
+    itself->setChecked(pad->cutsItself);
+    none->setEnabled(!pad->cuts.empty());
+    each->setEnabled(cutEachOther(m_model.pads(), id) != m_model.pads());
+    for(auto act : menu.actions())
+      if(const auto other = act->data(); other.isValid())
+        act->setChecked(ossia::contains(pad->cuts, other.toInt()));
+  };
+  update();
+  con(m_model, &Model::padsChanged, &menu, update);
+  // Several are chosen: it closes with Escape or a click beside it
+  menu.installEventFilter(new StaysOpen{menu});
 }
 
 void Presenter::fillGateMenu(QMenu& menu, int32_t id)
