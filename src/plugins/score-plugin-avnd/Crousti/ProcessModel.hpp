@@ -288,18 +288,11 @@ public:
     std::vector<Process::BypassPorts> res;
     if constexpr(bypass.routes.size() > 1)
     {
-      // The execution passes one input of each type, to one output
       const auto first = bypassPorts();
-      const auto passes = [](const Process::BypassPorts& p, Process::PortType type) {
-        return p.inlet->type() == type;
-      };
       res.reserve(bypass.routes.size() - 1);
       for(const auto& route : bypass.routes)
-        if(const auto ports = bypassPortsOf(route))
-          if(const auto type = ports->inlet->type();
-             !passes(*first, type)
-             && !ossia::any_of(res, [&](const auto& p) { return passes(p, type); }))
-            res.push_back(*ports);
+        if(const auto ports = bypassPortsOf(route); ports && ports != first)
+          res.push_back(*ports);
     }
     return res;
   }
