@@ -641,7 +641,8 @@ public:
   //!
   //! Of a launcher: firstNote, the MIDI note, from 0 to 127, which launches the
   //! first scene when it comes in the "Notes" inlet, the next notes launch the
-  //! next scenes; recording: what is launched is written in tracks once the
+  //! next scenes; followsScenes: without it, the scenes launched elsewhere do not touch
+  //! its clips; recording: what is launched is written in tracks once the
   //! recording or the score stops. They go next to the launcher: only one that is
   //! directly in an interval records. This one is not an undo step.
   //!

@@ -203,7 +203,10 @@ bool EditJsContext::readClipSettings(QObject* obj, QVariantMap& res)
   }
   if(auto launcher = qobject_cast<Clips::Launcher::Model*>(obj))
   {
-    res = {{"firstNote", launcher->firstNote()}, {"recording", launcher->recording()}};
+    res
+        = {{"firstNote", launcher->firstNote()},
+           {"followsScenes", launcher->followsScenes()},
+           {"recording", launcher->recording()}};
     return true;
   }
   auto clip = qobject_cast<Clips::TrackClip*>(obj);
@@ -242,11 +245,15 @@ bool EditJsContext::changeClipSettings(QObject* obj, const QJSValue& settings)
   if(auto launcher = qobject_cast<Clips::Launcher::Model*>(obj))
   {
     auto doc = ctx();
-    if(!doc || !checkOptions(settings, "set", {"firstNote", "recording"}))
+    if(!doc || !checkOptions(settings, "set", {"firstNote", "followsScenes", "recording"}))
       return true;
     const bool records = settings.hasProperty("recording");
     const auto recording = records ? boolean("recording") : std::nullopt;
     if(records && !recording)
+      return true;
+    const bool follow = settings.hasProperty("followsScenes");
+    const auto follows = follow ? boolean("followsScenes") : std::nullopt;
+    if(follow && !follows)
       return true;
     if(recording.value_or(false) && !launcher->canRecord())
     {
@@ -255,6 +262,7 @@ bool EditJsContext::changeClipSettings(QObject* obj, const QJSValue& settings)
                 .arg(describeObject(launcher)));
       return true;
     }
+    Clips::EditBuilder edit{*doc};
     if(settings.hasProperty("firstNote"))
     {
       const auto v = settings.property("firstNote");
@@ -265,13 +273,17 @@ bool EditJsContext::changeClipSettings(QObject* obj, const QJSValue& settings)
                   .arg(v.toString()));
         return true;
       }
-      Clips::EditBuilder edit{*doc};
       edit.setFirstNote(*launcher, *note);
-      if(auto res = edit.finish(); !res.empty())
-      {
-        auto [m, _] = macro(*doc);
+    }
+    auto res = edit.finish();
+    const bool changes = follows && *follows != launcher->followsScenes();
+    if(changes || !res.empty())
+    {
+      auto [m, _] = macro(*doc);
+      if(!res.empty())
         submit(*m, new Clips::Command::SetFirstNote{std::move(res)});
-      }
+      if(changes)
+        submit(*m, new Clips::SetFollowsScenes{*launcher, *follows});
     }
     if(recording)
       launcher->setRecording(*recording);
