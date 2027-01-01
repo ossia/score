@@ -1194,6 +1194,11 @@ score_add_gfx_test(output_window_visibility OutputWindowVisibility.cpp)
 target_link_libraries(test_gfx_output_window_visibility PRIVATE score_plugin_deviceexplorer)
 target_link_libraries(test_gfx_window_device_graph_stall PRIVATE score_plugin_deviceexplorer)
 
+# The VSync setting reaches the windows already open, and only one of several
+# OpenGL windows waits for its display.
+score_add_gfx_test(window_vsync WindowVSync.cpp)
+target_link_libraries(test_gfx_window_vsync PRIVATE score_plugin_deviceexplorer)
+
 # A window device whose saved position is on no screen still opens on one.
 score_add_gfx_test(window_device_offscreen_position WindowDeviceOffscreenPosition.cpp)
 target_link_libraries(test_gfx_window_device_offscreen_position PRIVATE score_plugin_deviceexplorer)

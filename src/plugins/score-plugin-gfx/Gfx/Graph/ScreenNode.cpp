@@ -65,6 +65,10 @@
 
 namespace score::gfx
 {
+#if defined(__APPLE__)
+void setMetalDisplaySync(QWindow& window, bool sync);
+#endif
+
 namespace
 {
 // The D3D debug layer and the RHI debug markers were gated on NDEBUG, which
@@ -1486,9 +1490,55 @@ void ScreenNode::updateGraphicsAPI(GraphicsApi api)
       if(this->m_window->state->samples != samples_request)
       {
         destroyOutput();
+        return;
       }
+      updateVSync();
     }
   }
+}
+
+void ScreenNode::updateVSync()
+{
+  if(!m_swapChain)
+    return;
+
+  const bool vsync = score::AppContext().settings<Gfx::Settings::Model>().getVSync();
+  if(m_swapChain->flags().testFlag(QRhiSwapChain::NoVSync) == !vsync)
+    return;
+
+  switch(m_window->state->rhi->backend())
+  {
+    case QRhi::OpenGLES2:
+      // Window sets the interval at each frame.
+      return;
+
+    case QRhi::D3D11:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    case QRhi::D3D12:
+#endif
+      // DXGI refuses to change the tearing flag in a resize, and before Qt 6.9 a
+      // destroyed swap chain cannot be created again safely: rebuild the output.
+      destroyOutput();
+      return;
+
+    default:
+      break;
+  }
+
+  m_swapChain->setFlags(m_swapChain->flags().setFlag(QRhiSwapChain::NoVSync, !vsync));
+#if defined(__APPLE__)
+  if(m_window->state->rhi->backend() == QRhi::Metal)
+  {
+    // Qt turns the synchronization of the layer off, but never on again.
+    setMetalDisplaySync(*m_window, vsync);
+    m_window->m_swapInterval = vsync ? 1 : 0;
+    return;
+  }
+#endif
+
+  // The next frame resizes the swap chain, which applies the flag, and tries again
+  // if that fails.
+  m_window->m_newlyExposed = true;
 }
 
 void ScreenNode::setVSyncCallback(std::function<void ()> f)

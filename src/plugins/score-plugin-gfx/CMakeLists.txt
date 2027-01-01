@@ -826,12 +826,14 @@ elseif(APPLE)
     Gfx/CameraDevice.avf.mm
     Gfx/Graph/RhiBufferCopyMetal.mm
     Gfx/Graph/RhiClearBufferMetal.mm
+    Gfx/Graph/WindowMetal.mm
   )
 
   set_source_files_properties(
     Gfx/CameraDevice.avf.mm
     Gfx/Graph/RhiBufferCopyMetal.mm
     Gfx/Graph/RhiClearBufferMetal.mm
+    Gfx/Graph/WindowMetal.mm
     PROPERTIES
       SKIP_UNITY_BUILD_INCLUSION 1
   )

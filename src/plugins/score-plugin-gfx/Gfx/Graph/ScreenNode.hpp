@@ -77,6 +77,9 @@ struct SCORE_PLUGIN_GFX_EXPORT ScreenNode : OutputNode
   std::function<void(bool)> onVisibilityChanged;
 
 private:
+  // Applies a change of the VSync setting to the live swap chain.
+  void updateVSync();
+
   // Frees this output's QRhi device and everything built on it (swap chain,
   // depth-stencil, render pass descriptor, registry), keeping the window.
   void releaseDevice();
