@@ -600,6 +600,55 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "A take in a clip that plays is at the position of the clip",
+    "[recording][clips][launcher]")
+{
+  inApp([](Fixture& f) {
+    QTemporaryDir dir;
+    const int rate = f.app.settings<Audio::Settings::Model>().getRate();
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, rate, rate * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    auto& launcher = f.add<Clips::Launcher::Model>();
+    Clips::EditBuilder edit{f.ctx};
+    const auto lane = addLane(edit, launcher);
+    const auto id = edit.create(
+        launcher, lane, Id<Process::Scene>{1}, TimeVal::fromMsecs(10000));
+    CommandDispatcher<>{f.ctx.commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    auto& content = launcher.clips.at(id).content();
+
+    f.play();
+    spin(700);
+    Clips::Launcher::launch(launcher, {.clip = id, .quantization = 0.});
+    const auto position = [&] {
+      return content.duration.playPercentage() * content.duration.defaultDuration().msec();
+    };
+    REQUIRE(spin_until([&] { return position() > 200.; }));
+
+    Recording::RecordOptions opt;
+    opt.takesInto = &content;
+    Recording::RecordSession session{f.ctx, opt};
+    REQUIRE(session.addSource(*sound.outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    const double earliest = position();
+    REQUIRE(session.start());
+    spin(400);
+    const double latest = position();
+    session.stop();
+    REQUIRE(spin_until([&] { return finished; }));
+    f.engine.execution().request_stop();
+    spin(200);
+    REQUIRE(session.takes().size() == 1);
+    REQUIRE(session.takes()[0].placed);
+    const double at = -session.takes()[0].placed->startOffset().msec();
+    CHECK(at >= earliest - 50.);
+    CHECK(at <= latest);
+  });
+}
+
 TEST_CASE("A take goes on past the default duration of an interval that still runs", "[recording][clips][audio][flexible]")
 {
   const bool armed = GENERATE(false, true);
