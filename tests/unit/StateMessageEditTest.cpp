@@ -31,6 +31,7 @@
 
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <QHeaderView>
 #include <QAbstractItemModel>
 #include <QAction>
 #include <QCoreApplication>
@@ -624,6 +625,46 @@ TEST_CASE("Folding, selection and place are kept when addresses come and go", "[
     // What was folded in it still is
     view.expand(rowOf(view.rows(), "lights:/stage/front"));
     CHECK_FALSE(view.isExpanded(rowOf(view.rows(), "spot.1")));
+  });
+}
+
+TEST_CASE("The columns stay where they are when a row goes", "[messages]")
+{
+  withMessages([](MessagesFixture& f) {
+    for(const auto look : {MessageTreeView::Look::Tree, MessageTreeView::Look::List})
+    {
+      CAPTURE(int(look));
+      // With the last ones, there is a scroll bar
+      std::vector<std::string> names;
+      names.reserve(12);
+      std::vector<std::pair<const char*, ossia::value>> all{
+          {"lights:/spot_with_a_rather_long_name", 1}};
+      for(int i = 0; i < 12; i++)
+        all.emplace_back(names.emplace_back("video:/n" + std::to_string(i)).c_str(), i);
+      f.add(all);
+      MessageTreeView view{f.state, nullptr, look};
+      view.resize(600, 200);
+      view.show();
+      score::test::settle();
+      const int width = view.header()->sectionSize(0);
+      const QAbstractItemView& sized = view;
+      REQUIRE(width >= sized.sizeHintForColumn(0));
+
+      select(view, {"lights:/spot_with_a_rather_long_name"});
+      view.removeSelected();
+      score::test::settle();
+      CHECK(sized.sizeHintForColumn(0) < width);
+      CHECK(view.header()->sectionSize(0) == width);
+      view.selectAll();
+      view.removeSelected();
+      score::test::settle();
+      REQUIRE(view.rows().rowCount() == 0);
+      f.add({{"a:/b", 1}});
+      score::test::settle();
+      CHECK(view.header()->sectionSize(0) < width);
+      view.selectAll();
+      view.removeSelected();
+    }
   });
 }
 

@@ -84,16 +84,22 @@ private:
     if(m_chosen || m_fitting)
       return;
     const QScopedValueRollback fitting{m_fitting, true};
-    const int wanted
-        = std::max(m_view.sizeHintForColumn(0), m_header.sectionSizeHint(0));
+    if(m_view.model()->rowCount() == 0)
+      m_wanted = 0;
+    m_wanted = std::max(
+        {m_wanted, m_view.sizeHintForColumn(0), m_header.sectionSizeHint(0)});
     const int least = m_header.minimumSectionSize();
-    const int room = m_header.viewport()->width()
-                     - std::max(least, m_header.viewport()->width() / 4);
-    m_header.resizeSection(0, std::max(least, std::min(wanted, room)));
+    const int width = std::min(
+        m_header.viewport()->width(),
+        m_view.contentsRect().width() - m_view.verticalScrollBar()->sizeHint().width());
+    const int room = width - std::max(least, width / 4);
+    m_header.resizeSection(0, std::max(least, std::min(m_wanted, room)));
   }
 
   QAbstractItemView& m_view;
   QHeaderView& m_header;
+  //! The widest that was there: the columns stay where they are when it goes
+  int m_wanted{};
   bool m_fitting{};
   bool m_chosen{};
 };
