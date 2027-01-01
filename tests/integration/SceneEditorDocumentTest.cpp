@@ -345,6 +345,71 @@ TEST_CASE("Scene Editor: a dropped file is one undo step", "[scene_editor][integ
   });
 }
 
+TEST_CASE("Scene Editor: a file that still loads is in the document", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString folder = canonical(dir.path());
+    write_file(folder + "/tri.obj", triangle_obj);
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, folder + "/scene.score"));
+    REQUIRE(stack.isAtSavedIndex());
+    const int before = stack.size();
+
+    // That it is loaded is said through the event loop, which does not run
+    // here: nothing is loaded yet for the editor.
+    dropFiles(*view, {folder + "/tri.obj"});
+    REQUIRE(assetNodes(*doc).size() == 1);
+    CHECK(assetNodes(*doc)[0]["Name"].toString() == "tri");
+    const double at = assetNodes(*doc)[0]["Position"].toArray()[1].toDouble();
+    CHECK(at > -1.);
+    CHECK(!stack.isAtSavedIndex());
+
+    REQUIRE(ctx.docManager.saveDocument(*doc));
+    CHECK(stack.isAtSavedIndex());
+    CHECK(stack.size() == before + 1);
+    auto* again = ctx.docManager.loadFile(ctx, folder + "/scene.score");
+    REQUIRE(again);
+    CHECK(assetNodes(*again).size() == 1);
+    if(again != doc)
+      ctx.docManager.forceCloseDocument(ctx, *again);
+
+    // Loaded: on its base, and that is not in the file that was saved.
+    REQUIRE(waitFor([&] {
+      return assetNodes(*doc)[0]["Position"].toArray()[1].toDouble() < at - 4.;
+    }));
+    CHECK(!stack.isAtSavedIndex());
+    CHECK(stack.size() == before + 2);
+
+    // One that was moved before it is loaded stays where it was put, and one
+    // whose adding was undone does not come back.
+    write_file(folder + "/moved.obj", triangle_obj);
+    dropFiles(*view, {folder + "/moved.obj"});
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    position[1]->setValue(7.);
+    QMetaObject::invokeMethod(position[1], "editingFinished");
+    write_file(folder + "/undone.obj", triangle_obj);
+    dropFiles(*view, {folder + "/undone.obj"});
+    stack.undo();
+    const int size = stack.size();
+    waitFor([] { return false; }, 1000);
+    CHECK(nodeNamed(*doc, "moved")["Position"].toArray()[1].toDouble() == 7.);
+    CHECK(nodeNamed(*doc, "undone").isEmpty());
+    CHECK(stack.size() == size);
+  });
+}
+
 TEST_CASE(
     "Scene Editor: a file that finishes loading during another edit waits for it",
     "[scene_editor][integration]")
@@ -376,20 +441,28 @@ TEST_CASE(
     REQUIRE(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 3.);
 
     // Loaded meanwhile: the move is still the edit in progress.
+    const auto height = [&] {
+      return assetNodes(*doc)[0]["Position"].toArray()[1].toDouble();
+    };
     waitFor([] { return false; }, 1000);
-    CHECK(assetNodes(*doc).empty());
-    CHECK(stack.size() == before);
+    REQUIRE(assetNodes(*doc).size() == 1);
+    const double at = height();
+    CHECK(at > -1.);
+    CHECK(stack.size() == before + 1);
 
-    // The box is left: the move, then the file, each an undo step of its own.
+    // The box is left: the move, then the file put on its base, each an undo
+    // step of its own.
     QMetaObject::invokeMethod(position[0], "editingFinished");
-    REQUIRE(waitFor([&] { return assetNodes(*doc).size() == 1; }));
-    CHECK(stack.size() == before + 2);
+    REQUIRE(waitFor([&] { return height() < at - 4.; }));
+    CHECK(stack.size() == before + 3);
     CHECK(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 3.);
     stack.undo();
-    CHECK(assetNodes(*doc).empty());
+    CHECK(height() == at);
     CHECK(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 3.);
     stack.undo();
     CHECK(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 0.);
+    stack.undo();
+    CHECK(assetNodes(*doc).empty());
   });
 }
 
@@ -485,11 +558,16 @@ TEST_CASE("Scene Editor: what is typed is for the node it is typed for", "[scene
     QMetaObject::invokeMethod(name, "editingFinished");
     CHECK(name->text() == "Light");
 
-    // A file dropped before finishes loading: its node is made, and the
-    // field stays on the node whose name is being typed.
+    // A file is dropped, and finishes loading: the field stays on the node
+    // whose name is being typed.
+    type(name, "La");
     dropFiles(*view, {file});
+    CHECK(name->text() == "La");
     type(name, "Lam");
-    REQUIRE(waitFor([&] { return assetNodes(*doc).size() == 1; }));
+    REQUIRE(waitFor([&] {
+      return assetNodes(*doc).size() == 1
+             && assetNodes(*doc)[0]["Position"].toArray()[1].toDouble() < -3.;
+    }));
     CHECK(name->text() == "Lam");
     type(name, "Lamp");
     QMetaObject::invokeMethod(name, "editingFinished");
@@ -1279,9 +1357,12 @@ TEST_CASE(
 
     // Both files dropped, loaded, and resting on their points.
     dropFiles(*view, {inside, outside});
-    REQUIRE(waitFor([&] { return assetNodes(*doc).size() == 2; }));
-    for(const auto& n : assetNodes(*doc))
-      CHECK(n["Position"].toArray()[1].toDouble() < -3.);
+    REQUIRE(waitFor([&] {
+      int resting = 0;
+      for(const auto& n : assetNodes(*doc))
+        resting += n["Position"].toArray()[1].toDouble() < -3.;
+      return resting == 2;
+    }));
 
     auto stored = [&](const QString& name) { return nodeNamed(*doc, name)["Asset"].toString(); };
     // The one in the project folder is stored relative to it, and found from

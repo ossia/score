@@ -809,11 +809,9 @@ Editor::~Editor()
 
 void Editor::closeEvent(QCloseEvent* event)
 {
-  // Nothing done here is lost: what is being typed or dragged, and the files
-  // that still load.
+  // Nothing done here is lost: what is being typed or dragged.
   finishTyping();
-  closeEdit();
-  placeAll();
+  commit();
   QWidget::closeEvent(event);
 }
 
@@ -897,8 +895,9 @@ void Editor::apply(const SceneData& scene, bool ongoing)
 {
   // An edit made at once is a command of its own, made from the scene as it is
   // now: the one of a drag only keeps the last scene it is given, not what
-  // else goes away with a node (its cables).
-  const bool closed = !ongoing && closeEdit();
+  // else goes away with a node (its cables). Nor does a drag go on with the
+  // edit that added files.
+  const bool closed = (!ongoing || m_placing >= 0) && closeEdit();
   // Otherwise nothing changed, and there is nothing to undo.
   if(m_pending || scene != m_model.scene())
   {
@@ -929,6 +928,7 @@ void Editor::openEdit()
 void Editor::editIsOver()
 {
   m_pending = false;
+  m_placing = -1;
   disconnect(m_aboutToChange);
 }
 
@@ -1000,6 +1000,11 @@ void Editor::select(int32_t id)
   if(id != m_selected)
     finishTyping();
   commit();
+  show(id);
+}
+
+void Editor::show(int32_t id)
+{
   m_selected = m_model.scene().find(id) ? id : -1;
   m_view->setSelected(m_selected);
   // The row of the tree, without the tree telling us back.
@@ -1284,95 +1289,136 @@ bool Editor::eventFilter(QObject* watched, QEvent* event)
   return QWidget::eventFilter(watched, event);
 }
 
+namespace
+{
+//! Its base on the point the node is at, centred on it: a file's origin can
+//! be anywhere, and half of it under the floor is rarely what is meant.
+void restOnBase(SceneNode& n, const LoadedAsset& asset)
+{
+  if(!asset.hasBounds())
+    return;
+  const QVector3D lo = asset.boundsMin, hi = asset.boundsMax;
+  n.position -= QVector3D{0.5f * (lo.x() + hi.x()), lo.y(), 0.5f * (lo.z() + hi.z())};
+}
+}
+
 void Editor::addAssets(const QStringList& files, QVector3D at)
 {
   if(files.isEmpty())
     return;
-  std::vector<AddedFile> added;
+  closeEdit();
+  SceneData s = m_model.scene();
   QVector3D pos = at;
+  int32_t first = -1, last = -1;
+  bool loading = false;
+  std::shared_ptr<const LoadedAsset> asset;
   for(const QString& file : files)
   {
+    last = s.add(NodeKind::Asset);
+    if(first < 0)
+      first = last;
+    auto* n = s.find(last);
     // As the document stores it: from its folder when the file is in it.
-    const QString stored = score::relativizeFilePath(file, m_context);
-    added.push_back({stored, pos, AssetCache::instance().get(assetFile(stored))});
+    n->assetPath = score::relativizeFilePath(file, m_context);
+    n->position = pos;
+    // The file's name, kept free among the nodes.
+    const QString base = QFileInfo{assetFile(n->assetPath)}.completeBaseName();
+    if(!base.isEmpty())
+    {
+      n->name.clear();
+      n->name = s.freeName(base);
+    }
     // Several files: side by side rather than one in another.
     pos += QVector3D{1.5f, 0.f, 0.f};
+    asset = AssetCache::instance().get(assetFile(n->assetPath));
+    if(asset)
+    {
+      restOnBase(*n, *asset);
+    }
+    else
+    {
+      m_adding.push_back(*n);
+      loading = true;
+    }
   }
-  m_adding.push_back(std::move(added));
-  // Those that are loaded already are there at once.
-  placeLoaded();
+  // While files load, the edit that adds their nodes goes on, so that it ends
+  // with each on its base. Anything else that is done ends it before.
+  apply(s, loading);
+  if(loading)
+  {
+    m_placing = first;
+    m_context.document.commandStack().enableActions();
+  }
+  // The fields and the view stay on the node a value is being typed for.
+  if(!isTyping())
+  {
+    show(last);
+    if(asset)
+      frameIfFar(*asset);
+  }
+  if(!loading)
+    placeLoaded();
 }
 
 bool Editor::placeLoaded()
 {
-  for(auto& drop : m_adding)
-    for(auto& f : drop)
-      if(!f.asset)
-        f.asset = AssetCache::instance().get(assetFile(f.path));
-  // Not into an edit in progress (a drag, a run of steps in a number box):
-  // commit() comes back here.
-  if(m_adding.empty() || m_pending)
+  // Not into another edit in progress (a drag, a run of steps in a number
+  // box): commit() comes back here.
+  if(m_pending && m_placing < 0)
     return false;
-  const auto waiting
-      = std::stable_partition(m_adding.begin(), m_adding.end(), [](const auto& drop) {
-    return std::all_of(drop.begin(), drop.end(), [](const AddedFile& f) {
-      return bool(f.asset);
-    });
-  });
-  if(waiting == m_adding.begin())
-    return false;
-  const std::vector<std::vector<AddedFile>> loaded(
-      std::make_move_iterator(m_adding.begin()), std::make_move_iterator(waiting));
-  m_adding.erase(m_adding.begin(), waiting);
-  place(loaded);
-  return true;
-}
-
-void Editor::placeAll()
-{
-  if(!m_adding.empty())
-    place(std::exchange(m_adding, {}));
-}
-
-void Editor::place(const std::vector<std::vector<AddedFile>>& drops)
-{
   SceneData s = m_model.scene();
-  int32_t last = -1;
-  bool frameIt = false;
-  for(const auto& drop : drops)
-    for(const AddedFile& f : drop)
+  bool waiting = false;
+  std::shared_ptr<const LoadedAsset> selected;
+  std::erase_if(m_adding, [&](const SceneNode& added) {
+    // Of the edit in progress only.
+    if(m_pending && added.id < m_placing)
+      return false;
+    const auto asset = AssetCache::instance().get(assetFile(added.assetPath));
+    if(!asset)
     {
-      last = s.add(NodeKind::Asset);
-      auto* n = s.find(last);
-      n->assetPath = f.path;
-      n->position = f.at;
-      // The file's name, kept free among the nodes.
-      const QString base = QFileInfo{assetFile(f.path)}.completeBaseName();
-      if(!base.isEmpty())
-      {
-        n->name.clear();
-        n->name = s.freeName(base);
-      }
-      const auto& asset = f.asset;
-      if(asset && asset->hasBounds())
-      {
-        // Its base on the point, centred on it: a file's origin can be
-        // anywhere, and half of it under the floor is rarely what is meant.
-        const QVector3D lo = asset->boundsMin, hi = asset->boundsMax;
-        n->position = f.at - QVector3D{0.5f * (lo.x() + hi.x()), lo.y(), 0.5f * (lo.z() + hi.z())};
-        // Far larger or smaller than what the view shows (other units): the
-        // view goes to it rather than leaving it out of sight.
-        const float radius = 0.5f * (hi - lo).length();
-        const float shown = 0.5f * m_view->camera().heightAtTarget();
-        frameIt = radius > 4.f * shown || radius < shown / 60.f;
-      }
+      waiting = true;
+      return false;
     }
-  apply(s, false);
-  // The fields and the view stay on the node a value is being typed for.
-  if(isTyping())
+    // Where it was dropped still: not one that was moved since, or undone.
+    auto* n = s.find(added.id);
+    if(n && n->assetPath == added.assetPath && n->parent == added.parent
+       && n->position == added.position && n->rotation == added.rotation
+       && n->scale == added.scale)
+    {
+      restOnBase(*n, *asset);
+      if(n->id == m_selected)
+        selected = asset;
+    }
+    return true;
+  });
+  const bool changed = s != m_model.scene();
+  if(m_pending)
+  {
+    if(changed)
+      m_dispatcher.submit<SetSceneEditorScene>(m_model, s);
+    if(!waiting)
+      commit();
+    else
+      m_context.document.commandStack().enableActions();
+  }
+  else if(changed)
+  {
+    apply(s, false);
+  }
+  if(selected && !isTyping())
+    frameIfFar(*selected);
+  return changed;
+}
+
+void Editor::frameIfFar(const LoadedAsset& asset)
+{
+  if(!asset.hasBounds())
     return;
-  select(last);
-  if(frameIt)
+  // Far larger or smaller than what the view shows (other units): the view
+  // goes to it rather than leaving it out of sight.
+  const float radius = 0.5f * (asset.boundsMax - asset.boundsMin).length();
+  const float shown = 0.5f * m_view->camera().heightAtTarget();
+  if(radius > 4.f * shown || radius < shown / 60.f)
     m_view->frame();
 }
 

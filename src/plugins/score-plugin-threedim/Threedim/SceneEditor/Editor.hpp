@@ -49,15 +49,6 @@ public:
   ~Editor() override;
 
 private:
-  //! A file added to the scene, and where it goes.
-  struct AddedFile
-  {
-    QString path;
-    QVector3D at;
-    //! Null while it loads.
-    std::shared_ptr<const LoadedAsset> asset;
-  };
-
   //! Applies a scene: as part of an ongoing edit (a drag), or at once, as an
   //! undo step of its own.
   void apply(const SceneData& scene, bool ongoing);
@@ -83,6 +74,8 @@ private:
   void finishTyping();
 
   void select(int32_t id);
+  //! The same, without ending the edit in progress.
+  void show(int32_t id);
   void refreshTree();
   void refreshProperties();
   void addNode(NodeKind kind);
@@ -101,13 +94,10 @@ private:
   void publish();
   //! The file a path stored in an Asset node names.
   QString assetFile(const QString& stored) { return m_files(stored); }
-  //! Makes the nodes of the files that were added and are loaded by now,
-  //! each resting on its point; true when it made some.
+  //! Rests the nodes of the files that are loaded by now on the point they
+  //! were added at; true when it moved some.
   bool placeLoaded();
-  //! The same without waiting: those that still load have no size yet, and go
-  //! where they were dropped.
-  void placeAll();
-  void place(const std::vector<std::vector<AddedFile>>& drops);
+  void frameIfFar(const LoadedAsset& asset);
   void closeEvent(QCloseEvent*) override;
   bool eventFilter(QObject* watched, QEvent* event) override;
   bool event(QEvent* event) override;
@@ -140,10 +130,11 @@ private:
   //! The process was playing when it last looked.
   bool m_liveRunning{false};
   SceneBuilder m_builder;
-  //! Files added to the scene and still loading, one list per drop. Their
-  //! nodes are made once the files of one drop are all loaded and their size
-  //! is known: adding them is then one edit, and one undo step.
-  std::vector<std::vector<AddedFile>> m_adding;
+  //! The nodes of the files that still load, as they were added: in the
+  //! document at once, and put on their base when their size is known.
+  std::vector<SceneNode> m_adding;
+  //! The first node the edit in progress added, when it adds files.
+  int32_t m_placing{-1};
   QComboBox* m_shading{};
   QCheckBox* m_scaleLink{};
   QTreeWidget* m_tree{};
