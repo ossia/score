@@ -275,6 +275,8 @@ public:
   /// The same for the copies into the per-instance array and the cloud rows.
   void noteInstanceGpuCopies(uint64_t n) noexcept { m_instanceGpuCopies += n; }
   uint64_t instanceGpuCopies() const noexcept { return m_instanceGpuCopies; }
+  /// Uploads from memory into mesh slabs so far, one per stream of a mesh.
+  uint64_t meshUploads() const noexcept { return m_meshUploads; }
 
   /// What the preprocessors of this registry did so far when their scene
   /// changed. For tests and diagnostics: a scene in which one thing moves
@@ -967,6 +969,7 @@ private:
   uint64_t m_contentSerial{0};
   uint64_t m_slotUploads{0};
   uint64_t m_meshGpuCopies{0};
+  uint64_t m_meshUploads{0};
   uint64_t m_instanceGpuCopies{0};
   SceneWorkStats m_sceneWork{};
 

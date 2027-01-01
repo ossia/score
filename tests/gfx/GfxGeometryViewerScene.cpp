@@ -10,7 +10,10 @@
 #include <Threedim/Light.hpp>
 #include <Threedim/Primitive.hpp>
 #include <Threedim/SceneEditor/Node.hpp>
+#include <Threedim/SceneEditor/SceneBuilder.hpp>
 
+#include <Gfx/Graph/GpuResourceRegistry.hpp>
+#include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 
 #include <Crousti/CpuAnalysisNode.hpp>
@@ -737,4 +740,81 @@ TEST_CASE(
   CAPTURE(got[0], got[1], got[2]);
   // Up to the pixels at the very edge.
   CHECK(differing(points.img, quads.img) < 40);
+}
+
+TEST_CASE(
+    "Scene Editor: a node that moves uploads no mesh", "[gfx][threedim][scene_editor]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  bool skipped = false;
+  std::string error;
+  // Uploads so far: of the first scene, after moves, after one more shape.
+  uint64_t first = 0, moved = 0, added = 0;
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    const QString vs = dir.filePath("lights.vs"), fs = dir.filePath("lights.fs");
+    for(auto [path, text] : {std::pair{vs, lights_vs}, std::pair{fs, lights_fs}})
+    {
+      QFile f{path};
+      if(!f.open(QIODevice::WriteOnly) || f.write(text) <= 0)
+      {
+        error = "cannot write the shader";
+        return;
+      }
+    }
+    using namespace Gfx::SceneEditor;
+    SceneData scene = SceneData::defaultScene();
+    SceneBuilder builder;
+    auto mailbox = std::make_shared<SceneMailbox>();
+    mailbox->set(builder.buildWithInputs(scene));
+
+    GfxPipeline p;
+    auto ed = std::make_unique<Gfx::SceneEditor::Node>(mailbox);
+    auto* edNode = ed.get();
+    const int editor = p.addNode(std::move(ed));
+    const int prep = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(editor < 0 || prep < 0 || raster < 0)
+    {
+      error = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(edNode->output[0], p.nodeSceneIn(prep, 0));
+    p.wire(p.nodeGeometryOut(prep, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({32, 32});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      error = skipped ? std::string{} : p.error();
+      return;
+    }
+    const auto uploads = [&]() -> uint64_t {
+      p.render(4);
+      for(auto& [rl, r] : p.node(raster)->renderedNodes)
+        if(rl)
+          return rl->registry().meshUploads();
+      return 0;
+    };
+    first = uploads();
+    for(int i = 0; i < 3; i++)
+    {
+      for(auto& n : scene.nodes)
+        n.position += QVector3D{0.5f, 0.f, 0.f};
+      mailbox->set(builder.buildWithInputs(scene));
+      moved = uploads();
+    }
+    scene.add(NodeKind::Torus);
+    mailbox->set(builder.buildWithInputs(scene));
+    added = uploads();
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << error);
+  REQUIRE(error.empty());
+  REQUIRE(first > 0);
+  CHECK(moved == first);
+  CHECK(added > moved);
 }

@@ -763,7 +763,11 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/GeometryViewer/SceneDrawer.cpp"
       "${_threedim}/GeometryViewer/CloudPoints.cpp"
       "${_threedim}/GeometryViewer/SceneSummary.cpp"
+      "${_threedim}/SceneEditor/AssetCache.cpp"
       "${_threedim}/SceneEditor/Node.cpp"
+      "${_threedim}/SceneEditor/SceneBuilder.cpp"
+      "${_threedim}/SceneEditor/SceneData.cpp"
+      "${_threedim}/SceneEditor/ViewGeometry.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim)
 endif()

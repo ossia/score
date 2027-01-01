@@ -309,7 +309,9 @@ TEST_CASE("Scene Editor index: what the scene says node by node", "[scene_editor
   REQUIRE(index.find(1) == -1);
 }
 
-TEST_CASE("Scene Editor index: ten times the nodes is about ten times the work", "[scene_editor]")
+// Not run by default, as a busy machine changes the result:
+// `test_threedim_scene_editor "[.bench]"`.
+TEST_CASE("Scene Editor index: ten times the nodes is about ten times the work", "[.bench]")
 {
   ensureApp();
   // The best of a few runs, against a bound far from both what is expected
@@ -450,7 +452,8 @@ TEST_CASE("Scene Editor scene, as the render graph flattens it", "[scene_editor]
   (void)sphere;
 }
 
-TEST_CASE("Scene Editor: moving a node re-uploads no mesh", "[scene_editor]")
+// That nothing is uploaded then is in tests/gfx/GfxGeometryViewerScene.cpp.
+TEST_CASE("Scene Editor: a node that moves keeps its mesh and its material", "[scene_editor]")
 {
   SceneData s = SceneData::defaultScene();
   SceneBuilder builder;
