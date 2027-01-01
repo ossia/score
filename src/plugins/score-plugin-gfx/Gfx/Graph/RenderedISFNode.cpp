@@ -439,7 +439,7 @@ void main ()
         Sampler{last_sampler->sampler, colour[0]}, Sampler{m_depthCopySampler, depth[0]}};
     auto pip = score::gfx::buildPipelineWithState(
         renderer, renderer.defaultTriangle(), vertexS, fragmentS, renderTarget, nullptr,
-        m_materialUBO, samplers1, {}, depthCopyState(lastPassState()), 0, false, 3,
+        m_materialUBO, samplers1, {}, depthCopyState(lastPassState()), 0, 3,
         {&blend, 1});
     ret.first = Pass{renderTarget, pip, nullptr};
     ret.second = ret.first;
@@ -556,7 +556,7 @@ std::pair<Pass, Pass> RenderedISFNode::createPass(
           mainSamplers,
           extras,
           eff_state,
-          n.descriptor().multiview_count, false, m_firstSamplerBinding,
+          n.descriptor().multiview_count, m_firstSamplerBinding,
           {blends.data(), (std::size_t)blends.size()});
 
       ret.first = Pass{renderTarget, pip, pubo};
