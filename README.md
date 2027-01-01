@@ -22,6 +22,10 @@ Releases are available for [Windows, Linux (via AppImage) and macOS](https://git
 * macOS: open the `.dmg` and drop `ossia score.app` in Applications.
 * Linux: make executable (right click -> permissions or `chmod +x`) and run the AppImage.
 
+## Video mixing and network streams
+
+ossia score can composite and mix multiple video sources on the GPU. Support for network-stream ingress and egress through FFmpeg and GStreamer is still being expanded, so protocol availability and readiness vary by release and build. Check the [score documentation](https://ossia.io/score-docs/) and release notes for the video and streaming features supported by your version.
+
 ## Build status
 
 | Platform                          | Status                                                                                                                                                                           |
