@@ -655,6 +655,7 @@ TEST_CASE("in a node the edit actions are for its messages", "[messages][gui]")
     r.view = view;
     r.click({view->x(r.proc->messages().front().date), View::headerHeight / 2.});
     REQUIRE(view->selection().size() == 2);
+    const auto processes = score::test::base_interval(*r.doc).processes.size();
 
     auto* edited = pres->editedLayer();
     REQUIRE(edited);
@@ -664,7 +665,7 @@ TEST_CASE("in a node the edit actions are for its messages", "[messages][gui]")
     CHECK(r.proc->messages().size() == 4);
     // Nothing selected: not the process either
     CHECK(edited->remove());
-    CHECK(score::test::base_interval(*r.doc).processes.size() == 1);
+    CHECK(score::test::base_interval(*r.doc).processes.size() == processes);
     delete root;
   });
 }
