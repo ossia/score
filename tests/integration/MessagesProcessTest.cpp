@@ -411,6 +411,31 @@ TEST_CASE("copied messages keep their dates, addresses and kinds", "[messages][c
   });
 }
 
+TEST_CASE("messages pasted in another document leave their objects", "[messages][clipboard]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    auto& p = messagesIn(*doc);
+    auto m = at(100, "score:/a", 1.f);
+    m.message.address.address.anchor
+        = std::make_shared<const State::Anchor>(State::Anchor{
+            score::IDocument::unsafe_path(score::test::base_interval(*doc)), {}});
+    p.apply(addMessages(p, {m}));
+    REQUIRE(p.lanes()[0].address.address.anchored());
+    QMimeData mime;
+    toMimeData(p, std::vector<int64_t>{0}, mime);
+
+    const auto here = fromMimeData(mime, doc->context());
+    REQUIRE(here.size() == 1);
+    CHECK(here[0].message.address.address.anchored());
+    auto* other = score::test::new_document(app);
+    const auto there = fromMimeData(mime, other->context());
+    REQUIRE(there.size() == 1);
+    CHECK(!there[0].message.address.address.anchored());
+    CHECK(there[0].message.address == here[0].message.address);
+  });
+}
+
 TEST_CASE("a muted address stays muted where it is pasted", "[messages][clipboard]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& app) {

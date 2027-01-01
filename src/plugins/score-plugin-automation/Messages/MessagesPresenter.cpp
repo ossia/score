@@ -173,7 +173,7 @@ TimeVal Presenter::snapped(TimeVal t, bool follows) const
 
 bool Presenter::insert(const QMimeData& mime, TimeVal date)
 {
-  auto messages = fromMimeData(mime);
+  auto messages = fromMimeData(mime, context().context);
   for(auto& m : messages)
     m.date = m.date + date;
   return submitOver(addMessages(model(), messages));

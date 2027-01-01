@@ -90,6 +90,10 @@ toMimeData(const ProcessModel& p, std::span<const int64_t> messages, QMimeData& 
 //! What toMimeData put, else states (messages, parameters of the explorer,
 //! a part of a scenario): dated from the first one
 SCORE_PLUGIN_AUTOMATION_EXPORT DatedMessages fromMimeData(const QMimeData& mime);
+//! To be put in this document: what comes from another one is found by its
+//! address, not by the object that was there
+SCORE_PLUGIN_AUTOMATION_EXPORT DatedMessages
+fromMimeData(const QMimeData& mime, const score::DocumentContext& to);
 SCORE_PLUGIN_AUTOMATION_EXPORT bool canRead(const QMimeData& mime);
 
 //! The messages of an address as a value take file ("score-value-take"),

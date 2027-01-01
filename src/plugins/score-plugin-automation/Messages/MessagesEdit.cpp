@@ -8,6 +8,8 @@
 #include <Process/TimeValueSerialization.hpp>
 #include <Process/ValueTakeFile.hpp>
 
+#include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/tree/TreeNodeSerialization.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
@@ -390,6 +392,8 @@ void toMimeData(
   r.stream.StartObject();
   r.obj["Addresses"] = lanes;
   r.obj["Messages"] = list;
+  r.obj["OriginDocument"] = score::IDocument::copyOrigin(
+      score::IDocument::documentContext(p).document);
   r.stream.EndObject();
   mime.setData(score::mime::timedmessages(), r.toByteArray());
 
@@ -472,6 +476,33 @@ DatedMessages fromMimeData(const QMimeData& mime)
   {
     r = fromScenario(mime.data(score::mime::scenariodata()));
   }
+  return r;
+}
+
+static bool copiedFrom(const QMimeData& mime, const score::DocumentContext& ctx)
+{
+  for(const auto format : {score::mime::timedmessages(), score::mime::scenariodata()})
+  {
+    if(!mime.hasFormat(format))
+      continue;
+    const auto doc = readJson(mime.data(format));
+    if(!doc.IsObject())
+      return false;
+    const auto it = doc.FindMember("OriginDocument");
+    return it != doc.MemberEnd() && it->value.IsString()
+           && QString::fromUtf8(it->value.GetString())
+                  == score::IDocument::copyOrigin(ctx.document);
+  }
+  return false;
+}
+
+DatedMessages fromMimeData(const QMimeData& mime, const score::DocumentContext& to)
+{
+  auto r = fromMimeData(mime);
+  if(ossia::any_of(r, [](const auto& m) { return m.message.address.address.anchored(); })
+     && !copiedFrom(mime, to))
+    for(auto& m : r)
+      m.message.address.address.anchor.reset();
   return r;
 }
 
