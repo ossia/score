@@ -2,6 +2,7 @@
 
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 
@@ -53,6 +54,8 @@ void ScriptableContents<Clip>::forget(const Content& c)
   clip.endEvent().components().remove(c.end);
   clip.startTimeSync().components().remove(c.startSync);
   clip.endTimeSync().components().remove(c.endSync);
+  clip.startState().components().remove(c.startState);
+  clip.endState().components().remove(c.endState);
 }
 
 template <typename Clip>
@@ -65,12 +68,14 @@ void ScriptableContents<Clip>::add(Clip& clip)
   };
   constexpr std::type_identity<LocalTree::ScriptableEvent> event;
   constexpr std::type_identity<LocalTree::ScriptableTimeSync> sync;
+  constexpr std::type_identity<LocalTree::ScriptableState> state;
   auto& model = clip.clip();
   const Content content{
       &clip,
       make(std::type_identity<LocalTree::ScriptableInterval>{}, model.content()),
       make(event, model.startEvent()), make(event, model.endEvent()),
-      make(sync, model.startTimeSync()), make(sync, model.endTimeSync())};
+      make(sync, model.startTimeSync()), make(sync, model.endTimeSync()),
+      make(state, model.startState()), make(state, model.endState())};
   if constexpr(std::is_base_of_v<LocalTree::AddressHolder, Clip>)
     LocalTree::announceReferrer(m_roots, clip);
   m_contents.push_back(content);
@@ -151,6 +156,8 @@ void ScriptableLauncher::readOnly(Published& p, ossia::val_type t)
 {
   auto& node = child(*p.node, "playing");
   p.children.push_back(&node);
+  LocalTree::tagNode(
+      m_roots, node, *p.object, p.member + QStringLiteral("playing"));
   p.playing = node.create_parameter(t);
   p.playing->set_access(ossia::access_mode::GET);
 }

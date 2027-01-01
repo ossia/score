@@ -8,6 +8,7 @@ namespace LocalTree
 {
 class ScriptableEvent;
 class ScriptableInterval;
+class ScriptableState;
 class ScriptableTimeSync;
 }
 
@@ -42,6 +43,8 @@ private:
     LocalTree::ScriptableEvent* end{};
     LocalTree::ScriptableTimeSync* startSync{};
     LocalTree::ScriptableTimeSync* endSync{};
+    LocalTree::ScriptableState* startState{};
+    LocalTree::ScriptableState* endState{};
   };
   static void forget(const Content& c);
   std::vector<Content> m_contents;

@@ -22,6 +22,7 @@
 #include <Scenario/Commands/Scenario/Deletions/RemoveSelection.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
+#include <Scenario/Commands/TimeSync/SetTrigger.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -802,6 +803,42 @@ TEST_CASE("clips are launched from score:/", "[integration][launcher][tree]")
     watched = &a;
     play.tick();
     CHECK(started == std::vector<int64_t>{0});
+  });
+}
+
+TEST_CASE("The states of a clip, and what reads that it plays, follow names", "[integration][launcher][tree]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& a = p.clip(0, 0, "Kick");
+    auto& b = p.clip(0, 1, "Snare");
+    p.submit<Process::SetProcessScriptable>(p.launcher, true);
+    const auto root = LocalTree::scriptableAddress(
+        static_cast<Process::ProcessModel&>(p.launcher));
+    REQUIRE(root.isSet());
+    const auto at = [&](const QString& path) {
+      const auto address = State::parseAddressAccessor(root.toString() + "/" + path);
+      REQUIRE(address);
+      return *address;
+    };
+    auto& tree = p.ctx.plugin<LocalTree::DocumentPlugin>();
+    for(auto state : {&b.clip().startState(), &b.clip().endState()})
+      p.submit<AddMessagesToState>(
+          *state, State::MessageList{{at("clips/Kick/launch"), true}});
+    p.submit<SetTrigger>(
+        b.clip().startTimeSync(),
+        *State::parseExpression(
+            QStringLiteral("{ %%1% == true }").arg(at("clips/Kick/playing").toString())));
+    process_events();
+    for(const QObject* o : std::initializer_list<const QObject*>{
+            &b.clip().startState(), &b.clip().endState(), &b.clip().startTimeSync()})
+      CHECK(ossia::contains(tree.referrers(a), o));
+
+    a.metadata().setName("Boom");
+    process_events();
+    const auto json = score::test::save_as_json(p.doc);
+    CHECK(json.contains("clips/Boom/playing"));
+    CHECK(!json.contains("clips/Kick/playing"));
   });
 }
 
