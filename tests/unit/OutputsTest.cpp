@@ -444,6 +444,53 @@ TEST_CASE("A Nodal shows its sound in its inputs and outputs", "[outputs][nodal]
   });
 }
 
+TEST_CASE("What comes to a Nodal goes to what takes it, or straight out", "[outputs][nodal][execution][live]")
+{
+  withPorts([](Fixture& f) {
+    auto& itv = score::test::base_interval(*f.doc);
+    Scenario::Command::Macro m{new Scenario::Command::DropChildProcesses, f.ctx};
+    auto& source = *m.createProcessInNewSlot(itv, ports_key, QStringLiteral(">audio"));
+    m.commit();
+    auto& nodal = addNodal(f);
+    cable(f, *source.outlets()[0], *nodal.inlet);
+    REQUIRE_FALSE(source.outlets()[0]->propagate());
+    CHECK(level(f) == Catch::Approx(level_of(0)));
+
+    Place place{f, In::Nodal, nullptr, &nodal};
+    auto& effect = place.add("audio>audio#1");
+    CHECK(level(f) == Catch::Approx(level_of(0) + level_of(1)));
+    const auto& inner = *nodal.portsNode(true)->outlets()[0];
+
+    SECTION("from the start")
+    {
+      cable(f, inner, *effect.inlets()[0]);
+      CHECK(level(f) == Catch::Approx(level_of(1)));
+      f.doc->commandStack().undo();
+      CHECK(level(f) == Catch::Approx(level_of(0) + level_of(1)));
+    }
+    SECTION("while it plays")
+    {
+      score::test::OfflinePlayback p{*f.doc};
+      const auto now = [&] {
+        p.play(3);
+        return p.last()[p.frames / 2];
+      };
+      CHECK(now() == Catch::Approx(level_of(0) + level_of(1)));
+      cable(f, inner, *effect.inlets()[0]);
+      CHECK(now() == Catch::Approx(level_of(1)));
+      f.doc->commandStack().undo();
+      CHECK(now() == Catch::Approx(level_of(0) + level_of(1)));
+      f.doc->commandStack().redo();
+      CHECK(now() == Catch::Approx(level_of(1)));
+    }
+    SECTION("through, once")
+    {
+      cable(f, inner, *nodal.portsNode(false)->inlets()[0]);
+      CHECK(level(f) == Catch::Approx(level_of(0) + level_of(1)));
+    }
+  });
+}
+
 namespace
 {
 //! Without the nodes of the ports
