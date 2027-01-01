@@ -5,12 +5,17 @@
 #include <Automation/AutomationModel.hpp>
 #include <Curve/CurveModel.hpp>
 #include <Curve/Segment/CurveSegmentModel.hpp>
+#include <Dataflow/Commands/EditConnection.hpp>
 #include <Messages/MessagesCommands.hpp>
 #include <Messages/MessagesEdit.hpp>
 #include <Recording/Takes/ConvertMessages.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
@@ -116,6 +121,27 @@ TEST_CASE("messages become automations and come back the same", "[messages][auto
       CHECK(std::abs(back[i].message.value.get<float>() - v) < 1e-5f);
     }
     CHECK(Recording::messagesOf(of("dev:/v@[1]")).size() == 2);
+
+    {
+      auto& a = of("dev:/a");
+      const auto converts = [&] {
+        Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+        return bool(Recording::automationToMessages(m, box, a));
+      };
+      a.setTween(true);
+      CHECK(!converts());
+      a.setTween(false);
+
+      auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+      CommandDispatcher<> disp{doc->context().commandStack};
+      disp.submit(new Dataflow::CreateCable{
+          model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
+          *a.outlet, *box.inlet});
+      CHECK(!a.outlet->cables().empty());
+      CHECK(!converts());
+      doc->commandStack().undo();
+      CHECK(Recording::canBeMessages(a));
+    }
 
     {
       Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};

@@ -53,8 +53,12 @@ SCORE_PLUGIN_RECORDING_EXPORT
 Messages::DatedMessages
 messagesOf(const Automation::ProcessModel& automation, double rate = convertedRate);
 
-//! An automation of `box` replaced by a Messages process. Nothing when it has
-//! no address.
+//! Not without an address, nor when its cables or the value that its tween
+//! starts from would be lost
+SCORE_PLUGIN_RECORDING_EXPORT
+bool canBeMessages(const Automation::ProcessModel& automation) noexcept;
+
+//! An automation of `box` replaced by a Messages process, if it can be.
 SCORE_PLUGIN_RECORDING_EXPORT
 Messages::ProcessModel* automationToMessages(
     Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,

@@ -293,10 +293,18 @@ Messages::DatedMessages messagesOf(const Automation::ProcessModel& automation, d
   return r;
 }
 
+bool canBeMessages(const Automation::ProcessModel& automation) noexcept
+{
+  return !automation.address().address.path.isEmpty() && !automation.tween()
+         && automation.outlet->cables().empty();
+}
+
 Messages::ProcessModel* automationToMessages(
     Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
     const Automation::ProcessModel& automation, double rate)
 {
+  if(!canBeMessages(automation))
+    return nullptr;
   const auto messages = messagesOf(automation, rate);
   if(messages.empty())
     return nullptr;
@@ -330,9 +338,11 @@ void addConvertEntries(QMenu& menu, QPointF scenePos, const Process::LayerContex
       if(automationToMessages(m, *box, *automation))
         m.commit();
     });
-    act->setEnabled(!automation->address().address.path.isEmpty());
+    act->setEnabled(canBeMessages(*automation));
     score::setHelp(
-        act, QObject::tr("Replaces the automation by the values it sends to its address"));
+        act, QObject::tr("Replaces the automation by the values it sends to its address. "
+                         "Not for a tween, which starts from the value of the moment, nor "
+                         "for an automation with cables."));
     return;
   }
 
