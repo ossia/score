@@ -120,6 +120,10 @@ struct RecordSession::Source
   bool placedAsPort{};
   //! Added to the dates of the live take: shown in the box the take goes to
   int64_t liveShift{};
+  //! From its box to the one the menu was opened on, when both play: a launched
+  //! clip does not play at its date in the document
+  static constexpr int64_t noShift = std::numeric_limits<int64_t>::min();
+  std::shared_ptr<std::atomic<int64_t>> playingShift;
   //! A sound card input: it arrives late, by the latency compensated
   bool hardwareInput{};
   int64_t latencyFrames{};
@@ -298,6 +302,19 @@ int64_t dateInDocument(const Scenario::IntervalModel& box)
       date += in->contentShift().impl;
   }
   return date;
+}
+
+//! Added to the dates of what `source` records to have them in `box`
+template <typename Source>
+int64_t shiftTo(
+    const Source& source, const Scenario::IntervalModel& box,
+    const RecordOptions& options)
+{
+  if(&box == options.takesInto && source.playingShift)
+    if(const auto shift = source.playingShift->load(std::memory_order_acquire);
+       shift != Source::noShift)
+      return shift;
+  return dateInDocument(*source.box) - dateInDocument(box);
 }
 
 //! Where playback starts for a date of what plays in `box`
@@ -815,7 +832,7 @@ void RecordSession::showLiveTakes()
     if(m_options.target == RecordOptions::Target::ThisBox && m_options.takesInto)
     {
       box = const_cast<Scenario::IntervalModel*>(m_options.takesInto.data());
-      s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
+      s->liveShift = shiftTo(*s, *box, m_options);
     }
     else if(host)
     {
@@ -905,6 +922,8 @@ void RecordSession::updateLiveTakes()
       changed.push_back(live);
       continue;
     }
+    if(s->playingShift && m_options.takesInto)
+      s->liveShift = shiftTo(*s, *m_options.takesInto, m_options);
     live->start = s->startDate() + s->liveShift;
     live->end = std::max(live->start, s->endDate() + s->liveShift);
     const auto bars = [&](double count) {
@@ -1048,6 +1067,19 @@ void RecordSession::createRecorders(bool atStart)
       m_observed.push_back(itv);
       ectx.executionQueue.enqueue([itv] { itv->add_observer(); });
     }
+
+    if(const auto* into = m_options.takesInto.data();
+       into && into != s->box && m_options.target == RecordOptions::Target::ThisBox)
+      if(auto* other = boxComponent(*exec, *into); other && other->OSSIAInterval())
+      {
+        s->playingShift = std::make_shared<std::atomic<int64_t>>(Source::noShift);
+        ectx.executionQueue.enqueue([shift = s->playingShift, from = comp->OSSIAInterval(),
+                                     to = other->OSSIAInterval()] {
+          if(const auto date = to->get_date(); date > ossia::Zero)
+            shift->store(
+                date.impl - from->get_date().impl, std::memory_order_release);
+        });
+      }
 
     s->rate = rate;
     if(s->hardwareInput)
@@ -1991,7 +2023,7 @@ bool RecordSession::placePasses(
     if(auto* other = takesBox(*macro))
       base = other;
   }
-  const int64_t shift = dateInDocument(*s.box) - dateInDocument(*base);
+  const int64_t shift = shiftTo(s, *base, m_options);
   const Scenario::IntervalModel* into = base;
   const bool ownBox
       = loops && !loopsFromStart(s, *base) && passes.front().start + shift > 0;
@@ -2578,7 +2610,7 @@ void RecordSession::place()
         else if(m_options.target == RecordOptions::Target::ThisBox)
           if(auto* other = takesBox(*macro))
             dest = other;
-        const int64_t shift = dateInDocument(*s->box) - dateInDocument(*dest);
+        const int64_t shift = shiftTo(*s, *dest, m_options);
         t.startDate += shift;
         t.endDate += shift;
         t.box = const_cast<Scenario::IntervalModel*>(dest);
