@@ -1591,6 +1591,7 @@ TEST_CASE("Every background's Record menu has the same entries", "[recording][me
     Recording::RecordMenuTarget t;
     t.scenario = &scenar;
     t.point = {TimeVal::fromMsecs(1000), 0.5};
+    t.dated = true;
     Recording::addRecordEntries(scenario, plug, doc->context(), t);
     for(auto& f : ctx.interfaces<Explorer::ExplorerMenuFactoryList>())
       f.setupMenu(exp, explorer, doc->context());
@@ -1598,12 +1599,12 @@ TEST_CASE("Every background's Record menu has the same entries", "[recording][me
     const auto a1 = menuTree(nodal), a2 = menuTree(scenario), a3 = menuTree(exp);
     INFO(a1.join("\n").toStdString());
     INFO(a2.join("\n").toStdString());
-    // Addresses into a new box of the scenario always start playback there:
-    // Play from here is shown on and greyed out; into a box, it is a choice
+    // A menu opened at a date always starts playback there: Play from here is
+    // shown on and greyed out; elsewhere it is a choice
     CHECK(a2.contains("Record/addresses/[rec-here] (off)"));
     CHECK(a1.contains("Record/addresses/[rec-here]"));
     CHECK(a3.contains("Record/addresses/[rec-here]"));
-    CHECK(a2.contains("Record/processes/[rec-here]"));
+    CHECK(a2.contains("Record/processes/[rec-here] (off)"));
     // Into a new box of the scenario made where they were played, takes start
     // with it: Place is greyed out; into a box, it is a choice
     for(const QString what : {"processes", "addresses"})

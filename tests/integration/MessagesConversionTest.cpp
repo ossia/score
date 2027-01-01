@@ -132,11 +132,15 @@ TEST_CASE("messages become automations and come back the same", "[messages][auto
       CHECK(!converts());
       a.setTween(false);
 
+      auto* fed = score::test::add_process(
+          *doc, QStringLiteral("12a5d9b8-823e-4303-99f8-34db37c448b4"), {});
+      REQUIRE(fed);
+      REQUIRE(!fed->inlets().empty());
       auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
       CommandDispatcher<> disp{doc->context().commandStack};
       disp.submit(new Dataflow::CreateCable{
           model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
-          *a.outlet, *box.inlet});
+          *a.outlet, *fed->inlets().front()});
       CHECK(!a.outlet->cables().empty());
       CHECK(!converts());
       doc->commandStack().undo();
