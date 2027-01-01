@@ -159,7 +159,7 @@ struct Fixture
     REQUIRE(sound);
     REQUIRE(notes);
     const double length = root.duration.defaultDuration().msec();
-    for(int i = 0; i < 100; i++)
+    for(int i = 0; i < 200; i++)
       CommandDispatcher<>{ctx.commandStack}.submit(new Midi::AddNote{
           *notes, Midi::NoteData{i * 100. / length, 50. / length, 60, 100}});
 
