@@ -217,9 +217,14 @@ void Component::lazy_init()
   // Any of them can be the one with the scenes, now or later.
   for(auto p = launcher.parent(); p; p = p->parent())
     if(auto itv = qobject_cast<Scenario::IntervalModel*>(p))
+    {
       connect(
           itv, &Scenario::IntervalModel::scenesChanged, this,
           [this] { publishLater(); });
+      connect(
+          itv, &Scenario::IntervalModel::quantizationRateChanged, this,
+          [this] { publishLater(); });
+    }
 
   auto exec = system().doc.findPlugin<Execution::DocumentPlugin>();
   if(exec)

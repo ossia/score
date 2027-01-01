@@ -816,6 +816,31 @@ TEST_CASE("Clips and scenes are launched in a document", "[launcher][execution]"
   });
 }
 
+TEST_CASE("A clip follows the quantization of its interval while it plays", "[launcher][execution]")
+{
+  inApp([](Fixture& f) {
+    auto& l = f.launcher;
+    auto& a = f.sound(0, 0, 9000);
+    {
+      EditBuilder e{f.ctx};
+      auto pl = a.placement();
+      pl.launch.quantization.reset();
+      e.place(a, pl);
+      f.submit<Command::EditClips>(e);
+    }
+    auto& itv = score::test::base_interval(*f.doc);
+    itv.setQuantizationRate(1.);
+    score::test::OfflinePlayback p{*f.doc};
+    p.play(1);
+    itv.setQuantizationRate(0.);
+    gui(*f.doc);
+    Launcher::launch(l, {.clip = a.id()});
+    p.play(2);
+    gui(*f.doc);
+    CHECK(l.status(a.lane()).playing == a.id());
+  });
+}
+
 TEST_CASE("The first scene can be added while it plays", "[launcher][execution]")
 {
   inApp([](Fixture& f) {
