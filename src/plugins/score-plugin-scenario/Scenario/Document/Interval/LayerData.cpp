@@ -280,9 +280,8 @@ void LayerData::cutLast(qreal width)
   if(m_layers.empty())
     return;
   auto& container = *m_layers.back().container;
-  if(const auto w = (m_visibleWidth >= 0. ? m_visibleWidth : width) - container.x();
-     w > 0.)
-    container.setWidth(w);
+  container.setWidth(
+      std::max(0., (m_visibleWidth >= 0. ? m_visibleWidth : width) - container.x()));
 }
 
 void LayerData::setVisibleWidth(qreal width)
