@@ -13,7 +13,9 @@ enum class Mode
   Wireframe,
   Points,
   VertexColors,
-  TextureCoordinates
+  TextureCoordinates,
+  //! One grey for everything: the shapes alone, without their materials
+  Solid
 };
 
 //! What is behind the geometry

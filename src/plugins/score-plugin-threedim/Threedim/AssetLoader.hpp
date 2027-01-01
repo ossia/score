@@ -56,14 +56,6 @@ public:
   static ParseFn lookup(std::string_view extension_lower) noexcept;
 };
 
-// The parser dispatch of the Asset Loader, for other objects that open the
-// same files (Scene Editor). `dispatched` is set when the extension has a
-// parser; the result is null when it has none or when the parser refused the
-// file. Safe to call from a worker thread. May throw on a file that declares
-// more than memory holds.
-std::shared_ptr<const ossia::scene_state>
-parseAssetFile(const halp::text_file_view& file, bool& dispatched);
-
 // Numbers the loads of one object, for the threads that perform them: a load
 // whose number is no longer the latest one is not wanted, and neither is any
 // once the object is gone.
@@ -110,6 +102,11 @@ struct loaded_asset
 loaded_asset loadAssetFile(
     std::string_view path, uint32_t number = 0,
     const std::atomic<uint32_t>* latest = nullptr);
+
+// The same without the sharing, for other objects that open these files (Scene
+// Editor): always read anew, also when only a file it refers to changed. Null
+// when no parser takes it; why goes to the log. May throw.
+std::shared_ptr<const ossia::scene_state> readAssetFile(std::string_view path);
 
 // Unified 3D asset loader. Accepts .fbx / .gltf / .glb / .obj / .ply / .stl /
 // .off / .vdb / .nvdb natively, plus .usd / .usda / .usdc / .usdz when score-addon-academy is

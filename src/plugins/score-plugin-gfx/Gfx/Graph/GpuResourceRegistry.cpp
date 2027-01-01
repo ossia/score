@@ -1456,6 +1456,7 @@ void GpuResourceRegistry::uploadMeshStream(
                << stream.capacity_bytes << "(stream" << (int)s << ")";
     return;
   }
+  m_meshUploads++;
   // A buffer that is still to be copied into the present one overwrites what
   // was uploaded there: the upload goes through it.
   QRhiBuffer* buffer = stream.buffer;

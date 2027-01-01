@@ -26,7 +26,8 @@ using SceneView = score::gfx::ModelSceneView;
  * modes of the Geometry viewer, and the lights and cameras of the scene as
  * line gizmos. Part of the viewer's renderer, on the render thread.
  *
- * The scene is walked when it changes, not every frame. A mesh is uploaded
+ * The scene is walked when it changes, or when the points of one of its
+ * clouds are made, not every frame. A mesh is uploaded
  * once, and kept for as long as the buffers of its primitive stay the same:
  * a scene whose transforms only move does not upload anything again.
  */
@@ -70,10 +71,13 @@ private:
     ossia::geometry_spec spec;
     const score::gfx::Mesh* mesh{};
     score::gfx::MeshBuffers buffers;
-    //! Which attributes the shader reads: normal, uv, colour
+    //! Which attributes the shader reads: normal, uv, colour, width; and
+  //! whether the geometry is made of points
     uint8_t attributes{};
     //! The vertex layout, for sharing pipelines
     uint64_t layout{};
+    //! Neither indexed nor instanced
+    bool vertexList{};
     //! The geometry its producer published, whose contents may change in
     //! place: acquired every frame, as the single geometry is
     bool live{};
@@ -121,6 +125,8 @@ private:
 
   bool ensureShaders(score::gfx::RenderList& renderer, int variant);
   uint64_t pipelineKey(const MeshEntry& m) const noexcept;
+  //! Whether the points of a mesh are drawn as squares of two triangles
+  bool drawsQuads(const MeshEntry& m) const noexcept;
   score::gfx::Pipeline makePipeline(
       score::gfx::RenderList& renderer, const MeshEntry& m, const EdgePass& pass,
       QRhiShaderResourceBindings* srb);
@@ -147,9 +153,13 @@ private:
   ossia::hash_map<uint64_t, MeshEntry> m_meshes;
   ossia::hash_map<uint64_t, TextureEntry> m_textures;
 
-  //! Shaders by variant: normal, uv, colour, points
-  std::array<std::optional<std::pair<QShader, QShader>>, 16> m_shaders;
-  std::array<bool, 16> m_shaderFailed{};
+  //! Shaders by variant: normal, uv, colour, points, width, quads
+  std::array<std::optional<std::pair<QShader, QShader>>, 64> m_shaders;
+  std::array<bool, 64> m_shaderFailed{};
+  //! The graphics API has no point size
+  bool m_pointQuads{};
+  //! To test them where points have a size
+  const bool m_forceQuads{qEnvironmentVariableIsSet("SCORE_GFX_POINT_QUADS")};
 
   ossia::small_vector<EdgePass, 2> m_passes;
   QRhiBuffer* m_drawUBO{};
@@ -163,6 +173,7 @@ private:
   QMatrix4x4 m_drawsModel, m_linesModel;
   std::vector<char> m_drawData;
   int m_mode{-1};
+  float m_pointSize{2.f};
 
   QRhiBuffer* m_lineBuffer{};
   int64_t m_lineCapacity{};

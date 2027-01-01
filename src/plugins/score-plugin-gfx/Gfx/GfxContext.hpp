@@ -113,6 +113,9 @@ public:
   //! The consumer took the latest image: the next frame of the list reading
   //! the preview back reads it again. See score::gfx::PreviewTap::wanted.
   void want_preview_frame(int32_t id) const noexcept;
+  //! The producer is rendered only when a frame is wanted, when nothing else
+  //! renders it. See score::gfx::PreviewTap::onDemand.
+  void set_preview_on_demand(int32_t id, bool onDemand) noexcept;
   //! The largest a preview renders and reads back at, on either side.
   static constexpr int max_preview_size = 1024;
 
@@ -325,6 +328,8 @@ private:
   std::unique_ptr<score::gfx::DisplayVSyncClock> m_vsyncClock;
 
   ossia::object_pool<std::vector<score::gfx::gfx_input>> m_buffers;
+  //! Gives the memory of a message that was handled back to the audio thread.
+  void recycle(score::gfx::Message&& msg);
 
   AssetTable m_assets;
 
