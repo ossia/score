@@ -1,5 +1,5 @@
 /*{
-  "DESCRIPTION": "A Params block and six storage images: the images take bindings 3 to 8, and binding 8 is past the 8 image units NVIDIA's OpenGL exposes. Used by GfxStorageImageBindings: OpenGL warns once, other backends stay silent.",
+  "DESCRIPTION": "A Params block and six storage images: the images take bindings 3 to 8, but 0 to 5 on OpenGL, which binds an image to the unit of its number and has 8 units on NVIDIA. Used by GfxStorageImageBindings: no warning on any backend.",
   "CREDIT": "test",
   "ISFVSN": "2.0",
   "MODE": "COMPUTE_SHADER",

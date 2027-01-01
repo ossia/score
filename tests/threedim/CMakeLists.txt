@@ -588,9 +588,9 @@ target_compile_definitions(test_threedim_scene_from_volume PRIVATE
 score_vdb_use_zlib(test_threedim_scene_from_volume)
 
 # Repack attributes rebinds once its source buffers arrive, never aliasing its
-# output as a load binding.
+# output as a load binding, and frees the buffers it published.
 score_add_test(test_threedim_geometry_packer_rebind
-  SOURCES GeometryPackerRebind.cpp
+  SOURCES GeometryPackerRebind.cpp "${THREEDIM_DIR}/GeometryPacker.cpp"
   GUI
   PLUGINS score_plugin_gfx score_plugin_scenario score_lib_process)
 threedim_test_includes(test_threedim_geometry_packer_rebind)
@@ -691,6 +691,16 @@ score_add_test(test_threedim_fbx_joint_rest
   LIBS ${_fbx_libs})
 threedim_test_includes(test_threedim_fbx_joint_rest)
 target_compile_definitions(test_threedim_fbx_joint_rest PRIVATE
+  THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+# FBX: how transparent a material is, from its factor, its colour and its opacity.
+score_plugin_hidden_sources(_fbx_transparency_hidden "${THREEDIM_DIR}/FbxParser.cpp")
+score_add_test(test_threedim_fbx_transparency
+  SOURCES FbxTransparency.cpp ${_fbx_transparency_hidden}
+  PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
+  LIBS ${_fbx_libs})
+threedim_test_includes(test_threedim_fbx_transparency)
+target_compile_definitions(test_threedim_fbx_transparency PRIVATE
   THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Camera Array faces span the cube map face sc / tc axes, the +Y / -Y faces

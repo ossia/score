@@ -16,14 +16,15 @@
 //   -> Scene Preprocessor #2 (setup output + route) -> receiver.
 //
 // The receiver draws the ground only and gates the cascade shadow the way
-// the scene presets do: the directional light must have shadow_enabled and
-// be the light shadow_cascades.light_slot names.
+// the scene presets do: the directional light must be lit, have shadow_enabled
+// and be the light shadow_cascades.light_slot names.
 //   R: 1 lit, 0 in the cascade shadow
 //   G: 1 when the sun passes that gate
 //   B: 1 when the point light has shadow_enabled, which point_shadow_cubemap
 //      and the receivers use to pick the point light they shadow.
 // The ground under the caster reads (0, 1, 1), the ground away from it
-// (1, 1, 1).
+// (1, 1, 1), also when the file has a directional light of intensity 0 before
+// the sun.
 
 #include <score_test/Gfx.hpp>
 #include <score_test/Document.hpp>
@@ -227,7 +228,8 @@ void main()
   {
     uint s = scene_light_indices.data[i];
     Light L = scene_lights.entries[s];
-    if(L.shadow_enabled == 0u)
+    // color.a is the intensity: a light of 0 has no light to take away.
+    if(L.shadow_enabled == 0u || L.color.a <= 0.0)
       continue;
     if(L.local_direction.w < 0.5)
       csm = csm || (s == shadow_cascades.light_slot);
@@ -263,6 +265,22 @@ QString writeText(const QTemporaryDir& dir, const char* name, const char* text)
   return path;
 }
 
+//! The same file with a directional light of intensity 0 as its first node.
+QByteArray withUnlitSunFirst(QByteArray gltf)
+{
+  gltf.replace(
+      R"({ "type": "point", "color": [1, 1, 1], "intensity": 1 })",
+      R"({ "type": "point", "color": [1, 1, 1], "intensity": 1 },
+    { "type": "directional", "color": [1, 1, 1], "intensity": 0 })");
+  gltf.replace(
+      R"("extensions": { "KHR_lights_punctual": { "light": 1 } } })",
+      R"("extensions": { "KHR_lights_punctual": { "light": 1 } } },
+    { "name": "unlit sun",
+      "extensions": { "KHR_lights_punctual": { "light": 2 } } })");
+  gltf.replace(R"("nodes": [0, 1, 2, 3])", R"("nodes": [4, 0, 1, 2, 3])");
+  return gltf;
+}
+
 std::shared_ptr<ossia::scene_state> loadGltf(const QString& path)
 {
   using gltf_port = Threedim::GltfParser::ins::gltf_t;
@@ -277,6 +295,30 @@ std::shared_ptr<ossia::scene_state> loadGltf(const QString& path)
   if(!parser.m_raw_state)
     return {};
   return std::make_shared<ossia::scene_state>(*parser.m_raw_state);
+}
+
+//! The intensities of the directional lights, in the order of the scene.
+std::string directionalIntensities(const ossia::scene_state& state)
+{
+  std::string s;
+  auto visit = [&](auto& self, const ossia::scene_node& n) -> void {
+    if(!n.children)
+      return;
+    for(const auto& p : *n.children)
+    {
+      if(auto* lc = ossia::get_if<ossia::light_component_ptr>(&p))
+      {
+        if(*lc && (*lc)->type == ossia::light_type::directional)
+          s += (*lc)->intensity > 0.f ? "1 " : "0 ";
+      }
+      else if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&p); sub && *sub)
+        self(self, **sub);
+    }
+  };
+  for(const auto& r : *state.roots)
+    if(r)
+      visit(visit, *r);
+  return s;
 }
 
 struct HalpProcesses
@@ -315,7 +357,11 @@ TEST_CASE(
   CAPTURE(backend_name(api));
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
-  const QString gltf = writeText(dir, "shadows.gltf", kGltf);
+  const bool unlitFirst = GENERATE(false, true);
+  CAPTURE(unlitFirst);
+  const QString gltf = writeText(
+      dir, "shadows.gltf",
+      (unlitFirst ? withUnlitSunFirst(kGltf) : QByteArray{kGltf}).constData());
   const QString dvs = writeText(dir, "depth.vert", kDepthVert);
   const QString dfs = writeText(dir, "depth.frag", kDepthFrag);
   const QString rvs = writeText(dir, "recv.vert", kRecvVert);
@@ -323,6 +369,7 @@ TEST_CASE(
   auto state = loadGltf(gltf);
   REQUIRE(state);
   REQUIRE(state->roots);
+  REQUIRE(directionalIntensities(*state) == (unlitFirst ? "0 1 " : "1 "));
 
   bool skipped = false;
   std::string err;

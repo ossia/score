@@ -79,7 +79,7 @@ SCORE_PLUGIN_GFX_TEST_EXPORT void forceGpuMeshCopies(bool force) noexcept;
  * Conditionally emitted (when present in the scene):
  *   - `scene_material_uv_xforms` : mat3[]       (per-material UV transforms)
  *   - `per_draw_bounds`          : AABB[]        (per-draw local-space bounds,
- *                                                  +-FLT_MAX when unknown)
+ *                                                  +-1e18 when unknown)
  *   - `shadow_cascades`          : CascadeUBO[]  (shadow cascade matrices)
  *
  * Per-draw indexing in shaders uses the MDI `firstInstance` / `gl_DrawID`

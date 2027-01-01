@@ -839,7 +839,6 @@ void Instancer::rebuild()
   xform.scale[0] = inputs.scale.value.x;
   xform.scale[1] = inputs.scale.value.y;
   xform.scale[2] = inputs.scale.value.z;
-  xform.raw_slot = m_xform_ref;
 
   // Decompose the prototype-ancestor TRS. QMatrix4x4 exposes no single
   // TRS-decomposition call, so the columns are taken apart here: column 3 is
@@ -898,9 +897,10 @@ void Instancer::rebuild()
     protoXform.rotation[2] = pq.z();
     protoXform.rotation[3] = pq.scalar();
   }
-  // raw_slot stays default (invalid) — this is a synthesized child and
-  // doesn't need a registry slot. The FlattenVisitor's scene_transform
-  // branch composes regardless of slot validity.
+  // The slot goes on the last transform: its world matrix is then the group's,
+  // prototype included, which is where motion vectors look up the one of the
+  // previous frame.
+  protoXform.raw_slot = m_xform_ref;
 
   auto children = std::make_shared<std::vector<ossia::scene_payload>>();
   children->push_back(xform);

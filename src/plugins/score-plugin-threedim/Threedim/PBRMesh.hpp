@@ -151,9 +151,9 @@ public:
   uint64_t m_xform_stable_id{};
   uint64_t m_upstream_xform_stable_id{};
 
-  // Slots: one in the Material arena, one in RawTransform for the
-  // emitted scene_transform. Allocated in init(), written in update(),
-  // freed in release().
+  // Slots: one in the Material arena, one in RawTransform for the last
+  // emitted scene_transform (written with the TRS controls). Allocated in
+  // init(), written in update(), freed in release().
   score::gfx::GpuResourceRegistry::Slot material_slot;
   score::gfx::GpuResourceRegistry::Slot raw_transform_slot;
 

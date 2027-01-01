@@ -1,5 +1,7 @@
 #include "ShadowCascadeSetup.hpp"
 
+#include <Gfx/Graph/SceneShadowLight.hpp>
+
 #include <QDebug>
 #include <QMatrix4x4>
 #include <QQuaternion>
@@ -9,7 +11,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <utility>
 
 namespace Threedim
 {
@@ -98,71 +99,10 @@ QMatrix4x4 cascadeLightVP(
   return zFlip * lightProj * lightView;
 }
 
-// Resolve the first directional light's world direction from the scene
-// tree. Recurses through scene_nodes, accumulating parent TRS, and
-// matches any light_component whose type == directional — regardless of
-// which source node emitted it. With `castingOnly`, lights whose Cast
-// shadow is off are skipped; with `litOnly`, those of intensity 0. Returns
-// false when no such light is found.
-bool findDirectionalLight(
-    const ossia::scene_node& n, const QMatrix4x4& parentWorld,
-    bool castingOnly, bool litOnly, QVector3D& outDir,
-    const ossia::light_component*& outLight) noexcept
-{
-  QMatrix4x4 local;
-  if(n.children)
-  {
-    for(const auto& p : *n.children)
-    {
-      if(auto* xf = ossia::get_if<ossia::scene_transform>(&p))
-      {
-        local.translate(xf->translation[0], xf->translation[1], xf->translation[2]);
-        local.rotate(QQuaternion(
-            xf->rotation[3], xf->rotation[0], xf->rotation[1], xf->rotation[2]));
-        local.scale(xf->scale[0], xf->scale[1], xf->scale[2]);
-        break;
-      }
-    }
-  }
-  const QMatrix4x4 world = parentWorld * local;
-  if(n.children)
-  {
-    for(const auto& p : *n.children)
-    {
-      if(auto* lc = ossia::get_if<ossia::light_component_ptr>(&p))
-      {
-        if(*lc && (*lc)->type == ossia::light_type::directional
-           && (!castingOnly || (*lc)->shadow.enabled)
-           && (!litOnly || (*lc)->intensity > 0.f))
-        {
-          // Directional light convention (the Light node encodes the
-          // user's direction as a rotation of canonical local -Z via
-          // QQuaternion::rotationTo, so local -Z points along the
-          // configured direction). World direction is therefore the
-          // -Z column of the world matrix.
-          QVector3D nZ = world.mapVector(QVector3D(0, 0, -1));
-          if(nZ.lengthSquared() > 1e-5f)
-          {
-            outDir = nZ.normalized();
-            outLight = lc->get();
-            return true;
-          }
-        }
-      }
-      if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&p))
-        if(*sub
-           && findDirectionalLight(
-               **sub, world, castingOnly, litOnly, outDir, outLight))
-          return true;
-    }
-  }
-  return false;
-}
-
 // Resolve the active camera's view + projection matrices from the scene
-// tree. Walks the same way as findDirectionalLight: per-node TRS
-// accumulation into a world matrix, then on hitting a camera_component
-// we invert the world matrix to obtain the view. Matching policy:
+// tree: per-node TRS accumulation into a world matrix, then on hitting a
+// camera_component we invert the world matrix to obtain the view. Matching
+// policy:
 //   - if `state.active_camera_id` is non-zero, only the scene_node whose
 //     id equals it is accepted;
 //   - otherwise the first camera encountered wins (matches the "single
@@ -251,39 +191,17 @@ void ShadowCascadeSetup::rebuild()
   const float farZ = std::min(inputs.camera_far.value, inputs.shadow_distance.value);
   const float lambda = std::clamp(inputs.lambda.value, 0.f, 1.f);
 
-  // The light the cascades belong to: the first directional light with
-  // Cast shadow on, else the first directional light at all (Cast shadow
-  // defaults to off on the Light node, so scenes that never touched it
-  // still get their light). Among either kind, one of intensity 0 comes
-  // last: exporters write the lights they could not convert that way, and
-  // they would take the shadows of the sun. It still counts when alone, for
-  // a light that is faded in. Its direction is used unless the control is
-  // set; with the override the cascades still belong to that light.
-  const ossia::light_component* owner{};
-  QVector3D sceneDir(-0.4f, -0.8f, -0.6f);
-  if(in_state->roots)
-  {
-    for(const auto [castingOnly, litOnly] :
-        {std::pair{true, true}, std::pair{true, false}, std::pair{false, true},
-         std::pair{false, false}})
-    {
-      for(const auto& r : *in_state->roots)
-        if(r
-           && findDirectionalLight(
-               *r, QMatrix4x4{}, castingOnly, litOnly, sceneDir, owner))
-          break;
-      if(owner)
-        break;
-    }
-  }
+  // The light the cascades belong to. Its direction is used unless the
+  // control is set; with the override the cascades still belong to that light.
+  const auto [owner, ownerDir] = score::gfx::sceneShadowLight(*in_state);
+  const QVector3D sceneDir = owner ? ownerDir : QVector3D(-0.4f, -0.8f, -0.6f);
   QVector3D lightDir(cur_dir[0], cur_dir[1], cur_dir[2]);
   if(lightDir.lengthSquared() < 1e-6f)
     lightDir = sceneDir;
   lightDir.normalize();
 
   // Find the active camera's view_projection by walking the scene tree
-  // the same way findDirectionalLight does. The camera's placement lives
-  // on its owning scene_node's scene_transform, so view = inverse(world).
+  // recursively. The camera's placement lives on its owning scene_node's scene_transform, so view = inverse(world).
   //
   // Aspect is unknown at this stage (ScenePreprocessor is the canonical
   // source of the render-target aspect); 16:9 is a reasonable default

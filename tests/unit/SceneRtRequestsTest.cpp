@@ -328,6 +328,78 @@ TEST_CASE("scene acceleration structure: the budget is the one that was set", "[
   CHECK(rtSceneBudget().compactionBatch == before.compactionBatch);
 }
 
+TEST_CASE("scene memory: the limit of a device", "[rt][scene][memory][unit]")
+{
+  constexpr uint64_t MiB = uint64_t(1) << 20, GiB = uint64_t(1) << 30;
+  // Nothing set: the device says.
+  CHECK(RtSceneBudget{}.memoryBytes == 0);
+
+  // A quarter of a graphics card's memory: a 4090, a card of 8 GiB.
+  CHECK(rtSceneMemoryLimit(24564 * MiB, false) == 6141 * MiB);
+  CHECK(rtSceneMemoryLimit(8 * GiB, false) == 2 * GiB);
+  // 1 GiB at least, also when nothing is known of the memory.
+  CHECK(rtSceneMemoryLimit(2 * GiB, false) == 1 * GiB);
+  CHECK(rtSceneMemoryLimit(0, false) == 1 * GiB);
+  // Integrated graphics and lavapipe have the computer's memory: 2 GiB at most.
+  CHECK(rtSceneMemoryLimit(48 * GiB, true) == 2 * GiB);
+  CHECK(rtSceneMemoryLimit(125 * GiB, true) == 2 * GiB);
+  CHECK(rtSceneMemoryLimit(6 * GiB, true) == 1536 * MiB);
+  CHECK(rtSceneMemoryLimit(3 * GiB, true) == 1 * GiB);
+}
+
+TEST_CASE("scene memory: the room left for a mesh", "[rt][scene][memory][unit]")
+{
+  constexpr uint64_t GiB = uint64_t(1) << 30;
+  // The driver says nothing: the limit alone.
+  CHECK(rtSceneMemoryRoom(6 * GiB, 2 * GiB, {}) == 4 * GiB);
+  CHECK(rtSceneMemoryRoom(6 * GiB, 6 * GiB, {}) == 0);
+  CHECK(rtSceneMemoryRoom(6 * GiB, 7 * GiB, {}) == 0);
+  // Plenty left on the card.
+  CHECK(rtSceneMemoryRoom(6 * GiB, 2 * GiB, {20 * GiB, 4 * GiB}) == 4 * GiB);
+  // A tenth of it stays free: 18 of 20 can be used.
+  CHECK(rtSceneMemoryRoom(6 * GiB, 2 * GiB, {20 * GiB, 17 * GiB}) == 1 * GiB);
+  CHECK(rtSceneMemoryRoom(6 * GiB, 2 * GiB, {20 * GiB, 19 * GiB}) == 0);
+  CHECK(rtSceneMemoryRoom(6 * GiB, 2 * GiB, {20 * GiB, 30 * GiB}) == 0);
+  // The first GiB does not depend on that, unless the limit is lower.
+  CHECK(rtSceneMemoryRoom(6 * GiB, GiB / 4, {20 * GiB, 20 * GiB}) == GiB - GiB / 4);
+  CHECK(rtSceneMemoryRoom(GiB / 2, GiB / 4, {20 * GiB, 20 * GiB}) == GiB / 4);
+}
+
+TEST_CASE("scene memory: the outputs share one total", "[rt][scene][memory][unit]")
+{
+  const uint64_t before = RtSceneMemoryShare::total();
+  RtSceneMemoryShare a;
+  a.seen();
+  {
+    RtSceneMemoryShare b;
+    b.seen();
+    a.add(100);
+    b.add(50);
+    CHECK(RtSceneMemoryShare::total() == before + 150);
+    CHECK(a.bytes() == 100);
+    CHECK(b.bytes() == 50);
+    // Nobody gave anything back yet.
+    CHECK_FALSE(a.othersMadeRoom());
+    CHECK_FALSE(b.othersMadeRoom());
+
+    // What one gives back is news to the other only.
+    a.remove(30);
+    CHECK(RtSceneMemoryShare::total() == before + 120);
+    CHECK_FALSE(a.othersMadeRoom());
+    CHECK(b.othersMadeRoom());
+    b.seen();
+    CHECK_FALSE(b.othersMadeRoom());
+
+    // No more than it has.
+    a.remove(1000);
+    CHECK(a.bytes() == 0);
+    CHECK(RtSceneMemoryShare::total() == before + 50);
+  }
+  // An output that goes gives its share back, and the others hear of it.
+  CHECK(RtSceneMemoryShare::total() == before);
+  CHECK(a.othersMadeRoom());
+}
+
 TEST_CASE("scene instances: hit group of a material", "[rt][scene][unit]")
 {
   const std::vector<std::string> groups{"opaque", "glass", "alpha_mask", "alpha_blend"};

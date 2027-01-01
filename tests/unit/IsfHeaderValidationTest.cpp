@@ -1105,3 +1105,43 @@ TEST_CASE("CSF: SCENE_GEOMETRY says what is wrong", "[isf][header][csf][scene]")
       root.data().warnings.begin(), root.data().warnings.end(),
       [](const std::string& w) { return w.find("geometry input") != std::string::npos; }));
 }
+
+// WORKGROUPS takes integers only: an expression is read as 1, which the
+// header says.
+TEST_CASE("an expression in WORKGROUPS is warned about", "[isf][header][csf]")
+{
+  const auto parse = [](const std::string& workgroups, bool legacy) {
+    const std::string model
+        = R"_("EXECUTION_MODEL": { "TYPE": "MANUAL", "WORKGROUPS": )_" + workgroups + " }";
+    const std::string size = R"_("LOCAL_SIZE": [8, 8, 1], )_";
+    return isf::parser{
+        {},
+        R"_(/*{ "ISFVSN": "2", "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [ { "NAME": "outputImage", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8", "WIDTH": 8, "HEIGHT": 8 } ],
+  )_" + (legacy ? R"_("DISPATCH": { )_" + size + model + " }"
+                : R"_("PASSES": [ { )_" + size + model + " } ]")
+            + R"_(
+}*/
+void main() { imageStore(outputImage, ivec2(gl_GlobalInvocationID.xy), vec4(1.0)); }
+)_",
+        450, isf::parser::ShaderType::CSF}
+        .data();
+  };
+
+  for(const bool legacy : {false, true})
+  {
+    CAPTURE(legacy);
+    const auto good = parse("[4, 2, 1]", legacy);
+    CHECK(good.warnings.empty());
+    REQUIRE(good.csf_passes.size() == 1);
+    CHECK(good.csf_passes[0].workgroups == std::array<int, 3>{4, 2, 1});
+
+    const auto bad = parse(R"_([4, "$WIDTH / 8", 1])_", legacy);
+    REQUIRE(bad.warnings.size() == 1);
+    CHECK(bad.warnings[0].find("WORKGROUPS[1] \"$WIDTH / 8\"") != std::string::npos);
+    REQUIRE(bad.csf_passes.size() == 1);
+    CHECK(bad.csf_passes[0].workgroups == std::array<int, 3>{4, 1, 1});
+
+    CHECK(parse("[4, 2]", legacy).warnings.size() == 1);
+  }
+}

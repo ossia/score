@@ -24,6 +24,8 @@
 #include <score_test/Document.hpp>
 
 #include <Threedim/Camera.hpp>
+#include <Threedim/CameraArray.hpp>
+#include <Threedim/ExtractBuffer2.hpp>
 #include <Threedim/Light.hpp>
 #include <Threedim/Primitive.hpp>
 
@@ -177,6 +179,52 @@ IsfResult renderSceneChain(
   return r;
 }
 
+//! `Camera Array -> Scene Preprocessor -> raster tester -> sink`.
+IsfResult renderCameraArray(
+    const score::DocumentContext& doc, score::gfx::GraphicsApi api,
+    const QString& vsPath, const QString& fsPath)
+{
+  IsfResult r;
+  r.backend = backend_name(api);
+
+  HalpProcesses procs;
+  GfxPipeline p;
+  const int cams = p.addNode(procs.make<Threedim::CameraArray>(doc));
+  const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+  const int raster = p.addRaster(vsPath, fsPath);
+  if(raster < 0)
+  {
+    r.error = "raster node build failed: " + p.error();
+    return r;
+  }
+  auto* camOut = p.nodeSceneOut(cams, 0);
+  auto* flatIn = p.nodeSceneIn(flat, 0);
+  auto* flatOut = p.nodeGeometryOut(flat, 0);
+  auto* rasterGeo = p.geometryIn(raster, 0);
+  auto* out = p.imageOut(raster, 0);
+  if(!camOut || !flatIn || !flatOut || !rasterGeo || !out)
+  {
+    r.error = "no Camera Array -> Scene Preprocessor -> raster chain to wire";
+    return r;
+  }
+  p.wire(camOut, flatIn);
+  p.wire(flatOut, rasterGeo);
+  const int s = p.addSink({320, 240});
+  p.wire(out, p.sinkInput(s));
+  if(!p.create(api))
+  {
+    r.backend = p.backend();
+    r.skipped = p.skipped();
+    r.skip_reason = p.skipReason();
+    r.error = p.error();
+    return r;
+  }
+  r.backend = p.backend();
+  p.render(4);
+  r.outputs.push_back(p.readback(s));
+  return r;
+}
+
 struct SceneCase
 {
   const char* rel;
@@ -301,9 +349,9 @@ void runScene(const score::GUIApplicationContext& ctx)
   for(const auto& c : direct)
     run(c);
 
-  // Threedim::Camera's only outlet is scene_out, an ossia::scene_spec stamped
-  // Types::Geometry, while a fullscreen ISF's uniform_input is a Types::Buffer
-  // port.
+  // The camera of a scene reaches a uniform input as the `camera` buffer of the
+  // Scene Preprocessor, taken out by "Extract buffer (by name)". The Camera's
+  // own outlet is a scene, which no Buffer port reads.
   {
     announce("binding-uniform-input <- real CameraUBOBuilder");
     Outcome o;
@@ -323,8 +371,31 @@ void runScene(const score::GUIApplicationContext& ctx)
       }
       if(connect)
       {
-        const int cam = p.addNode(procs.make<Threedim::Camera>(doc));
+        auto camera = procs.make<Threedim::Camera>(doc);
+        // Off the axis: the tester shows cameraPosition.x, 0 by default as in an
+        // unwired input.
+        score::gfx::Message eye;
+        eye.node_id = camera->nodeId;
+        eye.input.push_back(ossia::value{ossia::make_vec(1.5f, 0.f, 5.f)});
+        camera->process(std::move(eye));
+        const int cam = p.addNode(std::move(camera));
+        const int flat
+            = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+        auto extractNode = procs.make<Threedim::ExtractBuffer2>(doc);
+        auto* extract = extractNode.get();
+        const int ex = p.addNode(std::move(extractNode));
+        score::gfx::Message m;
+        m.node_id = extract->nodeId;
+        m.input.push_back(ossia::value{});
+        m.input.push_back(ossia::value{int(Threedim::ExtractBuffer2::Buffer)});
+        m.input.push_back(ossia::value{std::string{"camera"}});
+        m.input.push_back(ossia::value{false});
+        extract->process(std::move(m));
+
         auto* camOut = p.nodeSceneOut(cam, 0);
+        auto* flatIn = p.nodeSceneIn(flat, 0);
+        auto* flatOut = p.nodeGeometryOut(flat, 0);
+        auto* bufOut = p.nodeBufferOut(ex, 0);
         auto* camIn = p.bufferIn(cons, 0);
         if(!camOut)
         {
@@ -336,7 +407,14 @@ void runScene(const score::GUIApplicationContext& ctx)
           r.error = "consumer exposes no Buffer input port";
           return r;
         }
-        p.wire(camOut, camIn);
+        if(!flatIn || !flatOut || !bufOut || extract->input.empty())
+        {
+          r.error = "no Scene Preprocessor -> Extract buffer chain to wire";
+          return r;
+        }
+        p.wire(camOut, flatIn);
+        p.wire(flatOut, extract->input[0]);
+        p.wire(bufOut, camIn);
       }
       auto* out = p.imageOut(cons, 0);
       const int s = p.addSink({320, 240});
@@ -369,13 +447,28 @@ void runScene(const score::GUIApplicationContext& ctx)
         o.note = "with Camera " + describe(wired.outputs.front()) + " / without "
                  + describe(bare.outputs.front());
         if(sameImage(wired.outputs.front(), bare.outputs.front()))
-          o.failure = "a real CameraUBOBuilder edge into a fullscreen ISF's "
-                      "uniform_input delivers nothing: its outlet is a scene "
-                      "port, and only a Types::Buffer source is borrowed ("
-                      + o.note + ")";
+          o.failure = "the Camera's buffer had no effect on a fullscreen ISF's "
+                      "uniform_input (" + o.note + ")";
       }
     }
     record("binding-uniform-input <- real CameraUBOBuilder", std::move(o));
+  }
+
+  // "Camera Array -> Scene Preprocessor -> this": a procedural triangle coloured
+  // by the fourth camera's matrix, black when only one camera is there.
+  {
+    announce("tests-scene/scene-camera-array");
+    Outcome o;
+    const QString base = root + QStringLiteral("/tests-scene/scene-camera-array");
+    auto r = renderCameraArray(
+        doc, api, base + QStringLiteral(".vs"), base + QStringLiteral(".fs"));
+    if(harvest(r, o))
+    {
+      o.note = describe(r.outputs.front());
+      if(isBlack(r.outputs.front()))
+        o.failure = "the fourth camera of the array is not there (" + o.note + ")";
+    }
+    record("tests-scene/scene-camera-array", std::move(o));
   }
 
   bool flattenedGeometryDraws = false;

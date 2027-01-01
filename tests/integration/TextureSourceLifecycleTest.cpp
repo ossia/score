@@ -582,8 +582,8 @@ Item {
 
     const auto colorBuffer
         = [&] { return tex->property("effectiveColorBufferSize").toSize(); };
-    // The contract score reads: Qt hands it the PHYSICAL size, int-truncated,
-    // times the device pixel ratio (here 1).
+    // The contract score reads: Qt hands it the PHYSICAL size, in whole pixels
+    // (truncated before Qt 6.12, rounded since).
     REQUIRE(eventually([&] { return colorBuffer() == QSize(200, 120); }));
 
     // Grow: a side panel closing, or the window being maximised.
@@ -608,7 +608,7 @@ Item {
     requirePattern(window, *tex, rgby);
 
     // ...and a sub-pixel change, which must not be mistaken for a new size.
-    tex->setWidth(311.8);
+    tex->setWidth(311.2);
     REQUIRE(eventually([&] { return colorBuffer() == QSize(311, 175); }));
     requirePattern(window, *tex, rgby);
   });
@@ -616,7 +616,7 @@ Item {
 }
 
 // 2. The Retina case. Qt sizes the colour buffer as
-//    QSize(int(w), int(h)) * effectiveDevicePixelRatio and score takes that
+//    its size times effectiveDevicePixelRatio and score takes that
 //    physical size as the render resolution of the whole graph, so a 2x screen
 //    quadruples the pixel work -- which is why a UI that wants a fixed
 //    resolution pins fixedColorBufferWidth/Height and divides the item size by

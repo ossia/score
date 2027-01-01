@@ -111,19 +111,7 @@ public:
   {
     m_last_req = tk;
     m_last_flicks = tk.date;
-    {
-      // Copy all the UI controls
-      const int n = std::ssize(controls);
-      for(int i = 0; i < n; i++)
-      {
-        auto& ctl = controls[i];
-        if(ctl->changed)
-        {
-          ctl->port->write_value(ctl->value, 0);
-          ctl->changed = false;
-        }
-      }
-    }
+    write_controls();
 
     exec_context->ui->send_message(create_message());
     /*

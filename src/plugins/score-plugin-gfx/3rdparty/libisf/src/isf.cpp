@@ -24,9 +24,7 @@
 #include <set>
 #include <sstream>
 #include <functional>
-#include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 extern "C" {
 #include <glsl-parser/glsl_ast.h>
@@ -124,6 +122,32 @@ static void header_warning(std::string w)
     t_header_warnings->push_back(std::move(w));
   else
     fprintf(stderr, "[isf] %s\n", w.c_str());
+}
+
+// WORKGROUPS: three integers. Anything else leaves 1, or what was read before.
+static void parse_workgroups(const sajson::value& v, std::array<int, 3>& workgroups)
+{
+  if(v.get_type() != sajson::TYPE_ARRAY || v.get_length() < 3)
+  {
+    header_warning(
+        "WORKGROUPS is not an array of three integers and is ignored: the pass "
+        "dispatches 1 work group per axis");
+    return;
+  }
+  for(int i = 0; i < 3; i++)
+  {
+    const auto elem = v.get_array_element(i);
+    if(elem.get_type() == sajson::TYPE_INTEGER)
+      workgroups[i] = elem.get_integer_value();
+    else
+      header_warning(fmt::format(
+          "WORKGROUPS[{}]{} is not an integer and is read as {}: this key takes "
+          "no expression",
+          i,
+          elem.get_type() == sajson::TYPE_STRING ? " \"" + elem.as_string() + "\""
+                                                 : std::string{},
+          workgroups[i]));
+  }
 }
 
 // RUN_ONCE is read in every mode, and honoured by two renderers: the compute
@@ -1015,7 +1039,10 @@ static void parse_input(storage_input& inp, const sajson::value& v)
     {
       auto val = v.get_object_value(i);
       if(val.get_type() == sajson::TYPE_STRING)
+      {
         inp.visibility = parse_visibility(val);
+        inp.visibility_declared = true;
+      }
     }
   }
 
@@ -1582,6 +1609,8 @@ static void parse_auxiliary_array(
         else if(fval.get_type() == sajson::TYPE_FALSE)
           ar.persistent = false;
       }
+      else if(fkey == "VISIBILITY" && fval.get_type() == sajson::TYPE_STRING)
+        ar.visibility = parse_visibility(fval);
     }
 
     if(ar.access.empty())
@@ -3604,6 +3633,18 @@ bool premultiplied_by_engine(alpha_mode alpha, composite_mode composite) noexcep
          && (composite == composite_mode::multiply || composite == composite_mode::screen);
 }
 
+bool passes_draw_layers(const descriptor& d) noexcept
+{
+  if(d.mode != descriptor::ISF || d.passes.empty() || d.outputs.size() != 1
+     || d.outputs[0].type == "depth" || d.outputs[0].layers <= 1
+     || d.multiview_count >= 2)
+    return false;
+  return std::all_of(d.passes.begin(), d.passes.end(), [&](const pass& p) {
+    return (p.target.empty() || p.target == d.outputs[0].name) && !p.persistent
+           && p.width_expression.empty() && p.height_expression.empty();
+  });
+}
+
 static std::vector<std::string> isf_engine_premultiplied_outputs(
     const descriptor& d, std::string_view single_output)
 {
@@ -4134,16 +4175,7 @@ static const ossia::string_map<root_fun>& root_parse{[] {
              = em_val.find_object_key_insensitive(sajson::literal("WORKGROUPS"));
              wg_k != em_val.get_length())
           {
-            auto wg_val = em_val.get_object_value(wg_k);
-            if(wg_val.get_type() == sajson::TYPE_ARRAY && wg_val.get_length() >= 3)
-            {
-              for(int i = 0; i < 3; i++)
-              {
-                auto elem = wg_val.get_array_element(i);
-                if(elem.get_type() == sajson::TYPE_INTEGER)
-                  dispatch.workgroups[i] = elem.get_integer_value();
-              }
-            }
+            parse_workgroups(em_val.get_object_value(wg_k), dispatch.workgroups);
           }
           if(auto off_k
              = em_val.find_object_key_insensitive(sajson::literal("OFFSET"));
@@ -4291,16 +4323,7 @@ static const ossia::string_map<root_fun>& root_parse{[] {
                      = em_val.find_object_key_insensitive(sajson::literal("WORKGROUPS"));
                      wg_k != em_val.get_length())
                   {
-                    auto wg_val = em_val.get_object_value(wg_k);
-                    if(wg_val.get_type() == sajson::TYPE_ARRAY && wg_val.get_length() >= 3)
-                    {
-                      for(int idx = 0; idx < 3; idx++)
-                      {
-                        auto elem = wg_val.get_array_element(idx);
-                        if(elem.get_type() == sajson::TYPE_INTEGER)
-                          dispatch.workgroups[idx] = elem.get_integer_value();
-                      }
-                    }
+                    parse_workgroups(em_val.get_object_value(wg_k), dispatch.workgroups);
                   }
                   if(auto off_k
                      = em_val.find_object_key_insensitive(sajson::literal("OFFSET"));
@@ -5531,6 +5554,31 @@ static bool is_graphics_visibility(std::string_view vis)
   return vis == "fragment" || vis == "vertex" || vis == "vertex+fragment";
 }
 
+// The stage a piece of GLSL is generated for: Every when the same text goes to
+// all of them (ray tracing).
+enum class stage_text
+{
+  Every,
+  Vertex,
+  Fragment
+};
+
+// Whether that stage declares a buffer of this VISIBILITY (empty: none in the
+// header). A buffer the stage leaves out still takes its binding, so that the
+// numbers are the same in both stages.
+static bool declared_in_stage(std::string_view vis, stage_text stage)
+{
+  switch(stage)
+  {
+    case stage_text::Vertex:
+      return vis != "fragment";
+    case stage_text::Fragment:
+      return vis != "vertex";
+    case stage_text::Every:
+      break;
+  }
+  return true;
+}
 
 // Emit GLSL `struct <name> { <fields...> };` declarations from the TYPES
 // section. Must be injected BEFORE any SSBO/UBO body that references the
@@ -5752,8 +5800,9 @@ static int isf_emit_graphics_images(
 // Emit declarations for storage_input / csf_image_input inputs for a graphics
 // shader (ISF or RawRaster). Starts at `binding`, returns the next free binding.
 // Also emits `name_prev` readonly declarations for persistent SSBOs.
+// `stage`: the buffers its VISIBILITY keeps from that stage are left out.
 static int isf_emit_graphics_storage(
-    std::string& out, int binding, const std::vector<input>& inputs,
+    std::string& out, int binding, const std::vector<input>& inputs, stage_text stage,
     bool with_images = true,
     bool (*visible)(std::string_view) = is_graphics_visibility)
 {
@@ -5766,12 +5815,15 @@ static int isf_emit_graphics_storage(
       // Indirect-draw buffers don't need shader visibility.
       if(!s->buffer_usage.empty())
         continue;
-      out += isf_emit_ssbo_decl(binding, inp.name, *s, /*alias_prev=*/false);
+      const bool declared = !s->visibility_declared || declared_in_stage(s->visibility, stage);
+      if(declared)
+        out += isf_emit_ssbo_decl(binding, inp.name, *s, /*alias_prev=*/false);
       binding++;
       if(s->persistent)
       {
-        out += isf_emit_ssbo_decl(
-            binding, inp.name + "_prev", *s, /*alias_prev=*/true);
+        if(declared)
+          out += isf_emit_ssbo_decl(
+              binding, inp.name + "_prev", *s, /*alias_prev=*/true);
         binding++;
       }
     }
@@ -5792,7 +5844,8 @@ static int isf_emit_graphics_storage(
     {
       if(!visible(u->visibility))
         continue;
-      out += isf_emit_ubo_decl(binding, inp.name, *u);
+      if(declared_in_stage(u->visibility, stage))
+        out += isf_emit_ubo_decl(binding, inp.name, *u);
       binding++;
     }
   }
@@ -6361,6 +6414,29 @@ void parser::parse_isf()
     }
   }
 
+  if(passes_draw_layers(m_desc))
+  {
+    const auto& out = m_desc.outputs[0];
+    for(std::size_t i = 0; i < m_desc.passes.size(); i++)
+      if(m_desc.passes[i].layer >= out.layers)
+        throw invalid_file{
+            "PASSES[" + std::to_string(i) + "] LAYER "
+            + std::to_string(m_desc.passes[i].layer) + ": \"" + out.name + "\" has "
+            + std::to_string(out.layers) + " LAYERS."};
+  }
+  else if(m_desc.passes.size() > 1)
+  {
+    for(const auto& out : m_desc.outputs)
+      if(out.layers > 1)
+      {
+        m_desc.warnings.push_back(
+            "OUTPUTS \"" + out.name
+            + "\" is not drawn: with several PASSES, LAYERS needs one colour OUTPUT "
+              "that every pass draws into, without PERSISTENT, WIDTH or HEIGHT.");
+        fprintf(stderr, "[isf] %s\n", m_desc.warnings.back().c_str());
+      }
+  }
+
   // The classic renderers draw their fullscreen mesh: a draw count was parsed
   // and silently ignored, 64 requested points drawing 4 (shader board F16).
   {
@@ -6407,15 +6483,9 @@ void parser::parse_isf()
   m_vertex.clear();
   m_fragment.clear();
 
-  // How the shader's own vertex code is wrapped, decided on what the compiler
+  // What the shader's own vertex code gets, decided on what the compiler
   // reads: a mention in a comment is no call.
-  //  - one calling isf_vertShaderInit gets the quad prelude and works in
-  //    OpenGL's clip space, which the generated entry point maps to the
-  //    backend's after the shader's main;
-  //  - one that also multiplies by clipSpaceCorrMatrix has done most of that
-  //    mapping itself: the entry point only adds the framebuffer Y flip of
-  //    Metal and D3D, which a second clipSpaceCorrMatrix would otherwise turn
-  //    into a flip on Vulkan and a squeezed depth range;
+  //  - one calling isf_vertShaderInit gets the quad prelude;
   //  - one that also writes isf_FragNormCoord gets the quad position init
   //    wrote into a varying of its own, which IMG_THIS_PIXEL reads, as VVISF's
   //    per-image texture coordinates are computed in init. Its location is
@@ -6423,9 +6493,6 @@ void parser::parse_isf()
   //    and, after them, those the shader compiler numbers itself.
   const std::string vertexCode = isf_glsl_without_comments(m_sourceVertex);
   const bool callsVertInit = isf_glsl_calls(vertexCode, "isf_vertShaderInit");
-  const bool ownsClipSpace
-      = callsVertInit
-        && isf_glsl_find_identifier(vertexCode, "clipSpaceCorrMatrix") != std::string::npos;
   const bool movesNormCoord
       = callsVertInit && isf_glsl_writes(vertexCode, "isf_FragNormCoord");
   int thisPixelLocation = -1;
@@ -6439,26 +6506,6 @@ void parser::parse_isf()
               isf_glsl_unqualified_slots(vertexCode, {"out", "varying"}),
               isf_glsl_unqualified_slots(fragmentCode, {"in", "varying"}));
   }
-  if(ownsClipSpace)
-  {
-    std::string w
-        = "the vertex shader calls isf_vertShaderInit and multiplies by "
-          "clipSpaceCorrMatrix: isf_vertShaderInit's quad is in OpenGL clip space "
-          "and the engine maps the result to the backend's after main, so "
-          "clipSpaceCorrMatrix is not needed. It is honoured: only the Metal and "
-          "D3D framebuffer flip is added.";
-    static std::mutex warned_mutex;
-    static std::unordered_set<std::size_t> warned;
-    bool first{};
-    {
-      std::lock_guard lock{warned_mutex};
-      first = warned.insert(std::hash<std::string>{}(m_sourceVertex)).second;
-    }
-    if(first)
-      fprintf(stderr, "[isf] %s\n", w.c_str());
-    m_desc.warnings.push_back(std::move(w));
-  }
-
   // Create the GLSL prelude
   switch(m_version)
   {
@@ -6564,6 +6611,7 @@ void parser::parse_isf()
 
       // Setup the parameters UBOs
       std::string material_ubos = GLSL45.defaultUniforms;
+      std::string vertex_buffers, fragment_buffers;
 
       // TYPES section structs must be visible in BOTH stages because SSBO
       // declarations referencing them (e.g. `Light entries[]`) are appended
@@ -6690,11 +6738,14 @@ void parser::parse_isf()
         // Storage buffers (SSBOs) and uniform_input UBOs visible to the
         // graphics pipeline. Bindings continue after samplers; the storage
         // images took the lowest bindings, from 3.
+        isf_emit_graphics_storage(
+            vertex_buffers, sampler_binding, d.inputs, stage_text::Vertex, false);
         sampler_binding = isf_emit_graphics_storage(
-            material_ubos, sampler_binding, d.inputs, false);
+            fragment_buffers, sampler_binding, d.inputs, stage_text::Fragment, false);
       }
 
       m_vertex += material_ubos;
+      m_vertex += vertex_buffers;
       if(!simpleVS)
       {
         m_vertex += GLSL45.vertexInitFunc;
@@ -6706,6 +6757,7 @@ void parser::parse_isf()
       }
 
       m_fragment += material_ubos;
+      m_fragment += fragment_buffers;
       // isf_vertShaderInit writes isf_FragNormCoord from the quad; IMG_THIS_PIXEL
       // reads through it so that the image follows the shader's vertex warp.
       if(thisPixelLocation > 0)
@@ -6721,17 +6773,7 @@ void parser::parse_isf()
 
   // Add the actual vert / frag code
   if(!simpleVS)
-  {
-    // A shader built on isf_vertShaderInit writes gl_Position in OpenGL's clip
-    // space; the generated entry point maps it to the backend's after the
-    // shader's main has returned.
-    if(callsVertInit)
-      m_vertex += GLSL45.vertexUserMainRename;
     m_vertex += m_sourceVertex;
-    if(callsVertInit)
-      m_vertex += ownsClipSpace ? GLSL45.vertexUserMainWrapperOwnClipSpace
-                                : GLSL45.vertexUserMainWrapper;
-  }
   isf_refuse_sampled_storage_images(fragWithoutISF, m_desc);
   if(!simpleVS)
     isf_refuse_sampled_storage_images(m_sourceVertex, m_desc);
@@ -6749,8 +6791,11 @@ void parser::parse_isf()
   {
     m_fragment += "#define main isf_user_main\n";
     m_fragment += fragWithoutISF;
-    m_fragment += "\n#undef main\nvoid main()\n{\n  isf_user_main();\n  if(PASSINDEX == ";
-    m_fragment += std::to_string(d.passes.size() - 1);
+    // Every pass drawing a layer is an output; of others, only the last is.
+    m_fragment += "\n#undef main\nvoid main()\n{\n  isf_user_main();\n  if(";
+    m_fragment += passes_draw_layers(d)
+                      ? std::string{"true"}
+                      : "PASSINDEX == " + std::to_string(d.passes.size() - 1);
     m_fragment += ")\n  {\n";
     m_fragment += isf_premultiply_statements(premultiplied);
     m_fragment += "  }\n}\n";
@@ -7789,7 +7834,7 @@ struct raw_pipeline_resources
 };
 
 static raw_pipeline_resources isf_emit_raw_pipeline_resources(
-    const descriptor& d, bool (*visible)(std::string_view))
+    const descriptor& d, bool (*visible)(std::string_view), stage_text stage)
 {
   raw_pipeline_resources res;
   std::string& material_block = res.material_block;
@@ -7950,7 +7995,7 @@ static raw_pipeline_resources isf_emit_raw_pipeline_resources(
     // Storage buffers (SSBOs) and storage images declared via INPUTS with
     // TYPE=storage or TYPE=image (visible to graphics stages).
     sampler_binding = isf_emit_graphics_storage(
-        material_ubos, sampler_binding, d.inputs, false, visible);
+        material_ubos, sampler_binding, d.inputs, stage, false, visible);
 
     // Auxiliary SSBOs (from top-level AUXILIARY key)
     std::string ssbo_decls;
@@ -7962,6 +8007,8 @@ static raw_pipeline_resources isf_emit_raw_pipeline_resources(
     auto emit_aux_block
         = [&](const geometry_input::auxiliary_request& aux, int binding,
               const char* qualifier, const std::string& var) {
+      if(!declared_in_stage(aux.visibility, stage))
+        return;
       if(aux.is_uniform)
       {
         // std140 UBO: no access qualifier (UBOs are inherently read-only
@@ -7992,6 +8039,9 @@ static raw_pipeline_resources isf_emit_raw_pipeline_resources(
 
     for(const auto& aux : d.auxiliary)
     {
+      if(stage != stage_text::Every && !aux.visibility.empty()
+         && !is_graphics_visibility(aux.visibility))
+        continue;
       const char* access_qualifier
           = (aux.access == "read_only")  ? "readonly"
           : (aux.access == "write_only") ? "writeonly"
@@ -8517,12 +8567,14 @@ void parser::parse_raw_raster_pipeline()
   }
   std::string material_block;
   {
-    auto shared = isf_emit_raw_pipeline_resources(d, is_graphics_visibility);
-    material_block = std::move(shared.material_block);
-    std::string material_ubos = std::move(shared.glsl);
+    auto vertex
+        = isf_emit_raw_pipeline_resources(d, is_graphics_visibility, stage_text::Vertex);
+    auto fragment = isf_emit_raw_pipeline_resources(
+        d, is_graphics_visibility, stage_text::Fragment);
+    material_block = std::move(fragment.material_block);
 
-    int model_ubo_binding = shared.next_binding;
-    material_ubos += fmt::format(
+    int model_ubo_binding = fragment.next_binding;
+    std::string both = fmt::format(
         R"_(layout(std140, binding = {}) uniform model_material_t {{
   mat4 MODEL_;
 }} isf_model_uniforms;
@@ -8533,10 +8585,10 @@ void parser::parse_raw_raster_pipeline()
 
     // VIEW_INDEX is defined below.
     if(m_injected_camera_aux)
-      material_ubos += isf_camera_accessors;
+      both += isf_camera_accessors;
 
-    m_vertex += material_ubos;
-    m_fragment += material_ubos;
+    m_vertex += vertex.glsl + both;
+    m_fragment += fragment.glsl + both;
   }
 
   // Every IMG_* accessor -- IMG_NORM_PIXEL, IMG_PIXEL, IMG_THIS_PIXEL, the
@@ -8707,9 +8759,9 @@ void parser::parse_raw_raster_pipeline()
   // multiview, gives points their default size and, on D3D, grows them into
   // quads. It applies no clip-space correction. A raw-raster shader multiplies
   // by clipSpaceCorrMatrix itself, which covers Vulkan (ccmY = -1); the Metal
-  // and D3D Y flip, which ISF mode gets from isf_vertShaderApplyClipSpace, is
-  // the shader's own call to the isf_vertShaderFinish() defined above. Every
-  // node class lands its picture in the same memory order that way.
+  // and D3D Y flip is its own call to the isf_vertShaderFinish() defined above,
+  // which, unlike the ISF one, does only that. Every node class lands its
+  // picture in the same memory order that way.
   m_vertex += "#undef main\n";
   m_vertex += "void main()\n{\n";
   if(point_quads)
@@ -9996,7 +10048,8 @@ void parser::parse_raw_raytrace_pipeline()
   // What every stage declares, in the binding order of raw raster.
   std::string resources;
   {
-    auto shared = isf_emit_raw_pipeline_resources(d, raytrace_visibility);
+    auto shared
+        = isf_emit_raw_pipeline_resources(d, raytrace_visibility, stage_text::Every);
     resources = std::move(shared.glsl);
 
     int binding = shared.next_binding;
@@ -11111,7 +11164,7 @@ std::string parser::write_isf() const
             oss << ",\n      \"BUFFER_USAGE\": \"" << escape_json(s.buffer_usage) << "\"";
           if(s.persistent)
             oss << ",\n      \"PERSISTENT\": true";
-          if(!s.visibility.empty() && s.visibility != "fragment")
+          if(s.visibility_declared || (!s.visibility.empty() && s.visibility != "fragment"))
             oss << ",\n      \"VISIBILITY\": \"" << escape_json(s.visibility) << "\"";
           if(!s.layout.empty())
           {
@@ -11842,6 +11895,9 @@ void main() {
 #if !defined(QSHADER_HLSL)
   gl_PointSize = 1.0;
 #endif
+  // A shader that never writes it draws in this colour, as in WebGL, which
+  // clears what is not initialised, and not in whatever the register held.
+  v_color = vec4(0.0);
   main__vsa_ossia();
 #if defined(QSHADER_MSL)
   // Vulkan and GL clamp a point to at least 1 pixel; Metal draws nothing below

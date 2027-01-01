@@ -4,11 +4,10 @@
 //
 // Every case drives the REAL application the way the golden-render harness
 // does: a JS build script through `ossia-score --no-gui --script ... --autoplay`,
-// SCORE_FORCE_OFFSCREEN_WINDOW so nothing touches the desktop, wall-clock
-// settling time for the asynchronous asset loaders (a sync renderFrames() run
-// finishes before the loader's worker lands its closure), then a
-// grab requested over the OSC control port exactly as
-// tests/integration/scene-js-sweep.sh does. The grabbed frame is compared
+// SCORE_FORCE_OFFSCREEN_WINDOW so nothing touches the desktop, then grabs
+// requested over the OSC control port until the asset is in the picture: the
+// loaders are asynchronous, and neither a frame count nor a fixed time says
+// when their result lands (score_test/AppSession.hpp). The frame is compared
 // against refs/<case>.png -- ONE golden per case, shared by every backend --
 // through tests/integration/golden-render/compare.py, which owns the only
 // golden tolerance in the tree. See GoldenImage.hpp for why the comparison is
@@ -28,7 +27,8 @@
 // CHECKED capability fact and not on a string: skipIfNothingIsRasterised()
 // skips when QRhi::backendName() is "Null", because that backend records
 // commands and rasterises nothing, so every pixel assertion in this file would
-// be reading a cleared frame.
+// be reading a cleared frame. A scene that is not built, or of which no picture
+// comes, is a failure on every other backend.
 //
 // ASSETS are generated in-test, byte-for-byte, all self-authored (CC0):
 //   cube.obj        unit-ish cube, positions+normals+uvs, wound to the
@@ -57,7 +57,8 @@
 
 #include "GoldenImage.hpp"
 
-#include <score_test/ControlPorts.hpp>
+#include <score_test/AppProcess.hpp>
+#include <score_test/AppSession.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -66,29 +67,19 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace
 {
-QString appBinary()
-{
-#if defined(SCORE_APP_BINARY)
-  return QStringLiteral(SCORE_APP_BINARY);
-#else
-  return {};
-#endif
-}
-
 QString refsDir()
 {
 #if defined(THREEDIM_RENDER_REFS_DIR)
@@ -375,11 +366,8 @@ struct DeviceIdentity
 
 struct RenderResult
 {
-  bool ran{false};
-  QString error;
   DeviceIdentity gpu; // what QRhi said it got, on every backend
   QImage frame;
-  std::vector<QImage> extraFrames; // when extra grabs were requested
 };
 
 //! Parse the product's identity line:
@@ -438,126 +426,139 @@ void requireSameDevice(const RenderResult& r, const DeviceIdentity& ref)
   REQUIRE(r.gpu.line == ref.line);
 }
 
-//! Build + play the scene in `js`, wait for the loaders, grab over OSC.
-RenderResult renderScene(const QTemporaryDir& dir, const QString& name,
-                         const QString& jsBody, int extraGrabs = 0)
+//! Two grabs show the same scene. Blue is left out: the phong shader moves its
+//! light with the transport and its specular is blue only (see the obj-cube
+//! case), so that channel never settles.
+bool sameRedGreen(const QImage& a, const QImage& b)
 {
-  RenderResult r;
-  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
-  {
-    r.error = "no ossia-score binary";
-    return r;
-  }
+  if(a.size() != b.size())
+    return false;
+  for(int y = 0; y < a.height(); y++)
+    for(int x = 0; x < a.width(); x++)
+      if((a.pixel(x, y) ^ b.pixel(x, y)) & 0x00ffff00)
+        return false;
+  return true;
+}
 
-  const QString js = dir.filePath(name + ".js");
-  const QString png = dir.filePath(name + ".png");
-  {
-    QFile f(js);
-    if(!f.open(QIODevice::WriteOnly))
-    {
-      r.error = "cannot write js";
-      return r;
-    }
-    f.write(jsBody.toUtf8());
-  }
+enum class SceneKind
+{
+  Asset,   //!< loaderScene, fisheyeScene
+  Compute, //!< geometry made by a compute shader, no loader
+};
+
+//! Build + play the scene in `js`, wait until it is drawn, return the picture.
+//! Skips where nothing can be drawn (no binary, no display, the Null backend,
+//! or, for a scene that needs compute shaders, an OpenGL without them); a scene
+//! that is not built or not drawn anywhere else fails here.
+//!
+//! "Drawn" is more than "not blank": a ModelDisplay draws a default quad until
+//! its geometry arrives. The asset scenes show one that never gets any in the
+//! window NoAsset, and the asset is there once the two pictures differ.
+RenderResult renderScene(const QTemporaryDir& dir, const QString& name,
+                         const QString& jsBody, SceneKind kind = SceneKind::Asset)
+{
+  namespace app = score::test::app;
+  if(!app::binary_available())
+    SKIP("no ossia-score binary");
+  if(!app::has_display())
+    SKIP("no display to create a GPU context on");
+
+  RenderResult r;
+  INFO("scene: " << name.toStdString());
+  // The scenes end with Score.play(): what follows is reached once the document
+  // is there and all its processes are.
+  const QString js = app::write_file(
+      dir, name + ".js",
+      jsBody.toUtf8()
+          + "if (!Score.device(\"Window\")) console.log(\"SCENE-ERROR: no window device\");\n"
+            "console.log(\"SCENE-READY\");\n");
 
   // Per-run config home pinning the GL backend (the class the refs are for).
   const QString cfg = dir.filePath(name + "-cfg");
   QDir().mkpath(cfg + "/ossia");
   {
     QFile f(cfg + "/ossia/score.conf");
-    f.open(QIODevice::WriteOnly);
+    REQUIRE(f.open(QIODevice::WriteOnly));
     f.write("[score_plugin_gfx]\nGraphicsApi=OpenGL\nVSync=false\nSamples=1\nRate=60\n");
   }
 
-  const auto ports = score::test::app::control_ports::pick();
-  if(!ports)
-  {
-    r.error = "no free control port";
-    return r;
-  }
-
   auto env = QProcessEnvironment::systemEnvironment();
-  ports.apply(env);
   env.insert("XDG_CONFIG_HOME", cfg);
   // The app persists a shader/PSO cache under XDG_CACHE_HOME; without
   // isolating it, a product-shader edit can keep rendering the OLD compiled
   // pipeline, which is enough to keep a negative control green.
   env.insert("XDG_CACHE_HOME", cfg + "/cache");
-  env.insert("SCORE_FORCE_OFFSCREEN_WINDOW", "Window");
+  env.insert("SCORE_FORCE_OFFSCREEN_WINDOW", "Window,NoAsset");
   env.insert("SCORE_AUDIO_BACKEND", "dummy");
   env.insert("SCORE_DISABLE_AUDIOPLUGINS", "1");
   env.insert("QT_LOGGING_RULES", "qt.rhi.general=true");
   // MergedChannels below joins the child's stderr into what we read, but on
   // Windows Qt's default handler writes to OutputDebugString rather than
   // stderr unless these are set, so the "score.gfx: RHI device:" line would
-  // never reach p.readAll() and DeviceIdentity::backend would stay empty.
+  // never reach the log and DeviceIdentity::backend would stay empty.
   // GfxProtocolSettingsTest sets the same pair for the same reason.
   env.insert("QT_FORCE_STDERR_LOGGING", "1");
   env.insert("QT_ASSUME_STDERR_HAS_CONSOLE", "1");
 
-  QProcess p;
-  p.setProcessEnvironment(env);
-  p.setProcessChannelMode(QProcess::MergedChannels);
-  p.start(
-      appBinary(),
-      {"--no-gui", "--no-restore", "--script", js, "--wait", "0", "--autoplay"});
-  if(!p.waitForStarted(30000))
-  {
-    r.error = "app did not start";
-    return r;
-  }
+  app::session p;
+  REQUIRE(p.start(
+      app::binary(),
+      {"--no-gui", "--no-restore", "--script", js, "--wait", "0", "--autoplay"}, env));
 
-  // Let the graph build and the async loaders land, then grab (twice: the
-  // first grab also warms the readback path), then ask the app to leave.
-  const QByteArray grab
-      = QStringLiteral("Score.device('Window').grabTo('%1')").arg(png).toUtf8();
-  QThread::msleep(3000);
-  ports.send("/script", grab);
-  QThread::msleep(1000);
-  ports.send("/script", grab);
-  // Extra spaced grabs for time-animated cases whose content roams the frame.
-  for(int k = 0; k < extraGrabs; k++)
-  {
-    QThread::msleep(667);
-    ports.send(
-        "/script", QStringLiteral("Score.device('Window').grabTo('%1.%2.png')")
-                       .arg(png)
-                       .arg(k)
-                       .toUtf8());
-  }
-  QThread::msleep(667);
-  ports.send("/exit", "force");
+  auto identify = [&] {
+    for(const auto& line : p.log().split('\n'))
+      if(line.contains("score.gfx: RHI device:"))
+        if(const auto id = parseDeviceIdentity(QString::fromUtf8(line)); id.known())
+          r.gpu = id;
+  };
+  auto fail = [&](const char* what) {
+    identify();
+    skipIfNothingIsRasterised(r);
+    if(kind == SceneKind::Compute && app::gl_without_storage_buffers(QString::fromUtf8(p.log())))
+      SKIP("this OpenGL has no compute shaders (GLSL below 4.30 / ES 3.10)");
+    FAIL(what << "; log tail: " << p.log().right(1500).toStdString());
+  };
+
+  p.wait_until([&] {
+    return p.log().contains("SCENE-READY") || p.log().contains("SCENE-ERROR");
+  });
+  if(p.log().contains("SCENE-ERROR"))
+    fail("the scene was not built");
+  if(!p.log().contains("SCENE-READY"))
+    fail("the start script did not finish");
+
+  QImage noAsset;
+  const auto drawn = [&](const QImage& im) {
+    if(kind != SceneKind::Asset)
+      return app::has_content(im);
+    const QImage before = std::exchange(
+        noAsset, p.grab("NoAsset", dir.filePath(name + "-noasset.png")));
+    return app::has_content(im) && !noAsset.isNull() && sameRedGreen(before, noAsset)
+           && !sameRedGreen(im, noAsset);
+  };
+  bool settled = false;
+  const QImage frame = p.wait_for_picture(
+      "Window", dir.filePath(name + ".png"), drawn, sameRedGreen, &settled);
+  if(frame.isNull())
+    fail("no frame was grabbed");
+  if(!settled)
+    fail(
+        !app::has_content(frame)         ? "nothing was drawn"
+        : sameRedGreen(frame, noAsset)   ? "the asset never reached the picture"
+                                         : "the picture never settled");
+
+  p.send("/exit", "force");
   // Teardown SIGSEGV after the grab is a known, documented nuisance
-  // (scene-js-sweep.sh header); the PNG is the verdict, not the exit code.
-  if(!p.waitForFinished(30000))
-    p.kill();
+  // (scene-js-sweep.sh header); the picture is the verdict, not the exit code.
+  p.finish(30000);
 
-  const QString log = QString::fromUtf8(p.readAll());
-  for(const auto& line : log.split('\n'))
-    if(line.contains("score.gfx: RHI device:"))
-      if(const auto id = parseDeviceIdentity(line); id.known())
-        r.gpu = id;
-
-  if(!QFile::exists(png))
-  {
-    r.error = "no frame was grabbed; log tail: " + log.right(600);
-    return r;
-  }
-  r.frame = QImage(png).convertToFormat(QImage::Format_RGB888);
-  for(int k = 0; k < extraGrabs; k++)
-  {
-    QImage e(png + "." + QString::number(k) + ".png");
-    if(!e.isNull())
-      r.extraFrames.push_back(e.convertToFormat(QImage::Format_RGB888));
-  }
-  r.ran = !r.frame.isNull();
-  if(!r.ran)
-    r.error = "grabbed PNG unreadable";
+  identify();
+  r.frame = frame.convertToFormat(QImage::Format_RGB888);
   return r;
 }
 
 //! The default asset->screen pipeline: loader(path) -> ModelDisplay -> Window.
+//! NoAsset shows the same ModelDisplay with no loader, for renderScene.
 //! The Window is 1280x720, the size the goldens were validated at: an
 //! unconfigured offscreen Window grabs at the settings default, 1920x1080.
 QString loaderScene(const QString& loaderUuid, const QString& assetPath,
@@ -565,18 +566,22 @@ QString loaderScene(const QString& loaderUuid, const QString& assetPath,
 {
   return QStringLiteral(R"JS(
 var UUID_WINDOW = "5a181207-7d40-4ad8-814e-879fcdf8cc31";
-Score.createDevice("Window", UUID_WINDOW, {"InputWidth": 1280, "InputHeight": 720});
 var s = Score.find("Scenario.1"); if (s) Score.remove(s);
 var root = Score.rootInterval();
+function display(name) {
+  Score.createDevice(name, UUID_WINDOW, {"InputWidth": 1280, "InputHeight": 720});
+  var md = Score.createProcess(root, "9ce44e4b-eeb6-4042-bb7f-9d0b28190daf", "");
+  if (!md) { console.log("SCENE-ERROR: no model display"); Qt.exit(9); }
+  Score.setValue(Score.inlet(md, 4), 35.0);
+  Score.setValue(Score.inlet(md, 7), %3);
+  Score.setValue(Score.inlet(md, 8), 0);
+  Score.setAddress(Score.outlet(md, 0), name + ":/");
+  return md;
+}
 var loader = Score.createProcess(root, "%1", "%2");
 if (!loader) { console.log("SCENE-ERROR: no loader"); Qt.exit(9); }
-var md = Score.createProcess(root, "9ce44e4b-eeb6-4042-bb7f-9d0b28190daf", "");
-if (!md) { console.log("SCENE-ERROR: no model display"); Qt.exit(9); }
-Score.createCable(Score.outlet(loader, 0), Score.inlet(md, 1));
-Score.setValue(Score.inlet(md, 4), 35.0);
-Score.setValue(Score.inlet(md, 7), %3);
-Score.setValue(Score.inlet(md, 8), 0);
-Score.setAddress(Score.outlet(md, 0), "Window:/");
+Score.createCable(Score.outlet(loader, 0), Score.inlet(display("Window"), 1));
+display("NoAsset");
 Score.play();
 )JS")
       .arg(loaderUuid, assetPath)
@@ -600,21 +605,25 @@ QString fisheyeScene(
 {
   return QStringLiteral(R"JS(
 var UUID_WINDOW = "5a181207-7d40-4ad8-814e-879fcdf8cc31";
-Score.createDevice("Window", UUID_WINDOW, {"InputWidth": 1280, "InputHeight": 720});
 var s = Score.find("Scenario.1"); if (s) Score.remove(s);
 var root = Score.rootInterval();
+function display(name) {
+  Score.createDevice(name, UUID_WINDOW, {"InputWidth": 1280, "InputHeight": 720});
+  var md = Score.createProcess(root, "9ce44e4b-eeb6-4042-bb7f-9d0b28190daf", "");
+  if (!md) { console.log("SCENE-ERROR: no model display"); Qt.exit(9); }
+  Score.setValue(Score.inlet(md, 2), [%4, %4, %4]);
+  Score.setValue(Score.inlet(md, 3), [%5, %5, %5]);
+  Score.setValue(Score.inlet(md, 4), %3);
+  Score.setValue(Score.inlet(md, 7), 6);
+  Score.setValue(Score.inlet(md, 8), %7);
+  Score.setValue(Score.inlet(md, 9), %2);
+  Score.setAddress(Score.outlet(md, 0), name + ":/");
+  return md;
+}
 var loader = Score.createProcess(root, "%6", "%1");
 if (!loader) { console.log("SCENE-ERROR: no loader"); Qt.exit(9); }
-var md = Score.createProcess(root, "9ce44e4b-eeb6-4042-bb7f-9d0b28190daf", "");
-if (!md) { console.log("SCENE-ERROR: no model display"); Qt.exit(9); }
-Score.createCable(Score.outlet(loader, 0), Score.inlet(md, 1));
-Score.setValue(Score.inlet(md, 2), [%4, %4, %4]);
-Score.setValue(Score.inlet(md, 3), [%5, %5, %5]);
-Score.setValue(Score.inlet(md, 4), %3);
-Score.setValue(Score.inlet(md, 7), 6);
-Score.setValue(Score.inlet(md, 8), %7);
-Score.setValue(Score.inlet(md, 9), %2);
-Score.setAddress(Score.outlet(md, 0), "Window:/");
+Score.createCable(Score.outlet(loader, 0), Score.inlet(display("Window"), 1));
+display("NoAsset");
 Score.play();
 )JS")
       .arg(assetPath)
@@ -935,8 +944,6 @@ TEST_CASE(
   skipUnlessGoldenComparatorUsable();
   const auto r
       = renderScene(dir, "obj-cube", loaderScene(kGeometryLoader, obj, kProjLight));
-  if(!r.error.isEmpty())
-    SKIP(r.error.toStdString());
   skipIfNothingIsRasterised(r);
 
   // R + G: the silhouette and the per-face diffuse shading, i.e. the geometry
@@ -979,8 +986,6 @@ TEST_CASE(
   }
   const auto r = renderScene(
       dir, "obj-cube-nonormals", loaderScene(kGeometryLoader, obj, kProjLight));
-  if(!r.error.isEmpty())
-    SKIP(r.error.toStdString());
   skipIfNothingIsRasterised(r);
   // "the derived normals reach a lit pixel" is a statement about
   // GeometryLoader::deriveMissingNormals and the Light material, not about a
@@ -1019,8 +1024,6 @@ TEST_CASE(
     f.close();
     const auto r = renderScene(
         dir, QString::fromUtf8(name), loaderScene(kGeometryLoader, stl, kProjLight));
-    if(!r.error.isEmpty())
-      SKIP(r.error.toStdString());
     skipIfNothingIsRasterised(r);
     // Same reasoning as the OBJ-without-normals case: the claim is that the
     // triplanar path has a lighting floor, which is shader source, not driver
@@ -1051,8 +1054,6 @@ TEST_CASE(
   }
   const auto r
       = renderScene(dir, "ply-cube", loaderScene(kGeometryLoader, ply, kProjLight));
-  if(!r.error.isEmpty())
-    SKIP(r.error.toStdString());
   skipIfNothingIsRasterised(r);
   // As above: the triplanar lighting floor is shader source. Runs everywhere.
   INFO("rendered by: " << r.gpu.line.toStdString());
@@ -1118,8 +1119,6 @@ TEST_CASE(
 
   // The reference leg, rendered in this run.
   const auto ref = render("fam-obj", write("fam-cube.obj", makeCubeObj(true)));
-  if(!ref.error.isEmpty())
-    SKIP(ref.error.toStdString());
   skipIfNothingIsRasterised(ref);
   // The oracle below is OFF vs STL, and BOTH legs are rendered in this same
   // case, on this same machine, through this same backend -- a difference
@@ -1148,8 +1147,7 @@ TEST_CASE(
   for(auto& m : members)
   {
     const auto r = render(m.name, m.asset);
-    INFO(m.name << ": " << r.error.toStdString());
-    REQUIRE(r.error.isEmpty());
+    INFO(m.name);
     // Same GPU, same run: a renderer-class change mid-case would invalidate the
     // comparison, so it is checked rather than assumed.
     requireSameDevice(r, ref.gpu);
@@ -1214,8 +1212,6 @@ TEST_CASE(
   }
   const auto r
       = renderScene(dir, "off-cube", loaderScene(kGeometryLoader, off, kProjLight));
-  if(!r.error.isEmpty())
-    SKIP(r.error.toStdString());
   skipIfNothingIsRasterised(r);
   // Per-container reachability floor; no driver content. Runs everywhere.
   INFO("rendered by: " << r.gpu.line.toStdString());
@@ -1402,8 +1398,6 @@ TEST_CASE(
     const auto r = renderScene(
         dir, QStringLiteral("fisheye-%1").arg(L.name),
         fisheyeScene(obj, L.mode, kFisheyeFovDeg, kFisheyeEye, kCentre));
-    if(!r.error.isEmpty())
-      SKIP(r.error.toStdString());
     skipIfNothingIsRasterised(r);
     if(!refDevice.known())
     {
@@ -1476,8 +1470,6 @@ TEST_CASE(
     const auto r = renderScene(
         dir, "fisheye-front-perspective",
         fisheyeScene(obj, 0, kFisheyeFovDeg, kFisheyeEye, kCentre));
-    if(!r.error.isEmpty())
-      SKIP(r.error.toStdString());
     skipIfNothingIsRasterised(r);
     // The control leg: "a perspective render of a cube in front of the camera
     // draws more than 64 lit pixels". The real count is in the thousands, and
@@ -1492,8 +1484,6 @@ TEST_CASE(
     const auto r = renderScene(
         dir, QStringLiteral("fisheye-front-%1").arg(L.name),
         fisheyeScene(obj, L.mode, kFisheyeFovDeg, kFisheyeEye, kCentre));
-    if(!r.error.isEmpty())
-      SKIP(r.error.toStdString());
     INFO(L.name << " (mode " << L.mode << "): " << drawnPixels(r.frame)
                 << " px drawn");
     CHECK(drawnPixels(r.frame) > 64);
@@ -1632,8 +1622,6 @@ TEST_CASE(
         // rather than relying on a texture nothing wires.
         fisheyeScene(
             vox, 0, kVoxFovDeg, eyes[i], 0.0, /*drawMode=*/0, kVoxelLoader));
-    if(!r.error.isEmpty())
-      SKIP(r.error.toStdString());
     skipIfNothingIsRasterised(r);
     if(!refDevice.known())
     {
@@ -1725,9 +1713,7 @@ Score.play();
 )JS")
                          .arg(cs, fs);
 
-  const auto r = renderScene(dir, "csf-geometry", js);
-  if(!r.error.isEmpty())
-    SKIP(r.error.toStdString());
+  const auto r = renderScene(dir, "csf-geometry", js, SceneKind::Compute);
   skipIfNothingIsRasterised(r);
 
   // ---- what the compute shader wrote, read back off the screen ------------
@@ -1888,8 +1874,6 @@ TEST_CASE(
     const auto r = renderScene(
         dir, QString::fromUtf8(name),
         loaderScene(kGeometryLoader, asset, kProjLight));
-    if(!r.error.isEmpty())
-      SKIP(r.error.toStdString());
     skipIfNothingIsRasterised(r);
     if(!refDevice.known())
     {

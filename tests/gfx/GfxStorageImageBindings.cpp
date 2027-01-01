@@ -9,16 +9,23 @@
 // GL_MAX_IMAGE_UNITS logs one warning per shader (ISF, CSF, raw raster) on
 // OpenGL, and none on the other backends or on a context with more units
 // (Mesa's llvmpipe exposes 192).
+//
+// A compute shader has its images numbered from 0 there, so that 8 of them fit.
 #include <score_test/Gfx.hpp>
 
 #include "GfxLogCapture.hpp"
 
+// The bindings of the compiled shader have no public accessor.
+#define private public
+#include <Gfx/Graph/RenderedCSFNode.hpp>
+#undef private
 #include <Gfx/Graph/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <vector>
@@ -94,7 +101,9 @@ TEST_CASE("storage image bindings past the GL image units warn once", "[gfx][bin
   CAPTURE(backend_name(api), file);
 
   const QString f = QString::fromUtf8(file);
-  constexpr int highestImageBinding = 8;
+  // An OpenGL compute shader has its images before its uniform blocks.
+  const int highestImageBinding
+      = api == score::gfx::OpenGL && f.endsWith(".cs") ? 5 : 8;
 
   const QString kind = f.startsWith("rr-")  ? QStringLiteral("raw raster shader")
                        : f.endsWith(".cs") ? QStringLiteral("CSF shader")
@@ -168,4 +177,61 @@ TEST_CASE("storage image bindings past the GL image units warn once", "[gfx][bin
   {
     CHECK(warnings == 0);
   }
+}
+
+TEST_CASE("a compute shader with eight storage images fits OpenGL's units", "[gfx][binding]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  bool skipped = false;
+  std::string err;
+  ReadbackImage img;
+  std::vector<int> bindings;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int green = p.addIsf(corpus("isf-solid-green.fs"));
+    const int csf = p.addCsf(corpus("csf-eight-storage-images.cs"));
+    if(green < 0 || csf < 0)
+    {
+      err = p.error();
+      return;
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(green, 0), p.imageIn(csf, 0));
+    p.wire(p.imageOut(csf, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    img = p.readback(sink);
+    for(const auto& [list, renderer] : p.isf(csf)->renderedNodes)
+      if(auto* r = dynamic_cast<score::gfx::RenderedCSFNode*>(renderer))
+        for(const auto& image : r->m_computeShader.description().storageImages())
+          bindings.push_back(image.binding);
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+
+  std::ranges::sort(bindings);
+  CAPTURE(bindings);
+  const int first = api == score::gfx::OpenGL ? 0 : 3;
+  REQUIRE(bindings.size() == 8);
+  for(int i = 0; i < 8; i++)
+    CHECK(bindings[i] == first + i);
+
+  // Red: every image holds what was written into it. Green: the cabled
+  // texture. Blue: the control, through a storage buffer.
+  REQUIRE(img.valid());
+  const auto px = img.at(8, 8);
+  CHECK(px[0] == 255);
+  CHECK(px[1] == 255);
+  CHECK(std::abs(px[2] - 128) <= 1);
 }

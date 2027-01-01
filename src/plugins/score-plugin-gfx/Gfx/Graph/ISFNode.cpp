@@ -784,6 +784,9 @@ score::gfx::NodeRenderer* ISFNode::createRenderer(RenderList& r) const noexcept
           break;
         }
         default: {
+          // One pass per layer of an OUTPUT, nothing in between.
+          if(isf::passes_draw_layers(this->m_descriptor))
+            return new SimpleRenderedISFNode{*this};
           return new RenderedISFNode{*this};
           break;
         }

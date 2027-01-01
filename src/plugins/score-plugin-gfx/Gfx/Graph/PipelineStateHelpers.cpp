@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <unordered_set>
 #include <mutex>
 #include <cctype>
@@ -376,22 +377,26 @@ copyBlendFor(const isf::descriptor& desc, const isf::output_declaration* out) no
       blend ? isf::composite_mode::over : isf::resolve_composite(desc, out));
 }
 
+int outputDeclarationIndex(
+    const isf::descriptor& desc, const Node& node, const Port& output) noexcept
+{
+  const auto count = std::ssize(desc.outputs);
+  const auto first = std::ssize(node.output) - count;
+  if(first < 0)
+    return -1;
+  for(std::ptrdiff_t i = 0; i < count; i++)
+    if(node.output[first + i] == &output)
+      return int(i);
+  return -1;
+}
+
 const isf::output_declaration*
 colorOutputDeclaration(const isf::descriptor& desc, const Node& node, const Port& output)
 {
-  const auto& outputs = desc.outputs;
-  std::size_t descIdx = 0;
-  for(auto* port : node.output)
-  {
-    if(port->type != Types::Image)
-      continue;
-    if(descIdx >= outputs.size())
-      break;
-    if(port == &output)
-      return outputs[descIdx].type == "depth" ? nullptr : &outputs[descIdx];
-    descIdx++;
-  }
-  return nullptr;
+  const int index = outputDeclarationIndex(desc, node, output);
+  if(index < 0 || desc.outputs[index].type == "depth")
+    return nullptr;
+  return &desc.outputs[index];
 }
 
 bool formatSupportsBlending(QRhiTexture::Format f) noexcept
