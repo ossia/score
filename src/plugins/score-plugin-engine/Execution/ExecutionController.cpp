@@ -298,7 +298,7 @@ void ExecutionController::request_stop_interval(Scenario::IntervalModel& itv)
 
 void ExecutionController::request_stop()
 {
-  cancelSkipStart();
+  ++m_skipStartRequest;
   m_transport->requestStop();
 }
 
