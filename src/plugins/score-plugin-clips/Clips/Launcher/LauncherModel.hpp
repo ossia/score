@@ -239,6 +239,17 @@ public:
   //! launches it lacks.
   void recorded(int lost) E_SIGNAL(SCORE_PLUGIN_CLIPS_EXPORT, recorded, lost)
 
+  //! The scene that is selected in a view: the inspector is about it. Not in the
+  //! document.
+  [[nodiscard]] const std::optional<Id<Process::Scene>>& shownScene() const noexcept
+  {
+    return m_shownScene;
+  }
+  void setShownScene(std::optional<Id<Process::Scene>> scene) const
+  {
+    m_shownScene = std::move(scene);
+  }
+
   [[nodiscard]] bool executing() const noexcept { return m_executing; }
   void setExecuting(bool b);
   void executingChanged(bool b)
@@ -291,6 +302,7 @@ private:
   bool m_matched{true};
   bool m_recording{};
   bool m_executing{};
+  mutable std::optional<Id<Process::Scene>> m_shownScene;
   Recall m_recall{};
 };
 

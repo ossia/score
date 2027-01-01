@@ -83,5 +83,9 @@ class InspectorFactory final
     : public Process::InspectorWidgetDelegateFactory_T<Model, InspectorWidget>
 {
   SCORE_CONCRETE("b1f7a4cc-2d3c-4d2e-a0d5-3b0f8f6b5a17")
+
+  QWidget* makeProcess(
+      const Process::ProcessModel& process, const score::DocumentContext& ctx,
+      QWidget* parent) const override;
 };
 }

@@ -7,11 +7,13 @@
 #include <Clips/Launcher/Operations.hpp>
 
 #include <score/command/Dispatchers/NamedEdit.hpp>
+#include <score/selection/Selection.hpp>
 
 #include <QPointer>
 
 #include <score_plugin_clips_export.h>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 #include <verdigris>
@@ -211,6 +213,8 @@ private:
   QPointF m_origin;
   CellIndex m_from;
   CellIndex m_cursor;
+  //! What was selected with the scene that the inspector is about
+  std::optional<Selection> m_shownWith;
   //! How many lanes and rows there were at the last change
   CellIndex m_size;
   Gesture m_gesture{Gesture::None};

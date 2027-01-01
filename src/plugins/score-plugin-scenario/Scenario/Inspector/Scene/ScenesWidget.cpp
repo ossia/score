@@ -115,9 +115,24 @@ void ScenesWidget::submit(Args&&... args)
 
 ScenesWidget::ScenesWidget(
     const IntervalModel& interval, const score::DocumentContext& ctx, QWidget* parent)
+    : ScenesWidget{interval, std::optional<Id<Process::Scene>>{}, ctx, parent}
+{
+}
+
+ScenesWidget::ScenesWidget(
+    const IntervalModel& interval, const Id<Process::Scene>& only,
+    const score::DocumentContext& ctx, QWidget* parent)
+    : ScenesWidget{interval, std::optional{only}, ctx, parent}
+{
+}
+
+ScenesWidget::ScenesWidget(
+    const IntervalModel& interval, std::optional<Id<Process::Scene>> only,
+    const score::DocumentContext& ctx, QWidget* parent)
     : QWidget{parent}
     , m_interval{interval}
     , m_ctx{ctx}
+    , m_only{std::move(only)}
     , m_named{ctx.commandStack}
 {
   setObjectName(QStringLiteral("Scenes"));
@@ -162,7 +177,8 @@ ScenesWidget::ScenesWidget(
     details->addWidget(w);
     return w;
   };
-  addSettings("SceneSettings");
+  if(!m_only)
+    addSettings("SceneSettings");
 
   m_list = new SceneList{interval, m_details};
   m_list->setObjectName(QStringLiteral("SceneList"));
@@ -178,6 +194,22 @@ ScenesWidget::ScenesWidget(
   bold.setBold(true);
   m_selected->setFont(bold);
   details->addWidget(m_selected);
+  if(m_only)
+  {
+    for(auto w : std::initializer_list<QWidget*>{add, m_remove, m_status, m_list, m_selected})
+      w->hide();
+    m_name = new QLineEdit{m_details};
+    m_name->setObjectName(QStringLiteral("SceneName"));
+    connect(m_name, &QLineEdit::editingFinished, this, [this] {
+      const auto s = scene(m_list->currentRow());
+      const auto name = m_name->text().trimmed();
+      if(!s || name.isEmpty())
+        showSelected();
+      else if(name != s->name)
+        submit<Command::RenameScene>(Id<Process::Scene>{s->id}, name);
+    });
+    details->addWidget(m_name);
+  }
   m_comment = new CommentEdit{{}, m_details};
   m_comment->setObjectName(QStringLiteral("SceneComment"));
   m_comment->setAcceptRichText(false);
@@ -337,10 +369,14 @@ void ScenesWidget::refresh()
        it != s->scenes.end())
       row = int(it - s->scenes.begin());
   m_list->refresh();
-  m_list->setCurrentRow(n > 0 ? std::clamp(row, 0, n - 1) : -1);
+  if(m_only)
+    row = s ? s->indexOf(*m_only) : -1;
+  else
+    row = n > 0 ? std::clamp(row, 0, n - 1) : -1;
+  m_list->setCurrentRow(row);
   m_refreshing = false;
-  m_details->setVisible(s != nullptr);
-  m_remove->setVisible(s != nullptr);
+  m_details->setVisible(m_only ? row >= 0 : s != nullptr);
+  m_remove->setVisible(s && !m_only);
   showSelected();
   refreshStatus();
 }
@@ -364,6 +400,8 @@ void ScenesWidget::showSelected()
   const auto name
       = s ? Process::sceneText(m_list->currentRow(), s->name) : QString{};
   m_selected->setText(name);
+  if(m_name && m_name->text() != (s ? s->name : QString{}))
+    m_name->setText(s ? s->name : QString{});
   m_selected->setToolTip(m_selected->text());
   m_sent->setText(s ? tr("Sent when %1 starts").arg(name) : QString{});
   m_sent->setToolTip(m_sent->text());

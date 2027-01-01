@@ -7,6 +7,7 @@
 
 #include <score_plugin_scenario_export.h>
 
+class QLineEdit;
 class QListWidgetItem;
 class QMenu;
 class QAbstractItemView;
@@ -28,14 +29,21 @@ class TriggerExpressionWidget;
 
 //! The scenes of an interval: names, colors, order, what each one sends when it
 //! starts, and what plays.
-class SCORE_PLUGIN_SCENARIO_TEST_EXPORT ScenesWidget final : public QWidget
+class SCORE_PLUGIN_SCENARIO_EXPORT ScenesWidget final : public QWidget
 {
 public:
   ScenesWidget(
       const IntervalModel& interval, const score::DocumentContext& ctx, QWidget* parent);
+  //! Only what is about this one
+  ScenesWidget(
+      const IntervalModel& interval, const Id<Process::Scene>& only,
+      const score::DocumentContext& ctx, QWidget* parent);
   ~ScenesWidget();
 
 private:
+  ScenesWidget(
+      const IntervalModel& interval, std::optional<Id<Process::Scene>> only,
+      const score::DocumentContext& ctx, QWidget* parent);
   template <typename Cmd, typename... Args>
   void submit(Args&&... args);
 
@@ -57,6 +65,7 @@ private:
   const IntervalModel& m_interval;
   const score::DocumentContext& m_ctx;
 
+  const std::optional<Id<Process::Scene>> m_only;
   score::NamedEdit m_named;
   std::optional<Id<Process::Scene>> m_added;
   SceneList* m_list{};
@@ -67,6 +76,8 @@ private:
   ElidedLabel* m_status{};
   //! The name of the scene that what is below is about
   ElidedLabel* m_selected{};
+  //! The same, when it is the only one
+  QLineEdit* m_name{};
   ElidedLabel* m_sent{};
   CommentEdit* m_comment{};
   //! The scene that the comment is of

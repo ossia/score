@@ -1210,6 +1210,72 @@ TEST_CASE("Clips selected after other objects have their fields", "[launcher][gu
   });
 }
 
+TEST_CASE("A scene that is selected has an inspector of its own", "[launcher][gui][inspector][scenes]")
+{
+  inFixture([](Fixture& f) {
+    auto& clip = f.clip(1, 0, "a");
+    f.clip(0, 0, "b");
+    f.clip(0, 2, "c");
+    auto& stack = f.ctx.selectionStack;
+    int told = 0;
+    QObject::connect(
+        &stack, &score::SelectionStack::currentSelectionChanged, &f.view,
+        [&] { told++; });
+    const auto made = [&] {
+      QList<const IdentifiedObjectAbstract*> objects;
+      for(const auto& obj : stack.currentSelection())
+        objects.push_back(obj);
+      REQUIRE(!objects.empty());
+      const auto widgets
+          = f.ctx.app.interfaces<Inspector::InspectorWidgetList>().make(
+              f.ctx, objects, nullptr);
+      REQUIRE(widgets.size() == 1);
+      return std::unique_ptr<QWidget>{widgets[0]};
+    };
+    const auto& interval = *f.launcher.scenesInterval();
+    const auto sceneName = [&](int i) { return interval.scenes()->scenes[i].name; };
+    REQUIRE(interval.scenes()->scenes.size() >= 3);
+
+    for(const int row : {1, 0, 2})
+    {
+      CAPTURE(row);
+      told = 0;
+      f.click(f.center(Spot::Scene, {-1, row}));
+      score::test::spin(20);
+      CHECK(told > 0);
+      const auto w = made();
+      CHECK(w->objectName() == "SceneInspector");
+      const auto name = w->findChild<QLineEdit*>("SceneName");
+      REQUIRE(name);
+      CHECK(name->text() == sceneName(row));
+      CHECK(w->findChild<QWidget*>("SceneMessages"));
+      CHECK(w->findChild<QWidget*>("SceneTrigger"));
+      CHECK_FALSE(w->findChild<QWidget*>("SceneSettings"));
+      CHECK(w->findChild<QWidget*>("SceneList")->isHidden());
+      CHECK_FALSE(w->findChild<QWidget*>("LaneName"));
+      CHECK_FALSE(w->findChild<QWidget*>("FirstNote"));
+
+      const auto before = sceneName(row);
+      name->setText("Bridge");
+      name->editingFinished();
+      CHECK(sceneName(row) == "Bridge");
+      f.doc.commandStack().undo();
+      CHECK(sceneName(row) == before);
+      CHECK(name->text() == before);
+    }
+
+    // A clip of it, then the launcher
+    score::SelectionDispatcher{stack}.select(clip);
+    CHECK(made()->objectName() != "SceneInspector");
+    f.click(f.center(Spot::Scene, {-1, 1}));
+    CHECK(made()->objectName() == "SceneInspector");
+    f.click(f.view.rect({0, -1}).topLeft() + QPointF{40., 8.});
+    const auto w = made();
+    CHECK(w->objectName() != "SceneInspector");
+    CHECK(w->findChild<QWidget*>("FirstNote"));
+  });
+}
+
 TEST_CASE("The inspector of a clip that is gone does not follow the scenes", "[launcher][gui][inspector]")
 {
   inFixture([](Fixture& f) {

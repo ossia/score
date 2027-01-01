@@ -5,12 +5,14 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 #include <Scenario/Inspector/Scene/SceneSettingsWidget.hpp>
+#include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Inspector/ClipsInspector.hpp>
 #include <Clips/Launcher/Operations.hpp>
 
 #include <Inspector/InspectorLayout.hpp>
+#include <Inspector/InspectorWidgetBase.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
@@ -356,10 +358,49 @@ const LauncherClip* launcherClipOf(const Scenario::IntervalModel& interval)
 }
 }
 
+//! For a scene that is selected with its clips, or with the launcher if it has none
+static QWidget* makeSceneInspector(
+    const Model& launcher, std::size_t clips, const score::DocumentContext& ctx,
+    QWidget* parent)
+{
+  const auto& scene = launcher.shownScene();
+  const auto interval = scene ? launcher.scenesInterval() : nullptr;
+  if(!interval || !interval->scenes() || !interval->scenes()->find(*scene))
+    return nullptr;
+  std::size_t all = 0;
+  for(const auto& clip : launcher.clips)
+    all += clip.scene() == *scene;
+  if(clips != all)
+    return nullptr;
+  auto w = new Inspector::InspectorWidgetBase{
+      launcher, ctx, parent, QObject::tr("Scene")};
+  w->setObjectName(QStringLiteral("SceneInspector"));
+  w->updateAreaLayout({new Scenario::ScenesWidget{*interval, *scene, ctx, w}});
+  return w;
+}
+
+QWidget* InspectorFactory::makeProcess(
+    const Process::ProcessModel& process, const score::DocumentContext& ctx,
+    QWidget* parent) const
+{
+  auto& launcher = safe_cast<const Model&>(process);
+  if(const auto w = makeSceneInspector(launcher, 0, ctx, parent))
+    return w;
+  return wrap(
+      const_cast<Process::ProcessModel&>(process), ctx,
+      new InspectorWidget{launcher, ctx, nullptr}, parent);
+}
+
 QWidget* ClipInspectorFactory::make(
     const InspectedObjects& objects, const score::DocumentContext& ctx,
     QWidget* parent) const
 {
+  if(const auto launcher = qobject_cast<const Model*>(objects.front()->parent());
+     launcher && launcher->shownScene() && ossia::all_of(objects, [&](const auto obj) {
+       return static_cast<const LauncherClip*>(obj)->scene() == *launcher->shownScene();
+     }))
+    if(const auto w = makeSceneInspector(*launcher, objects.size(), ctx, parent))
+      return w;
   return makeClipsInspector<LauncherClipFields>(
       clipsIn<LauncherClip>(objects), ctx, parent);
 }

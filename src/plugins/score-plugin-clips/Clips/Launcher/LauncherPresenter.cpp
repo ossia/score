@@ -251,6 +251,8 @@ Presenter::~Presenter()
 {
   m_edit.commit();
   cancel();
+  if(m_shownWith)
+    m_launcher.setShownScene({});
   m_view->onKey = {};
   m_view->onAddProcess = {};
 }
@@ -378,7 +380,20 @@ void Presenter::select(const CellClips& clips)
   // Not what was selected elsewhere: the next key is about the launcher.
   if(clips.empty())
     s.append(m_launcher);
-  score::SelectionDispatcher{m_context.context.selectionStack}.select(s);
+
+  std::optional<Id<Process::Scene>> scene;
+  if(isScene(m_cursor) && clips == clipsOf(m_cursor.row))
+    if(const auto row = m_launcher.rows()[m_cursor.row]; row.known)
+      scene = row.scene;
+  auto& stack = m_context.context.selectionStack;
+  const bool same = stack.currentSelection() == s;
+  const bool changed = m_launcher.shownScene() != scene;
+  m_launcher.setShownScene(std::move(scene));
+  m_shownWith = s;
+  if(!same)
+    score::SelectionDispatcher{stack}.select(s);
+  else if(changed)
+    stack.currentSelectionChanged(s, s);
 }
 
 void Presenter::toggle(const LauncherClip& clip)
@@ -399,8 +414,8 @@ void Presenter::select(const CellIds& ids)
       clips.push_back(&*it);
   if(clips.empty())
     return;
-  select(clips);
   m_cursor = indexOf(m_launcher, *clips.front());
+  select(clips);
   m_view->setCursorCell(m_cursor);
   m_view->showCell(m_cursor);
 }
@@ -428,6 +443,14 @@ void Presenter::keepCursor()
   const auto& cells = m_view->cells();
   const CellIndex now{int(m_launcher.lanes().size()), int(cells.rows().size())};
   const auto before = std::exchange(m_size, now);
+  if(const auto& shown = m_launcher.shownScene();
+     shown && m_shownWith
+     && ossia::none_of(cells.rows(), [&](const Row& row) { return row.scene == *shown; }))
+  {
+    m_launcher.setShownScene({});
+    const auto s = m_context.context.selectionStack.currentSelection();
+    m_context.context.selectionStack.currentSelectionChanged(s, s);
+  }
   if(editing())
     return;
 
@@ -460,6 +483,11 @@ void Presenter::keepCursor()
 
 void Presenter::followSelection()
 {
+  if(m_shownWith && *m_shownWith != m_context.context.selectionStack.currentSelection())
+  {
+    m_shownWith.reset();
+    m_launcher.setShownScene({});
+  }
   const auto here = ossia::any_of(
       m_context.context.selectionStack.currentSelection(), [this](const auto& obj) {
     return obj == &m_launcher || (obj && obj->parent() == &m_launcher);
