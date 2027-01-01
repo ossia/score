@@ -390,6 +390,18 @@ TEST_CASE("What a preset stores of its files", "[presets][files]")
     CHECK(contents(root + "/a/kick.wav") == "kick a");
   }
 
+  SECTION("a file without a path from the preset, as on another drive")
+  {
+    auto p = with_data(json(QStringLiteral(R"(["%1/project/kick.wav"])").arg(root)));
+    p.path = file;
+    p.files = {root + "/project/kick.wav"};
+    p.resolvePaths();
+    CHECK(p.files == QStringList{root + "/project/kick.wav"});
+    CHECK(p.toMimeData().contains("Files"));
+    p.enterProject(roots);
+    CHECK(p.data == R"(["<PROJECT>:kick.wav"])");
+  }
+
   SECTION("two files of one name, one of them used twice")
   {
     const std::vector<Process::PresetFile> files{

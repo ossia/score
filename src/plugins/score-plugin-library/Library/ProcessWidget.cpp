@@ -810,7 +810,7 @@ bool PresetLibraryHandler::onDrop(
              *p, filename, files, Process::PresetFileMode::Keep, score::pathRoots(),
              copies, error);
          stored && (!files.empty() || stored->data != p->data))
-        return writePresetData(filename, stored->toJson());
+        return writePresetData(filename, stored->toMimeData());
     }
   }
   return writePresetData(filename, data);

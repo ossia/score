@@ -272,9 +272,19 @@ std::optional<Preset> storePresetFiles(
     const std::vector<PresetFile>& files, PresetFileMode mode,
     const score::PathRoots& roots, PresetCopies& copies, QString& error)
 {
-  return storeFiles(
+  // No path goes from one drive to another
+  QStringList absolute;
+  auto stored = storeFiles(
       preset, presetFile, files, mode, roots, copies, error,
-      [&](const PresetFile& f) { return score::presetPathTo(f.path, presetFile); }, true);
+      [&](const PresetFile& f) {
+    QString path = score::presetPathTo(f.path, presetFile);
+    if(!score::isPresetRelativePath(path) && !absolute.contains(path))
+      absolute.push_back(path);
+    return path;
+  }, true);
+  if(stored)
+    stored->files = std::move(absolute);
+  return stored;
 }
 
 //! The absolute paths of a content that are files of the project it was saved from

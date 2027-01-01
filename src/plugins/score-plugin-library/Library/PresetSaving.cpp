@@ -176,7 +176,7 @@ std::optional<Process::Preset> saveNewPreset(const NewPreset& p)
   preset.path = file;
   if(QFileInfo{wanted}.completeBaseName() == preset.name)
     preset.name = QFileInfo{file}.completeBaseName();
-  if(!writePresetData(file, preset.toJson()))
+  if(!writePresetData(file, preset.toMimeData()))
   {
     score::warning(window, title, QObject::tr("Could not write %1").arg(file));
     return {};

@@ -7,6 +7,9 @@
 #include <score/tools/File.hpp>
 #include <score/tools/ProjectFiles.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <QDir>
 #include <QFile>
 
 namespace Process
@@ -79,7 +82,8 @@ Preset::fromFile(const ProcessFactoryList& procs, const QString& file) noexcept
 
 void Preset::resolvePaths() noexcept
 {
-  files.clear();
+  // Those on another drive than the preset are saved as absolute paths
+  ossia::remove_erase_if(files, [](const QString& f) { return !QDir::isAbsolutePath(f); });
   data = score::resolvePresetPaths(data, path, &files);
   // Absolute: compared with ProcessModel::effect
   if(auto file = score::resolvePresetPath(key.effect, path))
