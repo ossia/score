@@ -57,6 +57,8 @@
 #include <utility>
 
 #include <wobjectimpl.h>
+
+#include <ossia/detail/algorithms.hpp>
 W_OBJECT_IMPL(Dataflow::HostView)
 
 namespace Dataflow
