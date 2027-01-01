@@ -151,6 +151,16 @@ public:
   void setFirstNote(int note) noexcept;
   static constexpr int defaultFirstNote = 36;
 
+  //! Off: the scenes that are launched elsewhere do not touch its clips, and those that
+  //! are launched here only start them.
+  [[nodiscard]] bool followsScenes() const noexcept { return m_followsScenes; }
+  void setFollowsScenes(bool b);
+  void followsScenesChanged(bool b)
+      E_SIGNAL(SCORE_PLUGIN_CLIPS_EXPORT, followsScenesChanged, b)
+  PROPERTY(
+      bool, followsScenes W_READ followsScenes W_WRITE setFollowsScenes W_NOTIFY
+                followsScenesChanged)
+
   //! From there on, the scenes that the interval does not have
   static constexpr int32_t firstUnknownScene = Process::SceneSettings::firstUnknown;
 
@@ -316,6 +326,7 @@ private:
   Pending m_pending;
   int32_t m_firstNote{defaultFirstNote};
   bool m_matched{true};
+  bool m_followsScenes{true};
   bool m_recording{};
   bool m_executing{};
   mutable std::optional<Id<Process::Scene>> m_shownScene;
@@ -324,7 +335,8 @@ private:
 
 //! Launches a clip or stops; the document starts to play if it does not.
 SCORE_PLUGIN_CLIPS_EXPORT void launch(const Model& launcher, const Request& r);
-//! Same for a scene, from the launcher.
+//! Same for a scene, from the launcher: for all that plays in it, or only for its clips if
+//! it does not follow the scenes.
 SCORE_PLUGIN_CLIPS_EXPORT void
 launchScene(const Model& launcher, const Id<Process::Scene>& scene);
 class ProcessFactory final : public Process::ProcessFactory_T<Clips::Launcher::Model>

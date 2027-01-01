@@ -497,6 +497,78 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a launcher that does not follow the scenes launches its rows by itself",
+    "[integration][launcher][scenes][follow]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    auto& verse = p.clip(0, 0, "verse");
+    auto& chorus = p.clip(0, 1, "chorus");
+    auto& other = p.clip(1, 0, "other");
+    p.now();
+    CHECK(!score::test::save_as_json(p.doc).contains("FollowsScenes"));
+    p.submit<Clips::SetFollowsScenes>(p.launcher, false);
+    CHECK(score::test::save_as_json(p.doc).contains("FollowsScenes"));
+    score::test::replay_last_command(p.doc);
+    CHECK(!p.launcher.followsScenes());
+    const auto& lanes = p.launcher.lanes();
+    const auto rows = p.launcher.rows();
+    std::vector<ossia::value> asked;
+    QObject::connect(
+        &p.root(), &Scenario::IntervalModel::sceneRequested, &p.launcher,
+        [&](const Process::SceneRequest& r) { asked.push_back(r.scene); });
+    const auto playing = [&](Stepper& play, int lane) {
+      play.gui();
+      return p.launcher.status(lanes[lane].id).playing;
+    };
+
+    Stepper play{p.doc};
+    play.tick();
+    p.root().sceneRequested(
+        {.scene = 0, .quantization = 0., .asker = Process::SceneAsker::Interface});
+    play.tick();
+    play.tick();
+    CHECK(!playing(play, 0));
+    CHECK(p.root().sceneStatus().current == rows[0].scene);
+    asked.clear();
+
+    // Together, and here only
+    std::vector<int64_t> a, b;
+    play.between = [&] {
+      a = starts(play, verse);
+      b = starts(play, other);
+    };
+    Launcher::launchScene(p.launcher, rows[0].scene);
+    play.tick();
+    CHECK(a.size() == 1);
+    CHECK(a == b);
+    play.tick();
+    CHECK(playing(play, 0) == verse.id());
+    CHECK(playing(play, 1) == other.id());
+    CHECK(asked.empty());
+    Launcher::launchScene(p.launcher, rows[1].scene);
+    play.tick();
+    play.tick();
+    CHECK(playing(play, 0) == chorus.id());
+    // It has nothing for this one
+    CHECK(!playing(play, 1));
+    CHECK(p.root().sceneStatus().current == rows[0].scene);
+    CHECK(asked.empty());
+
+    // While it plays
+    p.doc.commandStack().undo();
+    process_events();
+    REQUIRE(p.launcher.followsScenes());
+    play.tick();
+    Launcher::launchScene(p.launcher, rows[0].scene);
+    CHECK(asked.size() == 1);
+    play.tick();
+    play.tick();
+    CHECK(playing(play, 0) == verse.id());
+  });
+}
+
+TEST_CASE(
     "a launcher in a box that starts within a scene, and within a buffer, plays that scene",
     "[integration][launcher][scenes][level]")
 {

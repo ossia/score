@@ -330,3 +330,6 @@ SCORE_COMMAND_DECL_T(Clips::SetTrackArmed)
 PROPERTY_COMMAND_T(
     Clips, SetTrackLane, Track::Model::p_lane, "Link a track to a lane")
 SCORE_COMMAND_DECL_T(Clips::SetTrackLane)
+PROPERTY_COMMAND_T(
+    Clips, SetFollowsScenes, Launcher::Model::p_followsScenes, "Follow the scenes")
+SCORE_COMMAND_DECL_T(Clips::SetFollowsScenes)

@@ -767,12 +767,22 @@ QRectF View::rect(Spot spot, CellIndex i) const
       return {l.compact ? l.left + 24. : l.left + l.header - 48., 0., 24., l.top};
     case Spot::StopAll:
       return {l.compact ? l.left : l.left + l.header - 24., 0., 24., l.top};
+    case Spot::FollowScenes: {
+      if(!m_launcher.hasScenes())
+        return {};
+      const double buttons = m_launcher.recording() ? 48. : 24.;
+      return {
+          l.compact ? l.left + buttons : l.left + l.header - buttons - 24., 0., 24., l.top};
+    }
     case Spot::ScrollLanes:
     case Spot::ScrollScenes:
       return scrollBar(spot).track;
     case Spot::Quantization: {
-      const double buttons = m_launcher.recording() ? 48. : 24.;
-      return {l.compact ? l.left + buttons : l.left, 0., l.header - buttons, l.top};
+      const double buttons
+          = 24. * (1 + m_launcher.recording() + m_launcher.hasScenes());
+      return {
+          l.compact ? l.left + buttons : l.left, 0., std::max(0., l.header - buttons),
+          l.top};
     }
   }
   return {};
@@ -810,7 +820,7 @@ Hit View::hit(QPointF pos) const
 
   if(at.row < 0 && at.lane < 0)
   {
-    for(auto spot : {Spot::Record, Spot::StopAll})
+    for(auto spot : {Spot::Record, Spot::StopAll, Spot::FollowScenes})
       if(rect(spot).contains(pos))
         return {spot, {}, {}};
     return {
@@ -949,7 +959,7 @@ void View::showQuantization()
 std::optional<Id<Process::Scene>> View::pendingScene() const
 {
   const auto src = Scenario::closestParentWithScenes(m_launcher);
-  if(!src)
+  if(!src || !m_launcher.followsScenes())
     return std::nullopt;
   return src.interval->sceneStatus().pending;
 }
@@ -1346,7 +1356,9 @@ void View::paint_impl(QPainter* painter) const
       if(const auto clip = m_cells.at({i, j}))
         paintClip(
             p, *clip, lanes[i], status,
-            pending == clip->scene() && !lanes[i].ignoresScenes, cell);
+            m_launcher.followsScenes() && pending == clip->scene()
+                && !lanes[i].ignoresScenes,
+            cell);
       else
         paintEmpty(p, lanes[i], rows()[j], hovered, cell);
     }
@@ -1406,9 +1418,10 @@ void View::paint_impl(QPainter* painter) const
       // Its signs are over those of the lanes
       const auto r = rect(spot).adjusted(0., 0., 0., -Scenario::scene_line);
       const double w = spot == Spot::Quantization ? r.width() - 4. : button_tile;
-      score::paintButtonTile(
-          p, tileAt(r.center(), w) & corner, skin.WidgetPalette,
-          tile(m_hovered.spot == spot));
+      if(w > 0.)
+        score::paintButtonTile(
+            p, tileAt(r.center(), w) & corner, skin.WidgetPalette,
+            tile(m_hovered.spot == spot));
       return r;
     };
     using enum Process::IconState;
@@ -1427,6 +1440,15 @@ void View::paint_impl(QPainter* painter) const
     square(
         p, part(Spot::StopAll).center(), sign_size,
         Process::iconColor(anyPlays(m_launcher) ? On : Off, style.header));
+
+    if(m_launcher.hasScenes())
+    {
+      const auto c = part(Spot::FollowScenes).center();
+      Process::paintPower(
+          p, {std::floor(c.x()) + 0.5, std::floor(c.y()) + 0.5},
+          Process::iconColor(m_launcher.followsScenes() ? On : Off, style.header));
+      p.setRenderHint(QPainter::Antialiasing, true);
+    }
 
     if(m_launcher.recording())
       paintIntoTracks(p, part(Spot::Record).center(), style.playing(style.header));
@@ -2008,7 +2030,20 @@ Scenario::SceneFlag View::flag(int index) const
   const auto& row = rows()[index];
   const auto src = Scenario::closestParentWithScenes(m_launcher);
   const auto status = src ? src.interval->sceneStatus() : Process::SceneStatus{};
-  const auto look = status.pending == row.scene ? SceneLook::Waiting
+  const auto here = [&](const auto& clipOf) {
+    return ossia::any_of(m_launcher.lanes(), [&](const Lane& lane) {
+      const auto id = clipOf(m_launcher.status(lane.id));
+      const auto clip = id ? m_launcher.clips.find(*id) : m_launcher.clips.end();
+      return clip != m_launcher.clips.end() && clip->scene() == row.scene;
+    });
+  };
+  const auto look = !m_launcher.followsScenes()
+                        ? here([](const LaneStatus& s) { return s.waiting; })
+                              ? SceneLook::Waiting
+                          : here([](const LaneStatus& s) { return s.playing; })
+                              ? SceneLook::Playing
+                              : SceneLook::None
+                    : status.pending == row.scene ? SceneLook::Waiting
                     : status.running && status.current == row.scene
                         // It goes on when all the clips are stopped
                         ? (anyPlays(m_launcher) ? SceneLook::Playing : SceneLook::Current)
@@ -2024,7 +2059,8 @@ Scenario::SceneFlag View::flag(int index) const
       colorOf(row.color).color(),
       look,
       m_sceneTriggers[index],
-      look == SceneLook::Waiting && status.wait ? beats(*status.wait) : QString{}};
+      look == SceneLook::Waiting && status.wait && m_launcher.followsScenes()
+          ? beats(*status.wait) : QString{}};
 }
 
 bool View::hasNote(int index) const noexcept
@@ -2152,6 +2188,12 @@ QString View::spotHelp(const Hit& h) const
       return tr("Stop all the lanes");
     case Spot::Quantization:
       return tr("Quantization");
+    case Spot::FollowScenes:
+      return m_launcher.followsScenes()
+                 ? tr("Follows the scenes\nClick for those launched elsewhere to leave "
+                      "these clips as they are, and those launched here to start only them.")
+                 : tr("Does not follow the scenes: one launched here only starts these "
+                      "clips\nClick to follow them.");
     case Spot::ScrollLanes:
     case Spot::ScrollScenes:
       return {};

@@ -210,6 +210,7 @@ void Component::lazy_init()
   launcher.returning.connect<&Component::on_clipReturning>(this);
   launcher.replaying.connect<&Component::on_replaying>(this);
   con(launcher, &Launcher::Model::clipsChanged, this, [this] { publish(); });
+  con(launcher, &Launcher::Model::followsScenesChanged, this, [this] { publish(); });
   con(launcher, &Launcher::Model::requested, this, &Component::on_request);
   con(launcher, &Launcher::Model::recordingChanged, this, &Component::record);
   con(system().doc.execTimer, &QTimer::timeout, this, [this] { on_timer(); });
@@ -738,7 +739,7 @@ void Component::publish()
         .node = b != m_buses.end() ? b->second.node : nullptr,
         .gain = lane.gain,
         .id = lane.id.val(),
-        .ignores_scenes = lane.ignoresScenes});
+        .ignores_scenes = lane.ignoresScenes || !launcher.followsScenes()});
     for(const auto& scene : lane.kept)
       content->keep(lane.id.val(), scene.val());
   }

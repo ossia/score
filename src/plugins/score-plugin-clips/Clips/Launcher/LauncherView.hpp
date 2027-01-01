@@ -60,6 +60,8 @@ enum class Spot : int8_t
   AddLane,
   StopAll,
   Record,
+  //! Whether it follows the scenes, if there are some
+  FollowScenes,
   //! The corner: what the launched scenes wait for
   Quantization,
   ScrollLanes,

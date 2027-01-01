@@ -136,6 +136,14 @@ void Model::setFirstNote(int note) noexcept
   m_firstNote = std::clamp(note, 0, 127);
 }
 
+void Model::setFollowsScenes(bool b)
+{
+  if(b == m_followsScenes)
+    return;
+  m_followsScenes = b;
+  followsScenesChanged(b);
+}
+
 bool Model::hasScenes() const noexcept
 {
   return bool(Scenario::closestParentWithScenes(*this));
@@ -559,7 +567,8 @@ void Model::loadPreset(const Process::Preset& preset)
 template <>
 void DataStreamReader::read(const Clips::Launcher::Model& proc)
 {
-  m_stream << *proc.launch << *proc.notes << proc.m_firstNote << proc.m_lanes;
+  m_stream << *proc.launch << *proc.notes << proc.m_firstNote << proc.m_followsScenes
+           << proc.m_lanes;
   proc.m_portsOfLanes.write(*this);
   m_stream << proc.sceneNames() << (int32_t)proc.clips.size();
   for(const auto* clip : Clips::byId(proc))
@@ -572,7 +581,7 @@ void DataStreamWriter::write(Clips::Launcher::Model& proc)
 {
   proc.launch = Process::load_value_inlet(*this, &proc);
   proc.notes = Process::load_midi_inlet(*this, &proc);
-  m_stream >> proc.m_firstNote >> proc.m_lanes;
+  m_stream >> proc.m_firstNote >> proc.m_followsScenes >> proc.m_lanes;
   proc.m_portsOfLanes.load(*this);
   int32_t n = 0;
   m_stream >> proc.m_names >> n;
@@ -588,6 +597,8 @@ void JSONReader::read(const Clips::Launcher::Model& proc)
   obj["Launch"] = *proc.launch;
   obj["Notes"] = *proc.notes;
   obj["FirstNote"] = proc.m_firstNote;
+  if(!proc.m_followsScenes)
+    obj["FollowsScenes"] = false;
   obj["Lanes"] = proc.m_lanes;
   proc.m_portsOfLanes.write(*this);
   obj["Scenes"] = proc.sceneNames();
@@ -607,6 +618,8 @@ void JSONWriter::write(Clips::Launcher::Model& proc)
   }
   if(auto v = obj.tryGet("FirstNote"))
     proc.setFirstNote(v->toInt());
+  if(auto v = obj.tryGet("FollowsScenes"))
+    proc.m_followsScenes = v->toBool();
   proc.m_lanes <<= obj["Lanes"];
   proc.m_portsOfLanes.load(*this);
   if(auto v = obj.tryGet("Scenes"))

@@ -13,6 +13,8 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QDebug>
 
 namespace Clips::Launcher
@@ -91,12 +93,47 @@ void launch(const Model& launcher, const Request& r)
     startDocument(launcher);
 }
 
+//! Its clips start together, and what has none stops, as when the scene starts.
+static void launchHere(
+    const Model& launcher, const Id<Process::Scene>& scene, double quantization)
+{
+  auto& model = const_cast<Model&>(launcher);
+  const bool runs = launcher.executing();
+  if(!runs && !isShown(launcher))
+    return;
+  bool starts = false;
+  for(const auto& lane : launcher.lanes())
+  {
+    if(lane.ignoresScenes)
+      continue;
+    Request r{.lane = lane.id, .quantization = quantization, .kind = Request::StopLane};
+    if(const auto clip = launcher.at(lane.id, scene))
+    {
+      r = {.clip = clip->id(), .quantization = quantization, .kind = Request::Start};
+      starts = true;
+    }
+    else if(!runs || ossia::contains(lane.kept, scene))
+    {
+      continue;
+    }
+    runs ? model.requested(r) : model.setPending(r);
+  }
+  if(starts && !runs)
+    startDocument(launcher);
+  else if(starts)
+    resume();
+}
+
 void launchScene(const Model& launcher, const Id<Process::Scene>& scene)
 {
   const auto src = Scenario::closestParentWithScenes(launcher);
   const int index = src ? src.settings->indexOf(scene) : -1;
   if(index < 0)
     return;
+  if(!launcher.followsScenes())
+    return launchHere(
+        launcher, scene,
+        Scenario::sceneQuantization(*src.interval, src.settings->scenes[index]));
   if(!src.interval->sceneStatus().running)
   {
     if(!isShown(launcher))

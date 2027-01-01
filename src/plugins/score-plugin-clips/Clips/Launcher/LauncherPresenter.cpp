@@ -213,6 +213,7 @@ Presenter::Presenter(
   });
   con(launcher, &Model::contentsChanged, view, [view] { view->showContents(); });
   con(launcher, &Model::recordingChanged, view, [view] { view->showRecording(); });
+  con(launcher, &Model::followsScenesChanged, view, [view] { view->showSceneStatus(); });
   con(launcher, &Model::inletsChanged, view, [view] { view->update(); });
   con(launcher, &Model::outletsChanged, view, [view] { view->update(); });
   con(ctx.selectionStack, &score::SelectionStack::currentSelectionChanged, this,
@@ -647,6 +648,10 @@ void Presenter::on_pressed(QPointF pos)
     }
     case Spot::Record:
       const_cast<Model&>(m_launcher).setRecording(false);
+      break;
+    case Spot::FollowScenes:
+      CommandDispatcher<>{m_context.context.commandStack}.submit(
+          new SetFollowsScenes{m_launcher, !m_launcher.followsScenes()});
       break;
     case Spot::LaunchScene:
       launchRow(h.at.row);
