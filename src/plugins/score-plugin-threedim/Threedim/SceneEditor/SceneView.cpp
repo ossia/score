@@ -106,11 +106,11 @@ QImage SceneView::render(const ViewRequest& r)
   }
 
   const ViewCamera& cam = r.camera;
-  const QVector3D eye = cam.eye();
+  const QVector3D eye = cam.eye(), up = cam.up();
   GeometryViewer::GeometryViewerNode::HostView v;
   v.eye = {eye.x(), eye.y(), eye.z()};
   v.target = {cam.target.x(), cam.target.y(), cam.target.z()};
-  v.up = {0.f, 1.f, 0.f};
+  v.up = {up.x(), up.y(), up.z()};
   v.fov = cam.fov;
   v.near_plane = cam.nearPlane();
   v.far_plane = cam.farPlane();

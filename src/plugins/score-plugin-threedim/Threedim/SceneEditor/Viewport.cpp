@@ -55,6 +55,13 @@ QVector3D ViewCamera::back() const noexcept
   return QVector3D{std::cos(p) * std::sin(y), std::sin(p), std::cos(p) * std::cos(y)};
 }
 
+QVector3D ViewCamera::up() const noexcept
+{
+  const float y = yaw * pi / 180.f, r = roll * pi / 180.f;
+  const QVector3D right{std::cos(y), 0.f, -std::sin(y)};
+  return std::cos(r) * QVector3D::crossProduct(back(), right) - std::sin(r) * right;
+}
+
 QVector3D ViewCamera::eye() const noexcept
 {
   return target + distance * back();
@@ -98,7 +105,7 @@ QString ViewCamera::axisName() const
 QMatrix4x4 ViewCamera::view() const noexcept
 {
   QMatrix4x4 m;
-  m.lookAt(eye(), target, {0.f, 1.f, 0.f});
+  m.lookAt(eye(), target, up());
   return m;
 }
 
@@ -118,7 +125,7 @@ QMatrix4x4 ViewCamera::projection(float aspect) const noexcept
 QVector3D ViewCamera::eulerRotation() const noexcept
 {
   // A scene camera looks along its -Z: its +Z points from the target to the eye.
-  return QQuaternion::fromDirection(eye() - target, {0.f, 1.f, 0.f}).toEulerAngles();
+  return QQuaternion::fromDirection(back(), up()).toEulerAngles();
 }
 
 bool ViewportPainter::project(QVector3D world, QPointF& out) const
@@ -1511,6 +1518,7 @@ void Viewport::frameAll()
 void Viewport::lookAlong(int axis)
 {
   ViewCamera to = m_painter.camera;
+  to.roll = 0.f;
   switch(axis)
   {
     case 0: to.yaw = 90.f; to.pitch = 0.f; break;
@@ -1829,9 +1837,15 @@ void Viewport::viewThrough(int32_t cameraNode)
   const QVector3D back = column(world, 2).normalized();
   ViewCamera to = m_painter.camera;
   to.orthographic = false;
-  to.fov = std::clamp(n->fov, 10.f, 120.f);
+  to.fov = std::clamp(n->fov, 1.f, 170.f);
   to.yaw = std::atan2(back.x(), back.z()) * 180.f / pi;
-  to.pitch = std::clamp(std::asin(std::clamp(back.y(), -1.f, 1.f)) * 180.f / pi, -89.f, 89.f);
+  to.pitch = std::atan2(back.y(), std::hypot(back.x(), back.z())) * 180.f / pi;
+  to.roll = 0.f;
+  const QVector3D level = to.up(), up = column(world, 1);
+  to.roll = std::atan2(
+                QVector3D::dotProduct(up, QVector3D::crossProduct(back, level)),
+                QVector3D::dotProduct(up, level))
+            * 180.f / pi;
   to.target = eye - to.distance * back;
   m_autoOrtho = false;
   animateTo(to);
@@ -2283,6 +2297,7 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev)
       }
       cam.yaw -= float(d.x()) * 0.4f;
       cam.pitch = std::clamp(cam.pitch + float(d.y()) * 0.4f, -89.f, 89.f);
+      cam.roll = 0.f;
       update();
       break;
     case Drag::Pan:
@@ -2304,6 +2319,7 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev)
       const QVector3D eye = cam.eye();
       cam.yaw -= float(d.x()) * 0.25f;
       cam.pitch = std::clamp(cam.pitch + float(d.y()) * 0.25f, -89.f, 89.f);
+      cam.roll = 0.f;
       cam.target = eye - cam.distance * cam.back();
       update();
       break;
@@ -2431,6 +2447,7 @@ void Viewport::wheelEvent(QWheelEvent* ev)
       }
       cam.yaw -= float(d.x()) * 0.3f;
       cam.pitch = std::clamp(cam.pitch + float(d.y()) * 0.3f, -89.f, 89.f);
+      cam.roll = 0.f;
     }
     update();
     return;
@@ -2466,6 +2483,7 @@ void Viewport::timerEvent(QTimerEvent* ev)
     auto mix = [e](float a, float b) { return a + (b - a) * e; };
     cam.yaw = mix(m_animFrom.yaw, m_animTo.yaw);
     cam.pitch = mix(m_animFrom.pitch, m_animTo.pitch);
+    cam.roll = mix(m_animFrom.roll, m_animTo.roll);
     cam.distance = mix(m_animFrom.distance, m_animTo.distance);
     cam.fov = mix(m_animFrom.fov, m_animTo.fov);
     cam.target = m_animFrom.target + (m_animTo.target - m_animFrom.target) * e;

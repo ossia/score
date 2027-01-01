@@ -243,6 +243,7 @@ QImage ProcessExecutorComponent::render(const ViewRequest& r)
   // node where the graph renders, at the next tick.
   const bool same = v.anySent && v.sent.camera.eye() == r.camera.eye()
                     && v.sent.camera.target == r.camera.target
+                    && v.sent.camera.up() == r.camera.up()
                     && v.sent.camera.fov == r.camera.fov
                     && v.sent.camera.orthographic == r.camera.orthographic
                     && v.sent.camera.heightAtTarget() == r.camera.heightAtTarget()
@@ -255,11 +256,11 @@ QImage ProcessExecutorComponent::render(const ViewRequest& r)
                      : r.mode == ShadingMode::Solid   ? int(Mode::Solid)
                                                       : int(Mode::Shaded);
     const ViewCamera& cam = r.camera;
-    const QVector3D eye = cam.eye();
+    const QVector3D eye = cam.eye(), up = cam.up();
     GeometryViewer::GeometryViewerNode::HostView hv;
     hv.eye = {eye.x(), eye.y(), eye.z()};
     hv.target = {cam.target.x(), cam.target.y(), cam.target.z()};
-    hv.up = {0.f, 1.f, 0.f};
+    hv.up = {up.x(), up.y(), up.z()};
     hv.fov = cam.fov;
     hv.near_plane = cam.nearPlane();
     hv.far_plane = cam.farPlane();

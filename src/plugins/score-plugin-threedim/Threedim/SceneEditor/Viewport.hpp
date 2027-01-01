@@ -22,6 +22,9 @@ struct ViewCamera
 {
   //! Degrees: yaw about the vertical, pitch above the horizon.
   float yaw{35.f}, pitch{25.f};
+  //! Degrees, about the line of sight: that of a camera looked through. The
+  //! view is level again once it is turned.
+  float roll{0.f};
   float distance{14.f};
   QVector3D target{0.f, 0.5f, 0.f};
   //! Vertical field of view, degrees.
@@ -38,6 +41,8 @@ struct ViewCamera
   float heightAtTarget() const noexcept;
   //! From the scene towards the eye.
   QVector3D back() const noexcept;
+  //! What is upwards in the picture.
+  QVector3D up() const noexcept;
   //! The planes between which things are drawn, along the line of sight.
   float nearPlane() const noexcept;
   float farPlane() const noexcept;

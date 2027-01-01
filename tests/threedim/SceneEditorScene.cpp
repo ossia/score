@@ -1750,6 +1750,45 @@ TEST_CASE("Scene Editor view: the digits go by their place", "[scene_editor]")
 }
 #endif
 
+TEST_CASE("Scene Editor view: through a camera, it is the picture of the camera", "[scene_editor]")
+{
+  struct Pose
+  {
+    QVector3D rotation;
+    float fov;
+  };
+  // Tilted, upside down, straight down, and the two ends of the angle.
+  const auto pose = GENERATE(
+      Pose{{-20.f, 30.f, 0.f}, 60.f}, Pose{{-20.f, 30.f, 25.f}, 150.f},
+      Pose{{10.f, -140.f, 180.f}, 3.f}, Pose{{-90.f, 0.f, 40.f}, 60.f});
+  CAPTURE(pose.rotation.x(), pose.rotation.y(), pose.rotation.z());
+  SceneData s;
+  // In a group, which turns it as well.
+  const int group = s.add(NodeKind::Empty);
+  s.find(group)->rotation = {0.f, 15.f, 0.f};
+  const int id = s.add(NodeKind::Camera, group);
+  s.find(id)->position = {1.f, 2.f, 3.f};
+  s.find(id)->rotation = pose.rotation;
+  s.find(id)->fov = pose.fov;
+  Rig rig{s, id, GizmoMode::Move};
+  rig.vp.viewThrough(id);
+  const auto& cam = rig.vp.camera();
+  CHECK(cam.fov == Approx(pose.fov));
+  const QMatrix4x4 world = s.worldMatrix(id), seen = cam.view().inverted();
+  for(int c = 0; c < 4; c++)
+    requireNear(seen.column(c).toVector3D(), world.column(c).toVector3D(), 2e-3f);
+
+  // A camera made from that view looks the same way.
+  const auto q = QQuaternion::fromEulerAngles(cam.eulerRotation());
+  requireNear(q.rotatedVector({0.f, 1.f, 0.f}), world.column(1).toVector3D(), 2e-3f);
+
+  // Turned by hand, it is level again.
+  rig.mouse(QEvent::MouseButtonPress, {300, 500}, Qt::RightButton, Qt::RightButton);
+  rig.mouse(QEvent::MouseMove, {340, 510}, Qt::NoButton, Qt::RightButton);
+  rig.mouse(QEvent::MouseButtonRelease, {340, 510}, Qt::RightButton, Qt::NoButton);
+  CHECK(std::abs(cam.view().inverted().column(0).y()) < 1e-4f);
+}
+
 TEST_CASE("Scene Editor view: a right click asks for the menu, a right drag looks around", "[scene_editor]")
 {
   ensureApp();
