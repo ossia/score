@@ -1474,10 +1474,10 @@ bool NodeItem::isPastItsView(const QGraphicsSceneMouseEvent& event) const
   const QGraphicsItem* frame = parentItem();
   while(frame && !(frame->flags() & ItemClipsChildrenToShape))
     frame = frame->parentItem();
-  if(frame)
-    return !frame->sceneBoundingRect().contains(event.scenePos());
+  // Over the panels there is nothing to drop it in: the node goes on, far away
   auto w = event.widget();
-  return w && !w->rect().contains(w->mapFromGlobal(event.screenPos()));
+  return frame && w && w->rect().contains(w->mapFromGlobal(event.screenPos()))
+         && !frame->sceneBoundingRect().contains(event.scenePos());
 }
 
 void NodeItem::startDragOut(QWidget* source)
