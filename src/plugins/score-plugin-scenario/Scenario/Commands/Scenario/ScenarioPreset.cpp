@@ -163,19 +163,23 @@ void replace(
         objects, [&](const auto& o) { return o->id() == id && sameParent(*o); });
   };
 
+  const auto eventRemains = [&](const Id<EventModel>& id) {
+    return !savedIn(from.events, id) || remains(events, id, [&](const EventModel& e) {
+      return e.timeSync() == scenario.event(id).timeSync();
+    });
+  };
+
   for(const auto& [id, data] : from.intervals)
     StandardRemovalPolicy::removeInterval(scenario, id);
   for(const auto& [id, data] : from.comments)
     ScenarioCreate<CommentBlockModel>::undo(id, scenario);
   for(const auto& [id, data] : from.states)
     if(!remains(states, id, [&, &id = id](const StateModel& s) {
-         return s.eventId() == scenario.state(id).eventId();
+         return s.eventId() == scenario.state(id).eventId() && eventRemains(s.eventId());
        }))
       ScenarioCreate<StateModel>::undo(id, scenario);
   for(const auto& [id, data] : from.events)
-    if(!remains(events, id, [&, &id = id](const EventModel& e) {
-         return e.timeSync() == scenario.event(id).timeSync();
-       }))
+    if(!eventRemains(id))
       ScenarioCreate<EventModel>::undo(id, scenario);
   for(const auto& [id, data] : from.timeSyncs)
     if(!savedIn(to.timeSyncs, id))
