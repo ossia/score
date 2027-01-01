@@ -684,23 +684,23 @@ TEST_CASE(
   const Phase& moved = phase(out, "moved");
   const Phase& later = phase(out, "later");
 
-  // The instances of a group are in the top level structure, on the one
-  // bottom level of their prototype: while they are not written, nothing is
-  // built and the accumulation goes on.
-  CHECK(still.c.scene.blasRefits == first.c.scene.blasRefits);
-  CHECK(still.c.tlasBuilds == first.c.tlasBuilds);
-  CHECK(still.c.sceneSerial == first.c.sceneSerial);
-  CHECK(still.c.node.accumulationIndex == first.c.node.accumulationIndex + 6);
-  // Moved, the top level is built once, the prototype's bottom level is left
-  // alone, and the accumulation restarts in that frame.
-  CHECK(later.c.scene.blasRefits == first.c.scene.blasRefits);
-  CHECK(later.c.tlasBuilds == first.c.tlasBuilds + 1);
-  CHECK(later.c.node.accumulationIndex == 3);
-
   CHECK(first.c.meshCopies > 0);
   CHECK(first.c.instanceCopies > 0);
   if(known(Scene::Instancer, reports))
   {
+    // The instances of a group are in the top level structure, on the one
+    // bottom level of their prototype: while they are not written, nothing is
+    // built and the accumulation goes on.
+    CHECK(still.c.scene.blasRefits == first.c.scene.blasRefits);
+    CHECK(still.c.tlasBuilds == first.c.tlasBuilds);
+    CHECK(still.c.sceneSerial == first.c.sceneSerial);
+    CHECK(still.c.node.accumulationIndex == first.c.node.accumulationIndex + 6);
+    // Moved, the top level is built once, the prototype's bottom level is left
+    // alone, and the accumulation restarts in that frame.
+    CHECK(later.c.scene.blasRefits == first.c.scene.blasRefits);
+    CHECK(later.c.tlasBuilds == first.c.tlasBuilds + 1);
+    CHECK(later.c.node.accumulationIndex == 3);
+
     // The prototype's streams (the avnd bridge's upload) are copied once.
     CHECK(later.c.meshCopies == first.c.meshCopies);
     // The per-instance array is filled when the Instancer bakes, and it bakes
@@ -711,6 +711,13 @@ TEST_CASE(
   }
   else
   {
+    // Nothing tells when the buffers are written: every frame is taken to
+    // have written them.
+    CHECK(still.c.scene.blasRefits == first.c.scene.blasRefits + 6);
+    CHECK(still.c.tlasBuilds == first.c.tlasBuilds + 6);
+    CHECK(still.c.sceneSerial == first.c.sceneSerial + 6);
+    CHECK(still.c.node.accumulationIndex == 0);
+    CHECK(later.c.node.accumulationIndex == 0);
     CHECK(still.c.instanceCopies > first.c.instanceCopies);
     CHECK(later.c.instanceCopies - moved.c.instanceCopies
           == 3 * (moved.c.instanceCopies - still.c.instanceCopies));
