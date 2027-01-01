@@ -5,7 +5,9 @@
 
 #include <Effect/EffectLayer.hpp>
 
-#include <Ui/Monitor/SpectrumAnalysis.hpp>
+#include <ossia/math/filters.hpp>
+
+#include <Ui/Monitor/PitchTracker.hpp>
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
@@ -21,7 +23,8 @@ namespace Ui::Tuner
 {
 struct TunerMonitor final : Process::Monitor
 {
-  Process::SampleRing ring{1 << 14};
+  // SampleRing reads at most half its capacity: 85 ms even at 384 kHz.
+  Process::SampleRing ring;
 };
 
 struct Layer;
@@ -53,21 +56,91 @@ struct Node
 
   std::shared_ptr<TunerMonitor> monitor = std::make_shared<TunerMonitor>();
 
-  void prepare(halp::setup s) { monitor->ring.set_rate(s.rate > 0 ? s.rate : 48000.); }
+  void prepare(halp::setup s)
+  {
+    auto& ring = monitor->ring;
+    const double rate = s.rate > 0 && ossia::safe_isfinite(s.rate) ? s.rate : 48000.;
+    if(ring.rate() != rate)
+    {
+      ring.restart();
+      ring.set_rate(rate);
+    }
+  }
 
   void operator()(int frames)
   {
     const int nch = inputs.audio.channels;
-    if(nch > 0 && frames > 0 && monitor->watched())
+    if(frames > 0 && monitor->watched())
       monitor->ring.write(nch, frames, [&](int c) { return inputs.audio[c]; });
   }
 };
 
+//! Per view: only a new span of audio advances the display filter.
+struct Reading
+{
+  void reset() noexcept
+  {
+    last = 0;
+    smooth.reset();
+    frequency = 0.;
+  }
+
+  void refresh(Process::SampleRing& ring)
+  {
+    ring.provision();
+    const int nch = std::min(ring.channels(), 8);
+    const auto rate = ring.rate();
+    const auto end = ring.written();
+    const auto size = std::min<std::size_t>(
+        Ui::Monitor::PitchTracker::frameSize(rate), ring.capacity() / 2);
+    if(nch == 0 || end < size)
+      return reset();
+    if(last == end)
+      return;
+
+    mix.resize(size);
+    if(!ring.read(0, end - size, mix))
+      return reset();
+    if(nch > 1)
+    {
+      channel.resize(size);
+      for(int c = 1; c < nch; ++c)
+      {
+        if(!ring.read(c, end - size, channel))
+          return reset();
+        for(std::size_t i = 0; i < size; ++i)
+          mix[i] += channel[i];
+      }
+      for(auto& v : mix)
+        v /= nch;
+    }
+
+    const double hz = pitch(mix, rate);
+    const auto elapsed = end - last;
+    last = end;
+    if(hz <= 0.)
+    {
+      smooth.reset();
+      frequency = 0.;
+      return;
+    }
+
+    // Smooth in cents, not Hz. Never glide through a change of note.
+    const double octaves = std::log2(hz);
+    if(elapsed >= size || std::abs(octaves - smooth.y) > 1. / 24.)
+      smooth.reset();
+    frequency = std::exp2(smooth(octaves, ossia::lag_alpha(0.04, elapsed / rate)));
+  }
+
+  Ui::Monitor::PitchTracker pitch;
+  std::vector<float> channel, mix;
+  ossia::one_pole_filter<double> smooth;
+  uint64_t last{};
+  double frequency{};
+};
+
 struct Layer : public Process::EffectLayerView
 {
-  //! YIN costs the square of the frame: 2048 samples reach 23 Hz at 48 kHz
-  static constexpr std::size_t frame = 2048;
-
   Layer(
       const Process::ProcessModel& process, const Process::Context& doc,
       QGraphicsItem* parent);
@@ -75,15 +148,10 @@ struct Layer : public Process::EffectLayerView
   void paint_impl(QPainter* p) const override;
 
 private:
-  void refresh(TunerMonitor& mon);
   double reference() const;
 
   const Process::ControlInlet* m_reference{};
   Process::MonitorLink* m_link{};
-  Ui::Monitor::PitchTracker m_pitch;
-  std::vector<std::vector<float>> m_in;
-  std::vector<float> m_mix;
-  double m_freq{};
-  bool m_signal{};
+  Reading m_reading;
 };
 }
