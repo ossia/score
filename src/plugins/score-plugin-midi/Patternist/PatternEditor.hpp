@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/StepGrid/ShownPattern.hpp>
+
 #include <score_plugin_midi_export.h>
 #include <QPointer>
 #include <QTimer>
@@ -88,6 +90,7 @@ private:
   QSpinBox* m_rotation{};
   QComboBox* m_combine{};
   QLineEdit* m_name{};
+  Process::ShownPattern::Hold m_nameHeld;
   QSpinBox* m_steps{};
   QSpinBox* m_rate{};
   int m_playing{-1};

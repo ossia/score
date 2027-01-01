@@ -1865,6 +1865,36 @@ ossia::flat_map<int, std::vector<double>> heard(const Pattern& p)
 }
 
 TEST_CASE(
+    "patternist: a name that is typed goes to the pattern it was typed for",
+    "[midi][pattern][ui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    editor_rig r{ctx};
+    Pattern a = r.pattern(), b = a;
+    a.name = "A";
+    b.name = "B";
+    CommandDispatcher<>{r.doc->context().commandStack}.submit<Patternist::ReplacePatterns>(
+        *r.proc, std::vector{a, b}, 0);
+    r.settle();
+    QLineEdit* name{};
+    for(auto line : r.editor->findChildren<QLineEdit*>())
+      if(line->text() == "A")
+        name = line;
+    REQUIRE(name);
+
+    name->setText("Intro");
+    name->textEdited("Intro");
+    r.proc->setExecPattern(1, -1);
+    CHECK(name->text() == "Intro");
+    name->editingFinished();
+    CHECK(r.proc->patterns()[0].name == "Intro");
+    CHECK(r.proc->patterns()[1].name == "B");
+    CHECK(r.proc->shownPattern() == 1);
+    CHECK(name->text() == "B");
+  });
+}
+
+TEST_CASE(
     "patternist: a drag up or down on a note sets its velocity",
     "[midi][pattern][ui][velocity]")
 {

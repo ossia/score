@@ -456,7 +456,12 @@ Editor::Editor(
     m_name->setMaxLength(64);
     m_name->setMinimumWidth(40);
     m_name->setMaximumWidth(120);
+    connect(m_name, &QLineEdit::textEdited, this, [this] {
+      if(m_model && !m_nameHeld)
+        m_nameHeld = m_model->shown().hold();
+    });
     connect(m_name, &QLineEdit::editingFinished, this, [this] {
+      const auto held = std::move(m_nameHeld);
       m_controller->renameTab(m_controller->shownTab(), m_name->text());
     });
     row->addWidget(m_name);
@@ -1033,6 +1038,9 @@ void Editor::addShortcuts()
 
 Editor::~Editor()
 {
+  m_name->disconnect(this);
+  if(m_model)
+    m_model->disconnect(this);
   if(m_model && m_model->externalUI == this)
   {
     m_model->externalUI = nullptr;
