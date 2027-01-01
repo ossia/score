@@ -1023,11 +1023,18 @@ Process::ProcessModel* putBeside(
   const auto out = Scenario::firstOutletOfType(*proc, b.after->type());
   if(!out || cables.empty())
     return proc;
-  for(const auto* cable : cables)
+  const auto ids = getStrongIdRange<Process::Cable>(cables.size(), model.cables);
+  Dataflow::SerializedCables moved;
+  moved.reserve(cables.size());
+  for(std::size_t i = 0; i < cables.size(); i++)
   {
-    m.createCable(model, *out, cable->sink().find(ctx), cable->type());
-    m.removeCable(model, *cable);
+    auto data = cables[i]->toCableData();
+    data.source = Path<Process::Port>{*out};
+    moved.emplace_back(ids[i], std::move(data));
   }
+  for(const auto* cable : cables)
+    m.removeCable(model, *cable);
+  m.loadCables({}, moved);
   Scenario::applyOutletRouting(m, *out, routing);
   if(routing.address != State::AddressAccessor{})
     m.setProperty<Process::Port::p_address>(*b.after, State::AddressAccessor{});

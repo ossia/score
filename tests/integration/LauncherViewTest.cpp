@@ -4980,8 +4980,17 @@ TEST_CASE("A file that makes an effect goes after the lane it is dropped on", "[
     }
     QMimeData mime;
     mime.setUrls(urls);
-    const auto count = itv.processes.size();
     auto& stack = f.doc.commandStack();
+    // One that is off, and has its place among the others
+    {
+      auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(f.doc);
+      const auto id = getStrongId(model.cables);
+      CommandDispatcher<>{f.ctx.commandStack}.submit(new Dataflow::CreateCable{
+          model, id, Process::CableType::ImmediateGlutton, *outlet, *itv.inlet});
+      model.cables.at(id).setEnabled(false);
+      model.cables.at(id).setOrder(3);
+    }
+    const auto count = itv.processes.size();
     const auto index = stack.currentIndex();
     const QPoint at = f.gv.mapFromScene(
         f.view.mapToScene(f.view.rect({0, -1}).topLeft() + QPointF{30., 8.}));
@@ -5006,9 +5015,17 @@ TEST_CASE("A file that makes an effect goes after the lane it is dropped on", "[
     const auto second
         = next(*Scenario::firstOutletOfType(*first, Process::PortType::Audio));
     CHECK(second->metadata().getName() == "second");
+    const auto check_cable = [&](const Process::Outlet& from) {
+      REQUIRE(from.cables().size() == 1);
+      const auto& cable = from.cables().front().find(f.ctx);
+      CHECK(&cable.sink().find(f.ctx) == itv.inlet.get());
+      CHECK(!cable.enabled());
+      CHECK(cable.order() == 3);
+    };
+    check_cable(*Scenario::firstOutletOfType(*second, Process::PortType::Audio));
     stack.undo();
     CHECK(itv.processes.size() == count);
-    CHECK(outlet->cables().empty());
+    check_cable(*outlet);
   });
 }
 
