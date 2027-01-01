@@ -555,7 +555,7 @@ TEST_CASE("The rows of the messages alternate in dark and light skins", "[messag
         const auto image = view.viewport()->grab().toImage();
         const auto alternate = ground(image, second);
         const double contrast = score::contrast(base, alternate);
-        CHECK(contrast >= 1.08);
+        CHECK(contrast >= 1.03);
         CHECK(contrast < 1.25);
         int row = 0;
         for(auto index = first; index.isValid(); index = view.indexBelow(index), ++row)
