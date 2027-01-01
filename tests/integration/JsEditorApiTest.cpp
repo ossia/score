@@ -13,6 +13,10 @@
 // sees. Nothing in it ever calls Qt.exit: the harness stops the process once
 // the UI has printed its last line.
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <ctre.hpp>
+
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -21,7 +25,6 @@
 
 #include <cmath>
 #include <QProcessEnvironment>
-#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
@@ -120,11 +123,17 @@ Run run(
 //! the GUI's message pattern appends.
 QStringList lines(const QString& log, const QString& prefix)
 {
-  static const QRegularExpression location{QStringLiteral(R"(\s*\([^()]*:\d+\)$)")};
   QStringList res;
   for(const auto& line : log.split('\n'))
     if(auto i = line.indexOf(prefix); i >= 0)
-      res.push_back(line.mid(i + prefix.size()).remove(location).trimmed());
+    {
+      auto text = line.mid(i + prefix.size());
+      const std::u16string_view view{
+          reinterpret_cast<const char16_t*>(text.utf16()), std::size_t(text.size())};
+      if(const auto location = ctre::search<u"\\s*\\([^()]*:[0-9]+\\)$">(view))
+        text.truncate(location.begin() - view.begin());
+      res.push_back(text.trimmed());
+    }
   return res;
 }
 
@@ -682,7 +691,9 @@ Score.showProcessUI(proc, true);
   CHECK_FALSE(r.log.contains("non-bindable"));
   const auto renamed = l.indexOf("observed renamed");
   REQUIRE(renamed >= 0);
-  CHECK(l.indexOf(QRegularExpression("^observed (?!renamed).*$"), renamed) > renamed);
+  CHECK(ossia::any_of(l.sliced(renamed + 1), [](const QString& line) {
+    return line.startsWith("observed ") && !line.startsWith("observed renamed");
+  }));
 }
 
 namespace
@@ -1661,7 +1672,13 @@ Score.play();
   CHECK(l.contains("a later true true"));
   CHECK(l.contains("sent handles"));
   CHECK(l.contains("sending an object threw true"));
-  const auto exec = l.filter(QRegularExpression{"^exec "});
+  const auto exec = [&] {
+    QStringList res;
+    for(const auto& line : l)
+      if(line.startsWith("exec "))
+        res.push_back(line);
+    return res;
+  }();
   REQUIRE(exec.size() == 1);
   CHECK(exec[0].startsWith("exec string string 3 Scenario::ScenarioDocumentModel"));
 }

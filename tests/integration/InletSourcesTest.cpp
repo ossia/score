@@ -30,6 +30,7 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <ossia/detail/flat_map.hpp>
 #include <QComboBox>
 #if defined(SCORE_TEST_HAS_JS)
 #include <QJSEngine>
@@ -44,7 +45,6 @@
 #include <score_test/Stepper.hpp>
 
 #include <cmath>
-#include <map>
 
 using score::test::control_named;
 using score::test::process_events;
@@ -138,7 +138,7 @@ struct Player
 {
   Piece& p;
   Stepper play{*p.doc};
-  std::map<Process::ProcessModel*, float> sent;
+  ossia::flat_map<Process::ProcessModel*, float> sent;
 
   explicit Player(Piece& p)
       : p{p}

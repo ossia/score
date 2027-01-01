@@ -37,10 +37,10 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
+#include <ossia/detail/flat_map.hpp>
 #include <QApplication>
 #include <QWidget>
 
-#include <map>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -196,7 +196,7 @@ TEST_CASE(
     score::test::settle();
 
     auto& stack = dc.selectionStack;
-    std::map<QString, int> kinds;
+    ossia::flat_map<QString, int> kinds;
     QStringList windows;
     const auto objects = doc->model().findChildren<IdentifiedObjectAbstract*>();
     for(const QPointer<IdentifiedObjectAbstract> obj : objects)

@@ -3,6 +3,8 @@
 
 #include "BypassRig.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Cable.hpp>
 
@@ -21,7 +23,6 @@
 #include <score_test/Scriptable.hpp>
 
 #include <algorithm>
-#include <map>
 
 using namespace score::test;
 using namespace score::test::bypass;
@@ -175,7 +176,7 @@ struct Stage
   //! What is linked to an inlet, from bottom to top
   QString drawn(int32_t node, int inlet) const
   {
-    std::map<int32_t, int> voices;
+    ossia::flat_map<int32_t, int> voices;
     for(auto n : play->graph().get_nodes())
       if(auto g = dynamic_cast<answering_gfx_node*>(n))
         voices[g->id] = g->voice;

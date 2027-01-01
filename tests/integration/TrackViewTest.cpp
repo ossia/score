@@ -1,6 +1,8 @@
 // The view of a track, driven with the events of the mouse and the keyboard:
 // each gesture is one undo step, and gives back the document it started from.
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/DocumentPlugin.hpp>
@@ -186,7 +188,6 @@
 
 using namespace Clips;
 
-#include <set>
 namespace
 {
 TimeVal ms(double t)
@@ -7643,7 +7644,7 @@ TEST_CASE("A clip begins and ends on the same pixels in all that is drawn of it"
               const int from = std::max(0, int((start - 4.) * scale));
               const int to = int((end + 4.) * scale);
               // First and last pixel that is painted, in each row
-              std::set<std::pair<int, int>> ends;
+              std::vector<std::pair<int, int>> ends;
 
               for(int y = int(3 * scale); y < int(96 * scale); y++)
               {
@@ -7654,7 +7655,8 @@ TEST_CASE("A clip begins and ends on the same pixels in all that is drawn of it"
                     first = std::min(first, x);
                     last = x;
                   }
-                ends.emplace(first, last);
+                if(const std::pair end{first, last}; !ossia::contains(ends, end))
+                  ends.push_back(end);
               }
               INFO("clip " << start << " " << end);
               for(auto [a, b] : ends)
