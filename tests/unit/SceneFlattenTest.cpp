@@ -804,3 +804,16 @@ TEST_CASE("packMaterialExtensions: an infinite attenuation distance is no absorp
   mc.volume.attenuation_distance = std::numeric_limits<float>::infinity();
   CHECK(packMaterialExtensions(mc).transmission[1] == 0.f);
 }
+
+TEST_CASE("packMaterialExtensions: a clearcoat is an OpenPBR coat", "[scene][flatten]")
+{
+  ossia::material_component mc;
+  mc.clearcoat.factor = 0.5f;
+  mc.clearcoat.roughness_factor = 0.25f;
+  const auto gpu = packMaterialExtensions(mc);
+  CHECK(gpu.coat[0] == Approx(0.5f));
+  CHECK(gpu.coat[1] == Approx(0.25f));
+  // coat_ior and coat_darkening of the OpenPBR specification.
+  CHECK(gpu.coat[2] == Approx(1.6f));
+  CHECK(gpu.coat[3] == Approx(1.f));
+}

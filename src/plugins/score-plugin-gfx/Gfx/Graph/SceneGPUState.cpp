@@ -359,12 +359,10 @@ MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc
 {
   MaterialExtensionsGPU gpu{};  // default-init = OpenPBR spec defaults
 
-  // Coat — maps to KHR_materials_clearcoat; coat_darkening is an
-  // OpenPBR extension not in glTF today (defaults to 0 → no darkening).
+  // Coat — maps to KHR_materials_clearcoat. Its index of refraction and its
+  // darkening are not in glTF: they have the defaults of OpenPBR.
   gpu.coat[0] = mc.clearcoat.factor;
   gpu.coat[1] = mc.clearcoat.roughness_factor;
-  gpu.coat[2] = 1.5f;      // coat_ior default (glTF doesn't expose a per-coat IOR)
-  gpu.coat[3] = 0.f;       // coat_darkening
   gpu.coat_anisotropy[3] = mc.clearcoat.normal_scale;
   // Base-layer IOR — glTF's KHR_materials_ior applies here.
   // No OpenPBR field for base IOR directly; we use it in the specular lobe.
