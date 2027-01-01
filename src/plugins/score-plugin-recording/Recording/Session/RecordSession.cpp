@@ -1972,7 +1972,12 @@ bool RecordSession::placePasses(
   // Addresses recorded from a scenario: in the new box made for them there
   const bool addressBox = !s.port && !s.fromPort && m_scenario && !m_intoBox;
   const int64_t recorded = passes.back().end - passes.front().start;
-  if(auto* hosted = hostedBox(
+  // Side by side in a track: a clip for each pass, where it was played
+  const bool clipEach = !loops && hostOf(s).host;
+  if(clipEach)
+  {
+  }
+  else if(auto* hosted = hostedBox(
          s, macro, passes.front().start, recorded,
          loops ? passes.front().end - passes.front().start : recorded))
     base = hosted;
@@ -1988,7 +1993,8 @@ bool RecordSession::placePasses(
   const Scenario::IntervalModel* into = base;
   const bool ownBox
       = loops && !loopsFromStart(s, *base) && passes.front().start + shift > 0;
-  const bool hosted = !m_hosted.empty() && m_hosted.back().second == base;
+  const bool hosted
+      = clipEach || (!m_hosted.empty() && m_hosted.back().second == base);
   for(std::size_t k = 0; k < passes.size(); k++)
   {
     const Pass& p = passes[k];
@@ -1998,10 +2004,16 @@ bool RecordSession::placePasses(
     const int64_t phase = (((p.start + shift) % len) + len) % len;
     // At the start of the box: the content starts with it
     const int64_t rotate = ownBox ? 0 : phase;
-    const QString file = full.absolutePath() + "/" + full.completeBaseName()
-                         + QStringLiteral("-pass%1.").arg(k + 1) + ext;
-    bool ok = false;
-    if(s.audio)
+    // The clips of the passes share the sound recorded, each from where it starts in it
+    const bool whole = clipEach && s.audio;
+    const QString file = whole ? t.file
+                               : full.absolutePath() + "/" + full.completeBaseName()
+                                     + QStringLiteral("-pass%1.").arg(k + 1) + ext;
+    bool ok = whole;
+    if(whole)
+    {
+    }
+    else if(s.audio)
     {
       ok = writeWavSegment(
           t.file, file, frame_of(p.start - t.startDate) + s.latencyFrames, frame_of(len),
@@ -2047,6 +2059,12 @@ bool RecordSession::placePasses(
     if(!macro)
       macro.emplace(new PlaceTakes, m_ctx);
     score::Dispatcher_T disp{*macro};
+    if(clipEach)
+    {
+      into = hostedBox(s, macro, p.start, len, len);
+      if(!into)
+        continue;
+    }
     if(ownBox && into == base)
     {
       const Scenario::ProcessModel* scenario{};
@@ -2125,7 +2143,13 @@ bool RecordSession::placePasses(
       else
       {
         macro->submit(new Process::SetLoop{*proc, false});
-        macro->submit(new Process::SetStartOffset{*proc, TimeVal{-(p.start + shift)}});
+        // An unstretched sound is offset in seconds of its file
+        const int64_t in_file = frame_of(p.start - t.startDate) + s.latencyFrames;
+        const int64_t offset
+            = whole      ? int64_t(std::llround(double(in_file) / s.rate * flicks_per_second))
+              : clipEach ? 0
+                         : -(p.start + shift);
+        macro->submit(new Process::SetStartOffset{*proc, TimeVal{offset}});
       }
       t.placed = proc;
       m_placed.push_back(proc);
