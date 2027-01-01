@@ -22,6 +22,7 @@ class ControlInlet;
 struct PatternsEdit;
 struct Scene;
 struct SceneChange;
+struct SceneLevelChange;
 struct SceneSettings;
 
 //! An object that has scenes: what is not in the scenario plug-in finds those of
@@ -33,6 +34,9 @@ public:
 
   //! Null when it has none
   virtual const SceneSettings* heldScenes() const noexcept = 0;
+  //! Whether what is inside never plays the scenes of what is around, even when it has
+  //! none
+  virtual bool endsSceneSearch() const noexcept = 0;
   virtual void
   onHeldScenesChanged(const QObject& receiver, std::function<void()> f) const = 0;
 };
@@ -57,6 +61,9 @@ public:
   loadScene(const rapidjson::Value& saved, const Id<Scene>& to) const;
   //! Removes what there is for this scene. Null when there is nothing.
   virtual score::Command* clearScene(const Id<Scene>& scene) const;
+  //! It plays other scenes from then on, the command runs once it does: what there is for
+  //! a scene goes to the one of the same name. Null when nothing changes.
+  virtual score::Command* changeLevel(const SceneLevelChange& change) const;
 };
 
 //! A step sequencer: it has a pattern for each scene of the interval it is in.

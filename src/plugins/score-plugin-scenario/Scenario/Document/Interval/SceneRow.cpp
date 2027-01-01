@@ -136,8 +136,13 @@ void select(const IntervalModel& interval)
 void addSceneMarkerMenu(QMenu& menu, const IntervalModel& interval, TimeVal date)
 {
   auto& scenes = *menu.addMenu(QObject::tr("Add scene marker"));
-  scenes.setEnabled(interval.reaches(date));
-  addMarkerActions(scenes, interval, magnetic(interval, date).time);
+  // Of the interval whose scenes these are
+  const auto& level = sceneLevel(interval);
+  const auto time = magnetic(interval, date).time;
+  const auto at = dateInParent(interval, time, level);
+  scenes.setEnabled(interval.reaches(date) && at && level.reaches(*at));
+  if(at)
+    addMarkerActions(scenes, level, *at);
 }
 
 void askNewScene(const IntervalModel& interval, std::optional<TimeVal> date)

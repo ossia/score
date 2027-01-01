@@ -5,6 +5,7 @@
 #include <Process/State/MessageNode.hpp>
 
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
 
@@ -22,7 +23,7 @@
 
 namespace Scenario
 {
-class IntervalModel;
+struct SceneSource;
 class StateModel;
 namespace Command
 {
@@ -45,16 +46,23 @@ protected:
 
   Process::SceneSettings& settings() noexcept { return *m_intervals.front().after; }
 
+  //! Same, for what adds a scene: the interval plays them from then on.
+  Process::SceneSettings& ownSettings() noexcept;
+
   //! Once the settings are those after the edit: the sequencers of the interval have
   //! a pattern for each scene. `copies`: see Process::SceneChange
   void editPatterns(
       const IntervalModel& interval,
       ossia::flat_map<Id<Process::Scene>, Id<Process::Scene>> copies = {});
+  //! Once what the interval plays is set: what follows scenes in it goes from those of
+  //! `from`, which can be nothing, to these, by the names.
+  void changeLevel(const IntervalModel& interval, const SceneSource& from);
 
   struct IntervalEdit
   {
     Path<IntervalModel> path;
     std::optional<Process::SceneSettings> before, after;
+    bool ownBefore{}, ownAfter{};
   };
   struct StateEdit
   {
@@ -75,7 +83,17 @@ protected:
     LocalTree::AddressHolder::PlacedValues before, after;
   };
   std::vector<SentEdit> m_sent;
-  std::vector<std::unique_ptr<score::Command>> m_patterns;
+  //! Of the sequencers, and of the other processes that have something for each scene
+  std::vector<std::unique_ptr<score::Command>> m_contents;
+};
+
+//! Which scenes the interval plays. With Own, it gets back the ones it had, else a copy
+//! of those it played, or a first one. With Parent it keeps them, unused.
+class SCORE_PLUGIN_SCENARIO_EXPORT SetSceneLevel final : public SceneCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), SetSceneLevel, "Choose the scenes")
+public:
+  SetSceneLevel(const IntervalModel& interval, SceneLevel level);
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT AddScene final : public SceneCommand
@@ -94,14 +112,14 @@ private:
 };
 
 //! For what is played by scenes, once it is added by hand to an interval: submits
-//! the first scene, from its start, if it has none. Returns whether it did. It goes
+//! the first scene, from its start, if it plays none. Returns whether it did. It goes
 //! in Process::ProcessFactory::begin, with the rest of what the process begins with.
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool addFirstScene(
     const IntervalModel& interval, const std::function<void(score::Command*)>& submit);
 
-//! What a sequencer that is added by hand begins with: a pattern for each scene of
-//! its interval, which has at least one.
+//! What a sequencer that is added by hand begins with: a pattern for each scene that it
+//! plays in. If there is none, its interval gets a first one.
 SCORE_PLUGIN_SCENARIO_EXPORT
 void beginPatterns(
     const Process::ProcessModel& sequencer,

@@ -18,6 +18,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/ColorButton.hpp>
+#include <Scenario/Inspector/Scene/SceneLevelWidget.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
 
@@ -38,6 +39,7 @@
 #include <ossia/detail/hash_map.hpp>
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -338,6 +340,14 @@ void SummaryInspectorWidget::show(
     rows.addRow(tr("Maximum"), m_hasMax, m_max);
     m_quantization = new score::QuantificationWidget;
     rows.addRow(tr("Quantization"), m_quantization);
+    m_scenes = new QComboBox;
+    m_scenes->setObjectName(QStringLiteral("SharedSceneLevel"));
+    fillSceneLevels(*m_scenes);
+    rows.addRow(tr("Scenes"), m_scenes);
+    connect(m_scenes, &QComboBox::activated, this, [this](int i) {
+      setSceneLevel(m_intervals, SceneLevel(m_scenes->itemData(i).toInt()), context());
+      schedule();
+    });
     parts.push_back(timing);
 
     connect(&m_duration->m_time, &score::TimeSpinBox::editingFinished, this, [this] {
@@ -443,6 +453,7 @@ void SummaryInspectorWidget::show(
       con(itv->duration, &IntervalDurations::rigidityChanged, this,
           [this] { schedule(); });
       con(*itv, &IntervalModel::quantizationRateChanged, this, [this] { schedule(); });
+      con(*itv, &IntervalModel::scenesChanged, this, [this] { schedule(); });
       con(itv->metadata(), &score::ModelMetadata::ColorChanged, this,
           [this] { schedule(); });
       con(itv->metadata(), &score::ModelMetadata::LabelChanged, this,
@@ -671,6 +682,12 @@ void SummaryInspectorWidget::refresh()
     else
       m_quantization->setCurrentIndex(-1);
     m_quantization->setPlaceholderText(tr("Mixed"));
+  }
+  {
+    const auto [first, same] = shared(
+        m_intervals, [](const IntervalModel& i) { return i.sceneLevel(); });
+    m_scenes->setCurrentIndex(same ? m_scenes->findData(int(*first)) : -1);
+    m_scenes->setPlaceholderText(tr("Mixed"));
   }
 }
 

@@ -5,13 +5,14 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <memory>
 #include <vector>
 
 namespace Scenario
 {
 class IntervalModel;
 
-//! The scenes of the interval whose nodes are shown: a click launches one. It takes
+//! The scenes that the interval whose nodes are shown plays: a click launches one. It takes
 //! no room when there is none.
 class SCORE_PLUGIN_SCENARIO_TEST_EXPORT SceneLaunchBar final : public QWidget
 {
@@ -45,7 +46,10 @@ private:
   void contextMenuEvent(QContextMenuEvent* event) override;
   bool event(QEvent* event) override;
 
+  QPointer<const IntervalModel> m_shown;
+  //! Whose scenes these are: itself or one around it
   QPointer<const IntervalModel> m_interval;
+  std::unique_ptr<QObject> m_watch;
   std::vector<SceneTag> m_tags;
   QRectF m_more;
   QTimer m_blinking;

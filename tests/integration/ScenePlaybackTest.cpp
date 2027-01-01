@@ -867,7 +867,7 @@ TEST_CASE("a text that follows the scene stays until the interface has it", "[in
   });
 }
 
-TEST_CASE("an inlet follows the scenes of the box that holds it, not those around", "[integration][scenes][follow]")
+TEST_CASE("an inlet follows the scenes around its box, or those of the box if it has its own", "[integration][scenes][follow]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Piece p{ctx};
@@ -889,9 +889,9 @@ TEST_CASE("an inlet follows the scenes of the box that holds it, not those aroun
     const bool own = GENERATE(false, true);
     if(own)
     {
-      p.scene(late, "Verse");
-      const auto chorus = p.scene(late, "Chorus");
-      p.submit<AddSceneMarker>(late, TimeVal::zero(), chorus);
+      p.submit<SetSceneLevel>(late, Scenario::SceneLevel::Own);
+      p.submit<AddSceneMarker>(
+          late, TimeVal::zero(), late.scenes()->scenes.back().id);
     }
     auto& holder = own ? late : p.root();
     follow(p, amount, holder, {{"Verse", 0.1f}, {"Chorus", 0.2f}});
@@ -901,14 +901,16 @@ TEST_CASE("an inlet follows the scenes of the box that holds it, not those aroun
     play.between = [&] { got = play.received(amount); };
     launch(p.root(), 1);
     play.tick();
+    REQUIRE(got.empty());
     play.tick();
-    REQUIRE(got == (own ? values{{1000 - 512, val(0.2f)}} : values{}));
+    // The scene that plays when the box starts
+    REQUIRE(got == values{{1000 - 512, val(0.2f)}});
     play.tick();
     REQUIRE(got.empty());
     launch(p.root(), 0);
     play.tick();
-    REQUIRE(got.empty());
-    launch(holder, 0);
+    REQUIRE(got == (own ? values{} : values{{0, val(0.1f)}}));
+    launch(late, 0);
     play.tick();
     REQUIRE(got == (own ? values{{0, val(0.1f)}} : values{}));
   });

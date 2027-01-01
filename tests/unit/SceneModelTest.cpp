@@ -261,7 +261,7 @@ TEST_CASE("an interval saves its scenes, and nothing when it has none", "[unit][
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Fixture f{ctx};
-    REQUIRE(!toJson(f.interval).contains("Scenes"));
+    REQUIRE(!toJson(f.interval).contains("\"Scenes\""));
 
     f.submit<AddScene>(QStringLiteral("Verse"));
     f.submit<AddScene>(QStringLiteral("Chorus"));
@@ -289,7 +289,7 @@ TEST_CASE("an interval saves its scenes, and nothing when it has none", "[unit][
     REQUIRE(score::unmarshall<Process::SceneSettings>(score::marshall<DataStream>(s)) == s);
 
     const auto json = toJson(f.interval);
-    REQUIRE(json.contains("Scenes"));
+    REQUIRE(json.contains("\"Scenes\""));
     {
       auto doc = readJson(json);
       JSONObject::Deserializer des{doc};
@@ -518,7 +518,7 @@ TEST_CASE("the states that launch a renamed scene follow it", "[unit][scenes]")
   });
 }
 
-TEST_CASE("the scenes are those of the interval that holds an object", "[unit][scenes]")
+TEST_CASE("the scenes are those of the closest interval that does not use those of its parent", "[unit][scenes]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     Fixture f{ctx};
@@ -529,20 +529,46 @@ TEST_CASE("the scenes are those of the interval that holds an object", "[unit][s
     REQUIRE(Scenario::closestParentWithScenes(state).interval == &f.interval);
     REQUIRE(Scenario::closestParentWithScenes(scenario).interval == &f.interval);
 
-    // Those of a box are its own
     Macro m{new AddProcessInNewBoxMacro, f.doc->context()};
     auto& box = m.createBox(scenario, sec(1), sec(9), 0.5);
     auto process = m.createProcessInNewSlot(
         box, Process::ProcessData{Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}, {}});
     m.commit();
     REQUIRE(process);
-    REQUIRE(!Scenario::closestParentWithScenes(box));
-    REQUIRE(!Scenario::closestParentWithScenes(*process));
+    // A new box uses those around it
+    REQUIRE(box.sceneLevel() == Scenario::SceneLevel::Parent);
+    REQUIRE(!box.scenes());
+    REQUIRE(Scenario::closestParentWithScenes(box).interval == &f.interval);
+    REQUIRE(Scenario::closestParentWithScenes(*process).interval == &f.interval);
+    REQUIRE(&Scenario::sceneLevel(box) == &f.interval);
     const auto submit = [&](score::Command* c) {
       CommandDispatcher<>{f.doc->context().commandStack}.submit(c);
     };
-    REQUIRE(addFirstScene(box, submit));
-    REQUIRE(Scenario::closestParentWithScenes(*process).interval == &box);
+    REQUIRE(!addFirstScene(box, submit));
+
+    // A third level, with nothing in the middle
+    Macro m2{new AddProcessInNewBoxMacro, f.doc->context()};
+    auto& in = static_cast<Scenario::ProcessModel&>(*process);
+    auto& small = m2.createBox(in, sec(1), sec(2), 0.5);
+    auto leaf = m2.createProcessInNewSlot(
+        small,
+        Process::ProcessData{Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}, {}});
+    m2.commit();
+    REQUIRE(leaf);
+    REQUIRE(Scenario::closestParentWithScenes(*leaf).interval == &f.interval);
+    submit(new SetSceneLevel{box, Scenario::SceneLevel::None});
+    REQUIRE(box.sceneLevel() == Scenario::SceneLevel::None);
+    REQUIRE(!Scenario::closestParentWithScenes(*leaf));
+    REQUIRE(&Scenario::sceneLevel(small) == &box);
+    REQUIRE(!Scenario::isInScenesOf(*leaf, f.interval));
+    REQUIRE(Scenario::isInScenesOf(*leaf, box));
+    submit(new SetSceneLevel{small, Scenario::SceneLevel::Own});
+    REQUIRE(Scenario::closestParentWithScenes(*leaf).interval == &small);
+    REQUIRE(small.scenes()->scenes.size() == 1);
+    f.undo();
+
+    REQUIRE(addFirstScene(small, submit));
+    REQUIRE(Scenario::closestParentWithScenes(*leaf).interval == &box);
     REQUIRE(box.scenes()->scenes.size() == 1);
     REQUIRE(
         box.sceneMarkers()
@@ -550,8 +576,137 @@ TEST_CASE("the scenes are those of the interval that holds an object", "[unit][s
     REQUIRE(!addFirstScene(box, submit));
     REQUIRE(!addFirstScene(f.interval, submit));
 
+    // Its last one is removed: not those of its parent by surprise
+    submit(new RemoveScene{box, box.scenes()->scenes[0].id});
+    REQUIRE(box.sceneLevel() == Scenario::SceneLevel::None);
+    REQUIRE(!Scenario::closestParentWithScenes(*leaf));
+    submit(new SetSceneLevel{box, Scenario::SceneLevel::Parent});
+    REQUIRE(Scenario::closestParentWithScenes(*leaf).interval == &f.interval);
+
     f.submit<RemoveScene>(f.id("Verse"));
     REQUIRE(!Scenario::closestParentWithScenes(state));
+    REQUIRE(!Scenario::closestParentWithScenes(*leaf));
+  });
+}
+
+TEST_CASE("an interval goes from the scenes of its parent to its own, and back", "[unit][scenes]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using enum Scenario::SceneLevel;
+    Fixture f{ctx};
+    f.submit<AddScene>(QStringLiteral("Verse"));
+    f.submit<AddScene>(QStringLiteral("Chorus"));
+    const auto verse = f.id("Verse"), chorus = f.id("Chorus");
+    f.submit<SetSceneMessages>(
+        chorus, State::MessageList{{address("dev:/light"), 0.5f}});
+    f.submit<SetSceneTrigger>(
+        chorus, State::parseExpression(QStringLiteral("{ %dev:/go% > 0 }")).value());
+    f.submit<AddSceneMarker>(sec(4), chorus);
+    f.submit<SetSceneLaunch>(chorus, std::optional{0.}, std::chrono::milliseconds{50});
+    f.submit<SetSceneColor>(chorus, score::ColorRef{&score::Skin::Pulse1});
+
+    Macro m{new AddProcessInNewBoxMacro, f.doc->context()};
+    auto& box = m.createBox(score::test::base_scenario(*f.doc), sec(1), sec(9), 0.5);
+    m.commit();
+    const auto submit = [&](score::Command* c) {
+      CommandDispatcher<>{f.doc->context().commandStack}.submit(c);
+      score::test::process_events();
+      replay_last_command(*f.doc);
+    };
+    const auto round_trip = [&] {
+      const auto json = toJson(box);
+      auto doc = readJson(json);
+      JSONObject::Deserializer des{doc};
+      Scenario::IntervalModel copy{des, f.doc->context(), nullptr};
+      CHECK(toJson(copy) == json);
+      CHECK(copy.sceneLevel() == box.sceneLevel());
+      const auto bytes = score::marshall<DataStream>(box);
+      DataStream::Deserializer in{bytes};
+      Scenario::IntervalModel other{in, f.doc->context(), nullptr};
+      CHECK(other.sceneLevel() == box.sceneLevel());
+      CHECK(toJson(other) == json);
+    };
+    const auto inside = toJson(box);
+    round_trip();
+    CHECK(inside.contains("\"OwnScenes\":false"));
+    CHECK(!inside.contains("\"Scenes\""));
+
+    submit(new SetSceneLevel{box, Own});
+    REQUIRE(box.sceneLevel() == Own);
+    round_trip();
+    REQUIRE(box.scenes()->scenes.size() == 2);
+    const auto& copied = box.scenes()->scenes[1];
+    CHECK(copied.id == chorus);
+    CHECK(copied.name == "Chorus");
+    CHECK(copied.color == score::ColorRef{&score::Skin::Pulse1});
+    CHECK(copied.quantization == 0.);
+    CHECK(copied.lateTolerance == std::chrono::milliseconds{50});
+    // They would happen twice
+    CHECK(copied.messages.empty());
+    CHECK(!copied.trigger.hasChildren());
+    CHECK(box.sceneMarkers() == markers_t{{TimeVal::zero(), verse}});
+    f.undo();
+    CHECK(toJson(box) == inside);
+    f.redo();
+
+    submit(new AddScene{box, QStringLiteral("Bridge")});
+    const auto own = *box.scenes();
+    submit(new SetSceneLevel{box, Parent});
+    REQUIRE(box.sceneLevel() == Parent);
+    CHECK(!box.scenes());
+    CHECK(box.sceneMarkers().empty());
+    // Kept, also in a file
+    REQUIRE(box.sceneSettings());
+    CHECK(*box.sceneSettings() == own);
+    round_trip();
+    CHECK(toJson(box).contains("Bridge"));
+    submit(new SetSceneLevel{box, Own});
+    REQUIRE(box.scenes());
+    CHECK(*box.scenes() == own);
+    f.undo();
+    CHECK(box.sceneLevel() == Parent);
+    f.redo();
+
+    submit(new SetSceneLevel{box, None});
+    CHECK(box.sceneLevel() == None);
+    CHECK(!Scenario::closestParentWithScenes(box));
+    round_trip();
+    f.undo();
+    REQUIRE(box.scenes());
+    CHECK(*box.scenes() == own);
+    f.redo();
+    // Those around it, as it played none
+    submit(new SetSceneLevel{box, Own});
+    REQUIRE(box.scenes());
+    CHECK(box.scenes()->scenes.size() == 2);
+    while(f.doc->commandStack().canUndo())
+      f.undo();
+    CHECK(!f.interval.sceneSettings());
+  });
+}
+
+TEST_CASE("the scenes of an interval in older files", "[unit][scenes]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    const auto older = [&] {
+      auto json = toJson(f.interval);
+      for(const char* key : {"\"OwnScenes\":true,", "\"OwnScenes\":false,"})
+        json.replace(key, "");
+      json.replace(",\"OwnScenes\":false", "");
+      REQUIRE(!json.contains("OwnScenes"));
+      auto doc = readJson(json);
+      JSONObject::Deserializer des{doc};
+      return std::make_unique<Scenario::IntervalModel>(des, f.doc->context(), nullptr);
+    };
+    // A release had none
+    CHECK(older()->sceneLevel() == Scenario::SceneLevel::Parent);
+    CHECK(!older()->sceneSettings());
+    f.submit<AddScene>(QStringLiteral("Verse"));
+    const auto copy = older();
+    CHECK(copy->sceneLevel() == Scenario::SceneLevel::Own);
+    REQUIRE(copy->scenes());
+    CHECK(*copy->scenes() == *f.interval.scenes());
   });
 }
 

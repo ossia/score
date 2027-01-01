@@ -32,6 +32,8 @@ struct ScenePatterns
   std::vector<PatternsEdit::Item> items;
   //! In the items
   std::vector<std::pair<Id<Scene>, int>> played;
+  //! In the items too: those of the scenes that are not there
+  std::vector<std::pair<QString, int>> away;
   int current{};
   int32_t lastId{};
 
@@ -68,12 +70,79 @@ struct ScenePatterns
       const int n = v ? ossia::convert<int>(*v) : none;
       played.emplace_back(s.id, ossia::valid_index(n, items) ? n : none);
     }
+
+    for(const auto& [id, name] : follow.names)
+    {
+      if(scenes.find(name))
+        continue;
+      if(const auto it = follow.patterns.find(id); it != follow.patterns.end())
+        if(const int item = find(it->second); item != none)
+          away.emplace_back(name, item);
+    }
+  }
+
+  int find(const Id<StepPattern>& id) const noexcept
+  {
+    const auto it = ossia::find_if(items, [&](const auto& item) { return item.id == id; });
+    return it != items.end() ? int(it - items.begin()) : none;
+  }
+
+  //! By the names, from some scenes to others
+  void changeScenes(const SceneSettings& from, const SceneSettings& to)
+  {
+    for(const auto& s : from.scenes)
+      if(const int item = of(s.id); item != none && !to.find(s.name))
+        away.emplace_back(s.name, item);
+    std::vector<std::pair<Id<Scene>, int>> next;
+    next.reserve(to.scenes.size());
+    for(const auto& [a, b] : matchScenes(from, to))
+      if(has(a))
+        next.emplace_back(b, of(a));
+    played = std::move(next);
+  }
+
+  //! Each scene has a pattern: what was for its name, or a copy
+  void complete(
+      const SceneSettings& scenes, const ossia::flat_map<Id<Scene>, Id<Scene>>& copies)
+  {
+    for(int i = 0; i < std::ssize(scenes.scenes); i++)
+    {
+      const auto& scene = scenes.scenes[i];
+      const auto& id = scene.id;
+      const auto back
+          = ossia::find_if(away, [&](const auto& p) { return p.first == scene.name; });
+      if(back != away.end())
+      {
+        if(of(id) == none)
+          set(id, back->second);
+        away.erase(back);
+      }
+      if(has(id))
+        continue;
+      const auto copied = copies.find(id);
+      int from = copied != copies.end()     ? of(copied->second)
+                 : i > 0                    ? of(scenes.scenes[i - 1].id)
+                 : scenes.scenes.size() > 1 ? of(scenes.scenes[1].id)
+                                            : none;
+      if(from == none)
+        from = current;
+      set(id, copy(from));
+    }
   }
 
   int of(const Id<Scene>& scene) const noexcept
   {
     const auto it = ossia::find_if(played, [&](auto& p) { return p.first == scene; });
     return it != played.end() ? it->second : none;
+  }
+  //! The scenes that are not in the table, even by their name
+  void forgetOthers(
+      const SceneFollow& follow, const ObjectPath& interval, const SceneSettings& scenes)
+  {
+    const auto known = matchFollow(follow, interval, scenes);
+    ossia::remove_erase_if(played, [&](const auto& p) {
+      return !known.patterns.contains(p.first) && !known.values.contains(p.first);
+    });
   }
   bool has(const Id<Scene>& scene) const noexcept
   {
@@ -89,7 +158,8 @@ struct ScenePatterns
   }
   bool isPlayed(int item) const noexcept
   {
-    return ossia::any_of(played, [&](auto& p) { return p.second == item; });
+    const auto is = [&](const auto& p) { return p.second == item; };
+    return ossia::any_of(played, is) || ossia::any_of(away, is);
   }
 
   //! Without room for one more, the same
@@ -107,6 +177,9 @@ struct ScenePatterns
       return;
     items.erase(items.begin() + item);
     for(auto& p : played)
+      if(p.second > item)
+        p.second--;
+    for(auto& p : away)
       if(p.second > item)
         p.second--;
     if(current > item || current == std::ssize(items))
@@ -146,6 +219,8 @@ struct ScenePatterns
     current = at(current);
     for(auto& p : played)
       p.second = at(p.second);
+    for(auto& p : away)
+      p.second = at(p.second);
   }
 
   SceneFollow follow(const ObjectPath& interval, const SceneSettings& scenes) const
@@ -157,6 +232,13 @@ struct ScenePatterns
       else
         res.patterns.insert({s.id, Id<StepPattern>{}});
     res.setScenes(interval, scenes);
+    for(int32_t id = SceneSettings::firstUnknown; const auto& [name, item] : away)
+    {
+      if(scenes.find(name))
+        continue;
+      res.patterns.insert({Id<Scene>{id}, items[item].id});
+      res.names.emplace_back(Id<Scene>{id++}, name);
+    }
     return res;
   }
 
@@ -214,22 +296,11 @@ editPatterns(const ControlInlet& inlet, int current, const SceneChange& change)
   {
     p.resolve(
         inlet, *saved, change.interval, before.scenes.empty() ? after : before);
+    if(before.scenes.empty())
+      p.forgetOthers(*saved, change.interval, after);
   }
 
-  for(int i = 0; i < std::ssize(after.scenes); i++)
-  {
-    const auto& id = after.scenes[i].id;
-    if(p.has(id))
-      continue;
-    const auto copied = change.copies.find(id);
-    int from = copied != change.copies.end() ? p.of(copied->second)
-               : i > 0                       ? p.of(after.scenes[i - 1].id)
-               : after.scenes.size() > 1     ? p.of(after.scenes[1].id)
-                                             : ScenePatterns::none;
-    if(from == ScenePatterns::none)
-      from = p.current;
-    p.set(id, p.copy(from));
-  }
+  p.complete(after, change.copies);
   if(!set)
     for(const auto& s : before.scenes)
       if(!after.find(s.id))
@@ -239,6 +310,44 @@ editPatterns(const ControlInlet& inlet, int current, const SceneChange& change)
   if(!p.changes(current) && follow == *saved)
     return {};
   return p.result(std::move(follow));
+}
+
+std::optional<PatternsEdit>
+changeLevel(const ControlInlet& inlet, int current, const SceneLevelChange& change)
+{
+  const auto saved = inlet.savedSceneFollow();
+  const auto& [before, from, after, to] = change;
+  if(!saved || !saved->enabled || (from.scenes.empty() && to.scenes.empty()))
+    return {};
+  if(from.scenes.empty() && !saved->hasTable())
+    return editPatterns(inlet, current, {after, from, to, {}});
+
+  ScenePatterns p{inlet, current};
+  if(p.items.empty())
+    return {};
+  const auto result = [&](SceneFollow follow) -> std::optional<PatternsEdit> {
+    if(!p.changes(current) && follow == *saved)
+      return {};
+    return p.result(std::move(follow));
+  };
+  if(to.scenes.empty())
+  {
+    p.resolve(inlet, *saved, before, from);
+    return result(p.follow(before, from));
+  }
+
+  if(from.scenes.empty())
+  {
+    p.resolve(inlet, *saved, after, to);
+    p.forgetOthers(*saved, after, to);
+  }
+  else
+  {
+    p.resolve(inlet, *saved, before, from);
+    p.changeScenes(from, to);
+  }
+  p.complete(to, {});
+  return result(p.follow(after, to));
 }
 
 PatternsEdit followScenes(

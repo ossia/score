@@ -294,7 +294,14 @@ void IntervalModel::setExclusiveGroup(int g)
 
 const Process::SceneSettings* IntervalModel::scenes() const noexcept
 {
-  return m_scenes && !m_scenes->scenes.empty() ? m_scenes.get() : nullptr;
+  return m_ownScenes && m_scenes && !m_scenes->scenes.empty() ? m_scenes.get() : nullptr;
+}
+
+SceneLevel IntervalModel::sceneLevel() const noexcept
+{
+  return !m_ownScenes ? SceneLevel::Parent
+         : scenes()   ? SceneLevel::Own
+                      : SceneLevel::None;
 }
 
 void IntervalModel::onHeldScenesChanged(
@@ -343,11 +350,12 @@ void IntervalModel::onLatestEndChanged(
   connect(&duration, &IntervalDurations::maxDurationChanged, &receiver, std::move(f));
 }
 
-void IntervalModel::setScenes(const std::optional<Process::SceneSettings>& s)
+void IntervalModel::setScenes(const std::optional<Process::SceneSettings>& s, bool own)
 {
-  if(s ? (m_scenes && *m_scenes == *s) : !m_scenes)
+  if(own == m_ownScenes && (s ? (m_scenes && *m_scenes == *s) : !m_scenes))
     return;
   m_scenes = s ? std::make_unique<Process::SceneSettings>(*s) : nullptr;
+  m_ownScenes = own;
   showSceneMarkers();
   scenesChanged();
 }
@@ -355,7 +363,8 @@ void IntervalModel::setScenes(const std::optional<Process::SceneSettings>& s)
 const std::vector<Process::SceneMarker>& IntervalModel::sceneMarkers() const noexcept
 {
   static const std::vector<Process::SceneMarker> none;
-  return m_scenes ? m_scenes->markers : none;
+  const auto s = scenes();
+  return s ? s->markers : none;
 }
 
 void IntervalModel::setSceneMarkers(const std::vector<Process::SceneMarker>& markers)
@@ -459,7 +468,7 @@ mappedScenes(const Process::SceneSettings* scenes, const LocalTree::AddressMappi
 void IntervalModel::mapAddresses(const LocalTree::AddressMapping& map)
 {
   if(auto next = mappedScenes(m_scenes.get(), map))
-    setScenes(next);
+    setScenes(next, m_ownScenes);
 }
 
 score::Command*

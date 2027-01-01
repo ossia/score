@@ -237,8 +237,10 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   score::hash_map<const QObject*, RunningScenes> scenes;
   void setScenes(const QObject& interval, RunningScenes s);
   void removeScenes(const QObject& interval);
-  //! Those the object plays with: those of the interval that holds it
+  //! Those the object plays with: see SceneHolder::endsSceneSearch
   const RunningScenes* findScenes(const QObject& object) const noexcept;
+  //! What follows scenes looks for them again, once the command is done.
+  void scheduleFollowers();
 
   //! By process
   score::hash_map<const QObject*, DirectTargets*> directTargets;
@@ -309,7 +311,6 @@ private:
   //! Of the inlets that do not run anymore
   void pruneFollowers();
   void updateFollowers();
-  void scheduleFollowers();
   score::hash_map<const Process::Inlet*, std::unique_ptr<Follower>> m_followers;
 
   //! Tells the engine how the address of the inlet goes with what else feeds it

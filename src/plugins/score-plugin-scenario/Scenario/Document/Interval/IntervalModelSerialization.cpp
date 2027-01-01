@@ -172,7 +172,7 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
            << bool(interval.m_viewModeSettled) << interval.m_muted << interval.m_soloed
            << interval.m_exclusiveGroup << interval.m_scriptable;
 
-  m_stream << bool(interval.m_scenes);
+  m_stream << bool(interval.m_ownScenes) << bool(interval.m_scenes);
   if(interval.m_scenes)
     m_stream << *interval.m_scenes;
 
@@ -241,8 +241,9 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
   interval.m_liveMuted = muted;
   interval.m_soloed = soloed;
 
-  bool scenes{};
-  m_stream >> scenes;
+  bool own{}, scenes{};
+  m_stream >> own >> scenes;
+  interval.m_ownScenes = own;
   if(scenes)
   {
     interval.m_scenes = std::make_unique<Process::SceneSettings>();
@@ -320,7 +321,8 @@ JSONReader::read(const Scenario::IntervalModel& interval)
     obj["ExclusiveGroup"] = interval.m_exclusiveGroup;
   if(interval.m_scriptable)
     obj["Scriptable"] = true;
-  if(auto s = interval.scenes())
+  obj["OwnScenes"] = bool(interval.m_ownScenes);
+  if(const auto s = interval.sceneSettings(); s && !s->scenes.empty())
     obj["Scenes"] = *s;
 }
 
@@ -479,4 +481,6 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     interval.m_scenes = std::make_unique<Process::SceneSettings>();
     *interval.m_scenes <<= *s;
   }
+  const auto own = obj.tryGet("OwnScenes");
+  interval.m_ownScenes = own ? own->toBool() : bool(interval.m_scenes);
 }

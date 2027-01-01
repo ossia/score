@@ -23,6 +23,8 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <algorithm>
 
 namespace Scenario::Command
@@ -43,6 +45,14 @@ SceneCommand::SceneCommand(const IntervalModel& interval)
   if(auto s = interval.sceneSettings())
     edit.before = *s;
   edit.after = edit.before.value_or(Process::SceneSettings{});
+  edit.ownBefore = interval.endsSceneSearch();
+  edit.ownAfter = edit.ownBefore;
+}
+
+Process::SceneSettings& SceneCommand::ownSettings() noexcept
+{
+  m_intervals.front().ownAfter = true;
+  return settings();
 }
 
 void SceneCommand::editPatterns(
@@ -50,27 +60,70 @@ void SceneCommand::editPatterns(
     ossia::flat_map<Id<Process::Scene>, Id<Process::Scene>> copies)
 {
   const auto& edit = m_intervals.front();
+  if(!edit.ownBefore)
+    if(const auto from = closestParentWithScenes(interval))
+      return changeLevel(interval, from);
   const Process::SceneChange change{
       score::IDocument::unsafe_path(interval),
-      edit.before.value_or(Process::SceneSettings{}), *edit.after, std::move(copies)};
+      edit.ownBefore ? edit.before.value_or(Process::SceneSettings{})
+                     : Process::SceneSettings{},
+      *edit.after, std::move(copies)};
   for(const auto process : interval.findChildren<Process::ProcessModel*>())
     if(const auto holder = dynamic_cast<const Process::PatternHolder*>(process);
-       holder && closestParentInterval(process) == &interval)
+       holder && isInScenesOf(*process, interval))
       if(const auto patterns = Process::editPatterns(
              holder->patternInlet(), holder->currentPattern(), change))
-        m_patterns.emplace_back(holder->makeEdit(*patterns));
+        m_contents.emplace_back(holder->makeEdit(*patterns));
+}
+
+void SceneCommand::changeLevel(const IntervalModel& interval, const SceneSource& from)
+{
+  const auto& edit = m_intervals.front();
+  SceneSource to;
+  if(edit.ownAfter)
+    to = {&interval, &*edit.after};
+  else if(const auto parent = interval.parent())
+    to = closestParentWithScenes(*parent);
+
+  const auto settings = [](const SceneSource& s) {
+    return s ? *s.settings : Process::SceneSettings{};
+  };
+  const Process::SceneLevelChange change{
+      score::IDocument::unsafe_path(from ? *from.interval : interval), settings(from),
+      score::IDocument::unsafe_path(to ? *to.interval : interval), settings(to)};
+  for(const auto process : interval.findChildren<Process::ProcessModel*>())
+  {
+    if(!isInScenesOf(*process, interval))
+      continue;
+    if(const auto holder = dynamic_cast<const Process::PatternHolder*>(process))
+      if(const auto patterns = Process::changeLevel(
+             holder->patternInlet(), holder->currentPattern(), change))
+        m_contents.emplace_back(holder->makeEdit(*patterns));
+    if(const auto content = dynamic_cast<const Process::SceneContent*>(process))
+      if(const auto cmd = content->changeLevel(change))
+        m_contents.emplace_back(cmd);
+  }
 }
 
 void SceneCommand::undo(const score::DocumentContext& ctx) const
 {
-  for(auto it = m_patterns.rbegin(); it != m_patterns.rend(); ++it)
-    (*it)->undo(ctx);
+  const auto undoContents = [&] {
+    for(auto it = m_contents.rbegin(); it != m_contents.rend(); ++it)
+      (*it)->undo(ctx);
+  };
+  // What refers to the scenes of another level is set once that level is there
+  const bool level = ossia::any_of(
+      m_intervals, [](const auto& i) { return i.ownBefore != i.ownAfter; });
+  if(!level)
+    undoContents();
   for(const auto& s : m_states)
     s.path.find(ctx).messages() = s.before;
   for(const auto& s : m_sent)
     setSentValues(s.path, s.before, ctx);
   for(const auto& i : m_intervals)
-    i.path.find(ctx).setScenes(i.before);
+    i.path.find(ctx).setScenes(i.before, i.ownBefore);
+  if(level)
+    undoContents();
   for(const auto& s : m_inlets)
     s.path.find(ctx).setSceneFollow(s.before);
 }
@@ -78,14 +131,14 @@ void SceneCommand::undo(const score::DocumentContext& ctx) const
 void SceneCommand::redo(const score::DocumentContext& ctx) const
 {
   for(const auto& i : m_intervals)
-    i.path.find(ctx).setScenes(i.after);
+    i.path.find(ctx).setScenes(i.after, i.ownAfter);
   for(const auto& s : m_inlets)
     s.path.find(ctx).setSceneFollow(s.after);
   for(const auto& s : m_states)
     s.path.find(ctx).messages() = s.after;
   for(const auto& s : m_sent)
     setSentValues(s.path, s.after, ctx);
-  for(const auto& p : m_patterns)
+  for(const auto& p : m_contents)
     p->redo(ctx);
 }
 
@@ -93,7 +146,7 @@ void SceneCommand::serializeImpl(DataStreamInput& s) const
 {
   s << qint32(m_intervals.size());
   for(const auto& i : m_intervals)
-    s << i.path << i.before << i.after;
+    s << i.path << i.before << i.after << i.ownBefore << i.ownAfter;
   s << qint32(m_states.size());
   for(const auto& i : m_states)
     s << i.path << i.before << i.after;
@@ -103,8 +156,8 @@ void SceneCommand::serializeImpl(DataStreamInput& s) const
   s << qint32(m_sent.size());
   for(const auto& i : m_sent)
     s << i.path << i.before << i.after;
-  s << qint32(m_patterns.size());
-  for(const auto& p : m_patterns)
+  s << qint32(m_contents.size());
+  for(const auto& p : m_contents)
     DataStreamReader{s.stream.device()}.readFrom(score::CommandData{*p});
 }
 
@@ -114,7 +167,7 @@ void SceneCommand::deserializeImpl(DataStreamOutput& s)
   s >> n;
   m_intervals.resize(n);
   for(auto& i : m_intervals)
-    s >> i.path >> i.before >> i.after;
+    s >> i.path >> i.before >> i.after >> i.ownBefore >> i.ownAfter;
   s >> n;
   m_states.resize(n);
   for(auto& i : m_states)
@@ -133,7 +186,7 @@ void SceneCommand::deserializeImpl(DataStreamOutput& s)
     score::CommandData data;
     DataStreamWriter{s.stream.device()}.writeTo(data);
     if(const auto cmd = score::AppContext().instantiateUndoCommand(data))
-      m_patterns.emplace_back(cmd);
+      m_contents.emplace_back(cmd);
   }
 }
 
@@ -144,20 +197,65 @@ static bool isInHolder(const Process::Inlet& inlet) noexcept
   return holder && &holder->patternInlet() == &inlet;
 }
 
-//! Also when it comes from elsewhere and is matched by the names
-static bool follows(
-    const Process::Inlet& inlet, const Process::SceneFollow& follow,
-    const IntervalModel& interval, const ObjectPath& path,
-    const Process::SceneSettings& scenes)
+//! A date or a message would happen twice
+static Process::SceneSettings copyOfScenes(const SceneSource& from)
 {
-  return follow.isFor(path, scenes)
-         || closestParentWithScenes(inlet).interval == &interval;
+  Process::SceneSettings res;
+  res.quantization = from.settings->quantization;
+  res.lateTolerance = from.settings->lateTolerance;
+  res.lastId = from.settings->lastId;
+  res.scenes.reserve(from.settings->scenes.size());
+  for(const auto& s : from.settings->scenes)
+  {
+    auto& copy = res.scenes.emplace_back();
+    copy.id = s.id;
+    copy.name = s.name;
+    copy.color = s.color;
+    copy.quantization = s.quantization;
+    copy.lateTolerance = s.lateTolerance;
+  }
+  // Without it nothing would play
+  res.setMarker(TimeVal::zero(), res.scenes.front().id);
+  return res;
+}
+
+SetSceneLevel::SetSceneLevel(const IntervalModel& interval, SceneLevel level)
+    : SceneCommand{interval}
+{
+  auto& edit = m_intervals.front();
+  const auto played = closestParentWithScenes(interval);
+  edit.ownAfter = level != SceneLevel::Parent;
+  switch(level)
+  {
+    case SceneLevel::Parent:
+      break;
+    case SceneLevel::None:
+      settings().scenes.clear();
+      settings().markers.clear();
+      break;
+    case SceneLevel::Own: {
+      if(!settings().scenes.empty())
+        break;
+      const auto parent = interval.parent();
+      const auto from = played    ? played
+                        : parent ? closestParentWithScenes(*parent)
+                                 : SceneSource{};
+      if(from)
+        settings() = copyOfScenes(from);
+      else
+        settings().setMarker(TimeVal::zero(), settings().add({}).id);
+      break;
+    }
+  }
+  if(edit.after == edit.before && edit.ownAfter == edit.ownBefore)
+    return;
+  changeLevel(interval, played);
 }
 
 AddScene::AddScene(const IntervalModel& interval, QString name, int index)
     : SceneCommand{interval}
 {
-  auto& s = settings();
+  auto& s = ownSettings();
   m_scene = s.add(name).id;
   if(index >= 0 && index < std::ssize(s.scenes) - 1)
     std::rotate(s.scenes.begin() + index, s.scenes.end() - 1, s.scenes.end());
@@ -175,9 +273,9 @@ std::unique_ptr<AddScene> AddScene::inTime(const IntervalModel& interval, QStrin
 bool addFirstScene(
     const IntervalModel& interval, const std::function<void(score::Command*)>& submit)
 {
-  if(interval.scenes())
+  if(closestParentWithScenes(interval))
     return false;
-  submit(AddScene::inTime(interval, {}).release());
+  submit(AddScene::inTime(sceneLevel(interval), {}).release());
   return true;
 }
 
@@ -187,11 +285,12 @@ void beginPatterns(
 {
   const auto holder = dynamic_cast<const Process::PatternHolder*>(&sequencer);
   const auto itv = closestParentInterval(&sequencer);
-  if(!holder || !itv || addFirstScene(*itv, submit) || itv->scenes()->scenes.empty())
+  if(!holder || !itv || addFirstScene(*itv, submit))
     return;
+  const auto src = closestParentWithScenes(*itv);
   submit(holder->makeEdit(Process::followScenes(
       holder->patternInlet(), holder->currentPattern(),
-      score::IDocument::unsafe_path(*itv), *itv->scenes())));
+      score::IDocument::unsafe_path(*src.interval), *src.settings)));
 }
 
 DuplicateScene::DuplicateScene(
@@ -213,7 +312,7 @@ DuplicateScene::DuplicateScene(
   {
     const auto follow = inlet->savedSceneFollow();
     if(!follow || !follow->hasTable() || isInHolder(*inlet)
-       || !follows(*inlet, *follow, interval, path, before))
+       || !isInScenesOf(*inlet, interval))
       continue;
     auto values = Process::matchFollow(*follow, path, before);
     if(auto it = values.values.find(scene); it != values.values.end())
@@ -239,7 +338,7 @@ std::optional<Id<Process::Scene>> duplicateScene(
   macro.submit(cmd);
   for(auto process : interval.findChildren<Process::ProcessModel*>())
     if(auto content = dynamic_cast<const Process::SceneContent*>(process);
-       content && closestParentWithScenes(*process).interval == &interval)
+       content && isInScenesOf(*process, interval))
       if(auto c = content->copyScene(scene, *copy))
         macro.submit(c);
   return copy;
@@ -249,7 +348,7 @@ PasteScene::PasteScene(
     const IntervalModel& interval, const Process::Scene& scene, int index, bool keepId)
     : SceneCommand{interval}
 {
-  auto& s = settings();
+  auto& s = ownSettings();
   const bool free = keepId && !s.find(scene.id);
   const auto last = s.lastId;
   auto& added = s.addCopy(scene);
@@ -271,7 +370,7 @@ withScenesOf(const IntervalModel& interval)
   std::vector<const Process::ProcessModel*> res;
   for(const auto process : interval.findChildren<Process::ProcessModel*>())
     if(dynamic_cast<const Process::SceneContent*>(process)
-       && closestParentWithScenes(*process).interval == &interval)
+       && isInScenesOf(*process, interval))
       res.push_back(process);
   return res;
 }
@@ -395,8 +494,9 @@ AddSceneAndMarker::AddSceneAndMarker(
     const IntervalModel& interval, const TimeVal& date, const QString& name)
     : SceneCommand{interval}
 {
-  m_scene = settings().add(name).id;
-  settings().setMarker(date, m_scene);
+  auto& s = ownSettings();
+  m_scene = s.add(name).id;
+  s.setMarker(date, m_scene);
   editPatterns(interval);
 }
 
@@ -404,7 +504,7 @@ PasteSceneMarker::PasteSceneMarker(
     const IntervalModel& interval, const TimeVal& date, const Process::Scene& scene)
     : SceneCommand{interval}
 {
-  auto& s = settings();
+  auto& s = ownSettings();
   const auto same = std::as_const(s).find(scene.name);
   const auto id = same ? same->id : s.addCopy(scene).id;
   s.setMarker(date, id);
@@ -484,7 +584,9 @@ RenameScene::RenameScene(
       continue;
     auto copy = *itv->sceneSettings();
     if(update_messages(copy))
-      m_intervals.push_back({*itv, *itv->sceneSettings(), std::move(copy)});
+      m_intervals.push_back(
+          {*itv, *itv->sceneSettings(), std::move(copy), itv->endsSceneSearch(),
+           itv->endsSceneSearch()});
   }
 
   const auto path = score::IDocument::unsafe_path(interval);
@@ -492,7 +594,7 @@ RenameScene::RenameScene(
   {
     const auto follow = inlet->savedSceneFollow();
     if(!follow || !follow->hasTable() || isInHolder(*inlet)
-       || !follows(*inlet, *follow, interval, path, before))
+       || !isInScenesOf(*inlet, interval))
       continue;
     auto copy = Process::matchFollow(*follow, path, before);
     copy.setScenes(path, settings());
@@ -640,7 +742,7 @@ MergeScenes::MergeScenes(
     const IntervalModel& interval, const Process::SceneSettings& scenes)
     : SceneCommand{interval}
 {
-  m_mapping = Process::mergeScenes(scenes, settings());
+  m_mapping = Process::mergeScenes(scenes, ownSettings());
   editPatterns(interval);
 }
 }

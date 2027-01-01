@@ -58,18 +58,16 @@ SceneLaunchBar::SceneLaunchBar(QWidget* parent)
 
 void SceneLaunchBar::setInterval(const IntervalModel* interval)
 {
-  if(m_interval == interval)
+  if(m_shown == interval && bool(m_watch) == bool(interval))
     return;
-  if(m_interval)
-    disconnect(m_interval, nullptr, this, nullptr);
-  m_interval = interval;
+  m_shown = interval;
+  m_watch.reset();
   if(interval)
   {
-    connect(interval, &IntervalModel::scenesChanged, this, &SceneLaunchBar::refresh);
-    connect(
-        interval, &IntervalModel::sceneStatusChanged, this,
-        &SceneLaunchBar::updateLooks);
-    connect(interval, &QObject::destroyed, this, [this] { refresh(); });
+    m_watch = std::make_unique<QObject>();
+    onScenesChanged(*interval, *m_watch, [this] { refresh(); });
+    onSceneStatusChanged(*interval, *m_watch, [this] { updateLooks(); });
+    connect(interval, &QObject::destroyed, m_watch.get(), [this] { refresh(); });
   }
   refresh();
 }
@@ -77,6 +75,7 @@ void SceneLaunchBar::setInterval(const IntervalModel* interval)
 void SceneLaunchBar::refresh()
 {
   m_hovered = m_pressed = -1;
+  m_interval = m_shown ? closestParentWithScenes(*m_shown).interval : nullptr;
   layOut();
   setVisible(!m_tags.empty());
 }

@@ -25,8 +25,9 @@ namespace Scenario
 IntervalSaveData::IntervalSaveData(
     const Scenario::IntervalModel& interval, bool saveIntemporal)
     : intervalPath{interval}
-    , markers{interval.sceneMarkers()}
 {
+  if(const auto scenes = interval.sceneSettings())
+    markers = scenes->markers;
   processes.reserve(interval.processes.size());
   QObjectList saved;
   saved.reserve(interval.processes.size());

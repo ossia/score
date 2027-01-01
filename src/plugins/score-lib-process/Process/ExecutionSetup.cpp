@@ -1378,11 +1378,14 @@ const RunningScenes* SetupContext::findScenes(const QObject& object) const noexc
   const auto inlet = qobject_cast<const Process::Inlet*>(&object);
   if(inlet && Process::isPatternSet(*inlet))
     return nullptr;
-  const QObject* o = &object;
-  while(o && !dynamic_cast<const Process::SceneHolder*>(o))
-    o = o->parent();
-  const auto it = scenes.find(o);
-  return it != scenes.end() ? &it->second : nullptr;
+  for(const QObject* o = &object; o; o = o->parent())
+    if(const auto holder = dynamic_cast<const Process::SceneHolder*>(o);
+       holder && holder->endsSceneSearch())
+    {
+      const auto it = scenes.find(o);
+      return it != scenes.end() ? &it->second : nullptr;
+    }
+  return nullptr;
 }
 
 void SetupContext::watch(const QObject& target, DirectUser& user)

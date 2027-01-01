@@ -39,14 +39,20 @@ struct SceneSource
   explicit operator bool() const noexcept { return interval != nullptr; }
 };
 
-//! The scenes an interval has: each one has its own, and does not play those of an
-//! interval around it.
+//! The scenes an interval plays: its own, or those of its closest parent that does not
+//! play those of its parents. Empty if that one has none.
 SCORE_PLUGIN_SCENARIO_EXPORT
 SceneSource closestParentWithScenes(const IntervalModel& interval) noexcept;
-//! The scenes that an object plays in, a process, an inlet, a state...: those of the
-//! interval that holds it, a box or a clip.
+//! Same, from any object of the document: a process, an inlet, a state...
 SCORE_PLUGIN_SCENARIO_EXPORT
 SceneSource closestParentWithScenes(const QObject& object) noexcept;
+//! Where a scene is added for an interval: in the one whose scenes it plays, or in itself
+//! if there is none.
+SCORE_PLUGIN_SCENARIO_EXPORT
+const IntervalModel& sceneLevel(const IntervalModel& interval) noexcept;
+//! Whether the object plays the scenes of this interval, or would if it had some.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool isInScenesOf(const QObject& object, const IntervalModel& interval) noexcept;
 
 //! The interval whose scenes this address launches: that of
 //! score:/intervals/<name>/scene/launch

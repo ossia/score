@@ -108,6 +108,8 @@ private:
     const auto over = [&](Part part) { return m_list.m_hovered == Hit{index.row(), part}; };
 
     p->save();
+    if(!m_list.isEnabled())
+      p->setOpacity(0.5);
     const auto color = partIn(o.rect, Part::Color);
     QRect swatch{0, 0, swatch_size, swatch_size};
     swatch.moveCenter(color.center());

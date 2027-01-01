@@ -275,23 +275,48 @@ void IntervalComponentBase::updateScenes()
   if(!m_ossia_interval)
     return;
   const bool wanted = interval().scenes();
+  const bool ends = interval().endsSceneSearch();
+  const bool moved = std::exchange(m_endsSceneSearch, ends) != ends;
   if(wanted && m_scenes)
   {
     m_scenes->update();
     return;
   }
-  if(wanted == bool(m_scenes))
+  if(wanted == bool(m_scenes) && !moved)
     return;
 
   if(wanted)
-  {
     m_scenes = std::make_unique<IntervalScenes>(interval(), system(), m_ossia_interval);
-  }
-  else
+
+  // Kept until the nested intervals let it go, not to be freed by them
+  const auto clock = m_scenes ? m_scenes->clock() : std::shared_ptr<ossia::scene_clock>{};
+  if(!wanted && m_scenes)
   {
     m_scenes->cleanup();
     m_scenes.reset();
   }
+
+  updateParentScenes();
+  for(const auto itv : interval().findChildren<Scenario::IntervalModel*>())
+    if(const auto comp = score::findComponent<IntervalComponentBase>(itv->components()))
+      comp->updateParentScenes();
+  in_exec([clock] { });
+  system().setup.scheduleFollowers();
+}
+
+void IntervalComponentBase::updateParentScenes()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto parent = interval().parent();
+  if(!m_ossia_interval || !parent)
+    return;
+  const auto scenes
+      = interval().endsSceneSearch() ? nullptr : system().setup.findScenes(*parent);
+  in_exec([itv = m_ossia_interval,
+           clock = scenes ? scenes->clock : std::shared_ptr<ossia::scene_clock>{}] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    itv->set_parent_scene_clock(clock);
+  });
 }
 
 IntervalComponent::~IntervalComponent()
@@ -646,6 +671,10 @@ void IntervalComponent::onSetup(
   // Before what is nested in the interval, which looks for them
   if(!interval().graphal())
   {
+    m_endsSceneSearch = interval().endsSceneSearch();
+    if(const auto parent = interval().parent();
+       parent && system().setup.findScenes(*parent))
+      updateParentScenes();
     updateScenes();
     con(interval(), &Scenario::IntervalModel::scenesChanged, this,
         [this] { updateScenes(); });

@@ -57,6 +57,7 @@
 #include <Scenario/Inspector/Scene/SceneFollowDialog.hpp>
 #include <Scenario/Inspector/Scene/SceneList.hpp>
 #include <Scenario/Inspector/Scene/SceneMessagesModel.hpp>
+#include <Scenario/Inspector/Scene/SceneLevelWidget.hpp>
 #include <Scenario/Inspector/Scene/ScenesWidget.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
@@ -4406,6 +4407,138 @@ TEST_CASE("the link to the scenes of an inlet opens their values", "[integration
     CHECK(!QApplication::activePopupWidget());
     dialog->reject();
     process_events();
+  });
+}
+
+static Scenario::IntervalModel&
+boxAt(score::Document& doc, double from, double to)
+{
+  Macro m{new AddProcessInNewBoxMacro, doc.context()};
+  auto& box = m.createBox(
+      score::test::base_scenario(doc), TimeVal::fromMsecs(from), TimeVal::fromMsecs(to),
+      0.3);
+  m.commit();
+  process_events();
+  return box;
+}
+
+TEST_CASE("an interval says which scenes it plays in its inspector", "[integration][scenes][level][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    using enum Scenario::SceneLevel;
+    auto doc = score::test::new_document(app);
+    auto& itv = base_interval(*doc);
+    auto& stack = doc->commandStack();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new AddScene{itv, QStringLiteral("Verse")});
+    auto& box = boxAt(*doc, 1000., 5000.);
+
+    // Nothing around it
+    {
+      Scenario::SceneLevelWidget w{itv, doc->context(), nullptr};
+      CHECK(!w.findChild<QComboBox*>("SceneLevel"));
+    }
+
+    Scenario::SceneLevelWidget w{box, doc->context(), nullptr};
+    w.resize(218, 400);
+    w.show();
+    CHECK(w.minimumSizeHint().width() <= 218);
+    auto level = w.findChild<QComboBox*>("SceneLevel");
+    REQUIRE(level);
+    REQUIRE(level->count() == 3);
+    CHECK(level->currentIndex() == 0);
+    CHECK(level->itemText(0).contains(itv.metadata().getName()));
+    const auto child = [&]<typename T>(const char* name, T*) -> T* {
+      process_events();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      return w.findChild<T*>(QLatin1String(name));
+    };
+    const auto list
+        = [&] { return child("SceneList", static_cast<QListWidget*>(nullptr)); };
+    const auto button
+        = [&] { return child("AddScene", static_cast<QToolButton*>(nullptr)); };
+    const auto choose = [&](int i) {
+      level->setCurrentIndex(i);
+      level->activated(i);
+    };
+    REQUIRE(list());
+    CHECK(!list()->isEnabled());
+    CHECK(list()->count() == 1);
+    // It is added where they are
+    button()->click();
+    CHECK(names(itv).size() == 2);
+    CHECK(!box.scenes());
+    CHECK(list()->count() == 2);
+    stack.undo();
+
+    const int steps = stack.currentIndex();
+    choose(1);
+    CHECK(stack.currentIndex() == steps + 1);
+    CHECK(box.sceneLevel() == Own);
+    REQUIRE(list());
+    CHECK(list()->isEnabled());
+    CHECK(names(box) == names(itv));
+    choose(2);
+    CHECK(box.sceneLevel() == None);
+    CHECK(level->currentIndex() == 2);
+    CHECK(button()->isVisible());
+    stack.undo();
+    CHECK(level->currentIndex() == 1);
+    stack.undo();
+    CHECK(level->currentIndex() == 0);
+    CHECK(!list()->isEnabled());
+
+    // Several at once: one step
+    auto& other = boxAt(*doc, 6000., 9000.);
+    const int before = stack.currentIndex();
+    Scenario::setSceneLevel({&box, &other, &itv}, Own, doc->context());
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(box.sceneLevel() == Own);
+    CHECK(other.sceneLevel() == Own);
+    Scenario::setSceneLevel({&box, &other}, Own, doc->context());
+    CHECK(stack.currentIndex() == before + 1);
+  });
+}
+
+TEST_CASE("the scenes over the nodes of a box are those it plays", "[integration][scenes][level][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    auto& itv = base_interval(*doc);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new AddScene{itv, QStringLiteral("Verse")});
+    auto& box = boxAt(*doc, 1000., 5000.);
+    Scenario::SceneLaunchBar bar{nullptr};
+    bar.resize(600, bar.height());
+    bar.setInterval(&box);
+    CHECK(!bar.isHidden());
+    REQUIRE(bar.tags().size() == 1);
+
+    itv.setSceneStatus({.running = true});
+    int root{}, own{};
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::sceneRequested, &bar, [&] { root++; });
+    QObject::connect(
+        &box, &Scenario::IntervalModel::sceneRequested, &bar, [&] { own++; });
+    click(bar, bar.tags()[0].rect.center().toPoint());
+    CHECK(root == 1);
+    itv.setSceneStatus({.pending = itv.scenes()->scenes[0].id, .running = true});
+    CHECK(bar.tags()[0].look == Scenario::SceneLook::Waiting);
+
+    disp.submit(new SetSceneLevel{box, Scenario::SceneLevel::None});
+    CHECK(bar.isHidden());
+    disp.submit(new SetSceneLevel{box, Scenario::SceneLevel::Own});
+    CHECK(!bar.isHidden());
+    REQUIRE(bar.tags().size() == 1);
+    CHECK(bar.tags()[0].look == Scenario::SceneLook::None);
+    box.setSceneStatus({.running = true});
+    click(bar, bar.tags()[0].rect.center().toPoint());
+    CHECK(root == 1);
+    CHECK(own == 1);
+    box.setSceneStatus({});
+    itv.setSceneStatus({});
+    bar.setInterval(nullptr);
+    CHECK(bar.isHidden());
   });
 }
 

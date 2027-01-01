@@ -55,6 +55,14 @@ namespace Scenario
 class StateModel;
 class TempoProcess;
 
+//! Which scenes an interval plays
+enum class SceneLevel : uint8_t
+{
+  Parent,
+  Own,
+  None
+};
+
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
     : public score::Entity<IntervalModel>
     , public Nano::Observer
@@ -298,9 +306,11 @@ public:
   bool scriptable() const noexcept { return m_scriptable; }
   void setScriptable(bool b);
 
-  //! The scenes this interval has, null if it plays those of its parents.
+  //! The scenes this interval has, null if it plays those of its parents, or none.
   const Process::SceneSettings* scenes() const noexcept;
   const Process::SceneSettings* heldScenes() const noexcept override { return scenes(); }
+  bool endsSceneSearch() const noexcept override { return m_ownScenes; }
+  SceneLevel sceneLevel() const noexcept;
   void onHeldScenesChanged(
       const QObject& receiver, std::function<void()> f) const override;
   TimeVal latestEnd() const noexcept override;
@@ -308,9 +318,12 @@ public:
   bool reaches(const TimeVal& date) const noexcept;
   void onLatestEndChanged(
       const QObject& receiver, std::function<void()> f) const override;
-  //! What was last set, even without any scene in it.
+  //! What was last set, even without any scene in it, or if it is not used: an interval
+  //! that plays those of its parents keeps its own.
   const Process::SceneSettings* sceneSettings() const noexcept { return m_scenes.get(); }
-  void setScenes(const std::optional<Process::SceneSettings>& s);
+  //! `own`: what is inside does not play the scenes of the parents. Without any scene,
+  //! it plays none.
+  void setScenes(const std::optional<Process::SceneSettings>& s, bool own);
   const std::vector<Process::SceneMarker>& sceneMarkers() const noexcept;
   void setSceneMarkers(const std::vector<Process::SceneMarker>& markers);
 
@@ -518,6 +531,7 @@ private:
   bool m_graphal : 1;
   bool m_viewModeSettled : 1;
   bool m_followsMarkers : 1 = true;
+  bool m_ownScenes : 1 = false;
   bool m_startWaits : 1 = false;
   bool m_stopWaits : 1 = false;
 };

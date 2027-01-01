@@ -24,6 +24,11 @@ score::Command* SceneContent::clearScene(const Id<Scene>&) const
   return nullptr;
 }
 
+score::Command* SceneContent::changeLevel(const SceneLevelChange&) const
+{
+  return nullptr;
+}
+
 QObject* launchedHolder(const State::Address& a, const score::DocumentContext& ctx)
 {
   QString member;

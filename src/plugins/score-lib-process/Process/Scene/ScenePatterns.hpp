@@ -24,6 +24,16 @@ struct SceneChange
   ossia::flat_map<Id<Scene>, Id<Scene>> copies;
 };
 
+//! What an object plays in goes from some scenes to others: their ids may be the same and
+//! mean nothing. Either can be empty.
+struct SceneLevelChange
+{
+  ObjectPath before;
+  SceneSettings from;
+  ObjectPath after;
+  SceneSettings to;
+};
+
 //! What the patterns of a sequencer become with the scenes.
 struct SCORE_LIB_PROCESS_EXPORT PatternsEdit
 {
@@ -59,6 +69,12 @@ struct SCORE_LIB_PROCESS_EXPORT PatternsEdit
 //! changes. Also while something else sets the inlet, for when it does not anymore.
 SCORE_LIB_PROCESS_EXPORT std::optional<PatternsEdit>
 editPatterns(const ControlInlet& inlet, int current, const SceneChange& change);
+
+//! The scenes take the patterns of those with the same name, and a copy of the one before
+//! them if there is none. The other patterns stay, and go back to their scene if there is
+//! one with its name later. Empty when nothing changes.
+SCORE_LIB_PROCESS_EXPORT std::optional<PatternsEdit>
+changeLevel(const ControlInlet& inlet, int current, const SceneLevelChange& change);
 
 //! The sequencer follows the scenes from now on: they take its patterns in order,
 //! and the ones without have a copy of the last.

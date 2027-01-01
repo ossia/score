@@ -37,15 +37,36 @@ namespace Scenario
 {
 SceneSource closestParentWithScenes(const QObject& object) noexcept
 {
-  const auto itv = closestParentInterval(&object);
-  if(const auto s = itv ? itv->scenes() : nullptr)
-    return {itv, s};
+  for(auto itv = closestParentInterval(&object); itv;
+      itv = closestParentInterval(itv->parent()))
+    if(itv->endsSceneSearch())
+    {
+      const auto s = itv->scenes();
+      return s ? SceneSource{itv, s} : SceneSource{};
+    }
   return {};
 }
 
 SceneSource closestParentWithScenes(const IntervalModel& interval) noexcept
 {
   return closestParentWithScenes(static_cast<const QObject&>(interval));
+}
+
+const IntervalModel& sceneLevel(const IntervalModel& interval) noexcept
+{
+  for(const auto* itv = &interval; itv; itv = closestParentInterval(itv->parent()))
+    if(itv->endsSceneSearch())
+      return *itv;
+  return interval;
+}
+
+bool isInScenesOf(const QObject& object, const IntervalModel& interval) noexcept
+{
+  for(const auto* itv = closestParentInterval(&object); itv;
+      itv = closestParentInterval(itv->parent()))
+    if(itv == &interval || itv->endsSceneSearch())
+      return itv == &interval;
+  return false;
 }
 
 const IntervalModel*
@@ -67,8 +88,8 @@ void scaleSceneMarkers(
 
 void scaleSceneMarkers(IntervalModel& interval, double factor)
 {
-  if(!interval.sceneMarkers().empty())
-    scaleSceneMarkers(interval, interval.sceneMarkers(), factor);
+  if(const auto s = interval.sceneSettings())
+    scaleSceneMarkers(interval, s->markers, factor);
 }
 
 State::MessageList

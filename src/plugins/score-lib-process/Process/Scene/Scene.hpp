@@ -88,6 +88,8 @@ struct SCORE_LIB_PROCESS_EXPORT SceneSettings
   //! The last id given: those of removed scenes are not given again, as what
   //! refers to them comes back with them.
   int32_t lastId{0};
+  //! From there on, the ids that stand for scenes which are only known by their name
+  static constexpr int32_t firstUnknown = 1 << 30;
 
   friend bool operator==(const SceneSettings&, const SceneSettings&) noexcept = default;
 

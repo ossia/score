@@ -158,8 +158,9 @@ public:
   const Context& context() const { return system(); }
 
 protected:
-  //! The clock of its own scenes
+  //! The clock of its own scenes, and the one its nested intervals see
   void updateScenes();
+  void updateParentScenes();
   void setOpacity(std::shared_ptr<ossia::nodes::graphics_opacity> opacity);
   void on_processAdded(Process::ProcessModel& score_proc);
   void
@@ -173,6 +174,7 @@ protected:
   ossia::time_value m_restartsFrom{};
   std::size_t m_requestsRoom{};
   bool m_restartable{};
+  bool m_endsSceneSearch{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalComponent final

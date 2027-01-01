@@ -20,7 +20,7 @@
 #include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 #include <Scenario/Inspector/Interval/Widgets/DurationSectionWidget.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
-#include <Scenario/Inspector/Scene/ScenesWidget.hpp>
+#include <Scenario/Inspector/Scene/SceneLevelWidget.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -333,7 +333,7 @@ IntervalInspectorWidget::IntervalInspectorWidget(
 
   auto scenes = new Inspector::Section{tr("Scenes"), this};
   scenes->setObjectName(QStringLiteral("ScenesSection"));
-  scenes->addWidget(new ScenesWidget{m_model, ctx, this});
+  scenes->addWidget(new SceneLevelWidget{m_model, ctx, this});
   parts.push_back(scenes);
 
   // Display data
