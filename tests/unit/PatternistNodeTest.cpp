@@ -8,6 +8,7 @@
 
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/execution_state.hpp>
+#include <ossia/detail/flat_map.hpp>
 
 #include <Patternist/PatternNode.hpp>
 #include <set>
@@ -16,7 +17,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <map>
 #include <random>
 #include <vector>
 
@@ -1628,7 +1628,7 @@ TEST_CASE("patternist: at any speed, notes end and steps are where they should",
     };
     patterns(f);
     const int size = std::array{32, 64, 512, 2048}[seed % 4];
-    std::map<int, int> held;
+    ossia::flat_map<int, int> held;
     double date = 0.;
     const auto play = [&](fixture& f, double& date, double speed) {
       const auto from = int64_t(date);

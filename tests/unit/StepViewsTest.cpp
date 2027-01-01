@@ -9,6 +9,7 @@
 #include <score/model/Skin.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
 
 #include <QFile>
 #include <QGraphicsScene>
@@ -29,7 +30,6 @@
 #include <score_test/Events.hpp>
 
 #include <cmath>
-#include <map>
 #include <numbers>
 
 namespace
@@ -88,7 +88,7 @@ struct Text
 //! What is most of a rectangle, and how much the rest gets away from it
 Text text_in(const QImage& img, const QRect& r)
 {
-  std::map<QRgb, int> colors;
+  ossia::hash_map<QRgb, int> colors;
   for(int y = r.top(); y <= r.bottom(); y++)
     for(int x = r.left(); x <= r.right(); x++)
       colors[img.pixel(x, y)]++;

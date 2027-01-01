@@ -33,6 +33,7 @@
 
 #include <score/model/Skin.hpp>
 
+#include <ossia/detail/flat_map.hpp>
 #include <ossia/detail/flicks.hpp>
 
 #include <QApplication>
@@ -1844,13 +1845,13 @@ QByteArray two_bar_drums()
 namespace
 {
 //! The velocity of each note-on of a loop of 8 sixteenths, by note.
-std::map<int, std::vector<double>> heard(const Pattern& p)
+ossia::flat_map<int, std::vector<double>> heard(const Pattern& p)
 {
   fixture f;
   f.node.patterns = {p};
   f.node.current_pattern = 0;
   f.node.velocity_scale = 1.f;
-  std::map<int, std::vector<double>> res;
+  ossia::flat_map<int, std::vector<double>> res;
   for(int64_t t = 0; t < 2000; t += 250)
   {
     f.run(f.musical(t, t + 250));
