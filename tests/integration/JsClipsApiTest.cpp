@@ -1028,6 +1028,8 @@ TEST_CASE("Scenes, lanes and pads are edited with the same words", "[js]")
         {"lanes", "Lane", "launcher", "volume: 0.5", "volume", "ignoresScenes: 1"},
         {"lanes", "Lane", "sequencer", "cut: 'input', volume: 0.5", "volume",
          "cut: 'none'"},
+        {"lanes", "Lane", "sequencer", "plays: 'steps', volume: 0.5", "plays",
+         "plays: 'never'"},
         {"pads", "Pad", "rack", "note: 40, gate: 'toggle', volume: 0.5", "note",
          "note: 128"}};
     for(const auto& k : kinds)
