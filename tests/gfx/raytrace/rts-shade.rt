@@ -1,0 +1,109 @@
+/*{
+  "DESCRIPTION": "What a hit shader knows of the surface it hit, through the helpers of SCENE_GEOMETRY: the material's base colour (factor times texture, from the material texture arrays), the interpolated normal in world space, the texture coordinates. `what` chooses which is shown. A miss is dark blue. Compared with a rasterization of the same scene by rr-scene-attributes.fs.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "SCENE_GEOMETRY": true,
+  "INPUTS": [
+    { "NAME": "what", "TYPE": "long", "DEFAULT": 0, "VALUES": [0, 1, 2, 3],
+      "LABELS": ["base colour", "normal", "texture coordinates", "geometric normal and facing"] }
+  ],
+  "TYPES": [
+    { "NAME": "Material", "LAYOUT": [
+        { "NAME": "baseColor",                       "TYPE": "vec4" },
+        { "NAME": "metallicRoughnessOcclusionUnlit", "TYPE": "vec4" },
+        { "NAME": "emissive_strength",               "TYPE": "vec4" },
+        { "NAME": "textureRefs",                     "TYPE": "uvec4" },
+        { "NAME": "feature_mask",                    "TYPE": "uint" },
+        { "NAME": "hit_group_id",                    "TYPE": "uint" },
+        { "NAME": "occlusion_textureRef",            "TYPE": "uint" },
+        { "NAME": "alpha_cutoff",                    "TYPE": "float" }
+    ] }
+  ],
+  "AUXILIARY": [
+    { "NAME": "scene_materials", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "entries", "TYPE": "Material[]" } ] },
+    { "NAME": "materialArray0", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray1", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray2", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray3", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray4", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray5", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray6", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray7", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "MISS": [ "background" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "shade" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  mat4 inv = inverse(VIEWPROJECTION_MATRIX);
+  vec4 a = inv * vec4(ndc, 0.25, 1.0);
+  vec4 b = inv * vec4(ndc, 0.75, 1.0);
+  vec3 pa = a.xyz / a.w;
+  vec3 pb = b.xyz / b.w;
+  vec3 eye = CAMERA_POSITION;
+  vec3 dir = normalize(pb - pa);
+  if(dot(dir, pa - eye) < 0.0)
+    dir = -dir;
+  prd = vec4(1.0, 0.0, 1.0, 1.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, ISF_RT_MASK_ALL, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_BACKGROUND, eye, 0.01, dir, 1000.0, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss background
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.5, 1.0);
+}
+
+#pragma stage closest_hit shade
+// A material texture ref: 0xFFFFFFFF none; else source in the top two bits
+// (1: a layer of one of the shared texture arrays), then 7 bits of array and
+// 23 of layer. No derivatives in a hit stage: the first mip level.
+vec4 materialTexture(uint ref, vec2 uv)
+{
+  if(ref == 0xFFFFFFFFu || (ref >> 30u) != 1u)
+    return vec4(1.0);
+  vec3 at = vec3(uv, float(ref & 0x007FFFFFu));
+  switch((ref >> 23u) & 0x7Fu)
+  {
+    case 0u: return textureLod(sampler2DArray(materialArray_tex[0], materialArray_smp), at, 0.0);
+    case 1u: return textureLod(sampler2DArray(materialArray_tex[1], materialArray_smp), at, 0.0);
+    case 2u: return textureLod(sampler2DArray(materialArray_tex[2], materialArray_smp), at, 0.0);
+    case 3u: return textureLod(sampler2DArray(materialArray_tex[3], materialArray_smp), at, 0.0);
+    case 4u: return textureLod(sampler2DArray(materialArray_tex[4], materialArray_smp), at, 0.0);
+    case 5u: return textureLod(sampler2DArray(materialArray_tex[5], materialArray_smp), at, 0.0);
+    case 6u: return textureLod(sampler2DArray(materialArray_tex[6], materialArray_smp), at, 0.0);
+    case 7u: return textureLod(sampler2DArray(materialArray_tex[7], materialArray_smp), at, 0.0);
+  }
+  return vec4(1.0);
+}
+
+void main()
+{
+  if(what == 0)
+  {
+    Material m = isf_hit_material();
+    prd = vec4((m.baseColor * materialTexture(m.textureRefs.x, isf_hit_uv(0))).rgb, 1.0);
+  }
+  else if(what == 1)
+  {
+    prd = vec4(isf_hit_normal() * 0.5 + 0.5, 1.0);
+  }
+  else if(what == 2)
+  {
+    prd = vec4(fract(isf_hit_uv(0)), 0.0, 1.0);
+  }
+  else
+  {
+    // The geometric normal in red and green, and whether the front was hit
+    // in blue.
+    prd = vec4(isf_hit_geometric_normal().xy * 0.5 + 0.5, isf_hit_front_facing() ? 1.0 : 0.0, 1.0);
+  }
+}

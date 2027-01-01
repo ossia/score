@@ -1,0 +1,83 @@
+/*{
+  "DESCRIPTION": "Payload, hit attribute and callable data whose TYPE is a struct declared in the shader's own GLSL, not in TYPES.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "Radiance", "SIZE": 16 } ],
+  "HIT_ATTRIBUTES": [ { "NAME": "sphere_hit", "TYPE": "SphereHit", "SIZE": 16 } ],
+  "CALLABLE_DATA": [ { "NAME": "tint", "TYPE": "Tint", "SIZE": 12 } ],
+  "MISS": [ "sky" ],
+  "HIT_GROUPS": [
+    { "NAME": "spheres", "INTERSECTION": "sphere", "CLOSEST_HIT": "shade", "HIT_ATTRIBUTE": "sphere_hit" }
+  ],
+  "CALLABLES": [ "warm" ]
+}*/
+
+// The variables of these types are declared by the engine after this common
+// section: a function here takes them as parameters.
+struct Radiance
+{
+  vec3 color;
+  float distance;
+};
+
+struct SphereHit
+{
+  vec3 normal;
+  float radius;
+};
+
+struct Tint
+{
+  vec3 color;
+};
+
+Radiance noHit(vec3 color)
+{
+  return Radiance(color, -1.0);
+}
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  prd = noHit(vec3(0.0));
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT, MISS_SKY,
+      vec3(uv * 2.0 - 1.0, 2.0), 0.001, vec3(0.0, 0.0, -1.0), 1.0e4, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), vec4(prd.color, 1.0));
+}
+
+#pragma stage miss sky
+void main()
+{
+  prd = noHit(vec3(0.4, 0.6, 1.0));
+}
+
+#pragma stage intersection sphere
+void main()
+{
+  // A unit sphere at the origin of the object.
+  vec3 o = gl_ObjectRayOriginEXT;
+  vec3 d = gl_ObjectRayDirectionEXT;
+  float b = dot(o, d);
+  float c = dot(o, o) - 1.0;
+  float h = b * b - dot(d, d) * c;
+  if(h < 0.0)
+    return;
+  float t = (-b - sqrt(h)) / dot(d, d);
+  sphere_hit = SphereHit(normalize(o + t * d), 1.0);
+  reportIntersectionEXT(t, 0u);
+}
+
+#pragma stage closest_hit shade
+void main()
+{
+  tint.color = 0.5 * sphere_hit.normal + 0.5;
+  executeCallableEXT(CALLABLE_WARM, CALLABLE_DATA_TINT);
+  prd = Radiance(tint.color, gl_HitTEXT);
+}
+
+#pragma stage callable warm
+void main()
+{
+  tint.color *= vec3(1.0, 0.8, 0.6);
+}

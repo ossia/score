@@ -12,11 +12,16 @@
 
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
+#include <Gfx/CSF/Process.hpp>
 #include <Gfx/Filter/Process.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
 #include <Gfx/GfxExecNode.hpp>
 #include <Gfx/Graph/BackgroundNode.hpp>
 #include <Gfx/Graph/ImageNode.hpp>
+#include <Gfx/TexturePort.hpp>
+#include <Gfx/VSA/Process.hpp>
+
+#include <score_test/Events.hpp>
 
 #include <ossia/detail/thread.hpp>
 
@@ -277,4 +282,92 @@ TEST_CASE(
 
   REQUIRE(before.size() == 3);
   CHECK(after == wanted);
+}
+
+// The preview of a texture outlet asks for the node the outlet names: the one
+// which an edit made in the execution thread, not the one it replaced.
+TEST_CASE(
+    "the texture outlet of a process names the node its shader runs in after an edit",
+    "[gfx][l3][preview][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    const auto edit = [](Process::ProcessModel& proc, const score::DocumentContext& doc,
+                         const QString& script) {
+      CommandDispatcher<> disp{doc.commandStack};
+      if(auto* isf = qobject_cast<Gfx::Filter::Model*>(&proc))
+      {
+        auto program = isf->program();
+        program.fragment = script;
+        disp.submit(new Gfx::ChangeShader{*isf, program, doc});
+      }
+      else if(auto* vsa = qobject_cast<Gfx::VSA::Model*>(&proc))
+        disp.submit(new Gfx::ChangeVSAShader{*vsa, script, doc});
+      else if(auto* csf = qobject_cast<Gfx::CSF::Model*>(&proc))
+        disp.submit(new Gfx::ChangeCSF{*csf, script, doc});
+    };
+    struct Kind
+    {
+      const char* uuid;
+      const char* name;
+      QString edited;
+    };
+    const Kind kinds[]{
+        {"74ca45ff-92c9-44a0-8f1a-754dea05ee1b", "ISF",
+         score::test::gfxproc::corpus_text("isf-solid-color.fs")},
+        {"ea13ed06-d21c-4c84-8d0f-83ce0027b81c", "VSA",
+         "/*{ \"ISFVSN\": \"2\", \"POINT_COUNT\": 3 }*/\n"
+         "void main() { gl_Position = vec4(0.); v_color = vec4(1.); }\n"},
+        {"a5bbffe0-93d2-4e70-995c-cf46c2c43520", "CSF",
+         score::test::gfxproc::corpus_text("csf-3d-image-write.cs")}};
+    for(const auto& kind : kinds)
+    {
+      INFO(kind.name);
+      score::Document* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& itv = score::test::gfxproc::base_interval(*doc);
+      auto* proc = score::test::gfxproc::add_process(ctx, *doc, kind.uuid);
+      REQUIRE(proc);
+      const auto outlet = [&]() -> Gfx::TextureOutlet* {
+        for(auto* out : proc->outlets())
+          if(auto* tex = qobject_cast<Gfx::TextureOutlet*>(out))
+            return tex;
+        return nullptr;
+      };
+
+      auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+      const auto runCommands = [&] {
+        std::thread{[&] {
+          ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+          exec.runAllCommands();
+        }}.join();
+      };
+      exec.reload(true, itv);
+      runCommands();
+
+      const auto running = [&] {
+        const auto& processes = exec.baseScenario()->baseInterval().processes();
+        auto it = processes.find(proc->id());
+        REQUIRE(it != processes.end());
+        auto* node = dynamic_cast<Gfx::gfx_exec_node*>(it->second->node.get());
+        REQUIRE(node);
+        return node->id;
+      };
+      const int32_t before = running();
+      if(auto* tex = outlet())
+        CHECK(tex->nodeId == before);
+
+      edit(*proc, doc->context(), kind.edited);
+      runCommands();
+      REQUIRE(running() != before);
+      REQUIRE(outlet());
+      CHECK(score::test::wait_until([&] { return outlet()->nodeId == running(); }));
+
+      // Removed before the answer came: nothing runs any more.
+      edit(*proc, doc->context(), kind.edited + "\n// again");
+      runCommands();
+      exec.clear();
+      score::test::run_events_for(50);
+      CHECK(outlet()->nodeId == score::gfx::invalid_node_index);
+    }
+  });
 }

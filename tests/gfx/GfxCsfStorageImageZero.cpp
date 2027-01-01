@@ -11,6 +11,9 @@
 //   read_write image holds. Storage images of the same size and format are
 //   filled with magenta and freed right before, so a driver recycling memory
 //   hands them back; the first frame must read (0, 64, 0) regardless.
+// * the PERSISTENT storage images of a fragment shader (2D, half floats, array,
+//   3D) read black in the first frame: at the start, after each resize, and
+//   when the graph is started again.
 #include <score_test/Gfx.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -340,4 +343,75 @@ TEST_CASE(
   CHECK(std::abs(r.frames[0][1] - 64) <= 2);
   CHECK(r.frames[0][2] <= 2);
   CHECK(std::abs(r.frames[1][1] - 128) <= 2);
+}
+
+TEST_CASE(
+    "a PERSISTENT storage image of a fragment shader starts black, whenever it is made",
+    "[gfx][isf][persistent][zero]")
+{
+  const auto be = GENERATE(from_range(platform_backends()));
+  const std::string file = GENERATE(
+      as<std::string>{}, "rgba8.fs", "rgba16f.fs", "array.fs", "volume.fs");
+  CAPTURE(backend_name(be), file);
+
+  bool skipped{};
+  std::string skipReason, error;
+  std::vector<std::pair<int, int>> litPixels; // in the first and the third frame
+  constexpr int sizes[]{64, 48, 64, 48, 64};
+  constexpr int starts = 2;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    for(int start = 0; start < starts; start++)
+    {
+      leave_garbage_behind(be);
+      GfxPipeline p;
+      const int node = p.addIsf(
+          QStringLiteral(GFX_TEST_IMAGE_HISTORY_DIR "/") + QString::fromStdString(file));
+      if(node < 0)
+      {
+        error = p.error();
+        return;
+      }
+      const int sink = p.addSink({64, 64});
+      p.wire(p.imageOut(node, 0), p.sinkInput(sink));
+      if(!p.create(be))
+      {
+        skipped = p.skipped();
+        skipReason = p.skipReason();
+        error = skipped ? std::string{} : p.error();
+        return;
+      }
+      const auto lit = [&] {
+        const auto img = p.readback(sink);
+        if(!img.valid())
+          return -1;
+        int n = 0;
+        for(int y = 0; y < img.height; y++)
+          for(int x = 0; x < img.width; x++)
+            n += img.at(x, y)[0] != 0;
+        return n;
+      };
+      // The memory of the white images of one size is there for a later one.
+      for(const int size : sizes)
+      {
+        p.resizeSink(sink, {size, size});
+        p.render(1);
+        const int first = lit();
+        p.render(2);
+        litPixels.emplace_back(first, lit());
+      }
+    }
+  });
+  if(skipped)
+    SKIP(skipReason);
+  INFO(error);
+  REQUIRE(error.empty());
+
+  REQUIRE(litPixels.size() == starts * std::size(sizes));
+  for(std::size_t i = 0; i < litPixels.size(); i++)
+  {
+    const int side = sizes[i % std::size(sizes)];
+    CAPTURE(i);
+    CHECK(litPixels[i].first == 0);
+    CHECK(litPixels[i].second == side * side);
+  }
 }

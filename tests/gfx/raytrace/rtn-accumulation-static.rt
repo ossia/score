@@ -1,0 +1,54 @@
+/*{
+  "DESCRIPTION": "rtn-accumulation.rt with an image input that takes its source's texture as it is (STATIC): red is ACCUMULATION_INDEX / 255, green the sum a persistent image holds since the index was last 0, over 255, blue the red channel of `table` at the pixel. The render list points such an input at its source's texture in every frame: the same texture must not restart the accumulation, another one must.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "table", "TYPE": "image", "STATIC": true },
+    { "NAME": "sum", "TYPE": "image", "ACCESS": "read_write", "FORMAT": "rgba32f",
+      "PERSISTENT": true }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  ivec2 px = ivec2(gl_LaunchIDEXT.xy);
+  vec2 uv = (vec2(px) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  mat4 inv = inverse(VIEWPROJECTION_MATRIX);
+  vec4 a = inv * vec4(ndc, 0.25, 1.0);
+  vec4 b = inv * vec4(ndc, 0.75, 1.0);
+  vec3 pa = a.xyz / a.w;
+  vec3 eye = CAMERA_POSITION;
+  vec3 dir = normalize(b.xyz / b.w - pa);
+  if(dot(dir, pa - eye) < 0.0)
+    dir = -dir;
+
+  prd = 0.0;
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT, MISS_NOTHING,
+      eye, 0.01, dir, 1000.0, PAYLOAD_PRD);
+
+  // What was accumulated is of no use to the frame of a restart.
+  float before = ACCUMULATION_INDEX == 0 ? 0.0 : imageLoad(sum_prev, px).r;
+  float now = before + 1.0;
+  imageStore(sum, px, vec4(now, 0.0, 0.0, 1.0));
+
+  imageStore(
+      outputImage, px,
+      vec4(float(ACCUMULATION_INDEX) / 255.0, now / 255.0, textureLod(table, uv, 0.0).r, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

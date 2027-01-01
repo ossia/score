@@ -168,6 +168,14 @@ public:
   using ossia::graph_node::m_outlets;
 };
 
+/**
+ * To run in the execution thread once the script of the node was replaced: its
+ * new id comes to the texture outlets of the process, whose previews read it.
+ * To be made in the UI thread, after the script_index of the script was taken.
+ */
+SCORE_PLUGIN_GFX_EXPORT Execution::ExecutionCommand publishNodeId(
+    Execution::ProcessComponent& component, std::shared_ptr<gfx_exec_node> node);
+
 struct SCORE_PLUGIN_GFX_EXPORT con_unvalidated
 {
   const Execution::Context& ctx;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Gfx/Graph/ISFNode.hpp>
+#include <Gfx/Graph/InputTextureIdentity.hpp>
 #include <Gfx/Graph/IsfBindingsBuilder.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderedISFUtils.hpp>
@@ -86,6 +87,23 @@ private:
   int64_t m_lastMRTRenderFrame{-1};
   int64_t m_lastStorageSwapFrame{-1};
   int64_t m_frameIndexFrame{-1};
+
+  // "RUN_ONCE": what the shader draws does not depend on the frame. It is
+  // drawn for the first frames (twice, as a compute shader's passes: the
+  // first frame's uploads may not all be there), and again after a control
+  // or an input texture changes, or a buffer of another producer is connected,
+  // replaced or written.
+  bool renderPassUnchanged(const Edge& edge) const noexcept override;
+  int m_runOnceFrames{0};
+  InputTextureIdentity m_runOnceInputs;
+  int64_t m_runOnceFrame{-1};
+  int64_t m_runOnceMaterialIndex{-1};
+  //! The borrowed buffers and the input pictures, as the shader was last
+  //! drawn with them.
+  uint64_t m_runOnceBuffers{0};
+  void followRunOnceInputs(const RenderList& renderer);
+  uint64_t pictureVersion() const noexcept override { return m_runOnceRuns; }
+  uint64_t m_runOnceRuns{0};
 
   // Graphics-visible storage buffers / images (see IsfBindingsBuilder).
   GraphicsStorageResources m_storage;

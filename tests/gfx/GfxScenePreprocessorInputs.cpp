@@ -907,6 +907,105 @@ TEST_CASE(
         > shots.at("reordered").stats.transformUpdates);
 }
 
+// The producer of an instance group's prototype material freed the slot the
+// material names, while the scene stays as it was. The next camera move must
+// not leave the group's row naming that slot, which another producer may be
+// given: the material gets one of the preprocessor's own, once.
+TEST_CASE(
+    "an instance group whose material lost its slot is given another",
+    "[gfx][scene][instancing][material]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "slot_inst.vert", kInstanceVert);
+  const QString fs = writeText(dir, "slot_inst.frag", kInstanceFrag);
+
+  using Reg = score::gfx::GpuResourceRegistry;
+  bool skipped = false;
+  std::string err;
+  uint64_t start = 0, moved = 0, lost = 0, after = 0;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto material = std::make_shared<ossia::material_component>();
+    auto prototype = std::make_shared<ossia::mesh_component>(*quad(-0.2f, 0.2f, 0x7A01));
+    prototype->primitives[0].material = material;
+    auto inst = std::make_shared<ossia::instance_component>();
+    inst->prototype = prototype;
+    inst->instance_count = 2;
+    inst->transform_type = ossia::instance_component::transform_format::translation;
+    inst->instance_transforms = cpuBuffer(
+        {-0.5f, 0, 0, 0.5f, 0, 0}, ossia::buffer_data::usage::storage_buffer);
+    inst->dirty_index = 1;
+    const auto group = stateWith({nodeWith({ossia::instance_component_ptr{inst}}, 0x7A10)});
+
+    auto geoNode = std::make_unique<StaticSceneNode>(quadState(-1.f, -0.9f, 0x7A02));
+    auto* geometry = geoNode.get();
+    auto camNode = std::make_unique<StaticSceneNode>(cameraState(kEyeA));
+    auto* cam = camNode.get();
+    const int geo = p.addNode(std::move(geoNode));
+    const int c = p.addNode(std::move(camNode));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(geo < 0 || c < 0 || flat < 0 || raster < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(geo, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeSceneOut(c, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    Reg* reg = nullptr;
+    for(auto& [rl, r] : p.isf(raster)->renderedNodes)
+      reg = &rl->registry();
+    if(!reg)
+    {
+      err = "no registry";
+      return;
+    }
+    auto slot = reg->allocate(Reg::Arena::Material, sizeof(score::gfx::MaterialGPU));
+    material->raw_slot = reg->toOssiaRef(slot);
+    geometry->state = group;
+    p.render(3);
+    // How many times the rows of the draws were packed.
+    const auto packed
+        = [&] { return reg->sceneWork().rebuilds + reg->sceneWork().fastUpdates; };
+    start = packed();
+    moveCamera(*cam, kEyeB, true);
+    p.render(3);
+    moved = packed();
+
+    reg->free(slot);
+    moveCamera(*cam, kEyeA, true);
+    p.render(3);
+    lost = packed();
+    moveCamera(*cam, kEyeB, true);
+    p.render(3);
+    after = packed();
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(err.empty());
+
+  // A camera move alone does not look at the draws; the one after the slot
+  // was freed packs them again, and those after it do not.
+  CHECK(moved == start);
+  CHECK(lost > moved);
+  CHECK(after == lost);
+}
+
 namespace
 {
 // A quad over [x0, x1] drawn with `indices` indices, all but the first six

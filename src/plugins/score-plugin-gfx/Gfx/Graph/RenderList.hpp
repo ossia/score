@@ -23,6 +23,8 @@ namespace score::gfx
 class GpuResourceRegistry;
 class OutputNode;
 class VertexFallbackPool;
+struct RenderListRayTracing;
+struct RtGpuProfile;
 /**
  * @brief List of nodes to be rendered to an output.
  *
@@ -38,6 +40,11 @@ class SCORE_PLUGIN_GFX_EXPORT RenderList
 private:
   QRhiCommandBuffer* m_currentCommands{};
   std::shared_ptr<RenderState> m_state;
+  RenderListRayTracing* m_rayTracing{};
+  bool m_rayTracingProbed{false};
+  //! SCORE_GFX_GPU_PROFILE=N: GPU time of each node's passes. A diagnostic,
+  //! made the first time a frame asks for it.
+  RtGpuProfile* m_gpuProfile{};
 
 public:
   explicit RenderList(OutputNode& output, const std::shared_ptr<RenderState>& state);
@@ -189,6 +196,59 @@ public:
   /// address back and the retirement no longer describes the object there.
   /// Without this a recycled address reads as a use-after-free.
   static void noteBufferLive(const QRhiBuffer* buf) noexcept;
+  /**
+   * @brief Content version of a GPU buffer, for consumers that copy it.
+   *
+   * A consumer that mirrors a producer's buffer (the Scene Preprocessor copies
+   * GPU-resident meshes into its arena) cannot see writes to it: the handle is
+   * the same before and after. A producer that knows when it writes says so
+   * here, and the consumer copies only when the version moved.
+   *
+   * The version is 0 for a buffer nobody ever noted: its content is unknown,
+   * and a consumer has to assume it changes every frame. Once a buffer has a
+   * version, everything that writes it has to note the write: the producer
+   * that owns it, and a node that writes it in place.
+   *
+   * Versions come from one counter: a buffer created at the address of a
+   * freed one never shows the version its predecessor had. The entry of a
+   * buffer goes when the buffer is retired (releaseBuffer).
+   */
+  static void noteBufferContent(const QRhiBuffer* buf) noexcept;
+  /// For a writer that does not own the buffer (a node that writes a
+  /// producer's buffer in place): moves the version of a buffer that has one,
+  /// and leaves a buffer nobody vouches for unknown.
+  static void noteBufferWritten(const QRhiBuffer* buf) noexcept;
+  /// 0: unknown, assume it changes every frame.
+  ///
+  /// With a Qt whose QRhi tracks buffer writes (BufferWriteSerial.hpp) this is
+  /// the buffer's own write serial, moved by QRhi for everything written
+  /// through it: the two reports above then do nothing for that buffer, and a
+  /// producer that forgets them costs nothing. Otherwise it is what they
+  /// reported.
+  static uint64_t bufferContentVersion(const QRhiBuffer* buf) noexcept;
+  /// For a write QRhi cannot see: a native command recorded between
+  /// beginExternal() and endExternal() (copyBuffer, clearBuffer, a ray
+  /// tracing pipeline that writes a storage buffer). Where QRhi tracks the
+  /// buffer its serial moves; elsewhere this is noteBufferWritten().
+  static void noteNativeBufferWrite(QRhiBuffer* buf) noexcept;
+  /// Whether bufferContentVersion(buf) comes from QRhi's own tracking.
+  static bool bufferWritesTracked(const QRhiBuffer* buf) noexcept;
+  /// True when @p buf may hold something else than when @p seen was taken
+  /// from it, or when nothing is known about it; @p seen is brought up to date.
+  static bool bufferContentChanged(const QRhiBuffer* buf, uint64_t& seen) noexcept
+  {
+    const uint64_t v = bufferContentVersion(buf);
+    const bool changed = v == 0 || v != seen;
+    seen = v;
+    return changed;
+  }
+  /// The buffer is freed by other means than releaseBuffer().
+  static void forgetBufferContent(const QRhiBuffer* buf) noexcept;
+  /// For tests: with `false`, noteBufferContent() and noteBufferWritten() do
+  /// nothing, as if no producer reported its writes. What is left is what
+  /// QRhi tracks by itself. SCORE_GFX_NO_BUFFER_REPORTS in the environment
+  /// starts the process that way.
+  static void setExplicitBufferReports(bool enabled) noexcept;
   /// Advance the shared frame sequence and prune old retirements.
   static void noteFrameCompleted() noexcept;
 
@@ -475,6 +535,32 @@ public:
   QSize renderSize(const Edge* e) const noexcept;
 
   int64_t frame = 0;
+
+  /**
+   * @brief The native ray tracing device behind this list's QRhi and its
+   * retire queue (Gfx/Graph/rt/RtRenderList.hpp).
+   *
+   * Null when the QRhi is not Vulkan, when its device was not created with
+   * the ray tracing extensions (RenderState::caps.rayTracing.available), or
+   * in a build without SCORE_HAS_VULKAN_RAYTRACING. The queue's clock is
+   * `frame`; everything left in it is destroyed by release().
+   */
+  RenderListRayTracing* rayTracing();
+  /// The same, without making it: null when no node of this list has asked
+  /// for it yet.
+  RenderListRayTracing* rayTracingIfCreated() const noexcept { return m_rayTracing; }
+  /**
+   * @brief Lets go of the scene's bottom-level structures (kept in the
+   * registry, which outlives render lists) when nothing of this list traces
+   * the scene any more.
+   *
+   * @param listIsNew the list was just built, its renderers not yet
+   *        initialised: the structures of the previous list are kept when a
+   *        node of this one asks for the scene's acceleration structure (a
+   *        resize must not rebuild them). Otherwise, after an edit of a live
+   *        list: they are kept while a Scene Preprocessor builds from them.
+   */
+  void releaseUnrequestedSceneStructures(bool listIsNew);
   // Year, month, day, seconds since midnight: the ISF DATE uniform.
   float currentDate[4]{};
   // Set by GfxContext::renderFrames, which then writes currentDate from its
@@ -672,6 +758,43 @@ private:
     bool written{};
   };
   ossia::small_flat_map<const Port*, SelfFeedbackTarget, 2> m_selfFeedbackTargets;
+
+  // What was last drawn into for an input port, and by whom: a pass is only
+  // left out (NodeRenderer::renderPassUnchanged) when the target is still
+  // that one and its sources are the same ones. The objects are told apart
+  // by QRhiResource::globalResourceId, which a target created at the address
+  // of a destroyed one does not share.
+  struct KeptInputTarget
+  {
+    quint64 renderTarget{};
+    quint64 texture{};
+    QSize size{};
+    quint64 sources{};
+    bool operator==(const KeptInputTarget&) const noexcept = default;
+  };
+  ossia::flat_map<const Port*, KeptInputTarget> m_keptInputTargets;
+
+  // The targets of image inputs nothing is connected to, as they were when
+  // they were last cleared: the clear is not repeated while the target is
+  // the same object (QRhiResource::globalResourceId, which an object at a
+  // reused address does not share) of the same size and format. Wiring the
+  // port forgets the entry, so that the frame after a cable is removed
+  // clears again.
+  struct ClearedInputTarget
+  {
+    quint64 renderTarget{};
+    quint64 texture{};
+    QSize size{};
+    int format{};
+    int samples{};
+    int frames{};
+    bool same(const ClearedInputTarget& o) const noexcept
+    {
+      return renderTarget == o.renderTarget && texture == o.texture && size == o.size
+             && format == o.format && samples == o.samples;
+    }
+  };
+  ossia::flat_map<const Port*, ClearedInputTarget> m_clearedInputTargets;
 
   /**
    * @brief Copy of the node's own output for GrabsFromSource ports fed by

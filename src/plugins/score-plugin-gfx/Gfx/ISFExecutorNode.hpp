@@ -11,15 +11,20 @@ class filter_node final : public gfx_exec_node
 public:
   filter_node(
       const isf::descriptor& isf, const QString& vert, const QString& frag,
-      GfxExecutionAction& ctx)
+      GfxExecutionAction& ctx, const QString& file = {},
+      std::function<void(const std::string&)> onRefusal = {})
       : gfx_exec_node{ctx}
   {
     auto n = std::make_unique<score::gfx::ISFNode>(isf, vert, frag);
+    n->m_shaderFile = file;
+    n->onRefusal = std::move(onRefusal);
 
     id = exec_context->ui->register_node(std::move(n));
   }
 
-  void set_script(const isf::descriptor& isf, const QString& vert, const QString& frag)
+  void set_script(
+      const isf::descriptor& isf, const QString& vert, const QString& frag,
+      const QString& file = {}, std::function<void(const std::string&)> onRefusal = {})
   {
     const int32_t previous = std::exchange(id, score::gfx::invalid_node_index);
 
@@ -30,6 +35,8 @@ public:
     }
 
     auto n = std::make_unique<score::gfx::ISFNode>(isf, vert, frag);
+    n->m_shaderFile = file;
+    n->onRefusal = std::move(onRefusal);
 
     {
       score::gfx::Message msg = exec_context->allocateMessage(this->m_inlets.size() + 1);

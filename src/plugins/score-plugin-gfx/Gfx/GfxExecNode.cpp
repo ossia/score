@@ -2,17 +2,41 @@
 #include <Gfx/GfxExecNode.hpp>
 
 #include <Gfx/GfxParameter.hpp>
+#include <Gfx/TexturePort.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/ssize.hpp>
 #include <ossia/network/value/format_value.hpp>
+
+#include <QCoreApplication>
+#include <QPointer>
 namespace Gfx
 {
 gfx_exec_node::~gfx_exec_node()
 {
   controls.clear();
+}
+
+Execution::ExecutionCommand publishNodeId(
+    Execution::ProcessComponent& component, std::shared_ptr<gfx_exec_node> node)
+{
+  const int32_t script_index = node->script_index;
+  return [self = QPointer{&component}, node = std::move(node), script_index] {
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [self, weak = std::weak_ptr{node}, script_index, id = node->id] {
+      // Removed or edited again in the meantime
+      const auto node = weak.lock();
+      if(!self || !node || self->node != node || node->script_index != script_index)
+        return;
+      for(auto* outlet : self->process().outlets())
+        if(auto* out = qobject_cast<TextureOutlet*>(outlet))
+          out->nodeId = id;
+    },
+        Qt::QueuedConnection);
+  };
 }
 
 void gfx_exec_node::link_cable_to_inlet(ossia::inlet* inlet, int inlet_i)

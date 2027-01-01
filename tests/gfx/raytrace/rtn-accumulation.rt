@@ -1,0 +1,55 @@
+/*{
+  "DESCRIPTION": "ACCUMULATION_INDEX and a persistent image that restarts with it. Red is ACCUMULATION_INDEX / 255; green is the sum the image holds, one a frame since the index was last 0, over 255; blue is 255 where the camera ray hits and 128 where it misses, times `gain`. `restart` is an event input: its pulse is a manual reset.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "gain", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.0 },
+    { "NAME": "restart", "TYPE": "event" },
+    { "NAME": "sum", "TYPE": "image", "ACCESS": "read_write", "FORMAT": "rgba32f",
+      "PERSISTENT": true }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  ivec2 px = ivec2(gl_LaunchIDEXT.xy);
+  vec2 uv = (vec2(px) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  mat4 inv = inverse(VIEWPROJECTION_MATRIX);
+  vec4 a = inv * vec4(ndc, 0.25, 1.0);
+  vec4 b = inv * vec4(ndc, 0.75, 1.0);
+  vec3 pa = a.xyz / a.w;
+  vec3 eye = CAMERA_POSITION;
+  vec3 dir = normalize(b.xyz / b.w - pa);
+  if(dot(dir, pa - eye) < 0.0)
+    dir = -dir;
+
+  prd = 0.0;
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT, MISS_NOTHING,
+      eye, 0.01, dir, 1000.0, PAYLOAD_PRD);
+
+  // What was accumulated is of no use to the frame of a restart.
+  float before = ACCUMULATION_INDEX == 0 ? 0.0 : imageLoad(sum_prev, px).r;
+  float now = before + 1.0;
+  imageStore(sum, px, vec4(now, 0.0, 0.0, 1.0));
+
+  imageStore(
+      outputImage, px,
+      vec4(float(ACCUMULATION_INDEX) / 255.0, now / 255.0, (prd > 0.0 ? 1.0 : 0.5) * gain, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

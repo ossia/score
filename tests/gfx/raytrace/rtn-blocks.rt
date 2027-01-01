@@ -1,0 +1,48 @@
+/*{
+  "DESCRIPTION": "The blocks a geometry publishes by name, read where nothing has to be hit: the left third shows cells.v[0], a storage INPUT, the middle one knobs.c, a uniform INPUT, the right one palette.colors[0], an AUXILIARY. The second invocation launches $BYTESIZE_cells x $BYTESIZE_knobs rays and paints the 4 x 4 corner of pixels at the origin with that size over 255, in red and green. Nothing is traced.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "cells", "TYPE": "storage", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "v", "TYPE": "vec4[]" } ] },
+    { "NAME": "knobs", "TYPE": "uniform", "LAYOUT": [ { "NAME": "c", "TYPE": "vec4" } ] }
+  ],
+  "AUXILIARY": [
+    { "NAME": "palette", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "colors", "TYPE": "vec4[]" } ] }
+  ],
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba8" } ],
+  "EXECUTION_MODEL": {
+    "TYPE": "MANUAL", "COUNT": 2,
+    "LAUNCH_SIZES": [ [], [ "$BYTESIZE_cells", "$BYTESIZE_knobs" ] ]
+  },
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  ivec2 px = ivec2(gl_LaunchIDEXT.xy);
+  if(PASSINDEX == 1)
+  {
+    if(all(lessThan(px, ivec2(4))))
+      imageStore(color, px, vec4(vec2(gl_LaunchSizeEXT.xy) / 255.0, 0.0, 1.0));
+    return;
+  }
+  int third = px.x * 3 / int(gl_LaunchSizeEXT.x);
+  vec3 c = third == 0 ? cells.v[0].rgb : third == 1 ? knobs.c.rgb : palette.colors[0].rgb;
+  imageStore(color, px, vec4(c, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

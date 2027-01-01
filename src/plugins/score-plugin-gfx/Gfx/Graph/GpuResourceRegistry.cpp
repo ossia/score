@@ -5,6 +5,9 @@
 #include <Gfx/Graph/RhiComputeBarrier.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>  // MaterialGPU layout
 #include <Gfx/Graph/Utils.hpp>
+#include <Gfx/Graph/rt/RtSceneAccel.hpp>
+
+#include <score/gfx/Vulkan.hpp>
 
 #include <score/tools/Debug.hpp>
 
@@ -112,6 +115,9 @@ void GpuResourceRegistry::init(QRhi& rhi, QRhiResourceUpdateBatch& batch)
     // and Static ones through uploadStaticBuffer, both fed from a thread-local
     // zero pool.
     RhiClearBuffer::clearBuffer(rhi, batch, a.buffer, 0, bytes);
+
+    // Cleared: whatever a slot was given before this buffer is not in it.
+    a.upload_epoch++;
 
     a.slot_stride = cfg.slot_stride;
     a.slot_count = cfg.slot_count;
@@ -274,6 +280,7 @@ void GpuResourceRegistry::uploadDefaultMaterial(QRhiResourceUpdateBatch& batch)
 
 void GpuResourceRegistry::destroy(RenderList& renderer)
 {
+  rtDestroyBlasCache();
   // Route every arena buffer release through RenderList::releaseBuffer
   // so the RenderList's bookkeeping sees the release and the buffer is
   // destroyed through the same code path as every other QRhiBuffer in
@@ -319,6 +326,7 @@ void GpuResourceRegistry::destroy(RenderList& renderer)
     }
     ch.buckets.clear();
     ch.claims.clear();
+    ch.dynamicClaims.clear();
     ++ch.generation;
     ch.dynamicSlotMap.clear();
     ch.dynamicTextures.clear();
@@ -349,6 +357,7 @@ void GpuResourceRegistry::destroy(RenderList& renderer)
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
   m_meshSlabs.clear();
+  m_meshSlabClaims.clear();
   m_pendingReleases.clear();
   m_rhi = nullptr;
 }
@@ -364,6 +373,7 @@ void GpuResourceRegistry::destroyOwned()
   // `delete` on a QRhiBuffer / QRhiTexture / QRhiSampler destroys the GPU
   // resource and frees the wrapper, mirroring RenderList::release's direct
   // deletes -- same contract, QRhi still alive.
+  rtDestroyBlasCache();
   for(auto& a : m_arenas)
   {
     delete a.buffer;
@@ -396,6 +406,7 @@ void GpuResourceRegistry::destroyOwned()
     }
     ch.buckets.clear();
     ch.claims.clear();
+    ch.dynamicClaims.clear();
     ++ch.generation;
     ch.dynamicSlotMap.clear();
     ch.dynamicTextures.clear();
@@ -420,12 +431,19 @@ void GpuResourceRegistry::destroyOwned()
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
   m_meshSlabs.clear();
+  m_meshSlabClaims.clear();
   m_pendingReleases.clear();
   m_rhi = nullptr;
 }
 
 void GpuResourceRegistry::destroy()
 {
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // Reached with a cache only when the QRhi went away without destroyOwned():
+  // the device its structures belong to cannot be used any more.
+  delete m_rtBlas;
+  m_rtBlas = nullptr;
+#endif
   // Destructor fallback — nulls the buffer pointers without touching
   // the QRhi. Safe when destroy(RenderList&) already ran; leaks the
   // QRhiBuffer wrapper if QRhi has been torn down without a prior
@@ -463,6 +481,7 @@ void GpuResourceRegistry::destroy()
     }
     ch.buckets.clear();
     ch.claims.clear();
+    ch.dynamicClaims.clear();
     ++ch.generation;
     ch.dynamicSlotMap.clear();
     ch.dynamicTextures.clear();
@@ -484,6 +503,7 @@ void GpuResourceRegistry::destroy()
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
   m_meshSlabs.clear();
+  m_meshSlabClaims.clear();
   m_pendingReleases.clear();
   m_rhi = nullptr;
 }
@@ -589,16 +609,14 @@ int GpuResourceRegistry::resolveDynamicSlot(
   // a video texture more than kMaxDynamicSlots times would pin the map at its
   // initial entries: every subsequent texture returns -1 and dynamic-textured
   // materials blank out silently.
+  // A slot a renderer still names goes last.
+  const auto age = [&](int i) {
+    return std::pair{ch.dynamicClaimed(ch.dynamicTextureIds[i]), ch.dynamicSlotLastUse[i]};
+  };
   int victim = 0;
-  uint64_t victimStamp = ch.dynamicSlotLastUse[0];
   for(int i = 1; i < (int)ch.dynamicSlotLastUse.size(); ++i)
-  {
-    if(ch.dynamicSlotLastUse[i] < victimStamp)
-    {
+    if(age(i) < age(victim))
       victim = i;
-      victimStamp = ch.dynamicSlotLastUse[i];
-    }
-  }
   // Drop the old key→slot mapping (linear scan since flat_map keys are
   // ids, not slot indices). N is bounded by kMaxDynamicSlots so this is
   // a few comparisons.
@@ -633,6 +651,19 @@ static void clearDynamicSlot(
   }
 }
 
+void GpuResourceRegistry::claimDynamicTextures(const void* claimant, uint64_t slots)
+{
+  auto& ch = m_texturePool;
+  std::vector<quint64> ids;
+  for(int s = 0; s < std::min(64, (int)ch.dynamicTextureIds.size()); ++s)
+    if((slots & (1ull << s)) && ch.dynamicTextures[s])
+      ids.push_back(ch.dynamicTextureIds[s]);
+  if(ids.empty())
+    ch.dynamicClaims.erase(claimant);
+  else
+    ch.dynamicClaims[claimant] = std::move(ids);
+}
+
 void GpuResourceRegistry::forgetDynamicTexture(const QRhiTexture* tex) noexcept
 {
   if(!tex)
@@ -652,7 +683,8 @@ void GpuResourceRegistry::sweepStaleDynamicTextureSlots() noexcept
   // There is no teardown callback, so staleness is detected structurally:
   // resolveDynamicSlot stamps every slot it resolves with a fresh
   // dynamicSlotCounter, and a slot stamped at or before the previous sweep's
-  // checkpoint was not resolved by any live material since.
+  // checkpoint was not resolved by any live material since. A renderer whose
+  // scene does not change resolves nothing: what it names, it claims.
   //
   // Ordering contract (see header): this runs once per frame after the resolve
   // pass and before the bind pass, so a live slot is always re-stamped first.
@@ -663,7 +695,8 @@ void GpuResourceRegistry::sweepStaleDynamicTextureSlots() noexcept
     {
       if(ch.dynamicTextures[s] == nullptr)
         continue;
-      if(ch.dynamicSlotLastUse[s] <= checkpoint)
+      if(ch.dynamicSlotLastUse[s] <= checkpoint
+         && !ch.dynamicClaimed(ch.dynamicTextureIds[s]))
       {
         // Orphaned: drop the raw pointer and its id→slot mapping. The slot
         // index stays valid (nulled) so resolveDynamicSlot can reuse it and
@@ -765,10 +798,63 @@ void GpuResourceRegistry::updateSlot(
   const uint32_t offset = slotOffset(slot);
   SCORE_ASSERT(offset + size <= a.slot_stride * a.slot_count);
 
+  // A hash of the bytes and their count, eight bytes at a time (this runs for
+  // every producer slot in every frame).
+  uint64_t h = 0xcbf29ce484222325ull ^ size;
+  const auto* p = static_cast<const unsigned char*>(data);
+  uint32_t i = 0;
+  for(; i + 8 <= size; i += 8)
+  {
+    uint64_t w;
+    std::memcpy(&w, p + i, 8);
+    h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 29;
+  }
+  for(; i < size; i++)
+    h = (h ^ p[i]) * 0x100000001b3ull;
+
+  if(a.slot_content.size() < a.slot_count)
+    a.slot_content.resize(a.slot_count, 0);
+  if(a.slot_uploaded.size() < a.slot_count)
+    a.slot_uploaded.resize(a.slot_count, 0);
+  auto& content = a.slot_content[slot.slot_index];
+  auto& uploaded = a.slot_uploaded[slot.slot_index];
+  if(content == h && uploaded == a.upload_epoch)
+    return;
+  if(content != h && m_contentTracking)
+    m_contentSerial++;
+  content = h;
+  uploaded = a.upload_epoch;
+  m_slotUploads++;
+
   if(a.type == QRhiBuffer::Dynamic)
     res.updateDynamicBuffer(a.buffer, offset, size, data);
   else
     res.uploadStaticBuffer(a.buffer, offset, size, data);
+}
+
+void GpuResourceRegistry::forgetSlotUploads() noexcept
+{
+  for(auto& a : m_arenas)
+    a.upload_epoch++;
+}
+
+void GpuResourceRegistry::forgetSlotUploads(const QRhiBuffer* buf) noexcept
+{
+  if(!buf)
+    return;
+  for(auto& a : m_arenas)
+    if(a.buffer == buf)
+      a.upload_epoch++;
+}
+
+void GpuResourceRegistry::forgetSlotUpload(const ossia::gpu_slot_ref& ref) noexcept
+{
+  if(!isLive(ref))
+    return;
+  auto& a = m_arenas[ref.arena];
+  if(ref.internal_index < a.slot_uploaded.size())
+    a.slot_uploaded[ref.internal_index] = 0;
 }
 
 // ─── Mesh arena manager ──────────────────────────────────────────
@@ -818,6 +904,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
     pr.index_slot = slab.index_slot;
     m_pendingReleases.push_back(pr);
     m_meshSlabs.erase(it);
+    rtEvictBlas(stable_id);
   }
 
   // Drain pending releases that have served their grace BEFORE the fresh
@@ -837,6 +924,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
   slab.vertex_count = vertex_count;
   slab.index_count = index_count;
   slab.freshly_allocated = true;
+  slab.serial = ++m_lastSlabSerial;
 
   if(vertex_count > 0)
   {
@@ -995,6 +1083,7 @@ void GpuResourceRegistry::recordIndexStreamGrowth(
   cb.endExternal();
   for(const auto& g : m_indexGrowths)
   {
+    RenderList::noteNativeBufferWrite(g.to);
     m_replacedIndexBuffers.push_back({.buffer = g.from, .frame = renderer.frame});
   }
   m_indexGrowths.clear();
@@ -1051,6 +1140,31 @@ void GpuResourceRegistry::markMeshSlabSeen(
     it->second.last_seen_frame = current_frame;
 }
 
+void GpuResourceRegistry::claimMeshSlabs(const void* claimant, MeshSlabClaims claims)
+{
+  // A slab that was given again for the same id is another one: its claims
+  // are those made since.
+  const auto slabOf = [this](const std::pair<uint64_t, uint64_t>& c) -> MeshSlab* {
+    auto it = m_meshSlabs.find(c.first);
+    return it != m_meshSlabs.end() && it->second.serial == c.second ? &it->second
+                                                                     : nullptr;
+  };
+  std::erase_if(claims, [&](const auto& c) {
+    auto* slab = slabOf(c);
+    if(slab)
+      slab->claims++;
+    return !slab;
+  });
+  if(auto it = m_meshSlabClaims.find(claimant); it != m_meshSlabClaims.end())
+    for(const auto& c : it->second)
+      if(auto* slab = slabOf(c))
+        slab->claims--;
+  if(claims.empty())
+    m_meshSlabClaims.erase(claimant);
+  else
+    m_meshSlabClaims[claimant] = std::move(claims);
+}
+
 void GpuResourceRegistry::followFrameCounter(uint32_t current_frame) noexcept
 {
   if(current_frame < m_lastMeshFrame)
@@ -1100,7 +1214,7 @@ bool GpuResourceRegistry::expectsMeshRoom(uint32_t current_frame) const noexcept
   if(!m_pendingReleases.empty())
     return true;
   for(const auto& [id, slab] : m_meshSlabs)
-    if(slab.last_seen_frame < current_frame)
+    if(slab.claims == 0 && slab.last_seen_frame < current_frame)
       return true;
   return false;
 }
@@ -1127,7 +1241,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
   {
     // Underflow-safe comparison: if current_frame is less than grace,
     // nothing is old enough yet.
-    if(current_frame >= grace
+    if(it->second.claims == 0 && current_frame >= grace
        && it->second.last_seen_frame + grace <= current_frame)
     {
       // Eagerly decrement *Used trackers at logical-release time so
@@ -1149,6 +1263,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
       pr.vertex_slot = it->second.vertex_slot;
       pr.index_slot = it->second.index_slot;
       m_pendingReleases.push_back(pr);
+      rtEvictBlas(pr.stable_id);
       it = m_meshSlabs.erase(it);
     }
     else
@@ -1165,7 +1280,7 @@ void GpuResourceRegistry::releaseMeshSlab(
 {
   followFrameCounter(current_frame);
   auto it = m_meshSlabs.find(stable_id);
-  if(it == m_meshSlabs.end())
+  if(it == m_meshSlabs.end() || it->second.claims > 0)
     return;
   // Route through the pending-releases grace queue rather than freeing the
   // sub-allocation at once: the backing QRhiBuffer is long-lived, but an
@@ -1191,7 +1306,102 @@ void GpuResourceRegistry::releaseMeshSlab(
   pr.index_slot = it->second.index_slot;
   m_pendingReleases.push_back(pr);
   m_meshSlabs.erase(it);
+  rtEvictBlas(stable_id);
 }
+
+// ─── Ray tracing ─────────────────────────────────────────────────
+
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+GpuResourceRegistry::RtSceneStats GpuResourceRegistry::rtSceneStats() const noexcept
+{
+  RtSceneStats out;
+  if(!m_rtBlas)
+    return out;
+  const auto s = m_rtBlas->stats();
+  out.exists = true;
+  out.generation = m_rtBlasGeneration;
+  out.blasBuilds = s.builds;
+  out.blasRefits = s.refits;
+  out.blasEvictions = s.evictions;
+  out.copies = s.copies;
+  out.blasCount = s.count;
+  out.blasBytes = s.bytes;
+  out.stagingBytes = s.stagingBytes;
+  out.compactions = s.compactions;
+  out.compactedFrom = s.compactedFrom;
+  out.compactedTo = s.compactedTo;
+  out.deferredBuilds = s.deferredBuilds;
+  out.refusedForMemory = s.refusedForMemory;
+  out.poolBlocks = s.pool.blocks;
+  out.poolReserved = s.pool.reserved;
+  out.poolBlocksOpened = s.pool.blocksOpened;
+  out.poolBlocksClosed = s.pool.blocksClosed;
+  return out;
+}
+
+RtBlasCache& GpuResourceRegistry::rtBlasCacheFor(const RtDevice& device)
+{
+  if(!m_rtBlas)
+  {
+    m_rtBlas = new RtBlasCache{device};
+    m_rtBlasGeneration++;
+  }
+  return *m_rtBlas;
+}
+
+void GpuResourceRegistry::rtBlasCacheAddUser(const RtDevice& device)
+{
+  rtBlasCacheFor(device).users++;
+}
+
+void GpuResourceRegistry::rtBlasCacheRemoveUser(RtRetireQueue* retire)
+{
+  if(!m_rtBlas)
+    return;
+  if(m_rtBlas->users > 0)
+    m_rtBlas->users--;
+  // Nobody follows the content serial any more: the slot writes are not
+  // hashed until a preprocessor with a ray tracing consumer asks again.
+  if(m_rtBlas->users == 0)
+    m_contentTracking = false;
+  if(retire && m_rtBlas->users == 0)
+    rtDropBlasCache(*retire);
+}
+
+void GpuResourceRegistry::rtDropBlasCache(RtRetireQueue& retire)
+{
+  if(!m_rtBlas)
+    return;
+  m_rtBlas->retireAll(retire);
+  delete m_rtBlas;
+  m_rtBlas = nullptr;
+}
+
+void GpuResourceRegistry::rtEvictBlas(uint64_t stable_id) noexcept
+{
+  if(m_rtBlas)
+    m_rtBlas->evict(stable_id);
+}
+
+void GpuResourceRegistry::rtDestroyBlasCache() noexcept
+{
+  if(!m_rtBlas)
+    return;
+  // Nothing submitted may still refer to the structures.
+  if(m_rhi && !m_rtBlas->empty())
+    m_rhi->finish();
+  m_rtBlas->destroyAll();
+  delete m_rtBlas;
+  m_rtBlas = nullptr;
+}
+#else
+GpuResourceRegistry::RtSceneStats GpuResourceRegistry::rtSceneStats() const noexcept
+{
+  return {};
+}
+void GpuResourceRegistry::rtEvictBlas(uint64_t) noexcept { }
+void GpuResourceRegistry::rtDestroyBlasCache() noexcept { }
+#endif
 
 uint32_t GpuResourceRegistry::meshSlabOffsetBytes(
     const MeshSlab& slab, MeshStream stream) const noexcept

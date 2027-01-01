@@ -1,0 +1,76 @@
+/*{
+  "DESCRIPTION": "Procedural spheres through an intersection stage with its own hit attribute, shading dispatched through callables.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba16f" } ],
+  "TYPES": [
+    { "NAME": "SphereHit", "LAYOUT": [ { "NAME": "normal", "TYPE": "vec3" } ] },
+    { "NAME": "Shading", "LAYOUT": [ { "NAME": "normal", "TYPE": "vec3" }, { "NAME": "result", "TYPE": "vec3" } ] }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "HIT_ATTRIBUTES": [ { "NAME": "sphere", "TYPE": "SphereHit" } ],
+  "CALLABLE_DATA": [ { "NAME": "shading", "TYPE": "Shading" } ],
+  "MISS": [ "black" ],
+  "HIT_GROUPS": [
+    { "NAME": "triangles", "CLOSEST_HIT": "flat_shade" },
+    { "NAME": "spheres", "INTERSECTION": "unit_sphere", "HIT_ATTRIBUTE": "sphere", "CLOSEST_HIT": "sphere_shade" }
+  ],
+  "CALLABLES": [ "lambert", "normals" ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  prd = vec4(0.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, 0, RAY_TYPE_COUNT, MISS_BLACK,
+      vec3(uv * 2.0 - 1.0, -5.0), 0.0, vec3(0.0, 0.0, 1.0), 100.0, PAYLOAD_PRD);
+  imageStore(color, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss black
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+#pragma stage intersection unit_sphere
+void main()
+{
+  vec3 o = gl_ObjectRayOriginEXT;
+  vec3 d = gl_ObjectRayDirectionEXT;
+  float b = dot(o, d);
+  float c = dot(o, o) - 1.0;
+  float disc = b * b - dot(d, d) * c;
+  if(disc < 0.0)
+    return;
+  float t = (-b - sqrt(disc)) / dot(d, d);
+  sphere.normal = o + t * d;
+  reportIntersectionEXT(t, 0u);
+}
+
+#pragma stage closest_hit sphere_shade
+void main()
+{
+  shading.normal = normalize(mat3(gl_ObjectToWorldEXT) * sphere.normal);
+  executeCallableEXT(uint(gl_InstanceCustomIndexEXT) % 2u, CALLABLE_DATA_SHADING);
+  prd = vec4(shading.result, 1.0);
+}
+
+#pragma stage closest_hit flat_shade
+void main()
+{
+  prd = vec4(BARYCENTRIC, float(PRIMITIVE_ID));
+}
+
+#pragma stage callable lambert
+void main()
+{
+  shading.result = vec3(max(dot(shading.normal, normalize(vec3(1.0))), 0.0));
+}
+
+#pragma stage callable normals
+void main()
+{
+  shading.result = shading.normal * 0.5 + 0.5;
+}

@@ -1,0 +1,117 @@
+/*{
+  "DESCRIPTION": "Two ray types with their own payloads, alpha cut-out in any-hit, shadow rays traced from the closest-hit stage, two outputs.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "exposure", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 8.0 },
+    { "NAME": "lightDir", "TYPE": "point3D", "DEFAULT": [0.3, 1.0, 0.2] },
+    { "NAME": "envMap", "TYPE": "image" },
+    { "NAME": "history", "TYPE": "storage", "ACCESS": "read_write", "PERSISTENT": true,
+      "LAYOUT": [ { "NAME": "samples", "TYPE": "vec4[]" } ] }
+  ],
+  "AUXILIARY": [
+    { "NAME": "per_draws", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "draws", "TYPE": "DrawInfo[]" } ] },
+    { "NAME": "base_color_array", "TYPE": "texture", "IS_ARRAY": true },
+    { "NAME": "tlas", "TYPE": "acceleration_structure" }
+  ],
+  "TYPES": [
+    { "NAME": "DrawInfo", "LAYOUT": [ { "NAME": "material", "TYPE": "uint" }, { "NAME": "layer", "TYPE": "uint" } ] },
+    { "NAME": "Radiance", "LAYOUT": [ { "NAME": "color", "TYPE": "vec3" }, { "NAME": "distance", "TYPE": "float" }, { "NAME": "depth", "TYPE": "uint" } ] }
+  ],
+  "OUTPUTS": [
+    { "NAME": "color", "FORMAT": "rgba32f" },
+    { "NAME": "hitDistance", "FORMAT": "r32f" }
+  ],
+  "EXECUTION_MODEL": { "TYPE": "MANUAL", "COUNT": 2 },
+  "MAX_RECURSION_DEPTH": 2,
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "Radiance" }, { "NAME": "occluded", "TYPE": "bool" } ],
+  "RAY_TYPES": [ { "NAME": "radiance", "PAYLOAD": "prd" }, { "NAME": "shadow", "PAYLOAD": "occluded" } ],
+  "MISS": [ { "NAME": "environment", "PAYLOAD": "prd" }, { "NAME": "unoccluded", "PAYLOAD": "occluded" } ],
+  "HIT_GROUPS": [
+    { "NAME": "opaque", "CLOSEST_HIT": "shade", "RAYS": { "shadow": {} } },
+    { "NAME": "cutout", "CLOSEST_HIT": "shade", "ANY_HIT": "alpha_radiance",
+      "RAYS": { "shadow": { "ANY_HIT": "alpha_shadow" } } }
+  ]
+}*/
+
+// The code before the first stage is part of every stage: what only some
+// stages can compile is guarded by their ISF_STAGE_* macro.
+#if defined(ISF_STAGE_ANY_HIT)
+float alphaAt(vec2 uv)
+{
+  uint layer = per_draws.draws[gl_InstanceCustomIndexEXT].layer;
+  return textureLod(base_color_array, vec3(uv, float(layer)), 0.0).a;
+}
+#endif
+
+#pragma stage raygen
+void main()
+{
+  ivec2 px = ivec2(gl_LaunchIDEXT.xy);
+  vec2 uv = (vec2(px) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec4 target = inverse(PROJECTION_MATRIX) * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  mat4 invView = inverse(VIEW_MATRIX);
+  vec3 dir = normalize((invView * vec4(normalize(target.xyz), 0.0)).xyz);
+
+  prd.color = vec3(0.0);
+  prd.distance = -1.0;
+  prd.depth = 0u;
+  traceRayEXT(
+      tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_RADIANCE, RAY_TYPE_COUNT, MISS_ENVIRONMENT,
+      CAMERA_POSITION, 0.001, dir, 1.0e4, PAYLOAD_PRD);
+
+  int idx = px.y * int(gl_LaunchSizeEXT.x) + px.x;
+  vec4 acc = (PASSINDEX == 0 ? history_prev.samples[idx] : history.samples[idx]) + vec4(prd.color, 1.0);
+  history.samples[idx] = acc;
+  imageStore(color, px, vec4(exposure * acc.rgb / acc.a, 1.0));
+  imageStore(hitDistance, px, vec4(prd.distance));
+}
+
+#pragma stage miss environment
+void main()
+{
+  vec3 d = gl_WorldRayDirectionEXT;
+  vec2 uv = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);
+  prd.color = textureLod(envMap, uv, 0.0).rgb;
+}
+
+#pragma stage miss unoccluded
+void main()
+{
+  occluded = false;
+}
+
+#pragma stage closest_hit shade
+void main()
+{
+  vec3 p = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+  vec3 e0 = gl_HitTriangleVertexPositionsEXT[1] - gl_HitTriangleVertexPositionsEXT[0];
+  vec3 e1 = gl_HitTriangleVertexPositionsEXT[2] - gl_HitTriangleVertexPositionsEXT[0];
+  vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * cross(e0, e1));
+  vec3 l = normalize(lightDir);
+
+  occluded = true;
+  if(prd.depth < uint(MAX_RECURSION_DEPTH - 1))
+    traceRayEXT(
+        tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, 0xFF,
+        RAY_TYPE_SHADOW, RAY_TYPE_COUNT, MISS_UNOCCLUDED, p + n * 0.001, 0.0, l, 1.0e4,
+        PAYLOAD_OCCLUDED);
+
+  prd.color = vec3(occluded ? 0.05 : max(dot(n, l), 0.0));
+  prd.distance = gl_HitTEXT;
+}
+
+#pragma stage any_hit alpha_radiance
+void main()
+{
+  if(alphaAt(BARYCENTRIC.yz) < 0.5)
+    ignoreIntersectionEXT;
+}
+
+#pragma stage any_hit alpha_shadow
+void main()
+{
+  if(alphaAt(BARYCENTRIC.yz) < 0.5)
+    ignoreIntersectionEXT;
+  occluded = true;
+}

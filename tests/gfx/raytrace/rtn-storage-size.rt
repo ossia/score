@@ -1,0 +1,33 @@
+/*{
+  "DESCRIPTION": "A persistent storage image sized by a control, with OUTPUTS of a fixed size: red is the width of the image over 255, green ACCUMULATION_INDEX over 255. Nothing is traced.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "side", "TYPE": "long", "DEFAULT": 16, "MIN": 1, "MAX": 200 },
+    { "NAME": "work", "TYPE": "image", "ACCESS": "read_write", "FORMAT": "rgba8",
+      "PERSISTENT": true, "WIDTH": "$side", "HEIGHT": "8" }
+  ],
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba8", "WIDTH": 64, "HEIGHT": 64 } ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  imageStore(
+      color, ivec2(gl_LaunchIDEXT.xy),
+      vec4(float(imageSize(work).x) / 255.0, float(ACCUMULATION_INDEX) / 255.0, 0.0, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

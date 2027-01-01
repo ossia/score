@@ -8,9 +8,11 @@
 #include <score_plugin_gfx_export.h>
 
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <list>
 #include <span>
+#include <string>
 #include <vector>
 #include <mutex>
 #include <memory>
@@ -76,6 +78,18 @@ public:
   QString m_vertexS;
   QString m_fragmentS;
   QString m_computeS;
+
+  // The file the shader was read from, when whoever made the node knows it.
+  // A ray tracing pipeline looks there for its stages compiled ahead of time
+  // (Gfx/Graph/rt/RtShaderCompiler.hpp); nothing else reads it.
+  QString m_shaderFile;
+
+  //! Told why this node renders nothing, and "" when it renders again. Called
+  //! where the node is rendered, only when the text changes; set before the
+  //! node joins a graph.
+  std::function<void(const std::string&)> onRefusal;
+  void reportRefusal(const std::string& why);
+  std::string m_reportedRefusal;
 
   int m_cameraInput{-1};
 

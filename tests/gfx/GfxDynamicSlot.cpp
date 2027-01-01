@@ -48,6 +48,8 @@ struct Outcome
   int slotCount = 0;
   bool slot0Cleared = false; // A's slot must be nulled
   bool bStillBound = false;  // B's slot must remain valid
+  bool claimedStays = false;
+  bool unclaimedGoes = false;
 };
 }
 
@@ -107,6 +109,22 @@ TEST_CASE(
       // B must still be bound at its slot.
       if(slotB >= 0 && slotB < out.slotCount)
         out.bStillBound = (state.dynamicTextures[slotB] == B);
+
+      // A renderer whose scene stays the same claims B: other ones sweep, and
+      // resolve A, without B losing its slot. Let go of, it is swept.
+      const int renderer{};
+      reg.claimDynamicTextures(&renderer, 1ull << slotB);
+      for(int frame = 3; frame < 6; frame++)
+      {
+        reg.resolveDynamicSlot(ch, A);
+        reg.sweepMeshSlabs(frame);
+      }
+      out.claimedStays = state.dynamicTextures[slotB] == B
+                         && reg.resolveDynamicSlot(ch, B) == slotB;
+      reg.claimDynamicTextures(&renderer, 0);
+      reg.sweepMeshSlabs(6);
+      reg.sweepMeshSlabs(7);
+      out.unclaimedGoes = state.dynamicTextures[slotB] == nullptr;
       out.ran = true;
 
       // reg destroyed at end of this block (before we free A/B): its dynamic
@@ -128,6 +146,8 @@ TEST_CASE(
   CHECK(out.slot0Cleared);
   // The live texture B must remain bound.
   CHECK(out.bStillBound);
+  CHECK(out.claimedStays);
+  CHECK(out.unclaimedGoes);
 }
 
 

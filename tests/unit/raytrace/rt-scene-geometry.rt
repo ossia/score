@@ -1,0 +1,140 @@
+/*{
+  "DESCRIPTION": "Every helper of SCENE_GEOMETRY, in every kind of stage that has it: the scene helpers and the ray query ones anywhere, the hit ones in the closest-hit and any-hit stages of a triangle hit group. The Material type and scene_materials are declared, so isf_hit_material() exists; the material texture arrays are a run of auxiliary textures, sampled without derivatives.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "SCENE_GEOMETRY": true,
+  "TYPES": [
+    { "NAME": "Material", "LAYOUT": [
+        { "NAME": "baseColor",                       "TYPE": "vec4" },
+        { "NAME": "metallicRoughnessOcclusionUnlit", "TYPE": "vec4" },
+        { "NAME": "emissive_strength",               "TYPE": "vec4" },
+        { "NAME": "textureRefs",                     "TYPE": "uvec4" },
+        { "NAME": "feature_mask",                    "TYPE": "uint" },
+        { "NAME": "hit_group_id",                    "TYPE": "uint" },
+        { "NAME": "occlusion_textureRef",            "TYPE": "uint" },
+        { "NAME": "alpha_cutoff",                    "TYPE": "float" }
+    ] }
+  ],
+  "AUXILIARY": [
+    { "NAME": "scene_materials", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "entries", "TYPE": "Material[]" } ] },
+    { "NAME": "materialArray0", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" },
+    { "NAME": "materialArray1", "TYPE": "image", "IS_ARRAY": true, "WRAP": "repeat" }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "HIT_ATTRIBUTES": [ { "NAME": "sphereHit", "TYPE": "vec3" } ],
+  "MISS": [ "sky" ],
+  "HIT_GROUPS": [
+    { "NAME": "surface", "CLOSEST_HIT": "shade", "ANY_HIT": "cut" },
+    { "NAME": "spheres", "INTERSECTION": "sphere", "CLOSEST_HIT": "sphere_shade" }
+  ]
+}*/
+
+// Common code may use the scene helpers: they come before it.
+vec3 firstVertexNormal(uint draw)
+{
+  RtDraw d = isf_scene_draw(draw);
+  uvec3 t = isf_scene_triangle(d, 0u);
+  return isf_scene_normal_object(d, t, vec3(1.0, 0.0, 0.0));
+}
+
+vec4 baseColorTexture(uint ref, vec2 uv)
+{
+  if(ref == 0xFFFFFFFFu || (ref >> 30u) != 1u)
+    return vec4(1.0);
+  vec3 at = vec3(uv, float(ref & 0x007FFFFFu));
+  switch((ref >> 23u) & 0x7Fu)
+  {
+    case 0u: return textureLod(sampler2DArray(materialArray_tex[0], materialArray_smp), at, 0.0);
+    case 1u: return textureLod(sampler2DArray(materialArray_tex[1], materialArray_smp), at, 0.0);
+  }
+  return vec4(1.0);
+}
+
+#pragma stage raygen
+void main()
+{
+  vec3 origin = vec3(vec2(gl_LaunchIDEXT.xy), -5.0);
+  vec3 dir = vec3(0.0, 0.0, 1.0);
+
+  // A ray query against the same structure, with the query helpers.
+  rayQueryEXT q;
+  rayQueryInitializeEXT(
+      q, scene_tlas, gl_RayFlagsOpaqueEXT, ISF_RT_MASK_SHADOW_CASTER, origin, 0.0, dir, 100.0);
+  while(rayQueryProceedEXT(q))
+  {
+  }
+  vec4 seen = vec4(0.0);
+  if(rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT)
+  {
+    RtDraw d = isf_rq_draw_info(q);
+    uvec3 t = isf_rq_triangle(q);
+    vec3 b = isf_rq_barycentrics(q);
+    seen.xyz = isf_rq_normal(q) + isf_rq_geometric_normal(q) + isf_rq_tangent(q).xyz
+               + isf_rq_position(q) + isf_rq_position_object(q)
+               + isf_scene_position_object(d, t, b);
+    seen.xy += isf_rq_uv(q, 0) + isf_rq_uv(q, 1);
+    seen += isf_rq_color(q) + isf_rq_material(q).baseColor;
+    seen.w += float(isf_rq_draw(q) + isf_rq_material_index(q) + isf_rq_instance_slot(q))
+              + (isf_rq_front_facing(q) ? 1.0 : 0.0);
+    if((d.flags & ISF_RT_DRAW_INSTANCE_GROUP) != 0u || d.tlas_instance_base == ISF_RT_NO_INSTANCE)
+      seen.w = 0.0;
+  }
+  seen.xyz += firstVertexNormal(0u);
+
+  prd = vec4(0.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, ISF_RT_MASK_ALL, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_SKY, origin, 0.0, dir, 100.0, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd + seen);
+}
+
+#pragma stage miss sky
+void main()
+{
+  // The scene helpers are there in every stage.
+  prd = vec4(firstVertexNormal(0u), float(ISF_RT_MASK_VISIBLE | ISF_RT_MASK_EMISSIVE));
+}
+
+#pragma stage closest_hit shade
+void main()
+{
+  RtDraw d = isf_hit_draw_info();
+  Material m = isf_hit_material();
+  vec4 c = m.baseColor * baseColorTexture(m.textureRefs.x, isf_hit_uv(0)) * isf_hit_color();
+  vec3 n = isf_hit_normal();
+  if(!isf_hit_front_facing() && (d.flags & ISF_RT_DRAW_DOUBLE_SIDED) != 0u)
+    n = -n;
+  vec3 g = isf_hit_geometric_normal();
+  vec4 t = isf_hit_tangent();
+  vec3 p = isf_hit_position() + isf_hit_position_object();
+  vec2 uv1 = isf_hit_uv(1);
+  uvec3 tri = isf_hit_triangle();
+  vec3 bary = isf_hit_barycentrics();
+  float ids = float(isf_hit_draw() + isf_hit_material_index() + isf_hit_instance_slot() + tri.x);
+  prd = c + vec4(n + g + t.xyz * t.w + p + bary, uv1.x + uv1.y + ids);
+}
+
+#pragma stage any_hit cut
+void main()
+{
+  Material m = isf_hit_material();
+  float alpha = m.baseColor.a * baseColorTexture(m.textureRefs.x, isf_hit_uv(0)).a;
+  if((isf_hit_draw_info().flags & ISF_RT_DRAW_ALPHA_MASK) != 0u && alpha < m.alpha_cutoff)
+    ignoreIntersectionEXT;
+}
+
+#pragma stage intersection sphere
+void main()
+{
+  sphereHit = vec3(0.0, 0.0, 1.0);
+  reportIntersectionEXT(1.0, 0u);
+}
+
+// A procedural hit has no triangle: the hit helpers are not declared here,
+// the scene ones are.
+#pragma stage closest_hit sphere_shade
+void main()
+{
+  RtDraw d = isf_scene_draw(uint(gl_InstanceCustomIndexEXT));
+  prd = vec4(sphereHit, float(d.material_index));
+}
