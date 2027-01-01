@@ -1068,7 +1068,7 @@ void RecordSession::createRecorders(bool atStart)
       ectx.executionQueue.enqueue([itv] { itv->add_observer(); });
     }
 
-    if(const auto* into = m_options.takesInto.data();
+    if(auto* into = const_cast<Scenario::IntervalModel*>(m_options.takesInto.data());
        into && into != s->box && m_options.target == RecordOptions::Target::ThisBox)
       if(auto* other = boxComponent(*exec, *into); other && other->OSSIAInterval())
       {

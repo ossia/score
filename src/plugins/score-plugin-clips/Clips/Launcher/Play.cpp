@@ -11,6 +11,7 @@
 #include <score/document/DocumentContext.hpp>
 
 #include <core/document/Document.hpp>
+#include <core/presenter/DocumentManager.hpp>
 
 #include <QDebug>
 
