@@ -28,6 +28,8 @@
 
 #include <score_plugin_scenario_commands_files.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 namespace Scenario
 {
 namespace Command
